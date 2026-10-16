@@ -1,0 +1,61 @@
+﻿route_id,source_commit,kind,scope,route,query_or_component_states,source_file,verification
+R001,34d7a09b5,redirect_or_callback,process_reference,/404,,projects/app/src/pages/404.tsx,source_inventory_only
+R002,34d7a09b5,framework,process_reference,,,projects/app/src/pages/_app.tsx,source_inventory_only
+R003,34d7a09b5,framework,process_reference,,,projects/app/src/pages/_document.tsx,source_inventory_only
+R004,34d7a09b5,framework,process_reference,,,projects/app/src/pages/_error.tsx,source_inventory_only
+R005,34d7a09b5,functional_ui,tenant_or_public_candidate,/account/apikey,,projects/app/src/pages/account/apikey.tsx,source_inventory_only
+R006,34d7a09b5,functional_ui,tenant_or_public_candidate,/account/bill,invoiceTab=bill/invoice/invoiceHeader,projects/app/src/pages/account/bill/index.tsx,source_inventory_only
+R007,34d7a09b5,functional_ui,tenant_or_public_candidate,/account/cancel,confirmed;account cancellation state,projects/app/src/pages/account/cancel/index.tsx,source_inventory_only
+R008,34d7a09b5,functional_ui,tenant_or_public_candidate,/account/customDomain,,projects/app/src/pages/account/customDomain/index.tsx,source_inventory_only
+R009,34d7a09b5,functional_ui,tenant_or_public_candidate,/account/info,,projects/app/src/pages/account/info/index.tsx,source_inventory_only
+R010,34d7a09b5,functional_ui,tenant_or_public_candidate,/account/inform,,projects/app/src/pages/account/inform.tsx,source_inventory_only
+R011,34d7a09b5,functional_ui,tenant_or_public_candidate,/account/model,modelTab=active_model/config/channel/channel_log/account_model,projects/app/src/pages/account/model/index.tsx,source_inventory_only
+R012,34d7a09b5,functional_ui,tenant_or_public_candidate,/account/setting,,projects/app/src/pages/account/setting.tsx,source_inventory_only
+R013,34d7a09b5,functional_ui,tenant_or_public_candidate,/account/team,teamTab=member/org/group/permission/audit;invitelinkid,projects/app/src/pages/account/team/index.tsx,source_inventory_only
+R014,34d7a09b5,functional_ui,tenant_or_public_candidate,/account/thirdParty,,projects/app/src/pages/account/thirdParty/index.tsx,source_inventory_only
+R015,34d7a09b5,functional_ui,tenant_or_public_candidate,/account/usage,usageTab=detail/dashboard,projects/app/src/pages/account/usage/index.tsx,source_inventory_only
+R016,34d7a09b5,functional_ui,platform_out_of_scope,/admin/apps,,projects/app/src/pages/admin/apps.tsx,out_of_scope
+R017,34d7a09b5,functional_ui,platform_out_of_scope,/admin/audit,,projects/app/src/pages/admin/audit.tsx,out_of_scope
+R018,34d7a09b5,functional_ui,platform_out_of_scope,/admin/dashboard,,projects/app/src/pages/admin/dashboard/index.tsx,out_of_scope
+R019,34d7a09b5,functional_ui,platform_out_of_scope,/admin/datasets,,projects/app/src/pages/admin/datasets.tsx,out_of_scope
+R020,34d7a09b5,functional_ui,platform_out_of_scope,/admin/inform,,projects/app/src/pages/admin/inform.tsx,out_of_scope
+R021,34d7a09b5,functional_ui,platform_out_of_scope,/admin/invoice,,projects/app/src/pages/admin/invoice.tsx,out_of_scope
+R022,34d7a09b5,functional_ui,platform_out_of_scope,/admin/license,,projects/app/src/pages/admin/license.tsx,out_of_scope
+R023,34d7a09b5,functional_ui,platform_out_of_scope,/admin/migration,,projects/app/src/pages/admin/migration.tsx,out_of_scope
+R024,34d7a09b5,functional_ui,platform_out_of_scope,/admin/pays,,projects/app/src/pages/admin/pays.tsx,out_of_scope
+R025,34d7a09b5,functional_ui,platform_out_of_scope,/admin/plans,,projects/app/src/pages/admin/plans.tsx,out_of_scope
+R026,34d7a09b5,functional_ui,platform_out_of_scope,/admin/resources/app_template,,projects/app/src/pages/admin/resources/app_template.tsx,out_of_scope
+R027,34d7a09b5,functional_ui,platform_out_of_scope,/admin/resources/model,modelTab=config/channel/channel_log/account_model/status,projects/app/src/pages/admin/resources/model.tsx,out_of_scope
+R028,34d7a09b5,functional_ui,platform_out_of_scope,/admin/resources/tool,,projects/app/src/pages/admin/resources/tool.tsx,out_of_scope
+R029,34d7a09b5,functional_ui,platform_out_of_scope,/admin/settings/basic,,projects/app/src/pages/admin/settings/basic.tsx,out_of_scope
+R030,34d7a09b5,functional_ui,platform_out_of_scope,/admin/settings/feature,,projects/app/src/pages/admin/settings/feature.tsx,out_of_scope
+R031,34d7a09b5,functional_ui,platform_out_of_scope,/admin/settings/model,,projects/app/src/pages/admin/settings/model.tsx,out_of_scope
+R032,34d7a09b5,functional_ui,platform_out_of_scope,/admin/settings/pay,,projects/app/src/pages/admin/settings/pay.tsx,out_of_scope
+R033,34d7a09b5,functional_ui,platform_out_of_scope,/admin/settings/thirdParty,,projects/app/src/pages/admin/settings/thirdParty.tsx,out_of_scope
+R034,34d7a09b5,functional_ui,platform_out_of_scope,/admin/settings/user,,projects/app/src/pages/admin/settings/user.tsx,out_of_scope
+R035,34d7a09b5,functional_ui,platform_out_of_scope,/admin/teams,,projects/app/src/pages/admin/teams.tsx,out_of_scope
+R036,34d7a09b5,functional_ui,platform_out_of_scope,/admin/users,,projects/app/src/pages/admin/users.tsx,out_of_scope
+R037,34d7a09b5,functional_ui,tenant_or_public_candidate,/apidoc/devapi,,projects/app/src/pages/apidoc/devapi.tsx,source_inventory_only
+R038,34d7a09b5,functional_ui,tenant_or_public_candidate,/apidoc/systemopenapi,,projects/app/src/pages/apidoc/systemopenapi.tsx,source_inventory_only
+R039,34d7a09b5,functional_ui,tenant_or_public_candidate,/app/detail,appId;currentTab=appEdit/publish/logs;openSystemConfig;six editor types,projects/app/src/pages/app/detail/index.tsx,source_inventory_only
+R040,34d7a09b5,functional_ui,tenant_or_public_candidate,/chat,appId;pane=h/aa/ra/s;tab=h/d/l/f,projects/app/src/pages/chat/index.tsx,source_inventory_only
+R041,34d7a09b5,functional_ui,tenant_or_public_candidate,/chat/share,shareId;showHistory;showHead;hideMenu;showWorkorder;authentication;custom variables,projects/app/src/pages/chat/share.tsx,source_inventory_only
+R042,34d7a09b5,functional_ui,platform_out_of_scope,/config/tool/marketplace,search;tags;source;admin mode,projects/app/src/pages/config/tool/marketplace.tsx,out_of_scope
+R043,34d7a09b5,functional_ui,tenant_or_public_candidate,/dashboard/agent,parentId;type=simple/chatAgent/advanced;search;filters,projects/app/src/pages/dashboard/agent/index.tsx,source_inventory_only
+R044,34d7a09b5,functional_ui,tenant_or_public_candidate,/dashboard/create,parentId;appType=simple/chatAgent/advanced/plugin/toolSet/httpToolSet,projects/app/src/pages/dashboard/create/index.tsx,source_inventory_only
+R045,34d7a09b5,functional_ui,tenant_or_public_candidate,/dashboard/evaluation/create,,projects/app/src/pages/dashboard/evaluation/create.tsx,source_inventory_only
+R046,34d7a09b5,functional_ui,tenant_or_public_candidate,/dashboard/evaluation,,projects/app/src/pages/dashboard/evaluation/index.tsx,source_inventory_only
+R047,34d7a09b5,functional_ui,tenant_or_public_candidate,/dashboard/mcpServer,,projects/app/src/pages/dashboard/mcpServer/index.tsx,source_inventory_only
+R048,34d7a09b5,functional_ui,tenant_or_public_candidate,/dashboard/skill,parentId;search,projects/app/src/pages/dashboard/skill/index.tsx,source_inventory_only
+R049,34d7a09b5,functional_ui,tenant_or_public_candidate,/dashboard/systemTool,,projects/app/src/pages/dashboard/systemTool/index.tsx,source_inventory_only
+R050,34d7a09b5,functional_ui,tenant_or_public_candidate,/dashboard/templateMarket,parentId;categories;template details,projects/app/src/pages/dashboard/templateMarket/index.tsx,source_inventory_only
+R051,34d7a09b5,functional_ui,tenant_or_public_candidate,/dashboard/tool,parentId;type=plugin/toolSet/httpToolSet;search;filters,projects/app/src/pages/dashboard/tool/index.tsx,source_inventory_only
+R052,34d7a09b5,functional_ui,tenant_or_public_candidate,/dashboard/tool/marketplace,search;tags;source;installation state,projects/app/src/pages/dashboard/tool/marketplace.tsx,source_inventory_only
+R053,34d7a09b5,functional_ui,tenant_or_public_candidate,/dataset/detail,datasetId;currentTab=collectionCard/dataCard/test/info/import;parentId;collectionId;source=fileLocal/fileLink/fileCustom/externalFile/apiDataset/reTraining/imageDataset,projects/app/src/pages/dataset/detail/index.tsx,source_inventory_only
+R054,34d7a09b5,functional_ui,tenant_or_public_candidate,/dataset/list,parentId;dataset type;search,projects/app/src/pages/dataset/list/index.tsx,source_inventory_only
+R055,34d7a09b5,redirect_or_callback,process_reference,/,,projects/app/src/pages/index.tsx,source_inventory_only
+R056,34d7a09b5,redirect_or_callback,process_reference,/login/fastlogin,,projects/app/src/pages/login/fastlogin.tsx,source_inventory_only
+R057,34d7a09b5,functional_ui,tenant_or_public_candidate,/login,lastRoute;lastTmbId;configured login/register/recovery methods,projects/app/src/pages/login/index.tsx,source_inventory_only
+R058,34d7a09b5,redirect_or_callback,process_reference,/login/provider,,projects/app/src/pages/login/provider.tsx,source_inventory_only
+R059,34d7a09b5,functional_ui,tenant_or_public_candidate,/price,#standard;#extra;resumePurchase;monthly/yearly,projects/app/src/pages/price/index.tsx,source_inventory_only
+R060,34d7a09b5,functional_ui,tenant_or_public_candidate,/skill/detail,skillId;runtime state;file editor;versions,projects/app/src/pages/skill/detail.tsx,source_inventory_only
