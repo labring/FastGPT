@@ -1,3 +1,4 @@
+import { browserSession } from '@fastgpt/web/common/auth/session';
 import { GET, POST, PUT } from '@/web/common/api/request';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { UserUpdateParams } from '@/types/user';
@@ -107,7 +108,14 @@ export const getWXLoginResult = (params: WxLoginBodyType) =>
       maxQuantity: 1
     }
   });
-export const loginOut = () => GET({ url: '/support/user/account/loginout' });
+export const loginOut = async () => {
+  await browserSession.waitForRefresh();
+  return POST({
+    url: '/support/user/account/session/logout',
+    data: {},
+    config: { headers: browserSession.contextHeaders }
+  });
+};
 
 /* =====  password ===== */
 export const postFindPassword = ({

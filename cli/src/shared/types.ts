@@ -1,3 +1,4 @@
+import type { SessionLifecycle } from '@fastgpt/global/support/user/session/type';
 import pkg from '../../package.json';
 
 export type CliFormat = 'text' | 'json';
@@ -19,6 +20,10 @@ export type ResolvedCredential = {
   source: 'flag' | 'env' | 'profile';
   authType: 'token' | 'apikey';
   secret: string;
+  refreshToken?: string;
+  session?: SessionLifecycle;
+  localAccessExpiresAt?: number;
+  localRefreshExpiresAt?: number;
   kind: AuthCredentialKind | 'unknownApiKey';
   apiKeyType?: 'personal' | 'app';
   boundAppId?: string;

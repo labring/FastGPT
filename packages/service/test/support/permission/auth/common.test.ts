@@ -16,6 +16,7 @@ const { clearCookie, setCookie } = await vi.importActual<
 
 describe('token auth cancellation access', () => {
   const session = {
+    sessionId: 'user-1:token-1',
     userId: 'user-1',
     teamId: 'team-1',
     tmbId: 'tmb-1',
@@ -102,10 +103,9 @@ describe('auth cookie', () => {
 
     setCookie(response, 'test-token');
 
-    expect(setHeader).toHaveBeenCalledWith(
-      'Set-Cookie',
+    expect(setHeader).toHaveBeenCalledWith('Set-Cookie', [
       'fastgpt_token=test-token; Max-Age=604800; Path=/; HttpOnly; SameSite=Strict'
-    );
+    ]);
   });
 
   it('启用配置后为登录 Cookie 添加 Secure 属性', () => {
@@ -114,18 +114,17 @@ describe('auth cookie', () => {
 
     setCookie(response, 'test-token');
 
-    expect(setHeader).toHaveBeenCalledWith(
-      'Set-Cookie',
+    expect(setHeader).toHaveBeenCalledWith('Set-Cookie', [
       'fastgpt_token=test-token; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Strict'
-    );
+    ]);
   });
 
   it('同一模块按最新配置签发 Cookie，不需要重新加载模块', () => {
-    const { response, setHeader } = createResponse();
     for (const secure of [false, true, false]) {
+      const { response } = createResponse();
       getTestInstanceConfig().security.authCookieSecure = secure;
       setCookie(response, 'test-token');
-      const value = String(setHeader.mock.lastCall?.[1] ?? '');
+      const value = String(response.getHeader('Set-Cookie') ?? '');
       expect(value.includes('; Secure;')).toBe(secure);
     }
   });
@@ -138,7 +137,9 @@ describe('auth cookie', () => {
 
     expect(setHeader).toHaveBeenCalledWith(
       'Set-Cookie',
-      'fastgpt_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict'
+      expect.arrayContaining([
+        'fastgpt_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict'
+      ])
     );
   });
 });

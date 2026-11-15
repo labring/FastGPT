@@ -219,7 +219,18 @@ export const serviceEnv = createEnv({
     NEXT_PUBLIC_BASE_URL: z.string().default(''),
 
     //==================== 安全配置 ====================
-
+    AUTH_DUAL_TOKEN_ENABLED: BoolSchema.default(true).meta({
+      description: '为新登录签发 Access / Refresh；关闭时仍兼容读取已签发的双 Token 会话'
+    }),
+    AUTH_ACCESS_TTL_SECONDS: IntSchema.min(120)
+      .default(900)
+      .meta({ description: 'Access 有效秒数，至少覆盖预刷新与幂等窗口（各 60 秒）' }),
+    AUTH_REFRESH_TTL_SECONDS: IntSchema.min(1)
+      .default(604800)
+      .meta({ description: '会话成功续约后的有效秒数' }),
+    AUTH_SESSION_ABSOLUTE_TTL_SECONDS: IntSchema.min(1)
+      .default(2592000)
+      .meta({ description: '首次登录后的绝对有效秒数，续约不推迟' }),
     TRUSTED_PROXY_ENABLE: BoolSchema.default(false).meta({
       description:
         '是否启用可信反向代理客户端 IP 校验；关闭时兼容旧逻辑，直接信任 X-Forwarded-For/X-Real-IP'
