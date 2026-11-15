@@ -205,6 +205,7 @@ export function createServerConnectivityCheck(): DoctorCheck {
       }
       const client = ctx.createHttpClient({
         baseUrl: ctx.resolved.baseUrl,
+        profileBaseUrl: ctx.resolved.profile?.baseUrl,
         profileName:
           ctx.resolved.credential?.source === 'profile' ? ctx.resolved.profileName : undefined,
         insecure: ctx.global.insecure,
@@ -245,6 +246,7 @@ export function createIdentityProbeCheck(): DoctorCheck {
       }
       const client = ctx.createHttpClient({
         baseUrl: ctx.resolved.baseUrl,
+        profileBaseUrl: ctx.resolved.profile?.baseUrl,
         profileName:
           ctx.resolved.credential?.source === 'profile' ? ctx.resolved.profileName : undefined,
         insecure: ctx.global.insecure,

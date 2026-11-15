@@ -93,6 +93,7 @@ export type HttpClientFactory = (params: {
   insecure: boolean;
   caCertPath?: string;
   profileName?: string;
+  profileBaseUrl?: string;
 }) => FastGptHttpClient;
 
 function getRuntimeTag(): string {
