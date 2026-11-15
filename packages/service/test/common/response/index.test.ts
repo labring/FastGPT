@@ -664,12 +664,12 @@ describe('getSseErrorResponse logging', () => {
     expect(logger.info).not.toHaveBeenCalled();
   });
 
-  it('keeps specified SSE error fields including httpStatus consistent with OpenAPI examples', () => {
+  it('keeps specified SSE error fields including httpStatus consistent without clearing newer session cookies', () => {
     const authError = new UserError(ERROR_ENUM.unAuthorization);
     const authResponse = getSseErrorResponse(authError);
 
     expect(JSON.parse(authResponse.data)).toEqual(ERROR_RESPONSE[ERROR_ENUM.unAuthorization]);
-    expect(authResponse.shouldClearCookie).toBe(true);
+    expect(authResponse.shouldClearCookie).toBe(false);
     expect(logger.error).not.toHaveBeenCalled();
 
     const initError = new UserError(SandboxErrEnum.agentSandboxInitializing);

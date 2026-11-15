@@ -364,22 +364,19 @@ describe('createWorkflowStreamResponseContext', () => {
     {
       name: 'expired authentication',
       stream: true,
-      error: ERROR_ENUM.unAuthorization,
-      clearsCookie: true
+      error: ERROR_ENUM.unAuthorization
     },
     {
       name: 'ordinary stream error',
       stream: true,
-      error: new Error('stream failed'),
-      clearsCookie: false
+      error: new Error('stream failed')
     },
     {
       name: 'non-stream error',
       stream: false,
-      error: new Error('json response path'),
-      clearsCookie: false
+      error: new Error('json response path')
     }
-  ])('routes $name without clearing unrelated cookies', async ({ stream, error, clearsCookie }) => {
+  ])('routes $name without clearing session cookies', async ({ stream, error }) => {
     const context = await createContext({
       req: createReq(stream ? {} : { [STREAM_RESUME_REQUEST_HEADER]: 'true' }),
       stream
@@ -387,7 +384,7 @@ describe('createWorkflowStreamResponseContext', () => {
 
     context.writeStreamError(error);
 
-    expect(clearCookieMock).toHaveBeenCalledTimes(clearsCookie ? 1 : 0);
+    expect(clearCookieMock).not.toHaveBeenCalled();
     expect(vi.mocked(responseWrite).mock.calls).toEqual(
       stream
         ? [

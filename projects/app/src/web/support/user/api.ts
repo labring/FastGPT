@@ -109,11 +109,13 @@ export const getWXLoginResult = (params: WxLoginBodyType) =>
     }
   });
 export const loginOut = async () => {
+  // 等待期间可能完成另一账号的登录，退出始终绑定点击时的原上下文。
+  const contextHeaders = browserSession.contextHeaders;
   await browserSession.waitForRefresh();
   return POST({
     url: '/support/user/account/session/logout',
     data: {},
-    config: { headers: browserSession.contextHeaders }
+    config: { headers: contextHeaders }
   });
 };
 
