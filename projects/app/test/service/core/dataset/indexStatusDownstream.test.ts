@@ -11,7 +11,6 @@ import {
   type DatasetDataStoredIndexStatus
 } from '@fastgpt/global/core/dataset/data/constants';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
@@ -43,12 +42,10 @@ const createContext = async () => {
 
   const createData = async ({
     indexStatus,
-    text,
-    withFullText = false
+    text
   }: {
     indexStatus?: DatasetDataStoredIndexStatus;
     text: string;
-    withFullText?: boolean;
   }) => {
     const data = await MongoDatasetData.create({
       teamId: root.teamId,
@@ -59,15 +56,6 @@ const createContext = async () => {
       indexes: [],
       ...(indexStatus && { indexStatus })
     });
-    if (withFullText) {
-      await MongoDatasetDataText.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        collectionId: collection._id,
-        dataId: data._id,
-        fullTextToken: text
-      });
-    }
     return data;
   };
 
@@ -113,7 +101,6 @@ describe('indexStatus downstream contracts', () => {
     expect(await MongoDatasetData.findById(result.dataIds[0]).lean()).toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.index
     });
-    expect(await MongoDatasetDataText.countDocuments({ dataId: result.dataIds[0] })).toBe(0);
   });
 
   it('rolls back appended indexes, QA and the training bill with the caller transaction', async () => {
@@ -162,8 +149,7 @@ describe('indexStatus downstream contracts', () => {
     const { root, dataset, collection, createData } = await createContext();
     await createData({
       text: 'pending chunk',
-      indexStatus: DatasetDataIndexStageEnum.index,
-      withFullText: true
+      indexStatus: DatasetDataIndexStageEnum.index
     });
     await datasetQaTrainingService.createMany({
       items: [
@@ -190,6 +176,5 @@ describe('indexStatus downstream contracts', () => {
 
     expect(await MongoDatasetData.countDocuments({ collectionId: collection._id })).toBe(0);
     expect(await datasetQaTrainingService.count({ collectionId: String(collection._id) })).toBe(0);
-    expect(await MongoDatasetDataText.countDocuments({ collectionId: collection._id })).toBe(0);
   });
 });

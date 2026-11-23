@@ -58,6 +58,24 @@ If you have neither legacy jobs nor chunks to migrate, run the same task directl
 - **Dedicated Plugin database and callback URL**: Docker Compose templates point `fastgpt-plugin`’s `MONGODB_URI` to a separate `fastgpt-plugin` database, explicitly set `DB_MAX_LINK=100` to avoid sharing collections with the main database, add `FASTGPT_BASE_URL=http://fastgpt-app:3000`, and depend on `fastgpt-mongo` health. Custom deployments should configure a main service URL reachable from the Plugin container; if `401` errors appear during file upload callbacks, check this address first, update it, recreate the Plugin container, and retry the Tool. Before replacing an existing deployment’s template, preserve its dedicated Plugin database connection, or back up and migrate existing Plugin data before switching databases.
 - **Agent Sandbox template and health check updates**: Compose templates upgrade OpenSandbox Server to `release-1.2.1` and map `host.docker.internal:host-gateway` so it can reach sandbox ports published on the host (add this mapping to `extra_hosts` on `fastgpt-opensandbox-server` in custom Compose deployments using this hostname). `fastgpt-agent-sandbox-proxy` adds `FASTGPT_APP_REQUEST_TIMEOUT_SECS=60`. Health checks for `fastgpt-code-sandbox`, `fastgpt-opensandbox-server`, and `fastgpt-volume-manager` now use built-in `node` or `python` commands, and the static `deploy/k8s/volume-manager.yaml` manifest has been removed (see [OpenSandbox Configuration](/en/self-host/config/sandbox/opensandbox) for Kubernetes volume management).
 
+> **Before upgrading a deployment that uses a SQL vector store**
+>
+> To keep full-text search available during the upgrade, set `TMP_MIGRATE_FULL_TEXT=true` on every App, Pro, and standalone indexing process before starting the first 4.18.0 instance.
+>
+> With the variable unset, instances read and write full-text data directly in SQL. Before migration completes, both full-text and hybrid search can fail or miss historical full-text matches.
+
+### Full-text search migration for SQL vector stores
+
+On PostgreSQL, OceanBase, SeekDB, and openGauss deployments, compatibility mode keeps full-text reads on MongoDB and writes to both stores during the upgrade, including while the manual migration is pending or has failed. Milvus and Zilliz keep their existing full-text search.
+
+1. Upgrade every instance and let legacy indexing jobs finish. On PostgreSQL, install and preload a `pg_search` extension compatible with your PostgreSQL version. The migration selects the index syntax based on the extension version and validates both the index and the search results. For other vector stores, use OceanBase 4.3.5.1 or later in MySQL mode, SeekDB 1.0.1 or later, or openGauss 7.0.x RC2 or later with DataVec BM25. If your image lacks full-text support, keep compatibility mode enabled until the database meets these requirements.
+2. In the Admin Console, open **System upgrade**, run **Migrate SQL vector full-text search**, and wait for the backfill and search validation to pass. When a vector row is confirmed missing, the migration calls the Dataset's embedding model to rebuild the vector and full-text tokens. It replaces only the missing vector references and skips FastGPT point checks and deductions. On PostgreSQL, the migration reuses an existing valid index and allows writes during backfill and validation.
+   - With `pg_search` 0.26.0 or later, the full-text index builds online. Use one of these versions if writes must continue during the build.
+   - With earlier versions, vector table writes wait while PostgreSQL first builds or rebuilds the index. Search remains available. Writes in compatibility mode also wait and can time out before acquiring the lock. The PostgreSQL client's query timeout is 60 seconds. Schedule the migration during off-peak hours. To avoid write timeouts, pause all Dataset vector writes and let in-flight writes finish before starting or retrying the migration. You can resume writes when **Prepare full-text schema and index** completes.
+3. After the migration succeeds, schedule a cutover window for the whole deployment. Pause writes and let in-flight requests finish, then remove `TMP_MIGRATE_FULL_TEXT` from every affected process and restart them. Resume writes once all instances use native SQL full-text search. As long as the variable is `true`, reads stay on MongoDB and both stores receive writes even after the migration succeeds.
+
+Before restoring MongoDB full-text search, check the legacy index and reconcile any additions, updates, and deletions made while compatibility mode was off.
+
 ### Configuration changes
 
 <Alert icon="💡" context="info">
@@ -78,7 +96,7 @@ If you have neither legacy jobs nor chunks to migrate, run the same task directl
 
 ### Upgrade scripts
 
-Items 1–7 and 11 run automatically. Items 8–10 and 12 are manual tasks (`manual: true`) that an administrator must trigger from **Admin Console → System Upgrade** after verifying the prerequisites.
+Items 1–7 and 11 run automatically. Items 8–10 and 12 are manual tasks (`manual: true`) that an administrator must trigger from **Admin Console → System Upgrade** after verifying the prerequisites. Follow the manual steps above for SQL vector full-text search.
 
 1. Added **Migrate system configuration** (`20261116_migrate_system_configs`), which runs automatically at startup and blocks App business startup until it succeeds. It imports legacy settings, fills missing fields, and encrypts managed secrets while preserving admin values, explicit clears, Licenses, and instance identity; original legacy configuration data is retained. The migration preserves legacy values that fail the new save rules and logs the affected fields. Admins can correct them after upgrading. External file links and cross-origin access remain restricted if the security configuration is damaged. The task reruns idempotently from the beginning. On failure, correct the issue using the logs, restart the node holding the lease, and wait for the lease to expire so the task can retry automatically.
 2. Added **Initialize Dataset vector indexes** (`20261022_initialize_dataset_vector_indexes`), which runs automatically in the background after startup for PostgreSQL without blocking the App: it first verifies and drops the legacy global `vector_index` online, then counts vectors in active Datasets in batches and queues index maintenance jobs. A successful migration means counting and queueing are complete; index builds continue in a globally serial queue. If cleanup or scanning fails, resolve the issue and retry from the upgrade management page to resume from the saved checkpoint. A custom index with the same name but a different definition is preserved and causes an error.
