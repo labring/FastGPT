@@ -1,5 +1,5 @@
 import { getLogger, LogCategories } from '../logger';
-import type { Model, mongo } from 'mongoose';
+import type { Model } from 'mongoose';
 import { getDeprecatedIndexes, type DeprecatedMongoIndexDefinition } from './schemaIndexes';
 
 const defaultLogger = getLogger(LogCategories.INFRA.MONGO);
@@ -63,8 +63,6 @@ export type MongoIndexCleanupSummary = {
 
 type SyncModelIndexesParams = {
   model: Model<any>;
-  /** 单独在后台构建的索引由调用方负责，仍在 Schema 中声明。 */
-  deferredIndexNames?: readonly string[];
   logger?: MongoIndexLogger;
   /**
    * 是否执行废弃索引删除；未显式传入时读取 `MONGO_DEPRECATE_INDEX` 环境变量（默认 `true`，
@@ -142,7 +140,6 @@ export class MongoIndexManager {
 
   private static async syncModelIndexesInner({
     model,
-    deferredIndexNames,
     logger = defaultLogger,
     applyDeprecatedCleanup
   }: SyncModelIndexesParams): Promise<MongoIndexSyncResult> {
@@ -155,20 +152,7 @@ export class MongoIndexManager {
       });
     }
 
-    if (deferredIndexNames?.length) {
-      for (const [key, options] of model.schema.indexes()) {
-        if (options?.name && deferredIndexNames.includes(options.name)) continue;
-        const { unique, ...indexOptions } = options ?? {};
-        await model.collection.createIndex(key as mongo.IndexSpecification, {
-          ...indexOptions,
-          // 驱动会把显式 undefined 序列化为 null，MongoDB 只接受布尔值或省略。
-          ...(unique !== undefined && { unique: Array.isArray(unique) ? unique[0] : unique }),
-          background: true
-        });
-      }
-    } else {
-      await model.createIndexes({ background: true });
-    }
+    await model.createIndexes({ background: true });
 
     const cleanupReport = await MongoIndexManager.cleanupModelDeprecatedIndexes({
       model,
