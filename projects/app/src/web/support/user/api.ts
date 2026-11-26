@@ -174,6 +174,3 @@ export const getSearchMembersOrgsGroups = (
     params: { searchKey, ...options },
     config: { maxQuantity: 1 }
   });
-
-export const ExportMembers = () =>
-  GET<{ csv: string }>({ url: '/proApi/support/user/team/member/export' });
