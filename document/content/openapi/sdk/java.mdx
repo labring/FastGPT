@@ -1,0 +1,387 @@
+---
+title: Java SDK
+description: 使用 FastGPT 官方 Java 17 SDK 调用 System OpenAPI，支持同步与异步客户端、SSE 流式对话、交互续跑与自动分页。
+---
+
+import { ApiReferenceNotice } from '@/components/docs/ApiReferenceNotice';
+import { Alert } from '@/components/docs/Alert';
+
+<ApiReferenceNotice />
+
+**版本适配：Java 17 LTS 及以上，对应 FastGPT System OpenAPI。**
+
+`io.github.fastgpt-apps:fastgpt-sdk`（Java 包名 `cn.fastgpt.sdk.*`）是 FastGPT 官方维护的 Java SDK。运行时基于 JDK 17 标准库 `java.net.http.HttpClient`，仅依赖单一编译期（`api`）传递依赖 `com.fasterxml.jackson.core:jackson-databind`（`2.18.3`），同时提供同步客户端 `FastGPTClient` 与基于 `CompletableFuture` 的异步客户端 `FastGPTAsyncClient`。模型与服务树由 System OpenAPI IR 确定性生成，覆盖 47 个 System OpenAPI 接口与双模态流式对话。
+
+<Alert context="info">
+
+如果只需要以 OpenAI 兼容协议接入基础对话接口，可直接使用兼容 OpenAI 的客户端，参见 [API 快速入门](/zh-CN/openapi/intro)；在 Java 后端服务中集成完整对话流、工作流交互、知识库文档处理、批量归档下载与应用日志时，推荐使用本官方 SDK。
+
+</Alert>
+
+## 安装与环境要求
+
+- 运行环境：**Java 17（LTS）及以上**
+- 运行时依赖：`com.fasterxml.jackson.core:jackson-databind:2.18.3`（无 SLF4J 等日志门面强制依赖）
+- Maven Central 坐标：`io.github.fastgpt-apps:fastgpt-sdk:0.1.0-beta.1`（代码包路径为 `cn.fastgpt.sdk.*`）
+
+当前 Beta 版本已发布至 Maven Central，可在 Gradle（Kotlin DSL）或 Maven 中直接引入：
+
+```kotlin
+// build.gradle.kts
+dependencies {
+  implementation("io.github.fastgpt-apps:fastgpt-sdk:0.1.0-beta.1")
+}
+```
+
+```xml
+<!-- pom.xml -->
+<dependency>
+  <groupId>io.github.fastgpt-apps</groupId>
+  <artifactId>fastgpt-sdk</artifactId>
+  <version>0.1.0-beta.1</version>
+</dependency>
+```
+
+SDK 支持以下环境变量回退：
+
+| 环境变量           | 说明                                                  | 默认值 / 行为                                                             |
+| ------------------ | ----------------------------------------------------- | ------------------------------------------------------------------------- |
+| `FASTGPT_BASE_URL` | FastGPT 服务地址（可带或不带 `/api`，SDK 自动归一化） | 未传入 `baseUrl` 时读取，回退为 `https://cloud.fastgpt.cn`                |
+| `FASTGPT_API_KEY`  | 个人 API Key 或应用 Key                               | 未通过 `apiKey` / `apiKeyProvider` / `RequestOptions.apiKey()` 指定时读取 |
+| `FASTGPT_APP_ID`   | 默认应用 ID                                           | 可由调用方通过 `System.getenv("FASTGPT_APP_ID")` 传给 `defaultAppId(...)` |
+
+## 快速开始与鉴权
+
+### 同步客户端（`FastGPTClient`）
+
+`FastGPTClient` 实现 `AutoCloseable`，建议配合 `try-with-resources` 使用并在退出时释放内部异步执行器与超时调度线程。
+
+```java
+import cn.fastgpt.sdk.FastGPTClient;
+import cn.fastgpt.sdk.generated.models.ChatCompletionsV2Params;
+import cn.fastgpt.sdk.generated.models.ChatMessage;
+import java.util.List;
+
+try (FastGPTClient client = FastGPTClient.builder()
+    .apiKey(System.getenv("FASTGPT_API_KEY"))
+    .defaultAppId(System.getenv("FASTGPT_APP_ID")) // 使用应用 API Key 时可省略
+    .build()) {
+  var completion = client.chat().completionsV2(
+      ChatCompletionsV2Params.builder()
+          .chatId("chat_001")
+          .messages(List.of(ChatMessage.user("请总结今天的发布说明。")))
+          .build());
+  System.out.println(completion.choices().get(0).message().content().text());
+}
+```
+
+### 异步客户端（`FastGPTAsyncClient`）
+
+`FastGPTAsyncClient` 同样实现 `AutoCloseable`，所有请求返回标准 `CompletableFuture<T>`（也可用 `client.async()` 派生共享配置）。
+
+```java
+import cn.fastgpt.sdk.FastGPTAsyncClient;
+import cn.fastgpt.sdk.generated.models.ChatCompletionsV2Params;
+import cn.fastgpt.sdk.generated.models.ChatMessage;
+import java.util.List;
+
+try (FastGPTAsyncClient asyncClient = FastGPTAsyncClient.builder()
+    .apiKey(System.getenv("FASTGPT_API_KEY"))
+    .defaultAppId(System.getenv("FASTGPT_APP_ID"))
+    .build()) {
+  var completion = asyncClient.chat().completionsV2(
+      ChatCompletionsV2Params.builder()
+          .chatId("chat_001")
+          .messages(List.of(ChatMessage.user("请总结今天的发布说明。")))
+          .build()).join();
+  System.out.println(completion.choices().get(0).message().content().text());
+}
+```
+
+### 个人密钥与应用 Key
+
+- **应用 API Key（v4.18.0+）**：在服务端固定绑定单个应用，调用对话、对话管理与应用日志（`apps().logs()`）接口时可省略 `defaultAppId`；`datasets()` 与 `models().catalog()` 仅接受个人密钥。
+- **个人 API Key**：可访问创建成员有权限的全部 System OpenAPI 资源（含 `datasets()`、`apps().logs()` 与 `models().catalog()`）；调用特定应用的对话与日志接口时，可通过 `defaultAppId(...)` 设置默认应用，或在单次请求中通过参数 Builder / `RequestOptions` 切换目标应用；`models().list()` 返回公开系统模型列表，不依赖密钥。
+- **动态密钥轮转**：通过 `.apiKeyProvider(() -> tokenStore.getToken())` 每次发请求前实时解析最新凭据。
+
+### 常用客户端配置项（`FastGPTClientOptions.Builder`）
+
+| Builder 方法               | 类型               | 默认值                                           | 说明                                                                           |
+| -------------------------- | ------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------ |
+| `baseUrl(url)`             | `String`           | `FASTGPT_BASE_URL` 或 `https://cloud.fastgpt.cn` | FastGPT 服务基址，自动规范化 `/api`                                            |
+| `apiKey(key)`              | `String`           | `FASTGPT_API_KEY`                                | 静态 API Key                                                                   |
+| `apiKeyProvider(supplier)` | `Supplier<String>` | `null`                                           | 每次请求动态解析凭据                                                           |
+| `defaultAppId(appId)`      | `String`           | `null`                                           | 自动注入应用级接口所需的 `appId`                                               |
+| `identity(identity)`       | `Identity`         | `null`                                           | 默认终端用户身份（`Identity.customUid` 或 `Identity.authProxy`）               |
+| `timeout(duration)`        | `Duration`         | `Duration.ofSeconds(60)`                         | 非流式覆盖完整响应体；SSE 与二进制下载仅限制握手阶段（`ZERO` 可关闭超时限制）  |
+| `maxRetries(n)`            | `int`              | `2`                                              | 幂等 `GET` 请求在 `408` / `429` / `502` / `503` / `504` 或网络瞬断时的重试次数 |
+| `defaultHeader(k, v)`      | `String, String`   | 无                                               | 追加默认 HTTP 请求头                                                           |
+| `httpClient(client)`       | `HttpClient`       | 内置 `HttpClient`                                | 注入自定义共享 `java.net.http.HttpClient`                                      |
+| `hooks(hooks)`             | `FastGPTHooks`     | `FastGPTHooks.empty()`                           | 注册请求、响应与错误观测回调                                                   |
+
+## 身份隔离、派生客户端与单次请求覆盖
+
+### 终端用户隔离与 `withOptions`
+
+后端服务推荐维护单个长生命周期 `FastGPTClient`，按用户请求传入 `RequestOptions.builder().identity(...)` 注入身份上下文；如需修改默认配置，可通过 `withOptions(...)` 派生独立客户端（即使注入了共享的自定义 `HttpClient`，派生实例仍各自持有独立的内部执行器与超时调度器，仍需配合 `try-with-resources` 释放）：
+
+```java
+import cn.fastgpt.sdk.AuthProxy;
+import cn.fastgpt.sdk.Identity;
+import cn.fastgpt.sdk.RequestOptions;
+import cn.fastgpt.sdk.generated.models.ChatHistoriesListParams;
+
+// 1. 应用 Key 或个人 Key 场景：通过 RequestOptions 按请求传递 customUid
+var histories = client.chat().histories().list(
+    ChatHistoriesListParams.builder().pageSize(20L).build(),
+    RequestOptions.builder()
+        .identity(Identity.customUid("tenant-01:user-42"))
+        .build());
+
+// 2. 团队所有者开启身份代理后的个人 Key 场景：使用 AuthProxy 代理团队成员
+try (var memberClient = client.withOptions(opts ->
+    opts.identity(Identity.authProxy(AuthProxy.byUsername("alice"))))) {
+  var memberHistories = memberClient.chat().histories().list(
+      ChatHistoriesListParams.builder().pageSize(20L).build());
+}
+```
+
+`Identity.customUid(...)` 与 `Identity.authProxy(...)` 严格互斥，身份代理规则参见 [身份代理机制](/zh-CN/openapi/identity-proxy)。
+
+### 单次请求覆盖（`RequestOptions`）
+
+所有同步与异步方法均提供重载版本接收 `RequestOptions`，用于在单次调用覆盖 `apiKey`、`timeout`、`maxRetries`、`headers`、`appId`、`identity` 或注册 `onRawResponse(...)` 获取响应头与状态码：
+
+```java
+import cn.fastgpt.sdk.RawResponse;
+import cn.fastgpt.sdk.RequestOptions;
+import cn.fastgpt.sdk.generated.models.ChatCompletionsV2Params;
+import cn.fastgpt.sdk.generated.models.ChatMessage;
+import cn.fastgpt.sdk.generated.models.DatasetsDetailParams;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+AtomicReference<RawResponse> rawRef = new AtomicReference<>();
+
+// 不支持身份隔离的端点（如 datasets().detail()）请勿传入 identity
+var detail = client.datasets().detail(
+    DatasetsDetailParams.builder().id("68ad85a7463006c963799a05").build(),
+    RequestOptions.builder()
+        .apiKey(System.getenv("FASTGPT_PERSONAL_KEY"))
+        .timeout(Duration.ofSeconds(10))
+        .maxRetries(0)
+        .onRawResponse(rawRef::set)
+        .build());
+System.out.println(detail.name() + " status=" + rawRef.get().statusCode());
+
+// 在支持身份的对话接口中按请求覆盖 identity；使用个人 Key 时也可切换 appId
+var reply = client.chat().completionsV2(
+    ChatCompletionsV2Params.builder()
+        .chatId("chat_001")
+        .messages(List.of(ChatMessage.user("Hello")))
+        .build(),
+    RequestOptions.builder()
+        .appId("68ad85a7463006c963799a01") // 仅个人 API Key 可切换应用；应用 Key 请省略
+        .identity(Identity.customUid("tenant-01:user-42"))
+        .build());
+```
+
+## 三态可选字段（`JsonField<T>`）与资源目录
+
+### 三态字段 `JsonField<T>`
+
+请求参数模型内部统一采用 `JsonField<T>` 表达“未传字段（JSON 省略）”、“显式 `null`（如清空父级 ID）”与“显式零值（`false`、`0`、`""`）”三种状态，Builder 提供语义化方法避免 `null` 重载歧义：
+
+- **省略不传**：默认状态（`JsonField.ofMissing()`）。
+- **显式赋值**：调用 `.trainingType("chunk")` 或 `.parentId("...")`。
+- **显式传递 JSON `null`**：调用 `.parentIdNull()`（即 `JsonField.ofNull()`），或使用 `.omitParentId()` 恢复为未传。
+- **查询 Map 参数中的显式 `null`**：工作流 `variables` / `Map<String, Object>` 中的 `null` 值会在请求序列化和 SSE `UpdateVariables` 解析中完整保留，不会被静默丢弃。
+
+### 资源目录
+
+| 服务入口            | 覆盖能力                                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `client.chat()`     | `completionsV2`、`completionsV2Stream`、`stop`、交互续跑 `interactive()`，以及 `histories()`、`records()`、`feedbacks()` |
+| `client.datasets()` | 知识库管理、`search` 检索、`collections()`（本地文件、链接、文本、批量归档下载等）与 `data()` 分块管理                   |
+| `client.apps()`     | `apps().logs()` 应用对话日志游标搜索（`search` / `searchAutoPaging`）、图表与用户统计                                    |
+| `client.models()`   | 公开系统模型 `list()`（无需密钥）、模型目录 `catalog()`（需个人密钥）与 `summary()` 摘要                                 |
+
+## 对话补全与 SSE 流式响应
+
+`/v2/chat/completions` 在 Java SDK 中拆分为非流式 `completionsV2` 与流式 `completionsV2Stream` 两个方法；`ChatStream` 实现 `Iterable<ChatSseEvent>` 与 `AutoCloseable`，可直接在 `try-with-resources` 中使用增强 `for` 循环读取强类型密封事件：
+
+```java
+import cn.fastgpt.sdk.generated.models.ChatCompletionsV2Params;
+import cn.fastgpt.sdk.generated.models.ChatMessage;
+import cn.fastgpt.sdk.sse.ChatSseEvent;
+import cn.fastgpt.sdk.sse.ChatStream;
+import cn.fastgpt.sdk.sse.ChatStreamFinalResult;
+import java.util.List;
+
+var params = ChatCompletionsV2Params.builder()
+    .chatId("chat_001")
+    .messages(List.of(ChatMessage.user("请总结今天的工作流日志。")))
+    .detail(true)
+    .build();
+
+try (ChatStream stream = client.chat().completionsV2Stream(params)) {
+  for (ChatSseEvent event : stream) {
+    if (event instanceof ChatSseEvent.Answer ans) {
+      System.out.print(ans.textDelta());
+    } else if (event instanceof ChatSseEvent.FlowNodeStatus node) {
+      System.out.printf("%n[节点] %s (%s)%n", node.name(), node.status());
+    }
+  }
+  ChatStreamFinalResult summary = stream.finalResult();
+  System.out.printf("%nTitle=%s Quotes=%d%n", summary.chatTitle(), summary.quotes().size());
+}
+```
+
+- 在异步调用场景中，若通过 `CompletableFuture<ChatStream>` 调用 `.cancel(true)` 中止请求，SDK 会立即关闭底层连接并销毁未认领流，避免触发延迟回调或连接泄漏。
+- 若流未收到结束标记 `[DONE]` 即提前断开，消费结束后将抛出 `FastGPTNetworkException`；若服务端在 HTTP 200 下返回 JSON 业务错误（如 `chatIsGenerating`），SDK 会在交付流前直接映射为对应的 `FastGPTConflictException`。
+
+## 工作流交互节点续跑
+
+`client.chat().interactive()` 提供人工选择与表单填写节点的识别、嵌套解包及续跑助手方法（协议详情参见 [交互与变量](/zh-CN/openapi/interactive-and-variables)）：
+
+```java
+import cn.fastgpt.sdk.interactive.InteractivePayload;
+import cn.fastgpt.sdk.interactive.ReplyUserFormParams;
+import cn.fastgpt.sdk.interactive.ReplyUserSelectParams;
+import java.util.Map;
+
+if (client.chat().interactive().isInteractivePending(summary)) {
+  InteractivePayload outer = client.chat().interactive().extractInteractive(summary);
+  InteractivePayload prompt = client.chat().interactive().unwrapInteractive(outer);
+
+  if (prompt.isUserSelect()) {
+    var resumed = client.chat().interactive().replyUserSelect(
+        ReplyUserSelectParams.builder()
+            .chatId("chat_001")
+            .value(prompt.userSelect().userSelectOptions().get(0).value())
+            .build());
+    System.out.println(resumed.choices().get(0).message().content().text());
+  } else if (prompt.isUserInput()) {
+    var resumed = client.chat().interactive().replyUserForm(
+        ReplyUserFormParams.builder()
+            .chatId("chat_001")
+            .values(Map.of("project", "FastGPT", "priority", "P0"))
+            .build());
+    System.out.println(resumed.choices().get(0).message().content().text());
+  }
+}
+```
+
+异步客户端可通过 `asyncClient.chat().interactive()` 发起异步续跑调用。
+
+## 知识库上传、归档下载与自动分页
+
+### 流式 Multipart 文件上传
+
+`FileUpload.ofPath(...)` 与 `FileUpload.ofStream(...)` 采用分段流式编码直接发送至传输层，避免将大文件整块缓冲到堆内存；对于不可重放的一次性 `InputStream` 来源，即使开启重试配置，SDK 也会在运行时强制关闭重试：
+
+```java
+import cn.fastgpt.sdk.FileUpload;
+import cn.fastgpt.sdk.generated.models.DatasetsCollectionsCreateByLocalFileParams;
+import java.nio.file.Path;
+
+var created = client.datasets().collections().createByLocalFile(
+    DatasetsCollectionsCreateByLocalFileParams.builder()
+        .datasetId("68ad85a7463006c963799a05")
+        .trainingType("chunk")
+        .file(FileUpload.ofPath(Path.of("handbook.md")))
+        .parentIdNull() // 显式传递 null
+        .build());
+```
+
+### 流式归档下载（`BinaryStream`）
+
+`batchDownload` 返回实现 `AutoCloseable` 的 `BinaryStream`。在未注入自定义 `HttpClient` 的默认配置下，SDK 直接走单次 HTTP/1.1 传输（`retryable = false`，在连接、TLS 与响应头阶段共享单一绝对握手期限，握手完成后解除正文读超时限制）流式写入磁盘，避免消耗一次性下载凭证；若调用方注入了自定义 `HttpClient`，SDK 仍会禁用自身重试，但底层连接栈的重放行为由所注入的 `HttpClient` 决定：
+
+```java
+import cn.fastgpt.sdk.BinaryStream;
+import cn.fastgpt.sdk.generated.models.DatasetsCollectionsBatchDownloadParams;
+import cn.fastgpt.sdk.generated.models.DatasetsCollectionsGetDownloadTicketParams;
+import java.nio.file.Path;
+import java.util.List;
+
+var ticketRes = client.datasets().collections().getDownloadTicket(
+    DatasetsCollectionsGetDownloadTicketParams.builder()
+        .datasetId("68ad85a7463006c963799a05")
+        .collectionIds(List.of(created.collectionId()))
+        .build());
+
+try (BinaryStream archive = client.datasets().collections().batchDownload(
+    DatasetsCollectionsBatchDownloadParams.builder()
+        .ticket(ticketRes.ticket())
+        .build())) {
+  archive.writeTo(Path.of("collections.zip"));
+}
+```
+
+### 自动分页（`AutoPager<T>`）
+
+支持 `offset`、`pageNum` 与游标 `cursor` 的列表与搜索接口均提供 `*AutoPaging` 方法，可通过 `PagerOptions` 限制 `pageSize`、`maxPages`、`maxItems` 及单页 `requestOptions`，并直接用于 `for-each`、`.pages()`、`.stream()` 或 `.collect()`：
+
+```java
+import cn.fastgpt.sdk.generated.models.AppsLogsSearchParams;
+import cn.fastgpt.sdk.generated.models.DatasetsDataListParams;
+import cn.fastgpt.sdk.pagination.PagerOptions;
+
+// 1. Offset 自动分页遍历集合分块
+for (var chunk : client.datasets().data().listAutoPaging(
+    DatasetsDataListParams.builder().collectionId(created.collectionId()).build(),
+    PagerOptions.builder().pageSize(50).maxItems(500).build())) {
+  System.out.println(chunk.id_() + ": " + chunk.q());
+}
+
+// 2. Cursor 自动分页拉取应用对话日志（POST /core/app/logs/search）
+var logs = client.apps().logs().searchAutoPaging(
+    AppsLogsSearchParams.builder()
+        .dateStart("2026-01-01T00:00:00.000Z")
+        .dateEnd("2026-01-31T23:59:59.999Z")
+        .build(),
+    PagerOptions.builder().maxPages(5).build()).collect();
+logs.forEach(item -> System.out.println(item.chatId() + " " + item.title()));
+```
+
+## 可观测性与异常体系
+
+### `FastGPTHooks` 与自动脱敏
+
+通过 `FastGPTHooks` 可挂载 `onRequest`、`onResponse` 与 `onError` 观测回调。SDK 会自动脱敏异常消息、URL 查询串（`ticket`、`token`、`apiKey`）、请求头与异常原因链中的敏感凭据，并在触发 `onError` Hook 前清除异常的 `data` 载荷（调用方自身捕获的异常仍保留完整 `data()` 与 `chatGeneratingConflict()`）：
+
+```java
+import cn.fastgpt.sdk.FastGPTClient;
+import cn.fastgpt.sdk.FastGPTHooks;
+
+FastGPTHooks hooks = FastGPTHooks.builder()
+    .onRequest(req -> System.out.printf("-> %s %s (attempt %d)%n", req.method(), req.url(), req.attempt()))
+    .onResponse(res -> System.out.printf("<- %d reqId=%s (%dms)%n", res.statusCode(), res.requestId(), res.duration().toMillis()))
+    .onError(err -> System.err.printf("!! %s: %s%n", err.operationId(), err.error().getMessage()))
+    .build();
+
+try (FastGPTClient observed = FastGPTClient.builder()
+    .apiKey(System.getenv("FASTGPT_API_KEY"))
+    .hooks(hooks)
+    .build()) {
+  System.out.println(observed.models().list().models().size());
+}
+```
+
+### 异常继承层次
+
+SDK 抛出的一切非受检异常均继承自 `cn.fastgpt.sdk.errors.FastGPTException`：
+
+| 异常类                       | 典型触发场景                                                               |
+| ---------------------------- | -------------------------------------------------------------------------- |
+| `FastGPTAuthException`       | HTTP `401` / `403`、业务码 `514`、`unAuth*` 状态或缺少 API Key             |
+| `FastGPTBadRequestException` | HTTP `400` / `422` 参数校验错误或本地前置校验失败（如身份字段互斥）        |
+| `FastGPTNotFoundException`   | HTTP `404` / `410` 或 `*UnExist` / `*NotFound` 错误                        |
+| `FastGPTConflictException`   | HTTP `409` 或 `chatIsGenerating`（可读取 `chatGeneratingConflict()` 恢复） |
+| `FastGPTRateLimitException`  | HTTP `429` 或 `tooManyRequest` / `uploadFileIntervalLimit` 限流            |
+| `FastGPTServerException`     | `5xx` 服务端内部错误                                                       |
+| `FastGPTTimeoutException`    | 建连握手超时或非流式响应读取超过截止期限                                   |
+| `FastGPTNetworkException`    | 底层网络故障或 SSE 流未收到 `[DONE]` 提前断开                              |
+| `FastGPTAbortedException`    | 调用方取消异步 `CompletableFuture` 或线程中断                              |
