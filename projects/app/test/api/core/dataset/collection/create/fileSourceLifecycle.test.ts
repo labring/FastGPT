@@ -122,7 +122,7 @@ describe('dataset multipart file source lifecycle', () => {
     mockUpload.mockResolvedValue(fileId);
     mockGetDatasetFileSource.mockResolvedValue(source);
     mockRemoveObject.mockResolvedValue(undefined);
-    mockParseDatasetImportFile.mockResolvedValue([{ q: 'question', a: 'answer' }]);
+    mockParseDatasetImportFile.mockResolvedValue({ rawText: 'q,a\nquestion,answer' });
     mockCreateCollectionAndInsertData.mockResolvedValue({
       collectionId: '68ad85a7463006c963799440',
       results: { insertLen: 1 }
@@ -161,39 +161,53 @@ describe('dataset multipart file source lifecycle', () => {
   it.each([
     ['template', templateHandler],
     ['backup', backupHandler]
-  ])(
-    'uploads %s files before parsing the S3 source and releases the temp file early',
-    async (_, handler) => {
-      await invokeHandler(handler);
+  ])('uploads %s XLSX files before parsing and forwards the parsed chunks', async (_, handler) => {
+    const filename = 'source.xlsx';
+    const xlsxSource = { ...source, metadata: { ...source.metadata, filename, extension: 'xlsx' } };
+    const xlsxFileId = fileId.replace('.csv', '.xlsx');
+    const importedTable = {
+      chunks: [{ q: 'question', a: 'answer', indexes: ['index'], metadata: { rank: 1 } }],
+      rawTextLength: 28
+    };
+    mockResolveFormData.mockResolvedValueOnce({
+      data: { datasetId, tags: [{ tag: 'score', value: 10 }] },
+      fileMetadata: { path: '/tmp/source.xlsx', originalname: filename, size: 128 },
+      getReadStream: () => 'local-upload-stream'
+    });
+    mockUpload.mockResolvedValueOnce(xlsxFileId);
+    mockGetDatasetFileSource.mockResolvedValueOnce(xlsxSource);
+    mockParseDatasetImportFile.mockResolvedValueOnce({ importedTable });
 
-      expect(mockUpload).toHaveBeenCalledWith({
-        datasetId,
-        stream: 'local-upload-stream',
-        size: 128,
-        filename: 'source.csv'
-      });
-      expect(mockGetDatasetFileSource).toHaveBeenCalledWith({ fileId, datasetId });
-      expect(mockParseDatasetImportFile).toHaveBeenCalledWith({
-        teamId: 'team-id',
-        tmbId: 'tmb-id',
-        source,
-        filename: 'source.csv'
-      });
-      expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/source.csv']);
-      expect(mockClearDiskTempFiles.mock.invocationCallOrder[0]).toBeLessThan(
-        mockParseDatasetImportFile.mock.invocationCallOrder[0]
-      );
-      expect(mockRemoveObject).not.toHaveBeenCalled();
-      expect(mockCreateCollectionAndInsertData).toHaveBeenCalledWith(
-        expect.objectContaining({
-          modelAuthContext,
-          createCollectionParams: expect.objectContaining({
-            tags: [{ tag: 'score', value: 10 }]
-          })
+    await invokeHandler(handler);
+
+    expect(mockUpload).toHaveBeenCalledWith({
+      datasetId,
+      stream: 'local-upload-stream',
+      size: 128,
+      filename
+    });
+    expect(mockGetDatasetFileSource).toHaveBeenCalledWith({ fileId: xlsxFileId, datasetId });
+    expect(mockParseDatasetImportFile).toHaveBeenCalledWith({
+      teamId: 'team-id',
+      tmbId: 'tmb-id',
+      source: xlsxSource,
+      filename
+    });
+    expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/source.xlsx']);
+    expect(mockClearDiskTempFiles.mock.invocationCallOrder[0]).toBeLessThan(
+      mockParseDatasetImportFile.mock.invocationCallOrder[0]
+    );
+    expect(mockRemoveObject).not.toHaveBeenCalled();
+    expect(mockCreateCollectionAndInsertData).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelAuthContext,
+        importedTable,
+        createCollectionParams: expect.objectContaining({
+          tags: [{ tag: 'score', value: 10 }]
         })
-      );
-    }
-  );
+      })
+    );
+  });
 
   it.each([
     ['template', templateHandler],

@@ -189,17 +189,17 @@ export const prepareDatasetCollectionParse = async ({
 
   if (!sourceReadType) return null;
 
-  // 模板与备份同为 CSV 结构化导入（逐行 q/a/index/metadata），重解析必须走行解析器，
-  // 且必须读取原始 CSV——默认的 formatText 是 Markdown 表格，行解析器识别不出表头。
-  const csvStructured =
+  // 模板与备份沿用结构化导入，按原坐标读取 XLSX，并保留旧 CSV 逐行解析。
+  const structured =
     collection.trainingType === DatasetCollectionDataProcessModeEnum.backup ||
     collection.trainingType === DatasetCollectionDataProcessModeEnum.template;
 
-  const { title, rawText } = await readDatasetSourceRawText({
+  const { title, rawText, importedTable } = await readDatasetSourceRawText({
     teamId,
     tmbId,
     customPdfParse: collection.customPdfParse,
-    getFormatText: !csvStructured,
+    getFormatText: !structured,
+    backupParse: structured,
     // 解析开关仅对外部解析路径生效;非 customPdfParse 时传 undefined,rawText 缓存沿用旧 key
     sangforFileParseConfig: collection.customPdfParse
       ? getDatasetIultmzhFileParseConfig(dataset)
@@ -216,7 +216,7 @@ export const prepareDatasetCollectionParse = async ({
       modelId: agentModelData?.modelId ?? dataset.agentModelId,
       teamId,
       billId: usageId,
-      paragraphChunkAIMode: collection.paragraphChunkAIMode
+      paragraphChunkAIMode: importedTable ? undefined : collection.paragraphChunkAIMode
     });
   // 跳过 AI 分段时没有用量，不要求文本模型存在；实际消耗不能在缺少计费元数据时静默漏记。
   let paragraphUsage: Parameters<typeof pushLLMTrainingUsage>[0] | undefined;
@@ -240,20 +240,22 @@ export const prepareDatasetCollectionParse = async ({
   }
 
   // 4. Chunk split
-  const chunks = await rawText2Chunks({
-    rawText: resultText,
-    chunkTriggerType: collection.chunkTriggerType,
-    chunkTriggerMinSize: collection.chunkTriggerMinSize,
-    chunkSize: collection.chunkSize,
-    paragraphChunkDeep: collection.paragraphChunkDeep,
-    paragraphChunkMinSize: collection.paragraphChunkMinSize,
-    maxSize: getLLMMaxChunkSize(agentModelData),
-    overlapRatio: collection.trainingType === DatasetCollectionDataProcessModeEnum.chunk ? 0.2 : 0,
-    customReg: collection.chunkSplitter ? [collection.chunkSplitter] : [],
-    chunkSettingMode: collection.chunkSettingMode,
-    trainingType: collection.trainingType,
-    backupParse: csvStructured
-  });
+  const chunks =
+    importedTable?.chunks ??
+    (await rawText2Chunks({
+      rawText: resultText,
+      chunkTriggerType: collection.chunkTriggerType,
+      chunkTriggerMinSize: collection.chunkTriggerMinSize,
+      chunkSize: collection.chunkSize,
+      paragraphChunkDeep: collection.paragraphChunkDeep,
+      paragraphChunkMinSize: collection.paragraphChunkMinSize,
+      maxSize: getLLMMaxChunkSize(agentModelData),
+      overlapRatio: collection.trainingType === DatasetCollectionDataProcessModeEnum.chunk ? 0.2 : 0,
+      customReg: collection.chunkSplitter ? [collection.chunkSplitter] : [],
+      chunkSettingMode: collection.chunkSettingMode,
+      trainingType: collection.trainingType,
+      backupParse: structured
+    }));
 
   // Check dataset limit
   await checkDatasetIndexLimit({
@@ -273,8 +275,8 @@ export const prepareDatasetCollectionParse = async ({
   return {
     collectionUpdate: {
       ...(title && { name: title }),
-      rawTextLength: resultText.length,
-      hashRawText: hashStr(resultText)
+      rawTextLength: importedTable?.rawTextLength ?? resultText.length,
+      ...(importedTable ? {} : { hashRawText: hashStr(resultText) })
     },
     trainingMode,
     trainingData,
