@@ -187,7 +187,7 @@
   "forbid_hint": "After forbidden, this invitation link will become invalid. This action is irreversible. Are you sure you want to deactivate?",
   "forbid_success": "Forbid success",
   "forbidden": "Forbidden",
-  "forbidden_tip": "Confirm disabling {{username}}? The member will be marked as 'disabled' and will not be able to log in. Operation data will not be deleted, and resources under the account will be automatically transferred to the team owner.",
+  "forbidden_tip": "Confirm disabling {{username}}? The member will be marked as 'disabled' and unable to sign in. Their resources and permissions will be retained and will not be transferred or deleted.",
   "group": "Group",
   "group_name": "Group name",
   "handle_invitation": "Handle Team invitation",
@@ -364,7 +364,7 @@
   "recover_team_member": "Recover member",
   "relocate_department": "Move department",
   "remove_tip": "Confirm to remove {{username}} from the team? The member will be marked as 'leave'. Operation data will not be deleted, and resources under the account will be automatically transferred to the team owner.",
-  "restore_tip": "Add {{username}} back to the team? This restores the member account and its permissions, but not resources previously owned by the account.",
+  "restore_tip": "Confirm restoring {{username}}? The member will be able to sign in again with their original resources and permissions.",
   "retain_admin_permissions": "Keep administrator permissions",
   "retrain_collection": "Reindex Collection",
   "save_and_publish": "save and publish",
@@ -541,5 +541,9 @@
   "audit_detail_invitation_link": "Link name: {{link}}",
   "audit_detail_login_ip": "IP: {{ip}}",
   "audit_detail_login_region": "Region: {{region}}",
-  "audit_detail_export_audit_logs": "Time range: {{dateStart}} to {{dateEnd}}\nMembers: {{tmbIds}}\nTypes: {{events}}\nTotal: {{total}}"
+  "audit_detail_export_audit_logs": "Time range: {{dateStart}} to {{dateEnd}}\nMembers: {{tmbIds}}\nTypes: {{events}}\nTotal: {{total}}",
+  "transfer_member_resources_to": "Transfer resources & permissions to",
+  "leave_team_transfer_tip": "After leaving, your owned resources and collaborator permissions in this team will be transferred and merged to the selected member. Personal API keys will be disabled, and app API keys will be transferred to each app's owner.",
+  "remove_member_transfer_tip": "Remove {{username}} from the team? The member will be marked as left. Their owned resources and collaborator permissions will be transferred and merged to the selected member. Personal API keys will be disabled, and app API keys will be transferred to each app's owner.",
+  "no_transfer_member_found": "No available members"
 }

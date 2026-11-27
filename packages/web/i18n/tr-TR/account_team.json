@@ -187,7 +187,7 @@
   "forbid_hint": "Devre dışı bırakıldıktan sonra bu davet bağlantısı geçersiz olur. Bu işlem geri alınamaz. Devre dışı bırakılsın mı?",
   "forbid_success": "Devre dışı bırakıldı",
   "forbidden": "Devre dışı",
-  "forbidden_tip": "{{username}} devre dışı bırakılsın mı? Üye “devre dışı” olarak işaretlenir ve giriş yapamaz. İşlem verileri silinmez, hesaptaki kaynaklar otomatik olarak ekip sahibine devredilir.",
+  "forbidden_tip": "{{username}} devre dışı bırakılsın mı? Üye “devre dışı” olarak işaretlenir ve giriş yapamaz; mevcut kaynakları ve izinleri devredilmeden ve silinmeden korunur.",
   "group": "Grup",
   "group_name": "Grup adı",
   "handle_invitation": "Ekip davetini işle",
@@ -364,7 +364,7 @@
   "recover_team_member": "Üyeyi geri yükle",
   "relocate_department": "Departmanı taşı",
   "remove_tip": "{{username}} ekipten çıkarılsın mı? Üye “ayrıldı” olarak işaretlenir. İşlem verileri silinmez, hesaptaki kaynaklar otomatik olarak ekip sahibine devredilir.",
-  "restore_tip": "{{username}} ekibe eklensin mi? Yalnızca bu üyenin hesap erişimi ve ilgili izinleri geri yüklenir, hesaptaki kaynaklar geri yüklenemez.",
+  "restore_tip": "{{username}} geri yüklensin mi? Geri yüklendikten sonra üye yeniden giriş yapabilir ve mevcut kaynakları ile izinlerini kullanmaya devam edebilir.",
   "retain_admin_permissions": "Yönetici izinlerini koru",
   "retrain_collection": "Koleksiyonu yeniden dizinle",
   "save_and_publish": "Kaydet ve yayınla",
@@ -541,5 +541,9 @@
   "audit_detail_invitation_link": "Bağlantı adı: {{link}}",
   "audit_detail_login_ip": "IP: {{ip}}",
   "audit_detail_login_region": "Bölge: {{region}}",
-  "audit_detail_export_audit_logs": "Zaman aralığı: {{dateStart}} - {{dateEnd}}\nÜyeler: {{tmbIds}}\nTürler: {{events}}\nEşleşen kayıt sayısı: {{total}}"
+  "audit_detail_export_audit_logs": "Zaman aralığı: {{dateStart}} - {{dateEnd}}\nÜyeler: {{tmbIds}}\nTürler: {{events}}\nEşleşen kayıt sayısı: {{total}}",
+  "transfer_member_resources_to": "Kaynakları ve izinleri devralacak üye",
+  "leave_team_transfer_tip": "Ekipten ayrıldıktan sonra bu ekipteki kaynak sahipliğiniz ve kaynak iş birliği izinleriniz seçilen üyeye devredilip birleştirilir. Kişisel API anahtarları doğrudan devre dışı bırakılır, uygulama API anahtarları ilgili uygulamanın sahibine devredilir.",
+  "remove_member_transfer_tip": "{{username}} ekipten çıkarılsın mı? Üye ayrıldı olarak işaretlenir; kaynak sahipliği ve kaynak iş birliği izinleri seçilen üyeye devredilip birleştirilir. Kişisel API anahtarları doğrudan devre dışı bırakılır, uygulama API anahtarları ilgili uygulamanın sahibine devredilir.",
+  "no_transfer_member_found": "Seçilebilir üye yok"
 }

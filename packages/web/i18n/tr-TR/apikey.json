@@ -42,5 +42,6 @@
   "bound_app_id": "Bağlı uygulama ID'si",
   "app_key_empty": "Henüz uygulama anahtarı yok. Oluşturduktan sonra arka uç servisini bu uygulamaya bağlayabilirsin.",
   "call_example": "Çağrı örneği",
-  "delete_key_tip": "Silindikten sonra bu anahtarı kullanan çağrılar hemen geçersiz olur."
+  "delete_key_tip": "Silindikten sonra bu anahtarı kullanan çağrılar hemen geçersiz olur.",
+  "disabled": "Devre dışı"
 }
