@@ -43,12 +43,21 @@ export const dispatchCodeSandbox = async (props: RunCodeType): Promise<RunCodeRe
   }
 
   try {
+    const workflowStore = WorkflowContext.getStore();
+    const isStopping = () =>
+      Boolean(workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted);
+    if (isStopping()) {
+      return {};
+    }
     const { codeReturn, log } = await codeSandbox.runCode({
       codeType,
       code,
       variables: customVariables,
-      signal: WorkflowContext.getStore()?.stopSignal
+      signal: workflowStore?.stopSignal
     });
+    if (isStopping()) {
+      return {};
+    }
 
     return {
       data: {
@@ -63,6 +72,10 @@ export const dispatchCodeSandbox = async (props: RunCodeType): Promise<RunCodeRe
       [DispatchNodeResponseKeyEnum.toolResponse]: codeReturn
     };
   } catch (error: any) {
+    const workflowStore = WorkflowContext.getStore();
+    if (workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted) {
+      return {};
+    }
     const text = getErrText(error, 'Request code sandbox failed');
 
     return getNodeErrResponse({

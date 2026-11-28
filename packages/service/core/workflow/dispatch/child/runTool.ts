@@ -25,6 +25,7 @@ import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { getNodeErrResponse } from '../utils';
 import { getHTTPToolList, runHTTPTool } from '../../../app/http';
 import { getWorkflowContext } from '../context';
+import { raceWithAbortSignal } from '../../../chat/stop';
 import { getAppVersionById } from '../../../app/version/controller';
 import {
   HttpToolSetRuntimeConfigSchema,
@@ -97,7 +98,11 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
   const systemToolId = toolConfig?.systemTool?.toolId;
   let toolInput: Record<string, any> = {};
   /** MCP 执行失败通过 isError 返回，保留原结果供详情和模型读取，不构造重复的 rawError。 */
+  const isStopping = () => Boolean(checkIsStopping?.() || stopSignal?.aborted);
   const getMcpResponse = (result: any): RunToolResponse => {
+    if (isStopping()) {
+      return {};
+    }
     const errorText = getMCPToolErrorText(result);
     return {
       data: { [NodeOutputKeyEnum.rawResponse]: result },
@@ -144,7 +149,11 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     context.mcpClientMemory[cacheKey] = mcpClient;
 
     toolInput = params;
-    return mcpClient.toolCall({ toolName, params, closeConnection: false, signal: stopSignal });
+    const mcpRace = await raceWithAbortSignal(
+      mcpClient.toolCall({ toolName, params, closeConnection: false, signal: stopSignal }),
+      stopSignal
+    );
+    return mcpRace.aborted ? undefined : mcpRace.value;
   };
 
   /** HTTP 子工具沿用现有参数透传、工具级凭据优先级与标准节点响应。 */
@@ -162,24 +171,32 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     customHeaders?: string | Record<string, string>;
   }) => {
     toolInput = params;
-    const { data, errorMsg } = await runHTTPTool({
-      apiSchemaStr,
-      baseUrl: baseUrl || '',
-      toolPath: tool.path,
-      method: tool.method,
-      params,
-      headerSecret: tool.headerSecret || headerSecret,
-      customHeaders: customHeaders
-        ? typeof customHeaders === 'string'
-          ? JSON.parse(customHeaders)
-          : customHeaders
-        : undefined,
-      staticParams: tool.staticParams,
-      staticHeaders: tool.staticHeaders,
-      staticBody: tool.staticBody,
-      resolveReference,
-      signal: stopSignal
-    });
+    const httpRace = await raceWithAbortSignal(
+      runHTTPTool({
+        apiSchemaStr,
+        baseUrl: baseUrl || '',
+        toolPath: tool.path,
+        method: tool.method,
+        params,
+        headerSecret: tool.headerSecret || headerSecret,
+        customHeaders: customHeaders
+          ? typeof customHeaders === 'string'
+            ? JSON.parse(customHeaders)
+            : customHeaders
+          : undefined,
+        staticParams: tool.staticParams,
+        staticHeaders: tool.staticHeaders,
+        staticBody: tool.staticBody,
+        resolveReference,
+        signal: stopSignal
+      }),
+      stopSignal
+    );
+
+    if (httpRace.aborted || isStopping()) {
+      return {};
+    }
+    const { data, errorMsg } = httpRace.value;
 
     if (errorMsg) {
       return getNodeErrResponse({
@@ -337,9 +354,28 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           );
         }
       };
-      const res = await (stopSignal
-        ? pluginClient.runToolStream(streamParams, { signal: stopSignal })
-        : pluginClient.runToolStream(streamParams));
+      const streamRace = await raceWithAbortSignal(
+        stopSignal
+          ? pluginClient.runToolStream(streamParams, { signal: stopSignal })
+          : pluginClient.runToolStream(streamParams),
+        stopSignal
+      );
+
+      // 主动停止时立即抛弃插件流未完成结果；若有已流出的 answerText 则立即随结果带回，同步/无正文工具直接丢弃。
+      if (streamRace.aborted || isStopping()) {
+        if (answerText) {
+          return {
+            [DispatchNodeResponseKeyEnum.answerText]: answerText,
+            [DispatchNodeResponseKeyEnum.nodeResponse]: {
+              toolInput,
+              moduleLogo: avatar,
+              finishReason: 'close'
+            }
+          };
+        }
+        return {};
+      }
+      const res = streamRace.value;
 
       const result = (res.output as any) || {};
 
@@ -510,11 +546,17 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         })
       });
       toolInput = restParams;
-      const result = await mcpClient.toolCall({ toolName, params: restParams, signal: stopSignal });
-      return getMcpResponse(result);
+      const mcpRace = await raceWithAbortSignal(
+        mcpClient.toolCall({ toolName, params: restParams, signal: stopSignal }),
+        stopSignal
+      );
+      return mcpRace.aborted ? {} : getMcpResponse(mcpRace.value);
     }
   } catch (error) {
     if (isWorkflowResourceError(error)) throw error;
+    if (isStopping()) {
+      return {};
+    }
     if (systemToolId) {
       pushTrack.runSystemTool({
         teamId: runningUserInfo.teamId,

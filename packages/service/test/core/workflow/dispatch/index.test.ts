@@ -2994,7 +2994,7 @@ describe('Workflow stop grace period and orphan write fencing', () => {
     }
   });
 
-  it('detaches hung nodes after stopGraceTimeoutMs and blocks late orphan writes', async () => {
+  it('detaches hung leaf nodes after leafStopGraceMs, records finishReason=close, and blocks late orphan writes', async () => {
     const originalTool = callbackMap[FlowNodeTypeEnum.tool];
     const originalEditor = callbackMap[FlowNodeTypeEnum.textEditor];
     const stopController = new AbortController();
@@ -3102,7 +3102,7 @@ describe('Workflow stop grace period and orphan write fencing', () => {
           externalProvider: {},
           workflowDispatchDeep: 0,
           maxRunTimes: 10,
-          stopGraceTimeoutMs: 40,
+          leafStopGraceMs: 40,
           checkIsStopping: () => stopController.signal.aborted,
           stopSignal: stopController.signal
         } as any),
@@ -3125,7 +3125,13 @@ describe('Workflow stop grace period and orphan write fencing', () => {
 
       expect(orphanSettled).toBe(true);
       expect(variableState.get('statusVar')).toBe('initial');
-      expect(writer.getFlatNodeResponses()).toEqual([]);
+      // 脱钩叶子仅补记一条 finishReason='close' 的轻量运行详情，迟到孤儿写入被完全拦截。
+      expect(writer.getFlatNodeResponses()).toEqual([
+        expect.objectContaining({
+          nodeId: 'hung-tool',
+          finishReason: 'close'
+        })
+      ]);
       expect(emittedEvents.length).toBe(eventsBeforeOrphanSettle);
     } finally {
       orphanGate.resolve();
@@ -3134,14 +3140,85 @@ describe('Workflow stop grace period and orphan write fencing', () => {
     }
   });
 
-  it('assigns strictly smaller stop grace to nested child workflows so completed inner outputs and usages return before outer detach', async () => {
+  it('preserves fast sibling output while detaching only the hung parallel leaf node', async () => {
+    const originalTool = callbackMap[FlowNodeTypeEnum.tool];
+    const originalEditor = callbackMap[FlowNodeTypeEnum.textEditor];
+    const stopController = new AbortController();
+    const hungGate = Promise.withResolvers<void>();
+
+    callbackMap[FlowNodeTypeEnum.textEditor] = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return {
+        data: {},
+        [DispatchNodeResponseKeyEnum.answerText]: 'fast sibling answer'
+      };
+    });
+    callbackMap[FlowNodeTypeEnum.tool] = vi.fn(async () => {
+      stopController.abort();
+      await hungGate.promise;
+      return {
+        data: {},
+        [DispatchNodeResponseKeyEnum.answerText]: 'late hung answer'
+      };
+    });
+
+    try {
+      const fastNode = {
+        ...createNode('fast-sibling', FlowNodeTypeEnum.textEditor),
+        isEntry: true
+      };
+      const hungNode = { ...createNode('hung-sibling', FlowNodeTypeEnum.tool), isEntry: true };
+      const result = await waitWithTimeout(
+        runWorkflow({
+          apiVersion: 'v2',
+          mode: 'chat',
+          runningAppInfo: {
+            id: '67e0d5535c02d1d5cdede721',
+            sourceId: '67e0d5535c02d1d5cdede721',
+            name: 'parallel sibling stop test',
+            teamId: '654a4107c32f3bf5f998452f'
+          },
+          runningUserInfo: {
+            teamId: '654a4107c32f3bf5f998452f',
+            tmbId: '65ab7007462ada7dbb899948'
+          },
+          histories: [],
+          query: [],
+          chatConfig: {},
+          runtimeNodes: [fastNode, hungNode],
+          runtimeEdges: [],
+          variableContext: createTestVariableContext(),
+          externalProvider: {},
+          workflowDispatchDeep: 0,
+          maxRunTimes: 10,
+          leafStopGraceMs: 40,
+          checkIsStopping: () => stopController.signal.aborted,
+          stopSignal: stopController.signal
+        } as any),
+        600,
+        'parallel sibling leaf stop'
+      );
+
+      expect(result.workflowRuntimeSummary.errorCount).toBe(0);
+      expect(result[DispatchNodeResponseKeyEnum.assistantResponses]).toEqual([
+        expect.objectContaining({
+          text: { content: 'fast sibling answer' }
+        })
+      ]);
+    } finally {
+      hungGate.resolve();
+      callbackMap[FlowNodeTypeEnum.tool] = originalTool;
+      callbackMap[FlowNodeTypeEnum.textEditor] = originalEditor;
+    }
+  });
+
+  it('dynamically defers outer detach while nested child workflow is active so inner outputs and usages return cleanly', async () => {
     const originalAppModule = callbackMap[FlowNodeTypeEnum.appModule];
     const originalTool = callbackMap[FlowNodeTypeEnum.tool];
     const originalEditor = callbackMap[FlowNodeTypeEnum.textEditor];
 
     const stopController = new AbortController();
     const innerOrphanGate = Promise.withResolvers<void>();
-    let observedChildStopGraceMs: number | undefined;
 
     callbackMap[FlowNodeTypeEnum.textEditor] = vi.fn().mockImplementation(async (props) => {
       props.usagePush([
@@ -3163,7 +3240,6 @@ describe('Workflow stop grace period and orphan write fencing', () => {
       return { data: {} };
     });
     callbackMap[FlowNodeTypeEnum.appModule] = vi.fn().mockImplementation(async (props) => {
-      observedChildStopGraceMs = getWorkflowContext().runtimeControl.stopGraceTimeoutMs;
       const innerDoneNode = {
         ...createNode('inner-done', FlowNodeTypeEnum.textEditor),
         isEntry: true
@@ -3222,9 +3298,9 @@ describe('Workflow stop grace period and orphan write fencing', () => {
           runtimeEdges: [],
           variableContext: variableState,
           externalProvider: {},
-          workflowDispatchDeep: 1,
+          workflowDispatchDeep: 0,
           maxRunTimes: 10,
-          stopGraceTimeoutMs: 120,
+          leafStopGraceMs: 40,
           checkIsStopping: () => stopController.signal.aborted,
           stopSignal: stopController.signal
         } as any),
@@ -3232,8 +3308,6 @@ describe('Workflow stop grace period and orphan write fencing', () => {
         'nested child workflow stop grace'
       );
 
-      expect(observedChildStopGraceMs).toBeDefined();
-      expect(observedChildStopGraceMs!).toBeLessThan(120);
       expect(result.flowUsages).toEqual([
         expect.objectContaining({
           moduleName: 'Inner Completed Step',

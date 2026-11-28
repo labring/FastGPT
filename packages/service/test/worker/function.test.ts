@@ -519,6 +519,49 @@ describe('worker/function', () => {
         handlers.loadFile({ updateResourceBytes: vi.fn() }, new AbortController().signal)
       ).rejects.toBe(sourceError);
     });
+
+    it('将调用方停止信号透传给 source.materialize 并在已中止时直接拒绝', async () => {
+      const preAborted = new AbortController();
+      preAborted.abort(new Error('stopped before start'));
+      await expect(
+        readRawContentFromSource({
+          source: {
+            kind: 'externalHttp',
+            maxSizeBytes: 100,
+            metadata: { filename: 'a.txt' },
+            materialize: vi.fn()
+          },
+          signal: preAborted.signal
+        })
+      ).rejects.toThrow('stopped before start');
+      expect(mockRun).not.toHaveBeenCalled();
+
+      mockRun.mockResolvedValueOnce({ rawText: 'ok' });
+      const callerController = new AbortController();
+      let capturedSignal: AbortSignal | undefined;
+      await readRawContentFromSource({
+        source: {
+          kind: 'externalHttp',
+          maxSizeBytes: 100,
+          metadata: { filename: 'a.txt' },
+          materialize: vi.fn(async ({ signal }) => {
+            capturedSignal = signal;
+            return {
+              buffer: Buffer.from('ok'),
+              metadata: { filename: 'a.txt', extension: 'txt', encoding: 'utf-8' }
+            };
+          })
+        },
+        signal: callerController.signal
+      });
+
+      const handlers = mockRun.mock.calls[0][2];
+      await handlers.loadFile({ updateResourceBytes: vi.fn() }, new AbortController().signal);
+      expect(capturedSignal).toBeDefined();
+      expect(capturedSignal?.aborted).toBe(false);
+      callerController.abort();
+      expect(capturedSignal?.aborted).toBe(true);
+    });
   });
 
   describe('htmlToMarkdown', () => {

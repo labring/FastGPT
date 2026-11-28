@@ -15,11 +15,9 @@ import { runWorkflow } from '../../../index';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { dispatchWorkflowReadFiles } from '../../readFiles';
-import { getWorkflowContext, runWithContext } from '../../../context';
+import { getWorkflowContext, runWithContext, WorkflowContext } from '../../../context';
 import type { DispatchFlowResponse } from '../../../type';
 import { WorkflowRunStateSnapshot } from '../../../utils/containerRunState';
-import { AGENT_TOOL_STOP_GRACE_MS } from '../../../../../ai/llm/agentLoop/domain/stopGrace';
-import { getNestedStopGraceMs } from '../../../../../chat/stop';
 
 /**
  * 创建 ToolCall 节点的工具 provider。
@@ -62,11 +60,6 @@ export const createToolCallToolProvider = async ({
     .map((toolNode) => toolNode.nodeId);
   const parentContext = getWorkflowContext();
   const parentVariableContext = parentContext.variableContext;
-  const toolStopGraceMs = Math.min(
-    AGENT_TOOL_STOP_GRACE_MS,
-    parentContext.runtimeControl.stopGraceTimeoutMs ?? AGENT_TOOL_STOP_GRACE_MS
-  );
-  const childWorkflowGraceMs = getNestedStopGraceMs(toolStopGraceMs);
   // 只统计子流程实际返回的次数；队列用它扣减本层预算，抛错的子流程没有可计数结果。
   let toolRunTimes = 0;
 
@@ -81,10 +74,13 @@ export const createToolCallToolProvider = async ({
         workflowStreamResponse: parentContext.workflowStreamResponse,
         variableContext: parentVariableContext
       });
+      const currentChildTracker =
+        WorkflowContext.getStore()?.childSchedulerTracker ?? parentContext.childSchedulerTracker;
       const childContext = parentContext.getChildContext({
         workflowStreamResponse: stateSnapshot.workflowStreamResponse,
         memoryContext: memoryContext.fork(),
-        runtimeControl: { isToolCall: true, stopGraceTimeoutMs: childWorkflowGraceMs },
+        childSchedulerTracker: currentChildTracker,
+        runtimeControl: { isToolCall: true },
         variableContext: stateSnapshot.variableContext,
         nodeResponseSink: parentContext.nodeResponseSink.getChildContext({
           workflowRuntimeSummary: createWorkflowRuntimeSummary(),

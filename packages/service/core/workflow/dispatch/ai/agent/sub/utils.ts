@@ -21,8 +21,6 @@ import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { mergeToolRuntimeParams } from '@fastgpt/global/core/app/tool/runtime';
 import { formatRefKey } from '@fastgpt/global/core/workflow/node/agent/promptRef/protocol';
 import type { AgentPromptRefEntry } from '@fastgpt/global/core/workflow/node/agent/promptRef/registry';
-import { AGENT_TOOL_STOP_GRACE_MS } from '../../../../../ai/llm/agentLoop/domain/stopGrace';
-import { getNestedStopGraceMs } from '../../../../../chat/stop';
 
 export type RuntimePromptRefMeta = {
   modelToolNames?: string[];
@@ -213,11 +211,6 @@ export const getExecuteTool = ({
   }) => {
     const startTime = Date.now();
     const workflowContext = getWorkflowContext();
-    const toolStopGraceMs = Math.min(
-      AGENT_TOOL_STOP_GRACE_MS,
-      workflowContext.runtimeControl.stopGraceTimeoutMs ?? AGENT_TOOL_STOP_GRACE_MS
-    );
-    const childWorkflowGraceMs = getNestedStopGraceMs(toolStopGraceMs);
 
     const {
       response,
@@ -304,9 +297,6 @@ export const getExecuteTool = ({
             omitHistory: true
           });
 
-          const childWorkflowContext = workflowContext.getChildContext({
-            runtimeControl: { stopGraceTimeoutMs: childWorkflowGraceMs }
-          });
           const {
             response,
             assistantMessages,
@@ -315,31 +305,29 @@ export const getExecuteTool = ({
             nodeResponse,
             nodeSummary,
             errorMessage
-          } = await runWithContext(childWorkflowContext, () =>
-            dispatchApp({
-              app: {
-                name: tool.name,
-                avatar: tool.avatar,
-                id: tool.id,
-                version: tool.version
-              },
-              userChatInput: userChatInput,
-              customAppVariables: params,
-              lang,
-              requestOrigin,
-              timezone,
-              externalProvider,
-              chatId,
-              responseChatItemId,
-              uid,
-              runningAppInfo,
-              runningUserInfo,
-              retainDatasetCite,
-              nodeResponseParentId: callId,
-              lastInteractive,
-              query
-            })
-          );
+          } = await dispatchApp({
+            app: {
+              name: tool.name,
+              avatar: tool.avatar,
+              id: tool.id,
+              version: tool.version
+            },
+            userChatInput: userChatInput,
+            customAppVariables: params,
+            lang,
+            requestOrigin,
+            timezone,
+            externalProvider,
+            chatId,
+            responseChatItemId,
+            uid,
+            runningAppInfo,
+            runningUserInfo,
+            retainDatasetCite,
+            nodeResponseParentId: callId,
+            lastInteractive,
+            query
+          });
 
           return {
             response,
@@ -377,9 +365,6 @@ export const getExecuteTool = ({
             };
           })();
           const customAppVariables = filterAgentWorkflowRuntimeParams(requestParams);
-          const childWorkflowContext = workflowContext.getChildContext({
-            runtimeControl: { stopGraceTimeoutMs: childWorkflowGraceMs }
-          });
           const {
             response,
             assistantMessages,
@@ -388,32 +373,30 @@ export const getExecuteTool = ({
             nodeResponse,
             nodeSummary,
             errorMessage
-          } = await runWithContext(childWorkflowContext, () =>
-            dispatchPlugin({
-              app: {
-                name: tool.name,
-                avatar: tool.avatar,
-                id,
-                version: tool.version,
-                ...(systemToolId ? { systemToolId } : {})
-              },
-              userChatInput: '',
-              customAppVariables,
-              lang,
-              requestOrigin,
-              timezone,
-              externalProvider,
-              chatId,
-              responseChatItemId,
-              uid,
-              runningAppInfo,
-              runningUserInfo,
-              retainDatasetCite,
-              nodeResponseParentId: callId,
-              lastInteractive,
-              query
-            })
-          );
+          } = await dispatchPlugin({
+            app: {
+              name: tool.name,
+              avatar: tool.avatar,
+              id,
+              version: tool.version,
+              ...(systemToolId ? { systemToolId } : {})
+            },
+            userChatInput: '',
+            customAppVariables,
+            lang,
+            requestOrigin,
+            timezone,
+            externalProvider,
+            chatId,
+            responseChatItemId,
+            uid,
+            runningAppInfo,
+            runningUserInfo,
+            retainDatasetCite,
+            nodeResponseParentId: callId,
+            lastInteractive,
+            query
+          });
 
           return {
             response,

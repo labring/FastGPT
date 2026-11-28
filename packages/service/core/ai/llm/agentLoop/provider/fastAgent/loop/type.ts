@@ -13,6 +13,7 @@ import type { SandboxToolCallValidator } from '../../../../../sandbox/applicatio
 import type { AgentLoopToolCatalog } from '../tools';
 import type { AgentLoopDatasetSearchExecutor } from '../../../domain/systemTool/datasetSearch';
 import type { AgentLoopSystemTools } from '../../../domain/tool';
+import type { StopChildSchedulerTracker } from '../../../../../../chat/stop';
 import type {
   AgentLoopChildrenInteractiveParams,
   AgentLoopCompletionPolicy,
@@ -59,8 +60,11 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   batchToolSize?: number;
   checkIsStopping?: () => boolean;
   stopSignal?: AbortSignal;
-  getStopDeadlineAt?: () => number | undefined;
-  toolStopGraceMs?: number;
+  leafStopGraceMs?: number;
+  enterChildScheduler?: () => () => void;
+  runInToolSchedulerScope?: <T>(
+    fn: (childTracker: StopChildSchedulerTracker) => Promise<T>
+  ) => Promise<T>;
   systemTools?: AgentLoopSystemTools;
   toolCatalog: AgentLoopToolCatalog;
   executeTool: (e: {

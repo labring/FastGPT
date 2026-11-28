@@ -13,6 +13,7 @@ import type {
 } from './tool';
 import type { AgentLoopUsage } from './usage';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { StopChildSchedulerTracker } from '../../../../chat/stop';
 
 export type AgentLoopLLMParams = {
   model: LLMModelDataType;
@@ -61,9 +62,14 @@ export type AgentLoopRuntime<TChildrenResponse = unknown> = {
   getCheckpointContext?: () => Promise<string>;
   checkIsStopping?: () => boolean;
   stopSignal?: AbortSignal;
-  getStopDeadlineAt?: () => number | undefined;
-  /** 可选覆盖单次工具取消宽限期（毫秒），缺省使用 2500ms。 */
-  toolStopGraceMs?: number;
+  /** 可选覆盖叶子步骤停止宽限期（毫秒），缺省统一为 1000ms。 */
+  leafStopGraceMs?: number;
+  /** 进入/退出外层节点的子调度器计数，使外层 WorkflowQueue 动态识别 Agent 为非叶子。 */
+  enterChildScheduler?: () => () => void;
+  /** 为单次工具调用绑定独立子调度器追踪作用域，以区分叶子工具与子工作流工具。 */
+  runInToolSchedulerScope?: <T>(
+    fn: (childTracker: StopChildSchedulerTracker) => Promise<T>
+  ) => Promise<T>;
   toolCatalog: AgentLoopToolCatalog;
   executeTool: (
     params: AgentLoopToolExecuteParams

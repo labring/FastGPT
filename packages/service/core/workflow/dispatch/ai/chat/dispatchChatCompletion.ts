@@ -133,8 +133,12 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
     // 锚点 2：对最终发给 AI 的本轮上下文（系统提示词 + 本轮用户消息，跳过历史消息）进行一次统一拦截，违规直接节点报错
     const contextCheck = await checkModelContextModeration({
       messages: filterMessages,
-      context: getDispatchModerationContext(props)
+      context: getDispatchModerationContext(props),
+      signal: stopSignal
     });
+    if (contextCheck.aborted || checkIsStopping() || stopSignal?.aborted) {
+      return {};
+    }
     if (contextCheck.isBlocked) {
       return getNodeErrResponse({
         error: contextCheck.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE

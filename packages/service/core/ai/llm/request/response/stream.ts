@@ -62,12 +62,24 @@ export const createStreamResponse = async ({
   const consumeStream = async (
     onPart: (data: ReturnType<typeof parsePart>, part: ChatCompletionChunk) => void | Promise<void>
   ) => {
+    let controllerAborted = false;
+    const abortResponseController = () => {
+      if (controllerAborted) return;
+      controllerAborted = true;
+      response.controller?.abort();
+    };
+    if (signal?.aborted) {
+      abortResponseController();
+    } else if (signal) {
+      signal.addEventListener('abort', abortResponseController, { once: true });
+    }
+
     try {
       for await (const part of readStream()) {
         if (isUserAborted()) {
           // 用户中断是正常关闭，保留已经收到的内容。
           aborted = true;
-          response.controller?.abort();
+          abortResponseController();
           updateFinishReason('close');
           break;
         }
@@ -76,23 +88,31 @@ export const createStreamResponse = async ({
           parsePart({ part, parseThinkTag: model.config.reasoning, retainDatasetCite }),
           part
         );
+
+        if (isUserAborted()) {
+          aborted = true;
+          abortResponseController();
+          updateFinishReason('close');
+          break;
+        }
       }
     } catch (error: unknown) {
       if (isUserAborted()) {
         aborted = true;
-        response.controller?.abort();
+        abortResponseController();
         updateFinishReason('close');
         return;
       }
       // 包含读取和消费回调异常，先保留 parser 状态，再由上层决定是否抛出。
       updateError(unwrapStreamError(error));
     } finally {
+      signal?.removeEventListener('abort', abortResponseController);
       // 流结束边界复查最终停止状态：若停止信号在最后一个 chunk 回调内转真且上游紧接着 EOF，
       // 循环不会再进入下一轮检查，必须在此兜底判定 close。
       if (isUserAborted() && !aborted) {
         aborted = true;
         updateFinishReason('close');
-        response.controller?.abort();
+        abortResponseController();
       }
     }
   };

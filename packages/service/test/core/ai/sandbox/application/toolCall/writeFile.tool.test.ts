@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sandboxWriteFileTool } from '@fastgpt/service/core/ai/sandbox/application/toolCall/writeFile.tool';
 import { createToolRunner } from '@fastgpt/service/core/ai/sandbox/application/toolCall/type';
-import { raceToolWithStopGrace } from '@fastgpt/service/core/ai/llm/agentLoop/domain/stopGrace';
-import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/core/chat/stop';
+import { raceWithLeafStopGrace, STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/core/chat/stop';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 const createSandboxInstance = () =>
@@ -90,8 +89,8 @@ describe('sandboxWriteFileTool', () => {
     });
     const controller = new AbortController();
 
-    const toolRacePromise = raceToolWithStopGrace({
-      execute: () =>
+    const toolRacePromise = raceWithLeafStopGrace({
+      task: () =>
         createToolRunner(sandboxWriteFileTool)({
           sandboxInstance: sandbox,
           input: { path: '/workspace/a.txt', content: 'hello' },
@@ -103,7 +102,7 @@ describe('sandboxWriteFileTool', () => {
 
     await vi.waitFor(() => expect(sandbox.runWithRecovery).toHaveBeenCalledTimes(1));
     controller.abort();
-    await expect(toolRacePromise).resolves.toEqual({ status: 'stopped' });
+    await expect(toolRacePromise).resolves.toEqual({ status: 'detached' });
 
     ensureDeferred.resolve();
     await Promise.resolve();

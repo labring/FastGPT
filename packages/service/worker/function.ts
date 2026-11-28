@@ -123,11 +123,17 @@ const createUploadFileHandler = (imageKeyOptions?: ReadFileWorkerProps['imageKey
  */
 export const readRawContentFromSource = ({
   source,
-  imageKeyOptions
+  imageKeyOptions,
+  signal: callerSignal
 }: {
   source: FileSource;
   imageKeyOptions?: ReadFileWorkerProps['imageKeyOptions'];
+  signal?: AbortSignal;
 }) => {
+  if (callerSignal?.aborted) {
+    return Promise.reject(callerSignal.reason ?? new Error('File read aborted'));
+  }
+
   const initialExtension = resolveFileSourceDeclaredExtension(source.metadata);
   const initialResourceBytes = (() => {
     if (source.kind === 's3') {
@@ -160,9 +166,16 @@ export const readRawContentFromSource = ({
     undefined,
     {
       uploadFile: createUploadFileHandler(imageKeyOptions),
-      loadFile: async (controller, signal) => {
+      loadFile: async (controller, workerSignal) => {
+        // 同时监听 worker 超时信号与调用方停止信号，用户停止时可立即中止远端/S3 下载并释放 worker。
+        const effectiveSignal = callerSignal
+          ? AbortSignal.any([workerSignal, callerSignal])
+          : workerSignal;
+        if (effectiveSignal.aborted) {
+          throw effectiveSignal.reason ?? new Error('File read aborted');
+        }
         const materialized = await source.materialize({
-          signal,
+          signal: effectiveSignal,
           onReadBytes:
             source.kind === 'externalHttp'
               ? (readBytes) => {

@@ -15,6 +15,7 @@ import { formatModelChars2Points } from '../../../../support/wallet/usage/utils'
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
 import { loadWorkflowModelResource } from '../../resource/service';
 import { getHistories, getNodeErrResponse } from '../utils';
+import { getWorkflowContext } from '../context';
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.aiModelId]?: string;
@@ -51,6 +52,11 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
   const embeddingModel = modelHandle.getDefaultModelData('embedding');
   const chatHistories = getHistories(history, histories);
 
+  const { checkIsStopping, stopSignal } = getWorkflowContext();
+  const isStopping = () => Boolean(checkIsStopping() || stopSignal?.aborted);
+  if (isStopping()) {
+    return {};
+  }
   const {
     extensionQueries,
     inputTokens,
@@ -64,8 +70,12 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
     histories: chatHistories,
     llmModel: queryExtensionModel,
     embeddingModel,
-    teamId: runningUserInfo.teamId
+    teamId: runningUserInfo.teamId,
+    signal: stopSignal
   });
+  if (isStopping()) {
+    return {};
+  }
   extensionQueries.unshift(userChatInput);
 
   const { totalPoints: llmPoints, modelId: llmModelId } = formatModelChars2Points({
@@ -114,6 +124,7 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
   const outputCheck = await checkOutputTextModeration({
     text: textOutput,
     targetField: 'queryExtension',
+    signal: stopSignal,
     context: {
       teamId: runningUserInfo.teamId,
       tmbId: runningUserInfo.tmbId,
@@ -124,6 +135,9 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
       nodeName: node.name
     }
   });
+  if (outputCheck.aborted || isStopping()) {
+    return {};
+  }
   if (!outputCheck.isPass) {
     return getNodeErrResponse({
       error: outputCheck.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE

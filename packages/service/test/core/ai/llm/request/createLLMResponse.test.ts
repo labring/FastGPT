@@ -49,10 +49,18 @@ vi.mock('@fastgpt/service/core/ai/record/controller', async (importOriginal) => 
   saveLLMRequestRecord: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/plugin/moderation/output', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/service/core/plugin/moderation/output')>()),
-  checkOutputTextModeration: vi.fn(async () => ({ isPass: true }))
-}));
+vi.mock('@fastgpt/service/core/plugin/moderation/output', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/service/core/plugin/moderation/output')>();
+  return {
+    ...actual,
+    checkOutputTextModeration: vi.fn(async () => ({ isPass: true })),
+    createStreamModerationBuffer: vi.fn(
+      (...args: Parameters<typeof actual.createStreamModerationBuffer>) =>
+        actual.createStreamModerationBuffer(...args)
+    )
+  };
+});
 
 vi.mock('@fastgpt/global/core/ai/llm/utils', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/global/core/ai/llm/utils')>()),
@@ -2552,26 +2560,26 @@ describe('createLLMResponse', () => {
       });
     });
 
-    it('rethrows moderation block error even when abort signal is triggered concurrently', async () => {
+    it('rethrows moderation block error when moderation already blocked concurrently with abort', async () => {
       const abortController = new AbortController();
-      mockCheckOutputTextModeration.mockResolvedValueOnce({
-        isPass: false,
-        blockErrorMessage: MODERATION_BLOCKED_ERROR_MESSAGE
+      mockCheckOutputTextModeration.mockImplementationOnce(async () => {
+        abortController.abort();
+        return {
+          isPass: false,
+          blockErrorMessage: MODERATION_BLOCKED_ERROR_MESSAGE
+        };
       });
       const mockAI = {
         chat: {
           completions: {
-            create: vi.fn().mockImplementation(async () => {
-              abortController.abort();
-              return {
-                choices: [
-                  {
-                    message: { role: 'assistant', content: 'sensitive output' },
-                    finish_reason: 'stop'
-                  }
-                ],
-                usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 }
-              };
+            create: vi.fn().mockResolvedValue({
+              choices: [
+                {
+                  message: { role: 'assistant', content: 'sensitive output' },
+                  finish_reason: 'stop'
+                }
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 }
             })
           }
         }
@@ -2588,6 +2596,112 @@ describe('createLLMResponse', () => {
           }
         })
       ).rejects.toThrow(MODERATION_BLOCKED_ERROR_MESSAGE);
+    });
+
+    it('skips output moderation flush on user abort and keeps only approvedText', async () => {
+      const { parseLLMStreamResponse } = await vi.importActual<
+        typeof import('@fastgpt/service/core/ai/utils')
+      >('@fastgpt/service/core/ai/utils');
+      mockParseLLMStreamResponse.mockImplementationOnce(parseLLMStreamResponse);
+      const abortController = new AbortController();
+      const flushMock = vi.fn(async () => undefined);
+      const discardPendingMock = vi.fn();
+      const { createStreamModerationBuffer } =
+        await import('@fastgpt/service/core/plugin/moderation/output');
+      let approvedText = '';
+      vi.mocked(createStreamModerationBuffer).mockImplementationOnce(
+        async ({ onApprovedText }: any) =>
+          ({
+            enabled: true,
+            blocked: false,
+            get approvedText() {
+              return approvedText;
+            },
+            push: vi.fn(async (text: string) => {
+              if (text === 'approved-') {
+                approvedText += text;
+                onApprovedText(text);
+              } else {
+                // 模拟尾缓冲滞留并触发用户停止
+                abortController.abort();
+              }
+            }),
+            flush: flushMock,
+            discardPending: discardPendingMock
+          }) as any
+      );
+
+      const streamController = new AbortController();
+      async function* mockChunks() {
+        yield { choices: [{ delta: { content: 'approved-' }, finish_reason: null }] };
+        yield { choices: [{ delta: { content: 'unapproved-tail' }, finish_reason: null }] };
+        yield { choices: [{ delta: { content: 'never-seen' }, finish_reason: null }] };
+      }
+      const streamObj = Object.assign(mockChunks(), { controller: streamController });
+      const mockAI = {
+        chat: {
+          completions: {
+            create: vi.fn().mockResolvedValue(streamObj)
+          }
+        }
+      };
+      mockGetAIApi.mockReturnValue(createMockAIApiResult(mockAI));
+
+      const streamed: string[] = [];
+      const result = await createLLMResponse({
+        signal: abortController.signal,
+        onStreaming: ({ text }) => streamed.push(text),
+        body: {
+          model: createMockModelData(),
+          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'stream' }],
+          stream: true
+        }
+      });
+
+      expect(flushMock).not.toHaveBeenCalled();
+      expect(discardPendingMock).toHaveBeenCalledTimes(1);
+      expect(streamController.signal.aborted).toBe(true);
+      expect(streamed).toEqual(['approved-']);
+      expect(result.answerText).toBe('approved-');
+      expect(result.finish_reason).toBe('close');
+      expect(result.error).toBeUndefined();
+    });
+
+    it('discards non-stream in-moderation output immediately when aborted', async () => {
+      const abortController = new AbortController();
+      mockCheckOutputTextModeration.mockImplementationOnce(async () => {
+        abortController.abort();
+        return { isPass: false, aborted: true, text: '' } as any;
+      });
+      const mockAI = {
+        chat: {
+          completions: {
+            create: vi.fn().mockResolvedValue({
+              choices: [
+                {
+                  message: { role: 'assistant', content: 'unapproved complete text' },
+                  finish_reason: 'stop'
+                }
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 6, total_tokens: 16 }
+            })
+          }
+        }
+      };
+      mockGetAIApi.mockReturnValue(createMockAIApiResult(mockAI));
+
+      const result = await createLLMResponse({
+        signal: abortController.signal,
+        body: {
+          model: createMockModelData(),
+          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'complete' }],
+          stream: false
+        }
+      });
+
+      expect(result.answerText).toBe('');
+      expect(result.finish_reason).toBe('close');
+      expect(result.error).toBeUndefined();
     });
 
     it('treats pre-response outer-catch abort with zero empty usage as unstarted abort', async () => {

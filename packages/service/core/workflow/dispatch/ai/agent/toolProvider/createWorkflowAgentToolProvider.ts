@@ -13,7 +13,7 @@ import { dispatchWorkflowReadFiles } from '../../readFiles';
 import { getAgentDatasetParams, getExecuteTool } from '../sub/utils';
 import type { WorkflowAgentToolProvider, WorkflowAgentToolProviderContext } from './type';
 import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { getWorkflowContext, runWithContext } from '../../../context';
+import { getWorkflowContext, runWithContext, WorkflowContext } from '../../../context';
 
 /**
  * 创建 Workflow Agent 节点的工具 provider。
@@ -109,7 +109,11 @@ export const createWorkflowAgentToolProvider = ({
     executeTool: async ({
       call
     }): Promise<AgentLoopCoreToolRunResult<WorkflowInteractiveResponseType>> => {
-      const result = await runWithContext(workflowContext, () =>
+      const currentChildTracker = WorkflowContext.getStore()?.childSchedulerTracker;
+      const executionContext = currentChildTracker
+        ? workflowContext.getChildContext({ childSchedulerTracker: currentChildTracker })
+        : workflowContext;
+      const result = await runWithContext(executionContext, () =>
         executeTool({
           callId: call.id,
           toolId: call.function.name,
@@ -128,7 +132,11 @@ export const createWorkflowAgentToolProvider = ({
       call,
       childrenResponse
     }): Promise<AgentLoopCoreToolRunResult<WorkflowInteractiveResponseType>> => {
-      const result = await runWithContext(workflowContext, () =>
+      const currentChildTracker = WorkflowContext.getStore()?.childSchedulerTracker;
+      const executionContext = currentChildTracker
+        ? workflowContext.getChildContext({ childSchedulerTracker: currentChildTracker })
+        : workflowContext;
+      const result = await runWithContext(executionContext, () =>
         executeTool({
           callId: call.id,
           toolId: call.function.name,

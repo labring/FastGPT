@@ -15,6 +15,8 @@ import {
   sanitizeModeratedToolNodeResponse
 } from '../../../../../../plugin/moderation/modelInput';
 import type { CheckContentByPolicyParams } from '@fastgpt/global/core/plugin/moderation/type';
+import { WorkflowContext } from '../../../../context';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../../chat/stop';
 
 export type CreateAgentLoopCoreToolRuntimeParams<TChildrenResponse = unknown> = {
   toolProvider: AgentLoopCoreToolProvider<unknown, TChildrenResponse>;
@@ -51,15 +53,44 @@ export const createAgentLoopCoreToolRuntime = <TChildrenResponse = unknown>({
       return;
     }
 
+    if (isModerationBlockErrorMessage(result.errorMessage)) {
+      result.response = MODERATION_BLOCKED_REPLACE_TEXT;
+      result.content = undefined;
+      result.errorMessage = undefined;
+      result.assistantMessages = [];
+      result.assistantResponses = undefined;
+      if (result.nodeResponse) {
+        result.nodeResponse = sanitizeModeratedToolNodeResponse(result.nodeResponse);
+      }
+      markToolResultModerated(result);
+      return;
+    }
+
+    const workflowStore = WorkflowContext.getStore();
+    const isStopping = () =>
+      Boolean(workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted);
+    if (isStopping()) {
+      result.response = STOPPED_TOOL_RESPONSE_TEXT;
+      result.content = undefined;
+      result.errorMessage = undefined;
+      return;
+    }
+
     const originalResponse = result.response;
     const moderatedResponse = originalResponse
       ? await checkToolResultModeration({
           response: originalResponse,
-          context
+          context,
+          signal: workflowStore?.stopSignal
         })
       : originalResponse;
-    const hitModeration =
-      moderatedResponse !== originalResponse || isModerationBlockErrorMessage(result.errorMessage);
+    if (isStopping()) {
+      result.response = STOPPED_TOOL_RESPONSE_TEXT;
+      result.content = undefined;
+      result.errorMessage = undefined;
+      return;
+    }
+    const hitModeration = moderatedResponse !== originalResponse;
     if (hitModeration) {
       result.response = MODERATION_BLOCKED_REPLACE_TEXT;
       result.content = undefined;

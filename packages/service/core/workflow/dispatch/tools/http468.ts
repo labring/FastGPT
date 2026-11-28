@@ -276,6 +276,12 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
   })();
 
   try {
+    const workflowStore = WorkflowContext.getStore();
+    const isStopping = () =>
+      Boolean(workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted);
+    if (isStopping()) {
+      return {};
+    }
     // 只转换请求边界的失败，避免将后续输出处理中的内部异常一起降级。
     const { formatResponse, rawResponse } = await fetchData({
       method: httpMethod,
@@ -284,10 +290,13 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
       body: requestBody,
       params,
       timeout: httpTimeout,
-      signal: WorkflowContext.getStore()?.stopSignal
+      signal: workflowStore?.stopSignal
     }).catch((error: unknown) => {
       throw new UserConfigError(getErrText(error), undefined, { cause: error });
     });
+    if (isStopping()) {
+      return {};
+    }
 
     // format output value type
     const results: Record<string, any> = {};
@@ -337,6 +346,10 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
         Object.keys(results).length > 0 ? results : rawResponse
     };
   } catch (error) {
+    const workflowStore = WorkflowContext.getStore();
+    if (workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted) {
+      return {};
+    }
     // 分类包装不改变 HTTP 输出字段，摘要仍从原始异常提取状态码、响应体等信息。
     const httpError =
       error instanceof UserConfigError && Object.hasOwn(error, 'cause') ? error.cause : error;

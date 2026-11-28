@@ -3,13 +3,14 @@ import { WorkflowStopSignalCache } from '@fastgpt/dal/redis/caches/workflowStopS
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import {
   createChatStopController,
+  createStopChildSchedulerTracker,
+  raceWithAbortSignal,
+  raceWithLeafStopGrace,
   setAgentRuntimeStop,
   delAgentRuntimeStopSign,
   shouldWorkflowStop,
   waitForWorkflowComplete,
-  getRuntimeStatusKey,
-  getNestedStopGraceMs,
-  getRemainingStopGraceMs
+  getRuntimeStatusKey
 } from '@fastgpt/service/core/chat/stop';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
@@ -102,44 +103,6 @@ describe('createChatStopController', () => {
     expect(controller.checkIsStopping()).toBe(true);
     expect(controller.stopSignal.aborted).toBe(true);
     expect(abortListener).toHaveBeenCalledTimes(1);
-  });
-
-  it('records stopDeadlineAt once when stop is triggered and computes remaining grace budget', async () => {
-    vi.spyOn(WorkflowStopSignalCache.prototype, 'set').mockResolvedValue(undefined);
-    vi.setSystemTime(new Date('2026-11-13T10:00:00.000Z'));
-    const controller = await createChatStopController({ ...params, graceMs: 1200 });
-    controllers.push(controller);
-
-    expect(controller.getStopDeadlineAt()).toBeUndefined();
-    expect(
-      getRemainingStopGraceMs({
-        stopDeadlineAt: controller.getStopDeadlineAt(),
-        fallbackGraceMs: 2500,
-        reserveMs: 250
-      })
-    ).toBe(2500);
-
-    await setAgentRuntimeStop(params);
-    const deadlineAt = controller.getStopDeadlineAt();
-    expect(deadlineAt).toBe(Date.now() + 1200);
-
-    vi.advanceTimersByTime(400);
-    expect(
-      getRemainingStopGraceMs({
-        stopDeadlineAt: deadlineAt,
-        fallbackGraceMs: 2500,
-        reserveMs: 250
-      })
-    ).toBe(550);
-
-    vi.advanceTimersByTime(600);
-    expect(
-      getRemainingStopGraceMs({
-        stopDeadlineAt: deadlineAt,
-        fallbackGraceMs: 2500,
-        reserveMs: 250
-      })
-    ).toBe(0);
   });
 });
 
@@ -292,28 +255,46 @@ describe('getErrText upgraded logic', () => {
   });
 });
 
-describe('getNestedStopGraceMs', () => {
-  it('computes strictly decreasing grace budgets across nested workflow and tool depths', () => {
-    const root = 3000;
-    const childLevel1 = getNestedStopGraceMs(root);
-    const agentTool = Math.min(2500, childLevel1);
-    const agentChildWorkflow = getNestedStopGraceMs(agentTool);
-    const agentGrandchildWorkflow = getNestedStopGraceMs(agentChildWorkflow);
+describe('dynamic leaf stop grace and immediate abort race', () => {
+  it('only arms grace timer when childSchedulerTracker is idle (dynamic leaf)', async () => {
+    vi.useFakeTimers();
+    try {
+      const stopController = new AbortController();
+      const tracker = createStopChildSchedulerTracker();
+      const exitChild = tracker.enter();
+      const gate = Promise.withResolvers<string>();
 
-    expect(childLevel1).toBe(2750);
-    expect(agentTool).toBe(2500);
-    expect(agentChildWorkflow).toBe(2250);
-    expect(agentGrandchildWorkflow).toBe(2000);
-    expect(root).toBeGreaterThan(childLevel1);
-    expect(childLevel1).toBeGreaterThan(agentChildWorkflow);
-    expect(agentChildWorkflow).toBeGreaterThan(agentGrandchildWorkflow);
+      const racePromise = raceWithLeafStopGrace({
+        task: () => gate.promise,
+        stopSignal: stopController.signal,
+        childTracker: tracker,
+        graceMs: 100
+      });
 
-    // 小毫秒测试预算下同样保持严格单调递减。
-    const fastRoot = 120;
-    const fastChild1 = getNestedStopGraceMs(fastRoot);
-    const fastChild2 = getNestedStopGraceMs(fastChild1);
-    expect(fastRoot).toBeGreaterThan(fastChild1);
-    expect(fastChild1).toBeGreaterThan(fastChild2);
-    expect(fastChild2).toBeGreaterThan(0);
+      stopController.abort();
+      // 非叶子（存在活跃子调度器）期间，即使远超 graceMs 也不会提前脱钩。
+      await vi.advanceTimersByTimeAsync(500);
+      expect(tracker.activeCount).toBe(1);
+
+      // 子调度器退出归零后，外层恢复叶子态并启动 100ms 兜底计时；若未结束则脱钩。
+      exitChild();
+      expect(tracker.activeCount).toBe(0);
+      await vi.advanceTimersByTimeAsync(100);
+
+      await expect(racePromise).resolves.toEqual({ status: 'detached' });
+      gate.resolve('late');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('detaches immediately on stopSignal via raceWithAbortSignal without awaiting hung task', async () => {
+    const stopController = new AbortController();
+    const hung = new Promise<string>(() => {});
+    const racePromise = raceWithAbortSignal(hung, stopController.signal);
+
+    stopController.abort();
+
+    await expect(racePromise).resolves.toEqual({ aborted: true });
   });
 });

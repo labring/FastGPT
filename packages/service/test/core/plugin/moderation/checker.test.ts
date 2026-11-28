@@ -340,5 +340,38 @@ describe('moderation checker (checkContentByPolicy)', () => {
         })
       );
     });
+
+    it('immediately aborts in-flight moderation without triggering serviceExceptionAction block', async () => {
+      vi.spyOn(service, 'getEnabledModerationRuntime').mockResolvedValue(mockRuntime);
+      const stopController = new AbortController();
+      const recordSpy = vi.spyOn(recordMod, 'recordModerationEvent').mockResolvedValue();
+      const hungCheck = new Promise<never>(() => {});
+      vi.spyOn(fastgptPluginMod, 'checkModerationContent').mockImplementationOnce(
+        async (_params, options) => {
+          expect(options?.signal).toBe(stopController.signal);
+          stopController.abort();
+          return hungCheck;
+        }
+      );
+
+      const blockPolicy: SystemModerationPolicyType = {
+        ...basePolicy,
+        strategy: {
+          ...basePolicy.strategy,
+          serviceExceptionAction: ModerationExceptionActionEnum.block
+        }
+      };
+
+      const res = await checkContentByPolicy({
+        text: 'pending moderation',
+        stage: ModerationStageEnum.output,
+        policy: blockPolicy,
+        signal: stopController.signal
+      });
+
+      expect(res.aborted).toBe(true);
+      expect(res.action).toBe(ModerationActionEnum.pass);
+      expect(recordSpy).not.toHaveBeenCalled();
+    });
   });
 });

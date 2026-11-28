@@ -185,7 +185,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
               blockedReason = reason || MODERATION_BLOCKED_ERROR_MESSAGE;
               response.controller?.abort();
             },
-            abortController: response.controller
+            abortController: response.controller,
+            signal: args.signal
           });
 
           const isOutputModerationEnabled = streamModerationBuffer.enabled;
@@ -199,7 +200,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
                     blockedReason = reason || MODERATION_BLOCKED_ERROR_MESSAGE;
                     response.controller?.abort();
                   },
-                  abortController: response.controller
+                  abortController: response.controller,
+                  signal: args.signal
                 })
               : undefined;
 
@@ -225,6 +227,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
           });
 
           if (
+            !isUserAborted() &&
             !result.error &&
             !streamModerationBuffer.blocked &&
             !reasoningModerationBuffer?.blocked
@@ -246,6 +249,22 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             result.reasoningText = '';
             result.toolCalls = [];
             result.error = new UserError(blockedReason);
+          } else if (isUserAborted()) {
+            // 用户主动停止时直接抛弃正在审核与未送审的尾缓冲，仅保留已审核通过并下发给客户端的正文。
+            streamModerationBuffer.discardPending?.();
+            reasoningModerationBuffer?.discardPending?.();
+            if (isOutputModerationEnabled) {
+              if (typeof streamModerationBuffer.approvedText === 'string') {
+                result.answerText = streamModerationBuffer.approvedText;
+              }
+              if (
+                reasoningModerationBuffer &&
+                typeof reasoningModerationBuffer.approvedText === 'string'
+              ) {
+                result.reasoningText = reasoningModerationBuffer.approvedText;
+              }
+            }
+            result.finish_reason = 'close';
           }
 
           return Object.assign(result, {
@@ -263,13 +282,36 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
 
         let isBlockedByModeration = false;
 
+        if (isUserAborted()) {
+          // 非流式回复尚未展示给用户即收到停止信号，直接抛弃未审内容，不发外部审核请求。
+          completeResult.answerText = '';
+          completeResult.reasoningText = '';
+          completeResult.toolCalls = [];
+          completeResult.finish_reason = 'close';
+          return Object.assign(completeResult, {
+            isOutputModerationEnabled: false,
+            isBlockedByModeration: false
+          });
+        }
+
         // 锚点 3：非流式输出检查 - 违规整次拦截并记录错误，但不提前 throw 以便保留已发生的 token 用量
         if (completeResult.answerText) {
           const outputCheck = await checkOutputTextModeration({
             text: completeResult.answerText,
             targetField: 'answerText',
-            context: { teamId, requestId }
+            context: { teamId, requestId },
+            signal: args.signal
           });
+          if (outputCheck.aborted) {
+            completeResult.answerText = '';
+            completeResult.reasoningText = '';
+            completeResult.toolCalls = [];
+            completeResult.finish_reason = 'close';
+            return Object.assign(completeResult, {
+              isOutputModerationEnabled: false,
+              isBlockedByModeration: false
+            });
+          }
           if (!outputCheck.isPass) {
             isBlockedByModeration = true;
             const errMessage = outputCheck.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE;
@@ -277,6 +319,15 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             completeResult.reasoningText = '';
             completeResult.toolCalls = [];
             completeResult.error = new UserError(errMessage);
+          } else if (isUserAborted()) {
+            completeResult.answerText = '';
+            completeResult.reasoningText = '';
+            completeResult.toolCalls = [];
+            completeResult.finish_reason = 'close';
+            return Object.assign(completeResult, {
+              isOutputModerationEnabled: false,
+              isBlockedByModeration: false
+            });
           }
         }
 
@@ -284,8 +335,19 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
           const reasoningCheck = await checkOutputTextModeration({
             text: completeResult.reasoningText,
             targetField: 'reasoningText',
-            context: { teamId, requestId }
+            context: { teamId, requestId },
+            signal: args.signal
           });
+          if (reasoningCheck.aborted) {
+            completeResult.answerText = '';
+            completeResult.reasoningText = '';
+            completeResult.toolCalls = [];
+            completeResult.finish_reason = 'close';
+            return Object.assign(completeResult, {
+              isOutputModerationEnabled: false,
+              isBlockedByModeration: false
+            });
+          }
           if (!reasoningCheck.isPass) {
             isBlockedByModeration = true;
             const errMessage = reasoningCheck.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE;
@@ -293,6 +355,15 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             completeResult.answerText = '';
             completeResult.toolCalls = [];
             completeResult.error = new UserError(errMessage);
+          } else if (isUserAborted()) {
+            completeResult.answerText = '';
+            completeResult.reasoningText = '';
+            completeResult.toolCalls = [];
+            completeResult.finish_reason = 'close';
+            return Object.assign(completeResult, {
+              isOutputModerationEnabled: false,
+              isBlockedByModeration: false
+            });
           }
         }
 
@@ -317,6 +388,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       // 其余违规交由 reconcileFinalToolCalls 统一脱敏为 '{}' 并标记为 'moderation'，不中断整个 Loop。
       const moderatedToolCallIds = await (async (): Promise<ReadonlySet<string>> => {
         if (
+          isUserAborted() ||
           parsedResponse.isBlockedByModeration ||
           isTerminatedFinishReason(roundFinishReason) ||
           !rawRoundToolCalls?.length
@@ -325,9 +397,10 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         }
         const toolCheck = await checkToolParamsModeration({
           toolCalls: rawRoundToolCalls,
-          context: { teamId, requestId }
+          context: { teamId, requestId },
+          signal: args.signal
         });
-        if (toolCheck.isPass) {
+        if (toolCheck.aborted || isUserAborted() || toolCheck.isPass) {
           return new Set();
         }
         return new Set(toolCheck.blockedToolCallIds ?? rawRoundToolCalls.map((call) => call.id));

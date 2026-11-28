@@ -16,6 +16,8 @@ import {
   sanitizeModeratedToolNodeResponse
 } from '../../../../../../plugin/moderation/modelInput';
 import type { CheckContentByPolicyParams } from '@fastgpt/global/core/plugin/moderation/type';
+import { WorkflowContext } from '../../../../context';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../../chat/stop';
 
 export type CreateAgentLoopCoreSystemToolsParams = {
   planEnabled: boolean;
@@ -56,16 +58,37 @@ export const createAgentLoopCoreSystemTools = (
     res: TResult
   ): Promise<TResult> => {
     if (!isToolResultModerated(res)) {
+      if (res.error !== undefined && isModerationBlockErrorMessage(getErrText(res.error))) {
+        res.response = MODERATION_BLOCKED_REPLACE_TEXT;
+        res.error = undefined;
+        res.metadata = sanitizeModeratedToolNodeResponse(res.metadata);
+        markToolResultModerated(res);
+        return res;
+      }
+
+      const workflowStore = WorkflowContext.getStore();
+      const isStopping = () =>
+        Boolean(workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted);
+      if (isStopping()) {
+        res.response = STOPPED_TOOL_RESPONSE_TEXT;
+        res.error = undefined;
+        return res;
+      }
+
       const originalResponse = res.response;
       const moderatedResponse = originalResponse
         ? await checkToolResultModeration({
             response: originalResponse,
-            context
+            context,
+            signal: workflowStore?.stopSignal
           })
         : originalResponse;
-      const hitModeration =
-        moderatedResponse !== originalResponse ||
-        (res.error !== undefined && isModerationBlockErrorMessage(getErrText(res.error)));
+      if (isStopping()) {
+        res.response = STOPPED_TOOL_RESPONSE_TEXT;
+        res.error = undefined;
+        return res;
+      }
+      const hitModeration = moderatedResponse !== originalResponse;
       if (hitModeration) {
         res.response = MODERATION_BLOCKED_REPLACE_TEXT;
         res.error = undefined;

@@ -17,8 +17,8 @@ import {
 import { createWorkflowAgentToolProvider } from '../toolProvider';
 import type { AgentLoopCoreToolRunResult } from '../../agentLoopCore/interface';
 import { getDispatchModerationContext } from '../../../utils/runtime';
-import { getWorkflowContext, getWorkflowFileContext } from '../../../context';
-import { AGENT_TOOL_STOP_GRACE_MS } from '../../../../../ai/llm/agentLoop/domain/stopGrace';
+import { getWorkflowContext, getWorkflowFileContext, runWithContext } from '../../../context';
+import { createStopChildSchedulerTracker } from '../../../../../chat/stop';
 
 type WorkflowAgentLoopRuntimeContext = ToolDispatchContext & {
   node: {
@@ -108,10 +108,6 @@ export const createWorkflowAgentLoopRuntime = ({
     executeToolFactory
   });
   const workflowContext = getWorkflowContext();
-  const toolStopGraceMs = Math.min(
-    AGENT_TOOL_STOP_GRACE_MS,
-    workflowContext.runtimeControl.stopGraceTimeoutMs ?? AGENT_TOOL_STOP_GRACE_MS
-  );
 
   return {
     artifacts,
@@ -120,7 +116,7 @@ export const createWorkflowAgentLoopRuntime = ({
       fileContext: getWorkflowFileContext(),
       environment: {
         node: context.node,
-        workflowStreamResponse: getWorkflowContext().workflowStreamResponse,
+        workflowStreamResponse: workflowContext.workflowStreamResponse,
         streamAnswer: context.params.isResponseAnswerText !== false,
         streamReasoning:
           context.params.isResponseAnswerText !== false && context.params.aiChatReasoning !== false,
@@ -165,8 +161,15 @@ export const createWorkflowAgentLoopRuntime = ({
       },
       checkIsStopping: workflowContext.checkIsStopping,
       stopSignal: workflowContext.stopSignal,
-      getStopDeadlineAt: workflowContext.getStopDeadlineAt,
-      toolStopGraceMs,
+      leafStopGraceMs: workflowContext.runtimeControl.leafStopGraceMs,
+      enterChildScheduler: workflowContext.childSchedulerTracker?.enter,
+      runInToolSchedulerScope: async (fn) => {
+        const toolTracker = createStopChildSchedulerTracker();
+        const toolScopeContext = workflowContext.getChildContext({
+          childSchedulerTracker: toolTracker
+        });
+        return runWithContext(toolScopeContext, () => fn(toolTracker));
+      },
       toolRuntime: {
         toolProvider,
         context: getDispatchModerationContext(context),

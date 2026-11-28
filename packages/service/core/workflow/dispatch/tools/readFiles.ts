@@ -46,13 +46,17 @@ export const dispatchReadFiles = async (props: Props): Promise<Response> => {
     params: { fileUrlList = [] },
     usageId
   } = props;
-  const { fileContext, stopSignal } = getWorkflowContext();
+  const { fileContext, checkIsStopping, stopSignal } = getWorkflowContext();
+  const isStopping = () => Boolean(checkIsStopping() || stopSignal?.aborted);
   const customPdfParse = chatConfig?.fileSelectConfig?.customPdfParse || false;
 
   // Get files from histories
   const filesFromHistories = version !== '489' ? [] : getHistoryFileLinks(histories);
 
   try {
+    if (isStopping()) {
+      return {};
+    }
     const readFilesResult = await parseFileContentFromUrls({
       // Concat fileUrlList and filesFromHistories; remove not supported files
       urls: [...fileUrlList, ...filesFromHistories],
@@ -64,6 +68,9 @@ export const dispatchReadFiles = async (props: Props): Promise<Response> => {
       fileContext,
       signal: stopSignal
     });
+    if (isStopping()) {
+      return {};
+    }
     const files = readFilesResult.map((item, index) => ({
       id: `${index}`,
       name: item.name,
@@ -96,6 +103,9 @@ export const dispatchReadFiles = async (props: Props): Promise<Response> => {
       [DispatchNodeResponseKeyEnum.toolResponse]: text
     };
   } catch (error) {
+    if (isStopping()) {
+      return {};
+    }
     return getNodeErrResponse({ error });
   }
 };

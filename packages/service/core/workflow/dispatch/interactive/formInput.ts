@@ -117,14 +117,19 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
       });
     }
     // 锚点 3：输出检查 - 动态表单说明与选项/默认值审查
+    const { checkIsStopping, stopSignal } = getWorkflowContext();
     const moderationContext = getDispatchModerationContext(props);
 
     if (description) {
       const checkDesc = await checkOutputTextModeration({
         text: description,
         targetField: 'formInput.description',
-        context: moderationContext
+        context: moderationContext,
+        signal: stopSignal
       });
+      if (checkDesc.aborted || checkIsStopping() || stopSignal?.aborted) {
+        return {};
+      }
       if (!checkDesc.isPass) {
         return getNodeErrResponse({
           error: checkDesc.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE
@@ -158,8 +163,12 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
             const checkItem = await checkOutputTextModeration({
               text: candidate.value,
               targetField: candidate.field,
-              context: moderationContext
+              context: moderationContext,
+              signal: stopSignal
             });
+            if (checkItem.aborted || checkIsStopping() || stopSignal?.aborted) {
+              return {};
+            }
             if (!checkItem.isPass) {
               return getNodeErrResponse({
                 error: checkItem.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE

@@ -36,11 +36,11 @@ import { isWorkflowSseResponseInitialized } from './context/streamResponse';
 import { getWorkflowSource } from './utils/source';
 import { prepareWorkflowFileContext } from './context/file';
 import type { WorkflowResourceContext } from '@fastgpt/global/core/workflow/runtime/type';
-import { WorkflowQueue, WORKFLOW_STOP_GRACE_MS } from './queue';
-export { WORKFLOW_STOP_GRACE_MS };
+import { WorkflowQueue } from './queue';
 import type { WorkflowRuntimeControl } from './context';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
 import { getWorkflowMaxRunTimes } from '../constants';
+import { createWorkflowRuntimeSummary } from './utils/summary';
 import { checkEntryModeration, consumeEntryModerationChecked } from '../../plugin/moderation/entry';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DISPATCH);
@@ -66,8 +66,8 @@ type Props = Pick<
 > & {
   workflowStreamResponse?: WorkflowResponseType;
   mode: WorkflowRuntimeControl['mode'];
-  /** 可选覆盖停止宽限期（毫秒），用于测试或按嵌套层级递减子流程停止预算。 */
-  stopGraceTimeoutMs?: number;
+  /** 可选覆盖叶子节点停止宽限期（毫秒），用于测试覆盖默认 1000ms。 */
+  leafStopGraceMs?: number;
   /** 入口协议配置：用于停止检测和响应 Context，不属于节点参数。 */
   apiVersion?: RunWorkflowProps['apiVersion'];
   responseAllData?: boolean;
@@ -108,7 +108,7 @@ export async function dispatchWorkFlow({
   resourceContext,
   nodeResponseWriteConfig,
   mode,
-  stopGraceTimeoutMs,
+  leafStopGraceMs,
   apiVersion,
   responseAllData,
   responseDetail,
@@ -133,21 +133,6 @@ export async function dispatchWorkFlow({
   const stopController =
     apiVersion === 'v1' ? undefined : await createChatStopController({ ...chatSource, chatId });
   const stopSignal = clientAbortTracker?.stopSignal ?? stopController?.stopSignal;
-  let fallbackStopDeadlineAt: number | undefined;
-  if (stopSignal && !stopController) {
-    if (stopSignal.aborted) {
-      fallbackStopDeadlineAt = Date.now() + WORKFLOW_STOP_GRACE_MS;
-    } else {
-      stopSignal.addEventListener(
-        'abort',
-        () => {
-          fallbackStopDeadlineAt ??= Date.now() + WORKFLOW_STOP_GRACE_MS;
-        },
-        { once: true }
-      );
-    }
-  }
-  const getStopDeadlineAt = () => stopController?.getStopDeadlineAt() ?? fallbackStopDeadlineAt;
   const checkIsStopping = () =>
     Boolean(stopSignal?.aborted) ||
     (clientAbortTracker?.isClientAborted() ?? stopController?.checkIsStopping() ?? false);
@@ -160,6 +145,7 @@ export async function dispatchWorkFlow({
       await checkEntryModeration({
         query: entryChecked.queryChecked ? undefined : query,
         variables: entryChecked.variablesChecked ? undefined : variables,
+        signal: stopSignal,
         context: {
           teamId: runningUserInfo.teamId,
           tmbId: runningUserInfo.tmbId,
@@ -174,6 +160,25 @@ export async function dispatchWorkFlow({
               : undefined
         }
       });
+    }
+    if (checkIsStopping()) {
+      return {
+        flowUsages: [],
+        debugResponse: {
+          memoryEdges: [],
+          memoryNodes: [],
+          entryNodeIds: [],
+          nodeResponses: {},
+          skipNodeQueue: []
+        },
+        [DispatchNodeResponseKeyEnum.runTimes]: 0,
+        [DispatchNodeResponseKeyEnum.assistantResponses]: [],
+        [DispatchNodeResponseKeyEnum.toolResponse]: null,
+        [DispatchNodeResponseKeyEnum.newVariables]: {},
+        workflowRuntimeSummary: createWorkflowRuntimeSummary(),
+        durationSeconds: 0,
+        stopped: true
+      };
     }
 
     /* Init function */
@@ -304,11 +309,10 @@ export async function dispatchWorkFlow({
           maxRunTimes: getWorkflowMaxRunTimes(),
           workflowDispatchDeep: 0,
           isToolCall: false,
-          ...(stopGraceTimeoutMs !== undefined ? { stopGraceTimeoutMs } : {})
+          ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {})
         },
         checkIsStopping,
         stopSignal,
-        getStopDeadlineAt,
         workflowStreamResponse: gatedWorkflowStreamResponse,
         variableContext: variableState,
         memoryContext: WorkflowMemoryContext.fromHistories(runtimeHistories, {
@@ -376,10 +380,12 @@ export async function dispatchWorkFlow({
 /** 执行当前层工作流，维护独立摘要，并在返回或抛出前完成本层错误上报。 */
 export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowResponse> => {
   const context = getWorkflowContext();
+  // 进入子工作流调度器时向父节点的追踪器登记，动态标记父节点为非叶子，避免父层提前脱钩。
+  const exitParentScheduler = context.childSchedulerTracker?.enter();
   // 兼容仅传入 checkIsStopping 的单测或内部调用，统一桥接为可监听的 AbortSignal。
   let stopSignalBridgeTimer: ReturnType<typeof setInterval> | undefined;
-  let bridgedContext = context;
-  if (!context.stopSignal) {
+  let bridgedSignal = context.stopSignal;
+  if (!bridgedSignal) {
     const bridgeController = new AbortController();
     if (context.checkIsStopping()) {
       bridgeController.abort();
@@ -393,8 +399,17 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
       }, 50);
       stopSignalBridgeTimer.unref?.();
     }
-    bridgedContext = context.getChildContext({ stopSignal: bridgeController.signal });
+    bridgedSignal = bridgeController.signal;
   }
+  // 本层工作流隔离父节点的 childSchedulerTracker，避免内部节点误增父节点计数。
+  const needsChildContext =
+    bridgedSignal !== context.stopSignal || Boolean(context.childSchedulerTracker);
+  const runContext = needsChildContext
+    ? context.getChildContext({
+        stopSignal: bridgedSignal,
+        childSchedulerTracker: undefined
+      })
+    : context;
 
   const executeRunWorkflow = async (): Promise<DispatchFlowResponse> => {
     // 上层已准备本次运行的变量与独立响应 Scope；runtime 只消费完整 Context。
@@ -602,11 +617,12 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
   };
 
   try {
-    if (bridgedContext !== context) {
-      return await runWithContext(bridgedContext, executeRunWorkflow);
+    if (runContext !== context) {
+      return await runWithContext(runContext, executeRunWorkflow);
     }
     return await executeRunWorkflow();
   } finally {
     if (stopSignalBridgeTimer) clearInterval(stopSignalBridgeTimer);
+    exitParentScheduler?.();
   }
 };

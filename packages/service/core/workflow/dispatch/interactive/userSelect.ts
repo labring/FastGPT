@@ -75,14 +75,19 @@ export const dispatchUserSelect = async (props: Props): Promise<UserSelectRespon
       };
     }
     // 锚点 3：输出检查 - 用户选择选项与说明文字审查
+    const { checkIsStopping, stopSignal } = getWorkflowContext();
     const moderationContext = getDispatchModerationContext(props);
 
     if (description) {
       const checkDesc = await checkOutputTextModeration({
         text: description,
         targetField: 'userSelect.description',
-        context: moderationContext
+        context: moderationContext,
+        signal: stopSignal
       });
+      if (checkDesc.aborted || checkIsStopping() || stopSignal?.aborted) {
+        return {};
+      }
       if (!checkDesc.isPass) {
         return getNodeErrResponse({
           error: checkDesc.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE
@@ -96,8 +101,12 @@ export const dispatchUserSelect = async (props: Props): Promise<UserSelectRespon
           const checkOpt = await checkOutputTextModeration({
             text: opt.value,
             targetField: 'userSelect.option',
-            context: moderationContext
+            context: moderationContext,
+            signal: stopSignal
           });
+          if (checkOpt.aborted || checkIsStopping() || stopSignal?.aborted) {
+            return {};
+          }
           if (!checkOpt.isPass) {
             return getNodeErrResponse({
               error: checkOpt.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE

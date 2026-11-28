@@ -224,7 +224,7 @@ const readFileContent = async ({
 
   const systemParse = () =>
     source
-      ? readRawContentFromSource({ source, imageKeyOptions })
+      ? readRawContentFromSource({ source, imageKeyOptions, signal })
       : readRawContentFromBuffer({
           extension,
           encoding: initialEncoding,

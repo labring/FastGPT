@@ -8,6 +8,7 @@ import type { WorkflowVariableStateLike } from './variables';
 import type { WorkflowNodeResponseContext } from './nodeResponse';
 import type { WorkflowMemoryContext } from './memory';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
+import type { StopChildSchedulerTracker } from '../../../chat/stop';
 import { prepareDerivedWorkflowFileContext } from './file';
 
 /**
@@ -20,8 +21,8 @@ export type WorkflowRuntimeControl = {
   /** runWorkflow 进入时递增，完成、失败或深度拒绝后恢复。 */
   workflowDispatchDeep: number;
   isToolCall: boolean;
-  /** 可选覆盖停止宽限期（毫秒），用于测试或按嵌套层级递减子流程停止预算。 */
-  stopGraceTimeoutMs?: number;
+  /** 可选覆盖叶子节点停止宽限期（毫秒），缺省统一为 1000ms，不按层级递减。 */
+  leafStopGraceMs?: number;
 };
 
 /** 根入口确定的沙盒归属；子流程继承该身份，资源鉴权仍使用自身 runningAppInfo。 */
@@ -40,8 +41,8 @@ type WorkflowContextData = {
   checkIsStopping: () => boolean;
   /** 请求级主动停止信号；子工作流与长耗时工具共享同一 AbortSignal。 */
   stopSignal?: AbortSignal;
-  /** 获取本轮全局停止截止时间戳，供嵌套子流程和工具计算剩余宽限预算。 */
-  getStopDeadlineAt?: () => number | undefined;
+  /** 当前运行节点的子调度器追踪器；子工作流或 AgentLoop 进入时递增，以动态区分容器与叶子。 */
+  childSchedulerTracker?: StopChildSchedulerTracker;
   mcpClientMemory: Record<string, MCPClient>;
   /** 当前运行的事件输出；子流程可继承、过滤或显式禁用，不能回退到根 writer。 */
   workflowStreamResponse?: WorkflowResponseType;

@@ -464,13 +464,18 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       lastInteractive && restoredMessages ? getRestoredAssistantResponses(restoredMessages) : [];
 
     // 锚点 2：对发给 AI 的本轮初始上下文（跳过历史消息）进行一次统一拦截，违规直接节点报错
+    const { checkIsStopping, stopSignal } = getWorkflowContext();
     const hasCurrentTurnUserMessage = !lastInteractive || lastInteractive.type === 'agentAsk';
     const contextCheck = await checkModelContextModeration({
       messages: loopMessages,
       systemPrompt: formattedUserSystemPrompt,
       includeLastUserMessage: hasCurrentTurnUserMessage,
-      context: getDispatchModerationContext(props)
+      context: getDispatchModerationContext(props),
+      signal: stopSignal
     });
+    if (contextCheck.aborted || checkIsStopping() || stopSignal?.aborted) {
+      return {};
+    }
     if (contextCheck.isBlocked) {
       const errorText = contextCheck.blockErrorMessage ?? MODERATION_BLOCKED_ERROR_MESSAGE;
       return {

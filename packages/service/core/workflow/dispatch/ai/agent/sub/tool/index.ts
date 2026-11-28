@@ -38,6 +38,7 @@ import { InvokeProcessor } from '../../../../../../../support/invoke/invoke';
 import { getLogger, LogCategories } from '../../../../../../../common/logger';
 import { isWorkflowResourceError, loadWorkflowAppResource } from '../../../../../resource/service';
 import { getWorkflowContext } from '../../../../context';
+import { raceWithAbortSignal, STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../../chat/stop';
 import { getWorkflowAppId } from '../../../../utils/source';
 import {
   assertTeamPluginSourceAccess,
@@ -254,9 +255,20 @@ export const dispatchTool = async ({
           );
         }
       };
-      const res = await (stopSignal
-        ? pluginClient.runToolStream(streamParams, { signal: stopSignal })
-        : pluginClient.runToolStream(streamParams));
+      const streamRace = await raceWithAbortSignal(
+        stopSignal
+          ? pluginClient.runToolStream(streamParams, { signal: stopSignal })
+          : pluginClient.runToolStream(streamParams),
+        stopSignal
+      );
+
+      // Agent 内工具运行在禁流作用域，按同步工具处理：停止时立即抛弃未完成结果。
+      if (streamRace.aborted || checkIsStopping?.() || stopSignal?.aborted) {
+        return {
+          response: STOPPED_TOOL_RESPONSE_TEXT
+        };
+      }
+      const res = streamRace.value;
 
       const result: any = res.output || {};
 
@@ -338,11 +350,20 @@ export const dispatchTool = async ({
         })
       });
 
-      const result = await mcpClient.toolCall({
-        toolName,
-        params,
-        signal: stopSignal
-      });
+      const mcpRace = await raceWithAbortSignal(
+        mcpClient.toolCall({
+          toolName,
+          params,
+          signal: stopSignal
+        }),
+        stopSignal
+      );
+      if (mcpRace.aborted || checkIsStopping?.() || stopSignal?.aborted) {
+        return {
+          response: STOPPED_TOOL_RESPONSE_TEXT
+        };
+      }
+      const result = mcpRace.value;
       const errorMessage = getMCPToolErrorText(result);
       // MCP 图片块是 { type: 'image', data, mimeType }，需要先转成 data URI image_url。
       const content = convertMcpToolContentToToolContent(
@@ -387,24 +408,33 @@ export const dispatchTool = async ({
         return Promise.reject(`HTTP tool ${toolName} not found`);
       }
 
-      const { data, errorMsg } = await runHTTPTool({
-        apiSchemaStr: toolSetData?.apiSchemaStr,
-        baseUrl: baseUrl || '',
-        toolPath: httpTool.path,
-        method: httpTool.method,
-        params,
-        headerSecret: httpTool.headerSecret || headerSecret,
-        customHeaders: customHeaders
-          ? typeof customHeaders === 'string'
-            ? JSON.parse(customHeaders)
-            : customHeaders
-          : undefined,
-        staticParams: httpTool.staticParams,
-        staticHeaders: httpTool.staticHeaders,
-        staticBody: httpTool.staticBody,
-        resolveReference,
-        signal: stopSignal
-      });
+      const httpRace = await raceWithAbortSignal(
+        runHTTPTool({
+          apiSchemaStr: toolSetData?.apiSchemaStr,
+          baseUrl: baseUrl || '',
+          toolPath: httpTool.path,
+          method: httpTool.method,
+          params,
+          headerSecret: httpTool.headerSecret || headerSecret,
+          customHeaders: customHeaders
+            ? typeof customHeaders === 'string'
+              ? JSON.parse(customHeaders)
+              : customHeaders
+            : undefined,
+          staticParams: httpTool.staticParams,
+          staticHeaders: httpTool.staticHeaders,
+          staticBody: httpTool.staticBody,
+          resolveReference,
+          signal: stopSignal
+        }),
+        stopSignal
+      );
+      if (httpRace.aborted || checkIsStopping?.() || stopSignal?.aborted) {
+        return {
+          response: STOPPED_TOOL_RESPONSE_TEXT
+        };
+      }
+      const { data, errorMsg } = httpRace.value;
 
       if (errorMsg) {
         return {
@@ -446,6 +476,11 @@ export const dispatchTool = async ({
     }
   } catch (error) {
     if (isWorkflowResourceError(error)) throw error;
+    if (checkIsStopping?.() || stopSignal?.aborted) {
+      return {
+        response: STOPPED_TOOL_RESPONSE_TEXT
+      };
+    }
     if (toolConfig?.systemTool?.toolId) {
       pushTrack.runSystemTool({
         teamId: runningUserInfo.teamId,

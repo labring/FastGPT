@@ -257,6 +257,10 @@ export const dispatchDatasetSearch = async (
       datasetSearchExtensionBg,
       userKey: externalProvider.openaiAccount
     });
+    const workflowStore = WorkflowContext.getStore();
+    if (workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted) {
+      return {};
+    }
     pushTrack.datasetSearch({ datasetIds, teamId });
     // count bill results
     const nodeUsages: ChatNodeUsageType[] = [];
@@ -399,6 +403,10 @@ export const dispatchDatasetSearch = async (
         searchRes.length > 0 ? formatDatasetSearchToolResponse(searchRes) : 'No results'
     };
   } catch (error) {
+    const workflowStore = WorkflowContext.getStore();
+    if (workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted) {
+      return {};
+    }
     if (isDatasetResourceMissingError(error)) {
       logger.warn('Dataset search dispatch failed', { error });
     } else {

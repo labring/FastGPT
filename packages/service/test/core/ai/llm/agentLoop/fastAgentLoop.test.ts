@@ -1063,7 +1063,7 @@ describe('runFastAgentMainLoop', () => {
     );
   });
 
-  it('detaches a hung tool after toolStopGraceMs on stopSignal abort and pairs tool_call_id', async () => {
+  it('detaches a hung leaf tool after leafStopGraceMs on stopSignal abort and pairs tool_call_id', async () => {
     const stopController = new AbortController();
     const neverResolves = new Promise<never>(() => {});
     mockCreateLLMResponseQueue(createLLMResponseMock, [
@@ -1082,7 +1082,7 @@ describe('runFastAgentMainLoop', () => {
       runtime: createRuntime({
         stopSignal: stopController.signal,
         checkIsStopping: () => stopController.signal.aborted,
-        toolStopGraceMs: 25,
+        leafStopGraceMs: 25,
         executeTool: vi.fn(async () => {
           stopController.abort(new Error('Chat stopped'));
           return neverResolves;

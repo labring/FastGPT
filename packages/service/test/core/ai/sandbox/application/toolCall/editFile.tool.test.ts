@@ -4,8 +4,7 @@ import { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runt
 import type { PreparedSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
 import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
 import { sandboxEditFileTool } from '@fastgpt/service/core/ai/sandbox/application/toolCall/editFile.tool';
-import { raceToolWithStopGrace } from '@fastgpt/service/core/ai/llm/agentLoop/domain/stopGrace';
-import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/core/chat/stop';
+import { raceWithLeafStopGrace, STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/core/chat/stop';
 import { createToolRunner } from '@fastgpt/service/core/ai/sandbox/application/toolCall/type';
 import { SANDBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/type';
 
@@ -56,8 +55,8 @@ describe('sandboxEditFileTool', () => {
     });
     const controller = new AbortController();
 
-    const toolRacePromise = raceToolWithStopGrace({
-      execute: () =>
+    const toolRacePromise = raceWithLeafStopGrace({
+      task: () =>
         createToolRunner(sandboxEditFileTool)({
           sandboxInstance: sandbox,
           input: {
@@ -71,7 +70,7 @@ describe('sandboxEditFileTool', () => {
 
     await vi.waitFor(() => expect(sandbox.runWithRecovery).toHaveBeenCalledTimes(1));
     controller.abort();
-    await expect(toolRacePromise).resolves.toEqual({ status: 'stopped' });
+    await expect(toolRacePromise).resolves.toEqual({ status: 'detached' });
 
     ensureDeferred.resolve();
     await Promise.resolve();

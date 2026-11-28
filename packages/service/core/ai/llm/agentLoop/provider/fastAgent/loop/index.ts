@@ -161,16 +161,34 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       return;
     }
 
+    if (isModerationBlockErrorMessage(toolResult.errorMessage)) {
+      toolResult.response = MODERATION_BLOCKED_REPLACE_TEXT;
+      toolResult.content = undefined;
+      toolResult.errorMessage = undefined;
+      toolResult.assistantMessages = [];
+      toolResult.assistantResponses = undefined;
+      toolResult.skipResponseCompress = true;
+      toolResult.metadata = sanitizeModeratedToolNodeResponse(toolResult.metadata);
+      markToolResultModerated(toolResult);
+      return;
+    }
+
+    if (runtime.checkIsStopping?.() || runtime.stopSignal?.aborted) {
+      return;
+    }
+
     const originalResponse = toolResult.response;
     const moderatedResponse = originalResponse
       ? await checkToolResultModeration({
           response: originalResponse,
-          context: { teamId: runtime.teamId }
+          context: { teamId: runtime.teamId },
+          signal: runtime.stopSignal
         })
       : originalResponse;
-    const hitModeration =
-      moderatedResponse !== originalResponse ||
-      isModerationBlockErrorMessage(toolResult.errorMessage);
+    if (runtime.checkIsStopping?.() || runtime.stopSignal?.aborted) {
+      return;
+    }
+    const hitModeration = moderatedResponse !== originalResponse;
     if (hitModeration) {
       toolResult.response = MODERATION_BLOCKED_REPLACE_TEXT;
       toolResult.content = undefined;
@@ -215,8 +233,9 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     userKey: runtime.userKey,
     isAborted: runtime.checkIsStopping,
     stopSignal: runtime.stopSignal,
-    getStopDeadlineAt: runtime.getStopDeadlineAt,
-    toolStopGraceMs: runtime.toolStopGraceMs,
+    leafStopGraceMs: runtime.leafStopGraceMs,
+    enterChildScheduler: runtime.enterChildScheduler,
+    runInToolSchedulerScope: runtime.runInToolSchedulerScope,
     getActivePlan: () => activePlan,
     // 内置工具会修改本地状态或依赖串行上下文，不能参与普通 runtime tool 的批量并发。
     canBatchTool: (call) => !internalToolNames.has(call.function.name),

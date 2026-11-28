@@ -19,7 +19,7 @@ export const dispatchAnswer = async (props: Record<string, any>): Promise<Answer
   const {
     params: { text = '' }
   } = props as AnswerProps;
-  const { workflowStreamResponse } = getWorkflowContext();
+  const { workflowStreamResponse, checkIsStopping, stopSignal } = getWorkflowContext();
 
   const formatText = typeof text === 'string' ? text : JSON.stringify(text, null, 2);
   const responseText = `\n${formatText}`;
@@ -28,8 +28,13 @@ export const dispatchAnswer = async (props: Record<string, any>): Promise<Answer
   const check = await checkOutputTextModeration({
     text: formatText,
     targetField: 'answerNode',
-    context: getDispatchModerationContext(props)
+    context: getDispatchModerationContext(props),
+    signal: stopSignal
   });
+
+  if (check.aborted || checkIsStopping() || stopSignal?.aborted) {
+    return {};
+  }
 
   if (!check.isPass) {
     return getNodeErrResponse({

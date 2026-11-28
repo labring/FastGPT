@@ -72,7 +72,6 @@ export const runAuxiliaryGeneration = async <T>({
       streamWriter: streamContext.write,
       checkIsStopping: stopController.checkIsStopping,
       stopSignal: stopController.stopSignal,
-      getStopDeadlineAt: stopController.getStopDeadlineAt,
       usageSink: usageContext.pushUsage,
       maxFiles,
       customPdfParse,
