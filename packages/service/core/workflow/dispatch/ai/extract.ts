@@ -24,7 +24,7 @@ import { createLLMResponse } from '../../../ai/llm/request';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
 import { loadWorkflowModelResource } from '../../resource/service';
 import { getWorkflowNodeMemoryKey, readWorkflowNodeMemory } from '../context/memory';
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.AI);
 
@@ -93,7 +93,6 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
       extractModel,
       lastMemory
     });
-    const { checkIsStopping, stopSignal } = getWorkflowContext();
     const { totalPoints } = formatModelChars2Points({
       model: extractModel,
       inputTokens: inputTokens,
@@ -101,7 +100,7 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
       cacheReadTokens,
       cacheCreationTokens
     });
-    if (checkIsStopping() || stopSignal?.aborted) {
+    if (isWorkflowStopping()) {
       if (inputTokens > 0 || outputTokens > 0) {
         props.usagePush([
           {

@@ -8,7 +8,7 @@ import { type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { getNodeErrResponse } from '../utils';
 import { parseFileContentFromUrls } from '../../../chat/fileContext';
 import { sliceStrStartEnd } from '@fastgpt/global/common/string/tools';
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.fileUrlList]: string[];
@@ -46,8 +46,9 @@ export const dispatchReadFiles = async (props: Props): Promise<Response> => {
     params: { fileUrlList = [] },
     usageId
   } = props;
-  const { fileContext, checkIsStopping, stopSignal } = getWorkflowContext();
-  const isStopping = () => Boolean(checkIsStopping() || stopSignal?.aborted);
+  const workflowContext = getWorkflowContext();
+  const { fileContext, stopSignal } = workflowContext;
+  const isStopping = () => isWorkflowStopping(workflowContext);
   const customPdfParse = chatConfig?.fileSelectConfig?.customPdfParse || false;
 
   // Get files from histories

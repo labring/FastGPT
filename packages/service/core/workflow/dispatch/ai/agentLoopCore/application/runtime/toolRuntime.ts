@@ -15,8 +15,8 @@ import {
   sanitizeModeratedToolNodeResponse
 } from '../../../../../../plugin/moderation/modelInput';
 import type { CheckContentByPolicyParams } from '@fastgpt/global/core/plugin/moderation/type';
-import { WorkflowContext } from '../../../../context';
-import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../../chat/stop';
+import { isWorkflowStopping, WorkflowContext } from '../../../../context';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../../../common/system/abort';
 
 export type CreateAgentLoopCoreToolRuntimeParams<TChildrenResponse = unknown> = {
   toolProvider: AgentLoopCoreToolProvider<unknown, TChildrenResponse>;
@@ -67,9 +67,7 @@ export const createAgentLoopCoreToolRuntime = <TChildrenResponse = unknown>({
     }
 
     const workflowStore = WorkflowContext.getStore();
-    const isStopping = () =>
-      Boolean(workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted);
-    if (isStopping()) {
+    if (isWorkflowStopping(workflowStore)) {
       result.response = STOPPED_TOOL_RESPONSE_TEXT;
       result.content = undefined;
       result.errorMessage = undefined;
@@ -84,7 +82,7 @@ export const createAgentLoopCoreToolRuntime = <TChildrenResponse = unknown>({
           signal: workflowStore?.stopSignal
         })
       : originalResponse;
-    if (isStopping()) {
+    if (isWorkflowStopping(workflowStore)) {
       result.response = STOPPED_TOOL_RESPONSE_TEXT;
       result.content = undefined;
       result.errorMessage = undefined;

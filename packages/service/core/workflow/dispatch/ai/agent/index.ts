@@ -24,7 +24,12 @@ import {
   assertSandboxAvailable,
   resolveAppSandboxAvailability
 } from '../../../../ai/sandbox/application/availability';
-import { getWorkflowContext, getWorkflowSandboxContext, runWithContext } from '../../context';
+import {
+  getWorkflowContext,
+  getWorkflowSandboxContext,
+  isWorkflowStopping,
+  runWithContext
+} from '../../context';
 import { loadWorkflowModelResource } from '../../../resource/service';
 import { stripNodeSummaryErrorFields } from '../../utils/summary';
 import { getNodeErrResponse, removeUnfinishedInteractiveHistories } from '../../utils';
@@ -464,16 +469,16 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       lastInteractive && restoredMessages ? getRestoredAssistantResponses(restoredMessages) : [];
 
     // 锚点 2：对发给 AI 的本轮初始上下文（跳过历史消息）进行一次统一拦截，违规直接节点报错
-    const { checkIsStopping, stopSignal } = getWorkflowContext();
+    const workflowContext = getWorkflowContext();
     const hasCurrentTurnUserMessage = !lastInteractive || lastInteractive.type === 'agentAsk';
     const contextCheck = await checkModelContextModeration({
       messages: loopMessages,
       systemPrompt: formattedUserSystemPrompt,
       includeLastUserMessage: hasCurrentTurnUserMessage,
       context: getDispatchModerationContext(props),
-      signal: stopSignal
+      signal: workflowContext.stopSignal
     });
-    if (contextCheck.aborted || checkIsStopping() || stopSignal?.aborted) {
+    if (contextCheck.aborted || isWorkflowStopping(workflowContext)) {
       return {};
     }
     if (contextCheck.isBlocked) {

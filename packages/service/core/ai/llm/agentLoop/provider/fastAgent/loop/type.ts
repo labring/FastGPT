@@ -13,7 +13,7 @@ import type { SandboxToolCallValidator } from '../../../../../sandbox/applicatio
 import type { AgentLoopToolCatalog } from '../tools';
 import type { AgentLoopDatasetSearchExecutor } from '../../../domain/systemTool/datasetSearch';
 import type { AgentLoopSystemTools } from '../../../domain/tool';
-import type { StopChildSchedulerTracker } from '../../../../../../chat/stop';
+import type { StopChildSchedulerTracker } from '../../../../../../../common/system/abort';
 import type {
   AgentLoopChildrenInteractiveParams,
   AgentLoopCompletionPolicy,

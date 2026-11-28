@@ -43,7 +43,7 @@ import { classifyEdgesByDFS, findSCCs, isNodeInCycle, getEdgeType } from '../uti
 import { observeWorkflowStep } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
 import { onWorkflowNodeEnd, onWorkflowNodeStart } from '../../../common/langfuse/workflow';
-import { getWorkflowContext, runWithContext } from './context';
+import { getWorkflowContext, isWorkflowStopping, runWithContext } from './context';
 import type { WorkflowRuntimeControl } from './context';
 import { getNodeResponseChildResponseCount } from '../../chat/nodeResponseStorage';
 import {
@@ -75,7 +75,7 @@ import {
   createStopChildSchedulerTracker,
   LEAF_STOP_GRACE_MS,
   raceWithLeafStopGrace
-} from '../../chat/stop';
+} from '../../../common/system/abort';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DISPATCH);
 
@@ -482,11 +482,12 @@ export class WorkflowQueue {
     }
 
     this.processingActive = true;
-    const { checkIsStopping, stopSignal } = getWorkflowContext();
+    const workflowContext = getWorkflowContext();
+    const { stopSignal } = workflowContext;
     let cleanupStopListener: (() => void) | undefined;
 
     const stopAbortPromise = new Promise<'stop_aborted'>((resolveAbort) => {
-      if (checkIsStopping() || stopSignal?.aborted) {
+      if (isWorkflowStopping(workflowContext)) {
         resolveAbort('stop_aborted');
         return;
       }
@@ -502,7 +503,7 @@ export class WorkflowQueue {
       // 迭代循环替代递归
       while (true) {
         // 1. 收到停止信号后立即清空待运行与待跳过队列，等待已启动节点自行收敛或由叶子 1s 兜底脱钩。
-        if (checkIsStopping() || stopSignal?.aborted) {
+        if (isWorkflowStopping(workflowContext)) {
           this.activeRunQueue.clear();
           this.skipNodeQueue.clear();
           if (runningNodePromises.size === 0) {
@@ -951,8 +952,7 @@ export class WorkflowQueue {
 
       // 出口统一裁决：先保证前序内容审核阻断不被停止掩盖，再清理用户停止引发的中断错误与分支标记，
       // 停止态下不触发新的工具结果外网审核并直接丢弃未审工具返回。
-      const isStoppingNow =
-        workflowContext.checkIsStopping() || Boolean(workflowContext.stopSignal?.aborted);
+      const isStoppingNow = isWorkflowStopping(workflowContext);
       const preModerationErrorCandidate = getErrText(
         dispatchRes.rawError ??
           dispatchRes.error?.[NodeOutputKeyEnum.errorText] ??
@@ -1048,7 +1048,7 @@ export class WorkflowQueue {
                   signal: workflowContext.stopSignal
                 })
             );
-            if (workflowContext.checkIsStopping() || workflowContext.stopSignal?.aborted) {
+            if (isWorkflowStopping(workflowContext)) {
               delete dispatchRes[DispatchNodeResponseKeyEnum.toolResponse];
             } else {
               nodeSummary.mergeNodeSummary({
@@ -1164,8 +1164,7 @@ export class WorkflowQueue {
         dispatchRes.data &&
         !dispatchRes.error &&
         currentNodeError === undefined &&
-        !workflowContext.checkIsStopping() &&
-        !workflowContext.stopSignal?.aborted
+        !isWorkflowStopping(workflowContext)
       ) {
         node.outputs.forEach((item) => {
           if (!item.required) return;
@@ -1474,7 +1473,7 @@ export class WorkflowQueue {
       });
       return;
     }
-    if (getWorkflowContext().checkIsStopping() || getWorkflowContext().stopSignal?.aborted) {
+    if (isWorkflowStopping()) {
       logger.warn('Workflow stopped', {
         ...getWorkflowSource(this.data.runningAppInfo),
         nodeId: node.nodeId,
@@ -1531,7 +1530,7 @@ export class WorkflowQueue {
     if (!nodeRunResult || this.closed) return;
 
     // 停止信号生效后，仅保留已完成/截断节点产生的对话输出与统计，不再激活任何后续连线、交互或跳过分支。
-    if (getWorkflowContext().checkIsStopping() || getWorkflowContext().stopSignal?.aborted) {
+    if (isWorkflowStopping()) {
       pushStore(nodeRunResult.result);
       return;
     }

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { ReadFileResponse } from '../../../worker/readFile/type';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import type { IultmzhFileParseConfigType } from '@fastgpt/global/core/dataset/type';
 import { parseMarkdownBase64Images } from '@fastgpt/global/common/string/markdown';
@@ -162,9 +163,7 @@ const readFileContent = async ({
   if (!initialBuffer && !source) {
     throw new Error('File content or source is required');
   }
-  if (signal?.aborted) {
-    throw signal.reason ?? new Error('File read aborted');
-  }
+  throwIfAborted(signal);
 
   // 归一化扩展名为小写，避免大写/混合大小写后缀（如 .PDF）无法匹配解析器（#6996）
   const extension = rawExtension.toLowerCase();

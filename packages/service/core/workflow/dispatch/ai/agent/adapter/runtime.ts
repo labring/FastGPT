@@ -17,8 +17,11 @@ import {
 import { createWorkflowAgentToolProvider } from '../toolProvider';
 import type { AgentLoopCoreToolRunResult } from '../../agentLoopCore/interface';
 import { getDispatchModerationContext } from '../../../utils/runtime';
-import { getWorkflowContext, getWorkflowFileContext, runWithContext } from '../../../context';
-import { createStopChildSchedulerTracker } from '../../../../../chat/stop';
+import {
+  createWorkflowToolSchedulerScope,
+  getWorkflowContext,
+  getWorkflowFileContext
+} from '../../../context';
 
 type WorkflowAgentLoopRuntimeContext = ToolDispatchContext & {
   node: {
@@ -163,13 +166,7 @@ export const createWorkflowAgentLoopRuntime = ({
       stopSignal: workflowContext.stopSignal,
       leafStopGraceMs: workflowContext.runtimeControl.leafStopGraceMs,
       enterChildScheduler: workflowContext.childSchedulerTracker?.enter,
-      runInToolSchedulerScope: async (fn) => {
-        const toolTracker = createStopChildSchedulerTracker();
-        const toolScopeContext = workflowContext.getChildContext({
-          childSchedulerTracker: toolTracker
-        });
-        return runWithContext(toolScopeContext, () => fn(toolTracker));
-      },
+      runInToolSchedulerScope: createWorkflowToolSchedulerScope(workflowContext),
       toolRuntime: {
         toolProvider,
         context: getDispatchModerationContext(context),

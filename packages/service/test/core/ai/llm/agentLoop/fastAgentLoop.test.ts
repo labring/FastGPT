@@ -66,7 +66,7 @@ import {
   createUpdatePlanAgentTool
 } from '@fastgpt/service/core/ai/llm/agentLoop/interface';
 import { createAgentLoopSandboxTools } from '@fastgpt/service/core/ai/llm/agentLoop/domain/systemTool/sandbox';
-import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/core/chat/stop';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/common/system/abort';
 import {
   runFastAgentMainLoop,
   type AgentLoopRuntime

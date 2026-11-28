@@ -512,13 +512,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         workflowSseEvent.done(detail ? SseResponseEventEnum.answer : undefined)
       );
     } else {
-      const generatedTitle = await (async () => {
-        if (stopped) {
-          titleSender.close();
-          return;
-        }
-        return titleSender.send();
-      })();
+      const generatedTitle = stopped ? undefined : await titleSender.send();
+      titleSender.close();
       const formatResponseContent = removeAIResponseCite(assistantResponses, jsonRetainDatasetCite);
       const formattdResponse = formatCompletionResponseContent({
         responseContent: formatResponseContent,

@@ -9,7 +9,7 @@ import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { formatModelChars2Points } from '../../../../../support/wallet/usage/utils';
 import { createLLMResponse } from '../../../../ai/llm/request';
 import { computedMaxToken } from '../../../../ai/utils';
-import { getWorkflowContext, getWorkflowFileContext } from '../../context';
+import { getWorkflowContext, getWorkflowFileContext, isWorkflowStopping } from '../../context';
 import { loadWorkflowModelResource } from '../../../resource/service';
 import { checkQuoteQAValue, getHistories, getNodeErrResponse } from '../../utils';
 import { getDispatchModerationContext } from '../../utils/runtime';
@@ -24,7 +24,8 @@ import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/mo
  * 调度 AI Chat 节点：整理引用、历史和文件上下文，调用 LLM，并写入节点响应与用量。
  */
 export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResponse> => {
-  const { fileContext, checkIsStopping, stopSignal, workflowStreamResponse } = getWorkflowContext();
+  const workflowContext = getWorkflowContext();
+  const { fileContext, checkIsStopping, stopSignal, workflowStreamResponse } = workflowContext;
   const {
     requestOrigin,
     stream = false,
@@ -136,7 +137,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       context: getDispatchModerationContext(props),
       signal: stopSignal
     });
-    if (contextCheck.aborted || checkIsStopping() || stopSignal?.aborted) {
+    if (contextCheck.aborted || isWorkflowStopping(workflowContext)) {
       return {};
     }
     if (contextCheck.isBlocked) {
@@ -185,13 +186,13 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       isAborted: checkIsStopping,
       signal: stopSignal,
       onReasoning({ text }) {
-        if (checkIsStopping() || stopSignal?.aborted) return;
+        if (isWorkflowStopping(workflowContext)) return;
         firstTokenTime ??= Date.now();
         if (!aiChatReasoning) return;
         workflowStreamResponse?.(workflowSseEvent.reasoningDelta(text));
       },
       onStreaming({ text }) {
-        if (checkIsStopping() || stopSignal?.aborted) return;
+        if (isWorkflowStopping(workflowContext)) return;
         firstTokenTime ??= Date.now();
         if (!isResponseAnswerText) return;
         workflowStreamResponse?.(workflowSseEvent.answerDelta(text));

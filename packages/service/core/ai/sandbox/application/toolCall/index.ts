@@ -48,7 +48,7 @@ import {
 import { getSandboxUserId } from '../../utils/id';
 import { createToolRunner, type SandboxToolCallValidator } from './type';
 import type { ChatCompletionToolMessageContentPart } from '@fastgpt/global/core/ai/llm/type';
-import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../chat/stop';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../common/system/abort';
 
 const ToolMap = {
   [SANDBOX_EDIT_FILE_TOOL_NAME]: createToolRunner(sandboxEditFileTool),

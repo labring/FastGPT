@@ -31,7 +31,7 @@ import {
 } from './nodeResponse';
 import { normalizeDatasetSearchInput } from './utils';
 import { formatDatasetSearchToolResponse } from './toolResponse';
-import { WorkflowContext } from '../context';
+import { isWorkflowStopping, WorkflowContext } from '../context';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DATASET);
 
@@ -257,8 +257,7 @@ export const dispatchDatasetSearch = async (
       datasetSearchExtensionBg,
       userKey: externalProvider.openaiAccount
     });
-    const workflowStore = WorkflowContext.getStore();
-    if (workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted) {
+    if (isWorkflowStopping()) {
       return {};
     }
     pushTrack.datasetSearch({ datasetIds, teamId });
@@ -403,8 +402,7 @@ export const dispatchDatasetSearch = async (
         searchRes.length > 0 ? formatDatasetSearchToolResponse(searchRes) : 'No results'
     };
   } catch (error) {
-    const workflowStore = WorkflowContext.getStore();
-    if (workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted) {
+    if (isWorkflowStopping()) {
       return {};
     }
     if (isDatasetResourceMissingError(error)) {

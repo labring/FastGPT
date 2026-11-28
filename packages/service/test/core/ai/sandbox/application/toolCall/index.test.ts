@@ -13,7 +13,7 @@ import {
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
 import { invalidateIdeAgentPasswordCache } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
-import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/core/chat/stop';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/common/system/abort';
 
 const runtimeMock = vi.hoisted(() => ({
   getSandboxClient: vi.fn()

@@ -3,13 +3,9 @@ import { WorkflowStopSignalCache } from '@fastgpt/dal/redis/caches/workflowStopS
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import {
   createChatStopController,
-  createStopChildSchedulerTracker,
-  raceWithAbortSignal,
-  raceWithLeafStopGrace,
   setAgentRuntimeStop,
   delAgentRuntimeStopSign,
   shouldWorkflowStop,
-  waitForWorkflowComplete,
   getRuntimeStatusKey
 } from '@fastgpt/service/core/chat/stop';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -158,40 +154,6 @@ describe('Workflow Status Redis Functions', () => {
     expect(shouldStop).toBe(false);
   });
 
-  test('should wait for workflow completion', async () => {
-    // 设置初始停止标志
-    await setAgentRuntimeStop(statusParams);
-
-    // 模拟异步完成(删除停止标志)
-    setTimeout(async () => {
-      await delAgentRuntimeStopSign(statusParams);
-    }, 500);
-
-    // 等待完成，waitForWorkflowComplete 现在是 void 返回
-    await waitForWorkflowComplete({
-      ...statusParams,
-      timeout: 2000
-    });
-
-    // 验证停止标志已被删除
-    const shouldStop = await shouldWorkflowStop(statusParams);
-    expect(shouldStop).toBe(false);
-  });
-
-  test('should timeout when waiting too long', async () => {
-    await setAgentRuntimeStop(statusParams);
-
-    // 等待超时（不删除标志）
-    await waitForWorkflowComplete({
-      ...statusParams,
-      timeout: 100
-    });
-
-    // 验证停止标志仍然存在
-    const shouldStop = await shouldWorkflowStop(statusParams);
-    expect(shouldStop).toBe(true);
-  });
-
   test('should delete workflow stop sign', async () => {
     await setAgentRuntimeStop(statusParams);
     await delAgentRuntimeStopSign(statusParams);
@@ -252,49 +214,5 @@ describe('getErrText upgraded logic', () => {
       }
     };
     expect(getErrText(errorObj)).toBe('Nested VM initialization failed');
-  });
-});
-
-describe('dynamic leaf stop grace and immediate abort race', () => {
-  it('only arms grace timer when childSchedulerTracker is idle (dynamic leaf)', async () => {
-    vi.useFakeTimers();
-    try {
-      const stopController = new AbortController();
-      const tracker = createStopChildSchedulerTracker();
-      const exitChild = tracker.enter();
-      const gate = Promise.withResolvers<string>();
-
-      const racePromise = raceWithLeafStopGrace({
-        task: () => gate.promise,
-        stopSignal: stopController.signal,
-        childTracker: tracker,
-        graceMs: 100
-      });
-
-      stopController.abort();
-      // 非叶子（存在活跃子调度器）期间，即使远超 graceMs 也不会提前脱钩。
-      await vi.advanceTimersByTimeAsync(500);
-      expect(tracker.activeCount).toBe(1);
-
-      // 子调度器退出归零后，外层恢复叶子态并启动 100ms 兜底计时；若未结束则脱钩。
-      exitChild();
-      expect(tracker.activeCount).toBe(0);
-      await vi.advanceTimersByTimeAsync(100);
-
-      await expect(racePromise).resolves.toEqual({ status: 'detached' });
-      gate.resolve('late');
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('detaches immediately on stopSignal via raceWithAbortSignal without awaiting hung task', async () => {
-    const stopController = new AbortController();
-    const hung = new Promise<string>(() => {});
-    const racePromise = raceWithAbortSignal(hung, stopController.signal);
-
-    stopController.abort();
-
-    await expect(racePromise).resolves.toEqual({ aborted: true });
   });
 });

@@ -2,6 +2,7 @@ import type { SplitProps, SplitResponse } from '../common/string/textSplitter';
 import { getWorkerController, WorkerNameEnum } from './utils';
 import type { ReadFileResponse } from './readFile/type';
 import { isTestEnv } from '@fastgpt/global/common/system/constants';
+import { getAbortError, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { uploadImage2S3Bucket } from '../common/s3/utils';
 import { createOpaqueS3Filename } from '../common/s3/opaqueKey';
 import { normalizeMimeType, resolveMimeExtension, resolveMimeType } from '../common/s3/utils/mime';
@@ -131,7 +132,7 @@ export const readRawContentFromSource = ({
   signal?: AbortSignal;
 }) => {
   if (callerSignal?.aborted) {
-    return Promise.reject(callerSignal.reason ?? new Error('File read aborted'));
+    return Promise.reject(getAbortError(callerSignal));
   }
 
   const initialExtension = resolveFileSourceDeclaredExtension(source.metadata);
@@ -171,9 +172,7 @@ export const readRawContentFromSource = ({
         const effectiveSignal = callerSignal
           ? AbortSignal.any([workerSignal, callerSignal])
           : workerSignal;
-        if (effectiveSignal.aborted) {
-          throw effectiveSignal.reason ?? new Error('File read aborted');
-        }
+        throwIfAborted(effectiveSignal);
         const materialized = await source.materialize({
           signal: effectiveSignal,
           onReadBytes:

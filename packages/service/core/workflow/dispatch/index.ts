@@ -1,4 +1,5 @@
 import { createChatStopController } from '../../chat/stop';
+import { createPollingAbortSignal } from '../../../common/system/abort';
 import { markProfileError, profileStage } from '../../../common/profiling';
 import { appendWorkflowInteractiveValue } from '@fastgpt/global/core/workflow/runtime/utils';
 
@@ -24,7 +25,7 @@ import { addPreviewUrlToChatItems } from '../../chat/utils';
 import { observeWorkflowRun } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
 import { onWorkflowEnd, onWorkflowStart } from '../../../common/langfuse/workflow';
-import { getWorkflowContext, runWithContext } from './context';
+import { getWorkflowContext, isWorkflowStopping, runWithContext } from './context';
 import { WorkflowMemoryContext } from './context/memory';
 import { createClientAbortTracker } from './utils/clientAbort';
 import type { IncomingMessage } from 'node:http';
@@ -331,6 +332,11 @@ export async function dispatchWorkFlow({
         }
       },
       async (ctx) => {
+        const closeWorkflowSinks = async () => {
+          workflowStreamClosed = true;
+          variableState.close();
+          await nodeResponseSink.close();
+        };
         try {
           const result = await runWorkflow({
             ...data,
@@ -343,9 +349,7 @@ export async function dispatchWorkFlow({
             usageId: newUsageId,
             concatUsage
           });
-          workflowStreamClosed = true;
-          variableState.close();
-          await nodeResponseSink.close();
+          await closeWorkflowSinks();
           // HTTP 200/SSE 正常收尾也可能包含根运行错误；只按最终摘要判断，避免子层错误误报。
           const { errorText, errorCount } = result.workflowRuntimeSummary;
           if (errorText || errorCount) markProfileError(errorText || 'Workflow run failed');
@@ -359,9 +363,7 @@ export async function dispatchWorkFlow({
               : {})
           };
         } catch (error) {
-          workflowStreamClosed = true;
-          variableState.close();
-          await nodeResponseSink.close();
+          await closeWorkflowSinks();
           throw error;
         } finally {
           Object.values(ctx.mcpClientMemory).forEach((client) => {
@@ -383,24 +385,10 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
   // 进入子工作流调度器时向父节点的追踪器登记，动态标记父节点为非叶子，避免父层提前脱钩。
   const exitParentScheduler = context.childSchedulerTracker?.enter();
   // 兼容仅传入 checkIsStopping 的单测或内部调用，统一桥接为可监听的 AbortSignal。
-  let stopSignalBridgeTimer: ReturnType<typeof setInterval> | undefined;
-  let bridgedSignal = context.stopSignal;
-  if (!bridgedSignal) {
-    const bridgeController = new AbortController();
-    if (context.checkIsStopping()) {
-      bridgeController.abort();
-    } else {
-      stopSignalBridgeTimer = setInterval(() => {
-        if (context.checkIsStopping()) {
-          clearInterval(stopSignalBridgeTimer);
-          stopSignalBridgeTimer = undefined;
-          bridgeController.abort();
-        }
-      }, 50);
-      stopSignalBridgeTimer.unref?.();
-    }
-    bridgedSignal = bridgeController.signal;
-  }
+  const { signal: bridgedSignal, cleanup: cleanupStopSignalBridge } = createPollingAbortSignal({
+    stopSignal: context.stopSignal,
+    checkIsStopping: context.checkIsStopping
+  });
   // 本层工作流隔离父节点的 childSchedulerTracker，避免内部节点误增父节点计数。
   const needsChildContext =
     bridgedSignal !== context.stopSignal || Boolean(context.childSchedulerTracker);
@@ -413,14 +401,8 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
 
   const executeRunWorkflow = async (): Promise<DispatchFlowResponse> => {
     // 上层已准备本次运行的变量与独立响应 Scope；runtime 只消费完整 Context。
-    const {
-      variableContext,
-      nodeResponseSink,
-      runtimeControl,
-      workflowStreamResponse,
-      checkIsStopping,
-      stopSignal
-    } = getWorkflowContext();
+    const { variableContext, nodeResponseSink, runtimeControl, workflowStreamResponse } =
+      getWorkflowContext();
     const { workflowRuntimeSummary } = nodeResponseSink;
 
     // 计算当前工作流深度
@@ -536,9 +518,8 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
               });
 
               // Get interactive node response.
-              const isWorkflowStopping = Boolean(checkIsStopping() || stopSignal?.aborted);
               const interactiveResult = (() => {
-                if (!isWorkflowStopping && workflowQueue.nodeInteractiveResponse) {
+                if (!isWorkflowStopping() && workflowQueue.nodeInteractiveResponse) {
                   const interactiveAssistant = workflowQueue.handleInteractiveResult({
                     entryNodeIds: workflowQueue.nodeInteractiveResponse.entryNodeIds,
                     interactiveResponse: workflowQueue.nodeInteractiveResponse.interactiveResponse,
@@ -622,7 +603,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
     }
     return await executeRunWorkflow();
   } finally {
-    if (stopSignalBridgeTimer) clearInterval(stopSignalBridgeTimer);
+    cleanupStopSignalBridge();
     exitParentScheduler?.();
   }
 };

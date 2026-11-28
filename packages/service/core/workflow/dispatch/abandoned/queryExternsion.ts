@@ -15,7 +15,7 @@ import { formatModelChars2Points } from '../../../../support/wallet/usage/utils'
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
 import { loadWorkflowModelResource } from '../../resource/service';
 import { getHistories, getNodeErrResponse } from '../utils';
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.aiModelId]?: string;
@@ -52,8 +52,9 @@ export const dispatchQueryExtension = async (props: Props): Promise<Response> =>
   const embeddingModel = modelHandle.getDefaultModelData('embedding');
   const chatHistories = getHistories(history, histories);
 
-  const { checkIsStopping, stopSignal } = getWorkflowContext();
-  const isStopping = () => Boolean(checkIsStopping() || stopSignal?.aborted);
+  const workflowContext = getWorkflowContext();
+  const { stopSignal } = workflowContext;
+  const isStopping = () => isWorkflowStopping(workflowContext);
   if (isStopping()) {
     return {};
   }

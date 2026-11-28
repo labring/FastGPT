@@ -120,11 +120,13 @@ export const getImageCaptionQueries = async ({
           usedUserOpenAIKey
         };
       } catch (error) {
-        logger.warn('Image caption generation failed during dataset search', {
-          model: vlmModelData.model,
-          imageIndex: index,
-          error
-        });
+        if (!stopSignal?.aborted) {
+          logger.warn('Image caption generation failed during dataset search', {
+            model: vlmModelData.model,
+            imageIndex: index,
+            error
+          });
+        }
 
         return {
           query: '',

@@ -24,8 +24,8 @@ import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { getNodeErrResponse } from '../utils';
 import { getHTTPToolList, runHTTPTool } from '../../../app/http';
-import { getWorkflowContext } from '../context';
-import { raceWithAbortSignal } from '../../../chat/stop';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
+import { raceWithAbortSignal } from '../../../../common/system/abort';
 import { getAppVersionById } from '../../../app/version/controller';
 import {
   HttpToolSetRuntimeConfigSchema,
@@ -83,12 +83,8 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     runningAppInfo,
     node: { name, avatar, toolConfig, version, catchError }
   } = props;
-  const {
-    variableContext: variableState,
-    workflowStreamResponse,
-    checkIsStopping,
-    stopSignal
-  } = getWorkflowContext();
+  const workflowContext = getWorkflowContext();
+  const { variableContext: variableState, workflowStreamResponse, stopSignal } = workflowContext;
   const cTime = String(variableState.get('cTime') ?? '');
   const logger = getLogger(LogCategories.MODULE.APP.TOOL);
 
@@ -98,7 +94,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
   const systemToolId = toolConfig?.systemTool?.toolId;
   let toolInput: Record<string, any> = {};
   /** MCP 执行失败通过 isError 返回，保留原结果供详情和模型读取，不构造重复的 rawError。 */
-  const isStopping = () => Boolean(checkIsStopping?.() || stopSignal?.aborted);
+  const isStopping = () => isWorkflowStopping(workflowContext);
   const getMcpResponse = (result: any): RunToolResponse => {
     if (isStopping()) {
       return {};
@@ -343,7 +339,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           usageId: props.usageId
         },
         onMessage: ({ type, content }: { type: string; content?: string }) => {
-          if (checkIsStopping?.() || stopSignal?.aborted) return;
+          if (isStopping()) return;
           if (!workflowStreamResponse || !content || !isPluginAnswerType(type)) return;
 
           answerText += content;

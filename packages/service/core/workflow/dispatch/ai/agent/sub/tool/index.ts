@@ -37,8 +37,11 @@ import { computedSystemToolUsage } from '../../../../../../app/tool/runtime/util
 import { InvokeProcessor } from '../../../../../../../support/invoke/invoke';
 import { getLogger, LogCategories } from '../../../../../../../common/logger';
 import { isWorkflowResourceError, loadWorkflowAppResource } from '../../../../../resource/service';
-import { getWorkflowContext } from '../../../../context';
-import { raceWithAbortSignal, STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../../chat/stop';
+import { getWorkflowContext, isWorkflowStopping } from '../../../../context';
+import {
+  raceWithAbortSignal,
+  STOPPED_TOOL_RESPONSE_TEXT
+} from '../../../../../../../common/system/abort';
 import { getWorkflowAppId } from '../../../../utils/source';
 import {
   assertTeamPluginSourceAccess,
@@ -85,12 +88,9 @@ export const dispatchTool = async ({
   uid,
   runtimeNodesMap
 }: Props): Promise<DispatchSubAppResponse> => {
-  const {
-    variableContext: variableState,
-    workflowStreamResponse,
-    checkIsStopping,
-    stopSignal
-  } = getWorkflowContext();
+  const workflowContext = getWorkflowContext();
+  const { variableContext: variableState, workflowStreamResponse, stopSignal } = workflowContext;
+  const isStopping = () => isWorkflowStopping(workflowContext);
   const resolveReference = (value: ReferenceValueType) =>
     getReferenceVariableValue({
       value,
@@ -245,7 +245,7 @@ export const dispatchTool = async ({
           usageId
         },
         onMessage: ({ type, content }: { type: string; content?: string }) => {
-          if (checkIsStopping?.() || stopSignal?.aborted) return;
+          if (isStopping()) return;
           if (!workflowStreamResponse || !content || !isPluginAnswerType(type)) return;
 
           workflowStreamResponse(
@@ -263,7 +263,7 @@ export const dispatchTool = async ({
       );
 
       // Agent 内工具运行在禁流作用域，按同步工具处理：停止时立即抛弃未完成结果。
-      if (streamRace.aborted || checkIsStopping?.() || stopSignal?.aborted) {
+      if (streamRace.aborted || isStopping()) {
         return {
           response: STOPPED_TOOL_RESPONSE_TEXT
         };
@@ -358,7 +358,7 @@ export const dispatchTool = async ({
         }),
         stopSignal
       );
-      if (mcpRace.aborted || checkIsStopping?.() || stopSignal?.aborted) {
+      if (mcpRace.aborted || isStopping()) {
         return {
           response: STOPPED_TOOL_RESPONSE_TEXT
         };
@@ -429,7 +429,7 @@ export const dispatchTool = async ({
         }),
         stopSignal
       );
-      if (httpRace.aborted || checkIsStopping?.() || stopSignal?.aborted) {
+      if (httpRace.aborted || isStopping()) {
         return {
           response: STOPPED_TOOL_RESPONSE_TEXT
         };
@@ -476,7 +476,7 @@ export const dispatchTool = async ({
     }
   } catch (error) {
     if (isWorkflowResourceError(error)) throw error;
-    if (checkIsStopping?.() || stopSignal?.aborted) {
+    if (isStopping()) {
       return {
         response: STOPPED_TOOL_RESPONSE_TEXT
       };

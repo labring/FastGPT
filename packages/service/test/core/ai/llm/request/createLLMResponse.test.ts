@@ -55,6 +55,10 @@ vi.mock('@fastgpt/service/core/plugin/moderation/output', async (importOriginal)
   return {
     ...actual,
     checkOutputTextModeration: vi.fn(async () => ({ isPass: true })),
+    checkToolParamsModeration: vi.fn(
+      (...args: Parameters<typeof actual.checkToolParamsModeration>) =>
+        actual.checkToolParamsModeration(...args)
+    ),
     createStreamModerationBuffer: vi.fn(
       (...args: Parameters<typeof actual.createStreamModerationBuffer>) =>
         actual.createStreamModerationBuffer(...args)
@@ -99,7 +103,10 @@ import { parseLLMStreamResponse, parseReasoningContent } from '@fastgpt/service/
 import { getLLMSupportParams } from '@fastgpt/global/core/ai/llm/utils';
 import { promptToolCallMessageRewrite } from '@fastgpt/service/core/ai/llm/promptCall';
 import { saveLLMRequestRecord } from '@fastgpt/service/core/ai/record/controller';
-import { checkOutputTextModeration } from '@fastgpt/service/core/plugin/moderation/output';
+import {
+  checkOutputTextModeration,
+  checkToolParamsModeration
+} from '@fastgpt/service/core/plugin/moderation/output';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 
 import { createLLMResponse as rawCreateLLMResponse } from '@fastgpt/service/core/ai/llm/request';
@@ -2810,6 +2817,58 @@ describe('createLLMResponse', () => {
           function: { name: 'search', arguments: '{"q":"hi"}' }
         }
       ]);
+    });
+
+    it('drops unmoderated tool calls and skips onToolCall when tool-params moderation aborts', async () => {
+      const abortController = new AbortController();
+      const onToolCall = vi.fn();
+      vi.mocked(checkToolParamsModeration).mockImplementationOnce(async () => {
+        abortController.abort();
+        return { isPass: false, aborted: true };
+      });
+      const mockAI = {
+        chat: {
+          completions: {
+            create: vi.fn().mockResolvedValue({
+              choices: [
+                {
+                  message: {
+                    role: 'assistant',
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: 'call_mod_abort_1',
+                        type: 'function',
+                        function: { name: 'search', arguments: '{"q":"secret"}' }
+                      }
+                    ]
+                  },
+                  finish_reason: 'tool_calls'
+                }
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+            })
+          }
+        }
+      };
+      mockGetAIApi.mockReturnValue(createMockAIApiResult(mockAI));
+
+      const result = await createLLMResponse({
+        signal: abortController.signal,
+        onToolCall,
+        body: {
+          model: createMockModelData(),
+          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'search' }],
+          tools: [
+            { type: 'function', function: { name: 'search', parameters: { type: 'object' } } }
+          ],
+          stream: false
+        }
+      });
+
+      expect(result.finish_reason).toBe('close');
+      expect(result.toolCalls).toEqual([]);
+      expect(onToolCall).not.toHaveBeenCalled();
     });
   });
 });

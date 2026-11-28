@@ -11,7 +11,7 @@ import type { UserSelectOptionItemType } from '@fastgpt/global/core/workflow/tem
 import { USER_SELECT_REFERENCE_HANDLE_KEY } from '@fastgpt/global/core/workflow/template/system/interactive/userSelect';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { chatValue2RuntimePrompt } from '@fastgpt/global/core/chat/adapt';
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 import { createDynamicOptionResolver } from './dynamicOptions';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { checkOutputTextModeration } from '../../../plugin/moderation/output';
@@ -75,7 +75,8 @@ export const dispatchUserSelect = async (props: Props): Promise<UserSelectRespon
       };
     }
     // 锚点 3：输出检查 - 用户选择选项与说明文字审查
-    const { checkIsStopping, stopSignal } = getWorkflowContext();
+    const workflowContext = getWorkflowContext();
+    const { stopSignal } = workflowContext;
     const moderationContext = getDispatchModerationContext(props);
 
     if (description) {
@@ -85,7 +86,7 @@ export const dispatchUserSelect = async (props: Props): Promise<UserSelectRespon
         context: moderationContext,
         signal: stopSignal
       });
-      if (checkDesc.aborted || checkIsStopping() || stopSignal?.aborted) {
+      if (checkDesc.aborted || isWorkflowStopping(workflowContext)) {
         return {};
       }
       if (!checkDesc.isPass) {
@@ -104,7 +105,7 @@ export const dispatchUserSelect = async (props: Props): Promise<UserSelectRespon
             context: moderationContext,
             signal: stopSignal
           });
-          if (checkOpt.aborted || checkIsStopping() || stopSignal?.aborted) {
+          if (checkOpt.aborted || isWorkflowStopping(workflowContext)) {
             return {};
           }
           if (!checkOpt.isPass) {

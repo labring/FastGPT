@@ -210,7 +210,6 @@ export const getExecuteTool = ({
     lastInteractive?: DispatchSubAppResponse['interactive'];
   }) => {
     const startTime = Date.now();
-    const workflowContext = getWorkflowContext();
 
     const {
       response,
@@ -262,7 +261,7 @@ export const getExecuteTool = ({
 
         if (tool.type === 'tool') {
           // Agent 统一输出，工具在禁流的派生作用域内运行，不能绕过外层发送事件。
-          const toolContext = workflowContext.getChildContext({
+          const toolContext = getWorkflowContext().getChildContext({
             workflowStreamResponse: undefined
           });
           const { response, usages, nodeResponse, nodeSummary, errorMessage, content } =

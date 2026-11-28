@@ -4,6 +4,7 @@ import type {
   ChatCompletionTool
 } from '@fastgpt/global/core/ai/llm/type';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { isStopRequested } from '../../../../common/system/abort';
 import { countGptMessagesTokens } from '../../../../common/string/tiktoken/index';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { mergeAssistantFieldMessages } from '@fastgpt/global/core/chat/adapt';
@@ -99,7 +100,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
     usedUserOpenAIKey: false
   };
   let hasSavedLLMRequestRecord = false;
-  const isUserAborted = () => Boolean(args.isAborted?.() || args.signal?.aborted);
+  const isUserAborted = () =>
+    isStopRequested({ stopSignal: args.signal, checkIsStopping: args.isAborted });
   const resolveUsedUserOpenAIKey = () => aiRequestMeta.usedUserOpenAIKey || Boolean(userKey?.key);
   // 首轮请求尚未获得上游响应就被用户停止时，不估算 prompt token、不写入请求详情，并保留用户自定义 Key 标记。
   const buildUnstartedAbortedResponse = (): LLMResponse => {
@@ -122,18 +124,24 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
     };
   };
 
+  const resolveLoopAborted = (): LLMResponse | undefined => {
+    if (continuationCount === 0) {
+      return buildUnstartedAbortedResponse();
+    }
+    accumulator.appendResponse({
+      answerText: '',
+      reasoningText: '',
+      finish_reason: 'close'
+    });
+    return undefined;
+  };
+
   try {
     // 自带“继续”的循环：finish_reason=length 时追加已生成内容后继续请求。
     while (continuationCount < maxContinuations) {
       if (isUserAborted()) {
-        if (continuationCount === 0) {
-          return buildUnstartedAbortedResponse();
-        }
-        accumulator.appendResponse({
-          answerText: '',
-          reasoningText: '',
-          finish_reason: 'close'
-        });
+        const unstarted = resolveLoopAborted();
+        if (unstarted) return unstarted;
         break;
       }
 
@@ -159,14 +167,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         });
       } catch (completionError) {
         if (isUserAborted()) {
-          if (continuationCount === 0) {
-            return buildUnstartedAbortedResponse();
-          }
-          accumulator.appendResponse({
-            answerText: '',
-            reasoningText: '',
-            finish_reason: 'close'
-          });
+          const unstarted = resolveLoopAborted();
+          if (unstarted) return unstarted;
           break;
         }
         throw completionError;
@@ -280,10 +282,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
           body
         });
 
-        let isBlockedByModeration = false;
-
-        if (isUserAborted()) {
-          // 非流式回复尚未展示给用户即收到停止信号，直接抛弃未审内容，不发外部审核请求。
+        // 非流式回复尚未展示给用户即收到停止信号，直接抛弃在审/未审内容。
+        const buildAbortedCompleteResult = () => {
           completeResult.answerText = '';
           completeResult.reasoningText = '';
           completeResult.toolCalls = [];
@@ -292,6 +292,12 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             isOutputModerationEnabled: false,
             isBlockedByModeration: false
           });
+        };
+
+        let isBlockedByModeration = false;
+
+        if (isUserAborted()) {
+          return buildAbortedCompleteResult();
         }
 
         // 锚点 3：非流式输出检查 - 违规整次拦截并记录错误，但不提前 throw 以便保留已发生的 token 用量
@@ -303,14 +309,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             signal: args.signal
           });
           if (outputCheck.aborted) {
-            completeResult.answerText = '';
-            completeResult.reasoningText = '';
-            completeResult.toolCalls = [];
-            completeResult.finish_reason = 'close';
-            return Object.assign(completeResult, {
-              isOutputModerationEnabled: false,
-              isBlockedByModeration: false
-            });
+            return buildAbortedCompleteResult();
           }
           if (!outputCheck.isPass) {
             isBlockedByModeration = true;
@@ -320,14 +319,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             completeResult.toolCalls = [];
             completeResult.error = new UserError(errMessage);
           } else if (isUserAborted()) {
-            completeResult.answerText = '';
-            completeResult.reasoningText = '';
-            completeResult.toolCalls = [];
-            completeResult.finish_reason = 'close';
-            return Object.assign(completeResult, {
-              isOutputModerationEnabled: false,
-              isBlockedByModeration: false
-            });
+            return buildAbortedCompleteResult();
           }
         }
 
@@ -339,14 +331,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             signal: args.signal
           });
           if (reasoningCheck.aborted) {
-            completeResult.answerText = '';
-            completeResult.reasoningText = '';
-            completeResult.toolCalls = [];
-            completeResult.finish_reason = 'close';
-            return Object.assign(completeResult, {
-              isOutputModerationEnabled: false,
-              isBlockedByModeration: false
-            });
+            return buildAbortedCompleteResult();
           }
           if (!reasoningCheck.isPass) {
             isBlockedByModeration = true;
@@ -356,14 +341,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             completeResult.toolCalls = [];
             completeResult.error = new UserError(errMessage);
           } else if (isUserAborted()) {
-            completeResult.answerText = '';
-            completeResult.reasoningText = '';
-            completeResult.toolCalls = [];
-            completeResult.finish_reason = 'close';
-            return Object.assign(completeResult, {
-              isOutputModerationEnabled: false,
-              isBlockedByModeration: false
-            });
+            return buildAbortedCompleteResult();
           }
         }
 
@@ -386,6 +364,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
 
       // 锚点 3：模型生成的工具参数检查 - 已终止/出错响应工具将被整组丢弃，跳过无效外部审核；
       // 其余违规交由 reconcileFinalToolCalls 统一脱敏为 '{}' 并标记为 'moderation'，不中断整个 Loop。
+      let toolModerationAborted = false;
       const moderatedToolCallIds = await (async (): Promise<ReadonlySet<string>> => {
         if (
           isUserAborted() ||
@@ -400,11 +379,21 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
           context: { teamId, requestId },
           signal: args.signal
         });
-        if (toolCheck.aborted || isUserAborted() || toolCheck.isPass) {
+        if (toolCheck.aborted || isUserAborted()) {
+          toolModerationAborted = true;
+          return new Set();
+        }
+        if (toolCheck.isPass) {
           return new Set();
         }
         return new Set(toolCheck.blockedToolCallIds ?? rawRoundToolCalls.map((call) => call.id));
       })();
+
+      // 若工具参数审核期间被用户停止，按终止态收敛并丢弃未审工具调用；已判定的审核阻断优先保留。
+      const effectiveRoundFinishReason =
+        !parsedResponse.isBlockedByModeration && (toolModerationAborted || isUserAborted())
+          ? 'close'
+          : roundFinishReason;
 
       // 每轮底层响应即按本轮 finish_reason 立即收敛工具：
       // 1) 避免 maxContinuations>1 的 length 续写把半截 arguments 带入下一轮请求触发 400；
@@ -412,12 +401,12 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       const { toolCalls: reconciledRoundToolCalls, blockedToolCalls: roundBlockedToolCalls } =
         reconcileFinalToolCalls({
           toolCalls: rawRoundToolCalls,
-          finishReason: roundFinishReason,
+          finishReason: effectiveRoundFinishReason,
           moderatedToolCallIds
         });
 
-      // 审核与收敛完成后派发非流式/审核缓冲流的工具回调（已被审核拦截的调用不对外派发）。
-      if (!parsedResponse.isBlockedByModeration) {
+      // 审核与收敛完成后派发非流式/审核缓冲流的工具回调（已被审核拦截或用户停止的调用不对外派发）。
+      if (!parsedResponse.isBlockedByModeration && !toolModerationAborted && !isUserAborted()) {
         if (!currentIsStreamResponse) {
           if (parsedResponse.reasoningText) {
             args.onReasoning?.({ text: parsedResponse.reasoningText });
@@ -437,6 +426,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
 
       accumulator.appendResponse({
         ...parsedResponse,
+        finish_reason: effectiveRoundFinishReason,
         toolCalls: reconciledRoundToolCalls,
         rawToolCalls: rawRoundToolCalls,
         errorRecordToolCalls: redactToolCalls(rawRoundToolCalls, moderatedToolCallIds),

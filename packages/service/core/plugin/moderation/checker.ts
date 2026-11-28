@@ -14,7 +14,7 @@ import { checkModerationContent } from '../../../thirdProvider/fastgptPlugin/mod
 import { getEnabledModerationRuntime, getModerationPolicy } from './service';
 import { recordModerationEvent } from './record/entity';
 import { appendNodeModerationRecord } from './collector';
-import { raceWithAbortSignal } from '../../chat/stop';
+import { raceWithAbortSignal } from '../../../common/system/abort';
 
 /**
  * 判断指定阶段的审核 Hook 是否在策略中启用

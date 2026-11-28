@@ -93,6 +93,23 @@ export const createWorkflowAgentToolProvider = ({
       })
   });
 
+  const runExecuteToolWithCurrentScope = async (
+    params: Parameters<typeof executeTool>[0]
+  ): Promise<AgentLoopCoreToolRunResult<WorkflowInteractiveResponseType>> => {
+    const currentChildTracker = WorkflowContext.getStore()?.childSchedulerTracker;
+    const executionContext = currentChildTracker
+      ? workflowContext.getChildContext({ childSchedulerTracker: currentChildTracker })
+      : workflowContext;
+    const result = await runWithContext(executionContext, () => executeTool(params));
+    return {
+      ...result,
+      interactive: createWorkflowToolInteractive({
+        interactive: result.interactive,
+        toolCallId: params.callId
+      })
+    };
+  };
+
   return {
     buildRuntimeTools: () => context.completionTools,
     getToolInfo: (name) => {
@@ -106,52 +123,19 @@ export const createWorkflowAgentToolProvider = ({
         rawData: subApp
       };
     },
-    executeTool: async ({
-      call
-    }): Promise<AgentLoopCoreToolRunResult<WorkflowInteractiveResponseType>> => {
-      const currentChildTracker = WorkflowContext.getStore()?.childSchedulerTracker;
-      const executionContext = currentChildTracker
-        ? workflowContext.getChildContext({ childSchedulerTracker: currentChildTracker })
-        : workflowContext;
-      const result = await runWithContext(executionContext, () =>
-        executeTool({
-          callId: call.id,
-          toolId: call.function.name,
-          args: call.function.arguments ?? ''
-        })
-      );
-      return {
-        ...result,
-        interactive: createWorkflowToolInteractive({
-          interactive: result.interactive,
-          toolCallId: call.id
-        })
-      };
-    },
-    executeInteractiveTool: async ({
-      call,
-      childrenResponse
-    }): Promise<AgentLoopCoreToolRunResult<WorkflowInteractiveResponseType>> => {
-      const currentChildTracker = WorkflowContext.getStore()?.childSchedulerTracker;
-      const executionContext = currentChildTracker
-        ? workflowContext.getChildContext({ childSchedulerTracker: currentChildTracker })
-        : workflowContext;
-      const result = await runWithContext(executionContext, () =>
-        executeTool({
-          callId: call.id,
-          toolId: call.function.name,
-          args: call.function.arguments ?? '',
-          lastInteractive: childrenResponse
-        })
-      );
-      return {
-        ...result,
-        interactive: createWorkflowToolInteractive({
-          interactive: result.interactive,
-          toolCallId: call.id
-        })
-      };
-    },
+    executeTool: ({ call }) =>
+      runExecuteToolWithCurrentScope({
+        callId: call.id,
+        toolId: call.function.name,
+        args: call.function.arguments ?? ''
+      }),
+    executeInteractiveTool: ({ call, childrenResponse }) =>
+      runExecuteToolWithCurrentScope({
+        callId: call.id,
+        toolId: call.function.name,
+        args: call.function.arguments ?? '',
+        lastInteractive: childrenResponse
+      }),
     readFileExecutor,
     readFileMaxFileAmount,
     datasetSearchExecutor,

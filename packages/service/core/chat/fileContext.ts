@@ -22,7 +22,7 @@ import { verifyS3DownloadAccess, type VerifiedS3DownloadAccess } from '../../com
 import { resolveS3DownloadAliasFromUrl } from '../../common/s3/accessLink/url';
 import { getFileMaxSize } from '../../common/file/utils';
 import { validateFileUrlDomain } from '../../common/security/fileUrlValidator';
-import { batchRun } from '@fastgpt/global/common/system/utils';
+import { batchRun, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import type { FileSource } from '../../common/file/read/source';
 import { createExternalHttpFileSource, createS3FileSource } from '../../common/file/read/source';
@@ -494,9 +494,7 @@ export const getFileContentByUrl = async ({
   validateExternalUrlDomain?: boolean;
   signal?: AbortSignal;
 }) => {
-  if (signal?.aborted) {
-    throw signal.reason ?? new Error('File read aborted');
-  }
+  throwIfAborted(signal);
   const sourceId = await getAuthorizedFileCacheSourceId({
     url,
     fileContext,
@@ -539,9 +537,7 @@ export const getFileContentByUrl = async ({
     signal
   });
 
-  if (signal?.aborted) {
-    throw signal.reason ?? new Error('File read aborted');
-  }
+  throwIfAborted(signal);
 
   const replacedText = await replaceS3KeyToPreviewUrl(rawText, getStorageFileUrlExpiredTime());
   const resolvedFilename = sourceMetadata?.filename || filename;

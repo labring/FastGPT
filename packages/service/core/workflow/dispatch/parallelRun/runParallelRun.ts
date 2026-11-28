@@ -22,7 +22,7 @@ import { pushSubWorkflowUsage } from '../utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { WorkflowRunStateSnapshot } from '../utils/containerRunState';
-import { getWorkflowContext, runWithContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping, runWithContext } from '../context';
 
 type Props = ModuleDispatchProps<{
   [NodeInputKeyEnum.nestedInputArray]: Array<any>;
@@ -38,13 +38,12 @@ type Response = DispatchNodeResultType<{
 }>;
 
 export const dispatchParallelRun = async (props: Props): Promise<Response> => {
+  const workflowContext = getWorkflowContext();
   const {
-    checkIsStopping,
-    stopSignal,
     variableContext: parentVariableContext,
     workflowStreamResponse,
     nodeResponseSink
-  } = getWorkflowContext();
+  } = workflowContext;
   const { params, runtimeNodes, runtimeEdges, node } = props;
   const { name } = node;
   const {
@@ -84,7 +83,7 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
       let accumulatedPoints = 0;
 
       for (let attempt = 0; attempt < maxRetryAttempts + 1; attempt++) {
-        if (checkIsStopping() || stopSignal?.aborted) {
+        if (isWorkflowStopping(workflowContext)) {
           // 停止不能丢弃输入位置，也不能丢失上次尝试的失败信息和已累计积分。
           return lastResult ?? parseTaskError(index, i18nT('workflow:parallel_task_not_reach_end'));
         }
@@ -149,7 +148,7 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
           });
 
           const result = parseTaskResponse({ index, response });
-          if (checkIsStopping() || stopSignal?.aborted) {
+          if (isWorkflowStopping(workflowContext)) {
             taskStateSnapshot.discard();
             const stoppedResult = {
               ...result,
@@ -198,7 +197,7 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
             totalPoints: accumulatedPoints
           };
         } catch (err) {
-          if (checkIsStopping() || stopSignal?.aborted) {
+          if (isWorkflowStopping(workflowContext)) {
             return lastResult;
           }
           // 重试成功不遗留本节点的失败状态；最终异常由外层调度统一记录。

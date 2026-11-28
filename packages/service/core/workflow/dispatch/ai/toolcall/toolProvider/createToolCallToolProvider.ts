@@ -15,7 +15,12 @@ import { runWorkflow } from '../../../index';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { dispatchWorkflowReadFiles } from '../../readFiles';
-import { getWorkflowContext, runWithContext, WorkflowContext } from '../../../context';
+import {
+  getWorkflowContext,
+  isWorkflowStopping,
+  runWithContext,
+  WorkflowContext
+} from '../../../context';
 import type { DispatchFlowResponse } from '../../../type';
 import { WorkflowRunStateSnapshot } from '../../../utils/containerRunState';
 
@@ -105,11 +110,7 @@ export const createToolCallToolProvider = async ({
       toolRunTimes += result[DispatchNodeResponseKeyEnum.runTimes] ?? 0;
       onWorkflowRuntimeSummary?.(result.workflowRuntimeSummary);
 
-      if (
-        !result.workflowRuntimeSummary.errorCount &&
-        !parentContext.checkIsStopping() &&
-        !parentContext.stopSignal?.aborted
-      ) {
+      if (!result.workflowRuntimeSummary.errorCount && !isWorkflowStopping(parentContext)) {
         // 在父 Context 中提交变量差量；节点输出仍由 tool runner 独立提交。
         await runWithContext(parentContext, () => stateSnapshot.commit());
       } else {

@@ -1,4 +1,5 @@
 import { isProVersion } from '../../../../../../../common/system/constants';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../../../common/system/abort';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -178,9 +179,11 @@ ${chunkSummaries}
 
     return { ids, usage, requestId: response.requestId, seconds };
   } catch (error) {
-    getLogger(LogCategories.MODULE.AI.AGENT).error('[Agent Dataset Search] AI selection failed', {
-      error
-    });
+    if (!stopSignal?.aborted) {
+      getLogger(LogCategories.MODULE.AI.AGENT).error('[Agent Dataset Search] AI selection failed', {
+        error
+      });
+    }
     return;
   }
 };
@@ -196,6 +199,11 @@ export const dispatchAgentDatasetSearch = async ({
   userQuery,
   stopSignal
 }: DatasetSearchParams): Promise<DispatchSubAppResponse> => {
+  if (stopSignal?.aborted) {
+    return {
+      response: STOPPED_TOOL_RESPONSE_TEXT
+    };
+  }
   if (!datasetParams || datasetParams.datasets.length === 0) {
     return {
       response: 'No dataset selected'
@@ -334,7 +342,9 @@ export const dispatchAgentDatasetSearch = async ({
       imageCaptionResult,
       retrievalResults
     } = await defaultSearchDatasetData(searchData);
-    pushTrack.datasetSearch({ datasetIds, teamId });
+    if (!stopSignal?.aborted) {
+      pushTrack.datasetSearch({ datasetIds, teamId });
+    }
 
     // count bill results
     const usages: ChatNodeUsageType[] = [];
@@ -446,6 +456,17 @@ export const dispatchAgentDatasetSearch = async ({
       }
     }
 
+    if (stopSignal?.aborted) {
+      const billableUsages = usages.filter(
+        (item) =>
+          (item.inputTokens ?? 0) > 0 || (item.outputTokens ?? 0) > 0 || item.totalPoints > 0
+      );
+      return {
+        response: STOPPED_TOOL_RESPONSE_TEXT,
+        ...(billableUsages.length > 0 ? { usages: billableUsages } : {})
+      };
+    }
+
     // LLM Pick Chunks (compress search results if too long)
     const selectionQuery = [query, ...(imageCaptionResult?.queries ?? [])]
       .filter(Boolean)
@@ -458,6 +479,12 @@ export const dispatchAgentDatasetSearch = async ({
       teamId,
       stopSignal
     });
+    if (stopSignal?.aborted) {
+      return {
+        response: STOPPED_TOOL_RESPONSE_TEXT,
+        ...(usages.length > 0 ? { usages } : {})
+      };
+    }
     if (pickResults) {
       if (pickResults.ids.length > 0) {
         searchResults = searchResults.filter((item) => pickResults.ids.includes(item.id));
@@ -516,6 +543,11 @@ export const dispatchAgentDatasetSearch = async ({
       nodeResponse
     };
   } catch (error) {
+    if (stopSignal?.aborted) {
+      return {
+        response: STOPPED_TOOL_RESPONSE_TEXT
+      };
+    }
     logger.error('[Agent Dataset Search] Failed', { error });
     const response = `Failed to search dataset: ${getErrText(error)}`;
     return {

@@ -4,6 +4,7 @@ import { isAppSandboxSourceType } from '@fastgpt/global/common/chat/source';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../../common/logger';
+import { raceWithAbortSignal } from '../../../../../common/system/abort';
 import { isRecoverableSandboxError } from '../../infrastructure/opensandbox/errors';
 import { disconnectSandbox } from '../../infrastructure/opensandbox/opensandbox';
 import { getSandboxStaticRuntimePaths } from '../../infrastructure/opensandbox/runtimeProfile';
@@ -85,25 +86,7 @@ export class SandboxClient {
     signal?: AbortSignal
   ): Promise<void> {
     throwIfAborted(signal);
-    if (!signal) {
-      await sharedPromise;
-      return;
-    }
-
-    let cleanupAbortListener: (() => void) | undefined;
-    const abortPromise = new Promise<never>((_, reject) => {
-      const onAbort = () => reject(signal.reason ?? new Error('Sandbox operation aborted'));
-      signal.addEventListener('abort', onAbort, { once: true });
-      cleanupAbortListener = () => signal.removeEventListener('abort', onAbort);
-    });
-    void sharedPromise.catch(() => {});
-
-    try {
-      await Promise.race([sharedPromise, abortPromise]);
-    } finally {
-      cleanupAbortListener?.();
-    }
-
+    await raceWithAbortSignal(sharedPromise, signal);
     throwIfAborted(signal);
   }
 

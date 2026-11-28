@@ -12,6 +12,7 @@ import type { CompleteParams, CompleteResponse, CreateLLMResponseProps } from '.
 import { normalizeNativeToolCalls, normalizeToolName } from './normalize';
 import type { AIApiRequestMeta } from '../../../config';
 import { createUserKeyError } from '../createChatCompletion';
+import { isStopRequested } from '../../../../../common/system/abort';
 
 /**
  * 解析 stream completion 响应。
@@ -38,7 +39,7 @@ export const createStreamResponse = async ({
   signal?: AbortSignal;
 }): Promise<CompleteResponse> => {
   const { retainDatasetCite = true, tools, toolCallMode = 'toolChoice', model } = body;
-  const isUserAborted = () => Boolean(isAborted?.() || signal?.aborted);
+  const isUserAborted = () => isStopRequested({ stopSignal: signal, checkIsStopping: isAborted });
 
   const { parsePart, getResponseData, updateFinishReason, updateError } = parseLLMStreamResponse();
 

@@ -4,6 +4,7 @@ import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { getFileContentByUrl } from '../../../chat/fileContext';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../common/system/abort';
 import { getWorkflowFileContext } from '../context';
 import { AgentNodeResponseDisplay } from './agentLoopCore/domain/constants';
 
@@ -51,7 +52,7 @@ export const dispatchWorkflowReadFiles = async ({
           url,
           name: inputName ?? url,
           content: '',
-          error: 'File read stopped by user'
+          error: STOPPED_TOOL_RESPONSE_TEXT
         };
       }
       try {
@@ -81,7 +82,7 @@ export const dispatchWorkflowReadFiles = async ({
           url,
           name: inputName ?? url,
           content: '',
-          error: getErrText(error, 'Load file error')
+          error: signal?.aborted ? STOPPED_TOOL_RESPONSE_TEXT : getErrText(error, 'Load file error')
         };
       }
     },

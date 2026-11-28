@@ -1,6 +1,9 @@
 import { SANDBOX_TOOL_MAX_LINES, SANDBOX_TOOL_MAX_BYTES } from '../../constants';
 import type { SandboxClient } from '../runtime/client';
-import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../chat/stop';
+import {
+  raceWithAbortSignal,
+  STOPPED_TOOL_RESPONSE_TEXT
+} from '../../../../../common/system/abort';
 
 /**
  * 校验沙箱工具取消信号；若已触发停止则立即抛出统一中断文本，阻止发起后续副作用。
@@ -25,29 +28,10 @@ export const ensureSandboxAvailableWithSignal = async ({
   signal?: AbortSignal;
 }) => {
   throwIfSandboxToolAborted(signal);
-
-  if (!signal) {
-    await sandboxInstance.ensureAvailable();
-    return;
+  const raced = await raceWithAbortSignal(sandboxInstance.ensureAvailable(), signal);
+  if (raced.aborted || signal?.aborted) {
+    throw new Error(STOPPED_TOOL_RESPONSE_TEXT);
   }
-
-  let cleanupAbortListener: (() => void) | undefined;
-  const abortPromise = new Promise<never>((_, reject) => {
-    const onAbort = () => reject(new Error(STOPPED_TOOL_RESPONSE_TEXT));
-    signal.addEventListener('abort', onAbort, { once: true });
-    cleanupAbortListener = () => signal.removeEventListener('abort', onAbort);
-  });
-  const ensurePromise = sandboxInstance.ensureAvailable();
-  // 防止工具因取消提前脱身后，迟到的 ensureAvailable 拒绝演变为未捕获异常。
-  void ensurePromise.catch(() => {});
-
-  try {
-    await Promise.race([ensurePromise, abortPromise]);
-  } finally {
-    cleanupAbortListener?.();
-  }
-
-  throwIfSandboxToolAborted(signal);
 };
 
 export type SandboxToolOutputTruncation = {

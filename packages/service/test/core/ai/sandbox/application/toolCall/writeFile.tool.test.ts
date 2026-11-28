@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sandboxWriteFileTool } from '@fastgpt/service/core/ai/sandbox/application/toolCall/writeFile.tool';
 import { createToolRunner } from '@fastgpt/service/core/ai/sandbox/application/toolCall/type';
-import { raceWithLeafStopGrace, STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/core/chat/stop';
+import {
+  raceWithLeafStopGrace,
+  STOPPED_TOOL_RESPONSE_TEXT
+} from '@fastgpt/service/common/system/abort';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 const createSandboxInstance = () =>

@@ -44,10 +44,11 @@ import {
   type FileClassificationContext
 } from '../../../../../../../common/file/classification';
 import {
+  isStopRequested,
   raceWithLeafStopGrace,
   STOPPED_TOOL_RESPONSE_TEXT,
   type StopChildSchedulerTracker
-} from '../../../../../../chat/stop';
+} from '../../../../../../../common/system/abort';
 
 type RunAgentCallProps<TChildrenResponse = unknown> = {
   maxRunAgentTimes: number;
@@ -275,7 +276,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
   onStreaming
 }: RunAgentCallProps<TChildrenResponse>): Promise<RunAgentResponse<TChildrenResponse>> => {
   const modelData = model;
-  const isStopping = () => Boolean(isAborted?.() || stopSignal?.aborted);
+  const isStopping = () => isStopRequested({ stopSignal, checkIsStopping: isAborted });
   const exitScheduler = enterChildScheduler?.();
 
   const runWithToolLeafGrace = async <T>(execute: () => Promise<T>) => {
@@ -293,6 +294,87 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
     return runInToolSchedulerScope
       ? runInToolSchedulerScope(executeWithTracker)
       : executeWithTracker();
+  };
+
+  /**
+   * 统一交互恢复工具与普通工具的叶子 1s 兜底、主动停止降噪与审核阻断归一化，
+   * 避免两条工具执行链路出现边界分叉。
+   */
+  const executeToolWithStopGrace = async <TInteractive>(
+    execute: () => Promise<AgentLoopToolExecutionResult<TInteractive>>,
+    options?: { skipResponseCompressOnFallback?: boolean }
+  ): Promise<{
+    result: AgentLoopToolExecutionResult<TInteractive>;
+    caughtErrorMessage?: string;
+  }> => {
+    const fallbackExtra = options?.skipResponseCompressOnFallback
+      ? { skipResponseCompress: true }
+      : {};
+    try {
+      const race = await runWithToolLeafGrace(execute);
+      if (race.status === 'detached') {
+        return {
+          result: {
+            response: STOPPED_TOOL_RESPONSE_TEXT,
+            assistantMessages: [],
+            usages: [],
+            stop: false,
+            ...fallbackExtra
+          }
+        };
+      }
+      if (
+        isStopping() &&
+        race.value.errorMessage &&
+        !isModerationBlockErrorMessage(race.value.errorMessage)
+      ) {
+        return {
+          result: {
+            ...race.value,
+            response: race.value.assistantResponses?.length
+              ? race.value.response
+              : STOPPED_TOOL_RESPONSE_TEXT,
+            errorMessage: undefined,
+            ...fallbackExtra
+          }
+        };
+      }
+      return { result: race.value };
+    } catch (error) {
+      const errText = getErrText(error);
+      if (isModerationBlockErrorMessage(errText)) {
+        return {
+          result: {
+            response: MODERATION_BLOCKED_REPLACE_TEXT,
+            assistantMessages: [],
+            usages: [],
+            stop: false,
+            ...fallbackExtra
+          }
+        };
+      }
+      if (isStopping()) {
+        return {
+          result: {
+            response: STOPPED_TOOL_RESPONSE_TEXT,
+            assistantMessages: [],
+            usages: [],
+            stop: false,
+            ...fallbackExtra
+          }
+        };
+      }
+      const caughtErrorMessage = `Tool error: ${errText}`;
+      return {
+        result: {
+          response: caughtErrorMessage,
+          assistantMessages: [],
+          usages: [],
+          stop: false
+        },
+        caughtErrorMessage
+      };
+    }
   };
 
   try {
@@ -372,75 +454,26 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             arguments: ''
           }
         };
-      let interactiveToolErrorMessage: string | undefined;
       const {
-        response,
-        assistantMessages: toolAssistantMessages,
-        assistantResponses: toolAssistantResponses,
-        usages: toolUsages,
-        interactive,
-        stop,
-        errorMessage,
-        metadata,
-        content: toolContentParts
-      } = await (async () => {
-        try {
-          const interactiveRace = await runWithToolLeafGrace(() =>
-            onRunInteractiveTool({
-              ...childrenInteractiveParams,
-              call: resumedToolCall,
-              messages: requestMessages
-            })
-          );
-          if (interactiveRace.status === 'detached') {
-            return {
-              response: STOPPED_TOOL_RESPONSE_TEXT,
-              assistantMessages: [],
-              usages: [],
-              stop: false
-            };
-          }
-          if (
-            isStopping() &&
-            interactiveRace.value.errorMessage &&
-            !isModerationBlockErrorMessage(interactiveRace.value.errorMessage)
-          ) {
-            return {
-              ...interactiveRace.value,
-              response: interactiveRace.value.assistantResponses?.length
-                ? interactiveRace.value.response
-                : STOPPED_TOOL_RESPONSE_TEXT,
-              errorMessage: undefined
-            };
-          }
-          return interactiveRace.value;
-        } catch (error) {
-          const errText = getErrText(error);
-          if (isModerationBlockErrorMessage(errText)) {
-            return {
-              response: MODERATION_BLOCKED_REPLACE_TEXT,
-              assistantMessages: [],
-              usages: [],
-              stop: false
-            };
-          }
-          if (isStopping()) {
-            return {
-              response: STOPPED_TOOL_RESPONSE_TEXT,
-              assistantMessages: [],
-              usages: [],
-              stop: false
-            };
-          }
-          interactiveToolErrorMessage = `Tool error: ${errText}`;
-          return {
-            response: interactiveToolErrorMessage,
-            assistantMessages: [],
-            usages: [],
-            stop: false
-          };
-        }
-      })();
+        result: {
+          response,
+          assistantMessages: toolAssistantMessages,
+          assistantResponses: toolAssistantResponses,
+          usages: toolUsages,
+          interactive,
+          stop,
+          errorMessage,
+          metadata,
+          content: toolContentParts
+        },
+        caughtErrorMessage: interactiveToolErrorMessage
+      } = await executeToolWithStopGrace(() =>
+        onRunInteractiveTool({
+          ...childrenInteractiveParams,
+          call: resumedToolCall,
+          messages: requestMessages
+        })
+      );
 
       const toolContent = buildToolMessageContent({
         content: toolContentParts,
@@ -497,7 +530,7 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           completeMessages: requestMessages,
           assistantMessages,
           pause,
-          finish_reason: 'stop'
+          finish_reason: isStopping() ? 'close' : 'stop'
         };
       }
 
@@ -753,85 +786,34 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
           }
 
           const toolStartTime = Date.now();
-          let toolErrorMessage: string | undefined;
           onToolRunStart?.({
             call: tool
           });
           const {
-            response,
-            assistantMessages: toolAssistantMessages,
-            assistantResponses: toolAssistantResponses,
-            usages: toolUsages,
-            interactive,
-            stop: stopLoop,
-            skipResponseCompress,
-            errorMessage,
-            hideInUI,
-            continuationMessage,
-            metadata,
-            content: toolContent
-          } = await (async () => {
-            try {
-              const toolRace = await runWithToolLeafGrace(() =>
-                onRunTool({
-                  call: tool,
-                  messages: cloneRequestMessages,
-                  assistantMessage: llmAssistantMessage
-                })
-              );
-              if (toolRace.status === 'detached') {
-                return {
-                  response: STOPPED_TOOL_RESPONSE_TEXT,
-                  assistantMessages: [],
-                  usages: [],
-                  stop: false,
-                  skipResponseCompress: true
-                };
-              }
-              if (
-                isStopping() &&
-                toolRace.value.errorMessage &&
-                !isModerationBlockErrorMessage(toolRace.value.errorMessage)
-              ) {
-                return {
-                  ...toolRace.value,
-                  response: toolRace.value.assistantResponses?.length
-                    ? toolRace.value.response
-                    : STOPPED_TOOL_RESPONSE_TEXT,
-                  errorMessage: undefined,
-                  skipResponseCompress: true
-                };
-              }
-              return toolRace.value;
-            } catch (error) {
-              const errText = getErrText(error);
-              if (isModerationBlockErrorMessage(errText)) {
-                return {
-                  response: MODERATION_BLOCKED_REPLACE_TEXT,
-                  assistantMessages: [],
-                  usages: [],
-                  stop: false,
-                  skipResponseCompress: true
-                };
-              }
-              if (isStopping()) {
-                return {
-                  response: STOPPED_TOOL_RESPONSE_TEXT,
-                  assistantMessages: [],
-                  usages: [],
-                  stop: false,
-                  skipResponseCompress: true
-                };
-              }
-              toolErrorMessage = `Tool error: ${errText}`;
-              return {
-                response: toolErrorMessage,
-                assistantMessages: [],
-                usages: [],
-                stop: false
-              };
-            }
-          })();
+            result: {
+              response,
+              assistantMessages: toolAssistantMessages,
+              assistantResponses: toolAssistantResponses,
+              usages: toolUsages,
+              interactive,
+              stop: stopLoop,
+              skipResponseCompress,
+              errorMessage,
+              hideInUI,
+              continuationMessage,
+              metadata,
+              content: toolContent
+            },
+            caughtErrorMessage: toolErrorMessage
+          } = await executeToolWithStopGrace(
+            () =>
+              onRunTool({
+                call: tool,
+                messages: cloneRequestMessages,
+                assistantMessage: llmAssistantMessage
+              }),
+            { skipResponseCompressOnFallback: true }
+          );
           // Compress tool response
           const { toolFinalResponse, toolResponseCompress, isCompressed } = await (async () => {
             if (skipResponseCompress || isStopping()) {
@@ -847,7 +829,9 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
               model: modelData,
               reasoningEffort: body.reasoning_effort,
               userKey,
-              teamId
+              teamId,
+              checkIsStopping: isAborted,
+              signal: stopSignal
             });
             const { compressed: compressed_context, usage: compressionUsage } = compressionResult;
             const normalizedCompressedContext = normalizeToolResponseContent(compressed_context);

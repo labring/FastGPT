@@ -29,6 +29,10 @@ import {
   markToolResultModerated,
   sanitizeModeratedToolNodeResponse
 } from '../../../../../../plugin/moderation/modelInput';
+import {
+  createPollingAbortSignal,
+  isStopRequested
+} from '../../../../../../../common/system/abort';
 
 /**
  * 创建工具执行结果的最小结构。
@@ -173,7 +177,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       return;
     }
 
-    if (runtime.checkIsStopping?.() || runtime.stopSignal?.aborted) {
+    if (isStopRequested(runtime)) {
       return;
     }
 
@@ -185,7 +189,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
           signal: runtime.stopSignal
         })
       : originalResponse;
-    if (runtime.checkIsStopping?.() || runtime.stopSignal?.aborted) {
+    if (isStopRequested(runtime)) {
       return;
     }
     const hitModeration = moderatedResponse !== originalResponse;
@@ -438,32 +442,20 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
           }
 
           const { checkIsStopping, sandboxToolContext, stopSignal } = runtime;
-          const fallbackStopController =
-            !stopSignal && checkIsStopping ? new AbortController() : undefined;
-          let stopTimer: ReturnType<typeof setInterval> | undefined;
-          if (fallbackStopController && checkIsStopping) {
-            if (checkIsStopping()) {
-              fallbackStopController.abort();
-            } else {
-              stopTimer = setInterval(() => {
-                if (checkIsStopping()) {
-                  clearInterval(stopTimer);
-                  fallbackStopController.abort();
-                }
-              }, 100);
-              stopTimer.unref?.();
-            }
-          }
+          const { signal: effectiveSignal, cleanup: cleanupSignalBridge } =
+            createPollingAbortSignal({
+              stopSignal,
+              checkIsStopping,
+              pollIntervalMs: 100
+            });
 
           const sandboxResult = await runSandboxTools({
             toolName: sandboxToolName,
             args: call.function.arguments ?? '',
             sandboxClient: sandboxToolContext.client,
             validate: sandboxToolContext.validate,
-            signal: stopSignal ?? fallbackStopController?.signal
-          }).finally(() => {
-            if (stopTimer !== undefined) clearInterval(stopTimer);
-          });
+            signal: effectiveSignal
+          }).finally(cleanupSignalBridge);
           return createToolResponse(sandboxResult.response, {
             skipResponseCompress: true,
             errorMessage: sandboxResult.success ? undefined : sandboxResult.response,
@@ -548,7 +540,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
   const isModerationBlocked = isModerationBlockErrorMessage(getErrText(result.error, ''));
 
   // 用户 abort；内容审核阻断优先级高于用户停止。
-  if (!isModerationBlocked && (runtime.checkIsStopping?.() || runtime.stopSignal?.aborted)) {
+  if (!isModerationBlocked && isStopRequested(runtime)) {
     return {
       status: 'aborted',
       activePlan,

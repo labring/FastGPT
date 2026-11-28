@@ -1,6 +1,6 @@
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
@@ -19,7 +19,8 @@ export const dispatchAnswer = async (props: Record<string, any>): Promise<Answer
   const {
     params: { text = '' }
   } = props as AnswerProps;
-  const { workflowStreamResponse, checkIsStopping, stopSignal } = getWorkflowContext();
+  const workflowContext = getWorkflowContext();
+  const { workflowStreamResponse, stopSignal } = workflowContext;
 
   const formatText = typeof text === 'string' ? text : JSON.stringify(text, null, 2);
   const responseText = `\n${formatText}`;
@@ -32,7 +33,7 @@ export const dispatchAnswer = async (props: Record<string, any>): Promise<Answer
     signal: stopSignal
   });
 
-  if (check.aborted || checkIsStopping() || stopSignal?.aborted) {
+  if (check.aborted || isWorkflowStopping(workflowContext)) {
     return {};
   }
 

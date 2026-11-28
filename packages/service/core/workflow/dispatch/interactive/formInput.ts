@@ -17,7 +17,7 @@ import { getNodeErrResponse } from '../utils';
 import { getDispatchModerationContext } from '../utils/runtime';
 import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
 import { getWorkflowReferenceItems } from '@fastgpt/global/common/workflow/reference';
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 import type { WorkflowFileRegister } from '../context/file';
 import { getModuleFileAmountLimit } from '@fastgpt/global/core/workflow/fileLimit';
 import { createDynamicOptionResolver } from './dynamicOptions';
@@ -117,7 +117,8 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
       });
     }
     // 锚点 3：输出检查 - 动态表单说明与选项/默认值审查
-    const { checkIsStopping, stopSignal } = getWorkflowContext();
+    const workflowContext = getWorkflowContext();
+    const { stopSignal } = workflowContext;
     const moderationContext = getDispatchModerationContext(props);
 
     if (description) {
@@ -127,7 +128,7 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
         context: moderationContext,
         signal: stopSignal
       });
-      if (checkDesc.aborted || checkIsStopping() || stopSignal?.aborted) {
+      if (checkDesc.aborted || isWorkflowStopping(workflowContext)) {
         return {};
       }
       if (!checkDesc.isPass) {
@@ -166,7 +167,7 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
               context: moderationContext,
               signal: stopSignal
             });
-            if (checkItem.aborted || checkIsStopping() || stopSignal?.aborted) {
+            if (checkItem.aborted || isWorkflowStopping(workflowContext)) {
               return {};
             }
             if (!checkItem.isPass) {

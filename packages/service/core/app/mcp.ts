@@ -11,7 +11,7 @@ import {
   StoreSecretValueTypeSchema,
   type StoreSecretValueType
 } from '@fastgpt/global/common/secret/type';
-import { retryFn } from '@fastgpt/global/common/system/utils';
+import { getAbortError, retryFn, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { migrateSecretValueToCurrent } from '@fastgpt/global/core/workflow/migration/secret';
@@ -853,7 +853,7 @@ export class MCPClient {
     signal?: AbortSignal;
   }): Promise<any> {
     if (signal?.aborted) {
-      return Promise.reject(signal.reason ?? new Error('MCP tool call aborted'));
+      return Promise.reject(getAbortError(signal));
     }
 
     const onAbort = () => {
@@ -863,6 +863,7 @@ export class MCPClient {
 
     try {
       const client = await this.getConnection();
+      throwIfAborted(signal);
       logger.debug('MCP client calling tool', {
         urlHost: getMcpLogHost(this.url),
         toolName,
@@ -884,15 +885,17 @@ export class MCPClient {
       );
     } catch (error) {
       const normalizedError = normalizeMcpClientError(error);
-      logger.warn('MCP client tool call failed', {
-        urlHost: getMcpLogHost(this.url),
-        toolName,
-        error: normalizedError
-      });
+      if (!signal?.aborted) {
+        logger.warn('MCP client tool call failed', {
+          urlHost: getMcpLogHost(this.url),
+          toolName,
+          error: normalizedError
+        });
+      }
       return Promise.reject(normalizedError);
     } finally {
       signal?.removeEventListener('abort', onAbort);
-      if (closeConnection) {
+      if (closeConnection || signal?.aborted) {
         await this.closeConnection();
       }
     }

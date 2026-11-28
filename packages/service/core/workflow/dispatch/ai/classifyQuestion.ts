@@ -14,7 +14,7 @@ import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/ru
 import { loadWorkflowModelResource } from '../../resource/service';
 import { getHistories } from '../utils';
 import { getWorkflowNodeMemoryKey, readWorkflowNodeMemory } from '../context/memory';
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.AI);
 
@@ -54,7 +54,8 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     model
   });
 
-  const { memoryContext, checkIsStopping, stopSignal } = getWorkflowContext();
+  const workflowContext = getWorkflowContext();
+  const { memoryContext } = workflowContext;
   const chatHistories = getHistories(history, histories);
   const memoryKey = getWorkflowNodeMemoryKey({
     memoryContext,
@@ -89,7 +90,7 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     cacheReadTokens,
     cacheCreationTokens
   });
-  if (checkIsStopping() || stopSignal?.aborted) {
+  if (isWorkflowStopping(workflowContext)) {
     if (inputTokens > 0 || outputTokens > 0) {
       props.usagePush([
         {

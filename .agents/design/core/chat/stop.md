@@ -43,8 +43,10 @@ POST /api/v2/chat/stop
 
 ## 3. 核心机制与不变量
 
-### 3.1 单信号与动态叶子判定（`packages/service/core/chat/stop.ts`）
+### 3.1 自底向上分层与单信号/动态叶子判定
 
+- **Layer 0 通用中断原语（`packages/service/common/system/abort.ts`）**：零领域依赖，提供 `LEAF_STOP_GRACE_MS`、`STOPPED_TOOL_RESPONSE_TEXT`、`StopChildSchedulerTracker`、`raceWithAbortSignal`、`raceWithLeafStopGrace`、`isStopRequested` 与 `createPollingAbortSignal`，供审核、沙箱、LLM/AgentLoop、Workflow 等所有下层与同级领域自底向上复用，杜绝跨领域反向依赖 `core/chat`。
+- **Layer 2 会话停止控制（`packages/service/core/chat/stop.ts`）**：仅维护 Redis 停止标记与同进程 `localStopEmitter`（`createChatStopController` / `setAgentRuntimeStop` / `delAgentRuntimeStopSign` / `shouldWorkflowStop`），由 Workflow / AuxiliaryGeneration 等会话编排层消费。
 - **单一不可逆信号**：`stopSignal: AbortSignal` 与 `checkIsStopping(): boolean` 绑定同一状态源；同进程 `localStopEmitter` 毫秒唤醒，跨实例 Redis 100ms 轮询兜底，v1 协议结合 HTTP 断连 `clientAbortTracker`。
 - **动态叶子追踪 `StopChildSchedulerTracker`**：
   - `WorkflowQueue.nodeRunWithActive` 为每个运行中节点创建独立 `nodeChildTracker` 注入子 `WorkflowContext`，并以 `raceWithLeafStopGrace(..., { childTracker, graceMs: 1000 })` 包裹节点执行。

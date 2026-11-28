@@ -4,7 +4,7 @@ import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runti
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { codeSandbox, isCodeSandboxConfigured } from '../../../../thirdProvider/codeSandbox';
 import { getNodeErrResponse } from '../utils';
-import { WorkflowContext } from '../context';
+import { isWorkflowStopping, WorkflowContext } from '../context';
 
 type RunCodeType = ModuleDispatchProps<{
   [NodeInputKeyEnum.codeType]: string;
@@ -44,9 +44,7 @@ export const dispatchCodeSandbox = async (props: RunCodeType): Promise<RunCodeRe
 
   try {
     const workflowStore = WorkflowContext.getStore();
-    const isStopping = () =>
-      Boolean(workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted);
-    if (isStopping()) {
+    if (isWorkflowStopping(workflowStore)) {
       return {};
     }
     const { codeReturn, log } = await codeSandbox.runCode({
@@ -55,7 +53,7 @@ export const dispatchCodeSandbox = async (props: RunCodeType): Promise<RunCodeRe
       variables: customVariables,
       signal: workflowStore?.stopSignal
     });
-    if (isStopping()) {
+    if (isWorkflowStopping(workflowStore)) {
       return {};
     }
 
@@ -72,8 +70,7 @@ export const dispatchCodeSandbox = async (props: RunCodeType): Promise<RunCodeRe
       [DispatchNodeResponseKeyEnum.toolResponse]: codeReturn
     };
   } catch (error: any) {
-    const workflowStore = WorkflowContext.getStore();
-    if (workflowStore?.checkIsStopping?.() || workflowStore?.stopSignal?.aborted) {
+    if (isWorkflowStopping()) {
       return {};
     }
     const text = getErrText(error, 'Request code sandbox failed');

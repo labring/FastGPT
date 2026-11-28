@@ -13,7 +13,7 @@ import type {
 } from './tool';
 import type { AgentLoopUsage } from './usage';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import type { StopChildSchedulerTracker } from '../../../../chat/stop';
+import type { StopChildSchedulerTracker } from '../../../../../common/system/abort';
 
 export type AgentLoopLLMParams = {
   model: LLMModelDataType;

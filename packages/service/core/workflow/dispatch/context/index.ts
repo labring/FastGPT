@@ -8,7 +8,11 @@ import type { WorkflowVariableStateLike } from './variables';
 import type { WorkflowNodeResponseContext } from './nodeResponse';
 import type { WorkflowMemoryContext } from './memory';
 import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime/sse';
-import type { StopChildSchedulerTracker } from '../../../chat/stop';
+import {
+  createStopChildSchedulerTracker,
+  isStopRequested,
+  type StopChildSchedulerTracker
+} from '../../../../common/system/abort';
 import { prepareDerivedWorkflowFileContext } from './file';
 
 /**
@@ -129,6 +133,24 @@ export const getWorkflowContext = (): ContextType => {
 // 简化 context 导出
 export const getWorkflowFileContext = () => WorkflowContext.getStore()?.fileContext;
 export const getWorkflowResourceContext = () => WorkflowContext.getStore()?.resourceContext;
+
+/** 统一判断当前（或指定）工作流作用域是否已触发主动停止。 */
+export const isWorkflowStopping = (context = WorkflowContext.getStore()): boolean =>
+  isStopRequested({
+    stopSignal: context?.stopSignal,
+    checkIsStopping: context?.checkIsStopping
+  });
+
+/** 为 Agent / ToolCall 单次工具调用创建独立的子调度器追踪作用域，供动态叶子 1s 兜底识别子工作流。 */
+export const createWorkflowToolSchedulerScope =
+  (workflowContext: ContextType) =>
+  async <T>(fn: (childTracker: StopChildSchedulerTracker) => Promise<T>): Promise<T> => {
+    const toolTracker = createStopChildSchedulerTracker();
+    const toolScopeContext = workflowContext.getChildContext({
+      childSchedulerTracker: toolTracker
+    });
+    return runWithContext(toolScopeContext, () => fn(toolTracker));
+  };
 
 /** 读取根沙盒身份；独立运行节点时才使用当前应用身份兜底，不依赖工作流记忆。 */
 export const getWorkflowSandboxContext = (
