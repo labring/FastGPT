@@ -31,6 +31,7 @@ import {
 } from './nodeResponse';
 import { normalizeDatasetSearchInput } from './utils';
 import { formatDatasetSearchToolResponse } from './toolResponse';
+import { WorkflowContext } from '../context';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DATASET);
 
@@ -237,7 +238,8 @@ export const dispatchDatasetSearch = async (
       rerankCandidateNum,
       collectionFilterMatch,
       metadataFilterEnabled: isProVersion(),
-      readableCollectionIdList
+      readableCollectionIdList,
+      stopSignal: WorkflowContext.getStore()?.stopSignal
     };
     const {
       searchRes,

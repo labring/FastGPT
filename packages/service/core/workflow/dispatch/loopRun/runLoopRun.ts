@@ -53,6 +53,7 @@ type Response = DispatchNodeResultType<Record<string, any>>;
 export const dispatchLoopRun = async (props: Props): Promise<Response> => {
   const {
     checkIsStopping,
+    stopSignal,
     variableContext: parentVariableContext,
     workflowStreamResponse,
     nodeResponseSink
@@ -158,7 +159,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
   let iterationHistories = props.histories;
   const loopMemoryContext = getWorkflowContext().memoryContext.fork();
   while (true) {
-    if (checkIsStopping()) {
+    if (checkIsStopping() || stopSignal?.aborted) {
       break;
     }
     // Check exhaustion before maxLength so `inputArray.length === maxLength` runs cleanly.
@@ -324,6 +325,15 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
         success: false,
         error: errText
       });
+      break;
+    }
+
+    // 停止信号生效时保留本轮已收集的部分对话输出与子响应包装，不再写回父状态或进入下一轮。
+    if (checkIsStopping() || stopSignal?.aborted) {
+      iterationStateSnapshot.discard();
+      if ((iterationChildResponseCount ?? 0) > 0 || response.assistantResponses.length > 0) {
+        await pushIterationDetail({});
+      }
       break;
     }
 

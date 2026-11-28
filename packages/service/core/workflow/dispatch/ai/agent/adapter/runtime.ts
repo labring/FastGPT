@@ -18,6 +18,7 @@ import { createWorkflowAgentToolProvider } from '../toolProvider';
 import type { AgentLoopCoreToolRunResult } from '../../agentLoopCore/interface';
 import { getDispatchModerationContext } from '../../../utils/runtime';
 import { getWorkflowContext, getWorkflowFileContext } from '../../../context';
+import { AGENT_TOOL_STOP_GRACE_MS } from '../../../../../ai/llm/agentLoop/domain/stopGrace';
 
 type WorkflowAgentLoopRuntimeContext = ToolDispatchContext & {
   node: {
@@ -106,6 +107,11 @@ export const createWorkflowAgentLoopRuntime = ({
     onToolResult,
     executeToolFactory
   });
+  const workflowContext = getWorkflowContext();
+  const toolStopGraceMs = Math.min(
+    AGENT_TOOL_STOP_GRACE_MS,
+    workflowContext.runtimeControl.stopGraceTimeoutMs ?? AGENT_TOOL_STOP_GRACE_MS
+  );
 
   return {
     artifacts,
@@ -157,7 +163,10 @@ export const createWorkflowAgentLoopRuntime = ({
             }
           : undefined
       },
-      checkIsStopping: getWorkflowContext().checkIsStopping,
+      checkIsStopping: workflowContext.checkIsStopping,
+      stopSignal: workflowContext.stopSignal,
+      getStopDeadlineAt: workflowContext.getStopDeadlineAt,
+      toolStopGraceMs,
       toolRuntime: {
         toolProvider,
         context: getDispatchModerationContext(context),

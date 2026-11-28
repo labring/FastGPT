@@ -54,14 +54,15 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     model
   });
 
+  const { memoryContext, checkIsStopping, stopSignal } = getWorkflowContext();
   const chatHistories = getHistories(history, histories);
   const memoryKey = getWorkflowNodeMemoryKey({
-    memoryContext: getWorkflowContext().memoryContext,
+    memoryContext,
     runningAppInfo,
     nodeId
   });
   const lastMemory = readWorkflowNodeMemory<ClassifyQuestionAgentItemType>({
-    memoryContext: getWorkflowContext().memoryContext,
+    memoryContext,
     runningAppInfo,
     nodeId,
     history,
@@ -81,8 +82,6 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     histories: chatHistories,
     cqModel
   });
-  const result = agents.find((item) => item.key === arg?.type) || agents[agents.length - 1];
-
   const { totalPoints } = formatModelChars2Points({
     model: cqModel,
     inputTokens: inputTokens,
@@ -90,6 +89,24 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     cacheReadTokens,
     cacheCreationTokens
   });
+  if (checkIsStopping() || stopSignal?.aborted) {
+    if (inputTokens > 0 || outputTokens > 0) {
+      props.usagePush([
+        {
+          moduleName: name,
+          totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
+          modelId: cqModel.modelId,
+          inputTokens: inputTokens,
+          outputTokens: outputTokens,
+          cacheReadTokens,
+          cacheCreationTokens
+        }
+      ]);
+    }
+    return {};
+  }
+  const result = agents.find((item) => item.key === arg?.type) || agents[agents.length - 1];
+
   props.usagePush([
     {
       moduleName: name,
@@ -136,6 +153,7 @@ const completions = async ({
   lastMemory,
   params: { agents, systemPrompt = '', userChatInput }
 }: ActionProps) => {
+  const { checkIsStopping, stopSignal } = getWorkflowContext();
   const messages: ChatItemMiniType[] = [
     {
       obj: ChatRoleEnum.System,
@@ -176,7 +194,9 @@ const completions = async ({
       stream: true
     },
     userKey: externalProvider.openaiAccount,
-    teamId: runningUserInfo.teamId
+    teamId: runningUserInfo.teamId,
+    isAborted: checkIsStopping,
+    signal: stopSignal
   });
 
   // console.log(JSON.stringify(chats2GPTMessages({ messages, reserveId: false }), null, 2));

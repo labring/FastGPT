@@ -46,7 +46,7 @@ export const dispatchReadFiles = async (props: Props): Promise<Response> => {
     params: { fileUrlList = [] },
     usageId
   } = props;
-  const { fileContext } = getWorkflowContext();
+  const { fileContext, stopSignal } = getWorkflowContext();
   const customPdfParse = chatConfig?.fileSelectConfig?.customPdfParse || false;
 
   // Get files from histories
@@ -61,7 +61,8 @@ export const dispatchReadFiles = async (props: Props): Promise<Response> => {
       tmbId,
       customPdfParse,
       usageId,
-      fileContext
+      fileContext,
+      signal: stopSignal
     });
     const files = readFilesResult.map((item, index) => ({
       id: `${index}`,

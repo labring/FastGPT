@@ -4,6 +4,7 @@ import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runti
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { codeSandbox, isCodeSandboxConfigured } from '../../../../thirdProvider/codeSandbox';
 import { getNodeErrResponse } from '../utils';
+import { WorkflowContext } from '../context';
 
 type RunCodeType = ModuleDispatchProps<{
   [NodeInputKeyEnum.codeType]: string;
@@ -45,7 +46,8 @@ export const dispatchCodeSandbox = async (props: RunCodeType): Promise<RunCodeRe
     const { codeReturn, log } = await codeSandbox.runCode({
       codeType,
       code,
-      variables: customVariables
+      variables: customVariables,
+      signal: WorkflowContext.getStore()?.stopSignal
     });
 
     return {

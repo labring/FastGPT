@@ -20,6 +20,8 @@ export type WorkflowRuntimeControl = {
   /** runWorkflow 进入时递增，完成、失败或深度拒绝后恢复。 */
   workflowDispatchDeep: number;
   isToolCall: boolean;
+  /** 可选覆盖停止宽限期（毫秒），用于测试或按嵌套层级递减子流程停止预算。 */
+  stopGraceTimeoutMs?: number;
 };
 
 /** 根入口确定的沙盒归属；子流程继承该身份，资源鉴权仍使用自身 runningAppInfo。 */
@@ -36,6 +38,10 @@ type WorkflowContextData = {
   runtimeControl: WorkflowRuntimeControl;
   /** 本次运行的停止检查；子工作流继承同一个请求级控制能力。 */
   checkIsStopping: () => boolean;
+  /** 请求级主动停止信号；子工作流与长耗时工具共享同一 AbortSignal。 */
+  stopSignal?: AbortSignal;
+  /** 获取本轮全局停止截止时间戳，供嵌套子流程和工具计算剩余宽限预算。 */
+  getStopDeadlineAt?: () => number | undefined;
   mcpClientMemory: Record<string, MCPClient>;
   /** 当前运行的事件输出；子流程可继承、过滤或显式禁用，不能回退到根 writer。 */
   workflowStreamResponse?: WorkflowResponseType;

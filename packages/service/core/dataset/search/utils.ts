@@ -251,7 +251,8 @@ export const datasetSearchQueryExtension = async ({
   teamId,
   extensionBg = '',
   histories = [],
-  datasetIds = []
+  datasetIds = [],
+  stopSignal
 }: {
   query: string;
   llmModel?: LLMModelDataType;
@@ -261,6 +262,7 @@ export const datasetSearchQueryExtension = async ({
   extensionBg?: string;
   histories?: ChatItemMiniType[];
   datasetIds?: string[];
+  stopSignal?: AbortSignal;
 }) => {
   /**
    * query extension 结果可能与原 query 只有标点或空格差异。
@@ -287,7 +289,7 @@ export const datasetSearchQueryExtension = async ({
 
   // Use LLM to generate extension queries
   const aiExtensionResult =
-    llmModel && embeddingModel
+    llmModel && embeddingModel && !stopSignal?.aborted
       ? await trackDatasetQueryExtensionStage(
           () =>
             queryExtension({
@@ -297,13 +299,25 @@ export const datasetSearchQueryExtension = async ({
               llmModel,
               embeddingModel,
               userKey,
-              teamId
+              teamId,
+              signal: stopSignal
             }),
-          (error) => logger.error('Failed to generate extension queries', { error })
+          (error) => {
+            if (stopSignal?.aborted) return;
+            logger.error('Failed to generate extension queries', { error });
+          }
         )
       : undefined;
 
-  if (aiExtensionResult) {
+  if (stopSignal?.aborted) {
+    return {
+      searchQueries: queries,
+      reRankQuery,
+      aiExtensionResult
+    };
+  }
+
+  if (aiExtensionResult && aiExtensionResult.extensionQueries.length > 0) {
     queries = filterSameQuery(queries.concat(aiExtensionResult.extensionQueries));
     reRankQuery = queries.join('\n');
     recordDatasetSearchQueryCount(queries.length);

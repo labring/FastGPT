@@ -32,6 +32,7 @@ import {
   updateInteractiveChat
 } from '@fastgpt/service/core/chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
+import { createGenerationLeaseReleaser } from '@fastgpt/service/core/chat/generationLease';
 import { createGeneratedChatTitleSender } from '@fastgpt/service/core/chat/title';
 import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { authOutLinkChatStart } from '@fastgpt/service/support/permission/publish/authChat';
@@ -124,6 +125,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     chatId: undefined as string | undefined,
     responseChatItemId
   };
+  const releaseGenerationLeaseOnce = createGenerationLeaseReleaser(
+    () => roundState.preparedRound?.releaseGenerationLease
+  );
 
   try {
     if (!Array.isArray(messages)) {
@@ -379,7 +383,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       system_memories,
       customFeedbacks,
       workflowRuntimeSummary,
-      flatNodeResponses
+      flatNodeResponses,
+      stopped
     } = await dispatchWorkFlow({
       apiVersion: 'v1',
       req,
@@ -492,8 +497,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       responseDetail: showCite
     });
     if (stream) {
-      await titleSender.send();
+      if (!stopped) {
+        await titleSender.send();
+      }
       titleSender.close();
+      await releaseGenerationLeaseOnce();
 
       workflowResponseWrite(workflowSseEvent.answerStop());
       // 特殊输配(data 不是{})
@@ -510,13 +518,20 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         workflowSseEvent.done(detail ? SseResponseEventEnum.answer : undefined)
       );
     } else {
-      const generatedTitle = await titleSender.send();
+      const generatedTitle = await (async () => {
+        if (stopped) {
+          titleSender.close();
+          return;
+        }
+        return titleSender.send();
+      })();
       const formatResponseContent = removeAIResponseCite(assistantResponses, jsonRetainDatasetCite);
       const formattdResponse = formatCompletionResponseContent({
         responseContent: formatResponseContent,
         detail,
         includeLegacyType: true
       });
+      await releaseGenerationLeaseOnce();
 
       res.json({
         ...(detail ? { responseData: feResponseData, newVariables } : {}),
@@ -578,6 +593,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         });
       }
     }
+    await releaseGenerationLeaseOnce();
     if (stream) {
       titleSender?.close();
       if (streamResponseContext) {
@@ -593,11 +609,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
   } finally {
     try {
+      await releaseGenerationLeaseOnce();
+    } finally {
       if (stream) {
         res.end();
       }
-    } finally {
-      await roundState.preparedRound?.releaseGenerationLease?.();
     }
   }
 }

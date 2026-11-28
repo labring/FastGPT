@@ -70,6 +70,7 @@ export type WorkflowNodeResponseOutputLike = {
   publish: (inputs: WorkflowNodeResponseInput[]) => Promise<ChatHistoryItemResType[]>;
   hasOutput?: boolean;
   close?: () => Promise<void> | void;
+  isClosed?: () => boolean;
   getFlatNodeResponses?: () => ChatHistoryItemResType[];
 };
 
@@ -78,6 +79,7 @@ export type WorkflowNodeResponseContext = {
   publish: WorkflowNodeResponseOutputLike['publish'];
   readonly hasOutput: boolean;
   readonly workflowRuntimeSummary: WorkflowRuntimeSummaryType;
+  isClosed?: () => boolean;
   getChildContext: (overrides?: WorkflowNodeResponseScopeOptions) => WorkflowNodeResponseContext;
 };
 
@@ -178,7 +180,7 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
   }
 
   async publish(inputs: WorkflowNodeResponseInput[]): Promise<ChatHistoryItemResType[]> {
-    if (inputs.length === 0) return [];
+    if (inputs.length === 0 || this.output?.isClosed?.()) return [];
 
     const normalizedInputs = inputs.map(({ response, parentId, record, emit }) => {
       const normalizedParentId = response.parentId ?? parentId ?? this.defaultParentId;
@@ -211,6 +213,10 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
     return outputResponses;
   }
 
+  isClosed() {
+    return this.output?.isClosed?.() ?? false;
+  }
+
   /**
    * 派生响应 Scope，不激活 ALS。新流程显式传入新 summary；策略/activity 视图继承当前 summary。
    * 直接共享底层 output，不经过父 Scope 转发；输出策略只允许 AND 收紧。
@@ -241,6 +247,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
   private readonly apiVersion?: 'v1' | 'v2';
   private readonly responseAllData: boolean;
   private readonly responseDetail: boolean;
+  private closed = false;
 
   constructor({
     writer,
@@ -261,7 +268,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
 
   /** 接收一批同一调度步骤产生的响应，保持 writer 的批量写入顺序并发布可见响应。 */
   async publish(inputs: WorkflowNodeResponseInput[]): Promise<ChatHistoryItemResType[]> {
-    if (inputs.length === 0) return [];
+    if (this.closed || inputs.length === 0) return [];
 
     // 发布时捕获当前运行的通道，不能固定根 writer，也不能在禁流时回退到根。
     // 无 ALS 的受控持久化调用仍可保存详情；只有 emit 且存在当前 writer 才发 SSE。
@@ -292,7 +299,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
       }
     });
 
-    if (this.apiVersion !== 'v2' || !workflowStreamResponse) {
+    if (this.closed || this.apiVersion !== 'v2' || !workflowStreamResponse) {
       return outputResponses;
     }
 
@@ -311,7 +318,12 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     return outputResponses;
   }
 
+  isClosed() {
+    return this.closed;
+  }
+
   async close() {
+    this.closed = true;
     await this.writer.close();
   }
 

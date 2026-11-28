@@ -11,13 +11,15 @@ const datasetDataReRank = async ({
   data,
   query,
   teamId,
-  onSynonymRerankResult
+  onSynonymRerankResult,
+  stopSignal
 }: {
   rerankModel?: RerankModelDataType;
   data: SearchDataResponseItemType[];
   query: string;
   teamId: string;
   onSynonymRerankResult?: (result: { triggered: boolean; failed: boolean }) => void;
+  stopSignal?: AbortSignal;
 }): Promise<{
   results: SearchDataResponseItemType[];
   inputTokens: number;
@@ -26,6 +28,7 @@ const datasetDataReRank = async ({
     model: rerankModel,
     teamId,
     query,
+    stopSignal,
     documents: data.map((item) => ({
       id: item.id,
       datasetId: String(item.datasetId),
@@ -68,7 +71,8 @@ export const reRankSearchResults = async ({
   query,
   rerankWeight,
   rerankCandidateNum,
-  teamId
+  teamId,
+  stopSignal
 }: {
   usingReRank: boolean;
   textRecallResults: SearchDataResponseItemType[];
@@ -77,12 +81,13 @@ export const reRankSearchResults = async ({
   rerankWeight: number;
   rerankCandidateNum?: number;
   teamId: string;
+  stopSignal?: AbortSignal;
 }): Promise<{
   results: SearchDataResponseItemType[];
   inputTokens: number;
   usingReRank: boolean;
 }> => {
-  if (!usingReRank || !query || textRecallResults.length === 0) {
+  if (!usingReRank || !query || textRecallResults.length === 0 || stopSignal?.aborted) {
     return {
       results: textRecallResults,
       inputTokens: 0,
@@ -109,9 +114,18 @@ export const reRankSearchResults = async ({
           rerankModel,
           query,
           data: candidates,
-          onSynonymRerankResult
+          onSynonymRerankResult,
+          stopSignal
         });
         recordResult({ inputTokens });
+
+        if (stopSignal?.aborted) {
+          return {
+            results: textRecallResults,
+            inputTokens,
+            usingReRank: false
+          };
+        }
 
         if (rerankWeight === 1) {
           return {
@@ -131,7 +145,9 @@ export const reRankSearchResults = async ({
           usingReRank: true
         };
       } catch {
-        recordFallback();
+        if (!stopSignal?.aborted) {
+          recordFallback();
+        }
         return {
           results: textRecallResults,
           inputTokens: 0,

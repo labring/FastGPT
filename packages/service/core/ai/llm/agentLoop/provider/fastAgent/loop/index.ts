@@ -214,6 +214,9 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     teamId: runtime.teamId,
     userKey: runtime.userKey,
     isAborted: runtime.checkIsStopping,
+    stopSignal: runtime.stopSignal,
+    getStopDeadlineAt: runtime.getStopDeadlineAt,
+    toolStopGraceMs: runtime.toolStopGraceMs,
     getActivePlan: () => activePlan,
     // 内置工具会修改本地状态或依赖串行上下文，不能参与普通 runtime tool 的批量并发。
     canBatchTool: (call) => !internalToolNames.has(call.function.name),
@@ -415,17 +418,18 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
             return createToolResponse(response, { skipResponseCompress: true });
           }
 
-          const { checkIsStopping, sandboxToolContext } = runtime;
-          const stopController = checkIsStopping ? new AbortController() : undefined;
+          const { checkIsStopping, sandboxToolContext, stopSignal } = runtime;
+          const fallbackStopController =
+            !stopSignal && checkIsStopping ? new AbortController() : undefined;
           let stopTimer: ReturnType<typeof setInterval> | undefined;
-          if (stopController && checkIsStopping) {
+          if (fallbackStopController && checkIsStopping) {
             if (checkIsStopping()) {
-              stopController.abort();
+              fallbackStopController.abort();
             } else {
               stopTimer = setInterval(() => {
                 if (checkIsStopping()) {
                   clearInterval(stopTimer);
-                  stopController.abort();
+                  fallbackStopController.abort();
                 }
               }, 100);
               stopTimer.unref?.();
@@ -437,7 +441,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
             args: call.function.arguments ?? '',
             sandboxClient: sandboxToolContext.client,
             validate: sandboxToolContext.validate,
-            signal: stopController?.signal
+            signal: stopSignal ?? fallbackStopController?.signal
           }).finally(() => {
             if (stopTimer !== undefined) clearInterval(stopTimer);
           });
@@ -522,8 +526,10 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     }
   });
 
-  // 用户 abort
-  if (runtime.checkIsStopping?.()) {
+  const isModerationBlocked = isModerationBlockErrorMessage(getErrText(result.error, ''));
+
+  // 用户 abort；内容审核阻断优先级高于用户停止。
+  if (!isModerationBlocked && (runtime.checkIsStopping?.() || runtime.stopSignal?.aborted)) {
     return {
       status: 'aborted',
       activePlan,

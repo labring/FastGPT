@@ -93,6 +93,30 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
       extractModel,
       lastMemory
     });
+    const { checkIsStopping, stopSignal } = getWorkflowContext();
+    const { totalPoints } = formatModelChars2Points({
+      model: extractModel,
+      inputTokens: inputTokens,
+      outputTokens: outputTokens,
+      cacheReadTokens,
+      cacheCreationTokens
+    });
+    if (checkIsStopping() || stopSignal?.aborted) {
+      if (inputTokens > 0 || outputTokens > 0) {
+        props.usagePush([
+          {
+            moduleName: name,
+            totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
+            modelId: extractModel.modelId,
+            inputTokens,
+            outputTokens,
+            cacheReadTokens,
+            cacheCreationTokens
+          }
+        ]);
+      }
+      return {};
+    }
     // remove invalid key
     for (const key in arg) {
       const item = extractKeys.find((item) => item.key === key);
@@ -124,13 +148,6 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
       }
     }
 
-    const { totalPoints } = formatModelChars2Points({
-      model: extractModel,
-      inputTokens: inputTokens,
-      outputTokens: outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens
-    });
     props.usagePush([
       {
         moduleName: name,
@@ -224,6 +241,7 @@ const completions = async (props: ActionProps) => {
     }
   ];
 
+  const { checkIsStopping, stopSignal } = getWorkflowContext();
   const {
     requestId,
     finish_reason: finishReason,
@@ -236,7 +254,9 @@ const completions = async (props: ActionProps) => {
       stream: true
     },
     userKey: externalProvider.openaiAccount,
-    teamId: props.runningUserInfo.teamId
+    teamId: props.runningUserInfo.teamId,
+    isAborted: checkIsStopping,
+    signal: stopSignal
   });
 
   // parse response

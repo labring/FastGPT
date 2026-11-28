@@ -77,6 +77,37 @@ export class SandboxClient {
   }
 
   /**
+   * 在不取消底层共享 Promise（如 ensureAvailable/prepareWorkDirectory）的前提下，
+   * 让当前调用方响应取消信号提前脱身，并在共享任务完成后复核信号，阻断迟到副作用。
+   */
+  private async waitForSharedPromiseWithSignal(
+    sharedPromise: Promise<void>,
+    signal?: AbortSignal
+  ): Promise<void> {
+    throwIfAborted(signal);
+    if (!signal) {
+      await sharedPromise;
+      return;
+    }
+
+    let cleanupAbortListener: (() => void) | undefined;
+    const abortPromise = new Promise<never>((_, reject) => {
+      const onAbort = () => reject(signal.reason ?? new Error('Sandbox operation aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      cleanupAbortListener = () => signal.removeEventListener('abort', onAbort);
+    });
+    void sharedPromise.catch(() => {});
+
+    try {
+      await Promise.race([sharedPromise, abortPromise]);
+    } finally {
+      cleanupAbortListener?.();
+    }
+
+    throwIfAborted(signal);
+  }
+
+  /**
    * 仅对已准备好的客户端执行一次失败自愈重试（不重复调用 `ensureAvailable`）；
    * 若调用方已主动中止，则直接上抛避免无意义的容器恢复。
    */
@@ -90,7 +121,8 @@ export class SandboxClient {
       if (options?.signal?.aborted || !isRecoverableSandboxError(error)) {
         throw error;
       }
-      await this.recover();
+      await this.waitForSharedPromiseWithSignal(this.recover(), options?.signal);
+      throwIfAborted(options?.signal);
       return await fn();
     }
   }
@@ -102,8 +134,9 @@ export class SandboxClient {
   ): Promise<T> {
     throwIfAborted(options?.signal);
     if (!options?.skipEnsureAvailable) {
-      await this.ensureAvailable();
+      await this.waitForSharedPromiseWithSignal(this.ensureAvailable(), options?.signal);
     }
+    throwIfAborted(options?.signal);
     return this.retryOnRecoverableError(fn, options);
   }
 
@@ -164,8 +197,11 @@ export class SandboxClient {
     }
 
     try {
-      await this.ensureAvailable();
+      await this.waitForSharedPromiseWithSignal(this.ensureAvailable(), options?.signal);
     } catch (err) {
+      if (options?.signal?.aborted) {
+        return { stdout: '', stderr: 'Command execution aborted', exitCode: -1 };
+      }
       logger.error('Failed to ensure sandbox available', {
         sandboxId: this.query.sandboxId,
         error: err
@@ -178,7 +214,8 @@ export class SandboxClient {
     }
 
     const runCommand = async () => {
-      await this.prepareWorkDirectory();
+      await this.waitForSharedPromiseWithSignal(this.prepareWorkDirectory(), options?.signal);
+      throwIfAborted(options?.signal);
       return this.opensandbox.execute(command, {
         timeoutMs: options?.timeout ? options.timeout * 1000 : undefined,
         ...(options?.signal ? { signal: options.signal } : {}),

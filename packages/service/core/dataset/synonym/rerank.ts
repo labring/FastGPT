@@ -14,18 +14,25 @@ export const rerankDatasetWithSynonyms = async ({
   teamId,
   query,
   documents,
-  onSynonymRerankResult
+  onSynonymRerankResult,
+  stopSignal
 }: {
   model?: RerankModelDataType;
   teamId: string;
   query: string;
   documents: RerankDocument[];
   onSynonymRerankResult?: (result: { triggered: boolean; failed: boolean }) => void;
+  stopSignal?: AbortSignal;
 }) => {
+  if (stopSignal?.aborted) {
+    return { results: [], inputTokens: 0 };
+  }
+
   const baselinePromise = reRankRecall({
     model,
     query,
-    documents: documents.map(({ id, text }) => ({ id, text }))
+    documents: documents.map(({ id, text }) => ({ id, text })),
+    signal: stopSignal
   });
   if (!serviceEnv.DATASET_SYNONYM_ENABLED || documents.length === 0) return baselinePromise;
 
@@ -81,10 +88,16 @@ export const rerankDatasetWithSynonyms = async ({
     prepareFailed = true;
     return undefined;
   });
-  const baseline = await baselinePromise;
+  const baseline = await baselinePromise.catch((error) => {
+    if (stopSignal?.aborted) {
+      return { results: [], inputTokens: 0 };
+    }
+    throw error;
+  });
+  if (stopSignal?.aborted) return baseline;
   const prepared = await preparedPromise;
-  if (!prepared) {
-    if (prepareFailed) {
+  if (!prepared || stopSignal?.aborted) {
+    if (prepareFailed && !stopSignal?.aborted) {
       onSynonymRerankResult?.({ triggered: false, failed: true });
     }
     return baseline;
@@ -117,7 +130,8 @@ export const rerankDatasetWithSynonyms = async ({
         const res = await reRankRecall({
           model,
           query,
-          documents: documents.map(({ id, text }) => ({ id, text }))
+          documents: documents.map(({ id, text }) => ({ id, text })),
+          signal: stopSignal
         });
         if (documents.length > 0 && res.results.length === 0) {
           secondPassFailed = true;

@@ -40,6 +40,7 @@ type Response = DispatchNodeResultType<{
 export const dispatchParallelRun = async (props: Props): Promise<Response> => {
   const {
     checkIsStopping,
+    stopSignal,
     variableContext: parentVariableContext,
     workflowStreamResponse,
     nodeResponseSink
@@ -83,7 +84,7 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
       let accumulatedPoints = 0;
 
       for (let attempt = 0; attempt < maxRetryAttempts + 1; attempt++) {
-        if (checkIsStopping()) {
+        if (checkIsStopping() || stopSignal?.aborted) {
           // 停止不能丢弃输入位置，也不能丢失上次尝试的失败信息和已累计积分。
           return lastResult ?? parseTaskError(index, i18nT('workflow:parallel_task_not_reach_end'));
         }
@@ -148,6 +149,22 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
           });
 
           const result = parseTaskResponse({ index, response });
+          if (checkIsStopping() || stopSignal?.aborted) {
+            taskStateSnapshot.discard();
+            const stoppedResult = {
+              ...result,
+              taskResponseId,
+              runningTime,
+              totalPoints: accumulatedPoints
+            };
+            attemptResults.push({
+              ...result,
+              taskResponseId,
+              runningTime,
+              totalPoints: attemptPoints
+            });
+            return stoppedResult;
+          }
           if (result.success) {
             successfulTaskMemories[index] = response[DispatchNodeResponseKeyEnum.memories];
             await taskStateSnapshot.commit();
@@ -181,6 +198,9 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
             totalPoints: accumulatedPoints
           };
         } catch (err) {
+          if (checkIsStopping() || stopSignal?.aborted) {
+            return lastResult;
+          }
           // 重试成功不遗留本节点的失败状态；最终异常由外层调度统一记录。
           if (attempt === maxRetryAttempts) parallelFailure = { rawError: err };
           const attemptResult = {

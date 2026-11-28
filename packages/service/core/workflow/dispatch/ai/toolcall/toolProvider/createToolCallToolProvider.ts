@@ -18,6 +18,8 @@ import { dispatchWorkflowReadFiles } from '../../readFiles';
 import { getWorkflowContext, runWithContext } from '../../../context';
 import type { DispatchFlowResponse } from '../../../type';
 import { WorkflowRunStateSnapshot } from '../../../utils/containerRunState';
+import { AGENT_TOOL_STOP_GRACE_MS } from '../../../../../ai/llm/agentLoop/domain/stopGrace';
+import { getNestedStopGraceMs } from '../../../../../chat/stop';
 
 /**
  * 创建 ToolCall 节点的工具 provider。
@@ -60,6 +62,11 @@ export const createToolCallToolProvider = async ({
     .map((toolNode) => toolNode.nodeId);
   const parentContext = getWorkflowContext();
   const parentVariableContext = parentContext.variableContext;
+  const toolStopGraceMs = Math.min(
+    AGENT_TOOL_STOP_GRACE_MS,
+    parentContext.runtimeControl.stopGraceTimeoutMs ?? AGENT_TOOL_STOP_GRACE_MS
+  );
+  const childWorkflowGraceMs = getNestedStopGraceMs(toolStopGraceMs);
   // 只统计子流程实际返回的次数；队列用它扣减本层预算，抛错的子流程没有可计数结果。
   let toolRunTimes = 0;
 
@@ -77,7 +84,7 @@ export const createToolCallToolProvider = async ({
       const childContext = parentContext.getChildContext({
         workflowStreamResponse: stateSnapshot.workflowStreamResponse,
         memoryContext: memoryContext.fork(),
-        runtimeControl: { isToolCall: true },
+        runtimeControl: { isToolCall: true, stopGraceTimeoutMs: childWorkflowGraceMs },
         variableContext: stateSnapshot.variableContext,
         nodeResponseSink: parentContext.nodeResponseSink.getChildContext({
           workflowRuntimeSummary: createWorkflowRuntimeSummary(),
@@ -102,7 +109,11 @@ export const createToolCallToolProvider = async ({
       toolRunTimes += result[DispatchNodeResponseKeyEnum.runTimes] ?? 0;
       onWorkflowRuntimeSummary?.(result.workflowRuntimeSummary);
 
-      if (!result.workflowRuntimeSummary.errorCount && !parentContext.checkIsStopping()) {
+      if (
+        !result.workflowRuntimeSummary.errorCount &&
+        !parentContext.checkIsStopping() &&
+        !parentContext.stopSignal?.aborted
+      ) {
         // 在父 Context 中提交变量差量；节点输出仍由 tool runner 独立提交。
         await runWithContext(parentContext, () => stateSnapshot.commit());
       } else {
@@ -135,7 +146,8 @@ export const createToolCallToolProvider = async ({
         tmbId: workflowProps.runningUserInfo.tmbId,
         customPdfParse: workflowProps.chatConfig?.fileSelectConfig?.customPdfParse,
         usageId: workflowProps.usageId,
-        maxFileAmount: readFileMaxFileAmount
+        maxFileAmount: readFileMaxFileAmount,
+        signal: parentContext.stopSignal
       })
   });
 

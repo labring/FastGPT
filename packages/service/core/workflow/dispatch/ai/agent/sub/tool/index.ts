@@ -84,7 +84,12 @@ export const dispatchTool = async ({
   uid,
   runtimeNodesMap
 }: Props): Promise<DispatchSubAppResponse> => {
-  const { variableContext: variableState, workflowStreamResponse } = getWorkflowContext();
+  const {
+    variableContext: variableState,
+    workflowStreamResponse,
+    checkIsStopping,
+    stopSignal
+  } = getWorkflowContext();
   const resolveReference = (value: ReferenceValueType) =>
     getReferenceVariableValue({
       value,
@@ -214,7 +219,7 @@ export const dispatchTool = async ({
           }).generateToken()
         : undefined;
 
-      const res = await pluginClient.runToolStream({
+      const streamParams = {
         pluginId,
         ...(childId ? { childId } : {}),
         version: tool.version ?? version ?? '',
@@ -238,7 +243,8 @@ export const dispatchTool = async ({
           invokeToken: invokeToken || '',
           usageId
         },
-        onMessage: ({ type, content }) => {
+        onMessage: ({ type, content }: { type: string; content?: string }) => {
+          if (checkIsStopping?.() || stopSignal?.aborted) return;
           if (!workflowStreamResponse || !content || !isPluginAnswerType(type)) return;
 
           workflowStreamResponse(
@@ -247,7 +253,10 @@ export const dispatchTool = async ({
               : workflowSseEvent.answerDelta(content)
           );
         }
-      });
+      };
+      const res = await (stopSignal
+        ? pluginClient.runToolStream(streamParams, { signal: stopSignal })
+        : pluginClient.runToolStream(streamParams));
 
       const result: any = res.output || {};
 
@@ -331,7 +340,8 @@ export const dispatchTool = async ({
 
       const result = await mcpClient.toolCall({
         toolName,
-        params
+        params,
+        signal: stopSignal
       });
       const errorMessage = getMCPToolErrorText(result);
       // MCP 图片块是 { type: 'image', data, mimeType }，需要先转成 data URI image_url。
@@ -392,7 +402,8 @@ export const dispatchTool = async ({
         staticParams: httpTool.staticParams,
         staticHeaders: httpTool.staticHeaders,
         staticBody: httpTool.staticBody,
-        resolveReference
+        resolveReference,
+        signal: stopSignal
       });
 
       if (errorMsg) {

@@ -63,6 +63,7 @@ type GetFileProps = {
   tmbId: string;
   usageId?: string;
   fileContext?: FileReadContext;
+  signal?: AbortSignal;
 };
 
 /** 从当前实例的下载路由或已配置公开短路径前缀提取 signed alias；普通外链返回空串。 */
@@ -478,7 +479,8 @@ export const getFileContentByUrl = async ({
   usageId,
   fileContext,
   validateExternalUrlDomain,
-  onPdfParseUsage
+  onPdfParseUsage,
+  signal
 }: {
   url: string;
   teamId: string;
@@ -490,7 +492,11 @@ export const getFileContentByUrl = async ({
   onPdfParseUsage?: (usage: ChatNodeUsageType) => void;
   /** 动态工具 URL 可跳过上传文件域名白名单，底层仍执行 HTTP(S)、SSRF 和大小校验。 */
   validateExternalUrlDomain?: boolean;
+  signal?: AbortSignal;
 }) => {
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error('File read aborted');
+  }
   const sourceId = await getAuthorizedFileCacheSourceId({
     url,
     fileContext,
@@ -529,8 +535,13 @@ export const getFileContentByUrl = async ({
         }
       : undefined,
     usageId,
-    onPdfParseUsage
+    onPdfParseUsage,
+    signal
   });
+
+  if (signal?.aborted) {
+    throw signal.reason ?? new Error('File read aborted');
+  }
 
   const replacedText = await replaceS3KeyToPreviewUrl(rawText, getStorageFileUrlExpiredTime());
   const resolvedFilename = sourceMetadata?.filename || filename;
@@ -556,7 +567,8 @@ export const parseFileContentFromUrls = async ({
   tmbId,
   customPdfParse,
   usageId,
-  fileContext
+  fileContext,
+  signal
 }: GetFileProps & {
   urls: string[];
 }): Promise<
@@ -577,6 +589,7 @@ export const parseFileContentFromUrls = async ({
   const readFilesResult = await batchRun(
     candidateUrls,
     async (inputUrl) => {
+      if (signal?.aborted) return;
       try {
         const url = await normalizeReadableFileUrl({ url: inputUrl, fileContext });
         if (!url) return;
@@ -586,11 +599,13 @@ export const parseFileContentFromUrls = async ({
           tmbId,
           customPdfParse,
           usageId,
-          fileContext
+          fileContext,
+          signal
         });
 
         return { success: true, name, url, content };
       } catch (error) {
+        if (signal?.aborted) return;
         return {
           success: false,
           name: '',

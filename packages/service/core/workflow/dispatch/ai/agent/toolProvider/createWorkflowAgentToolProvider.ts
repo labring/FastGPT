@@ -57,7 +57,8 @@ export const createWorkflowAgentToolProvider = ({
           tmbId: context.runningUserInfo.tmbId,
           llmModel: context.modelData,
           userKey: context.externalProvider.openaiAccount,
-          userQuery: userRawQuery
+          userQuery: userRawQuery,
+          stopSignal: workflowContext.stopSignal
         });
         onToolResult?.({ response: result.response, nodeSummary: result.nodeSummary });
         const usages = result.usages ?? [];
@@ -87,7 +88,8 @@ export const createWorkflowAgentToolProvider = ({
         tmbId: context.runningUserInfo.tmbId,
         customPdfParse: context.chatConfig?.fileSelectConfig?.customPdfParse,
         usageId: context.usageId,
-        maxFileAmount: readFileMaxFileAmount
+        maxFileAmount: readFileMaxFileAmount,
+        signal: workflowContext.stopSignal
       })
   });
 

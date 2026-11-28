@@ -22,6 +22,7 @@ import { createToolCallToolProvider } from './toolProvider';
 import { runtimeSummaryToNodeSummary, stripNodeSummaryErrorFields } from '../../utils/summary';
 import { getDispatchModerationContext } from '../../utils/runtime';
 import { getWorkflowContext, getWorkflowFileContext } from '../../context';
+import { AGENT_TOOL_STOP_GRACE_MS } from '../../../../ai/llm/agentLoop/domain/stopGrace';
 
 type ResponseType = {
   requestIds: string[];
@@ -41,7 +42,8 @@ type ResponseType = {
 };
 
 export const runToolCall = async (props: DispatchToolModuleProps): Promise<ResponseType> => {
-  const { checkIsStopping, workflowStreamResponse } = getWorkflowContext();
+  const { checkIsStopping, stopSignal, getStopDeadlineAt, workflowStreamResponse, runtimeControl } =
+    getWorkflowContext();
   const { messages, toolNodes, toolModel, childrenInteractiveParams, ...workflowProps } = props;
   const {
     runtimeNodes,
@@ -111,6 +113,10 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
   const loopMessages = toolProvider.finalMessages.filter(
     (message) => message.role !== ChatCompletionRequestMessageRoleEnum.System
   );
+  const toolStopGraceMs = Math.min(
+    AGENT_TOOL_STOP_GRACE_MS,
+    runtimeControl.stopGraceTimeoutMs ?? AGENT_TOOL_STOP_GRACE_MS
+  );
 
   const runtime = createAgentLoopCoreRuntimeWithEnvironment<WorkflowInteractiveResponseType>({
     teamId: workflowProps.runningUserInfo.teamId,
@@ -159,6 +165,9 @@ export const runToolCall = async (props: DispatchToolModuleProps): Promise<Respo
     },
     maxRunAgentTimes: 50,
     checkIsStopping,
+    stopSignal,
+    getStopDeadlineAt,
+    toolStopGraceMs,
     toolRuntime: {
       toolProvider,
       context: getDispatchModerationContext(workflowProps),

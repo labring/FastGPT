@@ -48,6 +48,7 @@ import {
 import { getSandboxUserId } from '../../utils/id';
 import { createToolRunner, type SandboxToolCallValidator } from './type';
 import type { ChatCompletionToolMessageContentPart } from '@fastgpt/global/core/ai/llm/type';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../chat/stop';
 
 const ToolMap = {
   [SANDBOX_EDIT_FILE_TOOL_NAME]: createToolRunner(sandboxEditFileTool),
@@ -113,11 +114,40 @@ export const runSandboxTools = async ({
     };
   }
 
-  const result = await tool({
-    sandboxInstance: sandboxClient,
-    input: parseJsonArgs<Record<string, unknown>>(args),
-    signal
-  });
+  if (signal?.aborted) {
+    return {
+      success: false,
+      input: {},
+      response: STOPPED_TOOL_RESPONSE_TEXT,
+      durationSeconds: getDuration()
+    };
+  }
+
+  const result = await (async () => {
+    try {
+      return await tool({
+        sandboxInstance: sandboxClient,
+        input: parseJsonArgs<Record<string, unknown>>(args),
+        signal
+      });
+    } catch (error) {
+      if (signal?.aborted) {
+        return {
+          success: false as const,
+          error: STOPPED_TOOL_RESPONSE_TEXT
+        };
+      }
+      throw error;
+    }
+  })();
+  if (signal?.aborted) {
+    return {
+      success: false,
+      input: result.success ? result.input : {},
+      response: STOPPED_TOOL_RESPONSE_TEXT,
+      durationSeconds: getDuration()
+    };
+  }
   if (!result.success) {
     return {
       success: false,

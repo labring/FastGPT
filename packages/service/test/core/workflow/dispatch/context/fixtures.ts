@@ -17,6 +17,9 @@ import type { WorkflowResponseType } from '@fastgpt/global/core/workflow/runtime
 import { WorkflowMemoryContext } from '@fastgpt/service/core/workflow/dispatch/context/memory';
 
 type TestWorkflowContextProps = Partial<WorkflowRuntimeControl> & {
+  checkIsStopping?: () => boolean;
+  stopSignal?: AbortSignal;
+  getStopDeadlineAt?: () => number | undefined;
   workflowStreamResponse?: WorkflowResponseType;
   memoryContext?: WorkflowMemoryContext;
   runtimeControl?: Partial<WorkflowRuntimeControl>;
@@ -127,6 +130,9 @@ export const runTestWorkflowDispatch = async <Props extends object, Result>(
   }
 ): Promise<Result> => {
   const {
+    checkIsStopping,
+    stopSignal,
+    getStopDeadlineAt,
     variableContext,
     memoryContext,
     workflowStreamResponse,
@@ -136,6 +142,7 @@ export const runTestWorkflowDispatch = async <Props extends object, Result>(
     maxRunTimes,
     workflowDispatchDeep,
     isToolCall,
+    stopGraceTimeoutMs,
     ...nodeProps
   } = props;
   // 根测试运行从其历史建立基线；已有作用域时继承，显式注入的子记忆始终优先。
@@ -158,12 +165,16 @@ export const runTestWorkflowDispatch = async <Props extends object, Result>(
         ? props.nodeResponseParentId
         : undefined;
     const childContext = parentContext.getChildContext({
+      ...('checkIsStopping' in props && checkIsStopping ? { checkIsStopping } : {}),
+      ...('stopSignal' in props ? { stopSignal } : {}),
+      ...('getStopDeadlineAt' in props ? { getStopDeadlineAt } : {}),
       ...('workflowStreamResponse' in props ? { workflowStreamResponse } : {}),
       runtimeControl: {
         ...(mode !== undefined ? { mode } : {}),
         ...(maxRunTimes !== undefined ? { maxRunTimes } : {}),
         ...(workflowDispatchDeep !== undefined ? { workflowDispatchDeep } : {}),
         ...(isToolCall !== undefined ? { isToolCall } : {}),
+        ...(stopGraceTimeoutMs !== undefined ? { stopGraceTimeoutMs } : {}),
         ...runtimeControl
       },
       ...(variableContext ? { variableContext } : {}),

@@ -2,6 +2,7 @@ import {
   DatasetSearchModeEnum,
   DatasetSearchModeMap
 } from '@fastgpt/global/core/dataset/constants';
+import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
 import type { SearchDatasetDataProps, SearchDatasetDataResponse } from '../type';
 import { formatDatasetDataValues } from '../../data/controller';
 import { getImageCaptionQueries } from './imageCaption';
@@ -59,13 +60,36 @@ export async function searchDatasetData(
     datasetIds = [],
     collectionFilterMatch,
     metadataFilterEnabled,
-    readableCollectionIdList
+    readableCollectionIdList,
+    stopSignal
   } = props;
 
   const searchMode = DatasetSearchModeMap[inputSearchMode]
     ? inputSearchMode
     : DatasetSearchModeEnum.embedding;
   const usingReRank = inputUsingReRank && !!reRankQuery && !!rerankModel;
+  const buildAbortedSearchResponse = ({
+    embeddingTokens = 0,
+    reRankInputTokens = 0,
+    imageCaptionResult
+  }: {
+    embeddingTokens?: number;
+    reRankInputTokens?: number;
+    imageCaptionResult?: SearchDatasetDataResponse['imageCaptionResult'];
+  } = {}): SearchDatasetDataResponse => ({
+    searchRes: [],
+    embeddingTokens,
+    reRankInputTokens,
+    searchMode,
+    limit: maxTokens,
+    similarity,
+    usingReRank: false,
+    usingSimilarityFilter: false,
+    imageCaptionResult
+  });
+  if (stopSignal?.aborted) {
+    return buildAbortedSearchResponse();
+  }
 
   // Step 1: 图片先尝试转成文本描述。caption 会作为普通文本 query 参与后续召回，
   // 这样即使 embedding 模型不支持图片，也能通过 VLM 描述获得一条文本检索路径。
@@ -74,7 +98,8 @@ export async function searchDatasetData(
       vlmModel,
       imageQueries,
       userKey,
-      teamId
+      teamId,
+      stopSignal
     });
   const imageCaptionQueries =
     vlmModel && imageQueries.length > 0
@@ -98,6 +123,9 @@ export async function searchDatasetData(
           queries: imageCaptionQueries.queries
         }
       : undefined;
+  if (stopSignal?.aborted) {
+    return buildAbortedSearchResponse({ imageCaptionResult });
+  }
 
   // Step 2: 根据搜索模式决定两条召回链路各自取多少候选。
   // embedding/full-text/mixed 三种模式最终都走同一个 multiQueryRecall，便于统一过滤集合范围。
@@ -120,8 +148,12 @@ export async function searchDatasetData(
     embeddingLimit,
     fullTextLimit,
     textQueries,
-    imageCaptionQueries: imageCaptionQueries.queries
+    imageCaptionQueries: imageCaptionQueries.queries,
+    stopSignal
   });
+  if (stopSignal?.aborted) {
+    return buildAbortedSearchResponse({ embeddingTokens, imageCaptionResult });
+  }
 
   // Step 3: 先在同一语义来源内融合。
   // 用户文本召回由 text embedding 与 text full-text 融合；图片描述同理，
@@ -160,8 +192,16 @@ export async function searchDatasetData(
     rerankModel,
     query: reRankQuery,
     rerankWeight,
-    rerankCandidateNum
+    rerankCandidateNum,
+    stopSignal
   });
+  if (stopSignal?.aborted) {
+    return buildAbortedSearchResponse({
+      embeddingTokens,
+      reRankInputTokens,
+      imageCaptionResult
+    });
+  }
 
   const { finalResult, usingSimilarityFilter } = await trackDatasetSearchStage(
     'postProcess',
@@ -209,6 +249,12 @@ export async function searchDatasetData(
         topk === undefined
           ? await filterDatasetDataByMaxTokens(scoreFilter, maxTokens)
           : scoreFilter.slice(0, topk);
+      if (stopSignal?.aborted) {
+        return {
+          finalResult: [] as SearchDataResponseItemType[],
+          usingSimilarityFilter: false
+        };
+      }
       // 同义词只装饰最终入选结果：被前面过滤掉的候选不会产生 alias 查询。
       // 问题侧映射只扫「用户原始问题」（rawQueries）：textQueries 已过 query extension，
       // 扩展模型生成的同义词和「原词出现在分块正文或用户问题里」的装饰语义无关，
@@ -220,6 +266,12 @@ export async function searchDatasetData(
         results: filteredResults,
         queries: rawQueries.length > 0 ? rawQueries : textQueries
       });
+      if (stopSignal?.aborted) {
+        return {
+          finalResult: [] as SearchDataResponseItemType[],
+          usingSimilarityFilter: false
+        };
+      }
       // Step 8: 返回前一次收集最终结果中的 q、a、imageId，并批量签发唯一 dataset 对象 key。
       // 最终输出不暴露仅供格式化使用的 imageId。
       // 白名单绑定本次召回授权的 datasetIds：结果里内嵌的外库图片 key 不签发短链，
@@ -240,6 +292,14 @@ export async function searchDatasetData(
       return { finalResult: formatted, usingSimilarityFilter: nextUsingSimilarityFilter };
     }
   );
+
+  if (stopSignal?.aborted) {
+    return buildAbortedSearchResponse({
+      embeddingTokens,
+      reRankInputTokens,
+      imageCaptionResult
+    });
+  }
 
   return {
     searchRes: finalResult,

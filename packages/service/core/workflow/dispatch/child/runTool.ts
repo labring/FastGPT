@@ -82,7 +82,12 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     runningAppInfo,
     node: { name, avatar, toolConfig, version, catchError }
   } = props;
-  const { variableContext: variableState, workflowStreamResponse } = getWorkflowContext();
+  const {
+    variableContext: variableState,
+    workflowStreamResponse,
+    checkIsStopping,
+    stopSignal
+  } = getWorkflowContext();
   const cTime = String(variableState.get('cTime') ?? '');
   const logger = getLogger(LogCategories.MODULE.APP.TOOL);
 
@@ -139,7 +144,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
     context.mcpClientMemory[cacheKey] = mcpClient;
 
     toolInput = params;
-    return mcpClient.toolCall({ toolName, params, closeConnection: false });
+    return mcpClient.toolCall({ toolName, params, closeConnection: false, signal: stopSignal });
   };
 
   /** HTTP 子工具沿用现有参数透传、工具级凭据优先级与标准节点响应。 */
@@ -172,7 +177,8 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       staticParams: tool.staticParams,
       staticHeaders: tool.staticHeaders,
       staticBody: tool.staticBody,
-      resolveReference
+      resolveReference,
+      signal: stopSignal
     });
 
     if (errorMsg) {
@@ -298,7 +304,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       );
       let answerText = '';
 
-      const res = await pluginClient.runToolStream({
+      const streamParams = {
         pluginId,
         version: tool.version ?? version ?? '',
         source: runtimeToolSource,
@@ -319,7 +325,8 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
           time: cTime,
           usageId: props.usageId
         },
-        onMessage: ({ type, content }) => {
+        onMessage: ({ type, content }: { type: string; content?: string }) => {
+          if (checkIsStopping?.() || stopSignal?.aborted) return;
           if (!workflowStreamResponse || !content || !isPluginAnswerType(type)) return;
 
           answerText += content;
@@ -329,7 +336,10 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
               : workflowSseEvent.answerDelta(content)
           );
         }
-      });
+      };
+      const res = await (stopSignal
+        ? pluginClient.runToolStream(streamParams, { signal: stopSignal })
+        : pluginClient.runToolStream(streamParams));
 
       const result = (res.output as any) || {};
 
@@ -500,7 +510,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         })
       });
       toolInput = restParams;
-      const result = await mcpClient.toolCall({ toolName, params: restParams });
+      const result = await mcpClient.toolCall({ toolName, params: restParams, signal: stopSignal });
       return getMcpResponse(result);
     }
   } catch (error) {
