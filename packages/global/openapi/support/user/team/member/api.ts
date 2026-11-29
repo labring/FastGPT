@@ -74,7 +74,7 @@ export const DeleteTeamMemberQuerySchema = z.object({
   }),
   action: DeleteTeamMemberActionEnum.optional().meta({
     description:
-      '可选的显式操作类型；传入时服务端会在团队锁内核验对应成员状态，状态已变则返回 409 提示刷新'
+      '显式操作类型；确认 pendingLeave 成员离开时必传 confirmLeave，缺省仅兼容旧版页面移出或停用非待离开成员，若目标已变为 pendingLeave 则返回 409 提示刷新'
   })
 });
 export type DeleteTeamMemberQueryType = z.infer<typeof DeleteTeamMemberQuerySchema>;
