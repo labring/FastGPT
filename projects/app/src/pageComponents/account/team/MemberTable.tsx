@@ -69,6 +69,7 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
   const statusOptions = [
     { label: t('common:All'), value: undefined },
     { label: t('common:user.team.member.active'), value: TeamMemberStatusEnum.active },
+    { label: t('account_team:pending_leave'), value: TeamMemberStatusEnum.pendingLeave },
     { label: t('account_team:leave'), value: TeamMemberStatusEnum.leave },
     ...(isSyncMode
       ? [{ label: t('account_team:forbidden'), value: TeamMemberStatusEnum.forbidden }]
@@ -114,7 +115,7 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
 
   const { isOpen: isOpenInvite, onOpen: onOpenInvite, onClose: onCloseInvite } = useDisclosure();
   const [transferLeaveState, setTransferLeaveState] = useState<{
-    mode: 'leave' | 'remove';
+    mode: 'leave' | 'remove' | 'confirmLeave';
     member: MemberTransferTarget;
   } | null>(null);
 
@@ -330,11 +331,23 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
                       <Avatar src={member.avatar} w={['18px', '22px']} borderRadius={'50%'} />
                       <Box className={'textEllipsis'}>
                         {member.memberName}
-                        {member.status !== 'active' && (
-                          <Tag ml="2" colorSchema="gray" bg={'myGray.100'} color={'myGray.700'}>
-                            {member.status === 'forbidden'
-                              ? t('account_team:forbidden')
-                              : t('account_team:leave')}
+                        {member.status !== TeamMemberStatusEnum.active && (
+                          <Tag
+                            ml="2"
+                            colorSchema={
+                              member.status === TeamMemberStatusEnum.pendingLeave
+                                ? 'yellow'
+                                : 'gray'
+                            }
+                            {...(member.status !== TeamMemberStatusEnum.pendingLeave
+                              ? { bg: 'myGray.100', color: 'myGray.700' }
+                              : {})}
+                          >
+                            {member.status === TeamMemberStatusEnum.pendingLeave
+                              ? t('account_team:pending_leave')
+                              : member.status === TeamMemberStatusEnum.forbidden
+                                ? t('account_team:forbidden')
+                                : t('account_team:leave')}
                           </Tag>
                         )}
                       </Box>
@@ -405,6 +418,24 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
                             />
                           )}
                         </HStack>
+                      ) : member.status === TeamMemberStatusEnum.pendingLeave &&
+                        (!member.permission?.hasManagePer || userInfo?.team.permission.isOwner) ? (
+                        <Button
+                          size="xs"
+                          variant="whiteDanger"
+                          onClick={() =>
+                            setTransferLeaveState({
+                              mode: 'confirmLeave',
+                              member: {
+                                tmbId: member.tmbId,
+                                memberName: member.memberName,
+                                avatar: member.avatar
+                              }
+                            })
+                          }
+                        >
+                          {t('account_team:confirm_leave')}
+                        </Button>
                       ) : isSyncMode && member.status === TeamMemberStatusEnum.forbidden ? (
                         <PopoverConfirm
                           Trigger={

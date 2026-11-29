@@ -28,7 +28,7 @@ type TransferSelection =
     };
 
 export type MemberTransferLeaveModalProps = {
-  mode: 'leave' | 'remove';
+  mode: 'leave' | 'remove' | 'confirmLeave';
   member: MemberTransferTarget;
   /** 缺省（undefined）表示沿用后端默认语义，交接给当前团队所有者。 */
   onConfirm: (transferTmbId?: string) => Promise<unknown>;
@@ -98,15 +98,25 @@ export function MemberTransferLeaveModal({
   });
 
   const modalTitle =
-    mode === 'leave' ? t('account_team:user_team_leave_team') : t('account_team:delete_from_team');
+    mode === 'leave'
+      ? t('account_team:user_team_leave_team')
+      : mode === 'confirmLeave'
+        ? t('account_team:confirm_leave')
+        : t('account_team:delete_from_team');
 
   const confirmButtonText =
-    mode === 'leave' ? t('account_team:user_team_leave_team') : t('common:Confirm');
+    mode === 'leave'
+      ? t('account_team:user_team_leave_team')
+      : mode === 'confirmLeave'
+        ? t('account_team:confirm_leave')
+        : t('common:Confirm');
 
   const transferTip =
     mode === 'leave'
       ? t('account_team:leave_team_transfer_tip')
-      : t('account_team:remove_member_transfer_tip', { username: member.memberName });
+      : mode === 'confirmLeave'
+        ? t('account_team:confirm_leave_member_transfer_tip', { username: member.memberName })
+        : t('account_team:remove_member_transfer_tip', { username: member.memberName });
 
   const handleSelectTarget = (selection: TransferSelection) => {
     setSelectedTarget(selection);

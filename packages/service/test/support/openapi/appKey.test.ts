@@ -386,7 +386,7 @@ describe('application API key boundaries', () => {
     ).toEqual([]);
   });
 
-  it('hands over app keys to a recoverable forbidden app owner in the same team while still rejecting leave owners', async () => {
+  it('hands over app keys to recoverable forbidden or pendingLeave app owners while still rejecting leave owners', async () => {
     const { owner, member, appId, appKey } = await fixture();
     await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status: 'forbidden' } });
 
@@ -406,7 +406,34 @@ describe('application API key boundaries', () => {
     ]);
     expect(String((await MongoOpenApi.findById(appKey._id).lean())?.tmbId)).toBe(owner.tmbId);
 
-    const secondKey = await MongoOpenApi.create({
+    const pendingOwnerKey = await MongoOpenApi.create({
+      teamId: owner.teamId,
+      tmbId: member.tmbId,
+      type: ApiKeyTypeEnum.app,
+      appId,
+      apiKey: `fastgpt-pending-leave-owner-check-${Date.now()}`,
+      name: 'Pending Leave Owner App Key'
+    });
+    await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status: 'pendingLeave' } });
+
+    const pendingChanges = await transferAppApiKeys({
+      teamId: owner.teamId,
+      fromTmbIds: [member.tmbId],
+      appIds: [appId]
+    });
+    expect(pendingChanges).toEqual([
+      expect.objectContaining({
+        keyId: String(pendingOwnerKey._id),
+        fromTmbId: member.tmbId,
+        toTmbId: owner.tmbId,
+        appId
+      })
+    ]);
+    expect(String((await MongoOpenApi.findById(pendingOwnerKey._id).lean())?.tmbId)).toBe(
+      owner.tmbId
+    );
+
+    const leaveOwnerKey = await MongoOpenApi.create({
       teamId: owner.teamId,
       tmbId: member.tmbId,
       type: ApiKeyTypeEnum.app,
@@ -423,6 +450,8 @@ describe('application API key boundaries', () => {
         appIds: [appId]
       })
     ).rejects.toThrow('Application Key owner is invalid');
-    expect(String((await MongoOpenApi.findById(secondKey._id).lean())?.tmbId)).toBe(member.tmbId);
+    expect(String((await MongoOpenApi.findById(leaveOwnerKey._id).lean())?.tmbId)).toBe(
+      member.tmbId
+    );
   });
 });

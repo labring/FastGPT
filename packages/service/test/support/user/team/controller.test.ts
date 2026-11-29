@@ -375,12 +375,15 @@ describe('root cross-team member helpers', () => {
     expect(recovered.tmb.status).toBe(TeamMemberStatusEnum.active);
   });
 
-  it('excludes foreign root JIT member from seat counts and quota limits', async () => {
-    const [rootUser, tenantOwner, memberB] = await MongoUser.create([
-      { username: 'root', password: 'password' },
-      { username: 'quota-owner', password: 'password' },
-      { username: 'quota-member', password: 'password' }
-    ]);
+  it('excludes foreign root JIT, pendingLeave, and leave members from seat counts while counting active and forbidden', async () => {
+    const [rootUser, tenantOwner, forbiddenUser, pendingLeaveUser, leftUser] =
+      await MongoUser.create([
+        { username: 'root', password: 'password' },
+        { username: 'quota-owner', password: 'password' },
+        { username: 'quota-forbidden', password: 'password' },
+        { username: 'quota-pending-leave', password: 'password' },
+        { username: 'quota-left', password: 'password' }
+      ]);
     const tenantTeam = await MongoTeam.create({
       ownerId: tenantOwner._id,
       name: 'Quota Team'
@@ -395,13 +398,25 @@ describe('root cross-team member helpers', () => {
       },
       {
         teamId: tenantTeam._id,
-        userId: memberB._id,
+        userId: forbiddenUser._id,
         name: 'Bob',
-        status: TeamMemberStatusEnum.active
+        status: TeamMemberStatusEnum.forbidden
+      },
+      {
+        teamId: tenantTeam._id,
+        userId: pendingLeaveUser._id,
+        name: 'Pending',
+        status: TeamMemberStatusEnum.pendingLeave
+      },
+      {
+        teamId: tenantTeam._id,
+        userId: leftUser._id,
+        name: 'Left',
+        status: TeamMemberStatusEnum.leave
       }
     ]);
 
-    // 即使团队套餐上限为 2（已满员），root 仍可进入，且有效席位数仍为 2
+    // 即使团队套餐上限为 2（已满员），root 仍可进入，且有效席位数仅计 active + forbidden（共 2）
     vi.spyOn(walletSubUtils, 'getTeamStandPlan').mockResolvedValue({
       standard: { maxTeamMember: 2 }
     } as any);

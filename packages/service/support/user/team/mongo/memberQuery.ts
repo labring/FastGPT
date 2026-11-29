@@ -53,9 +53,10 @@ export const findActiveTeamMemberForTransfer = async ({
 /** 历史兼容状态（已弃用，仍保留等值索引分桶以消除 `$nin` 触发的阻塞 `SORT`）。 */
 export const LEGACY_TEAM_MEMBER_WAITING_STATUS = 'waiting' as const;
 
-/** 全部状态视图下的固定等值分组顺序：活跃 -> 离职 -> 停用 -> 历史待确认。 */
+/** 全部状态视图下的固定等值分组顺序：活跃 -> 待确认离开 -> 离职 -> 停用 -> 历史待确认。 */
 export const ORDERED_TEAM_MEMBER_STATUSES = [
   TeamMemberStatusEnum.active,
+  TeamMemberStatusEnum.pendingLeave,
   TeamMemberStatusEnum.leave,
   TeamMemberStatusEnum.forbidden,
   LEGACY_TEAM_MEMBER_WAITING_STATUS

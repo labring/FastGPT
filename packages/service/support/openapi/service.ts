@@ -62,12 +62,19 @@ export const transferAppApiKeys = async ({
   const appMap = new Map(
     apps.map((app) => [normalizeEntityId(String(app._id)), normalizeEntityId(String(app.tmbId))])
   );
-  // 同步模式手动停用保留应用归属且成员可恢复，因此允许同团队 active/forbidden 应用负责人承接应用 Key。
+  // 同步模式手动停用（forbidden）与待确认离开（pendingLeave）均保留应用归属等待恢复或交接，
+  // 因此允许同团队 active/forbidden/pendingLeave 应用负责人承接已有应用绑定 Key，同时继续拒绝已离职（leave）负责人。
   const owners = await MongoTeamMember.find(
     {
       teamId,
       _id: { $in: [...appMap.values()] },
-      status: { $in: [TeamMemberStatusEnum.active, TeamMemberStatusEnum.forbidden] }
+      status: {
+        $in: [
+          TeamMemberStatusEnum.active,
+          TeamMemberStatusEnum.forbidden,
+          TeamMemberStatusEnum.pendingLeave
+        ]
+      }
     },
     '_id',
     activeSession ? { session: activeSession } : undefined
