@@ -3,6 +3,7 @@ import { type SourceMemberType } from '@fastgpt/global/support/user/type';
 import React from 'react';
 import Avatar from '../Avatar';
 import { useSafeTranslation } from '../../../hooks/useSafeTranslation';
+import { getInactiveTeamMemberStatusBadge } from '../../../support/user/team/status';
 import MyTooltip from '../MyTooltip';
 import Tag from '../Tag';
 
@@ -19,6 +20,7 @@ function UserBox({
   ...props
 }: UserBoxProps) {
   const { t } = useSafeTranslation();
+  const statusBadge = getInactiveTeamMemberStatusBadge(sourceMember?.status);
 
   return sourceMember ? (
     <HStack space="1" {...props}>
@@ -39,9 +41,9 @@ function UserBox({
           {sourceMember.name}
         </Box>
       </MyTooltip>
-      {sourceMember.status === 'leave' && (
-        <Tag color="gray" flexShrink={0}>
-          {t('common:user_leaved')}
+      {statusBadge && (
+        <Tag colorSchema={statusBadge.colorSchema} flexShrink={0}>
+          {t(statusBadge.labelKey)}
         </Tag>
       )}
     </HStack>

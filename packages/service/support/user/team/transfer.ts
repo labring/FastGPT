@@ -57,6 +57,7 @@ export type TransferTeamMemberResourcesParams = {
 
 export type TransferTeamMemberResourcesResult = {
   targetTmbId: string;
+  targetMemberName?: string;
   isTargetTeamOwner: boolean;
   appKeyChanges: ApiKeyAuditParams[];
   disabledPersonalApiKeyCount: number;
@@ -345,6 +346,7 @@ export async function transferTeamMemberResources({
 
     return {
       targetTmbId,
+      ...(targetMember.name ? { targetMemberName: targetMember.name } : {}),
       isTargetTeamOwner,
       appKeyChanges,
       disabledPersonalApiKeyCount

@@ -43,16 +43,12 @@ vi.mock('@fastgpt/web/components/common/TagFilter', async () => ({
 }));
 vi.mock('@fastgpt/web/components/common/MyMenu', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/components/common/UserBox', () => ({
-  default: ({ sourceMember }: { sourceMember?: { name: string; avatar?: string | null } }) =>
-    sourceMember
-      ? React.createElement(
-          'span',
-          { 'data-user-box': sourceMember.name, 'data-avatar': sourceMember.avatar ?? '' },
-          sourceMember.name
-        )
-      : null
+vi.mock('@fastgpt/web/components/common/Avatar', () => ({
+  default: ({ src }: { src?: string }) => React.createElement('span', { 'data-avatar': src ?? '' })
+}));
+vi.mock('@fastgpt/web/components/common/Tag', () => ({
+  default: ({ children, colorSchema }: React.PropsWithChildren<{ colorSchema?: string }>) =>
+    React.createElement('span', { 'data-tag-schema': colorSchema ?? '' }, children)
 }));
 vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({
   default: ({ text }: { text: React.ReactNode }) => text
@@ -95,6 +91,7 @@ vi.mock('@chakra-ui/react', () => {
   return {
     Box: container('div'),
     Flex: container('div'),
+    HStack: container('div'),
     Link: container('a'),
     Table: container('table'),
     Tbody: container('tbody'),
@@ -225,24 +222,75 @@ describe('audit filters and export interactions', () => {
     await act(async () => finish());
   });
 
-  it('renders live transferTargetMember with UserBox in the audit details column', async () => {
+  it('renders real UserBox with status badges for active, pendingLeave, forbidden, and leave transfer targets', async () => {
     mocks.getLogs.mockResolvedValue({
-      total: 1,
+      total: 4,
       list: [
         {
           _id: '68ad85a7463006c963799b10',
           event: 'CONFIRM_LEAVE_TEAM',
           timestamp: '2026-11-29T12:00:00.000Z',
           sourceMember: { name: 'Owner Wang', avatar: '/a.png', status: 'active' },
-          transferTargetMember: { name: 'Target Li', avatar: '/li.png', status: 'active' },
-          metadata: { memberName: 'Leaving Zhang', transferTargetName: 'Target Li' }
+          transferTargetMember: { name: 'Target Active', avatar: '/active.png', status: 'active' },
+          metadata: { memberName: 'Leaving 1', transferTargetName: 'Target Active' }
+        },
+        {
+          _id: '68ad85a7463006c963799b11',
+          event: 'CONFIRM_LEAVE_TEAM',
+          timestamp: '2026-11-29T12:01:00.000Z',
+          sourceMember: { name: 'Owner Wang', avatar: '/a.png', status: 'active' },
+          transferTargetMember: {
+            name: 'Target Pending',
+            avatar: '/pending.png',
+            status: 'pendingLeave'
+          },
+          metadata: { memberName: 'Leaving 2', transferTargetName: 'Target Pending' }
+        },
+        {
+          _id: '68ad85a7463006c963799b12',
+          event: 'KICK_OUT_TEAM',
+          timestamp: '2026-11-29T12:02:00.000Z',
+          sourceMember: { name: 'Owner Wang', avatar: '/a.png', status: 'active' },
+          transferTargetMember: {
+            name: 'Target Forbidden',
+            avatar: '/forbidden.png',
+            status: 'forbidden'
+          },
+          metadata: { memberName: 'Leaving 3', transferTargetName: 'Target Forbidden' }
+        },
+        {
+          _id: '68ad85a7463006c963799b13',
+          event: 'LEAVE_TEAM',
+          timestamp: '2026-11-29T12:03:00.000Z',
+          sourceMember: { name: 'Leaving 4', avatar: '/l4.png', status: 'leave' },
+          transferTargetMember: { name: 'Target Leave', avatar: '/leave.png', status: 'leave' },
+          metadata: { transferTargetName: 'Target Leave' }
         }
       ]
     });
     await render();
 
-    const targetBox = host.querySelector('[data-user-box="Target Li"]');
-    expect(targetBox?.getAttribute('data-avatar')).toBe('/li.png');
-    expect(host.textContent).toContain('account_team:audit_detail_transfer_recipient_label');
+    const rows = Array.from(host.querySelectorAll('tbody tr'));
+    expect(rows).toHaveLength(4);
+
+    const detailCells = rows.map((tr) => tr.querySelectorAll('td')[4]);
+    expect(detailCells[0]?.querySelector('[data-avatar="/active.png"]')).not.toBeNull();
+    expect(detailCells[0]?.textContent).toContain('Target Active');
+    expect(detailCells[0]?.querySelector('[data-tag-schema]')).toBeNull();
+
+    expect(detailCells[1]?.textContent).toContain('Target Pending');
+    expect(detailCells[1]?.querySelector('[data-tag-schema="yellow"]')?.textContent).toBe(
+      'account_team:pending_leave'
+    );
+
+    expect(detailCells[2]?.textContent).toContain('Target Forbidden');
+    expect(detailCells[2]?.querySelector('[data-tag-schema="gray"]')?.textContent).toBe(
+      'account_team:forbidden'
+    );
+
+    expect(detailCells[3]?.textContent).toContain('Target Leave');
+    expect(detailCells[3]?.querySelector('[data-tag-schema="gray"]')?.textContent).toBe(
+      'common:user_leaved'
+    );
   });
 });
