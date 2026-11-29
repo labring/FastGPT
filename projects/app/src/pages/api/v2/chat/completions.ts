@@ -9,6 +9,7 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
+import { WorkflowVariableState } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import {
   getWorkflowFileLimits,
   prepareWorkflowFileQuery
@@ -347,6 +348,51 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     roundState.chatId = saveChatId;
     roundState.responseChatItemId = finalResponseChatItemId;
 
+    if (preparedRound.stopped) {
+      if (stream) {
+        streamResponseContext = await createWorkflowStreamResponseContext({
+          req,
+          res,
+          stream: true,
+          detail,
+          teamId,
+          sourceType: ChatSourceTypeEnum.app,
+          sourceId: runningAppId,
+          chatId: saveChatId,
+          responseId: saveChatId,
+          showNodeStatus: showRunningStatus,
+          enableStreamResume: false
+        });
+        streamResponseContext.responseWrite(workflowSseEvent.answerStop());
+        streamResponseContext.responseWrite(
+          workflowSseEvent.done(detail ? SseResponseEventEnum.answer : undefined)
+        );
+      } else {
+        const stoppedVariables = WorkflowVariableState.toInitialStoreRecord({
+          variablesConfig: chatConfig?.variables,
+          inputVariables: variables,
+          maxFileAmount
+        });
+        res.json({
+          ...(detail ? { responseData: [], newVariables: stoppedVariables } : {}),
+          id: saveChatId,
+          model: '',
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 1 },
+          choices: [
+            {
+              message: {
+                role: 'assistant',
+                content: ''
+              },
+              finish_reason: 'stop',
+              index: 0
+            }
+          ]
+        });
+      }
+      return;
+    }
+
     streamResponseContext = await createWorkflowStreamResponseContext({
       req,
       res,
@@ -356,6 +402,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: runningAppId,
       chatId: saveChatId,
+      generationToken: preparedRound.generationToken,
       responseId: saveChatId,
       showNodeStatus: showRunningStatus
     });

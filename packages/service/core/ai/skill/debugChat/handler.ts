@@ -70,6 +70,8 @@ export type SkillDebugChatStreamContextFactoryParams = {
   teamId: string;
   skillId: string;
   chatId: string;
+  generationToken?: string;
+  enableStreamResume?: boolean;
 };
 
 export type RunSkillDebugChatOptions = {
@@ -210,6 +212,18 @@ export async function runSkillDebugChat({
     roundState.chatId = runningChatId;
     roundState.responseChatItemId = finalResponseChatItemId;
 
+    if (preparedRound.stopped) {
+      streamResponseContext = await options.createStreamResponseContext({
+        teamId,
+        skillId,
+        chatId: runningChatId,
+        enableStreamResume: false
+      });
+      streamResponseContext.responseWrite(workflowSseEvent.answerStop());
+      streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
+      return;
+    }
+
     const { runtimeNodes, runtimeEdges } = buildDebugRuntimeNodes(
       skillId,
       modelData.modelId,
@@ -219,7 +233,8 @@ export async function runSkillDebugChat({
     streamResponseContext = await options.createStreamResponseContext({
       teamId,
       skillId,
-      chatId: runningChatId
+      chatId: runningChatId,
+      generationToken: preparedRound.generationToken
     });
 
     logger.debug('Dispatching skill debug workflow', {
@@ -407,7 +422,13 @@ export async function handleSkillDebugChat(
         agentSandboxPrepareActions: options.agentSandboxPrepareActions,
         checkTeamFrequencyLimit: (teamId) =>
           teamFrequencyLimit({ teamId, type: LimitTypeEnum.chat, res }),
-        createStreamResponseContext: ({ teamId, skillId, chatId }) =>
+        createStreamResponseContext: ({
+          teamId,
+          skillId,
+          chatId,
+          generationToken,
+          enableStreamResume
+        }) =>
           createWorkflowStreamResponseContext({
             req,
             res,
@@ -417,8 +438,10 @@ export async function handleSkillDebugChat(
             sourceType: ChatSourceTypeEnum.skillEdit,
             sourceId: skillId,
             chatId,
+            generationToken,
             responseId: chatId,
-            showNodeStatus: true
+            showNodeStatus: true,
+            enableStreamResume
           }),
         workflowResponse: res
       }

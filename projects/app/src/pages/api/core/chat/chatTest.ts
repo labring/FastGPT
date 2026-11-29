@@ -236,6 +236,25 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     roundState.chatId = runningChatId;
     roundState.responseChatItemId = responseChatItemId;
 
+    if (preparedRound.stopped) {
+      streamResponseContext = await createWorkflowStreamResponseContext({
+        req,
+        res,
+        stream: true,
+        detail: true,
+        teamId: String(teamId),
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: runningSourceId,
+        chatId: runningChatId,
+        responseId: runningChatId,
+        showNodeStatus: true,
+        enableStreamResume: false
+      });
+      streamResponseContext.responseWrite(workflowSseEvent.answerStop());
+      streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
+      return;
+    }
+
     streamResponseContext = await createWorkflowStreamResponseContext({
       req,
       res,
@@ -245,6 +264,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: runningSourceId,
       chatId: runningChatId,
+      generationToken: preparedRound.generationToken,
       responseId: runningChatId,
       showNodeStatus: true
     });

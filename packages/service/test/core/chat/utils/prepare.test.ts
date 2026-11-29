@@ -167,25 +167,65 @@ describe('prepare chat round', () => {
     }
   });
 
-  it('preserves a stop received after lease acquisition while preparing the round', async () => {
-    const params = createPreChatRoundParams(
-      {},
+  it('honors a stop received immediately after lease acquisition without persisting and preserves a stop received after entry moderation completes', async () => {
+    // 1. 刚拿到租约、尚未完成入口审核时收到停止：不丢失停止意图，且不落库占位消息、释放租约。
+    const preModerationParams = createPreChatRoundParams(
+      { chatId: 'stop-right-after-acquire-chat' },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
     const originalAcquire = ChatGenerationLeaseCache.prototype.tryAcquire;
     const acquire = vi
       .spyOn(ChatGenerationLeaseCache.prototype, 'tryAcquire')
-      .mockImplementation(async function (this: ChatGenerationLeaseCache, input) {
+      .mockImplementationOnce(async function (this: ChatGenerationLeaseCache, input) {
         const acquired = await originalAcquire.call(this, input);
         if (acquired.acquired) await setAgentRuntimeStop(input.params);
         return acquired;
       });
+    try {
+      const stoppedPrepared = await preChatRound(preModerationParams);
+      expect(stoppedPrepared.stopped).toBe(true);
+      expect(stoppedPrepared.shouldPersistChatRound).toBe(false);
+      expect(
+        await MongoChatItem.countDocuments({
+          appId: testAppId,
+          chatId: preModerationParams.chatId
+        })
+      ).toBe(0);
+    } finally {
+      acquire.mockRestore();
+    }
+
+    // 2. 入口审核完成后（例如占位持久化阶段）收到停止：保留停止标记交接给下游执行控制器。
+    const postModerationParams = createPreChatRoundParams(
+      { chatId: 'stop-after-entry-moderation-chat' },
+      { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+    );
+    const entryModerationMod = await import('@fastgpt/service/core/plugin/moderation/entry');
+    const originalCheck = entryModerationMod.checkEntryModeration;
+    const checkSpy = vi
+      .spyOn(entryModerationMod, 'checkEntryModeration')
+      .mockImplementationOnce(async (input) => {
+        await originalCheck(input);
+      });
+    const originalCreate = MongoChatItem.create.bind(MongoChatItem);
+    const createSpy = vi
+      .spyOn(MongoChatItem, 'create')
+      .mockImplementationOnce(async (...args: any[]) => {
+        const created = await (originalCreate as (...params: any[]) => Promise<any>)(...args);
+        await setAgentRuntimeStop({
+          sourceType: postModerationParams.sourceType,
+          sourceId: postModerationParams.sourceId,
+          chatId: postModerationParams.chatId!
+        });
+        return created;
+      });
     let prepared: Awaited<ReturnType<typeof preChatRound>> | undefined;
     try {
-      prepared = await preChatRound(params);
+      prepared = await preChatRound(postModerationParams);
+      expect(prepared.stopped).toBeUndefined();
       const controller = await createChatStopController({
-        sourceType: params.sourceType,
-        sourceId: params.sourceId,
+        sourceType: postModerationParams.sourceType,
+        sourceId: postModerationParams.sourceId,
         chatId: prepared.chatId
       });
       try {
@@ -194,15 +234,57 @@ describe('prepare chat round', () => {
         await controller.cleanup();
       }
     } finally {
-      acquire.mockRestore();
+      checkSpy.mockRestore();
+      createSpy.mockRestore();
       await prepared?.releaseGenerationLease?.();
     }
   });
 
-  it('aborts entry moderation immediately on stop and preserves the stop signal for downstream workflow execution', async () => {
+  it('aborts entry moderation on stop without persisting unmoderated input, releases lease, and preserves existing chat history', async () => {
     const entryModerationMod = await import('@fastgpt/service/core/plugin/moderation/entry');
+    const chatId = 'stop-during-entry-moderation-chat';
+    await MongoChat.create({
+      appId: testAppId,
+      chatId,
+      teamId: testTeamId,
+      tmbId: testTmbId,
+      sourceType: ChatSourceTypeEnum.app,
+      source: ChatSourceEnum.online,
+      title: 'Existing Topic',
+      variables: { customer: 'alice' }
+    });
+    await MongoChatItem.create([
+      {
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId: testAppId,
+        chatId,
+        dataId: 'round-1',
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: 'prior safe prompt' } }]
+      },
+      {
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId: testAppId,
+        chatId,
+        dataId: 'round-1',
+        obj: ChatRoleEnum.AI,
+        value: [{ text: { content: 'prior answer' } }]
+      }
+    ]);
+
     const params = createPreChatRoundParams(
-      { chatId: 'stop-during-entry-moderation-chat' },
+      {
+        chatId,
+        responseChatItemId: 'cancelled-round-2',
+        userContent: {
+          obj: ChatRoleEnum.Human,
+          value: [{ text: { content: 'unmoderated draft text' } }]
+        }
+      },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
     const moderationStarted = Promise.withResolvers<AbortSignal | undefined>();
@@ -229,24 +311,44 @@ describe('prepare chat round', () => {
       await setAgentRuntimeStop({
         sourceType: params.sourceType,
         sourceId: params.sourceId,
-        chatId: params.chatId!
+        chatId
       });
       expect(entrySignal?.aborted).toBe(true);
 
       prepared = await preparePromise;
+      expect(prepared.stopped).toBe(true);
+      expect(prepared.shouldPersistChatRound).toBe(false);
+      expect(prepared.shouldFinalizePreparedRound).toBe(false);
+      expect(prepared.releaseGenerationLease).toBeUndefined();
       expect(prepared.titleGeneration).toBeUndefined();
+
+      // 租约与停止标记均已释放，允许立即发起新轮且历史不含未审正文、既有会话字段完整。
+      const statuses = await getChatGenerationStatuses({
+        sourceType: params.sourceType,
+        sourceId: params.sourceId,
+        chatIds: [chatId]
+      });
+      expect(statuses.get(chatId)).toBe(ChatGenerateStatusEnum.done);
 
       const downstreamController = await createChatStopController({
         sourceType: params.sourceType,
         sourceId: params.sourceId,
-        chatId: prepared.chatId
+        chatId
       });
       try {
-        expect(downstreamController.checkIsStopping()).toBe(true);
-        expect(downstreamController.stopSignal.aborted).toBe(true);
+        expect(downstreamController.checkIsStopping()).toBe(false);
       } finally {
         await downstreamController.cleanup();
       }
+
+      const persistedItems = await MongoChatItem.find({ appId: testAppId, chatId }).lean();
+      expect(persistedItems).toHaveLength(2);
+      expect(persistedItems.every((item) => item.dataId === 'round-1')).toBe(true);
+      expect(JSON.stringify(persistedItems)).not.toContain('unmoderated draft text');
+
+      const persistedChat = await MongoChat.findOne({ appId: testAppId, chatId }).lean();
+      expect(persistedChat?.title).toBe('Existing Topic');
+      expect(persistedChat?.variables).toEqual({ customer: 'alice' });
     } finally {
       moderationSpy.mockRestore();
       await prepared?.releaseGenerationLease?.();

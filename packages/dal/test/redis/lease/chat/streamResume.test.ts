@@ -267,7 +267,7 @@ describe('StreamResumeCache', () => {
     expect(redis.ttls.get(activeKey)).toBe(300);
   });
 
-  it('logs a failed mirror cleanup and does not reject subsequent writes', async () => {
+  it('logs a failed mirror cleanup, marks ready false, and skips subsequent writes without rejecting', async () => {
     const redis = createRedis();
     const clearError = new Error('cleanup failed');
     redis.evalScript.mockRejectedValueOnce(clearError);
@@ -278,11 +278,15 @@ describe('StreamResumeCache', () => {
       postCompleteTtlSeconds: 30,
       ttlTouchIntervalMs: 1_000
     });
-    const mirror = cache.createMirror(params);
+    const mirror = cache.createMirror(params, { ownerToken: 'round-2-token' });
 
+    expect(await mirror.ready).toBe(false);
     await mirror.enqueueRaw('after-cleanup');
     await mirror.flush();
+    await mirror.shrinkTTLAfterComplete();
 
+    expect(redis.evalScript).toHaveBeenCalledTimes(1);
+    expect(redis.streams.size).toBe(0);
     expect(logger.error).toHaveBeenCalledWith(
       'Failed to clear stream resume redis keys before mirror',
       expect.objectContaining({ params, error: clearError })

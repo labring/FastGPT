@@ -20,6 +20,8 @@ type CreateAuxiliaryGenerationStreamParams = {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId: string;
+  generationToken?: string;
+  enableStreamResume?: boolean;
 };
 
 export type AuxiliaryGenerationStreamContext = {
@@ -42,15 +44,21 @@ export const createAuxiliaryGenerationStream = async ({
   teamId,
   sourceType,
   sourceId,
-  chatId
+  chatId,
+  generationToken,
+  enableStreamResume = true
 }: CreateAuxiliaryGenerationStreamParams): Promise<AuxiliaryGenerationStreamContext> => {
-  const mirror = await getStreamResumeMirror({
-    resumeRequestHeaderValue: req.headers?.[STREAM_RESUME_REQUEST_HEADER],
-    teamId,
-    sourceType,
-    sourceId,
-    chatId
-  });
+  const mirror =
+    enableStreamResume !== false
+      ? await getStreamResumeMirror({
+          resumeRequestHeaderValue: req.headers?.[STREAM_RESUME_REQUEST_HEADER],
+          generationToken,
+          teamId,
+          sourceType,
+          sourceId,
+          chatId
+        })
+      : undefined;
   const stopMirrorKeepAlive = startStreamResumeMirrorKeepAlive(mirror);
 
   const sseContext = createSseStreamContext({

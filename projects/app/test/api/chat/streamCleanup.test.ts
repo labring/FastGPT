@@ -253,5 +253,48 @@ describe.each([
       expect(mocks.flushResume).not.toHaveBeenCalled();
       expect(response.end).not.toHaveBeenCalled();
     });
+
+    it('returns stop json without dispatching or persisting when preChatRound stopped during entry moderation', async () => {
+      mocks.preChatRound.mockResolvedValueOnce({
+        chatId: preparedRound.chatId,
+        responseChatItemId: preparedRound.responseChatItemId,
+        shouldPersistChatRound: false,
+        shouldFinalizePreparedRound: false,
+        stopped: true
+      });
+
+      const { response, result } = runRequest(false);
+      await result;
+
+      expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+      expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+      expect(mocks.updateInteractiveChat).not.toHaveBeenCalled();
+      expect(response.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: preparedRound.chatId,
+          choices: [expect.objectContaining({ finish_reason: 'stop' })]
+        })
+      );
+      expect(response.end).not.toHaveBeenCalled();
+    });
   }
+
+  it('ends stream cleanly without dispatching or persisting when preChatRound stopped during entry moderation', async () => {
+    mocks.preChatRound.mockResolvedValueOnce({
+      chatId: preparedRound.chatId,
+      responseChatItemId: preparedRound.responseChatItemId,
+      shouldPersistChatRound: false,
+      shouldFinalizePreparedRound: false,
+      stopped: true
+    });
+
+    const { response, result } = runRequest(true);
+    await result;
+
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+    expect(mocks.updateInteractiveChat).not.toHaveBeenCalled();
+    expect(mocks.responseWrite).toHaveBeenCalledWith(expect.objectContaining({ data: '[DONE]' }));
+    expect(response.end).toHaveBeenCalledOnce();
+  });
 });

@@ -1,5 +1,5 @@
 import { ChatGenerateStatusEnum } from '@fastgpt/global/core/chat/constants';
-import { getChatGenerationStatuses } from './generationLease';
+import { getChatGenerationLeaseState } from './generationLease';
 import { getLogger, LogCategories } from '../../common/logger';
 import {
   StreamResumeCache,
@@ -199,14 +199,21 @@ export const getStreamResumeUnavailableState = async (params: StreamResumeRedisK
   return getStreamResumeCache().getUnavailable(params);
 };
 
+export const getStreamResumeActiveState = async (params: StreamResumeRedisKeysParams) => {
+  return getStreamResumeCache().getActive(params);
+};
+
 const chunkToString = (chunk: string | Buffer | Uint8Array, encoding?: BufferEncoding) => {
   if (typeof chunk === 'string') return chunk;
   if (Buffer.isBuffer(chunk)) return chunk.toString(encoding || 'utf8');
   return Buffer.from(chunk).toString(encoding || 'utf8');
 };
 
-export const mirrorChatStream = (params: StreamResumeRedisKeysParams) => {
-  const mirror = getStreamResumeCache().createMirror(params);
+export const mirrorChatStream = ({
+  ownerToken,
+  ...params
+}: StreamResumeRedisKeysParams & { ownerToken?: string }) => {
+  const mirror = getStreamResumeCache().createMirror(params, { ownerToken });
 
   return {
     ...getStreamResumeRedisKeys(params),
@@ -242,14 +249,19 @@ export const startStreamResumeMirrorKeepAlive = (
 
 export const getStreamResumeMirror = async ({
   resumeRequestHeaderValue,
+  generationToken,
   ...params
-}: StreamResumeRedisKeysParams & { resumeRequestHeaderValue?: ResumeRequestHeaderValue }) => {
+}: StreamResumeRedisKeysParams & {
+  resumeRequestHeaderValue?: ResumeRequestHeaderValue;
+  generationToken?: string;
+}) => {
   if (!isStreamResumeMirrorRequested(resumeRequestHeaderValue)) return;
 
   if (await isRedisMemoryPressureBlockingStreamResume()) {
     await getStreamResumeCache()
       .setUnavailable(params, {
-        reason: StreamResumeUnavailableReasonEnum.memoryPressure
+        reason: StreamResumeUnavailableReasonEnum.memoryPressure,
+        ...(generationToken ? { token: generationToken } : {})
       })
       .catch((error) => {
         logger.warn('Failed to persist stream resume unavailable state', { params, error });
@@ -257,9 +269,12 @@ export const getStreamResumeMirror = async ({
     return;
   }
 
-  const mirror = mirrorChatStream(params);
-  // 等待本轮镜像初始化与 owner token 落盘后再进入执行，确保上一轮不会在释锁后反超覆盖本轮归属。
-  await mirror.ready;
+  const mirror = mirrorChatStream({
+    ...params,
+    ownerToken: generationToken
+  });
+  // 等待本轮镜像初始化与 owner token 落盘后再进入执行；初始化失败时不再绑定镜像，读侧按租约 token 隔离旧缓存。
+  if (!(await mirror.ready)) return;
   return mirror;
 };
 
@@ -387,8 +402,9 @@ export const catchUpAllHistoryItems = async ({
 export const _resume = async ({
   res,
   cursor: initialCursor,
+  expectedLeaseToken,
   ...params
-}: ResumeBaseParams & { cursor?: string }) => {
+}: ResumeBaseParams & { cursor?: string; expectedLeaseToken?: string }) => {
   let cursor = initialCursor ?? '';
 
   if (cursor) {
@@ -414,13 +430,19 @@ export const _resume = async ({
         const streamItems = await blockingReader.read(streamId);
 
         if (streamItems.length === 0) {
-          // Redis Stream 无终止事件时也要检查生成租约，避免进程退出后恢复连接永久等待。
+          // Redis Stream 无终止事件时也要检查生成租约，避免进程退出或换轮后恢复连接永久等待。
           // 读取异常也按空闲结束本次恢复；Redis 恢复且原 lease 有效时，后续发送冲突可触发客户端重新恢复。
-          const statuses = await getChatGenerationStatuses({
-            ...params,
-            chatIds: [params.chatId]
+          const leaseState = await getChatGenerationLeaseState({
+            sourceType: params.sourceType,
+            sourceId: params.sourceId,
+            chatId: params.chatId
           });
-          if (statuses.get(params.chatId) !== ChatGenerateStatusEnum.generating) return cursor;
+          if (
+            leaseState.status !== ChatGenerateStatusEnum.generating ||
+            (expectedLeaseToken && leaseState.token && leaseState.token !== expectedLeaseToken)
+          ) {
+            return cursor;
+          }
           continue;
         }
 

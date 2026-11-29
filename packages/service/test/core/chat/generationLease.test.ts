@@ -9,6 +9,7 @@ import {
   CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS,
   CHAT_GENERATION_LEASE_TTL_MS,
   createGenerationLeaseReleaser,
+  getChatGenerationLeaseState,
   tryStartChatGenerationLease,
   getChatGenerationStatuses
 } from '@fastgpt/service/core/chat/generationLease';
@@ -368,6 +369,31 @@ describe('chat generation lease', () => {
       chatIds: [params.chatId]
     });
     expect(statuses.get(params.chatId)).toBe(ChatGenerateStatusEnum.generating);
+  });
+
+  it('binds explicit leaseToken and exposes it via getChatGenerationLeaseState', async () => {
+    const release = await startLease({
+      ...params,
+      responseChatItemId: 'resp-round-1',
+      leaseToken: 'round-token-1'
+    });
+    expect(await getChatGenerationLeaseState(params)).toEqual({
+      status: ChatGenerateStatusEnum.generating,
+      token: 'round-token-1'
+    });
+
+    await release();
+    expect(await getChatGenerationLeaseState(params)).toEqual({
+      status: ChatGenerateStatusEnum.done,
+      token: undefined
+    });
+
+    // 兼容旧版纯字符串 lease
+    await (getRedisRuntime().getCommandConnection() as any).set(key, 'legacy-plain-token');
+    expect(await getChatGenerationLeaseState(params)).toEqual({
+      status: ChatGenerateStatusEnum.generating,
+      token: 'legacy-plain-token'
+    });
   });
 });
 

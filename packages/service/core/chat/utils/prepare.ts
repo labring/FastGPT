@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import { updateChatPublishSource } from '../publishSource/service';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
@@ -83,10 +84,14 @@ export type PreChatRoundResult = {
   publishSource?: ChatPublishSourceType;
   chatId: string;
   responseChatItemId: string;
+  /** 本轮生成租约 token，供流恢复镜像绑定同一轮次；不持久化。 */
+  generationToken?: string;
   /** 请求退出时释放独立续租；不持久化或向 workflow 传递租约身份。 */
   releaseGenerationLease?: () => Promise<void>;
   shouldPersistChatRound: boolean;
   shouldFinalizePreparedRound: boolean;
+  /** 入口审核等待期间已被主动停止，本轮未写入任何持久化记录且租约已释放。 */
+  stopped?: boolean;
   titleGeneration?: Promise<string | undefined>;
 };
 
@@ -216,6 +221,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       sourceId: params.sourceId,
       chatId
     });
+    let stopped = false;
     try {
       try {
         await checkEntryModeration({
@@ -238,7 +244,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
         throw error;
       }
 
-      const stopped = entryStopController.checkIsStopping();
+      stopped = entryStopController.checkIsStopping();
       if (!stopped) {
         markEntryModerationChecked({
           chatId,
@@ -248,8 +254,13 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       }
       return { stopped };
     } finally {
-      // 只关闭当前阶段的监听，保留已写入的停止标记供后续执行阶段读取并在结束时统一清理。
-      entryStopController.dispose();
+      if (stopped) {
+        // 入口审核阶段已被主动停止，不再进入执行阶段；释锁前立即清理本轮停止标记，避免污染下一轮。
+        await entryStopController.cleanup();
+      } else {
+        // 审核通过时仅关闭当前监听器，保留紧邻写入的停止标记供下游执行阶段读取。
+        entryStopController.dispose();
+      }
     }
   };
 
@@ -260,28 +271,41 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       sourceId: params.sourceId,
       chatId
     });
-    await runEntryModerationWithStop();
+    const { stopped } = await runEntryModerationWithStop();
     return {
       chatId,
       responseChatItemId,
       shouldPersistChatRound: false,
-      shouldFinalizePreparedRound: false
+      shouldFinalizePreparedRound: false,
+      ...(stopped ? { stopped: true } : {})
     };
   }
 
   // 先抢占生成租约并按快照清理上一轮遗留停止标记，再执行可中断的入口审核；
-  // 审核拦截时在 catch 中释放租约且不写入任何 Human/AI 占位记录，审核等待期间的新停止标记得以保留给执行阶段。
+  // 审核拦截或取消均不写入任何 Human/AI 占位记录并立即释放租约。
+  const generationToken = randomUUID();
   const releaseGenerationLease = await tryStartChatGenerationLease({
     sourceType: params.sourceType,
     sourceId: params.sourceId,
     chatId,
     responseChatItemId,
-    reusePreviousAi: isInteractiveContinue
+    reusePreviousAi: isInteractiveContinue,
+    leaseToken: generationToken
   });
   if (!releaseGenerationLease) throw ChatErrEnum.chatIsGenerating;
 
   try {
     const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop();
+    if (stoppedDuringEntryModeration) {
+      await releaseGenerationLease();
+      return {
+        chatId,
+        responseChatItemId,
+        shouldPersistChatRound: false,
+        shouldFinalizePreparedRound: false,
+        stopped: true
+      };
+    }
 
     if (isInteractiveContinue) {
       const previousAiItem = await MongoChatItem.findOne(
@@ -306,6 +330,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
       return {
         chatId,
         responseChatItemId: previousAiItem.dataId,
+        generationToken,
         releaseGenerationLease,
         publishSource,
         shouldPersistChatRound: true,
@@ -330,7 +355,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     });
 
     const titleGeneration = (() => {
-      if (stoppedDuringEntryModeration || !preparedChatRound.shouldGenerateTitle) return;
+      if (!preparedChatRound.shouldGenerateTitle) return;
 
       return syncGeneratedChatTitleFromUserContent({
         sourceType: params.sourceType,
@@ -347,6 +372,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     return {
       chatId,
       responseChatItemId,
+      generationToken,
       releaseGenerationLease,
       publishSource,
       shouldPersistChatRound: true,

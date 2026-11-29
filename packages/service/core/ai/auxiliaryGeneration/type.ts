@@ -59,6 +59,7 @@ export type AuxiliaryGenerationRunParams<T = unknown> = {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId: string;
+  generationToken?: string;
   query: string;
   userAnswer?: string;
   files: AuxiliaryGenerationChatFileType[];

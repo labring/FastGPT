@@ -291,7 +291,7 @@ describe('createWorkflowStreamResponseContext', () => {
       const error = new Error('Resume cache cleanup failed');
       const mirror = {
         ...streamResume.getStreamResumeRedisKeys({ teamId, sourceType, sourceId, chatId }),
-        ready: Promise.resolve(),
+        ready: Promise.resolve(true),
         enqueueRaw: vi.fn(),
         touch: vi.fn(async () => undefined),
         flush: vi.fn(async () => undefined),

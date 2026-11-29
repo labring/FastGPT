@@ -27,6 +27,7 @@ type CreateWorkflowStreamResponseContextBaseParams = {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId: string;
+  generationToken?: string;
   responseId?: string;
   showNodeStatus?: boolean;
 };
@@ -131,6 +132,7 @@ export async function createWorkflowStreamResponseContext({
   sourceType,
   sourceId,
   chatId,
+  generationToken,
   responseId,
   showNodeStatus = true,
   enableStreamResume = true
@@ -140,6 +142,7 @@ export async function createWorkflowStreamResponseContext({
     stream && shouldEnableStreamResume
       ? await getStreamResumeMirror({
           resumeRequestHeaderValue: req.headers?.[STREAM_RESUME_REQUEST_HEADER],
+          generationToken,
           teamId,
           sourceType,
           sourceId,

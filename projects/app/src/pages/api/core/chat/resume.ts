@@ -1,5 +1,5 @@
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { getChatGenerationStatuses } from '@fastgpt/service/core/chat/generationLease';
+import { getChatGenerationLeaseState } from '@fastgpt/service/core/chat/generationLease';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import {
   ResumeStreamParamsSchema,
@@ -26,6 +26,7 @@ import {
   getStreamResumeTtlSeconds,
   catchUpAllHistoryItems,
   _resume,
+  getStreamResumeActiveState,
   getStreamResumeUnavailableState
 } from '@fastgpt/service/core/chat/resume';
 import { getChatItems } from '@fastgpt/service/core/chat/controller';
@@ -48,7 +49,11 @@ import { translateApiMessage } from '@fastgpt/service/common/i18n/request';
 
 const completedChatPageSize = 10;
 const resumeUnavailablePollIntervalMs = 3000;
-type CurrentChatState = Pick<StreamNoNeedToBeResumeType, 'chatGenerateStatus' | 'hasBeenRead'>;
+const resumeReadyInitialPollIntervalMs = 100;
+const resumeReadyMidPollIntervalMs = 500;
+type CurrentChatState = Pick<StreamNoNeedToBeResumeType, 'chatGenerateStatus' | 'hasBeenRead'> & {
+  leaseToken?: string;
+};
 const resumeGeneratingRequiresSseMessage = i18nT('common:api_error.resume_requires_sse');
 
 const isResponseClosed = (res: NextApiResponse) =>
@@ -74,7 +79,7 @@ const writeResumeUnavailable = (
   data: Awaited<ReturnType<typeof getStreamResumeUnavailableState>>
 ) => {
   if (!data) return;
-  writeSseEvent(res, StreamResumeUnavailableEvent, JSON.stringify(data));
+  writeSseEvent(res, StreamResumeUnavailableEvent, JSON.stringify({ reason: data.reason }));
 };
 
 const initSseResponse = (res: NextApiResponse) => {
@@ -134,14 +139,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     // 恢复沿用默认空闲降级：读取异常可能提前结束当前连接，后台任务仍可继续执行。
     // Redis 恢复正常且原任务 lease 仍有效时，后续发送会被 chatIsGenerating 拦截；
     // 启用自动恢复的客户端会保留输入、刷新记录并重新恢复原任务。持续 Redis 故障仍按降级处理。
-    const generationStatuses = await getChatGenerationStatuses({
+    const leaseState = await getChatGenerationLeaseState({
       sourceType,
       sourceId: resolvedSourceId,
-      chatIds: [chatId]
+      chatId
     });
     return {
       hasBeenRead: chat.hasBeenRead ?? false,
-      chatGenerateStatus: generationStatuses.get(chatId) ?? ChatGenerateStatusEnum.done
+      chatGenerateStatus: leaseState.status,
+      leaseToken: leaseState.token
     };
   };
 
@@ -196,7 +202,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     });
 
     return StreamNoNeedToBeResumeSchema.parse({
-      ...chat,
+      chatGenerateStatus: chat.chatGenerateStatus,
       hasBeenRead: true,
       records: {
         list,
@@ -235,7 +241,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
   };
 
-  const { chatGenerateStatus } = await findCurrentChat();
+  const { chatGenerateStatus, leaseToken } = await findCurrentChat();
 
   // Chat has been completed, no need to catch up history items and resume stream
   if (chatGenerateStatus !== ChatGenerateStatusEnum.generating) {
@@ -269,22 +275,114 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     res.end();
   });
 
-  const unavailableState = await getStreamResumeUnavailableState({
-    teamId,
-    sourceType,
-    sourceId: resolvedSourceId,
-    chatId
-  });
-
   writeResumePhase(res, StreamResumePhaseEnum.catchup);
 
-  if (unavailableState) {
-    writeResumeUnavailable(res, unavailableState);
+  const waitForCurrentRoundMirror = async (
+    initialLeaseToken?: string
+  ): Promise<
+    | { kind: 'ready'; leaseToken?: string }
+    | {
+        kind: 'unavailable';
+        state: NonNullable<Awaited<ReturnType<typeof getStreamResumeUnavailableState>>>;
+      }
+    | { kind: 'completed' }
+    | { kind: 'timeout' }
+  > => {
+    const startedAt = Date.now();
+    const deadlineAt = startedAt + getStreamResumeTtlSeconds() * 1000;
+    let currentLeaseToken = initialLeaseToken;
+    let lastPingAt = startedAt;
+
+    while (!isResponseClosed(res)) {
+      const [unavailableState, activeState] = await Promise.all([
+        getStreamResumeUnavailableState({
+          teamId,
+          sourceType,
+          sourceId: resolvedSourceId,
+          chatId
+        }),
+        getStreamResumeActiveState({
+          teamId,
+          sourceType,
+          sourceId: resolvedSourceId,
+          chatId
+        })
+      ]);
+
+      if (
+        unavailableState &&
+        (!unavailableState.token ||
+          !currentLeaseToken ||
+          unavailableState.token === currentLeaseToken)
+      ) {
+        return { kind: 'unavailable', state: unavailableState };
+      }
+
+      // 读侧核对镜像归属与当前生成租约一致；无 token 的旧格式状态沿用滚动升级兼容逻辑。
+      if (
+        !currentLeaseToken ||
+        (activeState && (!activeState.token || activeState.token === currentLeaseToken))
+      ) {
+        return { kind: 'ready', leaseToken: currentLeaseToken };
+      }
+
+      const now = Date.now();
+      const remainingMs = deadlineAt - now;
+      if (remainingMs <= 0) {
+        return { kind: 'timeout' };
+      }
+
+      if (now - lastPingAt >= resumeUnavailablePollIntervalMs) {
+        writeSseComment(res, 'ping');
+        lastPingAt = now;
+      }
+
+      const elapsedMs = now - startedAt;
+      const pollMs =
+        elapsedMs < 2000
+          ? resumeReadyInitialPollIntervalMs
+          : elapsedMs < 10_000
+            ? resumeReadyMidPollIntervalMs
+            : resumeUnavailablePollIntervalMs;
+      await delay(Math.min(pollMs, remainingMs));
+      if (isResponseClosed(res)) {
+        return { kind: 'timeout' };
+      }
+
+      const latestChat = await findCurrentChat();
+      if (latestChat.chatGenerateStatus !== ChatGenerateStatusEnum.generating) {
+        return { kind: 'completed' };
+      }
+      if (latestChat.leaseToken && latestChat.leaseToken !== currentLeaseToken) {
+        currentLeaseToken = latestChat.leaseToken;
+      }
+    }
+
+    return { kind: 'timeout' };
+  };
+
+  const mirrorState = await waitForCurrentRoundMirror(leaseToken);
+
+  if (mirrorState.kind === 'unavailable') {
+    writeResumeUnavailable(res, mirrorState.state);
     const completedChat = await waitForCompletedChat();
     if (completedChat) {
       writeSseEvent(res, StreamResumeCompletedEvent, JSON.stringify(completedChat));
     }
     writeSseEvent(res, 'done', '[DONE]');
+    res.end();
+    return;
+  }
+
+  if (mirrorState.kind === 'completed') {
+    await makeSureTheCompletedChatHasBeenRead();
+    writeSseEvent(res, StreamResumeCompletedEvent, JSON.stringify(await findCompletedChat()));
+    writeSseEvent(res, 'done', '[DONE]');
+    res.end();
+    return;
+  }
+
+  if (mirrorState.kind === 'timeout') {
     res.end();
     return;
   }
@@ -306,6 +404,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     sourceId: resolvedSourceId,
     chatId,
     cursor,
+    expectedLeaseToken: mirrorState.leaseToken,
     canReadModerationRecords
   });
 

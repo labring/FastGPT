@@ -1,5 +1,8 @@
 import { apiI18n } from '@/service/middleware/i18n';
-import { getChatGenerationStatuses } from '@fastgpt/service/core/chat/generationLease';
+import {
+  getChatGenerationLeaseState,
+  getChatGenerationStatuses
+} from '@fastgpt/service/core/chat/generationLease';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Call } from '@test/utils/request';
 import { getRedisRuntime } from '@fastgpt/dal/redis/runtime';
@@ -39,7 +42,8 @@ import {
 } from '@fastgpt/service/core/chat/resume';
 
 vi.mock('@fastgpt/service/core/chat/generationLease', () => ({
-  getChatGenerationStatuses: vi.fn()
+  getChatGenerationStatuses: vi.fn(),
+  getChatGenerationLeaseState: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/core/chat/chatSchema', () => ({
@@ -243,6 +247,12 @@ describe('stream resume api', () => {
     vi.mocked(getChatGenerationStatuses).mockResolvedValue(
       new Map([[chatId, ChatGenerateStatusEnum.done]])
     );
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(async (params) => {
+      const statuses = await getChatGenerationStatuses({ ...params, chatIds: [params.chatId] });
+      return {
+        status: statuses.get(params.chatId) ?? ChatGenerateStatusEnum.done
+      };
+    });
 
     const redis = getRedisRuntime().getCommandConnection() as any;
     await redis.flushdb();
@@ -430,9 +440,9 @@ describe('stream resume api', () => {
     const actual = await vi.importActual<
       typeof import('@fastgpt/service/core/chat/generationLease')
     >('@fastgpt/service/core/chat/generationLease');
-    vi.mocked(getChatGenerationStatuses)
-      .mockImplementation(actual.getChatGenerationStatuses)
-      .mockResolvedValueOnce(new Map([[chatId, ChatGenerateStatusEnum.generating]]));
+    vi.mocked(getChatGenerationLeaseState)
+      .mockImplementation(actual.getChatGenerationLeaseState)
+      .mockResolvedValueOnce({ status: ChatGenerateStatusEnum.generating });
     const read = vi
       .spyOn(ChatGenerationLeaseCache.prototype, 'getTokens')
       .mockRejectedValue(new Error('Redis lease read unavailable'));
@@ -1037,6 +1047,195 @@ describe('stream resume api', () => {
         pluginOutput: { answer: 'ok' }
       })
     ]);
+  });
+
+  it('waits for the current round mirror instead of replaying previous round cache while round 2 holds the lease during entry moderation', async () => {
+    vi.useFakeTimers();
+    const actualLease = await vi.importActual<
+      typeof import('@fastgpt/service/core/chat/generationLease')
+    >('@fastgpt/service/core/chat/generationLease');
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(
+      actualLease.getChatGenerationLeaseState
+    );
+    vi.mocked(MongoChat.findOne).mockImplementation(() =>
+      createFindOneResult({ hasBeenRead: false })
+    );
+
+    const redis = getRedisRuntime().getCommandConnection() as any;
+    const blockingRedis = {
+      on: vi.fn().mockReturnThis(),
+      call: vi.fn(async () => null),
+      quit: vi.fn(async () => 'OK'),
+      disconnect: vi.fn()
+    };
+    redis.duplicate = vi.fn(() => blockingRedis);
+    redis.call = vi.fn(async (command: string, key: string, start: string, end: string) => {
+      if (command === 'XRANGE') {
+        const entries = redis._storage.getStreamEntries(key) as StreamEntry[];
+        if (start === '-') return entries;
+        if (start === end) return entries.filter(([id]) => id === start);
+        if (start.startsWith('(')) {
+          const idx = entries.findIndex(([id]) => id === start.slice(1));
+          return entries.slice(idx + 1);
+        }
+        return entries;
+      }
+      throw new Error(`Unexpected redis command: ${command}`);
+    });
+
+    let releaseRound2: (() => Promise<void>) | undefined;
+    try {
+      // 第 1 轮已结束并保留 30s 缓存
+      const mirror1 = mirrorChatStream({
+        teamId,
+        ...appSource,
+        chatId,
+        ownerToken: 'round-1-token'
+      });
+      await mirror1.ready;
+      await mirror1.enqueueRaw('event: answer\ndata: {"text":"round-1-stale"}\n\n');
+      await mirror1.enqueueRaw('event: done\ndata: [DONE]\n\n');
+      await mirror1.flush();
+      await mirror1.shrinkTTLAfterComplete();
+
+      // 第 2 轮已抢占生成租约（例如正停留在入口审核），尚未创建本轮镜像
+      releaseRound2 = await actualLease.tryStartChatGenerationLease({
+        ...appSource,
+        chatId,
+        responseChatItemId: 'round-2-ai',
+        leaseToken: 'round-2-token'
+      });
+      expect(releaseRound2).toBeDefined();
+
+      const resumePromise = invokeStreamingHandler(
+        { teamId, appId, chatId },
+        { headers: { accept: 'text/event-stream' } }
+      );
+
+      // 推进首轮轮询：不应回放第 1 轮旧内容，也不应提前结束连接
+      await vi.advanceTimersByTimeAsync(150);
+
+      // 第 2 轮完成入口审核并创建同轮镜像、写出新帧与 [DONE]
+      const mirror2 = mirrorChatStream({
+        teamId,
+        ...appSource,
+        chatId,
+        ownerToken: 'round-2-token'
+      });
+      expect(await mirror2.ready).toBe(true);
+      await mirror2.enqueueRaw('event: answer\ndata: {"text":"round-2-fresh"}\n\n');
+      await mirror2.enqueueRaw('event: done\ndata: [DONE]\n\n');
+      await mirror2.flush();
+
+      await vi.advanceTimersByTimeAsync(150);
+      const { chunks, res } = await resumePromise;
+
+      const body = chunks.join('');
+      expect(body).toContain('round-2-fresh');
+      expect(body).toContain('data: [DONE]');
+      expect(body).not.toContain('round-1-stale');
+      expect(res.end).toHaveBeenCalledOnce();
+    } finally {
+      await releaseRound2?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not replay stale round 1 cache when round 2 mirror init fails, and pushes persisted round 2 result once lease ends', async () => {
+    resetStreamResumeMirrorGuardForTest();
+    vi.useFakeTimers();
+    const actualLease = await vi.importActual<
+      typeof import('@fastgpt/service/core/chat/generationLease')
+    >('@fastgpt/service/core/chat/generationLease');
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(
+      actualLease.getChatGenerationLeaseState
+    );
+    vi.mocked(MongoChat.findOne).mockImplementation(() =>
+      createFindOneResult({ hasBeenRead: false })
+    );
+    vi.mocked(MongoChat.updateOne).mockResolvedValue({ acknowledged: true } as any);
+    vi.mocked(getChatItems).mockResolvedValue({
+      histories: [
+        {
+          dataId: 'round-2-ai',
+          obj: ChatRoleEnum.AI,
+          value: [{ text: { content: 'round-2-persisted' } }],
+          time: new Date('2026-04-07T12:05:00.000Z')
+        }
+      ],
+      total: 1,
+      hasMorePrev: false,
+      hasMoreNext: false
+    } as any);
+
+    const redis = getRedisRuntime().getCommandConnection() as any;
+    redis.info = vi.fn().mockResolvedValue('used_memory:10\r\nmaxmemory:100\r\n');
+    const origEval = redis.eval.getMockImplementation();
+
+    let releaseRound2: (() => Promise<void>) | undefined;
+    try {
+      const mirror1 = mirrorChatStream({
+        teamId,
+        ...appSource,
+        chatId,
+        ownerToken: 'round-1-token'
+      });
+      await mirror1.ready;
+      await mirror1.enqueueRaw('event: answer\ndata: {"text":"round-1-stale"}\n\n');
+      await mirror1.enqueueRaw('event: done\ndata: [DONE]\n\n');
+      await mirror1.flush();
+      await mirror1.shrinkTTLAfterComplete();
+
+      releaseRound2 = await actualLease.tryStartChatGenerationLease({
+        ...appSource,
+        chatId,
+        responseChatItemId: 'round-2-ai',
+        leaseToken: 'round-2-token'
+      });
+      expect(releaseRound2).toBeDefined();
+
+      // 模拟第 2 轮镜像初始化失败（旧缓存仍残留在 Redis 中）
+      redis.eval.mockRejectedValueOnce(new Error('redis init failed'));
+      const evalCallsBeforeInit = redis.eval.mock.calls.length;
+      const mirror2 = await getStreamResumeMirror({
+        resumeRequestHeaderValue: 'true',
+        generationToken: 'round-2-token',
+        teamId,
+        ...appSource,
+        chatId
+      });
+      expect(mirror2).toBeUndefined();
+      expect(redis.eval.mock.calls.length).toBe(evalCallsBeforeInit + 1);
+
+      redis.call = vi.fn();
+      const resumePromise = invokeStreamingHandler(
+        { teamId, appId, chatId },
+        { headers: { accept: 'text/event-stream' } }
+      );
+
+      await vi.advanceTimersByTimeAsync(150);
+      expect(redis.call).not.toHaveBeenCalled();
+
+      // 第 2 轮落库结束并释放租约后，恢复接口应直接返回最终持久化结果
+      await releaseRound2?.();
+      releaseRound2 = undefined;
+
+      await vi.advanceTimersByTimeAsync(150);
+      const { chunks, res } = await resumePromise;
+
+      const body = chunks.join('');
+      expect(body).toContain(`event: ${StreamResumeCompletedEvent}`);
+      expect(body).toContain('round-2-persisted');
+      expect(body).toContain('data: [DONE]');
+      expect(body).not.toContain('round-1-stale');
+      expect(redis.call).not.toHaveBeenCalled();
+      expect(res.end).toHaveBeenCalledOnce();
+    } finally {
+      redis.eval.mockImplementation(origEval);
+      await releaseRound2?.();
+      resetStreamResumeMirrorGuardForTest();
+      vi.useRealTimers();
+    }
   });
 });
 

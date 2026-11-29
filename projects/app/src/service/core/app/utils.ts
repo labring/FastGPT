@@ -117,6 +117,9 @@ export const getScheduleTriggerApp = async () => {
         userContent,
         responseChatItemId
       });
+      if (preparedRound.stopped) {
+        return;
+      }
 
       const saveChatRound = async ({
         error,

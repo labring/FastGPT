@@ -62,7 +62,8 @@ export const StreamResumeParamsSchema = z.object({
 export type StreamResumeParams = z.infer<typeof StreamResumeParamsSchema>;
 
 export const StreamResumeUnavailableStateSchema = z.object({
-  reason: z.string().min(1)
+  reason: z.string().min(1),
+  token: z.string().min(1).optional()
 });
 export type StreamResumeUnavailableState = z.infer<typeof StreamResumeUnavailableStateSchema>;
 
@@ -225,23 +226,31 @@ export class StreamResumeCache {
   getMemoryInfo = () => this.redis.getMemoryInfo();
 
   /** 创建一个带轮次归属校验的顺序写入镜像；Redis 写入失败只记录日志并保持后续 flush 可完成。 */
-  createMirror(params: StreamResumeParams) {
+  createMirror(params: StreamResumeParams, options?: { ownerToken?: string }) {
     const parsedParams = this.parseParams(params);
     const keys = this.getKeys(parsedParams);
-    const ownerToken = randomUUID();
+    const ownerToken = options?.ownerToken || randomUUID();
     const ownerTokenMarker = this.getOwnerTokenMarker(ownerToken);
-    const ready: Promise<void> = this.initMirror({ keys, ownerToken }).catch((error) => {
-      this.logger.error('Failed to clear stream resume redis keys before mirror', {
-        params: parsedParams,
-        error
+    let initialized = false;
+    const ready: Promise<boolean> = this.initMirror({ keys, ownerToken })
+      .then(() => {
+        initialized = true;
+        return true;
+      })
+      .catch((error) => {
+        this.logger.error('Failed to clear stream resume redis keys before mirror', {
+          params: parsedParams,
+          error
+        });
+        return false;
       });
-    });
-    let queue: Promise<void> = ready;
+    let queue: Promise<void> = ready.then(() => undefined);
     let lastTouchedAt = 0;
 
     const enqueueRaw = (raw: string) => {
       queue = queue
         .then(async () => {
+          if (!initialized) return;
           const now = Date.now();
           const shouldTouch =
             lastTouchedAt === 0 || now - lastTouchedAt >= this.parsedTtlTouchIntervalMs;
@@ -274,6 +283,7 @@ export class StreamResumeCache {
     const touch = () => {
       queue = queue
         .then(async () => {
+          if (!initialized) return;
           await this.redis.evalScript({
             script: TOUCH_STREAM_MIRROR_SCRIPT,
             keys: [keys.keyOfActive, keys.keyOfStream],
@@ -304,6 +314,7 @@ export class StreamResumeCache {
         await queue;
       },
       shrinkTTLAfterComplete: async () => {
+        if (!(await ready)) return;
         try {
           await this.redis.evalScript({
             script: SHRINK_STREAM_MIRROR_TTL_SCRIPT,

@@ -23,6 +23,51 @@ const LeaseValueSchema = z.object({
 export const CHAT_GENERATION_LEASE_TTL_MS = 60 * 1000;
 export const CHAT_GENERATION_LEASE_RENEW_INTERVAL_MS = 10 * 1000;
 
+/** 从租约值中提取轮次 token；兼容 JSON 结构与旧版纯字符串租约。 */
+export const parseChatGenerationLeaseToken = (
+  rawToken: string | null | undefined
+): string | undefined => {
+  if (!rawToken) return undefined;
+  try {
+    const parsed = LeaseValueSchema.safeParse(JSON.parse(rawToken));
+    if (parsed.success) return parsed.data.token;
+  } catch {
+    // 兼容旧版纯字符串 token lease
+  }
+  return rawToken;
+};
+
+/**
+ * 读取单个会话的当前生成状态与轮次 token，供续流恢复接口核对镜像归属。
+ * 读取异常默认回退为空闲；fallbackOnError=false 时透传异常。
+ */
+export const getChatGenerationLeaseState = async ({
+  sourceType,
+  sourceId,
+  chatId,
+  fallbackOnError = true
+}: ChatGenerationLeaseParams & {
+  fallbackOnError?: boolean;
+}): Promise<{ status: ChatGenerateStatusEnum; token?: string }> => {
+  const tokens = await generationLeaseCache
+    .getTokens({ sourceType, sourceId, chatIds: [chatId] })
+    .catch((error) => {
+      if (!fallbackOnError) throw error;
+      logger.warn('Chat generation lease state read failed; treating chat as idle', {
+        sourceType,
+        sourceId,
+        chatId,
+        error
+      });
+      return [];
+    });
+  const token = parseChatGenerationLeaseToken(tokens[0]);
+  return {
+    status: token ? ChatGenerateStatusEnum.generating : ChatGenerateStatusEnum.done,
+    token
+  };
+};
+
 /**
  * 按 chatId 批量读取同一资源下的运行状态，供列表、轮询与恢复共用。
  * 去重后一次 MGET，空列表不访问 Redis；仅读到非空 lease 时为运行中，缺失为空闲。
@@ -71,7 +116,12 @@ export const getChatGenerationStatuses = async ({
  * token 比较仅保护续租和释放，不提供上述跨轮写入隔离，不能据此保证 Redis 故障期间的同会话互斥。
  */
 export const tryStartChatGenerationLease = async (
-  params: ChatGenerationLeaseParams & { responseChatItemId?: string; reusePreviousAi?: boolean }
+  params: ChatGenerationLeaseParams & {
+    responseChatItemId?: string;
+    reusePreviousAi?: boolean;
+    /** 可选传入本轮租约标识，供流恢复镜像绑定同一轮次。 */
+    leaseToken?: string;
+  }
 ): Promise<(() => Promise<void>) | undefined> => {
   // 普通新轮使用已有消息 ID；交互续跑的最终 ID 需在持锁后查询，恢复时应刷新并复用最新 AI。
   const recovery = params.reusePreviousAi
@@ -79,8 +129,9 @@ export const tryStartChatGenerationLease = async (
     : params.responseChatItemId
       ? { responseChatItemId: params.responseChatItemId }
       : undefined;
-  // 随机 token 仍只用于区分租约所有者和比较续租/释放，不作为业务恢复 ID。
-  const token = recovery ? JSON.stringify({ token: randomUUID(), recovery }) : randomUUID();
+  // 随机 token 用于区分租约所有者并绑定同轮恢复流，不写入业务持久化数据。
+  const leaseToken = params.leaseToken || randomUUID();
+  const token = recovery ? JSON.stringify({ token: leaseToken, recovery }) : leaseToken;
   const acquisition = await generationLeaseCache
     .tryAcquire({
       params,
