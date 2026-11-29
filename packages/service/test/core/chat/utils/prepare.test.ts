@@ -199,6 +199,60 @@ describe('prepare chat round', () => {
     }
   });
 
+  it('aborts entry moderation immediately on stop and preserves the stop signal for downstream workflow execution', async () => {
+    const entryModerationMod = await import('@fastgpt/service/core/plugin/moderation/entry');
+    const params = createPreChatRoundParams(
+      { chatId: 'stop-during-entry-moderation-chat' },
+      { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
+    );
+    const moderationStarted = Promise.withResolvers<AbortSignal | undefined>();
+    const moderationSpy = vi
+      .spyOn(entryModerationMod, 'checkEntryModeration')
+      .mockImplementationOnce(async ({ signal }) => {
+        moderationStarted.resolve(signal);
+        await new Promise<void>((resolve) => {
+          if (signal?.aborted) {
+            resolve();
+            return;
+          }
+          signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+      });
+
+    let prepared: Awaited<ReturnType<typeof preChatRound>> | undefined;
+    try {
+      const preparePromise = preChatRound(params);
+      const entrySignal = await moderationStarted.promise;
+      expect(entrySignal).toBeInstanceOf(AbortSignal);
+      expect(entrySignal?.aborted).toBe(false);
+
+      await setAgentRuntimeStop({
+        sourceType: params.sourceType,
+        sourceId: params.sourceId,
+        chatId: params.chatId!
+      });
+      expect(entrySignal?.aborted).toBe(true);
+
+      prepared = await preparePromise;
+      expect(prepared.titleGeneration).toBeUndefined();
+
+      const downstreamController = await createChatStopController({
+        sourceType: params.sourceType,
+        sourceId: params.sourceId,
+        chatId: prepared.chatId
+      });
+      try {
+        expect(downstreamController.checkIsStopping()).toBe(true);
+        expect(downstreamController.stopSignal.aborted).toBe(true);
+      } finally {
+        await downstreamController.cleanup();
+      }
+    } finally {
+      moderationSpy.mockRestore();
+      await prepared?.releaseGenerationLease?.();
+    }
+  });
+
   it('should generate responseChatItemId when client does not provide one', async () => {
     const params = createPreChatRoundParams(
       {

@@ -562,6 +562,29 @@ describe('worker/function', () => {
       callerController.abort();
       expect(capturedSignal?.aborted).toBe(true);
     });
+
+    it('在 worker 解析阶段收到停止信号时立即拒绝并脱钩，不阻塞调用方', async () => {
+      const pendingWorker = Promise.withResolvers<{ rawText: string }>();
+      mockRun.mockReturnValueOnce(pendingWorker.promise);
+      const callerController = new AbortController();
+
+      const promise = readRawContentFromSource({
+        source: {
+          kind: 's3',
+          sizeBytes: 10,
+          metadata: { filename: 'slow.pdf', extension: 'pdf' },
+          materialize: vi.fn()
+        },
+        signal: callerController.signal
+      });
+
+      callerController.abort(new Error('stopped during worker parse'));
+      await expect(promise).rejects.toThrow('stopped during worker parse');
+
+      // 迟到的 worker 失败不会导致未处理拒绝。
+      pendingWorker.reject(new Error('late worker failure'));
+      await Promise.resolve();
+    });
   });
 
   describe('htmlToMarkdown', () => {

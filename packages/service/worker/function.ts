@@ -3,6 +3,7 @@ import { getWorkerController, WorkerNameEnum } from './utils';
 import type { ReadFileResponse } from './readFile/type';
 import { isTestEnv } from '@fastgpt/global/common/system/constants';
 import { getAbortError, throwIfAborted } from '@fastgpt/global/common/system/utils';
+import { raceWithAbortSignal } from '../common/system/abort';
 import { uploadImage2S3Bucket } from '../common/s3/utils';
 import { createOpaqueS3Filename } from '../common/s3/opaqueKey';
 import { normalizeMimeType, resolveMimeExtension, resolveMimeType } from '../common/s3/utils/mime';
@@ -155,7 +156,7 @@ export const readRawContentFromSource = ({
       : getUnknownFileParseBaseMemoryBytes();
   })();
 
-  return getReadFileWorker().run(
+  const runPromise = getReadFileWorker().run(
     {
       extension: initialExtension,
       encoding: source.metadata.encoding ?? '',
@@ -227,6 +228,19 @@ export const readRawContentFromSource = ({
       }
     }
   );
+
+  if (!callerSignal) {
+    return runPromise;
+  }
+
+  // 下载完成后进入 worker 排队/线程解析阶段仍需响应调用方停止，及时脱钩并托管后台迟到拒绝。
+  void runPromise.catch(() => undefined);
+  return raceWithAbortSignal(runPromise, callerSignal).then((result) => {
+    if (result.aborted) {
+      throw getAbortError(callerSignal);
+    }
+    return result.value;
+  });
 };
 
 export const readRawContentFromBuffer = (props: {

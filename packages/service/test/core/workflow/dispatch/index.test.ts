@@ -4,7 +4,11 @@ import * as secretUtils from '@fastgpt/service/common/secret/utils';
 import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import { WorkflowStopSignalCache } from '@fastgpt/dal/redis/caches/workflowStopSignal';
 import { setAgentRuntimeStop, shouldWorkflowStop } from '@fastgpt/service/core/chat/stop';
-import { ChatSourceTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatFileTypeEnum,
+  ChatSourceTypeEnum,
+  ChatRoleEnum
+} from '@fastgpt/global/core/chat/constants';
 import {
   createTestWorkflowDispatch,
   createTestVariableContext
@@ -32,6 +36,7 @@ import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
   VARIABLE_NODE_ID,
+  VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -3432,5 +3437,91 @@ describe('Workflow stop grace period and orphan write fencing', () => {
     } finally {
       callbackMap[FlowNodeTypeEnum.tool] = originalTool;
     }
+  });
+
+  it('preserves configured store variables when dispatchWorkFlow stops before initialization', async () => {
+    const chatId = `early-stop-vars-${Date.now()}`;
+    const sourceId = '67e0d5535c02d1d5cdede721';
+    const file = { key: 'chat/app/brief.pdf', name: 'brief.pdf', type: ChatFileTypeEnum.document };
+    await setAgentRuntimeStop({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId
+    });
+
+    const result = await dispatchWorkFlow({
+      apiVersion: 'v2',
+      mode: 'chat',
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        name: 'early stop variable preservation',
+        teamId: '654a4107c32f3bf5f998452f',
+        tmbId: '65ab7007462ada7dbb899948'
+      },
+      runningUserInfo: {
+        teamId: '654a4107c32f3bf5f998452f',
+        tmbId: '65ab7007462ada7dbb899948'
+      },
+      uid: 'early-stop-uid',
+      chatId,
+      responseChatItemId: 'early-stop-response',
+      histories: [],
+      query: [],
+      variables: {
+        customer: 'alice',
+        secretToken: 'raw-password',
+        docs: [file],
+        ephemeralExtra: 'ignored'
+      },
+      chatConfig: {
+        variables: [
+          {
+            key: 'customer',
+            type: VariableInputEnum.input,
+            valueType: WorkflowIOValueTypeEnum.string
+          } as any,
+          {
+            key: 'secretToken',
+            type: VariableInputEnum.password
+          } as any,
+          {
+            key: 'docs',
+            type: VariableInputEnum.file,
+            maxFiles: 3
+          } as any
+        ]
+      },
+      runtimeNodes: [{ ...createNode('entry', FlowNodeTypeEnum.textEditor), isEntry: true }],
+      runtimeEdges: [],
+      maxFileAmount: 5,
+      maxBytesPerFile: 1024 * 1024,
+      resourceContext: {} as any,
+      nodeResponseWriteConfig: { persistToDb: false, retainInMemory: false },
+      stream: false,
+      usageId: 'early-stop-usage'
+    } as any);
+
+    expect(result.stopped).toBe(true);
+    expect(result[DispatchNodeResponseKeyEnum.runTimes]).toBe(0);
+    expect(result[DispatchNodeResponseKeyEnum.newVariables]).toMatchObject({
+      customer: 'alice',
+      docs: [file],
+      secretToken: { secret: expect.any(String) }
+    });
+    expect(result[DispatchNodeResponseKeyEnum.newVariables]).not.toHaveProperty('ephemeralExtra');
+    expect(JSON.stringify(result[DispatchNodeResponseKeyEnum.newVariables])).not.toContain(
+      'raw-password'
+    );
+    expect(
+      secretUtils.anyValueDecrypt(result[DispatchNodeResponseKeyEnum.newVariables]?.secretToken)
+    ).toBe('raw-password');
+    expect(
+      await shouldWorkflowStop({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId,
+        chatId
+      })
+    ).toBe(false);
   });
 });

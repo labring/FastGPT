@@ -210,6 +210,7 @@ export const mirrorChatStream = (params: StreamResumeRedisKeysParams) => {
 
   return {
     ...getStreamResumeRedisKeys(params),
+    ready: mirror.ready,
     enqueueRaw: (chunk: string | Buffer | Uint8Array, encoding?: BufferEncoding) =>
       mirror.enqueueRaw(chunkToString(chunk, encoding)),
     touch: mirror.touch,
@@ -256,7 +257,10 @@ export const getStreamResumeMirror = async ({
     return;
   }
 
-  return mirrorChatStream(params);
+  const mirror = mirrorChatStream(params);
+  // 等待本轮镜像初始化与 owner token 落盘后再进入执行，确保上一轮不会在释锁后反超覆盖本轮归属。
+  await mirror.ready;
+  return mirror;
 };
 
 type RedisStreamFields = Record<string, string>;

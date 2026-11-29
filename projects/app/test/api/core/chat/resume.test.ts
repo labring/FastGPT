@@ -1058,7 +1058,7 @@ describe('stream resume helpers', () => {
     vi.useFakeTimers();
     try {
       const redis = getRedisRuntime().getCommandConnection() as any;
-      redis.del.mockClear?.();
+      redis.eval.mockClear?.();
 
       const mirror = mirrorChatStream({
         teamId,
@@ -1073,45 +1073,34 @@ describe('stream resume helpers', () => {
 
       const keys = getStreamResumeRedisKeys({ teamId, ...appSource, chatId });
       const rawStream = `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`;
+      const rawActive = `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`;
 
-      expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfUnavailable}`);
-      expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`);
-      expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`);
-      expect(redis.call).toHaveBeenNthCalledWith(
-        1,
-        'XADD',
-        rawStream,
-        '*',
-        'raw',
-        'event: answer\n'
+      expect(redis._storage.getStreamEntries(rawStream).map(([, fields]: any) => fields)).toEqual([
+        ['raw', 'event: answer\n'],
+        ['raw', 'data: hello\n\n']
+      ]);
+      const activeAfterFirst = JSON.parse((await redis.get(rawActive)) ?? '{}');
+      expect(activeAfterFirst).toEqual({
+        updatedAt: expect.any(Number),
+        token: expect.any(String)
+      });
+      // 第 1 次写入触发 touch（args[2]='1'），紧邻的第 2 次写入被节流（args[2]='0'）
+      const appendCalls = redis.eval.mock.calls.filter(([script]: [string]) =>
+        script.includes('redis.call("XADD", KEYS[2]')
       );
-      expect(redis.call).toHaveBeenNthCalledWith(
-        2,
-        'XADD',
-        rawStream,
-        '*',
-        'raw',
-        'data: hello\n\n'
-      );
-
-      expect(redis.expire).toHaveBeenCalledWith(
-        `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`,
-        getStreamResumeTtlSeconds()
-      );
-      expect(redis.expire).toHaveBeenCalledTimes(1);
-      expect(redis.set).toHaveBeenCalledWith(
-        `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`,
-        expect.stringMatching(/^\{"updatedAt":\d+\}$/),
-        'PX',
-        getStreamResumeTtlSeconds() * 1000
-      );
+      expect(appendCalls).toHaveLength(2);
+      expect(appendCalls[0]?.[6]).toBe('1');
+      expect(appendCalls[1]?.[6]).toBe('0');
 
       vi.advanceTimersByTime(STREAM_RESUME_TTL_TOUCH_INTERVAL_MS);
       await mirror.enqueueRaw('event: done\ndata: [DONE]\n\n');
       await mirror.flush();
 
-      expect(redis.expire).toHaveBeenCalledTimes(2);
-      expect(redis.set).toHaveBeenCalledTimes(2);
+      const appendCallsAfterTick = redis.eval.mock.calls.filter(([script]: [string]) =>
+        script.includes('redis.call("XADD", KEYS[2]')
+      );
+      expect(appendCallsAfterTick).toHaveLength(3);
+      expect(appendCallsAfterTick[2]?.[6]).toBe('1');
     } finally {
       vi.useRealTimers();
     }
@@ -1120,32 +1109,26 @@ describe('stream resume helpers', () => {
   it('should set short ttl after shrinkTTLAfterComplete', async () => {
     const redis = getRedisRuntime().getCommandConnection() as any;
     const keys = getStreamResumeRedisKeys({ teamId, ...appSource, chatId });
+    const rawStream = `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`;
+    const rawActive = `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`;
     const mirror = mirrorChatStream({ teamId, ...appSource, chatId });
     await mirror.enqueueRaw('data: x\n\n');
     await mirror.flush();
-    redis.expire.mockClear?.();
     await mirror.shrinkTTLAfterComplete();
-    expect(redis.expire).toHaveBeenCalledWith(
-      `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`,
-      getStreamResumePostCompleteTtlSeconds()
-    );
-    expect(redis.expire).toHaveBeenCalledWith(
-      `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`,
-      getStreamResumePostCompleteTtlSeconds()
-    );
-    expect(redis.expire).toHaveBeenCalledTimes(2);
+    expect(await redis.ttl(rawStream)).toBeLessThanOrEqual(getStreamResumePostCompleteTtlSeconds());
+    expect(await redis.ttl(rawActive)).toBeLessThanOrEqual(getStreamResumePostCompleteTtlSeconds());
   });
 
   it('should clear old redis mirror when mirror starts (before first chunk)', async () => {
     const redis = getRedisRuntime().getCommandConnection() as any;
-    redis.del.mockClear?.();
     const { keyOfStream } = getStreamResumeRedisKeys({
       teamId,
       ...appSource,
       chatId
     });
+    const rawStream = `${FASTGPT_REDIS_PREFIX}${keyOfStream}`;
 
-    await redis.set(`${FASTGPT_REDIS_PREFIX}${keyOfStream}`, 'legacy');
+    await redis.set(rawStream, 'legacy');
 
     const mirror = mirrorChatStream({
       teamId,
@@ -1155,22 +1138,12 @@ describe('stream resume helpers', () => {
 
     await mirror.flush();
 
-    expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keyOfStream}`);
-    expect(redis.del).toHaveBeenCalledWith(
-      `${FASTGPT_REDIS_PREFIX}${
-        getStreamResumeRedisKeys({
-          teamId,
-          ...appSource,
-          chatId
-        }).keyOfActive
-      }`
-    );
-    expect(await redis.get(`${FASTGPT_REDIS_PREFIX}${keyOfStream}`)).toBeFalsy();
+    expect(await redis.get(rawStream)).toBeFalsy();
+    expect(redis._storage.getStreamEntries(rawStream)).toEqual([]);
   });
 
   it('should continue mirroring chunks after the original response is already closed', async () => {
     const redis = getRedisRuntime().getCommandConnection() as any;
-    redis.del.mockClear?.();
 
     const mirror = mirrorChatStream({
       teamId,
@@ -1186,11 +1159,60 @@ describe('stream resume helpers', () => {
     const keys = getStreamResumeRedisKeys({ teamId, ...appSource, chatId });
     const rawStream = `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`;
 
-    expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfUnavailable}`);
-    expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`);
-    expect(redis.del).toHaveBeenCalledWith(`${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`);
-    expect(redis.call).toHaveBeenNthCalledWith(1, 'XADD', rawStream, '*', 'raw', 'event: answer\n');
-    expect(redis.call).toHaveBeenNthCalledWith(2, 'XADD', rawStream, '*', 'raw', 'data: hello\n\n');
+    expect(redis._storage.getStreamEntries(rawStream).map(([, fields]: any) => fields)).toEqual([
+      ['raw', 'event: answer\n'],
+      ['raw', 'data: hello\n\n']
+    ]);
+  });
+
+  it('blocks a delayed previous round from appending DONE or shrinking TTL into an immediate follow-up round', async () => {
+    const redis = getRedisRuntime().getCommandConnection() as any;
+    const keys = getStreamResumeRedisKeys({ teamId, ...appSource, chatId });
+    const rawStream = `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`;
+    const rawActive = `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`;
+
+    const mirrorA = mirrorChatStream({ teamId, ...appSource, chatId });
+    await mirrorA.ready;
+
+    // 模拟 A 的写入队列被 Redis 延迟，期间 B 已立即开始并写入首帧。
+    const origEval = redis.eval.getMockImplementation();
+    const releaseDelayedA = Promise.withResolvers<void>();
+    const aWriteStarted = Promise.withResolvers<void>();
+    let delayOnce = true;
+    redis.eval.mockImplementation(async (script: string, numberOfKeys: number, ...args: any[]) => {
+      if (
+        delayOnce &&
+        script.includes('redis.call("XADD", KEYS[2]') &&
+        args[3] === 'data: [DONE]\n\n'
+      ) {
+        delayOnce = false;
+        aWriteStarted.resolve();
+        await releaseDelayedA.promise;
+      }
+      return origEval(script, numberOfKeys, ...args);
+    });
+
+    try {
+      const aDonePromise = mirrorA.enqueueRaw('data: [DONE]\n\n');
+      await aWriteStarted.promise;
+
+      const mirrorB = mirrorChatStream({ teamId, ...appSource, chatId });
+      await mirrorB.ready;
+      await mirrorB.enqueueRaw('data: B-first\n\n');
+      await mirrorB.flush();
+
+      releaseDelayedA.resolve();
+      await aDonePromise;
+      await mirrorA.shrinkTTLAfterComplete();
+
+      expect(redis._storage.getStreamEntries(rawStream).map(([, fields]: any) => fields)).toEqual([
+        ['raw', 'data: B-first\n\n']
+      ]);
+      expect(await redis.ttl(rawStream)).toBeGreaterThan(getStreamResumePostCompleteTtlSeconds());
+      expect(await redis.ttl(rawActive)).toBeGreaterThan(getStreamResumePostCompleteTtlSeconds());
+    } finally {
+      redis.eval.mockImplementation(origEval);
+    }
   });
 
   it('uses the fixed system defaults for stream recovery', () => {

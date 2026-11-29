@@ -1,5 +1,5 @@
 import { createChatStopController } from '../../chat/stop';
-import { createPollingAbortSignal } from '../../../common/system/abort';
+import { createPollingAbortSignal, isStopRequested } from '../../../common/system/abort';
 import { markProfileError, profileStage } from '../../../common/profiling';
 import { appendWorkflowInteractiveValue } from '@fastgpt/global/core/workflow/runtime/utils';
 
@@ -25,7 +25,7 @@ import { addPreviewUrlToChatItems } from '../../chat/utils';
 import { observeWorkflowRun } from '../metrics';
 import { withActiveSpan } from '../../../common/tracing';
 import { onWorkflowEnd, onWorkflowStart } from '../../../common/langfuse/workflow';
-import { getWorkflowContext, isWorkflowStopping, runWithContext } from './context';
+import { getWorkflowContext, runWithContext } from './context';
 import { WorkflowMemoryContext } from './context/memory';
 import { createClientAbortTracker } from './utils/clientAbort';
 import type { IncomingMessage } from 'node:http';
@@ -175,7 +175,11 @@ export async function dispatchWorkFlow({
         [DispatchNodeResponseKeyEnum.runTimes]: 0,
         [DispatchNodeResponseKeyEnum.assistantResponses]: [],
         [DispatchNodeResponseKeyEnum.toolResponse]: null,
-        [DispatchNodeResponseKeyEnum.newVariables]: {},
+        [DispatchNodeResponseKeyEnum.newVariables]: WorkflowVariableState.toInitialStoreRecord({
+          variablesConfig: data.chatConfig?.variables,
+          inputVariables: variables,
+          maxFileAmount
+        }),
         workflowRuntimeSummary: createWorkflowRuntimeSummary(),
         durationSeconds: 0,
         stopped: true
@@ -384,31 +388,23 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
   const context = getWorkflowContext();
   // 进入子工作流调度器时向父节点的追踪器登记，动态标记父节点为非叶子，避免父层提前脱钩。
   const exitParentScheduler = context.childSchedulerTracker?.enter();
-  // 兼容仅传入 checkIsStopping 的单测或内部调用，统一桥接为可监听的 AbortSignal。
+  // 兼容仅传入 checkIsStopping 的单测或内部调用，统一桥接为可监听的 AbortSignal；
+  // 桥接信号直接交给本层 Queue 与节点作用域，不在此处 getChildContext 克隆调用方的 runtimeControl。
   const { signal: bridgedSignal, cleanup: cleanupStopSignalBridge } = createPollingAbortSignal({
     stopSignal: context.stopSignal,
     checkIsStopping: context.checkIsStopping
   });
-  // 本层工作流隔离父节点的 childSchedulerTracker，避免内部节点误增父节点计数。
-  const needsChildContext =
-    bridgedSignal !== context.stopSignal || Boolean(context.childSchedulerTracker);
-  const runContext = needsChildContext
-    ? context.getChildContext({
-        stopSignal: bridgedSignal,
-        childSchedulerTracker: undefined
-      })
-    : context;
 
-  const executeRunWorkflow = async (): Promise<DispatchFlowResponse> => {
-    // 上层已准备本次运行的变量与独立响应 Scope；runtime 只消费完整 Context。
-    const { variableContext, nodeResponseSink, runtimeControl, workflowStreamResponse } =
-      getWorkflowContext();
-    const { workflowRuntimeSummary } = nodeResponseSink;
+  // 上层已准备本次运行的变量与独立响应 Scope；runtime 只消费完整 Context。
+  const { variableContext, nodeResponseSink, runtimeControl, workflowStreamResponse } = context;
+  const { workflowRuntimeSummary } = nodeResponseSink;
 
-    // 计算当前工作流深度
-    const previousWorkflowDispatchDeep = runtimeControl.workflowDispatchDeep;
-    const currentWorkflowDispatchDeep = previousWorkflowDispatchDeep + 1;
-    runtimeControl.workflowDispatchDeep = currentWorkflowDispatchDeep;
+  // 计算当前工作流深度
+  const previousWorkflowDispatchDeep = runtimeControl.workflowDispatchDeep;
+  const currentWorkflowDispatchDeep = previousWorkflowDispatchDeep + 1;
+  runtimeControl.workflowDispatchDeep = currentWorkflowDispatchDeep;
+
+  try {
     if (currentWorkflowDispatchDeep > 20) {
       runtimeControl.workflowDispatchDeep = previousWorkflowDispatchDeep;
       return {
@@ -431,7 +427,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
 
     const isRootRuntime = currentWorkflowDispatchDeep === 1;
 
-    return observeWorkflowRun(
+    return await observeWorkflowRun(
       {
         mode: runtimeControl.mode,
         isRoot: isRootRuntime
@@ -503,6 +499,7 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
                   data,
                   resolve,
                   workflowRuntimeSummary,
+                  stopSignal: bridgedSignal,
                   defaultSkipNodeQueue:
                     data.lastInteractive?.skipNodeQueue || data.defaultSkipNodeQueue
                 });
@@ -517,9 +514,13 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
                 });
               });
 
+              const isStoppingNow = isStopRequested({
+                stopSignal: bridgedSignal,
+                checkIsStopping: context.checkIsStopping
+              });
               // Get interactive node response.
               const interactiveResult = (() => {
-                if (!isWorkflowStopping() && workflowQueue.nodeInteractiveResponse) {
+                if (!isStoppingNow && workflowQueue.nodeInteractiveResponse) {
                   const interactiveAssistant = workflowQueue.handleInteractiveResult({
                     entryNodeIds: workflowQueue.nodeInteractiveResponse.entryNodeIds,
                     interactiveResponse: workflowQueue.nodeInteractiveResponse.interactiveResponse,
@@ -590,19 +591,11 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
       {
         getRunTimes: (result) => result[DispatchNodeResponseKeyEnum.runTimes]
       }
-    ).finally(() => {
-      if (runtimeControl.workflowDispatchDeep === currentWorkflowDispatchDeep) {
-        runtimeControl.workflowDispatchDeep = previousWorkflowDispatchDeep;
-      }
-    });
-  };
-
-  try {
-    if (runContext !== context) {
-      return await runWithContext(runContext, executeRunWorkflow);
-    }
-    return await executeRunWorkflow();
+    );
   } finally {
+    if (runtimeControl.workflowDispatchDeep === currentWorkflowDispatchDeep) {
+      runtimeControl.workflowDispatchDeep = previousWorkflowDispatchDeep;
+    }
     cleanupStopSignalBridge();
     exitParentScheduler?.();
   }

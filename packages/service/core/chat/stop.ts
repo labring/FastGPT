@@ -101,12 +101,18 @@ export const createChatStopController = async (params: WorkflowStatusParams) => 
     localStopEmitter.once(statusKey, markStopping);
   }
 
+  const dispose = () => {
+    disposed = true;
+    stopPolling();
+  };
+
   return {
     checkIsStopping: () => stopping,
     stopSignal: abortController.signal,
+    /** 仅停止当前监听器，不清理 Redis 停止标记，供准备阶段向执行阶段交接停止意图。 */
+    dispose,
     cleanup: () => {
-      disposed = true;
-      stopPolling();
+      dispose();
       cleanupPromise ??= delAgentRuntimeStopSign(params);
       return cleanupPromise;
     }

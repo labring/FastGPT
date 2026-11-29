@@ -211,6 +211,43 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
     private readonly closedRef: { current: boolean } = { current: false }
   ) {}
 
+  /**
+   * 同步计算配置变量的初始可存储快照（不含运行态系统变量、外部变量与未声明输入）。
+   * 用于工作流在初始化前因主动停止提前返回时，保留原有持久化变量且不把明文密码/运行态 URL 直接落库。
+   */
+  static toInitialStoreRecord({
+    variablesConfig = [],
+    inputVariables = {},
+    checkpointVariables,
+    maxFileAmount = getWorkflowFileContext()?.limits.maxFileAmount ??
+      DEFAULT_VARIABLE_FILE_INPUT_MAX_FILES
+  }: Pick<
+    WorkflowVariableStateCreateProps,
+    'variablesConfig' | 'inputVariables' | 'checkpointVariables' | 'maxFileAmount'
+  >): Record<string, unknown> {
+    const state = new WorkflowVariableState(new Map(), new Map());
+    const result: Record<string, unknown> = {};
+
+    for (const item of variablesConfig) {
+      const config: WorkflowVariableRuntimeConfig = {
+        ...item,
+        maxFiles: getModuleFileAmountLimit({
+          userMaxFileAmount: maxFileAmount,
+          moduleMaxFileAmount: item.maxFiles,
+          defaultModuleMaxFileAmount: DEFAULT_VARIABLE_FILE_INPUT_MAX_FILES
+        })
+      };
+      const value = getVariableInputValue({
+        variables: inputVariables,
+        item: config,
+        checkpointVariables
+      });
+      result[config.key] = state.formatConfiguredStoreValue(config, value).storeValue;
+    }
+
+    return result;
+  }
+
   /** 创建完整变量状态，包含用户全局变量、系统变量和运行时临时变量。 */
   static async create({
     timezone,
@@ -392,12 +429,8 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
     this.closedRef.current = true;
   }
 
-  /** 根据变量配置初始化单个用户变量，并完成特殊类型的 store/runtime 转换。 */
-  private async initConfiguredVariable(
-    config: WorkflowVariableRuntimeConfig,
-    value: unknown,
-    resolveInputFile?: (file: ChatFileStoreValue) => Promise<string | undefined>
-  ) {
+  /** 同步计算单个配置变量的存储形态（与运行态解耦，供初始化与未运行停止复用）。 */
+  private formatConfiguredStoreValue(config: WorkflowVariableRuntimeConfig, value: unknown) {
     if (config.type === VariableInputEnum.file) {
       const storeValue = Array.isArray(value)
         ? this.runtimeFileValueToStoreValue(
@@ -407,6 +440,33 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
             )
           )
         : [];
+      return { storeValue, runtimeValue: undefined as unknown };
+    }
+
+    if (config.type === VariableInputEnum.password) {
+      const runtimeValue = anyValueDecrypt(value);
+      const storeValue =
+        typeof runtimeValue === 'string'
+          ? {
+              secret: encryptSecret(runtimeValue)
+            }
+          : value;
+      return { storeValue, runtimeValue };
+    }
+
+    const runtimeValue = valueTypeFormat(value, config.valueType);
+    return { storeValue: runtimeValue, runtimeValue };
+  }
+
+  /** 根据变量配置初始化单个用户变量，并完成特殊类型的 store/runtime 转换。 */
+  private async initConfiguredVariable(
+    config: WorkflowVariableRuntimeConfig,
+    value: unknown,
+    resolveInputFile?: (file: ChatFileStoreValue) => Promise<string | undefined>
+  ) {
+    const formatted = this.formatConfiguredStoreValue(config, value);
+    if (config.type === VariableInputEnum.file) {
+      const storeValue = formatted.storeValue as ChatFileStoreValue[];
       const runtimeValue = await fileStoreValuesToRuntimeUrls({
         files: storeValue,
         fileMetaMap: this.fileMetaMap,
@@ -421,30 +481,11 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
       return;
     }
 
-    if (config.type === VariableInputEnum.password) {
-      const runtimeValue = anyValueDecrypt(value);
-      const storeValue =
-        typeof runtimeValue === 'string'
-          ? {
-              secret: encryptSecret(runtimeValue)
-            }
-          : value;
-
-      this.state.set(config.key, {
-        key: config.key,
-        config,
-        storeValue,
-        runtimeValue
-      });
-      return;
-    }
-
-    const runtimeValue = valueTypeFormat(value, config.valueType);
     this.state.set(config.key, {
       key: config.key,
       config,
-      storeValue: runtimeValue,
-      runtimeValue
+      storeValue: formatted.storeValue,
+      runtimeValue: formatted.runtimeValue
     });
   }
 

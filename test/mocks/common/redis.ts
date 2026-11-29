@@ -6,6 +6,8 @@ const createRedisStorage = () => {
   const storage = new Map<string, any>();
   const expiryMap = new Map<string, number>();
   const zsets = new Map<string, Map<string, number>>();
+  const streams = new Map<string, [string, string[]][]>();
+  let streamSeq = 0;
 
   // Check and remove expired keys
   const isExpired = (key: string): boolean => {
@@ -14,6 +16,7 @@ const createRedisStorage = () => {
       storage.delete(key);
       expiryMap.delete(key);
       zsets.delete(key);
+      streams.delete(key);
       return true;
     }
     return false;
@@ -75,8 +78,9 @@ const createRedisStorage = () => {
     del: (...keys: string[]) => {
       let deletedCount = 0;
       keys.forEach((key) => {
-        if (storage.has(key)) {
+        if (storage.has(key) || streams.has(key)) {
           storage.delete(key);
+          streams.delete(key);
           expiryMap.delete(key);
           deletedCount++;
         }
@@ -86,18 +90,18 @@ const createRedisStorage = () => {
     exists: (...keys: string[]) => {
       let count = 0;
       keys.forEach((key) => {
-        if (!isExpired(key) && storage.has(key)) count++;
+        if (!isExpired(key) && (storage.has(key) || streams.has(key))) count++;
       });
       return count;
     },
     expire: (key: string, seconds: number, mode?: string) => {
-      if (isExpired(key) || !storage.has(key)) return 0;
+      if (isExpired(key) || (!storage.has(key) && !streams.has(key))) return 0;
       if (String(mode ?? '').toUpperCase() === 'NX' && expiryMap.has(key)) return 0;
       expiryMap.set(key, Date.now() + seconds * 1000);
       return 1;
     },
     ttl: (key: string) => {
-      if (isExpired(key) || !storage.has(key)) return -2;
+      if (isExpired(key) || (!storage.has(key) && !streams.has(key))) return -2;
       const expiry = expiryMap.get(key);
       if (!expiry) return -1;
       return Math.max(0, Math.ceil((expiry - Date.now()) / 1000));
@@ -124,20 +128,79 @@ const createRedisStorage = () => {
       return next;
     },
     pexpire: (key: string, milliseconds: number) => {
-      if (isExpired(key) || !storage.has(key)) return 0;
+      if (isExpired(key) || (!storage.has(key) && !streams.has(key))) return 0;
       expiryMap.set(key, Date.now() + milliseconds);
       return 1;
+    },
+    getStreamEntries: (key: string) => {
+      if (isExpired(key)) return [];
+      return [...(streams.get(key) ?? [])];
     },
     clear: () => {
       storage.clear();
       expiryMap.clear();
       zsets.clear();
+      streams.clear();
+      streamSeq = 0;
     },
     eval: (_script: string, numberOfKeys: number, ...args: any[]) => {
       const keys = args.slice(0, numberOfKeys);
       const argv = args.slice(numberOfKeys);
       const key = keys[0];
       const expectedValue = argv[0];
+
+      if (_script.includes('redis.call("DEL", KEYS[1], KEYS[2])')) {
+        storage.delete(keys[0]);
+        expiryMap.delete(keys[0]);
+        storage.delete(keys[1]);
+        streams.delete(keys[1]);
+        expiryMap.delete(keys[1]);
+        storage.set(keys[2], argv[0]);
+        expiryMap.set(keys[2], Date.now() + Number(argv[1]));
+        return 1;
+      }
+
+      if (_script.includes('redis.call("XADD", KEYS[2]')) {
+        const active = isExpired(keys[0]) ? null : storage.get(keys[0]);
+        if (typeof active !== 'string' || !active.includes(String(argv[0]))) {
+          return 0;
+        }
+        const entries = streams.get(keys[1]) ?? [];
+        const streamId = `${Date.now()}-${++streamSeq}`;
+        entries.push([streamId, ['raw', String(argv[1])]]);
+        streams.set(keys[1], entries);
+        if (String(argv[2]) === '1') {
+          expiryMap.set(keys[1], Date.now() + Number(argv[4]) * 1000);
+          storage.set(keys[0], argv[3]);
+          expiryMap.set(keys[0], Date.now() + Number(argv[5]));
+        }
+        return streamId;
+      }
+
+      if (_script.includes('redis.call("EXPIRE", KEYS[2], ARGV[3])')) {
+        const active = isExpired(keys[0]) ? null : storage.get(keys[0]);
+        if (typeof active !== 'string' || !active.includes(String(argv[0]))) {
+          return 0;
+        }
+        if (streams.has(keys[1]) || storage.has(keys[1])) {
+          expiryMap.set(keys[1], Date.now() + Number(argv[2]) * 1000);
+        }
+        storage.set(keys[0], argv[1]);
+        expiryMap.set(keys[0], Date.now() + Number(argv[3]));
+        return 1;
+      }
+
+      if (_script.includes('redis.call("EXPIRE", KEYS[1], ARGV[2])')) {
+        const active = isExpired(keys[0]) ? null : storage.get(keys[0]);
+        if (typeof active !== 'string' || !active.includes(String(argv[0]))) {
+          return 0;
+        }
+        if (streams.has(keys[1]) || storage.has(keys[1])) {
+          expiryMap.set(keys[1], Date.now() + Number(argv[1]) * 1000);
+        }
+        expiryMap.set(keys[0], Date.now() + Number(argv[1]) * 1000);
+        return 1;
+      }
 
       if (_script.includes('ZREMRANGEBYSCORE') && _script.includes('ZADD')) {
         const now = Date.now();

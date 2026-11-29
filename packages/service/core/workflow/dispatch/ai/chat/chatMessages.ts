@@ -73,6 +73,7 @@ export const getChatMessages = async ({
     messages: rawUserMessages,
     parseHistoryFiles,
     maxFiles: maxFileAmount,
+    signal: stopSignal,
     parseFileFn: async (urls) => {
       const files = await parseFileContentFromUrls({
         urls,

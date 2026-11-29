@@ -19,7 +19,7 @@ import { getInteractiveResponseStatus } from '../interactiveResponseDataId';
 import { canWriteGeneratedTitle, syncGeneratedChatTitleFromUserContent } from '../title';
 import { buildChatSourceQuery, buildChatSourceWriteFields, type ChatSourceParams } from '../source';
 import { tryStartChatGenerationLease } from '../generationLease';
-import { delAgentRuntimeStopSign } from '../stop';
+import { createChatStopController, delAgentRuntimeStopSign } from '../stop';
 import { checkEntryModeration, markEntryModerationChecked } from '../../plugin/moderation/entry';
 
 export const NO_RECORD_CHAT_ID = 'NO_RECORD_HISTORIES';
@@ -210,39 +210,57 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   });
   const isInteractiveContinue = !!params.interactive && interactiveStatus !== 'query';
 
-  // 入口审核必须在获取生成租约和落库 Human/AI 占位消息之前执行：违规直接拒绝，并通过专用错误标识尚未创建持久化轮次。
-  try {
-    await checkEntryModeration({
-      query: params.userContent.value,
-      variables: params.variables,
-      context: {
-        teamId: params.teamId,
-        tmbId: params.tmbId,
-        appId: params.sourceId,
-        chatId,
-        responseChatItemId,
-        requestId: params.requestId
-      }
+  const runEntryModerationWithStop = async (): Promise<{ stopped: boolean }> => {
+    const entryStopController = await createChatStopController({
+      sourceType: params.sourceType,
+      sourceId: params.sourceId,
+      chatId
     });
-  } catch (error) {
-    if (error instanceof UserError && isModerationBlockErrorMessage(error.message)) {
-      throw new ChatEntryModerationError(error.message);
+    try {
+      try {
+        await checkEntryModeration({
+          query: params.userContent.value,
+          variables: params.variables,
+          signal: entryStopController.stopSignal,
+          context: {
+            teamId: params.teamId,
+            tmbId: params.tmbId,
+            appId: params.sourceId,
+            chatId,
+            responseChatItemId,
+            requestId: params.requestId
+          }
+        });
+      } catch (error) {
+        if (error instanceof UserError && isModerationBlockErrorMessage(error.message)) {
+          throw new ChatEntryModerationError(error.message);
+        }
+        throw error;
+      }
+
+      const stopped = entryStopController.checkIsStopping();
+      if (!stopped) {
+        markEntryModerationChecked({
+          chatId,
+          responseChatItemId,
+          variablesChecked: params.variables !== undefined
+        });
+      }
+      return { stopped };
+    } finally {
+      // 只关闭当前阶段的监听，保留已写入的停止标记供后续执行阶段读取并在结束时统一清理。
+      entryStopController.dispose();
     }
-    throw error;
-  }
-  markEntryModerationChecked({
-    chatId,
-    responseChatItemId,
-    variablesChecked: params.variables !== undefined
-  });
+  };
 
   if (!shouldPersistChatRound) {
-    // 不落库的入口没有 lease，在准备阶段重置旧信号；执行器启动后不再清理主动停止。
+    // 不落库的入口没有 lease，先在入口审核前重置上一轮遗留信号，再监听本轮审核期间的停止请求。
     await delAgentRuntimeStopSign({
       sourceType: params.sourceType,
       sourceId: params.sourceId,
       chatId
     });
+    await runEntryModerationWithStop();
     return {
       chatId,
       responseChatItemId,
@@ -251,6 +269,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     };
   }
 
+  // 先抢占生成租约并按快照清理上一轮遗留停止标记，再执行可中断的入口审核；
+  // 审核拦截时在 catch 中释放租约且不写入任何 Human/AI 占位记录，审核等待期间的新停止标记得以保留给执行阶段。
   const releaseGenerationLease = await tryStartChatGenerationLease({
     sourceType: params.sourceType,
     sourceId: params.sourceId,
@@ -261,6 +281,8 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
   if (!releaseGenerationLease) throw ChatErrEnum.chatIsGenerating;
 
   try {
+    const { stopped: stoppedDuringEntryModeration } = await runEntryModerationWithStop();
+
     if (isInteractiveContinue) {
       const previousAiItem = await MongoChatItem.findOne(
         {
@@ -308,7 +330,7 @@ export const preChatRound = async (params: PreChatRoundParams): Promise<PreChatR
     });
 
     const titleGeneration = (() => {
-      if (!preparedChatRound.shouldGenerateTitle) return;
+      if (stoppedDuringEntryModeration || !preparedChatRound.shouldGenerateTitle) return;
 
       return syncGeneratedChatTitleFromUserContent({
         sourceType: params.sourceType,

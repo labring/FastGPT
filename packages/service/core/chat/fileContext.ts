@@ -23,6 +23,7 @@ import { resolveS3DownloadAliasFromUrl } from '../../common/s3/accessLink/url';
 import { getFileMaxSize } from '../../common/file/utils';
 import { validateFileUrlDomain } from '../../common/security/fileUrlValidator';
 import { batchRun, throwIfAborted } from '@fastgpt/global/common/system/utils';
+import { raceWithAbortSignal } from '../../common/system/abort';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import type { FileSource } from '../../common/file/read/source';
 import { createExternalHttpFileSource, createS3FileSource } from '../../common/file/read/source';
@@ -218,15 +219,21 @@ export const rewriteChatMessagesWithFileContext = async ({
   messages,
   parseHistoryFiles,
   maxFiles,
-  parseFileFn
+  parseFileFn,
+  signal
 }: {
   messages: ChatItemMiniType[];
   parseHistoryFiles: boolean;
   maxFiles?: number;
   parseFileFn: ParseFileFn;
+  signal?: AbortSignal;
 }) => {
+  if (signal?.aborted) {
+    return messages;
+  }
+
   const fileLimit = Math.max(0, Math.floor(maxFiles ?? Number.MAX_SAFE_INTEGER));
-  const preparedMessages = await Promise.all(
+  const preparePromise = Promise.all(
     messages.map(async (message, index): Promise<ChatItemMiniType> => {
       if (message.obj !== ChatRoleEnum.Human) {
         return message;
@@ -246,6 +253,12 @@ export const rewriteChatMessagesWithFileContext = async ({
       };
     })
   );
+  if (signal) void preparePromise.catch(() => undefined);
+  const preparedResult = await raceWithAbortSignal(preparePromise, signal);
+  if (preparedResult.aborted) {
+    return messages;
+  }
+  const preparedMessages = preparedResult.value;
 
   const messageFileUrls = preparedMessages.map((message) =>
     message.obj === ChatRoleEnum.Human
@@ -253,7 +266,16 @@ export const rewriteChatMessagesWithFileContext = async ({
       : []
   );
   const uniqueFileUrls = Array.from(new Set(messageFileUrls.flat()));
-  const parsedFiles = uniqueFileUrls.length > 0 ? await parseFileFn(uniqueFileUrls) : [];
+  let parsedFiles: ParsedFileItem[] = [];
+  if (uniqueFileUrls.length > 0) {
+    const parsePromise = parseFileFn(uniqueFileUrls);
+    if (signal) void parsePromise.catch(() => undefined);
+    const parsedResult = await raceWithAbortSignal(parsePromise, signal);
+    if (parsedResult.aborted) {
+      return messages;
+    }
+    parsedFiles = parsedResult.value;
+  }
   const parsedFileMap = new Map(parsedFiles.map((file) => [file.url, file]));
 
   return preparedMessages.map((message, index) => {
@@ -575,6 +597,10 @@ export const parseFileContentFromUrls = async ({
     content: string;
   }[]
 > => {
+  if (signal?.aborted) {
+    return [];
+  }
+
   // 空链接不占额度；数量上限同时约束探测和正文读取，超限文件不产生任何网络请求。
   const candidateUrls = selectFileInputs({
     files: urls.filter((url) => url.trim()),
@@ -582,7 +608,7 @@ export const parseFileContentFromUrls = async ({
     getIdentity: (url) => fileContext?.getIdentity(url.trim()) ?? getFileUrlIdentity(url.trim())
   });
 
-  const readFilesResult = await batchRun(
+  const readPromise = batchRun(
     candidateUrls,
     async (inputUrl) => {
       if (signal?.aborted) return;
@@ -612,6 +638,11 @@ export const parseFileContentFromUrls = async ({
     },
     5
   );
+  if (signal) void readPromise.catch(() => undefined);
+  const raceResult = await raceWithAbortSignal(readPromise, signal);
+  if (raceResult.aborted) {
+    return [];
+  }
 
-  return readFilesResult.filter((file): file is NonNullable<typeof file> => file !== undefined);
+  return raceResult.value.filter((file): file is NonNullable<typeof file> => file !== undefined);
 };

@@ -12,7 +12,11 @@ import * as checkerMod from '../../../../core/plugin/moderation/checker';
 import * as serviceMod from '../../../../core/plugin/moderation/service';
 import { dispatchWorkFlow } from '../../../../core/workflow/dispatch';
 import { createWorkflowResourceContext } from '../../../../core/workflow/dispatch/context/resource';
-import { ChatSourceTypeEnum, ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatGenerateStatusEnum,
+  ChatSourceTypeEnum,
+  ChatRoleEnum
+} from '@fastgpt/global/core/chat/constants';
 import { preChatRound } from '../../../../core/chat/utils/prepare';
 import { MongoChat } from '../../../../core/chat/chatSchema';
 import { MongoChatItem } from '../../../../core/chat/chatItemSchema';
@@ -135,6 +139,14 @@ describe('dispatchWorkFlow Entry Guard integration', () => {
     expect(getErrText(caughtError)).toBe(MODERATION_BLOCKED_ERROR_MESSAGE);
     expect(chatCreateSpy).not.toHaveBeenCalled();
     expect(chatItemCreateSpy).not.toHaveBeenCalled();
+    // 入口审核拦截必须释放已获取的租约，允许用户修改输入后立即重试。
+    const { getChatGenerationStatuses } = await import('../../../../core/chat/generationLease');
+    const statuses = await getChatGenerationStatuses({
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: '67e0d5535c02d1d5cdede71f',
+      chatIds: ['blocked-chat-id']
+    });
+    expect(statuses.get('blocked-chat-id')).toBe(ChatGenerateStatusEnum.done);
   });
 
   it('still checks variables in dispatchWorkFlow when preChatRound omitted variables without re-checking query', async () => {
