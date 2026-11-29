@@ -36,9 +36,10 @@ jobs:
       - name: Checkout source repository
         uses: actions/checkout@v4
         with:
+          path: source
           fetch-depth: 1
 
-      - name: Validate trigger and release tag
+      - name: Validate trigger, release tag, and mirror secret
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -46,8 +47,15 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
+          SYNC_TOKEN: ${{ secrets.FASTGPT_GO_SYNC_TOKEN }}
+          SOURCE_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+
+          if [[ -z "$SYNC_TOKEN" ]]; then
+            echo "::error::Missing secret FASTGPT_GO_SYNC_TOKEN. Create a fine-grained PAT with Contents: Read and write on ${TARGET_REPO} and store it in ${SOURCE_REPO} secrets."
+            exit 1
+          fi
 
           RELEASE_TAG=""
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
@@ -58,16 +66,21 @@ jobs:
             RELEASE_TAG="$(echo "$INPUT_TAG" | xargs)"
           elif [[ "$REF_TYPE" == "tag" ]]; then
             RELEASE_TAG="${REF_NAME#sdk-go-}"
+            git -C source fetch --depth 1 origin main
+            if ! git -C source diff --quiet HEAD FETCH_HEAD -- sdk/go; then
+              echo "::error::Tag ${REF_NAME} sdk/go differs from main. Cut sdk-go-v* tags from main to avoid reverting mirror main."
+              exit 1
+            fi
           fi
 
-          MODULE_PATH="$(awk '/^module[[:space:]]+/ { print $2; exit }' sdk/go/go.mod)"
+          MODULE_PATH="$(awk '/^module[[:space:]]+/ { print $2; exit }' source/sdk/go/go.mod)"
           if [[ "$MODULE_PATH" != "$TARGET_MODULE" && ! "$MODULE_PATH" =~ ^${TARGET_MODULE}/v[2-9][0-9]*$ ]]; then
-            echo "::error::sdk/go/go.mod module path (${MODULE_PATH}) does not match ${TARGET_MODULE}."
+            echo "::error::source/sdk/go/go.mod module path (${MODULE_PATH}) does not match ${TARGET_MODULE}."
             exit 1
           fi
 
-          if [[ ! -f sdk/go/LICENSE ]]; then
-            echo "::error::sdk/go/LICENSE is required for pkg.go.dev license detection."
+          if [[ ! -f source/sdk/go/LICENSE ]]; then
+            echo "::error::source/sdk/go/LICENSE is required for pkg.go.dev license detection."
             exit 1
           fi
 
@@ -87,13 +100,13 @@ jobs:
               exit 1
             fi
 
-            SDK_VERSION="$(sed -n 's/^const Version = "\([^"]*\)"$/\1/p' sdk/go/version.go)"
+            SDK_VERSION="$(sed -nE 's/^[[:space:]]*const[[:space:]]+Version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' source/sdk/go/version.go)"
             if [[ -z "$SDK_VERSION" ]]; then
-              echo "::error::Failed to parse const Version from sdk/go/version.go."
+              echo "::error::Failed to parse const Version from source/sdk/go/version.go."
               exit 1
             fi
             if [[ "v${SDK_VERSION}" != "$RELEASE_TAG" ]]; then
-              echo "::error::Release tag (${RELEASE_TAG}) does not match sdk/go/version.go Version (v${SDK_VERSION})."
+              echo "::error::Release tag (${RELEASE_TAG}) does not match source/sdk/go/version.go Version (v${SDK_VERSION})."
               exit 1
             fi
           fi
@@ -104,51 +117,35 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: sdk/go/go.mod
+          go-version-file: source/sdk/go/go.mod
           cache: false
 
       - name: Verify Go SDK
-        working-directory: sdk/go
+        working-directory: source/sdk/go
         run: |
           go vet ./...
           go test -count=1 -race ./...
 
-      - name: Sync sdk/go to mirror repository
+      - name: Checkout mirror repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TARGET_REPO }}
+          ref: ${{ env.TARGET_BRANCH }}
+          token: ${{ secrets.FASTGPT_GO_SYNC_TOKEN }}
+          path: mirror
+          fetch-depth: 1
+
+      - name: Sync sdk/go and push mirror repository
         env:
-          SYNC_TOKEN: ${{ secrets.FASTGPT_GO_SYNC_TOKEN }}
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
           SOURCE_SHA: ${{ github.sha }}
           SOURCE_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
 
-          if [[ -z "$SYNC_TOKEN" ]]; then
-            echo "::error::Missing secret FASTGPT_GO_SYNC_TOKEN. Create a fine-grained PAT with Contents: Read and write on ${TARGET_REPO} and store it in ${SOURCE_REPO} secrets."
-            exit 1
-          fi
+          rsync -a --delete --exclude='.git' source/sdk/go/ mirror/
 
-          AUTH_TMPDIR="$(mktemp -d)"
-          MIRROR_DIR="$(mktemp -d)"
-          trap 'rm -rf "$AUTH_TMPDIR" "$MIRROR_DIR"' EXIT
-
-          cat > "${AUTH_TMPDIR}/askpass.sh" <<'EOF'
-          #!/usr/bin/env bash
-          case "$1" in
-            *Username*) echo "x-access-token" ;;
-            *Password*) printf '%s\n' "$SYNC_TOKEN" ;;
-          esac
-          EOF
-          chmod 700 "${AUTH_TMPDIR}/askpass.sh"
-
-          export GIT_ASKPASS="${AUTH_TMPDIR}/askpass.sh"
-          export GIT_TERMINAL_PROMPT=0
-          REMOTE_URL="https://github.com/${TARGET_REPO}.git"
-
-          git clone --branch "$TARGET_BRANCH" --single-branch --depth 1 "$REMOTE_URL" "$MIRROR_DIR"
-
-          rsync -a --delete --exclude='.git' sdk/go/ "${MIRROR_DIR}/"
-
-          cd "$MIRROR_DIR"
+          cd mirror
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
