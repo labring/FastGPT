@@ -115,30 +115,34 @@ jobs:
 
       - name: Sync sdk/go to mirror repository
         env:
-          DEPLOY_KEY: ${{ secrets.FASTGPT_GO_SYNC_DEPLOY_KEY }}
+          SYNC_TOKEN: ${{ secrets.FASTGPT_GO_SYNC_TOKEN }}
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
           SOURCE_SHA: ${{ github.sha }}
           SOURCE_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
 
-          if [[ -z "$DEPLOY_KEY" ]]; then
-            echo "::error::Missing secret FASTGPT_GO_SYNC_DEPLOY_KEY. Add a write-enabled Deploy Key on ${TARGET_REPO} and store its private key in ${SOURCE_REPO} secrets."
+          if [[ -z "$SYNC_TOKEN" ]]; then
+            echo "::error::Missing secret FASTGPT_GO_SYNC_TOKEN. Create a fine-grained PAT with Contents: Read and write on ${TARGET_REPO} and store it in ${SOURCE_REPO} secrets."
             exit 1
           fi
 
-          SSH_TMPDIR="$(mktemp -d)"
+          AUTH_TMPDIR="$(mktemp -d)"
           MIRROR_DIR="$(mktemp -d)"
-          trap 'rm -rf "$SSH_TMPDIR" "$MIRROR_DIR"' EXIT
+          trap 'rm -rf "$AUTH_TMPDIR" "$MIRROR_DIR"' EXIT
 
-          printf '%s\n' "$DEPLOY_KEY" > "${SSH_TMPDIR}/id_ed25519"
-          chmod 600 "${SSH_TMPDIR}/id_ed25519"
-          cat > "${SSH_TMPDIR}/known_hosts" <<'EOF'
-          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          cat > "${AUTH_TMPDIR}/askpass.sh" <<'EOF'
+          #!/usr/bin/env bash
+          case "$1" in
+            *Username*) echo "x-access-token" ;;
+            *Password*) printf '%s\n' "$SYNC_TOKEN" ;;
+          esac
           EOF
+          chmod 700 "${AUTH_TMPDIR}/askpass.sh"
 
-          export GIT_SSH_COMMAND="ssh -i ${SSH_TMPDIR}/id_ed25519 -o UserKnownHostsFile=${SSH_TMPDIR}/known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes"
-          REMOTE_URL="git@github.com:${TARGET_REPO}.git"
+          export GIT_ASKPASS="${AUTH_TMPDIR}/askpass.sh"
+          export GIT_TERMINAL_PROMPT=0
+          REMOTE_URL="https://github.com/${TARGET_REPO}.git"
 
           git clone --branch "$TARGET_BRANCH" --single-branch --depth 1 "$REMOTE_URL" "$MIRROR_DIR"
 
