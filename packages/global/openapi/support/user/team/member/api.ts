@@ -61,10 +61,20 @@ export type GetTeamMemberCountResponseType = z.infer<typeof GetTeamMemberCountRe
  * Tags: ['成员管理', '团队管理', 'Delete']
  * ============================================================================ */
 
+export const DeleteTeamMemberActionEnum = z.enum(['remove', 'forbid', 'confirmLeave']).meta({
+  description:
+    '界面确认的操作类型：remove 移出团队、forbid 同步模式停用、confirmLeave 确认待离开成员离职交接'
+});
+export type DeleteTeamMemberActionType = z.infer<typeof DeleteTeamMemberActionEnum>;
+
 export const DeleteTeamMemberQuerySchema = z.object({
   tmbId: NormalizedTeamMemberIdSchema,
   transferTmbId: NormalizedTeamMemberIdSchema.optional().meta({
     description: '接收离职成员资源与权限的团队成员 ID，不传时默认转移给团队所有者'
+  }),
+  action: DeleteTeamMemberActionEnum.optional().meta({
+    description:
+      '可选的显式操作类型；传入时服务端会在团队锁内核验对应成员状态，状态已变则返回 409 提示刷新'
   })
 });
 export type DeleteTeamMemberQueryType = z.infer<typeof DeleteTeamMemberQuerySchema>;

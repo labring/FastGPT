@@ -717,17 +717,28 @@ describe('support user OpenAPI contracts', () => {
     });
   });
 
-  it('parses optional transferTmbId on member delete and leave query contracts', () => {
+  it('parses optional transferTmbId and action on member delete and leave query contracts', () => {
     expect(DeleteTeamMemberQuerySchema.parse({ tmbId: objectId })).toEqual({ tmbId: objectId });
     expect(
       DeleteTeamMemberQuerySchema.parse({
         tmbId: objectId.toUpperCase(),
-        transferTmbId: secondObjectId.toUpperCase()
+        transferTmbId: secondObjectId.toUpperCase(),
+        action: 'confirmLeave'
       })
     ).toEqual({
       tmbId: objectId,
-      transferTmbId: secondObjectId
+      transferTmbId: secondObjectId,
+      action: 'confirmLeave'
     });
+    for (const action of ['remove', 'forbid', 'confirmLeave'] as const) {
+      expect(DeleteTeamMemberQuerySchema.parse({ tmbId: objectId, action })).toEqual({
+        tmbId: objectId,
+        action
+      });
+    }
+    expect(
+      DeleteTeamMemberQuerySchema.safeParse({ tmbId: objectId, action: 'invalid' }).success
+    ).toBe(false);
     expect(
       DeleteTeamMemberQuerySchema.safeParse({ tmbId: objectId, transferTmbId: 'invalid' }).success
     ).toBe(false);

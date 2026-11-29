@@ -26,6 +26,35 @@ export type PerConstructPros = {
 };
 
 /**
+ * 将角色位掩码按角色权限映射展开为有效能力位掩码。
+ * 鉴权与权限合并共用同一展开规则，未知角色位不产生有效能力。
+ */
+export const calculatePermissionByRole = ({
+  role,
+  rolePerMap = CommonRolePerMap
+}: {
+  role: RoleValueType;
+  rolePerMap?: RolePerMapType;
+}): PermissionValueType => {
+  if (role === OwnerRoleVal) {
+    return OwnerPermissionVal;
+  }
+  if (role <= 0) {
+    return 0;
+  }
+
+  let remaining = role >>> 0;
+  let permission = 0;
+  while (remaining > 0) {
+    // Binary Magic
+    const bit = (remaining & -remaining) >>> 0;
+    permission = (permission | (rolePerMap.get(bit) ?? 0)) >>> 0;
+    remaining = (remaining & (remaining - 1)) >>> 0;
+  }
+  return permission;
+};
+
+/**
  * the Permission helper class
  */
 export class Permission {
@@ -108,18 +137,10 @@ export class Permission {
   }
 
   private calculatePer() {
-    if (this.role === OwnerRoleVal) {
-      this.permission = OwnerPermissionVal;
-      return;
-    }
-
-    let role = this.role;
-    this.permission = 0;
-    while (role > 0) {
-      // Binary Magic
-      this.permission |= this.rolePerMap.get(role & -role) ?? 0;
-      role &= role - 1;
-    }
+    this.permission = calculatePermissionByRole({
+      role: this.role,
+      rolePerMap: this.rolePerMap
+    });
   }
 
   private updatePermissions() {

@@ -27,6 +27,7 @@ import type {
   InvitationType
 } from '@fastgpt/service/support/user/team/invitationLink/type';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
+import type { DeleteTeamMemberActionType } from '@fastgpt/global/openapi/support/user/team/member/api';
 
 /* --------------- team  ---------------- */
 export const getTeamList = (status: `${TeamMemberSchema['status']}`) =>
@@ -66,10 +67,15 @@ export const putUpdateMemberNameByManager = (tmbId: string, name: string) =>
 
 export const putUpdateMemberName = (name: string) =>
   PUT(`/proApi/support/user/team/member/updateName`, { name });
-export const delRemoveMember = (tmbId: string, transferTmbId?: string) =>
+export const delRemoveMember = (
+  tmbId: string,
+  transferTmbId?: string,
+  action?: DeleteTeamMemberActionType
+) =>
   DELETE(`/proApi/support/user/team/member/delete`, {
     tmbId,
-    ...(transferTmbId ? { transferTmbId } : {})
+    ...(transferTmbId ? { transferTmbId } : {}),
+    ...(action ? { action } : {})
   });
 export const updateInviteResult = (data: UpdateInviteProps) =>
   PUT('/proApi/support/user/team/member/updateInvite', data);

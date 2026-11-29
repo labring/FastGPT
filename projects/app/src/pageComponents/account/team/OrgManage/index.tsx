@@ -38,6 +38,7 @@ import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import useOrg from '@/web/support/user/team/org/hooks/useOrg';
 import { getIsMemberSyncMode } from '@/web/common/system/utils';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import type { MemberTransferTarget } from '../MemberTransferLeaveModal';
 
 const OrgInfoModal = dynamic(() => import('./OrgInfoModal'));
@@ -125,7 +126,13 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
   });
 
   const { runAsync: deleteMemberFromTeamReq } = useRequest(delRemoveMember, {
-    onSuccess: refresh
+    onSuccess: refresh,
+    onError(err: any) {
+      if (err?.statusText === TeamErrEnum.memberStatusChanged) {
+        setRemovingMember(null);
+        refresh();
+      }
+    }
   });
 
   return (
@@ -252,7 +259,8 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
                               onClick: () => {
                                 if (isSyncMember) {
                                   openForbidMemberFromTeamModal({
-                                    onConfirm: () => deleteMemberFromTeamReq(member.tmbId),
+                                    onConfirm: () =>
+                                      deleteMemberFromTeamReq(member.tmbId, undefined, 'forbid'),
                                     customContent: t('account_team:forbidden_tip', {
                                       username: member.memberName
                                     })
@@ -412,7 +420,7 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
           mode="remove"
           member={removingMember}
           onConfirm={(transferTmbId) =>
-            deleteMemberFromTeamReq(removingMember.tmbId, transferTmbId)
+            deleteMemberFromTeamReq(removingMember.tmbId, transferTmbId, 'remove')
           }
           onClose={() => setRemovingMember(null)}
         />

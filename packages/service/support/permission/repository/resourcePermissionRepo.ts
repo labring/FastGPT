@@ -20,6 +20,7 @@ import {
   OwnerRoleVal,
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
+import { calculatePermissionByRole } from '@fastgpt/global/support/permission/controller';
 import { AppRolePerMap } from '@fastgpt/global/support/permission/app/constant';
 import { TeamRolePerMap } from '@fastgpt/global/support/permission/user/constant';
 import { sumPer } from '@fastgpt/global/support/permission/utils';
@@ -1155,27 +1156,23 @@ export const resourcePermissionRepo = {
       }
     }
 
-    /** 将存储的角色位按对应资源的 rolePerMap 展开为有效能力位，用于判断继承角色是否已覆盖源角色能力。 */
-    const expandEffectivePermission = (
+    const getRolePerMap = (type: `${PerResourceTypeEnum}`): RolePerMapType =>
+      type === PerResourceTypeEnum.app
+        ? AppRolePerMap
+        : type === PerResourceTypeEnum.team
+          ? TeamRolePerMap
+          : CommonRolePerMap;
+
+    const getUnknownRoleBits = (
       roleValue: PermissionValueType,
-      resourceType: `${PerResourceTypeEnum}`
+      rolePerMap: RolePerMapType
     ): PermissionValueType => {
-      if (roleValue === OwnerRoleVal) return OwnerPermissionVal;
-      const rolePerMap =
-        resourceType === PerResourceTypeEnum.app
-          ? AppRolePerMap
-          : resourceType === PerResourceTypeEnum.team
-            ? TeamRolePerMap
-            : CommonRolePerMap;
-      let remaining = roleValue >>> 0;
-      let effective = 0;
-      while (remaining > 0) {
-        const bit = (remaining & -remaining) >>> 0;
-        // 未知自定义位直接保留，避免非标准位被误判为已覆盖。
-        effective = (effective | (rolePerMap.get(bit) ?? bit)) >>> 0;
-        remaining = (remaining & (remaining - 1)) >>> 0;
+      if (roleValue === OwnerRoleVal || roleValue <= 0) return 0;
+      let knownMask = 0;
+      for (const bit of rolePerMap.keys()) {
+        knownMask = (knownMask | bit) >>> 0;
       }
-      return effective;
+      return ((roleValue >>> 0) & ~knownMask) >>> 0;
     };
 
     const operations: AnyBulkWriteOperation<ResourcePermissionType>[] = [];
@@ -1207,17 +1204,21 @@ export const resourcePermissionRepo = {
         }
       } else {
         const inheritedPermission = inheritedPermissionMap.get(key) ?? NullRoleVal;
+        const rolePerMap = getRolePerMap(oldRow.resourceType);
         const inheritedEffective =
           inheritedPermission !== NullRoleVal
-            ? expandEffectivePermission(inheritedPermission, oldRow.resourceType)
+            ? calculatePermissionByRole({ role: inheritedPermission, rolePerMap })
             : NullRoleVal;
-        const sourceEffective = expandEffectivePermission(oldRow.permission, oldRow.resourceType);
+        const sourceEffective = calculatePermissionByRole({ role: oldRow.permission, rolePerMap });
+        const sourceUnknownBits = getUnknownRoleBits(oldRow.permission, rolePerMap);
+        const inheritedUnknownBits = getUnknownRoleBits(inheritedPermission, rolePerMap);
 
         if (
           inheritedPermission !== NullRoleVal &&
-          sumPer(sourceEffective, inheritedEffective) === inheritedEffective
+          sumPer(sourceEffective, inheritedEffective) === inheritedEffective &&
+          (sourceUnknownBits & ~inheritedUnknownBits) >>> 0 === 0
         ) {
-          // 接收人通过组/组织继承的有效能力已完全覆盖离职成员所授能力，直接删源行并保留组/组织继承，
+          // 接收人通过组/组织继承的有效能力（及未知存储位）已完全覆盖离职成员所授角色，直接删源行并保留组/组织继承，
           // 避免把 ManageRoleVal 等继承角色固化到个人 ACL 而导致撤销组授权后无法收回权限。
           operations.push({ deleteOne: { filter: { _id: oldRow._id } } });
         } else {

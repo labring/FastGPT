@@ -262,6 +262,7 @@
   "code_error.team_error.owner_team_over_size": "The user has reached the maximum number of owned teams",
   "code_error.team_error.only_multi_team": "Only multi-team mode supports ownership transfer",
   "code_error.team_error.owner_transfer_conflict": "Team ownership changed. Please try again",
+  "code_error.team_error.member_status_changed": "Member status has changed. Please refresh and try again",
   "code_error.team_error.plugin_amount_not_enough": "Plugin Limit Reached",
   "code_error.team_error.team_plugin_install_disabled": "Team plugin installation is disabled",
   "code_error.team_error.re_rank_not_enough": "Search rearrangement cannot be used in the free version~",

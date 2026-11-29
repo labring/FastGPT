@@ -754,6 +754,44 @@ describe('resourcePermissionRepo mutation helpers', () => {
     ).resolves.toMatchObject({
       permission: ManagePermissionVal | WritePermissionVal
     });
+
+    // 源权限包含未知存储位时，即使已知有效能力被继承角色覆盖，写回仍保留未知位。
+    const unknownBitAppId = objectId();
+    const customStoredBit = 0x400;
+    await MongoResourcePermission.collection.insertMany([
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: unknownBitAppId,
+        groupId,
+        permission: ManagePermissionVal
+      },
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: unknownBitAppId,
+        tmbId: oldTmbId,
+        permission: ReadPermissionVal | customStoredBit
+      }
+    ]);
+    await resourcePermissionRepo.transferTmbPermissions({
+      teamId: String(teamId),
+      oldTmbId: String(oldTmbId),
+      newTmbId: String(newTmbId),
+      resourceType: PerResourceTypeEnum.app,
+      resourceIds: [String(unknownBitAppId)],
+      newTmbInheritedCollaborators: [{ groupId: String(groupId) }]
+    });
+    await expect(
+      MongoResourcePermission.findOne({
+        teamId,
+        tmbId: newTmbId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: unknownBitAppId
+      }).lean()
+    ).resolves.toMatchObject({
+      permission: ManagePermissionVal | ReadPermissionVal | customStoredBit
+    });
   });
 
   it('paginates collaborator resource IDs with a stable _id cursor across in-place deletions and retained rows', async () => {

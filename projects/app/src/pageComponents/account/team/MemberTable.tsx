@@ -35,6 +35,7 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { format } from 'date-fns/format';
 import OrgTags from '@/components/support/user/team/OrgTags';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
@@ -136,7 +137,13 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
   });
 
   const { runAsync: onRemoveMember } = useRequest(delRemoveMember, {
-    onSuccess: onRefreshMembers
+    onSuccess: onRefreshMembers,
+    onError(err: any) {
+      if (err?.statusText === TeamErrEnum.memberStatusChanged) {
+        setTransferLeaveState(null);
+        onRefreshMembers();
+      }
+    }
   });
 
   const { runAsync: onRestore } = useRequest(postRestoreMember, {
@@ -397,7 +404,7 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
                               content={t('account_team:forbidden_tip', {
                                 username: member.memberName
                               })}
-                              onConfirm={() => onRemoveMember(member.tmbId)}
+                              onConfirm={() => onRemoveMember(member.tmbId, undefined, 'forbid')}
                             />
                           ) : (
                             <MyIconButton
@@ -481,7 +488,11 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
           onConfirm={(transferTmbId) =>
             transferLeaveState.mode === 'leave'
               ? onLeaveTeam(transferTmbId)
-              : onRemoveMember(transferLeaveState.member.tmbId, transferTmbId)
+              : onRemoveMember(
+                  transferLeaveState.member.tmbId,
+                  transferTmbId,
+                  transferLeaveState.mode === 'confirmLeave' ? 'confirmLeave' : 'remove'
+                )
           }
           onClose={() => setTransferLeaveState(null)}
         />
