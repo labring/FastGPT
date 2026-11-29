@@ -84,6 +84,17 @@ export const DatasetSearchStageStatSchema = z.object({
 });
 export type DatasetSearchStageStat = z.infer<typeof DatasetSearchStageStatSchema>;
 
+export const EmbeddingModelPerfStatSchema = z.object({
+  model: z.string().meta({ description: '向量生成模型标识', example: 'text-embedding-3-small' }),
+  count: z.number().nonnegative().meta({ description: '调用次数', example: 1200 }),
+  avgMs: z.number().nonnegative().meta({ description: '平均耗时 (ms)', example: 142.5 }),
+  p50Ms: z.number().nonnegative().meta({ description: 'P50 耗时 (ms)', example: 118 }),
+  p95Ms: z.number().nonnegative().meta({ description: 'P95 耗时 (ms)', example: 320 }),
+  avgInputs: z.number().nonnegative().meta({ description: '平均每次向量化输入条数', example: 2.1 }),
+  failRate: z.number().min(0).max(1).meta({ description: '失败占比', example: 0.002 })
+});
+export type EmbeddingModelPerfStat = z.infer<typeof EmbeddingModelPerfStatSchema>;
+
 export const RerankModelPerfStatSchema = z.object({
   model: z.string().meta({ description: 'Rerank 模型标识' }),
   count: z.number().nonnegative().meta({ description: '调用次数' }),
@@ -161,6 +172,7 @@ export const GetDatasetSearchPerfResponseSchema = z.object({
   vectorSearchPerf: RetrievalEnginePerfSummarySchema,
   fullTextSearchPerf: RetrievalEnginePerfSummarySchema,
   stageStats: z.array(DatasetSearchStageStatSchema),
+  embeddingByModel: z.array(EmbeddingModelPerfStatSchema).default([]),
   rerankByModel: z.array(RerankModelPerfStatSchema),
   queryExtensionByModel: z.array(QueryExtensionModelPerfStatSchema)
 });

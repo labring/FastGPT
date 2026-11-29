@@ -1318,6 +1318,8 @@
   "ops_perf_scale_chart_title": "不同規模資料庫延遲（P50 / P95）",
   "ops_perf_scale_chart_sub": "點擊任意規模分桶可連動全域篩選",
   "ops_perf_reset_filter": "清除篩選",
+  "ops_perf_embedding_title": "向量生成效能",
+  "ops_perf_embedding_sub": "按模型統計查詢向量化延遲與失敗率",
   "ops_perf_rerank_title": "搜尋結果重排效能",
   "ops_perf_rerank_sub": "獨立統計搜尋結果重排延遲、候選規模與靜默降級率",
   "ops_perf_rerank_sub_synonym": "獨立統計搜尋結果重排延遲、候選規模、同義詞雙路與靜默降級率",

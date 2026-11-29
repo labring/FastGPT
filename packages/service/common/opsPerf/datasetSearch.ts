@@ -322,6 +322,50 @@ export const trackVectorRecallLease = async <T>({
   }
 };
 
+/**
+ * 包裹知识库搜索的向量化模型调用，上报 `dataset.embedding` 伴生域按模型维度的延迟、
+ * 输入条数、token 用量与失败率，异常原样抛给外层 `embeddingApi` 阶段归因。
+ */
+export const trackDatasetEmbeddingPerf = async <T extends { tokens: number }>(
+  params: {
+    teamId: string;
+    model: ModelLabelRef;
+    inputCount: number;
+  },
+  fn: () => Promise<T>
+): Promise<T> => {
+  if (!isOpsPerfActive('dataset.search')) return fn();
+
+  const perfStart = performance.now();
+  const modelLabel = resolveModelLabel(params.model) || 'unknown';
+  const report = (status: 'ok' | 'error', tokens?: number) => {
+    recordPerfPoint({
+      domain: 'dataset.embedding',
+      teamId: params.teamId,
+      totalMs: Math.max(0, performance.now() - perfStart),
+      status,
+      dims: { model: modelLabel },
+      metrics: {
+        totalInputs: params.inputCount,
+        ...(tokens !== undefined && tokens > 0 ? { totalTokens: tokens } : {})
+      }
+    });
+    patchPerfContext({
+      domain: 'dataset.search',
+      detail: { embeddingModel: modelLabel }
+    });
+  };
+
+  try {
+    const result = await fn();
+    report('ok', result.tokens);
+    return result;
+  } catch (error) {
+    report('error');
+    throw error;
+  }
+};
+
 type QueryExtensionPerfResultShape = {
   extensionQueries: string[];
   inputTokens: number;

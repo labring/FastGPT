@@ -14,6 +14,7 @@ import {
   trackPerfStage,
   withPerfContext
 } from '@fastgpt/service/common/opsPerf/context';
+import { trackDatasetEmbeddingPerf } from '@fastgpt/service/common/opsPerf/datasetSearch';
 import { MongoOpsPerfBucket, MongoOpsPerfEvent } from '@fastgpt/service/common/opsPerf/schema';
 import * as systemConstants from '@fastgpt/service/common/system/constants';
 
@@ -551,6 +552,54 @@ describe('opsPerf context and collector', () => {
     const snapshot = getOpsPerfBufferSnapshotForTest();
     expect(snapshot.events).toHaveLength(20);
     expect(snapshot.buckets[0]?.metrics.droppedEventCount).toBeUndefined();
+  });
+
+  it('tracks dataset.embedding companion metrics on success and error and skips community edition', async () => {
+    const proSpy = vi.spyOn(systemConstants, 'isProVersion').mockReturnValue(true);
+
+    const okRes = await trackDatasetEmbeddingPerf(
+      {
+        teamId: '507f1f77bcf86cd799439011',
+        model: { model: 'text-embedding-3-small' },
+        inputCount: 3
+      },
+      async () => ({ tokens: 45, vectors: [[0.1]] })
+    );
+    expect(okRes.tokens).toBe(45);
+
+    await expect(
+      trackDatasetEmbeddingPerf(
+        {
+          teamId: '507f1f77bcf86cd799439011',
+          model: { model: 'text-embedding-3-small' },
+          inputCount: 2
+        },
+        async () => {
+          throw new Error('embedding timeout');
+        }
+      )
+    ).rejects.toThrow('embedding timeout');
+
+    const snapshot = getOpsPerfBufferSnapshotForTest();
+    expect(snapshot.buckets).toHaveLength(1);
+    expect(snapshot.buckets[0]?.domain).toBe('dataset.embedding');
+    expect(snapshot.buckets[0]?.dims).toEqual({ model: 'text-embedding-3-small' });
+    expect(snapshot.buckets[0]?.total.count).toBe(2);
+    expect(snapshot.buckets[0]?.total.errorCount).toBe(1);
+    expect(snapshot.buckets[0]?.metrics).toEqual({ totalInputs: 5, totalTokens: 45 });
+    expect(snapshot.events).toHaveLength(0);
+
+    resetOpsPerfBufferForTest();
+    proSpy.mockReturnValue(false);
+    await trackDatasetEmbeddingPerf(
+      {
+        teamId: '507f1f77bcf86cd799439011',
+        model: { model: 'text-embedding-3-small' },
+        inputCount: 1
+      },
+      async () => ({ tokens: 10 })
+    );
+    expect(getOpsPerfBufferSnapshotForTest().buckets).toHaveLength(0);
   });
 
   it('skips lazy options factory and timer registration in community edition', async () => {

@@ -14,6 +14,7 @@ import {
   type OpsPerfHistogram
 } from '@fastgpt/global/common/opsPerf/histogram';
 import { OpsPerfBucketSchema, OpsPerfEventSchema } from '@fastgpt/global/common/opsPerf/type';
+import { GetDatasetSearchPerfResponseSchema } from '@fastgpt/global/openapi/admin/ops/performance';
 
 describe('opsPerf histogram and scale utilities', () => {
   it('maps duration values to expected logarithmic bucket indexes', () => {
@@ -110,6 +111,59 @@ describe('opsPerf histogram and scale utilities', () => {
       expect(bucket.dims.indexScale).toBe('unknown');
       expect(bucket.dims.vectorEngine).toBe('unknown');
     }
+
+    const embeddingBucket = OpsPerfBucketSchema.parse({
+      domain: 'dataset.embedding',
+      granularity: '1h',
+      bucketTime: now,
+      expireAt: now,
+      dimKey: 'model=text-embedding-3-small',
+      dims: { model: 'text-embedding-3-small' },
+      total: {
+        count: 3,
+        errorCount: 1,
+        sumMs: 420,
+        maxMs: 210,
+        hist: { '4': 2, '5': 1 }
+      },
+      stages: {},
+      metrics: { totalInputs: 6, totalTokens: 180 }
+    });
+    expect(embeddingBucket.domain).toBe('dataset.embedding');
+
+    const legacyOverview = GetDatasetSearchPerfResponseSchema.parse({
+      meta: {
+        vectorEngine: 'pg',
+        fullTextEngine: 'mongo',
+        bucketGranularity: 'hour'
+      },
+      summary: {
+        totalCount: 0,
+        avgMs: 0,
+        p50Ms: 0,
+        p95Ms: 0,
+        p99Ms: 0,
+        dbAvgMs: 0,
+        errorCount: 0,
+        errorRate: 0,
+        rerankTriggerRate: 0,
+        rerankAvgMs: 0,
+        rerankP95Ms: 0,
+        rerankFallbackRate: 0,
+        queryExtTriggerRate: 0,
+        queryExtAvgMs: 0,
+        queryExtP95Ms: 0,
+        queryExtFailRate: 0
+      },
+      trend: [],
+      indexScaleStats: [],
+      vectorSearchPerf: { count: 0, triggerRate: 0, avgMs: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0 },
+      fullTextSearchPerf: { count: 0, triggerRate: 0, avgMs: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0 },
+      stageStats: [],
+      rerankByModel: [],
+      queryExtensionByModel: []
+    });
+    expect(legacyOverview.embeddingByModel).toEqual([]);
 
     const evt = OpsPerfEventSchema.parse({
       domain: 'dataset.rerank',

@@ -258,7 +258,30 @@ export const DatasetSearchEventDetailSchema = z
   .meta({ description: '脱敏后的单次检索诊断上下文（不含用户查询或分块正文）' });
 export type DatasetSearchEventDetail = z.infer<typeof DatasetSearchEventDetailSchema>;
 
-/* ==================== Domain 2: dataset.rerank ==================== */
+/* ==================== Domain 2: dataset.embedding ==================== */
+
+export const DatasetEmbeddingDimsSchema = z.object({
+  model: z.string()
+});
+export type DatasetEmbeddingDims = z.infer<typeof DatasetEmbeddingDimsSchema>;
+
+export const DatasetEmbeddingBucketStagesSchema = z.object({});
+export type DatasetEmbeddingBucketStages = z.infer<typeof DatasetEmbeddingBucketStagesSchema>;
+
+export const DatasetEmbeddingMetricsSchema = z.object({
+  totalInputs: z.number().nonnegative().optional(),
+  totalTokens: z.number().nonnegative().optional()
+});
+export type DatasetEmbeddingMetrics = z.infer<typeof DatasetEmbeddingMetricsSchema>;
+
+export const DatasetEmbeddingEventStagesSchema = z.object({});
+
+export const DatasetEmbeddingEventDetailSchema = z.object({
+  inputCount: z.number().int().nonnegative().optional(),
+  tokens: z.number().nonnegative().optional()
+});
+
+/* ==================== Domain 3: dataset.rerank ==================== */
 
 export const DatasetRerankDimsSchema = z.object({
   model: z.string(),
@@ -285,7 +308,7 @@ export const DatasetRerankEventDetailSchema = z.object({
   synonymGroups: z.number().int().nonnegative().optional()
 });
 
-/* ==================== Domain 3: dataset.queryExtension ==================== */
+/* ==================== Domain 4: dataset.queryExtension ==================== */
 
 export const DatasetQueryExtensionDimsSchema = z.object({
   model: z.string()
@@ -336,6 +359,12 @@ export const OpsPerfBucketSchema = z.discriminatedUnion('domain', [
     metrics: DatasetSearchMetricsSchema
   }),
   OpsPerfBucketBaseSchema.extend({
+    domain: z.literal('dataset.embedding'),
+    dims: DatasetEmbeddingDimsSchema,
+    stages: DatasetEmbeddingBucketStagesSchema,
+    metrics: DatasetEmbeddingMetricsSchema
+  }),
+  OpsPerfBucketBaseSchema.extend({
     domain: z.literal('dataset.rerank'),
     dims: DatasetRerankDimsSchema,
     stages: DatasetRerankBucketStagesSchema,
@@ -371,6 +400,12 @@ export const OpsPerfEventSchema = z.discriminatedUnion('domain', [
     detail: DatasetSearchEventDetailSchema
   }),
   OpsPerfEventBaseSchema.extend({
+    domain: z.literal('dataset.embedding'),
+    dims: DatasetEmbeddingDimsSchema,
+    stages: DatasetEmbeddingEventStagesSchema,
+    detail: DatasetEmbeddingEventDetailSchema
+  }),
+  OpsPerfEventBaseSchema.extend({
     domain: z.literal('dataset.rerank'),
     dims: DatasetRerankDimsSchema,
     stages: DatasetRerankEventStagesSchema,
@@ -392,6 +427,12 @@ export type OpsPerfDomainPayloadMap = {
     stages: DatasetSearchEventStages;
     metrics: DatasetSearchMetrics;
     detail: DatasetSearchEventDetail;
+  };
+  'dataset.embedding': {
+    dims: DatasetEmbeddingDims;
+    stages: z.infer<typeof DatasetEmbeddingEventStagesSchema>;
+    metrics: DatasetEmbeddingMetrics;
+    detail: z.infer<typeof DatasetEmbeddingEventDetailSchema>;
   };
   'dataset.rerank': {
     dims: DatasetRerankDims;
