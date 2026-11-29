@@ -39,7 +39,7 @@
   "admin_delete_user": "Delete User",
   "account_cancellation_submit": "Submit Account Deletion",
   "account_cancellation_cancel": "Cancel Account Deletion",
-  "account_cancellation_finalize": "Complete Account Deletion Cleanup",
+  "account_cancellation_finalize": "Account Deletion",
   "assign_permission": "Change permissions",
   "audit_log": "Audit",
   "change_department_name": "Edit department",
@@ -545,9 +545,14 @@
   "pending_leave": "Pending leave",
   "confirm_leave": "Confirm leave",
   "confirm_leave_member_transfer_tip": "Member {{username}} has cancelled their account or been removed from the external directory. Confirming leave transfers their apps, knowledge bases, skills, and groups to the selected member and merges their resource permissions (excluding team management permissions). Personal API keys will be disabled, and app API keys will be reassigned to each app's owner.",
-  "default_transfer_to_team_owner": "Default: Team Owner",
   "transfer_member_resources_to": "Transfer resources & permissions to",
   "leave_team_transfer_tip": "After leaving, your owned resources and collaborator permissions in this team will be transferred and merged to the selected member. Personal API keys will be disabled, and app API keys will be transferred to each app's owner.",
   "remove_member_transfer_tip": "Remove {{username}} from the team? The member will be marked as left. Their owned resources and collaborator permissions will be transferred and merged to the selected member. Personal API keys will be disabled, and app API keys will be transferred to each app's owner.",
-  "no_transfer_member_found": "No available members"
+  "no_transfer_member_found": "No available members",
+  "forbid_team_member": "Disable Member",
+  "log_forbid_team_member": "【{{name}}】disabled member【{{memberName}}】",
+  "log_confirm_leave_team": "【{{name}}】confirmed member【{{memberName}}】left the team",
+  "log_leave_team": "【{{name}}】left the team",
+  "audit_detail_transfer_recipient_label": "Resources transferred to: ",
+  "audit_detail_transfer_recipient": "Resources transferred to: {{targetName}}"
 }

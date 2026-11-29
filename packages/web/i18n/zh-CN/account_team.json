@@ -39,7 +39,7 @@
   "admin_delete_user": "删除用户",
   "account_cancellation_submit": "提交账号注销",
   "account_cancellation_cancel": "取消账号注销",
-  "account_cancellation_finalize": "完成账号注销清理",
+  "account_cancellation_finalize": "账号注销",
   "assign_permission": "变更权限",
   "audit_log": "审计",
   "change_department_name": "编辑部门",
@@ -545,9 +545,14 @@
   "pending_leave": "待确认离开",
   "confirm_leave": "确认离开",
   "confirm_leave_member_transfer_tip": "成员 {{username}} 已注销或从外部组织移除。确认离开后，其名下的应用、知识库、技能与群组将转移给选定成员，其个人资源权限（不含团队管理权限）将按资源合并给接收人；其个人 API Key 将被停用，应用 API Key 将归属对应应用所有者。",
-  "default_transfer_to_team_owner": "默认交给团队所有者",
   "transfer_member_resources_to": "将资源与权限转移给",
   "leave_team_transfer_tip": "退出后，您在该团队名下的资源所有权及资源协作者权限将转移并合并给所选成员；个人 API Key 将直接停用，应用 API Key 将转移给对应应用的负责人。",
   "remove_member_transfer_tip": "确认将 {{username}} 移出团队？成员将被标记为“离开”，其资源所有权及资源协作者权限将转移并合并给所选成员；个人 API Key 将直接停用，应用 API Key 将转移给对应应用的负责人。",
-  "no_transfer_member_found": "暂无可选成员"
+  "no_transfer_member_found": "暂无可选成员",
+  "forbid_team_member": "停用成员",
+  "log_forbid_team_member": "【{{name}}】停用了成员【{{memberName}}】",
+  "log_confirm_leave_team": "【{{name}}】确认了成员【{{memberName}}】离开团队",
+  "log_leave_team": "【{{name}}】离开了团队",
+  "audit_detail_transfer_recipient_label": "资源移交人：",
+  "audit_detail_transfer_recipient": "资源移交人：{{targetName}}"
 }

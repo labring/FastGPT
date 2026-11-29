@@ -39,7 +39,7 @@
   "admin_delete_user": "Kullanıcıyı sil",
   "account_cancellation_submit": "Hesap silme talebi gönder",
   "account_cancellation_cancel": "Hesap silme talebini iptal et",
-  "account_cancellation_finalize": "Hesap silme temizliğini tamamla",
+  "account_cancellation_finalize": "Hesap silme",
   "assign_permission": "İzinleri değiştir",
   "audit_log": "Denetim",
   "change_department_name": "Departmanı düzenle",
@@ -545,9 +545,14 @@
   "pending_leave": "Ayrılış onayı bekleniyor",
   "confirm_leave": "Ayrılışı onayla",
   "confirm_leave_member_transfer_tip": "{{username}} hesabını sildi veya harici dizinden kaldırıldı. Ayrılış onaylandığında uygulamaları, bilgi tabanları, becerileri ve grupları seçilen üyeye devredilir ve kişisel kaynak izinleri (takım yönetimi izinleri hariç) kaynak bazında birleştirilir. Kişisel API anahtarları devre dışı bırakılır, uygulama API anahtarları ise ilgili uygulama sahibine aktarılır.",
-  "default_transfer_to_team_owner": "Varsayılan: Takım Sahibi",
   "transfer_member_resources_to": "Kaynakları ve izinleri devralacak üye",
   "leave_team_transfer_tip": "Ekipten ayrıldıktan sonra bu ekipteki kaynak sahipliğiniz ve kaynak iş birliği izinleriniz seçilen üyeye devredilip birleştirilir. Kişisel API anahtarları doğrudan devre dışı bırakılır, uygulama API anahtarları ilgili uygulamanın sahibine devredilir.",
   "remove_member_transfer_tip": "{{username}} ekipten çıkarılsın mı? Üye ayrıldı olarak işaretlenir; kaynak sahipliği ve kaynak iş birliği izinleri seçilen üyeye devredilip birleştirilir. Kişisel API anahtarları doğrudan devre dışı bırakılır, uygulama API anahtarları ilgili uygulamanın sahibine devredilir.",
-  "no_transfer_member_found": "Seçilebilir üye yok"
+  "no_transfer_member_found": "Seçilebilir üye yok",
+  "forbid_team_member": "Üyeyi Devre Dışı Bırak",
+  "log_forbid_team_member": "【{{name}}】üye【{{memberName}}】kişisini devre dışı bıraktı",
+  "log_confirm_leave_team": "【{{name}}】【{{memberName}}】üyesinin takımdan ayrılışını onayladı",
+  "log_leave_team": "【{{name}}】takımdan ayrıldı",
+  "audit_detail_transfer_recipient_label": "Kaynak devralan: ",
+  "audit_detail_transfer_recipient": "Kaynak devralan: {{targetName}}"
 }

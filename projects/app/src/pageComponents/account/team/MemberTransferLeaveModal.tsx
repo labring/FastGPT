@@ -18,24 +18,14 @@ export type MemberTransferTarget = {
   avatar?: string | null;
 };
 
-type TransferSelection =
-  | {
-      type: 'defaultOwner';
-    }
-  | {
-      type: 'member';
-      member: TeamMemberItemType;
-    };
-
 export type MemberTransferLeaveModalProps = {
   mode: 'leave' | 'remove' | 'confirmLeave';
   member: MemberTransferTarget;
-  /** 缺省（undefined）表示沿用后端默认语义，交接给当前团队所有者。 */
-  onConfirm: (transferTmbId?: string) => Promise<unknown>;
+  onConfirm: (transferTmbId: string) => Promise<unknown>;
   onClose: () => void;
 };
 
-/** 成员主动离开团队或被移出团队时选择资源与权限接收人的弹窗，默认交给团队所有者。 */
+/** 成员主动离开、被移出或确认离开团队时选择资源与权限接收人的弹窗（仅列活跃成员并过滤离队成员本人）。 */
 export function MemberTransferLeaveModal({
   mode,
   member,
@@ -43,22 +33,14 @@ export function MemberTransferLeaveModal({
   onClose
 }: MemberTransferLeaveModalProps) {
   const { t } = useSafeTranslation();
-  const defaultOwnerLabel = t('account_team:default_transfer_to_team_owner');
 
-  const [selectedTarget, setSelectedTarget] = useState<TransferSelection | null>({
-    type: 'defaultOwner'
-  });
-  const [lastCommittedTarget, setLastCommittedTarget] = useState<TransferSelection>({
-    type: 'defaultOwner'
-  });
+  const [selectedMember, setSelectedMember] = useState<TeamMemberItemType | null>(null);
   const [inputValue, setInputValue] = useState('');
   const [searchKey, setSearchKey] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const dropdownContainerRef = useRef<HTMLDivElement>(null);
 
-  const getSelectionLabel = (selection: TransferSelection) =>
-    selection.type === 'defaultOwner' ? defaultOwnerLabel : selection.member.memberName;
-  const displayInputValue = selectedTarget ? getSelectionLabel(selectedTarget) : inputValue;
+  const displayInputValue = selectedMember ? selectedMember.memberName : inputValue;
 
   const {
     data: members = [],
@@ -75,6 +57,7 @@ export function MemberTransferLeaveModal({
     throttleWait: 500
   });
 
+  // 过滤掉离队/被移出成员本人，避免将资源转交给自己。
   const filteredMembers = useMemo(
     () => members.filter((item) => item.tmbId !== member.tmbId),
     [members, member.tmbId]
@@ -90,8 +73,6 @@ export function MemberTransferLeaveModal({
     ref: dropdownContainerRef,
     handler: () => {
       onCloseMemberListMenu();
-      const restored = selectedTarget ?? lastCommittedTarget;
-      setSelectedTarget(restored);
       setInputValue('');
       setSearchKey('');
     }
@@ -118,19 +99,18 @@ export function MemberTransferLeaveModal({
         ? t('account_team:confirm_leave_member_transfer_tip', { username: member.memberName })
         : t('account_team:remove_member_transfer_tip', { username: member.memberName });
 
-  const handleSelectTarget = (selection: TransferSelection) => {
-    setSelectedTarget(selection);
-    setLastCommittedTarget(selection);
+  const handleSelectMember = (target: TeamMemberItemType) => {
+    setSelectedMember(target);
     setInputValue('');
     setSearchKey('');
     onCloseMemberListMenu();
   };
 
   const handleConfirm = async () => {
-    if (!selectedTarget || isSubmitting) return;
+    if (!selectedMember || isSubmitting) return;
     setIsSubmitting(true);
     try {
-      await onConfirm(selectedTarget.type === 'member' ? selectedTarget.member.tmbId : undefined);
+      await onConfirm(selectedMember.tmbId);
       onClose();
     } catch {
       // 调用方已通过 useRequest 统一提示错误，这里保留弹窗供用户修正选择。
@@ -138,9 +118,6 @@ export function MemberTransferLeaveModal({
       setIsSubmitting(false);
     }
   };
-
-  const selectedMember = selectedTarget?.type === 'member' ? selectedTarget.member : null;
-  const showDefaultOwnerOption = !searchKey.trim();
 
   return (
     <MyModal
@@ -156,7 +133,7 @@ export function MemberTransferLeaveModal({
           <Button
             onClick={handleConfirm}
             colorScheme="red"
-            isDisabled={!selectedTarget}
+            isDisabled={!selectedMember}
             isLoading={isSubmitting}
           >
             {confirmButtonText}
@@ -186,24 +163,15 @@ export function MemberTransferLeaveModal({
           {t('account_team:transfer_member_resources_to')}
         </Box>
         <Flex mt={3} alignItems="center" position={'relative'}>
-          {selectedMember && (
-            <Avatar
-              src={selectedMember.avatar}
-              w={'20px'}
-              borderRadius={'md'}
-              position="absolute"
-              left={3}
-              zIndex={1}
-            />
-          )}
           <Input
             placeholder={t('account_team:search_member')}
             value={displayInputValue}
+            onClick={onOpenMemberListMenu}
             onChange={(e) => {
               const nextValue = e.target.value;
               setInputValue(nextValue);
               setSearchKey(nextValue);
-              setSelectedTarget(null);
+              setSelectedMember(null);
               onOpenMemberListMenu();
             }}
             onFocus={(e) => {
@@ -212,6 +180,17 @@ export function MemberTransferLeaveModal({
             }}
             {...(selectedMember && { pl: '10' })}
           />
+          {selectedMember && (
+            <Avatar
+              src={selectedMember.avatar}
+              w={'20px'}
+              borderRadius={'md'}
+              position="absolute"
+              left={3}
+              zIndex={2}
+              pointerEvents="none"
+            />
+          )}
         </Flex>
 
         {isOpenMemberListMenu && (
@@ -230,38 +209,6 @@ export function MemberTransferLeaveModal({
             maxH={'240px'}
             overflow={'auto'}
           >
-            {showDefaultOwnerOption && (
-              <Box
-                p="2"
-                mx="1"
-                borderRadius="md"
-                cursor={'pointer'}
-                bg={selectedTarget?.type === 'defaultOwner' ? 'primary.50' : undefined}
-                _hover={{
-                  bg: selectedTarget?.type === 'defaultOwner' ? 'primary.50' : 'myGray.100'
-                }}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => handleSelectTarget({ type: 'defaultOwner' })}
-              >
-                <Flex align="center" gap={2} minW={0}>
-                  <MyIcon name="support/user/userLight" w="1.25rem" flexShrink={0} />
-                  <MyTooltip label={defaultOwnerLabel} showOnlyWhenOverflow>
-                    <Box
-                      flex="1"
-                      minW={0}
-                      overflow={'hidden'}
-                      textOverflow={'ellipsis'}
-                      whiteSpace={'nowrap'}
-                    >
-                      {defaultOwnerLabel}
-                    </Box>
-                  </MyTooltip>
-                  <MyTag colorSchema="gray" flexShrink={0}>
-                    {t('account_team:owner')}
-                  </MyTag>
-                </Flex>
-              </Box>
-            )}
             {filteredMembers.length > 0 ? (
               <MemberScrollData>
                 {filteredMembers.map((item) => {
@@ -276,7 +223,7 @@ export function MemberTransferLeaveModal({
                       bg={isSelected ? 'primary.50' : undefined}
                       _hover={{ bg: isSelected ? 'primary.50' : 'myGray.100' }}
                       onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => handleSelectTarget({ type: 'member', member: item })}
+                      onClick={() => handleSelectMember(item)}
                     >
                       <Flex align="center" gap={2} minW={0}>
                         <Avatar src={item.avatar} w="1.25rem" flexShrink={0} />
@@ -302,8 +249,7 @@ export function MemberTransferLeaveModal({
                 })}
               </MemberScrollData>
             ) : (
-              !isInitialLoading &&
-              !showDefaultOwnerOption && (
+              !isInitialLoading && (
                 <Box py={3} textAlign="center" fontSize="sm" color="myGray.500">
                   {t('account_team:no_transfer_member_found')}
                 </Box>

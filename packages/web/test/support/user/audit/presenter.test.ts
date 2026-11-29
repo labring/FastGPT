@@ -182,6 +182,9 @@ describe('audit presenter summary', () => {
       AuditEventEnum.START_ENTERPRISE_AUTH,
       AuditEventEnum.CREATE_DEPARTMENT,
       AuditEventEnum.KICK_OUT_TEAM,
+      AuditEventEnum.FORBID_TEAM_MEMBER,
+      AuditEventEnum.CONFIRM_LEAVE_TEAM,
+      AuditEventEnum.LEAVE_TEAM,
       AuditEventEnum.CHANGE_PASSWORD
     ]) {
       expect(
@@ -192,6 +195,35 @@ describe('audit presenter summary', () => {
         })
       ).toBe('-');
     }
+  });
+
+  it('formats transfer recipient summary for kick, confirmLeave, and leave events', () => {
+    for (const event of [
+      AuditEventEnum.KICK_OUT_TEAM,
+      AuditEventEnum.CONFIRM_LEAVE_TEAM,
+      AuditEventEnum.LEAVE_TEAM
+    ]) {
+      expect(
+        formatAuditSummary({
+          event,
+          metadata: { memberName: 'Zhang', transferTargetName: 'Li' },
+          t
+        })
+      ).toBe('account_team:audit_detail_transfer_recipient(targetName=Li)');
+    }
+
+    expect(
+      resolveAuditResources({
+        event: AuditEventEnum.CONFIRM_LEAVE_TEAM,
+        metadata: { memberName: 'Zhang' }
+      })[0]
+    ).toMatchObject({ type: AuditResourceTypeEnum.member, name: 'Zhang' });
+    expect(
+      resolveAuditResources({
+        event: AuditEventEnum.FORBID_TEAM_MEMBER,
+        metadata: { memberName: 'Zhou' }
+      })[0]
+    ).toMatchObject({ type: AuditResourceTypeEnum.member, name: 'Zhou' });
   });
 
   it('formats deleted resource name and id line by line for resource deletion events', () => {

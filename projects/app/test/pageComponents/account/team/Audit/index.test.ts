@@ -44,7 +44,16 @@ vi.mock('@fastgpt/web/components/common/TagFilter', async () => ({
 vi.mock('@fastgpt/web/components/common/MyMenu', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Icon', () => ({ default: () => null }));
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
-vi.mock('@fastgpt/web/components/common/UserBox', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/UserBox', () => ({
+  default: ({ sourceMember }: { sourceMember?: { name: string; avatar?: string | null } }) =>
+    sourceMember
+      ? React.createElement(
+          'span',
+          { 'data-user-box': sourceMember.name, 'data-avatar': sourceMember.avatar ?? '' },
+          sourceMember.name
+        )
+      : null
+}));
 vi.mock('@fastgpt/web/components/common/EmptyTip', () => ({
   default: ({ text }: { text: React.ReactNode }) => text
 }));
@@ -214,5 +223,26 @@ describe('audit filters and export interactions', () => {
     await act(async () => exportButton().click());
     expect(mocks.download).toHaveBeenCalledTimes(2);
     await act(async () => finish());
+  });
+
+  it('renders live transferTargetMember with UserBox in the audit details column', async () => {
+    mocks.getLogs.mockResolvedValue({
+      total: 1,
+      list: [
+        {
+          _id: '68ad85a7463006c963799b10',
+          event: 'CONFIRM_LEAVE_TEAM',
+          timestamp: '2026-11-29T12:00:00.000Z',
+          sourceMember: { name: 'Owner Wang', avatar: '/a.png', status: 'active' },
+          transferTargetMember: { name: 'Target Li', avatar: '/li.png', status: 'active' },
+          metadata: { memberName: 'Leaving Zhang', transferTargetName: 'Target Li' }
+        }
+      ]
+    });
+    await render();
+
+    const targetBox = host.querySelector('[data-user-box="Target Li"]');
+    expect(targetBox?.getAttribute('data-avatar')).toBe('/li.png');
+    expect(host.textContent).toContain('account_team:audit_detail_transfer_recipient_label');
   });
 });

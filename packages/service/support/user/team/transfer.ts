@@ -44,6 +44,8 @@ const TRANSFERABLE_NON_COLLECTION_PERMISSION_TYPES: PerResourceTypeEnum[] = [
 ];
 
 const COLLECTION_ACL_BATCH_SIZE = 500;
+/** 离职资源与集合 ACL 批量交接的事务超时（180s）；大集合量级下后续待拆分为 BullMQ 异步长尾。 */
+export const TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS = 180_000;
 
 export type TransferTeamMemberResourcesParams = {
   teamId: string;
@@ -352,5 +354,8 @@ export async function transferTeamMemberResources({
   if (tx !== undefined) {
     return execute(tx);
   }
-  return runInTransaction(execute, { dialect: 'mongo' });
+  return runInTransaction(execute, {
+    dialect: 'mongo',
+    timeoutMs: TEAM_MEMBER_TRANSFER_TRANSACTION_TIMEOUT_MS
+  });
 }

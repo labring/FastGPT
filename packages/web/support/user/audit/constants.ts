@@ -202,6 +202,21 @@ export const auditLogMap = {
     typeLabel: i18nT('account_team:kick_out_team'),
     params: {} as AuditEventParamsType[AuditEventEnum.KICK_OUT_TEAM]
   },
+  [AuditEventEnum.FORBID_TEAM_MEMBER]: {
+    content: i18nT('account_team:log_forbid_team_member'),
+    typeLabel: i18nT('account_team:forbid_team_member'),
+    params: {} as AuditEventParamsType[AuditEventEnum.FORBID_TEAM_MEMBER]
+  },
+  [AuditEventEnum.CONFIRM_LEAVE_TEAM]: {
+    content: i18nT('account_team:log_confirm_leave_team'),
+    typeLabel: i18nT('account_team:confirm_leave'),
+    params: {} as AuditEventParamsType[AuditEventEnum.CONFIRM_LEAVE_TEAM]
+  },
+  [AuditEventEnum.LEAVE_TEAM]: {
+    content: i18nT('account_team:log_leave_team'),
+    typeLabel: i18nT('account_team:user_team_leave_team'),
+    params: {} as AuditEventParamsType[AuditEventEnum.LEAVE_TEAM]
+  },
   [AuditEventEnum.RECOVER_TEAM_MEMBER]: {
     content: i18nT('account_team:log_recover_team_member'),
     typeLabel: i18nT('account_team:recover_team_member'),

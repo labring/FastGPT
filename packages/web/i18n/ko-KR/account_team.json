@@ -481,7 +481,7 @@
   "admin_delete_user": "사용자 삭제",
   "account_cancellation_submit": "계정 삭제 요청",
   "account_cancellation_cancel": "계정 삭제 취소",
-  "account_cancellation_finalize": "계정 삭제 정리 완료",
+  "account_cancellation_finalize": "계정 삭제",
   "log_admin_delete_user": "【{{name}}】님이 사용자 [{{userName}}]을(를) 삭제했습니다",
   "log_account_cancellation_submit": "【{{name}}】님이 계정 삭제 요청을 제출했습니다",
   "log_account_cancellation_cancel": "【{{name}}】님이 계정 삭제 요청을 취소했습니다",
@@ -545,9 +545,14 @@
   "pending_leave": "퇴사 확인 대기",
   "confirm_leave": "퇴사 확인",
   "confirm_leave_member_transfer_tip": "{{username}} 님이 계정을 탈퇴했거나 외부 조직에서 제거되었습니다. 퇴사를 확인하면 해당 멤버의 앱, 지식베이스, 스킬 및 그룹이 선택한 멤버에게 이전되며 개인 리소스 권한(팀 관리 권한 제외)이 리소스별로 병합됩니다. 개인 API Key는 비활성화되고 앱 API Key는 해당 앱 소유자에게 귀속됩니다.",
-  "default_transfer_to_team_owner": "기본값: 팀 소유자",
   "transfer_member_resources_to": "리소스 및 권한 이전 대상",
   "leave_team_transfer_tip": "팀을 떠나면 이 팀에서 보유한 리소스 소유권과 리소스 협업 권한이 선택한 멤버에게 이전·병합됩니다. 개인 API 키는 즉시 비활성화되며, 앱 API 키는 각 앱의 소유자에게 이전됩니다.",
   "remove_member_transfer_tip": "{{username}}님을 팀에서 내보내시겠습니까? 해당 멤버는 '퇴사함'으로 표시되며, 보유한 리소스 소유권과 리소스 협업 권한이 선택한 멤버에게 이전·병합됩니다. 개인 API 키는 즉시 비활성화되며, 앱 API 키는 각 앱의 소유자에게 이전됩니다.",
-  "no_transfer_member_found": "선택 가능한 멤버가 없습니다"
+  "no_transfer_member_found": "선택 가능한 멤버가 없습니다",
+  "forbid_team_member": "멤버 비활성화",
+  "log_forbid_team_member": "【{{name}}】님이 멤버【{{memberName}}】님을 비활성화함",
+  "log_confirm_leave_team": "【{{name}}】님이 멤버【{{memberName}}】님의 팀 퇴사를 확인함",
+  "log_leave_team": "【{{name}}】님이 팀을 떠남",
+  "audit_detail_transfer_recipient_label": "리소스 이전 대상: ",
+  "audit_detail_transfer_recipient": "리소스 이전 대상: {{targetName}}"
 }

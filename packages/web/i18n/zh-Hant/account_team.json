@@ -39,7 +39,7 @@
   "admin_delete_user": "刪除用戶",
   "account_cancellation_submit": "提交帳號註銷",
   "account_cancellation_cancel": "取消帳號註銷",
-  "account_cancellation_finalize": "完成帳號註銷清理",
+  "account_cancellation_finalize": "帳號註銷",
   "assign_permission": "變更權限",
   "audit_log": "審計",
   "change_department_name": "編輯部門",
@@ -545,9 +545,14 @@
   "pending_leave": "待確認離開",
   "confirm_leave": "確認離開",
   "confirm_leave_member_transfer_tip": "成員 {{username}} 已註銷或從外部組織移除。確認離開後，其名下的應用程式、知識庫、技能與群組將轉移給選定成員，其個人資源權限（不含團隊管理權限）將按資源合併給接收人；其個人 API Key 將被停用，應用程式 API Key 將歸屬對應應用程式擁有者。",
-  "default_transfer_to_team_owner": "預設交給團隊擁有者",
   "transfer_member_resources_to": "將資源與權限轉移給",
   "leave_team_transfer_tip": "離開後，您在該團隊名下的資源所有權及資源協作者權限將轉移並合併給所選成員；個人 API Key 將直接停用，應用 API Key 將轉移給對應應用的負責人。",
   "remove_member_transfer_tip": "確認將 {{username}} 移出團隊？成員將被標記為「離開」，其資源所有權及資源協作者權限將轉移並合併給所選成員；個人 API Key 將直接停用，應用 API Key 將轉移給對應應用的負責人。",
-  "no_transfer_member_found": "暫無可選成員"
+  "no_transfer_member_found": "暫無可選成員",
+  "forbid_team_member": "停用成員",
+  "log_forbid_team_member": "【{{name}}】停用了成員【{{memberName}}】",
+  "log_confirm_leave_team": "【{{name}}】確認了成員【{{memberName}}】離開團隊",
+  "log_leave_team": "【{{name}}】離開了團隊",
+  "audit_detail_transfer_recipient_label": "資源移交人：",
+  "audit_detail_transfer_recipient": "資源移交人：{{targetName}}"
 }
