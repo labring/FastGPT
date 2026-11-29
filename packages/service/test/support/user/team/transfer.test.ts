@@ -4,6 +4,7 @@ import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
+import { Permission } from '@fastgpt/global/support/permission/controller';
 import { AppReadChatLogRoleVal } from '@fastgpt/global/support/permission/app/constant';
 import {
   ManagePermissionVal,
@@ -26,6 +27,7 @@ import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
+import { getTmbPermission } from '@fastgpt/service/support/permission/controller';
 import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
 import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
@@ -218,6 +220,13 @@ describe('transferTeamMemberResources', () => {
         teamId,
         tmbId: leavingMember.tmbId,
         resourceType: PerResourceTypeEnum.collection,
+        resourceId: disabledCol._id,
+        permission: ReadPermissionVal
+      },
+      {
+        teamId,
+        tmbId: leavingMember.tmbId,
+        resourceType: PerResourceTypeEnum.collection,
         resourceId: managedCol._id,
         permission: WritePermissionVal
       },
@@ -314,10 +323,17 @@ describe('transferTeamMemberResources', () => {
     );
     expect(String((await MongoOpenApi.findById(otherAppKey._id).lean())?.tmbId)).toBe(owner.tmbId);
 
-    // 权限合并与边界不变量。
-    expect(
-      await MongoResourcePermission.countDocuments({ teamId, tmbId: leavingMember.tmbId })
-    ).toBe(0);
+    // 权限合并与边界不变量：离职成员非托管权限全部清理，外部托管集合 ACL 保持原样不被本地删除。
+    const remainingLeavingPerms = await MongoResourcePermission.find({
+      teamId,
+      tmbId: leavingMember.tmbId
+    }).lean();
+    expect(remainingLeavingPerms).toHaveLength(1);
+    expect(remainingLeavingPerms[0]).toMatchObject({
+      resourceType: PerResourceTypeEnum.collection,
+      permission: WritePermissionVal
+    });
+    expect(String(remainingLeavingPerms[0].resourceId)).toBe(String(managedCol._id));
 
     // 1. ownedApp 的 OwnerRoleVal 与 target 原有 Read 合并后仍为 OwnerRoleVal（无符号溢出）。
     await expect(
@@ -544,5 +560,158 @@ describe('transferTeamMemberResources', () => {
 
     expect(String((await MongoApp.findById(app._id).lean())?.tmbId)).toBe(leavingMember.tmbId);
     expect((await MongoOpenApi.findById(personalKey._id).lean())?.disabled).toBe(false);
+  });
+
+  it('allows handing over app keys to a forbidden app owner in the same team during another member departure', async () => {
+    const {
+      owner,
+      members: [leavingMember, forbiddenAppOwner, targetMember]
+    } = await getFakeUsers(3);
+    const teamId = owner.teamId;
+
+    const forbiddenMemberApp = await MongoApp.create({
+      teamId,
+      tmbId: forbiddenAppOwner.tmbId,
+      name: 'Disabled Owner App',
+      type: AppTypeEnum.simple
+    });
+    await MongoTeamMember.updateOne(
+      { _id: forbiddenAppOwner.tmbId },
+      { $set: { status: TeamMemberStatusEnum.forbidden } }
+    );
+    const crossMemberAppKey = await MongoOpenApi.create({
+      teamId,
+      tmbId: leavingMember.tmbId,
+      type: ApiKeyTypeEnum.app,
+      appId: forbiddenMemberApp._id,
+      apiKey: `fastgpt-cross-forbidden-${Date.now()}`,
+      name: 'Key on Forbidden Owner App'
+    });
+
+    const result = await transferTeamMemberResources({
+      teamId,
+      fromTmbId: leavingMember.tmbId,
+      toTmbId: targetMember.tmbId
+    });
+
+    expect(result.appKeyChanges).toEqual([
+      expect.objectContaining({
+        keyId: String(crossMemberAppKey._id),
+        fromTmbId: leavingMember.tmbId,
+        toTmbId: forbiddenAppOwner.tmbId
+      })
+    ]);
+    expect(String((await MongoOpenApi.findById(crossMemberAppKey._id).lean())?.tmbId)).toBe(
+      forbiddenAppOwner.tmbId
+    );
+  });
+
+  it('does not downgrade recipient inherited group/org management permission when leaving member only has personal read ACL', async () => {
+    const {
+      owner,
+      members: [leavingMember, targetMember]
+    } = await getFakeUsers(2);
+    const teamId = owner.teamId;
+
+    const thirdPartyApp = await MongoApp.create({
+      teamId,
+      tmbId: owner.tmbId,
+      name: 'Group Managed Third Party App',
+      type: AppTypeEnum.simple
+    });
+    const managerGroup = await MongoMemberGroupModel.create({
+      teamId,
+      name: 'App Managers'
+    });
+    await MongoGroupMemberModel.create({
+      groupId: managerGroup._id,
+      tmbId: targetMember.tmbId,
+      role: GroupMemberRole.member
+    });
+    await MongoResourcePermission.create([
+      {
+        teamId,
+        groupId: managerGroup._id,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: thirdPartyApp._id,
+        permission: sumPer(ReadPermissionVal, WritePermissionVal, ManagePermissionVal)
+      },
+      {
+        teamId,
+        tmbId: leavingMember.tmbId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: thirdPartyApp._id,
+        permission: ReadPermissionVal
+      }
+    ]);
+
+    await transferTeamMemberResources({
+      teamId,
+      fromTmbId: leavingMember.tmbId,
+      toTmbId: targetMember.tmbId
+    });
+
+    // 接收人仍通过成员组继承管理权限，不应出现只读个人覆盖行。
+    await expect(
+      MongoResourcePermission.findOne({
+        teamId,
+        tmbId: targetMember.tmbId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: thirdPartyApp._id
+      }).lean()
+    ).resolves.toBeNull();
+    const effectivePer = await getTmbPermission({
+      teamId,
+      tmbId: targetMember.tmbId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: String(thirdPartyApp._id)
+    });
+    expect(new Permission({ role: effectivePer }).hasManagePer).toBe(true);
+  });
+
+  it('treats uppercase and lowercase entity IDs identically for self-transfer guard and permission merging', async () => {
+    const {
+      owner,
+      members: [leavingMember, targetMember]
+    } = await getFakeUsers(2);
+    const teamId = owner.teamId;
+
+    const sharedApp = await MongoApp.create({
+      teamId,
+      tmbId: owner.tmbId,
+      name: 'Case Equivalence App',
+      type: AppTypeEnum.simple
+    });
+    await MongoResourcePermission.create({
+      teamId,
+      tmbId: leavingMember.tmbId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId: sharedApp._id,
+      permission: WritePermissionVal
+    });
+
+    await expect(
+      transferTeamMemberResources({
+        teamId,
+        fromTmbId: leavingMember.tmbId.toUpperCase(),
+        toTmbId: leavingMember.tmbId.toLowerCase()
+      })
+    ).rejects.toThrow('Cannot transfer resources to the leaving member');
+
+    const result = await transferTeamMemberResources({
+      teamId: teamId.toUpperCase(),
+      fromTmbId: leavingMember.tmbId.toUpperCase(),
+      toTmbId: targetMember.tmbId.toUpperCase()
+    });
+
+    expect(result.targetTmbId).toBe(targetMember.tmbId);
+    await expect(
+      MongoResourcePermission.findOne({
+        teamId,
+        tmbId: targetMember.tmbId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: sharedApp._id
+      }).lean()
+    ).resolves.toMatchObject({ permission: WritePermissionVal });
   });
 });

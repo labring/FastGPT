@@ -1,7 +1,54 @@
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import type { TeamMemberSchema } from '@fastgpt/global/support/user/team/type';
 import { Types } from '../../../../common/mongo';
+import { bridgeDbSessionToClientSession } from '../../../../common/mongo/sessionRun';
 import { MongoTeamMember } from '../teamMemberSchema';
+
+/** 校验并解析交接目标成员（显式指定时须为同团队活跃成员，缺省时取当前团队活跃所有者）。 */
+export const findActiveTeamMemberForTransfer = async ({
+  teamId,
+  tmbId,
+  tx
+}: {
+  teamId: string;
+  tmbId?: string;
+  tx?: DbSession;
+}): Promise<{ _id: string; role?: string } | null> => {
+  if (tmbId !== undefined && !Types.ObjectId.isValid(tmbId)) {
+    return null;
+  }
+  const session = bridgeDbSessionToClientSession(tx);
+  const member = tmbId
+    ? await MongoTeamMember.findOne(
+        {
+          _id: tmbId,
+          teamId,
+          status: TeamMemberStatusEnum.active
+        },
+        '_id role',
+        session ? { session } : undefined
+      ).lean()
+    : await MongoTeamMember.findOne(
+        {
+          teamId,
+          role: TeamMemberRoleEnum.owner,
+          status: TeamMemberStatusEnum.active
+        },
+        '_id role',
+        session ? { session } : undefined
+      ).lean();
+
+  if (!member?._id) return null;
+  return {
+    _id: normalizeEntityId(String(member._id)),
+    role: member.role
+  };
+};
 
 /** 历史兼容状态（已弃用，仍保留等值索引分桶以消除 `$nin` 触发的阻塞 `SORT`）。 */
 export const LEGACY_TEAM_MEMBER_WAITING_STATUS = 'waiting' as const;

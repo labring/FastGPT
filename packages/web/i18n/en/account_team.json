@@ -542,6 +542,7 @@
   "audit_detail_login_ip": "IP: {{ip}}",
   "audit_detail_login_region": "Region: {{region}}",
   "audit_detail_export_audit_logs": "Time range: {{dateStart}} to {{dateEnd}}\nMembers: {{tmbIds}}\nTypes: {{events}}\nTotal: {{total}}",
+  "default_transfer_to_team_owner": "Default: Team Owner",
   "transfer_member_resources_to": "Transfer resources & permissions to",
   "leave_team_transfer_tip": "After leaving, your owned resources and collaborator permissions in this team will be transferred and merged to the selected member. Personal API keys will be disabled, and app API keys will be transferred to each app's owner.",
   "remove_member_transfer_tip": "Remove {{username}} from the team? The member will be marked as left. Their owned resources and collaborator permissions will be transferred and merged to the selected member. Personal API keys will be disabled, and app API keys will be transferred to each app's owner.",

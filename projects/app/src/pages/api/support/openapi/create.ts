@@ -144,11 +144,9 @@ export async function handler(
 
     return CreateApiKeyResponseSchema.parse(apiKey);
   };
-  if (type === ApiKeyTypeEnum.app) {
-    const { teamId } = await parseHeaderCert({ req, authToken: true });
-    return withTeamLock(teamId, createKey);
-  }
-  return createKey();
+  const { teamId } = await parseHeaderCert({ req, authToken: true });
+  // 个人 Key 与应用 Key 共用团队锁，防止离职批量停用/交接完成后并发落库漏停或归属离职者。
+  return withTeamLock(teamId, createKey);
 }
 
 export default NextAPI(handler);

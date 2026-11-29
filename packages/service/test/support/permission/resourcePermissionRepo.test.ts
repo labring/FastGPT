@@ -684,6 +684,78 @@ describe('resourcePermissionRepo mutation helpers', () => {
     expect(await MongoResourcePermission.countDocuments({ teamId, tmbId: newTmbId })).toBe(2);
   });
 
+  it('preserves inherited group/org permissions without downgrade and normalizes uppercase member IDs on transfer', async () => {
+    const oldTmbId = objectId();
+    const newTmbId = objectId();
+    const groupId = objectId();
+    const orgId = objectId();
+    const managedByGroupAppId = objectId();
+    const partialOverlapAppId = objectId();
+
+    await MongoResourcePermission.collection.insertMany([
+      // 接收人通过成员组已拥有管理权限（含读/写/管理），离职者仅有个人只读权限 -> 应删源行且不创建个人降级覆盖行。
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: managedByGroupAppId,
+        groupId,
+        permission: ManagePermissionVal | WritePermissionVal | ReadPermissionVal
+      },
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: managedByGroupAppId,
+        tmbId: oldTmbId,
+        permission: ReadPermissionVal
+      },
+      // 接收人通过组织拥有写权限，离职者拥有管理权限 -> 需按继承权限与源权限并集写入，避免丢失写权限。
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: partialOverlapAppId,
+        orgId,
+        permission: WritePermissionVal
+      },
+      {
+        teamId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: partialOverlapAppId,
+        tmbId: oldTmbId,
+        permission: ManagePermissionVal
+      }
+    ]);
+
+    await resourcePermissionRepo.transferTmbPermissions({
+      teamId: String(teamId),
+      oldTmbId: String(oldTmbId).toUpperCase(),
+      newTmbId: String(newTmbId).toUpperCase(),
+      resourceType: PerResourceTypeEnum.app,
+      newTmbInheritedCollaborators: [{ groupId: String(groupId) }, { orgId: String(orgId) }]
+    });
+
+    expect(await MongoResourcePermission.countDocuments({ teamId, tmbId: oldTmbId })).toBe(0);
+    // 继承权限已覆盖源权限时，不写入个人覆盖行。
+    expect(
+      await MongoResourcePermission.findOne({
+        teamId,
+        tmbId: newTmbId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: managedByGroupAppId
+      }).lean()
+    ).toBeNull();
+    // 源权限带来增量权限位时，写入与继承权限合并后的并集。
+    await expect(
+      MongoResourcePermission.findOne({
+        teamId,
+        tmbId: newTmbId,
+        resourceType: PerResourceTypeEnum.app,
+        resourceId: partialOverlapAppId
+      }).lean()
+    ).resolves.toMatchObject({
+      permission: ManagePermissionVal | WritePermissionVal
+    });
+  });
+
   it('migrates organization permissions and merges target collisions', async () => {
     const oldOrgId = objectId();
     const newOrgId = objectId();

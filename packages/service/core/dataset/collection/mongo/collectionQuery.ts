@@ -1,10 +1,113 @@
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import { Types } from '../../../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../../../common/mongo/sessionRun';
 import { readFromSecondary } from '../../../../common/mongo/utils';
 import { MongoDatasetCollection } from '../schema';
 import { buildDatasetCollectionNameSortKey } from '../sortKey';
+
+type DatasetCollectionPermissionMetaLookupFn = (params: {
+  teamId: string;
+  datasetIds: string[];
+  tx?: DbSession;
+}) => Promise<Map<string, { collectionPermissionEnabled: boolean; isPermissionSync: boolean }>>;
+
+/** 批量解析集合所属的知识库 ID（collectionId -> datasetId），仅查询给定集合 ID。 */
+export const findCollectionDatasetIds = async ({
+  teamId,
+  collectionIds,
+  tx
+}: {
+  teamId: string;
+  collectionIds: string[];
+  tx?: DbSession;
+}): Promise<Map<string, string>> => {
+  const uniqueIds = Array.from(new Set(collectionIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return new Map();
+
+  const session = bridgeDbSessionToClientSession(tx);
+  const rows = await MongoDatasetCollection.find(
+    { teamId, _id: { $in: uniqueIds } },
+    '_id datasetId',
+    session ? { session } : undefined
+  ).lean();
+
+  return new Map(
+    rows.map((row) => [
+      normalizeEntityId(String(row._id)),
+      normalizeEntityId(String(row.datasetId))
+    ])
+  );
+};
+
+/**
+ * 转移离职成员拥有的非外部托管集合所有权，并返回其中所属知识库已开启集合权限的集合 ID，
+ * 严守「关闭态无集合 ACL 行」与「托管库不本地改写」不变量。
+ */
+export const transferMemberCollections = async ({
+  teamId,
+  fromTmbId,
+  toTmbId,
+  findDatasetMeta,
+  tx
+}: {
+  teamId: string;
+  fromTmbId: string;
+  toTmbId: string;
+  findDatasetMeta: DatasetCollectionPermissionMetaLookupFn;
+  tx?: DbSession;
+}): Promise<{
+  transferredCollectionIds: string[];
+  enabledOwnedCollectionIds: string[];
+}> => {
+  const session = bridgeDbSessionToClientSession(tx);
+  const ownedCollections = await MongoDatasetCollection.find(
+    { teamId, tmbId: fromTmbId },
+    '_id datasetId',
+    session ? { session } : undefined
+  ).lean();
+  if (ownedCollections.length === 0) {
+    return { transferredCollectionIds: [], enabledOwnedCollectionIds: [] };
+  }
+
+  const datasetIds = Array.from(
+    new Set(ownedCollections.map((collection) => normalizeEntityId(String(collection.datasetId))))
+  );
+  const datasetMetaMap = await findDatasetMeta({ teamId, datasetIds, tx });
+
+  const transferableCollections = ownedCollections.filter((collection) => {
+    const meta = datasetMetaMap.get(normalizeEntityId(String(collection.datasetId)));
+    return !meta?.isPermissionSync;
+  });
+  if (transferableCollections.length === 0) {
+    return { transferredCollectionIds: [], enabledOwnedCollectionIds: [] };
+  }
+
+  const transferredCollectionIds = transferableCollections.map((collection) =>
+    normalizeEntityId(String(collection._id))
+  );
+  await MongoDatasetCollection.updateMany(
+    {
+      teamId,
+      _id: { $in: transferredCollectionIds },
+      tmbId: fromTmbId
+    },
+    {
+      $set: { tmbId: toTmbId }
+    },
+    session ? { session } : undefined
+  );
+
+  const enabledOwnedCollectionIds = transferableCollections
+    .filter((collection) => {
+      const meta = datasetMetaMap.get(normalizeEntityId(String(collection.datasetId)));
+      return Boolean(meta?.collectionPermissionEnabled && !meta.isPermissionSync);
+    })
+    .map((collection) => normalizeEntityId(String(collection._id)));
+
+  return { transferredCollectionIds, enabledOwnedCollectionIds };
+};
 
 const MAX_INDEXED_PARENT_PROBE_SIZE = 50;
 

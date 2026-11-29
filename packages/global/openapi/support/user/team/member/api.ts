@@ -1,4 +1,5 @@
 import z from 'zod';
+import { createEntityIdSchema } from '../../../../../common/string/entityId';
 import { BoolSchema } from '../../../../../common/zod';
 import { ObjectIdSchema } from '../../../../../common/type/mongo';
 import { GroupMemberRole } from '../../../../../support/permission/memberGroup/constant';
@@ -9,6 +10,12 @@ import { TeamTmbItemSchema } from '../../../../../support/user/team/type';
 import { PaginationResponseSchema, createPaginationSchema } from '../../../../api';
 
 const TeamMemberIdSchema = ObjectIdSchema.meta({
+  example: '68ad85a7463006c963799a06',
+  description: '团队成员 ID'
+});
+
+/** 离开/移出接口使用的规范化成员 ID（统一归一化为小写 24 位 hex，确保与数据库等值比较一致）。 */
+const NormalizedTeamMemberIdSchema = createEntityIdSchema({
   example: '68ad85a7463006c963799a06',
   description: '团队成员 ID'
 });
@@ -55,8 +62,8 @@ export type GetTeamMemberCountResponseType = z.infer<typeof GetTeamMemberCountRe
  * ============================================================================ */
 
 export const DeleteTeamMemberQuerySchema = z.object({
-  tmbId: TeamMemberIdSchema,
-  transferTmbId: TeamMemberIdSchema.optional().meta({
+  tmbId: NormalizedTeamMemberIdSchema,
+  transferTmbId: NormalizedTeamMemberIdSchema.optional().meta({
     description: '接收离职成员资源与权限的团队成员 ID，不传时默认转移给团队所有者'
   })
 });
@@ -84,7 +91,7 @@ export type ExportTeamMembersResponseType = z.infer<typeof ExportTeamMembersResp
  * ============================================================================ */
 
 export const LeaveTeamQuerySchema = z.object({
-  transferTmbId: TeamMemberIdSchema.optional().meta({
+  transferTmbId: NormalizedTeamMemberIdSchema.optional().meta({
     description: '接收离职成员资源与权限的团队成员 ID，不传时默认转移给团队所有者'
   })
 });

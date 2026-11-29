@@ -181,6 +181,29 @@ describe('support/openapi/create', () => {
     expect(await MongoOpenApi.countDocuments({ appId: String(app._id) })).toBe(0);
   });
 
+  it('rechecks membership inside the team lease when creating a personal API key after a completed handover', async () => {
+    const users = await getFakeUsers(1);
+    const member = users.members[0];
+    await MongoResourcePermission.create({
+      resourceType: 'team',
+      teamId: member.teamId,
+      resourceId: null,
+      tmbId: member.tmbId,
+      permission: TeamApikeyCreatePermissionVal
+    });
+    lock.beforeCreate = async () => {
+      await MongoTeamMember.updateOne({ _id: member.tmbId }, { $set: { status: 'leave' } });
+    };
+
+    const res = await Call(createapi.default, {
+      auth: member,
+      body: { name: 'late personal key' }
+    });
+
+    expect(res.error).toBeDefined();
+    expect(await MongoOpenApi.countDocuments({ tmbId: member.tmbId })).toBe(0);
+  });
+
   it('team owner can create global APIKey with authProxy enabled', async () => {
     const users = await getFakeUsers(1);
 

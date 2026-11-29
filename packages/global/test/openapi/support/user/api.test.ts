@@ -720,7 +720,10 @@ describe('support user OpenAPI contracts', () => {
   it('parses optional transferTmbId on member delete and leave query contracts', () => {
     expect(DeleteTeamMemberQuerySchema.parse({ tmbId: objectId })).toEqual({ tmbId: objectId });
     expect(
-      DeleteTeamMemberQuerySchema.parse({ tmbId: objectId, transferTmbId: secondObjectId })
+      DeleteTeamMemberQuerySchema.parse({
+        tmbId: objectId.toUpperCase(),
+        transferTmbId: secondObjectId.toUpperCase()
+      })
     ).toEqual({
       tmbId: objectId,
       transferTmbId: secondObjectId
@@ -730,7 +733,7 @@ describe('support user OpenAPI contracts', () => {
     ).toBe(false);
 
     expect(LeaveTeamQuerySchema.parse({})).toEqual({});
-    expect(LeaveTeamQuerySchema.parse({ transferTmbId: secondObjectId })).toEqual({
+    expect(LeaveTeamQuerySchema.parse({ transferTmbId: secondObjectId.toUpperCase() })).toEqual({
       transferTmbId: secondObjectId
     });
     expect(LeaveTeamQuerySchema.safeParse({ transferTmbId: 'invalid' }).success).toBe(false);

@@ -6,6 +6,7 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import {
   resolveApiKeyScope,
   getOpenApiTypeFilter,
@@ -383,5 +384,45 @@ describe('application API key boundaries', () => {
         session: undefined as any
       })
     ).toEqual([]);
+  });
+
+  it('hands over app keys to a recoverable forbidden app owner in the same team while still rejecting leave owners', async () => {
+    const { owner, member, appId, appKey } = await fixture();
+    await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status: 'forbidden' } });
+
+    const changes = await transferAppApiKeys({
+      teamId: owner.teamId,
+      fromTmbIds: [member.tmbId.toUpperCase()],
+      appIds: [appId]
+    });
+
+    expect(changes).toEqual([
+      expect.objectContaining({
+        keyId: String(appKey._id),
+        fromTmbId: member.tmbId,
+        toTmbId: owner.tmbId,
+        appId
+      })
+    ]);
+    expect(String((await MongoOpenApi.findById(appKey._id).lean())?.tmbId)).toBe(owner.tmbId);
+
+    const secondKey = await MongoOpenApi.create({
+      teamId: owner.teamId,
+      tmbId: member.tmbId,
+      type: ApiKeyTypeEnum.app,
+      appId,
+      apiKey: `fastgpt-leave-owner-check-${Date.now()}`,
+      name: 'Leave Owner App Key'
+    });
+    await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status: 'leave' } });
+
+    await expect(
+      transferAppApiKeys({
+        teamId: owner.teamId,
+        fromTmbIds: [member.tmbId],
+        appIds: [appId]
+      })
+    ).rejects.toThrow('Application Key owner is invalid');
+    expect(String((await MongoOpenApi.findById(secondKey._id).lean())?.tmbId)).toBe(member.tmbId);
   });
 });

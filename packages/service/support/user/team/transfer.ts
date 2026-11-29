@@ -1,29 +1,37 @@
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { UserError } from '@fastgpt/global/common/error/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { ApiKeyAuditParams } from '@fastgpt/global/support/openapi/schema';
+import type { CollaboratorIdType } from '@fastgpt/global/support/permission/collaborator';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
+import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import { transferMemberSkills } from '../../../core/ai/skill/mongo/skillTransfer';
+import { findActiveAppOwnersByIds, transferMemberApps } from '../../../core/app/mongo/appTransfer';
 import {
-  TeamMemberRoleEnum,
-  TeamMemberStatusEnum
-} from '@fastgpt/global/support/user/team/constant';
-import { Types, type ClientSession } from '../../../common/mongo';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
-import { MongoAgentSkills } from '../../../core/ai/skill/model/schema';
-import { MongoApp } from '../../../core/app/schema';
-import { MongoDatasetCollection } from '../../../core/dataset/collection/schema';
-import { MongoDataset } from '../../../core/dataset/schema';
+  findCollectionDatasetIds,
+  transferMemberCollections
+} from '../../../core/dataset/collection/mongo/collectionQuery';
+import {
+  findDatasetCollectionPermissionMeta,
+  transferMemberDatasets
+} from '../../../core/dataset/mongo/datasetTransfer';
 import { disablePersonalApiKeys, transferAppApiKeys } from '../../openapi/service';
-import { MongoOutLink } from '../../outLink/schema';
-import { getGroupsByTmbId } from '../../permission/memberGroup/controllers';
-import { MongoGroupMemberModel } from '../../permission/memberGroup/groupMemberSchema';
+import { transferMemberOutLinks } from '../../outLink/mongo/outLinkTransfer';
+import {
+  findMemberGroupIds,
+  transferOwnedMemberGroups
+} from '../../permission/memberGroup/mongo/groupTransfer';
 import { clearMemberModelsCache } from '../../permission/model/cache';
+import { findMemberOrgIdsWithParents } from '../../permission/org/mongo/orgTransfer';
 import {
   deleteCollaboratorPermissions,
+  findCollaboratorResourceIds,
   grantCollaboratorOnResources,
   transferTmbPermissions
 } from '../../permission/resourcePermissionService';
-import { MongoTeamMember } from './teamMemberSchema';
+import { findActiveTeamMemberForTransfer } from './mongo/memberQuery';
 
 /** 成员离职指定转移人时需要按资源合并的非集合权限类型；刻意排除 team 级权限以避免团队管理/创建权限越权提升。 */
 const TRANSFERABLE_NON_COLLECTION_PERMISSION_TYPES: PerResourceTypeEnum[] = [
@@ -33,17 +41,14 @@ const TRANSFERABLE_NON_COLLECTION_PERMISSION_TYPES: PerResourceTypeEnum[] = [
   PerResourceTypeEnum.model
 ];
 
-const TRANSFERABLE_RESOURCE_PERMISSION_TYPES: PerResourceTypeEnum[] = [
-  ...TRANSFERABLE_NON_COLLECTION_PERMISSION_TYPES,
-  PerResourceTypeEnum.collection
-];
+const COLLECTION_ACL_BATCH_SIZE = 500;
 
 export type TransferTeamMemberResourcesParams = {
   teamId: string;
   fromTmbId: string;
   /** 目标接收成员 ID；不传时默认转移给当前团队活跃所有者。 */
   toTmbId?: string;
-  session?: ClientSession;
+  tx?: DbSession;
 };
 
 export type TransferTeamMemberResourcesResult = {
@@ -54,49 +59,35 @@ export type TransferTeamMemberResourcesResult = {
 };
 
 /**
- * 封装团队成员离职/移出时的资源与权限转移：
- * - 转移成员名下成员组所有权、应用（含外链）、知识库、集合与技能的所有权到目标成员（默认团队 owner）；
+ * 编排团队成员离职/移出时的资源与权限转移（复用外部 `tx: DbSession` 或自建事务）：
+ * - 通过各领域仓储转移成员组、应用（含外链）、知识库、非托管集合与技能的所有权到目标成员（默认团队 owner）；
  * - 应用 API Key 按绑定应用当前 owner 分别交接（必须在应用所有权转移之后、同一事务内执行）；
  * - 个人 API Key 不删除也不转移，直接停用；
- * - 目标为指定非 owner 成员时，按资源合并成员的个人资源权限（不含团队级权限）；目标为团队 owner 时仅补齐接管资源的 owner 权限并清理旧权限。
+ * - 目标为指定非 owner 成员时，按资源合并成员个人 ACL（核对接收人组/组织继承权限避免降级，排除团队级权限与托管/未开启集合）；
+ * - 最终清理离职成员残余 ACL 时保持外部托管集合 ACL 不被本地改写。
  */
 export async function transferTeamMemberResources({
   teamId,
   fromTmbId,
   toTmbId,
-  session
+  tx
 }: TransferTeamMemberResourcesParams): Promise<TransferTeamMemberResourcesResult> {
-  const execute = async (
-    activeSession: ClientSession
-  ): Promise<TransferTeamMemberResourcesResult> => {
-    const sourceTmbId = String(fromTmbId);
+  const execute = async (activeTx: DbSession): Promise<TransferTeamMemberResourcesResult> => {
+    const normalizedTeamId = normalizeEntityId(String(teamId));
+    const sourceTmbId = normalizeEntityId(String(fromTmbId));
+    const normalizedToTmbId = toTmbId ? normalizeEntityId(String(toTmbId)) : undefined;
 
     // 1. 解析并校验接收人：显式指定时必须是同团队活跃成员，缺省时回退到团队活跃所有者。
-    const targetMember = toTmbId
-      ? await MongoTeamMember.findOne(
-          {
-            _id: toTmbId,
-            teamId,
-            status: TeamMemberStatusEnum.active
-          },
-          '_id role',
-          { session: activeSession }
-        ).lean()
-      : await MongoTeamMember.findOne(
-          {
-            teamId,
-            role: TeamMemberRoleEnum.owner,
-            status: TeamMemberStatusEnum.active
-          },
-          '_id role',
-          { session: activeSession }
-        ).lean();
-
+    const targetMember = await findActiveTeamMemberForTransfer({
+      teamId: normalizedTeamId,
+      tmbId: normalizedToTmbId,
+      tx: activeTx
+    });
     if (!targetMember) {
-      return Promise.reject(toTmbId ? TeamErrEnum.userNotActive : 'owner not exist');
+      return Promise.reject(normalizedToTmbId ? TeamErrEnum.userNotActive : 'owner not exist');
     }
 
-    const targetTmbId = String(targetMember._id);
+    const targetTmbId = targetMember._id;
     if (targetTmbId === sourceTmbId) {
       return Promise.reject(new UserError('Cannot transfer resources to the leaving member'));
     }
@@ -104,295 +95,208 @@ export async function transferTeamMemberResources({
     const isTargetTeamOwner = targetMember.role === TeamMemberRoleEnum.owner;
 
     // 2. 转移由离职成员担任 owner 的成员组所有权，并清理旧 owner 行避免同一群组出现双 owner。
-    const ownedGroups = await getGroupsByTmbId({
-      tmbId: sourceTmbId,
-      teamId,
-      role: [GroupMemberRole.owner],
-      session: activeSession
+    await transferOwnedMemberGroups({
+      teamId: normalizedTeamId,
+      fromTmbId: sourceTmbId,
+      toTmbId: targetTmbId,
+      tx: activeTx
     });
-    if (ownedGroups.length > 0) {
-      const ownedGroupIds = ownedGroups.map((group) => new Types.ObjectId(String(group._id)));
-      await MongoGroupMemberModel.bulkWrite(
-        ownedGroupIds.map((groupId) => ({
-          updateOne: {
-            filter: {
-              groupId,
-              tmbId: new Types.ObjectId(targetTmbId)
-            },
-            update: {
-              $set: { role: GroupMemberRole.owner }
-            },
-            upsert: true
-          }
-        })),
-        { session: activeSession }
-      );
-      await MongoGroupMemberModel.deleteMany(
-        {
-          groupId: { $in: ownedGroupIds },
-          tmbId: sourceTmbId
-        },
-        { session: activeSession }
-      );
-    }
 
     // 3. 转移应用所有权及离职成员创建的分享外链。
-    const ownedApps = await MongoApp.find({ teamId, tmbId: sourceTmbId }, '_id', {
-      session: activeSession
-    }).lean();
-    const ownedAppIds = ownedApps.map((app) => String(app._id));
+    const ownedAppIds = await transferMemberApps({
+      teamId: normalizedTeamId,
+      fromTmbId: sourceTmbId,
+      toTmbId: targetTmbId,
+      tx: activeTx
+    });
+    await transferMemberOutLinks({
+      teamId: normalizedTeamId,
+      fromTmbId: sourceTmbId,
+      toTmbId: targetTmbId,
+      ownedAppIds,
+      findAppOwners: findActiveAppOwnersByIds,
+      tx: activeTx
+    });
 
-    if (ownedAppIds.length > 0) {
-      await MongoApp.updateMany(
-        {
-          teamId,
-          _id: { $in: ownedAppIds },
-          tmbId: sourceTmbId
-        },
-        {
-          $set: { tmbId: targetTmbId }
-        },
-        { session: activeSession }
-      );
-      await MongoOutLink.updateMany(
-        {
-          teamId,
-          tmbId: sourceTmbId,
-          appId: { $in: ownedAppIds }
-        },
-        {
-          $set: { tmbId: targetTmbId }
-        },
-        { session: activeSession }
-      );
-    }
-
-    // 离职成员在他人应用下创建的外链同步归属到对应应用的当前 owner，避免离职/注销后分享链接失效。
-    const remainingOutLinks = await MongoOutLink.find({ teamId, tmbId: sourceTmbId }, '_id appId', {
-      session: activeSession
-    }).lean();
-    if (remainingOutLinks.length > 0) {
-      const boundAppIds = Array.from(
-        new Set(remainingOutLinks.map((link) => String(link.appId)).filter(Boolean))
-      );
-      const boundApps = await MongoApp.find(
-        { teamId, _id: { $in: boundAppIds }, deleteTime: null },
-        '_id tmbId',
-        { session: activeSession }
-      ).lean();
-      const appOwnerMap = new Map(boundApps.map((app) => [String(app._id), String(app.tmbId)]));
-      const outLinkOps = remainingOutLinks.flatMap((link) => {
-        const nextOwnerId = appOwnerMap.get(String(link.appId));
-        if (!nextOwnerId || nextOwnerId === sourceTmbId) return [];
-        return [
-          {
-            updateOne: {
-              filter: { _id: link._id, teamId, tmbId: sourceTmbId },
-              update: { $set: { tmbId: nextOwnerId } }
-            }
-          }
-        ];
-      });
-      if (outLinkOps.length > 0) {
-        await MongoOutLink.bulkWrite(outLinkOps, { session: activeSession });
-      }
-    }
-
-    // 4. 转移知识库、集合与技能所有权。
-    const ownedDatasets = await MongoDataset.find({ teamId, tmbId: sourceTmbId }, '_id', {
-      session: activeSession
-    }).lean();
-    const ownedDatasetIds = ownedDatasets.map((dataset) => String(dataset._id));
-    if (ownedDatasetIds.length > 0) {
-      await MongoDataset.updateMany(
-        {
-          teamId,
-          _id: { $in: ownedDatasetIds },
-          tmbId: sourceTmbId
-        },
-        {
-          $set: { tmbId: targetTmbId }
-        },
-        { session: activeSession }
-      );
-    }
-
-    // 托管知识库的集合归属与集合 ACL 由外部同步整份驱动，本地成员离职流程不得改写。
-    const managedDatasets = await MongoDataset.find(
-      { teamId, 'apiDatasetServer.permissionSync': true },
-      '_id',
-      { session: activeSession }
-    ).lean();
-    const managedDatasetIdSet = new Set(managedDatasets.map((dataset) => String(dataset._id)));
-
-    const ownedCollections = await MongoDatasetCollection.find(
-      { teamId, tmbId: sourceTmbId },
-      '_id datasetId',
-      { session: activeSession }
-    ).lean();
-    const transferableOwnedCollections =
-      managedDatasetIdSet.size === 0
-        ? ownedCollections
-        : ownedCollections.filter(
-            (collection) => !managedDatasetIdSet.has(String(collection.datasetId))
-          );
-    if (transferableOwnedCollections.length > 0) {
-      await MongoDatasetCollection.updateMany(
-        {
-          teamId,
-          _id: { $in: transferableOwnedCollections.map((collection) => collection._id) },
-          tmbId: sourceTmbId
-        },
-        {
-          $set: { tmbId: targetTmbId }
-        },
-        { session: activeSession }
-      );
-    }
-
-    const ownedSkills = await MongoAgentSkills.find({ teamId, tmbId: sourceTmbId }, '_id', {
-      session: activeSession
-    }).lean();
-    const ownedSkillIds = ownedSkills.map((skill) => String(skill._id));
-    if (ownedSkillIds.length > 0) {
-      await MongoAgentSkills.updateMany(
-        {
-          teamId,
-          _id: { $in: ownedSkillIds },
-          tmbId: sourceTmbId
-        },
-        {
-          $set: { tmbId: targetTmbId }
-        },
-        { session: activeSession }
-      );
-    }
+    // 4. 转移知识库、非托管集合与技能所有权。
+    const ownedDatasetIds = await transferMemberDatasets({
+      teamId: normalizedTeamId,
+      fromTmbId: sourceTmbId,
+      toTmbId: targetTmbId,
+      tx: activeTx
+    });
+    const { enabledOwnedCollectionIds } = await transferMemberCollections({
+      teamId: normalizedTeamId,
+      fromTmbId: sourceTmbId,
+      toTmbId: targetTmbId,
+      findDatasetMeta: findDatasetCollectionPermissionMeta,
+      tx: activeTx
+    });
+    const ownedSkillIds = await transferMemberSkills({
+      teamId: normalizedTeamId,
+      fromTmbId: sourceTmbId,
+      toTmbId: targetTmbId,
+      tx: activeTx
+    });
 
     // 5. 在应用所有权更新后的同一事务内交接应用 API Key，并停用个人 API Key。
     const appKeyChanges = await transferAppApiKeys({
-      teamId,
+      teamId: normalizedTeamId,
       fromTmbIds: [sourceTmbId],
-      session: activeSession
+      tx: activeTx
     });
     const disabledPersonalApiKeyCount = await disablePersonalApiKeys({
-      teamId,
+      teamId: normalizedTeamId,
       tmbIds: [sourceTmbId],
-      session: activeSession
+      tx: activeTx
     });
 
     // 6. 处理资源 ACL：
-    // - 指定转移给非团队 owner 成员时，将离职成员在各资源上的权限按位合并到接收人（排除团队级权限）；
-    // - 转移给团队 owner 时无需继承其对他人资源的协作者权限，仅确保接管资源的 owner ACL 完整后清空旧权限。
+    // - 指定转移给非团队 owner 成员时，读取接收人的组/组织继承主体，合并时避免个人覆盖导致降级；
+    // - 集合 ACL 仅围绕离职成员实际涉及的集合分批判定，合并仅处理已开启集合权限的非托管集合，
+    //   最终清理同样排除外部托管集合行，避免本地改写托管授权或全表枚举团队集合。
+    const targetInheritedCollaborators: CollaboratorIdType[] = await (async () => {
+      if (isTargetTeamOwner) return [];
+      const groupIds = await findMemberGroupIds({
+        teamId: normalizedTeamId,
+        tmbId: targetTmbId,
+        tx: activeTx
+      });
+      const orgIds = await findMemberOrgIdsWithParents({
+        teamId: normalizedTeamId,
+        tmbId: targetTmbId,
+        tx: activeTx
+      });
+      return [...groupIds.map((groupId) => ({ groupId })), ...orgIds.map((orgId) => ({ orgId }))];
+    })();
+
     if (!isTargetTeamOwner) {
-      if (managedDatasetIdSet.size === 0) {
-        await transferTmbPermissions({
-          teamId,
-          oldTmbId: sourceTmbId,
-          newTmbId: targetTmbId,
-          resourceType: TRANSFERABLE_RESOURCE_PERMISSION_TYPES,
-          session: activeSession
-        });
-      } else {
-        await transferTmbPermissions({
-          teamId,
-          oldTmbId: sourceTmbId,
-          newTmbId: targetTmbId,
-          resourceType: TRANSFERABLE_NON_COLLECTION_PERMISSION_TYPES,
-          session: activeSession
-        });
-        const nonManagedCollections = await MongoDatasetCollection.find(
-          {
-            teamId,
-            datasetId: { $nin: Array.from(managedDatasetIdSet) }
-          },
-          '_id',
-          { session: activeSession }
-        ).lean();
-        if (nonManagedCollections.length > 0) {
-          await transferTmbPermissions({
-            teamId,
-            oldTmbId: sourceTmbId,
-            newTmbId: targetTmbId,
-            resourceType: PerResourceTypeEnum.collection,
-            resourceIds: nonManagedCollections.map((collection) => String(collection._id)),
-            session: activeSession
-          });
+      await transferTmbPermissions({
+        teamId: normalizedTeamId,
+        oldTmbId: sourceTmbId,
+        newTmbId: targetTmbId,
+        resourceType: TRANSFERABLE_NON_COLLECTION_PERMISSION_TYPES,
+        newTmbInheritedCollaborators: targetInheritedCollaborators,
+        tx: activeTx
+      });
+    }
+
+    const sourceCollectionIds = await findCollaboratorResourceIds({
+      teamId: normalizedTeamId,
+      collaborator: { tmbId: sourceTmbId },
+      resourceType: PerResourceTypeEnum.collection,
+      tx: activeTx
+    });
+    const deletableCollectionIds: string[] = [];
+
+    for (let offset = 0; offset < sourceCollectionIds.length; offset += COLLECTION_ACL_BATCH_SIZE) {
+      const batchCollectionIds = sourceCollectionIds.slice(
+        offset,
+        offset + COLLECTION_ACL_BATCH_SIZE
+      );
+      const collectionDatasetMap = await findCollectionDatasetIds({
+        teamId: normalizedTeamId,
+        collectionIds: batchCollectionIds,
+        tx: activeTx
+      });
+      const batchDatasetIds = Array.from(new Set(collectionDatasetMap.values()));
+      const datasetMetaMap = await findDatasetCollectionPermissionMeta({
+        teamId: normalizedTeamId,
+        datasetIds: batchDatasetIds,
+        tx: activeTx
+      });
+
+      const mergeableBatchIds: string[] = [];
+      for (const collectionId of batchCollectionIds) {
+        const datasetId = collectionDatasetMap.get(collectionId);
+        const datasetMeta = datasetId ? datasetMetaMap.get(datasetId) : undefined;
+        // 外部托管知识库的集合 ACL 由外部同步整份驱动，既不合并也不本地删除。
+        if (datasetMeta?.isPermissionSync) continue;
+
+        deletableCollectionIds.push(collectionId);
+        if (datasetMeta?.collectionPermissionEnabled) {
+          mergeableBatchIds.push(collectionId);
         }
+      }
+
+      if (!isTargetTeamOwner && mergeableBatchIds.length > 0) {
+        await transferTmbPermissions({
+          teamId: normalizedTeamId,
+          oldTmbId: sourceTmbId,
+          newTmbId: targetTmbId,
+          resourceType: PerResourceTypeEnum.collection,
+          resourceIds: mergeableBatchIds,
+          newTmbInheritedCollaborators: targetInheritedCollaborators,
+          tx: activeTx
+        });
       }
     }
 
-    // 仅为已开启集合权限且非外部托管的知识库补齐集合 owner 行，严守「关闭态无集合 ACL 行」与「托管库不本地改写」不变量。
-    const enabledOwnedCollectionIds = await (async () => {
-      if (transferableOwnedCollections.length === 0) return [];
-      const collectionDatasetIds = Array.from(
-        new Set(transferableOwnedCollections.map((collection) => String(collection.datasetId)))
-      );
-      const enabledDatasets = await MongoDataset.find(
-        {
-          teamId,
-          _id: { $in: collectionDatasetIds },
-          collectionPermissionEnabled: true,
-          'apiDatasetServer.permissionSync': { $ne: true }
-        },
-        '_id',
-        { session: activeSession }
-      ).lean();
-      const enabledDatasetIdSet = new Set(enabledDatasets.map((dataset) => String(dataset._id)));
-      return transferableOwnedCollections
-        .filter((collection) => enabledDatasetIdSet.has(String(collection.datasetId)))
-        .map((collection) => String(collection._id));
-    })();
-
     if (ownedAppIds.length > 0) {
       await grantCollaboratorOnResources({
-        teamId,
+        teamId: normalizedTeamId,
         resourceTypes: [PerResourceTypeEnum.app],
         resourceIds: ownedAppIds,
         collaborator: { tmbId: targetTmbId },
         permission: OwnerRoleVal,
-        session: activeSession
+        tx: activeTx
       });
     }
     if (ownedDatasetIds.length > 0) {
       await grantCollaboratorOnResources({
-        teamId,
+        teamId: normalizedTeamId,
         resourceTypes: [PerResourceTypeEnum.dataset],
         resourceIds: ownedDatasetIds,
         collaborator: { tmbId: targetTmbId },
         permission: OwnerRoleVal,
-        session: activeSession
+        tx: activeTx
       });
     }
     if (enabledOwnedCollectionIds.length > 0) {
       await grantCollaboratorOnResources({
-        teamId,
+        teamId: normalizedTeamId,
         resourceTypes: [PerResourceTypeEnum.collection],
         resourceIds: enabledOwnedCollectionIds,
         collaborator: { tmbId: targetTmbId },
         permission: OwnerRoleVal,
-        session: activeSession
+        tx: activeTx
       });
     }
     if (ownedSkillIds.length > 0) {
       await grantCollaboratorOnResources({
-        teamId,
+        teamId: normalizedTeamId,
         resourceTypes: [PerResourceTypeEnum.agentSkill],
         resourceIds: ownedSkillIds,
         collaborator: { tmbId: targetTmbId },
         permission: OwnerRoleVal,
-        session: activeSession
+        tx: activeTx
       });
     }
 
-    // 清理离职成员残留权限（含团队级权限，以及转给团队 owner 时在他人资源上的协作者权限）。
+    // 清理离职成员残余的非集合 ACL（含团队级权限与转给团队 owner 时的他人资源协作者权限），
+    // 并仅清理非托管集合的残余集合 ACL，确保外部托管集合授权完整保留。
     await deleteCollaboratorPermissions({
-      teamId,
+      teamId: normalizedTeamId,
       collaborator: { tmbId: sourceTmbId },
-      session: activeSession
+      excludeResourceType: PerResourceTypeEnum.collection,
+      tx: activeTx
     });
+    for (
+      let offset = 0;
+      offset < deletableCollectionIds.length;
+      offset += COLLECTION_ACL_BATCH_SIZE
+    ) {
+      await deleteCollaboratorPermissions({
+        teamId: normalizedTeamId,
+        collaborator: { tmbId: sourceTmbId },
+        resourceType: PerResourceTypeEnum.collection,
+        resourceIds: deletableCollectionIds.slice(offset, offset + COLLECTION_ACL_BATCH_SIZE),
+        tx: activeTx
+      });
+    }
 
     // 7. 失效团队模型权限缓存，使接收人合并后的模型权限立即生效。
-    await clearMemberModelsCache({ teamId, session: activeSession });
+    await clearMemberModelsCache({ teamId: normalizedTeamId, tx: activeTx });
 
     return {
       targetTmbId,
@@ -402,8 +306,8 @@ export async function transferTeamMemberResources({
     };
   };
 
-  if (session) {
-    return execute(session);
+  if (tx !== undefined) {
+    return execute(tx);
   }
-  return mongoSessionRun(execute);
+  return runInTransaction(execute, { dialect: 'mongo' });
 }
