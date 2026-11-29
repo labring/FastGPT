@@ -1,5 +1,6 @@
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { isPermissionSyncDataset } from '@fastgpt/global/core/dataset/apiDataset/utils';
 import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { MongoDataset } from '../schema';
 
@@ -45,8 +46,11 @@ export const transferMemberDatasets = async ({
   return ownedDatasetIds;
 };
 
-/** 仅针对指定 datasetIds 批量读取集合权限开关与外部托管同步标记，避免全团队扫描。 */
-export const findDatasetCollectionPermissionMeta = async ({
+/**
+ * 按 `_id` 升序对指定 datasetIds 递增 `collectionPermissionVersion` 获取事务写锁，并返回锁后的集合权限开关与外部托管状态。
+ * 与 `dataset/update` 开启外部托管和 `datasetSwitch` 启停集合权限共享同一写锁，防止快照读遗漏并发开启的外部托管状态。
+ */
+export const lockDatasetCollectionPermissionMeta = async ({
   teamId,
   datasetIds,
   tx
@@ -55,23 +59,33 @@ export const findDatasetCollectionPermissionMeta = async ({
   datasetIds: string[];
   tx?: DbSession;
 }): Promise<Map<string, DatasetCollectionPermissionMeta>> => {
-  const uniqueIds = Array.from(new Set(datasetIds.filter(Boolean)));
+  const uniqueIds = Array.from(
+    new Set(datasetIds.filter(Boolean).map((id) => normalizeEntityId(String(id))))
+  ).sort();
   if (uniqueIds.length === 0) return new Map();
 
   const session = bridgeDbSessionToClientSession(tx);
-  const datasets = await MongoDataset.find(
-    { teamId, _id: { $in: uniqueIds } },
-    '_id collectionPermissionEnabled apiDatasetServer.permissionSync',
-    session ? { session } : undefined
-  ).lean();
+  const result = new Map<string, DatasetCollectionPermissionMeta>();
 
-  return new Map(
-    datasets.map((dataset) => [
-      normalizeEntityId(String(dataset._id)),
-      {
-        collectionPermissionEnabled: Boolean(dataset.collectionPermissionEnabled),
-        isPermissionSync: Boolean(dataset.apiDatasetServer?.permissionSync)
-      }
-    ])
-  );
+  for (const datasetId of uniqueIds) {
+    const dataset = session
+      ? await MongoDataset.findOneAndUpdate(
+          { _id: datasetId, teamId },
+          { $inc: { collectionPermissionVersion: 1 } },
+          { session, new: true }
+        )
+          .select('collectionPermissionEnabled apiDatasetServer')
+          .lean()
+      : await MongoDataset.findOne(
+          { _id: datasetId, teamId },
+          'collectionPermissionEnabled apiDatasetServer'
+        ).lean();
+    if (!dataset) continue;
+    result.set(datasetId, {
+      collectionPermissionEnabled: Boolean(dataset.collectionPermissionEnabled),
+      isPermissionSync: isPermissionSyncDataset(dataset.apiDatasetServer)
+    });
+  }
+
+  return result;
 };

@@ -693,13 +693,13 @@ describe('resourcePermissionRepo mutation helpers', () => {
     const partialOverlapAppId = objectId();
 
     await MongoResourcePermission.collection.insertMany([
-      // 接收人通过成员组已拥有管理权限（含读/写/管理），离职者仅有个人只读权限 -> 应删源行且不创建个人降级覆盖行。
+      // 接收人通过成员组仅存 ManageRoleVal(1)，按 AppRolePerMap 展开已覆盖 ReadRoleVal(4) -> 应删源行且不创建个人行。
       {
         teamId,
         resourceType: PerResourceTypeEnum.app,
         resourceId: managedByGroupAppId,
         groupId,
-        permission: ManagePermissionVal | WritePermissionVal | ReadPermissionVal
+        permission: ManagePermissionVal
       },
       {
         teamId,
@@ -754,6 +754,49 @@ describe('resourcePermissionRepo mutation helpers', () => {
     ).resolves.toMatchObject({
       permission: ManagePermissionVal | WritePermissionVal
     });
+  });
+
+  it('paginates collaborator resource IDs with a stable _id cursor across in-place deletions and retained rows', async () => {
+    const tmbId = objectId();
+    const colIds = [objectId(), objectId(), objectId(), objectId(), objectId()];
+    await MongoResourcePermission.collection.insertMany(
+      colIds.map((resourceId) => ({
+        teamId,
+        resourceType: PerResourceTypeEnum.collection,
+        resourceId,
+        tmbId,
+        permission: ReadPermissionVal
+      }))
+    );
+
+    const visited: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    while (true) {
+      pages += 1;
+      const page = await resourcePermissionRepo.findCollaboratorResourcePage({
+        teamId: String(teamId),
+        collaborator: { tmbId: String(tmbId) },
+        resourceType: PerResourceTypeEnum.collection,
+        afterId: cursor,
+        limit: 2
+      });
+      visited.push(...page.items.map((item) => item.resourceId));
+      // 模拟每批保留第一条（如外部托管集合）并就地删除第二条：稳定 _id 游标既不重扫也不漏扫。
+      if (page.items[1]) {
+        await resourcePermissionRepo.deleteCollaborator({
+          teamId: String(teamId),
+          collaborator: { tmbId: String(tmbId) },
+          resourceType: PerResourceTypeEnum.collection,
+          resourceIds: [page.items[1].resourceId]
+        });
+      }
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+
+    expect(pages).toBe(3);
+    expect(visited).toEqual(colIds.map(String));
   });
 
   it('migrates organization permissions and merges target collisions', async () => {

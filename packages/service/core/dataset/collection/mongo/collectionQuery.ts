@@ -42,71 +42,92 @@ export const findCollectionDatasetIds = async ({
 };
 
 /**
- * 转移离职成员拥有的非外部托管集合所有权，并返回其中所属知识库已开启集合权限的集合 ID，
- * 严守「关闭态无集合 ACL 行」与「托管库不本地改写」不变量。
+ * 按 `_id` 升序游标分批转移离职成员拥有的非外部托管集合所有权：
+ * 每批先通过注入的 `lockDatasetMeta` 对涉及知识库加写锁并确认最新托管/开关状态，
+ * 对已开启集合权限的非托管集合通过 `onEnabledBatch` 就地授予新 owner ACL，避免全量加载集合与 ID 列表。
  */
 export const transferMemberCollections = async ({
   teamId,
   fromTmbId,
   toTmbId,
-  findDatasetMeta,
+  lockDatasetMeta,
+  onEnabledBatch,
+  batchSize = 500,
   tx
 }: {
   teamId: string;
   fromTmbId: string;
   toTmbId: string;
-  findDatasetMeta: DatasetCollectionPermissionMetaLookupFn;
+  lockDatasetMeta: DatasetCollectionPermissionMetaLookupFn;
+  onEnabledBatch?: (collectionIds: string[]) => Promise<void>;
+  batchSize?: number;
   tx?: DbSession;
-}): Promise<{
-  transferredCollectionIds: string[];
-  enabledOwnedCollectionIds: string[];
-}> => {
+}): Promise<void> => {
   const session = bridgeDbSessionToClientSession(tx);
-  const ownedCollections = await MongoDatasetCollection.find(
-    { teamId, tmbId: fromTmbId },
-    '_id datasetId',
-    session ? { session } : undefined
-  ).lean();
-  if (ownedCollections.length === 0) {
-    return { transferredCollectionIds: [], enabledOwnedCollectionIds: [] };
-  }
+  let cursor: string | undefined;
 
-  const datasetIds = Array.from(
-    new Set(ownedCollections.map((collection) => normalizeEntityId(String(collection.datasetId))))
-  );
-  const datasetMetaMap = await findDatasetMeta({ teamId, datasetIds, tx });
+  while (true) {
+    const ownedCollections = await MongoDatasetCollection.find(
+      {
+        teamId,
+        tmbId: fromTmbId,
+        ...(cursor ? { _id: { $gt: cursor } } : {})
+      },
+      '_id datasetId',
+      session ? { session } : undefined
+    )
+      .sort({ _id: 1 })
+      .limit(batchSize)
+      .lean();
+    if (ownedCollections.length === 0) break;
 
-  const transferableCollections = ownedCollections.filter((collection) => {
-    const meta = datasetMetaMap.get(normalizeEntityId(String(collection.datasetId)));
-    return !meta?.isPermissionSync;
-  });
-  if (transferableCollections.length === 0) {
-    return { transferredCollectionIds: [], enabledOwnedCollectionIds: [] };
-  }
+    const lastRow = ownedCollections.at(-1);
+    const nextCursor =
+      ownedCollections.length === batchSize && lastRow
+        ? normalizeEntityId(String(lastRow._id))
+        : undefined;
 
-  const transferredCollectionIds = transferableCollections.map((collection) =>
-    normalizeEntityId(String(collection._id))
-  );
-  await MongoDatasetCollection.updateMany(
-    {
-      teamId,
-      _id: { $in: transferredCollectionIds },
-      tmbId: fromTmbId
-    },
-    {
-      $set: { tmbId: toTmbId }
-    },
-    session ? { session } : undefined
-  );
+    const datasetIds = Array.from(
+      new Set(ownedCollections.map((collection) => normalizeEntityId(String(collection.datasetId))))
+    );
+    const datasetMetaMap = await lockDatasetMeta({ teamId, datasetIds, tx });
 
-  const enabledOwnedCollectionIds = transferableCollections
-    .filter((collection) => {
+    const transferableCollections = ownedCollections.filter((collection) => {
       const meta = datasetMetaMap.get(normalizeEntityId(String(collection.datasetId)));
-      return Boolean(meta?.collectionPermissionEnabled && !meta.isPermissionSync);
-    })
-    .map((collection) => normalizeEntityId(String(collection._id)));
+      return !meta?.isPermissionSync;
+    });
+    if (transferableCollections.length > 0) {
+      const transferredCollectionIds = transferableCollections.map((collection) =>
+        normalizeEntityId(String(collection._id))
+      );
+      await MongoDatasetCollection.updateMany(
+        {
+          teamId,
+          _id: { $in: transferredCollectionIds },
+          tmbId: fromTmbId
+        },
+        {
+          $set: { tmbId: toTmbId }
+        },
+        session ? { session } : undefined
+      );
 
-  return { transferredCollectionIds, enabledOwnedCollectionIds };
+      if (onEnabledBatch) {
+        const enabledOwnedCollectionIds = transferableCollections
+          .filter((collection) => {
+            const meta = datasetMetaMap.get(normalizeEntityId(String(collection.datasetId)));
+            return Boolean(meta?.collectionPermissionEnabled && !meta.isPermissionSync);
+          })
+          .map((collection) => normalizeEntityId(String(collection._id)));
+        if (enabledOwnedCollectionIds.length > 0) {
+          await onEnabledBatch(enabledOwnedCollectionIds);
+        }
+      }
+    }
+
+    if (!nextCursor) break;
+    cursor = nextCursor;
+  }
 };
 
 const MAX_INDEXED_PARENT_PROBE_SIZE = 50;

@@ -14,10 +14,12 @@ import {
   transferMemberCollections
 } from '../../../core/dataset/collection/mongo/collectionQuery';
 import {
-  findDatasetCollectionPermissionMeta,
+  type DatasetCollectionPermissionMeta,
+  lockDatasetCollectionPermissionMeta,
   transferMemberDatasets
 } from '../../../core/dataset/mongo/datasetTransfer';
-import { disablePersonalApiKeys, transferAppApiKeys } from '../../openapi/service';
+import { disablePersonalApiKeys } from '../../openapi/mongo/apiKeyTransfer';
+import { transferAppApiKeys } from '../../openapi/service';
 import { transferMemberOutLinks } from '../../outLink/mongo/outLinkTransfer';
 import {
   findMemberGroupIds,
@@ -27,7 +29,7 @@ import { clearMemberModelsCache } from '../../permission/model/cache';
 import { findMemberOrgIdsWithParents } from '../../permission/org/mongo/orgTransfer';
 import {
   deleteCollaboratorPermissions,
-  findCollaboratorResourceIds,
+  findCollaboratorResourcePage,
   grantCollaboratorOnResources,
   transferTmbPermissions
 } from '../../permission/resourcePermissionService';
@@ -118,18 +120,68 @@ export async function transferTeamMemberResources({
       tx: activeTx
     });
 
-    // 4. 转移知识库、非托管集合与技能所有权。
+    // 事务级知识库写锁缓存：同一事务内首次触达某知识库时递增 collectionPermissionVersion 获取写锁并读取最新状态，
+    // 确保集合所有权与集合 ACL 交接与并发开启外部托管/启停集合权限互斥；事务重试时重建缓存以读取最新锁后状态。
+    const lockedDatasetMetaMap = new Map<string, DatasetCollectionPermissionMeta>();
+    const lockAndGetDatasetMeta = async ({
+      teamId: targetTeamId,
+      datasetIds,
+      tx: currentTx
+    }: {
+      teamId: string;
+      datasetIds: string[];
+      tx?: DbSession;
+    }): Promise<Map<string, DatasetCollectionPermissionMeta>> => {
+      const unlockedIds = Array.from(
+        new Set(
+          datasetIds
+            .filter(Boolean)
+            .map((id) => normalizeEntityId(String(id)))
+            .filter((id) => !lockedDatasetMetaMap.has(id))
+        )
+      );
+      if (unlockedIds.length > 0) {
+        const freshMetaMap = await lockDatasetCollectionPermissionMeta({
+          teamId: targetTeamId,
+          datasetIds: unlockedIds,
+          tx: currentTx
+        });
+        for (const datasetId of unlockedIds) {
+          lockedDatasetMetaMap.set(
+            datasetId,
+            freshMetaMap.get(datasetId) ?? {
+              collectionPermissionEnabled: false,
+              isPermissionSync: false
+            }
+          );
+        }
+      }
+      return lockedDatasetMetaMap;
+    };
+
+    // 4. 转移知识库、非托管集合与技能所有权（集合按 _id 游标分批加锁并就地为开启集合权限的集合授予新 owner ACL）。
     const ownedDatasetIds = await transferMemberDatasets({
       teamId: normalizedTeamId,
       fromTmbId: sourceTmbId,
       toTmbId: targetTmbId,
       tx: activeTx
     });
-    const { enabledOwnedCollectionIds } = await transferMemberCollections({
+    await transferMemberCollections({
       teamId: normalizedTeamId,
       fromTmbId: sourceTmbId,
       toTmbId: targetTmbId,
-      findDatasetMeta: findDatasetCollectionPermissionMeta,
+      lockDatasetMeta: lockAndGetDatasetMeta,
+      onEnabledBatch: async (enabledCollectionIds) => {
+        await grantCollaboratorOnResources({
+          teamId: normalizedTeamId,
+          resourceTypes: [PerResourceTypeEnum.collection],
+          resourceIds: enabledCollectionIds,
+          collaborator: { tmbId: targetTmbId },
+          permission: OwnerRoleVal,
+          tx: activeTx
+        });
+      },
+      batchSize: COLLECTION_ACL_BATCH_SIZE,
       tx: activeTx
     });
     const ownedSkillIds = await transferMemberSkills({
@@ -152,9 +204,9 @@ export async function transferTeamMemberResources({
     });
 
     // 6. 处理资源 ACL：
-    // - 指定转移给非团队 owner 成员时，读取接收人的组/组织继承主体，合并时避免个人覆盖导致降级；
-    // - 集合 ACL 仅围绕离职成员实际涉及的集合分批判定，合并仅处理已开启集合权限的非托管集合，
-    //   最终清理同样排除外部托管集合行，避免本地改写托管授权或全表枚举团队集合。
+    // - 指定转移给非团队 owner 成员时，读取接收人的组/组织继承主体，按有效能力合并并避免降级或固化继承管理权；
+    // - 集合 ACL 按 `_id` 稳定游标分批读取、先对涉及知识库加写锁确认托管/开关状态，
+    //   在每批内就地完成非托管集合的合并与清理，保证内存严格有界且不改写外部托管集合授权。
     const targetInheritedCollaborators: CollaboratorIdType[] = await (async () => {
       if (isTargetTeamOwner) return [];
       const groupIds = await findMemberGroupIds({
@@ -181,45 +233,47 @@ export async function transferTeamMemberResources({
       });
     }
 
-    const sourceCollectionIds = await findCollaboratorResourceIds({
-      teamId: normalizedTeamId,
-      collaborator: { tmbId: sourceTmbId },
-      resourceType: PerResourceTypeEnum.collection,
-      tx: activeTx
-    });
-    const deletableCollectionIds: string[] = [];
+    let collectionAclCursor: string | undefined;
+    while (true) {
+      const { items, nextCursor } = await findCollaboratorResourcePage({
+        teamId: normalizedTeamId,
+        collaborator: { tmbId: sourceTmbId },
+        resourceType: PerResourceTypeEnum.collection,
+        afterId: collectionAclCursor,
+        limit: COLLECTION_ACL_BATCH_SIZE,
+        tx: activeTx
+      });
+      if (items.length === 0) break;
 
-    for (let offset = 0; offset < sourceCollectionIds.length; offset += COLLECTION_ACL_BATCH_SIZE) {
-      const batchCollectionIds = sourceCollectionIds.slice(
-        offset,
-        offset + COLLECTION_ACL_BATCH_SIZE
-      );
+      const batchCollectionIds = Array.from(new Set(items.map((item) => item.resourceId)));
       const collectionDatasetMap = await findCollectionDatasetIds({
         teamId: normalizedTeamId,
         collectionIds: batchCollectionIds,
         tx: activeTx
       });
       const batchDatasetIds = Array.from(new Set(collectionDatasetMap.values()));
-      const datasetMetaMap = await findDatasetCollectionPermissionMeta({
+      const datasetMetaMap = await lockAndGetDatasetMeta({
         teamId: normalizedTeamId,
         datasetIds: batchDatasetIds,
         tx: activeTx
       });
 
       const mergeableBatchIds: string[] = [];
+      const deleteOnlyBatchIds: string[] = [];
       for (const collectionId of batchCollectionIds) {
         const datasetId = collectionDatasetMap.get(collectionId);
         const datasetMeta = datasetId ? datasetMetaMap.get(datasetId) : undefined;
         // 外部托管知识库的集合 ACL 由外部同步整份驱动，既不合并也不本地删除。
         if (datasetMeta?.isPermissionSync) continue;
 
-        deletableCollectionIds.push(collectionId);
-        if (datasetMeta?.collectionPermissionEnabled) {
+        if (!isTargetTeamOwner && datasetMeta?.collectionPermissionEnabled) {
           mergeableBatchIds.push(collectionId);
+        } else {
+          deleteOnlyBatchIds.push(collectionId);
         }
       }
 
-      if (!isTargetTeamOwner && mergeableBatchIds.length > 0) {
+      if (mergeableBatchIds.length > 0) {
         await transferTmbPermissions({
           teamId: normalizedTeamId,
           oldTmbId: sourceTmbId,
@@ -230,6 +284,18 @@ export async function transferTeamMemberResources({
           tx: activeTx
         });
       }
+      if (deleteOnlyBatchIds.length > 0) {
+        await deleteCollaboratorPermissions({
+          teamId: normalizedTeamId,
+          collaborator: { tmbId: sourceTmbId },
+          resourceType: PerResourceTypeEnum.collection,
+          resourceIds: deleteOnlyBatchIds,
+          tx: activeTx
+        });
+      }
+
+      if (!nextCursor) break;
+      collectionAclCursor = nextCursor;
     }
 
     if (ownedAppIds.length > 0) {
@@ -252,16 +318,6 @@ export async function transferTeamMemberResources({
         tx: activeTx
       });
     }
-    if (enabledOwnedCollectionIds.length > 0) {
-      await grantCollaboratorOnResources({
-        teamId: normalizedTeamId,
-        resourceTypes: [PerResourceTypeEnum.collection],
-        resourceIds: enabledOwnedCollectionIds,
-        collaborator: { tmbId: targetTmbId },
-        permission: OwnerRoleVal,
-        tx: activeTx
-      });
-    }
     if (ownedSkillIds.length > 0) {
       await grantCollaboratorOnResources({
         teamId: normalizedTeamId,
@@ -273,27 +329,14 @@ export async function transferTeamMemberResources({
       });
     }
 
-    // 清理离职成员残余的非集合 ACL（含团队级权限与转给团队 owner 时的他人资源协作者权限），
-    // 并仅清理非托管集合的残余集合 ACL，确保外部托管集合授权完整保留。
+    // 清理离职成员残余的非集合 ACL（含团队级权限与转给团队 owner 时的他人资源协作者权限）；
+    // 集合 ACL 已在上方游标批次内就地清理（且完整保留外部托管集合授权）。
     await deleteCollaboratorPermissions({
       teamId: normalizedTeamId,
       collaborator: { tmbId: sourceTmbId },
       excludeResourceType: PerResourceTypeEnum.collection,
       tx: activeTx
     });
-    for (
-      let offset = 0;
-      offset < deletableCollectionIds.length;
-      offset += COLLECTION_ACL_BATCH_SIZE
-    ) {
-      await deleteCollaboratorPermissions({
-        teamId: normalizedTeamId,
-        collaborator: { tmbId: sourceTmbId },
-        resourceType: PerResourceTypeEnum.collection,
-        resourceIds: deletableCollectionIds.slice(offset, offset + COLLECTION_ACL_BATCH_SIZE),
-        tx: activeTx
-      });
-    }
 
     // 7. 失效团队模型权限缓存，使接收人合并后的模型权限立即生效。
     await clearMemberModelsCache({ teamId: normalizedTeamId, tx: activeTx });

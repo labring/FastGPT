@@ -93,8 +93,8 @@ export const grantCollaboratorOnResources = async (props: {
   );
 };
 
-/** 查询协作者在团队内某类资源上实际持有的 resourceId 列表。 */
-export const findCollaboratorResourceIds = resourcePermissionRepo.findResourceIdsByCollaborator;
+/** 按 `_id` 升序稳定游标分页读取协作者在团队内某类资源上实际持有的 ACL 标识。 */
+export const findCollaboratorResourcePage = resourcePermissionRepo.findCollaboratorResourcePage;
 
 /** 删除成员、组织或用户组在团队及资源上的 ACL。 */
 export const deleteCollaboratorPermissions = async ({

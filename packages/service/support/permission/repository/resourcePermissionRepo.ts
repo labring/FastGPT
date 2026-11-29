@@ -17,9 +17,11 @@ import {
   CommonRolePerMap,
   NullRoleVal,
   OwnerPermissionVal,
+  OwnerRoleVal,
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
 import { AppRolePerMap } from '@fastgpt/global/support/permission/app/constant';
+import { TeamRolePerMap } from '@fastgpt/global/support/permission/user/constant';
 import { sumPer } from '@fastgpt/global/support/permission/utils';
 import type {
   CollaboratorIdType,
@@ -672,38 +674,57 @@ export const resourcePermissionRepo = {
   deleteByTeam: (teamId: string, session?: ClientSession): Promise<MongoDeleteResult> =>
     MongoResourcePermission.deleteMany({ teamId }, withSession(session)),
 
-  /** 查询协作者在团队内某类资源上实际持有的 resourceId 列表（仅投影 resourceId）。 */
-  findResourceIdsByCollaborator: async ({
+  /**
+   * 按 `_id` 升序稳定游标分页读取协作者在团队内某类资源上实际持有的 ACL 标识（每批严格有界）。
+   * 供离职交接在单批内完成筛选、合并与清理，避免全量载入大知识库集合 ACL。
+   */
+  findCollaboratorResourcePage: async ({
     teamId,
     collaborator,
     resourceType,
+    afterId,
+    limit,
     session,
     tx
   }: {
     teamId: string;
     collaborator: CollaboratorIdType;
     resourceType: PerResourceTypeEnum;
+    afterId?: string;
+    limit: number;
     session?: ClientSession;
     tx?: DbSession;
-  }): Promise<string[]> => {
+  }): Promise<{
+    items: { id: string; resourceId: string }[];
+    nextCursor?: string;
+  }> => {
     const activeSession = session ?? bridgeDbSessionToClientSession(tx);
     const rows = await MongoResourcePermission.find(
       {
         teamId,
         resourceType,
         ...pickCollaboratorIdFields(collaborator),
-        resourceId: { $ne: null }
+        resourceId: { $ne: null },
+        ...(afterId ? { _id: { $gt: afterId } } : {})
       },
-      'resourceId',
+      '_id resourceId',
       withSession(activeSession)
-    ).lean();
-    return Array.from(
-      new Set(
-        rows
-          .map((row) => (row.resourceId ? normalizeEntityId(String(row.resourceId)) : ''))
-          .filter(Boolean)
-      )
-    );
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean();
+    const items = rows
+      .filter((row) => Boolean(row.resourceId))
+      .map((row) => ({
+        id: normalizeEntityId(String(row._id)),
+        resourceId: normalizeEntityId(String(row.resourceId))
+      }));
+    const lastRow = rows.at(-1);
+    return {
+      items,
+      nextCursor:
+        rows.length === limit && lastRow ? normalizeEntityId(String(lastRow._id)) : undefined
+    };
   },
 
   deleteCollaborator: ({
@@ -1134,6 +1155,29 @@ export const resourcePermissionRepo = {
       }
     }
 
+    /** 将存储的角色位按对应资源的 rolePerMap 展开为有效能力位，用于判断继承角色是否已覆盖源角色能力。 */
+    const expandEffectivePermission = (
+      roleValue: PermissionValueType,
+      resourceType: `${PerResourceTypeEnum}`
+    ): PermissionValueType => {
+      if (roleValue === OwnerRoleVal) return OwnerPermissionVal;
+      const rolePerMap =
+        resourceType === PerResourceTypeEnum.app
+          ? AppRolePerMap
+          : resourceType === PerResourceTypeEnum.team
+            ? TeamRolePerMap
+            : CommonRolePerMap;
+      let remaining = roleValue >>> 0;
+      let effective = 0;
+      while (remaining > 0) {
+        const bit = (remaining & -remaining) >>> 0;
+        // 未知自定义位直接保留，避免非标准位被误判为已覆盖。
+        effective = (effective | (rolePerMap.get(bit) ?? bit)) >>> 0;
+        remaining = (remaining & (remaining - 1)) >>> 0;
+      }
+      return effective;
+    };
+
     const operations: AnyBulkWriteOperation<ResourcePermissionType>[] = [];
 
     for (const oldRow of oldRows) {
@@ -1163,12 +1207,21 @@ export const resourcePermissionRepo = {
         }
       } else {
         const inheritedPermission = inheritedPermissionMap.get(key) ?? NullRoleVal;
-        const mergedPermission = sumPer(oldRow.permission, inheritedPermission) ?? NullRoleVal;
+        const inheritedEffective =
+          inheritedPermission !== NullRoleVal
+            ? expandEffectivePermission(inheritedPermission, oldRow.resourceType)
+            : NullRoleVal;
+        const sourceEffective = expandEffectivePermission(oldRow.permission, oldRow.resourceType);
 
-        if (inheritedPermission !== NullRoleVal && mergedPermission === inheritedPermission) {
-          // 接收人通过组/组织继承的有效权限已完全覆盖离职成员权限，直接删源行并保留继承关系。
+        if (
+          inheritedPermission !== NullRoleVal &&
+          sumPer(sourceEffective, inheritedEffective) === inheritedEffective
+        ) {
+          // 接收人通过组/组织继承的有效能力已完全覆盖离职成员所授能力，直接删源行并保留组/组织继承，
+          // 避免把 ManageRoleVal 等继承角色固化到个人 ACL 而导致撤销组授权后无法收回权限。
           operations.push({ deleteOne: { filter: { _id: oldRow._id } } });
         } else {
+          const mergedPermission = sumPer(oldRow.permission, inheritedPermission) ?? NullRoleVal;
           operations.push({
             updateOne: {
               filter: { _id: oldRow._id },
