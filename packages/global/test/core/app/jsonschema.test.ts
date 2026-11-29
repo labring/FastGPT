@@ -2588,7 +2588,8 @@ describe('parseOpenAPISchemaString', () => {
   });
 
   it('rejects a YAML document that is only a boolean', () => {
-    expect(() => parseOpenAPISchemaString('true')).toThrow(
+    // 小写 true 是合法 JSON，不会进入 YAML 解析。
+    expect(() => parseOpenAPISchemaString('TRUE')).toThrow(
       'Schema is not a valid OpenAPI API definition'
     );
   });

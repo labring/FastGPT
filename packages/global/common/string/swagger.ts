@@ -49,6 +49,9 @@ const OPENAPI_YAML_SCHEMA = yaml.FAILSAFE_SCHEMA.extend({
   ]
 });
 
+const isPlainObject = (value: unknown): value is Record<string, any> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 /** 把 YAML 解析结果中值位置的 `YamlBooleanScalar` 换成布尔值，映射键不受影响。 */
 const unboxYamlBooleans = (root: unknown): unknown => {
   // 锚点别名会让同一个容器出现多次，甚至自引用。
@@ -56,21 +59,26 @@ const unboxYamlBooleans = (root: unknown): unknown => {
 
   const unbox = (node: unknown): unknown => {
     if (node instanceof YamlBooleanScalar) return node.value;
-    if (typeof node !== 'object' || node === null || visited.has(node)) return node;
-    visited.add(node);
-
-    const container = node as Record<string, unknown>;
-    for (const key of Object.keys(container)) {
-      container[key] = unbox(container[key]);
+    if (Array.isArray(node)) {
+      if (visited.has(node)) return node;
+      visited.add(node);
+      node.forEach((item, index) => {
+        node[index] = unbox(item);
+      });
+      return node;
+    }
+    if (isPlainObject(node)) {
+      if (visited.has(node)) return node;
+      visited.add(node);
+      for (const key of Object.keys(node)) {
+        node[key] = unbox(node[key]);
+      }
     }
     return node;
   };
 
   return unbox(root);
 };
-
-const isPlainObject = (value: unknown): value is Record<string, any> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const escapeJsonPointerToken = (token: string) => token.replace(/~/g, '~0').replace(/\//g, '~1');
 
