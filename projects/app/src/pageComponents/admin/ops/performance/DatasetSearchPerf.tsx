@@ -794,8 +794,10 @@ export default function DatasetSearchPerf(): JSX.Element {
                 <Tbody fontSize={'xs'}>
                   {(overview?.embeddingByModel ?? []).map((row) => (
                     <Tr key={row.model}>
-                      <Td fontWeight={'medium'} isTruncated title={row.model}>
-                        {row.model}
+                      <Td fontWeight={'medium'}>
+                        <MyTooltip label={row.model} showOnlyWhenOverflow>
+                          <Text isTruncated>{row.model}</Text>
+                        </MyTooltip>
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {row.count.toLocaleString()}
@@ -867,9 +869,11 @@ export default function DatasetSearchPerf(): JSX.Element {
                 <Tbody fontSize={'xs'}>
                   {(overview?.rerankByModel ?? []).map((row) => (
                     <Tr key={row.model}>
-                      <Td fontWeight={'medium'} title={row.model}>
+                      <Td fontWeight={'medium'}>
                         <HStack spacing={2} minW={0}>
-                          <Text isTruncated>{row.model}</Text>
+                          <MyTooltip label={row.model} showOnlyWhenOverflow>
+                            <Text isTruncated>{row.model}</Text>
+                          </MyTooltip>
                           {datasetSynonymEnabled && row.synonymRatio > 0 && (
                             <MyTag
                               type={'borderFill'}
@@ -952,8 +956,10 @@ export default function DatasetSearchPerf(): JSX.Element {
                 <Tbody fontSize={'xs'}>
                   {(overview?.queryExtensionByModel ?? []).map((row) => (
                     <Tr key={row.model}>
-                      <Td fontWeight={'medium'} isTruncated title={row.model}>
-                        {row.model}
+                      <Td fontWeight={'medium'}>
+                        <MyTooltip label={row.model} showOnlyWhenOverflow>
+                          <Text isTruncated>{row.model}</Text>
+                        </MyTooltip>
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {row.count.toLocaleString()}

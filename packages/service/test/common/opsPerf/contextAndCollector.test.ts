@@ -554,50 +554,90 @@ describe('opsPerf context and collector', () => {
     expect(snapshot.buckets[0]?.metrics.droppedEventCount).toBeUndefined();
   });
 
-  it('tracks dataset.embedding companion metrics on success and error and skips community edition', async () => {
+  it('tracks dataset.embedding metrics only inside active dataset.search context and skips non-search calls', async () => {
     const proSpy = vi.spyOn(systemConstants, 'isProVersion').mockReturnValue(true);
 
-    const okRes = await trackDatasetEmbeddingPerf(
-      {
-        teamId: '507f1f77bcf86cd799439011',
-        model: { model: 'text-embedding-3-small' },
-        inputCount: 3
-      },
-      async () => ({ tokens: 45, vectors: [[0.1]] })
-    );
-    expect(okRes.tokens).toBe(45);
-
-    await expect(
-      trackDatasetEmbeddingPerf(
-        {
-          teamId: '507f1f77bcf86cd799439011',
-          model: { model: 'text-embedding-3-small' },
-          inputCount: 2
-        },
-        async () => {
-          throw new Error('embedding timeout');
-        }
-      )
-    ).rejects.toThrow('embedding timeout');
-
-    const snapshot = getOpsPerfBufferSnapshotForTest();
-    expect(snapshot.buckets).toHaveLength(1);
-    expect(snapshot.buckets[0]?.domain).toBe('dataset.embedding');
-    expect(snapshot.buckets[0]?.dims).toEqual({ model: 'text-embedding-3-small' });
-    expect(snapshot.buckets[0]?.total.count).toBe(2);
-    expect(snapshot.buckets[0]?.total.errorCount).toBe(1);
-    expect(snapshot.buckets[0]?.metrics).toEqual({ totalInputs: 5, totalTokens: 45 });
-    expect(snapshot.events).toHaveLength(0);
-
-    resetOpsPerfBufferForTest();
-    proSpy.mockReturnValue(false);
+    // 1. 无活跃 dataset.search 上下文（如文档入库、模型探活）时，即使在商业版也不应误记入 dataset.embedding
     await trackDatasetEmbeddingPerf(
       {
-        teamId: '507f1f77bcf86cd799439011',
         model: { model: 'text-embedding-3-small' },
-        inputCount: 1
+        inputCount: 4
       },
-      async () => ({ tokens: 10 })
+      async () => ({ tokens: 60, vectors: [[0.1]] })
+    );
+    expect(getOpsPerfBufferSnapshotForTest().buckets).toHaveLength(0);
+
+    // 2. 在活跃 dataset.search 上下文内（同时覆盖问题优化与向量召回两路调用），自动继承 teamId 并记录成功与失败
+    await withPerfContext(
+      {
+        domain: 'dataset.search',
+        teamId: '507f1f77bcf86cd799439011',
+        dims: {
+          searchMode: 'embedding',
+          indexScale: 's_10k',
+          usingReRank: false,
+          usingExtension: true,
+          vectorEngine: 'pg'
+        },
+        recordEvent: false
+      },
+      async () => {
+        const okRes = await trackDatasetEmbeddingPerf(
+          {
+            model: { model: 'text-embedding-3-small' },
+            inputCount: 3
+          },
+          async () => ({ tokens: 45, vectors: [[0.1]] })
+        );
+        expect(okRes.tokens).toBe(45);
+
+        await expect(
+          trackDatasetEmbeddingPerf(
+            {
+              model: { model: 'text-embedding-3-small' },
+              inputCount: 2
+            },
+            async () => {
+              throw new Error('embedding timeout');
+            }
+          )
+        ).rejects.toThrow('embedding timeout');
+      }
+    );
+
+    const snapshot = getOpsPerfBufferSnapshotForTest();
+    const embeddingBucket = snapshot.buckets.find((b) => b.domain === 'dataset.embedding');
+    expect(embeddingBucket).toBeDefined();
+    expect(embeddingBucket?.dims).toEqual({ model: 'text-embedding-3-small' });
+    expect(embeddingBucket?.total.count).toBe(2);
+    expect(embeddingBucket?.total.errorCount).toBe(1);
+    expect(embeddingBucket?.metrics).toEqual({ totalInputs: 5, totalTokens: 45 });
+    expect(snapshot.events).toHaveLength(0);
+
+    // 3. 社区版无上下文时跳过
+    resetOpsPerfBufferForTest();
+    proSpy.mockReturnValue(false);
+    await withPerfContext(
+      () => ({
+        domain: 'dataset.search',
+        teamId: '507f1f77bcf86cd799439011',
+        dims: {
+          searchMode: 'embedding',
+          indexScale: 's_10k',
+          usingReRank: false,
+          usingExtension: false,
+          vectorEngine: 'pg'
+        }
+      }),
+      async () => {
+        await trackDatasetEmbeddingPerf(
+          {
+            model: { model: 'text-embedding-3-small' },
+            inputCount: 1
+          },
+          async () => ({ tokens: 10 })
+        );
+      }
     );
     expect(getOpsPerfBufferSnapshotForTest().buckets).toHaveLength(0);
   });

@@ -49,6 +49,7 @@
     "react-markdown": "catalog:",
     "react-photo-view": "^1.2.6",
     "recharts": "catalog:",
+    "recharts-scale": "^0.4.4",
     "rehype-external-links": "^3.0.0",
     "remark-gfm": "catalog:",
     "use-context-selector": "^1.4.4",

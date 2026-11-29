@@ -450,9 +450,9 @@ describe('usePagination', () => {
     Object.defineProperty(section, 'scrollHeight', { configurable: true, value: 800 });
 
     const sectionOffsetInScroller = 1920;
-    vi.spyOn(scroller, 'getBoundingClientRect').mockImplementation(() => ({ top: 56 }) as DOMRect);
+    vi.spyOn(scroller, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 56, 0, 0));
     vi.spyOn(section, 'getBoundingClientRect').mockImplementation(
-      () => ({ top: 56 + sectionOffsetInScroller - scroller.scrollTop }) as DOMRect
+      () => new DOMRect(0, 56 + sectionOffsetInScroller - scroller.scrollTop, 0, 0)
     );
 
     await act(async () => requests[0].resolve({ list: ['p1'], total: 30 }));

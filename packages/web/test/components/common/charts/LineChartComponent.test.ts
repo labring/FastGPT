@@ -3,6 +3,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getNiceTickValues } from 'recharts-scale';
 import { computeYAxisWidth } from '../../../../components/common/charts/yAxisWidth';
 
 const reactGlobals = globalThis as typeof globalThis & {
@@ -129,6 +130,34 @@ describe('computeYAxisWidth', () => {
       formatter: (v) => `${v}毫秒`
     });
     expect(cjkWidth).toBeGreaterThanOrEqual(80);
+  });
+
+  it('evaluates the exact ticks produced by recharts-scale including negative integer domains', () => {
+    const seenNegativeIntTicks: number[] = [];
+    computeYAxisWidth({
+      data: [{ delta: -1 }, { delta: 0 }],
+      dataKeys: ['delta'],
+      allowDecimals: false,
+      formatter: (v) => {
+        seenNegativeIntTicks.push(v);
+        return String(v);
+      }
+    });
+    expect(seenNegativeIntTicks).toEqual(getNiceTickValues([-1, 0], 5, false));
+    expect(seenNegativeIntTicks).toEqual([-4, -3, -2, -1, 0]);
+
+    const seenLatencyTicks: number[] = [];
+    computeYAxisWidth({
+      data: [{ p99Ms: 9600 }],
+      dataKeys: ['p99Ms'],
+      allowDecimals: true,
+      formatter: (v) => {
+        seenLatencyTicks.push(v);
+        return `${v}ms`;
+      }
+    });
+    expect(seenLatencyTicks).toEqual(getNiceTickValues([0, 9600], 5, true));
+    expect(seenLatencyTicks).toEqual([0, 2500, 5000, 7500, 10000]);
   });
 });
 

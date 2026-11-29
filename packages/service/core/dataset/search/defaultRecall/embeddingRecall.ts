@@ -21,7 +21,6 @@ import { getSystemInstanceConfig } from '../../../../common/system/systemInstanc
 import { logInstanceConfigRead } from '../../../../common/system/migrationCoverageLog';
 import {
   recordDatasetVectorRoutePerf,
-  trackDatasetEmbeddingPerf,
   trackDatasetSearchStage
 } from '../../../../common/opsPerf/datasetSearch';
 
@@ -47,13 +46,11 @@ const emptyEmbeddingRecallResult = () => ({
  * 会被跳过，避免影响其他文本或图片任务。
  */
 const buildVectorRecallTasks = async ({
-  teamId,
   model,
   textQueries,
   imageCaptionQueries,
   imageQueries
 }: {
-  teamId: string;
   model: EmbeddingModelDataType;
   textQueries: string[];
   imageCaptionQueries: string[];
@@ -124,19 +121,11 @@ const buildVectorRecallTasks = async ({
     };
   }
 
-  const { tokens, vectors } = await trackDatasetEmbeddingPerf(
-    {
-      teamId,
-      model: embeddingModel,
-      inputCount: vectorInputs.length
-    },
-    () =>
-      getVectors({
-        model: embeddingModel,
-        inputs: vectorInputs.map((item) => item.input),
-        type: 'query'
-      })
-  );
+  const { tokens, vectors } = await getVectors({
+    model: embeddingModel,
+    inputs: vectorInputs.map((item) => item.input),
+    type: 'query'
+  });
   const tasks = vectors.map((vector, index) => ({
     source: vectorInputs[index].source,
     vector
@@ -188,7 +177,6 @@ export const embeddingRecall = async ({
 
   const { tasks, tokens } = await trackDatasetSearchStage('embeddingApi', () =>
     buildVectorRecallTasks({
-      teamId,
       model,
       textQueries,
       imageCaptionQueries,

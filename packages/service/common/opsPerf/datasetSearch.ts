@@ -15,6 +15,7 @@ import {
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getVectorType } from '../vectorDB/constants';
 import {
+  getPerfContextTeamId,
   hasPerfContext,
   isOpsPerfActive,
   patchPerfContext,
@@ -323,25 +324,27 @@ export const trackVectorRecallLease = async <T>({
 };
 
 /**
- * 包裹知识库搜索的向量化模型调用，上报 `dataset.embedding` 伴生域按模型维度的延迟、
- * 输入条数、token 用量与失败率，异常原样抛给外层 `embeddingApi` 阶段归因。
+ * 包裹向量化模型调用，仅当处于活跃的 `dataset.search` 埋点上下文时上报 `dataset.embedding`
+ * 伴生域按模型维度的延迟、输入条数、token 用量与失败率，统一覆盖问题优化（候选词筛选）与
+ * 向量召回两路 `getVectors` 调用，非搜索链路（如文档入库、模型探活）零开销跳过。
  */
 export const trackDatasetEmbeddingPerf = async <T extends { tokens: number }>(
   params: {
-    teamId: string;
     model: ModelLabelRef;
     inputCount: number;
+    teamId?: string;
   },
   fn: () => Promise<T>
 ): Promise<T> => {
-  if (!isOpsPerfActive('dataset.search')) return fn();
+  if (!hasPerfContext('dataset.search')) return fn();
 
+  const teamId = params.teamId ?? getPerfContextTeamId('dataset.search');
   const perfStart = performance.now();
   const modelLabel = resolveModelLabel(params.model) || 'unknown';
   const report = (status: 'ok' | 'error', tokens?: number) => {
     recordPerfPoint({
       domain: 'dataset.embedding',
-      teamId: params.teamId,
+      teamId,
       totalMs: Math.max(0, performance.now() - perfStart),
       status,
       dims: { model: modelLabel },
