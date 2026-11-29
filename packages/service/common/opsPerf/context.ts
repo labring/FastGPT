@@ -104,10 +104,6 @@ const getDomainState = <D extends OpsPerfDomain>(domain: D): PerfContextState<D>
 /** 判断指定性能域是否存在活跃埋点上下文（O(1) ALS 查找，供深层调用点跳过无关计算）。 */
 export const hasPerfContext = (domain: OpsPerfDomain): boolean => Boolean(getDomainState(domain));
 
-/** 读取指定性能域活跃上下文中的 teamId（仅在上下文存在时返回）。 */
-export const getPerfContextTeamId = (domain: OpsPerfDomain): string | undefined =>
-  getDomainState(domain)?.teamId;
-
 /** 判断运维性能埋点是否应对当前调用生效（商业版默认开启，或处于显式创建的活跃上下文内）。 */
 export const isOpsPerfActive = (domain?: OpsPerfDomain): boolean =>
   isProVersion() || (domain ? hasPerfContext(domain) : false);

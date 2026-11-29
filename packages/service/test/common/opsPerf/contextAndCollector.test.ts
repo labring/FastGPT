@@ -567,7 +567,7 @@ describe('opsPerf context and collector', () => {
     );
     expect(getOpsPerfBufferSnapshotForTest().buckets).toHaveLength(0);
 
-    // 2. 在活跃 dataset.search 上下文内（同时覆盖问题优化与向量召回两路调用），自动继承 teamId 并记录成功与失败
+    // 2. 在活跃 dataset.search 上下文内（同时覆盖问题优化与向量召回两路调用），记录成功与失败
     await withPerfContext(
       {
         domain: 'dataset.search',

@@ -15,7 +15,6 @@ import {
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getVectorType } from '../vectorDB/constants';
 import {
-  getPerfContextTeamId,
   hasPerfContext,
   isOpsPerfActive,
   patchPerfContext,
@@ -332,19 +331,16 @@ export const trackDatasetEmbeddingPerf = async <T extends { tokens: number }>(
   params: {
     model: ModelLabelRef;
     inputCount: number;
-    teamId?: string;
   },
   fn: () => Promise<T>
 ): Promise<T> => {
   if (!hasPerfContext('dataset.search')) return fn();
 
-  const teamId = params.teamId ?? getPerfContextTeamId('dataset.search');
   const perfStart = performance.now();
   const modelLabel = resolveModelLabel(params.model) || 'unknown';
   const report = (status: 'ok' | 'error', tokens?: number) => {
     recordPerfPoint({
       domain: 'dataset.embedding',
-      teamId,
       totalMs: Math.max(0, performance.now() - perfStart),
       status,
       dims: { model: modelLabel },
