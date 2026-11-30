@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createEntityIdSchema } from '../../../../common/string/entityId';
 import { ObjectIdSchema } from '../../../../common/type/mongo';
 
 /* ============================================================================
@@ -50,19 +51,19 @@ export type AdminLlmParagraphResponse = z.infer<typeof AdminLlmParagraphResponse
  * Tags: ['Pro 知识库']
  * ============================================================================ */
 const AdminDatasetTrainingEnhanceInput = z.object({
-  teamId: ObjectIdSchema.meta({
+  teamId: createEntityIdSchema({
     example: '68ad85a7463006c963799a06',
     description: '训练所属团队 ID'
   }),
-  datasetId: ObjectIdSchema.meta({
+  datasetId: createEntityIdSchema({
     example: '68ad85a7463006c963799a07',
     description: '分块所属知识库 ID'
   }),
-  collectionId: ObjectIdSchema.meta({
+  collectionId: createEntityIdSchema({
     example: '68ad85a7463006c963799a09',
     description: '分块所属集合 ID'
   }),
-  dataId: ObjectIdSchema.meta({
+  dataId: createEntityIdSchema({
     example: '68ad85a7463006c963799a10',
     description: '当前待增强的分块 ID'
   }),
@@ -74,7 +75,7 @@ const AdminDatasetTrainingEnhanceInput = z.object({
     .string()
     .min(1)
     .meta({ example: '68ad85a7463006c963799a05', description: '该阶段使用的模型 ID' }),
-  usageId: ObjectIdSchema.meta({
+  usageId: createEntityIdSchema({
     example: '68ad85a7463006c963799a08',
     description: '本轮训练账单 ID，Pro 在原子提交阶段后直接登记本次用量'
   })

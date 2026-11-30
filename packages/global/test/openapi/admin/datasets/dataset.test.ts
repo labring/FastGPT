@@ -70,6 +70,30 @@ describe('Admin dataset training OpenAPI contracts', () => {
     });
   });
 
+  it('normalizes enhancement entity IDs and preserves case-sensitive inputs', () => {
+    const uppercaseId = objectId.toUpperCase();
+    const request = {
+      teamId: uppercaseId,
+      datasetId: uppercaseId,
+      collectionId: uppercaseId,
+      dataId: uppercaseId,
+      runId: '4B9C2F9F-6B1A-4C6F-9C77-1C0A3B9E8D21',
+      modelId: uppercaseId,
+      usageId: uppercaseId,
+      mode: 'imageParse',
+      imageId: `dataset/${objectId}/Settings.PNG`
+    };
+
+    expect(AdminDatasetTrainingEnhanceBodySchema.parse(request)).toEqual({
+      ...request,
+      teamId: objectId,
+      datasetId: objectId,
+      collectionId: objectId,
+      dataId: objectId,
+      usageId: objectId
+    });
+  });
+
   it('registers the internal paragraph endpoint in the complete AdminPath and DevAPI document', () => {
     expect(datasetTrainingDocument.paths?.[route]?.post).toBeDefined();
     expect(AdminPath[route]).toBe(AdminDatasetTrainingPath[route]);
