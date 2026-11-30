@@ -4,7 +4,6 @@
  * 只定义 sandbox 实例、provider 和生命周期 operation，不访问服务端资源。
  */
 import z from 'zod';
-import { SandboxImageConfigSchema } from '@fastgpt/global/core/ai/sandbox/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   sandboxInstanceStatusList,
@@ -92,7 +91,7 @@ export const SandboxInstanceZodSchema = z
     instanceId: z.string().optional(),
     storage: SandboxStorageSchema.nullish(),
     teamId: z.string().optional(),
-    image: SandboxImageConfigSchema.optional(),
+    image: z.string().trim().min(1).optional(),
     versionId: z.string().optional(),
     operation: SandboxOperationSchema.optional()
   })

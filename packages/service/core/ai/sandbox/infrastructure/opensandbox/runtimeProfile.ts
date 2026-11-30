@@ -4,7 +4,8 @@
 import {
   OPEN_SANDBOX_CONTAINER_RUNTIME_DIR,
   OPEN_SANDBOX_DEFAULT_HOME_PATH,
-  OPEN_SANDBOX_DEFAULT_ROOT_PATH
+  OPEN_SANDBOX_DEFAULT_ROOT_PATH,
+  SANDBOX_IMAGE_REFERENCE_RE
 } from '@fastgpt/global/core/ai/sandbox/constants';
 import { SANDBOX_WS_MAX_FRAME_BYTES, SANDBOX_WS_MAX_MESSAGE_BYTES } from '../../constants';
 import {
@@ -16,8 +17,7 @@ import { joinSandboxPath } from '../../utils';
 import type { Volume } from '@alibaba-group/opensandbox';
 import { SANDBOX_PROVIDER, type SandboxProviderType } from '../../type';
 import { buildOpenSandboxNetworkOptions, buildSandboxOutboundProxyEnv } from './network';
-import type { ImageSpec, ResourceLimits, SandboxCreateSpec } from './type';
-import { parseImageSpec } from './utils';
+import type { ResourceLimits, SandboxCreateSpec } from './type';
 
 const OPEN_SANDBOX_ENTRYPOINT = '/usr/local/bin/entrypoint.sh';
 
@@ -30,7 +30,7 @@ const SANDBOX_STATIC_RUNTIME_PATHS = {
 
 export type SandboxRuntimeProfile = {
   provider: SandboxProviderType;
-  defaultImage: ImageSpec;
+  defaultImage: string;
   workDirectory: string;
   homeDirectory: string;
   entrypoint: string;
@@ -50,25 +50,11 @@ export type SandboxRuntimeCreateConfigInput = {
 /** 读取不依赖部署镜像配置、无副作用的容器静态路径约定。 */
 export const getSandboxStaticRuntimePaths = () => SANDBOX_STATIC_RUNTIME_PATHS;
 
-/** 将 `createConfig.image`（字符串或结构化规格）规整为 `ImageSpec`，未指定时回退到默认镜像。 */
-const resolveImageSpec = (
-  image: string | ImageSpec | undefined,
-  fallback: ImageSpec
-): ImageSpec => {
-  if (typeof image === 'string') {
-    const trimmed = image.trim();
-    return trimmed ? parseImageSpec(trimmed) : fallback;
-  }
-  return image?.repository ? image : fallback;
-};
-
 /** 获取 OpenSandbox 运行态 profile（含当前配置默认镜像）。 */
 export function getSandboxRuntimeProfile(): SandboxRuntimeProfile {
-  const defaultImage = parseImageSpec(getAgentSandboxOpenSandboxConfig().image.trim());
-
   return {
     provider: SANDBOX_PROVIDER,
-    defaultImage,
+    defaultImage: getAgentSandboxOpenSandboxConfig().image.trim(),
     ...SANDBOX_STATIC_RUNTIME_PATHS,
     entrypoint: OPEN_SANDBOX_ENTRYPOINT
   };
@@ -129,7 +115,7 @@ export function buildBaseSandboxRuntimeEnv({
  */
 export function buildOpenSandboxCreateConfig(
   input: SandboxRuntimeCreateConfigInput = {}
-): SandboxCreateSpec & { image: ImageSpec } {
+): SandboxCreateSpec & { image: string } {
   const opensandboxConfig = input.opensandboxConfig ?? getAgentSandboxOpenSandboxConfig();
   const commonConfig = getAgentSandboxCommonConfig();
   const createConfig = input.createConfig ?? {};
@@ -141,12 +127,12 @@ export function buildOpenSandboxCreateConfig(
     ...createConfigWithoutPolicies
   } = createConfig;
 
-  const resolvedImage = resolveImageSpec(
-    createConfig.image,
-    parseImageSpec(opensandboxConfig.image.trim())
-  );
-  if (!resolvedImage.repository) {
+  const resolvedImage = createConfig.image?.trim() || opensandboxConfig.image.trim();
+  if (!resolvedImage) {
     throw new Error('OpenSandbox image is required when Agent Sandbox is enabled');
+  }
+  if (!SANDBOX_IMAGE_REFERENCE_RE.test(resolvedImage)) {
+    throw new Error(`Invalid OpenSandbox image reference: ${resolvedImage}`);
   }
 
   const deriveResourceRequests = (limits: { cpuCount: number; memoryMiB: number }) => {

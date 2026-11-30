@@ -131,7 +131,7 @@ sessionWorkDirectory = /home/sandbox/workspace/sessions/<segment>
 
 模型位于 [`infrastructure/instance/schema.ts`](../../../../../packages/service/core/ai/sandbox/infrastructure/instance/schema.ts)，唯一业务/物理约束通过 `defineIndex` 声明。4.18.0 运行态唯一读写 `agent_sandbox_instances_v3`；4.18.0 升级前遗留集合 `agent_sandbox_instances_v2` 全程保持**只读**，仅作为运行期未迁移门禁、孤儿对账保护以及第 7/8 步升级与清理任务的只读数据源（不在迁移任务中删除旧表及记录）：
 
-- **核心字段**：`provider: 'opensandbox'`、`instanceId?`（OpenSandbox 容器/Pod ID，支持跳过列表扫描直连）、`sandboxId`、`sourceType`、`sourceId`、`userId`、`teamId?`、`status`、`lastActiveAt`、`createdAt`、`limit?: { cpuCount?, memoryMiB? }`、`image?: SandboxImageConfig`、`versionId?`、`storage?: { volumes?, mountPath?, archive? }`、`operation?: { id, type, phase, previousStatus?, startedAt, heartbeatAt, failedAt?, retryAfter?, error? }`。
+- **核心字段**：`provider: 'opensandbox'`、`instanceId?`（OpenSandbox 容器/Pod ID，支持跳过列表扫描直连）、`sandboxId`、`sourceType`、`sourceId`、`userId`、`teamId?`、`status`、`lastActiveAt`、`createdAt`、`limit?: { cpuCount?, memoryMiB? }`、`image?: string`（完整容器镜像字符串；读侧兼容 4.18.0 早期 `{ repository, tag }` 对象）、`versionId?`、`storage?: { volumes?, mountPath?, archive? }`、`operation?: { id, type, phase, previousStatus?, startedAt, heartbeatAt, failedAt?, retryAfter?, error? }`。
 - **状态机与稳态物理不变量**：`SandboxInstanceZodSchema.superRefine` 与 `SandboxInstanceSchema.pre('validate')` 强制校验 `status <-> operation.type` 绑定关系，稳态下的物理资源收敛由生命周期状态机（`application/lifecycle/*`、`archive.ts`、`resource.ts`）保证：
 
 | 稳态 | `operation` | `instanceId`（远端容器） | `storage.volumes`（PVC/卷） | `storage.archive`（S3 `.tar.zst`） | 计入 Quota |

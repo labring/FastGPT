@@ -69,11 +69,9 @@ import type {
 } from './type';
 import {
   BoundedOutputBuffer,
-  formatImageSpec,
   getFileDataByteLength,
   isReadableStreamData,
   octalNumberToPosixMode,
-  parseImageSpec,
   posixModeToOctalNumber
 } from './utils';
 
@@ -638,13 +636,12 @@ export class OpenSandboxClient {
   /** 创建新的 OpenSandbox 容器并显式写入部署与会话标签（`timeoutSeconds: null` 由 FastGPT 接管生命周期）。 */
   async create(options?: { signal?: AbortSignal; operationId?: string }): Promise<void> {
     const config = this.createConfig;
-    if (!config?.image) {
+    const rawImage = config?.image?.trim();
+    if (!config || !rawImage) {
       throw new ConnectionError('Cannot create OpenSandbox resource without createConfig.image', {
         endpoint: this.connectionConfig.baseUrl
       });
     }
-    const rawImage =
-      typeof config.image === 'string' ? config.image : formatImageSpec(config.image);
     /** 将 FastGPT 资源规格转换为 OpenSandbox SDK 的 k8s 风格资源字段，未设置的维度不下发。 */
     const toSdkResource = (resource?: ResourceLimits) =>
       resource
@@ -959,7 +956,7 @@ export class OpenSandboxClient {
       this.assertOwner(raw);
       return {
         id: raw.id,
-        image: raw.image?.uri ? parseImageSpec(raw.image.uri) : undefined,
+        image: raw.image?.uri?.trim() || undefined,
         entrypoint: raw.entrypoint,
         metadata: raw.metadata,
         status: this.mapStatus(raw.status),

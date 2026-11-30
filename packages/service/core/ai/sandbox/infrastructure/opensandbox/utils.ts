@@ -1,5 +1,4 @@
 import type { WriteEntry } from '@alibaba-group/opensandbox';
-import type { ImageSpec } from './type';
 
 /** 保留尾部数据的有界 UTF-8 输出缓冲区，防止海量命令输出打爆宿主内存。 */
 export class BoundedOutputBuffer {
@@ -50,38 +49,6 @@ export class BoundedOutputBuffer {
       ? ''
       : Buffer.concat(this.chunks, this.currentBytes).toString('utf8');
   }
-}
-
-/** 将 ImageSpec 格式化为标准容器镜像字符串。 */
-export function formatImageSpec(image: ImageSpec): string {
-  const parts: string[] = [image.repository];
-  if (image.tag) parts.push(':', image.tag);
-  if (image.digest) parts.push('@', image.digest);
-  return parts.join('');
-}
-
-/** 解析镜像字符串为 `{ repository, tag, digest }`，正确识别含端口号的 registry 地址与 `@digest`。 */
-export function parseImageSpec(image?: string): ImageSpec {
-  if (!image) return { repository: '' };
-
-  const atIndex = image.indexOf('@');
-  const nameAndTag = atIndex > -1 ? image.slice(0, atIndex) : image;
-  const digest = atIndex > -1 ? image.slice(atIndex + 1) : undefined;
-
-  const slashIndex = nameAndTag.lastIndexOf('/');
-  const colonIndex = nameAndTag.lastIndexOf(':');
-  if (colonIndex > slashIndex) {
-    return {
-      repository: nameAndTag.slice(0, colonIndex),
-      tag: nameAndTag.slice(colonIndex + 1),
-      ...(digest ? { digest } : {})
-    };
-  }
-
-  return {
-    repository: nameAndTag,
-    ...(digest ? { digest } : {})
-  };
 }
 
 /** 结构化判断写入载荷是否为 ReadableStream。 */
