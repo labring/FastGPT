@@ -162,7 +162,8 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
         });
         resetToolPatches();
         const latest = await refreshChatSetting();
-        reset(chatSettings2Form(latest));
+        // 仅同步保存期间已锁定的工具列表，避免整表 reset 撤销用户在刷新返回前对其他字段的新编辑
+        setValue('selectedTools', latest?.selectedTools || []);
       } finally {
         isSavingRef.current = false;
       }
