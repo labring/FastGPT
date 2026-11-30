@@ -1,6 +1,6 @@
 ---
 title: V4.17.6
-description: FastGPT V4.17.6 更新说明，涵盖 MCP 环境代理 SSRF 防护、企微自动跳转修复、API 知识库同步及插件输入重置修复。
+description: FastGPT V4.17.6 更新说明，涵盖国内镜像源调整、MCP 环境代理 SSRF 防护、企微自动跳转修复、API 知识库同步及插件输入重置修复。
 releaseTime: '2026-11-26'
 ---
 
@@ -10,6 +10,7 @@ releaseTime: '2026-11-26'
 
 - 更新 fastgpt-app（FastGPT 主服务）镜像 tag: v4.17.6
 - 更新 fastgpt-pro（FastGPT 商业版）镜像 tag: v4.17.6
+- **国内镜像源**：自 V4.17.6 起，FastGPT 不再提供阿里云镜像（已停止向阿里云发布镜像）。国内 Docker Compose 模板改用 `ghcr.dockerproxy.net/labring/` 获取 FastGPT（含商业版）、Plugin、Code Sandbox 与 Agent Sandbox 系列服务镜像（全球镜像源为 `ghcr.io/labring/`），`install.sh` 同步调整为「国内镜像源 / 全球镜像源」。仍使用旧阿里云镜像地址的现有部署，升级时需将对应服务的完整镜像地址（含仓库地址和标签）替换为新源，完整镜像列表见 [升级指南](/self-host/upgrading/upgrade-instruction)。
 
 ### 配置说明
 

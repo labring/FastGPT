@@ -1,4 +1,4 @@
-# `github.com/labring/FastGPT/sdk/go`
+# `github.com/fastgpt-apps/fastgpt-go`
 
 Official Go SDK (`package fastgpt`) for the FastGPT System OpenAPI.
 
@@ -14,7 +14,7 @@ Official Go SDK (`package fastgpt`) for the FastGPT System OpenAPI.
 Requires **Go 1.24+**.
 
 ```bash
-go get github.com/labring/FastGPT/sdk/go
+go get github.com/fastgpt-apps/fastgpt-go
 ```
 
 ---
@@ -32,7 +32,7 @@ import (
 	"log"
 	"os"
 
-	fastgpt "github.com/labring/FastGPT/sdk/go"
+	fastgpt "github.com/fastgpt-apps/fastgpt-go"
 )
 
 func main() {

@@ -20,9 +20,7 @@ import {
   getSandboxStaticRuntimePaths
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/runtimeProfile';
 import {
-  formatImageSpec,
   octalNumberToPosixMode,
-  parseImageSpec,
   posixModeToOctalNumber
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/utils';
 
@@ -45,23 +43,6 @@ describe('opensandbox runtimeProfile and utils', () => {
     (global as any).systemInstanceConfig = snapshot;
   });
 
-  it('parses and formats image specs including port-qualified registries and digests', () => {
-    expect(parseImageSpec('localhost:5000/ns/image:v1')).toEqual({
-      repository: 'localhost:5000/ns/image',
-      tag: 'v1'
-    });
-    expect(parseImageSpec('localhost:5000/ns/image')).toEqual({
-      repository: 'localhost:5000/ns/image'
-    });
-    expect(parseImageSpec('repo/img@sha256:deadbeef')).toEqual({
-      repository: 'repo/img',
-      digest: 'sha256:deadbeef'
-    });
-    expect(formatImageSpec({ repository: 'repo/img', tag: 'v1', digest: 'sha256:abc' })).toBe(
-      'repo/img:v1@sha256:abc'
-    );
-  });
-
   it('converts POSIX bitmask and octal decimal file modes safely', () => {
     expect(posixModeToOctalNumber(0o755)).toBe(755);
     expect(octalNumberToPosixMode(755)).toBe(0o755);
@@ -74,10 +55,7 @@ describe('opensandbox runtimeProfile and utils', () => {
 
     expect(profile).toEqual({
       provider: 'opensandbox',
-      defaultImage: {
-        repository: 'registry.example.com:5000/fastgpt/sandbox',
-        tag: '1.2.3'
-      },
+      defaultImage: 'registry.example.com:5000/fastgpt/sandbox:1.2.3',
       workDirectory: '/home/sandbox/workspace',
       homeDirectory: '/home/sandbox',
       entrypoint: '/usr/local/bin/entrypoint.sh',

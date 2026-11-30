@@ -6,7 +6,7 @@
 import { OPEN_SANDBOX_DEFAULT_ROOT_PATH } from '@fastgpt/global/core/ai/sandbox/constants';
 import { getAgentSandboxOpenSandboxConfig } from '../../config';
 import type { Volume } from '@alibaba-group/opensandbox';
-import type { ImageSpec, OpenSandboxRuntime, ResourceLimits, SandboxCreateSpec } from './type';
+import type { OpenSandboxRuntime, ResourceLimits, SandboxCreateSpec } from './type';
 import { buildBaseSandboxRuntimeEnv, buildOpenSandboxCreateConfig } from './runtimeProfile';
 
 export type OpenSandboxClientConfig = {
@@ -18,8 +18,8 @@ export type OpenSandboxClientConfig = {
 
 export type OpenSandboxRuntimeConfig = {
   clientConfig: OpenSandboxClientConfig;
-  image: ImageSpec;
-  createConfig: SandboxCreateSpec & { image: ImageSpec };
+  image: string;
+  createConfig: SandboxCreateSpec & { image: string };
 };
 
 const resolveOpenSandboxClientConfig = (

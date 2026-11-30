@@ -1,6 +1,6 @@
 ---
 title: V4.17.6
-description: FastGPT V4.17.6 release notes covering MCP proxy SSRF protection, WeCom auto-redirect, API Dataset sync, and plugin input reset fixes.
+description: FastGPT V4.17.6 release notes covering China Mainland mirror updates, MCP proxy SSRF, WeCom auto-redirect, API Dataset sync, and Plugin reset fixes.
 releaseTime: '2026-11-26'
 ---
 
@@ -10,6 +10,7 @@ releaseTime: '2026-11-26'
 
 - Update the fastgpt-app (FastGPT main service) image tag to v4.17.6.
 - Update the fastgpt-pro (FastGPT Pro) image tag to v4.17.6.
+- **Image registry for mainland China**: Starting with V4.17.6, FastGPT no longer provides or publishes Alibaba Cloud images. The mainland China Docker Compose templates now pull FastGPT (including FastGPT Pro), Plugin, Code Sandbox, and Agent Sandbox service images from `ghcr.dockerproxy.net/labring/` (or `ghcr.io/labring/` for global deployments), and `install.sh` updates the registry prompt to China Mainland / Global mirrors. If your existing deployment still uses the previous Alibaba Cloud registry, update the full image reference (including repository and tag) for each affected service when upgrading. See the [Upgrade Guide](/en/self-host/upgrading/upgrade-instruction) for the full image list.
 
 ### Configuration
 

@@ -1,4 +1,4 @@
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 import {
   contentTypeMap,
   ContentTypes,
@@ -40,6 +40,7 @@ import {
 import StreamFormData from 'form-data';
 import type { Readable } from 'node:stream';
 import { runWithHttpAbort } from './httpAbort';
+import { createPollingAbortSignal } from '../../../../common/system/abort';
 import { getErrText, isUserConfigError, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { getSafeHttpErrorLog } from '../../../../common/api/httpError';
 
@@ -134,7 +135,8 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
       ...body
     }
   } = props;
-  const { variableContext: variableState } = getWorkflowContext();
+  const workflowContext = getWorkflowContext();
+  const { variableContext: variableState } = workflowContext;
   const appId = getWorkflowAppId(runningAppInfo);
   const httpMethod = props.params.system_httpMethod || 'POST';
   const httpContentType = props.params.system_httpContentType || ContentTypes.json;
@@ -227,11 +229,13 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
     Array.isArray(httpFormBody) &&
     httpFormBody.some((field) => field.type === 'file' && replaceStringVariables(field.key));
   const controller = new AbortController();
-  const checkStopping = () => {
-    if (getWorkflowContext().checkIsStopping())
-      controller.abort(new UserConfigError('HTTP file request was stopped'));
-  };
-  const stopTimer = hasFileFields ? setInterval(checkStopping, 100) : undefined;
+  // 复用主干停止信号；旧调用方仅提供同步检查时，由公共桥接负责轮询与清理。
+  const { signal: stopSignal, cleanup: cleanupStopSignal } = hasFileFields
+    ? createPollingAbortSignal(workflowContext)
+    : { signal: workflowContext.stopSignal, cleanup: () => {} };
+  const fileRequestSignal = stopSignal
+    ? AbortSignal.any([controller.signal, stopSignal])
+    : controller.signal;
   const timeoutTimer = hasFileFields
     ? setTimeout(
         () => controller.abort(new UserConfigError('HTTP file request timed out')),
@@ -243,9 +247,11 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
   let formattedRequestBody: Record<string, any> = {};
 
   try {
+    if (isWorkflowStopping(workflowContext)) {
+      return {};
+    }
     if (hasFileFields) {
-      checkStopping();
-      controller.signal.throwIfAborted();
+      fileRequestSignal.throwIfAborted();
       if (!['POST', 'PUT', 'PATCH'].includes(httpMethod)) {
         throw new UserConfigError('HTTP file fields require POST, PUT or PATCH');
       }
@@ -258,7 +264,7 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
           const formBody = formatHttpProps(httpFormBody);
           const { formData, body, cleanup } = await buildHttpFormData({
             fields: formBody,
-            signal: controller.signal
+            signal: fileRequestSignal
           });
           cleanupMultipart = cleanup;
           formattedRequestBody = body;
@@ -315,8 +321,7 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
     })();
 
     if (hasFileFields) {
-      checkStopping();
-      controller.signal.throwIfAborted();
+      fileRequestSignal.throwIfAborted();
     }
     // 只转换请求边界的失败，避免将后续输出处理中的内部异常一起降级。
     requestPrepared = true;
@@ -328,13 +333,13 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
         body: requestBody,
         params,
         timeout: httpTimeout,
-        ...(hasFileFields ? { signal: controller.signal } : {})
+        signal: hasFileFields ? fileRequestSignal : stopSignal
       });
     const { formatResponse, rawResponse } = await (
-      hasFileFields ? runWithHttpAbort(sendRequest, controller.signal) : sendRequest()
+      hasFileFields ? runWithHttpAbort(sendRequest, fileRequestSignal) : sendRequest()
     ).catch((error: unknown) => {
       if (hasFileFields) {
-        if (controller.signal.aborted) throw controller.signal.reason;
+        if (fileRequestSignal.aborted) throw fileRequestSignal.reason;
         // Axios 会重新包装请求流错误；恢复附件来源/配额错误的原始分类。
         const seen = new Set<unknown>();
         let cause = error;
@@ -346,6 +351,9 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
       }
       throw new UserConfigError(getErrText(error), undefined, { cause: error });
     });
+    if (isWorkflowStopping(workflowContext)) {
+      return {};
+    }
 
     // format output value type
     const results: Record<string, any> = {};
@@ -395,6 +403,9 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
         Object.keys(results).length > 0 ? results : rawResponse
     };
   } catch (error) {
+    if (isWorkflowStopping(workflowContext)) {
+      return {};
+    }
     // 文本/JSON 的准备阶段错误沿用上游由外层 dispatcher 分类的路径。
     if (!hasFileFields && !requestPrepared) throw error;
     // 分类包装不改变 HTTP 输出字段，摘要仍从原始异常提取状态码、响应体等信息。
@@ -429,7 +440,7 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
     });
   } finally {
     cleanupMultipart?.();
-    clearInterval(stopTimer);
+    cleanupStopSignal();
     clearTimeout(timeoutTimer);
   }
 };
@@ -682,7 +693,9 @@ async function fetchData({
     timeout: timeout * 1000,
     signal,
     // 流不可重放；拒绝自动重定向，避免 307/308 重发已消费的附件流或跟随库缓存整批内容。
-    ...(signal ? { maxBodyLength: HTTP_MULTIPART_MAX_BYTES, maxRedirects: 0 } : {}),
+    ...(body instanceof StreamFormData
+      ? { maxBodyLength: HTTP_MULTIPART_MAX_BYTES, maxRedirects: 0 }
+      : {}),
     params: params,
     data: ['POST', 'PUT', 'PATCH'].includes(method)
       ? body instanceof StreamFormData

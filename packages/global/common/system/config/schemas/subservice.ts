@@ -1,4 +1,5 @@
 import z from 'zod';
+import { SANDBOX_IMAGE_REFERENCE_RE } from '../../../../core/ai/sandbox/constants';
 import { SANDBOX_VOLUME_NAME_RE } from '../../../../core/ai/sandbox/volume';
 import { isValidHttpUrl, isValidServiceBaseUrl } from '../../../string/url';
 import { nonNegativeInteger, positiveInteger, positiveNumber, textWithDefault } from './primitives';
@@ -126,6 +127,15 @@ export const SubserviceConfigSchema = SubserviceConfigBaseSchema.superRefine((su
           message: `${key} is required when Agent Sandbox is enabled`
         });
       }
+    }
+
+    const trimmedImage = agentSandbox.opensandbox.image.trim();
+    if (trimmedImage && !SANDBOX_IMAGE_REFERENCE_RE.test(trimmedImage)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['agentSandbox', 'opensandbox', 'image'],
+        message: 'Expected a valid container image reference with a repository name'
+      });
     }
   }
 

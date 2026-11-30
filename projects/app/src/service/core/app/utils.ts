@@ -165,6 +165,9 @@ export const getScheduleTriggerApp = async () => {
       };
 
       try {
+        if (preparedRound.stopped) {
+          return;
+        }
         const {
           assistantResponses,
           durationSeconds,

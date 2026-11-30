@@ -1101,4 +1101,77 @@ describe('parseToolId', () => {
       expect(() => parseToolId('/')).not.toThrow();
     });
   });
+
+  describe('stop signal handling for streaming and sync tools', () => {
+    it('immediately detaches streaming system plugin on abort and preserves streamed answerText', async () => {
+      const stopController = new AbortController();
+      const emittedChunks: unknown[] = [];
+      const hungStream = new Promise<never>(() => {});
+      runToolStreamMock.mockImplementationOnce(async (params: any) => {
+        params.onMessage?.({ type: 'answer', content: 'streamed part 1 ' });
+        params.onMessage?.({ type: 'fastAnswer', content: 'part 2' });
+        stopController.abort();
+        // 停止后再到来的 chunk 应被忽略，且即使底层 Promise 不 resolve 也要立即返回。
+        params.onMessage?.({ type: 'answer', content: 'late ignored' });
+        return hungStream;
+      });
+
+      const res = await dispatchRunTool({
+        ...createRunToolProps({ systemTool: { toolId: 'systemTool-search' } }),
+        checkIsStopping: () => stopController.signal.aborted,
+        stopSignal: stopController.signal,
+        workflowStreamResponse: (event: unknown) => emittedChunks.push(event)
+      });
+
+      expect(emittedChunks).toHaveLength(2);
+      expect(res[DispatchNodeResponseKeyEnum.answerText]).toBe('streamed part 1 part 2');
+      expect(res[DispatchNodeResponseKeyEnum.nodeResponse]).toEqual(
+        expect.objectContaining({ finishReason: 'close' })
+      );
+      expect(res.error).toBeUndefined();
+      expect(mockLogger.error).not.toHaveBeenCalled();
+    });
+
+    it('immediately discards sync system plugin result on abort when no answerText was streamed', async () => {
+      const stopController = new AbortController();
+      runToolStreamMock.mockImplementationOnce(async () => {
+        stopController.abort();
+        return { error: new Error('AbortError') };
+      });
+
+      const res = await dispatchRunTool({
+        ...createRunToolProps({ systemTool: { toolId: 'systemTool-search' } }),
+        checkIsStopping: () => stopController.signal.aborted,
+        stopSignal: stopController.signal
+      });
+
+      expect(res).toEqual({});
+      expect(mockLogger.error).not.toHaveBeenCalled();
+    });
+
+    it('immediately discards HTTP tool result on abort without error logging', async () => {
+      const stopController = new AbortController();
+      const hungHttp = new Promise<never>(() => {});
+      runHTTPToolMock.mockImplementationOnce(async () => {
+        stopController.abort();
+        return hungHttp;
+      });
+
+      const res = await dispatchRunTool({
+        ...createRunToolProps({
+          httpTool: {
+            name: 'slowHttp',
+            path: '/slow',
+            method: 'GET',
+            baseUrl: 'https://example.com'
+          }
+        }),
+        checkIsStopping: () => stopController.signal.aborted,
+        stopSignal: stopController.signal
+      });
+
+      expect(res).toEqual({});
+      expect(mockLogger.error).not.toHaveBeenCalled();
+    });
+  });
 });

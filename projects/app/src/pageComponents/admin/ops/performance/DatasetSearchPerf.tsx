@@ -1,5 +1,5 @@
 'use client';
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -53,6 +53,7 @@ const ModelPerfTableColWidths = ['36%', '14%', '16%', '20%', '14%'] as const;
 
 const formatPct = (ratio: number) => `${(ratio * 100).toFixed(ratio > 0 && ratio < 0.01 ? 2 : 1)}%`;
 const formatMs = (ms: number) => `${Math.round(ms).toLocaleString()} ms`;
+const formatLatencyAxisTick = (ms: number) => `${ms.toLocaleString()}ms`;
 
 /** 运维看板 → 性能分析 → 知识库搜索性能主视图。 */
 export default function DatasetSearchPerf(): JSX.Element {
@@ -83,6 +84,7 @@ export default function DatasetSearchPerf(): JSX.Element {
   const [stageSortMode, setStageSortMode] = useState<'order' | 'impact'>('order');
 
   // 单点排查筛选与详情弹窗
+  const eventsSectionRef = useRef<HTMLDivElement>(null);
   const [eventReason, setEventReason] = useState<OpsPerfEventReason | 'all'>('all');
   const [datasetIdFilter, setDatasetIdFilter] = useState<string>('');
   const [detailEvent, setDetailEvent] = useState<DatasetSearchPerfEventItem | undefined>(undefined);
@@ -179,6 +181,7 @@ export default function DatasetSearchPerf(): JSX.Element {
     defaultPageSize: 20,
     pageSizeOptions: [20, 50, 100],
     pageSizeCacheKey: 'admin-ops-perf-dataset-search-events',
+    scrollContainerRef: eventsSectionRef,
     params: eventQueryParams,
     refreshDeps: [eventQueryParams]
   });
@@ -379,6 +382,11 @@ export default function DatasetSearchPerf(): JSX.Element {
     [overview?.fullTextSearchPerf, overview?.vectorSearchPerf, t]
   );
 
+  const embeddingModelTotalCalls = useMemo(
+    () => (overview?.embeddingByModel ?? []).reduce((sum, item) => sum + item.count, 0),
+    [overview?.embeddingByModel]
+  );
+
   const rerankModelTotalCalls = useMemo(
     () => (overview?.rerankByModel ?? []).reduce((sum, item) => sum + item.count, 0),
     [overview?.rerankByModel]
@@ -557,8 +565,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                 }
                 lines={trendLines}
                 tooltipItems={trendTooltipItems}
-                yAxisFormatter={(v) => `${v}ms`}
-                yAxisWidth={58}
+                yAxisFormatter={formatLatencyAxisTick}
               />
             </MyBox>
 
@@ -752,7 +759,80 @@ export default function DatasetSearchPerf(): JSX.Element {
             })}
           </Grid>
 
-          {/* Section 3: Rerank & Query Extension Dedicated Model Comparison (stacked 2 rows) */}
+          {/* Section 3: Embedding, Rerank & Query Extension Dedicated Model Comparison (stacked 3 rows) */}
+          <Box {...CardBoxStyle} mb={4}>
+            <Flex justify={'space-between'} align={'flex-start'} mb={3} gap={2}>
+              <Box>
+                <Text fontSize={'sm'} fontWeight={'bold'} color={'myGray.900'}>
+                  {t('admin:ops_perf_embedding_title')}
+                </Text>
+                <Text fontSize={'xs'} color={'myGray.500'}>
+                  {t('admin:ops_perf_embedding_sub')}
+                </Text>
+              </Box>
+              <MyTag type={'borderFill'} colorSchema={'blue'} fontFamily={'mono'} flexShrink={0}>
+                {t('admin:ops_perf_model_scope_global')} ·{' '}
+                {embeddingModelTotalCalls.toLocaleString()} {t('admin:ops_perf_unit_calls')}
+              </MyTag>
+            </Flex>
+            <TableContainer>
+              <Table size={'sm'} variant={'simple'} style={{ tableLayout: 'fixed' }}>
+                <colgroup>
+                  {ModelPerfTableColWidths.map((width, idx) => (
+                    <col key={idx} style={{ width }} />
+                  ))}
+                </colgroup>
+                <Thead>
+                  <Tr>
+                    <Th>{t('admin:ops_perf_col_model')}</Th>
+                    <Th isNumeric>{t('admin:ops_perf_col_calls')}</Th>
+                    <Th isNumeric>{t('admin:ops_perf_col_avg_latency')}</Th>
+                    <Th isNumeric>P50 / P95</Th>
+                    <Th isNumeric>{t('admin:ops_perf_error_rate')}</Th>
+                  </Tr>
+                </Thead>
+                <Tbody fontSize={'xs'}>
+                  {(overview?.embeddingByModel ?? []).map((row) => (
+                    <Tr key={row.model}>
+                      <Td fontWeight={'medium'}>
+                        <MyTooltip label={row.model} showOnlyWhenOverflow>
+                          <Text isTruncated>{row.model}</Text>
+                        </MyTooltip>
+                      </Td>
+                      <Td isNumeric fontFamily={'mono'}>
+                        {row.count.toLocaleString()}
+                      </Td>
+                      <Td isNumeric fontFamily={'mono'}>
+                        {formatMs(row.avgMs)}
+                      </Td>
+                      <Td isNumeric fontFamily={'mono'}>
+                        {Math.round(row.p50Ms).toLocaleString()} /{' '}
+                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'orange.600' : 'primary.600'}>
+                          {Math.round(row.p95Ms).toLocaleString()} ms
+                        </Text>
+                      </Td>
+                      <Td
+                        isNumeric
+                        fontFamily={'mono'}
+                        color={row.failRate >= 0.01 ? 'red.600' : 'green.600'}
+                        fontWeight={'semibold'}
+                      >
+                        {formatPct(row.failRate)}
+                      </Td>
+                    </Tr>
+                  ))}
+                  {(overview?.embeddingByModel?.length ?? 0) === 0 && (
+                    <Tr>
+                      <Td colSpan={5} textAlign={'center'} color={'myGray.400'} py={6}>
+                        {t('admin:ops_perf_no_data')}
+                      </Td>
+                    </Tr>
+                  )}
+                </Tbody>
+              </Table>
+            </TableContainer>
+          </Box>
+
           <Box {...CardBoxStyle} mb={4}>
             <Flex justify={'space-between'} align={'flex-start'} mb={3} gap={2}>
               <Box>
@@ -789,9 +869,11 @@ export default function DatasetSearchPerf(): JSX.Element {
                 <Tbody fontSize={'xs'}>
                   {(overview?.rerankByModel ?? []).map((row) => (
                     <Tr key={row.model}>
-                      <Td fontWeight={'medium'} title={row.model}>
+                      <Td fontWeight={'medium'}>
                         <HStack spacing={2} minW={0}>
-                          <Text isTruncated>{row.model}</Text>
+                          <MyTooltip label={row.model} showOnlyWhenOverflow>
+                            <Text isTruncated>{row.model}</Text>
+                          </MyTooltip>
                           {datasetSynonymEnabled && row.synonymRatio > 0 && (
                             <MyTag
                               type={'borderFill'}
@@ -874,8 +956,10 @@ export default function DatasetSearchPerf(): JSX.Element {
                 <Tbody fontSize={'xs'}>
                   {(overview?.queryExtensionByModel ?? []).map((row) => (
                     <Tr key={row.model}>
-                      <Td fontWeight={'medium'} isTruncated title={row.model}>
-                        {row.model}
+                      <Td fontWeight={'medium'}>
+                        <MyTooltip label={row.model} showOnlyWhenOverflow>
+                          <Text isTruncated>{row.model}</Text>
+                        </MyTooltip>
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {row.count.toLocaleString()}
@@ -1068,12 +1152,14 @@ export default function DatasetSearchPerf(): JSX.Element {
                               />
                             </Box>
                             <Text
-                              w={'58px'}
+                              minW={'64px'}
+                              flexShrink={0}
+                              whiteSpace={'nowrap'}
                               textAlign={'right'}
                               fontFamily={'mono'}
                               fontWeight={'semibold'}
                             >
-                              {Math.round(st.globalContributionMs)}ms
+                              {Math.round(st.globalContributionMs).toLocaleString()}ms
                             </Text>
                           </Flex>
                         </Td>
@@ -1086,7 +1172,11 @@ export default function DatasetSearchPerf(): JSX.Element {
           </Box>
 
           {/* Section 5: Single-Point Events Table + Waterfall Drill-down */}
-          <MyBox {...CardBoxStyle} isLoading={eventsLoading && eventList.length === 0}>
+          <MyBox
+            ref={eventsSectionRef}
+            {...CardBoxStyle}
+            isLoading={eventsLoading && eventList.length === 0}
+          >
             <Flex justify={'space-between'} align={'flex-start'} flexWrap={'wrap'} gap={3} mb={3}>
               <Box>
                 <HStack spacing={2} align={'center'}>

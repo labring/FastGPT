@@ -4,9 +4,14 @@ import {
   ModelTypeEnum
 } from '@fastgpt/global/core/ai/constants';
 import type {
-  ChatCompletionTool,
-  ChatCompletionToolMessageContentPart
+  ChatCompletionMessageParam,
+  ChatCompletionTool
 } from '@fastgpt/global/core/ai/llm/type';
+import { UserError } from '@fastgpt/global/common/error/utils';
+import {
+  MODERATION_BLOCKED_ERROR_MESSAGE,
+  MODERATION_BLOCKED_REPLACE_TEXT
+} from '@fastgpt/global/core/plugin/moderation/constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockCreateLLMResponseQueue, text, toolCall } from './_mocks/llmQueue';
 
@@ -60,6 +65,7 @@ import {
   createUpdatePlanAgentTool
 } from '@fastgpt/service/core/ai/llm/agentLoop/interface';
 import { createAgentLoopSandboxTools } from '@fastgpt/service/core/ai/llm/agentLoop/domain/systemTool/sandbox';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/common/system/abort';
 import {
   runFastAgentMainLoop,
   type AgentLoopRuntime
@@ -459,6 +465,7 @@ describe('runFastAgentMainLoop', () => {
 
     const result = await runFastAgentMainLoop({
       runtime: createRuntime({
+        stopSignal: new AbortController().signal,
         toolCatalog: {
           runtimeTools: [],
           sandboxTools: createAgentLoopSandboxTools()
@@ -484,7 +491,8 @@ describe('runFastAgentMainLoop', () => {
       expect.objectContaining({
         toolName: 'sandbox_shell',
         args: '{"command":"pwd"}',
-        sandboxClient: expect.anything()
+        sandboxClient: expect.anything(),
+        signal: expect.any(AbortSignal)
       })
     );
     expect(events).toEqual(
@@ -1052,6 +1060,134 @@ describe('runFastAgentMainLoop', () => {
         })
       })
     );
+  });
+
+  it.each([
+    {
+      name: 'detaches a hung leaf tool after leafStopGraceMs on stopSignal abort and pairs tool_call_id',
+      callId: 'call_hung_tool',
+      responses: [
+        toolCall({ id: 'call_hung_tool', name: 'search', args: { q: 'slow' } }),
+        text({ requestId: 'req_should_not_run', content: 'should not continue after stop' })
+      ],
+      leafStopGraceMs: 25,
+      executeTool: (ac: AbortController) => async () => {
+        ac.abort(new Error('Chat stopped'));
+        return new Promise<never>(() => {});
+      },
+      expectedContent: STOPPED_TOOL_RESPONSE_TEXT,
+      unexpectedContent: undefined as string | undefined
+    },
+    {
+      name: 'preserves moderation replacement in tool response when tool hits moderation while stopping',
+      callId: 'call_fast_mod_stop',
+      responses: [toolCall({ id: 'call_fast_mod_stop', name: 'search', args: { q: 'sensitive' } })],
+      leafStopGraceMs: undefined,
+      executeTool: (ac: AbortController) => async () => {
+        ac.abort(new Error('Chat stopped'));
+        throw new UserError(MODERATION_BLOCKED_ERROR_MESSAGE);
+      },
+      expectedContent: MODERATION_BLOCKED_REPLACE_TEXT,
+      unexpectedContent: STOPPED_TOOL_RESPONSE_TEXT
+    }
+  ])(
+    '$name',
+    async ({
+      callId,
+      responses,
+      leafStopGraceMs,
+      executeTool,
+      expectedContent,
+      unexpectedContent
+    }) => {
+      const stopController = new AbortController();
+      mockCreateLLMResponseQueue(createLLMResponseMock, responses);
+
+      const result = await runFastAgentMainLoop({
+        runtime: createRuntime({
+          stopSignal: stopController.signal,
+          checkIsStopping: () => stopController.signal.aborted,
+          ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {}),
+          executeTool: vi.fn(executeTool(stopController))
+        }),
+        input: {
+          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'search' }]
+        }
+      });
+
+      expect(result.status).toBe('aborted');
+      expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
+      expect(result.completeMessages).toContainEqual(
+        expect.objectContaining({
+          role: ChatCompletionRequestMessageRoleEnum.Tool,
+          tool_call_id: callId,
+          content: expectedContent
+        })
+      );
+      if (unexpectedContent) {
+        expect(result.completeMessages).not.toContainEqual(
+          expect.objectContaining({ content: unexpectedContent })
+        );
+      }
+    }
+  );
+
+  it('clears interactive error and suppresses tool_interactive when stopping during interactive resume', async () => {
+    const stopController = new AbortController();
+    const events: any[] = [];
+
+    const result = await runFastAgentMainLoop({
+      runtime: createRuntime({
+        stopSignal: stopController.signal,
+        checkIsStopping: () => stopController.signal.aborted,
+        emitEvent: (event) => events.push(event),
+        executeInteractiveTool: vi.fn(async () => {
+          stopController.abort(new Error('Chat stopped'));
+          return {
+            response: 'Tool error: aborted',
+            errorMessage: 'Tool error: aborted',
+            assistantResponses: [{ text: { content: 'partial streamed text' } }],
+            interactive: { type: 'userSelect', params: { description: 'choose' } },
+            assistantMessages: [],
+            usages: []
+          };
+        })
+      }),
+      input: {
+        messages: [
+          {
+            role: ChatCompletionRequestMessageRoleEnum.Assistant,
+            content: null,
+            tool_calls: [
+              {
+                id: 'call_resume_stop',
+                type: 'function',
+                function: { name: 'search', arguments: '{}' }
+              }
+            ]
+          },
+          {
+            role: ChatCompletionRequestMessageRoleEnum.Tool,
+            tool_call_id: 'call_resume_stop',
+            content: 'waiting'
+          }
+        ],
+        childrenInteractiveParams: {
+          childrenResponse: { type: 'userSelect' },
+          toolCallId: 'call_resume_stop'
+        }
+      }
+    });
+
+    expect(result.status).toBe('aborted');
+    expect(result.pause).toBeUndefined();
+    expect(events.some((event) => event.type === 'tool_interactive')).toBe(false);
+    expect(events.find((event) => event.type === 'tool_run_end')).toMatchObject({
+      call: { id: 'call_resume_stop' },
+      response: STOPPED_TOOL_RESPONSE_TEXT,
+      assistantResponses: [{ text: { content: 'partial streamed text' } }],
+      errorMessage: undefined
+    });
   });
 });
 

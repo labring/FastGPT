@@ -25,7 +25,8 @@ vi.mock('@fastgpt/service/core/app/mcp', async (importOriginal) => ({
     return { toolCall: mocks.call };
   })
 }));
-vi.mock('@fastgpt/service/core/workflow/dispatch/context', () => ({
+vi.mock('@fastgpt/service/core/workflow/dispatch/context', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/workflow/dispatch/context')>()),
   getWorkflowContext: () => ({
     checkIsStopping: () => false,
     mcpClientMemory: {},

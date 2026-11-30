@@ -46,7 +46,7 @@ import {
   createAgentSandboxInitializingError,
   createAgentSandboxMigrationInProgressError
 } from '../../error';
-import { isSandboxRuntimeImageMatched, normalizeSandboxImage } from './image';
+import { isSandboxRuntimeImageMatched } from './image';
 import type {
   SandboxClientQuery,
   SandboxRuntimeOptions,
@@ -164,7 +164,7 @@ async function prepareSandboxRuntime(params: {
     resourceLimits: options.resourceLimits,
     createConfig: options.createConfig
   });
-  const image = normalizeSandboxImage(runtimeConfig.image);
+  const image = runtimeConfig.image;
 
   const owned = params.connection
     ? { teamId: params.connection.resource.teamId, resource: params.connection.resource }

@@ -35,7 +35,7 @@ import {
   readCustomOutputSnapshot
 } from './service';
 import { WorkflowRunStateSnapshot } from '../utils/containerRunState';
-import { getWorkflowContext, runWithContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping, runWithContext } from '../context';
 import { createRuntimeReferenceGraph } from '../utils/runtime';
 
 type Props = ModuleDispatchProps<{
@@ -51,12 +51,12 @@ type Response = DispatchNodeResultType<Record<string, any>>;
  * 恢复时累计历史统计，但失败判断只读取本轮结果，避免旧错误污染后续运行。
  */
 export const dispatchLoopRun = async (props: Props): Promise<Response> => {
+  const workflowContext = getWorkflowContext();
   const {
-    checkIsStopping,
     variableContext: parentVariableContext,
     workflowStreamResponse,
     nodeResponseSink
-  } = getWorkflowContext();
+  } = workflowContext;
   const { params, runtimeNodes, runtimeEdges, node, lastInteractive } = props;
   const { name } = node;
   const mode = params[NodeInputKeyEnum.loopRunMode] ?? LoopRunModeEnum.array;
@@ -158,7 +158,7 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
   let iterationHistories = props.histories;
   const loopMemoryContext = getWorkflowContext().memoryContext.fork();
   while (true) {
-    if (checkIsStopping()) {
+    if (isWorkflowStopping(workflowContext)) {
       break;
     }
     // Check exhaustion before maxLength so `inputArray.length === maxLength` runs cleanly.
@@ -324,6 +324,15 @@ export const dispatchLoopRun = async (props: Props): Promise<Response> => {
         success: false,
         error: errText
       });
+      break;
+    }
+
+    // 停止信号生效时保留本轮已收集的部分对话输出与子响应包装，不再写回父状态或进入下一轮。
+    if (isWorkflowStopping(workflowContext)) {
+      iterationStateSnapshot.discard();
+      if ((iterationChildResponseCount ?? 0) > 0 || response.assistantResponses.length > 0) {
+        await pushIterationDetail({});
+      }
       break;
     }
 

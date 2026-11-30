@@ -522,6 +522,72 @@ describe('worker/function', () => {
         handlers.loadFile({ updateResourceBytes: vi.fn() }, new AbortController().signal)
       ).rejects.toBe(sourceError);
     });
+
+    it('将调用方停止信号透传给 source.materialize 并在已中止时直接拒绝', async () => {
+      const preAborted = new AbortController();
+      preAborted.abort(new Error('stopped before start'));
+      await expect(
+        readRawContentFromSource({
+          source: {
+            kind: 'externalHttp',
+            maxSizeBytes: 100,
+            metadata: { filename: 'a.txt' },
+            materialize: vi.fn()
+          },
+          signal: preAborted.signal
+        })
+      ).rejects.toThrow('stopped before start');
+      expect(mockRun).not.toHaveBeenCalled();
+
+      mockRun.mockResolvedValueOnce({ rawText: 'ok' });
+      const callerController = new AbortController();
+      let capturedSignal: AbortSignal | undefined;
+      await readRawContentFromSource({
+        source: {
+          kind: 'externalHttp',
+          maxSizeBytes: 100,
+          metadata: { filename: 'a.txt' },
+          materialize: vi.fn(async ({ signal }) => {
+            capturedSignal = signal;
+            return {
+              buffer: Buffer.from('ok'),
+              metadata: { filename: 'a.txt', extension: 'txt', encoding: 'utf-8' }
+            };
+          })
+        },
+        signal: callerController.signal
+      });
+
+      const handlers = mockRun.mock.calls[0][2];
+      await handlers.loadFile({ updateResourceBytes: vi.fn() }, new AbortController().signal);
+      expect(capturedSignal).toBeDefined();
+      expect(capturedSignal?.aborted).toBe(false);
+      callerController.abort();
+      expect(capturedSignal?.aborted).toBe(true);
+    });
+
+    it('在 worker 解析阶段收到停止信号时立即拒绝并脱钩，不阻塞调用方', async () => {
+      const pendingWorker = Promise.withResolvers<{ rawText: string }>();
+      mockRun.mockReturnValueOnce(pendingWorker.promise);
+      const callerController = new AbortController();
+
+      const promise = readRawContentFromSource({
+        source: {
+          kind: 's3',
+          sizeBytes: 10,
+          metadata: { filename: 'slow.pdf', extension: 'pdf' },
+          materialize: vi.fn()
+        },
+        signal: callerController.signal
+      });
+
+      callerController.abort(new Error('stopped during worker parse'));
+      await expect(promise).rejects.toThrow('stopped during worker parse');
+
+      // 迟到的 worker 失败不会导致未处理拒绝。
+      pendingWorker.reject(new Error('late worker failure'));
+      await Promise.resolve();
+    });
   });
 
   describe('htmlToMarkdown', () => {

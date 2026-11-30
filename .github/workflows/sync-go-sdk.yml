@@ -1,0 +1,198 @@
+name: Sync Go SDK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'sdk/go/**'
+    tags:
+      - 'sdk-go-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional Go module release tag (e.g. v0.1.0-beta.1). Leave empty to only sync main.'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: sync-go-sdk
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TARGET_REPO: fastgpt-apps/fastgpt-go
+  TARGET_BRANCH: main
+  TARGET_MODULE: github.com/fastgpt-apps/fastgpt-go
+
+jobs:
+  sync-go-sdk:
+    if: github.repository == 'labring/FastGPT'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout source repository
+        uses: actions/checkout@v4
+        with:
+          path: source
+          fetch-depth: 1
+
+      - name: Validate trigger, release tag, and mirror secret
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          SYNC_TOKEN: ${{ secrets.FASTGPT_GO_SYNC_TOKEN }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$SYNC_TOKEN" ]]; then
+            echo "::error::Missing secret FASTGPT_GO_SYNC_TOKEN. Create a fine-grained PAT with Contents: Read and write on ${TARGET_REPO} and store it in ${SOURCE_REPO} secrets."
+            exit 1
+          fi
+
+          RELEASE_TAG=""
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$REF" != "refs/heads/main" ]]; then
+              echo "::error::workflow_dispatch must be run from main branch (current: ${REF})."
+              exit 1
+            fi
+            RELEASE_TAG="$(echo "$INPUT_TAG" | xargs)"
+          elif [[ "$REF_TYPE" == "tag" ]]; then
+            RELEASE_TAG="${REF_NAME#sdk-go-}"
+            git -C source fetch --depth 1 origin main
+            if ! git -C source diff --quiet HEAD FETCH_HEAD -- sdk/go; then
+              echo "::error::Tag ${REF_NAME} sdk/go differs from main. Cut sdk-go-v* tags from main to avoid reverting mirror main."
+              exit 1
+            fi
+          fi
+
+          MODULE_PATH="$(awk '/^module[[:space:]]+/ { print $2; exit }' source/sdk/go/go.mod)"
+          if [[ "$MODULE_PATH" != "$TARGET_MODULE" && ! "$MODULE_PATH" =~ ^${TARGET_MODULE}/v[2-9][0-9]*$ ]]; then
+            echo "::error::source/sdk/go/go.mod module path (${MODULE_PATH}) does not match ${TARGET_MODULE}."
+            exit 1
+          fi
+
+          if [[ ! -f source/sdk/go/LICENSE ]]; then
+            echo "::error::source/sdk/go/LICENSE is required for pkg.go.dev license detection."
+            exit 1
+          fi
+
+          if [[ -n "$RELEASE_TAG" ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Invalid Go module semver tag: ${RELEASE_TAG} (expected vX.Y.Z or vX.Y.Z-prerelease)."
+              exit 1
+            fi
+            MAJOR="${BASH_REMATCH[1]}"
+            if (( MAJOR >= 2 )); then
+              EXPECTED_MODULE="${TARGET_MODULE}/v${MAJOR}"
+            else
+              EXPECTED_MODULE="${TARGET_MODULE}"
+            fi
+            if [[ "$MODULE_PATH" != "$EXPECTED_MODULE" ]]; then
+              echo "::error::Major version v${MAJOR} requires go.mod module ${EXPECTED_MODULE}, got ${MODULE_PATH}."
+              exit 1
+            fi
+
+            SDK_VERSION="$(sed -nE 's/^[[:space:]]*const[[:space:]]+Version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' source/sdk/go/version.go)"
+            if [[ -z "$SDK_VERSION" ]]; then
+              echo "::error::Failed to parse const Version from source/sdk/go/version.go."
+              exit 1
+            fi
+            if [[ "v${SDK_VERSION}" != "$RELEASE_TAG" ]]; then
+              echo "::error::Release tag (${RELEASE_TAG}) does not match source/sdk/go/version.go Version (v${SDK_VERSION})."
+              exit 1
+            fi
+          fi
+
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "module_path=${MODULE_PATH}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: source/sdk/go/go.mod
+          cache: false
+
+      - name: Verify Go SDK
+        working-directory: source/sdk/go
+        run: |
+          go vet ./...
+          go test -count=1 -race ./...
+
+      - name: Checkout mirror repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.TARGET_REPO }}
+          ref: ${{ env.TARGET_BRANCH }}
+          token: ${{ secrets.FASTGPT_GO_SYNC_TOKEN }}
+          path: mirror
+          fetch-depth: 1
+
+      - name: Sync sdk/go and push mirror repository
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          SOURCE_SHA: ${{ github.sha }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          rsync -a --delete --exclude='.git' source/sdk/go/ mirror/
+
+          cd mirror
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          SHORT_SHA="${SOURCE_SHA:0:10}"
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git add -A
+            git commit -m "chore(sync): sync sdk/go from ${SOURCE_REPO}@${SHORT_SHA}" \
+              -m "Source: https://github.com/${SOURCE_REPO}/commit/${SOURCE_SHA}"
+            git push origin "HEAD:${TARGET_BRANCH}"
+          else
+            echo "No changes detected in sdk/go; skipping mirror commit."
+          fi
+
+          if [[ -n "$RELEASE_TAG" ]]; then
+            HEAD_SHA="$(git rev-parse HEAD)"
+            EXISTING_LINE="$(git ls-remote --tags origin "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")"
+            if [[ -n "$EXISTING_LINE" ]]; then
+              EXISTING_SHA="$(printf '%s\n' "$EXISTING_LINE" | tail -n 1 | awk '{print $1}')"
+              if [[ "$EXISTING_SHA" == "$HEAD_SHA" ]]; then
+                echo "Tag ${RELEASE_TAG} already points to ${HEAD_SHA}; continuing."
+              else
+                echo "::error::Tag ${RELEASE_TAG} already exists on ${TARGET_REPO} at ${EXISTING_SHA} (current HEAD: ${HEAD_SHA}). Published Go module tags must not be moved."
+                exit 1
+              fi
+            else
+              git tag -a "$RELEASE_TAG" -m "Release ${RELEASE_TAG} (from ${SOURCE_REPO}@${SHORT_SHA})"
+              git push origin "refs/tags/${RELEASE_TAG}"
+            fi
+          fi
+
+      - name: Warm Go module proxy and pkg.go.dev
+        if: steps.meta.outputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          MODULE_PATH: ${{ steps.meta.outputs.module_path }}
+        run: |
+          set -euo pipefail
+
+          for attempt in 1 2 3 4 5; do
+            if GOPROXY=https://proxy.golang.org go list -m "${MODULE_PATH}@${RELEASE_TAG}"; then
+              break
+            fi
+            if [[ "$attempt" -eq 5 ]]; then
+              echo "::error::Failed to fetch ${MODULE_PATH}@${RELEASE_TAG} from proxy.golang.org after 5 attempts."
+              exit 1
+            fi
+            sleep 5
+          done
+
+          curl -fsS -X POST "https://pkg.go.dev/fetch/${MODULE_PATH}@${RELEASE_TAG}" >/dev/null || true

@@ -86,6 +86,10 @@ export const runFastAgentLoop = async <TChildrenResponse = unknown>({
     getCheckpointContext: runtime.getCheckpointContext,
     batchToolSize: runtime.toolCatalog.batchToolSize,
     checkIsStopping: runtime.checkIsStopping,
+    stopSignal: runtime.stopSignal,
+    leafStopGraceMs: runtime.leafStopGraceMs,
+    enterChildScheduler: runtime.enterChildScheduler,
+    runInToolSchedulerScope: runtime.runInToolSchedulerScope,
     systemTools: runtime.systemTools,
     toolCatalog: {
       runtimeTools: runtime.toolCatalog.runtimeTools,

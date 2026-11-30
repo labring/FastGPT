@@ -4,6 +4,7 @@ import type {
   ChatCompletionTool
 } from '@fastgpt/global/core/ai/llm/type';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { isStopRequested } from '../../../../common/system/abort';
 import { countGptMessagesTokens } from '../../../../common/string/tiktoken/index';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { mergeAssistantFieldMessages } from '@fastgpt/global/core/chat/adapt';
@@ -32,8 +33,11 @@ import {
   checkToolParamsModeration,
   createStreamModerationBuffer
 } from '../../../plugin/moderation/output';
-import { UserError } from '@fastgpt/global/common/error/utils';
-import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
+import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
+import {
+  isModerationBlockErrorMessage,
+  MODERATION_BLOCKED_ERROR_MESSAGE
+} from '@fastgpt/global/core/plugin/moderation/constants';
 
 const logger = getLogger(LogCategories.MODULE.AI.LLM);
 
@@ -96,32 +100,80 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
     usedUserOpenAIKey: false
   };
   let hasSavedLLMRequestRecord = false;
+  const isUserAborted = () =>
+    isStopRequested({ stopSignal: args.signal, checkIsStopping: args.isAborted });
+  const resolveUsedUserOpenAIKey = () => aiRequestMeta.usedUserOpenAIKey || Boolean(userKey?.key);
+  // 首轮请求尚未获得上游响应就被用户停止时，不估算 prompt token、不写入请求详情，并保留用户自定义 Key 标记。
+  const buildUnstartedAbortedResponse = (): LLMResponse => {
+    const { assistantMessage, answerText, reasoningText, isStreamResponse } =
+      accumulator.getResponse();
+    return {
+      requestId,
+      isStreamResponse,
+      answerText,
+      reasoningText,
+      finish_reason: 'close',
+      usage: {
+        inputTokens: 0,
+        outputTokens: 0,
+        usedUserOpenAIKey: resolveUsedUserOpenAIKey()
+      },
+      requestMessages: initialRequestMessages,
+      assistantMessage,
+      completeMessages: [...initialRequestMessages, assistantMessage]
+    };
+  };
+
+  const resolveLoopAborted = (): LLMResponse | undefined => {
+    if (continuationCount === 0) {
+      return buildUnstartedAbortedResponse();
+    }
+    accumulator.appendResponse({
+      answerText: '',
+      reasoningText: '',
+      finish_reason: 'close'
+    });
+    return undefined;
+  };
 
   try {
     // 自带“继续”的循环：finish_reason=length 时追加已生成内容后继续请求。
     while (continuationCount < maxContinuations) {
-      const {
-        response,
-        isStreamResponse: currentIsStreamResponse,
-        requestMeta
-      } = await createChatCompletion({
-        body: {
-          ...requestBody,
-          messages: currentMessages as typeof requestBody.messages
-        },
-        modelData,
-        userKey,
-        timeout,
-        onRequestStart: args.onRequestStart,
-        options: {
-          headers: {
-            Accept: 'application/json, text/plain, */*',
-            ...custonHeaders
+      if (isUserAborted()) {
+        const unstarted = resolveLoopAborted();
+        if (unstarted) return unstarted;
+        break;
+      }
+
+      let completionResult: Awaited<ReturnType<typeof createChatCompletion>>;
+      try {
+        completionResult = await createChatCompletion({
+          body: {
+            ...requestBody,
+            messages: currentMessages as typeof requestBody.messages
           },
-          signal: args.signal,
-          maxRetries: args.maxRetries
+          modelData,
+          userKey,
+          timeout,
+          onRequestStart: args.onRequestStart,
+          options: {
+            headers: {
+              Accept: 'application/json, text/plain, */*',
+              ...custonHeaders
+            },
+            signal: args.signal,
+            maxRetries: args.maxRetries
+          }
+        });
+      } catch (completionError) {
+        if (isUserAborted()) {
+          const unstarted = resolveLoopAborted();
+          if (unstarted) return unstarted;
+          break;
         }
-      });
+        throw completionError;
+      }
+      const { response, isStreamResponse: currentIsStreamResponse, requestMeta } = completionResult;
       aiRequestMeta = requestMeta;
       accumulator.setFirstResponseType(currentIsStreamResponse);
       const parsedResponse = await (async () => {
@@ -135,7 +187,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
               blockedReason = reason || MODERATION_BLOCKED_ERROR_MESSAGE;
               response.controller?.abort();
             },
-            abortController: response.controller
+            abortController: response.controller,
+            signal: args.signal
           });
 
           const isOutputModerationEnabled = streamModerationBuffer.enabled;
@@ -149,7 +202,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
                     blockedReason = reason || MODERATION_BLOCKED_ERROR_MESSAGE;
                     response.controller?.abort();
                   },
-                  abortController: response.controller
+                  abortController: response.controller,
+                  signal: args.signal
                 })
               : undefined;
 
@@ -161,6 +215,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
               args.isAborted?.() ||
               streamModerationBuffer.blocked ||
               Boolean(reasoningModerationBuffer?.blocked),
+            signal: args.signal,
             onStreaming: async ({ text }) => {
               await streamModerationBuffer.push(text);
             },
@@ -174,6 +229,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
           });
 
           if (
+            !isUserAborted() &&
             !result.error &&
             !streamModerationBuffer.blocked &&
             !reasoningModerationBuffer?.blocked
@@ -195,6 +251,17 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             result.reasoningText = '';
             result.toolCalls = [];
             result.error = new UserError(blockedReason);
+          } else if (isUserAborted()) {
+            // 用户主动停止时直接抛弃正在审核与未送审的尾缓冲，仅保留已审核通过并下发给客户端的正文。
+            streamModerationBuffer.discardPending();
+            reasoningModerationBuffer?.discardPending();
+            if (isOutputModerationEnabled) {
+              result.answerText = streamModerationBuffer.approvedText;
+              if (reasoningModerationBuffer) {
+                result.reasoningText = reasoningModerationBuffer.approvedText;
+              }
+            }
+            result.finish_reason = 'close';
           }
 
           return Object.assign(result, {
@@ -210,15 +277,39 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
           body
         });
 
+        // 非流式回复尚未展示给用户即收到停止信号，直接抛弃在审/未审内容。
+        const buildAbortedCompleteResult = () => {
+          completeResult.answerText = '';
+          completeResult.reasoningText = '';
+          completeResult.toolCalls = [];
+          completeResult.finish_reason = 'close';
+          return Object.assign(completeResult, {
+            isOutputModerationEnabled: false,
+            isBlockedByModeration: false
+          });
+        };
+
         let isBlockedByModeration = false;
 
+        if (isUserAborted()) {
+          return buildAbortedCompleteResult();
+        }
+
         // 锚点 3：非流式输出检查 - 违规整次拦截并记录错误，但不提前 throw 以便保留已发生的 token 用量
-        if (completeResult.answerText) {
+        for (const targetField of ['answerText', 'reasoningText'] as const) {
+          if (isBlockedByModeration) break;
+          const text = completeResult[targetField];
+          if (!text) continue;
+
           const outputCheck = await checkOutputTextModeration({
-            text: completeResult.answerText,
-            targetField: 'answerText',
-            context: { teamId, requestId }
+            text,
+            targetField,
+            context: { teamId, requestId },
+            signal: args.signal
           });
+          if (outputCheck.aborted) {
+            return buildAbortedCompleteResult();
+          }
           if (!outputCheck.isPass) {
             isBlockedByModeration = true;
             const errMessage = outputCheck.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE;
@@ -226,22 +317,8 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             completeResult.reasoningText = '';
             completeResult.toolCalls = [];
             completeResult.error = new UserError(errMessage);
-          }
-        }
-
-        if (!isBlockedByModeration && completeResult.reasoningText) {
-          const reasoningCheck = await checkOutputTextModeration({
-            text: completeResult.reasoningText,
-            targetField: 'reasoningText',
-            context: { teamId, requestId }
-          });
-          if (!reasoningCheck.isPass) {
-            isBlockedByModeration = true;
-            const errMessage = reasoningCheck.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE;
-            completeResult.reasoningText = '';
-            completeResult.answerText = '';
-            completeResult.toolCalls = [];
-            completeResult.error = new UserError(errMessage);
+          } else if (isUserAborted()) {
+            return buildAbortedCompleteResult();
           }
         }
 
@@ -264,8 +341,10 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
 
       // 锚点 3：模型生成的工具参数检查 - 已终止/出错响应工具将被整组丢弃，跳过无效外部审核；
       // 其余违规交由 reconcileFinalToolCalls 统一脱敏为 '{}' 并标记为 'moderation'，不中断整个 Loop。
+      let toolModerationAborted = false;
       const moderatedToolCallIds = await (async (): Promise<ReadonlySet<string>> => {
         if (
+          isUserAborted() ||
           parsedResponse.isBlockedByModeration ||
           isTerminatedFinishReason(roundFinishReason) ||
           !rawRoundToolCalls?.length
@@ -274,13 +353,24 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         }
         const toolCheck = await checkToolParamsModeration({
           toolCalls: rawRoundToolCalls,
-          context: { teamId, requestId }
+          context: { teamId, requestId },
+          signal: args.signal
         });
+        if (toolCheck.aborted || isUserAborted()) {
+          toolModerationAborted = true;
+          return new Set();
+        }
         if (toolCheck.isPass) {
           return new Set();
         }
         return new Set(toolCheck.blockedToolCallIds ?? rawRoundToolCalls.map((call) => call.id));
       })();
+
+      // 若工具参数审核期间被用户停止，按终止态收敛并丢弃未审工具调用；已判定的审核阻断优先保留。
+      const effectiveRoundFinishReason =
+        !parsedResponse.isBlockedByModeration && (toolModerationAborted || isUserAborted())
+          ? 'close'
+          : roundFinishReason;
 
       // 每轮底层响应即按本轮 finish_reason 立即收敛工具：
       // 1) 避免 maxContinuations>1 的 length 续写把半截 arguments 带入下一轮请求触发 400；
@@ -288,12 +378,12 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       const { toolCalls: reconciledRoundToolCalls, blockedToolCalls: roundBlockedToolCalls } =
         reconcileFinalToolCalls({
           toolCalls: rawRoundToolCalls,
-          finishReason: roundFinishReason,
+          finishReason: effectiveRoundFinishReason,
           moderatedToolCallIds
         });
 
-      // 审核与收敛完成后派发非流式/审核缓冲流的工具回调（已被审核拦截的调用不对外派发）。
-      if (!parsedResponse.isBlockedByModeration) {
+      // 审核与收敛完成后派发非流式/审核缓冲流的工具回调（已被审核拦截或用户停止的调用不对外派发）。
+      if (!parsedResponse.isBlockedByModeration && !toolModerationAborted && !isUserAborted()) {
         if (!currentIsStreamResponse) {
           if (parsedResponse.reasoningText) {
             args.onReasoning?.({ text: parsedResponse.reasoningText });
@@ -313,13 +403,14 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
 
       accumulator.appendResponse({
         ...parsedResponse,
+        finish_reason: effectiveRoundFinishReason,
         toolCalls: reconciledRoundToolCalls,
         rawToolCalls: rawRoundToolCalls,
         errorRecordToolCalls: redactToolCalls(rawRoundToolCalls, moderatedToolCallIds),
         blockedToolCalls: roundBlockedToolCalls
       });
 
-      if (accumulator.shouldContinue()) {
+      if (!isUserAborted() && accumulator.shouldContinue()) {
         // 继续输出时，用原始 requestBody.messages 做基础，避免把 rewrite 前 messages 混回上下文。
         currentMessages = normalizeRequestMessages(
           accumulator.buildContinuationMessages({
@@ -467,7 +558,7 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         outputTokens,
         cacheReadTokens: usage.cache_read_tokens,
         cacheCreationTokens: usage.cache_write_tokens,
-        usedUserOpenAIKey: aiRequestMeta.usedUserOpenAIKey
+        usedUserOpenAIKey: resolveUsedUserOpenAIKey()
       },
       rawUsage: usage,
       requestId,
@@ -477,6 +568,45 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
       completeMessages: [...initialRequestMessages, assistantMessage]
     };
   } catch (error) {
+    if (
+      isUserAborted() &&
+      !hasSavedLLMRequestRecord &&
+      !isModerationBlockErrorMessage(getErrText(error, ''))
+    ) {
+      const { assistantMessage, answerText, reasoningText, toolCalls, isStreamResponse, usage } =
+        accumulator.getResponse();
+      const hasUsage = Boolean(
+        usage.prompt_tokens || usage.completion_tokens || usage.total_tokens
+      );
+      if (
+        continuationCount === 0 &&
+        !answerText &&
+        !reasoningText &&
+        !toolCalls?.length &&
+        !hasUsage
+      ) {
+        return buildUnstartedAbortedResponse();
+      }
+      return {
+        requestId,
+        isStreamResponse,
+        answerText,
+        reasoningText,
+        ...(toolCalls?.length ? { toolCalls } : {}),
+        finish_reason: 'close',
+        usage: {
+          inputTokens: usage.prompt_tokens,
+          outputTokens: usage.completion_tokens,
+          cacheReadTokens: usage.cache_read_tokens,
+          cacheCreationTokens: usage.cache_write_tokens,
+          usedUserOpenAIKey: resolveUsedUserOpenAIKey()
+        },
+        rawUsage: hasUsage ? usage : undefined,
+        requestMessages: initialRequestMessages,
+        assistantMessage,
+        completeMessages: [...initialRequestMessages, assistantMessage]
+      };
+    }
     // createChatCompletion 抛错或解析阶段抛错都会落到这里，保证 requestId 对应的错误详情被保存。
     // 如果已拿到模型响应并保存过包含 error 的详情，throwError 再抛出时不重复写同一个 requestId。
     if (saveLLMResponseRecord && teamId && !hasSavedLLMRequestRecord) {

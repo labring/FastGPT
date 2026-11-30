@@ -58,6 +58,7 @@ The import wizard consists of four steps: **Select files → Parameter settings 
 ## Step 4: Submit Training and Track Progress
 
 1. Once the preview meets your quality standards, click **Next** to enter the **Upload data** step, then click **Start Upload**.
+   In v4.11.x, completing two separate imports of the same file using **Local File** creates two collections. A matching file name and identical content do not cause the second import to be skipped or to overwrite the first collection.
 2. The platform queues asynchronous background tasks. Monitor progress in the collection list:
    - Stage badges such as **Queue**, **Parsing**, **Image analysis**, **Index vectorization**, **Q&A extraction**, **Automatic index generation**, or **Image index generation** indicate active processing.
    - Status changing to **Ready** confirms that both vector and full-text indexes are persisted; failures display **Indexing error**.

@@ -30,11 +30,46 @@ import { useRouter } from 'next/router';
 
 const thresholdVal = 200;
 
+const scrollAncestorToTargetTop = ({
+  scrollContainer,
+  target
+}: {
+  scrollContainer: Element;
+  target: HTMLElement;
+}) => {
+  const isDocScroller = scrollContainer === document.scrollingElement;
+  const containerTop = isDocScroller ? 0 : scrollContainer.getBoundingClientRect().top;
+  const paddingTop = isDocScroller
+    ? 0
+    : Number.parseFloat(window.getComputedStyle(scrollContainer).paddingTop || '0');
+  const safePaddingTop = Number.isFinite(paddingTop) ? paddingTop : 0;
+  const clientTop = isDocScroller ? 0 : scrollContainer.clientTop;
+  const anchorScrollTop = Math.max(
+    0,
+    scrollContainer.scrollTop +
+      (target.getBoundingClientRect().top - containerTop) -
+      clientTop -
+      safePaddingTop
+  );
+
+  // 仅向上回顶至目标区块顶部，避免用户在页面上方切换全局筛选时把视口向下拽到底部列表。
+  if (scrollContainer.scrollTop > anchorScrollTop) {
+    scrollContainer.scrollTop = anchorScrollTop;
+  }
+};
+
 /**
  * 从分页内容区向上定位实际的纵向滚动容器并回到顶部。
- * 桌面端通常由表格接管滚动，移动端则可能由更外层页面统一滚动。
+ * - 调用方传入显式内容区块（scrollContainerRef）且滚动发生在祖先容器时，向上回到该区块顶部而非页面最顶；
+ * - 内容区本身即滚动容器，或未指定区块（回退 paginationRef）时，将滚动容器归零。
  */
-const scrollPaginationContentToTop = (target?: HTMLElement | null) => {
+const scrollPaginationContentToTop = ({
+  target,
+  alignToTarget
+}: {
+  target?: HTMLElement | null;
+  alignToTarget: boolean;
+}) => {
   if (!target || typeof window === 'undefined') return;
 
   let currentElement: HTMLElement | null = target;
@@ -43,14 +78,22 @@ const scrollPaginationContentToTop = (target?: HTMLElement | null) => {
     const hasVerticalOverflow = currentElement.scrollHeight > currentElement.clientHeight + 1;
 
     if (['auto', 'scroll', 'overlay'].includes(overflowY) && hasVerticalOverflow) {
-      currentElement.scrollTop = 0;
+      if (alignToTarget && currentElement !== target) {
+        scrollAncestorToTargetTop({ scrollContainer: currentElement, target });
+      } else {
+        currentElement.scrollTop = 0;
+      }
       return;
     }
     currentElement = currentElement.parentElement;
   }
 
   if (document.scrollingElement) {
-    document.scrollingElement.scrollTop = 0;
+    if (alignToTarget && document.scrollingElement !== target) {
+      scrollAncestorToTargetTop({ scrollContainer: document.scrollingElement, target });
+    } else {
+      document.scrollingElement.scrollTop = 0;
+    }
   }
 };
 
@@ -225,7 +268,11 @@ export function usePagination<DataT, ResT = unknown>(
 
         if (type === 'button' && (scrollToTop || forceFirstPage)) {
           window.requestAnimationFrame(() => {
-            scrollPaginationContentToTop(scrollContainerRef?.current ?? paginationRef.current);
+            const explicitTarget = scrollContainerRef?.current;
+            scrollPaginationContentToTop({
+              target: explicitTarget ?? paginationRef.current,
+              alignToTarget: Boolean(explicitTarget)
+            });
           });
         }
 

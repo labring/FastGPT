@@ -97,7 +97,7 @@ const createResource = async (
     status,
     storage: params.storage === null ? undefined : (params.storage ?? defaultStorage),
     lastActiveAt: new Date(0),
-    image: { repository: 'preserved-image', tag: 'v1' },
+    image: 'preserved-image:v1',
     versionId: 'preserved-version',
     operation: {
       id: 'original-operation',
@@ -128,7 +128,7 @@ const makeResourceDoc = (params: {
     status: params.status ?? 'restoring',
     storage: { ...storage, archive },
     lastActiveAt: new Date(0),
-    image: { repository: 'preserved-image', tag: 'v1' },
+    image: 'preserved-image:v1',
     versionId: 'preserved-version',
     operation: {
       id: 'original-operation',

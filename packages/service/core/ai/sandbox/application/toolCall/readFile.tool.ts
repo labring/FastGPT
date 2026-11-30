@@ -6,6 +6,7 @@
 import z from 'zod';
 import { defineTool } from './type';
 import { SANDBOX_TOOL_MAX_BYTES, SANDBOX_TOOL_MAX_LINES } from '../../constants';
+import { throwIfSandboxToolAborted } from './utils';
 
 const SandboxReadFileToolSchema = z.object({
   path: z.string(),
@@ -15,7 +16,8 @@ const SandboxReadFileToolSchema = z.object({
 
 export const sandboxReadFileTool = defineTool({
   zodSchema: SandboxReadFileToolSchema,
-  execute: async ({ sandboxInstance, params }) => {
+  execute: async ({ sandboxInstance, params, signal }) => {
+    throwIfSandboxToolAborted(signal);
     // 显式放开只读内置 Skill 等受控目录（如 /var/lib/fastgpt-runtime/skills）。
     const providerPath = sandboxInstance.resolveRuntimePath(params.path, {
       allowAbsolutePath: true,

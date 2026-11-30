@@ -464,7 +464,7 @@ describe('debugChat handler — parameter validation', () => {
       userId: ChatSourceTypeEnum.skillEdit,
       status: 'running',
       teamId: testUser.teamId,
-      image: { repository: 'test-image', tag: 'latest' }
+      image: 'test-image:latest'
     });
 
     await Call(debugChatApi.default, {
@@ -507,7 +507,7 @@ describe('debugChat handler — parameter validation', () => {
       userId: ChatSourceTypeEnum.skillEdit,
       status: 'running',
       teamId: testUser.teamId,
-      image: { repository: 'test-image', tag: 'latest' }
+      image: 'test-image:latest'
     });
 
     await Call(debugChatApi.default, {
@@ -542,7 +542,7 @@ describe('debugChat handler — parameter validation', () => {
       userId: ChatSourceTypeEnum.skillEdit,
       status: 'running',
       teamId: testUser.teamId,
-      image: { repository: 'test-image', tag: 'latest' }
+      image: 'test-image:latest'
     });
 
     await Call(debugChatApi.default, {
@@ -649,7 +649,7 @@ describe('debugChat handler — parameter validation', () => {
         userId: ChatSourceTypeEnum.skillEdit,
         status: 'running',
         teamId: testUser.teamId,
-        image: { repository: 'test-image', tag: 'latest' }
+        image: 'test-image:latest'
       });
 
       await Call(debugChatApi.default, {

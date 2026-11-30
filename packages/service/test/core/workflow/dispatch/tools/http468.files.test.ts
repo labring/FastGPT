@@ -13,7 +13,8 @@ import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import {
   runWithTestWorkflowContext as runWithContext,
-  createTestWorkflowDispatch
+  createTestWorkflowDispatch,
+  createTestVariableContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
@@ -22,6 +23,8 @@ import {
   HTTP_MULTIPART_MAX_BYTES
 } from '@fastgpt/service/core/workflow/dispatch/tools/httpFormData';
 import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { HttpNode468 } from '@fastgpt/global/core/workflow/template/system/http468';
+import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 
 const requestMock = vi.hoisted(() => vi.fn());
 const preflightMock = vi.hoisted(() => vi.fn());
@@ -128,25 +131,51 @@ describe('HTTP node uploaded file forwarding', () => {
     global.s3BucketMap = savedBuckets;
   });
 
-  const buildProps = () => ({
-    runningAppInfo: { sourceType: ChatSourceTypeEnum.app, sourceId: 'app-1' },
-    chatId: 'chat-1',
-    responseChatItemId: 'response-1',
-    variableContext: { toRuntimeRecord: () => ({ uploadedFile: fileUrl }) },
-    checkIsStopping: () => false,
-    node: { outputs: [] },
-    runtimeNodesMap: new Map(),
-    histories: [],
-    params: {
-      [NodeInputKeyEnum.httpReqUrl]: receiverUrl,
-      [NodeInputKeyEnum.httpMethod]: 'POST',
-      [NodeInputKeyEnum.httpContentType]: ContentTypes.formData,
-      [NodeInputKeyEnum.httpFormBody]: [
-        { key: 'file', type: 'file', value: '{{uploadedFile}}' },
-        { key: 'note', type: 'string', value: 'keep text' }
-      ]
-    }
-  });
+  const buildProps = () =>
+    ({
+      timezone: 'UTC',
+      externalProvider: {},
+      uid: 'user-1',
+      query: [],
+      stream: false,
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app-1',
+        teamId: 'team-1',
+        tmbId: 'member-1',
+        name: 'Test app'
+      },
+      runningUserInfo: {
+        username: 'test',
+        teamName: 'Test team',
+        memberName: 'Test member',
+        contact: '',
+        teamId: 'team-1',
+        tmbId: 'member-1'
+      },
+      chatId: 'chat-1',
+      responseChatItemId: 'response-1',
+      variableContext: createTestVariableContext({ uploadedFile: fileUrl }),
+      checkIsStopping: () => false,
+      node: { ...HttpNode468, nodeId: 'http-1', inputs: [], outputs: [] },
+      runtimeNodes: [],
+      runtimeEdges: [],
+      usagePush: vi.fn(),
+      nodeSummary: createNodeSummary(),
+      runtimeNodesMap: new Map(),
+      histories: [],
+      params: {
+        [NodeInputKeyEnum.abandon_httpUrl]: '',
+        [NodeInputKeyEnum.addInputParam]: {},
+        [NodeInputKeyEnum.httpReqUrl]: receiverUrl,
+        [NodeInputKeyEnum.httpMethod]: 'POST',
+        [NodeInputKeyEnum.httpContentType]: ContentTypes.formData,
+        [NodeInputKeyEnum.httpFormBody]: [
+          { key: 'file', type: 'file', value: '{{uploadedFile}}' },
+          { key: 'note', type: 'string', value: 'keep text' }
+        ]
+      }
+    }) satisfies Parameters<typeof dispatchHttp468Request>[0];
 
   const createContext = (maxBytesPerFile = 1024) =>
     prepareWorkflowFileContext({
@@ -312,10 +341,12 @@ describe('HTTP node uploaded file forwarding', () => {
         { mcpClientMemory: {}, checkIsStopping: () => props.checkIsStopping(), fileContext },
         () => dispatchHttp468Request(props)
       );
-      expect(result.rawError).toBeInstanceOf(UserConfigError);
-      expect(result.error?.[NodeOutputKeyEnum.error]).toContain(
-        mode === 'stop' ? 'stopped' : 'timed out'
-      );
+      if (mode === 'stop') {
+        expect(result).toEqual({});
+      } else {
+        expect(result.rawError).toBeInstanceOf(UserConfigError);
+        expect(result.error?.[NodeOutputKeyEnum.error]).toContain('timed out');
+      }
       expect(stream.destroyed).toBe(true);
       expect(received).toHaveLength(0);
     }
@@ -336,11 +367,112 @@ describe('HTTP node uploaded file forwarding', () => {
       { mcpClientMemory: {}, checkIsStopping: () => props.checkIsStopping(), fileContext },
       () => dispatchHttp468Request(props as any)
     );
-    expect(result.error?.[NodeOutputKeyEnum.error]).toContain('stopped');
+    expect(result).toEqual({});
     complete({ contentLength: bytes.length, contentType: 'application/pdf' });
     await new Promise((resolve) => setImmediate(resolve));
     expect(downloadObject).not.toHaveBeenCalled();
     expect(requestMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['metadata', 'preflight'] as const)(
+    'stops on the workflow signal during pending %s without waiting for polling',
+    async (phase) => {
+      const { fileContext } = await createContext();
+      const controller = new AbortController();
+      let entered = false;
+      let complete = () => {};
+      if (phase === 'metadata') {
+        getObjectMetadata.mockImplementationOnce(() => {
+          entered = true;
+          return new Promise((resolve) => {
+            complete = () => resolve({ contentLength: bytes.length });
+          });
+        });
+      } else {
+        preflightMock.mockImplementationOnce(() => {
+          entered = true;
+          return new Promise<boolean>((resolve) => {
+            complete = () => resolve(false);
+          });
+        });
+      }
+      let settled = false;
+      const pending = runWithContext(
+        { mcpClientMemory: {}, checkIsStopping: () => false, fileContext },
+        () => dispatchHttp468Request({ ...buildProps(), stopSignal: controller.signal })
+      ).then((result) => {
+        settled = true;
+        return result;
+      });
+      try {
+        await vi.waitFor(() => expect(entered).toBe(true));
+        controller.abort();
+        await vi.waitFor(() => expect(settled).toBe(true), { timeout: 350, interval: 10 });
+        expect(await pending).toEqual({});
+      } finally {
+        complete();
+        await pending;
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(downloadObject).not.toHaveBeenCalled();
+      expect(requestMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('destroys an active file source when the workflow signal aborts', async () => {
+    const { fileContext } = await createContext();
+    const controller = new AbortController();
+    let opened = false;
+    const stream = new Readable({ read() {} });
+    downloadObject.mockImplementationOnce(async () => {
+      opened = true;
+      return { body: stream };
+    });
+    const pending = runWithContext(
+      { mcpClientMemory: {}, checkIsStopping: () => false, fileContext },
+      () => dispatchHttp468Request({ ...buildProps(), stopSignal: controller.signal })
+    );
+    await vi.waitFor(() => expect(opened).toBe(true));
+    controller.abort();
+    expect(await pending).toEqual({});
+    expect(stream.destroyed).toBe(true);
+    expect(received).toHaveLength(0);
+  });
+
+  it('keeps text-only redirects when a workflow signal is present', async () => {
+    const result = await dispatchHttp468Request({
+      ...buildProps(),
+      stopSignal: new AbortController().signal,
+      params: {
+        ...buildProps().params,
+        [NodeInputKeyEnum.httpReqUrl]: receiverUrl.replace('/upload', '/redirect'),
+        [NodeInputKeyEnum.httpFormBody]: [{ key: 'note', type: 'string', value: 'keep text' }]
+      }
+    });
+    expect(result.data?.[NodeOutputKeyEnum.httpRawResponse]).toEqual({
+      fields: [{ key: 'note', value: 'keep text' }]
+    });
+    expect(received).toHaveLength(2);
+    expect(requestMock.mock.calls[0][0]).not.toHaveProperty('maxRedirects');
+    expect(requestMock.mock.calls[0][0]).not.toHaveProperty('maxBodyLength');
+  });
+
+  it('cancels a text-only request through the workflow signal', async () => {
+    const controller = new AbortController();
+    const pending = dispatchHttp468Request({
+      ...buildProps(),
+      stopSignal: controller.signal,
+      params: {
+        ...buildProps().params,
+        [NodeInputKeyEnum.httpReqUrl]: receiverUrl.replace('/upload', '/hold'),
+        [NodeInputKeyEnum.httpFormBody]: [{ key: 'note', type: 'string', value: 'keep text' }]
+      }
+    });
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    controller.abort();
+    expect(await pending).toEqual({});
+    expect(requestMock.mock.calls[0][0].signal).toBe(controller.signal);
+    expect(downloadObject).not.toHaveBeenCalled();
   });
 
   it('keeps the text-only behavior of legacy and URL-encoded fields', async () => {
@@ -424,9 +556,11 @@ describe('HTTP node uploaded file forwarding', () => {
       completePreflight(false);
       await pending;
       expect(result, 'dispatcher must settle while DNS is still pending').toBeDefined();
-      expect(result?.error?.[NodeOutputKeyEnum.error]).toContain(
-        mode === 'stop' ? 'stopped' : 'timed out'
-      );
+      if (mode === 'stop') {
+        expect(result).toEqual({});
+      } else {
+        expect(result?.error?.[NodeOutputKeyEnum.error]).toContain('timed out');
+      }
       expect(downloadObject).not.toHaveBeenCalled();
       expect(requestMock).not.toHaveBeenCalled();
       expect(received).toHaveLength(0);
@@ -551,7 +685,7 @@ describe('HTTP node uploaded file forwarding', () => {
       { mcpClientMemory: {}, checkIsStopping: () => props.checkIsStopping(), fileContext },
       () => dispatchHttp468Request(props as any)
     );
-    expect(result.rawError).toBeInstanceOf(UserConfigError);
+    expect(result).toEqual({});
     expect(requestMock.mock.calls[0][0].signal.aborted).toBe(true);
     expect(received).toHaveLength(1);
   });
@@ -637,9 +771,9 @@ describe('HTTP node uploaded file forwarding', () => {
     });
     const result = await runWithContext(
       { mcpClientMemory: {}, checkIsStopping: () => stopped, fileContext },
-      () => dispatchHttp468Request(buildProps() as any)
+      () => dispatchHttp468Request({ ...buildProps(), checkIsStopping: () => stopped })
     );
-    expect(result.rawError).toBeInstanceOf(UserConfigError);
+    expect(result).toEqual({});
     release();
     await vi.waitFor(() => expect(stream.destroyed).toBe(true));
     expect(requestMock).not.toHaveBeenCalled();

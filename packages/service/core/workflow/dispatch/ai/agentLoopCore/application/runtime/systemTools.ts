@@ -16,6 +16,8 @@ import {
   sanitizeModeratedToolNodeResponse
 } from '../../../../../../plugin/moderation/modelInput';
 import type { CheckContentByPolicyParams } from '@fastgpt/global/core/plugin/moderation/type';
+import { isWorkflowStopping, WorkflowContext } from '../../../../context';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '../../../../../../../common/system/abort';
 
 export type CreateAgentLoopCoreSystemToolsParams = {
   planEnabled: boolean;
@@ -55,24 +57,45 @@ export const createAgentLoopCoreSystemTools = (
   >(
     res: TResult
   ): Promise<TResult> => {
-    if (!isToolResultModerated(res)) {
-      const originalResponse = res.response;
-      const moderatedResponse = originalResponse
-        ? await checkToolResultModeration({
-            response: originalResponse,
-            context
-          })
-        : originalResponse;
-      const hitModeration =
-        moderatedResponse !== originalResponse ||
-        (res.error !== undefined && isModerationBlockErrorMessage(getErrText(res.error)));
-      if (hitModeration) {
-        res.response = MODERATION_BLOCKED_REPLACE_TEXT;
-        res.error = undefined;
-        res.metadata = sanitizeModeratedToolNodeResponse(res.metadata);
-      }
+    if (isToolResultModerated(res)) return res;
+
+    const applyModerationBlock = () => {
+      res.response = MODERATION_BLOCKED_REPLACE_TEXT;
+      res.error = undefined;
+      res.metadata = sanitizeModeratedToolNodeResponse(res.metadata);
+    };
+    const applyStopped = () => {
+      res.response = STOPPED_TOOL_RESPONSE_TEXT;
+      res.error = undefined;
+      return res;
+    };
+
+    if (res.error !== undefined && isModerationBlockErrorMessage(getErrText(res.error))) {
+      applyModerationBlock();
       markToolResultModerated(res);
+      return res;
     }
+
+    const workflowStore = WorkflowContext.getStore();
+    if (isWorkflowStopping(workflowStore)) {
+      return applyStopped();
+    }
+
+    const originalResponse = res.response;
+    const moderatedResponse = originalResponse
+      ? await checkToolResultModeration({
+          response: originalResponse,
+          context,
+          signal: workflowStore?.stopSignal
+        })
+      : originalResponse;
+    if (isWorkflowStopping(workflowStore)) {
+      return applyStopped();
+    }
+    if (moderatedResponse !== originalResponse) {
+      applyModerationBlock();
+    }
+    markToolResultModerated(res);
     return res;
   };
 

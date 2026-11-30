@@ -11,9 +11,3 @@ export type ExecuteResult = {
   truncated?: boolean;
   durationMs?: number;
 };
-
-export const SandboxImageConfigSchema = z.object({
-  repository: z.string(),
-  tag: z.string().optional()
-});
-export type SandboxImageConfigType = z.infer<typeof SandboxImageConfigSchema>;
