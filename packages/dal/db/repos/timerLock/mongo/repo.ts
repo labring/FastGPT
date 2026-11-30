@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import z from 'zod';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
   DbTransactionConflictError,
   DbUniqueConflictError,
@@ -27,8 +28,6 @@ const TIMER_LOCK_PROJECTION = {
   expiredTime: 1,
   ownerToken: 1
 } as const;
-
-const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const hasKeyPatternField = ({
   error,
@@ -151,16 +150,6 @@ export class MongoTimerLockRepository
       timerId: parsed.timerId,
       $expr: { $lte: [{ $ifNull: ['$expiredTime', new Date(0)] }, '$$NOW'] }
     };
-    const lockSetPipeline = [
-      {
-        $set: {
-          // 外部字符串必须包进 $literal，防止以 `$` 开头的 timerId / ownerToken 被聚合管道解释为字段路径。
-          timerId: { $literal: parsed.timerId },
-          expiredTime: { $add: ['$$NOW', parsed.ttlMs] },
-          ownerToken: { $literal: ownerToken }
-        }
-      }
-    ];
 
     const preempted = await this.model
       .findOneAndUpdate(
@@ -169,6 +158,7 @@ export class MongoTimerLockRepository
           {
             $set: {
               expiredTime: { $add: ['$$NOW', parsed.ttlMs] },
+              // 外部字符串必须包进 $literal，防止以 `$` 开头的 ownerToken 被聚合管道解释为字段路径。
               ownerToken: { $literal: ownerToken }
             }
           }
@@ -196,6 +186,17 @@ export class MongoTimerLockRepository
         return null;
       }
     }
+
+    const lockSetPipeline = [
+      {
+        $set: {
+          // 外部字符串必须包进 $literal，防止以 `$` 开头的 timerId / ownerToken 被聚合管道解释为字段路径。
+          timerId: { $literal: parsed.timerId },
+          expiredTime: { $add: ['$$NOW', parsed.ttlMs] },
+          ownerToken: { $literal: ownerToken }
+        }
+      }
+    ];
 
     try {
       const created = await this.model
@@ -268,7 +269,7 @@ export class MongoTimerLockRepository
     }
 
     const res = await this.model.deleteMany(
-      { timerId: new RegExp(`${escapeRegExp(suffix)}$`) },
+      { timerId: new RegExp(`${replaceRegChars(suffix)}$`) },
       this.txOpts(tx)
     );
     return res.deletedCount ?? 0;

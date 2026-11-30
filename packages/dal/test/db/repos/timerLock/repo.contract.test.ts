@@ -741,7 +741,31 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
       expect(lookupExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
       expect(lookupExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
 
-      // 2. 验证 deleteExpiredBefore 读批走 expiredTime_1 索引排序且无内存 SORT
+      // 2. 验证 tryAcquire Step 1 带 $expr 的真实抢占谓词走 timerId_1 索引（IXSCAN，无 COLLSCAN/SORT 且单键单文档）
+      const preemptExplain = ExplainStatsSchema.parse(
+        await collection
+          .find({
+            timerId: 'expired-lock-0',
+            $expr: { $lte: [{ $ifNull: ['$expiredTime', new Date(0)] }, '$$NOW'] }
+          })
+          .explain('executionStats')
+      );
+      const preemptStages = collectWinningPlanStages(preemptExplain);
+      expect(preemptStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(preemptStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(
+        preemptStages.some(
+          (stage) =>
+            (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') &&
+            stage.indexName === 'timerId_1'
+        ),
+        `Unexpected winningPlan: ${JSON.stringify(preemptExplain.queryPlanner.winningPlan)}`
+      ).toBe(true);
+      expect(preemptExplain.executionStats.nReturned).toBe(0);
+      expect(preemptExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
+      expect(preemptExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
+
+      // 3. 验证 deleteExpiredBefore 读批走 expiredTime_1 索引排序且无内存 SORT
       const cleanupExplain = ExplainStatsSchema.parse(
         await collection
           .find({ expiredTime: { $lte: cutoff } }, { projection: { _id: 1 } })
@@ -757,7 +781,7 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
         )
       ).toBe(true);
 
-      // 3. 边界与有界默认分批清理（忽略非正/非整数 limit，缺省分批 500 -> 2 -> 0）
+      // 4. 边界与有界默认分批清理（忽略非正/非整数 limit，缺省分批 500 -> 2 -> 0）
       expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 0 })).toBe(0);
       expect(await repo.deleteExpiredBefore({ before: cutoff, limit: -1 })).toBe(0);
       expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 1.5 })).toBe(0);
@@ -772,7 +796,7 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
       expect(await repo.findByTimerId({ timerId: 'expired-lock-boundary' })).toBeNull();
       expect(await repo.findByTimerId({ timerId: 'active-lock-keep' })).not.toBeNull();
 
-      // 4. 省略 before 时使用数据库服务端时钟清理刚刚过期锁
+      // 5. 省略 before 时使用数据库服务端时钟清理刚刚过期锁
       const serverNow = await getMongoServerTime(harness.client);
       await collection.insertOne({
         _id: new Types.ObjectId(),

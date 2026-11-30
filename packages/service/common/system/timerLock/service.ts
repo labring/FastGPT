@@ -106,10 +106,10 @@ export class TimerLockService {
   }
 
   /**
-   * 主动释放指定 `timerId` 持有的定时锁：
-   * - 传入 `ownerToken` 时按持有凭据原子核对（fail-closed）；
-   * - 未传 `ownerToken` 仅作为滚动升级兼容过渡分支保留，确保尚未升级的旧进程仍可释放无凭据锁；
-   *   主仓与 Pro 仓全部现行主动释放调用方均已切至携带 `ownerToken` 的凭据释放路径。
+   * 主动删除指定 `timerId` 的定时锁：
+   * - 传入 `ownerToken` 时按持有凭据原子核对释放（fail-closed，空字符串直接返回 `0`）；
+   * - 未传 `ownerToken` 时无条件按 `timerId` 强制删锁，仅用于运维/管理场景强制解锁及兼容历史无凭据调用入口，
+   *   业务侧常规释放请统一调用 `releaseLock` 或显式传入 `ownerToken`。
    */
   async deleteLock({
     timerId,

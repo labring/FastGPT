@@ -1,4 +1,5 @@
 import { setCron } from '@fastgpt/service/common/system/cron';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { startTrainingQueue } from '@/service/core/dataset/training/utils';
 import { clearTmpUploadFiles } from '@fastgpt/service/common/file/utils';
 import { checkInvalidDatasetData, checkInvalidVector } from './cronTask';
@@ -11,6 +12,8 @@ import { cronJob as sandboxCronJob } from '@fastgpt/service/core/ai/sandbox/appl
 import { clearExpiredS3FilesCron } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatus/service';
 import { wechatPollingReconcileCron } from '@fastgpt/service/support/outLink/wechat/mq';
+
+const logger = getLogger(LogCategories.SYSTEM);
 
 // Try to run train every minute
 const setTrainingQueueCron = () => {
@@ -78,10 +81,17 @@ const modelStatusProbeCron = () => {
       try {
         await checkAndRunModelStatusProbe();
       } finally {
-        await timerLockService.releaseLock({
-          timerId: lease.timerId,
-          ownerToken: lease.ownerToken
-        });
+        await timerLockService
+          .releaseLock({
+            timerId: lease.timerId,
+            ownerToken: lease.ownerToken
+          })
+          .catch((error) => {
+            logger.warn('Failed to release model status probe timer lock', {
+              timerId: lease.timerId,
+              error
+            });
+          });
       }
     }
   });
