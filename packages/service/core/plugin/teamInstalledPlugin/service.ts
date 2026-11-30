@@ -152,6 +152,11 @@ export class TeamInstalledPluginService {
       tx
     });
   }
+
+  /** 删除指定团队全部已安装插件记录（主要用于团队注销与测试数据清理）。 */
+  async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
+    return this.teamInstalledPluginRepo.deleteByTeam({ teamId, tx });
+  }
 }
 
 export const teamInstalledPluginService = new TeamInstalledPluginService();

@@ -13,8 +13,7 @@ const INVALID_PERSISTED_DATE = Symbol('invalid_persisted_date');
 /**
  * 可选持久化时间校验 Schema：
  * - `undefined` 与 `null` 统一归一为 `undefined`；
- * - 接受有效 `Date` 或非空可解析日期字符串；
- * - 显式拒绝 `''`、纯空白、非法字符串、`NaN`、无效 `Date` 及数字/布尔等类型。
+ * - 仅接受有效 `Date` 实例，拒绝持久化字符串日期、无效 `Date` 及数字/布尔等类型。
  */
 export const OptionalPersistedDateSchema = z.preprocess((value) => {
   if (value === undefined || value === null) {
@@ -22,14 +21,6 @@ export const OptionalPersistedDateSchema = z.preprocess((value) => {
   }
   if (value instanceof Date) {
     return Number.isNaN(value.getTime()) ? INVALID_PERSISTED_DATE : value;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed.length === 0) {
-      return INVALID_PERSISTED_DATE;
-    }
-    const parsed = new Date(trimmed);
-    return Number.isNaN(parsed.getTime()) ? INVALID_PERSISTED_DATE : parsed;
   }
   return INVALID_PERSISTED_DATE;
 }, z.date().optional());
@@ -142,4 +133,5 @@ export type TeamInstalledPluginRepository = {
     data: MarkTeamInstalledPluginDeletedWriteInput;
     tx?: DbSession;
   }) => Promise<TeamInstalledPluginDomainDTO | null>;
+  deleteByTeam: (params: { teamId: string; tx?: DbSession }) => Promise<number>;
 };

@@ -24,7 +24,7 @@ import {
   createMongoTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TeamInstalledPluginRepoToken } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo';
 import { OptionalPersistedDateSchema } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type';
 import {
@@ -104,16 +104,16 @@ describe('TeamInstalledPluginRepository Phase 1A dialect, schema purity & contra
     );
   });
 
-  it('validates OptionalPersistedDateSchema strictly without coercing empty strings or numbers', () => {
+  it('validates OptionalPersistedDateSchema strictly without coercing strings or numbers', () => {
     const validDate = new Date('2026-11-30T10:00:00.000Z');
     expect(OptionalPersistedDateSchema.parse(undefined)).toBeUndefined();
     expect(OptionalPersistedDateSchema.parse(null)).toBeUndefined();
     expect(OptionalPersistedDateSchema.parse(validDate)).toEqual(validDate);
-    expect(OptionalPersistedDateSchema.parse('2026-11-30T10:00:00.000Z')).toEqual(validDate);
 
     for (const invalidValue of [
       '',
       '   ',
+      '2026-11-30T10:00:00.000Z',
       'not-a-date',
       Number.NaN,
       new Date(Number.NaN),
@@ -350,6 +350,7 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
         const legacyId = createEntityId();
         const corruptedStatusId = createEntityId();
         const corruptedDateId = createEntityId();
+        const badIsoDateId = createEntityId();
 
         // 历史缺失/null 字段记录应安全归一
         await ctx.insertRawRow({
@@ -406,6 +407,15 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
             updateTime: 'not-a-date'
           }
         });
+        await ctx.insertRawRow({
+          table: TeamInstalledPluginCollectionName,
+          row: {
+            _id: new Types.ObjectId(badIsoDateId),
+            teamId: new Types.ObjectId(teamId),
+            pluginId: 'iso-string-date-tool',
+            updateTime: '2026-11-30T10:00:00.000Z'
+          }
+        });
 
         await expect(repo.findById({ id: corruptedStatusId, teamId })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
@@ -413,13 +423,16 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
         await expect(
           repo.findByTeamAndPlugin({ teamId, pluginId: 'bad-date-tool' })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(
+          repo.findByTeamAndPlugin({ teamId, pluginId: 'iso-string-date-tool' })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
         // 列表读取 Warn & Skip：记录错误日志并跳过损坏行，正常返回健康行
         const errorSpy = vi.spyOn(getDbRuntime().getLogger(), 'error');
         try {
           const list = await repo.listByTeam({ teamId });
           expect(list).toEqual([normalized]);
-          expect(errorSpy).toHaveBeenCalledTimes(2);
+          expect(errorSpy).toHaveBeenCalledTimes(3);
         } finally {
           errorSpy.mockRestore();
         }
@@ -615,6 +628,96 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
 
         expect(abortHook).not.toHaveBeenCalled();
         expect(await repo.listByTeam({ teamId: rollbackTeamId })).toEqual([]);
+      });
+
+      it('deletes team plugins via deleteByTeam cleanly with rollback safety and invalid-id short-circuit', async () => {
+        const teamA = createEntityId();
+        const teamB = createEntityId();
+
+        await repo.upsertInstalled({
+          data: {
+            teamId: teamA,
+            pluginId: 'team-a-1',
+            installSource: TeamPluginInstallSourceEnum.upload,
+            tmbId: 'tmb-a'
+          }
+        });
+        await repo.upsertInstalled({
+          data: {
+            teamId: teamA,
+            pluginId: 'team-a-2',
+            installSource: TeamPluginInstallSourceEnum.upload,
+            tmbId: 'tmb-a'
+          }
+        });
+        await repo.upsertInstalled({
+          data: {
+            teamId: teamB,
+            pluginId: 'team-b-1',
+            installSource: TeamPluginInstallSourceEnum.upload,
+            tmbId: 'tmb-b'
+          }
+        });
+
+        await expect(
+          runInTransaction(async (tx) => {
+            expect(await repo.deleteByTeam({ teamId: teamA, tx })).toBe(2);
+            expect(await repo.listByTeam({ teamId: teamA, tx })).toEqual([]);
+            throw new Error('rollback deleteByTeam');
+          })
+        ).rejects.toThrow('rollback deleteByTeam');
+
+        expect(await repo.listByTeam({ teamId: teamA })).toHaveLength(2);
+        expect(await repo.deleteByTeam({ teamId: teamA })).toBe(2);
+        expect(await repo.listByTeam({ teamId: teamA })).toEqual([]);
+        expect(await repo.listByTeam({ teamId: teamB })).toHaveLength(1);
+        expect(await repo.deleteByTeam({ teamId: 'invalid-team-id' })).toBe(0);
+      });
+
+      it('treats ordinary non-transactional ClientSession as retryable on concurrent upsertInstalled', async () => {
+        if (getDbRuntime().dialect !== 'mongo') {
+          return;
+        }
+        const teamId = createEntityId();
+        const client = (
+          getDbRuntime().bindMongoModel(teamInstalledPluginMongoCollection).db as {
+            getClient: () => {
+              startSession: () => Promise<{ endSession: () => Promise<void> }>;
+            };
+          }
+        ).getClient();
+
+        const sessions = await Promise.all([
+          client.startSession(),
+          client.startSession(),
+          client.startSession(),
+          client.startSession(),
+          client.startSession(),
+          client.startSession()
+        ]);
+        try {
+          const results = await Promise.all(
+            sessions.map((nativeSession, idx) =>
+              repo.upsertInstalled({
+                data: {
+                  teamId,
+                  pluginId: 'concurrent-nontx-session',
+                  installSource: TeamPluginInstallSourceEnum.upload,
+                  tmbId: `tmb-${idx}`
+                },
+                tx: createManagedDbSession({
+                  dialect: 'mongo',
+                  datasource: 'main',
+                  nativeTx: nativeSession
+                }).session
+              })
+            )
+          );
+          const ids = new Set(results.map((item) => item._id));
+          expect(ids.size).toBe(1);
+        } finally {
+          await Promise.all(sessions.map((s) => s.endSession().catch(() => undefined)));
+        }
       });
     });
   }

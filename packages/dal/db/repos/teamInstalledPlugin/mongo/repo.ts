@@ -22,6 +22,29 @@ import { teamInstalledPluginMongoCollection, type TeamInstalledPluginMongoDoc } 
 
 const MAX_NON_TX_UPSERT_ATTEMPTS = 3;
 
+const TEAM_INSTALLED_PLUGIN_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  pluginType: 1,
+  pluginId: 1,
+  version: 1,
+  etag: 1,
+  installSource: 1,
+  status: 1,
+  packageSource: 1,
+  confirmedPermissions: 1,
+  permissionsConfirmedAt: 1,
+  installedByTmbId: 1,
+  installedAt: 1,
+  updatedByTmbId: 1,
+  updatedAt: 1,
+  deletedByTmbId: 1,
+  deletedAt: 1,
+  createTime: 1,
+  updateTime: 1,
+  installed: 1
+} as const;
+
 const hasKeyPatternField = ({
   error,
   field,
@@ -132,7 +155,7 @@ export class MongoTeamInstalledPluginRepository
     const doc = await this.model
       .findOne(
         { _id: this.oid(id), teamId: this.oid(teamId) },
-        undefined,
+        TEAM_INSTALLED_PLUGIN_PROJECTION,
         this.readOpts({ tx, useReadReplica })
       )
       .lean();
@@ -158,7 +181,7 @@ export class MongoTeamInstalledPluginRepository
     const doc = await this.model
       .findOne(
         { teamId: this.oid(teamId), pluginId },
-        undefined,
+        TEAM_INSTALLED_PLUGIN_PROJECTION,
         this.readOpts({ tx, useReadReplica })
       )
       .lean();
@@ -188,7 +211,7 @@ export class MongoTeamInstalledPluginRepository
       status !== undefined ? { updateTime: -1 } : { pluginId: 1 };
 
     const docs = await this.model
-      .find(filter, undefined, {
+      .find(filter, TEAM_INSTALLED_PLUGIN_PROJECTION, {
         ...this.readOpts({ tx, useReadReplica }),
         sort
       })
@@ -265,19 +288,22 @@ export class MongoTeamInstalledPluginRepository
           {
             ...txOpts,
             upsert: true,
-            returnDocument: 'after'
+            returnDocument: 'after',
+            projection: TEAM_INSTALLED_PLUGIN_PROJECTION
           }
         )
         .lean();
 
-    const maxAttempts = txOpts.session !== undefined ? 1 : MAX_NON_TX_UPSERT_ATTEMPTS;
+    // 仅显式活跃事务（session.inTransaction() === true）不重试；普通会话仍允许在唯一键竞争时重试
+    const inActiveTx = txOpts.session?.inTransaction() === true;
+    const maxAttempts = inActiveTx ? 1 : MAX_NON_TX_UPSERT_ATTEMPTS;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
         const doc = await executeUpsert();
         return this.parseRow(doc);
       } catch (error) {
         if (isTeamPluginUniqueConflict(error)) {
-          if (txOpts.session !== undefined) {
+          if (inActiveTx) {
             throw new DbTransactionConflictError(
               error,
               'TeamInstalledPlugin concurrent upsert conflict inside transaction'
@@ -333,11 +359,21 @@ export class MongoTeamInstalledPluginRepository
         },
         {
           ...this.txOpts(tx),
-          returnDocument: 'after'
+          returnDocument: 'after',
+          projection: TEAM_INSTALLED_PLUGIN_PROJECTION
         }
       )
       .lean();
 
     return this.parseNullable(doc);
+  }
+
+  async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
+    if (!isValidEntityId(teamId)) {
+      return 0;
+    }
+
+    const result = await this.model.deleteMany({ teamId: this.oid(teamId) }, this.txOpts(tx));
+    return result.deletedCount ?? 0;
   }
 }
