@@ -7,6 +7,16 @@ description: "Troubleshoot common FastGPT chat interface questions covering stre
 
 Click **Save** in the upper-right corner of the app editor and select **Save and Publish** from the dropdown. The Portal and publishing channels pick up the new configuration after publishing.
 
+## Why is my new chat missing from the sidebar after a successful run on a shared tool page?
+
+In v4.17.5 and v4.17.6, the history list may not update after a successful run. Refresh the same page to see the saved chat. You don’t need to run the tool again.
+
+## Can an embedded chat switch to French on a `.fr` website?
+
+In v4.11.0, the shared chat page supports Simplified Chinese, Traditional Chinese and English. In an iframe, it uses the browser language and falls back to English if there is no match. A `.fr` domain does not select French.
+
+In v4.15.0, visitors can switch languages in the sidebar when chat history is enabled, but French is not one of the options. For a self-hosted deployment, add French translations, register French as a supported interface language, and customize the rule that selects the language by domain.
+
 ## Browser doesn't support voice input
 
 1. Make sure microphone permissions are enabled in both your browser and OS settings.
