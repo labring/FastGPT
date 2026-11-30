@@ -1,6 +1,16 @@
 import SwaggerParser from '@apidevtools/swagger-parser';
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { getErrorMessage, isUserConfigError, UserConfigError } from '../error/utils';
+
+// @types/js-yaml 漏声明了 js-yaml@4 公开导出的 types 集合，在此于依赖边界补齐所需标量类型声明。
+declare module 'js-yaml' {
+  export const types: {
+    readonly null: yaml.Type;
+    readonly bool: yaml.Type;
+    readonly int: yaml.Type;
+    readonly float: yaml.Type;
+  };
+}
 
 const INVALID_OPENAPI_SCHEMA_MESSAGE = 'Schema is not a valid OpenAPI API definition';
 const EXTERNAL_REF_ERROR_MESSAGE = 'Unable to resolve $ref pointer: external $ref is not supported';
@@ -35,53 +45,28 @@ class YamlTypedScalar {
   }
 }
 
-const YAML_BOOL_PATTERN = /^(?:true|True|TRUE|false|False|FALSE)$/;
-const YAML_NULL_PATTERN = /^(?:~|null|Null|NULL)$/;
-const YAML_DEC_INT_PATTERN = /^[-+]?[0-9]+$/;
-const YAML_RADIX_INT_PATTERN = /^([-+]?)0([box])([0-9a-fA-F]+)$/;
-const YAML_FLOAT_PATTERN = /^[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/;
-const YAML_INT_RADIX_MAP: Record<string, { radix: number; pattern: RegExp }> = {
-  b: { radix: 2, pattern: /^[01]+$/ },
-  o: { radix: 8, pattern: /^[0-7]+$/ },
-  x: { radix: 16, pattern: /^[0-9a-fA-F]+$/ }
-};
-
-const normalizeFiniteNumber = (value: number): number | undefined => {
-  if (!Number.isFinite(value)) return undefined;
+const normalizeFiniteNumber = (value: unknown): number | undefined => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
   return Object.is(value, -0) ? 0 : value;
 };
 
-const parseYamlBool = (data: string): boolean | undefined =>
-  YAML_BOOL_PATTERN.test(data) ? data.toLowerCase() === 'true' : undefined;
-
-const parseYamlInteger = (data: string): number | undefined => {
-  if (YAML_DEC_INT_PATTERN.test(data)) {
-    return normalizeFiniteNumber(Number(data));
-  }
-
-  const radixMatch = YAML_RADIX_INT_PATTERN.exec(data);
-  if (!radixMatch) return undefined;
-  const [, signText, prefix, digits] = radixMatch;
-  const spec = YAML_INT_RADIX_MAP[prefix];
-  if (!spec || !spec.pattern.test(digits)) return undefined;
-
-  const sign = signText === '-' ? -1 : 1;
-  return normalizeFiniteNumber(sign * Number.parseInt(digits, spec.radix));
-};
-
-const parseYamlFloat = (data: string): number | undefined => {
-  if (!YAML_FLOAT_PATTERN.test(data)) return undefined;
-  return normalizeFiniteNumber(Number.parseFloat(data));
-};
-
-const createYamlScalarType = <T extends YamlScalarValue>(
-  tag: string,
-  parse: (data: string) => T | undefined
-) =>
+const createYamlScalarType = ({
+  tag,
+  parse,
+  allowNullData = false
+}: {
+  tag: string;
+  parse: (data: string) => YamlScalarValue | undefined;
+  allowNullData?: boolean;
+}) =>
   new yaml.Type(tag, {
     kind: 'scalar',
-    resolve: (data: unknown) => typeof data === 'string' && parse(data) !== undefined,
+    resolve: (data: unknown) => {
+      if (data === null) return allowNullData;
+      return typeof data === 'string' && parse(data) !== undefined;
+    },
     construct: (data: unknown) => {
+      if (data === null) return null;
       const source = typeof data === 'string' ? data : '';
       const parsed = parse(source);
       return parsed === undefined ? source : new YamlTypedScalar(source, parsed);
@@ -89,25 +74,44 @@ const createYamlScalarType = <T extends YamlScalarValue>(
   });
 
 /**
- * YAML 文档的标量类型规则：值位置的布尔、有限数字与 null 按 JSON/YAML 1.2 语义解析。
+ * YAML 文档的标量类型规则：复用 `js-yaml` 内建的 YAML 1.2 `null`/`bool`/`int`/`float` 解析，
+ * 仅在本地适配映射键与版本字段原文保真、带符号前导小数点（如 `-.5`）、非有限浮点回退与 `-0` 归一。
  *
  * 排除 `.inf`/`.nan` 等非有限浮点，确保解析结果可安全序列化为 JSON 并通过 Zod `z.number()` 校验；
- * `yes`/`no`/`on`/`off` 等 YAML 1.1 别名保持文本，避免国家码等枚举被误转。
+ * `yes`/`no`/`on`/`off` 等 YAML 1.1 别名不在内建 `bool` 规则内，保持文本以免国家码等枚举被误转。
  */
 const OPENAPI_YAML_SCHEMA = yaml.FAILSAFE_SCHEMA.extend({
   implicit: [
-    new yaml.Type('tag:yaml.org,2002:null', {
-      kind: 'scalar',
-      resolve: (data: unknown) =>
-        data === null || (typeof data === 'string' && YAML_NULL_PATTERN.test(data)),
-      construct: (data: unknown) => {
-        if (data === null) return null;
-        return new YamlTypedScalar(typeof data === 'string' ? data : '', null);
+    createYamlScalarType({
+      tag: 'tag:yaml.org,2002:null',
+      allowNullData: true,
+      parse: (data) =>
+        yaml.types.null.resolve(data) && yaml.types.null.construct(data) === null ? null : undefined
+    }),
+    createYamlScalarType({
+      tag: 'tag:yaml.org,2002:bool',
+      parse: (data) => {
+        if (!yaml.types.bool.resolve(data)) return undefined;
+        const parsed = yaml.types.bool.construct(data);
+        return typeof parsed === 'boolean' ? parsed : undefined;
       }
     }),
-    createYamlScalarType('tag:yaml.org,2002:bool', parseYamlBool),
-    createYamlScalarType('tag:yaml.org,2002:int', parseYamlInteger),
-    createYamlScalarType('tag:yaml.org,2002:float', parseYamlFloat)
+    createYamlScalarType({
+      tag: 'tag:yaml.org,2002:int',
+      parse: (data) =>
+        yaml.types.int.resolve(data)
+          ? normalizeFiniteNumber(yaml.types.int.construct(data))
+          : undefined
+    }),
+    createYamlScalarType({
+      tag: 'tag:yaml.org,2002:float',
+      parse: (data) => {
+        // js-yaml@4 的 float.resolve 仅匹配无符号前导小数点（如 `.5`），而 float.construct 已支持前置符号。
+        const resolveTarget = data.startsWith('-.') || data.startsWith('+.') ? data.slice(1) : data;
+        if (!yaml.types.float.resolve(resolveTarget)) return undefined;
+        return normalizeFiniteNumber(yaml.types.float.construct(data));
+      }
+    })
   ]
 });
 

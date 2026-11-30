@@ -2216,7 +2216,7 @@ paths:
     expect(result.pathData[0].name).toBe('getUsers');
   });
 
-  it('should read YAML booleans, numbers, and null the same way as JSON while keeping version strings', async () => {
+  it('should read YAML booleans and numbers in Swagger 2.0 while keeping version strings', async () => {
     const openApiYaml = [
       'swagger: 2.0',
       'info:',
@@ -2231,19 +2231,16 @@ paths:
       '        - name: keyword',
       '          in: query',
       '          required: false',
-      '          schema:',
-      '            type: string',
-      '            minLength: 2',
-      '            default: null',
+      '          type: string',
+      '          minLength: 2',
       '        - name: limit',
       '          in: query',
       '          required: true',
-      '          schema:',
-      '            type: integer',
-      '            minimum: 1',
-      '            maximum: 100',
-      '            default: 20',
-      '            enum: [10, 20, 50]',
+      '          type: integer',
+      '          minimum: 1',
+      '          maximum: 100',
+      '          default: 20',
+      '          enum: [10, 20, 50]',
       '      responses:',
       '        200:',
       '          description: OK',
@@ -2263,13 +2260,18 @@ paths:
         name: 'keyword',
         in: 'query',
         required: false,
-        schema: { type: 'string', minLength: 2, default: null }
+        type: 'string',
+        minLength: 2
       },
       {
         name: 'limit',
         in: 'query',
         required: true,
-        schema: { type: 'integer', minimum: 1, maximum: 100, default: 20, enum: [10, 20, 50] }
+        type: 'integer',
+        minimum: 1,
+        maximum: 100,
+        default: 20,
+        enum: [10, 20, 50]
       }
     ]);
     expect(result.pathData[0].response).toHaveProperty('200');
@@ -2303,6 +2305,7 @@ paths:
       '        False:',
       '          type: boolean',
       '          nullable: true',
+      '          default: null',
       '        2.0:',
       '          type: number',
       '        null:',
@@ -2316,7 +2319,7 @@ paths:
       type: 'object',
       additionalProperties: false,
       properties: {
-        False: { type: 'boolean', nullable: true },
+        False: { type: 'boolean', nullable: true, default: null },
         '2.0': { type: 'number' },
         null: { type: 'string' }
       }
@@ -2583,7 +2586,7 @@ describe('parseOpenAPISchemaString', () => {
           '            exclusiveMinimum: -0.0',
           '            maximum: 1.5e2',
           '            multipleOf: -.5',
-          '            x-radix: [0b101, 0o17, 0x1a]',
+          '            x-radix: [0b101, -0o17, 0x1a, -0x0]',
           '            x-quoted: "42"',
           '            x-null-text: "null"',
           '            x-nonfinite: [.inf, -.inf, .nan, 1e309]',
@@ -2621,7 +2624,7 @@ describe('parseOpenAPISchemaString', () => {
                   exclusiveMinimum: 0,
                   maximum: 150,
                   multipleOf: -0.5,
-                  'x-radix': [5, 15, 26],
+                  'x-radix': [5, -15, 26, 0],
                   'x-quoted': '42',
                   'x-null-text': 'null',
                   'x-nonfinite': ['.inf', '-.inf', '.nan', '1e309']
