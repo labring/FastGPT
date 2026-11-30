@@ -2216,9 +2216,9 @@ paths:
     expect(result.pathData[0].name).toBe('getUsers');
   });
 
-  it('should read YAML booleans the same way as their JSON equivalents', async () => {
+  it('should read YAML booleans, numbers, and null the same way as JSON while keeping version strings', async () => {
     const openApiYaml = [
-      'openapi: 3.0.0',
+      'swagger: 2.0',
       'info:',
       '  title: Test API',
       '  version: 1.0',
@@ -2233,33 +2233,49 @@ paths:
       '          required: false',
       '          schema:',
       '            type: string',
-      '        - name: teamId',
+      '            minLength: 2',
+      '            default: null',
+      '        - name: limit',
       '          in: query',
       '          required: true',
       '          schema:',
-      '            type: string',
+      '            type: integer',
+      '            minimum: 1',
+      '            maximum: 100',
+      '            default: 20',
+      '            enum: [10, 20, 50]',
       '      responses:',
-      "        '200':",
+      '        200:',
       '          description: OK',
       '    post:',
       '      operationId: createUser',
       '      deprecated: true',
       '      responses:',
-      "        '201':",
+      '        201:',
       '          description: Created'
     ].join('\n');
 
     const result = await str2OpenApiSchema(openApiYaml);
 
-    // deprecated: false 的操作必须保留，只有 deprecated: true 的操作被过滤。
     expect(result.pathData.map((item) => item.name)).toEqual(['getUsers']);
-    expect(result.pathData[0].params.map(({ name, required }) => ({ name, required }))).toEqual([
-      { name: 'keyword', required: false },
-      { name: 'teamId', required: true }
+    expect(result.pathData[0].params).toEqual([
+      {
+        name: 'keyword',
+        in: 'query',
+        required: false,
+        schema: { type: 'string', minLength: 2, default: null }
+      },
+      {
+        name: 'limit',
+        in: 'query',
+        required: true,
+        schema: { type: 'integer', minimum: 1, maximum: 100, default: 20, enum: [10, 20, 50] }
+      }
     ]);
+    expect(result.pathData[0].response).toHaveProperty('200');
   });
 
-  it('should resolve an internal $ref to a component named like a YAML boolean', async () => {
+  it('should resolve internal $refs to components named like YAML scalars', async () => {
     const openApiYaml = [
       'openapi: 3.0.0',
       'info:',
@@ -2276,16 +2292,21 @@ paths:
       '            schema:',
       "              $ref: '#/components/schemas/TRUE'",
       '      responses:',
-      "        '200':",
+      '        200:',
       '          description: OK',
       'components:',
       '  schemas:',
       '    TRUE:',
       '      type: object',
+      '      additionalProperties: false',
       '      properties:',
       '        False:',
       '          type: boolean',
-      '          nullable: true'
+      '          nullable: true',
+      '        2.0:',
+      '          type: number',
+      '        null:',
+      '          type: string'
     ].join('\n');
 
     const result = await str2OpenApiSchema(openApiYaml);
@@ -2293,7 +2314,12 @@ paths:
     expect(result.pathData.map((item) => item.name)).toEqual(['createFlag']);
     expect(result.pathData[0].request.content['application/json'].schema).toEqual({
       type: 'object',
-      properties: { False: { type: 'boolean', nullable: true } }
+      additionalProperties: false,
+      properties: {
+        False: { type: 'boolean', nullable: true },
+        '2.0': { type: 'number' },
+        null: { type: 'string' }
+      }
     });
   });
 
@@ -2525,18 +2551,22 @@ describe('parseOpenAPISchemaString', () => {
     });
   });
 
-  it('types YAML booleans and keeps numeric-looking scalars as text', () => {
+  it('types YAML booleans, finite numbers, and null while keeping root version strings', () => {
     expect(
       parseOpenAPISchemaString(
         [
           'swagger: 2.0',
-          'info:',
+          'x-info: &sharedInfo',
           '  title: Test',
           '  version: 1.0',
+          'info: *sharedInfo',
           'paths:',
           '  /a:',
           '    get:',
           '      deprecated: false',
+          '      description: null',
+          '      summary: ~',
+          '      x-empty:',
           '      parameters:',
           '        - name: flag',
           '          in: query',
@@ -2544,16 +2574,36 @@ describe('parseOpenAPISchemaString', () => {
           '          description: "true"',
           '          schema:',
           '            type: boolean',
-          '            default: yes'
+          '            default: yes',
+          '        - name: count',
+          '          in: query',
+          '          schema:',
+          '            type: number',
+          '            minimum: -0',
+          '            exclusiveMinimum: -0.0',
+          '            maximum: 1.5e2',
+          '            multipleOf: -.5',
+          '            x-radix: [0b101, 0o17, 0x1a]',
+          '            x-quoted: "42"',
+          '            x-null-text: "null"',
+          '            x-nonfinite: [.inf, -.inf, .nan, 1e309]',
+          'components:',
+          '  schemas:',
+          '    info:',
+          '      version: 1.0'
         ].join('\n')
       )
     ).toEqual({
       swagger: '2.0',
+      'x-info': { title: 'Test', version: '1.0' },
       info: { title: 'Test', version: '1.0' },
       paths: {
         '/a': {
           get: {
             deprecated: false,
+            description: null,
+            summary: null,
+            'x-empty': null,
             parameters: [
               {
                 name: 'flag',
@@ -2561,38 +2611,87 @@ describe('parseOpenAPISchemaString', () => {
                 required: true,
                 description: 'true',
                 schema: { type: 'boolean', default: 'yes' }
+              },
+              {
+                name: 'count',
+                in: 'query',
+                schema: {
+                  type: 'number',
+                  minimum: 0,
+                  exclusiveMinimum: 0,
+                  maximum: 150,
+                  multipleOf: -0.5,
+                  'x-radix': [5, 15, 26],
+                  'x-quoted': '42',
+                  'x-null-text': 'null',
+                  'x-nonfinite': ['.inf', '-.inf', '.nan', '1e309']
+                }
               }
             ]
+          }
+        }
+      },
+      components: {
+        schemas: {
+          info: {
+            version: 1
           }
         }
       }
     });
   });
 
-  it('keeps YAML mapping keys as written and types only the values', () => {
-    expect(
-      parseOpenAPISchemaString(
-        [
-          'TRUE: TRUE',
-          'False:',
-          '  true: &flag false',
-          '  list: [True, *flag]',
-          '"true": "true"'
-        ].join('\n')
-      )
-    ).toEqual({
-      TRUE: true,
-      False: { true: false, list: [true, false] },
-      true: 'true'
+  it('keeps YAML mapping keys as written and handles scalar aliases and cycles safely', () => {
+    const parsed = parseOpenAPISchemaString(
+      [
+        'x-ver: &v 1.0',
+        'openapi: 3.0',
+        'info:',
+        '  title: Alias Test',
+        '  version: *v',
+        'x-copied-ver: *v',
+        'TRUE: TRUE',
+        'False:',
+        '  true: &flag false',
+        '  list: [True, *flag]',
+        '  200: 200',
+        '  2.0: 2.0',
+        '  ~: ~',
+        '  null: null',
+        '"true": "true"',
+        'cycle: &self',
+        '  self: *self',
+        '  ok: true'
+      ].join('\n')
+    );
+
+    expect(parsed.openapi).toBe('3.0');
+    expect(parsed.info.version).toBe('1.0');
+    expect(parsed['x-copied-ver']).toBe(1);
+    expect(parsed.TRUE).toBe(true);
+    expect(parsed.False).toEqual({
+      true: false,
+      list: [true, false],
+      '200': 200,
+      '2.0': 2,
+      '~': null,
+      null: null
     });
+    expect(parsed.true).toBe('true');
+    expect(parsed.cycle.ok).toBe(true);
+    expect(parsed.cycle.self).toBe(parsed.cycle);
+
+    const protoParsed = parseOpenAPISchemaString('__proto__: true\nnormal: 1');
+    expect(Object.getOwnPropertyDescriptor(protoParsed, '__proto__')?.value).toBe(true);
+    expect(protoParsed.normal).toBe(1);
   });
 
-  it('rejects a YAML document that is only a boolean', () => {
-    // 小写 true 是合法 JSON，不会进入 YAML 解析。
-    expect(() => parseOpenAPISchemaString('TRUE')).toThrow(
-      'Schema is not a valid OpenAPI API definition'
-    );
-  });
+  it.each(['TRUE', '+42', '-.5', '~', '[TRUE, +1, ~]', 'a: !!bool', 'a: !!int', 'a: !!float'])(
+    'rejects non-object or malformed explicit YAML input: %s',
+    (input) => {
+      expect(() => parseOpenAPISchemaString(input)).toThrow(UserConfigError);
+    }
+  );
 
   it.each([
     '',

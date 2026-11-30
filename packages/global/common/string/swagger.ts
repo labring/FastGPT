@@ -6,24 +6,28 @@ const INVALID_OPENAPI_SCHEMA_MESSAGE = 'Schema is not a valid OpenAPI API defini
 const EXTERNAL_REF_ERROR_MESSAGE = 'Unable to resolve $ref pointer: external $ref is not supported';
 const SUPPORTED_OPENAPI_HTTP_METHODS = new Set(['get', 'post', 'put', 'delete', 'patch']);
 
+const isPlainObject = (value: unknown): value is Record<string, any> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+type YamlScalarValue = boolean | number | null;
+
 /**
- * 未加引号的 YAML 布尔标量。
+ * 未加引号的 YAML 类型化标量包装（布尔、有限数值、null）。
  *
- * js-yaml 的隐式类型规则不区分映射键和值，而映射键必须保持原文：
- * 组件名、响应码等键区分大小写，`TRUE` 被改写成 `true` 后文档内 `$ref` 会解析失败。
- * 因此解析阶段先保留原始拼写（js-yaml 用 `String(key)` 生成映射键），
- * 再由 `unboxYamlBooleans` 只把值位置换成布尔值。
+ * js-yaml 的隐式类型规则不区分映射键与值，而 OpenAPI 映射键（如组件名 `TRUE`、状态码 `200`）
+ * 和根版本字段（未加引号的 `swagger: 2.0`、`openapi: 3.0`、`info.version: 1.0`）必须保留原文字符串。
+ * 解析阶段先保留原文本与目标值（js-yaml 用 `String(key)` 生成映射键），
+ * 再由 `unboxYamlScalars` 仅在非版本路径的值位置拆箱为原生 JS 类型。
  */
-class YamlBooleanScalar {
-  constructor(private readonly source: string) {}
+class YamlTypedScalar {
+  constructor(
+    readonly source: string,
+    readonly value: YamlScalarValue
+  ) {}
 
-  // js-yaml 只对带 toStringTag 的对象调用自定义 toString，否则键会变成 "[object Object]"。
+  // js-yaml 只对带 Symbol.toStringTag 的对象调用自定义 toString，否则映射键会退化成 "[object Object]"。
   get [Symbol.toStringTag]() {
-    return 'YamlBooleanScalar';
-  }
-
-  get value() {
-    return this.source.toLowerCase() === 'true';
+    return 'YamlTypedScalar';
   }
 
   toString() {
@@ -31,34 +35,125 @@ class YamlBooleanScalar {
   }
 }
 
+const YAML_BOOL_PATTERN = /^(?:true|True|TRUE|false|False|FALSE)$/;
+const YAML_NULL_PATTERN = /^(?:~|null|Null|NULL)$/;
+const YAML_DEC_INT_PATTERN = /^[-+]?[0-9]+$/;
+const YAML_RADIX_INT_PATTERN = /^([-+]?)0([box])([0-9a-fA-F]+)$/;
+const YAML_FLOAT_PATTERN = /^[-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/;
+const YAML_INT_RADIX_MAP: Record<string, { radix: number; pattern: RegExp }> = {
+  b: { radix: 2, pattern: /^[01]+$/ },
+  o: { radix: 8, pattern: /^[0-7]+$/ },
+  x: { radix: 16, pattern: /^[0-9a-fA-F]+$/ }
+};
+
+const normalizeFiniteNumber = (value: number): number | undefined => {
+  if (!Number.isFinite(value)) return undefined;
+  return Object.is(value, -0) ? 0 : value;
+};
+
+const parseYamlBool = (data: string): boolean | undefined =>
+  YAML_BOOL_PATTERN.test(data) ? data.toLowerCase() === 'true' : undefined;
+
+const parseYamlInteger = (data: string): number | undefined => {
+  if (YAML_DEC_INT_PATTERN.test(data)) {
+    return normalizeFiniteNumber(Number(data));
+  }
+
+  const radixMatch = YAML_RADIX_INT_PATTERN.exec(data);
+  if (!radixMatch) return undefined;
+  const [, signText, prefix, digits] = radixMatch;
+  const spec = YAML_INT_RADIX_MAP[prefix];
+  if (!spec || !spec.pattern.test(digits)) return undefined;
+
+  const sign = signText === '-' ? -1 : 1;
+  return normalizeFiniteNumber(sign * Number.parseInt(digits, spec.radix));
+};
+
+const parseYamlFloat = (data: string): number | undefined => {
+  if (!YAML_FLOAT_PATTERN.test(data)) return undefined;
+  return normalizeFiniteNumber(Number.parseFloat(data));
+};
+
+const createYamlScalarType = <T extends YamlScalarValue>(
+  tag: string,
+  parse: (data: string) => T | undefined
+) =>
+  new yaml.Type(tag, {
+    kind: 'scalar',
+    resolve: (data: unknown) => typeof data === 'string' && parse(data) !== undefined,
+    construct: (data: unknown) => {
+      const source = typeof data === 'string' ? data : '';
+      const parsed = parse(source);
+      return parsed === undefined ? source : new YamlTypedScalar(source, parsed);
+    }
+  });
+
 /**
- * YAML 文档的标量类型规则：值位置的布尔值按 YAML 语义解析，其余标量保持文本。
+ * YAML 文档的标量类型规则：值位置的布尔、有限数字与 null 按 JSON/YAML 1.2 语义解析。
  *
- * `deprecated`、`required`、`nullable` 等字段在下游按布尔值判断，文本 "false" 会被当成真值。
- * 数字与 null 不做类型转换：未加引号的 `swagger: 2.0`、`version: 1.0` 转成数字后会被 swagger-parser 拒绝，
- * 而已保存的 YAML Schema 在每次工具运行时都会重新解析。
+ * 排除 `.inf`/`.nan` 等非有限浮点，确保解析结果可安全序列化为 JSON 并通过 Zod `z.number()` 校验；
+ * `yes`/`no`/`on`/`off` 等 YAML 1.1 别名保持文本，避免国家码等枚举被误转。
  */
 const OPENAPI_YAML_SCHEMA = yaml.FAILSAFE_SCHEMA.extend({
   implicit: [
-    new yaml.Type('tag:yaml.org,2002:bool', {
+    new yaml.Type('tag:yaml.org,2002:null', {
       kind: 'scalar',
       resolve: (data: unknown) =>
-        typeof data === 'string' && /^(?:true|True|TRUE|false|False|FALSE)$/.test(data),
-      construct: (data: string) => new YamlBooleanScalar(data)
-    })
+        data === null || (typeof data === 'string' && YAML_NULL_PATTERN.test(data)),
+      construct: (data: unknown) => {
+        if (data === null) return null;
+        return new YamlTypedScalar(typeof data === 'string' ? data : '', null);
+      }
+    }),
+    createYamlScalarType('tag:yaml.org,2002:bool', parseYamlBool),
+    createYamlScalarType('tag:yaml.org,2002:int', parseYamlInteger),
+    createYamlScalarType('tag:yaml.org,2002:float', parseYamlFloat)
   ]
 });
 
-const isPlainObject = (value: unknown): value is Record<string, any> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+const ROOT_VERSION_KEYS = ['swagger', 'openapi', 'info'] as const;
+const ROOT_VERSION_KEY_SET: ReadonlySet<string> = new Set(ROOT_VERSION_KEYS);
 
-/** 把 YAML 解析结果中值位置的 `YamlBooleanScalar` 换成布尔值，映射键不受影响。 */
-const unboxYamlBooleans = (root: unknown): unknown => {
+/**
+ * 把 YAML 解析结果中值位置的 `YamlTypedScalar` 拆箱为原生 JS 值，映射键不受影响。
+ * 顶层 `swagger`、`openapi` 与 `info.version` 下的数值标量保留原始文本以兼容无引号版本号。
+ */
+const unboxYamlScalars = (root: unknown): unknown => {
   // 锚点别名会让同一个容器出现多次，甚至自引用。
   const visited = new WeakSet<object>();
 
-  const unbox = (node: unknown): unknown => {
-    if (node instanceof YamlBooleanScalar) return node.value;
+  const setOwnProperty = ({
+    target,
+    key,
+    value
+  }: {
+    target: Record<string, unknown>;
+    key: string;
+    value: unknown;
+  }) => {
+    if (key === '__proto__') {
+      Object.defineProperty(target, key, {
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true
+      });
+      return;
+    }
+    target[key] = value;
+  };
+
+  const unbox = (
+    node: unknown,
+    options: { isRoot?: boolean; isRootInfo?: boolean; preserveNumericString?: boolean } = {}
+  ): unknown => {
+    if (node instanceof YamlTypedScalar) {
+      if (options.preserveNumericString && typeof node.value === 'number') {
+        return node.source;
+      }
+      return node.value;
+    }
+
     if (Array.isArray(node)) {
       if (visited.has(node)) return node;
       visited.add(node);
@@ -67,17 +162,35 @@ const unboxYamlBooleans = (root: unknown): unknown => {
       });
       return node;
     }
+
     if (isPlainObject(node)) {
       if (visited.has(node)) return node;
       visited.add(node);
-      for (const key of Object.keys(node)) {
-        node[key] = unbox(node[key]);
+
+      const keys = options.isRoot
+        ? [
+            ...ROOT_VERSION_KEYS.filter((key) => Object.prototype.hasOwnProperty.call(node, key)),
+            ...Object.keys(node).filter((key) => !ROOT_VERSION_KEY_SET.has(key))
+          ]
+        : Object.keys(node);
+
+      for (const key of keys) {
+        const nextOptions = options.isRoot
+          ? {
+              isRootInfo: key === 'info',
+              preserveNumericString: key === 'swagger' || key === 'openapi'
+            }
+          : options.isRootInfo && key === 'version'
+            ? { preserveNumericString: true }
+            : undefined;
+        setOwnProperty({ target: node, key, value: unbox(node[key], nextOptions) });
       }
     }
+
     return node;
   };
 
-  return unbox(root);
+  return unbox(root, { isRoot: true });
 };
 
 const escapeJsonPointerToken = (token: string) => token.replace(/~/g, '~0').replace(/\//g, '~1');
@@ -234,7 +347,7 @@ export const parseOpenAPISchemaString = (schemaText: string): Record<string, any
       return JSON.parse(schemaText);
     } catch {
       try {
-        return unboxYamlBooleans(yaml.load(schemaText, { schema: OPENAPI_YAML_SCHEMA }));
+        return unboxYamlScalars(yaml.load(schemaText, { schema: OPENAPI_YAML_SCHEMA }));
       } catch (error) {
         throw new UserConfigError(
           getErrorMessage(error, INVALID_OPENAPI_SCHEMA_MESSAGE),
