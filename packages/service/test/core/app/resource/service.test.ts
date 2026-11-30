@@ -11,6 +11,10 @@ import {
 } from '@fastgpt/service/core/app/resource/service';
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
 import { AgentToolInputModeEnum } from '@fastgpt/global/core/app/tool/constants';
+import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { SystemToolDetailSchema } from '@fastgpt/global/core/app/tool/systemTool/type';
+import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   FlowNodeTypeEnum,
@@ -862,34 +866,36 @@ describe('prepareAppWorkflowResources', () => {
 
     const getSystemToolDetailSpy = vi
       .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')
-      .mockResolvedValue({
-        id: 'systemTool-modelInvokeTest',
-        version: '1.0.0',
-        status: 1,
-        source: 'system',
-        isToolSet: false,
-        avatar: '',
-        name: { en: 'Model Invoke Test' },
-        intro: { en: 'Test tool' },
-        author: 'FastGPT',
-        tags: [],
-        currentCost: 0,
-        systemKeyCost: 0,
-        hasTokenFee: false,
-        hasSystemSecret: false,
-        systemSecretStatus: 'none',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            summaryModel: {
-              type: 'string',
-              format: 'modelId'
+      .mockResolvedValue(
+        SystemToolDetailSchema.parse({
+          id: 'systemTool-modelInvokeTest',
+          version: '1.0.0',
+          status: PluginStatusEnum.Normal,
+          source: 'system',
+          isToolSet: false,
+          avatar: '',
+          name: { en: 'Model Invoke Test' },
+          intro: { en: 'Test tool' },
+          author: 'FastGPT',
+          tags: [],
+          currentCost: 0,
+          systemKeyCost: 0,
+          hasTokenFee: false,
+          hasSystemSecret: false,
+          systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
+          inputSchema: {
+            type: 'object',
+            properties: {
+              summaryModel: {
+                type: 'string',
+                format: 'modelId'
+              }
             }
           }
-        }
-      } as any);
+        })
+      );
 
-    const buildNodes = (summaryModel: string) => [
+    const buildNodes = (summaryModel: string): StoreNodeItemType[] => [
       {
         nodeId: 'agent-hex',
         name: 'Agent',
@@ -897,6 +903,7 @@ describe('prepareAppWorkflowResources', () => {
         inputs: [
           {
             key: NodeInputKeyEnum.selectedTools,
+            label: 'Selected Tools',
             renderTypeList: [FlowNodeInputTypeEnum.selectTool],
             value: [
               {
@@ -917,14 +924,14 @@ describe('prepareAppWorkflowResources', () => {
         const nodes = buildNodes(candidate);
         const published = await prepareAppWorkflowResources({
           appId: 'app-hex-model',
-          nodes: nodes as any,
+          nodes,
           teamId,
           tmbId
         });
         expect(published).toEqual([{ type: 'model', id: lowerModelId }]);
 
         const extracted = await extractAppResourcesWithToolModels({
-          nodes: nodes as any,
+          nodes,
           teamId,
           modelHandle: hexModelHandle
         });
