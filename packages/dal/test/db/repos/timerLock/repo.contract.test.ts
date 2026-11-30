@@ -874,6 +874,71 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
       } finally {
         await Promise.all(sessions.map((session) => session.endSession()));
       }
+
+      // 3. 验证以 `$` 开头的 timerId 与 ownerToken 在插入、过期接管和 releaseByOwner 中严格按字面值保存
+      const literalCases = [
+        {
+          timerId: '$expiredTime',
+          initialToken: '$timerId',
+          takeoverToken: '$nonexistent'
+        },
+        {
+          timerId: '$missingField',
+          initialToken: '$expiredTime',
+          takeoverToken: '$$NOW'
+        },
+        {
+          timerId: '$$NOW',
+          initialToken: '$$ROOT',
+          takeoverToken: '$anotherMissingField'
+        }
+      ] as const;
+
+      for (const item of literalCases) {
+        const initial = await repo.tryAcquire({
+          data: {
+            timerId: item.timerId,
+            ttlMs: 60_000,
+            ownerToken: item.initialToken
+          }
+        });
+        expect(initial).not.toBeNull();
+        expect(initial?.timerId).toBe(item.timerId);
+        expect(initial?.ownerToken).toBe(item.initialToken);
+        expect(await repo.findByTimerId({ timerId: item.timerId })).toEqual(initial);
+
+        const expireNow = await getMongoServerTime(harness.client);
+        await collection.updateOne(
+          { timerId: item.timerId },
+          { $set: { expiredTime: new Date(expireNow.getTime() - 1_000) } }
+        );
+
+        const takenOver = await repo.tryAcquire({
+          data: {
+            timerId: item.timerId,
+            ttlMs: 60_000,
+            ownerToken: item.takeoverToken
+          }
+        });
+        expect(takenOver?._id).toBe(initial?._id);
+        expect(takenOver?.timerId).toBe(item.timerId);
+        expect(takenOver?.ownerToken).toBe(item.takeoverToken);
+        expect(await repo.findByTimerId({ timerId: item.timerId })).toEqual(takenOver);
+
+        expect(
+          await repo.releaseByOwner({
+            timerId: item.timerId,
+            ownerToken: item.initialToken
+          })
+        ).toBe(0);
+        expect(
+          await repo.releaseByOwner({
+            timerId: item.timerId,
+            ownerToken: item.takeoverToken
+          })
+        ).toBe(1);
+        expect(await repo.findByTimerId({ timerId: item.timerId })).toBeNull();
+      }
     } finally {
       await harness.close();
     }

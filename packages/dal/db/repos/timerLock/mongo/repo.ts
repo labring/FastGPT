@@ -21,6 +21,13 @@ import {
 } from '../repo.type';
 import { timerLockMongoCollection, type TimerLockMongoDoc } from './schema';
 
+const TIMER_LOCK_PROJECTION = {
+  _id: 1,
+  timerId: 1,
+  expiredTime: 1,
+  ownerToken: 1
+} as const;
+
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const hasKeyPatternField = ({
@@ -98,7 +105,9 @@ export class MongoTimerLockRepository
       return null;
     }
 
-    const doc = await this.model.findOne({ _id: this.oid(id) }, undefined, this.txOpts(tx)).lean();
+    const doc = await this.model
+      .findOne({ _id: this.oid(id) }, TIMER_LOCK_PROJECTION, this.txOpts(tx))
+      .lean();
 
     return this.parseNullable(doc);
   }
@@ -114,7 +123,9 @@ export class MongoTimerLockRepository
       return null;
     }
 
-    const doc = await this.model.findOne({ timerId }, undefined, this.txOpts(tx)).lean();
+    const doc = await this.model
+      .findOne({ timerId }, TIMER_LOCK_PROJECTION, this.txOpts(tx))
+      .lean();
 
     return this.parseNullable(doc);
   }
@@ -143,9 +154,10 @@ export class MongoTimerLockRepository
     const lockSetPipeline = [
       {
         $set: {
-          timerId: parsed.timerId,
+          // 外部字符串必须包进 $literal，防止以 `$` 开头的 timerId / ownerToken 被聚合管道解释为字段路径。
+          timerId: { $literal: parsed.timerId },
           expiredTime: { $add: ['$$NOW', parsed.ttlMs] },
-          ownerToken
+          ownerToken: { $literal: ownerToken }
         }
       }
     ];
@@ -157,12 +169,13 @@ export class MongoTimerLockRepository
           {
             $set: {
               expiredTime: { $add: ['$$NOW', parsed.ttlMs] },
-              ownerToken
+              ownerToken: { $literal: ownerToken }
             }
           }
         ],
         {
           ...txOpts,
+          projection: TIMER_LOCK_PROJECTION,
           returnDocument: 'after',
           setDefaultsOnInsert: false
         }
@@ -196,6 +209,7 @@ export class MongoTimerLockRepository
           lockSetPipeline,
           {
             ...txOpts,
+            projection: TIMER_LOCK_PROJECTION,
             upsert: true,
             returnDocument: 'after',
             setDefaultsOnInsert: false
