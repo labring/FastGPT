@@ -64,10 +64,8 @@ export const createAgentLoopCoreToolRuntime = <TChildrenResponse = unknown>({
       }
     };
     const applyStopped = () => {
-      // 仅保留已产生流式输出的响应文本，其余未审工具内容统一替换为停止提示。
-      if (!result.assistantResponses?.length) {
-        result.response = STOPPED_TOOL_RESPONSE_TEXT;
-      }
+      // 保留已展示的流式 assistantResponses，工具结果统一标记为停止，避免续聊将未完成工具误读为 none。
+      result.response = STOPPED_TOOL_RESPONSE_TEXT;
       result.content = undefined;
       result.errorMessage = undefined;
     };

@@ -1146,6 +1146,7 @@ describe('runFastAgentMainLoop', () => {
           return {
             response: 'Tool error: aborted',
             errorMessage: 'Tool error: aborted',
+            assistantResponses: [{ text: { content: 'partial streamed text' } }],
             interactive: { type: 'userSelect', params: { description: 'choose' } },
             assistantMessages: [],
             usages: []
@@ -1184,6 +1185,7 @@ describe('runFastAgentMainLoop', () => {
     expect(events.find((event) => event.type === 'tool_run_end')).toMatchObject({
       call: { id: 'call_resume_stop' },
       response: STOPPED_TOOL_RESPONSE_TEXT,
+      assistantResponses: [{ text: { content: 'partial streamed text' } }],
       errorMessage: undefined
     });
   });

@@ -331,9 +331,8 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
         return {
           result: {
             ...race.value,
-            response: race.value.assistantResponses?.length
-              ? race.value.response
-              : STOPPED_TOOL_RESPONSE_TEXT,
+            response: STOPPED_TOOL_RESPONSE_TEXT,
+            content: undefined,
             errorMessage: undefined,
             ...fallbackExtra
           }
