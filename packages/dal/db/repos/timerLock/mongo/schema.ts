@@ -7,6 +7,7 @@ export const TimerLockCollectionName = 'system_timer_locks';
 export type TimerLockMongoDoc = {
   timerId: string;
   expiredTime: Date;
+  ownerToken?: string;
 };
 
 const TimerLockMongoSchema = new Schema(
@@ -18,6 +19,9 @@ const TimerLockMongoSchema = new Schema(
     expiredTime: {
       type: Date,
       required: true
+    },
+    ownerToken: {
+      type: String
     }
   },
   { versionKey: false }

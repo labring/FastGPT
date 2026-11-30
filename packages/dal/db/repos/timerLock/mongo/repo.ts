@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import z from 'zod';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   DbTransactionConflictError,
@@ -8,9 +10,11 @@ import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
+  AcquiredTimerLockReadSchema,
   AcquireTimerLockWriteSchema,
   DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT,
   TimerLockDomainReadSchema,
+  type AcquiredTimerLockDTO,
   type AcquireTimerLockWriteInput,
   type TimerLockDomainDTO,
   type TimerLockRepository
@@ -75,6 +79,20 @@ export class MongoTimerLockRepository
     });
   }
 
+  private async getServerTime(): Promise<Date> {
+    const database = this.model.db.db;
+    if (database === undefined) {
+      throw new Error('MongoDB is not connected');
+    }
+
+    const { localTime } = await database.command({ hello: 1 });
+    if (!(localTime instanceof Date)) {
+      throw new Error('MongoDB hello response does not contain localTime');
+    }
+
+    return localTime;
+  }
+
   async findById({ id, tx }: { id: string; tx?: DbSession }): Promise<TimerLockDomainDTO | null> {
     if (!isValidEntityId(id)) {
       return null;
@@ -107,80 +125,94 @@ export class MongoTimerLockRepository
   }: {
     data: AcquireTimerLockWriteInput;
     tx?: DbSession;
-  }): Promise<TimerLockDomainDTO | null> {
+  }): Promise<AcquiredTimerLockDTO | null> {
     const parsed = AcquireTimerLockWriteSchema.parse(data);
-    const now = parsed.now ?? new Date();
     const id = parsed._id ?? createEntityId();
+    const ownerToken = parsed.ownerToken ?? randomUUID();
     const txOpts = this.txOpts(tx);
+    // 只有已开启活跃事务的会话才会受 E11000 中止事务语义影响；普通 startSession() 走单次原子 upsert 并透传 session。
+    const inActiveTransaction = txOpts.session?.inTransaction() === true;
 
-    // 活跃事务内不能直接用 upsert=true 试探写：MongoDB 中 E11000 会中止整个服务端事务。
-    // 先尝试原子覆盖过期锁，再查一次是否存在活跃锁，最后才插入新记录。
-    if (txOpts.session !== undefined) {
-      const preempted = await this.model
-        .findOneAndUpdate(
-          { timerId: parsed.timerId, expiredTime: { $lte: now } },
-          { $set: { expiredTime: parsed.expiredTime } },
-          { ...txOpts, returnDocument: 'after' }
-        )
-        .lean();
-
-      if (preempted !== null) {
-        return this.parseRow(preempted);
+    // 统一按数据库服务端 $$NOW 判定过期与计算新期限，避免多实例宿主机时钟偏差。
+    // 使用 $add 而非 $dateAdd 以兼容 MongoDB 4.4+；注意 MongoDB 禁止在 upsert 查询条件中使用 $expr，
+    // 因此先执行无 upsert 的原子过期抢占，再执行仅在不存在时触发的原子条件插入。
+    const expiredLockFilter = {
+      timerId: parsed.timerId,
+      $expr: { $lte: [{ $ifNull: ['$expiredTime', new Date(0)] }, '$$NOW'] }
+    };
+    const lockSetPipeline = [
+      {
+        $set: {
+          timerId: parsed.timerId,
+          expiredTime: { $add: ['$$NOW', parsed.ttlMs] },
+          ownerToken
+        }
       }
+    ];
 
+    const preempted = await this.model
+      .findOneAndUpdate(
+        expiredLockFilter,
+        [
+          {
+            $set: {
+              expiredTime: { $add: ['$$NOW', parsed.ttlMs] },
+              ownerToken
+            }
+          }
+        ],
+        {
+          ...txOpts,
+          returnDocument: 'after',
+          setDefaultsOnInsert: false
+        }
+      )
+      .lean();
+
+    if (preempted !== null) {
+      return this.parseRow(preempted, AcquiredTimerLockReadSchema);
+    }
+
+    // 活跃事务内不能直接用 upsert=true 试探写：MongoDB 中 E11000 会中止整个服务端事务，
+    // 因此先查一次是否存在活跃锁以正常返回 null；普通会话与无会话路径直接竞争插入并兜底 E11000。
+    if (inActiveTransaction) {
       const active = await this.model
         .findOne({ timerId: parsed.timerId }, { _id: 1 }, txOpts)
         .lean();
       if (active !== null) {
         return null;
       }
+    }
 
-      try {
-        const [created] = await this.model.create(
-          [
-            {
-              _id: this.oid(id),
-              timerId: parsed.timerId,
-              expiredTime: parsed.expiredTime
-            }
-          ],
-          txOpts
-        );
-        return this.parseRow(created.toObject());
-      } catch (error) {
-        if (isTimerIdDuplicateConflict(error)) {
+    try {
+      const created = await this.model
+        .findOneAndUpdate(
+          {
+            _id: this.oid(id),
+            timerId: parsed.timerId,
+            // 防止调用方显式传入与活跃锁相同的 _id 时误匹配覆盖活跃锁
+            expiredTime: { $exists: false }
+          },
+          lockSetPipeline,
+          {
+            ...txOpts,
+            upsert: true,
+            returnDocument: 'after',
+            setDefaultsOnInsert: false
+          }
+        )
+        .lean();
+
+      return this.parseNullable(created, AcquiredTimerLockReadSchema);
+    } catch (error) {
+      if (isTimerIdDuplicateConflict(error)) {
+        if (inActiveTransaction) {
           // 同名锁在事务快照后被并发插入导致事务中止，转为可重试冲突由 runInTransaction 重开会话。
           throw new DbTransactionConflictError(
             error,
             'TimerLock concurrent insert conflict inside transaction'
           );
         }
-        if (isDbUniqueConflictError(error)) {
-          throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-        }
-        throw error;
-      }
-    }
-
-    try {
-      // 非事务路径单次原子条件 Upsert：仅当不存在或已过期（expiredTime <= now）时获锁，且绝不覆写原 _id。
-      const doc = await this.model
-        .findOneAndUpdate(
-          { timerId: parsed.timerId, expiredTime: { $lte: now } },
-          {
-            $set: { expiredTime: parsed.expiredTime },
-            $setOnInsert: { _id: this.oid(id) }
-          },
-          {
-            upsert: true,
-            returnDocument: 'after'
-          }
-        )
-        .lean();
-
-      return this.parseNullable(doc);
-    } catch (error) {
-      if (isTimerIdDuplicateConflict(error)) {
         return null;
       }
       if (isDbUniqueConflictError(error)) {
@@ -188,6 +220,23 @@ export class MongoTimerLockRepository
       }
       throw error;
     }
+  }
+
+  async releaseByOwner({
+    timerId,
+    ownerToken,
+    tx
+  }: {
+    timerId: string;
+    ownerToken: string;
+    tx?: DbSession;
+  }): Promise<number> {
+    if (timerId.length === 0 || ownerToken.length === 0) {
+      return 0;
+    }
+
+    const res = await this.model.deleteOne({ timerId, ownerToken }, this.txOpts(tx));
+    return res.deletedCount ?? 0;
   }
 
   async deleteByTimerId({ timerId, tx }: { timerId: string; tx?: DbSession }): Promise<number> {
@@ -216,19 +265,20 @@ export class MongoTimerLockRepository
     limit = DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT,
     tx
   }: {
-    before: Date;
+    before?: Date;
     limit?: number;
     tx?: DbSession;
-  }): Promise<number> {
+  } = {}): Promise<number> {
     if (!Number.isInteger(limit) || limit <= 0) {
       return 0;
     }
 
+    const cutoff = before !== undefined ? z.date().parse(before) : await this.getServerTime();
     const txOpts = this.txOpts(tx);
     // 沿 expiredTime_1 索引有序投影 _id，避免全表扫描与内存 SORT。
     const expiredDocs = await this.model
       .find(
-        { expiredTime: { $lte: before } },
+        { expiredTime: { $lte: cutoff } },
         { _id: 1 },
         {
           ...txOpts,
@@ -242,11 +292,11 @@ export class MongoTimerLockRepository
       return 0;
     }
 
-    // 二次附带 expiredTime <= before 守卫，防止在读批与删除间隙被原地抢占延期的锁遭误删。
+    // 二次附带 expiredTime <= cutoff 守卫，防止在读批与删除间隙被原地抢占延期的锁遭误删。
     const res = await this.model.deleteMany(
       {
         _id: { $in: expiredDocs.map((doc) => doc._id) },
-        expiredTime: { $lte: before }
+        expiredTime: { $lte: cutoff }
       },
       txOpts
     );

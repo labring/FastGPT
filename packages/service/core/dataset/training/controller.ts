@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { getTrainingDataIndexStatuses } from './utils';
 import { MongoDatasetTraining } from './schema';
 import type {
@@ -195,8 +196,9 @@ export const lockTrainingDataByTeamId = async (
     }
   };
 
+  const ownerToken = randomUUID();
   // 并发/多节点调用时，只有首个抢到锁的会批量更新；30 分钟 TTL 仅用于定时锁兜底。
-  const acquired = await checkTimerLock({ timerId, lockMinuted: 30 });
+  const acquired = await checkTimerLock({ timerId, lockMinuted: 30, ownerToken });
   if (!acquired) {
     // 其它 worker 已在执行团队级锁定时，当前已领取任务仍需要单独标记，避免最后一次重试被扣到 0 后不可见。
     await pauseTasks(true).catch((error) => {
@@ -210,8 +212,8 @@ export const lockTrainingDataByTeamId = async (
   } catch (error) {
     logger.error('lockTrainingDataByTeamId failed', { teamId, error });
   } finally {
-    // 执行完立即释放锁
-    await deleteTimerLock({ timerId }).catch(() => {});
+    // 仅释放本次持有的租约，避免执行超时接管后误删新持有者的锁
+    await deleteTimerLock({ timerId, ownerToken }).catch(() => {});
   }
 };
 
