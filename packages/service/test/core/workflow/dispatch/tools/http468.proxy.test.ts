@@ -409,6 +409,43 @@ describe('HTTP node proxy over real sockets', () => {
     }
   );
 
+  it.each([false, true])(
+    'closes a pending node proxy CONNECT when the workflow stops (proxy TLS: %s)',
+    async (secureProxy) => {
+      let notifyConnect = () => {};
+      const connected = new Promise<void>((resolve) => {
+        notifyConnect = resolve;
+      });
+      let openConnections = 0;
+      const proxy = await listen((_req, _res) => {}, secureProxy);
+      const proxyServer = servers[servers.length - 1];
+      proxyServer.on('connect', (_req, client) => {
+        openConnections++;
+        client.on('close', () => openConnections--);
+        client.on('end', () => client.end());
+        client.resume();
+        notifyConnect();
+      });
+      getTestInstanceConfig().security.workflowHttpNode.ignoreHttpsCertificate = true;
+      const controller = new AbortController();
+      let stopped = false;
+      const request = dispatchHttp468Request({
+        ...props('https://public.example.test/', { value: proxy }),
+        stopSignal: controller.signal
+      }).then((result) => {
+        stopped = true;
+        return result;
+      });
+      await connected;
+      controller.abort();
+
+      await vi.waitFor(() => expect(stopped).toBe(true), { timeout: 700, interval: 20 });
+      expect(await request).toEqual({});
+      // 节点及时停止，并在测试清理前释放代理侧尚未完成的连接。
+      await vi.waitFor(() => expect(openConnections).toBe(0), { timeout: 700, interval: 20 });
+    }
+  );
+
   it.each([
     { targetProtocol: 'http', cancel: false },
     { targetProtocol: 'https', cancel: false },

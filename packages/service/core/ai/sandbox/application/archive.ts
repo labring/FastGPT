@@ -57,7 +57,6 @@ import { SandboxOperationConflictError } from './lifecycle/error';
 import { runSandboxLifecycleOperation, type SandboxLifecycleDefinition } from './lifecycle/runner';
 import { canResumeSandboxOperation } from './lifecycle/utils';
 import { deleteOpenSandboxContainer } from './resource';
-import { normalizeSandboxImage } from './runtime/image';
 import type { OwnedSandboxResource } from './runtime/type';
 
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
@@ -460,11 +459,9 @@ export async function restoreArchivedSandboxWithinLease(params: {
     throw new Error(`Sandbox ${resource.sandboxId} has no valid tar.zst archive metadata`);
   }
 
-  const runtimeImage = normalizeSandboxImage(
-    getOpenSandboxRuntimeConfig({
-      createConfig: params.createConfig
-    }).image
-  );
+  const { image: runtimeImage } = getOpenSandboxRuntimeConfig({
+    createConfig: params.createConfig
+  });
   let sandbox: OpenSandboxClient | undefined;
   try {
     return await runSandboxLifecycleOperation({

@@ -36,6 +36,8 @@ type WorkflowNodeResponseScopeOptions = {
   record?: boolean;
   emit?: boolean;
   activity?: WorkflowNodeResponseActivity;
+  /** 单节点超时脱钩后的写入闸门，派生子作用域自动继承（OR 叠加）。 */
+  isBlocked?: () => boolean;
 };
 
 /**
@@ -70,6 +72,7 @@ export type WorkflowNodeResponseOutputLike = {
   publish: (inputs: WorkflowNodeResponseInput[]) => Promise<ChatHistoryItemResType[]>;
   hasOutput?: boolean;
   close?: () => Promise<void> | void;
+  isClosed?: () => boolean;
   getFlatNodeResponses?: () => ChatHistoryItemResType[];
 };
 
@@ -151,6 +154,7 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
   private readonly record: boolean;
   private readonly emit: boolean;
   private readonly activity?: WorkflowNodeResponseActivity;
+  private readonly isBlocked?: () => boolean;
   readonly hasOutput: boolean;
 
   constructor({
@@ -159,7 +163,8 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
     defaultParentId,
     record = true,
     emit = true,
-    activity
+    activity,
+    isBlocked
   }: {
     output?: WorkflowNodeResponseOutputLike;
     workflowRuntimeSummary: WorkflowRuntimeSummaryType;
@@ -167,6 +172,7 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
     record?: boolean;
     emit?: boolean;
     activity?: WorkflowNodeResponseActivity;
+    isBlocked?: () => boolean;
   }) {
     this.output = output;
     this.workflowRuntimeSummary = workflowRuntimeSummary;
@@ -174,11 +180,12 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
     this.record = record;
     this.emit = emit;
     this.activity = activity;
+    this.isBlocked = isBlocked;
     this.hasOutput = !!output && (output.hasOutput ?? true) && (record || emit);
   }
 
   async publish(inputs: WorkflowNodeResponseInput[]): Promise<ChatHistoryItemResType[]> {
-    if (inputs.length === 0) return [];
+    if (inputs.length === 0 || this.output?.isClosed?.() || this.isBlocked?.()) return [];
 
     const normalizedInputs = inputs.map(({ response, parentId, record, emit }) => {
       const normalizedParentId = response.parentId ?? parentId ?? this.defaultParentId;
@@ -216,6 +223,13 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
    * 直接共享底层 output，不经过父 Scope 转发；输出策略只允许 AND 收紧。
    */
   getChildContext(overrides: WorkflowNodeResponseScopeOptions = {}): WorkflowNodeResponseContext {
+    const parentIsBlocked = this.isBlocked;
+    const childIsBlocked = overrides.isBlocked;
+    const mergedIsBlocked =
+      parentIsBlocked && childIsBlocked
+        ? () => parentIsBlocked() || childIsBlocked()
+        : (childIsBlocked ?? parentIsBlocked);
+
     return new WorkflowNodeResponseScope({
       output: this.output,
       workflowRuntimeSummary: overrides.workflowRuntimeSummary ?? this.workflowRuntimeSummary,
@@ -223,7 +237,8 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
         'defaultParentId' in overrides ? overrides.defaultParentId : this.defaultParentId,
       record: this.record && overrides.record !== false,
       emit: this.emit && overrides.emit !== false,
-      activity: 'activity' in overrides ? overrides.activity : this.activity
+      activity: 'activity' in overrides ? overrides.activity : this.activity,
+      isBlocked: mergedIsBlocked
     });
   }
 }
@@ -241,6 +256,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
   private readonly apiVersion?: 'v1' | 'v2';
   private readonly responseAllData: boolean;
   private readonly responseDetail: boolean;
+  private closed = false;
 
   constructor({
     writer,
@@ -261,7 +277,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
 
   /** 接收一批同一调度步骤产生的响应，保持 writer 的批量写入顺序并发布可见响应。 */
   async publish(inputs: WorkflowNodeResponseInput[]): Promise<ChatHistoryItemResType[]> {
-    if (inputs.length === 0) return [];
+    if (this.closed || inputs.length === 0) return [];
 
     // 发布时捕获当前运行的通道，不能固定根 writer，也不能在禁流时回退到根。
     // 无 ALS 的受控持久化调用仍可保存详情；只有 emit 且存在当前 writer 才发 SSE。
@@ -292,7 +308,7 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
       }
     });
 
-    if (this.apiVersion !== 'v2' || !workflowStreamResponse) {
+    if (this.closed || this.apiVersion !== 'v2' || !workflowStreamResponse) {
       return outputResponses;
     }
 
@@ -311,7 +327,12 @@ class WorkflowNodeResponseOutput implements WorkflowNodeResponseOutputLike {
     return outputResponses;
   }
 
+  isClosed() {
+    return this.closed;
+  }
+
   async close() {
+    this.closed = true;
     await this.writer.close();
   }
 

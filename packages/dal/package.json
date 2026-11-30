@@ -49,6 +49,8 @@
     "./db/repos/memberGroup/repo.type": "./db/repos/memberGroup/repo.type.ts",
     "./db/repos/org/repo": "./db/repos/org/repo.ts",
     "./db/repos/org/repo.type": "./db/repos/org/repo.type.ts",
+    "./db/repos/ttsBuffer/repo": "./db/repos/ttsBuffer/repo.ts",
+    "./db/repos/ttsBuffer/repo.type": "./db/repos/ttsBuffer/repo.type.ts",
     "./db/repos/*/mongo/*": null,
     "./db/repos/*/oceanbase/*": null
   },

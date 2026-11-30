@@ -14,7 +14,12 @@ import {
 import { getRunningSandboxId } from '../../../../ai/sandbox/utils/id';
 import { withAgentSandboxLease } from '../../../../ai/sandbox/application/runtime/entrypoint';
 import { prepareSandboxToolRuntime } from '../../../../ai/sandbox/application/toolCall';
-import { getWorkflowContext, getWorkflowSandboxContext, runWithContext } from '../../context';
+import {
+  getWorkflowContext,
+  getWorkflowSandboxContext,
+  isWorkflowStopping,
+  runWithContext
+} from '../../context';
 import { loadWorkflowModelResource } from '../../../resource/service';
 import {
   getAgentLoopHistories,
@@ -142,11 +147,16 @@ export const dispatchRunTools = async (props: DispatchToolModuleProps): Promise<
     });
 
     // 锚点 2：对发给 AI 的本轮初始上下文（跳过历史消息）进行一次统一拦截，违规直接节点报错
+    const workflowContext = getWorkflowContext();
     const contextCheck = await checkModelContextModeration({
       messages: adaptMessages,
       includeLastUserMessage: !(!!lastInteractive && !!isEntry),
-      context: getDispatchModerationContext(props)
+      context: getDispatchModerationContext(props),
+      signal: workflowContext.stopSignal
     });
+    if (contextCheck.aborted || isWorkflowStopping(workflowContext)) {
+      return {};
+    }
     if (contextCheck.isBlocked) {
       return getNodeErrResponse({
         error: contextCheck.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE

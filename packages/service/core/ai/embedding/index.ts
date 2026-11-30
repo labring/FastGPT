@@ -5,6 +5,7 @@ import { countPromptTokens, countPromptTokensBatch } from '../../../common/strin
 import { EmbeddingTypeEnm } from '@fastgpt/global/core/ai/constants';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../common/logger';
+import { trackDatasetEmbeddingPerf } from '../../../common/opsPerf/datasetSearch';
 import z from 'zod';
 import { truncateTextByFormattedTokenLimit } from './tokenLimit';
 import {
@@ -75,7 +76,7 @@ const unwrapEmbeddingResponse = async <T>(
   return { data: await request };
 };
 
-export async function getVectors({
+async function executeGetVectors({
   model,
   inputs: rawInputs,
   type,
@@ -283,6 +284,16 @@ export async function getVectors({
   });
 
   throw normalizeEmbeddingFailure(failure);
+}
+
+export async function getVectors(props: GetVectorsProps) {
+  return trackDatasetEmbeddingPerf(
+    {
+      model: props.model,
+      inputCount: Array.isArray(props.inputs) ? props.inputs.length : 0
+    },
+    () => executeGetVectors(props)
+  );
 }
 
 export function decodeEmbedding(embedding: number[] | string): number[] {

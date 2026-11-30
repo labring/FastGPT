@@ -17,7 +17,7 @@ import { getNodeErrResponse } from '../utils';
 import { getDispatchModerationContext } from '../utils/runtime';
 import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
 import { getWorkflowReferenceItems } from '@fastgpt/global/common/workflow/reference';
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 import type { WorkflowFileRegister } from '../context/file';
 import { getModuleFileAmountLimit } from '@fastgpt/global/core/workflow/fileLimit';
 import { createDynamicOptionResolver } from './dynamicOptions';
@@ -117,14 +117,20 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
       });
     }
     // 锚点 3：输出检查 - 动态表单说明与选项/默认值审查
+    const workflowContext = getWorkflowContext();
+    const { stopSignal } = workflowContext;
     const moderationContext = getDispatchModerationContext(props);
 
     if (description) {
       const checkDesc = await checkOutputTextModeration({
         text: description,
         targetField: 'formInput.description',
-        context: moderationContext
+        context: moderationContext,
+        signal: stopSignal
       });
+      if (checkDesc.aborted || isWorkflowStopping(workflowContext)) {
+        return {};
+      }
       if (!checkDesc.isPass) {
         return getNodeErrResponse({
           error: checkDesc.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE
@@ -158,8 +164,12 @@ export const dispatchFormInput = async (props: Props): Promise<FormInputResponse
             const checkItem = await checkOutputTextModeration({
               text: candidate.value,
               targetField: candidate.field,
-              context: moderationContext
+              context: moderationContext,
+              signal: stopSignal
             });
+            if (checkItem.aborted || isWorkflowStopping(workflowContext)) {
+              return {};
+            }
             if (!checkItem.isPass) {
               return getNodeErrResponse({
                 error: checkItem.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE

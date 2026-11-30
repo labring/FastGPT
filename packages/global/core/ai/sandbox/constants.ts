@@ -4,6 +4,9 @@ import type { ChatSourceTypeEnum } from '../../chat/constants';
 // ---- 沙盒运行期路径与端口约定 ----
 export const OPEN_SANDBOX_DEFAULT_HOME_PATH = '/home/sandbox';
 export const OPEN_SANDBOX_DEFAULT_ROOT_PATH = '/home/sandbox/workspace';
+/** 容器镜像引用格式校验：允许可选 `host[:port]/` 与多段仓库名，拒绝缺少仓库名、空白或残缺 `:tag`/`@digest`。 */
+export const SANDBOX_IMAGE_REFERENCE_RE =
+  /^(?:[^\s:@/][^\s/@]*\/)?(?:[^\s:@/]+\/)*[^\s:@/]+(?::[^\s:@/]+)?(?:@[^\s:@]+:[^\s:@]+)?$/;
 /** 容器临时层内部运行态目录（存放口令、容器级 state.json、apt mirrors 标记与内置 skills，容器销毁即清空）。 */
 export const OPEN_SANDBOX_CONTAINER_RUNTIME_DIR = '/var/lib/fastgpt-runtime';
 export const SANDBOX_INTERNAL_RUNTIME_DIR_NAME = '.fastgpt';

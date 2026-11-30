@@ -1,5 +1,5 @@
 import { createHttpProxyRequestError } from './httpProxyError';
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 import {
   contentTypeMap,
   ContentTypes,
@@ -136,7 +136,8 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
       ...body
     }
   } = props;
-  const { variableContext: variableState } = getWorkflowContext();
+  const workflowContext = getWorkflowContext();
+  const { variableContext: variableState } = workflowContext;
   const appId = getWorkflowAppId(runningAppInfo);
   const httpMethod = props.params.system_httpMethod || 'POST';
   const httpContentType = props.params.system_httpContentType || ContentTypes.json;
@@ -284,6 +285,9 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
   })();
 
   try {
+    if (isWorkflowStopping(workflowContext)) {
+      return {};
+    }
     // 只转换请求边界的失败，避免将后续输出处理中的内部异常一起降级。
     const { formatResponse, rawResponse } = await fetchData({
       method: httpMethod,
@@ -292,11 +296,15 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
       body: requestBody,
       params,
       timeout: httpTimeout,
-      proxyValue: httpProxy
+      proxyValue: httpProxy,
+      signal: workflowContext.stopSignal
     }).catch((error: unknown) => {
       if (isServerConfigError(error)) throw error;
       throw new UserConfigError(getErrText(error), undefined, { cause: error });
     });
+    if (isWorkflowStopping(workflowContext)) {
+      return {};
+    }
 
     // format output value type
     const results: Record<string, any> = {};
@@ -346,6 +354,9 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
         Object.keys(results).length > 0 ? results : rawResponse
     };
   } catch (error) {
+    if (isWorkflowStopping(workflowContext)) {
+      return {};
+    }
     // 分类包装不改变 HTTP 输出字段，摘要仍从原始异常提取状态码、响应体等信息。
     const httpError =
       error instanceof UserConfigError && Object.hasOwn(error, 'cause') ? error.cause : error;
@@ -594,7 +605,8 @@ async function fetchData({
   body,
   params,
   timeout,
-  proxyValue
+  proxyValue,
+  signal
 }: {
   method: string;
   url: string;
@@ -603,6 +615,7 @@ async function fetchData({
   params: Record<string, any>;
   timeout: number;
   proxyValue?: unknown;
+  signal?: AbortSignal;
 }) {
   if (await isInternalAddress(url)) {
     return Promise.reject(PRIVATE_URL_TEXT);
@@ -642,6 +655,7 @@ async function fetchData({
     timeout: timeout * 1000,
     params: params,
     data: ['POST', 'PUT', 'PATCH'].includes(method) ? body : undefined,
+    signal,
     ...tlsConfig,
     ...(proxyUrl ? { __safeAxios: { ...tlsConfig.__safeAxios, proxyUrl } } : {})
   }).catch((error: unknown) => {

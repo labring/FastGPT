@@ -31,6 +31,7 @@ import {
 } from './nodeResponse';
 import { normalizeDatasetSearchInput } from './utils';
 import { formatDatasetSearchToolResponse } from './toolResponse';
+import { isWorkflowStopping, WorkflowContext } from '../context';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DATASET);
 
@@ -237,7 +238,8 @@ export const dispatchDatasetSearch = async (
       rerankCandidateNum,
       collectionFilterMatch,
       metadataFilterEnabled: isProVersion(),
-      readableCollectionIdList
+      readableCollectionIdList,
+      stopSignal: WorkflowContext.getStore()?.stopSignal
     };
     const {
       searchRes,
@@ -255,7 +257,10 @@ export const dispatchDatasetSearch = async (
       datasetSearchExtensionBg,
       userKey: externalProvider.openaiAccount
     });
-    pushTrack.datasetSearch({ datasetIds, teamId });
+    const isStoppingAfterSearch = isWorkflowStopping();
+    if (!isStoppingAfterSearch) {
+      pushTrack.datasetSearch({ datasetIds, teamId });
+    }
     // count bill results
     const nodeUsages: ChatNodeUsageType[] = [];
     const childrenResponses: ChatHistoryItemResType[] = [];
@@ -361,6 +366,16 @@ export const dispatchDatasetSearch = async (
         );
       }
     }
+    if (isStoppingAfterSearch) {
+      const billableUsages = nodeUsages.filter(
+        (item) =>
+          (item.inputTokens ?? 0) > 0 || (item.outputTokens ?? 0) > 0 || item.totalPoints > 0
+      );
+      if (billableUsages.length > 0) {
+        props.usagePush(billableUsages);
+      }
+      return {};
+    }
     // 子 LLM 响应已经分别记录积分，父知识库响应只保留自身检索消耗。
     const totalPoints =
       nodeUsages.reduce((acc, item) => acc + item.totalPoints, 0) - childrenResponsePoints;
@@ -397,6 +412,9 @@ export const dispatchDatasetSearch = async (
         searchRes.length > 0 ? formatDatasetSearchToolResponse(searchRes) : 'No results'
     };
   } catch (error) {
+    if (isWorkflowStopping()) {
+      return {};
+    }
     if (isDatasetResourceMissingError(error)) {
       logger.warn('Dataset search dispatch failed', { error });
     } else {

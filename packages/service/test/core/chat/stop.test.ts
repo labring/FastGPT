@@ -6,7 +6,6 @@ import {
   setAgentRuntimeStop,
   delAgentRuntimeStopSign,
   shouldWorkflowStop,
-  waitForWorkflowComplete,
   getRuntimeStatusKey
 } from '@fastgpt/service/core/chat/stop';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -83,6 +82,24 @@ describe('createChatStopController', () => {
     expect(read).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('aborts stopSignal immediately in the same process when setAgentRuntimeStop is called', async () => {
+    vi.spyOn(WorkflowStopSignalCache.prototype, 'set').mockResolvedValue(undefined);
+    const controller = await createChatStopController(params);
+    controllers.push(controller);
+
+    expect(controller.checkIsStopping()).toBe(false);
+    expect(controller.stopSignal.aborted).toBe(false);
+
+    const abortListener = vi.fn();
+    controller.stopSignal.addEventListener('abort', abortListener);
+
+    await setAgentRuntimeStop(params);
+
+    expect(controller.checkIsStopping()).toBe(true);
+    expect(controller.stopSignal.aborted).toBe(true);
+    expect(abortListener).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Workflow Status Redis Functions', () => {
@@ -135,40 +152,6 @@ describe('Workflow Status Redis Functions', () => {
     await delAgentRuntimeStopSign(statusParams);
     const shouldStop = await shouldWorkflowStop(statusParams);
     expect(shouldStop).toBe(false);
-  });
-
-  test('should wait for workflow completion', async () => {
-    // 设置初始停止标志
-    await setAgentRuntimeStop(statusParams);
-
-    // 模拟异步完成(删除停止标志)
-    setTimeout(async () => {
-      await delAgentRuntimeStopSign(statusParams);
-    }, 500);
-
-    // 等待完成，waitForWorkflowComplete 现在是 void 返回
-    await waitForWorkflowComplete({
-      ...statusParams,
-      timeout: 2000
-    });
-
-    // 验证停止标志已被删除
-    const shouldStop = await shouldWorkflowStop(statusParams);
-    expect(shouldStop).toBe(false);
-  });
-
-  test('should timeout when waiting too long', async () => {
-    await setAgentRuntimeStop(statusParams);
-
-    // 等待超时（不删除标志）
-    await waitForWorkflowComplete({
-      ...statusParams,
-      timeout: 100
-    });
-
-    // 验证停止标志仍然存在
-    const shouldStop = await shouldWorkflowStop(statusParams);
-    expect(shouldStop).toBe(true);
   });
 
   test('should delete workflow stop sign', async () => {

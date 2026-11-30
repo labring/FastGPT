@@ -136,6 +136,7 @@ export const useChatResume = ({
   const onResumeStartRef = useLatest(onResumeStart);
   const documentVisibility = useDocumentVisibility();
   const resumeStatusCheckingRef = useRef(false);
+  const activeResumePromiseRef = useRef<Promise<void>>();
   const resumeRecordsRefreshRef = useRef<{
     sourceKey: string;
     chatId: string;
@@ -408,7 +409,26 @@ export const useChatResume = ({
       });
     };
 
-    (async () => {
+    /**
+     * 恢复流被中止时统一处理收尾：生命周期切换静默退出；
+     * 用户主动停止则落盘已收到的缓冲输出并清理不可恢复占位。
+     */
+    const settleUserStopAbort = (responseText = '') => {
+      if (
+        !isResumeLifecycleAbort(controller.signal.reason) &&
+        isActiveResumeTarget({ sourceKey: resumeForSourceKey, chatId: resumeForChatId })
+      ) {
+        resumeFinalStatus = ChatGenerateStatusEnum.done;
+        flushGeneratingMessages();
+        finishResumeAiRecord({
+          responseText,
+          removablePlaceholderText: getResumeUnavailablePlaceholderText()
+        });
+        scrollToBottom('auto');
+      }
+    };
+
+    const resumeStreamPromise = (async () => {
       try {
         if (shouldRefreshRecords && recordsRefreshRequest) {
           const refreshedRecords = recordsRefreshRequest.conflictRecovery
@@ -492,6 +512,11 @@ export const useChatResume = ({
           }
         });
 
+        if (controller.signal.aborted) {
+          settleUserStopAbort(responseText);
+          return;
+        }
+
         if (!isActiveResumeTarget({ sourceKey: resumeForSourceKey, chatId: resumeForChatId }))
           return;
 
@@ -530,13 +555,7 @@ export const useChatResume = ({
         scrollToBottom('auto');
       } catch (error) {
         if (controller.signal.aborted) {
-          // 离开页面或被新恢复流替换时不再提交旧流数据；用户主动停止仍需落下最后一个 buffer。
-          if (
-            !isResumeLifecycleAbort(controller.signal.reason) &&
-            isActiveResumeTarget({ sourceKey: resumeForSourceKey, chatId: resumeForChatId })
-          ) {
-            flushGeneratingMessages();
-          }
+          settleUserStopAbort();
           return;
         }
         if (!isActiveResumeTarget({ sourceKey: resumeForSourceKey, chatId: resumeForChatId }))
@@ -592,6 +611,12 @@ export const useChatResume = ({
         });
       }
     })();
+    activeResumePromiseRef.current = resumeStreamPromise;
+    void resumeStreamPromise.finally(() => {
+      if (activeResumePromiseRef.current === resumeStreamPromise) {
+        activeResumePromiseRef.current = undefined;
+      }
+    });
   }, [
     enableAutoResume,
     isReady,
@@ -621,7 +646,14 @@ export const useChatResume = ({
     resumeRequestVersion
   ]);
 
+  /** 获取点击停止瞬间正在执行的恢复请求控制器与收敛 Promise，避免切会话后误读新会话 ref。 */
+  const getActiveResumeStopTarget = useMemoizedFn(() => ({
+    controller: resumeControllerRef.current,
+    streamPromise: activeResumePromiseRef.current
+  }));
+
   return {
-    recoverChatGeneratingConflict
+    recoverChatGeneratingConflict,
+    getActiveResumeStopTarget
   };
 };

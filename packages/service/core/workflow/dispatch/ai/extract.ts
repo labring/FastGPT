@@ -24,7 +24,7 @@ import { createLLMResponse } from '../../../ai/llm/request';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
 import { loadWorkflowModelResource } from '../../resource/service';
 import { getWorkflowNodeMemoryKey, readWorkflowNodeMemory } from '../context/memory';
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.AI);
 
@@ -93,6 +93,28 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
       extractModel,
       lastMemory
     });
+    const { totalPoints } = formatModelChars2Points({
+      model: extractModel,
+      inputTokens: inputTokens,
+      outputTokens: outputTokens,
+      cacheReadTokens,
+      cacheCreationTokens
+    });
+    const usage = {
+      moduleName: name,
+      totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
+      modelId: extractModel.modelId,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheCreationTokens
+    };
+    if (isWorkflowStopping()) {
+      if (inputTokens > 0 || outputTokens > 0) {
+        props.usagePush([usage]);
+      }
+      return {};
+    }
     // remove invalid key
     for (const key in arg) {
       const item = extractKeys.find((item) => item.key === key);
@@ -124,24 +146,7 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
       }
     }
 
-    const { totalPoints } = formatModelChars2Points({
-      model: extractModel,
-      inputTokens: inputTokens,
-      outputTokens: outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens
-    });
-    props.usagePush([
-      {
-        moduleName: name,
-        totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
-        modelId: extractModel.modelId,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens
-      }
-    ]);
+    props.usagePush([usage]);
 
     return {
       data: {
@@ -224,6 +229,7 @@ const completions = async (props: ActionProps) => {
     }
   ];
 
+  const { checkIsStopping, stopSignal } = getWorkflowContext();
   const {
     requestId,
     finish_reason: finishReason,
@@ -236,7 +242,9 @@ const completions = async (props: ActionProps) => {
       stream: true
     },
     userKey: externalProvider.openaiAccount,
-    teamId: props.runningUserInfo.teamId
+    teamId: props.runningUserInfo.teamId,
+    isAborted: checkIsStopping,
+    signal: stopSignal
   });
 
   // parse response

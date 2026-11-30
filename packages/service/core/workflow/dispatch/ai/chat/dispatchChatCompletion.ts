@@ -9,7 +9,7 @@ import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { formatModelChars2Points } from '../../../../../support/wallet/usage/utils';
 import { createLLMResponse } from '../../../../ai/llm/request';
 import { computedMaxToken } from '../../../../ai/utils';
-import { getWorkflowContext, getWorkflowFileContext } from '../../context';
+import { getWorkflowContext, getWorkflowFileContext, isWorkflowStopping } from '../../context';
 import { loadWorkflowModelResource } from '../../../resource/service';
 import { checkQuoteQAValue, getHistories, getNodeErrResponse } from '../../utils';
 import { getDispatchModerationContext } from '../../utils/runtime';
@@ -24,7 +24,8 @@ import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/mo
  * 调度 AI Chat 节点：整理引用、历史和文件上下文，调用 LLM，并写入节点响应与用量。
  */
 export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResponse> => {
-  const { fileContext, checkIsStopping, workflowStreamResponse } = getWorkflowContext();
+  const workflowContext = getWorkflowContext();
+  const { fileContext, checkIsStopping, stopSignal, workflowStreamResponse } = workflowContext;
   const {
     requestOrigin,
     stream = false,
@@ -126,14 +127,19 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       maxFileAmount: fileContext.limits.maxFileAmount,
       customPdfParse: chatConfig?.fileSelectConfig?.customPdfParse,
       usageId,
-      runningUserInfo
+      runningUserInfo,
+      stopSignal
     });
 
     // 锚点 2：对最终发给 AI 的本轮上下文（系统提示词 + 本轮用户消息，跳过历史消息）进行一次统一拦截，违规直接节点报错
     const contextCheck = await checkModelContextModeration({
       messages: filterMessages,
-      context: getDispatchModerationContext(props)
+      context: getDispatchModerationContext(props),
+      signal: stopSignal
     });
+    if (contextCheck.aborted || isWorkflowStopping(workflowContext)) {
+      return {};
+    }
     if (contextCheck.isBlocked) {
       return getNodeErrResponse({
         error: contextCheck.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE
@@ -178,12 +184,15 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
       userKey: externalProvider.openaiAccount,
       teamId: runningUserInfo.teamId,
       isAborted: checkIsStopping,
+      signal: stopSignal,
       onReasoning({ text }) {
+        if (isWorkflowStopping(workflowContext)) return;
         firstTokenTime ??= Date.now();
         if (!aiChatReasoning) return;
         workflowStreamResponse?.(workflowSseEvent.reasoningDelta(text));
       },
       onStreaming({ text }) {
+        if (isWorkflowStopping(workflowContext)) return;
         firstTokenTime ??= Date.now();
         if (!isResponseAnswerText) return;
         workflowStreamResponse?.(workflowSseEvent.answerDelta(text));

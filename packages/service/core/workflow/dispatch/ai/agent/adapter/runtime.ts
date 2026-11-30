@@ -17,7 +17,11 @@ import {
 import { createWorkflowAgentToolProvider } from '../toolProvider';
 import type { AgentLoopCoreToolRunResult } from '../../agentLoopCore/interface';
 import { getDispatchModerationContext } from '../../../utils/runtime';
-import { getWorkflowContext, getWorkflowFileContext } from '../../../context';
+import {
+  createWorkflowToolSchedulerScope,
+  getWorkflowContext,
+  getWorkflowFileContext
+} from '../../../context';
 
 type WorkflowAgentLoopRuntimeContext = ToolDispatchContext & {
   node: {
@@ -106,6 +110,7 @@ export const createWorkflowAgentLoopRuntime = ({
     onToolResult,
     executeToolFactory
   });
+  const workflowContext = getWorkflowContext();
 
   return {
     artifacts,
@@ -114,7 +119,7 @@ export const createWorkflowAgentLoopRuntime = ({
       fileContext: getWorkflowFileContext(),
       environment: {
         node: context.node,
-        workflowStreamResponse: getWorkflowContext().workflowStreamResponse,
+        workflowStreamResponse: workflowContext.workflowStreamResponse,
         streamAnswer: context.params.isResponseAnswerText !== false,
         streamReasoning:
           context.params.isResponseAnswerText !== false && context.params.aiChatReasoning !== false,
@@ -157,7 +162,11 @@ export const createWorkflowAgentLoopRuntime = ({
             }
           : undefined
       },
-      checkIsStopping: getWorkflowContext().checkIsStopping,
+      checkIsStopping: workflowContext.checkIsStopping,
+      stopSignal: workflowContext.stopSignal,
+      leafStopGraceMs: workflowContext.runtimeControl.leafStopGraceMs,
+      enterChildScheduler: workflowContext.childSchedulerTracker?.enter,
+      runInToolSchedulerScope: createWorkflowToolSchedulerScope(workflowContext),
       toolRuntime: {
         toolProvider,
         context: getDispatchModerationContext(context),

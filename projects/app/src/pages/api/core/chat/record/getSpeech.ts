@@ -11,7 +11,10 @@ import { text2Speech } from '@fastgpt/service/core/ai/audio/speech';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { GetChatSpeechBodySchema } from '@fastgpt/global/openapi/core/chat/record/api';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { MongoTTSBuffer } from '@fastgpt/service/common/buffer/tts/schema';
+import {
+  buildTTSBufferCacheKey,
+  ttsBufferService
+} from '@fastgpt/service/common/buffer/tts/service';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authTargetModelResource } from '@fastgpt/service/core/app/resource/service';
 
@@ -91,22 +94,21 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       throw new Error('voice not found');
     }
 
-    const bufferId = `${ttsModel.model}-${ttsConfig.voice}`;
+    const cacheKey = buildTTSBufferCacheKey({
+      model: ttsModel.model,
+      voice: ttsConfig.voice,
+      text: input,
+      speed: ttsConfig.speed
+    });
 
     /* get audio from buffer */
-    const ttsBuffer = await MongoTTSBuffer.findOne(
-      {
-        bufferId,
-        text: JSON.stringify({ text: input, speed: ttsConfig.speed })
-      },
-      'buffer'
-    );
+    const ttsBuffer = await ttsBufferService.getAudioBuffer(cacheKey);
 
     // 声明音频类型即可让 NextAPI 跳过默认 JSON；不提前 flush，首包前失败仍可返回 JSON。
     res.setHeader('Content-Type', 'audio/mpeg');
 
-    if (ttsBuffer?.buffer) {
-      return res.end(new Uint8Array(ttsBuffer.buffer.buffer));
+    if (ttsBuffer) {
+      return res.end(ttsBuffer);
     }
 
     /* request audio */
@@ -128,9 +130,8 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
           });
 
           /* create buffer */
-          await MongoTTSBuffer.create({
-            bufferId,
-            text: JSON.stringify({ text: input, speed: ttsConfig.speed }),
+          await ttsBufferService.saveAudioBuffer({
+            ...cacheKey,
             buffer
           });
         } catch {}

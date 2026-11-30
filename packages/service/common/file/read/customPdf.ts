@@ -26,7 +26,8 @@ export const requestMultipartDocumentParse = async ({
   filename,
   contentType,
   timeoutMs,
-  sangforFileParseConfig
+  sangforFileParseConfig,
+  signal
 }: {
   url: string;
   key?: string;
@@ -35,6 +36,7 @@ export const requestMultipartDocumentParse = async ({
   contentType?: string;
   timeoutMs: number;
   sangforFileParseConfig?: IultmzhFileParseConfigType;
+  signal?: AbortSignal;
 }): Promise<CustomPdfParseResponse> => {
   const trimmedUrl = url.trim();
   if (!trimmedUrl || !isValidHttpUrl(trimmedUrl)) {
@@ -50,6 +52,7 @@ export const requestMultipartDocumentParse = async ({
 
   const { data } = await axiosWithoutSSRF.post<unknown>(trimmedUrl, form, {
     timeout: timeoutMs,
+    signal,
     headers: {
       ...form.getHeaders(),
       Authorization: key?.trim() ? `Bearer ${key.trim()}` : undefined

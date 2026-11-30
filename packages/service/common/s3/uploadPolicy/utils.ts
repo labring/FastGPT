@@ -150,6 +150,18 @@ export const detectOfficeDocumentMime = ({
 }) => {
   if (detectedMime && detectedMime !== 'application/zip') return;
 
+  // OOXML 文档是 ZIP 容器，word//xl//ppt/ 等目录 marker 只有出现在 ZIP 容器里才有意义。
+  // 非 ZIP 内容（如正文包含 "word/" 的纯文本）在 file-type 返回 undefined 时必须先由
+  // ZIP 本地文件头 magic（PK\x03\x04）挡住，避免误判为 office-zip（导致伪造 .docx
+  // 绕过校验、无后缀文本被误改名为 .docx，或在无文本兜底路径下触发 uploadFileTypeMismatch）。
+  const isZipBuffer =
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    buffer[2] === 0x03 &&
+    buffer[3] === 0x04;
+  if (!isZipBuffer) return;
+
   return officeZipFormats.find((format) =>
     format.markers.some((marker) => buffer.includes(Buffer.from(marker, 'utf8')))
   );

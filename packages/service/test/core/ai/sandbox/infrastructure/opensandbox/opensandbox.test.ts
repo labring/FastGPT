@@ -762,6 +762,7 @@ describe('opensandbox client and lifecycle helpers', () => {
       items: [
         {
           id: 'remote-replacement',
+          image: { uri: 'fastgpt/sandbox:latest' },
           metadata: { app: 'fastgpt', sessionId: 'sb-stale' },
           status: { state: 'Running' },
           createdAt: '2026-01-01T00:00:00.000Z'
@@ -776,6 +777,7 @@ describe('opensandbox client and lifecycle helpers', () => {
     });
     const info = await client.getInfo();
     expect(info?.id).toBe('remote-replacement');
+    expect(info?.image).toBe('fastgpt/sandbox:latest');
     expect(mocks.managerListSandboxInfos).toHaveBeenCalledWith(
       expect.objectContaining({
         metadata: { app: 'fastgpt', sessionId: 'sb-stale' }

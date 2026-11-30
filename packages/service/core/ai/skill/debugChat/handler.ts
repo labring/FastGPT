@@ -42,6 +42,7 @@ import {
   updateInteractiveChat
 } from '../../../chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '../../../chat/utils/prepare';
+import { finalizeChatStreamResponse } from '../../../chat/generationLease';
 import { dispatchWorkFlow } from '../../../workflow/dispatch';
 import type { AgentSandboxPrepareAction } from '../../../workflow/dispatch/ai/agent/sub/sandbox';
 import { prepareWorkflowFileQuery } from '../../../workflow/utils/fileLimits';
@@ -69,6 +70,8 @@ export type SkillDebugChatStreamContextFactoryParams = {
   teamId: string;
   skillId: string;
   chatId: string;
+  generationToken?: string;
+  enableStreamResume?: boolean;
 };
 
 export type RunSkillDebugChatOptions = {
@@ -206,6 +209,18 @@ export async function runSkillDebugChat({
     roundState.chatId = runningChatId;
     roundState.responseChatItemId = finalResponseChatItemId;
 
+    if (preparedRound.stopped) {
+      streamResponseContext = await options.createStreamResponseContext({
+        teamId,
+        skillId,
+        chatId: runningChatId,
+        enableStreamResume: false
+      });
+      streamResponseContext.responseWrite(workflowSseEvent.answerStop());
+      streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
+      return;
+    }
+
     const { runtimeNodes, runtimeEdges } = buildDebugRuntimeNodes(
       skillId,
       modelData.modelId,
@@ -215,7 +230,8 @@ export async function runSkillDebugChat({
     streamResponseContext = await options.createStreamResponseContext({
       teamId,
       skillId,
-      chatId: runningChatId
+      chatId: runningChatId,
+      generationToken: preparedRound.generationToken
     });
 
     logger.debug('Dispatching skill debug workflow', {
@@ -308,9 +324,6 @@ export async function runSkillDebugChat({
       streamResponseContext?.responseWrite(workflowSseEvent.flowNodeResponse(nodeResponse));
     });
     // 本轮耗时由 dispatch 在 root runtime 统一下发（本流的 writer 已交给它），此处重复下发会让客户端累加翻倍。
-
-    streamResponseContext.responseWrite(workflowSseEvent.answerStop());
-
     const aiResponse: AIChatItemType & { dataId?: string } = {
       dataId: finalResponseChatItemId,
       obj: ChatRoleEnum.AI,
@@ -347,6 +360,7 @@ export async function runSkillDebugChat({
     }
     roundState.finalized = true;
 
+    streamResponseContext.responseWrite(workflowSseEvent.answerStop());
     streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
   } catch (err: any) {
     const { preparedRound } = roundState;
@@ -372,12 +386,11 @@ export async function runSkillDebugChat({
 
     streamResponseContext.writeStreamError(err);
   } finally {
-    try {
-      // runner 统一等待缓存收尾，HTTP 响应仍由调用方关闭。
-      await streamResponseContext?.flushResume();
-    } finally {
-      await roundState.preparedRound?.releaseGenerationLease?.();
-    }
+    // runner 统一等待缓存收尾并释放租约，HTTP 响应仍由调用方关闭。
+    await finalizeChatStreamResponse({
+      flushResume: () => streamResponseContext?.flushResume(),
+      releaseGenerationLease: () => roundState.preparedRound?.releaseGenerationLease?.()
+    });
   }
 }
 
@@ -403,7 +416,13 @@ export async function handleSkillDebugChat(
         agentSandboxPrepareActions: options.agentSandboxPrepareActions,
         checkTeamFrequencyLimit: (teamId) =>
           teamFrequencyLimit({ teamId, type: LimitTypeEnum.chat, res }),
-        createStreamResponseContext: ({ teamId, skillId, chatId }) =>
+        createStreamResponseContext: ({
+          teamId,
+          skillId,
+          chatId,
+          generationToken,
+          enableStreamResume
+        }) =>
           createWorkflowStreamResponseContext({
             req,
             res,
@@ -413,8 +432,10 @@ export async function handleSkillDebugChat(
             sourceType: ChatSourceTypeEnum.skillEdit,
             sourceId: skillId,
             chatId,
+            generationToken,
             responseId: chatId,
-            showNodeStatus: true
+            showNodeStatus: true,
+            enableStreamResume
           }),
         workflowResponse: res
       }

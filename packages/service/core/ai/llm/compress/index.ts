@@ -39,6 +39,7 @@ import { formatModelChars2Points } from '../../../../support/wallet/usage/utils'
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { isStopRequested } from '../../../../common/system/abort';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
 
 const logger = getLogger(LogCategories.MODULE.AI.LLM_COMPRESS);
@@ -538,6 +539,7 @@ export const compressRequestMessages = async ({
   activePlan,
   getCheckpointContext,
   checkIsStopping,
+  signal,
   messageTokens: cachedMessageTokens,
   messages,
   model,
@@ -549,6 +551,7 @@ export const compressRequestMessages = async ({
   activePlan?: AgentPlanType;
   getCheckpointContext?: () => Promise<string>;
   checkIsStopping?: CreateLLMResponseProps['isAborted'];
+  signal?: AbortSignal;
   messageTokens?: number;
   messages: ChatCompletionMessageParam[];
   model: LLMModelDataType;
@@ -609,6 +612,12 @@ export const compressRequestMessages = async ({
       messageTokens
     };
   }
+  if (isStopRequested({ stopSignal: signal, checkIsStopping })) {
+    return {
+      messages,
+      messageTokens
+    };
+  }
 
   const checkpointTargetTokenLimit = getRequestCheckpointOutputTargetTokens(
     model.config.maxContext
@@ -636,6 +645,7 @@ export const compressRequestMessages = async ({
     const { answerText, usage, requestId, finish_reason } = await createLLMResponse({
       throwError: false,
       isAborted: checkIsStopping,
+      signal,
       userKey,
       teamId,
       body: {
@@ -800,7 +810,9 @@ export const compressLargeContent = async ({
   moduleName = i18nT('account_usage:llm_compress_text'),
   reasoningEffort,
   userKey,
-  teamId
+  teamId,
+  checkIsStopping,
+  signal
 }: {
   content: string;
   model: LLMModelDataType;
@@ -809,11 +821,14 @@ export const compressLargeContent = async ({
   reasoningEffort?: CreateLLMResponseProps['body']['reasoning_effort'];
   userKey?: OpenaiAccountType;
   teamId: string;
+  checkIsStopping?: CreateLLMResponseProps['isAborted'];
+  signal?: AbortSignal;
 }): Promise<{
   compressed: string;
   usage?: ChatNodeUsageType;
   requestIds?: string[];
 }> => {
+  const isStopped = () => isStopRequested({ stopSignal: signal, checkIsStopping });
   type CompressUsageType = {
     inputTokens: number;
     outputTokens: number;
@@ -842,6 +857,19 @@ export const compressLargeContent = async ({
       usage: CompressUsageType;
     }> {
       const { chunk, model, chunkTokenLimit, chunkIndex } = params;
+      if (isStopped()) {
+        return {
+          compressed: chunk,
+          usage: {
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            totalPoints: 0,
+            requestIds: []
+          }
+        };
+      }
 
       const compressPrompt = await getCompressLargeContentPrompt();
       const userPrompt = await getCompressLargeContentUserPrompt({
@@ -857,8 +885,10 @@ export const compressLargeContent = async ({
         }
       );
 
-      const { answerText, usage, requestId } = await createLLMResponse({
+      const { answerText, usage, requestId, finish_reason } = await createLLMResponse({
         throwError: false,
+        isAborted: checkIsStopping,
+        signal,
         userKey,
         teamId,
         saveLLMResponseRecord: false,
@@ -895,6 +925,13 @@ export const compressLargeContent = async ({
         totalPoints,
         requestIds: [requestId]
       };
+
+      if (finish_reason === 'close' || isStopped()) {
+        return {
+          compressed: chunk,
+          usage: chunkUsage
+        };
+      }
 
       if (!answerText) {
         logger.warn('Chunk compression failed', {
@@ -948,6 +985,7 @@ export const compressLargeContent = async ({
     };
 
     const compressedChunks = await batchRun(chunks, async (chunk, index) => {
+      if (isStopped()) return chunk;
       const result = await compressSingleChunk({
         chunk,
         model,
@@ -963,6 +1001,13 @@ export const compressLargeContent = async ({
 
       return result.compressed;
     });
+
+    if (isStopped()) {
+      return {
+        compressed: content,
+        usage
+      };
+    }
 
     let merged = compressedChunks.join('\n\n');
 
@@ -988,6 +1033,12 @@ export const compressLargeContent = async ({
 
       let needsDeterministicTruncate = false;
       for (let round = 0; round < MERGED_COMPRESSION_MAX_ROUNDS; round++) {
+        if (isStopped()) {
+          return {
+            compressed: content,
+            usage
+          };
+        }
         const previousMergedLength = merged.length;
         const result = await compressSingleChunk({
           chunk: merged,
@@ -1002,6 +1053,13 @@ export const compressLargeContent = async ({
         usage.cacheCreationTokens += result.usage.cacheCreationTokens;
         usage.totalPoints += result.usage.totalPoints;
         usage.requestIds.push(...result.usage.requestIds);
+
+        if (isStopped()) {
+          return {
+            compressed: content,
+            usage
+          };
+        }
 
         merged = result.compressed;
         finalTokens = await countPromptTokens(merged);
@@ -1054,7 +1112,7 @@ export const compressLargeContent = async ({
   // 使用准确的 token 统计；已在结果预算内时，不需要压缩。
   let currentTokens = await countPromptTokens(content);
 
-  if (currentTokens <= effectiveCompressedTokenLimit) {
+  if (currentTokens <= effectiveCompressedTokenLimit || isStopped()) {
     return {
       compressed: content
     };
@@ -1068,7 +1126,7 @@ export const compressLargeContent = async ({
   content = content.replace(/\b[a-zA-Z0-9+\/]{100,}={0,2}\b/g, '[BASE64_DATA]');
 
   currentTokens = await countPromptTokens(content);
-  if (currentTokens <= effectiveCompressedTokenLimit) {
+  if (currentTokens <= effectiveCompressedTokenLimit || isStopped()) {
     return {
       compressed: content.trim()
     };
@@ -1101,7 +1159,7 @@ export const compressLargeContent = async ({
   content = content.replace(/\n{3,}/g, '\n\n');
 
   currentTokens = await countPromptTokens(content);
-  if (currentTokens <= effectiveCompressedTokenLimit) {
+  if (currentTokens <= effectiveCompressedTokenLimit || isStopped()) {
     return {
       compressed: content.trim()
     };
@@ -1120,19 +1178,27 @@ export const compressLargeContent = async ({
       compressedTokenLimit: effectiveCompressedTokenLimit,
       model
     });
+    const hasUsage =
+      result.usage.inputTokens > 0 ||
+      result.usage.outputTokens > 0 ||
+      result.usage.requestIds.length > 0;
     // 格式化为 ChatNodeUsageType
     return {
       compressed: result.compressed.trim(),
-      usage: {
-        moduleName,
-        modelId: model.modelId,
-        totalPoints: result.usage.totalPoints,
-        inputTokens: result.usage.inputTokens,
-        outputTokens: result.usage.outputTokens,
-        cacheReadTokens: result.usage.cacheReadTokens,
-        cacheCreationTokens: result.usage.cacheCreationTokens
-      },
-      requestIds: result.usage.requestIds
+      ...(hasUsage
+        ? {
+            usage: {
+              moduleName,
+              modelId: model.modelId,
+              totalPoints: result.usage.totalPoints,
+              inputTokens: result.usage.inputTokens,
+              outputTokens: result.usage.outputTokens,
+              cacheReadTokens: result.usage.cacheReadTokens,
+              cacheCreationTokens: result.usage.cacheCreationTokens
+            },
+            requestIds: result.usage.requestIds
+          }
+        : {})
     };
   } catch (error) {
     logger.error('Chunk compression failed, returning cleaned content without LLM compression', {
@@ -1152,19 +1218,24 @@ export const compressToolResponse = async ({
   model,
   reasoningEffort,
   userKey,
-  teamId
+  teamId,
+  checkIsStopping,
+  signal
 }: {
   response: string;
   model: LLMModelDataType;
   reasoningEffort?: CreateLLMResponseProps['body']['reasoning_effort'];
   userKey?: OpenaiAccountType;
   teamId: string;
+  checkIsStopping?: CreateLLMResponseProps['isAborted'];
+  signal?: AbortSignal;
 }): Promise<{
   compressed: string;
   usage?: ChatNodeUsageType;
   requestIds?: string[];
 }> => {
-  if (!response) {
+  const isStopped = () => isStopRequested({ stopSignal: signal, checkIsStopping });
+  if (!response || isStopped()) {
     return {
       compressed: response
     };
@@ -1177,7 +1248,7 @@ export const compressToolResponse = async ({
     });
 
   // 不超过 20% context 的工具结果直接发给模型，保持原始结构和可读性。
-  if (responseTokens <= directReturnTokenLimit) {
+  if (responseTokens <= directReturnTokenLimit || isStopped()) {
     return {
       compressed: response
     };
@@ -1190,7 +1261,7 @@ export const compressToolResponse = async ({
   const lightProcessedTokens = await countPromptTokens(lightProcessedResponse);
 
   // 大于 20% context 的工具结果先做本地精简；精简后不超过 50% context 则不进入 LLM 压缩。
-  if (lightProcessedTokens <= lightProcessTokenLimit) {
+  if (lightProcessedTokens <= lightProcessTokenLimit || isStopped()) {
     return {
       compressed: lightProcessedResponse
     };
@@ -1204,8 +1275,14 @@ export const compressToolResponse = async ({
     moduleName: i18nT('account_usage:tool_response_compress'),
     reasoningEffort,
     userKey,
-    teamId
+    teamId,
+    checkIsStopping,
+    signal
   });
+
+  if (isStopped()) {
+    return result;
+  }
 
   const compressedTokens = await countPromptTokens(result.compressed);
   if (compressedTokens > llmCompressedTokenLimit) {

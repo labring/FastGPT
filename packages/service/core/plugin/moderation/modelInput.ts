@@ -23,10 +23,13 @@ export type CheckModelContextModerationParams = {
   includeLastUserMessage?: boolean;
   /** 业务上下文 */
   context?: CheckContentByPolicyParams['context'];
+  /** 主动停止信号；触发后立即中止上下文审核 */
+  signal?: AbortSignal;
 };
 
 export type CheckModelContextModerationResult = {
   isBlocked: boolean;
+  aborted?: boolean;
   blockErrorMessage?: string;
 };
 
@@ -42,8 +45,12 @@ export const checkModelContextModeration = async ({
   systemPrompt,
   extraUserText,
   includeLastUserMessage = true,
-  context
+  context,
+  signal
 }: CheckModelContextModerationParams): Promise<CheckModelContextModerationResult> => {
+  if (signal?.aborted) {
+    return { isBlocked: false, aborted: true };
+  }
   const extractMessageText = (message?: ChatCompletionMessageParam): string => {
     if (!message) return '';
     if (typeof message.content === 'string') {
@@ -87,8 +94,13 @@ export const checkModelContextModeration = async ({
     text: contextText,
     stage: ModerationStageEnum.modelInput,
     targetField: 'modelContext',
-    context
+    context,
+    signal
   });
+
+  if (res.aborted || signal?.aborted) {
+    return { isBlocked: false, aborted: true };
+  }
 
   if (res.action === ModerationActionEnum.block) {
     ensureNodeModerationRecord(res, {
@@ -114,14 +126,18 @@ export const checkModelContextModeration = async ({
  */
 export const checkToolResultModeration = async ({
   response,
-  context
+  context,
+  signal
 }: {
   response?: string;
   context?: CheckContentByPolicyParams['context'];
+  signal?: AbortSignal;
 }): Promise<string> => {
+  if (signal?.aborted) return '';
   if (!response?.trim()) return response ?? '';
 
   const policy = await getModerationPolicy();
+  if (signal?.aborted) return '';
   const stage =
     policy.enabled && !policy.hooks.modelInput && policy.hooks.finalOutput
       ? ModerationStageEnum.output
@@ -133,8 +149,13 @@ export const checkToolResultModeration = async ({
     targetField: 'toolResult',
     actionOnBlock: ModerationActionEnum.replace,
     policy,
-    context
+    context,
+    signal
   });
+
+  if (res.aborted || signal?.aborted) {
+    return '';
+  }
 
   if (res.action !== ModerationActionEnum.pass) {
     ensureNodeModerationRecord(res, {

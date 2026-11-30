@@ -2,6 +2,8 @@ import type { SplitProps, SplitResponse } from '../common/string/textSplitter';
 import { getWorkerController, WorkerNameEnum } from './utils';
 import type { ReadFileResponse } from './readFile/type';
 import { isTestEnv } from '@fastgpt/global/common/system/constants';
+import { getAbortError, throwIfAborted } from '@fastgpt/global/common/system/utils';
+import { raceWithAbortSignal } from '../common/system/abort';
 import { uploadImage2S3Bucket } from '../common/s3/utils';
 import { createOpaqueS3Filename } from '../common/s3/opaqueKey';
 import { normalizeMimeType, resolveMimeExtension, resolveMimeType } from '../common/s3/utils/mime';
@@ -123,11 +125,17 @@ const createUploadFileHandler = (imageKeyOptions?: ReadFileWorkerProps['imageKey
  */
 export const readRawContentFromSource = ({
   source,
-  imageKeyOptions
+  imageKeyOptions,
+  signal: callerSignal
 }: {
   source: FileSource;
   imageKeyOptions?: ReadFileWorkerProps['imageKeyOptions'];
+  signal?: AbortSignal;
 }) => {
+  if (callerSignal?.aborted) {
+    return Promise.reject(getAbortError(callerSignal));
+  }
+
   const initialExtension = resolveFileSourceDeclaredExtension(source.metadata);
   const initialResourceBytes = (() => {
     if (source.kind === 's3') {
@@ -148,7 +156,7 @@ export const readRawContentFromSource = ({
       : getUnknownFileParseBaseMemoryBytes();
   })();
 
-  return getReadFileWorker().run(
+  const runPromise = getReadFileWorker().run(
     {
       extension: initialExtension,
       encoding: source.metadata.encoding ?? '',
@@ -160,9 +168,14 @@ export const readRawContentFromSource = ({
     undefined,
     {
       uploadFile: createUploadFileHandler(imageKeyOptions),
-      loadFile: async (controller, signal) => {
+      loadFile: async (controller, workerSignal) => {
+        // 同时监听 worker 超时信号与调用方停止信号，用户停止时可立即中止远端/S3 下载并释放 worker。
+        const effectiveSignal = callerSignal
+          ? AbortSignal.any([workerSignal, callerSignal])
+          : workerSignal;
+        throwIfAborted(effectiveSignal);
         const materialized = await source.materialize({
-          signal,
+          signal: effectiveSignal,
           onReadBytes:
             source.kind === 'externalHttp'
               ? (readBytes) => {
@@ -215,6 +228,18 @@ export const readRawContentFromSource = ({
       }
     }
   );
+
+  if (!callerSignal) {
+    return runPromise;
+  }
+
+  // 下载完成后进入 worker 排队/线程解析阶段仍需响应调用方停止，及时脱钩并托管后台迟到拒绝。
+  return raceWithAbortSignal(runPromise, callerSignal).then((result) => {
+    if (result.aborted) {
+      throw getAbortError(callerSignal);
+    }
+    return result.value;
+  });
 };
 
 export const readRawContentFromBuffer = (props: {
