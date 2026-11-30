@@ -1,0 +1,168 @@
+# FastGPT Java SDK
+
+Official **FastGPT System OpenAPI Java 17 SDK** (`cn.fastgpt:fastgpt-sdk`), generated from FastGPT's OpenAPI Intermediate Representation (IR) with idiomatic synchronous (`FastGPTClient`) and asynchronous (`FastGPTAsyncClient`) APIs built directly on JDK `java.net.http.HttpClient`.
+
+## Requirements
+
+- **Java 17+** (LTS baseline)
+- Minimal runtime dependencies: `com.fasterxml.jackson.core:jackson-databind` (`2.18.3`) and `org.slf4j:slf4j-api` (`2.0.16`)
+
+## Installation
+
+### Gradle (Kotlin DSL)
+
+```kotlin
+dependencies {
+  implementation("cn.fastgpt:fastgpt-sdk:0.1.0-beta.1")
+}
+```
+
+### Maven
+
+```xml
+<dependency>
+  <groupId>cn.fastgpt</groupId>
+  <artifactId>fastgpt-sdk</artifactId>
+  <version>0.1.0-beta.1</version>
+</dependency>
+```
+
+## Quick Start
+
+### Synchronous Client & Chat Completions
+
+```java
+import cn.fastgpt.sdk.FastGPTClient;
+import cn.fastgpt.sdk.generated.models.ChatCompletionsV2Params;
+import cn.fastgpt.sdk.generated.models.ChatMessage;
+import java.util.List;
+
+try (FastGPTClient client = FastGPTClient.builder()
+    .baseUrl("https://cloud.fastgpt.cn/api")
+    .apiKey(System.getenv("FASTGPT_API_KEY"))
+    .defaultAppId("your-app-id")
+    .build()) {
+  var res = client.chat().completionsV2(
+      ChatCompletionsV2Params.builder()
+          .chatId("session-1")
+          .messages(List.of(ChatMessage.user("Summarize FastGPT workflow architecture.")))
+          .build());
+  System.out.println(res.choices().get(0).message().content().text());
+}
+```
+
+### Asynchronous Client (`CompletableFuture`)
+
+```java
+import cn.fastgpt.sdk.FastGPTAsyncClient;
+
+try (FastGPTAsyncClient client = FastGPTAsyncClient.builder()
+    .apiKey(System.getenv("FASTGPT_API_KEY"))
+    .build()) {
+  client.models().list().thenAccept(res -> System.out.println(res.models().size())).join();
+}
+```
+
+### SSE Streaming & Interactive Workflow Resumption
+
+```java
+import cn.fastgpt.sdk.interactive.ReplyUserSelectParams;
+import cn.fastgpt.sdk.sse.ChatSseEvent;
+import cn.fastgpt.sdk.sse.ChatStream;
+
+try (ChatStream stream = client.chat().completionsV2Stream(params)) {
+  for (ChatSseEvent event : stream) {
+    if (event instanceof ChatSseEvent.Answer ans) {
+      System.out.print(ans.textDelta());
+    }
+  }
+  var summary = stream.finalResult();
+  if (client.chat().interactive().isInteractivePending(summary)) {
+    var prompt = client.chat().interactive().unwrapInteractive(summary.interactive());
+    if (prompt.isUserSelect()) {
+      var resumed = client.chat().interactive().replyUserSelect(
+          ReplyUserSelectParams.builder()
+              .chatId("session-1")
+              .value(prompt.userSelect().userSelectOptions().get(0).value())
+              .build());
+      System.out.println(resumed.choices().get(0).message().content().text());
+    }
+  }
+}
+```
+
+### Auto-Pagination (Offset & Cursor)
+
+```java
+import cn.fastgpt.sdk.generated.models.AppsLogsSearchParams;
+import cn.fastgpt.sdk.generated.models.DatasetsListParams;
+import cn.fastgpt.sdk.pagination.PagerOptions;
+
+for (var ds : client.datasets().listAutoPaging(
+    DatasetsListParams.builder().build(),
+    PagerOptions.builder().pageSize(20).maxItems(100).build())) {
+  System.out.println(ds.name());
+}
+
+client.apps().logs().searchAutoPaging(
+    AppsLogsSearchParams.builder().dateStart("2026-01-01").dateEnd("2026-01-31").build())
+    .stream()
+    .forEach(log -> System.out.println(log.title()));
+```
+
+### Multipart Uploads & Binary Downloads
+
+```java
+import cn.fastgpt.sdk.BinaryStream;
+import cn.fastgpt.sdk.FileUpload;
+import cn.fastgpt.sdk.generated.models.DatasetsCollectionsBatchDownloadParams;
+import cn.fastgpt.sdk.generated.models.DatasetsCollectionsCreateByLocalFileParams;
+import java.nio.file.Path;
+import java.util.List;
+
+var uploaded = client.datasets().collections().createByLocalFile(
+    DatasetsCollectionsCreateByLocalFileParams.builder()
+        .datasetId("ds_1")
+        .file(FileUpload.ofPath(Path.of("docs/guide.md")))
+        .parentIdNull() // explicit JSON null
+        .build());
+
+try (BinaryStream archive = client.datasets().collections().batchDownload(
+    DatasetsCollectionsBatchDownloadParams.builder()
+        .ticket("download-ticket-123")
+        .build())) {
+  archive.writeTo(Path.of("export.zip"));
+}
+```
+
+### Error Handling & Secret Redaction
+
+All SDK failures extend `cn.fastgpt.sdk.errors.FastGPTException` (`RuntimeException`) with redacted URLs, messages, and cause chains:
+- `FastGPTAuthException` (`401` / `403` / missing API key)
+- `FastGPTBadRequestException` (`400` / `422`)
+- `FastGPTNotFoundException` (`404`)
+- `FastGPTConflictException` (`409`, including `ChatGeneratingConflictData`)
+- `FastGPTRateLimitException` (`429`)
+- `FastGPTServerException` (`5xx`)
+- `FastGPTTimeoutException` / `FastGPTNetworkException` / `FastGPTAbortedException`
+
+## Development & Publishing (Maven Central)
+
+```bash
+# Regenerate IR & TS / Python / Go / Java generated files from repo root
+pnpm sdk:gen
+
+# Verify zero drift across all languages
+pnpm sdk:check
+
+# Build, test, generate Javadoc, and publish locally (~/.m2)
+cd sdk/java
+./gradlew clean check javadoc publishToMavenLocal
+
+# Publish directly to Sonatype Maven Central Portal (requires signing + portal secrets)
+./gradlew publishAllPublicationsToMavenCentralRepository --no-daemon
+```
+
+Required CI / Release Secrets for Maven Central (`CENTRAL_PORTAL`):
+- `ORG_GRADLE_PROJECT_mavenCentralUsername` / `ORG_GRADLE_PROJECT_mavenCentralPassword`
+- `ORG_GRADLE_PROJECT_signingInMemoryKey` / `ORG_GRADLE_PROJECT_signingInMemoryKeyPassword` (and optional `ORG_GRADLE_PROJECT_signingInMemoryKeyId`)

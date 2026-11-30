@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { buildSdkIrDocument } from '../src/buildIr';
 import { emitGoModelsFile, emitGoResourcesFile } from '../src/goEmitter';
 import { checkSdkArtifactsDrift } from '../src/index';
+import { emitJavaFiles } from '../src/javaEmitter';
 import {
   emitPythonModelsFile,
   emitPythonResourcesFile,
@@ -363,7 +364,47 @@ describe('OpenAPI to SDK IR Compiler & Artifacts Drift', () => {
     expect(modelsGo).toContain('RawJSON json.RawMessage `json:"-"`');
   });
 
-  it('keeps committed SDK IR and generated TypeScript/Python/Go sources 100% drift-free', async () => {
+  it('emits complete Java 17 models, OperationSpecs, and sync/async resources matching IR contracts', () => {
+    const javaFiles = emitJavaFiles(ir);
+    const specsJava = javaFiles['resources/OperationSpecs.java'] ?? '';
+    expect(specsJava).toContain('public final class OperationSpecs');
+    expect(specsJava).toContain('DATASETS_COLLECTIONS_BATCH_DOWNLOAD');
+    expect(specsJava).toMatch(/DATASETS_COLLECTIONS_BATCH_DOWNLOAD[\s\S]*?false,\s*"file"\);/);
+
+    const expectedJavaResources = [
+      'AppsResource',
+      'AppsLogsResource',
+      'ChatResource',
+      'ChatFeedbacksResource',
+      'ChatHistoriesResource',
+      'ChatRecordsResource',
+      'DatasetsResource',
+      'DatasetsCollectionsResource',
+      'DatasetsDataResource',
+      'ModelsResource'
+    ];
+    for (const resName of expectedJavaResources) {
+      expect(javaFiles[`resources/${resName}.java`]).toBeDefined();
+      expect(javaFiles[`resources/Async${resName}.java`]).toBeDefined();
+    }
+
+    const chatResJava = javaFiles['resources/ChatResource.java'] ?? '';
+    expect(chatResJava).toContain('public ChatCompletionsV2Res completionsV2(');
+    expect(chatResJava).toContain('public ChatStream completionsV2Stream(');
+    expect(chatResJava).toContain('Map.of("stream", Boolean.FALSE)');
+    expect(chatResJava).toContain('Map.of("stream", Boolean.TRUE)');
+
+    const deleteParamsJava = javaFiles['models/DatasetsCollectionsDeleteParams.java'] ?? '';
+    expect(deleteParamsJava).toContain('public sealed interface DatasetsCollectionsDeleteParams');
+    expect(deleteParamsJava).toContain('static ById byId(');
+
+    const createLocalFileJava =
+      javaFiles['models/DatasetsCollectionsCreateByLocalFileParams.java'] ?? '';
+    expect(createLocalFileJava).toContain('implements MultipartPayloadSource');
+    expect(createLocalFileJava).toContain('JsonField<');
+  });
+
+  it('keeps committed SDK IR and generated TypeScript/Python/Go/Java sources 100% drift-free', async () => {
     const { driftedFiles } = await checkSdkArtifactsDrift(ir);
     expect(driftedFiles).toEqual([]);
   });
