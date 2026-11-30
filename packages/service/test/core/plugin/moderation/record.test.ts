@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   ModerationActionEnum,
   ModerationStageEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
-import { moderationRecordService } from '../../../../core/plugin/moderation/record/service';
+import {
+  ModerationRecordService,
+  moderationRecordService
+} from '../../../../core/plugin/moderation/record/service';
 
 describe('moderationRecordService (MongoDB integration)', () => {
   afterEach(() => {
@@ -79,26 +82,38 @@ describe('moderationRecordService (MongoDB integration)', () => {
         list: []
       });
 
-      const logDbSession = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: {}
-      }).session;
+      await runInTransaction(
+        async (logTx) => {
+          let strictErr: unknown;
+          try {
+            await moderationRecordService.createRecord({
+              data: {
+                teamId: 'team_log_session_strict',
+                stage: ModerationStageEnum.output,
+                content: 'log session strict text',
+                verdict: 'block',
+                keywords: [],
+                hits: [],
+                actionTaken: ModerationActionEnum.block
+              },
+              tx: logTx
+            });
+          } catch (error) {
+            strictErr = error;
+          }
 
-      await expect(
-        moderationRecordService.createRecord({
-          data: {
-            teamId: 'team_log_session_strict',
-            stage: ModerationStageEnum.output,
-            content: 'log session strict text',
-            verdict: 'block',
-            keywords: [],
-            hits: [],
-            actionTaken: ModerationActionEnum.block
-          },
-          tx: logDbSession
-        })
-      ).rejects.toThrow(DbConfigurationError);
+          expect(strictErr).toBeInstanceOf(DbConfigurationError);
+          expect((strictErr as Error).message).toMatch(/DbSession datasource mismatch/);
+        },
+        { datasource: 'log' }
+      );
+
+      expect(
+        await moderationRecordService.findRecords({ teamId: 'team_log_session_strict' })
+      ).toEqual({
+        total: 0,
+        list: []
+      });
     });
   });
 
@@ -142,26 +157,35 @@ describe('moderationRecordService (MongoDB integration)', () => {
         })
       ).resolves.toBeUndefined();
 
-      const logDbSession = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: {}
-      }).session;
+      const loggerError = vi.fn();
+      const serviceWithSpyLogger = new ModerationRecordService({
+        logger: { error: loggerError }
+      });
 
-      await expect(
-        moderationRecordService.recordEventSilently({
-          data: {
-            teamId: 'team_log_session_silent',
-            stage: ModerationStageEnum.output,
-            content: 'log session silent text',
-            verdict: 'block',
-            keywords: [],
-            hits: [],
-            actionTaken: ModerationActionEnum.block
-          },
-          tx: logDbSession
-        })
-      ).resolves.toBeUndefined();
+      await runInTransaction(
+        async (logTx) => {
+          await expect(
+            serviceWithSpyLogger.recordEventSilently({
+              data: {
+                teamId: 'team_log_session_silent',
+                stage: ModerationStageEnum.output,
+                content: 'log session silent text',
+                verdict: 'block',
+                keywords: [],
+                hits: [],
+                actionTaken: ModerationActionEnum.block
+              },
+              tx: logTx
+            })
+          ).resolves.toBeUndefined();
+        },
+        { datasource: 'log' }
+      );
+
+      expect(loggerError).toHaveBeenCalledTimes(1);
+      const loggedError = loggerError.mock.calls[0]?.[1]?.error;
+      expect(loggedError).toBeInstanceOf(DbConfigurationError);
+      expect((loggedError as Error).message).toMatch(/DbSession datasource mismatch/);
 
       expect(
         await moderationRecordService.findRecords({ teamId: 'team_log_session_silent' })
