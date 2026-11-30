@@ -1,0 +1,77 @@
+---
+title: AssetFeed Integration Example
+description: Configure AssetFeed embedding and rerank models in a self-hosted FastGPT deployment with a custom request URL.
+---
+
+[AssetFeed](https://assetfeed.com/models) provides an embedding model and a rerank model through an API. The [embedding model](https://assetfeed.com/models/embeddings) accepts OpenAI-format embedding requests, and the [rerank model](https://assetfeed.com/models/reranker) accepts Cohere-style rerank requests, which is the format FastGPT sends to its `/rerank` path.
+
+Before reading this guide, make sure you've read the [Model Configuration Guide](/en/self-host/config/model/intro).
+
+## 1. Get an API Key
+
+1. Visit [AssetFeed](https://assetfeed.com) and sign in.
+2. Create an API key on the [API keys page](https://assetfeed.com/api-keys) and store it securely. Plans are listed on the [pricing page](https://assetfeed.com/pricing).
+
+Requests use the header `Authorization: Bearer <API key>`.
+
+Embedding and reranker requests are covered by the inference data policy (https://assetfeed.com/inference-data-policy): requests paid for with free-plan credits may be stored for up to 24 months and used to train AssetFeed models.
+
+## 2. Models
+
+| Model ID                        | Type      | Endpoint                                             | Limits                                                                                                                      |
+| ------------------------------- | --------- | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `assetfeed/assetfeed-embed-v1`  | Embedding | `https://api.assetfeed.com/api/v1/models/embeddings` | Dimensions 1024, 512 or 256. Up to 64 inputs per request. Queries are truncated at 512 tokens and documents at 1024 tokens. |
+| `assetfeed/assetfeed-rerank-v1` | Rerank    | `https://api.assetfeed.com/api/v1/models/rerank`     | Up to 100 documents per request, each truncated at 4096 tokens.                                                             |
+
+These endpoints do not end in `/v1/embeddings`, so they cannot be set as the Proxy URL of an OpenAI-type channel. Set each model's custom request URL and key instead, which bypasses the model channel (see "Custom Request URL / Key" in the [Model Configuration Guide](/en/self-host/config/model/intro)).
+
+## 3. Add the Models
+
+In `Model Configuration`, click `Configuration File` and add the two entries to the model array. Replace `<API key>` with your key. Confirming replaces the entire current configuration, so keep the models you already use.
+
+```json
+[
+  {
+    "scope": "system",
+    "type": "embedding",
+    "provider": "Other",
+    "model": "assetfeed/assetfeed-embed-v1",
+    "name": "assetfeed-embed-v1",
+    "isActive": true,
+    "requestUrl": "https://api.assetfeed.com/api/v1/models/embeddings",
+    "requestAuth": "<API key>",
+    "pricing": { "unitPrice": 0 },
+    "config": {
+      "defaultToken": 512,
+      "maxToken": 1024,
+      "batchSize": 64,
+      "dbConfig": { "input_type": "document" },
+      "queryConfig": { "input_type": "query" }
+    }
+  },
+  {
+    "scope": "system",
+    "type": "rerank",
+    "provider": "Other",
+    "model": "assetfeed/assetfeed-rerank-v1",
+    "name": "assetfeed-rerank-v1",
+    "isActive": true,
+    "requestUrl": "https://api.assetfeed.com/api/v1/models/rerank",
+    "requestAuth": "<API key>",
+    "pricing": { "unitPrice": 0 },
+    "config": {
+      "maxToken": 4096
+    }
+  }
+]
+```
+
+Notes:
+
+- The embedding model returns 1024 dimensions by default. FastGPT stores vectors with a fixed size of 1536 and pads shorter vectors with zeros, so keep the default dimension and do not set `dimensions` in `defaultConfig`.
+- `input_type` is `document` when text is indexed and `query` when it is searched. The model truncates queries at 512 tokens and documents at 1024 tokens, so `maxToken` is set to 1024.
+- `maxToken` of the rerank model is the token budget FastGPT uses to split long documents before sending them. The model truncates each document at 4096 tokens and accepts up to 100 documents per request.
+
+## 4. Test Models
+
+On the model list, click the test button next to each model to send a test request and confirm the key and URL are accepted. The same models can be tried in the browser on the [AssetFeed models page](https://assetfeed.com/models), and the request formats are described in the [embeddings API](https://assetfeed.com/models/embeddings/api) and [reranker API](https://assetfeed.com/models/reranker/api) docs.

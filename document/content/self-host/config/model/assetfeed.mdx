@@ -1,0 +1,77 @@
+---
+title: AssetFeed 接入示例
+description: '在 FastGPT 自部署环境中通过自定义请求地址接入 AssetFeed 的向量和重排模型。'
+---
+
+[AssetFeed](https://assetfeed.com/models) 通过 API 提供一个向量模型和一个重排模型。[向量模型](https://assetfeed.com/models/embeddings)接受 OpenAI 格式的向量请求，[重排模型](https://assetfeed.com/models/reranker)接受 Cohere 风格的重排请求，与 FastGPT 发往 `/rerank` 路径的请求格式一致。
+
+在阅读该章之前，请先确保你阅读了[模型配置说明](/zh-CN/self-host/config/model/intro)。
+
+## 1. 获取 API Key
+
+1. 访问 [AssetFeed](https://assetfeed.com) 并登录。
+2. 在 [API Keys 页面](https://assetfeed.com/api-keys) 创建密钥，并妥善保存。套餐见[价格页面](https://assetfeed.com/pricing)。
+
+请求使用请求头 `Authorization: Bearer <API Key>`。
+
+嵌入和重排序请求受推理数据政策（https://assetfeed.com/inference-data-policy）约束：使用免费套餐额度的请求可能会被保存，最长 24 个月，并用于训练 AssetFeed 模型。
+
+## 2. 模型
+
+| 模型 ID                         | 类型 | 请求地址                                             | 限制                                                                                         |
+| ------------------------------- | ---- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `assetfeed/assetfeed-embed-v1`  | 向量 | `https://api.assetfeed.com/api/v1/models/embeddings` | 维度 1024、512 或 256。每次请求最多 64 条输入。查询截断为 512 token，文档截断为 1024 token。 |
+| `assetfeed/assetfeed-rerank-v1` | 重排 | `https://api.assetfeed.com/api/v1/models/rerank`     | 每次请求最多 100 个文档，每个文档截断为 4096 token。                                         |
+
+这两个地址不以 `/v1/embeddings` 结尾，因此不能填入 OpenAI 类型渠道的代理地址。请改为在每个模型上设置自定义请求地址和 Key，这会绕过模型渠道（见[模型配置说明](/zh-CN/self-host/config/model/intro)中的“自定义请求地址/Key”）。
+
+## 3. 添加模型
+
+在`模型配置`中点击`配置文件`，把下面两项加入模型数组，并把 `<API Key>` 替换为你的密钥。确认后会替换整个当前配置，请保留已在使用的模型。
+
+```json
+[
+  {
+    "scope": "system",
+    "type": "embedding",
+    "provider": "Other",
+    "model": "assetfeed/assetfeed-embed-v1",
+    "name": "assetfeed-embed-v1",
+    "isActive": true,
+    "requestUrl": "https://api.assetfeed.com/api/v1/models/embeddings",
+    "requestAuth": "<API Key>",
+    "pricing": { "unitPrice": 0 },
+    "config": {
+      "defaultToken": 512,
+      "maxToken": 1024,
+      "batchSize": 64,
+      "dbConfig": { "input_type": "document" },
+      "queryConfig": { "input_type": "query" }
+    }
+  },
+  {
+    "scope": "system",
+    "type": "rerank",
+    "provider": "Other",
+    "model": "assetfeed/assetfeed-rerank-v1",
+    "name": "assetfeed-rerank-v1",
+    "isActive": true,
+    "requestUrl": "https://api.assetfeed.com/api/v1/models/rerank",
+    "requestAuth": "<API Key>",
+    "pricing": { "unitPrice": 0 },
+    "config": {
+      "maxToken": 4096
+    }
+  }
+]
+```
+
+说明：
+
+- 向量模型默认返回 1024 维。FastGPT 以固定 1536 维存储向量，较短的向量会补零，因此请保持默认维度，不要在 `defaultConfig` 中设置 `dimensions`。
+- 索引文本时 `input_type` 为 `document`，检索时为 `query`。模型把查询截断为 512 token、文档截断为 1024 token，因此 `maxToken` 设为 1024。
+- 重排模型的 `maxToken` 是 FastGPT 发送前拆分长文档所用的 token 预算。模型把每个文档截断为 4096 token，每次请求最多接受 100 个文档。
+
+## 4. 测试模型
+
+在模型列表中点击每个模型旁的测试按钮，发送测试请求，确认 Key 和地址可用。也可以在 [AssetFeed 模型页面](https://assetfeed.com/models)的浏览器中试用这些模型，请求格式见[向量 API](https://assetfeed.com/models/embeddings/api)和[重排 API](https://assetfeed.com/models/reranker/api)文档。
