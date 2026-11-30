@@ -77,9 +77,6 @@ const createMockRepo = () => {
     )
   );
   const touchLeases = vi.fn<S3DownloadAliasRepository['touchLeases']>(async () => undefined);
-  const touchPurgeAtByAliasKey = vi.fn<S3DownloadAliasRepository['touchPurgeAtByAliasKey']>(
-    async () => true
-  );
   const disableByAliasId = vi.fn<S3DownloadAliasRepository['disableByAliasId']>(async () => true);
   const deleteByObject = vi.fn<S3DownloadAliasRepository['deleteByObject']>(async () => 0);
   const deleteByObjects = vi.fn<S3DownloadAliasRepository['deleteByObjects']>(async () => 0);
@@ -96,7 +93,6 @@ const createMockRepo = () => {
     create,
     createMany,
     touchLeases,
-    touchPurgeAtByAliasKey,
     disableByAliasId,
     deleteByObject,
     deleteByObjects,
@@ -113,7 +109,6 @@ const createMockRepo = () => {
     create,
     createMany,
     touchLeases,
-    touchPurgeAtByAliasKey,
     disableByAliasId,
     deleteByObject,
     deleteByObjects,
@@ -269,32 +264,6 @@ describe('S3DownloadAliasService (DI unit tests)', () => {
     const leaseItems = [{ aliasId: 'alias-1', purgeAt, lastIssuedAt: fixedNow }];
     await service.touchLeases({ items: leaseItems, tx: fakeTx });
     expect(mocks.touchLeases).toHaveBeenCalledWith({ items: leaseItems, tx: fakeTx });
-
-    expect(
-      await service.touchPurgeAtByAliasKey({
-        aliasKey: 'k1'.padEnd(64, '0'),
-        purgeAt,
-        tx: fakeTx
-      })
-    ).toBe(true);
-    expect(mocks.touchPurgeAtByAliasKey).toHaveBeenCalledWith({
-      aliasKey: 'k1'.padEnd(64, '0'),
-      purgeAt,
-      now: fixedNow,
-      tx: fakeTx
-    });
-
-    await service.touchPurgeAtByAliasKey({
-      aliasKey: 'k1'.padEnd(64, '0'),
-      purgeAt,
-      now: explicitTime
-    });
-    expect(mocks.touchPurgeAtByAliasKey).toHaveBeenLastCalledWith({
-      aliasKey: 'k1'.padEnd(64, '0'),
-      purgeAt,
-      now: explicitTime,
-      tx: undefined
-    });
 
     expect(await service.disableByAliasId({ aliasId: 'alias-1', tx: fakeTx })).toBe(true);
     expect(mocks.disableByAliasId).toHaveBeenCalledWith({

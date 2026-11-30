@@ -16,7 +16,7 @@ import {
   createMongoTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { S3DownloadAliasRepoToken } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo';
 import {
   DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
@@ -81,6 +81,28 @@ const collectWinningPlanStages = (explain: z.infer<typeof ExplainStatsSchema>) =
   collectExplainStages(
     explain.queryPlanner.winningPlan.queryPlan ?? explain.queryPlanner.winningPlan
   );
+
+/** 兼容 MongoDB 6/7 `IXSCAN` 与 MongoDB 8.0 唯一索引单行快速路径 `EXPRESS_IXSCAN`。 */
+const isIndexScanStage = (
+  stage: { stage: string; indexName?: string },
+  indexName: string
+): boolean =>
+  (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') && stage.indexName === indexName;
+
+const S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION = {
+  _id: 1,
+  aliasId: 1,
+  aliasKey: 1,
+  bucketName: 1,
+  objectKey: 1,
+  filename: 1,
+  responseContentType: 1,
+  createTime: 1,
+  updateTime: 1,
+  lastIssuedAt: 1,
+  purgeAt: 1,
+  disabledAt: 1
+} as const;
 
 const makeAliasKey = (seed: string) => seed.padEnd(64, '0').slice(0, 64);
 
@@ -872,28 +894,6 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
         expect(afterTouch2?.purgeAt).toEqual(t0);
         expect(afterTouch2?.lastIssuedAt).toEqual(reissuedAt);
 
-        expect(
-          await repo.touchPurgeAtByAliasKey({
-            aliasKey: a2.aliasKey,
-            purgeAt: tNewer,
-            now: reissuedAt
-          })
-        ).toBe(true);
-        expect(
-          await repo.touchPurgeAtByAliasKey({
-            aliasKey: a2.aliasKey,
-            purgeAt: tOlder,
-            now: reissuedAt
-          })
-        ).toBe(true);
-        expect((await repo.findByAliasId({ aliasId: a2.aliasId }))?.purgeAt).toEqual(tNewer);
-        expect(
-          await repo.touchPurgeAtByAliasKey({
-            aliasKey: makeAliasKey('nonexistent'),
-            purgeAt: tNewer
-          })
-        ).toBe(false);
-
         const disabledAt = new Date(now.getTime() + 10_000);
         expect(await repo.disableByAliasId({ aliasId: a1.aliasId, disabledAt })).toBe(true);
         expect(await repo.disableByAliasId({ aliasId: 'missing-alias', disabledAt })).toBe(false);
@@ -984,10 +984,14 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
               simulatedConcurrentRenewal = true;
               const originalExec = query.exec.bind(query);
               query.exec = async () => {
-                await repo.touchPurgeAtByAliasKey({
-                  aliasKey: expBoundary!.aliasKey,
-                  purgeAt: fresh,
-                  now
+                await repo.touchLeases({
+                  items: [
+                    {
+                      aliasId: expBoundary!.aliasId,
+                      purgeAt: fresh,
+                      lastIssuedAt: now
+                    }
+                  ]
                 });
                 return originalExec();
               };
@@ -1126,6 +1130,91 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
 
         expect(await repo.findByAliasId({ aliasId: 'tx-pre-conflict-alias' })).toBeNull();
       });
+
+      it('forwards non-transactional ClientSession (inTransaction === false) through unordered createMany and expired preemption', async () => {
+        if (getDbRuntime().dialect !== 'mongo') {
+          return;
+        }
+
+        const now = new Date();
+        const cutoff = new Date(now.getTime() + 60 * 60 * 1000);
+        const expiredPurgeAt = new Date(cutoff.getTime() - 10_000);
+        const activePurgeAt = new Date(cutoff.getTime() + 60 * 60 * 1000);
+
+        const expiredSeed = await repo.create({
+          data: {
+            aliasId: 'nontx-session-old-alias',
+            aliasKey: makeAliasKey('nontxsession_exp'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'nontx/old.txt',
+            filename: 'stale.txt',
+            disabledAt: now,
+            lastIssuedAt: now,
+            purgeAt: expiredPurgeAt
+          }
+        });
+
+        const boundModel = getDbRuntime().bindMongoModel<
+          S3DownloadAliasMongoDoc,
+          Model<S3DownloadAliasMongoDoc>
+        >(s3DownloadAliasMongoCollection);
+        const rawSession = await boundModel.db.startSession();
+        const insertManySpy = vi.spyOn(boundModel, 'insertMany');
+        const findOneAndUpdateSpy = vi.spyOn(boundModel, 'findOneAndUpdate');
+
+        try {
+          expect(rawSession.inTransaction()).toBe(false);
+          const managed = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: rawSession
+          });
+
+          const created = await repo.createMany({
+            items: [
+              {
+                aliasId: 'nontx-session-fresh-alias',
+                aliasKey: makeAliasKey('nontxsession_fresh'),
+                bucketName: 'fastgpt-private',
+                objectKey: 'nontx/fresh.txt',
+                lastIssuedAt: now,
+                purgeAt: activePurgeAt
+              },
+              {
+                aliasId: 'nontx-session-new-alias',
+                aliasKey: expiredSeed.aliasKey,
+                bucketName: 'fastgpt-private',
+                objectKey: 'nontx/new.txt',
+                lastIssuedAt: now,
+                purgeAt: activePurgeAt
+              }
+            ],
+            preemptExpiredBefore: cutoff,
+            tx: managed.session
+          });
+
+          expect(created).toHaveLength(2);
+          expect(created[0]?.aliasId).toBe('nontx-session-fresh-alias');
+          expect(created[1]?._id).toBe(expiredSeed._id);
+          expect(created[1]?.aliasId).toBe('nontx-session-new-alias');
+          expect(created[1]?.filename).toBeUndefined();
+          expect(created[1]?.disabledAt).toBeUndefined();
+
+          expect(insertManySpy).toHaveBeenCalledTimes(1);
+          expect(insertManySpy.mock.calls[0]?.[1]).toMatchObject({
+            session: rawSession,
+            ordered: false
+          });
+          expect(findOneAndUpdateSpy).toHaveBeenCalledTimes(1);
+          expect(findOneAndUpdateSpy.mock.calls[0]?.[2]).toMatchObject({
+            session: rawSession
+          });
+        } finally {
+          insertManySpy.mockRestore();
+          findOneAndUpdateSpy.mockRestore();
+          await rawSession.endSession();
+        }
+      });
     });
   }
 });
@@ -1168,11 +1257,12 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
 
       const now = new Date();
       const cutoff = new Date(now.getTime() + 30 * 60 * 1000);
-      const totalDocs = DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT + 2;
+      const totalExpiredDocs = DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT + 2;
+      const extraFreshDocs = 20;
       const basePurgeMs = cutoff.getTime() - 20 * 60 * 1000;
 
       await collection.insertMany([
-        ...Array.from({ length: totalDocs }, (_, index) => ({
+        ...Array.from({ length: totalExpiredDocs }, (_, index) => ({
           _id: new Types.ObjectId(),
           aliasId: `plan-alias-${index}`,
           aliasKey: makeAliasKey(`plankey-${index}-`),
@@ -1183,6 +1273,17 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
           lastIssuedAt: now,
           purgeAt: new Date(basePurgeMs + index)
         })),
+        ...Array.from({ length: extraFreshDocs }, (_, index) => ({
+          _id: new Types.ObjectId(),
+          aliasId: `plan-alias-active-${index}`,
+          aliasKey: makeAliasKey(`plankey-active-${index}-`),
+          bucketName: 'fastgpt-private',
+          objectKey: `plan/obj-active-${index}`,
+          createTime: now,
+          updateTime: now,
+          lastIssuedAt: now,
+          purgeAt: new Date(cutoff.getTime() + (index + 1) * 60 * 1000)
+        })),
         {
           _id: new Types.ObjectId(),
           aliasId: 'plan-alias-fresh',
@@ -1192,58 +1293,84 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
           createTime: now,
           updateTime: now,
           lastIssuedAt: now,
-          purgeAt: new Date(cutoff.getTime() + 10 * 60 * 1000)
+          purgeAt: new Date(cutoff.getTime() + 30 * 60 * 1000)
         }
       ]);
 
-      // 1. aliasId_1 IXSCAN without SORT
+      // 1. findByAliasId 真实查询形态（{ aliasId }）：兼容 IXSCAN 与 MongoDB 8 EXPRESS_IXSCAN，无 SORT / COLLSCAN
       const aliasIdExplain = ExplainStatsSchema.parse(
         await collection
-          .find({ aliasId: 'plan-alias-fresh', purgeAt: { $gt: cutoff } })
+          .find(
+            { aliasId: 'plan-alias-fresh' },
+            { projection: S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION }
+          )
           .limit(1)
           .explain('executionStats')
       );
       const aliasIdStages = collectWinningPlanStages(aliasIdExplain);
       expect(aliasIdStages.some((stage) => stage.stage === 'SORT')).toBe(false);
-      expect(
-        aliasIdStages.some((stage) => stage.stage === 'IXSCAN' && stage.indexName === 'aliasId_1')
-      ).toBe(true);
+      expect(aliasIdStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(aliasIdStages.some((stage) => isIndexScanStage(stage, 'aliasId_1'))).toBe(true);
       expect(aliasIdExplain.executionStats.nReturned).toBe(1);
 
-      // 2. aliasKey_1 IXSCAN without SORT
+      // 2. findByAliasKey 真实查询形态（{ aliasKey }）：兼容 IXSCAN 与 MongoDB 8 EXPRESS_IXSCAN，无 SORT / COLLSCAN
       const aliasKeyExplain = ExplainStatsSchema.parse(
         await collection
-          .find({ aliasKey: makeAliasKey('plankey-fresh-'), purgeAt: { $gt: cutoff } })
+          .find(
+            { aliasKey: makeAliasKey('plankey-fresh-') },
+            { projection: S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION }
+          )
           .limit(1)
           .explain('executionStats')
       );
       const aliasKeyStages = collectWinningPlanStages(aliasKeyExplain);
       expect(aliasKeyStages.some((stage) => stage.stage === 'SORT')).toBe(false);
-      expect(
-        aliasKeyStages.some((stage) => stage.stage === 'IXSCAN' && stage.indexName === 'aliasKey_1')
-      ).toBe(true);
+      expect(aliasKeyStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(aliasKeyStages.some((stage) => isIndexScanStage(stage, 'aliasKey_1'))).toBe(true);
       expect(aliasKeyExplain.executionStats.nReturned).toBe(1);
 
-      // 3. bucketName_1_objectKey_1 IXSCAN without SORT
+      // 3. findByAliasKeys 真实查询形态（$in + purgeAt > cutoff）命中 aliasKey_1，无 SORT / COLLSCAN
+      const aliasKeysExplain = ExplainStatsSchema.parse(
+        await collection
+          .find(
+            {
+              aliasKey: {
+                $in: [makeAliasKey('plankey-fresh-'), makeAliasKey('plankey-0-')]
+              },
+              purgeAt: { $gt: cutoff }
+            },
+            { projection: S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION }
+          )
+          .explain('executionStats')
+      );
+      const aliasKeysStages = collectWinningPlanStages(aliasKeysExplain);
+      expect(aliasKeysStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(aliasKeysStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(aliasKeysStages.some((stage) => isIndexScanStage(stage, 'aliasKey_1'))).toBe(true);
+      expect(aliasKeysExplain.executionStats.nReturned).toBe(1);
+
+      // 4. findByObject 真实查询形态命中 bucketName_1_objectKey_1，无 SORT / COLLSCAN
       const objectExplain = ExplainStatsSchema.parse(
         await collection
-          .find({
-            bucketName: 'fastgpt-private',
-            objectKey: 'plan/obj-fresh',
-            purgeAt: { $gt: cutoff }
-          })
+          .find(
+            {
+              bucketName: 'fastgpt-private',
+              objectKey: 'plan/obj-fresh',
+              purgeAt: { $gt: cutoff }
+            },
+            { projection: S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION }
+          )
           .explain('executionStats')
       );
       const objectStages = collectWinningPlanStages(objectExplain);
       expect(objectStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(objectStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(
-        objectStages.some(
-          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'bucketName_1_objectKey_1'
-        )
+        objectStages.some((stage) => isIndexScanStage(stage, 'bucketName_1_objectKey_1'))
       ).toBe(true);
       expect(objectExplain.executionStats.nReturned).toBe(1);
 
-      // 4. purgeAt_1 IXSCAN without SORT for bounded cleanup
+      // 5. deleteExpiredBefore 沿 purgeAt_1 索引有序分批扫描，无 SORT / COLLSCAN
       const cleanupExplain = ExplainStatsSchema.parse(
         await collection
           .find({ purgeAt: { $lte: cutoff } }, { projection: { _id: 1 } })
@@ -1253,9 +1380,8 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
       );
       const cleanupStages = collectWinningPlanStages(cleanupExplain);
       expect(cleanupStages.some((stage) => stage.stage === 'SORT')).toBe(false);
-      expect(
-        cleanupStages.some((stage) => stage.stage === 'IXSCAN' && stage.indexName === 'purgeAt_1')
-      ).toBe(true);
+      expect(cleanupStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(cleanupStages.some((stage) => isIndexScanStage(stage, 'purgeAt_1'))).toBe(true);
 
       const repo = injectRepo(S3DownloadAliasRepoToken);
       expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(
@@ -1263,7 +1389,7 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
       );
       expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(2);
       expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(0);
-      expect(await collection.countDocuments({})).toBe(1);
+      expect(await collection.countDocuments({})).toBe(extraFreshDocs + 1);
       expect(
         await repo.findByAliasId({ aliasId: 'plan-alias-fresh', minPurgeAt: cutoff })
       ).not.toBeNull();

@@ -147,26 +147,6 @@ export class S3DownloadAliasService {
     return this.s3DownloadAliasRepo.touchLeases({ items, tx });
   }
 
-  /** 按 `aliasKey` 单调延长下载别名 `purgeAt`。 */
-  async touchPurgeAtByAliasKey({
-    aliasKey,
-    purgeAt,
-    now,
-    tx
-  }: {
-    aliasKey: string;
-    purgeAt: Date;
-    now?: Date;
-    tx?: DbSession;
-  }): Promise<boolean> {
-    return this.s3DownloadAliasRepo.touchPurgeAtByAliasKey({
-      aliasKey,
-      purgeAt,
-      now: now ?? this.now(),
-      tx
-    });
-  }
-
   /** 吊销指定 `aliasId` 的下载别名。 */
   async disableByAliasId({
     aliasId,

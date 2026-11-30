@@ -537,33 +537,6 @@ export class MongoS3DownloadAliasRepository
     );
   }
 
-  async touchPurgeAtByAliasKey({
-    aliasKey,
-    purgeAt,
-    now = new Date(),
-    tx
-  }: {
-    aliasKey: string;
-    purgeAt: Date;
-    now?: Date;
-    tx?: DbSession;
-  }): Promise<boolean> {
-    const res = await this.model.updateOne(
-      { aliasKey },
-      {
-        $set: {
-          updateTime: now,
-          lastIssuedAt: now
-        },
-        $max: {
-          purgeAt
-        }
-      },
-      this.txOpts(tx)
-    );
-    return (res.matchedCount ?? 0) > 0;
-  }
-
   async disableByAliasId({
     aliasId,
     disabledAt = new Date(),

@@ -98,12 +98,6 @@ export type S3DownloadAliasRepository = {
     items: TouchS3DownloadAliasLeaseInput[];
     tx?: DbSession;
   }) => Promise<void>;
-  touchPurgeAtByAliasKey: (params: {
-    aliasKey: string;
-    purgeAt: Date;
-    now?: Date;
-    tx?: DbSession;
-  }) => Promise<boolean>;
   disableByAliasId: (params: {
     aliasId: string;
     disabledAt?: Date;

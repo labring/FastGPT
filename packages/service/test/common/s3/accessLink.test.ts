@@ -950,13 +950,13 @@ describe('s3 access link', () => {
     await runOrderScenario('expired-first');
   });
 
-  it('reuses existing active alias inside runInTransaction without aborting and outside transactions', async () => {
-    const { createS3DownloadAccessUrl, createS3DownloadAlias, s3DownloadAliasService } =
+  it('creates and reads download aliases inside runInTransaction and deletes aliases by objects', async () => {
+    const { createS3DownloadAccessUrl, verifyS3DownloadAccess, s3DownloadAliasService } =
       await loadAccessLinkModules();
     const { runInTransaction } = await import('@fastgpt/dal/db/transaction');
 
-    const objectKey = `test/tx-reuse-existing-${Date.now()}.txt`;
-    await createS3DownloadAccessUrl({
+    const objectKey = `test/tx-existing-${Date.now()}.txt`;
+    const downloadUrl = await createS3DownloadAccessUrl({
       bucketName: 'fastgpt-private',
       objectKey,
       expiredTime: getFutureDate(15)
@@ -968,50 +968,54 @@ describe('s3 access link', () => {
     expect(existingRows).toHaveLength(1);
     const existingRow = existingRows[0]!;
 
-    const siblingAliasKey = `tx-reuse-sibling-key-${Date.now()}`;
-    const siblingAliasId = `tx-reuse-sibling-id-${Date.now()}`;
+    const siblingAliasKey = `tx-sibling-key-${Date.now()}`;
+    const siblingAliasId = `tx-sibling-id-${Date.now()}`;
+    const siblingObjectKey = `test/tx-sibling-${Date.now()}.txt`;
     const { reused, createdInTx } = await runInTransaction(async (tx) => {
-      const first = await createS3DownloadAlias(
-        {
-          aliasKey: existingRow.aliasKey,
-          aliasId: 'ignored-conflicting-tx-alias',
-          bucketName: existingRow.bucketName,
-          objectKey: existingRow.objectKey,
-          lastIssuedAt: new Date(),
-          purgeAt: getFutureDate(20)
-        },
+      const first = await s3DownloadAliasService.findByAliasKey({
+        aliasKey: existingRow.aliasKey,
         tx
-      );
-      const second = await createS3DownloadAlias(
-        {
+      });
+      const second = await s3DownloadAliasService.create({
+        data: {
           aliasKey: siblingAliasKey,
           aliasId: siblingAliasId,
           bucketName: 'fastgpt-private',
-          objectKey: `test/tx-reuse-sibling-${Date.now()}.txt`,
+          objectKey: siblingObjectKey,
           lastIssuedAt: new Date(),
           purgeAt: getFutureDate(20)
         },
         tx
-      );
+      });
       return { reused: first, createdInTx: second };
     });
 
     expect(reused?.aliasId).toBe(existingRow.aliasId);
-    expect(createdInTx?.aliasId).toBe(siblingAliasId);
+    expect(createdInTx.aliasId).toBe(siblingAliasId);
 
     const committedSibling = await s3DownloadAliasService.findByAliasKey({
       aliasKey: siblingAliasKey
     });
     expect(committedSibling?.aliasId).toBe(siblingAliasId);
 
-    const nonTxReused = await createS3DownloadAlias({
-      aliasKey: existingRow.aliasKey,
-      aliasId: 'ignored-conflicting-nontx-alias',
-      bucketName: existingRow.bucketName,
-      objectKey: existingRow.objectKey,
-      lastIssuedAt: new Date(),
-      purgeAt: getFutureDate(20)
+    const deletedCount = await s3DownloadAliasService.deleteByObjects({
+      bucketName: 'fastgpt-private',
+      objectKeys: [objectKey, siblingObjectKey]
     });
-    expect(nonTxReused?.aliasId).toBe(existingRow.aliasId);
+    expect(deletedCount).toBe(2);
+    expect(
+      await s3DownloadAliasService.findByObject({
+        bucketName: 'fastgpt-private',
+        objectKey
+      })
+    ).toEqual([]);
+    expect(
+      await s3DownloadAliasService.findByAliasKey({
+        aliasKey: siblingAliasKey
+      })
+    ).toBeNull();
+    await expect(verifyS3DownloadAccess(extractLastPathSegment(downloadUrl))).rejects.toThrow(
+      'DownloadAliasNotFound'
+    );
   });
 });
