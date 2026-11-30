@@ -1318,6 +1318,8 @@
   "ops_perf_scale_chart_title": "不同规模数据库延迟（P50 / P95）",
   "ops_perf_scale_chart_sub": "点击任意规模分桶可联动全局筛选",
   "ops_perf_reset_filter": "清除筛选",
+  "ops_perf_embedding_title": "向量生成性能",
+  "ops_perf_embedding_sub": "按模型统计查询向量化延迟与失败率",
   "ops_perf_rerank_title": "搜索结果重排性能",
   "ops_perf_rerank_sub": "独立统计搜索结果重排延迟、候选规模与静默降级率",
   "ops_perf_rerank_sub_synonym": "独立统计搜索结果重排延迟、候选规模、同义词双路与静默降级率",

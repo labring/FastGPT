@@ -18,7 +18,8 @@ export const AdminOpsPerformancePath: OpenAPIPath = {
       },
       responses: {
         200: {
-          description: '知识库搜索性能聚合指标、规模对比、阶段拆解与 Rerank/问题优化模型分析',
+          description:
+            '知识库搜索性能聚合指标、规模对比、阶段拆解与向量生成/Rerank/问题优化模型分析',
           content: {
             'application/json': {
               schema: GetDatasetSearchPerfResponseSchema

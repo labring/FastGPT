@@ -1318,6 +1318,8 @@
   "ops_perf_scale_chart_title": "Farklı ölçekteki veritabanlarında gecikme (P50 / P95)",
   "ops_perf_scale_chart_sub": "Genel filtreyi uygulamak için herhangi bir ölçek grubuna tıkla",
   "ops_perf_reset_filter": "Filtreyi temizle",
+  "ops_perf_embedding_title": "Vektör oluşturma performansı",
+  "ops_perf_embedding_sub": "Modele göre sorgu vektörleştirme gecikmesini ve hata oranını izler",
   "ops_perf_rerank_title": "Arama sonucu yeniden sıralama performansı",
   "ops_perf_rerank_sub": "Arama sonucu yeniden sıralama gecikmesini, aday ölçeğini ve sessiz geri dönüş oranını ayrı olarak izler",
   "ops_perf_rerank_sub_synonym": "Arama sonucu yeniden sıralama gecikmesini, aday ölçeğini, eş anlamlı sözcük çift yolunu ve sessiz geri dönüş oranını ayrı olarak izler",

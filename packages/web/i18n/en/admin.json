@@ -1318,6 +1318,8 @@
   "ops_perf_scale_chart_title": "Latency by Dataset Scale (P50 / P95)",
   "ops_perf_scale_chart_sub": "Click any bucket to filter the dashboard",
   "ops_perf_reset_filter": "Reset Filter",
+  "ops_perf_embedding_title": "Embedding Generation Performance",
+  "ops_perf_embedding_sub": "Tracks query embedding latency and error rate by model",
   "ops_perf_rerank_title": "Search Result Rerank Performance",
   "ops_perf_rerank_sub": "Tracks rerank latency, candidate size & fallback rate",
   "ops_perf_rerank_sub_synonym": "Tracks rerank latency, candidate size, synonym pass & fallback rate",
