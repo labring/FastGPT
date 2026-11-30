@@ -141,17 +141,6 @@ export const requiresExtendedOfficeInspection = (extension: string) => {
   );
 };
 
-/** 判断 buffer 是否以 ZIP 本地文件头 magic（PK\x03\x04）开头。 */
-const isZipBuffer = (buffer: Buffer) => {
-  return (
-    buffer.length >= 4 &&
-    buffer[0] === 0x50 &&
-    buffer[1] === 0x4b &&
-    buffer[2] === 0x03 &&
-    buffer[3] === 0x04
-  );
-};
-
 export const detectOfficeDocumentMime = ({
   buffer,
   detectedMime
@@ -160,11 +149,18 @@ export const detectOfficeDocumentMime = ({
   detectedMime?: string;
 }) => {
   if (detectedMime && detectedMime !== 'application/zip') return;
-  // OOXML 文档是 ZIP 容器，word//xl//ppt/ 这类 marker 只有出现在 ZIP 内容里才有区分
-  // 意义。纯文本文件内容若恰好包含 "word/" 等字符串（如一篇说明文档提到 word/ 目录），
-  // 会被 file-type 判为未知类型（detectedMime 为 undefined），此时必须先用 ZIP magic
-  // 挡住，否则会被误判成 Office 文档并触发 uploadFileTypeMismatch。
-  if (!isZipBuffer(buffer)) return;
+
+  // OOXML 文档是 ZIP 容器，word//xl//ppt/ 等目录 marker 只有出现在 ZIP 容器里才有意义。
+  // 非 ZIP 内容（如正文包含 "word/" 的纯文本）在 file-type 返回 undefined 时必须先由
+  // ZIP 本地文件头 magic（PK\x03\x04）挡住，避免误判为 office-zip（导致伪造 .docx
+  // 绕过校验、无后缀文本被误改名为 .docx，或在无文本兜底路径下触发 uploadFileTypeMismatch）。
+  const isZipBuffer =
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    buffer[2] === 0x03 &&
+    buffer[3] === 0x04;
+  if (!isZipBuffer) return;
 
   return officeZipFormats.find((format) =>
     format.markers.some((marker) => buffer.includes(Buffer.from(marker, 'utf8')))

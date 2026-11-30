@@ -3,6 +3,8 @@ import {
   getUploadInspectBytes,
   validateUploadFile
 } from '@fastgpt/service/common/s3/validation/upload';
+import { detectUploadFileEvidence } from '@fastgpt/service/common/s3/uploadPolicy/service';
+import { detectOfficeDocumentMime } from '@fastgpt/service/common/s3/uploadPolicy/utils';
 import { datasetAllowedExtensions } from '@fastgpt/service/common/s3/utils/uploadConstraints';
 import { anydocTestExtensions, createAnydocFixture } from '../../worker/readFile/anydocFixtures';
 
@@ -597,13 +599,18 @@ describe('validateUploadFile', () => {
     ).rejects.toThrow('UploadFileTypeMismatch');
   });
 
-  it('accepts a text file whose content mentions an office marker like word/', async () => {
-    // 纯文本内容里出现 "word/" 等字符串不应被当作 OOXML 的 ZIP 目录 marker，
-    // 否则普通 .txt 会被误判成 docx 并触发 uploadFileTypeMismatch。
+  it('classifies text mentioning office markers as text rather than office-zip', async () => {
     for (const content of ['word/', 'word/document.xml', 'xl/', 'ppt/']) {
+      const buffer = Buffer.from(content, 'utf8');
+      const evidence = await detectUploadFileEvidence({ buffer });
+      expect(evidence).toEqual({
+        isTextLike: true,
+        source: 'text'
+      });
+
       await expect(
         validateUploadFile({
-          buffer: Buffer.from(content, 'utf8'),
+          buffer,
           filename: 'notes.txt',
           uploadConstraints: {
             allowedExtensions: ['.txt', '.md', '.docx', '.xlsx', '.pptx']
@@ -612,24 +619,57 @@ describe('validateUploadFile', () => {
       ).resolves.toMatchObject({
         filename: 'notes.txt',
         extension: '.txt',
-        contentType: 'text/plain'
+        contentType: 'text/plain',
+        detectionSource: 'text'
       });
     }
   });
 
-  it('still accepts real docx content', async () => {
+  it.each([
+    { filename: 'fake.docx', content: 'word/', extension: '.docx' },
+    { filename: 'fake.xlsx', content: 'xl/', extension: '.xlsx' },
+    { filename: 'fake.pptx', content: 'ppt/', extension: '.pptx' }
+  ])(
+    'rejects plain text mentioning office markers when disguised as $extension',
+    async ({ filename, content, extension }) => {
+      await expect(
+        validateUploadFile({
+          buffer: Buffer.from(content, 'utf8'),
+          filename,
+          uploadConstraints: {
+            allowedExtensions: [extension]
+          }
+        })
+      ).rejects.toThrow('UploadFileTypeMismatch');
+    }
+  );
+
+  it('does not rename extensionless text containing word/ to .docx', async () => {
     await expect(
       validateUploadFile({
-        buffer: docxBuffer,
-        filename: 'document.docx',
+        buffer: Buffer.from('see word/ directory for details', 'utf8'),
+        filename: 'README',
         uploadConstraints: {
-          allowedExtensions: ['.txt', '.md', '.docx', '.xlsx', '.pptx']
+          defaultContentType: 'application/octet-stream'
         }
       })
     ).resolves.toMatchObject({
-      filename: 'document.docx',
+      filename: 'README',
+      contentType: 'application/octet-stream',
+      detectionSource: 'fallback'
+    });
+  });
+
+  it('detects padded OOXML content through the zip-magic marker branch', async () => {
+    await expect(detectUploadFileEvidence({ buffer: paddedDocxBuffer })).resolves.toMatchObject({
+      source: 'office-zip',
+      officeExtension: '.docx',
+      detectedMime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    });
+
+    expect(detectOfficeDocumentMime({ buffer: paddedDocxBuffer })).toMatchObject({
       extension: '.docx',
-      contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
     });
   });
 
