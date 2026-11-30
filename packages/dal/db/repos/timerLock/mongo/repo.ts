@@ -146,9 +146,13 @@ export class MongoTimerLockRepository
     // 统一按数据库服务端 $$NOW 判定过期与计算新期限，避免多实例宿主机时钟偏差。
     // 使用 $add 而非 $dateAdd 以兼容 MongoDB 4.4+；注意 MongoDB 禁止在 upsert 查询条件中使用 $expr，
     // 因此先执行无 upsert 的原子过期抢占，再执行仅在不存在时触发的原子条件插入。
+    // 读契约严格仅接受 BSON Date；对非 Date 损坏记录（missing/null/string/bool/array 等无法触发 TTL 清理），
+    // 显式按 $type != 'date' 判定为损坏并原地自愈覆写，不依赖隐式 BSON 跨类型排序，避免 timerId 永久死锁。
     const expiredLockFilter = {
       timerId: parsed.timerId,
-      $expr: { $lte: [{ $ifNull: ['$expiredTime', new Date(0)] }, '$$NOW'] }
+      $expr: {
+        $or: [{ $ne: [{ $type: '$expiredTime' }, 'date'] }, { $lte: ['$expiredTime', '$$NOW'] }]
+      }
     };
 
     const preempted = await this.model

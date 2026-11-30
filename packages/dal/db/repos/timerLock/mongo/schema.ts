@@ -1,8 +1,10 @@
 import { Schema } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
-import { TIMER_LOCK_MONGO_TTL_EXPIRE_AFTER_SECONDS } from '../repo.type';
 
 export const TimerLockCollectionName = 'system_timer_locks';
+
+/** 存量 MongoDB 后台 TTL 兜底过期秒数（原样冻结，不改既有索引选项）。 */
+const TIMER_LOCK_MONGO_TTL_EXPIRE_AFTER_SECONDS = 5;
 
 export type TimerLockMongoDoc = {
   timerId: string;

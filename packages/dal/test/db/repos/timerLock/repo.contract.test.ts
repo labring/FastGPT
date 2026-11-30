@@ -18,10 +18,7 @@ import {
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TimerLockRepoToken } from '@fastgpt/dal/db/repos/timerLock/repo';
-import {
-  DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT,
-  TIMER_LOCK_MONGO_TTL_EXPIRE_AFTER_SECONDS
-} from '@fastgpt/dal/db/repos/timerLock/repo.type';
+import { DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT } from '@fastgpt/dal/db/repos/timerLock/repo.type';
 import {
   TimerLockCollectionName,
   timerLockMongoCollection
@@ -263,12 +260,28 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).rejects.toThrow();
 
-        // 读路径单行 Zod Fail-Fast：拒绝 null/空串/非法日期/空 timerId/空 ownerToken
+        // 读路径单行 Zod Fail-Fast：严格要求 BSON Date，拒绝 ISO 字符串/bool/null/空串/非法日期/空 timerId/空 ownerToken
         const futureExpiry = new Date(Date.now() + 60_000);
-        const corruptedRows: Array<{ timerId: string; raw: Record<string, unknown> }> = [
+        const futureIsoExpiry = new Date(Date.now() + 5 * 60_000).toISOString();
+        const corruptedRows: Array<{
+          timerId: string;
+          raw: Record<string, unknown>;
+          selfHealable?: boolean;
+        }> = [
+          {
+            timerId: 'corrupt-iso-string-date',
+            raw: { timerId: 'corrupt-iso-string-date', expiredTime: futureIsoExpiry },
+            selfHealable: true
+          },
+          {
+            timerId: 'corrupt-bool-date',
+            raw: { timerId: 'corrupt-bool-date', expiredTime: true },
+            selfHealable: true
+          },
           {
             timerId: 'corrupt-null-date',
-            raw: { timerId: 'corrupt-null-date', expiredTime: null }
+            raw: { timerId: 'corrupt-null-date', expiredTime: null },
+            selfHealable: true
           },
           {
             timerId: 'corrupt-empty-date',
@@ -303,6 +316,24 @@ describe('TimerLockRepository live contract (Phase 1A MongoDB)', () => {
             await expect(repo.findByTimerId({ timerId: item.raw.timerId })).rejects.toBeInstanceOf(
               DbRecordCorruptedError
             );
+          }
+
+          // 非 BSON Date 损坏行无法被 TTL 清理；tryAcquire 显式按 $type !== 'date' 原地自愈覆写为合法 BSON Date
+          if (item.selfHealable) {
+            const healed = await repo.tryAcquire({
+              data: {
+                timerId: item.timerId,
+                ttlMs: 120_000
+              }
+            });
+            expect(healed?._id).toBe(badId);
+            expect(healed?.expiredTime).toBeInstanceOf(Date);
+            expect(await repo.findByTimerId({ timerId: item.timerId })).toEqual(healed);
+            expect(
+              await repo.tryAcquire({
+                data: { timerId: item.timerId, ttlMs: 120_000 }
+              })
+            ).toBeNull();
           }
         }
       });
@@ -695,7 +726,7 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
       expect(timerIdIdx?.key).toEqual({ timerId: 1 });
       expect(timerIdIdx?.unique).toBe(true);
       expect(ttlIdx?.key).toEqual({ expiredTime: 1 });
-      expect(ttlIdx?.expireAfterSeconds).toBe(TIMER_LOCK_MONGO_TTL_EXPIRE_AFTER_SECONDS);
+      expect(ttlIdx?.expireAfterSeconds).toBe(5);
 
       const repo = injectRepo(TimerLockRepoToken);
       const logicalNow = createLogicalNow();
@@ -746,7 +777,12 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
         await collection
           .find({
             timerId: 'expired-lock-0',
-            $expr: { $lte: [{ $ifNull: ['$expiredTime', new Date(0)] }, '$$NOW'] }
+            $expr: {
+              $or: [
+                { $ne: [{ $type: '$expiredTime' }, 'date'] },
+                { $lte: ['$expiredTime', '$$NOW'] }
+              ]
+            }
           })
           .explain('executionStats')
       );

@@ -3,25 +3,15 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import type { DbSession } from '../../types';
 
-/** 存量 MongoDB 后台 TTL 兜底过期秒数（原样冻结，不改既有索引选项）。 */
-export const TIMER_LOCK_MONGO_TTL_EXPIRE_AFTER_SECONDS = 5;
 /** 单次分批清理过期定时锁的默认上限，防止缺省调用触发全表无界删除。 */
 export const DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT = 500;
 
 /**
- * 持久化必填日期归一化 Schema：
- * 仅接受有效 `Date` 或非空日期字符串，明确拒绝 `null`/`undefined`/空串/`NaN` 与非日期原始值，
- * 避免 `z.coerce.date()` 将 `null` 或 `''` 静默转为 Unix Epoch 掩盖损坏数据。
+ * 持久化必填日期严格 Schema：
+ * 仅接受有效 `Date` 实例，与 MongoDB BSON Date 存储、`$expr` 抢占与 TTL 索引口径保持完全一致；
+ * 拒绝 ISO 字符串、`null`/`undefined`/空串/`Invalid Date` 与其他非日期损坏值。
  */
-const RequiredPersistedDateSchema = z.preprocess((value) => {
-  if (value instanceof Date) {
-    return value;
-  }
-  if (typeof value === 'string' && value.trim().length > 0) {
-    return new Date(value);
-  }
-  return value;
-}, z.date());
+const RequiredPersistedDateSchema = z.date();
 
 /** TimerLock 读路径归一化基准 Schema（兼容升级窗口前未携带 `ownerToken` 的存量文档）。 */
 export const TimerLockDomainReadSchema = z.object({
