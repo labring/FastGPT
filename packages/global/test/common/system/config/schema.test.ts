@@ -830,6 +830,48 @@ describe('systemInstanceConfigRegistry', () => {
         })
       ).toThrow();
     }
+    for (const invalidImage of [
+      ':v2',
+      '@sha256:abcdef',
+      'repo/img:',
+      'repo/img@sha256:',
+      'repo img:v1'
+    ]) {
+      expect(() =>
+        resolveDomainEffectiveConfig({
+          domain: 'subservice',
+          overrides: {
+            agentSandbox: {
+              ...baseEnabled,
+              opensandbox: { ...baseEnabled.opensandbox, image: invalidImage }
+            }
+          }
+        })
+      ).toThrow();
+    }
+    expect(() =>
+      resolveDomainEffectiveConfig({
+        domain: 'subservice',
+        overrides: {
+          agentSandbox: {
+            ...baseEnabled,
+            opensandbox: { ...baseEnabled.opensandbox, image: '  fastgpt/agent-sandbox:v0.5.0  ' }
+          }
+        }
+      })
+    ).not.toThrow();
+    expect(() =>
+      resolveDomainEffectiveConfig({
+        domain: 'subservice',
+        overrides: {
+          agentSandbox: {
+            ...baseEnabled,
+            enabled: false,
+            opensandbox: { ...baseEnabled.opensandbox, image: ':v2' }
+          }
+        }
+      })
+    ).not.toThrow();
   });
 });
 

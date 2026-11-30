@@ -23,19 +23,13 @@ export type SandboxStatus = {
   message?: string;
 };
 
-export type ImageSpec = {
-  repository: string;
-  tag?: string;
-  digest?: string;
-};
-
 export type OpenSandboxRuntime = 'docker' | 'kubernetes';
 
 export type ResourceLimits = SandboxResourceLimitsType;
 
 export type SandboxInfo = {
   id: SandboxId;
-  image?: ImageSpec;
+  image?: string;
   entrypoint: string[];
   metadata?: Record<string, string>;
   status: SandboxStatus;
@@ -52,7 +46,7 @@ export type Endpoint = {
 };
 
 export type SandboxCreateSpec = {
-  image?: string | ImageSpec;
+  image?: string;
   entrypoint?: string[];
   timeoutSeconds?: number | null;
   resourceLimits?: ResourceLimits;

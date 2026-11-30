@@ -34,7 +34,6 @@ import ToolTagFilterBox from '@fastgpt/web/components/core/plugin/tool/TagFilter
 import { getPluginToolTags } from '@/web/core/plugin/toolTag/api';
 import ConfigToolModal from '@/pageComponents/app/detail/Edit/component/ConfigToolModal';
 import { getToolIdentityKey, isDebugToolSource } from '@fastgpt/global/core/app/tool/utils';
-import DebugToolTag from '@fastgpt/web/components/core/plugin/tool/DebugToolTag';
 import {
   checkNeedsUserConfiguration,
   validateToolConfiguration
@@ -91,10 +90,13 @@ const ToolSelectModal = ({ onClose, ...props }: Props & { onClose: () => void })
   });
 
   const templates = useMemo(() => {
+    const nonDebugTemplates = rawTemplates.filter(
+      (template) => !isDebugToolSource(template.source)
+    );
     if (selectedTagIds.length === 0) {
-      return rawTemplates;
+      return nonDebugTemplates;
     }
-    return rawTemplates.filter((template) => {
+    return nonDebugTemplates.filter((template) => {
       return template.tags?.some((tag) => selectedTagIds.includes(tag));
     });
   }, [rawTemplates, selectedTagIds]);
@@ -287,7 +289,6 @@ const RenderList = React.memo(function RenderList({
               getToolIdentityKey(tool.pluginId, tool.source) ===
               getToolIdentityKey(template.id, template.source)
           );
-          const isDebugTool = isDebugToolSource(template.source);
 
           return (
             <MyTooltip
@@ -306,7 +307,6 @@ const RenderList = React.memo(function RenderList({
                     <Box fontWeight={'bold'} color={'myGray.900'} flex={'1'}>
                       {t(selectPluginText(template.name, i18n.language))}
                     </Box>
-                    {isDebugTool && <DebugToolTag />}
                     <Box color={'myGray.500'}>By {template.author || feConfigs?.systemTitle}</Box>
                   </Flex>
                   <Box pt={2} color={'myGray.500'} maxH={'100px'} overflow={'hidden'}>
@@ -343,7 +343,6 @@ const RenderList = React.memo(function RenderList({
                     >
                       {t(selectPluginText(template.name, i18n.language))}
                     </Box>
-                    {isDebugTool && <DebugToolTag />}
                   </Flex>
                 </Box>
 

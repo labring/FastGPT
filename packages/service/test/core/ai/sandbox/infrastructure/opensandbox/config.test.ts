@@ -65,10 +65,7 @@ describe('opensandbox config', () => {
       }
     });
 
-    expect(result.image).toEqual({
-      repository: 'custom.io/org/sandbox',
-      tag: 'v2'
-    });
+    expect(result.image).toBe('custom.io/org/sandbox:v2');
     expect(result.createConfig.volumes).toHaveLength(1);
     // base env 的完整内容由 runtimeProfile.test 覆盖，这里只验证调用方 env 与 base env 合并。
     expect(result.createConfig.env).toMatchObject({
@@ -77,11 +74,18 @@ describe('opensandbox config', () => {
     });
   });
 
-  it('throws when neither default image nor createConfig image is configured', () => {
+  it('throws when image is missing or lacks a valid repository name', () => {
     getTestInstanceConfig().subservice.agentSandbox.opensandbox.image = '';
 
     expect(() => getOpenSandboxRuntimeConfig()).toThrow(
       'OpenSandbox image is required when Agent Sandbox is enabled'
     );
+
+    for (const invalidImage of [':v2', '@sha256:abcdef', 'repo/img:', 'repo/img@sha256:']) {
+      getTestInstanceConfig().subservice.agentSandbox.opensandbox.image = invalidImage;
+      expect(() => getOpenSandboxRuntimeConfig()).toThrow(
+        `Invalid OpenSandbox image reference: ${invalidImage}`
+      );
+    }
   });
 });

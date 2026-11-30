@@ -5,7 +5,6 @@
  */
 import { connectionMongo, defineIndex, getMongoModel } from '../../../../../common/mongo';
 const { Schema } = connectionMongo;
-import { SandboxImageConfigSchema } from '@fastgpt/global/core/ai/sandbox/type';
 import type { SandboxInstanceSchemaType } from '../../type';
 import {
   SANDBOX_PROVIDER,
@@ -36,14 +35,6 @@ const SandboxOperationMongoSchema = new Schema(
     failedAt: Date,
     retryAfter: Date,
     error: String
-  },
-  { _id: false, strict: 'throw' }
-);
-
-const SandboxImageMongoSchema = new Schema(
-  {
-    repository: { type: String, required: true },
-    tag: String
   },
   { _id: false, strict: 'throw' }
 );
@@ -108,8 +99,8 @@ const SandboxInstanceSchema = new Schema(
     },
     teamId: String,
     image: {
-      type: SandboxImageMongoSchema,
-      set: (value: unknown) => SandboxImageConfigSchema.parse(value)
+      type: String,
+      trim: true
     },
     versionId: String,
     operation: SandboxOperationMongoSchema
