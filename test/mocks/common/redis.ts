@@ -167,7 +167,11 @@ const createRedisStorage = () => {
         }
         const entries = streams.get(keys[1]) ?? [];
         const streamId = `${Date.now()}-${++streamSeq}`;
-        entries.push([streamId, ['raw', String(argv[1])]]);
+        const entryFields = ['raw', String(argv[1])];
+        if (argv[6] !== undefined) {
+          entryFields.push('token', String(argv[6]));
+        }
+        entries.push([streamId, entryFields]);
         streams.set(keys[1], entries);
         if (String(argv[2]) === '1') {
           expiryMap.set(keys[1], Date.now() + Number(argv[4]) * 1000);

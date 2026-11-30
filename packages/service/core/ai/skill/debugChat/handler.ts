@@ -362,7 +362,6 @@ export async function runSkillDebugChat({
       await finalizeChatRound(saveParams);
     }
     roundState.finalized = true;
-    await releaseGenerationLeaseOnce();
 
     streamResponseContext.responseWrite(workflowSseEvent.answerStop());
     streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
@@ -385,7 +384,6 @@ export async function runSkillDebugChat({
         });
       }
     }
-    await releaseGenerationLeaseOnce();
 
     if (!streamResponseContext) throw err;
 

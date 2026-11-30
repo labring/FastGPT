@@ -150,6 +150,7 @@ describe.each([
 
     const { response, result } = runRequest();
     await started.promise;
+    expect(mocks.releaseGenerationLease).not.toHaveBeenCalled();
     expect(response.end).not.toHaveBeenCalled();
     flushed.resolve();
     await result;
@@ -158,11 +159,14 @@ describe.each([
     expect(mocks.flushResume).toHaveBeenCalledOnce();
     expect(response.end).toHaveBeenCalledOnce();
     expect(mocks.releaseGenerationLease).toHaveBeenCalledOnce();
-    expect(mocks.releaseGenerationLease.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.responseWrite.mock.invocationCallOrder[0]
+    expect(mocks.responseWrite.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+      mocks.flushResume.mock.invocationCallOrder[0]
+    );
+    expect(mocks.flushResume.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.releaseGenerationLease.mock.invocationCallOrder[0]
     );
     expect(mocks.releaseGenerationLease.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.flushResume.mock.invocationCallOrder[0]
+      response.end.mock.invocationCallOrder[0]
     );
   });
 
@@ -177,13 +181,19 @@ describe.each([
     expect(mocks.flushResume).toHaveBeenCalledOnce();
     expect(response.end).toHaveBeenCalledOnce();
     expect(mocks.releaseGenerationLease).toHaveBeenCalledOnce();
+    expect(mocks.writeStreamError.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.flushResume.mock.invocationCallOrder[0]
+    );
+    expect(mocks.flushResume.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.releaseGenerationLease.mock.invocationCallOrder[0]
+    );
     expect(mocks.releaseGenerationLease.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.writeStreamError.mock.invocationCallOrder[0]
+      response.end.mock.invocationCallOrder[0]
     );
   });
 
   if (supportsNonStream) {
-    it('skips title generation and releases lease before done when stopped', async () => {
+    it('skips title generation and releases lease after flushResume before closing response when stopped', async () => {
       mocks.dispatchWorkFlow.mockResolvedValueOnce({
         flowUsages: [],
         assistantResponses: [],
@@ -199,8 +209,14 @@ describe.each([
       expect(mocks.titleSend).not.toHaveBeenCalled();
       expect(mocks.titleClose).toHaveBeenCalledOnce();
       expect(mocks.releaseGenerationLease).toHaveBeenCalledOnce();
+      expect(mocks.responseWrite.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+        mocks.flushResume.mock.invocationCallOrder[0]
+      );
+      expect(mocks.flushResume.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.releaseGenerationLease.mock.invocationCallOrder[0]
+      );
       expect(mocks.releaseGenerationLease.mock.invocationCallOrder[0]).toBeLessThan(
-        mocks.responseWrite.mock.invocationCallOrder[0]
+        response.end.mock.invocationCallOrder[0]
       );
       expect(response.end).toHaveBeenCalledOnce();
     });

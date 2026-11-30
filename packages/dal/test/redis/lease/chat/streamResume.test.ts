@@ -38,6 +38,8 @@ const createRedis = () => {
       if (script.includes('redis.call("XADD", KEYS[2]')) {
         const active = strings.get(keys[0]);
         if (!active || !active.includes(String(args[0]))) return 0;
+        expect(typeof args[6]).toBe('string');
+        expect(String(args[6]).length).toBeGreaterThan(0);
         const list = streams.get(keys[1]) ?? [];
         list.push(String(args[1]));
         streams.set(keys[1], list);

@@ -220,13 +220,16 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     );
   };
 
-  const waitForCompletedChat = async () => {
+  const waitForCompletedChat = async (initialLeaseToken?: string) => {
     const deadlineAt = Date.now() + getStreamResumeTtlSeconds() * 1000;
 
     while (!isResponseClosed(res)) {
       const chat = await findCurrentChat();
 
-      if (chat.chatGenerateStatus !== ChatGenerateStatusEnum.generating) {
+      if (
+        chat.chatGenerateStatus !== ChatGenerateStatusEnum.generating ||
+        (initialLeaseToken && chat.leaseToken !== initialLeaseToken)
+      ) {
         await makeSureTheCompletedChatHasBeenRead();
         return findCompletedChat();
       }
@@ -280,7 +283,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const waitForCurrentRoundMirror = async (
     initialLeaseToken?: string
   ): Promise<
-    | { kind: 'ready'; leaseToken?: string }
+    | { kind: 'ready' }
     | {
         kind: 'unavailable';
         state: NonNullable<Awaited<ReturnType<typeof getStreamResumeUnavailableState>>>;
@@ -290,7 +293,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   > => {
     const startedAt = Date.now();
     const deadlineAt = startedAt + getStreamResumeTtlSeconds() * 1000;
-    let currentLeaseToken = initialLeaseToken;
     let lastPingAt = startedAt;
 
     while (!isResponseClosed(res)) {
@@ -311,19 +313,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
       if (
         unavailableState &&
-        (!unavailableState.token ||
-          !currentLeaseToken ||
-          unavailableState.token === currentLeaseToken)
+        (!initialLeaseToken || unavailableState.token === initialLeaseToken)
       ) {
         return { kind: 'unavailable', state: unavailableState };
       }
 
-      // 读侧核对镜像归属与当前生成租约一致；无 token 的旧格式状态沿用滚动升级兼容逻辑。
-      if (
-        !currentLeaseToken ||
-        (activeState && (!activeState.token || activeState.token === currentLeaseToken))
-      ) {
-        return { kind: 'ready', leaseToken: currentLeaseToken };
+      // 读侧严格核对镜像归属与建连时的租约 token 一致，避免未就绪或旧缓存被误回放。
+      if (!initialLeaseToken || activeState?.token === initialLeaseToken) {
+        return { kind: 'ready' };
       }
 
       const now = Date.now();
@@ -350,11 +347,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }
 
       const latestChat = await findCurrentChat();
-      if (latestChat.chatGenerateStatus !== ChatGenerateStatusEnum.generating) {
+      // 固定初始轮次：租约结束或已切换为新一轮，说明本轮已完成，直接回读持久化结果结束恢复。
+      if (
+        latestChat.chatGenerateStatus !== ChatGenerateStatusEnum.generating ||
+        (initialLeaseToken && latestChat.leaseToken !== initialLeaseToken)
+      ) {
         return { kind: 'completed' };
-      }
-      if (latestChat.leaseToken && latestChat.leaseToken !== currentLeaseToken) {
-        currentLeaseToken = latestChat.leaseToken;
       }
     }
 
@@ -365,7 +363,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   if (mirrorState.kind === 'unavailable') {
     writeResumeUnavailable(res, mirrorState.state);
-    const completedChat = await waitForCompletedChat();
+    const completedChat = await waitForCompletedChat(leaseToken);
     if (completedChat) {
       writeSseEvent(res, StreamResumeCompletedEvent, JSON.stringify(completedChat));
     }
@@ -387,31 +385,40 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     return;
   }
 
-  const cursor = await catchUpAllHistoryItems({
+  const catchUpResult = await catchUpAllHistoryItems({
     res,
     teamId,
     sourceType,
     sourceId: resolvedSourceId,
     chatId,
+    expectedLeaseToken: leaseToken,
     canReadModerationRecords
   });
 
-  writeResumePhase(res, StreamResumePhaseEnum.live);
-  await _resume({
-    res,
-    teamId,
-    sourceType,
-    sourceId: resolvedSourceId,
-    chatId,
-    cursor,
-    expectedLeaseToken: mirrorState.leaseToken,
-    canReadModerationRecords
-  });
+  let roundChanged = catchUpResult.roundChanged;
+  if (!roundChanged && !isResponseClosed(res)) {
+    writeResumePhase(res, StreamResumePhaseEnum.live);
+    const resumeResult = await _resume({
+      res,
+      teamId,
+      sourceType,
+      sourceId: resolvedSourceId,
+      chatId,
+      cursor: catchUpResult.cursor,
+      expectedLeaseToken: leaseToken,
+      canReadModerationRecords
+    });
+    roundChanged = resumeResult.roundChanged;
+  }
 
-  // 进程退出不会再写 done 事件；阻塞读取发现 lease 失效后，补齐持久化记录并结束恢复。
+  // 进程退出或连接存续期间发生换轮时，不再继续转发异轮流帧，补齐持久化记录并结束本次恢复。
   if (!isResponseClosed(res)) {
     const chat = await findCurrentChat();
-    if (chat.chatGenerateStatus !== ChatGenerateStatusEnum.generating) {
+    if (
+      roundChanged ||
+      chat.chatGenerateStatus !== ChatGenerateStatusEnum.generating ||
+      (leaseToken && chat.leaseToken !== leaseToken)
+    ) {
       await makeSureTheCompletedChatHasBeenRead();
       writeSseEvent(res, StreamResumeCompletedEvent, JSON.stringify(await findCompletedChat()));
       writeSseEvent(res, 'done', '[DONE]');

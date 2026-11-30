@@ -19,13 +19,13 @@ redis.call("SET", KEYS[3], ARGV[1], "PX", ARGV[2])
 return 1
 `;
 
-// 仅当 active key 仍归属本轮 mirror token 时才追加流帧并按需续期，阻断旧轮迟到 [DONE] 污染新轮。
+// 仅当 active key 仍归属本轮 mirror token 时才追加流帧（附带 token 字段供读侧逐帧校验）并按需续期，阻断跨轮串写与串读。
 const APPEND_STREAM_MIRROR_SCRIPT = `
 local active = redis.call("GET", KEYS[1])
 if not active or not string.find(active, ARGV[1], 1, true) then
   return 0
 end
-local streamId = redis.call("XADD", KEYS[2], "*", "raw", ARGV[2])
+local streamId = redis.call("XADD", KEYS[2], "*", "raw", ARGV[2], "token", ARGV[7])
 if ARGV[3] == "1" then
   redis.call("EXPIRE", KEYS[2], ARGV[5])
   redis.call("SET", KEYS[1], ARGV[4], "PX", ARGV[6])
@@ -263,7 +263,8 @@ export class StreamResumeCache {
               shouldTouch ? '1' : '0',
               this.serializeActiveState(ownerToken),
               this.parsedStreamTtlSeconds,
-              this.parsedStreamTtlSeconds * 1000
+              this.parsedStreamTtlSeconds * 1000,
+              ownerToken
             ]
           });
           if (shouldTouch && appended !== 0) {

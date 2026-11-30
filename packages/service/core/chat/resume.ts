@@ -350,16 +350,25 @@ type ResumeBaseParams = StreamResumeRedisKeysParams & {
   canReadModerationRecords?: boolean;
 };
 
+export type StreamResumeReadResult = {
+  cursor: string;
+  roundChanged: boolean;
+};
+
 /**
  * Replay the mirrored stream from the beginning for this HTTP connection only.
  * Does not read or write the shared Redis cursor key so multiple tabs / refresh-during-resume
- * each receive the full buffered stream, then pass `lastStreamId` to `_resume` for live tail.
+ * each receive the full buffered stream, then pass `cursor` to `_resume` for live tail.
  */
 export const catchUpAllHistoryItems = async ({
   res,
   maxReplayLength = 50,
+  expectedLeaseToken,
   ...params
-}: ResumeBaseParams & { maxReplayLength?: number }) => {
+}: ResumeBaseParams & {
+  maxReplayLength?: number;
+  expectedLeaseToken?: string;
+}): Promise<StreamResumeReadResult> => {
   let lastStreamId = '';
 
   while (!isResponseClosed(res)) {
@@ -373,10 +382,14 @@ export const catchUpAllHistoryItems = async ({
     });
 
     if (historyItems.length === 0) {
-      return lastStreamId;
+      return { cursor: lastStreamId, roundChanged: false };
     }
 
     for (const { id: streamId, fields } of historyItems) {
+      if (expectedLeaseToken && fields.token !== expectedLeaseToken) {
+        return { cursor: lastStreamId, roundChanged: true };
+      }
+
       lastStreamId = streamId;
 
       writeRedisStreamFields({
@@ -391,12 +404,12 @@ export const catchUpAllHistoryItems = async ({
     }
 
     if (historyItems.length < maxReplayLength || isResponseClosed(res)) {
-      return lastStreamId;
+      return { cursor: lastStreamId, roundChanged: false };
     }
 
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
-  return lastStreamId;
+  return { cursor: lastStreamId, roundChanged: false };
 };
 
 export const _resume = async ({
@@ -404,7 +417,10 @@ export const _resume = async ({
   cursor: initialCursor,
   expectedLeaseToken,
   ...params
-}: ResumeBaseParams & { cursor?: string; expectedLeaseToken?: string }) => {
+}: ResumeBaseParams & {
+  cursor?: string;
+  expectedLeaseToken?: string;
+}): Promise<StreamResumeReadResult> => {
   let cursor = initialCursor ?? '';
 
   if (cursor) {
@@ -415,8 +431,14 @@ export const _resume = async ({
       count: 1
     });
 
-    if (currentItems.length > 0 && isTerminalRedisStreamFields(currentItems[0].fields)) {
-      return cursor;
+    if (currentItems.length > 0) {
+      const currentFields = currentItems[0].fields;
+      if (expectedLeaseToken && currentFields.token !== expectedLeaseToken) {
+        return { cursor, roundChanged: true };
+      }
+      if (isTerminalRedisStreamFields(currentFields)) {
+        return { cursor, roundChanged: false };
+      }
     }
   }
 
@@ -437,16 +459,20 @@ export const _resume = async ({
             sourceId: params.sourceId,
             chatId: params.chatId
           });
-          if (
-            leaseState.status !== ChatGenerateStatusEnum.generating ||
-            (expectedLeaseToken && leaseState.token && leaseState.token !== expectedLeaseToken)
-          ) {
-            return cursor;
+          if (leaseState.status !== ChatGenerateStatusEnum.generating) {
+            return { cursor, roundChanged: false };
+          }
+          if (expectedLeaseToken && leaseState.token !== expectedLeaseToken) {
+            return { cursor, roundChanged: true };
           }
           continue;
         }
 
         for (const { id: streamItemId, fields } of streamItems) {
+          if (expectedLeaseToken && fields.token !== expectedLeaseToken) {
+            return { cursor, roundChanged: true };
+          }
+
           cursor = streamItemId;
 
           writeRedisStreamFields({
@@ -456,12 +482,12 @@ export const _resume = async ({
           });
 
           if (isTerminalRedisStreamFields(fields) || isResponseClosed(res)) {
-            return cursor;
+            return { cursor, roundChanged: false };
           }
         }
       }
 
-      return cursor;
+      return { cursor, roundChanged: false };
     }
   });
 };

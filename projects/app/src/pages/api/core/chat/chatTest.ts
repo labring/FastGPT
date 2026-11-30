@@ -354,7 +354,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     } else if (preparedRound.shouldFinalizePreparedRound) {
       await finalizeChatRound(params);
     }
-    await releaseGenerationLeaseOnce();
 
     streamResponseContext.responseWrite(workflowSseEvent.answerStop());
     streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
@@ -371,7 +370,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         });
       }
     }
-    await releaseGenerationLeaseOnce();
     res.status(500);
     if (streamResponseContext) {
       streamResponseContext.writeStreamError(err);

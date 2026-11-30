@@ -175,8 +175,11 @@ describe('runSkillDebugChat', () => {
     );
     expect(answerStopIndex).toBeGreaterThanOrEqual(0);
     expect(doneIndex).toBe(answerStopIndex + 1);
-    expect(mocks.releaseGenerationLease.mock.invocationCallOrder[0]).toBeLessThan(
-      streamContext.responseWrite.mock.invocationCallOrder[answerStopIndex]
+    expect(streamContext.responseWrite.mock.invocationCallOrder[doneIndex]).toBeLessThan(
+      streamContext.flushResume.mock.invocationCallOrder[0]
+    );
+    expect(streamContext.flushResume.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.releaseGenerationLease.mock.invocationCallOrder[0]
     );
     expect(streamContext.flushResume).toHaveBeenCalledOnce();
   });
