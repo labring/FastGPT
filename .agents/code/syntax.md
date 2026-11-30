@@ -184,7 +184,7 @@ export type MessageParam = z.infer<typeof MessageParamSchema>;
 
 ### 类型守卫与 `unknown` 收窄
 
-- **边界值先校验再收窄**：外部输入、JSON/文件载荷、上游 HTTP 2xx 业务载荷与 `catch` 捕获的 `unknown`，统一通过 Zod Schema 或 `is` 类型守卫收窄，**禁止用 `as T`、`as Record<string, unknown>`、`as never`、`as unknown as` 绕过运行时校验**（测试同理：用真实工厂或窄契约替身，不将残缺对象强转为完整上下文）。实体 ID 同样在边界规范化：入参用 `createEntityIdSchema` / `EntityIdStringSchema` 或 `normalizeEntityId` 统一为小写 hex，后续的比较、去重、`Map` key、置顶与排除都使用规范化后的值，与数据库等值语义保持一致。
+- **边界值先校验再收窄**：外部输入、JSON/文件载荷、上游 HTTP 2xx 业务载荷与 `catch` 捕获的 `unknown`，统一通过 Zod Schema 或 `is` 类型守卫收窄，**禁止用 `as T`、`as Record<string, unknown>`、`as never`、`as unknown as` 绕过运行时校验**（测试同理：用真实工厂或窄契约替身，不将残缺对象强转为完整上下文）。实体 ID 同样在边界校验并规范化：外部入参用 `createEntityIdSchema` / `EntityIdStringSchema` 校验并统一为小写 hex；`normalizeEntityId` 不做校验（非法值原样返回），只用于已确认合法的 ID。后续的比较、去重、`Map` key、置顶与排除都使用规范化后的值，与数据库等值语义保持一致。
 - **读取 `unknown` 对象属性用 `in` 检查存在性**：对象判非空后以 `'code' in err` 或 `Object.hasOwn` 判定，不靠 `as { code?: string }` 扩充形状，避免 `null` 或非对象抛出新异常。
 - **禁止半截类型守卫**：守卫声明的目标类型所依赖的所有字段都须经过验证，不能仅查单个判别字段（如 `role`）即断言为完整复杂类型。
 
@@ -319,7 +319,7 @@ await cleanupReplacedVectors(oldVectorIds);
 
 ### 异步控制、异常传播与清理
 
-- **隔离在途异步响应**：流式输出、保存后重拉、切换应用/会话等并发场景，须通过请求序号、`AbortController` 或版本标识校验响应归属，防止陈旧响应覆盖新状态或误推进分页游标。请求的来源、目标 ID 与版本随当次请求传递，响应处理不读取期间可能被改写的共享 ref；loading 与互斥锁在 `finally` 中释放，不等待可能被后续请求取代而永不结束的 Promise（如 ahooks `runAsync`）；乐观插入的本地项只在渲染层与服务端结果合并，不参与服务端分页游标与总数。同一份流式数据的实时展示与最终结果使用同一个解析函数，已确认的判定不被后续分块改写。
+- **隔离在途异步响应**：流式输出、保存后重拉、切换应用/会话等并发场景，须通过请求序号、`AbortController` 或版本标识校验响应归属，防止陈旧响应覆盖新状态或误推进分页游标。请求的来源、目标 ID 与版本随当次请求传递，响应处理不读取期间可能被改写的共享 ref；loading 与互斥锁在 `finally` 中释放，且只由当前持有者（请求序号或令牌仍匹配）释放，避免旧请求结束时解除新请求的保护；不等待可能被后续请求取代而永不结束的 Promise（如 ahooks `runAsync`）；乐观插入的本地项只在渲染层与服务端结果合并，不参与服务端分页游标与总数。同一份流式数据的实时展示与最终结果使用同一个解析函数，已确认的判定不被后续分块改写。
 - **不丢失异常，不让清理覆写主结果**：独立后台异步任务不得只写 `void promise`，必须 `.catch(onError)` 接住 rejection；Node Stream 与 `pipeline` 在消费前绑定 `error` 监听避免未处理事件击穿进程；`finally` 与非关键清理（如删临时目录、关辅助连接）统一用 `.catch(() => {})` 或独立 `try/catch` 隔离，防止清理异常中断主流程或覆盖已提交结果。
 - **结果未知时保留未知状态**：超时、连接中断或提交应答丢失只说明结果未知，不能直接报告失败或触发回滚、补偿；先查询权威状态确认终态，无法确认时向上暴露「结果未知」（数据库事务提交结果未知由 DAL 抛出 `DbTransactionOutcomeUnknownError`，不得吞掉或改判失败）。
 - **自动重试必须重放安全**：只对确认未生效或可安全重放的操作自动重试，通过幂等键、版本号或 compare-and-set 保证重放不重复生效；数据库事务冲突重试交由 `runInTransaction`。一次性凭据（下载票据、验证码）、扣费与无幂等键外部写入不得自动重试；断点续跑不得重复计数已完成项。
@@ -380,7 +380,7 @@ async createAppAndInitVersion({ data, tx }: { data: CreateAppWriteInput; tx?: Db
 
 ### 分页与列表查询
 
-- 总数与列表数据使用同一组查询条件计算，不按先读到的状态手工加减；排序附带唯一副键（如 `_id`），保证跨页不重复、不遗漏。
+- 总数与列表数据使用同一组查询条件计算，不按先读到的状态手工加减；排序附带唯一副键（如 `_id`），保证结果集与排序键不变时同值记录顺序确定。`skip` 分页在翻页期间有写入时仍可能跨页重复或遗漏，需要稳定翻页时改用基于排序键的游标分页。
 - 分页过滤优先使用能匹配复合索引前缀的等值条件，避免 `$nin`、`$ne` 等范围条件使索引后仍需内存排序；新增分页查询核对实际查询计划。
 
 ### MongoDB 4.4 `$lookup` 兼容
