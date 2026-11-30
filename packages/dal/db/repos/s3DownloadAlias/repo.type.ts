@@ -9,15 +9,13 @@ export const S3_DOWNLOAD_ALIAS_MONGO_TTL_EXPIRE_AFTER_SECONDS = 0;
 /** 单次分批清理过期下载别名的默认上限，防止缺省调用触发全表无界删除。 */
 export const DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT = 500;
 
-const ValidDateSchema = z.date().refine((date) => !Number.isNaN(date.getTime()), {
-  message: 'Invalid date'
-});
-
 /**
  * 持久化必填日期校验 Schema：仅接受有效 BSON/JS `Date` 实例，
  * 拒绝字符串日期、`null`、`''` 与 `NaN`，保证读路径、内联 `purgeAt` 筛选与过期抢占口径一致。
  */
-export const RequiredPersistedDateSchema = ValidDateSchema;
+const ValidDateSchema = z.date().refine((date) => !Number.isNaN(date.getTime()), {
+  message: 'Invalid date'
+});
 
 export const S3DownloadAliasDomainReadSchema = z.object({
   _id: EntityIdSchema,
@@ -27,11 +25,11 @@ export const S3DownloadAliasDomainReadSchema = z.object({
   objectKey: z.string().min(1),
   filename: optionalNullToUndefined(z.string().min(1)),
   responseContentType: optionalNullToUndefined(z.string().min(1)),
-  createTime: RequiredPersistedDateSchema,
-  updateTime: RequiredPersistedDateSchema,
-  lastIssuedAt: RequiredPersistedDateSchema,
-  purgeAt: RequiredPersistedDateSchema,
-  disabledAt: optionalNullToUndefined(RequiredPersistedDateSchema)
+  createTime: ValidDateSchema,
+  updateTime: ValidDateSchema,
+  lastIssuedAt: ValidDateSchema,
+  purgeAt: ValidDateSchema,
+  disabledAt: optionalNullToUndefined(ValidDateSchema)
 });
 export type S3DownloadAliasDomainDTO = z.infer<typeof S3DownloadAliasDomainReadSchema>;
 

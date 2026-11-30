@@ -722,6 +722,75 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           );
         }
 
+        // 先发生唯一键冲突、后续抢占遇到系统异常（如连接中断）时，绝不能被前序冲突吞掉
+        if (getDbRuntime().dialect === 'mongo') {
+          const activeConflictSeed = await repo.create({
+            data: {
+              aliasId: 'conflict-before-error-active',
+              aliasKey: makeAliasKey('conflictbeforeerr_a'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'race/conflict-before-err-a.bin',
+              lastIssuedAt: now,
+              purgeAt: activePurgeAt
+            }
+          });
+          await repo.create({
+            data: {
+              aliasId: 'conflict-before-error-expired',
+              aliasKey: makeAliasKey('conflictbeforeerr_b'),
+              bucketName: 'fastgpt-private',
+              objectKey: 'race/conflict-before-err-b.bin',
+              lastIssuedAt: now,
+              purgeAt: expiredPurgeAt
+            }
+          });
+
+          const boundModel = getDbRuntime().bindMongoModel<
+            S3DownloadAliasMongoDoc,
+            Model<S3DownloadAliasMongoDoc>
+          >(s3DownloadAliasMongoCollection);
+          const originalFindOneAndUpdate = boundModel.findOneAndUpdate.bind(boundModel);
+          let preemptCalls = 0;
+          const preemptSpy = vi
+            .spyOn(boundModel, 'findOneAndUpdate')
+            .mockImplementation((...args: Parameters<typeof boundModel.findOneAndUpdate>) => {
+              preemptCalls += 1;
+              if (preemptCalls === 2) {
+                throw new Error('simulated network disconnect');
+              }
+              return originalFindOneAndUpdate(...args);
+            });
+
+          try {
+            await expect(
+              repo.createMany({
+                items: [
+                  {
+                    aliasId: 'conflict-before-error-dup',
+                    aliasKey: activeConflictSeed.aliasKey,
+                    bucketName: 'fastgpt-private',
+                    objectKey: 'race/conflict-before-err-dup.bin',
+                    lastIssuedAt: now,
+                    purgeAt: activePurgeAt
+                  },
+                  {
+                    aliasId: 'conflict-before-error-renew',
+                    aliasKey: makeAliasKey('conflictbeforeerr_b'),
+                    bucketName: 'fastgpt-private',
+                    objectKey: 'race/conflict-before-err-renew.bin',
+                    lastIssuedAt: now,
+                    purgeAt: activePurgeAt
+                  }
+                ],
+                preemptExpiredBefore: cutoff
+              })
+            ).rejects.toThrow('simulated network disconnect');
+            expect(preemptCalls).toBe(2);
+          } finally {
+            preemptSpy.mockRestore();
+          }
+        }
+
         // 抢占过期 aliasKey 时若新 aliasId 与另一活跃文档冲突，必须抛 DbUniqueConflictError
         await repo.create({
           data: {

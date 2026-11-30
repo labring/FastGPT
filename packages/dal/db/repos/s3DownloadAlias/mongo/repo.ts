@@ -462,7 +462,7 @@ export class MongoS3DownloadAliasRepository
       }
 
       const resultsByIndex = new Array<unknown>(prepared.length);
-      let firstConflictError: unknown;
+      let firstConflictError: DbUniqueConflictError | undefined;
       for (let i = 0; i < prepared.length; i += 1) {
         const entry = prepared[i]!;
         const alreadyInserted = insertedById.get(entry.id);
@@ -486,7 +486,12 @@ export class MongoS3DownloadAliasRepository
             resultsByIndex[i] = preempted;
           }
         } catch (preemptError) {
-          firstConflictError ??= preemptError;
+          if (preemptError instanceof DbUniqueConflictError) {
+            firstConflictError ??= preemptError;
+            continue;
+          }
+          // 仅延后领域唯一键冲突以便完成剩余过期行抢占；连接中断/超时等非冲突系统异常立即原样抛出，避免被前序冲突掩盖。
+          throw preemptError;
         }
       }
 
