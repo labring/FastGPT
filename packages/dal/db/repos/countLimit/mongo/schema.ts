@@ -1,8 +1,11 @@
 import { Schema } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
-import { COUNT_LIMIT_TTL_SECONDS } from '../repo.type';
+import { COUNT_LIMIT_TTL_MS } from '../repo.type';
 
 export const CountLimitCollectionName = 'system_count_limits';
+
+/** 存量 MongoDB 后台 TTL 兜底过期秒数（30 天，原样冻结不改既有索引选项）。 */
+const COUNT_LIMIT_MONGO_TTL_SECONDS = COUNT_LIMIT_TTL_MS / 1000;
 
 export type CountLimitMongoDoc = {
   key: string;
@@ -47,7 +50,7 @@ export const countLimitMongoCollection = defineMongoCollection<CountLimitMongoDo
     },
     {
       key: { createTime: 1 },
-      options: { expireAfterSeconds: COUNT_LIMIT_TTL_SECONDS }
+      options: { expireAfterSeconds: COUNT_LIMIT_MONGO_TTL_SECONDS }
     }
   ]
 });

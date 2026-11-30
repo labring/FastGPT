@@ -1,4 +1,5 @@
 import type { ClientSession } from 'mongoose';
+import z from 'zod';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   DbTransactionConflictError,
@@ -9,17 +10,20 @@ import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
+  COUNT_LIMIT_TTL_MS,
   CountLimitDomainReadSchema,
   DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT,
+  RequiredPersistedDateSchema,
   TryIncrementCountLimitWriteSchema,
   type CountLimitDomainDTO,
   type CountLimitRepository,
   type TryIncrementCountLimitWriteInput
 } from '../repo.type';
 import { countLimitMongoCollection, type CountLimitMongoDoc } from './schema';
-import type z from 'zod';
 
 const MAX_NON_TX_TRY_INCREMENT_ATTEMPTS = 5;
+
+const PositiveTtlMsSchema = z.number().int().positive();
 
 const COUNT_LIMIT_PROJECTION = {
   _id: 1,
@@ -28,6 +32,24 @@ const COUNT_LIMIT_PROJECTION = {
   count: 1,
   createTime: 1
 } as const;
+
+const COUNT_LIMIT_PROJECTION_WITH_NOW = {
+  ...COUNT_LIMIT_PROJECTION,
+  __dbNow: '$$NOW'
+} as const;
+
+const extractDbNow = (doc: unknown): Date => {
+  if (
+    doc !== null &&
+    doc !== undefined &&
+    typeof doc === 'object' &&
+    '__dbNow' in doc &&
+    doc.__dbNow instanceof Date
+  ) {
+    return doc.__dbNow;
+  }
+  throw new Error('MongoDB projection did not return server $$NOW');
+};
 
 /**
  * 使用聚合表达式 `$type` 严格校验标量字段自身类型，防止 MongoDB 查询级 `$type` 穿透数组元素
@@ -109,6 +131,20 @@ export class MongoCountLimitRepository
     });
   }
 
+  private async getServerTime(): Promise<Date> {
+    const database = this.model.db.db;
+    if (database === undefined) {
+      throw new Error('MongoDB is not connected');
+    }
+
+    const { localTime } = await database.command({ hello: 1 });
+    if (!(localTime instanceof Date)) {
+      throw new Error('MongoDB hello response does not contain localTime');
+    }
+
+    return localTime;
+  }
+
   async findById({ id, tx }: { id: string; tx?: DbSession }): Promise<CountLimitDomainDTO | null> {
     if (!isValidEntityId(id)) {
       return null;
@@ -124,24 +160,30 @@ export class MongoCountLimitRepository
   async findByTypeAndKey({
     type,
     key,
-    minCreateTime,
+    ttlMs,
     tx
   }: {
     type: string;
     key: string;
-    minCreateTime?: Date;
+    ttlMs?: number;
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO | null> {
-    if (type.trim().length === 0 || key.trim().length === 0) {
+    if (type.length === 0 || key.length === 0) {
       return null;
     }
 
-    const doc = await this.model
-      .findOne({ type, key }, COUNT_LIMIT_PROJECTION, this.txOpts(tx))
-      .lean();
+    const validTtlMs = ttlMs !== undefined ? PositiveTtlMsSchema.parse(ttlMs) : undefined;
+    const projection =
+      validTtlMs !== undefined ? COUNT_LIMIT_PROJECTION_WITH_NOW : COUNT_LIMIT_PROJECTION;
+
+    const doc = await this.model.findOne({ type, key }, projection, this.txOpts(tx)).lean();
 
     const parsed = this.parseNullable(doc);
-    if (parsed !== null && minCreateTime !== undefined && parsed.createTime <= minCreateTime) {
+    if (
+      parsed !== null &&
+      validTtlMs !== undefined &&
+      parsed.createTime.getTime() <= extractDbNow(doc).getTime() - validTtlMs
+    ) {
       return null;
     }
     return parsed;
@@ -149,22 +191,32 @@ export class MongoCountLimitRepository
 
   async findByKey({
     key,
-    minCreateTime,
+    ttlMs,
     tx
   }: {
     key: string;
-    minCreateTime?: Date;
+    ttlMs?: number;
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO[]> {
-    if (key.trim().length === 0) {
+    if (key.length === 0) {
       return [];
     }
 
+    const validTtlMs = ttlMs !== undefined ? PositiveTtlMsSchema.parse(ttlMs) : undefined;
     const docs = await this.model
       .find(
         {
           key,
-          ...(minCreateTime !== undefined ? { createTime: { $gt: minCreateTime } } : {})
+          ...(validTtlMs !== undefined
+            ? {
+                $expr: {
+                  $and: [
+                    { $eq: [{ $type: '$createTime' }, 'date'] },
+                    { $gt: ['$createTime', { $subtract: ['$$NOW', validTtlMs] }] }
+                  ]
+                }
+              }
+            : {})
         },
         COUNT_LIMIT_PROJECTION,
         {
@@ -179,13 +231,13 @@ export class MongoCountLimitRepository
 
   private async tryResetExpired({
     parsed,
-    now,
     txOpts
   }: {
     parsed: ParsedTryIncrementInput;
-    now: Date;
     txOpts: { session?: ClientSession };
   }): Promise<CountLimitDomainDTO | null> {
+    // 统一按数据库服务端 $$NOW 判定窗口过期与重写新窗口起点，消除多实例宿主机时钟偏差；
+    // 使用 $subtract 而非 $dateSubtract 兼容 MongoDB 4.4+。
     const doc = await this.model
       .findOneAndUpdate(
         {
@@ -195,16 +247,18 @@ export class MongoCountLimitRepository
           $expr: {
             $and: [
               ...VALID_SCALAR_COUNT_LIMIT_EXPR,
-              { $lte: ['$createTime', parsed.expiredBefore] }
+              { $lte: ['$createTime', { $subtract: ['$$NOW', parsed.ttlMs] }] }
             ]
           }
         },
-        {
-          $set: {
-            count: parsed.delta,
-            createTime: now
+        [
+          {
+            $set: {
+              count: parsed.delta,
+              createTime: '$$NOW'
+            }
           }
-        },
+        ],
         {
           ...txOpts,
           projection: COUNT_LIMIT_PROJECTION,
@@ -231,7 +285,7 @@ export class MongoCountLimitRepository
           $expr: {
             $and: [
               ...VALID_SCALAR_COUNT_LIMIT_EXPR,
-              { $gt: ['$createTime', parsed.expiredBefore] },
+              { $gt: ['$createTime', { $subtract: ['$$NOW', parsed.ttlMs] }] },
               { $lt: ['$count', parsed.maxCount] }
             ]
           }
@@ -253,56 +307,78 @@ export class MongoCountLimitRepository
   private async findExistingRaw({
     type,
     key,
+    withNow = false,
     txOpts
   }: {
     type: string;
     key: string;
+    withNow?: boolean;
     txOpts: { session?: ClientSession };
   }) {
-    return this.model.findOne({ type, key }, COUNT_LIMIT_PROJECTION, txOpts).lean();
+    return this.model
+      .findOne(
+        { type, key },
+        withNow ? COUNT_LIMIT_PROJECTION_WITH_NOW : COUNT_LIMIT_PROJECTION,
+        txOpts
+      )
+      .lean();
   }
 
   private async createLimitDoc({
     id,
     parsed,
-    now,
     txOpts
   }: {
     id: string;
     parsed: ParsedTryIncrementInput;
-    now: Date;
     txOpts: { session?: ClientSession };
   }): Promise<CountLimitDomainDTO> {
-    const [created] = await this.model.create(
-      [
+    // 聚合更新管道 upsert 直接以数据库服务端 $$NOW 写入 createTime；
+    // 外部字符串字段均用 $literal 包裹防止 `$` 前缀注入。
+    const created = await this.model
+      .findOneAndUpdate(
         {
           _id: this.oid(id),
           type: parsed.type,
           key: parsed.key,
-          count: parsed.delta,
-          createTime: now
+          // 防止显式传入与既有记录相同的 _id 时误覆盖既有文档
+          createTime: { $exists: false }
+        },
+        [
+          {
+            $set: {
+              type: { $literal: parsed.type },
+              key: { $literal: parsed.key },
+              count: parsed.delta,
+              createTime: '$$NOW'
+            }
+          }
+        ],
+        {
+          ...txOpts,
+          projection: COUNT_LIMIT_PROJECTION,
+          upsert: true,
+          returnDocument: 'after',
+          setDefaultsOnInsert: false
         }
-      ],
-      txOpts
-    );
+      )
+      .lean();
 
-    return this.parseRow(created.toObject());
+    return this.parseRow(created);
   }
 
   private async tryIncrementInTransaction({
     id,
     parsed,
-    now,
     txOpts
   }: {
     id: string;
     parsed: ParsedTryIncrementInput;
-    now: Date;
     txOpts: { session?: ClientSession };
   }): Promise<CountLimitDomainDTO | null> {
     // 活跃事务内不能直接试探写入触发 E11000 中毒整个服务端事务：
     // 先尝试原子重置过期记录，再尝试原子递增未超限活跃记录，随后查一次确认是否存在已满/损坏行，最后才插入。
-    const reset = await this.tryResetExpired({ parsed, now, txOpts });
+    const reset = await this.tryResetExpired({ parsed, txOpts });
     if (reset !== null) {
       return reset;
     }
@@ -323,7 +399,7 @@ export class MongoCountLimitRepository
     }
 
     try {
-      return await this.createLimitDoc({ id, parsed, now, txOpts });
+      return await this.createLimitDoc({ id, parsed, txOpts });
     } catch (error) {
       if (isTypeKeyDuplicateConflict(error)) {
         // 同 (type, key) 在事务快照后被并发插入导致事务中止，转为可重试冲突由 runInTransaction 重开会话。
@@ -342,16 +418,14 @@ export class MongoCountLimitRepository
   private async tryIncrementNonTransactional({
     id,
     parsed,
-    now,
     txOpts
   }: {
     id: string;
     parsed: ParsedTryIncrementInput;
-    now: Date;
     txOpts: { session?: ClientSession };
   }): Promise<CountLimitDomainDTO | null> {
     for (let attempt = 0; attempt < MAX_NON_TX_TRY_INCREMENT_ATTEMPTS; attempt += 1) {
-      const reset = await this.tryResetExpired({ parsed, now, txOpts });
+      const reset = await this.tryResetExpired({ parsed, txOpts });
       if (reset !== null) {
         return reset;
       }
@@ -364,12 +438,13 @@ export class MongoCountLimitRepository
       const existing = await this.findExistingRaw({
         type: parsed.type,
         key: parsed.key,
+        withNow: true,
         txOpts
       });
       if (existing !== null) {
         const parsedExisting = this.parseRow(existing);
         if (
-          parsedExisting.createTime > parsed.expiredBefore &&
+          parsedExisting.createTime.getTime() > extractDbNow(existing).getTime() - parsed.ttlMs &&
           parsedExisting.count >= parsed.maxCount
         ) {
           return null;
@@ -379,7 +454,7 @@ export class MongoCountLimitRepository
       }
 
       try {
-        return await this.createLimitDoc({ id, parsed, now, txOpts });
+        return await this.createLimitDoc({ id, parsed, txOpts });
       } catch (error) {
         if (isTypeKeyDuplicateConflict(error)) {
           // 空槽并发插入竞争时重试：胜者已建行，其余请求下轮命中 tryIncrementActive 配额递增或超限返回 null。
@@ -410,21 +485,20 @@ export class MongoCountLimitRepository
       return null;
     }
 
-    const now = parsed.now ?? new Date();
     const id = parsed._id ?? createEntityId();
     const txOpts = this.txOpts(tx);
     // 只有已开启活跃事务的会话才会因 E11000 中止服务端事务；普通 ClientSession 走可重试路径并透传 session。
     const inActiveTransaction = txOpts.session?.inTransaction() === true;
 
     if (inActiveTransaction) {
-      return this.tryIncrementInTransaction({ id, parsed, now, txOpts });
+      return this.tryIncrementInTransaction({ id, parsed, txOpts });
     }
 
-    return this.tryIncrementNonTransactional({ id, parsed, now, txOpts });
+    return this.tryIncrementNonTransactional({ id, parsed, txOpts });
   }
 
   async deleteByKey({ key, tx }: { key: string; tx?: DbSession }): Promise<number> {
-    if (key.trim().length === 0) {
+    if (key.length === 0) {
       return 0;
     }
 
@@ -434,22 +508,31 @@ export class MongoCountLimitRepository
 
   async deleteExpiredBefore({
     before,
+    ttlMs,
     limit = DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT,
     tx
   }: {
-    before: Date;
+    before?: Date;
+    ttlMs?: number;
     limit?: number;
     tx?: DbSession;
-  }): Promise<number> {
+  } = {}): Promise<number> {
     if (!Number.isInteger(limit) || limit <= 0) {
       return 0;
     }
 
+    const cutoff =
+      before !== undefined
+        ? RequiredPersistedDateSchema.parse(before)
+        : new Date(
+            (await this.getServerTime()).getTime() -
+              (ttlMs !== undefined ? PositiveTtlMsSchema.parse(ttlMs) : COUNT_LIMIT_TTL_MS)
+          );
     const txOpts = this.txOpts(tx);
     // 沿 createTime_1 索引有序投影 _id，避免全表扫描与内存 SORT。
     const expiredDocs = await this.model
       .find(
-        { createTime: { $lte: before } },
+        { createTime: { $lte: cutoff } },
         { _id: 1 },
         {
           ...txOpts,
@@ -463,11 +546,11 @@ export class MongoCountLimitRepository
       return 0;
     }
 
-    // 二次附带 createTime <= before 守卫，防止在读批与删除间隙被内联过期重置续期的记录遭误删。
+    // 二次附带 createTime <= cutoff 守卫，防止在读批与删除间隙被内联过期重置续期的记录遭误删。
     const res = await this.model.deleteMany(
       {
         _id: { $in: expiredDocs.map((doc) => doc._id) },
-        createTime: { $lte: before }
+        createTime: { $lte: cutoff }
       },
       txOpts
     );

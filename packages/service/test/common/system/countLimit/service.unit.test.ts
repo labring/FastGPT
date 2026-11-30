@@ -29,7 +29,7 @@ const createMockRepo = () => {
       type: data.type,
       key: data.key,
       count: data.delta,
-      createTime: data.now ?? new Date()
+      createTime: new Date()
     })
   );
   const deleteByKey = vi.fn<CountLimitRepository['deleteByKey']>(async () => 0);
@@ -56,13 +56,11 @@ const createMockRepo = () => {
 };
 
 describe('CountLimitService (DI unit tests)', () => {
-  it('computes 30d inline window cutoff and maxCount on tryIncrement, forwards tx, and returns remain', async () => {
+  it('passes 30d ttlMs and maxCount to server-clock tryIncrement, forwards tx, and returns remain', async () => {
     const mocks = createMockRepo();
-    const fixedNow = new Date('2026-11-30T12:00:00.000Z');
     const fakeTx = createTestDbSession();
     const service = new CountLimitService({
-      countLimitRepo: mocks.repo,
-      now: () => fixedNow
+      countLimitRepo: mocks.repo
     });
 
     const limitType = CountLimitTypeEnum.enum['notice:30PercentPoints'];
@@ -72,7 +70,7 @@ describe('CountLimitService (DI unit tests)', () => {
       type: limitType,
       key: 'team-1',
       count: 2,
-      createTime: fixedNow
+      createTime: new Date('2026-11-30T12:00:00.000Z')
     });
 
     expect(
@@ -93,8 +91,7 @@ describe('CountLimitService (DI unit tests)', () => {
         key: 'team-1',
         delta: 1,
         maxCount: expectedMax,
-        now: fixedNow,
-        expiredBefore: new Date(fixedNow.getTime() - COUNT_LIMIT_TTL_MS)
+        ttlMs: COUNT_LIMIT_TTL_MS
       },
       tx: fakeTx
     });
@@ -113,8 +110,7 @@ describe('CountLimitService (DI unit tests)', () => {
         key: 'team-1',
         delta: 1,
         maxCount: expectedMax,
-        now: fixedNow,
-        expiredBefore: new Date(fixedNow.getTime() - COUNT_LIMIT_TTL_MS)
+        ttlMs: COUNT_LIMIT_TTL_MS
       },
       tx: undefined
     });
@@ -122,11 +118,9 @@ describe('CountLimitService (DI unit tests)', () => {
 
   it('supports custom ttlMs and propagates DbConfigurationError / DbTransactionConflictError', async () => {
     const mocks = createMockRepo();
-    const fixedNow = new Date('2026-11-30T12:00:00.000Z');
     const customTtlMs = 120_000;
     const service = new CountLimitService({
       countLimitRepo: mocks.repo,
-      now: () => fixedNow,
       ttlMs: customTtlMs
     });
 
@@ -142,8 +136,7 @@ describe('CountLimitService (DI unit tests)', () => {
         key: 'team-custom',
         delta: 2,
         maxCount: CountLimitConfig[limitType].maxCount,
-        now: fixedNow,
-        expiredBefore: new Date(fixedNow.getTime() - customTtlMs)
+        ttlMs: customTtlMs
       },
       tx: undefined
     });
@@ -163,39 +156,44 @@ describe('CountLimitService (DI unit tests)', () => {
     ).rejects.toBeInstanceOf(DbTransactionConflictError);
   });
 
-  it('cleans team limits by trimmed teamId and skips empty/blank teamId', async () => {
+  it('cleans team limits by raw teamId (including legacy whitespace keys) and skips empty string', async () => {
     const mocks = createMockRepo();
     const fakeTx = createTestDbSession();
     const service = new CountLimitService({ countLimitRepo: mocks.repo });
 
     expect(await service.cleanTeamLimits({ teamId: '', tx: fakeTx })).toBe(0);
-    expect(await service.cleanTeamLimits({ teamId: '   ', tx: fakeTx })).toBe(0);
     expect(mocks.deleteByKey).not.toHaveBeenCalled();
+
+    mocks.deleteByKey.mockResolvedValueOnce(1);
+    expect(await service.cleanTeamLimits({ teamId: '   ', tx: fakeTx })).toBe(1);
+    expect(mocks.deleteByKey).toHaveBeenCalledWith({
+      key: '   ',
+      tx: fakeTx
+    });
 
     const teamId = createEntityId();
     mocks.deleteByKey.mockResolvedValueOnce(4);
-    expect(await service.cleanTeamLimits({ teamId: ` ${teamId} `, tx: fakeTx })).toBe(4);
-    expect(mocks.deleteByKey).toHaveBeenCalledWith({
+    expect(await service.cleanTeamLimits({ teamId, tx: fakeTx })).toBe(4);
+    expect(mocks.deleteByKey).toHaveBeenLastCalledWith({
       key: teamId,
       tx: fakeTx
     });
   });
 
-  it('delegates expired limit cleanup with injected clock default or explicit cutoff and limit', async () => {
+  it('delegates expired limit cleanup with server-clock ttlMs default or explicit cutoff and limit', async () => {
     const mocks = createMockRepo();
-    const fixedNow = new Date('2026-11-30T12:00:00.000Z');
     const customTtlMs = 60_000;
     const fakeTx = createTestDbSession();
     const service = new CountLimitService({
       countLimitRepo: mocks.repo,
-      now: () => fixedNow,
       ttlMs: customTtlMs
     });
 
     mocks.deleteExpiredBefore.mockResolvedValueOnce(9);
     expect(await service.deleteExpiredLimits({ tx: fakeTx })).toBe(9);
     expect(mocks.deleteExpiredBefore).toHaveBeenCalledWith({
-      before: new Date(fixedNow.getTime() - customTtlMs),
+      before: undefined,
+      ttlMs: customTtlMs,
       limit: DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT,
       tx: fakeTx
     });

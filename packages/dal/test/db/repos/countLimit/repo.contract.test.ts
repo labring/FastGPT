@@ -1,4 +1,4 @@
-import { Types, type Model } from 'mongoose';
+import { Types, type Model, type Mongoose } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -20,7 +20,6 @@ import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transa
 import { CountLimitRepoToken } from '@fastgpt/dal/db/repos/countLimit/repo';
 import {
   COUNT_LIMIT_TTL_MS,
-  COUNT_LIMIT_TTL_SECONDS,
   DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT
 } from '@fastgpt/dal/db/repos/countLimit/repo.type';
 import {
@@ -83,9 +82,36 @@ const collectWinningPlanStages = (explain: z.infer<typeof ExplainStatsSchema>) =
     explain.queryPlanner.winningPlan.queryPlan ?? explain.queryPlanner.winningPlan
   );
 
+const getMongoServerTime = async (client: Mongoose): Promise<Date> => {
+  const database = client.connection.db;
+  if (database === undefined) {
+    throw new Error('MongoDB is not connected');
+  }
+  const { localTime } = await database.command({ hello: 1 });
+  if (!(localTime instanceof Date)) {
+    throw new Error('MongoDB hello response does not contain localTime');
+  }
+  return localTime;
+};
+
+const getCurrentRuntimeMongoServerTime = async (): Promise<Date> => {
+  const boundModel = getDbRuntime().bindMongoModel<CountLimitMongoDoc, Model<CountLimitMongoDoc>>(
+    countLimitMongoCollection
+  );
+  const database = boundModel.db.db;
+  if (database === undefined) {
+    throw new Error('MongoDB is not connected');
+  }
+  const { localTime } = await database.command({ hello: 1 });
+  if (!(localTime instanceof Date)) {
+    throw new Error('MongoDB hello response does not contain localTime');
+  }
+  return localTime;
+};
+
 /**
- * 构造相对真实墙钟未来 1 小时的基准时间。
- * 测试内使用 `windowStart + COUNT_LIMIT_TTL_MS` 模拟 30 天滑动过期，避免后台 TTL 巡检线程误删夹具。
+ * 构造相对真实墙钟未来 1 小时的基准时间，仅用于大批量 `deleteExpiredBefore({ before })` 分批测试，
+ * 避免后台 30 天 TTL 巡检干扰夹具。
  */
 const createLogicalBaseTime = () => new Date(Date.now() + 60 * 60 * 1000);
 
@@ -101,8 +127,7 @@ describe('CountLimitRepository Phase 1A dialect & contract backend guards', () =
     });
 
     const repo = injectRepo(CountLimitRepoToken);
-    const now = createLogicalBaseTime();
-    const expiredBefore = new Date(now.getTime() - COUNT_LIMIT_TTL_MS);
+    const expiredBefore = new Date(createLogicalBaseTime().getTime() - COUNT_LIMIT_TTL_MS);
 
     expect(() => repo.findById({ id: createEntityId() })).toThrow(DbConfigurationError);
     expect(() => repo.findByTypeAndKey({ type: 'notice:30PercentPoints', key: 'team-1' })).toThrow(
@@ -116,8 +141,7 @@ describe('CountLimitRepository Phase 1A dialect & contract backend guards', () =
           key: 'team-1',
           delta: 1,
           maxCount: 3,
-          now,
-          expiredBefore
+          ttlMs: COUNT_LIMIT_TTL_MS
         }
       })
     ).toThrow(DbConfigurationError);
@@ -161,9 +185,8 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         await backend.teardown();
       });
 
-      it('handles CRUD lookups, ID normalization, minCreateTime filtering, and deleteByKey', async () => {
-        const baseNow = createLogicalBaseTime();
-        const expiredBefore = new Date(baseNow.getTime() - COUNT_LIMIT_TTL_MS);
+      it('handles CRUD lookups, ID normalization, server-clock ttlMs filtering, legacy whitespace key read/delete, and strict write validation', async () => {
+        const serverBefore = await getCurrentRuntimeMongoServerTime();
         const idA = createEntityId();
         const idB = createEntityId();
 
@@ -174,19 +197,20 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             key: 'team-crud',
             delta: 1,
             maxCount: 3,
-            now: baseNow,
-            expiredBefore
+            ttlMs: COUNT_LIMIT_TTL_MS
           }
         });
-        expect(createdA).toEqual({
-          _id: idA,
-          type: 'notice:30PercentPoints',
-          key: 'team-crud',
-          count: 1,
-          createTime: baseNow
-        });
+        const serverAfter = await getCurrentRuntimeMongoServerTime();
+        expect(createdA).not.toBeNull();
+        expect(createdA?._id).toBe(idA);
+        expect(createdA?.type).toBe('notice:30PercentPoints');
+        expect(createdA?.key).toBe('team-crud');
+        expect(createdA?.count).toBe(1);
+        expect(createdA!.createTime.getTime()).toBeGreaterThanOrEqual(
+          serverBefore.getTime() - 1_000
+        );
+        expect(createdA!.createTime.getTime()).toBeLessThanOrEqual(serverAfter.getTime() + 1_000);
 
-        const laterNow = new Date(baseNow.getTime() + 5_000);
         const createdB = await repo.tryIncrement({
           data: {
             _id: idB,
@@ -194,8 +218,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             key: 'team-crud',
             delta: 2,
             maxCount: 5,
-            now: laterNow,
-            expiredBefore
+            ttlMs: COUNT_LIMIT_TTL_MS
           }
         });
         expect(createdB?.count).toBe(2);
@@ -206,8 +229,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             key: 'team-other',
             delta: 1,
             maxCount: 3,
-            now: laterNow,
-            expiredBefore
+            ttlMs: COUNT_LIMIT_TTL_MS
           }
         });
 
@@ -215,35 +237,69 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findById({ id: 'invalid-id' })).toBeNull();
         expect(await repo.findById({ id: createEntityId() })).toBeNull();
 
+        // 按数据库服务端时钟做 ttlMs 过滤：刚创建记录在 60s 窗口内可见；把 createTime 回拨 2 分钟后在 60s 窗口内被过滤
         expect(
           await repo.findByTypeAndKey({
             type: 'notice:30PercentPoints',
             key: 'team-crud',
-            minCreateTime: new Date(baseNow.getTime() - 1)
+            ttlMs: 60_000
           })
         ).toEqual(createdA);
+        expect(await repo.findByKey({ key: 'team-crud', ttlMs: 60_000 })).toEqual([
+          createdB,
+          createdA
+        ]);
+
+        const staleCreateTime = new Date(serverAfter.getTime() - 120_000);
+        const boundModel = getDbRuntime().bindMongoModel<
+          CountLimitMongoDoc,
+          Model<CountLimitMongoDoc>
+        >(countLimitMongoCollection);
+        await boundModel.updateOne(
+          { _id: new Types.ObjectId(idA) },
+          { $set: { createTime: staleCreateTime } }
+        );
         expect(
           await repo.findByTypeAndKey({
             type: 'notice:30PercentPoints',
             key: 'team-crud',
-            minCreateTime: baseNow
+            ttlMs: 60_000
           })
         ).toBeNull();
+        expect(await repo.findByKey({ key: 'team-crud', ttlMs: 60_000 })).toEqual([createdB]);
+
         expect(await repo.findByTypeAndKey({ type: '', key: 'team-crud' })).toBeNull();
         expect(await repo.findByTypeAndKey({ type: 'notice:30PercentPoints', key: '' })).toBeNull();
-        expect(await repo.findByTypeAndKey({ type: '   ', key: 'team-crud' })).toBeNull();
-        expect(
-          await repo.findByTypeAndKey({ type: 'notice:30PercentPoints', key: '   ' })
-        ).toBeNull();
-
         expect(await repo.findByKey({ key: '' })).toEqual([]);
-        expect(await repo.findByKey({ key: '   ' })).toEqual([]);
-        expect(await repo.findByKey({ key: 'team-crud' })).toEqual([createdB, createdA]);
-        expect(await repo.findByKey({ key: 'team-crud', minCreateTime: baseNow })).toEqual([
-          createdB
-        ]);
 
-        // 写校验拒绝非法入参（含空字符串与纯空白 type/key，与查询/删除非空白口径一致）
+        // 兼容历史旧版写入的纯空白 key（如 '   '）：按 _id / type+key / key 均可正常读出并显式清理，不报 DB_RECORD_CORRUPTED
+        const legacyBlankKeyId = createEntityId();
+        await ctx.insertRawRow({
+          table: CountLimitCollectionName,
+          row: {
+            _id: new Types.ObjectId(legacyBlankKeyId),
+            type: 'notice:30PercentPoints',
+            key: '   ',
+            count: 2,
+            createTime: serverAfter
+          }
+        });
+        const expectedLegacyBlankRow = {
+          _id: legacyBlankKeyId,
+          type: 'notice:30PercentPoints',
+          key: '   ',
+          count: 2,
+          createTime: serverAfter
+        };
+        expect(await repo.findById({ id: legacyBlankKeyId })).toEqual(expectedLegacyBlankRow);
+        expect(await repo.findByTypeAndKey({ type: 'notice:30PercentPoints', key: '   ' })).toEqual(
+          expectedLegacyBlankRow
+        );
+        expect(await repo.findByKey({ key: '   ' })).toEqual([expectedLegacyBlankRow]);
+        expect(await repo.deleteByKey({ key: '   ' })).toBe(1);
+        expect(await repo.findById({ id: legacyBlankKeyId })).toBeNull();
+
+        // 写校验仍严格拒绝空串、纯空白 type/key、非正 delta 及非正整数 ttlMs
         await expect(
           repo.tryIncrement({
             data: {
@@ -251,8 +307,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-crud',
               delta: 1,
               maxCount: 3,
-              now: baseNow,
-              expiredBefore
+              ttlMs: COUNT_LIMIT_TTL_MS
             }
           })
         ).rejects.toThrow();
@@ -263,8 +318,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-crud',
               delta: 1,
               maxCount: 3,
-              now: baseNow,
-              expiredBefore
+              ttlMs: COUNT_LIMIT_TTL_MS
             }
           })
         ).rejects.toThrow();
@@ -275,8 +329,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: '   ',
               delta: 1,
               maxCount: 3,
-              now: baseNow,
-              expiredBefore
+              ttlMs: COUNT_LIMIT_TTL_MS
             }
           })
         ).rejects.toThrow();
@@ -287,37 +340,52 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-crud',
               delta: 0,
               maxCount: 3,
-              now: baseNow,
-              expiredBefore
+              ttlMs: COUNT_LIMIT_TTL_MS
             }
           })
         ).rejects.toThrow();
-        await expect(
-          repo.tryIncrement({
-            data: {
-              type: 'notice:30PercentPoints',
-              key: 'team-crud',
-              delta: 1,
-              maxCount: 3,
-              now: baseNow,
-              expiredBefore: new Date('invalid-date')
-            }
-          })
-        ).rejects.toThrow();
+        for (const badTtl of [0, -1_000, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+          await expect(
+            repo.tryIncrement({
+              data: {
+                type: 'notice:30PercentPoints',
+                key: 'team-crud',
+                delta: 1,
+                maxCount: 3,
+                ttlMs: badTtl
+              }
+            })
+          ).rejects.toThrow();
+        }
 
-        // deleteByKey 忽略空白 key，精准删除目标 key 全部记录并保留其他 key
+        // deleteByKey 忽略空串，精准删除目标 key 全部记录并保留其他 key
         expect(await repo.deleteByKey({ key: '' })).toBe(0);
-        expect(await repo.deleteByKey({ key: '   ' })).toBe(0);
         expect(await repo.deleteByKey({ key: 'team-crud' })).toBe(2);
         expect(await repo.findByKey({ key: 'team-crud' })).toEqual([]);
         expect(
           await repo.findByTypeAndKey({ type: 'notice:30PercentPoints', key: 'team-other' })
         ).not.toBeNull();
+
+        // 以 `$` 开头的 type/key 在聚合管道 upsert 写入中按字面值保存，防止 `$` 字段路径注入
+        const literalRow = await repo.tryIncrement({
+          data: {
+            type: '$createTime',
+            key: '$$NOW',
+            delta: 1,
+            maxCount: 3,
+            ttlMs: COUNT_LIMIT_TTL_MS
+          }
+        });
+        expect(literalRow?.type).toBe('$createTime');
+        expect(literalRow?.key).toBe('$$NOW');
+        expect(await repo.findByTypeAndKey({ type: '$createTime', key: '$$NOW' })).toEqual(
+          literalRow
+        );
       });
 
       it('fails fast on corrupted single rows and warns & skips corrupted rows in findByKey', async () => {
-        const baseNow = createLogicalBaseTime();
-        const expiredBefore = new Date(baseNow.getTime() - COUNT_LIMIT_TTL_MS);
+        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const shortTtlMs = 60_000;
 
         const valid = await repo.tryIncrement({
           data: {
@@ -325,8 +393,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             key: 'team-corrupt-list',
             delta: 1,
             maxCount: 3,
-            now: baseNow,
-            expiredBefore
+            ttlMs: shortTtlMs
           }
         });
         expect(valid).not.toBeNull();
@@ -359,7 +426,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               type: 'notice:stringIsoDate',
               key: 'team-corrupt-list',
               count: 1,
-              createTime: baseNow.toISOString()
+              createTime: serverNow.toISOString()
             }
           },
           {
@@ -369,7 +436,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               type: 'notice:badCount',
               key: 'team-corrupt-single',
               count: 'bad',
-              createTime: baseNow
+              createTime: serverNow
             }
           },
           {
@@ -379,7 +446,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               type: '',
               key: 'team-corrupt-empty-type',
               count: 1,
-              createTime: baseNow
+              createTime: serverNow
             }
           }
         ];
@@ -408,8 +475,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-corrupt-list',
               delta: 1,
               maxCount: 3,
-              now: baseNow,
-              expiredBefore
+              ttlMs: shortTtlMs
             }
           })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
@@ -430,7 +496,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               repo.findByTypeAndKey({
                 type: item.type,
                 key: item.key,
-                minCreateTime: new Date(baseNow.getTime() - 10_000)
+                ttlMs: shortTtlMs
               })
             ).rejects.toBeInstanceOf(DbRecordCorruptedError);
             await expect(
@@ -440,8 +506,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                   key: item.key,
                   delta: 1,
                   maxCount: 3,
-                  now: baseNow,
-                  expiredBefore
+                  ttlMs: shortTtlMs
                 }
               })
             ).rejects.toBeInstanceOf(DbRecordCorruptedError);
@@ -453,8 +518,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                     key: item.key,
                     delta: 1,
                     maxCount: 3,
-                    now: baseNow,
-                    expiredBefore
+                    ttlMs: shortTtlMs
                   },
                   tx
                 })
@@ -463,16 +527,16 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
           }
         }
 
-        // ISO 字符串 createTime 在 findByKey（无论是否带 minCreateTime）均被统一跳过，避免列表与单条口径相反
+        // ISO 字符串 createTime 在 findByKey（无论是否带 ttlMs）均被统一跳过，避免列表与单条口径相反
         expect(
           await repo.findByKey({
             key: 'team-corrupt-list',
-            minCreateTime: new Date(baseNow.getTime() - 10_000)
+            ttlMs: shortTtlMs
           })
         ).toEqual([valid]);
 
-        // 已过期但 count 损坏的记录（如 count='bad'）在非事务和事务 tryIncrement 下均不得被重置覆写
-        const expiredCorruptTime = new Date(expiredBefore.getTime() - 5_000);
+        // 已过期（超过 shortTtlMs 但仍在 30d Mongo TTL 内）且 count 损坏的记录不得被重置覆写
+        const expiredCorruptTime = new Date(serverNow.getTime() - shortTtlMs - 10_000);
         const expiredBadCountId = createEntityId();
         await ctx.insertRawRow({
           table: CountLimitCollectionName,
@@ -492,8 +556,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-corrupt-expired',
               delta: 1,
               maxCount: 3,
-              now: baseNow,
-              expiredBefore
+              ttlMs: shortTtlMs
             }
           })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
@@ -505,8 +568,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                 key: 'team-corrupt-expired',
                 delta: 1,
                 maxCount: 3,
-                now: baseNow,
-                expiredBefore
+                ttlMs: shortTtlMs
               },
               tx
             })
@@ -546,18 +608,18 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             createTime: [expiredCorruptTime]
           },
           {
-            label: 'active array createTime [baseNow]',
+            label: 'active array createTime [serverNow]',
             type: 'notice:activeArrayDate',
             key: 'team-corrupt-array-3',
             count: 1,
-            createTime: [baseNow]
+            createTime: [serverNow]
           },
           {
             label: 'active array count [1]',
             type: 'notice:activeArrayCount',
             key: 'team-corrupt-array-4',
             count: [1],
-            createTime: baseNow
+            createTime: serverNow
           },
           {
             label: 'expired NaN count',
@@ -571,7 +633,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             type: 'notice:activeInfCount',
             key: 'team-corrupt-inf',
             count: Number.POSITIVE_INFINITY,
-            createTime: baseNow
+            createTime: serverNow
           }
         ];
 
@@ -602,8 +664,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                 key: testCase.key,
                 delta: 1,
                 maxCount: 3,
-                now: baseNow,
-                expiredBefore
+                ttlMs: shortTtlMs
               }
             }),
             `${testCase.label} (non-tx)`
@@ -616,8 +677,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                   key: testCase.key,
                   delta: 1,
                   maxCount: 3,
-                  now: baseNow,
-                  expiredBefore
+                  ttlMs: shortTtlMs
                 },
                 tx
               })
@@ -638,8 +698,8 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         }
       });
 
-      it('enforces maxCount rejection and 30d inline sliding-window reset while preserving _id', async () => {
-        const windowStart = createLogicalBaseTime();
+      it('enforces maxCount rejection and server-clock $$NOW sliding-window reset while preserving _id', async () => {
+        const windowTtlMs = 30 * 60 * 1000;
         const originalId = createEntityId();
 
         // maxCount <= 0 直接返回 null 且不落库
@@ -650,14 +710,13 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-zero-max',
               delta: 1,
               maxCount: 0,
-              now: windowStart,
-              expiredBefore: new Date(windowStart.getTime() - COUNT_LIMIT_TTL_MS)
+              ttlMs: windowTtlMs
             }
           })
         ).toBeNull();
         expect(await repo.findByKey({ key: 'team-zero-max' })).toEqual([]);
 
-        // 在同一 30 天窗口内依次递增至上限 3（保留初始 createTime）
+        // 在同一窗口内依次递增至上限 3（保留初始 createTime）
         const first = await repo.tryIncrement({
           data: {
             _id: originalId,
@@ -665,27 +724,20 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             key: 'team-window',
             delta: 1,
             maxCount: 3,
-            now: windowStart,
-            expiredBefore: new Date(windowStart.getTime() - COUNT_LIMIT_TTL_MS)
+            ttlMs: windowTtlMs
           }
         });
-        expect(first).toEqual({
-          _id: originalId,
-          type: 'notice:30PercentPoints',
-          key: 'team-window',
-          count: 1,
-          createTime: windowStart
-        });
+        expect(first?._id).toBe(originalId);
+        expect(first?.count).toBe(1);
+        const initialCreateTime = first!.createTime;
 
-        const midTime = new Date(windowStart.getTime() + 10 * 24 * 60 * 60 * 1000);
         const second = await repo.tryIncrement({
           data: {
             type: 'notice:30PercentPoints',
             key: 'team-window',
             delta: 1,
             maxCount: 3,
-            now: midTime,
-            expiredBefore: new Date(midTime.getTime() - COUNT_LIMIT_TTL_MS)
+            ttlMs: windowTtlMs
           }
         });
         expect(second).toEqual({
@@ -693,23 +745,31 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
           type: 'notice:30PercentPoints',
           key: 'team-window',
           count: 2,
-          createTime: windowStart
+          createTime: initialCreateTime
         });
 
-        const almostExpiredNow = new Date(windowStart.getTime() + COUNT_LIMIT_TTL_MS - 1);
         const third = await repo.tryIncrement({
           data: {
             type: 'notice:30PercentPoints',
             key: 'team-window',
             delta: 1,
             maxCount: 3,
-            now: almostExpiredNow,
-            expiredBefore: new Date(almostExpiredNow.getTime() - COUNT_LIMIT_TTL_MS)
+            ttlMs: windowTtlMs
           }
         });
         expect(third?.count).toBe(3);
 
-        // 未过期且 count === maxCount 时拒绝递增返回 null
+        // 模拟距 MongoDB 服务端窗口到期仍剩 10 分钟（createTime = serverNow - (ttlMs - 10min)）：
+        // 即使不同应用实例宿主机时钟快 20 分钟，服务端 $$NOW 判定仍未过期，必须统一拒绝。
+        const boundModel = getDbRuntime().bindMongoModel<
+          CountLimitMongoDoc,
+          Model<CountLimitMongoDoc>
+        >(countLimitMongoCollection);
+        const serverNowBefore = await getCurrentRuntimeMongoServerTime();
+        await boundModel.updateOne(
+          { _id: new Types.ObjectId(originalId) },
+          { $set: { createTime: new Date(serverNowBefore.getTime() - windowTtlMs + 10 * 60_000) } }
+        );
         expect(
           await repo.tryIncrement({
             data: {
@@ -717,59 +777,41 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-window',
               delta: 1,
               maxCount: 3,
-              now: almostExpiredNow,
-              expiredBefore: new Date(almostExpiredNow.getTime() - COUNT_LIMIT_TTL_MS)
+              ttlMs: windowTtlMs
             }
           })
         ).toBeNull();
 
-        // 到达精确 30 天边界（createTime === expiredBefore）：即使此前已满 3 次，也原地重置为 delta=1 且保留原 _id
-        const boundaryResetNow = new Date(windowStart.getTime() + COUNT_LIMIT_TTL_MS);
-        const boundaryReset = await repo.tryIncrement({
-          data: {
-            _id: createEntityId(),
-            type: 'notice:30PercentPoints',
-            key: 'team-window',
-            delta: 1,
-            maxCount: 3,
-            now: boundaryResetNow,
-            expiredBefore: new Date(boundaryResetNow.getTime() - COUNT_LIMIT_TTL_MS)
-          }
-        });
-        expect(boundaryReset).toEqual({
-          _id: originalId,
-          type: 'notice:30PercentPoints',
-          key: 'team-window',
-          count: 1,
-          createTime: boundaryResetNow
-        });
-
-        // 严格过期（createTime < expiredBefore）：同样原地重置并保留原 _id
-        const strictResetNow = new Date(boundaryResetNow.getTime() + COUNT_LIMIT_TTL_MS + 1_000);
-        const strictReset = await repo.tryIncrement({
+        // 超过 MongoDB 服务端窗口（createTime = serverNow - ttlMs - 1_000）：原地重置为 delta=2、刷新 createTime 为 $$NOW 且保留原 _id
+        const serverNowReset = await getCurrentRuntimeMongoServerTime();
+        await boundModel.updateOne(
+          { _id: new Types.ObjectId(originalId) },
+          { $set: { createTime: new Date(serverNowReset.getTime() - windowTtlMs - 1_000) } }
+        );
+        const resetResult = await repo.tryIncrement({
           data: {
             _id: createEntityId(),
             type: 'notice:30PercentPoints',
             key: 'team-window',
             delta: 2,
             maxCount: 3,
-            now: strictResetNow,
-            expiredBefore: new Date(strictResetNow.getTime() - COUNT_LIMIT_TTL_MS)
+            ttlMs: windowTtlMs
           }
         });
-        expect(strictReset).toEqual({
-          _id: originalId,
-          type: 'notice:30PercentPoints',
-          key: 'team-window',
-          count: 2,
-          createTime: strictResetNow
-        });
-        expect(await repo.findById({ id: originalId })).toEqual(strictReset);
+        const serverNowAfter = await getCurrentRuntimeMongoServerTime();
+        expect(resetResult?._id).toBe(originalId);
+        expect(resetResult?.count).toBe(2);
+        expect(resetResult!.createTime.getTime()).toBeGreaterThanOrEqual(
+          serverNowReset.getTime() - 1_000
+        );
+        expect(resetResult!.createTime.getTime()).toBeLessThanOrEqual(
+          serverNowAfter.getTime() + 1_000
+        );
+        expect(await repo.findById({ id: originalId })).toEqual(resetResult);
       });
 
       it('enforces exact maxCount under 6-way concurrent tryIncrement contention on empty and expired slots', async () => {
-        const logicalNow = createLogicalBaseTime();
-        const expiredBefore = new Date(logicalNow.getTime() - COUNT_LIMIT_TTL_MS);
+        const shortTtlMs = 60_000;
 
         // 1. 空槽 6 路并发竞争 maxCount=3：恰好 3 路成功（1,2,3），3 路返回 null
         const emptySlotResults = await Promise.all(
@@ -780,8 +822,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                 key: 'team-race-empty',
                 delta: 1,
                 maxCount: 3,
-                now: logicalNow,
-                expiredBefore
+                ttlMs: shortTtlMs
               }
             })
           )
@@ -796,22 +837,19 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         ).toBe(3);
 
         // 2. 已过期且原 count >= maxCount 的槽位 6 路并发竞争：恰好 3 路成功且全员保留原 _id
+        const serverNow = await getCurrentRuntimeMongoServerTime();
         const staleId = createEntityId();
-        const staleStart = new Date(logicalNow.getTime() - 10_000);
-        await repo.tryIncrement({
-          data: {
-            _id: staleId,
+        await ctx.insertRawRow({
+          table: CountLimitCollectionName,
+          row: {
+            _id: new Types.ObjectId(staleId),
             type: 'notice:30PercentPoints',
             key: 'team-race-expired',
-            delta: 3,
-            maxCount: 3,
-            now: staleStart,
-            expiredBefore: new Date(staleStart.getTime() - COUNT_LIMIT_TTL_MS)
+            count: 3,
+            createTime: new Date(serverNow.getTime() - shortTtlMs - 5_000)
           }
         });
 
-        const resetNow = new Date(staleStart.getTime() + COUNT_LIMIT_TTL_MS + 5_000);
-        const resetExpiredBefore = new Date(resetNow.getTime() - COUNT_LIMIT_TTL_MS);
         const expiredSlotResults = await Promise.all(
           Array.from({ length: 6 }, () =>
             repo.tryIncrement({
@@ -821,29 +859,26 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                 key: 'team-race-expired',
                 delta: 1,
                 maxCount: 3,
-                now: resetNow,
-                expiredBefore: resetExpiredBefore
+                ttlMs: shortTtlMs
               }
             })
           )
         );
+        const serverAfter = await getCurrentRuntimeMongoServerTime();
         const expiredWinners = expiredSlotResults.filter((item) => item !== null);
         expect(expiredWinners).toHaveLength(3);
         expect(expiredSlotResults.filter((item) => item === null)).toHaveLength(3);
         expect(expiredWinners.map((item) => item.count).sort((a, b) => a - b)).toEqual([1, 2, 3]);
         expect(new Set(expiredWinners.map((item) => item._id))).toEqual(new Set([staleId]));
-        expect(await repo.findById({ id: staleId })).toEqual({
-          _id: staleId,
-          type: 'notice:30PercentPoints',
-          key: 'team-race-expired',
-          count: 3,
-          createTime: resetNow
-        });
+        const finalStale = await repo.findById({ id: staleId });
+        expect(finalStale?.count).toBe(3);
+        expect(finalStale!.createTime.getTime()).toBeGreaterThanOrEqual(
+          serverNow.getTime() - 1_000
+        );
+        expect(finalStale!.createTime.getTime()).toBeLessThanOrEqual(serverAfter.getTime() + 1_000);
       });
 
       it('surfaces duplicate _id conflict as DbUniqueConflictError outside and inside transactions', async () => {
-        const logicalNow = createLogicalBaseTime();
-        const expiredBefore = new Date(logicalNow.getTime() - COUNT_LIMIT_TTL_MS);
         const duplicatedId = createEntityId();
 
         await repo.tryIncrement({
@@ -853,8 +888,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             key: 'team-dup-owner',
             delta: 1,
             maxCount: 3,
-            now: logicalNow,
-            expiredBefore
+            ttlMs: COUNT_LIMIT_TTL_MS
           }
         });
 
@@ -867,8 +901,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-dup-non-tx',
               delta: 1,
               maxCount: 5,
-              now: logicalNow,
-              expiredBefore
+              ttlMs: COUNT_LIMIT_TTL_MS
             }
           });
         } catch (error) {
@@ -890,8 +923,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                 key: 'team-dup-in-tx',
                 delta: 1,
                 maxCount: 5,
-                now: logicalNow,
-                expiredBefore
+                ttlMs: COUNT_LIMIT_TTL_MS
               },
               tx
             })
@@ -906,8 +938,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('supports tx commit/afterCommit/rollback, active-limit non-poisoning, and concurrent tx retry', async () => {
-        const logicalNow = createLogicalBaseTime();
-        const expiredBefore = new Date(logicalNow.getTime() - COUNT_LIMIT_TTL_MS);
+        const shortTtlMs = 60_000;
         const events: string[] = [];
 
         // 1. 事务提交与有序 afterCommit
@@ -918,8 +949,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-tx-ok',
               delta: 3,
               maxCount: 3,
-              now: logicalNow,
-              expiredBefore
+              ttlMs: shortTtlMs
             },
             tx
           });
@@ -943,8 +973,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-tx-ok',
               delta: 1,
               maxCount: 3,
-              now: logicalNow,
-              expiredBefore
+              ttlMs: shortTtlMs
             },
             tx
           });
@@ -954,8 +983,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-tx-ok',
               delta: 1,
               maxCount: 5,
-              now: logicalNow,
-              expiredBefore
+              ttlMs: shortTtlMs
             },
             tx
           });
@@ -969,18 +997,20 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         expect(followUpEvents).toEqual(['followup:1']);
 
         // 3. 事务异常回滚：同时回滚新建记录、活跃递增与过期重置，且不触发 afterCommit
-        const staleStart = new Date(logicalNow.getTime() - 10_000);
-        const staleTarget = await repo.tryIncrement({
-          data: {
+        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const staleTargetId = createEntityId();
+        const staleStart = new Date(serverNow.getTime() - shortTtlMs - 5_000);
+        await ctx.insertRawRow({
+          table: CountLimitCollectionName,
+          row: {
+            _id: new Types.ObjectId(staleTargetId),
             type: 'notice:LackOfPoints',
             key: 'team-tx-rollback',
-            delta: 2,
-            maxCount: 5,
-            now: staleStart,
-            expiredBefore: new Date(staleStart.getTime() - COUNT_LIMIT_TTL_MS)
+            count: 2,
+            createTime: staleStart
           }
         });
-        const resetAttemptNow = new Date(staleStart.getTime() + COUNT_LIMIT_TTL_MS + 1_000);
+        const staleTarget = await repo.findById({ id: staleTargetId });
         const abortedHook = vi.fn();
 
         await expect(
@@ -991,8 +1021,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                 key: 'team-tx-rollback',
                 delta: 1,
                 maxCount: 3,
-                now: logicalNow,
-                expiredBefore
+                ttlMs: shortTtlMs
               },
               tx
             });
@@ -1002,8 +1031,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                 key: 'team-tx-rollback',
                 delta: 1,
                 maxCount: 5,
-                now: resetAttemptNow,
-                expiredBefore: new Date(resetAttemptNow.getTime() - COUNT_LIMIT_TTL_MS)
+                ttlMs: shortTtlMs
               },
               tx
             });
@@ -1036,8 +1064,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                   key: 'team-tx-race',
                   delta: 1,
                   maxCount: 2,
-                  now: logicalNow,
-                  expiredBefore
+                  ttlMs: shortTtlMs
                 },
                 tx
               })
@@ -1051,8 +1078,8 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('retries ordinary non-transactional ClientSessions accurately under mid-flight first-write race', async () => {
-        const logicalNow = createLogicalBaseTime();
-        const expiredBefore = new Date(logicalNow.getTime() - COUNT_LIMIT_TTL_MS);
+        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const shortTtlMs = 60_000;
 
         const boundModel = getDbRuntime().bindMongoModel<
           CountLimitMongoDoc,
@@ -1074,7 +1101,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                 type: 'notice:30PercentPoints',
                 key: 'team-ordinary-race',
                 count: 1,
-                createTime: logicalNow
+                createTime: serverNow
               });
               return originalLean(...leanArgs);
             }) as typeof query.lean;
@@ -1097,8 +1124,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
               key: 'team-ordinary-race',
               delta: 1,
               maxCount: 3,
-              now: logicalNow,
-              expiredBefore
+              ttlMs: shortTtlMs
             },
             tx: ordinaryTx
           });
@@ -1127,8 +1153,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
                   key: 'team-ordinary-concurrent-race',
                   delta: 1,
                   maxCount: 3,
-                  now: logicalNow,
-                  expiredBefore
+                  ttlMs: shortTtlMs
                 },
                 tx
               });
@@ -1172,7 +1197,7 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
       expect(typeKeyIdx?.key).toEqual({ type: 1, key: 1 });
       expect(typeKeyIdx?.unique).toBe(true);
       expect(ttlIdx?.key).toEqual({ createTime: 1 });
-      expect(ttlIdx?.expireAfterSeconds).toBe(COUNT_LIMIT_TTL_SECONDS);
+      expect(ttlIdx?.expireAfterSeconds).toBe(60 * 60 * 24 * 30);
 
       const repo = injectRepo(CountLimitRepoToken);
       const logicalBase = createLogicalBaseTime();
@@ -1260,49 +1285,46 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
 
       // 4. 二次守卫验证：在读批与 deleteMany 间隙被 tryIncrement 原地重置续期的记录不得遭误删
       await harness.clearAll();
-      const renewedTime = new Date(cutoff.getTime() + 60_000);
-      await repo.tryIncrement({
-        data: {
+      const serverNow = await getMongoServerTime(harness.client);
+      const shortTtlMs = 60_000;
+      const staleCreateTime = new Date(serverNow.getTime() - shortTtlMs - 10_000);
+      await collection.insertMany([
+        {
+          _id: new Types.ObjectId(),
           type: 'notice:30PercentPoints',
           key: 'race-renewed-key',
-          delta: 1,
-          maxCount: 3,
-          now: cutoff,
-          expiredBefore: new Date(cutoff.getTime() - COUNT_LIMIT_TTL_MS)
-        }
-      });
-      await repo.tryIncrement({
-        data: {
+          count: 1,
+          createTime: staleCreateTime
+        },
+        {
+          _id: new Types.ObjectId(),
           type: 'notice:30PercentPoints',
           key: 'race-still-expired-key',
-          delta: 1,
-          maxCount: 3,
-          now: cutoff,
-          expiredBefore: new Date(cutoff.getTime() - COUNT_LIMIT_TTL_MS)
+          count: 1,
+          createTime: staleCreateTime
         }
-      });
+      ]);
 
       const model = harness.getModel(countLimitMongoCollection);
       const originalDeleteMany = model.deleteMany.bind(model);
       const deleteSpy = vi.spyOn(model, 'deleteMany').mockImplementationOnce((async (
         ...args: Parameters<typeof model.deleteMany>
       ) => {
-        // 模拟在 find 选中待删 _id 列表之后、deleteMany 执行之前，其中一个 key 被并发重置续期
+        // 模拟在 find 选中待删 _id 列表之后、deleteMany 执行之前，其中一个 key 被并发重置续期（createTime 刷新为 $$NOW）
         await repo.tryIncrement({
           data: {
             type: 'notice:30PercentPoints',
             key: 'race-renewed-key',
             delta: 1,
             maxCount: 3,
-            now: renewedTime,
-            expiredBefore: cutoff
+            ttlMs: shortTtlMs
           }
         });
         return originalDeleteMany(...args);
       }) as typeof model.deleteMany);
 
       try {
-        expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(1);
+        expect(await repo.deleteExpiredBefore({ ttlMs: shortTtlMs })).toBe(1);
       } finally {
         deleteSpy.mockRestore();
       }
@@ -1313,15 +1335,12 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
           key: 'race-still-expired-key'
         })
       ).toBeNull();
-      expect(
-        await repo.findByTypeAndKey({
-          type: 'notice:30PercentPoints',
-          key: 'race-renewed-key'
-        })
-      ).toMatchObject({
-        count: 1,
-        createTime: renewedTime
+      const renewedDoc = await repo.findByTypeAndKey({
+        type: 'notice:30PercentPoints',
+        key: 'race-renewed-key'
       });
+      expect(renewedDoc?.count).toBe(1);
+      expect(renewedDoc!.createTime.getTime()).toBeGreaterThan(staleCreateTime.getTime());
     } finally {
       await harness.close();
     }
@@ -1344,8 +1363,6 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
       });
 
       const repo = injectRepo(CountLimitRepoToken);
-      const logicalNow = createLogicalBaseTime();
-      const expiredBefore = new Date(logicalNow.getTime() - COUNT_LIMIT_TTL_MS);
 
       const incremented = await runInTransaction(
         (tx) =>
@@ -1355,8 +1372,7 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
               key: 'hybrid-mongo-tx-key',
               delta: 1,
               maxCount: 3,
-              now: logicalNow,
-              expiredBefore
+              ttlMs: COUNT_LIMIT_TTL_MS
             },
             tx
           }),
@@ -1379,8 +1395,7 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
               key: 'hybrid-ob-tx-mismatch',
               delta: 1,
               maxCount: 3,
-              now: logicalNow,
-              expiredBefore
+              ttlMs: COUNT_LIMIT_TTL_MS
             },
             tx
           })
