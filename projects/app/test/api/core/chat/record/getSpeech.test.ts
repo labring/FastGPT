@@ -5,7 +5,7 @@ import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { PassThrough } from 'node:stream';
 import { finished } from 'node:stream/promises';
-import { MongoTTSBuffer } from '@fastgpt/service/common/buffer/tts/schema';
+import { ttsBufferService } from '@fastgpt/service/common/buffer/tts/service';
 
 vi.unmock('@fastgpt/service/common/logger');
 
@@ -130,9 +130,9 @@ describe('getSpeech model resource permission', () => {
       );
       mocks.jsonRes.mockImplementation(jsonRes);
       mocks.authTargetModelResource.mockResolvedValue(undefined);
-      const cached = { buffer: { buffer: new TextEncoder().encode('cached-audio').buffer } };
+      const cached = Buffer.from('cached-audio');
       const findBuffer = vi
-        .spyOn(MongoTTSBuffer, 'findOne')
+        .spyOn(ttsBufferService, 'getAudioBuffer')
         .mockResolvedValue(scenario === 'cached' ? cached : null);
       const headers = new Map<string, unknown>();
       const chunks: Buffer[] = [];
@@ -217,4 +217,60 @@ describe('getSpeech model resource permission', () => {
       if (scenario === 'cached') expect(mocks.text2Speech).not.toHaveBeenCalled();
     }
   );
+
+  it('writes synthesized audio to ttsBufferService with compatible cache key on stream success', async () => {
+    mocks.authTargetModelResource.mockResolvedValue(undefined);
+    mocks.getTTSModelData.mockReturnValue({
+      modelId: 'model-id',
+      model: 'tts-1',
+      config: { voices: [{ label: 'Voice', value: 'alloy' }] }
+    });
+
+    const getSpy = vi.spyOn(ttsBufferService, 'getAudioBuffer').mockResolvedValue(null);
+    const saveSpy = vi.spyOn(ttsBufferService, 'saveAudioBuffer').mockResolvedValue({
+      _id: '65f000000000000000000099',
+      bufferId: 'tts-1-alloy',
+      text: JSON.stringify({ text: 'hello world', speed: 1.25 }),
+      buffer: Buffer.from('mp3-bytes'),
+      createTime: new Date()
+    });
+    onTestFinished(() => {
+      getSpy.mockRestore();
+      saveSpy.mockRestore();
+    });
+
+    mocks.text2Speech.mockImplementation(async ({ onSuccess, model }) => {
+      await onSuccess({ model, buffer: Buffer.from('mp3-bytes') });
+    });
+
+    const res = {
+      setHeader: vi.fn(),
+      end: vi.fn(),
+      headersSent: false,
+      writableEnded: false,
+      destroyed: false
+    };
+
+    await handler(
+      {
+        headers: {},
+        body: {
+          appId: '65f000000000000000000071',
+          ttsConfig: { type: 'model', modelId: 'model-id', voice: 'alloy', speed: 1.25 },
+          input: 'hello world'
+        }
+      } as any,
+      res as any
+    );
+
+    expect(getSpy).toHaveBeenCalledWith({
+      bufferId: 'tts-1-alloy',
+      text: JSON.stringify({ text: 'hello world', speed: 1.25 })
+    });
+    expect(saveSpy).toHaveBeenCalledWith({
+      bufferId: 'tts-1-alloy',
+      text: JSON.stringify({ text: 'hello world', speed: 1.25 }),
+      buffer: Buffer.from('mp3-bytes')
+    });
+  });
 });
