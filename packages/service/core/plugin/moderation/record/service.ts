@@ -56,17 +56,20 @@ export class ModerationRecordService {
   /**
    * 异步静默记录审查事件。
    *
-   * 捕获所有持久化异常并通过结构化日志告警，绝不向业务主链路抛出错误。
+   * 捕获包括事务会话桥接在内的全部持久化异常并通过结构化日志告警，绝不向业务主链路抛出错误。
    */
   async recordEventSilently({
     data,
-    tx
+    tx,
+    resolveTx
   }: {
     data: CreateModerationRecordWriteInput;
     tx?: DbSession;
+    resolveTx?: () => DbSession | undefined;
   }): Promise<void> {
     try {
-      await this.createRecord({ data, tx });
+      const resolvedTx = tx ?? resolveTx?.();
+      await this.createRecord({ data, tx: resolvedTx });
     } catch (error) {
       this.logger.error('Failed to asynchronously persist moderation record', {
         error,

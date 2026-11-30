@@ -3,6 +3,7 @@ import {
   ModerationActionEnum,
   ModerationStageEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
+import { ModerationRecordSchema } from '@fastgpt/global/core/plugin/moderation/type';
 import { defineMongoCollection } from '../../../mongo/collection';
 
 export const ModerationRecordCollectionName = 'system_moderation_records';
@@ -61,7 +62,7 @@ const ModerationRecordMongoSchema = new Schema(
     provider: { type: String },
     verdict: {
       type: String,
-      enum: ['pass', 'suspected', 'block', 'error'],
+      enum: [...ModerationRecordSchema.shape.verdict.options],
       required: true
     },
     keywords: {
@@ -87,17 +88,33 @@ const ModerationRecordMongoSchema = new Schema(
   { versionKey: false }
 );
 
-/** ModerationRecord MongoDB 纯声明式集合定义（零导入副作用，原样冻结全部 5 条存量索引）。 */
+/** ModerationRecord MongoDB 纯声明式集合定义（零导入副作用，声明带 `_id` 稳定副键的 5 条托管复合索引）。 */
 export const moderationRecordMongoCollection = defineMongoCollection<ModerationRecordMongoDoc>({
   name: ModerationRecordCollectionName,
   datasource: 'main',
   schema: ModerationRecordMongoSchema,
   indexes: [
-    // 原样保留存量现行索引键名（createTime_-1 等），零重建兼容既有 Mongo 集群
-    { key: { createTime: -1 } },
-    { key: { teamId: 1, createTime: -1 } },
-    { key: { verdict: 1, createTime: -1 } },
-    { key: { stage: 1, createTime: -1 } },
-    { key: { appId: 1, createTime: -1 } }
+    // `system_moderation_records` 自 v4.18.0（#8240）引入，尚未随正式版本发布；
+    // 直接替换为带 `_id: -1` 稳定副键的 `fg_` 托管超集索引（<= 28B），确保同毫秒分页严格确定且无内存 SORT。
+    {
+      key: { createTime: -1, _id: -1 },
+      options: { name: 'fg_mod_rec_ctime_id' }
+    },
+    {
+      key: { teamId: 1, createTime: -1, _id: -1 },
+      options: { name: 'fg_mod_rec_team_ctime_id' }
+    },
+    {
+      key: { verdict: 1, createTime: -1, _id: -1 },
+      options: { name: 'fg_mod_rec_verdict_ctime_id' }
+    },
+    {
+      key: { stage: 1, createTime: -1, _id: -1 },
+      options: { name: 'fg_mod_rec_stage_ctime_id' }
+    },
+    {
+      key: { appId: 1, createTime: -1, _id: -1 },
+      options: { name: 'fg_mod_rec_app_ctime_id' }
+    }
   ]
 });

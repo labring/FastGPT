@@ -69,7 +69,8 @@ export const recordModerationEvent = async (
 ): Promise<void> => {
   return moderationRecordService.recordEventSilently({
     data: params,
-    tx: resolveModerationRecordTx(sessionOrTx)
+    // 会话桥接（如误传 log 数据源 ClientSession）必须留在静默边界内部执行，保证永不向外抛错。
+    resolveTx: sessionOrTx !== undefined ? () => resolveModerationRecordTx(sessionOrTx) : undefined
   });
 };
 

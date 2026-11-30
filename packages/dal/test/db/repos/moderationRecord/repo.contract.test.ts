@@ -103,16 +103,16 @@ describe('ModerationRecordRepository Phase 1A dialect, schema purity & contract 
     expect(source).not.toMatch(/\b(mongoose|mongodb|bson|kysely|mysql2)\b/i);
   });
 
-  it('validates RequiredPersistedDateSchema strictly without coercing null/empty/NaN to epoch', () => {
+  it('validates RequiredPersistedDateSchema strictly without coercing string/null/empty/NaN', () => {
     const validDate = new Date('2026-11-30T10:00:00.000Z');
     expect(RequiredPersistedDateSchema.parse(validDate)).toEqual(validDate);
-    expect(RequiredPersistedDateSchema.parse('2026-11-30T10:00:00.000Z')).toEqual(validDate);
 
     for (const invalidValue of [
       null,
       undefined,
       '',
       '   ',
+      '2026-11-30T10:00:00.000Z',
       Number.NaN,
       new Date(Number.NaN),
       'not-a-date',
@@ -293,7 +293,7 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
             errorMessage: null,
             actionTaken: ModerationActionEnum.block,
             duration: null,
-            createTime: '2026-11-30T09:00:00.000Z'
+            createTime: new Date('2026-11-30T09:00:00.000Z')
           }
         });
         await ctx.insertRawRow({
@@ -360,6 +360,7 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
 
         const badNullDateId = createEntityId();
         const badEmptyDateId = createEntityId();
+        const badStringIsoDateId = createEntityId();
         const badVerdictId = createEntityId();
         const badChatIdRowId = createEntityId();
 
@@ -390,6 +391,18 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
         await ctx.insertRawRow({
           table: ModerationRecordCollectionName,
           row: {
+            _id: new Types.ObjectId(badStringIsoDateId),
+            teamId: 'team-corrupt',
+            stage: ModerationStageEnum.entry,
+            content: 'string iso date',
+            verdict: 'pass',
+            actionTaken: ModerationActionEnum.pass,
+            createTime: '2026-11-30T09:30:00.000Z'
+          }
+        });
+        await ctx.insertRawRow({
+          table: ModerationRecordCollectionName,
+          row: {
             _id: new Types.ObjectId(badVerdictId),
             teamId: 'team-corrupt',
             stage: ModerationStageEnum.entry,
@@ -413,13 +426,82 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        for (const badId of [badNullDateId, badEmptyDateId, badVerdictId, badChatIdRowId]) {
+        for (const badId of [
+          badNullDateId,
+          badEmptyDateId,
+          badStringIsoDateId,
+          badVerdictId,
+          badChatIdRowId
+        ]) {
           await expect(repo.findById({ id: badId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
         }
 
         const page = await repo.findPage({ filter: { teamId: 'team-corrupt' } });
-        expect(page.total).toBe(5);
+        expect(page.total).toBe(6);
         expect(page.list).toEqual([validRecord]);
+
+        // 混合场景：09:00 为 ISO 字符串日期，08:00 为 BSON Date，列表与单条读取保持同一口径且带 startTime 不漏有效 BSON Date 行
+        await ctx.clearAll();
+        const mixedStringId = createEntityId();
+        const mixedEarlyBson = await repo.create({
+          data: {
+            teamId: 'team-mixed-dates',
+            stage: ModerationStageEnum.entry,
+            content: '08:00 bson',
+            verdict: 'pass',
+            actionTaken: ModerationActionEnum.pass,
+            createTime: new Date('2026-11-30T08:00:00.000Z')
+          }
+        });
+        await ctx.insertRawRow({
+          table: ModerationRecordCollectionName,
+          row: {
+            _id: new Types.ObjectId(mixedStringId),
+            teamId: 'team-mixed-dates',
+            stage: ModerationStageEnum.entry,
+            content: '09:00 iso string',
+            verdict: 'pass',
+            actionTaken: ModerationActionEnum.pass,
+            createTime: '2026-11-30T09:00:00.000Z'
+          }
+        });
+        await expect(repo.findById({ id: mixedStringId })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+        expect((await repo.findPage({ filter: { teamId: 'team-mixed-dates' } })).list).toEqual([
+          mixedEarlyBson
+        ]);
+        expect(
+          await repo.findPage({
+            filter: {
+              teamId: 'team-mixed-dates',
+              startTime: new Date('2026-11-30T08:30:00.000Z')
+            }
+          })
+        ).toEqual({ total: 0, list: [] });
+
+        const mixedLateBson = await repo.create({
+          data: {
+            teamId: 'team-mixed-dates',
+            stage: ModerationStageEnum.entry,
+            content: '09:00 bson',
+            verdict: 'pass',
+            actionTaken: ModerationActionEnum.pass,
+            createTime: new Date('2026-11-30T09:00:00.000Z')
+          }
+        });
+        expect(
+          await repo.findPage({
+            filter: {
+              teamId: 'team-mixed-dates',
+              startTime: new Date('2026-11-30T08:30:00.000Z')
+            }
+          })
+        ).toEqual({ total: 1, list: [mixedLateBson] });
+        expect((await repo.findPage({ filter: { teamId: 'team-mixed-dates' } })).list).toEqual([
+          mixedLateBson,
+          mixedEarlyBson
+        ]);
       });
 
       it('wraps duplicate _id conflict into DbUniqueConflictError', async () => {
@@ -563,6 +645,37 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(cappedPage.total).toBe(MAX_MODERATION_RECORD_PAGE_LIMIT + 5);
         expect(cappedPage.list).toHaveLength(MAX_MODERATION_RECORD_PAGE_LIMIT);
+
+        // 同毫秒 createTime 50 条记录分 5 页读取（每页 10 条）：稳定排序副键 _id: -1 确保 50 条不重不漏
+        await ctx.clearAll();
+        const sameTimestamp = new Date('2026-11-30T12:00:00.000Z');
+        const sameMsDocs = Array.from({ length: 50 }, (_, index) => ({
+          _id: new Types.ObjectId(),
+          teamId: 'team-same-ms',
+          stage: ModerationStageEnum.entry,
+          content: `same-ms-${index}`,
+          verdict: 'pass',
+          actionTaken: ModerationActionEnum.pass,
+          createTime: sameTimestamp
+        }));
+        await model.insertMany(sameMsDocs);
+
+        const seenIds: string[] = [];
+        for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
+          const page = await repo.findPage({
+            filter: { teamId: 'team-same-ms' },
+            offset: pageIndex * 10,
+            limit: 10
+          });
+          expect(page.total).toBe(50);
+          expect(page.list).toHaveLength(10);
+          seenIds.push(...page.list.map((item) => item._id));
+        }
+        expect(new Set(seenIds).size).toBe(50);
+        const expectedDescendingIds = sameMsDocs
+          .map((doc) => String(doc._id))
+          .sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+        expect(seenIds).toEqual(expectedDescendingIds);
       });
 
       it('commits with afterCommit hooks, executes findPage sequentially inside active tx, and rolls back on error', async () => {
@@ -669,7 +782,7 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
     await closeDbRuntime();
   });
 
-  it('preserves all 5 legacy indexes identically and executes IXSCAN with zero SORT across all 5 query patterns', async () => {
+  it('preserves all 5 managed compound indexes, verifies same-ms unindexed pagination, and executes IXSCAN with zero SORT using actual findPage args', async () => {
     const harness = await createMongoTestHarness({
       collections: [moderationRecordMongoCollection]
     });
@@ -693,22 +806,26 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
       const liveIndexes = await collection.indexes();
       const indexByName = new Map(liveIndexes.map((idx) => [idx.name, idx]));
 
-      expect(indexByName.get('createTime_-1')?.key).toEqual({ createTime: -1 });
-      expect(indexByName.get('teamId_1_createTime_-1')?.key).toEqual({
+      expect(indexByName.get('fg_mod_rec_ctime_id')?.key).toEqual({ createTime: -1, _id: -1 });
+      expect(indexByName.get('fg_mod_rec_team_ctime_id')?.key).toEqual({
         teamId: 1,
-        createTime: -1
+        createTime: -1,
+        _id: -1
       });
-      expect(indexByName.get('verdict_1_createTime_-1')?.key).toEqual({
+      expect(indexByName.get('fg_mod_rec_verdict_ctime_id')?.key).toEqual({
         verdict: 1,
-        createTime: -1
+        createTime: -1,
+        _id: -1
       });
-      expect(indexByName.get('stage_1_createTime_-1')?.key).toEqual({
+      expect(indexByName.get('fg_mod_rec_stage_ctime_id')?.key).toEqual({
         stage: 1,
-        createTime: -1
+        createTime: -1,
+        _id: -1
       });
-      expect(indexByName.get('appId_1_createTime_-1')?.key).toEqual({
+      expect(indexByName.get('fg_mod_rec_app_ctime_id')?.key).toEqual({
         appId: 1,
-        createTime: -1
+        createTime: -1,
+        _id: -1
       });
 
       const baseMs = Date.UTC(2026, 10, 30, 0, 0, 0);
@@ -734,21 +851,59 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
         }))
       );
 
+      // 捕获仓储实际发出的 filter、projection、sort/skip/limit，直接拿该真实查询参数检查执行计划
+      const repo = injectRepo(ModerationRecordRepoToken);
+      const model = harness.getModel(moderationRecordMongoCollection);
+      const originalFind = model.find.bind(model);
       const expectedPlans = [
-        { filter: {}, expectedIndex: 'createTime_-1' },
-        { filter: { teamId: 'team-3' }, expectedIndex: 'teamId_1_createTime_-1' },
-        { filter: { verdict: 'block' }, expectedIndex: 'verdict_1_createTime_-1' },
-        { filter: { stage: ModerationStageEnum.output }, expectedIndex: 'stage_1_createTime_-1' },
-        { filter: { appId: 'app-7' }, expectedIndex: 'appId_1_createTime_-1' }
+        { filter: {}, expectedIndex: 'fg_mod_rec_ctime_id' },
+        { filter: { teamId: 'team-3' }, expectedIndex: 'fg_mod_rec_team_ctime_id' },
+        { filter: { verdict: 'block' }, expectedIndex: 'fg_mod_rec_verdict_ctime_id' },
+        {
+          filter: { stage: ModerationStageEnum.output },
+          expectedIndex: 'fg_mod_rec_stage_ctime_id'
+        },
+        { filter: { appId: 'app-7' }, expectedIndex: 'fg_mod_rec_app_ctime_id' }
       ] as const;
 
       for (const { filter, expectedIndex } of expectedPlans) {
+        let capturedQuery:
+          | {
+              match: Record<string, unknown>;
+              projection: Record<string, unknown>;
+              options: Record<string, unknown>;
+            }
+          | undefined;
+        const findSpy = vi.spyOn(model, 'find').mockImplementation((...args: unknown[]) => {
+          capturedQuery = {
+            match: (args[0] ?? {}) as Record<string, unknown>,
+            projection: (args[1] ?? {}) as Record<string, unknown>,
+            options: (args[2] ?? {}) as Record<string, unknown>
+          };
+          return originalFind(...(args as Parameters<typeof originalFind>));
+        });
+
+        try {
+          await repo.findPage({ filter, offset: 0, limit: 20 });
+        } finally {
+          findSpy.mockRestore();
+        }
+
+        expect(capturedQuery).toBeDefined();
+        expect(capturedQuery?.options.sort).toEqual({ createTime: -1, _id: -1 });
+        expect(capturedQuery?.projection).toMatchObject({
+          _id: 1,
+          content: 1,
+          hits: 1,
+          createTime: 1
+        });
+
         const explain = ExplainStatsSchema.parse(
           await collection
-            .find(filter)
-            .sort({ createTime: -1 })
-            .skip(0)
-            .limit(20)
+            .find(capturedQuery!.match, { projection: capturedQuery!.projection })
+            .sort(capturedQuery!.options.sort as Record<string, 1 | -1>)
+            .skip(Number(capturedQuery!.options.skip ?? 0))
+            .limit(Number(capturedQuery!.options.limit ?? 20))
             .explain('executionStats')
         );
         const stagesUsed = collectWinningPlanStages(explain);
@@ -758,6 +913,38 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
           `Expected IXSCAN with ${expectedIndex} for filter ${JSON.stringify(filter)}, got ${JSON.stringify(stagesUsed)}`
         ).toBe(true);
       }
+
+      // 模拟索引尚未就绪（删掉除 _id_ 外索引）时，50 条同毫秒 createTime 连续翻 5 页仍返回 50 个不重复 ID
+      await collection.dropIndexes();
+      await harness.clearAll();
+      const sameMs = new Date('2026-11-30T15:00:00.000Z');
+      await collection.insertMany(
+        Array.from({ length: 50 }, (_, index) => ({
+          _id: new Types.ObjectId(),
+          teamId: 'team-unindexed-same-ms',
+          stage: ModerationStageEnum.entry,
+          content: `unindexed-${index}`,
+          verdict: 'pass',
+          keywords: [],
+          hits: [],
+          actionTaken: ModerationActionEnum.pass,
+          createTime: sameMs
+        }))
+      );
+      const unindexedPageIds = new Set<string>();
+      for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
+        const page = await repo.findPage({
+          filter: { teamId: 'team-unindexed-same-ms' },
+          offset: pageIndex * 10,
+          limit: 10
+        });
+        expect(page.total).toBe(50);
+        expect(page.list).toHaveLength(10);
+        for (const item of page.list) {
+          unindexedPageIds.add(item._id);
+        }
+      }
+      expect(unindexedPageIds.size).toBe(50);
     } finally {
       await harness.close();
     }

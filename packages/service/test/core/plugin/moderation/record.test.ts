@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import {
   ModerationActionEnum,
   ModerationStageEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import { connectionMongo } from '../../../../common/mongo';
+import { bridgeDbSessionToClientSession } from '../../../../common/mongo/sessionRun';
 import {
   createModerationRecord,
   findModerationRecords,
@@ -139,7 +141,7 @@ describe('moderation record entity wrappers (delegating to moderationRecordServi
       expect(list[0]?.content).toBe('text');
     });
 
-    it('swallows persistence errors silently without throwing to caller', async () => {
+    it('swallows persistence and session-bridging errors silently without throwing to caller', async () => {
       vi.spyOn(moderationRecordService, 'createRecord').mockRejectedValueOnce(
         new Error('MongoDB network connection lost')
       );
@@ -154,6 +156,55 @@ describe('moderation record entity wrappers (delegating to moderationRecordServi
           actionTaken: ModerationActionEnum.block
         })
       ).resolves.toBeUndefined();
+
+      // 从 log 数据源 DbSession 解包出旧 ClientSession 传给静默与严格两个入口：
+      // 静默入口必须在错误边界内吞错并记录日志，严格入口则保持 fail-fast 拒绝。
+      const clientSession = await connectionMongo.startSession();
+      try {
+        const logDbSession = createManagedDbSession({
+          dialect: 'mongo',
+          datasource: 'log',
+          nativeTx: clientSession
+        }).session;
+        const bridgedClientSession = bridgeDbSessionToClientSession(logDbSession, 'log');
+
+        await expect(
+          recordModerationEvent(
+            {
+              teamId: 'team_log_session_silent',
+              stage: ModerationStageEnum.output,
+              content: 'log session silent text',
+              verdict: 'block',
+              keywords: [],
+              hits: [],
+              actionTaken: ModerationActionEnum.block
+            },
+            bridgedClientSession
+          )
+        ).resolves.toBeUndefined();
+
+        expect(await findModerationRecords({ teamId: 'team_log_session_silent' })).toMatchObject({
+          total: 0,
+          list: []
+        });
+
+        await expect(
+          createModerationRecord(
+            {
+              teamId: 'team_log_session_strict',
+              stage: ModerationStageEnum.output,
+              content: 'log session strict text',
+              verdict: 'block',
+              keywords: [],
+              hits: [],
+              actionTaken: ModerationActionEnum.block
+            },
+            bridgedClientSession
+          )
+        ).rejects.toThrow(DbConfigurationError);
+      } finally {
+        await clientSession.endSession();
+      }
     });
   });
 

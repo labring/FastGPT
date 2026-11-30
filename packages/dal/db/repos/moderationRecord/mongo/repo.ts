@@ -15,6 +15,30 @@ import {
 } from '../repo.type';
 import { moderationRecordMongoCollection, type ModerationRecordMongoDoc } from './schema';
 
+const MODERATION_RECORD_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  tmbId: 1,
+  appId: 1,
+  chatId: 1,
+  responseChatItemId: 1,
+  requestId: 1,
+  stage: 1,
+  nodeId: 1,
+  nodeName: 1,
+  targetField: 1,
+  content: 1,
+  pluginId: 1,
+  provider: 1,
+  verdict: 1,
+  keywords: 1,
+  hits: 1,
+  errorMessage: 1,
+  actionTaken: 1,
+  duration: 1,
+  createTime: 1
+} as const;
+
 const buildMatchFilter = (filter?: FindModerationRecordsPageFilter): Record<string, unknown> => {
   const match: Record<string, unknown> = {};
   if (filter === undefined) {
@@ -73,7 +97,11 @@ export class MongoModerationRecordRepository
     }
 
     const doc = await this.model
-      .findOne({ _id: this.oid(id) }, undefined, this.readOpts({ tx, useReadReplica }))
+      .findOne(
+        { _id: this.oid(id) },
+        MODERATION_RECORD_PROJECTION,
+        this.readOpts({ tx, useReadReplica })
+      )
       .lean();
 
     return this.parseNullable(doc);
@@ -138,10 +166,10 @@ export class MongoModerationRecordRepository
     const runCount = () => this.model.countDocuments(match, readOpts);
     const runFind = () =>
       this.model
-        .find(match, undefined, {
+        .find(match, MODERATION_RECORD_PROJECTION, {
           ...readOpts,
-          // 严格按 { createTime: -1 } 排序，使全部 5 条存量单列/复合索引均无需额外 SORT 阶段。
-          sort: { createTime: -1 },
+          // 统一附带 `_id: -1` 唯一副键与托管复合索引对齐，确保同毫秒分页严格确定且无内存 SORT。
+          sort: { createTime: -1, _id: -1 },
           skip: normalizedOffset,
           limit: normalizedLimit
         })
