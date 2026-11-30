@@ -88,7 +88,7 @@ git -C "$WORKTREE" submodule update --init --recursive -- pro
    - **FastGPT 专属坑点（按改动触发核对）**：
      - **权限与安全**：追踪 `teamId`/用户/API key 可信来源，批量/子资源/文件分别鉴权，拒绝前不产生写入/扣费/队列副作用；Mongo 查询不透传不可信操作符；`select: false` 不代替脱敏，不把完整对话或用户输入写入日志/遥测。
      - **查询与数据**：投影过滤 `content`/`vectorData`/`fileContent` 等大字段；高频查询结合复合索引前缀评估，不因缺单列索引断言全表扫描。
-     - **Mongo / OceanBase 双架构与 DAL 迁移**：凡涉及 `packages/dal/db/**`、`pro/admin/src/dal/db/**`、存量 Mongo Schema/Model 迁入领域仓储，或双引擎运行/事务桥接/索引同步改造的 PR，必须读取并执行 [Mongo / OceanBase 双架构与 DAL 仓储迁移专项审查](references/multi-db-dal-review.md)（严查 Schema 与索引零漂移、原 MongoDB 功能零回归、测试环境修改前后集成对比验证，以及双引擎物理隔离与分期边界）。
+     - **Mongo / OceanBase 双架构与 DAL 迁移**：凡涉及 `packages/dal/db/**`、`pro/admin/src/dal/db/**`、`packages/dal/package.json` 的 `./db/*` 导出或 DAL 边界规则（`packages/dal/privateBoundary.*` / `vitestBoundary.ts`）、存量 Mongo Schema/Model 迁入领域仓储，或双引擎运行/事务桥接/索引同步改造的 PR，必须读取并执行 [Mongo / OceanBase 双架构与 DAL 仓储迁移专项审查](references/multi-db-dal-review.md)，按实际受影响链路核验 Schema/索引零漂移、原 MongoDB 功能零回归、受影响链路实库与测试环境集成证据及双引擎包隔离与分期边界。
      - **错误与日志**：API/worker 外层已兜底时不要求 service 层层 try-catch；独立异步任务不能仅写 `void promise` 而丢失 rejection；日志按 [Logger 规范](../../../design/common/logger/index.md) 传 Error 对象与上下文并控高频等级。
      - **前端与 i18n**：样式优先 Chakra UI props 与 `styles/theme.ts`；用户可见文案用 `t`、服务端用 `i18nT`，**每个 key 必须以完整静态字面量注册**（禁止模板拼接、变量或三元表达式拼出 key，防清理脚本误删和裸显；从已静态注册的映射中运行时选取完整 key 属允许路径，见[i18n 文案](../../../code/syntax.md#i18n-文案)），核对各语言包齐全。
      - **契约与产物**：常规业务 PR 不因未附带手工维护的静态 OpenAPI/翻译生成产物判违规；也不因未修改升级文档（`document/content/self-host/upgrading/`）或 Compose/Helm 模板判违规，二者由版本发布时统一更新，只要求 PR 描述或设计文档写明兼容影响与升级动作（破坏性变更未写明仍按兼容性阻断）；PR 主动修改这类文档或模板时，核对其与代码行为一致，修改 Compose 模板时确认 `node deploy/init.mjs` 仍能正常生成部署文件；API 入参错误边界见 [Zod 请求入参错误处理设计](../../../design/api/zod-request-parse-error-handling.md)。
@@ -134,7 +134,7 @@ base {BASE_SHA} · head {HEAD_SHA} · merge-base {MERGE_BASE} · pro {两端 SHA
 - **需求与范围**：{行为变化、越界判断、已忽略的复用/排除边界}
 - **方案与代码收敛**：{设计判断、是否防膨胀/无补丁叠加}
 - **质量、规范与 Pro**：{查重范围、已知规范红线与 pro submodule 核对}
-- **验证与缺口**：{需求→测试对照、实际验证与未覆盖缺口；涉及 Mongo / OceanBase 双架构迁移时须单列 Schema/索引核对与测试环境前后集成验证证据}
+- **验证与缺口**：{需求→测试对照、实际验证与未覆盖缺口；涉及 Mongo / OceanBase 双架构迁移时按受影响链路单列 Schema/索引核对与 Mongo/OceanBase 实库及测试环境验证证据}
 ```
 
 `rejected` 只输出「审查结论」与「缺少的需求要素」。人工模式到此结束；明确授权发布时继续执行 [评论发布规则](references/publishing.md)。

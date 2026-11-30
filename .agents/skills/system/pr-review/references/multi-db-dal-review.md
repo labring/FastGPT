@@ -4,17 +4,30 @@
 
 ## 触发条件与审查红线
 
-PR 命中以下任意一项即必须执行本清单：
+PR 命中以下任意一项即必须执行本清单（与主 skill 入口条件保持一致）：
 
-- 新增或修改 `packages/dal/db/**`、`pro/admin/src/dal/db/**`（含 `repos/<domain>/**`、`registry.ts`、DAL `package.json` 的 `./db/*` 导出或边界规则）。
+- 新增或修改 `packages/dal/db/**`、`pro/admin/src/dal/db/**`、`packages/dal/package.json` 的 `./db/*` 导出，或 DAL 私有边界规则（如 `packages/dal/privateBoundary.*`、`packages/dal/vitestBoundary.ts`）。
 - 将存量 `packages/service/**`、`projects/**` 或 `pro/admin/**` 的裸 `Mongo*` Model / 旧 `schema.ts` / `entity.ts` 迁入领域仓储（含 Phase 1A Mongo 先行收口与 Phase 1B OceanBase 补齐）。
 - 修改双引擎运行时、`DB_DIALECT` / `logMode` 拓扑路由、`DbSession` / `mongoSessionRun` / `runInTransaction` 事务桥接、Mongo 索引同步/清理或 `EntityId` 持久化层。
 
-**核心红线**：此类重构直面已发布现网 MongoDB 集群与滚动升级窗口，必须同时守住四条底线——**① Schema 与索引零漂移 ② 原有 MongoDB 功能零回归 ③ 测试环境完成修改前后真实集成对比验证 ④ 双引擎物理隔离与分期边界零越界**。L0 Mock 单测与纯静态阅读**不得**替代真库与测试环境集成验证。
+**核心红线**：按实际受影响链路同时守住四条底线——**① 受影响 Mongo Schema 与索引零漂移 ② 原有 MongoDB 功能零回归 ③ 受影响链路具备真实数据库与测试环境验证证据 ④ 双引擎物理隔离与分期边界零越界**。L0 Mock 单测、无实库 URI 静默跳过的测试套件或纯静态阅读**不得**替代受影响链路的实库与集成验证。
+
+### 按受影响链路匹配必验范围
+
+旧 Mongo 库升级、索引前后比对、Mongo 业务回归与 SeekDB / OceanBase 实库验证**仅对各自受影响的链路强制执行**；未受影响的链路在报告「验证与缺口」中如实记为「不适用」，不得因缺少无关链路证据判 `blocked`：
+
+| PR 改动面 | 强制核验章节与实库证据 | 可记为「不适用」的项 |
+| --- | --- | --- |
+| 存量 Mongo 表迁入仓储、修改 Mongo Schema/索引/索引同步、或调整 Mongo 读写/事务行为 | 第一（涉 Schema/索引/迁移时）、二、三（1/2/4/5）、四节；须有真实 Mongo 副本集验证（涉 Schema/索引/迁移时含旧库升级索引比对）+ 受影响业务链路前后对照 | Phase 1B / SeekDB 实库验证（未含 `oceanbase/` 时）；未改 Schema/索引时的旧库索引比对 |
+| Phase 1B（新增/修改 `oceanbase/` 仓储或 DDL）或仅修改 OceanBase 运行时/连接池路由（未改动 Mongo 物理集合与读写路径） | 第四节（含 4.4）+ 第三（1/3/5）节；须有**同一 `HEAD_SHA`** 的真实 SeekDB / OceanBase 受影响套件实库证据（Phase 1B 必含双引擎契约与 DDL 守卫；涉及共同契约或混跑事务时同步核验受影响 Mongo 回归） | 未改动的 Mongo 旧库升级、索引前后比对及无关 Mongo 业务链路 |
+| 仅修改 `packages/dal/package.json` `./db/*` 导出或静态包边界规则（不改变运行时读写/索引行为） | 第四节（4.1/4.2）+ `package-exports.test.ts` 与受影响应用 `typecheck` | 真库升级、索引比对与业务链路前后回归 |
+| 同时改动 Mongo 与 OceanBase（含共享运行时、`DbSession` 事务桥接、双引擎同步迁移） | 第一至五节全量核验；双边均须提供对应受影响链路的实库/测试环境证据 | 仅限确未触及的外围子项（须说明依据） |
 
 ---
 
 ## 一、Schema 定义与索引零漂移核对
+
+> 适用范围：涉及 MongoDB 集合迁移、`mongo/schema.ts`、索引同步或 `registry.ts` 改动。
 
 基于 `git show $MERGE_BASE:<旧 schema.ts>` 与新版 `mongo/schema.ts`、`packages/dal/db/repos/registry.ts`（及 Pro 对应注册表）逐项静态比对，再在真库实测复核：
 
@@ -32,12 +45,15 @@ PR 命中以下任意一项即必须执行本清单：
      3. 完整 `options`：`unique`、`sparse`、`expireAfterSeconds`（TTL）、`partialFilterExpression`、`collation`、`weights`、`default_language`、`language_override`；
      4. 严禁字段级内联 `index` / `unique` / `sparse` / `text` / `expires`，严禁新增 `deprecated: true` 墓碑。
    - **禁止借重构擅自增删或修改存量索引**：修改既有索引选项会导致启动只增同步产生 `optionDriftWarnings` 或建索引冲突，必须走两版本 Expand-Contract 流程；若确因修复明确查询退化/缺失需要**新增**托管索引，必须同时满足：① PR 说明中显式论证依据与影响 ② 所有存量旧索引 100% 原位保留 ③ 新索引命名符合 `fg_<table_short>_<purpose>[_vN]`（≤63 ASCII 字节）且不与旧索引冲突 ④ 通过 `explain` 与真库同步验证；否则一律列 `必须修复`。
-4. **注册表与守卫完整**
-   - 新迁入的开源集合已注册进 `packages/dal/db/repos/registry.ts` 的 `coreMongoCollections`（Pro 专属集合已注册进 Pro 对应集合表），确保启动期 `syncDalMongoIndexesWithDdl` 不会漏建索引，且通过 `packages/dal/test/db/schema-drift-guard.test.ts`（含 Pro 时带 `FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD=1`）。
+4. **注册表、生产启动同步与守卫完整**
+   - **开源集合**：已注册进 `packages/dal/db/repos/registry.ts` 的 `coreMongoCollections`，并通过 `packages/dal/test/db/schema-drift-guard.test.ts` 验证只增同步与零漂移。
+   - **Pro 专属集合（必须沿真实 Pro 启动入口核验）**：共享 `connectMongo` 的默认调度（`packages/service/common/mongo/init.ts`）只消费 `coreMongoCollections`，且 `schema-drift-guard.test.ts`（即使开启 `FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD=1`）对 Pro 也仅扫描 `deprecated: true` 墓碑。因此**仅登记 `proMongoCollections`、过墓碑守卫或测试里手动调用同步函数不足以证明生产新装不会漏建索引**——必须沿真实 Pro 启动入口核对主库及适用的独立日志库（`logMode: 'separate'`）确实消费该 Pro 注册表并触发 `syncDalMongoIndexesWithDdl`（或等价启动同步），未接通直接列 `必须修复`。
 
 ---
 
 ## 二、确保不影响原有 MongoDB 任何功能（行为等价排查）
+
+> 适用范围：涉及存量 Mongo 迁入仓储、修改 Mongo 仓储/运行时/事务桥接，或调整共享领域契约/Service 行为。
 
 从旧 `getMongoModel` / 裸 `MongoXxx` 迁至 `MongoRepositoryBase` + `XxxService`，必须沿完整调用链逐项核查以下高发回归面：
 
@@ -64,43 +80,50 @@ PR 命中以下任意一项即必须执行本清单：
 
 ---
 
-## 三、测试环境集成验证（确保修改前后 MongoDB 功能不变）
+## 三、受影响链路的实库与测试环境集成验证
 
-双架构与 Mongo 仓储迁移 PR 必须在测试环境完成一轮**修改前基线 vs 修改后实现**的真实 MongoDB 集成验证，证明原有 MongoDB 功能未发生任何退化。
+按「受影响链路匹配必验范围」对本次改动实际触及的持久化引擎与业务链路执行真实数据库及测试环境验证：Mongo 改动必须证明**修改前基线 vs 修改后实现**功能与索引不变；Phase 1B / OceanBase 改动必须具备**同一 `HEAD_SHA`** 的真实 SeekDB / OceanBase 实库证据。
 
 ### 1. 隔离原则与验证基线
 
-- **隔离测试库**：优先复用环境提供的专用隔离测试 MongoDB 副本集（如设置 `FASTGPT_TEST_MONGODB_URI`），无专用测试库时在允许环境下使用隔离临时副本集；**严禁向共享 dev 库写入未清理脏数据或修改共享集群索引**。涉及测试环境业务接口/页面联调时，沿用隔离测试账号与独立资源，并在验证后回收本轮资源（参考 [用例执行规范](../../fastgpt-integration-test-runner/SKILL.md)）。
-- **明确对比基线**：以 `$MERGE_BASE`（修改前行为与既有 Mongo 文档/索引快照）为对照基线，以 PR 合入 `$BASE_SHA` 后的审查 worktree 为待测版本，列出本 PR 涉及集合的验证矩阵：**① 正常 CRUD 主流程 ② 存量/历史文档兼容样本（缺省可选字段、旧格式值）③ 事务/并发/冲突/回滚 ④ 异常与降级边界**。
+- **隔离测试库**：Mongo 优先复用专用隔离测试副本集（如 `FASTGPT_TEST_MONGODB_URI`），无专用库时在允许环境下使用隔离临时副本集；OceanBase / SeekDB 使用隔离测试实例（`FASTGPT_TEST_OCEANBASE_URI` + `FASTGPT_TEST_REQUIRED_OCEANBASE=1`）或复用同一 `HEAD_SHA` 已核验的 CI 实库 job。**严禁向共享 dev 库写入未清理脏数据或修改共享集群索引**。涉及测试环境业务联调时沿用隔离账号与独立资源，并在验证后回收（参考 [用例执行规范](../../fastgpt-integration-test-runner/SKILL.md)）。
+- **明确对比基线**：涉及 Mongo 迁移或行为改动时，以 `$MERGE_BASE`（修改前行为与既有 Mongo 文档/索引快照）为对照基线，以 PR 合入 `$BASE_SHA` 后的审查 worktree 为待测版本，列出受影响集合的验证矩阵：**① 正常 CRUD 主流程 ② 存量/历史文档兼容样本（缺省可选字段、旧格式值）③ 事务/并发/冲突/回滚 ④ 异常与降级边界**。
 
-### 2. 真实 MongoDB 副本集专项验证
+### 2. 真实 MongoDB 副本集专项验证（受影响 Mongo 链路必做）
 
 在审查 worktree 内连接真实 MongoDB 副本集执行：
 
 1. **自动化契约、边界与回归测试**：
    - 运行目标域 `repo.contract.test.ts`、`packages/dal/test/db/package-exports.test.ts`、`packages/dal/test/db/schema-drift-guard.test.ts`、目标 `service.unit.test.ts` 以及所有受影响业务/API（含 `pro` 相关）回归测试。
    - 若新增测试以 `{} as ClientSession` 等假对象替代真实会话/事务，视为无效测试覆盖，须列 `必须修复` 并用真实副本集会话补充复核。
-2. **旧库就地升级与索引实测比对**：
+2. **旧库就地升级与索引实测比对**（仅限涉及 Mongo 集合迁移/Schema/索引/索引同步改动）：
    - 在隔离测试库中先按旧版 Schema（`$MERGE_BASE`）建立集合与索引并写入代表性存量文档（含缺省字段/老格式样本）；
-   - 再以新版 DAL 集合执行 `syncMongoCollectionIndexes` 与 `inspectMongoIndexes`，抓取同步前后 `listIndexes()` 快照逐项对比：**零错误、零 `optionDriftWarnings`、零 `missingIndexes`、旧索引名/key/options 100% 未变更、未创建非预期重复索引、未删除任何已有索引**。
+   - 再以新版 DAL 集合执行 `syncMongoCollectionIndexes` 与 `inspectMongoIndexes`（Pro 集合须沿真实 Pro 启动入口同步路径实测新库与旧库两态，覆盖主库及适用的独立日志库），抓取同步前后 `listIndexes()` 快照逐项对比：**零错误、零 `optionDriftWarnings`、零 `missingIndexes`、旧索引名/key/options 100% 未变更、未创建非预期重复索引、未删除任何已有索引**。
 3. **执行计划与真实并发核验**：
-   - 对本 PR 迁移仓储的核心读写/分页/抢占查询在真实 MongoDB 上执行 `explain`（按仓储实际查询与排序条件，而非测试里另写的简化查询），确认命中目标索引；
+   - 对受影响 Mongo 仓储的核心读写/分页/抢占查询在真实 MongoDB 上执行 `explain`（按仓储实际查询与排序条件，而非测试里另写的简化查询），确认命中目标索引；
    - 涉及事务、唯一键、锁或限流时，在真实副本集上实测普通 `ClientSession`、活跃事务提交/回滚与并发竞争，复核无 `251 NoSuchTransaction` 或并发误判。
 
-### 3. 测试环境业务链路前后对照验证
+### 3. SeekDB / OceanBase 实库专项验证（Phase 1B 与 OceanBase 改动必做）
 
-在具备真实 MongoDB、Redis 及必要依赖服务的测试环境中（涉及 `pro` 时加载对应提交的 `pro`），针对迁移集合对应的**真实业务入口**（API 路由 / Worker / Cron / UI，优先复用 `.agents/test/` 已有集成用例，无现成用例则针对受影响入口构造隔离验证脚本或场景）执行一轮集成回归：
+未配置 `FASTGPT_TEST_OCEANBASE_URI` 且未开启 `FASTGPT_TEST_REQUIRED_OCEANBASE=1` 时，`createContractBackends` 只注册 Mongo 后端，`schema-drift-guard.test.ts` 的 DDL 守卫也会直接返回，测试绿灯**并未执行任何 OceanBase SQL**。凡涉及 Phase 1B（新增/修改 `oceanbase/` 仓储或 DDL）或 OceanBase 运行时/连接池/事务改动，必须满足：
+
+1. **同提交实库执行证据**：在当前固定 `HEAD_SHA` 上确认已带 `FASTGPT_TEST_REQUIRED_OCEANBASE=1` 与真实 `FASTGPT_TEST_OCEANBASE_URI` 按改动范围跑通受影响实库套件——Phase 1B 必须覆盖目标域 `repo.contract.test.ts`（双引擎等价验证）与 `schema-drift-guard.test.ts`（`coreOceanBaseDdls` 及适用的 `proOceanBaseDdls` 幂等建表）；OceanBase 运行时/连接池/事务改动覆盖对应运行时与契约实测（如 `oceanbase-runtime.test.ts`）；
+2. **允许复用已核验 CI 证据**：若本地审查环境无 SeekDB / OceanBase 实例，可复用**同一 `HEAD_SHA`** 下 GitHub/Forgejo CI 真实 SeekDB / OceanBase job 的通过记录与日志（须核对 commit SHA 一致、对应测试文件与 OceanBase 用例真实执行且未被 skip）；禁止复用旧提交结果或未启 OB 门禁的绿灯。
+
+### 4. 测试环境业务链路前后对照验证（受影响业务链路必做）
+
+针对本次改动实际受影响的业务入口（API 路由 / Worker / Cron / UI；仅改 OceanBase 内部运行时或静态导出边界且未改 Mongo 业务行为时按受影响范围裁剪或记不适用），在具备真实依赖服务的测试环境中（涉及 `pro` 时加载对应提交的 `pro`；优先复用 `.agents/test/` 已有集成用例，无现成用例则构造隔离验证场景）执行一轮集成回归：
 
 1. **功能前后一致性**：在相同输入与存量数据前置下，对比修改前基线与修改后的响应码、响应体业务字段、状态流转与持久化副作用完全一致；
-2. **落库文档与双向滚动兼容**：
+2. **落库文档与双向滚动兼容**（涉及 Mongo 持久化写入/读结构改动时）：
    - **旧写新读**：以旧版格式写入的文档，经新版接口/服务读取、更新、删除全部正常；
    - **新写旧读**：抽检新版业务入口写入 MongoDB 的真实文档（脱敏核对字段名、嵌套结构、BSON 类型如 `ObjectId`/`Date`/`Buffer`），确认与旧 Schema 定义兼容、滚动升级期旧版本进程可无损读取；
-3. **启动与日志检查**：核对服务启动/首次访问迁移集合时 `configureDalRuntime`、`connectMongo` 与后台 DDL 索引同步无报错、无 `OverwriteModelError` 或慢查询异常；验证结束后清理本轮隔离数据。
+3. **启动与日志检查**：核对服务（含适用 Pro 启动入口）启动及首次访问迁移集合时 `configureDalRuntime`、`connectMongo` 与后台 DDL 索引同步无报错、无 `OverwriteModelError` 或慢查询异常，且确认目标集合索引已自动就绪；验证结束后清理本轮隔离数据。
 
-### 4. 环境受限与验证证据口径
+### 5. 环境受限与验证证据口径
 
-- **绝不造假或降级冒充**：若审查当前宿主机缺少可用测试 MongoDB 副本集或测试业务运行环境，导致第 2 步真库对比或第 3 步测试环境业务链路无法实际执行，**严禁**以 L0 Mock 单测或代码静态推演冒充“集成验证通过”。
-- **如实阻断或挂起**：必须在审查报告「验证与缺口」中逐项写明已执行项、未执行项与环境限制；只要核心持久化链路（集合落库、索引同步、事务/并发、主流程接口）缺少真实 MongoDB / 测试环境验证证据，按影响定级为 `blocked`（缺核心验证证据）或在非阻塞场景单列 `讨论项` 明确要求合入前补齐测试环境实测。
+- **绝不造假或降级冒充**：若因环境缺少真实 MongoDB 副本集、真实 SeekDB / OceanBase 实例（且无同一 `HEAD_SHA` 已核验 CI 实库证据）或测试业务运行环境，导致本次改动**实际受影响链路**的必验实测无法完成，**严禁**以 L0 Mock 单测、未设 URI 跳过的套件或代码静态推演冒充通过。
+- **按受影响链路如实阻断或记不适用**：在审查报告「验证与缺口」中逐项写明已执行项、不适用项（附依据）及未执行项的环境限制；凡本次改动**受影响的核心持久化链路**（如受影响 Mongo 集合的旧库升级索引比对/落库/事务并发/主流程回归，或 Phase 1B / OceanBase 改动的同提交 SeekDB 契约与 DDL 实测）缺少实库/测试环境证据，一律判 `blocked`（仅次要外围链路无法联调时可入 `讨论项` 注明合入前补测）。
 
 ---
 
@@ -124,7 +147,7 @@ PR 命中以下任意一项即必须执行本清单：
    - **建模合规**：遵循四信号拆表法则（仅因 `WHERE/ORDER BY` 反查、高频局部更新/CAS、数组无上限增长、跨行 `SUM/COUNT` 拆列或子表，其余直接存 OceanBase 原生 `JSON`），禁止按嵌套深度机械拆表。
    - **DDL 规范**：统一 `CREATE TABLE IF NOT EXISTS ... DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;`；主键 `VARCHAR(24)` 存 24 位小写 Hex `EntityId`；进入唯一索引的可空/软删除列使用哨兵值（`''` / `0`）规避 `NULL != NULL`；托管索引命名 `fg_<table_short>_<purpose>[_vN]`（≤63 ASCII 字节）；已注册进 `coreOceanBaseDdls` / `proOceanBaseDdls`。
    - **双引擎语义等价**：对齐大小写敏感（`utf8mb4_bin`）、`null` 归一 `undefined`（`optionalNullToUndefined`）、毫秒时间精度（`DATETIME(3)`）、`EntityId` 小写归一化；TTL 集合在 OceanBase 读/抢占路径必须内联过期时间条件过滤（不依赖后台清理时效）；使用标准索引排序，不写破坏索引的 `CASE WHEN` 排序体操；严禁业务仓储与 `VectorController` 共享连接池或事务。
-   - **收尾与双引擎实测**：补齐 `oceanbase/` 后，将编排层 Phase 1A 临时的 `{ dialect: 'mongo' }` 切回默认主方言事务；`repo.contract.test.ts` 同时传入非空 `oceanBaseTables` 与 `oceanBaseDdls`，配置 `FASTGPT_TEST_OCEANBASE_URI` 时实跑 SeekDB / OceanBase 双引擎契约测试与 DDL 幂等守卫。
+   - **收尾与双引擎实测**：补齐 `oceanbase/` 后，将编排层 Phase 1A 临时的 `{ dialect: 'mongo' }` 切回默认主方言事务；`repo.contract.test.ts` 同时传入非空 `oceanBaseTables` 与 `oceanBaseDdls`，并按「三.3」核验**同一 `HEAD_SHA`** 在 `FASTGPT_TEST_REQUIRED_OCEANBASE=1` 下的 SeekDB / OceanBase 双引擎契约测试与 DDL 幂等守卫实测结果（本地实跑或已核验的同提交 CI 证据），缺失核心实库证据判 `blocked`。
 5. **范围外与架构禁区**
    - 严禁将范围外对象纳入主仓多库改造（`dataset_image` GridFS 历史遗留走只读空降级、`projects/marketplace/**` 独立范围外）。
    - 严禁新增 Mongo Change Streams；变更通知统一走 Redis `SignalPubSubChannel`（事务 `afterCommit` 发布）+ 周期任务兜底。
@@ -134,12 +157,12 @@ PR 命中以下任意一项即必须执行本清单：
 
 ## 五、定级映射与报告补充
 
-按主 skill 三档结论与 `blocked` 规则定级，并在审查报告的「变更与验证摘要 → 验证与缺口」中显式列出 **Schema/索引逐项核对结果** 与 **测试环境前后集成验证证据（测试库版本、前后对照项、落库核对或未执行缺口）**：
+按主 skill 三档结论与 `blocked` 规则定级，并在审查报告的「变更与验证摘要 → 验证与缺口」中按实际受影响链路显式列出 **Schema/索引逐项核对结果**、**Mongo / OceanBase 实库与测试环境验证证据（测试库版本、同提交 CI/本地实测记录、前后对照与落库核对，以及不适用项或未执行缺口）**：
 
 | 发现情形 | 默认定级 |
 | --- | --- |
-| 物理集合名/数据源/BSON 存储类型漂移；未声明或改变存量索引定义/选项/改名/内联索引/`deprecated: true` 墓碑；漏注册 `coreMongoCollections` | `必须修复`（兼容 / 规范） |
+| 物理集合名/数据源/BSON 存储类型漂移；未声明或改变存量索引定义/选项/改名/内联索引/`deprecated: true` 墓碑；漏注册 `coreMongoCollections` 或 Pro 集合未沿真实 Pro 生产启动入口接入 DDL 索引同步（含适用独立日志库） | `必须修复`（兼容 / 规范） |
 | 任一原 MongoDB 业务功能回归（含 `pro` 漏迁/未同步指针、历史数据读取失败/静默丢失、普通 session 与事务混淆、事务内 E11000 后复用 `tx`、缺失投影/副键导致翻页错乱或 `COLLSCAN`、锁/时钟/注入缺陷） | `必须修复`（BUG / 兼容） |
 | 违反 DAL 物理包隔离、泄露驱动类型到 `repo.type.ts`/`service.ts`、模块导入期连库/建索引副作用、未按分期处理纯 OB fail-closed 或混合事务方言、Phase 1B DDL/语义违背规范、夹带未声明业务变更 | `必须修复`（方案 / 规范 / 收敛） |
-| 审查环境缺失真实 MongoDB 副本集或测试环境，导致无法核验旧库升级索引同步或核心链路修改前后功能一致性 | `blocked`（缺核心验证证据；仅次要外围链路无法联调时可入 `讨论项` 注明合入前补测） |
+| 缺失本次改动**实际受影响核心链路**的实库/测试环境验证证据（如受影响 Mongo 迁移缺旧库升级索引比对或核心链路前后对照；Phase 1B / OceanBase 改动缺同一 `HEAD_SHA` 的 SeekDB / OceanBase 双引擎契约与 DDL 实库证据） | `blocked`（缺核心验证证据；未受影响链路记「不适用」不触发 `blocked`；仅次要外围链路缺联调可入 `讨论项` 注明合入前补测） |
 | 经维护者明确声明的合理边界取舍、次要测试 helper 复用建议、无行为影响的命名/文案微调 | `讨论项` 或 `非阻塞建议` |
