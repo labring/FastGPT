@@ -12,7 +12,7 @@ import {
 import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
 import { AgentToolInputModeEnum } from '@fastgpt/global/core/app/tool/constants';
 import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { SystemToolDetailSchema } from '@fastgpt/global/core/app/tool/systemTool/type';
+import { SystemToolDetailSchema } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
