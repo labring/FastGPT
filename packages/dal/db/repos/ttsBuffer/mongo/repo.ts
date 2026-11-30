@@ -5,13 +5,12 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateTTSBufferWriteSchema,
+  DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
   TTSBufferAudioReadSchema,
   TTSBufferDomainReadSchema,
-  TTSBufferMetaReadSchema,
   type CreateTTSBufferWriteInput,
   type TTSBufferAudioDTO,
   type TTSBufferDomainDTO,
-  type TTSBufferMetaDTO,
   type TTSBufferRepository
 } from '../repo.type';
 import { ttsBufferMongoCollection, type TTSBufferMongoDoc } from './schema';
@@ -101,45 +100,6 @@ export class MongoTTSBufferRepository
     return this.parseNullable(normalizeMongoDoc(doc), TTSBufferAudioReadSchema);
   }
 
-  async listMetaByBufferId({
-    bufferId,
-    minCreateTime,
-    cursorId,
-    limit,
-    tx
-  }: {
-    bufferId: string;
-    minCreateTime?: Date;
-    cursorId?: string;
-    limit?: number;
-    tx?: DbSession;
-  }): Promise<TTSBufferMetaDTO[]> {
-    if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) {
-      return [];
-    }
-    if (cursorId !== undefined && !isValidEntityId(cursorId)) {
-      return [];
-    }
-
-    const docs = await this.model
-      .find(
-        {
-          bufferId,
-          ...(minCreateTime !== undefined ? { createTime: { $gt: minCreateTime } } : {}),
-          ...(cursorId !== undefined ? { _id: { $lt: this.oid(cursorId) } } : {})
-        },
-        { _id: 1, bufferId: 1, text: 1, createTime: 1 },
-        {
-          ...this.txOpts(tx),
-          sort: { _id: -1 },
-          ...(limit !== undefined ? { limit } : {})
-        }
-      )
-      .lean();
-
-    return this.parseList(docs, TTSBufferMetaReadSchema);
-  }
-
   async create({
     data,
     tx
@@ -176,42 +136,37 @@ export class MongoTTSBufferRepository
 
   async deleteExpiredBefore({
     before,
-    limit,
+    limit = DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
     tx
   }: {
     before: Date;
     limit?: number;
     tx?: DbSession;
   }): Promise<number> {
-    if (limit !== undefined) {
-      if (!Number.isInteger(limit) || limit <= 0) {
-        return 0;
-      }
-
-      // 分批删除先仅投影 _id，避免将音频大字段拉入内存。
-      const expiredDocs = await this.model
-        .find(
-          { createTime: { $lte: before } },
-          { _id: 1 },
-          {
-            ...this.txOpts(tx),
-            sort: { createTime: 1, _id: 1 },
-            limit
-          }
-        )
-        .lean();
-      if (expiredDocs.length === 0) {
-        return 0;
-      }
-
-      const res = await this.model.deleteMany(
-        { _id: { $in: expiredDocs.map((doc) => doc._id) } },
-        this.txOpts(tx)
-      );
-      return res.deletedCount ?? 0;
+    if (!Number.isInteger(limit) || limit <= 0) {
+      return 0;
     }
 
-    const res = await this.model.deleteMany({ createTime: { $lte: before } }, this.txOpts(tx));
+    // 统一走有界分批删除：仅投影 _id 并沿 createTime_1 索引排序取批，避免全表扫描与音频大字段载入内存。
+    const expiredDocs = await this.model
+      .find(
+        { createTime: { $lte: before } },
+        { _id: 1 },
+        {
+          ...this.txOpts(tx),
+          sort: { createTime: 1 },
+          limit
+        }
+      )
+      .lean();
+    if (expiredDocs.length === 0) {
+      return 0;
+    }
+
+    const res = await this.model.deleteMany(
+      { _id: { $in: expiredDocs.map((doc) => doc._id) } },
+      this.txOpts(tx)
+    );
     return res.deletedCount ?? 0;
   }
 }

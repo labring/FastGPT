@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import {
+  DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
   TTS_BUFFER_TTL_MS,
   type TTSBufferAudioDTO,
   type TTSBufferDomainDTO,
@@ -37,7 +38,6 @@ const createMockRepo = () => {
   const repo: TTSBufferRepository = {
     findById: vi.fn(async () => null),
     findAudioByKey,
-    listMetaByBufferId: vi.fn(async () => []),
     create,
     deleteExpiredBefore
   };
@@ -182,7 +182,7 @@ describe('TTSBufferService (DI unit tests)', () => {
     expect(await service.deleteExpiredBuffers({ before: explicitBefore })).toBe(2);
     expect(mocks.deleteExpiredBefore).toHaveBeenLastCalledWith({
       before: explicitBefore,
-      limit: undefined,
+      limit: DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
       tx: undefined
     });
   });

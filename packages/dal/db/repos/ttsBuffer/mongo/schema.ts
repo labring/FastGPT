@@ -44,6 +44,12 @@ export const ttsBufferMongoCollection = defineMongoCollection<TTSBufferMongoDoc>
     {
       key: { createTime: 1 },
       options: { expireAfterSeconds: TTS_BUFFER_TTL_SECONDS }
+    },
+    // 新增托管复合索引，覆盖 findAudioByKey(bufferId, text, createTime > minCreateTime) + sort({ createTime: -1, _id: -1 })，
+    // 避免同音色多文本缓存命中退化为分组扫描与内存 SORT。
+    {
+      key: { bufferId: 1, text: 1, createTime: -1, _id: -1 },
+      options: { name: 'fg_buffer_tts_key_create_time' }
     }
   ]
 });

@@ -7,6 +7,8 @@ import type { DbSession } from '../../types';
 export const TTS_BUFFER_TTL_SECONDS = 24 * 60 * 60;
 /** TTS 音频缓存默认 TTL（24 小时，单位：毫秒）。 */
 export const TTS_BUFFER_TTL_MS = TTS_BUFFER_TTL_SECONDS * 1000;
+/** 单次分批清理过期 TTS 缓存的默认上限，防止缺省调用触发全表无界删除。 */
+export const DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT = 500;
 
 /**
  * 数据库无关的二进制音频载荷校验与归一化 Schema。
@@ -44,12 +46,6 @@ export const TTSBufferAudioReadSchema = TTSBufferDomainReadSchema.pick({
 });
 export type TTSBufferAudioDTO = z.infer<typeof TTSBufferAudioReadSchema>;
 
-/** 元信息列表窄读契约（显式排除二进制大字段 `buffer`）。 */
-export const TTSBufferMetaReadSchema = TTSBufferDomainReadSchema.omit({
-  buffer: true
-});
-export type TTSBufferMetaDTO = z.infer<typeof TTSBufferMetaReadSchema>;
-
 export const CreateTTSBufferWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   bufferId: z.string().min(1),
@@ -68,20 +64,12 @@ export type TTSBufferRepository = {
     minCreateTime?: Date;
     tx?: DbSession;
   }) => Promise<TTSBufferAudioDTO | null>;
-  listMetaByBufferId: (params: {
-    bufferId: string;
-    minCreateTime?: Date;
-    /** 基于 `_id` 降序的游标分页起点（返回 `_id < cursorId` 的记录）。 */
-    cursorId?: string;
-    limit?: number;
-    tx?: DbSession;
-  }) => Promise<TTSBufferMetaDTO[]>;
   create: (params: {
     data: CreateTTSBufferWriteInput;
     tx?: DbSession;
   }) => Promise<TTSBufferDomainDTO>;
   deleteExpiredBefore: (params: {
-    /** 删除 `createTime <= before` 的过期缓存记录。 */
+    /** 删除 `createTime <= before` 的过期缓存记录；省略 `limit` 时默认按 `DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT`（500）分批删除。 */
     before: Date;
     limit?: number;
     tx?: DbSession;

@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
@@ -16,11 +17,44 @@ import {
 } from '@fastgpt/dal/db/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TTSBufferRepoToken } from '@fastgpt/dal/db/repos/ttsBuffer/repo';
-import { TTS_BUFFER_TTL_SECONDS } from '@fastgpt/dal/db/repos/ttsBuffer/repo.type';
+import {
+  DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
+  TTS_BUFFER_TTL_SECONDS
+} from '@fastgpt/dal/db/repos/ttsBuffer/repo.type';
 import {
   TTSBufferCollectionName,
   ttsBufferMongoCollection
 } from '../../../../db/repos/ttsBuffer/mongo/schema';
+
+const ExplainStatsSchema = z.object({
+  executionStats: z.object({
+    nReturned: z.number(),
+    totalKeysExamined: z.number(),
+    totalDocsExamined: z.number(),
+    executionStages: z.unknown()
+  })
+});
+
+const collectExplainStages = (node: unknown): Array<{ stage: string; indexName?: string }> => {
+  if (Array.isArray(node)) {
+    return node.flatMap(collectExplainStages);
+  }
+  if (typeof node !== 'object' || node === null) {
+    return [];
+  }
+  const stages: Array<{ stage: string; indexName?: string }> = [];
+  if ('stage' in node && typeof node.stage === 'string') {
+    const indexName =
+      'indexName' in node && typeof node.indexName === 'string' ? node.indexName : undefined;
+    stages.push({ stage: node.stage, indexName });
+  }
+  for (const value of Object.values(node)) {
+    if (typeof value === 'object' && value !== null) {
+      stages.push(...collectExplainStages(value));
+    }
+  }
+  return stages;
+};
 
 describe('TTSBufferRepository Phase 1A dialect & contract backend guards', () => {
   afterEach(async () => {
@@ -88,7 +122,7 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
 
       it('normalizes IDs, binary subarrays (no slab leak), BSON Binary reads, and legacy null createTime', async () => {
         const id = createEntityId();
-        const createTime = new Date('2026-11-30T10:00:00.123Z');
+        const createTime = new Date(Date.now() - 10 * 60 * 1000);
         // 构造带有非零 byteOffset 的 Uint8Array 切片，验证序列化与回读严格保持精确字节边界。
         const outerSlab = new Uint8Array([0x00, 0x49, 0x44, 0x33, 0xff, 0xee]);
         const slicedPayload = outerSlab.subarray(1, 5);
@@ -159,11 +193,13 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('enforces inline TTL expiration on reads and supports bounded expired cleanup', async () => {
-        const cutoff = new Date('2026-11-30T10:00:00.000Z');
-        const olderExpired = new Date('2026-11-29T08:00:00.000Z');
-        const newerExpired = new Date('2026-11-30T09:59:59.000Z');
-        const freshOlder = new Date('2026-11-30T10:00:00.001Z');
-        const freshLatest = new Date('2026-11-30T11:00:00.000Z');
+        const nowMs = Date.now();
+        // 使用相对当前时间的近邻样本与独立逻辑截止点，避免后台 24h TTL 线程在常驻副本集中提前清理夹具。
+        const cutoff = new Date(nowMs - 60 * 60 * 1000);
+        const olderExpired = new Date(cutoff.getTime() - 30 * 60 * 1000);
+        const newerExpired = new Date(cutoff.getTime() - 1000);
+        const freshOlder = new Date(cutoff.getTime() + 1);
+        const freshLatest = new Date(nowMs - 5 * 60 * 1000);
 
         const expiredDoc1 = await repo.create({
           data: {
@@ -250,13 +286,6 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
         expect(latestHit?._id).toBe(freshDoc2._id);
         expect(latestHit?.buffer.equals(Buffer.from('fresh-v2'))).toBe(true);
 
-        // 列表同样执行内联 TTL 过滤，仅返回 freshDoc1 / freshDoc2
-        const freshMeta = await repo.listMetaByBufferId({
-          bufferId: 'tts-ttl-voice',
-          minCreateTime: cutoff
-        });
-        expect(freshMeta.map((row) => row._id)).toEqual([freshDoc2._id, freshDoc1._id]);
-
         // 分批清理按最旧优先删除 1 条，不触碰未过期记录
         expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 0 })).toBe(0);
         expect(await repo.deleteExpiredBefore({ before: cutoff, limit: -1 })).toBe(0);
@@ -265,59 +294,12 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findById({ id: expiredDuplicate._id })).not.toBeNull();
         expect(await repo.findById({ id: boundaryDoc._id })).not.toBeNull();
 
-        // 全量清理剩余 <= cutoff 的过期与边界记录（expiredDuplicate + boundaryDoc），保留 fresh 记录
+        // 省略 limit 时同样走有界分批删除，清理剩余 <= cutoff 的过期与边界记录（expiredDuplicate + boundaryDoc），保留 fresh 记录
         expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(2);
         expect(await repo.findById({ id: expiredDuplicate._id })).toBeNull();
         expect(await repo.findById({ id: boundaryDoc._id })).toBeNull();
         expect(await repo.findById({ id: freshDoc1._id })).not.toBeNull();
         expect(await repo.findById({ id: freshDoc2._id })).not.toBeNull();
-      });
-
-      it('paginates metadata deterministically by _id cursor without loading binary buffer payloads', async () => {
-        const createdIds: string[] = [];
-        for (let index = 0; index < 5; index += 1) {
-          const row = await repo.create({
-            data: {
-              bufferId: 'tts-page-a',
-              text: JSON.stringify({ text: `item-${index}` }),
-              buffer: Buffer.from(`audio-${index}`)
-            }
-          });
-          createdIds.push(row._id);
-        }
-        await repo.create({
-          data: {
-            bufferId: 'tts-page-b',
-            text: '{"text":"other"}',
-            buffer: Buffer.from('other-audio')
-          }
-        });
-
-        const page1 = await repo.listMetaByBufferId({ bufferId: 'tts-page-a', limit: 2 });
-        expect(page1).toHaveLength(2);
-        expect(page1.map((item) => item._id)).toEqual([createdIds[4], createdIds[3]]);
-        for (const item of page1) {
-          expect('buffer' in item).toBe(false);
-        }
-
-        const page2 = await repo.listMetaByBufferId({
-          bufferId: 'tts-page-a',
-          cursorId: page1[1]._id,
-          limit: 2
-        });
-        expect(page2.map((item) => item._id)).toEqual([createdIds[2], createdIds[1]]);
-
-        const page3 = await repo.listMetaByBufferId({
-          bufferId: 'tts-page-a',
-          cursorId: page2[1]._id,
-          limit: 2
-        });
-        expect(page3.map((item) => item._id)).toEqual([createdIds[0]]);
-
-        expect(
-          await repo.listMetaByBufferId({ bufferId: 'tts-page-a', cursorId: 'invalid-cursor' })
-        ).toEqual([]);
-        expect(await repo.listMetaByBufferId({ bufferId: 'tts-page-a', limit: 0 })).toEqual([]);
       });
 
       it('wraps duplicate _id conflict into DbUniqueConflictError', async () => {
@@ -353,7 +335,7 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
         }
       });
 
-      it('fails fast on corrupted single rows and warns-and-skips corrupted metadata rows in lists', async () => {
+      it('fails fast on corrupted single rows', async () => {
         const valid = await repo.create({
           data: {
             bufferId: 'tts-corrupt-voice',
@@ -361,6 +343,7 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
             buffer: Buffer.from('valid-audio')
           }
         });
+        expect((await repo.findById({ id: valid._id }))?._id).toBe(valid._id);
 
         // 1. 损坏二进制字段：单行读 Fail-Fast 抛 DbRecordCorruptedError
         const badBinaryId = createEntityId();
@@ -385,7 +368,7 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
-        // 2. 损坏元信息字段（空 text）：列表 Warn & Skip 跳过坏行，不阻断合法记录返回
+        // 2. 损坏文本字段：单行读同样 Fail-Fast 抛 DbRecordCorruptedError
         const badMetaId = createEntityId();
         await ctx.insertRawRow({
           table: TTSBufferCollectionName,
@@ -393,13 +376,14 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
             _id: new Types.ObjectId(badMetaId),
             bufferId: 'tts-corrupt-voice',
             text: '',
-            buffer: Buffer.from('ignored-in-meta'),
+            buffer: Buffer.from('ignored-audio'),
             createTime: new Date()
           }
         });
 
-        const listed = await repo.listMetaByBufferId({ bufferId: 'tts-corrupt-voice' });
-        expect(listed.map((row) => row._id)).toEqual([badBinaryId, valid._id]);
+        await expect(repo.findById({ id: badMetaId })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
       });
 
       it('commits with ordered afterCommit hooks and rolls back cleanly on transaction error', async () => {
@@ -454,8 +438,8 @@ describe('TTSBufferRepository live contract (Phase 1A MongoDB)', () => {
   }
 });
 
-describe('TTSBufferRepository MongoDB index declaration', () => {
-  it('preserves legacy bufferId_1 and createTime_1 (24h TTL) indexes with zero drift', async () => {
+describe('TTSBufferRepository MongoDB indexes, query plans & bounded default cleanup', () => {
+  it('declares legacy + fg_buffer_tts_key_create_time indexes, avoids SORT across 2,000 shared-bufferId keys, and bounds default cleanup', async () => {
     const harness = await createMongoTestHarness({ collections: [ttsBufferMongoCollection] });
     try {
       const inspect = await inspectMongoIndexes({
@@ -468,15 +452,154 @@ describe('TTSBufferRepository MongoDB index declaration', () => {
 
       const db = harness.client.connection.db;
       expect(db).toBeDefined();
-      if (db !== undefined) {
-        const liveIndexes = await db.collection(TTSBufferCollectionName).indexes();
-        const bufferIdIdx = liveIndexes.find((idx) => idx.name === 'bufferId_1');
-        const ttlIdx = liveIndexes.find((idx) => idx.name === 'createTime_1');
-
-        expect(bufferIdIdx?.key).toEqual({ bufferId: 1 });
-        expect(ttlIdx?.key).toEqual({ createTime: 1 });
-        expect(ttlIdx?.expireAfterSeconds).toBe(TTS_BUFFER_TTL_SECONDS);
+      if (db === undefined) {
+        return;
       }
+
+      const collection = db.collection(TTSBufferCollectionName);
+      const liveIndexes = await collection.indexes();
+      const bufferIdIdx = liveIndexes.find((idx) => idx.name === 'bufferId_1');
+      const ttlIdx = liveIndexes.find((idx) => idx.name === 'createTime_1');
+      const keyCreateTimeIdx = liveIndexes.find(
+        (idx) => idx.name === 'fg_buffer_tts_key_create_time'
+      );
+
+      expect(bufferIdIdx?.key).toEqual({ bufferId: 1 });
+      expect(ttlIdx?.key).toEqual({ createTime: 1 });
+      expect(ttlIdx?.expireAfterSeconds).toBe(TTS_BUFFER_TTL_SECONDS);
+      expect(keyCreateTimeIdx?.key).toEqual({
+        bufferId: 1,
+        text: 1,
+        createTime: -1,
+        _id: -1
+      });
+
+      const repo = injectRepo(TTSBufferRepoToken);
+      const nowMs = Date.now();
+      const cutoff = new Date(nowMs - 60 * 60 * 1000);
+
+      // 1. 写入 2,000 条共用同一 bufferId 的不同 text 记录，并额外写入目标键的最新副本。
+      const sharedDocs = Array.from({ length: 2000 }, (_, index) => ({
+        _id: new Types.ObjectId(),
+        bufferId: 'tts-1-alloy',
+        text: JSON.stringify({ text: `item-${index}` }),
+        buffer: Buffer.from(`audio-${index}`),
+        createTime: new Date(nowMs - 10 * 60 * 1000)
+      }));
+      await collection.insertMany(sharedDocs);
+      const targetText = JSON.stringify({ text: 'item-0' });
+      const latestCopy = await repo.create({
+        data: {
+          bufferId: 'tts-1-alloy',
+          text: targetText,
+          buffer: Buffer.from('audio-0-latest'),
+          createTime: new Date(nowMs - 5 * 60 * 1000)
+        }
+      });
+
+      // 验证缓存命中查询走 fg_buffer_tts_key_create_time 覆盖排序与过滤，零 SORT 且仅扫描 1 条。
+      const hitExplain = ExplainStatsSchema.parse(
+        await collection
+          .find(
+            {
+              bufferId: 'tts-1-alloy',
+              text: targetText,
+              createTime: { $gt: cutoff }
+            },
+            { projection: { _id: 1, buffer: 1, createTime: 1 } }
+          )
+          .sort({ createTime: -1, _id: -1 })
+          .limit(1)
+          .explain('executionStats')
+      );
+      const hitStages = collectExplainStages(hitExplain.executionStats.executionStages);
+      expect(hitStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(
+        hitStages.some(
+          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'fg_buffer_tts_key_create_time'
+        )
+      ).toBe(true);
+      expect(hitExplain.executionStats.nReturned).toBe(1);
+      expect(hitExplain.executionStats.totalKeysExamined).toBe(1);
+      expect(hitExplain.executionStats.totalDocsExamined).toBe(1);
+
+      const audioHit = await repo.findAudioByKey({
+        bufferId: 'tts-1-alloy',
+        text: targetText,
+        minCreateTime: cutoff
+      });
+      expect(audioHit?._id).toBe(latestCopy._id);
+      expect(audioHit?.buffer.equals(Buffer.from('audio-0-latest'))).toBe(true);
+
+      // 验证缓存未命中同样无 SORT、零文档回表扫描。
+      const missExplain = ExplainStatsSchema.parse(
+        await collection
+          .find(
+            {
+              bufferId: 'tts-1-alloy',
+              text: JSON.stringify({ text: 'missing-item' }),
+              createTime: { $gt: cutoff }
+            },
+            { projection: { _id: 1, buffer: 1, createTime: 1 } }
+          )
+          .sort({ createTime: -1, _id: -1 })
+          .limit(1)
+          .explain('executionStats')
+      );
+      const missStages = collectExplainStages(missExplain.executionStats.executionStages);
+      expect(missStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(missExplain.executionStats.nReturned).toBe(0);
+      expect(missExplain.executionStats.totalKeysExamined).toBe(0);
+      expect(missExplain.executionStats.totalDocsExamined).toBe(0);
+
+      // 2. 验证省略 limit 时 deleteExpiredBefore 仍按 DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT 分批清理且无 SORT。
+      await harness.clearAll();
+      const totalExpired = DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT + 2;
+      const cleanupBaseMs = cutoff.getTime() - 20 * 60 * 1000;
+      await collection.insertMany([
+        ...Array.from({ length: totalExpired }, (_, index) => ({
+          _id: new Types.ObjectId(),
+          bufferId: 'tts-cleanup',
+          text: JSON.stringify({ text: `expired-${index}` }),
+          buffer: Buffer.from(`expired-${index}`),
+          createTime: new Date(cleanupBaseMs + index)
+        })),
+        {
+          _id: new Types.ObjectId(),
+          bufferId: 'tts-cleanup',
+          text: JSON.stringify({ text: 'fresh-keep' }),
+          buffer: Buffer.from('fresh-keep'),
+          createTime: new Date(nowMs - 5 * 60 * 1000)
+        }
+      ]);
+
+      const cleanupExplain = ExplainStatsSchema.parse(
+        await collection
+          .find({ createTime: { $lte: cutoff } }, { projection: { _id: 1 } })
+          .sort({ createTime: 1 })
+          .limit(DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT)
+          .explain('executionStats')
+      );
+      const cleanupStages = collectExplainStages(cleanupExplain.executionStats.executionStages);
+      expect(cleanupStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(
+        cleanupStages.some(
+          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'createTime_1'
+        )
+      ).toBe(true);
+
+      expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(
+        DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT
+      );
+      expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(2);
+      expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(0);
+      expect(await collection.countDocuments({})).toBe(1);
+      const kept = await repo.findAudioByKey({
+        bufferId: 'tts-cleanup',
+        text: JSON.stringify({ text: 'fresh-keep' }),
+        minCreateTime: cutoff
+      });
+      expect(kept?.buffer.equals(Buffer.from('fresh-keep'))).toBe(true);
     } finally {
       await harness.close();
     }

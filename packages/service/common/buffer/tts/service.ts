@@ -1,6 +1,7 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { TTSBufferRepoToken } from '@fastgpt/dal/db/repos/ttsBuffer/repo';
 import {
+  DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
   TTS_BUFFER_TTL_MS,
   type TTSBufferDomainDTO,
   type TTSBufferRepository
@@ -86,10 +87,10 @@ export class TTSBufferService {
     });
   }
 
-  /** 删除超过保留窗口的过期缓存记录（供 Phase 2 定时物理回收复用）。 */
+  /** 删除超过保留窗口的过期缓存记录（供 Phase 2 定时物理回收复用；省略 `limit` 时默认按 `DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT` 分批清理）。 */
   async deleteExpiredBuffers({
     before,
-    limit,
+    limit = DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
     tx
   }: {
     before?: Date;
