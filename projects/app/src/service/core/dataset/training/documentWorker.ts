@@ -53,10 +53,14 @@ import {
 import {
   claimDatasetTrainingRun,
   clearDatasetTrainingProgress,
+  datasetTrainingIndexWorkProjection,
   getMongoTrainingRunMatch,
+  hasActiveDatasetTrainingParse,
   lockDatasetTrainingRun,
   markDatasetTrainingItemRunning,
+  markDatasetTrainingRebuildBatchRunning,
   pauseDatasetTrainingRun,
+  type DatasetTrainingIndexWorkItem,
   type DatasetTrainingRun
 } from '@fastgpt/service/core/dataset/training/mongo/progress';
 import {
@@ -258,13 +262,8 @@ async function processDatasetTraining(collectionId: string) {
 
     for (;;) {
       // 解析和 QA 可能在执行期间被重新激活，每轮都从主库按可执行状态读取。
-      const current = await MongoDatasetCollection.findOne(getMongoTrainingRunMatch(ownership), {
-        'training.parse.status': 1
-      })
-        .read('primary')
-        .lean();
-      if (!current) return;
-      const hasParse = current.training?.parse?.status === 'active';
+      const hasParse = await hasActiveDatasetTrainingParse(ownership);
+      if (hasParse === null) return;
       if (hasParse) {
         if (!(await processParse(context))) return;
         await clearBatchProgress(context);
@@ -448,61 +447,37 @@ async function processIndexes(context: DocumentTrainingContext) {
   const { collection, dataset, scope, ownership, teamId, usageId } = context;
   const pendingIndex = getRunnableIndexWork(scope);
 
-  const itemProjection = {
-    _id: 1,
-    tmbId: 1,
-    q: 1,
-    a: 1,
-    imageId: 1,
-    imageDescMap: 1,
-    draftIndexes: 1,
-    indexStatus: 1,
-    trainingIndexSize: 1
-  } as const;
-
   // QA 新建的子块可在本轮进入索引。按可执行状态读取，沿用现有状态索引满足 limit。
-  const indexItems = await MongoDatasetData.find(pendingIndex, itemProjection)
+  const indexItems = await MongoDatasetData.find(pendingIndex, datasetTrainingIndexWorkProjection)
     .read('primary')
     .limit(trainingPageSize)
-    .lean();
+    .lean<DatasetTrainingIndexWorkItem[]>();
 
   /** 批量领取即将并发执行的重建分块，回读事务内仍可执行的运行态记录。 */
   const claimRebuildBatch = async (batch: typeof indexItems) => {
-    const claims = [
-      {
-        pending: DatasetDataIndexStageEnum.rebuildIndexPending,
-        running: DatasetDataIndexStageEnum.rebuildIndexRunning
-      },
-      {
-        pending: DatasetDataIndexStageEnum.rebuildSynonymPending,
-        running: DatasetDataIndexStageEnum.rebuildSynonymRunning
-      }
-    ].flatMap(({ pending, running }) => {
+    const claims = (
+      [
+        {
+          pending: DatasetDataIndexStageEnum.rebuildIndexPending,
+          running: DatasetDataIndexStageEnum.rebuildIndexRunning
+        },
+        {
+          pending: DatasetDataIndexStageEnum.rebuildSynonymPending,
+          running: DatasetDataIndexStageEnum.rebuildSynonymRunning
+        }
+      ] as const
+    ).flatMap(({ pending, running }) => {
       const ids = batch.filter(({ indexStatus }) => indexStatus === pending).map(({ _id }) => _id);
       return ids.length ? [{ pending, running, ids }] : [];
     });
     if (!claims.length) return batch;
 
-    const claimed = await writeWhileOwned(ownership, async (session) => {
-      await MongoDatasetData.bulkWrite(
-        claims.map(({ pending, running, ids }) => ({
-          updateMany: {
-            filter: { ...pendingIndex, _id: { $in: ids }, indexStatus: pending },
-            update: { $set: { indexStatus: running } }
-          }
-        })),
-        { session }
-      );
-      return MongoDatasetData.find(
-        {
-          ...pendingIndex,
-          $or: claims.map(({ running, ids }) => ({ _id: { $in: ids }, indexStatus: running }))
-        },
-        itemProjection
+    const claimed = await writeWhileOwned(ownership, (session) =>
+      markDatasetTrainingRebuildBatchRunning(
+        { scope, claims },
+        bridgeClientSessionToDbSession(session)
       )
-        .session(session)
-        .lean();
-    });
+    );
     if (!claimed) return [];
 
     const pendingIds = new Set(claims.flatMap(({ ids }) => ids.map(String)));
@@ -580,7 +555,7 @@ async function processIndexes(context: DocumentTrainingContext) {
         // Pro 已在原子事务内推进该分块阶段并登记用量，回读主库最新状态以进入下一阶段。
         const reloaded = await MongoDatasetData.findOne(
           { ...pendingIndex, _id: item._id },
-          itemProjection
+          datasetTrainingIndexWorkProjection
         )
           .read('primary')
           .lean();
@@ -725,12 +700,19 @@ async function processItems<T>(
   return 'processed';
 }
 
-/** 只补清此前未能移除的标记，写入仍受当前 runId 保护。 */
+/** 按当前 runId 补清进度。补清失败时记录日志，由 Job 收尾清理剩余标记。 */
 async function clearBatchProgress({ ownership, pendingProgressCleanup }: DocumentTrainingContext) {
   if (!pendingProgressCleanup.size) return;
   await Promise.all(
     Array.from(pendingProgressCleanup, (itemId) =>
-      clearDatasetTrainingProgress({ run: ownership, itemId })
+      clearDatasetTrainingProgress({ run: ownership, itemId }).catch((error) => {
+        logger.error('Failed to clear batch training progress', {
+          collectionId: ownership.collectionId,
+          runId: ownership.runId,
+          itemId,
+          error
+        });
+      })
     )
   );
   pendingProgressCleanup.clear();

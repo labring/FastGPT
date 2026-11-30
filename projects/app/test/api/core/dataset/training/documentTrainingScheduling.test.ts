@@ -110,6 +110,45 @@ it.skipIf(!redisUrl)('retries the same document job with bounded exponential bac
   }
 });
 
+it.skipIf(!redisUrl)('keeps the current job after progress cleanup fails', async () => {
+  const redis = await openTrainingQueue(redisUrl);
+  const performance = getSystemInstanceConfig().performance.dataset;
+  const previousChunkConcurrency = performance.documentChunkMaxProcess;
+  performance.documentChunkMaxProcess = 1;
+  const cleanup = vi
+    .spyOn(trainingProgress, 'clearDatasetTrainingProgress')
+    .mockRejectedValueOnce(new Error('Item progress cleanup failed'))
+    .mockRejectedValueOnce(new Error('Batch progress cleanup failed'));
+
+  try {
+    const document = await createIndexDocument();
+    const queue = datasetTrainingMQService.getQueue();
+    await queue.pause();
+    expect(await document.push(['First progress chunk', 'Second progress chunk'])).toMatchObject({
+      code: 200,
+      data: { insertLen: 2 }
+    });
+    const jobId = await queue.getDeduplicationJobId(document.collectionId);
+    if (!jobId) throw new Error('Expected the document training job');
+
+    const completed = vi.fn();
+    const worker = await initDatasetTrainingWorker();
+    worker.on('completed', (job) => completed(job.id, job.attemptsMade));
+    await queue.resume();
+
+    await vi.waitFor(() => expect(completed).toHaveBeenCalledOnce(), { timeout: 5000 });
+    expect(completed).toHaveBeenCalledWith(jobId, 1);
+    expect(cleanup.mock.calls[0]?.[0]).toMatchObject({ itemId: expect.any(String) });
+    expect(cleanup.mock.calls[1]?.[0]).toEqual(cleanup.mock.calls[0]?.[0]);
+    expect(await document.countPending()).toBe(0);
+    await vi.waitFor(async () => expect(await document.training()).toBeUndefined());
+  } finally {
+    cleanup.mockRestore();
+    performance.documentChunkMaxProcess = previousChunkConcurrency;
+    await redis.close();
+  }
+});
+
 it.skipIf(!redisUrl)(
   'keeps the 129th chunk in the same job and run before starting the next document',
   async () => {

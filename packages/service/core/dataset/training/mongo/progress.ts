@@ -1,10 +1,46 @@
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
-import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
+import type { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
+import type {
+  DatasetCollectionSchemaType,
+  DatasetDataSchemaType
+} from '@fastgpt/global/core/dataset/type';
 import { bridgeDbSessionToClientSession } from '../../../../common/mongo/sessionRun';
+import { serviceEnv } from '../../../../env';
 import { MongoDatasetCollection } from '../../collection/schema';
+import { getRunnableDatasetIndexMatch } from '../../data/query';
+import { MongoDatasetData } from '../../data/schema';
 
 export type DatasetTrainingRun = { collectionId: string; runId: string };
+
+/** 首次读取和领取后回读共用分块投影。 */
+export const datasetTrainingIndexWorkProjection = {
+  _id: 1,
+  tmbId: 1,
+  q: 1,
+  a: 1,
+  imageId: 1,
+  imageDescMap: 1,
+  draftIndexes: 1,
+  indexStatus: 1,
+  trainingIndexSize: 1
+} as const;
+
+export type DatasetTrainingIndexWorkItem = Pick<
+  DatasetDataSchemaType,
+  keyof typeof datasetTrainingIndexWorkProjection
+>;
+
+type DatasetTrainingRebuildClaim = {
+  pending:
+    | DatasetDataIndexStageEnum.rebuildIndexPending
+    | DatasetDataIndexStageEnum.rebuildSynonymPending;
+  running:
+    | DatasetDataIndexStageEnum.rebuildIndexRunning
+    | DatasetDataIndexStageEnum.rebuildSynonymRunning;
+  ids: DatasetDataSchemaType['_id'][];
+};
 
 /** 供仍通过 Mongo 写入训练阶段的路径复用同一份所有权条件。 */
 export const getMongoTrainingRunMatch = ({ collectionId, runId }: DatasetTrainingRun) => ({
@@ -12,6 +48,19 @@ export const getMongoTrainingRunMatch = ({ collectionId, runId }: DatasetTrainin
   'training.status': 'active' as const,
   'training.runId': runId
 });
+
+/** 从主库判断当前执行是否有待解析工作。执行权已失效时返回 null。 */
+export const hasActiveDatasetTrainingParse = async (
+  run: DatasetTrainingRun
+): Promise<boolean | null> => {
+  const collection = await MongoDatasetCollection.findOne(getMongoTrainingRunMatch(run), {
+    'training.parse.status': 1
+  })
+    .read('primary')
+    .lean();
+
+  return collection ? collection.training?.parse?.status === 'active' : null;
+};
 
 /** 领取本次 Job 的执行权，同时清空上次执行的处理中标记。 */
 export const claimDatasetTrainingRun = async (
@@ -40,6 +89,44 @@ export const lockDatasetTrainingRun = async (
       { session: bridgeDbSessionToClientSession(tx) }
     )
   ).matchedCount > 0;
+
+/** 使用调用方已锁定本轮执行权的事务，批量领取重建分块并回读仍可执行的记录。 */
+export const markDatasetTrainingRebuildBatchRunning = async (
+  {
+    scope,
+    claims
+  }: {
+    scope: Pick<DatasetDataSchemaType, 'teamId' | 'datasetId' | 'collectionId'>;
+    claims: DatasetTrainingRebuildClaim[];
+  },
+  tx: DbSession | undefined
+): Promise<DatasetTrainingIndexWorkItem[]> => {
+  const session = bridgeDbSessionToClientSession(tx);
+  if (!session)
+    throw new DbConfigurationError('Dataset training rebuild claim requires a Mongo transaction');
+  const pendingIndex = {
+    ...scope,
+    ...getRunnableDatasetIndexMatch(serviceEnv.DATASET_SYNONYM_ENABLED)
+  };
+  await MongoDatasetData.bulkWrite(
+    claims.map(({ pending, running, ids }) => ({
+      updateMany: {
+        filter: { ...pendingIndex, _id: { $in: ids }, indexStatus: pending },
+        update: { $set: { indexStatus: running } }
+      }
+    })),
+    { session }
+  );
+  return MongoDatasetData.find(
+    {
+      ...pendingIndex,
+      $or: claims.map(({ running, ids }) => ({ _id: { $in: ids }, indexStatus: running }))
+    },
+    datasetTrainingIndexWorkProjection
+  )
+    .session(session)
+    .lean<DatasetTrainingIndexWorkItem[]>();
+};
 
 /** 标记当前执行实际开始处理的阶段。 */
 export const markDatasetTrainingItemRunning = async (
