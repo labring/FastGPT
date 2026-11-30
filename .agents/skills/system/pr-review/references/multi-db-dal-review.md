@@ -36,7 +36,7 @@ PR 命中以下任意一项即必须执行本清单（与主 skill 入口条件�
    - `defineMongoCollection({ name, datasource })` 的 `name` 必须与旧表在 MongoDB 中实际落库的 `collectionName` 逐字符一致。重点核对：旧 `getMongoModel(name, schema)` 若依赖 Mongoose 自动小写复数化，而 DAL `createMongoRuntimeDeps` 显式传入第三参数 `client.model(def.name, def.schema, def.name)` 禁止复数化——必须确认无集合名偏移。
    - `datasource`（`'main'` vs `'log'`）与旧 `getMongoModel` / `getMongoLogModel` 完全一致，不得把日志集合误归主库或反之。
 2. **字段结构、BSON 类型与 Schema 选项不变**
-   - 逐字段比对字段名、嵌套结构、BSON 存储类型（尤其 `Schema.Types.ObjectId` vs `String`、`Date` vs `String`/`Number`、`Buffer`、`Mixed`、`enum`、`default`、`required`）以及 Schema 选项（`versionKey`、`timestamps`、`strict`、`minimize` 等）。
+   - 逐字段比对字段名、嵌套结构、BSON 存储类型（尤其 `Schema.Types.ObjectId` vs `String`、`Date` vs `String`/`Number`、`Buffer`、`Mixed`、`enum`、`default`、`required`）以及影响业务读写语义的 Schema 选项（`timestamps`、`strict`、`minimize` 等）。对于 Mongoose 默认版本键 `versionKey`（`__v`），除非旧集合启用了 `optimisticConcurrency` 或业务代码实际读写 `__v`，否则允许并推荐迁入后的 DAL Mongo Schema 统一设置 `{ versionKey: false }`（与既有已迁 DAL 仓储一致，且新旧版本双向读写兼容，不视为物理字段漂移）。
    - **禁止暗改物理存储类型**（如 `ObjectId` 改存 `String`、或 `Date` 与 ISO 字符串混存导致查询/TTL 语义分裂）。若旧 `schema.ts` 含 `.pre()` / `.post()` / `.virtual()`，核对是否等价保留或在仓储边界无损承载。
    - 默认零字段变更；若确为并发/安全根因修复新增可选字段（如租约 `ownerToken`），必须显式声明并在读/写/更新路径完全兼容缺失该字段的历史记录与滚动升级期旧进程。
 3. **存量索引四要素 100% 原位冻结**
@@ -122,7 +122,7 @@ PR 命中以下任意一项即必须执行本清单（与主 skill 入口条件�
 1. **功能前后一致性**：在相同输入与存量数据前置下，对比修改前基线与修改后的响应码、响应体业务字段、状态流转与持久化副作用完全一致；
 2. **落库文档与双向滚动兼容**（涉及 Mongo 持久化写入/读结构改动时）：
    - **旧写新读**：以旧版格式写入的文档，经新版接口/服务读取、更新、删除全部正常；
-   - **新写旧读**：抽检新版业务入口写入 MongoDB 的真实文档（脱敏核对字段名、嵌套结构、BSON 类型如 `ObjectId`/`Date`/`Buffer`），确认与旧 Schema 定义兼容、滚动升级期旧版本进程可无损读取；
+   - **新写旧读**：抽检新版业务入口写入 MongoDB 的真实文档（脱敏核对字段名、嵌套结构、BSON 类型如 `ObjectId`/`Date`/`Buffer`；若旧集合未依赖 `optimisticConcurrency` 或 `__v`，忽略 `{ versionKey: false }` 引起的 `__v` 差异），确认与旧 Schema 定义兼容、滚动升级期旧版本进程可无损读取；
 3. **启动与日志检查**：核对服务（含适用 Pro 启动入口）启动及首次访问迁移集合时 `configureDalRuntime`、`connectMongo` 与后台 DDL 索引同步无报错、无 `OverwriteModelError` 或慢查询异常，且确认目标集合索引已自动就绪；验证结束后清理本轮隔离数据。
 
 ### 5. 环境受限与验证证据口径
