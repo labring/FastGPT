@@ -40,6 +40,8 @@ import {
   updateInteractiveChat
 } from '@fastgpt/service/core/chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
+import { finalizeChatStreamResponse } from '@fastgpt/service/core/chat/generationLease';
+import { writeStoppedWorkflowStreamResponse } from '@fastgpt/service/core/chat/stoppedResponse';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import { LimitTypeEnum, teamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
@@ -232,6 +234,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     roundState.chatId = runningChatId;
     roundState.responseChatItemId = responseChatItemId;
 
+    if (preparedRound.stopped) {
+      await writeStoppedWorkflowStreamResponse({
+        req,
+        res,
+        teamId: String(teamId),
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: runningSourceId,
+        chatId: runningChatId
+      });
+      return;
+    }
+
     streamResponseContext = await createWorkflowStreamResponseContext({
       req,
       res,
@@ -241,6 +255,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: runningSourceId,
       chatId: runningChatId,
+      generationToken: preparedRound.generationToken,
       responseId: runningChatId,
       showNodeStatus: true
     });
@@ -293,9 +308,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       resourceContext
     });
 
-    streamResponseContext.responseWrite(workflowSseEvent.answerStop());
-    streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
-
     const aiResponse: AIChatItemType & { dataId?: string } = {
       dataId: responseChatItemId,
       obj: ChatRoleEnum.AI,
@@ -333,6 +345,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     } else if (preparedRound.shouldFinalizePreparedRound) {
       await finalizeChatRound(params);
     }
+
+    streamResponseContext.responseWrite(workflowSseEvent.answerStop());
+    streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
   } catch (err: any) {
     const { preparedRound } = roundState;
     if (preparedRound?.shouldPersistChatRound && roundState.sourceId && roundState.chatId) {
@@ -353,13 +368,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       sseErrRes(res, err);
     }
   } finally {
-    try {
-      // 错误状态写入再次失败时，也要等待续流缓存收尾后再关闭响应。
-      await streamResponseContext?.flushResume();
-      res.end();
-    } finally {
-      await roundState.preparedRound?.releaseGenerationLease?.();
-    }
+    // 错误状态写入再次失败时，也要等待续流缓存收尾并释放生成租约后再关闭响应。
+    await finalizeChatStreamResponse({
+      flushResume: () => streamResponseContext?.flushResume(),
+      releaseGenerationLease: () => roundState.preparedRound?.releaseGenerationLease?.(),
+      res
+    });
   }
 }
 

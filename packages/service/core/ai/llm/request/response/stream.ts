@@ -12,6 +12,7 @@ import type { CompleteParams, CompleteResponse, CreateLLMResponseProps } from '.
 import { normalizeNativeToolCalls, normalizeToolName } from './normalize';
 import type { AIApiRequestMeta } from '../../../config';
 import { createUserKeyError } from '../createChatCompletion';
+import { isStopRequested } from '../../../../../common/system/abort';
 
 /**
  * 解析 stream completion 响应。
@@ -26,6 +27,7 @@ export const createStreamResponse = async ({
   response,
   requestMeta,
   isAborted,
+  signal,
   onStreaming,
   onReasoning,
   onToolCall,
@@ -34,8 +36,10 @@ export const createStreamResponse = async ({
   response: StreamResponseType;
   requestMeta?: AIApiRequestMeta;
   isAborted?: CreateLLMResponseProps<ChatCompletionCreateParams>['isAborted'];
+  signal?: AbortSignal;
 }): Promise<CompleteResponse> => {
   const { retainDatasetCite = true, tools, toolCallMode = 'toolChoice', model } = body;
+  const isUserAborted = () => isStopRequested({ stopSignal: signal, checkIsStopping: isAborted });
 
   const { parsePart, getResponseData, updateFinishReason, updateError } = parseLLMStreamResponse();
 
@@ -59,13 +63,28 @@ export const createStreamResponse = async ({
   const consumeStream = async (
     onPart: (data: ReturnType<typeof parsePart>, part: ChatCompletionChunk) => void | Promise<void>
   ) => {
+    let controllerAborted = false;
+    const abortResponseController = () => {
+      if (controllerAborted) return;
+      controllerAborted = true;
+      response.controller?.abort();
+    };
+    const markAborted = () => {
+      // 用户中断是正常关闭，保留已经收到的内容。
+      aborted = true;
+      abortResponseController();
+      updateFinishReason('close');
+    };
+    if (signal?.aborted) {
+      abortResponseController();
+    } else if (signal) {
+      signal.addEventListener('abort', abortResponseController, { once: true });
+    }
+
     try {
       for await (const part of readStream()) {
-        if (isAborted?.()) {
-          // 用户中断是正常关闭，保留已经收到的内容。
-          aborted = true;
-          response.controller?.abort();
-          updateFinishReason('close');
+        if (isUserAborted()) {
+          markAborted();
           break;
         }
 
@@ -73,17 +92,25 @@ export const createStreamResponse = async ({
           parsePart({ part, parseThinkTag: model.config.reasoning, retainDatasetCite }),
           part
         );
+
+        if (isUserAborted()) {
+          markAborted();
+          break;
+        }
       }
     } catch (error: unknown) {
+      if (isUserAborted()) {
+        markAborted();
+        return;
+      }
       // 包含读取和消费回调异常，先保留 parser 状态，再由上层决定是否抛出。
       updateError(unwrapStreamError(error));
     } finally {
+      signal?.removeEventListener('abort', abortResponseController);
       // 流结束边界复查最终停止状态：若停止信号在最后一个 chunk 回调内转真且上游紧接着 EOF，
       // 循环不会再进入下一轮检查，必须在此兜底判定 close。
-      if (isAborted?.() && !aborted) {
-        aborted = true;
-        updateFinishReason('close');
-        response.controller?.abort();
+      if (isUserAborted() && !aborted) {
+        markAborted();
       }
     }
   };

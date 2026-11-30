@@ -52,5 +52,7 @@ export const getModerationPluginDetail = ({
   );
 
 /** 执行一次同步审查。secrets 必须是已解密的明文配置 */
-export const checkModerationContent = (params: ModerationCheckParamsType) =>
-  pluginClient.checkModeration(params);
+export const checkModerationContent = (
+  params: ModerationCheckParamsType,
+  options?: { signal?: AbortSignal }
+) => pluginClient.checkModeration(params, options?.signal ? { signal: options.signal } : undefined);

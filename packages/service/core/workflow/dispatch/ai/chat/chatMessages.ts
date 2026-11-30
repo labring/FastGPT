@@ -29,7 +29,8 @@ export const getChatMessages = async ({
   maxFileAmount,
   customPdfParse,
   usageId,
-  runningUserInfo
+  runningUserInfo,
+  stopSignal
 }: {
   model: LLMModelDataType;
   maxTokens?: number;
@@ -46,6 +47,7 @@ export const getChatMessages = async ({
   customPdfParse?: boolean;
   usageId?: string;
   runningUserInfo: WorkflowDispatchProps['runningUserInfo'];
+  stopSignal?: AbortSignal;
 }) => {
   const concatenateSystemPrompt = [
     model.config.defaultSystemChatPrompt,
@@ -71,6 +73,7 @@ export const getChatMessages = async ({
     messages: rawUserMessages,
     parseHistoryFiles,
     maxFiles: maxFileAmount,
+    signal: stopSignal,
     parseFileFn: async (urls) => {
       const files = await parseFileContentFromUrls({
         urls,
@@ -80,7 +83,8 @@ export const getChatMessages = async ({
         tmbId: runningUserInfo.tmbId,
         customPdfParse,
         usageId,
-        fileContext: getWorkflowFileContext()
+        fileContext: getWorkflowFileContext(),
+        signal: stopSignal
       });
 
       return files.map((file) => ({

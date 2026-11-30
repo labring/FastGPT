@@ -14,7 +14,7 @@ import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/ru
 import { loadWorkflowModelResource } from '../../resource/service';
 import { getHistories } from '../utils';
 import { getWorkflowNodeMemoryKey, readWorkflowNodeMemory } from '../context/memory';
-import { getWorkflowContext } from '../context';
+import { getWorkflowContext, isWorkflowStopping } from '../context';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.AI);
 
@@ -54,14 +54,16 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     model
   });
 
+  const workflowContext = getWorkflowContext();
+  const { memoryContext } = workflowContext;
   const chatHistories = getHistories(history, histories);
   const memoryKey = getWorkflowNodeMemoryKey({
-    memoryContext: getWorkflowContext().memoryContext,
+    memoryContext,
     runningAppInfo,
     nodeId
   });
   const lastMemory = readWorkflowNodeMemory<ClassifyQuestionAgentItemType>({
-    memoryContext: getWorkflowContext().memoryContext,
+    memoryContext,
     runningAppInfo,
     nodeId,
     history,
@@ -81,8 +83,6 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     histories: chatHistories,
     cqModel
   });
-  const result = agents.find((item) => item.key === arg?.type) || agents[agents.length - 1];
-
   const { totalPoints } = formatModelChars2Points({
     model: cqModel,
     inputTokens: inputTokens,
@@ -90,17 +90,24 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     cacheReadTokens,
     cacheCreationTokens
   });
-  props.usagePush([
-    {
-      moduleName: name,
-      totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
-      modelId: cqModel.modelId,
-      inputTokens: inputTokens,
-      outputTokens: outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens
+  const usage = {
+    moduleName: name,
+    totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
+    modelId: cqModel.modelId,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens
+  };
+  if (isWorkflowStopping(workflowContext)) {
+    if (inputTokens > 0 || outputTokens > 0) {
+      props.usagePush([usage]);
     }
-  ]);
+    return {};
+  }
+  const result = agents.find((item) => item.key === arg?.type) || agents[agents.length - 1];
+
+  props.usagePush([usage]);
 
   return {
     data: {
@@ -136,6 +143,7 @@ const completions = async ({
   lastMemory,
   params: { agents, systemPrompt = '', userChatInput }
 }: ActionProps) => {
+  const { checkIsStopping, stopSignal } = getWorkflowContext();
   const messages: ChatItemMiniType[] = [
     {
       obj: ChatRoleEnum.System,
@@ -176,7 +184,9 @@ const completions = async ({
       stream: true
     },
     userKey: externalProvider.openaiAccount,
-    teamId: runningUserInfo.teamId
+    teamId: runningUserInfo.teamId,
+    isAborted: checkIsStopping,
+    signal: stopSignal
   });
 
   // console.log(JSON.stringify(chats2GPTMessages({ messages, reserveId: false }), null, 2));

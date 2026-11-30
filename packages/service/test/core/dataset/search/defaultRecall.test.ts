@@ -789,6 +789,25 @@ describe('default recall dataset search', () => {
 
       expect(result.retrievalResults).toHaveLength(1);
     });
+
+    it('searchDatasetData 将 stopSignal 透传给 getVectors 和 reRankRecall', async () => {
+      arrangeTwoCandidates();
+      const stopController = new AbortController();
+
+      const result = await runSearch({
+        usingReRank: true,
+        rerankWeight: 1,
+        stopSignal: stopController.signal
+      });
+
+      expect(result.usingReRank).toBe(true);
+      expect(mockGetVectors).toHaveBeenCalledWith(
+        expect.objectContaining({ signal: stopController.signal })
+      );
+      expect(mockReRankRecall).toHaveBeenCalledWith(
+        expect.objectContaining({ signal: stopController.signal })
+      );
+    });
   });
 });
 
@@ -1033,5 +1052,27 @@ describe('reRankSearchResults rerank candidate limit', () => {
     expect(results.map((item) => item.id)).toEqual(
       Array.from({ length: 20 }, (_, index) => `data-${index}`)
     );
+  });
+
+  it('已中止时不触发重排请求直接退回召回列表', async () => {
+    const stopController = new AbortController();
+    stopController.abort();
+
+    const result = await reRankSearchResults({
+      usingReRank: true,
+      textRecallResults: candidates.slice(0, 5) as any,
+      rerankModel,
+      query: 'query',
+      rerankWeight: 0.5,
+      teamId: 'team-1',
+      stopSignal: stopController.signal
+    });
+
+    expect(result).toEqual({
+      results: candidates.slice(0, 5),
+      inputTokens: 0,
+      usingReRank: false
+    });
+    expect(mockReRankRecall).not.toHaveBeenCalled();
   });
 });

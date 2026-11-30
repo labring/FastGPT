@@ -30,6 +30,7 @@ export type AuxiliaryGenerationProcessorParams<T = unknown> = {
   maxFiles?: number;
   customPdfParse?: boolean;
   checkIsStopping?: () => boolean;
+  stopSignal?: AbortSignal;
   usageSink?: (usages: ChatNodeUsageType[]) => void;
   user: AuxiliaryGenerationUser;
 };
@@ -58,6 +59,7 @@ export type AuxiliaryGenerationRunParams<T = unknown> = {
   sourceType: ChatSourceTypeEnum;
   sourceId: string;
   chatId: string;
+  generationToken?: string;
   query: string;
   userAnswer?: string;
   files: AuxiliaryGenerationChatFileType[];

@@ -1,9 +1,6 @@
 import z from 'zod';
 import { ChatFavouriteTagSchema } from '../../../../core/chat/favouriteApp/type';
-import {
-  ChatSelectedToolSchema,
-  ChatSettingModelSchema
-} from '../../../../core/chat/setting/type';
+import { ChatSelectedToolSchema, ChatSettingModelSchema } from '../../../../core/chat/setting/type';
 
 export const ChatSelectedToolIdentitySchema = ChatSelectedToolSchema.pick({
   pluginId: true,

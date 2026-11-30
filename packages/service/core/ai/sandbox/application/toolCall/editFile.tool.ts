@@ -5,6 +5,7 @@
  */
 import z from 'zod';
 import { defineTool } from './type';
+import { throwIfSandboxToolAborted } from './utils';
 
 const SandboxEditFileToolSchema = z.object({
   entries: z.array(
@@ -19,7 +20,8 @@ const SandboxEditFileToolSchema = z.object({
 export const sandboxEditFileTool = defineTool({
   zodSchema: SandboxEditFileToolSchema,
   requiresWritableDisk: true,
-  execute: async ({ sandboxInstance, params }) => {
+  execute: async ({ sandboxInstance, params, signal }) => {
+    throwIfSandboxToolAborted(signal);
     const results = await sandboxInstance.opensandbox.replaceContent(
       params.entries.map((entry) => ({
         path: sandboxInstance.resolveRuntimePath(entry.path, { allowAbsolutePath: true }),

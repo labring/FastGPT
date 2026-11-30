@@ -11,7 +11,7 @@ import {
   StoreSecretValueTypeSchema,
   type StoreSecretValueType
 } from '@fastgpt/global/common/secret/type';
-import { retryFn } from '@fastgpt/global/common/system/utils';
+import { retryFn, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { migrateSecretValueToCurrent } from '@fastgpt/global/core/workflow/migration/secret';
@@ -844,14 +844,24 @@ export class MCPClient {
   public async toolCall({
     toolName,
     params,
-    closeConnection = true
+    closeConnection = true,
+    signal
   }: {
     toolName: string;
     params: Record<string, any>;
     closeConnection?: boolean;
+    signal?: AbortSignal;
   }): Promise<any> {
+    throwIfAborted(signal);
+
+    const onAbort = () => {
+      void this.closeConnection();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     try {
       const client = await this.getConnection();
+      throwIfAborted(signal);
       logger.debug('MCP client calling tool', {
         urlHost: getMcpLogHost(this.url),
         toolName,
@@ -866,20 +876,24 @@ export class MCPClient {
           },
           undefined,
           {
-            timeout: 300000
+            timeout: 300000,
+            ...(signal ? { signal } : {})
           }
         )
       );
     } catch (error) {
       const normalizedError = normalizeMcpClientError(error);
-      logger.warn('MCP client tool call failed', {
-        urlHost: getMcpLogHost(this.url),
-        toolName,
-        error: normalizedError
-      });
+      if (!signal?.aborted) {
+        logger.warn('MCP client tool call failed', {
+          urlHost: getMcpLogHost(this.url),
+          toolName,
+          error: normalizedError
+        });
+      }
       return Promise.reject(normalizedError);
     } finally {
-      if (closeConnection) {
+      signal?.removeEventListener('abort', onAbort);
+      if (closeConnection || signal?.aborted) {
         await this.closeConnection();
       }
     }

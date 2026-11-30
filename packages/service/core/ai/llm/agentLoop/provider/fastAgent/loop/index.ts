@@ -29,6 +29,10 @@ import {
   markToolResultModerated,
   sanitizeModeratedToolNodeResponse
 } from '../../../../../../plugin/moderation/modelInput';
+import {
+  createPollingAbortSignal,
+  isStopRequested
+} from '../../../../../../../common/system/abort';
 
 /**
  * 创建工具执行结果的最小结构。
@@ -161,17 +165,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       return;
     }
 
-    const originalResponse = toolResult.response;
-    const moderatedResponse = originalResponse
-      ? await checkToolResultModeration({
-          response: originalResponse,
-          context: { teamId: runtime.teamId }
-        })
-      : originalResponse;
-    const hitModeration =
-      moderatedResponse !== originalResponse ||
-      isModerationBlockErrorMessage(toolResult.errorMessage);
-    if (hitModeration) {
+    const applyModerationBlock = () => {
       toolResult.response = MODERATION_BLOCKED_REPLACE_TEXT;
       toolResult.content = undefined;
       toolResult.errorMessage = undefined;
@@ -179,6 +173,31 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       toolResult.assistantResponses = undefined;
       toolResult.skipResponseCompress = true;
       toolResult.metadata = sanitizeModeratedToolNodeResponse(toolResult.metadata);
+    };
+
+    if (isModerationBlockErrorMessage(toolResult.errorMessage)) {
+      applyModerationBlock();
+      markToolResultModerated(toolResult);
+      return;
+    }
+
+    if (isStopRequested(runtime)) {
+      return;
+    }
+
+    const originalResponse = toolResult.response;
+    const moderatedResponse = originalResponse
+      ? await checkToolResultModeration({
+          response: originalResponse,
+          context: { teamId: runtime.teamId },
+          signal: runtime.stopSignal
+        })
+      : originalResponse;
+    if (isStopRequested(runtime)) {
+      return;
+    }
+    if (moderatedResponse !== originalResponse) {
+      applyModerationBlock();
     }
     markToolResultModerated(toolResult);
   };
@@ -214,6 +233,10 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     teamId: runtime.teamId,
     userKey: runtime.userKey,
     isAborted: runtime.checkIsStopping,
+    stopSignal: runtime.stopSignal,
+    leafStopGraceMs: runtime.leafStopGraceMs,
+    enterChildScheduler: runtime.enterChildScheduler,
+    runInToolSchedulerScope: runtime.runInToolSchedulerScope,
     getActivePlan: () => activePlan,
     // 内置工具会修改本地状态或依赖串行上下文，不能参与普通 runtime tool 的批量并发。
     canBatchTool: (call) => !internalToolNames.has(call.function.name),
@@ -415,32 +438,21 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
             return createToolResponse(response, { skipResponseCompress: true });
           }
 
-          const { checkIsStopping, sandboxToolContext } = runtime;
-          const stopController = checkIsStopping ? new AbortController() : undefined;
-          let stopTimer: ReturnType<typeof setInterval> | undefined;
-          if (stopController && checkIsStopping) {
-            if (checkIsStopping()) {
-              stopController.abort();
-            } else {
-              stopTimer = setInterval(() => {
-                if (checkIsStopping()) {
-                  clearInterval(stopTimer);
-                  stopController.abort();
-                }
-              }, 100);
-              stopTimer.unref?.();
-            }
-          }
+          const { checkIsStopping, sandboxToolContext, stopSignal } = runtime;
+          const { signal: effectiveSignal, cleanup: cleanupSignalBridge } =
+            createPollingAbortSignal({
+              stopSignal,
+              checkIsStopping,
+              pollIntervalMs: 100
+            });
 
           const sandboxResult = await runSandboxTools({
             toolName: sandboxToolName,
             args: call.function.arguments ?? '',
             sandboxClient: sandboxToolContext.client,
             validate: sandboxToolContext.validate,
-            signal: stopController?.signal
-          }).finally(() => {
-            if (stopTimer !== undefined) clearInterval(stopTimer);
-          });
+            signal: effectiveSignal
+          }).finally(cleanupSignalBridge);
           return createToolResponse(sandboxResult.response, {
             skipResponseCompress: true,
             errorMessage: sandboxResult.success ? undefined : sandboxResult.response,
@@ -522,8 +534,10 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     }
   });
 
-  // 用户 abort
-  if (runtime.checkIsStopping?.()) {
+  const isModerationBlocked = isModerationBlockErrorMessage(getErrText(result.error, ''));
+
+  // 用户 abort；内容审核阻断优先级高于用户停止。
+  if (!isModerationBlocked && isStopRequested(runtime)) {
     return {
       status: 'aborted',
       activePlan,

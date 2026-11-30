@@ -11,7 +11,10 @@ const mocks = vi.hoisted(() => ({
   updateInteractiveChat: vi.fn(),
   responseWrite: vi.fn(),
   writeStreamError: vi.fn(),
-  flushResume: vi.fn()
+  flushResume: vi.fn(),
+  titleSend: vi.fn(),
+  titleClose: vi.fn(),
+  releaseGenerationLease: vi.fn()
 }));
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
@@ -59,8 +62,8 @@ vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({
 vi.mock('@fastgpt/service/core/chat/title', () => ({
   createGeneratedChatTitleSender: () => ({
     start: vi.fn(async () => undefined),
-    send: vi.fn(async () => ''),
-    close: vi.fn()
+    send: mocks.titleSend,
+    close: mocks.titleClose
   })
 }));
 vi.mock(
@@ -89,7 +92,8 @@ describe.each([
     chatId: 'chat-1',
     responseChatItemId: 'response-1',
     shouldPersistChatRound: true,
-    shouldFinalizePreparedRound: true
+    shouldFinalizePreparedRound: true,
+    releaseGenerationLease: mocks.releaseGenerationLease
   };
 
   const runRequest = (stream = true) => {
@@ -115,6 +119,12 @@ describe.each([
     };
   };
 
+  const expectCallOrder = (...orders: number[]) => {
+    for (let i = 1; i < orders.length; i++) {
+      expect(orders[i - 1]).toBeLessThan(orders[i]);
+    }
+  };
+
   beforeEach(() => {
     Object.values(mocks).forEach((mock) => mock.mockReset());
     mocks.authChatCompletionHeaderRequest.mockResolvedValue({
@@ -132,6 +142,8 @@ describe.each([
       flatNodeResponses: []
     });
     mocks.flushResume.mockResolvedValue(undefined);
+    mocks.titleSend.mockResolvedValue('');
+    mocks.releaseGenerationLease.mockResolvedValue(undefined);
   });
 
   it('waits for queued stream events before ending a successful response', async () => {
@@ -144,6 +156,7 @@ describe.each([
 
     const { response, result } = runRequest();
     await started.promise;
+    expect(mocks.releaseGenerationLease).not.toHaveBeenCalled();
     expect(response.end).not.toHaveBeenCalled();
     flushed.resolve();
     await result;
@@ -151,6 +164,13 @@ describe.each([
     expect(mocks.finalizeChatRound).toHaveBeenCalledOnce();
     expect(mocks.flushResume).toHaveBeenCalledOnce();
     expect(response.end).toHaveBeenCalledOnce();
+    expect(mocks.releaseGenerationLease).toHaveBeenCalledOnce();
+    expectCallOrder(
+      mocks.responseWrite.mock.invocationCallOrder.at(-1)!,
+      mocks.flushResume.mock.invocationCallOrder[0],
+      mocks.releaseGenerationLease.mock.invocationCallOrder[0],
+      response.end.mock.invocationCallOrder[0]
+    );
   });
 
   it('flushes once after reporting a workflow error', async () => {
@@ -163,7 +183,41 @@ describe.each([
     expect(mocks.writeStreamError).toHaveBeenCalledWith(error);
     expect(mocks.flushResume).toHaveBeenCalledOnce();
     expect(response.end).toHaveBeenCalledOnce();
+    expect(mocks.releaseGenerationLease).toHaveBeenCalledOnce();
+    expectCallOrder(
+      mocks.writeStreamError.mock.invocationCallOrder[0],
+      mocks.flushResume.mock.invocationCallOrder[0],
+      mocks.releaseGenerationLease.mock.invocationCallOrder[0],
+      response.end.mock.invocationCallOrder[0]
+    );
   });
+
+  if (supportsNonStream) {
+    it('skips title generation and releases lease after flushResume before closing response when stopped', async () => {
+      mocks.dispatchWorkFlow.mockResolvedValueOnce({
+        flowUsages: [],
+        assistantResponses: [],
+        newVariables: {},
+        durationSeconds: 1,
+        flatNodeResponses: [],
+        stopped: true
+      });
+
+      const { response, result } = runRequest();
+      await result;
+
+      expect(mocks.titleSend).not.toHaveBeenCalled();
+      expect(mocks.titleClose).toHaveBeenCalledOnce();
+      expect(mocks.releaseGenerationLease).toHaveBeenCalledOnce();
+      expectCallOrder(
+        mocks.responseWrite.mock.invocationCallOrder.at(-1)!,
+        mocks.flushResume.mock.invocationCallOrder[0],
+        mocks.releaseGenerationLease.mock.invocationCallOrder[0],
+        response.end.mock.invocationCallOrder[0]
+      );
+      expect(response.end).toHaveBeenCalledOnce();
+    });
+  }
 
   it('cleans up and preserves errors after round persistence fails', async () => {
     const persistenceError = new Error('Failure persistence failed');
@@ -192,6 +246,25 @@ describe.each([
     expect(response.end).toHaveBeenCalledOnce();
   });
 
+  it('absorbs generation lease release errors and completes stream cleanup once', async () => {
+    mocks.releaseGenerationLease.mockRejectedValueOnce(new Error('Redis unavailable'));
+
+    const { response, result } = runRequest();
+    await expect(result).resolves.toBeUndefined();
+
+    expect(mocks.releaseGenerationLease).toHaveBeenCalledOnce();
+    expect(mocks.flushResume).toHaveBeenCalledOnce();
+    expect(response.end).toHaveBeenCalledOnce();
+  });
+
+  const stoppedPreparedRound = {
+    chatId: preparedRound.chatId,
+    responseChatItemId: preparedRound.responseChatItemId,
+    shouldPersistChatRound: false,
+    shouldFinalizePreparedRound: false,
+    stopped: true
+  };
+
   if (supportsNonStream) {
     it('keeps non-streaming responses outside stream cleanup', async () => {
       const { response, result } = runRequest(false);
@@ -201,5 +274,36 @@ describe.each([
       expect(mocks.flushResume).not.toHaveBeenCalled();
       expect(response.end).not.toHaveBeenCalled();
     });
+
+    it('returns stop json without dispatching or persisting when preChatRound stopped during entry moderation', async () => {
+      mocks.preChatRound.mockResolvedValueOnce(stoppedPreparedRound);
+
+      const { response, result } = runRequest(false);
+      await result;
+
+      expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+      expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+      expect(mocks.updateInteractiveChat).not.toHaveBeenCalled();
+      expect(response.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: preparedRound.chatId,
+          choices: [expect.objectContaining({ finish_reason: 'stop' })]
+        })
+      );
+      expect(response.end).not.toHaveBeenCalled();
+    });
   }
+
+  it('ends stream cleanly without dispatching or persisting when preChatRound stopped during entry moderation', async () => {
+    mocks.preChatRound.mockResolvedValueOnce(stoppedPreparedRound);
+
+    const { response, result } = runRequest(true);
+    await result;
+
+    expect(mocks.dispatchWorkFlow).not.toHaveBeenCalled();
+    expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
+    expect(mocks.updateInteractiveChat).not.toHaveBeenCalled();
+    expect(mocks.responseWrite).toHaveBeenCalledWith(expect.objectContaining({ data: '[DONE]' }));
+    expect(response.end).toHaveBeenCalledOnce();
+  });
 });

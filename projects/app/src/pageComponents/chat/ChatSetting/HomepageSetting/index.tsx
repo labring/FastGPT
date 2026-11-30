@@ -362,7 +362,9 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
                         display="none"
                         pointerEvents={isSaving ? 'none' : undefined}
                         _hover={{ color: 'red.500' }}
-                        onClick={() => !isSaving && handleRemoveToolById(tool.pluginId, tool.source)}
+                        onClick={() =>
+                          !isSaving && handleRemoveToolById(tool.pluginId, tool.source)
+                        }
                       />
                     </Flex>
                   ))}

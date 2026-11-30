@@ -661,4 +661,49 @@ describe('WorkflowVariableState', () => {
     expect(state.get('files')).toEqual([existingUrl]);
     expect(state.toStoreRecord()).toEqual(before);
   });
+
+  it('toInitialStoreRecord synchronously preserves configured store values without S3 calls', () => {
+    mockGetChatFilePreviewUrl.mockClear();
+    const file = {
+      key: 'chat/app/report.pdf',
+      name: 'report.pdf',
+      type: ChatFileTypeEnum.document
+    };
+    const store = WorkflowVariableState.toInitialStoreRecord({
+      variablesConfig: [
+        {
+          key: 'customer',
+          label: 'Customer',
+          type: VariableInputEnum.input,
+          valueType: WorkflowIOValueTypeEnum.string,
+          defaultValue: 'guest'
+        } as any,
+        {
+          key: 'fallback',
+          type: VariableInputEnum.input,
+          valueType: WorkflowIOValueTypeEnum.string,
+          defaultValue: 'default-val'
+        } as any,
+        { key: 'pwd', type: VariableInputEnum.password } as any,
+        { key: 'files', type: VariableInputEnum.file, maxFiles: 2 } as any
+      ],
+      inputVariables: {
+        customer: 'alice',
+        pwd: 'plain-secret',
+        files: [file],
+        unconfiguredRuntime: 'must-not-persist'
+      }
+    });
+
+    expect(mockGetChatFilePreviewUrl).not.toHaveBeenCalled();
+    expect(store).toMatchObject({
+      customer: 'alice',
+      fallback: 'default-val',
+      files: [file],
+      pwd: { secret: expect.any(String) }
+    });
+    expect(store).not.toHaveProperty('unconfiguredRuntime');
+    expect(JSON.stringify(store)).not.toContain('plain-secret');
+    expect(anyValueDecrypt(store.pwd)).toBe('plain-secret');
+  });
 });
