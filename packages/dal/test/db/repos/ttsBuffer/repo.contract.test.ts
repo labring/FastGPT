@@ -27,34 +27,58 @@ import {
 } from '../../../../db/repos/ttsBuffer/mongo/schema';
 
 const ExplainStatsSchema = z.object({
+  queryPlanner: z.object({
+    winningPlan: z.looseObject({
+      queryPlan: z.unknown().optional()
+    })
+  }),
   executionStats: z.object({
     nReturned: z.number(),
     totalKeysExamined: z.number(),
-    totalDocsExamined: z.number(),
-    executionStages: z.unknown()
+    totalDocsExamined: z.number()
   })
 });
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const PLAN_CHILD_KEYS = [
+  'queryPlan',
+  'inputStage',
+  'inputStages',
+  'outerStage',
+  'innerStage',
+  'thenStage',
+  'elseStage',
+  'shards',
+  'winningPlan'
+];
 
 const collectExplainStages = (node: unknown): Array<{ stage: string; indexName?: string }> => {
   if (Array.isArray(node)) {
     return node.flatMap(collectExplainStages);
   }
-  if (typeof node !== 'object' || node === null) {
+  if (!isRecord(node)) {
     return [];
   }
   const stages: Array<{ stage: string; indexName?: string }> = [];
-  if ('stage' in node && typeof node.stage === 'string') {
-    const indexName =
-      'indexName' in node && typeof node.indexName === 'string' ? node.indexName : undefined;
+  if (typeof node.stage === 'string') {
+    const indexName = typeof node.indexName === 'string' ? node.indexName : undefined;
     stages.push({ stage: node.stage, indexName });
   }
-  for (const value of Object.values(node)) {
-    if (typeof value === 'object' && value !== null) {
-      stages.push(...collectExplainStages(value));
+  for (const key of PLAN_CHILD_KEYS) {
+    if (key in node) {
+      stages.push(...collectExplainStages(node[key]));
     }
   }
   return stages;
 };
+
+/** 从获胜逻辑计划提取 stage 节点（兼容经典引擎 `winningPlan` 与 MongoDB 7/8 SBE `winningPlan.queryPlan`）。 */
+const collectWinningPlanStages = (explain: z.infer<typeof ExplainStatsSchema>) =>
+  collectExplainStages(
+    explain.queryPlanner.winningPlan.queryPlan ?? explain.queryPlanner.winningPlan
+  );
 
 describe('TTSBufferRepository Phase 1A dialect & contract backend guards', () => {
   afterEach(async () => {
@@ -512,7 +536,7 @@ describe('TTSBufferRepository MongoDB indexes, query plans & bounded default cle
           .limit(1)
           .explain('executionStats')
       );
-      const hitStages = collectExplainStages(hitExplain.executionStats.executionStages);
+      const hitStages = collectWinningPlanStages(hitExplain);
       expect(hitStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(
         hitStages.some(
@@ -531,7 +555,7 @@ describe('TTSBufferRepository MongoDB indexes, query plans & bounded default cle
       expect(audioHit?._id).toBe(latestCopy._id);
       expect(audioHit?.buffer.equals(Buffer.from('audio-0-latest'))).toBe(true);
 
-      // 验证缓存未命中同样无 SORT、零文档回表扫描。
+      // 验证缓存未命中同样无 SORT、命中目标索引且零文档回表扫描。
       const missExplain = ExplainStatsSchema.parse(
         await collection
           .find(
@@ -546,8 +570,13 @@ describe('TTSBufferRepository MongoDB indexes, query plans & bounded default cle
           .limit(1)
           .explain('executionStats')
       );
-      const missStages = collectExplainStages(missExplain.executionStats.executionStages);
+      const missStages = collectWinningPlanStages(missExplain);
       expect(missStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(
+        missStages.some(
+          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'fg_buffer_tts_key_create_time'
+        )
+      ).toBe(true);
       expect(missExplain.executionStats.nReturned).toBe(0);
       expect(missExplain.executionStats.totalKeysExamined).toBe(0);
       expect(missExplain.executionStats.totalDocsExamined).toBe(0);
@@ -580,7 +609,7 @@ describe('TTSBufferRepository MongoDB indexes, query plans & bounded default cle
           .limit(DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT)
           .explain('executionStats')
       );
-      const cleanupStages = collectExplainStages(cleanupExplain.executionStats.executionStages);
+      const cleanupStages = collectWinningPlanStages(cleanupExplain);
       expect(cleanupStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(
         cleanupStages.some(
@@ -603,5 +632,105 @@ describe('TTSBufferRepository MongoDB indexes, query plans & bounded default cle
     } finally {
       await harness.close();
     }
+  });
+
+  it('extracts IXSCAN and SORT from both SBE winningPlan.queryPlan and classic winningPlan shapes', () => {
+    const sbeNoSortExplain = ExplainStatsSchema.parse({
+      queryPlanner: {
+        winningPlan: {
+          queryPlan: {
+            stage: 'LIMIT',
+            limitAmount: 1,
+            inputStage: {
+              stage: 'FETCH',
+              inputStage: {
+                stage: 'IXSCAN',
+                indexName: 'fg_buffer_tts_key_create_time'
+              }
+            }
+          },
+          slotBasedPlan: {
+            stages: '[2] ixseek s4 s5 none s1 none none [id] @"..."'
+          }
+        }
+      },
+      executionStats: {
+        nReturned: 1,
+        totalKeysExamined: 1,
+        totalDocsExamined: 1,
+        executionStages: {
+          stage: 'limit',
+          inputStage: {
+            stage: 'ixseek',
+            indexName: 'fg_buffer_tts_key_create_time'
+          }
+        }
+      }
+    });
+    const sbeNoSortStages = collectWinningPlanStages(sbeNoSortExplain);
+    expect(sbeNoSortStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+    expect(
+      sbeNoSortStages.some(
+        (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'fg_buffer_tts_key_create_time'
+      )
+    ).toBe(true);
+    expect(sbeNoSortExplain.executionStats).toEqual({
+      nReturned: 1,
+      totalKeysExamined: 1,
+      totalDocsExamined: 1
+    });
+
+    const sbeWithSortExplain = ExplainStatsSchema.parse({
+      queryPlanner: {
+        winningPlan: {
+          queryPlan: {
+            stage: 'SORT',
+            inputStage: {
+              stage: 'IXSCAN',
+              indexName: 'bufferId_1'
+            }
+          },
+          slotBasedPlan: {
+            stages: '[1] sort ...'
+          }
+        }
+      },
+      executionStats: {
+        nReturned: 1,
+        totalKeysExamined: 2000,
+        totalDocsExamined: 2000
+      }
+    });
+    const sbeWithSortStages = collectWinningPlanStages(sbeWithSortExplain);
+    expect(sbeWithSortStages.some((stage) => stage.stage === 'SORT')).toBe(true);
+
+    const classicExplain = ExplainStatsSchema.parse({
+      queryPlanner: {
+        winningPlan: {
+          stage: 'LIMIT',
+          limitAmount: 500,
+          inputStage: {
+            stage: 'FETCH',
+            inputStage: {
+              stage: 'IXSCAN',
+              indexName: 'createTime_1'
+            }
+          }
+        }
+      },
+      executionStats: {
+        nReturned: 500,
+        totalKeysExamined: 500,
+        totalDocsExamined: 500,
+        executionStages: {
+          stage: 'LIMIT'
+        }
+      }
+    });
+    const classicStages = collectWinningPlanStages(classicExplain);
+    expect(classicStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+    expect(
+      classicStages.some((stage) => stage.stage === 'IXSCAN' && stage.indexName === 'createTime_1')
+    ).toBe(true);
   });
 });
