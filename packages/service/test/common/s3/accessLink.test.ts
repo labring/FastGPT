@@ -879,4 +879,124 @@ describe('s3 access link', () => {
     );
     await expect(verifyS3UploadSessionToken(revokedToken)).rejects.toThrow('UploadSessionRevoked');
   });
+
+  it('recovers batch download URLs when expired and concurrent active aliases conflict in either order', async () => {
+    const {
+      createS3DownloadAccessUrl,
+      createS3DownloadAccessUrls,
+      verifyS3DownloadAccess,
+      s3DownloadAliasService,
+      MongoS3UploadSession
+    } = await loadAccessLinkModules();
+    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
+
+    const runOrderScenario = async (order: 'active-first' | 'expired-first') => {
+      const suffix = `${order}-${Date.now()}`;
+      const activeItem = {
+        bucketName: 'fastgpt-private',
+        objectKey: `test/batch-race-active-${suffix}.txt`,
+        expiredTime: getFutureDate(15)
+      };
+      const expiredItem = {
+        bucketName: 'fastgpt-private',
+        objectKey: `test/batch-race-expired-${suffix}.txt`,
+        expiredTime: getFutureDate(15)
+      };
+
+      await createS3DownloadAccessUrl(expiredItem);
+      const staleRow = await aliasesCol.findOne({ objectKey: expiredItem.objectKey });
+      expect(staleRow?.aliasId).toBeTruthy();
+      await aliasesCol.updateOne(
+        { objectKey: expiredItem.objectKey },
+        { $set: { purgeAt: new Date(Date.now() - 60_000) } }
+      );
+
+      vi.spyOn(s3DownloadAliasService, 'findByAliasKeys').mockImplementationOnce(async () => {
+        await createS3DownloadAccessUrl(activeItem);
+        return [];
+      });
+
+      const batchInput =
+        order === 'active-first' ? [activeItem, expiredItem] : [expiredItem, activeItem];
+      const urls = await createS3DownloadAccessUrls(batchInput);
+      expect(urls).toHaveLength(2);
+
+      const expectedKeys =
+        order === 'active-first'
+          ? [activeItem.objectKey, expiredItem.objectKey]
+          : [expiredItem.objectKey, activeItem.objectKey];
+
+      const verified0 = await verifyS3DownloadAccess(extractLastPathSegment(urls[0]));
+      const verified1 = await verifyS3DownloadAccess(extractLastPathSegment(urls[1]));
+      expect(verified0.objectKey).toBe(expectedKeys[0]);
+      expect(verified1.objectKey).toBe(expectedKeys[1]);
+
+      const refreshedExpiredRow = await aliasesCol.findOne({ objectKey: expiredItem.objectKey });
+      expect(refreshedExpiredRow?.aliasId).not.toBe(staleRow?.aliasId);
+      expect((refreshedExpiredRow?.purgeAt as Date).getTime()).toBeGreaterThan(Date.now());
+    };
+
+    await runOrderScenario('active-first');
+    await runOrderScenario('expired-first');
+  });
+
+  it('reuses existing active alias inside runInTransaction without aborting and outside transactions', async () => {
+    const { createS3DownloadAccessUrl, createS3DownloadAlias, MongoS3UploadSession } =
+      await loadAccessLinkModules();
+    const { runInTransaction } = await import('@fastgpt/dal/db/transaction');
+    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
+
+    const objectKey = `test/tx-reuse-existing-${Date.now()}.txt`;
+    await createS3DownloadAccessUrl({
+      bucketName: 'fastgpt-private',
+      objectKey,
+      expiredTime: getFutureDate(15)
+    });
+    const existingRow = await aliasesCol.findOne({ objectKey });
+    expect(existingRow).not.toBeNull();
+
+    const siblingAliasKey = `tx-reuse-sibling-key-${Date.now()}`;
+    const siblingAliasId = `tx-reuse-sibling-id-${Date.now()}`;
+    const { reused, createdInTx } = await runInTransaction(async (tx) => {
+      const first = await createS3DownloadAlias(
+        {
+          aliasKey: existingRow!.aliasKey as string,
+          aliasId: 'ignored-conflicting-tx-alias',
+          bucketName: existingRow!.bucketName as string,
+          objectKey: existingRow!.objectKey as string,
+          lastIssuedAt: new Date(),
+          purgeAt: getFutureDate(20)
+        },
+        tx
+      );
+      const second = await createS3DownloadAlias(
+        {
+          aliasKey: siblingAliasKey,
+          aliasId: siblingAliasId,
+          bucketName: 'fastgpt-private',
+          objectKey: `test/tx-reuse-sibling-${Date.now()}.txt`,
+          lastIssuedAt: new Date(),
+          purgeAt: getFutureDate(20)
+        },
+        tx
+      );
+      return { reused: first, createdInTx: second };
+    });
+
+    expect(reused?.aliasId).toBe(existingRow!.aliasId);
+    expect(createdInTx?.aliasId).toBe(siblingAliasId);
+
+    const committedSibling = await aliasesCol.findOne({ aliasKey: siblingAliasKey });
+    expect(committedSibling?.aliasId).toBe(siblingAliasId);
+
+    const nonTxReused = await createS3DownloadAlias({
+      aliasKey: existingRow!.aliasKey as string,
+      aliasId: 'ignored-conflicting-nontx-alias',
+      bucketName: existingRow!.bucketName as string,
+      objectKey: existingRow!.objectKey as string,
+      lastIssuedAt: new Date(),
+      purgeAt: getFutureDate(20)
+    });
+    expect(nonTxReused?.aliasId).toBe(existingRow!.aliasId);
+  });
 });

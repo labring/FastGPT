@@ -1,5 +1,5 @@
 import z from 'zod';
-import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import type { DbSession } from '../../types';
 
@@ -14,22 +14,10 @@ const ValidDateSchema = z.date().refine((date) => !Number.isNaN(date.getTime()),
 });
 
 /**
- * 持久化必填日期校验 Schema：接受有效 `Date` 或非空合法日期字符串，拒绝 `null`、`''` 与 `NaN`。
+ * 持久化必填日期校验 Schema：仅接受有效 BSON/JS `Date` 实例，
+ * 拒绝字符串日期、`null`、`''` 与 `NaN`，保证读路径、内联 `purgeAt` 筛选与过期抢占口径一致。
  */
-export const RequiredPersistedDateSchema = z.preprocess((value) => {
-  if (value instanceof Date) {
-    return value;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed.length === 0) {
-      return value;
-    }
-    const parsed = new Date(trimmed);
-    return Number.isNaN(parsed.getTime()) ? value : parsed;
-  }
-  return value;
-}, ValidDateSchema);
+export const RequiredPersistedDateSchema = ValidDateSchema;
 
 export const S3DownloadAliasDomainReadSchema = z.object({
   _id: EntityIdSchema,
@@ -48,7 +36,6 @@ export const S3DownloadAliasDomainReadSchema = z.object({
 export type S3DownloadAliasDomainDTO = z.infer<typeof S3DownloadAliasDomainReadSchema>;
 
 export const CreateS3DownloadAliasWriteSchema = z.object({
-  _id: EntityIdStringSchema.optional(),
   aliasId: z.string().min(1),
   aliasKey: z.string().min(1),
   bucketName: z.string().min(1),

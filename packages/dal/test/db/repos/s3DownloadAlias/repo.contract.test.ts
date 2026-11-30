@@ -218,7 +218,6 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('normalizes IDs, dates, optional nulls, and supports CRUD reads', async () => {
-        const id = createEntityId();
         const createTime = new Date('2026-11-30T08:00:00.123Z');
         const updateTime = new Date('2026-11-30T08:01:00.123Z');
         const lastIssuedAt = new Date('2026-11-30T08:02:00.123Z');
@@ -226,7 +225,6 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
 
         const created = await repo.create({
           data: {
-            _id: id.toUpperCase(),
             aliasId: 'alias-crud-1',
             aliasKey: makeAliasKey('crud1'),
             bucketName: 'fastgpt-private',
@@ -240,8 +238,9 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
+        expect(created._id).toMatch(/^[0-9a-f]{24}$/);
         expect(created).toEqual({
-          _id: id,
+          _id: created._id,
           aliasId: 'alias-crud-1',
           aliasKey: makeAliasKey('crud1'),
           bucketName: 'fastgpt-private',
@@ -255,7 +254,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           disabledAt: undefined
         });
 
-        expect(await repo.findById({ id: id.toUpperCase() })).toEqual(created);
+        expect(await repo.findById({ id: created._id.toUpperCase() })).toEqual(created);
         expect(await repo.findById({ id: 'invalid-id' })).toBeNull();
         expect(await repo.findById({ id: createEntityId() })).toBeNull();
         expect(await repo.findByAliasId({ aliasId: 'alias-crud-1' })).toEqual(created);
@@ -273,8 +272,9 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toEqual([created]);
 
-        // 历史原始行携带 null 可选字段与 ISO 日期字符串时安全归一化。
+        // 历史原始行携带 null 可选字段且采用标准 BSON Date 时，按主键、内联 minPurgeAt 与过期抢占均安全归一化。
         const legacyId = createEntityId();
+        const legacyBaseTime = new Date('2026-11-30T07:00:00.000Z');
         await ctx.insertRawRow({
           table: S3DownloadAliasCollectionName,
           row: {
@@ -285,10 +285,10 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             objectKey: 'dataset/team-1/legacy.txt',
             filename: null,
             responseContentType: null,
-            createTime: '2026-11-30T07:00:00.000Z',
-            updateTime: '2026-11-30T07:00:00.000Z',
-            lastIssuedAt: '2026-11-30T07:00:00.000Z',
-            purgeAt: purgeAt.toISOString(),
+            createTime: legacyBaseTime,
+            updateTime: legacyBaseTime,
+            lastIssuedAt: legacyBaseTime,
+            purgeAt,
             disabledAt: null
           }
         });
@@ -302,12 +302,24 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           objectKey: 'dataset/team-1/legacy.txt',
           filename: undefined,
           responseContentType: undefined,
-          createTime: new Date('2026-11-30T07:00:00.000Z'),
-          updateTime: new Date('2026-11-30T07:00:00.000Z'),
-          lastIssuedAt: new Date('2026-11-30T07:00:00.000Z'),
+          createTime: legacyBaseTime,
+          updateTime: legacyBaseTime,
+          lastIssuedAt: legacyBaseTime,
           purgeAt,
           disabledAt: undefined
         });
+        expect(
+          await repo.findByAliasId({
+            aliasId: 'alias-legacy-1',
+            minPurgeAt: new Date(purgeAt.getTime() - 1_000)
+          })
+        ).toEqual(legacyRow);
+        expect(
+          await repo.findByAliasKey({
+            aliasKey: makeAliasKey('legacy1'),
+            minPurgeAt: new Date(purgeAt.getTime() - 1_000)
+          })
+        ).toEqual(legacyRow);
       });
 
       it('fails fast on corrupted single rows and warns & skips on list queries', async () => {
@@ -375,6 +387,23 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
+        // ISO 字符串 purgeAt 无法参与 BSON Date 范围过滤和后台 TTL 索引，与单条/带 minPurgeAt 查询统一按损坏行处理
+        const badStringPurgeId = createEntityId();
+        await ctx.insertRawRow({
+          table: S3DownloadAliasCollectionName,
+          row: {
+            _id: new Types.ObjectId(badStringPurgeId),
+            aliasId: 'alias-string-purge',
+            aliasKey: makeAliasKey('stringpurge'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'shared/object.png',
+            createTime: now,
+            updateTime: now,
+            lastIssuedAt: now,
+            purgeAt: futurePurge.toISOString()
+          }
+        });
+
         await expect(repo.findById({ id: badDateId })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
         );
@@ -387,6 +416,15 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
         await expect(repo.findById({ id: badAliasIdDocId })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
         );
+        await expect(repo.findById({ id: badStringPurgeId })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+        await expect(
+          repo.findByAliasId({ aliasId: 'alias-string-purge', minPurgeAt: now })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(
+          repo.findByAliasKey({ aliasKey: makeAliasKey('stringpurge'), minPurgeAt: now })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
         // 2. 列表查询（findByAliasKeys & findByObject）走 Warn & Skip 跳过脏行
         const byKeys = await repo.findByAliasKeys({
@@ -394,7 +432,8 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             valid.aliasKey,
             makeAliasKey('baddate'),
             makeAliasKey('baddisabled'),
-            makeAliasKey('badaliasid')
+            makeAliasKey('badaliasid'),
+            makeAliasKey('stringpurge')
           ]
         });
         expect(byKeys).toEqual([valid]);
@@ -619,21 +658,69 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
-        // _id 冲突必须抛 DbUniqueConflictError
-        await expect(
-          repo.create({
-            data: {
-              _id: preempted._id,
-              aliasId: 'fresh-alias-dup-oid',
-              aliasKey: makeAliasKey('dupoidkey'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'other/file3.bin',
-              lastIssuedAt: now,
-              purgeAt: activePurgeAt
-            },
-            preemptExpiredBefore: cutoff
-          })
-        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        // 批量 createMany 含一个活跃冲突键 A 与一个可抢占过期键 B 时，无论 [A, B] 或 [B, A] 顺序：
+        // B 均应先被成功抢占续期，随后统一抛 DbUniqueConflictError（使 SDK 回查同时取到 A 与 B）。
+        for (const order of ['active-first', 'expired-first'] as const) {
+          const activeItem = {
+            aliasId: `batch-race-active-${order}`,
+            aliasKey: makeAliasKey(`racea${order}`),
+            bucketName: 'fastgpt-private',
+            objectKey: `race/a-${order}.bin`,
+            lastIssuedAt: now,
+            purgeAt: activePurgeAt
+          };
+          const expiredSeed = {
+            aliasId: `batch-race-old-${order}`,
+            aliasKey: makeAliasKey(`raceb${order}`),
+            bucketName: 'fastgpt-private',
+            objectKey: `race/b-old-${order}.bin`,
+            lastIssuedAt: now,
+            purgeAt: expiredPurgeAt
+          };
+          const seededActive = await repo.create({ data: activeItem });
+          const seededExpired = await repo.create({ data: expiredSeed });
+
+          const batchActiveArg = {
+            aliasId: `batch-race-dup-${order}`,
+            aliasKey: activeItem.aliasKey,
+            bucketName: 'fastgpt-private',
+            objectKey: `race/a-dup-${order}.bin`,
+            lastIssuedAt: now,
+            purgeAt: activePurgeAt
+          };
+          const batchExpiredArg = {
+            aliasId: `batch-race-new-${order}`,
+            aliasKey: expiredSeed.aliasKey,
+            bucketName: 'fastgpt-private',
+            objectKey: `race/b-new-${order}.bin`,
+            lastIssuedAt: now,
+            purgeAt: activePurgeAt
+          };
+          const batchItems =
+            order === 'active-first'
+              ? [batchActiveArg, batchExpiredArg]
+              : [batchExpiredArg, batchActiveArg];
+
+          await expect(
+            repo.createMany({
+              items: batchItems,
+              preemptExpiredBefore: cutoff
+            })
+          ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+          const recovered = await repo.findByAliasKeys({
+            aliasKeys: [activeItem.aliasKey, expiredSeed.aliasKey],
+            minPurgeAt: cutoff
+          });
+          expect(recovered).toHaveLength(2);
+          const recoveredB = recovered.find((row) => row.aliasKey === expiredSeed.aliasKey);
+          expect(recoveredB?._id).toBe(seededExpired._id);
+          expect(recoveredB?.aliasId).toBe(batchExpiredArg.aliasId);
+          expect(recoveredB?.purgeAt).toEqual(activePurgeAt);
+          expect(recovered.find((row) => row.aliasKey === activeItem.aliasKey)?._id).toBe(
+            seededActive._id
+          );
+        }
 
         // 抢占过期 aliasKey 时若新 aliasId 与另一活跃文档冲突，必须抛 DbUniqueConflictError
         await repo.create({

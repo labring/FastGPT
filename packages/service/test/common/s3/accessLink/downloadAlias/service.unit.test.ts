@@ -44,7 +44,7 @@ const createMockRepo = () => {
   const findByObject = vi.fn<S3DownloadAliasRepository['findByObject']>(async () => []);
   const create = vi.fn<S3DownloadAliasRepository['create']>(async ({ data }) =>
     createSampleDTO({
-      _id: data._id ?? createEntityId(),
+      _id: createEntityId(),
       aliasId: data.aliasId,
       aliasKey: data.aliasKey,
       bucketName: data.bucketName,
@@ -61,7 +61,7 @@ const createMockRepo = () => {
   const createMany = vi.fn<S3DownloadAliasRepository['createMany']>(async ({ items }) =>
     items.map((data) =>
       createSampleDTO({
-        _id: data._id ?? createEntityId(),
+        _id: createEntityId(),
         aliasId: data.aliasId,
         aliasKey: data.aliasKey,
         bucketName: data.bucketName,

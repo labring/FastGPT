@@ -22,11 +22,25 @@ export const createS3DownloadAlias = async (
   data: CreateS3DownloadAliasWriteInput,
   tx?: DbSession
 ): Promise<S3DownloadAliasDomainDTO | null> => {
+  if (tx !== undefined) {
+    // 事务内先查活跃 aliasKey 复用，避免直接写入触发 E11000 后沿用已中止事务会话回查报 251 NoSuchTransaction；
+    // 真实并发竞态交由外层 runInTransaction 重试边界处理。
+    const existing = await s3DownloadAliasService.findByAliasKey({
+      aliasKey: data.aliasKey,
+      tx
+    });
+    if (existing !== null) {
+      return existing;
+    }
+
+    return s3DownloadAliasService.create({ data, tx });
+  }
+
   try {
-    return await s3DownloadAliasService.create({ data, tx });
+    return await s3DownloadAliasService.create({ data });
   } catch (error) {
     if (error instanceof DbUniqueConflictError) {
-      return s3DownloadAliasService.findByAliasKey({ aliasKey: data.aliasKey, tx });
+      return s3DownloadAliasService.findByAliasKey({ aliasKey: data.aliasKey });
     }
     throw error;
   }

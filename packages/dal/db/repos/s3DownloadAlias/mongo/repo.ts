@@ -31,6 +31,21 @@ type PreparedCreateItem = {
   disabledAt?: Date;
 };
 
+const S3_DOWNLOAD_ALIAS_PROJECTION = {
+  _id: 1,
+  aliasId: 1,
+  aliasKey: 1,
+  bucketName: 1,
+  objectKey: 1,
+  filename: 1,
+  responseContentType: 1,
+  createTime: 1,
+  updateTime: 1,
+  lastIssuedAt: 1,
+  purgeAt: 1,
+  disabledAt: 1
+} as const;
+
 const buildMinPurgeAtFilter = (minPurgeAt?: Date) =>
   minPurgeAt !== undefined ? { purgeAt: { $gt: minPurgeAt } } : {};
 
@@ -144,7 +159,9 @@ export class MongoS3DownloadAliasRepository
       return null;
     }
 
-    const doc = await this.model.findOne({ _id: this.oid(id) }, undefined, this.txOpts(tx)).lean();
+    const doc = await this.model
+      .findOne({ _id: this.oid(id) }, S3_DOWNLOAD_ALIAS_PROJECTION, this.txOpts(tx))
+      .lean();
     return this.parseNullable(doc);
   }
 
@@ -157,10 +174,15 @@ export class MongoS3DownloadAliasRepository
     minPurgeAt?: Date;
     tx?: DbSession;
   }): Promise<S3DownloadAliasDomainDTO | null> {
+    // 按唯一键读取后先做 ReadSchema 校验再判 minPurgeAt，确保日期损坏行不会因条件过滤被误判为不存在。
     const doc = await this.model
-      .findOne({ aliasId, ...buildMinPurgeAtFilter(minPurgeAt) }, undefined, this.txOpts(tx))
+      .findOne({ aliasId }, S3_DOWNLOAD_ALIAS_PROJECTION, this.txOpts(tx))
       .lean();
-    return this.parseNullable(doc);
+    const parsed = this.parseNullable(doc);
+    if (parsed !== null && minPurgeAt !== undefined && parsed.purgeAt <= minPurgeAt) {
+      return null;
+    }
+    return parsed;
   }
 
   async findByAliasKey({
@@ -173,9 +195,13 @@ export class MongoS3DownloadAliasRepository
     tx?: DbSession;
   }): Promise<S3DownloadAliasDomainDTO | null> {
     const doc = await this.model
-      .findOne({ aliasKey, ...buildMinPurgeAtFilter(minPurgeAt) }, undefined, this.txOpts(tx))
+      .findOne({ aliasKey }, S3_DOWNLOAD_ALIAS_PROJECTION, this.txOpts(tx))
       .lean();
-    return this.parseNullable(doc);
+    const parsed = this.parseNullable(doc);
+    if (parsed !== null && minPurgeAt !== undefined && parsed.purgeAt <= minPurgeAt) {
+      return null;
+    }
+    return parsed;
   }
 
   async findByAliasKeys({
@@ -195,7 +221,7 @@ export class MongoS3DownloadAliasRepository
     const docs = await this.model
       .find(
         { aliasKey: { $in: uniqueKeys }, ...buildMinPurgeAtFilter(minPurgeAt) },
-        undefined,
+        S3_DOWNLOAD_ALIAS_PROJECTION,
         this.txOpts(tx)
       )
       .lean();
@@ -216,7 +242,7 @@ export class MongoS3DownloadAliasRepository
     const docs = await this.model
       .find(
         { bucketName, objectKey, ...buildMinPurgeAtFilter(minPurgeAt) },
-        undefined,
+        S3_DOWNLOAD_ALIAS_PROJECTION,
         this.txOpts(tx)
       )
       .lean();
@@ -275,6 +301,7 @@ export class MongoS3DownloadAliasRepository
           },
           {
             ...txOpts,
+            projection: S3_DOWNLOAD_ALIAS_PROJECTION,
             returnDocument: 'after'
           }
         )
@@ -294,7 +321,7 @@ export class MongoS3DownloadAliasRepository
     const prepared = items.map((item) => {
       const parsed = CreateS3DownloadAliasWriteSchema.parse(item);
       return {
-        id: parsed._id ?? createEntityId(),
+        id: createEntityId(),
         aliasId: parsed.aliasId,
         aliasKey: parsed.aliasKey,
         bucketName: parsed.bucketName,
@@ -312,18 +339,12 @@ export class MongoS3DownloadAliasRepository
     });
 
     if (prepared.length > 1) {
-      const seenIds = new Set<string>();
       const seenAliasIds = new Set<string>();
       const seenAliasKeys = new Set<string>();
       for (const entry of prepared) {
-        if (
-          seenIds.has(entry.id) ||
-          seenAliasIds.has(entry.aliasId) ||
-          seenAliasKeys.has(entry.aliasKey)
-        ) {
+        if (seenAliasIds.has(entry.aliasId) || seenAliasKeys.has(entry.aliasKey)) {
           throw new DbUniqueConflictError({ table: this.tableName });
         }
-        seenIds.add(entry.id);
         seenAliasIds.add(entry.aliasId);
         seenAliasKeys.add(entry.aliasKey);
       }
@@ -364,10 +385,12 @@ export class MongoS3DownloadAliasRepository
 
     const prepared = this.prepareCreateItems(items);
     const txOpts = this.txOpts(tx);
+    // 只有已开启活跃事务的会话才会受 E11000 中止事务影响；普通 ClientSession 走 unordered insertMany + 过期抢占并透传 session。
+    const inActiveTransaction = txOpts.session?.inTransaction() === true;
 
-    // 1. 事务内禁止先 insert 再捕获 E11000（MongoDB 事务遇唯一索引冲突会直接中止当前会话）：
+    // 1. 活跃事务内禁止先 insert 再捕获 E11000（MongoDB 事务遇唯一索引冲突会直接中止当前会话）：
     //    启用过期抢占时先原子尝试更新已知过期 aliasKey，再批量插入剩余未抢占记录。
-    if (txOpts.session !== undefined) {
+    if (inActiveTransaction) {
       const resultsByIndex = new Array<unknown>(prepared.length);
       const pendingInsertIndices: number[] = [];
 
@@ -413,10 +436,11 @@ export class MongoS3DownloadAliasRepository
       return resultsByIndex.map((doc) => this.parseRow(doc));
     }
 
-    // 2. 非事务路径保持单次 unordered insertMany 热路径，仅在命中唯一索引冲突且允许过期抢占时回补未插入项。
+    // 2. 非事务路径保持单次 unordered insertMany 热路径，遇到唯一索引冲突时先完成整批剩余过期项抢占后再汇总抛出冲突。
     const docsToInsert = prepared.map((entry) => buildInsertDoc(entry, (id) => this.oid(id)));
     try {
       const inserted = await this.model.insertMany(docsToInsert, {
+        ...txOpts,
         ordered: false
       });
       return inserted.map((doc) => this.parseRow(toPlainDoc(doc)));
@@ -438,6 +462,7 @@ export class MongoS3DownloadAliasRepository
       }
 
       const resultsByIndex = new Array<unknown>(prepared.length);
+      let firstConflictError: unknown;
       for (let i = 0; i < prepared.length; i += 1) {
         const entry = prepared[i]!;
         const alreadyInserted = insertedById.get(entry.id);
@@ -446,15 +471,27 @@ export class MongoS3DownloadAliasRepository
           continue;
         }
 
-        const preempted = await this.preemptExpiredRow({
-          entry,
-          preemptExpiredBefore,
-          txOpts
-        });
-        if (preempted === null) {
-          throw new DbUniqueConflictError({ table: this.tableName, cause: error });
+        try {
+          const preempted = await this.preemptExpiredRow({
+            entry,
+            preemptExpiredBefore,
+            txOpts
+          });
+          if (preempted === null) {
+            firstConflictError ??= new DbUniqueConflictError({
+              table: this.tableName,
+              cause: error
+            });
+          } else {
+            resultsByIndex[i] = preempted;
+          }
+        } catch (preemptError) {
+          firstConflictError ??= preemptError;
         }
-        resultsByIndex[i] = preempted;
+      }
+
+      if (firstConflictError !== undefined) {
+        throw firstConflictError;
       }
 
       return resultsByIndex.map((doc) => this.parseRow(doc));
