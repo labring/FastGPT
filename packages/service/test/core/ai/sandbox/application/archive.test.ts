@@ -242,7 +242,7 @@ describe('sandbox archive lifecycle', () => {
     );
     mocks.withSandboxLease.mockImplementation(async ({ fn }: any) => fn(lease));
     mocks.getOpenSandboxRuntimeConfig.mockReturnValue({
-      image: { repository: 'fastgpt/sandbox', tag: 'v2' }
+      image: 'fastgpt/sandbox:v2'
     });
     mocks.getSessionVolumeConfig.mockImplementation(async (claimName: string) =>
       createVolumeConfig(claimName)

@@ -72,9 +72,9 @@ vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/config', ()
       runtime: 'kubernetes',
       useServerProxy: true
     },
-    image: { repository: 'runtime-image', tag: 'v2' },
+    image: 'runtime-image:v2',
     createConfig: {
-      image: { repository: 'runtime-image', tag: 'v2' },
+      image: 'runtime-image:v2',
       ...createConfig
     }
   }))
@@ -147,7 +147,7 @@ const createResource = (status = 'running', overrides: Record<string, unknown> =
     sourceId: 'skill-1',
     status,
     lastActiveAt: new Date(),
-    image: { repository: 'runtime-image', tag: 'v2' },
+    image: 'runtime-image:v2',
     versionId: 'version-1',
     ...overrides
   }) as any;
@@ -159,8 +159,8 @@ const createContext = (
 ): SkillEditRuntimeContext => ({
   skillId: 'skill-1',
   teamId: 'team-1',
-  createConfig: { image: { repository: 'runtime-image', tag: 'v2' } },
-  runtimeImage: { repository: 'runtime-image', tag: 'v2' },
+  createConfig: { image: 'runtime-image:v2' },
+  runtimeImage: 'runtime-image:v2',
   currentVersion: { _id: 'version-1', skillId: 'skill-1', storageKey: 'storage-key' } as any,
   sessionId: 'edit-debug-skill-1',
   targetVersionId: 'version-1',
@@ -480,7 +480,7 @@ describe('skill edit runtime initialization', () => {
 
   it('deploys the target package after runtime client restores an outdated record', async () => {
     const archived = createResource('archived', {
-      image: { repository: 'old-image', tag: 'v1' },
+      image: 'old-image:v1',
       versionId: 'old-version',
       storage: {
         archive: {
