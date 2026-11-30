@@ -161,14 +161,13 @@ describe('parsePromptToolCall function tests', () => {
       expect(result.streamAnswer).toEqual('Tool call error: 1: {"name": "tool"');
     });
 
-    it('should handle empty JSON object with 1: (creates tool call with undefined properties)', () => {
+    it('should return error message for a 1: object without a tool name', () => {
       const input = '1: {}';
       const result = parsePromptToolCall(input);
 
-      // Empty object {} doesn't have name property, so it parses but creates invalid tool call
-      expect(result.answer).toBe('');
-      expect(result.toolCalls).toHaveLength(1);
-      expect(result.toolCalls![0].function.name).toBeUndefined();
+      expect(result.answer).toEqual('Tool call error: 1: {}');
+      expect(result.streamAnswer).toEqual('Tool call error: 1: {}');
+      expect(result.toolCalls).toBeUndefined();
     });
 
     it('should handle empty string input', () => {
@@ -419,6 +418,42 @@ describe('parsePromptToolCall function tests', () => {
       expect(parsePromptToolCall('- 0: 11:30 开会')).toEqual({
         answer: '11:30 开会'
       });
+    });
+
+    it('should keep an unprefixed answer when 1: only appears beyond the protocol header', () => {
+      expect(parsePromptToolCall('The meeting starts at 11:30')).toEqual({
+        answer: 'The meeting starts at 11:30'
+      });
+      expect(parsePromptToolCall('今天的会议安排在 21：00，请准时参加')).toEqual({
+        answer: '今天的会议安排在 21：00，请准时参加'
+      });
+      expect(parsePromptToolCall('Long prefix 0: starts at 11:30')).toEqual({
+        answer: 'Long prefix 0: starts at 11:30'
+      });
+      expect(parsePromptToolCall('The meeting starts at 11:30, config: {"room": "A"}')).toEqual({
+        answer: 'The meeting starts at 11:30, config: {"room": "A"}'
+      });
+    });
+
+    it('should keep an unprefixed JSON answer whose 1: sits inside the object', () => {
+      const schedule = '{"name":"周会","time":"11:30"}';
+      expect(parsePromptToolCall(schedule)).toEqual({ answer: schedule });
+
+      const list = '[{"name":"standup","time":"11:30"}]';
+      expect(parsePromptToolCall(list)).toEqual({ answer: list });
+
+      const prose = 'Schedule: {"name":"周会"} starts at 11:30';
+      expect(parsePromptToolCall(prose)).toEqual({ answer: prose });
+    });
+
+    it('should read the tool call from the text after a 1: beyond the protocol header', () => {
+      const result = parsePromptToolCall(
+        'Note {"name":"draft"} then 1: {"name": "tool1", "arguments": {"a": 1}}'
+      );
+
+      expect(result.answer).toBe('');
+      expect(result.toolCalls).toHaveLength(1);
+      expect(result.toolCalls![0].function).toEqual({ name: 'tool1', arguments: '{"a":1}' });
     });
 
     it('should handle simple 1: tool call that works', () => {
