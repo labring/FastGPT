@@ -6,6 +6,7 @@ import type {
 } from '@fastgpt/global/core/ai/llm/type';
 import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils';
+import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
 import type { LLMModelConfigType, LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 
@@ -48,6 +49,23 @@ vi.mock('@fastgpt/service/core/ai/record/controller', async (importOriginal) => 
   saveLLMRequestRecord: vi.fn()
 }));
 
+vi.mock('@fastgpt/service/core/plugin/moderation/output', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@fastgpt/service/core/plugin/moderation/output')>();
+  return {
+    ...actual,
+    checkOutputTextModeration: vi.fn(async () => ({ isPass: true })),
+    checkToolParamsModeration: vi.fn(
+      (...args: Parameters<typeof actual.checkToolParamsModeration>) =>
+        actual.checkToolParamsModeration(...args)
+    ),
+    createStreamModerationBuffer: vi.fn(
+      (...args: Parameters<typeof actual.createStreamModerationBuffer>) =>
+        actual.createStreamModerationBuffer(...args)
+    )
+  };
+});
+
 vi.mock('@fastgpt/global/core/ai/llm/utils', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/global/core/ai/llm/utils')>()),
   removeDatasetCiteText: vi.fn((text: string) => text),
@@ -85,6 +103,10 @@ import { parseLLMStreamResponse, parseReasoningContent } from '@fastgpt/service/
 import { getLLMSupportParams } from '@fastgpt/global/core/ai/llm/utils';
 import { promptToolCallMessageRewrite } from '@fastgpt/service/core/ai/llm/promptCall';
 import { saveLLMRequestRecord } from '@fastgpt/service/core/ai/record/controller';
+import {
+  checkOutputTextModeration,
+  checkToolParamsModeration
+} from '@fastgpt/service/core/plugin/moderation/output';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 
 import { createLLMResponse as rawCreateLLMResponse } from '@fastgpt/service/core/ai/llm/request';
@@ -97,6 +119,7 @@ const mockParseReasoningContent = vi.mocked(parseReasoningContent);
 const mockGetLLMSupportParams = vi.mocked(getLLMSupportParams);
 const mockPromptToolCallMessageRewrite = vi.mocked(promptToolCallMessageRewrite);
 const mockSaveLLMRequestRecord = vi.mocked(saveLLMRequestRecord);
+const mockCheckOutputTextModeration = vi.mocked(checkOutputTextModeration);
 
 /** 为请求测试补齐默认团队，同时保留生产入口其余参数的真实类型约束。 */
 const createLLMResponse = (
@@ -2451,6 +2474,303 @@ describe('createLLMResponse', () => {
         }
       ]);
       expect(result.completeMessages).toEqual(result.requestMessages);
+    });
+  });
+
+  describe('User abort before response vs continuation rounds', () => {
+    const searchTool = {
+      type: 'function' as const,
+      function: { name: 'search', parameters: { type: 'object' } }
+    };
+
+    const mockCompletion = (
+      impl: (...args: any[]) => any,
+      meta?: Parameters<typeof createMockAIApiResult>[1]
+    ) => {
+      const create = vi.fn(impl);
+      mockGetAIApi.mockReturnValue(
+        createMockAIApiResult({ chat: { completions: { create } } }, meta)
+      );
+      return create;
+    };
+
+    const callLLM = (
+      signal: AbortSignal,
+      {
+        stream = false,
+        prompt = 'test',
+        tools,
+        ...rest
+      }: {
+        stream?: boolean;
+        prompt?: string;
+        tools?: any[];
+        [key: string]: any;
+      } = {}
+    ) =>
+      createLLMResponse({
+        signal,
+        ...rest,
+        body: {
+          model: createMockModelData(),
+          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: prompt }],
+          ...(tools ? { tools } : {}),
+          stream
+        }
+      });
+
+    it.each([
+      {
+        name: 'round 0 create() throws on abort',
+        stream: true,
+        createImpl: (ac: AbortController) => async () => {
+          ac.abort();
+          throw new Error('Request was aborted.');
+        }
+      },
+      {
+        name: 'outer-catch body read aborts with empty usage',
+        stream: false,
+        createImpl: (ac: AbortController) => async () => ({
+          get choices() {
+            ac.abort();
+            throw new Error('Body read aborted.');
+          }
+        })
+      }
+    ])(
+      'returns zero tokens, preserves userKey flag, and skips record persistence when $name',
+      async ({ stream, createImpl }) => {
+        const abortController = new AbortController();
+        mockCompletion(createImpl(abortController), {
+          usedUserOpenAIKey: true,
+          baseUrl: 'https://user.example.com/v1'
+        });
+
+        const result = await callLLM(abortController.signal, {
+          stream,
+          userKey: { key: 'sk-user-owned' }
+        });
+
+        expect(result.finish_reason).toBe('close');
+        expect(result.error).toBeUndefined();
+        expect(result.rawUsage).toBeUndefined();
+        expect(result.usage).toEqual({
+          inputTokens: 0,
+          outputTokens: 0,
+          usedUserOpenAIKey: true
+        });
+        expect(mockCountGptMessagesTokens).not.toHaveBeenCalled();
+        expect(mockSaveLLMRequestRecord).not.toHaveBeenCalled();
+      }
+    );
+
+    it('preserves accumulated round-0 output and token usage when continuation round is aborted', async () => {
+      const abortController = new AbortController();
+      let round = 0;
+      mockCompletion(async () => {
+        round += 1;
+        if (round === 1) {
+          return {
+            choices: [
+              { message: { role: 'assistant', content: 'Part 1 ' }, finish_reason: 'length' }
+            ],
+            usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 }
+          };
+        }
+        abortController.abort();
+        throw new Error('Request was aborted.');
+      });
+
+      const result = await callLLM(abortController.signal, { maxContinuations: 2 });
+
+      expect(result.finish_reason).toBe('close');
+      expect(result.answerText).toBe('Part 1 ');
+      expect(result.error).toBeUndefined();
+      expect(result.usage).toEqual({
+        inputTokens: 12,
+        outputTokens: 8,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        usedUserOpenAIKey: false
+      });
+    });
+
+    it('rethrows moderation block error when moderation already blocked concurrently with abort', async () => {
+      const abortController = new AbortController();
+      mockCheckOutputTextModeration.mockImplementationOnce(async () => {
+        abortController.abort();
+        return { isPass: false, blockErrorMessage: MODERATION_BLOCKED_ERROR_MESSAGE };
+      });
+      mockCompletion(async () => ({
+        choices: [
+          { message: { role: 'assistant', content: 'sensitive output' }, finish_reason: 'stop' }
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 }
+      }));
+
+      await expect(callLLM(abortController.signal)).rejects.toThrow(
+        MODERATION_BLOCKED_ERROR_MESSAGE
+      );
+    });
+
+    it('skips output moderation flush on user abort and keeps only approvedText', async () => {
+      const { parseLLMStreamResponse } = await vi.importActual<
+        typeof import('@fastgpt/service/core/ai/utils')
+      >('@fastgpt/service/core/ai/utils');
+      mockParseLLMStreamResponse.mockImplementationOnce(parseLLMStreamResponse);
+      const abortController = new AbortController();
+      const flushMock = vi.fn(async () => undefined);
+      const discardPendingMock = vi.fn();
+      const { createStreamModerationBuffer } =
+        await import('@fastgpt/service/core/plugin/moderation/output');
+      let approvedText = '';
+      vi.mocked(createStreamModerationBuffer).mockImplementationOnce(
+        async ({ onApprovedText }: any) =>
+          ({
+            enabled: true,
+            blocked: false,
+            get approvedText() {
+              return approvedText;
+            },
+            push: vi.fn(async (text: string) => {
+              if (text === 'approved-') {
+                approvedText += text;
+                onApprovedText(text);
+              } else {
+                // 模拟尾缓冲滞留并触发用户停止
+                abortController.abort();
+              }
+            }),
+            flush: flushMock,
+            discardPending: discardPendingMock
+          }) as any
+      );
+
+      const streamController = new AbortController();
+      async function* mockChunks() {
+        yield { choices: [{ delta: { content: 'approved-' }, finish_reason: null }] };
+        yield { choices: [{ delta: { content: 'unapproved-tail' }, finish_reason: null }] };
+        yield { choices: [{ delta: { content: 'never-seen' }, finish_reason: null }] };
+      }
+      mockCompletion(async () => Object.assign(mockChunks(), { controller: streamController }));
+
+      const streamed: string[] = [];
+      const result = await callLLM(abortController.signal, {
+        stream: true,
+        onStreaming: ({ text }: { text: string }) => streamed.push(text)
+      });
+
+      expect(flushMock).not.toHaveBeenCalled();
+      expect(discardPendingMock).toHaveBeenCalledTimes(1);
+      expect(streamController.signal.aborted).toBe(true);
+      expect(streamed).toEqual(['approved-']);
+      expect(result.answerText).toBe('approved-');
+      expect(result.finish_reason).toBe('close');
+      expect(result.error).toBeUndefined();
+    });
+
+    it('discards non-stream in-moderation output immediately when aborted', async () => {
+      const abortController = new AbortController();
+      mockCheckOutputTextModeration.mockImplementationOnce(async () => {
+        abortController.abort();
+        return { isPass: false, aborted: true, text: '' } as any;
+      });
+      mockCompletion(async () => ({
+        choices: [
+          {
+            message: { role: 'assistant', content: 'unapproved complete text' },
+            finish_reason: 'stop'
+          }
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 6, total_tokens: 16 }
+      }));
+
+      const result = await callLLM(abortController.signal);
+
+      expect(result.answerText).toBe('');
+      expect(result.finish_reason).toBe('close');
+      expect(result.error).toBeUndefined();
+    });
+
+    it('preserves emitted round-0 tool calls and omits rawUsage when stream aborts before usage chunk', async () => {
+      const { parseLLMStreamResponse } = await vi.importActual<
+        typeof import('@fastgpt/service/core/ai/utils')
+      >('@fastgpt/service/core/ai/utils');
+      mockParseLLMStreamResponse.mockImplementationOnce(parseLLMStreamResponse);
+      const abortController = new AbortController();
+      const mockStream = createMockStreamResponse([
+        {
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_abort_1',
+                    type: 'function',
+                    function: { name: 'search', arguments: '{"q":"hi"}' }
+                  }
+                ]
+              },
+              finish_reason: null
+            }
+          ]
+        }
+      ]);
+      mockCompletion(async () => mockStream);
+      mockCountGptMessagesTokens.mockImplementationOnce(async () => {
+        abortController.abort();
+        throw new Error('Request was aborted.');
+      });
+
+      const result = await callLLM(abortController.signal, { stream: true, tools: [searchTool] });
+
+      expect(result.finish_reason).toBe('close');
+      expect(result.error).toBeUndefined();
+      expect(result.rawUsage).toBeUndefined();
+      expect(result.toolCalls).toEqual([
+        {
+          id: 'call_abort_1',
+          type: 'function',
+          function: { name: 'search', arguments: '{"q":"hi"}' }
+        }
+      ]);
+    });
+
+    it('drops unmoderated tool calls and skips onToolCall when tool-params moderation aborts', async () => {
+      const abortController = new AbortController();
+      const onToolCall = vi.fn();
+      vi.mocked(checkToolParamsModeration).mockImplementationOnce(async () => {
+        abortController.abort();
+        return { isPass: false, aborted: true };
+      });
+      mockCompletion(async () => ({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                {
+                  id: 'call_mod_abort_1',
+                  type: 'function',
+                  function: { name: 'search', arguments: '{"q":"secret"}' }
+                }
+              ]
+            },
+            finish_reason: 'tool_calls'
+          }
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+      }));
+
+      const result = await callLLM(abortController.signal, { onToolCall, tools: [searchTool] });
+
+      expect(result.finish_reason).toBe('close');
+      expect(result.toolCalls).toEqual([]);
+      expect(onToolCall).not.toHaveBeenCalled();
     });
   });
 });

@@ -22,11 +22,7 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import type { NodeHttpResponse } from '@fastgpt/service/types/http';
 
-const {
-  getStreamResumeRedisKeys,
-  STREAM_RESUME_MIRROR_KEEPALIVE_INTERVAL_MS,
-  startStreamResumeMirrorKeepAlive
-} = streamResume;
+const { getStreamResumeRedisKeys, STREAM_RESUME_MIRROR_KEEPALIVE_INTERVAL_MS } = streamResume;
 
 const clearCookieMock = vi.hoisted(() => vi.fn());
 const responseWriteMock = vi.hoisted(() => vi.fn());
@@ -181,7 +177,6 @@ describe('createWorkflowStreamResponseContext', () => {
 
     const redis = getRedisRuntime().getCommandConnection() as any;
     await redis.flushdb();
-    redis.call = vi.fn(async () => '1-0');
     redis.info = vi.fn().mockResolvedValue('used_memory:10\r\nmaxmemory:100\r\n');
   });
 
@@ -196,6 +191,8 @@ describe('createWorkflowStreamResponseContext', () => {
     const params = { teamId, sourceType: ChatSourceTypeEnum.app, sourceId, chatId };
     const redis = getRedisRuntime().getCommandConnection() as any;
     const keys = getStreamResumeRedisKeys(params);
+    const rawStreamKey = `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`;
+    const rawActiveKey = `${FASTGPT_REDIS_PREFIX}${keys.keyOfActive}`;
     const context = await createContext({
       ...params,
       req: createReq({ [STREAM_RESUME_REQUEST_HEADER]: 'true' }),
@@ -206,42 +203,49 @@ describe('createWorkflowStreamResponseContext', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     res.closed = true;
     res.emit('close');
-    redis.expire.mockClear();
+    redis.eval.mockClear();
     vi.mocked(responseWrite).mockClear();
 
     await vi.advanceTimersByTimeAsync(STREAM_RESUME_MIRROR_KEEPALIVE_INTERVAL_MS);
-    expect(redis.expire).toHaveBeenCalledWith(
-      `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`,
-      streamResume.getStreamResumeTtlSeconds()
+    expect(redis.eval).toHaveBeenCalledWith(
+      expect.stringContaining('redis.call("EXPIRE", KEYS[2], ARGV[3])'),
+      2,
+      rawActiveKey,
+      rawStreamKey,
+      expect.any(String),
+      expect.any(String),
+      String(streamResume.getStreamResumeTtlSeconds()),
+      expect.any(String)
     );
 
     context.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
     const flush = context.flushResume();
     expect(context.flushResume()).toBe(flush);
     await flush;
-    expect(redis.call).toHaveBeenCalledWith(
-      'XADD',
-      `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`,
-      '*',
-      'raw',
-      `event: ${SseResponseEventEnum.answer}\ndata: [DONE]\n\n`
-    );
+    expect(
+      redis._storage
+        .getStreamEntries(rawStreamKey)
+        .map(([, [, raw]]: [string, [string, string]]) => raw)
+    ).toContain(`event: ${SseResponseEventEnum.answer}\ndata: [DONE]\n\n`);
     expect(responseWrite).not.toHaveBeenCalled();
-    const completionExpirations = redis.expire.mock.calls.filter(
-      ([, ttl]: [string, number]) => ttl === streamResume.getStreamResumePostCompleteTtlSeconds()
+    const getShrinkCalls = () =>
+      redis.eval.mock.calls.filter(([script]: [string]) =>
+        script.includes('redis.call("EXPIRE", KEYS[1], ARGV[2])')
+      );
+    expect(getShrinkCalls()).toHaveLength(1);
+    expect(await redis.ttl(rawStreamKey)).toBe(
+      streamResume.getStreamResumePostCompleteTtlSeconds()
     );
-    expect(completionExpirations).toHaveLength(2);
+    expect(await redis.ttl(rawActiveKey)).toBe(
+      streamResume.getStreamResumePostCompleteTtlSeconds()
+    );
 
     await context.flushResume();
-    expect(
-      redis.expire.mock.calls.filter(
-        ([, ttl]: [string, number]) => ttl === streamResume.getStreamResumePostCompleteTtlSeconds()
-      )
-    ).toHaveLength(2);
+    expect(getShrinkCalls()).toHaveLength(1);
 
-    redis.expire.mockClear();
+    redis.eval.mockClear();
     await vi.advanceTimersByTimeAsync(STREAM_RESUME_MIRROR_KEEPALIVE_INTERVAL_MS);
-    expect(redis.expire).not.toHaveBeenCalled();
+    expect(redis.eval).not.toHaveBeenCalled();
   });
 
   it.each([ChatSourceTypeEnum.app, ChatSourceTypeEnum.workflowBuilder])(
@@ -257,7 +261,7 @@ describe('createWorkflowStreamResponseContext', () => {
       await noMirrorContext.flushResume();
 
       expect(redis.info).not.toHaveBeenCalled();
-      expect(redis.call).not.toHaveBeenCalled();
+      expect(redis.eval).not.toHaveBeenCalled();
 
       const mirrorContext = await createContext({
         req: createReq({ [STREAM_RESUME_REQUEST_HEADER]: 'true' }),
@@ -269,15 +273,12 @@ describe('createWorkflowStreamResponseContext', () => {
       await mirrorContext.flushResume();
 
       expect(redis.info).toHaveBeenCalledTimes(1);
-      expect(redis.call).toHaveBeenCalledWith(
-        'XADD',
-        rawStreamKey,
-        '*',
-        'raw',
-        `event: ${SseResponseEventEnum.answer}\ndata: [DONE]\n\n`
-      );
-      expect(redis.expire).toHaveBeenCalledWith(
-        `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`,
+      expect(
+        redis._storage
+          .getStreamEntries(rawStreamKey)
+          .map(([, [, raw]]: [string, [string, string]]) => raw)
+      ).toEqual([`event: ${SseResponseEventEnum.answer}\ndata: [DONE]\n\n`]);
+      expect(await redis.ttl(rawStreamKey)).toBe(
         streamResume.getStreamResumePostCompleteTtlSeconds()
       );
     }
@@ -290,6 +291,7 @@ describe('createWorkflowStreamResponseContext', () => {
       const error = new Error('Resume cache cleanup failed');
       const mirror = {
         ...streamResume.getStreamResumeRedisKeys({ teamId, sourceType, sourceId, chatId }),
+        ready: Promise.resolve(true),
         enqueueRaw: vi.fn(),
         touch: vi.fn(async () => undefined),
         flush: vi.fn(async () => undefined),
@@ -333,10 +335,10 @@ describe('createWorkflowStreamResponseContext', () => {
     context.responseWrite(workflowSseEvent.answerDelta('hello'));
     await vi.advanceTimersByTimeAsync(10_000);
     res.emit('finish');
-    redis.expire.mockClear();
+    redis.eval.mockClear();
 
     await vi.advanceTimersByTimeAsync(STREAM_RESUME_MIRROR_KEEPALIVE_INTERVAL_MS);
-    expect(redis.expire).not.toHaveBeenCalled();
+    expect(redis.eval).not.toHaveBeenCalled();
   });
 
   it('should not create resume mirror when resume is disabled even if request opts in', async () => {
@@ -356,7 +358,7 @@ describe('createWorkflowStreamResponseContext', () => {
     await context.flushResume();
     // no-op should not interact with Redis when resume is disabled
     expect(redis.info).not.toHaveBeenCalled();
-    expect(redis.call).not.toHaveBeenCalled();
+    expect(redis.eval).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -424,7 +426,15 @@ describe('createWorkflowStreamResponseContext', () => {
     res.emit('finish');
 
     const redis = getRedisRuntime().getCommandConnection() as any;
-    const raw = redis.call.mock.calls.find(([command]: string[]) => command === 'XADD')?.at(-1);
+    const keys = getStreamResumeRedisKeys({
+      teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId,
+      chatId
+    });
+    const raw = redis._storage.getStreamEntries(
+      `${FASTGPT_REDIS_PREFIX}${keys.keyOfStream}`
+    )[0]?.[1]?.[1];
     expect(raw).toContain('"message":"凭证错误"');
     expect(raw).not.toContain('common:code_error.error_message.401');
     const payload = raw.split('data: ')[1].trim();

@@ -32,6 +32,7 @@ import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
   VARIABLE_NODE_ID,
+  VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -39,10 +40,17 @@ import {
   FlowNodeOutputTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import type { WorkflowVariableStateLike } from '@fastgpt/service/core/workflow/dispatch/context/variables';
-import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
+import {
+  DispatchNodeResponseKeyEnum,
+  SseResponseEventEnum
+} from '@fastgpt/global/core/workflow/runtime/constants';
 import { callbackMap } from '@fastgpt/service/core/workflow/dispatch/constants';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import {
+  MODERATION_BLOCKED_ERROR_MESSAGE,
+  MODERATION_BLOCKED_REPLACE_TEXT
+} from '@fastgpt/global/core/plugin/moderation/constants';
 import { getNodeErrResponse } from '@fastgpt/service/core/workflow/dispatch/utils';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { getWorkflowMaxRunTimes } from '@fastgpt/service/core/workflow/constants';
@@ -603,14 +611,29 @@ describe('dispatchWorkFlow explicit stop lifecycle', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it.each([undefined, 'v2'] as const)(
-    'honors an early stop for API version %s and cleans up before returning',
+    'honors an early stop for API version %s, preserves configured store variables, and cleans up before returning',
     async (version) => {
       await setAgentRuntimeStop(params);
       const start = vi.spyOn(callbackMap, FlowNodeTypeEnum.workflowStart);
 
-      await dispatchWorkFlow(createParams(version));
+      const result = await dispatchWorkFlow({
+        ...createParams(version),
+        variables: { customer: 'alice', ephemeralExtra: 'ignored' },
+        chatConfig: {
+          variables: [
+            {
+              key: 'customer',
+              type: VariableInputEnum.input,
+              valueType: WorkflowIOValueTypeEnum.string
+            } as any
+          ]
+        }
+      });
 
       expect(start).not.toHaveBeenCalled();
+      expect(result.stopped).toBe(true);
+      expect(result[DispatchNodeResponseKeyEnum.runTimes]).toBe(0);
+      expect(result[DispatchNodeResponseKeyEnum.newVariables]).toEqual({ customer: 'alice' });
       expect(await shouldWorkflowStop(params)).toBe(false);
     }
   );
@@ -667,6 +690,30 @@ describe('dispatchWorkFlow explicit stop lifecycle', () => {
     const count = read.mock.calls.length;
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(read).toHaveBeenCalledTimes(count);
+  });
+
+  it('strips failure details on non-moderation node error during stop and reports stopped in dispatchWorkFlow', async () => {
+    const originalTool = callbackMap[FlowNodeTypeEnum.tool];
+    const node = createNode('tool-normal-stop', FlowNodeTypeEnum.tool);
+    node.isEntry = true;
+    callbackMap[FlowNodeTypeEnum.tool] = vi.fn(async () => {
+      await setAgentRuntimeStop(params);
+      throw new Error('Request aborted by stop');
+    });
+
+    try {
+      const result = await dispatchWorkFlow({
+        ...createParams('v2'),
+        runtimeNodes: [node]
+      });
+
+      expect(result.stopped).toBe(true);
+      expect(result.workflowRuntimeSummary.errorCount).toBe(0);
+      expect(result.flatNodeResponses?.[0]?.error).toBeUndefined();
+      expect(result.flatNodeResponses?.[0]?.errorText).toBeUndefined();
+    } finally {
+      callbackMap[FlowNodeTypeEnum.tool] = originalTool;
+    }
   });
 });
 
@@ -2886,4 +2933,358 @@ describe('runWorkflow inline MCP discovery timing', () => {
       expect(secrets.mock.results[0]?.value).toEqual({ Authorization: 'current-token' });
     }
   );
+});
+
+describe('Workflow stop grace period and orphan write fencing', () => {
+  const defaultTeamId = '654a4107c32f3bf5f998452f';
+  const defaultTmbId = '65ab7007462ada7dbb899948';
+  const defaultAppId = '67e0d5535c02d1d5cdede721';
+
+  const createStopRunProps = (
+    stopController: AbortController,
+    overrides: Record<string, any> = {}
+  ) =>
+    ({
+      apiVersion: 'v2',
+      mode: 'chat',
+      runningAppInfo: {
+        id: defaultAppId,
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: defaultAppId,
+        name: 'stop grace test',
+        teamId: defaultTeamId,
+        tmbId: defaultTmbId
+      },
+      runningUserInfo: {
+        teamId: defaultTeamId,
+        tmbId: defaultTmbId
+      },
+      histories: [],
+      query: [],
+      chatConfig: {},
+      runtimeNodes: [],
+      runtimeEdges: [],
+      variableContext: createTestVariableContext(),
+      externalProvider: {},
+      workflowDispatchDeep: 0,
+      maxRunTimes: 10,
+      checkIsStopping: () => stopController.signal.aborted,
+      stopSignal: stopController.signal,
+      ...overrides
+    }) as any;
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('preserves partial AI output on cooperative stop without activating downstream or catch edges', async () => {
+    const stopController = new AbortController();
+    const downstreamSpy = vi.spyOn(callbackMap, FlowNodeTypeEnum.textEditor).mockResolvedValue({
+      data: {}
+    });
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.chatNode).mockImplementation(async () => {
+      stopController.abort(new Error('Chat stopped'));
+      return {
+        data: { [NodeOutputKeyEnum.answerText]: 'partial answer' },
+        [DispatchNodeResponseKeyEnum.answerText]: 'partial answer',
+        [DispatchNodeResponseKeyEnum.assistantResponses]: [
+          { text: { content: 'partial answer' } } as any
+        ]
+      };
+    });
+
+    const chatNode = {
+      ...createNode('chat', FlowNodeTypeEnum.chatNode),
+      isEntry: true,
+      catchError: true
+    };
+    const nextNode = createNode('next', FlowNodeTypeEnum.textEditor);
+    const catchNode = createNode('catch', FlowNodeTypeEnum.textEditor);
+
+    const result = await runWorkflow(
+      createStopRunProps(stopController, {
+        runtimeNodes: [chatNode, nextNode, catchNode],
+        runtimeEdges: [
+          createEdge('chat', 'next'),
+          { ...createEdge('chat', 'catch'), sourceHandle: 'chat-source-catch' }
+        ]
+      })
+    );
+
+    expect(downstreamSpy).not.toHaveBeenCalled();
+    expect(result.workflowRuntimeSummary.errorCount).toBe(0);
+    expect(result[DispatchNodeResponseKeyEnum.assistantResponses]).toEqual([
+      expect.objectContaining({ text: { content: 'partial answer' } })
+    ]);
+  });
+
+  it('detaches hung leaf nodes after leafStopGraceMs, records finishReason=close, and blocks late orphan writes', async () => {
+    vi.spyOn(teamLimit, 'checkTeamAIPoints').mockResolvedValue(undefined);
+    const chatId = `stop-detach-chat-${Date.now()}`;
+    const stopTarget = { sourceType: ChatSourceTypeEnum.app, sourceId: defaultAppId, chatId };
+    const orphanGate = Promise.withResolvers<void>();
+    let orphanSettled = false;
+    const emittedEvents: unknown[] = [];
+
+    const downstreamSpy = vi.spyOn(callbackMap, FlowNodeTypeEnum.textEditor).mockResolvedValue({
+      data: {}
+    });
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.tool).mockImplementation(async () => {
+      const {
+        variableContext: currentVariableContext,
+        nodeResponseSink: currentNodeResponseSink,
+        workflowStreamResponse: currentStreamResponse
+      } = getWorkflowContext();
+      await setAgentRuntimeStop(stopTarget);
+      await orphanGate.promise;
+      orphanSettled = true;
+      await currentVariableContext.set('statusVar', 'late-mutation');
+      await currentNodeResponseSink.publish([
+        {
+          response: {
+            id: 'late-orphan-node',
+            nodeId: 'hung-tool',
+            moduleName: 'Hung Tool',
+            moduleType: FlowNodeTypeEnum.tool,
+            runningTime: 5
+          } as any
+        }
+      ]);
+      currentStreamResponse?.({ event: 'answer' as any, data: 'late chunk' });
+      return { data: {}, [DispatchNodeResponseKeyEnum.answerText]: 'late answer' };
+    });
+
+    try {
+      const hungNode = { ...createNode('hung-tool', FlowNodeTypeEnum.tool), isEntry: true };
+      const nextNode = createNode('next', FlowNodeTypeEnum.textEditor);
+
+      const startAt = Date.now();
+      const result = await waitWithTimeout(
+        dispatchWorkFlow({
+          apiVersion: 'v2',
+          mode: 'chat',
+          runningAppInfo: {
+            sourceType: ChatSourceTypeEnum.app,
+            sourceId: defaultAppId,
+            name: 'stop detach test',
+            teamId: defaultTeamId,
+            tmbId: defaultTmbId
+          },
+          runningUserInfo: {
+            username: 'test-user',
+            teamName: 'Test team',
+            memberName: 'Test member',
+            contact: '',
+            teamId: defaultTeamId,
+            tmbId: defaultTmbId,
+            externalProvider: {}
+          },
+          uid: 'stop-detach-uid',
+          chatId,
+          responseChatItemId: 'stop-detach-round',
+          histories: [],
+          query: [],
+          variables: { statusVar: 'initial' },
+          chatConfig: {
+            variables: [
+              {
+                id: 'v1',
+                key: 'statusVar',
+                label: 'statusVar',
+                type: VariableInputEnum.input
+              } as any
+            ]
+          },
+          runtimeNodes: [hungNode, nextNode],
+          runtimeEdges: [createEdge('hung-tool', 'next')],
+          stream: true,
+          workflowStreamResponse: (payload) => emittedEvents.push(payload),
+          maxFileAmount: 5,
+          maxBytesPerFile: 1024 * 1024,
+          resourceContext: { isRoot: false, resourceMap: new Map() },
+          nodeResponseWriteConfig: { persistToDb: false, retainInMemory: true },
+          leafStopGraceMs: 40
+        } as any),
+        800,
+        'hung workflow stop grace'
+      );
+      const elapsedMs = Date.now() - startAt;
+      const eventsBeforeOrphanSettle = emittedEvents.length;
+
+      expect(elapsedMs).toBeLessThan(600);
+      expect(orphanSettled).toBe(false);
+      expect(downstreamSpy).not.toHaveBeenCalled();
+      expect(result.workflowRuntimeSummary.errorCount).toBe(0);
+
+      orphanGate.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(orphanSettled).toBe(true);
+      expect(result[DispatchNodeResponseKeyEnum.newVariables]).toMatchObject({
+        statusVar: 'initial'
+      });
+      // 脱钩叶子仅补记一条 finishReason='close' 的轻量运行详情，迟到孤儿写入与 SSE 均被入口闸门拦截。
+      expect(result.flatNodeResponses).toEqual([
+        expect.objectContaining({ nodeId: 'hung-tool', finishReason: 'close' })
+      ]);
+      expect(emittedEvents.length).toBe(eventsBeforeOrphanSettle);
+    } finally {
+      orphanGate.resolve();
+    }
+  });
+
+  it('preserves fast sibling output while detaching only the hung parallel leaf node', async () => {
+    const stopController = new AbortController();
+    const hungGate = Promise.withResolvers<void>();
+
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.textEditor).mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return { data: {}, [DispatchNodeResponseKeyEnum.answerText]: 'fast sibling answer' };
+    });
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.tool).mockImplementation(async () => {
+      stopController.abort();
+      await hungGate.promise;
+      return { data: {}, [DispatchNodeResponseKeyEnum.answerText]: 'late hung answer' };
+    });
+
+    try {
+      const fastNode = {
+        ...createNode('fast-sibling', FlowNodeTypeEnum.textEditor),
+        isEntry: true
+      };
+      const hungNode = { ...createNode('hung-sibling', FlowNodeTypeEnum.tool), isEntry: true };
+      const result = await waitWithTimeout(
+        runWorkflow(
+          createStopRunProps(stopController, {
+            runtimeNodes: [fastNode, hungNode],
+            leafStopGraceMs: 40
+          })
+        ),
+        600,
+        'parallel sibling leaf stop'
+      );
+
+      expect(result.workflowRuntimeSummary.errorCount).toBe(0);
+      expect(result[DispatchNodeResponseKeyEnum.assistantResponses]).toEqual([
+        expect.objectContaining({ text: { content: 'fast sibling answer' } })
+      ]);
+    } finally {
+      hungGate.resolve();
+    }
+  });
+
+  it('dynamically defers outer detach while nested child workflow is active so inner outputs and usages return cleanly', async () => {
+    const stopController = new AbortController();
+    const innerOrphanGate = Promise.withResolvers<void>();
+
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.textEditor).mockImplementation(async (props) => {
+      props.usagePush([
+        {
+          moduleName: 'Inner Completed Step',
+          totalPoints: 7,
+          inputTokens: 10,
+          outputTokens: 5
+        } as any
+      ]);
+      return { data: {}, [DispatchNodeResponseKeyEnum.answerText]: 'inner partial output' };
+    });
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.tool).mockImplementation(async () => {
+      stopController.abort();
+      await innerOrphanGate.promise;
+      return { data: {} };
+    });
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.appModule).mockImplementation(async (props) => {
+      const innerDoneNode = {
+        ...createNode('inner-done', FlowNodeTypeEnum.textEditor),
+        isEntry: true
+      };
+      const innerHungNode = createNode('inner-hung', FlowNodeTypeEnum.tool);
+      const childRes = await runWorkflow({
+        ...props,
+        runtimeNodes: [innerDoneNode, innerHungNode],
+        runtimeEdges: [createEdge('inner-done', 'inner-hung')]
+      } as any);
+      props.usagePush(childRes.flowUsages);
+      return {
+        data: {},
+        [DispatchNodeResponseKeyEnum.assistantResponses]:
+          childRes[DispatchNodeResponseKeyEnum.assistantResponses]
+      };
+    });
+
+    try {
+      const parentAppNode = {
+        ...createNode('parent-child-app', FlowNodeTypeEnum.appModule),
+        isEntry: true
+      };
+      const result = await waitWithTimeout(
+        runWorkflow(
+          createStopRunProps(stopController, {
+            runtimeNodes: [parentAppNode],
+            leafStopGraceMs: 40
+          })
+        ),
+        800,
+        'nested child workflow stop grace'
+      );
+
+      expect(result.flowUsages).toEqual([
+        expect.objectContaining({ moduleName: 'Inner Completed Step', totalPoints: 7 })
+      ]);
+      expect(result[DispatchNodeResponseKeyEnum.assistantResponses]).toEqual([
+        expect.objectContaining({ text: { content: 'inner partial output' } })
+      ]);
+    } finally {
+      innerOrphanGate.resolve();
+    }
+  });
+
+  it('preserves moderation replacement in isToolCall workflow even when stop signal is aborted', async () => {
+    const stopController = new AbortController();
+    const node = { ...createNode('tool-mod-stop', FlowNodeTypeEnum.tool), isEntry: true };
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.tool).mockImplementation(async () => {
+      stopController.abort(new Error('Chat stopped'));
+      throw new UserError(MODERATION_BLOCKED_ERROR_MESSAGE);
+    });
+
+    const result = await runWorkflow(
+      createStopRunProps(stopController, {
+        runtimeNodes: [node],
+        isToolCall: true
+      })
+    );
+
+    expect(result.workflowRuntimeSummary.hasModerationBlock).toBe(true);
+    expect(result[DispatchNodeResponseKeyEnum.toolResponse]).toBe(MODERATION_BLOCKED_REPLACE_TEXT);
+    expect(result.workflowRuntimeSummary.errorCount).toBe(0);
+  });
+
+  it('suppresses interactive output and SSE event when workflow is stopping', async () => {
+    const stopController = new AbortController();
+    const node = { ...createNode('tool-interactive-stop', FlowNodeTypeEnum.tool), isEntry: true };
+    const emittedEvents: Array<{ event?: SseResponseEventEnum }> = [];
+
+    vi.spyOn(callbackMap, FlowNodeTypeEnum.tool).mockImplementation(async () => {
+      stopController.abort(new Error('Chat stopped'));
+      return {
+        [DispatchNodeResponseKeyEnum.interactive]: {
+          type: 'userSelect',
+          params: {
+            description: 'choose one',
+            userSelectOptions: [{ key: 'opt-1', value: 'Option 1' }]
+          }
+        }
+      } as any;
+    });
+
+    const result = await runWorkflow(
+      createStopRunProps(stopController, {
+        runtimeNodes: [node],
+        workflowStreamResponse: (event: any) => emittedEvents.push(event)
+      })
+    );
+
+    expect(result.workflowInteractiveResponse).toBeUndefined();
+    expect(emittedEvents.some((event) => event.event === SseResponseEventEnum.interactive)).toBe(
+      false
+    );
+  });
 });

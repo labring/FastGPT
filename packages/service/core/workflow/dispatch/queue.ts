@@ -9,7 +9,10 @@ import type { NodeOutputItemType } from '@fastgpt/global/core/workflow/runtime/t
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
-import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
+import {
+  workflowSseEvent,
+  type WorkflowResponseType
+} from '@fastgpt/global/core/workflow/runtime/sse';
 import type {
   DispatchNodeResultType,
   ModuleDispatchProps,
@@ -68,6 +71,12 @@ import {
   ModerationActionEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
 import type { NodeModerationRecordType } from '@fastgpt/global/core/plugin/moderation/type';
+import {
+  createStopChildSchedulerTracker,
+  isStopRequested,
+  LEAF_STOP_GRACE_MS,
+  raceWithLeafStopGrace
+} from '../../../common/system/abort';
 
 const logger = getLogger(LogCategories.MODULE.WORKFLOW.DISPATCH);
 
@@ -135,8 +144,11 @@ export class WorkflowQueue {
     { node: RuntimeNodeItemType; skippedNodeIdList: Set<string> }
   >();
   private maxConcurrency: number;
+  private leafStopGraceMs: number;
+  private stopSignal?: AbortSignal;
   private resolve: (e: WorkflowQueue) => void;
   private processingActive = false; // 标记是否正在处理队列
+  private closed = false; // 队列收尾后封锁迟到副作用标记
 
   // Buffer
   // 可以根据 nodeId 获取所有的 source 边和 target 边
@@ -149,26 +161,38 @@ export class WorkflowQueue {
   // 🆕 预构建的节点边分组 Map
   private nodeEdgeGroupsMap: NodeEdgeGroupsMap;
 
+  private isStopping(workflowContext = getWorkflowContext()) {
+    return isStopRequested({
+      stopSignal: this.stopSignal ?? workflowContext.stopSignal,
+      checkIsStopping: workflowContext.checkIsStopping
+    });
+  }
+
   constructor({
     data,
     maxConcurrency = 10,
     defaultSkipNodeQueue,
     resolve,
-    workflowRuntimeSummary
+    workflowRuntimeSummary,
+    stopSignal
   }: {
     data: RunWorkflowProps;
     maxConcurrency?: number;
     defaultSkipNodeQueue?: WorkflowDebugResponse['skipNodeQueue'];
     resolve: (e: WorkflowQueue) => void;
     workflowRuntimeSummary: WorkflowRuntimeSummaryType;
+    stopSignal?: AbortSignal;
   }) {
     this.data = data;
-    this.runtimeControl = getWorkflowContext().runtimeControl;
+    const workflowContext = getWorkflowContext();
+    this.runtimeControl = workflowContext.runtimeControl;
     this.isRootRuntime = this.runtimeControl.workflowDispatchDeep === 1;
     this.maxConcurrency = maxConcurrency;
+    this.leafStopGraceMs = this.runtimeControl.leafStopGraceMs ?? LEAF_STOP_GRACE_MS;
+    this.stopSignal = stopSignal ?? workflowContext.stopSignal;
     this.resolve = resolve;
     this.workflowRuntimeSummary = workflowRuntimeSummary;
-    this.memoryContext = getWorkflowContext().memoryContext;
+    this.memoryContext = workflowContext.memoryContext;
     this.runtimeNodesMap = new Map(data.runtimeNodes.map((item) => [item.nodeId, item]));
     this.isDebugMode = this.runtimeControl.mode === 'debug';
 
@@ -428,6 +452,7 @@ export class WorkflowQueue {
   };
 
   private usagePush(usages: ChatNodeUsageType[]) {
+    if (this.closed) return;
     // 暂时只有 root runtime 需要 push usage，child 的统一给到 root 去推送
     if (this.isRootRuntime) {
       if (this.data.usageId) {
@@ -448,7 +473,7 @@ export class WorkflowQueue {
   /* ===== life circle ===== */
   // Add active node to queue (if already in the queue, it will not be added again)
   addActiveNode(nodeId: string, resumeDebugInteraction = false) {
-    if (this.activeRunQueue.has(nodeId)) {
+    if (this.closed || this.activeRunQueue.has(nodeId)) {
       return;
     }
     if (resumeDebugInteraction) {
@@ -470,12 +495,42 @@ export class WorkflowQueue {
     }
 
     this.processingActive = true;
+    const workflowContext = getWorkflowContext();
+    const stopSignal = this.stopSignal;
+    let cleanupStopListener: (() => void) | undefined;
+
+    const stopAbortPromise = new Promise<'stop_aborted'>((resolveAbort) => {
+      if (this.isStopping(workflowContext)) {
+        resolveAbort('stop_aborted');
+        return;
+      }
+      if (!stopSignal) return;
+      const onAbort = () => resolveAbort('stop_aborted');
+      stopSignal.addEventListener('abort', onAbort, { once: true });
+      cleanupStopListener = () => stopSignal.removeEventListener('abort', onAbort);
+    });
 
     try {
       const runningNodePromises = new Set<Promise<unknown>>();
 
       // 迭代循环替代递归
       while (true) {
+        // 1. 收到停止信号后立即清空待运行与待跳过队列，等待已启动节点自行收敛或由叶子 1s 兜底脱钩。
+        if (this.isStopping(workflowContext)) {
+          this.activeRunQueue.clear();
+          this.skipNodeQueue.clear();
+          if (runningNodePromises.size === 0) {
+            break;
+          }
+
+          await Promise.race(runningNodePromises).catch((error) => {
+            if (error instanceof Error) {
+              logger.error('Workflow race error', { chatId: this.data.chatId, error });
+            }
+          });
+          continue;
+        }
+
         // 检查结束条件
         if (this.activeRunQueue.size === 0 && runningNodePromises.size === 0) {
           if (this.isDebugMode) {
@@ -500,12 +555,15 @@ export class WorkflowQueue {
         // 检查并发限制
         if (this.activeRunQueue.size === 0 || runningNodePromises.size >= this.maxConcurrency) {
           if (runningNodePromises.size > 0) {
-            // 当上一个节点运行结束时，立即运行下一轮
-            await Promise.race(runningNodePromises).catch((error) => {
-              if (error instanceof Error) {
-                logger.error('Workflow race error', { chatId: this.data.chatId, error });
-              }
-            });
+            // 当上一个节点运行结束或收到停止信号时，立即进入下一轮检查。
+            await Promise.race([
+              Promise.race(runningNodePromises).catch((error) => {
+                if (error instanceof Error) {
+                  logger.error('Workflow race error', { chatId: this.data.chatId, error });
+                }
+              }),
+              stopAbortPromise
+            ]);
           } else {
             // 理论上不应出现此情况，防御性退回到让出进程
             await surrenderProcess();
@@ -523,13 +581,25 @@ export class WorkflowQueue {
 
         if (node) {
           // 不再递归调用，异步执行节点（不等待完成）
-          const nodePromise: Promise<unknown> = this.checkNodeCanRun(node).finally(() => {
-            runningNodePromises.delete(nodePromise);
-          });
+          const nodePromise: Promise<unknown> = this.checkNodeCanRun(node)
+            .catch((error) => {
+              logger.error('Workflow node execution rejected unexpectedly', {
+                ...getWorkflowSource(this.data.runningAppInfo),
+                chatId: this.data.chatId,
+                nodeId: node.nodeId,
+                nodeName: node.name,
+                error
+              });
+            })
+            .finally(() => {
+              runningNodePromises.delete(nodePromise);
+            });
           runningNodePromises.add(nodePromise);
         }
       }
     } finally {
+      cleanupStopListener?.();
+      this.closed = true;
       this.resolve(this);
       this.processingActive = false;
     }
@@ -657,10 +727,32 @@ export class WorkflowQueue {
           }))
       });
       const nodeSummary = createNodeSummary();
+      const workflowContext = getWorkflowContext();
+      // 为当前节点建立独立的子调度器追踪器与脱钩闸门：
+      // 仅当本节点无活跃子调度器（即叶子节点）时受 1s 停止兜底保护；超时仅脱钩本节点，不影响其他并发兄弟节点。
+      let nodeDetached = false;
+      const nodeChildTracker = createStopChildSchedulerTracker();
+      const parentStreamResponse = workflowContext.workflowStreamResponse;
+      const gatedNodeStreamResponse: WorkflowResponseType | undefined = parentStreamResponse
+        ? (eventParams) => {
+            if (nodeDetached || this.closed) return;
+            parentStreamResponse(eventParams);
+          }
+        : undefined;
+      const gatedNodeResponseSink = workflowContext.nodeResponseSink.getChildContext({
+        isBlocked: () => nodeDetached || this.closed
+      });
       // 旧实现通过节点 props 捕获预算；现在由节点 Context 保留同一时机的快照。
       // Debug 队列只控制当前层，节点启动的子流程仍按 test 模式执行。
-      const nodeContext = getWorkflowContext().getChildContext({
-        runtimeControl: { ...this.runtimeControl, mode }
+      const nodeContext = workflowContext.getChildContext({
+        runtimeControl: {
+          ...this.runtimeControl,
+          mode
+        },
+        stopSignal: this.stopSignal,
+        childSchedulerTracker: nodeChildTracker,
+        workflowStreamResponse: gatedNodeStreamResponse,
+        nodeResponseSink: gatedNodeResponseSink
       });
       const nodeUsage = { inputTokens: 0, outputTokens: 0 };
       // 正向选择节点业务输入，禁止入口配置、Queue 闭包和旧依赖随对象展开进入 callback。
@@ -704,22 +796,44 @@ export class WorkflowQueue {
 
       // run module
       const collectedModerationRecords: NodeModerationRecordType[] = [];
+      let detachedByStopGrace = false;
       const dispatchRes: NodeResponseType = await (async () => {
         if (callbackMap[node.flowNodeType]) {
           const targetEdges = this.edgeIndex.bySource.get(node.nodeId) || [];
           const errorHandleId = getHandleId(node.nodeId, 'source_catch', 'right');
 
           try {
-            if (node.flowNodeType === FlowNodeTypeEnum.toolCall) {
-              await this.prepareInlineMcpToolSets(node.nodeId);
+            const raceResult = await raceWithLeafStopGrace({
+              task: async () => {
+                if (node.flowNodeType === FlowNodeTypeEnum.toolCall) {
+                  await this.prepareInlineMcpToolSets(node.nodeId);
+                }
+                return await runWithNodeModerationContext(
+                  collectedModerationRecords,
+                  async () =>
+                    (await runWithContext(nodeContext, () =>
+                      callbackMap[node.flowNodeType](dispatchData)
+                    )) as NodeResponseType
+                );
+              },
+              stopSignal: this.stopSignal,
+              checkIsStopping: workflowContext.checkIsStopping,
+              childTracker: nodeChildTracker,
+              graceMs: this.leafStopGraceMs
+            });
+            if (raceResult.status === 'detached') {
+              nodeDetached = true;
+              detachedByStopGrace = true;
+              logger.warn('Workflow leaf node stop grace timeout reached, detaching node', {
+                ...getWorkflowSource(this.data.runningAppInfo),
+                chatId: this.data.chatId,
+                nodeId: node.nodeId,
+                nodeName: node.name,
+                leafStopGraceMs: this.leafStopGraceMs
+              });
+              return {};
             }
-            const result = await runWithNodeModerationContext(
-              collectedModerationRecords,
-              async () =>
-                (await runWithContext(nodeContext, () =>
-                  callbackMap[node.flowNodeType](dispatchData)
-                )) as NodeResponseType
-            );
+            const result = raceResult.value;
             // 原始异常缺少故障详情时补展示文本；错误分支的数据不参与异常判定。
             if (
               Object.hasOwn(result, 'rawError') &&
@@ -806,27 +920,91 @@ export class WorkflowQueue {
         return {};
       })();
 
+      // 队列已关闭后，迟到节点不再发布响应或汇总指标。
+      if (this.closed) {
+        return {
+          node,
+          runStatus: 'run',
+          nodeResponseId,
+          result: {}
+        };
+      }
+
+      // 叶子节点在停止宽限期（1s）超时后单点脱钩：丢弃其迟到返回值，补记 finishReason='close' 的轻量运行详情。
+      if (detachedByStopGrace) {
+        const detachedNodeResponse: ChatHistoryItemResType = {
+          moduleName: node.name,
+          moduleType: node.flowNodeType,
+          moduleLogo: node.avatar,
+          id: nodeResponseId,
+          ...(this.data.nodeResponseParentId ? { parentId: this.data.nodeResponseParentId } : {}),
+          nodeId: node.nodeId,
+          runningTime: +((Date.now() - startTime) / 1000).toFixed(2),
+          finishReason: 'close'
+        };
+        const persistedDetached = await workflowContext.nodeResponseSink.publish([
+          { response: detachedNodeResponse }
+        ]);
+        const detachedForQueue =
+          persistedDetached.find((item) => item.id === detachedNodeResponse.id) ??
+          detachedNodeResponse;
+        const shouldDropPersisted = workflowContext.nodeResponseSink.hasOutput;
+        if (stepSpan) {
+          stepSpan.setStatus({ code: SpanStatusCode.OK });
+        }
+        return {
+          node,
+          runStatus: 'run',
+          nodeResponseId,
+          result: {
+            ...(shouldDropPersisted
+              ? {}
+              : { [DispatchNodeResponseKeyEnum.nodeResponse]: detachedForQueue })
+          }
+        };
+      }
+
+      // 出口统一裁决：先保证前序内容审核阻断不被停止掩盖，再清理用户停止引发的中断错误与分支标记，
+      // 停止态下不触发新的工具结果外网审核并直接丢弃未审工具返回。
+      const isStoppingNow = this.isStopping(workflowContext);
+      const preModerationErrorCandidate = getErrText(
+        dispatchRes.rawError ??
+          dispatchRes.error?.[NodeOutputKeyEnum.errorText] ??
+          dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse]?.errorText ??
+          dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse]?.error,
+        ''
+      );
+      const hasModerationRecordBlock = collectedModerationRecords.some(
+        (item) => item.actionTaken === ModerationActionEnum.block
+      );
+      const hasDirectModerationBlock =
+        hasModerationRecordBlock || isModerationBlockErrorMessage(preModerationErrorCandidate);
+      const hasModerationBlockError = nodeSummary.hasModerationBlock || hasDirectModerationBlock;
+
+      if (isStoppingNow && !hasModerationBlockError) {
+        delete dispatchRes.rawError;
+        delete dispatchRes.error;
+        delete dispatchRes[DispatchNodeResponseKeyEnum.skipHandleId];
+        const stoppingNodeResponse = dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse];
+        if (stoppingNodeResponse) {
+          const {
+            error: _err,
+            errorText: _errText,
+            errorCaptured: _captured,
+            ...restNodeResponse
+          } = stoppingNodeResponse;
+          dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse] = {
+            ...restNodeResponse,
+            finishReason: restNodeResponse.finishReason ?? 'close'
+          };
+        }
+      }
+
       // 工具调用子流程内若节点命中内容审核或产出敏感工具返回值，不将其作为工作流错误上报，
       // 而是隐藏原始敏感值并转为统一工具审核占位文本交由上层 Agent Loop 继续推理。
       if (this.runtimeControl.isToolCall) {
         const preCheckNodeResponse = dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse];
-        const nodeErrorCandidate = getErrText(
-          dispatchRes.rawError ??
-            dispatchRes.error?.[NodeOutputKeyEnum.errorText] ??
-            preCheckNodeResponse?.errorText ??
-            preCheckNodeResponse?.error,
-          ''
-        );
-        const hasUncapturedModerationBlock =
-          !node.catchError &&
-          (isModerationBlockErrorMessage(nodeErrorCandidate) ||
-            collectedModerationRecords.some(
-              (item) => item.actionTaken === ModerationActionEnum.block
-            ));
-
-        if (hasUncapturedModerationBlock) {
-          delete dispatchRes.rawError;
-          delete dispatchRes.error;
+        const applyModeratedToolResult = () => {
           dispatchRes[DispatchNodeResponseKeyEnum.toolResponse] = MODERATION_BLOCKED_REPLACE_TEXT;
           dispatchRes[DispatchNodeResponseKeyEnum.assistantResponses] = undefined;
           dispatchRes[DispatchNodeResponseKeyEnum.answerText] = undefined;
@@ -838,6 +1016,15 @@ export class WorkflowQueue {
             hasModerationBlock: true,
             hasToolResultModerated: true
           });
+        };
+
+        if (!node.catchError && hasDirectModerationBlock) {
+          delete dispatchRes.rawError;
+          delete dispatchRes.error;
+          applyModeratedToolResult();
+        } else if (isStoppingNow) {
+          // 停止态下不再发起外部工具结果审核，直接丢弃同步工具结果（已流出的 answerText 仍保留）。
+          delete dispatchRes[DispatchNodeResponseKeyEnum.toolResponse];
         } else if (!dispatchRes.error && !nodeSummary.hasToolResultModerated) {
           const rawToolOut =
             dispatchRes[DispatchNodeResponseKeyEnum.toolResponse] ??
@@ -861,28 +1048,30 @@ export class WorkflowQueue {
               () =>
                 checkToolResultModeration({
                   response: candidateText,
-                  context: getDispatchModerationContext(dispatchData)
+                  context: getDispatchModerationContext(dispatchData),
+                  signal: this.stopSignal
                 })
             );
-            nodeSummary.mergeNodeSummary({
-              hasToolResultModerated: true
-            });
-            if (moderatedText !== candidateText) {
-              dispatchRes[DispatchNodeResponseKeyEnum.toolResponse] =
-                MODERATION_BLOCKED_REPLACE_TEXT;
-              dispatchRes[DispatchNodeResponseKeyEnum.assistantResponses] = undefined;
-              dispatchRes[DispatchNodeResponseKeyEnum.answerText] = undefined;
-              dispatchRes[DispatchNodeResponseKeyEnum.reasoningText] = undefined;
-              dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse] =
-                sanitizeModeratedToolNodeResponse(
-                  (preCheckNodeResponse ?? {}) as ChatHistoryItemResType
-                );
+            if (this.isStopping(workflowContext)) {
+              delete dispatchRes[DispatchNodeResponseKeyEnum.toolResponse];
+            } else if (moderatedText !== candidateText) {
+              applyModeratedToolResult();
+            } else {
               nodeSummary.mergeNodeSummary({
-                hasModerationBlock: true
+                hasToolResultModerated: true
               });
             }
           }
         }
+      }
+
+      if (this.closed) {
+        return {
+          node,
+          runStatus: 'run',
+          nodeResponseId,
+          result: {}
+        };
       }
 
       const rawNodeResponse = dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse];
@@ -963,7 +1152,12 @@ export class WorkflowQueue {
       const shouldDropPersistedNodeResponses = nodeResponseSink.hasOutput;
 
       // 仅成功节点补齐默认值；商业插件等业务失败可能只有错误详情，没有原始异常。
-      if (dispatchRes.data && !dispatchRes.error && currentNodeError === undefined) {
+      if (
+        dispatchRes.data &&
+        !dispatchRes.error &&
+        currentNodeError === undefined &&
+        !this.isStopping(workflowContext)
+      ) {
         node.outputs.forEach((item) => {
           if (!item.required) return;
           if (dispatchRes.data?.[item.key] !== undefined) return;
@@ -1271,7 +1465,7 @@ export class WorkflowQueue {
       });
       return;
     }
-    if (getWorkflowContext().checkIsStopping()) {
+    if (this.isStopping()) {
       logger.warn('Workflow stopped', {
         ...getWorkflowSource(this.data.runningAppInfo),
         nodeId: node.nodeId,
@@ -1325,7 +1519,13 @@ export class WorkflowQueue {
       }
     })();
 
-    if (!nodeRunResult) return;
+    if (!nodeRunResult || this.closed) return;
+
+    // 停止信号生效后，仅保留已完成/截断节点产生的对话输出与统计，不再激活任何后续连线、交互或跳过分支。
+    if (this.isStopping()) {
+      pushStore(nodeRunResult.result);
+      return;
+    }
 
     // Store debug data
     if (this.isDebugMode) {

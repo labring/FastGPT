@@ -317,6 +317,9 @@ export const callMcpServerTool = async ({ key, toolName, inputs, authProxy }: to
         fixedTitle: pluginFixedTitle
       })
     );
+    if (preparedRound.stopped) {
+      return '';
+    }
     let chatRoundFinalized = false;
 
     try {

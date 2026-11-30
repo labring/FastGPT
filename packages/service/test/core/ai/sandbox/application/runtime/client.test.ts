@@ -150,6 +150,25 @@ describe('SandboxClient', () => {
       timeoutMs: undefined
     });
   });
+  it('skips opensandbox.execute when signal aborts while prepareWorkDirectory is pending', async () => {
+    const client = await getSandboxClient(query);
+    const dirDeferred = Promise.withResolvers<void>();
+    runtime.opensandbox.createDirectories.mockReturnValueOnce(dirDeferred.promise);
+    const controller = new AbortController();
+
+    const execPromise = client.exec('echo late', { signal: controller.signal });
+    await vi.waitFor(() => expect(runtime.opensandbox.createDirectories).toHaveBeenCalledTimes(1));
+    controller.abort();
+    dirDeferred.resolve();
+
+    await expect(execPromise).resolves.toEqual({
+      stdout: '',
+      stderr: 'Command execution aborted',
+      exitCode: -1
+    });
+    expect(runtime.opensandbox.execute).not.toHaveBeenCalled();
+  });
+
   it.each(['stop', 'delete'] as const)('closes the connection before %s', async (action) => {
     const client = await getSandboxClient(query);
     await client[action]();

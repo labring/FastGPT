@@ -34,6 +34,7 @@ export type WorkflowVariableStateLike = {
   toRuntimeRecord: () => Record<string, unknown>;
   toStoreRecord: () => Record<string, unknown>;
   clone: () => WorkflowVariableStateLike;
+  close?: () => void;
 };
 
 export const getEntryPointRuntimeVariables = ({
@@ -206,8 +207,46 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
   private constructor(
     private readonly state: Map<string, WorkflowVariableStateItem>,
     private readonly fileMetaMap: Map<string, ChatFileStoreValue>,
-    private readonly sourceVariableState?: WorkflowVariableStateLike
+    private readonly sourceVariableState?: WorkflowVariableStateLike,
+    private readonly closedRef: { current: boolean } = { current: false }
   ) {}
+
+  /**
+   * 同步计算配置变量的初始可存储快照（不含运行态系统变量、外部变量与未声明输入）。
+   * 用于工作流在初始化前因主动停止提前返回时，保留原有持久化变量且不把明文密码/运行态 URL 直接落库。
+   */
+  static toInitialStoreRecord({
+    variablesConfig = [],
+    inputVariables = {},
+    checkpointVariables,
+    maxFileAmount = getWorkflowFileContext()?.limits.maxFileAmount ??
+      DEFAULT_VARIABLE_FILE_INPUT_MAX_FILES
+  }: Pick<
+    WorkflowVariableStateCreateProps,
+    'variablesConfig' | 'inputVariables' | 'checkpointVariables' | 'maxFileAmount'
+  >): Record<string, unknown> {
+    const state = new WorkflowVariableState(new Map(), new Map());
+    const result: Record<string, unknown> = {};
+
+    for (const item of variablesConfig) {
+      const config: WorkflowVariableRuntimeConfig = {
+        ...item,
+        maxFiles: getModuleFileAmountLimit({
+          userMaxFileAmount: maxFileAmount,
+          moduleMaxFileAmount: item.maxFiles,
+          defaultModuleMaxFileAmount: DEFAULT_VARIABLE_FILE_INPUT_MAX_FILES
+        })
+      };
+      const value = getVariableInputValue({
+        variables: inputVariables,
+        item: config,
+        checkpointVariables
+      });
+      result[config.key] = state.formatConfiguredStoreValue(config, value).storeValue;
+    }
+
+    return result;
+  }
 
   /** 创建完整变量状态，包含用户全局变量、系统变量和运行时临时变量。 */
   static async create({
@@ -290,6 +329,9 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
 
   /** 更新变量值，并按变量类型同步刷新 storeValue 与 runtimeValue。 */
   async set(key: string, value: unknown) {
+    if (this.closedRef.current) {
+      return this.get(key);
+    }
     const item = this.state.get(key);
     const config = item?.config;
 
@@ -379,15 +421,16 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
   clone() {
     // 一次复制保留本实例中 store/runtime 值与 metadata 的内部引用关系。
     const { state, fileMetaMap } = cloneDeep({ state: this.state, fileMetaMap: this.fileMetaMap });
-    return new WorkflowVariableState(state, fileMetaMap, this.sourceVariableState);
+    return new WorkflowVariableState(state, fileMetaMap, this.sourceVariableState, this.closedRef);
   }
 
-  /** 根据变量配置初始化单个用户变量，并完成特殊类型的 store/runtime 转换。 */
-  private async initConfiguredVariable(
-    config: WorkflowVariableRuntimeConfig,
-    value: unknown,
-    resolveInputFile?: (file: ChatFileStoreValue) => Promise<string | undefined>
-  ) {
+  /** 封锁变量写入，防止强制脱钩后的孤儿分支修改最终存储值。 */
+  close() {
+    this.closedRef.current = true;
+  }
+
+  /** 同步计算单个配置变量的存储形态（与运行态解耦，供初始化与未运行停止复用）。 */
+  private formatConfiguredStoreValue(config: WorkflowVariableRuntimeConfig, value: unknown) {
     if (config.type === VariableInputEnum.file) {
       const storeValue = Array.isArray(value)
         ? this.runtimeFileValueToStoreValue(
@@ -397,6 +440,33 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
             )
           )
         : [];
+      return { storeValue, runtimeValue: undefined as unknown };
+    }
+
+    if (config.type === VariableInputEnum.password) {
+      const runtimeValue = anyValueDecrypt(value);
+      const storeValue =
+        typeof runtimeValue === 'string'
+          ? {
+              secret: encryptSecret(runtimeValue)
+            }
+          : value;
+      return { storeValue, runtimeValue };
+    }
+
+    const runtimeValue = valueTypeFormat(value, config.valueType);
+    return { storeValue: runtimeValue, runtimeValue };
+  }
+
+  /** 根据变量配置初始化单个用户变量，并完成特殊类型的 store/runtime 转换。 */
+  private async initConfiguredVariable(
+    config: WorkflowVariableRuntimeConfig,
+    value: unknown,
+    resolveInputFile?: (file: ChatFileStoreValue) => Promise<string | undefined>
+  ) {
+    const formatted = this.formatConfiguredStoreValue(config, value);
+    if (config.type === VariableInputEnum.file) {
+      const storeValue = formatted.storeValue as ChatFileStoreValue[];
       const runtimeValue = await fileStoreValuesToRuntimeUrls({
         files: storeValue,
         fileMetaMap: this.fileMetaMap,
@@ -411,30 +481,11 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
       return;
     }
 
-    if (config.type === VariableInputEnum.password) {
-      const runtimeValue = anyValueDecrypt(value);
-      const storeValue =
-        typeof runtimeValue === 'string'
-          ? {
-              secret: encryptSecret(runtimeValue)
-            }
-          : value;
-
-      this.state.set(config.key, {
-        key: config.key,
-        config,
-        storeValue,
-        runtimeValue
-      });
-      return;
-    }
-
-    const runtimeValue = valueTypeFormat(value, config.valueType);
     this.state.set(config.key, {
       key: config.key,
       config,
-      storeValue: runtimeValue,
-      runtimeValue
+      storeValue: formatted.storeValue,
+      runtimeValue: formatted.runtimeValue
     });
   }
 

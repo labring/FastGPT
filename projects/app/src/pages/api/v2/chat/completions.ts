@@ -31,6 +31,10 @@ import {
   updateInteractiveChat
 } from '@fastgpt/service/core/chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
+import {
+  createGenerationLeaseReleaser,
+  finalizeChatStreamResponse
+} from '@fastgpt/service/core/chat/generationLease';
 import { createGeneratedChatTitleSender } from '@fastgpt/service/core/chat/title';
 import { authOutLinkChatStart } from '@fastgpt/service/support/permission/publish/authChat';
 import { recordAppUsage } from '@fastgpt/service/core/app/record/utils';
@@ -80,6 +84,7 @@ import {
   shouldRetainWorkflowNodeResponses
 } from '@/service/core/workflow/nodeResponse';
 import { formatCompletionResponseContent } from '@/service/core/chat/utils';
+import { writeStoppedChatCompletionResponse } from '@fastgpt/service/core/chat/stoppedResponse';
 import {
   createModerationFilteredWorkflowResponse,
   createWorkflowStreamResponseContext,
@@ -123,6 +128,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     chatId: undefined as string | undefined,
     responseChatItemId: responseChatItemId || getNanoid(24)
   };
+  const releaseGenerationLeaseOnce = createGenerationLeaseReleaser(
+    () => roundState.preparedRound?.releaseGenerationLease
+  );
 
   try {
     if (!Array.isArray(messages)) {
@@ -343,6 +351,23 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     roundState.chatId = saveChatId;
     roundState.responseChatItemId = finalResponseChatItemId;
 
+    if (preparedRound.stopped) {
+      await writeStoppedChatCompletionResponse({
+        req,
+        res,
+        stream,
+        detail,
+        teamId,
+        sourceId: runningAppId,
+        chatId: saveChatId,
+        showNodeStatus: showRunningStatus,
+        variablesConfig: chatConfig?.variables,
+        inputVariables: variables,
+        maxFileAmount
+      });
+      return;
+    }
+
     streamResponseContext = await createWorkflowStreamResponseContext({
       req,
       res,
@@ -352,6 +377,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       sourceType: ChatSourceTypeEnum.app,
       sourceId: runningAppId,
       chatId: saveChatId,
+      generationToken: preparedRound.generationToken,
       responseId: saveChatId,
       showNodeStatus: showRunningStatus
     });
@@ -380,7 +406,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       system_memories,
       customFeedbacks,
       workflowRuntimeSummary,
-      flatNodeResponses
+      flatNodeResponses,
+      stopped
     } = await dispatchWorkFlow({
       apiVersion: 'v2',
       res,
@@ -495,7 +522,9 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     });
 
     if (stream) {
-      await titleSender.send();
+      if (!stopped) {
+        await titleSender.send();
+      }
       titleSender.close();
 
       streamResponseContext.responseWrite(workflowSseEvent.answerStop());
@@ -504,13 +533,15 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         workflowSseEvent.done(detail ? SseResponseEventEnum.answer : undefined)
       );
     } else {
-      const generatedTitle = await titleSender.send();
+      const generatedTitle = stopped ? undefined : await titleSender.send();
+      titleSender.close();
       const formatResponseContent = removeAIResponseCite(assistantResponses, jsonRetainDatasetCite);
       const formattdResponse = formatCompletionResponseContent({
         responseContent: formatResponseContent,
         detail,
         includeLegacyType: false
       });
+      await releaseGenerationLeaseOnce();
 
       res.json({
         ...(detail ? { responseData: feResponseData, newVariables } : {}),
@@ -583,6 +614,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         sseErrRes(res, err);
       }
     } else {
+      await releaseGenerationLeaseOnce();
       const errKey = typeof err === 'string' ? err : (err as Error)?.message;
       jsonRes(res, {
         code: errKey === ChatErrEnum.chatIsGenerating ? 409 : 500,
@@ -590,15 +622,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       });
     }
   } finally {
-    try {
-      if (stream) {
-        // 失败状态写入再次报错时，也必须等待续流缓存收尾后再关闭响应。
-        await streamResponseContext?.flushResume();
-        res.end();
-      }
-    } finally {
-      await roundState.preparedRound?.releaseGenerationLease?.();
-    }
+    // 失败状态写入再次报错时，也必须等待续流缓存收尾并释放生成租约后再关闭响应。
+    await finalizeChatStreamResponse({
+      stream,
+      flushResume: () => streamResponseContext?.flushResume(),
+      releaseGenerationLease: releaseGenerationLeaseOnce,
+      res
+    });
   }
 }
 export default NextAPI(handler);

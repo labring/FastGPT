@@ -4,6 +4,7 @@ import { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runt
 import type { PreparedSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
 import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
 import { sandboxEditFileTool } from '@fastgpt/service/core/ai/sandbox/application/toolCall/editFile.tool';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/common/system/abort';
 import { createToolRunner } from '@fastgpt/service/core/ai/sandbox/application/toolCall/type';
 import { SANDBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/type';
 
@@ -43,6 +44,29 @@ describe('sandboxEditFileTool', () => {
     expect(sandbox.opensandbox.replaceContent).toHaveBeenCalledWith([
       { path: '/workspace/a.txt', oldContent: 'old', newContent: 'new' }
     ]);
+  });
+
+  it('does not invoke opensandbox.replaceContent when aborted during runWithRecovery', async () => {
+    const sandbox = createSandboxInstance();
+    const ensureDeferred = Promise.withResolvers<void>();
+    sandbox.runWithRecovery.mockImplementationOnce(async (fn: () => Promise<unknown>) => {
+      await ensureDeferred.promise;
+      return fn();
+    });
+    const controller = new AbortController();
+
+    const runPromise = createToolRunner(sandboxEditFileTool)({
+      sandboxInstance: sandbox,
+      input: { entries: [{ path: '/workspace/a.txt', oldContent: 'old', newContent: 'new' }] },
+      signal: controller.signal
+    });
+
+    await vi.waitFor(() => expect(sandbox.runWithRecovery).toHaveBeenCalledTimes(1));
+    controller.abort();
+    ensureDeferred.resolve();
+
+    await expect(runPromise).rejects.toThrow(STOPPED_TOOL_RESPONSE_TEXT);
+    expect(sandbox.opensandbox.replaceContent).not.toHaveBeenCalled();
   });
 
   it.each([

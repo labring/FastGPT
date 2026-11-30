@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ChatIdSchema } from '@fastgpt/global/core/chat/schema';
 import {
   asRedisLogicalKey,
@@ -11,6 +12,47 @@ import { z } from 'zod';
 
 const STREAM_RESUME_NAMESPACE = 'stream:resume';
 
+// 原子清理上一轮缓存并写入本轮 owner token，确保新旧轮次按 Redis 执行顺序严格切分。
+const INIT_STREAM_MIRROR_SCRIPT = `
+redis.call("DEL", KEYS[1], KEYS[2])
+redis.call("SET", KEYS[3], ARGV[1], "PX", ARGV[2])
+return 1
+`;
+
+// 仅当 active key 仍归属本轮 mirror token 时才追加流帧（附带 token 字段供读侧逐帧校验）并按需续期，阻断跨轮串写与串读。
+const APPEND_STREAM_MIRROR_SCRIPT = `
+local active = redis.call("GET", KEYS[1])
+if not active or not string.find(active, ARGV[1], 1, true) then
+  return 0
+end
+local streamId = redis.call("XADD", KEYS[2], "*", "raw", ARGV[2], "token", ARGV[7])
+if ARGV[3] == "1" then
+  redis.call("EXPIRE", KEYS[2], ARGV[5])
+  redis.call("SET", KEYS[1], ARGV[4], "PX", ARGV[6])
+end
+return streamId
+`;
+
+const TOUCH_STREAM_MIRROR_SCRIPT = `
+local active = redis.call("GET", KEYS[1])
+if not active or not string.find(active, ARGV[1], 1, true) then
+  return 0
+end
+redis.call("EXPIRE", KEYS[2], ARGV[3])
+redis.call("SET", KEYS[1], ARGV[2], "PX", ARGV[4])
+return 1
+`;
+
+const SHRINK_STREAM_MIRROR_TTL_SCRIPT = `
+local active = redis.call("GET", KEYS[1])
+if not active or not string.find(active, ARGV[1], 1, true) then
+  return 0
+end
+redis.call("EXPIRE", KEYS[2], ARGV[2])
+redis.call("EXPIRE", KEYS[1], ARGV[2])
+return 1
+`;
+
 export const StreamResumeParamsSchema = z.object({
   teamId: z.string().min(1),
   sourceType: z.string().min(1),
@@ -20,12 +62,14 @@ export const StreamResumeParamsSchema = z.object({
 export type StreamResumeParams = z.infer<typeof StreamResumeParamsSchema>;
 
 export const StreamResumeUnavailableStateSchema = z.object({
-  reason: z.string().min(1)
+  reason: z.string().min(1),
+  token: z.string().min(1).optional()
 });
 export type StreamResumeUnavailableState = z.infer<typeof StreamResumeUnavailableStateSchema>;
 
 export const StreamResumeActiveStateSchema = z.object({
-  updatedAt: PositiveSafeIntegerSchema
+  updatedAt: PositiveSafeIntegerSchema,
+  token: z.string().min(1).optional()
 });
 export type StreamResumeActiveState = z.infer<typeof StreamResumeActiveStateSchema>;
 
@@ -119,23 +163,27 @@ export class StreamResumeCache {
     };
   };
 
-  private touchStreamTtl = async (keys: StreamResumeKeys) => {
-    await Promise.all([
-      this.redis.expireStream({ key: keys.keyOfStream, ttlSeconds: this.parsedStreamTtlSeconds }),
-      this.redis.set({
-        key: keys.keyOfActive,
-        value: JSON.stringify({ updatedAt: Date.now() } satisfies StreamResumeActiveState),
-        ttlMs: this.parsedStreamTtlSeconds * 1000
-      })
-    ]);
-  };
+  private serializeActiveState = (ownerToken: string) =>
+    JSON.stringify({
+      updatedAt: Date.now(),
+      token: ownerToken
+    } satisfies StreamResumeActiveState);
 
-  private clearMirror = async (keys: StreamResumeKeys) => {
-    await Promise.all([
-      this.redis.delete(keys.keyOfUnavailable),
-      this.redis.delete(keys.keyOfStream),
-      this.redis.delete(keys.keyOfActive)
-    ]);
+  private getOwnerTokenMarker = (ownerToken: string) =>
+    JSON.stringify({ token: ownerToken }).slice(1, -1);
+
+  private initMirror = async ({
+    keys,
+    ownerToken
+  }: {
+    keys: StreamResumeKeys;
+    ownerToken: string;
+  }) => {
+    await this.redis.evalScript({
+      script: INIT_STREAM_MIRROR_SCRIPT,
+      keys: [keys.keyOfUnavailable, keys.keyOfStream, keys.keyOfActive],
+      args: [this.serializeActiveState(ownerToken), this.parsedStreamTtlSeconds * 1000]
+    });
   };
 
   /** 持久化当前请求无法创建镜像的原因。 */
@@ -177,28 +225,49 @@ export class StreamResumeCache {
   /** 读取 Redis 内存水位；是否阻止创建镜像由 service 的运行策略决定。 */
   getMemoryInfo = () => this.redis.getMemoryInfo();
 
-  /** 创建一个顺序写入镜像；Redis 写入失败只记录日志并保持后续 flush 可完成。 */
-  createMirror(params: StreamResumeParams) {
+  /** 创建一个带轮次归属校验的顺序写入镜像；Redis 写入失败只记录日志并保持后续 flush 可完成。 */
+  createMirror(params: StreamResumeParams, options?: { ownerToken?: string }) {
     const parsedParams = this.parseParams(params);
     const keys = this.getKeys(parsedParams);
-    let queue: Promise<void> = this.clearMirror(keys).catch((error) => {
-      this.logger.error('Failed to clear stream resume redis keys before mirror', {
-        params: parsedParams,
-        error
+    const ownerToken = options?.ownerToken || randomUUID();
+    const ownerTokenMarker = this.getOwnerTokenMarker(ownerToken);
+    let initialized = false;
+    const ready: Promise<boolean> = this.initMirror({ keys, ownerToken })
+      .then(() => {
+        initialized = true;
+        return true;
+      })
+      .catch((error) => {
+        this.logger.error('Failed to clear stream resume redis keys before mirror', {
+          params: parsedParams,
+          error
+        });
+        return false;
       });
-    });
+    let queue: Promise<void> = ready.then(() => undefined);
     let lastTouchedAt = 0;
 
     const enqueueRaw = (raw: string) => {
       queue = queue
         .then(async () => {
-          await this.redis.appendStreamEntry({
-            key: keys.keyOfStream,
-            fields: { raw }
-          });
+          if (!initialized) return;
           const now = Date.now();
-          if (lastTouchedAt === 0 || now - lastTouchedAt >= this.parsedTtlTouchIntervalMs) {
-            await this.touchStreamTtl(keys);
+          const shouldTouch =
+            lastTouchedAt === 0 || now - lastTouchedAt >= this.parsedTtlTouchIntervalMs;
+          const appended = await this.redis.evalScript({
+            script: APPEND_STREAM_MIRROR_SCRIPT,
+            keys: [keys.keyOfActive, keys.keyOfStream],
+            args: [
+              ownerTokenMarker,
+              raw,
+              shouldTouch ? '1' : '0',
+              this.serializeActiveState(ownerToken),
+              this.parsedStreamTtlSeconds,
+              this.parsedStreamTtlSeconds * 1000,
+              ownerToken
+            ]
+          });
+          if (shouldTouch && appended !== 0) {
             lastTouchedAt = now;
           }
         })
@@ -215,7 +284,17 @@ export class StreamResumeCache {
     const touch = () => {
       queue = queue
         .then(async () => {
-          await this.touchStreamTtl(keys);
+          if (!initialized) return;
+          await this.redis.evalScript({
+            script: TOUCH_STREAM_MIRROR_SCRIPT,
+            keys: [keys.keyOfActive, keys.keyOfStream],
+            args: [
+              ownerTokenMarker,
+              this.serializeActiveState(ownerToken),
+              this.parsedStreamTtlSeconds,
+              this.parsedStreamTtlSeconds * 1000
+            ]
+          });
         })
         .catch((error) => {
           this.logger.error('Failed to touch stream resume redis ttl', {
@@ -229,23 +308,20 @@ export class StreamResumeCache {
 
     return {
       ...keys,
+      ready,
       enqueueRaw,
       touch,
       flush: async () => {
         await queue;
       },
       shrinkTTLAfterComplete: async () => {
+        if (!(await ready)) return;
         try {
-          await Promise.all([
-            this.redis.expireStream({
-              key: keys.keyOfStream,
-              ttlSeconds: this.parsedPostCompleteTtlSeconds
-            }),
-            this.redis.expireStream({
-              key: keys.keyOfActive,
-              ttlSeconds: this.parsedPostCompleteTtlSeconds
-            })
-          ]);
+          await this.redis.evalScript({
+            script: SHRINK_STREAM_MIRROR_TTL_SCRIPT,
+            keys: [keys.keyOfActive, keys.keyOfStream],
+            args: [ownerTokenMarker, this.parsedPostCompleteTtlSeconds]
+          });
         } catch (error) {
           this.logger.error('Failed to shrink stream resume redis ttl', {
             params: parsedParams,

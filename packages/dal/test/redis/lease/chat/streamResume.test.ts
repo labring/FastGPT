@@ -10,17 +10,71 @@ const params = {
   chatId: 'chat-1'
 };
 
-const createRedis = () =>
-  ({
-    appendStreamEntry: vi.fn().mockResolvedValue('1-0'),
+const createRedis = () => {
+  const strings = new Map<string, string>();
+  const streams = new Map<string, string[]>();
+  const ttls = new Map<string, number>();
+  let seq = 0;
+
+  const evalScript = vi.fn(
+    async ({
+      script,
+      keys,
+      args = []
+    }: {
+      script: string;
+      keys: readonly string[];
+      args?: readonly (string | number)[];
+    }) => {
+      if (script.includes('redis.call("DEL", KEYS[1], KEYS[2])')) {
+        strings.delete(keys[0]);
+        streams.delete(keys[1]);
+        ttls.delete(keys[1]);
+        strings.set(keys[2], String(args[0]));
+        ttls.set(keys[2], Number(args[1]) / 1000);
+        return 1;
+      }
+
+      if (script.includes('redis.call("XADD", KEYS[2]')) {
+        const active = strings.get(keys[0]);
+        if (!active || !active.includes(String(args[0]))) return 0;
+        expect(typeof args[6]).toBe('string');
+        expect(String(args[6]).length).toBeGreaterThan(0);
+        const list = streams.get(keys[1]) ?? [];
+        list.push(String(args[1]));
+        streams.set(keys[1], list);
+        if (String(args[2]) === '1') {
+          ttls.set(keys[1], Number(args[4]));
+          strings.set(keys[0], String(args[3]));
+          ttls.set(keys[0], Number(args[5]) / 1000);
+        }
+        return `${Date.now()}-${++seq}`;
+      }
+
+      if (script.includes('redis.call("EXPIRE", KEYS[1], ARGV[2])')) {
+        const active = strings.get(keys[0]);
+        if (!active || !active.includes(String(args[0]))) return 0;
+        ttls.set(keys[1], Number(args[1]));
+        ttls.set(keys[0], Number(args[1]));
+        return 1;
+      }
+
+      throw new Error(`Unexpected evalScript: ${script}`);
+    }
+  );
+
+  return {
+    strings,
+    streams,
+    ttls,
     createBlockingStreamReader: vi.fn(),
-    delete: vi.fn().mockResolvedValue(false),
-    expireStream: vi.fn().mockResolvedValue(undefined),
+    evalScript,
     get: vi.fn().mockResolvedValue(null),
     getMemoryInfo: vi.fn().mockResolvedValue({}),
     rangeStream: vi.fn().mockResolvedValue([]),
     set: vi.fn().mockResolvedValue(undefined)
-  }) as any;
+  } as any;
+};
 
 const logger: RedisCacheLogger<'error'> = {
   error: vi.fn()
@@ -31,9 +85,9 @@ describe('StreamResumeCache', () => {
     vi.clearAllMocks();
   });
 
-  const createCache = () =>
+  const createCache = (redis = createRedis()) =>
     new StreamResumeCache({
-      redis: createRedis(),
+      redis,
       logger,
       streamTtlSeconds: 300,
       postCompleteTtlSeconds: 30,
@@ -52,13 +106,7 @@ describe('StreamResumeCache', () => {
 
   it('parses valid state and treats malformed state as a miss', async () => {
     const redis = createRedis();
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
 
     redis.get.mockResolvedValueOnce('{"reason":"memoryPressure"}');
     await expect(cache.getUnavailable(params)).resolves.toEqual({
@@ -83,13 +131,7 @@ describe('StreamResumeCache', () => {
   it('exposes typed Redis memory info without exposing a client', async () => {
     const redis = createRedis();
     redis.getMemoryInfo.mockResolvedValue({ usedMemory: 42, maxMemory: 100 });
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
 
     await expect(cache.getMemoryInfo()).resolves.toEqual({ usedMemory: 42, maxMemory: 100 });
     expect(redis.getMemoryInfo).toHaveBeenCalledTimes(1);
@@ -99,36 +141,31 @@ describe('StreamResumeCache', () => {
     vi.useFakeTimers();
     try {
       const redis = createRedis();
-      const cache = new StreamResumeCache({
-        redis,
-        logger,
-        streamTtlSeconds: 300,
-        postCompleteTtlSeconds: 30,
-        ttlTouchIntervalMs: 1_000
-      });
+      const cache = createCache(redis);
       const mirror = cache.createMirror(params);
 
       await mirror.enqueueRaw('first');
       await mirror.enqueueRaw('second');
       await mirror.flush();
 
-      expect(redis.delete).toHaveBeenCalledTimes(3);
-      expect(redis.appendStreamEntry).toHaveBeenNthCalledWith(1, {
-        key: asRedisLogicalKey('stream:resume:data:team-1:app:app-1:chat-1'),
-        fields: { raw: 'first' }
-      });
-      expect(redis.appendStreamEntry).toHaveBeenNthCalledWith(2, {
-        key: asRedisLogicalKey('stream:resume:data:team-1:app:app-1:chat-1'),
-        fields: { raw: 'second' }
-      });
-      expect(redis.expireStream).toHaveBeenCalledTimes(1);
-      expect(redis.set).toHaveBeenCalledTimes(1);
+      const streamKey = asRedisLogicalKey('stream:resume:data:team-1:app:app-1:chat-1');
+      expect(redis.streams.get(streamKey)).toEqual(['first', 'second']);
+      const appendCalls = redis.evalScript.mock.calls.filter(([call]: any) =>
+        call.script.includes('redis.call("XADD", KEYS[2]')
+      );
+      expect(appendCalls).toHaveLength(2);
+      expect(appendCalls[0][0].args[2]).toBe('1');
+      expect(appendCalls[1][0].args[2]).toBe('0');
 
       vi.advanceTimersByTime(1_000);
       await mirror.enqueueRaw('third');
       await mirror.flush();
-      expect(redis.expireStream).toHaveBeenCalledTimes(2);
-      expect(redis.set).toHaveBeenCalledTimes(2);
+      expect(redis.streams.get(streamKey)).toEqual(['first', 'second', 'third']);
+      const appendCallsAfterTick = redis.evalScript.mock.calls.filter(([call]: any) =>
+        call.script.includes('redis.call("XADD", KEYS[2]')
+      );
+      expect(appendCallsAfterTick).toHaveLength(3);
+      expect(appendCallsAfterTick[2][0].args[2]).toBe('1');
     } finally {
       vi.useRealTimers();
     }
@@ -136,47 +173,74 @@ describe('StreamResumeCache', () => {
 
   it('shrinks stream and active state TTL after completion', async () => {
     const redis = createRedis();
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
     const mirror = cache.createMirror(params);
+    await mirror.enqueueRaw('chunk');
+    await mirror.flush();
 
     await mirror.shrinkTTLAfterComplete();
 
-    expect(redis.expireStream).toHaveBeenNthCalledWith(1, {
-      key: asRedisLogicalKey('stream:resume:data:team-1:app:app-1:chat-1'),
-      ttlSeconds: 30
-    });
-    expect(redis.expireStream).toHaveBeenNthCalledWith(2, {
-      key: asRedisLogicalKey('stream:resume:active:team-1:app:app-1:chat-1'),
-      ttlSeconds: 30
-    });
+    expect(redis.ttls.get(asRedisLogicalKey('stream:resume:data:team-1:app:app-1:chat-1'))).toBe(
+      30
+    );
+    expect(redis.ttls.get(asRedisLogicalKey('stream:resume:active:team-1:app:app-1:chat-1'))).toBe(
+      30
+    );
   });
 
-  it('logs a failed mirror cleanup and continues with the write queue', async () => {
+  it('prevents a delayed previous mirror from appending DONE or shrinking TTL into a replacement mirror', async () => {
+    const redis = createRedis();
+    const origEval = redis.evalScript.getMockImplementation();
+    const delayedADone = Promise.withResolvers<void>();
+    const aDoneStarted = Promise.withResolvers<void>();
+    redis.evalScript.mockImplementation(async (input: any) => {
+      if (
+        input.script.includes('redis.call("XADD", KEYS[2]') &&
+        input.args[1] === 'data: [DONE]\n\n'
+      ) {
+        aDoneStarted.resolve();
+        await delayedADone.promise;
+      }
+      return origEval(input);
+    });
+
+    const cache = createCache(redis);
+    const mirrorA = cache.createMirror(params);
+    await mirrorA.ready;
+
+    const pendingADone = mirrorA.enqueueRaw('data: [DONE]\n\n');
+    await aDoneStarted.promise;
+
+    const mirrorB = cache.createMirror(params);
+    await mirrorB.ready;
+    await mirrorB.enqueueRaw('data: B-first\n\n');
+    await mirrorB.flush();
+
+    delayedADone.resolve();
+    await pendingADone;
+    await mirrorA.shrinkTTLAfterComplete();
+
+    const streamKey = asRedisLogicalKey('stream:resume:data:team-1:app:app-1:chat-1');
+    const activeKey = asRedisLogicalKey('stream:resume:active:team-1:app:app-1:chat-1');
+    expect(redis.streams.get(streamKey)).toEqual(['data: B-first\n\n']);
+    expect(redis.ttls.get(streamKey)).toBe(300);
+    expect(redis.ttls.get(activeKey)).toBe(300);
+  });
+
+  it('logs a failed mirror cleanup, marks ready false, and skips subsequent writes without rejecting', async () => {
     const redis = createRedis();
     const clearError = new Error('cleanup failed');
-    redis.delete.mockRejectedValueOnce(clearError);
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
-    const mirror = cache.createMirror(params);
+    redis.evalScript.mockRejectedValueOnce(clearError);
+    const cache = createCache(redis);
+    const mirror = cache.createMirror(params, { ownerToken: 'round-2-token' });
 
+    expect(await mirror.ready).toBe(false);
     await mirror.enqueueRaw('after-cleanup');
     await mirror.flush();
+    await mirror.shrinkTTLAfterComplete();
 
-    expect(redis.appendStreamEntry).toHaveBeenCalledWith({
-      key: asRedisLogicalKey('stream:resume:data:team-1:app:app-1:chat-1'),
-      fields: { raw: 'after-cleanup' }
-    });
+    expect(redis.evalScript).toHaveBeenCalledTimes(1);
+    expect(redis.streams.size).toBe(0);
     expect(logger.error).toHaveBeenCalledWith(
       'Failed to clear stream resume redis keys before mirror',
       expect.objectContaining({ params, error: clearError })
@@ -185,22 +249,19 @@ describe('StreamResumeCache', () => {
 
   it('logs failed mirror writes and allows later writes to continue', async () => {
     const redis = createRedis();
+    const origEval = redis.evalScript.getMockImplementation();
     const writeError = new Error('mirror write failed');
-    redis.appendStreamEntry.mockRejectedValueOnce(writeError);
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    redis.evalScript.mockImplementationOnce(origEval).mockRejectedValueOnce(writeError);
+    const cache = createCache(redis);
     const mirror = cache.createMirror(params);
 
     await mirror.enqueueRaw('failed');
     await mirror.enqueueRaw('recovered');
     await mirror.flush();
 
-    expect(redis.appendStreamEntry).toHaveBeenCalledTimes(2);
+    expect(
+      redis.streams.get(asRedisLogicalKey('stream:resume:data:team-1:app:app-1:chat-1'))
+    ).toEqual(['recovered']);
     expect(logger.error).toHaveBeenCalledWith(
       'Failed to mirror stream response to redis',
       expect.objectContaining({ params, error: writeError })
@@ -209,16 +270,12 @@ describe('StreamResumeCache', () => {
 
   it('logs TTL shrink failures without rejecting completion', async () => {
     const redis = createRedis();
+    const origEval = redis.evalScript.getMockImplementation();
     const ttlError = new Error('ttl update failed');
-    redis.expireStream.mockRejectedValueOnce(ttlError);
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    redis.evalScript.mockImplementationOnce(origEval).mockRejectedValueOnce(ttlError);
+    const cache = createCache(redis);
     const mirror = cache.createMirror(params);
+    await mirror.ready;
 
     await expect(mirror.shrinkTTLAfterComplete()).resolves.toBeUndefined();
     expect(logger.error).toHaveBeenCalledWith(
@@ -235,13 +292,7 @@ describe('StreamResumeCache', () => {
     };
     redis.createBlockingStreamReader.mockReturnValue(reader);
     redis.rangeStream.mockResolvedValue([{ id: '1-0', fields: { raw: 'history' } }]);
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
 
     await expect(cache.range({ params, start: '-', end: '+', count: 50 })).resolves.toEqual([
       { id: '1-0', fields: { raw: 'history' } }
