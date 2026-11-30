@@ -156,7 +156,12 @@ const detectPromptToolProtocol = (trimmedStr: string) => {
 
   if (toolPrefixIndex !== -1) {
     // 窗口之后的 1: 可能只是未带 0: 的正文（如 "The meeting starts at 11:30"），只有解析出工具调用才算数。
-    return { type: 'tool' as const, declared: toolPrefixIndex < PROMPT_TOOL_PREFIX_WINDOW };
+    // 载荷只取标记之后的文本：标记之前的 JSON（如 {"name":"周会","time":"11:30"}）是正文，不能当作工具调用。
+    return {
+      type: 'tool' as const,
+      declared: toolPrefixIndex < PROMPT_TOOL_PREFIX_WINDOW,
+      payload: trimmedStr.substring(toolPrefixIndex + 2)
+    };
   }
 
   return { type: 'plain' as const };
@@ -209,7 +214,8 @@ export const parsePromptToolCall = (
   if (protocol.type === 'tool') {
     const toolCall = (() => {
       try {
-        return PromptToolCallPayloadSchema.safeParse(json5.parse(sliceJsonStr(str))).data;
+        return PromptToolCallPayloadSchema.safeParse(json5.parse(sliceJsonStr(protocol.payload)))
+          .data;
       } catch {
         return undefined;
       }

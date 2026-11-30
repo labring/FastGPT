@@ -930,6 +930,11 @@ describe('createStreamResponse', () => {
         streamed: ['The meeting ', 'starts at 11', ':30 today']
       },
       {
+        label: '1: inside a JSON object that has a name',
+        parts: ['{"name":"周会",', '"time":"11:30"}'],
+        streamed: ['{"name":"周会",', '"time":"11:30"}']
+      },
+      {
         label: '1: right after the header window',
         parts: ['Open 1', '1:30 today'],
         streamed: ['Open 11:30 today']
