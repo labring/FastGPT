@@ -7,15 +7,6 @@ import {
   timeZoneList
 } from '@fastgpt/global/common/time/timezone';
 
-const formatLocalTime = (date: Date) => {
-  const pad = (value: number) => value.toString().padStart(2, '0');
-  const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours()
-  )}:${pad(date.getMinutes())}:${pad(date.getSeconds())} ${weekdays[date.getDay()]}`;
-};
-
 describe('getTimezoneOffset', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -94,10 +85,19 @@ describe('getSystemTime', () => {
     vi.useRealTimers();
   });
 
-  it('should format time using local date components', () => {
-    const now = new Date();
-    const expected = formatLocalTime(now);
+  it.each(['UTC', 'Asia/Shanghai', 'America/New_York'])(
+    'should return the wall clock of the requested timezone when the server runs in %s',
+    (serverTimezone) => {
+      vi.stubEnv('TZ', serverTimezone);
 
-    expect(getSystemTime('UTC')).toBe(expected);
-  });
+      try {
+        expect(getSystemTime('UTC')).toBe('2024-02-03 04:05:06 Saturday');
+        expect(getSystemTime('Asia/Shanghai')).toBe('2024-02-03 12:05:06 Saturday');
+        expect(getSystemTime('America/New_York')).toBe('2024-02-02 23:05:06 Friday');
+        expect(getSystemTime('Asia/Kolkata')).toBe('2024-02-03 09:35:06 Saturday');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    }
+  );
 });

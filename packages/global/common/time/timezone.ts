@@ -97,9 +97,9 @@ export const getTimezoneCodeFromStr = (timeString: string | Date) => {
   return (localDate.isValid() ? localDate : dayjs()).format('Z');
 };
 
-export const getSystemTime = (timeZone: string) => {
-  const timezoneDiff = getTimezoneOffset(timeZone);
-  const now = Date.now();
-  const targetTime = now + timezoneDiff * 60 * 60 * 1000;
-  return dayjs(targetTime).format('YYYY-MM-DD HH:mm:ss dddd');
-};
+/**
+ * 返回指定 IANA 时区当前的墙上时间，注入工作流 `cTime` 与 Agent 当前时间。
+ * 直接按目标时区格式化，结果不随服务器进程时区（`TZ`）变化。
+ */
+export const getSystemTime = (timeZone: string) =>
+  dayjs().tz(timeZone).format('YYYY-MM-DD HH:mm:ss dddd');
