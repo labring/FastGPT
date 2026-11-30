@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { Mongoose, Types, type Model } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -13,20 +12,21 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
   DbRecordCorruptedError,
-  DbUniqueConflictError
+  DbTransactionConflictError,
+  DbUniqueConflictError,
+  isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
-  buildWorkerIsolatedDatabaseName,
   createContractBackends,
   createMongoTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { TeamInstalledPluginRepoToken } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo';
-import { OptionalPersistedDateSchema } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type';
+import { TeamInstalledPluginDomainReadSchema } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type';
 import {
   TeamInstalledPluginCollectionName,
   teamInstalledPluginMongoCollection,
@@ -104,13 +104,49 @@ describe('TeamInstalledPluginRepository Phase 1A dialect, schema purity & contra
     );
   });
 
-  it('validates OptionalPersistedDateSchema strictly without coercing strings or numbers', () => {
+  it('validates TeamInstalledPluginDomainReadSchema date fields strictly without coercing strings or numbers', () => {
+    const baseRow = {
+      _id: createEntityId(),
+      teamId: createEntityId(),
+      pluginId: 'weather'
+    };
+    const dateFields = [
+      'permissionsConfirmedAt',
+      'installedAt',
+      'updatedAt',
+      'deletedAt',
+      'createTime',
+      'updateTime'
+    ] as const;
     const validDate = new Date('2026-11-30T10:00:00.000Z');
-    expect(OptionalPersistedDateSchema.parse(undefined)).toBeUndefined();
-    expect(OptionalPersistedDateSchema.parse(null)).toBeUndefined();
-    expect(OptionalPersistedDateSchema.parse(validDate)).toEqual(validDate);
 
-    for (const invalidValue of [
+    const undefinedParsed = TeamInstalledPluginDomainReadSchema.parse(baseRow);
+    const nullParsed = TeamInstalledPluginDomainReadSchema.parse({
+      ...baseRow,
+      permissionsConfirmedAt: null,
+      installedAt: null,
+      updatedAt: null,
+      deletedAt: null,
+      createTime: null,
+      updateTime: null
+    });
+    const validParsed = TeamInstalledPluginDomainReadSchema.parse({
+      ...baseRow,
+      permissionsConfirmedAt: validDate,
+      installedAt: validDate,
+      updatedAt: validDate,
+      deletedAt: validDate,
+      createTime: validDate,
+      updateTime: validDate
+    });
+
+    for (const field of dateFields) {
+      expect(undefinedParsed[field]).toBeUndefined();
+      expect(nullParsed[field]).toBeUndefined();
+      expect(validParsed[field]).toEqual(validDate);
+    }
+
+    const invalidValues = [
       '',
       '   ',
       '2026-11-30T10:00:00.000Z',
@@ -121,8 +157,17 @@ describe('TeamInstalledPluginRepository Phase 1A dialect, schema purity & contra
       1700000000000,
       false,
       {}
-    ]) {
-      expect(OptionalPersistedDateSchema.safeParse(invalidValue).success).toBe(false);
+    ];
+    for (const field of dateFields) {
+      for (const invalidValue of invalidValues) {
+        expect(
+          TeamInstalledPluginDomainReadSchema.safeParse({
+            ...baseRow,
+            [field]: invalidValue
+          }).success,
+          `Expected ${field}=${String(invalidValue)} to fail validation`
+        ).toBe(false);
+      }
     }
   });
 
@@ -649,6 +694,117 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
         expect(await repo.listByTeam({ teamId: rollbackTeamId })).toEqual([]);
       });
 
+      it('throws DbTransactionConflictError without retrying on (teamId, pluginId) unique conflict inside an active transaction', async () => {
+        if (getDbRuntime().dialect !== 'mongo') {
+          return;
+        }
+        const teamId = createEntityId();
+        const pluginId = 'tx-unique-conflict-plugin';
+        const existing = await repo.upsertInstalled({
+          data: {
+            teamId,
+            pluginId,
+            version: '1.0.0',
+            installSource: TeamPluginInstallSourceEnum.upload,
+            tmbId: 'tmb-initial'
+          }
+        });
+
+        // 从真实 Mongo 8 唯一索引捕获原生 E11000（携带真实 keyPattern: { teamId: 1, pluginId: 1 }），避免手造错误结构
+        let realDuplicateError: unknown;
+        try {
+          await ctx.insertRawRow({
+            table: TeamInstalledPluginCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              teamId: new Types.ObjectId(teamId),
+              pluginId
+            }
+          });
+        } catch (error) {
+          realDuplicateError = error;
+        }
+        expect(isDbUniqueConflictError(realDuplicateError)).toBe(true);
+
+        const model = getDbRuntime().bindMongoModel<
+          TeamInstalledPluginMongoDoc,
+          Model<TeamInstalledPluginMongoDoc>
+        >(teamInstalledPluginMongoCollection);
+
+        // 1. 真实 Mongo 8 副本集活跃事务内命中 (teamId, pluginId) E11000：
+        //    仓储不得在活跃事务内重试，必须立即抛 DbTransactionConflictError 并回滚事务。
+        const collectionUpsertSpy = vi
+          .spyOn(model.collection, 'findOneAndUpdate')
+          .mockRejectedValueOnce(realDuplicateError);
+        let caught: unknown;
+        let singleTxCalls = 0;
+        try {
+          await runInTransaction(
+            async (tx) =>
+              repo.upsertInstalled({
+                data: {
+                  teamId,
+                  pluginId,
+                  version: '2.0.0',
+                  installSource: TeamPluginInstallSourceEnum.marketplace,
+                  tmbId: 'tmb-inside'
+                },
+                tx
+              }),
+            { maxConflictRetries: 0 }
+          );
+        } catch (error) {
+          caught = error;
+        } finally {
+          singleTxCalls = collectionUpsertSpy.mock.calls.length;
+          collectionUpsertSpy.mockRestore();
+        }
+
+        expect(caught).toBeInstanceOf(DbTransactionConflictError);
+        if (caught instanceof DbTransactionConflictError) {
+          expect(caught.code).toBe('DB_TRANSACTION_CONFLICT');
+          expect(caught.message).toMatch(/inside transaction/i);
+          expect(caught.cause).toBe(realDuplicateError);
+        }
+        expect(singleTxCalls).toBe(1);
+        expect((await repo.findByTeamAndPlugin({ teamId, pluginId }))?.version).toBe('1.0.0');
+
+        // 2. 开启外层事务冲突重试时，runInTransaction 接住 DbTransactionConflictError 并在新事务中重试收敛成功。
+        const retrySpy = vi
+          .spyOn(model.collection, 'findOneAndUpdate')
+          .mockRejectedValueOnce(realDuplicateError);
+        let attempts = 0;
+        let retryCalls = 0;
+        const converged = await (async () => {
+          try {
+            return await runInTransaction(
+              async (tx) => {
+                attempts += 1;
+                return repo.upsertInstalled({
+                  data: {
+                    teamId,
+                    pluginId,
+                    version: '2.0.0',
+                    installSource: TeamPluginInstallSourceEnum.marketplace,
+                    tmbId: 'tmb-inside'
+                  },
+                  tx
+                });
+              },
+              { maxConflictRetries: 2 }
+            );
+          } finally {
+            retryCalls = retrySpy.mock.calls.length;
+            retrySpy.mockRestore();
+          }
+        })();
+
+        expect(attempts).toBe(2);
+        expect(retryCalls).toBe(2);
+        expect(converged._id).toBe(existing._id);
+        expect(converged.version).toBe('2.0.0');
+      });
+
       it('treats ordinary non-transactional ClientSession as retryable on concurrent upsertInstalled', async () => {
         if (getDbRuntime().dialect !== 'mongo') {
           return;
@@ -827,43 +983,27 @@ describe('TeamInstalledPluginRepository MongoDB indexes, query plans & OceanBase
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase transactions', async () => {
-    const externalUri = process.env.FASTGPT_TEST_MONGODB_URI?.trim();
-    const replSet =
-      externalUri && externalUri.length > 0
-        ? undefined
-        : await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-    const mongoClient = new Mongoose();
-    mongoClient.set('strictQuery', 'throw');
-    mongoClient.set('autoIndex', false);
+    const harness = await createMongoTestHarness({
+      collections: [teamInstalledPluginMongoCollection]
+    });
 
     try {
-      const mongoUri = replSet !== undefined ? replSet.getUri() : externalUri!;
-      await mongoClient.connect(mongoUri, {
-        dbName: buildWorkerIsolatedDatabaseName('fg_hybrid_team_plugin')
-      });
-
       const mongoDeps = createMongoRuntimeDeps({
-        getMainClient: () => mongoClient
+        getMainClient: () => harness.client
       });
       const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
 
+      // 释放 harness 预注册的纯 Mongo Runtime（保持底层连接存活），再以伴生 fallbackMongo 挂载至 OceanBase 混合模式
+      await closeDbRuntime();
       configureDbRuntime({
         dialect: 'oceanbase',
         mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
         transactionRunner: obTxRunner,
         fallbackMongo: {
-          mainWriteUrl: mongoUri,
+          mainWriteUrl: `mongodb://127.0.0.1:27017/${harness.client.connection.name || 'fg_hybrid_fallback'}`,
           ...mongoDeps
         }
       });
-
-      const fallbackRuntime = getDbRuntime('mongo');
-      const boundModel = fallbackRuntime.bindMongoModel<
-        TeamInstalledPluginMongoDoc,
-        Model<TeamInstalledPluginMongoDoc>
-      >(teamInstalledPluginMongoCollection);
-      await boundModel.createCollection().catch(() => undefined);
-      await boundModel.createIndexes().catch(() => undefined);
 
       const repo = injectRepo(TeamInstalledPluginRepoToken);
       const teamId = createEntityId();
@@ -904,11 +1044,7 @@ describe('TeamInstalledPluginRepository MongoDB indexes, query plans & OceanBase
       ).rejects.toThrow(/dialect mismatch/i);
       expect(obTxRunner).toHaveBeenCalledTimes(2);
     } finally {
-      await closeDbRuntime().catch(() => undefined);
-      await mongoClient.disconnect().catch(() => undefined);
-      if (replSet !== undefined) {
-        await replSet.stop().catch(() => undefined);
-      }
+      await harness.close();
     }
   });
 });

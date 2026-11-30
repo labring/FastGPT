@@ -7,23 +7,6 @@ import {
 } from '@fastgpt/global/core/plugin/schema/type';
 import type { DbSession } from '../../types';
 
-const INVALID_PERSISTED_DATE = Symbol('invalid_persisted_date');
-
-/**
- * 可选持久化时间校验 Schema：
- * - `undefined` 与 `null` 统一归一为 `undefined`；
- * - 仅接受有效 `Date` 实例，拒绝持久化字符串日期、无效 `Date` 及数字/布尔等类型。
- */
-export const OptionalPersistedDateSchema = z.preprocess((value) => {
-  if (value === undefined || value === null) {
-    return undefined;
-  }
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? INVALID_PERSISTED_DATE : value;
-  }
-  return INVALID_PERSISTED_DATE;
-}, z.date().optional());
-
 export const TeamInstalledPluginPackageSourceReadSchema = z.object({
   marketplaceToolId: optionalNullToUndefined(z.string()),
   marketplaceSource: optionalNullToUndefined(z.string()),
@@ -66,15 +49,15 @@ export const TeamInstalledPluginDomainReadSchema = z.object({
     .array(z.string())
     .nullish()
     .transform((val) => val ?? []),
-  permissionsConfirmedAt: OptionalPersistedDateSchema,
+  permissionsConfirmedAt: optionalNullToUndefined(z.date()),
   installedByTmbId: optionalNullToUndefined(z.string()),
-  installedAt: OptionalPersistedDateSchema,
+  installedAt: optionalNullToUndefined(z.date()),
   updatedByTmbId: optionalNullToUndefined(z.string()),
-  updatedAt: OptionalPersistedDateSchema,
+  updatedAt: optionalNullToUndefined(z.date()),
   deletedByTmbId: optionalNullToUndefined(z.string()),
-  deletedAt: OptionalPersistedDateSchema,
-  createTime: OptionalPersistedDateSchema,
-  updateTime: OptionalPersistedDateSchema,
+  deletedAt: optionalNullToUndefined(z.date()),
+  createTime: optionalNullToUndefined(z.date()),
+  updateTime: optionalNullToUndefined(z.date()),
   installed: optionalNullToUndefined(z.boolean())
 });
 export type TeamInstalledPluginDomainDTO = z.infer<typeof TeamInstalledPluginDomainReadSchema>;
