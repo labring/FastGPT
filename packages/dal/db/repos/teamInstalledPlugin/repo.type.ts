@@ -2,29 +2,34 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import {
+  TeamInstalledPluginSchema,
   TeamPluginInstallSourceSchema,
   TeamPluginPolicyStatusSchema
 } from '@fastgpt/global/core/plugin/schema/type';
 import type { DbSession } from '../../types';
 
+export const TeamInstalledPluginPackageSourceWriteSchema =
+  TeamInstalledPluginSchema.shape.packageSource.unwrap();
+export type TeamInstalledPluginPackageSourceInput = z.input<
+  typeof TeamInstalledPluginPackageSourceWriteSchema
+>;
+
 export const TeamInstalledPluginPackageSourceReadSchema = z.object({
-  marketplaceToolId: optionalNullToUndefined(z.string()),
-  marketplaceSource: optionalNullToUndefined(z.string()),
-  downloadUrlHash: optionalNullToUndefined(z.string()),
-  uploadedFileName: optionalNullToUndefined(z.string())
+  marketplaceToolId: optionalNullToUndefined(
+    TeamInstalledPluginPackageSourceWriteSchema.shape.marketplaceToolId.unwrap()
+  ),
+  marketplaceSource: optionalNullToUndefined(
+    TeamInstalledPluginPackageSourceWriteSchema.shape.marketplaceSource.unwrap()
+  ),
+  downloadUrlHash: optionalNullToUndefined(
+    TeamInstalledPluginPackageSourceWriteSchema.shape.downloadUrlHash.unwrap()
+  ),
+  uploadedFileName: optionalNullToUndefined(
+    TeamInstalledPluginPackageSourceWriteSchema.shape.uploadedFileName.unwrap()
+  )
 });
 export type TeamInstalledPluginPackageSourceDTO = z.infer<
   typeof TeamInstalledPluginPackageSourceReadSchema
->;
-
-export const TeamInstalledPluginPackageSourceWriteSchema = z.object({
-  marketplaceToolId: z.string().optional(),
-  marketplaceSource: z.string().optional(),
-  downloadUrlHash: z.string().optional(),
-  uploadedFileName: z.string().optional()
-});
-export type TeamInstalledPluginPackageSourceInput = z.input<
-  typeof TeamInstalledPluginPackageSourceWriteSchema
 >;
 
 /**

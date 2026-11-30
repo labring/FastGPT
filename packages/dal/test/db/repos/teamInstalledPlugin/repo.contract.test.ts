@@ -694,13 +694,169 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
         expect(await repo.listByTeam({ teamId: rollbackTeamId })).toEqual([]);
       });
 
-      it('throws DbTransactionConflictError without retrying on (teamId, pluginId) unique conflict inside an active transaction', async () => {
+      it('rolls back on real replset write conflict (112) inside active tx and converges cleanly on retry', async () => {
         if (getDbRuntime().dialect !== 'mongo') {
           return;
         }
         const teamId = createEntityId();
-        const pluginId = 'tx-unique-conflict-plugin';
-        const existing = await repo.upsertInstalled({
+        const sentinelPluginId = 'tx-real-conflict-sentinel';
+        const racePluginId = 'tx-real-conflict-race';
+
+        const model = getDbRuntime().bindMongoModel<
+          TeamInstalledPluginMongoDoc,
+          Model<TeamInstalledPluginMongoDoc>
+        >(teamInstalledPluginMongoCollection);
+
+        // 1. 单个原始活跃事务内触发真实 MongoDB 副本集 112 WriteConflict 并验证服务端真实回滚：
+        //    事务内先写 sibling 行，再以旧快照读空 racePluginId；事务外提交同键后，
+        //    事务内仓储 upsertInstalled 收到真实服务端 112 冲突，中止事务后 sibling 写入完整回滚。
+        const rawSession = await model.db.startSession();
+        let rawConflictError: unknown;
+        try {
+          rawSession.startTransaction();
+          const tx = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: rawSession
+          }).session;
+
+          await repo.upsertInstalled({
+            data: {
+              teamId,
+              pluginId: sentinelPluginId,
+              version: '1.0.0',
+              installSource: TeamPluginInstallSourceEnum.upload,
+              tmbId: 'tmb-tx-sentinel'
+            },
+            tx
+          });
+
+          expect(await repo.findByTeamAndPlugin({ teamId, pluginId: racePluginId, tx })).toBeNull();
+
+          await repo.upsertInstalled({
+            data: {
+              teamId,
+              pluginId: racePluginId,
+              version: '1.0.0',
+              installSource: TeamPluginInstallSourceEnum.upload,
+              tmbId: 'tmb-outside'
+            }
+          });
+
+          try {
+            await repo.upsertInstalled({
+              data: {
+                teamId,
+                pluginId: racePluginId,
+                version: '2.0.0',
+                installSource: TeamPluginInstallSourceEnum.marketplace,
+                tmbId: 'tmb-inside'
+              },
+              tx
+            });
+          } catch (error) {
+            rawConflictError = error;
+          } finally {
+            if (rawSession.inTransaction()) {
+              await rawSession.abortTransaction();
+            }
+          }
+        } finally {
+          await rawSession.endSession();
+        }
+
+        expect(rawConflictError).toMatchObject({ code: 112 });
+        expect(await repo.findByTeamAndPlugin({ teamId, pluginId: sentinelPluginId })).toBeNull();
+        expect((await repo.findByTeamAndPlugin({ teamId, pluginId: racePluginId }))?.version).toBe(
+          '1.0.0'
+        );
+
+        // 2. 通过 runInTransaction 在真实副本集上触发 112 写冲突：首轮写入与 afterCommit 被回滚清空，
+        //    第二轮在新快照下收敛提交成功，保留外部记录原 _id 并升级到 2.0.0。
+        const retryRacePluginId = 'tx-real-conflict-retry-race';
+        let retryExternalId: string | undefined;
+        let attempts = 0;
+        const committedAttempts: number[] = [];
+
+        const converged = await runInTransaction(async (tx) => {
+          attempts += 1;
+          const attemptNo = attempts;
+          tx.afterCommit(() => {
+            committedAttempts.push(attemptNo);
+          });
+
+          await repo.upsertInstalled({
+            data: {
+              teamId,
+              pluginId: `tx-real-conflict-sentinel-attempt-${attemptNo}`,
+              version: `1.0.${attemptNo}`,
+              installSource: TeamPluginInstallSourceEnum.upload,
+              tmbId: 'tmb-tx-sentinel'
+            },
+            tx
+          });
+
+          const seen = await repo.findByTeamAndPlugin({
+            teamId,
+            pluginId: retryRacePluginId,
+            tx
+          });
+          if (attemptNo === 1) {
+            expect(seen).toBeNull();
+            const outside = await repo.upsertInstalled({
+              data: {
+                teamId,
+                pluginId: retryRacePluginId,
+                version: '1.0.0',
+                installSource: TeamPluginInstallSourceEnum.upload,
+                tmbId: 'tmb-outside'
+              }
+            });
+            retryExternalId = outside._id;
+          } else {
+            expect(seen?._id).toBe(retryExternalId);
+          }
+
+          return repo.upsertInstalled({
+            data: {
+              teamId,
+              pluginId: retryRacePluginId,
+              version: '2.0.0',
+              installSource: TeamPluginInstallSourceEnum.marketplace,
+              tmbId: 'tmb-inside'
+            },
+            tx
+          });
+        });
+
+        expect(attempts).toBe(2);
+        expect(committedAttempts).toEqual([2]);
+        expect(converged._id).toBe(retryExternalId);
+        expect(converged.version).toBe('2.0.0');
+        // 首轮冲突事务的 sentinel 已被服务端回滚，仅第二轮 sentinel 落盘。
+        expect(
+          await repo.findByTeamAndPlugin({
+            teamId,
+            pluginId: 'tx-real-conflict-sentinel-attempt-1'
+          })
+        ).toBeNull();
+        expect(
+          (
+            await repo.findByTeamAndPlugin({
+              teamId,
+              pluginId: 'tx-real-conflict-sentinel-attempt-2'
+            })
+          )?.version
+        ).toBe('1.0.2');
+      });
+
+      it('maps real Mongo (teamId, pluginId) E11000 inside active tx directly to DbTransactionConflictError without same-tx retry', async () => {
+        if (getDbRuntime().dialect !== 'mongo') {
+          return;
+        }
+        const teamId = createEntityId();
+        const pluginId = 'tx-unique-conflict-mapping-plugin';
+        await repo.upsertInstalled({
           data: {
             teamId,
             pluginId,
@@ -710,7 +866,8 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
           }
         });
 
-        // 从真实 Mongo 8 唯一索引捕获原生 E11000（携带真实 keyPattern: { teamId: 1, pluginId: 1 }），避免手造错误结构
+        // 从真实 Mongo 8 唯一索引捕获原生 E11000（携带真实 keyPattern: { teamId: 1, pluginId: 1 }），
+        // 此用例专门验证仓储在活跃事务分支捕获 E11000 后不复用已中止会话重试、直接映射为 DbTransactionConflictError。
         let realDuplicateError: unknown;
         try {
           await ctx.insertRawRow({
@@ -731,8 +888,6 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
           Model<TeamInstalledPluginMongoDoc>
         >(teamInstalledPluginMongoCollection);
 
-        // 1. 真实 Mongo 8 副本集活跃事务内命中 (teamId, pluginId) E11000：
-        //    仓储不得在活跃事务内重试，必须立即抛 DbTransactionConflictError 并回滚事务。
         const collectionUpsertSpy = vi
           .spyOn(model.collection, 'findOneAndUpdate')
           .mockRejectedValueOnce(realDuplicateError);
@@ -767,42 +922,6 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
           expect(caught.cause).toBe(realDuplicateError);
         }
         expect(singleTxCalls).toBe(1);
-        expect((await repo.findByTeamAndPlugin({ teamId, pluginId }))?.version).toBe('1.0.0');
-
-        // 2. 开启外层事务冲突重试时，runInTransaction 接住 DbTransactionConflictError 并在新事务中重试收敛成功。
-        const retrySpy = vi
-          .spyOn(model.collection, 'findOneAndUpdate')
-          .mockRejectedValueOnce(realDuplicateError);
-        let attempts = 0;
-        let retryCalls = 0;
-        const converged = await (async () => {
-          try {
-            return await runInTransaction(
-              async (tx) => {
-                attempts += 1;
-                return repo.upsertInstalled({
-                  data: {
-                    teamId,
-                    pluginId,
-                    version: '2.0.0',
-                    installSource: TeamPluginInstallSourceEnum.marketplace,
-                    tmbId: 'tmb-inside'
-                  },
-                  tx
-                });
-              },
-              { maxConflictRetries: 2 }
-            );
-          } finally {
-            retryCalls = retrySpy.mock.calls.length;
-            retrySpy.mockRestore();
-          }
-        })();
-
-        expect(attempts).toBe(2);
-        expect(retryCalls).toBe(2);
-        expect(converged._id).toBe(existing._id);
-        expect(converged.version).toBe('2.0.0');
       });
 
       it('treats ordinary non-transactional ClientSession as retryable on concurrent upsertInstalled', async () => {
