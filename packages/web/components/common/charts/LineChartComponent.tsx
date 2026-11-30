@@ -15,6 +15,7 @@ import { type NameType, type ValueType } from 'recharts/types/component/DefaultT
 import { formatNumber } from '@fastgpt/global/common/math/tools';
 import { useTranslation } from 'next-i18next';
 import QuestionTip from '../MyTooltip/QuestionTip';
+import { computeYAxisWidth } from './yAxisWidth';
 
 type LineConfig = {
   dataKey: string;
@@ -114,6 +115,20 @@ const LineChartComponent = ({
     return value.toString();
   }, []);
 
+  const effectiveYAxisFormatter = yAxisFormatter ?? formatYAxisNumber;
+
+  const resolvedYAxisWidth = useMemo(
+    () =>
+      computeYAxisWidth({
+        data,
+        dataKeys: lines.map((line) => line.dataKey),
+        formatter: effectiveYAxisFormatter,
+        allowDecimals,
+        minWidth: yAxisWidth
+      }),
+    [allowDecimals, data, effectiveYAxisFormatter, lines, yAxisWidth]
+  );
+
   // Calculate average value
   const averageValue = useMemo(() => {
     if (!showAverage || !averageKey || data.length === 0) return null;
@@ -202,9 +217,9 @@ const LineChartComponent = ({
             tickMargin={10}
             tick={{ fontSize: '12px', color: theme?.colors?.myGray['500'], fontWeight: '500' }}
             interval="preserveStartEnd"
-            tickFormatter={yAxisFormatter ?? formatYAxisNumber}
+            tickFormatter={effectiveYAxisFormatter}
             allowDecimals={allowDecimals}
-            width={yAxisWidth}
+            width={resolvedYAxisWidth}
           />
           <CartesianGrid strokeDasharray="3 3" horizontal={true} vertical={false} />
           {tooltipItems && <Tooltip content={<CustomTooltip tooltipItems={tooltipItems} />} />}

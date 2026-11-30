@@ -1318,6 +1318,8 @@
   "ops_perf_scale_chart_title": "데이터베이스 규모별 지연 (P50 / P95)",
   "ops_perf_scale_chart_sub": "규모 구간을 클릭하면 전체 필터에 적용됩니다",
   "ops_perf_reset_filter": "필터 초기화",
+  "ops_perf_embedding_title": "벡터 생성 성능",
+  "ops_perf_embedding_sub": "모델별 쿼리 임베딩 지연 시간 및 오류율 통계",
   "ops_perf_rerank_title": "검색 결과 재정렬 성능",
   "ops_perf_rerank_sub": "모델별 재정렬 지연, 후보 수 및 폴백률",
   "ops_perf_rerank_sub_synonym": "모델별 재정렬 지연, 후보 수, 동의어 패스 및 폴백률",
