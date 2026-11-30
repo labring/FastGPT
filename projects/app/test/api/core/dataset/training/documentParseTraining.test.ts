@@ -3,6 +3,7 @@ import linkHandler from '@/pages/api/core/dataset/collection/create/link';
 import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import trainingDetailHandler from '@/pages/api/core/dataset/collection/trainingDetail';
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
+import retryHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
@@ -20,9 +21,11 @@ import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { getRootUser } from '@test/datas/users';
+import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
 import { expect, it, vi } from 'vitest';
+import { openTrainingQueue } from '../../../../utils/datasetTrainingQueue';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 vi.mock('@fastgpt/service/core/dataset/collection/mq', async (importOriginal) => ({
@@ -231,6 +234,66 @@ it.skipIf(!redisUrl)(
       release.resolve();
       read.mockRestore();
       await closeRedisRuntime();
+    }
+  },
+  15_000
+);
+
+it.skipIf(!redisUrl)(
+  'picks up a parse retry in the current indexing job',
+  async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const indexing = Promise.withResolvers<void>();
+    const rawText = 'Recovered link text for the same training job.';
+    const read = vi.spyOn(datasetRead, 'readDatasetSourceRawText').mockResolvedValue({ rawText });
+    mockGetVectors.mockClear().mockImplementationOnce(async ({ inputs }) => {
+      await indexing.promise;
+      return createMockVectorsResponse(inputs.map(({ input }) => input));
+    });
+
+    try {
+      const queue = datasetTrainingMQService.getQueue();
+      await queue.pause();
+      const { root, createLink } = await createParseContext();
+      const created = await createLink();
+      expect(created.code).toBe(200);
+      const { collectionId } = created.data;
+      await MongoDatasetCollection.updateOne(
+        { _id: collectionId },
+        { $set: { 'training.parse': { status: 'error', errorMsg: 'Previous parse failed' } } }
+      );
+      expect(
+        await Call(pushHandler, {
+          auth: root,
+          body: { collectionId, data: [{ q: 'Manually appended chunk' }] }
+        })
+      ).toMatchObject({ code: 200, data: { insertLen: 1 } });
+      const jobId = await queue.getDeduplicationJobId(collectionId);
+      expect(jobId).toEqual(expect.any(String));
+      const finished = vi.fn();
+      const worker = await initDatasetTrainingWorker();
+      worker.on('completed', (job) => finished(job.id, read.mock.calls.length));
+      await queue.resume();
+
+      await vi.waitFor(() => expect(mockGetVectors).toHaveBeenCalledOnce(), { timeout: 5000 });
+      expect(read).not.toHaveBeenCalled();
+      expect(
+        await Call(retryHandler, { auth: root, body: { collectionId, dataId: collectionId } })
+      ).toMatchObject({ code: 200 });
+      expect(await queue.getDeduplicationJobId(collectionId)).toBe(jobId);
+      indexing.resolve();
+
+      await vi.waitFor(() => expect(finished).toHaveBeenCalledExactlyOnceWith(jobId, 1), {
+        timeout: 8000
+      });
+      expect(await MongoDatasetData.findOne({ collectionId, q: rawText }).lean()).toMatchObject({
+        indexes: [expect.objectContaining({ dataId: expect.any(String) })]
+      });
+      expect(mockGetVectors).toHaveBeenCalledTimes(2);
+    } finally {
+      indexing.resolve();
+      read.mockRestore();
+      await redis.close();
     }
   },
   15_000

@@ -29,6 +29,7 @@ import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
+import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { MongoUsageItem } from '@fastgpt/service/support/wallet/usage/usageItemSchema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -142,7 +143,7 @@ beforeEach(() => {
 });
 
 it.skipIf(!redisUrl)(
-  'hands a stalled rebuild to a second Redis worker and rejects the first result',
+  'resumes a stalled rebuild under a new run and preserves committed chunks',
   async () => {
     const redis = await openTrainingQueue(redisUrl);
     const redisRuntime = getRedisRuntime();
@@ -154,7 +155,11 @@ it.skipIf(!redisUrl)(
       redisRuntime,
       hookName: 'second-training-worker'
     });
-    const release = Promise.withResolvers<void>();
+    const releaseStalled = Promise.withResolvers<void>();
+    const releaseRecovery = Promise.withResolvers<void>();
+    const performance = getSystemInstanceConfig().performance.dataset;
+    const previousConcurrency = performance.documentChunkMaxProcess;
+    performance.documentChunkMaxProcess = 1;
     let processJob: Processor<DatasetTrainingJobData> | undefined;
     const queue = datasetTrainingMQService.getQueue();
     const registerFirst = vi
@@ -169,21 +174,50 @@ it.skipIf(!redisUrl)(
           skipStalledCheck: true
         });
       });
-    mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-      await release.promise;
-      return createMockVectorsResponse(inputs.map(({ input }) => input));
-    });
+    mockGetVectors
+      .mockImplementationOnce(async ({ inputs }) =>
+        createMockVectorsResponse(inputs.map(({ input }) => input))
+      )
+      .mockImplementationOnce(async ({ inputs }) => {
+        await releaseStalled.promise;
+        return createMockVectorsResponse(inputs.map(({ input }) => input));
+      })
+      .mockImplementationOnce(async ({ inputs }) => {
+        await releaseRecovery.promise;
+        return createMockVectorsResponse(inputs.map(({ input }) => input));
+      });
     mockVectorInsert
+      .mockResolvedValueOnce({ insertIds: ['committed-vector'] })
       .mockResolvedValueOnce({ insertIds: ['recovered-vector'] })
       .mockResolvedValueOnce({ insertIds: ['late-vector'] });
 
     try {
-      const { indexed, rebuild, scope } = await createRebuildContext();
+      const { rebuild, scope } = await createRebuildContext();
+      await MongoDatasetData.create({
+        ...scope,
+        q: 'A second indexed chunk',
+        indexes: [
+          {
+            type: DatasetDataIndexTypeEnum.custom,
+            text: 'Another index',
+            dataId: 'second-old-vector'
+          }
+        ],
+        indexStatus: DatasetDataIndexStatusEnum.indexed
+      });
       expect(await rebuild()).toMatchObject({ code: 200 });
       const jobId = await queue.getDeduplicationJobId(scope.collectionId);
       expect(jobId).toEqual(expect.any(String));
       const first = await initDatasetTrainingWorker();
-      await vi.waitFor(() => expect(mockGetVectors).toHaveBeenCalledOnce(), { timeout: 5000 });
+      await vi.waitFor(() => expect(mockGetVectors).toHaveBeenCalledTimes(2), { timeout: 5000 });
+      const pending = await MongoDatasetData.findOne({
+        ...scope,
+        indexStatus: DatasetDataIndexStageEnum.rebuildIndexRunning
+      }).lean();
+      if (!pending) throw new Error('Expected a rebuild chunk in progress');
+      const countCommitted = () =>
+        MongoDatasetData.countDocuments({ ...scope, 'indexes.dataId': 'committed-vector' });
+      expect(await countCommitted()).toBe(1);
       const firstRun = (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
         ?.runId;
       expect(firstRun).toEqual(expect.any(String));
@@ -196,32 +230,42 @@ it.skipIf(!redisUrl)(
         stalledInterval: 200
       });
       const stalled = vi.fn();
+      const active = vi.fn();
       second.on('stalled', stalled);
+      second.on('active', (job) => active(job.id));
+      await vi.waitFor(() => expect(mockGetVectors).toHaveBeenCalledTimes(3), { timeout: 10_000 });
+      expect(stalled).toHaveBeenCalledWith(jobId, 'active');
+      expect(active).toHaveBeenCalledExactlyOnceWith(jobId);
+      const recoveryRun = (await MongoDatasetCollection.findById(scope.collectionId).lean())
+        ?.training?.runId;
+      expect(recoveryRun).toEqual(expect.any(String));
+      expect(recoveryRun).not.toBe(firstRun);
+
+      releaseRecovery.resolve();
       await vi.waitFor(
         async () => {
-          expect(stalled).toHaveBeenCalledWith(jobId, 'active');
-          expect(await MongoDatasetData.findById(indexed._id).lean()).toMatchObject({
+          expect(await MongoDatasetData.findById(pending._id).lean()).toMatchObject({
             indexes: [{ dataId: 'recovered-vector' }]
           });
-          expect(
-            (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training?.runId
-          ).not.toBe(firstRun);
         },
         { timeout: 10_000 }
       );
-      release.resolve();
+      releaseStalled.resolve();
       await vi.waitFor(() =>
         expect(mockVectorDelete).toHaveBeenCalledWith({
           teamId: scope.teamId,
           idList: ['late-vector']
         })
       );
-      expect(mockGetVectors).toHaveBeenCalledTimes(2);
-      expect(await MongoDatasetData.findById(indexed._id).lean()).toMatchObject({
+      expect(mockGetVectors).toHaveBeenCalledTimes(3);
+      expect(await countCommitted()).toBe(1);
+      expect(await MongoDatasetData.findById(pending._id).lean()).toMatchObject({
         indexes: [{ dataId: 'recovered-vector' }]
       });
     } finally {
-      release.resolve();
+      releaseStalled.resolve();
+      releaseRecovery.resolve();
+      performance.documentChunkMaxProcess = previousConcurrency;
       registerFirst.mockRestore();
       try {
         await Promise.all([firstRuntime.close(), secondRuntime.close()]);
@@ -332,13 +376,31 @@ it.skipIf(!redisUrl)(
 );
 
 it.skipIf(!redisUrl)(
-  'rebuilds stored indexes with the new model through one document job',
+  'claims rebuild chunks in batches and rebuilds them with the new model',
   async () => {
     const redis = await openTrainingQueue(redisUrl);
+    const performance = getSystemInstanceConfig().performance.dataset;
+    const previousConcurrency = performance.documentChunkMaxProcess;
+    performance.documentChunkMaxProcess = 2;
+    const release = Promise.withResolvers<void>();
+    mockGetVectors.mockImplementation(async ({ inputs }) => {
+      await release.promise;
+      return createMockVectorsResponse(inputs.map(({ input }) => input));
+    });
 
     try {
       const { indexed, rebuild, nextModel, detail, scope } = await createRebuildContext();
+      await MongoDatasetData.insertMany(
+        ['Second index', 'Third index'].map((text) => ({
+          ...scope,
+          q: text,
+          indexes: [{ type: DatasetDataIndexTypeEnum.custom, text, dataId: `old-${text}` }],
+          indexStatus: DatasetDataIndexStatusEnum.indexed
+        }))
+      );
       expect(await rebuild()).toMatchObject({ code: 200 });
+      const before = await MongoDatasetCollection.findById(scope.collectionId).lean();
+      if (!before?.training) throw new Error('Expected a rebuild training round');
       const queue = datasetTrainingMQService.getQueue();
       expect(
         (await queue.getJobs(['waiting', 'prioritized', 'active']))
@@ -350,6 +412,25 @@ it.skipIf(!redisUrl)(
       );
 
       await initDatasetTrainingWorker();
+      await vi.waitFor(() => expect(mockGetVectors).toHaveBeenCalledTimes(2), { timeout: 5000 });
+      expect(
+        await MongoDatasetData.countDocuments({
+          ...scope,
+          indexStatus: DatasetDataIndexStageEnum.rebuildIndexRunning
+        })
+      ).toBe(2);
+      expect(
+        await MongoDatasetData.countDocuments({
+          ...scope,
+          indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
+        })
+      ).toBe(1);
+      // 第一次递增领取文档，第二次递增同时领取两块。模型结果此时还未返回。
+      expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+        training: { revision: before.training.revision + 2 }
+      });
+      release.resolve();
+
       await vi.waitFor(
         async () => {
           expect(await detail()).toMatchObject({
@@ -383,6 +464,8 @@ it.skipIf(!redisUrl)(
       expect(result?.indexes[0].dataId).not.toBe('old-vector');
       expect(await MongoUsage.countDocuments({ teamId: scope.teamId })).toBe(1);
     } finally {
+      release.resolve();
+      performance.documentChunkMaxProcess = previousConcurrency;
       await redis.close();
     }
   }

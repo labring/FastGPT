@@ -147,6 +147,7 @@ it.skipIf(!redisUrl)(
     if (vi.isMockFunction(bullMQ.getWorker)) bullMQ.getWorker.mockRestore();
     const embeddingStarted = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
+    const readQa = vi.spyOn(datasetQaTrainingService, 'list');
     mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
       embeddingStarted.resolve();
       await release.promise;
@@ -189,7 +190,12 @@ it.skipIf(!redisUrl)(
           }
         ]
       });
-      await initDatasetTrainingWorker();
+      const queue = datasetTrainingMQService.getQueue();
+      const jobId = await queue.getDeduplicationJobId(collectionId);
+      expect(jobId).toEqual(expect.any(String));
+      const finished = vi.fn();
+      const worker = await initDatasetTrainingWorker();
+      worker.on('completed', (job) => finished(job.id));
       await embeddingStarted.promise;
       expect(
         await Call(retryHandler, {
@@ -199,7 +205,6 @@ it.skipIf(!redisUrl)(
       ).toMatchObject({ code: 200 });
       release.resolve();
 
-      const queue = datasetTrainingMQService.getQueue();
       await vi.waitFor(
         async () => {
           const rows = await MongoDatasetData.find({ collectionId }).lean();
@@ -215,12 +220,17 @@ it.skipIf(!redisUrl)(
             status: 'error'
           });
           expect(generateQa).toHaveBeenCalledTimes(1);
+          expect(finished).toHaveBeenCalledExactlyOnceWith(jobId);
+          expect(readQa).toHaveBeenCalledWith(
+            expect.objectContaining({ collectionId, status: 'active', limit: 128 })
+          );
           expect((await queue.getDeduplicationJobId(collectionId)) ?? undefined).toBeUndefined();
         },
         { timeout: 8000 }
       );
     } finally {
       release.resolve();
+      readQa.mockRestore();
       await closeRedisRuntime();
     }
   },

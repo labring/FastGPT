@@ -1,5 +1,6 @@
 import { bullMQ } from '../binding';
 import { QueueNames } from '../names';
+import { fastExponentialBackoff } from '../options';
 import type { Processor, Queue, Worker } from '../types';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 
@@ -7,10 +8,10 @@ export type DatasetTrainingJobData = { collectionId: string };
 
 const getQueue = (): Queue<DatasetTrainingJobData> =>
   bullMQ.getQueue<DatasetTrainingJobData>(QueueNames.datasetTraining, {
-    defaultJobOptions: { attempts: 1, removeOnComplete: true }
+    defaultJobOptions: { attempts: 3, backoff: fastExponentialBackoff, removeOnComplete: true }
   });
 
-/** 文档尚有非终态 Job 时始终合并投递。续跑由业务层在 Job 完成后决定。 */
+/** 文档尚有非终态 Job 时合并投递，Job 完成后的漏投由业务回查补齐。 */
 const enqueueBatch = (collectionIds: string[]) =>
   getQueue().addBulk(
     collectionIds.map((id) => {

@@ -13,7 +13,7 @@ export const getMongoTrainingRunMatch = ({ collectionId, runId }: DatasetTrainin
   'training.runId': runId
 });
 
-/** 领取新切片，同时清空之前的处理中标记。 */
+/** 领取本次 Job 的执行权，同时清空上次执行的处理中标记。 */
 export const claimDatasetTrainingRun = async (
   { collectionId, runId }: DatasetTrainingRun,
   tx?: DbSession
@@ -41,7 +41,7 @@ export const lockDatasetTrainingRun = async (
     )
   ).matchedCount > 0;
 
-/** 标记当前切片实际开始处理的阶段。 */
+/** 标记当前执行实际开始处理的阶段。 */
 export const markDatasetTrainingItemRunning = async (
   { run, itemId, stage }: { run: DatasetTrainingRun; itemId: string; stage: TrainingModeEnum },
   tx?: DbSession
@@ -54,7 +54,7 @@ export const markDatasetTrainingItemRunning = async (
     )
   ).matchedCount > 0;
 
-/** 清理当前切片的单项进度，或在切片结束时一起释放所有权。 */
+/** 清理当前执行的单项进度，或在 Job 退出时一起释放所有权。 */
 export const clearDatasetTrainingProgress = async (
   { run, itemId }: { run: DatasetTrainingRun; itemId?: string },
   tx?: DbSession
@@ -70,7 +70,7 @@ export const clearDatasetTrainingProgress = async (
   );
 };
 
-/** 欠费暂停时释放切片及进度，后续恢复会重新领取。 */
+/** 欠费暂停时释放执行权及进度，后续恢复会重新领取。 */
 export const pauseDatasetTrainingRun = async (
   run: DatasetTrainingRun,
   tx?: DbSession

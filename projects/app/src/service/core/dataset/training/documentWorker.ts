@@ -84,7 +84,7 @@ import { getIndexTrainingBaseIndexes } from '@/service/core/dataset/queues/index
 import { pushGenerateVectorUsage } from '@/service/support/wallet/usage/push';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.EMBEDDING);
-const maxItemsPerJob = 128;
+const trainingPageSize = 128;
 
 class DocumentTrainingRunLostError extends Error {}
 class DocumentTrainingCommitError extends Error {}
@@ -224,9 +224,10 @@ type DocumentTrainingContext = {
   teamId: string;
   usageId: string;
   documentChunkMaxProcess: number;
+  pendingProgressCleanup: Set<string>;
 };
 
-/** 一次 Job 先解析、再处理有限 QA 和索引工作，提交只接受当前 runId。 */
+/** 同一 Job 逐轮处理解析、QA 和索引，直到工作清空或需要释放槽位。 */
 async function processDatasetTraining(collectionId: string) {
   const runId = randomUUID();
   const ownership = { collectionId, runId };
@@ -250,12 +251,30 @@ async function processDatasetTraining(collectionId: string) {
       ownership,
       teamId: String(collection.teamId),
       usageId: collection.training.usageId,
-      documentChunkMaxProcess: getSystemInstanceConfig().performance.dataset.documentChunkMaxProcess
+      documentChunkMaxProcess:
+        getSystemInstanceConfig().performance.dataset.documentChunkMaxProcess,
+      pendingProgressCleanup: new Set()
     };
 
-    if (!(await processParse(context))) return;
-    const remainingBudget = await processQa(context);
-    if (remainingBudget > 0) await processIndexes(context, remainingBudget);
+    for (;;) {
+      // 解析和 QA 可能在执行期间被重新激活，每轮都从主库按可执行状态读取。
+      const current = await MongoDatasetCollection.findOne(getMongoTrainingRunMatch(ownership), {
+        'training.parse.status': 1
+      })
+        .read('primary')
+        .lean();
+      if (!current) return;
+      const hasParse = current.training?.parse?.status === 'active';
+      if (hasParse) {
+        if (!(await processParse(context))) return;
+        await clearBatchProgress(context);
+      }
+
+      const qa = await processQa(context);
+      if (qa === 'stopped') return;
+      const indexes = await processIndexes(context);
+      if (indexes === 'stopped' || (!hasParse && qa === 'empty' && indexes === 'empty')) return;
+    }
   } finally {
     await clearDatasetTrainingProgress({ run: ownership }).catch((error) => {
       logger.error('Failed to clear document training progress', { collectionId, runId, error });
@@ -266,11 +285,10 @@ async function processDatasetTraining(collectionId: string) {
 /** 解析文件并写入下游待办，解析失败后仍可继续处理独立追加的分块。 */
 async function processParse(context: DocumentTrainingContext) {
   const { collection, dataset, scope, ownership, teamId, usageId } = context;
-  if (collection.training?.parse?.status !== 'active') return true;
   if (!(await canStartWork(context))) return false;
   const tmbId = String(collection.tmbId);
   const parseMatch = { ...getMongoTrainingRunMatch(ownership), 'training.parse.status': 'active' };
-  const prepared = await runItem(ownership, {
+  const prepared = await runItem(context, {
     stage: TrainingModeEnum.parse,
     itemId: ownership.collectionId,
     run: () => prepareDatasetCollectionParse({ collection, dataset, teamId, tmbId, usageId }),
@@ -350,10 +368,10 @@ async function processQa(context: DocumentTrainingContext) {
     collectionId: String(scope.collectionId),
     status: 'active',
     sort: 'chunkOrder',
-    limit: maxItemsPerJob
+    limit: trainingPageSize
   });
   const processItem = async (item: (typeof qaItems)[number]) => {
-    const generated = await runItem(ownership, {
+    const generated = await runItem(context, {
       stage: TrainingModeEnum.qa,
       itemId: String(item._id),
       run: async () => {
@@ -422,12 +440,11 @@ async function processQa(context: DocumentTrainingContext) {
     }
   };
 
-  const qaFinished = await processItems(context, { items: qaItems, processItem });
-  return qaFinished ? maxItemsPerJob - qaItems.length : 0;
+  return processItems(context, { items: qaItems, processItem });
 }
 
-/** 在剩余额度内完成分块增强、首次索引或重建。 */
-async function processIndexes(context: DocumentTrainingContext, remainingBudget: number) {
+/** 处理一页分块增强、首次索引或重建。 */
+async function processIndexes(context: DocumentTrainingContext) {
   const { collection, dataset, scope, ownership, teamId, usageId } = context;
   const pendingIndex = getRunnableIndexWork(scope);
 
@@ -443,12 +460,61 @@ async function processIndexes(context: DocumentTrainingContext, remainingBudget:
     trainingIndexSize: 1
   } as const;
 
-  // 索引与 QA 共享切片预算。新建 QA 子块已提交，可以马上进入索引。
+  // QA 新建的子块可在本轮进入索引。按可执行状态读取，沿用现有状态索引满足 limit。
   const indexItems = await MongoDatasetData.find(pendingIndex, itemProjection)
     .read('primary')
-    .sort({ _id: 1 })
-    .limit(remainingBudget)
+    .limit(trainingPageSize)
     .lean();
+
+  /** 批量领取即将并发执行的重建分块，回读事务内仍可执行的运行态记录。 */
+  const claimRebuildBatch = async (batch: typeof indexItems) => {
+    const claims = [
+      {
+        pending: DatasetDataIndexStageEnum.rebuildIndexPending,
+        running: DatasetDataIndexStageEnum.rebuildIndexRunning
+      },
+      {
+        pending: DatasetDataIndexStageEnum.rebuildSynonymPending,
+        running: DatasetDataIndexStageEnum.rebuildSynonymRunning
+      }
+    ].flatMap(({ pending, running }) => {
+      const ids = batch.filter(({ indexStatus }) => indexStatus === pending).map(({ _id }) => _id);
+      return ids.length ? [{ pending, running, ids }] : [];
+    });
+    if (!claims.length) return batch;
+
+    const claimed = await writeWhileOwned(ownership, async (session) => {
+      await MongoDatasetData.bulkWrite(
+        claims.map(({ pending, running, ids }) => ({
+          updateMany: {
+            filter: { ...pendingIndex, _id: { $in: ids }, indexStatus: pending },
+            update: { $set: { indexStatus: running } }
+          }
+        })),
+        { session }
+      );
+      return MongoDatasetData.find(
+        {
+          ...pendingIndex,
+          $or: claims.map(({ running, ids }) => ({ _id: { $in: ids }, indexStatus: running }))
+        },
+        itemProjection
+      )
+        .session(session)
+        .lean();
+    });
+    if (!claimed) return [];
+
+    const pendingIds = new Set(claims.flatMap(({ ids }) => ids.map(String)));
+    const claimedById = new Map(claimed.map((item) => [String(item._id), item]));
+    return batch.flatMap((item) => {
+      const id = String(item._id);
+      if (!pendingIds.has(id)) return [item];
+      const claimedItem = claimedById.get(id);
+      return claimedItem ? [claimedItem] : [];
+    });
+  };
+
   const processIndexItem = async (item: (typeof indexItems)[number]) => {
     // 同一分块可连续完成图片、自动增强后再写索引，只占本轮一个分块名额。
     while (
@@ -456,7 +522,7 @@ async function processIndexes(context: DocumentTrainingContext, remainingBudget:
       item.indexStatus !== DatasetDataIndexStageEnum.index
     ) {
       const stage = item.indexStatus;
-      const result = await runItem<AdminDatasetTrainingEnhanceResponse>(ownership, {
+      const result = await runItem<AdminDatasetTrainingEnhanceResponse>(context, {
         stage: TrainingModeEnum[stage],
         itemId: String(item._id),
         run: async () => {
@@ -544,35 +610,11 @@ async function processIndexes(context: DocumentTrainingContext, remainingBudget:
       Object.assign(item, patch);
     }
 
-    const nextStatus = {
-      [DatasetDataIndexStageEnum.rebuildIndexPending]:
-        DatasetDataIndexStageEnum.rebuildIndexRunning,
-      [DatasetDataIndexStageEnum.rebuildSynonymPending]:
-        DatasetDataIndexStageEnum.rebuildSynonymRunning
-    };
-    const previousStatus = item.indexStatus;
-    if (
-      previousStatus === DatasetDataIndexStageEnum.rebuildIndexPending ||
-      previousStatus === DatasetDataIndexStageEnum.rebuildSynonymPending
-    ) {
-      const running = nextStatus[previousStatus];
-      const claimed = await writeWhileOwned(ownership, async (session) => {
-        const { matchedCount } = await MongoDatasetData.updateOne(
-          { ...pendingIndex, _id: item._id, indexStatus: previousStatus },
-          { $set: { indexStatus: running } },
-          { session }
-        );
-        return matchedCount > 0;
-      });
-      if (!claimed) return;
-      item.indexStatus = running;
-    }
-
     const status = item.indexStatus;
     const diffSynonym = isDatasetDataSynonymRebuild(status);
     const rebuildModel = isDatasetDataModelRebuild(status);
     const itemMatch = { ...pendingIndex, _id: item._id, indexStatus: status };
-    const indexed = await runItem(ownership, {
+    const indexed = await runItem(context, {
       stage: diffSynonym
         ? TrainingModeEnum.rebuildSynonym
         : rebuildModel
@@ -644,32 +686,59 @@ async function processIndexes(context: DocumentTrainingContext, remainingBudget:
     }
   };
 
-  await processItems(context, { items: indexItems, processItem: processIndexItem });
+  const result = await processItems(context, {
+    items: indexItems,
+    prepareBatch: claimRebuildBatch,
+    processItem: processIndexItem
+  });
   if (indexItems.some(({ indexStatus }) => isDatasetDataSynonymRebuild(indexStatus))) {
     await cleanupUnusedDatasetSynonymMappings({ teamId, datasetId: String(scope.datasetId) });
   }
+  return result;
 }
 
 async function processItems<T>(
   context: DocumentTrainingContext,
-  { items, processItem }: { items: T[]; processItem: (item: T) => Promise<void> }
+  {
+    items,
+    prepareBatch,
+    processItem
+  }: {
+    items: T[];
+    prepareBatch?: (items: T[]) => Promise<T[]>;
+    processItem: (item: T) => Promise<void>;
+  }
 ) {
   const { documentChunkMaxProcess } = context;
+  if (!items.length) return 'empty';
   for (let start = 0; start < items.length; start += documentChunkMaxProcess) {
-    if (!(await canStartWork(context))) return false;
-    // 等待已经开始的调用返回再让 BullMQ 归还槽位。
+    if (!(await canStartWork(context))) return 'stopped';
     const batch = items.slice(start, start + documentChunkMaxProcess);
-    const results = await Promise.allSettled(batch.map(processItem));
+    const ready = prepareBatch ? await prepareBatch(batch) : batch;
+    // 等待已经开始的调用返回再让 BullMQ 归还槽位。
+    const results = await Promise.allSettled(ready.map(processItem));
     for (const result of results) {
       if (result.status === 'rejected') throw result.reason;
     }
+    await clearBatchProgress(context);
   }
-  return true;
+  return 'processed';
+}
+
+/** 只补清此前未能移除的标记，写入仍受当前 runId 保护。 */
+async function clearBatchProgress({ ownership, pendingProgressCleanup }: DocumentTrainingContext) {
+  if (!pendingProgressCleanup.size) return;
+  await Promise.all(
+    Array.from(pendingProgressCleanup, (itemId) =>
+      clearDatasetTrainingProgress({ run: ownership, itemId })
+    )
+  );
+  pendingProgressCleanup.clear();
 }
 
 /** 处理单项业务重试、失败标记与欠费暂停。 */
 async function runItem<T>(
-  ownership: DatasetTrainingRun,
+  { ownership, pendingProgressCleanup }: DocumentTrainingContext,
   {
     stage,
     itemId,
@@ -699,10 +768,11 @@ async function runItem<T>(
     return await runWithRetries();
   } finally {
     if (trackProgress) {
-      // 进度清理失败仍须返回已提交结果，切片收尾或接管会清空本次标记。
-      await clearDatasetTrainingProgress({ run: ownership, itemId }).catch((error) =>
-        logger.error('Failed to clear training item progress', { collectionId, itemId, error })
-      );
+      // 单项清理失败时继续提交结果，并在当前并发组结束后补清标记。
+      await clearDatasetTrainingProgress({ run: ownership, itemId }).catch((error) => {
+        pendingProgressCleanup.add(itemId);
+        logger.error('Failed to clear training item progress', { collectionId, itemId, error });
+      });
     }
   }
 
@@ -721,7 +791,7 @@ async function runItem<T>(
           });
           return;
         }
-        // MongoDB / 全文索引故障由对账重投，业务调用重试耗尽才标记该条分块错误。
+        // 提交故障触发 Job 退避重试，业务调用重试耗尽才标记该条分块错误。
         if (error instanceof DocumentTrainingCommitError) throw error.cause;
         const quotaError = getDatasetParseQuotaErrorCode(error);
         if (quotaError === TeamErrEnum.aiPointsNotEnough) {
@@ -760,21 +830,21 @@ async function canStartWork({ ownership, teamId }: DocumentTrainingContext) {
   if (!(await stillOwnsRun(ownership))) return false;
   try {
     await checkTeamAIPoints(teamId);
-    return true;
   } catch (error) {
     if (error !== TeamErrEnum.aiPointsNotEnough) throw error;
     await pauseDatasetTrainingRun(ownership);
     return false;
   }
+  return !(await datasetTrainingMQService.getQueue().isPaused());
 }
 
 function stillOwnsRun(ownership: DatasetTrainingRun) {
   return MongoDatasetCollection.exists(getMongoTrainingRunMatch(ownership)).read('primary');
 }
 
-function writeWhileOwned(
+function writeWhileOwned<T>(
   ownership: DatasetTrainingRun,
-  write: (session: ClientSession) => Promise<boolean>
+  write: (session: ClientSession) => Promise<T>
 ) {
   return mongoSessionRun(async (session) => {
     // 和追加、暂停、重新领取争用同一集合写锁，旧 Worker 不能提交任何子记录。

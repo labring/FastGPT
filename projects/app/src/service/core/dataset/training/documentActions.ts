@@ -303,7 +303,7 @@ export const retryDatasetDocumentTrainingWork = async ({
   await enqueueDatasetTrainingBatch({ teamId, collectionIds: enqueueIds });
 };
 
-/** 取消一项文档工作并使正在执行的切片失去提交权，首次索引取消时仍保留分块。 */
+/** 取消一项文档工作并使当前 Job 失去提交权，首次索引取消时仍保留分块。 */
 export const cancelDocumentTrainingTask = async (
   { scope, taskId }: { scope: TrainingScope; taskId: string },
   tx?: DbSession
