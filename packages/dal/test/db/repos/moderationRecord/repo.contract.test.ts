@@ -851,10 +851,9 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
         }))
       );
 
-      // 捕获仓储实际发出的 filter、projection、sort/skip/limit，直接拿该真实查询参数检查执行计划
+      // 保留 model.find 原实现捕获真实带类型的 Mongoose Query，直接对其副本执行 explain('executionStats') 验证投影与排序计划
       const repo = injectRepo(ModerationRecordRepoToken);
       const model = harness.getModel(moderationRecordMongoCollection);
-      const originalFind = model.find.bind(model);
       const expectedPlans = [
         { filter: {}, expectedIndex: 'fg_mod_rec_ctime_id' },
         { filter: { teamId: 'team-3' }, expectedIndex: 'fg_mod_rec_team_ctime_id' },
@@ -867,31 +866,25 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
       ] as const;
 
       for (const { filter, expectedIndex } of expectedPlans) {
-        let capturedQuery:
-          | {
-              match: Record<string, unknown>;
-              projection: Record<string, unknown>;
-              options: Record<string, unknown>;
-            }
-          | undefined;
-        const findSpy = vi.spyOn(model, 'find').mockImplementation((...args: unknown[]) => {
-          capturedQuery = {
-            match: (args[0] ?? {}) as Record<string, unknown>,
-            projection: (args[1] ?? {}) as Record<string, unknown>,
-            options: (args[2] ?? {}) as Record<string, unknown>
-          };
-          return originalFind(...(args as Parameters<typeof originalFind>));
-        });
+        const findSpy = vi.spyOn(model, 'find');
+        let capturedQuery: ReturnType<typeof model.find> | undefined;
 
         try {
           await repo.findPage({ filter, offset: 0, limit: 20 });
+          const firstResult = findSpy.mock.results[0];
+          if (firstResult?.type === 'return') {
+            capturedQuery = firstResult.value;
+          }
         } finally {
           findSpy.mockRestore();
         }
 
         expect(capturedQuery).toBeDefined();
-        expect(capturedQuery?.options.sort).toEqual({ createTime: -1, _id: -1 });
-        expect(capturedQuery?.projection).toMatchObject({
+        if (capturedQuery === undefined) {
+          throw new Error('Expected model.find to return a Query');
+        }
+        expect(capturedQuery.getOptions().sort).toEqual({ createTime: -1, _id: -1 });
+        expect(capturedQuery.projection()).toMatchObject({
           _id: 1,
           content: 1,
           hits: 1,
@@ -899,12 +892,7 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
         });
 
         const explain = ExplainStatsSchema.parse(
-          await collection
-            .find(capturedQuery!.match, { projection: capturedQuery!.projection })
-            .sort(capturedQuery!.options.sort as Record<string, 1 | -1>)
-            .skip(Number(capturedQuery!.options.skip ?? 0))
-            .limit(Number(capturedQuery!.options.limit ?? 20))
-            .explain('executionStats')
+          await capturedQuery.clone().explain('executionStats')
         );
         const stagesUsed = collectWinningPlanStages(explain);
         expect(stagesUsed.some((stage) => stage.stage === 'SORT')).toBe(false);
