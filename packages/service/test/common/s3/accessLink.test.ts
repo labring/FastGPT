@@ -27,15 +27,18 @@ const loadAccessLinkModules = async (
   vi.stubEnv('FE_DOMAIN', 'https://ignored-legacy.test');
   vi.stubEnv('NEXT_PUBLIC_BASE_URL', env.nextPublicBaseUrl ?? '/fastgpt');
 
-  const [accessLink, downloadAliasSchema, uploadSessionSchema] = await Promise.all([
-    import('@fastgpt/service/common/s3/accessLink'),
-    import('@fastgpt/service/common/s3/accessLink/downloadAlias/schema'),
-    import('@fastgpt/service/common/s3/accessLink/uploadSession/schema')
-  ]);
+  const [accessLink, downloadAliasServiceMod, downloadAliasStoreMod, uploadSessionSchema] =
+    await Promise.all([
+      import('@fastgpt/service/common/s3/accessLink'),
+      import('@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService'),
+      import('@fastgpt/service/common/s3/accessLink/downloadAlias/store'),
+      import('@fastgpt/service/common/s3/accessLink/uploadSession/schema')
+    ]);
 
   return {
     ...accessLink,
-    MongoS3DownloadAlias: downloadAliasSchema.MongoS3DownloadAlias,
+    s3DownloadAliasService: downloadAliasServiceMod.s3DownloadAliasService,
+    s3DownloadAliasStore: downloadAliasStoreMod.s3DownloadAliasStore,
     MongoS3UploadSession: uploadSessionSchema.MongoS3UploadSession
   };
 };
@@ -92,7 +95,7 @@ describe('s3 access link', () => {
       parseSignedS3DownloadAlias,
       verifyS3DownloadAccess,
       revokeS3DownloadAlias,
-      MongoS3DownloadAlias
+      s3DownloadAliasService
     } = await loadAccessLinkModules();
     const params = {
       bucketName: 'fastgpt-private',
@@ -111,7 +114,10 @@ describe('s3 access link', () => {
     );
     expect(firstUrl).not.toContain(params.objectKey);
 
-    const aliases = await MongoS3DownloadAlias.find({}).lean();
+    const aliases = await s3DownloadAliasService.findByObject({
+      bucketName: params.bucketName,
+      objectKey: params.objectKey
+    });
     expect(aliases).toHaveLength(1);
     expect(aliases[0]?.bucketName).toBe(params.bucketName);
     expect(aliases[0]?.objectKey).toBe(params.objectKey);
@@ -130,13 +136,17 @@ describe('s3 access link', () => {
     const { aliasId } = parseSignedS3DownloadAlias(signedAlias);
     await revokeS3DownloadAlias(aliasId);
 
+    const revokedAlias = await s3DownloadAliasService.findByAliasId({ aliasId });
+    expect(revokedAlias?.disabledAt).toBeInstanceOf(Date);
+
     await expect(verifyS3DownloadAccess(signedAlias)).rejects.toThrow('DownloadAliasRevoked');
   });
 
-  it('uses one Mongo batch lookup and insert for unique download aliases', async () => {
-    const { createS3DownloadAccessUrls, MongoS3DownloadAlias } = await loadAccessLinkModules();
-    const findSpy = vi.spyOn(MongoS3DownloadAlias, 'find');
-    const insertManySpy = vi.spyOn(MongoS3DownloadAlias, 'insertMany');
+  it('uses one batch lookup and insert on s3DownloadAliasStore for unique download aliases', async () => {
+    const { createS3DownloadAccessUrls, s3DownloadAliasStore, s3DownloadAliasService } =
+      await loadAccessLinkModules();
+    const findByAliasKeysSpy = vi.spyOn(s3DownloadAliasStore, 'findByAliasKeys');
+    const createManySpy = vi.spyOn(s3DownloadAliasStore, 'createMany');
     const firstParams = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/batch-first.png',
@@ -152,26 +162,33 @@ describe('s3 access link', () => {
 
     expect(urls).toHaveLength(3);
     expect(urls[0]).toBe(urls[2]);
-    expect(findSpy).toHaveBeenCalledTimes(1);
-    expect(findSpy).toHaveBeenCalledWith({
-      aliasKey: {
-        $in: expect.arrayContaining([expect.any(String), expect.any(String)])
-      }
-    });
-    expect(insertManySpy).toHaveBeenCalledTimes(1);
-    expect(insertManySpy.mock.calls[0]?.[0]).toHaveLength(2);
-    expect(insertManySpy.mock.calls[0]?.[1]).toEqual({ ordered: false });
+    expect(findByAliasKeysSpy).toHaveBeenCalledTimes(1);
+    expect(findByAliasKeysSpy).toHaveBeenCalledWith([expect.any(String), expect.any(String)]);
+    expect(createManySpy).toHaveBeenCalledTimes(1);
+    expect(createManySpy.mock.calls[0]?.[0]).toHaveLength(2);
+    expect(
+      await s3DownloadAliasService.findByObject({
+        bucketName: firstParams.bucketName,
+        objectKey: firstParams.objectKey
+      })
+    ).toHaveLength(1);
+    expect(
+      await s3DownloadAliasService.findByObject({
+        bucketName: secondParams.bucketName,
+        objectKey: secondParams.objectKey
+      })
+    ).toHaveLength(1);
   });
 
-  it('uses one Mongo bulk write when a batch of reused aliases needs lease renewal', async () => {
-    const { createS3DownloadAccessUrls, MongoS3DownloadAlias } = await loadAccessLinkModules();
+  it('uses one batch touchLeases call on s3DownloadAliasStore when a batch of reused aliases needs lease renewal', async () => {
+    const { createS3DownloadAccessUrls, s3DownloadAliasStore } = await loadAccessLinkModules();
     const params = ['first', 'second'].map((name) => ({
       bucketName: 'fastgpt-private',
       objectKey: `dataset/team-1/renew-${name}.png`,
       expiredTime: getFutureDate(10)
     }));
     await createS3DownloadAccessUrls(params);
-    const bulkWriteSpy = vi.spyOn(MongoS3DownloadAlias, 'bulkWrite');
+    const touchLeasesSpy = vi.spyOn(s3DownloadAliasStore, 'touchLeases');
 
     await createS3DownloadAccessUrls(
       params.map((item) => ({
@@ -180,9 +197,8 @@ describe('s3 access link', () => {
       }))
     );
 
-    expect(bulkWriteSpy).toHaveBeenCalledTimes(1);
-    expect(bulkWriteSpy.mock.calls[0]?.[0]).toHaveLength(2);
-    expect(bulkWriteSpy.mock.calls[0]?.[1]).toEqual({ ordered: false });
+    expect(touchLeasesSpy).toHaveBeenCalledTimes(1);
+    expect(touchLeasesSpy.mock.calls[0]?.[0]).toHaveLength(2);
   });
 
   it('uses public download URL prefix without changing upload URLs', async () => {
@@ -190,7 +206,7 @@ describe('s3 access link', () => {
       createS3DownloadAccessUrl,
       createS3UploadAccessUrl,
       verifyS3DownloadAccess,
-      MongoS3DownloadAlias
+      s3DownloadAliasService
     } = await loadAccessLinkModules({
       fileDomain: 'https://app.example.com/',
       fileDownloadPublicUrlPrefix: 'https://files.example.com/'
@@ -228,7 +244,10 @@ describe('s3 access link', () => {
       objectKey: downloadParams.objectKey
     });
 
-    const aliases = await MongoS3DownloadAlias.find({ objectKey: downloadParams.objectKey }).lean();
+    const aliases = await s3DownloadAliasService.findByObject({
+      bucketName: downloadParams.bucketName,
+      objectKey: downloadParams.objectKey
+    });
     expect(aliases).toHaveLength(1);
   });
 
@@ -251,7 +270,7 @@ describe('s3 access link', () => {
   });
 
   it('extends download alias purgeAt without creating another alias document', async () => {
-    const { createS3DownloadAccessUrl, MongoS3DownloadAlias } = await loadAccessLinkModules();
+    const { createS3DownloadAccessUrl, s3DownloadAliasService } = await loadAccessLinkModules();
     const params = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/long-lived.png',
@@ -262,13 +281,20 @@ describe('s3 access link', () => {
       ...params,
       expiredTime: getFutureDate(10)
     });
-    const firstAlias = await MongoS3DownloadAlias.findOne({ objectKey: params.objectKey }).lean();
+    const [firstAlias] = await s3DownloadAliasService.findByObject({
+      bucketName: params.bucketName,
+      objectKey: params.objectKey
+    });
+    expect(firstAlias).toBeDefined();
 
     await createS3DownloadAccessUrl({
       ...params,
       expiredTime: getFutureDate(60 * 48)
     });
-    const aliases = await MongoS3DownloadAlias.find({ objectKey: params.objectKey }).lean();
+    const aliases = await s3DownloadAliasService.findByObject({
+      bucketName: params.bucketName,
+      objectKey: params.objectKey
+    });
 
     expect(aliases).toHaveLength(1);
     expect(aliases[0]?.purgeAt.getTime()).toBeGreaterThan(firstAlias?.purgeAt.getTime() || 0);

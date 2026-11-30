@@ -4,7 +4,7 @@ import {
 } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVitestStorageMock } from '@fastgpt-sdk/storage';
-import { MongoS3DownloadAlias } from '@fastgpt/service/common/s3/accessLink/downloadAlias/schema';
+import { s3DownloadAliasService } from '@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService';
 
 const originalEnv = {
   STORAGE_VENDOR: process.env.STORAGE_VENDOR,
@@ -228,9 +228,13 @@ describe('s3 storage constants', () => {
 
     await bucket.createExternalUrl({ key });
 
-    await expect(MongoS3DownloadAlias.findOne({ objectKey: key }).lean()).resolves.toMatchObject({
-      filename: '文档.docx'
-    });
+    await expect(
+      s3DownloadAliasService.findByObject({ bucketName: 'fastgpt-private', objectKey: key })
+    ).resolves.toEqual([
+      expect.objectContaining({
+        filename: '文档.docx'
+      })
+    ]);
   });
 
   it('returns short download links by default even when an external endpoint is configured', async () => {

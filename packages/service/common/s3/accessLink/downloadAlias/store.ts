@@ -1,94 +1,66 @@
 import {
   S3AccessLinkErrCode,
   S3AccessLinkError,
+  type S3DownloadAliasRecord,
   type S3DownloadAliasStore
 } from '@fastgpt-sdk/storage';
-import { MongoS3DownloadAlias } from './schema';
-import type { S3DownloadAliasType } from '../type';
+import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import type { S3DownloadAliasDomainDTO } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo.type';
+import { s3DownloadAliasService, type S3DownloadAliasService } from './aliasService';
 
-const isMongoDuplicateKeyError = (error: unknown) =>
-  !!error && typeof error === 'object' && 'code' in error && error.code === 11000;
+const toAliasRecord = (dto: S3DownloadAliasDomainDTO): S3DownloadAliasRecord => ({
+  aliasId: dto.aliasId,
+  aliasKey: dto.aliasKey,
+  bucketName: dto.bucketName,
+  objectKey: dto.objectKey,
+  ...(dto.filename !== undefined ? { filename: dto.filename } : {}),
+  ...(dto.responseContentType !== undefined
+    ? { responseContentType: dto.responseContentType }
+    : {}),
+  createTime: dto.createTime,
+  updateTime: dto.updateTime,
+  lastIssuedAt: dto.lastIssuedAt,
+  purgeAt: dto.purgeAt,
+  ...(dto.disabledAt !== undefined ? { disabledAt: dto.disabledAt } : {})
+});
 
-const toAliasRecord = (record: S3DownloadAliasType) => record;
-
-export const mongoS3DownloadAliasStore: S3DownloadAliasStore = {
+/** 构建基于 `S3DownloadAliasService` 的 SDK `S3DownloadAliasStore` 适配器。 */
+export const createS3DownloadAliasStore = (
+  service: S3DownloadAliasService = s3DownloadAliasService
+): S3DownloadAliasStore => ({
   findByAliasKeys: async (aliasKeys) => {
-    if (aliasKeys.length === 0) return [];
-
-    const records = await MongoS3DownloadAlias.find({ aliasKey: { $in: aliasKeys } }).lean();
+    const records = await service.findByAliasKeys({ aliasKeys });
     return records.map(toAliasRecord);
   },
   findByAliasId: async (aliasId) => {
-    const record = await MongoS3DownloadAlias.findOne({ aliasId }).lean();
+    const record = await service.findByAliasId({ aliasId });
     return record ? toAliasRecord(record) : null;
   },
   createMany: async (records) => {
     if (records.length === 0) return [];
 
     try {
-      const now = new Date();
-      const created = await MongoS3DownloadAlias.insertMany(
-        records.map((record) => ({
-          ...record,
-          createTime: record.createTime ?? now,
-          updateTime: record.updateTime ?? now
-        })),
-        { ordered: false }
-      );
-
-      return created.map((item) => toAliasRecord(item.toObject() as S3DownloadAliasType));
+      const created = await service.createMany({ items: records });
+      return created.map(toAliasRecord);
     } catch (error) {
-      if (isMongoDuplicateKeyError(error)) {
+      if (error instanceof DbUniqueConflictError) {
         throw new S3AccessLinkError(S3AccessLinkErrCode.duplicateAliasKey, { cause: error });
       }
-
       throw error;
     }
   },
   touchLeases: async (params) => {
-    if (params.length === 0) return;
-
-    await MongoS3DownloadAlias.bulkWrite(
-      params.map(({ aliasId, purgeAt, lastIssuedAt }) => ({
-        updateOne: {
-          filter: { aliasId },
-          update: {
-            $set: {
-              updateTime: lastIssuedAt,
-              lastIssuedAt
-            },
-            $max: {
-              purgeAt
-            }
-          }
-        }
-      })),
-      { ordered: false }
-    );
+    await service.touchLeases({ items: params });
   },
   disableByAliasId: async ({ aliasId, disabledAt }) => {
-    await MongoS3DownloadAlias.updateOne(
-      { aliasId },
-      {
-        $set: {
-          disabledAt,
-          updateTime: disabledAt
-        }
-      }
-    );
+    await service.disableByAliasId({ aliasId, disabledAt });
   },
   deleteByObject: async ({ bucketName, objectKey }) => {
-    await MongoS3DownloadAlias.deleteMany({
-      bucketName,
-      objectKey
-    });
+    await service.deleteByObject({ bucketName, objectKey });
   },
   deleteByObjects: async ({ bucketName, objectKeys }) => {
-    if (objectKeys.length === 0) return;
-
-    await MongoS3DownloadAlias.deleteMany({
-      bucketName,
-      objectKey: { $in: objectKeys }
-    });
+    await service.deleteByObjects({ bucketName, objectKeys });
   }
-};
+});
+
+export const s3DownloadAliasStore = createS3DownloadAliasStore();

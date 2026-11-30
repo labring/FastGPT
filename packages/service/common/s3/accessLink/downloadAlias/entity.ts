@@ -1,40 +1,33 @@
-import { MongoS3DownloadAlias } from './schema';
-import type { S3DownloadAliasType } from '../type';
-import type { MongoDeleteResult } from '../../../mongo';
+import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import type {
+  CreateS3DownloadAliasWriteInput,
+  S3DownloadAliasDomainDTO
+} from '@fastgpt/dal/db/repos/s3DownloadAlias/repo.type';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { s3DownloadAliasService } from './aliasService';
 
-type CreateS3DownloadAliasData = Omit<S3DownloadAliasType, 'createTime' | 'updateTime'> & {
-  createTime?: Date;
-  updateTime?: Date;
-};
+export const findS3DownloadAliasByAliasKey = (
+  aliasKey: string,
+  tx?: DbSession
+): Promise<S3DownloadAliasDomainDTO | null> =>
+  s3DownloadAliasService.findByAliasKey({ aliasKey, tx });
 
-const isMongoDuplicateKeyError = (error: unknown) =>
-  !!error && typeof error === 'object' && 'code' in error && error.code === 11000;
+export const findS3DownloadAliasByAliasId = (
+  aliasId: string,
+  tx?: DbSession
+): Promise<S3DownloadAliasDomainDTO | null> =>
+  s3DownloadAliasService.findByAliasId({ aliasId, tx });
 
-export const findS3DownloadAliasByAliasKey = (aliasKey: string) => {
-  return MongoS3DownloadAlias.findOne({ aliasKey }).lean();
-};
-
-export const findS3DownloadAliasByAliasId = (aliasId: string) => {
-  return MongoS3DownloadAlias.findOne({ aliasId }).lean();
-};
-
-export const createS3DownloadAlias = async (data: CreateS3DownloadAliasData) => {
+export const createS3DownloadAlias = async (
+  data: CreateS3DownloadAliasWriteInput,
+  tx?: DbSession
+): Promise<S3DownloadAliasDomainDTO | null> => {
   try {
-    const now = new Date();
-    const [created] = await MongoS3DownloadAlias.create([
-      {
-        ...data,
-        createTime: data.createTime ?? now,
-        updateTime: data.updateTime ?? now
-      }
-    ]);
-
-    return created.toObject() as S3DownloadAliasType;
+    return await s3DownloadAliasService.create({ data, tx });
   } catch (error) {
-    if (isMongoDuplicateKeyError(error)) {
-      return findS3DownloadAliasByAliasKey(data.aliasKey);
+    if (error instanceof DbUniqueConflictError) {
+      return s3DownloadAliasService.findByAliasKey({ aliasKey: data.aliasKey, tx });
     }
-
     throw error;
   }
 };
@@ -42,62 +35,52 @@ export const createS3DownloadAlias = async (data: CreateS3DownloadAliasData) => 
 export const touchS3DownloadAliasPurgeAt = ({
   aliasKey,
   purgeAt,
-  now = new Date()
+  now,
+  tx
 }: {
   aliasKey: string;
   purgeAt: Date;
   now?: Date;
-}) => {
-  return MongoS3DownloadAlias.updateOne(
-    { aliasKey },
-    {
-      $set: {
-        updateTime: now,
-        lastIssuedAt: now
-      },
-      $max: {
-        purgeAt
-      }
-    }
-  );
-};
+  tx?: DbSession;
+}): Promise<boolean> =>
+  s3DownloadAliasService.touchPurgeAtByAliasKey({
+    aliasKey,
+    purgeAt,
+    now,
+    tx
+  });
 
-export const disableS3DownloadAliasByAliasId = (aliasId: string) => {
-  return MongoS3DownloadAlias.updateOne(
-    { aliasId },
-    {
-      $set: {
-        disabledAt: new Date(),
-        updateTime: new Date()
-      }
-    }
-  );
-};
+export const disableS3DownloadAliasByAliasId = (
+  aliasId: string,
+  tx?: DbSession
+): Promise<boolean> => s3DownloadAliasService.disableByAliasId({ aliasId, tx });
 
 export const deleteS3DownloadAliasByObject = ({
   bucketName,
-  objectKey
+  objectKey,
+  tx
 }: {
   bucketName: string;
   objectKey: string;
-}): Promise<MongoDeleteResult> => {
-  return MongoS3DownloadAlias.deleteMany({
+  tx?: DbSession;
+}): Promise<number> =>
+  s3DownloadAliasService.deleteByObject({
     bucketName,
-    objectKey
+    objectKey,
+    tx
   });
-};
 
 export const deleteS3DownloadAliasByObjects = ({
   bucketName,
-  objectKeys
+  objectKeys,
+  tx
 }: {
   bucketName: string;
   objectKeys: string[];
-}): Promise<MongoDeleteResult | void> => {
-  if (objectKeys.length === 0) return Promise.resolve();
-
-  return MongoS3DownloadAlias.deleteMany({
+  tx?: DbSession;
+}): Promise<number> =>
+  s3DownloadAliasService.deleteByObjects({
     bucketName,
-    objectKey: { $in: objectKeys }
+    objectKeys,
+    tx
   });
-};
