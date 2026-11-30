@@ -1,3 +1,3 @@
-module github.com/labring/FastGPT/sdk/go
+module github.com/fastgpt-apps/fastgpt-go
 
 go 1.24
