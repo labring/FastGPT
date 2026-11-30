@@ -80,10 +80,11 @@ export const sandboxShellTool = defineTool({
       }
       return `[Showing last ${output.outputBytes} bytes of output. ${hint}]`;
     })();
-    const exitNotice =
-      result.exitCode === 0 || result.exitCode === null
-        ? ''
-        : `Command exited with code ${result.exitCode}`;
+    const exitNotice = (() => {
+      if (result.exitCode === 0) return '';
+      if (result.exitCode === null) return 'Command failed without an exit code';
+      return `Command exited with code ${result.exitCode}`;
+    })();
     const quotaNotice = (() => {
       if (quotaStatus?.exceeded) {
         return formatAgentDiskQuotaNotice(quotaStatus, 'shell');

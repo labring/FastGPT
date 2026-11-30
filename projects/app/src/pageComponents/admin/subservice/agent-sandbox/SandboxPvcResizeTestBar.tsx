@@ -54,7 +54,7 @@ const SandboxPvcResizeTestBar = ({
       const res = await POST<TestSandboxPvcResizeResponse>(
         '/admin/system/config/testSandboxPvcResize',
         {},
-        { timeout: 240_000 }
+        { timeout: 180_000 }
       );
       if (requestIdRef.current !== requestId) return;
       setTestState({ context: probeContext, status: 'complete', result: res });

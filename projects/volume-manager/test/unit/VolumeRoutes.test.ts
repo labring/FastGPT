@@ -47,7 +47,7 @@ describe('volume-manager HTTP routes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     driver = {
-      exists: vi.fn(),
+      inspect: vi.fn(),
       ensure: vi.fn(),
       resize: vi.fn(),
       remove: vi.fn(),
@@ -80,20 +80,25 @@ describe('volume-manager HTTP routes', () => {
     });
     expect(badNameRes.status).toBe(400);
 
-    vi.mocked(driver.exists).mockResolvedValueOnce(false);
+    vi.mocked(driver.inspect).mockResolvedValueOnce(null);
     const missingRes = await app.request(`/v1/volumes/${CLAIM_NAME}`, {
       headers: AUTH_HEADERS
     });
     expect(missingRes.status).toBe(404);
-    expect(driver.exists).toHaveBeenCalledWith(CLAIM_NAME);
+    expect(driver.inspect).toHaveBeenCalledWith(CLAIM_NAME);
 
-    vi.mocked(driver.exists).mockResolvedValueOnce(true);
+    const statusPayload = {
+      claimName: CLAIM_NAME,
+      capacityBytes: 1024 ** 3,
+      fileSystemResizePending: true
+    };
+    vi.mocked(driver.inspect).mockResolvedValueOnce(statusPayload);
     const legacyOkRes = await app.request(`/v1/volumes/${CLAIM_NAME}?allowLegacyUnlabeled=true`, {
       headers: AUTH_HEADERS
     });
     expect(legacyOkRes.status).toBe(200);
-    await expect(legacyOkRes.json()).resolves.toEqual({ claimName: CLAIM_NAME });
-    expect(driver.exists).toHaveBeenLastCalledWith(CLAIM_NAME, { allowLegacyUnlabeled: true });
+    await expect(legacyOkRes.json()).resolves.toEqual(statusPayload);
+    expect(driver.inspect).toHaveBeenLastCalledWith(CLAIM_NAME, { allowLegacyUnlabeled: true });
     expect(driver.ensure).not.toHaveBeenCalled();
   });
 
@@ -145,7 +150,7 @@ describe('volume-manager HTTP routes', () => {
     expect(driver.resize).toHaveBeenCalledWith(CLAIM_NAME, '2Gi');
 
     const noResizeApp = createVolumeManagerApp(
-      { exists: vi.fn(), ensure: vi.fn(), remove: vi.fn(), list: vi.fn() },
+      { inspect: vi.fn(), ensure: vi.fn(), remove: vi.fn(), list: vi.fn() },
       'secret-token'
     );
     const unsupportedRes = await noResizeApp.request(`/v1/volumes/${CLAIM_NAME}/resize`, {
@@ -196,7 +201,7 @@ describe('volume-manager HTTP routes', () => {
         403,
         'forbidden label',
         () => {
-          vi.mocked(driver.exists).mockRejectedValueOnce(
+          vi.mocked(driver.inspect).mockRejectedValueOnce(
             new HTTPException(403, { message: 'forbidden label' })
           );
           return app.request(`/v1/volumes/${CLAIM_NAME}`, { headers: AUTH_HEADERS });
@@ -244,7 +249,7 @@ describe('volume-manager HTTP routes', () => {
   it('logs expected 4xx HTTPException at warn level and 5xx/unexpected errors at error level', async () => {
     const { HTTPException } = await import('hono/http-exception');
 
-    vi.mocked(driver.exists).mockRejectedValueOnce(
+    vi.mocked(driver.inspect).mockRejectedValueOnce(
       new HTTPException(403, { message: 'forbidden label' })
     );
     const res403 = await app.request(`/v1/volumes/${CLAIM_NAME}`, { headers: AUTH_HEADERS });

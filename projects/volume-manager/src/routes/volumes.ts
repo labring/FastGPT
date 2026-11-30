@@ -29,14 +29,18 @@ export function volumeRoutes(driver: IVolumeDriver): Hono {
 
     // [4.18.0 legacy compat, remove in >= 4.19.0] 允许只读核验 4.18.0 迁移期之前的无标签存量持久卷
     const allowLegacyUnlabeled = c.req.query('allowLegacyUnlabeled') === 'true';
-    const found = allowLegacyUnlabeled
-      ? await driver.exists(parsedName.data, { allowLegacyUnlabeled: true })
-      : await driver.exists(parsedName.data);
-    logger.debug('Inspected volume', { claimName: parsedName.data, found, allowLegacyUnlabeled });
-    if (!found) {
+    const inspected = allowLegacyUnlabeled
+      ? await driver.inspect(parsedName.data, { allowLegacyUnlabeled: true })
+      : await driver.inspect(parsedName.data);
+    logger.debug('Inspected volume', {
+      claimName: parsedName.data,
+      found: inspected !== null,
+      allowLegacyUnlabeled
+    });
+    if (!inspected) {
       return c.json({ error: 'Volume not found' }, 404);
     }
-    return c.json({ claimName: parsedName.data }, 200);
+    return c.json(inspected, 200);
   });
 
   // POST /v1/volumes/ensure

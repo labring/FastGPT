@@ -209,7 +209,7 @@ describe('SandboxClient', () => {
           cause: new SandboxApiException({
             message: 'file missing',
             statusCode: 404,
-            rawBody: '{"code":"FILE_NOT_FOUND"}'
+            error: { code: 'FILE_NOT_FOUND', message: 'file missing' }
           })
         });
       })
@@ -281,7 +281,7 @@ describe('isRecoverableSandboxError', () => {
       cause: new SandboxApiException({
         message: 'missing',
         statusCode: 404,
-        rawBody: '{"code":"FILE_NOT_FOUND"}'
+        error: { code: 'FILE_NOT_FOUND', message: 'missing' }
       })
     });
     expect(isRecoverableSandboxError(wrappedFileMissing)).toBe(false);

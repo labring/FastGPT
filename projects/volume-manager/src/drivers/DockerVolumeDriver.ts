@@ -4,7 +4,8 @@ import { z } from 'zod';
 import {
   SandboxVolumeNameSchema,
   type SandboxVolumeEnsureRequest,
-  type SandboxVolumeEnsureResponse
+  type SandboxVolumeEnsureResponse,
+  type SandboxVolumeInspectResponse
 } from '@fastgpt/global/core/ai/sandbox/volume';
 import type { IVolumeDriver } from './IVolumeDriver';
 import { env } from '../env';
@@ -94,13 +95,23 @@ export class DockerVolumeDriver implements IVolumeDriver {
     return true;
   }
 
-  /** 只读核验持久卷是否存在且归属当前 volume-manager（绝不触发新建卷）。 */
-  async exists(claimName: string, options?: { allowLegacyUnlabeled?: boolean }): Promise<boolean> {
+  private exists(
+    claimName: string,
+    options?: { allowLegacyUnlabeled?: boolean }
+  ): Promise<boolean> {
     return this.inspectOwnedVolume({
       claimName,
       action: 'inspect',
       allowLegacyUnlabeled: options?.allowLegacyUnlabeled
     });
+  }
+
+  /** 只读核验持久卷是否存在且归属当前 volume-manager（绝不触发新建卷）。 */
+  async inspect(
+    claimName: string,
+    options?: { allowLegacyUnlabeled?: boolean }
+  ): Promise<SandboxVolumeInspectResponse | null> {
+    return (await this.exists(claimName, options)) ? { claimName } : null;
   }
 
   async ensure(params: SandboxVolumeEnsureRequest): Promise<SandboxVolumeEnsureResponse> {

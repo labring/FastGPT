@@ -59,7 +59,7 @@ GET /v1/volumes
 
 按 `app=fastgpt` 与 `managed-by=fastgpt-volume-manager` 标签过滤并校验名称格式；Kubernetes 模式下自动跳过处于 `Terminating`（存在 `deletionTimestamp`）的 PVC。
 
-### 检查存储卷是否存在
+### 检查存储卷是否存在与扩容状态
 
 ```http
 GET /v1/volumes/:claimName[?allowLegacyUnlabeled=true]
@@ -67,7 +67,9 @@ GET /v1/volumes/:claimName[?allowLegacyUnlabeled=true]
 
 只读核验目标持久卷是否存在且归属本服务（绝不触发新建卷）：
 
-- 卷存在且归属合法（Kubernetes 下处于活跃非 `Terminating` 态）：返回 `200`，`{ "claimName": "..." }`
+- 卷存在且归属合法（Kubernetes 下处于活跃非 `Terminating` 态）：返回 `200`
+  - Docker 模式：`{ "claimName": "..." }`
+  - Kubernetes 模式：额外附带可选 PVC 状态字段 `{ "claimName": "...", "capacityBytes": 1073741824, "fileSystemResizePending": true }`
 - 卷不存在（或 Kubernetes 下正在删除）：返回 `404`
 - 卷存在但不归属本服务：返回 `403`
 - `claimName` 格式非法：返回 `400`
@@ -196,7 +198,7 @@ src/
 ├── index.ts              # 入口，Hono + @hono/node-server 初始化、鉴权与优雅停机
 ├── env.ts                # 环境变量校验
 ├── routes/
-│   └── volumes.ts        # /v1/volumes 路由（list / exists / ensure / resize / delete）
+│   └── volumes.ts        # /v1/volumes 路由（list / inspect / ensure / resize / delete）
 ├── drivers/
 │   ├── IVolumeDriver.ts  # 驱动接口
 │   ├── DockerVolumeDriver.ts

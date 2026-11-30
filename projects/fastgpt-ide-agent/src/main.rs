@@ -110,13 +110,8 @@ async fn main() {
         .await
         .unwrap_or_else(|err| panic!("Failed to create workspace root {:?}: {}", workspace, err));
 
-    let expected_password = Arc::new(
-        load_or_create_ide_agent_password()
-            .unwrap_or_else(|err| panic!("Failed to initialize IDE Agent password: {err}")),
-    );
-    let ws_password = Arc::clone(&expected_password);
-    let http_password = Arc::clone(&expected_password);
-
+    // Bind both listeners before writing the password file so any client that reads the token
+    // on cold start finds 1318/1319 already accepting connections in the kernel listen queue.
     let ws_listener = TcpListener::bind(WS_BIND_ADDR)
         .await
         .unwrap_or_else(|_| panic!("Failed to bind to {}", WS_BIND_ADDR));
@@ -126,6 +121,13 @@ async fn main() {
         .await
         .unwrap_or_else(|_| panic!("Failed to bind to {}", HTTP_BIND_ADDR));
     info!("FastGPT IDE Agent HTTP listening on {}", HTTP_BIND_ADDR);
+
+    let expected_password = Arc::new(
+        load_or_create_ide_agent_password()
+            .unwrap_or_else(|err| panic!("Failed to initialize IDE Agent password: {err}")),
+    );
+    let ws_password = Arc::clone(&expected_password);
+    let http_password = Arc::clone(&expected_password);
 
     let (shutdown_tx, mut ws_shutdown_rx) = watch::channel(false);
     let mut http_shutdown_rx = shutdown_tx.subscribe();

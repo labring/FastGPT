@@ -128,12 +128,16 @@ export function hasMatchingErrorInCauseChain({
   return false;
 }
 
+const SANDBOX_NOT_FOUND_ERROR_CODES = new Set([
+  'SANDBOX_NOT_FOUND',
+  'DOCKER::SANDBOX_NOT_FOUND',
+  'KUBERNETES::SANDBOX_NOT_FOUND',
+  'FSB::SANDBOX_NOT_FOUND'
+]);
+
 const isFileNotFoundException = (current: unknown): boolean => {
   if (current instanceof SandboxApiException) {
-    return (
-      current.error?.code === 'FILE_NOT_FOUND' ||
-      (typeof current.rawBody === 'string' && current.rawBody.includes('"FILE_NOT_FOUND"'))
-    );
+    return current.error?.code === 'FILE_NOT_FOUND';
   }
   return (
     typeof current === 'object' &&
@@ -202,16 +206,19 @@ export function isSandboxFileNotFoundError(error: unknown): boolean {
 
 /**
  * 判断单个 `SandboxApiException` 是否明确表示远端容器已不存在（404）：
- * 排除数据面文件缺失（`FILE_NOT_FOUND`）与 Pod 启动分配 IP 期间的瞬时 404（`KUBERNETES::POD_IP_NOT_AVAILABLE`）。
+ * - 命中 OpenSandbox 容器缺失错误码（`DOCKER::SANDBOX_NOT_FOUND` / `KUBERNETES::SANDBOX_NOT_FOUND` / `FSB::SANDBOX_NOT_FOUND`）直接返回 `true`；
+ * - 排除数据面文件缺失（`FILE_NOT_FOUND`）、Pod 启动分配 IP 期间的瞬时 404（`KUBERNETES::POD_IP_NOT_AVAILABLE`）、
+ *   Starlette 路由级 404（`GENERAL::UNKNOWN_ERROR`）及其他非容器资源结构化错误码；
+ * - 无结构化错误码的纯文本 404（如 OpenSandbox Ingress 网关返回的 `"OpenSandbox Ingress: sandbox not found"`）按容器不存在处理。
  */
 export function isSandboxContainerNotFoundApiError(error: unknown): boolean {
   if (!(error instanceof SandboxApiException) || error.statusCode !== 404) {
     return false;
   }
-  if (isFileNotFoundException(error)) {
-    return false;
-  }
-  return error.error?.code !== 'KUBERNETES::POD_IP_NOT_AVAILABLE';
+  const code = error.error?.code;
+  // 存在结构化错误码时只认容器缺失白名单，排除 FILE_NOT_FOUND、KUBERNETES::POD_IP_NOT_AVAILABLE、
+  // OpenSandbox 1.3.0 Starlette 路由级 404（GENERAL::UNKNOWN_ERROR）及其他子资源 404。
+  return code && code !== 'UNEXPECTED_RESPONSE' ? SANDBOX_NOT_FOUND_ERROR_CODES.has(code) : true;
 }
 
 const isTransientTransportError = (current: object): boolean => {

@@ -29,7 +29,8 @@ describe('K8sVolumeDriver', () => {
       'managed-by': 'fastgpt-volume-manager'
     },
     requestedStorage,
-    capacityStorage
+    capacityStorage,
+    conditions
   }: {
     uid: string;
     resourceVersion?: string;
@@ -37,6 +38,10 @@ describe('K8sVolumeDriver', () => {
     labels?: Record<string, string> | null;
     requestedStorage?: string;
     capacityStorage?: string;
+    conditions?: Array<{
+      type?: string;
+      status?: string;
+    }>;
   }) => ({
     ok: true,
     status: 200,
@@ -50,7 +55,14 @@ describe('K8sVolumeDriver', () => {
       ...(requestedStorage
         ? { spec: { resources: { requests: { storage: requestedStorage } } } }
         : {}),
-      ...(capacityStorage ? { status: { capacity: { storage: capacityStorage } } } : {})
+      ...(capacityStorage || conditions
+        ? {
+            status: {
+              ...(capacityStorage ? { capacity: { storage: capacityStorage } } : {}),
+              ...(conditions ? { conditions } : {})
+            }
+          }
+        : {})
     })
   });
   const notFoundResponse = () => ({ ok: false, status: 404, text: async () => '' });
@@ -69,34 +81,64 @@ describe('K8sVolumeDriver', () => {
     vi.unstubAllGlobals();
   });
 
-  it('exists inspects PVC without creating and treats absent/deleting as false', async () => {
+  it('inspect checks ownership, treats absent/deleting as null, and parses capacityBytes and FileSystemResizePending', async () => {
     const { K8sVolumeDriver } = await import('../../src/drivers/K8sVolumeDriver');
     const driver = new K8sVolumeDriver();
+    const GIB = 1024 ** 3;
 
     fetchMock.mockResolvedValueOnce(notFoundResponse());
-    await expect(driver.exists(VOLUME_NAME)).resolves.toBe(false);
+    await expect(driver.inspect(VOLUME_NAME)).resolves.toBeNull();
 
     fetchMock.mockResolvedValueOnce(
       pvcResponse({ uid: 'uid-deleting', deletionTimestamp: '2026-07-30T00:00:00Z' })
     );
-    await expect(driver.exists(VOLUME_NAME)).resolves.toBe(false);
+    await expect(driver.inspect(VOLUME_NAME)).resolves.toBeNull();
 
-    fetchMock.mockResolvedValueOnce(pvcResponse({ uid: 'uid-active' }));
-    await expect(driver.exists(VOLUME_NAME)).resolves.toBe(true);
+    fetchMock.mockResolvedValueOnce(
+      pvcResponse({
+        uid: 'uid-pending',
+        capacityStorage: '1Gi',
+        conditions: [
+          { type: 'Resizing', status: 'False' },
+          { type: 'FileSystemResizePending', status: 'True' }
+        ]
+      })
+    );
+    await expect(driver.inspect(VOLUME_NAME)).resolves.toEqual({
+      claimName: VOLUME_NAME,
+      capacityBytes: GIB,
+      fileSystemResizePending: true
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      pvcResponse({
+        uid: 'uid-done',
+        capacityStorage: '2Gi',
+        conditions: [{ type: 'FileSystemResizePending', status: 'False' }]
+      })
+    );
+    await expect(driver.inspect(VOLUME_NAME)).resolves.toEqual({
+      claimName: VOLUME_NAME,
+      capacityBytes: 2 * GIB,
+      fileSystemResizePending: false
+    });
 
     fetchMock.mockResolvedValueOnce(pvcResponse({ uid: 'uid-legacy', labels: null }));
-    await expect(driver.exists(VOLUME_NAME)).rejects.toThrow(
+    await expect(driver.inspect(VOLUME_NAME)).rejects.toThrow(
       'missing fastgpt-volume-manager ownership labels'
     );
 
     fetchMock.mockResolvedValueOnce(pvcResponse({ uid: 'uid-legacy', labels: null }));
-    await expect(driver.exists(VOLUME_NAME, { allowLegacyUnlabeled: true })).resolves.toBe(true);
+    await expect(driver.inspect(VOLUME_NAME, { allowLegacyUnlabeled: true })).resolves.toEqual({
+      claimName: VOLUME_NAME,
+      fileSystemResizePending: false
+    });
 
     fetchMock.mockResolvedValueOnce(pvcResponse({ uid: 'uid-foreign', labels: { app: 'other' } }));
-    await expect(driver.exists(VOLUME_NAME, { allowLegacyUnlabeled: true })).rejects.toThrow(
+    await expect(driver.inspect(VOLUME_NAME, { allowLegacyUnlabeled: true })).rejects.toThrow(
       'missing fastgpt-volume-manager ownership labels'
     );
-    expect(fetchMock).toHaveBeenCalledTimes(6);
+    expect(fetchMock).toHaveBeenCalledTimes(7);
   });
 
   it('ensure returns created=false when PVC already exists', async () => {
@@ -441,7 +483,7 @@ describe('K8sVolumeDriver', () => {
     ];
     for (const foreignLabels of foreignLabelCases) {
       fetchMock.mockResolvedValueOnce(pvcResponse({ uid: 'uid-foreign', labels: foreignLabels }));
-      await expect(driver.exists(VOLUME_NAME, { allowLegacyUnlabeled: true })).rejects.toThrow(
+      await expect(driver.inspect(VOLUME_NAME, { allowLegacyUnlabeled: true })).rejects.toThrow(
         'missing fastgpt-volume-manager ownership labels'
       );
     }

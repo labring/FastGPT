@@ -37,8 +37,11 @@ const PVC_RESIZE_PROBE_LEASE_KEY = 'agent-sandbox:pvc-resize-probe';
 /** 建 1Gi 卷若实际挂载超过 1800MiB，说明存储后端强制放大到了 >=2Gi（最小卷限制）。 */
 const MAX_ACCEPTED_INITIAL_BYTES = 1800 * MIB_BYTES;
 const MIN_EXPECTED_RESIZE_DELTA_BYTES = 512 * MIB_BYTES;
-/** 覆盖 kubelet 默认 60s 卷同步周期 + CSI 扩盘耗时。 */
-const RESIZE_VERIFY_TIMEOUT_MS = 100_000;
+/** 覆盖云盘 CSI 控制器扩盘 p99 + OpenSandbox 1.3.0 Pod metadata nudge 与在线 resize2fs。 */
+const RESIZE_VERIFY_TIMEOUT_MS = 45_000;
+/** FileSystemResizePending + Pod nudge 后的节点扩容预算：覆盖秒级 resize2fs，并在缺失 metadata_sync_pods 时快速失败。 */
+const POST_NUDGE_VERIFY_TIMEOUT_MS = 12_000;
+const PROBE_READY_TIMEOUT_SECONDS = 60;
 const PROBE_OP_TIMEOUT_MS = 15_000;
 
 const sanitizeError = ({
@@ -88,7 +91,8 @@ export async function testSandboxPvcResize(): Promise<TestSandboxPvcResizeRespon
   }
 
   const initialStorageSize = `${SANDBOX_PVC_RESIZE_INITIAL_GI}Gi`;
-  const targetStorageSize = `${SANDBOX_PVC_RESIZE_INITIAL_GI + 1}Gi`;
+  const targetGi = SANDBOX_PVC_RESIZE_INITIAL_GI + 1;
+  const targetStorageSize = `${targetGi}Gi`;
   const prefix = (
     opensandbox.volumeNamePrefix.trim() || DEFAULT_SANDBOX_VOLUME_NAME_PREFIX
   ).toLowerCase();
@@ -116,7 +120,7 @@ export async function testSandboxPvcResize(): Promise<TestSandboxPvcResizeRespon
             volumes: buildVolumeConfig(claimName).volumes,
             createConfig: {
               timeoutSeconds: 300,
-              readyTimeoutSeconds: 90,
+              readyTimeoutSeconds: PROBE_READY_TIMEOUT_SECONDS,
               metadata: { probe: 'pvc-resize' }
             }
           });
@@ -152,16 +156,44 @@ export async function testSandboxPvcResize(): Promise<TestSandboxPvcResizeRespon
             signal: opSignal()
           });
 
-          const resizedBytes = await waitForFilesystemExpansion({
+          const waitResult = await waitForFilesystemExpansion({
             sandbox,
+            claimName,
+            targetGi,
             beforeTotalBytes: initialBytes,
             requiredGrowthBytes: MIN_EXPECTED_RESIZE_DELTA_BYTES,
             waitTimeoutMs: RESIZE_VERIFY_TIMEOUT_MS,
+            postNudgeTimeoutMs: POST_NUDGE_VERIFY_TIMEOUT_MS,
             signal: lease.signal
           });
-          if (resizedBytes === undefined) {
+          if (waitResult.totalBytes === undefined) {
+            if (waitResult.sawCapacityReached && !waitResult.sawFileSystemResizePending) {
+              return fail(
+                `PVC status.capacity reached ${targetStorageSize}, but container filesystem did not reflect the expanded size within ${Math.round(RESIZE_VERIFY_TIMEOUT_MS / 1000)}s; verify the CSI driver exposes online capacity growth to mounted containers`,
+                initialBytes
+              );
+            }
+            if (!waitResult.sawFileSystemResizePending) {
+              return fail(
+                `Timed out waiting for CSI controller to expand PVC to ${targetStorageSize} within ${Math.round(RESIZE_VERIFY_TIMEOUT_MS / 1000)}s; verify StorageClass allowVolumeExpansion: true, CSI external-resizer health, and that the CSI driver does not require offline expansion`,
+                initialBytes
+              );
+            }
+            if (!waitResult.nudgeSucceeded) {
+              const nudgeDetail = waitResult.lastNudgeError
+                ? sanitizeError({
+                    error: waitResult.lastNudgeError,
+                    fallback: 'metadata patch failed',
+                    secrets: [opensandbox.apiKey, opensandbox.volumeManagerToken]
+                  })
+                : 'metadata patch unavailable';
+              return fail(
+                `PVC controller expansion to ${targetStorageSize} succeeded, but OpenSandbox metadata patch failed (${nudgeDetail}); verify OpenSandbox >= 1.3.0 and API permissions`,
+                initialBytes
+              );
+            }
             return fail(
-              `Timed out waiting for container filesystem to expand to ${targetStorageSize}; CSI driver may only support offline expansion`,
+              `PVC controller expansion to ${targetStorageSize} succeeded (FileSystemResizePending), but container filesystem did not grow within ${Math.round(POST_NUDGE_VERIFY_TIMEOUT_MS / 1000)}s after Pod metadata nudge; verify OpenSandbox [kubernetes] metadata_sync_pods = true (with controller >= 1.3.0) and CSI online node expansion support`,
               initialBytes
             );
           }
@@ -170,7 +202,7 @@ export async function testSandboxPvcResize(): Promise<TestSandboxPvcResizeRespon
             supported: true,
             responseTimeMs: Date.now() - startTime,
             initialBytes,
-            resizedBytes
+            resizedBytes: waitResult.totalBytes
           };
         } finally {
           // 清理顺序：先删 Pod 解除 RWO PVC 挂载，再删 PVC。

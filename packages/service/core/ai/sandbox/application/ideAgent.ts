@@ -293,6 +293,8 @@ async function fetchIdeAgentRoute(params: {
           ...params.headers,
           ...(isGet ? {} : { 'Content-Type': body ? 'application/zstd' : 'application/json' })
         },
+        // 禁止自动跟随 3xx 重定向，避免把 OPEN-SANDBOX-API-KEY 与 x-fastgpt-agent-token 透传到第三方源。
+        redirect: 'manual',
         // Node fetch 发送流式 POST 请求体时必须声明 half duplex；同时与 GET /disk-usage 共用该 dispatcher 绕过宿主机代理。
         dispatcher: ideAgentHttpDispatcher,
         ...(isGet
@@ -341,6 +343,10 @@ async function fetchIdeAgentRoute(params: {
     }
 
     if (!isTransientIdeAgentEndpointStatus(response.status) || attempt === maxAttempts) {
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error(`IDE Agent ${routePath} received unexpected redirect (${response.status})`);
+      }
       if (!response.ok) {
         if (params.allowNotFound && response.status === 404) {
           await response.body?.cancel().catch(() => undefined);

@@ -6,6 +6,7 @@ import {
   SandboxVolumeNameSchema,
   type SandboxVolumeEnsureRequest,
   type SandboxVolumeEnsureResponse,
+  type SandboxVolumeInspectResponse,
   type SandboxVolumeResizeResponse
 } from '@fastgpt/global/core/ai/sandbox/volume';
 import type { IVolumeDriver } from './IVolumeDriver';
@@ -92,6 +93,22 @@ const throwK8sApiError = async (action: string, res: Response): Promise<never> =
   throw new Error(message);
 };
 
+const hasFileSystemResizePending = (root: unknown): boolean => {
+  const status = root && typeof root === 'object' ? Reflect.get(root, 'status') : undefined;
+  const conditions =
+    status && typeof status === 'object' ? Reflect.get(status, 'conditions') : undefined;
+  return (
+    Array.isArray(conditions) &&
+    conditions.some(
+      (c) =>
+        Boolean(c) &&
+        typeof c === 'object' &&
+        Reflect.get(c, 'type') === 'FileSystemResizePending' &&
+        Reflect.get(c, 'status') === 'True'
+    )
+  );
+};
+
 const K8sPvcSchema = z.object({
   metadata: z.object({
     name: z.string().min(1).optional(),
@@ -113,6 +130,7 @@ type K8sPvcMeta = {
   legacyAdoptable: boolean;
   requestedBytes?: number;
   capacityBytes?: number;
+  fileSystemResizePending: boolean;
 };
 
 type K8sPvcState =
@@ -192,7 +210,10 @@ export class K8sVolumeDriver implements IVolumeDriver {
       requestedBytes: parseK8sStorageBytes(
         readNestedString(body, ['spec', 'resources', 'requests', 'storage'])
       ),
-      capacityBytes: parseK8sStorageBytes(readNestedString(body, ['status', 'capacity', 'storage']))
+      capacityBytes: parseK8sStorageBytes(
+        readNestedString(body, ['status', 'capacity', 'storage'])
+      ),
+      fileSystemResizePending: hasFileSystemResizePending(body)
     };
     return deletionTimestamp ? { state: 'deleting', ...meta } : { state: 'active', ...meta };
   }
@@ -243,16 +264,24 @@ export class K8sVolumeDriver implements IVolumeDriver {
     }
   }
 
-  /** 只读检查 PVC 是否存在且归属当前 volume-manager（绝不触发新建 PVC）。 */
-  async exists(name: string, options?: { allowLegacyUnlabeled?: boolean }): Promise<boolean> {
+  /** 只读读取 PVC 归属与容量/扩容条件状态；不存在或处于 Terminating 态时返回 `null`。 */
+  async inspect(
+    name: string,
+    options?: { allowLegacyUnlabeled?: boolean }
+  ): Promise<SandboxVolumeInspectResponse | null> {
     const current = await this.readPvc(name);
-    if (current.state === 'absent') return false;
+    if (current.state === 'absent') return null;
     this.assertPvcOwnership({
       name,
       current,
       allowLegacyUnlabeled: options?.allowLegacyUnlabeled
     });
-    return current.state === 'active';
+    if (current.state !== 'active') return null;
+    return {
+      claimName: name,
+      ...(current.capacityBytes !== undefined ? { capacityBytes: current.capacityBytes } : {}),
+      fileSystemResizePending: current.fileSystemResizePending
+    };
   }
 
   /**

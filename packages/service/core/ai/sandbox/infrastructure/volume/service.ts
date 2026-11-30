@@ -18,6 +18,7 @@ import {
   SandboxVolumeListResponseSchema,
   SandboxVolumeNameSchema,
   SandboxVolumeResizeResponseSchema,
+  type SandboxVolumeInspectResponse,
   type SandboxVolumeResizeResponse
 } from '@fastgpt/global/core/ai/sandbox/volume';
 import type { Volume } from '@alibaba-group/opensandbox';
@@ -196,14 +197,12 @@ export const createSessionVolumeClaimName = (params: {
 };
 
 /**
- * 只读核验指定持久卷已存在且归属当前 volume-manager（绝不触发新建卷）。
- *
- * 用于 4.18.0 存量 `/workspace` 卷迁移前校验：避免旧卷缺失时停掉旧容器或隐式创建空卷后提交空归档。
+ * 读取指定持久卷的元数据与 Kubernetes PVC 扩容状态（只读，绝不触发新建卷）。
  */
-export const assertSessionVolumeExists = async (
+export const inspectSessionVolume = async (
   claimName: string,
   options?: { allowLegacyUnlabeled?: boolean; signal?: AbortSignal }
-): Promise<string> => {
+): Promise<SandboxVolumeInspectResponse> => {
   const vmConfig = getVolumeManagerEnvConfig();
   const allowLegacyUnlabeled = shouldForwardAllowLegacyUnlabeled({
     claimName,
@@ -218,11 +217,23 @@ export const assertSessionVolumeExists = async (
     signal: options?.signal,
     errorPrefix: 'volume-manager inspect error'
   });
-  const result = await parseVolumeResponse({
+  return parseVolumeResponse({
     res,
     schema: SandboxVolumeInspectResponseSchema,
     expectedClaimName: claimName
   });
+};
+
+/**
+ * 只读核验指定持久卷已存在且归属当前 volume-manager（绝不触发新建卷）。
+ *
+ * 用于 4.18.0 存量 `/workspace` 卷迁移前校验：避免旧卷缺失时停掉旧容器或隐式创建空卷后提交空归档。
+ */
+export const assertSessionVolumeExists = async (
+  claimName: string,
+  options?: { allowLegacyUnlabeled?: boolean; signal?: AbortSignal }
+): Promise<string> => {
+  const result = await inspectSessionVolume(claimName, options);
   return result.claimName;
 };
 

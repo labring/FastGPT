@@ -7,12 +7,13 @@ import { GIB_BYTES, MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants'
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxNotFoundError } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
 
-const mocks = vi.hoisted(() => ({ fs: vi.fn(), resize: vi.fn() }));
+const mocks = vi.hoisted(() => ({ fs: vi.fn(), resize: vi.fn(), inspect: vi.fn() }));
 vi.mock('@fastgpt/service/core/ai/sandbox/application/ideAgent', () => ({
   getSandboxFilesystemUsage: mocks.fs
 }));
 vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/volume/service', () => ({
-  resizeSessionVolume: mocks.resize
+  resizeSessionVolume: mocks.resize,
+  inspectSessionVolume: mocks.inspect
 }));
 
 import {
@@ -20,6 +21,7 @@ import {
   ensureSandboxPvcCapacity as ensureCap,
   resetSandboxPvcResizeStateForTest,
   runWithSandboxPvcMaxCapacityRetry as retryMax,
+  waitForFilesystemExpansion,
   type SandboxDiskProbeClient
 } from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
 
@@ -33,13 +35,29 @@ const patch = (p: { claimName: string; resized: boolean; capacityGi?: number }) 
   resized: p.resized,
   capacityBytes: (p.capacityGi ?? 1) * GIB_BYTES
 });
+const inspectStatus = (p: {
+  claimName?: string;
+  capacityGi?: number;
+  fileSystemResizePending?: boolean;
+}) => ({
+  claimName: p.claimName ?? 'c-0',
+  ...(p.capacityGi !== undefined ? { capacityBytes: p.capacityGi * GIB_BYTES } : {}),
+  ...(p.fileSystemResizePending !== undefined
+    ? { fileSystemResizePending: p.fileSystemResizePending }
+    : {})
+});
 
-const sbx = (claim = 'c-0', sourceType?: ChatSourceTypeEnum): SandboxDiskProbeClient => ({
-  id: 'sbx-1',
+const sbx = (
+  claim = 'c-0',
+  sourceType?: ChatSourceTypeEnum,
+  patchMetadata: SandboxDiskProbeClient['patchMetadata'] = vi.fn().mockResolvedValue({})
+): SandboxDiskProbeClient => ({
+  id: `sbx-${claim}`,
   workspaceClaimName: claim,
   ...(sourceType ? { sourceType } : {}),
   getEndpoint: vi.fn(),
-  readFiles: vi.fn()
+  readFiles: vi.fn(),
+  ...(patchMetadata ? { patchMetadata } : {})
 });
 const cfg = () => getTestInstanceConfig().subservice.agentSandbox;
 const flush = async <T>(p: Promise<T>): Promise<T> => (await vi.runAllTimersAsync(), p);
@@ -97,6 +115,9 @@ describe('pvcResize service', () => {
     global.systemInstanceConfig = createDefaultInstanceConfig();
     Object.assign(cfg().opensandbox, { runtime: 'kubernetes', enableDynamicPvcResize: true });
     Object.assign(cfg().common, { storageSizeGi: 5, devStorageSizeGi: 5 });
+    mocks.inspect.mockImplementation(async (claimName: string) =>
+      inspectStatus({ claimName, capacityGi: 1, fileSystemResizePending: false })
+    );
   });
 
   afterEach(() => {
@@ -204,7 +225,127 @@ describe('pvcResize service', () => {
     expect(mocks.resize).not.toHaveBeenCalled();
   });
 
-  it('distinguishes pending vs blocked cooldown so 600MiB upload waits 90s after 1MiB 10s timeout', async () => {
+  it('triggers targeted Pod nudge only after FileSystemResizePending and re-arms across chained resizes', async () => {
+    const patchMetadata = vi.fn().mockResolvedValue({});
+    const sandbox = sbx('c-nudge', undefined, patchMetadata);
+    const smallFs = fs({ totalMiB: 990, usedMiB: 820, availableMiB: 120 });
+    const bigFs = fs({ totalMiB: 1998, usedMiB: 820, availableMiB: 1120 });
+
+    queueFs([smallFs, smallFs, smallFs, bigFs]);
+    mocks.resize.mockResolvedValueOnce(patch({ claimName: 'c-nudge', resized: true }));
+    mocks.inspect
+      .mockResolvedValueOnce(
+        inspectStatus({ claimName: 'c-nudge', capacityGi: 1, fileSystemResizePending: false })
+      )
+      .mockResolvedValueOnce(
+        inspectStatus({ claimName: 'c-nudge', capacityGi: 1, fileSystemResizePending: true })
+      );
+
+    await flush(ensureCap({ sandbox }));
+    expect(patchMetadata).toHaveBeenCalledTimes(1);
+    const labelVal = patchMetadata.mock.calls[0][0]['fastgpt.io/pvc-resize-nudge'];
+    expect(labelVal).toMatch(/^2gi-\d+-[a-f0-9]{4}$/);
+    expect(labelVal.length).toBeLessThanOrEqual(63);
+
+    // 链式两阶段扩容（1Gi -> 2Gi -> 5Gi）：阶段一完成 pending 复位，阶段二重新进入 pending 即时补发 nudge
+    patchMetadata.mockClear();
+    mocks.inspect.mockReset();
+    const chainSbx = sbx('c-chain', undefined, patchMetadata);
+    const fs1Gi = fs({ totalMiB: 990, usedMiB: 300, availableMiB: 640 });
+    const fs2Gi = fs({ totalMiB: 1998, usedMiB: 300, availableMiB: 1600 });
+    const fs5Gi = fs({ totalMiB: 5000, usedMiB: 300, availableMiB: 4500 });
+    let fsCalls = 0;
+    mocks.fs.mockImplementation(async () => {
+      fsCalls += 1;
+      if (fsCalls <= 2) return fs1Gi;
+      if (fsCalls <= 5) return fs2Gi;
+      return fs5Gi;
+    });
+    mocks.resize.mockResolvedValueOnce(patch({ claimName: 'c-chain', resized: true }));
+    mocks.inspect
+      .mockResolvedValueOnce(
+        inspectStatus({ claimName: 'c-chain', capacityGi: 1, fileSystemResizePending: true })
+      )
+      .mockResolvedValueOnce(
+        inspectStatus({ claimName: 'c-chain', capacityGi: 2, fileSystemResizePending: false })
+      )
+      .mockResolvedValueOnce(
+        inspectStatus({ claimName: 'c-chain', capacityGi: 2, fileSystemResizePending: false })
+      )
+      .mockResolvedValueOnce(
+        inspectStatus({ claimName: 'c-chain', capacityGi: 2, fileSystemResizePending: true })
+      );
+
+    await flush(ensureCap({ sandbox: chainSbx, incomingBytes: 3800 * MIB_BYTES }));
+    expectGi('c-chain', '5Gi');
+    expect(patchMetadata).toHaveBeenCalledTimes(2);
+    expect(patchMetadata.mock.calls[0][0]['fastgpt.io/pvc-resize-nudge']).not.toBe(
+      patchMetadata.mock.calls[1][0]['fastgpt.io/pvc-resize-nudge']
+    );
+  });
+
+  it('retries targeted nudge up to 3 times at 3s intervals and never blocks on hung patchMetadata', async () => {
+    const retryPatch = vi.fn().mockResolvedValue({});
+    mocks.fs.mockResolvedValue(fs());
+    mocks.inspect.mockResolvedValue(
+      inspectStatus({ claimName: 'c-retry-nudge', capacityGi: 1, fileSystemResizePending: true })
+    );
+    const retryRes = await flush(
+      waitForFilesystemExpansion({
+        sandbox: sbx('c-retry-nudge', undefined, retryPatch),
+        claimName: 'c-retry-nudge',
+        targetGi: 2,
+        beforeTotalBytes: 990 * MIB_BYTES,
+        waitTimeoutMs: 12_000,
+        postNudgeTimeoutMs: 10_000
+      })
+    );
+    expect(retryRes.totalBytes).toBeUndefined();
+    expect(retryRes.sawFileSystemResizePending).toBe(true);
+    expect(retryRes.nudgeSucceeded).toBe(true);
+    expect(retryPatch).toHaveBeenCalledTimes(3);
+    const uniqueValues = new Set(
+      retryPatch.mock.calls.map((c) => c[0]['fastgpt.io/pvc-resize-nudge'])
+    );
+    expect(uniqueValues.size).toBe(3);
+
+    // 挂起的 patchMetadata 不阻塞 statvfs 轮询、不叠加并发 PATCH，且立即响应调用方 AbortSignal
+    const hungPatch = vi.fn(() => new Promise<never>(() => {}));
+    const hungSbx = sbx('c-hung', undefined, hungPatch);
+    mocks.inspect.mockResolvedValue(
+      inspectStatus({ claimName: 'c-hung', capacityGi: 1, fileSystemResizePending: true })
+    );
+    queueFs([fs(), fs(), fs({ totalMiB: 1998, usedMiB: 820, availableMiB: 1120 })]);
+    const hungOk = await flush(
+      waitForFilesystemExpansion({
+        sandbox: hungSbx,
+        claimName: 'c-hung',
+        targetGi: 2,
+        beforeTotalBytes: 990 * MIB_BYTES,
+        waitTimeoutMs: 10_000
+      })
+    );
+    expect(hungOk.totalBytes).toBe(1998 * MIB_BYTES);
+    expect(hungPatch).toHaveBeenCalledTimes(1);
+
+    const ac = new AbortController();
+    mocks.fs.mockResolvedValue(fs());
+    const abortPromise = waitForFilesystemExpansion({
+      sandbox: sbx('c-hung-abort', undefined, hungPatch),
+      claimName: 'c-hung-abort',
+      targetGi: 2,
+      beforeTotalBytes: 990 * MIB_BYTES,
+      waitTimeoutMs: 10_000,
+      signal: ac.signal
+    });
+    const abortAssertion = expect(abortPromise).rejects.toThrow('stop now');
+    await vi.advanceTimersByTimeAsync(400);
+    ac.abort(new Error('stop now'));
+    await abortAssertion;
+  });
+
+  it('keeps short-wait timeouts in 5s pending so large uploads still wait, and blocks 30s only on blocking timeouts', async () => {
+    // 1. 非阻塞 3s 超时（controller 未就绪）-> pending 5s：短写跳过、大写入绕过进入 35s 等待、5s 后过期
     const sandbox = sbx('c-pend');
     const tightFs = fs({ totalMiB: 990, usedMiB: 880, availableMiB: 70 });
     mocks.fs.mockResolvedValue(tightFs);
@@ -219,12 +360,112 @@ describe('pvcResize service', () => {
 
     let polls = 0;
     mocks.fs.mockImplementation(async () =>
-      ++polls >= 60 ? fs({ totalMiB: 1998, usedMiB: 880, availableMiB: 1050 }) : tightFs
+      ++polls >= 45 ? fs({ totalMiB: 1998, usedMiB: 880, availableMiB: 1050 }) : tightFs
     );
     mocks.resize.mockResolvedValueOnce(patch({ claimName: 'c-pend', resized: false }));
     await flush(ensureCap({ sandbox, incomingBytes: 600 * MIB_BYTES }));
     expect(mocks.resize).toHaveBeenCalledTimes(patches + 1);
-    expect(polls).toBe(60);
+    expect(polls).toBe(45);
+
+    const pendExpireSbx = sbx('c-pend-5s');
+    mocks.fs.mockResolvedValue(tightFs);
+    mocks.resize.mockResolvedValueOnce(patch({ claimName: 'c-pend-5s', resized: true }));
+    await flush(ensureCap({ sandbox: pendExpireSbx }));
+    const probesBeforeExpire = mocks.fs.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(2_000);
+    await ensureCap({ sandbox: pendExpireSbx });
+    expect(mocks.fs).toHaveBeenCalledTimes(probesBeforeExpire);
+    await vi.advanceTimersByTimeAsync(3_500);
+    mocks.fs.mockResolvedValueOnce(fs({ totalMiB: 1998, usedMiB: 880, availableMiB: 1050 }));
+    await ensureCap({ sandbox: pendExpireSbx });
+    expect(mocks.fs).toHaveBeenCalledTimes(probesBeforeExpire + 1);
+
+    // 2. nudge 成功但 3s 短等待超时（文件系统第 5s 才扩好）：仍保留 pending(5s)，不阻断紧随的 600MiB 大上传等待扩容
+    const slowFsStart = Date.now();
+    const slowFsSbx = sbx('c-nudge-pending', undefined, vi.fn().mockResolvedValue({}));
+    mocks.fs.mockImplementation(async () =>
+      Date.now() - slowFsStart >= 5_000
+        ? fs({ totalMiB: 1998, usedMiB: 880, availableMiB: 1050 })
+        : tightFs
+    );
+    mocks.inspect.mockResolvedValue(
+      inspectStatus({ claimName: 'c-nudge-pending', capacityGi: 1, fileSystemResizePending: true })
+    );
+    mocks.resize.mockResolvedValueOnce(patch({ claimName: 'c-nudge-pending', resized: true }));
+    await flush(ensureCap({ sandbox: slowFsSbx, incomingBytes: MIB_BYTES }));
+    const afterShortWaitProbes = mocks.fs.mock.calls.length;
+    const afterShortWaitPatches = mocks.resize.mock.calls.length;
+    // 紧随的无体积小写入命中 pending 短路
+    await ensureCap({ sandbox: slowFsSbx });
+    expect(mocks.fs).toHaveBeenCalledTimes(afterShortWaitProbes);
+    // 紧随的 600MiB 大上传穿透 pending 重新探测并等到第 5s 文件系统扩好
+    mocks.resize.mockResolvedValueOnce(patch({ claimName: 'c-nudge-pending', resized: false }));
+    await flush(ensureCap({ sandbox: slowFsSbx, incomingBytes: 600 * MIB_BYTES }));
+    expect(mocks.resize).toHaveBeenCalledTimes(afterShortWaitPatches + 1);
+    expect(mocks.fs.mock.calls.length).toBeGreaterThan(afterShortWaitProbes);
+    expect(Date.now() - slowFsStart).toBeGreaterThanOrEqual(5_000);
+
+    // 3. PVC PATCH 已被卷服务接受但回包晚于 3s 预算 -> 视为预算耗尽记 pending(5s)，紧随 600MiB 大上传可重探、幂等 PATCH 并等到扩容
+    const slowPatchStart = Date.now();
+    const slowPatchSbx = sbx('c-slow-patch', undefined, vi.fn().mockResolvedValue({}));
+    mocks.fs.mockImplementation(async () =>
+      Date.now() - slowPatchStart >= 5_000
+        ? fs({ totalMiB: 1998, usedMiB: 880, availableMiB: 1050 })
+        : tightFs
+    );
+    mocks.inspect.mockResolvedValue(
+      inspectStatus({ claimName: 'c-slow-patch', capacityGi: 1, fileSystemResizePending: true })
+    );
+    mocks.resize.mockImplementationOnce(
+      (_claim: string, opts?: { signal?: AbortSignal }) =>
+        new Promise((resolve, reject) => {
+          const timer = setTimeout(
+            () => resolve(patch({ claimName: 'c-slow-patch', resized: true })),
+            4_000
+          );
+          opts?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(opts.signal?.reason ?? new DOMException('Timed out', 'TimeoutError'));
+            },
+            { once: true }
+          );
+        })
+    );
+    await flush(ensureCap({ sandbox: slowPatchSbx, incomingBytes: MIB_BYTES }));
+    const afterSlowPatchProbes = mocks.fs.mock.calls.length;
+    const afterSlowPatchResizes = mocks.resize.mock.calls.length;
+    // 紧随的无体积小写入命中 pending 短路
+    await ensureCap({ sandbox: slowPatchSbx });
+    expect(mocks.fs).toHaveBeenCalledTimes(afterSlowPatchProbes);
+    // 紧随的 600MiB 大上传穿透 pending 重探、幂等 PATCH（卷服务已接受故返回 resized: false）并等到第 5s 扩容成功
+    mocks.resize.mockResolvedValueOnce(patch({ claimName: 'c-slow-patch', resized: false }));
+    await flush(ensureCap({ sandbox: slowPatchSbx, incomingBytes: 600 * MIB_BYTES }));
+    expect(mocks.resize).toHaveBeenCalledTimes(afterSlowPatchResizes + 1);
+    expect(mocks.fs.mock.calls.length).toBeGreaterThan(afterSlowPatchProbes);
+    expect(Date.now() - slowPatchStart).toBeGreaterThanOrEqual(5_000);
+
+    // 4. 阻塞大写入 35s 等待仍超时 -> 写 blocked(30s) 短路后续请求，30s 后恢复探测
+    const blockedSbx = sbx('c-blocking-timeout', undefined, vi.fn().mockResolvedValue({}));
+    mocks.fs.mockResolvedValue(tightFs);
+    mocks.inspect.mockResolvedValue(
+      inspectStatus({
+        claimName: 'c-blocking-timeout',
+        capacityGi: 1,
+        fileSystemResizePending: true
+      })
+    );
+    mocks.resize.mockResolvedValueOnce(patch({ claimName: 'c-blocking-timeout', resized: true }));
+    await flush(ensureCap({ sandbox: blockedSbx, incomingBytes: 600 * MIB_BYTES }));
+    const blockedProbes = mocks.fs.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await ensureCap({ sandbox: blockedSbx, incomingBytes: 600 * MIB_BYTES });
+    expect(mocks.fs).toHaveBeenCalledTimes(blockedProbes);
+    await vi.advanceTimersByTimeAsync(21_000);
+    mocks.fs.mockResolvedValueOnce(fs({ totalMiB: 1998, usedMiB: 880, availableMiB: 1050 }));
+    await ensureCap({ sandbox: blockedSbx });
+    expect(mocks.fs).toHaveBeenCalledTimes(blockedProbes + 1);
   });
 
   it('cools down on 404/PATCH error and propagates recoverable errors & caller abort', async () => {

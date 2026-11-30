@@ -304,7 +304,7 @@ describe('agent sandbox Kubernetes settings', () => {
     expect(mocks.post).toHaveBeenLastCalledWith(
       '/admin/system/config/testSandboxPvcResize',
       {},
-      { timeout: 240_000 }
+      { timeout: 180_000 }
     );
     expect(container.textContent).toContain('admin:sandbox_pvc_resize_test_supported');
 

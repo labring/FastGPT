@@ -33,6 +33,7 @@ import {
   ensureSessionVolume,
   getSessionVolumeClaimName,
   getSessionVolumeConfig,
+  inspectSessionVolume,
   listSessionVolumes,
   parseSandboxIdFromVolumeClaimName,
   resizeSessionVolume
@@ -369,6 +370,46 @@ describe('sandbox volume service', () => {
     );
   });
 
+  it('inspectSessionVolume parses K8s PVC status fields and supports minimal Docker responses', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const k8sPayload = {
+      claimName: 'fastgpt-session-a-0',
+      capacityBytes: 1024 ** 3,
+      fileSystemResizePending: true
+    };
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => k8sPayload,
+      text: async () => ''
+    });
+
+    await expect(
+      inspectSessionVolume('fastgpt-session-a-0', { signal: controller.signal })
+    ).resolves.toEqual(k8sPayload);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://volume-manager.local/v1/volumes/fastgpt-session-a-0',
+      expect.objectContaining({
+        method: 'GET',
+        headers: { Authorization: 'Bearer volume-token' },
+        signal: expect.any(AbortSignal)
+      })
+    );
+
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ claimName: 'fastgpt-session-docker-0' }),
+      text: async () => ''
+    });
+    await expect(inspectSessionVolume('fastgpt-session-docker-0')).resolves.toEqual({
+      claimName: 'fastgpt-session-docker-0'
+    });
+  });
+
   it('strips trailing slashes from configured URL and propagates caller AbortSignal', async () => {
     volumeConfigMock.config.url = 'http://volume-manager.local///';
     const controller = new AbortController();
@@ -464,13 +505,14 @@ describe('sandbox volume service', () => {
 
     try {
       await assertSessionVolumeExists('fastgpt-session-t-0');
+      await inspectSessionVolume('fastgpt-session-t-0');
       await resizeSessionVolume('fastgpt-session-t-0', { storageSize: '2Gi' });
       await listSessionVolumes();
       await ensureSessionVolume('fastgpt-session-t-0');
       await deleteSessionVolume('fastgpt-session-t-0');
 
       expect(timeoutSpy.mock.calls.map(([ms]) => ms)).toEqual([
-        30_000, 30_000, 30_000, 350_000, 350_000
+        30_000, 30_000, 30_000, 30_000, 350_000, 350_000
       ]);
     } finally {
       timeoutSpy.mockRestore();

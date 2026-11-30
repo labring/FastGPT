@@ -8,15 +8,7 @@ import type {
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { SandboxResourceLimitsType } from '../../type';
 
-export type SandboxState =
-  | 'UnExist'
-  | 'Running'
-  | 'Creating'
-  | 'Starting'
-  | 'Stopping'
-  | 'Stopped'
-  | 'Deleting'
-  | 'Error';
+export type SandboxState = 'UnExist' | 'Running' | 'Starting' | 'Stopped' | 'Deleting' | 'Error';
 
 export type SandboxStatus = {
   state: SandboxState;

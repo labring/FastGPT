@@ -401,6 +401,36 @@ describe('sandboxShellTool', () => {
     expect(result.response).toBe('out\nerr\n\nCommand exited with code 2');
   });
 
+  it('surfaces null exitCode failures and timeout diagnostics instead of hiding them as exit 0', async () => {
+    const sandbox = createSandboxInstance();
+    sandbox.exec.mockResolvedValueOnce({
+      stdout: '',
+      stderr: 'CommandExecError: fork/exec /bin/bash: no such file or directory',
+      exitCode: null
+    });
+
+    const nullExitRes = await sandboxShellTool.execute({
+      sandboxInstance: sandbox,
+      params: { command: 'broken-exec' }
+    });
+    expect(nullExitRes.response).toBe(
+      'CommandExecError: fork/exec /bin/bash: no such file or directory\n\nCommand failed without an exit code'
+    );
+
+    sandbox.exec.mockResolvedValueOnce({
+      stdout: 'partial output',
+      stderr: 'CommandTimeout: command timed out after 5s: signal: killed',
+      exitCode: -1
+    });
+    const timeoutRes = await sandboxShellTool.execute({
+      sandboxInstance: sandbox,
+      params: { command: 'sleep 30', timeout: 5 }
+    });
+    expect(timeoutRes.response).toBe(
+      'partial output\nCommandTimeout: command timed out after 5s: signal: killed\n\nCommand exited with code -1'
+    );
+  });
+
   it('keeps the tail of long output and suggests redirecting to a file', async () => {
     const sandbox = createSandboxInstance();
     sandbox.exec.mockResolvedValueOnce({
