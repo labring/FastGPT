@@ -250,6 +250,7 @@ describe('opensandbox client and lifecycle helpers', () => {
     );
     expect(client.rootPath).toBe('/home/sandbox/workspace');
     expect(client.id).toBe('remote-1');
+    expect(client.workspaceClaimName).toBe('fastgpt-session-sb-1-abc');
   });
 
   it('forwards credentialProxy to Sandbox.create in docker mode when enableUpstreamProxy is enabled', async () => {

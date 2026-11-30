@@ -5,6 +5,7 @@ import type {
   SandboxId,
   Volume
 } from '@alibaba-group/opensandbox';
+import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { SandboxResourceLimitsType } from '../../type';
 
 export type SandboxState =
@@ -109,6 +110,7 @@ export type FileInfo = Omit<SdkFileInfo, 'type'> & {
 export type OpenSandboxConnectionConfig = {
   sessionId: string;
   remoteSandboxId?: SandboxId;
+  sourceType?: ChatSourceTypeEnum;
   baseUrl: string;
   apiKey?: string;
   useServerProxy?: boolean;

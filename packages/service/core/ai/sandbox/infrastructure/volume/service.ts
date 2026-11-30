@@ -16,15 +16,22 @@ import {
   SandboxVolumeEnsureResponseSchema,
   SandboxVolumeInspectResponseSchema,
   SandboxVolumeListResponseSchema,
-  SandboxVolumeNameSchema
+  SandboxVolumeNameSchema,
+  SandboxVolumeResizeResponseSchema,
+  type SandboxVolumeResizeResponse
 } from '@fastgpt/global/core/ai/sandbox/volume';
 import type { Volume } from '@alibaba-group/opensandbox';
+import { getInitialSandboxVolumeStorageSize } from '../../config';
 import { shouldForwardAllowLegacyUnlabeled } from '../../legacy';
 import type { SandboxStorageType } from '../../type';
-import { getVolumeManagerEnvConfig } from './config';
+import { withTimeoutSignal } from '../../utils';
+import { getVolumeManagerEnvConfig, type VolumeManagerConfig } from './config';
 
 const ORPHAN_VOLUME_MARKER_PREFIX = 'agent-sandbox:orphan-volume';
-const VOLUME_MANAGER_REQUEST_TIMEOUT_MS = 350_000;
+/** 短请求（inspect / resize / list）默认超时 30s，避免快速查询/PATCH 误落入 Terminating 长等待窗口。 */
+const VOLUME_MANAGER_DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** 长请求（ensure / remove）需覆盖 Kubernetes 等待旧代次 Terminating PVC 释放的 5 分钟上限。 */
+const VOLUME_MANAGER_LONG_REQUEST_TIMEOUT_MS = 350_000;
 const volumeManagerDispatcher = new Agent({
   headersTimeout: 360_000,
   bodyTimeout: 360_000
@@ -44,43 +51,73 @@ const requestVolumeManager = async ({
   method,
   vmConfig = getVolumeManagerEnvConfig(),
   signal,
+  timeoutMs = VOLUME_MANAGER_DEFAULT_REQUEST_TIMEOUT_MS,
   jsonBody,
   allowNotFound = false,
   errorPrefix = 'volume-manager error'
 }: {
   path: string;
-  method: 'GET' | 'POST' | 'DELETE';
-  vmConfig?: ReturnType<typeof getVolumeManagerEnvConfig>;
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  vmConfig?: VolumeManagerConfig;
   signal?: AbortSignal;
-  jsonBody?: (params: { storageSize: string }) => Record<string, unknown>;
+  timeoutMs?: number;
+  jsonBody?: Record<string, unknown>;
   allowNotFound?: boolean;
   errorPrefix?: string;
 }): Promise<{ res: Response; volumeNamePrefix: string }> => {
   const baseUrl = vmConfig.url.replace(/\/+$/, '');
   const headers: Record<string, string> = jsonBody ? { 'Content-Type': 'application/json' } : {};
   if (vmConfig.token) headers['Authorization'] = `Bearer ${vmConfig.token}`;
-  const timeoutSignal = AbortSignal.timeout(VOLUME_MANAGER_REQUEST_TIMEOUT_MS);
-  const effectiveSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  const effectiveSignal = withTimeoutSignal(signal, timeoutMs);
 
   const res = await fetch(`${baseUrl}${path}`, {
     method,
     headers,
     signal: effectiveSignal,
     dispatcher: volumeManagerDispatcher,
-    ...(jsonBody
-      ? {
-          body: JSON.stringify(
-            jsonBody({
-              storageSize: vmConfig.storageSize
-            })
-          )
-        }
-      : {})
+    ...(jsonBody ? { body: JSON.stringify(jsonBody) } : {})
   } as RequestInit);
   if (!res.ok && !(allowNotFound && res.status === 404)) {
-    throw new Error(`${errorPrefix}: ${res.status} ${await res.text()}`);
+    const raw = await res.text().catch(() => '');
+    let detail = '';
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (
+          typeof parsed === 'object' &&
+          parsed !== null &&
+          'error' in parsed &&
+          typeof parsed.error === 'string'
+        ) {
+          detail = parsed.error.trim();
+        }
+      } catch {
+        // 非 volume-manager JSON 错误信封（如上游网关 502 HTML/文本）不回显原文，防止泄露内部信息。
+      }
+    }
+    throw new Error(
+      detail ? `${errorPrefix}: ${res.status} ${detail}` : `${errorPrefix}: ${res.status}`
+    );
   }
   return { res, volumeNamePrefix: vmConfig.volumeNamePrefix };
+};
+
+const parseVolumeResponse = async <T extends { claimName: string }>({
+  res,
+  schema,
+  expectedClaimName
+}: {
+  res: Response;
+  schema: { parse: (input: unknown) => T };
+  expectedClaimName: string;
+}): Promise<T> => {
+  const result = schema.parse(await res.json());
+  if (result.claimName !== expectedClaimName) {
+    throw new Error(
+      `volume-manager returned unexpected claimName: expected ${expectedClaimName}, received ${result.claimName}`
+    );
+  }
+  return result;
 };
 
 /**
@@ -181,12 +218,11 @@ export const assertSessionVolumeExists = async (
     signal: options?.signal,
     errorPrefix: 'volume-manager inspect error'
   });
-  const result = SandboxVolumeInspectResponseSchema.parse(await res.json());
-  if (result.claimName !== claimName) {
-    throw new Error(
-      `volume-manager returned unexpected claimName: expected ${claimName}, received ${result.claimName}`
-    );
-  }
+  const result = await parseVolumeResponse({
+    res,
+    schema: SandboxVolumeInspectResponseSchema,
+    expectedClaimName: claimName
+  });
   return result.claimName;
 };
 
@@ -197,28 +233,52 @@ export const assertSessionVolumeExists = async (
  */
 export const ensureSessionVolume = async (
   claimName: string,
-  options?: { signal?: AbortSignal }
+  options?: {
+    storageSize?: string;
+    signal?: AbortSignal;
+  }
 ): Promise<string> => {
-  const vmConfig = getVolumeManagerEnvConfig();
   const { res } = await requestVolumeManager({
     path: '/v1/volumes/ensure',
     method: 'POST',
-    vmConfig,
     signal: options?.signal,
-    jsonBody: ({ storageSize }) => ({
+    timeoutMs: VOLUME_MANAGER_LONG_REQUEST_TIMEOUT_MS,
+    jsonBody: {
       claimName,
-      storageSize
-    })
+      storageSize: options?.storageSize ?? getInitialSandboxVolumeStorageSize()
+    }
   });
-  const result = SandboxVolumeEnsureResponseSchema.parse(await res.json());
-  if (result.claimName !== claimName) {
-    throw new Error(
-      `volume-manager returned unexpected claimName: expected ${claimName}, received ${result.claimName}`
-    );
-  }
+  const result = await parseVolumeResponse({
+    res,
+    schema: SandboxVolumeEnsureResponseSchema,
+    expectedClaimName: claimName
+  });
   // 清除可能残留的孤儿卷观察标记，防止新挂载/重挂卷被下一轮 GC 误删。
   await redisCacheAdapter.delete(getOrphanVolumeMarkerKey(result.claimName)).catch(() => undefined);
   return result.claimName;
+};
+
+/**
+ * 幂等扩容指定 sandbox 会话关联的 Kubernetes PVC。
+ */
+export const resizeSessionVolume = async (
+  claimName: string,
+  params: { storageSize: string; signal?: AbortSignal }
+): Promise<SandboxVolumeResizeResponse> => {
+  const { res } = await requestVolumeManager({
+    path: `/v1/volumes/${encodeURIComponent(claimName)}/resize`,
+    method: 'PATCH',
+    signal: params.signal,
+    jsonBody: {
+      storageSize: params.storageSize
+    },
+    errorPrefix: 'volume-manager resize error'
+  });
+  return parseVolumeResponse({
+    res,
+    schema: SandboxVolumeResizeResponseSchema,
+    expectedClaimName: claimName
+  });
 };
 
 /**
@@ -239,13 +299,15 @@ export const deleteSessionVolume = async (
     allowLegacyUnlabeled: options?.allowLegacyUnlabeled
   });
   const query = allowLegacyUnlabeled ? '?allowLegacyUnlabeled=true' : '';
-  await requestVolumeManager({
+  const { res } = await requestVolumeManager({
     path: `/v1/volumes/${encodeURIComponent(claimName)}${query}`,
     method: 'DELETE',
     vmConfig,
     signal: options?.signal,
+    timeoutMs: VOLUME_MANAGER_LONG_REQUEST_TIMEOUT_MS,
     allowNotFound: true
   });
+  await res.body?.cancel().catch(() => undefined);
   await redisCacheAdapter.delete(getOrphanVolumeMarkerKey(claimName)).catch(() => undefined);
 };
 
@@ -253,11 +315,9 @@ export const deleteSessionVolume = async (
  * 列出 volume-manager 中符合命名前缀的持久卷名称，供孤儿卷对账 GC 使用。
  */
 export const listSessionVolumes = async (options?: { signal?: AbortSignal }): Promise<string[]> => {
-  const vmConfig = getVolumeManagerEnvConfig();
   const { res, volumeNamePrefix } = await requestVolumeManager({
     path: '/v1/volumes',
     method: 'GET',
-    vmConfig,
     signal: options?.signal,
     errorPrefix: 'volume-manager list error'
   });
@@ -274,7 +334,7 @@ export const listSessionVolumes = async (options?: { signal?: AbortSignal }): Pr
  */
 export const getSessionVolumeConfig = async (
   claimName: string,
-  options?: { signal?: AbortSignal }
+  options?: { storageSize?: string; signal?: AbortSignal }
 ): Promise<VolumeManagerResult> => {
   const ensuredClaimName = await ensureSessionVolume(claimName, options);
   return buildVolumeConfig(ensuredClaimName);

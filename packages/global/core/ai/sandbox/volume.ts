@@ -25,6 +25,18 @@ export const SandboxVolumeInspectResponseSchema = z.object({
   claimName: SandboxVolumeNameSchema
 });
 
+export const SandboxVolumeResizeRequestSchema = z.object({
+  storageSize: z.string().trim().min(1).max(64)
+});
+export type SandboxVolumeResizeRequest = z.infer<typeof SandboxVolumeResizeRequestSchema>;
+
+export const SandboxVolumeResizeResponseSchema = z.object({
+  claimName: SandboxVolumeNameSchema,
+  resized: z.boolean(),
+  capacityBytes: z.number().nonnegative().optional()
+});
+export type SandboxVolumeResizeResponse = z.infer<typeof SandboxVolumeResizeResponseSchema>;
+
 export const SandboxVolumeListResponseSchema = z.object({
   items: z.array(SandboxVolumeNameSchema)
 });

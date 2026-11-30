@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import {
   SandboxVolumeEnsureRequestSchema,
-  SandboxVolumeNameSchema
+  SandboxVolumeNameSchema,
+  SandboxVolumeResizeRequestSchema
 } from '@fastgpt/global/core/ai/sandbox/volume';
 import type { IVolumeDriver } from '../drivers/IVolumeDriver';
 import { getLogger, LogCategories } from '../utils/logger';
@@ -53,6 +55,27 @@ export function volumeRoutes(driver: IVolumeDriver): Hono {
     const status = result.created ? 201 : 200;
     logger.info('Ensured volume', { claimName: result.claimName, created: result.created });
     return c.json(result, status);
+  });
+
+  // PATCH /v1/volumes/:claimName/resize
+  app.patch('/:claimName/resize', async (c) => {
+    if (!driver.resize) {
+      throw new HTTPException(400, { message: 'Volume resize is not supported by this driver' });
+    }
+    const parsedName = SandboxVolumeNameSchema.safeParse(c.req.param('claimName'));
+    if (!parsedName.success) {
+      return c.json({ error: 'Invalid volume name', details: parsedName.error.issues }, 400);
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsedBody = SandboxVolumeResizeRequestSchema.safeParse(body);
+    if (!parsedBody.success) {
+      return c.json({ error: 'Invalid request body', details: parsedBody.error.issues }, 400);
+    }
+
+    const result = await driver.resize(parsedName.data, parsedBody.data.storageSize);
+    logger.info('Resized volume', result);
+    return c.json(result, 200);
   });
 
   // DELETE /v1/volumes/:claimName

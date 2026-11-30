@@ -1,4 +1,6 @@
 /** Sandbox 内部状态、运行策略与限制常量；时间策略默认使用毫秒，其他单位在名称中明确。 */
+import { MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
+
 // 生命周期状态与操作
 export const sandboxInstanceStatusList = [
   'provisioning',
@@ -133,8 +135,8 @@ export const MAX_GREP_LINE_CHARS = 500;
 
 // 入口超时及 WebSocket 容量采用固定策略，Proxy 与 IDE Agent 使用相同上限。
 export const SANDBOX_ENTRYPOINT_TIMEOUT_SECONDS = 60;
-export const SANDBOX_WS_MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
-export const SANDBOX_WS_MAX_FRAME_BYTES = 16 * 1024 * 1024;
+export const SANDBOX_WS_MAX_MESSAGE_BYTES = 64 * MIB_BYTES;
+export const SANDBOX_WS_MAX_FRAME_BYTES = 16 * MIB_BYTES;
 
 // 运行初始化
 export const SANDBOX_ENTRYPOINT_STATE_HASH_KEY = 'sandboxEntrypoint';
@@ -154,3 +156,6 @@ export const SESSION_VOLUME_GENERATION_LENGTH = 8;
 export const MANAGED_SESSION_VOLUME_CLAIM_REST_RE = new RegExp(
   `^(.+)-(?:0|[0-9a-f]{${SESSION_VOLUME_GENERATION_LENGTH}})$`
 );
+
+// Kubernetes 动态 PVC 初始起卷容量（GiB）；其余动态扩容内部调优常量收敛在 application/pvcResize/。
+export const SANDBOX_PVC_RESIZE_INITIAL_GI = 1;

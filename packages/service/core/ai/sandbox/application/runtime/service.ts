@@ -27,9 +27,10 @@ import {
 import {
   buildVolumeConfig,
   createSessionVolumeClaimName,
-  getSessionVolumeClaimName,
-  getSessionVolumeConfig
+  ensureSessionVolume,
+  getSessionVolumeClaimName
 } from '../../infrastructure/volume/service';
+import { getInitialSandboxVolumeStorageSize } from '../../config';
 import { ensureSandboxTeamOwnership } from '../ownership';
 import { checkSandboxQuota } from '../quota';
 import { assertSandboxSourceActive } from '../sourceGuard';
@@ -86,6 +87,7 @@ function buildRuntimeConnection({
   return createRuntimeOpenSandboxClient({
     sandboxId: resource.sandboxId,
     remoteSandboxId: resource.instanceId || undefined,
+    sourceType: resource.sourceType,
     resourceLimits: options.resourceLimits,
     volumes: buildVolumeConfig(claimName).volumes,
     createConfig: options.createConfig,
@@ -161,6 +163,7 @@ async function prepareSandboxRuntime(params: {
   const { query, options } = params;
   // 目标连接和创建配置先完成纯解析；配置错误不能发生在旧容器清理或创建之后。
   const runtimeConfig = getOpenSandboxRuntimeConfig({
+    sourceType: query.sourceType,
     resourceLimits: options.resourceLimits,
     createConfig: options.createConfig
   });
@@ -392,7 +395,9 @@ async function prepareSandboxRuntime(params: {
                 run: async ({ resource, operationId, assertValid }) => {
                   const claimName = getSessionVolumeClaimName(resource.storage);
                   if (claimName) {
-                    await getSessionVolumeConfig(claimName);
+                    await ensureSessionVolume(claimName, {
+                      storageSize: getInitialSandboxVolumeStorageSize(resource.sourceType)
+                    });
                   }
                   assertValid();
                   await opensandbox.ensureRunning({ signal: lease.signal, operationId });

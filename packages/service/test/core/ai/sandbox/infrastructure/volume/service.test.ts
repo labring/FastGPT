@@ -10,8 +10,7 @@ const volumeConfigMock = vi.hoisted(() => ({
   config: {
     url: 'http://volume-manager.local',
     token: 'volume-token',
-    volumeNamePrefix: 'fastgpt-session',
-    storageSize: '1Gi'
+    volumeNamePrefix: 'fastgpt-session'
   }
 }));
 
@@ -34,7 +33,9 @@ import {
   ensureSessionVolume,
   getSessionVolumeClaimName,
   getSessionVolumeConfig,
-  parseSandboxIdFromVolumeClaimName
+  listSessionVolumes,
+  parseSandboxIdFromVolumeClaimName,
+  resizeSessionVolume
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 
 describe('sandbox volume service', () => {
@@ -43,8 +44,7 @@ describe('sandbox volume service', () => {
     volumeConfigMock.config = {
       url: 'http://volume-manager.local',
       token: 'volume-token',
-      volumeNamePrefix: 'fastgpt-session',
-      storageSize: '1Gi'
+      volumeNamePrefix: 'fastgpt-session'
     };
   });
 
@@ -174,13 +174,13 @@ describe('sandbox volume service', () => {
     );
   });
 
-  it('throws volume-manager response text on ensure failure', async () => {
+  it('unwraps JSON error envelope on ensure failure and omits raw non-JSON body', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => ({
         ok: false,
         status: 500,
-        text: async () => 'boom'
+        text: async () => JSON.stringify({ error: 'boom' })
       }))
     );
 
@@ -200,8 +200,15 @@ describe('sandbox volume service', () => {
       })
     );
 
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'not found' });
+    const cancelBody = vi.fn(async () => undefined);
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      body: { cancel: cancelBody },
+      text: async () => 'not found'
+    });
     await expect(deleteSessionVolume('fastgpt-session-missing')).resolves.toBeUndefined();
+    expect(cancelBody).toHaveBeenCalledTimes(1);
 
     volumeConfigMock.config.volumeNamePrefix = 'new-prefix';
     fetchMock.mockResolvedValueOnce({ ok: true, status: 204, text: async () => '' });
@@ -215,13 +222,13 @@ describe('sandbox volume service', () => {
     );
   });
 
-  it('throws volume-manager response text on delete failure', async () => {
+  it('unwraps JSON error envelope on delete failure', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => ({
         ok: false,
         status: 503,
-        text: async () => 'unavailable'
+        text: async () => JSON.stringify({ error: 'unavailable' })
       }))
     );
 
@@ -345,7 +352,7 @@ describe('sandbox volume service', () => {
       ok: false,
       status: 404,
       json: async () => ({ error: 'Volume not found' }),
-      text: async () => 'Volume not found'
+      text: async () => JSON.stringify({ error: 'Volume not found' })
     });
     await expect(assertSessionVolumeExists('fastgpt-session-missing')).rejects.toThrow(
       'volume-manager inspect error: 404 Volume not found'
@@ -390,5 +397,83 @@ describe('sandbox volume service', () => {
     await expect(
       deleteSessionVolume('fastgpt-session-slash', { signal: controller.signal })
     ).rejects.toThrow('lease aborted');
+  });
+
+  it('resizes PVC, unwraps JSON error envelopes, and omits raw upstream 502 bodies', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        claimName: 'fastgpt-session-a-0',
+        resized: true,
+        capacityBytes: 1_073_741_824
+      }),
+      text: async () => ''
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      resizeSessionVolume('fastgpt-session-a-0', { storageSize: '2Gi' })
+    ).resolves.toEqual({
+      claimName: 'fastgpt-session-a-0',
+      resized: true,
+      capacityBytes: 1_073_741_824
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://volume-manager.local/v1/volumes/fastgpt-session-a-0/resize',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ storageSize: '2Gi' })
+      })
+    );
+
+    for (const [status, body, expected] of [
+      [
+        403,
+        '{"error":"K8s PVC resize failed (403): allowVolumeExpansion is false"}',
+        'volume-manager resize error: 403 K8s PVC resize failed (403): allowVolumeExpansion is false'
+      ],
+      [502, '{"requestId":"secret-req-123"}', 'volume-manager resize error: 502'],
+      [502, '<html>502 Bad Gateway: internal-proxy-host</html>', 'volume-manager resize error: 502']
+    ] as const) {
+      fetchMock.mockResolvedValueOnce({ ok: false, status, text: async () => body });
+      const err = await resizeSessionVolume('fastgpt-session-a-0', { storageSize: '3Gi' }).catch(
+        (e: Error) => e
+      );
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toBe(expected);
+    }
+  });
+
+  it('uses 30s default timeout for exists/resize/list and 350s long timeout only for ensure/delete', async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          claimName: 'fastgpt-session-t-0',
+          created: false,
+          resized: true,
+          items: []
+        }),
+        text: async () => ''
+      }))
+    );
+
+    try {
+      await assertSessionVolumeExists('fastgpt-session-t-0');
+      await resizeSessionVolume('fastgpt-session-t-0', { storageSize: '2Gi' });
+      await listSessionVolumes();
+      await ensureSessionVolume('fastgpt-session-t-0');
+      await deleteSessionVolume('fastgpt-session-t-0');
+
+      expect(timeoutSpy.mock.calls.map(([ms]) => ms)).toEqual([
+        30_000, 30_000, 30_000, 350_000, 350_000
+      ]);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 });

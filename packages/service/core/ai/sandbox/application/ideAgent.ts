@@ -15,6 +15,7 @@ import {
 } from '../infrastructure/opensandbox/errors';
 import type { OpenSandboxClient } from '../infrastructure/opensandbox/opensandbox';
 import { getSandboxStaticRuntimePaths } from '../infrastructure/opensandbox/runtimeProfile';
+import { withTimeoutSignal } from '../utils';
 
 /** `fastgpt-ide-agent` 1318 WebSocket 与 1319 HTTP 监听共同校验的认证请求头。 */
 const IDE_AGENT_TOKEN_HEADER = 'x-fastgpt-agent-token';
@@ -157,7 +158,15 @@ type IdeAgentHttpRoute =
   | '/archive/pack'
   | '/archive/extract'
   | '/disk-usage'
-  | '/disk-usage?refresh=1';
+  | '/disk-usage?refresh=1'
+  | '/filesystem-usage';
+
+const IdeAgentFilesystemUsageSchema = z.object({
+  totalBytes: z.number().nonnegative(),
+  availableBytes: z.number().nonnegative(),
+  usedBytes: z.number().nonnegative()
+});
+export type SandboxFilesystemUsage = z.infer<typeof IdeAgentFilesystemUsageSchema>;
 
 const IdeAgentDiskUsageResponseSchema = z.object({
   usedBytes: z.number().nonnegative(),
@@ -229,6 +238,7 @@ async function fetchIdeAgentRoute(params: {
   signal: AbortSignal;
   method?: 'GET' | 'POST';
   maxAttempts?: number;
+  allowNotFound?: boolean;
   assertValid?: () => void;
   headers?: Record<string, string>;
   jsonBody?: unknown;
@@ -332,6 +342,10 @@ async function fetchIdeAgentRoute(params: {
 
     if (!isTransientIdeAgentEndpointStatus(response.status) || attempt === maxAttempts) {
       if (!response.ok) {
+        if (params.allowNotFound && response.status === 404) {
+          await response.body?.cancel().catch(() => undefined);
+          return response;
+        }
         const detail = (await response.text().catch(() => '')).trim();
         throw new Error(detail || `IDE Agent ${routePath} failed (${response.status})`);
       }
@@ -345,12 +359,6 @@ async function fetchIdeAgentRoute(params: {
     ? lastError
     : new Error(`Failed to reach IDE Agent ${routePath}`);
 }
-
-/** 叠加请求超时，避免卡死的容器或网关长期占用连接或租约。 */
-const withTimeout = (signal: AbortSignal | undefined, timeoutMs: number) => {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
-};
 
 /**
  * 通过 `POST /archive/pack` 把沙盒目录（缺省为 `$HOME`，可指定子目录如工作区）流式打包为 `.tar.zst`。
@@ -371,7 +379,7 @@ export async function packSandboxDirectory(params: {
   const response = await fetchIdeAgentRoute({
     sandbox: params.sandbox,
     routePath: '/archive/pack',
-    signal: withTimeout(params.signal, SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS),
+    signal: withTimeoutSignal(params.signal, SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS),
     assertValid: params.assertValid,
     jsonBody: {
       targetDir,
@@ -403,7 +411,7 @@ export async function extractToSandboxDirectory(params: {
   const response = await fetchIdeAgentRoute({
     sandbox: params.sandbox,
     routePath: '/archive/extract',
-    signal: withTimeout(params.signal, SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS),
+    signal: withTimeoutSignal(params.signal, SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS),
     assertValid: params.assertValid,
     headers: targetDir
       ? { [IDE_AGENT_ARCHIVE_TARGET_DIR_HEADER]: Buffer.from(targetDir, 'utf8').toString('base64') }
@@ -414,7 +422,7 @@ export async function extractToSandboxDirectory(params: {
 }
 
 /**
- * 通过 `GET /disk-usage` 查询运行中容器 `$HOME` 持久卷的占盘字节数。
+ * 通过 `GET /disk-usage` 查询运行中容器 `$HOME` 持久卷的目录占盘字节数（带 15s 缓存，供 Docker 磁盘软限制使用）。
  *
  * 复用统一 HTTP 路由鉴权（含 401 刷新一次口令）并施加短超时，不重试瞬时失败以保证探针快速返回。
  */
@@ -428,7 +436,29 @@ export async function getSandboxDiskUsage(params: {
     routePath: params.refresh ? '/disk-usage?refresh=1' : '/disk-usage',
     method: 'GET',
     maxAttempts: 1,
-    signal: withTimeout(params.signal, IDE_AGENT_DISK_USAGE_TIMEOUT_MS)
+    signal: withTimeoutSignal(params.signal, IDE_AGENT_DISK_USAGE_TIMEOUT_MS)
   });
   return IdeAgentDiskUsageResponseSchema.parse(await response.json());
+}
+
+/**
+ * 通过 `GET /filesystem-usage` 执行 O(1) `statvfs` 实时查询运行中容器 `$HOME` 挂载点的文件系统容量。
+ *
+ * 不扫目录树、无 15s 缓存，供 Kubernetes 动态 PVC 在线扩容与管理后台探针使用；
+ * 旧版镜像尚未提供该路由（HTTP `404`）时返回 `null`，供调用方静默降级或提示升级镜像。
+ */
+export async function getSandboxFilesystemUsage(
+  sandbox: IdeAgentEndpointClient,
+  options?: { signal?: AbortSignal }
+): Promise<SandboxFilesystemUsage | null> {
+  const response = await fetchIdeAgentRoute({
+    sandbox,
+    routePath: '/filesystem-usage',
+    method: 'GET',
+    maxAttempts: 1,
+    allowNotFound: true,
+    signal: withTimeoutSignal(options?.signal, IDE_AGENT_DISK_USAGE_TIMEOUT_MS)
+  });
+  if (response.status === 404) return null;
+  return IdeAgentFilesystemUsageSchema.parse(await response.json());
 }

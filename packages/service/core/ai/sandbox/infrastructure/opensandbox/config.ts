@@ -4,7 +4,8 @@
  * 只负责把环境变量转换成 OpenSandbox 客户端可用的配置，不执行远端生命周期动作。
  */
 import { OPEN_SANDBOX_DEFAULT_ROOT_PATH } from '@fastgpt/global/core/ai/sandbox/constants';
-import { getAgentSandboxOpenSandboxConfig } from '../../config';
+import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { getAgentSandboxDiskBytes, getAgentSandboxOpenSandboxConfig } from '../../config';
 import type { Volume } from '@alibaba-group/opensandbox';
 import type { OpenSandboxRuntime, ResourceLimits, SandboxCreateSpec } from './type';
 import { buildBaseSandboxRuntimeEnv, buildOpenSandboxCreateConfig } from './runtimeProfile';
@@ -53,10 +54,12 @@ export function getOpenSandboxClientConfig(): OpenSandboxClientConfig {
  * 获取构造运行态 OpenSandbox 客户端所需的连接配置、目标镜像与容器创建规格。
  */
 export function getOpenSandboxRuntimeConfig({
+  sourceType,
   resourceLimits,
   volumes,
   createConfig
 }: {
+  sourceType?: ChatSourceTypeEnum;
   resourceLimits?: ResourceLimits;
   volumes?: Volume[];
   createConfig?: SandboxCreateSpec;
@@ -71,7 +74,8 @@ export function getOpenSandboxRuntimeConfig({
     createConfig,
     env: {
       ...buildBaseSandboxRuntimeEnv({
-        workDirectory: OPEN_SANDBOX_DEFAULT_ROOT_PATH
+        workDirectory: OPEN_SANDBOX_DEFAULT_ROOT_PATH,
+        ideAgentMaxFileBytes: getAgentSandboxDiskBytes(sourceType)
       }),
       ...createConfig?.env
     }

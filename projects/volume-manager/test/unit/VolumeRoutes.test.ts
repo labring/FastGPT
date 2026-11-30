@@ -49,6 +49,7 @@ describe('volume-manager HTTP routes', () => {
     driver = {
       exists: vi.fn(),
       ensure: vi.fn(),
+      resize: vi.fn(),
       remove: vi.fn(),
       list: vi.fn()
     };
@@ -108,6 +109,51 @@ describe('volume-manager HTTP routes', () => {
       claimName: CLAIM_NAME,
       storageSize: '2Gi'
     });
+  });
+
+  it('PATCH /v1/volumes/:claimName/resize validates input, forwards resize, and rejects unsupported drivers', async () => {
+    const badNameRes = await app.request('/v1/volumes/INVALID_NAME/resize', {
+      method: 'PATCH',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ storageSize: '2Gi' })
+    });
+    expect(badNameRes.status).toBe(400);
+
+    const badBodyRes = await app.request(`/v1/volumes/${CLAIM_NAME}/resize`, {
+      method: 'PATCH',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    expect(badBodyRes.status).toBe(400);
+
+    vi.mocked(driver.resize!).mockResolvedValueOnce({
+      claimName: CLAIM_NAME,
+      resized: true,
+      capacityBytes: 1_073_741_824
+    });
+    const okRes = await app.request(`/v1/volumes/${CLAIM_NAME}/resize`, {
+      method: 'PATCH',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ storageSize: '2Gi' })
+    });
+    expect(okRes.status).toBe(200);
+    await expect(okRes.json()).resolves.toEqual({
+      claimName: CLAIM_NAME,
+      resized: true,
+      capacityBytes: 1_073_741_824
+    });
+    expect(driver.resize).toHaveBeenCalledWith(CLAIM_NAME, '2Gi');
+
+    const noResizeApp = createVolumeManagerApp(
+      { exists: vi.fn(), ensure: vi.fn(), remove: vi.fn(), list: vi.fn() },
+      'secret-token'
+    );
+    const unsupportedRes = await noResizeApp.request(`/v1/volumes/${CLAIM_NAME}/resize`, {
+      method: 'PATCH',
+      headers: { ...AUTH_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ storageSize: '2Gi' })
+    });
+    expect(unsupportedRes.status).toBe(400);
   });
 
   it('DELETE /v1/volumes/:claimName validates params and deletes volume', async () => {

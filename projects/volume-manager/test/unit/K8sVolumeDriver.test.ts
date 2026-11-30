@@ -22,24 +22,35 @@ describe('K8sVolumeDriver', () => {
 
   const pvcResponse = ({
     uid,
+    resourceVersion,
     deletionTimestamp,
     labels = {
       app: 'fastgpt',
       'managed-by': 'fastgpt-volume-manager'
-    }
+    },
+    requestedStorage,
+    capacityStorage
   }: {
     uid: string;
+    resourceVersion?: string;
     deletionTimestamp?: string;
     labels?: Record<string, string> | null;
+    requestedStorage?: string;
+    capacityStorage?: string;
   }) => ({
     ok: true,
     status: 200,
     json: async () => ({
       metadata: {
         uid,
+        ...(resourceVersion ? { resourceVersion } : {}),
         ...(labels ? { labels } : {}),
         ...(deletionTimestamp ? { deletionTimestamp } : {})
-      }
+      },
+      ...(requestedStorage
+        ? { spec: { resources: { requests: { storage: requestedStorage } } } }
+        : {}),
+      ...(capacityStorage ? { status: { capacity: { storage: capacityStorage } } } : {})
     })
   });
   const notFoundResponse = () => ({ ok: false, status: 404, text: async () => '' });
@@ -434,5 +445,154 @@ describe('K8sVolumeDriver', () => {
         'missing fastgpt-volume-manager ownership labels'
       );
     }
+  });
+
+  it('resize patches storage monotonically, parses K8s quantities, and enforces guards', async () => {
+    const { K8sVolumeDriver } = await import('../../src/drivers/K8sVolumeDriver');
+    const driver = new K8sVolumeDriver();
+    const GIB = 1024 ** 3;
+
+    // 1. 合法扩容 1Gi -> 2Gi（携带 merge-patch 头并返回扩容前 capacityBytes）
+    fetchMock
+      .mockResolvedValueOnce(
+        pvcResponse({ uid: 'uid-1', requestedStorage: '1Gi', capacityStorage: '1Gi' })
+      )
+      .mockResolvedValueOnce({ ok: true, status: 200 });
+    await expect(driver.resize(VOLUME_NAME, '2Gi')).resolves.toEqual({
+      claimName: VOLUME_NAME,
+      resized: true,
+      capacityBytes: GIB
+    });
+    const [, patchInit] = fetchMock.mock.calls[1];
+    expect((patchInit as RequestInit).method).toBe('PATCH');
+    expect((patchInit as RequestInit).headers).toMatchObject({
+      'Content-Type': 'application/merge-patch+json'
+    });
+    expect(JSON.parse(String((patchInit as RequestInit).body))).toEqual({
+      spec: { resources: { requests: { storage: '2Gi' } } }
+    });
+
+    // 2. 幂等 / 禁止缩容（覆盖 Gi/Mi 与 DecimalExponent 如 1e9/5e8）
+    fetchMock.mockResolvedValueOnce(
+      pvcResponse({ uid: 'uid-1', requestedStorage: '2Gi', capacityStorage: '2Gi' })
+    );
+    await expect(driver.resize(VOLUME_NAME, '1024Mi')).resolves.toEqual({
+      claimName: VOLUME_NAME,
+      resized: false,
+      capacityBytes: 2 * GIB
+    });
+    fetchMock.mockResolvedValueOnce(
+      pvcResponse({ uid: 'uid-1', requestedStorage: '1e9', capacityStorage: '1e9' })
+    );
+    await expect(driver.resize(VOLUME_NAME, '5e8')).resolves.toEqual({
+      claimName: VOLUME_NAME,
+      resized: false,
+      capacityBytes: 1_000_000_000
+    });
+
+    // 3. 非法容量 / 缺失 / 未托管 / 删除中 PVC 拒绝扩容
+    for (const invalidSize of ['invalid', '512K', '1Ei', '1e400']) {
+      await expect(driver.resize(VOLUME_NAME, invalidSize)).rejects.toMatchObject({ status: 400 });
+    }
+    fetchMock.mockResolvedValueOnce(notFoundResponse());
+    await expect(driver.resize(VOLUME_NAME, '2Gi')).rejects.toMatchObject({ status: 404 });
+    fetchMock.mockResolvedValueOnce(pvcResponse({ uid: 'uid-1', labels: null }));
+    await expect(driver.resize(VOLUME_NAME, '2Gi')).rejects.toMatchObject({ status: 403 });
+    fetchMock.mockResolvedValueOnce(
+      pvcResponse({ uid: 'uid-1', deletionTimestamp: '2026-07-30T00:00:00Z' })
+    );
+    await expect(driver.resize(VOLUME_NAME, '2Gi')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('resize uses resourceVersion CAS on 409 conflicts and maps K8s 4xx/5xx errors', async () => {
+    const { HTTPException } = await import('hono/http-exception');
+    const { K8sVolumeDriver } = await import('../../src/drivers/K8sVolumeDriver');
+    const driver = new K8sVolumeDriver();
+    const GIB = 1024 ** 3;
+    const revPvc = (resourceVersion: string, requestedStorage: string) =>
+      pvcResponse({ uid: 'uid-1', resourceVersion, requestedStorage, capacityStorage: '1Gi' });
+
+    // 1. 409 后重读发现更大目标已胜出 -> 幂等返回 resized: false
+    fetchMock
+      .mockResolvedValueOnce(revPvc('10', '1Gi'))
+      .mockResolvedValueOnce(errorResponse(409, 'the object has been modified'))
+      .mockResolvedValueOnce(revPvc('11', '3Gi'));
+    await expect(driver.resize(VOLUME_NAME, '2Gi')).resolves.toEqual({
+      claimName: VOLUME_NAME,
+      resized: false,
+      capacityBytes: GIB
+    });
+    expect(JSON.parse(String((fetchMock.mock.calls[1][1] as RequestInit).body))).toEqual({
+      metadata: { resourceVersion: '10' },
+      spec: { resources: { requests: { storage: '2Gi' } } }
+    });
+
+    // 2. 409 后重读较小目标胜出 -> 携带最新 resourceVersion 重试成功
+    fetchMock.mockClear();
+    fetchMock
+      .mockResolvedValueOnce(revPvc('20', '1Gi'))
+      .mockResolvedValueOnce(errorResponse(409, 'conflict'))
+      .mockResolvedValueOnce(revPvc('21', '2Gi'))
+      .mockResolvedValueOnce({ ok: true, status: 200 });
+    await expect(driver.resize(VOLUME_NAME, '3Gi')).resolves.toEqual({
+      claimName: VOLUME_NAME,
+      resized: true,
+      capacityBytes: GIB
+    });
+    expect(JSON.parse(String((fetchMock.mock.calls[3][1] as RequestInit).body))).toEqual({
+      metadata: { resourceVersion: '21' },
+      spec: { resources: { requests: { storage: '3Gi' } } }
+    });
+
+    // 3. 连续 5 次 409 耗尽重试 -> 抛 HTTPException(409)
+    fetchMock.mockClear();
+    for (let i = 1; i <= 5; i++) {
+      fetchMock
+        .mockResolvedValueOnce(revPvc(String(30 + i), '1Gi'))
+        .mockResolvedValueOnce(
+          errorResponse(409, JSON.stringify({ kind: 'Status', message: 'object modified' }))
+        );
+    }
+    await expect(driver.resize(VOLUME_NAME, '2Gi')).rejects.toStrictEqual(
+      new HTTPException(409, { message: 'K8s PVC resize failed (409): object modified' })
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(10);
+
+    // 4. 仅解包 K8s Status.message；4xx 抛 HTTPException，5xx 抛 Error，且绝不泄露非 Status JSON / HTML / 纯文本原文
+    fetchMock.mockResolvedValueOnce(revPvc('40', '1Gi')).mockResolvedValueOnce(
+      errorResponse(
+        403,
+        JSON.stringify({
+          kind: 'Status',
+          message: '  only dynamically provisioned pvc can be resized  '
+        })
+      )
+    );
+    await expect(driver.resize(VOLUME_NAME, '2Gi')).rejects.toStrictEqual(
+      new HTTPException(403, {
+        message: 'K8s PVC resize failed (403): only dynamically provisioned pvc can be resized'
+      })
+    );
+
+    fetchMock
+      .mockResolvedValueOnce(revPvc('41', '1Gi'))
+      .mockResolvedValueOnce(errorResponse(502, JSON.stringify({ requestId: 'secret-req-id' })));
+    await expect(driver.resize(VOLUME_NAME, '2Gi')).rejects.toStrictEqual(
+      new Error('K8s PVC resize failed (502)')
+    );
+
+    fetchMock
+      .mockResolvedValueOnce(revPvc('42', '1Gi'))
+      .mockResolvedValueOnce(errorResponse(502, '<html>502 Bad Gateway: internal-host</html>'));
+    await expect(driver.resize(VOLUME_NAME, '2Gi')).rejects.toStrictEqual(
+      new Error('K8s PVC resize failed (502)')
+    );
+
+    fetchMock
+      .mockResolvedValueOnce(revPvc('43', '1Gi'))
+      .mockResolvedValueOnce(errorResponse(422, 'raw upstream detail'));
+    await expect(driver.resize(VOLUME_NAME, '2Gi')).rejects.toStrictEqual(
+      new HTTPException(422, { message: 'K8s PVC resize failed (422)' })
+    );
   });
 });

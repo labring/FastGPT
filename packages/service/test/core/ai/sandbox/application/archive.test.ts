@@ -112,6 +112,7 @@ import {
   restoreArchivedSandboxWithinLease
 } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import { invalidateIdeAgentPasswordCache } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
+import * as pvcResizeService from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
 
 const createVolumeConfig = (claimName: string) => ({
   volumes: [
@@ -175,9 +176,10 @@ const createClaimed = (status: 'archiving' | 'restoring', extraStorage?: Record<
     }
   });
 
-const createRuntimeSandbox = () => ({
+const createRuntimeSandbox = (workspaceClaimName?: string) => ({
   id: 'remote-sandbox-1',
   provider: 'opensandbox',
+  workspaceClaimName,
   ensureRunning: vi.fn(async () => undefined),
   getEndpoint: mocks.getEndpoint,
   readFiles: vi.fn(async () => [
@@ -254,7 +256,10 @@ describe('sandbox archive lifecycle', () => {
       url: 'http://sandbox.internal:1319',
       headers: { 'x-opensandbox-token': 'dp-token' }
     });
-    mocks.createRuntimeOpenSandboxClient.mockImplementation(() => createRuntimeSandbox());
+    mocks.createRuntimeOpenSandboxClient.mockImplementation((props?: any) => {
+      const claimName = props?.volumes?.find((v: any) => v.name === 'workspace')?.pvc?.claimName;
+      return createRuntimeSandbox(claimName);
+    });
     mocks.createOpenSandboxResourceClient.mockImplementation(() => ({
       delete: vi.fn(async () => undefined),
       close: vi.fn(async () => undefined)
@@ -683,7 +688,9 @@ describe('sandbox archive lifecycle', () => {
 
     await expect(restoreSandbox()).resolves.toMatchObject({ status: 'running' });
 
-    expect(mocks.getSessionVolumeConfig).toHaveBeenCalledWith('fastgpt-session-sandbox-1-new');
+    expect(mocks.getSessionVolumeConfig).toHaveBeenCalledWith('fastgpt-session-sandbox-1-new', {
+      storageSize: '1Gi'
+    });
     expect(mocks.createRuntimeOpenSandboxClient).toHaveBeenCalledWith(
       expect.objectContaining({
         sandboxId: 'sandbox-1',
@@ -871,5 +878,58 @@ describe('sandbox archive lifecycle', () => {
 
     await expect(restoreSandbox()).rejects.toThrow('No space left on device (os error 28)');
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('sizes restored PVC from archive sizeBytes (4x * 1.08 + 200MiB) and retries on ENOSPC under K8s dynamic resize', async () => {
+    const MIB = 1024 * 1024;
+    getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'kubernetes';
+    getTestInstanceConfig().subservice.agentSandbox.opensandbox.enableDynamicPvcResize = true;
+    getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 5;
+
+    // 300MiB 压缩包按 4× * 1.08 + 200MiB ≈ 1496MiB -> 2Gi 起卷；解压首次遇 ENOSPC 扩至上限后重试成功
+    const sizedArchive = { ...defaultArchive, sizeBytes: 300 * MIB };
+    mocks.findSandboxInstanceBySandboxId.mockResolvedValue(
+      createResource('archived', { storage: { archive: sizedArchive } })
+    );
+    mocks.completeSandboxOperation.mockResolvedValueOnce(createResource('running'));
+    const retrySpy = vi
+      .spyOn(pvcResizeService, 'runWithSandboxPvcMaxCapacityRetry')
+      .mockImplementationOnce(async ({ sandbox, signal, assertValid, run }) => {
+        try {
+          return await run();
+        } catch (error) {
+          expect(sandbox.workspaceClaimName).toBe('fastgpt-session-sandbox-1-new');
+          expect(signal).toBe(lease.signal);
+          expect((error as Error).message).toContain('No space left on device');
+          assertValid?.();
+          return await run();
+        }
+      });
+
+    let extractAttempts = 0;
+    fetchSpy.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/archive/extract')) {
+        await drainWebStream(init?.body);
+        extractAttempts += 1;
+        return extractAttempts === 1
+          ? new Response('No space left on device (os error 28)', { status: 500 })
+          : new Response(null, { status: 204 });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+
+    await expect(
+      restoreArchivedSandboxWithinLease({
+        resource: createResource('archived', { storage: { archive: sizedArchive } }),
+        lease
+      })
+    ).resolves.toMatchObject({ status: 'running' });
+
+    expect(mocks.getSessionVolumeConfig).toHaveBeenCalledWith('fastgpt-session-sandbox-1-new', {
+      storageSize: '2Gi'
+    });
+    expect(retrySpy).toHaveBeenCalledTimes(1);
+    expect(extractAttempts).toBe(2);
+    expect(mocks.downloadArchiveStream).toHaveBeenCalledTimes(2);
   });
 });

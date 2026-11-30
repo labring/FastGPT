@@ -10,6 +10,15 @@ import { getRunningSandboxId } from './id';
 
 type HashContent = string | Buffer | Uint8Array;
 
+/** 构造叠加调用方取消信号与超时上限的组合 AbortSignal，避免上游长超时拖死当前操作预算。 */
+export const withTimeoutSignal = (
+  signal: AbortSignal | undefined,
+  timeoutMs: number
+): AbortSignal => {
+  const timeout = AbortSignal.timeout(Math.max(1, timeoutMs));
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+};
+
 /** 去掉 sandbox 路径右侧斜杠，根路径保持可继续拼接的空前缀。 */
 export const trimSandboxPathRight = (value: string) =>
   value === '/' ? '' : value.replace(/\/+$/, '');

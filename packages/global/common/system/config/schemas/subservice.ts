@@ -59,7 +59,8 @@ const AgentSandboxSubserviceConfigSchema = z.strictObject({
     .strictObject({
       cpuCount: positiveNumber(1),
       memoryMiB: positiveInteger(2048),
-      storageSizeGi: z.number().min(1).default(1),
+      storageSizeGi: positiveInteger(1),
+      devStorageSizeGi: positiveInteger(1),
       suspendMinutes: positiveInteger(60),
       archiveInactiveDays: positiveInteger(7),
       maxEditDebug: nonNegativeInteger(100),
@@ -80,6 +81,7 @@ const AgentSandboxSubserviceConfigSchema = z.strictObject({
       runtime: z.enum(['docker', 'kubernetes']).default('docker'),
       cpuOvercommitFactor: z.number().min(1).default(1),
       memoryOvercommitFactor: z.number().min(1).default(1),
+      enableDynamicPvcResize: z.boolean().default(false),
       image: textWithDefault(),
       useServerProxy: z.boolean().default(true),
       enableUpstreamProxy: z.boolean().default(false),

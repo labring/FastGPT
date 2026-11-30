@@ -18,6 +18,7 @@ import {
 } from '@alibaba-group/opensandbox';
 import { createDataPlaneHeaders } from '@alibaba-group/opensandbox/internal';
 import { OPEN_SANDBOX_DEFAULT_ROOT_PATH } from '@fastgpt/global/core/ai/sandbox/constants';
+import { SANDBOX_WORKSPACE_VOLUME_NAME } from '@fastgpt/global/core/ai/sandbox/volume';
 import {
   batchRun,
   delayWithSignal,
@@ -25,6 +26,7 @@ import {
   throwIfAborted
 } from '@fastgpt/global/common/system/utils';
 import type { ExecuteResult } from '@fastgpt/global/core/ai/sandbox/type';
+import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import {
   getOpenSandboxClientConfig,
@@ -191,6 +193,18 @@ export class OpenSandboxClient {
 
   get id(): SandboxId | undefined {
     return this.boundSandbox?.id ?? this.remoteSandboxId;
+  }
+
+  /** 当前运行态连接绑定的 `$HOME` workspace PVC `claimName`（未配置挂载卷时返回 `undefined`）。 */
+  get workspaceClaimName(): string | undefined {
+    return this.createConfig?.volumes?.find(
+      (volume) => volume.name === SANDBOX_WORKSPACE_VOLUME_NAME
+    )?.pvc?.claimName;
+  }
+
+  /** 当前运行态连接归属的沙盒来源类型，用于推导存储容量上限与写前限额。 */
+  get sourceType(): ChatSourceTypeEnum | undefined {
+    return this.connectionConfig.sourceType;
   }
 
   protected normalizePath(path: string = ''): string {
@@ -1438,6 +1452,7 @@ function buildOpenSandboxClient(
   props: {
     sandboxId: string;
     remoteSandboxId?: string;
+    sourceType?: ChatSourceTypeEnum;
     createConfig?: SandboxCreateSpec;
   }
 ): OpenSandboxClient {
@@ -1447,7 +1462,8 @@ function buildOpenSandboxClient(
       baseUrl: clientConfig.baseUrl,
       useServerProxy: clientConfig.useServerProxy,
       sessionId: props.sandboxId,
-      ...(props.remoteSandboxId ? { remoteSandboxId: props.remoteSandboxId } : {})
+      ...(props.remoteSandboxId ? { remoteSandboxId: props.remoteSandboxId } : {}),
+      ...(props.sourceType ? { sourceType: props.sourceType } : {})
     },
     props.createConfig
   );
@@ -1457,6 +1473,7 @@ function buildOpenSandboxClient(
 export function createRuntimeOpenSandboxClient(props: {
   sandboxId: string;
   remoteSandboxId?: string;
+  sourceType?: ChatSourceTypeEnum;
   resourceLimits?: ResourceLimits;
   volumes?: Volume[];
   createConfig?: SandboxCreateSpec;
@@ -1465,6 +1482,7 @@ export function createRuntimeOpenSandboxClient(props: {
   const config =
     props.runtimeConfig ??
     getOpenSandboxRuntimeConfig({
+      sourceType: props.sourceType,
       resourceLimits: props.resourceLimits,
       volumes: props.volumes,
       createConfig: props.createConfig
@@ -1473,6 +1491,7 @@ export function createRuntimeOpenSandboxClient(props: {
   return buildOpenSandboxClient(config.clientConfig, {
     sandboxId: props.sandboxId,
     remoteSandboxId: props.remoteSandboxId,
+    sourceType: props.sourceType,
     createConfig: {
       ...config.createConfig,
       ...(props.volumes !== undefined ? { volumes: props.volumes } : {})
