@@ -168,8 +168,8 @@ describe('InvokeProcessor.session', () => {
       success: true,
       data: 'model:invoke'
     });
-    expect(new Set(PluginPermissionEnumSchema.options).size).toBe(
-      PluginPermissionEnumSchema.options.length
+    expect(new Set(PluginPermissionEnumSchema.unwrap().options).size).toBe(
+      PluginPermissionEnumSchema.unwrap().options.length
     );
     expect(
       PluginPermissionListSchema.parse([
