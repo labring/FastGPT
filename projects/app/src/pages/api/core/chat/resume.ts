@@ -280,6 +280,46 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   writeResumePhase(res, StreamResumePhaseEnum.catchup);
 
+  const getResumePollIntervalMs = (elapsedMs: number) =>
+    elapsedMs < 2000
+      ? resumeReadyInitialPollIntervalMs
+      : elapsedMs < 10_000
+        ? resumeReadyMidPollIntervalMs
+        : resumeUnavailablePollIntervalMs;
+
+  const waitForInitialLeaseRelease = async (initialLeaseToken: string) => {
+    const startedAt = Date.now();
+    const deadlineAt = startedAt + getStreamResumeTtlSeconds() * 1000;
+    let lastPingAt = startedAt;
+
+    while (!isResponseClosed(res)) {
+      const leaseState = await getChatGenerationLeaseState({
+        sourceType,
+        sourceId: resolvedSourceId,
+        chatId
+      });
+      if (
+        leaseState.status !== ChatGenerateStatusEnum.generating ||
+        leaseState.token !== initialLeaseToken
+      ) {
+        return;
+      }
+
+      const now = Date.now();
+      const remainingMs = deadlineAt - now;
+      if (remainingMs <= 0) {
+        return;
+      }
+
+      if (now - lastPingAt >= resumeUnavailablePollIntervalMs) {
+        writeSseComment(res, 'ping');
+        lastPingAt = now;
+      }
+
+      await delay(Math.min(getResumePollIntervalMs(now - startedAt), remainingMs));
+    }
+  };
+
   const waitForCurrentRoundMirror = async (
     initialLeaseToken?: string
   ): Promise<
@@ -334,13 +374,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         lastPingAt = now;
       }
 
-      const elapsedMs = now - startedAt;
-      const pollMs =
-        elapsedMs < 2000
-          ? resumeReadyInitialPollIntervalMs
-          : elapsedMs < 10_000
-            ? resumeReadyMidPollIntervalMs
-            : resumeUnavailablePollIntervalMs;
+      const pollMs = getResumePollIntervalMs(now - startedAt);
       await delay(Math.min(pollMs, remainingMs));
       if (isResponseClosed(res)) {
         return { kind: 'timeout' };
@@ -396,7 +430,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   });
 
   let roundChanged = catchUpResult.roundChanged;
-  if (!roundChanged && !isResponseClosed(res)) {
+  let reachedTerminalEvent = catchUpResult.reachedTerminalEvent;
+  if (!roundChanged && !reachedTerminalEvent && !isResponseClosed(res)) {
     writeResumePhase(res, StreamResumePhaseEnum.live);
     const resumeResult = await _resume({
       res,
@@ -409,19 +444,28 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       canReadModerationRecords
     });
     roundChanged = resumeResult.roundChanged;
+    reachedTerminalEvent = resumeResult.reachedTerminalEvent;
   }
 
-  // 进程退出或连接存续期间发生换轮时，不再继续转发异轮流帧，补齐持久化记录并结束本次恢复。
   if (!isResponseClosed(res)) {
-    const chat = await findCurrentChat();
-    if (
-      roundChanged ||
-      chat.chatGenerateStatus !== ChatGenerateStatusEnum.generating ||
-      (leaseToken && chat.leaseToken !== leaseToken)
-    ) {
-      await makeSureTheCompletedChatHasBeenRead();
-      writeSseEvent(res, StreamResumeCompletedEvent, JSON.stringify(await findCompletedChat()));
-      writeSseEvent(res, 'done', '[DONE]');
+    if (reachedTerminalEvent) {
+      // 同轮终止帧已写入流，等待该轮生成租约释放或换轮后再关闭连接，
+      // 避免客户端按恢复流 HTTP EOF 判定结束后立即续聊命中上一轮租约（409）。
+      if (leaseToken) {
+        await waitForInitialLeaseRelease(leaseToken);
+      }
+    } else {
+      // 进程退出或连接存续期间发生换轮时，不再继续转发异轮流帧，补齐持久化记录并结束本次恢复。
+      const chat = await findCurrentChat();
+      if (
+        roundChanged ||
+        chat.chatGenerateStatus !== ChatGenerateStatusEnum.generating ||
+        (leaseToken && chat.leaseToken !== leaseToken)
+      ) {
+        await makeSureTheCompletedChatHasBeenRead();
+        writeSseEvent(res, StreamResumeCompletedEvent, JSON.stringify(await findCompletedChat()));
+        writeSseEvent(res, 'done', '[DONE]');
+      }
     }
   }
   res.end();

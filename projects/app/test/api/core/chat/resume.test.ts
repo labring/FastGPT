@@ -1128,6 +1128,9 @@ describe('stream resume api', () => {
       await mirror2.flush();
 
       await vi.advanceTimersByTimeAsync(150);
+      await releaseRound2?.();
+      releaseRound2 = undefined;
+      await vi.advanceTimersByTimeAsync(150);
       const { chunks, res } = await resumePromise;
 
       const body = chunks.join('');
@@ -1300,6 +1303,9 @@ describe('stream resume api', () => {
       await mirror2.enqueueRaw('event: done\ndata: [DONE]\n\n');
       await mirror2.flush();
 
+      await vi.advanceTimersByTimeAsync(150);
+      await releaseRound2?.();
+      releaseRound2 = undefined;
       await vi.advanceTimersByTimeAsync(150);
       const { chunks, res } = await resumePromise;
       const body = chunks.join('');
@@ -1484,6 +1490,130 @@ describe('stream resume api', () => {
       expect(body).not.toContain('round-B-should-not-replay');
       expect(redis.call).not.toHaveBeenCalled();
       expect(res.end).toHaveBeenCalledOnce();
+    } finally {
+      await releaseA?.();
+      await releaseB?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits until the initial generation lease is released before ending the resume response after a live terminal DONE frame', async () => {
+    resetStreamResumeMirrorGuardForTest();
+    vi.useFakeTimers();
+    const actualLease = await vi.importActual<
+      typeof import('@fastgpt/service/core/chat/generationLease')
+    >('@fastgpt/service/core/chat/generationLease');
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(
+      actualLease.getChatGenerationLeaseState
+    );
+    vi.mocked(MongoChat.findOne).mockImplementation(() =>
+      createFindOneResult({
+        hasBeenRead: false,
+        chatGenerateStatus: ChatGenerateStatusEnum.generating
+      })
+    );
+
+    let releaseA: (() => Promise<void>) | undefined;
+    let releaseB: (() => Promise<void>) | undefined;
+    try {
+      // 独立生成请求 A 持有租约并建立本轮镜像，先写入一条正文帧
+      releaseA = await actualLease.tryStartChatGenerationLease({
+        ...appSource,
+        chatId,
+        responseChatItemId: 'round-A-ai',
+        leaseToken: 'round-A-token'
+      });
+      expect(releaseA).toBeDefined();
+
+      const mirrorA = mirrorChatStream({
+        teamId,
+        ...appSource,
+        chatId,
+        ownerToken: 'round-A-token'
+      });
+      expect(await mirrorA.ready).toBe(true);
+      await mirrorA.enqueueRaw('event: answer\ndata: {"text":"round-A-chunk"}\n\n');
+      await mirrorA.flush();
+
+      const redis = getRedisRuntime().getCommandConnection() as any;
+      const entriesAfterFirst = redis._storage.getStreamEntries(rawKeyOfStream) as Array<
+        [string, string[]]
+      >;
+      const firstId = entriesAfterFirst[0][0];
+
+      // 模拟 live XREAD 收到 A 刷出的 [DONE] 帧，但此时生成请求 A 尚未执行 releaseGenerationLeaseOnce
+      const blockingRedis = {
+        on: vi.fn().mockReturnThis(),
+        call: vi.fn(async () => {
+          await mirrorA.enqueueRaw('event: done\ndata: [DONE]\n\n');
+          await mirrorA.flush();
+          const allEntries = redis._storage.getStreamEntries(rawKeyOfStream) as Array<
+            [string, string[]]
+          >;
+          const doneEntry = allEntries[allEntries.length - 1];
+          return [[rawKeyOfStream, [doneEntry]]];
+        }),
+        quit: vi.fn().mockResolvedValue('OK'),
+        disconnect: vi.fn()
+      };
+      redis.call = vi.fn(async (command: string, ...args: unknown[]) => {
+        if (command === 'XRANGE') {
+          const [, start] = args;
+          if (start === '-') return entriesAfterFirst;
+          if (start === firstId) return entriesAfterFirst;
+          return [];
+        }
+        throw new Error(`Unexpected command: ${command}`);
+      });
+      redis.duplicate = vi.fn(() => blockingRedis);
+
+      let resumeSettled = false;
+      const resumePromise = invokeStreamingHandler(
+        { teamId, appId, chatId },
+        { headers: { accept: 'text/event-stream' } }
+      ).then((result) => {
+        resumeSettled = true;
+        return result;
+      });
+
+      // 推进计时器：resume 已收到 [DONE]，但因 A 尚未释放租约，恢复连接不能提前 res.end()
+      await vi.advanceTimersByTimeAsync(150);
+      expect(resumeSettled).toBe(false);
+      await expect(
+        actualLease.tryStartChatGenerationLease({
+          ...appSource,
+          chatId,
+          responseChatItemId: 'round-B-ai',
+          leaseToken: 'round-B-token'
+        })
+      ).rejects.toMatchObject({
+        data: {
+          responseChatItemId: 'round-A-ai'
+        }
+      });
+
+      // 放行生成请求 A 的释锁阶段（finally: flushResume -> releaseGenerationLeaseOnce）
+      await releaseA?.();
+      releaseA = undefined;
+
+      await vi.advanceTimersByTimeAsync(150);
+      const { chunks, res } = await resumePromise;
+
+      const body = chunks.join('');
+      expect(resumeSettled).toBe(true);
+      expect(body).toContain('round-A-chunk');
+      expect(body).toContain('data: [DONE]');
+      expect(body).not.toContain(`event: ${StreamResumeCompletedEvent}`);
+      expect(res.end).toHaveBeenCalledOnce();
+
+      // 恢复连接 HTTP EOF 之后，前端立刻发起下一轮续聊可正常抢占租约（无 409）
+      releaseB = await actualLease.tryStartChatGenerationLease({
+        ...appSource,
+        chatId,
+        responseChatItemId: 'round-B-ai',
+        leaseToken: 'round-B-token'
+      });
+      expect(releaseB).toBeDefined();
     } finally {
       await releaseA?.();
       await releaseB?.();

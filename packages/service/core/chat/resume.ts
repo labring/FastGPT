@@ -353,6 +353,7 @@ type ResumeBaseParams = StreamResumeRedisKeysParams & {
 export type StreamResumeReadResult = {
   cursor: string;
   roundChanged: boolean;
+  reachedTerminalEvent: boolean;
 };
 
 /**
@@ -382,12 +383,12 @@ export const catchUpAllHistoryItems = async ({
     });
 
     if (historyItems.length === 0) {
-      return { cursor: lastStreamId, roundChanged: false };
+      return { cursor: lastStreamId, roundChanged: false, reachedTerminalEvent: false };
     }
 
     for (const { id: streamId, fields } of historyItems) {
       if (expectedLeaseToken && fields.token !== expectedLeaseToken) {
-        return { cursor: lastStreamId, roundChanged: true };
+        return { cursor: lastStreamId, roundChanged: true, reachedTerminalEvent: false };
       }
 
       lastStreamId = streamId;
@@ -398,18 +399,22 @@ export const catchUpAllHistoryItems = async ({
         canReadModerationRecords: params.canReadModerationRecords
       });
 
+      if (isTerminalRedisStreamFields(fields)) {
+        return { cursor: lastStreamId, roundChanged: false, reachedTerminalEvent: true };
+      }
+
       if (isResponseClosed(res)) {
         break;
       }
     }
 
     if (historyItems.length < maxReplayLength || isResponseClosed(res)) {
-      return { cursor: lastStreamId, roundChanged: false };
+      return { cursor: lastStreamId, roundChanged: false, reachedTerminalEvent: false };
     }
 
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
-  return { cursor: lastStreamId, roundChanged: false };
+  return { cursor: lastStreamId, roundChanged: false, reachedTerminalEvent: false };
 };
 
 export const _resume = async ({
@@ -434,10 +439,10 @@ export const _resume = async ({
     if (currentItems.length > 0) {
       const currentFields = currentItems[0].fields;
       if (expectedLeaseToken && currentFields.token !== expectedLeaseToken) {
-        return { cursor, roundChanged: true };
+        return { cursor, roundChanged: true, reachedTerminalEvent: false };
       }
       if (isTerminalRedisStreamFields(currentFields)) {
-        return { cursor, roundChanged: false };
+        return { cursor, roundChanged: false, reachedTerminalEvent: true };
       }
     }
   }
@@ -460,17 +465,17 @@ export const _resume = async ({
             chatId: params.chatId
           });
           if (leaseState.status !== ChatGenerateStatusEnum.generating) {
-            return { cursor, roundChanged: false };
+            return { cursor, roundChanged: false, reachedTerminalEvent: false };
           }
           if (expectedLeaseToken && leaseState.token !== expectedLeaseToken) {
-            return { cursor, roundChanged: true };
+            return { cursor, roundChanged: true, reachedTerminalEvent: false };
           }
           continue;
         }
 
         for (const { id: streamItemId, fields } of streamItems) {
           if (expectedLeaseToken && fields.token !== expectedLeaseToken) {
-            return { cursor, roundChanged: true };
+            return { cursor, roundChanged: true, reachedTerminalEvent: false };
           }
 
           cursor = streamItemId;
@@ -481,13 +486,17 @@ export const _resume = async ({
             canReadModerationRecords: params.canReadModerationRecords
           });
 
-          if (isTerminalRedisStreamFields(fields) || isResponseClosed(res)) {
-            return { cursor, roundChanged: false };
+          if (isTerminalRedisStreamFields(fields)) {
+            return { cursor, roundChanged: false, reachedTerminalEvent: true };
+          }
+
+          if (isResponseClosed(res)) {
+            return { cursor, roundChanged: false, reachedTerminalEvent: false };
           }
         }
       }
 
-      return { cursor, roundChanged: false };
+      return { cursor, roundChanged: false, reachedTerminalEvent: false };
     }
   });
 };
