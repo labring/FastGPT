@@ -765,6 +765,9 @@ const commonSplit = (props: SplitProps): SplitResponse => {
           lastTextIsOverlap = false;
         }
 
+        // 只有代码块的小节不会走到下面的标题分支，这里补上它的各级标题，与其他分块保持一致。
+        const titlePrefix = isMarkdownStep ? `${parentTitle}${item.title}` : '';
+
         if (countLength(currentText) > maxLen) {
           const restoredCodeBlock = currentText.replaceAll(codeBlockMarker, '\n');
 
@@ -776,11 +779,11 @@ const commonSplit = (props: SplitProps): SplitResponse => {
               stepLength: chunkSize,
               countLength,
               maxChunks
-            }),
+            }).map((chunk) => `${titlePrefix}${chunk}`),
             maxChunks
           );
         } else {
-          pushChunks(chunks, [currentText], maxChunks);
+          pushChunks(chunks, [`${titlePrefix}${currentText}`], maxChunks);
         }
         continue;
       }

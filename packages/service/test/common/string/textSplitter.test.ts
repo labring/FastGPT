@@ -1344,3 +1344,55 @@ it('Test splitText2Chunks - rejects high-frequency custom separators before spli
     })
   ).toThrow('Text split exceeds the maximum chunk count of 5');
 });
+
+it('Test splitText2Chunks - a section that holds only a code block keeps its heading', () => {
+  const code = '```bash\npip install foo\n```';
+
+  const single = splitText2Chunks({
+    text: `## Installation\n\n${code}`,
+    chunkSize: 1000,
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+  expect(single.chunks).toEqual([`## Installation\n\n${code}`]);
+
+  const nested = splitText2Chunks({
+    text: `# Guide\n\n## Installation\n\n${code}\n\n## Usage\n\nRun foo.`,
+    chunkSize: 1000,
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+  expect(nested.chunks).toEqual([
+    `# Guide\n## Installation\n\n${code}`,
+    '# Guide\n## Usage\n\nRun foo.'
+  ]);
+});
+
+it('Test splitText2Chunks - code blocks without any heading stay in one chunk', () => {
+  const code = '```bash\npip install foo\n```';
+  const result = splitText2Chunks({
+    text: `${code}\n\n${code}`,
+    chunkSize: 1000,
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+  expect(result.chunks).toEqual([`${code}\n\n${code}`]);
+});
+
+it('Test splitText2Chunks - every piece of a long code only section carries the heading', () => {
+  const code =
+    '```bash\n' + Array.from({ length: 8 }, (_, i) => `echo line${i}`).join('\n') + '\n```';
+  const result = splitText2Chunks({
+    text: `## Installation\n\n${code}`,
+    chunkSize: 30,
+    maxSize: 30,
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+
+  expect(result.chunks.length).toBeGreaterThan(1);
+  result.chunks.forEach((chunk) => expect(chunk.startsWith('## Installation\n')).toBe(true));
+  expect(result.chunks.map((chunk) => chunk.slice('## Installation\n'.length)).join('')).toBe(
+    `\n${code}`
+  );
+});
