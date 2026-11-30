@@ -12,7 +12,7 @@ import type {
 } from '@fastgpt/global/core/plugin/moderation/type';
 import { checkModerationContent } from '../../../thirdProvider/fastgptPlugin/moderation';
 import { getEnabledModerationRuntime, getModerationPolicy } from './service';
-import { recordModerationEvent } from './record/entity';
+import { moderationRecordService } from './record/service';
 import { appendNodeModerationRecord } from './collector';
 import { raceWithAbortSignal } from '../../../common/system/abort';
 
@@ -204,27 +204,31 @@ export const checkContentByPolicy = async ({
     );
 
     // 6. 异步静默写入审核记录
-    recordModerationEvent({
-      teamId: context?.teamId,
-      tmbId: context?.tmbId,
-      appId: context?.appId,
-      chatId: context?.chatId,
-      responseChatItemId: context?.responseChatItemId,
-      requestId: context?.requestId,
-      stage: currentStage,
-      nodeId: context?.nodeId,
-      nodeName: context?.nodeName,
-      targetField,
-      content: text,
-      pluginId: runtime.pluginId,
-      provider: moderationResult.provider,
-      verdict: moderationResult.verdict,
-      hits: moderationResult.hits,
-      keywords,
-      errorMessage: moderationResult.errorMessage,
-      actionTaken: action,
-      duration
-    }).catch(() => {});
+    moderationRecordService
+      .recordEventSilently({
+        data: {
+          teamId: context?.teamId,
+          tmbId: context?.tmbId,
+          appId: context?.appId,
+          chatId: context?.chatId,
+          responseChatItemId: context?.responseChatItemId,
+          requestId: context?.requestId,
+          stage: currentStage,
+          nodeId: context?.nodeId,
+          nodeName: context?.nodeName,
+          targetField,
+          content: text,
+          pluginId: runtime.pluginId,
+          provider: moderationResult.provider,
+          verdict: moderationResult.verdict,
+          hits: moderationResult.hits,
+          keywords,
+          errorMessage: moderationResult.errorMessage,
+          actionTaken: action,
+          duration
+        }
+      })
+      .catch(() => {});
 
     const result: CheckContentByPolicyResult = {
       action,
@@ -305,27 +309,31 @@ const handleServiceException = ({
       ? ModerationActionEnum.pass
       : actionOnBlock;
 
-  recordModerationEvent({
-    teamId: context?.teamId,
-    tmbId: context?.tmbId,
-    appId: context?.appId,
-    chatId: context?.chatId,
-    responseChatItemId: context?.responseChatItemId,
-    requestId: context?.requestId,
-    stage,
-    nodeId: context?.nodeId,
-    nodeName: context?.nodeName,
-    targetField,
-    content: text,
-    pluginId,
-    provider: 'unknown',
-    verdict: 'error',
-    keywords: [],
-    hits: [],
-    errorMessage,
-    actionTaken: action,
-    duration
-  }).catch(() => {});
+  moderationRecordService
+    .recordEventSilently({
+      data: {
+        teamId: context?.teamId,
+        tmbId: context?.tmbId,
+        appId: context?.appId,
+        chatId: context?.chatId,
+        responseChatItemId: context?.responseChatItemId,
+        requestId: context?.requestId,
+        stage,
+        nodeId: context?.nodeId,
+        nodeName: context?.nodeName,
+        targetField,
+        content: text,
+        pluginId,
+        provider: 'unknown',
+        verdict: 'error',
+        keywords: [],
+        hits: [],
+        errorMessage,
+        actionTaken: action,
+        duration
+      }
+    })
+    .catch(() => {});
 
   const result: CheckContentByPolicyResult = {
     action,

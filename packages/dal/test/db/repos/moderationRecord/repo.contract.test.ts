@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { Mongoose, Types } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -32,7 +31,8 @@ import {
 } from '@fastgpt/dal/db/repos/moderationRecord/repo.type';
 import {
   ModerationRecordCollectionName,
-  moderationRecordMongoCollection
+  moderationRecordMongoCollection,
+  type ModerationRecordMongoDoc
 } from '../../../../db/repos/moderationRecord/mongo/schema';
 
 const ExplainStatsSchema = z.object({
@@ -620,7 +620,10 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
 
         // 超过默认页大小(20)与上限(100)时的截断行为
         await ctx.clearAll();
-        const model = getDbRuntime().bindMongoModel(moderationRecordMongoCollection) as any;
+        const model = getDbRuntime().bindMongoModel<
+          ModerationRecordMongoDoc,
+          Model<ModerationRecordMongoDoc>
+        >(moderationRecordMongoCollection);
         const baseMs = Date.UTC(2026, 10, 30, 0, 0, 0);
         await model.insertMany(
           Array.from({ length: MAX_MODERATION_RECORD_PAGE_LIMIT + 5 }, (_, index) => ({
@@ -680,7 +683,10 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
 
       it('commits with afterCommit hooks, executes findPage sequentially inside active tx, and rolls back on error', async () => {
         const events: string[] = [];
-        const model = getDbRuntime().bindMongoModel(moderationRecordMongoCollection) as any;
+        const model = getDbRuntime().bindMongoModel<
+          ModerationRecordMongoDoc,
+          Model<ModerationRecordMongoDoc>
+        >(moderationRecordMongoCollection);
 
         const callSequence: string[] = [];
         const originalCountDocuments = model.countDocuments.bind(model);
@@ -688,21 +694,26 @@ describe('ModerationRecordRepository live contract (Phase 1A MongoDB)', () => {
 
         const countSpy = vi
           .spyOn(model, 'countDocuments')
-          .mockImplementation((...args: unknown[]) => {
+          .mockImplementation((...args: Parameters<typeof originalCountDocuments>) => {
             callSequence.push('count:start');
             const query = originalCountDocuments(...args);
             const originalThen = query.then.bind(query);
-            query.then = (onFulfilled: any, onRejected: any) =>
-              originalThen((res: unknown) => {
+            query.then = <TResult1 = number, TResult2 = never>(
+              onFulfilled?: Parameters<typeof originalThen<TResult1, TResult2>>[0],
+              onRejected?: Parameters<typeof originalThen<TResult1, TResult2>>[1]
+            ) =>
+              originalThen((res) => {
                 callSequence.push('count:resolved');
-                return onFulfilled ? onFulfilled(res) : res;
-              }, onRejected);
+                return res;
+              }).then(onFulfilled, onRejected);
             return query;
           });
-        const findSpy = vi.spyOn(model, 'find').mockImplementation((...args: unknown[]) => {
-          callSequence.push('find:start');
-          return originalFind(...args);
-        });
+        const findSpy = vi
+          .spyOn(model, 'find')
+          .mockImplementation((...args: Parameters<typeof originalFind>) => {
+            callSequence.push('find:start');
+            return originalFind(...args);
+          });
 
         try {
           const committed = await runInTransaction(async (tx) => {
@@ -939,17 +950,15 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase transactions', async () => {
-    const replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
-    const mongoClient = new Mongoose();
-    mongoClient.set('strictQuery', 'throw');
-    mongoClient.set('autoIndex', false);
+    const harness = await createMongoTestHarness({
+      collections: [moderationRecordMongoCollection]
+    });
 
     try {
-      const mongoUri = replSet.getUri();
-      await mongoClient.connect(mongoUri, { dbName: 'fg_hybrid_moderation' });
+      await closeDbRuntime();
 
       const mongoDeps = createMongoRuntimeDeps({
-        getMainClient: () => mongoClient
+        getMainClient: () => harness.client
       });
       const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
 
@@ -958,15 +967,10 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
         mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
         transactionRunner: obTxRunner,
         fallbackMongo: {
-          mainWriteUrl: mongoUri,
+          mainWriteUrl: `mongodb://127.0.0.1:27017/${harness.client.connection.name}`,
           ...mongoDeps
         }
       });
-
-      const fallbackRuntime = getDbRuntime('mongo');
-      const boundModel = fallbackRuntime.bindMongoModel<any, any>(moderationRecordMongoCollection);
-      await boundModel.createCollection().catch(() => undefined);
-      await boundModel.createIndexes().catch(() => undefined);
 
       const repo = injectRepo(ModerationRecordRepoToken);
 
@@ -1013,9 +1017,7 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
       ).rejects.toThrow(/dialect mismatch/i);
       expect(obTxRunner).toHaveBeenCalledTimes(3);
     } finally {
-      await closeDbRuntime().catch(() => undefined);
-      await mongoClient.disconnect().catch(() => undefined);
-      await replSet.stop().catch(() => undefined);
+      await harness.close();
     }
   });
 });

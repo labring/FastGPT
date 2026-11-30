@@ -8,7 +8,7 @@ import {
   type GetModerationRecordsBodyType,
   type GetModerationRecordsResponseType
 } from '@fastgpt/global/openapi/core/plugin/admin/moderation/api';
-import { findModerationRecords } from '@fastgpt/service/core/plugin/moderation/record/entity';
+import { moderationRecordService } from '@fastgpt/service/core/plugin/moderation/record/service';
 
 export type AdminModerationRecordsQuery = Record<string, never>;
 export type AdminModerationRecordsBody = GetModerationRecordsBodyType;
@@ -29,7 +29,7 @@ export async function handler(
     bodySchema: GetModerationRecordsBodySchema
   });
 
-  const result = await findModerationRecords({
+  const result = await moderationRecordService.findRecords({
     stage: body.stage,
     verdict: body.verdict,
     offset: body.offset,
