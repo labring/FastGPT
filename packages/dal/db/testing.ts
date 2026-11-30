@@ -13,11 +13,18 @@ import {
 } from 'kysely';
 import { Mongoose, type Model } from 'mongoose';
 import { createPool } from 'mysql2';
+import z from 'zod';
 import { DbConfigurationError } from './errors';
 import type { MongoCollectionDefinition } from './mongo/collection';
 import { createMongoRuntimeDeps } from './mongo/runtime';
 import { createOceanBaseRuntimeDeps } from './oceanbase/runtime';
-import { closeDbRuntime, configureDbRuntime, getDbRuntime } from './runtime';
+import {
+  closeDbRuntime,
+  configureDbRuntime,
+  getConfiguredDbRuntime,
+  getDbRuntime,
+  type DbRuntime
+} from './runtime';
 import type { DbDatasource, DbDialect, DbLogMode } from './types';
 
 export type MongoTestHarness = {
@@ -85,19 +92,30 @@ const startMongoMemoryReplSetWithRetry = async (maxAttempts = 3) => {
   throw lastError;
 };
 
-/**
- * 为 `@fastgpt/dal` 独立契约测试创建零业务依赖的 MongoDB 副本集沙盒，并注册 `DbRuntime`。
- */
-export const createMongoTestHarness = async ({
+const closeOwnedDbRuntime = async (ownedRuntime: DbRuntime): Promise<void> => {
+  if (getConfiguredDbRuntime() === ownedRuntime) {
+    await closeDbRuntime();
+    return;
+  }
+  await ownedRuntime.close();
+};
+
+const createMongoBackedTestHarness = async ({
   collections,
   logCollections = [],
   logMode = 'shared',
-  uri
+  uri,
+  registerRuntime
 }: {
   collections: readonly MongoCollectionDefinition<any>[];
   logCollections?: readonly MongoCollectionDefinition<any>[];
   logMode?: DbLogMode;
   uri?: string;
+  registerRuntime: (params: {
+    baseUri: string;
+    hasSeparateLog: boolean;
+    mongoDeps: ReturnType<typeof createMongoRuntimeDeps>;
+  }) => { primaryRuntime: DbRuntime; mongoRuntime: DbRuntime };
 }): Promise<MongoTestHarness> => {
   await closeDbRuntime();
 
@@ -106,6 +124,23 @@ export const createMongoTestHarness = async ({
   let replSet: { stop: () => Promise<boolean> } | undefined;
   let mainClient: Mongoose | undefined;
   let logClient: Mongoose | undefined;
+  let ownedPrimaryRuntime: DbRuntime | undefined;
+
+  const cleanupResources = async (): Promise<void> => {
+    if (hasExternalUri) {
+      if (mainClient?.connection.readyState === 1) {
+        await mainClient.connection.dropDatabase().catch(() => undefined);
+      }
+      if (logClient?.connection.readyState === 1) {
+        await logClient.connection.dropDatabase().catch(() => undefined);
+      }
+    }
+    await mainClient?.disconnect().catch(() => undefined);
+    await logClient?.disconnect().catch(() => undefined);
+    if (replSet !== undefined) {
+      await replSet.stop().catch(() => undefined);
+    }
+  };
 
   try {
     const baseUri = await (async () => {
@@ -140,27 +175,29 @@ export const createMongoTestHarness = async ({
       getLogClient: () => activeLogClient
     });
 
-    const runtime = configureDbRuntime({
-      dialect: 'mongo',
-      mainWriteUrl: baseUri,
-      ...(logDbName !== undefined ? { logWriteUrl: baseUri } : {}),
-      ...mongoDeps
+    const { primaryRuntime, mongoRuntime } = registerRuntime({
+      baseUri,
+      hasSeparateLog: logDbName !== undefined,
+      mongoDeps
     });
+    ownedPrimaryRuntime = primaryRuntime;
 
     const activeCollections = [...collections, ...logCollections];
     const boundModels = activeCollections.map((col) =>
-      runtime.bindMongoModel<any, Model<any>>(col)
+      mongoRuntime.bindMongoModel<any, Model<any>>(col)
     );
     for (const model of boundModels) {
       await model.createCollection().catch(() => undefined);
       await model.createIndexes().catch(() => undefined);
     }
 
+    let closePromise: Promise<void> | undefined;
+
     return {
       client: activeMainClient,
       logClient: activeLogClient,
       getModel: <TDoc>(collection: MongoCollectionDefinition<TDoc>) =>
-        getDbRuntime().bindMongoModel<TDoc, Model<TDoc>>(collection),
+        mongoRuntime.bindMongoModel<TDoc, Model<TDoc>>(collection),
       insertRawRow: async ({ collection, doc, datasource = 'main' }) => {
         const targetClient =
           datasource === 'log' && activeLogClient !== undefined
@@ -177,29 +214,102 @@ export const createMongoTestHarness = async ({
           await model.deleteMany({});
         }
       },
-      close: async () => {
-        await closeDbRuntime();
-        if (hasExternalUri) {
-          await activeMainClient.connection.dropDatabase().catch(() => undefined);
-          await activeLogClient?.connection.dropDatabase().catch(() => undefined);
+      close: () => {
+        if (closePromise !== undefined) {
+          return closePromise;
         }
-        await activeMainClient.disconnect().catch(() => undefined);
-        await activeLogClient?.disconnect().catch(() => undefined);
-        if (replSet !== undefined) {
-          await replSet.stop();
-        }
+        closePromise = (async () => {
+          try {
+            await closeOwnedDbRuntime(primaryRuntime);
+          } finally {
+            await cleanupResources();
+          }
+        })();
+        return closePromise;
       }
     };
   } catch (error) {
-    await closeDbRuntime().catch(() => undefined);
-    await mainClient?.disconnect().catch(() => undefined);
-    await logClient?.disconnect().catch(() => undefined);
-    if (replSet !== undefined) {
-      await replSet.stop().catch(() => undefined);
+    if (ownedPrimaryRuntime !== undefined) {
+      await closeOwnedDbRuntime(ownedPrimaryRuntime).catch(() => undefined);
     }
+    await cleanupResources();
     throw error;
   }
 };
+
+/**
+ * 为 `@fastgpt/dal` 独立契约测试创建零业务依赖的 MongoDB 副本集沙盒，并注册 `DbRuntime`。
+ */
+export const createMongoTestHarness = async ({
+  collections,
+  logCollections = [],
+  logMode = 'shared',
+  uri
+}: {
+  collections: readonly MongoCollectionDefinition<any>[];
+  logCollections?: readonly MongoCollectionDefinition<any>[];
+  logMode?: DbLogMode;
+  uri?: string;
+}): Promise<MongoTestHarness> =>
+  createMongoBackedTestHarness({
+    collections,
+    logCollections,
+    logMode,
+    uri,
+    registerRuntime: ({ baseUri, hasSeparateLog, mongoDeps }) => {
+      const primaryRuntime = configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: baseUri,
+        ...(hasSeparateLog ? { logWriteUrl: baseUri } : {}),
+        ...mongoDeps
+      });
+      return { primaryRuntime, mongoRuntime: primaryRuntime };
+    }
+  });
+
+const DEFAULT_HYBRID_OCEANBASE_MAIN_WRITE_URL = 'mysql://root@127.0.0.1:2881/fastgpt_hybrid_test';
+
+/**
+ * 为 OceanBase 混合迁移模式（主 `oceanbase` + 伴生 `fallbackMongo`）创建隔离测试沙盒。
+ *
+ * 与 `createMongoTestHarness` 共享按 Worker 隔离的 MongoDB 副本集初始化与销毁链路，
+ * 直接注册主 `oceanbase` + 伴生 `fallbackMongo` 的混合 `DbRuntime` 并绑定自身运行时实例；
+ * `close()` 仅释放本沙盒拥有的运行时注册与连接，不干扰后续新建的沙盒，且在外置 URI 模式下删除隔离库。
+ */
+export const createHybridOceanBaseMongoTestHarness = async ({
+  collections,
+  logCollections = [],
+  logMode = 'shared',
+  uri,
+  oceanBaseMainWriteUrl = DEFAULT_HYBRID_OCEANBASE_MAIN_WRITE_URL
+}: {
+  collections: readonly MongoCollectionDefinition<any>[];
+  logCollections?: readonly MongoCollectionDefinition<any>[];
+  logMode?: DbLogMode;
+  uri?: string;
+  oceanBaseMainWriteUrl?: string;
+}): Promise<MongoTestHarness> =>
+  createMongoBackedTestHarness({
+    collections,
+    logCollections,
+    logMode,
+    uri,
+    registerRuntime: ({ baseUri, hasSeparateLog, mongoDeps }) => {
+      const primaryRuntime = configureDbRuntime({
+        dialect: 'oceanbase',
+        mainWriteUrl: oceanBaseMainWriteUrl,
+        fallbackMongo: {
+          mainWriteUrl: baseUri,
+          ...(hasSeparateLog ? { logWriteUrl: baseUri } : {}),
+          ...mongoDeps
+        }
+      });
+      return {
+        primaryRuntime,
+        mongoRuntime: getDbRuntime('mongo')
+      };
+    }
+  });
 
 /**
  * 为真实 OceanBase（4.3+ / SeekDB）实例创建按 Worker 隔离的独立测试库并注册 `DbRuntime`。
@@ -221,6 +331,7 @@ export const createOceanBaseTestHarness = async ({
   const logDbName =
     logMode === 'separate' ? buildWorkerIsolatedDatabaseName('fg_ob_log') : undefined;
   const adminPool = createPool({ uri, connectionLimit: 2 }).promise();
+  let ownedPrimaryRuntime: DbRuntime | undefined;
 
   try {
     await adminPool.query(
@@ -236,12 +347,13 @@ export const createOceanBaseTestHarness = async ({
     const logWriteUrl = logDbName !== undefined ? withDatabaseNameInUrl(uri, logDbName) : undefined;
     const deps = createOceanBaseRuntimeDeps({ mainWriteUrl, logWriteUrl });
 
-    configureDbRuntime({
+    const primaryRuntime = configureDbRuntime({
       dialect: 'oceanbase',
       mainWriteUrl,
       ...(logWriteUrl !== undefined ? { logWriteUrl } : {}),
       ...deps
     });
+    ownedPrimaryRuntime = primaryRuntime;
 
     const mainDb = deps.oceanBaseExecutorResolver({ datasource: 'main' });
     const logDb = deps.oceanBaseExecutorResolver({ datasource: 'log' });
@@ -259,6 +371,8 @@ export const createOceanBaseTestHarness = async ({
       }
     };
 
+    let closePromise: Promise<void> | undefined;
+
     return {
       db: mainDb,
       logDb,
@@ -272,17 +386,32 @@ export const createOceanBaseTestHarness = async ({
         const target = datasource === 'log' ? logDb : mainDb;
         await target.insertInto(table).values(row).execute();
       },
-      close: async () => {
-        await closeDbRuntime();
-        await adminPool.query(`DROP DATABASE IF EXISTS \`${mainDbName}\``).catch(() => undefined);
-        if (logDbName !== undefined) {
-          await adminPool.query(`DROP DATABASE IF EXISTS \`${logDbName}\``).catch(() => undefined);
+      close: () => {
+        if (closePromise !== undefined) {
+          return closePromise;
         }
-        await adminPool.end().catch(() => undefined);
+        closePromise = (async () => {
+          try {
+            await closeOwnedDbRuntime(primaryRuntime);
+          } finally {
+            await adminPool
+              .query(`DROP DATABASE IF EXISTS \`${mainDbName}\``)
+              .catch(() => undefined);
+            if (logDbName !== undefined) {
+              await adminPool
+                .query(`DROP DATABASE IF EXISTS \`${logDbName}\``)
+                .catch(() => undefined);
+            }
+            await adminPool.end().catch(() => undefined);
+          }
+        })();
+        return closePromise;
       }
     };
   } catch (error) {
-    await closeDbRuntime().catch(() => undefined);
+    if (ownedPrimaryRuntime !== undefined) {
+      await closeOwnedDbRuntime(ownedPrimaryRuntime).catch(() => undefined);
+    }
     await adminPool.query(`DROP DATABASE IF EXISTS \`${mainDbName}\``).catch(() => undefined);
     if (logDbName !== undefined) {
       await adminPool.query(`DROP DATABASE IF EXISTS \`${logDbName}\``).catch(() => undefined);
@@ -467,6 +596,81 @@ export const createContractBackends = ({
 
   return backends;
 };
+
+// ============================================================================
+// 共享 MongoDB explain 计划提取辅助（供契约与索引测试统一复用）
+// ============================================================================
+
+export type MongoExplainStage = {
+  stage: string;
+  indexName?: string;
+};
+
+export const MongoExplainStatsSchema = z.object({
+  queryPlanner: z.object({
+    winningPlan: z.looseObject({
+      queryPlan: z.unknown().optional()
+    })
+  }),
+  executionStats: z.object({
+    nReturned: z.number(),
+    totalKeysExamined: z.number(),
+    totalDocsExamined: z.number()
+  })
+});
+export type MongoExplainStats = z.infer<typeof MongoExplainStatsSchema>;
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const MONGO_EXPLAIN_PLAN_CHILD_KEYS = [
+  'queryPlan',
+  'inputStage',
+  'inputStages',
+  'outerStage',
+  'innerStage',
+  'thenStage',
+  'elseStage',
+  'shards',
+  'winningPlan'
+] as const;
+
+/**
+ * 递归提取 MongoDB explain 计划树中的 stage 节点（含可选 `indexName`）。
+ * 同时兼容经典计划、MongoDB 7/8 SBE `queryPlan`、分片 `shards` 与 MongoDB 8 `EXPRESS_IXSCAN`。
+ */
+export const collectMongoExplainStages = (node: unknown): MongoExplainStage[] => {
+  if (Array.isArray(node)) {
+    return node.flatMap(collectMongoExplainStages);
+  }
+  if (!isPlainRecord(node)) {
+    return [];
+  }
+
+  const stages: MongoExplainStage[] = [];
+  if (typeof node.stage === 'string') {
+    stages.push(
+      typeof node.indexName === 'string'
+        ? { stage: node.stage, indexName: node.indexName }
+        : { stage: node.stage }
+    );
+  }
+  for (const key of MONGO_EXPLAIN_PLAN_CHILD_KEYS) {
+    if (key in node) {
+      stages.push(...collectMongoExplainStages(node[key]));
+    }
+  }
+  return stages;
+};
+
+/**
+ * 从 `explain('executionStats')` 获胜逻辑计划提取全部 stage 节点
+ *（兼容经典 `winningPlan`、MongoDB 7/8 SBE `winningPlan.queryPlan` 与 MongoDB 8 `EXPRESS_IXSCAN`）。
+ */
+export const collectMongoWinningPlanStages = (explain: MongoExplainStats): MongoExplainStage[] =>
+  collectMongoExplainStages(
+    explain.queryPlanner.winningPlan.queryPlan ?? explain.queryPlanner.winningPlan
+  );
 
 // ============================================================================
 // 共享测试态 MongoDB 索引就绪屏障（供根 test/setup.ts、Pro 与集成测试统一复用）

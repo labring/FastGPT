@@ -48,6 +48,20 @@ const normalizeMongoDoc = (doc: unknown): unknown => {
   return { ...doc, buffer: normalizedBuffer };
 };
 
+const TTS_BUFFER_DOMAIN_PROJECTION = {
+  _id: 1,
+  bufferId: 1,
+  text: 1,
+  buffer: 1,
+  createTime: 1
+} as const;
+
+const TTS_BUFFER_AUDIO_PROJECTION = {
+  _id: 1,
+  buffer: 1,
+  createTime: 1
+} as const;
+
 /** TTSBuffer 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoTTSBufferRepository
   extends MongoRepositoryBase<TTSBufferMongoDoc, typeof TTSBufferDomainReadSchema>
@@ -66,7 +80,9 @@ export class MongoTTSBufferRepository
       return null;
     }
 
-    const doc = await this.model.findOne({ _id: this.oid(id) }, undefined, this.txOpts(tx)).lean();
+    const doc = await this.model
+      .findOne({ _id: this.oid(id) }, TTS_BUFFER_DOMAIN_PROJECTION, this.txOpts(tx))
+      .lean();
 
     return this.parseNullable(normalizeMongoDoc(doc));
   }
@@ -89,7 +105,7 @@ export class MongoTTSBufferRepository
           text,
           ...(minCreateTime !== undefined ? { createTime: { $gt: minCreateTime } } : {})
         },
-        { _id: 1, buffer: 1, createTime: 1 },
+        TTS_BUFFER_AUDIO_PROJECTION,
         {
           ...this.txOpts(tx),
           sort: { createTime: -1, _id: -1 }
