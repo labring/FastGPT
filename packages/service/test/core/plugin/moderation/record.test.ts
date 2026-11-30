@@ -1,77 +1,26 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   ModerationActionEnum,
   ModerationStageEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
-import {
-  collectionName,
-  MongoSystemModerationRecord
-} from '../../../../core/plugin/moderation/record/schema';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import { connectionMongo } from '../../../../common/mongo';
 import {
   createModerationRecord,
   findModerationRecords,
   recordModerationEvent
 } from '../../../../core/plugin/moderation/record/entity';
+import { moderationRecordService } from '../../../../core/plugin/moderation/record/service';
 
-describe('moderation record schema & entity', () => {
+describe('moderation record entity wrappers (delegating to moderationRecordService)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  describe('schema & index declarations', () => {
-    it('declares the correct collection name', () => {
-      expect(collectionName).toBe('system_moderation_records');
-      expect(MongoSystemModerationRecord.collection.collectionName).toBe(
-        'system_moderation_records'
-      );
-    });
-
-    it('declares the required audit indexes via defineIndex', () => {
-      const indexes = MongoSystemModerationRecord.schema.indexes();
-      const indexKeys = indexes.map(([key]) => key);
-
-      expect(indexKeys).toContainEqual({ createTime: -1 });
-      expect(indexKeys).toContainEqual({ teamId: 1, createTime: -1 });
-      expect(indexKeys).toContainEqual({ verdict: 1, createTime: -1 });
-      expect(indexKeys).toContainEqual({ stage: 1, createTime: -1 });
-      expect(indexKeys).toContainEqual({ appId: 1, createTime: -1 });
-    });
-  });
-
   describe('createModerationRecord', () => {
-    it('creates a moderation record successfully', async () => {
-      const mockCreated = {
-        _id: 'rec_1',
-        teamId: 'team_1',
-        appId: 'app_1',
-        stage: ModerationStageEnum.entry,
-        targetField: 'query',
-        content: 'test text',
-        verdict: 'pass',
-        keywords: [],
-        hits: [],
-        actionTaken: ModerationActionEnum.pass,
-        duration: 120,
-        createTime: new Date(),
-        toObject: () => ({
-          _id: 'rec_1',
-          teamId: 'team_1',
-          appId: 'app_1',
-          stage: ModerationStageEnum.entry,
-          targetField: 'query',
-          content: 'test text',
-          verdict: 'pass',
-          keywords: [],
-          hits: [],
-          actionTaken: ModerationActionEnum.pass,
-          duration: 120,
-          createTime: new Date()
-        })
-      };
-
-      const createSpy = vi
-        .spyOn(MongoSystemModerationRecord, 'create')
-        .mockResolvedValue([mockCreated] as any);
+    it('creates and persists a moderation record without session', async () => {
+      const createSpy = vi.spyOn(moderationRecordService, 'createRecord');
 
       const record = await createModerationRecord({
         teamId: 'team_1',
@@ -86,28 +35,92 @@ describe('moderation record schema & entity', () => {
         duration: 120
       });
 
-      expect(createSpy).toHaveBeenCalledWith(
-        [
-          expect.objectContaining({
-            teamId: 'team_1',
-            appId: 'app_1',
-            stage: ModerationStageEnum.entry,
-            content: 'test text',
-            verdict: 'pass',
-            actionTaken: ModerationActionEnum.pass
-          })
-        ],
-        { session: undefined }
+      expect(createSpy).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          teamId: 'team_1',
+          appId: 'app_1',
+          stage: ModerationStageEnum.entry,
+          content: 'test text',
+          verdict: 'pass',
+          actionTaken: ModerationActionEnum.pass
+        }),
+        tx: undefined
+      });
+      expect(record._id).toMatch(/^[0-9a-f]{24}$/);
+      expect(record.teamId).toBe('team_1');
+      expect(record.createTime).toBeInstanceOf(Date);
+    });
+
+    it('bridges legacy ClientSession to main DbSession and preserves direct DbSession', async () => {
+      const createSpy = vi.spyOn(moderationRecordService, 'createRecord');
+      const clientSession = await connectionMongo.startSession();
+      try {
+        await clientSession.withTransaction(async () => {
+          const created = await createModerationRecord(
+            {
+              teamId: 'team_session',
+              stage: ModerationStageEnum.entry,
+              content: 'client session text',
+              verdict: 'pass',
+              keywords: [],
+              hits: [],
+              actionTaken: ModerationActionEnum.pass
+            },
+            clientSession
+          );
+
+          expect(created.teamId).toBe('team_session');
+          const forwardedTx = createSpy.mock.calls[0]?.[0]?.tx;
+          expect(forwardedTx).toBeDefined();
+          expect(forwardedTx?.dialect).toBe('mongo');
+          expect(forwardedTx?.datasource).toBe('main');
+        });
+      } finally {
+        await clientSession.endSession();
+      }
+
+      const directTx = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'main',
+        nativeTx: {}
+      }).session;
+      const mockRecord = {
+        _id: createEntityId(),
+        teamId: 'team_tx',
+        stage: ModerationStageEnum.output,
+        content: 'direct db session text',
+        verdict: 'pass' as const,
+        keywords: [],
+        hits: [],
+        actionTaken: ModerationActionEnum.pass,
+        createTime: new Date()
+      };
+      createSpy.mockResolvedValueOnce(mockRecord);
+
+      const result = await createModerationRecord(
+        {
+          teamId: 'team_tx',
+          stage: ModerationStageEnum.output,
+          content: 'direct db session text',
+          verdict: 'pass',
+          keywords: [],
+          hits: [],
+          actionTaken: ModerationActionEnum.pass
+        },
+        directTx
       );
-      expect(record._id).toBe('rec_1');
+
+      expect(result).toBe(mockRecord);
+      expect(createSpy).toHaveBeenLastCalledWith({
+        data: expect.objectContaining({ teamId: 'team_tx' }),
+        tx: directTx
+      });
     });
   });
 
   describe('recordModerationEvent (silent async persistence)', () => {
-    it('persists record without throwing when successful', async () => {
-      const createSpy = vi
-        .spyOn(MongoSystemModerationRecord, 'create')
-        .mockResolvedValue([{ toObject: () => ({ _id: 'ok' }) }] as any);
+    it('delegates to moderationRecordService.recordEventSilently and persists without throwing', async () => {
+      const silentSpy = vi.spyOn(moderationRecordService, 'recordEventSilently');
 
       await expect(
         recordModerationEvent({
@@ -120,15 +133,17 @@ describe('moderation record schema & entity', () => {
         })
       ).resolves.toBeUndefined();
 
-      expect(createSpy).toHaveBeenCalled();
+      expect(silentSpy).toHaveBeenCalledTimes(1);
+      const { total, list } = await findModerationRecords({ stage: ModerationStageEnum.entry });
+      expect(total).toBe(1);
+      expect(list[0]?.content).toBe('text');
     });
 
-    it('swallows database error silently without throwing', async () => {
-      vi.spyOn(MongoSystemModerationRecord, 'create').mockRejectedValue(
+    it('swallows persistence errors silently without throwing to caller', async () => {
+      vi.spyOn(moderationRecordService, 'createRecord').mockRejectedValueOnce(
         new Error('MongoDB network connection lost')
       );
 
-      // Must not throw error to the caller
       await expect(
         recordModerationEvent({
           stage: ModerationStageEnum.output,
@@ -143,31 +158,25 @@ describe('moderation record schema & entity', () => {
   });
 
   describe('findModerationRecords', () => {
-    it('queries and paginates records with filters', async () => {
-      const mockRecords = [
-        {
-          _id: 'rec_1',
-          teamId: 'team_1',
-          stage: ModerationStageEnum.entry,
-          verdict: 'block',
-          actionTaken: ModerationActionEnum.block,
-          content: 'bad content',
-          keywords: ['bad'],
-          hits: [],
-          createTime: new Date()
-        }
-      ];
-
-      vi.spyOn(MongoSystemModerationRecord, 'countDocuments').mockResolvedValue(1 as any);
-      vi.spyOn(MongoSystemModerationRecord, 'find').mockReturnValue({
-        sort: vi.fn().mockReturnValue({
-          skip: vi.fn().mockReturnValue({
-            limit: vi.fn().mockReturnValue({
-              lean: vi.fn().mockResolvedValue(mockRecords)
-            })
-          })
-        })
-      } as any);
+    it('queries and paginates persisted records with filters and bridges optional session', async () => {
+      await createModerationRecord({
+        teamId: 'team_1',
+        stage: ModerationStageEnum.entry,
+        verdict: 'block',
+        actionTaken: ModerationActionEnum.block,
+        content: 'bad content',
+        keywords: ['bad'],
+        hits: []
+      });
+      await createModerationRecord({
+        teamId: 'team_2',
+        stage: ModerationStageEnum.output,
+        verdict: 'pass',
+        actionTaken: ModerationActionEnum.pass,
+        content: 'good content',
+        keywords: [],
+        hits: []
+      });
 
       const result = await findModerationRecords({
         teamId: 'team_1',
@@ -179,7 +188,23 @@ describe('moderation record schema & entity', () => {
 
       expect(result.total).toBe(1);
       expect(result.list).toHaveLength(1);
-      expect(result.list[0].verdict).toBe('block');
+      expect(result.list[0]?.verdict).toBe('block');
+      expect(result.list[0]?.content).toBe('bad content');
+
+      const findSpy = vi.spyOn(moderationRecordService, 'findRecords');
+      const clientSession = await connectionMongo.startSession();
+      try {
+        await clientSession.withTransaction(async () => {
+          const inTxRes = await findModerationRecords({
+            teamId: 'team_1',
+            session: clientSession
+          });
+          expect(inTxRes.total).toBe(1);
+          expect(findSpy.mock.calls[0]?.[0]?.tx?.dialect).toBe('mongo');
+        });
+      } finally {
+        await clientSession.endSession();
+      }
     });
   });
 });

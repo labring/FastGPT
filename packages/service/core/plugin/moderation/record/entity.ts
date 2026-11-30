@@ -1,26 +1,48 @@
-import { MongoSystemModerationRecord } from './schema';
-import type { ClientSession } from '../../../../common/mongo';
-import type {
-  ModerationActionEnum,
-  ModerationStageEnum
-} from '@fastgpt/global/core/plugin/moderation/constants';
+import type { FindModerationRecordsPageFilter } from '@fastgpt/dal/db/repos/moderationRecord/repo.type';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ModerationRecordType } from '@fastgpt/global/core/plugin/moderation/type';
-import { getLogger, LogCategories } from '../../../../common/logger';
-
-const logger = getLogger(LogCategories.INFRA.MONGO);
+import type { ClientSession } from '../../../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../../../common/mongo/sessionRun';
+import { moderationRecordService } from './service';
 
 export type RecordModerationEventParams = Omit<ModerationRecordType, '_id' | 'createTime'>;
 
-export type FindModerationRecordsQuery = {
-  teamId?: string;
-  appId?: string;
-  stage?: `${ModerationStageEnum}` | ModerationStageEnum;
-  verdict?: 'pass' | 'suspected' | 'block' | 'error';
-  actionTaken?: `${ModerationActionEnum}` | ModerationActionEnum;
-  startTime?: Date;
-  endTime?: Date;
+export type ModerationRecordSessionOrTx = DbSession | ClientSession;
+
+export type FindModerationRecordsQuery = FindModerationRecordsPageFilter & {
   offset?: number;
   limit?: number;
+  tx?: DbSession;
+  session?: ClientSession;
+  useReadReplica?: boolean;
+};
+
+const isDbSession = (value: unknown): value is DbSession => {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  return (
+    'id' in value &&
+    typeof value.id === 'string' &&
+    'dialect' in value &&
+    (value.dialect === 'mongo' || value.dialect === 'oceanbase') &&
+    'datasource' in value &&
+    (value.datasource === 'main' || value.datasource === 'log') &&
+    'afterCommit' in value &&
+    typeof value.afterCommit === 'function'
+  );
+};
+
+const resolveModerationRecordTx = (
+  sessionOrTx?: ModerationRecordSessionOrTx
+): DbSession | undefined => {
+  if (sessionOrTx === undefined || sessionOrTx === null) {
+    return undefined;
+  }
+  if (isDbSession(sessionOrTx)) {
+    return sessionOrTx;
+  }
+  return bridgeClientSessionToDbSession(sessionOrTx, 'main');
 };
 
 /**
@@ -28,19 +50,12 @@ export type FindModerationRecordsQuery = {
  */
 export const createModerationRecord = async (
   params: RecordModerationEventParams,
-  session?: ClientSession
+  sessionOrTx?: ModerationRecordSessionOrTx
 ): Promise<ModerationRecordType> => {
-  const [record] = await MongoSystemModerationRecord.create(
-    [
-      {
-        ...params,
-        createTime: new Date()
-      }
-    ],
-    { session }
-  );
-
-  return record.toObject();
+  return moderationRecordService.createRecord({
+    data: params,
+    tx: resolveModerationRecordTx(sessionOrTx)
+  });
 };
 
 /**
@@ -50,66 +65,27 @@ export const createModerationRecord = async (
  */
 export const recordModerationEvent = async (
   params: RecordModerationEventParams,
-  session?: ClientSession
+  sessionOrTx?: ModerationRecordSessionOrTx
 ): Promise<void> => {
-  try {
-    await createModerationRecord(params, session);
-  } catch (error) {
-    logger.error('Failed to asynchronously persist moderation record', {
-      error,
-      stage: params.stage,
-      targetField: params.targetField,
-      pluginId: params.pluginId
-    });
-  }
+  return moderationRecordService.recordEventSilently({
+    data: params,
+    tx: resolveModerationRecordTx(sessionOrTx)
+  });
 };
 
 /**
  * 查询内容审查记录列表（支持过滤与分页，按时间倒序）
  */
 export const findModerationRecords = async ({
-  teamId,
-  appId,
-  stage,
-  verdict,
-  actionTaken,
-  startTime,
-  endTime,
-  offset = 0,
-  limit = 20
+  tx,
+  session,
+  ...query
 }: FindModerationRecordsQuery = {}): Promise<{
   total: number;
   list: ModerationRecordType[];
 }> => {
-  const match: Record<string, unknown> = {};
-
-  if (teamId) match.teamId = teamId;
-  if (appId) match.appId = appId;
-  if (stage) match.stage = stage;
-  if (verdict) match.verdict = verdict;
-  if (actionTaken) match.actionTaken = actionTaken;
-
-  if (startTime || endTime) {
-    match.createTime = {
-      ...(startTime ? { $gte: startTime } : {}),
-      ...(endTime ? { $lte: endTime } : {})
-    };
-  }
-
-  const [total, list] = await Promise.all([
-    MongoSystemModerationRecord.countDocuments(match),
-    MongoSystemModerationRecord.find(match)
-      .sort({ createTime: -1 })
-      .skip(offset)
-      .limit(limit)
-      .lean<ModerationRecordType[]>()
-  ]);
-
-  return {
-    total,
-    list: list.map((item) => ({
-      ...item,
-      _id: String(item._id)
-    }))
-  };
+  return moderationRecordService.findRecords({
+    ...query,
+    tx: tx ?? bridgeClientSessionToDbSession(session, 'main')
+  });
 };
