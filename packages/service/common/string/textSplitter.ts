@@ -708,29 +708,50 @@ const commonSplit = (props: SplitProps): SplitResponse => {
     return overlayText;
   };
 
-  // 代码块切片前面要拼上标题，切分时按拼接后的最终文本控制长度，保证每片不超过 chunkSize。
-  const splitCodeBlockWithTitle = (code: string, titlePrefix: string): string[] => {
-    const split = (maxLength: number) =>
-      splitTextByLengthLimit({
-        text: code,
-        maxLength,
-        stepLength: maxLength,
-        countLength,
-        maxChunks
-      });
+  const splitByChunkSize = (text: string, maxLength = chunkSize) =>
+    splitTextByLengthLimit({
+      text,
+      maxLength,
+      stepLength: maxLength,
+      countLength,
+      maxChunks
+    });
 
-    let budget = chunkSize - countLength(titlePrefix);
-    // 没有标题，或标题本身已占满预算时，按原来的方式切分，不补标题。
-    if (!titlePrefix || budget <= 0) return split(chunkSize);
-
-    // token 模式下拼接后的 token 数可能比两段之和多一点，超出时缩小预算重切。
-    for (;;) {
-      const pieces = split(budget).map((piece) => `${titlePrefix}${piece}`);
-      if (budget <= 1 || pieces.every((piece) => countLength(piece) <= chunkSize)) {
-        return pieces;
-      }
-      budget--;
+  // 每片代码前都拼上标题。token 模式按“标题 + 代码片”的实际 token 数切分，保证每片不超过 chunkSize。
+  // 某一片放不下标题和至少一个字符时返回 undefined。
+  const splitCodeWithRepeatedTitle = (code: string, titlePrefix: string) => {
+    if (props.lengthUnit !== 'token') {
+      const budget = chunkSize - countLength(titlePrefix);
+      if (budget <= 0) return undefined;
+      return splitByChunkSize(code, budget).map((piece) => `${titlePrefix}${piece}`);
     }
+
+    const countWithTitle = (piece: string) => countLength(`${titlePrefix}${piece}`);
+    const codeChars = Array.from(code);
+    const pieces: string[] = [];
+    for (let start = 0; start < codeChars.length; ) {
+      const end = getMaxPrefixEndByLength({
+        textChars: codeChars,
+        start,
+        maxLength: chunkSize,
+        countLength: countWithTitle
+      });
+      if (end <= start) return undefined;
+
+      pieces.push(`${titlePrefix}${codeChars.slice(start, end).join('')}`);
+      assertChunkLimit(pieces.length, maxChunks);
+      start = end;
+    }
+    return pieces;
+  };
+
+  // 代码块切片前面要拼上标题。标题无法在每片重复时，只保留一次标题，与代码一起按完整预算切分。
+  const splitCodeBlockWithTitle = (code: string, titlePrefix: string): string[] => {
+    if (!titlePrefix) return splitByChunkSize(code);
+
+    return (
+      splitCodeWithRepeatedTitle(code, titlePrefix) ?? splitByChunkSize(`${titlePrefix}${code}`)
+    );
   };
 
   const splitTextRecursively = ({

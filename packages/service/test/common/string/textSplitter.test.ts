@@ -1423,3 +1423,35 @@ it('Test splitText2Chunks - the heading of a code only section counts toward the
     code.replace(/\s+/g, '')
   );
 });
+
+it('Test splitText2Chunks - a heading that nearly fills the token budget keeps each code chunk within it', () => {
+  const words = (count: number) => Array.from({ length: count }, () => 'x').join(' ');
+  // 父子标题共 63 token，索引预算 64，代码行含多 token 字符。
+  expect(countPromptTokensInWorker(`# Guide\n## ${words(59)}\n`)).toBe(63);
+
+  for (const titleWords of [59, 80]) {
+    const titlePrefix = `# Guide\n## ${words(titleWords)}\n`;
+    for (const line of ['echo item', 'echo 🙂🎉 ', '中文']) {
+      const code =
+        '```\n' + Array.from({ length: 30 }, (_, i) => `${line}${i}`).join('\n') + '\n```';
+      const { chunks } = splitText2Chunks({
+        text: `# Guide\n\n## ${words(titleWords)}\n\n${code}`,
+        chunkSize: 64,
+        maxSize: 64,
+        lengthUnit: 'token',
+        paragraphChunkDeep: 5,
+        overlapRatio: 0
+      });
+
+      expect(chunks[0].startsWith('# Guide\n## x x')).toBe(true);
+      chunks.forEach((chunk) => {
+        expect(countPromptTokensInWorker(chunk)).toBeLessThanOrEqual(64);
+      });
+      expect(
+        simpleChunks(chunks)
+          .join('')
+          .replaceAll(simpleChunks([titlePrefix])[0], '')
+      ).toBe(code.replace(/\s+/g, ''));
+    }
+  }
+});
