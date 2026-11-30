@@ -1,82 +1,49 @@
-import type z from 'zod';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import type { ClientSession } from '../../mongo';
+import { bridgeClientSessionToDbSession } from '../../mongo/sessionRun';
+import { countLimitService, type CountLimitIncrementResult } from './service';
 import type { CountLimitTypeEnum } from './type';
-import { CountLimitConfig } from './const';
-import { MongoCountLimit } from './schema';
-import { mongoSessionRun } from '../../mongo/sessionRun';
-import type { MongoDeleteResult } from '../../mongo';
 
 /**
  * Update the count limit for a specific type and key.
- * @param param0 - The type, key, and update value.
- * @returns The updated count limit information.
+ * 兼容存量 `session` 调用方与超限 reject 字符串契约；新代码请直接使用 `countLimitService`。
  */
 export const updateCountLimit = async ({
   type,
   key,
-  update
+  update,
+  tx,
+  session
 }: {
-  type: z.infer<typeof CountLimitTypeEnum>;
+  type: CountLimitTypeEnum;
   key: string;
   update: number;
-}) =>
-  mongoSessionRun(async (session) => {
-    const maxCount = CountLimitConfig[type].maxCount;
-    const countLimit = await MongoCountLimit.findOne(
-      {
-        type,
-        key
-      },
-      undefined,
-      {
-        session
-      }
-    ).lean();
-
-    if (!countLimit) {
-      // do not exist, create a new one
-      await MongoCountLimit.create(
-        [
-          {
-            type,
-            key,
-            count: update // 0 + update
-          }
-        ],
-        {
-          session
-        }
-      );
-      return {
-        maxCount,
-        nowCount: update,
-        remain: maxCount - update
-      };
-    }
-
-    if (countLimit.count >= maxCount) {
-      return Promise.reject(`Max Count Reached, type: ${type}, key: ${key}`);
-    }
-
-    await MongoCountLimit.updateOne(
-      {
-        type,
-        key
-      },
-      {
-        $inc: { count: update }
-      },
-      { session }
-    );
-
-    return {
-      maxCount,
-      nowCount: countLimit.count + update,
-      remain: maxCount - (countLimit.count + update)
-    };
+  tx?: DbSession;
+  session?: ClientSession;
+}): Promise<CountLimitIncrementResult> => {
+  const result = await countLimitService.tryIncrement({
+    type,
+    key,
+    update,
+    tx: tx ?? bridgeClientSessionToDbSession(session, 'main')
   });
+  if (result === null) {
+    return Promise.reject(`Max Count Reached, type: ${type}, key: ${key}`);
+  }
+  return result;
+};
 
-/** Clean the Count limit, if no key provided, clean all the type */
-export const cleanCountLimit = async ({ teamId }: { teamId: string }): Promise<MongoDeleteResult> =>
-  MongoCountLimit.deleteMany({
-    key: teamId
+/** Clean the count limit records for the specified teamId. */
+export const cleanCountLimit = async ({
+  teamId,
+  tx,
+  session
+}: {
+  teamId: string;
+  tx?: DbSession;
+  session?: ClientSession;
+}): Promise<number> =>
+  countLimitService.cleanTeamLimits({
+    teamId,
+    tx: tx ?? bridgeClientSessionToDbSession(session, 'main')
   });

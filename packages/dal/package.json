@@ -37,6 +37,8 @@
     "./db/repos/registry": "./db/repos/registry.ts",
     "./db/repos/appRegistration/repo": "./db/repos/appRegistration/repo.ts",
     "./db/repos/appRegistration/repo.type": "./db/repos/appRegistration/repo.type.ts",
+    "./db/repos/countLimit/repo": "./db/repos/countLimit/repo.ts",
+    "./db/repos/countLimit/repo.type": "./db/repos/countLimit/repo.type.ts",
     "./db/repos/dataset/repo": "./db/repos/dataset/repo.ts",
     "./db/repos/dataset/repo.type": "./db/repos/dataset/repo.type.ts",
     "./db/repos/datasetCollection/repo": "./db/repos/datasetCollection/repo.ts",
