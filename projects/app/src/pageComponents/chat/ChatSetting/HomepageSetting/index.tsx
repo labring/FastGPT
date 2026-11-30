@@ -10,7 +10,7 @@ import {
 } from '@chakra-ui/react';
 import { useTranslation } from 'react-i18next';
 import MyInput from '@/components/MyInput';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { updateChatSetting } from '@/web/core/chat/api';
@@ -69,14 +69,7 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
     [t]
   );
 
-  const {
-    register,
-    handleSubmit,
-    reset,
-    setValue,
-    watch,
-    formState: { dirtyFields }
-  } = useForm<ChatSettingType>({
+  const { register, handleSubmit, reset, setValue, watch } = useForm<ChatSettingType>({
     defaultValues: chatSettings2Form(chatSettings)
   });
 
@@ -84,7 +77,18 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
   const squareLogoUrl = watch('squareLogoUrl');
   const formQuickApps = watch('quickAppList');
 
+  const upsertedToolsRef = useRef<
+    Map<string, { pluginId: string; source?: string; inputs: Record<string, any> }>
+  >(new Map());
+  const removedToolsRef = useRef<Map<string, { pluginId: string; source?: string }>>(new Map());
+
+  const resetToolPatches = useCallback(() => {
+    upsertedToolsRef.current.clear();
+    removedToolsRef.current.clear();
+  }, []);
+
   useMount(async () => {
+    resetToolPatches();
     reset(chatSettings2Form(await refreshChatSetting()));
   });
 
@@ -95,6 +99,14 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
     async (tool: FlowNodeTemplateType) => {
       const toolKey = getToolIdentityKey(tool.pluginId, tool.source);
       if (!selectedTools.some((t) => getToolIdentityKey(t.pluginId, t.source) === toolKey)) {
+        const inputs =
+          tool.inputs?.reduce(
+            (acc, input) => {
+              acc[input.key] = input.value;
+              return acc;
+            },
+            {} as Record<`${NodeInputKeyEnum}` | string, any>
+          ) ?? {};
         const next = [
           ...selectedTools,
           {
@@ -102,16 +114,16 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
             pluginId: tool.pluginId || '',
             source: tool.source,
             avatar: tool.avatar,
-            inputs: tool.inputs?.reduce(
-              (acc, input) => {
-                acc[input.key] = input.value;
-                return acc;
-              },
-              {} as Record<`${NodeInputKeyEnum}` | string, any>
-            )
+            inputs
           }
         ];
-        setValue('selectedTools', next, { shouldDirty: true });
+        upsertedToolsRef.current.set(toolKey, {
+          pluginId: tool.pluginId || '',
+          source: tool.source,
+          inputs
+        });
+        removedToolsRef.current.delete(toolKey);
+        setValue('selectedTools', next);
       }
     },
     [selectedTools, setValue]
@@ -123,31 +135,30 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
       const next = selectedTools.filter(
         (t) => getToolIdentityKey(t.pluginId, t.source) !== toolKey
       );
-      setValue('selectedTools', next, { shouldDirty: true });
+      upsertedToolsRef.current.delete(toolKey);
+      removedToolsRef.current.set(toolKey, { pluginId: toolId, source });
+      setValue('selectedTools', next);
     },
     [selectedTools, setValue]
   );
 
   const { runAsync: saveChatSetting, loading: isSaving } = useRequest(
     async (values: ChatSettingType) => {
-      const { quickAppList, ...params } = values;
+      const { quickAppList, selectedTools: _selectedTools, ...params } = values;
+      const upsert = Array.from(upsertedToolsRef.current.values());
+      const remove = Array.from(removedToolsRef.current.values());
       return updateChatSetting({
         ...params,
         quickAppIds: quickAppList.map((q) => q._id),
-        ...(dirtyFields.selectedTools
-          ? {
-              selectedTools: values.selectedTools.map((tool) => ({
-                pluginId: tool.pluginId,
-                source: tool.source,
-                inputs: tool.inputs
-              }))
-            }
-          : { selectedTools: undefined })
+        ...(upsert.length > 0 || remove.length > 0
+          ? { selectedToolsPatch: { upsert, remove } }
+          : {})
       });
     },
     {
-      onSuccess() {
-        refreshChatSetting();
+      async onSuccess() {
+        resetToolPatches();
+        reset(chatSettings2Form(await refreshChatSetting()));
       },
       successToast: t('chat:setting.save_success')
     }
@@ -315,7 +326,7 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
                 <Grid templateColumns={['repeat(1, 1fr)', 'repeat(3, 1fr)']} gap={2}>
                   {selectedTools.map((tool) => (
                     <Flex
-                      key={tool.pluginId}
+                      key={getToolIdentityKey(tool.pluginId, tool.source)}
                       alignItems="center"
                       justifyContent="space-between"
                       p={2}
