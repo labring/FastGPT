@@ -6,8 +6,13 @@ import * as modelInput from '@fastgpt/service/core/plugin/moderation/modelInput'
 import { MODERATION_BLOCKED_REPLACE_TEXT } from '@fastgpt/global/core/plugin/moderation/constants';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
-import { WorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import type { ChatCompletionMessageToolCall } from '@fastgpt/global/core/ai/llm/type';
 import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/common/system/abort';
+import {
+  createTestWorkflowFileContext,
+  runWithTestWorkflowContext
+} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 
 const createCall = (overrides: Record<string, any> = {}) =>
   ({
@@ -184,16 +189,21 @@ describe('createAgentLoopCoreToolRuntime', () => {
     stopController.abort(new Error('Chat stopped'));
 
     const toolRunner = createAgentLoopCoreWorkflowToolRunner({
-      runtimeNodes: [{ nodeId: 'stream-plugin', inputs: [], outputs: [] } as any],
+      runtimeNodes: [
+        {
+          nodeId: 'stream-plugin',
+          name: 'Streaming Plugin',
+          flowNodeType: FlowNodeTypeEnum.tool,
+          inputs: [],
+          outputs: []
+        }
+      ],
       runtimeEdges: [],
-      getToolInfo: () =>
-        ({
-          type: 'user',
-          name: 'stream_plugin',
-          description: 'Streaming plugin',
-          parameters: { type: 'object', properties: {} },
-          rawData: { nodeId: 'stream-plugin' }
-        }) as any,
+      getToolInfo: () => ({
+        type: 'user',
+        name: 'stream_plugin',
+        rawData: { nodeId: 'stream-plugin' }
+      }),
       runWorkflowTool: vi.fn().mockResolvedValue({
         flowResponses: [],
         flowUsages: [],
@@ -205,20 +215,24 @@ describe('createAgentLoopCoreToolRuntime', () => {
     const runtime = createAgentLoopCoreToolRuntime({
       toolProvider: {
         buildRuntimeTools: () => [],
-        getToolInfo: vi.fn(),
+        getToolInfo: () => undefined,
         executeTool: toolRunner.runTool
-      } as any
+      }
     });
 
-    const call = createCall({
+    const call: ChatCompletionMessageToolCall = {
       id: 'call_stream_plugin',
+      type: 'function',
       function: { name: 'stream_plugin', arguments: '{}' }
-    });
-    const toolResult = await WorkflowContext.run(
+    };
+    const fileContext = await createTestWorkflowFileContext();
+    const toolResult = await runWithTestWorkflowContext(
       {
         checkIsStopping: () => true,
-        stopSignal: stopController.signal
-      } as any,
+        stopSignal: stopController.signal,
+        mcpClientMemory: {},
+        fileContext
+      },
       () => runtime.executeTool({ call, messages: [] })
     );
 
