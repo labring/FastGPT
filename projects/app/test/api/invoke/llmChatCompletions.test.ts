@@ -164,12 +164,14 @@ const createInvokeToken = ({
   teamId = 'team-1',
   permissions = [PluginPermissionEnum['model:invoke']],
   usageId = '67f000000000000000000099',
-  toolId = 'systemTool-webSearch'
+  toolId = 'systemTool-webSearch',
+  authorizedModelIds
 }: {
   teamId?: string;
   permissions?: InvokeProcessor['session']['permissions'];
   usageId?: string;
   toolId?: string;
+  authorizedModelIds?: string[];
 } = {}) =>
   new InvokeProcessor({
     appId: 'app-1',
@@ -179,7 +181,8 @@ const createInvokeToken = ({
     tmbId: 'member-1',
     permissions,
     usageId,
-    toolId
+    toolId,
+    ...(authorizedModelIds ? { authorizedModelIds } : {})
   }).generateToken();
 
 const createMockHttpContext = ({
@@ -412,7 +415,7 @@ describe('POST /api/invoke/llm/chat/completions', () => {
     it('returns 400 when modelId does not exist or is passed as raw upstream model name', async () => {
       const token = createInvokeToken();
 
-      // 即使目录中存在 gpt-4o-2024-11-20 及默认模型，传入未知 ID 或原始模型名也必须被拒绝。
+      // 非 24 位十六进制实体 ID（含原始上游模型名）在入参边界直接拒绝，不查模型目录与上游。
       for (const invalidModelRef of ['non-existent-model-id', 'gpt-4o-2024-11-20']) {
         const ctx = createMockHttpContext({
           authorization: `Bearer ${token}`,
@@ -428,13 +431,82 @@ describe('POST /api/invoke/llm/chat/completions', () => {
         expect(ctx.getJsonPayload()).toMatchObject({
           error: {
             type: 'invalid_request_error',
-            code: 'model_not_found'
+            code: 'invalid_request_error'
           }
         });
       }
 
+      expect(mocks.getTeamModelHandle).not.toHaveBeenCalled();
+
+      // 合法 24 位十六进制实体 ID 但不在当前团队目录中 -> 返回 400 model_not_found。
+      const missingIdCtx = createMockHttpContext({
+        authorization: `Bearer ${token}`,
+        body: {
+          model: '68ad85a7463006c963799fff',
+          messages: [{ role: 'user', content: 'hello' }]
+        }
+      });
+
+      await completionsRoute(missingIdCtx.req as any, missingIdCtx.res as any);
+
+      expect(missingIdCtx.res.statusCode).toBe(400);
+      expect(missingIdCtx.getJsonPayload()).toMatchObject({
+        error: {
+          type: 'invalid_request_error',
+          code: 'model_not_found'
+        }
+      });
       expect(mocks.getTeamModelHandle).toHaveBeenCalledWith({ teamId: 'team-1' });
       expect(mocks.createChatCompletion).not.toHaveBeenCalled();
+    });
+
+    it('treats uppercase and lowercase entity modelId equivalently across parsing, lookup, and pre-auth', async () => {
+      const token = createInvokeToken({
+        authorizedModelIds: [ACTIVE_SYSTEM_LLM_ID.toUpperCase()]
+      });
+
+      for (const candidateModelId of [
+        ACTIVE_SYSTEM_LLM_ID,
+        `  ${ACTIVE_SYSTEM_LLM_ID.toUpperCase()}  `
+      ]) {
+        mocks.createChatCompletion.mockResolvedValueOnce({
+          response: {
+            id: 'chatcmpl-case-test',
+            object: 'chat.completion',
+            created: 1700000099,
+            model: 'gpt-4o-2024-11-20',
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'ok' },
+                finish_reason: 'stop'
+              }
+            ],
+            usage: { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 }
+          },
+          isStreamResponse: false,
+          requestMeta: { usedUserOpenAIKey: false }
+        });
+
+        const ctx = createMockHttpContext({
+          authorization: `Bearer ${token}`,
+          body: {
+            model: candidateModelId,
+            messages: [{ role: 'user', content: 'hello' }]
+          }
+        });
+
+        await completionsRoute(ctx.req as any, ctx.res as any);
+
+        expect(ctx.res.statusCode).toBe(200);
+        expect(ctx.getJsonPayload()).toMatchObject({
+          id: 'chatcmpl-case-test',
+          model: 'gpt-4o-2024-11-20'
+        });
+      }
+
+      expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+      expect(mocks.createChatCompletion).toHaveBeenCalledTimes(2);
     });
 
     it('returns 400 when modelId is disabled or not an LLM model', async () => {

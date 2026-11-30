@@ -39,6 +39,7 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
 import {
   DEFAULT_INVOKE_TOOL_NAME,
   InvokeProcessor,
+  resolveAuthorizedInvokeModelIds,
   resolveInvokeToolName
 } from '@fastgpt/service/support/invoke/invoke';
 
@@ -345,5 +346,35 @@ describe('resolveInvokeToolName', () => {
     await expect(resolveInvokeToolName({})).resolves.toBe(DEFAULT_INVOKE_TOOL_NAME);
     await expect(resolveInvokeToolName({ toolId: '   ' })).resolves.toBe(DEFAULT_INVOKE_TOOL_NAME);
     expect(mockGetSystemToolDisplayInfo).not.toHaveBeenCalled();
+  });
+});
+
+describe('resolveAuthorizedInvokeModelIds', () => {
+  it('使用规范化后的小写实体 ID 匹配工具绑定与快照授权集合', () => {
+    const lowerId = '68ad85a7463006c963799a05';
+    const upperId = lowerId.toUpperCase();
+
+    const authorized = resolveAuthorizedInvokeModelIds({
+      permissions: [PluginPermissionEnum['model:invoke']],
+      teamId: 'team-1',
+      resourceContext: {
+        teamId: 'team-1',
+        resourceMap: new Map([[`model:${upperId}`, { type: 'model', id: ` ${upperId} ` }]])
+      },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          model: {
+            type: 'string',
+            format: 'modelId'
+          }
+        }
+      },
+      toolInput: {
+        model: ` ${upperId} `
+      }
+    });
+
+    expect(authorized).toEqual([lowerId]);
   });
 });

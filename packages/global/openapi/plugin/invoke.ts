@@ -1,4 +1,5 @@
 import z from 'zod';
+import { EntityIdStringSchema } from '../../common/string/entityId';
 import { optionalNullToUndefined } from '../../common/zod';
 import { OpenObjectOpenApiMeta } from '../../common/zod/openapi';
 import {
@@ -214,7 +215,7 @@ export const InvokeChatCompletionStreamOptionsSchema = z
 
 export const InvokeChatCompletionsBodySchema = z
   .object({
-    model: z.string().trim().min(1).meta({
+    model: z.string().trim().pipe(EntityIdStringSchema).meta({
       description: 'FastGPT 平台的模型唯一标识 modelId（ai_models._id），禁止直接传上游模型名',
       example: '68ad85a7463006c963799a05'
     }),

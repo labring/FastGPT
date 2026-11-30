@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { getChatFileTypeByFilename } from '@fastgpt/global/core/chat/file/utils';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { i18nT, parseLocale, selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
@@ -148,7 +149,7 @@ export const resolveAuthorizedInvokeModelIds = ({
   const snapshotModelIds = new Set(
     Array.from(resourceContext.resourceMap.values())
       .filter((item) => item.type === 'model')
-      .map((item) => item.id)
+      .map((item) => normalizeEntityId(item.id.trim()))
   );
   if (snapshotModelIds.size === 0 || !inputSchema) {
     return [];
@@ -170,7 +171,7 @@ export const resolveAuthorizedInvokeModelIds = ({
       continue;
     }
     const rawValue = toolInput[schemaInput.key];
-    const modelId =
+    const rawModelId =
       typeof rawValue === 'string'
         ? rawValue.trim()
         : typeof rawValue === 'object' &&
@@ -179,6 +180,7 @@ export const resolveAuthorizedInvokeModelIds = ({
             typeof (rawValue as { modelId?: unknown }).modelId === 'string'
           ? (rawValue as { modelId: string }).modelId.trim()
           : '';
+    const modelId = rawModelId ? normalizeEntityId(rawModelId) : '';
 
     if (modelId && snapshotModelIds.has(modelId)) {
       authorizedIds.add(modelId);

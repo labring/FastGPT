@@ -5,6 +5,7 @@ import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { isModelConfigError } from '@fastgpt/global/common/error/model';
 import { getErrText, isUserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   ChatCompletionRequestMessageRoleEnum,
   ModelTypeEnum
@@ -343,7 +344,10 @@ const resolveAuthorizedTeamLLMModel = async ({
     }
 
     // 命中当前工作流版本资源快照时直接放行（沿用应用发布者授权），否则按当前运行成员执行模型 `use` ACL 校验。
-    const isPreAuthorized = Boolean(authorizedModelIds?.includes(modelData.modelId));
+    const normalizedModelId = normalizeEntityId(modelData.modelId);
+    const isPreAuthorized = Boolean(
+      authorizedModelIds?.some((id) => normalizeEntityId(id) === normalizedModelId)
+    );
     if (!isPreAuthorized) {
       await assertAuthModels({
         actor: {
