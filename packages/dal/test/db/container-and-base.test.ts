@@ -20,7 +20,8 @@ import {
   collectMongoWinningPlanStages,
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
-  createMockOceanBaseKysely
+  createMockOceanBaseKysely,
+  createMongoTestHarness
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -697,6 +698,78 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
       if (!closed) {
         await harness.close();
       }
+    }
+  });
+
+  it('isolates getModel and repeated close calls across sequential hybrid and mongo harnesses', async () => {
+    const IsoReadSchema = z.object({ _id: EntityIdSchema, label: z.string() });
+    const isoCollection = defineMongoCollection<{ label: string }>({
+      name: 'demo_harness_isolation_items',
+      datasource: 'main',
+      schema: new Schema({ label: { type: String, required: true } }, { versionKey: false })
+    });
+
+    class DemoIsoRepo extends MongoRepositoryBase<{ label: string }, typeof IsoReadSchema> {
+      constructor(runtime?: DbRuntime) {
+        super({ collection: isoCollection, readSchema: IsoReadSchema, runtime });
+      }
+
+      async create({ label }: { label: string }) {
+        const [doc] = await this.model.create([{ label }]);
+        return this.parseRow(doc.toObject());
+      }
+    }
+
+    const isoToken = defineRepoToken('DemoHarnessIsolationRepo', {
+      mongo: (runtime) => new DemoIsoRepo(runtime)
+    });
+
+    // 1. 混合沙盒 A 关闭后新建混合沙盒 B：再次调用 A.getModel() 与 A.close() 不得返回 B 的模型或关闭 B 的运行时。
+    const hybridA = await createHybridOceanBaseMongoTestHarness({
+      collections: [isoCollection]
+    });
+    await hybridA.close();
+
+    const hybridB = await createHybridOceanBaseMongoTestHarness({
+      collections: [isoCollection]
+    });
+    try {
+      const runtimeB = getDbRuntime();
+      const mongoRuntimeB = getDbRuntime('mongo');
+
+      expect(() => hybridA.getModel(isoCollection)).toThrow(DbConfigurationError);
+      await hybridA.close();
+
+      expect(getConfiguredDbRuntime()).toBe(runtimeB);
+      expect(getConfiguredDbRuntime('mongo')).toBe(mongoRuntimeB);
+      expect(hybridB.getModel(isoCollection).db).toBe(hybridB.client.connection);
+
+      const createdInB = await injectRepo(isoToken).create({ label: 'still-alive-in-b' });
+      expect(createdInB.label).toBe('still-alive-in-b');
+    } finally {
+      await hybridB.close();
+    }
+
+    // 2. 纯 Mongo 沙盒 A 未显式关闭即创建沙盒 B：事后关闭 A 仅释放 A 自身连接，不影响 B 的运行时与查询。
+    const mongoA = await createMongoTestHarness({
+      collections: [isoCollection]
+    });
+    const mongoB = await createMongoTestHarness({
+      collections: [isoCollection]
+    });
+    try {
+      const runtimeMongoB = getDbRuntime();
+
+      expect(() => mongoA.getModel(isoCollection)).toThrow(DbConfigurationError);
+      await mongoA.close();
+
+      expect(getConfiguredDbRuntime()).toBe(runtimeMongoB);
+      expect(mongoB.getModel(isoCollection).db).toBe(mongoB.client.connection);
+      const createdInMongoB = await injectRepo(isoToken).create({ label: 'mongo-b-alive' });
+      expect(createdInMongoB.label).toBe('mongo-b-alive');
+    } finally {
+      await mongoA.close();
+      await mongoB.close();
     }
   });
 });
