@@ -57,6 +57,8 @@
     "./db/repos/timerLock/repo.type": "./db/repos/timerLock/repo.type.ts",
     "./db/repos/ttsBuffer/repo": "./db/repos/ttsBuffer/repo.ts",
     "./db/repos/ttsBuffer/repo.type": "./db/repos/ttsBuffer/repo.type.ts",
+    "./db/repos/teamInstalledPlugin/repo": "./db/repos/teamInstalledPlugin/repo.ts",
+    "./db/repos/teamInstalledPlugin/repo.type": "./db/repos/teamInstalledPlugin/repo.type.ts",
     "./db/repos/*/mongo/*": null,
     "./db/repos/*/oceanbase/*": null
   },
