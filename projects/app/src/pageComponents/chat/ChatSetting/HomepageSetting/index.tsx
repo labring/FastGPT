@@ -10,7 +10,7 @@ import {
 } from '@chakra-ui/react';
 import { useTranslation } from 'react-i18next';
 import MyInput from '@/components/MyInput';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { updateChatSetting } from '@/web/core/chat/api';
@@ -77,7 +77,19 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
   const squareLogoUrl = watch('squareLogoUrl');
   const formQuickApps = watch('quickAppList');
 
+  const upsertedToolsRef = useRef<
+    Map<string, { pluginId: string; source?: string; inputs: Record<string, any> }>
+  >(new Map());
+  const removedToolsRef = useRef<Map<string, { pluginId: string; source?: string }>>(new Map());
+  const isSavingRef = useRef(false);
+
+  const resetToolPatches = useCallback(() => {
+    upsertedToolsRef.current.clear();
+    removedToolsRef.current.clear();
+  }, []);
+
   useMount(async () => {
+    resetToolPatches();
     reset(chatSettings2Form(await refreshChatSetting()));
   });
 
@@ -86,8 +98,17 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
 
   const handleAddTool = useCallback(
     async (tool: FlowNodeTemplateType) => {
+      if (isSavingRef.current) return;
       const toolKey = getToolIdentityKey(tool.pluginId, tool.source);
       if (!selectedTools.some((t) => getToolIdentityKey(t.pluginId, t.source) === toolKey)) {
+        const inputs =
+          tool.inputs?.reduce(
+            (acc, input) => {
+              acc[input.key] = input.value;
+              return acc;
+            },
+            {} as Record<`${NodeInputKeyEnum}` | string, any>
+          ) ?? {};
         const next = [
           ...selectedTools,
           {
@@ -95,15 +116,15 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
             pluginId: tool.pluginId || '',
             source: tool.source,
             avatar: tool.avatar,
-            inputs: tool.inputs?.reduce(
-              (acc, input) => {
-                acc[input.key] = input.value;
-                return acc;
-              },
-              {} as Record<`${NodeInputKeyEnum}` | string, any>
-            )
+            inputs
           }
         ];
+        upsertedToolsRef.current.set(toolKey, {
+          pluginId: tool.pluginId || '',
+          source: tool.source,
+          inputs
+        });
+        removedToolsRef.current.delete(toolKey);
         setValue('selectedTools', next);
       }
     },
@@ -111,11 +132,13 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
   );
   const handleRemoveToolById = useCallback(
     (toolId?: string, source?: string) => {
-      if (!toolId) return;
+      if (isSavingRef.current || !toolId) return;
       const toolKey = getToolIdentityKey(toolId, source);
       const next = selectedTools.filter(
         (t) => getToolIdentityKey(t.pluginId, t.source) !== toolKey
       );
+      upsertedToolsRef.current.delete(toolKey);
+      removedToolsRef.current.set(toolKey, { pluginId: toolId, source });
       setValue('selectedTools', next);
     },
     [selectedTools, setValue]
@@ -123,21 +146,29 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
 
   const { runAsync: saveChatSetting, loading: isSaving } = useRequest(
     async (values: ChatSettingType) => {
-      const { quickAppList, ...params } = values;
-      return updateChatSetting({
-        ...params,
-        quickAppIds: quickAppList.map((q) => q._id),
-        selectedTools: values.selectedTools.map((tool) => ({
-          pluginId: tool.pluginId,
-          source: tool.source,
-          inputs: tool.inputs
-        }))
-      });
+      if (isSavingRef.current) return;
+      isSavingRef.current = true;
+      setToolSelectModalOpen(false);
+      try {
+        const { quickAppList, selectedTools: _selectedTools, ...params } = values;
+        const upsert = Array.from(upsertedToolsRef.current.values());
+        const remove = Array.from(removedToolsRef.current.values());
+        await updateChatSetting({
+          ...params,
+          quickAppIds: quickAppList.map((q) => q._id),
+          ...(upsert.length > 0 || remove.length > 0
+            ? { selectedToolsPatch: { upsert, remove } }
+            : {})
+        });
+        resetToolPatches();
+        const latest = await refreshChatSetting();
+        // 仅同步保存期间已锁定的工具列表，避免整表 reset 撤销用户在刷新返回前对其他字段的新编辑
+        setValue('selectedTools', latest?.selectedTools || []);
+      } finally {
+        isSavingRef.current = false;
+      }
     },
     {
-      onSuccess() {
-        refreshChatSetting();
-      },
       successToast: t('chat:setting.save_success')
     }
   );
@@ -274,7 +305,8 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
                     variant={'outline'}
                     size={'sm'}
                     fontWeight={'400'}
-                    onClick={() => setToolSelectModalOpen(true)}
+                    isDisabled={isSaving}
+                    onClick={() => !isSaving && setToolSelectModalOpen(true)}
                   >
                     {t('chat:setting.home.available_tools.add')}
                   </Button>
@@ -290,10 +322,12 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
                   border="1px dashed"
                   borderColor="myGray.200"
                   borderRadius="8px"
-                  cursor="pointer"
+                  cursor={isSaving ? 'not-allowed' : 'pointer'}
+                  opacity={isSaving ? 0.6 : 1}
+                  pointerEvents={isSaving ? 'none' : undefined}
                   color="myGray.400"
                   _hover={{ borderColor: 'primary.200', bg: 'primary.50', color: 'primary.500' }}
-                  onClick={() => setToolSelectModalOpen(true)}
+                  onClick={() => !isSaving && setToolSelectModalOpen(true)}
                 >
                   <MyIcon w="13px" h="13px" name={'common/add2'} />
                   <Box fontSize="14px">{t('chat:setting.home.available_tools.add')}</Box>
@@ -304,7 +338,7 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
                 <Grid templateColumns={['repeat(1, 1fr)', 'repeat(3, 1fr)']} gap={2}>
                   {selectedTools.map((tool) => (
                     <Flex
-                      key={tool.pluginId}
+                      key={getToolIdentityKey(tool.pluginId, tool.source)}
                       alignItems="center"
                       justifyContent="space-between"
                       p={2}
@@ -313,7 +347,7 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
                       borderRadius="6px"
                       bg="white"
                       boxShadow="sm"
-                      _hover={{ '.chakra-icon': { display: 'block' } }}
+                      _hover={isSaving ? undefined : { '.chakra-icon': { display: 'block' } }}
                     >
                       <Flex alignItems="center" gap={2} flex={1}>
                         <Avatar src={tool.avatar} w={4} borderRadius="xs" />
@@ -323,11 +357,12 @@ const HomepageSetting = ({ Header, onDiagramShow }: Props) => {
                         name="common/trash"
                         w="14px"
                         h="14px"
-                        cursor="pointer"
+                        cursor={isSaving ? 'not-allowed' : 'pointer'}
                         color="myGray.500"
                         display="none"
+                        pointerEvents={isSaving ? 'none' : undefined}
                         _hover={{ color: 'red.500' }}
-                        onClick={() => handleRemoveToolById(tool.pluginId, tool.source)}
+                        onClick={() => !isSaving && handleRemoveToolById(tool.pluginId, tool.source)}
                       />
                     </Flex>
                   ))}
