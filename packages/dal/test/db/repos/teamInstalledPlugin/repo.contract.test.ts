@@ -505,7 +505,7 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
         expect(list.filter((item) => item.pluginId === 'concurrent-tool')).toHaveLength(1);
       });
 
-      it('lists deterministically by team/status, supports read-your-writes & rollback in tx with afterCommit', async () => {
+      it('lists deterministically by team (including v4.14.10 installed-only legacy rows), supports read-your-writes & rollback in tx with afterCommit', async () => {
         const teamId = createEntityId();
         const t1 = new Date('2026-11-30T01:00:00.000Z');
         const t2 = new Date('2026-11-30T02:00:00.000Z');
@@ -548,22 +548,41 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
           'zeta'
         ]);
         expect(
-          (
-            await repo.listByTeam({
-              teamId,
-              status: TeamPluginPolicyStatusEnum.installed,
-              useReadReplica: true
-            })
-          ).map((item) => item.pluginId)
-        ).toEqual(['alpha', 'zeta']);
+          (await repo.listByTeam({ teamId, useReadReplica: true })).map((item) => item.pluginId)
+        ).toEqual(['alpha', 'deleted-one', 'zeta']);
+
+        // 历史版本（如 v4.14.10）仅写入 installed 布尔值、缺失 status 时，listByTeam 必须完整返回以保留兼容判定
+        const legacyTeamId = createEntityId();
+        await ctx.insertRawRow({
+          table: TeamInstalledPluginCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(legacyTeamId),
+            pluginId: 'legacy-enabled',
+            installed: true
+          }
+        });
+        await ctx.insertRawRow({
+          table: TeamInstalledPluginCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            teamId: new Types.ObjectId(legacyTeamId),
+            pluginId: 'legacy-disabled',
+            installed: false
+          }
+        });
+
+        const legacyRows = await repo.listByTeam({ teamId: legacyTeamId });
         expect(
-          (
-            await repo.listByTeam({
-              teamId,
-              status: TeamPluginPolicyStatusEnum.deleted
-            })
-          ).map((item) => item.pluginId)
-        ).toEqual(['deleted-one']);
+          legacyRows.map((item) => ({
+            pluginId: item.pluginId,
+            status: item.status,
+            installed: item.installed
+          }))
+        ).toEqual([
+          { pluginId: 'legacy-disabled', status: undefined, installed: false },
+          { pluginId: 'legacy-enabled', status: undefined, installed: true }
+        ]);
 
         // 事务成功提交：读己之写 + markDeleted + afterCommit 触发一次
         const commitEvents: string[] = [];
@@ -628,50 +647,6 @@ describe('TeamInstalledPluginRepository live contract (Phase 1A MongoDB)', () =>
 
         expect(abortHook).not.toHaveBeenCalled();
         expect(await repo.listByTeam({ teamId: rollbackTeamId })).toEqual([]);
-      });
-
-      it('deletes team plugins via deleteByTeam cleanly with rollback safety and invalid-id short-circuit', async () => {
-        const teamA = createEntityId();
-        const teamB = createEntityId();
-
-        await repo.upsertInstalled({
-          data: {
-            teamId: teamA,
-            pluginId: 'team-a-1',
-            installSource: TeamPluginInstallSourceEnum.upload,
-            tmbId: 'tmb-a'
-          }
-        });
-        await repo.upsertInstalled({
-          data: {
-            teamId: teamA,
-            pluginId: 'team-a-2',
-            installSource: TeamPluginInstallSourceEnum.upload,
-            tmbId: 'tmb-a'
-          }
-        });
-        await repo.upsertInstalled({
-          data: {
-            teamId: teamB,
-            pluginId: 'team-b-1',
-            installSource: TeamPluginInstallSourceEnum.upload,
-            tmbId: 'tmb-b'
-          }
-        });
-
-        await expect(
-          runInTransaction(async (tx) => {
-            expect(await repo.deleteByTeam({ teamId: teamA, tx })).toBe(2);
-            expect(await repo.listByTeam({ teamId: teamA, tx })).toEqual([]);
-            throw new Error('rollback deleteByTeam');
-          })
-        ).rejects.toThrow('rollback deleteByTeam');
-
-        expect(await repo.listByTeam({ teamId: teamA })).toHaveLength(2);
-        expect(await repo.deleteByTeam({ teamId: teamA })).toBe(2);
-        expect(await repo.listByTeam({ teamId: teamA })).toEqual([]);
-        expect(await repo.listByTeam({ teamId: teamB })).toHaveLength(1);
-        expect(await repo.deleteByTeam({ teamId: 'invalid-team-id' })).toBe(0);
       });
 
       it('treats ordinary non-transactional ClientSession as retryable on concurrent upsertInstalled', async () => {
@@ -777,30 +752,64 @@ describe('TeamInstalledPluginRepository MongoDB indexes, query plans & OceanBase
         }))
       );
 
-      const targetTeamId = teamIds[2]!;
+      const repo = injectRepo(TeamInstalledPluginRepoToken);
+      const model = getDbRuntime().bindMongoModel<
+        TeamInstalledPluginMongoDoc,
+        Model<TeamInstalledPluginMongoDoc>
+      >(teamInstalledPluginMongoCollection);
+      const targetTeamId = teamIds[2]!.toHexString();
+
+      // 保留 model.findOne / model.find 原实现并从真实仓储调用捕获 Query，核验投影、排序与 IXSCAN/零 SORT
+      const findOneSpy = vi.spyOn(model, 'findOne');
+      let findOneQuery: ReturnType<typeof model.findOne> | undefined;
+      try {
+        await repo.findByTeamAndPlugin({ teamId: targetTeamId, pluginId: 'plugin-2' });
+        const firstResult = findOneSpy.mock.results[0];
+        if (firstResult?.type === 'return') {
+          findOneQuery = firstResult.value;
+        }
+      } finally {
+        findOneSpy.mockRestore();
+      }
+      expect(findOneQuery).toBeDefined();
+      expect(findOneQuery?.projection()).toMatchObject({
+        _id: 1,
+        teamId: 1,
+        pluginId: 1,
+        status: 1,
+        installed: 1
+      });
       const findOneExplain = ExplainStatsSchema.parse(
-        await collection
-          .find({ teamId: targetTeamId, pluginId: 'plugin-2' })
-          .limit(1)
-          .explain('executionStats')
+        await findOneQuery!.clone().explain('executionStats')
       );
+
+      const findSpy = vi.spyOn(model, 'find');
+      let listAllQuery: ReturnType<typeof model.find> | undefined;
+      try {
+        await repo.listByTeam({ teamId: targetTeamId });
+        const firstResult = findSpy.mock.results[0];
+        if (firstResult?.type === 'return') {
+          listAllQuery = firstResult.value;
+        }
+      } finally {
+        findSpy.mockRestore();
+      }
+      expect(listAllQuery).toBeDefined();
+      expect(listAllQuery?.getOptions().sort).toEqual({ pluginId: 1 });
+      expect(listAllQuery?.projection()).toMatchObject({
+        _id: 1,
+        teamId: 1,
+        pluginId: 1,
+        status: 1,
+        installed: 1
+      });
       const listAllExplain = ExplainStatsSchema.parse(
-        await collection
-          .find({ teamId: targetTeamId })
-          .sort({ pluginId: 1 })
-          .explain('executionStats')
-      );
-      const listByStatusExplain = ExplainStatsSchema.parse(
-        await collection
-          .find({ teamId: targetTeamId, status: TeamPluginPolicyStatusEnum.installed })
-          .sort({ updateTime: -1 })
-          .explain('executionStats')
+        await listAllQuery!.clone().explain('executionStats')
       );
 
       const expectedPlans = [
         { explain: findOneExplain, expectedIndex: 'teamId_1_pluginId_1' },
-        { explain: listAllExplain, expectedIndex: 'teamId_1_pluginId_1' },
-        { explain: listByStatusExplain, expectedIndex: 'teamId_1_status_1_updateTime_-1' }
+        { explain: listAllExplain, expectedIndex: 'teamId_1_pluginId_1' }
       ] as const;
 
       for (const { explain, expectedIndex } of expectedPlans) {

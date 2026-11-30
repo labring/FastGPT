@@ -6,10 +6,7 @@ import type {
   TeamInstalledPluginRepository
 } from '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type {
-  TeamPluginInstallSourceEnum,
-  TeamPluginPolicyStatusEnum
-} from '@fastgpt/global/core/plugin/schema/type';
+import type { TeamPluginInstallSourceEnum } from '@fastgpt/global/core/plugin/schema/type';
 
 export type TeamInstalledPluginServiceDeps = {
   teamInstalledPluginRepo?: TeamInstalledPluginRepository;
@@ -27,21 +24,18 @@ export class TeamInstalledPluginService {
     this.now = deps.now ?? (() => new Date());
   }
 
-  /** 按团队（及可选状态）查询已安装插件策略列表。 */
+  /** 按团队查询已安装插件策略列表（包含历史记录，由业务侧兼容解释状态）。 */
   async listByTeam({
     teamId,
-    status,
     tx,
     useReadReplica
   }: {
     teamId: string;
-    status?: `${TeamPluginPolicyStatusEnum}` | TeamPluginPolicyStatusEnum;
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<TeamInstalledPluginDomainDTO[]> {
     return this.teamInstalledPluginRepo.listByTeam({
       teamId,
-      status,
       tx,
       useReadReplica
     });
@@ -50,18 +44,15 @@ export class TeamInstalledPluginService {
   /** 按团队查询插件策略并构建 `pluginId -> policy` 映射表。 */
   async getPolicyMap({
     teamId,
-    status,
     tx,
     useReadReplica
   }: {
     teamId: string;
-    status?: `${TeamPluginPolicyStatusEnum}` | TeamPluginPolicyStatusEnum;
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<Map<string, TeamInstalledPluginDomainDTO>> {
     const policies = await this.listByTeam({
       teamId,
-      status,
       tx,
       useReadReplica
     });
@@ -151,11 +142,6 @@ export class TeamInstalledPluginService {
       },
       tx
     });
-  }
-
-  /** 删除指定团队全部已安装插件记录（主要用于团队注销与测试数据清理）。 */
-  async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
-    return this.teamInstalledPluginRepo.deleteByTeam({ teamId, tx });
   }
 }
 

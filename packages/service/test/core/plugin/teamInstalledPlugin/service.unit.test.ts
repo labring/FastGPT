@@ -63,15 +63,13 @@ const createMockRepo = () => {
     })
   );
   const markDeleted = vi.fn<TeamInstalledPluginRepository['markDeleted']>(async () => null);
-  const deleteByTeam = vi.fn<TeamInstalledPluginRepository['deleteByTeam']>(async () => 0);
 
   const repo: TeamInstalledPluginRepository = {
     findById,
     findByTeamAndPlugin,
     listByTeam,
     upsertInstalled,
-    markDeleted,
-    deleteByTeam
+    markDeleted
   };
 
   return {
@@ -80,8 +78,7 @@ const createMockRepo = () => {
     findByTeamAndPlugin,
     listByTeam,
     upsertInstalled,
-    markDeleted,
-    deleteByTeam
+    markDeleted
   };
 };
 
@@ -103,14 +100,12 @@ describe('TeamInstalledPluginService (DI unit tests)', () => {
 
     const list = await service.listByTeam({
       teamId,
-      status: TeamPluginPolicyStatusEnum.installed,
       tx: fakeTx,
       useReadReplica: true
     });
     expect(list).toEqual([p1, p2]);
     expect(mocks.listByTeam).toHaveBeenCalledWith({
       teamId,
-      status: TeamPluginPolicyStatusEnum.installed,
       tx: fakeTx,
       useReadReplica: true
     });
@@ -263,21 +258,5 @@ describe('TeamInstalledPluginService (DI unit tests)', () => {
         pluginId: 'missing'
       })
     ).toBeNull();
-  });
-
-  it('delegates deleteByTeam with tx', async () => {
-    const mocks = createMockRepo();
-    const teamId = createEntityId();
-    const fakeTx = createTestDbSession();
-    const service = new TeamInstalledPluginService({
-      teamInstalledPluginRepo: mocks.repo
-    });
-
-    mocks.deleteByTeam.mockResolvedValueOnce(3);
-    expect(await service.deleteByTeam({ teamId, tx: fakeTx })).toBe(3);
-    expect(mocks.deleteByTeam).toHaveBeenCalledWith({
-      teamId,
-      tx: fakeTx
-    });
   });
 });

@@ -3,7 +3,6 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import {
   TeamPluginInstallSourceSchema,
-  type TeamPluginPolicyStatusEnum,
   TeamPluginPolicyStatusSchema
 } from '@fastgpt/global/core/plugin/schema/type';
 import type { DbSession } from '../../types';
@@ -121,7 +120,6 @@ export type TeamInstalledPluginRepository = {
   }) => Promise<TeamInstalledPluginDomainDTO | null>;
   listByTeam: (params: {
     teamId: string;
-    status?: `${TeamPluginPolicyStatusEnum}` | TeamPluginPolicyStatusEnum;
     tx?: DbSession;
     useReadReplica?: boolean;
   }) => Promise<TeamInstalledPluginDomainDTO[]>;
@@ -133,5 +131,4 @@ export type TeamInstalledPluginRepository = {
     data: MarkTeamInstalledPluginDeletedWriteInput;
     tx?: DbSession;
   }) => Promise<TeamInstalledPluginDomainDTO | null>;
-  deleteByTeam: (params: { teamId: string; tx?: DbSession }) => Promise<number>;
 };

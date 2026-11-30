@@ -191,12 +191,10 @@ export class MongoTeamInstalledPluginRepository
 
   async listByTeam({
     teamId,
-    status,
     tx,
     useReadReplica
   }: {
     teamId: string;
-    status?: `${TeamPluginPolicyStatusEnum}` | TeamPluginPolicyStatusEnum;
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<TeamInstalledPluginDomainDTO[]> {
@@ -204,16 +202,11 @@ export class MongoTeamInstalledPluginRepository
       return [];
     }
 
-    const filter =
-      status !== undefined ? { teamId: this.oid(teamId), status } : { teamId: this.oid(teamId) };
-    // 按是否过滤 status 对齐两条存量索引（teamId_1_status_1_updateTime_-1 与 teamId_1_pluginId_1），避免内存 SORT。
-    const sort: Record<string, 1 | -1> =
-      status !== undefined ? { updateTime: -1 } : { pluginId: 1 };
-
+    // 沿存量唯一索引 teamId_1_pluginId_1 按 pluginId 确定性排序返回全量记录（含仅写 installed 布尔值的历史文档），避免内存 SORT。
     const docs = await this.model
-      .find(filter, TEAM_INSTALLED_PLUGIN_PROJECTION, {
+      .find({ teamId: this.oid(teamId) }, TEAM_INSTALLED_PLUGIN_PROJECTION, {
         ...this.readOpts({ tx, useReadReplica }),
-        sort
+        sort: { pluginId: 1 }
       })
       .lean();
 
@@ -366,14 +359,5 @@ export class MongoTeamInstalledPluginRepository
       .lean();
 
     return this.parseNullable(doc);
-  }
-
-  async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
-    if (!isValidEntityId(teamId)) {
-      return 0;
-    }
-
-    const result = await this.model.deleteMany({ teamId: this.oid(teamId) }, this.txOpts(tx));
-    return result.deletedCount ?? 0;
   }
 }
