@@ -10,19 +10,13 @@ export const COUNT_LIMIT_TTL_MS = COUNT_LIMIT_TTL_SECONDS * 1000;
 export const DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT = 500;
 
 /**
- * 持久化必填日期归一化 Schema：
- * 仅接受有效 `Date` 或非空日期字符串，明确拒绝 `null`/`undefined`/空串/`NaN` 与非日期原始值，
- * 避免 `z.coerce.date()` 将 `null` 或 `''` 静默转为 Unix Epoch 掩盖损坏数据。
+ * 持久化必填日期校验 Schema：
+ * 仅接受有效 BSON/JS `Date` 实例（与存量 Mongoose `Date` 定义及 30 天 TTL 索引一致），
+ * 明确拒绝字符串日期、`null`、`undefined`、`NaN` 等异常表示。
  */
-export const RequiredPersistedDateSchema = z.preprocess((value) => {
-  if (value instanceof Date) {
-    return value;
-  }
-  if (typeof value === 'string' && value.trim().length > 0) {
-    return new Date(value);
-  }
-  return value;
-}, z.date());
+export const RequiredPersistedDateSchema = z
+  .date()
+  .refine((date) => !Number.isNaN(date.getTime()), { message: 'Invalid date' });
 
 /** CountLimit 读路径归一化基准 Schema。 */
 export const CountLimitDomainReadSchema = z.object({
@@ -42,9 +36,9 @@ export const TryIncrementCountLimitWriteSchema = z.object({
   delta: z.number().finite().positive(),
   maxCount: z.number().finite(),
   /** 用于创建或重置过期窗口的参考当前时间；省略时使用调用时刻 `new Date()`。 */
-  now: z.date().optional(),
+  now: RequiredPersistedDateSchema.optional(),
   /** 窗口过期截止时间：当持久化记录 `createTime <= expiredBefore` 时视为已过期并原地重置。 */
-  expiredBefore: z.date()
+  expiredBefore: RequiredPersistedDateSchema
 });
 export type TryIncrementCountLimitWriteInput = z.input<typeof TryIncrementCountLimitWriteSchema>;
 

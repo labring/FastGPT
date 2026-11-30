@@ -1,9 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
-import type { ClientSession } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   cleanCountLimit,
   updateCountLimit
@@ -23,25 +21,27 @@ describe('countLimit controller compatibility wrappers', () => {
     vi.restoreAllMocks();
   });
 
-  it('forwards explicit tx, preserves Pro rejection string on limit reached, and returns deleted count', async () => {
+  it('forwards optional tx, preserves Pro rejection string on limit reached, and returns deleted count', async () => {
     const explicitTx = createTestDbSession();
-    const fallbackSession = {} as unknown as ClientSession;
     const teamId = createEntityId();
     const limitType = CountLimitTypeEnum.enum['notice:30PercentPoints'];
 
     const incrementSpy = vi
       .spyOn(countLimitService, 'tryIncrement')
       .mockResolvedValueOnce({ maxCount: 3, nowCount: 1, remain: 2 })
-      .mockResolvedValueOnce(null);
-    const cleanSpy = vi.spyOn(countLimitService, 'cleanTeamLimits').mockResolvedValueOnce(2);
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ maxCount: 3, nowCount: 2, remain: 1 });
+    const cleanSpy = vi
+      .spyOn(countLimitService, 'cleanTeamLimits')
+      .mockResolvedValueOnce(2)
+      .mockResolvedValueOnce(1);
 
     await expect(
       updateCountLimit({
         type: limitType,
         key: teamId,
         update: 1,
-        tx: explicitTx,
-        session: fallbackSession
+        tx: explicitTx
       })
     ).resolves.toEqual({
       maxCount: 3,
@@ -71,60 +71,42 @@ describe('countLimit controller compatibility wrappers', () => {
     });
 
     await expect(
-      cleanCountLimit({
-        teamId,
-        tx: explicitTx,
-        session: fallbackSession
+      updateCountLimit({
+        type: limitType,
+        key: teamId,
+        update: 1
       })
-    ).resolves.toBe(2);
-    expect(cleanSpy).toHaveBeenCalledWith({
-      teamId,
-      tx: explicitTx
+    ).resolves.toEqual({
+      maxCount: 3,
+      nowCount: 2,
+      remain: 1
     });
-  });
-
-  it('bridges legacy ClientSession into a main Mongo DbSession when tx is omitted', async () => {
-    const fakeSession = {} as unknown as ClientSession;
-    const teamId = createEntityId();
-    const limitType = CountLimitTypeEnum.enum['notice:10PercentPoints'];
-
-    const incrementSpy = vi
-      .spyOn(countLimitService, 'tryIncrement')
-      .mockResolvedValue({ maxCount: 5, nowCount: 1, remain: 4 });
-    const cleanSpy = vi.spyOn(countLimitService, 'cleanTeamLimits').mockResolvedValue(1);
-
-    await updateCountLimit({
+    expect(incrementSpy).toHaveBeenNthCalledWith(3, {
       type: limitType,
       key: teamId,
       update: 1,
-      session: fakeSession
+      tx: undefined
     });
-    const incrementTx = incrementSpy.mock.calls[0]?.[0]?.tx;
-    expect(incrementTx?.dialect).toBe('mongo');
-    expect(incrementTx?.datasource).toBe('main');
-    expect(unwrapMongoSession(incrementTx, 'main')).toBe(fakeSession);
 
-    await cleanCountLimit({
+    await expect(
+      cleanCountLimit({
+        teamId,
+        tx: explicitTx
+      })
+    ).resolves.toBe(2);
+    expect(cleanSpy).toHaveBeenNthCalledWith(1, {
       teamId,
-      session: fakeSession
+      tx: explicitTx
     });
-    const cleanTx = cleanSpy.mock.calls[0]?.[0]?.tx;
-    expect(cleanTx?.dialect).toBe('mongo');
-    expect(cleanTx?.datasource).toBe('main');
-    expect(unwrapMongoSession(cleanTx, 'main')).toBe(fakeSession);
 
-    await updateCountLimit({
-      type: limitType,
-      key: teamId,
-      update: 1
+    await expect(cleanCountLimit({ teamId })).resolves.toBe(1);
+    expect(cleanSpy).toHaveBeenNthCalledWith(2, {
+      teamId,
+      tx: undefined
     });
-    expect(incrementSpy.mock.calls[1]?.[0]?.tx).toBeUndefined();
-
-    await cleanCountLimit({ teamId });
-    expect(cleanSpy.mock.calls[1]?.[0]?.tx).toBeUndefined();
   });
 
-  it('executes updateCountLimit and cleanCountLimit end-to-end against MongoDB including session transactions', async () => {
+  it('executes updateCountLimit and cleanCountLimit end-to-end against MongoDB including runInTransaction', async () => {
     const teamId = createEntityId();
     const limitType = CountLimitTypeEnum.enum['notice:30PercentPoints'];
 
@@ -138,8 +120,8 @@ describe('countLimit controller compatibility wrappers', () => {
       nowCount: 2,
       remain: 1
     });
-    await mongoSessionRun(async (session) => {
-      expect(await updateCountLimit({ type: limitType, key: teamId, update: 1, session })).toEqual({
+    await runInTransaction(async (tx) => {
+      expect(await updateCountLimit({ type: limitType, key: teamId, update: 1, tx })).toEqual({
         maxCount: 3,
         nowCount: 3,
         remain: 0

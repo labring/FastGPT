@@ -21,6 +21,20 @@ import type z from 'zod';
 
 const MAX_NON_TX_TRY_INCREMENT_ATTEMPTS = 5;
 
+const COUNT_LIMIT_PROJECTION = {
+  _id: 1,
+  type: 1,
+  key: 1,
+  count: 1,
+  createTime: 1
+} as const;
+
+const VALID_FINITE_COUNT_FILTER = {
+  $type: 'number',
+  $gte: -Number.MAX_VALUE,
+  $lte: Number.MAX_VALUE
+} as const;
+
 type ParsedTryIncrementInput = z.output<typeof TryIncrementCountLimitWriteSchema>;
 
 const hasKeyPatternField = ({
@@ -93,7 +107,9 @@ export class MongoCountLimitRepository
       return null;
     }
 
-    const doc = await this.model.findOne({ _id: this.oid(id) }, undefined, this.txOpts(tx)).lean();
+    const doc = await this.model
+      .findOne({ _id: this.oid(id) }, COUNT_LIMIT_PROJECTION, this.txOpts(tx))
+      .lean();
 
     return this.parseNullable(doc);
   }
@@ -114,18 +130,14 @@ export class MongoCountLimitRepository
     }
 
     const doc = await this.model
-      .findOne(
-        {
-          type,
-          key,
-          ...(minCreateTime !== undefined ? { createTime: { $gt: minCreateTime } } : {})
-        },
-        undefined,
-        this.txOpts(tx)
-      )
+      .findOne({ type, key }, COUNT_LIMIT_PROJECTION, this.txOpts(tx))
       .lean();
 
-    return this.parseNullable(doc);
+    const parsed = this.parseNullable(doc);
+    if (parsed !== null && minCreateTime !== undefined && parsed.createTime <= minCreateTime) {
+      return null;
+    }
+    return parsed;
   }
 
   async findByKey({
@@ -147,7 +159,7 @@ export class MongoCountLimitRepository
           key,
           ...(minCreateTime !== undefined ? { createTime: { $gt: minCreateTime } } : {})
         },
-        undefined,
+        COUNT_LIMIT_PROJECTION,
         {
           ...this.txOpts(tx),
           sort: { type: 1, _id: 1 }
@@ -172,7 +184,9 @@ export class MongoCountLimitRepository
         {
           type: parsed.type,
           key: parsed.key,
-          createTime: { $lte: parsed.expiredBefore }
+          // 仅重置符合类型契约的合法记录；坏数据（字符串日期/非有限计数）交由后续 parseRow 报错并保留现场。
+          createTime: { $type: 'date', $lte: parsed.expiredBefore },
+          count: VALID_FINITE_COUNT_FILTER
         },
         {
           $set: {
@@ -182,6 +196,7 @@ export class MongoCountLimitRepository
         },
         {
           ...txOpts,
+          projection: COUNT_LIMIT_PROJECTION,
           returnDocument: 'after'
         }
       )
@@ -202,14 +217,15 @@ export class MongoCountLimitRepository
         {
           type: parsed.type,
           key: parsed.key,
-          createTime: { $gt: parsed.expiredBefore },
-          count: { $lt: parsed.maxCount }
+          createTime: { $type: 'date', $gt: parsed.expiredBefore },
+          count: { $type: 'number', $gte: -Number.MAX_VALUE, $lt: parsed.maxCount }
         },
         {
           $inc: { count: parsed.delta }
         },
         {
           ...txOpts,
+          projection: COUNT_LIMIT_PROJECTION,
           returnDocument: 'after'
         }
       )
@@ -227,9 +243,7 @@ export class MongoCountLimitRepository
     key: string;
     txOpts: { session?: ClientSession };
   }) {
-    return this.model
-      .findOne({ type, key }, { _id: 1, type: 1, key: 1, count: 1, createTime: 1 }, txOpts)
-      .lean();
+    return this.model.findOne({ type, key }, COUNT_LIMIT_PROJECTION, txOpts).lean();
   }
 
   private async createLimitDoc({
@@ -312,14 +326,14 @@ export class MongoCountLimitRepository
   private async tryIncrementNonTransactional({
     id,
     parsed,
-    now
+    now,
+    txOpts
   }: {
     id: string;
     parsed: ParsedTryIncrementInput;
     now: Date;
+    txOpts: { session?: ClientSession };
   }): Promise<CountLimitDomainDTO | null> {
-    const txOpts = {};
-
     for (let attempt = 0; attempt < MAX_NON_TX_TRY_INCREMENT_ATTEMPTS; attempt += 1) {
       const reset = await this.tryResetExpired({ parsed, now, txOpts });
       if (reset !== null) {
@@ -383,12 +397,14 @@ export class MongoCountLimitRepository
     const now = parsed.now ?? new Date();
     const id = parsed._id ?? createEntityId();
     const txOpts = this.txOpts(tx);
+    // 只有已开启活跃事务的会话才会因 E11000 中止服务端事务；普通 ClientSession 走可重试路径并透传 session。
+    const inActiveTransaction = txOpts.session?.inTransaction() === true;
 
-    if (txOpts.session !== undefined) {
+    if (inActiveTransaction) {
       return this.tryIncrementInTransaction({ id, parsed, now, txOpts });
     }
 
-    return this.tryIncrementNonTransactional({ id, parsed, now });
+    return this.tryIncrementNonTransactional({ id, parsed, now, txOpts });
   }
 
   async deleteByKey({ key, tx }: { key: string; tx?: DbSession }): Promise<number> {
