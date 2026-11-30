@@ -11,20 +11,17 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 
 export type S3DownloadAliasServiceDeps = {
   s3DownloadAliasRepo?: S3DownloadAliasRepository;
-  now?: () => Date;
 };
 
-/** S3 下载短链别名领域服务，封装内联 TTL 过滤、过期别名抢占与批量续租并通过构造函数注入仓储。 */
+/** S3 下载短链别名领域服务，封装基于数据库服务端时钟的内联 TTL 过滤、过期别名抢占与批量续租。 */
 export class S3DownloadAliasService {
   private readonly s3DownloadAliasRepo: S3DownloadAliasRepository;
-  private readonly now: () => Date;
 
   constructor(deps: S3DownloadAliasServiceDeps = {}) {
     this.s3DownloadAliasRepo = deps.s3DownloadAliasRepo ?? injectRepo(S3DownloadAliasRepoToken);
-    this.now = deps.now ?? (() => new Date());
   }
 
-  /** 按 `aliasId` 查询未过期的下载别名（读路径按 `purgeAt > now` 内联过滤）。 */
+  /** 按 `aliasId` 查询未过期的下载别名（读路径按数据库服务端时钟 `purgeAt > dbNow` 内联过滤）。 */
   async findByAliasId({
     aliasId,
     tx
@@ -34,12 +31,12 @@ export class S3DownloadAliasService {
   }): Promise<S3DownloadAliasDomainDTO | null> {
     return this.s3DownloadAliasRepo.findByAliasId({
       aliasId,
-      minPurgeAt: this.now(),
+      onlyActive: true,
       tx
     });
   }
 
-  /** 按 `aliasKey` 查询未过期的下载别名（读路径按 `purgeAt > now` 内联过滤）。 */
+  /** 按 `aliasKey` 查询未过期的下载别名（读路径按数据库服务端时钟 `purgeAt > dbNow` 内联过滤）。 */
   async findByAliasKey({
     aliasKey,
     tx
@@ -49,7 +46,7 @@ export class S3DownloadAliasService {
   }): Promise<S3DownloadAliasDomainDTO | null> {
     return this.s3DownloadAliasRepo.findByAliasKey({
       aliasKey,
-      minPurgeAt: this.now(),
+      onlyActive: true,
       tx
     });
   }
@@ -67,7 +64,7 @@ export class S3DownloadAliasService {
     }
     return this.s3DownloadAliasRepo.findByAliasKeys({
       aliasKeys,
-      minPurgeAt: this.now(),
+      onlyActive: true,
       tx
     });
   }
@@ -85,12 +82,12 @@ export class S3DownloadAliasService {
     return this.s3DownloadAliasRepo.findByObject({
       bucketName,
       objectKey,
-      minPurgeAt: this.now(),
+      onlyActive: true,
       tx
     });
   }
 
-  /** 创建下载别名，遇到同 `aliasKey` 已过期的历史记录时原子抢占覆盖。 */
+  /** 创建下载别名，遇到同 `aliasKey` 已过期的历史记录时按数据库服务端时钟原子抢占覆盖。 */
   async create({
     data,
     tx
@@ -98,19 +95,14 @@ export class S3DownloadAliasService {
     data: CreateS3DownloadAliasWriteInput;
     tx?: DbSession;
   }): Promise<S3DownloadAliasDomainDTO> {
-    const currentTime = this.now();
     return this.s3DownloadAliasRepo.create({
-      data: {
-        ...data,
-        createTime: data.createTime ?? currentTime,
-        updateTime: data.updateTime ?? currentTime
-      },
-      preemptExpiredBefore: currentTime,
+      data,
+      preemptExpired: true,
       tx
     });
   }
 
-  /** 批量创建下载别名，遇到同 `aliasKey` 已过期记录时原子抢占覆盖。 */
+  /** 批量创建下载别名，遇到同 `aliasKey` 已过期记录时按数据库服务端时钟原子抢占覆盖。 */
   async createMany({
     items,
     tx
@@ -121,14 +113,9 @@ export class S3DownloadAliasService {
     if (items.length === 0) {
       return [];
     }
-    const currentTime = this.now();
     return this.s3DownloadAliasRepo.createMany({
-      items: items.map((item) => ({
-        ...item,
-        createTime: item.createTime ?? currentTime,
-        updateTime: item.updateTime ?? currentTime
-      })),
-      preemptExpiredBefore: currentTime,
+      items,
+      preemptExpired: true,
       tx
     });
   }
@@ -147,7 +134,7 @@ export class S3DownloadAliasService {
     return this.s3DownloadAliasRepo.touchLeases({ items, tx });
   }
 
-  /** 吊销指定 `aliasId` 的下载别名。 */
+  /** 吊销指定 `aliasId` 的下载别名（省略 `disabledAt` 时使用数据库服务端时钟）。 */
   async disableByAliasId({
     aliasId,
     disabledAt,
@@ -159,7 +146,7 @@ export class S3DownloadAliasService {
   }): Promise<boolean> {
     return this.s3DownloadAliasRepo.disableByAliasId({
       aliasId,
-      disabledAt: disabledAt ?? this.now(),
+      disabledAt,
       tx
     });
   }
@@ -201,7 +188,7 @@ export class S3DownloadAliasService {
     });
   }
 
-  /** 分批删除 `purgeAt <= before` 的过期下载别名（供后续定时物理回收复用）。 */
+  /** 分批删除 `purgeAt <= before` 的过期下载别名（省略 `before` 时使用数据库服务端时钟）。 */
   async deleteExpiredAliases({
     before,
     limit = DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
@@ -212,7 +199,7 @@ export class S3DownloadAliasService {
     tx?: DbSession;
   } = {}): Promise<number> {
     return this.s3DownloadAliasRepo.deleteExpiredBefore({
-      before: before ?? this.now(),
+      before,
       limit,
       tx
     });

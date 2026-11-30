@@ -3,9 +3,6 @@ import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import type { DbSession } from '../../types';
 
-/** S3 下载别名 MongoDB TTL 索引过期延迟（0 秒，即按 `purgeAt` 绝对时间点过期）。 */
-export const S3_DOWNLOAD_ALIAS_MONGO_TTL_EXPIRE_AFTER_SECONDS = 0;
-
 /** 单次分批清理过期下载别名的默认上限，防止缺省调用触发全表无界删除。 */
 export const DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT = 500;
 
@@ -59,39 +56,39 @@ export type S3DownloadAliasRepository = {
   findById: (params: { id: string; tx?: DbSession }) => Promise<S3DownloadAliasDomainDTO | null>;
   findByAliasId: (params: {
     aliasId: string;
-    /** 若提供，仅返回 `purgeAt > minPurgeAt` 的未过期记录（跨引擎内联 TTL 过滤）。 */
-    minPurgeAt?: Date;
+    /** 若为 `true`，按数据库服务端时钟仅返回 `purgeAt > dbNow` 的未过期记录（跨引擎内联 TTL 过滤）。 */
+    onlyActive?: boolean;
     tx?: DbSession;
   }) => Promise<S3DownloadAliasDomainDTO | null>;
   findByAliasKey: (params: {
     aliasKey: string;
-    /** 若提供，仅返回 `purgeAt > minPurgeAt` 的未过期记录（跨引擎内联 TTL 过滤）。 */
-    minPurgeAt?: Date;
+    /** 若为 `true`，按数据库服务端时钟仅返回 `purgeAt > dbNow` 的未过期记录（跨引擎内联 TTL 过滤）。 */
+    onlyActive?: boolean;
     tx?: DbSession;
   }) => Promise<S3DownloadAliasDomainDTO | null>;
   findByAliasKeys: (params: {
     aliasKeys: string[];
-    /** 若提供，仅返回 `purgeAt > minPurgeAt` 的未过期记录（跨引擎内联 TTL 过滤）。 */
-    minPurgeAt?: Date;
+    /** 若为 `true`，按数据库服务端时钟仅返回 `purgeAt > dbNow` 的未过期记录（跨引擎内联 TTL 过滤）。 */
+    onlyActive?: boolean;
     tx?: DbSession;
   }) => Promise<S3DownloadAliasDomainDTO[]>;
   findByObject: (params: {
     bucketName: string;
     objectKey: string;
-    /** 若提供，仅返回 `purgeAt > minPurgeAt` 的未过期记录（跨引擎内联 TTL 过滤）。 */
-    minPurgeAt?: Date;
+    /** 若为 `true`，按数据库服务端时钟仅返回 `purgeAt > dbNow` 的未过期记录（跨引擎内联 TTL 过滤）。 */
+    onlyActive?: boolean;
     tx?: DbSession;
   }) => Promise<S3DownloadAliasDomainDTO[]>;
   create: (params: {
     data: CreateS3DownloadAliasWriteInput;
-    /** 若提供，当同 `aliasKey` 存在 `purgeAt <= preemptExpiredBefore` 的已过期记录时原子抢占覆盖。 */
-    preemptExpiredBefore?: Date;
+    /** 若为 `true`，当同 `aliasKey` 存在按数据库服务端时钟已过期（`purgeAt <= dbNow`）的历史记录时原子抢占覆盖。 */
+    preemptExpired?: boolean;
     tx?: DbSession;
   }) => Promise<S3DownloadAliasDomainDTO>;
   createMany: (params: {
     items: CreateS3DownloadAliasWriteInput[];
-    /** 若提供，当同 `aliasKey` 存在 `purgeAt <= preemptExpiredBefore` 的已过期记录时原子抢占覆盖。 */
-    preemptExpiredBefore?: Date;
+    /** 若为 `true`，当同 `aliasKey` 存在按数据库服务端时钟已过期（`purgeAt <= dbNow`）的历史记录时原子抢占覆盖。 */
+    preemptExpired?: boolean;
     tx?: DbSession;
   }) => Promise<S3DownloadAliasDomainDTO[]>;
   touchLeases: (params: {
@@ -100,6 +97,7 @@ export type S3DownloadAliasRepository = {
   }) => Promise<void>;
   disableByAliasId: (params: {
     aliasId: string;
+    /** 省略时使用数据库服务端当前时间。 */
     disabledAt?: Date;
     tx?: DbSession;
   }) => Promise<boolean>;
@@ -113,9 +111,9 @@ export type S3DownloadAliasRepository = {
     objectKeys: string[];
     tx?: DbSession;
   }) => Promise<number>;
-  deleteExpiredBefore: (params: {
-    /** 删除 `purgeAt <= before` 的过期记录；省略 `limit` 时默认按 `DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT`（500）分批删除。 */
-    before: Date;
+  deleteExpiredBefore: (params?: {
+    /** 删除 `purgeAt <= before` 的过期记录；省略 `before` 时使用数据库服务端当前时间；省略 `limit` 时默认按 `DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT`（500）分批删除。 */
+    before?: Date;
     limit?: number;
     tx?: DbSession;
   }) => Promise<number>;

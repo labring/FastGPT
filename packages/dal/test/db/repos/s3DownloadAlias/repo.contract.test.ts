@@ -1,4 +1,4 @@
-import { Types, type Model } from 'mongoose';
+import { Types, type Model, type Mongoose } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -18,10 +18,7 @@ import {
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { S3DownloadAliasRepoToken } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo';
-import {
-  DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
-  S3_DOWNLOAD_ALIAS_MONGO_TTL_EXPIRE_AFTER_SECONDS
-} from '@fastgpt/dal/db/repos/s3DownloadAlias/repo.type';
+import { DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo.type';
 import {
   S3DownloadAliasCollectionName,
   s3DownloadAliasMongoCollection,
@@ -106,6 +103,34 @@ const S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION = {
 
 const makeAliasKey = (seed: string) => seed.padEnd(64, '0').slice(0, 64);
 
+const getMongoServerTime = async (client: Mongoose): Promise<Date> => {
+  const database = client.connection.db;
+  if (database === undefined) {
+    throw new Error('MongoDB is not connected');
+  }
+  const { localTime } = await database.command({ hello: 1 });
+  if (!(localTime instanceof Date)) {
+    throw new Error('MongoDB hello response does not contain localTime');
+  }
+  return localTime;
+};
+
+const getCurrentRuntimeMongoServerTime = async (): Promise<Date> => {
+  const boundModel = getDbRuntime().bindMongoModel<
+    S3DownloadAliasMongoDoc,
+    Model<S3DownloadAliasMongoDoc>
+  >(s3DownloadAliasMongoCollection);
+  const database = boundModel.db.db;
+  if (database === undefined) {
+    throw new Error('MongoDB is not connected');
+  }
+  const { localTime } = await database.command({ hello: 1 });
+  if (!(localTime instanceof Date)) {
+    throw new Error('MongoDB hello response does not contain localTime');
+  }
+  return localTime;
+};
+
 describe('S3DownloadAliasRepository Phase 1A dialect, hybrid mode & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
@@ -189,7 +214,7 @@ describe('S3DownloadAliasRepository Phase 1A dialect, hybrid mode & contract bac
         { dialect: 'mongo' }
       );
       expect(created.aliasId).toBe('hybrid-alias-1');
-      expect(await repo.findByAliasId({ aliasId: 'hybrid-alias-1', minPurgeAt: now })).toEqual(
+      expect(await repo.findByAliasId({ aliasId: 'hybrid-alias-1', onlyActive: true })).toEqual(
         created
       );
 
@@ -333,13 +358,13 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
         expect(
           await repo.findByAliasId({
             aliasId: 'alias-legacy-1',
-            minPurgeAt: new Date(purgeAt.getTime() - 1_000)
+            onlyActive: true
           })
         ).toEqual(legacyRow);
         expect(
           await repo.findByAliasKey({
             aliasKey: makeAliasKey('legacy1'),
-            minPurgeAt: new Date(purgeAt.getTime() - 1_000)
+            onlyActive: true
           })
         ).toEqual(legacyRow);
       });
@@ -442,10 +467,10 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           DbRecordCorruptedError
         );
         await expect(
-          repo.findByAliasId({ aliasId: 'alias-string-purge', minPurgeAt: now })
+          repo.findByAliasId({ aliasId: 'alias-string-purge', onlyActive: true })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
         await expect(
-          repo.findByAliasKey({ aliasKey: makeAliasKey('stringpurge'), minPurgeAt: now })
+          repo.findByAliasKey({ aliasKey: makeAliasKey('stringpurge'), onlyActive: true })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
         // 2. 列表查询（findByAliasKeys & findByObject）走 Warn & Skip 跳过脏行
@@ -467,33 +492,20 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
         expect(byObject).toEqual([valid]);
       });
 
-      it('enforces inline purgeAt > minPurgeAt filtering across all read queries', async () => {
-        const now = new Date();
-        // 使用远未来时间避免后台 MongoDB TTL 线程提前回收测试样本。
-        const cutoff = new Date(now.getTime() + 60 * 60 * 1000);
-        const expiredPurgeAt = new Date(cutoff.getTime() - 1_000);
-        const boundaryPurgeAt = new Date(cutoff.getTime());
-        const freshPurgeAt = new Date(cutoff.getTime() + 1_000);
+      it('enforces server-clock onlyActive filtering across all read queries', async () => {
+        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const expiredPurgeAt = new Date(serverNow.getTime() - 1_500);
+        const freshPurgeAt = new Date(serverNow.getTime() + 60 * 60 * 1000);
 
-        await repo.createMany({
-          items: [
-            {
-              aliasId: 'alias-ttl-expired',
-              aliasKey: makeAliasKey('ttlexp'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'ttl/obj.txt',
-              lastIssuedAt: now,
-              purgeAt: expiredPurgeAt
-            },
-            {
-              aliasId: 'alias-ttl-boundary',
-              aliasKey: makeAliasKey('ttlbound'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'ttl/obj.txt',
-              lastIssuedAt: now,
-              purgeAt: boundaryPurgeAt
-            }
-          ]
+        await repo.create({
+          data: {
+            aliasId: 'alias-ttl-expired',
+            aliasKey: makeAliasKey('ttlexp'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'ttl/obj.txt',
+            lastIssuedAt: serverNow,
+            purgeAt: expiredPurgeAt
+          }
         });
 
         const fresh = await repo.create({
@@ -502,35 +514,29 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             aliasKey: makeAliasKey('ttlfresh'),
             bucketName: 'fastgpt-private',
             objectKey: 'ttl/obj.txt',
-            lastIssuedAt: now,
+            lastIssuedAt: serverNow,
             purgeAt: freshPurgeAt
           }
         });
 
         expect(
-          await repo.findByAliasId({ aliasId: 'alias-ttl-expired', minPurgeAt: cutoff })
+          await repo.findByAliasId({ aliasId: 'alias-ttl-expired', onlyActive: true })
         ).toBeNull();
-        expect(
-          await repo.findByAliasId({ aliasId: 'alias-ttl-boundary', minPurgeAt: cutoff })
-        ).toBeNull();
-        expect(
-          await repo.findByAliasId({ aliasId: 'alias-ttl-fresh', minPurgeAt: cutoff })
-        ).toEqual(fresh);
+        expect(await repo.findByAliasId({ aliasId: 'alias-ttl-fresh', onlyActive: true })).toEqual(
+          fresh
+        );
 
         expect(
-          await repo.findByAliasKey({ aliasKey: makeAliasKey('ttlexp'), minPurgeAt: cutoff })
+          await repo.findByAliasKey({ aliasKey: makeAliasKey('ttlexp'), onlyActive: true })
         ).toBeNull();
         expect(
-          await repo.findByAliasKey({ aliasKey: makeAliasKey('ttlbound'), minPurgeAt: cutoff })
-        ).toBeNull();
-        expect(
-          await repo.findByAliasKey({ aliasKey: makeAliasKey('ttlfresh'), minPurgeAt: cutoff })
+          await repo.findByAliasKey({ aliasKey: makeAliasKey('ttlfresh'), onlyActive: true })
         ).toEqual(fresh);
 
         expect(
           await repo.findByAliasKeys({
-            aliasKeys: [makeAliasKey('ttlexp'), makeAliasKey('ttlbound'), makeAliasKey('ttlfresh')],
-            minPurgeAt: cutoff
+            aliasKeys: [makeAliasKey('ttlexp'), makeAliasKey('ttlfresh')],
+            onlyActive: true
           })
         ).toEqual([fresh]);
 
@@ -538,16 +544,48 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           await repo.findByObject({
             bucketName: 'fastgpt-private',
             objectKey: 'ttl/obj.txt',
-            minPurgeAt: cutoff
+            onlyActive: true
           })
         ).toEqual([fresh]);
       });
 
-      it('preempts expired aliasKey rows on create & createMany preserving _id and clearing stale metadata, while rejecting active or aliasId/_id conflicts', async () => {
-        const now = new Date();
-        const cutoff = new Date(now.getTime() + 60 * 60 * 1000);
-        const expiredPurgeAt = new Date(cutoff.getTime() - 10_000);
-        const activePurgeAt = new Date(cutoff.getTime() + 60 * 60 * 1000);
+      it('preempts expired aliasKey rows via DB server clock $$NOW preserving _id, clearing stale metadata, preventing skewed-clock preemption, and guarding $literal strings', async () => {
+        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const expiredPurgeAt = new Date(serverNow.getTime() - 1_500);
+        const activePurgeAt = new Date(serverNow.getTime() + 60 * 60 * 1000);
+        // 模拟宿主机时钟拨快 2 分钟，而库内 purgeAt 仍比 MongoDB 服务端时钟晚 1 分钟：绝不可被提前抢占。
+        const skewedHostNow = new Date(serverNow.getTime() + 2 * 60 * 1000);
+        const nearFuturePurgeAt = new Date(serverNow.getTime() + 60 * 1000);
+
+        const nearFutureRow = await repo.create({
+          data: {
+            aliasId: 'skew-protected-alias-id',
+            aliasKey: makeAliasKey('skewguard'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'skew/protected.pdf',
+            lastIssuedAt: serverNow,
+            purgeAt: nearFuturePurgeAt
+          }
+        });
+        expect(
+          await repo.findByAliasKey({ aliasKey: nearFutureRow.aliasKey, onlyActive: true })
+        ).toEqual(nearFutureRow);
+        await expect(
+          repo.create({
+            data: {
+              aliasId: 'skew-attacker-alias-id',
+              aliasKey: nearFutureRow.aliasKey,
+              bucketName: 'fastgpt-private',
+              objectKey: 'skew/protected.pdf',
+              lastIssuedAt: skewedHostNow,
+              purgeAt: activePurgeAt
+            },
+            preemptExpired: true
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        expect(await repo.findByAliasKey({ aliasKey: nearFutureRow.aliasKey })).toEqual(
+          nearFutureRow
+        );
 
         const expiredRow = await repo.create({
           data: {
@@ -557,13 +595,13 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             objectKey: 'old/file.pdf',
             filename: 'old-stale.pdf',
             responseContentType: 'application/pdf',
-            lastIssuedAt: new Date(now.getTime() - 5_000),
+            lastIssuedAt: new Date(serverNow.getTime() - 5_000),
             purgeAt: expiredPurgeAt,
-            disabledAt: new Date(now.getTime() - 1_000)
+            disabledAt: new Date(serverNow.getTime() - 1_000)
           }
         });
 
-        // 未启用 preemptExpiredBefore 时遇到已过期唯一键仍抛出 DbUniqueConflictError。
+        // 未启用 preemptExpired 时遇到已过期唯一键仍抛出 DbUniqueConflictError。
         await expect(
           repo.create({
             data: {
@@ -571,23 +609,23 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
               aliasKey: makeAliasKey('preempt1'),
               bucketName: 'fastgpt-private',
               objectKey: 'new/file.pdf',
-              lastIssuedAt: now,
+              lastIssuedAt: serverNow,
               purgeAt: activePurgeAt
             }
           })
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
-        // 启用 preemptExpiredBefore 后原子抢占过期行，保留原 _id 并彻底清理省略的 filename / responseContentType / disabledAt。
+        // 启用 preemptExpired 后按 $$NOW 原子抢占过期行，保留原 _id 并彻底清理省略的可选字段。
         const preempted = await repo.create({
           data: {
             aliasId: 'new-preempted-alias-id',
             aliasKey: makeAliasKey('preempt1'),
             bucketName: 'fastgpt-private',
             objectKey: 'new/file-no-meta.bin',
-            lastIssuedAt: now,
+            lastIssuedAt: serverNow,
             purgeAt: activePurgeAt
           },
-          preemptExpiredBefore: cutoff
+          preemptExpired: true
         });
 
         expect(preempted._id).toBe(expiredRow._id);
@@ -598,7 +636,38 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
         expect(preempted.disabledAt).toBeUndefined();
         expect(preempted.purgeAt).toEqual(activePurgeAt);
 
-        // createMany 混合批次：[新行0, 过期边界抢占行1, 新行2]
+        // 以 `$` 开头的字符串字段在聚合更新管道抢占中必须按字面值保存，不得触发字段引用注入。
+        const literalSeed = await repo.create({
+          data: {
+            aliasId: 'literal-old-alias',
+            aliasKey: makeAliasKey('literalpreempt'),
+            bucketName: 'fastgpt-private',
+            objectKey: 'literal/old.txt',
+            lastIssuedAt: serverNow,
+            purgeAt: expiredPurgeAt
+          }
+        });
+        const literalPreempted = await repo.create({
+          data: {
+            aliasId: '$aliasKey',
+            aliasKey: literalSeed.aliasKey,
+            bucketName: '$purgeAt',
+            objectKey: '$$NOW/file.txt',
+            filename: '$disabledAt.txt',
+            responseContentType: '$bucketName',
+            lastIssuedAt: serverNow,
+            purgeAt: activePurgeAt
+          },
+          preemptExpired: true
+        });
+        expect(literalPreempted._id).toBe(literalSeed._id);
+        expect(literalPreempted.aliasId).toBe('$aliasKey');
+        expect(literalPreempted.bucketName).toBe('$purgeAt');
+        expect(literalPreempted.objectKey).toBe('$$NOW/file.txt');
+        expect(literalPreempted.filename).toBe('$disabledAt.txt');
+        expect(literalPreempted.responseContentType).toBe('$bucketName');
+
+        // createMany 混合批次：[新行0, 过期抢占行1, 新行2]
         const expiredBoundary = await repo.create({
           data: {
             aliasId: 'old-boundary-alias-id',
@@ -606,9 +675,9 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             bucketName: 'fastgpt-private',
             objectKey: 'old/boundary.txt',
             filename: 'stale.txt',
-            disabledAt: now,
-            lastIssuedAt: now,
-            purgeAt: cutoff
+            disabledAt: serverNow,
+            lastIssuedAt: serverNow,
+            purgeAt: expiredPurgeAt
           }
         });
 
@@ -619,7 +688,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
               aliasKey: makeAliasKey('batch0'),
               bucketName: 'fastgpt-private',
               objectKey: 'batch/0.txt',
-              lastIssuedAt: now,
+              lastIssuedAt: serverNow,
               purgeAt: activePurgeAt
             },
             {
@@ -627,7 +696,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
               aliasKey: makeAliasKey('preempt2'),
               bucketName: 'fastgpt-private',
               objectKey: 'new/boundary.txt',
-              lastIssuedAt: now,
+              lastIssuedAt: serverNow,
               purgeAt: activePurgeAt
             },
             {
@@ -635,11 +704,11 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
               aliasKey: makeAliasKey('batch2'),
               bucketName: 'fastgpt-private',
               objectKey: 'batch/2.txt',
-              lastIssuedAt: now,
+              lastIssuedAt: serverNow,
               purgeAt: activePurgeAt
             }
           ],
-          preemptExpiredBefore: cutoff
+          preemptExpired: true
         });
 
         expect(batchCreated).toHaveLength(3);
@@ -658,10 +727,10 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
               aliasKey: makeAliasKey('preempt1'),
               bucketName: 'fastgpt-private',
               objectKey: 'other/file.bin',
-              lastIssuedAt: now,
+              lastIssuedAt: serverNow,
               purgeAt: activePurgeAt
             },
-            preemptExpiredBefore: cutoff
+            preemptExpired: true
           })
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
@@ -673,10 +742,10 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
               aliasKey: makeAliasKey('distinctkey'),
               bucketName: 'fastgpt-private',
               objectKey: 'other/file2.bin',
-              lastIssuedAt: now,
+              lastIssuedAt: serverNow,
               purgeAt: activePurgeAt
             },
-            preemptExpiredBefore: cutoff
+            preemptExpired: true
           })
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
@@ -688,7 +757,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             aliasKey: makeAliasKey(`racea${order}`),
             bucketName: 'fastgpt-private',
             objectKey: `race/a-${order}.bin`,
-            lastIssuedAt: now,
+            lastIssuedAt: serverNow,
             purgeAt: activePurgeAt
           };
           const expiredSeed = {
@@ -696,7 +765,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             aliasKey: makeAliasKey(`raceb${order}`),
             bucketName: 'fastgpt-private',
             objectKey: `race/b-old-${order}.bin`,
-            lastIssuedAt: now,
+            lastIssuedAt: serverNow,
             purgeAt: expiredPurgeAt
           };
           const seededActive = await repo.create({ data: activeItem });
@@ -707,7 +776,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             aliasKey: activeItem.aliasKey,
             bucketName: 'fastgpt-private',
             objectKey: `race/a-dup-${order}.bin`,
-            lastIssuedAt: now,
+            lastIssuedAt: serverNow,
             purgeAt: activePurgeAt
           };
           const batchExpiredArg = {
@@ -715,7 +784,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             aliasKey: expiredSeed.aliasKey,
             bucketName: 'fastgpt-private',
             objectKey: `race/b-new-${order}.bin`,
-            lastIssuedAt: now,
+            lastIssuedAt: serverNow,
             purgeAt: activePurgeAt
           };
           const batchItems =
@@ -726,13 +795,13 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           await expect(
             repo.createMany({
               items: batchItems,
-              preemptExpiredBefore: cutoff
+              preemptExpired: true
             })
           ).rejects.toBeInstanceOf(DbUniqueConflictError);
 
           const recovered = await repo.findByAliasKeys({
             aliasKeys: [activeItem.aliasKey, expiredSeed.aliasKey],
-            minPurgeAt: cutoff
+            onlyActive: true
           });
           expect(recovered).toHaveLength(2);
           const recoveredB = recovered.find((row) => row.aliasKey === expiredSeed.aliasKey);
@@ -752,7 +821,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
               aliasKey: makeAliasKey('conflictbeforeerr_a'),
               bucketName: 'fastgpt-private',
               objectKey: 'race/conflict-before-err-a.bin',
-              lastIssuedAt: now,
+              lastIssuedAt: serverNow,
               purgeAt: activePurgeAt
             }
           });
@@ -762,7 +831,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
               aliasKey: makeAliasKey('conflictbeforeerr_b'),
               bucketName: 'fastgpt-private',
               objectKey: 'race/conflict-before-err-b.bin',
-              lastIssuedAt: now,
+              lastIssuedAt: serverNow,
               purgeAt: expiredPurgeAt
             }
           });
@@ -792,7 +861,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
                     aliasKey: activeConflictSeed.aliasKey,
                     bucketName: 'fastgpt-private',
                     objectKey: 'race/conflict-before-err-dup.bin',
-                    lastIssuedAt: now,
+                    lastIssuedAt: serverNow,
                     purgeAt: activePurgeAt
                   },
                   {
@@ -800,11 +869,11 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
                     aliasKey: makeAliasKey('conflictbeforeerr_b'),
                     bucketName: 'fastgpt-private',
                     objectKey: 'race/conflict-before-err-renew.bin',
-                    lastIssuedAt: now,
+                    lastIssuedAt: serverNow,
                     purgeAt: activePurgeAt
                   }
                 ],
-                preemptExpiredBefore: cutoff
+                preemptExpired: true
               })
             ).rejects.toThrow('simulated network disconnect');
             expect(preemptCalls).toBe(2);
@@ -820,7 +889,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             aliasKey: makeAliasKey('expcollision'),
             bucketName: 'fastgpt-private',
             objectKey: 'exp/c.txt',
-            lastIssuedAt: now,
+            lastIssuedAt: serverNow,
             purgeAt: expiredPurgeAt
           }
         });
@@ -831,10 +900,10 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
               aliasKey: makeAliasKey('expcollision'),
               bucketName: 'fastgpt-private',
               objectKey: 'exp/c2.txt',
-              lastIssuedAt: now,
+              lastIssuedAt: serverNow,
               purgeAt: activePurgeAt
             },
-            preemptExpiredBefore: cutoff
+            preemptExpired: true
           })
         ).rejects.toBeInstanceOf(DbUniqueConflictError);
       });
@@ -1014,10 +1083,9 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('commits with ordered afterCommit hooks, handles expired preemption inside tx safely, and rolls back cleanly', async () => {
-        const now = new Date();
-        const cutoff = new Date(now.getTime() + 60 * 60 * 1000);
-        const expiredPurgeAt = new Date(cutoff.getTime() - 10_000);
-        const activePurgeAt = new Date(cutoff.getTime() + 60 * 60 * 1000);
+        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const expiredPurgeAt = new Date(serverNow.getTime() - 1_500);
+        const activePurgeAt = new Date(serverNow.getTime() + 60 * 60 * 1000);
 
         const expiredDoc = await repo.create({
           data: {
@@ -1026,8 +1094,8 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             bucketName: 'fastgpt-private',
             objectKey: 'tx/old.txt',
             filename: 'old.txt',
-            disabledAt: now,
-            lastIssuedAt: now,
+            disabledAt: serverNow,
+            lastIssuedAt: serverNow,
             purgeAt: expiredPurgeAt
           }
         });
@@ -1041,7 +1109,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
                 aliasKey: makeAliasKey('txpreempt'),
                 bucketName: 'fastgpt-private',
                 objectKey: 'tx/new.txt',
-                lastIssuedAt: now,
+                lastIssuedAt: serverNow,
                 purgeAt: activePurgeAt
               },
               {
@@ -1049,11 +1117,11 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
                 aliasKey: makeAliasKey('txfresh'),
                 bucketName: 'fastgpt-private',
                 objectKey: 'tx/fresh.txt',
-                lastIssuedAt: now,
+                lastIssuedAt: serverNow,
                 purgeAt: activePurgeAt
               }
             ],
-            preemptExpiredBefore: cutoff,
+            preemptExpired: true,
             tx
           });
 
@@ -1085,10 +1153,10 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
                 aliasKey: makeAliasKey('txabort'),
                 bucketName: 'fastgpt-private',
                 objectKey: 'tx/abort.txt',
-                lastIssuedAt: now,
+                lastIssuedAt: serverNow,
                 purgeAt: activePurgeAt
               },
-              preemptExpiredBefore: cutoff,
+              preemptExpired: true,
               tx
             });
             tx.afterCommit(abortedHook);
@@ -1108,7 +1176,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
                 aliasKey: makeAliasKey('txpreconflict'),
                 bucketName: 'fastgpt-private',
                 objectKey: 'tx/pre.txt',
-                lastIssuedAt: now,
+                lastIssuedAt: serverNow,
                 purgeAt: activePurgeAt
               },
               tx
@@ -1119,10 +1187,10 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
                 aliasKey: makeAliasKey('txfresh'),
                 bucketName: 'fastgpt-private',
                 objectKey: 'tx/conflict.txt',
-                lastIssuedAt: now,
+                lastIssuedAt: serverNow,
                 purgeAt: activePurgeAt
               },
-              preemptExpiredBefore: cutoff,
+              preemptExpired: true,
               tx
             });
           })
@@ -1136,10 +1204,9 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           return;
         }
 
-        const now = new Date();
-        const cutoff = new Date(now.getTime() + 60 * 60 * 1000);
-        const expiredPurgeAt = new Date(cutoff.getTime() - 10_000);
-        const activePurgeAt = new Date(cutoff.getTime() + 60 * 60 * 1000);
+        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const expiredPurgeAt = new Date(serverNow.getTime() - 1_500);
+        const activePurgeAt = new Date(serverNow.getTime() + 60 * 60 * 1000);
 
         const expiredSeed = await repo.create({
           data: {
@@ -1148,8 +1215,8 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
             bucketName: 'fastgpt-private',
             objectKey: 'nontx/old.txt',
             filename: 'stale.txt',
-            disabledAt: now,
-            lastIssuedAt: now,
+            disabledAt: serverNow,
+            lastIssuedAt: serverNow,
             purgeAt: expiredPurgeAt
           }
         });
@@ -1177,7 +1244,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
                 aliasKey: makeAliasKey('nontxsession_fresh'),
                 bucketName: 'fastgpt-private',
                 objectKey: 'nontx/fresh.txt',
-                lastIssuedAt: now,
+                lastIssuedAt: serverNow,
                 purgeAt: activePurgeAt
               },
               {
@@ -1185,11 +1252,11 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
                 aliasKey: expiredSeed.aliasKey,
                 bucketName: 'fastgpt-private',
                 objectKey: 'nontx/new.txt',
-                lastIssuedAt: now,
+                lastIssuedAt: serverNow,
                 purgeAt: activePurgeAt
               }
             ],
-            preemptExpiredBefore: cutoff,
+            preemptExpired: true,
             tx: managed.session
           });
 
@@ -1252,7 +1319,7 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
       expect(aliasKeyIdx?.key).toEqual({ aliasKey: 1 });
       expect(aliasKeyIdx?.unique).toBe(true);
       expect(purgeAtIdx?.key).toEqual({ purgeAt: 1 });
-      expect(purgeAtIdx?.expireAfterSeconds).toBe(S3_DOWNLOAD_ALIAS_MONGO_TTL_EXPIRE_AFTER_SECONDS);
+      expect(purgeAtIdx?.expireAfterSeconds).toBe(0);
       expect(objectIdx?.key).toEqual({ bucketName: 1, objectKey: 1 });
 
       const now = new Date();
@@ -1329,7 +1396,7 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
       expect(aliasKeyStages.some((stage) => isIndexScanStage(stage, 'aliasKey_1'))).toBe(true);
       expect(aliasKeyExplain.executionStats.nReturned).toBe(1);
 
-      // 3. findByAliasKeys 真实查询形态（$in + purgeAt > cutoff）命中 aliasKey_1，无 SORT / COLLSCAN
+      // 3. findByAliasKeys 真实查询形态（$in + $expr 服务端时钟 $$NOW）命中 aliasKey_1，无 SORT / COLLSCAN
       const aliasKeysExplain = ExplainStatsSchema.parse(
         await collection
           .find(
@@ -1337,7 +1404,9 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
               aliasKey: {
                 $in: [makeAliasKey('plankey-fresh-'), makeAliasKey('plankey-0-')]
               },
-              purgeAt: { $gt: cutoff }
+              $expr: {
+                $and: [{ $eq: [{ $type: '$purgeAt' }, 'date'] }, { $gt: ['$purgeAt', '$$NOW'] }]
+              }
             },
             { projection: S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION }
           )
@@ -1347,16 +1416,17 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
       expect(aliasKeysStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(aliasKeysStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(aliasKeysStages.some((stage) => isIndexScanStage(stage, 'aliasKey_1'))).toBe(true);
-      expect(aliasKeysExplain.executionStats.nReturned).toBe(1);
 
-      // 4. findByObject 真实查询形态命中 bucketName_1_objectKey_1，无 SORT / COLLSCAN
+      // 4. findByObject 真实查询形态（+ $expr 服务端时钟 $$NOW）命中 bucketName_1_objectKey_1，无 SORT / COLLSCAN
       const objectExplain = ExplainStatsSchema.parse(
         await collection
           .find(
             {
               bucketName: 'fastgpt-private',
               objectKey: 'plan/obj-fresh',
-              purgeAt: { $gt: cutoff }
+              $expr: {
+                $and: [{ $eq: [{ $type: '$purgeAt' }, 'date'] }, { $gt: ['$purgeAt', '$$NOW'] }]
+              }
             },
             { projection: S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION }
           )
@@ -1370,7 +1440,33 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
       ).toBe(true);
       expect(objectExplain.executionStats.nReturned).toBe(1);
 
-      // 5. deleteExpiredBefore 沿 purgeAt_1 索引有序分批扫描，无 SORT / COLLSCAN
+      // 5. preemptExpiredRow 真实查询形态（aliasKey + $expr 服务端时钟 $$NOW）走索引（无过期行时优化器可能选 purgeAt_1 0 键返回，存在过期行时选 aliasKey_1 单键），无 SORT / COLLSCAN
+      const preemptExplain = ExplainStatsSchema.parse(
+        await collection
+          .find(
+            {
+              aliasKey: makeAliasKey('plankey-fresh-'),
+              $expr: {
+                $and: [{ $eq: [{ $type: '$purgeAt' }, 'date'] }, { $lte: ['$purgeAt', '$$NOW'] }]
+              }
+            },
+            { projection: S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION }
+          )
+          .explain('executionStats')
+      );
+      const preemptStages = collectWinningPlanStages(preemptExplain);
+      expect(preemptStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(preemptStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(
+        preemptStages.some(
+          (stage) => isIndexScanStage(stage, 'aliasKey_1') || isIndexScanStage(stage, 'purgeAt_1')
+        )
+      ).toBe(true);
+      expect(preemptExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
+      expect(preemptExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
+      expect(preemptExplain.executionStats.nReturned).toBe(0);
+
+      // 6. deleteExpiredBefore 沿 purgeAt_1 索引有序分批扫描，无 SORT / COLLSCAN
       const cleanupExplain = ExplainStatsSchema.parse(
         await collection
           .find({ purgeAt: { $lte: cutoff } }, { projection: { _id: 1 } })
@@ -1391,7 +1487,26 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
       expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(0);
       expect(await collection.countDocuments({})).toBe(extraFreshDocs + 1);
       expect(
-        await repo.findByAliasId({ aliasId: 'plan-alias-fresh', minPurgeAt: cutoff })
+        await repo.findByAliasId({ aliasId: 'plan-alias-fresh', onlyActive: true })
+      ).not.toBeNull();
+
+      // 省略 before 时使用数据库服务端时钟清理刚过期别名
+      const serverNow = await getMongoServerTime(harness.client);
+      await collection.insertOne({
+        _id: new Types.ObjectId(),
+        aliasId: 'plan-server-clock-expired',
+        aliasKey: makeAliasKey('planserverexp-'),
+        bucketName: 'fastgpt-private',
+        objectKey: 'plan/server-expired',
+        createTime: serverNow,
+        updateTime: serverNow,
+        lastIssuedAt: serverNow,
+        purgeAt: new Date(serverNow.getTime() - 1_000)
+      });
+      expect(await repo.deleteExpiredBefore()).toBe(1);
+      expect(await repo.findByAliasId({ aliasId: 'plan-server-clock-expired' })).toBeNull();
+      expect(
+        await repo.findByAliasId({ aliasId: 'plan-alias-fresh', onlyActive: true })
       ).not.toBeNull();
     } finally {
       await harness.close();

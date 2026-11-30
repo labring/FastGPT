@@ -1,8 +1,10 @@
 import { Schema } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
-import { S3_DOWNLOAD_ALIAS_MONGO_TTL_EXPIRE_AFTER_SECONDS } from '../repo.type';
 
 export const S3DownloadAliasCollectionName = 's3_download_aliases';
+
+/** S3 下载别名 MongoDB TTL 索引过期延迟（0 秒，即按 `purgeAt` 绝对时间点过期）。 */
+const S3_DOWNLOAD_ALIAS_MONGO_TTL_EXPIRE_AFTER_SECONDS = 0;
 
 export type S3DownloadAliasMongoDoc = {
   aliasId: string;
