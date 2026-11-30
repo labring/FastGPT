@@ -5,7 +5,7 @@ description: '在 FastGPT 自部署环境中通过自定义请求地址接入 As
 
 [AssetFeed](https://assetfeed.com/models) 通过 API 提供一个向量模型和一个重排模型。[向量模型](https://assetfeed.com/models/embeddings)接受 OpenAI 格式的向量请求，[重排模型](https://assetfeed.com/models/reranker)接受 Cohere 风格的重排请求，与 FastGPT 发往 `/rerank` 路径的请求格式一致。
 
-在阅读该章之前，请先确保你阅读了[模型配置说明](/zh-CN/self-host/config/model/intro)。
+阅读本文前，请先阅读[模型配置说明](/zh-CN/self-host/config/model/intro)。
 
 ## 1. 获取 API Key
 
@@ -14,7 +14,7 @@ description: '在 FastGPT 自部署环境中通过自定义请求地址接入 As
 
 请求使用请求头 `Authorization: Bearer <API Key>`。
 
-嵌入和重排序请求受推理数据政策（https://assetfeed.com/inference-data-policy）约束：使用免费套餐额度的请求可能会被保存，最长 24 个月，并用于训练 AssetFeed 模型。
+嵌入和重排序请求受[推理数据政策](https://assetfeed.com/inference-data-policy)约束：使用免费套餐额度的请求可能会被保存，最长 24 个月，并用于训练 AssetFeed 模型。
 
 ## 2. 模型
 
