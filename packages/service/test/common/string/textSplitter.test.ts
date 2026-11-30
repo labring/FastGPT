@@ -1391,8 +1391,35 @@ it('Test splitText2Chunks - every piece of a long code only section carries the 
   });
 
   expect(result.chunks.length).toBeGreaterThan(1);
-  result.chunks.forEach((chunk) => expect(chunk.startsWith('## Installation\n')).toBe(true));
-  expect(result.chunks.map((chunk) => chunk.slice('## Installation\n'.length)).join('')).toBe(
-    `\n${code}`
+  result.chunks.forEach((chunk) => {
+    expect(chunk.startsWith('## Installation\n')).toBe(true);
+    expect(getValidLength(chunk)).toBeLessThanOrEqual(30);
+  });
+  // 切点两侧的空白会被裁掉，这里只比较非空白字符。
+  expect(
+    simpleChunks(result.chunks.map((chunk) => chunk.slice('## Installation\n'.length))).join('')
+  ).toBe(code.replace(/\s+/g, ''));
+});
+
+it('Test splitText2Chunks - the heading of a code only section counts toward the token budget', () => {
+  const heading = '## Installation\n';
+  const code =
+    '```bash\n' + Array.from({ length: 40 }, (_, i) => `echo item${i}`).join('\n') + '\n```';
+  const result = splitText2Chunks({
+    text: `## Installation\n\n${code}`,
+    chunkSize: 128,
+    maxSize: 128,
+    lengthUnit: 'token',
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+
+  expect(result.chunks.length).toBeGreaterThan(1);
+  result.chunks.forEach((chunk) => {
+    expect(chunk.startsWith(heading)).toBe(true);
+    expect(countPromptTokensInWorker(chunk)).toBeLessThanOrEqual(128);
+  });
+  expect(simpleChunks(result.chunks.map((chunk) => chunk.slice(heading.length))).join('')).toBe(
+    code.replace(/\s+/g, '')
   );
 });

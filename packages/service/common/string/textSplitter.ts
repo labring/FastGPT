@@ -708,6 +708,31 @@ const commonSplit = (props: SplitProps): SplitResponse => {
     return overlayText;
   };
 
+  // 代码块切片前面要拼上标题，切分时按拼接后的最终文本控制长度，保证每片不超过 chunkSize。
+  const splitCodeBlockWithTitle = (code: string, titlePrefix: string): string[] => {
+    const split = (maxLength: number) =>
+      splitTextByLengthLimit({
+        text: code,
+        maxLength,
+        stepLength: maxLength,
+        countLength,
+        maxChunks
+      });
+
+    let budget = chunkSize - countLength(titlePrefix);
+    // 没有标题，或标题本身已占满预算时，按原来的方式切分，不补标题。
+    if (!titlePrefix || budget <= 0) return split(chunkSize);
+
+    // token 模式下拼接后的 token 数可能比两段之和多一点，超出时缩小预算重切。
+    for (;;) {
+      const pieces = split(budget).map((piece) => `${titlePrefix}${piece}`);
+      if (budget <= 1 || pieces.every((piece) => countLength(piece) <= chunkSize)) {
+        return pieces;
+      }
+      budget--;
+    }
+  };
+
   const splitTextRecursively = ({
     text = '',
     step,
@@ -768,20 +793,10 @@ const commonSplit = (props: SplitProps): SplitResponse => {
         // 只有代码块的小节不会走到下面的标题分支，这里补上它的各级标题，与其他分块保持一致。
         const titlePrefix = isMarkdownStep ? `${parentTitle}${item.title}` : '';
 
-        if (countLength(currentText) > maxLen) {
+        if (countLength(`${titlePrefix}${currentText}`) > maxLen) {
           const restoredCodeBlock = currentText.replaceAll(codeBlockMarker, '\n');
 
-          pushChunks(
-            chunks,
-            splitTextByLengthLimit({
-              text: restoredCodeBlock,
-              maxLength: chunkSize,
-              stepLength: chunkSize,
-              countLength,
-              maxChunks
-            }).map((chunk) => `${titlePrefix}${chunk}`),
-            maxChunks
-          );
+          pushChunks(chunks, splitCodeBlockWithTitle(restoredCodeBlock, titlePrefix), maxChunks);
         } else {
           pushChunks(chunks, [`${titlePrefix}${currentText}`], maxChunks);
         }
