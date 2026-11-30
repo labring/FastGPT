@@ -1,6 +1,7 @@
 import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { Simulate } from 'react-dom/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { updateChatSetting } from '@/web/core/chat/api';
 
@@ -88,6 +89,7 @@ describe('HomepageSetting', () => {
     vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
     vi.stubGlobal('HTMLInputElement', dom.window.HTMLInputElement);
     vi.stubGlobal('Event', dom.window.Event);
+    vi.stubGlobal('React', React);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
     mocks.chatSettings = baseSettings;
@@ -141,13 +143,8 @@ describe('HomepageSetting', () => {
     // User toggles enableHome off and edits slogan while post-save refresh is still in flight.
     await act(async () => {
       enableHomeInput.click();
-      const setter = Object.getOwnPropertyDescriptor(
-        window.HTMLInputElement.prototype,
-        'value'
-      )!.set!;
-      setter.call(sloganInput, 'New Slogan');
-      sloganInput.dispatchEvent(new window.Event('input', { bubbles: true }));
-      sloganInput.dispatchEvent(new window.Event('change', { bubbles: true }));
+      sloganInput.value = 'New Slogan';
+      Simulate.change(sloganInput);
     });
     expect(enableHomeInput.checked).toBe(false);
     expect(sloganInput.value).toBe('New Slogan');
