@@ -23,6 +23,8 @@ const PUBLIC_DAL_REPO_SPECIFIERS = [
   '@fastgpt/dal/db/repos/memberGroup/repo.type',
   '@fastgpt/dal/db/repos/org/repo',
   '@fastgpt/dal/db/repos/org/repo.type',
+  '@fastgpt/dal/db/repos/timerLock/repo',
+  '@fastgpt/dal/db/repos/timerLock/repo.type',
   '@fastgpt/dal/db/repos/ttsBuffer/repo',
   '@fastgpt/dal/db/repos/ttsBuffer/repo.type'
 ] as const;
@@ -43,6 +45,9 @@ const PRIVATE_DAL_REPO_SPECIFIERS = [
   '@fastgpt/dal/db/repos/teamMember/mongo/repo',
   '@fastgpt/dal/db/repos/memberGroup/mongo/repo',
   '@fastgpt/dal/db/repos/org/mongo/repo',
+  '@fastgpt/dal/db/repos/timerLock/mongo/repo',
+  '@fastgpt/dal/db/repos/timerLock/mongo/schema',
+  '@fastgpt/dal/db/repos/timerLock/oceanbase/repo',
   '@fastgpt/dal/db/repos/ttsBuffer/mongo/repo',
   '@fastgpt/dal/db/repos/ttsBuffer/mongo/schema',
   '@fastgpt/dal/db/repos/ttsBuffer/oceanbase/repo'
