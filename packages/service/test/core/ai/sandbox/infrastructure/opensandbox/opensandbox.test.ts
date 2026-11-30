@@ -178,6 +178,13 @@ const createSdkSandbox = (id = 'remote-1', metadata?: Record<string, string>) =>
   })),
   close: vi.fn(async () => undefined),
   kill: vi.fn(async () => undefined),
+  getMetrics: vi.fn(async () => ({
+    cpuCount: 1,
+    cpuUsedPercentage: 5,
+    memoryTotalMiB: 2048,
+    memoryUsedMiB: 128,
+    timestamp: 1_764_441_600_000
+  })),
   patchMetadata: vi.fn(async (patch: Record<string, string | null>) => ({
     id,
     image: { uri: 'fastgpt/sandbox:latest' },
@@ -1697,5 +1704,72 @@ describe('opensandbox client and lifecycle helpers', () => {
       ]);
       await disconnectSandbox(client);
     });
+  });
+
+  it('aborts getInfo before session fallback, cancels getMetrics, and closes late-resolved connect handles without leaking', async () => {
+    // 1. getInfo: signal aborted while getSandboxInfo is pending -> rejects immediately and NEVER issues listSandboxInfos after a late 404.
+    let rejectDirectInfo!: (err: unknown) => void;
+    mocks.managerGetSandboxInfo.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDirectInfo = reject;
+        })
+    );
+    const infoController = new AbortController();
+    const infoClient = createRuntimeOpenSandboxClient({
+      sandboxId: 'sb-abort-info',
+      remoteSandboxId: 'remote-abort-1'
+    });
+    const infoPromise = infoClient.getInfo({ signal: infoController.signal });
+    await Promise.resolve();
+    infoController.abort(new Error('probe deadline exceeded'));
+    await expect(infoPromise).rejects.toThrow('probe deadline exceeded');
+
+    // Even when the late direct lookup settles with 404, listSandboxInfos must NOT be called.
+    rejectDirectInfo(new mocks.MockSandboxApiException({ message: 'not found', statusCode: 404 }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mocks.managerListSandboxInfos).not.toHaveBeenCalled();
+    await disconnectSandbox(infoClient);
+
+    // 2. connectToOpenSandbox: forwards signal to Sandbox.connect and closes SDK handle when signal aborts as connect resolves.
+    const lateSdk = createSdkSandbox('remote-late-connect');
+    const connectController = new AbortController();
+    mocks.sandboxConnect.mockImplementationOnce(async (opts: { signal?: AbortSignal }) => {
+      expect(opts.signal).toBe(connectController.signal);
+      connectController.abort(new Error('connect deadline exceeded'));
+      return lateSdk;
+    });
+    await expect(
+      connectToOpenSandbox({
+        sandboxId: 'sb-abort-connect',
+        remoteSandboxId: 'remote-late-connect',
+        verifyHealth: false,
+        signal: connectController.signal
+      })
+    ).rejects.toThrow('connect deadline exceeded');
+    expect(lateSdk.close).toHaveBeenCalledTimes(1);
+
+    // 3. getMetrics: skips SDK call on pre-aborted signal and rejects promptly when signal aborts mid-flight.
+    const metricsSdk = createSdkSandbox('remote-abort-metrics');
+    mocks.sandboxConnect.mockResolvedValueOnce(metricsSdk);
+    const metricsClient = await connectToOpenSandbox({
+      sandboxId: 'sb-abort-metrics',
+      remoteSandboxId: 'remote-abort-metrics',
+      verifyHealth: false
+    });
+    const preAbortedMetrics = new AbortController();
+    preAbortedMetrics.abort(new Error('metrics pre-aborted'));
+    await expect(metricsClient.getMetrics({ signal: preAbortedMetrics.signal })).rejects.toThrow(
+      'metrics pre-aborted'
+    );
+    expect(metricsSdk.getMetrics).not.toHaveBeenCalled();
+
+    metricsSdk.getMetrics.mockReturnValueOnce(new Promise(() => {}));
+    const metricsController = new AbortController();
+    const metricsPromise = metricsClient.getMetrics({ signal: metricsController.signal });
+    metricsController.abort(new Error('metrics deadline exceeded'));
+    await expect(metricsPromise).rejects.toThrow('metrics deadline exceeded');
+    await disconnectSandbox(metricsClient);
   });
 });

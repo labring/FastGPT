@@ -6,17 +6,16 @@ import type {
   Volume
 } from '@alibaba-group/opensandbox';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import type { SandboxResourceLimitsType } from '../../type';
-
-export type SandboxState = 'UnExist' | 'Running' | 'Starting' | 'Stopped' | 'Deleting' | 'Error';
+import type {
+  SandboxRemoteState,
+  SandboxResourceLimitsType
+} from '@fastgpt/global/core/ai/sandbox/type';
 
 export type SandboxStatus = {
-  state: SandboxState;
+  state: SandboxRemoteState;
   reason?: string;
   message?: string;
 };
-
-export type OpenSandboxRuntime = 'docker' | 'kubernetes';
 
 export type ResourceLimits = SandboxResourceLimitsType;
 

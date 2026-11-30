@@ -1,0 +1,380 @@
+import z from 'zod';
+import { BoolSchema } from '../../../common/zod';
+import { createPaginationSchema, PaginationResponseSchema } from '../../api';
+import { sandboxInstanceStatusList } from '../../../core/ai/sandbox/constants';
+import {
+  OpenSandboxRuntimeSchema,
+  SandboxArchiveRunSchema,
+  SandboxDiskUsageSnapshotSchema,
+  SandboxInstanceStatusSchema,
+  SandboxLimitSchema,
+  SandboxMetricsSchema,
+  SandboxOperationTypeSchema,
+  SandboxRemoteStateSchema,
+  SandboxSourceTypeSchema,
+  SandboxStableStatusSchema
+} from '../../../core/ai/sandbox/type';
+
+const nonNegInt = (description: string, example: number) =>
+  z.number().int().nonnegative().meta({ description, example });
+
+const SandboxIdInputSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .meta({ description: '逻辑沙盒 ID', example: 'app-0123456789abcdef' });
+
+/* ============================================================================
+ * API: 获取 Agent 沙盒运维总览
+ * Route: GET /api/admin/ops/agentSandbox/overview
+ * Method: GET
+ * Description: 聚合统计 Agent 沙盒全局与团队配额水位、状态与异常计数、S3 归档占用、待暂停/待归档积压、旧镜像实例数及 Top 占用团队
+ * Tags: ['Admin', 'Ops', 'AgentSandbox', 'Read']
+ * ============================================================================ */
+
+export const AgentSandboxOpsTopTeamItemSchema = z.object({
+  teamId: z.string().meta({ description: '团队 ID', example: '68ad85a7463006c963799a01' }),
+  teamName: z
+    .string()
+    .nullable()
+    .meta({ description: '团队名称（缺失为 null）', example: '核心研发' }),
+  activeCount: nonNegInt('计入配额的活跃实例数', 8),
+  totalCount: nonNegInt('该团队全部沙盒实例数', 24)
+});
+export type AgentSandboxOpsTopTeamItem = z.infer<typeof AgentSandboxOpsTopTeamItemSchema>;
+
+export const GetAgentSandboxOpsOverviewResponseSchema = z.object({
+  config: z
+    .object({
+      enabled: z.boolean().meta({ description: 'Agent 沙盒全局开关', example: true }),
+      runtime: OpenSandboxRuntimeSchema,
+      currentImage: z.string().meta({
+        description: '当前默认容器镜像',
+        example: 'registry.cn-hangzhou.aliyuncs.com/fastgpt/fastgpt-agent-sandbox:v0.5.0'
+      })
+    })
+    .meta({ description: 'Agent 沙盒关键配置摘要' }),
+  quota: z
+    .object({
+      activeCount: nonNegInt('全站活跃实例总数', 13),
+      maxEditDebug: nonNegInt('全局活跃配额上限', 100),
+      maxPerTeam: z
+        .number()
+        .int()
+        .positive()
+        .nullable()
+        .meta({ description: '单团队活跃配额上限（null 不限）', example: 10 }),
+      teamsAtLimitCount: nonNegInt('达到单团队上限的团队数', 1)
+    })
+    .meta({ description: '全局与团队配额水位' }),
+  statusCounts: z
+    .object({
+      total: nonNegInt('实例总数', 129),
+      running: nonNegInt('运行中实例数', 12),
+      stopped: nonNegInt('已暂停实例数', 35),
+      archived: nonNegInt('已归档实例数', 80),
+      transitional: nonNegInt('过渡态实例总数', 2),
+      errorCount: nonNegInt('异常或心跳超时过渡态实例数', 1)
+    })
+    .meta({ description: '生命周期状态分布' }),
+  storage: z
+    .object({
+      totalArchiveSizeBytes: nonNegInt('S3 归档总压缩字节数', 536870912),
+      warmVolumeCount: nonNegInt('持有持久卷实例数', 48)
+    })
+    .meta({ description: '持久卷与 S3 归档占用' }),
+  backlog: z
+    .object({
+      pendingSuspendCount: nonNegInt('待暂停积压实例数', 0),
+      pendingArchiveCount: nonNegInt('待归档积压实例数', 3)
+    })
+    .meta({ description: '后台回收积压' }),
+  outdatedImageCount: nonNegInt('旧镜像 running/stopped 实例数', 4),
+  topTeams: z.array(AgentSandboxOpsTopTeamItemSchema).meta({ description: 'Top 活跃占用团队' })
+});
+export type GetAgentSandboxOpsOverviewResponse = z.infer<
+  typeof GetAgentSandboxOpsOverviewResponseSchema
+>;
+
+/* ============================================================================
+ * API: 分页查询 Agent 沙盒实例列表
+ * Route: GET /api/admin/ops/agentSandbox/list
+ * Method: GET
+ * Description: 基于 Mongo v3 实例集合分页检索 Agent 沙盒，支持按状态、来源类型、团队、关键词、异常态与旧镜像筛选，并批量补充业务展示名称
+ * Tags: ['Admin', 'Ops', 'AgentSandbox', 'Read']
+ * ============================================================================ */
+
+export const AgentSandboxOpsStatusFilterValues = [
+  ...sandboxInstanceStatusList,
+  'transitional'
+] as const;
+
+export const AgentSandboxOpsStatusFilterSchema = z
+  .enum(AgentSandboxOpsStatusFilterValues)
+  .meta({ description: '状态筛选（8 态或 transitional）', example: 'running' });
+export type AgentSandboxOpsStatusFilter = z.infer<typeof AgentSandboxOpsStatusFilterSchema>;
+
+export const GetAgentSandboxOpsListQuerySchema = createPaginationSchema({
+  status: AgentSandboxOpsStatusFilterSchema.optional().meta({
+    description: '生命周期状态筛选',
+    example: 'running'
+  }),
+  sourceType: SandboxSourceTypeSchema.optional().meta({
+    description: '来源类型筛选',
+    example: 'app'
+  }),
+  teamId: z.string().trim().min(1).max(64).optional().meta({
+    description: '团队 ID 精确筛选',
+    example: '68ad85a7463006c963799a01'
+  }),
+  keyword: z.string().trim().min(1).max(200).optional().meta({
+    description: '关键词（sandboxId/instanceId/sourceId/claimName/teamId/userId）',
+    example: 'app-a1b2c3d4'
+  }),
+  onlyError: BoolSchema.optional().meta({ description: '仅筛选异常过渡态实例', example: false }),
+  onlyOutdatedImage: BoolSchema.optional().meta({ description: '仅筛选旧镜像实例', example: false })
+});
+export type GetAgentSandboxOpsListQueryInput = z.input<typeof GetAgentSandboxOpsListQuerySchema>;
+export type GetAgentSandboxOpsListQuery = z.infer<typeof GetAgentSandboxOpsListQuerySchema>;
+
+export const AgentSandboxOpsOperationSchema = z.object({
+  type: SandboxOperationTypeSchema.meta({ description: '过渡态操作类型', example: 'archive' }),
+  phase: z.string().meta({ description: '当前推进阶段', example: 'claimed' }),
+  previousStatus: SandboxStableStatusSchema.optional().meta({
+    description: '进入过渡态前的稳定状态',
+    example: 'stopped'
+  }),
+  startedAt: z.string().meta({ description: '开始时间 ISO', example: '2026-11-30T01:00:00.000Z' }),
+  heartbeatAt: z
+    .string()
+    .meta({ description: '心跳时间 ISO', example: '2026-11-30T01:00:30.000Z' }),
+  failedAt: z
+    .string()
+    .optional()
+    .meta({ description: '失败时间 ISO', example: '2026-11-30T01:01:00.000Z' }),
+  retryAfter: z
+    .string()
+    .optional()
+    .meta({ description: '最早恢复时间 ISO', example: '2026-11-30T01:01:00.000Z' }),
+  error: z
+    .string()
+    .optional()
+    .meta({ description: '脱敏错误诊断文本', example: 'IDE Agent /archive/pack failed (502)' }),
+  isStale: z.boolean().meta({ description: '是否已超时或到达 retryAfter', example: false })
+});
+export type AgentSandboxOpsOperation = z.infer<typeof AgentSandboxOpsOperationSchema>;
+
+export const AgentSandboxOpsArchiveSummarySchema = z.object({
+  sizeBytes: nonNegInt('.tar.zst 压缩归档字节数', 10485760),
+  archivedAt: z.string().meta({ description: '归档时间 ISO', example: '2026-11-28T12:00:00.000Z' }),
+  objectKey: z.string().optional().meta({
+    description: 'S3 归档对象键（仅详情返回）',
+    example: 'sandbox/archive-v2/app-0123456789abcdef/a1b2c3d4e5f6.tar.zst'
+  })
+});
+export type AgentSandboxOpsArchiveSummary = z.infer<typeof AgentSandboxOpsArchiveSummarySchema>;
+
+export const AgentSandboxOpsInstanceItemSchema = z.object({
+  sandboxId: z.string().meta({ description: '逻辑沙盒 ID', example: 'app-0123456789abcdef' }),
+  instanceId: z
+    .string()
+    .optional()
+    .meta({ description: '远端物理容器 ID', example: 'sbx-9f8e7d6c' }),
+  sourceType: SandboxSourceTypeSchema.meta({ description: '业务来源类型', example: 'app' }),
+  sourceId: z.string().meta({ description: '应用或技能 ID', example: '68ad85a7463006c963799a05' }),
+  sourceName: z
+    .string()
+    .nullable()
+    .meta({ description: '应用或技能名称', example: '数据分析助手' }),
+  sourceDeleted: z.boolean().meta({ description: '源应用或技能是否已删除', example: false }),
+  teamId: z
+    .string()
+    .optional()
+    .meta({ description: '团队 ID', example: '68ad85a7463006c963799a01' }),
+  teamName: z.string().nullable().meta({ description: '团队名称', example: '核心研发团队' }),
+  userId: z.string().meta({ description: '逻辑用户标识', example: '68ad85a7463006c963799a02' }),
+  userName: z.string().nullable().meta({ description: '系统用户名', example: 'alice' }),
+  status: SandboxInstanceStatusSchema.meta({ description: '生命周期状态', example: 'running' }),
+  image: z.string().optional().meta({
+    description: '实例容器镜像',
+    example: 'registry.cn-hangzhou.aliyuncs.com/fastgpt/fastgpt-agent-sandbox:v0.5.0'
+  }),
+  isOutdatedImage: z.boolean().meta({ description: '是否旧镜像', example: false }),
+  limit: SandboxLimitSchema.optional().meta({ description: '实例资源配额' }),
+  claimName: z.string().optional().meta({
+    description: '持久卷 claimName',
+    example: 'fastgpt-session-app-0123456789abcdef-0'
+  }),
+  mountPath: z.string().optional().meta({ description: '挂载路径', example: '/home/sandbox' }),
+  archive: AgentSandboxOpsArchiveSummarySchema.optional().meta({ description: 'S3 归档元数据' }),
+  operation: AgentSandboxOpsOperationSchema.optional().meta({ description: '过渡态操作诊断信息' }),
+  lastActiveAt: z
+    .string()
+    .meta({ description: '最近活跃时间 ISO', example: '2026-11-30T01:30:00.000Z' }),
+  createdAt: z.string().meta({ description: '创建时间 ISO', example: '2026-11-25T08:00:00.000Z' })
+});
+export type AgentSandboxOpsInstanceItem = z.infer<typeof AgentSandboxOpsInstanceItemSchema>;
+
+export const GetAgentSandboxOpsListResponseSchema = PaginationResponseSchema(
+  AgentSandboxOpsInstanceItemSchema
+);
+export type GetAgentSandboxOpsListResponse = z.infer<typeof GetAgentSandboxOpsListResponseSchema>;
+
+/* ============================================================================
+ * API: 获取单个 Agent 沙盒实例详情与实时探针
+ * Route: GET /api/admin/ops/agentSandbox/detail
+ * Method: GET
+ * Description: 获取单个沙盒完整元数据，并按需并发探测远端容器状态、实时 CPU/内存指标、磁盘用量与持久卷状态
+ * Tags: ['Admin', 'Ops', 'AgentSandbox', 'Read']
+ * ============================================================================ */
+
+export const GetAgentSandboxOpsDetailQuerySchema = z.object({ sandboxId: SandboxIdInputSchema });
+export type GetAgentSandboxOpsDetailQuery = z.infer<typeof GetAgentSandboxOpsDetailQuerySchema>;
+
+export const AgentSandboxProbeStatusSchema = z
+  .enum(['ok', 'skipped', 'error'])
+  .meta({ description: '单路探针结果状态', example: 'ok' });
+export type AgentSandboxProbeStatus = z.infer<typeof AgentSandboxProbeStatusSchema>;
+
+const createProbeResultSchema = <T extends z.ZodTypeAny>(dataSchema: T, description: string) =>
+  z
+    .object({
+      status: AgentSandboxProbeStatusSchema,
+      data: dataSchema.optional(),
+      error: z.string().optional().meta({ description: '脱敏错误说明', example: 'Probe timed out' })
+    })
+    .meta({ description });
+
+export const AgentSandboxRemoteInfoProbeDataSchema = z.object({
+  exists: z.boolean().meta({ description: '远端容器是否存在', example: true }),
+  id: z.string().optional().meta({ description: '远端物理容器 ID', example: 'sbx-9f8e7d6c' }),
+  state: SandboxRemoteStateSchema.meta({ description: '远端规范化状态', example: 'Running' }),
+  reason: z.string().optional().meta({ description: '状态原因码', example: 'Ready' }),
+  message: z.string().optional().meta({ description: '状态附加说明', example: 'Running' }),
+  image: z.string().optional().meta({
+    description: '远端运行镜像',
+    example: 'registry.cn-hangzhou.aliyuncs.com/fastgpt/fastgpt-agent-sandbox:v0.5.0'
+  }),
+  drifted: z.boolean().meta({ description: 'Mongo 与远端状态是否漂移', example: false })
+});
+export type AgentSandboxRemoteInfoProbeData = z.infer<typeof AgentSandboxRemoteInfoProbeDataSchema>;
+
+export const AgentSandboxVolumeProbeDataSchema = z.object({
+  claimName: z.string().meta({
+    description: '持久卷名称',
+    example: 'fastgpt-session-app-0123456789abcdef-0'
+  }),
+  exists: z.boolean().meta({ description: '持久卷是否存在', example: true })
+});
+export type AgentSandboxVolumeProbeData = z.infer<typeof AgentSandboxVolumeProbeDataSchema>;
+
+export const GetAgentSandboxOpsDetailResponseSchema = z.object({
+  instance: AgentSandboxOpsInstanceItemSchema.meta({ description: '实例元数据' }),
+  probes: z
+    .object({
+      remote: createProbeResultSchema(AgentSandboxRemoteInfoProbeDataSchema, '远端容器探针'),
+      metrics: createProbeResultSchema(SandboxMetricsSchema, 'execd CPU/内存指标探针'),
+      diskUsage: createProbeResultSchema(SandboxDiskUsageSnapshotSchema, '磁盘用量探针'),
+      volume: createProbeResultSchema(AgentSandboxVolumeProbeDataSchema, '持久卷存在性探针')
+    })
+    .meta({ description: '四路独立实时探针结果' })
+});
+export type GetAgentSandboxOpsDetailResponse = z.infer<
+  typeof GetAgentSandboxOpsDetailResponseSchema
+>;
+
+/* ============================================================================
+ * API: 对单个 Agent 沙盒执行安全生命周期管控动作
+ * Route: POST /api/admin/ops/agentSandbox/action
+ * Method: POST
+ * Description: 通过既有状态机与分布式租约执行单实例暂停（stop）或彻底删除（delete）
+ * Tags: ['Admin', 'Ops', 'AgentSandbox', 'Write']
+ * ============================================================================ */
+
+export const AgentSandboxOpsActionTypeSchema = z
+  .enum(['stop', 'delete'])
+  .meta({ description: '同步管控动作（暂停或删除）', example: 'stop' });
+export type AgentSandboxOpsActionType = z.infer<typeof AgentSandboxOpsActionTypeSchema>;
+
+export const AgentSandboxOpsActionBodySchema = z.object({
+  sandboxId: SandboxIdInputSchema,
+  action: AgentSandboxOpsActionTypeSchema
+});
+export type AgentSandboxOpsActionBody = z.infer<typeof AgentSandboxOpsActionBodySchema>;
+
+export const AgentSandboxOpsActionResponseSchema = z.object({
+  sandboxId: z.string().meta({ description: '目标逻辑沙盒 ID', example: 'app-0123456789abcdef' }),
+  action: AgentSandboxOpsActionTypeSchema,
+  outcome: z
+    .enum(['completed', 'skipped'])
+    .meta({ description: '执行结果（completed/skipped）', example: 'completed' }),
+  status: SandboxInstanceStatusSchema.optional().meta({
+    description: '操作后权威状态（删除成功时省略）',
+    example: 'stopped'
+  }),
+  reason: z.string().optional().meta({ description: '跳过原因', example: 'Sandbox lease is held' })
+});
+export type AgentSandboxOpsActionResponse = z.infer<typeof AgentSandboxOpsActionResponseSchema>;
+
+/* ============================================================================
+ * API: 异步派发 Agent 沙盒冷归档（单实例或批量）
+ * Route: POST /api/admin/ops/agentSandbox/archive
+ * Method: POST
+ * Description: 统一通过分布式租约在后台异步派发单实例或批量冷归档任务，并返回权威运行快照
+ * Tags: ['Admin', 'Ops', 'AgentSandbox', 'Write']
+ * ============================================================================ */
+
+export const AgentSandboxOpsArchiveBodySchema = z.discriminatedUnion('scope', [
+  z
+    .object({
+      scope: z.literal('instance').meta({ description: '单实例范围', example: 'instance' }),
+      sandboxId: SandboxIdInputSchema
+    })
+    .meta({ description: '单实例冷归档参数' }),
+  z
+    .object({
+      scope: z.literal('batch').meta({ description: '批量范围', example: 'batch' }),
+      includeRunning: z.boolean().meta({ description: '是否包含运行中实例', example: false })
+    })
+    .meta({ description: '批量冷归档参数' })
+]);
+export type AgentSandboxOpsArchiveBody = z.infer<typeof AgentSandboxOpsArchiveBodySchema>;
+
+export const AgentSandboxOpsArchiveResponseSchema = z.discriminatedUnion('outcome', [
+  z
+    .object({
+      outcome: z.literal('dispatched').meta({ description: '已异步派发', example: 'dispatched' }),
+      run: SandboxArchiveRunSchema.meta({ description: '初始运行快照' })
+    })
+    .meta({ description: '派发成功响应' }),
+  z
+    .object({
+      outcome: z.literal('empty').meta({ description: '无符合条件的实例', example: 'empty' })
+    })
+    .meta({ description: '无匹配候选响应' }),
+  z
+    .object({
+      outcome: z.literal('busy').meta({ description: '归档租约已被占用', example: 'busy' })
+    })
+    .meta({ description: '租约占用响应' })
+]);
+export type AgentSandboxOpsArchiveResponse = z.infer<typeof AgentSandboxOpsArchiveResponseSchema>;
+
+/* ============================================================================
+ * API: 查询 Agent 沙盒异步冷归档运行进度与终态
+ * Route: GET /api/admin/ops/agentSandbox/archiveRun
+ * Method: GET
+ * Description: 按 runId 读取服务端权威异步归档运行快照；未知、已过期或执行进程异常中断时返回 404
+ * Tags: ['Admin', 'Ops', 'AgentSandbox', 'Read']
+ * ============================================================================ */
+
+export const GetAgentSandboxOpsArchiveRunQuerySchema = z.object({
+  runId: z.string().trim().min(1).max(128).meta({
+    description: '异步归档任务 ID',
+    example: '8c89c9e2-71c8-4c11-8e62-75d5bc39f6e1'
+  })
+});
+export type GetAgentSandboxOpsArchiveRunQuery = z.infer<
+  typeof GetAgentSandboxOpsArchiveRunQuerySchema
+>;

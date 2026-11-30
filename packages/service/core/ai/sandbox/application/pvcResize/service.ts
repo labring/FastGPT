@@ -1,6 +1,7 @@
 /** K8s Agent Sandbox 动态 PVC 在线扩容编排（仅支持整 GiB PVC，不兼容存量非整 GiB PVC）。 */
 import { randomBytes } from 'node:crypto';
 import { GIB_BYTES, MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
+import type { SandboxFilesystemUsage } from '@fastgpt/global/core/ai/sandbox/type';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { delayWithSignal, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { SimpleLRUCache } from '../../../../../common/cache/simpleLru';
@@ -14,11 +15,7 @@ import {
 import type { OpenSandboxClient } from '../../infrastructure/opensandbox/opensandbox';
 import { inspectSessionVolume, resizeSessionVolume } from '../../infrastructure/volume/service';
 import { withTimeoutSignal } from '../../utils';
-import {
-  getSandboxFilesystemUsage,
-  type IdeAgentEndpointClient,
-  type SandboxFilesystemUsage
-} from '../ideAgent';
+import { getSandboxFilesystemUsage, type IdeAgentEndpointClient } from '../ideAgent';
 
 /** 写前磁盘检查与动态 PVC 扩容共用的最小沙盒探测客户端契约。 */
 export type SandboxDiskProbeClient = IdeAgentEndpointClient & {

@@ -4,7 +4,8 @@ import {
   EntityIdSchema,
   EntityIdStringSchema,
   isValidEntityId,
-  normalizeEntityId
+  normalizeEntityId,
+  toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
 
 describe('entityId utilities', () => {
@@ -62,6 +63,29 @@ describe('entityId utilities', () => {
       expect(EntityIdStringSchema.safeParse({ toString: () => createEntityId() }).success).toBe(
         false
       );
+    });
+  });
+
+  describe('toUniqueEntityIds', () => {
+    it('filters invalid/nullish/12-char strings, lowercases 24-hex ids, and deduplicates in order', () => {
+      const idA = createEntityId();
+      const idB = createEntityId();
+
+      expect(toUniqueEntityIds([])).toEqual([]);
+      expect(
+        toUniqueEntityIds([
+          undefined,
+          null,
+          '',
+          'not-an-id',
+          '123456789012',
+          'shareChat-12',
+          idA.toUpperCase(),
+          idB,
+          idA,
+          idB.toUpperCase()
+        ])
+      ).toEqual([idA, idB]);
     });
   });
 });

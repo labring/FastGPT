@@ -16,13 +16,16 @@ const mocks = vi.hoisted(() => ({
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn() },
   withSweepLease: vi.fn(),
   withSandboxLease: vi.fn(),
+  saveArchiveRun: vi.fn(),
+  getArchiveRun: vi.fn(),
+  countSandboxArchiveCandidates: vi.fn(),
   findSandboxInstanceBySandboxId: vi.fn(),
   claimSandboxOperation: vi.fn(),
   advanceSandboxOperation: vi.fn(),
   completeSandboxOperation: vi.fn(),
   markSandboxOperationFailed: vi.fn(),
   touchSandboxOperationHeartbeat: vi.fn(),
-  createSandboxResourcesToArchiveCursor: vi.fn(),
+  findSandboxArchiveCandidates: vi.fn(),
   createOpenSandboxResourceClient: vi.fn(),
   createRuntimeOpenSandboxClient: vi.fn(),
   disconnectSandbox: vi.fn(),
@@ -54,6 +57,13 @@ vi.mock('@fastgpt/dal/redis/caches', async (importOriginal) => {
   };
 });
 
+vi.mock('@fastgpt/dal/redis/caches/sandboxArchiveRun', () => ({
+  sandboxArchiveRunCache: {
+    save: mocks.saveArchiveRun,
+    get: mocks.getArchiveRun
+  }
+}));
+
 vi.mock('@fastgpt/service/core/ai/sandbox/application/lease', () => ({
   withSandboxLease: mocks.withSandboxLease
 }));
@@ -62,7 +72,8 @@ vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository', (
   advanceSandboxOperation: mocks.advanceSandboxOperation,
   claimSandboxOperation: mocks.claimSandboxOperation,
   completeSandboxOperation: mocks.completeSandboxOperation,
-  createSandboxResourcesToArchiveCursor: mocks.createSandboxResourcesToArchiveCursor,
+  countSandboxArchiveCandidates: mocks.countSandboxArchiveCandidates,
+  findSandboxArchiveCandidates: mocks.findSandboxArchiveCandidates,
   findSandboxInstanceBySandboxId: mocks.findSandboxInstanceBySandboxId,
   markSandboxOperationFailed: mocks.markSandboxOperationFailed,
   touchSandboxOperationHeartbeat: mocks.touchSandboxOperationHeartbeat
@@ -109,6 +120,8 @@ vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({
 import {
   archiveInactiveSandboxes,
   archiveSandboxResource,
+  archiveSandboxResourceWithinLease,
+  dispatchSandboxArchive,
   restoreArchivedSandboxWithinLease
 } from '@fastgpt/service/core/ai/sandbox/application/archive';
 import { invalidateIdeAgentPasswordCache } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
@@ -243,6 +256,9 @@ describe('sandbox archive lifecycle', () => {
       }
     );
     mocks.withSandboxLease.mockImplementation(async ({ fn }: any) => fn(lease));
+    mocks.saveArchiveRun.mockResolvedValue(undefined);
+    mocks.getArchiveRun.mockResolvedValue(null);
+    mocks.countSandboxArchiveCandidates.mockResolvedValue(0);
     mocks.getOpenSandboxRuntimeConfig.mockReturnValue({
       image: 'fastgpt/sandbox:v2'
     });
@@ -319,10 +335,7 @@ describe('sandbox archive lifecycle', () => {
     const runtimeSandbox = createRuntimeSandbox();
     mocks.createRuntimeOpenSandboxClient.mockReturnValueOnce(runtimeSandbox);
 
-    const result = await archiveSandboxResource(
-      createResource(),
-      new Date('2026-07-10T00:00:00.000Z')
-    );
+    const result = await archiveSandboxResource(createResource());
 
     expect(result).toMatchObject({ status: 'success' });
     expect(mocks.getEndpoint).toHaveBeenCalledWith(1319);
@@ -341,7 +354,7 @@ describe('sandbox archive lifecycle', () => {
     expect(packBody.targetDir).toBeUndefined();
     expect(packBody.excludePatterns).toEqual([]);
     expect(mocks.claimSandboxOperation).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'archiving', type: 'archive', matchLastActiveAt: true })
+      expect.objectContaining({ status: 'archiving', type: 'archive', matchLastActiveAt: false })
     );
     expect(mocks.uploadArchiveStream).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -383,10 +396,7 @@ describe('sandbox archive lifecycle', () => {
   it('archives empty workspace with sizeBytes 0 when IDE agent returns 204', async () => {
     fetchSpy.mockImplementationOnce(async () => new Response(null, { status: 204 }));
 
-    const result = await archiveSandboxResource(
-      createResource(),
-      new Date('2026-07-10T00:00:00.000Z')
-    );
+    const result = await archiveSandboxResource(createResource());
 
     expect(result).toMatchObject({ status: 'success' });
     expect(mocks.uploadArchiveStream).not.toHaveBeenCalled();
@@ -414,10 +424,7 @@ describe('sandbox archive lifecycle', () => {
     );
     mocks.uploadArchiveStream.mockResolvedValueOnce({ sizeBytes: 0 });
 
-    const result = await archiveSandboxResource(
-      createResource(),
-      new Date('2026-07-10T00:00:00.000Z')
-    );
+    const result = await archiveSandboxResource(createResource());
 
     expect(result).toMatchObject({ status: 'failed' });
     expect(mocks.deleteArchiveObject).toHaveBeenCalledTimes(1);
@@ -438,10 +445,7 @@ describe('sandbox archive lifecycle', () => {
           )
       );
 
-    const result = await archiveSandboxResource(
-      createResource(),
-      new Date('2026-07-10T00:00:00.000Z')
-    );
+    const result = await archiveSandboxResource(createResource());
 
     expect(result).toMatchObject({ status: 'success' });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
@@ -459,15 +463,24 @@ describe('sandbox archive lifecycle', () => {
     );
   });
 
-  it('archives every inactive candidate and closes the cursor', async () => {
-    const close = vi.fn(async () => undefined);
-    mocks.createSandboxResourcesToArchiveCursor.mockReturnValueOnce({
-      async *[Symbol.asyncIterator]() {
-        yield createResource();
-        yield createResource('stopped', { sandboxId: 'sandbox-2' });
-      },
-      close
-    });
+  it('archives inactive candidates across >20 keyset pages and respects configured archiveInactiveDays', async () => {
+    const firstPage = Array.from({ length: 20 }, (_, index) =>
+      createResource('stopped', {
+        _id: `id-${index + 1}`,
+        sandboxId: `sandbox-${index + 1}`,
+        lastActiveAt: new Date(Date.UTC(2026, 5, 1, 0, index))
+      })
+    );
+    const secondPage = Array.from({ length: 5 }, (_, index) =>
+      createResource('stopped', {
+        _id: `id-${index + 21}`,
+        sandboxId: `sandbox-${index + 21}`,
+        lastActiveAt: new Date(Date.UTC(2026, 5, 2, 0, index))
+      })
+    );
+    mocks.findSandboxArchiveCandidates
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce(secondPage);
     mocks.withSandboxLease.mockResolvedValue({ status: 'success' });
 
     await archiveInactiveSandboxes(new Date('2026-07-10T00:00:00.000Z'));
@@ -481,39 +494,39 @@ describe('sandbox archive lifecycle', () => {
         fn: expect.any(Function)
       })
     );
-    expect(mocks.createSandboxResourcesToArchiveCursor).toHaveBeenCalledWith(
-      new Date('2026-07-03T00:00:00.000Z')
-    );
-    expect(mocks.withSandboxLease).toHaveBeenCalledTimes(2);
-    expect(close).toHaveBeenCalledTimes(1);
+    expect(mocks.findSandboxArchiveCandidates).toHaveBeenNthCalledWith(1, {
+      statuses: ['stopped'],
+      inactiveBefore: new Date('2026-07-03T00:00:00.000Z'),
+      after: undefined,
+      limit: 20
+    });
+    expect(mocks.findSandboxArchiveCandidates).toHaveBeenNthCalledWith(2, {
+      statuses: ['stopped'],
+      inactiveBefore: new Date('2026-07-03T00:00:00.000Z'),
+      after: {
+        lastActiveAt: firstPage[19].lastActiveAt,
+        _id: firstPage[19]._id
+      },
+      limit: 20
+    });
+    expect(mocks.withSandboxLease).toHaveBeenCalledTimes(25);
 
     getTestInstanceConfig().subservice.agentSandbox.common.archiveInactiveDays = 3;
-    mocks.createSandboxResourcesToArchiveCursor.mockReturnValueOnce({
-      async *[Symbol.asyncIterator]() {},
-      close
-    });
+    mocks.findSandboxArchiveCandidates.mockResolvedValueOnce([]);
     await archiveInactiveSandboxes(new Date('2026-07-10T00:00:00.000Z'));
-    expect(mocks.createSandboxResourcesToArchiveCursor).toHaveBeenLastCalledWith(
-      new Date('2026-07-07T00:00:00.000Z')
-    );
+    expect(mocks.findSandboxArchiveCandidates).toHaveBeenLastCalledWith({
+      statuses: ['stopped'],
+      inactiveBefore: new Date('2026-07-07T00:00:00.000Z'),
+      after: undefined,
+      limit: 20
+    });
   });
 
   it('skips overlapping archive sweep while a previous run is active and keeps concurrency bounded to 2', async () => {
-    const close = vi.fn(async () => undefined);
     const candidates = Array.from({ length: 4 }, (_, index) =>
-      createResource('stopped', { sandboxId: `sandbox-${index + 1}` })
+      createResource('stopped', { _id: `id-${index + 1}`, sandboxId: `sandbox-${index + 1}` })
     );
-    mocks.createSandboxResourcesToArchiveCursor
-      .mockReturnValueOnce({
-        async *[Symbol.asyncIterator]() {
-          for (const candidate of candidates) yield candidate;
-        },
-        close
-      })
-      .mockReturnValueOnce({
-        async *[Symbol.asyncIterator]() {},
-        close
-      });
+    mocks.findSandboxArchiveCandidates.mockResolvedValueOnce(candidates).mockResolvedValueOnce([]);
 
     let activeCount = 0;
     let maxConcurrency = 0;
@@ -542,7 +555,7 @@ describe('sandbox archive lifecycle', () => {
     await expect(
       archiveInactiveSandboxes(new Date('2026-07-10T01:00:00.000Z'))
     ).resolves.toBeUndefined();
-    expect(mocks.createSandboxResourcesToArchiveCursor).toHaveBeenCalledTimes(1);
+    expect(mocks.findSandboxArchiveCandidates).toHaveBeenCalledTimes(1);
     expect(maxConcurrency).toBe(2);
 
     releaseFirstBatch();
@@ -552,21 +565,14 @@ describe('sandbox archive lifecycle', () => {
 
     // 租约释放后下一整点应恢复正常扫描。
     await archiveInactiveSandboxes(new Date('2026-07-10T02:00:00.000Z'));
-    expect(mocks.createSandboxResourcesToArchiveCursor).toHaveBeenCalledTimes(2);
-    expect(close).toHaveBeenCalledTimes(2);
+    expect(mocks.findSandboxArchiveCandidates).toHaveBeenCalledTimes(2);
   });
 
   it('halts sweep dispatch via assertValid before signal aborts and propagates lease failures', async () => {
-    const close = vi.fn(async () => undefined);
     const candidates = Array.from({ length: 4 }, (_, index) =>
-      createResource('stopped', { sandboxId: `sandbox-${index + 1}` })
+      createResource('stopped', { _id: `id-${index + 1}`, sandboxId: `sandbox-${index + 1}` })
     );
-    mocks.createSandboxResourcesToArchiveCursor.mockReturnValueOnce({
-      async *[Symbol.asyncIterator]() {
-        for (const candidate of candidates) yield candidate;
-      },
-      close
-    });
+    mocks.findSandboxArchiveCandidates.mockResolvedValueOnce(candidates);
 
     const signal = new AbortController().signal;
     let lostError: RedisLeaseLostError | undefined;
@@ -595,7 +601,6 @@ describe('sandbox archive lifecycle', () => {
     ).rejects.toBeInstanceOf(RedisLeaseLostError);
     expect(signal.aborted).toBe(false);
     expect(mocks.withSandboxLease).toHaveBeenCalledTimes(2);
-    expect(close).toHaveBeenCalledTimes(1);
 
     mocks.withSweepLease.mockRejectedValueOnce(
       new RedisLeaseAcquireError({
@@ -607,28 +612,52 @@ describe('sandbox archive lifecycle', () => {
     await expect(
       archiveInactiveSandboxes(new Date('2026-07-10T01:00:00.000Z'))
     ).rejects.toBeInstanceOf(RedisLeaseAcquireError);
-    expect(mocks.createSandboxResourcesToArchiveCursor).toHaveBeenCalledTimes(1);
+    expect(mocks.findSandboxArchiveCandidates).toHaveBeenCalledTimes(1);
   });
 
-  it('rechecks inactivity under the lease before claiming', async () => {
-    mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(
-      createResource('running', { lastActiveAt: new Date('2026-07-11T00:00:00.000Z') })
-    );
+  it('rechecks expected candidate snapshot (status + lastActiveAt) under the lease before claiming', async () => {
+    const snapshot = createResource('stopped', {
+      lastActiveAt: new Date('2026-07-01T00:00:00.000Z')
+    });
 
+    // Status changed (woken to running) -> skipped without claiming
     await expect(
-      archiveSandboxResource(createResource(), new Date('2026-07-10T00:00:00.000Z'))
+      archiveSandboxResourceWithinLease({
+        resource: createResource('running', { lastActiveAt: snapshot.lastActiveAt }),
+        lease: lease as any,
+        expected: { status: snapshot.status, lastActiveAt: snapshot.lastActiveAt }
+      })
     ).resolves.toMatchObject({ status: 'skipped' });
+
+    // lastActiveAt changed -> skipped without claiming
+    await expect(
+      archiveSandboxResourceWithinLease({
+        resource: createResource('stopped', { lastActiveAt: new Date('2026-07-02T00:00:00.000Z') }),
+        lease: lease as any,
+        expected: { status: snapshot.status, lastActiveAt: snapshot.lastActiveAt }
+      })
+    ).resolves.toMatchObject({ status: 'skipped' });
+
     expect(mocks.claimSandboxOperation).not.toHaveBeenCalled();
     expect(mocks.createRuntimeOpenSandboxClient).not.toHaveBeenCalled();
+
+    // Unchanged snapshot -> claims with matchLastActiveAt: true
+    await expect(
+      archiveSandboxResourceWithinLease({
+        resource: snapshot,
+        lease: lease as any,
+        expected: { status: snapshot.status, lastActiveAt: snapshot.lastActiveAt }
+      })
+    ).resolves.toMatchObject({ status: 'success' });
+    expect(mocks.claimSandboxOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'archiving', type: 'archive', matchLastActiveAt: true })
+    );
   });
 
   it('keeps archiving with an operation error when upload fails', async () => {
     mocks.uploadArchiveStream.mockRejectedValueOnce(new Error('upload failed'));
 
-    const result = await archiveSandboxResource(
-      createResource(),
-      new Date('2026-07-10T00:00:00.000Z')
-    );
+    const result = await archiveSandboxResource(createResource());
 
     expect(result).toEqual({ status: 'failed', error: 'upload failed' });
     expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
@@ -851,10 +880,7 @@ describe('sandbox archive lifecycle', () => {
       cleanupFinished = true;
     });
 
-    const result = await archiveSandboxResource(
-      createResource(),
-      new Date('2026-07-10T00:00:00.000Z')
-    );
+    const result = await archiveSandboxResource(createResource());
 
     expect(result).toMatchObject({ status: 'success' });
     expect(cleanupFinished).toBe(true);
@@ -931,5 +957,209 @@ describe('sandbox archive lifecycle', () => {
     expect(retrySpy).toHaveBeenCalledTimes(1);
     expect(extractAttempts).toBe(2);
     expect(mocks.downloadArchiveStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('dispatchSandboxArchive (batch) handles busy/empty before scanning and streams keyset pages with cutoff, drift skips, sanitized errors, and lease-loss convergence', async () => {
+    const runSweepWithDone = (activeLease = lease) => {
+      let finish!: () => void;
+      const done = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      mocks.withSweepLease.mockImplementationOnce(async (opts: WithLeaseOptions<unknown>) => {
+        const result = await opts.fn(activeLease as any);
+        finish();
+        return result;
+      });
+      return done;
+    };
+
+    // 1. Busy sweep lease returns immediately without touching Mongo or run cache.
+    mocks.withSweepLease.mockRejectedValueOnce(
+      new RedisLeaseUnavailableError({
+        key: 'agent-sandbox:archive-sweep',
+        label: 'admin-batch-archive-sandboxes'
+      })
+    );
+    await expect(
+      dispatchSandboxArchive({ scope: 'batch', includeRunning: false })
+    ).resolves.toEqual({ outcome: 'busy' });
+    expect(mocks.countSandboxArchiveCandidates).not.toHaveBeenCalled();
+    expect(mocks.saveArchiveRun).not.toHaveBeenCalled();
+
+    // 2. Zero matched candidates inside sweep lease returns empty.
+    mocks.countSandboxArchiveCandidates.mockResolvedValueOnce(0);
+    await expect(
+      dispatchSandboxArchive({ scope: 'batch', includeRunning: false })
+    ).resolves.toEqual({ outcome: 'empty' });
+    expect(mocks.countSandboxArchiveCandidates).toHaveBeenCalledWith({
+      statuses: ['stopped'],
+      activeAtOrBefore: expect.any(Date)
+    });
+    expect(mocks.saveArchiveRun).not.toHaveBeenCalled();
+
+    // 3. Multi-page (>20) keyset sweep with activeAtOrBefore cutoff records succeeded, skipped (woken/deleted), and sanitized failed.
+    const page1 = Array.from({ length: 20 }, (_, i) =>
+      createResource('stopped', {
+        _id: `id-b-${i + 1}`,
+        sandboxId: `sandbox-b-${i + 1}`,
+        lastActiveAt: new Date(Date.UTC(2026, 4, 1, 0, i))
+      })
+    );
+    const page2 = [
+      createResource('stopped', {
+        _id: 'id-b-21',
+        sandboxId: 'sandbox-b-21',
+        lastActiveAt: new Date(Date.UTC(2026, 4, 2))
+      }),
+      createResource('stopped', {
+        _id: 'id-b-22',
+        sandboxId: 'sandbox-b-22',
+        lastActiveAt: new Date(Date.UTC(2026, 4, 3))
+      })
+    ];
+    mocks.countSandboxArchiveCandidates.mockResolvedValueOnce(21);
+    mocks.findSandboxArchiveCandidates.mockResolvedValueOnce(page1).mockResolvedValueOnce(page2);
+    const pageById = new Map([...page1, ...page2].map((doc) => [doc.sandboxId, doc]));
+    mocks.findSandboxInstanceBySandboxId.mockImplementation(
+      async ({ sandboxId }: { sandboxId: string }) => {
+        if (sandboxId === 'sandbox-b-21') {
+          return createResource('running', {
+            sandboxId,
+            lastActiveAt: new Date(Date.UTC(2026, 6, 1))
+          });
+        }
+        return pageById.get(sandboxId) ?? null;
+      }
+    );
+    let uploadCalls = 0;
+    mocks.uploadArchiveStream.mockImplementation(async () => {
+      uploadCalls += 1;
+      if (uploadCalls === 21) {
+        throw new Error('s3 failed x-fastgpt-agent-token: top-secret-token');
+      }
+      return { sizeBytes: 128 };
+    });
+
+    const sweepDone = runSweepWithDone();
+    const dispatched = await dispatchSandboxArchive({ scope: 'batch', includeRunning: false });
+    expect(dispatched).toMatchObject({
+      outcome: 'dispatched',
+      run: { matchedCount: 21, finished: false }
+    });
+    await sweepDone;
+
+    expect(mocks.findSandboxArchiveCandidates).toHaveBeenLastCalledWith({
+      statuses: ['stopped'],
+      inactiveBefore: undefined,
+      activeAtOrBefore: expect.any(Date),
+      after: { lastActiveAt: page1[19].lastActiveAt, _id: page1[19]._id },
+      limit: 20
+    });
+    const terminalCall = mocks.saveArchiveRun.mock.calls.at(-1)?.[0];
+    expect(terminalCall).toEqual({
+      run: {
+        runId: dispatched.outcome === 'dispatched' ? dispatched.run.runId : '',
+        matchedCount: 22,
+        succeeded: 20,
+        skipped: 1,
+        failed: 1,
+        reason: expect.stringContaining('x-fastgpt-agent-token: ***'),
+        finished: true
+      },
+      ttlMs: 3_600_000
+    });
+    expect(terminalCall.run.reason).not.toContain('top-secret-token');
+
+    // 4. Unhandled sweep error mid-execution marks interrupted=true without fabricating an instance failure.
+    mocks.countSandboxArchiveCandidates.mockResolvedValueOnce(2);
+    const failingLease = {
+      ...lease,
+      assertValid: vi
+        .fn()
+        .mockImplementationOnce(() => undefined) // prepare
+        .mockImplementationOnce(() => undefined) // tracker.start
+        .mockImplementationOnce(() => {
+          throw new Error('sweep execution interrupted');
+        })
+        .mockImplementation(() => undefined) // tracker.finish
+    };
+    const errDone = runSweepWithDone(failingLease);
+    await dispatchSandboxArchive({ scope: 'batch', includeRunning: false });
+    await errDone;
+    expect(mocks.saveArchiveRun.mock.calls.at(-1)?.[0]?.run).toMatchObject({
+      matchedCount: 2,
+      succeeded: 0,
+      skipped: 0,
+      failed: 0,
+      interrupted: true,
+      reason: 'sweep execution interrupted',
+      finished: true
+    });
+
+    // 5. Next-page query failure after a full 20-item page succeeds reports interrupted=true and keeps failed=0.
+    mocks.countSandboxArchiveCandidates.mockResolvedValueOnce(20);
+    mocks.findSandboxArchiveCandidates
+      .mockResolvedValueOnce(page1)
+      .mockRejectedValueOnce(new Error('mongo page 2 timeout'));
+    mocks.uploadArchiveStream.mockResolvedValue({ sizeBytes: 128 });
+    const page2ErrDone = runSweepWithDone();
+    await dispatchSandboxArchive({ scope: 'batch', includeRunning: false });
+    await page2ErrDone;
+    expect(mocks.saveArchiveRun.mock.calls.at(-1)?.[0]?.run).toMatchObject({
+      matchedCount: 20,
+      succeeded: 20,
+      skipped: 0,
+      failed: 0,
+      interrupted: true,
+      reason: 'mongo page 2 timeout',
+      finished: true
+    });
+  });
+
+  it('dispatchSandboxArchive (instance) handles busy lease and records authoritative instance run outcome', async () => {
+    mocks.withSandboxLease.mockRejectedValueOnce(
+      new RedisLeaseUnavailableError({
+        key: 'agent-sandbox:lease:sandbox-busy',
+        label: 'archive-sandbox-now:sandbox-busy'
+      })
+    );
+    await expect(
+      dispatchSandboxArchive({ scope: 'instance', sandboxId: 'sandbox-busy' })
+    ).resolves.toEqual({ outcome: 'busy' });
+
+    let finishInstance!: () => void;
+    const instanceDone = new Promise<void>((resolve) => {
+      finishInstance = resolve;
+    });
+    mocks.withSandboxLease.mockImplementationOnce(async ({ fn }: any) => {
+      const result = await fn(lease);
+      finishInstance();
+      return result;
+    });
+    mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(
+      createResource('stopped', { sandboxId: 'sandbox-single' })
+    );
+
+    const dispatched = await dispatchSandboxArchive({
+      scope: 'instance',
+      sandboxId: 'sandbox-single'
+    });
+    expect(dispatched).toMatchObject({
+      outcome: 'dispatched',
+      run: { matchedCount: 1, finished: false }
+    });
+    await instanceDone;
+
+    expect(mocks.saveArchiveRun.mock.calls.at(-1)?.[0]).toEqual({
+      run: {
+        runId: dispatched.outcome === 'dispatched' ? dispatched.run.runId : '',
+        matchedCount: 1,
+        succeeded: 1,
+        skipped: 0,
+        failed: 0,
+        finished: true
+      },
+      ttlMs: 3_600_000
+    });
   });
 });

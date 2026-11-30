@@ -63,6 +63,7 @@ const createLabelGetter = (t?: MenuTranslateFn) => {
     menu_dashboard: t?.('admin:menu_dashboard'),
     menu_ops_dashboard: t?.('admin:menu_ops_dashboard'),
     menu_ops_performance: t?.('admin:menu_ops_performance'),
+    menu_ops_agent_sandbox: t?.('admin:menu_ops_agent_sandbox'),
     menu_operation: t?.('admin:menu_operation'),
     menu_inform: t?.('admin:menu_inform'),
     menu_user_team: t?.('admin:menu_user_team'),
@@ -126,12 +127,15 @@ export const getAdminMenuList = (params: GetAdminMenuListParams): AdminMenuItem[
       icon: 'core/chat/monitor',
       label: lbl('menu_ops_dashboard', '运维看板'),
       value: '/admin/ops/performance',
-      isProOnly: true,
       children: [
         {
           label: lbl('menu_ops_performance', '性能分析'),
           value: '/admin/ops/performance',
           isProOnly: true
+        },
+        {
+          label: lbl('menu_ops_agent_sandbox', 'Agent 沙盒'),
+          value: '/admin/ops/agent-sandbox'
         }
       ]
     },

@@ -38,7 +38,7 @@ import {
   parseSandboxIdFromVolumeClaimName
 } from '../infrastructure/volume/service';
 import { getVolumeManagerEnvConfig } from '../infrastructure/volume/config';
-import { type SandboxSourceType } from '../type';
+import type { SandboxSourceType } from '@fastgpt/global/core/ai/sandbox/type';
 import {
   ORPHAN_VOLUME_GRACE_PERIOD_MS,
   ORPHAN_VOLUME_OBSERVATION_TTL_SECONDS,

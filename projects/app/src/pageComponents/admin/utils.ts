@@ -45,7 +45,11 @@ export const isRouteVisible = (
   }
 
   // 2. 非配置页面沿用各自业务规则：
-  if (route === '/admin/license' || route === '/admin/migration') {
+  if (
+    route === '/admin/license' ||
+    route === '/admin/migration' ||
+    route === '/admin/ops/agent-sandbox'
+  ) {
     return true;
   }
   if (route === '/admin/resources/model' || route === '/admin/resources/tool') {

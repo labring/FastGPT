@@ -2,6 +2,7 @@ import type { SandboxResourceDoc } from '../../infrastructure/instance/repositor
 import {
   SANDBOX_ACTIVATION_ROLLBACK_PHASES,
   SANDBOX_CREATE_UNCERTAIN_TIMEOUT_MS,
+  SANDBOX_IN_FLIGHT_CREATE_PHASES,
   SANDBOX_STALE_OPERATION_TIMEOUT_MS,
   SandboxInstanceStatusEnum
 } from '../../constants';
@@ -24,12 +25,13 @@ function mayHaveInFlightSandboxCreate(
   resource: Pick<SandboxResourceDoc, 'status' | 'operation'>
 ): boolean {
   const phase = resource.operation?.phase;
-  if (resource.status === 'provisioning') return phase === 'claimed';
-  if (resource.status === 'restoring') return phase === 'volumeAssigned';
-  if (resource.status === 'archiving' && phase === 'claimed') {
-    return resource.operation?.previousStatus === 'stopped';
-  }
-  return false;
+  return SANDBOX_IN_FLIGHT_CREATE_PHASES.some(
+    (item) =>
+      item.status === resource.status &&
+      item.phase === phase &&
+      (item.previousStatus === undefined ||
+        item.previousStatus === resource.operation?.previousStatus)
+  );
 }
 
 /** 返回与当前阶段匹配的孤儿接管 / 未决控制面冷却窗口（可能存在在途创建时为 240s，其余阶段为 60s）。 */

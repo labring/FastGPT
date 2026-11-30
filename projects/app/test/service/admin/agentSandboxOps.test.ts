@@ -1,0 +1,135 @@
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { Types } from '@fastgpt/service/common/mongo';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import type { RawSandboxOpsInstanceItem } from '@fastgpt/service/core/ai/sandbox/application/ops';
+import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
+import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { MongoUser } from '@fastgpt/service/support/user/schema';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { enrichSandboxOpsInstances } from '@/service/admin/agentSandboxOps';
+
+const createdIds = {
+  teams: [] as Types.ObjectId[],
+  users: [] as Types.ObjectId[],
+  tmbs: [] as Types.ObjectId[],
+  apps: [] as Types.ObjectId[],
+  skills: [] as Types.ObjectId[]
+};
+
+const cleanup = async () => {
+  await Promise.all([
+    createdIds.teams.length && MongoTeam.deleteMany({ _id: { $in: createdIds.teams } }),
+    createdIds.users.length && MongoUser.deleteMany({ _id: { $in: createdIds.users } }),
+    createdIds.tmbs.length && MongoTeamMember.deleteMany({ _id: { $in: createdIds.tmbs } }),
+    createdIds.apps.length && MongoApp.deleteMany({ _id: { $in: createdIds.apps } }),
+    createdIds.skills.length && MongoAgentSkills.deleteMany({ _id: { $in: createdIds.skills } })
+  ]);
+  Object.values(createdIds).forEach((arr) => {
+    arr.length = 0;
+  });
+};
+
+const makeItem = (overrides: Partial<RawSandboxOpsInstanceItem>): RawSandboxOpsInstanceItem => ({
+  sandboxId: 'sb-test',
+  sourceType: ChatSourceTypeEnum.app,
+  sourceId: new Types.ObjectId().toString(),
+  userId: new Types.ObjectId().toString(),
+  status: 'running',
+  isOutdatedImage: false,
+  lastActiveAt: '2026-06-01T00:00:00.000Z',
+  createdAt: '2026-05-01T00:00:00.000Z',
+  ...overrides
+});
+
+describe('admin agentSandboxOps enrichment service', () => {
+  beforeEach(cleanup);
+  afterAll(cleanup);
+
+  it('resolves team/app/skill/user names across active, soft/hard deleted, uppercase hex, and non-hex ids', async () => {
+    expect(await enrichSandboxOpsInstances([])).toEqual([]);
+
+    const user = await MongoUser.create({ username: `ops-user-${Date.now()}` });
+    const team = await MongoTeam.create({ name: 'Ops Platform Team', ownerId: user._id });
+    const member = await MongoTeamMember.create({
+      teamId: team._id,
+      userId: user._id,
+      name: 'Alice Member'
+    });
+    const activeApp = await MongoApp.create({
+      teamId: team._id,
+      tmbId: member._id,
+      name: 'Research Agent',
+      type: AppTypeEnum.simple
+    });
+    const softDeletedSkill = await MongoAgentSkills.create({
+      teamId: team._id,
+      tmbId: member._id,
+      source: AgentSkillSourceEnum.personal,
+      type: AgentSkillTypeEnum.skill,
+      name: 'Old Skill',
+      deleteTime: new Date('2026-05-01T00:00:00.000Z')
+    });
+    createdIds.users.push(user._id);
+    createdIds.teams.push(team._id);
+    createdIds.tmbs.push(member._id);
+    createdIds.apps.push(activeApp._id);
+    createdIds.skills.push(softDeletedSkill._id);
+
+    const enriched = await enrichSandboxOpsInstances([
+      makeItem({
+        sandboxId: 'sb-app-member',
+        sourceId: activeApp._id.toString().toUpperCase(),
+        teamId: team._id.toString().toUpperCase(),
+        userId: member._id.toString()
+      }),
+      makeItem({
+        sandboxId: 'sb-skill-deleted',
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        sourceId: softDeletedSkill._id.toString(),
+        teamId: team._id.toString(),
+        userId: ChatSourceTypeEnum.skillEdit
+      }),
+      makeItem({
+        sandboxId: 'sb-app-missing-direct-user',
+        sourceType: ChatSourceTypeEnum.workflowBuilder,
+        sourceId: new Types.ObjectId().toString(),
+        teamId: team._id.toString(),
+        userId: user._id.toString().toUpperCase()
+      }),
+      makeItem({
+        sandboxId: 'sb-12char-nonhex',
+        sourceId: 'shareChat-12',
+        teamId: 'teamId123456',
+        userId: 'outlinkUid12'
+      })
+    ]);
+
+    expect(enriched[0]).toMatchObject({
+      teamName: 'Ops Platform Team',
+      sourceName: 'Research Agent',
+      sourceDeleted: false,
+      userName: 'Alice Member'
+    });
+    expect(enriched[1]).toMatchObject({
+      teamName: 'Ops Platform Team',
+      sourceName: 'Old Skill',
+      sourceDeleted: true,
+      userName: null
+    });
+    expect(enriched[2]).toMatchObject({
+      teamName: 'Ops Platform Team',
+      sourceName: null,
+      sourceDeleted: true,
+      userName: user.username
+    });
+    expect(enriched[3]).toMatchObject({
+      teamName: null,
+      sourceName: null,
+      sourceDeleted: true,
+      userName: null
+    });
+  });
+});
