@@ -280,11 +280,47 @@ export const getStreamResumeMirror = async ({
 
 type RedisStreamFields = Record<string, string>;
 
+const parseSseFrame = (frame: string): { event?: string; data?: string } => {
+  let event: string | undefined;
+  const dataLines: string[] = [];
+
+  for (const rawLine of frame.split(/\r?\n/)) {
+    if (!rawLine || rawLine.startsWith(':')) continue;
+
+    const colonIndex = rawLine.indexOf(':');
+    const fieldName = colonIndex === -1 ? rawLine : rawLine.slice(0, colonIndex);
+    const rawValue = colonIndex === -1 ? '' : rawLine.slice(colonIndex + 1);
+    const value = rawValue.startsWith(' ') ? rawValue.slice(1) : rawValue;
+
+    if (fieldName === 'event') {
+      event = value;
+    } else if (fieldName === 'data') {
+      dataLines.push(value);
+    }
+  }
+
+  return {
+    event,
+    data: dataLines.length > 0 ? dataLines.join('\n') : undefined
+  };
+};
+
+const isTerminalSseEvent = ({ event, data }: { event?: string; data?: string }) =>
+  event === 'done' || event === SseResponseEventEnum.error || data === '[DONE]';
+
 const isTerminalRedisStreamFields = (fields: RedisStreamFields) => {
-  if (fields.event === 'done' || fields.event === 'error') return true;
-  if (fields.data === '[DONE]') return true;
-  if (fields.raw?.includes('data: [DONE]')) return true;
-  return false;
+  if (isTerminalSseEvent({ event: fields.event, data: fields.data })) {
+    return true;
+  }
+  if (!fields.raw) {
+    return false;
+  }
+
+  // 按 SSE 帧精确解析 event 名和完整 data 值，既能识别原始 `event: error` / `data: [DONE]` 帧，
+  // 又避免把回答正文里引用的字面量 `data: [DONE]` 误判成终止帧。
+  return fields.raw
+    .split(/\r?\n\r?\n/)
+    .some((frame) => frame.trim() && isTerminalSseEvent(parseSseFrame(frame)));
 };
 
 const filterRawNodeResponse = (raw: string): string => {

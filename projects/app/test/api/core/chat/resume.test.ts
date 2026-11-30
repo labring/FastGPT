@@ -1620,6 +1620,163 @@ describe('stream resume api', () => {
       vi.useRealTimers();
     }
   });
+
+  it('does not treat literal "data: [DONE]" inside answer payload as terminal and continues replaying following frames', async () => {
+    resetStreamResumeMirrorGuardForTest();
+    vi.useFakeTimers();
+    const actualLease = await vi.importActual<
+      typeof import('@fastgpt/service/core/chat/generationLease')
+    >('@fastgpt/service/core/chat/generationLease');
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(
+      actualLease.getChatGenerationLeaseState
+    );
+    vi.mocked(MongoChat.findOne).mockImplementation(() =>
+      createFindOneResult({
+        hasBeenRead: false,
+        chatGenerateStatus: ChatGenerateStatusEnum.generating
+      })
+    );
+
+    let releaseA: (() => Promise<void>) | undefined;
+    try {
+      releaseA = await actualLease.tryStartChatGenerationLease({
+        ...appSource,
+        chatId,
+        responseChatItemId: 'round-literal-done-ai',
+        leaseToken: 'round-literal-done-token'
+      });
+      const mirror = mirrorChatStream({
+        teamId,
+        ...appSource,
+        chatId,
+        ownerToken: 'round-literal-done-token'
+      });
+      expect(await mirror.ready).toBe(true);
+      await mirror.enqueueRaw(
+        `event: fastAnswer\ndata: ${JSON.stringify({
+          choices: [{ delta: { content: 'SSE 协议结束标记示例：data: [DONE]' } }]
+        })}\n\n`
+      );
+      await mirror.enqueueRaw(
+        `event: answer\ndata: ${JSON.stringify({
+          choices: [{ delta: { content: '后续节点的真实回答' } }]
+        })}\n\n`
+      );
+      await mirror.enqueueRaw('event: answer\ndata: [DONE]\n\n');
+      await mirror.flush();
+
+      const redis = getRedisRuntime().getCommandConnection() as any;
+      const entries = redis._storage.getStreamEntries(rawKeyOfStream) as StreamEntry[];
+      const blockingRedis = {
+        on: vi.fn().mockReturnThis(),
+        call: vi.fn(async () => null),
+        quit: vi.fn().mockResolvedValue('OK'),
+        disconnect: vi.fn()
+      };
+      redis.call = vi.fn(async (command: string, _key: string, start: string) => {
+        if (command === 'XRANGE') {
+          return start === '-' ? entries : [];
+        }
+        throw new Error(`Unexpected command: ${command}`);
+      });
+      redis.duplicate = vi.fn(() => blockingRedis);
+
+      const resumePromise = invokeStreamingHandler(
+        { teamId, appId, chatId },
+        { headers: { accept: 'text/event-stream' } }
+      );
+
+      await vi.advanceTimersByTimeAsync(100);
+      await releaseA?.();
+      releaseA = undefined;
+      await vi.advanceTimersByTimeAsync(100);
+
+      const { chunks, res } = await resumePromise;
+      const body = chunks.join('');
+      expect(body).toContain('SSE 协议结束标记示例：data: [DONE]');
+      expect(body).toContain('后续节点的真实回答');
+      expect(body).toContain('event: answer\ndata: [DONE]\n\n');
+      expect(blockingRedis.call).not.toHaveBeenCalled();
+      expect(res.end).toHaveBeenCalledOnce();
+    } finally {
+      await releaseA?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it('recognizes raw "event: error" SSE frame as terminal without entering blocking XREAD', async () => {
+    resetStreamResumeMirrorGuardForTest();
+    vi.useFakeTimers();
+    const actualLease = await vi.importActual<
+      typeof import('@fastgpt/service/core/chat/generationLease')
+    >('@fastgpt/service/core/chat/generationLease');
+    vi.mocked(getChatGenerationLeaseState).mockImplementation(
+      actualLease.getChatGenerationLeaseState
+    );
+    vi.mocked(MongoChat.findOne).mockImplementation(() =>
+      createFindOneResult({
+        hasBeenRead: false,
+        chatGenerateStatus: ChatGenerateStatusEnum.generating
+      })
+    );
+
+    let releaseA: (() => Promise<void>) | undefined;
+    try {
+      releaseA = await actualLease.tryStartChatGenerationLease({
+        ...appSource,
+        chatId,
+        responseChatItemId: 'round-raw-error-ai',
+        leaseToken: 'round-raw-error-token'
+      });
+      const mirror = mirrorChatStream({
+        teamId,
+        ...appSource,
+        chatId,
+        ownerToken: 'round-raw-error-token'
+      });
+      expect(await mirror.ready).toBe(true);
+      await mirror.enqueueRaw(
+        `event: error\ndata: ${JSON.stringify({ code: 500, message: 'upstream failed' })}\n\n`
+      );
+      await mirror.flush();
+
+      const redis = getRedisRuntime().getCommandConnection() as any;
+      const entries = redis._storage.getStreamEntries(rawKeyOfStream) as StreamEntry[];
+      const blockingRedis = {
+        on: vi.fn().mockReturnThis(),
+        call: vi.fn(async () => null),
+        quit: vi.fn().mockResolvedValue('OK'),
+        disconnect: vi.fn()
+      };
+      redis.call = vi.fn(async (command: string, _key: string, start: string) => {
+        if (command === 'XRANGE') {
+          return start === '-' ? entries : [];
+        }
+        throw new Error(`Unexpected command: ${command}`);
+      });
+      redis.duplicate = vi.fn(() => blockingRedis);
+
+      const resumePromise = invokeStreamingHandler(
+        { teamId, appId, chatId },
+        { headers: { accept: 'text/event-stream' } }
+      );
+
+      await vi.advanceTimersByTimeAsync(100);
+      await releaseA?.();
+      releaseA = undefined;
+      await vi.advanceTimersByTimeAsync(100);
+
+      const { chunks, res } = await resumePromise;
+      const body = chunks.join('');
+      expect(body).toContain('event: error\ndata: {"code":500,"message":"upstream failed"}\n\n');
+      expect(blockingRedis.call).not.toHaveBeenCalled();
+      expect(redis.duplicate).not.toHaveBeenCalled();
+      expect(res.end).toHaveBeenCalledOnce();
+    } finally {
+      await releaseA?.();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('stream resume helpers', () => {
