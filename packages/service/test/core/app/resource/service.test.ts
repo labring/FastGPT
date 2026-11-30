@@ -838,6 +838,114 @@ describe('prepareAppWorkflowResources', () => {
     }
   });
 
+  it('normalizes uppercase hex entity modelId equivalently for publish auth and draft snapshots while preserving legacy model name matching', async () => {
+    const lowerModelId = '68ad85a7463006c963799a05';
+    const upperModelId = lowerModelId.toUpperCase();
+    const hexModel = AIModelDataSchema.parse({
+      scope: 'system',
+      isActive: true,
+      modelId: lowerModelId,
+      model: 'Legacy-Case-Model',
+      name: 'Hex Entity LLM',
+      provider: 'OpenAI',
+      type: 'llm',
+      config: { maxContext: 4096, maxResponse: 1024, quoteMaxToken: 1024 }
+    });
+    const hexModelHandle = createModelHandle({
+      models: [hexModel],
+      defaultModels: {},
+      configuredDefaultModelIds: {},
+      revision: 1,
+      version: 'v1'
+    });
+    mocks.getTeamModelHandle.mockResolvedValue(hexModelHandle);
+
+    const getSystemToolDetailSpy = vi
+      .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')
+      .mockResolvedValue({
+        id: 'systemTool-modelInvokeTest',
+        version: '1.0.0',
+        status: 1,
+        source: 'system',
+        isToolSet: false,
+        avatar: '',
+        name: { en: 'Model Invoke Test' },
+        intro: { en: 'Test tool' },
+        author: 'FastGPT',
+        tags: [],
+        currentCost: 0,
+        systemKeyCost: 0,
+        hasTokenFee: false,
+        hasSystemSecret: false,
+        systemSecretStatus: 'none',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            summaryModel: {
+              type: 'string',
+              format: 'modelId'
+            }
+          }
+        }
+      } as any);
+
+    const buildNodes = (summaryModel: string) => [
+      {
+        nodeId: 'agent-hex',
+        name: 'Agent',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+            value: [
+              {
+                id: 'systemTool-modelInvokeTest',
+                source: 'system',
+                inputs: [{ key: 'summaryModel', mode: AgentToolInputModeEnum.manual }],
+                config: { summaryModel }
+              }
+            ]
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    try {
+      for (const candidate of [lowerModelId, upperModelId, 'Legacy-Case-Model']) {
+        const nodes = buildNodes(candidate);
+        const published = await prepareAppWorkflowResources({
+          appId: 'app-hex-model',
+          nodes: nodes as any,
+          teamId,
+          tmbId
+        });
+        expect(published).toEqual([{ type: 'model', id: lowerModelId }]);
+
+        const extracted = await extractAppResourcesWithToolModels({
+          nodes: nodes as any,
+          teamId,
+          modelHandle: hexModelHandle
+        });
+        expect(extracted).toEqual([{ type: 'model', id: lowerModelId }]);
+
+        const draftSnapshot = await resolveAppResourcesByPermission({
+          appId: 'app-hex-model',
+          extracted,
+          teamId,
+          tmbId,
+          blockOnUnauthorized: false,
+          draftVersion: null,
+          modelHandle: hexModelHandle
+        });
+        expect(draftSnapshot).toEqual([{ type: 'model', id: lowerModelId }]);
+      }
+    } finally {
+      getSystemToolDetailSpy.mockRestore();
+    }
+  });
+
   it('handles plugin tool detail lookup errors by entry policy, skips non-model configs, and queries exact version', async () => {
     const getSystemToolDetailSpy = vi
       .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')

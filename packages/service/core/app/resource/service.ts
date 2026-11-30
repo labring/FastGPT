@@ -7,6 +7,7 @@ import {
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { jsonSchema2NodeInput } from '@fastgpt/global/core/app/jsonschema';
 import { AgentToolInputModeEnum, AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
@@ -450,11 +451,12 @@ const resolveModelHandleForToolExtraction = async ({
 const createModelIdResolver =
   (resolveHandle?: ModelHandle) =>
   (value: string): string => {
-    if (!resolveHandle || typeof resolveHandle.findModelData !== 'function') return value;
+    const normalized = normalizeEntityId(value);
+    if (!resolveHandle || typeof resolveHandle.findModelData !== 'function') return normalized;
     return (
-      resolveHandle.findModelData({ modelId: value })?.modelId ??
+      resolveHandle.findModelData({ modelId: normalized })?.modelId ??
       resolveHandle.findModelData({ model: value }, { type: ModelTypeEnum.llm })?.modelId ??
-      value
+      normalized
     );
   };
 
