@@ -231,19 +231,48 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         ).toBeNull();
         expect(await repo.findByTypeAndKey({ type: '', key: 'team-crud' })).toBeNull();
         expect(await repo.findByTypeAndKey({ type: 'notice:30PercentPoints', key: '' })).toBeNull();
+        expect(await repo.findByTypeAndKey({ type: '   ', key: 'team-crud' })).toBeNull();
+        expect(
+          await repo.findByTypeAndKey({ type: 'notice:30PercentPoints', key: '   ' })
+        ).toBeNull();
 
         expect(await repo.findByKey({ key: '' })).toEqual([]);
+        expect(await repo.findByKey({ key: '   ' })).toEqual([]);
         expect(await repo.findByKey({ key: 'team-crud' })).toEqual([createdB, createdA]);
         expect(await repo.findByKey({ key: 'team-crud', minCreateTime: baseNow })).toEqual([
           createdB
         ]);
 
-        // 写校验拒绝非法入参
+        // 写校验拒绝非法入参（含空字符串与纯空白 type/key，与查询/删除非空白口径一致）
         await expect(
           repo.tryIncrement({
             data: {
               type: '',
               key: 'team-crud',
+              delta: 1,
+              maxCount: 3,
+              now: baseNow,
+              expiredBefore
+            }
+          })
+        ).rejects.toThrow();
+        await expect(
+          repo.tryIncrement({
+            data: {
+              type: '   ',
+              key: 'team-crud',
+              delta: 1,
+              maxCount: 3,
+              now: baseNow,
+              expiredBefore
+            }
+          })
+        ).rejects.toThrow();
+        await expect(
+          repo.tryIncrement({
+            data: {
+              type: 'notice:30PercentPoints',
+              key: '   ',
               delta: 1,
               maxCount: 3,
               now: baseNow,

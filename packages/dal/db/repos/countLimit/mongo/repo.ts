@@ -132,7 +132,7 @@ export class MongoCountLimitRepository
     minCreateTime?: Date;
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO | null> {
-    if (type.length === 0 || key.length === 0) {
+    if (type.trim().length === 0 || key.trim().length === 0) {
       return null;
     }
 
@@ -156,7 +156,7 @@ export class MongoCountLimitRepository
     minCreateTime?: Date;
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO[]> {
-    if (key.length === 0) {
+    if (key.trim().length === 0) {
       return [];
     }
 

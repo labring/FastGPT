@@ -18,11 +18,16 @@ export const RequiredPersistedDateSchema = z
   .date()
   .refine((date) => !Number.isNaN(date.getTime()), { message: 'Invalid date' });
 
+/** 非空白字符串校验（保留原始字符不做隐式 trim，统一读/写/删对纯空白标识的判定口径）。 */
+const NonBlankStringSchema = z
+  .string()
+  .refine((value) => value.trim().length > 0, { message: 'Must be a non-blank string' });
+
 /** CountLimit 读路径归一化基准 Schema。 */
 export const CountLimitDomainReadSchema = z.object({
   _id: EntityIdSchema,
-  type: z.string().min(1),
-  key: z.string().min(1),
+  type: NonBlankStringSchema,
+  key: NonBlankStringSchema,
   count: z.number().finite(),
   createTime: RequiredPersistedDateSchema
 });
@@ -31,8 +36,8 @@ export type CountLimitDomainDTO = z.infer<typeof CountLimitDomainReadSchema>;
 /** 原子增量/过期重置写契约。 */
 export const TryIncrementCountLimitWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
-  type: z.string().min(1),
-  key: z.string().min(1),
+  type: NonBlankStringSchema,
+  key: NonBlankStringSchema,
   delta: z.number().finite().positive(),
   maxCount: z.number().finite(),
   /** 用于创建或重置过期窗口的参考当前时间；省略时使用调用时刻 `new Date()`。 */
