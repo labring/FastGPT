@@ -597,6 +597,42 @@ describe('validateUploadFile', () => {
     ).rejects.toThrow('UploadFileTypeMismatch');
   });
 
+  it('accepts a text file whose content mentions an office marker like word/', async () => {
+    // 纯文本内容里出现 "word/" 等字符串不应被当作 OOXML 的 ZIP 目录 marker，
+    // 否则普通 .txt 会被误判成 docx 并触发 uploadFileTypeMismatch。
+    for (const content of ['word/', 'word/document.xml', 'xl/', 'ppt/']) {
+      await expect(
+        validateUploadFile({
+          buffer: Buffer.from(content, 'utf8'),
+          filename: 'notes.txt',
+          uploadConstraints: {
+            allowedExtensions: ['.txt', '.md', '.docx', '.xlsx', '.pptx']
+          }
+        })
+      ).resolves.toMatchObject({
+        filename: 'notes.txt',
+        extension: '.txt',
+        contentType: 'text/plain'
+      });
+    }
+  });
+
+  it('still accepts real docx content', async () => {
+    await expect(
+      validateUploadFile({
+        buffer: docxBuffer,
+        filename: 'document.docx',
+        uploadConstraints: {
+          allowedExtensions: ['.txt', '.md', '.docx', '.xlsx', '.pptx']
+        }
+      })
+    ).resolves.toMatchObject({
+      filename: 'document.docx',
+      extension: '.docx',
+      contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    });
+  });
+
   it('accepts AVI when mime-types says video/x-msvideo but file-type says video/vnd.avi', async () => {
     const miniAvi = Buffer.alloc(12);
     miniAvi.write('RIFF', 0, 'ascii');
