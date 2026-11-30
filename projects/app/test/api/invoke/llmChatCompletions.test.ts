@@ -1161,6 +1161,128 @@ describe('POST /api/invoke/llm/chat/completions', () => {
       expect(interruptedCtx.res.writableEnded).toBe(true);
     });
 
+    it('accumulates all choices in a multi-choice streaming frame when falling back to token estimation', async () => {
+      const usageId = '67f000000000000000000419';
+      const token = createInvokeToken({
+        usageId,
+        toolId: 'systemTool-webSearch'
+      });
+
+      mocks.getSystemToolDisplayInfo.mockResolvedValue({
+        id: 'systemTool-webSearch',
+        name: '联网搜索工具'
+      });
+      mocks.countGptMessagesTokens.mockResolvedValueOnce(20).mockResolvedValueOnce(25);
+
+      const ctx = createMockHttpContext({
+        authorization: `Bearer ${token}`,
+        body: {
+          model: ACTIVE_SYSTEM_LLM_ID,
+          messages: [{ role: 'user', content: 'Generate two candidates' }],
+          stream: true,
+          n: 2
+        }
+      });
+
+      async function* multiChoiceWithoutUsageStream() {
+        yield {
+          id: 'chatcmpl-stream-multi-choice',
+          object: 'chat.completion.chunk',
+          created: 1700000107,
+          model: 'gpt-4o-2024-11-20',
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: 'assistant',
+                reasoning_content: 'think-0;',
+                content: 'answer-0;'
+              },
+              finish_reason: null
+            },
+            {
+              index: 1,
+              delta: {
+                role: 'assistant',
+                reasoning_content: 'think-1;',
+                content: 'answer-1;',
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_1',
+                    type: 'function',
+                    function: {
+                      name: 'lookup',
+                      arguments: '{"q":"fastgpt"}'
+                    }
+                  }
+                ]
+              },
+              finish_reason: null
+            }
+          ]
+        };
+        yield {
+          id: 'chatcmpl-stream-multi-choice',
+          object: 'chat.completion.chunk',
+          created: 1700000107,
+          model: 'gpt-4o-2024-11-20',
+          choices: [
+            { index: 0, delta: {}, finish_reason: 'stop' },
+            { index: 1, delta: {}, finish_reason: 'tool_calls' }
+          ]
+        };
+      }
+
+      mocks.createChatCompletion.mockResolvedValueOnce({
+        response: Object.assign(multiChoiceWithoutUsageStream(), {
+          controller: { abort: vi.fn() }
+        }),
+        isStreamResponse: true,
+        requestMeta: { usedUserOpenAIKey: false }
+      });
+
+      await completionsRoute(ctx.req as any, ctx.res as any);
+
+      expect(mocks.countGptMessagesTokens).toHaveBeenCalledTimes(2);
+      expect(mocks.countGptMessagesTokens).toHaveBeenNthCalledWith(2, {
+        messages: [
+          {
+            role: 'assistant',
+            content: 'answer-0;answer-1;',
+            reasoning_content: 'think-0;think-1;',
+            tool_calls: [
+              {
+                id: 'invoke_tool_call',
+                type: 'function',
+                function: {
+                  name: '',
+                  arguments: '{"q":"fastgpt"}'
+                }
+              }
+            ]
+          }
+        ]
+      });
+      expect(mocks.pushChatItemUsage).toHaveBeenCalledTimes(1);
+      expect(mocks.pushChatItemUsage).toHaveBeenCalledWith({
+        teamId: 'team-1',
+        usageId,
+        nodeUsages: [
+          {
+            moduleName: '联网搜索工具',
+            modelId: ACTIVE_SYSTEM_LLM_ID,
+            inputTokens: 20,
+            outputTokens: 25,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            totalPoints: 0.07
+          }
+        ]
+      });
+      expect(ctx.res.writableEnded).toBe(true);
+    });
+
     it('falls back to createUsage with UsageSourceEnum.plugin when usageId is absent, and skips fallback billing for debug toolIds', async () => {
       // 场景 A：无 usageId 的非调试工具调用 -> 兜底调用 createUsage(source: UsageSourceEnum.plugin)
       const tokenWithoutUsageId = new InvokeProcessor({

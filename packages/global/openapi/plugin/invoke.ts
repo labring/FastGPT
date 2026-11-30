@@ -6,6 +6,7 @@ import {
   ChatCompletionMessageToolCallSchema,
   CompletionFinishReasonSchema
 } from '../../core/ai/llm/type';
+import { ReasoningEffortLevelSchema } from '../../core/ai/model/schema';
 import { ChatFileTypeEnum } from '../../core/chat/constants';
 
 /* ============================================================================
@@ -284,9 +285,7 @@ export const InvokeChatCompletionsBodySchema = z
       description: '生成的候选回复数量',
       example: 1
     }),
-    reasoning_effort: optionalNullToUndefined(
-      z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh'])
-    ).meta({
+    reasoning_effort: optionalNullToUndefined(ReasoningEffortLevelSchema).meta({
       description: '推理模型思考强度',
       example: 'medium'
     }),

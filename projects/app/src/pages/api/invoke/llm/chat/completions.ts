@@ -1042,19 +1042,21 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
             latestUsage = chunk.usage;
           }
 
-          const delta = chunk.choices?.[0]?.delta as
-            | (ChatCompletionChunk.Choice.Delta & { reasoning_content?: string })
-            | undefined;
-          if (typeof delta?.content === 'string') {
-            streamAccumulated.answerText += delta.content;
-          }
-          if (typeof delta?.reasoning_content === 'string') {
-            streamAccumulated.reasoningText += delta.reasoning_content;
-          }
-          if (delta?.tool_calls?.length) {
-            for (const toolCall of delta.tool_calls) {
-              if (typeof toolCall.function?.arguments === 'string') {
-                streamAccumulated.toolCallArguments += toolCall.function.arguments;
+          for (const choice of chunk.choices ?? []) {
+            const delta = choice?.delta as
+              | (ChatCompletionChunk.Choice.Delta & { reasoning_content?: string })
+              | undefined;
+            if (typeof delta?.content === 'string') {
+              streamAccumulated.answerText += delta.content;
+            }
+            if (typeof delta?.reasoning_content === 'string') {
+              streamAccumulated.reasoningText += delta.reasoning_content;
+            }
+            if (delta?.tool_calls?.length) {
+              for (const toolCall of delta.tool_calls) {
+                if (typeof toolCall.function?.arguments === 'string') {
+                  streamAccumulated.toolCallArguments += toolCall.function.arguments;
+                }
               }
             }
           }
