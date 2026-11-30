@@ -51,15 +51,6 @@ const createRedis = () => {
         return `${Date.now()}-${++seq}`;
       }
 
-      if (script.includes('redis.call("EXPIRE", KEYS[2], ARGV[3])')) {
-        const active = strings.get(keys[0]);
-        if (!active || !active.includes(String(args[0]))) return 0;
-        ttls.set(keys[1], Number(args[2]));
-        strings.set(keys[0], String(args[1]));
-        ttls.set(keys[0], Number(args[3]) / 1000);
-        return 1;
-      }
-
       if (script.includes('redis.call("EXPIRE", KEYS[1], ARGV[2])')) {
         const active = strings.get(keys[0]);
         if (!active || !active.includes(String(args[0]))) return 0;
@@ -76,11 +67,8 @@ const createRedis = () => {
     strings,
     streams,
     ttls,
-    appendStreamEntry: vi.fn().mockResolvedValue('1-0'),
     createBlockingStreamReader: vi.fn(),
-    delete: vi.fn().mockResolvedValue(false),
     evalScript,
-    expireStream: vi.fn().mockResolvedValue(undefined),
     get: vi.fn().mockResolvedValue(null),
     getMemoryInfo: vi.fn().mockResolvedValue({}),
     rangeStream: vi.fn().mockResolvedValue([]),
@@ -97,9 +85,9 @@ describe('StreamResumeCache', () => {
     vi.clearAllMocks();
   });
 
-  const createCache = () =>
+  const createCache = (redis = createRedis()) =>
     new StreamResumeCache({
-      redis: createRedis(),
+      redis,
       logger,
       streamTtlSeconds: 300,
       postCompleteTtlSeconds: 30,
@@ -118,13 +106,7 @@ describe('StreamResumeCache', () => {
 
   it('parses valid state and treats malformed state as a miss', async () => {
     const redis = createRedis();
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
 
     redis.get.mockResolvedValueOnce('{"reason":"memoryPressure"}');
     await expect(cache.getUnavailable(params)).resolves.toEqual({
@@ -149,13 +131,7 @@ describe('StreamResumeCache', () => {
   it('exposes typed Redis memory info without exposing a client', async () => {
     const redis = createRedis();
     redis.getMemoryInfo.mockResolvedValue({ usedMemory: 42, maxMemory: 100 });
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
 
     await expect(cache.getMemoryInfo()).resolves.toEqual({ usedMemory: 42, maxMemory: 100 });
     expect(redis.getMemoryInfo).toHaveBeenCalledTimes(1);
@@ -165,13 +141,7 @@ describe('StreamResumeCache', () => {
     vi.useFakeTimers();
     try {
       const redis = createRedis();
-      const cache = new StreamResumeCache({
-        redis,
-        logger,
-        streamTtlSeconds: 300,
-        postCompleteTtlSeconds: 30,
-        ttlTouchIntervalMs: 1_000
-      });
+      const cache = createCache(redis);
       const mirror = cache.createMirror(params);
 
       await mirror.enqueueRaw('first');
@@ -203,13 +173,7 @@ describe('StreamResumeCache', () => {
 
   it('shrinks stream and active state TTL after completion', async () => {
     const redis = createRedis();
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
     const mirror = cache.createMirror(params);
     await mirror.enqueueRaw('chunk');
     await mirror.flush();
@@ -240,13 +204,7 @@ describe('StreamResumeCache', () => {
       return origEval(input);
     });
 
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
     const mirrorA = cache.createMirror(params);
     await mirrorA.ready;
 
@@ -273,13 +231,7 @@ describe('StreamResumeCache', () => {
     const redis = createRedis();
     const clearError = new Error('cleanup failed');
     redis.evalScript.mockRejectedValueOnce(clearError);
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
     const mirror = cache.createMirror(params, { ownerToken: 'round-2-token' });
 
     expect(await mirror.ready).toBe(false);
@@ -300,13 +252,7 @@ describe('StreamResumeCache', () => {
     const origEval = redis.evalScript.getMockImplementation();
     const writeError = new Error('mirror write failed');
     redis.evalScript.mockImplementationOnce(origEval).mockRejectedValueOnce(writeError);
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
     const mirror = cache.createMirror(params);
 
     await mirror.enqueueRaw('failed');
@@ -327,13 +273,7 @@ describe('StreamResumeCache', () => {
     const origEval = redis.evalScript.getMockImplementation();
     const ttlError = new Error('ttl update failed');
     redis.evalScript.mockImplementationOnce(origEval).mockRejectedValueOnce(ttlError);
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
     const mirror = cache.createMirror(params);
     await mirror.ready;
 
@@ -352,13 +292,7 @@ describe('StreamResumeCache', () => {
     };
     redis.createBlockingStreamReader.mockReturnValue(reader);
     redis.rangeStream.mockResolvedValue([{ id: '1-0', fields: { raw: 'history' } }]);
-    const cache = new StreamResumeCache({
-      redis,
-      logger,
-      streamTtlSeconds: 300,
-      postCompleteTtlSeconds: 30,
-      ttlTouchIntervalMs: 1_000
-    });
+    const cache = createCache(redis);
 
     await expect(cache.range({ params, start: '-', end: '+', count: 50 })).resolves.toEqual([
       { id: '1-0', fields: { raw: 'history' } }

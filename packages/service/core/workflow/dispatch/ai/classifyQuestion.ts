@@ -90,35 +90,24 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     cacheReadTokens,
     cacheCreationTokens
   });
+  const usage = {
+    moduleName: name,
+    totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
+    modelId: cqModel.modelId,
+    inputTokens,
+    outputTokens,
+    cacheReadTokens,
+    cacheCreationTokens
+  };
   if (isWorkflowStopping(workflowContext)) {
     if (inputTokens > 0 || outputTokens > 0) {
-      props.usagePush([
-        {
-          moduleName: name,
-          totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
-          modelId: cqModel.modelId,
-          inputTokens: inputTokens,
-          outputTokens: outputTokens,
-          cacheReadTokens,
-          cacheCreationTokens
-        }
-      ]);
+      props.usagePush([usage]);
     }
     return {};
   }
   const result = agents.find((item) => item.key === arg?.type) || agents[agents.length - 1];
 
-  props.usagePush([
-    {
-      moduleName: name,
-      totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
-      modelId: cqModel.modelId,
-      inputTokens: inputTokens,
-      outputTokens: outputTokens,
-      cacheReadTokens,
-      cacheCreationTokens
-    }
-  ]);
+  props.usagePush([usage]);
 
   return {
     data: {

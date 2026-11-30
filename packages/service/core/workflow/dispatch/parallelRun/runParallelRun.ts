@@ -148,21 +148,20 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
           });
 
           const result = parseTaskResponse({ index, response });
+          const attemptResult = {
+            ...result,
+            taskResponseId,
+            runningTime,
+            totalPoints: attemptPoints
+          };
+          const taskResult = {
+            ...attemptResult,
+            totalPoints: accumulatedPoints
+          };
           if (isWorkflowStopping(workflowContext)) {
             taskStateSnapshot.discard();
-            const stoppedResult = {
-              ...result,
-              taskResponseId,
-              runningTime,
-              totalPoints: accumulatedPoints
-            };
-            attemptResults.push({
-              ...result,
-              taskResponseId,
-              runningTime,
-              totalPoints: attemptPoints
-            });
-            return stoppedResult;
+            attemptResults.push(attemptResult);
+            return taskResult;
           }
           if (result.success) {
             successfulTaskMemories[index] = response[DispatchNodeResponseKeyEnum.memories];
@@ -170,35 +169,20 @@ export const dispatchParallelRun = async (props: Props): Promise<Response> => {
           } else {
             taskStateSnapshot.discard();
           }
-          const attemptResult = {
-            ...result,
-            taskResponseId,
-            runningTime,
-            totalPoints: attemptPoints
-          };
           attemptResults.push(attemptResult);
           if (result.success) {
-            return {
-              ...result,
-              taskResponseId,
-              runningTime,
-              totalPoints: accumulatedPoints
-            };
+            return taskResult;
           }
 
           // Non-retryable: interactive response will never succeed on retry
-          if (response.workflowInteractiveResponse)
-            return { ...result, taskResponseId, runningTime, totalPoints: accumulatedPoints };
+          if (response.workflowInteractiveResponse) return taskResult;
 
-          lastResult = {
-            ...result,
-            taskResponseId,
-            runningTime,
-            totalPoints: accumulatedPoints
-          };
+          lastResult = taskResult;
         } catch (err) {
           if (isWorkflowStopping(workflowContext)) {
-            return lastResult;
+            return (
+              lastResult ?? parseTaskError(index, i18nT('workflow:parallel_task_not_reach_end'))
+            );
           }
           // 重试成功不遗留本节点的失败状态；最终异常由外层调度统一记录。
           if (attempt === maxRetryAttempts) parallelFailure = { rawError: err };

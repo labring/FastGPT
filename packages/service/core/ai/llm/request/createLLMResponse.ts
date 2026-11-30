@@ -253,16 +253,11 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             result.error = new UserError(blockedReason);
           } else if (isUserAborted()) {
             // 用户主动停止时直接抛弃正在审核与未送审的尾缓冲，仅保留已审核通过并下发给客户端的正文。
-            streamModerationBuffer.discardPending?.();
-            reasoningModerationBuffer?.discardPending?.();
+            streamModerationBuffer.discardPending();
+            reasoningModerationBuffer?.discardPending();
             if (isOutputModerationEnabled) {
-              if (typeof streamModerationBuffer.approvedText === 'string') {
-                result.answerText = streamModerationBuffer.approvedText;
-              }
-              if (
-                reasoningModerationBuffer &&
-                typeof reasoningModerationBuffer.approvedText === 'string'
-              ) {
+              result.answerText = streamModerationBuffer.approvedText;
+              if (reasoningModerationBuffer) {
                 result.reasoningText = reasoningModerationBuffer.approvedText;
               }
             }
@@ -301,10 +296,14 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
         }
 
         // 锚点 3：非流式输出检查 - 违规整次拦截并记录错误，但不提前 throw 以便保留已发生的 token 用量
-        if (completeResult.answerText) {
+        for (const targetField of ['answerText', 'reasoningText'] as const) {
+          if (isBlockedByModeration) break;
+          const text = completeResult[targetField];
+          if (!text) continue;
+
           const outputCheck = await checkOutputTextModeration({
-            text: completeResult.answerText,
-            targetField: 'answerText',
+            text,
+            targetField,
             context: { teamId, requestId },
             signal: args.signal
           });
@@ -316,28 +315,6 @@ export const createLLMResponse = async <T extends ChatCompletionCreateParams>(
             const errMessage = outputCheck.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE;
             completeResult.answerText = '';
             completeResult.reasoningText = '';
-            completeResult.toolCalls = [];
-            completeResult.error = new UserError(errMessage);
-          } else if (isUserAborted()) {
-            return buildAbortedCompleteResult();
-          }
-        }
-
-        if (!isBlockedByModeration && completeResult.reasoningText) {
-          const reasoningCheck = await checkOutputTextModeration({
-            text: completeResult.reasoningText,
-            targetField: 'reasoningText',
-            context: { teamId, requestId },
-            signal: args.signal
-          });
-          if (reasoningCheck.aborted) {
-            return buildAbortedCompleteResult();
-          }
-          if (!reasoningCheck.isPass) {
-            isBlockedByModeration = true;
-            const errMessage = reasoningCheck.blockErrorMessage || MODERATION_BLOCKED_ERROR_MESSAGE;
-            completeResult.reasoningText = '';
-            completeResult.answerText = '';
             completeResult.toolCalls = [];
             completeResult.error = new UserError(errMessage);
           } else if (isUserAborted()) {

@@ -17,9 +17,11 @@ describe('runAuxiliaryGenerationAgentLoop', () => {
     runAgentLoopMock.mockReset();
   });
 
-  it('uses ask without plan and preserves pause state', async () => {
+  it('uses ask without plan, preserves pause state, and forwards stop controls', async () => {
     const streamWriter = vi.fn();
     const executeTool = vi.fn();
+    const abortController = new AbortController();
+    const checkIsStopping = vi.fn(() => abortController.signal.aborted);
     runAgentLoopMock.mockImplementation(async ({ runtime }) => {
       runtime.emitEvent({ type: 'reasoning_delta', text: '分析中' });
       runtime.emitEvent({ type: 'answer_delta', text: '处理中' });
@@ -75,7 +77,9 @@ describe('runAuxiliaryGenerationAgentLoop', () => {
         }
       ],
       executeTool,
-      streamWriter
+      streamWriter,
+      checkIsStopping,
+      stopSignal: abortController.signal
     });
 
     expect(runAgentLoopMock).toHaveBeenCalledWith(
@@ -91,7 +95,9 @@ describe('runAuxiliaryGenerationAgentLoop', () => {
               })
             ])
           }),
-          executeTool
+          executeTool,
+          checkIsStopping,
+          stopSignal: abortController.signal
         }),
         input: {
           systemPrompt: 'helper prompt',
@@ -111,37 +117,6 @@ describe('runAuxiliaryGenerationAgentLoop', () => {
     );
     expect(streamWriter).toHaveBeenCalledWith(
       expect.objectContaining({ event: AuxiliaryGenerationEventEnum.answer })
-    );
-  });
-
-  it('forwards stopSignal and checkIsStopping into runAgentLoop runtime', async () => {
-    const abortController = new AbortController();
-    const checkIsStopping = vi.fn(() => abortController.signal.aborted);
-    runAgentLoopMock.mockResolvedValue({
-      status: 'aborted',
-      completeMessages: [],
-      assistantMessages: [],
-      requestIds: [],
-      finishReason: 'close',
-      usages: []
-    });
-
-    await runAuxiliaryGenerationAgentLoop({
-      teamId: 'team_1',
-      model: 'gpt-4o' as any,
-      systemPrompt: 'helper prompt',
-      messages: [{ role: 'user', content: '停止测试' }],
-      checkIsStopping,
-      stopSignal: abortController.signal
-    });
-
-    expect(runAgentLoopMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        runtime: expect.objectContaining({
-          checkIsStopping,
-          stopSignal: abortController.signal
-        })
-      })
     );
   });
 });

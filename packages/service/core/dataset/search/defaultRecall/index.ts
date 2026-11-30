@@ -83,7 +83,7 @@ export async function searchDatasetData(
     searchMode,
     limit: maxTokens,
     similarity,
-    usingReRank: false,
+    usingReRank: reRankInputTokens > 0,
     usingSimilarityFilter: false,
     imageCaptionResult
   });

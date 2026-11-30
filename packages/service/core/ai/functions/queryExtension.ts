@@ -192,7 +192,6 @@ export const queryExtension = async ({
       userKey,
       teamId,
       signal,
-      isAborted: () => Boolean(signal?.aborted),
       body: {
         stream: true,
         model: llmModel,

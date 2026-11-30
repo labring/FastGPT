@@ -100,19 +100,18 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
       cacheReadTokens,
       cacheCreationTokens
     });
+    const usage = {
+      moduleName: name,
+      totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
+      modelId: extractModel.modelId,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheCreationTokens
+    };
     if (isWorkflowStopping()) {
       if (inputTokens > 0 || outputTokens > 0) {
-        props.usagePush([
-          {
-            moduleName: name,
-            totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
-            modelId: extractModel.modelId,
-            inputTokens,
-            outputTokens,
-            cacheReadTokens,
-            cacheCreationTokens
-          }
-        ]);
+        props.usagePush([usage]);
       }
       return {};
     }
@@ -147,17 +146,7 @@ export async function dispatchContentExtract(props: Props): Promise<Response> {
       }
     }
 
-    props.usagePush([
-      {
-        moduleName: name,
-        totalPoints: usedUserOpenAIKey ? 0 : totalPoints,
-        modelId: extractModel.modelId,
-        inputTokens,
-        outputTokens,
-        cacheReadTokens,
-        cacheCreationTokens
-      }
-    ]);
+    props.usagePush([usage]);
 
     return {
       data: {

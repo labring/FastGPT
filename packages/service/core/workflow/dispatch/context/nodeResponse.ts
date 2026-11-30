@@ -81,7 +81,6 @@ export type WorkflowNodeResponseContext = {
   publish: WorkflowNodeResponseOutputLike['publish'];
   readonly hasOutput: boolean;
   readonly workflowRuntimeSummary: WorkflowRuntimeSummaryType;
-  isClosed?: () => boolean;
   getChildContext: (overrides?: WorkflowNodeResponseScopeOptions) => WorkflowNodeResponseContext;
 };
 
@@ -217,10 +216,6 @@ class WorkflowNodeResponseScope implements WorkflowNodeResponseContext {
       this.activity.publishedResponseCount += outputResponseCount;
     }
     return outputResponses;
-  }
-
-  isClosed() {
-    return (this.output?.isClosed?.() ?? false) || Boolean(this.isBlocked?.());
   }
 
   /**

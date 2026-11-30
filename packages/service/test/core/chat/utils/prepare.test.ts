@@ -6,7 +6,11 @@ import {
 import { ChatGeneratingConflictError } from '@fastgpt/global/core/chat/error';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatGenerationLeaseCache } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
-import { createChatStopController, setAgentRuntimeStop } from '@fastgpt/service/core/chat/stop';
+import {
+  createChatStopController,
+  setAgentRuntimeStop,
+  shouldWorkflowStop
+} from '@fastgpt/service/core/chat/stop';
 import {
   getPreparedRoundDataIds,
   NO_RECORD_CHAT_ID,
@@ -200,13 +204,6 @@ describe('prepare chat round', () => {
       { chatId: 'stop-after-entry-moderation-chat' },
       { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
     );
-    const entryModerationMod = await import('@fastgpt/service/core/plugin/moderation/entry');
-    const originalCheck = entryModerationMod.checkEntryModeration;
-    const checkSpy = vi
-      .spyOn(entryModerationMod, 'checkEntryModeration')
-      .mockImplementationOnce(async (input) => {
-        await originalCheck(input);
-      });
     const originalCreate = MongoChatItem.create.bind(MongoChatItem);
     const createSpy = vi
       .spyOn(MongoChatItem, 'create')
@@ -234,7 +231,6 @@ describe('prepare chat round', () => {
         await controller.cleanup();
       }
     } finally {
-      checkSpy.mockRestore();
       createSpy.mockRestore();
       await prepared?.releaseGenerationLease?.();
     }
@@ -330,16 +326,13 @@ describe('prepare chat round', () => {
       });
       expect(statuses.get(chatId)).toBe(ChatGenerateStatusEnum.done);
 
-      const downstreamController = await createChatStopController({
-        sourceType: params.sourceType,
-        sourceId: params.sourceId,
-        chatId
-      });
-      try {
-        expect(downstreamController.checkIsStopping()).toBe(false);
-      } finally {
-        await downstreamController.cleanup();
-      }
+      expect(
+        await shouldWorkflowStop({
+          sourceType: params.sourceType,
+          sourceId: params.sourceId,
+          chatId
+        })
+      ).toBe(false);
 
       const persistedItems = await MongoChatItem.find({ appId: testAppId, chatId }).lean();
       expect(persistedItems).toHaveLength(2);

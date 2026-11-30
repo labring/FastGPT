@@ -257,10 +257,10 @@ export const dispatchDatasetSearch = async (
       datasetSearchExtensionBg,
       userKey: externalProvider.openaiAccount
     });
-    if (isWorkflowStopping()) {
-      return {};
+    const isStoppingAfterSearch = isWorkflowStopping();
+    if (!isStoppingAfterSearch) {
+      pushTrack.datasetSearch({ datasetIds, teamId });
     }
-    pushTrack.datasetSearch({ datasetIds, teamId });
     // count bill results
     const nodeUsages: ChatNodeUsageType[] = [];
     const childrenResponses: ChatHistoryItemResType[] = [];
@@ -365,6 +365,16 @@ export const dispatchDatasetSearch = async (
           })
         );
       }
+    }
+    if (isStoppingAfterSearch) {
+      const billableUsages = nodeUsages.filter(
+        (item) =>
+          (item.inputTokens ?? 0) > 0 || (item.outputTokens ?? 0) > 0 || item.totalPoints > 0
+      );
+      if (billableUsages.length > 0) {
+        props.usagePush(billableUsages);
+      }
+      return {};
     }
     // 子 LLM 响应已经分别记录积分，父知识库响应只保留自身检索消耗。
     const totalPoints =

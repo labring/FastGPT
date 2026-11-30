@@ -135,10 +135,11 @@ export const raceWithAbortSignal = async <T>(
   });
 
   try {
-    return await Promise.race([
+    const result = await Promise.race([
       promise.then((value) => ({ aborted: false as const, value })),
       abortPromise
     ]);
+    return signal.aborted ? { aborted: true } : result;
   } finally {
     cleanupAbortListener?.();
   }

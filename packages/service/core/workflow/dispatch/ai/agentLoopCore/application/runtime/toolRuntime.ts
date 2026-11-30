@@ -53,7 +53,7 @@ export const createAgentLoopCoreToolRuntime = <TChildrenResponse = unknown>({
       return;
     }
 
-    if (isModerationBlockErrorMessage(result.errorMessage)) {
+    const applyModerationBlock = () => {
       result.response = MODERATION_BLOCKED_REPLACE_TEXT;
       result.content = undefined;
       result.errorMessage = undefined;
@@ -62,15 +62,25 @@ export const createAgentLoopCoreToolRuntime = <TChildrenResponse = unknown>({
       if (result.nodeResponse) {
         result.nodeResponse = sanitizeModeratedToolNodeResponse(result.nodeResponse);
       }
+    };
+    const applyStopped = () => {
+      // 仅保留已产生流式输出的响应文本，其余未审工具内容统一替换为停止提示。
+      if (!result.assistantResponses?.length) {
+        result.response = STOPPED_TOOL_RESPONSE_TEXT;
+      }
+      result.content = undefined;
+      result.errorMessage = undefined;
+    };
+
+    if (isModerationBlockErrorMessage(result.errorMessage)) {
+      applyModerationBlock();
       markToolResultModerated(result);
       return;
     }
 
     const workflowStore = WorkflowContext.getStore();
     if (isWorkflowStopping(workflowStore)) {
-      result.response = STOPPED_TOOL_RESPONSE_TEXT;
-      result.content = undefined;
-      result.errorMessage = undefined;
+      applyStopped();
       return;
     }
 
@@ -83,21 +93,11 @@ export const createAgentLoopCoreToolRuntime = <TChildrenResponse = unknown>({
         })
       : originalResponse;
     if (isWorkflowStopping(workflowStore)) {
-      result.response = STOPPED_TOOL_RESPONSE_TEXT;
-      result.content = undefined;
-      result.errorMessage = undefined;
+      applyStopped();
       return;
     }
-    const hitModeration = moderatedResponse !== originalResponse;
-    if (hitModeration) {
-      result.response = MODERATION_BLOCKED_REPLACE_TEXT;
-      result.content = undefined;
-      result.errorMessage = undefined;
-      result.assistantMessages = [];
-      result.assistantResponses = undefined;
-      if (result.nodeResponse) {
-        result.nodeResponse = sanitizeModeratedToolNodeResponse(result.nodeResponse);
-      }
+    if (moderatedResponse !== originalResponse) {
+      applyModerationBlock();
     }
     markToolResultModerated(result);
   };

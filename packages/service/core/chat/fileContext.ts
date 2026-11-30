@@ -253,7 +253,6 @@ export const rewriteChatMessagesWithFileContext = async ({
       };
     })
   );
-  if (signal) void preparePromise.catch(() => undefined);
   const preparedResult = await raceWithAbortSignal(preparePromise, signal);
   if (preparedResult.aborted) {
     return messages;
@@ -268,9 +267,7 @@ export const rewriteChatMessagesWithFileContext = async ({
   const uniqueFileUrls = Array.from(new Set(messageFileUrls.flat()));
   let parsedFiles: ParsedFileItem[] = [];
   if (uniqueFileUrls.length > 0) {
-    const parsePromise = parseFileFn(uniqueFileUrls);
-    if (signal) void parsePromise.catch(() => undefined);
-    const parsedResult = await raceWithAbortSignal(parsePromise, signal);
+    const parsedResult = await raceWithAbortSignal(parseFileFn(uniqueFileUrls), signal);
     if (parsedResult.aborted) {
       return messages;
     }
@@ -638,7 +635,6 @@ export const parseFileContentFromUrls = async ({
     },
     5
   );
-  if (signal) void readPromise.catch(() => undefined);
   const raceResult = await raceWithAbortSignal(readPromise, signal);
   if (raceResult.aborted) {
     return [];

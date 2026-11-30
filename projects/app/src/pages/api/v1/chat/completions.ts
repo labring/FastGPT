@@ -32,7 +32,10 @@ import {
   updateInteractiveChat
 } from '@fastgpt/service/core/chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
-import { createGenerationLeaseReleaser } from '@fastgpt/service/core/chat/generationLease';
+import {
+  createGenerationLeaseReleaser,
+  finalizeChatStreamResponse
+} from '@fastgpt/service/core/chat/generationLease';
 import { createGeneratedChatTitleSender } from '@fastgpt/service/core/chat/title';
 import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { authOutLinkChatStart } from '@fastgpt/service/support/permission/publish/authChat';
@@ -83,7 +86,7 @@ import {
   shouldRetainWorkflowNodeResponses
 } from '@/service/core/workflow/nodeResponse';
 import { formatCompletionResponseContent } from '@/service/core/chat/utils';
-import { writeStoppedChatCompletionResponse } from '@/service/core/chat/stoppedResponse';
+import { writeStoppedChatCompletionResponse } from '@fastgpt/service/core/chat/stoppedResponse';
 import {
   createModerationFilteredWorkflowResponse,
   createWorkflowStreamResponseContext,
@@ -343,7 +346,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     roundState.responseChatItemId = finalResponseChatItemId;
 
     if (preparedRound.stopped) {
-      streamResponseContext = await writeStoppedChatCompletionResponse({
+      await writeStoppedChatCompletionResponse({
         req,
         res,
         stream,
@@ -620,13 +623,11 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       });
     }
   } finally {
-    try {
-      await releaseGenerationLeaseOnce();
-    } finally {
-      if (stream) {
-        res.end();
-      }
-    }
+    await finalizeChatStreamResponse({
+      stream,
+      releaseGenerationLease: releaseGenerationLeaseOnce,
+      res
+    });
   }
 }
 export default NextAPI(handler);

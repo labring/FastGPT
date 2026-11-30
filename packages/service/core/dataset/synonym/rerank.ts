@@ -133,17 +133,21 @@ export const rerankDatasetWithSynonyms = async ({
           documents: documents.map(({ id, text }) => ({ id, text })),
           signal: stopSignal
         });
-        if (documents.length > 0 && res.results.length === 0) {
+        if (!stopSignal?.aborted && documents.length > 0 && res.results.length === 0) {
           secondPassFailed = true;
         }
         return res;
       } catch {
-        secondPassFailed = true;
+        if (!stopSignal?.aborted) {
+          secondPassFailed = true;
+        }
         return { results: [], inputTokens: 0 };
       }
     })
   );
-  onSynonymRerankResult?.({ triggered: true, failed: configLoadFailed || secondPassFailed });
+  if (!stopSignal?.aborted) {
+    onSynonymRerankResult?.({ triggered: true, failed: configLoadFailed || secondPassFailed });
+  }
 
   // 4. 以基线分数为下限逐条保留较高分，并累加两路成功请求的 inputTokens。
   const merged = new Map(baseline.results.map((result) => [result.id, result]));

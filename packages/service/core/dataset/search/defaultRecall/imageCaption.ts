@@ -83,7 +83,6 @@ export const getImageCaptionQueries = async ({
           userKey,
           teamId,
           signal: stopSignal,
-          isAborted: () => Boolean(stopSignal?.aborted),
           saveLLMResponseRecord: false,
           body: {
             model: vlmModelData,

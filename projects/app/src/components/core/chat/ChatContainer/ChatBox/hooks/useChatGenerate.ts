@@ -665,11 +665,7 @@ export const useChatGenerate = ({
 
   /** 获取点击停止瞬间正在执行的生成请求控制器与收敛 Promise，避免切会话后误读新会话 ref。 */
   const getActiveGenerateStopTarget = useMemoizedFn(() => ({
-    controllers: [
-      chatControllerRef.current,
-      questionGuideControllerRef.current,
-      pluginControllerRef.current
-    ],
+    controllers: [chatControllerRef.current, questionGuideControllerRef.current],
     streamPromise: activeStreamPromiseRef.current
   }));
 

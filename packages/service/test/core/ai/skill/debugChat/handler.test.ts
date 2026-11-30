@@ -148,7 +148,7 @@ describe('runSkillDebugChat', () => {
     expect(mocks.createWorkflowStreamResponseContext).not.toHaveBeenCalled();
   });
 
-  it('releases the generation lease before emitting answerStop and done on stopped streams', async () => {
+  it('releases the generation lease after emitting answerStop, done, and flushing resume on stopped streams', async () => {
     const options = createTransport();
     mocks.releaseGenerationLease.mockRejectedValueOnce(new Error('lease cleanup failed'));
     mocks.dispatchWorkFlow.mockResolvedValueOnce({

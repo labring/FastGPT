@@ -57,43 +57,45 @@ export const createAgentLoopCoreSystemTools = (
   >(
     res: TResult
   ): Promise<TResult> => {
-    if (!isToolResultModerated(res)) {
-      if (res.error !== undefined && isModerationBlockErrorMessage(getErrText(res.error))) {
-        res.response = MODERATION_BLOCKED_REPLACE_TEXT;
-        res.error = undefined;
-        res.metadata = sanitizeModeratedToolNodeResponse(res.metadata);
-        markToolResultModerated(res);
-        return res;
-      }
+    if (isToolResultModerated(res)) return res;
 
-      const workflowStore = WorkflowContext.getStore();
-      if (isWorkflowStopping(workflowStore)) {
-        res.response = STOPPED_TOOL_RESPONSE_TEXT;
-        res.error = undefined;
-        return res;
-      }
+    const applyModerationBlock = () => {
+      res.response = MODERATION_BLOCKED_REPLACE_TEXT;
+      res.error = undefined;
+      res.metadata = sanitizeModeratedToolNodeResponse(res.metadata);
+    };
+    const applyStopped = () => {
+      res.response = STOPPED_TOOL_RESPONSE_TEXT;
+      res.error = undefined;
+      return res;
+    };
 
-      const originalResponse = res.response;
-      const moderatedResponse = originalResponse
-        ? await checkToolResultModeration({
-            response: originalResponse,
-            context,
-            signal: workflowStore?.stopSignal
-          })
-        : originalResponse;
-      if (isWorkflowStopping(workflowStore)) {
-        res.response = STOPPED_TOOL_RESPONSE_TEXT;
-        res.error = undefined;
-        return res;
-      }
-      const hitModeration = moderatedResponse !== originalResponse;
-      if (hitModeration) {
-        res.response = MODERATION_BLOCKED_REPLACE_TEXT;
-        res.error = undefined;
-        res.metadata = sanitizeModeratedToolNodeResponse(res.metadata);
-      }
+    if (res.error !== undefined && isModerationBlockErrorMessage(getErrText(res.error))) {
+      applyModerationBlock();
       markToolResultModerated(res);
+      return res;
     }
+
+    const workflowStore = WorkflowContext.getStore();
+    if (isWorkflowStopping(workflowStore)) {
+      return applyStopped();
+    }
+
+    const originalResponse = res.response;
+    const moderatedResponse = originalResponse
+      ? await checkToolResultModeration({
+          response: originalResponse,
+          context,
+          signal: workflowStore?.stopSignal
+        })
+      : originalResponse;
+    if (isWorkflowStopping(workflowStore)) {
+      return applyStopped();
+    }
+    if (moderatedResponse !== originalResponse) {
+      applyModerationBlock();
+    }
+    markToolResultModerated(res);
     return res;
   };
 

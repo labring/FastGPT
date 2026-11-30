@@ -162,7 +162,7 @@ export const checkContentByPolicy = async ({
       ),
       signal
     );
-    if (moderationRace.aborted || signal?.aborted) {
+    if (moderationRace.aborted) {
       return createAbortedModerationResult(text);
     }
     const moderationResult = moderationRace.value;

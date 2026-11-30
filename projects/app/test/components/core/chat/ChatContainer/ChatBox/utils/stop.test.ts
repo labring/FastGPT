@@ -3,7 +3,6 @@ import {
   createCapturedStopHandlers,
   requestStopAndAbortClient
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/stop';
-import { safeAbortController } from '@/components/core/chat/ChatContainer/ChatBox/utils/generate';
 
 describe('requestStopAndAbortClient', () => {
   it('aborts the client request after the stop signal is confirmed', async () => {
@@ -86,8 +85,7 @@ describe('requestStopAndAbortClient', () => {
     };
     const { waitForStreamSettle, abortClientRequest } = createCapturedStopHandlers({
       controllers: [activeRef.controller],
-      streamPromises: [activeRef.streamPromise],
-      abortController: safeAbortController
+      streamPromises: [activeRef.streamPromise]
     });
     const stopConfirmation = Promise.withResolvers<void>();
 

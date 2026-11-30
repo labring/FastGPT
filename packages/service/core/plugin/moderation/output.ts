@@ -43,13 +43,14 @@ export const checkOutputTextModeration = async ({
   text: string;
   blockErrorMessage?: string;
 }> => {
+  const abortedResult = {
+    isPass: false,
+    aborted: true as const,
+    action: ModerationActionEnum.pass,
+    text: ''
+  };
   if (signal?.aborted) {
-    return {
-      isPass: false,
-      aborted: true,
-      action: ModerationActionEnum.pass,
-      text: ''
-    };
+    return abortedResult;
   }
   if (!text || !text.trim()) {
     return {
@@ -61,12 +62,7 @@ export const checkOutputTextModeration = async ({
 
   const policy = inputPolicy ?? (await getModerationPolicy());
   if (signal?.aborted) {
-    return {
-      isPass: false,
-      aborted: true,
-      action: ModerationActionEnum.pass,
-      text: ''
-    };
+    return abortedResult;
   }
   if (!isModerationHookEnabled({ stage: ModerationStageEnum.output, policy })) {
     return {
@@ -86,12 +82,7 @@ export const checkOutputTextModeration = async ({
   });
 
   if (res.aborted || signal?.aborted) {
-    return {
-      isPass: false,
-      aborted: true,
-      action: ModerationActionEnum.pass,
-      text: ''
-    };
+    return abortedResult;
   }
 
   if (res.action === ModerationActionEnum.block) {
@@ -279,7 +270,7 @@ export class StreamModerationBuffer {
   async push(deltaText: string): Promise<void> {
     const run = async () => {
       if (this.isBlocked || this.signal?.aborted) {
-        this.buffer = '';
+        this.discardPending();
         return;
       }
 
@@ -292,7 +283,7 @@ export class StreamModerationBuffer {
 
       while (this.buffer.length >= this.streamInterval) {
         if (this.signal?.aborted) {
-          this.buffer = '';
+          this.discardPending();
           return;
         }
         const chunkToCheck = this.buffer.slice(0, this.streamInterval);
@@ -311,7 +302,7 @@ export class StreamModerationBuffer {
         });
 
         if (checkRes.aborted || this.signal?.aborted) {
-          this.buffer = '';
+          this.discardPending();
           return;
         }
 
@@ -342,7 +333,7 @@ export class StreamModerationBuffer {
   async flush(): Promise<void> {
     const run = async () => {
       if (this.isBlocked || this.signal?.aborted) {
-        this.buffer = '';
+        this.discardPending();
         return;
       }
 
@@ -367,7 +358,7 @@ export class StreamModerationBuffer {
         });
 
         if (checkRes.aborted || this.signal?.aborted) {
-          this.buffer = '';
+          this.discardPending();
           return;
         }
 

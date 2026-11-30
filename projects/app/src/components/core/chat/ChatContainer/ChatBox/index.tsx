@@ -70,7 +70,6 @@ import {
 import type { ResolvedChatAuthTargetInput } from '@/web/core/chat/type';
 import { useChatAuthApiTarget } from '@/web/core/chat/utils';
 import { createCapturedStopHandlers, requestStopAndAbortClient } from './utils/stop';
-import { safeAbortController } from './utils/generate';
 import { getLastAiDataId } from './utils/resume';
 import ComplianceTip from '@/components/common/ComplianceTip/index';
 import { ChatInstanceActionsContext } from '../context/chatInstanceActionsContext';
@@ -496,21 +495,18 @@ const ChatBox = ({
     onChatGeneratingConflictRecovered
   });
   const requestStopChat = useMemoizedFn(async () => {
-    const targetChatId = chatId;
-    const targetChatAuthTarget = chatAuthTarget;
     const generateTarget = getActiveGenerateStopTarget();
     const resumeTarget = getActiveResumeStopTarget();
     const { waitForStreamSettle, abortClientRequest } = createCapturedStopHandlers({
       controllers: [...generateTarget.controllers, resumeTarget.controller],
-      streamPromises: [generateTarget.streamPromise, resumeTarget.streamPromise],
-      abortController: safeAbortController
+      streamPromises: [generateTarget.streamPromise, resumeTarget.streamPromise]
     });
 
     await requestStopAndAbortClient({
       requestStop: () =>
         postStopV2Chat({
-          ...targetChatAuthTarget,
-          chatId: targetChatId
+          ...chatAuthTarget,
+          chatId
         }),
       waitForStreamSettle,
       abortClientRequest

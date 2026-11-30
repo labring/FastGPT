@@ -165,7 +165,7 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       return;
     }
 
-    if (isModerationBlockErrorMessage(toolResult.errorMessage)) {
+    const applyModerationBlock = () => {
       toolResult.response = MODERATION_BLOCKED_REPLACE_TEXT;
       toolResult.content = undefined;
       toolResult.errorMessage = undefined;
@@ -173,6 +173,10 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
       toolResult.assistantResponses = undefined;
       toolResult.skipResponseCompress = true;
       toolResult.metadata = sanitizeModeratedToolNodeResponse(toolResult.metadata);
+    };
+
+    if (isModerationBlockErrorMessage(toolResult.errorMessage)) {
+      applyModerationBlock();
       markToolResultModerated(toolResult);
       return;
     }
@@ -192,15 +196,8 @@ export const runFastAgentMainLoop = async <TChildrenResponse = unknown>({
     if (isStopRequested(runtime)) {
       return;
     }
-    const hitModeration = moderatedResponse !== originalResponse;
-    if (hitModeration) {
-      toolResult.response = MODERATION_BLOCKED_REPLACE_TEXT;
-      toolResult.content = undefined;
-      toolResult.errorMessage = undefined;
-      toolResult.assistantMessages = [];
-      toolResult.assistantResponses = undefined;
-      toolResult.skipResponseCompress = true;
-      toolResult.metadata = sanitizeModeratedToolNodeResponse(toolResult.metadata);
+    if (moderatedResponse !== originalResponse) {
+      applyModerationBlock();
     }
     markToolResultModerated(toolResult);
   };

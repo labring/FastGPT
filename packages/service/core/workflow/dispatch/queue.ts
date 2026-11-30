@@ -974,12 +974,12 @@ export class WorkflowQueue {
           dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse]?.error,
         ''
       );
-      const hasModerationBlockError =
-        nodeSummary.hasModerationBlock ||
-        collectedModerationRecords.some(
-          (item) => item.actionTaken === ModerationActionEnum.block
-        ) ||
-        isModerationBlockErrorMessage(preModerationErrorCandidate);
+      const hasModerationRecordBlock = collectedModerationRecords.some(
+        (item) => item.actionTaken === ModerationActionEnum.block
+      );
+      const hasDirectModerationBlock =
+        hasModerationRecordBlock || isModerationBlockErrorMessage(preModerationErrorCandidate);
+      const hasModerationBlockError = nodeSummary.hasModerationBlock || hasDirectModerationBlock;
 
       if (isStoppingNow && !hasModerationBlockError) {
         delete dispatchRes.rawError;
@@ -1004,23 +1004,7 @@ export class WorkflowQueue {
       // 而是隐藏原始敏感值并转为统一工具审核占位文本交由上层 Agent Loop 继续推理。
       if (this.runtimeControl.isToolCall) {
         const preCheckNodeResponse = dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse];
-        const nodeErrorCandidate = getErrText(
-          dispatchRes.rawError ??
-            dispatchRes.error?.[NodeOutputKeyEnum.errorText] ??
-            preCheckNodeResponse?.errorText ??
-            preCheckNodeResponse?.error,
-          ''
-        );
-        const hasUncapturedModerationBlock =
-          !node.catchError &&
-          (isModerationBlockErrorMessage(nodeErrorCandidate) ||
-            collectedModerationRecords.some(
-              (item) => item.actionTaken === ModerationActionEnum.block
-            ));
-
-        if (hasUncapturedModerationBlock) {
-          delete dispatchRes.rawError;
-          delete dispatchRes.error;
+        const applyModeratedToolResult = () => {
           dispatchRes[DispatchNodeResponseKeyEnum.toolResponse] = MODERATION_BLOCKED_REPLACE_TEXT;
           dispatchRes[DispatchNodeResponseKeyEnum.assistantResponses] = undefined;
           dispatchRes[DispatchNodeResponseKeyEnum.answerText] = undefined;
@@ -1032,6 +1016,12 @@ export class WorkflowQueue {
             hasModerationBlock: true,
             hasToolResultModerated: true
           });
+        };
+
+        if (!node.catchError && hasDirectModerationBlock) {
+          delete dispatchRes.rawError;
+          delete dispatchRes.error;
+          applyModeratedToolResult();
         } else if (isStoppingNow) {
           // 停止态下不再发起外部工具结果审核，直接丢弃同步工具结果（已流出的 answerText 仍保留）。
           delete dispatchRes[DispatchNodeResponseKeyEnum.toolResponse];
@@ -1064,24 +1054,12 @@ export class WorkflowQueue {
             );
             if (this.isStopping(workflowContext)) {
               delete dispatchRes[DispatchNodeResponseKeyEnum.toolResponse];
+            } else if (moderatedText !== candidateText) {
+              applyModeratedToolResult();
             } else {
               nodeSummary.mergeNodeSummary({
                 hasToolResultModerated: true
               });
-              if (moderatedText !== candidateText) {
-                dispatchRes[DispatchNodeResponseKeyEnum.toolResponse] =
-                  MODERATION_BLOCKED_REPLACE_TEXT;
-                dispatchRes[DispatchNodeResponseKeyEnum.assistantResponses] = undefined;
-                dispatchRes[DispatchNodeResponseKeyEnum.answerText] = undefined;
-                dispatchRes[DispatchNodeResponseKeyEnum.reasoningText] = undefined;
-                dispatchRes[DispatchNodeResponseKeyEnum.nodeResponse] =
-                  sanitizeModeratedToolNodeResponse(
-                    (preCheckNodeResponse ?? {}) as ChatHistoryItemResType
-                  );
-                nodeSummary.mergeNodeSummary({
-                  hasModerationBlock: true
-                });
-              }
             }
           }
         }

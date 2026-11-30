@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { sandboxWriteFileTool } from '@fastgpt/service/core/ai/sandbox/application/toolCall/writeFile.tool';
 import { createToolRunner } from '@fastgpt/service/core/ai/sandbox/application/toolCall/type';
-import {
-  raceWithLeafStopGrace,
-  STOPPED_TOOL_RESPONSE_TEXT
-} from '@fastgpt/service/common/system/abort';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/common/system/abort';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 const createSandboxInstance = () =>
@@ -83,7 +80,7 @@ describe('sandboxWriteFileTool', () => {
     ).rejects.toThrow('Failed to write file: /workspace/a.txt');
   });
 
-  it('does not invoke opensandbox.writeFiles when aborted during runWithRecovery and resumed after stop grace', async () => {
+  it('does not invoke opensandbox.writeFiles when aborted during runWithRecovery', async () => {
     const sandbox = createSandboxInstance();
     const ensureDeferred = Promise.withResolvers<void>();
     sandbox.runWithRecovery.mockImplementationOnce(async (fn: () => Promise<unknown>) => {
@@ -92,32 +89,17 @@ describe('sandboxWriteFileTool', () => {
     });
     const controller = new AbortController();
 
-    const toolRacePromise = raceWithLeafStopGrace({
-      task: () =>
-        createToolRunner(sandboxWriteFileTool)({
-          sandboxInstance: sandbox,
-          input: { path: '/workspace/a.txt', content: 'hello' },
-          signal: controller.signal
-        }),
-      stopSignal: controller.signal,
-      graceMs: 20
+    const runPromise = createToolRunner(sandboxWriteFileTool)({
+      sandboxInstance: sandbox,
+      input: { path: '/workspace/a.txt', content: 'hello' },
+      signal: controller.signal
     });
 
     await vi.waitFor(() => expect(sandbox.runWithRecovery).toHaveBeenCalledTimes(1));
     controller.abort();
-    await expect(toolRacePromise).resolves.toEqual({ status: 'detached' });
-
     ensureDeferred.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(sandbox.opensandbox.writeFiles).not.toHaveBeenCalled();
 
-    await expect(
-      sandboxWriteFileTool.execute({
-        sandboxInstance: sandbox,
-        params: { path: '/workspace/a.txt', content: 'hello' },
-        signal: controller.signal
-      })
-    ).rejects.toThrow(STOPPED_TOOL_RESPONSE_TEXT);
+    await expect(runPromise).rejects.toThrow(STOPPED_TOOL_RESPONSE_TEXT);
+    expect(sandbox.opensandbox.writeFiles).not.toHaveBeenCalled();
   });
 });

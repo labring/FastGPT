@@ -234,7 +234,6 @@ export const readRawContentFromSource = ({
   }
 
   // 下载完成后进入 worker 排队/线程解析阶段仍需响应调用方停止，及时脱钩并托管后台迟到拒绝。
-  void runPromise.catch(() => undefined);
   return raceWithAbortSignal(runPromise, callerSignal).then((result) => {
     if (result.aborted) {
       throw getAbortError(callerSignal);

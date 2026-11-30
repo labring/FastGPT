@@ -40,7 +40,8 @@ import {
   updateInteractiveChat
 } from '@fastgpt/service/core/chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
-import { createGenerationLeaseReleaser } from '@fastgpt/service/core/chat/generationLease';
+import { finalizeChatStreamResponse } from '@fastgpt/service/core/chat/generationLease';
+import { writeStoppedWorkflowStreamResponse } from '@fastgpt/service/core/chat/stoppedResponse';
 import { getLocale } from '@fastgpt/service/common/middle/i18n';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import { LimitTypeEnum, teamFrequencyLimit } from '@fastgpt/service/common/api/frequencyLimit';
@@ -79,9 +80,6 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     chatId: undefined as string | undefined,
     responseChatItemId: responseChatItemIdFromBody ?? getNanoid(24)
   };
-  const releaseGenerationLeaseOnce = createGenerationLeaseReleaser(
-    () => roundState.preparedRound?.releaseGenerationLease
-  );
   let { variables = {} } = chatTestProps;
   const source = ChatSourceEnum.test;
   const originIp = getIpFromRequest(req);
@@ -237,21 +235,14 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     roundState.responseChatItemId = responseChatItemId;
 
     if (preparedRound.stopped) {
-      streamResponseContext = await createWorkflowStreamResponseContext({
+      await writeStoppedWorkflowStreamResponse({
         req,
         res,
-        stream: true,
-        detail: true,
         teamId: String(teamId),
         sourceType: ChatSourceTypeEnum.app,
         sourceId: runningSourceId,
-        chatId: runningChatId,
-        responseId: runningChatId,
-        showNodeStatus: true,
-        enableStreamResume: false
+        chatId: runningChatId
       });
-      streamResponseContext.responseWrite(workflowSseEvent.answerStop());
-      streamResponseContext.responseWrite(workflowSseEvent.done(SseResponseEventEnum.answer));
       return;
     }
 
@@ -377,16 +368,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       sseErrRes(res, err);
     }
   } finally {
-    try {
-      try {
-        // 错误状态写入再次失败时，也要等待续流缓存收尾并释放生成租约后再关闭响应。
-        await streamResponseContext?.flushResume();
-      } finally {
-        await releaseGenerationLeaseOnce();
-      }
-    } finally {
-      res.end();
-    }
+    // 错误状态写入再次失败时，也要等待续流缓存收尾并释放生成租约后再关闭响应。
+    await finalizeChatStreamResponse({
+      flushResume: () => streamResponseContext?.flushResume(),
+      releaseGenerationLease: () => roundState.preparedRound?.releaseGenerationLease?.(),
+      res
+    });
   }
 }
 

@@ -334,7 +334,7 @@ const filterRawNodeResponse = (raw: string): string => {
       const stripped = stripModerationRecordsFromNodeResponses([data])[0];
       return `event: flowNodeResponse\ndata: ${JSON.stringify(stripped)}\n\n`;
     }
-  } catch (err) {
+  } catch {
     // If parse fails, return raw
   }
   return raw;
@@ -392,6 +392,39 @@ export type StreamResumeReadResult = {
   reachedTerminalEvent: boolean;
 };
 
+const replayStreamItems = ({
+  res,
+  items,
+  cursor,
+  expectedLeaseToken,
+  canReadModerationRecords
+}: {
+  res: NodeHttpResponse;
+  items: { id: string; fields: Record<string, string> }[];
+  cursor: string;
+  expectedLeaseToken?: string;
+  canReadModerationRecords?: boolean;
+}): StreamResumeReadResult & { done: boolean } => {
+  let lastStreamId = cursor;
+  for (const { id: streamId, fields } of items) {
+    if (expectedLeaseToken && fields.token !== expectedLeaseToken) {
+      return { cursor: lastStreamId, roundChanged: true, reachedTerminalEvent: false, done: true };
+    }
+
+    lastStreamId = streamId;
+    writeRedisStreamFields({ res, fields, canReadModerationRecords });
+
+    if (isTerminalRedisStreamFields(fields)) {
+      return { cursor: lastStreamId, roundChanged: false, reachedTerminalEvent: true, done: true };
+    }
+
+    if (isResponseClosed(res)) {
+      return { cursor: lastStreamId, roundChanged: false, reachedTerminalEvent: false, done: true };
+    }
+  }
+  return { cursor: lastStreamId, roundChanged: false, reachedTerminalEvent: false, done: false };
+};
+
 /**
  * Replay the mirrored stream from the beginning for this HTTP connection only.
  * Does not read or write the shared Redis cursor key so multiple tabs / refresh-during-resume
@@ -422,30 +455,21 @@ export const catchUpAllHistoryItems = async ({
       return { cursor: lastStreamId, roundChanged: false, reachedTerminalEvent: false };
     }
 
-    for (const { id: streamId, fields } of historyItems) {
-      if (expectedLeaseToken && fields.token !== expectedLeaseToken) {
-        return { cursor: lastStreamId, roundChanged: true, reachedTerminalEvent: false };
-      }
+    const batch = replayStreamItems({
+      res,
+      items: historyItems,
+      cursor: lastStreamId,
+      expectedLeaseToken,
+      canReadModerationRecords: params.canReadModerationRecords
+    });
+    lastStreamId = batch.cursor;
 
-      lastStreamId = streamId;
-
-      writeRedisStreamFields({
-        res,
-        fields,
-        canReadModerationRecords: params.canReadModerationRecords
-      });
-
-      if (isTerminalRedisStreamFields(fields)) {
-        return { cursor: lastStreamId, roundChanged: false, reachedTerminalEvent: true };
-      }
-
-      if (isResponseClosed(res)) {
-        break;
-      }
-    }
-
-    if (historyItems.length < maxReplayLength || isResponseClosed(res)) {
-      return { cursor: lastStreamId, roundChanged: false, reachedTerminalEvent: false };
+    if (batch.done || historyItems.length < maxReplayLength) {
+      return {
+        cursor: lastStreamId,
+        roundChanged: batch.roundChanged,
+        reachedTerminalEvent: batch.reachedTerminalEvent
+      };
     }
 
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -509,26 +533,20 @@ export const _resume = async ({
           continue;
         }
 
-        for (const { id: streamItemId, fields } of streamItems) {
-          if (expectedLeaseToken && fields.token !== expectedLeaseToken) {
-            return { cursor, roundChanged: true, reachedTerminalEvent: false };
-          }
-
-          cursor = streamItemId;
-
-          writeRedisStreamFields({
-            res,
-            fields,
-            canReadModerationRecords: params.canReadModerationRecords
-          });
-
-          if (isTerminalRedisStreamFields(fields)) {
-            return { cursor, roundChanged: false, reachedTerminalEvent: true };
-          }
-
-          if (isResponseClosed(res)) {
-            return { cursor, roundChanged: false, reachedTerminalEvent: false };
-          }
+        const batch = replayStreamItems({
+          res,
+          items: streamItems,
+          cursor,
+          expectedLeaseToken,
+          canReadModerationRecords: params.canReadModerationRecords
+        });
+        cursor = batch.cursor;
+        if (batch.done) {
+          return {
+            cursor,
+            roundChanged: batch.roundChanged,
+            reachedTerminalEvent: batch.reachedTerminalEvent
+          };
         }
       }
 

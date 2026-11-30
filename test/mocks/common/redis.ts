@@ -22,6 +22,8 @@ const createRedisStorage = () => {
     return false;
   };
 
+  const hasKey = (key: string) => storage.has(key) || streams.has(key);
+
   const getZSet = (key: string) => {
     let zset = zsets.get(key);
     if (!zset) {
@@ -78,7 +80,7 @@ const createRedisStorage = () => {
     del: (...keys: string[]) => {
       let deletedCount = 0;
       keys.forEach((key) => {
-        if (storage.has(key) || streams.has(key)) {
+        if (hasKey(key)) {
           storage.delete(key);
           streams.delete(key);
           expiryMap.delete(key);
@@ -90,18 +92,18 @@ const createRedisStorage = () => {
     exists: (...keys: string[]) => {
       let count = 0;
       keys.forEach((key) => {
-        if (!isExpired(key) && (storage.has(key) || streams.has(key))) count++;
+        if (!isExpired(key) && hasKey(key)) count++;
       });
       return count;
     },
     expire: (key: string, seconds: number, mode?: string) => {
-      if (isExpired(key) || (!storage.has(key) && !streams.has(key))) return 0;
+      if (isExpired(key) || !hasKey(key)) return 0;
       if (String(mode ?? '').toUpperCase() === 'NX' && expiryMap.has(key)) return 0;
       expiryMap.set(key, Date.now() + seconds * 1000);
       return 1;
     },
     ttl: (key: string) => {
-      if (isExpired(key) || (!storage.has(key) && !streams.has(key))) return -2;
+      if (isExpired(key) || !hasKey(key)) return -2;
       const expiry = expiryMap.get(key);
       if (!expiry) return -1;
       return Math.max(0, Math.ceil((expiry - Date.now()) / 1000));
@@ -128,7 +130,7 @@ const createRedisStorage = () => {
       return next;
     },
     pexpire: (key: string, milliseconds: number) => {
-      if (isExpired(key) || (!storage.has(key) && !streams.has(key))) return 0;
+      if (isExpired(key) || !hasKey(key)) return 0;
       expiryMap.set(key, Date.now() + milliseconds);
       return 1;
     },
@@ -149,6 +151,11 @@ const createRedisStorage = () => {
       const key = keys[0];
       const expectedValue = argv[0];
 
+      const hasActiveOwner = (activeKey: string, marker: unknown) => {
+        const active = isExpired(activeKey) ? null : storage.get(activeKey);
+        return typeof active === 'string' && active.includes(String(marker));
+      };
+
       if (_script.includes('redis.call("DEL", KEYS[1], KEYS[2])')) {
         storage.delete(keys[0]);
         expiryMap.delete(keys[0]);
@@ -161,10 +168,7 @@ const createRedisStorage = () => {
       }
 
       if (_script.includes('redis.call("XADD", KEYS[2]')) {
-        const active = isExpired(keys[0]) ? null : storage.get(keys[0]);
-        if (typeof active !== 'string' || !active.includes(String(argv[0]))) {
-          return 0;
-        }
+        if (!hasActiveOwner(keys[0], argv[0])) return 0;
         const entries = streams.get(keys[1]) ?? [];
         const streamId = `${Date.now()}-${++streamSeq}`;
         const entryFields = ['raw', String(argv[1])];
@@ -182,11 +186,8 @@ const createRedisStorage = () => {
       }
 
       if (_script.includes('redis.call("EXPIRE", KEYS[2], ARGV[3])')) {
-        const active = isExpired(keys[0]) ? null : storage.get(keys[0]);
-        if (typeof active !== 'string' || !active.includes(String(argv[0]))) {
-          return 0;
-        }
-        if (streams.has(keys[1]) || storage.has(keys[1])) {
+        if (!hasActiveOwner(keys[0], argv[0])) return 0;
+        if (hasKey(keys[1])) {
           expiryMap.set(keys[1], Date.now() + Number(argv[2]) * 1000);
         }
         storage.set(keys[0], argv[1]);
@@ -195,11 +196,8 @@ const createRedisStorage = () => {
       }
 
       if (_script.includes('redis.call("EXPIRE", KEYS[1], ARGV[2])')) {
-        const active = isExpired(keys[0]) ? null : storage.get(keys[0]);
-        if (typeof active !== 'string' || !active.includes(String(argv[0]))) {
-          return 0;
-        }
-        if (streams.has(keys[1]) || storage.has(keys[1])) {
+        if (!hasActiveOwner(keys[0], argv[0])) return 0;
+        if (hasKey(keys[1])) {
           expiryMap.set(keys[1], Date.now() + Number(argv[1]) * 1000);
         }
         expiryMap.set(keys[0], Date.now() + Number(argv[1]) * 1000);

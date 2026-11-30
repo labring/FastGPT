@@ -2478,82 +2478,111 @@ describe('createLLMResponse', () => {
   });
 
   describe('User abort before response vs continuation rounds', () => {
-    it('returns zero tokens, preserves userKey flag, and skips record persistence when round 0 aborts before response', async () => {
-      const abortController = new AbortController();
-      const mockAI = {
-        chat: {
-          completions: {
-            create: vi.fn().mockImplementation(async () => {
-              abortController.abort();
-              throw new Error('Request was aborted.');
-            })
-          }
-        }
-      };
-      mockGetAIApi.mockReturnValue(
-        createMockAIApiResult(mockAI, {
-          usedUserOpenAIKey: true,
-          baseUrl: 'https://user.example.com/v1'
-        })
-      );
+    const searchTool = {
+      type: 'function' as const,
+      function: { name: 'search', parameters: { type: 'object' } }
+    };
 
-      const result = await createLLMResponse({
-        signal: abortController.signal,
-        userKey: { key: 'sk-user-owned' },
+    const mockCompletion = (
+      impl: (...args: any[]) => any,
+      meta?: Parameters<typeof createMockAIApiResult>[1]
+    ) => {
+      const create = vi.fn(impl);
+      mockGetAIApi.mockReturnValue(
+        createMockAIApiResult({ chat: { completions: { create } } }, meta)
+      );
+      return create;
+    };
+
+    const callLLM = (
+      signal: AbortSignal,
+      {
+        stream = false,
+        prompt = 'test',
+        tools,
+        ...rest
+      }: {
+        stream?: boolean;
+        prompt?: string;
+        tools?: any[];
+        [key: string]: any;
+      } = {}
+    ) =>
+      createLLMResponse({
+        signal,
+        ...rest,
         body: {
           model: createMockModelData(),
-          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'long prompt' }],
-          stream: true
+          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: prompt }],
+          ...(tools ? { tools } : {}),
+          stream
         }
       });
 
-      expect(result.finish_reason).toBe('close');
-      expect(result.error).toBeUndefined();
-      expect(result.usage).toEqual({
-        inputTokens: 0,
-        outputTokens: 0,
-        usedUserOpenAIKey: true
-      });
-      expect(mockCountGptMessagesTokens).not.toHaveBeenCalled();
-      expect(mockSaveLLMRequestRecord).not.toHaveBeenCalled();
-    });
+    it.each([
+      {
+        name: 'round 0 create() throws on abort',
+        stream: true,
+        createImpl: (ac: AbortController) => async () => {
+          ac.abort();
+          throw new Error('Request was aborted.');
+        }
+      },
+      {
+        name: 'outer-catch body read aborts with empty usage',
+        stream: false,
+        createImpl: (ac: AbortController) => async () => ({
+          get choices() {
+            ac.abort();
+            throw new Error('Body read aborted.');
+          }
+        })
+      }
+    ])(
+      'returns zero tokens, preserves userKey flag, and skips record persistence when $name',
+      async ({ stream, createImpl }) => {
+        const abortController = new AbortController();
+        mockCompletion(createImpl(abortController), {
+          usedUserOpenAIKey: true,
+          baseUrl: 'https://user.example.com/v1'
+        });
+
+        const result = await callLLM(abortController.signal, {
+          stream,
+          userKey: { key: 'sk-user-owned' }
+        });
+
+        expect(result.finish_reason).toBe('close');
+        expect(result.error).toBeUndefined();
+        expect(result.rawUsage).toBeUndefined();
+        expect(result.usage).toEqual({
+          inputTokens: 0,
+          outputTokens: 0,
+          usedUserOpenAIKey: true
+        });
+        expect(mockCountGptMessagesTokens).not.toHaveBeenCalled();
+        expect(mockSaveLLMRequestRecord).not.toHaveBeenCalled();
+      }
+    );
 
     it('preserves accumulated round-0 output and token usage when continuation round is aborted', async () => {
       const abortController = new AbortController();
       let round = 0;
-      const mockAI = {
-        chat: {
-          completions: {
-            create: vi.fn().mockImplementation(async () => {
-              round += 1;
-              if (round === 1) {
-                return {
-                  choices: [
-                    {
-                      message: { role: 'assistant', content: 'Part 1 ' },
-                      finish_reason: 'length'
-                    }
-                  ],
-                  usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 }
-                };
-              }
-              abortController.abort();
-              throw new Error('Request was aborted.');
-            })
-          }
+      mockCompletion(async () => {
+        round += 1;
+        if (round === 1) {
+          return {
+            choices: [
+              { message: { role: 'assistant', content: 'Part 1 ' }, finish_reason: 'length' }
+            ],
+            usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 }
+          };
         }
-      };
-      mockGetAIApi.mockReturnValue(createMockAIApiResult(mockAI));
-
-      const result = await createLLMResponse({
-        signal: abortController.signal,
-        maxContinuations: 2,
-        body: {
-          model: createMockModelData(),
-          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'continue me' }],
-          stream: false
-        }
+        abortController.abort();
+        throw new Error('Request was aborted.');
       });
+
+      const result = await callLLM(abortController.signal, { maxContinuations: 2 });
 
       expect(result.finish_reason).toBe('close');
       expect(result.answerText).toBe('Part 1 ');
@@ -2571,38 +2600,18 @@ describe('createLLMResponse', () => {
       const abortController = new AbortController();
       mockCheckOutputTextModeration.mockImplementationOnce(async () => {
         abortController.abort();
-        return {
-          isPass: false,
-          blockErrorMessage: MODERATION_BLOCKED_ERROR_MESSAGE
-        };
+        return { isPass: false, blockErrorMessage: MODERATION_BLOCKED_ERROR_MESSAGE };
       });
-      const mockAI = {
-        chat: {
-          completions: {
-            create: vi.fn().mockResolvedValue({
-              choices: [
-                {
-                  message: { role: 'assistant', content: 'sensitive output' },
-                  finish_reason: 'stop'
-                }
-              ],
-              usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 }
-            })
-          }
-        }
-      };
-      mockGetAIApi.mockReturnValue(createMockAIApiResult(mockAI));
+      mockCompletion(async () => ({
+        choices: [
+          { message: { role: 'assistant', content: 'sensitive output' }, finish_reason: 'stop' }
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 }
+      }));
 
-      await expect(
-        createLLMResponse({
-          signal: abortController.signal,
-          body: {
-            model: createMockModelData(),
-            messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'test' }],
-            stream: false
-          }
-        })
-      ).rejects.toThrow(MODERATION_BLOCKED_ERROR_MESSAGE);
+      await expect(callLLM(abortController.signal)).rejects.toThrow(
+        MODERATION_BLOCKED_ERROR_MESSAGE
+      );
     });
 
     it('skips output moderation flush on user abort and keeps only approvedText', async () => {
@@ -2644,25 +2653,12 @@ describe('createLLMResponse', () => {
         yield { choices: [{ delta: { content: 'unapproved-tail' }, finish_reason: null }] };
         yield { choices: [{ delta: { content: 'never-seen' }, finish_reason: null }] };
       }
-      const streamObj = Object.assign(mockChunks(), { controller: streamController });
-      const mockAI = {
-        chat: {
-          completions: {
-            create: vi.fn().mockResolvedValue(streamObj)
-          }
-        }
-      };
-      mockGetAIApi.mockReturnValue(createMockAIApiResult(mockAI));
+      mockCompletion(async () => Object.assign(mockChunks(), { controller: streamController }));
 
       const streamed: string[] = [];
-      const result = await createLLMResponse({
-        signal: abortController.signal,
-        onStreaming: ({ text }) => streamed.push(text),
-        body: {
-          model: createMockModelData(),
-          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'stream' }],
-          stream: true
-        }
+      const result = await callLLM(abortController.signal, {
+        stream: true,
+        onStreaming: ({ text }: { text: string }) => streamed.push(text)
       });
 
       expect(flushMock).not.toHaveBeenCalled();
@@ -2680,78 +2676,21 @@ describe('createLLMResponse', () => {
         abortController.abort();
         return { isPass: false, aborted: true, text: '' } as any;
       });
-      const mockAI = {
-        chat: {
-          completions: {
-            create: vi.fn().mockResolvedValue({
-              choices: [
-                {
-                  message: { role: 'assistant', content: 'unapproved complete text' },
-                  finish_reason: 'stop'
-                }
-              ],
-              usage: { prompt_tokens: 10, completion_tokens: 6, total_tokens: 16 }
-            })
+      mockCompletion(async () => ({
+        choices: [
+          {
+            message: { role: 'assistant', content: 'unapproved complete text' },
+            finish_reason: 'stop'
           }
-        }
-      };
-      mockGetAIApi.mockReturnValue(createMockAIApiResult(mockAI));
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 6, total_tokens: 16 }
+      }));
 
-      const result = await createLLMResponse({
-        signal: abortController.signal,
-        body: {
-          model: createMockModelData(),
-          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'complete' }],
-          stream: false
-        }
-      });
+      const result = await callLLM(abortController.signal);
 
       expect(result.answerText).toBe('');
       expect(result.finish_reason).toBe('close');
       expect(result.error).toBeUndefined();
-    });
-
-    it('treats pre-response outer-catch abort with zero empty usage as unstarted abort', async () => {
-      const abortController = new AbortController();
-      const mockAI = {
-        chat: {
-          completions: {
-            create: vi.fn().mockResolvedValue({
-              get choices() {
-                abortController.abort();
-                throw new Error('Body read aborted.');
-              }
-            })
-          }
-        }
-      };
-      mockGetAIApi.mockReturnValue(
-        createMockAIApiResult(mockAI, {
-          usedUserOpenAIKey: true,
-          baseUrl: 'https://user.example.com/v1'
-        })
-      );
-
-      const result = await createLLMResponse({
-        signal: abortController.signal,
-        userKey: { key: 'sk-user-owned' },
-        body: {
-          model: createMockModelData(),
-          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'outer abort' }],
-          stream: false
-        }
-      });
-
-      expect(result.finish_reason).toBe('close');
-      expect(result.error).toBeUndefined();
-      expect(result.rawUsage).toBeUndefined();
-      expect(result.usage).toEqual({
-        inputTokens: 0,
-        outputTokens: 0,
-        usedUserOpenAIKey: true
-      });
-      expect(mockCountGptMessagesTokens).not.toHaveBeenCalled();
-      expect(mockSaveLLMRequestRecord).not.toHaveBeenCalled();
     });
 
     it('preserves emitted round-0 tool calls and omits rawUsage when stream aborts before usage chunk', async () => {
@@ -2780,32 +2719,13 @@ describe('createLLMResponse', () => {
           ]
         }
       ]);
-      const mockAI = {
-        chat: {
-          completions: {
-            create: vi.fn().mockResolvedValue(mockStream)
-          }
-        }
-      };
-      mockGetAIApi.mockReturnValue(createMockAIApiResult(mockAI));
+      mockCompletion(async () => mockStream);
       mockCountGptMessagesTokens.mockImplementationOnce(async () => {
         abortController.abort();
         throw new Error('Request was aborted.');
       });
 
-      const result = await createLLMResponse({
-        signal: abortController.signal,
-        body: {
-          model: createMockModelData(),
-          messages: [
-            { role: ChatCompletionRequestMessageRoleEnum.User, content: 'tool call abort' }
-          ],
-          tools: [
-            { type: 'function', function: { name: 'search', parameters: { type: 'object' } } }
-          ],
-          stream: true
-        }
-      });
+      const result = await callLLM(abortController.signal, { stream: true, tools: [searchTool] });
 
       expect(result.finish_reason).toBe('close');
       expect(result.error).toBeUndefined();
@@ -2826,45 +2746,27 @@ describe('createLLMResponse', () => {
         abortController.abort();
         return { isPass: false, aborted: true };
       });
-      const mockAI = {
-        chat: {
-          completions: {
-            create: vi.fn().mockResolvedValue({
-              choices: [
+      mockCompletion(async () => ({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
                 {
-                  message: {
-                    role: 'assistant',
-                    content: null,
-                    tool_calls: [
-                      {
-                        id: 'call_mod_abort_1',
-                        type: 'function',
-                        function: { name: 'search', arguments: '{"q":"secret"}' }
-                      }
-                    ]
-                  },
-                  finish_reason: 'tool_calls'
+                  id: 'call_mod_abort_1',
+                  type: 'function',
+                  function: { name: 'search', arguments: '{"q":"secret"}' }
                 }
-              ],
-              usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
-            })
+              ]
+            },
+            finish_reason: 'tool_calls'
           }
-        }
-      };
-      mockGetAIApi.mockReturnValue(createMockAIApiResult(mockAI));
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+      }));
 
-      const result = await createLLMResponse({
-        signal: abortController.signal,
-        onToolCall,
-        body: {
-          model: createMockModelData(),
-          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'search' }],
-          tools: [
-            { type: 'function', function: { name: 'search', parameters: { type: 'object' } } }
-          ],
-          stream: false
-        }
-      });
+      const result = await callLLM(abortController.signal, { onToolCall, tools: [searchTool] });
 
       expect(result.finish_reason).toBe('close');
       expect(result.toolCalls).toEqual([]);

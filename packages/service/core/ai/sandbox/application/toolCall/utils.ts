@@ -29,7 +29,7 @@ export const ensureSandboxAvailableWithSignal = async ({
 }) => {
   throwIfSandboxToolAborted(signal);
   const raced = await raceWithAbortSignal(sandboxInstance.ensureAvailable(), signal);
-  if (raced.aborted || signal?.aborted) {
+  if (raced.aborted) {
     throw new Error(STOPPED_TOOL_RESPONSE_TEXT);
   }
 };

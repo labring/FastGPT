@@ -105,7 +105,6 @@ export class SandboxClient {
         throw error;
       }
       await this.waitForSharedPromiseWithSignal(this.recover(), options?.signal);
-      throwIfAborted(options?.signal);
       return await fn();
     }
   }
@@ -119,7 +118,6 @@ export class SandboxClient {
     if (!options?.skipEnsureAvailable) {
       await this.waitForSharedPromiseWithSignal(this.ensureAvailable(), options?.signal);
     }
-    throwIfAborted(options?.signal);
     return this.retryOnRecoverableError(fn, options);
   }
 
@@ -198,7 +196,6 @@ export class SandboxClient {
 
     const runCommand = async () => {
       await this.waitForSharedPromiseWithSignal(this.prepareWorkDirectory(), options?.signal);
-      throwIfAborted(options?.signal);
       return this.opensandbox.execute(command, {
         timeoutMs: options?.timeout ? options.timeout * 1000 : undefined,
         ...(options?.signal ? { signal: options.signal } : {}),

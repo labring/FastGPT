@@ -139,7 +139,6 @@ ${chunkSummaries}
       userKey,
       teamId,
       signal: stopSignal,
-      isAborted: () => Boolean(stopSignal?.aborted),
       body: {
         model,
         messages: [{ role: 'user', content: prompt }],
@@ -456,7 +455,7 @@ export const dispatchAgentDatasetSearch = async ({
       }
     }
 
-    if (stopSignal?.aborted) {
+    const buildStoppedDatasetResult = () => {
       const billableUsages = usages.filter(
         (item) =>
           (item.inputTokens ?? 0) > 0 || (item.outputTokens ?? 0) > 0 || item.totalPoints > 0
@@ -465,6 +464,10 @@ export const dispatchAgentDatasetSearch = async ({
         response: STOPPED_TOOL_RESPONSE_TEXT,
         ...(billableUsages.length > 0 ? { usages: billableUsages } : {})
       };
+    };
+
+    if (stopSignal?.aborted) {
+      return buildStoppedDatasetResult();
     }
 
     // LLM Pick Chunks (compress search results if too long)
@@ -480,10 +483,7 @@ export const dispatchAgentDatasetSearch = async ({
       stopSignal
     });
     if (stopSignal?.aborted) {
-      return {
-        response: STOPPED_TOOL_RESPONSE_TEXT,
-        ...(usages.length > 0 ? { usages } : {})
-      };
+      return buildStoppedDatasetResult();
     }
     if (pickResults) {
       if (pickResults.ids.length > 0) {

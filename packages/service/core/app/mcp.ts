@@ -11,7 +11,7 @@ import {
   StoreSecretValueTypeSchema,
   type StoreSecretValueType
 } from '@fastgpt/global/common/secret/type';
-import { getAbortError, retryFn, throwIfAborted } from '@fastgpt/global/common/system/utils';
+import { retryFn, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { migrateSecretValueToCurrent } from '@fastgpt/global/core/workflow/migration/secret';
@@ -852,9 +852,7 @@ export class MCPClient {
     closeConnection?: boolean;
     signal?: AbortSignal;
   }): Promise<any> {
-    if (signal?.aborted) {
-      return Promise.reject(getAbortError(signal));
-    }
+    throwIfAborted(signal);
 
     const onAbort = () => {
       void this.closeConnection();

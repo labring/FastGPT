@@ -5,8 +5,7 @@ import {
 } from '@fastgpt/global/core/ai/constants';
 import type {
   ChatCompletionMessageParam,
-  ChatCompletionTool,
-  ChatCompletionToolMessageContentPart
+  ChatCompletionTool
 } from '@fastgpt/global/core/ai/llm/type';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import {
@@ -1063,95 +1062,75 @@ describe('runFastAgentMainLoop', () => {
     );
   });
 
-  it('detaches a hung leaf tool after leafStopGraceMs on stopSignal abort and pairs tool_call_id', async () => {
-    const stopController = new AbortController();
-    const neverResolves = new Promise<never>(() => {});
-    mockCreateLLMResponseQueue(createLLMResponseMock, [
-      toolCall({
-        id: 'call_hung_tool',
-        name: 'search',
-        args: { q: 'slow' }
-      }),
-      text({
-        requestId: 'req_should_not_run',
-        content: 'should not continue after stop'
-      })
-    ]);
+  it.each([
+    {
+      name: 'detaches a hung leaf tool after leafStopGraceMs on stopSignal abort and pairs tool_call_id',
+      callId: 'call_hung_tool',
+      responses: [
+        toolCall({ id: 'call_hung_tool', name: 'search', args: { q: 'slow' } }),
+        text({ requestId: 'req_should_not_run', content: 'should not continue after stop' })
+      ],
+      leafStopGraceMs: 25,
+      executeTool: (ac: AbortController) => async () => {
+        ac.abort(new Error('Chat stopped'));
+        return new Promise<never>(() => {});
+      },
+      expectedContent: STOPPED_TOOL_RESPONSE_TEXT,
+      unexpectedContent: undefined as string | undefined
+    },
+    {
+      name: 'preserves moderation replacement in tool response when tool hits moderation while stopping',
+      callId: 'call_fast_mod_stop',
+      responses: [toolCall({ id: 'call_fast_mod_stop', name: 'search', args: { q: 'sensitive' } })],
+      leafStopGraceMs: undefined,
+      executeTool: (ac: AbortController) => async () => {
+        ac.abort(new Error('Chat stopped'));
+        throw new UserError(MODERATION_BLOCKED_ERROR_MESSAGE);
+      },
+      expectedContent: MODERATION_BLOCKED_REPLACE_TEXT,
+      unexpectedContent: STOPPED_TOOL_RESPONSE_TEXT
+    }
+  ])(
+    '$name',
+    async ({
+      callId,
+      responses,
+      leafStopGraceMs,
+      executeTool,
+      expectedContent,
+      unexpectedContent
+    }) => {
+      const stopController = new AbortController();
+      mockCreateLLMResponseQueue(createLLMResponseMock, responses);
 
-    const result = await runFastAgentMainLoop({
-      runtime: createRuntime({
-        stopSignal: stopController.signal,
-        checkIsStopping: () => stopController.signal.aborted,
-        leafStopGraceMs: 25,
-        executeTool: vi.fn(async () => {
-          stopController.abort(new Error('Chat stopped'));
-          return neverResolves;
+      const result = await runFastAgentMainLoop({
+        runtime: createRuntime({
+          stopSignal: stopController.signal,
+          checkIsStopping: () => stopController.signal.aborted,
+          ...(leafStopGraceMs !== undefined ? { leafStopGraceMs } : {}),
+          executeTool: vi.fn(executeTool(stopController))
+        }),
+        input: {
+          messages: [{ role: ChatCompletionRequestMessageRoleEnum.User, content: 'search' }]
+        }
+      });
+
+      expect(result.status).toBe('aborted');
+      expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
+      expect(result.completeMessages).toContainEqual(
+        expect.objectContaining({
+          role: ChatCompletionRequestMessageRoleEnum.Tool,
+          tool_call_id: callId,
+          content: expectedContent
         })
-      }),
-      input: {
-        messages: [
-          {
-            role: ChatCompletionRequestMessageRoleEnum.User,
-            content: 'run slow tool'
-          }
-        ]
+      );
+      if (unexpectedContent) {
+        expect(result.completeMessages).not.toContainEqual(
+          expect.objectContaining({ content: unexpectedContent })
+        );
       }
-    });
-
-    expect(result.status).toBe('aborted');
-    expect(createLLMResponseMock).toHaveBeenCalledTimes(1);
-    expect(result.completeMessages).toContainEqual(
-      expect.objectContaining({
-        role: ChatCompletionRequestMessageRoleEnum.Tool,
-        tool_call_id: 'call_hung_tool',
-        content: STOPPED_TOOL_RESPONSE_TEXT
-      })
-    );
-  });
-
-  it('preserves moderation replacement in tool response when tool hits moderation while stopping', async () => {
-    const stopController = new AbortController();
-    mockCreateLLMResponseQueue(createLLMResponseMock, [
-      toolCall({
-        id: 'call_fast_mod_stop',
-        name: 'search',
-        args: { q: 'sensitive' }
-      })
-    ]);
-
-    const result = await runFastAgentMainLoop({
-      runtime: createRuntime({
-        stopSignal: stopController.signal,
-        checkIsStopping: () => stopController.signal.aborted,
-        executeTool: vi.fn(async () => {
-          stopController.abort(new Error('Chat stopped'));
-          throw new UserError(MODERATION_BLOCKED_ERROR_MESSAGE);
-        })
-      }),
-      input: {
-        messages: [
-          {
-            role: ChatCompletionRequestMessageRoleEnum.User,
-            content: 'search'
-          }
-        ]
-      }
-    });
-
-    expect(result.status).toBe('aborted');
-    expect(result.completeMessages).toContainEqual(
-      expect.objectContaining({
-        role: ChatCompletionRequestMessageRoleEnum.Tool,
-        tool_call_id: 'call_fast_mod_stop',
-        content: MODERATION_BLOCKED_REPLACE_TEXT
-      })
-    );
-    expect(result.completeMessages).not.toContainEqual(
-      expect.objectContaining({
-        content: STOPPED_TOOL_RESPONSE_TEXT
-      })
-    );
-  });
+    }
+  );
 
   it('clears interactive error and suppresses tool_interactive when stopping during interactive resume', async () => {
     const stopController = new AbortController();

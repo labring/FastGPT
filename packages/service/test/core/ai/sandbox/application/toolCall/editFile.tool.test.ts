@@ -4,10 +4,7 @@ import { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runt
 import type { PreparedSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
 import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
 import { sandboxEditFileTool } from '@fastgpt/service/core/ai/sandbox/application/toolCall/editFile.tool';
-import {
-  raceWithLeafStopGrace,
-  STOPPED_TOOL_RESPONSE_TEXT
-} from '@fastgpt/service/common/system/abort';
+import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/common/system/abort';
 import { createToolRunner } from '@fastgpt/service/core/ai/sandbox/application/toolCall/type';
 import { SANDBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/type';
 
@@ -49,7 +46,7 @@ describe('sandboxEditFileTool', () => {
     ]);
   });
 
-  it('does not invoke opensandbox.replaceContent when aborted during runWithRecovery and resumed after stop grace', async () => {
+  it('does not invoke opensandbox.replaceContent when aborted during runWithRecovery', async () => {
     const sandbox = createSandboxInstance();
     const ensureDeferred = Promise.withResolvers<void>();
     sandbox.runWithRecovery.mockImplementationOnce(async (fn: () => Promise<unknown>) => {
@@ -58,37 +55,18 @@ describe('sandboxEditFileTool', () => {
     });
     const controller = new AbortController();
 
-    const toolRacePromise = raceWithLeafStopGrace({
-      task: () =>
-        createToolRunner(sandboxEditFileTool)({
-          sandboxInstance: sandbox,
-          input: {
-            entries: [{ path: '/workspace/a.txt', oldContent: 'old', newContent: 'new' }]
-          },
-          signal: controller.signal
-        }),
-      stopSignal: controller.signal,
-      graceMs: 20
+    const runPromise = createToolRunner(sandboxEditFileTool)({
+      sandboxInstance: sandbox,
+      input: { entries: [{ path: '/workspace/a.txt', oldContent: 'old', newContent: 'new' }] },
+      signal: controller.signal
     });
 
     await vi.waitFor(() => expect(sandbox.runWithRecovery).toHaveBeenCalledTimes(1));
     controller.abort();
-    await expect(toolRacePromise).resolves.toEqual({ status: 'detached' });
-
     ensureDeferred.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(sandbox.opensandbox.replaceContent).not.toHaveBeenCalled();
 
-    await expect(
-      sandboxEditFileTool.execute({
-        sandboxInstance: sandbox,
-        params: {
-          entries: [{ path: '/workspace/a.txt', oldContent: 'old', newContent: 'new' }]
-        },
-        signal: controller.signal
-      })
-    ).rejects.toThrow(STOPPED_TOOL_RESPONSE_TEXT);
+    await expect(runPromise).rejects.toThrow(STOPPED_TOOL_RESPONSE_TEXT);
+    expect(sandbox.opensandbox.replaceContent).not.toHaveBeenCalled();
   });
 
   it.each([

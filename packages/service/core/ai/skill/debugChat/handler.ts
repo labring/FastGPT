@@ -42,7 +42,7 @@ import {
   updateInteractiveChat
 } from '../../../chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '../../../chat/utils/prepare';
-import { createGenerationLeaseReleaser } from '../../../chat/generationLease';
+import { finalizeChatStreamResponse } from '../../../chat/generationLease';
 import { dispatchWorkFlow } from '../../../workflow/dispatch';
 import type { AgentSandboxPrepareAction } from '../../../workflow/dispatch/ai/agent/sub/sandbox';
 import { prepareWorkflowFileQuery } from '../../../workflow/utils/fileLimits';
@@ -108,9 +108,6 @@ export async function runSkillDebugChat({
     responseChatItemId: '',
     finalized: false
   };
-  const releaseGenerationLeaseOnce = createGenerationLeaseReleaser(
-    () => roundState.preparedRound?.releaseGenerationLease
-  );
 
   try {
     const {
@@ -389,12 +386,11 @@ export async function runSkillDebugChat({
 
     streamResponseContext.writeStreamError(err);
   } finally {
-    try {
-      // runner 统一等待缓存收尾，HTTP 响应仍由调用方关闭。
-      await streamResponseContext?.flushResume();
-    } finally {
-      await releaseGenerationLeaseOnce();
-    }
+    // runner 统一等待缓存收尾并释放租约，HTTP 响应仍由调用方关闭。
+    await finalizeChatStreamResponse({
+      flushResume: () => streamResponseContext?.flushResume(),
+      releaseGenerationLease: () => roundState.preparedRound?.releaseGenerationLease?.()
+    });
   }
 }
 

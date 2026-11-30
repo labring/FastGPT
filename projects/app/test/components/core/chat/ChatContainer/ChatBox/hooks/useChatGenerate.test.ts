@@ -15,7 +15,6 @@ import {
   createCapturedStopHandlers,
   requestStopAndAbortClient
 } from '@/components/core/chat/ChatContainer/ChatBox/utils/stop';
-import { safeAbortController } from '@/components/core/chat/ChatContainer/ChatBox/utils/generate';
 import { getInteractiveByHistories } from '@/components/core/chat/ChatContainer/ChatBox/utils/interactive';
 import ChatInput from '@/components/core/chat/ChatContainer/ChatBox/Input/ChatInput';
 import { ChatTypeEnum } from '@/components/core/chat/ChatContainer/ChatBox/constants';
@@ -1178,7 +1177,6 @@ describe('useChatGenerate.sendPrompt', () => {
   });
 
   it('does not abort or settle switched generating chat B when chat A stop settles after switching', async () => {
-    const streamADeferred = Promise.withResolvers<void>();
     let controllerB: AbortController | undefined;
     mocks.start.mockImplementationOnce(
       ({ controller }: { controller: AbortController }) =>
@@ -1186,7 +1184,6 @@ describe('useChatGenerate.sendPrompt', () => {
           controller.signal.addEventListener(
             'abort',
             () => {
-              streamADeferred.resolve();
               resolve({ responseText: '' });
             },
             { once: true }
@@ -1208,8 +1205,7 @@ describe('useChatGenerate.sendPrompt', () => {
     const resumeTarget = resumeHook.getActiveResumeStopTarget();
     const { waitForStreamSettle, abortClientRequest } = createCapturedStopHandlers({
       controllers: [...generateTarget.controllers, resumeTarget.controller],
-      streamPromises: [generateTarget.streamPromise, resumeTarget.streamPromise],
-      abortController: safeAbortController
+      streamPromises: [generateTarget.streamPromise, resumeTarget.streamPromise]
     });
     const stopConfirmation = Promise.withResolvers<void>();
     const stopPromise = requestStopAndAbortClient({

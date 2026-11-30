@@ -1,3 +1,5 @@
+import { safeAbortController } from './generate';
+
 export const STOP_STREAM_SETTLE_TIMEOUT_MS = 4000;
 
 type StopTargetSnapshot = {
@@ -22,9 +24,9 @@ type RequestStopAndAbortClientParams = {
 export const createCapturedStopHandlers = ({
   controllers,
   streamPromises,
-  abortController
+  abortController = safeAbortController
 }: StopTargetSnapshot & {
-  abortController: (controller: AbortController | undefined, reason: Error) => void;
+  abortController?: (controller: AbortController | undefined, reason: Error) => void;
 }) => {
   const capturedControllers = controllers.filter(Boolean);
   const capturedPromises = streamPromises.filter((promise): promise is Promise<void> =>

@@ -31,7 +31,10 @@ import {
   updateInteractiveChat
 } from '@fastgpt/service/core/chat/saveChat';
 import { preChatRound, type PreChatRoundResult } from '@fastgpt/service/core/chat/utils/prepare';
-import { createGenerationLeaseReleaser } from '@fastgpt/service/core/chat/generationLease';
+import {
+  createGenerationLeaseReleaser,
+  finalizeChatStreamResponse
+} from '@fastgpt/service/core/chat/generationLease';
 import { createGeneratedChatTitleSender } from '@fastgpt/service/core/chat/title';
 import { authOutLinkChatStart } from '@fastgpt/service/support/permission/publish/authChat';
 import { recordAppUsage } from '@fastgpt/service/core/app/record/utils';
@@ -81,7 +84,7 @@ import {
   shouldRetainWorkflowNodeResponses
 } from '@/service/core/workflow/nodeResponse';
 import { formatCompletionResponseContent } from '@/service/core/chat/utils';
-import { writeStoppedChatCompletionResponse } from '@/service/core/chat/stoppedResponse';
+import { writeStoppedChatCompletionResponse } from '@fastgpt/service/core/chat/stoppedResponse';
 import {
   createModerationFilteredWorkflowResponse,
   createWorkflowStreamResponseContext,
@@ -349,7 +352,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     roundState.responseChatItemId = finalResponseChatItemId;
 
     if (preparedRound.stopped) {
-      streamResponseContext = await writeStoppedChatCompletionResponse({
+      await writeStoppedChatCompletionResponse({
         req,
         res,
         stream,
@@ -619,20 +622,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       });
     }
   } finally {
-    try {
-      try {
-        if (stream) {
-          // 失败状态写入再次报错时，也必须等待续流缓存收尾并释放生成租约后再关闭响应。
-          await streamResponseContext?.flushResume();
-        }
-      } finally {
-        await releaseGenerationLeaseOnce();
-      }
-    } finally {
-      if (stream) {
-        res.end();
-      }
-    }
+    // 失败状态写入再次报错时，也必须等待续流缓存收尾并释放生成租约后再关闭响应。
+    await finalizeChatStreamResponse({
+      stream,
+      flushResume: () => streamResponseContext?.flushResume(),
+      releaseGenerationLease: releaseGenerationLeaseOnce,
+      res
+    });
   }
 }
 export default NextAPI(handler);
