@@ -493,6 +493,120 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
           .lean();
         expect(preservedBadRow?.count).toBe('bad');
         expect(preservedBadRow?.createTime).toEqual(expiredCorruptTime);
+
+        // 数组形态与非有限数值损坏记录（过期/活跃）在非事务与事务 tryIncrement 下均不得被原子重置或递增，原值与原时间必须保持不变
+        const corruptWriteProtectionCases: Array<{
+          label: string;
+          type: string;
+          key: string;
+          count: unknown;
+          createTime: unknown;
+        }> = [
+          {
+            label: 'expired array count [1]',
+            type: 'notice:expiredArrayCount',
+            key: 'team-corrupt-array-1',
+            count: [1],
+            createTime: expiredCorruptTime
+          },
+          {
+            label: 'expired array createTime [expiredDate]',
+            type: 'notice:expiredArrayDate',
+            key: 'team-corrupt-array-2',
+            count: 1,
+            createTime: [expiredCorruptTime]
+          },
+          {
+            label: 'active array createTime [baseNow]',
+            type: 'notice:activeArrayDate',
+            key: 'team-corrupt-array-3',
+            count: 1,
+            createTime: [baseNow]
+          },
+          {
+            label: 'active array count [1]',
+            type: 'notice:activeArrayCount',
+            key: 'team-corrupt-array-4',
+            count: [1],
+            createTime: baseNow
+          },
+          {
+            label: 'expired NaN count',
+            type: 'notice:expiredNanCount',
+            key: 'team-corrupt-nan',
+            count: Number.NaN,
+            createTime: expiredCorruptTime
+          },
+          {
+            label: 'active Infinity count',
+            type: 'notice:activeInfCount',
+            key: 'team-corrupt-inf',
+            count: Number.POSITIVE_INFINITY,
+            createTime: baseNow
+          }
+        ];
+
+        for (const testCase of corruptWriteProtectionCases) {
+          const rowId = createEntityId();
+          await ctx.insertRawRow({
+            table: CountLimitCollectionName,
+            row: {
+              _id: new Types.ObjectId(rowId),
+              type: testCase.type,
+              key: testCase.key,
+              count: testCase.count,
+              createTime: testCase.createTime
+            }
+          });
+
+          await expect(repo.findById({ id: rowId }), testCase.label).rejects.toBeInstanceOf(
+            DbRecordCorruptedError
+          );
+          await expect(
+            repo.findByTypeAndKey({ type: testCase.type, key: testCase.key }),
+            testCase.label
+          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+          await expect(
+            repo.tryIncrement({
+              data: {
+                type: testCase.type,
+                key: testCase.key,
+                delta: 1,
+                maxCount: 3,
+                now: baseNow,
+                expiredBefore
+              }
+            }),
+            `${testCase.label} (non-tx)`
+          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+          await expect(
+            runInTransaction((tx) =>
+              repo.tryIncrement({
+                data: {
+                  type: testCase.type,
+                  key: testCase.key,
+                  delta: 1,
+                  maxCount: 3,
+                  now: baseNow,
+                  expiredBefore
+                },
+                tx
+              })
+            ),
+            `${testCase.label} (tx)`
+          ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+          const rawPreserved = await boundModel.collection.findOne({
+            _id: new Types.ObjectId(rowId)
+          });
+          expect(rawPreserved, testCase.label).not.toBeNull();
+          if (typeof testCase.count === 'number' && Number.isNaN(testCase.count)) {
+            expect(Number.isNaN(rawPreserved?.count), testCase.label).toBe(true);
+          } else {
+            expect(rawPreserved?.count, testCase.label).toEqual(testCase.count);
+          }
+          expect(rawPreserved?.createTime, testCase.label).toEqual(testCase.createTime);
+        }
       });
 
       it('enforces maxCount rejection and 30d inline sliding-window reset while preserving _id', async () => {
@@ -923,8 +1037,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         let injectedFirstWrite = false;
         const findOneSpy = vi.spyOn(boundModel, 'findOne').mockImplementation((...args) => {
           const query = originalFindOne(...args);
-          const filter = args[0] as Record<string, unknown> | undefined;
-          if (!injectedFirstWrite && filter?.key === 'team-ordinary-race') {
+          if (!injectedFirstWrite && isRecord(args[0]) && args[0].key === 'team-ordinary-race') {
             injectedFirstWrite = true;
             const originalLean = query.lean.bind(query);
             query.lean = (async (...leanArgs: Parameters<typeof query.lean>) => {

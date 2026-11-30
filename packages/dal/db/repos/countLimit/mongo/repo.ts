@@ -29,11 +29,18 @@ const COUNT_LIMIT_PROJECTION = {
   createTime: 1
 } as const;
 
-const VALID_FINITE_COUNT_FILTER = {
-  $type: 'number',
-  $gte: -Number.MAX_VALUE,
-  $lte: Number.MAX_VALUE
-} as const;
+/**
+ * 使用聚合表达式 `$type` 严格校验标量字段自身类型，防止 MongoDB 查询级 `$type` 穿透数组元素
+ * （如 `count: [1]`、`createTime: [Date]`）导致损坏记录被原子重置或递增改写。
+ */
+const VALID_SCALAR_COUNT_LIMIT_EXPR = [
+  { $eq: [{ $type: '$type' }, 'string'] },
+  { $eq: [{ $type: '$key' }, 'string'] },
+  { $eq: [{ $type: '$createTime' }, 'date'] },
+  { $in: [{ $type: '$count' }, ['double', 'int', 'long']] },
+  { $gte: ['$count', -Number.MAX_VALUE] },
+  { $lte: ['$count', Number.MAX_VALUE] }
+] as const;
 
 type ParsedTryIncrementInput = z.output<typeof TryIncrementCountLimitWriteSchema>;
 
@@ -184,9 +191,13 @@ export class MongoCountLimitRepository
         {
           type: parsed.type,
           key: parsed.key,
-          // 仅重置符合类型契约的合法记录；坏数据（字符串日期/非有限计数）交由后续 parseRow 报错并保留现场。
-          createTime: { $type: 'date', $lte: parsed.expiredBefore },
-          count: VALID_FINITE_COUNT_FILTER
+          // 仅重置符合标量类型契约的合法记录；数组形态、字符串日期、非有限计数等坏数据交由后续 parseRow 报错并保留现场。
+          $expr: {
+            $and: [
+              ...VALID_SCALAR_COUNT_LIMIT_EXPR,
+              { $lte: ['$createTime', parsed.expiredBefore] }
+            ]
+          }
         },
         {
           $set: {
@@ -217,8 +228,13 @@ export class MongoCountLimitRepository
         {
           type: parsed.type,
           key: parsed.key,
-          createTime: { $type: 'date', $gt: parsed.expiredBefore },
-          count: { $type: 'number', $gte: -Number.MAX_VALUE, $lt: parsed.maxCount }
+          $expr: {
+            $and: [
+              ...VALID_SCALAR_COUNT_LIMIT_EXPR,
+              { $gt: ['$createTime', parsed.expiredBefore] },
+              { $lt: ['$count', parsed.maxCount] }
+            ]
+          }
         },
         {
           $inc: { count: parsed.delta }
