@@ -5,7 +5,7 @@ import { IncomingMessage } from 'node:http';
 import { Socket } from 'node:net';
 import { PassThrough } from 'node:stream';
 import { finished } from 'node:stream/promises';
-import { MongoTTSBuffer } from '@fastgpt/service/common/buffer/tts/schema';
+import { ttsBufferService } from '@fastgpt/service/common/buffer/tts/service';
 
 vi.unmock('@fastgpt/service/common/logger');
 
@@ -53,6 +53,7 @@ describe('getSpeech model resource permission', () => {
     mocks.authTargetModelResource.mockRejectedValue(ERROR_ENUM.unAuthModel);
     mocks.getTTSModelData.mockReturnValue({
       modelId: 'model-id',
+      model: 'tts-1',
       config: { voices: [{ label: 'Voice', value: 'voice-id' }] }
     });
   });
@@ -130,10 +131,17 @@ describe('getSpeech model resource permission', () => {
       );
       mocks.jsonRes.mockImplementation(jsonRes);
       mocks.authTargetModelResource.mockResolvedValue(undefined);
-      const cached = { buffer: { buffer: new TextEncoder().encode('cached-audio').buffer } };
+      const cached = Buffer.from('cached-audio');
       const findBuffer = vi
-        .spyOn(MongoTTSBuffer, 'findOne')
+        .spyOn(ttsBufferService, 'getAudioBuffer')
         .mockResolvedValue(scenario === 'cached' ? cached : null);
+      const saveBuffer = vi.spyOn(ttsBufferService, 'saveAudioBuffer').mockResolvedValue({
+        _id: '65f000000000000000000099',
+        bufferId: 'tts-1-voice-id',
+        text: JSON.stringify({ text: 'hello', speed: 1.25 }),
+        buffer: Buffer.from('audio-startaudio-end'),
+        createTime: new Date()
+      });
       const headers = new Map<string, unknown>();
       const chunks: Buffer[] = [];
       const res = Object.assign(new PassThrough(), {
@@ -164,16 +172,17 @@ describe('getSpeech model resource permission', () => {
         query: {},
         body: {
           appId: '65f000000000000000000071',
-          ttsConfig: { type: 'model', modelId: 'model-id', voice: 'voice-id' },
+          ttsConfig: { type: 'model', modelId: 'model-id', voice: 'voice-id', speed: 1.25 },
           input: 'hello'
         }
       });
       onTestFinished(() => {
         findBuffer.mockRestore();
+        saveBuffer.mockRestore();
         res.destroy();
         req.socket.destroy();
       });
-      mocks.text2Speech.mockImplementation(async ({ onError }) => {
+      mocks.text2Speech.mockImplementation(async ({ onSuccess, onError, model }) => {
         // 首包延后到入口已返回之后，验证只设置响应类型也不会触发默认 JSON。
         setImmediate(() => {
           if (scenario === 'error-before-audio') {
@@ -182,8 +191,15 @@ describe('getSpeech model resource permission', () => {
           }
           res.write('audio-start');
           setImmediate(() => {
-            if (scenario === 'error-after-audio') onError(new Error('TTS stream failed'));
-            else res.end('audio-end');
+            if (scenario === 'error-after-audio') {
+              onError(new Error('TTS stream failed'));
+            } else {
+              void Promise.resolve(
+                onSuccess({ model, buffer: Buffer.from('audio-startaudio-end') })
+              ).finally(() => {
+                res.end('audio-end');
+              });
+            }
           });
         });
       });
@@ -214,7 +230,23 @@ describe('getSpeech model resource permission', () => {
           expect(mocks.jsonRes).not.toHaveBeenCalled();
         }
       }
-      if (scenario === 'cached') expect(mocks.text2Speech).not.toHaveBeenCalled();
+      expect(findBuffer).toHaveBeenCalledWith({
+        bufferId: 'tts-1-voice-id',
+        text: JSON.stringify({ text: 'hello', speed: 1.25 })
+      });
+      if (scenario === 'cached') {
+        expect(mocks.text2Speech).not.toHaveBeenCalled();
+      }
+      if (scenario === 'stream') {
+        expect(saveBuffer).toHaveBeenCalledTimes(1);
+        expect(saveBuffer).toHaveBeenCalledWith({
+          bufferId: 'tts-1-voice-id',
+          text: JSON.stringify({ text: 'hello', speed: 1.25 }),
+          buffer: Buffer.from('audio-startaudio-end')
+        });
+      } else {
+        expect(saveBuffer).not.toHaveBeenCalled();
+      }
     }
   );
 });
