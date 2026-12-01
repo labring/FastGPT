@@ -50,6 +50,6 @@
 ## 5. Gradle 构建与 Maven Central 发布指南
 
 - 构建脚本：[`sdk/java/build.gradle.kts`](../../sdk/java/build.gradle.kts) 集成 `com.vanniktech.maven.publish` (`0.30.0`)，`SonatypeHost.CENTRAL_PORTAL`（`automaticRelease = true`）+ `signAllPublications()`（无签名环境自动降级允许 `publishToMavenLocal`）。
-- GitHub Actions 发布 Workflow（[`.github/workflows/publish-java-sdk.yml`](../../.github/workflows/publish-java-sdk.yml)）：
-  1. 触发条件：`tags: ["sdk-java-v*"]` 与 `workflow_dispatch`。
+- GitHub Actions 发布 Workflow（[`.github/workflows/publish-sdks.yml`](../../.github/workflows/publish-sdks.yml) 的 `java` job）：
+  1. 触发条件：`tags: ["sdk-java-v*"]` 与 `workflow_dispatch`（`target=java|all`）。
   2. 步骤：`actions/setup-java@v4`（Temurin JDK 17 + Gradle cache）、校验 `gradle.properties` 与 `FastGPTVersion.java` 版本一致性、运行 `./gradlew --no-daemon clean check javadoc`、在配置了 `ORG_GRADLE_PROJECT_mavenCentralUsername`、`ORG_GRADLE_PROJECT_mavenCentralPassword`、`ORG_GRADLE_PROJECT_signingInMemoryKey`、`ORG_GRADLE_PROJECT_signingInMemoryKeyPassword` 后执行 `./gradlew --no-daemon publishAllPublicationsToMavenCentralRepository`。
