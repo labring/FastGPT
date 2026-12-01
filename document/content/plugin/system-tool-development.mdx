@@ -443,7 +443,7 @@ FastGPT 工作流和智能体在循环节点或网络波动时可能对同一工
 
 <Alert context="info">
 
-- 模型反向调用要求 `@fastgpt-plugin/sdk-factory` 及对应 FastGPT / FastGPT Plugin 服务端支持 `model:invoke` 能力。
+- 模型反向调用当前需使用已发布的支持版本：`@fastgpt-plugin/sdk-factory@1.2.0-beta.4` 与 `@fastgpt-plugin/cli@0.2.2-beta.1`（npm 默认 `latest` 版本尚未包含 `Model`、`createModelClient()` 及远程 `chatCompletion` 联调支持；远程联调请执行 `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`），并确认测试环境的 FastGPT 主服务与 FastGPT Plugin 服务均已包含 `model:invoke` 能力。
 - 工具入参仅支持**单个模型**传入（使用 SDK 导出的 `Model` 常量，生成 `format: 'modelId'`），FastGPT 在工作流工具节点与 Agent 工具配置弹窗中自动渲染模型选择器，并禁止 Agent 运行时自行编造或覆盖模型参数。
 - 当前仅开放 `chat.completions` 对话补全接口（覆盖 LLM / VLM），且 `model` 参数必须传入 FastGPT 传入的 `modelId`，禁止直接传入原始上游模型名。
 
@@ -545,8 +545,8 @@ export default defineTool({
 关键说明：
 
 - **权限声明**：必须在 `manifest.permission` 中声明 `'model:invoke'`，否则在插件宿主与 FastGPT 服务端均会被拦截。
-- **模型选择与防越权**：使用 `Model` 定义的字段会在工作流与 Agent 配置界面渲染为模型下拉框；FastGPT 服务端会校验当前团队与发布资源快照对该 `modelId` 的可用性。
-- **透明计费**：反向模型调用消耗的 Token 与积分由 FastGPT 服务端按平台计费规则实时记入当前对话账单（独立明细条目，标注调用工具与模型），插件代码无需也不能访问 `usageId` 或处理扣费逻辑。
+- **模型选择与权限校验**：使用 `Model` 定义的字段会在工作流与 Agent 配置界面渲染为模型下拉框。FastGPT 服务端先校验该 `modelId` 存在、已启用且归属当前团队：若命中当前工作流发布资源快照的预授权集合，则直接沿用发布者授权；未命中时，按当前运行成员校验模型 `use` 权限，并对所有调用统一执行团队 AI 积分余额检查。
+- **透明计费**：反向模型调用消耗的 Token 与积分由 FastGPT 服务端按平台计费规则实时记入当前对话/工作流账单（独立明细条目，标注调用工具与模型）；无 `usageId` 且非调试来源时自动创建独立插件账单，无 `usageId` 的纯调试调用不产生账单。插件代码无需也不能访问 `usageId` 或处理扣费逻辑。
 
 ## 7. 调试、打包与发布流程
 

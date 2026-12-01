@@ -47,7 +47,7 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 本地 debug 的边界：
 
 - `ctx.invoke.uploadFile()` 使用本地虚拟实现，默认输出到 `.fastgpt-plugin-debug/uploads`。
-- `ctx.invoke.createModelClient()` 等需要真实平台模型鉴权与计费的宿主能力**不在本地模拟环境提供虚拟实现**（直接调用会提示不支持）；验证模型反向调用时，请使用下方的 **FastGPT 远程联调**（`cli dev`）连接测试环境。
+- `ctx.invoke.createModelClient()` 等需要真实平台模型鉴权与计费的宿主能力**不在本地模拟环境提供虚拟实现**（直接调用会提示不支持）；验证模型反向调用时，请使用下方的 **FastGPT 远程联调**（当前请指定支持版本 `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`）连接包含该能力的测试环境。注意：无 `usageId` 的纯调试调用不会产生账单，如需验证计费入账，请通过带用量记录的工作流/对话路径触发或打包安装插件后验证。
 - 本地 debug 用于快速验证插件逻辑和 schema。
 - 本地 debug 不模拟生产子进程池、真实 Node.js IPC、网络环境、服务端超时和队列调度。
 - 上架官方插件前仍需在测试环境中手动安装插件并完成端到端测试。
@@ -80,6 +80,12 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 
 ```bash
 pnpx @fastgpt-plugin/cli dev
+```
+
+如果插件使用了模型反向调用（`model:invoke`），当前请使用支持该能力的 CLI 版本（并确认测试环境的 FastGPT 主服务与 Plugin 服务已包含该能力）：
+
+```bash
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev
 ```
 
 启动后，将 FastGPT 页面复制的调试链接粘贴到 TUI 中。CLI 会用链接中的 connection key 换取短期 WSS connect token，并把本地插件挂载到 FastGPT 的调试通道。

@@ -443,7 +443,7 @@ When a tool needs to call a FastGPT-configured LLM during execution (for summari
 
 <Alert context="info">
 
-- Reverse model invocation requires a compatible version of `@fastgpt-plugin/sdk-factory` along with FastGPT and FastGPT Plugin services that support `model:invoke`.
+- Reverse model invocation currently requires `@fastgpt-plugin/sdk-factory@1.2.0-beta.4` and `@fastgpt-plugin/cli@0.2.2-beta.1` (the default npm `latest` releases do not yet include `Model`, `createModelClient()`, or remote `chatCompletion` debugging; run `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev` for remote debugging), along with FastGPT main and FastGPT Plugin test services that include `model:invoke` support.
 - Tool inputs support a **single model** parameter declared with the exported `Model` schema constant (`format: 'modelId'`). FastGPT automatically renders a model selector in Workflow tool nodes and Agent tool settings, and prevents Agents from fabricating or overriding the model parameter at runtime.
 - Currently only `chat.completions` (covering LLMs and VLMs) is exposed. Pass the `modelId` provided by FastGPT in the `model` field; raw upstream model names are rejected.
 
@@ -545,8 +545,8 @@ export default defineTool({
 Key notes:
 
 - **Permission declaration**: You must declare `'model:invoke'` in `manifest.permission`; otherwise both the plugin host and the FastGPT server block the call.
-- **Model selection and authorization**: Fields typed with `Model` render as model selectors in Workflows and Agents. FastGPT verifies that the `modelId` is active for the current team and allowed by the published resource snapshot.
-- **Transparent billing**: Token usage and AI points from reverse model calls are billed in real time to the active conversation usage record as separate line items attributed to the calling tool and model. Plugin handlers never access `usageId` or manage billing directly.
+- **Model selection and authorization**: Fields typed with `Model` render as model selectors in Workflows and Agents. FastGPT first verifies that the `modelId` exists, is active, and belongs to the current team. If the model matches the active workflow's published resource snapshot, it inherits the publisher's authorization; otherwise FastGPT checks the running member's model `use` permission. Team AI points balance is checked for all resolved calls.
+- **Transparent billing**: Token usage and AI points from reverse model calls are billed in real time to the active conversation or workflow usage record (`usageId`) as separate line items attributed to the calling tool and model. When no `usageId` is present, standalone plugin billing records are created only for non-debug invocations—pure debug calls without a `usageId` return model responses without creating a billing record. Plugin handlers never access `usageId` or manage billing directly.
 
 ## 7. Debugging, Packaging, And Publishing Workflow
 

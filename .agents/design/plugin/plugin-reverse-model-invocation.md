@@ -71,7 +71,6 @@ sequenceDiagram
 export const PluginPermissionEnumSchema = z.enum([
   'userInfo:read',
   'teamInfo:read',
-  'model:read',
   'model:invoke', // 新增模型反向调用权限
   'dataset:read',
   'file-upload:allow'
@@ -225,14 +224,14 @@ export const InvokeMethodEnumSchema = z.enum([
    服务端通过 `InvokeProcessor.getInstanceFromToken(token)` 校验并解密 JWT，必须通过 `assertPermission(PluginPermissionEnum['model:invoke'])` 校验。
 2. **模型合法性与可用性检查（第三道防线）**：
    - 入参 `model` 通过 `EntityIdStringSchema` 归一化为小写 24 位十六进制 ID，原始模型名等非实体 ID 在入参边界直接返回 HTTP 400 `invalid_request_error`。
-   - 若调用来自已发布工作流或 Agent 工具且 JWT 携带 `authorizedModelIds`，先校验归一化后的 `modelId` 是否在发布资源快照预授权集合中；同时在团队模型目录中校验目标模型存在、类型为 `llm` 且 `isActive === true`。
+   - 路由先在团队模型目录中校验目标模型存在、类型为 `llm`、`isActive === true` 及团队归属；随后若命中 `authorizedModelIds` 发布资源快照预授权集合则直接放行（沿用应用发布者授权），未命中时则按当前运行成员（含 `isRoot`）执行 `assertAuthModels(..., action: 'use')` 模型权限校验。
    - **严格禁止**任意外部传入的模型名称直接路由至上游，必须使用合法解析出的 `modelData.model`；应用资源提取（`packages/service/core/app/resource/service.ts`）同步使用 `normalizeEntityId` 保证大小写等价。
 3. **团队余额校验**：
-   非 `isRoot` 调用在转发模型前执行团队 AI 积分余额检查，避免欠费透支。
+   所有通过模型解析的调用（含 `isRoot`）在转发模型前均执行 `checkTeamAIPoints(session.teamId)` 团队 AI 积分余额检查，避免欠费透支。
 
 #### 3.3.3 请求执行与兜底计量
 调用底层标准的 `createLLMResponse` / `createChatCompletion`：
-- `stream: false` 时，返回标准 OpenAI JSON，并在响应后同步记账；
+- `stream: false` 时，先通过 `settleOnce` 完成实际 Token 结算与记账，再向客户端返回标准 OpenAI JSON；
 - `stream: true` 时，以 SSE 方式流式写入响应，在流正常结束或异常关闭时完成实际 Token 统计与记账；
 - 若上游未返回有效 `usage`（或流提前中断），非流式与流式分支均遍历全部 `choices`（覆盖 `n > 1` 多候选场景）累计 `content`、`reasoning_content` 与 `tool_calls[].function.arguments`，通过 `countGptMessagesTokens` 兜底估算输出 Token。
 
@@ -268,8 +267,9 @@ export const InvokeSessionSchema = z.object({
    - 调用 `pushChatItemUsage` 记入同一 `usageId` 下的独立 `nodeUsages` 条目（含 `moduleName`、`model` / `modelId`、`inputTokens`、`outputTokens`、`totalPoints`）。
 2. **工具基础执行费用**：
    - 工具运行完毕后，由原有的 `dispatchRunTool` / `dispatchTool` 按工具配置的 `currentCost` 写入固定的 `usagePoints`。
-3. **无 `usageId` 场景兜底**：
-   若该次调用不处于对话工作流中（`usageId` 为空），则使用 `UsageSourceEnum.plugin` 创建独立 `Usage` 根记录（`account_usage` 补齐全部 5 种支持语言：`en` / `zh-CN` / `zh-Hant` / `ko-KR` / `tr-TR`），确保不漏计费。
+3. **无 `usageId` 场景兜底与调试例外**：
+   - 若 `usageId` 为空且**非调试来源**（`!isDebugInvokeToolId(toolId)`），则使用 `UsageSourceEnum.plugin` 创建独立 `Usage` 根记录（`account_usage` 补齐全部 5 种支持语言：`en` / `zh-CN` / `zh-Hant` / `ko-KR` / `tr-TR`），确保不漏计费。
+   - 若 `usageId` 为空且为调试来源（`isDebugInvokeToolId(toolId)`），则直接跳过建账（纯调试调用可正常返回模型结果但不产生账单；如需在调试中验证入账，需走携带 `usageId` 的对话/工作流路径或安装插件后验证）。
 
 ---
 
