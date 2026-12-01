@@ -250,7 +250,7 @@ export const ensureDatasetCollectionTraining = async (
     // 追加与恢复一起提交，提交后的投递可直接领取本轮原有和新增的工作。
     const resume =
       collection.training.status === 'paused_unpaid' &&
-      (await canResumeUnpaidDatasetTraining({ teamId, refreshBalance: true }))
+      (await canResumeUnpaidDatasetTraining({ teamId, tx }))
         ? getDatasetTrainingResumeUpdate()
         : undefined;
     await MongoDatasetCollection.updateOne(

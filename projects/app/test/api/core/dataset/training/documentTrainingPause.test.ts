@@ -8,11 +8,14 @@ import { initDatasetTrainingWorker } from '@/service/core/dataset/training/docum
 import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
+import { TeamPointCache } from '@fastgpt/dal/redis/caches/teamPoint';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { CollectionTrainingStatusEnum } from '@fastgpt/global/core/dataset/constants';
+import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { Types } from '@fastgpt/service/common/mongo';
 import { multer } from '@fastgpt/service/common/file/multer';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
@@ -22,8 +25,10 @@ import { appendDatasetIndexTraining } from '@fastgpt/service/core/dataset/traini
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { resumeUnpaidDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
+import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { Call } from '@test/utils/request';
 import { subDays } from 'date-fns';
 import { expect, it, vi } from 'vitest';
@@ -112,6 +117,79 @@ it.skipIf(!redisUrl)(
     } finally {
       vi.mocked(checkTeamAIPoints).mockReset();
       await closeRedisRuntime();
+    }
+  }
+);
+
+it.skipIf(!redisUrl)(
+  'preserves the paused round, subscription and points cache when an append rolls back',
+  async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const cache = new TeamPointCache();
+    const { commercial } = getTestInstanceConfig();
+    const previousSubPlans = commercial.subPlans;
+    const balance = vi.mocked(checkTeamAIPoints);
+    try {
+      const { checkTeamAIPoints: readBalance } = await vi.importActual<
+        typeof import('@fastgpt/service/support/permission/teamLimit')
+      >('@fastgpt/service/support/permission/teamLimit');
+      balance.mockImplementation(readBalance);
+      commercial.subPlans = { standard: {} };
+
+      const { scope } = await createDatasetCollectionFixture();
+      const { llm, embedding } = getModelTestDefaults();
+      if (!llm || !embedding) throw new Error('Default test models are not initialized');
+      const input = { ...scope, vectorModelId: embedding.modelId, agentModelId: llm.modelId };
+      await appendDatasetIndexTraining({ ...input, data: [{ q: 'Previously paused chunk' }] });
+      const paused = await MongoDatasetCollection.findOneAndUpdate(
+        { _id: scope.collectionId },
+        { $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': new Date() } },
+        { new: true }
+      ).lean();
+      if (!paused?.training) throw new Error('Expected a paused round');
+
+      const subscription = { teamId: scope.teamId, type: SubTypeEnum.standard };
+      const expiredTime = subDays(new Date(), 1);
+      await MongoTeamSub.updateOne(subscription, { $set: { expiredTime, surplusPoints: 0 } });
+      const cachedPoints = { totalPoints: 100, surplusPoints: 0 };
+      await cache.set({ teamId: scope.teamId, ...cachedPoints });
+      expect(await cache.get(scope.teamId)).toEqual(cachedPoints);
+
+      const appendInput = { ...input, data: [{ q: 'New chunk after balance refresh' }] };
+      const rollback = new Error('Append transaction interrupted');
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            expect(await appendDatasetIndexTraining(appendInput, tx)).toMatchObject({
+              insertLen: 1
+            });
+            throw rollback;
+          },
+          { dialect: 'mongo' }
+        )
+      ).rejects.toBe(rollback);
+
+      expect(await cache.get(scope.teamId)).toEqual(cachedPoints);
+      expect((await MongoDatasetCollection.findById(scope.collectionId).lean())?.training).toEqual(
+        paused.training
+      );
+      expect(await MongoDatasetData.countDocuments(scope)).toBe(1);
+      expect(await MongoTeamSub.findOne(subscription).lean()).toMatchObject({
+        expiredTime,
+        surplusPoints: 0
+      });
+
+      expect(await appendDatasetIndexTraining(appendInput)).toMatchObject({ insertLen: 1 });
+      expect(await cache.get(scope.teamId)).toBeUndefined();
+      expect(await MongoDatasetCollection.findById(scope.collectionId).lean()).toMatchObject({
+        training: { status: 'active', usageId: paused.training.usageId }
+      });
+      expect(await MongoDatasetData.countDocuments(scope)).toBe(2);
+      expect(await MongoTeamSub.findOne(subscription).lean()).toMatchObject({ surplusPoints: 100 });
+    } finally {
+      commercial.subPlans = previousSubPlans;
+      balance.mockReset();
+      await redis.close();
     }
   }
 );
@@ -298,7 +376,9 @@ it.skipIf(!redisUrl).each([
 
       const round = (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training;
       expect(enqueue).toHaveBeenCalledTimes(1);
-      expect(balance).toHaveBeenCalledExactlyOnceWith(scope.teamId, { refreshBalance: true });
+      expect(balance).toHaveBeenCalledExactlyOnceWith(scope.teamId, {
+        tx: expect.objectContaining({ dialect: 'mongo' })
+      });
       expect(recordedState).toHaveBeenCalledExactlyOnceWith(round);
       expect(round).toMatchObject({ status: paid ? 'active' : 'paused_unpaid', usageId });
       expect(round?.pausedAt).toEqual(paid ? undefined : pausedAt);

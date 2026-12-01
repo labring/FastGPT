@@ -109,15 +109,17 @@ export const settleDatasetTrainingRoundAfterWrite = async (
 /** 确认暂停轮次能否恢复，余额读取异常由调用方处理。 */
 export const canResumeUnpaidDatasetTraining = async ({
   teamId,
-  refreshBalance
+  refreshBalance = false,
+  tx
 }: {
   teamId: string;
-  refreshBalance: boolean;
+  refreshBalance?: boolean;
+  tx?: DbSession;
 }): Promise<boolean> => {
-  // 清理旧的欠费缓存，确保 Worker 领取恢复的轮次后能读到余额。
-  if (refreshBalance) await teamPoint.clearTeamPointsCache(teamId);
+  // 独立恢复先清理旧的欠费缓存，事务内读取由钱包在提交后清理。
+  if (refreshBalance && !tx) await teamPoint.clearTeamPointsCache(teamId);
   try {
-    await checkTeamAIPoints(teamId, { refreshBalance });
+    await checkTeamAIPoints(teamId, tx ? { tx } : { refreshBalance });
     return true;
   } catch (error) {
     if (error === TeamErrEnum.aiPointsNotEnough) return false;

@@ -10,16 +10,19 @@ import { getVectorCountByTeamId } from '../../common/vectorDB/controller';
 import { ReadPreference } from '../../common/mongo';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
 import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog';
+import type { DbSession } from '@fastgpt/dal/db/types';
 
+/** 事务中的积分检查从主库读取余额，套餐更新随调用方提交。 */
 export const checkTeamAIPoints = async (
   teamId: string,
-  { refreshBalance = false }: { refreshBalance?: boolean } = {}
+  { refreshBalance = false, tx }: { refreshBalance?: boolean; tx?: DbSession } = {}
 ) => {
   if (!getSystemInstanceConfig().commercial.subPlans?.standard) return;
 
-  const { totalPoints, usedPoints } = refreshBalance
-    ? await getTeamPlanStatus({ teamId })
-    : await teamPoint.getTeamPoints({ teamId });
+  const { totalPoints, usedPoints } =
+    refreshBalance || tx
+      ? await getTeamPlanStatus({ teamId }, tx)
+      : await teamPoint.getTeamPoints({ teamId });
 
   if (usedPoints !== null && totalPoints !== null && usedPoints >= totalPoints) {
     return Promise.reject(TeamErrEnum.aiPointsNotEnough);

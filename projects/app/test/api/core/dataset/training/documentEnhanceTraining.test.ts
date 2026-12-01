@@ -281,9 +281,18 @@ it.skipIf(!redisUrl).each([
   }
 });
 
-it.skipIf(!redisUrl)(
-  'keeps a failed image parse retryable and indexes a manually supplied description',
-  async () => {
+it.skipIf(!redisUrl).each([
+  {
+    scenario: 'the VLM fails on every retry',
+    expiredLicense: false
+  },
+  {
+    scenario: 'the Pro license expires before execution',
+    expiredLicense: true
+  }
+])(
+  'applies the expected training result when a pure image is queued and $scenario',
+  async ({ expiredLicense }) => {
     const redis = await openTrainingQueue(redisUrl);
     const { license } = getTestInstanceConfig();
     const { frontendContext } = getSystemConfigRuntimeState();
@@ -325,6 +334,9 @@ it.skipIf(!redisUrl)(
       });
       expect(pushed).toMatchObject({ code: 200, data: { insertLen: 1 } });
       const [dataId] = pushed.data.dataIds;
+      expect(await MongoDatasetData.findById(dataId).lean()).toMatchObject({
+        indexStatus: DatasetDataIndexStageEnum.imageParse
+      });
 
       const queue = datasetTrainingMQService.getQueue();
       const waitForJob = () =>
@@ -340,8 +352,23 @@ it.skipIf(!redisUrl)(
       const hasErrors = () =>
         Call(hasTrainingErrorHandler, { auth: root, query: { datasetId: scope.datasetId } });
 
+      if (expiredLicense) {
+        if (!license.data) throw new Error('Expected an active test license before enqueue');
+        license.data.expiredTime = '2001-01-01T00:00:00.000Z';
+      }
       await initDatasetTrainingWorker();
       await waitForJob();
+
+      if (expiredLicense) {
+        expect(postToPro).not.toHaveBeenCalled();
+        const completed = await MongoDatasetData.findById(dataId).lean();
+        expect(completed).not.toHaveProperty('indexStatus');
+        expect(completed).not.toHaveProperty('indexError');
+        expect(await getErrors()).toMatchObject({ code: 200, data: { total: 0 } });
+        expect(await hasErrors()).toMatchObject({ code: 200, data: { hasError: false } });
+        return;
+      }
+
       expect(postToPro.mock.calls.map(([work]) => work.mode)).toEqual([
         'imageParse',
         'imageParse',
