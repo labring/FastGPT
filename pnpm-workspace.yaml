@@ -103,6 +103,8 @@ catalog:
   recharts: ^2.15.0
   rehype-raw: ^7.0.0
   rehype-sanitize: ^6.0.0
+  remark-cjk-friendly: ^2.3.4
+  remark-cjk-friendly-gfm-strikethrough: ^2.3.3
   remark-gfm: ^4.0.1
   remend: ^1.3.0
   request-ip: ^3.3.0

@@ -165,10 +165,10 @@ const MarkdownRender = ({
       })
     : new Map();
 
-  // 静态全量渲染时的格式化文本
+  // 静态全量渲染时的格式化文本；流式分块模式由 markdownBlocks 逐块处理，避免流式追加时重复格式化整文
   const formatSource = useMemo(
-    () => (forbidZhFormat ? source : mdTextFormat(source)),
-    [forbidZhFormat, source]
+    () => (renderStreamBlocks || forbidZhFormat ? source : mdTextFormat(source)),
+    [forbidZhFormat, renderStreamBlocks, source]
   );
 
   const markdownClassName = `markdown ${styles.markdown}

@@ -129,6 +129,43 @@ describe('splitMarkdownBlocks', () => {
     );
   });
 
+  it('should preserve Windows paths across streaming, completed blocks, and reloaded history', () => {
+    const plainPath = String.raw`C:\Users\Administrator\Documents\report_2024.pdf`;
+    const escapedPath = String.raw`C:\\Users\\guest`;
+    const source = [
+      `正文：${plainPath} 或 ${escapedPath}`,
+      '`' + plainPath + '`',
+      '```\n' + plainPath + '\n```',
+      `> ~~~text\n> ${plainPath}\n> ~~~`
+    ].join('\n\n');
+    const render = (value: string) =>
+      renderToStaticMarkup(
+        React.createElement(
+          ReactMarkdown,
+          {
+            remarkPlugins: [RemarkMath, [RemarkGfm, { singleTilde: false }], RemarkBreaks],
+            rehypePlugins: [RehypeKatex, [RehypeExternalLinks, { target: '_blank' }]]
+          } as any,
+          value
+        )
+      );
+
+    const streaming = splitMarkdownBlocks(prepareStreamingMarkdown(source))
+      .map((block) => render(block.source))
+      .join('\n');
+    const completed = mapMarkdownBlockSources(splitMarkdownBlocks(source), mdTextFormat)
+      .map((block) => render(block.source))
+      .join('\n');
+    const reloaded = render(mdTextFormat(JSON.parse(JSON.stringify(source))));
+
+    for (const html of [streaming, completed, reloaded]) {
+      expect(html).toContain(String.raw`<p>正文：${plainPath} 或 C:\Users\guest</p>`);
+      expect(html).toContain(`<code>${plainPath}</code>`);
+      expect(html).toContain(`<pre><code>${plainPath}\n</code></pre>`);
+      expect(html).toContain(`<pre><code class="language-text">${plainPath}\n</code></pre>`);
+    }
+  });
+
   it('should preserve rendered HTML when stable blocks are rendered independently', () => {
     const source =
       '# title\n\nparagraph with [link](https://example.com)\n\n```ts\nconst value = 1;\n```\n\n| key | value |\n| --- | --- |\n| a | b |';
