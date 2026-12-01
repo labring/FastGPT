@@ -2,6 +2,7 @@ package cn.fastgpt.sdk.sse;
 
 import cn.fastgpt.sdk.interactive.InteractivePayload;
 import com.fasterxml.jackson.databind.JsonNode;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,7 +29,10 @@ public record ChatStreamFinalResult(
     chatTitle = chatTitle == null ? "" : chatTitle;
     variables =
         variables == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(variables));
-    nodeResponses = nodeResponses == null ? List.of() : List.copyOf(nodeResponses);
-    quotes = quotes == null ? List.of() : List.copyOf(quotes);
+    nodeResponses =
+        nodeResponses == null
+            ? List.of()
+            : Collections.unmodifiableList(new ArrayList<>(nodeResponses));
+    quotes = quotes == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(quotes));
   }
 }

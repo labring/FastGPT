@@ -183,11 +183,11 @@ public final class DatasetsCollectionsListRes {
     }
 
     public boolean isVariant2() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("tag") && rawJson.has("value");
+      return rawJson != null && rawJson.isObject();
     }
 
     public Optional<DatasetsCollectionsListResListItemTagsItemVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {

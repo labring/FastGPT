@@ -91,4 +91,61 @@ public final class ErrorMapper {
     return new FastGPTServerException(
         message, httpStatus, serverCode, safeStatusText, requestId, url, data, cause, extraSecrets);
   }
+
+  /**
+   * Produces a log/hook-safe copy of {@code ex} preserving concrete exception class and diagnostic
+   * metadata while stripping unredacted {@code data} payloads.
+   */
+  public static FastGPTException sanitizeForObservability(
+      FastGPTException ex, List<String> extraSecrets) {
+    if (ex == null) {
+      return null;
+    }
+    String msg = ex.baseMessage() != null && !ex.baseMessage().isEmpty() ? ex.baseMessage() : ex.getMessage();
+    int httpStatus = ex.httpStatus();
+    int serverCode = ex.serverCode();
+    String statusText = ex.statusText();
+    String requestId = ex.requestId();
+    String url = ex.url();
+    Throwable cause = ex.getCause();
+
+    if (ex instanceof FastGPTAuthException) {
+      return new FastGPTAuthException(
+          msg, httpStatus, serverCode, statusText, requestId, url, null, cause, extraSecrets);
+    }
+    if (ex instanceof FastGPTBadRequestException) {
+      return new FastGPTBadRequestException(
+          msg, httpStatus, serverCode, statusText, requestId, url, null, cause, extraSecrets);
+    }
+    if (ex instanceof FastGPTConflictException) {
+      return new FastGPTConflictException(
+          msg, httpStatus, serverCode, statusText, requestId, url, null, cause, extraSecrets);
+    }
+    if (ex instanceof FastGPTNotFoundException) {
+      return new FastGPTNotFoundException(
+          msg, httpStatus, serverCode, statusText, requestId, url, null, cause, extraSecrets);
+    }
+    if (ex instanceof FastGPTRateLimitException) {
+      return new FastGPTRateLimitException(
+          msg, httpStatus, serverCode, statusText, requestId, url, null, cause, extraSecrets);
+    }
+    if (ex instanceof FastGPTServerException) {
+      return new FastGPTServerException(
+          msg, httpStatus, serverCode, statusText, requestId, url, null, cause, extraSecrets);
+    }
+    if (ex instanceof FastGPTTimeoutException) {
+      return new FastGPTTimeoutException(
+          msg, httpStatus, serverCode, statusText, requestId, url, null, cause, extraSecrets);
+    }
+    if (ex instanceof FastGPTNetworkException) {
+      return new FastGPTNetworkException(
+          msg, httpStatus, serverCode, statusText, requestId, url, null, cause, extraSecrets);
+    }
+    if (ex instanceof FastGPTAbortedException) {
+      return new FastGPTAbortedException(
+          msg, httpStatus, serverCode, statusText, requestId, url, null, cause, extraSecrets);
+    }
+    return new FastGPTException(
+        msg, httpStatus, serverCode, statusText, requestId, url, null, cause, extraSecrets);
+  }
 }

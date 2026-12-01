@@ -11,7 +11,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
-import org.slf4j.Logger;
 
 /**
  * Asynchronous entry point for the official FastGPT Java SDK returning {@link java.util.concurrent.CompletableFuture}.
@@ -141,11 +140,6 @@ public final class FastGPTAsyncClient implements AutoCloseable {
 
     public Builder hooks(FastGPTHooks hooks) {
       delegate.hooks(hooks);
-      return this;
-    }
-
-    public Builder logger(Logger logger) {
-      delegate.logger(logger);
       return this;
     }
 

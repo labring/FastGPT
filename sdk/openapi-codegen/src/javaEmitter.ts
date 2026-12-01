@@ -622,6 +622,199 @@ public sealed interface ChatMessage
   sharedFiles.set('models/ChatMessage.java', code);
 };
 
+type OutputLiteralMatch = {
+  key: string;
+  value: string | number | boolean;
+};
+
+const DISCRIMINATOR_KEY_PRIORITY = [
+  'type',
+  'action',
+  'obj',
+  'role',
+  'mode',
+  'sourceType',
+  'status',
+  'kind'
+];
+
+const formatLiteralCheckExpr = ({ key, value }: OutputLiteralMatch): string => {
+  const pathExpr = `rawJson.path(${toJavaStringLiteral(key)})`;
+  if (typeof value === 'string') {
+    return `${toJavaStringLiteral(value)}.equals(${pathExpr}.asText(""))`;
+  }
+  if (typeof value === 'boolean') {
+    return `${pathExpr}.isBoolean() && ${pathExpr}.asBoolean() == ${value}`;
+  }
+  return `${pathExpr}.isNumber() && ${pathExpr}.asDouble() == ${value}`;
+};
+
+const classifyScalarJsonKind = (
+  schema: IrSchema
+): 'string' | 'numOrBool' | 'array' | 'object' | undefined => {
+  const unwrapped =
+    schema.kind === 'union' ? splitNullableUnion(schema.variants).nonNullVariants : [schema];
+  if (unwrapped.length === 0) return undefined;
+  if (isAllStringLike(unwrapped)) return 'string';
+  if (
+    unwrapped.every(
+      (v) =>
+        (v.kind === 'primitive' &&
+          (v.type === 'number' || v.type === 'integer' || v.type === 'boolean')) ||
+        (v.kind === 'literal' && (typeof v.value === 'number' || typeof v.value === 'boolean')) ||
+        (v.kind === 'enum' &&
+          v.values.every((x) => typeof x === 'number' || typeof x === 'boolean'))
+    )
+  ) {
+    return 'numOrBool';
+  }
+  if (unwrapped.every((v) => v.kind === 'array' || v.kind === 'tuple')) return 'array';
+  if (unwrapped.every((v) => v.kind === 'object' || v.kind === 'record')) return 'object';
+  return undefined;
+};
+
+const buildObjectVariantMatchExpr = ({
+  variant,
+  allObjectVariants
+}: {
+  variant: Extract<IrSchema, { kind: 'object' }>;
+  allObjectVariants: Array<Extract<IrSchema, { kind: 'object' }>>;
+}): { methodSuffixHint: string; predicateExpr: string } => {
+  const ownLiterals: OutputLiteralMatch[] = variant.properties
+    .filter((p) => p.schema.kind === 'literal')
+    .map((p) => ({
+      key: p.name,
+      value: (p.schema as Extract<IrSchema, { kind: 'literal' }>).value
+    }))
+    .sort((a, b) => {
+      const ia = DISCRIMINATOR_KEY_PRIORITY.indexOf(a.key);
+      const ib = DISCRIMINATOR_KEY_PRIORITY.indexOf(b.key);
+      const pa = ia === -1 ? 999 : ia;
+      const pb = ib === -1 ? 999 : ib;
+      return pa !== pb ? pa - pb : a.key.localeCompare(b.key);
+    });
+
+  const priorityLiterals = ownLiterals.filter((l) => DISCRIMINATOR_KEY_PRIORITY.includes(l.key));
+  const suffixParts = (priorityLiterals.length > 0 ? priorityLiterals : ownLiterals).map((l) =>
+    toJavaPascalCase(String(l.value))
+  );
+  const methodSuffixHint = suffixParts.filter(Boolean).join('');
+
+  const literalsByKey = new Map<string, Map<string, OutputLiteralMatch>>();
+  for (const ov of allObjectVariants) {
+    for (const p of ov.properties) {
+      if (p.schema.kind !== 'literal') continue;
+      let valMap = literalsByKey.get(p.name);
+      if (!valMap) {
+        valMap = new Map();
+        literalsByKey.set(p.name, valMap);
+      }
+      valMap.set(JSON.stringify(p.schema.value), { key: p.name, value: p.schema.value });
+    }
+  }
+
+  const allReqCounts = new Map<string, number>();
+  for (const ov of allObjectVariants) {
+    for (const p of ov.properties) {
+      if (p.required && p.schema.kind !== 'never') {
+        allReqCounts.set(p.name, (allReqCounts.get(p.name) ?? 0) + 1);
+      }
+    }
+  }
+  const universalReqKeys = new Set<string>(
+    [...allReqCounts.entries()]
+      .filter(([, count]) => count === allObjectVariants.length)
+      .map(([name]) => name)
+  );
+
+  const checks: string[] = ['rawJson != null', 'rawJson.isObject()'];
+  const ownLitMap = new Map(ownLiterals.map((l) => [l.key, l]));
+
+  for (const lit of ownLiterals) {
+    checks.push(formatLiteralCheckExpr(lit));
+  }
+
+  // Exclude sibling literal values on discriminator keys that this variant does not pin
+  for (const [key, litValues] of literalsByKey.entries()) {
+    if (ownLitMap.has(key)) continue;
+    const ownProp = variant.properties.find((p) => p.name === key);
+    for (const sibLit of litValues.values()) {
+      const ownAllowsLit =
+        ownProp !== undefined &&
+        ownProp.schema.kind === 'enum' &&
+        ownProp.schema.values.includes(sibLit.value);
+      if (!ownAllowsLit) {
+        checks.push(`!(${formatLiteralCheckExpr(sibLit)})`);
+      }
+    }
+  }
+
+  // Require keys specific to this variant (not universally required across every branch)
+  const ownNonUniversalReqs = variant.properties
+    .filter((p) => p.required && p.schema.kind !== 'never' && !universalReqKeys.has(p.name))
+    .map((p) => p.name);
+  for (const key of ownNonUniversalReqs) {
+    checks.push(`rawJson.has(${toJavaStringLiteral(key)})`);
+  }
+
+  // If siblings share identical literal + non-universal required keys, distinguish by scalar JSON type
+  const ownSig = JSON.stringify({
+    lits: ownLiterals,
+    reqs: [...ownNonUniversalReqs].sort()
+  });
+  const matchingSiblings = allObjectVariants.filter((ov) => {
+    if (ov === variant) return false;
+    const sibLits = ov.properties
+      .filter((p) => p.schema.kind === 'literal')
+      .map((p) => ({
+        key: p.name,
+        value: (p.schema as Extract<IrSchema, { kind: 'literal' }>).value
+      }))
+      .sort((a, b) => {
+        const ia = DISCRIMINATOR_KEY_PRIORITY.indexOf(a.key);
+        const ib = DISCRIMINATOR_KEY_PRIORITY.indexOf(b.key);
+        const pa = ia === -1 ? 999 : ia;
+        const pb = ib === -1 ? 999 : ib;
+        return pa !== pb ? pa - pb : a.key.localeCompare(b.key);
+      });
+    const sibReqs = ov.properties
+      .filter((p) => p.required && p.schema.kind !== 'never' && !universalReqKeys.has(p.name))
+      .map((p) => p.name)
+      .sort();
+    return JSON.stringify({ lits: sibLits, reqs: sibReqs }) === ownSig;
+  });
+
+  if (matchingSiblings.length > 0) {
+    for (const prop of variant.properties) {
+      if (!prop.required || prop.schema.kind === 'never') continue;
+      const ownKind = classifyScalarJsonKind(prop.schema);
+      if (!ownKind) continue;
+      const differsFromSibling = matchingSiblings.some((sib) => {
+        const sibProp = sib.properties.find((sp) => sp.name === prop.name);
+        if (!sibProp) return false;
+        const sibKind = classifyScalarJsonKind(sibProp.schema);
+        return sibKind !== undefined && sibKind !== ownKind;
+      });
+      if (!differsFromSibling) continue;
+      const pExpr = `rawJson.path(${toJavaStringLiteral(prop.name)})`;
+      if (ownKind === 'string') {
+        checks.push(`${pExpr}.isTextual()`);
+      } else if (ownKind === 'numOrBool') {
+        checks.push(`(${pExpr}.isNumber() || ${pExpr}.isBoolean())`);
+      } else if (ownKind === 'array') {
+        checks.push(`${pExpr}.isArray()`);
+      } else if (ownKind === 'object') {
+        checks.push(`${pExpr}.isObject()`);
+      }
+    }
+  }
+
+  return {
+    methodSuffixHint,
+    predicateExpr: checks.join(' && ')
+  };
+};
+
 const emitOutputUnionClass = ({
   className,
   variants,
@@ -642,8 +835,7 @@ const emitOutputUnionClass = ({
     variantClass?: string;
     methodSuffix: string;
     javaType: string;
-    discriminatorCheck?: { key: string; expected: string };
-    uniqueKeys?: string[];
+    predicateExpr?: string;
   }> = [];
 
   const usedMethodNames = new Set<string>(['rawJson']);
@@ -666,29 +858,18 @@ const emitOutputUnionClass = ({
     return candidate;
   };
 
-  // Detect unique required keys or literal tags among object variants for isVariant() checks
   const objectVariants = variants.filter(
     (v): v is Extract<IrSchema, { kind: 'object' }> => v.kind === 'object'
   );
-  const allObjPropNames = new Map<string, number>();
-  for (const ov of objectVariants) {
-    for (const p of ov.properties) {
-      allObjPropNames.set(p.name, (allObjPropNames.get(p.name) ?? 0) + 1);
-    }
-  }
 
   for (let i = 0; i < variants.length; i += 1) {
     const variant = variants[i]!;
     if (variant.kind === 'object') {
-      const discProp = variant.properties.find(
-        (p) =>
-          p.schema.kind === 'literal' &&
-          typeof p.schema.value === 'string' &&
-          ['type', 'kind', 'obj', 'role', 'mode', 'status'].includes(p.name)
-      );
-      const discValue =
-        discProp && discProp.schema.kind === 'literal' ? String(discProp.schema.value) : undefined;
-      const suffix = reserveMethodSuffix(discValue ? discValue : `Variant${i + 1}`);
+      const { methodSuffixHint, predicateExpr } = buildObjectVariantMatchExpr({
+        variant,
+        allObjectVariants: objectVariants
+      });
+      const suffix = reserveMethodSuffix(methodSuffixHint || `Variant${i + 1}`);
       const preferredCls = isStatic ? `${className}${suffix}` : `${suffix}Variant`;
       const variantCls = reserveNestedClassName(preferredCls, ctx.usedClassNames);
       const clsCode = emitOutputObjectClass({
@@ -700,18 +881,13 @@ const emitOutputUnionClass = ({
         ctx
       });
       ctx.rootScopeClasses.push(clsCode);
-      const uniqueKeys = variant.properties
-        .filter((p) => p.required && allObjPropNames.get(p.name) === 1)
-        .map((p) => p.name);
       variantInfos.push({
         schema: variant,
         kindTag: 'object',
         variantClass: variantCls,
         methodSuffix: suffix,
         javaType: variantCls,
-        discriminatorCheck:
-          discProp && discValue ? { key: discProp.name, expected: discValue } : undefined,
-        uniqueKeys
+        predicateExpr
       });
     } else if (variant.kind === 'primitive' && variant.type === 'string') {
       const suffix = reserveMethodSuffix('Text');
@@ -754,7 +930,11 @@ const emitOutputUnionClass = ({
       });
     } else if (variant.kind === 'array') {
       const suffix = reserveMethodSuffix(variant.items.kind === 'object' ? 'Parts' : 'List');
-      const itemType = resolveJavaType(variant.items, `${className}${suffix}Item`, ctx);
+      const itemType = resolveJavaType({
+        schema: variant.items,
+        hintName: `${className}${suffix}Item`,
+        ctx
+      });
       variantInfos.push({
         schema: variant,
         kindTag: 'array',
@@ -763,7 +943,11 @@ const emitOutputUnionClass = ({
       });
     } else if (variant.kind === 'record') {
       const suffix = reserveMethodSuffix('Object');
-      const valType = resolveJavaType(variant.valueType, `${className}${suffix}Value`, ctx);
+      const valType = resolveJavaType({
+        schema: variant.valueType,
+        hintName: `${className}${suffix}Value`,
+        ctx
+      });
       variantInfos.push({
         schema: variant,
         kindTag: 'map',
@@ -776,16 +960,9 @@ const emitOutputUnionClass = ({
   const methodBlocks: string[] = [];
   for (const info of variantInfos) {
     if (info.kindTag === 'object' && info.variantClass) {
-      let checkExpr = 'rawJson != null && rawJson.isObject()';
-      if (info.discriminatorCheck) {
-        checkExpr += ` && ${toJavaStringLiteral(info.discriminatorCheck.expected)}.equals(rawJson.path(${toJavaStringLiteral(info.discriminatorCheck.key)}).asText(""))`;
-      } else if (info.uniqueKeys && info.uniqueKeys.length > 0) {
-        checkExpr +=
-          ' && ' +
-          info.uniqueKeys.map((k) => `rawJson.has(${toJavaStringLiteral(k)})`).join(' && ');
-      }
+      const pred = info.predicateExpr ?? 'rawJson != null && rawJson.isObject()';
       methodBlocks.push(
-        `  public boolean is${info.methodSuffix}() {\n    return ${checkExpr};\n  }\n\n  public Optional<${info.variantClass}> as${info.methodSuffix}() {\n    if (rawJson == null || !rawJson.isObject()) {\n      return Optional.empty();\n    }\n    try {\n      return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ${info.variantClass}.class));\n    } catch (Exception ignored) {\n      return Optional.empty();\n    }\n  }`
+        `  public boolean is${info.methodSuffix}() {\n    return ${pred};\n  }\n\n  public Optional<${info.variantClass}> as${info.methodSuffix}() {\n    if (!is${info.methodSuffix}()) {\n      return Optional.empty();\n    }\n    try {\n      return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ${info.variantClass}.class));\n    } catch (Exception ignored) {\n      return Optional.empty();\n    }\n  }`
       );
     } else if (info.kindTag === 'string') {
       methodBlocks.push(
@@ -912,7 +1089,11 @@ const emitInputUnionInterface = ({
       variant.kind === 'enum' ||
       variant.kind === 'literal'
     ) {
-      const valType = resolveJavaType(variant, `${ifaceName}Variant${i + 1}Value`, ctx);
+      const valType = resolveJavaType({
+        schema: variant,
+        hintName: `${ifaceName}Variant${i + 1}Value`,
+        ctx
+      });
       const vCls = reserveNestedClassName(
         isStatic ? `${ifaceName}ValueVariant${i + 1}` : `ValueVariant${i + 1}`,
         ctx.usedClassNames
@@ -974,7 +1155,15 @@ const emitInputUnionInterface = ({
   return `${doc}${modifier} interface ${ifaceName} {\n\n${factoryMethods.join('\n\n')}\n\n${variantClasses.map((c) => indentLines(c, 2)).join('\n\n')}${extraScope}\n}`;
 };
 
-const resolveJavaType = (schema: IrSchema, hintName: string, ctx: NestedTypeContext): string => {
+const resolveJavaType = ({
+  schema,
+  hintName,
+  ctx
+}: {
+  schema: IrSchema;
+  hintName: string;
+  ctx: NestedTypeContext;
+}): string => {
   switch (schema.kind) {
     case 'primitive':
       return resolvePrimitiveJavaType(schema);
@@ -990,13 +1179,16 @@ const resolveJavaType = (schema: IrSchema, hintName: string, ctx: NestedTypeCont
     case 'tuple':
       return 'List<Object>';
     case 'array': {
-      const elemHint =
-        hintName.endsWith('List') || hintName.endsWith('s') ? `${hintName}Item` : `${hintName}Item`;
-      const elemType = resolveJavaType(schema.items, elemHint, ctx);
+      const elemHint = `${hintName}Item`;
+      const elemType = resolveJavaType({ schema: schema.items, hintName: elemHint, ctx });
       return `List<${elemType}>`;
     }
     case 'record': {
-      const valType = resolveJavaType(schema.valueType, `${hintName}Value`, ctx);
+      const valType = resolveJavaType({
+        schema: schema.valueType,
+        hintName: `${hintName}Value`,
+        ctx
+      });
       return `Map<String, ${valType}>`;
     }
     case 'object': {
@@ -1052,7 +1244,7 @@ const resolveJavaType = (schema: IrSchema, hintName: string, ctx: NestedTypeCont
         return 'Object';
       }
       if (nonNullVariants.length === 1) {
-        return resolveJavaType(nonNullVariants[0]!, hintName, ctx);
+        return resolveJavaType({ schema: nonNullVariants[0]!, hintName, ctx });
       }
       if (isAllStringLike(nonNullVariants)) {
         return 'String';
@@ -1142,7 +1334,11 @@ const emitInputObjectClass = ({
       }
     }
 
-    const baseType = resolveJavaType(unwrappedSchema, `${className}${capitalize(javaName)}`, ctx);
+    const baseType = resolveJavaType({
+      schema: unwrappedSchema,
+      hintName: `${className}${capitalize(javaName)}`,
+      ctx
+    });
     const isJsonField = !isFileField && !isLiteralFixed && (!prop.required || nullable);
     const collectionKind = baseType.startsWith('List<')
       ? 'list'
@@ -1368,7 +1564,11 @@ const emitOutputObjectClass = ({
       }
     }
 
-    const javaType = resolveJavaType(unwrappedSchema, `${className}${capitalize(javaName)}`, ctx);
+    const javaType = resolveJavaType({
+      schema: unwrappedSchema,
+      hintName: `${className}${capitalize(javaName)}`,
+      ctx
+    });
 
     fields.push({
       prop,
@@ -1567,11 +1767,15 @@ const resolveOperationReturnType = (
       return { javaType: `List<${itemTypeName}>`, isParameterized: true };
     }
   }
-  const simpleType = resolveJavaType(op.responseSchema, op.responseTypeName, {
-    direction: 'output',
-    rootScopeClasses: [],
-    usedClassNames: new Set([op.responseTypeName]),
-    sharedFiles
+  const simpleType = resolveJavaType({
+    schema: op.responseSchema,
+    hintName: op.responseTypeName,
+    ctx: {
+      direction: 'output',
+      rootScopeClasses: [],
+      usedClassNames: new Set([op.responseTypeName]),
+      sharedFiles
+    }
   });
   return {
     javaType: simpleType,

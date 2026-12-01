@@ -3,6 +3,8 @@ package cn.fastgpt.sdk;
 import static org.junit.jupiter.api.Assertions.*;
 
 import cn.fastgpt.sdk.errors.FastGPTBadRequestException;
+import cn.fastgpt.sdk.errors.FastGPTConflictException;
+import cn.fastgpt.sdk.errors.FastGPTException;
 import cn.fastgpt.sdk.errors.FastGPTNetworkException;
 import cn.fastgpt.sdk.errors.FastGPTServerException;
 import cn.fastgpt.sdk.generated.models.ChatCompletionsV2Params;
@@ -16,7 +18,10 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class ChatStreamSseTest {
@@ -159,6 +164,91 @@ class ChatStreamSseTest {
         assertTrue(it.hasNext());
         assertThrows(IllegalStateException.class, owned::finalResult);
       }
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
+  void explicitNullVariablesSurviveBothDirectionsAndJsonHandshakeErrorIsMapped() throws Exception {
+    AtomicReference<String> capturedRequest = new AtomicReference<>();
+    AtomicReference<FastGPTException> hookCaptured = new AtomicReference<>();
+
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/api/v2/chat/completions",
+        ex -> {
+          String reqBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+          capturedRequest.set(reqBody);
+          if (reqBody.contains("handshake_conflict")) {
+            byte[] jsonErr =
+                ("{\"code\":409,\"statusText\":\"chatIsGenerating\",\"message\":\"Turn generating\","
+                        + "\"data\":{\"reusePreviousAi\":true,\"responseChatItemId\":\"ai-turn-99\"}}")
+                    .getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, jsonErr.length);
+            try (OutputStream os = ex.getResponseBody()) {
+              os.write(jsonErr);
+            }
+            return;
+          }
+          String sse =
+              "event: updateVariables\n"
+                  + "data: {\"choice\":null,\"step\":2}\n\n"
+                  + "event: answer\n"
+                  + "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n"
+                  + "data: [DONE]\n\n";
+          ex.getResponseHeaders().add("Content-Type", "text/event-stream");
+          byte[] out = sse.getBytes(StandardCharsets.UTF_8);
+          ex.sendResponseHeaders(200, out.length);
+          try (OutputStream os = ex.getResponseBody()) {
+            os.write(out);
+          }
+        });
+    server.start();
+
+    try (FastGPTClient client =
+        FastGPTClient.builder()
+            .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+            .apiKey("fastgpt-null-vars-key-123456")
+            .hooks(FastGPTHooks.builder().onError(ctx -> hookCaptured.set(ctx.error())).build())
+            .build()) {
+      Map<String, Object> vars = new LinkedHashMap<>();
+      vars.put("choice", null);
+      vars.put("keep", "yes");
+
+      try (ChatStream stream =
+          client
+              .chat()
+              .completionsV2Stream(
+                  ChatCompletionsV2Params.builder()
+                      .variables(vars)
+                      .messages(List.of(ChatMessage.user("null_vars")))
+                      .build())) {
+        ChatStreamFinalResult finalResult = stream.finalResult();
+        assertTrue(capturedRequest.get().contains("\"choice\":null"), capturedRequest.get());
+        assertTrue(finalResult.variables().containsKey("choice"));
+        assertNull(finalResult.variables().get("choice"));
+        assertEquals(2, ((Number) finalResult.variables().get("step")).intValue());
+      }
+
+      // HTTP 200 JSON handshake error preserves 409 conflict data for caller but strips data in hook
+      FastGPTConflictException err =
+          assertThrows(
+              FastGPTConflictException.class,
+              () ->
+                  client
+                      .chat()
+                      .completionsV2Stream(
+                          ChatCompletionsV2Params.builder()
+                              .messages(List.of(ChatMessage.user("handshake_conflict")))
+                              .build()));
+      assertTrue(err.chatGeneratingConflict().isPresent());
+      assertEquals("ai-turn-99", err.chatGeneratingConflict().get().responseChatItemId());
+      assertTrue(err.chatGeneratingConflict().get().reusePreviousAi());
+      assertNotNull(hookCaptured.get());
+      assertInstanceOf(FastGPTConflictException.class, hookCaptured.get());
+      assertTrue(hookCaptured.get().data().isEmpty());
     } finally {
       server.stop(0);
     }

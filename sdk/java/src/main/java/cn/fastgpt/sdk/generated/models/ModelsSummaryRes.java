@@ -221,7 +221,7 @@ public final class ModelsSummaryRes {
     }
 
     public Optional<ModelsSummaryResModelsItemDeleted> asDeleted() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isDeleted()) {
         return Optional.empty();
       }
       try {
@@ -232,11 +232,11 @@ public final class ModelsSummaryRes {
     }
 
     public boolean isVariant2() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("name");
+      return rawJson != null && rawJson.isObject() && !("deleted".equals(rawJson.path("status").asText(""))) && rawJson.has("name");
     }
 
     public Optional<ModelsSummaryResModelsItemVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {

@@ -20,6 +20,7 @@ import cn.fastgpt.sdk.sse.ChatStream;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Type;
@@ -42,18 +43,25 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.IntConsumer;
+import java.util.function.Supplier;
 
 /**
  * Core HTTP transport handling auth, context injection, retries, redirects, error mapping,
- * multipart encoding, binary downloads, and SSE streams for FastGPT APIs.
+ * streaming multipart encoding, binary downloads, SSE streams, and async cancellation.
  */
 public final class FastGPTTransport implements AutoCloseable {
   private static final String PUBLIC_MODEL_LIST_PATH = "/core/ai/model/list";
@@ -66,6 +74,7 @@ public final class FastGPTTransport implements AutoCloseable {
   private final String normalizedBaseUrl;
   private final HttpClient httpClient;
   private final ExecutorService asyncExecutor;
+  private final ScheduledExecutorService timeoutScheduler;
 
   public FastGPTTransport(FastGPTClientOptions options) {
     this.options = options == null ? FastGPTClientOptions.builder().build() : options;
@@ -77,6 +86,13 @@ public final class FastGPTTransport implements AutoCloseable {
               t.setDaemon(true);
               return t;
             });
+    this.timeoutScheduler =
+        Executors.newSingleThreadScheduledExecutor(
+            runnable -> {
+              Thread t = new Thread(runnable, "fastgpt-sdk-timeout");
+              t.setDaemon(true);
+              return t;
+            });
     HttpClient custom = this.options.httpClient();
     if (custom != null) {
       this.httpClient = custom;
@@ -85,7 +101,9 @@ public final class FastGPTTransport implements AutoCloseable {
           HttpClient.newBuilder()
               .followRedirects(HttpClient.Redirect.NEVER)
               .executor(this.asyncExecutor);
-      if (this.options.timeout() != null && !this.options.timeout().isZero()) {
+      if (this.options.timeout() != null
+          && !this.options.timeout().isZero()
+          && !this.options.timeout().isNegative()) {
         clientBuilder.connectTimeout(this.options.timeout());
       }
       this.httpClient = clientBuilder.build();
@@ -103,6 +121,7 @@ public final class FastGPTTransport implements AutoCloseable {
   @Override
   public void close() {
     asyncExecutor.shutdown();
+    timeoutScheduler.shutdownNow();
   }
 
   public <T> T executeJson(
@@ -130,6 +149,16 @@ public final class FastGPTTransport implements AutoCloseable {
       Map<String, Object> fixedFields,
       Type responseType,
       RequestOptions requestOptions) {
+    return executeJsonInternal(spec, input, fixedFields, responseType, requestOptions, null);
+  }
+
+  private <T> T executeJsonInternal(
+      OperationSpec spec,
+      Object input,
+      Map<String, Object> fixedFields,
+      Type responseType,
+      RequestOptions requestOptions,
+      RequestCancelToken cancelToken) {
     RequestOptions reqOpts = requestOptions == null ? RequestOptions.none() : requestOptions;
     long startedNanos = System.nanoTime();
     SecretScope secrets = createInitialSecrets(reqOpts);
@@ -137,6 +166,7 @@ public final class FastGPTTransport implements AutoCloseable {
     final int[] lastAttempt = {0};
 
     try {
+      ensureNotCanceled(cancelToken, url, secrets.snapshot());
       PreparedRequest prepared =
           prepareRequest(
               spec,
@@ -148,12 +178,33 @@ public final class FastGPTTransport implements AutoCloseable {
       secrets.addFromHeaders(prepared.headers());
 
       AttemptResult attempt =
-          executeWithRetry(spec, prepared, reqOpts, secrets, false, false, a -> lastAttempt[0] = a);
+          executeWithRetry(
+              spec,
+              prepared,
+              reqOpts,
+              secrets,
+              false,
+              false,
+              cancelToken,
+              a -> lastAttempt[0] = a);
       lastAttempt[0] = attempt.attempt();
+      ensureNotCanceled(cancelToken, attempt.raw().url(), secrets.snapshot());
       captureRawResponse(reqOpts, attempt.raw());
-      byte[] bodyBytes =
-          readAllAndClose(
-              attempt.body(), attempt.raw().requestId(), attempt.raw().url(), secrets.snapshot());
+      byte[] bodyBytes = attempt.bufferedBodyBytes();
+      if (bodyBytes == null) {
+        bodyBytes =
+            readAllWithDeadline(
+                attempt.body(),
+                attempt.deadlineNanos(),
+                cancelToken,
+                attempt.timeout(),
+                attempt.raw().requestId(),
+                attempt.raw().url(),
+                secrets.snapshot());
+      } else {
+        closeQuietly(attempt.body());
+      }
+      ensureNotCanceled(cancelToken, attempt.raw().url(), secrets.snapshot());
       return unwrapJsonResponse(spec, attempt.raw(), bodyBytes, responseType, secrets.snapshot());
     } catch (FastGPTException ex) {
       reportErrorHook(spec, url, startedNanos, lastAttempt[0], ex, secrets.snapshot());
@@ -161,8 +212,7 @@ public final class FastGPTTransport implements AutoCloseable {
     } catch (Throwable ex) {
       FastGPTException mapped =
           new FastGPTNetworkException(
-              SecretRedactor.redact(
-                  "Request failed: " + ex.getMessage(), secrets.snapshot()),
+              SecretRedactor.redact("Request failed: " + ex.getMessage(), secrets.snapshot()),
               0,
               0,
               "NETWORK_ERROR",
@@ -178,8 +228,9 @@ public final class FastGPTTransport implements AutoCloseable {
 
   public <T> CompletableFuture<T> executeJsonAsync(
       OperationSpec spec, Object input, Class<T> responseType, RequestOptions requestOptions) {
-    return CompletableFuture.supplyAsync(
-        () -> executeJson(spec, input, responseType, requestOptions), asyncExecutor);
+    return executeAsyncInternal(
+        cancel -> executeJsonInternal(spec, input, Map.of(), responseType, requestOptions, cancel),
+        null);
   }
 
   public <T> CompletableFuture<T> executeJsonAsync(
@@ -188,14 +239,17 @@ public final class FastGPTTransport implements AutoCloseable {
       Map<String, Object> fixedFields,
       Class<T> responseType,
       RequestOptions requestOptions) {
-    return CompletableFuture.supplyAsync(
-        () -> executeJson(spec, input, fixedFields, responseType, requestOptions), asyncExecutor);
+    return executeAsyncInternal(
+        cancel ->
+            executeJsonInternal(spec, input, fixedFields, responseType, requestOptions, cancel),
+        null);
   }
 
   public <T> CompletableFuture<T> executeJsonAsync(
       OperationSpec spec, Object input, Type responseType, RequestOptions requestOptions) {
-    return CompletableFuture.supplyAsync(
-        () -> executeJson(spec, input, responseType, requestOptions), asyncExecutor);
+    return executeAsyncInternal(
+        cancel -> executeJsonInternal(spec, input, Map.of(), responseType, requestOptions, cancel),
+        null);
   }
 
   public <T> CompletableFuture<T> executeJsonAsync(
@@ -204,8 +258,10 @@ public final class FastGPTTransport implements AutoCloseable {
       Map<String, Object> fixedFields,
       Type responseType,
       RequestOptions requestOptions) {
-    return CompletableFuture.supplyAsync(
-        () -> executeJson(spec, input, fixedFields, responseType, requestOptions), asyncExecutor);
+    return executeAsyncInternal(
+        cancel ->
+            executeJsonInternal(spec, input, fixedFields, responseType, requestOptions, cancel),
+        null);
   }
 
   public JsonNode executeRawJson(
@@ -215,11 +271,18 @@ public final class FastGPTTransport implements AutoCloseable {
 
   public CompletableFuture<JsonNode> executeRawJsonAsync(
       OperationSpec spec, Object input, RequestOptions requestOptions) {
-    return CompletableFuture.supplyAsync(
-        () -> executeRawJson(spec, input, requestOptions), asyncExecutor);
+    return executeJsonAsync(spec, input, JsonNode.class, requestOptions);
   }
 
   public void executeVoid(OperationSpec spec, Object input, RequestOptions requestOptions) {
+    executeVoidInternal(spec, input, requestOptions, null);
+  }
+
+  private void executeVoidInternal(
+      OperationSpec spec,
+      Object input,
+      RequestOptions requestOptions,
+      RequestCancelToken cancelToken) {
     RequestOptions reqOpts = requestOptions == null ? RequestOptions.none() : requestOptions;
     long startedNanos = System.nanoTime();
     SecretScope secrets = createInitialSecrets(reqOpts);
@@ -227,17 +290,32 @@ public final class FastGPTTransport implements AutoCloseable {
     final int[] lastAttempt = {0};
 
     try {
+      ensureNotCanceled(cancelToken, url, secrets.snapshot());
       PreparedRequest prepared = prepareRequest(spec, input, Map.of(), reqOpts, "application/json");
       url = prepared.url();
       secrets.addFromHeaders(prepared.headers());
 
       AttemptResult attempt =
-          executeWithRetry(spec, prepared, reqOpts, secrets, false, false, a -> lastAttempt[0] = a);
+          executeWithRetry(
+              spec, prepared, reqOpts, secrets, false, false, cancelToken, a -> lastAttempt[0] = a);
       lastAttempt[0] = attempt.attempt();
+      ensureNotCanceled(cancelToken, attempt.raw().url(), secrets.snapshot());
       captureRawResponse(reqOpts, attempt.raw());
-      byte[] bodyBytes =
-          readAllAndClose(
-              attempt.body(), attempt.raw().requestId(), attempt.raw().url(), secrets.snapshot());
+      byte[] bodyBytes = attempt.bufferedBodyBytes();
+      if (bodyBytes == null) {
+        bodyBytes =
+            readAllWithDeadline(
+                attempt.body(),
+                attempt.deadlineNanos(),
+                cancelToken,
+                attempt.timeout(),
+                attempt.raw().requestId(),
+                attempt.raw().url(),
+                secrets.snapshot());
+      } else {
+        closeQuietly(attempt.body());
+      }
+      ensureNotCanceled(cancelToken, attempt.raw().url(), secrets.snapshot());
       unwrapJsonResponse(spec, attempt.raw(), bodyBytes, Void.class, secrets.snapshot());
     } catch (FastGPTException ex) {
       reportErrorHook(spec, url, startedNanos, lastAttempt[0], ex, secrets.snapshot());
@@ -245,8 +323,7 @@ public final class FastGPTTransport implements AutoCloseable {
     } catch (Throwable ex) {
       FastGPTException mapped =
           new FastGPTNetworkException(
-              SecretRedactor.redact(
-                  "Request failed: " + ex.getMessage(), secrets.snapshot()),
+              SecretRedactor.redact("Request failed: " + ex.getMessage(), secrets.snapshot()),
               0,
               0,
               "NETWORK_ERROR",
@@ -262,12 +339,24 @@ public final class FastGPTTransport implements AutoCloseable {
 
   public CompletableFuture<Void> executeVoidAsync(
       OperationSpec spec, Object input, RequestOptions requestOptions) {
-    return CompletableFuture.runAsync(
-        () -> executeVoid(spec, input, requestOptions), asyncExecutor);
+    return executeAsyncInternal(
+        cancel -> {
+          executeVoidInternal(spec, input, requestOptions, cancel);
+          return null;
+        },
+        null);
   }
 
   public BinaryStream executeBinary(
       OperationSpec spec, Object input, RequestOptions requestOptions) {
+    return executeBinaryInternal(spec, input, requestOptions, null);
+  }
+
+  private BinaryStream executeBinaryInternal(
+      OperationSpec spec,
+      Object input,
+      RequestOptions requestOptions,
+      RequestCancelToken cancelToken) {
     RequestOptions reqOpts = requestOptions == null ? RequestOptions.none() : requestOptions;
     long startedNanos = System.nanoTime();
     SecretScope secrets = createInitialSecrets(reqOpts);
@@ -275,51 +364,117 @@ public final class FastGPTTransport implements AutoCloseable {
     final int[] lastAttempt = {0};
 
     try {
+      ensureNotCanceled(cancelToken, url, secrets.snapshot());
       PreparedRequest prepared = prepareRequest(spec, input, Map.of(), reqOpts, "*/*");
       url = prepared.url();
       secrets.addFromHeaders(prepared.headers());
 
       AttemptResult attempt =
-          executeWithRetry(spec, prepared, reqOpts, secrets, true, false, a -> lastAttempt[0] = a);
+          executeWithRetry(
+              spec, prepared, reqOpts, secrets, true, false, cancelToken, a -> lastAttempt[0] = a);
       lastAttempt[0] = attempt.attempt();
-      captureRawResponse(reqOpts, attempt.raw());
+      boolean handedOff = false;
+      try {
+        ensureNotCanceled(cancelToken, attempt.raw().url(), secrets.snapshot());
 
-      String ctHeader = attempt.raw().firstHeader("Content-Type");
-      String contentType =
-          ctHeader != null && !ctHeader.isBlank() ? ctHeader : "application/octet-stream";
-      long contentLength = parseContentLength(attempt.raw().firstHeader("Content-Length"));
+        String ctHeader = attempt.raw().firstHeader("Content-Type");
+        String cdHeader = attempt.raw().firstHeader("Content-Disposition");
+        boolean isJsonWithoutAttachment =
+            ctHeader != null
+                && ctHeader.toLowerCase(Locale.ROOT).contains("application/json")
+                && (cdHeader == null
+                    || !cdHeader.toLowerCase(Locale.ROOT).contains("attachment"));
 
-      final String finalUrl = attempt.raw().url();
-      final String finalReqId = attempt.raw().requestId();
-      final int finalAttempt = lastAttempt[0];
-      final List<String> secretSnap = secrets.snapshot();
-      return new BinaryStream(
-          attempt.body(),
-          attempt.raw(),
-          contentType,
-          contentLength,
-          err ->
-              new FastGPTNetworkException(
-                  SecretRedactor.redact(
-                      err.getMessage() == null ? "Binary stream read failed" : err.getMessage(),
-                      secretSnap),
-                  0,
-                  0,
-                  "NETWORK_ERROR",
-                  finalReqId,
-                  finalUrl,
-                  null,
-                  err,
-                  secretSnap),
-          mapped -> reportErrorHook(spec, finalUrl, startedNanos, finalAttempt, mapped, secretSnap));
+        InputStream finalBody = attempt.body();
+        if (isJsonWithoutAttachment) {
+          byte[] jsonBytes =
+              readAllWithDeadline(
+                  attempt.body(),
+                  attempt.deadlineNanos(),
+                  cancelToken,
+                  attempt.timeout(),
+                  attempt.raw().requestId(),
+                  attempt.raw().url(),
+                  secrets.snapshot());
+          String trimmed = new String(jsonBytes, StandardCharsets.UTF_8).trim();
+          if (trimmed.startsWith("{")) {
+            try {
+              JsonNode root = JsonCodec.readTree(trimmed);
+              JsonNode codeNode = root.get("code");
+              if (codeNode != null && codeNode.isNumber() && codeNode.asInt() != 200) {
+                int code = codeNode.asInt();
+                String statusText = root.path("statusText").asText("");
+                String message =
+                    nonEmpty(
+                        root.path("message").asText(""),
+                        nonEmpty(statusText, "FastGPT API error (code " + code + ")"));
+                JsonNode data =
+                    root.has("data") && !root.get("data").isNull() ? root.get("data") : null;
+                throw ErrorMapper.mapApiError(
+                    message,
+                    attempt.raw().statusCode(),
+                    code,
+                    statusText,
+                    attempt.raw().requestId(),
+                    attempt.raw().url(),
+                    data,
+                    null,
+                    secrets.snapshot());
+              }
+            } catch (IOException ignored) {
+            }
+          }
+          finalBody = new ByteArrayInputStream(jsonBytes);
+        }
+
+        ensureNotCanceled(cancelToken, attempt.raw().url(), secrets.snapshot());
+        attempt.clearReadTimeout().run();
+        captureRawResponse(reqOpts, attempt.raw());
+
+        String contentType =
+            ctHeader != null && !ctHeader.isBlank() ? ctHeader : "application/octet-stream";
+        long contentLength = parseContentLength(attempt.raw().firstHeader("Content-Length"));
+
+        final String finalUrl = attempt.raw().url();
+        final String finalReqId = attempt.raw().requestId();
+        final int finalAttempt = lastAttempt[0];
+        final List<String> secretSnap = secrets.snapshot();
+        BinaryStream stream =
+            new BinaryStream(
+                finalBody,
+                attempt.raw(),
+                contentType,
+                contentLength,
+                err ->
+                    new FastGPTNetworkException(
+                        SecretRedactor.redact(
+                            err.getMessage() == null ? "Binary stream read failed" : err.getMessage(),
+                            secretSnap),
+                        0,
+                        0,
+                        "NETWORK_ERROR",
+                        finalReqId,
+                        finalUrl,
+                        null,
+                        err,
+                        secretSnap),
+                mapped ->
+                    reportErrorHook(
+                        spec, finalUrl, startedNanos, finalAttempt, mapped, secretSnap));
+        handedOff = true;
+        return stream;
+      } finally {
+        if (!handedOff) {
+          closeQuietly(attempt.body());
+        }
+      }
     } catch (FastGPTException ex) {
       reportErrorHook(spec, url, startedNanos, lastAttempt[0], ex, secrets.snapshot());
       throw ex;
     } catch (Throwable ex) {
       FastGPTException mapped =
           new FastGPTNetworkException(
-              SecretRedactor.redact(
-                  "Request failed: " + ex.getMessage(), secrets.snapshot()),
+              SecretRedactor.redact("Request failed: " + ex.getMessage(), secrets.snapshot()),
               0,
               0,
               "NETWORK_ERROR",
@@ -335,8 +490,9 @@ public final class FastGPTTransport implements AutoCloseable {
 
   public CompletableFuture<BinaryStream> executeBinaryAsync(
       OperationSpec spec, Object input, RequestOptions requestOptions) {
-    return CompletableFuture.supplyAsync(
-        () -> executeBinary(spec, input, requestOptions), asyncExecutor);
+    return executeAsyncInternal(
+        cancel -> executeBinaryInternal(spec, input, requestOptions, cancel),
+        BinaryStream::close);
   }
 
   public ChatStream executeSse(
@@ -345,6 +501,16 @@ public final class FastGPTTransport implements AutoCloseable {
       Map<String, Object> fixedFields,
       RequestOptions requestOptions,
       boolean requireDone) {
+    return executeSseInternal(spec, input, fixedFields, requestOptions, requireDone, null);
+  }
+
+  private ChatStream executeSseInternal(
+      OperationSpec spec,
+      Object input,
+      Map<String, Object> fixedFields,
+      RequestOptions requestOptions,
+      boolean requireDone,
+      RequestCancelToken cancelToken) {
     RequestOptions reqOpts = requestOptions == null ? RequestOptions.none() : requestOptions;
     long startedNanos = System.nanoTime();
     SecretScope secrets = createInitialSecrets(reqOpts);
@@ -352,6 +518,7 @@ public final class FastGPTTransport implements AutoCloseable {
     final int[] lastAttempt = {0};
 
     try {
+      ensureNotCanceled(cancelToken, url, secrets.snapshot());
       PreparedRequest prepared =
           prepareRequest(
               spec,
@@ -363,18 +530,86 @@ public final class FastGPTTransport implements AutoCloseable {
       secrets.addFromHeaders(prepared.headers());
 
       AttemptResult attempt =
-          executeWithRetry(spec, prepared, reqOpts, secrets, true, true, a -> lastAttempt[0] = a);
+          executeWithRetry(
+              spec, prepared, reqOpts, secrets, true, true, cancelToken, a -> lastAttempt[0] = a);
       lastAttempt[0] = attempt.attempt();
-      captureRawResponse(reqOpts, attempt.raw());
-      return new ChatStream(attempt.body(), attempt.raw(), requireDone, secrets.snapshot(), null);
+      boolean handedOff = false;
+      try {
+        ensureNotCanceled(cancelToken, attempt.raw().url(), secrets.snapshot());
+
+        String ctHeader = attempt.raw().firstHeader("Content-Type");
+        if (ctHeader != null && ctHeader.toLowerCase(Locale.ROOT).contains("application/json")) {
+          byte[] jsonBytes =
+              readAllWithDeadline(
+                  attempt.body(),
+                  attempt.deadlineNanos(),
+                  cancelToken,
+                  attempt.timeout(),
+                  attempt.raw().requestId(),
+                  attempt.raw().url(),
+                  secrets.snapshot());
+          String trimmed = new String(jsonBytes, StandardCharsets.UTF_8).trim();
+          if (trimmed.startsWith("{")) {
+            try {
+              JsonNode root = JsonCodec.readTree(trimmed);
+              JsonNode codeNode = root.get("code");
+              if (codeNode != null && codeNode.isNumber() && codeNode.asInt() >= 400) {
+                int code = codeNode.asInt();
+                String statusText = root.path("statusText").asText("");
+                String message =
+                    nonEmpty(
+                        root.path("message").asText(""),
+                        nonEmpty(statusText, "FastGPT stream error (code " + code + ")"));
+                JsonNode data =
+                    root.has("data") && !root.get("data").isNull() ? root.get("data") : null;
+                throw ErrorMapper.mapApiError(
+                    message,
+                    attempt.raw().statusCode(),
+                    code,
+                    statusText,
+                    attempt.raw().requestId(),
+                    attempt.raw().url(),
+                    data,
+                    null,
+                    secrets.snapshot());
+              }
+            } catch (IOException ignored) {
+            }
+          }
+          throw new FastGPTException(
+              "Expected text/event-stream response for "
+                  + spec.path()
+                  + ", received "
+                  + ctHeader,
+              attempt.raw().statusCode(),
+              0,
+              "",
+              attempt.raw().requestId(),
+              attempt.raw().url(),
+              null,
+              null,
+              secrets.snapshot());
+        }
+
+        ensureNotCanceled(cancelToken, attempt.raw().url(), secrets.snapshot());
+        attempt.clearReadTimeout().run();
+        captureRawResponse(reqOpts, attempt.raw());
+        ChatStream stream =
+            new ChatStream(attempt.body(), attempt.raw(), requireDone, secrets.snapshot(), null);
+        handedOff = true;
+        return stream;
+      } finally {
+        if (!handedOff) {
+          closeQuietly(attempt.body());
+        }
+      }
     } catch (FastGPTException ex) {
       reportErrorHook(spec, url, startedNanos, lastAttempt[0], ex, secrets.snapshot());
       throw ex;
     } catch (Throwable ex) {
       FastGPTException mapped =
           new FastGPTNetworkException(
-              SecretRedactor.redact(
-                  "SSE request failed: " + ex.getMessage(), secrets.snapshot()),
+              SecretRedactor.redact("SSE request failed: " + ex.getMessage(), secrets.snapshot()),
               0,
               0,
               "NETWORK_ERROR",
@@ -394,8 +629,44 @@ public final class FastGPTTransport implements AutoCloseable {
       Map<String, Object> fixedFields,
       RequestOptions requestOptions,
       boolean requireDone) {
-    return CompletableFuture.supplyAsync(
-        () -> executeSse(spec, input, fixedFields, requestOptions, requireDone), asyncExecutor);
+    return executeAsyncInternal(
+        cancel -> executeSseInternal(spec, input, fixedFields, requestOptions, requireDone, cancel),
+        ChatStream::close);
+  }
+
+  private <T> CompletableFuture<T> executeAsyncInternal(
+      Function<RequestCancelToken, T> task, Consumer<T> cleanupOnCancel) {
+    RequestCancelToken cancelToken = new RequestCancelToken();
+    CompletableFuture<T> result = new CompletableFuture<>();
+    result.whenComplete(
+        (val, err) -> {
+          if (result.isCancelled()) {
+            cancelToken.cancel();
+          }
+        });
+    try {
+      asyncExecutor.execute(
+          () -> {
+            try {
+              T value = task.apply(cancelToken);
+              if (cancelToken.isCanceled() || !result.complete(value)) {
+                if (cleanupOnCancel != null && value != null) {
+                  try {
+                    cleanupOnCancel.accept(value);
+                  } catch (Throwable ignored) {
+                  }
+                }
+              }
+            } catch (Throwable ex) {
+              if (!result.completeExceptionally(ex)) {
+                // Future was already canceled by caller.
+              }
+            }
+          });
+    } catch (Throwable ex) {
+      result.completeExceptionally(ex);
+    }
+    return result;
   }
 
   private AttemptResult executeWithRetry(
@@ -405,6 +676,7 @@ public final class FastGPTTransport implements AutoCloseable {
       SecretScope secrets,
       boolean handshakeOnlyTimeout,
       boolean disableDefaultRetry,
+      RequestCancelToken cancelToken,
       IntConsumer attemptTracker) {
     Map<String, List<String>> headers = new LinkedHashMap<>();
     for (Map.Entry<String, List<String>> e : prepared.headers().entrySet()) {
@@ -439,46 +711,71 @@ public final class FastGPTTransport implements AutoCloseable {
     secrets.addFromHeaders(headers);
     List<String> extraSecrets = secrets.snapshot();
     Duration timeout = resolveTimeout(reqOpts);
-    int maxRetries = resolveMaxRetries(spec, reqOpts, disableDefaultRetry);
+    int maxRetries = resolveMaxRetries(spec, prepared, reqOpts, disableDefaultRetry);
 
     int attempt = 0;
     while (true) {
       attemptTracker.accept(attempt);
+      ensureNotCanceled(cancelToken, prepared.url(), extraSecrets);
       if (Thread.currentThread().isInterrupted()) {
         throw new FastGPTAbortedException(
-            "Request thread interrupted", 0, 0, "ABORTED", "", prepared.url(), null, null, extraSecrets);
+            "Request thread interrupted",
+            0,
+            0,
+            "ABORTED",
+            "",
+            prepared.url(),
+            null,
+            null,
+            extraSecrets);
       }
 
       long attemptStartNanos = System.nanoTime();
+      long attemptDeadlineNanos = computeDeadlineNanos(timeout);
       notifyRequestHook(spec, prepared.url(), headers, attempt, extraSecrets);
 
       AttemptResponse resp;
       try {
-        resp = sendRawAttempt(spec, prepared, headers, timeout, handshakeOnlyTimeout, extraSecrets);
+        resp =
+            sendRawAttempt(
+                spec,
+                prepared,
+                headers,
+                timeout,
+                attemptDeadlineNanos,
+                handshakeOnlyTimeout,
+                cancelToken,
+                extraSecrets);
+      } catch (FastGPTAbortedException abortedEx) {
+        throw abortedEx;
       } catch (FastGPTTimeoutException timeoutEx) {
         if (attempt < maxRetries) {
-          sleepBackoff(computeBackoffMs(attempt, null), prepared.url(), extraSecrets);
+          sleepBackoff(computeBackoffMs(attempt, null), cancelToken, prepared.url(), extraSecrets);
           attempt++;
           continue;
         }
         throw timeoutEx;
       } catch (FastGPTException fastEx) {
         if (attempt < maxRetries && fastEx instanceof FastGPTNetworkException) {
-          sleepBackoff(computeBackoffMs(attempt, null), prepared.url(), extraSecrets);
+          sleepBackoff(computeBackoffMs(attempt, null), cancelToken, prepared.url(), extraSecrets);
           attempt++;
           continue;
         }
         throw fastEx;
       } catch (HttpTimeoutException timeoutEx) {
-        String timeoutMsg =
-            timeout != null
-                ? "Request timed out after " + timeout.toMillis() + "ms"
-                : "Request timed out";
         FastGPTTimeoutException tEx =
             new FastGPTTimeoutException(
-                timeoutMsg, 0, 0, "TIMEOUT", "", prepared.url(), null, timeoutEx, extraSecrets);
+                formatTimeoutMessage(timeout),
+                0,
+                0,
+                "TIMEOUT",
+                "",
+                prepared.url(),
+                null,
+                timeoutEx,
+                extraSecrets);
         if (attempt < maxRetries) {
-          sleepBackoff(computeBackoffMs(attempt, null), prepared.url(), extraSecrets);
+          sleepBackoff(computeBackoffMs(attempt, null), cancelToken, prepared.url(), extraSecrets);
           attempt++;
           continue;
         }
@@ -488,6 +785,7 @@ public final class FastGPTTransport implements AutoCloseable {
         throw new FastGPTAbortedException(
             "Request was interrupted", 0, 0, "ABORTED", "", prepared.url(), null, intEx, extraSecrets);
       } catch (IOException ioEx) {
+        ensureNotCanceled(cancelToken, prepared.url(), extraSecrets);
         FastGPTNetworkException netEx =
             new FastGPTNetworkException(
                 SecretRedactor.redact(
@@ -502,31 +800,57 @@ public final class FastGPTTransport implements AutoCloseable {
                 ioEx,
                 extraSecrets);
         if (attempt < maxRetries) {
-          sleepBackoff(computeBackoffMs(attempt, null), prepared.url(), extraSecrets);
+          sleepBackoff(computeBackoffMs(attempt, null), cancelToken, prepared.url(), extraSecrets);
           attempt++;
           continue;
         }
         throw netEx;
       }
 
-      RawResponse raw = resp.raw();
-      long durationMs = (System.nanoTime() - attemptStartNanos) / 1_000_000L;
-      notifyResponseHook(spec, raw, durationMs, attempt, extraSecrets);
+      boolean handOffAttempt = false;
+      try {
+        RawResponse raw = resp.raw();
+        long durationMs = (System.nanoTime() - attemptStartNanos) / 1_000_000L;
+        notifyResponseHook(spec, raw, durationMs, attempt, extraSecrets);
 
-      if (RETRYABLE_HTTP_STATUS.contains(raw.statusCode()) && attempt < maxRetries) {
-        String retryAfter = raw.firstHeader("Retry-After");
-        drainAndCloseQuietly(resp.body(), 4096);
-        sleepBackoff(computeBackoffMs(attempt, retryAfter), prepared.url(), extraSecrets);
-        attempt++;
-        continue;
+        if (RETRYABLE_HTTP_STATUS.contains(raw.statusCode()) && attempt < maxRetries) {
+          String retryAfter = raw.firstHeader("Retry-After");
+          drainAndCloseQuietly(resp.body(), 4096);
+          sleepBackoff(
+              computeBackoffMs(attempt, retryAfter), cancelToken, prepared.url(), extraSecrets);
+          attempt++;
+          continue;
+        }
+
+        if (raw.statusCode() < 200 || raw.statusCode() >= 300) {
+          byte[] errBody =
+              resp.bufferedBodyBytes() != null
+                  ? resp.bufferedBodyBytes()
+                  : readAllWithDeadline(
+                      resp.body(),
+                      attemptDeadlineNanos,
+                      cancelToken,
+                      timeout,
+                      raw.requestId(),
+                      prepared.url(),
+                      extraSecrets);
+          throw buildHttpError(raw, errBody, extraSecrets);
+        }
+
+        handOffAttempt = true;
+        return new AttemptResult(
+            resp.body(),
+            resp.bufferedBodyBytes(),
+            raw,
+            attempt,
+            attemptDeadlineNanos,
+            timeout,
+            resp.clearReadTimeout());
+      } finally {
+        if (!handOffAttempt) {
+          closeQuietly(resp.body());
+        }
       }
-
-      if (raw.statusCode() < 200 || raw.statusCode() >= 300) {
-        byte[] errBody = readAllAndClose(resp.body(), raw.requestId(), prepared.url(), extraSecrets);
-        throw buildHttpError(raw, errBody, extraSecrets);
-      }
-
-      return new AttemptResult(resp.body(), raw, attempt);
     }
   }
 
@@ -535,7 +859,9 @@ public final class FastGPTTransport implements AutoCloseable {
       PreparedRequest prepared,
       Map<String, List<String>> headers,
       Duration timeout,
+      long deadlineNanos,
       boolean handshakeOnlyTimeout,
+      RequestCancelToken cancelToken,
       List<String> extraSecrets)
       throws IOException, InterruptedException {
     // Non-retryable endpoints (such as batchDownload) must never replay at the HTTP stack level;
@@ -547,24 +873,19 @@ public final class FastGPTTransport implements AutoCloseable {
               spec.method(),
               prepared.url(),
               headers,
-              prepared.hasBody() ? prepared.bodyBytes() : null,
+              prepared.bodyBytes(),
+              prepared.bodyStreamFactory(),
               timeout,
-              handshakeOnlyTimeout,
+              cancelToken,
               extraSecrets);
       String requestId = extractRequestId(single.headers());
       RawResponse raw =
           new RawResponse(single.statusCode(), single.headers(), requestId, prepared.url());
-      return new AttemptResponse(single.body(), raw);
+      return new AttemptResponse(single.body(), null, raw, single.clearReadTimeout());
     }
-
-    HttpClient attemptClient = this.httpClient;
 
     HttpRequest.Builder reqBuilder =
         HttpRequest.newBuilder().uri(URI.create(prepared.url()));
-    if (!handshakeOnlyTimeout && timeout != null && !timeout.isZero()) {
-      reqBuilder.timeout(timeout);
-    }
-
     for (Map.Entry<String, List<String>> e : headers.entrySet()) {
       String key = e.getKey();
       if (isRestrictedHttpClientHeader(key)) {
@@ -575,54 +896,163 @@ public final class FastGPTTransport implements AutoCloseable {
       }
     }
 
-    HttpRequest.BodyPublisher publisher =
-        prepared.hasBody()
-            ? HttpRequest.BodyPublishers.ofByteArray(prepared.bodyBytes())
-            : HttpRequest.BodyPublishers.noBody();
+    HttpRequest.BodyPublisher publisher;
+    if (prepared.bodyStreamFactory() != null) {
+      publisher = HttpRequest.BodyPublishers.ofInputStream(prepared.bodyStreamFactory());
+    } else if (prepared.hasBody()) {
+      publisher = HttpRequest.BodyPublishers.ofByteArray(prepared.bodyBytes());
+    } else {
+      publisher = HttpRequest.BodyPublishers.noBody();
+    }
     reqBuilder.method(spec.method(), publisher);
+
+    long remainingMs = computeRemainingTimeoutMs(deadlineNanos, timeout, prepared.url(), extraSecrets);
+    if (!handshakeOnlyTimeout && remainingMs > 0L) {
+      reqBuilder.timeout(Duration.ofMillis(remainingMs));
+    }
     HttpRequest request = reqBuilder.build();
 
-    HttpResponse<InputStream> response;
-    if (handshakeOnlyTimeout && timeout != null && !timeout.isZero()) {
-      CompletableFuture<HttpResponse<InputStream>> future =
-          attemptClient.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
-      try {
-        response = future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
-      } catch (TimeoutException timeoutEx) {
-        future.cancel(true);
-        throw new FastGPTTimeoutException(
-            "Handshake timed out after " + timeout.toMillis() + "ms",
-            0,
-            0,
-            "TIMEOUT",
-            "",
-            prepared.url(),
-            null,
-            timeoutEx,
-            extraSecrets);
-      } catch (ExecutionException execEx) {
-        Throwable cause = execEx.getCause();
-        if (cause instanceof HttpTimeoutException) {
-          throw (IOException) cause;
-        }
-        if (cause instanceof IOException ioEx) {
-          throw ioEx;
-        }
-        if (cause instanceof InterruptedException intEx) {
-          throw intEx;
-        }
-        throw new IOException(
-            cause == null ? execEx.getMessage() : cause.getMessage(),
-            cause == null ? execEx : cause);
+    if (!handshakeOnlyTimeout) {
+      CompletableFuture<HttpResponse<byte[]>> future =
+          httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
+      if (cancelToken != null) {
+        cancelToken.register(() -> future.cancel(true));
       }
-    } else {
-      response = attemptClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+      HttpResponse<byte[]> response =
+          awaitHttpFuture(future, deadlineNanos, timeout, cancelToken, prepared.url(), extraSecrets);
+      String requestId = extractRequestId(response.headers());
+      RawResponse raw =
+          new RawResponse(response.statusCode(), response.headers(), requestId, prepared.url());
+      byte[] body = response.body() == null ? new byte[0] : response.body();
+      return new AttemptResponse(null, body, raw, () -> {});
     }
 
+    CompletableFuture<HttpResponse<InputStream>> future =
+        httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+    if (cancelToken != null) {
+      cancelToken.register(() -> future.cancel(true));
+    }
+    HttpResponse<InputStream> response =
+        awaitHttpFuture(future, deadlineNanos, timeout, cancelToken, prepared.url(), extraSecrets);
     String requestId = extractRequestId(response.headers());
     RawResponse raw =
         new RawResponse(response.statusCode(), response.headers(), requestId, prepared.url());
-    return new AttemptResponse(response.body(), raw);
+    return new AttemptResponse(response.body(), null, raw, () -> {});
+  }
+
+  private <R> HttpResponse<R> awaitHttpFuture(
+      CompletableFuture<HttpResponse<R>> future,
+      long deadlineNanos,
+      Duration timeout,
+      RequestCancelToken cancelToken,
+      String url,
+      List<String> extraSecrets)
+      throws IOException, InterruptedException {
+    try {
+      if (deadlineNanos > 0L) {
+        long remainingMs = deadlineNanos - System.nanoTime();
+        long waitMs = TimeUnit.NANOSECONDS.toMillis(remainingMs);
+        if (remainingMs <= 0L) {
+          future.cancel(true);
+          throw new FastGPTTimeoutException(
+              formatTimeoutMessage(timeout), 0, 0, "TIMEOUT", "", url, null, null, extraSecrets);
+        }
+        return future.get(Math.max(1L, waitMs), TimeUnit.MILLISECONDS);
+      }
+      return future.get();
+    } catch (CancellationException cancelEx) {
+      throw new FastGPTAbortedException(
+          "Request was canceled", 0, 0, "ABORTED", "", url, null, cancelEx, extraSecrets);
+    } catch (TimeoutException timeoutEx) {
+      future.cancel(true);
+      throw new FastGPTTimeoutException(
+          formatTimeoutMessage(timeout), 0, 0, "TIMEOUT", "", url, null, timeoutEx, extraSecrets);
+    } catch (ExecutionException execEx) {
+      ensureNotCanceled(cancelToken, url, extraSecrets);
+      Throwable cause = execEx.getCause();
+      if (cause instanceof HttpTimeoutException) {
+        throw (IOException) cause;
+      }
+      if (cause instanceof IOException ioEx) {
+        throw ioEx;
+      }
+      if (cause instanceof InterruptedException intEx) {
+        throw intEx;
+      }
+      if (cause instanceof FastGPTException fastEx) {
+        throw fastEx;
+      }
+      throw new IOException(
+          cause == null ? execEx.getMessage() : cause.getMessage(),
+          cause == null ? execEx : cause);
+    }
+  }
+
+  private byte[] readAllWithDeadline(
+      InputStream stream,
+      long deadlineNanos,
+      RequestCancelToken cancelToken,
+      Duration timeout,
+      String requestId,
+      String url,
+      List<String> extraSecrets) {
+    if (stream == null) {
+      return new byte[0];
+    }
+    AtomicBoolean timedOut = new AtomicBoolean(false);
+    ScheduledFuture<?> timeoutTask = null;
+    if (deadlineNanos > 0L) {
+      long remainingNanos = deadlineNanos - System.nanoTime();
+      if (remainingNanos <= 0L) {
+        closeQuietly(stream);
+        throw new FastGPTTimeoutException(
+            formatTimeoutMessage(timeout), 0, 0, "TIMEOUT", requestId, url, null, null, extraSecrets);
+      }
+      timeoutTask =
+          timeoutScheduler.schedule(
+              () -> {
+                timedOut.set(true);
+                closeQuietly(stream);
+              },
+              Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)),
+              TimeUnit.MILLISECONDS);
+    }
+    if (cancelToken != null) {
+      cancelToken.register(() -> closeQuietly(stream));
+    }
+    try (stream) {
+      byte[] bytes = stream.readAllBytes();
+      if (timedOut.get()) {
+        throw new FastGPTTimeoutException(
+            formatTimeoutMessage(timeout), 0, 0, "TIMEOUT", requestId, url, null, null, extraSecrets);
+      }
+      ensureNotCanceled(cancelToken, url, extraSecrets);
+      return bytes;
+    } catch (FastGPTException fastEx) {
+      throw fastEx;
+    } catch (IOException ex) {
+      if (timedOut.get()) {
+        throw new FastGPTTimeoutException(
+            formatTimeoutMessage(timeout), 0, 0, "TIMEOUT", requestId, url, null, ex, extraSecrets);
+      }
+      ensureNotCanceled(cancelToken, url, extraSecrets);
+      throw new FastGPTNetworkException(
+          SecretRedactor.redact(
+              ex.getMessage() == null ? "Failed reading response body" : ex.getMessage(),
+              extraSecrets),
+          0,
+          0,
+          "NETWORK_ERROR",
+          requestId,
+          url,
+          null,
+          ex,
+          extraSecrets);
+    } finally {
+      if (timeoutTask != null) {
+        timeoutTask.cancel(false);
+      }
+    }
   }
 
   private PreparedRequest prepareRequest(
@@ -700,7 +1130,7 @@ public final class FastGPTTransport implements AutoCloseable {
     copyHeaders(reqOpts.headers(), headers);
 
     if (spec.contentType() == OperationSpec.RequestContentType.NONE) {
-      return new PreparedRequest(fullUrl, headers, new byte[0], false);
+      return new PreparedRequest(fullUrl, headers, null, null, false, true);
     }
 
     ObjectNode remainingNode = JsonCodec.mapper().createObjectNode();
@@ -729,14 +1159,15 @@ public final class FastGPTTransport implements AutoCloseable {
           MultipartEncoder.encodeFileAndJsonData(
               spec.fileFieldName(), fileValue, remainingNode, fullUrl);
       setSingleHeader(headers, "Content-Type", encoded.contentTypeHeader());
-      return new PreparedRequest(fullUrl, headers, encoded.body(), true);
+      return new PreparedRequest(
+          fullUrl, headers, null, encoded.bodyStreamFactory(), true, encoded.replayable());
     }
 
     if (firstHeaderIgnoreCaseList(headers, "Content-Type") == null) {
       setSingleHeader(headers, "Content-Type", "application/json");
     }
     byte[] jsonBytes = JsonCodec.writeValueAsBytes(remainingNode);
-    return new PreparedRequest(fullUrl, headers, jsonBytes, true);
+    return new PreparedRequest(fullUrl, headers, jsonBytes, null, true, true);
   }
 
   private static ObjectNode extractFieldsObjectNode(Object input) throws IOException {
@@ -974,8 +1405,11 @@ public final class FastGPTTransport implements AutoCloseable {
   }
 
   private int resolveMaxRetries(
-      OperationSpec spec, RequestOptions reqOpts, boolean disableDefaultRetry) {
-    if (!spec.retryable()) {
+      OperationSpec spec,
+      PreparedRequest prepared,
+      RequestOptions reqOpts,
+      boolean disableDefaultRetry) {
+    if (!spec.retryable() || !prepared.replayable()) {
       return 0;
     }
     if (reqOpts.maxRetries() != null) {
@@ -985,6 +1419,40 @@ public final class FastGPTTransport implements AutoCloseable {
       return 0;
     }
     return "GET".equalsIgnoreCase(spec.method()) ? Math.max(0, options.maxRetries()) : 0;
+  }
+
+  private static long computeDeadlineNanos(Duration timeout) {
+    if (timeout == null || timeout.isZero() || timeout.isNegative()) {
+      return 0L;
+    }
+    return System.nanoTime() + timeout.toNanos();
+  }
+
+  private static long computeRemainingTimeoutMs(
+      long deadlineNanos, Duration timeout, String url, List<String> extraSecrets) {
+    if (deadlineNanos <= 0L) {
+      return 0L;
+    }
+    long remainingNanos = deadlineNanos - System.nanoTime();
+    if (remainingNanos <= 0L) {
+      throw new FastGPTTimeoutException(
+          formatTimeoutMessage(timeout), 0, 0, "TIMEOUT", "", url, null, null, extraSecrets);
+    }
+    return Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos));
+  }
+
+  private static String formatTimeoutMessage(Duration timeout) {
+    return timeout != null
+        ? "Request timed out after " + timeout.toMillis() + "ms"
+        : "Request timed out";
+  }
+
+  private static void ensureNotCanceled(
+      RequestCancelToken cancelToken, String url, List<String> extraSecrets) {
+    if (cancelToken != null && cancelToken.isCanceled()) {
+      throw new FastGPTAbortedException(
+          "Request was canceled", 0, 0, "ABORTED", "", url, null, null, extraSecrets);
+    }
   }
 
   private static void validateOptionsIdentity(Identity identity, String source) {
@@ -1031,7 +1499,9 @@ public final class FastGPTTransport implements AutoCloseable {
     return Math.min(MAX_RETRY_BACKOFF_MS, capped + jitter);
   }
 
-  private static void sleepBackoff(long millis, String url, List<String> extraSecrets) {
+  private static void sleepBackoff(
+      long millis, RequestCancelToken cancelToken, String url, List<String> extraSecrets) {
+    ensureNotCanceled(cancelToken, url, extraSecrets);
     if (millis <= 0L) {
       return;
     }
@@ -1050,6 +1520,7 @@ public final class FastGPTTransport implements AutoCloseable {
           ex,
           extraSecrets);
     }
+    ensureNotCanceled(cancelToken, url, extraSecrets);
   }
 
   private static String encodeQueryString(ObjectNode queryNode) {
@@ -1212,26 +1683,12 @@ public final class FastGPTTransport implements AutoCloseable {
     return null;
   }
 
-  private static byte[] readAllAndClose(
-      InputStream stream, String requestId, String url, List<String> extraSecrets) {
-    if (stream == null) {
-      return new byte[0];
-    }
-    try (stream) {
-      return stream.readAllBytes();
-    } catch (IOException ex) {
-      throw new FastGPTNetworkException(
-          SecretRedactor.redact(
-              ex.getMessage() == null ? "Failed reading response body" : ex.getMessage(),
-              extraSecrets),
-          0,
-          0,
-          "NETWORK_ERROR",
-          requestId,
-          url,
-          null,
-          ex,
-          extraSecrets);
+  private static void closeQuietly(InputStream stream) {
+    if (stream != null) {
+      try {
+        stream.close();
+      } catch (IOException ignored) {
+      }
     }
   }
 
@@ -1337,13 +1794,14 @@ public final class FastGPTTransport implements AutoCloseable {
     }
     try {
       long durationMs = (System.nanoTime() - startedNanos) / 1_000_000L;
+      FastGPTException sanitized = ErrorMapper.sanitizeForObservability(ex, extraSecrets);
       hooks
           .onError()
           .accept(
               new FastGPTHooks.ErrorHookContext(
                   spec.id(),
                   SecretRedactor.redact(url, extraSecrets),
-                  ex,
+                  sanitized,
                   Duration.ofMillis(durationMs),
                   attempt));
     } catch (Throwable ignored) {
@@ -1355,11 +1813,68 @@ public final class FastGPTTransport implements AutoCloseable {
   }
 
   private record PreparedRequest(
-      String url, Map<String, List<String>> headers, byte[] bodyBytes, boolean hasBody) {}
+      String url,
+      Map<String, List<String>> headers,
+      byte[] bodyBytes,
+      Supplier<InputStream> bodyStreamFactory,
+      boolean hasBody,
+      boolean replayable) {}
 
-  private record AttemptResponse(InputStream body, RawResponse raw) {}
+  private record AttemptResponse(
+      InputStream body,
+      byte[] bufferedBodyBytes,
+      RawResponse raw,
+      Runnable clearReadTimeout) {}
 
-  private record AttemptResult(InputStream body, RawResponse raw, int attempt) {}
+  private record AttemptResult(
+      InputStream body,
+      byte[] bufferedBodyBytes,
+      RawResponse raw,
+      int attempt,
+      long deadlineNanos,
+      Duration timeout,
+      Runnable clearReadTimeout) {}
+
+  static final class RequestCancelToken {
+    private boolean canceled = false;
+    private final List<Runnable> onCancel = new ArrayList<>();
+
+    synchronized boolean isCanceled() {
+      return canceled;
+    }
+
+    synchronized void register(Runnable action) {
+      if (action == null) {
+        return;
+      }
+      if (canceled) {
+        try {
+          action.run();
+        } catch (Throwable ignored) {
+        }
+      } else {
+        onCancel.add(action);
+      }
+    }
+
+    void cancel() {
+      List<Runnable> actions;
+      synchronized (this) {
+        if (canceled) {
+          return;
+        }
+        canceled = true;
+        actions = List.copyOf(onCancel);
+        onCancel.clear();
+      }
+      for (Runnable action : actions) {
+        try {
+          action.run();
+        } catch (Throwable ignored) {
+        }
+      }
+    }
+  }
 
   private static final class SecretScope {
     private final List<String> secrets = new ArrayList<>();

@@ -192,10 +192,10 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * ChatRecordsListByAnchorResListItemHumanValueItemSelect WorkflowBuilderPreview variant.
+   * ChatRecordsListByAnchorResListItemHumanValueItemSelect WorkflowBuilderPreviewConfirm variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview {
+  public static final class ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewConfirm {
     @JsonProperty("type")
     private String type;
 
@@ -204,7 +204,7 @@ public final class ChatRecordsListByAnchorRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview() {}
+    private ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewConfirm() {}
 
     /**
      * Fixed value: "workflowBuilderPreview".
@@ -237,10 +237,10 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * ChatRecordsListByAnchorResListItemHumanValueItemSelect WorkflowBuilderPreview2 variant.
+   * ChatRecordsListByAnchorResListItemHumanValueItemSelect WorkflowBuilderPreviewCancel variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview2 {
+  public static final class ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewCancel {
     @JsonProperty("type")
     private String type;
 
@@ -249,7 +249,7 @@ public final class ChatRecordsListByAnchorRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview2() {}
+    private ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewCancel() {}
 
     /**
      * Fixed value: "workflowBuilderPreview".
@@ -282,10 +282,10 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * ChatRecordsListByAnchorResListItemHumanValueItemSelect WorkflowBuilderPreview3 variant.
+   * ChatRecordsListByAnchorResListItemHumanValueItemSelect WorkflowBuilderPreviewRevise variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview3 {
+  public static final class ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewRevise {
     @JsonProperty("type")
     private String type;
 
@@ -297,7 +297,7 @@ public final class ChatRecordsListByAnchorRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview3() {}
+    private ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewRevise() {}
 
     /**
      * Fixed value: "workflowBuilderPreview".
@@ -355,11 +355,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isAgentAsk() {
-      return rawJson != null && rawJson.isObject() && "agentAsk".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "agentAsk".equals(rawJson.path("type").asText("")) && !("confirm".equals(rawJson.path("action").asText(""))) && !("cancel".equals(rawJson.path("action").asText(""))) && !("revise".equals(rawJson.path("action").asText(""))) && rawJson.has("questions");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemHumanValueItemSelectAgentAsk> asAgentAsk() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isAgentAsk()) {
         return Optional.empty();
       }
       try {
@@ -369,46 +369,46 @@ public final class ChatRecordsListByAnchorRes {
       }
     }
 
-    public boolean isWorkflowBuilderPreview() {
-      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText(""));
+    public boolean isWorkflowBuilderPreviewConfirm() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText("")) && "confirm".equals(rawJson.path("action").asText("")) && rawJson.has("action");
     }
 
-    public Optional<ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview> asWorkflowBuilderPreview() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewConfirm> asWorkflowBuilderPreviewConfirm() {
+      if (!isWorkflowBuilderPreviewConfirm()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewConfirm.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
     }
 
-    public boolean isWorkflowBuilderPreview2() {
-      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText(""));
+    public boolean isWorkflowBuilderPreviewCancel() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText("")) && "cancel".equals(rawJson.path("action").asText("")) && rawJson.has("action");
     }
 
-    public Optional<ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview2> asWorkflowBuilderPreview2() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewCancel> asWorkflowBuilderPreviewCancel() {
+      if (!isWorkflowBuilderPreviewCancel()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview2.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewCancel.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
     }
 
-    public boolean isWorkflowBuilderPreview3() {
-      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText(""));
+    public boolean isWorkflowBuilderPreviewRevise() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText("")) && "revise".equals(rawJson.path("action").asText("")) && rawJson.has("action") && rawJson.has("reviseText");
     }
 
-    public Optional<ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview3> asWorkflowBuilderPreview3() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewRevise> asWorkflowBuilderPreviewRevise() {
+      if (!isWorkflowBuilderPreviewRevise()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreview3.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemHumanValueItemSelectWorkflowBuilderPreviewRevise.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
@@ -1012,7 +1012,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant1()) {
         return Optional.empty();
       }
       try {
@@ -1027,7 +1027,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemHumanTotalQuoteListItemVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {
@@ -1772,7 +1772,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant1()) {
         return Optional.empty();
       }
       try {
@@ -1787,7 +1787,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemSystemTotalQuoteListItemVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {
@@ -2139,10 +2139,10 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelect WorkflowBuilderPreview variant.
+   * ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelect WorkflowBuilderPreviewConfirm variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview {
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewConfirm {
     @JsonProperty("type")
     private String type;
 
@@ -2151,7 +2151,7 @@ public final class ChatRecordsListByAnchorRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview() {}
+    private ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewConfirm() {}
 
     /**
      * Fixed value: "workflowBuilderPreview".
@@ -2184,10 +2184,10 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelect WorkflowBuilderPreview2 variant.
+   * ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelect WorkflowBuilderPreviewCancel variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview2 {
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewCancel {
     @JsonProperty("type")
     private String type;
 
@@ -2196,7 +2196,7 @@ public final class ChatRecordsListByAnchorRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview2() {}
+    private ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewCancel() {}
 
     /**
      * Fixed value: "workflowBuilderPreview".
@@ -2229,10 +2229,10 @@ public final class ChatRecordsListByAnchorRes {
   }
 
   /**
-   * ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelect WorkflowBuilderPreview3 variant.
+   * ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelect WorkflowBuilderPreviewRevise variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview3 {
+  public static final class ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewRevise {
     @JsonProperty("type")
     private String type;
 
@@ -2244,7 +2244,7 @@ public final class ChatRecordsListByAnchorRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview3() {}
+    private ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewRevise() {}
 
     /**
      * Fixed value: "workflowBuilderPreview".
@@ -2302,11 +2302,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isAgentAsk() {
-      return rawJson != null && rawJson.isObject() && "agentAsk".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "agentAsk".equals(rawJson.path("type").asText("")) && !("confirm".equals(rawJson.path("action").asText(""))) && !("cancel".equals(rawJson.path("action").asText(""))) && !("revise".equals(rawJson.path("action").asText(""))) && rawJson.has("questions");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectAgentAsk> asAgentAsk() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isAgentAsk()) {
         return Optional.empty();
       }
       try {
@@ -2316,46 +2316,46 @@ public final class ChatRecordsListByAnchorRes {
       }
     }
 
-    public boolean isWorkflowBuilderPreview() {
-      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText(""));
+    public boolean isWorkflowBuilderPreviewConfirm() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText("")) && "confirm".equals(rawJson.path("action").asText("")) && rawJson.has("action");
     }
 
-    public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview> asWorkflowBuilderPreview() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewConfirm> asWorkflowBuilderPreviewConfirm() {
+      if (!isWorkflowBuilderPreviewConfirm()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewConfirm.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
     }
 
-    public boolean isWorkflowBuilderPreview2() {
-      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText(""));
+    public boolean isWorkflowBuilderPreviewCancel() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText("")) && "cancel".equals(rawJson.path("action").asText("")) && rawJson.has("action");
     }
 
-    public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview2> asWorkflowBuilderPreview2() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewCancel> asWorkflowBuilderPreviewCancel() {
+      if (!isWorkflowBuilderPreviewCancel()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview2.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewCancel.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
     }
 
-    public boolean isWorkflowBuilderPreview3() {
-      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText(""));
+    public boolean isWorkflowBuilderPreviewRevise() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilderPreview".equals(rawJson.path("type").asText("")) && "revise".equals(rawJson.path("action").asText("")) && rawJson.has("action") && rawJson.has("reviseText");
     }
 
-    public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview3> asWorkflowBuilderPreview3() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewRevise> asWorkflowBuilderPreviewRevise() {
+      if (!isWorkflowBuilderPreviewRevise()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreview3.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelectSelectWorkflowBuilderPreviewRevise.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
@@ -2889,11 +2889,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isSelect() {
-      return rawJson != null && rawJson.isObject() && "select".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "select".equals(rawJson.path("type").asText("")) && rawJson.has("select");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemSelect> asSelect() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isSelect()) {
         return Optional.empty();
       }
       try {
@@ -2904,11 +2904,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isText() {
-      return rawJson != null && rawJson.isObject() && "text".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "text".equals(rawJson.path("type").asText("")) && rawJson.has("text");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemText> asText() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isText()) {
         return Optional.empty();
       }
       try {
@@ -2919,11 +2919,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isImageUrl() {
-      return rawJson != null && rawJson.isObject() && "image_url".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "image_url".equals(rawJson.path("type").asText("")) && rawJson.has("image_url");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemImageUrl> asImageUrl() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isImageUrl()) {
         return Optional.empty();
       }
       try {
@@ -2934,11 +2934,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isInputAudio() {
-      return rawJson != null && rawJson.isObject() && "input_audio".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "input_audio".equals(rawJson.path("type").asText("")) && rawJson.has("input_audio");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemInputAudio> asInputAudio() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isInputAudio()) {
         return Optional.empty();
       }
       try {
@@ -2949,11 +2949,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isVideoUrl() {
-      return rawJson != null && rawJson.isObject() && "video_url".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "video_url".equals(rawJson.path("type").asText("")) && rawJson.has("video_url");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemVideoUrl> asVideoUrl() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVideoUrl()) {
         return Optional.empty();
       }
       try {
@@ -2964,11 +2964,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isFile() {
-      return rawJson != null && rawJson.isObject() && "file".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "file".equals(rawJson.path("type").asText("")) && rawJson.has("file");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemFile> asFile() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isFile()) {
         return Optional.empty();
       }
       try {
@@ -2979,11 +2979,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isFileUrl() {
-      return rawJson != null && rawJson.isObject() && "file_url".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "file_url".equals(rawJson.path("type").asText("")) && rawJson.has("url");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItemFileUrl> asFileUrl() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isFileUrl()) {
         return Optional.empty();
       }
       try {
@@ -3235,11 +3235,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isText() {
-      return rawJson != null && rawJson.isObject() && "text".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "text".equals(rawJson.path("type").asText("")) && rawJson.has("text");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemContentItemText> asText() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isText()) {
         return Optional.empty();
       }
       try {
@@ -3250,11 +3250,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isImageUrl() {
-      return rawJson != null && rawJson.isObject() && "image_url".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "image_url".equals(rawJson.path("type").asText("")) && rawJson.has("image_url");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemToolResponsesItemContentItemImageUrl> asImageUrl() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isImageUrl()) {
         return Optional.empty();
       }
       try {
@@ -3519,11 +3519,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isText() {
-      return rawJson != null && rawJson.isObject() && "text".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "text".equals(rawJson.path("type").asText("")) && rawJson.has("text");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemToolsItemContentItemText> asText() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isText()) {
         return Optional.empty();
       }
       try {
@@ -3534,11 +3534,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isImageUrl() {
-      return rawJson != null && rawJson.isObject() && "image_url".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "image_url".equals(rawJson.path("type").asText("")) && rawJson.has("image_url");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemToolsItemContentItemImageUrl> asImageUrl() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isImageUrl()) {
         return Optional.empty();
       }
       try {
@@ -6778,7 +6778,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserSelect> asUserSelect() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isUserSelect()) {
         return Optional.empty();
       }
       try {
@@ -6793,7 +6793,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveUserInput> asUserInput() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isUserInput()) {
         return Optional.empty();
       }
       try {
@@ -6808,7 +6808,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveChildrenInteractive> asChildrenInteractive() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isChildrenInteractive()) {
         return Optional.empty();
       }
       try {
@@ -6823,7 +6823,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveToolChildrenInteractive> asToolChildrenInteractive() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isToolChildrenInteractive()) {
         return Optional.empty();
       }
       try {
@@ -6838,7 +6838,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopInteractive> asLoopInteractive() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isLoopInteractive()) {
         return Optional.empty();
       }
       try {
@@ -6853,7 +6853,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveLoopRunInteractive> asLoopRunInteractive() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isLoopRunInteractive()) {
         return Optional.empty();
       }
       try {
@@ -6868,7 +6868,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractivePaymentPause> asPaymentPause() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isPaymentPause()) {
         return Optional.empty();
       }
       try {
@@ -6883,7 +6883,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveAgentAsk> asAgentAsk() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isAgentAsk()) {
         return Optional.empty();
       }
       try {
@@ -6898,7 +6898,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemInteractiveWorkflowBuilderPreview> asWorkflowBuilderPreview() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isWorkflowBuilderPreview()) {
         return Optional.empty();
       }
       try {
@@ -7503,11 +7503,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isText() {
-      return rawJson != null && rawJson.isObject() && "text".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "text".equals(rawJson.path("type").asText("")) && rawJson.has("text");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemToolContentItemText> asText() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isText()) {
         return Optional.empty();
       }
       try {
@@ -7518,11 +7518,11 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public boolean isImageUrl() {
-      return rawJson != null && rawJson.isObject() && "image_url".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "image_url".equals(rawJson.path("type").asText("")) && rawJson.has("image_url");
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiValueItemToolContentItemImageUrl> asImageUrl() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isImageUrl()) {
         return Optional.empty();
       }
       try {
@@ -8600,7 +8600,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant1()) {
         return Optional.empty();
       }
       try {
@@ -8615,7 +8615,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemQuoteListItemVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {
@@ -9123,7 +9123,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant1()) {
         return Optional.empty();
       }
       try {
@@ -9138,7 +9138,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiResponseDataItemRetrievalResultsItemVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {
@@ -10909,7 +10909,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant1()) {
         return Optional.empty();
       }
       try {
@@ -10924,7 +10924,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAiTotalQuoteListItemVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {
@@ -11253,7 +11253,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemHuman> asHuman() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isHuman()) {
         return Optional.empty();
       }
       try {
@@ -11268,7 +11268,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemSystem> asSystem() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isSystem()) {
         return Optional.empty();
       }
       try {
@@ -11283,7 +11283,7 @@ public final class ChatRecordsListByAnchorRes {
     }
 
     public Optional<ChatRecordsListByAnchorResListItemAi> asAi() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isAi()) {
         return Optional.empty();
       }
       try {

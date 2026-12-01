@@ -41,42 +41,42 @@ public final class ChatInitRes {
     return rawJson;
   }
 
-  public boolean isVariant1() {
-    return rawJson != null && rawJson.isObject();
+  public boolean isWorkflowBuilder() {
+    return rawJson != null && rawJson.isObject() && "workflowBuilder".equals(rawJson.path("sourceType").asText("")) && rawJson.has("appId") && rawJson.has("sourceType");
   }
 
-  public Optional<Variant1Variant> asVariant1() {
-    if (rawJson == null || !rawJson.isObject()) {
+  public Optional<WorkflowBuilderVariant> asWorkflowBuilder() {
+    if (!isWorkflowBuilder()) {
       return Optional.empty();
     }
     try {
-      return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant1Variant.class));
+      return Optional.ofNullable(JsonCodec.treeToValue(rawJson, WorkflowBuilderVariant.class));
     } catch (Exception ignored) {
       return Optional.empty();
     }
   }
 
-  public boolean isVariant2() {
-    return rawJson != null && rawJson.isObject();
+  public boolean isChatAgentHelper() {
+    return rawJson != null && rawJson.isObject() && "chatAgentHelper".equals(rawJson.path("sourceType").asText("")) && rawJson.has("appId") && rawJson.has("sourceType");
   }
 
-  public Optional<Variant2Variant> asVariant2() {
-    if (rawJson == null || !rawJson.isObject()) {
+  public Optional<ChatAgentHelperVariant> asChatAgentHelper() {
+    if (!isChatAgentHelper()) {
       return Optional.empty();
     }
     try {
-      return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant2Variant.class));
+      return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatAgentHelperVariant.class));
     } catch (Exception ignored) {
       return Optional.empty();
     }
   }
 
   public boolean isVariant3() {
-    return rawJson != null && rawJson.isObject();
+    return rawJson != null && rawJson.isObject() && !("workflowBuilder".equals(rawJson.path("sourceType").asText(""))) && !("chatAgentHelper".equals(rawJson.path("sourceType").asText(""))) && rawJson.has("appId");
   }
 
   public Optional<Variant3Variant> asVariant3() {
-    if (rawJson == null || !rawJson.isObject()) {
+    if (!isVariant3()) {
       return Optional.empty();
     }
     try {
@@ -87,11 +87,11 @@ public final class ChatInitRes {
   }
 
   public boolean isVariant4() {
-    return rawJson != null && rawJson.isObject() && rawJson.has("skillId");
+    return rawJson != null && rawJson.isObject() && !("workflowBuilder".equals(rawJson.path("sourceType").asText(""))) && !("chatAgentHelper".equals(rawJson.path("sourceType").asText(""))) && rawJson.has("skillId");
   }
 
   public Optional<Variant4Variant> asVariant4() {
-    if (rawJson == null || !rawJson.isObject()) {
+    if (!isVariant4()) {
       return Optional.empty();
     }
     try {
@@ -105,7 +105,7 @@ public final class ChatInitRes {
    * 开场白配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigWelcomeConfig {
+  public static final class WorkflowBuilderVariantAppChatConfigWelcomeConfig {
     @JsonProperty("welcomeText")
     private String welcomeText;
 
@@ -114,7 +114,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigWelcomeConfig() {}
+    private WorkflowBuilderVariantAppChatConfigWelcomeConfig() {}
 
     /**
      * 新会话开始时展示给用户的欢迎语
@@ -146,7 +146,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigVariablesItemMarkListItem {
+  public static final class WorkflowBuilderVariantAppChatConfigVariablesItemMarkListItem {
     @JsonProperty("label")
     private String label;
 
@@ -155,7 +155,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigVariablesItemMarkListItem() {}
+    private WorkflowBuilderVariantAppChatConfigVariablesItemMarkListItem() {}
 
     /**
      * 刻度展示名称
@@ -187,7 +187,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel {
+  public static final class WorkflowBuilderVariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel {
     @JsonProperty("modelId")
     private String modelId;
 
@@ -196,7 +196,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel() {}
+    private WorkflowBuilderVariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel() {}
 
     /**
      * 知识库绑定的向量模型 ID
@@ -228,7 +228,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigVariablesItemDatasetOptionsItem {
+  public static final class WorkflowBuilderVariantAppChatConfigVariablesItemDatasetOptionsItem {
     @JsonProperty("datasetId")
     private String datasetId;
 
@@ -239,14 +239,14 @@ public final class ChatInitRes {
     private String name;
 
     @JsonProperty("vectorModel")
-    private Variant1VariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel;
+    private WorkflowBuilderVariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel;
 
     @JsonProperty("error")
     private String error;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigVariablesItemDatasetOptionsItem() {}
+    private WorkflowBuilderVariantAppChatConfigVariablesItemDatasetOptionsItem() {}
 
     /**
      * 可选知识库 ID
@@ -273,7 +273,7 @@ public final class ChatInitRes {
     }
 
     @JsonProperty("vectorModel")
-    public Variant1VariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel() {
+    public WorkflowBuilderVariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel() {
       return vectorModel;
     }
 
@@ -299,7 +299,7 @@ public final class ChatInitRes {
    * 变量在编辑器中的自定义输入配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigVariablesItemCustomInputConfig {
+  public static final class WorkflowBuilderVariantAppChatConfigVariablesItemCustomInputConfig {
     @JsonProperty("selectValueTypeList")
     private List<String> selectValueTypeList;
 
@@ -314,7 +314,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigVariablesItemCustomInputConfig() {}
+    private WorkflowBuilderVariantAppChatConfigVariablesItemCustomInputConfig() {}
 
     /**
      * 自定义输入允许选择的数据类型列表
@@ -362,7 +362,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigVariablesItemListItem {
+  public static final class WorkflowBuilderVariantAppChatConfigVariablesItemListItem {
     @JsonProperty("label")
     private String label;
 
@@ -377,7 +377,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigVariablesItemListItem() {}
+    private WorkflowBuilderVariantAppChatConfigVariablesItemListItem() {}
 
     /**
      * 变量选项展示名称
@@ -425,7 +425,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigVariablesItemEnumsItem {
+  public static final class WorkflowBuilderVariantAppChatConfigVariablesItemEnumsItem {
     @JsonProperty("value")
     private String value;
 
@@ -434,7 +434,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigVariablesItemEnumsItem() {}
+    private WorkflowBuilderVariantAppChatConfigVariablesItemEnumsItem() {}
 
     /**
      * 枚举项实际值
@@ -469,7 +469,7 @@ public final class ChatInitRes {
    * 应用对话变量配置项
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigVariablesItem {
+  public static final class WorkflowBuilderVariantAppChatConfigVariablesItem {
     @JsonProperty("maxFiles")
     private Long maxFiles;
 
@@ -525,7 +525,7 @@ public final class ChatInitRes {
     private Long minLength;
 
     @JsonProperty("markList")
-    private List<Variant1VariantAppChatConfigVariablesItemMarkListItem> markList;
+    private List<WorkflowBuilderVariantAppChatConfigVariablesItemMarkListItem> markList;
 
     @JsonProperty("step")
     private Double step;
@@ -555,10 +555,10 @@ public final class ChatInitRes {
     private String timeRangeEnd;
 
     @JsonProperty("datasetOptions")
-    private List<Variant1VariantAppChatConfigVariablesItemDatasetOptionsItem> datasetOptions;
+    private List<WorkflowBuilderVariantAppChatConfigVariablesItemDatasetOptionsItem> datasetOptions;
 
     @JsonProperty("customInputConfig")
-    private Variant1VariantAppChatConfigVariablesItemCustomInputConfig customInputConfig;
+    private WorkflowBuilderVariantAppChatConfigVariablesItemCustomInputConfig customInputConfig;
 
     @JsonProperty("type")
     private String type;
@@ -567,15 +567,15 @@ public final class ChatInitRes {
     private String description;
 
     @JsonProperty("list")
-    private List<Variant1VariantAppChatConfigVariablesItemListItem> list;
+    private List<WorkflowBuilderVariantAppChatConfigVariablesItemListItem> list;
 
     @Deprecated
     @JsonProperty("enums")
-    private List<Variant1VariantAppChatConfigVariablesItemEnumsItem> enums;
+    private List<WorkflowBuilderVariantAppChatConfigVariablesItemEnumsItem> enums;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigVariablesItem() {}
+    private WorkflowBuilderVariantAppChatConfigVariablesItem() {}
 
     /**
      * 该变量允许选择的最大文件数量
@@ -726,7 +726,7 @@ public final class ChatInitRes {
      * 数值滑块变量的刻度配置
      */
     @JsonProperty("markList")
-    public List<Variant1VariantAppChatConfigVariablesItemMarkListItem> markList() {
+    public List<WorkflowBuilderVariantAppChatConfigVariablesItemMarkListItem> markList() {
       return markList;
     }
 
@@ -807,7 +807,7 @@ public final class ChatInitRes {
      * 知识库选择变量的可选知识库列表
      */
     @JsonProperty("datasetOptions")
-    public List<Variant1VariantAppChatConfigVariablesItemDatasetOptionsItem> datasetOptions() {
+    public List<WorkflowBuilderVariantAppChatConfigVariablesItemDatasetOptionsItem> datasetOptions() {
       return datasetOptions;
     }
 
@@ -815,7 +815,7 @@ public final class ChatInitRes {
      * 变量在编辑器中的自定义输入配置
      */
     @JsonProperty("customInputConfig")
-    public Variant1VariantAppChatConfigVariablesItemCustomInputConfig customInputConfig() {
+    public WorkflowBuilderVariantAppChatConfigVariablesItemCustomInputConfig customInputConfig() {
       return customInputConfig;
     }
 
@@ -840,7 +840,7 @@ public final class ChatInitRes {
      * 选择类变量的可选项
      */
     @JsonProperty("list")
-    public List<Variant1VariantAppChatConfigVariablesItemListItem> list() {
+    public List<WorkflowBuilderVariantAppChatConfigVariablesItemListItem> list() {
       return list;
     }
 
@@ -850,7 +850,7 @@ public final class ChatInitRes {
      */
     @Deprecated
     @JsonProperty("enums")
-    public List<Variant1VariantAppChatConfigVariablesItemEnumsItem> enums() {
+    public List<WorkflowBuilderVariantAppChatConfigVariablesItemEnumsItem> enums() {
       return enums;
     }
 
@@ -871,7 +871,7 @@ public final class ChatInitRes {
    * 自动执行配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigAutoExecute {
+  public static final class WorkflowBuilderVariantAppChatConfigAutoExecute {
     @JsonProperty("open")
     private Boolean open;
 
@@ -880,7 +880,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigAutoExecute() {}
+    private WorkflowBuilderVariantAppChatConfigAutoExecute() {}
 
     /**
      * 是否在进入会话后自动触发应用执行
@@ -915,7 +915,7 @@ public final class ChatInitRes {
    * 问题引导配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigQuestionGuide {
+  public static final class WorkflowBuilderVariantAppChatConfigQuestionGuide {
     @JsonProperty("open")
     private Boolean open;
 
@@ -931,7 +931,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigQuestionGuide() {}
+    private WorkflowBuilderVariantAppChatConfigQuestionGuide() {}
 
     /**
      * 是否开启问题引导
@@ -984,7 +984,7 @@ public final class ChatInitRes {
    * 语音播报配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigTtsConfig {
+  public static final class WorkflowBuilderVariantAppChatConfigTtsConfig {
     @JsonProperty("type")
     private String type;
 
@@ -1003,7 +1003,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigTtsConfig() {}
+    private WorkflowBuilderVariantAppChatConfigTtsConfig() {}
 
     /**
      * 语音播报方式：关闭、浏览器播报或模型播报
@@ -1065,7 +1065,7 @@ public final class ChatInitRes {
    * 语音输入配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigWhisperConfig {
+  public static final class WorkflowBuilderVariantAppChatConfigWhisperConfig {
     @JsonProperty("open")
     private Boolean open;
 
@@ -1077,7 +1077,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigWhisperConfig() {}
+    private WorkflowBuilderVariantAppChatConfigWhisperConfig() {}
 
     /**
      * 是否开启语音输入识别
@@ -1120,7 +1120,7 @@ public final class ChatInitRes {
    * 定时触发配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigScheduledTriggerConfig {
+  public static final class WorkflowBuilderVariantAppChatConfigScheduledTriggerConfig {
     @JsonProperty("cronString")
     private String cronString;
 
@@ -1132,7 +1132,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigScheduledTriggerConfig() {}
+    private WorkflowBuilderVariantAppChatConfigScheduledTriggerConfig() {}
 
     /**
      * 定时触发表达式
@@ -1175,7 +1175,7 @@ public final class ChatInitRes {
    * 对话输入引导配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigChatInputGuide {
+  public static final class WorkflowBuilderVariantAppChatConfigChatInputGuide {
     @JsonProperty("open")
     private Boolean open;
 
@@ -1184,7 +1184,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigChatInputGuide() {}
+    private WorkflowBuilderVariantAppChatConfigChatInputGuide() {}
 
     /**
      * 是否开启对话输入引导
@@ -1219,7 +1219,7 @@ public final class ChatInitRes {
    * 对话文件选择配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigFileSelectConfig {
+  public static final class WorkflowBuilderVariantAppChatConfigFileSelectConfig {
     @JsonProperty("maxFiles")
     private Long maxFiles;
 
@@ -1246,7 +1246,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigFileSelectConfig() {}
+    private WorkflowBuilderVariantAppChatConfigFileSelectConfig() {}
 
     /**
      * 单次对话允许选择的最大文件数量
@@ -1326,7 +1326,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfigEntryPointsItem {
+  public static final class WorkflowBuilderVariantAppChatConfigEntryPointsItem {
     @JsonProperty("id")
     private String id;
 
@@ -1338,7 +1338,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfigEntryPointsItem() {}
+    private WorkflowBuilderVariantAppChatConfigEntryPointsItem() {}
 
     @JsonProperty("id")
     public String id() {
@@ -1372,46 +1372,46 @@ public final class ChatInitRes {
    * 聊天配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppChatConfig {
+  public static final class WorkflowBuilderVariantAppChatConfig {
     @JsonProperty("welcomeText")
     private String welcomeText;
 
     @JsonProperty("welcomeConfig")
-    private Variant1VariantAppChatConfigWelcomeConfig welcomeConfig;
+    private WorkflowBuilderVariantAppChatConfigWelcomeConfig welcomeConfig;
 
     @JsonProperty("variables")
-    private List<Variant1VariantAppChatConfigVariablesItem> variables;
+    private List<WorkflowBuilderVariantAppChatConfigVariablesItem> variables;
 
     @JsonProperty("autoExecute")
-    private Variant1VariantAppChatConfigAutoExecute autoExecute;
+    private WorkflowBuilderVariantAppChatConfigAutoExecute autoExecute;
 
     @JsonProperty("questionGuide")
-    private Variant1VariantAppChatConfigQuestionGuide questionGuide;
+    private WorkflowBuilderVariantAppChatConfigQuestionGuide questionGuide;
 
     @JsonProperty("ttsConfig")
-    private Variant1VariantAppChatConfigTtsConfig ttsConfig;
+    private WorkflowBuilderVariantAppChatConfigTtsConfig ttsConfig;
 
     @JsonProperty("whisperConfig")
-    private Variant1VariantAppChatConfigWhisperConfig whisperConfig;
+    private WorkflowBuilderVariantAppChatConfigWhisperConfig whisperConfig;
 
     @JsonProperty("scheduledTriggerConfig")
-    private Variant1VariantAppChatConfigScheduledTriggerConfig scheduledTriggerConfig;
+    private WorkflowBuilderVariantAppChatConfigScheduledTriggerConfig scheduledTriggerConfig;
 
     @JsonProperty("chatInputGuide")
-    private Variant1VariantAppChatConfigChatInputGuide chatInputGuide;
+    private WorkflowBuilderVariantAppChatConfigChatInputGuide chatInputGuide;
 
     @JsonProperty("fileSelectConfig")
-    private Variant1VariantAppChatConfigFileSelectConfig fileSelectConfig;
+    private WorkflowBuilderVariantAppChatConfigFileSelectConfig fileSelectConfig;
 
     @JsonProperty("entryPoints")
-    private List<Variant1VariantAppChatConfigEntryPointsItem> entryPoints;
+    private List<WorkflowBuilderVariantAppChatConfigEntryPointsItem> entryPoints;
 
     @JsonProperty("instruction")
     private String instruction;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppChatConfig() {}
+    private WorkflowBuilderVariantAppChatConfig() {}
 
     /**
      * 新会话开始时展示给用户的欢迎语
@@ -1425,7 +1425,7 @@ public final class ChatInitRes {
      * 开场白配置
      */
     @JsonProperty("welcomeConfig")
-    public Variant1VariantAppChatConfigWelcomeConfig welcomeConfig() {
+    public WorkflowBuilderVariantAppChatConfigWelcomeConfig welcomeConfig() {
       return welcomeConfig;
     }
 
@@ -1433,7 +1433,7 @@ public final class ChatInitRes {
      * 应用启动对话前需要用户填写的变量列表
      */
     @JsonProperty("variables")
-    public List<Variant1VariantAppChatConfigVariablesItem> variables() {
+    public List<WorkflowBuilderVariantAppChatConfigVariablesItem> variables() {
       return variables;
     }
 
@@ -1441,7 +1441,7 @@ public final class ChatInitRes {
      * 自动执行配置
      */
     @JsonProperty("autoExecute")
-    public Variant1VariantAppChatConfigAutoExecute autoExecute() {
+    public WorkflowBuilderVariantAppChatConfigAutoExecute autoExecute() {
       return autoExecute;
     }
 
@@ -1449,7 +1449,7 @@ public final class ChatInitRes {
      * 问题引导配置
      */
     @JsonProperty("questionGuide")
-    public Variant1VariantAppChatConfigQuestionGuide questionGuide() {
+    public WorkflowBuilderVariantAppChatConfigQuestionGuide questionGuide() {
       return questionGuide;
     }
 
@@ -1457,7 +1457,7 @@ public final class ChatInitRes {
      * 语音播报配置
      */
     @JsonProperty("ttsConfig")
-    public Variant1VariantAppChatConfigTtsConfig ttsConfig() {
+    public WorkflowBuilderVariantAppChatConfigTtsConfig ttsConfig() {
       return ttsConfig;
     }
 
@@ -1465,7 +1465,7 @@ public final class ChatInitRes {
      * 语音输入配置
      */
     @JsonProperty("whisperConfig")
-    public Variant1VariantAppChatConfigWhisperConfig whisperConfig() {
+    public WorkflowBuilderVariantAppChatConfigWhisperConfig whisperConfig() {
       return whisperConfig;
     }
 
@@ -1473,7 +1473,7 @@ public final class ChatInitRes {
      * 定时触发配置
      */
     @JsonProperty("scheduledTriggerConfig")
-    public Variant1VariantAppChatConfigScheduledTriggerConfig scheduledTriggerConfig() {
+    public WorkflowBuilderVariantAppChatConfigScheduledTriggerConfig scheduledTriggerConfig() {
       return scheduledTriggerConfig;
     }
 
@@ -1481,7 +1481,7 @@ public final class ChatInitRes {
      * 对话输入引导配置
      */
     @JsonProperty("chatInputGuide")
-    public Variant1VariantAppChatConfigChatInputGuide chatInputGuide() {
+    public WorkflowBuilderVariantAppChatConfigChatInputGuide chatInputGuide() {
       return chatInputGuide;
     }
 
@@ -1489,7 +1489,7 @@ public final class ChatInitRes {
      * 对话文件选择配置
      */
     @JsonProperty("fileSelectConfig")
-    public Variant1VariantAppChatConfigFileSelectConfig fileSelectConfig() {
+    public WorkflowBuilderVariantAppChatConfigFileSelectConfig fileSelectConfig() {
       return fileSelectConfig;
     }
 
@@ -1497,7 +1497,7 @@ public final class ChatInitRes {
      * 应用对话页的功能入口列表
      */
     @JsonProperty("entryPoints")
-    public List<Variant1VariantAppChatConfigEntryPointsItem> entryPoints() {
+    public List<WorkflowBuilderVariantAppChatConfigEntryPointsItem> entryPoints() {
       return entryPoints;
     }
 
@@ -1523,7 +1523,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemMarkListItem {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemMarkListItem {
     @JsonProperty("label")
     private String label;
 
@@ -1532,7 +1532,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemMarkListItem() {}
+    private WorkflowBuilderVariantAppPluginInputsItemMarkListItem() {}
 
     /**
      * 刻度展示名称
@@ -1564,7 +1564,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemDatasetOptionsItemVectorModel {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemDatasetOptionsItemVectorModel {
     @JsonProperty("modelId")
     private String modelId;
 
@@ -1573,7 +1573,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemDatasetOptionsItemVectorModel() {}
+    private WorkflowBuilderVariantAppPluginInputsItemDatasetOptionsItemVectorModel() {}
 
     /**
      * 知识库绑定的向量模型 ID
@@ -1605,7 +1605,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemDatasetOptionsItem {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemDatasetOptionsItem {
     @JsonProperty("datasetId")
     private String datasetId;
 
@@ -1616,14 +1616,14 @@ public final class ChatInitRes {
     private String name;
 
     @JsonProperty("vectorModel")
-    private Variant1VariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel;
+    private WorkflowBuilderVariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel;
 
     @JsonProperty("error")
     private String error;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemDatasetOptionsItem() {}
+    private WorkflowBuilderVariantAppPluginInputsItemDatasetOptionsItem() {}
 
     /**
      * 可选知识库 ID
@@ -1650,7 +1650,7 @@ public final class ChatInitRes {
     }
 
     @JsonProperty("vectorModel")
-    public Variant1VariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel() {
+    public WorkflowBuilderVariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel() {
       return vectorModel;
     }
 
@@ -1676,7 +1676,7 @@ public final class ChatInitRes {
    * 变量在编辑器中的自定义输入配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemCustomInputConfig {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemCustomInputConfig {
     @JsonProperty("selectValueTypeList")
     private List<String> selectValueTypeList;
 
@@ -1691,7 +1691,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemCustomInputConfig() {}
+    private WorkflowBuilderVariantAppPluginInputsItemCustomInputConfig() {}
 
     /**
      * 自定义输入允许选择的数据类型列表
@@ -1739,16 +1739,16 @@ public final class ChatInitRes {
   }
 
   /**
-   * Variant1VariantAppPluginInputsItemInputListItemValue Variant1 variant.
+   * WorkflowBuilderVariantAppPluginInputsItemInputListItemValue Variant1 variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemInputListItemValueVariant1 {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant1 {
     @JsonProperty("value")
     private String value;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemInputListItemValueVariant1() {}
+    private WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant1() {}
 
     /**
      * 密钥明文值；服务端保存时会加密为 secret
@@ -1772,16 +1772,16 @@ public final class ChatInitRes {
   }
 
   /**
-   * Variant1VariantAppPluginInputsItemInputListItemValue Variant2 variant.
+   * WorkflowBuilderVariantAppPluginInputsItemInputListItemValue Variant2 variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemInputListItemValueVariant2 {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant2 {
     @JsonProperty("secret")
     private String secret;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemInputListItemValueVariant2() {}
+    private WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant2() {}
 
     /**
      * 已加密或脱敏后的密钥值
@@ -1807,16 +1807,16 @@ public final class ChatInitRes {
   /**
    * 工作流变量引用，运行时解析后按目标类型校验。请求头必须为字符串，系统工具参数必须为标量；引用数组仅保留结构兼容，不放宽目标类型要求。
    */
-  public static final class Variant1VariantAppPluginInputsItemInputListItemValueVariant3Ref {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant3Ref {
     private final JsonNode rawJson;
 
     @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public Variant1VariantAppPluginInputsItemInputListItemValueVariant3Ref(JsonNode rawJson) {
+    public WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant3Ref(JsonNode rawJson) {
       this.rawJson = rawJson;
     }
 
-    public static Variant1VariantAppPluginInputsItemInputListItemValueVariant3Ref fromJson(JsonNode rawJson) {
-      return new Variant1VariantAppPluginInputsItemInputListItemValueVariant3Ref(rawJson);
+    public static WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant3Ref fromJson(JsonNode rawJson) {
+      return new WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant3Ref(rawJson);
     }
 
     @JsonValue
@@ -1845,22 +1845,22 @@ public final class ChatInitRes {
   }
 
   /**
-   * Variant1VariantAppPluginInputsItemInputListItemValue Variant3 variant.
+   * WorkflowBuilderVariantAppPluginInputsItemInputListItemValue Variant3 variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemInputListItemValueVariant3 {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant3 {
     @JsonProperty("ref")
-    private Variant1VariantAppPluginInputsItemInputListItemValueVariant3Ref ref;
+    private WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant3Ref ref;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemInputListItemValueVariant3() {}
+    private WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant3() {}
 
     /**
      * 工作流变量引用，运行时解析后按目标类型校验。请求头必须为字符串，系统工具参数必须为标量；引用数组仅保留结构兼容，不放宽目标类型要求。
      */
     @JsonProperty("ref")
-    public Variant1VariantAppPluginInputsItemInputListItemValueVariant3Ref ref() {
+    public WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant3Ref ref() {
       return ref;
     }
 
@@ -1877,16 +1877,16 @@ public final class ChatInitRes {
     }
   }
 
-  public static final class Variant1VariantAppPluginInputsItemInputListItemValueVariant4Value {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant4Value {
     private final JsonNode rawJson;
 
     @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public Variant1VariantAppPluginInputsItemInputListItemValueVariant4Value(JsonNode rawJson) {
+    public WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant4Value(JsonNode rawJson) {
       this.rawJson = rawJson;
     }
 
-    public static Variant1VariantAppPluginInputsItemInputListItemValueVariant4Value fromJson(JsonNode rawJson) {
-      return new Variant1VariantAppPluginInputsItemInputListItemValueVariant4Value(rawJson);
+    public static WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant4Value fromJson(JsonNode rawJson) {
+      return new WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant4Value(rawJson);
     }
 
     @JsonValue
@@ -1912,19 +1912,19 @@ public final class ChatInitRes {
   }
 
   /**
-   * Variant1VariantAppPluginInputsItemInputListItemValue Variant4 variant.
+   * WorkflowBuilderVariantAppPluginInputsItemInputListItemValue Variant4 variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemInputListItemValueVariant4 {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant4 {
     @JsonProperty("value")
-    private Variant1VariantAppPluginInputsItemInputListItemValueVariant4Value value;
+    private WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant4Value value;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemInputListItemValueVariant4() {}
+    private WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant4() {}
 
     @JsonProperty("value")
-    public Variant1VariantAppPluginInputsItemInputListItemValueVariant4Value value() {
+    public WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant4Value value() {
       return value;
     }
 
@@ -1944,16 +1944,16 @@ public final class ChatInitRes {
   /**
    * 输入配置默认值或密钥值
    */
-  public static final class Variant1VariantAppPluginInputsItemInputListItemValue {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemInputListItemValue {
     private final JsonNode rawJson;
 
     @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public Variant1VariantAppPluginInputsItemInputListItemValue(JsonNode rawJson) {
+    public WorkflowBuilderVariantAppPluginInputsItemInputListItemValue(JsonNode rawJson) {
       this.rawJson = rawJson;
     }
 
-    public static Variant1VariantAppPluginInputsItemInputListItemValue fromJson(JsonNode rawJson) {
-      return new Variant1VariantAppPluginInputsItemInputListItemValue(rawJson);
+    public static WorkflowBuilderVariantAppPluginInputsItemInputListItemValue fromJson(JsonNode rawJson) {
+      return new WorkflowBuilderVariantAppPluginInputsItemInputListItemValue(rawJson);
     }
 
     @JsonValue
@@ -1962,15 +1962,15 @@ public final class ChatInitRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
+      return rawJson != null && rawJson.isObject() && rawJson.has("value") && rawJson.path("value").isTextual();
     }
 
-    public Optional<Variant1VariantAppPluginInputsItemInputListItemValueVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant1> asVariant1() {
+      if (!isVariant1()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant1VariantAppPluginInputsItemInputListItemValueVariant1.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant1.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
@@ -1980,12 +1980,12 @@ public final class ChatInitRes {
       return rawJson != null && rawJson.isObject() && rawJson.has("secret");
     }
 
-    public Optional<Variant1VariantAppPluginInputsItemInputListItemValueVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant2> asVariant2() {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant1VariantAppPluginInputsItemInputListItemValueVariant2.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant2.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
@@ -1995,27 +1995,27 @@ public final class ChatInitRes {
       return rawJson != null && rawJson.isObject() && rawJson.has("ref");
     }
 
-    public Optional<Variant1VariantAppPluginInputsItemInputListItemValueVariant3> asVariant3() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant3> asVariant3() {
+      if (!isVariant3()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant1VariantAppPluginInputsItemInputListItemValueVariant3.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant3.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
     }
 
     public boolean isVariant4() {
-      return rawJson != null && rawJson.isObject();
+      return rawJson != null && rawJson.isObject() && rawJson.has("value") && (rawJson.path("value").isNumber() || rawJson.path("value").isBoolean());
     }
 
-    public Optional<Variant1VariantAppPluginInputsItemInputListItemValueVariant4> asVariant4() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant4> asVariant4() {
+      if (!isVariant4()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant1VariantAppPluginInputsItemInputListItemValueVariant4.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, WorkflowBuilderVariantAppPluginInputsItemInputListItemValueVariant4.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
@@ -2023,7 +2023,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemInputListItemListItem {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemInputListItemListItem {
     @JsonProperty("label")
     private String label;
 
@@ -2032,7 +2032,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemInputListItemListItem() {}
+    private WorkflowBuilderVariantAppPluginInputsItemInputListItemListItem() {}
 
     /**
      * 配置项展示名称
@@ -2064,7 +2064,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemInputListItem {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemInputListItem {
     @JsonProperty("key")
     private String key;
 
@@ -2084,14 +2084,14 @@ public final class ChatInitRes {
     private String inputType;
 
     @JsonProperty("value")
-    private Variant1VariantAppPluginInputsItemInputListItemValue value;
+    private WorkflowBuilderVariantAppPluginInputsItemInputListItemValue value;
 
     @JsonProperty("list")
-    private List<Variant1VariantAppPluginInputsItemInputListItemListItem> list;
+    private List<WorkflowBuilderVariantAppPluginInputsItemInputListItemListItem> list;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemInputListItem() {}
+    private WorkflowBuilderVariantAppPluginInputsItemInputListItem() {}
 
     /**
      * 输入配置键名
@@ -2146,7 +2146,7 @@ public final class ChatInitRes {
      * 输入配置默认值或密钥值
      */
     @JsonProperty("value")
-    public Variant1VariantAppPluginInputsItemInputListItemValue value() {
+    public WorkflowBuilderVariantAppPluginInputsItemInputListItemValue value() {
       return value;
     }
 
@@ -2154,7 +2154,7 @@ public final class ChatInitRes {
      * 选择类输入配置的可选项
      */
     @JsonProperty("list")
-    public List<Variant1VariantAppPluginInputsItemInputListItemListItem> list() {
+    public List<WorkflowBuilderVariantAppPluginInputsItemInputListItemListItem> list() {
       return list;
     }
 
@@ -2172,7 +2172,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemListItem {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemListItem {
     @JsonProperty("label")
     private String label;
 
@@ -2187,7 +2187,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemListItem() {}
+    private WorkflowBuilderVariantAppPluginInputsItemListItem() {}
 
     /**
      * 变量选项展示名称
@@ -2235,7 +2235,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItemEnumsItem {
+  public static final class WorkflowBuilderVariantAppPluginInputsItemEnumsItem {
     @JsonProperty("value")
     private String value;
 
@@ -2244,7 +2244,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItemEnumsItem() {}
+    private WorkflowBuilderVariantAppPluginInputsItemEnumsItem() {}
 
     /**
      * 枚举项实际值
@@ -2279,7 +2279,7 @@ public final class ChatInitRes {
    * 工作流节点输入配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantAppPluginInputsItem {
+  public static final class WorkflowBuilderVariantAppPluginInputsItem {
     @JsonProperty("key")
     private String key;
 
@@ -2311,7 +2311,7 @@ public final class ChatInitRes {
     private Long minLength;
 
     @JsonProperty("markList")
-    private List<Variant1VariantAppPluginInputsItemMarkListItem> markList;
+    private List<WorkflowBuilderVariantAppPluginInputsItemMarkListItem> markList;
 
     @JsonProperty("step")
     private Double step;
@@ -2362,10 +2362,10 @@ public final class ChatInitRes {
     private String timeRangeEnd;
 
     @JsonProperty("datasetOptions")
-    private List<Variant1VariantAppPluginInputsItemDatasetOptionsItem> datasetOptions;
+    private List<WorkflowBuilderVariantAppPluginInputsItemDatasetOptionsItem> datasetOptions;
 
     @JsonProperty("customInputConfig")
-    private Variant1VariantAppPluginInputsItemCustomInputConfig customInputConfig;
+    private WorkflowBuilderVariantAppPluginInputsItemCustomInputConfig customInputConfig;
 
     @JsonProperty("selectedType")
     private String selectedType;
@@ -2401,7 +2401,7 @@ public final class ChatInitRes {
     private String enum_;
 
     @JsonProperty("inputList")
-    private List<Variant1VariantAppPluginInputsItemInputListItem> inputList;
+    private List<WorkflowBuilderVariantAppPluginInputsItemInputListItem> inputList;
 
     @JsonProperty("canEdit")
     private Boolean canEdit;
@@ -2416,15 +2416,15 @@ public final class ChatInitRes {
     private Boolean deprecated;
 
     @JsonProperty("list")
-    private List<Variant1VariantAppPluginInputsItemListItem> list;
+    private List<WorkflowBuilderVariantAppPluginInputsItemListItem> list;
 
     @Deprecated
     @JsonProperty("enums")
-    private List<Variant1VariantAppPluginInputsItemEnumsItem> enums;
+    private List<WorkflowBuilderVariantAppPluginInputsItemEnumsItem> enums;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantAppPluginInputsItem() {}
+    private WorkflowBuilderVariantAppPluginInputsItem() {}
 
     /**
      * 变量键名，用于在提示词或工作流中引用该输入
@@ -2511,7 +2511,7 @@ public final class ChatInitRes {
      * 数值滑块变量的刻度配置
      */
     @JsonProperty("markList")
-    public List<Variant1VariantAppPluginInputsItemMarkListItem> markList() {
+    public List<WorkflowBuilderVariantAppPluginInputsItemMarkListItem> markList() {
       return markList;
     }
 
@@ -2648,7 +2648,7 @@ public final class ChatInitRes {
      * 知识库选择变量的可选知识库列表
      */
     @JsonProperty("datasetOptions")
-    public List<Variant1VariantAppPluginInputsItemDatasetOptionsItem> datasetOptions() {
+    public List<WorkflowBuilderVariantAppPluginInputsItemDatasetOptionsItem> datasetOptions() {
       return datasetOptions;
     }
 
@@ -2656,7 +2656,7 @@ public final class ChatInitRes {
      * 变量在编辑器中的自定义输入配置
      */
     @JsonProperty("customInputConfig")
-    public Variant1VariantAppPluginInputsItemCustomInputConfig customInputConfig() {
+    public WorkflowBuilderVariantAppPluginInputsItemCustomInputConfig customInputConfig() {
       return customInputConfig;
     }
 
@@ -2753,7 +2753,7 @@ public final class ChatInitRes {
      * 系统输入配置项列表
      */
     @JsonProperty("inputList")
-    public List<Variant1VariantAppPluginInputsItemInputListItem> inputList() {
+    public List<WorkflowBuilderVariantAppPluginInputsItemInputListItem> inputList() {
       return inputList;
     }
 
@@ -2793,7 +2793,7 @@ public final class ChatInitRes {
      * 选择类变量的可选项
      */
     @JsonProperty("list")
-    public List<Variant1VariantAppPluginInputsItemListItem> list() {
+    public List<WorkflowBuilderVariantAppPluginInputsItemListItem> list() {
       return list;
     }
 
@@ -2803,7 +2803,7 @@ public final class ChatInitRes {
      */
     @Deprecated
     @JsonProperty("enums")
-    public List<Variant1VariantAppPluginInputsItemEnumsItem> enums() {
+    public List<WorkflowBuilderVariantAppPluginInputsItemEnumsItem> enums() {
       return enums;
     }
 
@@ -2824,9 +2824,9 @@ public final class ChatInitRes {
    * 应用配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1VariantApp {
+  public static final class WorkflowBuilderVariantApp {
     @JsonProperty("chatConfig")
-    private Variant1VariantAppChatConfig chatConfig;
+    private WorkflowBuilderVariantAppChatConfig chatConfig;
 
     @JsonProperty("chatModels")
     private List<String> chatModels;
@@ -2847,20 +2847,20 @@ public final class ChatInitRes {
     private String type;
 
     @JsonProperty("pluginInputs")
-    private List<Variant1VariantAppPluginInputsItem> pluginInputs;
+    private List<WorkflowBuilderVariantAppPluginInputsItem> pluginInputs;
 
     @JsonProperty("useAgentSandbox")
     private Boolean useAgentSandbox;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1VariantApp() {}
+    private WorkflowBuilderVariantApp() {}
 
     /**
      * 聊天配置
      */
     @JsonProperty("chatConfig")
-    public Variant1VariantAppChatConfig chatConfig() {
+    public WorkflowBuilderVariantAppChatConfig chatConfig() {
       return chatConfig;
     }
 
@@ -2917,7 +2917,7 @@ public final class ChatInitRes {
      * 插件输入
      */
     @JsonProperty("pluginInputs")
-    public List<Variant1VariantAppPluginInputsItem> pluginInputs() {
+    public List<WorkflowBuilderVariantAppPluginInputsItem> pluginInputs() {
       return pluginInputs;
     }
 
@@ -2943,10 +2943,10 @@ public final class ChatInitRes {
   }
 
   /**
-   * ChatInitRes Variant1 variant.
+   * ChatInitRes WorkflowBuilder variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant1Variant {
+  public static final class WorkflowBuilderVariant {
     @JsonProperty("chatId")
     private String chatId;
 
@@ -2966,7 +2966,7 @@ public final class ChatInitRes {
     private Boolean hasBeenRead;
 
     @JsonProperty("app")
-    private Variant1VariantApp app;
+    private WorkflowBuilderVariantApp app;
 
     @JsonProperty("appId")
     private String appId;
@@ -2976,7 +2976,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant1Variant() {}
+    private WorkflowBuilderVariant() {}
 
     /**
      * 会话ID
@@ -3031,7 +3031,7 @@ public final class ChatInitRes {
      * 应用配置
      */
     @JsonProperty("app")
-    public Variant1VariantApp app() {
+    public WorkflowBuilderVariantApp app() {
       return app;
     }
 
@@ -3069,7 +3069,7 @@ public final class ChatInitRes {
    * 开场白配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigWelcomeConfig {
+  public static final class ChatAgentHelperVariantAppChatConfigWelcomeConfig {
     @JsonProperty("welcomeText")
     private String welcomeText;
 
@@ -3078,7 +3078,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigWelcomeConfig() {}
+    private ChatAgentHelperVariantAppChatConfigWelcomeConfig() {}
 
     /**
      * 新会话开始时展示给用户的欢迎语
@@ -3110,7 +3110,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigVariablesItemMarkListItem {
+  public static final class ChatAgentHelperVariantAppChatConfigVariablesItemMarkListItem {
     @JsonProperty("label")
     private String label;
 
@@ -3119,7 +3119,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigVariablesItemMarkListItem() {}
+    private ChatAgentHelperVariantAppChatConfigVariablesItemMarkListItem() {}
 
     /**
      * 刻度展示名称
@@ -3151,7 +3151,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel {
+  public static final class ChatAgentHelperVariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel {
     @JsonProperty("modelId")
     private String modelId;
 
@@ -3160,7 +3160,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel() {}
+    private ChatAgentHelperVariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel() {}
 
     /**
      * 知识库绑定的向量模型 ID
@@ -3192,7 +3192,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigVariablesItemDatasetOptionsItem {
+  public static final class ChatAgentHelperVariantAppChatConfigVariablesItemDatasetOptionsItem {
     @JsonProperty("datasetId")
     private String datasetId;
 
@@ -3203,14 +3203,14 @@ public final class ChatInitRes {
     private String name;
 
     @JsonProperty("vectorModel")
-    private Variant2VariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel;
+    private ChatAgentHelperVariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel;
 
     @JsonProperty("error")
     private String error;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigVariablesItemDatasetOptionsItem() {}
+    private ChatAgentHelperVariantAppChatConfigVariablesItemDatasetOptionsItem() {}
 
     /**
      * 可选知识库 ID
@@ -3237,7 +3237,7 @@ public final class ChatInitRes {
     }
 
     @JsonProperty("vectorModel")
-    public Variant2VariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel() {
+    public ChatAgentHelperVariantAppChatConfigVariablesItemDatasetOptionsItemVectorModel vectorModel() {
       return vectorModel;
     }
 
@@ -3263,7 +3263,7 @@ public final class ChatInitRes {
    * 变量在编辑器中的自定义输入配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigVariablesItemCustomInputConfig {
+  public static final class ChatAgentHelperVariantAppChatConfigVariablesItemCustomInputConfig {
     @JsonProperty("selectValueTypeList")
     private List<String> selectValueTypeList;
 
@@ -3278,7 +3278,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigVariablesItemCustomInputConfig() {}
+    private ChatAgentHelperVariantAppChatConfigVariablesItemCustomInputConfig() {}
 
     /**
      * 自定义输入允许选择的数据类型列表
@@ -3326,7 +3326,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigVariablesItemListItem {
+  public static final class ChatAgentHelperVariantAppChatConfigVariablesItemListItem {
     @JsonProperty("label")
     private String label;
 
@@ -3341,7 +3341,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigVariablesItemListItem() {}
+    private ChatAgentHelperVariantAppChatConfigVariablesItemListItem() {}
 
     /**
      * 变量选项展示名称
@@ -3389,7 +3389,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigVariablesItemEnumsItem {
+  public static final class ChatAgentHelperVariantAppChatConfigVariablesItemEnumsItem {
     @JsonProperty("value")
     private String value;
 
@@ -3398,7 +3398,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigVariablesItemEnumsItem() {}
+    private ChatAgentHelperVariantAppChatConfigVariablesItemEnumsItem() {}
 
     /**
      * 枚举项实际值
@@ -3433,7 +3433,7 @@ public final class ChatInitRes {
    * 应用对话变量配置项
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigVariablesItem {
+  public static final class ChatAgentHelperVariantAppChatConfigVariablesItem {
     @JsonProperty("maxFiles")
     private Long maxFiles;
 
@@ -3489,7 +3489,7 @@ public final class ChatInitRes {
     private Long minLength;
 
     @JsonProperty("markList")
-    private List<Variant2VariantAppChatConfigVariablesItemMarkListItem> markList;
+    private List<ChatAgentHelperVariantAppChatConfigVariablesItemMarkListItem> markList;
 
     @JsonProperty("step")
     private Double step;
@@ -3519,10 +3519,10 @@ public final class ChatInitRes {
     private String timeRangeEnd;
 
     @JsonProperty("datasetOptions")
-    private List<Variant2VariantAppChatConfigVariablesItemDatasetOptionsItem> datasetOptions;
+    private List<ChatAgentHelperVariantAppChatConfigVariablesItemDatasetOptionsItem> datasetOptions;
 
     @JsonProperty("customInputConfig")
-    private Variant2VariantAppChatConfigVariablesItemCustomInputConfig customInputConfig;
+    private ChatAgentHelperVariantAppChatConfigVariablesItemCustomInputConfig customInputConfig;
 
     @JsonProperty("type")
     private String type;
@@ -3531,15 +3531,15 @@ public final class ChatInitRes {
     private String description;
 
     @JsonProperty("list")
-    private List<Variant2VariantAppChatConfigVariablesItemListItem> list;
+    private List<ChatAgentHelperVariantAppChatConfigVariablesItemListItem> list;
 
     @Deprecated
     @JsonProperty("enums")
-    private List<Variant2VariantAppChatConfigVariablesItemEnumsItem> enums;
+    private List<ChatAgentHelperVariantAppChatConfigVariablesItemEnumsItem> enums;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigVariablesItem() {}
+    private ChatAgentHelperVariantAppChatConfigVariablesItem() {}
 
     /**
      * 该变量允许选择的最大文件数量
@@ -3690,7 +3690,7 @@ public final class ChatInitRes {
      * 数值滑块变量的刻度配置
      */
     @JsonProperty("markList")
-    public List<Variant2VariantAppChatConfigVariablesItemMarkListItem> markList() {
+    public List<ChatAgentHelperVariantAppChatConfigVariablesItemMarkListItem> markList() {
       return markList;
     }
 
@@ -3771,7 +3771,7 @@ public final class ChatInitRes {
      * 知识库选择变量的可选知识库列表
      */
     @JsonProperty("datasetOptions")
-    public List<Variant2VariantAppChatConfigVariablesItemDatasetOptionsItem> datasetOptions() {
+    public List<ChatAgentHelperVariantAppChatConfigVariablesItemDatasetOptionsItem> datasetOptions() {
       return datasetOptions;
     }
 
@@ -3779,7 +3779,7 @@ public final class ChatInitRes {
      * 变量在编辑器中的自定义输入配置
      */
     @JsonProperty("customInputConfig")
-    public Variant2VariantAppChatConfigVariablesItemCustomInputConfig customInputConfig() {
+    public ChatAgentHelperVariantAppChatConfigVariablesItemCustomInputConfig customInputConfig() {
       return customInputConfig;
     }
 
@@ -3804,7 +3804,7 @@ public final class ChatInitRes {
      * 选择类变量的可选项
      */
     @JsonProperty("list")
-    public List<Variant2VariantAppChatConfigVariablesItemListItem> list() {
+    public List<ChatAgentHelperVariantAppChatConfigVariablesItemListItem> list() {
       return list;
     }
 
@@ -3814,7 +3814,7 @@ public final class ChatInitRes {
      */
     @Deprecated
     @JsonProperty("enums")
-    public List<Variant2VariantAppChatConfigVariablesItemEnumsItem> enums() {
+    public List<ChatAgentHelperVariantAppChatConfigVariablesItemEnumsItem> enums() {
       return enums;
     }
 
@@ -3835,7 +3835,7 @@ public final class ChatInitRes {
    * 自动执行配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigAutoExecute {
+  public static final class ChatAgentHelperVariantAppChatConfigAutoExecute {
     @JsonProperty("open")
     private Boolean open;
 
@@ -3844,7 +3844,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigAutoExecute() {}
+    private ChatAgentHelperVariantAppChatConfigAutoExecute() {}
 
     /**
      * 是否在进入会话后自动触发应用执行
@@ -3879,7 +3879,7 @@ public final class ChatInitRes {
    * 问题引导配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigQuestionGuide {
+  public static final class ChatAgentHelperVariantAppChatConfigQuestionGuide {
     @JsonProperty("open")
     private Boolean open;
 
@@ -3895,7 +3895,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigQuestionGuide() {}
+    private ChatAgentHelperVariantAppChatConfigQuestionGuide() {}
 
     /**
      * 是否开启问题引导
@@ -3948,7 +3948,7 @@ public final class ChatInitRes {
    * 语音播报配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigTtsConfig {
+  public static final class ChatAgentHelperVariantAppChatConfigTtsConfig {
     @JsonProperty("type")
     private String type;
 
@@ -3967,7 +3967,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigTtsConfig() {}
+    private ChatAgentHelperVariantAppChatConfigTtsConfig() {}
 
     /**
      * 语音播报方式：关闭、浏览器播报或模型播报
@@ -4029,7 +4029,7 @@ public final class ChatInitRes {
    * 语音输入配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigWhisperConfig {
+  public static final class ChatAgentHelperVariantAppChatConfigWhisperConfig {
     @JsonProperty("open")
     private Boolean open;
 
@@ -4041,7 +4041,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigWhisperConfig() {}
+    private ChatAgentHelperVariantAppChatConfigWhisperConfig() {}
 
     /**
      * 是否开启语音输入识别
@@ -4084,7 +4084,7 @@ public final class ChatInitRes {
    * 定时触发配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigScheduledTriggerConfig {
+  public static final class ChatAgentHelperVariantAppChatConfigScheduledTriggerConfig {
     @JsonProperty("cronString")
     private String cronString;
 
@@ -4096,7 +4096,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigScheduledTriggerConfig() {}
+    private ChatAgentHelperVariantAppChatConfigScheduledTriggerConfig() {}
 
     /**
      * 定时触发表达式
@@ -4139,7 +4139,7 @@ public final class ChatInitRes {
    * 对话输入引导配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigChatInputGuide {
+  public static final class ChatAgentHelperVariantAppChatConfigChatInputGuide {
     @JsonProperty("open")
     private Boolean open;
 
@@ -4148,7 +4148,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigChatInputGuide() {}
+    private ChatAgentHelperVariantAppChatConfigChatInputGuide() {}
 
     /**
      * 是否开启对话输入引导
@@ -4183,7 +4183,7 @@ public final class ChatInitRes {
    * 对话文件选择配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigFileSelectConfig {
+  public static final class ChatAgentHelperVariantAppChatConfigFileSelectConfig {
     @JsonProperty("maxFiles")
     private Long maxFiles;
 
@@ -4210,7 +4210,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigFileSelectConfig() {}
+    private ChatAgentHelperVariantAppChatConfigFileSelectConfig() {}
 
     /**
      * 单次对话允许选择的最大文件数量
@@ -4290,7 +4290,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfigEntryPointsItem {
+  public static final class ChatAgentHelperVariantAppChatConfigEntryPointsItem {
     @JsonProperty("id")
     private String id;
 
@@ -4302,7 +4302,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfigEntryPointsItem() {}
+    private ChatAgentHelperVariantAppChatConfigEntryPointsItem() {}
 
     @JsonProperty("id")
     public String id() {
@@ -4336,46 +4336,46 @@ public final class ChatInitRes {
    * 聊天配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppChatConfig {
+  public static final class ChatAgentHelperVariantAppChatConfig {
     @JsonProperty("welcomeText")
     private String welcomeText;
 
     @JsonProperty("welcomeConfig")
-    private Variant2VariantAppChatConfigWelcomeConfig welcomeConfig;
+    private ChatAgentHelperVariantAppChatConfigWelcomeConfig welcomeConfig;
 
     @JsonProperty("variables")
-    private List<Variant2VariantAppChatConfigVariablesItem> variables;
+    private List<ChatAgentHelperVariantAppChatConfigVariablesItem> variables;
 
     @JsonProperty("autoExecute")
-    private Variant2VariantAppChatConfigAutoExecute autoExecute;
+    private ChatAgentHelperVariantAppChatConfigAutoExecute autoExecute;
 
     @JsonProperty("questionGuide")
-    private Variant2VariantAppChatConfigQuestionGuide questionGuide;
+    private ChatAgentHelperVariantAppChatConfigQuestionGuide questionGuide;
 
     @JsonProperty("ttsConfig")
-    private Variant2VariantAppChatConfigTtsConfig ttsConfig;
+    private ChatAgentHelperVariantAppChatConfigTtsConfig ttsConfig;
 
     @JsonProperty("whisperConfig")
-    private Variant2VariantAppChatConfigWhisperConfig whisperConfig;
+    private ChatAgentHelperVariantAppChatConfigWhisperConfig whisperConfig;
 
     @JsonProperty("scheduledTriggerConfig")
-    private Variant2VariantAppChatConfigScheduledTriggerConfig scheduledTriggerConfig;
+    private ChatAgentHelperVariantAppChatConfigScheduledTriggerConfig scheduledTriggerConfig;
 
     @JsonProperty("chatInputGuide")
-    private Variant2VariantAppChatConfigChatInputGuide chatInputGuide;
+    private ChatAgentHelperVariantAppChatConfigChatInputGuide chatInputGuide;
 
     @JsonProperty("fileSelectConfig")
-    private Variant2VariantAppChatConfigFileSelectConfig fileSelectConfig;
+    private ChatAgentHelperVariantAppChatConfigFileSelectConfig fileSelectConfig;
 
     @JsonProperty("entryPoints")
-    private List<Variant2VariantAppChatConfigEntryPointsItem> entryPoints;
+    private List<ChatAgentHelperVariantAppChatConfigEntryPointsItem> entryPoints;
 
     @JsonProperty("instruction")
     private String instruction;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppChatConfig() {}
+    private ChatAgentHelperVariantAppChatConfig() {}
 
     /**
      * 新会话开始时展示给用户的欢迎语
@@ -4389,7 +4389,7 @@ public final class ChatInitRes {
      * 开场白配置
      */
     @JsonProperty("welcomeConfig")
-    public Variant2VariantAppChatConfigWelcomeConfig welcomeConfig() {
+    public ChatAgentHelperVariantAppChatConfigWelcomeConfig welcomeConfig() {
       return welcomeConfig;
     }
 
@@ -4397,7 +4397,7 @@ public final class ChatInitRes {
      * 应用启动对话前需要用户填写的变量列表
      */
     @JsonProperty("variables")
-    public List<Variant2VariantAppChatConfigVariablesItem> variables() {
+    public List<ChatAgentHelperVariantAppChatConfigVariablesItem> variables() {
       return variables;
     }
 
@@ -4405,7 +4405,7 @@ public final class ChatInitRes {
      * 自动执行配置
      */
     @JsonProperty("autoExecute")
-    public Variant2VariantAppChatConfigAutoExecute autoExecute() {
+    public ChatAgentHelperVariantAppChatConfigAutoExecute autoExecute() {
       return autoExecute;
     }
 
@@ -4413,7 +4413,7 @@ public final class ChatInitRes {
      * 问题引导配置
      */
     @JsonProperty("questionGuide")
-    public Variant2VariantAppChatConfigQuestionGuide questionGuide() {
+    public ChatAgentHelperVariantAppChatConfigQuestionGuide questionGuide() {
       return questionGuide;
     }
 
@@ -4421,7 +4421,7 @@ public final class ChatInitRes {
      * 语音播报配置
      */
     @JsonProperty("ttsConfig")
-    public Variant2VariantAppChatConfigTtsConfig ttsConfig() {
+    public ChatAgentHelperVariantAppChatConfigTtsConfig ttsConfig() {
       return ttsConfig;
     }
 
@@ -4429,7 +4429,7 @@ public final class ChatInitRes {
      * 语音输入配置
      */
     @JsonProperty("whisperConfig")
-    public Variant2VariantAppChatConfigWhisperConfig whisperConfig() {
+    public ChatAgentHelperVariantAppChatConfigWhisperConfig whisperConfig() {
       return whisperConfig;
     }
 
@@ -4437,7 +4437,7 @@ public final class ChatInitRes {
      * 定时触发配置
      */
     @JsonProperty("scheduledTriggerConfig")
-    public Variant2VariantAppChatConfigScheduledTriggerConfig scheduledTriggerConfig() {
+    public ChatAgentHelperVariantAppChatConfigScheduledTriggerConfig scheduledTriggerConfig() {
       return scheduledTriggerConfig;
     }
 
@@ -4445,7 +4445,7 @@ public final class ChatInitRes {
      * 对话输入引导配置
      */
     @JsonProperty("chatInputGuide")
-    public Variant2VariantAppChatConfigChatInputGuide chatInputGuide() {
+    public ChatAgentHelperVariantAppChatConfigChatInputGuide chatInputGuide() {
       return chatInputGuide;
     }
 
@@ -4453,7 +4453,7 @@ public final class ChatInitRes {
      * 对话文件选择配置
      */
     @JsonProperty("fileSelectConfig")
-    public Variant2VariantAppChatConfigFileSelectConfig fileSelectConfig() {
+    public ChatAgentHelperVariantAppChatConfigFileSelectConfig fileSelectConfig() {
       return fileSelectConfig;
     }
 
@@ -4461,7 +4461,7 @@ public final class ChatInitRes {
      * 应用对话页的功能入口列表
      */
     @JsonProperty("entryPoints")
-    public List<Variant2VariantAppChatConfigEntryPointsItem> entryPoints() {
+    public List<ChatAgentHelperVariantAppChatConfigEntryPointsItem> entryPoints() {
       return entryPoints;
     }
 
@@ -4487,7 +4487,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemMarkListItem {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemMarkListItem {
     @JsonProperty("label")
     private String label;
 
@@ -4496,7 +4496,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemMarkListItem() {}
+    private ChatAgentHelperVariantAppPluginInputsItemMarkListItem() {}
 
     /**
      * 刻度展示名称
@@ -4528,7 +4528,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemDatasetOptionsItemVectorModel {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemDatasetOptionsItemVectorModel {
     @JsonProperty("modelId")
     private String modelId;
 
@@ -4537,7 +4537,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemDatasetOptionsItemVectorModel() {}
+    private ChatAgentHelperVariantAppPluginInputsItemDatasetOptionsItemVectorModel() {}
 
     /**
      * 知识库绑定的向量模型 ID
@@ -4569,7 +4569,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemDatasetOptionsItem {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemDatasetOptionsItem {
     @JsonProperty("datasetId")
     private String datasetId;
 
@@ -4580,14 +4580,14 @@ public final class ChatInitRes {
     private String name;
 
     @JsonProperty("vectorModel")
-    private Variant2VariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel;
+    private ChatAgentHelperVariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel;
 
     @JsonProperty("error")
     private String error;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemDatasetOptionsItem() {}
+    private ChatAgentHelperVariantAppPluginInputsItemDatasetOptionsItem() {}
 
     /**
      * 可选知识库 ID
@@ -4614,7 +4614,7 @@ public final class ChatInitRes {
     }
 
     @JsonProperty("vectorModel")
-    public Variant2VariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel() {
+    public ChatAgentHelperVariantAppPluginInputsItemDatasetOptionsItemVectorModel vectorModel() {
       return vectorModel;
     }
 
@@ -4640,7 +4640,7 @@ public final class ChatInitRes {
    * 变量在编辑器中的自定义输入配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemCustomInputConfig {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemCustomInputConfig {
     @JsonProperty("selectValueTypeList")
     private List<String> selectValueTypeList;
 
@@ -4655,7 +4655,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemCustomInputConfig() {}
+    private ChatAgentHelperVariantAppPluginInputsItemCustomInputConfig() {}
 
     /**
      * 自定义输入允许选择的数据类型列表
@@ -4703,16 +4703,16 @@ public final class ChatInitRes {
   }
 
   /**
-   * Variant2VariantAppPluginInputsItemInputListItemValue Variant1 variant.
+   * ChatAgentHelperVariantAppPluginInputsItemInputListItemValue Variant1 variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemInputListItemValueVariant1 {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant1 {
     @JsonProperty("value")
     private String value;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemInputListItemValueVariant1() {}
+    private ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant1() {}
 
     /**
      * 密钥明文值；服务端保存时会加密为 secret
@@ -4736,16 +4736,16 @@ public final class ChatInitRes {
   }
 
   /**
-   * Variant2VariantAppPluginInputsItemInputListItemValue Variant2 variant.
+   * ChatAgentHelperVariantAppPluginInputsItemInputListItemValue Variant2 variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemInputListItemValueVariant2 {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant2 {
     @JsonProperty("secret")
     private String secret;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemInputListItemValueVariant2() {}
+    private ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant2() {}
 
     /**
      * 已加密或脱敏后的密钥值
@@ -4771,16 +4771,16 @@ public final class ChatInitRes {
   /**
    * 工作流变量引用，运行时解析后按目标类型校验。请求头必须为字符串，系统工具参数必须为标量；引用数组仅保留结构兼容，不放宽目标类型要求。
    */
-  public static final class Variant2VariantAppPluginInputsItemInputListItemValueVariant3Ref {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant3Ref {
     private final JsonNode rawJson;
 
     @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public Variant2VariantAppPluginInputsItemInputListItemValueVariant3Ref(JsonNode rawJson) {
+    public ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant3Ref(JsonNode rawJson) {
       this.rawJson = rawJson;
     }
 
-    public static Variant2VariantAppPluginInputsItemInputListItemValueVariant3Ref fromJson(JsonNode rawJson) {
-      return new Variant2VariantAppPluginInputsItemInputListItemValueVariant3Ref(rawJson);
+    public static ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant3Ref fromJson(JsonNode rawJson) {
+      return new ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant3Ref(rawJson);
     }
 
     @JsonValue
@@ -4809,22 +4809,22 @@ public final class ChatInitRes {
   }
 
   /**
-   * Variant2VariantAppPluginInputsItemInputListItemValue Variant3 variant.
+   * ChatAgentHelperVariantAppPluginInputsItemInputListItemValue Variant3 variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemInputListItemValueVariant3 {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant3 {
     @JsonProperty("ref")
-    private Variant2VariantAppPluginInputsItemInputListItemValueVariant3Ref ref;
+    private ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant3Ref ref;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemInputListItemValueVariant3() {}
+    private ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant3() {}
 
     /**
      * 工作流变量引用，运行时解析后按目标类型校验。请求头必须为字符串，系统工具参数必须为标量；引用数组仅保留结构兼容，不放宽目标类型要求。
      */
     @JsonProperty("ref")
-    public Variant2VariantAppPluginInputsItemInputListItemValueVariant3Ref ref() {
+    public ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant3Ref ref() {
       return ref;
     }
 
@@ -4841,16 +4841,16 @@ public final class ChatInitRes {
     }
   }
 
-  public static final class Variant2VariantAppPluginInputsItemInputListItemValueVariant4Value {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant4Value {
     private final JsonNode rawJson;
 
     @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public Variant2VariantAppPluginInputsItemInputListItemValueVariant4Value(JsonNode rawJson) {
+    public ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant4Value(JsonNode rawJson) {
       this.rawJson = rawJson;
     }
 
-    public static Variant2VariantAppPluginInputsItemInputListItemValueVariant4Value fromJson(JsonNode rawJson) {
-      return new Variant2VariantAppPluginInputsItemInputListItemValueVariant4Value(rawJson);
+    public static ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant4Value fromJson(JsonNode rawJson) {
+      return new ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant4Value(rawJson);
     }
 
     @JsonValue
@@ -4876,19 +4876,19 @@ public final class ChatInitRes {
   }
 
   /**
-   * Variant2VariantAppPluginInputsItemInputListItemValue Variant4 variant.
+   * ChatAgentHelperVariantAppPluginInputsItemInputListItemValue Variant4 variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemInputListItemValueVariant4 {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant4 {
     @JsonProperty("value")
-    private Variant2VariantAppPluginInputsItemInputListItemValueVariant4Value value;
+    private ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant4Value value;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemInputListItemValueVariant4() {}
+    private ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant4() {}
 
     @JsonProperty("value")
-    public Variant2VariantAppPluginInputsItemInputListItemValueVariant4Value value() {
+    public ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant4Value value() {
       return value;
     }
 
@@ -4908,16 +4908,16 @@ public final class ChatInitRes {
   /**
    * 输入配置默认值或密钥值
    */
-  public static final class Variant2VariantAppPluginInputsItemInputListItemValue {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemInputListItemValue {
     private final JsonNode rawJson;
 
     @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
-    public Variant2VariantAppPluginInputsItemInputListItemValue(JsonNode rawJson) {
+    public ChatAgentHelperVariantAppPluginInputsItemInputListItemValue(JsonNode rawJson) {
       this.rawJson = rawJson;
     }
 
-    public static Variant2VariantAppPluginInputsItemInputListItemValue fromJson(JsonNode rawJson) {
-      return new Variant2VariantAppPluginInputsItemInputListItemValue(rawJson);
+    public static ChatAgentHelperVariantAppPluginInputsItemInputListItemValue fromJson(JsonNode rawJson) {
+      return new ChatAgentHelperVariantAppPluginInputsItemInputListItemValue(rawJson);
     }
 
     @JsonValue
@@ -4926,15 +4926,15 @@ public final class ChatInitRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
+      return rawJson != null && rawJson.isObject() && rawJson.has("value") && rawJson.path("value").isTextual();
     }
 
-    public Optional<Variant2VariantAppPluginInputsItemInputListItemValueVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant1> asVariant1() {
+      if (!isVariant1()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant2VariantAppPluginInputsItemInputListItemValueVariant1.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant1.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
@@ -4944,12 +4944,12 @@ public final class ChatInitRes {
       return rawJson != null && rawJson.isObject() && rawJson.has("secret");
     }
 
-    public Optional<Variant2VariantAppPluginInputsItemInputListItemValueVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant2> asVariant2() {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant2VariantAppPluginInputsItemInputListItemValueVariant2.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant2.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
@@ -4959,27 +4959,27 @@ public final class ChatInitRes {
       return rawJson != null && rawJson.isObject() && rawJson.has("ref");
     }
 
-    public Optional<Variant2VariantAppPluginInputsItemInputListItemValueVariant3> asVariant3() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant3> asVariant3() {
+      if (!isVariant3()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant2VariantAppPluginInputsItemInputListItemValueVariant3.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant3.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
     }
 
     public boolean isVariant4() {
-      return rawJson != null && rawJson.isObject();
+      return rawJson != null && rawJson.isObject() && rawJson.has("value") && (rawJson.path("value").isNumber() || rawJson.path("value").isBoolean());
     }
 
-    public Optional<Variant2VariantAppPluginInputsItemInputListItemValueVariant4> asVariant4() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant4> asVariant4() {
+      if (!isVariant4()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, Variant2VariantAppPluginInputsItemInputListItemValueVariant4.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatAgentHelperVariantAppPluginInputsItemInputListItemValueVariant4.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
@@ -4987,7 +4987,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemInputListItemListItem {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemInputListItemListItem {
     @JsonProperty("label")
     private String label;
 
@@ -4996,7 +4996,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemInputListItemListItem() {}
+    private ChatAgentHelperVariantAppPluginInputsItemInputListItemListItem() {}
 
     /**
      * 配置项展示名称
@@ -5028,7 +5028,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemInputListItem {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemInputListItem {
     @JsonProperty("key")
     private String key;
 
@@ -5048,14 +5048,14 @@ public final class ChatInitRes {
     private String inputType;
 
     @JsonProperty("value")
-    private Variant2VariantAppPluginInputsItemInputListItemValue value;
+    private ChatAgentHelperVariantAppPluginInputsItemInputListItemValue value;
 
     @JsonProperty("list")
-    private List<Variant2VariantAppPluginInputsItemInputListItemListItem> list;
+    private List<ChatAgentHelperVariantAppPluginInputsItemInputListItemListItem> list;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemInputListItem() {}
+    private ChatAgentHelperVariantAppPluginInputsItemInputListItem() {}
 
     /**
      * 输入配置键名
@@ -5110,7 +5110,7 @@ public final class ChatInitRes {
      * 输入配置默认值或密钥值
      */
     @JsonProperty("value")
-    public Variant2VariantAppPluginInputsItemInputListItemValue value() {
+    public ChatAgentHelperVariantAppPluginInputsItemInputListItemValue value() {
       return value;
     }
 
@@ -5118,7 +5118,7 @@ public final class ChatInitRes {
      * 选择类输入配置的可选项
      */
     @JsonProperty("list")
-    public List<Variant2VariantAppPluginInputsItemInputListItemListItem> list() {
+    public List<ChatAgentHelperVariantAppPluginInputsItemInputListItemListItem> list() {
       return list;
     }
 
@@ -5136,7 +5136,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemListItem {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemListItem {
     @JsonProperty("label")
     private String label;
 
@@ -5151,7 +5151,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemListItem() {}
+    private ChatAgentHelperVariantAppPluginInputsItemListItem() {}
 
     /**
      * 变量选项展示名称
@@ -5199,7 +5199,7 @@ public final class ChatInitRes {
   }
 
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItemEnumsItem {
+  public static final class ChatAgentHelperVariantAppPluginInputsItemEnumsItem {
     @JsonProperty("value")
     private String value;
 
@@ -5208,7 +5208,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItemEnumsItem() {}
+    private ChatAgentHelperVariantAppPluginInputsItemEnumsItem() {}
 
     /**
      * 枚举项实际值
@@ -5243,7 +5243,7 @@ public final class ChatInitRes {
    * 工作流节点输入配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantAppPluginInputsItem {
+  public static final class ChatAgentHelperVariantAppPluginInputsItem {
     @JsonProperty("key")
     private String key;
 
@@ -5275,7 +5275,7 @@ public final class ChatInitRes {
     private Long minLength;
 
     @JsonProperty("markList")
-    private List<Variant2VariantAppPluginInputsItemMarkListItem> markList;
+    private List<ChatAgentHelperVariantAppPluginInputsItemMarkListItem> markList;
 
     @JsonProperty("step")
     private Double step;
@@ -5326,10 +5326,10 @@ public final class ChatInitRes {
     private String timeRangeEnd;
 
     @JsonProperty("datasetOptions")
-    private List<Variant2VariantAppPluginInputsItemDatasetOptionsItem> datasetOptions;
+    private List<ChatAgentHelperVariantAppPluginInputsItemDatasetOptionsItem> datasetOptions;
 
     @JsonProperty("customInputConfig")
-    private Variant2VariantAppPluginInputsItemCustomInputConfig customInputConfig;
+    private ChatAgentHelperVariantAppPluginInputsItemCustomInputConfig customInputConfig;
 
     @JsonProperty("selectedType")
     private String selectedType;
@@ -5365,7 +5365,7 @@ public final class ChatInitRes {
     private String enum_;
 
     @JsonProperty("inputList")
-    private List<Variant2VariantAppPluginInputsItemInputListItem> inputList;
+    private List<ChatAgentHelperVariantAppPluginInputsItemInputListItem> inputList;
 
     @JsonProperty("canEdit")
     private Boolean canEdit;
@@ -5380,15 +5380,15 @@ public final class ChatInitRes {
     private Boolean deprecated;
 
     @JsonProperty("list")
-    private List<Variant2VariantAppPluginInputsItemListItem> list;
+    private List<ChatAgentHelperVariantAppPluginInputsItemListItem> list;
 
     @Deprecated
     @JsonProperty("enums")
-    private List<Variant2VariantAppPluginInputsItemEnumsItem> enums;
+    private List<ChatAgentHelperVariantAppPluginInputsItemEnumsItem> enums;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantAppPluginInputsItem() {}
+    private ChatAgentHelperVariantAppPluginInputsItem() {}
 
     /**
      * 变量键名，用于在提示词或工作流中引用该输入
@@ -5475,7 +5475,7 @@ public final class ChatInitRes {
      * 数值滑块变量的刻度配置
      */
     @JsonProperty("markList")
-    public List<Variant2VariantAppPluginInputsItemMarkListItem> markList() {
+    public List<ChatAgentHelperVariantAppPluginInputsItemMarkListItem> markList() {
       return markList;
     }
 
@@ -5612,7 +5612,7 @@ public final class ChatInitRes {
      * 知识库选择变量的可选知识库列表
      */
     @JsonProperty("datasetOptions")
-    public List<Variant2VariantAppPluginInputsItemDatasetOptionsItem> datasetOptions() {
+    public List<ChatAgentHelperVariantAppPluginInputsItemDatasetOptionsItem> datasetOptions() {
       return datasetOptions;
     }
 
@@ -5620,7 +5620,7 @@ public final class ChatInitRes {
      * 变量在编辑器中的自定义输入配置
      */
     @JsonProperty("customInputConfig")
-    public Variant2VariantAppPluginInputsItemCustomInputConfig customInputConfig() {
+    public ChatAgentHelperVariantAppPluginInputsItemCustomInputConfig customInputConfig() {
       return customInputConfig;
     }
 
@@ -5717,7 +5717,7 @@ public final class ChatInitRes {
      * 系统输入配置项列表
      */
     @JsonProperty("inputList")
-    public List<Variant2VariantAppPluginInputsItemInputListItem> inputList() {
+    public List<ChatAgentHelperVariantAppPluginInputsItemInputListItem> inputList() {
       return inputList;
     }
 
@@ -5757,7 +5757,7 @@ public final class ChatInitRes {
      * 选择类变量的可选项
      */
     @JsonProperty("list")
-    public List<Variant2VariantAppPluginInputsItemListItem> list() {
+    public List<ChatAgentHelperVariantAppPluginInputsItemListItem> list() {
       return list;
     }
 
@@ -5767,7 +5767,7 @@ public final class ChatInitRes {
      */
     @Deprecated
     @JsonProperty("enums")
-    public List<Variant2VariantAppPluginInputsItemEnumsItem> enums() {
+    public List<ChatAgentHelperVariantAppPluginInputsItemEnumsItem> enums() {
       return enums;
     }
 
@@ -5788,9 +5788,9 @@ public final class ChatInitRes {
    * 应用配置
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2VariantApp {
+  public static final class ChatAgentHelperVariantApp {
     @JsonProperty("chatConfig")
-    private Variant2VariantAppChatConfig chatConfig;
+    private ChatAgentHelperVariantAppChatConfig chatConfig;
 
     @JsonProperty("chatModels")
     private List<String> chatModels;
@@ -5811,20 +5811,20 @@ public final class ChatInitRes {
     private String type;
 
     @JsonProperty("pluginInputs")
-    private List<Variant2VariantAppPluginInputsItem> pluginInputs;
+    private List<ChatAgentHelperVariantAppPluginInputsItem> pluginInputs;
 
     @JsonProperty("useAgentSandbox")
     private Boolean useAgentSandbox;
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2VariantApp() {}
+    private ChatAgentHelperVariantApp() {}
 
     /**
      * 聊天配置
      */
     @JsonProperty("chatConfig")
-    public Variant2VariantAppChatConfig chatConfig() {
+    public ChatAgentHelperVariantAppChatConfig chatConfig() {
       return chatConfig;
     }
 
@@ -5881,7 +5881,7 @@ public final class ChatInitRes {
      * 插件输入
      */
     @JsonProperty("pluginInputs")
-    public List<Variant2VariantAppPluginInputsItem> pluginInputs() {
+    public List<ChatAgentHelperVariantAppPluginInputsItem> pluginInputs() {
       return pluginInputs;
     }
 
@@ -5907,10 +5907,10 @@ public final class ChatInitRes {
   }
 
   /**
-   * ChatInitRes Variant2 variant.
+   * ChatInitRes ChatAgentHelper variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class Variant2Variant {
+  public static final class ChatAgentHelperVariant {
     @JsonProperty("chatId")
     private String chatId;
 
@@ -5930,7 +5930,7 @@ public final class ChatInitRes {
     private Boolean hasBeenRead;
 
     @JsonProperty("app")
-    private Variant2VariantApp app;
+    private ChatAgentHelperVariantApp app;
 
     @JsonProperty("appId")
     private String appId;
@@ -5940,7 +5940,7 @@ public final class ChatInitRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private Variant2Variant() {}
+    private ChatAgentHelperVariant() {}
 
     /**
      * 会话ID
@@ -5995,7 +5995,7 @@ public final class ChatInitRes {
      * 应用配置
      */
     @JsonProperty("app")
-    public Variant2VariantApp app() {
+    public ChatAgentHelperVariantApp app() {
       return app;
     }
 
@@ -7890,11 +7890,11 @@ public final class ChatInitRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
+      return rawJson != null && rawJson.isObject() && rawJson.has("value") && rawJson.path("value").isTextual();
     }
 
     public Optional<Variant3VariantAppPluginInputsItemInputListItemValueVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant1()) {
         return Optional.empty();
       }
       try {
@@ -7909,7 +7909,7 @@ public final class ChatInitRes {
     }
 
     public Optional<Variant3VariantAppPluginInputsItemInputListItemValueVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {
@@ -7924,7 +7924,7 @@ public final class ChatInitRes {
     }
 
     public Optional<Variant3VariantAppPluginInputsItemInputListItemValueVariant3> asVariant3() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant3()) {
         return Optional.empty();
       }
       try {
@@ -7935,11 +7935,11 @@ public final class ChatInitRes {
     }
 
     public boolean isVariant4() {
-      return rawJson != null && rawJson.isObject();
+      return rawJson != null && rawJson.isObject() && rawJson.has("value") && (rawJson.path("value").isNumber() || rawJson.path("value").isBoolean());
     }
 
     public Optional<Variant3VariantAppPluginInputsItemInputListItemValueVariant4> asVariant4() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant4()) {
         return Optional.empty();
       }
       try {
@@ -10842,11 +10842,11 @@ public final class ChatInitRes {
     }
 
     public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
+      return rawJson != null && rawJson.isObject() && rawJson.has("value") && rawJson.path("value").isTextual();
     }
 
     public Optional<Variant4VariantAppPluginInputsItemInputListItemValueVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant1()) {
         return Optional.empty();
       }
       try {
@@ -10861,7 +10861,7 @@ public final class ChatInitRes {
     }
 
     public Optional<Variant4VariantAppPluginInputsItemInputListItemValueVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {
@@ -10876,7 +10876,7 @@ public final class ChatInitRes {
     }
 
     public Optional<Variant4VariantAppPluginInputsItemInputListItemValueVariant3> asVariant3() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant3()) {
         return Optional.empty();
       }
       try {
@@ -10887,11 +10887,11 @@ public final class ChatInitRes {
     }
 
     public boolean isVariant4() {
-      return rawJson != null && rawJson.isObject();
+      return rawJson != null && rawJson.isObject() && rawJson.has("value") && (rawJson.path("value").isNumber() || rawJson.path("value").isBoolean());
     }
 
     public Optional<Variant4VariantAppPluginInputsItemInputListItemValueVariant4> asVariant4() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant4()) {
         return Optional.empty();
       }
       try {

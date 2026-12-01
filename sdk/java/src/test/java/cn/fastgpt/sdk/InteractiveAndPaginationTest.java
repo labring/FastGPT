@@ -179,4 +179,88 @@ class InteractiveAndPaginationTest {
       server.stop(0);
     }
   }
+
+  @Test
+  void defaultPageSizeAndServerCappedPagesContinueUntilTotalReached() throws Exception {
+    List<String> capturedBodies = new CopyOnWriteArrayList<>();
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/api/core/app/logs/getUsers",
+        ex -> {
+          String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+          capturedBodies.add(body);
+          byte[] resp;
+          if (body.contains("\"offset\":20")) {
+            resp =
+                "{\"code\":200,\"data\":{\"list\":[{\"outLinkUid\":\"u21\",\"name\":\"P2\",\"count\":1}],\"total\":21}}"
+                    .getBytes(StandardCharsets.UTF_8);
+          } else if (body.contains("\"offset\":3")) {
+            resp =
+                "{\"code\":200,\"data\":{\"list\":[{\"outLinkUid\":\"u4\",\"name\":\"D\",\"count\":1},{\"outLinkUid\":\"u5\",\"name\":\"E\",\"count\":1}],\"total\":5}}"
+                    .getBytes(StandardCharsets.UTF_8);
+          } else {
+            resp =
+                "{\"code\":200,\"data\":{\"list\":[{\"outLinkUid\":\"u1\",\"name\":\"A\",\"count\":1},{\"outLinkUid\":\"u2\",\"name\":\"B\",\"count\":1},{\"outLinkUid\":\"u3\",\"name\":\"C\",\"count\":1}],\"total\":5}}"
+                    .getBytes(StandardCharsets.UTF_8);
+          }
+          ex.sendResponseHeaders(200, resp.length);
+          try (OutputStream os = ex.getResponseBody()) {
+            os.write(resp);
+          }
+        });
+    server.start();
+
+    try (FastGPTClient client =
+        FastGPTClient.builder()
+            .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+            .apiKey("fastgpt-page-cap-key-123456")
+            .build()) {
+      // Unspecified pageSize with pageNum=2 must resolve to offset=20, pageSize=20 (sync + async)
+      var page2Users =
+          client
+              .apps()
+              .logs()
+              .listUsersAutoPaging(
+                  AppsLogsListUsersParams.builder()
+                      .dateStart("2026-01-01")
+                      .dateEnd("2026-01-02")
+                      .pageNum(2)
+                      .build())
+              .collect();
+      assertEquals(1, page2Users.size());
+      assertTrue(capturedBodies.get(0).contains("\"offset\":20"), capturedBodies.get(0));
+      assertTrue(capturedBodies.get(0).contains("\"pageSize\":20"), capturedBodies.get(0));
+
+      try (FastGPTAsyncClient async = client.async()) {
+        var asyncPage2 =
+            async
+                .apps()
+                .logs()
+                .listUsersAutoPaging(
+                    AppsLogsListUsersParams.builder()
+                        .dateStart("2026-01-01")
+                        .dateEnd("2026-01-02")
+                        .pageNum(2)
+                        .build())
+                .collect();
+        assertEquals(1, asyncPage2.size());
+      }
+
+      // Requested pageSize=1000, server returns 3 items per page with total=5 -> must fetch all 5
+      var capped =
+          client
+              .apps()
+              .logs()
+              .listUsersAutoPaging(
+                  AppsLogsListUsersParams.builder()
+                      .dateStart("2026-01-01")
+                      .dateEnd("2026-01-02")
+                      .build(),
+                  PagerOptions.builder().pageSize(1000).build())
+              .collect();
+      assertEquals(5, capped.size());
+    } finally {
+      server.stop(0);
+    }
+  }
 }

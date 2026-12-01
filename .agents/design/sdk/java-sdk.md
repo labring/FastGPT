@@ -7,7 +7,7 @@
 - **运行基线与依赖最小化**:
   - **JDK 17 LTS**（`sourceCompatibility = 17`, `targetCompatibility = 17`）
   - 传输层基于 JDK 内置 `java.net.http.HttpClient`
-  - 仅引入 `com.fasterxml.jackson.core:jackson-databind:2.18.3` 与 `org.slf4j:slf4j-api:2.0.16` 两个 runtime 依赖
+  - 仅引入 `com.fasterxml.jackson.core:jackson-databind:2.18.3`（声明为 Gradle `api` 编译依赖，支撑公共签名中的 `JsonNode`）；请求/响应可观测性统一由 `FastGPTHooks` 承担
 
 ## 2. 四语言同构 Codegen 架构
 

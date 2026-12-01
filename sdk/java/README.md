@@ -5,7 +5,7 @@ Official **FastGPT System OpenAPI Java 17 SDK** (`cn.fastgpt:fastgpt-sdk`), gene
 ## Requirements
 
 - **Java 17+** (LTS baseline)
-- Minimal runtime dependencies: `com.fasterxml.jackson.core:jackson-databind` (`2.18.3`) and `org.slf4j:slf4j-api` (`2.0.16`)
+- Single minimal compile dependency: `com.fasterxml.jackson.core:jackson-databind` (`2.18.3`, exposed as `api` for public `JsonNode` signatures) and request/response observability via `FastGPTHooks`
 
 ## Installation
 

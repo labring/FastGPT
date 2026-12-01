@@ -59,10 +59,10 @@ public final class ChatHistoriesListRes {
   }
 
   /**
-   * ChatHistoriesListResListItem Variant1 variant.
+   * ChatHistoriesListResListItem WorkflowBuilder variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatHistoriesListResListItemVariant1 {
+  public static final class ChatHistoriesListResListItemWorkflowBuilder {
     @JsonProperty("chatId")
     private String chatId;
 
@@ -92,7 +92,7 @@ public final class ChatHistoriesListRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatHistoriesListResListItemVariant1() {}
+    private ChatHistoriesListResListItemWorkflowBuilder() {}
 
     @JsonProperty("chatId")
     public String chatId() {
@@ -164,10 +164,10 @@ public final class ChatHistoriesListRes {
   }
 
   /**
-   * ChatHistoriesListResListItem Variant2 variant.
+   * ChatHistoriesListResListItem ChatAgentHelper variant.
    */
   @JsonIgnoreProperties(ignoreUnknown = true)
-  public static final class ChatHistoriesListResListItemVariant2 {
+  public static final class ChatHistoriesListResListItemChatAgentHelper {
     @JsonProperty("chatId")
     private String chatId;
 
@@ -197,7 +197,7 @@ public final class ChatHistoriesListRes {
 
     private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
-    private ChatHistoriesListResListItemVariant2() {}
+    private ChatHistoriesListResListItemChatAgentHelper() {}
 
     @JsonProperty("chatId")
     public String chatId() {
@@ -471,42 +471,42 @@ public final class ChatHistoriesListRes {
       return rawJson;
     }
 
-    public boolean isVariant1() {
-      return rawJson != null && rawJson.isObject();
+    public boolean isWorkflowBuilder() {
+      return rawJson != null && rawJson.isObject() && "workflowBuilder".equals(rawJson.path("sourceType").asText("")) && rawJson.has("appId") && rawJson.has("sourceType");
     }
 
-    public Optional<ChatHistoriesListResListItemVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatHistoriesListResListItemWorkflowBuilder> asWorkflowBuilder() {
+      if (!isWorkflowBuilder()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatHistoriesListResListItemVariant1.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatHistoriesListResListItemWorkflowBuilder.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
     }
 
-    public boolean isVariant2() {
-      return rawJson != null && rawJson.isObject();
+    public boolean isChatAgentHelper() {
+      return rawJson != null && rawJson.isObject() && "chatAgentHelper".equals(rawJson.path("sourceType").asText("")) && rawJson.has("appId") && rawJson.has("sourceType");
     }
 
-    public Optional<ChatHistoriesListResListItemVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+    public Optional<ChatHistoriesListResListItemChatAgentHelper> asChatAgentHelper() {
+      if (!isChatAgentHelper()) {
         return Optional.empty();
       }
       try {
-        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatHistoriesListResListItemVariant2.class));
+        return Optional.ofNullable(JsonCodec.treeToValue(rawJson, ChatHistoriesListResListItemChatAgentHelper.class));
       } catch (Exception ignored) {
         return Optional.empty();
       }
     }
 
     public boolean isVariant3() {
-      return rawJson != null && rawJson.isObject();
+      return rawJson != null && rawJson.isObject() && !("workflowBuilder".equals(rawJson.path("sourceType").asText(""))) && !("chatAgentHelper".equals(rawJson.path("sourceType").asText(""))) && rawJson.has("appId");
     }
 
     public Optional<ChatHistoriesListResListItemVariant3> asVariant3() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant3()) {
         return Optional.empty();
       }
       try {
@@ -517,11 +517,11 @@ public final class ChatHistoriesListRes {
     }
 
     public boolean isVariant4() {
-      return rawJson != null && rawJson.isObject() && rawJson.has("skillId");
+      return rawJson != null && rawJson.isObject() && !("workflowBuilder".equals(rawJson.path("sourceType").asText(""))) && !("chatAgentHelper".equals(rawJson.path("sourceType").asText(""))) && rawJson.has("skillId");
     }
 
     public Optional<ChatHistoriesListResListItemVariant4> asVariant4() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant4()) {
         return Optional.empty();
       }
       try {

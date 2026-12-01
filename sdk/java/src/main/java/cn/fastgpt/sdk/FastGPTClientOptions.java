@@ -6,7 +6,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
-import org.slf4j.Logger;
 
 /**
  * Immutable configuration for {@link FastGPTClient} and {@link FastGPTAsyncClient}.
@@ -26,7 +25,6 @@ public final class FastGPTClientOptions {
   private final Map<String, String> defaultHeaders;
   private final HttpClient httpClient;
   private final FastGPTHooks hooks;
-  private final Logger logger;
 
   private FastGPTClientOptions(Builder builder) {
     this.baseUrl = builder.baseUrl;
@@ -39,7 +37,6 @@ public final class FastGPTClientOptions {
     this.defaultHeaders = Collections.unmodifiableMap(new LinkedHashMap<>(builder.defaultHeaders));
     this.httpClient = builder.httpClient;
     this.hooks = builder.hooks != null ? builder.hooks : FastGPTHooks.empty();
-    this.logger = builder.logger;
   }
 
   public static Builder builder() {
@@ -58,7 +55,6 @@ public final class FastGPTClientOptions {
     b.defaultHeaders.putAll(this.defaultHeaders);
     b.httpClient = this.httpClient;
     b.hooks = this.hooks;
-    b.logger = this.logger;
     return b;
   }
 
@@ -102,10 +98,6 @@ public final class FastGPTClientOptions {
     return hooks;
   }
 
-  public Logger logger() {
-    return logger;
-  }
-
   /** Fluent builder for {@link FastGPTClientOptions}. */
   public static final class Builder {
     private String baseUrl;
@@ -118,7 +110,6 @@ public final class FastGPTClientOptions {
     private final Map<String, String> defaultHeaders = new LinkedHashMap<>();
     private HttpClient httpClient;
     private FastGPTHooks hooks = FastGPTHooks.empty();
-    private Logger logger;
 
     public Builder baseUrl(String baseUrl) {
       this.baseUrl = baseUrl;
@@ -182,11 +173,6 @@ public final class FastGPTClientOptions {
 
     public Builder hooks(FastGPTHooks hooks) {
       this.hooks = hooks != null ? hooks : FastGPTHooks.empty();
-      return this;
-    }
-
-    public Builder logger(Logger logger) {
-      this.logger = logger;
       return this;
     }
 

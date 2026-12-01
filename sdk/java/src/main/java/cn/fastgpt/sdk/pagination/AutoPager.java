@@ -77,9 +77,11 @@ public final class AutoPager<T> implements Iterable<T> {
                 List<T> items =
                     slice != null && slice.items() != null ? slice.items() : List.of();
                 nextOffset += items.size();
-                if (items.isEmpty() || items.size() < size) {
+                if (items.isEmpty()) {
                   exhausted = true;
-                } else if (slice.total() != null && nextOffset >= slice.total()) {
+                } else if (slice.total() != null) {
+                  exhausted = nextOffset >= slice.total();
+                } else if (items.size() < size) {
                   exhausted = true;
                 }
                 return items;
@@ -121,9 +123,11 @@ public final class AutoPager<T> implements Iterable<T> {
                 int cumulative = seenBeforePage + items.size();
                 seenBeforePage = cumulative;
                 currentPage++;
-                if (items.isEmpty() || items.size() < size) {
+                if (items.isEmpty()) {
                   exhausted = true;
-                } else if (slice.total() != null && cumulative >= slice.total()) {
+                } else if (slice.total() != null) {
+                  exhausted = cumulative >= slice.total();
+                } else if (items.size() < size) {
                   exhausted = true;
                 }
                 return items;

@@ -1,11 +1,13 @@
 package cn.fastgpt.sdk;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Represents a file part uploaded in a {@code multipart/form-data} request.
@@ -16,6 +18,7 @@ public final class FileUpload {
   private final byte[] bytes;
   private final InputStream stream;
   private final Path path;
+  private final AtomicBoolean streamConsumed = new AtomicBoolean(false);
 
   private FileUpload(String filename, String contentType, byte[] bytes, InputStream stream, Path path) {
     this.filename = filename;
@@ -41,7 +44,7 @@ public final class FileUpload {
         null);
   }
 
-  /** Creates a {@link FileUpload} backed by an {@link InputStream}. */
+  /** Creates a one-shot {@link FileUpload} backed by an {@link InputStream}. */
   public static FileUpload ofStream(String filename, InputStream stream, String contentType) {
     Objects.requireNonNull(stream, "stream must not be null");
     return new FileUpload(
@@ -52,12 +55,12 @@ public final class FileUpload {
         null);
   }
 
-  /** Creates a {@link FileUpload} backed by a local file {@link Path}. */
+  /** Creates a replayable {@link FileUpload} backed by a local file {@link Path}. */
   public static FileUpload ofPath(Path path) {
     return ofPath(path, null, null);
   }
 
-  /** Creates a {@link FileUpload} backed by a local file {@link Path} with optional name and MIME type. */
+  /** Creates a replayable {@link FileUpload} backed by a local file {@link Path} with optional name and MIME type. */
   public static FileUpload ofPath(Path path, String filename, String contentType) {
     Objects.requireNonNull(path, "path must not be null");
     String resolvedName =
@@ -80,13 +83,34 @@ public final class FileUpload {
     return contentType;
   }
 
-  public byte[] readAllBytes() throws IOException {
+  /**
+   * Returns {@code true} when the underlying source can be opened multiple times ({@link #ofBytes}
+   * or {@link #ofPath}), and {@code false} for one-shot {@link #ofStream} uploads.
+   */
+  public boolean isReplayable() {
+    return bytes != null || path != null;
+  }
+
+  /**
+   * Opens a stream view for this upload part without buffering the entire file in memory.
+   * For {@link #ofStream}, the underlying {@link InputStream} may only be opened once.
+   */
+  public InputStream openStream() throws IOException {
     if (bytes != null) {
-      return bytes;
+      return new ByteArrayInputStream(bytes);
     }
     if (path != null) {
-      return Files.readAllBytes(path);
+      return Files.newInputStream(path);
     }
-    return stream.readAllBytes();
+    if (!streamConsumed.compareAndSet(false, true)) {
+      throw new IllegalStateException("One-shot InputStream FileUpload has already been consumed");
+    }
+    return stream;
+  }
+
+  public byte[] readAllBytes() throws IOException {
+    try (InputStream in = openStream()) {
+      return in.readAllBytes();
+    }
   }
 }

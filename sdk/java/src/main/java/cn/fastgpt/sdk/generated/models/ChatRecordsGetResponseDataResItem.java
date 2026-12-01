@@ -1779,7 +1779,7 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     public Optional<ChatRecordsGetResponseDataResItemQuoteListItemVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant1()) {
         return Optional.empty();
       }
       try {
@@ -1794,7 +1794,7 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     public Optional<ChatRecordsGetResponseDataResItemQuoteListItemVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {
@@ -2302,7 +2302,7 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     public Optional<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant1> asVariant1() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant1()) {
         return Optional.empty();
       }
       try {
@@ -2317,7 +2317,7 @@ public final class ChatRecordsGetResponseDataResItem {
     }
 
     public Optional<ChatRecordsGetResponseDataResItemRetrievalResultsItemVariant2> asVariant2() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isVariant2()) {
         return Optional.empty();
       }
       try {

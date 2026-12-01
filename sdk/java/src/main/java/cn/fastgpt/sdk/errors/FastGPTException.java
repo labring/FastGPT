@@ -9,6 +9,7 @@ import java.util.Optional;
  * Base runtime exception for all FastGPT SDK API, transport, timeout, and cancellation errors.
  */
 public class FastGPTException extends RuntimeException {
+  private final String baseMessage;
   private final int httpStatus;
   private final int serverCode;
   private final String statusText;
@@ -37,12 +38,17 @@ public class FastGPTException extends RuntimeException {
             serverCode,
             requestId),
         SecretRedactor.sanitizeCause(cause, extraSecrets));
+    this.baseMessage = SecretRedactor.redact(message == null ? "" : message, extraSecrets);
     this.httpStatus = httpStatus;
     this.serverCode = serverCode;
     this.statusText = SecretRedactor.redact(statusText == null ? "" : statusText, extraSecrets);
     this.requestId = requestId == null ? "" : requestId;
     this.url = SecretRedactor.redact(url == null ? "" : url, extraSecrets);
     this.data = data;
+  }
+
+  public String baseMessage() {
+    return baseMessage;
   }
 
   public int httpStatus() {

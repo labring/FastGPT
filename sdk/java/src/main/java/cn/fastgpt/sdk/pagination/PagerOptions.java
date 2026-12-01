@@ -33,7 +33,10 @@ public final class PagerOptions {
   }
 
   public int effectivePageSize(int defaultSize) {
-    return pageSize != null && pageSize > 0 ? pageSize : defaultSize;
+    if (pageSize != null && pageSize > 0) {
+      return pageSize;
+    }
+    return defaultSize > 0 ? defaultSize : DEFAULT_PAGE_SIZE;
   }
 
   public Integer maxPages() {

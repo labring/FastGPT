@@ -402,6 +402,15 @@ describe('OpenAPI to SDK IR Compiler & Artifacts Drift', () => {
       javaFiles['models/DatasetsCollectionsCreateByLocalFileParams.java'] ?? '';
     expect(createLocalFileJava).toContain('implements MultipartPayloadSource');
     expect(createLocalFileJava).toContain('JsonField<');
+
+    const listByAnchorJava = javaFiles['models/ChatRecordsListByAnchorRes.java'] ?? '';
+    expect(listByAnchorJava).toContain('public boolean isWorkflowBuilderPreviewConfirm()');
+    expect(listByAnchorJava).toContain('public boolean isWorkflowBuilderPreviewCancel()');
+    expect(listByAnchorJava).toContain('public boolean isWorkflowBuilderPreviewRevise()');
+    expect(listByAnchorJava).toMatch(
+      /asWorkflowBuilderPreviewConfirm\(\)\s*\{\s*if\s*\(!isWorkflowBuilderPreviewConfirm\(\)\)/
+    );
+    expect(listByAnchorJava).toMatch(/asImageUrl\(\)\s*\{\s*if\s*\(!isImageUrl\(\)\)/);
   });
 
   it('keeps committed SDK IR and generated TypeScript/Python/Go/Java sources 100% drift-free', async () => {

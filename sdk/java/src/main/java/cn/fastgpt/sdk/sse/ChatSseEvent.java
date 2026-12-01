@@ -3,6 +3,9 @@ package cn.fastgpt.sdk.sse;
 import cn.fastgpt.sdk.errors.FastGPTException;
 import cn.fastgpt.sdk.interactive.InteractivePayload;
 import com.fasterxml.jackson.databind.JsonNode;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -83,7 +86,8 @@ public sealed interface ChatSseEvent
 
   record FlowNodeResponse(Map<String, Object> data, JsonNode raw) implements ChatSseEvent {
     public FlowNodeResponse {
-      data = data == null ? Map.of() : Map.copyOf(data);
+      data =
+          data == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(data));
     }
 
     @Override
@@ -94,7 +98,7 @@ public sealed interface ChatSseEvent
 
   record FlowResponses(List<Map<String, Object>> data, JsonNode raw) implements ChatSseEvent {
     public FlowResponses {
-      data = data == null ? List.of() : List.copyOf(data);
+      data = data == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(data));
     }
 
     @Override
@@ -148,7 +152,10 @@ public sealed interface ChatSseEvent
 
   record UpdateVariables(Map<String, Object> variables, JsonNode raw) implements ChatSseEvent {
     public UpdateVariables {
-      variables = variables == null ? Map.of() : Map.copyOf(variables);
+      variables =
+          variables == null
+              ? Map.of()
+              : Collections.unmodifiableMap(new LinkedHashMap<>(variables));
     }
 
     @Override

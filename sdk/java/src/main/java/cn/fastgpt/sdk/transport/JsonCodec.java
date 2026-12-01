@@ -41,6 +41,11 @@ public final class JsonCodec {
                 JsonInclude.Include.ALWAYS,
                 JsonField.MissingFilter.class,
                 null));
+    mapper
+        .configOverride(Map.class)
+        .setInclude(
+            JsonInclude.Value.construct(
+                JsonInclude.Include.NON_NULL, JsonInclude.Include.ALWAYS));
     mapper.setSerializationInclusion(JsonInclude.Include.NON_NULL);
     return mapper;
   }

@@ -837,7 +837,7 @@ public final class ModelsListRes {
     }
 
     public Optional<ModelsListResModelsItemSttPricingDuration> asDuration() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isDuration()) {
         return Optional.empty();
       }
       try {
@@ -852,7 +852,7 @@ public final class ModelsListRes {
     }
 
     public Optional<ModelsListResModelsItemSttPricingTokens> asTokens() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isTokens()) {
         return Optional.empty();
       }
       try {
@@ -959,11 +959,11 @@ public final class ModelsListRes {
     }
 
     public boolean isLlm() {
-      return rawJson != null && rawJson.isObject() && "llm".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "llm".equals(rawJson.path("type").asText("")) && rawJson.has("config");
     }
 
     public Optional<ModelsListResModelsItemLlm> asLlm() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isLlm()) {
         return Optional.empty();
       }
       try {
@@ -974,11 +974,11 @@ public final class ModelsListRes {
     }
 
     public boolean isEmbedding() {
-      return rawJson != null && rawJson.isObject() && "embedding".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "embedding".equals(rawJson.path("type").asText("")) && rawJson.has("config");
     }
 
     public Optional<ModelsListResModelsItemEmbedding> asEmbedding() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isEmbedding()) {
         return Optional.empty();
       }
       try {
@@ -989,11 +989,11 @@ public final class ModelsListRes {
     }
 
     public boolean isRerank() {
-      return rawJson != null && rawJson.isObject() && "rerank".equals(rawJson.path("type").asText(""));
+      return rawJson != null && rawJson.isObject() && "rerank".equals(rawJson.path("type").asText("")) && rawJson.has("config");
     }
 
     public Optional<ModelsListResModelsItemRerank> asRerank() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isRerank()) {
         return Optional.empty();
       }
       try {
@@ -1008,7 +1008,7 @@ public final class ModelsListRes {
     }
 
     public Optional<ModelsListResModelsItemTts> asTts() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isTts()) {
         return Optional.empty();
       }
       try {
@@ -1023,7 +1023,7 @@ public final class ModelsListRes {
     }
 
     public Optional<ModelsListResModelsItemStt> asStt() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isStt()) {
         return Optional.empty();
       }
       try {

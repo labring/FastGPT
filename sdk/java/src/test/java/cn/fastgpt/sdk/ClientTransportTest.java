@@ -4,26 +4,39 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import cn.fastgpt.sdk.errors.FastGPTAuthException;
 import cn.fastgpt.sdk.errors.FastGPTBadRequestException;
+import cn.fastgpt.sdk.errors.FastGPTConflictException;
 import cn.fastgpt.sdk.errors.FastGPTException;
 import cn.fastgpt.sdk.errors.FastGPTNetworkException;
 import cn.fastgpt.sdk.errors.FastGPTServerException;
+import cn.fastgpt.sdk.errors.FastGPTTimeoutException;
+import cn.fastgpt.sdk.generated.models.ChatCompletionsV2Params;
 import cn.fastgpt.sdk.generated.models.ChatHistoriesListParams;
+import cn.fastgpt.sdk.generated.models.ChatMessage;
 import cn.fastgpt.sdk.generated.models.DatasetsCollectionsBatchDownloadParams;
 import cn.fastgpt.sdk.generated.models.DatasetsCollectionsCreateByLocalFileParams;
 import cn.fastgpt.sdk.generated.models.DatasetsCollectionsCreateByLocalFileRes;
 import cn.fastgpt.sdk.generated.models.DatasetsListParams;
 import cn.fastgpt.sdk.generated.models.DatasetsListRes;
 import cn.fastgpt.sdk.generated.models.ModelsListRes;
+import cn.fastgpt.sdk.sse.ChatStream;
 import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -400,6 +413,198 @@ class ClientTransportTest {
       assertTrue(body.contains("\"parentId\":null"), body);
     } finally {
       server.stop(0);
+    }
+  }
+
+  @Test
+  void nonStreamingTimeoutCoversFullResponseBodyAndOneShotStreamSkipsRetries() throws Exception {
+    var serverExec = Executors.newCachedThreadPool();
+    HttpServer slowServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    slowServer.setExecutor(serverExec);
+    slowServer.createContext(
+        "/api/core/dataset/list",
+        ex -> {
+          ex.getResponseHeaders().add("Content-Type", "application/json");
+          ex.sendResponseHeaders(200, 0);
+          try (OutputStream os = ex.getResponseBody()) {
+            os.write("{\"code\":200,".getBytes(StandardCharsets.UTF_8));
+            os.flush();
+            try {
+              Thread.sleep(900L);
+            } catch (InterruptedException ignored) {
+              Thread.currentThread().interrupt();
+            }
+            os.write("\"data\":{\"list\":[],\"total\":0}}".getBytes(StandardCharsets.UTF_8));
+          } catch (IOException ignored) {
+          }
+        });
+    AtomicInteger streamUploadAttempts = new AtomicInteger();
+    slowServer.createContext(
+        "/api/core/dataset/collection/create/localFile",
+        ex -> {
+          streamUploadAttempts.incrementAndGet();
+          ex.getRequestBody().readAllBytes();
+          byte[] err = "{\"code\":503,\"message\":\"temporarily busy\"}".getBytes(StandardCharsets.UTF_8);
+          ex.getResponseHeaders().add("Content-Type", "application/json");
+          ex.sendResponseHeaders(503, err.length);
+          try (OutputStream os = ex.getResponseBody()) {
+            os.write(err);
+          }
+        });
+    slowServer.start();
+
+    try (FastGPTClient client =
+        FastGPTClient.builder()
+            .baseUrl("http://127.0.0.1:" + slowServer.getAddress().getPort())
+            .apiKey("fastgpt-timeout-key-123456")
+            .timeout(Duration.ofMillis(250))
+            .maxRetries(2)
+            .build()) {
+      long startMs = System.currentTimeMillis();
+      assertThrows(
+          FastGPTTimeoutException.class,
+          () ->
+              client
+                  .datasets()
+                  .list(
+                      DatasetsListParams.builder().build(),
+                      RequestOptions.builder().maxRetries(0).build()));
+      long elapsed = System.currentTimeMillis() - startMs;
+      assertTrue(elapsed < 750L, "Expected timeout before body sleep completed, took " + elapsed + "ms");
+
+      // One-shot InputStream multipart upload must close stream and never retry on 503
+      AtomicBoolean streamClosed = new AtomicBoolean(false);
+      var trackedStream =
+          new FilterInputStream(
+              new ByteArrayInputStream("streaming-doc-bytes".getBytes(StandardCharsets.UTF_8))) {
+            @Override
+            public void close() throws IOException {
+              streamClosed.set(true);
+              super.close();
+            }
+          };
+      assertThrows(
+          FastGPTServerException.class,
+          () ->
+              client
+                  .datasets()
+                  .collections()
+                  .createByLocalFile(
+                      DatasetsCollectionsCreateByLocalFileParams.builder()
+                          .file(FileUpload.ofStream("stream.txt", trackedStream, "text/plain"))
+                          .datasetId("ds_1")
+                          .build()));
+      assertEquals(1, streamUploadAttempts.get());
+      assertTrue(streamClosed.get());
+    } finally {
+      slowServer.stop(0);
+      serverExec.shutdownNow();
+    }
+  }
+
+  @Test
+  void binaryJsonErrorEnvelopeMappedAndAsyncCancellationClosesUnclaimedStreams()
+      throws Exception {
+    CountDownLatch streamRequestArrived = new CountDownLatch(1);
+    CountDownLatch releaseStreamHeaders = new CountDownLatch(1);
+    AtomicInteger rawResponseCalls = new AtomicInteger();
+
+    var serverExec = Executors.newCachedThreadPool();
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.setExecutor(serverExec);
+    server.createContext(
+        "/api/core/dataset/collection/batchDownload",
+        ex -> {
+          String query = ex.getRequestURI().getRawQuery();
+          if (query != null && query.contains("json_error")) {
+            byte[] err =
+                ("{\"code\":409,\"statusText\":\"chatIsGenerating\",\"message\":\"Export conflict\","
+                        + "\"data\":{\"reusePreviousAi\":true,\"responseChatItemId\":\"job-1\"}}")
+                    .getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, err.length);
+            try (OutputStream os = ex.getResponseBody()) {
+              os.write(err);
+            }
+            return;
+          }
+          byte[] jsonAttachment = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+          ex.getResponseHeaders().add("Content-Type", "application/json");
+          ex.getResponseHeaders().add("Content-Disposition", "attachment; filename=\"data.json\"");
+          ex.sendResponseHeaders(200, jsonAttachment.length);
+          try (OutputStream os = ex.getResponseBody()) {
+            os.write(jsonAttachment);
+          }
+        });
+    server.createContext(
+        "/api/v2/chat/completions",
+        ex -> {
+          streamRequestArrived.countDown();
+          try {
+            releaseStreamHeaders.await(3, TimeUnit.SECONDS);
+          } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+          }
+          ex.getResponseHeaders().add("Content-Type", "text/event-stream");
+          ex.sendResponseHeaders(200, 0);
+          try (OutputStream os = ex.getResponseBody()) {
+            os.write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+          } catch (IOException ignored) {
+          }
+        });
+    server.start();
+
+    try (FastGPTClient client =
+        FastGPTClient.builder()
+            .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
+            .apiKey("fastgpt-bin-async-key-123456")
+            .build()) {
+      // HTTP 200 application/json without attachment -> mapped error
+      FastGPTConflictException binErr =
+          assertThrows(
+              FastGPTConflictException.class,
+              () ->
+                  client
+                      .datasets()
+                      .collections()
+                      .batchDownload(
+                          DatasetsCollectionsBatchDownloadParams.builder()
+                              .ticket("json_error")
+                              .build()));
+      assertTrue(binErr.chatGeneratingConflict().isPresent());
+
+      // HTTP 200 application/json WITH attachment -> normal BinaryStream
+      try (BinaryStream jsonFile =
+          client
+              .datasets()
+              .collections()
+              .batchDownload(
+                  DatasetsCollectionsBatchDownloadParams.builder().ticket("attachment_ok").build())) {
+        assertEquals("{\"ok\":true}", new String(jsonFile.bytes(), StandardCharsets.UTF_8));
+      }
+
+      // Async SSE cancel(true) while headers are held must not emit onRawResponse
+      try (FastGPTAsyncClient async = client.async()) {
+        CompletableFuture<ChatStream> pending =
+            async
+                .chat()
+                .completionsV2Stream(
+                    ChatCompletionsV2Params.builder()
+                        .messages(List.of(ChatMessage.user("cancel_me")))
+                        .build(),
+                    RequestOptions.builder()
+                        .onRawResponse(raw -> rawResponseCalls.incrementAndGet())
+                        .build());
+        assertTrue(streamRequestArrived.await(2, TimeUnit.SECONDS));
+        assertTrue(pending.cancel(true));
+        releaseStreamHeaders.countDown();
+        Thread.sleep(100L);
+        assertEquals(0, rawResponseCalls.get());
+      }
+    } finally {
+      releaseStreamHeaders.countDown();
+      server.stop(0);
+      serverExec.shutdownNow();
     }
   }
 }

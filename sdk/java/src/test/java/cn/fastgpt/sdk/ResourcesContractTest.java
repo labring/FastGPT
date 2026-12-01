@@ -3,6 +3,7 @@ package cn.fastgpt.sdk;
 import static org.junit.jupiter.api.Assertions.*;
 
 import cn.fastgpt.sdk.generated.models.ChatMessage;
+import cn.fastgpt.sdk.generated.models.ChatRecordsListByAnchorRes;
 import cn.fastgpt.sdk.generated.models.DatasetTagInput;
 import cn.fastgpt.sdk.generated.models.DatasetsCollectionsDeleteParams;
 import cn.fastgpt.sdk.generated.models.DatasetsCollectionsUpdateParams;
@@ -86,5 +87,29 @@ class ResourcesContractTest {
         assertNotNull(async.models());
       }
     }
+  }
+
+  @Test
+  void outputUnionsGateAsBranchWithSharedLiteralAndActionPredicates() throws Exception {
+    var textPart =
+        JsonCodec.treeToValue(
+            JsonCodec.readTree("{\"type\":\"text\",\"text\":\"hello\"}"),
+            ChatRecordsListByAnchorRes
+                .ChatRecordsListByAnchorResListItemAiValueItemInputContextContentListItem.class);
+    assertTrue(textPart.isText());
+    assertTrue(textPart.asText().isPresent());
+    assertFalse(textPart.isImageUrl());
+    assertTrue(textPart.asImageUrl().isEmpty());
+
+    var cancelSelect =
+        JsonCodec.treeToValue(
+            JsonCodec.readTree("{\"type\":\"workflowBuilderPreview\",\"action\":\"cancel\"}"),
+            ChatRecordsListByAnchorRes.ChatRecordsListByAnchorResListItemHumanValueItemSelect.class);
+    assertFalse(cancelSelect.isWorkflowBuilderPreviewConfirm());
+    assertTrue(cancelSelect.asWorkflowBuilderPreviewConfirm().isEmpty());
+    assertTrue(cancelSelect.isWorkflowBuilderPreviewCancel());
+    assertTrue(cancelSelect.asWorkflowBuilderPreviewCancel().isPresent());
+    assertFalse(cancelSelect.isWorkflowBuilderPreviewRevise());
+    assertTrue(cancelSelect.asWorkflowBuilderPreviewRevise().isEmpty());
   }
 }

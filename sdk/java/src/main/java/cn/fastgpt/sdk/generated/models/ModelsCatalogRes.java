@@ -1728,7 +1728,7 @@ public final class ModelsCatalogRes {
     }
 
     public Optional<ModelsCatalogResDataModelsItemSttPricingDuration> asDuration() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isDuration()) {
         return Optional.empty();
       }
       try {
@@ -1743,7 +1743,7 @@ public final class ModelsCatalogRes {
     }
 
     public Optional<ModelsCatalogResDataModelsItemSttPricingTokens> asTokens() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isTokens()) {
         return Optional.empty();
       }
       try {
@@ -1961,7 +1961,7 @@ public final class ModelsCatalogRes {
     }
 
     public Optional<ModelsCatalogResDataModelsItemLlm> asLlm() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isLlm()) {
         return Optional.empty();
       }
       try {
@@ -1976,7 +1976,7 @@ public final class ModelsCatalogRes {
     }
 
     public Optional<ModelsCatalogResDataModelsItemEmbedding> asEmbedding() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isEmbedding()) {
         return Optional.empty();
       }
       try {
@@ -1991,7 +1991,7 @@ public final class ModelsCatalogRes {
     }
 
     public Optional<ModelsCatalogResDataModelsItemRerank> asRerank() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isRerank()) {
         return Optional.empty();
       }
       try {
@@ -2006,7 +2006,7 @@ public final class ModelsCatalogRes {
     }
 
     public Optional<ModelsCatalogResDataModelsItemTts> asTts() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isTts()) {
         return Optional.empty();
       }
       try {
@@ -2021,7 +2021,7 @@ public final class ModelsCatalogRes {
     }
 
     public Optional<ModelsCatalogResDataModelsItemStt> asStt() {
-      if (rawJson == null || !rawJson.isObject()) {
+      if (!isStt()) {
         return Optional.empty();
       }
       try {
