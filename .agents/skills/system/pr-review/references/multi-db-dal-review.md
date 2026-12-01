@@ -64,10 +64,10 @@ PR 命中以下任意一项即必须执行本清单（与主 skill 入口条件�
 2. **读写返回形态等价与出口 Zod 边界**
    - 旧 `getMongoModel` 通过全局 `find` post hook（`convertObjectIds`）将顶层 `ObjectId` 转为 `string`；DAL 仓储不经该 hook，全靠 `.lean()` + `parseRow` / `parseList`（`ReadSchema`）转换。核对返回对象的 `_id`、外键（`teamId`/`tmbId`/`appId` 等）、`Date`、`Buffer`、空数组、`0`/`false`/`''` 及 `null` vs `undefined` 与原调用方预期一致。
    - **宽出读契约防误伤存量数据**：`parseRepoRow` 走 Fail-Fast（抛 `DbRecordCorruptedError`），`parseRepoRows` 走 Warn & Skip（静默丢弃坏行）。严禁 `ReadSchema` 比历史存量数据更严（例如把历史可空/可缺省/旧枚举/非规范历史值标成严格必填），导致单查 500 或列表静默少数据；同时保持 `WriteSchema` 严格校验，不以宽出放宽新写入。
-   - **查询过滤类型与 `ReadSchema` 归一化口径一致**：Mongo 查询条件（范围比较、排序、TTL、原子条件更新）在 `parseRow` / `parseList` **之前**由服务端按 BSON 类型执行。严禁只在 `ReadSchema` 用 `z.coerce.date()` 兜底字符串日期却在 Mongo 查询里只匹配 `BSON Date`，造成“按主键能读、按时间范围查不到或排序错乱”。
+   - **查询过滤类型与 `ReadSchema` 归一化口径一致**：Mongo 查询条件（范围比较、排序、TTL、原子条件更新）在 `parseRow` / `parseList` **之前**由服务端按 BSON 类型执行。持久化日期统一复用 `@fastgpt/dal/db/parse` 的 `PersistedDateSchema`（可空字段包 `optionalNullToUndefined(PersistedDateSchema)`；Zod 4 `z.date()` 已原生拒绝非 `Date` 与 `Invalid Date`，勿叠冗余 `.refine()`），严禁在 `ReadSchema` 中用 `z.coerce.date()` 兜底字符串/空值日期（会静默转成 1970 或掩盖破坏 Mongo TTL 的脏行，导致“按主键能读、按时间范围查不到或排序错乱”），亦不得与面向 HTTP/OpenAPI 字符串入参的 `@fastgpt/global/common/zod` `DateSchema` 混用。
 3. **事务、会话桥接与并发原语等价**
    - **区分普通 `ClientSession` 与活跃事务**：调用 `startSession()` 得到的普通会话不在事务内；仓储不得仅以 `session !== undefined` 走事务分支，必须按驱动 `session.inTransaction()` 判定，普通会话走原子操作并透传 `session`。
-   - **严禁事务内 E11000 后复用已中止事务**：在 MongoDB 副本集活跃事务内，插入命中唯一键冲突（`11000`）会直接中止服务端事务；捕获后继续用同一 `tx` 回查会触发 `251 NoSuchTransaction`。事务内的复用/幂等逻辑必须在冲突前完成或交由事务外重试处理。
+   - **活跃事务内防中止复用与同会话并发**：在 MongoDB 副本集活跃事务内，插入命中唯一键冲突（`11000`）会直接中止服务端事务，捕获后继续用同一 `tx` 回查会触发 `251 NoSuchTransaction`（事务内复用/幂等逻辑须在冲突前完成或交由事务外重试）；同一活跃事务 `session` 下亦禁止并发执行多条查询（如 `findPage` 的 `countDocuments` 与 `find` 在 `tx` 内必须串行）。
    - **新旧混跑事务贯通**：存量 `mongoSessionRun` 与新 `runInTransaction` 互调时，核对 `bridgeClientSessionToDbSession` / `bridgeDbSessionToClientSession` 正确绑定同一连接、逻辑 `datasource` 匹配且不破坏静默写入口的 `try/catch` 错误边界；事务提交后副作用（缓存失效、MQ 入队、Pub/Sub 唤醒）挂在 `tx.afterCommit` 并在冲突重试前清空；严禁重试或吞掉 `DbTransactionOutcomeUnknownError`。
    - **并发原子性、锁与更新管道安全**：限流计数、过期抢占、租约获取/释放、批量签发等操作不得退化为“先查后写”竞态；过期判断与新期限计算统一使用数据库服务端时钟（如 `$$NOW`）；主动释放租约必须原子校验本次持有凭据（`ownerToken`）；聚合更新管道中写入任意外部字符串必须使用 `$literal` 防止 `$` 字段引用注入；批量写入遇到单条冲突不得错误中断同批其他可处理项。
 4. **查询性能、投影、排序与只读路由不退化**
@@ -75,7 +75,7 @@ PR 命中以下任意一项即必须执行本清单（与主 skill 入口条件�
    - 分页总数 `count` 与列表 `find` 使用同一组过滤条件；排序附带唯一副键（如 `_id`）防同值记录跨页重复或遗漏。
    - 核对核心查询的 `explain`（覆盖 classic 与 SBE plan）仍命中原有索引前缀，不因查询重写引入 `COLLSCAN` 或内存排序；核对原有 `readFromSecondary` / `useReadReplica` 语义未丢失，且活跃事务内强制走主库保证读己之写。
 5. **错误契约、非法 ID 与日志双态拓扑不变**
-   - 核对向上层暴露的业务错误、错误码、静默降级、返回值语义（如 `deletedCount`、upsert 返回值、`null` vs 抛错）与修改前完全一致；底层 `MongoServerError`、`CastError`、`DbConfigurationError` 不得意外穿透既有 API 契约。
+   - 核对向上层暴露的业务错误、错误码、静默降级、返回值语义（如 `deletedCount`、upsert 返回值、`null` vs 抛错）与修改前完全一致；底层 `MongoServerError`、`CastError`、`DbConfigurationError` 不得意外穿透既有 API 契约。Mongo 与 OceanBase 的写入路径（含 `create` 主键 `_id` 冲突与业务唯一键冲突）须统一经 `isDbUniqueConflictError` 映射为 `DbUniqueConflictError`，需要区分业务唯一键竞争与主键 `_id` 冲突时复用 `isMongoUniqueConflictOnFields`。
    - 核对非法 ID 输入行为（如新仓储前置 `if (!isValidEntityId(id)) return null` vs 旧 Mongoose 抛 `CastError`）是否与调用方和既有测试预期一致。
    - 日志表（`datasource: 'log'`）在 `shared`（未配置或同主库 URI，复用主连接池）与 `separate`（独立 `MONGODB_LOG_URI`）双态下均路由正确、不重复建池、不与 `main` 混事务；`installDalMongoObservabilityMiddleware` 慢查询/Profiling 上报链路畅通。
 
@@ -142,7 +142,8 @@ PR 命中以下任意一项即必须执行本清单（与主 skill 入口条件�
    - **物理包硬隔离与单向依赖门禁**：`@fastgpt/global` 仅放 24-hex `EntityId`、业务枚举与 OpenAPI DTO，严禁声明物理集合/表名或引入 `mongoose`/`kysely`/`mysql2`；`packages/dal/package.json` 仅暴露目标域 `./db/repos/<domain>/repo` 与 `repo.type`，`./db/repos/*/mongo/*` 与 `./db/repos/*/oceanbase/*` 保持 `null`；无绕过 `packages/dal/privateBoundary.mjs` / ESLint / Vitest 边界导入私有实现；底层包严禁（含 `import type`）反向依赖上层包；Pro 专属表落 `pro/admin/src/dal/db/repos/<domain>/`，开源 `@fastgpt/dal` 严禁反向依赖 `pro`；同步运行 `pnpm --filter @fastgpt/dal typecheck` 及受影响上层（如 `@fastgpt/app`）`typecheck`，拦截 Composite 声明泄露传递依赖类型（`TS2883` / `TS7056`）。
    - `@fastgpt/service` 封装为 `XxxService` 类 + 构造函数对象注入（默认 `injectRepo(Token)`），除过渡兼容桥接层外严禁引入驱动类型。
 2. **代码质量与收敛（严防冗余、重复与代码膨胀）**
-   - **契约与公共能力单一来源，禁止大段复制粘贴**：`repo.type.ts` 优先复用或派生自 `@fastgpt/global` 已有共享 Zod Schema、枚举与校验器，不重复手写第二份等价契约；跨仓储共用的读写模式、错误映射、`explain` 解析器与测试夹具优先复用 `MongoRepositoryBase`、`OceanBaseRepositoryBase`、`@fastgpt/dal/db/testing` 或共享 helper，避免在各域 `repo.ts` 与 `repo.contract.test.ts` 反复拷贝样板代码。
+   - **契约与公共基座单一事实源，禁止复制粘贴已有工具**：`repo.type.ts` 优先复用或派生自 `@fastgpt/global` 已有共享 Zod Schema、枚举与校验器，持久化日期统一复用 `PersistedDateSchema`（禁复制私有 `Required*DateSchema` 或散写裸 `z.date()`）；Mongo 仓储与测试夹具统一复用 `@fastgpt/dal/db/mongo/base`（`readMongoServerTime` / `this.getServerTime()`、`isMongoUniqueConflictOnFields`、`extractMongoProjectedNow`），严禁重复维护 `hello: 1` 时钟读取、`hasKeyPatternField`、`extractDbNow`；契约测试统一复用 `@fastgpt/dal/db/testing`（`MongoExplainStatsSchema`、`collectMongoWinningPlanStages`、`isMongoIndexScanStage`、`getMongoServerTime`、`getCurrentMongoServerTime`、`createHybridOceanBaseMongoTestHarness({ oceanBaseTransactionRunner })`），严禁在 `repo.contract.test.ts` 拷贝 `ExplainStatsSchema`/时钟 helper 或手搓混合模式 `configureDbRuntime`。
+   - **边界类型最小收窄与零测试专用参数**：DAL 公共/底层 helper 处理驱动异常、投影文档等 `unknown` 值时，须严格遵循[类型守卫与 `unknown` 收窄](../../../../code/syntax.md#类型守卫与-unknown-收窄)，以 `typeof` + `in` 收窄到最小所需类型（如返回 `object | undefined` 即可调用 `Object.hasOwn`、直接 `'__dbNow' in doc` 收窄），严禁 `as Record<string, unknown>` 扩大已验证对象形状；严禁仅为单测向生产公共 helper 添加未使用的动态参数（如动态字段名参数）。
    - **拒绝无意义抽象、透传壳与死代码残留**：不为单一调用方或假想扩展增加纯透传 wrapper、冗余配置开关或通用 CRUD / 查询翻译层；迁入完成后必须清理失去调用方的旧 `schema.ts`、`entity.ts`、旧类型别名、过渡 re-export 壳及只测死代码的旧测试。
    - **源头收敛、不堆防御性补丁**：入参/出参校验收口在 `WriteSchema` / `ReadSchema` 单一边界，不在 API、Service、兼容包装层与仓储层重复校验或层层叠特判与 `try/catch`；迁移 PR 聚焦单一目标，严禁夹带未声明的业务行为改动、无关依赖升级或大范围格式化。
 3. **零模块加载副作用**
@@ -171,6 +172,6 @@ PR 命中以下任意一项即必须执行本清单（与主 skill 入口条件�
 | --- | --- |
 | 物理集合名/数据源/BSON 存储类型漂移；未声明或改变存量索引定义/选项/改名/内联索引/`deprecated: true` 墓碑；漏注册 `coreMongoCollections` 或 Pro 集合未沿真实 Pro 生产启动入口接入 DDL 索引同步（含适用独立日志库） | `必须修复`（兼容 / 规范） |
 | 任一原 MongoDB 业务功能回归（含 `pro` 漏迁/未同步指针、历史数据读取失败/静默丢失、普通 session 与事务混淆、事务内 E11000 后复用 `tx`、缺失投影/副键导致翻页错乱或 `COLLSCAN`、锁/时钟/注入缺陷） | `必须修复`（BUG / 兼容） |
-| 违反自底向上单向架构（同层仓储或实例 `service.ts` 交叉引用、循环/反向依赖、上层抢先切事务引发双向往返桥接）；违反 DAL 物理包隔离、泄露驱动类型、模块导入期副作用；新增重复等价契约/过渡 re-export 死代码/明显冗余透传层或补丁式膨胀；未按分期处理纯 OB fail-closed 或混合事务方言；Phase 1B DDL/语义违背规范；夹带未声明业务变更 | `必须修复`（方案 / 规范 / 收敛） |
+| 违反自底向上单向架构（同层仓储或实例 `service.ts` 交叉引用、循环/反向依赖、上层抢先切事务引发双向往返桥接）；违反 DAL 物理包隔离、泄露驱动类型、模块导入期副作用；重复拷贝已有 DAL 公共基座/测试工具（如日期契约、`hello: 1` 时钟、`keyPattern`/`$$NOW` 解析、Explain/混合沙盒样板）、写入唯一冲突漏映 `DbUniqueConflictError`、DAL 边界 helper 违规 `as` 类型扩大或新增仅测试参数；新增重复等价契约/过渡 re-export 死代码/明显冗余透传层或补丁式膨胀；未按分期处理纯 OB fail-closed 或混合事务方言；Phase 1B DDL/语义违背规范；夹带未声明业务变更 | `必须修复`（方案 / 规范 / 收敛） |
 | 缺失本次改动**实际受影响核心链路**的实库/测试环境验证证据（如受影响 Mongo 迁移缺旧库升级索引比对或核心链路前后对照；Phase 1B 缺同一 `HEAD_SHA` 的 SeekDB 双引擎契约与对应归属注册表 `coreOceanBaseDdls`/`proOceanBaseDdls` 实库 DDL 证据；纯 OceanBase 运行时改动缺受影响路由/事务实库查询验证） | `blocked`（缺核心验证证据；未受影响链路记「不适用」不触发 `blocked`；仅次要外围链路缺联调可入 `讨论项` 注明合入前补测） |
-| 经维护者明确声明的合理边界取舍、跨测试套件局部 helper 可复用提取等低影响收敛建议、无行为影响的命名/文案微调 | `讨论项` 或 `非阻塞建议` |
+| 经维护者明确声明的合理边界取舍、单域偶现局部测试 helper 是否抽取公共或去除等价冗余校验（如 Zod 4 `z.date().refine`）等低影响收敛建议、无行为影响的命名/文案微调 | `讨论项` 或 `非阻塞建议` |
