@@ -147,6 +147,7 @@ export const countPersonalOpenApiKeysByTagIds = async ({
   tagIds: string[];
   tx?: DbSession;
 }): Promise<Map<string, number>> => {
+  const session = bridgeDbSessionToClientSession(tx);
   if (tagIds.length === 0 || !isValidEntityId(teamId) || !isValidEntityId(tmbId)) {
     return new Map();
   }
@@ -157,7 +158,6 @@ export const countPersonalOpenApiKeysByTagIds = async ({
   }
 
   const tagObjectIds = validTagIds.map((id) => new Types.ObjectId(id));
-  const session = bridgeDbSessionToClientSession(tx);
   const aggregate = MongoOpenApi.aggregate<{
     _id: (typeof tagObjectIds)[number];
     keyCount: number;
@@ -203,11 +203,11 @@ export const unbindTagFromPersonalOpenApis = async ({
   tagId: string;
   tx?: DbSession;
 }): Promise<void> => {
+  const session = bridgeDbSessionToClientSession(tx);
   if (!isValidEntityId(tagId) || !isValidEntityId(teamId) || !isValidEntityId(tmbId)) {
     return;
   }
 
-  const session = bridgeDbSessionToClientSession(tx);
   await MongoOpenApi.updateMany(
     {
       ...getOpenApiTypeFilter(ApiKeyTypeEnum.personal),

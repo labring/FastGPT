@@ -9,6 +9,10 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import {
+  countPersonalOpenApiKeysByTagIds,
+  unbindTagFromPersonalOpenApis
+} from '@fastgpt/service/support/openapi/service';
+import {
   deleteOpenApiTag,
   listOpenApiTags
 } from '@fastgpt/service/support/openapi/tag/orchestration';
@@ -89,7 +93,7 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
     // 回滚后标签与绑定均保留
     expect((await listOpenApiTags({ teamId, tmbId, withKeyCount: true }))[0]?.keyCount).toBe(1);
 
-    // 3. 混合模式下传入 OceanBase tx 给 OpenApiTagService fail-closed；正常 { dialect: 'mongo' } 提交成功
+    // 3. 混合模式下传入 OceanBase tx 给 OpenApiTagService 与协作函数即使遇空输入/非法 ID 也必须 fail-closed
     await expect(
       runInTransaction(async (obTx) =>
         openApiTagService.createTag({
@@ -100,7 +104,27 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
         })
       )
     ).rejects.toThrow(DbConfigurationError);
-    expect(obTxSpy).toHaveBeenCalledTimes(1);
+    await expect(
+      runInTransaction(async (obTx) =>
+        countPersonalOpenApiKeysByTagIds({
+          teamId: 'bad',
+          tmbId: 'bad',
+          tagIds: [],
+          tx: obTx
+        })
+      )
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      runInTransaction(async (obTx) =>
+        unbindTagFromPersonalOpenApis({
+          teamId: 'bad',
+          tmbId: 'bad',
+          tagId: 'bad',
+          tx: obTx
+        })
+      )
+    ).rejects.toThrow(DbConfigurationError);
+    expect(obTxSpy).toHaveBeenCalledTimes(3);
 
     // 4. 活跃事务内并发/重复名映射为 CommonErrEnum.invalidParams
     await expect(

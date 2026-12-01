@@ -289,6 +289,7 @@ export class MongoOpenApiTagRepository
     data: CreateOpenApiTagWriteInput;
     tx?: DbSession;
   }): Promise<OpenApiTagDomainDTO> {
+    const txOpts = this.txOpts(tx);
     const parsed = CreateOpenApiTagWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const now = new Date();
@@ -310,7 +311,7 @@ export class MongoOpenApiTagRepository
             updateTime
           }
         ],
-        this.txOpts(tx)
+        txOpts
       );
 
       return this.parseRow(created.toObject());
