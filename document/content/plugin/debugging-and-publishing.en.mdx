@@ -3,6 +3,8 @@ title: Debugging, packing, and publishing
 description: Validate tool plugins locally, connect them to FastGPT, and build packages for distribution
 ---
 
+import { Alert } from '@/components/docs/Alert';
+
 This guide covers tool plugins created with `@fastgpt-plugin/cli` and `@fastgpt-plugin/sdk-factory`. Prepare an implemented [tool or Toolkit](/en/plugin/system-tool-development) before starting. Model presets follow their own [validation workflow](/en/plugin/model-presets#validation).
 
 Remote debugging requires a FastGPT environment with plugin debugging enabled. Self-hosted operators can follow the [remote debug suite configuration](/en/self-host/config/remote-debug-suite). Use a CLI version compatible with your plugin service.
@@ -47,10 +49,17 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 Local debug boundaries:
 
 - `ctx.invoke.uploadFile()` uses a local mock implementation and defaults to `.fastgpt-plugin-debug/uploads`.
-- Host capabilities that require real platform authorization and billing—such as `ctx.invoke.createModelClient()`—are **not mocked in local debug** and fail with an unsupported error. Use **FastGPT remote debugging** (`pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`) connected to a test environment that supports `model:invoke` to verify reverse model calls. Pure debug calls without a `usageId` do not create billing records; to verify billing, trigger the tool through a workflow or conversation path that records usage, or install the `.pkg` package in a test environment.
+- Host capabilities that require real platform authorization and billing—such as `ctx.invoke.createModelClient()`—are not mocked in local debug and fail with an unsupported error; use **FastGPT remote debugging** below to verify them.
 - Local debug quickly validates plugin logic and schemas.
 - Local debug does not simulate the production child-process pool, real Node.js IPC, network environment, server timeout, or queue scheduling.
 - Before listing an official plugin, install it manually in a test environment and complete end-to-end testing.
+
+<Alert context="info">
+
+- To verify reverse model invocation (`model:invoke`), run `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev` against a FastGPT test environment whose main and Plugin services support `model:invoke`.
+- Pure debug calls without a `usageId` return model responses without creating billing records; to verify billing, trigger the tool through a workflow or conversation path that records usage, or install the `.pkg` package in a test environment.
+
+</Alert>
 
 ## 2. FastGPT remote debugging
 

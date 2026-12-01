@@ -3,6 +3,8 @@ title: 调试、打包与发布
 description: 在本地验证工具插件，接入 FastGPT 联调，并构建可分发的插件包
 ---
 
+import { Alert } from '@/components/docs/Alert';
+
 本文适用于通过 `@fastgpt-plugin/cli` 与 `@fastgpt-plugin/sdk-factory` 开发的工具插件。开始前请先完成[单工具或工具集实现](/zh-CN/plugin/system-tool-development)。模型预设按各自的[验证流程](/zh-CN/plugin/model-presets#校验)提交变更。
 
 远程联调需要 FastGPT 商业版授权，并且服务已部署 Connection Gateway 组件。开源部署环境可使用本地模拟调试。管理员按[远程调试功能套件配置](/zh-CN/self-host/config/remote-debug-suite)部署所需网关与通道服务。CLI 版本应与目标插件服务兼容。
@@ -47,10 +49,17 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 本地 debug 的边界：
 
 - `ctx.invoke.uploadFile()` 使用本地虚拟实现，默认输出到 `.fastgpt-plugin-debug/uploads`。
-- `ctx.invoke.createModelClient()` 等需要真实平台模型鉴权与计费的宿主能力**不在本地模拟环境提供虚拟实现**（直接调用会提示不支持）；验证模型反向调用时，请使用下方的 **FastGPT 远程联调**（当前请指定支持版本 `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`）连接包含该能力的测试环境。注意：无 `usageId` 的纯调试调用不会产生账单，如需验证计费入账，请通过带用量记录的工作流/对话路径触发或打包安装插件后验证。
+- `ctx.invoke.createModelClient()` 等依赖真实平台鉴权与计费的宿主能力不在本地模拟环境提供虚拟实现（直接调用会提示不支持），需使用下方的 **FastGPT 远程联调**验证。
 - 本地 debug 用于快速验证插件逻辑和 schema。
 - 本地 debug 不模拟生产子进程池、真实 Node.js IPC、网络环境、服务端超时和队列调度。
 - 上架官方插件前仍需在测试环境中手动安装插件并完成端到端测试。
+
+<Alert context="info">
+
+- 验证模型反向调用（`model:invoke`）时，当前请使用支持该能力的 CLI 版本 `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`，并连接包含 `model:invoke` 能力的 FastGPT 测试环境。
+- 无 `usageId` 的纯调试调用可返回模型结果但不会产生账单；如需验证计费入账，请通过带用量记录的工作流/对话路径触发，或打包安装 `.pkg` 后测试。
+
+</Alert>
 
 ## 2. FastGPT 远程联调
 

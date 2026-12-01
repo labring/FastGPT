@@ -65,7 +65,7 @@ sequenceDiagram
 
 #### 3.1.1 权限声明
 在 `fastgpt-plugin` 仓库与 FastGPT 之间新增 `'model:invoke'` 权限枚举：
-- 插件在 `defineToolManifest` 的 `permission` 中必须声明 `'model:invoke'`，否则在宿主层与接口层均会被拦截。
+- 插件在 `defineTool({ manifest })` / `defineToolSet({ manifest })` 的 `manifest.permission` 中必须声明 `'model:invoke'`，否则在宿主层与接口层均会被拦截。
 
 ```ts
 export const PluginPermissionEnumSchema = z.enum([
@@ -276,17 +276,23 @@ export const InvokeSessionSchema = z.object({
 ### 3.5 UI 与 Schema 放行
 
 #### 3.5.1 Schema 解析与类型映射
-在 `packages/global/core/app/jsonschema.ts` 的 `jsonSchema2NodeInput` 中新增对 `format === 'modelId'` 的支持：
+在 `packages/global/core/app/jsonschema.ts` 的 `getNodeInputRenderTypeFromSchemaInputType` 中通过 `isModelIdSchema` 识别 `format === 'modelId'`（兼容可空联合）：
 ```ts
-if (value.format === 'modelId' || value.type === 'string' && value.format === 'modelId') {
+const isModelIdSchema = (schema: unknown): boolean => {
+  if (!isJsonSchemaValue(schema) || getJsonSchemaType(schema) !== 'string') return false;
+  if (schema.format === 'modelId') return true;
+
+  const nonNullBranches = getJsonSchemaUnionBranches(schema).filter(
+    (branch) => getJsonSchemaType(branch) !== 'null'
+  );
+  return nonNullBranches.length > 0 && nonNullBranches.every(isModelIdSchema);
+};
+
+// getNodeInputRenderTypeFromSchemaInputType 中：
+if (isModelIdSchema(schema)) {
   return {
-    key,
-    label: localizedTitle || value.title || key,
-    valueType: WorkflowIOValueTypeEnum.string,
     renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
-    selectedType: FlowNodeInputTypeEnum.selectLLMModel,
-    required: isRequired,
-    defaultToAgentGenerated: false // 严禁 Agent 自动生成
+    selectedType: FlowNodeInputTypeEnum.selectLLMModel
   };
 }
 ```
