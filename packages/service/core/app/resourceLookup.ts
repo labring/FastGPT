@@ -1,4 +1,5 @@
 import type { AppResourceType, AppSchemaType } from '@fastgpt/global/core/app/type';
+import { connectionMongo, Types } from '../../common/mongo';
 import { MongoApp } from './schema';
 import { MongoAppVersion } from './version/schema';
 import { buildAppResourceMongoQuery } from './resource/utils';
@@ -21,12 +22,26 @@ type MatchedPublishedApp = Pick<
   publishedResources?: PublishedAppResource[];
 };
 
-type PublishedResourceGroups = Map<string, PublishedAppResource[]>;
 type PublishedResourceIdsByType = Map<AppResourceType, Set<string>>;
 type PublishedResourceGroup = {
   id: string;
   isOwner: boolean;
   resources: PublishedAppResource[];
+};
+
+/** 扫描当前团队未软删 App 的索引键。调用方只使用非空发布指针。 */
+export const findTeamPublishedVersionPointerKeys = (teamId: string) => {
+  const prefix = { teamId: new Types.ObjectId(teamId), deleteTime: null };
+  // 非稀疏索引把缺失的 deleteTime 与 null 写成相同键。用前缀限定范围，避免等值谓词引入 FETCH。
+  return MongoApp.find(
+    {},
+    { _id: 0, publishedVersionId: 1 },
+    {
+      hint: { teamId: 1, deleteTime: 1, publishedVersionId: 1 },
+      min: { ...prefix, publishedVersionId: new connectionMongo.mongo.MinKey() },
+      max: { ...prefix, publishedVersionId: new connectionMongo.mongo.MaxKey() }
+    }
+  ).lean();
 };
 
 /** Map an App type to the resource kind persisted in published App resources. */

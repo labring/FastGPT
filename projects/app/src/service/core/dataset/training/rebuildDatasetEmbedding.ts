@@ -1,0 +1,60 @@
+import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
+import type {
+  EmbeddingModelDataType,
+  ModelReferenceType
+} from '@fastgpt/global/core/ai/model/schema';
+import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
+import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
+import type { ModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import { getTrainingAuditModelLabel } from '@fastgpt/service/core/dataset/audit/training';
+import { switchDatasetEmbeddingModel } from '@fastgpt/service/core/dataset/training/orchestration';
+import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
+
+/** 复用索引切换的事务、训练投递和审计，目标模型由入口鉴权。 */
+export const rebuildDatasetEmbedding = async ({
+  teamId,
+  tmbId,
+  datasetId,
+  vectorModel,
+  modelHandle,
+  expectedReference
+}: {
+  teamId: string;
+  tmbId: string;
+  datasetId: string;
+  vectorModel: EmbeddingModelDataType;
+  modelHandle: Pick<ModelHandle, 'findModelData'>;
+  expectedReference?: ModelReferenceType;
+}) => {
+  const { dataset, oldModelReference } = await switchDatasetEmbeddingModel({
+    teamId,
+    tmbId,
+    datasetId,
+    vectorModelId: vectorModel.modelId,
+    supportsImageEmbedding: isImageEmbeddingModel(vectorModel),
+    expectedReference
+  });
+
+  // 沿用入口鉴权时的目录，旧模型删除后仍可使用持久化的引用展示。
+  const oldModel = getTrainingAuditModelLabel({
+    reference: oldModelReference,
+    model: modelHandle.findModelData(oldModelReference)
+  });
+  const newModel = getTrainingAuditModelLabel({
+    reference: { modelId: vectorModel.modelId, model: vectorModel.model },
+    model: vectorModel
+  });
+  addAuditLog({
+    tmbId,
+    teamId,
+    event: DatasetAuditEventEnum.DATASET_INDEX_REBUILD,
+    resources: [buildDatasetAuditResource(dataset)],
+    params: {
+      datasetName: dataset.name,
+      oldModelName: oldModel.modelName,
+      newModelName: newModel.modelName,
+      oldModelId: oldModel.modelId,
+      newModelId: newModel.modelId
+    }
+  });
+};
