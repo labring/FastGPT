@@ -1,4 +1,9 @@
-import type { AppResourceType, AppSchemaType } from '@fastgpt/global/core/app/type';
+import type {
+  AppResourcesType,
+  AppResourceType,
+  AppSchemaType
+} from '@fastgpt/global/core/app/type';
+import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { connectionMongo, Types } from '../../common/mongo';
 import { MongoApp } from './schema';
 import { MongoAppVersion } from './version/schema';
@@ -29,6 +34,12 @@ type PublishedResourceGroup = {
   resources: PublishedAppResource[];
 };
 
+const publishedAppScope = (teamId: string) => ({
+  teamId,
+  deleteTime: null,
+  publishedVersionId: { $exists: true, $ne: null }
+});
+
 /** 扫描当前团队未软删 App 的索引键。调用方只使用非空发布指针。 */
 export const findTeamPublishedVersionPointerKeys = (teamId: string) => {
   const prefix = { teamId: new Types.ObjectId(teamId), deleteTime: null };
@@ -43,6 +54,124 @@ export const findTeamPublishedVersionPointerKeys = (teamId: string) => {
     }
   ).lean();
 };
+
+/** 流式读取当前团队的发布版本 ID，提前结束迭代时关闭游标。 */
+export async function* iterateTeamPublishedVersionIds(teamId: string): AsyncGenerator<string> {
+  const cursor = findTeamPublishedVersionPointerKeys(teamId).cursor();
+  try {
+    for await (const { publishedVersionId } of cursor) {
+      if (publishedVersionId) yield String(publishedVersionId);
+    }
+  } finally {
+    await cursor.close();
+  }
+}
+
+/** 按稳定的 App ID 读取一页发布指针，供调用方逐页处理。 */
+export const findTeamPublishedAppPointerPage = async ({
+  teamId,
+  afterAppId,
+  limit
+}: {
+  teamId: string;
+  afterAppId?: string;
+  limit: number;
+}) => {
+  const apps = await MongoApp.find(
+    {
+      ...publishedAppScope(teamId),
+      ...(afterAppId && { _id: { $gt: new Types.ObjectId(afterAppId) } })
+    },
+    { _id: 1, publishedVersionId: 1 }
+  )
+    .sort({ _id: 1 })
+    .limit(limit)
+    .lean();
+  return apps.map(({ _id, publishedVersionId }) => ({
+    appId: String(_id),
+    publishedVersionId: publishedVersionId ? String(publishedVersionId) : undefined
+  }));
+};
+
+/** 读取指定团队中应用的当前发布指针。 */
+export const findPublishedAppVersionId = async ({
+  teamId,
+  appId
+}: {
+  teamId: string;
+  appId: string;
+}) => {
+  const app = await MongoApp.findOne(
+    { ...publishedAppScope(teamId), _id: appId },
+    { _id: 0, publishedVersionId: 1 }
+  ).lean();
+  return app?.publishedVersionId ? String(app.publishedVersionId) : undefined;
+};
+
+type PublishedVersionModelResourceQuery = { versionIds: string[]; modelIds?: string[] };
+
+const findPublishedVersionModelResourceQuery = ({
+  versionIds,
+  modelIds
+}: PublishedVersionModelResourceQuery) => {
+  const resourceQuery = modelIds
+    ? buildAppResourceMongoQuery({ type: 'model', ids: modelIds })
+    : { resources: { $elemMatch: { type: 'model' } } };
+  const query = MongoAppVersion.find(
+    { _id: { $in: versionIds }, ...resourceQuery },
+    { _id: 1, resources: 1 }
+  );
+  // 候选查询覆盖历史大写实体 ID，调用方仍按规范化 ID 精确匹配。
+  return modelIds ? query.collation({ locale: 'en', strength: 2 }) : query;
+};
+
+/** 批量读取发布版本的模型资源快照。 */
+export const findPublishedVersionModelResources = async (
+  params: PublishedVersionModelResourceQuery
+): Promise<Map<string, AppResourcesType | undefined>> => {
+  if (params.versionIds.length === 0) return new Map();
+  const versions = await findPublishedVersionModelResourceQuery(params).lean();
+  return new Map(versions.map(({ _id, resources }) => [String(_id), resources]));
+};
+
+/** 流式读取模型资源快照，供存在性检查命中后短路。 */
+export async function* iteratePublishedVersionModelResources(
+  params: PublishedVersionModelResourceQuery
+): AsyncGenerator<AppResourcesType | undefined> {
+  const cursor = findPublishedVersionModelResourceQuery(params).lean().cursor();
+  try {
+    for await (const { resources } of cursor) yield resources;
+  } finally {
+    await cursor.close();
+  }
+}
+
+type AppVersionLookup = { appId: string; versionId: string };
+
+/** 读取指定应用版本的资源快照，供发布冲突后的重新匹配使用。 */
+export const findAppVersionResources = async ({
+  appId,
+  versionId
+}: AppVersionLookup): Promise<AppResourcesType | undefined> => {
+  const version = await MongoAppVersion.findOne(
+    { _id: versionId, appId },
+    { _id: 1, resources: 1 }
+  ).lean();
+  return version?.resources;
+};
+
+/** 读取已命中资源快照的版本工作流，保留存储结构以便局部改写。 */
+export const findAppVersionWorkflow = async ({
+  appId,
+  versionId
+}: AppVersionLookup): Promise<Pick<
+  AppVersionSchemaType,
+  'nodes' | 'edges' | 'chatConfig' | 'referenceSnapshots'
+> | null> =>
+  MongoAppVersion.findOne(
+    { _id: versionId, appId },
+    { nodes: 1, edges: 1, chatConfig: 1, referenceSnapshots: 1 }
+  ).lean();
 
 /** Map an App type to the resource kind persisted in published App resources. */
 export const getAppPublishedResourceType = (type: string): 'agent' | 'tool' | undefined => {
@@ -69,24 +198,17 @@ const findMatchedTeamAppsByPublishedResources = async ({
   });
   if (resourceQueries.length === 0) return [];
 
-  const apps = await MongoApp.find(
-    {
-      teamId,
-      deleteTime: null,
-      publishedVersionId: { $exists: true, $ne: null }
-    },
-    {
-      parentId: 1,
-      avatar: 1,
-      type: 1,
-      name: 1,
-      intro: 1,
-      tmbId: 1,
-      updateTime: 1,
-      inheritPermission: 1,
-      publishedVersionId: 1
-    }
-  ).lean();
+  const apps = await MongoApp.find(publishedAppScope(teamId), {
+    parentId: 1,
+    avatar: 1,
+    type: 1,
+    name: 1,
+    intro: 1,
+    tmbId: 1,
+    updateTime: 1,
+    inheritPermission: 1,
+    publishedVersionId: 1
+  }).lean();
   if (apps.length === 0) return [];
 
   const versionIds = Array.from(new Set(apps.map((app) => String(app.publishedVersionId))));

@@ -831,7 +831,7 @@ describe('replace team model references', () => {
     });
   });
 
-  it('reconciles persisted state on unknown commit outcomes and blocks disabling when unconfirmed', async () => {
+  it('preserves unknown rebuild outcomes and keeps the source enabled even after the target ID persists', async () => {
     const { disabledEmbedding, activeEmbedding } = createModels();
     const teamEmbedding = {
       ...disabledEmbedding,
@@ -868,7 +868,7 @@ describe('replace team model references', () => {
     });
     expect(disableSpy).not.toHaveBeenCalled();
 
-    // 2. 事务应答丢失但目标向量模型已落库：确认成功并继续完成收尾。
+    // 2. 目标 ID 已落库时，提交与审计仍待确认，保留未知结果和源模型。
     vi.spyOn(rebuildDatasetEmbeddingModule, 'rebuildDatasetEmbedding').mockImplementationOnce(
       async ({ datasetId, vectorModel }) => {
         await MongoDataset.collection.updateOne(
@@ -886,8 +886,11 @@ describe('replace team model references', () => {
         ],
         disableSourceModels: true
       })
-    ).resolves.toEqual({ completed: true });
-    expect(disableSpy).toHaveBeenCalledTimes(1);
+    ).resolves.toEqual({
+      completed: false,
+      error: 'Some model replacement outcomes could not be confirmed'
+    });
+    expect(disableSpy).not.toHaveBeenCalled();
     await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
       vectorModelId: activeEmbedding.modelId
     });

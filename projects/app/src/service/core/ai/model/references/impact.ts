@@ -1,103 +1,38 @@
 import pLimit from 'p-limit';
-import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { AppResourcesType } from '@fastgpt/global/core/app/type';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   ReplaceableModelTypeSchema,
   type ModelImpactItem
 } from '@fastgpt/global/openapi/core/ai/model/references';
-import { Types } from '@fastgpt/service/common/mongo';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
-import { buildAppResourceMongoQuery } from '@fastgpt/service/core/app/resource/utils';
-import { findTeamPublishedVersionPointerKeys } from '@fastgpt/service/core/app/resourceLookup';
-import { MongoApp } from '@fastgpt/service/core/app/schema';
-import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import {
+  findPublishedVersionModelResources,
+  findTeamPublishedAppPointerPage,
+  iteratePublishedVersionModelResources,
+  iterateTeamPublishedVersionIds
+} from '@fastgpt/service/core/app/resourceLookup';
+import {
+  datasetModelSlots,
+  getDatasetStoredModelId,
+  iterateDatasetModelReferences,
+  type DatasetModelReferenceRow
+} from '@fastgpt/service/core/dataset/entity';
 import { createReferenceModelLookup, getStaticModelReference } from './reference';
 
-export const publishedModelReferenceAppScope = (teamId: string) => ({
-  teamId,
-  deleteTime: null,
-  publishedVersionId: { $exists: true, $ne: null }
-});
-
-export const datasetModelReferenceScope = (teamId: string) => ({
-  teamId: new Types.ObjectId(teamId),
-  deleteTime: null,
-  type: { $ne: DatasetTypeEnum.folder }
-});
-
-export const datasetModelReferenceProjection = {
-  _id: 1,
-  agentModelId: 1,
-  vlmModelId: 1,
-  vectorModelId: 1
-} as const;
-
-export const datasetModelReplacementProjection = {
-  ...datasetModelReferenceProjection,
-  name: 1,
-  avatar: 1,
-  type: 1
-} as const;
-
-export const datasetModelSlots = {
-  agent: 'agentModelId',
-  vlm: 'vlmModelId',
-  embedding: 'vectorModelId'
-} as const;
 const datasetModelFields = Object.values(datasetModelSlots);
-type DatasetModelIdValue = string | Types.ObjectId | null | undefined;
-export type DatasetModelReferenceRow = Partial<
-  Record<(typeof datasetModelFields)[number], DatasetModelIdValue>
-> & {
-  _id: Types.ObjectId;
-  name?: string;
-  avatar?: string;
-  type?: DatasetTypeEnum;
-};
+type DatasetModelIdValue = DatasetModelReferenceRow[(typeof datasetModelFields)[number]];
 
 export type PublishedModelReplacementCandidate = {
   appId: string;
   publishedVersionId: string;
 };
 
-export const getDatasetReferenceId = (value: DatasetModelIdValue) => {
-  if (typeof value !== 'string' && !(value instanceof Types.ObjectId)) return;
-  return getStaticModelReference({ modelId: value.toString() })?.modelId;
-};
+export const getDatasetReferenceId = (value: DatasetModelIdValue) =>
+  getStaticModelReference({ modelId: getDatasetStoredModelId(value) })?.modelId;
 
-// 对历史大写实体 ID 做候选查询，计数仍按 normalizeEntityId 精确匹配。
-const modelIdCollation = { locale: 'en', strength: 2 };
 const versionBatchSize = 1000;
 const appScanPageSize = 500;
-
-/** CAS 需要比较历史 BSON 值，直接读取投影以跳过 Mongoose 的 ObjectId 转换。 */
-export const findDatasetModelReferences = ({
-  teamId,
-  requestedIds,
-  projection = datasetModelReferenceProjection
-}: {
-  teamId: string;
-  requestedIds?: ReadonlySet<string>;
-  projection?: Record<string, 1>;
-}) => {
-  const candidates = requestedIds ? [...requestedIds] : [];
-  const ids = [
-    ...candidates,
-    ...candidates.filter(isValidEntityId).map((id) => new Types.ObjectId(id))
-  ];
-  return MongoDataset.collection.find<DatasetModelReferenceRow>(
-    {
-      ...datasetModelReferenceScope(teamId),
-      ...(requestedIds && { $or: datasetModelFields.map((field) => ({ [field]: { $in: ids } })) })
-    },
-    {
-      projection,
-      ...(requestedIds && { collation: modelIdCollation })
-    }
-  );
-};
 
 /** 按游标流式统计每个模型的影响数，仅读取当前发布指针与资源快照。 */
 export const getTeamModelImpactSummary = async ({
@@ -143,21 +78,18 @@ export const getTeamModelImpactSummary = async ({
   };
 
   let datasetCount = 0;
-  const datasetCursor = findDatasetModelReferences({ teamId, requestedIds });
-  try {
-    for await (const dataset of datasetCursor) {
-      datasetCount += count(getDatasetReferenceIds(dataset), 'datasetCount');
-    }
-  } finally {
-    await datasetCursor.close();
+  for await (const dataset of iterateDatasetModelReferences({
+    teamId,
+    modelIds: requestedIdList
+  })) {
+    datasetCount += count(getDatasetReferenceIds(dataset), 'datasetCount');
   }
 
   let appCount = 0;
-  const appPointerCursor = findTeamPublishedVersionPointerKeys(teamId).cursor();
   const processVersionBatch = async (versionIds: string[]) => {
     if (versionIds.length === 0) return;
-    const resources = await loadPublishedVersionResources({
-      ids: [...new Set(versionIds)],
+    const resources = await findPublishedVersionModelResources({
+      versionIds: [...new Set(versionIds)],
       modelIds: requestedIdList
     });
     for (const versionId of versionIds) {
@@ -166,20 +98,15 @@ export const getTeamModelImpactSummary = async ({
   };
 
   let pendingVersionIds: string[] = [];
-  try {
-    for await (const app of appPointerCursor) {
-      if (!app.publishedVersionId) continue;
-      pendingVersionIds.push(String(app.publishedVersionId));
-      if (pendingVersionIds.length >= versionBatchSize) {
-        const batch = pendingVersionIds;
-        pendingVersionIds = [];
-        await processVersionBatch(batch);
-      }
+  for await (const versionId of iterateTeamPublishedVersionIds(teamId)) {
+    pendingVersionIds.push(versionId);
+    if (pendingVersionIds.length >= versionBatchSize) {
+      const batch = pendingVersionIds;
+      pendingVersionIds = [];
+      await processVersionBatch(batch);
     }
-    await processVersionBatch(pendingVersionIds);
-  } finally {
-    await appPointerCursor.close();
   }
+  await processVersionBatch(pendingVersionIds);
 
   return {
     items: requestedIds
@@ -201,49 +128,35 @@ export const hasTeamModelImpact = async ({
   const handle = await getTeamModelHandle({ teamId });
   const modelLookup = createReferenceModelLookup(handle.getAllModels());
   const requestedIds = modelIds && new Set(modelIds.map(normalizeEntityId));
+  const requestedIdList = requestedIds && [...requestedIds];
   const matchesId = (id: string) =>
     requestedIds ? requestedIds.has(id) : !modelLookup.byId.get(id)?.isActive;
 
   // 先扫描知识库游标，命中任意一条即关闭游标返回，避免继续扫描应用版本。
-  const datasetCursor = findDatasetModelReferences({ teamId, requestedIds });
-  try {
-    for await (const dataset of datasetCursor) {
-      if (getDatasetReferenceIds(dataset).some(matchesId)) return { exists: true };
-    }
-  } finally {
-    await datasetCursor.close();
+  for await (const dataset of iterateDatasetModelReferences({
+    teamId,
+    modelIds: requestedIdList
+  })) {
+    if (getDatasetReferenceIds(dataset).some(matchesId)) return { exists: true };
   }
-
-  const resourceQuery = requestedIds
-    ? buildAppResourceMongoQuery({ type: 'model', ids: [...requestedIds] })
-    : { resources: { $elemMatch: { type: 'model' } } };
 
   let found = false;
   const scanVersionBatch = async (batch: string[]) => {
     if (found || batch.length === 0) return;
-    const versionQuery = MongoAppVersion.find(
-      { _id: { $in: batch }, ...resourceQuery },
-      { _id: 1, resources: 1 }
-    );
-    const versionCursor = (requestedIds ? versionQuery.collation(modelIdCollation) : versionQuery)
-      .lean()
-      .cursor();
-    try {
-      for await (const version of versionCursor) {
-        if (found) return;
-        if (getAppResourceModelIds(version.resources).some(matchesId)) {
-          found = true;
-          return;
-        }
+    for await (const resources of iteratePublishedVersionModelResources({
+      versionIds: batch,
+      modelIds: requestedIdList
+    })) {
+      if (found) return;
+      if (getAppResourceModelIds(resources).some(matchesId)) {
+        found = true;
+        return;
       }
-    } finally {
-      await versionCursor.close();
     }
   };
 
   // 流式分批读取发布指针：首批 200 条快速短路探测，未命中再以有界并发扫描后续批次。
   const probeSize = 200;
-  const appPointerCursor = findTeamPublishedVersionPointerKeys(teamId).cursor();
   const limit = pLimit(4);
   const inFlight = new Set<Promise<void>>();
   let scanFailure: { error: unknown } | undefined;
@@ -267,10 +180,9 @@ export const hasTeamModelImpact = async ({
   };
 
   try {
-    for await (const app of appPointerCursor) {
+    for await (const versionId of iterateTeamPublishedVersionIds(teamId)) {
       if (found || scanFailure) break;
-      if (!app.publishedVersionId) continue;
-      pendingBatch.push(String(app.publishedVersionId));
+      pendingBatch.push(versionId);
       const threshold = probed ? versionBatchSize : probeSize;
       if (pendingBatch.length < threshold) continue;
 
@@ -288,7 +200,7 @@ export const hasTeamModelImpact = async ({
       await enqueueBatch([...new Set(pendingBatch)]);
     }
   } finally {
-    await Promise.all([appPointerCursor.close(), ...inFlight]);
+    await Promise.all(inFlight);
   }
 
   if (!found && scanFailure) throw scanFailure.error;
@@ -305,36 +217,28 @@ export const forEachPublishedModelReplacementCandidatePage = async ({
   matchesId: (modelId: string) => boolean;
   onPage: (candidates: PublishedModelReplacementCandidate[]) => Promise<void>;
 }) => {
-  let lastAppId: Types.ObjectId | undefined;
+  let lastAppId: string | undefined;
   for (;;) {
-    const apps = await MongoApp.find(
-      {
-        ...publishedModelReferenceAppScope(teamId),
-        ...(lastAppId && { _id: { $gt: lastAppId } })
-      },
-      { _id: 1, publishedVersionId: 1 }
-    )
-      .sort({ _id: 1 })
-      .limit(appScanPageSize)
-      .lean();
+    const apps = await findTeamPublishedAppPointerPage({
+      teamId,
+      afterAppId: lastAppId,
+      limit: appScanPageSize
+    });
     if (apps.length === 0) break;
 
-    lastAppId = new Types.ObjectId(String(apps[apps.length - 1]._id));
+    lastAppId = apps[apps.length - 1].appId;
     const versionIds = [
       ...new Set(
-        apps.flatMap(({ publishedVersionId }) =>
-          publishedVersionId ? [String(publishedVersionId)] : []
-        )
+        apps.flatMap(({ publishedVersionId }) => (publishedVersionId ? [publishedVersionId] : []))
       )
     ];
-    const resources =
-      versionIds.length > 0 ? await loadPublishedVersionResources({ ids: versionIds }) : new Map();
-    const candidates = apps.flatMap((app) => {
-      const publishedVersionId = String(app.publishedVersionId);
-      return getAppResourceModelIds(resources.get(publishedVersionId)).some(matchesId)
-        ? [{ appId: String(app._id), publishedVersionId }]
-        : [];
-    });
+    const resources = await findPublishedVersionModelResources({ versionIds });
+    const candidates = apps.flatMap(({ appId, publishedVersionId }) =>
+      publishedVersionId &&
+      getAppResourceModelIds(resources.get(publishedVersionId)).some(matchesId)
+        ? [{ appId, publishedVersionId }]
+        : []
+    );
     if (candidates.length > 0) {
       await onPage(candidates);
     }
@@ -355,22 +259,3 @@ const getDatasetReferenceIds = (dataset: DatasetModelReferenceRow) =>
   datasetModelFields
     .map((field) => getDatasetReferenceId(dataset[field]))
     .filter((id) => id !== undefined);
-
-const loadPublishedVersionResources = async ({
-  ids,
-  modelIds
-}: {
-  ids: string[];
-  modelIds?: string[];
-}) => {
-  if (ids.length === 0) return new Map<string, AppResourcesType | undefined>();
-  const resourceQuery = modelIds
-    ? buildAppResourceMongoQuery({ type: 'model', ids: modelIds })
-    : { resources: { $elemMatch: { type: 'model' } } };
-  const query = MongoAppVersion.find(
-    { _id: { $in: ids }, ...resourceQuery },
-    { _id: 1, resources: 1 }
-  );
-  const versions = await (modelIds ? query.collation(modelIdCollation) : query).lean();
-  return new Map(versions.map(({ _id, resources }) => [String(_id), resources]));
-};

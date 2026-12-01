@@ -1,7 +1,11 @@
 import type { FilterQuery, PipelineStage } from 'mongoose';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { AppSchemaType } from '@fastgpt/global/core/app/type';
+import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { AppListSortEnum, appListSortMongoMap } from '@fastgpt/global/core/app/constants';
+import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
 import { MongoApp } from './schema';
+import { MongoAppVersion } from './version/schema';
 
 type AppListQuery = {
   filter: FilterQuery<AppSchemaType>;
@@ -86,4 +90,53 @@ export const findAppsPage = async (options: AppListQuery & { limit: number }) =>
     }
   ]);
   return { list: page?.list ?? [], total: page?.count[0]?.total ?? 0 };
+};
+
+export class PublishedAppVersionConflictError extends Error {}
+
+/** 在调用方事务内追加正式版本并切换发布指针，指针冲突时回滚新版本。 */
+export const createPublishedAppVersionIfCurrent = async ({
+  teamId,
+  appId,
+  expectedVersionId,
+  version,
+  tx
+}: {
+  teamId: string;
+  appId: string;
+  expectedVersionId: string;
+  version: Pick<
+    AppVersionSchemaType,
+    'tmbId' | 'nodes' | 'edges' | 'referenceSnapshots' | 'resources' | 'versionName'
+  > &
+    Partial<Pick<AppVersionSchemaType, 'chatConfig'>>;
+  tx: DbSession;
+}): Promise<Pick<AppSchemaType, '_id' | 'name' | 'avatar' | 'type'>> => {
+  const session = bridgeDbSessionToClientSession(tx);
+  if (!session) throw new Error('Publishing an app version requires a MongoDB transaction');
+
+  const expected = { _id: appId, teamId, deleteTime: null, publishedVersionId: expectedVersionId };
+  const app = await MongoApp.findOne(expected, { _id: 1, name: 1, avatar: 1, type: 1 })
+    .session(session)
+    .lean();
+  if (!app) throw new PublishedAppVersionConflictError('Published version changed');
+
+  const time = new Date();
+  const [created] = await MongoAppVersion.create([{ ...version, appId, isPublish: true, time }], {
+    session,
+    ordered: true
+  });
+  const { modifiedCount } = await MongoApp.updateOne(
+    expected,
+    {
+      $set: {
+        publishedVersionId: created._id,
+        updateTime: time,
+        'pluginData.nodeVersion': created._id
+      }
+    },
+    { session }
+  );
+  if (modifiedCount !== 1) throw new PublishedAppVersionConflictError('Published version changed');
+  return app;
 };
