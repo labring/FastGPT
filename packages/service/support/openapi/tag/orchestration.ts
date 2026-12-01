@@ -1,3 +1,4 @@
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { OpenApiTagType } from '@fastgpt/global/openapi/support/openapi/tag';
 import { countPersonalOpenApiKeysByTagIds, unbindTagFromPersonalOpenApis } from '../service';
@@ -25,7 +26,10 @@ export const listOpenApiTags = ({
     useReadReplica
   });
 
-/** 删除当前成员的标签并解绑其名下的个人 API Key。 */
+/**
+ * 删除当前成员的标签并解绑其名下的个人 API Key。
+ * 外部传入 `tx` 时直接复用；未传入时在编排层开启 Mongo 事务，确保删除与解绑原子提交或回滚。
+ */
 export const deleteOpenApiTag = ({
   teamId,
   tmbId,
@@ -36,11 +40,21 @@ export const deleteOpenApiTag = ({
   tmbId: string;
   tagId: string;
   tx?: DbSession;
-}): Promise<void> =>
-  openApiTagService.deleteTag({
-    teamId,
-    tmbId,
-    tagId,
-    unbindFromOpenApis: unbindTagFromPersonalOpenApis,
-    tx
-  });
+}): Promise<void> => {
+  const execute = (activeTx: DbSession) =>
+    openApiTagService.deleteTag({
+      teamId,
+      tmbId,
+      tagId,
+      unbindFromOpenApis: unbindTagFromPersonalOpenApis,
+      tx: activeTx
+    });
+
+  if (tx !== undefined) {
+    return execute(tx);
+  }
+
+  // Phase 1A 仅操作 Mongo-only openApiTag 仓储与存量 MongoOpenApi，显式指定 mongo 方言以兼容混合模式；
+  // Phase 1B 补齐 oceanbase 实现后切回默认主方言事务。
+  return runInTransaction(execute, { dialect: 'mongo' });
+};

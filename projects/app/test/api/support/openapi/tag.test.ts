@@ -5,10 +5,11 @@ import createHandler from '@/pages/api/support/openapi/tag/create';
 import deleteHandler from '@/pages/api/support/openapi/tag/delete';
 import listHandler from '@/pages/api/support/openapi/tag/list';
 import updateHandler from '@/pages/api/support/openapi/tag/update';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const openApiTagRepo = injectRepo(OpenApiTagRepoToken);
 
@@ -316,5 +317,163 @@ describe('support/openapi/tag', () => {
 
     const countedTag = list.data.find((item) => item._id === tag.data._id);
     expect(countedTag?.keyCount).toBe(1);
+  });
+
+  it('rolls back tag deletion atomically at API boundary when unbinding OpenAPI keys fails and succeeds on retry', async () => {
+    const user = await getRootUser();
+    const created = await Call(createHandler, {
+      auth: user,
+      body: {
+        name: '原子删除标签'
+      }
+    });
+    expect(created.code).toBe(200);
+
+    await MongoOpenApi.create({
+      type: ApiKeyTypeEnum.personal,
+      teamId: user.teamId,
+      tmbId: user.tmbId,
+      apiKey: 'fastgpt-atomic-delete-key',
+      name: 'atomic delete key',
+      tagIds: [created.data._id]
+    });
+
+    const updateManySpy = vi
+      .spyOn(MongoOpenApi, 'updateMany')
+      .mockRejectedValueOnce(new Error('unbind failed'));
+    try {
+      const failedDelete = await Call(deleteHandler, {
+        auth: user,
+        query: {
+          tagId: created.data._id
+        }
+      });
+      expect(failedDelete.code).toBe(500);
+    } finally {
+      updateManySpy.mockRestore();
+    }
+
+    // 标签删除必须已回滚，Key 的 tagIds 引用也保持不变
+    expect(
+      await openApiTagRepo.findByIdForMember({
+        id: created.data._id,
+        teamId: user.teamId,
+        tmbId: user.tmbId
+      })
+    ).not.toBeNull();
+    const keyAfterFailure = await MongoOpenApi.findOne({ name: 'atomic delete key' }).lean();
+    expect((keyAfterFailure?.tagIds || []).map(String)).toEqual([created.data._id]);
+
+    // 重试实际删除 API 入口可完整删除标签并解绑 Key
+    const retriedDelete = await Call(deleteHandler, {
+      auth: user,
+      query: {
+        tagId: created.data._id
+      }
+    });
+    expect(retriedDelete.code).toBe(200);
+    expect(
+      await openApiTagRepo.findByIdForMember({
+        id: created.data._id,
+        teamId: user.teamId,
+        tmbId: user.tmbId
+      })
+    ).toBeNull();
+    const keyAfterRetry = await MongoOpenApi.findOne({ name: 'atomic delete key' }).lean();
+    expect(keyAfterRetry?.tagIds || []).toHaveLength(0);
+  });
+
+  it('keeps newly created tags at the front when legacy null-order tags coexist with explicit numeric orders', async () => {
+    const { owner, members } = await getFakeUsers(1);
+    const [member] = members;
+    const rawCollection = connectionMongo.connection.collection('openapi_tags');
+    const t1 = new Date('2026-12-01T01:00:00.000Z');
+    const t2 = new Date('2026-12-01T02:00:00.000Z');
+
+    // 场景 A：存在 order: null 与 order: 10，新建标签应计算为 0 且在列表中排首位
+    const nullTagId = new Types.ObjectId();
+    const order10TagId = new Types.ObjectId();
+    await rawCollection.insertMany([
+      {
+        _id: nullTagId,
+        teamId: new Types.ObjectId(owner.teamId),
+        tmbId: new Types.ObjectId(owner.tmbId),
+        name: '历史空排序',
+        normalizedName: '历史空排序',
+        type: 'system',
+        order: null,
+        createTime: t1,
+        updateTime: t1
+      },
+      {
+        _id: order10TagId,
+        teamId: new Types.ObjectId(owner.teamId),
+        tmbId: new Types.ObjectId(owner.tmbId),
+        name: '显式排序10',
+        normalizedName: '显式排序10',
+        type: 'custom',
+        order: 10,
+        createTime: t2,
+        updateTime: t2
+      }
+    ]);
+
+    const createdA = await Call(createHandler, {
+      auth: owner,
+      body: { name: '置顶新标签A' }
+    });
+    expect(createdA.code).toBe(200);
+    expect(createdA.data.order).toBe(0);
+
+    const listA = await Call(listHandler, { auth: owner });
+    expect(listA.code).toBe(200);
+    expect(listA.data.map((item) => ({ _id: item._id, order: item.order }))).toEqual([
+      { _id: createdA.data._id, order: 0 },
+      { _id: String(order10TagId), order: 10 },
+      { _id: String(nullTagId), order: 100 }
+    ]);
+
+    // 场景 B：存在 order: null（默认归一 100）与 order: 200，新建标签应计算为 90 且在列表中排首位
+    const nullOnlyId = new Types.ObjectId();
+    const order200Id = new Types.ObjectId();
+    await rawCollection.insertMany([
+      {
+        _id: nullOnlyId,
+        teamId: new Types.ObjectId(member.teamId),
+        tmbId: new Types.ObjectId(member.tmbId),
+        name: '历史空排序B',
+        normalizedName: '历史空排序b',
+        type: 'system',
+        order: null,
+        createTime: t1,
+        updateTime: t1
+      },
+      {
+        _id: order200Id,
+        teamId: new Types.ObjectId(member.teamId),
+        tmbId: new Types.ObjectId(member.tmbId),
+        name: '显式排序200',
+        normalizedName: '显式排序200',
+        type: 'custom',
+        order: 200,
+        createTime: t2,
+        updateTime: t2
+      }
+    ]);
+
+    const createdB = await Call(createHandler, {
+      auth: member,
+      body: { name: '置顶新标签B' }
+    });
+    expect(createdB.code).toBe(200);
+    expect(createdB.data.order).toBe(90);
+
+    const listB = await Call(listHandler, { auth: member });
+    expect(listB.code).toBe(200);
+    expect(listB.data.map((item) => ({ _id: item._id, order: item.order }))).toEqual([
+      { _id: createdB.data._id, order: 90 },
+      { _id: String(nullOnlyId), order: 100 },
+      { _id: String(order200Id), order: 200 }
+    ]);
   });
 });

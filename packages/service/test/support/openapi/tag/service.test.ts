@@ -63,7 +63,7 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
     expect(listed).toHaveLength(1);
     expect(listed[0]?.keyCount).toBe(1);
 
-    // 2. 切换至混合模式（主 oceanbase + 伴生 fallbackMongo），验证删除与解绑在 { dialect: 'mongo' } 事务内协同且回滚生效
+    // 2. 切换至混合模式（主 oceanbase + 伴生 fallbackMongo），验证默认无 tx 时编排层自动开启 { dialect: 'mongo' } 事务，解绑失败回滚且不触发 OB runner
     await closeDbRuntime();
     const mockOb = createMockOceanBaseKysely(() => ({ rows: [], numAffectedRows: BigInt(1) }));
     const obTxSpy = vi.fn(async ({ execute }) => execute(mockOb.db));
@@ -75,6 +75,23 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
     expect(getDbRuntime().dialect).toBe('oceanbase');
     expect(getDbRuntime('mongo').dialect).toBe('mongo');
 
+    const unbindSpy = vi
+      .spyOn(MongoOpenApi, 'updateMany')
+      .mockRejectedValueOnce(new Error('simulated unbind failure'));
+    await expect(
+      deleteOpenApiTag({
+        teamId,
+        tmbId,
+        tagId: created._id
+      })
+    ).rejects.toThrow('simulated unbind failure');
+    unbindSpy.mockRestore();
+    expect(obTxSpy).not.toHaveBeenCalled();
+
+    // 回滚后标签与绑定均保留
+    expect((await listOpenApiTags({ teamId, tmbId, withKeyCount: true }))[0]?.keyCount).toBe(1);
+
+    // 显式传入 { dialect: 'mongo' } 事务的外部异常回滚同样生效
     await expect(
       runInTransaction(
         async (mongoTx) => {
@@ -90,7 +107,6 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
       )
     ).rejects.toThrow('rollback delete & unbind');
 
-    // 回滚后标签与绑定均保留
     expect((await listOpenApiTags({ teamId, tmbId, withKeyCount: true }))[0]?.keyCount).toBe(1);
 
     // 3. 混合模式下传入 OceanBase tx 给 OpenApiTagService 与协作函数即使遇空输入/非法 ID 也必须 fail-closed
@@ -160,17 +176,12 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
       )
     ).rejects.toBe(CommonErrEnum.invalidParams);
 
-    await runInTransaction(
-      async (mongoTx) => {
-        await deleteOpenApiTag({
-          teamId,
-          tmbId,
-          tagId: created._id,
-          tx: mongoTx
-        });
-      },
-      { dialect: 'mongo' }
-    );
+    await deleteOpenApiTag({
+      teamId,
+      tmbId,
+      tagId: created._id
+    });
+    expect(obTxSpy).toHaveBeenCalledTimes(5);
 
     expect(await openApiTagService.listTags({ teamId, tmbId })).toEqual([]);
     const keyAfterDelete = await MongoOpenApi.findOne({ name: 'bridged key' }).lean();

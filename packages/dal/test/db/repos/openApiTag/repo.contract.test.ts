@@ -414,13 +414,19 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findByIdForMember({ id: tag2Id, teamId, tmbId })).toBeNull();
       });
 
-      it('normalizes legacy null or missing order to DEFAULT_OPEN_API_TAG_ORDER across single and list reads', async () => {
+      it('normalizes legacy null or missing order to DEFAULT_OPEN_API_TAG_ORDER across reads and unified sorting', async () => {
         const teamId = createEntityId();
         const tmbId = createEntityId();
+        const t1 = new Date('2026-12-01T06:00:00.000Z');
+        const t2 = new Date('2026-12-01T07:00:00.000Z');
+        const t3 = new Date('2026-12-01T08:00:00.000Z');
+        const t4 = new Date('2026-12-01T09:00:00.000Z');
+
+        const normal100EarlierId = createEntityId();
         const nullOrderId = createEntityId();
         const omittedOrderId = createEntityId();
-        const t1 = new Date('2026-12-01T07:00:00.000Z');
-        const t2 = new Date('2026-12-01T08:00:00.000Z');
+        const normal10Id = createEntityId();
+        const normal200Id = createEntityId();
 
         await ctx.insertRawRow({
           table: OpenApiTagCollectionName,
@@ -432,8 +438,8 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
             normalizedName: 'legacy null order',
             type: 'system',
             order: null,
-            createTime: t1,
-            updateTime: t1
+            createTime: t2,
+            updateTime: t2
           }
         });
         await ctx.insertRawRow({
@@ -445,8 +451,50 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
             name: 'Legacy Omitted Order',
             normalizedName: 'legacy omitted order',
             type: 'custom',
-            createTime: t2,
-            updateTime: t2
+            createTime: t3,
+            updateTime: t3
+          }
+        });
+        await ctx.insertRawRow({
+          table: OpenApiTagCollectionName,
+          row: {
+            _id: new Types.ObjectId(normal10Id),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            name: 'Ordered 10',
+            normalizedName: 'ordered 10',
+            type: 'custom',
+            order: 10,
+            createTime: t4,
+            updateTime: t4
+          }
+        });
+        await ctx.insertRawRow({
+          table: OpenApiTagCollectionName,
+          row: {
+            _id: new Types.ObjectId(normal100EarlierId),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            name: 'Ordered 100 Earlier',
+            normalizedName: 'ordered 100 earlier',
+            type: 'custom',
+            order: 100,
+            createTime: t1,
+            updateTime: t1
+          }
+        });
+        await ctx.insertRawRow({
+          table: OpenApiTagCollectionName,
+          row: {
+            _id: new Types.ObjectId(normal200Id),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            name: 'Ordered 200',
+            normalizedName: 'ordered 200',
+            type: 'custom',
+            order: 200,
+            createTime: t1,
+            updateTime: t1
           }
         });
 
@@ -456,13 +504,69 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
         expect((await repo.findByIdForMember({ id: omittedOrderId, teamId, tmbId }))?.order).toBe(
           DEFAULT_OPEN_API_TAG_ORDER
         );
+
+        // 混合 null/缺失与显式数值时，findFirstOrderByMember、findByMember 与 findByIdsForMember 口径一致
         expect(await repo.findFirstOrderByMember({ teamId, tmbId })).toEqual({
-          _id: nullOrderId,
+          _id: normal10Id,
+          order: 10
+        });
+        const memberRows = await repo.findByMember({ teamId, tmbId });
+        expect(memberRows.map((row) => ({ _id: row._id, order: row.order }))).toEqual([
+          { _id: normal10Id, order: 10 },
+          { _id: normal100EarlierId, order: 100 },
+          { _id: nullOrderId, order: DEFAULT_OPEN_API_TAG_ORDER },
+          { _id: omittedOrderId, order: DEFAULT_OPEN_API_TAG_ORDER },
+          { _id: normal200Id, order: 200 }
+        ]);
+        expect(
+          (
+            await repo.findByIdsForMember({
+              teamId,
+              tmbId,
+              tagIds: [normal200Id, omittedOrderId, nullOrderId, normal10Id]
+            })
+          ).map((row) => row._id)
+        ).toEqual([normal10Id, nullOrderId, omittedOrderId, normal200Id]);
+
+        // 仅含 null 与大于默认权重 100 的记录时，首条与列表首位均归一为 DEFAULT_OPEN_API_TAG_ORDER(100)
+        const tmb2Id = createEntityId();
+        const nullOnlyId = createEntityId();
+        const order200Id = createEntityId();
+        await ctx.insertRawRow({
+          table: OpenApiTagCollectionName,
+          row: {
+            _id: new Types.ObjectId(nullOnlyId),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmb2Id),
+            name: 'Null Only',
+            normalizedName: 'null only',
+            type: 'system',
+            order: null,
+            createTime: t2,
+            updateTime: t2
+          }
+        });
+        await ctx.insertRawRow({
+          table: OpenApiTagCollectionName,
+          row: {
+            _id: new Types.ObjectId(order200Id),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmb2Id),
+            name: 'After Default',
+            normalizedName: 'after default',
+            type: 'custom',
+            order: 200,
+            createTime: t1,
+            updateTime: t1
+          }
+        });
+        expect(await repo.findFirstOrderByMember({ teamId, tmbId: tmb2Id })).toEqual({
+          _id: nullOnlyId,
           order: DEFAULT_OPEN_API_TAG_ORDER
         });
-        expect((await repo.findByMember({ teamId, tmbId })).map((row) => row.order)).toEqual([
-          DEFAULT_OPEN_API_TAG_ORDER,
-          DEFAULT_OPEN_API_TAG_ORDER
+        expect((await repo.findByMember({ teamId, tmbId: tmb2Id })).map((row) => row._id)).toEqual([
+          nullOnlyId,
+          order200Id
         ]);
       });
 
@@ -682,7 +786,7 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
             tx
           });
 
-          // 活跃事务内开启 useReadReplica 仍须读到未提交己写
+          // 活跃事务内开启 useReadReplica 仍须读到未提交己写（含 aggregate 排序路径）
           const inTxRead = await repo.findByIdForMember({
             id: created._id,
             teamId,
@@ -691,6 +795,28 @@ describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
             useReadReplica: true
           });
           expect(inTxRead?._id).toBe(created._id);
+          expect(
+            await repo.findFirstOrderByMember({ teamId, tmbId, tx, useReadReplica: true })
+          ).toEqual({
+            _id: created._id,
+            order: 10
+          });
+          expect(
+            (await repo.findByMember({ teamId, tmbId, tx, useReadReplica: true })).map(
+              (row) => row._id
+            )
+          ).toEqual([created._id]);
+          expect(
+            (
+              await repo.findByIdsForMember({
+                teamId,
+                tmbId,
+                tagIds: [created._id],
+                tx,
+                useReadReplica: true
+              })
+            ).map((row) => row._id)
+          ).toEqual([created._id]);
 
           await repo.updateByIdForMember({
             id: created._id,
@@ -874,47 +1000,91 @@ describe('OpenApiTagRepository MongoDB upgrade index sync, query plans & hybrid 
       expect(existsExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
       expect(existsExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
 
-      // 3b. findByMember 命中 teamId + tmbId 前缀索引（零 COLLSCAN），且显式投影与确定排序
-      const findSpy = vi.spyOn(model, 'find');
-      let capturedMemberQuery: ReturnType<typeof model.find> | undefined;
-      try {
-        await repo.findByMember({ teamId, tmbId });
-        const firstResult = findSpy.mock.results[0];
-        if (firstResult?.type === 'return') {
-          capturedMemberQuery = firstResult.value;
+      // 3b. findByMember 与 findFirstOrderByMember 命中 teamId + tmbId 前缀索引（零 COLLSCAN），且统一使用 $ifNull 排序与投影
+      const captureAggregate = async (action: () => Promise<unknown>) => {
+        const aggSpy = vi.spyOn(model, 'aggregate');
+        let captured: ReturnType<typeof model.aggregate> | undefined;
+        try {
+          await action();
+          const firstResult = aggSpy.mock.results[0];
+          if (firstResult?.type === 'return') {
+            captured = firstResult.value;
+          }
+        } finally {
+          aggSpy.mockRestore();
         }
-      } finally {
-        findSpy.mockRestore();
-      }
-      expect(capturedMemberQuery).toBeDefined();
-      expect(Object.keys(capturedMemberQuery!.projection() ?? {}).sort()).toEqual([
-        '_id',
-        'createTime',
-        'name',
-        'normalizedName',
-        'order',
-        'teamId',
-        'tmbId',
-        'type',
-        'updateTime'
-      ]);
-      expect(capturedMemberQuery!.getOptions().sort).toEqual({
-        order: 1,
-        createTime: 1,
-        _id: 1
-      });
-      const memberExplain = MongoExplainStatsSchema.parse(
-        await capturedMemberQuery!.clone().explain('executionStats')
+        expect(captured).toBeDefined();
+        return { aggregate: captured! };
+      };
+
+      const assertAggregateCursorUsesMemberIndex = async (
+        agg: ReturnType<typeof model.aggregate>
+      ) => {
+        const rawExplain = (await agg.explain('executionStats')) as {
+          stages?: Array<{ $cursor?: unknown }>;
+        };
+        const cursorExplain = rawExplain.stages?.[0]?.$cursor ?? rawExplain;
+        const parsedExplain = MongoExplainStatsSchema.parse(cursorExplain);
+        const stages = collectMongoWinningPlanStages(parsedExplain);
+        expect(stages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+        expect(
+          stages.some(
+            (stage) =>
+              isMongoIndexScanStage(stage, 'teamId_1_tmbId_1_normalizedName_1') ||
+              isMongoIndexScanStage(stage, 'teamId_1_tmbId_1_type_1_order_1')
+          )
+        ).toBe(true);
+      };
+
+      const { aggregate: memberAgg } = await captureAggregate(() =>
+        repo.findByMember({ teamId, tmbId })
       );
-      const memberStages = collectMongoWinningPlanStages(memberExplain);
-      expect(memberStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
-      expect(
-        memberStages.some(
-          (stage) =>
-            isMongoIndexScanStage(stage, 'teamId_1_tmbId_1_normalizedName_1') ||
-            isMongoIndexScanStage(stage, 'teamId_1_tmbId_1_type_1_order_1')
-        )
-      ).toBe(true);
+      expect(memberAgg.pipeline()).toEqual([
+        {
+          $match: {
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId)
+          }
+        },
+        {
+          $project: {
+            _id: 1,
+            teamId: 1,
+            tmbId: 1,
+            name: 1,
+            normalizedName: 1,
+            type: 1,
+            order: { $ifNull: ['$order', DEFAULT_OPEN_API_TAG_ORDER] },
+            createTime: 1,
+            updateTime: 1
+          }
+        },
+        { $sort: { order: 1, createTime: 1, _id: 1 } }
+      ]);
+      await assertAggregateCursorUsesMemberIndex(memberAgg);
+
+      const { aggregate: firstOrderAgg } = await captureAggregate(() =>
+        repo.findFirstOrderByMember({ teamId, tmbId })
+      );
+      expect(firstOrderAgg.pipeline()).toEqual([
+        {
+          $match: {
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId)
+          }
+        },
+        {
+          $project: {
+            _id: 1,
+            order: { $ifNull: ['$order', DEFAULT_OPEN_API_TAG_ORDER] },
+            createTime: 1
+          }
+        },
+        { $sort: { order: 1, createTime: 1, _id: 1 } },
+        { $limit: 1 },
+        { $project: { _id: 1, order: 1 } }
+      ]);
+      await assertAggregateCursorUsesMemberIndex(firstOrderAgg);
 
       // 4. 普通非事务 ClientSession 与事务内 ClientSession 经 createManagedDbSession 透传
       const ordinarySession = await harness.client.startSession();

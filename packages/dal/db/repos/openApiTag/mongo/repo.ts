@@ -1,3 +1,4 @@
+import type { PipelineStage } from 'mongoose';
 import {
   createEntityId,
   isValidEntityId,
@@ -10,6 +11,7 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateOpenApiTagWriteSchema,
+  DEFAULT_OPEN_API_TAG_ORDER,
   OpenApiTagDomainReadSchema,
   OpenApiTagIdReadSchema,
   OpenApiTagOrderReadSchema,
@@ -48,6 +50,35 @@ const OPEN_API_TAG_DEFAULT_SORT = {
   createTime: 1,
   _id: 1
 } as const;
+
+/**
+ * 统一构造带 `order` 默认值归一的有序查询聚合管道。
+ *
+ * 历史记录可能缺省 `order` 或存为 `null`：若直接按原值排序，MongoDB 会将 `null`/缺失排在所有数字前，
+ * 与 ReadSchema 归一成 `DEFAULT_OPEN_API_TAG_ORDER(100)` 冲突；统一在 `$sort` 前用 `$ifNull` 归一化，
+ * 保证 `findFirstOrderByMember`、`findByMember` 与 `findByIdsForMember` 排序口径完全一致。
+ */
+const buildNormalizedOrderPipeline = ({
+  match,
+  projection,
+  limit
+}: {
+  match: Record<string, unknown>;
+  projection: Record<string, 1>;
+  limit?: number;
+}): PipelineStage[] => [
+  { $match: match },
+  {
+    $project: {
+      ...projection,
+      createTime: 1,
+      order: { $ifNull: ['$order', DEFAULT_OPEN_API_TAG_ORDER] }
+    }
+  },
+  { $sort: OPEN_API_TAG_DEFAULT_SORT },
+  ...(limit !== undefined ? [{ $limit: limit }] : []),
+  ...(Object.hasOwn(projection, 'createTime') ? [] : [{ $project: projection }])
+];
 
 /** OpenApiTag 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoOpenApiTagRepository
@@ -150,21 +181,19 @@ export class MongoOpenApiTagRepository
       return null;
     }
 
-    const doc = await this.model
-      .findOne(
-        {
+    const [doc] = await this.model.aggregate(
+      buildNormalizedOrderPipeline({
+        match: {
           teamId: this.oid(teamId),
           tmbId: this.oid(tmbId)
         },
-        OPEN_API_TAG_ORDER_PROJECTION,
-        {
-          ...readOpts,
-          sort: OPEN_API_TAG_DEFAULT_SORT
-        }
-      )
-      .lean();
+        projection: OPEN_API_TAG_ORDER_PROJECTION,
+        limit: 1
+      }),
+      readOpts
+    );
 
-    return this.parseNullable(doc, OpenApiTagOrderReadSchema);
+    return this.parseNullable(doc ?? null, OpenApiTagOrderReadSchema);
   }
 
   async findByMember({
@@ -183,19 +212,16 @@ export class MongoOpenApiTagRepository
       return [];
     }
 
-    const docs = await this.model
-      .find(
-        {
+    const docs = await this.model.aggregate(
+      buildNormalizedOrderPipeline({
+        match: {
           teamId: this.oid(teamId),
           tmbId: this.oid(tmbId)
         },
-        OPEN_API_TAG_PROJECTION,
-        {
-          ...readOpts,
-          sort: OPEN_API_TAG_DEFAULT_SORT
-        }
-      )
-      .lean();
+        projection: OPEN_API_TAG_PROJECTION
+      }),
+      readOpts
+    );
 
     return this.parseList(docs);
   }
@@ -223,20 +249,17 @@ export class MongoOpenApiTagRepository
       return [];
     }
 
-    const docs = await this.model
-      .find(
-        {
+    const docs = await this.model.aggregate(
+      buildNormalizedOrderPipeline({
+        match: {
           teamId: this.oid(teamId),
           tmbId: this.oid(tmbId),
           _id: { $in: this.oids(validIds) }
         },
-        OPEN_API_TAG_PROJECTION,
-        {
-          ...readOpts,
-          sort: OPEN_API_TAG_DEFAULT_SORT
-        }
-      )
-      .lean();
+        projection: OPEN_API_TAG_PROJECTION
+      }),
+      readOpts
+    );
 
     return this.parseList(docs);
   }
