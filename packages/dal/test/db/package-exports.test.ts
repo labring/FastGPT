@@ -574,4 +574,111 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
       expect(ruleMessages, `ESLint false positive: ${testCase.name}`).toEqual([]);
     }
   }, 30_000);
+
+  it('enforces DAL purity, syntax redlines, and testing guardrails via root ESLint config', async () => {
+    const rootRequire = createRequire(path.join(REPO_ROOT, 'package.json'));
+    const { ESLint } = rootRequire('eslint') as typeof import('eslint');
+    const eslint = new ESLint({ cwd: REPO_ROOT });
+
+    const forbiddenCases = [
+      {
+        name: 'DAL importing @fastgpt-sdk/otel',
+        filePath: path.join(REPO_ROOT, 'packages/dal/redis/caches/demo.ts'),
+        code: "import { getLogger } from '@fastgpt-sdk/otel/logger';\nexport const fn = () => getLogger();\n",
+        ruleId: 'no-restricted-imports'
+      },
+      {
+        name: 'DAL calling console.log',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "export const fn = () => {\n  console.log('bad');\n};\n",
+        ruleId: 'no-console'
+      },
+      {
+        name: 'DAL importing i18nT',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "import { i18nT } from '@fastgpt/global/common/i18n/utils';\nexport const fn = () => i18nT('common:ok');\n",
+        ruleId: 'no-restricted-imports'
+      },
+      {
+        name: 'repo.type.ts importing mongoose',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "import type { Types } from 'mongoose';\nexport type Id = Types.ObjectId;\n",
+        ruleId: 'no-restricted-imports'
+      },
+      {
+        name: 'repo.type.ts using z.coerce.date()',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.type.ts'),
+        code: "import z from 'zod';\nexport const S = z.object({ at: z.coerce.date() });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'repo re-exporting from another module',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/repo.ts'),
+        code: "export { Foo } from './repo.type';\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts calling schema.index()',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: 'declare const schema: { index: (k: object) => void };\nschema.index({ teamId: 1 });\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring deprecated: true',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: 'export const idx = { key: { a: 1 }, options: { deprecated: true } };\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/repo.ts using findOneAndUpdate with { new: true }',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: 'declare const model: { findOneAndUpdate: (f: object, u: object, o: object) => unknown };\nexport const run = () => model.findOneAndUpdate({}, {}, { new: true });\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/repo.ts using string projection on this.model.find',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "export class Demo {\n  model!: { find: (f: object, p: string) => unknown };\n  run() { return this.model.find({}, '_id name'); }\n}\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/repo.ts widening unknown via as Record<string, unknown>',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: 'export const fn = (x: unknown) => (x as Record<string, unknown>).a;\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'test swallowing createIndexes() error',
+        filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
+        code: 'declare const model: { createIndexes: () => Promise<void> };\nexport const run = () => model.createIndexes().catch(() => undefined);\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'test faking {} as ClientSession',
+        filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
+        code: 'type ClientSession = object;\nexport const fake = {} as ClientSession;\n',
+        ruleId: 'no-restricted-syntax'
+      }
+    ];
+
+    for (const testCase of forbiddenCases) {
+      const [lintResult] = await eslint.lintText(testCase.code, { filePath: testCase.filePath });
+      const hits = lintResult.messages.filter((message) => message.ruleId === testCase.ruleId);
+      expect(hits.length, `ESLint missed DAL redline: ${testCase.name}`).toBeGreaterThan(0);
+    }
+
+    const allowedCases = [
+      {
+        name: 'mongo/repo.ts using object projection and returnDocument: after',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: "export class Demo {\n  model!: { find: (f: object, p: object) => unknown; findOneAndUpdate: (f: object, u: object, o: object) => unknown };\n  run() {\n    this.model.find({}, { _id: 1, name: 1 });\n    return this.model.findOneAndUpdate({}, {}, { returnDocument: 'after' });\n  }\n}\n"
+      }
+    ];
+
+    for (const testCase of allowedCases) {
+      const [lintResult] = await eslint.lintText(testCase.code, { filePath: testCase.filePath });
+      const errors = lintResult.messages.filter((message) => message.severity === 2);
+      expect(errors, `ESLint false positive: ${testCase.name}`).toEqual([]);
+    }
+  }, 30_000);
 });
