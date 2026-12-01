@@ -158,21 +158,21 @@ FastGPT 页面中的「结束调试」会撤销当前成员的 debug channel，�
 
 <span id="构建检查和打包" />
 
-插件目录中通常可以直接运行：
+插件目录中通常可以直接运行（若插件使用了 `model:invoke`，请确保项目 `package.json` 的 `devDependencies` 中使用 `@fastgpt-plugin/cli@0.2.2-beta.1`，并使用带版本的 `check` 命令）：
 
 ```bash
 pnpm run test
 pnpm run build
-pnpx @fastgpt-plugin/cli check --entry . --output ./dist
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 check --entry . --output ./dist
 pnpm run pack
 ```
 
-也可以显式传入目录（若插件使用了 `model:invoke`，请将下列 `@fastgpt-plugin/cli` 替换为 `@fastgpt-plugin/cli@0.2.2-beta.1`，并在项目 `package.json` 的 `devDependencies` 中使用 `@fastgpt-plugin/cli@0.2.2-beta.1` 以避免 `pnpm run build` / `check` / `pack` 被旧版本拒绝）：
+也可以显式传入目录（`build --output` 以当前目录为基准，`check --output` 与 `pack --dist` 以 `--entry` 为基准）：
 
 ```bash
 pnpx @fastgpt-plugin/cli@0.2.2-beta.1 build --entry packages/tools/my-tool --output packages/tools/my-tool/dist --minify
-pnpx @fastgpt-plugin/cli@0.2.2-beta.1 check --entry packages/tools/my-tool --output packages/tools/my-tool/dist
-pnpx @fastgpt-plugin/cli@0.2.2-beta.1 pack --entry packages/tools/my-tool --dist packages/tools/my-tool/dist --output packages/tools/my-tool/out
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 check --entry packages/tools/my-tool --output ./dist
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 pack --entry packages/tools/my-tool --dist ./dist --output packages/tools/my-tool/out
 ```
 
 打包后生成用于安装与分发的 `.pkg` 文件，按[插件包与 SDK 参考](/zh-CN/plugin/package-reference#构建产物)检查产物。

@@ -162,21 +162,21 @@ The End Debugging action in FastGPT revokes the current member's debug channel a
 
 <span id="build-check-pack" />
 
-Generated plugin projects normally support these commands from the plugin directory:
+Generated plugin projects normally support these commands from the plugin directory (for plugins using `model:invoke`, keep `@fastgpt-plugin/cli@0.2.2-beta.1` in `package.json` `devDependencies` and use the versioned `check` command below):
 
 ```bash
 pnpm run test
 pnpm run build
-pnpx @fastgpt-plugin/cli check --entry . --output ./dist
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 check --entry . --output ./dist
 pnpm run pack
 ```
 
-You can also pass directories explicitly (for plugins using `model:invoke`, keep `@fastgpt-plugin/cli@0.2.2-beta.1` in both your project `package.json` `devDependencies` and the explicit CLI commands below so `build`, `check`, and `pack` accept `permission: ['model:invoke']`):
+You can also pass directories explicitly (`build --output` resolves relative to the current working directory, while `check --output` and `pack --dist` resolve relative to `--entry`):
 
 ```bash
 pnpx @fastgpt-plugin/cli@0.2.2-beta.1 build --entry packages/tools/my-tool --output packages/tools/my-tool/dist --minify
-pnpx @fastgpt-plugin/cli@0.2.2-beta.1 check --entry packages/tools/my-tool --output packages/tools/my-tool/dist
-pnpx @fastgpt-plugin/cli@0.2.2-beta.1 pack --entry packages/tools/my-tool --dist packages/tools/my-tool/dist --output packages/tools/my-tool/out
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 check --entry packages/tools/my-tool --output ./dist
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 pack --entry packages/tools/my-tool --dist ./dist --output packages/tools/my-tool/out
 ```
 
 Packaging produces a `.pkg` file for installation and publishing. Inspect its artifacts using the [package and SDK reference](/en/plugin/package-reference#build-artifacts).
