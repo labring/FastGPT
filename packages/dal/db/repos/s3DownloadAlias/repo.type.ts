@@ -3,9 +3,6 @@ import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import type { DbSession } from '../../types';
 
-/** 单次分批清理过期下载别名的默认上限，防止缺省调用触发全表无界删除。 */
-export const DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT = 500;
-
 /**
  * 持久化必填日期校验 Schema：仅接受有效 BSON/JS `Date` 实例，
  * 拒绝字符串日期、`null`、`''` 与 `NaN`，保证读路径、内联 `purgeAt` 筛选与过期抢占口径一致。
@@ -63,8 +60,6 @@ export type S3DownloadAliasLookupBatchResult = {
 };
 
 export type S3DownloadAliasRepository = {
-  /** 按主键直查原始持久化记录（不过滤 `purgeAt`，供契约核验与运维读取）。 */
-  findById: (params: { id: string; tx?: DbSession }) => Promise<S3DownloadAliasDomainDTO | null>;
   /** 按 `aliasId` 查询未过期下载别名（单次查询内基于数据库服务端时钟判定 `purgeAt > dbNow`）。 */
   findByAliasId: (params: {
     aliasId: string;
@@ -95,12 +90,6 @@ export type S3DownloadAliasRepository = {
   deleteByObjects: (params: {
     bucketName: string;
     objectKeys: string[];
-    tx?: DbSession;
-  }) => Promise<number>;
-  /** 分批删除 `purgeAt <= before` 的过期记录（省略 `before` 时使用数据库服务端时钟，默认每批上限 500）。 */
-  deleteExpiredBefore: (params?: {
-    before?: Date;
-    limit?: number;
     tx?: DbSession;
   }) => Promise<number>;
 };

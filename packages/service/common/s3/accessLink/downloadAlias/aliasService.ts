@@ -1,12 +1,11 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3DownloadAliasRepoToken } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo';
-import {
-  DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
-  type CreateS3DownloadAliasWriteInput,
-  type S3DownloadAliasDomainDTO,
-  type S3DownloadAliasLookupBatchResult,
-  type S3DownloadAliasRepository,
-  type TouchS3DownloadAliasLeaseInput
+import type {
+  CreateS3DownloadAliasWriteInput,
+  S3DownloadAliasDomainDTO,
+  S3DownloadAliasLookupBatchResult,
+  S3DownloadAliasRepository,
+  TouchS3DownloadAliasLeaseInput
 } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 
@@ -99,19 +98,6 @@ export class S3DownloadAliasService {
       return 0;
     }
     return this.s3DownloadAliasRepo.deleteByObjects({ bucketName, objectKeys, tx });
-  }
-
-  /** 分批删除 `purgeAt <= before` 的过期下载别名（省略 `before` 时使用数据库服务端时钟）。 */
-  async deleteExpiredAliases({
-    before,
-    limit = DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
-    tx
-  }: {
-    before?: Date;
-    limit?: number;
-    tx?: DbSession;
-  } = {}): Promise<number> {
-    return this.s3DownloadAliasRepo.deleteExpiredBefore({ before, limit, tx });
   }
 }
 

@@ -1,12 +1,11 @@
 import type { ClientSession } from 'mongoose';
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateS3DownloadAliasWriteSchema,
-  DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
   RequiredS3DownloadAliasDateSchema,
   S3DownloadAliasDomainReadSchema,
   TouchS3DownloadAliasLeaseSchema,
@@ -196,23 +195,6 @@ export class MongoS3DownloadAliasRepository
     }
 
     return localTime;
-  }
-
-  async findById({
-    id,
-    tx
-  }: {
-    id: string;
-    tx?: DbSession;
-  }): Promise<S3DownloadAliasDomainDTO | null> {
-    if (!isValidEntityId(id)) {
-      return null;
-    }
-
-    const doc = await this.model
-      .findOne({ _id: this.oid(id) }, S3_DOWNLOAD_ALIAS_PROJECTION, this.txOpts(tx))
-      .lean();
-    return this.parseNullable(doc);
   }
 
   async findByAliasId({
@@ -585,51 +567,6 @@ export class MongoS3DownloadAliasRepository
         objectKey: { $in: uniqueObjectKeys }
       },
       this.txOpts(tx)
-    );
-    return res.deletedCount ?? 0;
-  }
-
-  async deleteExpiredBefore({
-    before,
-    limit = DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
-    tx
-  }: {
-    before?: Date;
-    limit?: number;
-    tx?: DbSession;
-  } = {}): Promise<number> {
-    if (!Number.isInteger(limit) || limit <= 0) {
-      return 0;
-    }
-
-    const cutoff =
-      before !== undefined
-        ? RequiredS3DownloadAliasDateSchema.parse(before)
-        : await this.getServerTime();
-    const txOpts = this.txOpts(tx);
-    // 沿 purgeAt_1 索引最旧优先分批投影 _id，避免全表扫描与大事务锁表。
-    const expiredDocs = await this.model
-      .find(
-        { purgeAt: { $lte: cutoff } },
-        { _id: 1 },
-        {
-          ...txOpts,
-          sort: { purgeAt: 1 },
-          limit
-        }
-      )
-      .lean();
-    if (expiredDocs.length === 0) {
-      return 0;
-    }
-
-    // 二次附带 purgeAt <= cutoff 守卫，防止选批后被并发续租或抢占的活跃记录遭误删。
-    const res = await this.model.deleteMany(
-      {
-        _id: { $in: expiredDocs.map((doc) => doc._id) },
-        purgeAt: { $lte: cutoff }
-      },
-      txOpts
     );
     return res.deletedCount ?? 0;
   }

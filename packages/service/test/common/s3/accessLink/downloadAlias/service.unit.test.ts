@@ -3,10 +3,9 @@ import { S3AccessLinkErrCode, S3AccessLinkError } from '@fastgpt-sdk/storage';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
-import {
-  DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
-  type S3DownloadAliasDomainDTO,
-  type S3DownloadAliasRepository
+import type {
+  S3DownloadAliasDomainDTO,
+  S3DownloadAliasRepository
 } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo.type';
 import { S3DownloadAliasService } from '@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService';
 import { createS3DownloadAliasStore } from '@fastgpt/service/common/s3/accessLink/downloadAlias/store';
@@ -37,7 +36,6 @@ const createSampleDTO = (
 };
 
 const createMockRepo = () => {
-  const findById = vi.fn<S3DownloadAliasRepository['findById']>(async () => null);
   const findByAliasId = vi.fn<S3DownloadAliasRepository['findByAliasId']>(async () => null);
   const findByAliasKeysWithServerTime = vi.fn<
     S3DownloadAliasRepository['findByAliasKeysWithServerTime']
@@ -63,39 +61,31 @@ const createMockRepo = () => {
   const touchLeases = vi.fn<S3DownloadAliasRepository['touchLeases']>(async () => undefined);
   const disableByAliasId = vi.fn<S3DownloadAliasRepository['disableByAliasId']>(async () => true);
   const deleteByObjects = vi.fn<S3DownloadAliasRepository['deleteByObjects']>(async () => 0);
-  const deleteExpiredBefore = vi.fn<S3DownloadAliasRepository['deleteExpiredBefore']>(
-    async () => 0
-  );
 
   const repo: S3DownloadAliasRepository = {
-    findById,
     findByAliasId,
     findByAliasKeysWithServerTime,
     createMany,
     touchLeases,
     disableByAliasId,
-    deleteByObjects,
-    deleteExpiredBefore
+    deleteByObjects
   };
 
   return {
     repo,
-    findById,
     findByAliasId,
     findByAliasKeysWithServerTime,
     createMany,
     touchLeases,
     disableByAliasId,
-    deleteByObjects,
-    deleteExpiredBefore
+    deleteByObjects
   };
 };
 
 describe('S3DownloadAliasService (DI unit tests)', () => {
-  it('delegates reads, writes, empty-batch short-circuits, and bounded expired cleanup', async () => {
+  it('delegates reads, writes, and empty-batch short-circuits', async () => {
     const mocks = createMockRepo();
     const fixedNow = new Date('2026-11-30T12:00:00.000Z');
-    const explicitTime = new Date('2026-11-30T09:00:00.000Z');
     const purgeAt = new Date('2026-12-02T00:00:00.000Z');
     const fakeTx = createTestDbSession();
     const service = new S3DownloadAliasService({ s3DownloadAliasRepo: mocks.repo });
@@ -170,22 +160,6 @@ describe('S3DownloadAliasService (DI unit tests)', () => {
       bucketName: 'fastgpt-private',
       objectKeys: ['chat/a.txt', 'chat/b.txt'],
       tx: fakeTx
-    });
-
-    mocks.deleteExpiredBefore.mockResolvedValueOnce(10);
-    expect(await service.deleteExpiredAliases({ tx: fakeTx })).toBe(10);
-    expect(mocks.deleteExpiredBefore).toHaveBeenCalledWith({
-      before: undefined,
-      limit: DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
-      tx: fakeTx
-    });
-
-    mocks.deleteExpiredBefore.mockResolvedValueOnce(5);
-    expect(await service.deleteExpiredAliases({ before: explicitTime, limit: 100 })).toBe(5);
-    expect(mocks.deleteExpiredBefore).toHaveBeenLastCalledWith({
-      before: explicitTime,
-      limit: 100,
-      tx: undefined
     });
   });
 

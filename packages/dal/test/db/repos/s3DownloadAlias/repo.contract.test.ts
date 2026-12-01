@@ -1,4 +1,4 @@
-import { Types, type Model, type Mongoose } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -18,7 +18,6 @@ import {
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { S3DownloadAliasRepoToken } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo';
-import { DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo.type';
 import {
   S3DownloadAliasCollectionName,
   s3DownloadAliasMongoCollection,
@@ -103,18 +102,6 @@ const S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION = {
 
 const makeAliasKey = (seed: string) => seed.padEnd(64, '0').slice(0, 64);
 
-const getMongoServerTime = async (client: Mongoose): Promise<Date> => {
-  const database = client.connection.db;
-  if (database === undefined) {
-    throw new Error('MongoDB is not connected');
-  }
-  const { localTime } = await database.command({ hello: 1 });
-  if (!(localTime instanceof Date)) {
-    throw new Error('MongoDB hello response does not contain localTime');
-  }
-  return localTime;
-};
-
 const getCurrentRuntimeMongoServerTime = async (): Promise<Date> => {
   const boundModel = getDbRuntime().bindMongoModel<
     S3DownloadAliasMongoDoc,
@@ -144,7 +131,7 @@ describe('S3DownloadAliasRepository Phase 1A dialect, hybrid mode & contract bac
 
     const repo = injectRepo(S3DownloadAliasRepoToken);
 
-    expect(() => repo.findById({ id: createEntityId() })).toThrow(DbConfigurationError);
+    expect(() => repo.findByAliasId({ aliasId: 'alias-1' })).toThrow(DbConfigurationError);
     expect(() => repo.findByAliasId({ aliasId: 'alias-1' })).toThrow(/S3DownloadAliasRepository/);
     expect(() =>
       repo.createMany({
@@ -329,14 +316,12 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
         // 省略 createTime/updateTime 时对齐 lastIssuedAt，不产生额外时间偏差
         expect(defaulted!.createTime).toEqual(lastIssuedAt);
         expect(defaulted!.updateTime).toEqual(lastIssuedAt);
+        expect(expired!._id).toMatch(/^[0-9a-f]{24}$/);
 
-        expect(await repo.findById({ id: created!._id.toUpperCase() })).toEqual(created);
-        expect(await repo.findById({ id: 'invalid-id' })).toBeNull();
-        expect(await repo.findById({ id: createEntityId() })).toBeNull();
-        // findById 直查原始行（含已过期记录），findByAliasId / findByAliasKeysWithServerTime 始终按服务端时钟判活
-        expect(await repo.findById({ id: expired!._id })).toEqual(expired);
+        // findByAliasId / findByAliasKeysWithServerTime 始终按数据库服务端时钟判活
         expect(await repo.findByAliasId({ aliasId: 'alias-ttl-expired' })).toBeNull();
         expect(await repo.findByAliasId({ aliasId: 'alias-crud-1' })).toEqual(created);
+        expect(await repo.findByAliasId({ aliasId: 'missing-alias' })).toBeNull();
 
         const emptyLookup = await repo.findByAliasKeysWithServerTime({ aliasKeys: [] });
         expect(emptyLookup.items).toEqual([]);
@@ -384,8 +369,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        const legacyRow = await repo.findById({ id: legacyId });
-        expect(legacyRow).toEqual({
+        expect(await repo.findByAliasId({ aliasId: 'alias-legacy-1' })).toEqual({
           _id: legacyId,
           aliasId: 'alias-legacy-1',
           aliasKey: makeAliasKey('legacy1'),
@@ -399,7 +383,6 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           purgeAt: freshPurgeAt,
           disabledAt: undefined
         });
-        expect(await repo.findByAliasId({ aliasId: 'alias-legacy-1' })).toEqual(legacyRow);
       });
 
       it('fails fast on corrupted single rows and warns & skips on batch queries', async () => {
@@ -485,19 +468,13 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        await expect(repo.findById({ id: badDateId })).rejects.toBeInstanceOf(
-          DbRecordCorruptedError
-        );
         await expect(repo.findByAliasId({ aliasId: 'alias-bad-date' })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
         );
         await expect(repo.findByAliasId({ aliasId: 'alias-bad-disabled' })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
         );
-        await expect(repo.findById({ id: badAliasIdDocId })).rejects.toBeInstanceOf(
-          DbRecordCorruptedError
-        );
-        await expect(repo.findById({ id: badStringPurgeId })).rejects.toBeInstanceOf(
+        await expect(repo.findByAliasId({ aliasId: '' })).rejects.toBeInstanceOf(
           DbRecordCorruptedError
         );
         await expect(repo.findByAliasId({ aliasId: 'alias-string-purge' })).rejects.toBeInstanceOf(
@@ -860,7 +837,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
         }
       });
 
-      it('supports monotonic $max lease touches, disableByAliasId, object deletions, and bounded deleteExpiredBefore with secondary guard', async () => {
+      it('supports monotonic $max lease touches, disableByAliasId, and bucket-isolated object deletions', async () => {
         const now = new Date();
         const t0 = new Date(now.getTime() + 30 * 60 * 1000);
         const tOlder = new Date(now.getTime() + 15 * 60 * 1000);
@@ -932,99 +909,6 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findByAliasId({ aliasId: a1!.aliasId })).toBeNull();
         expect(await repo.findByAliasId({ aliasId: a2!.aliasId })).toBeNull();
         expect(await repo.findByAliasId({ aliasId: 'other-bucket-same-key' })).not.toBeNull();
-
-        // 分批过期清理与二次 purgeAt <= before 守卫验证
-        await ctx.clearAll();
-        const cleanupCutoff = new Date(now.getTime() + 40 * 60 * 1000);
-        const oldest = new Date(cleanupCutoff.getTime() - 20_000);
-        const middle = new Date(cleanupCutoff.getTime() - 10_000);
-        const boundary = new Date(cleanupCutoff.getTime());
-        const fresh = new Date(cleanupCutoff.getTime() + 10_000);
-
-        const [expOldest, expMiddle, expBoundary, keepFresh] = await repo.createMany({
-          items: [
-            {
-              aliasId: 'clean-1',
-              aliasKey: makeAliasKey('clean1'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'clean/1',
-              lastIssuedAt: now,
-              purgeAt: oldest
-            },
-            {
-              aliasId: 'clean-2',
-              aliasKey: makeAliasKey('clean2'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'clean/2',
-              lastIssuedAt: now,
-              purgeAt: middle
-            },
-            {
-              aliasId: 'clean-3',
-              aliasKey: makeAliasKey('clean3'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'clean/3',
-              lastIssuedAt: now,
-              purgeAt: boundary
-            },
-            {
-              aliasId: 'clean-fresh',
-              aliasKey: makeAliasKey('cleanfresh'),
-              bucketName: 'fastgpt-private',
-              objectKey: 'clean/fresh',
-              lastIssuedAt: now,
-              purgeAt: fresh
-            }
-          ]
-        });
-
-        expect(await repo.deleteExpiredBefore({ before: cleanupCutoff, limit: 0 })).toBe(0);
-        expect(await repo.deleteExpiredBefore({ before: cleanupCutoff, limit: -1 })).toBe(0);
-        expect(await repo.deleteExpiredBefore({ before: cleanupCutoff, limit: 1 })).toBe(1);
-        expect(await repo.findById({ id: expOldest!._id })).toBeNull();
-        expect(await repo.findById({ id: expMiddle!._id })).not.toBeNull();
-
-        const boundModel = getDbRuntime().bindMongoModel<
-          S3DownloadAliasMongoDoc,
-          Model<S3DownloadAliasMongoDoc>
-        >(s3DownloadAliasMongoCollection);
-        const originalDeleteMany = boundModel.deleteMany.bind(boundModel);
-        let simulatedConcurrentRenewal = false;
-        const deleteManySpy = vi
-          .spyOn(boundModel, 'deleteMany')
-          .mockImplementation((filter, options) => {
-            const query = originalDeleteMany(filter, options);
-            if (!simulatedConcurrentRenewal) {
-              simulatedConcurrentRenewal = true;
-              const originalExec = query.exec.bind(query);
-              query.exec = async () => {
-                await repo.touchLeases({
-                  items: [
-                    {
-                      aliasId: expBoundary!.aliasId,
-                      purgeAt: fresh,
-                      lastIssuedAt: now
-                    }
-                  ]
-                });
-                return originalExec();
-              };
-            }
-            return query;
-          });
-
-        const deletedBatch = await repo.deleteExpiredBefore({ before: cleanupCutoff });
-        expect(deletedBatch).toBe(1);
-        expect(deleteManySpy).toHaveBeenCalledWith(
-          expect.objectContaining({
-            purgeAt: { $lte: cleanupCutoff }
-          }),
-          expect.any(Object)
-        );
-        expect(await repo.findById({ id: expMiddle!._id })).toBeNull();
-        expect(await repo.findById({ id: expBoundary!._id })).not.toBeNull();
-        expect(await repo.findById({ id: keepFresh!._id })).not.toBeNull();
-        deleteManySpy.mockRestore();
       });
 
       it('commits with ordered afterCommit hooks, handles expired preemption inside tx safely, and rolls back cleanly', async () => {
@@ -1235,8 +1119,8 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
   }
 });
 
-describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded default cleanup', () => {
-  it('preserves all 4 legacy indexes, uses IXSCAN without SORT, and bounds default cleanup', async () => {
+describe('S3DownloadAliasRepository MongoDB indexes & query plans', () => {
+  it('preserves all 4 legacy indexes and uses IXSCAN without SORT across all production queries', async () => {
     const harness = await createMongoTestHarness({
       collections: [s3DownloadAliasMongoCollection]
     });
@@ -1273,12 +1157,10 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
 
       const now = new Date();
       const cutoff = new Date(now.getTime() + 30 * 60 * 1000);
-      const totalExpiredDocs = DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT + 2;
-      const extraFreshDocs = 20;
       const basePurgeMs = cutoff.getTime() - 20 * 60 * 1000;
 
       await collection.insertMany([
-        ...Array.from({ length: totalExpiredDocs }, (_, index) => ({
+        ...Array.from({ length: 40 }, (_, index) => ({
           _id: new Types.ObjectId(),
           aliasId: `plan-alias-${index}`,
           aliasKey: makeAliasKey(`plankey-${index}-`),
@@ -1289,7 +1171,7 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
           lastIssuedAt: now,
           purgeAt: new Date(basePurgeMs + index)
         })),
-        ...Array.from({ length: extraFreshDocs }, (_, index) => ({
+        ...Array.from({ length: 20 }, (_, index) => ({
           _id: new Types.ObjectId(),
           aliasId: `plan-alias-active-${index}`,
           aliasKey: makeAliasKey(`plankey-active-${index}-`),
@@ -1420,45 +1302,6 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
       expect(preemptExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
       expect(preemptExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
       expect(preemptExplain.executionStats.nReturned).toBe(0);
-
-      // 5. deleteExpiredBefore 沿 purgeAt_1 索引有序分批扫描，无 SORT / COLLSCAN
-      const cleanupExplain = ExplainStatsSchema.parse(
-        await collection
-          .find({ purgeAt: { $lte: cutoff } }, { projection: { _id: 1 } })
-          .sort({ purgeAt: 1 })
-          .limit(DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT)
-          .explain('executionStats')
-      );
-      const cleanupStages = collectWinningPlanStages(cleanupExplain);
-      expect(cleanupStages.some((stage) => stage.stage === 'SORT')).toBe(false);
-      expect(cleanupStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
-      expect(cleanupStages.some((stage) => isIndexScanStage(stage, 'purgeAt_1'))).toBe(true);
-
-      const repo = injectRepo(S3DownloadAliasRepoToken);
-      expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(
-        DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT
-      );
-      expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(2);
-      expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(0);
-      expect(await collection.countDocuments({})).toBe(extraFreshDocs + 1);
-      expect(await repo.findByAliasId({ aliasId: 'plan-alias-fresh' })).not.toBeNull();
-
-      // 省略 before 时使用数据库服务端时钟清理刚过期别名
-      const serverNow = await getMongoServerTime(harness.client);
-      await collection.insertOne({
-        _id: new Types.ObjectId(),
-        aliasId: 'plan-server-clock-expired',
-        aliasKey: makeAliasKey('planserverexp-'),
-        bucketName: 'fastgpt-private',
-        objectKey: 'plan/server-expired',
-        createTime: serverNow,
-        updateTime: serverNow,
-        lastIssuedAt: serverNow,
-        purgeAt: new Date(serverNow.getTime() - 1_000)
-      });
-      expect(await repo.deleteExpiredBefore()).toBe(1);
-      expect(await repo.findByAliasId({ aliasId: 'plan-server-clock-expired' })).toBeNull();
-      expect(await repo.findByAliasId({ aliasId: 'plan-alias-fresh' })).not.toBeNull();
     } finally {
       await harness.close();
     }
