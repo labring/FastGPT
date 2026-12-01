@@ -37,7 +37,7 @@ import { MongoUser } from '../../../support/user/schema';
 import { getUserDefaultTeam } from '../../../support/user/team/controller';
 import { getSystemModelHandle } from '../model/catalog/service';
 import { MODEL_TEST_TIMEOUT_MS, testModelConnection } from '../model/test';
-import { MongoModelStatusProbeRecord } from './schema';
+import { modelStatusProbeRecordService } from './recordService';
 import type { ModelStatusProbeRecordType } from './type';
 
 /** 模型探测单次调用的超时时间（复用模型测试统一超时常量） */
@@ -275,12 +275,10 @@ export const getModelStatus = async (): Promise<GetModelStatusResponse> => {
   const modelIds = models.map((model) => model.modelId);
   const since = new Date(Date.now() - MODEL_STATUS_WINDOW_MS);
   const records = modelIds.length
-    ? await MongoModelStatusProbeRecord.find({
-        modelId: { $in: modelIds },
-        requestEndedAt: { $gte: since }
+    ? await modelStatusProbeRecordService.findRecentByModelIds({
+        modelIds,
+        since
       })
-        .sort({ requestEndedAt: 1 })
-        .lean()
     : [];
 
   const recordsByModelId = new Map<string, ModelStatusProbeRecordType[]>();
@@ -531,18 +529,18 @@ const saveProbeRecord = async ({
   config: ModelStatusProbeConfig;
   record: ModelStatusProbeRecordType;
 }) => {
-  const previous = await MongoModelStatusProbeRecord.findOne({ modelId: record.modelId })
-    .sort({ requestEndedAt: -1 })
-    .lean();
+  const previous = await modelStatusProbeRecordService.findLatestByModelId({
+    modelId: record.modelId
+  });
 
-  await MongoModelStatusProbeRecord.create(record);
+  const created = await modelStatusProbeRecordService.createRecord({ data: record });
   await sendModelWebhook({
     config,
-    record,
+    record: created,
     previousStatus: previous?.status
   });
 
-  return record;
+  return created;
 };
 
 /** 执行一轮探测；可选 lease 上下文用于让手动探测在失去租约时中止请求。 */

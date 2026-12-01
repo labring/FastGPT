@@ -24,7 +24,7 @@ import {
 } from '@fastgpt/service/core/dataset/synonym/schema';
 import { MongoSandboxInstance } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
-import { MongoModelStatusProbeRecord } from '@fastgpt/service/core/ai/modelStatus/schema';
+import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 
 const logger = {
   debug: vi.fn(),
@@ -383,7 +383,11 @@ describe('MongoIndexManager.syncModelIndexes', () => {
       key: { requestEndedAt: 1 },
       options: { expireAfterSeconds: 30 * 24 * 60 * 60 }
     });
-    expect(getSchemaDeprecatedMongoIndexes(MongoModelStatusProbeRecord.schema)).toEqual([]);
+    const probeCollection = coreMongoCollections.find(
+      (item) => item.name === 'model_status_probe_records'
+    );
+    expect(probeCollection).toBeDefined();
+    expect(getSchemaDeprecatedMongoIndexes(probeCollection!.schema)).toEqual([]);
     const model = createModel({ schema, prefix: 'ModelStatusProbeIndex' });
     await model.collection.createIndex(
       { modelId: 1, testedAt: -1 },

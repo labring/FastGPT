@@ -5,6 +5,7 @@ import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/tabl
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
+import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
@@ -18,6 +19,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<any>[] = [
   countLimitMongoCollection,
   datasetQaTrainingMongoCollection,
   imageMongoCollection,
+  modelStatusProbeRecordMongoCollection,
   moderationRecordMongoCollection,
   s3DownloadAliasMongoCollection,
   teamInstalledPluginMongoCollection,
