@@ -9,10 +9,10 @@ export const onDelAllApp = async (teamId: string) => {
       teamId
     },
     '_id parentId'
-  );
+  ).lean();
   const appIdSet = new Set(apps.map((app) => String(app._id)));
   const deleteRootApps = apps.filter((app) => !app.parentId || !appIdSet.has(String(app.parentId)));
-  const appIds = apps.map((app) => app._id);
+  const appIds = apps.map((app) => String(app._id));
 
   // Stop background tasks immediately
   await deleteAppsImmediate({

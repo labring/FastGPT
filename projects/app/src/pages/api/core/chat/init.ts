@@ -12,7 +12,7 @@ import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { presignVariablesFileUrls } from '@fastgpt/service/core/chat/utils';
-import { MongoAppRecord } from '@fastgpt/service/core/app/record/schema';
+import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -150,7 +150,7 @@ async function handler(req: NextApiRequest): Promise<InitChatResponseType> {
         authApiKey: true,
         authAppApiKey: true
       });
-      await MongoAppRecord.deleteOne({ tmbId, appId: requestedSourceId });
+      await appRecordService.deleteByMemberAndApp({ tmbId, appId: requestedSourceId });
     }
     return Promise.reject(error);
   }

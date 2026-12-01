@@ -4,7 +4,7 @@ import { ChatGenerateStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import * as chatAuth from '@fastgpt/service/core/chat/auth';
-import { MongoAppRecord } from '@fastgpt/service/core/app/record/schema';
+import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -69,7 +69,7 @@ describe('chat init API', () => {
     const auth = vi
       .spyOn(chatAuth, 'authChatTargetCrud')
       .mockRejectedValueOnce(AppErrEnum.unAuthApp);
-    const remove = vi.spyOn(MongoAppRecord, 'deleteOne');
+    const remove = vi.spyOn(appRecordService, 'deleteByMemberAndApp');
     try {
       await expect(
         handler({

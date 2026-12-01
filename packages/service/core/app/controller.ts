@@ -27,8 +27,8 @@ import { MongoAppLogKeys } from './logs/logkeysSchema';
 import { MongoAppChatLog } from './logs/chatLogsSchema';
 import { appRegistrationService } from '../../support/appRegistration/service';
 import { MongoMcpKey } from '../../support/mcp/schema';
-import { MongoAppRecord } from './record/schema';
-import { mongoSessionRun } from '../../common/mongo/sessionRun';
+import { appRecordService } from './record/service';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
 import { type ClientSession } from '../../common/mongo';
 import { getLogger, LogCategories } from '../../common/logger';
 import { deleteAppSandboxes } from '../ai/sandbox/interface/resource/sourceCleanup';
@@ -221,7 +221,10 @@ export async function findAppAndAllChildren({
 
     return apps;
   };
-  const [app, childDatasets] = await Promise.all([MongoApp.findById(appId, fields), find(appId)]);
+  const [app, childDatasets] = await Promise.all([
+    MongoApp.findById(appId, fields).lean(),
+    find(appId)
+  ]);
 
   if (!app) {
     return Promise.reject('Dataset not found');
@@ -380,8 +383,12 @@ export const deleteAppsImmediate = async ({
 
   await cleanupWorkflowToolSystemToolAssociation(workflowToolApps.map((app) => String(app._id)));
 
-  // 立即清理应用访问记录
-  await MongoAppRecord.deleteMany({ teamId, appId: { $in: appIds } }, { session });
+  // 立即清理应用访问记录（归一化历史 Mongoose ObjectId，避免 DAL 实体 ID 契约过滤）
+  await appRecordService.deleteByTeamAndAppIds({
+    teamId: String(teamId),
+    appIds: appIds.map((id) => String(id)),
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 
   // 立即清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，避免 MQ 异步延迟导致仍可访问）
   await cleanupAppDirectRefs({ teamId, appIds, session });
