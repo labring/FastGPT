@@ -381,6 +381,76 @@ describe('PG full-text contracts', () => {
     expect(fallbackValues?.[4]).toBe(100);
   });
 
+  it('prunes high-DF filler terms from Stage 2 OR gate, caps threshold at 3.0, and widens stepwise on shortage', async () => {
+    const props = {
+      teamId: 't1',
+      datasetIds: ['d1'],
+      query: 'fastgptoovx 系统 流程',
+      limit: 2,
+      forbidCollectionIdList: [] as string[]
+    };
+    const mockStats = (elems: string[], freqs: number[]) => ({
+      rows: [
+        { attname: 'fulltext_tsv', elems, freqs, hist: null, mcv: null, mcf: null },
+        { attname: 'fulltext_len', elems: null, freqs: null, hist: [80, 120], mcv: null, mcf: null }
+      ]
+    });
+
+    // 1. OOV 词 (IDF≈10.07) + 正常实词「系统」(IDF≈4.07) + 高频水词「流程」(DF=0.30, IDF≈1.20)：
+    //    封顶 3.0 保留「系统」、剪掉「流程」；Stage 2 凑满 limit 后不再触发兜底查询。
+    const stageSqls1: string[] = [];
+    vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }) => {
+      const text = typeof sql === 'string' ? sql : sql.text;
+      if (text.includes('FROM pg_stats')) return mockStats(['流程'], [0.3]) as never;
+      stageSqls1.push(text);
+      if (stageSqls1.length === 1) return { rows: [] } as never;
+      return {
+        rows: [
+          { vectorId: '1', collectionId: 'c1', score: 9.0 },
+          { vectorId: '2', collectionId: 'c1', score: 4.5 }
+        ]
+      } as never;
+    });
+    expect(await searchPgFullText(props)).toHaveLength(2);
+    expect(stageSqls1).toHaveLength(2);
+    // Stage 2 门控仅包含 $6 || $8（t0 与 t1），不含 $10（水词「流程」）。
+    expect(stageSqls1[1]).toContain(
+      "WHERE m.fulltext_tsv @@ (plainto_tsquery('simple', $6) || plainto_tsquery('simple', $8))"
+    );
+    expect(stageSqls1[1]).not.toContain("plainto_tsquery('simple', $10))\n");
+
+    // 2. t0 为冷门词，t1/t2 均为高频水词 (DF=0.15 / 0.40, IDF < 3.0)：
+    //    Stage 2 先仅查 t0；命中不足 limit 时逐级放宽到 t0||t1，再不足才放宽到 t0||t1||t2。
+    vi.mocked(PgClient.query).mockReset();
+    const stageSqls2: string[] = [];
+    vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }) => {
+      const text = typeof sql === 'string' ? sql : sql.text;
+      if (text.includes('FROM pg_stats')) return mockStats(['系统', '流程'], [0.15, 0.4]) as never;
+      stageSqls2.push(text);
+      if (stageSqls2.length === 1) return { rows: [] } as never; // t0 && t1 -> 0
+      if (stageSqls2.length === 2) return { rows: [] } as never; // t0 -> 0 (错别字/罕见词)
+      if (stageSqls2.length === 3) {
+        return { rows: [{ vectorId: '5', collectionId: 'c1', score: 2.0 }] } as never; // t0 || t1 -> 1 < limit
+      }
+      return {
+        rows: [
+          { vectorId: '5', collectionId: 'c1', score: 2.0 },
+          { vectorId: '6', collectionId: 'c1', score: 1.0 }
+        ]
+      } as never;
+    });
+    const widened = await searchPgFullText(props);
+    expect(widened.map((r) => r.vectorId)).toEqual(['5', '6']);
+    expect(stageSqls2).toHaveLength(4);
+    expect(stageSqls2[1]).toContain("WHERE m.fulltext_tsv @@ (plainto_tsquery('simple', $6))");
+    expect(stageSqls2[2]).toContain(
+      "WHERE m.fulltext_tsv @@ (plainto_tsquery('simple', $6) || plainto_tsquery('simple', $8))"
+    );
+    expect(stageSqls2[3]).toContain(
+      "WHERE m.fulltext_tsv @@ (plainto_tsquery('simple', $6) || plainto_tsquery('simple', $8) || plainto_tsquery('simple', $10))"
+    );
+  });
+
   it('writes tsvector and indexed token count, not raw text, in the same insert as the vectors', async () => {
     vi.mocked(PgClient.query).mockResolvedValueOnce({
       rows: [{ id: '1' }, { id: '2' }]

@@ -54,7 +54,7 @@ SQL 的 `fastgpt_fulltext_metadata` 保存目标和版本。Runner 保存迁移�
 
 | Provider | 当前代码门槛 | 全文实现及检查 |
 | --- | --- | --- |
-| PG | 内置 `btree_gin` 扩展（无需三方全文插件） | 仅新增 `fulltext_tsv`（`simple` 倒排向量）与 `fulltext_len`（有效词数）两列，不冗余存储原词串、无触发器；在线构建联合索引 `USING gin (team_id, dataset_id, fulltext_tsv)`；检索采用外置 jieba 词频 + `pg_stats` 混合 IDF 与两阶段精确 SQL BM25（`ts_rank_cd * 10` 提取词频，先高 IDF 双词 AND 门控，不足 `limit` 回退核心词 OR 门控）。 |
+| PG | 内置 `btree_gin` 扩展（无需三方全文插件） | 仅新增 `fulltext_tsv`（`simple` 倒排向量）与 `fulltext_len`（有效词数）两列，不冗余存储原词串、无触发器；在线构建联合索引 `USING gin (team_id, dataset_id, fulltext_tsv)`；检索采用外置 jieba 词频 + `pg_stats` 混合 IDF 与精确 SQL BM25（`ts_rank_cd * 10` 提取词频，先高 IDF 双词 AND 门控，不足 `limit` 按 `min(maxIdf * 0.45, 3.0)` 剪枝高频水词做核心词 OR 门控，仍不足时逐级放宽至前 2/3 词兜底）。 |
 | OceanBase | 至少 4.3.5.1，MySQL 模式 | FULLTEXT SPACE，`min_token_size=1`；核对索引列、可见性、解析器与属性。 |
 | SeekDB | 至少 1.0.1 | 与 OceanBase 共用 FULLTEXT 适配，独立解析产品版本。 |
 | OpenGauss | 7.0.x，至少 RC2，并具备 DataVec BM25 | 普通 astore 表、nullable TEXT、BM25 索引及对应执行计划。 |

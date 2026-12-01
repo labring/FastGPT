@@ -42,6 +42,9 @@ const DEFAULT_AVGDL = 100;
 const CORPUS_STATS_TTL_MS = 5 * 60 * 1000;
 const MAX_SCORED_TERMS = 32;
 const MAX_OR_GATE_TERMS = 12;
+// pg_stats 中 IDF < 3.0 对应语料出现率 DF > 5% 的高频泛化词；封顶 3.0 防止 OOV 高 IDF 词误剪正常实词。
+const MIN_CORE_OR_GATE_IDF = 3.0;
+const FALLBACK_OR_GATE_CAP = 3;
 const OOV_PSEUDO_FREQ = 50;
 // 至少包含一个字母或数字，过滤纯标点词，避免 plainto_tsquery 产生空 tsquery 与 NOTICE 日志。
 const INDEXABLE_TERM_PATTERN = /[\p{L}\p{N}]/u;
@@ -566,7 +569,8 @@ type PgFullTextHit = {
 /**
  * 基于 PG 原生 GIN(team_id, dataset_id, fulltext_tsv) + 两阶段精确 SQL BM25 检索：
  * 1. 先按外置 jieba 分词并过滤纯标点词，结合 pg_stats 与词典频率计算混合 IDF 并截断长查询；
- * 2. 多词查询优先走最高 IDF 双词 AND 门控，命中不足 limit 时回退核心词 OR 门控并合并去重排序；
+ * 2. 多词查询先走最高 IDF 双词 AND 门控；不足 limit 时用核心高 IDF 词做 OR 门控（剪掉高频水词），
+ *    若核心词仍不足 limit 则按前 2 词 → 前 3 词逐级兜底放宽并合并去重排序；
  * 3. 单行打分用 ts_rank_cd(..., 0) * 10 精确提取词频，按 BM25(k1=1.2, b=0.75) 归一化排序。
  */
 export const searchPgFullText = async (props: FullTextSearchProps): Promise<PgFullTextHit[]> => {
@@ -639,28 +643,44 @@ export const searchPgFullText = async (props: FullTextSearchProps): Promise<PgFu
     return runStage(`plainto_tsquery('simple', $${termMeta[0].termParam})`);
   }
 
+  const buildOrGateExpr = (items: typeof termMeta) =>
+    items.map(({ termParam }) => `plainto_tsquery('simple', $${termParam})`).join(' || ');
+
   // 第一阶段：用最高 IDF 的两个核心词做 AND 门控，优先直接命中高相关且包含核心概念的文档。
   const stage1Rows = await runStage(
     `plainto_tsquery('simple', $${termMeta[0].termParam}) && plainto_tsquery('simple', $${termMeta[1].termParam})`
   );
   if (stage1Rows.length >= limit) return stage1Rows;
 
-  // 第二阶段：命中不足 limit 时放宽为 OR 门控，剪枝低 IDF 泛化词并限制门控词数，防长查询退化。
-  const maxIdf = termMeta[0].idf;
+  // 第二阶段：仅保留高信息量词进入 OR 门控（IDF >= min(maxIdf * 0.45, 3.0)），
+  // 避免 DF > 5% 的高频水词拖入全表级低分候选；所有词仍完整参与 BM25 打分。
+  const minOrGateIdf = Math.min(termMeta[0].idf * 0.45, MIN_CORE_OR_GATE_IDF);
   const orGateTerms = termMeta
-    .filter((item, index) => index < 3 || item.idf >= maxIdf * 0.45)
+    .filter((item, index) => index === 0 || item.idf >= minOrGateIdf)
     .slice(0, MAX_OR_GATE_TERMS);
-  const orGateExpr = orGateTerms
-    .map(({ termParam }) => `plainto_tsquery('simple', $${termParam})`)
-    .join(' || ');
-  const stage2Rows = await runStage(orGateExpr);
+  let lastRows = await runStage(buildOrGateExpr(orGateTerms));
+  const resultBatches: PgFullTextHit[][] = [stage1Rows, lastRows];
 
-  if (!stage1Rows.length) return stage2Rows;
+  // 第三阶段兜底：当剪枝移除了前 3 词且命中仍不足 limit（如 t0 为错别字或极罕见词），
+  // 逐级放宽至前 2 词 → 前 3 词，兼顾大库剪枝收益与小库/罕见词零召回损失。
+  const maxFallbackTerms = Math.min(FALLBACK_OR_GATE_CAP, termMeta.length);
+  for (
+    let width = orGateTerms.length + 1;
+    lastRows.length < limit && width <= maxFallbackTerms;
+    width++
+  ) {
+    lastRows = await runStage(buildOrGateExpr(termMeta.slice(0, width)));
+    resultBatches.push(lastRows);
+  }
+
+  if (!stage1Rows.length && resultBatches.length === 2) return lastRows;
   const merged = new Map<string, PgFullTextHit>();
-  for (const row of [...stage1Rows, ...stage2Rows]) {
-    const existing = merged.get(row.vectorId);
-    if (!existing || row.score > existing.score) {
-      merged.set(row.vectorId, row);
+  for (const rows of resultBatches) {
+    for (const row of rows) {
+      const existing = merged.get(row.vectorId);
+      if (!existing || row.score > existing.score) {
+        merged.set(row.vectorId, row);
+      }
     }
   }
   return [...merged.values()]
