@@ -972,7 +972,7 @@ const MenuRender = React.memo(function MenuRender({
   // 删除走 ReactFlow 的 deleteElements：它派生的 remove 变更由画布变更漏斗接管。
   const { deleteElements } = useReactFlow();
 
-  const { computedNewNodeName } = useWorkflowUtils();
+  const { createNodeNameAllocator } = useWorkflowUtils();
 
   const isFolded = useNode(nodeId, (handle) => !!handle?.view.isFolded);
 
@@ -985,17 +985,15 @@ const MenuRender = React.memo(function MenuRender({
     const data = runtime?.getNode(nodeId);
     const position = runtime?.getNodeView(nodeId)?.position;
     if (!data || !position) return;
+
+    const allocateNodeName = createNodeNameAllocator();
     const newNode = storeNode2FlowNode({
       item: {
         flowNodeType: data.flowNodeType,
         avatar: data.avatar,
         avatarLinear: data.avatarLinear,
         colorSchema: data.colorSchema,
-        name: computedNewNodeName({
-          templateName: data.name,
-          flowNodeType: data.flowNodeType,
-          pluginId: data.pluginId
-        }),
+        name: allocateNodeName(data.name),
         intro: data.intro,
         nodeId: getNanoid(),
         position: { x: position.x + 200, y: position.y + 50 },
@@ -1017,7 +1015,7 @@ const MenuRender = React.memo(function MenuRender({
     });
     clearCanvasSelection();
     actions.addNode(canvasNodeToStoreNode(newNode));
-  }, [actions, clearCanvasSelection, computedNewNodeName, nodeId, runtime, t]);
+  }, [actions, clearCanvasSelection, createNodeNameAllocator, nodeId, runtime, t]);
   const Render = useMemo(() => {
     const menuList = [
       ...(menuForbid?.fold
