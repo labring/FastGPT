@@ -6,6 +6,7 @@ import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import {
   MongoRepositoryBase,
+  extractMongoBsonBinary,
   extractMongoProjectedNow,
   isMongoUniqueConflictOnFields
 } from '@fastgpt/dal/db/mongo/base';
@@ -623,6 +624,40 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
         fields: ['timerId']
       })
     ).toBe(false);
+  });
+
+  it('extracts BSON Binary payloads into exact Buffer views and passes through non-Binary values', () => {
+    const slab = new Uint8Array([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+    const backingView = slab.subarray(1, 5); // [0x11, 0x22, 0x33, 0x44]
+
+    const truncated = extractMongoBsonBinary({
+      _bsontype: 'Binary',
+      buffer: backingView,
+      position: 2
+    });
+    expect(Buffer.isBuffer(truncated)).toBe(true);
+    expect(truncated).toEqual(Buffer.from([0x11, 0x22]));
+
+    const full = extractMongoBsonBinary({
+      _bsontype: 'Binary',
+      buffer: backingView,
+      position: 99
+    });
+    expect(Buffer.isBuffer(full)).toBe(true);
+    expect(full).toEqual(Buffer.from([0x11, 0x22, 0x33, 0x44]));
+
+    const floatPosition = extractMongoBsonBinary({
+      _bsontype: 'Binary',
+      buffer: backingView,
+      position: 1.5
+    });
+    expect(Buffer.isBuffer(floatPosition)).toBe(true);
+    expect(floatPosition).toEqual(Buffer.from([0x11, 0x22, 0x33, 0x44]));
+
+    const existingBuffer = Buffer.from([0xaa, 0xbb]);
+    expect(extractMongoBsonBinary(existingBuffer)).toBe(existingBuffer);
+    expect(extractMongoBsonBinary('not-binary')).toBe('not-binary');
+    expect(extractMongoBsonBinary(null)).toBeNull();
   });
 
   it('routes fallbackMongo, rejects OceanBase DbSession, runs mongo transactions, and drops isolated database on close in createHybridOceanBaseMongoTestHarness', async () => {

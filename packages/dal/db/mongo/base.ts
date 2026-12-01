@@ -73,6 +73,29 @@ export const extractMongoProjectedNow = (doc: unknown): Date => {
   throw new Error('MongoDB projection did not return a valid Date for server $$NOW');
 };
 
+/** 将 MongoDB `.lean()` 返回的 BSON `Binary` 实例转为标准 Node.js `Buffer`（仅在 Mongo 仓储内部消解驱动类型）。 */
+export const extractMongoBsonBinary = (value: unknown): unknown => {
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    '_bsontype' in value &&
+    value._bsontype === 'Binary' &&
+    'buffer' in value &&
+    value.buffer instanceof Uint8Array
+  ) {
+    const rawLength =
+      'position' in value &&
+      typeof value.position === 'number' &&
+      Number.isInteger(value.position) &&
+      value.position >= 0 &&
+      value.position <= value.buffer.byteLength
+        ? value.position
+        : value.buffer.byteLength;
+    return Buffer.from(value.buffer.buffer, value.buffer.byteOffset, rawLength);
+  }
+  return value;
+};
+
 /** 通过 `hello: 1` 读取指定 Mongoose 连接所在 MongoDB 服务端权威时钟（`localTime`）。 */
 export const readMongoServerTime = async (connection: Connection): Promise<Date> => {
   const database = connection.db;

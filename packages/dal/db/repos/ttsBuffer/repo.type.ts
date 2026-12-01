@@ -1,7 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { PersistedDateSchema } from '../../parse';
+import { PersistedBinarySchema, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 /** TTS 音频缓存默认 TTL（24 小时，单位：秒）。 */
@@ -12,29 +12,13 @@ export const TTS_BUFFER_TTL_MS = TTS_BUFFER_TTL_SECONDS * 1000;
 export const DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT = 500;
 
 /**
- * 数据库无关的二进制音频载荷校验与归一化 Schema。
- * 接受 `Buffer` 或 `Uint8Array`，输出按精确 `byteOffset`/`byteLength` 视图构造的标准 Node.js `Buffer`，
- * 避免底层驱动子类原型泄露或共享 ArrayBuffer Slab 越界读取。
- */
-export const TTSBufferBinarySchema = z
-  .custom<Uint8Array>((val) => Buffer.isBuffer(val) || val instanceof Uint8Array, {
-    message: 'Expected Buffer or Uint8Array binary payload'
-  })
-  .transform((val): Buffer => {
-    if (Buffer.isBuffer(val) && Object.getPrototypeOf(val) === Buffer.prototype) {
-      return val;
-    }
-    return Buffer.from(val.buffer, val.byteOffset, val.byteLength);
-  });
-
-/**
  * TTSBuffer 读路径归一化基准 Schema（兼容历史缺失或 `null` 的 `createTime`，统一归一为 `undefined`）。
  */
 export const TTSBufferDomainReadSchema = z.object({
   _id: EntityIdSchema,
   bufferId: z.string().min(1),
   text: z.string().min(1),
-  buffer: TTSBufferBinarySchema,
+  buffer: PersistedBinarySchema,
   createTime: optionalNullToUndefined(PersistedDateSchema)
 });
 export type TTSBufferDomainDTO = z.infer<typeof TTSBufferDomainReadSchema>;
@@ -51,7 +35,7 @@ export const CreateTTSBufferWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   bufferId: z.string().min(1),
   text: z.string().min(1),
-  buffer: TTSBufferBinarySchema,
+  buffer: PersistedBinarySchema,
   createTime: PersistedDateSchema.optional()
 });
 export type CreateTTSBufferWriteInput = z.input<typeof CreateTTSBufferWriteSchema>;

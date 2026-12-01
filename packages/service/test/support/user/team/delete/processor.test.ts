@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   deleteDatasets: vi.fn(),
   deleteApps: vi.fn(),
   deleteEvaluations: vi.fn(),
+  deleteTeamImages: vi.fn(),
   deleteMany: vi.fn(),
   countApps: vi.fn(),
   countDatasets: vi.fn(),
@@ -34,8 +35,8 @@ vi.mock('@fastgpt/service/core/app/evaluation/delete', () => ({
   deleteEvaluationsByTeamId: mocks.deleteEvaluations
 }));
 
-vi.mock('@fastgpt/service/common/file/image/schema', () => ({
-  MongoImage: { deleteMany: mocks.deleteMany }
+vi.mock('@fastgpt/service/common/file/image/service', () => ({
+  imageService: { deleteImagesByTeam: mocks.deleteTeamImages }
 }));
 
 vi.mock('@fastgpt/service/core/app/schema', () => ({
@@ -104,6 +105,7 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.deleteDatasets.mockResolvedValue(undefined);
     mocks.deleteApps.mockResolvedValue(undefined);
     mocks.deleteEvaluations.mockResolvedValue(undefined);
+    mocks.deleteTeamImages.mockResolvedValue(0);
     mocks.deleteMany.mockResolvedValue(undefined);
     mocks.countApps.mockResolvedValue(1);
     mocks.countDatasets.mockResolvedValue(0);
@@ -116,6 +118,7 @@ describe('teamDeleteProcessor failure logging', () => {
       'Team resources are still being deleted'
     );
 
+    expect(mocks.deleteTeamImages).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.loggerInfo).toHaveBeenCalledWith('Team delete started', { teamId: 'team-1' });
     expect(mocks.loggerWarn).not.toHaveBeenCalled();
     expect(mocks.loggerError).not.toHaveBeenCalled();

@@ -40,7 +40,7 @@ vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
   }
 }));
 
-vi.mock('@fastgpt/service/common/file/image/schema', () => ({
+vi.mock('@fastgpt/service/core/dataset/image/schema', () => ({
   MongoDatasetImageSchema: {
     find: vi.fn(() => ({
       lean: vi.fn().mockResolvedValue([])

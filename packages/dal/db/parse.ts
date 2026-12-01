@@ -10,6 +10,22 @@ import type { DbLogger } from './types';
  */
 export const PersistedDateSchema = z.date();
 
+/**
+ * 数据库无关的持久化二进制载荷校验与归一化 Schema。
+ * 接受 `Buffer` 或 `Uint8Array`，输出按精确 `byteOffset`/`byteLength` 视图构造的标准 Node.js `Buffer`，
+ * 避免底层驱动子类原型泄露或共享 ArrayBuffer Slab 越界读取。
+ */
+export const PersistedBinarySchema = z
+  .custom<Uint8Array>((val) => Buffer.isBuffer(val) || val instanceof Uint8Array, {
+    message: 'Expected Buffer or Uint8Array binary payload'
+  })
+  .transform((val): Buffer => {
+    if (Buffer.isBuffer(val) && Object.getPrototypeOf(val) === Buffer.prototype) {
+      return val;
+    }
+    return Buffer.from(val.buffer, val.byteOffset, val.byteLength);
+  });
+
 const extractRecordId = (rawRow: unknown): string => {
   if (rawRow !== null && rawRow !== undefined && typeof rawRow === 'object') {
     const record = rawRow as Record<string, unknown>;
