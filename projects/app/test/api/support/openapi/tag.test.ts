@@ -380,7 +380,7 @@ describe('support/openapi/tag', () => {
       })
     ).toBeNull();
     const keyAfterRetry = await MongoOpenApi.findOne({ name: 'atomic delete key' }).lean();
-    expect(keyAfterRetry?.tagIds || []).toHaveLength(0);
+    expect(keyAfterRetry?.tagIds).toEqual([]);
   });
 
   it('keeps newly created tags at the front when legacy null-order tags coexist with explicit numeric orders', async () => {

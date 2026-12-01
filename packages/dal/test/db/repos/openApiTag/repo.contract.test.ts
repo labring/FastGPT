@@ -1020,10 +1020,18 @@ describe('OpenApiTagRepository MongoDB upgrade index sync, query plans & hybrid 
       const assertAggregateCursorUsesMemberIndex = async (
         agg: ReturnType<typeof model.aggregate>
       ) => {
-        const rawExplain = (await agg.explain('executionStats')) as {
-          stages?: Array<{ $cursor?: unknown }>;
-        };
-        const cursorExplain = rawExplain.stages?.[0]?.$cursor ?? rawExplain;
+        const rawExplain: unknown = await agg.explain('executionStats');
+        const firstStage: unknown =
+          typeof rawExplain === 'object' &&
+          rawExplain !== null &&
+          'stages' in rawExplain &&
+          Array.isArray(rawExplain.stages)
+            ? rawExplain.stages[0]
+            : undefined;
+        const cursorExplain: unknown =
+          typeof firstStage === 'object' && firstStage !== null && '$cursor' in firstStage
+            ? firstStage.$cursor
+            : rawExplain;
         const parsedExplain = MongoExplainStatsSchema.parse(cursorExplain);
         const stages = collectMongoWinningPlanStages(parsedExplain);
         expect(stages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
