@@ -2,7 +2,8 @@ import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import exportLogs from '@/pages/api/core/app/logs/exportLogs';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
-import { MongoAppLogKeys } from '@fastgpt/service/core/app/logs/logkeysSchema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
 import getLogKeys from '@/pages/api/core/app/logs/getLogKeys';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
@@ -1018,13 +1019,15 @@ describe('logs list API - errorFilter', () => {
   });
 
   it('normalizes old team columns on read and write while retaining explicit choices', async () => {
-    await MongoAppLogKeys.create({
-      teamId: testTeamId,
-      appId: testAppId,
-      logKeys: [
-        { key: 'user', enable: false },
-        { key: 'title', enable: true }
-      ]
+    await injectRepo(AppLogKeysRepoToken).upsert({
+      data: {
+        teamId: testTeamId,
+        appId: testAppId,
+        logKeys: [
+          { key: AppLogKeysEnum.USER, enable: false },
+          { key: AppLogKeysEnum.TITLE, enable: true }
+        ]
+      }
     });
     const res = await Call(getLogKeys, { auth: authUser, query: { appId: testAppId } });
     expect(res.code, String(res.error)).toBe(200);
@@ -1033,7 +1036,14 @@ describe('logs list API - errorFilter', () => {
       { key: 'authUser', enable: false },
       { key: 'title', enable: true }
     ]);
-    expect((await MongoAppLogKeys.findOne({ appId: testAppId }))?.logKeys).toHaveLength(2);
+    expect(
+      (
+        await injectRepo(AppLogKeysRepoToken).findByTeamAndApp({
+          teamId: testTeamId,
+          appId: testAppId
+        })
+      )?.logKeys
+    ).toHaveLength(2);
     const saved = await Call(updateLogKeys, {
       auth: authUser,
       headers: {},

@@ -1,4 +1,5 @@
 import type { MongoCollectionDefinition } from '../mongo/collection';
+import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
 import { appRecordMongoCollection } from './appRecord/mongo/schema';
 import { appRegistrationMongoCollection } from './appRegistration/mongo/schema';
 import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/table';
@@ -16,6 +17,7 @@ import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
 export const coreMongoCollections: readonly MongoCollectionDefinition<any>[] = [
+  appLogKeysMongoCollection,
   appRecordMongoCollection,
   appRegistrationMongoCollection,
   countLimitMongoCollection,
