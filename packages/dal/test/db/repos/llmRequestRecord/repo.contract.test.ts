@@ -17,6 +17,7 @@ import {
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  getMongoServerTime,
   isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
@@ -28,13 +29,6 @@ import {
   llmRequestRecordMongoCollection,
   type LLMRequestRecordMongoDoc
 } from '../../../../db/repos/llmRequestRecord/mongo/schema';
-
-const getMongoServerNow = async (db: {
-  command: (cmd: Record<string, unknown>) => Promise<Record<string, unknown>>;
-}): Promise<Date> => {
-  const result = await db.command({ hello: 1 });
-  return result.localTime instanceof Date ? result.localTime : new Date();
-};
 
 const createFutureExpiredTime = (baseTime: Date = new Date(), offsetHours = 24): Date =>
   new Date(baseTime.getTime() + offsetHours * 3600_000);
@@ -526,7 +520,7 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
       const mainDb = harness.client.connection.db!;
       const repo = injectRepo(LLMRequestRecordRepoToken);
       const teamId = createEntityId();
-      const expiredAt = createFutureExpiredTime(await getMongoServerNow(logDb));
+      const expiredAt = createFutureExpiredTime(await getMongoServerTime(harness.logClient!));
 
       await repo.create({
         data: {
@@ -662,7 +656,7 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
 
       const legacyId = createEntityId();
       const legacyTeamId = createEntityId();
-      const dbNow = await getMongoServerNow(logDb);
+      const dbNow = await getMongoServerTime(logClient);
       const legacyCreatedAt = new Date(dbNow.getTime());
       await collection.insertOne({
         _id: new Types.ObjectId(legacyId),
