@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Box, Flex } from '@chakra-ui/react';
+import { Box, Button, Flex } from '@chakra-ui/react';
 import { useRouter } from 'next/router';
 import AccountContainer from '@/pageComponents/account/AccountContainer';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -7,11 +7,15 @@ import { accountPageRootStyles, accountTitleTextStyles } from '@/pageComponents/
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useToast } from '@fastgpt/web/hooks/useToast';
+import Badge from '@/components/Badge';
 import ModelTable from '@/components/core/ai/ModelTable';
 import ModelManagementContainer, {
   type ModelTabType
 } from '@/pageComponents/model/ModelManagementContainer';
-import ReplaceInvalidModelsModal from '@/pageComponents/model/ReplaceInvalidModelsModal';
+import ReplaceModelsModal, {
+  loadModelReferenceStatus
+} from '@/pageComponents/model/ReplaceModelsModal';
+import { useModelQuery } from '@/web/core/ai/model/useModelQuery';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 
 const ModelProvider = () => {
@@ -28,7 +32,30 @@ const ModelProvider = () => {
     userInfo?.team?.permission?.isOwner ||
     userInfo?.team?.role === TeamMemberRoleEnum.owner
   );
-  const [replaceModalOpen, setReplaceModalOpen] = useState(false);
+  const teamId = userInfo?.team?.teamId;
+  const [replaceSession, setReplaceSession] = useState<{ teamId: string }>();
+  const [modelRefreshKey, setModelRefreshKey] = useState(0);
+  const { data: referenceStatus } = useModelQuery({
+    enabled: Boolean(initd && feConfigs.isPlus && isTeamOwner && teamId),
+    observeCatalog: false,
+    queryKey: `model-reference-badges:${modelRefreshKey}`,
+    read: loadModelReferenceStatus
+  });
+  const closeReplaceModal = () =>
+    setReplaceSession((current) => (current === replaceSession ? undefined : current));
+  const replaceAction =
+    isTeamOwner && teamId ? (
+      <Badge isDot dotSize="8px" count={referenceStatus?.hasAnyBadge ? 1 : 0}>
+        <Button
+          variant="whiteBase"
+          h="36px"
+          whiteSpace="nowrap"
+          onClick={() => setReplaceSession({ teamId })}
+        >
+          {t('config_model:replace_entry')}
+        </Button>
+      </Badge>
+    ) : undefined;
 
   const modelTabList = useMemo<{ label: string; value: ModelTabType }[]>(
     () => [
@@ -63,6 +90,10 @@ const ModelProvider = () => {
     if (!initd || feConfigs.isPlus) return;
     void router.replace('/account/info');
   }, [feConfigs.isPlus, initd, router]);
+
+  if (replaceSession && replaceSession.teamId !== teamId) {
+    setReplaceSession(undefined);
+  }
 
   if (!initd || !feConfigs.isPlus) {
     return <AccountContainer isLoading>{null}</AccountContainer>;
@@ -102,27 +133,33 @@ const ModelProvider = () => {
               renderCustomTab={(tab, TabNode) =>
                 tab === 'active_model' ? (
                   <ModelTable
+                    key={modelRefreshKey}
                     permissionConfig
                     contentPx={6}
                     Tab={TabNode}
-                    onReplaceInvalidModels={
-                      isTeamOwner ? () => setReplaceModalOpen(true) : undefined
-                    }
+                    actions={replaceAction}
                   />
                 ) : null
               }
             />
           ) : (
             <ModelTable
+              key={modelRefreshKey}
               permissionConfig
               contentPx={6}
-              onReplaceInvalidModels={isTeamOwner ? () => setReplaceModalOpen(true) : undefined}
+              actions={replaceAction}
             />
           )}
         </Flex>
       </Flex>
-      {isTeamOwner && replaceModalOpen && (
-        <ReplaceInvalidModelsModal onClose={() => setReplaceModalOpen(false)} />
+      {isTeamOwner && replaceSession && replaceSession.teamId === teamId && (
+        <ReplaceModelsModal
+          onClose={closeReplaceModal}
+          onSubmitted={() => {
+            closeReplaceModal();
+            setModelRefreshKey((current) => current + 1);
+          }}
+        />
       )}
     </AccountContainer>
   );
