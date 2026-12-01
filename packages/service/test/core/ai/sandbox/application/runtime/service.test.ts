@@ -24,6 +24,7 @@ import { buildVolumeConfig } from '@fastgpt/service/core/ai/sandbox/infrastructu
 const mocks = vi.hoisted(() => ({
   source: vi.fn(),
   active: vi.fn(),
+  ensureVolume: vi.fn(),
   volume: vi.fn(),
   deleteVolume: vi.fn(),
   runtimeConfig: vi.fn(),
@@ -60,12 +61,15 @@ vi.mock(
     ...(await importOriginal<
       typeof import('@fastgpt/service/core/ai/sandbox/infrastructure/volume/service')
     >()),
+    ensureSessionVolume: mocks.ensureVolume,
     getSessionVolumeConfig: mocks.volume,
     deleteSessionVolume: mocks.deleteVolume
   })
 );
-vi.mock('@fastgpt/service/core/ai/sandbox/config', () => ({
-  getAgentSandboxCommonConfig: () => ({ maxEditDebug: 100, maxPerTeam: 1 })
+vi.mock('@fastgpt/service/core/ai/sandbox/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/ai/sandbox/config')>()),
+  getAgentSandboxCommonConfig: () => ({ maxEditDebug: 100, maxPerTeam: 1 }),
+  isAgentSandboxDynamicPvcResizeEnabled: () => false
 }));
 vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({
   buildSandboxArchiveObjectKey: (sandboxId: string, generation: string) =>
@@ -243,6 +247,10 @@ beforeEach(async () => {
       leaseDepth--;
     }
   });
+  mocks.ensureVolume.mockImplementation(async (claimName) => {
+    events.push(`volume:${claimName}`);
+    return claimName;
+  });
   mocks.volume.mockImplementation(async (claimName) => {
     events.push(`volume:${claimName}`);
     return buildVolumeConfig(claimName);
@@ -393,7 +401,9 @@ describe('ensureSandboxRuntime', () => {
     });
     const recreated = await ensureSandboxRuntime({ query });
     expect(recreated.resource.status).toBe('running');
-    expect(mocks.volume).toHaveBeenCalledWith(expect.any(String));
+    expect(mocks.ensureVolume).toHaveBeenCalledWith(expect.any(String), {
+      storageSize: '1Gi'
+    });
 
     // 若 v2 记录处于 deleting 且无 migration succeeded 状态，同样不阻断新建
     await MongoSandboxInstance.deleteMany({ teamId });

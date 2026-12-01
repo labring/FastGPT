@@ -1,15 +1,28 @@
+import { Mongoose, Schema } from 'mongoose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import z from 'zod';
+import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
+import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { OceanBaseRepositoryBase } from '@fastgpt/dal/db/oceanbase/base';
 import {
   closeDbRuntime,
   configureDbRuntime,
   getConfiguredDbRuntime,
+  getDbRuntime,
   type DbRuntime
 } from '@fastgpt/dal/db/runtime';
-import { createContractBackends, createMockOceanBaseKysely } from '@fastgpt/dal/db/testing';
+import {
+  MongoExplainStatsSchema,
+  collectMongoExplainStages,
+  collectMongoWinningPlanStages,
+  createContractBackends,
+  createHybridOceanBaseMongoTestHarness,
+  createMockOceanBaseKysely,
+  createMongoTestHarness
+} from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 
@@ -406,5 +419,357 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
       }
     });
     expect(dualBackends.map((entry) => entry.name)).toEqual(['mongo', 'oceanbase']);
+  });
+
+  it('extracts stages from classic winningPlan, SBE winningPlan.queryPlan, and Mongo 8 EXPRESS_IXSCAN', () => {
+    const classicExplain = MongoExplainStatsSchema.parse({
+      queryPlanner: {
+        winningPlan: {
+          stage: 'LIMIT',
+          limitAmount: 500,
+          inputStage: {
+            stage: 'FETCH',
+            inputStage: {
+              stage: 'IXSCAN',
+              indexName: 'createTime_1'
+            }
+          }
+        }
+      },
+      executionStats: {
+        nReturned: 500,
+        totalKeysExamined: 500,
+        totalDocsExamined: 500,
+        executionStages: { stage: 'LIMIT' }
+      }
+    });
+    expect(collectMongoWinningPlanStages(classicExplain)).toEqual([
+      { stage: 'LIMIT' },
+      { stage: 'FETCH' },
+      { stage: 'IXSCAN', indexName: 'createTime_1' }
+    ]);
+    expect(classicExplain.executionStats).toEqual({
+      nReturned: 500,
+      totalKeysExamined: 500,
+      totalDocsExamined: 500
+    });
+
+    const sbeNoSortExplain = MongoExplainStatsSchema.parse({
+      queryPlanner: {
+        winningPlan: {
+          queryPlan: {
+            stage: 'LIMIT',
+            limitAmount: 1,
+            inputStage: {
+              stage: 'FETCH',
+              inputStage: {
+                stage: 'IXSCAN',
+                indexName: 'fg_buffer_tts_key_create_time'
+              }
+            }
+          },
+          slotBasedPlan: {
+            stages: '[2] ixseek s4 s5 none s1 none none [id] @"..."'
+          }
+        }
+      },
+      executionStats: {
+        nReturned: 1,
+        totalKeysExamined: 1,
+        totalDocsExamined: 1
+      }
+    });
+    expect(collectMongoWinningPlanStages(sbeNoSortExplain)).toEqual([
+      { stage: 'LIMIT' },
+      { stage: 'FETCH' },
+      { stage: 'IXSCAN', indexName: 'fg_buffer_tts_key_create_time' }
+    ]);
+
+    const sbeWithSortExplain = MongoExplainStatsSchema.parse({
+      queryPlanner: {
+        winningPlan: {
+          queryPlan: {
+            stage: 'SORT',
+            inputStage: {
+              stage: 'IXSCAN',
+              indexName: 'bufferId_1'
+            }
+          },
+          slotBasedPlan: { stages: '[1] sort ...' }
+        }
+      },
+      executionStats: {
+        nReturned: 1,
+        totalKeysExamined: 2000,
+        totalDocsExamined: 2000
+      }
+    });
+    expect(collectMongoWinningPlanStages(sbeWithSortExplain)).toEqual([
+      { stage: 'SORT' },
+      { stage: 'IXSCAN', indexName: 'bufferId_1' }
+    ]);
+
+    const expressRootExplain = MongoExplainStatsSchema.parse({
+      queryPlanner: {
+        winningPlan: {
+          isCached: false,
+          stage: 'EXPRESS_IXSCAN',
+          indexName: '_id_'
+        }
+      },
+      executionStats: {
+        nReturned: 1,
+        totalKeysExamined: 1,
+        totalDocsExamined: 1
+      }
+    });
+    expect(collectMongoWinningPlanStages(expressRootExplain)).toEqual([
+      { stage: 'EXPRESS_IXSCAN', indexName: '_id_' }
+    ]);
+
+    const expressNestedExplain = MongoExplainStatsSchema.parse({
+      queryPlanner: {
+        winningPlan: {
+          stage: 'PROJECTION_SIMPLE',
+          inputStage: {
+            stage: 'EXPRESS_IXSCAN',
+            indexName: 'fg_demo_unique_key'
+          }
+        }
+      },
+      executionStats: {
+        nReturned: 1,
+        totalKeysExamined: 1,
+        totalDocsExamined: 1
+      }
+    });
+    expect(collectMongoWinningPlanStages(expressNestedExplain)).toEqual([
+      { stage: 'PROJECTION_SIMPLE' },
+      { stage: 'EXPRESS_IXSCAN', indexName: 'fg_demo_unique_key' }
+    ]);
+
+    expect(collectMongoExplainStages(null)).toEqual([]);
+    expect(
+      collectMongoExplainStages({
+        stage: 'SHARD_MERGE',
+        shards: [
+          {
+            shardName: 'rs0',
+            winningPlan: {
+              queryPlan: { stage: 'EXPRESS_IXSCAN', indexName: 'fg_sharded_idx' }
+            }
+          }
+        ]
+      })
+    ).toEqual([{ stage: 'SHARD_MERGE' }, { stage: 'EXPRESS_IXSCAN', indexName: 'fg_sharded_idx' }]);
+  });
+
+  it('routes fallbackMongo, rejects OceanBase DbSession, runs mongo transactions, and drops isolated database on close in createHybridOceanBaseMongoTestHarness', async () => {
+    const HybridMongoReadSchema = z.object({ _id: EntityIdSchema, name: z.string() });
+    const hybridCollection = defineMongoCollection<{ name: string }>({
+      name: 'demo_hybrid_items',
+      datasource: 'main',
+      schema: new Schema({ name: { type: String, required: true } }, { versionKey: false })
+    });
+
+    class DemoHybridMongoRepo extends MongoRepositoryBase<
+      { name: string },
+      typeof HybridMongoReadSchema
+    > {
+      constructor(runtime?: DbRuntime) {
+        super({
+          collection: hybridCollection,
+          readSchema: HybridMongoReadSchema,
+          runtime
+        });
+      }
+
+      async create({ name, tx }: { name: string; tx?: DbSession }) {
+        const [doc] = await this.model.create([{ name }], this.txOpts(tx));
+        return this.parseRow(doc.toObject());
+      }
+
+      async findById({ id, tx }: { id: string; tx?: DbSession }) {
+        const doc = await this.model
+          .findOne({ _id: this.oid(id) }, { _id: 1, name: 1 }, this.txOpts(tx))
+          .lean();
+        return this.parseNullable(doc);
+      }
+    }
+
+    const mongoOnlyToken = defineRepoToken('HybridFallbackMongoDemoRepo', {
+      mongo: (runtime) => new DemoHybridMongoRepo(runtime)
+    });
+    const dualToken = defineRepoToken('HybridDualEngineDemoRepo', {
+      mongo: () => ({ engine: () => 'mongo' }),
+      oceanbase: () => ({ engine: () => 'oceanbase' })
+    });
+
+    const externalUri = process.env.FASTGPT_TEST_MONGODB_URI?.trim() ?? '';
+    const harness = await createHybridOceanBaseMongoTestHarness({
+      collections: [hybridCollection]
+    });
+    const isolatedDbName = harness.client.connection.name;
+    let closed = false;
+
+    try {
+      // 1. 主运行时切至 oceanbase，伴生 fallbackMongo 就绪且仅承接 Mongo 专用仓储。
+      expect(getDbRuntime().dialect).toBe('oceanbase');
+      expect(getDbRuntime('mongo').dialect).toBe('mongo');
+      expect(injectRepo(dualToken).engine()).toBe('oceanbase');
+      expect(harness.getModel(hybridCollection).collection.name).toBe('demo_hybrid_items');
+
+      const repo = injectRepo(mongoOnlyToken);
+      const created = await repo.create({ name: 'direct-write' });
+      expect(await repo.findById({ id: created._id })).toEqual(created);
+
+      // 2. 向伴生 Mongo 仓储传入 OceanBase DbSession 必须 fail-closed 拒绝。
+      const { session: obSession } = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: {}
+      });
+      await expect(repo.create({ name: 'wrong-dialect', tx: obSession })).rejects.toThrow(
+        /DbSession dialect mismatch/
+      );
+
+      // 3. 显式 { dialect: 'mongo' } 事务支持提交与回滚；默认主方言事务保持 fail-closed。
+      await expect(runInTransaction(async () => 'noop')).rejects.toThrow(DbConfigurationError);
+
+      const committedHooks: string[] = [];
+      const committed = await runInTransaction(
+        async (tx) => {
+          expect(tx.dialect).toBe('mongo');
+          const row = await repo.create({ name: 'tx-committed', tx });
+          tx.afterCommit(() => {
+            committedHooks.push(row._id);
+          });
+          return row;
+        },
+        { dialect: 'mongo' }
+      );
+      expect(committedHooks).toEqual([committed._id]);
+      expect(await repo.findById({ id: committed._id })).toEqual(committed);
+
+      let rolledBackId: string | undefined;
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            const row = await repo.create({ name: 'tx-aborted', tx });
+            rolledBackId = row._id;
+            throw new Error('simulated hybrid mongo rollback');
+          },
+          { dialect: 'mongo' }
+        )
+      ).rejects.toThrow('simulated hybrid mongo rollback');
+      expect(rolledBackId).toBeDefined();
+      if (rolledBackId !== undefined) {
+        expect(await repo.findById({ id: rolledBackId })).toBeNull();
+      }
+
+      if (externalUri.length > 0) {
+        const beforeList = await harness.client.connection.db
+          ?.admin()
+          .listDatabases({ nameOnly: true });
+        expect(beforeList?.databases.some((db) => db.name === isolatedDbName)).toBe(true);
+      }
+
+      // 4. close() 清理混合 DbRuntime 并在外置 URI 模式下删除隔离库，不残留僵尸库。
+      await harness.close();
+      closed = true;
+
+      expect(getConfiguredDbRuntime()).toBeUndefined();
+      expect(getConfiguredDbRuntime('mongo')).toBeUndefined();
+      expect(harness.client.connection.readyState).toBe(0);
+
+      if (externalUri.length > 0) {
+        const inspector = new Mongoose();
+        await inspector.connect(externalUri);
+        try {
+          const afterList = await inspector.connection.db
+            ?.admin()
+            .listDatabases({ nameOnly: true });
+          expect(afterList?.databases.some((db) => db.name === isolatedDbName)).toBe(false);
+        } finally {
+          await inspector.disconnect();
+        }
+      }
+    } finally {
+      if (!closed) {
+        await harness.close();
+      }
+    }
+  });
+
+  it('isolates getModel and repeated close calls across sequential hybrid and mongo harnesses', async () => {
+    const IsoReadSchema = z.object({ _id: EntityIdSchema, label: z.string() });
+    const isoCollection = defineMongoCollection<{ label: string }>({
+      name: 'demo_harness_isolation_items',
+      datasource: 'main',
+      schema: new Schema({ label: { type: String, required: true } }, { versionKey: false })
+    });
+
+    class DemoIsoRepo extends MongoRepositoryBase<{ label: string }, typeof IsoReadSchema> {
+      constructor(runtime?: DbRuntime) {
+        super({ collection: isoCollection, readSchema: IsoReadSchema, runtime });
+      }
+
+      async create({ label }: { label: string }) {
+        const [doc] = await this.model.create([{ label }]);
+        return this.parseRow(doc.toObject());
+      }
+    }
+
+    const isoToken = defineRepoToken('DemoHarnessIsolationRepo', {
+      mongo: (runtime) => new DemoIsoRepo(runtime)
+    });
+
+    // 1. 混合沙盒 A 关闭后新建混合沙盒 B：再次调用 A.getModel() 与 A.close() 不得返回 B 的模型或关闭 B 的运行时。
+    const hybridA = await createHybridOceanBaseMongoTestHarness({
+      collections: [isoCollection]
+    });
+    await hybridA.close();
+
+    const hybridB = await createHybridOceanBaseMongoTestHarness({
+      collections: [isoCollection]
+    });
+    try {
+      const runtimeB = getDbRuntime();
+      const mongoRuntimeB = getDbRuntime('mongo');
+
+      expect(() => hybridA.getModel(isoCollection)).toThrow(DbConfigurationError);
+      await hybridA.close();
+
+      expect(getConfiguredDbRuntime()).toBe(runtimeB);
+      expect(getConfiguredDbRuntime('mongo')).toBe(mongoRuntimeB);
+      expect(hybridB.getModel(isoCollection).db).toBe(hybridB.client.connection);
+
+      const createdInB = await injectRepo(isoToken).create({ label: 'still-alive-in-b' });
+      expect(createdInB.label).toBe('still-alive-in-b');
+    } finally {
+      await hybridB.close();
+    }
+
+    // 2. 纯 Mongo 沙盒 A 未显式关闭即创建沙盒 B：事后关闭 A 仅释放 A 自身连接，不影响 B 的运行时与查询。
+    const mongoA = await createMongoTestHarness({
+      collections: [isoCollection]
+    });
+    const mongoB = await createMongoTestHarness({
+      collections: [isoCollection]
+    });
+    try {
+      const runtimeMongoB = getDbRuntime();
+
+      expect(() => mongoA.getModel(isoCollection)).toThrow(DbConfigurationError);
+      await mongoA.close();
+
+      expect(getConfiguredDbRuntime()).toBe(runtimeMongoB);
+      expect(mongoB.getModel(isoCollection).db).toBe(mongoB.client.connection);
+      const createdInMongoB = await injectRepo(isoToken).create({ label: 'mongo-b-alive' });
+      expect(createdInMongoB.label).toBe('mongo-b-alive');
+    } finally {
+      await mongoA.close();
+      await mongoB.close();
+    }
   });
 });

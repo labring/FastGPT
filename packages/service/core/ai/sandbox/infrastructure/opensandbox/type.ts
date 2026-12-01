@@ -5,17 +5,10 @@ import type {
   SandboxId,
   Volume
 } from '@alibaba-group/opensandbox';
+import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { SandboxResourceLimitsType } from '../../type';
 
-export type SandboxState =
-  | 'UnExist'
-  | 'Running'
-  | 'Creating'
-  | 'Starting'
-  | 'Stopping'
-  | 'Stopped'
-  | 'Deleting'
-  | 'Error';
+export type SandboxState = 'UnExist' | 'Running' | 'Starting' | 'Stopped' | 'Deleting' | 'Error';
 
 export type SandboxStatus = {
   state: SandboxState;
@@ -109,6 +102,7 @@ export type FileInfo = Omit<SdkFileInfo, 'type'> & {
 export type OpenSandboxConnectionConfig = {
   sessionId: string;
   remoteSandboxId?: SandboxId;
+  sourceType?: ChatSourceTypeEnum;
   baseUrl: string;
   apiKey?: string;
   useServerProxy?: boolean;

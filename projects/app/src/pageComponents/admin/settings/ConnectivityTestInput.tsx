@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { Box, Button, HStack, Input, Tag, Text, type InputProps } from '@chakra-ui/react';
+import { Box, HStack, Input, type InputProps } from '@chakra-ui/react';
 import { POST } from '@/web/common/api/request';
 import {
   isCredentialProbeService,
@@ -8,6 +8,7 @@ import {
   type ProbeConnectionResponse
 } from '@fastgpt/global/openapi/admin/system/instanceConfig/probe';
 import AdminReadonlyInput from './AdminReadonlyInput';
+import { AdminTestActionButton, AdminTestResultBadge } from './AdminTestActionBar';
 
 export type ConnectivityTestInputProps = Omit<InputProps, 'value' | 'onChange'> & {
   value?: string;
@@ -166,53 +167,38 @@ function ConnectivityTestInput(
     <AdminReadonlyInput value={effectiveUrl} placeholder={resolvedPlaceholder} isTruncate />
   );
   const button = (
-    <Button
-      colorScheme={'blue'}
+    <AdminTestActionButton
+      label={resolvedButtonText}
       variant={buttonVariant}
-      flexShrink={0}
-      px={5}
       isLoading={isTesting}
       isDisabled={!effectiveUrl.trim() || isDisabled}
       onClick={handleTest}
-    >
-      {resolvedButtonText}
-    </Button>
+    />
   );
-  const resultContent = result && (
-    <HStack spacing={2} alignItems={'center'}>
-      {result.connected ? (
-        <>
-          <Tag
-            size={'sm'}
-            colorScheme={
-              result.status === undefined || (result.status >= 200 && result.status < 400)
-                ? 'green'
-                : 'orange'
-            }
-            variant={'subtle'}
-          >
-            {result.status === undefined || (result.status >= 200 && result.status < 400)
-              ? t('admin:probe_connected')
-              : t('admin:probe_warning')}
-            {result.status !== undefined &&
-              ` (${result.status}${result.statusText ? ` ${result.statusText}` : ''})`}
-          </Tag>
-          <Text fontSize={'xs'} color={'myGray.500'}>
-            {t('admin:probe_latency')}: {result.responseTimeMs}ms
-          </Text>
-        </>
-      ) : (
-        <>
-          <Tag size={'sm'} colorScheme={'red'} variant={'subtle'}>
-            {t('admin:probe_failed')}
-          </Tag>
-          <Text fontSize={'xs'} color={'red.500'}>
-            {result.errorCode ? getProbeErrorText(result) : result.error}
-          </Text>
-        </>
-      )}
-    </HStack>
-  );
+  const resultContent = (() => {
+    if (!result) return undefined;
+    if (!result.connected) {
+      return (
+        <AdminTestResultBadge
+          status={'error'}
+          label={t('admin:probe_failed')}
+          detail={result.errorCode ? getProbeErrorText(result) : result.error}
+        />
+      );
+    }
+    const isOk = result.status === undefined || (result.status >= 200 && result.status < 400);
+    const statusSuffix =
+      result.status !== undefined
+        ? ` (${result.status}${result.statusText ? ` ${result.statusText}` : ''})`
+        : '';
+    return (
+      <AdminTestResultBadge
+        status={isOk ? 'success' : 'warning'}
+        label={`${isOk ? t('admin:probe_connected') : t('admin:probe_warning')}${statusSuffix}`}
+        detail={`${t('admin:probe_latency')}: ${result.responseTimeMs}ms`}
+      />
+    );
+  })();
 
   if (renderLayout) return <>{renderLayout({ input, button, result: resultContent })}</>;
 

@@ -51,7 +51,7 @@ import {
   type SandboxResourceDoc
 } from '../../infrastructure/instance/repository';
 import { getLogger, LogCategories } from '../../../../../common/logger';
-import { getAgentSandboxDiskBytes } from '../../config';
+import { getSkillPackageMaxBytes } from '../../config';
 import type { SandboxStatusItemType } from '@fastgpt/global/core/chat/type';
 import { assertSandboxAvailable } from '../availability';
 import {
@@ -132,6 +132,7 @@ export async function getSkillEditRuntimeContext(params: {
   };
 
   const { image: runtimeImage, createConfig } = getOpenSandboxRuntimeConfig({
+    sourceType: ChatSourceTypeEnum.skillEdit,
     createConfig: {
       metadata: runtimeMetadata
     }
@@ -427,7 +428,7 @@ export async function packageAndUploadSkillTarZstInSandbox(params: {
   instanceId?: string;
   signal?: AbortSignal;
 }): Promise<{ storageInfo: SkillStorageInfo; runtimeSkills: RuntimeSkillMetadataType[] }> {
-  const maxBytes = getAgentSandboxDiskBytes();
+  const maxBytes = getSkillPackageMaxBytes();
   let sandbox: OpenSandboxClient | null = null;
   let stream: Readable | null = null;
 
@@ -594,7 +595,7 @@ export async function streamSkillEditWorkspaceZip(params: {
   createArchive: () => SkillExportZipArchive;
   onHeadersReady: () => void;
 }): Promise<void> {
-  const maxTotalBytes = getAgentSandboxDiskBytes();
+  const maxTotalBytes = getSkillPackageMaxBytes();
   const sessionId = getEditDebugSandboxId(params.skillId);
 
   await withAgentSandboxLease({

@@ -14,6 +14,33 @@ type AdminNumberInputProps = Omit<NumberInputProps, 'value' | 'onChange'> & {
   onChange: (value: number) => void;
 };
 
+/** 失焦时解析并归一化数值草稿：空串或非法值回落 `fallbackValue`，其余按 `[min, max]` 与 `precision` 裁剪取整。 */
+export const resolveAdminNumberOnBlur = ({
+  draft,
+  fallbackValue,
+  min,
+  max,
+  precision
+}: {
+  draft: string;
+  fallbackValue: number;
+  min?: number;
+  max?: number;
+  precision?: number;
+}): number => {
+  const current = draft.trim();
+  const parsed = current === '' ? Number.NaN : Number(current);
+  if (!Number.isFinite(parsed)) return fallbackValue;
+  const clamp = (num: number) => {
+    const lo = typeof min === 'number' ? Math.max(min, num) : num;
+    return typeof max === 'number' ? Math.min(max, lo) : lo;
+  };
+  const clamped = clamp(parsed);
+  return typeof precision === 'number' && Number.isInteger(precision) && precision >= 0
+    ? clamp(Number(clamped.toFixed(precision)) || 0)
+    : clamped;
+};
+
 /**
  * 管理端受控数值输入框：编辑期间保留字符串草稿，支持顺畅输入小数（如 0.5）、0 与退格清空；
  * 非编辑态直接映射外部受控值，失焦时若草稿为空或非法则回落到 fallbackValue。
@@ -24,6 +51,7 @@ const AdminNumberInput = ({
   onChange,
   min,
   max,
+  precision,
   ...rest
 }: AdminNumberInputProps) => {
   const resolvedValue = typeof value === 'number' && Number.isFinite(value) ? value : fallbackValue;
@@ -35,6 +63,7 @@ const AdminNumberInput = ({
       variant={'whiteOutline'}
       min={min}
       max={max}
+      precision={precision}
       clampValueOnBlur={false}
       {...rest}
       value={displayValue}
@@ -46,16 +75,9 @@ const AdminNumberInput = ({
       }}
       onBlur={() => {
         if (draft === null) return;
-        const current = draft.trim();
+        const current = draft;
         setDraft(null);
-        const parsed = current === '' ? Number.NaN : Number(current);
-        if (!Number.isFinite(parsed)) {
-          onChange(fallbackValue);
-          return;
-        }
-        const clampedMin = typeof min === 'number' ? Math.max(min, parsed) : parsed;
-        const clamped = typeof max === 'number' ? Math.min(max, clampedMin) : clampedMin;
-        onChange(clamped);
+        onChange(resolveAdminNumberOnBlur({ draft: current, fallbackValue, min, max, precision }));
       }}
     >
       <NumberInputField />

@@ -83,6 +83,39 @@ describe('sandboxShellTool', () => {
     });
   });
 
+  it('probes filesystem statvfs under kubernetes dynamic PVC resize and still runs direct bash without prlimit', async () => {
+    getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'kubernetes';
+    getTestInstanceConfig().subservice.agentSandbox.opensandbox.enableDynamicPvcResize = true;
+    const MIB = 1024 * 1024;
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            totalBytes: 990 * MIB,
+            usedBytes: 100 * MIB,
+            availableBytes: 850 * MIB
+          }),
+          { status: 200 }
+        )
+    );
+    globalThis.fetch = fetchMock;
+
+    const sandbox = createSandboxInstance({ withDiskProbe: true, id: 'sbx-k8s-dyn-shell' });
+    sandbox.opensandbox.workspaceClaimName = 'fastgpt-session-shell-0';
+
+    const result = await sandboxShellTool.execute({
+      sandboxInstance: sandbox,
+      params: { command: 'echo k8s-dyn' }
+    });
+
+    expect(result.response).toBe('out');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:1319/filesystem-usage',
+      expect.objectContaining({ method: 'GET' })
+    );
+    expect(sandbox.exec).toHaveBeenCalledWith(`exec /bin/bash -c 'echo k8s-dyn' 2>&1`);
+  });
+
   it('does not block foreground exit when background child inherits file-backed stdout/stderr and preserves truncation notices', async () => {
     const sandbox = createSandboxInstance();
 
@@ -366,6 +399,36 @@ describe('sandboxShellTool', () => {
     });
 
     expect(result.response).toBe('out\nerr\n\nCommand exited with code 2');
+  });
+
+  it('surfaces null exitCode failures and timeout diagnostics instead of hiding them as exit 0', async () => {
+    const sandbox = createSandboxInstance();
+    sandbox.exec.mockResolvedValueOnce({
+      stdout: '',
+      stderr: 'CommandExecError: fork/exec /bin/bash: no such file or directory',
+      exitCode: null
+    });
+
+    const nullExitRes = await sandboxShellTool.execute({
+      sandboxInstance: sandbox,
+      params: { command: 'broken-exec' }
+    });
+    expect(nullExitRes.response).toBe(
+      'CommandExecError: fork/exec /bin/bash: no such file or directory\n\nCommand failed without an exit code'
+    );
+
+    sandbox.exec.mockResolvedValueOnce({
+      stdout: 'partial output',
+      stderr: 'CommandTimeout: command timed out after 5s: signal: killed',
+      exitCode: -1
+    });
+    const timeoutRes = await sandboxShellTool.execute({
+      sandboxInstance: sandbox,
+      params: { command: 'sleep 30', timeout: 5 }
+    });
+    expect(timeoutRes.response).toBe(
+      'partial output\nCommandTimeout: command timed out after 5s: signal: killed\n\nCommand exited with code -1'
+    );
   });
 
   it('keeps the tail of long output and suggests redirecting to a file', async () => {

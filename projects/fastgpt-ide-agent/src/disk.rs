@@ -32,6 +32,14 @@ pub struct DiskQuotaExceeded {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FilesystemUsage {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub used_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DiskUsageSnapshot {
     pub used_bytes: u64,
     pub limit_bytes: Option<u64>,
@@ -105,6 +113,35 @@ pub fn disk_soft_limit_bytes() -> Option<u64> {
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .filter(|value| *value > 0)
+}
+
+/// 通过 O(1) `statvfs` 查询挂载点所在文件系统的真实容量与非特权用户可用空间（用于 K8s PVC 动态扩容水位判断与生效确认）。
+#[cfg(unix)]
+pub fn measure_filesystem_usage(root: &Path) -> io::Result<FilesystemUsage> {
+    let stat = rustix::fs::statvfs(root)?;
+    let block_size = if stat.f_frsize > 0 {
+        stat.f_frsize
+    } else {
+        stat.f_bsize
+    };
+    let total_bytes = stat.f_blocks.saturating_mul(block_size);
+    let free_bytes = stat.f_bfree.saturating_mul(block_size);
+    let available_bytes = stat.f_bavail.saturating_mul(block_size);
+    let used_bytes = total_bytes.saturating_sub(free_bytes);
+
+    Ok(FilesystemUsage {
+        total_bytes,
+        available_bytes,
+        used_bytes,
+    })
+}
+
+#[cfg(not(unix))]
+pub fn measure_filesystem_usage(_root: &Path) -> io::Result<FilesystemUsage> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "filesystem statvfs is only supported on Unix",
+    ))
 }
 
 /// 递归统计单个挂载卷根目录的实际占盘字节数（`lstat` 不跟随软链，Unix 下按 `blocks * 512` 计量并对硬链接去重）。
@@ -215,24 +252,11 @@ pub async fn check_workspace_writable_with_limit(
     check_writable_at(get_home_root().to_path_buf(), &DISK_USAGE_CACHE, limit).await
 }
 
-/// `GET /disk-usage`（1319 HTTP，受 `x-fastgpt-agent-token` 保护），支持 `?refresh=1`。
-pub async fn disk_usage_handler(Query(query): Query<DiskUsageQuery>) -> Response<Body> {
-    let limit = disk_soft_limit_bytes();
-    let refresh = matches!(query.refresh.as_deref(), Some("1" | "true"));
-    match measure_cached_usage(
-        get_home_root().to_path_buf(),
-        &DISK_USAGE_CACHE,
-        limit,
-        refresh,
-    )
-    .await
-    .and_then(|used_bytes| {
-        serde_json::to_string(&DiskUsageSnapshot {
-            used_bytes,
-            limit_bytes: limit,
-        })
-        .map_err(io::Error::other)
-    }) {
+fn json_no_store_response<T: Serialize>(
+    result: io::Result<T>,
+    error_prefix: &str,
+) -> Response<Body> {
+    match result.and_then(|value| serde_json::to_string(&value).map_err(io::Error::other)) {
         Ok(payload) => (
             StatusCode::OK,
             [
@@ -245,12 +269,47 @@ pub async fn disk_usage_handler(Query(query): Query<DiskUsageQuery>) -> Response
             payload,
         )
             .into_response(),
+        Err(err) if err.kind() == io::ErrorKind::Unsupported => (
+            StatusCode::NOT_IMPLEMENTED,
+            format!("{error_prefix}: {err}"),
+        )
+            .into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to measure disk usage: {err}"),
+            format!("{error_prefix}: {err}"),
         )
             .into_response(),
     }
+}
+
+/// `GET /disk-usage`（1319 HTTP，受 `x-fastgpt-agent-token` 保护），支持 `?refresh=1`，返回 Docker 卷目录扫描用量快照。
+pub async fn disk_usage_handler(Query(query): Query<DiskUsageQuery>) -> Response<Body> {
+    let limit = disk_soft_limit_bytes();
+    let home_root = get_home_root().to_path_buf();
+    let refresh = matches!(query.refresh.as_deref(), Some("1" | "true"));
+    let snapshot_result = measure_cached_usage(home_root, &DISK_USAGE_CACHE, limit, refresh)
+        .await
+        .map(|used_bytes| DiskUsageSnapshot {
+            used_bytes,
+            limit_bytes: limit,
+        });
+
+    json_no_store_response(snapshot_result, "Failed to measure disk usage")
+}
+
+/// `GET /filesystem-usage`（1319 HTTP，受 `x-fastgpt-agent-token` 保护），通过 O(1) `statvfs` 返回 `$HOME` 挂载点文件系统容量。
+pub async fn filesystem_usage_handler() -> Response<Body> {
+    let home_root = get_home_root().to_path_buf();
+    // `statvfs` 在慢 CSI/NFS 挂载点下可能阻塞，放入 blocking 线程池避免拖住 async worker。
+    let usage_result =
+        match tokio::task::spawn_blocking(move || measure_filesystem_usage(&home_root)).await {
+            Ok(res) => res,
+            Err(err) => Err(io::Error::other(format!(
+                "filesystem usage task failed: {err}"
+            ))),
+        };
+
+    json_no_store_response(usage_result, "Failed to measure filesystem usage")
 }
 
 #[cfg(test)]
@@ -333,5 +392,15 @@ mod tests {
         cache.invalidate();
         cache.set_if_generation(64 * 1024, stale_gen);
         assert!(cache.get_usable(Some(16 * 1024)).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn measures_filesystem_statvfs_capacity_and_availability() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs_usage = measure_filesystem_usage(dir.path()).unwrap();
+        assert!(fs_usage.total_bytes > 0);
+        assert!(fs_usage.available_bytes <= fs_usage.total_bytes);
+        assert!(fs_usage.used_bytes <= fs_usage.total_bytes);
     }
 }

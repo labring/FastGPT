@@ -11,6 +11,7 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 }));
 vi.mock('@chakra-ui/react', () => ({
   Box: ({ children }: any) => React.createElement('div', null, children),
+  Flex: ({ children }: any) => React.createElement('div', null, children),
   HStack: ({ children }: any) => React.createElement('div', null, children),
   Tag: ({ children }: any) => React.createElement('span', null, children),
   Text: ({ children }: any) => React.createElement('span', null, children),

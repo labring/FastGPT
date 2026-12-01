@@ -21,7 +21,12 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
-import type { HttpToolConfigType, PathDataType } from '@fastgpt/global/core/app/tool/httpTool/type';
+import {
+  HttpToolConfigTypeSchema,
+  type HttpToolConfigType,
+  type PathDataType
+} from '@fastgpt/global/core/app/tool/httpTool/type';
+import { str2OpenApiSchema } from '@fastgpt/global/core/app/jsonschema';
 
 describe('HTTP request schema compatibility', () => {
   it('preserves an explicit request schema without adding editor fields or empty required', () => {
@@ -1123,6 +1128,87 @@ describe('httpTool utils', () => {
       const result = await pathData2ToolList(pathData);
 
       expect(result[0].inputSchema.properties?.param1.type).toBe('any');
+    });
+
+    it('should convert YAML OpenAPI schemas with booleans, numbers, and null into valid HttpToolConfigType entries', async () => {
+      const yamlSchema = [
+        'openapi: 3.0.0',
+        'info:',
+        '  title: YAML Tool API',
+        '  version: 1.0',
+        'paths:',
+        '  /items:',
+        '    post:',
+        '      operationId: createItem',
+        '      deprecated: false',
+        '      parameters:',
+        '        - name: dryRun',
+        '          in: query',
+        '          required: false',
+        '          schema:',
+        '            type: boolean',
+        '            default: false',
+        '        - name: X-Tenant',
+        '          in: header',
+        '          required: true',
+        '          schema:',
+        '            type: string',
+        '            minLength: 2',
+        '      requestBody:',
+        '        required: true',
+        '        content:',
+        '          application/json:',
+        '            schema:',
+        '              type: object',
+        '              additionalProperties: false',
+        '              required: [count]',
+        '              properties:',
+        '                count:',
+        '                  type: integer',
+        '                  minimum: 1',
+        '                  maximum: 100',
+        '                  default: 10',
+        '                tags:',
+        '                  type: array',
+        '                  minItems: 1',
+        '                  uniqueItems: true',
+        '                  items:',
+        '                    type: string',
+        '                note:',
+        '                  type: string',
+        '                  default: null',
+        '      responses:',
+        '        200:',
+        '          description: OK',
+        '          content:',
+        '            application/json:',
+        '              schema:',
+        '                type: object',
+        '                properties:',
+        '                  ok:',
+        '                    type: boolean'
+      ].join('\n');
+
+      const { pathData } = await str2OpenApiSchema(yamlSchema);
+      const tools = await pathData2ToolList(pathData);
+      const parsedTools = HttpToolConfigTypeSchema.array().parse(tools);
+
+      expect(parsedTools).toHaveLength(1);
+      expect(parsedTools[0].requestSchema).toMatchObject({
+        additionalProperties: false,
+        required: ['count', 'X-Tenant'],
+        properties: {
+          dryRun: { type: 'boolean', default: false },
+          'X-Tenant': { type: 'string', minLength: 2 },
+          count: { type: 'integer', minimum: 1, maximum: 100, default: 10 },
+          tags: { type: 'array', minItems: 1, uniqueItems: true },
+          note: { type: 'string', default: null }
+        }
+      });
+      expect(parsedTools[0].inputSchema?.required).toEqual(['X-Tenant', 'count']);
+      expect(parsedTools[0].outputSchema?.properties).toEqual({
+        ok: { type: 'boolean', description: '' }
+      });
     });
 
     it('should return empty array on error', async () => {

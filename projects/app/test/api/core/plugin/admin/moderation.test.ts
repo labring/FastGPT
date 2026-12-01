@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
+import {
+  ModerationActionEnum,
+  ModerationStageEnum
+} from '@fastgpt/global/core/plugin/moderation/constants';
 import { DefaultSystemModerationPolicy } from '@fastgpt/global/core/plugin/moderation/type';
 
 const mocks = vi.hoisted(() => ({
@@ -34,8 +38,10 @@ vi.mock('@fastgpt/service/core/plugin/moderation/service', () => ({
   updateModerationPolicy: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/plugin/moderation/record/entity', () => ({
-  findModerationRecords: vi.fn()
+vi.mock('@fastgpt/service/core/plugin/moderation/record/service', () => ({
+  moderationRecordService: {
+    findRecords: vi.fn()
+  }
 }));
 
 vi.mock('@fastgpt/service/core/plugin/moderation/audit', () => ({
@@ -53,7 +59,7 @@ import { handler as checkHandler } from '@/pages/api/core/plugin/admin/moderatio
 import { handler as policyHandler } from '@/pages/api/core/plugin/admin/moderation/policy';
 import { handler as recordsHandler } from '@/pages/api/core/plugin/admin/moderation/records';
 import * as moderationService from '@fastgpt/service/core/plugin/moderation/service';
-import * as moderationRecordEntity from '@fastgpt/service/core/plugin/moderation/record/entity';
+import { moderationRecordService } from '@fastgpt/service/core/plugin/moderation/record/service';
 
 const makeReq = <B, Q>({ body = {} as B, query = {} as Q }: { body?: B; query?: Q }) =>
   ({ body, query }) as unknown as ApiRequestProps<B, Q>;
@@ -431,23 +437,21 @@ describe('admin moderation records handler', () => {
   });
 
   it('handles query and forwards parameters to service', async () => {
-    const findSpy = vi
-      .spyOn(moderationRecordEntity, 'findModerationRecords')
-      .mockResolvedValueOnce({
-        total: 1,
-        list: [
-          {
-            _id: 'rec-1',
-            stage: 'entry',
-            content: 'test text',
-            verdict: 'pass',
-            keywords: [],
-            hits: [],
-            actionTaken: 'pass',
-            createTime: new Date()
-          }
-        ] as any
-      });
+    const findSpy = vi.spyOn(moderationRecordService, 'findRecords').mockResolvedValueOnce({
+      total: 1,
+      list: [
+        {
+          _id: 'rec-1',
+          stage: ModerationStageEnum.entry,
+          content: 'test text',
+          verdict: 'pass',
+          keywords: [],
+          hits: [],
+          actionTaken: ModerationActionEnum.pass,
+          createTime: new Date()
+        }
+      ]
+    });
 
     const result = await recordsHandler(
       makeReq({

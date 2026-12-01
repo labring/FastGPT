@@ -14,6 +14,7 @@ import {
   type RedisLeaseContext
 } from '@fastgpt/dal/redis/caches';
 import { getErrText } from '@fastgpt/global/common/error/utils';
+import { GIB_BYTES, MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
 import { extractToSandboxDirectory, packSandboxDirectory } from './ideAgent';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
@@ -21,13 +22,20 @@ import {
   buildSandboxArchiveObjectKey,
   getS3SandboxSource
 } from '../../../../common/s3/sources/sandbox';
-import { getAgentSandboxCommonConfig } from '../config';
+import {
+  getAgentSandboxCommonConfig,
+  getAgentSandboxStorageSizeGi,
+  getInitialSandboxVolumeStorageSize,
+  isAgentSandboxDynamicPvcResizeEnabled
+} from '../config';
 import {
   SANDBOX_ARCHIVE_CONCURRENCY,
   SANDBOX_LEASE_RENEW_INTERVAL_MS,
   SANDBOX_LEASE_TTL_MS,
+  SANDBOX_PVC_RESIZE_INITIAL_GI,
   SandboxInstanceStatusEnum
 } from '../constants';
+import { runWithSandboxPvcMaxCapacityRetry } from './pvcResize/service';
 import {
   createSandboxResourcesToArchiveCursor,
   findSandboxInstanceBySandboxId,
@@ -84,10 +92,13 @@ async function connectSandboxForArchive({
   if (!claimName) {
     throw new Error(`OpenSandbox ${resource.sandboxId} has no persisted workspace claimName`);
   }
-  const vmConfig = await getSessionVolumeConfig(claimName);
+  const vmConfig = await getSessionVolumeConfig(claimName, {
+    storageSize: getInitialSandboxVolumeStorageSize(resource.sourceType)
+  });
   const sandbox = createRuntimeOpenSandboxClient({
     sandboxId: resource.sandboxId,
     remoteSandboxId: resource.instanceId,
+    sourceType: resource.sourceType,
     volumes: vmConfig.volumes,
     createConfig: { metadata: { archive: 'true' } }
   });
@@ -153,6 +164,7 @@ export async function createAndUploadWorkspaceArchive(params: {
  * 把 S3 `.tar.zst` 归档流式解压到新建的空 `$HOME` PVC。
  *
  * 恢复目标总是本次 `restoring` 新分配的空卷，因此空归档无需任何操作；同一阶段重试时重复解压同一归档是幂等的。
+ * 若开启动态 PVC 扩容时因极端压缩比估算偏小导致解压触发 `ENOSPC`，自动在线扩至对应来源存储上限后重试一次。
  */
 async function restoreWorkspaceArchive(params: {
   sandbox: OpenSandboxClient;
@@ -164,13 +176,22 @@ async function restoreWorkspaceArchive(params: {
   const { sandbox, sandboxId, archive, signal } = params;
   if (archive.sizeBytes === 0) return;
 
-  await extractToSandboxDirectory({
+  const extractOnce = () =>
+    extractToSandboxDirectory({
+      sandbox,
+      openBody: () =>
+        getS3SandboxSource().downloadArchiveStream({ key: archive.objectKey, sandboxId, signal }),
+      assertValid: params.assertValid,
+      signal
+    });
+
+  await runWithSandboxPvcMaxCapacityRetry({
     sandbox,
-    openBody: () =>
-      getS3SandboxSource().downloadArchiveStream({ key: archive.objectKey, sandboxId, signal }),
+    signal,
     assertValid: params.assertValid,
-    signal
+    run: extractOnce
   });
+
   logger.info('Sandbox home restored from .tar.zst archive', {
     sandboxId,
     generation: archive.generation
@@ -499,10 +520,25 @@ export async function restoreArchivedSandboxWithinLease(params: {
                 );
               }
 
-              const vmConfig = await getSessionVolumeConfig(claimName);
+              const storageSize = (() => {
+                if (!isAgentSandboxDynamicPvcResizeEnabled()) {
+                  return getInitialSandboxVolumeStorageSize(claimed.sourceType);
+                }
+                const maxGi = getAgentSandboxStorageSizeGi(claimed.sourceType);
+                if (archive.sizeBytes <= 0) return `${SANDBOX_PVC_RESIZE_INITIAL_GI}Gi`;
+                // 按常见 `.tar.zst` 4× 解压比 + 8% 文件系统开销 + 200MiB 余量预估初卷；极端高压缩比由解压 ENOSPC 重试兜底。
+                const neededBytes = archive.sizeBytes * 4 * 1.08 + 200 * MIB_BYTES;
+                const targetGi = Math.min(
+                  maxGi,
+                  Math.max(SANDBOX_PVC_RESIZE_INITIAL_GI, Math.ceil(neededBytes / GIB_BYTES))
+                );
+                return `${targetGi}Gi`;
+              })();
+              const vmConfig = await getSessionVolumeConfig(claimName, { storageSize });
               assertValid();
               sandbox = createRuntimeOpenSandboxClient({
                 sandboxId: claimed.sandboxId,
+                sourceType: claimed.sourceType,
                 volumes: vmConfig.volumes,
                 createConfig: params.createConfig
               });

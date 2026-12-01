@@ -3,6 +3,7 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   isAppSandboxSourceType,
   isAuxiliaryGenerationSourceType,
+  isDevSandboxSourceType,
   isSandboxSourceType,
   requiresExplicitChatSourceType
 } from '@fastgpt/global/common/chat/source';
@@ -24,6 +25,11 @@ describe.each([
     name: 'isSandboxSourceType',
     predicate: isSandboxSourceType,
     expected: [true, true, true, false]
+  },
+  {
+    name: 'isDevSandboxSourceType',
+    predicate: isDevSandboxSourceType,
+    expected: [false, true, true, false]
   },
   {
     name: 'isAuxiliaryGenerationSourceType',

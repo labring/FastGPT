@@ -23,6 +23,7 @@ import AdminSwitchRow from '@/pageComponents/admin/settings/AdminSwitchRow';
 import ConnectivityTestInput from '@/pageComponents/admin/settings/ConnectivityTestInput';
 import ConnectivityTestGroup from '@/pageComponents/admin/settings/ConnectivityTestGroup';
 import type { SettingTOCItem } from '@/pageComponents/admin/settings/AdminSettingTOC';
+import SandboxPvcResizeTestBar from './SandboxPvcResizeTestBar';
 import { isValidHttpUrl, isValidServiceBaseUrl } from '@fastgpt/global/common/string/url';
 import {
   AgentSandboxProxyConfigSchema,
@@ -85,6 +86,16 @@ const AgentSandboxSubserviceComponent = () => {
     name: 'agentSandbox.opensandbox.runtime'
   });
   const isKubernetesRuntime = enabled && openSandboxRuntime === 'kubernetes';
+  const savedOpensandbox = effectiveConfig.agentSandbox?.opensandbox;
+  const isSavedPvcResizeConfigReady = Boolean(
+    effectiveConfig.agentSandbox?.enabled &&
+    savedOpensandbox?.runtime === 'kubernetes' &&
+    isValidServiceBaseUrl(savedOpensandbox.baseUrl ?? '') &&
+    isOpenSandboxApiKeyConfigured &&
+    savedOpensandbox.image?.trim() &&
+    isValidServiceBaseUrl(savedOpensandbox.volumeManagerUrl ?? '') &&
+    isVolumeManagerTokenConfigured
+  );
 
   const tocItems: SettingTOCItem[] = useMemo(
     () => [
@@ -453,6 +464,26 @@ url = "http://proxy.corp.local:3128"
                       )}
                     />
                   </AdminFormItem>
+                  <Box gridColumn={'1 / -1'}>
+                    <Controller
+                      name="agentSandbox.opensandbox.enableDynamicPvcResize"
+                      control={control}
+                      render={({ field }) => (
+                        <AdminSwitchRow
+                          name={field.name}
+                          label={t('admin:sandbox_enable_dynamic_pvc_resize')}
+                          tooltip={t('admin:sandbox_enable_dynamic_pvc_resize_tooltip')}
+                          isChecked={Boolean(field.value)}
+                          onChange={field.onChange}
+                        />
+                      )}
+                    />
+                    <SandboxPvcResizeTestBar
+                      control={control}
+                      savedSnapshot={effectiveConfig.agentSandbox}
+                      isSavedConfigReady={isSavedPvcResizeConfigReady}
+                    />
+                  </Box>
                 </>
               )}
 
@@ -599,7 +630,7 @@ url = "http://proxy.corp.local:3128"
 
       {/* 3. 公共资源规格 */}
       <AdminSettingSection id="specs" title={t('admin:shared_resource_specs')} showDivider>
-        <SimpleGrid columns={[1, 3]} spacing={5}>
+        <SimpleGrid columns={[1, 2]} spacing={5}>
           <AdminFormItem
             label={t('admin:cpu_cores_core')}
             tooltip={t('admin:max_cpu_quota_per_sandbox_instance')}
@@ -658,6 +689,31 @@ url = "http://proxy.corp.local:3128"
                   isInvalid={Boolean(form.getFieldState(field.name, form.formState).error)}
                   min={1}
                   max={200}
+                  step={1}
+                  precision={0}
+                  value={field.value}
+                  fallbackValue={1}
+                  onChange={field.onChange}
+                />
+              )}
+            />
+          </AdminFormItem>
+
+          <AdminFormItem
+            label={t('admin:dev_storage_volume_size_gi')}
+            tooltip={t('admin:dev_persistent_storage_size_per_sandbox')}
+            isRequired
+          >
+            <Controller
+              name="agentSandbox.common.devStorageSizeGi"
+              control={control}
+              render={({ field }) => (
+                <AdminNumberInput
+                  isInvalid={Boolean(form.getFieldState(field.name, form.formState).error)}
+                  min={1}
+                  max={200}
+                  step={1}
+                  precision={0}
                   value={field.value}
                   fallbackValue={1}
                   onChange={field.onChange}
@@ -670,7 +726,7 @@ url = "http://proxy.corp.local:3128"
 
       {/* 4. 生命周期与运行时 */}
       <AdminSettingSection id="lifecycle" title={t('admin:lifecycle_runtime')} showDivider>
-        <SimpleGrid columns={[1, 3]} spacing={5}>
+        <SimpleGrid columns={[1, 2]} spacing={5}>
           <AdminFormItem
             label={t('admin:auto_suspend_when_idle_minutes')}
             tooltip={t('admin:time_before_an_idle_sandbox_is_auto_suspended_to_release_com')}

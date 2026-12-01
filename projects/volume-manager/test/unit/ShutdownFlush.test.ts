@@ -28,7 +28,7 @@ describe('volume-manager shutdown log flush', () => {
     await configureLogger();
 
     const driver: IVolumeDriver = {
-      exists: vi.fn(),
+      inspect: vi.fn(),
       ensure: vi.fn(),
       remove: vi.fn(),
       list: vi.fn().mockRejectedValueOnce(new Error('boom-500'))

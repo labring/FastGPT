@@ -9,6 +9,7 @@ import {
 } from '@test/utils/instanceConfigSnapshot';
 import {
   getSandboxDiskUsage,
+  getSandboxFilesystemUsage,
   invalidateIdeAgentPasswordCache
 } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
 
@@ -30,7 +31,7 @@ import {
   assertSandboxWorkspaceWritable,
   checkSandboxQuota,
   formatAgentDiskQuotaNotice,
-  getSandboxDiskQuotaStatus
+  prepareSandboxDiskForWrite
 } from '@fastgpt/service/core/ai/sandbox/application/quota';
 
 const identity = {
@@ -161,7 +162,7 @@ describe('docker disk soft-limit quota', () => {
     getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'kubernetes';
     const sandbox = createMockSandbox();
 
-    await expect(getSandboxDiskQuotaStatus(sandbox)).resolves.toMatchObject({
+    await expect(prepareSandboxDiskForWrite(sandbox)).resolves.toMatchObject({
       enabled: false,
       exceeded: false
     });
@@ -215,7 +216,7 @@ describe('docker disk soft-limit quota', () => {
 
     // 探针失败时 fail-open 放行。
     fetchMock.mockRejectedValueOnce(new Error('timeout'));
-    await expect(getSandboxDiskQuotaStatus(sandbox)).resolves.toMatchObject({
+    await expect(prepareSandboxDiskForWrite(sandbox)).resolves.toMatchObject({
       enabled: true,
       exceeded: false
     });
@@ -232,7 +233,7 @@ describe('docker disk soft-limit quota', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ usedBytes, limitBytes: gib }), { status: 200 })
     );
-    await expect(getSandboxDiskQuotaStatus(sandbox)).resolves.toEqual({
+    await expect(prepareSandboxDiskForWrite(sandbox)).resolves.toEqual({
       enabled: true,
       exceeded: true,
       usedBytes,
@@ -244,7 +245,7 @@ describe('docker disk soft-limit quota', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ usedBytes, limitBytes: 2 * gib }), { status: 200 })
     );
-    await expect(getSandboxDiskQuotaStatus(sandbox)).resolves.toEqual({
+    await expect(prepareSandboxDiskForWrite(sandbox)).resolves.toEqual({
       enabled: true,
       exceeded: false,
       usedBytes,
@@ -255,7 +256,7 @@ describe('docker disk soft-limit quota', () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ usedBytes, limitBytes: null }), { status: 200 })
     );
-    await expect(getSandboxDiskQuotaStatus(sandbox)).resolves.toEqual({
+    await expect(prepareSandboxDiskForWrite(sandbox)).resolves.toEqual({
       enabled: true,
       exceeded: true,
       usedBytes,
@@ -286,5 +287,35 @@ describe('docker disk soft-limit quota', () => {
         headers: expect.objectContaining({ 'x-fastgpt-agent-token': 'fresh-token' })
       })
     );
+  });
+
+  it('fetches statvfs payload from GET /filesystem-usage, returns null on 404, and throws on other non-2xx', async () => {
+    const sandbox = createMockSandbox('sbx-fs-usage');
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          totalBytes: 1_000_000_000,
+          availableBytes: 700_000_000,
+          usedBytes: 250_000_000
+        }),
+        { status: 200 }
+      )
+    );
+
+    await expect(getSandboxFilesystemUsage(sandbox)).resolves.toEqual({
+      totalBytes: 1_000_000_000,
+      availableBytes: 700_000_000,
+      usedBytes: 250_000_000
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://127.0.0.1:1319/filesystem-usage',
+      expect.objectContaining({ method: 'GET' })
+    );
+
+    fetchMock.mockResolvedValueOnce(new Response('Not Found', { status: 404 }));
+    await expect(getSandboxFilesystemUsage(sandbox)).resolves.toBeNull();
+
+    fetchMock.mockResolvedValueOnce(new Response('statvfs failed', { status: 500 }));
+    await expect(getSandboxFilesystemUsage(sandbox)).rejects.toThrow('statvfs failed');
   });
 });

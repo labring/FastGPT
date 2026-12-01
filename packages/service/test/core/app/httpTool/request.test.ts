@@ -304,4 +304,96 @@ describe('buildOpenAPIHttpRequest', () => {
       'OpenAPI operation not found'
     );
   });
+
+  it('executes YAML OpenAPI schemas identically to JSON for booleans, numbers, null, and version strings', async () => {
+    const yamlSchema = [
+      'openapi: 3.0.0',
+      'info:',
+      '  title: YAML Runtime API',
+      '  version: 1.0',
+      'paths:',
+      '  /items:',
+      '    post:',
+      '      operationId: createItem',
+      '      deprecated: false',
+      '      parameters:',
+      '        - name: optionalFlag',
+      '          in: query',
+      '          required: false',
+      '          schema:',
+      '            type: boolean',
+      '        - name: ids',
+      '          in: query',
+      '          required: true',
+      '          explode: false',
+      '          schema:',
+      '            type: array',
+      '            items:',
+      '              type: integer',
+      '      requestBody:',
+      '        required: true',
+      '        content:',
+      '          application/json:',
+      '            schema:',
+      '              type: object',
+      '              additionalProperties: false',
+      '              required: [count]',
+      '              properties:',
+      '                count:',
+      '                  type: integer',
+      '                  minimum: 0',
+      '                note:',
+      '                  type: string',
+      '      responses:',
+      '        200:',
+      '          description: OK'
+    ].join('\n');
+
+    const request = await buildOpenAPIHttpRequest({
+      apiSchemaStr: yamlSchema,
+      toolPath: '/items',
+      method: 'POST',
+      params: {
+        ids: [1, 2],
+        count: 0,
+        note: null,
+        undeclared: 'dropped'
+      }
+    });
+
+    expect(request).toEqual({
+      toolPath: '/items',
+      queryParams: new URLSearchParams('ids=1%2C2'),
+      headers: { 'Content-Type': 'application/json' },
+      body: { count: 0, note: null }
+    });
+
+    const allowReservedYaml = [
+      'openapi: 3.0.0',
+      'info:',
+      '  title: Reserved',
+      '  version: 1.0',
+      'paths:',
+      '  /items:',
+      '    get:',
+      '      parameters:',
+      '        - name: q',
+      '          in: query',
+      '          allowReserved: true',
+      '          schema:',
+      '            type: string',
+      '      responses:',
+      '        200:',
+      '          description: OK'
+    ].join('\n');
+
+    await expect(
+      buildOpenAPIHttpRequest({
+        apiSchemaStr: allowReservedYaml,
+        toolPath: '/items',
+        method: 'GET',
+        params: { q: 'a/b' }
+      })
+    ).rejects.toThrow('Unsupported OpenAPI parameter encoding');
+  });
 });

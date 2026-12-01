@@ -13,11 +13,16 @@ import {
   type MoveEntry,
   type SandboxId,
   type SandboxInfo as SdkSandboxInfo,
+  type SandboxMetadataPatch,
   type Volume,
   type WriteEntry
 } from '@alibaba-group/opensandbox';
-import { createDataPlaneHeaders } from '@alibaba-group/opensandbox/internal';
+import {
+  createDataPlaneHeaders,
+  inferExecutionExitCode
+} from '@alibaba-group/opensandbox/internal';
 import { OPEN_SANDBOX_DEFAULT_ROOT_PATH } from '@fastgpt/global/core/ai/sandbox/constants';
+import { SANDBOX_WORKSPACE_VOLUME_NAME } from '@fastgpt/global/core/ai/sandbox/volume';
 import {
   batchRun,
   delayWithSignal,
@@ -25,6 +30,7 @@ import {
   throwIfAborted
 } from '@fastgpt/global/common/system/utils';
 import type { ExecuteResult } from '@fastgpt/global/core/ai/sandbox/type';
+import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import {
   getOpenSandboxClientConfig,
@@ -84,18 +90,17 @@ const PRE_INIT_ABORT_CLEANUP_TIMEOUT_MS = 10_000;
 const WRITE_FILES_CONCURRENCY = 8;
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 
+/** OpenSandbox 1.3.0 生命周期状态到 FastGPT 内部状态的映射（未列出状态统一归为 `'Error'`）。 */
 const STATE_MAP: Record<string, SandboxState> = {
   running: 'Running',
-  creating: 'Creating',
-  pending: 'Creating',
+  pending: 'Starting',
   allocated: 'Starting',
   resuming: 'Starting',
-  pausing: 'Stopping',
-  stopping: 'Deleting',
-  deleting: 'Deleting',
-  error: 'Error',
+  pausing: 'Stopped',
   paused: 'Stopped',
-  deleted: 'UnExist'
+  terminated: 'Stopped',
+  stopping: 'Deleting',
+  failed: 'Error'
 };
 
 const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
@@ -164,7 +169,7 @@ async function withOpenSandboxManager<T>(
 }
 
 /**
- * OpenSandbox 客户端：直接封装 `@alibaba-group/opensandbox@^1.2.1` 控制面与 `execd` 数据面。
+ * OpenSandbox 客户端：直接封装 `@alibaba-group/opensandbox@^1.3.0` 控制面与 `execd` 数据面。
  */
 export class OpenSandboxClient {
   private boundSandbox?: Sandbox;
@@ -193,6 +198,18 @@ export class OpenSandboxClient {
     return this.boundSandbox?.id ?? this.remoteSandboxId;
   }
 
+  /** 当前运行态连接绑定的 `$HOME` workspace PVC `claimName`（未配置挂载卷时返回 `undefined`）。 */
+  get workspaceClaimName(): string | undefined {
+    return this.createConfig?.volumes?.find(
+      (volume) => volume.name === SANDBOX_WORKSPACE_VOLUME_NAME
+    )?.pvc?.claimName;
+  }
+
+  /** 当前运行态连接归属的沙盒来源类型，用于推导存储容量上限与写前限额。 */
+  get sourceType(): ChatSourceTypeEnum | undefined {
+    return this.connectionConfig.sourceType;
+  }
+
   protected normalizePath(path: string = ''): string {
     if (!path || path === '.' || path === './') return this.rootPath;
     const raw = path.startsWith('/') ? path : `${this.rootPath}/${path}`;
@@ -219,6 +236,18 @@ export class OpenSandboxClient {
       state: STATE_MAP[status.state.toLowerCase()] ?? 'Error',
       reason: status.reason,
       message: status.message
+    };
+  }
+
+  private mapSandboxInfo(raw: SdkSandboxInfo): SandboxInfo {
+    return {
+      id: raw.id,
+      image: raw.image?.uri?.trim() || undefined,
+      entrypoint: raw.entrypoint,
+      metadata: raw.metadata,
+      status: this.mapStatus(raw.status),
+      createdAt: raw.createdAt,
+      expiresAt: raw.expiresAt ?? undefined
     };
   }
 
@@ -343,6 +372,7 @@ export class OpenSandboxClient {
     allowLegacyUnlabeled?: boolean;
   }): Promise<SdkSandboxInfo | undefined> {
     const start = Date.now();
+    const waitingForRemoval = expected.includes('UnExist');
     let state: SandboxState = 'UnExist';
     while (Date.now() - start < DEFAULT_LIFECYCLE_TIMEOUT_MS) {
       throwIfAborted(signal);
@@ -350,14 +380,14 @@ export class OpenSandboxClient {
         isSandboxContainerNotFoundApiError(err) ? undefined : Promise.reject(err)
       );
       if (!info) {
-        if (expected.includes('UnExist')) return undefined;
+        if (waitingForRemoval) return undefined;
         throw new SandboxNotFoundError(`Sandbox ${sandboxId} no longer exists`);
       }
       this.assertOwner(info, allowLegacyUnlabeled);
       const status = this.mapStatus(info.status);
       state = status.state;
       if (expected.includes(state)) return info;
-      if (state === 'Error') {
+      if (!waitingForRemoval && state === 'Error') {
         throw new ConnectionError(
           `Sandbox ${sandboxId} entered an error state: ${status.message ?? 'unknown error'}`,
           { endpoint: this.connectionConfig.baseUrl }
@@ -397,18 +427,22 @@ export class OpenSandboxClient {
           await this.connect(info.id, { verifiedInfo: info, signal });
         }
         return;
-      case 'Creating':
-      case 'Starting':
-        await this.waitUntilState({ sandboxId: info.id, expected: ['Running'], readInfo, signal });
+      case 'Starting': {
+        const runningInfo = await this.waitUntilState({
+          sandboxId: info.id,
+          expected: ['Running'],
+          readInfo,
+          signal
+        });
         if (this.boundSandbox?.id !== info.id) {
-          await this.connect(info.id, { verifiedInfo: info, signal });
+          await this.connect(info.id, { verifiedInfo: runningInfo ?? info, signal });
         }
         return;
+      }
       case 'Deleting':
         await this.waitUntilState({ sandboxId: info.id, expected: ['UnExist'], readInfo, signal });
         await this.releaseSandbox();
         return this.create({ signal, operationId });
-      case 'Stopping':
       case 'Stopped':
         await this.withManager((manager) =>
           this.killAndWaitUnExist({ manager, sandboxId: info.id, signal })
@@ -706,6 +740,14 @@ export class OpenSandboxClient {
           await sandbox.close().catch(() => {});
           throw rebindError;
         }
+        logger.warn(
+          '[OpenSandbox] Failed to rebind sandbox to standard connection pool; keeping create connection',
+          {
+            sandboxId: sandbox.id,
+            sessionId: this.connectionConfig.sessionId,
+            error: rebindError
+          }
+        );
       }
 
       await this.bind(boundTarget);
@@ -954,15 +996,7 @@ export class OpenSandboxClient {
         }));
       if (!raw) return null;
       this.assertOwner(raw);
-      return {
-        id: raw.id,
-        image: raw.image?.uri?.trim() || undefined,
-        entrypoint: raw.entrypoint,
-        metadata: raw.metadata,
-        status: this.mapStatus(raw.status),
-        createdAt: raw.createdAt,
-        expiresAt: raw.expiresAt ?? undefined
-      };
+      return this.mapSandboxInfo(raw);
     } catch (error) {
       if (isSandboxContainerNotFoundApiError(error)) return null;
       if (
@@ -977,6 +1011,11 @@ export class OpenSandboxClient {
         cause: error
       });
     }
+  }
+
+  /** 增量修改当前已绑定沙盒的元数据标签（OpenSandbox 1.3.0 `PATCH /sandboxes/{id}/metadata`）。 */
+  async patchMetadata(patch: SandboxMetadataPatch): Promise<SandboxInfo> {
+    return this.mapSandboxInfo(await this.sandbox.patchMetadata(patch));
   }
 
   async close(): Promise<void> {
@@ -1401,23 +1440,46 @@ export class OpenSandboxClient {
         throw new Error('OpenSandbox command stream ended without a terminal event');
       }
 
-      const exitCode = (() => {
-        if (!execution.error) {
-          return execution.complete ? 0 : null;
-        }
+      const exitCode = inferExecutionExitCode(execution);
+      const formatExecutionError = (
+        error: NonNullable<Execution['error']>,
+        resolvedExitCode: number | null
+      ): string | undefined => {
+        const name = error.name?.trim() ?? '';
+        const value = error.value?.trim() ?? '';
+        const isNumericValue = /^-?\d+$/.test(value);
+        const nonNumericValue = value && !isNumericValue ? value : undefined;
+        const tracebackSummary = error.traceback?.map((line) => line.trim()).find(Boolean);
+
+        // 普通非零退出（CommandExecError + 纯数字退出码）由 exitCode 表达，不向 stderr 重复拼接数字退出码。
         if (
-          typeof execution.error.exitCode === 'number' &&
-          Number.isInteger(execution.error.exitCode)
+          resolvedExitCode !== null &&
+          (!name || name === 'CommandExecError') &&
+          !nonNumericValue
         ) {
-          return execution.error.exitCode;
+          return undefined;
         }
-        const errorValue = execution.error.value?.trim();
-        return errorValue && /^-?\d+$/.test(errorValue) ? Number(errorValue) : null;
-      })();
+
+        const detail = nonNumericValue ?? tracebackSummary;
+        if (name && detail) {
+          return detail.startsWith(`${name}:`) ? detail : `${name}: ${detail}`;
+        }
+        return detail ?? (name || 'Command execution failed');
+      };
+
+      const stderrOutput = buffers.stderr.toString();
+      const errorDetail = execution.error
+        ? formatExecutionError(execution.error, exitCode)
+        : undefined;
+      const stderr = errorDetail
+        ? stderrOutput
+          ? `${stderrOutput}\n${errorDetail}`
+          : errorDetail
+        : stderrOutput;
 
       return {
         stdout: buffers.stdout.toString(),
-        stderr: buffers.stderr.toString(),
+        stderr,
         exitCode,
         durationMs: execution.complete?.executionTimeMs,
         truncated: buffers.stdout.truncated || buffers.stderr.truncated
@@ -1438,6 +1500,7 @@ function buildOpenSandboxClient(
   props: {
     sandboxId: string;
     remoteSandboxId?: string;
+    sourceType?: ChatSourceTypeEnum;
     createConfig?: SandboxCreateSpec;
   }
 ): OpenSandboxClient {
@@ -1447,7 +1510,8 @@ function buildOpenSandboxClient(
       baseUrl: clientConfig.baseUrl,
       useServerProxy: clientConfig.useServerProxy,
       sessionId: props.sandboxId,
-      ...(props.remoteSandboxId ? { remoteSandboxId: props.remoteSandboxId } : {})
+      ...(props.remoteSandboxId ? { remoteSandboxId: props.remoteSandboxId } : {}),
+      ...(props.sourceType ? { sourceType: props.sourceType } : {})
     },
     props.createConfig
   );
@@ -1457,6 +1521,7 @@ function buildOpenSandboxClient(
 export function createRuntimeOpenSandboxClient(props: {
   sandboxId: string;
   remoteSandboxId?: string;
+  sourceType?: ChatSourceTypeEnum;
   resourceLimits?: ResourceLimits;
   volumes?: Volume[];
   createConfig?: SandboxCreateSpec;
@@ -1465,6 +1530,7 @@ export function createRuntimeOpenSandboxClient(props: {
   const config =
     props.runtimeConfig ??
     getOpenSandboxRuntimeConfig({
+      sourceType: props.sourceType,
       resourceLimits: props.resourceLimits,
       volumes: props.volumes,
       createConfig: props.createConfig
@@ -1473,6 +1539,7 @@ export function createRuntimeOpenSandboxClient(props: {
   return buildOpenSandboxClient(config.clientConfig, {
     sandboxId: props.sandboxId,
     remoteSandboxId: props.remoteSandboxId,
+    sourceType: props.sourceType,
     createConfig: {
       ...config.createConfig,
       ...(props.volumes !== undefined ? { volumes: props.volumes } : {})

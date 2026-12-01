@@ -1,5 +1,6 @@
-import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
+import * as sandboxConfig from '@fastgpt/service/core/ai/sandbox/config';
 import {
   uploadSkillPackage,
   uploadSkillPackageStream,
@@ -123,12 +124,12 @@ describe('storage', () => {
     });
 
     it('should reject buffers larger than the upload limit before uploading to S3', async () => {
-      const originalAgentSandboxStorageSize =
-        getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi;
-      getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 0.001;
+      const limitSpy = vi
+        .spyOn(sandboxConfig, 'getSkillPackageMaxBytes')
+        .mockReturnValue(MIB_BYTES);
 
       try {
-        const tooLargeBuffer = Buffer.alloc(2 * 1024 * 1024 + 1);
+        const tooLargeBuffer = Buffer.alloc(2 * MIB_BYTES + 1);
 
         await expect(
           uploadSkillPackage({
@@ -142,8 +143,7 @@ describe('storage', () => {
         expect(getS3SkillSource).not.toHaveBeenCalled();
         expect(s3SkillSourceMocks.uploadPackageMock).not.toHaveBeenCalled();
       } finally {
-        getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi =
-          originalAgentSandboxStorageSize;
+        limitSpy.mockRestore();
       }
     });
   });
@@ -179,9 +179,9 @@ describe('storage', () => {
     });
 
     it('aborts a stream whose actual bytes exceed the package limit', async () => {
-      const originalAgentSandboxStorageSize =
-        getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi;
-      getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 0.001;
+      const limitSpy = vi
+        .spyOn(sandboxConfig, 'getSkillPackageMaxBytes')
+        .mockReturnValue(MIB_BYTES);
       s3SkillSourceMocks.uploadPackageStreamMock.mockImplementationOnce(async (params) => {
         await consumeStream(params.body);
         return { key: 'should-not-complete' };
@@ -193,12 +193,11 @@ describe('storage', () => {
             teamId: mockTeamId,
             skillId: mockSkillId,
             packageObjectId: mockVersionId,
-            packageStream: Readable.from([Buffer.alloc(2 * 1024 * 1024), Buffer.from('x')])
+            packageStream: Readable.from([Buffer.alloc(2 * MIB_BYTES), Buffer.from('x')])
           })
         ).rejects.toThrow(SkillErrEnum.archiveTooLarge);
       } finally {
-        getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi =
-          originalAgentSandboxStorageSize;
+        limitSpy.mockRestore();
       }
     });
   });
@@ -224,11 +223,11 @@ describe('storage', () => {
     });
 
     it('fails while consuming an object larger than the package limit', async () => {
-      const originalAgentSandboxStorageSize =
-        getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi;
-      getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 0.001;
+      const limitSpy = vi
+        .spyOn(sandboxConfig, 'getSkillPackageMaxBytes')
+        .mockReturnValue(MIB_BYTES);
       s3SkillSourceMocks.downloadObjectMock.mockResolvedValueOnce({
-        body: Readable.from([Buffer.alloc(2 * 1024 * 1024), Buffer.from('x')])
+        body: Readable.from([Buffer.alloc(2 * MIB_BYTES), Buffer.from('x')])
       });
 
       try {
@@ -237,8 +236,7 @@ describe('storage', () => {
           'Skill package exceeds maximum allowed size'
         );
       } finally {
-        getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi =
-          originalAgentSandboxStorageSize;
+        limitSpy.mockRestore();
       }
     });
   });
