@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SandboxApiException } from '@alibaba-group/opensandbox';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
+  CommandExecutionError,
+  ConnectionError,
   isRecoverableSandboxError,
-  SandboxNotFoundError
+  SandboxNotFoundError,
+  SandboxOutcomeUnknownError
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
 import { getSandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 
@@ -12,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   stop: vi.fn(),
   delete: vi.fn(),
   disconnectSandbox: vi.fn(),
-  log: { error: vi.fn() }
+  log: { error: vi.fn(), warn: vi.fn() }
 }));
 
 vi.mock('@fastgpt/service/core/ai/sandbox/application/runtime/service', () => ({
@@ -55,6 +58,17 @@ const makeRuntime = () => ({
     execute: vi.fn(async () => ({ exitCode: 0, stdout: 'ok', stderr: '' }))
   }
 });
+
+const makeCmdErr = (cmd: string, started = false) =>
+  new CommandExecutionError(`Command execution failed: ${cmd}`, {
+    command: cmd,
+    started,
+    cause: started
+      ? new TypeError('fetch failed')
+      : new ConnectionError('5s', { cause: new DOMException('t', 'TimeoutError') })
+  });
+const makeUnknown = (cmd: string, started = false) =>
+  new SandboxOutcomeUnknownError('unknown', { cause: makeCmdErr(cmd, started) });
 
 let runtime: ReturnType<typeof makeRuntime>;
 
@@ -109,18 +123,120 @@ describe('SandboxClient', () => {
     expect(client.resolveRuntimePath('file.txt')).toBe('/workspace/sessions/chat/file.txt');
   });
 
-  it('recovers and retries once on recoverable sandbox errors during exec', async () => {
+  it('recovers and retries once on confirmed container unavailable errors during exec with full timeout', async () => {
     const client = await getSandboxClient(query);
     const recovered = makeRuntime();
     mocks.ensure.mockResolvedValueOnce(runtime).mockResolvedValueOnce(recovered);
     runtime.opensandbox.execute.mockRejectedValueOnce(new SandboxNotFoundError('gone'));
 
-    const res = await client.exec('retry-me');
+    const res = await client.exec('retry-me', { timeout: 20 });
 
     expect(res).toMatchObject({ exitCode: 0, stdout: 'ok' });
     expect(mocks.disconnectSandbox).toHaveBeenCalledWith(runtime.opensandbox);
     expect(mocks.ensure).toHaveBeenLastCalledWith(expect.objectContaining({ verifyHealth: true }));
-    expect(recovered.opensandbox.execute).toHaveBeenCalledTimes(1);
+    expect(recovered.opensandbox.createDirectories).toHaveBeenCalledTimes(1);
+    expect(recovered.opensandbox.execute).toHaveBeenCalledExactlyOnceWith('retry-me', {
+      timeoutMs: 20_000,
+      workingDirectory: client.getRuntimePaths().sessionWorkDirectory
+    });
+  });
+
+  it('heals without replaying SandboxOutcomeUnknownError (attempt 0 & 1), forwards idempotent, sanitizes logs, and recovers prepareWorkDirectory', async () => {
+    const setupPair = async () => {
+      const client = await getSandboxClient(query);
+      const recovered = makeRuntime();
+      mocks.ensure.mockResolvedValueOnce(runtime).mockResolvedValueOnce(recovered);
+      return { client, recovered };
+    };
+    const warnMsg = 'Sandbox command execution outcome is unknown after transient error';
+    for (const [cmd, started, stage, reason] of [
+      ['echo side-effect >> log.txt', false, 'pre_init', '5s'],
+      ['rm -rf secret-dir', true, 'post_init', 'fetch failed']
+    ] as const) {
+      mocks.log.warn.mockClear();
+      mocks.disconnectSandbox.mockClear();
+      const { client, recovered } = await setupPair();
+      runtime.opensandbox.execute.mockRejectedValueOnce(makeUnknown(cmd, started));
+      const res = await client.exec(cmd, { timeout: 20 });
+      expect(res).toMatchObject({ exitCode: -1, stderr: expect.stringContaining(`(${reason})`) });
+      expect(res.stderr).not.toContain(cmd);
+      expect(mocks.log.warn).toHaveBeenCalledWith(warnMsg, {
+        sandboxId: query.sandboxId,
+        code: 'OUTCOME_UNKNOWN',
+        stage,
+        reason
+      });
+      expect(JSON.stringify(mocks.log.warn.mock.calls)).not.toContain(cmd);
+      expect(mocks.disconnectSandbox.mock.calls.length > 0).toBe(!started);
+      expect(recovered.opensandbox.execute).not.toHaveBeenCalled();
+    }
+
+    const p2 = await setupPair();
+    runtime.opensandbox.execute.mockRejectedValueOnce(new SandboxNotFoundError('gone'));
+    p2.recovered.opensandbox.execute.mockRejectedValueOnce(makeUnknown('echo secret'));
+    expect((await p2.client.exec('echo secret')).stderr).not.toContain('echo secret');
+    expect(p2.recovered.opensandbox.execute).toHaveBeenCalledTimes(1);
+
+    const idem = await setupPair();
+    runtime.opensandbox.execute.mockRejectedValueOnce(makeCmdErr('rg --files'));
+    expect(await idem.client.exec('rg --files', { timeout: 20, idempotent: true })).toMatchObject({
+      exitCode: 0
+    });
+    expect(idem.recovered.opensandbox.execute).toHaveBeenCalledExactlyOnceWith('rg --files', {
+      timeoutMs: 20_000,
+      idempotent: true,
+      workingDirectory: idem.client.getRuntimePaths().sessionWorkDirectory
+    });
+
+    const dir = await setupPair();
+    runtime.opensandbox.createDirectories.mockRejectedValueOnce(
+      new Error('Redirect chain timed out (overallTimeoutMs=30000)')
+    );
+    expect(await dir.client.exec('echo ok')).toMatchObject({ exitCode: 0 });
+    expect(dir.recovered.opensandbox.execute).toHaveBeenCalledTimes(1);
+
+    const failRec = await getSandboxClient(query);
+    mocks.ensure.mockResolvedValueOnce(runtime).mockRejectedValueOnce(new Error('down'));
+    runtime.opensandbox.execute.mockRejectedValueOnce(makeUnknown('migrate'));
+    expect((await failRec.exec('migrate')).stderr).toContain('outcome is unknown');
+    expect(mocks.log.warn).toHaveBeenCalledWith(
+      'Failed to recover sandbox after uncertain transient error',
+      expect.objectContaining({ sandboxId: query.sandboxId })
+    );
+
+    const defer = Promise.withResolvers<typeof runtime>();
+    mocks.ensure
+      .mockResolvedValueOnce(runtime)
+      .mockResolvedValueOnce(runtime)
+      .mockReturnValueOnce(defer.promise);
+    const abortClient = await getSandboxClient(query);
+    runtime.opensandbox.execute.mockRejectedValueOnce(makeUnknown('sleep 5'));
+    const ctrl = new AbortController();
+    const abortExec = abortClient.exec('sleep 5', { signal: ctrl.signal });
+    await vi.waitFor(() =>
+      expect(mocks.ensure).toHaveBeenLastCalledWith(expect.objectContaining({ verifyHealth: true }))
+    );
+    ctrl.abort();
+    defer.reject(new Error('late'));
+    expect(await abortExec).toMatchObject({ stderr: 'Command execution aborted' });
+
+    mocks.disconnectSandbox.mockClear();
+    mocks.log.error.mockClear();
+    mocks.ensure.mockResolvedValue(runtime);
+    const startedClient = await getSandboxClient(query);
+    runtime.opensandbox.execute.mockRejectedValueOnce(makeCmdErr('rm -rf build', true));
+    expect(await startedClient.exec('rm -rf build')).toMatchObject({
+      exitCode: -1,
+      stderr: 'Failed to execute sandbox: fetch failed'
+    });
+    expect(mocks.log.error).toHaveBeenCalledWith('Failed to execute sandbox', {
+      sandboxId: query.sandboxId,
+      code: 'COMMAND_FAILED',
+      stage: 'post_init',
+      reason: 'fetch failed'
+    });
+    expect(JSON.stringify(mocks.log.error.mock.calls)).not.toContain('rm -rf build');
+    expect(mocks.disconnectSandbox).not.toHaveBeenCalled();
   });
 
   it('retries failed directory creation on the next command', async () => {

@@ -48,6 +48,7 @@ import {
   isSandboxFileNotFoundError,
   isTransientSandboxConnectError,
   SandboxNotFoundError,
+  SandboxOutcomeUnknownError,
   SandboxStateError
 } from './errors';
 import {
@@ -86,7 +87,12 @@ const DEFAULT_LIFECYCLE_TIMEOUT_MS = 120_000;
 const LIFECYCLE_POLL_INTERVAL_MS = 250;
 const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024;
 const DEFAULT_COMMAND_TIMEOUT_SECONDS = 600;
+/** SDK 1.3.0 `sseFetch` 固定 `timeoutSeconds: 0`（死 Pod IP 会卡 127s TCP SYN），首包前用固定 5s 看门狗兜底。 */
+const COMMAND_FIRST_EVENT_TIMEOUT_MS = 5_000;
+/** 首包后截止 = 服务端 timeout + 宽限，优先等待 execd 原生 `CommandTimeout`，仅兜底 SSE 卡死。 */
+const COMMAND_DEADLINE_GRACE_MS = 1_000;
 const PRE_INIT_ABORT_CLEANUP_TIMEOUT_MS = 10_000;
+type CommandStopKind = 'callerAbort' | 'firstEventTimeout' | 'deadline';
 const WRITE_FILES_CONCURRENCY = 8;
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 
@@ -1216,10 +1222,30 @@ export class OpenSandboxClient {
       results.push({ path, status: 'skipped' });
     });
 
+    let committedBatches = 0;
     for (const batch of batches) {
-      const batchResults = await this.sandbox.files.replaceContentsDetailed(
-        batch.map(({ entry }) => entry)
-      );
+      let batchResults: Awaited<ReturnType<typeof this.sandbox.files.replaceContentsDetailed>>;
+      try {
+        batchResults = await this.sandbox.files.replaceContentsDetailed(
+          batch.map(({ entry }) => entry)
+        );
+      } catch (error) {
+        // 仅首批未产生任何变更且确认容器失效时允许外层自愈重放；
+        // 其余可恢复异常（首批未决超时/断连，或后续批次的任意可恢复异常含 404）保留已提交快照并抛结果未知错误阻断重放。
+        if (committedBatches === 0 && isConfirmedSandboxUnavailableError(error)) {
+          throw error;
+        }
+        if (isRecoverableSandboxError(error)) {
+          for (const { entry, index } of batch) {
+            results[index] = { path: entry.path, status: 'unknown' };
+          }
+          throw new SandboxOutcomeUnknownError('Sandbox file replacement outcome is unknown', {
+            cause: error,
+            partialResults: results
+          });
+        }
+        throw error;
+      }
       const replacedByPath = new Map(
         batchResults.map(({ path, replacedCount }) => [path, replacedCount])
       );
@@ -1231,6 +1257,7 @@ export class OpenSandboxClient {
           return { path: entry.path, status: 'replaced', replacedCount };
         })();
       }
+      committedBatches += 1;
       if (batchResults.some(({ replacedCount }) => replacedCount === 0)) break;
     }
 
@@ -1322,8 +1349,15 @@ export class OpenSandboxClient {
         ? Math.ceil(options.timeoutMs / 1000)
         : DEFAULT_COMMAND_TIMEOUT_SECONDS;
 
+    // 声明于 try 外，供 catch 判断命令是否已被 execd 受理以及是否已收到终态事件（决定重放与结果未知归类）。
+    let firstEventReceived = false;
+    let terminalReceived = false;
+    let streamEndedWithoutTerminal = false;
+
     try {
       throwIfAborted(callerSignal);
+      // 固定本次执行绑定的远端句柄：首包超时触发上层 recover 释放连接后，后台补发 interrupt 仍指向原句柄。
+      const activeSandbox = this.sandbox;
 
       const execution: Execution = { logs: { stdout: [], stderr: [] }, result: [] };
       const dispatcher = new ExecutionEventDispatcher(execution, {
@@ -1341,7 +1375,7 @@ export class OpenSandboxClient {
         if (!commandId || interruptSent) return;
         interruptSent = true;
         const targetCommandId = commandId;
-        void this.sandbox.commands.interrupt(targetCommandId).catch((interruptError) => {
+        void activeSandbox.commands.interrupt(targetCommandId).catch((interruptError) => {
           logger.warn('[OpenSandbox] Failed to interrupt command', {
             sandboxId: this.id,
             commandId: targetCommandId,
@@ -1350,35 +1384,47 @@ export class OpenSandboxClient {
         });
       };
 
-      let resolveCallerAbort: (() => void) | undefined;
-      const callerAbortPromise = callerSignal
-        ? new Promise<void>((resolve) => {
-            resolveCallerAbort = resolve;
-          })
-        : undefined;
-
-      const onCallerAbort = () => {
-        if (commandId) {
-          triggerInterrupt();
-          streamController.abort(callerSignal?.reason);
-        } else if (preInitCleanupTimer === undefined) {
-          // 请求已发出但 init 尚未返回 commandId：前台立即返回，后台保留短时 SSE 监听以便收到 init 后补发 interrupt。
-          preInitCleanupTimer = setTimeout(() => {
-            if (!streamController.signal.aborted) {
-              streamController.abort(callerSignal?.reason);
-            }
-          }, PRE_INIT_ABORT_CLEANUP_TIMEOUT_MS);
-          preInitCleanupTimer.unref?.();
-        }
-        resolveCallerAbort?.();
+      // 提前停止原因（单一真值）：调用方取消、首包看门狗超时、首包后执行期截止共用同一停止流程。
+      const stopState: { kind?: CommandStopKind } = {};
+      const { promise: stopped, resolve: resolveStopped } = Promise.withResolvers<void>();
+      let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearWatchdog = () => {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = undefined;
       };
 
-      callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+      const stop = (kind: CommandStopKind) => {
+        if (terminalReceived || stopState.kind !== undefined) return;
+        stopState.kind = kind;
+        clearWatchdog();
+        resolveStopped();
+        if (firstEventReceived) {
+          triggerInterrupt();
+          streamController.abort();
+        } else {
+          // 请求已发出但 init 尚未返回 commandId：前台立即返回，后台保留短时 SSE 监听以便收到 init 后补发 interrupt。
+          preInitCleanupTimer = setTimeout(
+            () => streamController.abort(),
+            PRE_INIT_ABORT_CLEANUP_TIMEOUT_MS
+          );
+          preInitCleanupTimer.unref?.();
+        }
+      };
 
-      let terminalReceived = false;
+      // 单一可重置看门狗：首包前为固定连接时限，首包后切换为执行期截止，两阶段串行互不叠加。
+      const armWatchdog = (delayMs: number, kind: Exclude<CommandStopKind, 'callerAbort'>) => {
+        clearWatchdog();
+        watchdogTimer = setTimeout(() => stop(kind), delayMs);
+        watchdogTimer.unref?.();
+      };
+
+      const onCallerAbort = () => stop('callerAbort');
+      callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+      armWatchdog(COMMAND_FIRST_EVENT_TIMEOUT_MS, 'firstEventTimeout');
+
       const streamTask = (async () => {
         try {
-          const stream = this.sandbox.commands.runStream(
+          const stream = activeSandbox.commands.runStream(
             command,
             {
               workingDirectory: this.normalizePath(options?.workingDirectory),
@@ -1388,55 +1434,76 @@ export class OpenSandboxClient {
             streamController.signal
           );
           for await (const event of stream) {
+            if (!firstEventReceived && stopState.kind === undefined) {
+              firstEventReceived = true;
+              armWatchdog(timeoutSeconds * 1000 + COMMAND_DEADLINE_GRACE_MS, 'deadline');
+            }
             if (event.type === 'init' && typeof event.text === 'string' && event.text.trim()) {
               commandId = event.text.trim();
-              if (callerSignal?.aborted) {
-                triggerInterrupt();
-                streamController.abort(callerSignal.reason);
-                break;
-              }
             }
-            if (callerSignal?.aborted) {
-              if (event.type === 'execution_complete' || event.type === 'error') {
-                streamController.abort(callerSignal.reason);
-                break;
-              }
+            const isTerminal = event.type === 'execution_complete' || event.type === 'error';
+            if (stopState.kind !== undefined) {
+              // 已提前返回：拿到 commandId 或终态即退出，由 finally 补发 interrupt 并关闭连接。
+              if (commandId || isTerminal) break;
               continue;
             }
-            await dispatcher.dispatch(event);
-            if (event.type === 'execution_complete' || event.type === 'error') {
+            if (isTerminal) {
+              // 先落终态并撤销看门狗，避免 dispatch 期间定时器触发覆盖已完成的命令。
               terminalReceived = true;
-              // 终态事件到达后立即取消仍在等待 EOF 的 SSE 连接，消除固定尾延迟。
-              streamController.abort();
-              break;
+              clearWatchdog();
             }
+            await dispatcher.dispatch(event);
+            // 终态事件到达后立即退出，由 finally 取消仍在等待 EOF 的 SSE 连接，消除固定尾延迟。
+            if (isTerminal) break;
           }
         } finally {
-          if (preInitCleanupTimer !== undefined) {
-            clearTimeout(preInitCleanupTimer);
-            preInitCleanupTimer = undefined;
-          }
+          clearWatchdog();
+          clearTimeout(preInitCleanupTimer);
           callerSignal?.removeEventListener('abort', onCallerAbort);
-          if (callerSignal?.aborted) {
-            triggerInterrupt();
-          }
-          if (!streamController.signal.aborted) {
-            streamController.abort();
-          }
+          // 未收到终态就离开事件流（提前停止、首包后断连或流异常结束）时命令可能仍在运行，补发 interrupt。
+          if (!terminalReceived) triggerInterrupt();
+          if (!streamController.signal.aborted) streamController.abort();
         }
       })();
 
-      if (callerAbortPromise) {
-        // 避免 Promise.race 因前台已 abort 返回后，后台等待 init/关闭连接抛出的拒绝变成 UnhandledRejection。
-        void streamTask.catch(() => undefined);
-        await Promise.race([streamTask, callerAbortPromise]);
-      } else {
-        await streamTask;
+      // 提前停止时前台立即返回，后台等待 init/关闭连接抛出的拒绝需吞掉，避免 UnhandledRejection。
+      void streamTask.catch(() => undefined);
+      try {
+        await Promise.race([streamTask, stopped]);
+      } catch (streamError) {
+        if (stopState.kind === undefined) throw streamError;
       }
 
       throwIfAborted(callerSignal);
 
+      if (stopState.kind === 'firstEventTimeout') {
+        // 未收到任何 SSE 首包：归类为未决瞬时连接超时交由上层按幂等性决定自愈/重放。
+        const message = `OpenSandbox command stream received no event within ${COMMAND_FIRST_EVENT_TIMEOUT_MS / 1000}s`;
+        throw new ConnectionError(message, {
+          endpoint: this.connectionConfig.baseUrl,
+          cause: new DOMException(message, 'TimeoutError')
+        });
+      }
+
+      if (stopState.kind === 'deadline') {
+        // execd 未在 timeout + 宽限内给出终态（流卡死）：已补发 interrupt，保留已收输出返回超时，绝不重放。
+        logger.warn('[OpenSandbox] Command exceeded client deadline', {
+          sandboxId: this.id,
+          commandId,
+          timeoutSeconds
+        });
+        const stderrOutput = buffers.stderr.toString();
+        const timeoutDetail = `CommandTimeout: command timed out after ${timeoutSeconds}s`;
+        return {
+          stdout: buffers.stdout.toString(),
+          stderr: stderrOutput ? `${stderrOutput}\n${timeoutDetail}` : timeoutDetail,
+          exitCode: -1,
+          truncated: buffers.stdout.truncated || buffers.stderr.truncated
+        };
+      }
+
       if (!terminalReceived) {
+        streamEndedWithoutTerminal = true;
         throw new Error('OpenSandbox command stream ended without a terminal event');
       }
 
@@ -1485,11 +1552,27 @@ export class OpenSandboxClient {
         truncated: buffers.stdout.truncated || buffers.stderr.truncated
       };
     } catch (error) {
-      if (error instanceof SandboxStateError) throw error;
-      throw new CommandExecutionError(`Command execution failed: ${command}`, {
+      if (error instanceof SandboxStateError) {
+        throw error;
+      }
+      const execError = new CommandExecutionError(`Command execution failed: ${command}`, {
         command,
+        started: firstEventReceived,
         cause: toError(error)
       });
+      // 默认非幂等命令在无终态 EOF、首包后断流或首包前未决瞬时超时/断连时统一抛结果未知错误，供上层安全处理且绝不重放。
+      if (
+        !options?.idempotent &&
+        !callerSignal?.aborted &&
+        (streamEndedWithoutTerminal ||
+          (firstEventReceived && !terminalReceived) ||
+          (!firstEventReceived && isTransientSandboxConnectError(execError)))
+      ) {
+        throw new SandboxOutcomeUnknownError('Sandbox command execution outcome is unknown', {
+          cause: execError
+        });
+      }
+      throw execError;
     }
   }
 }

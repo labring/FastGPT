@@ -26,26 +26,48 @@ export type SandboxPrepareStep<Context extends SandboxPrepareContext> = (
   context: Context
 ) => Promise<Context>;
 
-/** 顺序执行 sandbox prepare steps，每个 step 都返回下一步可继续消费的上下文；传入 `sandboxClient` 时自动启用断连自愈。 */
+/** 顺序执行 sandbox prepare steps，每个 step 都返回下一步可继续消费的上下文；传入 `sandboxClient` 时自动启用按步断连自愈。 */
 export const prepareSandbox = async <Context extends SandboxPrepareContext>(
   context: Context,
   ...steps: SandboxPrepareStep<Context>[]
 ): Promise<Context> =>
   runWithSandboxRuntimeStateScope(
     async () => {
+      let currentContext: Context = context.sandboxClient
+        ? { ...context, sandbox: context.sandboxClient.opensandbox }
+        : context;
+      let stepIndex = 0;
+      let lastSandbox = currentContext.sandbox;
+
       const runSteps = async () => {
-        let currentContext: Context = context.sandboxClient
-          ? { ...context, sandbox: context.sandboxClient.opensandbox }
-          : context;
-        for (const step of steps) {
+        if (context.sandboxClient) {
+          const activeSandbox = context.sandboxClient.opensandbox;
+          const sameContainer = lastSandbox.id
+            ? activeSandbox.id === lastSandbox.id
+            : activeSandbox === lastSandbox;
+          // 同容器自愈只重试当前失败步骤，绝不重放前置步骤（如 entrypoint）；容器重建时从 step 0 重新初始化。
+          if (stepIndex > 0 && sameContainer) {
+            currentContext = { ...currentContext, sandbox: activeSandbox };
+          } else {
+            currentContext = { ...context, sandbox: activeSandbox };
+            stepIndex = 0;
+          }
+          lastSandbox = activeSandbox;
+        }
+
+        while (stepIndex < steps.length) {
           currentContext.lease?.assertValid();
-          currentContext = await step(currentContext);
+          currentContext = await steps[stepIndex](currentContext);
+          stepIndex += 1;
         }
         return currentContext;
       };
 
       return context.sandboxClient
-        ? await context.sandboxClient.runWithRecovery(runSteps)
+        ? await context.sandboxClient.runWithRecovery(
+            runSteps,
+            context.lease?.signal ? { signal: context.lease.signal } : undefined
+          )
         : await runSteps();
     },
     context.lease ? { lease: context.lease } : undefined

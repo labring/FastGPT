@@ -78,8 +78,10 @@ export const getAgentSkillInfos = async ({
     deployedSkillVersions?.map((version) => [normalizeSandboxDir(version.targetDir), version]) || []
   );
 
+  // SKILL.md 扫描为只读命令，允许在首包前遇未决瞬时超时自愈后安全重放。
   const { exitCode, stdout, stderr } = await sandbox.execute(
-    buildSkillInfoFindCommand(scanDirectories)
+    buildSkillInfoFindCommand(scanDirectories),
+    { idempotent: true }
   );
   if (exitCode !== 0) {
     logger.warn('[Agent Skills] Find command failed for directories', {

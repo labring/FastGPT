@@ -28,7 +28,8 @@ describe('sandboxFindTool', () => {
 
     expect(result.response).toBe('src/a.ts\nsrc/b.ts');
     expect(sandbox.exec).toHaveBeenCalledWith(
-      "cd 'src dir' && rg --files --hidden --glob '*.ts' -- . | head -n 1001"
+      "cd 'src dir' && rg --files --hidden --glob '*.ts' -- . | head -n 1001",
+      { idempotent: true }
     );
   });
 
@@ -90,7 +91,7 @@ describe('sandboxFindTool', () => {
 
     expect(sandbox.exec).toHaveBeenCalledWith(
       "cd '.' && rg --files --hidden --glob '*.ts' -- . | head -n 1001",
-      { signal: controller.signal }
+      { idempotent: true, signal: controller.signal }
     );
   });
 });

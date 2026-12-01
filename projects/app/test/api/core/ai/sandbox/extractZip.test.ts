@@ -9,6 +9,16 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
+import {
+  CommandExecutionError,
+  ConnectionError,
+  SandboxNotFoundError,
+  SandboxOutcomeUnknownError
+} from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
+import { OpenSandboxClient } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
+import type { PreparedSandboxRuntime } from '@fastgpt/service/core/ai/sandbox/application/runtime/type';
+import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
+import { SANDBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -301,5 +311,87 @@ describe('sandbox extractZip API', () => {
       name: 'UserError',
       message: SkillErrEnum.archiveExtractionFailed
     });
+  });
+
+  it('maps pre-init/post-init SandboxOutcomeUnknownError to safe UserError without replay, and replays once on confirmed 404', async () => {
+    const { SandboxClient } = await vi.importActual<
+      typeof import('@fastgpt/service/core/ai/sandbox/application/runtime/client')
+    >('@fastgpt/service/core/ai/sandbox/application/runtime/client');
+    type Exec = OpenSandboxClient['execute'];
+    const ok: Exec = async () => ({ exitCode: 0, stdout: 'uploads/archive\n', stderr: '' });
+    const q = {
+      sandboxId: 'sb-z',
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: '507f1f77bcf86cd799439011',
+      userId: 'u',
+      chatId: 'chat-1'
+    };
+    const baseRes = {
+      ...q,
+      provider: SANDBOX_PROVIDER,
+      status: SandboxInstanceStatusEnum.running,
+      lastActiveAt: new Date(),
+      teamId: 't'
+    };
+    const mk = (id: string, fn: Exec) => {
+      const s = new OpenSandboxClient({
+        apiKey: 't',
+        baseUrl: 'http://127.0.0.1:8080',
+        sessionId: 'sb-z',
+        remoteSandboxId: id
+      });
+      vi.spyOn(s, 'close').mockResolvedValue(undefined);
+      const execute = vi.spyOn(s, 'execute').mockImplementation(fn);
+      const rt: PreparedSandboxRuntime = {
+        resource: { _id: id, ...baseRes, instanceId: id },
+        opensandbox: s
+      };
+      return { rt, execute };
+    };
+    const runWith = (bExec: Exec) => {
+      const [broken, recovered] = [mk('r1', bExec), mk('r2', ok)];
+      let cur = broken.rt;
+      const prepare = vi.fn(
+        async (_c: PreparedSandboxRuntime, o?: { verifyHealth?: boolean }) =>
+          (cur = o?.verifyHealth ? recovered.rt : cur)
+      );
+      mocks.getSandboxClient.mockResolvedValueOnce(
+        new SandboxClient({ query: q, runtime: broken.rt, prepare })
+      );
+      return { prepare, broken, recovered };
+    };
+
+    for (const [started, cause, reason, heals] of [
+      [false, new ConnectionError('5s', { cause: new DOMException('t', 'TimeoutError') }), '5s', 2],
+      [true, new TypeError('fetch failed'), 'fetch failed', 1]
+    ] as const) {
+      const p = runWith(async (cmd) => {
+        throw new SandboxOutcomeUnknownError('u', {
+          cause: new CommandExecutionError(`f: ${cmd}`, { command: cmd, started, cause })
+        });
+      });
+      const err = await handler(createReq('uploads/archive.zip')).catch((e) => e);
+      expect(err).toMatchObject({
+        name: 'UserError',
+        message: SkillErrEnum.archiveExtractionFailed,
+        displayMessage: expect.stringContaining(`(${reason})`)
+      });
+      expect(err instanceof UserError && err.displayMessage).not.toContain('zip_path=');
+      expect([p.prepare.mock.calls.length, p.recovered.execute.mock.calls.length]).toEqual([
+        heals,
+        0
+      ]);
+    }
+
+    const dead = runWith(async () => {
+      throw new SandboxNotFoundError('gone');
+    });
+    expect(await handler(createReq('uploads/archive.zip'))).toEqual({
+      targetDirPath: 'uploads/archive'
+    });
+    expect([
+      dead.broken.execute.mock.calls.length,
+      dead.recovered.execute.mock.calls.length
+    ]).toEqual([1, 1]);
   });
 });

@@ -27,9 +27,11 @@ export const sandboxFindTool = defineTool({
       `cd ${shellQuote(searchPath)}`,
       `rg --files --hidden --glob ${shellQuote(params.pattern)} -- . | head -n ${limit + 1}`
     ].join(' && ');
-    const result = signal
-      ? await sandboxInstance.exec(command, { signal })
-      : await sandboxInstance.exec(command);
+    // rg 文件枚举为纯只读查询，允许在未决瞬时超时自愈后安全重放。
+    const result = await sandboxInstance.exec(command, {
+      idempotent: true,
+      ...(signal ? { signal } : {})
+    });
     const paths = result.stdout
       .split('\n')
       .map((item) => item.trim().replace(/^\.\//, ''))
