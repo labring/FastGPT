@@ -1,8 +1,8 @@
-# FastGPT Java 17 SDK (`cn.fastgpt:fastgpt-sdk`) Architecture & Publishing Design
+# FastGPT Java 17 SDK (`io.github.fastgpt-apps:fastgpt-sdk`) Architecture & Publishing Design
 
 ## 1. 目标与坐标约定
 
-- **Maven 坐标**: `cn.fastgpt:fastgpt-sdk`（初始版本 `0.1.0-beta.1`，与 Python/Go beta 阶段保持一致）。
+- **Maven 坐标**: `io.github.fastgpt-apps:fastgpt-sdk`（初始版本 `0.1.0-beta.1`，与 Python/Go beta 阶段保持一致；Java 包名保持 `cn.fastgpt.sdk.*`）。
 - **目录与发布模式**: 直接维护并从 `labring/FastGPT/sdk/java` 发布到 Sonatype Maven Central（`CENTRAL_PORTAL`），不拆分独立镜像仓库。
 - **运行基线与依赖最小化**:
   - **JDK 17 LTS**（`sourceCompatibility = 17`, `targetCompatibility = 17`）
@@ -49,7 +49,7 @@
 
 ## 5. Gradle 构建与 Maven Central 发布指南
 
-- 构建脚本：[`sdk/java/build.gradle.kts`](../../sdk/java/build.gradle.kts) 集成 `com.vanniktech.maven.publish` (`0.30.0`)，`SonatypeHost.CENTRAL_PORTAL` + `signAllPublications()`（无签名环境自动降级允许 `publishToMavenLocal`）。
-- 推荐后续 GitHub Actions 发布 Workflow（需人工确认后再新增 `.github/workflows/release-java-sdk.yml`）：
-  1. 触发条件：`tags: ["java-sdk-v*"]` 与 `workflow_dispatch`。
-  2. 步骤：`actions/setup-java@v4`（Temurin JDK 17 + Gradle cache）、运行 `pnpm sdk:check` 与 `./gradlew --no-daemon clean check javadoc`、在配置了 `ORG_GRADLE_PROJECT_mavenCentralUsername`、`ORG_GRADLE_PROJECT_mavenCentralPassword`、`ORG_GRADLE_PROJECT_signingInMemoryKey`、`ORG_GRADLE_PROJECT_signingInMemoryKeyPassword` 后执行 `./gradlew --no-daemon publishAllPublicationsToMavenCentralRepository`。
+- 构建脚本：[`sdk/java/build.gradle.kts`](../../sdk/java/build.gradle.kts) 集成 `com.vanniktech.maven.publish` (`0.30.0`)，`SonatypeHost.CENTRAL_PORTAL`（`automaticRelease = true`）+ `signAllPublications()`（无签名环境自动降级允许 `publishToMavenLocal`）。
+- GitHub Actions 发布 Workflow（[`.github/workflows/publish-sdks.yml`](../../.github/workflows/publish-sdks.yml) 的 `java` job）：
+  1. 触发条件：`tags: ["sdk-java-v*"]` 与 `workflow_dispatch`（`target=java|all`）。
+  2. 步骤：`actions/setup-java@v4`（Temurin JDK 17 + Gradle cache）、校验 `gradle.properties` 与 `FastGPTVersion.java` 版本一致性、运行 `./gradlew --no-daemon clean check javadoc`、在配置了 `ORG_GRADLE_PROJECT_mavenCentralUsername`、`ORG_GRADLE_PROJECT_mavenCentralPassword`、`ORG_GRADLE_PROJECT_signingInMemoryKey`、`ORG_GRADLE_PROJECT_signingInMemoryKeyPassword` 后执行 `./gradlew --no-daemon publishAllPublicationsToMavenCentralRepository`。
