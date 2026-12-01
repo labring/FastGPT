@@ -3,7 +3,11 @@ import {
   isValidEntityId,
   normalizeEntityId
 } from '@fastgpt/global/common/string/entityId';
-import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
+import {
+  DbTransactionConflictError,
+  DbUniqueConflictError,
+  isDbUniqueConflictError
+} from '../../../errors';
 import { MongoRepositoryBase, unwrapMongoSession } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -34,6 +38,58 @@ const RECENT_APP_RECORD_PROJECTION = {
   lastUsedTime: 1
 } as const;
 
+const hasKeyPatternField = ({
+  error,
+  field,
+  depth = 0
+}: {
+  error: unknown;
+  field: string;
+  depth?: number;
+}): boolean | undefined => {
+  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
+    return undefined;
+  }
+
+  if ('keyPattern' in error && typeof error.keyPattern === 'object' && error.keyPattern !== null) {
+    return Object.hasOwn(error.keyPattern, field);
+  }
+
+  if (
+    'errorResponse' in error &&
+    typeof error.errorResponse === 'object' &&
+    error.errorResponse !== null
+  ) {
+    const nested = hasKeyPatternField({
+      error: error.errorResponse,
+      field,
+      depth: depth + 1
+    });
+    if (nested !== undefined) {
+      return nested;
+    }
+  }
+
+  if ('cause' in error && error.cause !== undefined && error.cause !== error) {
+    return hasKeyPatternField({ error: error.cause, field, depth: depth + 1 });
+  }
+
+  return undefined;
+};
+
+/** 区分业务复合唯一键 `(tmbId, appId)` 并发竞争与主键 `_id_` 冲突，避免将重复 `_id` 误判为可重试冲突。 */
+const isAppRecordUniqueConflict = (error: unknown): boolean => {
+  if (!isDbUniqueConflictError(error)) {
+    return false;
+  }
+  const hasTmbId = hasKeyPatternField({ error, field: 'tmbId' });
+  const hasAppId = hasKeyPatternField({ error, field: 'appId' });
+  if (hasTmbId === undefined || hasAppId === undefined) {
+    return hasTmbId !== false && hasAppId !== false;
+  }
+  return hasTmbId && hasAppId;
+};
+
 /** AppRecord 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoAppRecordRepository
   extends MongoRepositoryBase<AppRecordMongoDoc, typeof AppRecordDomainReadSchema>
@@ -45,50 +101,6 @@ export class MongoAppRecordRepository
       readSchema: AppRecordDomainReadSchema,
       runtime
     });
-  }
-
-  async findById({
-    id,
-    tx,
-    useReadReplica
-  }: {
-    id: string;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }): Promise<AppRecordDomainDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    if (!isValidEntityId(id)) {
-      return null;
-    }
-
-    const doc = await this.model
-      .findOne({ _id: this.oid(id) }, APP_RECORD_PROJECTION, readOpts)
-      .lean();
-
-    return this.parseNullable(doc);
-  }
-
-  async findByMemberAndApp({
-    tmbId,
-    appId,
-    tx,
-    useReadReplica
-  }: {
-    tmbId: string;
-    appId: string;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }): Promise<AppRecordDomainDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    if (!isValidEntityId(tmbId) || !isValidEntityId(appId)) {
-      return null;
-    }
-
-    const doc = await this.model
-      .findOne({ tmbId: this.oid(tmbId), appId: this.oid(appId) }, APP_RECORD_PROJECTION, readOpts)
-      .lean();
-
-    return this.parseNullable(doc);
   }
 
   async upsertUsage({
@@ -139,16 +151,35 @@ export class MongoAppRecordRepository
         throw error;
       }
 
-      // 活跃事务内命中 E11000 会直接中止服务端事务，绝不复用已中止会话重试。
+      const isCompositeKeyConflict = isAppRecordUniqueConflict(error);
+
+      // 活跃事务内命中 E11000 会直接中止服务端事务，绝不复用已中止会话重试；
+      // 若为业务复合唯一键 `(tmbId, appId)` 竞争，映射为 DbTransactionConflictError 供外层开启新快照重试。
       if (inActiveTransaction) {
+        if (isCompositeKeyConflict) {
+          throw new DbTransactionConflictError(
+            error,
+            'AppRecord concurrent upsert conflict inside transaction'
+          );
+        }
         throw new DbUniqueConflictError({ table: this.tableName, cause: error });
       }
 
-      // 非活跃事务下并发首次 upsert 同 (tmbId, appId) 可能命中 E11000，重试一次落到既有行更新。
+      if (!isCompositeKeyConflict) {
+        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
+      }
+
+      // 非活跃事务（含普通 ClientSession）下并发首次 upsert 同 (tmbId, appId) 命中 E11000 时重试一次落到既有行更新。
       try {
         const retriedDoc = await executeUpsert();
         return this.parseRow(retriedDoc);
       } catch (retryError) {
+        if (isAppRecordUniqueConflict(retryError)) {
+          throw new DbTransactionConflictError(
+            retryError,
+            'AppRecord concurrent upsert conflict after retry'
+          );
+        }
         if (isDbUniqueConflictError(retryError)) {
           throw new DbUniqueConflictError({ table: this.tableName, cause: retryError });
         }

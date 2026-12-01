@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { AppRecordRepoToken } from '@fastgpt/dal/db/repos/appRecord/repo';
 import type {
   AppRecordRepository,
@@ -28,20 +29,19 @@ export class AppRecordService {
   }
 
   /**
-   * 静默记录应用使用时间（upsert）。
+   * 静默记录应用使用时间（纯非事务 upsert）。
    *
-   * 捕获入参校验与持久化异常并通过结构化日志告警，绝不阻断对话主链路。
+   * 捕获入参校验与常规持久化异常并记录结构化日志，不阻断对话主链路；
+   * 若捕获 `DbTransactionOutcomeUnknownError` 则按规范必须向上传播，严禁吞掉提交结果未知异常。
    */
   async recordUsage({
     appId,
     tmbId,
-    teamId,
-    tx
+    teamId
   }: {
     appId: string;
     tmbId: string;
     teamId: string;
-    tx?: DbSession;
   }): Promise<void> {
     try {
       await this.appRecordRepo.upsertUsage({
@@ -50,11 +50,13 @@ export class AppRecordService {
           tmbId,
           teamId,
           lastUsedTime: this.now()
-        },
-        tx
+        }
       });
     } catch (error) {
       this.logger.error('Failed to record app usage', { appId, tmbId, teamId, error });
+      if (isDbTransactionOutcomeUnknownError(error)) {
+        throw error;
+      }
     }
   }
 

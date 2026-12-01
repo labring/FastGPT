@@ -7,7 +7,9 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
   DbRecordCorruptedError,
-  DbUniqueConflictError
+  DbTransactionConflictError,
+  DbUniqueConflictError,
+  isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
@@ -31,12 +33,6 @@ import {
   appRecordMongoCollection,
   type AppRecordMongoDoc
 } from '../../../../db/repos/appRecord/mongo/schema';
-
-const createDuplicateKeyMongoError = (keyPattern: Record<string, 1>) =>
-  Object.assign(new Error('E11000 duplicate key error collection'), {
-    code: 11000,
-    keyPattern
-  });
 
 describe('AppRecordRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
@@ -85,13 +81,11 @@ describe('AppRecordRepository Phase 1A dialect, schema purity & contract backend
     const repo = injectRepo(AppRecordRepoToken);
     const id = createEntityId();
 
-    expect(() => repo.findById({ id })).toThrow(DbConfigurationError);
-    expect(() => repo.findByMemberAndApp({ tmbId: id, appId: id })).toThrow(/AppRecordRepository/);
     expect(() =>
       repo.upsertUsage({
         data: { tmbId: id, teamId: id, appId: id }
       })
-    ).toThrow(DbConfigurationError);
+    ).toThrow(/AppRecordRepository/);
     expect(() => repo.findRecentByMember({ tmbId: id })).toThrow(DbConfigurationError);
     expect(() => repo.deleteByMemberAndApp({ tmbId: id, appId: id })).toThrow(DbConfigurationError);
     expect(() => repo.deleteByTeamAndAppIds({ teamId: id, appIds: [id] })).toThrow(
@@ -187,22 +181,6 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
         expect(otherDefaultTime.lastUsedTime).toBeInstanceOf(Date);
-
-        // findById & findByMemberAndApp 支持大写 hex 归一化与 readReplica
-        expect(await repo.findById({ id: first._id.toUpperCase(), useReadReplica: true })).toEqual(
-          second
-        );
-        expect(
-          await repo.findByMemberAndApp({
-            tmbId: tmbId.toUpperCase(),
-            appId: appId1.toUpperCase(),
-            useReadReplica: true
-          })
-        ).toEqual(second);
-        expect(await repo.findById({ id: 'invalid-id' })).toBeNull();
-        expect(await repo.findById({ id: createEntityId() })).toBeNull();
-        expect(await repo.findByMemberAndApp({ tmbId: 'invalid-id', appId: appId1 })).toBeNull();
-        expect(await repo.findByMemberAndApp({ tmbId, appId: 'invalid-id' })).toBeNull();
 
         // 写契约拒绝非法实体 ID 或无效日期
         await expect(
@@ -308,11 +286,11 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
 
         expect(await repo.findRecentByMember({ tmbId })).toEqual([]);
         expect(
-          await repo.findByMemberAndApp({ tmbId: otherMemberId, appId: delApp1 })
-        ).not.toBeNull();
+          (await repo.findRecentByMember({ tmbId: otherMemberId })).map((r) => r.appId)
+        ).toEqual([delApp1]);
       });
 
-      it('handles non-tx concurrent E11000 retry once and fails fast without reusing aborted tx on in-transaction E11000', async () => {
+      it('retries ordinary ClientSession E11000 once and maps active-tx E11000 without reusing aborted tx', async () => {
         const model = getDbRuntime().bindMongoModel<AppRecordMongoDoc, Model<AppRecordMongoDoc>>(
           appRecordMongoCollection
         );
@@ -336,23 +314,66 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         const uniqueIds = new Set(concurrentResults.map((row) => row._id));
         expect(uniqueIds.size).toBe(1);
 
-        // 2. 普通非事务会话命中一次 E11000 后自动重试一次成功；若重试仍冲突则抛 DbUniqueConflictError
+        // 从真实 Mongo 副本集唯一索引 (tmbId, appId) 捕获原生 E11000 异常对象
+        let realCompositeDuplicateError: unknown;
+        try {
+          await ctx.insertRawRow({
+            table: AppRecordCollectionName,
+            row: {
+              _id: new Types.ObjectId(),
+              tmbId: new Types.ObjectId(tmbId),
+              teamId: new Types.ObjectId(teamId),
+              appId: new Types.ObjectId(appId),
+              lastUsedTime: new Date()
+            }
+          });
+        } catch (error) {
+          realCompositeDuplicateError = error;
+        }
+        expect(isDbUniqueConflictError(realCompositeDuplicateError)).toBe(true);
+
+        // 2. 普通非事务 ClientSession（inTransaction === false）：并发首次 upsert 及单次 E11000 重试均透传同一 session 成功
+        const client = (
+          model.db as {
+            getClient: () => {
+              startSession: () => Promise<{ endSession: () => Promise<void> }>;
+            };
+          }
+        ).getClient();
+
+        const concurrentSessions = await Promise.all(
+          Array.from({ length: 6 }, () => client.startSession())
+        );
+        const concurrentNonTxAppId = createEntityId();
+        try {
+          const nonTxConcurrent = await Promise.all(
+            concurrentSessions.map((nativeSession, index) =>
+              repo.upsertUsage({
+                data: {
+                  tmbId,
+                  teamId,
+                  appId: concurrentNonTxAppId,
+                  lastUsedTime: new Date(Date.UTC(2026, 11, 1, 10, 30, index))
+                },
+                tx: createManagedDbSession({
+                  dialect: 'mongo',
+                  datasource: 'main',
+                  nativeTx: nativeSession
+                }).session
+              })
+            )
+          );
+          expect(new Set(nonTxConcurrent.map((row) => row._id)).size).toBe(1);
+        } finally {
+          await Promise.all(concurrentSessions.map((s) => s.endSession().catch(() => undefined)));
+        }
+
+        const retrySession = await client.startSession();
         const retryTmbId = createEntityId();
         const retryAppId = createEntityId();
-        const originalFindOneAndUpdate = model.findOneAndUpdate.bind(model);
-        let failFirstOnly = true;
-        const spyOnce = vi.spyOn(model, 'findOneAndUpdate').mockImplementation((...args) => {
-          if (failFirstOnly) {
-            failFirstOnly = false;
-            return {
-              lean: async () => {
-                throw createDuplicateKeyMongoError({ tmbId: 1, appId: 1 });
-              }
-            } as unknown as ReturnType<typeof model.findOneAndUpdate>;
-          }
-          return originalFindOneAndUpdate(...args);
-        });
-
+        const spyOnce = vi
+          .spyOn(model.collection, 'findOneAndUpdate')
+          .mockRejectedValueOnce(realCompositeDuplicateError);
         try {
           const retried = await repo.upsertUsage({
             data: {
@@ -360,23 +381,27 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
               teamId,
               appId: retryAppId,
               lastUsedTime: new Date('2026-12-01T11:00:00.000Z')
-            }
+            },
+            tx: createManagedDbSession({
+              dialect: 'mongo',
+              datasource: 'main',
+              nativeTx: retrySession
+            }).session
           });
           expect(retried.tmbId).toBe(retryTmbId);
           expect(retried.appId).toBe(retryAppId);
           expect(spyOnce).toHaveBeenCalledTimes(2);
+          expect(spyOnce.mock.calls[0]?.[2]?.session).toBe(retrySession);
+          expect(spyOnce.mock.calls[1]?.[2]?.session).toBe(retrySession);
         } finally {
           spyOnce.mockRestore();
+          await retrySession.endSession();
         }
 
-        const spyTwice = vi.spyOn(model, 'findOneAndUpdate').mockImplementation(
-          () =>
-            ({
-              lean: async () => {
-                throw createDuplicateKeyMongoError({ tmbId: 1, appId: 1 });
-              }
-            }) as unknown as ReturnType<typeof model.findOneAndUpdate>
-        );
+        const spyTwice = vi
+          .spyOn(model.collection, 'findOneAndUpdate')
+          .mockRejectedValueOnce(realCompositeDuplicateError)
+          .mockRejectedValueOnce(realCompositeDuplicateError);
         try {
           let caught: unknown;
           try {
@@ -386,18 +411,38 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
           } catch (error) {
             caught = error;
           }
-          expect(caught).toBeInstanceOf(DbUniqueConflictError);
-          if (caught instanceof DbUniqueConflictError) {
-            expect(caught.code).toBe('DB_UNIQUE_CONFLICT');
-            expect(caught.table).toBe(AppRecordCollectionName);
-          }
+          expect(caught).toBeInstanceOf(DbTransactionConflictError);
           expect(spyTwice).toHaveBeenCalledTimes(2);
         } finally {
           spyTwice.mockRestore();
         }
 
-        // 3. 活跃事务内发生真实 E11000（同事务插入冲突 _id 触发服务端中止事务）：
-        //    绝不复用已中止会话重试（findOneAndUpdate 仅调用 1 次），直接映射抛 DbUniqueConflictError（非 251 NoSuchTransaction）
+        // 3a. 活跃事务内命中复合唯一键 E11000：不复用已中止会话重试（calls=1），直接映射为 DbTransactionConflictError
+        const txSpyComposite = vi
+          .spyOn(model.collection, 'findOneAndUpdate')
+          .mockRejectedValueOnce(realCompositeDuplicateError);
+        let compositeCaught: unknown;
+        let compositeCalls = 0;
+        try {
+          await runInTransaction(
+            async (tx) =>
+              repo.upsertUsage({
+                data: { tmbId: createEntityId(), teamId, appId: createEntityId() },
+                tx
+              }),
+            { maxConflictRetries: 0 }
+          );
+        } catch (error) {
+          compositeCaught = error;
+        } finally {
+          compositeCalls = txSpyComposite.mock.calls.length;
+          txSpyComposite.mockRestore();
+        }
+        expect(compositeCaught).toBeInstanceOf(DbTransactionConflictError);
+        expect(compositeCalls).toBe(1);
+
+        // 3b. 活跃事务内真实触发服务端 _id E11000（直接中止服务端事务）：
+        //     绝不复用已中止会话重试（calls=1），直接映射抛 DbUniqueConflictError（绝不抛 251 NoSuchTransaction）
         const seeded = await repo.upsertUsage({
           data: {
             tmbId: createEntityId(),
@@ -408,24 +453,21 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         });
         const txTmbId = createEntityId();
         const txAppId = createEntityId();
-        const txSpy = vi.spyOn(model, 'findOneAndUpdate').mockImplementation(
-          (_filter, _update, options) =>
-            ({
-              lean: async () => {
-                await model.collection.insertOne(
-                  {
-                    _id: new Types.ObjectId(seeded._id),
-                    tmbId: new Types.ObjectId(txTmbId),
-                    teamId: new Types.ObjectId(teamId),
-                    appId: new Types.ObjectId(txAppId),
-                    lastUsedTime: new Date()
-                  },
-                  { session: options?.session }
-                );
-                return null;
-              }
-            }) as unknown as ReturnType<typeof model.findOneAndUpdate>
-        );
+        const txSpy = vi
+          .spyOn(model.collection, 'findOneAndUpdate')
+          .mockImplementationOnce(async (_filter, _update, options) => {
+            await model.collection.insertOne(
+              {
+                _id: new Types.ObjectId(seeded._id),
+                tmbId: new Types.ObjectId(txTmbId),
+                teamId: new Types.ObjectId(teamId),
+                appId: new Types.ObjectId(txAppId),
+                lastUsedTime: new Date()
+              },
+              { session: options?.session }
+            );
+            return null;
+          });
 
         try {
           let txCaught: unknown;
@@ -442,7 +484,7 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
 
           expect(txCaught).toBeInstanceOf(DbUniqueConflictError);
           expect(txSpy).toHaveBeenCalledTimes(1);
-          expect(await repo.findByMemberAndApp({ tmbId: txTmbId, appId: txAppId })).toBeNull();
+          expect(await repo.findRecentByMember({ tmbId: txTmbId })).toEqual([]);
         } finally {
           txSpy.mockRestore();
         }
@@ -460,26 +502,43 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
-        const badNullDateId = createEntityId();
-        const badNullDateAppId = createEntityId();
-        const badEmptyDateId = createEntityId();
-        const badIsoDateId = createEntityId();
-        const badAppIdRowId = createEntityId();
+        // 单行读/回传 Fail-Fast：存量损坏 _id 在 upsertUsage 更新回传时立即抛 DbRecordCorruptedError
+        const corruptRowAppId = createEntityId();
+        await ctx.insertRawRow({
+          table: AppRecordCollectionName,
+          row: {
+            _id: 'not-an-object-id',
+            tmbId: new Types.ObjectId(tmbId),
+            teamId: new Types.ObjectId(teamId),
+            appId: new Types.ObjectId(corruptRowAppId),
+            lastUsedTime: new Date('2026-12-01T07:00:00.000Z')
+          }
+        });
+        await expect(
+          repo.upsertUsage({
+            data: {
+              tmbId,
+              teamId,
+              appId: corruptRowAppId,
+              lastUsedTime: new Date('2026-12-01T07:30:00.000Z')
+            }
+          })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
         await ctx.insertRawRow({
           table: AppRecordCollectionName,
           row: {
-            _id: new Types.ObjectId(badNullDateId),
+            _id: new Types.ObjectId(),
             tmbId: new Types.ObjectId(tmbId),
             teamId: new Types.ObjectId(teamId),
-            appId: new Types.ObjectId(badNullDateAppId),
+            appId: new Types.ObjectId(),
             lastUsedTime: null
           }
         });
         await ctx.insertRawRow({
           table: AppRecordCollectionName,
           row: {
-            _id: new Types.ObjectId(badEmptyDateId),
+            _id: new Types.ObjectId(),
             tmbId: new Types.ObjectId(tmbId),
             teamId: new Types.ObjectId(teamId),
             appId: new Types.ObjectId(),
@@ -489,7 +548,7 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         await ctx.insertRawRow({
           table: AppRecordCollectionName,
           row: {
-            _id: new Types.ObjectId(badIsoDateId),
+            _id: new Types.ObjectId(),
             tmbId: new Types.ObjectId(tmbId),
             teamId: new Types.ObjectId(teamId),
             appId: new Types.ObjectId(),
@@ -499,20 +558,13 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         await ctx.insertRawRow({
           table: AppRecordCollectionName,
           row: {
-            _id: new Types.ObjectId(badAppIdRowId),
+            _id: new Types.ObjectId(),
             tmbId: new Types.ObjectId(tmbId),
             teamId: new Types.ObjectId(teamId),
             appId: 'not-an-object-id',
             lastUsedTime: new Date('2026-12-01T08:00:00.000Z')
           }
         });
-
-        for (const badId of [badNullDateId, badEmptyDateId, badIsoDateId, badAppIdRowId]) {
-          await expect(repo.findById({ id: badId })).rejects.toBeInstanceOf(DbRecordCorruptedError);
-        }
-        await expect(
-          repo.findByMemberAndApp({ tmbId, appId: badNullDateAppId })
-        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
         const recent = await repo.findRecentByMember({ tmbId });
         expect(recent).toEqual([
@@ -541,17 +593,6 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
             tx
           });
 
-          expect(await repo.findById({ id: upserted._id, tx, useReadReplica: true })).toEqual(
-            upserted
-          );
-          expect(
-            await repo.findByMemberAndApp({
-              tmbId,
-              appId: committedAppId,
-              tx,
-              useReadReplica: true
-            })
-          ).toEqual(upserted);
           expect(await repo.findRecentByMember({ tmbId, tx, useReadReplica: true })).toEqual([
             {
               _id: upserted._id,
@@ -570,7 +611,9 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         });
 
         expect(events).toEqual([`first:${committed._id}`, `second:${committedAppId}`]);
-        expect(await repo.findById({ id: committed._id })).toEqual(committed);
+        expect((await repo.findRecentByMember({ tmbId })).map((r) => r.appId)).toEqual([
+          committedAppId
+        ]);
 
         const abortedHook = vi.fn();
         const rolledBackAppId = createEntityId();
@@ -587,8 +630,9 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         ).rejects.toThrow('simulated appRecord tx failure');
 
         expect(abortedHook).not.toHaveBeenCalled();
-        expect(await repo.findByMemberAndApp({ tmbId, appId: rolledBackAppId })).toBeNull();
-        expect(await repo.findByMemberAndApp({ tmbId, appId: committedAppId })).toEqual(committed);
+        expect((await repo.findRecentByMember({ tmbId })).map((r) => r.appId)).toEqual([
+          committedAppId
+        ]);
       });
     });
   }
@@ -657,13 +701,29 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
       expect(afterIndexes).toEqual(beforeIndexes);
 
       const repo = injectRepo(AppRecordRepoToken);
-      expect(await repo.findById({ id: legacyId })).toEqual({
-        _id: legacyId,
-        tmbId: legacyTmbId,
-        teamId: legacyTeamId,
-        appId: legacyAppId,
-        lastUsedTime: legacyTime
+      expect(await repo.findRecentByMember({ tmbId: legacyTmbId })).toEqual([
+        {
+          _id: legacyId,
+          appId: legacyAppId,
+          lastUsedTime: legacyTime
+        }
+      ]);
+
+      // 验证 upsertUsage（含新写旧读 BSON 形态校验）可无损更新含 __v: 0 的存量文档
+      const updatedLegacy = await repo.upsertUsage({
+        data: {
+          tmbId: legacyTmbId,
+          teamId: legacyTeamId,
+          appId: legacyAppId,
+          lastUsedTime: new Date('2026-12-01T09:00:00.000Z')
+        }
       });
+      expect(updatedLegacy._id).toBe(legacyId);
+      const rawInserted = await collection.findOne({ _id: new Types.ObjectId(legacyId) });
+      expect(rawInserted?.tmbId).toBeInstanceOf(Types.ObjectId);
+      expect(rawInserted?.teamId).toBeInstanceOf(Types.ObjectId);
+      expect(rawInserted?.appId).toBeInstanceOf(Types.ObjectId);
+      expect(rawInserted?.lastUsedTime).toBeInstanceOf(Date);
 
       // 3. 写入多成员/多团队样本，捕获真实 Query 执行 explain('executionStats') 确认全部走索引且零内存 SORT
       const baseMs = Date.UTC(2026, 11, 1, 0, 0, 0);
@@ -725,25 +785,25 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
         )
       ).toBe(true);
 
-      // 3b. findByMemberAndApp -> IXSCAN / EXPRESS_IXSCAN on tmbId_1_appId_1
-      const findOneSpy = vi.spyOn(model, 'findOne');
-      let capturedMemberAppQuery: ReturnType<typeof model.findOne> | undefined;
+      // 3b. deleteByMemberAndApp -> IXSCAN on tmbId_1_appId_1
+      const deleteOneSpy = vi.spyOn(model, 'deleteOne');
+      let capturedDeleteOneQuery: ReturnType<typeof model.deleteOne> | undefined;
       try {
-        await repo.findByMemberAndApp({ tmbId: targetTmbId, appId: targetAppIds[0]! });
-        const firstResult = findOneSpy.mock.results[0];
+        await repo.deleteByMemberAndApp({ tmbId: targetTmbId, appId: targetAppIds[0]! });
+        const firstResult = deleteOneSpy.mock.results[0];
         if (firstResult?.type === 'return') {
-          capturedMemberAppQuery = firstResult.value;
+          capturedDeleteOneQuery = firstResult.value;
         }
       } finally {
-        findOneSpy.mockRestore();
+        deleteOneSpy.mockRestore();
       }
-      expect(capturedMemberAppQuery).toBeDefined();
-      if (capturedMemberAppQuery === undefined) {
-        throw new Error('Expected model.findOne to return a Query');
+      expect(capturedDeleteOneQuery).toBeDefined();
+      if (capturedDeleteOneQuery === undefined) {
+        throw new Error('Expected model.deleteOne to return a Query');
       }
 
       const memberAppExplain = MongoExplainStatsSchema.parse(
-        await capturedMemberAppQuery.clone().explain('executionStats')
+        await capturedDeleteOneQuery.clone().explain('executionStats')
       );
       const memberAppStages = collectMongoWinningPlanStages(memberAppExplain);
       expect(memberAppStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
@@ -755,14 +815,28 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
         )
       ).toBe(true);
 
-      // 3c. deleteByTeamAndAppIds -> IXSCAN on teamId_1_appId_1
+      // 3c. deleteByTeamAndAppIds -> 捕获真实仓储 Query 验证 IXSCAN on teamId_1_appId_1
+      const deleteManySpy = vi.spyOn(model, 'deleteMany');
+      let capturedDeleteManyQuery: ReturnType<typeof model.deleteMany> | undefined;
+      try {
+        await repo.deleteByTeamAndAppIds({
+          teamId: targetTeamId,
+          appIds: targetAppIds
+        });
+        const firstResult = deleteManySpy.mock.results[0];
+        if (firstResult?.type === 'return') {
+          capturedDeleteManyQuery = firstResult.value;
+        }
+      } finally {
+        deleteManySpy.mockRestore();
+      }
+      expect(capturedDeleteManyQuery).toBeDefined();
+      if (capturedDeleteManyQuery === undefined) {
+        throw new Error('Expected model.deleteMany to return a Query');
+      }
+
       const deleteExplain = MongoExplainStatsSchema.parse(
-        await model
-          .deleteMany({
-            teamId: new Types.ObjectId(targetTeamId),
-            appId: { $in: targetAppIds.map((id) => new Types.ObjectId(id)) }
-          })
-          .explain('executionStats')
+        await capturedDeleteManyQuery.clone().explain('executionStats')
       );
       const deleteStages = collectMongoWinningPlanStages(deleteExplain);
       expect(deleteStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
@@ -805,7 +879,13 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
           }),
         { dialect: 'mongo' }
       );
-      expect(await repo.findById({ id: committed._id })).toEqual(committed);
+      expect(await repo.findRecentByMember({ tmbId })).toEqual([
+        {
+          _id: committed._id,
+          appId: committedAppId,
+          lastUsedTime: committed.lastUsedTime
+        }
+      ]);
 
       await expect(
         runInTransaction(
@@ -819,7 +899,9 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
           { dialect: 'mongo' }
         )
       ).rejects.toThrow('simulated hybrid mongo tx failure');
-      expect(await repo.findByMemberAndApp({ tmbId, appId: rolledBackAppId })).toBeNull();
+      expect((await repo.findRecentByMember({ tmbId })).map((r) => r.appId)).toEqual([
+        committedAppId
+      ]);
 
       // 3. 向 Mongo 专用仓储传入 OceanBase DbSession 必须 fail-closed 拒绝（含空列表短路路径）
       const { session: obSession } = createManagedDbSession({
@@ -827,12 +909,6 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
         datasource: 'main',
         nativeTx: {}
       });
-      await expect(repo.findById({ id: committed._id, tx: obSession })).rejects.toThrow(
-        /DbSession dialect mismatch/
-      );
-      await expect(
-        repo.findByMemberAndApp({ tmbId, appId: committedAppId, tx: obSession })
-      ).rejects.toThrow(/DbSession dialect mismatch/);
       await expect(
         repo.upsertUsage({
           data: { tmbId, teamId, appId: committedAppId },

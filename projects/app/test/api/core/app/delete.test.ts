@@ -24,6 +24,7 @@ import { MongoAppLogKeys } from '@fastgpt/service/core/app/logs/logkeysSchema';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { MongoSystemTool } from '@fastgpt/service/core/plugin/tool/systemToolSchema';
 import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { appRecordService } from '@fastgpt/service/core/app/record/service';
 
 // Mock dependencies for queue functionality
 vi.mock('@fastgpt/dal/redis/bullmq', () => {
@@ -209,6 +210,16 @@ describe('App Delete API Integration', () => {
       await MongoMcpKey.countDocuments({ teamId: rootUser.teamId, 'apps.appId': testApp._id })
     ).toBe(1);
 
+    // Record app usage so delete API verifies app_records cleanup end-to-end
+    await appRecordService.recordUsage({
+      appId: String(testApp._id),
+      tmbId: rootUser.tmbId,
+      teamId: rootUser.teamId
+    });
+    expect(
+      (await appRecordService.findRecentByMember({ tmbId: rootUser.tmbId })).map((r) => r.appId)
+    ).toContain(String(testApp._id));
+
     // Mock the queue to avoid actual background deletion
     const mockQueue = {
       add: vi.fn().mockResolvedValue({ id: 'job-123' })
@@ -228,7 +239,10 @@ describe('App Delete API Integration', () => {
     const deletedApp = await MongoApp.findOne({ _id: testApp._id });
     expect(deletedApp?.deleteTime).not.toBeNull();
 
-    // Verify external/quick refs are removed immediately without waiting for queue processing
+    // Verify external/quick refs and app_records are removed immediately without waiting for queue processing
+    expect(
+      (await appRecordService.findRecentByMember({ tmbId: rootUser.tmbId })).map((r) => r.appId)
+    ).not.toContain(String(testApp._id));
     expect(await MongoOutLink.countDocuments({ appId: testApp._id })).toBe(0);
     expect(
       await MongoChatFavouriteApp.countDocuments({ teamId: rootUser.teamId, appId: testApp._id })

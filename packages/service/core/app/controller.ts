@@ -221,7 +221,10 @@ export async function findAppAndAllChildren({
 
     return apps;
   };
-  const [app, childDatasets] = await Promise.all([MongoApp.findById(appId, fields), find(appId)]);
+  const [app, childDatasets] = await Promise.all([
+    MongoApp.findById(appId, fields).lean(),
+    find(appId)
+  ]);
 
   if (!app) {
     return Promise.reject('Dataset not found');
@@ -380,10 +383,10 @@ export const deleteAppsImmediate = async ({
 
   await cleanupWorkflowToolSystemToolAssociation(workflowToolApps.map((app) => String(app._id)));
 
-  // 立即清理应用访问记录
+  // 立即清理应用访问记录（归一化历史 Mongoose ObjectId，避免 DAL 实体 ID 契约过滤）
   await appRecordService.deleteByTeamAndAppIds({
-    teamId,
-    appIds,
+    teamId: String(teamId),
+    appIds: appIds.map((id) => String(id)),
     tx: bridgeClientSessionToDbSession(session, 'main')
   });
 

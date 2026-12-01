@@ -43,17 +43,6 @@ export const UpsertAppRecordWriteSchema = z.object({
 export type UpsertAppRecordWriteInput = z.input<typeof UpsertAppRecordWriteSchema>;
 
 export type AppRecordRepository = {
-  findById: (params: {
-    id: string;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<AppRecordDomainDTO | null>;
-  findByMemberAndApp: (params: {
-    tmbId: string;
-    appId: string;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<AppRecordDomainDTO | null>;
   upsertUsage: (params: {
     data: UpsertAppRecordWriteInput;
     tx?: DbSession;

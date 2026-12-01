@@ -5,12 +5,16 @@ import {
   bridgeClientSessionToDbSession,
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
-import { deleteAppsImmediate } from '@fastgpt/service/core/app/controller';
+import { deleteAppsImmediate, findAppAndAllChildren } from '@fastgpt/service/core/app/controller';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { appRecordService, AppRecordService } from '@fastgpt/service/core/app/record/service';
+import { onDelAllApp } from '@fastgpt/service/support/user/team/delete/utils';
 
 // `test/mocks/common/mongo.ts` 默认将 mongoSessionRun 降级为无事务执行；此处解除 mock 以实测真实副本集事务回滚。
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
+vi.mock('@fastgpt/service/core/app/delete', () => ({
+  addAppDeleteJob: vi.fn().mockResolvedValue(undefined)
+}));
 
 describe('appRecordService (MongoDB integration & mongoSessionRun bridge)', () => {
   afterEach(() => {
@@ -20,57 +24,44 @@ describe('appRecordService (MongoDB integration & mongoSessionRun bridge)', () =
   it('participates in mongoSessionRun commit and rollback via bridgeClientSessionToDbSession', async () => {
     const tmbId = createEntityId();
     const teamId = createEntityId();
-    const committedAppId = createEntityId();
-    const abortedAppId = createEntityId();
+    const appId1 = createEntityId();
+    const appId2 = createEntityId();
 
-    await mongoSessionRun(async (session) => {
-      const tx = bridgeClientSessionToDbSession(session, 'main');
-      await appRecordService.recordUsage({
-        appId: committedAppId,
-        tmbId,
-        teamId,
-        tx
-      });
-    });
-
-    const afterCommit = await appRecordService.findRecentByMember({ tmbId });
-    expect(afterCommit.map((item) => item.appId)).toEqual([committedAppId]);
-
-    await expect(
-      mongoSessionRun(async (session) => {
-        const tx = bridgeClientSessionToDbSession(session, 'main');
-        await appRecordService.recordUsage({
-          appId: abortedAppId,
-          tmbId,
-          teamId,
-          tx
-        });
-        expect(
-          (await appRecordService.findRecentByMember({ tmbId, tx })).map((item) => item.appId)
-        ).toContain(abortedAppId);
-        throw new Error('rollback bridged appRecord transaction');
-      })
-    ).rejects.toThrow('rollback bridged appRecord transaction');
-
-    const afterRollback = await appRecordService.findRecentByMember({ tmbId });
-    expect(afterRollback.map((item) => item.appId)).toEqual([committedAppId]);
+    await appRecordService.recordUsage({ appId: appId1, tmbId, teamId });
+    await appRecordService.recordUsage({ appId: appId2, tmbId, teamId });
 
     await expect(
       mongoSessionRun(async (session) => {
         const tx = bridgeClientSessionToDbSession(session, 'main');
         const deleted = await appRecordService.deleteByMemberAndApp({
           tmbId,
-          appId: committedAppId,
+          appId: appId1,
           tx
         });
         expect(deleted).toBe(1);
+        expect(
+          (await appRecordService.findRecentByMember({ tmbId, tx })).map((item) => item.appId)
+        ).toEqual([appId2]);
         throw new Error('rollback bridged delete');
       })
     ).rejects.toThrow('rollback bridged delete');
 
+    const afterRollback = await appRecordService.findRecentByMember({ tmbId });
+    expect(afterRollback.map((item) => item.appId).sort()).toEqual([appId1, appId2].sort());
+
+    await mongoSessionRun(async (session) => {
+      const tx = bridgeClientSessionToDbSession(session, 'main');
+      const deleted = await appRecordService.deleteByMemberAndApp({
+        tmbId,
+        appId: appId1,
+        tx
+      });
+      expect(deleted).toBe(1);
+    });
+
     expect(
       (await appRecordService.findRecentByMember({ tmbId })).map((item) => item.appId)
-    ).toEqual([committedAppId]);
+    ).toEqual([appId2]);
   });
 
   it('silently logs invalid ID input in recordUsage without throwing', async () => {
@@ -133,5 +124,56 @@ describe('appRecordService (MongoDB integration & mongoSessionRun bridge)', () =
 
     expect(await appRecordService.findRecentByMember({ tmbId })).toEqual([]);
     expect(await appRecordService.findRecentByMember({ tmbId: otherTmbId })).toEqual([]);
+  });
+
+  it('cleans app_records across findAppAndAllChildren and onDelAllApp without ObjectId filtering regression', async () => {
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+
+    const folder = await MongoApp.create({
+      name: 'Folder',
+      teamId,
+      tmbId,
+      type: AppTypeEnum.folder
+    });
+    const childApp = await MongoApp.create({
+      name: 'Child App',
+      teamId,
+      tmbId,
+      parentId: folder._id,
+      type: AppTypeEnum.simple
+    });
+    const standaloneApp = await MongoApp.create({
+      name: 'Standalone App',
+      teamId,
+      tmbId,
+      type: AppTypeEnum.simple
+    });
+
+    const folderId = String(folder._id);
+    const childId = String(childApp._id);
+    const standaloneId = String(standaloneApp._id);
+
+    await appRecordService.recordUsage({ appId: folderId, tmbId, teamId });
+    await appRecordService.recordUsage({ appId: childId, tmbId, teamId });
+    await appRecordService.recordUsage({ appId: standaloneId, tmbId, teamId });
+
+    // 1. 验证 findAppAndAllChildren 返回可序列化 string _id，传入 deleteAppsImmediate 彻底清理父子应用记录
+    const treeApps = await findAppAndAllChildren({ teamId, appId: folderId, fields: '_id' });
+    expect(treeApps.every((item) => typeof item._id === 'string')).toBe(true);
+    await mongoSessionRun(async (session) => {
+      await deleteAppsImmediate({
+        teamId,
+        appIds: treeApps.map((item) => item._id),
+        session
+      });
+    });
+    expect((await appRecordService.findRecentByMember({ tmbId })).map((r) => r.appId)).toEqual([
+      standaloneId
+    ]);
+
+    // 2. 验证团队注销 onDelAllApp 同样彻底清理团队下剩余应用使用记录
+    await onDelAllApp(teamId);
+    expect(await appRecordService.findRecentByMember({ tmbId })).toEqual([]);
   });
 });

@@ -491,7 +491,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     const isOwnerUse = !shareId;
     if (isOwnerUse && source === ChatSourceEnum.online) {
       await appRecordService.recordUsage({
-        appId: app._id,
+        appId: runningAppId,
         tmbId,
         teamId
       });

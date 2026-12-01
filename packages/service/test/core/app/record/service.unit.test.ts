@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import {
   UpsertAppRecordWriteSchema,
@@ -17,8 +18,6 @@ const createTestDbSession = () =>
   }).session;
 
 const createMockRepo = () => {
-  const findById = vi.fn<AppRecordRepository['findById']>(async () => null);
-  const findByMemberAndApp = vi.fn<AppRecordRepository['findByMemberAndApp']>(async () => null);
   const upsertUsage = vi.fn<AppRecordRepository['upsertUsage']>(
     async ({ data }): Promise<AppRecordDomainDTO> => {
       const parsed = UpsertAppRecordWriteSchema.parse(data);
@@ -36,8 +35,6 @@ const createMockRepo = () => {
   const deleteByTeamAndAppIds = vi.fn<AppRecordRepository['deleteByTeamAndAppIds']>(async () => 0);
 
   const repo: AppRecordRepository = {
-    findById,
-    findByMemberAndApp,
     upsertUsage,
     findRecentByMember,
     deleteByMemberAndApp,
@@ -46,8 +43,6 @@ const createMockRepo = () => {
 
   return {
     repo,
-    findById,
-    findByMemberAndApp,
     upsertUsage,
     findRecentByMember,
     deleteByMemberAndApp,
@@ -60,11 +55,10 @@ const createMockLogger = (): AppRecordLogger & { error: ReturnType<typeof vi.fn>
 });
 
 describe('AppRecordService (DI unit tests)', () => {
-  it('records usage via upsertUsage with injected clock and forwards tx', async () => {
+  it('records usage via upsertUsage with injected clock without tx', async () => {
     const mocks = createMockRepo();
     const logger = createMockLogger();
     const fixedNow = new Date('2026-12-01T10:00:00.000Z');
-    const fakeTx = createTestDbSession();
     const tmbId = createEntityId();
     const teamId = createEntityId();
     const appId = createEntityId();
@@ -75,9 +69,7 @@ describe('AppRecordService (DI unit tests)', () => {
       logger
     });
 
-    await expect(
-      service.recordUsage({ appId, tmbId, teamId, tx: fakeTx })
-    ).resolves.toBeUndefined();
+    await expect(service.recordUsage({ appId, tmbId, teamId })).resolves.toBeUndefined();
 
     expect(mocks.upsertUsage).toHaveBeenCalledExactlyOnceWith({
       data: {
@@ -85,13 +77,12 @@ describe('AppRecordService (DI unit tests)', () => {
         tmbId,
         teamId,
         lastUsedTime: fixedNow
-      },
-      tx: fakeTx
+      }
     });
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it('degrades silently and logs structured error on persistence failure or invalid ID input', async () => {
+  it('degrades silently on ordinary errors but rethrows DbTransactionOutcomeUnknownError after logging', async () => {
     const mocks = createMockRepo();
     const logger = createMockLogger();
     const fixedNow = new Date('2026-12-01T10:00:00.000Z');
@@ -113,6 +104,18 @@ describe('AppRecordService (DI unit tests)', () => {
       tmbId,
       teamId,
       error: dbError
+    });
+
+    // DbTransactionOutcomeUnknownError 严禁吞掉：记录日志后必须向上抛出
+    logger.error.mockClear();
+    const outcomeUnknownError = new DbTransactionOutcomeUnknownError();
+    mocks.upsertUsage.mockRejectedValueOnce(outcomeUnknownError);
+    await expect(service.recordUsage({ appId, tmbId, teamId })).rejects.toBe(outcomeUnknownError);
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith('Failed to record app usage', {
+      appId,
+      tmbId,
+      teamId,
+      error: outcomeUnknownError
     });
 
     // 非法实体 ID 触发同步/异步校验错误时同样静默捕获并记录日志，不阻断对话主链路
