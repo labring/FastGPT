@@ -136,6 +136,57 @@ export default defineConfig([
       'fastgpt/no-private-dal-repo-imports': 'error'
     }
   },
+  {
+    name: 'fastgpt/vector-provider-boundary',
+    files: ['packages/service/common/vectorDB/*/**/*.ts'],
+    ignores: ['packages/service/common/vectorDB/fullText/**/*.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '../controller',
+                '../fullText/controller',
+                '@fastgpt/service/common/vectorDB/controller',
+                '@fastgpt/service/common/vectorDB/fullText/controller'
+              ],
+              message: '向量库 Provider 禁止反向依赖控制层，请直接调用同级模块。'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    name: 'fastgpt/global-no-db-drivers',
+    files: ['packages/global/**/*.{ts,tsx}'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                'mongoose',
+                'mongoose/*',
+                'kysely',
+                'kysely/*',
+                'pg',
+                'pg/*',
+                'mysql2',
+                'mysql2/*',
+                '@zilliz/milvus2-sdk-node',
+                '@zilliz/milvus2-sdk-node/*'
+              ],
+              message: 'packages/global 保持 browser-safe，严禁引入服务端数据库驱动或 SDK。'
+            }
+          ]
+        }
+      ]
+    }
+  },
   globalIgnores(
     [
       '**/node_modules/',
