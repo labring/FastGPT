@@ -3,7 +3,10 @@ export * from './hooks';
 export * from './runtimeContext';
 export * from './rehypeImageCitations';
 
+import remarkParse from 'remark-parse';
 import remend, { type RemendOptions } from 'remend';
+import { unified } from 'unified';
+import { markdownRemarkPlugins } from './plugins';
 
 export enum CodeClassNameEnum {
   guide = 'guide',
@@ -477,11 +480,42 @@ export const prepareStreamingMarkdown = (text: string) => {
   return `${repairSource(sourceWithoutIncompleteMedia.slice(0, openCodeFenceStart))}${sourceWithoutIncompleteMedia.slice(openCodeFenceStart)}`;
 };
 
-export const mdTextFormat = (text: string) => {
-  // 处理 Windows 文件路径中的反斜杠，防止被 Markdown 转义：C:\path\file 或 c:\path\file
-  text = text.replace(/([A-Za-z]:\\[^\s`\[\]()]*)/g, (match) => {
-    return match.replace(/\\/g, '\\\\');
+type MarkdownSourceNode = {
+  type: string;
+  position?: { start: { offset?: number }; end: { offset?: number } };
+  children?: MarkdownSourceNode[];
+};
+
+const markdownSourceParser = unified().use(remarkParse).use(markdownRemarkPlugins);
+
+/** 保留正文路径的 Markdown 转义，代码中的路径按原文渲染。 */
+const escapeWindowsPaths = (source: string) => {
+  if (!/[A-Za-z]:\\/.test(source)) return source;
+
+  const codeRanges: { start: number; end: number }[] = [];
+  const collectCodeRanges = (node: MarkdownSourceNode) => {
+    if (node.type === 'code' || node.type === 'inlineCode') {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start !== undefined && end !== undefined) codeRanges.push({ start, end });
+    } else {
+      node.children?.forEach(collectCodeRanges);
+    }
+  };
+  collectCodeRanges(markdownSourceParser.parse(source));
+
+  let codeIndex = 0;
+  return source.replace(/[A-Za-z]:\\[^\s`\[\]()]*/g, (path, offset: number) => {
+    while (codeIndex < codeRanges.length && codeRanges[codeIndex].end <= offset) codeIndex++;
+    if (codeIndex < codeRanges.length && codeRanges[codeIndex].start <= offset) return path;
+
+    // 已经转义的反斜杠保留原样，避免重复格式化时叠加。
+    return path.replace(/\\+/g, (slashes) => (slashes.length === 1 ? '\\\\' : slashes));
   });
+};
+
+export const mdTextFormat = (text: string) => {
+  text = escapeWindowsPaths(text);
 
   // Format latex to $$
   const pattern = /(```[\s\S]*?```|`.*?`)|\\\[([\s\S]*?[^\\])\\\]|\\\((.*?)\\\)/g;

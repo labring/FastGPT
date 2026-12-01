@@ -129,6 +129,31 @@ describe('splitMarkdownBlocks', () => {
     );
   });
 
+  it('should preserve Windows paths in completed chat markdown and reloaded history', () => {
+    const alreadyEscapedPath = String.raw`C:\\Users\\guest`;
+    const pathWithPunctuation = String.raw`D:\.cache\report.txt`;
+    const source = [
+      `Open ${alreadyEscapedPath} or ${pathWithPunctuation}.`,
+      '`' + pathWithPunctuation + '`',
+      `> ~~~text\n> ${pathWithPunctuation}\n> ~~~`
+    ].join('\n\n');
+    const render = (source: string) =>
+      renderToStaticMarkup(React.createElement(ReactMarkdown, {}, source));
+
+    const completedBlocks = mapMarkdownBlockSources(splitMarkdownBlocks(source), mdTextFormat);
+    const completed = completedBlocks.map((block) => render(block.source)).join('\n');
+    const reloaded = render(mdTextFormat(JSON.parse(JSON.stringify(source))));
+
+    for (const html of [completed, reloaded]) {
+      expect(html).toContain(String.raw`<p>Open C:\Users\guest or ${pathWithPunctuation}.</p>`);
+      expect(html).toContain(`<code>${pathWithPunctuation}</code>`);
+      expect(html).toContain(
+        `<pre><code class="language-text">${pathWithPunctuation}\n</code></pre>`
+      );
+    }
+    expect(mdTextFormat(mdTextFormat(source))).toBe(mdTextFormat(source));
+  });
+
   it('should preserve rendered HTML when stable blocks are rendered independently', () => {
     const source =
       '# title\n\nparagraph with [link](https://example.com)\n\n```ts\nconst value = 1;\n```\n\n| key | value |\n| --- | --- |\n| a | b |';
