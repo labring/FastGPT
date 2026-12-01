@@ -89,8 +89,13 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
   ) {
     return false;
   }
-  const record = value as { _bsontype?: unknown; toBSON?: unknown };
-  return typeof record._bsontype !== 'string' && typeof record.toBSON !== 'function';
+  if ('_bsontype' in value && typeof value._bsontype === 'string') {
+    return false;
+  }
+  if ('toBSON' in value && typeof value.toBSON === 'function') {
+    return false;
+  }
+  return true;
 };
 
 /**
@@ -114,15 +119,17 @@ const canonicalizeForBson = (value: unknown): unknown => {
   return value;
 };
 
-const serializeCanonicalBsonHex = (value: unknown): string => {
-  if (value === undefined) {
-    return '__undefined__';
+const deepEqualNormalized = (a: unknown, b: unknown): boolean => {
+  if (a === undefined || b === undefined) {
+    return a === b;
   }
-  return Buffer.from(mongo.BSON.serialize({ v: canonicalizeForBson(value) })).toString('hex');
+  return (
+    Buffer.compare(
+      mongo.BSON.serialize({ v: canonicalizeForBson(a) }),
+      mongo.BSON.serialize({ v: canonicalizeForBson(b) })
+    ) === 0
+  );
 };
-
-const deepEqualNormalized = (a: unknown, b: unknown): boolean =>
-  serializeCanonicalBsonHex(a) === serializeCanonicalBsonHex(b);
 
 const isTextIndexSpec = ({
   key,
@@ -478,40 +485,50 @@ const pickPreferredCandidate = ({
 };
 
 const unwrapBsonNumber = (value: unknown): unknown => {
-  if (value === null || value === undefined || typeof value !== 'object') {
+  if (value === null || typeof value !== 'object') {
     return value;
   }
-  const record = value as { _bsontype?: unknown; value?: unknown; toNumber?: () => number };
-  if (record._bsontype === 'Int32' || record._bsontype === 'Double') {
-    return typeof record.value === 'number' ? record.value : value;
+  if (
+    '_bsontype' in value &&
+    (value._bsontype === 'Int32' || value._bsontype === 'Double') &&
+    'value' in value &&
+    typeof value.value === 'number'
+  ) {
+    return value.value;
   }
-  if (record._bsontype === 'Long' && typeof record.toNumber === 'function') {
-    return record.toNumber();
+  if (
+    '_bsontype' in value &&
+    value._bsontype === 'Long' &&
+    'toNumber' in value &&
+    typeof value.toNumber === 'function'
+  ) {
+    const num: unknown = value.toNumber();
+    return typeof num === 'number' ? num : value;
   }
   return value;
 };
 
 const getMongoErrorCode = (error: unknown): number | undefined => {
-  if (error === null || error === undefined || typeof error !== 'object') {
+  if (error === null || typeof error !== 'object' || !('code' in error)) {
     return undefined;
   }
-  const code = unwrapBsonNumber((error as { code?: unknown }).code);
+  const code = unwrapBsonNumber(error.code);
   return typeof code === 'number' ? code : undefined;
 };
 
 const unwrapBsonNumberRecord = (value: unknown): Record<string, unknown> | undefined => {
-  if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return undefined;
   }
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+  for (const [k, v] of Object.entries(value)) {
     out[k] = unwrapBsonNumber(v);
   }
   return out;
 };
 
 /**
- * 还原 `listIndexes({ promoteValues: false, promoteLongs: false, promoteBuffers: false })` 返回的顶层索引标量元数据
+ * 还原 `Collection.indexes({ promoteValues: false, promoteLongs: false, promoteBuffers: false })` 返回的顶层索引标量元数据
  * （`key`、`expireAfterSeconds`、`textIndexVersion`、`weights`、`collation`），同时完整保留 `partialFilterExpression`
  * 内的原始 BSON 类型（`Int32`/`Double`/`Long`/`Binary` 子类型等），确保按驱动实际写入的 BSON 表示精确比对。
  */
@@ -544,21 +561,12 @@ const listCollectionIndexesSafe = async (
     throw new DbConfigurationError('MongoDB connection is not established');
   }
   try {
-    const nativeCol = db.collection(collectionName) as unknown as {
-      listIndexes?: (options?: Record<string, unknown>) => { toArray: () => Promise<unknown[]> };
-      indexes: () => Promise<unknown[]>;
-    };
-    const rawIndexes =
-      typeof nativeCol.listIndexes === 'function'
-        ? await nativeCol
-            .listIndexes({
-              promoteValues: false,
-              promoteLongs: false,
-              promoteBuffers: false
-            })
-            .toArray()
-        : await nativeCol.indexes();
-    return rawIndexes.map((item) => normalizeRawLiveIndexSpec(item as Record<string, unknown>));
+    const rawIndexes = await db.collection(collectionName).indexes({
+      promoteValues: false,
+      promoteLongs: false,
+      promoteBuffers: false
+    });
+    return rawIndexes.map((item) => normalizeRawLiveIndexSpec(item));
   } catch (error) {
     // 集合尚未建库时（NamespaceNotFound = 26）视为零索引
     if (getMongoErrorCode(error) === 26) {
