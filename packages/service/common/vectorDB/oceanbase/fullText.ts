@@ -11,22 +11,21 @@ import {
 import { DatasetVectorTableName } from '../constants';
 import { ObClass } from './controller';
 import type { FullTextSearchProps } from '../type';
-import type { SqlFullTextAdapter, SqlFullTextRow, SqlFullTextHit } from '../fullText/type';
+import type { FullTextRecallHit, SqlFullTextAdapter, SqlFullTextRow } from '../fullText/type';
 import {
   splitSqlFullTextRows,
   assertSqlFullTextVectorId,
-  normalizeSqlFullTextScope,
   SQL_FULL_TEXT_COLUMN,
   SQL_FULL_TEXT_INDEX
 } from '../fullText/utils';
-import { toSqlFullTextQueryTerms, tokenizeSqlFullTextRows } from '../fullText/analyzer';
+import { prepareSqlFullTextSearch, tokenizeSqlFullTextRows } from '../fullText/analyzer';
 
 const metadataTable = 'fastgpt_fulltext_metadata';
 const indexName = SQL_FULL_TEXT_INDEX;
 const column = SQL_FULL_TEXT_COLUMN;
 /**
- * SPACE 解析器默认 min_token_size 为 3，若按字符计会丢掉中文两字词，因此显式设为 1。
- * 该属性写法依据官方文档推断，尚未在真实 OceanBase/SeekDB 上验证；不被支持时建索引会直接失败。
+ * SPACE 解析器默认 min_token_size 为 3，按字符计会丢掉中文两字词，因此显式设为 1。
+ * 建索引时数据库不支持该属性会直接失败。
  */
 const parserClause = 'WITH PARSER SPACE PARSER_PROPERTIES=(min_token_size=1)';
 
@@ -127,27 +126,6 @@ export class OceanBaseFullTextAdapter implements SqlFullTextAdapter {
       [metadataTable]
     );
     if (existingMetaTables.length) {
-      const [versionColumns] = await this.client.query<RowDataPacket[]>(
-        `SELECT 1 FROM information_schema.columns
-         WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME='schema_version'`,
-        [metadataTable]
-      );
-      if (!versionColumns.length) {
-        try {
-          await this.client.query(
-            `ALTER TABLE ${metadataTable} ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 1`
-          );
-        } catch (error) {
-          // 多节点并发准备时，其他节点已追加同一字段可以继续核验实际版本。
-          if (
-            typeof error !== 'object' ||
-            error === null ||
-            !('code' in error) ||
-            error.code !== 'ER_DUP_FIELDNAME'
-          )
-            throw error;
-        }
-      }
       const [existingMetaRows] = await this.client.query<RowDataPacket[]>(
         `SELECT target_id AS targetId,schema_version AS schemaVersion,analyzer_version AS analyzerVersion
          FROM ${metadataTable} WHERE singleton=1`
@@ -253,46 +231,36 @@ export class OceanBaseFullTextAdapter implements SqlFullTextAdapter {
    * 查询先经外置分析器切成去重词，以空格连接后做自然语言全文匹配；只含停用词/标点时直接返回空结果。
    * 租户/知识库/集合范围在相关性 Top-K 前过滤。
    */
-  search = async (input: FullTextSearchProps): Promise<SqlFullTextHit[]> => {
-    const props = normalizeSqlFullTextScope(input);
-    const allowed = props.filterCollectionIdList?.filter(
-      (id) => !props.forbidCollectionIdList.includes(id)
-    );
-    if (
-      !props.query.trim() ||
-      props.limit <= 0 ||
-      !props.datasetIds.length ||
-      allowed?.length === 0
-    )
-      return [];
-    const terms = await toSqlFullTextQueryTerms(props.query);
-    if (!terms.length) return [];
+  search = async (input: FullTextSearchProps): Promise<FullTextRecallHit[]> => {
+    const prepared = await prepareSqlFullTextSearch(input);
+    if (!prepared) return [];
+    const { teamId, datasetIds, limit, allowed, forbidCollectionIdList, terms } = prepared;
     const matchText = terms.join(' ');
     const where = [
       `MATCH(${column}) AGAINST (? IN NATURAL LANGUAGE MODE)`,
       'team_id=?',
-      `dataset_id IN (${props.datasetIds.map(() => '?').join(',')})`
+      `dataset_id IN (${datasetIds.map(() => '?').join(',')})`
     ];
-    const values: unknown[] = [matchText, matchText, String(props.teamId), ...props.datasetIds];
+    const values: unknown[] = [matchText, matchText, teamId, ...datasetIds];
     if (allowed) {
       where.push(`collection_id IN (${allowed.map(() => '?').join(',')})`);
       values.push(...allowed);
     }
-    if (props.forbidCollectionIdList.length) {
-      where.push(`collection_id NOT IN (${props.forbidCollectionIdList.map(() => '?').join(',')})`);
-      values.push(...props.forbidCollectionIdList);
+    if (forbidCollectionIdList.length) {
+      where.push(`collection_id NOT IN (${forbidCollectionIdList.map(() => '?').join(',')})`);
+      values.push(...forbidCollectionIdList);
     }
-    values.push(props.limit);
+    values.push(limit);
     const [rows] = await this.client.query<
-      ({ vectorId: string; collectionId: string; score: number | string } & RowDataPacket)[]
+      ({ id: string; collectionId: string; score: number | string } & RowDataPacket)[]
     >(
-      `SELECT CAST(id AS CHAR) AS vectorId,collection_id AS collectionId,
+      `SELECT CAST(id AS CHAR) AS id,collection_id AS collectionId,
        MATCH(${column}) AGAINST (? IN NATURAL LANGUAGE MODE) AS score FROM ${DatasetVectorTableName}
        WHERE ${where.join(' AND ')} ORDER BY score DESC,id ASC LIMIT ?`,
       values
     );
     return rows.map((row) => ({
-      vectorId: row.vectorId,
+      id: row.id,
       collectionId: row.collectionId,
       score: Number(row.score)
     }));

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  getSqlFullTextAdapter,
-  startSqlFullTextIndexBuild
+  getFullTextAdapter,
+  startFullTextIndexBuild
 } from '@fastgpt/service/common/vectorDB/fullText/controller';
 
 const mocks = vi.hoisted(() => ({
@@ -36,18 +36,29 @@ vi.mock('@fastgpt/service/common/vectorDB/oceanbase/fullText', () => ({
     constructor(readonly provider: string) {}
   }
 }));
+vi.mock('@fastgpt/service/common/vectorDB/mongo/fullText', () => ({
+  mongoFullTextAdapter: {
+    provider: 'mongo',
+    prepare: mocks.prepare,
+    assertCapability: vi.fn(),
+    getMetadata: vi.fn(),
+    fill: vi.fn(),
+    findMissingVectorIds: vi.fn(),
+    search: vi.fn()
+  }
+}));
 
 beforeEach(() => {
   mocks.prepare.mockReset().mockResolvedValue(mocks.metadata);
   mocks.warn.mockReset();
 });
 
-describe('getSqlFullTextAdapter', () => {
+describe('getFullTextAdapter', () => {
   it.each(['opengauss', 'oceanbase', 'seekdb'] as const)(
     'shares an in-flight %s preparation, then permits revalidation',
     async (provider) => {
-      const adapter = getSqlFullTextAdapter(provider);
-      expect(getSqlFullTextAdapter(provider)).toBe(adapter);
+      const adapter = getFullTextAdapter(provider);
+      expect(getFullTextAdapter(provider)).toBe(adapter);
       let resolve!: (value: typeof mocks.metadata) => void;
       mocks.prepare.mockReturnValueOnce(
         new Promise((done) => {
@@ -64,22 +75,23 @@ describe('getSqlFullTextAdapter', () => {
     }
   );
 
-  it('gives each PG preparation its own cancellation signal', async () => {
-    const adapter = getSqlFullTextAdapter('pg');
+  it('gives each PG preparation its own cancellation signal and exposes mongo adapter', async () => {
+    const adapter = getFullTextAdapter('pg');
     const first = { signal: new AbortController().signal };
     const second = { signal: new AbortController().signal };
     await Promise.all([adapter.prepare(first), adapter.prepare(second)]);
     expect(mocks.prepare.mock.calls).toEqual([[first], [second]]);
+    expect(getFullTextAdapter('mongo').provider).toBe('mongo');
   });
 
   it('uses the configured provider by default and rejects Milvus', () => {
-    expect(getSqlFullTextAdapter()).toBe(getSqlFullTextAdapter('pg'));
-    expect(() => getSqlFullTextAdapter('milvus')).toThrow('own native');
+    expect(getFullTextAdapter()).toBe(getFullTextAdapter('pg'));
+    expect(() => getFullTextAdapter('milvus')).toThrow('own native');
   });
 });
 
-describe('startSqlFullTextIndexBuild', () => {
-  it.each(['pg', 'opengauss'] as const)(
+describe('startFullTextIndexBuild', () => {
+  it.each(['pg', 'opengauss', 'mongo'] as const)(
     'returns immediately while %s index construction is pending',
     async (provider) => {
       let resolve!: (value: typeof mocks.metadata) => void;
@@ -88,7 +100,7 @@ describe('startSqlFullTextIndexBuild', () => {
           resolve = done;
         })
       );
-      expect(startSqlFullTextIndexBuild(provider)).toBeUndefined();
+      expect(startFullTextIndexBuild(provider)).toBeUndefined();
       expect(mocks.prepare).toHaveBeenCalledOnce();
       expect(mocks.warn).not.toHaveBeenCalled();
       resolve(mocks.metadata);
@@ -99,12 +111,12 @@ describe('startSqlFullTextIndexBuild', () => {
   it('handles background rejection and allows a subsequent migration retry', async () => {
     const error = new Error('extension unavailable');
     mocks.prepare.mockRejectedValueOnce(error);
-    startSqlFullTextIndexBuild('opengauss');
-    await expect(getSqlFullTextAdapter('opengauss').prepare()).rejects.toBe(error);
-    expect(mocks.warn).toHaveBeenCalledWith('SQL full-text background index build failed', {
+    startFullTextIndexBuild('opengauss');
+    await expect(getFullTextAdapter('opengauss').prepare()).rejects.toBe(error);
+    expect(mocks.warn).toHaveBeenCalledWith('Full-text background index build failed', {
       provider: 'opengauss',
       error
     });
-    await expect(getSqlFullTextAdapter('opengauss').prepare()).resolves.toEqual(mocks.metadata);
+    await expect(getFullTextAdapter('opengauss').prepare()).resolves.toEqual(mocks.metadata);
   });
 });

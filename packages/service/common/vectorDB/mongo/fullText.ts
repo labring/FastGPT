@@ -4,9 +4,9 @@ import {
   SQL_FULL_TEXT_ANALYZER_VERSION,
   SQL_FULL_TEXT_SCHEMA_VERSION
 } from '@fastgpt/global/core/dataset/fullText/constants';
-import { toSqlFullTextQueryTerms } from '../fullText/analyzer';
-import type { NativeFullTextAdapter, SqlFullTextHit } from '../fullText/type';
-import { normalizeSqlFullTextScope, SqlFullTextDataError } from '../fullText/utils';
+import { prepareSqlFullTextSearch } from '../fullText/analyzer';
+import type { FullTextRecallHit, NativeFullTextAdapter } from '../fullText/type';
+import { SqlFullTextDataError } from '../fullText/utils';
 import { connectEmbeddingMongo } from './controller';
 import {
   assertMongoFullTextIndex,
@@ -23,7 +23,7 @@ export const assertMongoFullTextVectorId = (id: string) => {
   }
 };
 
-/** Mongo 原生全文与向量同行，旧 text 及业务库旧全文集合不参与切读后的查询。 */
+/** Mongo 原生全文与向量同行，业务库旧全文集合不参与切读后的查询。 */
 export const mongoFullTextAdapter: NativeFullTextAdapter<'mongo'> = {
   provider: 'mongo',
   async prepare({ signal } = {}) {
@@ -108,19 +108,14 @@ export const mongoFullTextAdapter: NativeFullTextAdapter<'mongo'> = {
     return ids.filter((id) => !found.has(id));
   },
   async search(input) {
-    const props = normalizeSqlFullTextScope(input);
-    const allowed = props.filterCollectionIdList?.filter(
-      (id) => !props.forbidCollectionIdList.includes(id)
-    );
-    if (props.limit <= 0 || !props.datasetIds.length || allowed?.length === 0) return [];
-    const terms = await toSqlFullTextQueryTerms(props.query);
-    if (!terms.length) return [];
+    const prepared = await prepareSqlFullTextSearch(input);
+    if (!prepared) return [];
+    const { teamId, datasetIds, limit, allowed, forbidCollectionIdList, terms } = prepared;
     await connectEmbeddingMongo();
     // MongoDB Search 在索引缺失时可能返回空结果，先核验就绪状态以区分正常无命中。
     await assertMongoFullTextIndex();
-    const datasetIds = [...new Set(props.datasetIds)];
-    const denied = allowed ? [] : props.forbidCollectionIdList;
-    return MongoDatasetDataEmbedding.aggregate<SqlFullTextHit>([
+    const denied = allowed ? [] : forbidCollectionIdList;
+    return MongoDatasetDataEmbedding.aggregate<FullTextRecallHit>([
       {
         $search: {
           index: MongoFullTextSearchIndexName,
@@ -129,7 +124,7 @@ export const mongoFullTextAdapter: NativeFullTextAdapter<'mongo'> = {
               { text: { path: 'fulltextTokens', query: terms.join(' '), matchCriteria: 'any' } }
             ],
             filter: [
-              { equals: { path: 'teamId', value: props.teamId } },
+              { equals: { path: 'teamId', value: teamId } },
               { in: { path: 'datasetId', value: datasetIds } },
               ...(allowed ? [{ in: { path: 'collectionId', value: allowed } }] : [])
             ],
@@ -141,14 +136,14 @@ export const mongoFullTextAdapter: NativeFullTextAdapter<'mongo'> = {
       {
         // mongot 异步更新，返回候选前按主库当前的团队、知识库和集合再次核对访问范围。
         $match: {
-          teamId: props.teamId,
+          teamId,
           datasetId: { $in: datasetIds },
           ...(allowed && { collectionId: { $in: allowed } }),
           ...(denied.length && { collectionId: { $nin: denied } })
         }
       },
-      { $limit: props.limit },
-      { $project: { _id: 0, vectorId: '$_id', collectionId: 1, score: { $meta: 'searchScore' } } }
+      { $limit: limit },
+      { $project: { _id: 0, id: '$_id', collectionId: 1, score: { $meta: 'searchScore' } } }
     ])
       .collation({ locale: 'simple' })
       .read('primary')

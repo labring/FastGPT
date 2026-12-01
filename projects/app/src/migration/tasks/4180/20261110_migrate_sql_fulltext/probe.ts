@@ -76,12 +76,12 @@ export const verifySqlFullTextSearch = async ({
       ]);
       if (
         unfiltered.length !== 2 ||
-        !unfiltered.some((hit) => hit.vectorId === expectedId) ||
-        !unfiltered.some((hit) => hit.vectorId === excludedId) ||
+        !unfiltered.some((hit) => hit.id === expectedId) ||
+        !unfiltered.some((hit) => hit.id === excludedId) ||
         allowed.length !== 1 ||
-        allowed[0].vectorId !== expectedId ||
+        allowed[0].id !== expectedId ||
         filtered.length !== 1 ||
-        filtered[0].vectorId !== excludedId
+        filtered[0].id !== excludedId
       )
         throw new Error('SQL full-text smoke test failed to return expected scoped results');
     }, retries);

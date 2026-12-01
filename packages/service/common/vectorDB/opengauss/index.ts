@@ -6,8 +6,8 @@ import type { VectorControllerType } from '../type';
 import dayjs from 'dayjs';
 import { getLogger, LogCategories } from '../../logger';
 import { SQL_FULL_TEXT_COLUMN } from '../fullText/utils';
-import { insertPostgresVectorFullTextRows } from '../fullText/postgres';
-import { startSqlFullTextIndexBuild } from '../fullText/controller';
+import { insertOpenGaussVectorFullTextRows } from './fullText';
+import { getFullTextAdapter, startFullTextIndexBuild } from '../fullText/controller';
 import { buildOpenGaussVectorRecallQuery } from './recall';
 
 const logger = getLogger(LogCategories.INFRA.VECTOR);
@@ -46,20 +46,14 @@ export class OpenGaussVectorCtrl implements VectorControllerType {
         `CREATE INDEX CONCURRENTLY IF NOT EXISTS create_time_index ON ${DatasetVectorTableName} USING btree(createtime);`
       );
       // 基础表和全文列就绪后异步准备 BM25 索引，不阻塞应用启动。
-      startSqlFullTextIndexBuild('opengauss');
+      startFullTextIndexBuild('opengauss');
 
       logger.info('openGauss DataVec vector initialization completed');
     } catch (error) {
       logger.error('openGauss DataVec vector initialization failed', { error });
     }
   };
-  insert: VectorControllerType['insert'] = (props) =>
-    insertPostgresVectorFullTextRows({
-      props,
-      query: OgClient.query.bind(OgClient),
-      connect: async () => (await connectOg()).connect(),
-      missingTextsErrorMessage: 'Full-text inputs must match vector inputs'
-    });
+  insert: VectorControllerType['insert'] = (props) => insertOpenGaussVectorFullTextRows(props);
   /** 仅刷新当前团队指定的旧向量，保留内容；缺失 ID 视为已经清理。 */
   refreshCreateTime: VectorControllerType['refreshCreateTime'] = async ({ teamId, idList }) => {
     if (idList.length === 0) return;
@@ -141,6 +135,9 @@ export class OpenGaussVectorCtrl implements VectorControllerType {
       }))
     };
   };
+  fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
+    results: await getFullTextAdapter('opengauss').search(props)
+  });
 
   getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {
     const { rows } = await OgClient.query<{

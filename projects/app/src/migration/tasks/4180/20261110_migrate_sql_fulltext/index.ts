@@ -12,7 +12,7 @@ import {
   SqlFullTextMetadataSchema
 } from '@fastgpt/global/core/dataset/fullText/schema';
 import { getVectorType } from '@fastgpt/service/common/vectorDB/constants';
-import { getNativeFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/native';
+import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
 import {
   SqlFullTextMigrationRecordError,
   getLatestDatasetDataId,
@@ -25,7 +25,7 @@ import { verifySqlFullTextSearch } from './probe';
 const STAGE_KEYS = ['prepare', 'scan', 'validation'] as const;
 const CheckpointSchema = z.object({
   provider: NativeFullTextProviderSchema,
-  schemaVersion: SqlFullTextMetadataSchema.shape.schemaVersion.default(1),
+  schemaVersion: SqlFullTextMetadataSchema.shape.schemaVersion,
   analyzerVersion: SqlFullTextMetadataSchema.shape.analyzerVersion,
   targetId: z.uuid(),
   endId: ObjectIdSchema.nullable(),
@@ -63,7 +63,7 @@ export const migrateSqlFullTextMigration = async (
   // 1. 准备索引并读取目标身份和版本。
   await assertActive();
   await context.reportProgress({ key: 'prepare', status: SystemMigrationStatusEnum.running });
-  const adapter = getNativeFullTextAdapter();
+  const adapter = getFullTextAdapter();
   const metadata = await adapter.prepare({ signal: context.signal });
   await context.reportProgress({ key: 'prepare', status: SystemMigrationStatusEnum.succeeded });
 
@@ -105,7 +105,15 @@ export const migrateSqlFullTextMigration = async (
   const MAX_UNRESOLVED_FAILURES = 1000;
 
   /** 记录单条可定位数据错误，达到上限即终止任务；连接/驱动异常由调用方原样上抛给 Runner。 */
-  const recordFailure = async (id: string, stage: 'scan' | 'validation', error: Error) => {
+  const recordFailure = async ({
+    id,
+    stage,
+    error
+  }: {
+    id: string;
+    stage: 'scan' | 'validation';
+    error: Error;
+  }) => {
     const key = `${stage}:${id}`;
     const message = error.message.slice(0, 200);
     context.logger.warn('SQL full-text migration record validation failed', {
@@ -167,11 +175,11 @@ export const migrateSqlFullTextMigration = async (
         } catch (retryError) {
           context.signal.throwIfAborted();
           if (!(retryError instanceof SqlFullTextMigrationRecordError)) throw retryError;
-          await recordFailure(id, stage, retryError);
+          await recordFailure({ id, stage, error: retryError });
           continue;
         }
       }
-      await recordFailure(id, stage, error);
+      await recordFailure({ id, stage, error });
     }
   };
 

@@ -1,6 +1,16 @@
+import type { FullTextSearchProps } from '../type';
 import { jiebaSearchTokens } from '../../string/jieba/index';
 import type { SqlFullTextRow, SqlFullTextTokenRow } from './type';
-import { assertSqlFullText, assertSqlFullTextTokens } from './utils';
+import { assertSqlFullText, assertSqlFullTextTokens, normalizeSqlFullTextScope } from './utils';
+
+export type PreparedFullTextSearch = {
+  teamId: string;
+  datasetIds: string[];
+  limit: number;
+  allowed?: string[];
+  forbidCollectionIdList: string[];
+  terms: string[];
+};
 
 /**
  * 写入与回填核对：把原文转换为空格分隔的词串。
@@ -20,6 +30,37 @@ export const toSqlFullTextTokens = async (text: string) => {
 export const toSqlFullTextQueryTerms = async (query: string) => {
   assertSqlFullText(query);
   return [...new Set(await jiebaSearchTokens({ text: query }))];
+};
+
+/**
+ * 检索前置统一归一化：规范作用域、过滤白黑名单交集、空条件短路并完成外置分词。
+ * 返回 null 表示范围为空或查询无有效词项，各适配器可直接返回空列表而不访问数据库。
+ */
+export const prepareSqlFullTextSearch = async (
+  input: FullTextSearchProps
+): Promise<PreparedFullTextSearch | null> => {
+  const props = normalizeSqlFullTextScope(input);
+  const allowed = props.filterCollectionIdList?.filter(
+    (id) => !props.forbidCollectionIdList.includes(id)
+  );
+  if (
+    !props.query.trim() ||
+    props.limit <= 0 ||
+    !props.datasetIds.length ||
+    allowed?.length === 0
+  ) {
+    return null;
+  }
+  const terms = await toSqlFullTextQueryTerms(props.query);
+  if (!terms.length) return null;
+  return {
+    teamId: props.teamId,
+    datasetIds: [...new Set(props.datasetIds)],
+    limit: props.limit,
+    allowed,
+    forbidCollectionIdList: props.forbidCollectionIdList,
+    terms
+  };
 };
 
 /** 按原顺序把业务全文输入批量转换为待写库的词串行。 */

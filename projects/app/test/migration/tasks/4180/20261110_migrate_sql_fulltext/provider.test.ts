@@ -50,7 +50,13 @@ vi.mock('@fastgpt/service/common/vectorDB/constants', async (importOriginal) => 
   getVectorType: () => driver.provider
 }));
 vi.mock('@fastgpt/service/common/vectorDB/fullText/controller', () => ({
-  getSqlFullTextAdapter: () => driver
+  getFullTextAdapter: () => driver
+}));
+vi.mock('@fastgpt/service/common/vectorDB/controller', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  recallFullTextFromVectorStore: async (props: unknown) => ({
+    results: await driver.search(props)
+  })
 }));
 
 const createContext = () => {
@@ -163,8 +169,8 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       });
 
       driver.search.mockResolvedValue([
-        { vectorId: '1', collectionId, score: 2.5 },
-        { vectorId: '999', collectionId, score: 1 }
+        { id: '1', collectionId, score: 2.5 },
+        { id: '999', collectionId, score: 1 }
       ]);
       expect(await searchNativeFullText(queryProps)).toEqual([
         { dataId: String(doc._id), collectionId, score: 2.5 }
@@ -486,7 +492,7 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         expect(
           await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
         ).toMatchObject({ status: 'succeeded' });
-        driver.search.mockResolvedValue([{ vectorId: '1', collectionId, score: 3.1 }]);
+        driver.search.mockResolvedValue([{ id: '1', collectionId, score: 3.1 }]);
         driver.compatibility = false;
         expect(
           await getFullTextStore().search({

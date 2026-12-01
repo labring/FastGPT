@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const startSqlFullTextIndexBuild = vi.hoisted(() => vi.fn());
+const startFullTextIndexBuild = vi.hoisted(() => vi.fn());
 vi.mock('@fastgpt/service/common/vectorDB/fullText/controller', () => ({
-  startSqlFullTextIndexBuild
+  startFullTextIndexBuild
 }));
 import { ObVectorCtrl } from '@fastgpt/service/common/vectorDB/oceanbase';
 
@@ -33,12 +33,12 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
         'fulltext_tokens LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL'
       )
     );
-    expect(startSqlFullTextIndexBuild).toHaveBeenCalledWith(type);
+    expect(startFullTextIndexBuild).toHaveBeenCalledWith(type);
     expect(query.mock.calls.some(([sql]) => String(sql).includes('CREATE FULLTEXT'))).toBe(false);
   });
 
   it('preserves the existing vector index and starts full-text initialization on restart', async () => {
-    startSqlFullTextIndexBuild.mockClear();
+    startFullTextIndexBuild.mockClear();
     query.mockImplementation(async (sql: string) => [
       sql.startsWith('SHOW INDEX') ? [{ Column_name: 'vector', Index_type: 'VECTOR' }] : []
     ]);
@@ -46,7 +46,7 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
     expect(query.mock.calls.some(([sql]) => String(sql).includes('CREATE VECTOR INDEX'))).toBe(
       false
     );
-    expect(startSqlFullTextIndexBuild).toHaveBeenCalledWith(type);
+    expect(startFullTextIndexBuild).toHaveBeenCalledWith(type);
   });
 
   it.each([200, 100])('applies the supplied search width %j', async (hnswEfSearch) => {

@@ -20,12 +20,10 @@ const mockCreateLLMResponse = vi.hoisted(() => vi.fn());
 const mockReRankRecall = vi.hoisted(() => vi.fn());
 const mockMongoDatasetCollectionFind = vi.hoisted(() => vi.fn());
 const mockMongoDatasetDataFind = vi.hoisted(() => vi.fn());
-const mockSearchSqlFullText = vi.hoisted(() => vi.fn());
+const mockSearchVectorFullTextDocs = vi.hoisted(() => vi.fn());
 const mockGetImageBase64 = vi.hoisted(() => vi.fn());
-// ISSUE-015:getFullTextStore 为可切换 mock。mockUseMilvusStore 为独立开关(默认 false),
-// milvus 用例置 true 后经 mockFullTextStoreSearch 覆盖,不走 SQL 原生全文检索。
-const mockFullTextStoreSearch = vi.hoisted(() => vi.fn());
-const mockUseMilvusStore = vi.hoisted(() => ({ value: false }));
+const mockLegacyFullTextSearch = vi.hoisted(() => vi.fn());
+const mockFullTextProvider = vi.hoisted(() => ({ value: 'pg' as string }));
 const mockCountPromptTokens = vi.hoisted(() => vi.fn(async (prompt: string) => prompt.length));
 const mockCountPromptTokensBatch = vi.hoisted(() =>
   vi.fn(async (prompts: string[]) => prompts.map((prompt) => prompt.length))
@@ -122,37 +120,23 @@ vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/dataset/fullText/store', () => ({
-  searchNativeFullText: mockSearchSqlFullText
+  searchVectorFullTextDocs: mockSearchVectorFullTextDocs,
+  searchNativeFullText: vi.fn(async (props: FullTextSearchProps) =>
+    (await mockSearchVectorFullTextDocs(props)).map(({ dataId, collectionId, score }: any) => ({
+      dataId,
+      collectionId,
+      score
+    }))
+  )
 }));
 
-// 覆盖 test/mocks/common/vector.ts 的全局 constants mock(其缺 getVectorType 导出)。
-// textStore 经 importOriginal 委托真实 NativeFullTextStore 时需要该导出;defaultRecall 链路本身
-// 不消费 vectorDB/constants,因此补上导出不影响既有用例。
-vi.mock('@fastgpt/service/common/vectorDB/constants', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('@fastgpt/service/common/vectorDB/constants')>();
-  return {
-    ...orig,
-    MILVUS_ADDRESS: 'http://localhost:19530',
-    getVectorType: () => 'pg'
-  };
-});
-
-// getFullTextStore 可切换 mock(ISSUE-015):
-// 默认(mockUseMilvusStore.value=false)委托真实 NativeFullTextStore.search —— 内部走
-// searchNativeFullText,由 mockSearchSqlFullText 支撑;
-// milvus 用例置 mockUseMilvusStore.value=true 后经 mockFullTextStoreSearch 覆盖。
 vi.mock('@fastgpt/service/core/dataset/data/textStore', async (importOriginal) => {
   const orig =
     await importOriginal<typeof import('@fastgpt/service/core/dataset/data/textStore')>();
   return {
     ...orig,
     getFullTextStore: () => ({
-      search: async (props: FullTextSearchProps) => {
-        if (mockUseMilvusStore.value) {
-          return mockFullTextStoreSearch(props);
-        }
-        return new orig.NativeFullTextStore().search(props);
-      }
+      search: mockLegacyFullTextSearch
     })
   };
 });
@@ -162,10 +146,10 @@ import { reRankSearchResults } from '../../../../core/dataset/search/defaultReca
 import { filterSearchResultsByScore } from '../../../../core/dataset/search/defaultRecall/result';
 import { fullTextRecall } from '../../../../core/dataset/search/defaultRecall/fullTextRecall';
 
-// 本用例验证显式选择原生读取后的业务行为；默认 Mongo 与手动回退由 textStore 用例覆盖。
+// 默认验证向量库原生全文路径（6 大向量库统一入口）；兼容旧 Mongo 读取在独立用例切到 legacy-mongo 验证。
 vi.mock('@fastgpt/service/common/vectorDB/fullText/config', () => ({
-  getFullTextProvider: () => 'pg',
-  shouldWriteMongoFullText: () => true
+  getFullTextProvider: () => mockFullTextProvider.value,
+  shouldWriteMongoFullText: () => mockFullTextProvider.value === 'legacy-mongo'
 }));
 
 afterEach(() => {
@@ -177,9 +161,8 @@ describe('default recall dataset search', () => {
     vi.clearAllMocks();
     global.systemInstanceConfig!.vector = getDomainDefaultConfig('vector');
     global.systemInstanceConfig!.feature.multipleDataToBase64 = originalMultipleDataToBase64;
-    // 重置 getFullTextStore 可切换 mock(ISSUE-015):默认走 mongo 委托,避免 milvus 用例污染
-    mockUseMilvusStore.value = false;
-    mockFullTextStoreSearch.mockReset();
+    mockFullTextProvider.value = 'pg';
+    mockLegacyFullTextSearch.mockReset();
     getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
     mockCountPromptTokensBatch.mockImplementation(async (prompts: string[]) =>
       prompts.map((prompt) => prompt.length)
@@ -209,7 +192,7 @@ describe('default recall dataset search', () => {
       }),
       lean: vi.fn().mockResolvedValue([])
     });
-    mockSearchSqlFullText.mockResolvedValue([]);
+    mockSearchVectorFullTextDocs.mockResolvedValue([]);
   });
 
   it.each([
@@ -262,8 +245,9 @@ describe('default recall dataset search', () => {
       chunkIndex: index,
       indexes: []
     }));
-    mockSearchSqlFullText.mockResolvedValue(
+    mockSearchVectorFullTextDocs.mockResolvedValue(
       data.map((row, index) => ({
+        data: row,
         dataId: row._id,
         collectionId: row.collectionId,
         score: 10 - index
@@ -299,7 +283,7 @@ describe('default recall dataset search', () => {
     const tokenResult = await searchDatasetData(props);
     expect(tokenResult.searchRes.map((row) => row.id)).toEqual([data[0]._id]);
     expect(mockCountPromptTokensBatch).toHaveBeenCalledOnce();
-    mockSearchSqlFullText.mockResolvedValue([]);
+    mockSearchVectorFullTextDocs.mockResolvedValue([]);
     const empty = await searchDatasetData({ ...props, topk: 100 });
     expect(empty.searchRes).toEqual([]);
   });
@@ -556,7 +540,7 @@ describe('default recall dataset search', () => {
     });
 
     expect(mockGetVectors).not.toHaveBeenCalled();
-    expect(mockSearchSqlFullText).not.toHaveBeenCalled();
+    expect(mockSearchVectorFullTextDocs).not.toHaveBeenCalled();
     expect(result.searchRes).toEqual([]);
   });
 
@@ -713,7 +697,7 @@ describe('default recall dataset search', () => {
       async (searchMode) => {
         arrangeTwoCandidates();
         const error = new Error('SQL full-text index is missing');
-        mockSearchSqlFullText.mockRejectedValueOnce(error);
+        mockSearchVectorFullTextDocs.mockRejectedValueOnce(error);
 
         await expect(runSearch({ searchMode })).rejects.toBe(error);
       }
@@ -828,36 +812,27 @@ describe('default recall dataset search', () => {
 
 describe('fullTextRecall engine dispatch', () => {
   beforeEach(() => {
-    // 每个用例独立:清空所有 mock 调用、重置 store 开关为 SQL 委托、默认返回空
     vi.clearAllMocks();
-    mockUseMilvusStore.value = false;
-    mockFullTextStoreSearch.mockReset();
-    mockSearchSqlFullText.mockResolvedValue([]);
+    mockFullTextProvider.value = 'pg';
+    mockLegacyFullTextSearch.mockReset().mockResolvedValue([]);
+    mockSearchVectorFullTextDocs.mockReset().mockResolvedValue([]);
   });
 
-  it('TC-13.1 SQL path groups results assembled via store search', async () => {
-    // 被测函数: fullTextRecall  等级: 3-High
-    // 正常场景(回归): getFullTextStore 默认委托真实 NativeFullTextStore.search(内部走 searchNativeFullText,
-    // 由 mockSearchSqlFullText 支撑),buildResultsFromRecallItems 反查 data/collection 组装;
-    // 结果 id 取自 dataset_data._id。
-    mockSearchSqlFullText.mockResolvedValue([
-      { dataId: '68ad85a7463006c963799a05', collectionId: 'col1', score: 2.5 }
+  it('TC-13.1 native vector path hydrates from single-pass searchVectorFullTextDocs without re-querying MongoDatasetData', async () => {
+    const doc = {
+      _id: '68ad85a7463006c963799a05',
+      datasetId: '68ad85a7463006c963799a05',
+      collectionId: 'col1',
+      updateTime: new Date('2026-01-01'),
+      q: '苹果',
+      a: '一种水果',
+      imageId: 'img1',
+      chunkIndex: 0,
+      indexes: [{ dataId: 'idx1' }]
+    };
+    mockSearchVectorFullTextDocs.mockResolvedValue([
+      { data: doc, dataId: doc._id, collectionId: 'col1', score: 2.5 }
     ]);
-    mockMongoDatasetDataFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: '68ad85a7463006c963799a05',
-          datasetId: '68ad85a7463006c963799a05',
-          collectionId: 'col1',
-          updateTime: new Date('2026-01-01'),
-          q: '苹果',
-          a: '一种水果',
-          imageId: 'img1',
-          chunkIndex: 0,
-          indexes: [{ dataId: 'idx1' }]
-        }
-      ])
-    });
     mockMongoDatasetCollectionFind.mockImplementation((query: Record<string, any>) => {
       if (query?.forbid) return { lean: vi.fn().mockResolvedValue([]) };
       return {
@@ -873,19 +848,18 @@ describe('fullTextRecall engine dispatch', () => {
       forbidCollectionIdList: []
     });
 
-    expect(mockSearchSqlFullText).toHaveBeenCalled();
+    expect(mockSearchVectorFullTextDocs).toHaveBeenCalledOnce();
+    expect(mockLegacyFullTextSearch).not.toHaveBeenCalled();
+    expect(mockMongoDatasetDataFind).not.toHaveBeenCalled();
     expect(res.textFullTextRecallResults[0].id).toBe('68ad85a7463006c963799a05');
     expect(res.textFullTextRecallResults[0].score).toEqual([
       { type: SearchScoreTypeEnum.fullText, value: 2.5, index: 0 }
     ]);
   });
 
-  it('TC-13.2 milvus path assembles via store dispatch without querying SQL full-text store', async () => {
-    // 被测函数: fullTextRecall  等级: 3-High
-    // 正常场景: getFullTextStore 返回 milvus 实现,mockFullTextStoreSearch 返回 FullTextSearchItem[],
-    // buildResultsFromRecallItems 组装结果且不查 SQL full-text store。
-    mockUseMilvusStore.value = true;
-    mockFullTextStoreSearch.mockReturnValue([
+  it('TC-13.2 legacy-mongo compatibility mode reads legacy store and hydrates MongoDatasetData', async () => {
+    mockFullTextProvider.value = 'legacy-mongo';
+    mockLegacyFullTextSearch.mockResolvedValue([
       { dataId: '68ad85a7463006c963799a05', collectionId: 'col1', score: 0.9 }
     ]);
     mockMongoDatasetDataFind.mockReturnValue({
@@ -918,8 +892,8 @@ describe('fullTextRecall engine dispatch', () => {
       forbidCollectionIdList: []
     });
 
-    expect(mockSearchSqlFullText).not.toHaveBeenCalled();
-    expect(mockFullTextStoreSearch).toHaveBeenCalledWith({
+    expect(mockSearchVectorFullTextDocs).not.toHaveBeenCalled();
+    expect(mockLegacyFullTextSearch).toHaveBeenCalledWith({
       teamId: 't',
       datasetIds: ['d'],
       query: '苹果',
@@ -927,31 +901,26 @@ describe('fullTextRecall engine dispatch', () => {
       forbidCollectionIdList: [],
       filterCollectionIdList: undefined
     });
+    expect(mockMongoDatasetDataFind).toHaveBeenCalledOnce();
     expect(res.textFullTextRecallResults[0].id).toBe('68ad85a7463006c963799a05');
   });
 
-  it('TC-13.3 result id comes from FullTextSearchItem.dataId, not a vector id', async () => {
-    // 被测函数: fullTextRecall  等级: 3-High
-    // 归一化: store 返回的 dataId(dataset_data._id)决定结果 id;结果经 imageCaption 分组返回。
-    mockUseMilvusStore.value = true;
-    mockFullTextStoreSearch.mockReturnValue([
-      { dataId: '68ad85a7463006c963799a05', collectionId: 'col1', score: 0.9 }
+  it('TC-13.3 groups imageCaption recall items by dataId across unified vector providers (including milvus)', async () => {
+    mockFullTextProvider.value = 'milvus';
+    const doc = {
+      _id: '68ad85a7463006c963799a05',
+      datasetId: 'd',
+      collectionId: 'col1',
+      updateTime: new Date('2026-01-01'),
+      q: '苹果',
+      a: '一种水果',
+      imageId: 'img1',
+      chunkIndex: 0,
+      indexes: [{ dataId: 'idx1' }]
+    };
+    mockSearchVectorFullTextDocs.mockResolvedValue([
+      { data: doc, dataId: doc._id, collectionId: 'col1', score: 0.9 }
     ]);
-    mockMongoDatasetDataFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([
-        {
-          _id: '68ad85a7463006c963799a05',
-          datasetId: 'd',
-          collectionId: 'col1',
-          updateTime: new Date('2026-01-01'),
-          q: '苹果',
-          a: '一种水果',
-          imageId: 'img1',
-          chunkIndex: 0,
-          indexes: [{ dataId: 'idx1' }]
-        }
-      ])
-    });
     mockMongoDatasetCollectionFind.mockImplementation((query: Record<string, any>) => {
       if (query?.forbid) return { lean: vi.fn().mockResolvedValue([]) };
       return {
@@ -967,7 +936,7 @@ describe('fullTextRecall engine dispatch', () => {
       forbidCollectionIdList: []
     });
 
-    expect(mockFullTextStoreSearch).toHaveBeenCalledTimes(1);
+    expect(mockSearchVectorFullTextDocs).toHaveBeenCalledTimes(1);
     expect(res.imageCaptionFullTextRecallResults[0].id).toBe('68ad85a7463006c963799a05');
   });
 });

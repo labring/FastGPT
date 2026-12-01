@@ -3,6 +3,7 @@ import type { DatasetDataEmbedding } from '@fastgpt/global/core/dataset/data/emb
 import type { VectorControllerType } from '../type';
 import { MongoDatasetDataEmbedding } from './schema';
 import { initEmbeddingMongo, MongoEmbeddingSearchIndexName } from './controller';
+import { mongoFullTextAdapter } from './fullText';
 import { assertMongoEmbeddingVector, toMongoFullTextTokens } from './utils';
 
 // 以完整预过滤命中的向量规模选择查询方式；阈值是初始策略，不依据返回条数建删索引。
@@ -141,6 +142,10 @@ export class MongoVectorCtrl implements VectorControllerType {
       }))
     };
   };
+
+  fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
+    results: await mongoFullTextAdapter.search(props)
+  });
 
   getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {
     await this.init();

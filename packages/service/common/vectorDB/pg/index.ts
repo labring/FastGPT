@@ -7,7 +7,7 @@ import { getLogger, LogCategories } from '../../logger';
 import { recordDatasetPgRoutePerf } from '../../opsPerf/datasetSearch';
 import { buildPgVectorRecallQuery } from './utils';
 import { ensurePgFullTextColumnSql, insertPgVectorFullTextRows } from './fullText';
-import { startSqlFullTextIndexBuild } from '../fullText/controller';
+import { getFullTextAdapter, startFullTextIndexBuild } from '../fullText/controller';
 
 const logger = getLogger(LogCategories.INFRA.POSTGRES);
 
@@ -43,7 +43,7 @@ export class PgVectorCtrl implements VectorControllerType {
       await PgClient.query(
         `CREATE INDEX CONCURRENTLY IF NOT EXISTS create_time_index ON ${DatasetVectorTableName} USING btree(createtime);`
       );
-      startSqlFullTextIndexBuild('pg');
+      startFullTextIndexBuild('pg');
       // 10w rows
       // await PgClient.query(`
       //   ALTER TABLE modeldata SET (
@@ -163,6 +163,9 @@ export class PgVectorCtrl implements VectorControllerType {
       }))
     };
   };
+  fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
+    results: await getFullTextAdapter('pg').search(props)
+  });
 
   getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {
     const { rows } = await PgClient.query<{

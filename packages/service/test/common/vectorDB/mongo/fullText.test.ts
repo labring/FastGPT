@@ -36,7 +36,7 @@ beforeEach(() => {
   aggregate.mockReturnValue({ collation });
   collation.mockReturnValue({ read });
   read.mockReturnValue({ exec });
-  exec.mockResolvedValue([{ vectorId: 'first', collectionId: 'allowed', score: 1 }]);
+  exec.mockResolvedValue([{ id: 'first', collectionId: 'allowed', score: 1 }]);
 });
 
 it('uses one search for multiple datasets and checks current collection scope before limiting', async () => {
@@ -45,7 +45,7 @@ it('uses one search for multiple datasets and checks current collection scope be
     filterCollectionIdList: ['allowed', 'blocked']
   });
 
-  expect(results).toEqual([{ vectorId: 'first', collectionId: 'allowed', score: 1 }]);
+  expect(results).toEqual([{ id: 'first', collectionId: 'allowed', score: 1 }]);
   expect(aggregate).toHaveBeenCalledExactlyOnceWith([
     {
       $search: {
@@ -69,7 +69,7 @@ it('uses one search for multiple datasets and checks current collection scope be
       }
     },
     { $limit: 3 },
-    { $project: { _id: 0, vectorId: '$_id', collectionId: 1, score: { $meta: 'searchScore' } } }
+    { $project: { _id: 0, id: '$_id', collectionId: 1, score: { $meta: 'searchScore' } } }
   ]);
   expect(collation).toHaveBeenCalledWith({ locale: 'simple' });
   expect(read).toHaveBeenCalledWith('primary');

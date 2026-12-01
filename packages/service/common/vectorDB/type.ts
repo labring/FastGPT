@@ -142,6 +142,12 @@ export interface VectorControllerType {
   embRecall(props: EmbeddingRecallCtrlPropsType): Promise<EmbeddingRecallResponseType>;
 
   /**
+   * Full-text recall/search within the vector store, returning vector-row IDs and scores.
+   * Ownership verification and chunk deduplication are handled uniformly by the business recall layer.
+   */
+  fullTextRecall(props: FullTextSearchProps): Promise<FullTextRecallResponseType>;
+
+  /**
    * Get vector data by time range
    */
   getVectorDataByTime(start: Date, end: Date): Promise<GetVectorDataByTimeResponseType>;
@@ -162,6 +168,8 @@ export type FullTextSearchProps = {
   filterCollectionIdList?: string[];
 };
 
+export type FullTextRecallResponseType = EmbeddingRecallResponseType;
+
 export type FullTextSearchItem = {
   dataId: string; // dataset_datas._id，原生全文命中按有效向量引用反查为业务 ID
   collectionId: string;
@@ -177,9 +185,9 @@ export type FullTextWriteProps = {
 };
 
 /**
- * 全文检索统一接口。
- * 兼容窗口内 SQL 向量库除在向量行同写原生全文列外，继续同步维护旧 Mongo dataset_data_texts，
- * 且仅在当前物理 SQL 目标通过全量回填与验收后切换 search 读取；Milvus 实现写/删为空操作。
+ * 全文检索兼容存储接口。
+ * 兼容窗口内除在向量行同写原生全文外，继续同步维护旧 Mongo dataset_data_texts；
+ * 关闭兼容开关或使用 Milvus 时，检索统一经 VectorControllerType.fullTextRecall 召回，写/删为空操作。
  */
 export interface FullTextStore {
   search(props: FullTextSearchProps): Promise<FullTextSearchItem[]>;

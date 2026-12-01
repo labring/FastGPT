@@ -10,18 +10,6 @@ export const MILVUS_TEXT_MAX_LENGTH = 65535;
 export const MILVUS_QUERY_MAX_LENGTH = 4000;
 
 /**
- * 召回 over-fetch:一条数据可产出多条向量(Q/A/摘要/自定义索引),同一 dataId 的向量在
- * BM25 top-K 里可能聚簇。先多取若干向量、再按 dataId 去重补足到 limit 条不同数据,
- * 避免下游按 dataId 去重后召回结果不足。FACTOR 为单轮取向量倍率,MAX 为单次召回取回向量总上限。
- *
- * 取值约束:召回 limit 常见 60/100,必须满足 `limit * FACTOR < MAX` 才能保留第二轮兜底
- * (search() 中 `fetchBatch < MAX` 才触发第二轮)。FACTOR=2 时 limit=100 首轮 200 行,仍小于
- * MAX=500;若 FACTOR=5,limit=100 首轮 500=MAX,第二轮会被静默禁用,高扇出时结果不足。
- */
-export const FULL_TEXT_OVER_FETCH_FACTOR = 2;
-export const FULL_TEXT_OVER_FETCH_MAX = 500;
-
-/**
  * 按 UTF-8 字节截断文本。
  * Milvus VarChar max_length 按字节计(中文等 3 字节字符),JS 的 String.length 按 UTF-16
  * 码元计,直接用 slice 截到字符数会超字节上限导致写入失败。这里逐码点累计字节预算,

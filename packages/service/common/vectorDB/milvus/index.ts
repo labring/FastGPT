@@ -19,6 +19,7 @@ import {
   createFullTextFieldDefs,
   createFullTextIndexParams,
   getMilvusLanguageIdentifier,
+  MILVUS_QUERY_MAX_LENGTH,
   MILVUS_TEXT_MAX_LENGTH,
   truncateFullTextByBytes
 } from './fullTextConfig';
@@ -280,7 +281,7 @@ export class MilvusCtrl implements VectorControllerType {
     const { teamId, datasetIds, vector, limit, forbidCollectionIdList, filterCollectionIdList } =
       props;
 
-    // collection 过滤子句(与 MilvusFullTextStore.search 共用同一实现)
+    // collection 过滤子句(与 fullTextRecall 共用同一实现)
     const { collectionIdQuery, forbidColQuery, empty } = buildCollectionFilter({
       forbidCollectionIdList,
       filterCollectionIdList
@@ -318,6 +319,60 @@ export class MilvusCtrl implements VectorControllerType {
       results: rows.map((item) => ({
         id: String(item.id),
         collectionId: item.collectionId,
+        score: item.score
+      }))
+    };
+  };
+
+  /**
+   * Milvus BM25 全文召回：仅查询 modeldata_v2 的 sparse 字段并返回向量行 ID/collectionId/score，
+   * 业务块反查与去重交由上层统一召回逻辑处理（与 embRecall 完全对称）。
+   */
+  fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => {
+    const { teamId, datasetIds, query, limit, forbidCollectionIdList, filterCollectionIdList } =
+      props;
+    if (!query.trim() || limit <= 0 || datasetIds.length === 0) {
+      return { results: [] };
+    }
+
+    // collection 过滤子句(与 embRecall 共用同一实现)
+    const { collectionIdQuery, forbidColQuery, empty } = buildCollectionFilter({
+      forbidCollectionIdList,
+      filterCollectionIdList
+    });
+    if (empty) {
+      return { results: [] };
+    }
+
+    // 查询文本按 UTF-8 字节截断:Milvus 查询上限按字节计,CJK 等 3 字节字符不能用字符数 slice
+    const trimmedQuery = truncateFullTextByBytes(query, MILVUS_QUERY_MAX_LENGTH);
+    const filterStr =
+      `(teamId == "${teamId}") and (datasetId in [${datasetIds.map((id) => `"${id}"`).join(',')}]) ${collectionIdQuery} ${forbidColQuery}`.trim();
+
+    const client = await this.getClient();
+    const searchResult = await retryFn(() =>
+      client.search({
+        collection_name: getDatasetVectorTableName(),
+        data: [trimmedQuery],
+        anns_field: 'sparse',
+        filter: filterStr,
+        limit,
+        // 主键需显式 output_fields,否则 SDK 不解析 id
+        output_fields: ['id', 'collectionId'],
+        params: { metric_type: 'BM25' }
+      } as any)
+    );
+
+    const rows = (searchResult?.results || []) as {
+      score: number;
+      id: string;
+      collectionId?: string;
+    }[];
+
+    return {
+      results: rows.map((item) => ({
+        id: String(item.id),
+        collectionId: item.collectionId ?? '',
         score: item.score
       }))
     };

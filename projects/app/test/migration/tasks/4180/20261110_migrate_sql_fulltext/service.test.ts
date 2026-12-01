@@ -33,7 +33,7 @@ const seed = async (version: number | undefined) => {
 describe('SQL full-text historical input', () => {
   it('preserves untransformed history and makes image full text empty', async () => {
     for (const version of [0, undefined]) {
-      const rows = await buildSqlFullTextRows(await seed(version));
+      const rows = await buildSqlFullTextRows({ data: await seed(version) });
       expect(rows.map(({ text }) => text)).toEqual(['旧别名的说明', '']);
       expect(rows.map(({ vectorId }) => vectorId)).toEqual(['1', '2']);
     }
@@ -42,7 +42,7 @@ describe('SQL full-text historical input', () => {
   it('uses the recorded immutable version rather than the latest configured version', async () => {
     synonyms.config.mockResolvedValue({ version: 9, enabled: true });
     const data = await seed(3);
-    expect((await buildSqlFullTextRows(data)).map(({ text }) => text)).toEqual([
+    expect((await buildSqlFullTextRows({ data })).map(({ text }) => text)).toEqual([
       '历史标准词的说明',
       ''
     ]);
@@ -59,17 +59,21 @@ describe('SQL full-text historical input', () => {
       (index) => index.type === DatasetDataIndexTypeEnum.imageEmbedding
     );
     synonyms.matcher.mockResolvedValue({ hasMappings: false });
-    expect((await buildSqlFullTextRows(data)).map(({ text }) => text)).toEqual(['']);
+    expect((await buildSqlFullTextRows({ data })).map(({ text }) => text)).toEqual(['']);
     expect(synonyms.config).not.toHaveBeenCalled();
     expect(synonyms.matcher).not.toHaveBeenCalled();
   });
   it('preserves a known disabled version but rejects missing history instead of guessing', async () => {
     synonyms.config.mockResolvedValue({ version: 3, enabled: false });
-    expect((await buildSqlFullTextRows(await seed(3)))[0].text).toBe('旧别名的说明');
+    expect((await buildSqlFullTextRows({ data: await seed(3) }))[0].text).toBe('旧别名的说明');
     expect(synonyms.matcher).not.toHaveBeenCalled();
-    await expect(buildSqlFullTextRows(await seed(undefined))).rejects.toThrow('version is missing');
+    await expect(buildSqlFullTextRows({ data: await seed(undefined) })).rejects.toThrow(
+      'version is missing'
+    );
     synonyms.config.mockResolvedValue({ version: 9, enabled: true });
     synonyms.matcher.mockResolvedValue({ hasMappings: false });
-    await expect(buildSqlFullTextRows(await seed(3))).rejects.toThrow('snapshot is unavailable');
+    await expect(buildSqlFullTextRows({ data: await seed(3) })).rejects.toThrow(
+      'snapshot is unavailable'
+    );
   });
 });

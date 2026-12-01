@@ -1,14 +1,13 @@
 import { Types, type ClientSession } from '../../../common/mongo';
 import { readFromSecondary } from '../../../common/mongo/utils';
 import { jiebaSplit } from '../../../common/string/jieba/index';
-import { getVectorType, FULL_TEXT_WRITE_BATCH_SIZE } from '../../../common/vectorDB/constants';
+import { FULL_TEXT_WRITE_BATCH_SIZE } from '../../../common/vectorDB/constants';
 import type {
   FullTextStore,
   FullTextSearchProps,
   FullTextSearchItem,
   FullTextWriteProps
 } from '../../../common/vectorDB/type';
-import { getMilvusFullTextStore } from '../../../common/vectorDB/milvus/fullText';
 import { searchNativeFullText } from '../fullText/store';
 import { MongoDatasetDataText } from './dataTextSchema';
 import {
@@ -179,10 +178,8 @@ export class NativeFullTextStore extends MongoFullTextStore {
 
 let fullTextStore: FullTextStore | undefined;
 
-/** 按物理存储分发单例，原生 Store 统一处理兼容模式。 */
+/** 全部向量库共用统一 Store：兼容模式维护/读取旧 Mongo 全文，否则统一走向量库原生 fullTextRecall。 */
 export const getFullTextStore = (): FullTextStore => {
-  if (fullTextStore) return fullTextStore;
-  fullTextStore =
-    getVectorType() === 'milvus' ? getMilvusFullTextStore() : new NativeFullTextStore();
+  if (!fullTextStore) fullTextStore = new NativeFullTextStore();
   return fullTextStore;
 };

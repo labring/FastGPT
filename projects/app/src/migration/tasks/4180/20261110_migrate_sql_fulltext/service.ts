@@ -6,7 +6,7 @@ import {
   getDatasetSynonymConfig,
   getDatasetSynonymMatcher
 } from '@fastgpt/service/core/dataset/synonym/entity';
-import { getNativeFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/native';
+import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
 import type { SqlFullTextRow } from '@fastgpt/service/common/vectorDB/fullText/type';
 import {
   SqlFullTextDataError,
@@ -30,6 +30,18 @@ type SynonymBatchCache = {
   configs: Map<string, ReturnType<typeof getDatasetSynonymConfig>>;
   matchers: Map<string, ReturnType<typeof getDatasetSynonymMatcher>>;
 };
+
+/** 迁移快照窄投影：保留 CAS 所需的归属、状态、时间、同义词版本及完整原始 indexes，排除 q/a/history 等大字段。 */
+const DATASET_DATA_SNAPSHOT_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  datasetId: 1,
+  collectionId: 1,
+  indexes: 1,
+  indexStatus: 1,
+  synonymVersion: 1,
+  updateTime: 1
+} as const;
 
 const createSynonymBatchCache = (): SynonymBatchCache => ({
   configs: new Map(),
@@ -81,11 +93,15 @@ const isSnapshotUnchanged = (before: SqlFullTextSnapshot, after: SqlFullTextSnap
 };
 
 /** 按索引记录的历史同义词版本重建输入，图片全文为空；不能用当前词表猜测历史。 */
-export const buildSqlFullTextRows = async (
-  data: SqlFullTextSource,
+export const buildSqlFullTextRows = async ({
+  data,
   assertVectorId = assertSqlFullTextVectorId,
-  synonymCache?: SynonymBatchCache
-): Promise<SqlFullTextRow[]> =>
+  synonymCache
+}: {
+  data: SqlFullTextSource;
+  assertVectorId?: (vectorId: string) => void;
+  synonymCache?: SynonymBatchCache;
+}): Promise<SqlFullTextRow[]> =>
   withRecordDataErrorBoundary(async () => {
     const teamId = String(data.teamId);
     const datasetId = String(data.datasetId);
@@ -359,7 +375,7 @@ const resolveActiveInvalidVectorIds = async ({
   }
   const currentRows = unchanged
     ? expected
-    : await buildSqlFullTextRows(current, assertVectorId, synonymCache);
+    : await buildSqlFullTextRows({ data: current, assertVectorId, synonymCache });
   const currentById = new Map(currentRows.map((row) => [row.vectorId, row]));
   const invalidActiveIds: string[] = [];
   for (const row of expected) {
@@ -385,73 +401,10 @@ const resolveActiveInvalidVectorIds = async ({
 };
 
 /**
- * 回填只补 NULL；确认物理行缺失后，仅为仍有效的索引补建向量和全文并 CAS 替换引用。
- * 验收模式只读；并发编辑、删除和重建不能被修复覆盖，已有归属或词串冲突始终报错。
- */
-const processSqlFullTextRecord = async ({
-  id,
-  validateOnly,
-  assertActive
-}: {
-  id: string;
-  validateOnly: boolean;
-  assertActive: () => Promise<void>;
-}): Promise<number> =>
-  withRecordDataErrorBoundary(async () => {
-    const data = await MongoDatasetData.collection.findOne<SqlFullTextSnapshot>(
-      { _id: new Types.ObjectId(id) },
-      { readPreference: 'primary' }
-    );
-    if (!data) return 0;
-    const adapter = getNativeFullTextAdapter();
-    const assertVectorId =
-      adapter.provider === 'mongo' ? assertMongoFullTextVectorId : assertSqlFullTextVectorId;
-    const synonymCache = createSynonymBatchCache();
-    const expected = await buildSqlFullTextRows(data, assertVectorId, synonymCache);
-    const invalid = new Set(await adapter.fill(expected, validateOnly));
-    const current = await MongoDatasetData.collection.findOne<SqlFullTextSnapshot>(
-      { _id: data._id },
-      { readPreference: 'primary' }
-    );
-    if (!current) return 0;
-    const { currentRows, invalidActiveIds, activeCount } = await resolveActiveInvalidVectorIds({
-      before: data,
-      expected,
-      current,
-      invalid,
-      assertVectorId,
-      synonymCache
-    });
-    if (invalidActiveIds.length) {
-      if (validateOnly) {
-        throw new SqlFullTextMigrationRecordError(
-          'Active vector row requires repair or has conflicting full text'
-        );
-      }
-      const missingIds = new Set(await adapter.findMissingVectorIds(invalidActiveIds));
-      if (invalidActiveIds.some((vectorId) => !missingIds.has(vectorId))) {
-        throw new SqlFullTextMigrationRecordError(
-          'Active vector row has wrong ownership or conflicting full text'
-        );
-      }
-      await repairMissingVectors({
-        id,
-        snapshot: current,
-        currentRows,
-        invalidActiveIds,
-        assertActive
-      });
-      // 补建分配新 ID，必须重新读取 Mongo 并只读核对实际提交后的所有引用。
-      return processSqlFullTextRecord({ id, validateOnly: true, assertActive });
-    }
-    return activeCount;
-  });
-
-/**
- * 批量回填或验收一批业务块（默认 100 条/批）：
+ * 批量回填或验收一批业务块（默认 100 条/批），单条回填亦复用此统一内核：
  * 1. 一次 Mongo `$in` 主库拉取整批文档，批内按知识库去重加载同义词配置；
  * 2. 健康记录合入一次 `adapter.fill` 批量写/验，单条坏数据独立归入错误映射，不阻断同批健康记录；
- * 3. 一次 Mongo `$in` 主库复核快照，仅对存在缺失向量的记录执行单条补建与只读重验。
+ * 3. 一次 Mongo `$in` 主库复核快照，仅对确认物理缺失的记录执行补建与只读重验。
  */
 export const migrateSqlFullTextBatch = async ({
   ids,
@@ -468,14 +421,17 @@ export const migrateSqlFullTextBatch = async ({
 }): Promise<{
   errors: Map<string, SqlFullTextMigrationRecordError>;
   completedIds: Set<string>;
+  activeCounts: Map<string, number>;
 }> => {
   const errors = new Map<string, SqlFullTextMigrationRecordError>();
   const completedIds = new Set<string>();
-  if (!ids.length) return { errors, completedIds };
+  const activeCounts = new Map<string, number>();
+  if (!ids.length) return { errors, completedIds, activeCounts };
 
   let newFailureCount = 0;
   let resolvedExistingCount = 0;
-  const markCompleted = (id: string) => {
+  const markCompleted = (id: string, activeCount = 0) => {
+    activeCounts.set(id, activeCount);
     if (!completedIds.has(id)) {
       completedIds.add(id);
       if (existingFailureIds?.has(id)) resolvedExistingCount += 1;
@@ -488,19 +444,22 @@ export const migrateSqlFullTextBatch = async ({
     return newFailureCount - resolvedExistingCount >= maxNewFailures;
   };
 
-  const adapter = getNativeFullTextAdapter();
+  const adapter = getFullTextAdapter();
   const assertVectorId =
     adapter.provider === 'mongo' ? assertMongoFullTextVectorId : assertSqlFullTextVectorId;
   const synonymCache = createSynonymBatchCache();
 
-  // 1. 整批一次读 Mongo 主库。
+  // 1. 整批一次按窄投影读 Mongo 主库（排除 q/a/history 等正文大字段）。
   const objectIds = ids.map((id) => new Types.ObjectId(id));
   const docs = await MongoDatasetData.collection
-    .find<SqlFullTextSnapshot>({ _id: { $in: objectIds } }, { readPreference: 'primary' })
+    .find<SqlFullTextSnapshot>(
+      { _id: { $in: objectIds } },
+      { projection: DATASET_DATA_SNAPSHOT_PROJECTION, readPreference: 'primary' }
+    )
     .toArray();
   const docsById = new Map(docs.map((doc) => [String(doc._id), doc]));
 
-  // 2. 批内并行校验源记录与历史同义词（按 dataset 去重查表），坏记录隔离，重复 vectorId 回退单条。
+  // 2. 批内并行校验源记录与历史同义词（按 dataset 去重查表），坏记录隔离，跨文档重复 vectorId 回退单条。
   const preparedEntries: Array<{
     id: string;
     doc: SqlFullTextSnapshot;
@@ -514,7 +473,7 @@ export const migrateSqlFullTextBatch = async ({
       const doc = docsById.get(id);
       if (!doc) return { id, kind: 'deleted' as const };
       try {
-        const expected = await buildSqlFullTextRows(doc, assertVectorId, synonymCache);
+        const expected = await buildSqlFullTextRows({ data: doc, assertVectorId, synonymCache });
         return { id, kind: 'ok' as const, doc, expected };
       } catch (error) {
         if (error instanceof SqlFullTextMigrationRecordError) {
@@ -527,14 +486,14 @@ export const migrateSqlFullTextBatch = async ({
 
   for (const item of built) {
     if (item.kind === 'deleted') {
-      markCompleted(item.id);
+      markCompleted(item.id, 0);
       continue;
     }
     if (item.kind === 'error') {
-      if (pushError(item.id, item.error)) return { errors, completedIds };
+      if (pushError(item.id, item.error)) return { errors, completedIds, activeCounts };
       continue;
     }
-    // 批内不同文档若异常引用同一 vectorId，退回单条路径避免批量 VALUES 冲突。
+    // 批内不同文档若异常引用同一 vectorId，退回单条隔离避免批量 VALUES 冲突。
     if (item.expected.some((row) => seenVectorIds.has(row.vectorId))) {
       fallbackIds.push(item.id);
       continue;
@@ -543,7 +502,7 @@ export const migrateSqlFullTextBatch = async ({
     preparedEntries.push({ id: item.id, doc: item.doc, expected: item.expected });
   }
 
-  // 3. 整批健康行合入一次 adapter.fill 批量回填/校验；若触发单条词串契约异常，回退单条隔离坏数据。
+  // 3. 整批健康行合入一次 adapter.fill 批量回填/校验；多条触发词串契约异常时逐条隔离定位。
   const allExpectedRows = preparedEntries.flatMap((entry) => entry.expected);
   let activeEntries = preparedEntries;
   let invalid = new Set<string>();
@@ -552,20 +511,29 @@ export const migrateSqlFullTextBatch = async ({
       invalid = new Set(await adapter.fill(allExpectedRows, validateOnly));
     } catch (error) {
       if (error instanceof SqlFullTextDataError) {
-        fallbackIds.push(...preparedEntries.map((entry) => entry.id));
-        activeEntries = [];
+        if (preparedEntries.length > 1) {
+          fallbackIds.push(...preparedEntries.map((entry) => entry.id));
+          activeEntries = [];
+        } else {
+          if (
+            pushError(preparedEntries[0].id, new SqlFullTextMigrationRecordError(error.message))
+          ) {
+            return { errors, completedIds, activeCounts };
+          }
+          activeEntries = [];
+        }
       } else {
         throw error;
       }
     }
   }
 
-  // 4. 整批一次复核 Mongo 主库当前引用快照。
+  // 4. 整批一次按窄投影复核 Mongo 主库当前引用快照。
   const currentDocs = activeEntries.length
     ? await MongoDatasetData.collection
         .find<SqlFullTextSnapshot>(
           { _id: { $in: activeEntries.map((entry) => entry.doc._id) } },
-          { readPreference: 'primary' }
+          { projection: DATASET_DATA_SNAPSHOT_PROJECTION, readPreference: 'primary' }
         )
         .toArray()
     : [];
@@ -581,11 +549,11 @@ export const migrateSqlFullTextBatch = async ({
   for (const entry of activeEntries) {
     const current = currentById.get(entry.id);
     if (!current) {
-      markCompleted(entry.id);
+      markCompleted(entry.id, 0);
       continue;
     }
     try {
-      const { currentRows, invalidActiveIds } = await resolveActiveInvalidVectorIds({
+      const { currentRows, invalidActiveIds, activeCount } = await resolveActiveInvalidVectorIds({
         before: entry.doc,
         expected: entry.expected,
         current,
@@ -594,7 +562,7 @@ export const migrateSqlFullTextBatch = async ({
         synonymCache
       });
       if (!invalidActiveIds.length) {
-        markCompleted(entry.id);
+        markCompleted(entry.id, activeCount);
         continue;
       }
       if (validateOnly) {
@@ -606,24 +574,26 @@ export const migrateSqlFullTextBatch = async ({
             )
           )
         ) {
-          return { errors, completedIds };
+          return { errors, completedIds, activeCounts };
         }
         continue;
       }
       needsRepair.push({ id: entry.id, snapshot: current, currentRows, invalidActiveIds });
     } catch (error) {
       if (error instanceof SqlFullTextMigrationRecordError) {
-        if (pushError(entry.id, error)) return { errors, completedIds };
+        if (pushError(entry.id, error)) return { errors, completedIds, activeCounts };
         continue;
       }
       throw error;
     }
   }
 
-  // 5. 整批一次区分物理缺失与归属/内容冲突；仅确认物理缺失的记录执行补建。
+  // 5. 整批一次区分物理缺失与归属/内容冲突；仅确认物理缺失的记录执行补建与只读重验。
   if (needsRepair.length) {
     const allInvalidIds = [...new Set(needsRepair.flatMap((entry) => entry.invalidActiveIds))];
-    const missingIds = new Set(await adapter.findMissingVectorIds(allInvalidIds));
+    const missingIds = new Set(
+      await withRecordDataErrorBoundary(() => adapter.findMissingVectorIds(allInvalidIds))
+    );
     for (const entry of needsRepair) {
       if (entry.invalidActiveIds.some((vectorId) => !missingIds.has(vectorId))) {
         if (
@@ -634,23 +604,29 @@ export const migrateSqlFullTextBatch = async ({
             )
           )
         ) {
-          return { errors, completedIds };
+          return { errors, completedIds, activeCounts };
         }
         continue;
       }
       try {
-        await repairMissingVectors({
-          id: entry.id,
-          snapshot: entry.snapshot,
-          currentRows: entry.currentRows,
-          invalidActiveIds: entry.invalidActiveIds,
+        await withRecordDataErrorBoundary(() =>
+          repairMissingVectors({
+            id: entry.id,
+            snapshot: entry.snapshot,
+            currentRows: entry.currentRows,
+            invalidActiveIds: entry.invalidActiveIds,
+            assertActive
+          })
+        );
+        // 补建分配新 ID，必须重新读取 Mongo 并只读核对实际提交后的所有引用。
+        const verifiedCount = await migrateSqlFullTextRecord(entry.id, {
+          validateOnly: true,
           assertActive
         });
-        await processSqlFullTextRecord({ id: entry.id, validateOnly: true, assertActive });
-        markCompleted(entry.id);
+        markCompleted(entry.id, verifiedCount);
       } catch (error) {
         if (error instanceof SqlFullTextMigrationRecordError) {
-          if (pushError(entry.id, error)) return { errors, completedIds };
+          if (pushError(entry.id, error)) return { errors, completedIds, activeCounts };
           continue;
         }
         throw error;
@@ -660,22 +636,22 @@ export const migrateSqlFullTextBatch = async ({
 
   for (const id of fallbackIds) {
     try {
-      await processSqlFullTextRecord({ id, validateOnly, assertActive });
-      markCompleted(id);
+      const count = await migrateSqlFullTextRecord(id, { validateOnly, assertActive });
+      markCompleted(id, count);
     } catch (error) {
       if (error instanceof SqlFullTextMigrationRecordError) {
-        if (pushError(id, error)) return { errors, completedIds };
+        if (pushError(id, error)) return { errors, completedIds, activeCounts };
         continue;
       }
       throw error;
     }
   }
 
-  return { errors, completedIds };
+  return { errors, completedIds, activeCounts };
 };
 
-/** 回填或验收单条业务块；模型调用及引用提交前检查执行权，直接调用时也支持只读验收。 */
-export const migrateSqlFullTextRecord = (
+/** 回填或验收单条业务块；复用批量内核保证单条与批量语义严格一致。 */
+export const migrateSqlFullTextRecord = async (
   id: string,
   {
     validateOnly = false,
@@ -684,4 +660,13 @@ export const migrateSqlFullTextRecord = (
     validateOnly?: boolean;
     assertActive?: () => Promise<void>;
   } = {}
-) => processSqlFullTextRecord({ id, validateOnly, assertActive });
+): Promise<number> => {
+  const { errors, activeCounts } = await migrateSqlFullTextBatch({
+    ids: [id],
+    validateOnly,
+    assertActive
+  });
+  const error = errors.get(id);
+  if (error) throw error;
+  return activeCounts.get(id) ?? 0;
+};

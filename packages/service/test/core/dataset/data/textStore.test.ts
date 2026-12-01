@@ -5,7 +5,6 @@ const mockBulkWrite = vi.hoisted(() => vi.fn());
 const mockDeleteMany = vi.hoisted(() => vi.fn());
 const mockJiebaSplit = vi.hoisted(() => vi.fn());
 const mockSearchSqlFullText = vi.hoisted(() => vi.fn());
-const mockMilvusSearch = vi.hoisted(() => vi.fn());
 const fullTextConfig = vi.hoisted(() => ({
   compatibility: true
 }));
@@ -37,9 +36,6 @@ vi.mock('@fastgpt/service/common/string/jieba/index', () => ({
 }));
 vi.mock('@fastgpt/service/core/dataset/fullText/store', () => ({
   searchNativeFullText: mockSearchSqlFullText
-}));
-vi.mock('@fastgpt/service/common/vectorDB/milvus/fullText', () => ({
-  getMilvusFullTextStore: () => ({ isMilvus: true, search: mockMilvusSearch })
 }));
 vi.mock('@fastgpt/service/common/vectorDB/constants', async (importOriginal) => {
   const orig = await importOriginal<typeof import('@fastgpt/service/common/vectorDB/constants')>();
@@ -76,7 +72,6 @@ beforeEach(() => {
   mockSearchSqlFullText
     .mockReset()
     .mockResolvedValue([{ dataId: '68ad85a7463006c963799a05', collectionId: 'col1', score: 2.5 }]);
-  mockMilvusSearch.mockReset().mockResolvedValue([]);
 });
 afterEach(() => {
   process.env.TEXT_STORE_VECTOR_TYPE = originalVectorType;
@@ -95,9 +90,27 @@ describe('textStore', () => {
     expect(sqlStore).toBeInstanceOf(MongoFullTextStore);
   });
 
-  it('TC-7.2 dispatches to milvus store when provider=milvus', async () => {
-    const { getFullTextStore } = await loadTextStore('milvus');
-    expect((getFullTextStore() as any).isMilvus).toBe(true);
+  it('TC-7.2 routes milvus directly to unified native full-text search and skips compat writes', async () => {
+    const { getFullTextStore, NativeFullTextStore } = await loadTextStore('milvus');
+    const store = getFullTextStore();
+    expect(store).toBeInstanceOf(NativeFullTextStore);
+    const props = {
+      teamId: 't1',
+      datasetIds: ['ds1'],
+      query: 'q',
+      limit: 10,
+      forbidCollectionIdList: []
+    };
+    await store.search(props);
+    expect(mockSearchSqlFullText).toHaveBeenCalledExactlyOnceWith(props);
+    expect(mockAggregate).not.toHaveBeenCalled();
+
+    await store.write([
+      { dataId: 'd', teamId: 't', datasetId: 'ds', collectionId: 'c', fullText: 'text' }
+    ]);
+    await store.deleteByDataId('d');
+    expect(mockBulkWrite).not.toHaveBeenCalled();
+    expect(mockDeleteMany).not.toHaveBeenCalled();
   });
 
   it.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(

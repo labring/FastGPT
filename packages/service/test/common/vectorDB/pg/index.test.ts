@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Client, type Pool } from 'pg';
-const startSqlFullTextIndexBuild = vi.hoisted(() => vi.fn());
+const startFullTextIndexBuild = vi.hoisted(() => vi.fn());
 vi.mock('@fastgpt/service/common/vectorDB/fullText/controller', () => ({
-  startSqlFullTextIndexBuild
+  startFullTextIndexBuild
 }));
 import { PgClient } from '@fastgpt/service/common/vectorDB/pg/controller';
 import { PgVectorCtrl } from '@fastgpt/service/common/vectorDB/pg';
@@ -27,7 +27,7 @@ describe('PgVectorCtrl.init', () => {
     'uses configured storage for VectorVQ=%i without a global HNSW',
     async (vectorVQ) => {
       storage.vectorVQ = vectorVQ;
-      startSqlFullTextIndexBuild.mockClear();
+      startFullTextIndexBuild.mockClear();
       vi.mocked(PgClient.query)
         .mockReset()
         .mockResolvedValue({ rows: [], rowCount: 0, command: 'CREATE', oid: 0, fields: [] });
@@ -47,7 +47,7 @@ describe('PgVectorCtrl.init', () => {
       );
       expect(statements.some((sql) => /USING hnsw/i.test(sql))).toBe(false);
       expect(statements).toHaveLength(4);
-      expect(startSqlFullTextIndexBuild).toHaveBeenCalledExactlyOnceWith('pg');
+      expect(startFullTextIndexBuild).toHaveBeenCalledExactlyOnceWith('pg');
     }
   );
 });

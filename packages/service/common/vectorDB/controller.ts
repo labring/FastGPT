@@ -16,7 +16,7 @@ import type {
   GetVectorCountPropsType
 } from './type';
 import { type EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import { getVectorType } from './constants';
+import { getVectorType, type VectorType } from './constants';
 import { MilvusCtrl } from './milvus';
 import { MongoVectorCtrl } from './mongo';
 import { retryFn, withTimeout } from '@fastgpt/global/common/system/utils';
@@ -24,8 +24,10 @@ import { getLogger, LogCategories } from '../logger';
 import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
 
 /** 根据部署配置创建向量存储控制器，迁移验收也通过同一实现写入探测向量。 */
-export const createVectorController = (): VectorControllerType => {
-  switch (getVectorType()) {
+export const createVectorController = (
+  type: VectorType = getVectorType()
+): VectorControllerType => {
+  switch (type) {
     case 'mongo':
       return new MongoVectorCtrl();
     case 'seekdb':
@@ -42,7 +44,18 @@ export const createVectorController = (): VectorControllerType => {
   }
 };
 
-const Vector = createVectorController();
+const initialVectorType = getVectorType();
+const Vector = createVectorController(initialVectorType);
+const vectorControllers = new Map<VectorType, VectorControllerType>([[initialVectorType, Vector]]);
+const getVectorController = (): VectorControllerType => {
+  const type = getVectorType();
+  let controller = vectorControllers.get(type);
+  if (!controller) {
+    controller = createVectorController(type);
+    vectorControllers.set(type, controller);
+  }
+  return controller;
+};
 const recallLease = new LeaseCache();
 // 执行期间每 10 秒续租；释放失败时，额度在最后一次续租后 30 秒过期。
 const RECALL_LEASE_TTL_MS = 30_000;
@@ -81,6 +94,10 @@ export const recallFromVectorStore: VectorControllerType['embRecall'] = async (p
   if (!result.success) throw result.error;
   return result.value;
 };
+
+/** 所有向量库统一原生全文召回入口，返回向量行 ID/collectionId/score，与 recallFromVectorStore 对称。 */
+export const recallFullTextFromVectorStore: VectorControllerType['fullTextRecall'] = (props) =>
+  getVectorController().fullTextRecall(props);
 
 type DatasetVectorInput = string | GetVectorsProps['inputs'][number];
 

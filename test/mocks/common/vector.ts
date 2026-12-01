@@ -19,6 +19,10 @@ export const mockVectorEmbRecall = vi.fn().mockResolvedValue({
   ]
 });
 
+export const mockVectorFullTextRecall = vi.fn().mockResolvedValue({
+  results: []
+});
+
 export const mockVectorInit = vi.fn().mockResolvedValue(undefined);
 
 export const mockGetVectorDataByTime = vi.fn().mockResolvedValue([
@@ -37,6 +41,7 @@ const MockVectorCtrl = vi.fn().mockImplementation(function () {
     delete: mockVectorDelete,
     refreshCreateTime: mockVectorRefreshCreateTime,
     embRecall: mockVectorEmbRecall,
+    fullTextRecall: mockVectorFullTextRecall,
     getVectorDataByTime: mockGetVectorDataByTime,
     getVectorCountByTeamId: mockGetVectorCountByTeamId,
     getVectorCount: mockGetVectorCount
@@ -85,6 +90,7 @@ export const resetVectorMocks = () => {
   mockVectorDelete.mockClear();
   mockVectorRefreshCreateTime.mockClear();
   mockVectorEmbRecall.mockClear();
+  mockVectorFullTextRecall.mockClear();
   mockVectorInit.mockClear();
   mockGetVectorDataByTime.mockClear();
   mockGetVectorCountByTeamId.mockClear();

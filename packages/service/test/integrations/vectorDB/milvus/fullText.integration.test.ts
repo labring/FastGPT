@@ -6,10 +6,8 @@ vi.unmock('@fastgpt/service/common/vectorDB/milvus');
 vi.unmock('@fastgpt/service/common/vectorDB/constants');
 
 import { MilvusCtrl } from '@fastgpt/service/common/vectorDB/milvus';
-import {
-  assertFullTextCapability,
-  getMilvusFullTextStore
-} from '@fastgpt/service/common/vectorDB/milvus/fullText';
+import { assertFullTextCapability } from '@fastgpt/service/common/vectorDB/milvus/fullText';
+import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { TEST_VECTORS } from '../testData';
 
@@ -19,7 +17,7 @@ const isEnabled = Boolean(process.env.MILVUS_ADDRESS);
 
 describe.skipIf(!isEnabled)('Milvus FullText Integration', () => {
   const ctrl = new MilvusCtrl();
-  const store = getMilvusFullTextStore();
+  const store = getFullTextStore();
 
   const FULLTEXT_TERM = 'integration';
 

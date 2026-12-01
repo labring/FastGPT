@@ -31,7 +31,7 @@ import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchNativeFullText } from '@fastgpt/service/core/dataset/fullText/store';
-import { getSqlFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
+import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
 import { systemMigrations } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
 import { enqueueManualMigration, ensureMigrationStates } from '@/migration/entity';
@@ -322,7 +322,7 @@ describe.skipIf(!target).each(qualityDatasets)(
           collectionId,
           text: doc.q
         }));
-        expect(await getSqlFullTextAdapter().fill(expectedRows, true)).toEqual([]);
+        expect(await getFullTextAdapter().fill(expectedRows, true)).toEqual([]);
         report.migration = {
           documents: corpus.length,
           vectors: corpus.length,
@@ -494,7 +494,7 @@ describe.skipIf(!target).each(qualityDatasets)(
         report.indexInfo = await readIndexInfo();
         saveReport();
 
-        const nativeSearch = vi.spyOn(getSqlFullTextAdapter(), 'search');
+        const nativeSearch = vi.spyOn(getFullTextAdapter(), 'search');
         const storeChecks = [];
         for (const result of results.slice(0, 10)) {
           const direct = await retrieve(queries.get(result.queryId)!.text, 'pg');

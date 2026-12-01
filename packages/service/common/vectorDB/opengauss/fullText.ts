@@ -10,19 +10,25 @@ import {
 } from '@fastgpt/global/core/dataset/fullText/schema';
 import { DatasetVectorTableName } from '../constants';
 import { connectOg, OgClient } from './controller';
-import type { FullTextSearchProps } from '../type';
-import type { SqlFullTextRow, SqlFullTextHit } from '../fullText/type';
+import type { FullTextSearchProps, InsertVectorControllerPropsType } from '../type';
+import type { FullTextRecallHit, SqlFullTextRow } from '../fullText/type';
 import {
-  normalizeSqlFullTextScope,
+  assertSqlFullTextVectorId,
+  splitSqlFullTextRows,
   SQL_FULL_TEXT_COLUMN,
   SQL_FULL_TEXT_INDEX
 } from '../fullText/utils';
-import { executePostgresFullTextRows, findMissingPostgresVectorIds } from '../fullText/postgres';
-import { toSqlFullTextQueryTerms } from '../fullText/analyzer';
+import {
+  prepareSqlFullTextSearch,
+  tokenizeSqlFullTextRows,
+  toSqlFullTextTokens
+} from '../fullText/analyzer';
 
 const metadataTable = 'fastgpt_fulltext_metadata';
 const indexName = SQL_FULL_TEXT_INDEX;
 const column = SQL_FULL_TEXT_COLUMN;
+// 单条 INSERT 最多绑定 500 行（2500 个参数），避免大批量写入触及协议参数上限。
+const FULL_TEXT_INSERT_BATCH_SIZE = 500;
 
 /** DataVec BM25 自 7.0.0 RC2 引入，RC1 与未知大版本不能误判为兼容（支持标准版及 openGauss-lite 镜像）。 */
 export const assertOpenGaussFullTextVersion = (version: string) => {
@@ -124,16 +130,6 @@ export const prepareOpenGaussFullText = async () => {
       [metadataTable]
     );
     if (existingMetaTable.rows.length) {
-      const versionColumn = await client.query(
-        `SELECT 1 FROM information_schema.columns
-         WHERE table_schema=current_schema() AND table_name=$1 AND column_name='schema_version'`,
-        [metadataTable]
-      );
-      if (!versionColumn.rows.length) {
-        await client.query(
-          `ALTER TABLE ${metadataTable} ADD COLUMN schema_version INTEGER NOT NULL DEFAULT 1`
-        );
-      }
       const existingMeta = await client.query(
         `SELECT target_id AS "targetId", schema_version AS "schemaVersion",
           analyzer_version AS "analyzerVersion" FROM ${metadataTable} WHERE singleton = true`
@@ -187,17 +183,120 @@ export const prepareOpenGaussFullText = async () => {
   return getOpenGaussFullTextMetadata();
 };
 
-/** 复用 PG 协议的条件 UPDATE 与写后比较，保留原有向量和 ID。 */
-export const fillOpenGaussFullText = (rows: SqlFullTextRow[], validateOnly = false) =>
-  executePostgresFullTextRows({
-    query: OgClient.query.bind(OgClient),
-    rows,
-    mode: validateOnly ? 'validate' : 'fill'
-  });
+/**
+ * openGauss 向量与全文词串同写：原文经外置分析器转成词串，超 500 行在同一事务中分批写入。
+ */
+export const insertOpenGaussVectorFullTextRows = async (
+  props: InsertVectorControllerPropsType
+): Promise<{ insertIds: string[] }> => {
+  const { teamId, datasetId, collectionId, vectors } = props;
+  if (props.texts?.length !== vectors.length) {
+    throw new Error('Full-text inputs must match vector inputs');
+  }
+  if (!vectors.length) return { insertIds: [] };
+  const tokens = await Promise.all(props.texts.map(toSqlFullTextTokens));
 
-/** 为迁移区分物理缺失与已有行的内容/归属冲突。 */
-export const findMissingOpenGaussVectorIds = (ids: string[]) =>
-  findMissingPostgresVectorIds({ query: OgClient.query.bind(OgClient), ids });
+  const buildBatchInsert = (start: number, end: number) => {
+    const slice = vectors.slice(start, end);
+    const values = slice.flatMap((vector, offset) => [
+      `[${vector.join(',')}]`,
+      String(teamId),
+      String(datasetId),
+      String(collectionId),
+      tokens[start + offset]
+    ]);
+    const tuples = slice
+      .map((_, offset) => {
+        const n = offset * 5;
+        return `($${n + 1},$${n + 2},$${n + 3},$${n + 4},$${n + 5})`;
+      })
+      .join(',');
+    return {
+      sql: `INSERT INTO ${DatasetVectorTableName} (vector,team_id,dataset_id,collection_id,${column})
+       VALUES ${tuples} RETURNING id::text`,
+      values
+    };
+  };
+
+  if (vectors.length <= FULL_TEXT_INSERT_BATCH_SIZE) {
+    const { sql, values } = buildBatchInsert(0, vectors.length);
+    const { rows } = await OgClient.query<{ id: string }>(sql, values);
+    return { insertIds: rows.map(({ id }) => id) };
+  }
+
+  const client = await (await connectOg()).connect();
+  try {
+    await client.query('BEGIN');
+    const insertIds: string[] = [];
+    for (let start = 0; start < vectors.length; start += FULL_TEXT_INSERT_BATCH_SIZE) {
+      const { sql, values } = buildBatchInsert(start, start + FULL_TEXT_INSERT_BATCH_SIZE);
+      const { rows } = await client.query<{ id: string }>(sql, values);
+      insertIds.push(...rows.map(({ id }) => id));
+    }
+    await client.query('COMMIT');
+    return { insertIds };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+/** 仅补同归属已有行的 NULL，不覆盖非空冲突；每批写后逐行比对，验收模式只读。 */
+export const fillOpenGaussFullText = async (
+  rows: SqlFullTextRow[],
+  validateOnly = false
+): Promise<string[]> => {
+  const invalidIds: string[] = [];
+  for (const chunk of splitSqlFullTextRows(await tokenizeSqlFullTextRows(rows))) {
+    const values = chunk.flatMap(({ vectorId, teamId, datasetId, collectionId, tokens }) => [
+      vectorId,
+      teamId,
+      datasetId,
+      collectionId,
+      tokens
+    ]);
+    const tuples = chunk
+      .map((_, index) => {
+        const n = index * 5;
+        return `($${n + 1}::bigint,$${n + 2}::text,$${n + 3}::text,$${n + 4}::text,$${n + 5}::text)`;
+      })
+      .join(',');
+    if (!validateOnly) {
+      await OgClient.query(
+        `UPDATE ${DatasetVectorTableName} m SET ${column} = v.tokens
+      FROM (VALUES ${tuples}) AS v(id,team_id,dataset_id,collection_id,tokens)
+      WHERE m.id=v.id AND m.team_id=v.team_id AND m.dataset_id=v.dataset_id
+        AND m.collection_id=v.collection_id AND m.${column} IS NULL`,
+        values
+      );
+    }
+    const { rows: invalid } = await OgClient.query<{ id: string }>(
+      `SELECT v.id::text FROM (VALUES ${tuples}) AS v(id,team_id,dataset_id,collection_id,tokens)
+      LEFT JOIN ${DatasetVectorTableName} m ON m.id=v.id AND m.team_id=v.team_id
+        AND m.dataset_id=v.dataset_id AND m.collection_id=v.collection_id
+      WHERE m.id IS NULL OR m.${column} IS DISTINCT FROM v.tokens`,
+      values
+    );
+    invalidIds.push(...invalid.map(({ id }) => id));
+  }
+  return invalidIds;
+};
+
+/** 按全局 ID 判断物理缺失，区分缺失与归属/内容冲突。 */
+export const findMissingOpenGaussVectorIds = async (ids: string[]): Promise<string[]> => {
+  ids.forEach(assertSqlFullTextVectorId);
+  const existing = new Set<string>();
+  for (let start = 0; start < ids.length; start += 50) {
+    const { rows } = await OgClient.query<{ id: string }>(
+      `SELECT id::text FROM ${DatasetVectorTableName} WHERE id = ANY($1::bigint[])`,
+      [ids.slice(start, start + 50)]
+    );
+    rows.forEach(({ id }) => existing.add(id));
+  }
+  return ids.filter((id) => !existing.has(id));
+};
 
 /**
  * OpenGauss 的 <&> 必须配合 BM25 索引降序排序；过滤先于 LIMIT。
@@ -206,34 +305,22 @@ export const findMissingOpenGaussVectorIds = (ids: string[]) =>
  */
 export const searchOpenGaussFullText = async (
   input: FullTextSearchProps
-): Promise<SqlFullTextHit[]> => {
-  const props = normalizeSqlFullTextScope(input);
-  const allowed = props.filterCollectionIdList?.filter(
-    (id) => !props.forbidCollectionIdList.includes(id)
-  );
-  if (!props.query.trim() || props.limit <= 0 || !props.datasetIds.length || allowed?.length === 0)
-    return [];
-  const terms = await toSqlFullTextQueryTerms(props.query);
-  if (!terms.length) return [];
+): Promise<FullTextRecallHit[]> => {
+  const prepared = await prepareSqlFullTextSearch(input);
+  if (!prepared) return [];
+  const { teamId, datasetIds, limit, allowed, forbidCollectionIdList, terms } = prepared;
   const { rows } = await OgClient.query<{
-    vectorId: string;
+    id: string;
     collectionId: string;
     score: number | string;
   }>(
     `SELECT /*+ indexscan (${DatasetVectorTableName} ${indexName}) */
-       id::text AS "vectorId",collection_id AS "collectionId",${column} <&> $1::text AS score
+       id::text AS id,collection_id AS "collectionId",${column} <&> $1::text AS score
      FROM ${DatasetVectorTableName} WHERE team_id=$2 AND dataset_id=ANY($3::varchar[])
        AND ($4::varchar[] IS NULL OR collection_id=ANY($4::varchar[]))
        AND NOT (collection_id=ANY($5::varchar[]))
      ORDER BY ${column} <&> $1::text DESC LIMIT $6`,
-    [
-      terms.join(' '),
-      String(props.teamId),
-      props.datasetIds,
-      allowed ?? null,
-      props.forbidCollectionIdList,
-      props.limit
-    ]
+    [terms.join(' '), teamId, datasetIds, allowed ?? null, forbidCollectionIdList, limit]
   );
   return rows
     .filter((row) => Number(row.score) > 0)

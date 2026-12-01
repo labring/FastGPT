@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const startSqlFullTextIndexBuild = vi.hoisted(() => vi.fn());
+const startFullTextIndexBuild = vi.hoisted(() => vi.fn());
 vi.mock('@fastgpt/service/common/vectorDB/fullText/controller', () => ({
-  startSqlFullTextIndexBuild
+  startFullTextIndexBuild
 }));
 import { OgClient } from '@fastgpt/service/common/vectorDB/opengauss/controller';
 vi.unmock('@fastgpt/service/common/vectorDB/opengauss');
@@ -16,7 +16,7 @@ vi.mock('@fastgpt/service/common/vectorDB/opengauss/controller', () => ({
 
 describe('OpenGaussVectorCtrl.init', () => {
   it('prepares the vector schema and unconditionally starts background BM25 index build', async () => {
-    startSqlFullTextIndexBuild.mockClear();
+    startFullTextIndexBuild.mockClear();
     vi.mocked(OgClient.query)
       .mockReset()
       .mockResolvedValue({ rows: [] } as any);
@@ -28,7 +28,7 @@ describe('OpenGaussVectorCtrl.init', () => {
     expect(OgClient.query).toHaveBeenCalledWith(
       expect.stringContaining('ALTER TABLE modeldata ADD COLUMN fulltext_tokens TEXT;')
     );
-    expect(startSqlFullTextIndexBuild).toHaveBeenCalledExactlyOnceWith('opengauss');
+    expect(startFullTextIndexBuild).toHaveBeenCalledExactlyOnceWith('opengauss');
     expect(
       vi.mocked(OgClient.query).mock.calls.some(([sql]) => String(sql).includes('USING bm25'))
     ).toBe(false);

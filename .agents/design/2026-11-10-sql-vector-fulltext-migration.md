@@ -44,7 +44,7 @@ SQL 的 `fastgpt_fulltext_metadata` 保存目标和版本。Runner 保存迁移�
 
 分析器采用 jieba 搜索模式，共用词典、URL/Markdown 清洗与停用词，统一小写。写入、回填、验收和查询使用同一实现；查询词去重，清洗后没有词时不查询 SQL。原文上限 1 MiB，词串上限 16 MiB，拒绝 NUL，不静默截断。OpenGauss 仍会用内置分词处理词串，统一外置规则不表示四库查询语义完全相同。
 
-分词规则变更仍须新迁移代次或明确的重建流程；当前任务仅补 NULL，不能覆盖旧规则生成的非空词串。已存在的预览库元数据会幂等补上结构版本列，保留目标 ID 和分词签名。
+分词规则变更仍须新迁移代次或明确的重建流程；当前任务仅补 NULL，不能覆盖旧规则生成的非空词串。
 
 历史 `synonymVersion` 保留：词串必须还原索引生成时的同义词版本，不能使用最新词表猜测；历史快照无法确认时记录业务 ID 并使迁移失败。图片索引及明确版本 0 不额外依赖同义词快照。
 
@@ -67,7 +67,7 @@ PG 使用 PostgreSQL 标准内置扩展 `btree_gin` 与原生 GIN 索引，支�
 
 ### MongoDB 向量库
 
-`SEARCH_MONGO_URL` 指向的 `dataset_data_embeddings` 用 `fulltextTokens` 存词串，与向量同行写删。全文与向量使用同一个 `mongot`，分别构建全文搜索索引 `fg_embedding_search_fulltext` 和向量索引 `embedding_int8`。`lucene.whitespace` 复用 Jieba 词串，归属字段及字符串向量 ID 映射为 `token`。一次 `$search` 在索引里过滤团队、多个知识库和允许或禁止的数据集，按 BM25 分数及向量 ID 排序。取 Top-K 前使用主库当前文档复核相同范围，业务层负责反查有效向量引用。已有预览版普通 `$text` 索引保留，以兼容滚动部署。[MongoDB Search 查询](https://www.mongodb.com/docs/search/query/aggregation-stages/search/)
+`SEARCH_MONGO_URL` 指向的 `dataset_data_embeddings` 用 `fulltextTokens` 存词串，与向量同行写删。全文与向量使用同一个 `mongot`，分别构建全文搜索索引 `fg_embedding_search_fulltext` 和向量索引 `embedding_int8`。`lucene.whitespace` 复用 Jieba 词串，归属字段及字符串向量 ID 映射为 `token`。一次 `$search` 在索引里过滤团队、多个知识库和允许或禁止的数据集，按 BM25 分数及向量 ID 排序。取 Top-K 前使用主库当前文档复核相同范围，业务层负责反查有效向量引用。[MongoDB Search 查询](https://www.mongodb.com/docs/search/query/aggregation-stages/search/)
 
 全文索引后台创建，向量初始化不等待全文索引。迁移等到全文索引 `READY` 且可查询后校验数据，用固定中英文探测查询确认新写入已同步到索引。平时新增或更新的全文命中可能稍后可见。[MongoDB Search 索引延迟](https://www.mongodb.com/docs/search/performance/index-performance/)
 
@@ -116,11 +116,9 @@ validation：完整重验当前有效引用 → 核对能力和目标版本 → 
 
 ## 6. 检索与兼容期
 
-原生全文先按团队、知识库、集合允许/禁止范围过滤，再做相关性排名与 limit。返回向量 ID，经 Mongo 主库当前索引引用映射为业务块，去重后进入既有 RRF/rerank。
+全部 6 种向量库（含 Milvus）统一在 `VectorControllerType.fullTextRecall` 暴露底层全文检索接口：先按团队、知识库、集合允许/禁止范围过滤并做相关性排序，统一返回 `{ id: vectorId, collectionId, score }[]`，底层不耦合业务 Mongo 模型。业务检索层（`fullTextRecall` / `core/dataset/fullText/store`）按 2 倍起步、上限 500 条的候选预算单次主库反查 `MongoDatasetData` 同时完成有效引用校验、集合权限防线、按 `dataId` 去重与正文投影，与向量召回 `embeddingRecall` 完全对称，随后进入既有 RRF/rerank。
 
-候选逐步扩展且最多 500 条；本轮按用户要求保留现有预算与去重行为，不额外实现分组 Top-K 或分页。
-
-开启兼容时，迁移成功后仍保持读 Mongo 和双写。管理员移除变量并重启后，进程直接启用原生全文读写。
+开启兼容时，非 Milvus 向量库在迁移成功后仍保持读旧 Mongo 和双写；管理员移除变量并重启后切到统一原生全文读写。Milvus 始终走统一原生路径且不写旧 Mongo。
 
 本轮不删除旧 Mongo 集合、活动索引、正文、既有向量或文件；补建失败只回收本次新生成且未被引用的行。停双写由管理员移除变量完成。旧 Mongo 全文的退役留给后续独立任务。
 

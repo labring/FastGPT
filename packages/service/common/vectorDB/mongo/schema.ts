@@ -14,7 +14,6 @@ export const DatasetDataEmbeddingMongoSchema = new Schema<DatasetDataEmbedding>(
     collectionId: { type: String, required: true },
     vector: { type: [Number], required: true },
     createTime: { type: Date, required: true },
-    text: String,
     fulltextTokens: String
   },
   { autoIndex: false, autoCreate: false, versionKey: false }

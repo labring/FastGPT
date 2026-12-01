@@ -327,16 +327,16 @@ describe('PG full-text contracts', () => {
       }
       return {
         rows: [
-          { vectorId: '10', collectionId: 'c1', score: 9.5 },
-          { vectorId: '20', collectionId: 'c1', score: 8.2 }
+          { id: '10', collectionId: 'c1', score: 9.5 },
+          { id: '20', collectionId: 'c1', score: 8.2 }
         ]
       } as never;
     });
 
     const stage1Only = await searchPgFullText(props);
     expect(stage1Only).toEqual([
-      { vectorId: '10', collectionId: 'c1', score: 9.5 },
-      { vectorId: '20', collectionId: 'c1', score: 8.2 }
+      { id: '10', collectionId: 'c1', score: 9.5 },
+      { id: '20', collectionId: 'c1', score: 8.2 }
     ]);
     const firstRunSearchCalls = vi
       .mocked(PgClient.query)
@@ -357,13 +357,13 @@ describe('PG full-text contracts', () => {
       if (text.includes('FROM pg_stats')) throw new Error('pg_stats unavailable');
       searchStage += 1;
       if (searchStage === 1) {
-        return { rows: [{ vectorId: '20', collectionId: 'c1', score: 5.0 }] } as never;
+        return { rows: [{ id: '20', collectionId: 'c1', score: 5.0 }] } as never;
       }
       return {
         rows: [
-          { vectorId: '20', collectionId: 'c1', score: 5.0 },
-          { vectorId: '10', collectionId: 'c1', score: 5.0 },
-          { vectorId: '30', collectionId: 'c1', score: 4.0 }
+          { id: '20', collectionId: 'c1', score: 5.0 },
+          { id: '10', collectionId: 'c1', score: 5.0 },
+          { id: '30', collectionId: 'c1', score: 4.0 }
         ]
       } as never;
     });
@@ -372,8 +372,8 @@ describe('PG full-text contracts', () => {
     expect(searchStage).toBe(2);
     // 同分按 bigint ID 升序并截断到 limit=2。
     expect(merged).toEqual([
-      { vectorId: '10', collectionId: 'c1', score: 5.0 },
-      { vectorId: '20', collectionId: 'c1', score: 5.0 }
+      { id: '10', collectionId: 'c1', score: 5.0 },
+      { id: '20', collectionId: 'c1', score: 5.0 }
     ]);
     const fallbackValues = vi
       .mocked(PgClient.query)
@@ -406,8 +406,8 @@ describe('PG full-text contracts', () => {
       if (stageSqls1.length === 1) return { rows: [] } as never;
       return {
         rows: [
-          { vectorId: '1', collectionId: 'c1', score: 9.0 },
-          { vectorId: '2', collectionId: 'c1', score: 4.5 }
+          { id: '1', collectionId: 'c1', score: 9.0 },
+          { id: '2', collectionId: 'c1', score: 4.5 }
         ]
       } as never;
     });
@@ -430,17 +430,17 @@ describe('PG full-text contracts', () => {
       if (stageSqls2.length === 1) return { rows: [] } as never; // t0 && t1 -> 0
       if (stageSqls2.length === 2) return { rows: [] } as never; // t0 -> 0 (错别字/罕见词)
       if (stageSqls2.length === 3) {
-        return { rows: [{ vectorId: '5', collectionId: 'c1', score: 2.0 }] } as never; // t0 || t1 -> 1 < limit
+        return { rows: [{ id: '5', collectionId: 'c1', score: 2.0 }] } as never; // t0 || t1 -> 1 < limit
       }
       return {
         rows: [
-          { vectorId: '5', collectionId: 'c1', score: 2.0 },
-          { vectorId: '6', collectionId: 'c1', score: 1.0 }
+          { id: '5', collectionId: 'c1', score: 2.0 },
+          { id: '6', collectionId: 'c1', score: 1.0 }
         ]
       } as never;
     });
     const widened = await searchPgFullText(props);
-    expect(widened.map((r) => r.vectorId)).toEqual(['5', '6']);
+    expect(widened.map((r) => r.id)).toEqual(['5', '6']);
     expect(stageSqls2).toHaveLength(4);
     expect(stageSqls2[1]).toContain("WHERE m.fulltext_tsv @@ (plainto_tsquery('simple', $6))");
     expect(stageSqls2[2]).toContain(
@@ -449,6 +449,100 @@ describe('PG full-text contracts', () => {
     expect(stageSqls2[3]).toContain(
       "WHERE m.fulltext_tsv @@ (plainto_tsquery('simple', $6) || plainto_tsquery('simple', $8) || plainto_tsquery('simple', $10))"
     );
+  });
+
+  it('combines most_common_vals and remaining histogram_bounds (excluding null_frac) for BM25 avgdl', async () => {
+    const capturedAvgdl: number[] = [];
+    vi.mocked(PgClient.query).mockImplementation(
+      async (sql: string | { text: string }, values?: unknown[]) => {
+        const text = typeof sql === 'string' ? sql : sql.text;
+        if (text.includes('FROM pg_stats')) {
+          // 90% 行长度为 10，其余 10% 落在 [200, 1000, 1800]（分桶中点均值 1000）：
+          // 正确合成 avgdl = 10 * 0.9 + 1000 * 0.1 = 109（而非只看直方图得到的 1000）。
+          return {
+            rows: [
+              {
+                attname: 'fulltext_len',
+                nullFrac: 0,
+                elems: null,
+                freqs: null,
+                hist: [200, 1000, 1800],
+                mcv: [10],
+                mcf: [0.9]
+              }
+            ]
+          } as never;
+        }
+        capturedAvgdl.push(Number(values?.[4]));
+        return { rows: [{ id: '1', collectionId: 'c1', score: 3.0 }] } as never;
+      }
+    );
+
+    await searchPgFullText({
+      teamId: 't1',
+      datasetIds: ['d1'],
+      query: '数据库',
+      limit: 1,
+      forbidCollectionIdList: []
+    });
+    expect(capturedAvgdl[0]).toBeCloseTo(109, 5);
+  });
+
+  it('stops dispatching new fill chunks after first failure and waits for in-flight workers before rejecting', async () => {
+    // 250 行按 50 行/块拆成 5 块，并发度为 4：第 1 块失败时，第 5 块（ID 201 起）不得再发起 UPDATE，
+    // 且调用方必须等待在途的第 2~4 块结束后才收到首个异常。
+    const rows = Array.from({ length: 250 }, (_, index) => ({
+      vectorId: String(index + 1),
+      teamId: 't',
+      datasetId: 'd',
+      collectionId: 'c',
+      text: 'token'
+    }));
+    const dispatchedFirstIds: string[] = [];
+    const inFlightResolvers: Array<() => void> = [];
+    let settledInFlight = 0;
+
+    vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }, values) => {
+      const text = typeof sql === 'string' ? sql : sql.text;
+      if (text.includes('UPDATE')) {
+        const firstId = String((values as unknown[])?.[0]);
+        dispatchedFirstIds.push(firstId);
+        if (firstId === '1') {
+          throw new Error('chunk 1 write failed');
+        }
+        await new Promise<void>((resolve) => {
+          inFlightResolvers.push(() => {
+            settledInFlight += 1;
+            resolve();
+          });
+        });
+      }
+      return { rows: [] } as never;
+    });
+
+    const fillPromise = fillPgFullText(rows);
+    let rejectedError: unknown;
+    const observed = fillPromise.catch((error) => {
+      rejectedError = error;
+    });
+
+    await vi.waitFor(() => {
+      expect(dispatchedFirstIds).toHaveLength(4);
+      expect(inFlightResolvers).toHaveLength(3);
+    });
+    // 在途块尚未结束前，fillPgFullText 不得提前向调用方抛错。
+    await Promise.resolve();
+    expect(rejectedError).toBeUndefined();
+
+    inFlightResolvers.forEach((resolve) => resolve());
+    await observed;
+
+    expect(settledInFlight).toBe(3);
+    expect(rejectedError).toBeInstanceOf(Error);
+    expect((rejectedError as Error).message).toBe('chunk 1 write failed');
+    // 第 5 块（ID 201 起）绝不能在首错后继续派发。
+    expect(dispatchedFirstIds).not.toContain('201');
+    expect(dispatchedFirstIds).toHaveLength(4);
   });
 
   it('writes tsvector and indexed token count, not raw text, in the same insert as the vectors', async () => {

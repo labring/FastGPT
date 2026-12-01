@@ -57,7 +57,7 @@ import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
-import { getSqlFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
+import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
 import { systemMigrations } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
 import {
@@ -235,7 +235,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
     const store = getFullTextStore();
     const hits = async (term: string) =>
       (await store.search(props(term))).map(({ dataId }) => dataId);
-    const adapter = getSqlFullTextAdapter();
+    const adapter = getFullTextAdapter();
     await initVectorStore();
 
     await ensureMigrationStates(
@@ -408,7 +408,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
   }, 120000);
 
   it('repairs a physically missing vector and makes the new index reference searchable', async () => {
-    const adapter = getSqlFullTextAdapter();
+    const adapter = getFullTextAdapter();
     await adapter.prepare();
     await MongoDataset.create({
       _id: datasetId,
@@ -458,7 +458,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       healthyBefore
     );
     expect(await adapter.search(props('repairvectorproof'))).toMatchObject([
-      { vectorId: repairedId, collectionId }
+      { id: repairedId, collectionId }
     ]);
   });
 });

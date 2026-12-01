@@ -27,7 +27,7 @@ const state = vi.hoisted(() => ({
   matcher: vi.fn()
 }));
 vi.mock('@fastgpt/service/common/vectorDB/fullText/controller', () => ({
-  getSqlFullTextAdapter: () => ({
+  getFullTextAdapter: () => ({
     provider: state.provider,
     fill: state.fill,
     findMissingVectorIds: state.missing

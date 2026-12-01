@@ -185,12 +185,12 @@ describe('OpenGauss native BM25', () => {
     };
     vi.mocked(OgClient.query).mockResolvedValueOnce(
       result([
-        { vectorId: '1', collectionId: 'allowed', score: '1.7' },
-        { vectorId: '2', collectionId: 'allowed', score: 0 }
+        { id: '1', collectionId: 'allowed', score: '1.7' },
+        { id: '2', collectionId: 'allowed', score: 0 }
       ])
     );
     expect(await searchOpenGaussFullText(props)).toEqual([
-      { vectorId: '1', collectionId: 'allowed', score: 1.7 }
+      { id: '1', collectionId: 'allowed', score: 1.7 }
     ]);
     const [sql, values] = vi.mocked(OgClient.query).mock.calls[0];
     expect(sql).toContain('ORDER BY fulltext_tokens <&> $1::text DESC LIMIT $6');

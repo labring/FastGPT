@@ -187,9 +187,7 @@ describe.each(['oceanbase', 'seekdb'] as const)('%s native full text', (provider
     expect(state.query).not.toHaveBeenCalled();
   });
   it('filters before Top-K, binds the analyzed terms and preserves native scores', async () => {
-    state.query.mockResolvedValueOnce([
-      [{ vectorId: '1', collectionId: 'allowed', score: '1.25' }]
-    ]);
+    state.query.mockResolvedValueOnce([[{ id: '1', collectionId: 'allowed', score: '1.25' }]]);
     const props = {
       teamId: 'team',
       datasetIds: ['a', 'b'],
@@ -199,7 +197,7 @@ describe.each(['oceanbase', 'seekdb'] as const)('%s native full text', (provider
       filterCollectionIdList: ['allowed', 'hidden']
     };
     expect(await adapter.search(props)).toEqual([
-      { vectorId: '1', collectionId: 'allowed', score: 1.25 }
+      { id: '1', collectionId: 'allowed', score: 1.25 }
     ]);
     const [sql, values] = state.query.mock.calls[0];
     expect(sql).not.toContain(props.query);

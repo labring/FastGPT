@@ -92,8 +92,7 @@ const seed = async () => {
     _id: vectorId,
     ...scope,
     vector,
-    createTime: new Date(),
-    text: 'outdated input'
+    createTime: new Date()
   });
   const data = await MongoDatasetData.create({
     ...scope,
@@ -110,11 +109,6 @@ const seed = async () => {
 describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
   beforeAll(async () => {
     await connectEmbeddingMongo();
-    // 预览版的普通文本索引在滚动升级期间仍可供旧节点使用。
-    await MongoDatasetDataEmbedding.collection.createIndex(
-      { teamId: 1, datasetId: 1, fulltextTokens: 'text' },
-      { name: 'embedding_fulltext', default_language: 'none' }
-    );
     await initEmbeddingMongo();
   }, 200_000);
 
@@ -148,7 +142,6 @@ describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
     expect(await MongoDatasetDataEmbedding.findById(vectorId).lean()).toMatchObject({
       _id: vectorId,
       vector,
-      text: 'outdated input',
       fulltextTokens: expect.stringContaining('constellation')
     });
 
@@ -266,10 +259,7 @@ describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
       { $set: { collectionId: forbidden } }
     );
     expect(await mongoFullTextAdapter.search({ ...query, limit: 1 })).toMatchObject([
-      { vectorId: rightId, collectionId: right }
+      { id: rightId, collectionId: right }
     ]);
-    expect((await MongoDatasetDataEmbedding.listIndexes()).map(({ name }) => name)).toContain(
-      'embedding_fulltext'
-    );
   });
 });

@@ -11,16 +11,15 @@ import {
 import { connectPg, PgClient } from './controller';
 import { DatasetVectorTableName } from '../constants';
 import type { FullTextSearchProps, InsertVectorControllerPropsType } from '../type';
-import type { SqlFullTextRow } from '../fullText/type';
+import type { FullTextRecallHit, SqlFullTextRow } from '../fullText/type';
 import {
-  normalizeSqlFullTextScope,
+  assertSqlFullTextVectorId,
   splitSqlFullTextRows,
   SQL_FULL_TEXT_INDEX
 } from '../fullText/utils';
-import { findMissingPostgresVectorIds } from '../fullText/postgres';
 import {
+  prepareSqlFullTextSearch,
   tokenizeSqlFullTextRows,
-  toSqlFullTextQueryTerms,
   toSqlFullTextTokens
 } from '../fullText/analyzer';
 import { getJiebaDictStats, type JiebaDictStats } from '../../string/jieba';
@@ -91,6 +90,7 @@ type PgCorpusStats = {
 
 type PgStatsRow = {
   attname: string;
+  nullFrac: number | null;
   elems: string[] | null;
   freqs: number[] | null;
   hist: number[] | null;
@@ -108,6 +108,7 @@ const corpusStatsCache = new WeakMap<object, { expiresAt: number; stats: PgCorpu
 const corpusStatsInflight = new WeakMap<object, Promise<PgCorpusStats>>();
 
 const readCorpusStatsSql = `SELECT s.attname,
+    s.null_frac AS "nullFrac",
     s.most_common_elems::text::text[] AS elems,
     s.most_common_elem_freqs AS freqs,
     s.histogram_bounds::text::integer[] AS hist,
@@ -449,23 +450,45 @@ export const fillPgFullText = async (
   if (chunks.length === 1) return runChunk(chunks[0]);
 
   // 大批回填拆成多块（每块上限 50 行 / 1 MiB）后按有界并发执行，降低局域网 RTT 放大。
+  // 首次出错后立即停止派发后续块，等待所有在途块结束后再抛回首个原始错误，避免调用方重试时旧批次继续写入。
   const results: string[][] = Array.from({ length: chunks.length }, () => []);
   let nextIndex = 0;
+  let hasError = false;
+  let firstError: unknown;
   const workerCount = Math.min(FULL_TEXT_FILL_CONCURRENCY, chunks.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
-      while (nextIndex < chunks.length) {
+      while (!hasError && nextIndex < chunks.length) {
         const index = nextIndex++;
-        results[index] = await runChunk(chunks[index]);
+        try {
+          results[index] = await runChunk(chunks[index]);
+        } catch (error) {
+          if (!hasError) {
+            hasError = true;
+            firstError = error;
+          }
+          break;
+        }
       }
     })
   );
+  if (hasError) throw firstError;
   return results.flat();
 };
 
-/** 为迁移区分物理缺失与已有行的内容/归属冲突。 */
-export const findMissingPgVectorIds = (ids: string[]) =>
-  findMissingPostgresVectorIds({ query: PgClient.query.bind(PgClient), ids });
+/** 按全局 ID 判断物理缺失，区分缺失与归属/内容冲突。 */
+export const findMissingPgVectorIds = async (ids: string[]): Promise<string[]> => {
+  ids.forEach(assertSqlFullTextVectorId);
+  const existing = new Set<string>();
+  for (let start = 0; start < ids.length; start += 50) {
+    const { rows } = await PgClient.query<{ id: string }>(
+      `SELECT id::text FROM ${DatasetVectorTableName} WHERE id = ANY($1::bigint[])`,
+      [ids.slice(start, start + 50)]
+    );
+    rows.forEach(({ id }) => existing.add(id));
+  }
+  return ids.filter((id) => !existing.has(id));
+};
 
 /** 从 pg_stats 零扫描读取语料高频词 DF 与文档平均长度，异常时退化到纯词典先验。 */
 const loadPgCorpusStats = async (): Promise<PgCorpusStats> => {
@@ -495,27 +518,49 @@ const loadPgCorpusStats = async (): Promise<PgCorpusStats> => {
             }
           }
         } else if (row.attname === lenColumn) {
-          const hist = Array.isArray(row.hist)
-            ? row.hist.map(Number).filter((n) => Number.isFinite(n) && n > 0)
-            : [];
-          if (hist.length > 0) {
-            avgdl = Math.max(1, hist.reduce((sum, n) => sum + n, 0) / hist.length);
-            hasLenStats = true;
-          } else if (Array.isArray(row.mcv) && Array.isArray(row.mcf) && row.mcv.length > 0) {
-            let weightedSum = 0;
-            let totalWeight = 0;
-            for (let i = 0; i < row.mcv.length; i++) {
+          // PG 的 histogram_bounds 排除了 most_common_vals，两者同在时须按各自频率占比合成加权均值。
+          const nullFracRaw = Number(row.nullFrac ?? 0);
+          const nullFrac =
+            Number.isFinite(nullFracRaw) && nullFracRaw >= 0 && nullFracRaw < 1 ? nullFracRaw : 0;
+          let mcvWeightedSum = 0;
+          let mcvPosWeight = 0;
+          let mcvTotalWeight = 0;
+          if (Array.isArray(row.mcv) && Array.isArray(row.mcf)) {
+            const count = Math.min(row.mcv.length, row.mcf.length);
+            for (let i = 0; i < count; i++) {
               const val = Number(row.mcv[i]);
               const weight = Number(row.mcf[i]);
-              if (Number.isFinite(val) && val > 0 && Number.isFinite(weight) && weight > 0) {
-                weightedSum += val * weight;
-                totalWeight += weight;
+              if (Number.isFinite(val) && val >= 0 && Number.isFinite(weight) && weight > 0) {
+                mcvTotalWeight += weight;
+                if (val > 0) {
+                  mcvWeightedSum += val * weight;
+                  mcvPosWeight += weight;
+                }
               }
             }
-            if (totalWeight > 0) {
-              avgdl = Math.max(1, weightedSum / totalWeight);
-              hasLenStats = true;
+          }
+
+          const hist = Array.isArray(row.hist)
+            ? row.hist.map(Number).filter((n) => Number.isFinite(n) && n >= 0)
+            : [];
+          let histMean = 0;
+          if (hist.length === 1) {
+            histMean = hist[0];
+          } else if (hist.length > 1) {
+            // 等频分桶按相邻边界中点求均值，避免首尾极端边界值被过度加权。
+            let midSum = 0;
+            for (let i = 0; i < hist.length - 1; i++) {
+              midSum += (hist[i] + hist[i + 1]) / 2;
             }
+            histMean = midSum / (hist.length - 1);
+          }
+
+          const histWeight =
+            hist.length > 0 && histMean > 0 ? Math.max(0, 1 - nullFrac - mcvTotalWeight) : 0;
+          const totalWeight = mcvPosWeight + histWeight;
+          if (totalWeight > 0) {
+            avgdl = Math.max(1, (mcvWeightedSum + histMean * histWeight) / totalWeight);
+            hasLenStats = true;
           }
         }
       }
@@ -538,11 +583,15 @@ const loadPgCorpusStats = async (): Promise<PgCorpusStats> => {
 };
 
 /** 混合 IDF：优先使用 PG pg_stats 语料真实 DF，未命中则回退到英文高频先验与内置 jieba 词频。 */
-const getHybridTermIdf = (
-  term: string,
-  corpusStats: PgCorpusStats,
-  dictStats: JiebaDictStats
-): number => {
+const getHybridTermIdf = ({
+  term,
+  corpusStats,
+  dictStats
+}: {
+  term: string;
+  corpusStats: PgCorpusStats;
+  dictStats: JiebaDictStats;
+}): number => {
   const lower = term.toLowerCase();
   const dfRatio = corpusStats.dfRatios.get(lower);
   if (dfRatio !== undefined) {
@@ -560,12 +609,6 @@ const getHybridTermIdf = (
   return Math.max(0.5, Math.log((dictStats.pseudoDocCount + 1) / (OOV_PSEUDO_FREQ + 1)));
 };
 
-type PgFullTextHit = {
-  vectorId: string;
-  collectionId: string;
-  score: number;
-};
-
 /**
  * 基于 PG 原生 GIN(team_id, dataset_id, fulltext_tsv) + 两阶段精确 SQL BM25 检索：
  * 1. 先按外置 jieba 分词并过滤纯标点词，结合 pg_stats 与词典频率计算混合 IDF 并截断长查询；
@@ -573,19 +616,18 @@ type PgFullTextHit = {
  *    若核心词仍不足 limit 则按前 2 词 → 前 3 词逐级兜底放宽并合并去重排序；
  * 3. 单行打分用 ts_rank_cd(..., 0) * 10 精确提取词频，按 BM25(k1=1.2, b=0.75) 归一化排序。
  */
-export const searchPgFullText = async (props: FullTextSearchProps): Promise<PgFullTextHit[]> => {
-  const { teamId, datasetIds, query, limit, forbidCollectionIdList, filterCollectionIdList } =
-    normalizeSqlFullTextScope(props);
-  const allowed = filterCollectionIdList?.filter((id) => !forbidCollectionIdList.includes(id));
-  if (!query.trim() || limit <= 0 || !datasetIds.length || allowed?.length === 0) return [];
-
-  const rawTerms = await toSqlFullTextQueryTerms(query);
+export const searchPgFullText = async (
+  props: FullTextSearchProps
+): Promise<FullTextRecallHit[]> => {
+  const prepared = await prepareSqlFullTextSearch(props);
+  if (!prepared) return [];
+  const { teamId, datasetIds, limit, allowed, forbidCollectionIdList, terms: rawTerms } = prepared;
   const terms = rawTerms.filter((term) => INDEXABLE_TERM_PATTERN.test(term));
   if (!terms.length) return [];
 
   const [dictStats, corpusStats] = await Promise.all([getJiebaDictStats(), loadPgCorpusStats()]);
   const ranked = terms
-    .map((term) => ({ term, idf: getHybridTermIdf(term, corpusStats, dictStats) }))
+    .map((term) => ({ term, idf: getHybridTermIdf({ term, corpusStats, dictStats }) }))
     .sort((a, b) => b.idf - a.idf)
     .slice(0, MAX_SCORED_TERMS);
 
@@ -621,8 +663,8 @@ export const searchPgFullText = async (props: FullTextSearchProps): Promise<PgFu
     .join(' + ');
 
   const runStage = async (gateExpr: string) => {
-    const { rows } = await PgClient.query<PgFullTextHit>(
-      `SELECT m.id::text AS "vectorId", m.collection_id AS "collectionId",
+    const { rows } = await PgClient.query<FullTextRecallHit>(
+      `SELECT m.id::text AS id, m.collection_id AS "collectionId",
          (${scoreExpr})::double precision AS score
        FROM ${DatasetVectorTableName} m
        CROSS JOIN LATERAL (
@@ -659,7 +701,7 @@ export const searchPgFullText = async (props: FullTextSearchProps): Promise<PgFu
     .filter((item, index) => index === 0 || item.idf >= minOrGateIdf)
     .slice(0, MAX_OR_GATE_TERMS);
   let lastRows = await runStage(buildOrGateExpr(orGateTerms));
-  const resultBatches: PgFullTextHit[][] = [stage1Rows, lastRows];
+  const resultBatches: FullTextRecallHit[][] = [stage1Rows, lastRows];
 
   // 第三阶段兜底：当剪枝移除了前 3 词且命中仍不足 limit（如 t0 为错别字或极罕见词），
   // 逐级放宽至前 2 词 → 前 3 词，兼顾大库剪枝收益与小库/罕见词零召回损失。
@@ -674,20 +716,20 @@ export const searchPgFullText = async (props: FullTextSearchProps): Promise<PgFu
   }
 
   if (!stage1Rows.length && resultBatches.length === 2) return lastRows;
-  const merged = new Map<string, PgFullTextHit>();
+  const merged = new Map<string, FullTextRecallHit>();
   for (const rows of resultBatches) {
     for (const row of rows) {
-      const existing = merged.get(row.vectorId);
+      const existing = merged.get(row.id);
       if (!existing || row.score > existing.score) {
-        merged.set(row.vectorId, row);
+        merged.set(row.id, row);
       }
     }
   }
   return [...merged.values()]
     .sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
-      const aId = BigInt(a.vectorId);
-      const bId = BigInt(b.vectorId);
+      const aId = BigInt(a.id);
+      const bId = BigInt(b.id);
       return aId < bId ? -1 : aId > bId ? 1 : 0;
     })
     .slice(0, limit);
