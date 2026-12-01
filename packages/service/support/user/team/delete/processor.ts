@@ -1,6 +1,6 @@
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { type TeamDeleteJobData } from './index';
-import { MongoImage } from '../../../../common/file/image/schema';
+import { imageService } from '../../../../common/file/image/service';
 import { MongoApp } from '../../../../core/app/schema';
 import { MongoDataset } from '../../../../core/dataset/schema';
 import { MongoOpenApi } from '../../../openapi/schema';
@@ -60,9 +60,7 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
       await deleteEvaluationsByTeamId(teamId);
 
       // 删除图片(旧的了)
-      await MongoImage.deleteMany({
-        teamId: teamId
-      });
+      await imageService.deleteImagesByTeam({ teamId });
 
       // 3. 删除门户
       await MongoChatSetting.deleteMany({
