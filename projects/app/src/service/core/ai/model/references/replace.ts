@@ -1,15 +1,22 @@
-import { chunk } from 'lodash-es';
-import pLimit from 'p-limit';
-import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import { DatasetConfigAuditItemEnum } from '@fastgpt/global/core/dataset/audit/constants/config';
+import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import type {
   ReplaceModelReferencesBody,
   ReplaceModelReferencesResponse
 } from '@fastgpt/global/openapi/core/ai/model/references';
+import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import {
+  buildAppAuditResource,
+  buildDatasetAuditResource
+} from '@fastgpt/global/support/user/audit/type';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { updateModelStatus } from '@fastgpt/service/core/ai/model/service';
 import {
   createSystemToolModelKeyCache,
@@ -19,24 +26,32 @@ import {
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { normalizeAppWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
+import { resolveDatasetAuditModel } from '@fastgpt/service/core/dataset/audit/config';
+import { buildDatasetConfigAuditChanges } from '@fastgpt/service/core/dataset/audit/utils';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import {
   DatasetEmbeddingReferenceChangedError,
   datasetEmbeddingRebuildInProgress
 } from '@fastgpt/service/core/dataset/training/orchestration';
+import {
+  addAuditLog,
+  addAuditLogs,
+  getI18nAppType
+} from '@fastgpt/service/support/user/audit/util';
 import { rebuildDatasetEmbedding } from '@/service/core/dataset/training/rebuildDatasetEmbedding';
 import { prepareTeamModelReplacement, type authTeamModelReferences } from './auth';
 import {
-  datasetModelReferenceProjection,
   datasetModelReferenceScope,
+  datasetModelReplacementProjection,
+  datasetModelSlots,
   findDatasetModelReferences,
-  findPublishedModelReplacementCandidates,
+  forEachPublishedModelReplacementCandidatePage,
   getAppResourceModelIds,
+  getDatasetReferenceId,
   publishedModelReferenceAppScope,
-  type DatasetModelReferenceRow
+  type DatasetModelReferenceRow,
+  type PublishedModelReplacementCandidate
 } from './impact';
-import { getStaticModelReference } from './reference';
 import { rewritePublishedWorkflow } from './rewriteWorkflow';
 
 type Actor = Awaited<ReturnType<typeof authTeamModelReferences>>;
@@ -46,18 +61,17 @@ type ReplacementContext = {
   plan: ReplacementPlan;
   assertWritable: () => Promise<void>;
 };
-type PublishedAppCandidate = Awaited<
-  ReturnType<typeof findPublishedModelReplacementCandidates>
->[number];
 
 class ReferenceConflictError extends Error {}
 class ReplacementConditionsChangedError extends Error {}
 
 const logger = getLogger(LogCategories.MODULE.AI.CONFIG);
 const maxConflictRetries = 3;
+const writeBatchSize = 50;
+const writeConcurrency = 10;
 const visionErrorMessage = 'Replacement LLM must support vision for dataset image models';
 
-/** 用同一模型目录匹配团队资源，逐条提交写入，详细执行结果只进入服务端日志。 */
+/** 用同一模型目录匹配团队资源，按游标分页流式提交写入，详细执行结果只进入服务端日志。 */
 export const replaceTeamModelReferences = async (
   actor: Actor,
   body: ReplaceModelReferencesBody
@@ -65,21 +79,24 @@ export const replaceTeamModelReferences = async (
   const { teamId } = actor;
   const plan = await prepareTeamModelReplacement(actor, body);
 
-  const datasets = plan.affectsDatasets ? await findDatasetModelReferences(teamId) : [];
-  if (
-    plan.needsVisionPreflight &&
-    datasets.some((dataset) => {
-      const target = getDatasetTarget(dataset, 'vlm', plan);
-      return target?.type === ModelTypeEnum.llm && !target.config.vision;
-    })
-  ) {
-    throw new UserError(visionErrorMessage);
+  // 视觉能力预检单独流式遍历，命中不兼容引用立即关闭游标并拒绝写入。
+  if (plan.affectsDatasets && plan.needsVisionPreflight) {
+    const preflightCursor = findDatasetModelReferences({ teamId });
+    try {
+      for await (const dataset of preflightCursor) {
+        const target = getDatasetTarget({ row: dataset, slot: 'vlm', plan });
+        if (target?.type === ModelTypeEnum.llm && !target.config.vision) {
+          throw new UserConfigError(visionErrorMessage);
+        }
+      }
+    } finally {
+      await preflightCursor.close();
+    }
   }
 
-  const limit = pLimit(10);
   const toolModelKeyCache = createSystemToolModelKeyCache();
   const counts = {
-    scannedDatasets: datasets.length,
+    scannedDatasets: 0,
     matchedDatasets: 0,
     matchedApps: 0,
     publishedApps: 0,
@@ -90,6 +107,7 @@ export const replaceTeamModelReferences = async (
     busyDatasets: 0,
     conflicts: 0,
     failed: 0,
+    unknownOutcomes: 0,
     disabledModels: 0
   };
   const failedSamples: Array<{
@@ -98,105 +116,176 @@ export const replaceTeamModelReferences = async (
     reason: string;
   }> = [];
   let stopped: ReplacementConditionsChangedError | undefined;
-  const context: ReplacementContext = {
-    actor,
-    plan,
-    assertWritable: async () => {
-      if (stopped) throw stopped;
-      try {
-        await plan.assertCanContinue();
-      } catch (cause) {
-        stopped ??= new ReplacementConditionsChangedError('Replacement conditions changed', {
-          cause
-        });
-      }
-      if (stopped) throw stopped;
+
+  const assertWritable = async () => {
+    if (stopped) throw stopped;
+    try {
+      await plan.assertCanContinue();
+    } catch (cause) {
+      stopped ??= new ReplacementConditionsChangedError('Replacement conditions changed', {
+        cause
+      });
     }
+    if (stopped) throw stopped;
   };
 
-  const runBatches = async <T>(
-    resourceType: 'app' | 'dataset',
-    rows: T[],
-    getId: (row: T) => string,
-    replace: (row: T) => Promise<void>
-  ) => {
-    for (const batch of chunk(rows, 50)) {
-      await Promise.all(
-        batch.map((row) =>
-          limit(async () => {
-            if (stopped) return;
-            try {
-              await replace(row);
-            } catch (error) {
-              if (error instanceof ReplacementConditionsChangedError) {
-                stopped ??= error;
-                return;
-              }
+  const context: ReplacementContext = { actor, plan, assertWritable };
 
-              counts.failed++;
-              let reason = error instanceof Error ? error.name : 'Write failed';
-              if (error === datasetEmbeddingRebuildInProgress) {
-                counts.busyDatasets++;
-                reason = error;
-              } else if (error instanceof ReferenceConflictError) {
-                counts.conflicts++;
-                reason = error.message;
-              }
-              if (failedSamples.length < 20)
-                failedSamples.push({ resourceType, resourceId: getId(row), reason });
+  /** 每组并发写入前重验权限，撤权后停止启动尚未执行的写入。 */
+  const runBatch = async <T>({
+    resourceType,
+    batch,
+    getId,
+    replace
+  }: {
+    resourceType: 'app' | 'dataset';
+    batch: T[];
+    getId: (row: T) => string;
+    replace: (row: T) => Promise<void>;
+  }) => {
+    if (batch.length === 0) return;
+    for (let offset = 0; offset < batch.length; offset += writeConcurrency) {
+      await assertWritable();
+      await Promise.all(
+        batch.slice(offset, offset + writeConcurrency).map(async (row) => {
+          if (stopped) return;
+          try {
+            await replace(row);
+          } catch (error) {
+            if (error instanceof ReplacementConditionsChangedError) {
+              stopped ??= error;
+              return;
             }
-          })
-        )
+
+            if (isDbTransactionOutcomeUnknownError(error)) {
+              counts.unknownOutcomes++;
+              if (failedSamples.length < 20) {
+                failedSamples.push({
+                  resourceType,
+                  resourceId: getId(row),
+                  reason: 'Transaction outcome unknown'
+                });
+              }
+              return;
+            }
+
+            counts.failed++;
+            let reason = error instanceof Error ? error.name : 'Write failed';
+            if (error === datasetEmbeddingRebuildInProgress) {
+              counts.busyDatasets++;
+              reason = error;
+            } else if (error instanceof ReferenceConflictError) {
+              counts.conflicts++;
+              reason = error.message;
+            }
+            if (failedSamples.length < 20) {
+              failedSamples.push({ resourceType, resourceId: getId(row), reason });
+            }
+          }
+        })
       );
-      logger.info('Team model replacement batch finished', {
-        teamId,
-        mode: body.mode,
-        resourceType,
-        batchSize: batch.length,
-        counts
-      });
-      if (stopped) throw stopped;
     }
+    logger.info('Team model replacement batch finished', {
+      teamId,
+      mode: body.mode,
+      resourceType,
+      batchSize: batch.length,
+      counts
+    });
+    if (stopped) throw stopped;
   };
 
   let error: string | undefined;
   try {
-    const apps = plan.affectsApps
-      ? await findPublishedModelReplacementCandidates(teamId, plan.matchesAppModelId)
-      : [];
-    const matchedDatasets = datasets.filter((dataset) =>
-      (['agent', 'vlm', 'embedding'] as const).some((slot) => getDatasetTarget(dataset, slot, plan))
-    );
-    counts.matchedApps = apps.length;
-    counts.matchedDatasets = matchedDatasets.length;
+    if (plan.affectsDatasets) {
+      const datasetCursor = findDatasetModelReferences({
+        teamId,
+        projection: datasetModelReplacementProjection
+      });
+      let datasetBatch: DatasetModelReferenceRow[] = [];
+      const flushDatasetBatch = async () => {
+        if (datasetBatch.length === 0) return;
+        const batch = datasetBatch;
+        datasetBatch = [];
+        await runBatch({
+          resourceType: 'dataset',
+          batch,
+          getId: (row) => String(row._id),
+          replace: async (row) => {
+            counts.datasetLanguageReferences += await replaceDatasetLanguageModels({
+              row,
+              context
+            });
+            if (await replaceDatasetIndexModel({ row, context })) counts.rebuiltDatasets++;
+          }
+        });
+      };
 
-    await runBatches(
-      'dataset',
-      matchedDatasets,
-      (row) => String(row._id),
-      async (row) => {
-        counts.datasetLanguageReferences += await replaceDatasetLanguageModels(row, context);
-        if (await replaceDatasetIndexModel(row, context)) counts.rebuiltDatasets++;
+      try {
+        for await (const dataset of datasetCursor) {
+          counts.scannedDatasets++;
+          const matched = (['agent', 'vlm', 'embedding'] as const).some((slot) =>
+            getDatasetTarget({ row: dataset, slot, plan })
+          );
+          if (!matched) continue;
+          counts.matchedDatasets++;
+          datasetBatch.push(dataset);
+          if (datasetBatch.length >= writeBatchSize) {
+            await flushDatasetBatch();
+          }
+        }
+        await flushDatasetBatch();
+      } finally {
+        await datasetCursor.close();
       }
-    );
+    }
 
-    await runBatches(
-      'app',
-      apps,
-      (app) => app.appId,
-      async (app) => {
-        const result = await replacePublishedApp(app, context, toolModelKeyCache);
-        if (!result) return;
-        counts.skippedAppReferences += result.skippedReferences;
-        counts.replacedAppReferences += result.replacedReferences;
-        if (result.replacedReferences > 0) counts.publishedApps++;
-      }
-    );
+    if (plan.affectsApps) {
+      let appBatch: PublishedModelReplacementCandidate[] = [];
+      const flushAppBatch = async () => {
+        if (appBatch.length === 0) return;
+        const batch = appBatch;
+        appBatch = [];
+        await runBatch({
+          resourceType: 'app',
+          batch,
+          getId: (app) => app.appId,
+          replace: async (app) => {
+            const result = await replacePublishedApp({
+              candidate: app,
+              context,
+              toolModelKeyCache
+            });
+            if (!result) return;
+            counts.skippedAppReferences += result.skippedReferences;
+            counts.replacedAppReferences += result.replacedReferences;
+            if (result.replacedReferences > 0) counts.publishedApps++;
+          }
+        });
+      };
 
-    if (counts.failed > 0) {
+      await forEachPublishedModelReplacementCandidatePage({
+        teamId,
+        matchesId: plan.matchesAppModelId,
+        onPage: async (candidates) => {
+          counts.matchedApps += candidates.length;
+          for (const candidate of candidates) {
+            appBatch.push(candidate);
+            if (appBatch.length >= writeBatchSize) {
+              await flushAppBatch();
+            }
+          }
+        }
+      });
+      await flushAppBatch();
+    }
+
+    if (counts.unknownOutcomes > 0) {
+      error = 'Some model replacement outcomes could not be confirmed';
+    } else if (counts.failed > 0) {
       error = 'Some model references could not be replaced';
     } else if (plan.disableModelIds.length > 0) {
-      await context.assertWritable();
+      await assertWritable();
       await updateModelStatus({
         allTeamMembers: true,
         teamId,
@@ -221,89 +310,221 @@ export const replaceTeamModelReferences = async (
   return completed ? { completed } : { completed, error };
 };
 
-const getDatasetTarget = (
-  row: DatasetModelReferenceRow,
-  slot: 'agent' | 'vlm' | 'embedding',
-  plan: ReplacementPlan
-) => {
-  const reference = getStaticModelReference(getDatasetModelReference(row, slot));
-  return (
-    reference &&
-    plan.resolveTarget(
-      reference,
-      slot === 'embedding' ? ModelTypeEnum.embedding : ModelTypeEnum.llm,
-      slot === 'vlm'
-    )
+const getDatasetTarget = ({
+  row,
+  slot,
+  plan
+}: {
+  row: DatasetModelReferenceRow;
+  slot: keyof typeof datasetModelSlots;
+  plan: ReplacementPlan;
+}) => {
+  const modelId = getDatasetReferenceId(row[datasetModelSlots[slot]]);
+  if (!modelId) return;
+  return plan.resolveTarget(
+    { modelId },
+    slot === 'embedding' ? ModelTypeEnum.embedding : ModelTypeEnum.llm
   );
 };
 
-const replaceDatasetLanguageModels = async (
-  row: DatasetModelReferenceRow,
-  { actor, plan, assertWritable }: ReplacementContext
-) => {
-  const replaced = await retryDatasetWrite(row, actor.teamId, async (current) => {
-    const agent = getDatasetTarget(current, 'agent', plan);
-    const vlm = getDatasetTarget(current, 'vlm', plan);
-    if (vlm?.type === ModelTypeEnum.llm && !vlm.config.vision) {
-      // 预检后并发新增了命中的图片理解引用，仍需阻止写入非视觉模型。
-      throw new ReplacementConditionsChangedError(visionErrorMessage);
-    }
-    if (!agent && !vlm) return 0;
+const addDatasetLanguageModelAuditLogs = ({
+  actor,
+  plan,
+  dataset,
+  agent,
+  vlm
+}: {
+  actor: Actor;
+  plan: ReplacementPlan;
+  dataset: DatasetModelReferenceRow;
+  agent?: AIModelDataType;
+  vlm?: AIModelDataType;
+}) => {
+  const oldAgentId = getDatasetReferenceId(dataset.agentModelId);
+  const oldAgentModel = resolveDatasetAuditModel({
+    reference: { modelId: oldAgentId },
+    modelData: oldAgentId
+      ? plan.handle.findModelData({ modelId: oldAgentId }, { type: 'llm', vision: false })
+      : undefined
+  });
+  const newAgentModel = agent
+    ? resolveDatasetAuditModel({
+        reference: { modelId: agent.modelId, model: agent.model },
+        modelData: agent
+      })
+    : undefined;
 
-    const fieldMatch = (key: string, value: unknown) =>
-      value === undefined ? { [key]: { $exists: false } } : { [key]: value };
-    await assertWritable();
-    // 原生更新保留 CAS 比较中的 BSON 模型 ID，避免 schema 将其隐式转为字符串。
-    const { modifiedCount } = await MongoDataset.collection.updateOne(
-      {
-        ...datasetModelReferenceScope(actor.teamId),
-        _id: new Types.ObjectId(String(current._id)),
-        teamId: new Types.ObjectId(actor.teamId),
-        ...fieldMatch('agentModelId', current.agentModelId),
-        ...fieldMatch('agentModel', current.agentModel),
-        ...fieldMatch('vlmModelId', current.vlmModelId),
-        ...fieldMatch('vlmModel', current.vlmModel)
+  const oldVlmId = getDatasetReferenceId(dataset.vlmModelId);
+  const oldVlmModel = resolveDatasetAuditModel({
+    reference: { modelId: oldVlmId },
+    modelData: oldVlmId
+      ? plan.handle.findModelData({ modelId: oldVlmId }, { type: 'llm', vision: true })
+      : undefined
+  });
+  const newVlmModel = vlm
+    ? resolveDatasetAuditModel({
+        reference: { modelId: vlm.modelId, model: vlm.model },
+        modelData: vlm
+      })
+    : undefined;
+
+  const changes = [
+    ...buildDatasetConfigAuditChanges({
+      item: DatasetConfigAuditItemEnum.AGENT_MODEL,
+      oldValue: oldAgentModel.modelName,
+      newValue: newAgentModel?.modelName,
+      compareValues: {
+        oldValue: oldAgentModel.modelId,
+        newValue: newAgentModel?.modelId ?? ''
       },
-      {
-        $set: {
-          ...(agent && { agentModelId: agent.modelId, agentModel: agent.model }),
-          ...(vlm && { vlmModelId: vlm.modelId, vlmModel: vlm.model })
-        }
+      valueSources: {
+        oldValue: oldAgentModel.valueSource,
+        newValue: newAgentModel?.valueSource
+      },
+      enabled: Boolean(agent)
+    }),
+    ...buildDatasetConfigAuditChanges({
+      item: DatasetConfigAuditItemEnum.VLM_MODEL,
+      oldValue: oldVlmModel.modelName,
+      newValue: newVlmModel?.modelName,
+      compareValues: {
+        oldValue: oldVlmModel.modelId,
+        newValue: newVlmModel?.modelId ?? ''
+      },
+      valueSources: {
+        oldValue: oldVlmModel.valueSource,
+        newValue: newVlmModel?.valueSource
+      },
+      enabled: Boolean(vlm)
+    })
+  ];
+  if (changes.length === 0) return;
+
+  const datasetName = dataset.name ?? '';
+  const resource = buildDatasetAuditResource({
+    _id: String(dataset._id),
+    name: datasetName,
+    avatar: dataset.avatar,
+    type: dataset.type
+  });
+  void addAuditLogs(
+    changes.map(({ changeItem, oldValue, newValue, oldValueSource, newValueSource }) => ({
+      tmbId: actor.tmbId,
+      teamId: actor.teamId,
+      event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE,
+      resources: [resource],
+      params: {
+        datasetName,
+        changeItem,
+        ...(oldValue !== undefined && { oldValue }),
+        ...(newValue !== undefined && { newValue }),
+        ...(oldValueSource !== undefined && { oldValueSource }),
+        ...(newValueSource !== undefined && { newValueSource })
       }
-    );
-    if (modifiedCount !== 1) throw new ReferenceConflictError('Dataset language models changed');
-    return Number(Boolean(agent)) + Number(Boolean(vlm));
+    }))
+  );
+};
+
+const replaceDatasetLanguageModels = async ({
+  row,
+  context: { actor, plan }
+}: {
+  row: DatasetModelReferenceRow;
+  context: ReplacementContext;
+}) => {
+  const replaced = await retryDatasetWrite({
+    initial: row,
+    teamId: actor.teamId,
+    write: async (current) => {
+      const agent = getDatasetTarget({ row: current, slot: 'agent', plan });
+      const vlm = getDatasetTarget({ row: current, slot: 'vlm', plan });
+      if (vlm?.type === ModelTypeEnum.llm && !vlm.config.vision) {
+        // 预检后并发新增了命中的图片理解引用，仍需阻止写入非视觉模型。
+        throw new ReplacementConditionsChangedError(visionErrorMessage);
+      }
+      if (!agent && !vlm) return 0;
+
+      const fieldMatch = (key: string, value: unknown) =>
+        value === undefined ? { [key]: { $exists: false } } : { [key]: value };
+      // 原生更新保留 CAS 比较中的 BSON 模型 ID，避免 schema 将其隐式转为字符串。
+      const { modifiedCount } = await MongoDataset.collection.updateOne(
+        {
+          ...datasetModelReferenceScope(actor.teamId),
+          _id: current._id,
+          ...fieldMatch('agentModelId', current.agentModelId),
+          ...fieldMatch('vlmModelId', current.vlmModelId)
+        },
+        {
+          $set: {
+            ...(agent && { agentModelId: agent.modelId }),
+            ...(vlm && { vlmModelId: vlm.modelId })
+          }
+        }
+      );
+      if (modifiedCount !== 1) throw new ReferenceConflictError('Dataset language models changed');
+      addDatasetLanguageModelAuditLogs({ actor, plan, dataset: current, agent, vlm });
+      return Number(Boolean(agent)) + Number(Boolean(vlm));
+    }
   });
   return replaced ?? 0;
 };
 
-const replaceDatasetIndexModel = async (
-  row: DatasetModelReferenceRow,
-  { actor, plan, assertWritable }: ReplacementContext
-) =>
-  retryDatasetWrite(row, actor.teamId, async (current) => {
-    const target = getDatasetTarget(current, 'embedding', plan);
-    const expectedReference = getDatasetModelReference(current, 'embedding');
-    if (target?.type !== ModelTypeEnum.embedding || expectedReference.modelId === target.modelId) {
-      return false;
+const replaceDatasetIndexModel = async ({
+  row,
+  context: { actor, plan, assertWritable }
+}: {
+  row: DatasetModelReferenceRow;
+  context: ReplacementContext;
+}) =>
+  retryDatasetWrite({
+    initial: row,
+    teamId: actor.teamId,
+    write: async (current) => {
+      const target = getDatasetTarget({ row: current, slot: 'embedding', plan });
+      const expectedModelId = current.vectorModelId?.toString();
+      if (
+        target?.type !== ModelTypeEnum.embedding ||
+        expectedModelId === undefined ||
+        expectedModelId === target.modelId
+      ) {
+        return false;
+      }
+      await assertWritable();
+      try {
+        await rebuildDatasetEmbedding({
+          teamId: actor.teamId,
+          tmbId: actor.tmbId,
+          datasetId: String(current._id),
+          vectorModel: target,
+          modelHandle: plan.handle,
+          expectedModelId
+        });
+        return true;
+      } catch (error) {
+        if (!isDbTransactionOutcomeUnknownError(error)) throw error;
+        // 提交应答丢失时先查询持久化终态：若目标向量模型已落库则确认为成功，否则保留未知状态向上抛出。
+        const persisted = await MongoDataset.collection
+          .findOne<
+            Pick<DatasetModelReferenceRow, 'vectorModelId'>
+          >({ ...datasetModelReferenceScope(actor.teamId), _id: current._id }, { projection: { vectorModelId: 1 } })
+          .catch(() => null);
+        if (persisted?.vectorModelId?.toString() === target.modelId) {
+          return true;
+        }
+        throw error;
+      }
     }
-    await assertWritable();
-    await rebuildDatasetEmbedding({
-      teamId: actor.teamId,
-      tmbId: actor.tmbId,
-      datasetId: String(current._id),
-      vectorModel: target,
-      modelHandle: plan.handle,
-      expectedReference
-    });
-    return true;
   });
 
-const retryDatasetWrite = async <T>(
-  initial: DatasetModelReferenceRow,
-  teamId: string,
-  write: (row: DatasetModelReferenceRow) => Promise<T>
-): Promise<T | undefined> => {
+const retryDatasetWrite = async <T>({
+  initial,
+  teamId,
+  write
+}: {
+  initial: DatasetModelReferenceRow;
+  teamId: string;
+  write: (row: DatasetModelReferenceRow) => Promise<T>;
+}): Promise<T | undefined> => {
   let current: DatasetModelReferenceRow | null = initial;
   for (let attempt = 0; current; attempt++) {
     try {
@@ -318,22 +539,26 @@ const retryDatasetWrite = async <T>(
         throw error;
       }
       if (attempt === maxConflictRetries) throw new ReferenceConflictError(error.message);
-      current = await MongoDataset.findOne(
+      current = await MongoDataset.collection.findOne<DatasetModelReferenceRow>(
         {
           ...datasetModelReferenceScope(teamId),
           _id: initial._id
         },
-        datasetModelReferenceProjection
-      ).lean();
+        { projection: datasetModelReplacementProjection }
+      );
     }
   }
 };
 
-const replacePublishedApp = async (
-  { appId, publishedVersionId: initialVersionId }: PublishedAppCandidate,
-  { actor, plan, assertWritable }: ReplacementContext,
-  toolModelKeyCache: ReturnType<typeof createSystemToolModelKeyCache>
-) => {
+const replacePublishedApp = async ({
+  candidate: { appId, publishedVersionId: initialVersionId },
+  context: { actor, plan },
+  toolModelKeyCache
+}: {
+  candidate: PublishedModelReplacementCandidate;
+  context: ReplacementContext;
+  toolModelKeyCache: ReturnType<typeof createSystemToolModelKeyCache>;
+}) => {
   const appScope = { ...publishedModelReferenceAppScope(actor.teamId), _id: appId };
   let publishedVersionId = initialVersionId;
   for (let attempt = 0; ; attempt++) {
@@ -385,44 +610,66 @@ const replacePublishedApp = async (
       modelHandle: plan.handle,
       onToolDetailError: 'throw'
     });
-    await assertWritable();
     try {
-      await mongoSessionRun(async (session) => {
-        const expected = { ...appScope, publishedVersionId };
-        const current = await MongoApp.findOne(expected, { _id: 1 }).session(session).lean();
-        if (!current) throw new ReferenceConflictError('Published version changed');
-        const time = new Date();
-        const [created] = await MongoAppVersion.create(
-          [
-            {
-              appId,
-              tmbId: actor.tmbId,
-              nodes: next.nodes,
-              edges: version.edges,
-              chatConfig: next.chatConfig,
-              referenceSnapshots: version.referenceSnapshots,
-              resources,
-              isPublish: true,
-              time,
-              versionName: `模型替换 - ${formatTime2YMDHM(time)}`
-            }
-          ],
-          { session, ordered: true }
-        );
+      const publishedApp = await runInTransaction(
+        async (tx) => {
+          const session = bridgeDbSessionToClientSession(tx);
+          const expected = { ...appScope, publishedVersionId };
+          const current = await MongoApp.findOne(expected, {
+            _id: 1,
+            name: 1,
+            avatar: 1,
+            type: 1
+          })
+            .session(session ?? null)
+            .lean();
+          if (!current) throw new ReferenceConflictError('Published version changed');
+          const time = new Date();
+          const [created] = await MongoAppVersion.create(
+            [
+              {
+                appId,
+                tmbId: actor.tmbId,
+                nodes: next.nodes,
+                edges: version.edges,
+                chatConfig: next.chatConfig,
+                referenceSnapshots: version.referenceSnapshots,
+                resources,
+                isPublish: true,
+                time,
+                versionName: i18nT('config_model:replace_modal_title')
+              }
+            ],
+            { session, ordered: true }
+          );
 
-        const { modifiedCount } = await MongoApp.updateOne(
-          expected,
-          {
-            $set: {
-              publishedVersionId: created._id,
-              updateTime: time,
-              'pluginData.nodeVersion': created._id
-            }
-          },
-          { session }
-        );
-        // CAS 冲突时抛出并回滚插入，下一轮重新按最新发布版本的 resources 匹配。
-        if (modifiedCount !== 1) throw new ReferenceConflictError('Published version changed');
+          const { modifiedCount } = await MongoApp.updateOne(
+            expected,
+            {
+              $set: {
+                publishedVersionId: created._id,
+                updateTime: time,
+                'pluginData.nodeVersion': created._id
+              }
+            },
+            { session }
+          );
+          // CAS 冲突时抛出并回滚插入，下一轮重新按最新发布版本的 resources 匹配。
+          if (modifiedCount !== 1) throw new ReferenceConflictError('Published version changed');
+          return current;
+        },
+        { dialect: 'mongo' }
+      );
+      addAuditLog({
+        tmbId: actor.tmbId,
+        teamId: actor.teamId,
+        event: AuditEventEnum.PUBLISH_APP,
+        resources: [buildAppAuditResource(publishedApp)],
+        params: {
+          appName: publishedApp.name,
+          appId: String(publishedApp._id),
+          appType: getI18nAppType(publishedApp.type)
+        }
       });
       return { replacedReferences, skippedReferences };
     } catch (error) {

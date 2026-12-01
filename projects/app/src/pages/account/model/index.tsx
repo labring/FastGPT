@@ -35,7 +35,7 @@ const ModelProvider = () => {
   const teamId = userInfo?.team?.teamId;
   const [replaceSession, setReplaceSession] = useState<{ teamId: string }>();
   const [modelRefreshKey, setModelRefreshKey] = useState(0);
-  const { data: referenceStatus } = useModelQuery({
+  const referenceStatusQuery = useModelQuery({
     enabled: Boolean(initd && feConfigs.isPlus && isTeamOwner && teamId),
     observeCatalog: false,
     queryKey: `model-reference-badges:${modelRefreshKey}`,
@@ -45,7 +45,7 @@ const ModelProvider = () => {
     setReplaceSession((current) => (current === replaceSession ? undefined : current));
   const replaceAction =
     isTeamOwner && teamId ? (
-      <Badge isDot dotSize="8px" count={referenceStatus?.hasAnyBadge ? 1 : 0}>
+      <Badge isDot dotSize="8px" count={referenceStatusQuery.data?.hasAnyBadge ? 1 : 0}>
         <Button
           variant="whiteBase"
           h="36px"
@@ -154,7 +154,7 @@ const ModelProvider = () => {
       </Flex>
       {isTeamOwner && replaceSession && replaceSession.teamId === teamId && (
         <ReplaceModelsModal
-          initialStatus={referenceStatus}
+          statusQuery={referenceStatusQuery}
           onClose={closeReplaceModal}
           onSubmitted={() => {
             closeReplaceModal();

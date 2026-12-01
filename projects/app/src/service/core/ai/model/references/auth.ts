@@ -1,6 +1,6 @@
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
@@ -80,7 +80,7 @@ export const prepareTeamModelReplacement = async (
         target.type === ModelTypeEnum.tts &&
         !target.config.voices.some(({ value }) => value.trim())
       ) {
-        throw new UserError('Replacement TTS must have an available voice');
+        throw new UserConfigError('Replacement TTS must have an available voice');
       }
       return target;
     });
@@ -93,16 +93,11 @@ export const prepareTeamModelReplacement = async (
       source ? [[source.modelId, targets[index]] as const] : []
     )
   );
-  const resolveTarget = (reference: ModelReferenceType, type: ModelTypeEnum, vision = false) => {
+  const resolveTarget = (reference: ModelReferenceType, type: ModelTypeEnum) => {
     const source = lookup.find(reference);
     if (body.mode === 'invalid') {
-      // 沿用原改写器的槽位校验，启用中的即将下架模型只走指定模型替换。
-      const invalid =
-        !source?.isActive ||
-        (!source.isUpcomingDeprecation &&
-          (source.type !== type ||
-            (vision && !(source.type === ModelTypeEnum.llm && source.config.vision))));
-      return invalid ? targetsByType.get(type) : undefined;
+      // 与影响查询一致，只有停用或已经删除的模型引用进入失效替换。
+      return source?.isActive ? undefined : targetsByType.get(type);
     }
     return source?.type === type ? targetsBySource.get(source.modelId) : undefined;
   };

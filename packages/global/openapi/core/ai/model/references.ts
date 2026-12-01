@@ -54,6 +54,9 @@ export const ModelImpactExistsResponseSchema = z.object({
 });
 export type ModelImpactExistsResponse = z.infer<typeof ModelImpactExistsResponseSchema>;
 
+/* GET /api/core/ai/model/references/sources
+ * 当前团队 owner/root 获取可作为替换源的全部模型（含停用模型）与提供商元数据。Tag: 模型管理。
+ */
 export const ModelReferenceSourcesResponseSchema = z.object({
   models: z
     .array(MyModelItemSchema)
@@ -78,6 +81,14 @@ const InvalidModelReplacementsSchema = z.object({
   })
 });
 
+/** 禁止同一模型既是源又是目标，避免重放继续改写已完成的引用。 */
+const hasOverlappingModelReplacements = (
+  replacements: readonly { sourceModelId: string; targetModelId: string }[]
+) => {
+  const sources = new Set(replacements.map(({ sourceModelId }) => sourceModelId));
+  return replacements.some(({ targetModelId }) => sources.has(targetModelId));
+};
+
 const SpecificModelReplacementsSchema = z
   .array(
     z
@@ -100,7 +111,10 @@ const SpecificModelReplacementsSchema = z
     {
       message: 'Source model IDs must be unique'
     }
-  );
+  )
+  .refine((replacements) => !hasOverlappingModelReplacements(replacements), {
+    message: 'A model cannot be both a source and a target in the same batch'
+  });
 
 export const ReplaceModelReferencesBodySchema = z.discriminatedUnion('mode', [
   z.object({
@@ -109,7 +123,9 @@ export const ReplaceModelReferencesBodySchema = z.discriminatedUnion('mode', [
   }),
   z.object({
     mode: z.literal('specific').meta({ description: '按模型 ID 替换指定模型' }),
-    replacements: SpecificModelReplacementsSchema.meta({ description: '同类型模型之间的替换映射' }),
+    replacements: SpecificModelReplacementsSchema.meta({
+      description: '同类型模型之间的替换映射。同一批次源模型与目标模型不能交叉'
+    }),
     disableSourceModels: z.boolean().optional().meta({
       example: true,
       description: '替换全部完成后停用本团队的源模型'

@@ -79,11 +79,20 @@ it('counts only current publications and active datasets, deduplicating each res
     type: DatasetTypeEnum.dataset,
     name: '产品知识库',
     avatar: 'dataset.svg',
-    agentModel: disabled.model,
+    agentModelId: disabled.modelId,
+    agentModel: upcoming.model,
     vlmModelId: new Types.ObjectId(upcoming.modelId),
     vectorModelId: 'deleted-embedding'
   });
   await MongoDataset.create([
+    {
+      teamId,
+      tmbId,
+      name: '仅旧模型名称',
+      agentModel: disabled.model,
+      vlmModel: upcoming.model,
+      vectorModel: 'deleted-embedding'
+    },
     { teamId, tmbId, type: DatasetTypeEnum.folder, name: '文件夹', agentModelId: 'folder-only' },
     { teamId, tmbId, name: '已删除', deleteTime: new Date(), agentModelId: 'soft-deleted' },
     { teamId: otherTeamId, tmbId, name: '其他团队', agentModelId: 'other-team' }
@@ -126,7 +135,7 @@ it('counts only current publications and active datasets, deduplicating each res
   expect(plan).toHaveProperty('executionStats.totalDocsExamined', 0);
   expect(versionFind).toHaveBeenCalledWith(expect.any(Object), { _id: 1, resources: 1 });
 
-  const datasetFind = vi.spyOn(MongoDataset, 'find');
+  const datasetFind = vi.spyOn(MongoDataset.collection, 'find');
   versionFind.mockClear();
   const requested = await getTeamModelImpactSummary({
     teamId,
@@ -153,8 +162,16 @@ it('counts only current publications and active datasets, deduplicating each res
     { _id: 1, resources: 1 }
   );
   expect(datasetFind).toHaveBeenCalledWith(
-    expect.objectContaining({ $or: expect.any(Array) }),
-    expect.any(Object)
+    expect.objectContaining({
+      $or: [
+        { agentModelId: { $in: expect.any(Array) } },
+        { vlmModelId: { $in: expect.any(Array) } },
+        { vectorModelId: { $in: expect.any(Array) } }
+      ]
+    }),
+    expect.objectContaining({
+      projection: { _id: 1, agentModelId: 1, vlmModelId: 1, vectorModelId: 1 }
+    })
   );
   await expect(getTeamModelImpactSummary({ teamId, modelIds: ['missing'] })).resolves.toEqual({
     items: [],
@@ -178,4 +195,24 @@ it('counts only current publications and active datasets, deduplicating each res
   await expect(hasTeamModelImpact({ teamId, modelIds: ['missing'] })).resolves.toEqual({
     exists: false
   });
+});
+
+it('reports a failed version lookup while scanning beyond the first pointer batch', async () => {
+  const scanTeamId = new Types.ObjectId();
+  await MongoApp.collection.insertMany(
+    Array.from({ length: 1201 }, () => ({
+      teamId: scanTeamId,
+      deleteTime: null,
+      publishedVersionId: new Types.ObjectId()
+    }))
+  );
+  const lookupError = new Error('Published version query failed');
+  const find = MongoAppVersion.find.bind(MongoAppVersion);
+  vi.spyOn(MongoAppVersion, 'find')
+    .mockImplementationOnce(find)
+    .mockImplementationOnce(() => {
+      throw lookupError;
+    });
+
+  await expect(hasTeamModelImpact({ teamId: String(scanTeamId) })).rejects.toBe(lookupError);
 });

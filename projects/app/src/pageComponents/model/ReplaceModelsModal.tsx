@@ -112,13 +112,32 @@ const getTypeLabel = (type: ModelTypeEnum) =>
   modelTypeList.find(({ value }) => value === type)?.label ?? type;
 const gridColumns = 'minmax(0, 5fr) minmax(0, 7fr)';
 
+const getTargetOptions = ({
+  models,
+  source,
+  selectedSources
+}: {
+  models: ModelReferenceSourcesResponse['models'];
+  source: ModelReferenceSourcesResponse['models'][number];
+  selectedSources: ReadonlySet<string>;
+}) =>
+  models
+    .filter(
+      ({ type, modelId }) =>
+        type === source.type && modelId !== source.modelId && !selectedSources.has(modelId)
+    )
+    .map(({ name, modelId }) => ({ label: name, value: modelId }));
+
+const getSelectedTargetIds = (rows: ReplacementRow[]) =>
+  rows.flatMap(({ targetModelId }) => (targetModelId ? [targetModelId] : []));
+
 /** 按所有/已失效/已停用/即将下架四个 Tab 完成团队模型引用替换，提交结束时刷新模型页面。 */
 export default function ReplaceModelsModal({
-  initialStatus,
+  statusQuery,
   onClose,
   onSubmitted
 }: {
-  initialStatus?: ModelReferenceStatus;
+  statusQuery: ReturnType<typeof useModelQuery<ModelReferenceStatus>>;
   onClose: () => void;
   onSubmitted: () => void;
 }) {
@@ -132,17 +151,10 @@ export default function ReplaceModelsModal({
     { value: 'upcoming', label: t('config_model:replace_upcoming_tab') }
   ];
 
-  // 优先复用页面已拉取的红点与源模型状态；若尚未就绪再在弹窗内补拉，定位到第一个有红点的 Tab。
-  const statusQuery = useModelQuery({
-    enabled: !initialStatus,
-    queryKey: 'model-reference-status',
-    observeCatalog: false,
-    read: loadModelReferenceStatus
-  });
-  const status = initialStatus ?? statusQuery.data;
+  // 弹窗和入口共享同一请求，包括加载、失败重试与目录结果。
+  const { data: status, loading: statusLoading } = statusQuery;
   const sources = status?.sources;
   const badges = status?.badges;
-  const statusLoading = !initialStatus && statusQuery.loading;
   const activeTab: ReplaceTab =
     selectedTab ?? (badges ? (badgeTabOrder.find((tab) => badges[tab]) ?? 'all') : 'all');
 
@@ -238,9 +250,11 @@ export default function ReplaceModelsModal({
     const replacements = rows.flatMap(({ sourceModelId, targetModelId }) =>
       sourceModelId && targetModelId ? [{ sourceModelId, targetModelId }] : []
     );
-    return replacements.length
-      ? { mode: 'specific', replacements, disableSourceModels: shouldDisableSources }
-      : undefined;
+    return ReplaceModelReferencesBodySchema.safeParse({
+      mode: 'specific',
+      replacements,
+      disableSourceModels: shouldDisableSources
+    }).data;
   };
 
   const body: ReplaceModelReferencesBody | undefined = (() => {
@@ -294,6 +308,8 @@ export default function ReplaceModelsModal({
     [allRows]
   );
   const selectedAllModelIdsKey = selectedAllModelIds.join(',');
+  const selectedAllSources = new Set(selectedAllModelIds);
+  const selectedAllTargets = getSelectedTargetIds(allRows);
   const readAllImpactSummary = useCallback(
     () => getModelImpactSummary({ modelIds: selectedAllModelIdsKey.split(',') }),
     [selectedAllModelIdsKey]
@@ -340,6 +356,14 @@ export default function ReplaceModelsModal({
     if (!rows.length) {
       return <EmptyTip mt={0} pt={8} pb={6} textGap={4} iconSize="72px" text={emptyText} />;
     }
+
+    // 固定行只有设置了目标才进入本批替换。被其他行选为目标的源行暂时不能参与替换。
+    const selectedSources = new Set(
+      rows.flatMap(({ sourceModelId, targetModelId }) =>
+        sourceModelId && targetModelId ? [sourceModelId] : []
+      )
+    );
+    const selectedTargets = new Set(getSelectedTargetIds(rows));
 
     return (
       <>
@@ -397,11 +421,9 @@ export default function ReplaceModelsModal({
                   color={targetModelId ? 'myGray.900' : 'myGray.500'}
                   modelType={source.type}
                   requireTtsVoice={source.type === ModelTypeEnum.tts}
-                  list={sources.models
-                    .filter(
-                      (model) => model.type === source.type && model.modelId !== source.modelId
-                    )
-                    .map((model) => ({ label: model.name, value: model.modelId }))}
+                  isDisabled={selectedTargets.has(sourceModelId)}
+                  canBeUnset={Boolean(targetModelId)}
+                  list={getTargetOptions({ models: sources.models, source, selectedSources })}
                   aria-label={targetPlaceholder}
                   placeholder={targetPlaceholder}
                   value={targetModelId}
@@ -448,9 +470,10 @@ export default function ReplaceModelsModal({
                 <Box minW={0}>
                   <SourceModelSelector
                     sources={sources}
-                    excludeModelIds={selectedAllModelIds.filter(
-                      (selectedId) => selectedId !== sourceModelId
-                    )}
+                    excludeModelIds={[
+                      ...selectedAllModelIds.filter((selectedId) => selectedId !== sourceModelId),
+                      ...selectedAllTargets
+                    ]}
                     ariaLabel={t('config_model:replace_select_source')}
                     placeholder={t('config_model:replace_select_source')}
                     value={sourceModelId}
@@ -481,12 +504,12 @@ export default function ReplaceModelsModal({
                         color={targetModelId ? 'myGray.900' : 'myGray.500'}
                         modelType={source.type}
                         requireTtsVoice={source.type === ModelTypeEnum.tts}
-                        list={sources.models
-                          .filter(
-                            (model) =>
-                              model.type === source.type && model.modelId !== source.modelId
-                          )
-                          .map((model) => ({ label: model.name, value: model.modelId }))}
+                        canBeUnset={Boolean(targetModelId)}
+                        list={getTargetOptions({
+                          models: sources.models,
+                          source,
+                          selectedSources: selectedAllSources
+                        })}
                         aria-label={targetPlaceholder}
                         placeholder={targetPlaceholder}
                         value={targetModelId}
@@ -864,9 +887,11 @@ const SourceModelSelector = ({
               fallbackSrc={HUGGING_FACE_ICON}
               w="1.2rem"
             />
-            <Box noOfLines={1} minW={0} overflow="hidden">
-              {selectedModel.name}
-            </Box>
+            <MyTooltip label={selectedModel.name} showOnlyWhenOverflow shouldWrapChildren={false}>
+              <Box noOfLines={1} minW={0} overflow="hidden">
+                {selectedModel.name}
+              </Box>
+            </MyTooltip>
           </Flex>
         ) : (
           placeholder

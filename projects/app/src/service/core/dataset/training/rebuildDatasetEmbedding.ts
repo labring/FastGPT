@@ -1,8 +1,5 @@
 import { isImageEmbeddingModel } from '@fastgpt/global/core/ai/model/utils';
-import type {
-  EmbeddingModelDataType,
-  ModelReferenceType
-} from '@fastgpt/global/core/ai/model/schema';
+import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
 import type { ModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
@@ -17,14 +14,14 @@ export const rebuildDatasetEmbedding = async ({
   datasetId,
   vectorModel,
   modelHandle,
-  expectedReference
+  expectedModelId
 }: {
   teamId: string;
   tmbId: string;
   datasetId: string;
   vectorModel: EmbeddingModelDataType;
   modelHandle: Pick<ModelHandle, 'findModelData'>;
-  expectedReference?: ModelReferenceType;
+  expectedModelId?: string;
 }) => {
   const { dataset, oldModelReference } = await switchDatasetEmbeddingModel({
     teamId,
@@ -32,7 +29,7 @@ export const rebuildDatasetEmbedding = async ({
     datasetId,
     vectorModelId: vectorModel.modelId,
     supportsImageEmbedding: isImageEmbeddingModel(vectorModel),
-    expectedReference
+    expectedModelId
   });
 
   // 沿用入口鉴权时的目录，旧模型删除后仍可使用持久化的引用展示。

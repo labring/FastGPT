@@ -2,7 +2,7 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import type { LLMModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
+import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type { PushDataChunkType } from '@fastgpt/global/openapi/core/dataset/data/api';
@@ -575,47 +575,43 @@ export const switchDatasetEmbeddingModel = async ({
   datasetId,
   vectorModelId,
   supportsImageEmbedding,
-  expectedReference
+  expectedModelId
 }: {
   teamId: string;
   tmbId: string;
   datasetId: string;
   vectorModelId: string;
   supportsImageEmbedding: boolean;
-  expectedReference?: ModelReferenceType;
+  expectedModelId?: string;
 }) => {
   return runInTransaction(
     async (tx) => {
       const session = bridgeDbSessionToClientSession(tx);
+      const isBatchReplacement = expectedModelId !== undefined;
       const datasetMatch = {
         _id: datasetId,
         teamId,
         deleteTime: null,
-        ...(expectedReference && { type: { $ne: DatasetTypeEnum.folder } })
+        ...(isBatchReplacement && { type: { $ne: DatasetTypeEnum.folder } })
       };
       const dataset = await MongoDataset.findOne(datasetMatch, {
         _id: 1,
         name: 1,
         avatar: 1,
         vectorModelId: 1,
-        vectorModel: 1,
-        vlmModelId: 1,
-        vlmModel: 1
+        ...(!isBatchReplacement && { vectorModel: 1, vlmModel: 1 }),
+        vlmModelId: 1
       })
         .session(session ?? null)
         .lean();
-      if (expectedReference) {
-        const current = dataset && getDatasetModelReference(dataset, 'embedding');
-        if (
-          !current ||
-          current.modelId !== expectedReference.modelId ||
-          current.model !== expectedReference.model
-        ) {
-          throw new DatasetEmbeddingReferenceChangedError('Dataset index model changed');
-        }
+      const modelId = dataset?.vectorModelId?.toString();
+      if (isBatchReplacement && modelId !== expectedModelId) {
+        throw new DatasetEmbeddingReferenceChangedError('Dataset index model changed');
       }
       if (!dataset) throw DatasetErrEnum.unExist;
-      const oldModelReference = getDatasetModelReference(dataset, 'embedding');
+      const oldModelReference = isBatchReplacement
+        ? { modelId }
+        : getDatasetModelReference(dataset, 'embedding');
       if (oldModelReference.modelId === vectorModelId) throw 'vectorModel 不合法';
       if (await hasBlockingDatasetTrainingTask({ teamId, datasetId }, tx)) {
         throw datasetEmbeddingRebuildInProgress;

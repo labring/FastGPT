@@ -86,11 +86,10 @@ describe('team model reference routes', () => {
     expect((await Call(handler, { ...request, auth: owner })).code).toBe(200);
     expect((await Call(handler, { ...request, auth: root })).code).toBe(200);
 
-    await MongoTeamMember.updateOne(
-      { _id: root.tmbId },
-      { status: TeamMemberStatusEnum.forbidden }
-    );
-    expect((await Call(handler, { ...request, auth: root })).error).toBe('member not exist');
+    for (const status of [TeamMemberStatusEnum.forbidden, TeamMemberStatusEnum.leave]) {
+      await MongoTeamMember.updateOne({ _id: root.tmbId }, { status });
+      expect((await Call(handler, { ...request, auth: root })).error).toBe(TeamErrEnum.unAuthTeam);
+    }
   });
 
   it.each([
@@ -146,6 +145,22 @@ describe('team model reference routes', () => {
       replacements: [
         { sourceModelId: 'model-a', targetModelId: 'model-b' },
         { sourceModelId: ' model-a ', targetModelId: 'model-c' }
+      ]
+    },
+    {
+      mode: 'specific',
+      disableSourceModels: false,
+      replacements: [
+        { sourceModelId: 'model-a', targetModelId: 'abcdef0123456789abcdef01' },
+        { sourceModelId: 'ABCDEF0123456789ABCDEF01', targetModelId: 'model-c' }
+      ]
+    },
+    {
+      mode: 'specific',
+      disableSourceModels: true,
+      replacements: [
+        { sourceModelId: 'model-a', targetModelId: 'model-b' },
+        { sourceModelId: 'model-b', targetModelId: 'model-a' }
       ]
     },
     {

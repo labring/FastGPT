@@ -55,7 +55,7 @@ async function getTeamMember(
   if (session) query.session(session);
   const tmb = await query.lean();
   if (!tmb || !tmb.team || tmb.team.deleteTime) {
-    return Promise.reject('member not exist');
+    throw TeamErrEnum.unAuthTeam;
   }
 
   const [[cancellation], roleResult, memberUser] = await runMongoSessionTasks(session, [
