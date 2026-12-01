@@ -19,6 +19,8 @@ const PUBLIC_DAL_REPO_SPECIFIERS = [
   '@fastgpt/dal/db/repos/dataset/repo.type',
   '@fastgpt/dal/db/repos/datasetCollection/repo',
   '@fastgpt/dal/db/repos/datasetCollection/repo.type',
+  '@fastgpt/dal/db/repos/datasetQaTraining/repo',
+  '@fastgpt/dal/db/repos/datasetQaTraining/repo.type',
   '@fastgpt/dal/db/repos/user/repo',
   '@fastgpt/dal/db/repos/user/repo.type',
   '@fastgpt/dal/db/repos/teamMember/repo',
@@ -57,6 +59,8 @@ const PRIVATE_DAL_REPO_SPECIFIERS = [
   '@fastgpt/dal/db/repos/dataset/mongo/repo',
   '@fastgpt/dal/db/repos/dataset/mongo/schema',
   '@fastgpt/dal/db/repos/datasetCollection/mongo/repo',
+  '@fastgpt/dal/db/repos/datasetQaTraining/mongo/repo',
+  '@fastgpt/dal/db/repos/datasetQaTraining/mongo/schema',
   '@fastgpt/dal/db/repos/user/mongo/repo',
   '@fastgpt/dal/db/repos/teamMember/mongo/repo',
   '@fastgpt/dal/db/repos/memberGroup/mongo/repo',
@@ -161,7 +165,10 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         expect(resolved.endsWith('.ts')).toBe(true);
       }
 
-      for (const specifier of PRIVATE_DAL_REPO_SPECIFIERS) {
+      for (const specifier of [
+        ...PRIVATE_DAL_REPO_SPECIFIERS,
+        '@fastgpt/dal/db/mongo/datasetQaTrainingCollectionName'
+      ]) {
         let caught: unknown;
         try {
           nodeRequire.resolve(specifier);

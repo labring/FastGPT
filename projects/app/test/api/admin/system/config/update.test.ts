@@ -562,6 +562,40 @@ describe('instance config update API', () => {
     );
   });
 
+  it.each(['documentMaxProcess', 'documentChunkMaxProcess'])(
+    'rejects %s above 100 and accepts 100',
+    async (field) => {
+      const saveConcurrency = (value: number) =>
+        callUpdate({
+          body: {
+            items: [
+              {
+                domain: 'performance',
+                expectedRevision: 0,
+                overrides: { dataset: { [field]: value } }
+              }
+            ]
+          }
+        });
+
+      await expect(saveConcurrency(101)).rejects.toMatchObject({
+        name: 'ApiRequestInputParseError',
+        cause: {
+          issues: [
+            expect.objectContaining({
+              code: 'too_big',
+              maximum: 100,
+              path: ['performance', 'dataset', field]
+            })
+          ]
+        }
+      });
+      await expect(saveConcurrency(100)).resolves.toMatchObject({
+        results: [{ revision: 1, effectiveConfig: { dataset: { [field]: 100 } } }]
+      });
+    }
+  );
+
   it('persists performance tracking retentionHours directly without modifying log TTL indexes', async () => {
     const updated = await callUpdate({
       body: {

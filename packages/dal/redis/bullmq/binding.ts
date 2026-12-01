@@ -11,7 +11,7 @@ const defaultWorkerOpts: Omit<WorkerOptions, 'connection'> = {
     count: 0 // Delete jobs immediately on failure
   },
   // BullMQ Worker important settings
-  lockDuration: 600000, // 10 minutes for large file operations
+  lockDuration: 30_000, // 30s, default for BullMQ.
   stalledInterval: 30000, // Check for stalled jobs every 30s
   maxStalledCount: 3 // Move job to failed after 1 stall (default behavior)
 };

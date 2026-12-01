@@ -1,6 +1,6 @@
 import { setCron } from '@fastgpt/service/common/system/cron';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { startTrainingQueue } from '@/service/core/dataset/training/utils';
+import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
 import { clearTmpUploadFiles } from '@fastgpt/service/common/file/utils';
 import { checkInvalidDatasetData, checkInvalidVector } from './cronTask';
 import { checkTimerLock } from '@fastgpt/service/common/system/timerLock/utils';
@@ -14,11 +14,13 @@ import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatu
 import { wechatPollingReconcileCron } from '@fastgpt/service/support/outLink/wechat/mq';
 
 const logger = getLogger(LogCategories.SYSTEM);
+const datasetQueueLogger = getLogger(LogCategories.MODULE.DATASET.QUEUES);
 
-// Try to run train every minute
-const setTrainingQueueCron = () => {
-  setCron('*/1 * * * *', () => {
-    startTrainingQueue();
+const setTrainingReconcileCron = () => {
+  setCron('*/30 * * * *', async () => {
+    await reconcileDatasetTrainingDocuments().catch((error) => {
+      datasetQueueLogger.error('Dataset training reconciliation failed', { error });
+    });
   });
 };
 
@@ -98,7 +100,7 @@ const modelStatusProbeCron = () => {
 };
 
 export const startCron = () => {
-  setTrainingQueueCron();
+  setTrainingReconcileCron();
   setClearTmpUploadFilesCron();
   clearInvalidDataCron();
   scheduleTriggerAppCron();
