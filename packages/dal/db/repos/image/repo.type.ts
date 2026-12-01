@@ -1,24 +1,8 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
-import { PersistedDateSchema } from '../../parse';
+import { PersistedBinarySchema, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
-
-/**
- * 数据库无关的二进制图片载荷校验与归一化 Schema。
- * 接受 `Buffer` 或 `Uint8Array`，输出按精确 `byteOffset`/`byteLength` 视图构造的标准 Node.js `Buffer`，
- * 避免底层驱动子类原型泄露或共享 ArrayBuffer Slab 越界读取。
- */
-export const ImageBinarySchema = z
-  .custom<Uint8Array>((val) => Buffer.isBuffer(val) || val instanceof Uint8Array, {
-    message: 'Expected Buffer or Uint8Array binary payload'
-  })
-  .transform((val): Buffer => {
-    if (Buffer.isBuffer(val) && Object.getPrototypeOf(val) === Buffer.prototype) {
-      return val;
-    }
-    return Buffer.from(val.buffer, val.byteOffset, val.byteLength);
-  });
 
 /**
  * Image 元数据读路径归一化 Schema：
@@ -42,7 +26,7 @@ export type ImageMetadataWriteInput = z.input<typeof ImageMetadataWriteSchema>;
 export const ImageDomainReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
-  binary: ImageBinarySchema,
+  binary: PersistedBinarySchema,
   createTime: optionalNullToUndefined(PersistedDateSchema),
   expiredTime: optionalNullToUndefined(PersistedDateSchema),
   metadata: optionalNullToUndefined(ImageMetadataReadSchema)
@@ -52,7 +36,7 @@ export type ImageDomainDTO = z.infer<typeof ImageDomainReadSchema>;
 export const CreateImageWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
-  binary: ImageBinarySchema,
+  binary: PersistedBinarySchema,
   createTime: PersistedDateSchema.optional(),
   expiredTime: PersistedDateSchema.optional(),
   metadata: ImageMetadataWriteSchema.optional()

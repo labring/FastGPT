@@ -3,7 +3,12 @@ import z from 'zod';
 import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
-import { PersistedDateSchema, parseRepoRow, parseRepoRows } from '@fastgpt/dal/db/parse';
+import {
+  PersistedBinarySchema,
+  PersistedDateSchema,
+  parseRepoRow,
+  parseRepoRows
+} from '@fastgpt/dal/db/parse';
 
 const SampleReadSchema = z.object({
   _id: EntityIdSchema,
@@ -115,6 +120,33 @@ describe('@fastgpt/dal/db row parsers', () => {
       new Date(Number.NaN)
     ]) {
       expect(PersistedDateSchema.safeParse(invalidValue).success).toBe(false);
+    }
+  });
+
+  it('normalizes PersistedBinarySchema payloads to exact-slice Buffer instances and rejects non-binary values', () => {
+    const rawBuffer = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    const parsedBuffer = PersistedBinarySchema.parse(rawBuffer);
+    expect(parsedBuffer).toBe(rawBuffer);
+    expect(Object.getPrototypeOf(parsedBuffer)).toBe(Buffer.prototype);
+
+    const slab = new Uint8Array([0x00, 0xff, 0xd8, 0xff, 0x99]);
+    const sliced = slab.subarray(1, 4);
+    const parsedSlice = PersistedBinarySchema.parse(sliced);
+    expect(Buffer.isBuffer(parsedSlice)).toBe(true);
+    expect(Object.getPrototypeOf(parsedSlice)).toBe(Buffer.prototype);
+    expect(parsedSlice.equals(Buffer.from([0xff, 0xd8, 0xff]))).toBe(true);
+    expect(parsedSlice.byteLength).toBe(3);
+
+    for (const invalidValue of [
+      null,
+      undefined,
+      'binary',
+      123,
+      {},
+      [1, 2, 3],
+      new ArrayBuffer(4)
+    ]) {
+      expect(PersistedBinarySchema.safeParse(invalidValue).success).toBe(false);
     }
   });
 });

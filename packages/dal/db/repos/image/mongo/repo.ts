@@ -1,6 +1,6 @@
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
-import { MongoRepositoryBase } from '../../../mongo/base';
+import { extractMongoBsonBinary, MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -22,33 +22,11 @@ const IMAGE_DOMAIN_PROJECTION = {
   metadata: 1
 } as const;
 
-/** 将 MongoDB `.lean()` 返回的 BSON Binary 转为标准 Node Buffer（仅在 Mongo 仓储内部消解驱动类型）。 */
-const extractBsonBinary = (value: unknown): unknown => {
-  if (
-    typeof value === 'object' &&
-    value !== null &&
-    '_bsontype' in value &&
-    value._bsontype === 'Binary' &&
-    'buffer' in value &&
-    value.buffer instanceof Uint8Array
-  ) {
-    const rawLength =
-      'position' in value &&
-      typeof value.position === 'number' &&
-      value.position >= 0 &&
-      value.position <= value.buffer.byteLength
-        ? value.position
-        : value.buffer.byteLength;
-    return Buffer.from(value.buffer.buffer, value.buffer.byteOffset, rawLength);
-  }
-  return value;
-};
-
 const normalizeMongoDoc = (doc: unknown): unknown => {
   if (doc === null || doc === undefined || typeof doc !== 'object' || !('binary' in doc)) {
     return doc;
   }
-  const normalizedBinary = extractBsonBinary(doc.binary);
+  const normalizedBinary = extractMongoBsonBinary(doc.binary);
   if (normalizedBinary === doc.binary) {
     return doc;
   }
