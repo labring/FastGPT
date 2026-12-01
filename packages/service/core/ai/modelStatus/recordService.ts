@@ -5,7 +5,8 @@ import {
   MODEL_STATUS_PROBE_RECORD_TTL_MS,
   type CreateModelStatusProbeRecordWriteInput,
   type ModelStatusProbeRecordDomainDTO,
-  type ModelStatusProbeRecordRepository
+  type ModelStatusProbeRecordRepository,
+  type ModelStatusProbeRecordStatusDTO
 } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 
@@ -70,8 +71,8 @@ export class ModelStatusProbeRecordService {
     });
   }
 
-  /** 查询单个模型最近一条未过期（`requestEndedAt > now - TTL`）的探测记录。 */
-  async findLatestByModelId({
+  /** 查询单个模型最近一条未过期（`requestEndedAt > now - TTL`）的探测状态，用于告警边沿判断。 */
+  async findLatestStatusByModelId({
     modelId,
     tx,
     useReadReplica
@@ -79,9 +80,9 @@ export class ModelStatusProbeRecordService {
     modelId: string;
     tx?: DbSession;
     useReadReplica?: boolean;
-  }): Promise<ModelStatusProbeRecordDomainDTO | null> {
+  }): Promise<ModelStatusProbeRecordStatusDTO | null> {
     const minRequestEndedAt = new Date(this.now().getTime() - MODEL_STATUS_PROBE_RECORD_TTL_MS);
-    return this.probeRecordRepo.findLatestByModelId({
+    return this.probeRecordRepo.findLatestStatusByModelId({
       modelId,
       minRequestEndedAt,
       tx,

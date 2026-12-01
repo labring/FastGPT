@@ -63,9 +63,9 @@ const createMockRepo = () => {
   const findByModelIdsSince = vi.fn<ModelStatusProbeRecordRepository['findByModelIdsSince']>(
     async () => []
   );
-  const findLatestByModelId = vi.fn<ModelStatusProbeRecordRepository['findLatestByModelId']>(
-    async () => null
-  );
+  const findLatestStatusByModelId = vi.fn<
+    ModelStatusProbeRecordRepository['findLatestStatusByModelId']
+  >(async () => null);
   const deleteByModelIds = vi.fn<ModelStatusProbeRecordRepository['deleteByModelIds']>(
     async () => 0
   );
@@ -73,7 +73,7 @@ const createMockRepo = () => {
   const repo: ModelStatusProbeRecordRepository = {
     create,
     findByModelIdsSince,
-    findLatestByModelId,
+    findLatestStatusByModelId,
     deleteByModelIds
   };
 
@@ -81,7 +81,7 @@ const createMockRepo = () => {
     repo,
     create,
     findByModelIdsSince,
-    findLatestByModelId,
+    findLatestStatusByModelId,
     deleteByModelIds
   };
 };
@@ -232,7 +232,7 @@ describe('ModelStatusProbeRecordService (DI unit tests)', () => {
     ).rejects.toThrow();
   });
 
-  it('passes inline minRequestEndedAt = now - TTL in findLatestByModelId and delegates empty modelId to repo', async () => {
+  it('passes inline minRequestEndedAt = now - TTL in findLatestStatusByModelId and delegates empty modelId to repo', async () => {
     const mocks = createMockRepo();
     const fixedNow = new Date('2026-12-01T00:00:00.000Z');
     const expectedCutoff = new Date(fixedNow.getTime() - MODEL_STATUS_PROBE_RECORD_TTL_MS);
@@ -243,33 +243,33 @@ describe('ModelStatusProbeRecordService (DI unit tests)', () => {
       now: () => fixedNow
     });
 
-    expect(await service.findLatestByModelId({ modelId: '' })).toBeNull();
-    expect(mocks.findLatestByModelId).toHaveBeenCalledWith({
+    expect(await service.findLatestStatusByModelId({ modelId: '' })).toBeNull();
+    expect(mocks.findLatestStatusByModelId).toHaveBeenCalledWith({
       modelId: '',
       minRequestEndedAt: expectedCutoff,
       tx: undefined,
       useReadReplica: undefined
     });
 
-    await service.findLatestByModelId({ modelId: '', tx: fakeTx });
-    expect(mocks.findLatestByModelId).toHaveBeenLastCalledWith({
+    await service.findLatestStatusByModelId({ modelId: '', tx: fakeTx });
+    expect(mocks.findLatestStatusByModelId).toHaveBeenLastCalledWith({
       modelId: '',
       minRequestEndedAt: expectedCutoff,
       tx: fakeTx,
       useReadReplica: undefined
     });
 
-    const latest = buildRecordDto({ modelId: 'model-a' });
-    mocks.findLatestByModelId.mockResolvedValueOnce(latest);
+    const latest = { _id: createEntityId(), status: ModelStatusProbeStatusEnum.green };
+    mocks.findLatestStatusByModelId.mockResolvedValueOnce(latest);
 
     expect(
-      await service.findLatestByModelId({
+      await service.findLatestStatusByModelId({
         modelId: 'model-a',
         tx: fakeTx,
         useReadReplica: true
       })
     ).toEqual(latest);
-    expect(mocks.findLatestByModelId).toHaveBeenCalledWith({
+    expect(mocks.findLatestStatusByModelId).toHaveBeenCalledWith({
       modelId: 'model-a',
       minRequestEndedAt: expectedCutoff,
       tx: fakeTx,

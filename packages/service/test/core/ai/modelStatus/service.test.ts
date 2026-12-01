@@ -24,6 +24,7 @@ import { coreMongoCollections } from '@fastgpt/dal/db/repos/registry';
 import { connectionMongo } from '../../../../common/mongo';
 import { MongoSystemInstanceConfig } from '../../../../common/system/systemInstanceConfig/schema';
 import { systemInstanceConfig } from '../../../../common/system/systemInstanceConfig/service';
+import { modelStatusProbeRecordService } from '../../../../core/ai/modelStatus/recordService';
 import * as modelStatusService from '../../../../core/ai/modelStatus/service';
 import * as modelTestModule from '../../../../core/ai/model/test';
 import { MODEL_TEST_TIMEOUT_MS } from '../../../../core/ai/model/test';
@@ -703,7 +704,7 @@ describe('getModelStatus and runModelStatusProbe live MongoDB integration', () =
     ).toBe(4);
     expect(fetchMock).not.toHaveBeenCalled();
 
-    // 第 3 轮：恢复正常 -> 落库 green 并基于 findLatestByModelId 上一状态触发 model_status_recovered
+    // 第 3 轮：恢复正常 -> 落库 green 并基于 findLatestStatusByModelId 上一状态触发 model_status_recovered
     testSpy.mockResolvedValue(undefined);
     const thirdRound = await runModelStatusProbe({ teamId: 'test-team' });
     expect(thirdRound.records.every((r) => r.status === 'green')).toBe(true);
@@ -715,5 +716,94 @@ describe('getModelStatus and runModelStatusProbe live MongoDB integration', () =
       'model_status_recovered',
       'model_status_recovered'
     ]);
+  });
+
+  it('persists new green probe and sends recovered webhook even when previous legacy record has invalid non-status fields', async () => {
+    const nowMs = Date.now();
+    const llmModelId = '68ad85a7463006c963799a68';
+    const embeddingModelId = '68ad85a7463006c963799a69';
+
+    getTestInstanceConfig().modelStatusProbe = {
+      enabled: true,
+      intervalMinutes: 5,
+      webhookUrl: 'https://example.com/status-hook',
+      webhookToken: 'hook-secret'
+    };
+
+    // 写入旧版可接受但非状态字段不符合新读契约的历史样本（如小数 attempts: 1.5、负延迟等）
+    await connectionMongo.connection.collection('model_status_probe_records').insertOne({
+      modelId: llmModelId,
+      name: 'gpt-5',
+      model: 'gpt-5',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.llm,
+      status: 'red',
+      latencyMs: -5,
+      attempts: 1.5,
+      error: 'legacy red',
+      startedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestStartedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestEndedAt: new Date(nowMs - 5 * 60 * 1000)
+    });
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockResolvedValue('ok')
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(modelTestModule, 'testModelConnection').mockResolvedValue(undefined);
+
+    const res = await runModelStatusProbe({ teamId: 'test-team' });
+    expect(res.skipped).toBe(false);
+    expect(res.records).toHaveLength(2);
+    expect(res.records.every((r) => r.status === 'green')).toBe(true);
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId: { $in: [llmModelId, embeddingModelId] }, status: 'green' })
+    ).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const webhookPayload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(webhookPayload.event).toBe('model_status_recovered');
+    expect(webhookPayload.model.modelId).toBe(llmModelId);
+  });
+
+  it('skips reading previous probe status and persists directly when webhookUrl is unconfigured', async () => {
+    const nowMs = Date.now();
+    const llmModelId = '68ad85a7463006c963799a68';
+
+    getTestInstanceConfig().modelStatusProbe = {
+      enabled: true,
+      intervalMinutes: 5
+    };
+
+    // 即便旧记录包含无效 status，未配置 Webhook 时也应直接写入本轮探测结果而不触发状态校验
+    await connectionMongo.connection.collection('model_status_probe_records').insertOne({
+      modelId: llmModelId,
+      name: 'gpt-5',
+      model: 'gpt-5',
+      provider: 'OpenAI',
+      type: ModelTypeEnum.llm,
+      status: 'corrupted-legacy-status',
+      attempts: 1.5,
+      startedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestStartedAt: new Date(nowMs - 5 * 60 * 1000),
+      requestEndedAt: new Date(nowMs - 5 * 60 * 1000)
+    });
+
+    const findLatestSpy = vi.spyOn(modelStatusProbeRecordService, 'findLatestStatusByModelId');
+    vi.spyOn(modelTestModule, 'testModelConnection').mockResolvedValue(undefined);
+
+    const res = await runModelStatusProbe({ teamId: 'test-team' });
+    expect(res.skipped).toBe(false);
+    expect(res.records).toHaveLength(2);
+    expect(res.records.every((r) => r.status === 'green')).toBe(true);
+    expect(findLatestSpy).not.toHaveBeenCalled();
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ status: 'green' })
+    ).toBe(2);
   });
 });

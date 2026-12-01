@@ -7,9 +7,11 @@ import type { DbSession } from '../../../types';
 import {
   CreateModelStatusProbeRecordWriteSchema,
   ModelStatusProbeRecordDomainReadSchema,
+  ModelStatusProbeRecordStatusReadSchema,
   type CreateModelStatusProbeRecordWriteInput,
   type ModelStatusProbeRecordDomainDTO,
-  type ModelStatusProbeRecordRepository
+  type ModelStatusProbeRecordRepository,
+  type ModelStatusProbeRecordStatusDTO
 } from '../repo.type';
 import {
   modelStatusProbeRecordMongoCollection,
@@ -30,6 +32,11 @@ const MODEL_STATUS_PROBE_RECORD_PROJECTION = {
   startedAt: 1,
   requestStartedAt: 1,
   requestEndedAt: 1
+} as const;
+
+const MODEL_STATUS_PROBE_RECORD_STATUS_PROJECTION = {
+  _id: 1,
+  status: 1
 } as const;
 
 const normalizeModelIds = (modelIds: readonly string[]): string[] =>
@@ -123,7 +130,7 @@ export class MongoModelStatusProbeRecordRepository
     return this.parseList(docs);
   }
 
-  async findLatestByModelId({
+  async findLatestStatusByModelId({
     modelId,
     minRequestEndedAt,
     tx,
@@ -133,7 +140,7 @@ export class MongoModelStatusProbeRecordRepository
     minRequestEndedAt?: Date;
     tx?: DbSession;
     useReadReplica?: boolean;
-  }): Promise<ModelStatusProbeRecordDomainDTO | null> {
+  }): Promise<ModelStatusProbeRecordStatusDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const validMinEndedAt =
       minRequestEndedAt !== undefined ? PersistedDateSchema.parse(minRequestEndedAt) : undefined;
@@ -147,7 +154,7 @@ export class MongoModelStatusProbeRecordRepository
           modelId,
           ...(validMinEndedAt !== undefined ? { requestEndedAt: { $gt: validMinEndedAt } } : {})
         },
-        MODEL_STATUS_PROBE_RECORD_PROJECTION,
+        MODEL_STATUS_PROBE_RECORD_STATUS_PROJECTION,
         {
           ...readOpts,
           sort: { requestEndedAt: -1 }
@@ -155,7 +162,7 @@ export class MongoModelStatusProbeRecordRepository
       )
       .lean();
 
-    return this.parseNullable(doc);
+    return this.parseNullable(doc, ModelStatusProbeRecordStatusReadSchema);
   }
 
   async deleteByModelIds({

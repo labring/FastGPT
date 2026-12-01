@@ -129,7 +129,7 @@ describe('ModelStatusProbeRecordRepository Phase 1A dialect, schema purity & con
     expect(() => repo.findByModelIdsSince({ modelIds: ['m1'], since: now })).toThrow(
       DbConfigurationError
     );
-    expect(() => repo.findLatestByModelId({ modelId: 'm1' })).toThrow(DbConfigurationError);
+    expect(() => repo.findLatestStatusByModelId({ modelId: 'm1' })).toThrow(DbConfigurationError);
     expect(() => repo.deleteByModelIds({ modelIds: ['m1'] })).toThrow(DbConfigurationError);
   });
 
@@ -199,18 +199,27 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
         expect(created.error).toBeUndefined();
 
         expect(
-          await repo.findLatestByModelId({ modelId: 'model-status-test-id', useReadReplica: true })
-        ).toEqual(created);
+          await repo.findLatestStatusByModelId({
+            modelId: 'model-status-test-id',
+            useReadReplica: true
+          })
+        ).toEqual({
+          _id: created._id,
+          status: created.status
+        });
 
         // 内联 TTL 过滤边界：minRequestEndedAt 使用严格 > 语义
         expect(
-          await repo.findLatestByModelId({
+          await repo.findLatestStatusByModelId({
             modelId: 'model-status-test-id',
             minRequestEndedAt: new Date(requestEndedAt.getTime() - 1)
           })
-        ).toEqual(created);
+        ).toEqual({
+          _id: created._id,
+          status: created.status
+        });
         expect(
-          await repo.findLatestByModelId({
+          await repo.findLatestStatusByModelId({
             modelId: 'model-status-test-id',
             minRequestEndedAt: requestEndedAt
           })
@@ -253,9 +262,10 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
           requestStartedAt: new Date(nowMs - 10 * 60 * 1000 - 500),
           requestEndedAt: legacyEndedAt
         };
-        expect(await repo.findLatestByModelId({ modelId: 'external-json-model' })).toEqual(
-          expectedLegacy
-        );
+        expect(await repo.findLatestStatusByModelId({ modelId: 'external-json-model' })).toEqual({
+          _id: legacyId,
+          status: ModelStatusProbeStatusEnum.red
+        });
         expect(
           await repo.findByModelIdsSince({
             modelIds: ['external-json-model'],
@@ -332,21 +342,29 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
           }
         });
 
-        expect(await repo.findLatestByModelId({ modelId: '' })).toBeNull();
-        expect(await repo.findLatestByModelId({ modelId: 'missing' })).toBeNull();
-        expect(await repo.findLatestByModelId({ modelId: 'm1', useReadReplica: true })).toEqual(r2);
+        expect(await repo.findLatestStatusByModelId({ modelId: '' })).toBeNull();
+        expect(await repo.findLatestStatusByModelId({ modelId: 'missing' })).toBeNull();
         expect(
-          await repo.findLatestByModelId({
+          await repo.findLatestStatusByModelId({ modelId: 'm1', useReadReplica: true })
+        ).toEqual({
+          _id: r2._id,
+          status: r2.status
+        });
+        expect(
+          await repo.findLatestStatusByModelId({
             modelId: 'm1',
             minRequestEndedAt: t3
           })
         ).toBeNull();
         expect(
-          await repo.findLatestByModelId({
+          await repo.findLatestStatusByModelId({
             modelId: 'm1',
             minRequestEndedAt: new Date(t3.getTime() - 1)
           })
-        ).toEqual(r2);
+        ).toEqual({
+          _id: r2._id,
+          status: r2.status
+        });
 
         // findByModelIdsSince：空数组短路、去重、包含 since 边界并按 requestEndedAt 升序
         expect(await repo.findByModelIdsSince({ modelIds: [], since: t1 })).toEqual([]);
@@ -367,7 +385,7 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
         // deleteByModelIds
         expect(await repo.deleteByModelIds({ modelIds: [] })).toBe(0);
         expect(await repo.deleteByModelIds({ modelIds: ['m1', 'm1'] })).toBe(2);
-        expect(await repo.findLatestByModelId({ modelId: 'm1' })).toBeNull();
+        expect(await repo.findLatestStatusByModelId({ modelId: 'm1' })).toBeNull();
         expect(await repo.findByModelIdsSince({ modelIds: ['m1', 'm2', 'm3'], since: t1 })).toEqual(
           [r3, r4]
         );
@@ -478,21 +496,53 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
               ...item.row
             }
           });
-          // 同时用独立 modelId 写入同样坏行，验证 findLatestByModelId 单行 Fail-Fast
-          const singleModelId = `corrupt-single-${item.label}`;
-          await ctx.insertRawRow({
-            table: ModelStatusProbeRecordCollectionName,
-            row: {
-              _id: new Types.ObjectId(),
-              ...item.row,
-              modelId: singleModelId,
-              requestEndedAt: item.row.requestEndedAt ?? null
-            }
-          });
-          await expect(repo.findLatestByModelId({ modelId: singleModelId })).rejects.toBeInstanceOf(
-            DbRecordCorruptedError
-          );
         }
+
+        // findLatestStatusByModelId 仅校验 _id 与 status：
+        // 1) status 本身非法时 Fail-Fast 抛 DbRecordCorruptedError
+        const badStatusSingleId = 'corrupt-single-bad-status';
+        await ctx.insertRawRow({
+          table: ModelStatusProbeRecordCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            modelId: badStatusSingleId,
+            name: 'Bad Status',
+            model: 'gpt-5',
+            provider: 'OpenAI',
+            type: 'llm',
+            status: 'blue',
+            attempts: 1,
+            startedAt: tValid,
+            requestStartedAt: tValid,
+            requestEndedAt: tValid
+          }
+        });
+        await expect(
+          repo.findLatestStatusByModelId({ modelId: badStatusSingleId })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+        // 2) 非状态字段（如历史 attempts: 1.5、负延迟、缺失 name 或非 Date startedAt）不阻断状态读取
+        const legacyNonStatusDocId = createEntityId();
+        await ctx.insertRawRow({
+          table: ModelStatusProbeRecordCollectionName,
+          row: {
+            _id: new Types.ObjectId(legacyNonStatusDocId),
+            modelId: 'corrupt-check-model',
+            model: 'gpt-5',
+            provider: 'OpenAI',
+            type: 'llm',
+            status: 'red',
+            latencyMs: -5,
+            attempts: 1.5,
+            startedAt: 'not-a-date',
+            requestStartedAt: tValid,
+            requestEndedAt: new Date(tValid.getTime() + 1000)
+          }
+        });
+        expect(await repo.findLatestStatusByModelId({ modelId: 'corrupt-check-model' })).toEqual({
+          _id: legacyNonStatusDocId,
+          status: ModelStatusProbeStatusEnum.red
+        });
 
         // 列表查询走 Warn & Skip，仅返回有效行
         const rows = await repo.findByModelIdsSince({
@@ -570,8 +620,15 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
           });
 
           expect(
-            await repo.findLatestByModelId({ modelId: 'tx-model', tx, useReadReplica: true })
-          ).toEqual(row);
+            await repo.findLatestStatusByModelId({
+              modelId: 'tx-model',
+              tx,
+              useReadReplica: true
+            })
+          ).toEqual({
+            _id: row._id,
+            status: row.status
+          });
           expect(
             await repo.findByModelIdsSince({
               modelIds: ['tx-model'],
@@ -619,7 +676,7 @@ describe('ModelStatusProbeRecordRepository live contract (Phase 1A MongoDB)', ()
         expect(await repo.findByModelIdsSince({ modelIds: ['tx-model'], since: now })).toEqual([
           committed
         ]);
-        expect(await repo.findLatestByModelId({ modelId: 'tx-rollback-model' })).toBeNull();
+        expect(await repo.findLatestStatusByModelId({ modelId: 'tx-rollback-model' })).toBeNull();
       });
     });
   }
@@ -743,11 +800,11 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
         'type'
       ];
 
-      // 2a. findLatestByModelId 命中 modelId_1_requestEndedAt_-1 且零 SORT、显式投影
+      // 2a. findLatestStatusByModelId 命中 modelId_1_requestEndedAt_-1 且零 SORT、仅投影 {_id, status}
       const findOneSpy = vi.spyOn(model, 'findOne');
       let capturedLatestQuery: ReturnType<typeof model.findOne> | undefined;
       try {
-        await repo.findLatestByModelId({
+        await repo.findLatestStatusByModelId({
           modelId: 'model-3',
           minRequestEndedAt: ttlCutoff
         });
@@ -759,9 +816,10 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
         findOneSpy.mockRestore();
       }
       expect(capturedLatestQuery).toBeDefined();
-      expect(Object.keys(capturedLatestQuery!.projection() ?? {}).sort()).toEqual(
-        expectedProjectionKeys
-      );
+      expect(Object.keys(capturedLatestQuery!.projection() ?? {}).sort()).toEqual([
+        '_id',
+        'status'
+      ]);
       const latestExplain = MongoExplainStatsSchema.parse(
         await capturedLatestQuery!.clone().explain('executionStats')
       );
@@ -900,7 +958,10 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
       );
 
       expect(obTxRunner).not.toHaveBeenCalled();
-      expect(await repo.findLatestByModelId({ modelId: 'hybrid-model' })).toEqual(committed);
+      expect(await repo.findLatestStatusByModelId({ modelId: 'hybrid-model' })).toEqual({
+        _id: committed._id,
+        status: committed.status
+      });
 
       // 混合模式下默认事务为 oceanbase 方言：全部 4 个方法（含空输入早退分支）在真实 runInTransaction 下必须 fail-closed 拒绝
       const expectRejectsOceanBaseTx = async (
@@ -926,9 +987,11 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
         })
       );
       await expectRejectsOceanBaseTx((obTx) =>
-        repo.findLatestByModelId({ modelId: 'hybrid-model', tx: obTx })
+        repo.findLatestStatusByModelId({ modelId: 'hybrid-model', tx: obTx })
       );
-      await expectRejectsOceanBaseTx((obTx) => repo.findLatestByModelId({ modelId: '', tx: obTx }));
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.findLatestStatusByModelId({ modelId: '', tx: obTx })
+      );
       await expectRejectsOceanBaseTx((obTx) =>
         repo.findByModelIdsSince({ modelIds: ['hybrid-model'], since: now, tx: obTx })
       );
@@ -966,7 +1029,9 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
           tx: logTx
         })
       );
-      await expectRejectsLogTx((logTx) => repo.findLatestByModelId({ modelId: '', tx: logTx }));
+      await expectRejectsLogTx((logTx) =>
+        repo.findLatestStatusByModelId({ modelId: '', tx: logTx })
+      );
       await expectRejectsLogTx((logTx) =>
         repo.findByModelIdsSince({ modelIds: [], since: now, tx: logTx })
       );
@@ -983,7 +1048,10 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
         )
       ).rejects.toThrow('abort hybrid mongo tx');
       expect(obTxRunner).toHaveBeenCalledTimes(7);
-      expect(await repo.findLatestByModelId({ modelId: 'hybrid-model' })).toEqual(committed);
+      expect(await repo.findLatestStatusByModelId({ modelId: 'hybrid-model' })).toEqual({
+        _id: committed._id,
+        status: committed.status
+      });
     } finally {
       await harness.close();
     }

@@ -36,6 +36,15 @@ export type ModelStatusProbeRecordDomainDTO = z.infer<
   typeof ModelStatusProbeRecordDomainReadSchema
 >;
 
+/** 查询单个模型最近探测状态（供告警边沿判断）时使用的窄 Read Schema，仅校验 `_id` 与 `status`。 */
+export const ModelStatusProbeRecordStatusReadSchema = ModelStatusProbeRecordDomainReadSchema.pick({
+  _id: true,
+  status: true
+});
+export type ModelStatusProbeRecordStatusDTO = z.infer<
+  typeof ModelStatusProbeRecordStatusReadSchema
+>;
+
 /** 严格写契约：`requestEndedAt` 必须由调用方显式提供，`startedAt` 缺省时由写入边界填充当前时间。 */
 export const CreateModelStatusProbeRecordWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
@@ -67,12 +76,12 @@ export type ModelStatusProbeRecordRepository = {
     tx?: DbSession;
     useReadReplica?: boolean;
   }) => Promise<ModelStatusProbeRecordDomainDTO[]>;
-  findLatestByModelId: (params: {
+  findLatestStatusByModelId: (params: {
     modelId: string;
     /** 若提供，仅返回 `requestEndedAt > minRequestEndedAt` 的未过期记录（跨引擎内联 TTL 过滤）。 */
     minRequestEndedAt?: Date;
     tx?: DbSession;
     useReadReplica?: boolean;
-  }) => Promise<ModelStatusProbeRecordDomainDTO | null>;
+  }) => Promise<ModelStatusProbeRecordStatusDTO | null>;
   deleteByModelIds: (params: { modelIds: readonly string[]; tx?: DbSession }) => Promise<number>;
 };
