@@ -48,6 +48,23 @@ describe('@fastgpt/dal/db/mongo collection & constructor model binding', () => {
       })
     ).toThrow(DbConfigurationError);
 
+    const manualIndexSchema = new Schema({ teamId: String });
+    manualIndexSchema.index({ teamId: 1 });
+    expect(() =>
+      defineMongoCollection({
+        name: 'bad_manual_schema_index',
+        schema: manualIndexSchema
+      })
+    ).toThrow(DbConfigurationError);
+
+    const childSchema = new Schema({ code: { type: String, index: true } });
+    expect(() =>
+      defineMongoCollection({
+        name: 'bad_nested_child_index',
+        schema: new Schema({ items: [childSchema] })
+      })
+    ).toThrow(DbConfigurationError);
+
     expect(() =>
       defineMongoCollection({
         name: 'dup_indexes',
@@ -156,5 +173,49 @@ describe('@fastgpt/dal/db/mongo collection & constructor model binding', () => {
     expect(readRepo.inspectReadOpts({ tx: session, useReadReplica: true })).toEqual({
       session: fakeSession
     });
+
+    // 5. closeDbRuntime() 后已构造仓储的 readOpts 必须 fail-closed
+    await closeDbRuntime();
+    expect(() => readRepo.inspectReadOpts()).toThrow(DbConfigurationError);
+  });
+
+  it('rejects schema or collection mismatch on duplicate modelName and reports dialect=mongo in hybrid mode', async () => {
+    const client = new Mongoose();
+    const firstSchema = new Schema({ a: String }, { versionKey: false });
+    const secondSchema = new Schema({ b: Number }, { versionKey: false });
+
+    const firstDef = defineMongoCollection({
+      name: 'shared_model_col_a',
+      modelName: 'conflict_model_name',
+      schema: firstSchema
+    });
+    const mismatchedSchemaDef = defineMongoCollection({
+      name: 'shared_model_col_a',
+      modelName: 'conflict_model_name',
+      schema: secondSchema
+    });
+    const mismatchedColDef = defineMongoCollection({
+      name: 'shared_model_col_b',
+      modelName: 'conflict_model_name',
+      schema: firstSchema
+    });
+
+    const recordOperation = vi.fn();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      fallbackMongo: {
+        mainWriteUrl: 'mongodb://localhost:27017/main',
+        ...createMongoRuntimeDeps({ getMainClient: () => client }),
+        observability: { recordOperation }
+      }
+    });
+
+    const firstRepo = new DemoMongoRepo(firstDef);
+    expect(firstRepo.getBoundModel().schema).toBe(firstSchema);
+
+    // 相同 modelName 复用不同 Schema 或不同物理集合名必须立即 fail-closed，绝不静默返回旧模型
+    expect(() => new DemoMongoRepo(mismatchedSchemaDef)).toThrow(DbConfigurationError);
+    expect(() => new DemoMongoRepo(mismatchedColDef)).toThrow(DbConfigurationError);
   });
 });

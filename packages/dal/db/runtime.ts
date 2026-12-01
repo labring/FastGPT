@@ -137,7 +137,7 @@ export class DbRuntime {
     return this.logger;
   }
 
-  private assertOpen(action: string): void {
+  assertOpen(action: string): void {
     if (this.state !== 'open') {
       throw new DbConfigurationError(`Cannot ${action} while DbRuntime is "${this.state}"`);
     }
@@ -297,6 +297,10 @@ export const configureDbRuntime = (config: DbRuntimeConfig): DbRuntime => {
 
   if (existing?.runtime.getState() === 'closed') {
     context.registration = undefined;
+  } else if (existing?.runtime.getState() === 'closing') {
+    throw new DbConfigurationError(
+      'Database runtime is currently closing; await closeDbRuntime() before reconfiguring'
+    );
   } else if (existing !== undefined) {
     if (existing.configurationKey !== configurationKey) {
       throw new DbConfigurationError(

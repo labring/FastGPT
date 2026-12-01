@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { defineRepoToken } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
   DbTransactionConflictError,
@@ -9,6 +10,7 @@ import {
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   createManagedDbSession,
+  onDbSessionDispose,
   runInTransaction,
   unwrapNativeDbSession
 } from '@fastgpt/dal/db/transaction';
@@ -258,5 +260,70 @@ describe('@fastgpt/dal/db transaction & afterCommit', () => {
     });
     expect(appConflictAttempts).toBe(2);
     expect(recovered).toBe('mongo-acl-recovered');
+  });
+
+  it('enforces DbSession lifecycle state machine, dispose hooks, and repos dialect auto-derivation', async () => {
+    // 1. DbSession 状态机：退出后禁止再注册 afterCommit，dispose 触发清理回调，公开键集保持稳定
+    const managed = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: { id: 'tx-1' }
+    });
+    expect(Object.keys(managed.session).sort()).toEqual([
+      'afterCommit',
+      'datasource',
+      'dialect',
+      'id'
+    ]);
+    const disposedSpy = vi.fn();
+    onDbSessionDispose(managed.session, disposedSpy);
+    managed.dispose('aborted');
+    expect(disposedSpy).toHaveBeenCalledTimes(1);
+    // 幂等二次 dispose 不重复触发回调
+    managed.dispose('aborted');
+    expect(disposedSpy).toHaveBeenCalledTimes(1);
+    expect(() => managed.session.afterCommit(() => undefined)).toThrow(DbConfigurationError);
+
+    // 2. runInTransaction({ repos }) 自动推导方言，混合方言仓储直接 fail-closed，非法 maxConflictRetries fail-closed
+    const mongoRunner = vi.fn(async ({ execute }) => execute({ id: 'm-tx' }));
+    const obRunner = vi.fn(async ({ execute }) => execute({ id: 'ob-tx' }));
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      transactionRunner: obRunner,
+      fallbackMongo: {
+        mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt',
+        transactionRunner: mongoRunner
+      }
+    });
+
+    const mongoRepoToken = defineRepoToken('TestMongoOnlyRepo', {
+      mongo: () => ({})
+    });
+    const dualRepoToken = defineRepoToken('TestDualEngineRepo', {
+      mongo: () => ({}),
+      oceanbase: () => ({})
+    });
+
+    const mongoRes = await runInTransaction(async (tx) => tx.dialect, { repos: [mongoRepoToken] });
+    expect(mongoRes).toBe('mongo');
+    expect(mongoRunner).toHaveBeenCalledTimes(1);
+    expect(obRunner).not.toHaveBeenCalled();
+
+    const obRes = await runInTransaction(async (tx) => tx.dialect, { repos: [dualRepoToken] });
+    expect(obRes).toBe('oceanbase');
+    expect(obRunner).toHaveBeenCalledTimes(1);
+
+    await expect(
+      runInTransaction(async () => 'mixed', { repos: [mongoRepoToken, dualRepoToken] })
+    ).rejects.toThrow(DbConfigurationError);
+
+    await expect(
+      runInTransaction(async () => 'mismatch', { dialect: 'oceanbase', repos: [mongoRepoToken] })
+    ).rejects.toThrow(DbConfigurationError);
+
+    await expect(
+      runInTransaction(async () => 'bad-retries', { maxConflictRetries: -1 })
+    ).rejects.toThrow(DbConfigurationError);
   });
 });

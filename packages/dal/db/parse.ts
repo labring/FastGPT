@@ -26,6 +26,58 @@ export const PersistedBinarySchema = z
     return Buffer.from(val.buffer, val.byteOffset, val.byteLength);
   });
 
+/**
+ * 数据库读契约空值归约工具：将 SQL `NULL` 或 Mongo 缺失字段（`undefined`）统一归约为默认值。
+ *
+ * 相比直接写 `.default(...)`（仅处理 `undefined` 并在遇到 `null` 时报校验错误），本工具天然兼容
+ * MongoDB 缺字段与 OceanBase `NULL` 双引擎读路径；通过工厂函数返回默认值避免可变数组/对象共享引用。
+ */
+export const nullishToDefault = <TSchema extends z.ZodTypeAny>(
+  schema: TSchema,
+  defaultOrFactory: NoInfer<z.output<TSchema>> | (() => NoInfer<z.output<TSchema>>)
+) =>
+  schema.nullish().transform((value): z.output<TSchema> => {
+    if (value !== null && value !== undefined) {
+      return value;
+    }
+    return typeof defaultOrFactory === 'function'
+      ? (defaultOrFactory as () => z.output<TSchema>)()
+      : defaultOrFactory;
+  });
+
+/**
+ * 统一查询/清理条数上限钳制：拦截 `NaN`、`Infinity` 与非正数，防止 MongoDB `limit(0)` 退化为全表无界扫描。
+ */
+export const clampQueryLimit = (
+  limit: number | undefined,
+  {
+    defaultLimit,
+    maxLimit,
+    minLimit = 1
+  }: {
+    defaultLimit: number;
+    maxLimit: number;
+    minLimit?: number;
+  }
+): number => {
+  if (limit === undefined || !Number.isFinite(limit)) {
+    return defaultLimit;
+  }
+  const normalized = Math.trunc(limit);
+  if (normalized < minLimit) {
+    return minLimit;
+  }
+  return Math.min(normalized, maxLimit);
+};
+
+/** 统一分页偏移量钳制：非法值或负数归零并向下取整。 */
+export const clampQueryOffset = (offset: number | undefined): number => {
+  if (offset === undefined || !Number.isFinite(offset) || offset <= 0) {
+    return 0;
+  }
+  return Math.trunc(offset);
+};
+
 const extractRecordId = (rawRow: unknown): string => {
   if (rawRow !== null && rawRow !== undefined && typeof rawRow === 'object') {
     const record = rawRow as Record<string, unknown>;
@@ -77,7 +129,7 @@ export const parseRepoRow = <TSchema extends z.ZodTypeAny>({
 
 /**
  * 列表/批量数据库记录出口校验与脏数据隔离降级（Warn & Skip 策略）。
- * 正常走整批数组快路径；混入历史脏数据时退化为逐行校验，记录告警并跳过坏行。
+ * 单趟逐行校验并隔离历史脏数据，避免先跑整批数组校验失败后再二次全量解析。
  */
 export const parseRepoRows = <TSchema extends z.ZodTypeAny>({
   table,
@@ -94,12 +146,7 @@ export const parseRepoRows = <TSchema extends z.ZodTypeAny>({
     return [];
   }
 
-  const fastResult = z.array(schema).safeParse(rows);
-  if (fastResult.success) {
-    return fastResult.data;
-  }
-
-  const activeLogger = logger ?? getDbLogger();
+  let activeLogger: Pick<DbLogger, 'error'> | undefined;
   const validRows: z.output<TSchema>[] = [];
 
   for (const rawRow of rows) {
@@ -110,6 +157,7 @@ export const parseRepoRows = <TSchema extends z.ZodTypeAny>({
     }
 
     const recordId = extractRecordId(rawRow);
+    activeLogger ??= logger ?? getDbLogger();
     activeLogger.error('Repository row failed schema validation, skipping corrupted record', {
       table,
       recordId,

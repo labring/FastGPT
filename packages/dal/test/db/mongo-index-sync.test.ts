@@ -9,7 +9,11 @@ import {
   syncMongoCollectionIndexes,
   type LiveMongoIndexSpec
 } from '@fastgpt/dal/db/mongo/indexSync';
-import { createMongoTestHarness, type MongoTestHarness } from '@fastgpt/dal/db/testing';
+import {
+  buildWorkerIsolatedDatabaseName,
+  createMongoTestHarness,
+  type MongoTestHarness
+} from '@fastgpt/dal/db/testing';
 
 describe('@fastgpt/dal/db/mongo additive index sync, collMod TTL, safe drops, and read-only inspect', () => {
   let harness: MongoTestHarness;
@@ -684,6 +688,163 @@ describe('@fastgpt/dal/db/mongo additive index sync, collMod TTL, safe drops, an
     expect(matchingCollation.dropIndex).toHaveBeenCalledWith('userId_1');
   });
 
+  it('guards dropManagedMongoIndexIfExists with requiredIndexes, handles hidden drift vs drop, distinguishes Date/RegExp values, and isolates per-collection sync errors', async () => {
+    // 1. requiredIndexes 未就绪时返回 skipped_prerequisite_not_ready 且绝不删旧索引
+    const dropIndexSpy = vi.fn().mockResolvedValue({ ok: 1 });
+    let liveList: LiveMongoIndexSpec[] = [
+      { name: '_id_', key: { _id: 1 } },
+      { name: 'old_idx', key: { teamId: 1, legacy: 1 }, hidden: true }
+    ];
+    const mockClient = {
+      connection: {
+        db: {
+          collection: () => ({
+            indexes: vi.fn(async () => liveList),
+            dropIndex: dropIndexSpy,
+            find: () => ({
+              hint: () => ({
+                limit: () => ({
+                  explain: vi.fn(async () => ({
+                    queryPlanner: {
+                      winningPlan: { stage: 'IXSCAN', indexName: 'new_idx' }
+                    }
+                  }))
+                })
+              })
+            })
+          })
+        }
+      }
+    } as any;
+
+    const blocked = await dropManagedMongoIndexIfExists({
+      client: mockClient,
+      collectionName: 'demo_prereq',
+      indexName: 'old_idx',
+      expectedKey: { teamId: 1, legacy: 1 },
+      requiredIndexes: [{ key: { teamId: 1, status: 1 } }]
+    });
+    expect(blocked.status).toBe('skipped_prerequisite_not_ready');
+    expect(dropIndexSpy).not.toHaveBeenCalled();
+
+    // 2. 替代索引就绪后，即使旧索引被 DBA 设为 hidden: true 仍允许按预期安全删除
+    liveList = [
+      { name: '_id_', key: { _id: 1 } },
+      { name: 'old_idx', key: { teamId: 1, legacy: 1 }, hidden: true },
+      { name: 'new_idx', key: { teamId: 1, status: 1 } }
+    ];
+    const allowed = await dropManagedMongoIndexIfExists({
+      client: mockClient,
+      collectionName: 'demo_prereq',
+      indexName: 'old_idx',
+      expectedKey: { teamId: 1, legacy: 1 },
+      requiredIndexes: [{ key: { teamId: 1, status: 1 } }]
+    });
+    expect(allowed.status).toBe('dropped');
+    expect(dropIndexSpy).toHaveBeenCalledWith('old_idx');
+
+    // 3. inspectMongoIndexes 能识别声明索引被 DBA 隐藏（hidden: true）以及 partialFilterExpression 中 Date/RegExp 差异
+    const partialDef = defineMongoCollection({
+      name: 'demo_value_diff',
+      schema: new Schema({ expireAt: Date, code: String }, { versionKey: false }),
+      indexes: [
+        {
+          key: { expireAt: 1 },
+          options: {
+            name: 'fg_demo_date_partial',
+            partialFilterExpression: { expireAt: { $gt: new Date('2026-01-01T00:00:00.000Z') } }
+          }
+        },
+        {
+          key: { code: 1 },
+          options: {
+            name: 'fg_demo_code'
+          }
+        }
+      ]
+    });
+    const inspectClient = {
+      connection: {
+        db: {
+          collection: () => ({
+            indexes: vi.fn(async () => [
+              { name: '_id_', key: { _id: 1 } },
+              {
+                name: 'fg_demo_date_partial',
+                key: { expireAt: 1 },
+                partialFilterExpression: {
+                  expireAt: { $gt: new Date('2027-01-01T00:00:00.000Z') }
+                }
+              },
+              {
+                name: 'fg_demo_code',
+                key: { code: 1 },
+                hidden: true
+              }
+            ])
+          })
+        }
+      }
+    } as any;
+    const inspectRes = await inspectMongoIndexes({
+      client: inspectClient,
+      collections: [partialDef]
+    });
+    expect(inspectRes.optionMismatches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          indexName: 'fg_demo_date_partial',
+          reason: 'partialFilterExpression mismatch'
+        }),
+        expect.objectContaining({
+          indexName: 'fg_demo_code',
+          reason: 'live index is hidden'
+        })
+      ])
+    );
+
+    // 4. syncMongoCollectionIndexes 中单集合 listIndexes 异常不中断后续集合，错误归集到 report.errors
+    const brokenCol = defineMongoCollection({
+      name: 'broken_col',
+      schema: new Schema({ a: String }, { versionKey: false }),
+      indexes: [{ key: { a: 1 }, options: { name: 'fg_broken_a' } }]
+    });
+    const healthyCol = defineMongoCollection({
+      name: 'healthy_col',
+      schema: new Schema({ b: String }, { versionKey: false }),
+      indexes: [{ key: { b: 1 }, options: { name: 'fg_healthy_b' } }]
+    });
+    const healthyCreateIndex = vi.fn().mockResolvedValue('fg_healthy_b');
+    const partialFailClient = {
+      connection: {
+        db: {
+          collection: (name: string) => ({
+            indexes: vi.fn(async () => {
+              if (name === 'broken_col') {
+                throw new Error('simulated listIndexes permission error');
+              }
+              return [{ name: '_id_', key: { _id: 1 } }];
+            }),
+            createIndex: healthyCreateIndex
+          })
+        }
+      }
+    } as any;
+
+    const report = await syncMongoCollectionIndexes({
+      client: partialFailClient,
+      collections: [brokenCol, healthyCol]
+    });
+    expect(report.errors).toEqual([
+      expect.objectContaining({
+        collection: 'broken_col',
+        error: 'simulated listIndexes permission error'
+      })
+    ]);
+    expect(report.created).toEqual([{ collection: 'healthy_col', indexName: 'fg_healthy_b' }]);
+    expect(healthyCreateIndex).toHaveBeenCalledTimes(1);
+  });
+
   it('verifies exact key, option parity, hidden exclusion, and queryPlanner explain winningPlan readiness in hasMatchingMongoIndex', async () => {
     const mockClient = ({
       indexes,
@@ -1047,16 +1208,26 @@ describe('@fastgpt/dal/db/mongo additive index sync, collMod TTL, safe drops, an
   });
 
   it('rejects in-progress building and hidden indexes on real MongoDB until committed and visible', async () => {
-    const { MongoMemoryReplSet } = await import('mongodb-memory-server');
     const { Mongoose } = await import('mongoose');
+    const externalFailpointUri = process.env.FASTGPT_TEST_FAILPOINT_MONGODB_URI?.trim() ?? '';
+    let replSet: { getUri: (dbName?: string) => string; stop: () => Promise<boolean> } | undefined;
 
-    const replSet = await MongoMemoryReplSet.create({
-      replSet: { count: 1, storageEngine: 'wiredTiger' },
-      instanceOpts: [{ args: ['--setParameter', 'enableTestCommands=1'] }]
-    });
+    if (externalFailpointUri.length === 0) {
+      const { MongoMemoryReplSet } = await import('mongodb-memory-server');
+      replSet = await MongoMemoryReplSet.create({
+        replSet: { count: 1, storageEngine: 'wiredTiger' },
+        instanceOpts: [{ args: ['--setParameter', 'enableTestCommands=1'] }]
+      });
+    }
+
     const client = new Mongoose();
     try {
-      await client.connect(replSet.getUri('fg_idx_ready_real_test'));
+      const dbName = buildWorkerIsolatedDatabaseName('fg_idx_ready');
+      if (externalFailpointUri.length > 0) {
+        await client.connect(externalFailpointUri, { dbName });
+      } else {
+        await client.connect(replSet!.getUri(dbName));
+      }
       const db = client.connection.db!;
       const col = db.collection('chats_real_ready');
       await col.insertOne({ appId: 'a1', updateTime: new Date(), status: 'active' });
@@ -1234,8 +1405,13 @@ describe('@fastgpt/dal/db/mongo additive index sync, collMod TTL, safe drops, an
         }
       }
     } finally {
+      if (externalFailpointUri.length > 0 && client.connection.readyState === 1) {
+        await client.connection.dropDatabase().catch(() => undefined);
+      }
       await client.disconnect().catch(() => undefined);
-      await replSet.stop();
+      if (replSet !== undefined) {
+        await replSet.stop();
+      }
     }
   });
 });

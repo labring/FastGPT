@@ -74,6 +74,12 @@ const withDatabaseNameInUrl = (rawUri: string, dbName: string): string => {
   return parsed.toString();
 };
 
+const isMongoNamespaceExistsError = (error: unknown): boolean =>
+  typeof error === 'object' &&
+  error !== null &&
+  (('code' in error && (error as { code?: unknown }).code === 48) ||
+    ('codeName' in error && (error as { codeName?: unknown }).codeName === 'NamespaceExists'));
+
 const startMongoMemoryReplSetWithRetry = async (maxAttempts = 3) => {
   const { MongoMemoryReplSet } = await import('mongodb-memory-server');
   let lastError: unknown;
@@ -188,8 +194,14 @@ const createMongoBackedTestHarness = async ({
       mongoRuntime.bindMongoModel<any, Model<any>>(col)
     );
     for (const model of boundModels) {
-      await model.createCollection().catch(() => undefined);
-      await model.createIndexes().catch(() => undefined);
+      try {
+        await model.createCollection();
+      } catch (error) {
+        if (!isMongoNamespaceExistsError(error)) {
+          throw error;
+        }
+      }
+      await model.createIndexes();
     }
 
     let closePromise: Promise<void> | undefined;
@@ -682,6 +694,80 @@ export const collectMongoWinningPlanStages = (explain: MongoExplainStats): Mongo
 /** 兼容 MongoDB 6/7 `IXSCAN` 与 MongoDB 8.0 唯一索引单行快速路径 `EXPRESS_IXSCAN`。 */
 export const isMongoIndexScanStage = (stage: MongoExplainStage, indexName: string): boolean =>
   (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') && stage.indexName === indexName;
+
+export type InspectedMongoExplain = {
+  explain: MongoExplainStats;
+  stages: MongoExplainStage[];
+  hasStage: (stageName: string) => boolean;
+  usesIndex: (indexName: string) => boolean;
+  hasCollscan: boolean;
+  hasSort: boolean;
+};
+
+/**
+ * 统一解析 MongoDB `find` 或 `aggregate` 的 `explain('executionStats')` 结果，
+ * 消除各契约测试重复解包 `stages[0].$cursor`、校验 `MongoExplainStatsSchema` 与扫描阶段遍历逻辑。
+ */
+export const inspectMongoExplainResult = (rawExplain: unknown): InspectedMongoExplain => {
+  const firstStage: unknown =
+    isPlainRecord(rawExplain) && Array.isArray(rawExplain.stages)
+      ? rawExplain.stages[0]
+      : undefined;
+  const cursorExplain: unknown =
+    isPlainRecord(firstStage) && '$cursor' in firstStage ? firstStage.$cursor : rawExplain;
+  const explain = MongoExplainStatsSchema.parse(cursorExplain);
+  const stages = collectMongoWinningPlanStages(explain);
+
+  return {
+    explain,
+    stages,
+    hasStage: (stageName) => stages.some((stage) => stage.stage === stageName),
+    usesIndex: (indexName) => stages.some((stage) => isMongoIndexScanStage(stage, indexName)),
+    hasCollscan: stages.some((stage) => stage.stage === 'COLLSCAN'),
+    hasSort: stages.some((stage) => stage.stage === 'SORT')
+  };
+};
+
+/**
+ * 校验 Phase 1A 仓储在纯 OceanBase 方言（未配置 `fallbackMongo`）下所有给定调用均同步或异步 fail-closed 为 `DbConfigurationError`，
+ * 并在退出时保证清理测试运行时状态。
+ */
+export const assertPhase1APureOceanBaseFailClosed = async ({
+  invocations,
+  expectedMessagePattern
+}: {
+  invocations: readonly (() => unknown)[];
+  expectedMessagePattern?: RegExp;
+}): Promise<void> => {
+  await closeDbRuntime();
+  configureDbRuntime({
+    dialect: 'oceanbase',
+    mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+  });
+
+  try {
+    for (const [index, invoke] of invocations.entries()) {
+      let caught: unknown;
+      try {
+        await invoke();
+      } catch (error) {
+        caught = error;
+      }
+      if (!(caught instanceof DbConfigurationError)) {
+        throw new Error(
+          `Expected invocation #${index} to fail closed with DbConfigurationError, got: ${String(caught)}`
+        );
+      }
+      if (expectedMessagePattern !== undefined && !expectedMessagePattern.test(caught.message)) {
+        throw new Error(
+          `Expected invocation #${index} DbConfigurationError message "${caught.message}" to match ${String(expectedMessagePattern)}`
+        );
+      }
+    }
+  } finally {
+    await closeDbRuntime();
+  }
+};
 
 /** 读取指定 Mongoose 连接所在 MongoDB 服务端当前时钟（`hello: 1` -> `localTime`）。 */
 export const getMongoServerTime = async (client: Mongoose): Promise<Date> =>

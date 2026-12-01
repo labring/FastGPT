@@ -3,6 +3,7 @@ import { DbConfigurationError } from '../errors';
 import type { DbDatasource, DbLogger } from '../types';
 import {
   deriveMongoIndexName,
+  validateMongoCollectionIndexes,
   type MongoCollectionDefinition,
   type MongoCollectionIndexDef
 } from './collection';
@@ -72,18 +73,31 @@ export type MongoIndexRequirement = {
 export type DropMongoIndexResult = {
   collection: string;
   indexName: string;
-  status: 'dropped' | 'missing' | 'skipped_mismatch';
+  status: 'dropped' | 'missing' | 'skipped_mismatch' | 'skipped_prerequisite_not_ready';
   reason?: string;
 };
 
 const normalizeValue = (value: unknown): unknown => {
+  if (value instanceof Date) {
+    return {
+      __type: 'Date',
+      value: Number.isNaN(value.getTime()) ? 'InvalidDate' : value.toISOString()
+    };
+  }
+  if (value instanceof RegExp) {
+    return { __type: 'RegExp', source: value.source, flags: value.flags };
+  }
   if (Array.isArray(value)) {
     return value.map(normalizeValue);
   }
   if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    if (typeof record._bsontype === 'string') {
+      return { __type: record._bsontype, value: String(value) };
+    }
     const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      const entry = (value as Record<string, unknown>)[key];
+    for (const key of Object.keys(record).sort()) {
+      const entry = record[key];
       if (entry !== undefined) {
         sorted[key] = normalizeValue(entry);
       }
@@ -228,14 +242,20 @@ const buildNormalizedMongoKeySignature = ({
  */
 const detectNonTtlOptionDrift = ({
   declared,
-  live
+  live,
+  ignoreHidden = false
 }: {
   declared: MongoCollectionIndexDef;
   live: LiveMongoIndexSpec;
+  ignoreHidden?: boolean;
 }): string | undefined => {
   const opts = declared.options as ExpectedMongoIndexOptions | undefined;
   const declaredKey = declared.key as Record<string, unknown>;
   const liveKey = live.key ?? {};
+
+  if (!ignoreHidden && Boolean(live.hidden)) {
+    return 'live index is hidden';
+  }
 
   const declaredUnique = Boolean(opts?.unique);
   const liveUnique = Boolean(live.unique);
@@ -310,12 +330,14 @@ const detectNonTtlOptionDrift = ({
  */
 const detectCriticalOptionDrift = ({
   declared,
-  live
+  live,
+  ignoreHidden = false
 }: {
   declared: MongoCollectionIndexDef;
   live: LiveMongoIndexSpec;
+  ignoreHidden?: boolean;
 }): string | undefined => {
-  const nonTtlDrift = detectNonTtlOptionDrift({ declared, live });
+  const nonTtlDrift = detectNonTtlOptionDrift({ declared, live, ignoreHidden });
   if (nonTtlDrift !== undefined) {
     return nonTtlDrift;
   }
@@ -473,7 +495,14 @@ const resolveDesiredIndexes = (
   collection: MongoCollectionDefinition<any>
 ): readonly MongoCollectionIndexDef[] => {
   const dynamic = collection.resolveDynamicIndexes?.() ?? [];
-  return [...collection.indexes, ...dynamic];
+  const combined = [...collection.indexes, ...dynamic];
+  if (dynamic.length > 0) {
+    validateMongoCollectionIndexes({
+      collectionName: collection.name,
+      indexes: combined
+    });
+  }
+  return combined;
 };
 
 const sleepMs = (ms: number): Promise<void> =>
@@ -526,12 +555,24 @@ export const syncMongoCollectionIndexes = async ({
   };
 
   for (const collection of targetCollections) {
-    const desiredIndexes = resolveDesiredIndexes(collection);
-    if (desiredIndexes.length === 0) {
+    let desiredIndexes: readonly MongoCollectionIndexDef[];
+    let liveIndexes: LiveMongoIndexSpec[];
+    try {
+      desiredIndexes = resolveDesiredIndexes(collection);
+      if (desiredIndexes.length === 0) {
+        continue;
+      }
+      liveIndexes = await listCollectionIndexesSafe(client, collection.name);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      report.errors.push({ collection: collection.name, indexName: '*', error: message });
+      logger.error('Failed to inspect Mongo collection indexes during startup sync', {
+        collection: collection.name,
+        error
+      });
       continue;
     }
 
-    const liveIndexes = await listCollectionIndexesSafe(client, collection.name);
     const { liveBySignature, liveByName } = indexLiveSpecs(liveIndexes);
     const nativeCollection = db.collection(collection.name);
 
@@ -545,7 +586,7 @@ export const syncMongoCollectionIndexes = async ({
       const sameKeyCandidates = liveBySignature.get(desiredSig) ?? [];
       const sameNameLive = liveByName.get(indexName);
 
-      // 1. 仅当同 key 候选中存在定义完全等价的现网索引时，才视为已满足并跳过创建。
+      // 1. 仅当同 key 候选中存在定义完全等价且非隐藏的现网索引时，才视为已满足并跳过创建。
       const exactMatch = pickPreferredCandidate({
         candidates: sameKeyCandidates,
         preferredName: indexName,
@@ -560,7 +601,7 @@ export const syncMongoCollectionIndexes = async ({
         continue;
       }
 
-      // 2. 允许原地更新 TTL 时，优先匹配仅 expireAfterSeconds 不同的候选索引。
+      // 2. 允许原地更新 TTL 时，优先匹配仅 expireAfterSeconds 不同的非隐藏候选索引。
       if (allowCollModTtl) {
         const ttlCandidate = pickPreferredCandidate({
           candidates: sameKeyCandidates,
@@ -570,21 +611,36 @@ export const syncMongoCollectionIndexes = async ({
         if (ttlCandidate !== undefined) {
           const liveName = ttlCandidate.name ?? indexName;
           const desiredTtl = declared.options!.expireAfterSeconds!;
-          await db.command({
-            collMod: collection.name,
-            index: { name: liveName, expireAfterSeconds: desiredTtl }
-          });
-          ttlCandidate.expireAfterSeconds = desiredTtl;
-          report.ttlUpdated.push({
-            collection: collection.name,
-            indexName: liveName,
-            expireAfterSeconds: desiredTtl
-          });
-          logger.info('Updated Mongo TTL index via collMod', {
-            collection: collection.name,
-            indexName: liveName,
-            expireAfterSeconds: desiredTtl
-          });
+          try {
+            await db.command({
+              collMod: collection.name,
+              index: { name: liveName, expireAfterSeconds: desiredTtl }
+            });
+            ttlCandidate.expireAfterSeconds = desiredTtl;
+            report.ttlUpdated.push({
+              collection: collection.name,
+              indexName: liveName,
+              expireAfterSeconds: desiredTtl
+            });
+            logger.info('Updated Mongo TTL index via collMod', {
+              collection: collection.name,
+              indexName: liveName,
+              expireAfterSeconds: desiredTtl
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            report.errors.push({
+              collection: collection.name,
+              indexName: liveName,
+              error: message
+            });
+            logger.error('Failed to update Mongo TTL index via collMod', {
+              collection: collection.name,
+              indexName: liveName,
+              expireAfterSeconds: desiredTtl,
+              error
+            });
+          }
           continue;
         }
       }
@@ -703,6 +759,7 @@ export const dropManagedMongoIndexIfExists = async ({
   indexName,
   expectedKey,
   expectedOptions,
+  requiredIndexes,
   apply = true
 }: {
   client: Mongoose;
@@ -710,6 +767,8 @@ export const dropManagedMongoIndexIfExists = async ({
   indexName: string;
   expectedKey?: Record<string, unknown>;
   expectedOptions?: ExpectedMongoIndexOptions;
+  /** 可选前置替代索引声明：若旧索引命中删除条件但任一前置替代索引尚未就绪，则拒绝删除并返回 `skipped_prerequisite_not_ready`。 */
+  requiredIndexes?: readonly MongoIndexRequirement[];
   apply?: boolean;
 }): Promise<DropMongoIndexResult> => {
   if (indexName === '_id_') {
@@ -778,12 +837,14 @@ export const dropManagedMongoIndexIfExists = async ({
     return live.key ?? {};
   })();
 
+  // 删除阶段允许清理已被 DBA 先行 hidden 隐藏的旧索引（只要 key 与其余关键选项精确一致）。
   const drift = detectCriticalOptionDrift({
     declared: {
       key: effectiveDeclaredKey as any,
       options: (expectedOptions ?? {}) as any
     },
-    live
+    live,
+    ignoreHidden: true
   });
   if (drift !== undefined) {
     return {
@@ -792,6 +853,26 @@ export const dropManagedMongoIndexIfExists = async ({
       status: 'skipped_mismatch',
       reason: drift
     };
+  }
+
+  // 若声明了前置替代索引，必须在删除（或 dry-run 判定可删）前确认全部替代索引已构建完成且可供查询规划器使用。
+  if (requiredIndexes !== undefined && requiredIndexes.length > 0) {
+    for (const requirement of requiredIndexes) {
+      const ready = await hasMatchingMongoIndex({
+        client,
+        collectionName,
+        key: requirement.key,
+        options: requirement.options
+      });
+      if (!ready) {
+        return {
+          collection: collectionName,
+          indexName,
+          status: 'skipped_prerequisite_not_ready',
+          reason: `required replacement index ${JSON.stringify(requirement.key)} is not ready`
+        };
+      }
+    }
   }
 
   if (!apply) {
@@ -1032,7 +1113,17 @@ const isIndexUsableByQueryPlanner = async (
           .find(buildTextExplainFilter(candidate.key ?? {}))
           .limit(1)
           .explain('queryPlanner')
-      : await collection.find({}).hint(candidate.name).limit(1).explain('queryPlanner');
+      : await (() => {
+          // 对 partial / collation 索引附带对应过滤谓词与 collation，避免空查询 `{}` 被规划器误拒导致误判未就绪。
+          const probeFilter = isRecord(candidate.partialFilterExpression)
+            ? candidate.partialFilterExpression
+            : {};
+          const cursor = collection.find(probeFilter).hint(candidate.name).limit(1);
+          if (isRecord(candidate.collation)) {
+            cursor.collation(candidate.collation as any);
+          }
+          return cursor.explain('queryPlanner');
+        })();
 
     return explainUsesIndex(explainResult, candidate.name);
   } catch (error) {
