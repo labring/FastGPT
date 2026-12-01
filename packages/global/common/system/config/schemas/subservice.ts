@@ -1,5 +1,6 @@
 import z from 'zod';
 import { SANDBOX_IMAGE_REFERENCE_RE } from '../../../../core/ai/sandbox/constants';
+import { OpenSandboxRuntimeSchema } from '../../../../core/ai/sandbox/type';
 import { SANDBOX_VOLUME_NAME_RE } from '../../../../core/ai/sandbox/volume';
 import { isValidHttpUrl, isValidServiceBaseUrl } from '../../../string/url';
 import { nonNegativeInteger, positiveInteger, positiveNumber, textWithDefault } from './primitives';
@@ -78,7 +79,7 @@ const AgentSandboxSubserviceConfigSchema = z.strictObject({
     .strictObject({
       baseUrl: serviceBaseUrl,
       apiKey: textWithDefault(),
-      runtime: z.enum(['docker', 'kubernetes']).default('docker'),
+      runtime: OpenSandboxRuntimeSchema.default('docker'),
       cpuOvercommitFactor: z.number().min(1).default(1),
       memoryOvercommitFactor: z.number().min(1).default(1),
       enableDynamicPvcResize: z.boolean().default(false),

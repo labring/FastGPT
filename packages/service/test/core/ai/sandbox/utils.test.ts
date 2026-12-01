@@ -3,7 +3,9 @@ import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   getSandboxRuntimePaths,
   getSandboxSessionPathSegment,
-  resolveSandboxRuntimePath
+  raceSandboxWithAbortSignal,
+  resolveSandboxRuntimePath,
+  sanitizeSandboxError
 } from '@fastgpt/service/core/ai/sandbox/utils';
 
 describe('sandbox runtime paths', () => {
@@ -76,5 +78,38 @@ describe('sandbox runtime paths', () => {
   it('encodes unusual Chat IDs into one stable path segment', () => {
     expect(getSandboxSessionPathSegment('chat/with spaces')).toBe('chat%2Fwith%20spaces');
     expect(getSandboxSessionPathSegment('.')).toMatch(/^chat-[0-9a-f]{40}$/);
+  });
+
+  it('redacts OpenSandbox API key, IDE Agent token headers, bearer tokens, and explicit secrets', () => {
+    const sanitized = sanitizeSandboxError({
+      error: new Error(
+        'request failed with OPEN-SANDBOX-API-KEY: key-123 x-fastgpt-agent-token=agent-secret Bearer jwt-token secret-val'
+      ),
+      secrets: ['secret-val']
+    });
+    expect(sanitized).not.toContain('key-123');
+    expect(sanitized).not.toContain('agent-secret');
+    expect(sanitized).not.toContain('jwt-token');
+    expect(sanitized).not.toContain('secret-val');
+    expect(sanitized).toContain('OPEN-SANDBOX-API-KEY: ***');
+    expect(sanitized).toContain('x-fastgpt-agent-token: ***');
+    expect(sanitized).toContain('Bearer ***');
+  });
+
+  it('raceSandboxWithAbortSignal absorbs pre-aborted promise rejections without unhandledRejection', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const controller = new AbortController();
+      controller.abort(new Error('already aborted'));
+      await expect(
+        raceSandboxWithAbortSignal(Promise.reject(new Error('late sdk error')), controller.signal)
+      ).rejects.toThrow('already aborted');
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });

@@ -11,7 +11,10 @@ import {
   type SandboxResourceDoc,
   type SandboxUnsetField
 } from '../../infrastructure/instance/repository';
-import { type SandboxInstanceStatusType, type SandboxStableStatusType } from '../../type';
+import type {
+  SandboxInstanceStatusType,
+  SandboxStableStatusType
+} from '@fastgpt/global/core/ai/sandbox/type';
 import {
   expectedOperationByStatus,
   SANDBOX_OPERATION_HEARTBEAT_INTERVAL_MS

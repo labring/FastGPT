@@ -1,3 +1,4 @@
+import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { type AppSchemaType } from '@fastgpt/global/core/app/type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -248,6 +249,32 @@ export const getAppBasicInfoByIds = async ({ teamId, ids }: { teamId: string; id
     avatar: item.avatar ?? undefined
   }));
 };
+
+/**
+ * 按应用 ID 批量查询名称与软删除标记（包含已软删除记录），返回以规范化应用 ID 为键的映射。
+ * 自动过滤非法 ID 并去重，使用主库窄投影读取以避免从库复制延迟误判缺失。
+ */
+export async function getAppNameAndDeletedMap(
+  ids: ReadonlyArray<string | null | undefined>
+): Promise<Map<string, { name: string; deleted: boolean }>> {
+  const uniqueIds = toUniqueEntityIds(ids);
+  if (uniqueIds.length === 0) return new Map();
+
+  const apps = await MongoApp.find(
+    { _id: { $in: uniqueIds } },
+    { _id: 1, name: 1, deleteTime: 1 }
+  ).lean<Array<{ _id: unknown; name?: string; deleteTime?: Date | null }>>();
+
+  return new Map(
+    apps.map((app) => [
+      String(app._id),
+      {
+        name: app.name ?? '',
+        deleted: app.deleteTime !== null && app.deleteTime !== undefined
+      }
+    ])
+  );
+}
 
 const cleanupWorkflowToolSystemToolAssociation = async (appIds: string[]) => {
   if (appIds.length === 0) return;

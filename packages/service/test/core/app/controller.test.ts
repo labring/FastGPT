@@ -1,15 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
-import { deleteAppDataProcessor } from '@fastgpt/service/core/app/controller';
+import {
+  deleteAppDataProcessor,
+  getAppNameAndDeletedMap
+} from '@fastgpt/service/core/app/controller';
 
 const mocks = vi.hoisted(() => ({
   deleteAppSandboxes: vi.fn(),
@@ -183,4 +187,55 @@ describe('deleteAppDataProcessor', () => {
       expect(await MongoChatItemResponse.countDocuments({ appId: sourceId })).toBe(0);
     }
   );
+});
+
+describe('getAppNameAndDeletedMap', () => {
+  const createdAppIds: Types.ObjectId[] = [];
+
+  afterAll(async () => {
+    if (createdAppIds.length > 0) {
+      await MongoApp.deleteMany({ _id: { $in: createdAppIds } });
+    }
+  });
+
+  it('returns an empty map for empty or invalid ids', async () => {
+    expect(await getAppNameAndDeletedMap([])).toEqual(new Map());
+    expect(await getAppNameAndDeletedMap(['invalid-id', '123456789012'])).toEqual(new Map());
+  });
+
+  it('resolves active and soft-deleted apps across teams and ignores missing ids', async () => {
+    const activeApp = await MongoApp.create({
+      name: 'Active App',
+      type: AppTypeEnum.simple,
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId()
+    });
+    const deletedApp = await MongoApp.create({
+      name: 'Soft Deleted App',
+      type: AppTypeEnum.workflow,
+      teamId: new Types.ObjectId(),
+      tmbId: new Types.ObjectId(),
+      deleteTime: new Date('2026-05-01T00:00:00.000Z')
+    });
+    createdAppIds.push(activeApp._id, deletedApp._id);
+
+    const activeId = String(activeApp._id);
+    const deletedId = String(deletedApp._id);
+    const missingId = new Types.ObjectId().toHexString();
+
+    const result = await getAppNameAndDeletedMap([
+      activeId.toUpperCase(),
+      activeId,
+      deletedId,
+      missingId,
+      'not-an-object-id'
+    ]);
+
+    expect(result).toEqual(
+      new Map([
+        [activeId, { name: 'Active App', deleted: false }],
+        [deletedId, { name: 'Soft Deleted App', deleted: true }]
+      ])
+    );
+  });
 });

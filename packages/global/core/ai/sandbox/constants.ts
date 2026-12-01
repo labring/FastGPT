@@ -1,5 +1,5 @@
 import { hashStr } from '../../../common/string/tools';
-import type { ChatSourceTypeEnum } from '../../chat/constants';
+import { ChatSourceTypeEnum } from '../../chat/constants';
 
 // ---- 沙盒运行期路径与端口约定 ----
 export const OPEN_SANDBOX_DEFAULT_HOME_PATH = '/home/sandbox';
@@ -24,6 +24,42 @@ export const SandboxStatusEnum = {
   running: 'running',
   stopped: 'stopped'
 } as const;
+
+export const sandboxInstanceStatusList = [
+  'provisioning',
+  'running',
+  'stopping',
+  'stopped',
+  'archiving',
+  'archived',
+  'restoring',
+  'deleting'
+] as const;
+
+export const sandboxStableStatusList = ['running', 'stopped', 'archived'] as const;
+
+export const sandboxOperationTypeList = [
+  'provision',
+  'stop',
+  'archive',
+  'restore',
+  'delete'
+] as const;
+
+export const sandboxSourceTypeList = [
+  ChatSourceTypeEnum.app,
+  ChatSourceTypeEnum.workflowBuilder,
+  ChatSourceTypeEnum.skillEdit
+] as const;
+
+export const sandboxRemoteStateList = [
+  'UnExist',
+  'Running',
+  'Starting',
+  'Stopped',
+  'Deleting',
+  'Error'
+] as const;
 
 /** 普通 App Chat 中 Sandbox 不可用的产品态原因。 */
 export enum SandboxUnavailableReasonEnum {

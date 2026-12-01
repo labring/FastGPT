@@ -1,3 +1,4 @@
+import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { type UserType } from '@fastgpt/global/support/user/type';
 import { MongoUser } from './schema';
 import { getTmbInfoByTmbId } from './team/controller';
@@ -19,6 +20,23 @@ export async function authUserExist({ userId, username }: { userId?: string; use
     return MongoUser.findOne({ username });
   }
   return null;
+}
+
+/**
+ * 按用户 ID 批量查询用户名，返回以规范化用户 ID 为键的映射。
+ * 自动过滤非法 ID 并去重，使用主库窄投影读取。
+ */
+export async function getUsernameMap(
+  ids: ReadonlyArray<string | null | undefined>
+): Promise<Map<string, string>> {
+  const uniqueIds = toUniqueEntityIds(ids);
+  if (uniqueIds.length === 0) return new Map();
+
+  const users = await MongoUser.find({ _id: { $in: uniqueIds } }, { _id: 1, username: 1 }).lean<
+    Array<{ _id: unknown; username?: string }>
+  >();
+
+  return new Map(users.map((user) => [String(user._id), user.username ?? '']));
 }
 
 /**

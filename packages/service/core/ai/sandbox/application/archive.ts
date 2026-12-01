@@ -13,8 +13,14 @@ import {
   RedisLeaseUnavailableError,
   type RedisLeaseContext
 } from '@fastgpt/dal/redis/caches';
+import { sandboxArchiveRunCache } from '@fastgpt/dal/redis/caches/sandboxArchiveRun';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { GIB_BYTES, MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
+import type { SandboxArchiveRun } from '@fastgpt/global/core/ai/sandbox/type';
+import type {
+  AgentSandboxOpsArchiveBody,
+  AgentSandboxOpsArchiveResponse
+} from '@fastgpt/global/openapi/admin/ops/agentSandbox';
 import { extractToSandboxDirectory, packSandboxDirectory } from './ideAgent';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
@@ -24,6 +30,7 @@ import {
 } from '../../../../common/s3/sources/sandbox';
 import {
   getAgentSandboxCommonConfig,
+  getAgentSandboxSecrets,
   getAgentSandboxStorageSizeGi,
   getInitialSandboxVolumeStorageSize,
   isAgentSandboxDynamicPvcResizeEnabled
@@ -37,7 +44,8 @@ import {
 } from '../constants';
 import { runWithSandboxPvcMaxCapacityRetry } from './pvcResize/service';
 import {
-  createSandboxResourcesToArchiveCursor,
+  countSandboxArchiveCandidates,
+  findSandboxArchiveCandidates,
   findSandboxInstanceBySandboxId,
   type SandboxResourceDoc
 } from '../infrastructure/instance/repository';
@@ -55,11 +63,13 @@ import {
   getSessionVolumeClaimName,
   getSessionVolumeConfig
 } from '../infrastructure/volume/service';
-import type {
-  SandboxArchiveInfoType,
-  SandboxInstanceSchemaType,
-  SandboxStorageType
+import {
+  SANDBOX_PROVIDER,
+  type SandboxArchiveInfoType,
+  type SandboxInstanceSchemaType,
+  type SandboxStorageType
 } from '../type';
+import { sanitizeSandboxError } from '../utils';
 import { withSandboxLease } from './lease';
 import { SandboxOperationConflictError } from './lifecycle/error';
 import { runSandboxLifecycleOperation, type SandboxLifecycleDefinition } from './lifecycle/runner';
@@ -70,6 +80,12 @@ import type { OwnedSandboxResource } from './runtime/type';
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 const archiveSweepLeaseCache = new LeaseCache();
 const SANDBOX_ARCHIVE_SWEEP_LEASE_KEY = 'agent-sandbox:archive-sweep';
+const SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE = 20;
+const SANDBOX_ARCHIVE_RUN_RUNNING_TTL_MS = 60_000;
+const SANDBOX_ARCHIVE_RUN_KEEPALIVE_INTERVAL_MS = 15_000;
+const SANDBOX_ARCHIVE_RUN_FINISHED_TTL_MS = 60 * 60 * 1000;
+
+type ArchiveCandidateSnapshot = Pick<SandboxResourceDoc, 'status' | 'lastActiveAt'>;
 
 type SandboxArchiveSingleResult =
   | { status: 'success'; resource: SandboxResourceDoc }
@@ -202,20 +218,25 @@ async function restoreWorkspaceArchive(params: {
 export async function archiveSandboxResourceWithinLease(params: {
   resource: SandboxResourceDoc;
   lease: RedisLeaseContext;
-  inactiveBefore?: Date;
+  expected?: ArchiveCandidateSnapshot;
   now?: Date;
 }): Promise<SandboxArchiveSingleResult> {
-  const { lease } = params;
+  const { lease, expected } = params;
   const current = params.resource;
+  // 带派发/扫盘快照约束时优先校验候选资格，避免他人提前归档被误计为本轮成功或放行已状态漂移的实例。
+  if (expected) {
+    if (current.status === SandboxInstanceStatusEnum.archived) {
+      return { status: 'skipped', reason: 'Sandbox is already archived' };
+    }
+    if (
+      current.status !== expected.status ||
+      new Date(current.lastActiveAt).getTime() !== new Date(expected.lastActiveAt).getTime()
+    ) {
+      return { status: 'skipped', reason: 'Resource became active or changed state' };
+    }
+  }
   if (current.status === SandboxInstanceStatusEnum.archived) {
     return { status: 'success', resource: current };
-  }
-  if (
-    params.inactiveBefore &&
-    (current.status !== SandboxInstanceStatusEnum.stopped ||
-      current.lastActiveAt >= params.inactiveBefore)
-  ) {
-    return { status: 'skipped', reason: 'Resource became active or changed state' };
   }
   if (
     current.status !== SandboxInstanceStatusEnum.running &&
@@ -309,7 +330,7 @@ export async function archiveSandboxResourceWithinLease(params: {
       resource: current,
       lease,
       definition,
-      claim: { type: 'claim', matchLastActiveAt: Boolean(params.inactiveBefore) }
+      claim: { type: 'claim', matchLastActiveAt: Boolean(expected) }
     });
 
     try {
@@ -354,79 +375,111 @@ export async function archiveSandboxResourceWithinLease(params: {
 
 /** 公开入口取得锁后重读；锁内编排直接消费当前快照，避免重复查询。 */
 async function readAndArchiveSandbox(params: {
-  resource: SandboxResourceDoc;
+  sandboxId: string;
   lease: RedisLeaseContext;
-  inactiveBefore?: Date;
+  expected?: ArchiveCandidateSnapshot;
   now?: Date;
 }): Promise<SandboxArchiveSingleResult> {
-  const resource = await findSandboxInstanceBySandboxId({ sandboxId: params.resource.sandboxId });
+  const resource = await findSandboxInstanceBySandboxId({ sandboxId: params.sandboxId });
   if (!resource) {
     return { status: 'skipped', reason: 'Sandbox record no longer exists' };
   }
-  return archiveSandboxResourceWithinLease({ ...params, resource });
+  return archiveSandboxResourceWithinLease({
+    resource,
+    lease: params.lease,
+    expected: params.expected,
+    now: params.now
+  });
 }
 
-/** 归档单个 sandbox：传入 `inactiveBefore` 时仅处理超过非活跃窗口的 stopped 记录，省略时立即执行/接管。 */
-export async function archiveSandboxResource(
-  resource: SandboxResourceDoc,
-  inactiveBefore?: Date
-): Promise<SandboxArchiveSingleResult> {
+/** 持非阻塞单实例租约重读并归档单个 sandbox，供直接触发、定时扫盘与批量派发共用。 */
+async function archiveSingleSandbox(params: {
+  sandboxId: string;
+  expected?: ArchiveCandidateSnapshot;
+}): Promise<SandboxArchiveSingleResult> {
+  const { sandboxId, expected } = params;
   try {
     return await withSandboxLease({
-      sandboxId: resource.sandboxId,
-      label: `archive-sandbox${inactiveBefore ? '' : '-now'}:${resource.sandboxId}`,
+      sandboxId,
+      label: `archive-sandbox${expected ? '' : '-now'}:${sandboxId}`,
       waitTimeoutMs: 0,
-      fn: (lease) => readAndArchiveSandbox({ resource, lease, inactiveBefore })
+      fn: (lease) =>
+        readAndArchiveSandbox({
+          sandboxId,
+          lease,
+          expected
+        })
     });
   } catch (error) {
     if (error instanceof RedisLeaseUnavailableError) {
       return {
         status: 'skipped',
-        reason: inactiveBefore ? 'Sandbox lease is held by foreground' : 'Sandbox lease is held'
+        reason: expected ? 'Sandbox lease is held by foreground' : 'Sandbox lease is held'
       };
     }
     throw error;
   }
 }
 
-/** 流式归档全部 inactive 候选，受 `SANDBOX_ARCHIVE_CONCURRENCY` 限制防止风暴；派发前同步校验扫盘租约，失租立即停止。 */
-async function archiveSandboxResources(inactiveBefore: Date, sweepLease: RedisLeaseContext) {
-  const cursor = createSandboxResourcesToArchiveCursor(inactiveBefore);
-  let batch: SandboxResourceDoc[] = [];
+/** 持非阻塞单实例租约立即归档单个 sandbox（既有上游导出，供沙盒集成测试调用）。 */
+export async function archiveSandboxResource(
+  resource: SandboxResourceDoc
+): Promise<SandboxArchiveSingleResult> {
+  return archiveSingleSandbox({ sandboxId: resource.sandboxId });
+}
 
-  const archiveBatch = async (resources: SandboxResourceDoc[]) => {
-    if (resources.length === 0) return;
+/**
+ * 按 `(lastActiveAt, _id)` 无状态 keyset 分批扫描并冷归档候选，受 `SANDBOX_ARCHIVE_CONCURRENCY` 限制防止风暴；
+ * 每次翻页与派发前同步校验扫盘租约，失租立即停止，并彻底规避 Mongo 长游标 10 分钟空闲超时。
+ */
+async function archiveSandboxCandidates(params: {
+  statuses: readonly ('running' | 'stopped')[];
+  sweepLease: RedisLeaseContext;
+  inactiveBefore?: Date;
+  activeAtOrBefore?: Date;
+  onResult?: (result: SandboxArchiveSingleResult) => void;
+}) {
+  const { statuses, sweepLease, inactiveBefore, activeAtOrBefore, onResult } = params;
+  let after: { lastActiveAt: Date; _id: unknown } | undefined;
+
+  while (true) {
     // 同步校验截止时间，避免到期定时器尚未触发时仍凭未 abort 的 signal 派发新批次。
     sweepLease.assertValid();
+    const candidates = await findSandboxArchiveCandidates({
+      statuses,
+      inactiveBefore,
+      activeAtOrBefore,
+      after,
+      limit: SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE
+    });
+    if (candidates.length === 0) return;
+
+    const last = candidates[candidates.length - 1];
+    after = { lastActiveAt: last.lastActiveAt, _id: last._id };
+
     await batchRun(
-      resources,
-      async (resource) => {
+      candidates,
+      async (candidate) => {
         sweepLease.assertValid();
-        await archiveSandboxResource(resource, inactiveBefore).catch((error) => {
+        const result = await archiveSingleSandbox({
+          sandboxId: candidate.sandboxId,
+          expected: { status: candidate.status, lastActiveAt: candidate.lastActiveAt }
+        }).catch((error): SandboxArchiveSingleResult => {
           logger.error('Failed to execute sandbox archive task', {
-            sandboxId: resource.sandboxId,
-            provider: resource.provider,
+            sandboxId: candidate.sandboxId,
+            provider: SANDBOX_PROVIDER,
             error
           });
+          return { status: 'failed', error: getErrText(error) };
         });
+        onResult?.(result);
       },
       SANDBOX_ARCHIVE_CONCURRENCY
     );
-  };
 
-  try {
-    for await (const resource of cursor) {
-      sweepLease.assertValid();
-      batch.push(resource);
-      if (batch.length >= SANDBOX_ARCHIVE_CONCURRENCY) {
-        await archiveBatch(batch);
-        batch = [];
-        sweepLease.assertValid();
-      }
+    if (candidates.length < SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE) {
+      return;
     }
-    await archiveBatch(batch);
-  } finally {
-    await cursor.close().catch(() => undefined);
   }
 }
 
@@ -446,10 +499,12 @@ export async function archiveInactiveSandboxes(now = new Date()) {
       renewIntervalMs: SANDBOX_LEASE_RENEW_INTERVAL_MS,
       fn: async (sweepLease) => {
         entered = true;
-        await archiveSandboxResources(
-          subDays(now, getAgentSandboxCommonConfig().archiveInactiveDays),
-          sweepLease
-        );
+        const inactiveBefore = subDays(now, getAgentSandboxCommonConfig().archiveInactiveDays);
+        await archiveSandboxCandidates({
+          statuses: [SandboxInstanceStatusEnum.stopped],
+          sweepLease,
+          inactiveBefore
+        });
       }
     });
   } catch (error) {
@@ -460,6 +515,260 @@ export async function archiveInactiveSandboxes(now = new Date()) {
     }
     throw error;
   }
+}
+
+/** 单写者归档运行记录追踪器：串行化进度写入与 15s TTL 续期，每次写入前校验租约仍有效，终态保留 1h。 */
+function createArchiveRunTracker(params: {
+  runId: string;
+  matchedCount: number;
+  lease: RedisLeaseContext;
+}) {
+  const state: SandboxArchiveRun = {
+    runId: params.runId,
+    matchedCount: params.matchedCount,
+    succeeded: 0,
+    skipped: 0,
+    failed: 0,
+    finished: false
+  };
+
+  let writeChain: Promise<void> = Promise.resolve();
+  let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
+
+  const snapshot = (): SandboxArchiveRun => ({
+    runId: state.runId,
+    matchedCount: state.matchedCount,
+    succeeded: state.succeeded,
+    skipped: state.skipped,
+    failed: state.failed,
+    ...(state.interrupted ? { interrupted: true } : {}),
+    ...(state.reason ? { reason: state.reason } : {}),
+    finished: state.finished
+  });
+
+  const persist = (): Promise<void> => {
+    const next = writeChain.then(async () => {
+      params.lease.assertValid();
+      const ttlMs = state.finished
+        ? SANDBOX_ARCHIVE_RUN_FINISHED_TTL_MS
+        : SANDBOX_ARCHIVE_RUN_RUNNING_TTL_MS;
+      await sandboxArchiveRunCache.save({ run: snapshot(), ttlMs });
+    });
+    writeChain = next.catch((error) => {
+      logger.warn('Failed to persist sandbox archive run state', {
+        runId: state.runId,
+        finished: state.finished,
+        error
+      });
+    });
+    return next;
+  };
+
+  return {
+    async start(): Promise<SandboxArchiveRun> {
+      await persist();
+      keepaliveTimer = setInterval(() => {
+        if (state.finished || params.lease.signal.aborted) return;
+        void persist().catch(() => undefined);
+      }, SANDBOX_ARCHIVE_RUN_KEEPALIVE_INTERVAL_MS);
+      keepaliveTimer.unref?.();
+      return snapshot();
+    },
+    record(result: SandboxArchiveSingleResult) {
+      if (result.status === 'success') {
+        state.succeeded += 1;
+      } else if (result.status === 'skipped') {
+        state.skipped += 1;
+        // 已有失败或任务中断原因时优先保留，避免被后续 skip 原因覆盖。
+        if (state.failed === 0 && !state.interrupted && result.reason) {
+          state.reason = sanitizeSandboxError({
+            error: result.reason,
+            secrets: getAgentSandboxSecrets()
+          });
+        }
+      } else {
+        state.failed += 1;
+        state.reason = sanitizeSandboxError({
+          error: result.error,
+          secrets: getAgentSandboxSecrets()
+        });
+      }
+      state.matchedCount = Math.max(
+        state.matchedCount,
+        state.succeeded + state.skipped + state.failed
+      );
+      void persist().catch(() => undefined);
+    },
+    recordRunFailure(error: unknown) {
+      // 扫盘分页、租约失效等任务级异常单独标记 interrupted，不计入逐实例 failed。
+      state.interrupted = true;
+      state.reason = sanitizeSandboxError({
+        error,
+        secrets: getAgentSandboxSecrets()
+      });
+    },
+    async finish() {
+      if (keepaliveTimer !== undefined) {
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = undefined;
+      }
+      state.finished = true;
+      await persist().catch(() => undefined);
+    }
+  };
+}
+
+/**
+ * 统一的租约内异步归档派发器（单实例与批量共用）：
+ * - 响应 Promise 严格只结算一次：锁内完成决策后立即返回 `dispatched` / `empty`，锁前冲突返回 `busy`，其余锁前异常透传拒绝；
+ * - 锁内派发后执行异常统一记录到 run 快照并在 `finally` 中收敛为 `finished: true`。
+ */
+async function dispatchAfterLeaseEntry(params: {
+  acquireLease: (fn: (lease: RedisLeaseContext) => Promise<void>) => Promise<void>;
+  prepare: (lease: RedisLeaseContext) => Promise<
+    | { outcome: 'empty' }
+    | {
+        outcome: 'dispatched';
+        matchedCount: number;
+        execute: (record: (result: SandboxArchiveSingleResult) => void) => Promise<void>;
+      }
+  >;
+  logContext: Record<string, unknown>;
+}): Promise<AgentSandboxOpsArchiveResponse> {
+  let settled = false;
+  let resolveResponse!: (res: AgentSandboxOpsArchiveResponse) => void;
+  let rejectResponse!: (error: unknown) => void;
+  const responsePromise = new Promise<AgentSandboxOpsArchiveResponse>((resolve, reject) => {
+    resolveResponse = (res) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+    rejectResponse = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+  });
+
+  const backgroundTask = params
+    .acquireLease(async (lease) => {
+      const decision = await params.prepare(lease);
+      if (decision.outcome === 'empty') {
+        resolveResponse({ outcome: 'empty' });
+        return;
+      }
+
+      const tracker = createArchiveRunTracker({
+        runId: randomUUID(),
+        matchedCount: decision.matchedCount,
+        lease
+      });
+      const initialRun = await tracker.start();
+      resolveResponse({ outcome: 'dispatched', run: initialRun });
+
+      try {
+        await decision.execute((result) => tracker.record(result));
+      } catch (error) {
+        logger.error('Admin archive background execution failed', {
+          ...params.logContext,
+          runId: initialRun.runId,
+          error
+        });
+        tracker.recordRunFailure(error);
+      } finally {
+        await tracker.finish();
+      }
+    })
+    .catch((error) => {
+      if (!settled) {
+        if (error instanceof RedisLeaseUnavailableError) {
+          resolveResponse({ outcome: 'busy' });
+          return;
+        }
+        rejectResponse(error);
+        return;
+      }
+      logger.error('Admin archive background lease task failed', {
+        ...params.logContext,
+        error
+      });
+    });
+  void backgroundTask;
+
+  return responsePromise;
+}
+
+/**
+ * 管理员冷归档统一异步派发入口（支持单实例与批量范围）：
+ * - 单实例：抢占非阻塞单实例租约后立即返回 `dispatched`（`matchedCount: 1`），后台重读并执行归档状态机；
+ * - 批量：抢占与 cron 共享的全局归档扫盘租约，按派发时刻 `cutoff` 统计初始匹配数并直接复用无状态 keyset 扫盘
+ *   （`lastActiveAt <= cutoff`），保持 O(20) 常量内存、无人工条数上限、无 Redis 目标快照生命周期风险，且派发后新建/活跃实例不会被卷入。
+ */
+export async function dispatchSandboxArchive(
+  params: AgentSandboxOpsArchiveBody
+): Promise<AgentSandboxOpsArchiveResponse> {
+  if (params.scope === 'instance') {
+    const { sandboxId } = params;
+    logger.info('Dispatching admin ops instance sandbox archive', { sandboxId });
+    return dispatchAfterLeaseEntry({
+      logContext: { scope: 'instance', sandboxId },
+      acquireLease: (fn) =>
+        withSandboxLease({
+          sandboxId,
+          label: `archive-sandbox-now:${sandboxId}`,
+          waitTimeoutMs: 0,
+          fn
+        }),
+      prepare: async (lease) => ({
+        outcome: 'dispatched',
+        matchedCount: 1,
+        execute: async (record) => {
+          record(await readAndArchiveSandbox({ sandboxId, lease }));
+        }
+      })
+    });
+  }
+
+  const targetStatuses: readonly ('running' | 'stopped')[] = params.includeRunning
+    ? [SandboxInstanceStatusEnum.stopped, SandboxInstanceStatusEnum.running]
+    : [SandboxInstanceStatusEnum.stopped];
+  logger.info('Dispatching admin ops batch sandbox archive', {
+    includeRunning: params.includeRunning
+  });
+  return dispatchAfterLeaseEntry({
+    logContext: { scope: 'batch', includeRunning: params.includeRunning },
+    acquireLease: (fn) =>
+      archiveSweepLeaseCache.withLease({
+        key: SANDBOX_ARCHIVE_SWEEP_LEASE_KEY,
+        label: 'admin-batch-archive-sandboxes',
+        ttlMs: SANDBOX_LEASE_TTL_MS,
+        renewIntervalMs: SANDBOX_LEASE_RENEW_INTERVAL_MS,
+        fn
+      }),
+    prepare: async (sweepLease) => {
+      sweepLease.assertValid();
+      const cutoff = new Date();
+      const matchedCount = await countSandboxArchiveCandidates({
+        statuses: targetStatuses,
+        activeAtOrBefore: cutoff
+      });
+      if (matchedCount === 0) {
+        return { outcome: 'empty' };
+      }
+      return {
+        outcome: 'dispatched',
+        matchedCount,
+        execute: (record) =>
+          archiveSandboxCandidates({
+            statuses: targetStatuses,
+            sweepLease,
+            activeAtOrBefore: cutoff,
+            onResult: record
+          })
+      };
+    }
+  });
 }
 
 /**

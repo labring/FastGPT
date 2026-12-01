@@ -1,17 +1,17 @@
 import { Readable } from 'node:stream';
 import { Agent } from 'undici';
-import z from 'zod';
 import { isRedisLeaseError } from '@fastgpt/dal/redis/caches';
 import {
   OPEN_SANDBOX_CONTAINER_RUNTIME_DIR,
   SANDBOX_IDE_AGENT_HTTP_PORT
 } from '@fastgpt/global/core/ai/sandbox/constants';
 import {
-  delayWithSignal,
-  getAbortError,
-  throwIfAborted
-} from '@fastgpt/global/common/system/utils';
-import { raceWithAbortSignal } from '../../../../common/system/abort';
+  SandboxDiskUsageSnapshotSchema,
+  SandboxFilesystemUsageSchema,
+  type SandboxDiskUsageSnapshot,
+  type SandboxFilesystemUsage
+} from '@fastgpt/global/core/ai/sandbox/type';
+import { delayWithSignal, throwIfAborted } from '@fastgpt/global/common/system/utils';
 import { SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS } from '../constants';
 import {
   hasMatchingErrorInCauseChain,
@@ -20,7 +20,7 @@ import {
 } from '../infrastructure/opensandbox/errors';
 import type { OpenSandboxClient } from '../infrastructure/opensandbox/opensandbox';
 import { getSandboxStaticRuntimePaths } from '../infrastructure/opensandbox/runtimeProfile';
-import { withTimeoutSignal } from '../utils';
+import { raceSandboxWithAbortSignal, withTimeoutSignal } from '../utils';
 
 /** `fastgpt-ide-agent` 1318 WebSocket 与 1319 HTTP 监听共同校验的认证请求头。 */
 const IDE_AGENT_TOKEN_HEADER = 'x-fastgpt-agent-token';
@@ -51,14 +51,6 @@ export function invalidateIdeAgentPasswordCache(sandboxId?: string): void {
   }
   passwordCache.clear();
 }
-
-/** SDK 1.3.0 `getEndpoint`/`readFiles` 不接受 AbortSignal，竞态外层信号以让 3s 探针与取消按时生效。 */
-const raceIdeAgentSdkCall = async <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
-  if (!signal) return promise;
-  const raced = await raceWithAbortSignal(promise, signal);
-  if (raced.aborted) throw getAbortError(signal);
-  return raced.value;
-};
 
 /**
  * 从运行中容器临时层读取 `/var/lib/fastgpt-runtime/.fastgpt-ide-agent-password`；容器刚启动时文件可能尚未落盘，做有限次退避重试。
@@ -95,10 +87,11 @@ async function readIdeAgentPassword(params: {
     }
     throwIfAborted(params.signal);
 
-    const [result] = await raceIdeAgentSdkCall(
+    const [result] = await raceSandboxWithAbortSignal(
       params.sandbox.readFiles([IDE_AGENT_PASSWORD_FILE_PATH]),
       params.signal
     );
+    throwIfAborted(params.signal);
     if (result && !result.error) {
       const password = Buffer.from(result.content).toString('utf8').trim();
       if (password) {
@@ -146,16 +139,18 @@ export async function getAuthenticatedIdeAgentEndpoint(params: {
   passwordMaxAttempts?: number;
   signal?: AbortSignal;
 }): Promise<IdeAgentEndpoint> {
-  throwIfAborted(params.signal);
+  const { signal } = params;
+  throwIfAborted(signal);
   const [endpoint, password] = await Promise.all([
-    raceIdeAgentSdkCall(params.sandbox.getEndpoint(params.port), params.signal),
+    raceSandboxWithAbortSignal(params.sandbox.getEndpoint(params.port), signal),
     readIdeAgentPassword({
       sandbox: params.sandbox,
       forceRefresh: params.forceRefreshPassword,
       maxAttempts: params.passwordMaxAttempts,
-      signal: params.signal
+      signal
     })
   ]);
+  throwIfAborted(signal);
 
   return {
     ...endpoint,
@@ -177,19 +172,6 @@ type IdeAgentHttpRoute =
   | '/disk-usage'
   | '/disk-usage?refresh=1'
   | '/filesystem-usage';
-
-const IdeAgentFilesystemUsageSchema = z.object({
-  totalBytes: z.number().nonnegative(),
-  availableBytes: z.number().nonnegative(),
-  usedBytes: z.number().nonnegative()
-});
-export type SandboxFilesystemUsage = z.infer<typeof IdeAgentFilesystemUsageSchema>;
-
-const IdeAgentDiskUsageResponseSchema = z.object({
-  usedBytes: z.number().nonnegative(),
-  limitBytes: z.number().nonnegative().nullable().optional()
-});
-type SandboxDiskUsageSnapshot = z.infer<typeof IdeAgentDiskUsageResponseSchema>;
 
 type RequestInitWithDuplex = RequestInit & { duplex?: 'half'; dispatcher?: Agent };
 
@@ -346,6 +328,7 @@ async function fetchIdeAgentRoute(params: {
       response = await requestOnce(false);
       if (response.status === 401) {
         await response.body?.cancel().catch(() => undefined);
+        throwIfAborted(signal);
         invalidateIdeAgentPasswordCache(params.sandbox.id);
         response = await requestOnce(true);
       }
@@ -461,7 +444,7 @@ export async function getSandboxDiskUsage(params: {
     maxAttempts: 1,
     signal: withTimeoutSignal(params.signal, IDE_AGENT_DISK_USAGE_TIMEOUT_MS)
   });
-  return IdeAgentDiskUsageResponseSchema.parse(await response.json());
+  return SandboxDiskUsageSnapshotSchema.parse(await response.json());
 }
 
 /**
@@ -483,5 +466,5 @@ export async function getSandboxFilesystemUsage(
     signal: withTimeoutSignal(options?.signal, IDE_AGENT_DISK_USAGE_TIMEOUT_MS)
   });
   if (response.status === 404) return null;
-  return IdeAgentFilesystemUsageSchema.parse(await response.json());
+  return SandboxFilesystemUsageSchema.parse(await response.json());
 }

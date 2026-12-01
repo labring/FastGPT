@@ -32,6 +32,13 @@ export const getAgentSandboxCommonConfig = () => getInstanceAgentSandboxConfig()
 /** OpenSandbox 连接配置。 */
 export const getAgentSandboxOpenSandboxConfig = () => getInstanceAgentSandboxConfig().opensandbox;
 
+/** 汇总需在运维日志与错误文案中脱敏的沙盒域凭据列表。 */
+export const getAgentSandboxSecrets = (): ReadonlyArray<string | undefined> => {
+  const opensandbox = getAgentSandboxOpenSandboxConfig();
+  const proxy = getAgentSandboxProxyConfig();
+  return [opensandbox.apiKey, opensandbox.volumeManagerToken, proxy.secret];
+};
+
 /** 判断当前实例配置是否已启用 Agent Sandbox 且 OpenSandbox 控制面连接信息完整。 */
 export const isAgentSandboxOpenSandboxConfigured = (): boolean => {
   if (!isAgentSandboxEnabled()) return false;

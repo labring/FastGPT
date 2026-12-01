@@ -29,7 +29,12 @@ import {
   getAbortError,
   throwIfAborted
 } from '@fastgpt/global/common/system/utils';
-import type { ExecuteResult } from '@fastgpt/global/core/ai/sandbox/type';
+import {
+  SandboxMetricsSchema,
+  type ExecuteResult,
+  type SandboxMetrics,
+  type SandboxRemoteState
+} from '@fastgpt/global/core/ai/sandbox/type';
 import type { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import {
@@ -59,6 +64,7 @@ import {
   assertLegacyCompatibleSessionSandboxOwner,
   listLegacyCompatibleSandboxesBySessionId
 } from '../../legacy';
+import { raceSandboxWithAbortSignal } from '../../utils';
 import type {
   ContentReplaceResult,
   DirectoryEntry,
@@ -71,8 +77,7 @@ import type {
   OpenSandboxConnectionConfig,
   ResourceLimits,
   SandboxCreateSpec,
-  SandboxInfo,
-  SandboxState
+  SandboxInfo
 } from './type';
 import {
   BoundedOutputBuffer,
@@ -97,7 +102,7 @@ const WRITE_FILES_CONCURRENCY = 8;
 const logger = getLogger(LogCategories.MODULE.AI.SANDBOX);
 
 /** OpenSandbox 1.3.0 生命周期状态到 FastGPT 内部状态的映射（未列出状态统一归为 `'Error'`）。 */
-const STATE_MAP: Record<string, SandboxState> = {
+const STATE_MAP: Record<string, SandboxRemoteState> = {
   running: 'Running',
   pending: 'Starting',
   allocated: 'Starting',
@@ -234,7 +239,7 @@ export class OpenSandboxClient {
   }
 
   private mapStatus(status: { state: string; reason?: string; message?: string }): {
-    state: SandboxState;
+    state: SandboxRemoteState;
     reason?: string;
     message?: string;
   } {
@@ -346,14 +351,18 @@ export class OpenSandboxClient {
     const items: SdkSandboxInfo[] = [];
     for (let page = 1; ; page++) {
       throwIfAborted(signal);
-      const res = await manager.listSandboxInfos({
-        metadata: {
-          app: 'fastgpt',
-          sessionId: this.connectionConfig.sessionId
-        },
-        pageSize: 100,
-        page
-      });
+      const res = await raceSandboxWithAbortSignal(
+        manager.listSandboxInfos({
+          metadata: {
+            app: 'fastgpt',
+            sessionId: this.connectionConfig.sessionId
+          },
+          pageSize: 100,
+          page
+        }),
+        signal
+      );
+      throwIfAborted(signal);
       for (const item of res.items) {
         this.assertOwner(item);
         if (isActive(item)) {
@@ -372,14 +381,14 @@ export class OpenSandboxClient {
     allowLegacyUnlabeled
   }: {
     sandboxId: SandboxId;
-    expected: SandboxState[];
+    expected: SandboxRemoteState[];
     readInfo: () => Promise<SdkSandboxInfo | undefined>;
     signal?: AbortSignal;
     allowLegacyUnlabeled?: boolean;
   }): Promise<SdkSandboxInfo | undefined> {
     const start = Date.now();
     const waitingForRemoval = expected.includes('UnExist');
-    let state: SandboxState = 'UnExist';
+    let state: SandboxRemoteState = 'UnExist';
     while (Date.now() - start < DEFAULT_LIFECYCLE_TIMEOUT_MS) {
       throwIfAborted(signal);
       const info = await readInfo().catch((err) =>
@@ -472,7 +481,10 @@ export class OpenSandboxClient {
   async connectRunning(options?: {
     verifyHealth?: boolean;
     remoteSandboxId?: SandboxId;
+    signal?: AbortSignal;
   }): Promise<void> {
+    const signal = options?.signal;
+    throwIfAborted(signal);
     const verifyHealth = options?.verifyHealth === true;
     if (options?.remoteSandboxId) {
       this.remoteSandboxId = options.remoteSandboxId;
@@ -495,10 +507,12 @@ export class OpenSandboxClient {
         try {
           await this.connect(this.remoteSandboxId, {
             skipOwnerCheck: true,
-            skipHealthCheck: true
+            skipHealthCheck: true,
+            signal
           });
           return;
         } catch (error) {
+          if (signal?.aborted) throw getAbortError(signal);
           if (error instanceof SandboxNotFoundError) {
             this.remoteSandboxId = undefined;
           }
@@ -508,6 +522,7 @@ export class OpenSandboxClient {
     }
 
     const checkAndBind = async (info?: SdkSandboxInfo) => {
+      throwIfAborted(signal);
       if (!info) {
         throw new SandboxNotFoundError(
           `Sandbox session ${this.connectionConfig.sessionId} does not exist`
@@ -523,14 +538,18 @@ export class OpenSandboxClient {
         });
       }
       if (this.boundSandbox?.id !== info.id) {
-        await this.connect(info.id, { verifiedInfo: info });
+        await this.connect(info.id, { verifiedInfo: info, signal });
         return;
       }
       if (!(this.createConfig?.skipHealthCheck ?? false)) {
         let healthy: boolean;
         try {
-          healthy = await this.checkWorkspaceReady(this.boundSandbox);
+          healthy = await raceSandboxWithAbortSignal(
+            this.checkWorkspaceReady(this.boundSandbox),
+            signal
+          );
         } catch (error) {
+          if (signal?.aborted) throw getAbortError(signal);
           if (isSandboxContainerNotFoundApiError(error)) {
             await this.releaseSandbox();
             this.remoteSandboxId = undefined;
@@ -553,17 +572,20 @@ export class OpenSandboxClient {
 
     try {
       if (this.boundSandbox) {
-        const boundInfo = await this.getBoundInfoOrRelease();
+        const boundInfo = await this.getBoundInfoOrRelease(signal);
         if (boundInfo) {
           return await checkAndBind(boundInfo);
         }
       }
 
       await this.withManager(async (manager) => {
-        const directInfo = await this.getDirectTargetInfo(manager);
+        const directInfo = await this.getDirectTargetInfo(manager, signal);
         await checkAndBind(directInfo);
       });
     } catch (error) {
+      if (signal?.aborted) {
+        throw getAbortError(signal);
+      }
       throw this.translateConnectError({
         sandboxId: this.remoteSandboxId ?? this.connectionConfig.sessionId,
         error
@@ -572,11 +594,13 @@ export class OpenSandboxClient {
   }
 
   /** 读取当前已绑定实例信息；若远端已不存在则清理本地绑定并回退。 */
-  private async getBoundInfoOrRelease(): Promise<SdkSandboxInfo | undefined> {
+  private async getBoundInfoOrRelease(signal?: AbortSignal): Promise<SdkSandboxInfo | undefined> {
     if (!this.boundSandbox) return undefined;
+    throwIfAborted(signal);
     try {
-      return await this.boundSandbox.getInfo();
+      return await raceSandboxWithAbortSignal(this.boundSandbox.getInfo(), signal);
     } catch (err) {
+      if (signal?.aborted) throw getAbortError(signal);
       if (!isSandboxContainerNotFoundApiError(err)) throw err;
       await this.releaseSandbox();
       this.remoteSandboxId = undefined;
@@ -585,11 +609,16 @@ export class OpenSandboxClient {
   }
 
   /** 按 remoteSandboxId 直接查询实例；若已 404 则清除失效引用。 */
-  private async getDirectTargetInfo(manager: SandboxManager): Promise<SdkSandboxInfo | undefined> {
+  private async getDirectTargetInfo(
+    manager: SandboxManager,
+    signal?: AbortSignal
+  ): Promise<SdkSandboxInfo | undefined> {
     if (!this.remoteSandboxId) return undefined;
+    throwIfAborted(signal);
     try {
-      return await manager.getSandboxInfo(this.remoteSandboxId);
+      return await raceSandboxWithAbortSignal(manager.getSandboxInfo(this.remoteSandboxId), signal);
     } catch (err) {
+      if (signal?.aborted) throw getAbortError(signal);
       if (!isSandboxContainerNotFoundApiError(err)) throw err;
       this.remoteSandboxId = undefined;
       return undefined;
@@ -873,25 +902,32 @@ export class OpenSandboxClient {
     };
 
     try {
-      throwIfAborted(options?.signal);
+      const signal = options?.signal;
+      throwIfAborted(signal);
       if (!options?.verifiedInfo && !options?.skipOwnerCheck) {
-        const info = await this.withManager((manager) => manager.getSandboxInfo(sandboxId));
-        throwIfAborted(options?.signal);
+        const info = await this.withManager((manager) =>
+          raceSandboxWithAbortSignal(manager.getSandboxInfo(sandboxId), signal)
+        );
+        throwIfAborted(signal);
         this.assertOwner(info);
       }
-      await this.bind(
-        await Sandbox.connect({
-          sandboxId,
-          ...this.getConnectSdkOptions({
-            skipHealthCheck: options?.skipHealthCheck,
-            healthCheck: trackedHealthCheck
-          }),
-          signal: options?.signal
-        })
-      );
+
+      const connected = await Sandbox.connect({
+        sandboxId,
+        ...this.getConnectSdkOptions({
+          skipHealthCheck: options?.skipHealthCheck,
+          healthCheck: trackedHealthCheck
+        }),
+        signal
+      });
+      if (signal?.aborted) {
+        await connected.close().catch(() => {});
+        throw getAbortError(signal);
+      }
+      await this.bind(connected);
     } catch (error) {
       if (options?.signal?.aborted) {
-        throw error;
+        throw getAbortError(options.signal);
       }
       throw this.translateConnectError({ sandboxId, error, lastProbeOutcome });
     }
@@ -990,20 +1026,28 @@ export class OpenSandboxClient {
     }
   }
 
-  async getInfo(): Promise<SandboxInfo | null> {
+  async getInfo(options?: { signal?: AbortSignal }): Promise<SandboxInfo | null> {
+    const signal = options?.signal;
     try {
+      throwIfAborted(signal);
       const raw =
-        (await this.getBoundInfoOrRelease()) ??
+        (await this.getBoundInfoOrRelease(signal)) ??
         (await this.withManager(async (manager) => {
-          const directInfo = await this.getDirectTargetInfo(manager);
+          throwIfAborted(signal);
+          const directInfo = await this.getDirectTargetInfo(manager, signal);
           if (directInfo) return directInfo;
-          const items = await this.listBySessionId(manager);
+          throwIfAborted(signal);
+          const items = await this.listBySessionId(manager, signal);
           return items[0] ?? null;
         }));
+      throwIfAborted(signal);
       if (!raw) return null;
       this.assertOwner(raw);
       return this.mapSandboxInfo(raw);
     } catch (error) {
+      if (signal?.aborted) {
+        throw getAbortError(signal);
+      }
       if (isSandboxContainerNotFoundApiError(error)) return null;
       if (
         error instanceof Error &&
@@ -1050,6 +1094,14 @@ export class OpenSandboxClient {
       url: raw.replace(/\/+$/, ''),
       ...(Object.keys(headers).length > 0 ? { headers } : {})
     };
+  }
+
+  /** 采集运行中容器通过 execd 暴露的实时 CPU / 内存资源指标。 */
+  async getMetrics(options?: { signal?: AbortSignal }): Promise<SandboxMetrics> {
+    const signal = options?.signal;
+    throwIfAborted(signal);
+    const raw = await raceSandboxWithAbortSignal(this.sandbox.getMetrics(), signal);
+    return SandboxMetricsSchema.parse(raw);
   }
 
   async readFiles(paths: string[]): Promise<FileReadResult[]> {
@@ -1641,21 +1693,30 @@ export function createOpenSandboxResourceClient(props: {
   });
 }
 
-/** 连接当前部署下正在运行的 OpenSandbox 容器。 */
+/** 连接当前部署下正在运行的 OpenSandbox 容器；任意失败或信号中断均自动释放已建句柄，绝不泄漏孤儿连接。 */
 export async function connectToOpenSandbox(props: {
   sandboxId: string;
   remoteSandboxId?: string;
   verifyHealth?: boolean;
+  signal?: AbortSignal;
 }): Promise<OpenSandboxClient> {
+  throwIfAborted(props.signal);
   const client = createOpenSandboxResourceClient({
     sandboxId: props.sandboxId,
     instanceId: props.remoteSandboxId
   });
-  await client.connectRunning({
-    verifyHealth: props.verifyHealth,
-    remoteSandboxId: props.remoteSandboxId
-  });
-  return client;
+  try {
+    await client.connectRunning({
+      verifyHealth: props.verifyHealth,
+      remoteSandboxId: props.remoteSandboxId,
+      signal: props.signal
+    });
+    throwIfAborted(props.signal);
+    return client;
+  } catch (error) {
+    await disconnectSandbox(client);
+    throw error;
+  }
 }
 
 /** 静默释放客户端连接句柄，不影响远端容器生命周期。 */
@@ -1666,7 +1727,7 @@ export async function disconnectSandbox(sandbox: OpenSandboxClient): Promise<voi
 export type ManagedOpenSandboxItem = {
   id: SandboxId;
   sessionId?: string;
-  state: SandboxState;
+  state: SandboxRemoteState;
   createdAt: Date;
   metadata?: Record<string, string>;
 };

@@ -13,6 +13,11 @@ import {
   SandboxSourceMissingError
 } from '@fastgpt/service/core/ai/sandbox/application/sourceGuard';
 import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
+import type {
+  SandboxInstanceStatusType,
+  SandboxResourceLimitsType,
+  SandboxSourceType
+} from '@fastgpt/global/core/ai/sandbox/type';
 import {
   type getLegacySandboxInstanceCollection,
   MongoSandboxInstance
@@ -21,9 +26,6 @@ import { LEGACY_DEVBOX_PROVIDER } from '@fastgpt/service/core/ai/sandbox/legacy'
 import {
   SANDBOX_PROVIDER,
   type SandboxArchiveInfoType,
-  type SandboxInstanceStatusType,
-  type SandboxResourceLimitsType,
-  type SandboxSourceType,
   type SandboxStorageType
 } from '@fastgpt/service/core/ai/sandbox/type';
 import { systemMigrationBatchSize } from '@/migration/constants';

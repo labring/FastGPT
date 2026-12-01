@@ -4,13 +4,25 @@
  * Repository 只负责 v3 记录查询和 `status + operation.id` CAS，以及只读查询 v2/迁移状态用于门禁与对账保护，不执行任何远端副作用。
  */
 import type { MongoDeleteResult } from '../../../../../common/mongo';
+import { readFromSecondary } from '../../../../../common/mongo/utils';
+import { sandboxStableStatusList } from '@fastgpt/global/core/ai/sandbox/constants';
+import type {
+  SandboxInstanceStatusType,
+  SandboxOperationType,
+  SandboxSourceType,
+  SandboxStableStatusType
+} from '@fastgpt/global/core/ai/sandbox/type';
+import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { subDays, subMinutes } from 'date-fns';
 import {
-  SANDBOX_ARCHIVE_CURSOR_BATCH_SIZE,
-  sandboxActiveStatusList,
-  sandboxStableStatusList,
-  expectedOperationByStatus,
+  SANDBOX_CREATE_UNCERTAIN_TIMEOUT_MS,
+  SANDBOX_IN_FLIGHT_CREATE_PHASES,
+  SANDBOX_STALE_OPERATION_TIMEOUT_MS,
   SandboxInstanceStatusEnum,
-  SandboxOperationTypeEnum
+  SandboxOperationTypeEnum,
+  expectedOperationByStatus,
+  sandboxActiveStatusList,
+  sandboxTransitionalStatusList
 } from '../../constants';
 import { randomUUID } from 'node:crypto';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -24,11 +36,8 @@ import { SANDBOX_WORKSPACE_VOLUME_NAME } from '@fastgpt/global/core/ai/sandbox/v
 import { getLegacySandboxInstanceCollection, MongoSandboxInstance } from './schema';
 import {
   SANDBOX_PROVIDER,
-  type SandboxInstanceSchemaType,
-  type SandboxInstanceStatusType,
-  type SandboxOperationType,
-  type SandboxProviderType,
-  type SandboxStableStatusType
+  type SandboxImageStoredForm,
+  type SandboxInstanceSchemaType
 } from '../../type';
 
 const stableStatuses = new Set<SandboxInstanceStatusType>(sandboxStableStatusList);
@@ -43,6 +52,7 @@ export type SandboxResourceDoc = Pick<
   | 'userId'
   | 'status'
   | 'lastActiveAt'
+  | 'createdAt'
   | 'limit'
   | 'storage'
   | 'teamId'
@@ -455,16 +465,79 @@ export async function findInactiveRunningSandboxResources(inactiveBefore: Date) 
   }).lean<SandboxResourceDoc[]>();
 }
 
-/** 流式读取 stopped 归档候选（v3 集合仅包含 `/home/sandbox` 布局的 opensandbox 实例）。 */
-export function createSandboxResourcesToArchiveCursor(inactiveBefore: Date) {
-  return MongoSandboxInstance.find({
-    status: SandboxInstanceStatusEnum.stopped,
-    lastActiveAt: { $lt: inactiveBefore },
+type SandboxArchiveCandidateStatus =
+  | typeof SandboxInstanceStatusEnum.stopped
+  | typeof SandboxInstanceStatusEnum.running;
+
+export type SandboxArchiveCandidateSnapshot = {
+  _id: unknown;
+  sandboxId: string;
+  status: SandboxArchiveCandidateStatus;
+  lastActiveAt: Date;
+};
+
+function buildSandboxArchiveCandidateFilter(params: {
+  statuses: readonly SandboxArchiveCandidateStatus[];
+  inactiveBefore?: Date;
+  activeAtOrBefore?: Date;
+}): Record<string, unknown> {
+  const lastActiveAt = {
+    ...(params.inactiveBefore ? { $lt: params.inactiveBefore } : {}),
+    ...(params.activeAtOrBefore ? { $lte: params.activeAtOrBefore } : {})
+  };
+  return {
+    status: params.statuses.length === 1 ? params.statuses[0] : { $in: [...params.statuses] },
+    ...(Object.keys(lastActiveAt).length > 0 ? { lastActiveAt } : {}),
     operation: { $exists: false }
+  };
+}
+
+/** 统计符合归档筛选条件的候选总数（与 keyset 扫盘共享同一过滤口径，命中 `{ status, lastActiveAt }` 索引）。 */
+export async function countSandboxArchiveCandidates(params: {
+  statuses: readonly SandboxArchiveCandidateStatus[];
+  inactiveBefore?: Date;
+  activeAtOrBefore?: Date;
+}): Promise<number> {
+  return MongoSandboxInstance.countDocuments(buildSandboxArchiveCandidateFilter(params));
+}
+
+/**
+ * 按 `(lastActiveAt, _id)` 升序无状态 keyset 分批查询归档候选的轻量快照（最久未活跃优先），
+ * 仅投影 `{ _id, sandboxId, status, lastActiveAt }`；供定时闲置归档与管理员批量归档共用，
+ * 避免长 Mongo 游标 10 分钟空闲超时与大字段拉取。
+ */
+export async function findSandboxArchiveCandidates(params: {
+  statuses: readonly SandboxArchiveCandidateStatus[];
+  inactiveBefore?: Date;
+  activeAtOrBefore?: Date;
+  after?: { lastActiveAt: Date; _id: unknown };
+  limit: number;
+}): Promise<SandboxArchiveCandidateSnapshot[]> {
+  const baseFilter = buildSandboxArchiveCandidateFilter(params);
+  const filter = params.after
+    ? {
+        $and: [
+          baseFilter,
+          {
+            $or: [
+              { lastActiveAt: { $gt: params.after.lastActiveAt } },
+              { lastActiveAt: params.after.lastActiveAt, _id: { $gt: params.after._id } }
+            ]
+          }
+        ]
+      }
+    : baseFilter;
+
+  return MongoSandboxInstance.find(filter, {
+    _id: 1,
+    sandboxId: 1,
+    status: 1,
+    lastActiveAt: 1
   })
-    .sort({ lastActiveAt: -1 })
-    .lean<SandboxResourceDoc>()
-    .cursor({ batchSize: SANDBOX_ARCHIVE_CURSOR_BATCH_SIZE });
+    .sort({ lastActiveAt: 1, _id: 1 })
+    .limit(params.limit)
+    .allowDiskUse(true)
+    .lean<SandboxArchiveCandidateSnapshot[]>();
 }
 
 /** 查询超过隔离窗口、可由恢复任务接管的过渡态记录。 */
@@ -704,4 +777,398 @@ export async function findSkillRelatedSandboxResources(skillIds: string[]) {
     sourceType: ChatSourceTypeEnum.skillEdit,
     sourceId: { $in: skillIds }
   }).lean<SandboxResourceDoc[]>();
+}
+
+/**
+ * 构造运维视图的「异常/卡死过渡态」统一聚合判断表达式（需与 `status ∈ sandboxTransitionalStatusList` 组合），
+ * 确保总览 `errorCount` 与列表 `onlyError` 共享单一事实源。
+ */
+function buildSandboxOpsErrorExpr(now: Date): Record<string, unknown> {
+  const defaultStaleBefore = new Date(now.getTime() - SANDBOX_STALE_OPERATION_TIMEOUT_MS);
+  const createStaleBefore = new Date(now.getTime() - SANDBOX_CREATE_UNCERTAIN_TIMEOUT_MS);
+  const isInFlightCreateExpr = {
+    $or: SANDBOX_IN_FLIGHT_CREATE_PHASES.map((item) => ({
+      $and: [
+        { $eq: ['$status', item.status] },
+        { $eq: ['$operation.phase', item.phase] },
+        ...(item.previousStatus
+          ? [{ $eq: ['$operation.previousStatus', item.previousStatus] }]
+          : [])
+      ]
+    }))
+  };
+  const noRetryAfterExpr = { $in: [{ $type: '$operation.retryAfter' }, ['missing', 'null']] };
+  const heartbeatAtIsDateExpr = { $eq: [{ $type: '$operation.heartbeatAt' }, 'date'] };
+
+  return {
+    $or: [
+      { $ne: [{ $ifNull: ['$operation.error', ''] }, ''] },
+      {
+        $and: [
+          { $ne: [{ $type: '$operation.failedAt' }, 'missing'] },
+          { $ne: [{ $type: '$operation.failedAt' }, 'null'] }
+        ]
+      },
+      {
+        $and: [
+          { $eq: [{ $type: '$operation.retryAfter' }, 'date'] },
+          { $lte: ['$operation.retryAfter', now] }
+        ]
+      },
+      {
+        $and: [
+          noRetryAfterExpr,
+          heartbeatAtIsDateExpr,
+          { $lte: ['$operation.heartbeatAt', createStaleBefore] }
+        ]
+      },
+      {
+        $and: [
+          noRetryAfterExpr,
+          heartbeatAtIsDateExpr,
+          { $lte: ['$operation.heartbeatAt', defaultStaleBefore] },
+          { $not: [isInFlightCreateExpr] }
+        ]
+      }
+    ]
+  };
+}
+
+export type SandboxOpsOverviewStats = {
+  total: number;
+  activeCount: number;
+  running: number;
+  stopped: number;
+  archived: number;
+  transitional: number;
+  errorCount: number;
+  totalArchiveSizeBytes: number;
+  warmVolumeCount: number;
+  pendingSuspendCount: number;
+  pendingArchiveCount: number;
+  outdatedImageCount: number;
+  teamsAtLimitCount: number;
+  topTeams: Array<{
+    teamId: string;
+    activeCount: number;
+    totalCount: number;
+  }>;
+};
+
+type OverviewGlobalSummaryRow = Omit<SandboxOpsOverviewStats, 'teamsAtLimitCount' | 'topTeams'>;
+
+type TeamAggregateRow = {
+  _id: string;
+  activeCount: number;
+  totalCount: number;
+};
+
+/**
+ * 构造判断 Mongo `$image` 是否等价于目标镜像的单一 `$expr` 表达式（兼容标准字符串与 4.18.0 早期 `{ repository, tag? }` 对象），
+ * 由总览聚合 `outdatedImageCount` 与列表 `onlyOutdatedImage` 共同消费。
+ */
+function buildSandboxImageMatchExpr(
+  imageForms: readonly SandboxImageStoredForm[]
+): Record<string, unknown> {
+  return {
+    $or: imageForms.map((form) =>
+      typeof form === 'string'
+        ? { $eq: ['$image', form] }
+        : {
+            $and: [
+              { $eq: [{ $type: '$image' }, 'object'] },
+              { $eq: ['$image.repository', form.repository] },
+              { $eq: [{ $ifNull: ['$image.tag', ''] }, form.tag ?? ''] }
+            ]
+          }
+    )
+  };
+}
+
+/**
+ * 聚合 Agent 沙盒运维总览统计（纯 Mongo v3 只读从库聚合，不穿透容器或 volume-manager）。
+ * 合并为 1 次全量 `$group`（状态、存储、积压、异常、旧镜像）+ 1 次按团队聚合，避免多次全表扫描。
+ */
+export async function getSandboxOpsOverviewStats(params: {
+  now: Date;
+  suspendMinutes: number;
+  archiveInactiveDays: number;
+  currentImageForms?: readonly SandboxImageStoredForm[];
+  maxPerTeam: number | null;
+  topTeamsLimit?: number;
+}): Promise<SandboxOpsOverviewStats> {
+  const { now, suspendMinutes, archiveInactiveDays, currentImageForms, maxPerTeam } = params;
+  const topTeamsLimit = params.topTeamsLimit ?? 10;
+  const suspendBefore = subMinutes(now, suspendMinutes);
+  const archiveBefore = subDays(now, archiveInactiveDays);
+  const isErrorExpr = {
+    $and: [{ $in: ['$status', [...sandboxTransitionalStatusList]] }, buildSandboxOpsErrorExpr(now)]
+  };
+
+  const outdatedImageAccumulator =
+    currentImageForms && currentImageForms.length > 0
+      ? {
+          $sum: {
+            $cond: [
+              {
+                $and: [
+                  {
+                    $in: [
+                      '$status',
+                      [SandboxInstanceStatusEnum.running, SandboxInstanceStatusEnum.stopped]
+                    ]
+                  },
+                  { $not: [buildSandboxImageMatchExpr(currentImageForms)] }
+                ]
+              },
+              1,
+              0
+            ]
+          }
+        }
+      : { $sum: 0 };
+
+  const teamBasePipeline = [
+    {
+      $match: {
+        // `$gt: ''` 依赖 BSON 类型边界仅匹配非空字符串，可命中 `{ teamId: 1, status: 1 }` 覆盖索引范围扫描。
+        teamId: { $gt: '' }
+      }
+    },
+    {
+      $group: {
+        _id: '$teamId',
+        totalCount: { $sum: 1 },
+        activeCount: {
+          $sum: {
+            $cond: [{ $in: ['$status', [...sandboxActiveStatusList]] }, 1, 0]
+          }
+        }
+      }
+    },
+    { $match: { activeCount: { $gt: 0 } } },
+    { $sort: { activeCount: -1 as const, totalCount: -1 as const, _id: 1 as const } }
+  ];
+
+  const [globalRows, teamResult] = await Promise.all([
+    MongoSandboxInstance.aggregate<OverviewGlobalSummaryRow>(
+      [
+        {
+          $group: {
+            _id: null,
+            total: { $sum: 1 },
+            activeCount: {
+              $sum: { $cond: [{ $in: ['$status', [...sandboxActiveStatusList]] }, 1, 0] }
+            },
+            running: {
+              $sum: { $cond: [{ $eq: ['$status', SandboxInstanceStatusEnum.running] }, 1, 0] }
+            },
+            stopped: {
+              $sum: { $cond: [{ $eq: ['$status', SandboxInstanceStatusEnum.stopped] }, 1, 0] }
+            },
+            archived: {
+              $sum: { $cond: [{ $eq: ['$status', SandboxInstanceStatusEnum.archived] }, 1, 0] }
+            },
+            transitional: {
+              $sum: { $cond: [{ $in: ['$status', [...sandboxTransitionalStatusList]] }, 1, 0] }
+            },
+            errorCount: { $sum: { $cond: [isErrorExpr, 1, 0] } },
+            totalArchiveSizeBytes: { $sum: { $ifNull: ['$storage.archive.sizeBytes', 0] } },
+            warmVolumeCount: {
+              $sum: {
+                $cond: [
+                  {
+                    $gt: [
+                      {
+                        $size: {
+                          $filter: {
+                            input: { $ifNull: ['$storage.volumes', []] },
+                            as: 'vol',
+                            cond: {
+                              $and: [
+                                { $eq: ['$$vol.name', SANDBOX_WORKSPACE_VOLUME_NAME] },
+                                { $ne: [{ $ifNull: ['$$vol.claimName', ''] }, ''] }
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      0
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
+            pendingSuspendCount: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $eq: ['$status', SandboxInstanceStatusEnum.running] },
+                      { $eq: [{ $type: '$lastActiveAt' }, 'date'] },
+                      { $lt: ['$lastActiveAt', suspendBefore] },
+                      { $eq: [{ $type: '$operation' }, 'missing'] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
+            pendingArchiveCount: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $eq: ['$status', SandboxInstanceStatusEnum.stopped] },
+                      { $eq: [{ $type: '$lastActiveAt' }, 'date'] },
+                      { $lt: ['$lastActiveAt', archiveBefore] },
+                      { $eq: [{ $type: '$operation' }, 'missing'] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
+            outdatedImageCount: outdatedImageAccumulator
+          }
+        }
+      ],
+      { ...readFromSecondary }
+    ),
+    maxPerTeam !== null
+      ? MongoSandboxInstance.aggregate<{
+          topTeams: TeamAggregateRow[];
+          teamsAtLimit: Array<{ count: number }>;
+        }>(
+          [
+            ...teamBasePipeline,
+            {
+              $facet: {
+                topTeams: [{ $limit: topTeamsLimit }],
+                teamsAtLimit: [
+                  { $match: { activeCount: { $gte: maxPerTeam } } },
+                  { $count: 'count' }
+                ]
+              }
+            }
+          ],
+          { ...readFromSecondary }
+        ).then((rows) => ({
+          topTeams: rows[0]?.topTeams ?? [],
+          teamsAtLimitCount: rows[0]?.teamsAtLimit[0]?.count ?? 0
+        }))
+      : MongoSandboxInstance.aggregate<TeamAggregateRow>(
+          [...teamBasePipeline, { $limit: topTeamsLimit }],
+          { ...readFromSecondary }
+        ).then((rows) => ({
+          topTeams: rows,
+          teamsAtLimitCount: 0
+        }))
+  ]);
+
+  const summary = globalRows[0];
+  return {
+    total: summary?.total ?? 0,
+    activeCount: summary?.activeCount ?? 0,
+    running: summary?.running ?? 0,
+    stopped: summary?.stopped ?? 0,
+    archived: summary?.archived ?? 0,
+    transitional: summary?.transitional ?? 0,
+    errorCount: summary?.errorCount ?? 0,
+    totalArchiveSizeBytes: Number.isFinite(summary?.totalArchiveSizeBytes)
+      ? Math.max(0, Math.round(summary!.totalArchiveSizeBytes))
+      : 0,
+    warmVolumeCount: summary?.warmVolumeCount ?? 0,
+    pendingSuspendCount: summary?.pendingSuspendCount ?? 0,
+    pendingArchiveCount: summary?.pendingArchiveCount ?? 0,
+    outdatedImageCount: summary?.outdatedImageCount ?? 0,
+    teamsAtLimitCount: teamResult.teamsAtLimitCount,
+    topTeams: teamResult.topTeams.map((item) => ({
+      teamId: item._id,
+      activeCount: item.activeCount,
+      totalCount: item.totalCount
+    }))
+  };
+}
+
+/**
+ * 分页检索 Agent 沙盒实例列表；排序固定附带 `_id: -1` 副键保证跨页结果确定。
+ */
+export async function findSandboxOpsInstancesPage(params: {
+  status?: SandboxInstanceStatusType | 'transitional';
+  sourceType?: SandboxSourceType;
+  teamId?: string;
+  keyword?: string;
+  onlyError?: boolean;
+  onlyOutdatedImage?: boolean;
+  currentImageForms?: readonly SandboxImageStoredForm[];
+  offset: number;
+  pageSize: number;
+  now: Date;
+}): Promise<{ total: number; list: SandboxResourceDoc[] }> {
+  const conditions: Record<string, unknown>[] = [];
+
+  if (params.status === 'transitional') {
+    conditions.push({ status: { $in: [...sandboxTransitionalStatusList] } });
+  } else if (params.status) {
+    conditions.push({ status: params.status });
+  }
+
+  if (params.sourceType) {
+    conditions.push({ sourceType: params.sourceType });
+  }
+
+  if (params.teamId) {
+    conditions.push({ teamId: params.teamId });
+  }
+
+  if (params.keyword) {
+    const regex = new RegExp(replaceRegChars(params.keyword), 'i');
+    conditions.push({
+      $or: [
+        { sandboxId: regex },
+        { instanceId: regex },
+        { sourceId: regex },
+        { teamId: regex },
+        { userId: regex },
+        { 'storage.volumes.claimName': regex }
+      ]
+    });
+  }
+
+  if (params.onlyError) {
+    conditions.push({
+      status: { $in: [...sandboxTransitionalStatusList] },
+      $expr: buildSandboxOpsErrorExpr(params.now)
+    });
+  }
+
+  if (params.onlyOutdatedImage) {
+    if (!params.currentImageForms || params.currentImageForms.length === 0) {
+      return { total: 0, list: [] };
+    }
+    conditions.push({
+      status: { $in: [SandboxInstanceStatusEnum.running, SandboxInstanceStatusEnum.stopped] },
+      $expr: { $not: [buildSandboxImageMatchExpr(params.currentImageForms)] }
+    });
+  }
+
+  const filter =
+    conditions.length === 0 ? {} : conditions.length === 1 ? conditions[0] : { $and: conditions };
+
+  const [total, list] = await Promise.all([
+    MongoSandboxInstance.countDocuments(filter),
+    MongoSandboxInstance.find(filter)
+      .sort({ lastActiveAt: -1, _id: -1 })
+      .skip(params.offset)
+      .limit(params.pageSize)
+      .allowDiskUse(true)
+      .lean<SandboxResourceDoc[]>()
+  ]);
+
+  return { total, list };
 }
