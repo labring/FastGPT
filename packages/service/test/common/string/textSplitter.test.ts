@@ -1656,6 +1656,45 @@ it('Test splitText2Chunks - fenced code blocks ignore inline fence literals for 
       }
     }
   }
+
+  // 嵌套围栏（````md 包裹 ```bash）：内部 3 反引号不得提前闭合，后续章节标题必须完整保留。
+  const nestedDoc = [
+    '# Guide',
+    '',
+    '## Writing code blocks',
+    '',
+    '````md',
+    '# Example Title',
+    '```bash',
+    'echo hi',
+    '```',
+    '````',
+    '',
+    '## Install',
+    '',
+    'Some install prose here.',
+    '',
+    '## Run',
+    '',
+    '```bash',
+    'npm run dev',
+    '```'
+  ].join('\n');
+  for (const lengthUnit of ['char', 'token'] as const) {
+    const { chunks } = splitText2Chunks({
+      text: nestedDoc,
+      chunkSize: 512,
+      maxSize: 512,
+      lengthUnit,
+      paragraphChunkDeep: 5,
+      overlapRatio: 0
+    });
+    expect(chunks).toEqual([
+      '# Guide\n## Writing code blocks\n\n````md\n# Example Title\n```bash\necho hi\n```\n````',
+      '# Guide\n## Install\n\nSome install prose here.',
+      '# Guide\n## Run\n\n```bash\nnpm run dev\n```'
+    ]);
+  }
 });
 
 it('Test splitText2Chunks - handles large documents with many unclosed fences in linear time', () => {
@@ -1703,7 +1742,8 @@ it('Test splitText2Chunks - token mode degrades to once-only heading instead of 
   expect(headerTokens).toBeLessThan(64);
   expect(headingTokens + headerTokens).toBeGreaterThanOrEqual(64);
 
-  for (const sep of ['\n', '\n\n']) {
+  // 覆盖纯表格小节（有无空行）以及“前导说明 + 表格”的混合小节。
+  for (const sep of ['\n', '\n\n', '\n\nSee matrix below.\n\n']) {
     const { chunks } = splitText2Chunks({
       text: `${parentHeading}\n\n${subHeading}${sep}${table}`,
       chunkSize: 64,
