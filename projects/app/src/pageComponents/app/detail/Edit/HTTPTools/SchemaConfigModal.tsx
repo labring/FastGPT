@@ -489,7 +489,14 @@ const SchemaConfigModal = ({
       <Box mt={6} mb={2} color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
         {t('app:request_headers')}
       </Box>
-      <Box mt={1} borderRadius={'md'} overflow={'hidden'} borderWidth={'1px'} borderBottom={'none'}>
+      <Box
+        flexShrink={0}
+        mt={1}
+        borderRadius={'md'}
+        overflow={'hidden'}
+        borderWidth={'1px'}
+        borderBottom={'none'}
+      >
         <FixedTableContainer flush>
           <Table>
             <Thead>
