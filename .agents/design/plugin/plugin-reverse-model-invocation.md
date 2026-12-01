@@ -64,17 +64,16 @@ sequenceDiagram
 ### 3.1 插件侧 SDK 与 Schema 声明
 
 #### 3.1.1 权限声明
-在 `fastgpt-plugin` 仓库与 FastGPT 之间新增 `'model:invoke'` 权限枚举：
-- 插件在 `defineTool({ manifest })` / `defineToolSet({ manifest })` 的 `manifest.permission` 中必须声明 `'model:invoke'`，否则在宿主层与接口层均会被拦截。
+在 `fastgpt-plugin` 仓库（`packages/domain/src/value-objects/permission.vo.ts`）与 FastGPT 之间新增 `'model:invoke'` 权限枚举；插件在 `defineTool({ manifest })` / `defineToolSet({ manifest })` 的 `manifest.permission` 中必须声明 `'model:invoke'`，否则在宿主层与接口层均会被拦截：
 
 ```ts
-export const PluginPermissionEnumSchema = z.enum([
-  'userInfo:read',
-  'teamInfo:read',
-  'model:invoke', // 新增模型反向调用权限
-  'dataset:read',
-  'file-upload:allow'
-]);
+export default defineTool({
+  manifest: {
+    // ...
+    permission: ['model:invoke']
+  },
+  handler
+});
 ```
 
 #### 3.1.2 Model Schema 辅助定义
@@ -224,7 +223,7 @@ export const InvokeMethodEnumSchema = z.enum([
    服务端通过 `InvokeProcessor.getInstanceFromToken(token)` 校验并解密 JWT，必须通过 `assertPermission(PluginPermissionEnum['model:invoke'])` 校验。
 2. **模型合法性与可用性检查（第三道防线）**：
    - 入参 `model` 通过 `EntityIdStringSchema` 归一化为小写 24 位十六进制 ID，原始模型名等非实体 ID 在入参边界直接返回 HTTP 400 `invalid_request_error`。
-   - 路由先在团队模型目录中校验目标模型存在、类型为 `llm`、`isActive === true` 及团队归属；随后若命中 `authorizedModelIds` 发布资源快照预授权集合则直接放行（沿用应用发布者授权），未命中时则按当前运行成员（含 `isRoot`）执行 `assertAuthModels(..., action: 'use')` 模型权限校验。
+   - 路由先从当前团队模型目录校验目标模型存在、类型为 `llm` 且 `isActive === true`（平台系统模型与当前团队的团队模型均可解析，仅对 `isTeamModel(modelData)` 校验团队归属）；随后若命中 `authorizedModelIds` 发布资源快照预授权集合则直接放行（沿用应用发布者授权），未命中时则按当前运行成员（含 `isRoot`）执行 `assertAuthModels(..., action: 'use')` 模型权限校验。
    - **严格禁止**任意外部传入的模型名称直接路由至上游，必须使用合法解析出的 `modelData.model`；应用资源提取（`packages/service/core/app/resource/service.ts`）同步使用 `normalizeEntityId` 保证大小写等价。
 3. **团队余额校验**：
    所有通过模型解析的调用（含 `isRoot`）在转发模型前均执行 `checkTeamAIPoints(session.teamId)` 团队 AI 积分余额检查，避免欠费透支。

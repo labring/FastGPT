@@ -56,7 +56,7 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 
 <Alert context="info">
 
-- 验证模型反向调用（`model:invoke`）时，当前请使用支持该能力的 CLI 版本 `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`，并连接包含 `model:invoke` 能力的 FastGPT 测试环境。
+- 如果插件使用了模型反向调用（`model:invoke`），**构建、检查、打包及各类远程联调命令（交互式、非交互式与复用连接）**当前均需使用 `@fastgpt-plugin/cli@0.2.2-beta.1`（搭配 `@fastgpt-plugin/sdk-factory@1.2.0-beta.4`），并连接包含 `model:invoke` 能力的 FastGPT 测试环境；默认的 `@fastgpt-plugin/cli@0.2.1` 会拒绝 `permission: ['model:invoke']` 且不支持远程 `chatCompletion`。
 - 无 `usageId` 的纯调试调用可返回模型结果但不会产生账单；如需验证计费入账，请通过带用量记录的工作流/对话路径触发，或打包安装 `.pkg` 后测试。
 
 </Alert>
@@ -91,7 +91,7 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 pnpx @fastgpt-plugin/cli dev
 ```
 
-如果插件使用了模型反向调用（`model:invoke`），当前请使用支持该能力的 CLI 版本（并确认测试环境的 FastGPT 主服务与 Plugin 服务已包含该能力）：
+如果插件使用了模型反向调用（`model:invoke`），当前请将下方所有 `dev`（含非交互 `--no-interactive` 与后续复用连接）及 `--watch` 命令中的 `@fastgpt-plugin/cli` 替换为 `@fastgpt-plugin/cli@0.2.2-beta.1`，并确认测试环境的 FastGPT 主服务与 Plugin 服务已包含该能力：
 
 ```bash
 pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev
@@ -102,7 +102,7 @@ pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev
 脚本或 Agent 场景可以使用非交互模式：
 
 ```bash
-pnpx @fastgpt-plugin/cli dev --no-interactive \
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev --no-interactive \
   --connect "https://fastgpt.example.com/api/plugin/debug-channel/connection-key/exchange?connectionKey=fpg_dbg_..."
 ```
 
@@ -110,10 +110,10 @@ pnpx @fastgpt-plugin/cli dev --no-interactive \
 
 ```bash
 FASTGPT_PLUGIN_DEBUG_CONNECT_URL=https://fastgpt.example.com/api/plugin/debug-channel/connection-key/exchange \
-  pnpx @fastgpt-plugin/cli dev --no-interactive --connect "fpg_dbg_..."
+  pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev --no-interactive --connect "fpg_dbg_..."
 ```
 
-`--connect` 成功连接后会保存 connection key，后续可直接运行 `pnpx @fastgpt-plugin/cli dev` 复用本地配置。TUI 中按 `c` 可重新输入并保存新的调试链接或 connection key。
+`--connect` 成功连接后会保存 connection key，后续可直接运行 `pnpx @fastgpt-plugin/cli dev`（`model:invoke` 插件请运行 `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev`）复用本地配置。TUI 中按 `c` 可重新输入并保存新的调试链接或 connection key。
 
 ### 指定插件目录和监听变化
 
@@ -167,12 +167,12 @@ pnpx @fastgpt-plugin/cli check --entry . --output ./dist
 pnpm run pack
 ```
 
-也可以显式传入目录：
+也可以显式传入目录（若插件使用了 `model:invoke`，请将下列 `@fastgpt-plugin/cli` 替换为 `@fastgpt-plugin/cli@0.2.2-beta.1`，并在项目 `package.json` 的 `devDependencies` 中使用 `@fastgpt-plugin/cli@0.2.2-beta.1` 以避免 `pnpm run build` / `check` / `pack` 被旧版本拒绝）：
 
 ```bash
-pnpx @fastgpt-plugin/cli build --entry packages/tools/my-tool --output packages/tools/my-tool/dist --minify
-pnpx @fastgpt-plugin/cli check --entry packages/tools/my-tool --output packages/tools/my-tool/dist
-pnpx @fastgpt-plugin/cli pack --entry packages/tools/my-tool --dist packages/tools/my-tool/dist --output packages/tools/my-tool/out
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 build --entry packages/tools/my-tool --output packages/tools/my-tool/dist --minify
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 check --entry packages/tools/my-tool --output packages/tools/my-tool/dist
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 pack --entry packages/tools/my-tool --dist packages/tools/my-tool/dist --output packages/tools/my-tool/out
 ```
 
 打包后生成用于安装与分发的 `.pkg` 文件，按[插件包与 SDK 参考](/zh-CN/plugin/package-reference#构建产物)检查产物。

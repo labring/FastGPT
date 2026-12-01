@@ -56,7 +56,7 @@ Local debug boundaries:
 
 <Alert context="info">
 
-- To verify reverse model invocation (`model:invoke`), run `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev` against a FastGPT test environment whose main and Plugin services support `model:invoke`.
+- For plugins that use reverse model invocation (`model:invoke`), **all** CLI commands—`build`, `check`, `pack`, and interactive, non-interactive, or saved-connection `dev` runs—currently require `@fastgpt-plugin/cli@0.2.2-beta.1` (paired with `@fastgpt-plugin/sdk-factory@1.2.0-beta.4`) and a FastGPT test environment with `model:invoke` support. The default `@fastgpt-plugin/cli@0.2.1` rejects `permission: ['model:invoke']` during `build`/`check` and lacks remote `chatCompletion` support.
 - Pure debug calls without a `usageId` return model responses without creating billing records; to verify billing, trigger the tool through a workflow or conversation path that records usage, or install the `.pkg` package in a test environment.
 
 </Alert>
@@ -93,7 +93,7 @@ Run this command in a plugin directory or a workspace that contains multiple plu
 pnpx @fastgpt-plugin/cli dev
 ```
 
-If your plugin uses reverse model invocation (`model:invoke`), run the versioned CLI release below against a test environment whose FastGPT main and Plugin services include `model:invoke` support:
+If your plugin uses reverse model invocation (`model:invoke`), use `@fastgpt-plugin/cli@0.2.2-beta.1` for all `dev` commands below (interactive, `--no-interactive`, `--watch`, and saved-connection runs) against a test environment whose FastGPT main and Plugin services include `model:invoke` support:
 
 ```bash
 pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev
@@ -104,7 +104,7 @@ After startup, paste the debug link copied from FastGPT into the TUI. The CLI ex
 Scripts and Agents can use non-interactive mode:
 
 ```bash
-pnpx @fastgpt-plugin/cli dev --no-interactive \
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev --no-interactive \
   --connect "https://fastgpt.example.com/api/plugin/debug-channel/connection-key/exchange?connectionKey=fpg_dbg_..."
 ```
 
@@ -112,10 +112,10 @@ When passing only a raw connection key, tell the CLI where the exchange endpoint
 
 ```bash
 FASTGPT_PLUGIN_DEBUG_CONNECT_URL=https://fastgpt.example.com/api/plugin/debug-channel/connection-key/exchange \
-  pnpx @fastgpt-plugin/cli dev --no-interactive --connect "fpg_dbg_..."
+  pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev --no-interactive --connect "fpg_dbg_..."
 ```
 
-After `--connect` connects successfully, it saves the connection key so later `pnpx @fastgpt-plugin/cli dev` runs can reuse the local config. In the TUI, press `c` to enter and save a new debug link or connection key.
+After `--connect` connects successfully, it saves the connection key so later `pnpx @fastgpt-plugin/cli dev` runs (or `pnpx @fastgpt-plugin/cli@0.2.2-beta.1 dev` for `model:invoke` plugins) can reuse the local config. In the TUI, press `c` to enter and save a new debug link or connection key.
 
 ### Watch plugin directories
 
@@ -171,12 +171,12 @@ pnpx @fastgpt-plugin/cli check --entry . --output ./dist
 pnpm run pack
 ```
 
-You can also pass directories explicitly:
+You can also pass directories explicitly (for plugins using `model:invoke`, keep `@fastgpt-plugin/cli@0.2.2-beta.1` in both your project `package.json` `devDependencies` and the explicit CLI commands below so `build`, `check`, and `pack` accept `permission: ['model:invoke']`):
 
 ```bash
-pnpx @fastgpt-plugin/cli build --entry packages/tools/my-tool --output packages/tools/my-tool/dist --minify
-pnpx @fastgpt-plugin/cli check --entry packages/tools/my-tool --output packages/tools/my-tool/dist
-pnpx @fastgpt-plugin/cli pack --entry packages/tools/my-tool --dist packages/tools/my-tool/dist --output packages/tools/my-tool/out
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 build --entry packages/tools/my-tool --output packages/tools/my-tool/dist --minify
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 check --entry packages/tools/my-tool --output packages/tools/my-tool/dist
+pnpx @fastgpt-plugin/cli@0.2.2-beta.1 pack --entry packages/tools/my-tool --dist packages/tools/my-tool/dist --output packages/tools/my-tool/out
 ```
 
 Packaging produces a `.pkg` file for installation and publishing. Inspect its artifacts using the [package and SDK reference](/en/plugin/package-reference#build-artifacts).
