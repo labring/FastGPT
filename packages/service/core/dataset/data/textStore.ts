@@ -8,12 +8,8 @@ import type {
   FullTextSearchItem,
   FullTextWriteProps
 } from '../../../common/vectorDB/type';
-import { searchNativeFullText } from '../fullText/store';
 import { MongoDatasetDataText } from './dataTextSchema';
-import {
-  getFullTextProvider,
-  shouldWriteMongoFullText
-} from '../../../common/vectorDB/fullText/config';
+import { shouldWriteMongoFullText } from '../../../common/vectorDB/fullText/config';
 
 export type {
   FullTextStore,
@@ -22,9 +18,9 @@ export type {
 } from '../../../common/vectorDB/type';
 
 /**
- * Mongo 全文实现。
- * 检索走 $text + jieba（基于 MongoDatasetDataText）；写/删方法接收可选 session，
- * 在兼容窗口内保持与主数据同事务维护，供未完成回填验收或滚动升级期间兼容读取。
+ * 旧 Mongo 全文集合（MongoDatasetDataText）兼容存储。
+ * 仅在非 Milvus 且开启 TMP_MIGRATE_FULL_TEXT 兼容窗口时执行写删，并供 fullTextRecall 兼容读取；
+ * 原生全文检索统一走 searchVectorFullTextDocs -> recallFullTextFromVectorStore，不经过本类。
  */
 export class MongoFullTextStore implements FullTextStore {
   async search({
@@ -84,9 +80,10 @@ export class MongoFullTextStore implements FullTextStore {
 
   /**
    * 批量写入全文 token，按 dataId bulkWrite upsert（幂等，重复写安全）。
-   * 支持事务内传 session，与主数据一并提交。
+   * 仅兼容模式开启时写入，支持事务内传 session 与主数据一并提交。
    */
   async write(props: FullTextWriteProps[], session?: ClientSession): Promise<void> {
+    if (!shouldWriteMongoFullText()) return;
     const tokenized = await Promise.all(
       props.map(async (item) => ({
         teamId: item.teamId,
@@ -113,6 +110,7 @@ export class MongoFullTextStore implements FullTextStore {
   }
 
   async deleteByDataId(dataId: string, session?: ClientSession): Promise<void> {
+    if (!shouldWriteMongoFullText()) return;
     await MongoDatasetDataText.deleteMany({ dataId }, { session });
   }
 
@@ -120,6 +118,7 @@ export class MongoFullTextStore implements FullTextStore {
     { teamId, datasetIds }: { teamId: string; datasetIds: string[] },
     session?: ClientSession
   ): Promise<void> {
+    if (!shouldWriteMongoFullText()) return;
     for (const datasetId of datasetIds) {
       await MongoDatasetDataText.deleteMany({ teamId, datasetId }, { session }).maxTimeMS(300000);
     }
@@ -133,6 +132,7 @@ export class MongoFullTextStore implements FullTextStore {
     }: { teamId: string; datasetIds: string[]; collectionIds: string[] },
     session?: ClientSession
   ): Promise<void> {
+    if (!shouldWriteMongoFullText()) return;
     await MongoDatasetDataText.deleteMany(
       {
         teamId,
@@ -144,42 +144,10 @@ export class MongoFullTextStore implements FullTextStore {
   }
 }
 
-/** 向量库的原生全文读取和 Mongo 兼容写删由同一个环境变量控制。 */
-export class NativeFullTextStore extends MongoFullTextStore {
-  override async search(props: FullTextSearchProps): Promise<FullTextSearchItem[]> {
-    if (getFullTextProvider() === 'legacy-mongo') return super.search(props);
-    return searchNativeFullText(props);
-  }
-
-  /** 兼容模式维护旧 Mongo 全文，原生词串始终由向量写入通道同行保存。 */
-  override async write(props: FullTextWriteProps[], session?: ClientSession): Promise<void> {
-    if (shouldWriteMongoFullText()) await super.write(props, session);
-  }
-
-  /** 兼容写删使用同一开关，开启时透传上层事务。 */
-  override async deleteByDataId(dataId: string, session?: ClientSession): Promise<void> {
-    if (shouldWriteMongoFullText()) await super.deleteByDataId(dataId, session);
-  }
-
-  override async deleteByDatasetIds(
-    props: { teamId: string; datasetIds: string[] },
-    session?: ClientSession
-  ): Promise<void> {
-    if (shouldWriteMongoFullText()) await super.deleteByDatasetIds(props, session);
-  }
-
-  override async deleteByCollectionIds(
-    props: { teamId: string; datasetIds: string[]; collectionIds: string[] },
-    session?: ClientSession
-  ): Promise<void> {
-    if (shouldWriteMongoFullText()) await super.deleteByCollectionIds(props, session);
-  }
-}
-
 let fullTextStore: FullTextStore | undefined;
 
-/** 全部向量库共用统一 Store：兼容模式维护/读取旧 Mongo 全文，否则统一走向量库原生 fullTextRecall。 */
+/** 旧 Mongo 全文兼容 Store 单例：关闭兼容开关或使用 Milvus 时写删自动空操作。 */
 export const getFullTextStore = (): FullTextStore => {
-  if (!fullTextStore) fullTextStore = new NativeFullTextStore();
+  if (!fullTextStore) fullTextStore = new MongoFullTextStore();
   return fullTextStore;
 };

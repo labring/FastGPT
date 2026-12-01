@@ -29,9 +29,8 @@ import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { jiebaSplit } from '@fastgpt/service/common/string/jieba/index';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
-import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
-import { searchNativeFullText } from '@fastgpt/service/core/dataset/fullText/store';
-import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
+import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
+import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
 import { systemMigrations } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
 import { enqueueManualMigration, ensureMigrationStates } from '@/migration/entity';
@@ -386,7 +385,7 @@ describe.skipIf(!target).each(qualityDatasets)(
               milliseconds: performance.now() - t0
             };
           }
-          const hits = await searchNativeFullText(props(query));
+          const hits = await searchVectorFullTextDocs(props(query));
           return {
             ids: hits.map((hit) => sourceIds.get(hit.dataId)!),
             scores: hits.map((hit) => hit.score),
@@ -494,28 +493,22 @@ describe.skipIf(!target).each(qualityDatasets)(
         report.indexInfo = await readIndexInfo();
         saveReport();
 
-        const nativeSearch = vi.spyOn(getFullTextAdapter(), 'search');
+        const nativeSearch = vi.spyOn(vectorController, 'recallFullTextFromVectorStore');
         const storeChecks = [];
         for (const result of results.slice(0, 10)) {
           const direct = await retrieve(queries.get(result.queryId)!.text, 'pg');
-          const actual = await getFullTextStore().search(props(queries.get(result.queryId)!.text));
           storeChecks.push({
             queryId: result.queryId,
             baseline: result.pg,
-            direct,
-            store: {
-              ids: actual.map((hit) => sourceIds.get(hit.dataId)),
-              scores: actual.map((hit) => hit.score)
-            }
+            direct
           });
         }
         report.storeChecks = storeChecks;
         saveReport();
         for (const check of storeChecks) {
           expect(check.direct.ids).toEqual(check.baseline.ids);
-          expect(check.store.ids).toEqual(check.direct.ids);
         }
-        expect(nativeSearch).toHaveBeenCalledTimes(probes.length * 2);
+        expect(nativeSearch).toHaveBeenCalledTimes(probes.length);
         nativeSearch.mockRestore();
         report.status = 'PASS';
         report.finishedAt = new Date().toISOString();

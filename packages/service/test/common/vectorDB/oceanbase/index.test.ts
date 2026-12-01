@@ -1,9 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const startFullTextIndexBuild = vi.hoisted(() => vi.fn());
-vi.mock('@fastgpt/service/common/vectorDB/fullText/controller', () => ({
-  startFullTextIndexBuild
-}));
 import { ObVectorCtrl } from '@fastgpt/service/common/vectorDB/oceanbase';
 
 const { query, insertBoundRows } = vi.hoisted(() => ({ query: vi.fn(), insertBoundRows: vi.fn() }));
@@ -24,7 +19,7 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
       .mockResolvedValue({ insertIds: ['9007199254740993', '9007199254740998'] });
   });
 
-  it('creates the vector and native full-text schema and indexes on init', async () => {
+  it('creates the vector and native full-text column without building FULLTEXT inline', async () => {
     query.mockResolvedValue([[]]);
     await new ObVectorCtrl({ type }).init();
     expect(query).toHaveBeenCalledWith(expect.stringContaining('m=32, ef_construction=256'));
@@ -33,12 +28,10 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
         'fulltext_tokens LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL'
       )
     );
-    expect(startFullTextIndexBuild).toHaveBeenCalledWith(type);
     expect(query.mock.calls.some(([sql]) => String(sql).includes('CREATE FULLTEXT'))).toBe(false);
   });
 
-  it('preserves the existing vector index and starts full-text initialization on restart', async () => {
-    startFullTextIndexBuild.mockClear();
+  it('preserves the existing vector index on restart', async () => {
     query.mockImplementation(async (sql: string) => [
       sql.startsWith('SHOW INDEX') ? [{ Column_name: 'vector', Index_type: 'VECTOR' }] : []
     ]);
@@ -46,7 +39,6 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
     expect(query.mock.calls.some(([sql]) => String(sql).includes('CREATE VECTOR INDEX'))).toBe(
       false
     );
-    expect(startFullTextIndexBuild).toHaveBeenCalledWith(type);
   });
 
   it.each([200, 100])('applies the supplied search width %j', async (hnswEfSearch) => {

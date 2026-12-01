@@ -24,7 +24,6 @@ import {
   truncateFullTextByBytes
 } from './fullTextConfig';
 import type { VectorControllerType } from '../type';
-import { retryFn } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../logger';
 import { customNanoid } from '@fastgpt/global/common/string/tools';
 
@@ -294,20 +293,18 @@ export class MilvusCtrl implements VectorControllerType {
     const filterStr =
       `(teamId == "${teamId}") and (datasetId in [${datasetIds.map((id) => `"${id}"`).join(',')}]) ${collectionIdQuery} ${forbidColQuery}`.trim();
 
-    const searchResult = await retryFn(() =>
-      client.search({
-        collection_name: getDatasetVectorTableName(),
-        // SDK 2.6 起 search 使用 data 字段(向量/文本)替代 vector
-        data: [vector],
-        // 单表含 dense vector + BM25 sparse 两个 ANN 字段,SDK 缺省取 schema 第一个(依赖字段顺序),必须显式指定 dense
-        anns_field: 'vector',
-        limit,
-        params: { ef: props.hnswEfSearch },
-        expr: filterStr,
-        // SDK 不自动回填主键:search 结果只含 output_fields 指定的字段,id 需显式列出
-        output_fields: ['id', 'collectionId']
-      } as any)
-    );
+    const searchResult = await client.search({
+      collection_name: getDatasetVectorTableName(),
+      // SDK 2.6 起 search 使用 data 字段(向量/文本)替代 vector
+      data: [vector],
+      // 单表含 dense vector + BM25 sparse 两个 ANN 字段,SDK 缺省取 schema 第一个(依赖字段顺序),必须显式指定 dense
+      anns_field: 'vector',
+      limit,
+      params: { ef: props.hnswEfSearch },
+      expr: filterStr,
+      // SDK 不自动回填主键:search 结果只含 output_fields 指定的字段,id 需显式列出
+      output_fields: ['id', 'collectionId']
+    } as any);
 
     const rows = (searchResult.results || []) as {
       score: number;
@@ -350,18 +347,16 @@ export class MilvusCtrl implements VectorControllerType {
       `(teamId == "${teamId}") and (datasetId in [${datasetIds.map((id) => `"${id}"`).join(',')}]) ${collectionIdQuery} ${forbidColQuery}`.trim();
 
     const client = await this.getClient();
-    const searchResult = await retryFn(() =>
-      client.search({
-        collection_name: getDatasetVectorTableName(),
-        data: [trimmedQuery],
-        anns_field: 'sparse',
-        filter: filterStr,
-        limit,
-        // 主键需显式 output_fields,否则 SDK 不解析 id
-        output_fields: ['id', 'collectionId'],
-        params: { metric_type: 'BM25' }
-      } as any)
-    );
+    const searchResult = await client.search({
+      collection_name: getDatasetVectorTableName(),
+      data: [trimmedQuery],
+      anns_field: 'sparse',
+      filter: filterStr,
+      limit,
+      // 主键需显式 output_fields,否则 SDK 不解析 id
+      output_fields: ['id', 'collectionId'],
+      params: { metric_type: 'BM25' }
+    } as any);
 
     const rows = (searchResult?.results || []) as {
       score: number;

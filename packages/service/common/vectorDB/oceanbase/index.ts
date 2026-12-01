@@ -8,7 +8,7 @@ import dayjs from 'dayjs';
 import { getLogger, LogCategories } from '../../logger';
 import { SQL_FULL_TEXT_COLUMN } from '../fullText/utils';
 import { toSqlFullTextTokens } from '../fullText/analyzer';
-import { getFullTextAdapter, startFullTextIndexBuild } from '../fullText/controller';
+import { getOceanBaseFullTextAdapter } from './fullText';
 
 const logger = getLogger(LogCategories.INFRA.VECTOR);
 
@@ -67,7 +67,6 @@ export class ObVectorCtrl implements VectorControllerType {
       await this.obClient.query(
         `CREATE INDEX IF NOT EXISTS create_time_index ON ${DatasetVectorTableName}(createtime);`
       );
-      startFullTextIndexBuild(this.controllerType);
 
       logger.info('Vector DB initialization completed', {
         provider: this.controllerType
@@ -220,7 +219,7 @@ export class ObVectorCtrl implements VectorControllerType {
     };
   };
   fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
-    results: await getFullTextAdapter(this.controllerType).search(props)
+    results: await getOceanBaseFullTextAdapter(this.controllerType).search(props)
   });
   getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {
     const rows = await this.obClient

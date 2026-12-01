@@ -19,6 +19,7 @@ import { type EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schem
 import { getVectorType, type VectorType } from './constants';
 import { MilvusCtrl } from './milvus';
 import { MongoVectorCtrl } from './mongo';
+import { getFullTextAdapter } from './fullText/controller';
 import { retryFn, withTimeout } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../logger';
 import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
@@ -47,8 +48,7 @@ export const createVectorController = (
 const initialVectorType = getVectorType();
 const Vector = createVectorController(initialVectorType);
 const vectorControllers = new Map<VectorType, VectorControllerType>([[initialVectorType, Vector]]);
-const getVectorController = (): VectorControllerType => {
-  const type = getVectorType();
+const getVectorController = (type: VectorType = getVectorType()): VectorControllerType => {
   let controller = vectorControllers.get(type);
   if (!controller) {
     controller = createVectorController(type);
@@ -69,7 +69,19 @@ const vectorStoreHooksKey = Symbol.for('fastgpt.vectorStore.hooks');
 /** 启动时由业务入口注入计数通知；provider 保持不依赖 MQ 的纯向量存取职责。 */
 export const initVectorStore = async (hooks: VectorStoreHooks = {}) => {
   Reflect.set(globalThis, vectorStoreHooksKey, hooks);
-  await Vector.init();
+  const type = getVectorType();
+  await getVectorController(type).init();
+  if (type !== 'milvus') {
+    // 非 Milvus 引擎在基础向量表/集合就绪后，统一由启动入口后台准备原生全文索引，不阻塞应用启动。
+    void getFullTextAdapter(type)
+      .prepare()
+      .catch((error) => {
+        getLogger(LogCategories.INFRA.VECTOR).warn('Full-text background index build failed', {
+          provider: type,
+          error
+        });
+      });
+  }
 };
 /**
  * 所有向量库召回共用跨实例并发额度；每次数据库重试都重新获取额度并读取最新配置。
@@ -95,9 +107,9 @@ export const recallFromVectorStore: VectorControllerType['embRecall'] = async (p
   return result.value;
 };
 
-/** 所有向量库统一原生全文召回入口，返回向量行 ID/collectionId/score，与 recallFromVectorStore 对称。 */
+/** 所有向量库统一原生全文召回入口，返回向量行 ID/collectionId/score，重试由控制层统一包装。 */
 export const recallFullTextFromVectorStore: VectorControllerType['fullTextRecall'] = (props) =>
-  getVectorController().fullTextRecall(props);
+  retryFn(() => getVectorController().fullTextRecall(props));
 
 type DatasetVectorInput = string | GetVectorsProps['inputs'][number];
 

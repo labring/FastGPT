@@ -6,8 +6,7 @@ import type { VectorControllerType } from '../type';
 import dayjs from 'dayjs';
 import { getLogger, LogCategories } from '../../logger';
 import { SQL_FULL_TEXT_COLUMN } from '../fullText/utils';
-import { insertOpenGaussVectorFullTextRows } from './fullText';
-import { getFullTextAdapter, startFullTextIndexBuild } from '../fullText/controller';
+import { insertOpenGaussVectorFullTextRows, searchOpenGaussFullText } from './fullText';
 import { buildOpenGaussVectorRecallQuery } from './recall';
 
 const logger = getLogger(LogCategories.INFRA.VECTOR);
@@ -45,8 +44,6 @@ export class OpenGaussVectorCtrl implements VectorControllerType {
       await OgClient.query(
         `CREATE INDEX CONCURRENTLY IF NOT EXISTS create_time_index ON ${DatasetVectorTableName} USING btree(createtime);`
       );
-      // 基础表和全文列就绪后异步准备 BM25 索引，不阻塞应用启动。
-      startFullTextIndexBuild('opengauss');
 
       logger.info('openGauss DataVec vector initialization completed');
     } catch (error) {
@@ -136,7 +133,7 @@ export class OpenGaussVectorCtrl implements VectorControllerType {
     };
   };
   fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
-    results: await getFullTextAdapter('opengauss').search(props)
+    results: await searchOpenGaussFullText(props)
   });
 
   getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {

@@ -62,6 +62,26 @@ describe.each(['oceanbase', 'seekdb'] as const)('%s native full text', (provider
     ).toBe(false);
     expect((await adapter.getMetadata()).analyzerVersion).toBe(analyzer);
   });
+  it('coalesces concurrent in-flight preparation and permits subsequent revalidation', async () => {
+    const baseQuery = state.query.getMockImplementation()!;
+    let releaseVersion!: () => void;
+    state.query.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseVersion = () => resolve([[{ version, serverVersion: '5.7.25' }]]);
+        })
+    );
+    const first = adapter.prepare();
+    const second = adapter.prepare();
+    expect(second).toBe(first);
+    releaseVersion();
+    await expect(first).resolves.toEqual(metadata);
+    state.query.mockImplementation(baseQuery);
+    await expect(adapter.prepare()).resolves.toEqual(metadata);
+    expect(
+      state.query.mock.calls.filter(([sql]) => String(sql).startsWith('SELECT @@version_comment'))
+    ).toHaveLength(2);
+  });
   it('rejects incompatible existing metadata before executing heavy column/index DDL', async () => {
     const query = state.query.getMockImplementation()!;
     state.query.mockImplementation(async (sql: string) => {

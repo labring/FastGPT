@@ -18,7 +18,6 @@ vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
 import {
   FULL_TEXT_OVER_FETCH_FACTOR,
   FULL_TEXT_OVER_FETCH_MAX,
-  searchNativeFullText,
   searchVectorFullTextDocs
 } from '@fastgpt/service/core/dataset/fullText/store';
 import { datasetDataSelectField } from '@fastgpt/service/core/dataset/search/defaultRecall/constant';
@@ -39,7 +38,7 @@ beforeEach(() => {
   mockFind.mockReset().mockReturnValue({ read: mockRead });
 });
 
-describe('searchVectorFullTextDocs / searchNativeFullText', () => {
+describe('searchVectorFullTextDocs', () => {
   it('maps active vector hits in one primary query, skips orphans and enforces collection scope', async () => {
     mockRecallFullText.mockResolvedValue({
       results: [
@@ -102,18 +101,16 @@ describe('searchVectorFullTextDocs / searchNativeFullText', () => {
       { _id: 'dataC', collectionId: 'col1', indexes: [{ dataId: '102' }] }
     ]);
 
-    const items = await searchNativeFullText(props);
-    expect(mockFind).toHaveBeenCalledWith(expect.any(Object), {
-      _id: 1,
-      collectionId: 1,
-      'indexes.dataId': 1
-    });
+    const items = await searchVectorFullTextDocs(props);
+    expect(mockFind).toHaveBeenCalledWith(expect.any(Object), datasetDataSelectField);
     expect(mockRecallFullText).toHaveBeenCalledTimes(2);
     expect(mockRecallFullText.mock.calls[0][0].limit).toBe(firstBudget);
     expect(mockRecallFullText.mock.calls[1][0].limit).toBe(
       Math.min(FULL_TEXT_OVER_FETCH_MAX, firstBudget * 2)
     );
-    expect(items).toEqual([
+    expect(
+      items.map(({ dataId, collectionId, score }) => ({ dataId, collectionId, score }))
+    ).toEqual([
       { dataId: 'dataA', collectionId: 'col1', score: 0.9 },
       { dataId: 'dataB', collectionId: 'col1', score: 0.5 },
       { dataId: 'dataC', collectionId: 'col1', score: 0.4 }
@@ -127,7 +124,7 @@ describe('searchVectorFullTextDocs / searchNativeFullText', () => {
       { datasetIds: [] },
       { filterCollectionIdList: ['col2'] }
     ]) {
-      expect(await searchNativeFullText({ ...props, ...extra })).toEqual([]);
+      expect(await searchVectorFullTextDocs({ ...props, ...extra })).toEqual([]);
     }
     expect(mockRecallFullText).not.toHaveBeenCalled();
   });

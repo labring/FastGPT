@@ -33,6 +33,7 @@ vi.mock('@/migration/constants', async (importOriginal) => ({
 import { Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { PgVectorCtrl } from '@fastgpt/service/common/vectorDB/pg';
+import { initVectorStore } from '@fastgpt/service/common/vectorDB/controller';
 import { toSqlFullTextTokens } from '@fastgpt/service/common/vectorDB/fullText/analyzer';
 import {
   ensurePgFullTextColumnSql,
@@ -44,8 +45,8 @@ import {
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { getFullTextStore, MongoFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
-import { searchNativeFullText } from '@fastgpt/service/core/dataset/fullText/store';
+import { MongoFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
+import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
 import { systemMigrations } from '@/migration/registry';
@@ -264,7 +265,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
         }
       });
       for (const fixture of fixtures) {
-        expect((await getFullTextStore().search(props(fixture.query)))[0]?.dataId).toBe(fixture.id);
+        expect((await searchVectorFullTextDocs(props(fixture.query)))[0]?.dataId).toBe(fixture.id);
       }
       expect(await snapshot()).toEqual(original);
       expect(await MongoDatasetData.find().sort({ _id: 1 }).lean()).toEqual(source);
@@ -347,7 +348,9 @@ describe.skipIf(!target)('PG full-text real migration', () => {
         }
       ]);
       expect((await snapshot()).map((row) => row.id)).toEqual([healthy.insertIds[0], repairedId]);
-      expect((await searchNativeFullText(props('missingvectorproof')))[0]?.dataId).toBe(fixture.id);
+      expect((await searchVectorFullTextDocs(props('missingvectorproof')))[0]?.dataId).toBe(
+        fixture.id
+      );
       expect(await MongoDatasetDataText.countDocuments()).toBe(2);
       expect(mockGetVectors).toHaveBeenCalledOnce();
       expect(points).not.toHaveBeenCalled();
@@ -609,9 +612,9 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       await seed('新写入 incremental', { native: true });
     });
     expect(await migrateSqlFullTextMigration(state.context)).toMatchObject({ validated: 3 });
-    expect((await searchNativeFullText(props('replacement')))[0]?.dataId).toBe(replaced.id);
-    expect(await searchNativeFullText(props('outdated'))).toEqual([]);
-    expect((await searchNativeFullText(props('incremental'))).length).toBe(1);
+    expect((await searchVectorFullTextDocs(props('replacement')))[0]?.dataId).toBe(replaced.id);
+    expect(await searchVectorFullTextDocs(props('outdated'))).toEqual([]);
+    expect((await searchVectorFullTextDocs(props('incremental'))).length).toBe(1);
     expect(
       (
         await pool.query('SELECT id FROM modeldata WHERE id=ANY($1::bigint[])', [
@@ -650,14 +653,14 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       vectors: [vector],
       texts: ['南京长江大桥 orphan orphan']
     });
-    const matches = await searchNativeFullText({
+    const matches = await searchVectorFullTextDocs({
       ...props('长江大桥'),
       limit: 2,
       filterCollectionIdList: [collectionId, hiddenCollectionId],
       forbidCollectionIdList: [hiddenCollectionId]
     });
     expect(new Set(matches.map(({ dataId }) => dataId))).toEqual(new Set([wanted.id, second.id]));
-    expect(await searchNativeFullText(props('private_image_secret_key'))).toEqual([]);
+    expect(await searchVectorFullTextDocs(props('private_image_secret_key'))).toEqual([]);
     expect(
       (
         await pool.query(
@@ -712,7 +715,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     expect((await searchPgFullText(props('invisible'))).map(({ vectorId }) => vectorId)).toContain(
       vectorId
     );
-    expect(await searchNativeFullText(props('invisible'))).toEqual([]);
+    expect(await searchVectorFullTextDocs(props('invisible'))).toEqual([]);
   });
 
   it('rejects wrong ownership, mismatched inputs and changed target checkpoints', async () => {
@@ -838,8 +841,8 @@ describe.skipIf(!target)('PG full-text real migration', () => {
   });
 
   it('writes, updates and deletes through the real business path with compatibility dual-writes', async () => {
-    await ctrl.init();
-    // 验证 init() 无条件后台自动建好联合 GIN 索引，无需手动跑迁移即可就绪。
+    await initVectorStore();
+    // 验证 initVectorStore() 无条件后台自动建好联合 GIN 索引，无需手动跑迁移即可就绪。
     await vi.waitFor(() => assertPgFullTextCapability(), { timeout: 5000, interval: 50 });
     const state = createContext();
     await migrateSqlFullTextMigration(state.context);
@@ -864,7 +867,9 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       embeddingModel: model
     });
     expect(await MongoDatasetDataText.countDocuments()).toBe(1);
-    expect((await searchNativeFullText(props('createproof')))[0]?.dataId).toBe(created.insertId);
+    expect((await searchVectorFullTextDocs(props('createproof')))[0]?.dataId).toBe(
+      created.insertId
+    );
     expect((await new MongoFullTextStore().search(props('createproof')))[0]?.dataId).toBe(
       created.insertId
     );
@@ -876,8 +881,10 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       indexes: [],
       model
     });
-    expect((await searchNativeFullText(props('updateproof')))[0]?.dataId).toBe(created.insertId);
-    expect(await searchNativeFullText(props('createproof'))).toEqual([]);
+    expect((await searchVectorFullTextDocs(props('updateproof')))[0]?.dataId).toBe(
+      created.insertId
+    );
+    expect(await searchVectorFullTextDocs(props('createproof'))).toEqual([]);
     expect(
       (
         await pool.query('SELECT id FROM modeldata WHERE id=ANY($1::bigint[])', [
@@ -887,7 +894,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     ).toEqual([]);
     const current = (await MongoDatasetData.findById(created.insertId).lean())!;
     await operation.delete({ ...current, id: String(current._id) });
-    expect(await searchNativeFullText(props('updateproof'))).toEqual([]);
+    expect(await searchVectorFullTextDocs(props('updateproof'))).toEqual([]);
     expect(await MongoDatasetData.countDocuments()).toBe(0);
     expect(await MongoDatasetDataText.countDocuments()).toBe(0);
     expect((await pool.query('SELECT count(*)::int AS n FROM modeldata')).rows[0].n).toBe(0);
@@ -942,7 +949,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
         const query = doc.indexes.find(
           (i) => i.type !== DatasetDataIndexTypeEnum.imageEmbedding
         )!.text;
-        const pgHits = await searchNativeFullText({
+        const pgHits = await searchVectorFullTextDocs({
           ...props(query),
           teamId: String(doc.teamId),
           datasetIds: [String(doc.datasetId)]

@@ -185,9 +185,9 @@ export type FullTextWriteProps = {
 };
 
 /**
- * 全文检索兼容存储接口。
- * 兼容窗口内除在向量行同写原生全文外，继续同步维护旧 Mongo dataset_data_texts；
- * 关闭兼容开关或使用 Milvus 时，检索统一经 VectorControllerType.fullTextRecall 召回，写/删为空操作。
+ * 旧 Mongo 全文集合（dataset_data_texts）兼容存储接口。
+ * 仅在非 Milvus 且开启 TMP_MIGRATE_FULL_TEXT 兼容窗口时执行写删，并供 fullTextRecall 兼容读取；
+ * 原生全文检索统一经 VectorControllerType.fullTextRecall -> searchVectorFullTextDocs 执行，不经过本接口。
  */
 export interface FullTextStore {
   search(props: FullTextSearchProps): Promise<FullTextSearchItem[]>;

@@ -8,7 +8,6 @@ import { getDomainDefaultConfig } from '@fastgpt/global/common/system/config/sch
 (global as any).systemInstanceConfig = createDefaultInstanceConfig();
 
 import { DatasetSearchModeEnum, SearchScoreTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import type { FullTextSearchProps } from '@fastgpt/service/common/vectorDB/type';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { EmbeddingModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -120,14 +119,7 @@ vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
 }));
 
 vi.mock('@fastgpt/service/core/dataset/fullText/store', () => ({
-  searchVectorFullTextDocs: mockSearchVectorFullTextDocs,
-  searchNativeFullText: vi.fn(async (props: FullTextSearchProps) =>
-    (await mockSearchVectorFullTextDocs(props)).map(({ dataId, collectionId, score }: any) => ({
-      dataId,
-      collectionId,
-      score
-    }))
-  )
+  searchVectorFullTextDocs: mockSearchVectorFullTextDocs
 }));
 
 vi.mock('@fastgpt/service/core/dataset/data/textStore', async (importOriginal) => {

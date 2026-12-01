@@ -4,7 +4,6 @@ const mockAggregate = vi.hoisted(() => vi.fn());
 const mockBulkWrite = vi.hoisted(() => vi.fn());
 const mockDeleteMany = vi.hoisted(() => vi.fn());
 const mockJiebaSplit = vi.hoisted(() => vi.fn());
-const mockSearchSqlFullText = vi.hoisted(() => vi.fn());
 const fullTextConfig = vi.hoisted(() => ({
   compatibility: true
 }));
@@ -28,14 +27,8 @@ vi.mock('@fastgpt/service/core/dataset/data/dataTextSchema', () => ({
     deleteMany: mockDeleteMany
   }
 }));
-vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
-  MongoDatasetData: {}
-}));
 vi.mock('@fastgpt/service/common/string/jieba/index', () => ({
   jiebaSplit: mockJiebaSplit
-}));
-vi.mock('@fastgpt/service/core/dataset/fullText/store', () => ({
-  searchNativeFullText: mockSearchSqlFullText
 }));
 vi.mock('@fastgpt/service/common/vectorDB/constants', async (importOriginal) => {
   const orig = await importOriginal<typeof import('@fastgpt/service/common/vectorDB/constants')>();
@@ -69,95 +62,54 @@ beforeEach(() => {
     .mockReset()
     .mockReturnValue({ maxTimeMS: vi.fn().mockResolvedValue({ deletedCount: 1 }) });
   mockJiebaSplit.mockReset().mockResolvedValue('token');
-  mockSearchSqlFullText
-    .mockReset()
-    .mockResolvedValue([{ dataId: '68ad85a7463006c963799a05', collectionId: 'col1', score: 2.5 }]);
 });
 afterEach(() => {
   process.env.TEXT_STORE_VECTOR_TYPE = originalVectorType;
 });
 
 describe('textStore', () => {
-  it('TC-7.1 MongoFullTextStore and NativeFullTextStore expose search + compatibility write/delete', async () => {
-    const { MongoFullTextStore, NativeFullTextStore } = await loadTextStore('pg');
-    const mongo = new MongoFullTextStore();
-    const sqlStore = new NativeFullTextStore();
-    expect(typeof mongo.search).toBe('function');
-    expect(typeof mongo.write).toBe('function');
-    expect(typeof mongo.deleteByDataId).toBe('function');
-    expect(typeof mongo.deleteByDatasetIds).toBe('function');
-    expect(typeof mongo.deleteByCollectionIds).toBe('function');
-    expect(sqlStore).toBeInstanceOf(MongoFullTextStore);
-  });
-
-  it('TC-7.2 routes milvus directly to unified native full-text search and skips compat writes', async () => {
-    const { getFullTextStore, NativeFullTextStore } = await loadTextStore('milvus');
+  it('TC-7.1 getFullTextStore exposes singleton MongoFullTextStore for legacy compatibility CRUD & search', async () => {
+    const { getFullTextStore, MongoFullTextStore } = await loadTextStore('pg');
     const store = getFullTextStore();
-    expect(store).toBeInstanceOf(NativeFullTextStore);
-    const props = {
-      teamId: 't1',
-      datasetIds: ['ds1'],
+    expect(store).toBeInstanceOf(MongoFullTextStore);
+    expect(getFullTextStore()).toBe(store);
+
+    const hits = await store.search({
+      teamId: '68ad85a7463006c963799a05',
+      datasetIds: ['68ad85a7463006c963799a05'],
       query: 'q',
       limit: 10,
       forbidCollectionIdList: []
-    };
-    await store.search(props);
-    expect(mockSearchSqlFullText).toHaveBeenCalledExactlyOnceWith(props);
-    expect(mockAggregate).not.toHaveBeenCalled();
+    });
+    expect(mockAggregate).toHaveBeenCalledOnce();
+    expect(hits).toEqual([
+      {
+        dataId: '68ad85a7463006c963799a05',
+        collectionId: 'col1',
+        score: 1.5
+      }
+    ]);
+  });
+
+  it('TC-7.2 skips legacy Mongo writes and deletes for milvus', async () => {
+    const { getFullTextStore } = await loadTextStore('milvus');
+    const store = getFullTextStore();
 
     await store.write([
       { dataId: 'd', teamId: 't', datasetId: 'ds', collectionId: 'c', fullText: 'text' }
     ]);
     await store.deleteByDataId('d');
+    await store.deleteByDatasetIds({ teamId: 't', datasetIds: ['ds'] });
+    await store.deleteByCollectionIds({ teamId: 't', datasetIds: ['ds'], collectionIds: ['c'] });
+    expect(mockJiebaSplit).not.toHaveBeenCalled();
     expect(mockBulkWrite).not.toHaveBeenCalled();
     expect(mockDeleteMany).not.toHaveBeenCalled();
   });
 
-  it.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
-    'TC-7.3 keeps %s on Mongo until the compatibility flag is removed',
-    async (provider) => {
-      const { getFullTextStore, NativeFullTextStore } = await loadTextStore(provider);
-      const store = getFullTextStore();
-      expect(store).toBeInstanceOf(NativeFullTextStore);
-      expect(getFullTextStore()).toBe(store);
-
-      const props = {
-        teamId: '68ad85a7463006c963799a05',
-        datasetIds: ['68ad85a7463006c963799a05'],
-        query: 'q',
-        limit: 10,
-        forbidCollectionIdList: []
-      };
-
-      await store.search(props);
-      expect(mockSearchSqlFullText).not.toHaveBeenCalled();
-      mockAggregate.mockClear();
-      fullTextConfig.compatibility = false;
-
-      const nativeItems = await store.search(props);
-      expect(mockSearchSqlFullText).toHaveBeenCalledExactlyOnceWith(props);
-      expect(mockAggregate).not.toHaveBeenCalled();
-      expect(nativeItems).toEqual([
-        {
-          dataId: '68ad85a7463006c963799a05',
-          collectionId: 'col1',
-          score: 2.5
-        }
-      ]);
-
-      fullTextConfig.compatibility = true;
-      mockAggregate.mockClear();
-      mockSearchSqlFullText.mockClear();
-      await store.search(props);
-      expect(mockAggregate).toHaveBeenCalledOnce();
-      expect(mockSearchSqlFullText).not.toHaveBeenCalled();
-    }
-  );
-
-  it('TC-7.4 write tokenizes fullText internally and upserts by dataId with session', async () => {
+  it('TC-7.3 write tokenizes fullText internally and upserts by dataId with session in compat mode', async () => {
     mockJiebaSplit.mockResolvedValue('token d1');
-    const { NativeFullTextStore } = await loadTextStore('pg');
-    const store = new NativeFullTextStore();
+    const { getFullTextStore } = await loadTextStore('pg');
+    const store = getFullTextStore();
     const session = { sessionId: 's1' } as never;
     await store.write(
       [
@@ -188,9 +140,9 @@ describe('textStore', () => {
     );
   });
 
-  it('TC-7.5 deleteByDataId, deleteByDatasetIds and deleteByCollectionIds forward session', async () => {
-    const { NativeFullTextStore } = await loadTextStore('pg');
-    const store = new NativeFullTextStore();
+  it('TC-7.4 deleteByDataId, deleteByDatasetIds and deleteByCollectionIds forward session in compat mode', async () => {
+    const { getFullTextStore } = await loadTextStore('pg');
+    const store = getFullTextStore();
     const session = { sessionId: 's1' } as never;
     await store.deleteByDataId('d1', session);
     expect(mockDeleteMany).toHaveBeenCalledWith({ dataId: 'd1' }, { session });
@@ -220,28 +172,21 @@ describe('textStore', () => {
     );
   });
 
-  it('skips Mongo compatibility writes and deletes when native reads disable dual write', async () => {
-    const { getFullTextStore } = await loadTextStore('pg');
-    fullTextConfig.compatibility = false;
-    const store = getFullTextStore();
-    await store.write([
-      { dataId: 'd', teamId: 't', datasetId: 'ds', collectionId: 'c', fullText: 'text' }
-    ]);
-    await store.deleteByDataId('d');
-    await store.deleteByDatasetIds({ teamId: 't', datasetIds: ['ds'] });
-    await store.deleteByCollectionIds({ teamId: 't', datasetIds: ['ds'], collectionIds: ['c'] });
-    expect(mockJiebaSplit).not.toHaveBeenCalled();
-    expect(mockBulkWrite).not.toHaveBeenCalled();
-    expect(mockDeleteMany).not.toHaveBeenCalled();
-
-    await store.search({
-      teamId: 't',
-      datasetIds: ['ds'],
-      query: 'q',
-      limit: 10,
-      forbidCollectionIdList: []
-    });
-    expect(mockSearchSqlFullText).toHaveBeenCalledOnce();
-    expect(mockAggregate).not.toHaveBeenCalled();
-  });
+  it.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
+    'TC-7.5 skips Mongo compatibility writes and deletes for %s when TMP_MIGRATE_FULL_TEXT is off',
+    async (provider) => {
+      const { getFullTextStore } = await loadTextStore(provider);
+      fullTextConfig.compatibility = false;
+      const store = getFullTextStore();
+      await store.write([
+        { dataId: 'd', teamId: 't', datasetId: 'ds', collectionId: 'c', fullText: 'text' }
+      ]);
+      await store.deleteByDataId('d');
+      await store.deleteByDatasetIds({ teamId: 't', datasetIds: ['ds'] });
+      await store.deleteByCollectionIds({ teamId: 't', datasetIds: ['ds'], collectionIds: ['c'] });
+      expect(mockJiebaSplit).not.toHaveBeenCalled();
+      expect(mockBulkWrite).not.toHaveBeenCalled();
+      expect(mockDeleteMany).not.toHaveBeenCalled();
+    }
+  );
 });

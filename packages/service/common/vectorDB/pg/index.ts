@@ -6,8 +6,11 @@ import dayjs from 'dayjs';
 import { getLogger, LogCategories } from '../../logger';
 import { recordDatasetPgRoutePerf } from '../../opsPerf/datasetSearch';
 import { buildPgVectorRecallQuery } from './utils';
-import { ensurePgFullTextColumnSql, insertPgVectorFullTextRows } from './fullText';
-import { getFullTextAdapter, startFullTextIndexBuild } from '../fullText/controller';
+import {
+  ensurePgFullTextColumnSql,
+  insertPgVectorFullTextRows,
+  searchPgFullText
+} from './fullText';
 
 const logger = getLogger(LogCategories.INFRA.POSTGRES);
 
@@ -21,7 +24,7 @@ export class PgVectorCtrl implements VectorControllerType {
 
     try {
       await connectPg();
-      // 创建基础向量表与全文列，GIN 联合全文索引在表列就绪后异步在线构建，避免阻塞启动。
+      // 创建基础向量表与全文列；GIN 联合全文索引由顶层 initVectorStore 在表列就绪后异步在线构建，避免阻塞启动。
       await PgClient.query(`
         CREATE EXTENSION IF NOT EXISTS vector;
         CREATE TABLE IF NOT EXISTS ${DatasetVectorTableName} (
@@ -43,7 +46,6 @@ export class PgVectorCtrl implements VectorControllerType {
       await PgClient.query(
         `CREATE INDEX CONCURRENTLY IF NOT EXISTS create_time_index ON ${DatasetVectorTableName} USING btree(createtime);`
       );
-      startFullTextIndexBuild('pg');
       // 10w rows
       // await PgClient.query(`
       //   ALTER TABLE modeldata SET (
@@ -164,7 +166,7 @@ export class PgVectorCtrl implements VectorControllerType {
     };
   };
   fullTextRecall: VectorControllerType['fullTextRecall'] = async (props) => ({
-    results: await getFullTextAdapter('pg').search(props)
+    results: await searchPgFullText(props)
   });
 
   getVectorDataByTime: VectorControllerType['getVectorDataByTime'] = async (start, end) => {

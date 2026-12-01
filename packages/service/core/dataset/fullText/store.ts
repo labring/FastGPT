@@ -14,32 +14,21 @@ export type VectorFullTextDocHit = FullTextSearchItem & {
   data: DatasetDataSchemaType;
 };
 
-/** 仅用于归一化映射（探针与兼容 Store）的窄投影，避免读取正文与完整索引文本。 */
-const FULL_TEXT_REF_PROJECTION = {
-  _id: 1,
-  collectionId: 1,
-  'indexes.dataId': 1
-} as const;
-
-type FullTextRefDoc = {
-  _id: unknown;
-  collectionId: unknown;
-  indexes?: Array<{ dataId: string }>;
-};
-
-const searchVectorFullText = async <TDoc extends FullTextRefDoc>({
-  props,
-  projection
-}: {
-  props: FullTextSearchProps;
-  projection: Record<string, number>;
-}): Promise<Array<FullTextSearchItem & { data: TDoc }>> => {
+/**
+ * 全部 6 种向量库共用的原生全文检索与主库反查：
+ * 底层 provider 通过 recallFullTextFromVectorStore 返回 { id: vectorId, collectionId, score }，
+ * 本层一次主库查询同时完成有效引用核对、集合权限防线（NFR-8）、按 dataId 去重与正文投影，
+ * 过滤孤儿向量及已替换的旧向量，避免上层二次回查 MongoDatasetData。
+ */
+export const searchVectorFullTextDocs = async (
+  props: FullTextSearchProps
+): Promise<VectorFullTextDocHit[]> => {
   if (props.limit <= 0 || !props.query.trim() || !props.datasetIds.length) return [];
   const forbidden = new Set(props.forbidCollectionIdList.map(String));
   const allowed = props.filterCollectionIdList?.map(String).filter((id) => !forbidden.has(id));
   if (allowed?.length === 0) return [];
 
-  const results: Array<FullTextSearchItem & { data: TDoc }> = [];
+  const results: VectorFullTextDocHit[] = [];
   const seen = new Set<string>();
   let budget = Math.min(
     FULL_TEXT_OVER_FETCH_MAX,
@@ -63,12 +52,12 @@ const searchVectorFullText = async <TDoc extends FullTextRefDoc>({
           collectionId: { $in: hitCollectionIds },
           'indexes.dataId': { $in: scopedHits.map((hit) => hit.id) }
         },
-        projection
+        datasetDataSelectField
       )
         .read('primary')
-        .lean()) as TDoc[];
+        .lean()) as DatasetDataSchemaType[];
 
-      const mapping = new Map<string, TDoc>();
+      const mapping = new Map<string, DatasetDataSchemaType>();
       for (const doc of docs) {
         for (const index of doc.indexes ?? []) {
           mapping.set(`${String(doc.collectionId)}:${String(index.dataId)}`, doc);
@@ -96,26 +85,3 @@ const searchVectorFullText = async <TDoc extends FullTextRefDoc>({
   }
   return results;
 };
-
-/**
- * 全部 6 种向量库共用的原生全文检索与主库反查：
- * 底层 provider 通过 recallFullTextFromVectorStore 返回 { id: vectorId, collectionId, score }，
- * 本层一次主库查询同时完成有效引用核对、集合权限防线（NFR-8）、按 dataId 去重与正文投影，
- * 过滤孤儿向量及已替换的旧向量，避免上层二次回查 MongoDatasetData。
- */
-export const searchVectorFullTextDocs = (
-  props: FullTextSearchProps
-): Promise<VectorFullTextDocHit[]> =>
-  searchVectorFullText<DatasetDataSchemaType>({ props, projection: datasetDataSelectField });
-
-/** 归一化原生全文命中为 { dataId, collectionId, score }，采用窄投影仅读取引用字段。 */
-export const searchNativeFullText = async (
-  props: FullTextSearchProps
-): Promise<FullTextSearchItem[]> =>
-  (await searchVectorFullText<FullTextRefDoc>({ props, projection: FULL_TEXT_REF_PROJECTION })).map(
-    ({ dataId, collectionId, score }) => ({
-      dataId,
-      collectionId,
-      score
-    })
-  );

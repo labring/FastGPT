@@ -101,7 +101,9 @@ const assertOpenGaussBm25Maintenance = async (client: Pick<PoolClient, 'query'>)
  * 对既有 astore 普通表追加词串字段与 BM25 索引；不转换存储引擎、不改向量。
  * 迁移准备阶段在事务中核对版本、表类型与索引，错误回滚本次事务。
  */
-export const prepareOpenGaussFullText = async () => {
+let preparingOpenGaussFullText: Promise<SqlFullTextMetadata> | undefined;
+
+const prepareOpenGaussFullTextInner = async (): Promise<SqlFullTextMetadata> => {
   const client = await (await connectOg()).connect();
   let transactionStarted = false;
   let discardClient = false;
@@ -181,6 +183,14 @@ export const prepareOpenGaussFullText = async () => {
   }
   await assertOpenGaussFullTextCapability();
   return getOpenGaussFullTextMetadata();
+};
+
+/** 合并同进程并发的 openGauss 全文准备任务，启动后台构建与手动迁移共用；结束后允许重新核验。 */
+export const prepareOpenGaussFullText = (): Promise<SqlFullTextMetadata> => {
+  preparingOpenGaussFullText ??= prepareOpenGaussFullTextInner().finally(() => {
+    preparingOpenGaussFullText = undefined;
+  });
+  return preparingOpenGaussFullText;
 };
 
 /**

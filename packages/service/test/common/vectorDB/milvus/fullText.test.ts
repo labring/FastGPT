@@ -94,6 +94,12 @@ describe('MilvusCtrl.fullTextRecall', () => {
       '(teamId == "team1") and (datasetId in ["ds1"]) and (collectionId in ["col1"])'
     );
   });
+
+  it('does not retry internally inside provider recall (retries live in vectorDB/controller)', async () => {
+    mockSearch.mockRejectedValueOnce(new Error('milvus rpc timeout'));
+    await expect(new MilvusCtrl().fullTextRecall(props)).rejects.toThrow('milvus rpc timeout');
+    expect(mockSearch).toHaveBeenCalledOnce();
+  });
 });
 
 describe('assertFullTextCapability', () => {

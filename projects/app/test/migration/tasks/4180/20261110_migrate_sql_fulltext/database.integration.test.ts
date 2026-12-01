@@ -56,7 +56,9 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { getFullTextProvider } from '@fastgpt/service/common/vectorDB/fullText/config';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
+import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
 import { systemMigrations } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
@@ -234,7 +236,11 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
     const operation = new DatasetDataOperation(model);
     const store = getFullTextStore();
     const hits = async (term: string) =>
-      (await store.search(props(term))).map(({ dataId }) => dataId);
+      (
+        await (getFullTextProvider() === 'legacy-mongo'
+          ? store.search(props(term))
+          : searchVectorFullTextDocs(props(term)))
+      ).map(({ dataId }) => dataId);
     const adapter = getFullTextAdapter();
     await initVectorStore();
 
@@ -369,13 +375,22 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
     expect(await hits('legacyonlyproof')).toEqual([]);
     for (const fixture of fixtures) expect(await hits(fixture.search)).toContain(fixture.id);
     expect(
-      await store.search({ ...props('concurrentproof'), forbidCollectionIdList: [collectionId] })
+      await searchVectorFullTextDocs({
+        ...props('concurrentproof'),
+        forbidCollectionIdList: [collectionId]
+      })
     ).toEqual([]);
     expect(
-      await store.search({ ...props('concurrentproof'), filterCollectionIdList: [collectionId] })
+      await searchVectorFullTextDocs({
+        ...props('concurrentproof'),
+        filterCollectionIdList: [collectionId]
+      })
     ).toHaveLength(1);
     expect(
-      await store.search({ ...props('concurrentproof'), teamId: new Types.ObjectId().toString() })
+      await searchVectorFullTextDocs({
+        ...props('concurrentproof'),
+        teamId: new Types.ObjectId().toString()
+      })
     ).toEqual([]);
     expect(metadataReads).not.toHaveBeenCalled();
     metadataReads.mockRestore();

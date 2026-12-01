@@ -9,8 +9,9 @@ import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTex
 import { migrateSqlFullTextMigration } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext';
 import { migrateSqlFullTextBatch } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext/service';
 import { SqlFullTextDataError } from '@fastgpt/service/common/vectorDB/fullText/utils';
+import { getFullTextProvider } from '@fastgpt/service/common/vectorDB/fullText/config';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
-import { searchNativeFullText } from '@fastgpt/service/core/dataset/fullText/store';
+import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { systemMigrations, type SystemMigrationContext } from '@/migration/registry';
 import { createSystemMigrationRunner } from '@/migration/runner';
 import { enqueueManualMigration, ensureMigrationStates } from '@/migration/entity';
@@ -172,15 +173,17 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         { id: '1', collectionId, score: 2.5 },
         { id: '999', collectionId, score: 1 }
       ]);
-      expect(await searchNativeFullText(queryProps)).toEqual([
+      expect(await searchVectorFullTextDocs(queryProps)).toMatchObject([
         { dataId: String(doc._id), collectionId, score: 2.5 }
       ]);
+      expect(getFullTextProvider()).toBe('legacy-mongo');
       expect(await getFullTextStore().search(queryProps)).toEqual([
         { dataId: String(doc._id), collectionId, score: expect.any(Number) }
       ]);
       expect(driver.search).toHaveBeenCalledOnce();
       driver.compatibility = false;
-      expect(await getFullTextStore().search(queryProps)).toEqual([
+      expect(getFullTextProvider()).toBe(provider);
+      expect(await searchVectorFullTextDocs(queryProps)).toMatchObject([
         { dataId: String(doc._id), collectionId, score: 2.5 }
       ]);
       expect(driver.search).toHaveBeenCalledTimes(2);
@@ -494,15 +497,16 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         ).toMatchObject({ status: 'succeeded' });
         driver.search.mockResolvedValue([{ id: '1', collectionId, score: 3.1 }]);
         driver.compatibility = false;
+        expect(getFullTextProvider()).toBe(provider);
         expect(
-          await getFullTextStore().search({
+          await searchVectorFullTextDocs({
             teamId,
             datasetIds: [datasetId],
             query: '升级',
             limit: 10,
             forbidCollectionIdList: []
           })
-        ).toEqual([{ dataId: String(doc._id), collectionId, score: 3.1 }]);
+        ).toMatchObject([{ dataId: String(doc._id), collectionId, score: 3.1 }]);
       } finally {
         runner.stop();
       }

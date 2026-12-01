@@ -5,12 +5,10 @@ import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { mockGetVectors } from '@test/mocks/core/ai/embedding';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
+import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
+import { initVectorStore } from '@fastgpt/service/common/vectorDB/controller';
 import { mongoFullTextAdapter } from '@fastgpt/service/common/vectorDB/mongo/fullText';
 import { MongoVectorCtrl } from '@fastgpt/service/common/vectorDB/mongo';
-import {
-  connectEmbeddingMongo,
-  initEmbeddingMongo
-} from '@fastgpt/service/common/vectorDB/mongo/controller';
 import {
   embeddingMongo,
   MongoDatasetDataEmbedding
@@ -108,8 +106,8 @@ const seed = async () => {
 
 describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
   beforeAll(async () => {
-    await connectEmbeddingMongo();
-    await initEmbeddingMongo();
+    await initVectorStore();
+    await mongoFullTextAdapter.prepare();
   }, 200_000);
 
   beforeEach(() => {
@@ -146,10 +144,12 @@ describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
     });
 
     config.compatibility = false;
-    expect(await fullText.search({ ...query, query: '数据库' })).toMatchObject([{ dataId }]);
-    expect(await fullText.search({ ...query, query: 'oldquestion' })).toEqual([]);
+    expect(await searchVectorFullTextDocs({ ...query, query: '数据库' })).toMatchObject([
+      { dataId }
+    ]);
+    expect(await searchVectorFullTextDocs({ ...query, query: 'oldquestion' })).toEqual([]);
     expect(
-      await fullText.search({
+      await searchVectorFullTextDocs({
         ...query,
         query: 'constellation',
         forbidCollectionIdList: [scope.collectionId]
@@ -164,12 +164,14 @@ describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
       { _id: dataId },
       { $set: { 'indexes.0.dataId': newId, 'indexes.0.text': 'replacementword' } }
     );
-    expect(await fullText.search({ ...query, query: 'constellation' })).toEqual([]);
+    expect(await searchVectorFullTextDocs({ ...query, query: 'constellation' })).toEqual([]);
     await expect
-      .poll(() => fullText.search({ ...query, query: 'replacementword' }), { timeout: 10_000 })
+      .poll(() => searchVectorFullTextDocs({ ...query, query: 'replacementword' }), {
+        timeout: 10_000
+      })
       .toMatchObject([{ dataId }]);
     await store.delete({ teamId: scope.teamId, id: newId });
-    expect(await fullText.search({ ...query, query: 'replacementword' })).toEqual([]);
+    expect(await searchVectorFullTextDocs({ ...query, query: 'replacementword' })).toEqual([]);
   });
 
   it('rebuilds a missing Mongo vector with tokens and replaces its reference', async () => {
@@ -194,7 +196,7 @@ describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
       vector: expect.arrayContaining([expect.any(Number)])
     });
     config.compatibility = false;
-    expect(await getFullTextStore().search({ ...query, query: 'constellation' })).toMatchObject([
+    expect(await searchVectorFullTextDocs({ ...query, query: 'constellation' })).toMatchObject([
       { dataId }
     ]);
     await migrateSqlFullTextMigration(context);

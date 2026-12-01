@@ -54,6 +54,7 @@ export const assertOceanBaseFullTextVersion = (
  */
 export class OceanBaseFullTextAdapter implements SqlFullTextAdapter {
   private readonly client: ObClass;
+  private preparing?: Promise<SqlFullTextMetadata>;
   constructor(readonly provider: 'oceanbase' | 'seekdb') {
     this.client = new ObClass({ type: provider });
   }
@@ -112,8 +113,15 @@ export class OceanBaseFullTextAdapter implements SqlFullTextAdapter {
     }
   };
 
-  /** 仅追加词串列与同步全文索引；原有向量、时间、归属和业务数据保持原样。 */
-  prepare = async () => {
+  /** 仅追加词串列与同步全文索引；原有向量、时间、归属和业务数据保持原样，合并同进程并发准备。 */
+  prepare = (): Promise<SqlFullTextMetadata> => {
+    this.preparing ??= this.prepareInner().finally(() => {
+      this.preparing = undefined;
+    });
+    return this.preparing;
+  };
+
+  private prepareInner = async (): Promise<SqlFullTextMetadata> => {
     const [version] = await this.client.query<
       ({ version: string; serverVersion: string } & RowDataPacket)[]
     >('SELECT @@version_comment AS version,VERSION() AS serverVersion');
@@ -266,3 +274,17 @@ export class OceanBaseFullTextAdapter implements SqlFullTextAdapter {
     }));
   };
 }
+
+const oceanBaseFullTextAdapters = new Map<'oceanbase' | 'seekdb', OceanBaseFullTextAdapter>();
+
+/** 按 provider 缓存 OceanBase/SeekDB 全文适配器，供召回与启动/迁移在途准备共用同一实例。 */
+export const getOceanBaseFullTextAdapter = (
+  provider: 'oceanbase' | 'seekdb'
+): OceanBaseFullTextAdapter => {
+  let adapter = oceanBaseFullTextAdapters.get(provider);
+  if (!adapter) {
+    adapter = new OceanBaseFullTextAdapter(provider);
+    oceanBaseFullTextAdapters.set(provider, adapter);
+  }
+  return adapter;
+};

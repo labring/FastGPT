@@ -3,9 +3,7 @@ import { DatasetEmbeddingDimensions } from '@fastgpt/global/core/dataset/data/em
 import { serviceEnv } from '../../../env';
 import { MongoIndexManager } from '../../mongo/indexManager';
 import { embeddingMongo, MongoDatasetDataEmbedding } from './schema';
-import { ensureMongoFullTextIndex } from './fullTextIndex';
 import { ensureMongoSearchIndex } from './searchIndex';
-import { getLogger, LogCategories } from '../../logger';
 import z from 'zod';
 
 const SearchIndexFieldsSchema = z.array(z.record(z.string(), z.unknown()));
@@ -83,12 +81,6 @@ export const initEmbeddingMongo = async (): Promise<void> => {
     initializing = (async () => {
       await connectEmbeddingMongo();
       await MongoIndexManager.syncModelIndexes({ model: MongoDatasetDataEmbedding });
-      void ensureMongoFullTextIndex().catch((error) => {
-        getLogger(LogCategories.INFRA.VECTOR).warn(
-          'MongoDB full-text background index build failed',
-          { error }
-        );
-      });
       await ensureMongoEmbeddingSearchIndex();
     })().catch((error) => {
       initializing = undefined;

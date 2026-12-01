@@ -91,6 +91,25 @@ describe('OpenGauss native BM25', () => {
     expect(statements).toContain('COMMIT');
     expect(client.release).toHaveBeenCalledOnce();
   });
+  it('coalesces concurrent in-flight preparation and permits subsequent revalidation', async () => {
+    const baseQuery = client.query.getMockImplementation()!;
+    let releaseVersion!: () => void;
+    client.query.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseVersion = () => resolve(result([{ version: '(openGauss 7.0.0 build test)' }]));
+        })
+    );
+    const first = prepareOpenGaussFullText();
+    const second = prepareOpenGaussFullText();
+    expect(second).toBe(first);
+    await vi.waitFor(() => expect(releaseVersion).toBeTypeOf('function'));
+    releaseVersion();
+    await expect(first).resolves.toEqual(metadata);
+    client.query.mockImplementation(baseQuery);
+    await expect(prepareOpenGaussFullText()).resolves.toEqual(metadata);
+    expect(client.release).toHaveBeenCalledTimes(2);
+  });
   it.each(['ANALYZE', 'VACUUM'])(
     'rejects failed BM25 %s before touching the vector table',
     async (command) => {
