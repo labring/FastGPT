@@ -478,11 +478,6 @@ export const prepareStreamingMarkdown = (text: string) => {
 };
 
 export const mdTextFormat = (text: string) => {
-  // 处理 Windows 文件路径中的反斜杠，防止被 Markdown 转义：C:\path\file 或 c:\path\file
-  text = text.replace(/([A-Za-z]:\\[^\s`\[\]()]*)/g, (match) => {
-    return match.replace(/\\/g, '\\\\');
-  });
-
   // Format latex to $$
   const pattern = /(```[\s\S]*?```|`.*?`)|\\\[([\s\S]*?[^\\])\\\]|\\\((.*?)\\\)/g;
   text = text.replace(pattern, (match, codeBlock, squareBracket, roundBracket) => {
@@ -513,9 +508,6 @@ export const mdTextFormat = (text: string) => {
     /(https?:\/\/[^\s，。！？；：、\[\]]+?)(?=\[([a-f0-9]{24})\]\(CITE\))/g,
     '$1 '
   );
-
-  // 处理链接后的中文标点符号，增加空格
-  text = text.replace(/(https?:\/\/[^\s，。！？；：、]+)([，。！？；：、])/g, '$1 $2');
 
   return text;
 };

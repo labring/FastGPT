@@ -11,16 +11,19 @@ import { isSafeImgSrc } from '@fastgpt/global/common/string/url';
 import { fastgptMarkdownSanitizeSchema } from './sanitizeSchema';
 import { rehypeImageCitations } from './rehypeImageCitations';
 import { rehypeTablePipes } from './rehypeTablePipes';
+import { remarkCjkAutolink } from './remarkCjkAutolink';
 
 /**
  * Markdown Remark 解析插件配置：
  * - RemarkMath: 解析 LaTeX 数学公式语法 ($...$, $$...$$)
  * - RemarkGfm: 启用 GFM 扩展（表格、删除线等），关闭 singleTilde 避免波浪号混淆
+ * - remarkCjkAutolink: 在 CJK / 全角标点处截断 GFM 裸链接，防止后续标点与正文被吞入 href
  * - RemarkBreaks: 将软换行转换为真实 <br> 换行
  */
 export const markdownRemarkPlugins: PluggableList = [
   RemarkMath,
   [RemarkGfm, { singleTilde: false }],
+  remarkCjkAutolink,
   RemarkBreaks
 ];
 

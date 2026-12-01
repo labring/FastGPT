@@ -30,17 +30,26 @@ describe('Markdown utils', () => {
       expect(mdTextFormat(input)).toBe(input);
     });
 
-    it('should add spaces between URLs and Chinese punctuation', () => {
-      const input = 'Check https://example.com，here。';
-      const expected = 'Check https://example.com ，here。';
+    it('should preserve Windows paths without doubling backslashes', () => {
+      const input = [
+        String.raw`路径：C:\Users\Administrator\Documents\report_2024.pdf 与 C:\\Users\\guest`,
+        String.raw`行内：\`C:\Users\Administrator\report.pdf\``,
+        '```\n' + String.raw`C:\Users\Administrator\Documents\report_2024.pdf` + '\n```'
+      ].join('\n\n');
+      expect(mdTextFormat(input)).toBe(input);
+    });
+
+    it('should separate bare URLs directly adjacent to citation links', () => {
+      const input = 'Visit http://localhost:3000[123456789012345678901234]';
+      const expected = 'Visit http://localhost:3000 [123456789012345678901234](CITE)';
       expect(mdTextFormat(input)).toBe(expected);
     });
 
-    it('should handle complex text with multiple patterns', () => {
+    it('should handle complex text without inserting extra spaces before Chinese punctuation', () => {
       const input =
         'Math \\[x^2\\] with link https://test.com，and quote [123456789012345678901234]';
       const expected =
-        'Math $$x^2$$ with link https://test.com ，and quote [123456789012345678901234](CITE)';
+        'Math $$x^2$$ with link https://test.com，and quote [123456789012345678901234](CITE)';
       expect(mdTextFormat(input)).toBe(expected);
     });
   });
