@@ -1,0 +1,101 @@
+import z from 'zod';
+import { EntityIdSchema, type EntityId } from '@fastgpt/global/common/string/entityId';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import {
+  DatasetCollectionTypeEnum,
+  TrainingModeEnum
+} from '@fastgpt/global/core/dataset/constants';
+import { DatasetDataIndexItemSchema } from '@fastgpt/global/core/dataset/type';
+import { nullishToDefault, PersistedDateSchema } from '../../parse';
+import type { DbSession } from '../../types';
+
+/** 训练异常列表的集合来源字段（DAL 专属 ReadSchema，统一使用 `EntityIdSchema` 并兼容存量 null）。 */
+export const DatasetTrainingErrorCollectionReadSchema = z.object({
+  _id: EntityIdSchema,
+  name: z.string(),
+  type: z.enum(DatasetCollectionTypeEnum),
+  fileId: optionalNullToUndefined(z.string()),
+  rawLink: optionalNullToUndefined(z.string()),
+  externalFileId: optionalNullToUndefined(z.string()),
+  externalFileUrl: optionalNullToUndefined(z.string()),
+  apiFileId: optionalNullToUndefined(z.string())
+});
+export type DatasetTrainingErrorCollectionDTO = z.infer<
+  typeof DatasetTrainingErrorCollectionReadSchema
+>;
+
+/**
+ * 训练异常工作项 DAL ReadSchema（脱离已弃用 `DatasetTrainingSchema` 的 `z.coerce.date()`，
+ * 严格使用 `EntityIdSchema` + `PersistedDateSchema`，并输出结构化 `isPausedUnpaid` 标记由 Service 层映射文案）。
+ */
+export const DatasetTrainingErrorItemReadSchema = z.object({
+  _id: EntityIdSchema,
+  teamId: EntityIdSchema,
+  tmbId: EntityIdSchema,
+  datasetId: EntityIdSchema,
+  collectionId: EntityIdSchema,
+  expireAt: PersistedDateSchema,
+  lockTime: PersistedDateSchema,
+  mode: z.enum(TrainingModeEnum),
+  dataId: optionalNullToUndefined(EntityIdSchema),
+  q: nullishToDefault(z.string(), () => ''),
+  a: nullishToDefault(z.string(), () => ''),
+  imageId: optionalNullToUndefined(z.string()),
+  imageDescMap: optionalNullToUndefined(z.record(z.string(), z.string())),
+  dataMetadata: optionalNullToUndefined(z.record(z.string(), z.any())),
+  chunkIndex: nullishToDefault(z.number(), () => 0),
+  indexSize: optionalNullToUndefined(z.number()),
+  weight: nullishToDefault(z.number(), () => 0),
+  indexes: nullishToDefault(z.array(DatasetDataIndexItemSchema.omit({ dataId: true })), () => []),
+  retryCount: nullishToDefault(z.number(), () => 0),
+  errorMsg: optionalNullToUndefined(z.string()),
+  billId: optionalNullToUndefined(z.string()),
+  userId: optionalNullToUndefined(EntityIdSchema),
+  /** 是否因欠费暂停而呈现阻塞状态（非显式处理失败）；由领域 Service 负责映射为国际化提示文案。 */
+  isPausedUnpaid: nullishToDefault(z.boolean(), () => false)
+});
+export type DatasetTrainingErrorItemDTO = z.infer<typeof DatasetTrainingErrorItemReadSchema>;
+
+/** 调用方提供已授权的集合范围，同时传入单集合与集合列表时取交集。 */
+export type DatasetTrainingErrorScope = {
+  teamId: EntityId;
+  datasetId: EntityId;
+  collectionId?: EntityId;
+  collectionIds?: readonly EntityId[];
+};
+
+export type DatasetTrainingErrorPageInput = {
+  scope: DatasetTrainingErrorScope;
+  offset: number;
+  limit: number;
+  tx?: DbSession;
+  useReadReplica?: boolean;
+};
+
+export type DatasetTrainingErrorCollectionPageInput = DatasetTrainingErrorPageInput & {
+  itemLimit: number;
+};
+
+export type DatasetTrainingErrorCollectionPage = {
+  list: {
+    collection: DatasetTrainingErrorCollectionDTO;
+    items: DatasetTrainingErrorItemDTO[];
+    errorCount: number;
+  }[];
+  total: number;
+};
+
+/** 跨集合只读 CQRS 仓储：查询最终失败或欠费阻塞的训练项（文档解析、QA 原文与分块）。 */
+export type DatasetTrainingErrorRepository = {
+  hasErrors: (
+    scope: DatasetTrainingErrorScope,
+    options?: { tx?: DbSession; useReadReplica?: boolean }
+  ) => Promise<boolean>;
+  getItemPage: (input: DatasetTrainingErrorPageInput) => Promise<{
+    items: DatasetTrainingErrorItemDTO[];
+    total: number;
+  }>;
+  getCollectionPage: (
+    input: DatasetTrainingErrorCollectionPageInput
+  ) => Promise<DatasetTrainingErrorCollectionPage>;
+};

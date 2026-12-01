@@ -1,8 +1,10 @@
-import { MongoRepositoryBase } from '../../../mongo/base';
+import { dedupeNonEmptyStrings, MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import { UserLookupReadSchema, type UserLookupRepository } from '../repo.type';
 import { userLookupMongoCollection, type UserLookupMongoDoc } from './schema';
+
+const USER_LOOKUP_PROJECTION = { _id: 1, username: 1 } as const;
 
 /** users 的 MongoDB 主体解析仓储实现。 */
 export class MongoUserLookupRepository
@@ -18,17 +20,19 @@ export class MongoUserLookupRepository
   }
 
   /** 按 username 批量查询用户 ID 映射（userId -> username）。 */
-  async findUsernamesByUserIds({
+  async findUserIdMapByUsernames({
     usernames,
     tx
   }: {
-    usernames: string[];
+    usernames: readonly string[];
     tx?: DbSession;
   }): Promise<Map<string, string>> {
-    if (usernames.length === 0) return new Map();
+    const readOpts = this.readOpts({ tx });
+    const uniqueUsernames = dedupeNonEmptyStrings(usernames);
+    if (uniqueUsernames.length === 0) return new Map();
 
     const users = await this.model
-      .find({ username: { $in: usernames } }, 'username', this.txOpts(tx))
+      .find({ username: { $in: uniqueUsernames } }, USER_LOOKUP_PROJECTION, readOpts)
       .lean();
 
     const parsed = this.parseList(users);

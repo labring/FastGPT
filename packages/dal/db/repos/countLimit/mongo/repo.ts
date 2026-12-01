@@ -1,6 +1,6 @@
 import type { ClientSession } from 'mongoose';
 import z from 'zod';
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   DbTransactionConflictError,
   DbUniqueConflictError,
@@ -11,7 +11,7 @@ import {
   isMongoUniqueConflictOnFields,
   MongoRepositoryBase
 } from '../../../mongo/base';
-import { PersistedDateSchema } from '../../../parse';
+import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -75,13 +75,13 @@ export class MongoCountLimitRepository
   }
 
   async findById({ id, tx }: { id: string; tx?: DbSession }): Promise<CountLimitDomainDTO | null> {
-    if (!isValidEntityId(id)) {
+    const txOpts = this.txOpts(tx);
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
       return null;
     }
 
-    const doc = await this.model
-      .findOne({ _id: this.oid(id) }, COUNT_LIMIT_PROJECTION, this.txOpts(tx))
-      .lean();
+    const doc = await this.model.findOne({ _id: idOid }, COUNT_LIMIT_PROJECTION, txOpts).lean();
 
     return this.parseNullable(doc);
   }
@@ -97,6 +97,7 @@ export class MongoCountLimitRepository
     ttlMs?: number;
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO | null> {
+    const txOpts = this.txOpts(tx);
     if (type.length === 0 || key.length === 0) {
       return null;
     }
@@ -105,7 +106,7 @@ export class MongoCountLimitRepository
     const projection =
       validTtlMs !== undefined ? COUNT_LIMIT_PROJECTION_WITH_NOW : COUNT_LIMIT_PROJECTION;
 
-    const doc = await this.model.findOne({ type, key }, projection, this.txOpts(tx)).lean();
+    const doc = await this.model.findOne({ type, key }, projection, txOpts).lean();
 
     const parsed = this.parseNullable(doc);
     if (
@@ -127,6 +128,7 @@ export class MongoCountLimitRepository
     ttlMs?: number;
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO[]> {
+    const txOpts = this.txOpts(tx);
     if (key.length === 0) {
       return [];
     }
@@ -149,7 +151,7 @@ export class MongoCountLimitRepository
         },
         COUNT_LIMIT_PROJECTION,
         {
-          ...this.txOpts(tx),
+          ...txOpts,
           sort: { type: 1, _id: 1 }
         }
       )
@@ -385,15 +387,15 @@ export class MongoCountLimitRepository
     data: TryIncrementCountLimitWriteInput;
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO | null> {
+    const txOpts = this.txOpts(tx);
     const parsed = TryIncrementCountLimitWriteSchema.parse(data);
     if (parsed.maxCount <= 0) {
       return null;
     }
 
     const id = parsed._id ?? createEntityId();
-    const txOpts = this.txOpts(tx);
     // 只有已开启活跃事务的会话才会因 E11000 中止服务端事务；普通 ClientSession 走可重试路径并透传 session。
-    const inActiveTransaction = txOpts.session?.inTransaction() === true;
+    const inActiveTransaction = this.isInActiveTransaction(txOpts);
 
     if (inActiveTransaction) {
       return this.tryIncrementInTransaction({ id, parsed, txOpts });
@@ -403,12 +405,12 @@ export class MongoCountLimitRepository
   }
 
   async deleteByKey({ key, tx }: { key: string; tx?: DbSession }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     if (key.length === 0) {
       return 0;
     }
 
-    const res = await this.model.deleteMany({ key }, this.txOpts(tx));
-    return res.deletedCount ?? 0;
+    return this.deleteManyCount({ key }, txOpts);
   }
 
   async deleteExpiredBefore({
@@ -422,9 +424,14 @@ export class MongoCountLimitRepository
     limit?: number;
     tx?: DbSession;
   } = {}): Promise<number> {
+    const txOpts = this.txOpts(tx);
     if (!Number.isInteger(limit) || limit <= 0) {
       return 0;
     }
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT,
+      maxLimit: 10_000
+    });
 
     const cutoff =
       before !== undefined
@@ -433,7 +440,6 @@ export class MongoCountLimitRepository
             (await this.getServerTime()).getTime() -
               (ttlMs !== undefined ? PositiveTtlMsSchema.parse(ttlMs) : COUNT_LIMIT_TTL_MS)
           );
-    const txOpts = this.txOpts(tx);
     // 沿 createTime_1 索引有序投影 _id，避免全表扫描与内存 SORT。
     const expiredDocs = await this.model
       .find(
@@ -442,7 +448,7 @@ export class MongoCountLimitRepository
         {
           ...txOpts,
           sort: { createTime: 1 },
-          limit
+          limit: safeLimit
         }
       )
       .lean();
@@ -452,14 +458,12 @@ export class MongoCountLimitRepository
     }
 
     // 二次附带 createTime <= cutoff 守卫，防止在读批与删除间隙被内联过期重置续期的记录遭误删。
-    const res = await this.model.deleteMany(
+    return this.deleteManyCount(
       {
         _id: { $in: expiredDocs.map((doc) => doc._id) },
         createTime: { $lte: cutoff }
       },
       txOpts
     );
-
-    return res.deletedCount ?? 0;
   }
 }

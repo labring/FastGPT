@@ -10,10 +10,9 @@ import {
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
-  MongoExplainStatsSchema,
-  collectMongoWinningPlanStages,
   createContractBackends,
   createMongoTestHarness,
+  inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -469,7 +468,7 @@ describe('TTSBufferRepository MongoDB indexes, query plans & bounded default cle
       });
 
       // 验证缓存命中查询走 fg_buffer_tts_key_create_time 覆盖排序与过滤，零 SORT 且仅扫描 1 条。
-      const hitExplain = MongoExplainStatsSchema.parse(
+      const hitPlan = inspectMongoExplainResult(
         await collection
           .find(
             {
@@ -483,16 +482,11 @@ describe('TTSBufferRepository MongoDB indexes, query plans & bounded default cle
           .limit(1)
           .explain('executionStats')
       );
-      const hitStages = collectMongoWinningPlanStages(hitExplain);
-      expect(hitStages.some((stage) => stage.stage === 'SORT')).toBe(false);
-      expect(
-        hitStages.some(
-          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'fg_buffer_tts_key_create_time'
-        )
-      ).toBe(true);
-      expect(hitExplain.executionStats.nReturned).toBe(1);
-      expect(hitExplain.executionStats.totalKeysExamined).toBe(1);
-      expect(hitExplain.executionStats.totalDocsExamined).toBe(1);
+      expect(hitPlan.hasSort).toBe(false);
+      expect(hitPlan.usesIndex('fg_buffer_tts_key_create_time')).toBe(true);
+      expect(hitPlan.explain.executionStats.nReturned).toBe(1);
+      expect(hitPlan.explain.executionStats.totalKeysExamined).toBe(1);
+      expect(hitPlan.explain.executionStats.totalDocsExamined).toBe(1);
 
       const audioHit = await repo.findAudioByKey({
         bufferId: 'tts-1-alloy',
@@ -503,7 +497,7 @@ describe('TTSBufferRepository MongoDB indexes, query plans & bounded default cle
       expect(audioHit?.buffer.equals(Buffer.from('audio-0-latest'))).toBe(true);
 
       // 验证缓存未命中同样无 SORT、命中目标索引且零文档回表扫描。
-      const missExplain = MongoExplainStatsSchema.parse(
+      const missPlan = inspectMongoExplainResult(
         await collection
           .find(
             {
@@ -517,16 +511,11 @@ describe('TTSBufferRepository MongoDB indexes, query plans & bounded default cle
           .limit(1)
           .explain('executionStats')
       );
-      const missStages = collectMongoWinningPlanStages(missExplain);
-      expect(missStages.some((stage) => stage.stage === 'SORT')).toBe(false);
-      expect(
-        missStages.some(
-          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'fg_buffer_tts_key_create_time'
-        )
-      ).toBe(true);
-      expect(missExplain.executionStats.nReturned).toBe(0);
-      expect(missExplain.executionStats.totalKeysExamined).toBe(0);
-      expect(missExplain.executionStats.totalDocsExamined).toBe(0);
+      expect(missPlan.hasSort).toBe(false);
+      expect(missPlan.usesIndex('fg_buffer_tts_key_create_time')).toBe(true);
+      expect(missPlan.explain.executionStats.nReturned).toBe(0);
+      expect(missPlan.explain.executionStats.totalKeysExamined).toBe(0);
+      expect(missPlan.explain.executionStats.totalDocsExamined).toBe(0);
 
       // 2. 验证省略 limit 时 deleteExpiredBefore 仍按 DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT 分批清理且无 SORT。
       await harness.clearAll();
@@ -549,20 +538,15 @@ describe('TTSBufferRepository MongoDB indexes, query plans & bounded default cle
         }
       ]);
 
-      const cleanupExplain = MongoExplainStatsSchema.parse(
+      const cleanupPlan = inspectMongoExplainResult(
         await collection
           .find({ createTime: { $lte: cutoff } }, { projection: { _id: 1 } })
           .sort({ createTime: 1 })
           .limit(DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT)
           .explain('executionStats')
       );
-      const cleanupStages = collectMongoWinningPlanStages(cleanupExplain);
-      expect(cleanupStages.some((stage) => stage.stage === 'SORT')).toBe(false);
-      expect(
-        cleanupStages.some(
-          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'createTime_1'
-        )
-      ).toBe(true);
+      expect(cleanupPlan.hasSort).toBe(false);
+      expect(cleanupPlan.usesIndex('createTime_1')).toBe(true);
 
       expect(await repo.deleteExpiredBefore({ before: cutoff })).toBe(
         DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT

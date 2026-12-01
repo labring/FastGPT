@@ -1,25 +1,26 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 export const DatasetQaTrainingStatusSchema = z.enum(['active', 'error']);
 export type DatasetQaTrainingStatus = z.infer<typeof DatasetQaTrainingStatusSchema>;
 
-/** DatasetQaTraining 读路径归一化基准 Schema。 */
+/** DatasetQaTraining 读路径归一化基准 Schema（严格使用 `PersistedDateSchema` 与 `nullishToDefault`）。 */
 export const DatasetQaTrainingDomainReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   tmbId: EntityIdSchema,
   datasetId: EntityIdSchema,
   collectionId: EntityIdSchema,
-  q: z.string().default(''),
-  chunkIndex: z.number().default(0),
+  q: nullishToDefault(z.string(), () => ''),
+  chunkIndex: nullishToDefault(z.number(), () => 0),
   dataMetadata: optionalNullToUndefined(z.record(z.string(), z.any())),
-  status: DatasetQaTrainingStatusSchema.default('active'),
+  status: nullishToDefault(DatasetQaTrainingStatusSchema, 'active'),
   errorMsg: optionalNullToUndefined(z.string()),
-  createTime: optionalNullToUndefined(z.coerce.date()),
-  updateTime: optionalNullToUndefined(z.coerce.date())
+  createTime: optionalNullToUndefined(PersistedDateSchema),
+  updateTime: optionalNullToUndefined(PersistedDateSchema)
 });
 export type DatasetQaTrainingDomainDTO = z.infer<typeof DatasetQaTrainingDomainReadSchema>;
 
@@ -37,11 +38,12 @@ export const CreateDatasetQaTrainingWriteSchema = z.object({
 });
 export type CreateDatasetQaTrainingWriteInput = z.input<typeof CreateDatasetQaTrainingWriteSchema>;
 
-export type DatasetQaTrainingCounts = {
-  _id: string;
-  activeCount: number;
-  finalErrorCount: number;
-};
+export const DatasetQaTrainingCountsReadSchema = z.object({
+  _id: EntityIdSchema,
+  activeCount: z.number(),
+  finalErrorCount: z.number()
+});
+export type DatasetQaTrainingCounts = z.infer<typeof DatasetQaTrainingCountsReadSchema>;
 
 export type DatasetQaTrainingScope = {
   teamId: string;

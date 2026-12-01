@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
   DbTransactionConflictError,
@@ -47,13 +47,13 @@ export class MongoTimerLockRepository
   }
 
   async findById({ id, tx }: { id: string; tx?: DbSession }): Promise<TimerLockDomainDTO | null> {
-    if (!isValidEntityId(id)) {
+    const txOpts = this.txOpts(tx);
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
       return null;
     }
 
-    const doc = await this.model
-      .findOne({ _id: this.oid(id) }, TIMER_LOCK_PROJECTION, this.txOpts(tx))
-      .lean();
+    const doc = await this.model.findOne({ _id: idOid }, TIMER_LOCK_PROJECTION, txOpts).lean();
 
     return this.parseNullable(doc);
   }
@@ -65,13 +65,12 @@ export class MongoTimerLockRepository
     timerId: string;
     tx?: DbSession;
   }): Promise<TimerLockDomainDTO | null> {
+    const txOpts = this.txOpts(tx);
     if (timerId.length === 0) {
       return null;
     }
 
-    const doc = await this.model
-      .findOne({ timerId }, TIMER_LOCK_PROJECTION, this.txOpts(tx))
-      .lean();
+    const doc = await this.model.findOne({ timerId }, TIMER_LOCK_PROJECTION, txOpts).lean();
 
     return this.parseNullable(doc);
   }
@@ -83,10 +82,10 @@ export class MongoTimerLockRepository
     data: AcquireTimerLockWriteInput;
     tx?: DbSession;
   }): Promise<AcquiredTimerLockDTO | null> {
+    const txOpts = this.txOpts(tx);
     const parsed = AcquireTimerLockWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const ownerToken = parsed.ownerToken ?? randomUUID();
-    const txOpts = this.txOpts(tx);
     // 只有已开启活跃事务的会话才会受 E11000 中止事务语义影响；普通 startSession() 走单次原子 upsert 并透传 session。
     const inActiveTransaction = txOpts.session?.inTransaction() === true;
 
@@ -197,33 +196,30 @@ export class MongoTimerLockRepository
     ownerToken: string;
     tx?: DbSession;
   }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     if (timerId.length === 0 || ownerToken.length === 0) {
       return 0;
     }
 
-    const res = await this.model.deleteOne({ timerId, ownerToken }, this.txOpts(tx));
-    return res.deletedCount ?? 0;
+    return this.deleteOneCount({ timerId, ownerToken }, txOpts);
   }
 
   async deleteByTimerId({ timerId, tx }: { timerId: string; tx?: DbSession }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     if (timerId.length === 0) {
       return 0;
     }
 
-    const res = await this.model.deleteOne({ timerId }, this.txOpts(tx));
-    return res.deletedCount ?? 0;
+    return this.deleteOneCount({ timerId }, txOpts);
   }
 
   async deleteByTimerIdSuffix({ suffix, tx }: { suffix: string; tx?: DbSession }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     if (suffix.length === 0) {
       return 0;
     }
 
-    const res = await this.model.deleteMany(
-      { timerId: new RegExp(`${replaceRegChars(suffix)}$`) },
-      this.txOpts(tx)
-    );
-    return res.deletedCount ?? 0;
+    return this.deleteManyCount({ timerId: new RegExp(`${replaceRegChars(suffix)}$`) }, txOpts);
   }
 
   async deleteExpiredBefore({
@@ -235,13 +231,13 @@ export class MongoTimerLockRepository
     limit?: number;
     tx?: DbSession;
   } = {}): Promise<number> {
+    const txOpts = this.txOpts(tx);
     if (!Number.isInteger(limit) || limit <= 0) {
       return 0;
     }
 
     const cutoff =
       before !== undefined ? PersistedDateSchema.parse(before) : await this.getServerTime();
-    const txOpts = this.txOpts(tx);
     // 沿 expiredTime_1 索引有序投影 _id，避免全表扫描与内存 SORT。
     const expiredDocs = await this.model
       .find(

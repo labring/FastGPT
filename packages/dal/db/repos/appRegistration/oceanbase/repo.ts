@@ -1,5 +1,4 @@
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
-import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -46,21 +45,26 @@ export class OceanBaseAppRegistrationRepository
   async findById({
     id,
     teamId,
-    tx
+    tx,
+    useReadReplica
   }: {
     id: string;
     teamId: string;
     tx?: DbSession;
+    useReadReplica?: boolean;
   }): Promise<AppRegistrationDomainDTO | null> {
-    if (!isValidEntityId(id) || !isValidEntityId(teamId)) {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedId = this.tryNormalizeId(id);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedId === null || normalizedTeamId === null) {
       return null;
     }
 
-    const row = await this.db(tx)
+    const row = await executor
       .selectFrom(AppRegistrationTableName)
       .selectAll()
-      .where('_id', '=', this.normalizeId(id))
-      .where('team_id', '=', this.normalizeId(teamId))
+      .where('_id', '=', normalizedId)
+      .where('team_id', '=', normalizedTeamId)
       .executeTakeFirst();
 
     return this.parseNullable(row !== undefined ? this.mapRow(row) : undefined);
@@ -69,21 +73,26 @@ export class OceanBaseAppRegistrationRepository
   async findByTeamAndApp({
     teamId,
     appId,
-    tx
+    tx,
+    useReadReplica
   }: {
     teamId: string;
     appId: string;
     tx?: DbSession;
+    useReadReplica?: boolean;
   }): Promise<AppRegistrationDomainDTO | null> {
-    if (!isValidEntityId(teamId) || !isValidEntityId(appId)) {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedTeamId === null || normalizedAppId === null) {
       return null;
     }
 
-    const row = await this.db(tx)
+    const row = await executor
       .selectFrom(AppRegistrationTableName)
       .selectAll()
-      .where('team_id', '=', this.normalizeId(teamId))
-      .where('app_id', '=', this.normalizeId(appId))
+      .where('team_id', '=', normalizedTeamId)
+      .where('app_id', '=', normalizedAppId)
       .limit(1)
       .executeTakeFirst();
 
@@ -92,34 +101,48 @@ export class OceanBaseAppRegistrationRepository
 
   async listByTeam({
     teamId,
-    tx
+    tx,
+    useReadReplica
   }: {
     teamId: string;
     tx?: DbSession;
+    useReadReplica?: boolean;
   }): Promise<AppRegistrationDomainDTO[]> {
-    if (!isValidEntityId(teamId)) {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
       return [];
     }
 
-    const rows = await this.db(tx)
+    const rows = await executor
       .selectFrom(AppRegistrationTableName)
       .selectAll()
-      .where('team_id', '=', this.normalizeId(teamId))
+      .where('team_id', '=', normalizedTeamId)
       .orderBy('_id', 'desc')
       .execute();
 
     return this.parseList(rows.map((row) => this.mapRow(row)));
   }
 
-  async countByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
-    if (!isValidEntityId(teamId)) {
+  async countByTeam({
+    teamId,
+    tx,
+    useReadReplica
+  }: {
+    teamId: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<number> {
+    const executor = this.readDb({ tx, useReadReplica });
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    if (normalizedTeamId === null) {
       return 0;
     }
 
-    const row = await this.db(tx)
+    const row = await executor
       .selectFrom(AppRegistrationTableName)
       .select((eb) => eb.fn.countAll<string>().as('count'))
-      .where('team_id', '=', this.normalizeId(teamId))
+      .where('team_id', '=', normalizedTeamId)
       .executeTakeFirstOrThrow();
 
     return Number(row.count);
@@ -132,12 +155,13 @@ export class OceanBaseAppRegistrationRepository
     data: CreateAppRegistrationWriteInput;
     tx?: DbSession;
   }): Promise<AppRegistrationDomainDTO> {
+    const executor = this.db(tx);
     const parsed = CreateAppRegistrationWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const createdAt = parsed.createdAt ?? new Date();
 
-    try {
-      await this.db(tx)
+    await this.withUniqueConflict(() =>
+      executor
         .insertInto(AppRegistrationTableName)
         .values({
           _id: id,
@@ -146,13 +170,8 @@ export class OceanBaseAppRegistrationRepository
           app_id: parsed.appId,
           created_at: createdAt
         })
-        .execute();
-    } catch (error) {
-      if (isDbUniqueConflictError(error)) {
-        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-      }
-      throw error;
-    }
+        .execute()
+    );
 
     return this.parseRow({
       _id: id,
@@ -172,14 +191,17 @@ export class OceanBaseAppRegistrationRepository
     appId: string;
     tx?: DbSession;
   }): Promise<number> {
-    if (!isValidEntityId(teamId) || !isValidEntityId(appId)) {
+    const executor = this.db(tx);
+    const normalizedTeamId = this.tryNormalizeId(teamId);
+    const normalizedAppId = this.tryNormalizeId(appId);
+    if (normalizedTeamId === null || normalizedAppId === null) {
       return 0;
     }
 
-    const res = await this.db(tx)
+    const res = await executor
       .deleteFrom(AppRegistrationTableName)
-      .where('team_id', '=', this.normalizeId(teamId))
-      .where('app_id', '=', this.normalizeId(appId))
+      .where('team_id', '=', normalizedTeamId)
+      .where('app_id', '=', normalizedAppId)
       .executeTakeFirst();
 
     return Number(res.numDeletedRows ?? 0n);

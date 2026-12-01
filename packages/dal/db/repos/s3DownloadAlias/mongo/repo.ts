@@ -195,6 +195,7 @@ export class MongoS3DownloadAliasRepository
     aliasKeys: string[];
     tx?: DbSession;
   }): Promise<S3DownloadAliasLookupBatchResult> {
+    const txOpts = this.txOpts(tx);
     const uniqueKeys = Array.from(new Set(aliasKeys));
     if (uniqueKeys.length === 0) {
       return {
@@ -204,7 +205,7 @@ export class MongoS3DownloadAliasRepository
     }
 
     // 通过 $facet 在单次 aggregate 往返内同时获取未过期记录与服务端权威时钟 $$NOW（0 命中也输出单行）。
-    const [result] = await this.model.aggregate<{ docs?: unknown[]; serverTime?: unknown }>(
+    const [result] = await this.model.aggregate<{ docs?: unknown[]; __dbNow?: unknown }>(
       [
         {
           $match: {
@@ -220,20 +221,16 @@ export class MongoS3DownloadAliasRepository
         {
           $project: {
             docs: 1,
-            serverTime: '$$NOW'
+            __dbNow: '$$NOW'
           }
         }
       ],
-      this.txOpts(tx)
+      txOpts
     );
 
-    if (!(result?.serverTime instanceof Date)) {
-      throw new Error('MongoDB aggregation did not return server $$NOW');
-    }
-
     return {
-      items: this.parseList(Array.isArray(result.docs) ? result.docs : []),
-      serverTime: result.serverTime
+      items: this.parseList(Array.isArray(result?.docs) ? result.docs : []),
+      serverTime: extractMongoProjectedNow(result)
     };
   }
 
@@ -348,12 +345,12 @@ export class MongoS3DownloadAliasRepository
     items: CreateS3DownloadAliasWriteInput[];
     tx?: DbSession;
   }): Promise<S3DownloadAliasDomainDTO[]> {
+    const txOpts = this.txOpts(tx);
     if (items.length === 0) {
       return [];
     }
 
     const prepared = this.prepareCreateItems(items);
-    const txOpts = this.txOpts(tx);
     // 只有已开启活跃事务的会话才会受 E11000 中止事务影响；普通 ClientSession 走 unordered insertMany + 过期抢占并透传 session。
     const inActiveTransaction = txOpts.session?.inTransaction() === true;
 
@@ -470,6 +467,7 @@ export class MongoS3DownloadAliasRepository
     items: TouchS3DownloadAliasLeaseInput[];
     tx?: DbSession;
   }): Promise<void> {
+    const txOpts = this.txOpts(tx);
     if (items.length === 0) {
       return;
     }
@@ -491,7 +489,7 @@ export class MongoS3DownloadAliasRepository
         }
       })),
       {
-        ...this.txOpts(tx),
+        ...txOpts,
         ordered: false
       }
     );
@@ -506,6 +504,7 @@ export class MongoS3DownloadAliasRepository
     disabledAt: Date;
     tx?: DbSession;
   }): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
     const parsedDisabledAt = PersistedDateSchema.parse(disabledAt);
     const res = await this.model.updateOne(
       { aliasId },
@@ -515,7 +514,7 @@ export class MongoS3DownloadAliasRepository
           updateTime: parsedDisabledAt
         }
       },
-      this.txOpts(tx)
+      txOpts
     );
     return (res.matchedCount ?? 0) > 0;
   }
@@ -529,18 +528,18 @@ export class MongoS3DownloadAliasRepository
     objectKeys: string[];
     tx?: DbSession;
   }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     const uniqueObjectKeys = Array.from(new Set(objectKeys));
     if (uniqueObjectKeys.length === 0) {
       return 0;
     }
 
-    const res = await this.model.deleteMany(
+    return this.deleteManyCount(
       {
         bucketName,
         objectKey: { $in: uniqueObjectKeys }
       },
-      this.txOpts(tx)
+      txOpts
     );
-    return res.deletedCount ?? 0;
   }
 }

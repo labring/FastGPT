@@ -9,7 +9,7 @@ import type { CollaboratorItemType } from '@fastgpt/global/support/permission/co
 import type { ApiDatasetPermissionItemType } from '@fastgpt/global/core/dataset/apiDataset/type';
 
 export type PermissionSubjectResolverDeps = {
-  findUsernamesByUserIds: (params: {
+  findUserIdMapByUsernames: (params: {
     usernames: string[];
     tx?: DbSession;
   }) => Promise<Map<string, string>>;
@@ -105,7 +105,7 @@ export const resolveApiDatasetPermissionItems = async ({
   // 两跳解析 username：先取 userId，再限定在本团队内取 tmbId
   const usernameToTmbId = new Map<string, string>();
   if (usernameSet.size > 0) {
-    const usernameByUserId = await deps.findUsernamesByUserIds({
+    const usernameByUserId = await deps.findUserIdMapByUsernames({
       usernames: Array.from(usernameSet),
       tx
     });
