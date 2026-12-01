@@ -1,5 +1,7 @@
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { TmpDataEnum } from '@fastgpt/global/support/tmpData/constants';
 import type { ClientSession, MongoDeleteResult } from '../../../common/mongo';
+import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { getTmpData, setTmpData } from '../../tmpData/controller';
 import { MongoTmpData } from '../../tmpData/schema';
 
@@ -13,12 +15,19 @@ const getMemberModelsCachePrefix = (teamId?: string) =>
  */
 export const clearMemberModelsCache = ({
   teamId,
-  session
+  session,
+  tx
 }: {
   teamId: string;
   session?: ClientSession;
-}): Promise<MongoDeleteResult> =>
-  MongoTmpData.deleteMany({ dataId: { $regex: getMemberModelsCachePrefix(teamId) } }, { session });
+  tx?: DbSession;
+}): Promise<MongoDeleteResult> => {
+  const activeSession = session ?? bridgeDbSessionToClientSession(tx);
+  return MongoTmpData.deleteMany(
+    { dataId: { $regex: getMemberModelsCachePrefix(teamId) } },
+    activeSession ? { session: activeSession } : undefined
+  );
+};
 
 /** 删除全部成员的模型使用权缓存，仅用于批量迁移权限数据。 */
 export const clearAllMemberModelsCache = ({

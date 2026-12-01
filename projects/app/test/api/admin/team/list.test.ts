@@ -208,7 +208,12 @@ describe('GET /api/admin/team/list', () => {
         teamId: team._id,
         userId: rootUser._id,
         name: 'root',
-        status: index === 0 ? TeamMemberStatusEnum.leave : TeamMemberStatusEnum.active,
+        status:
+          index === 0
+            ? TeamMemberStatusEnum.leave
+            : index === 1
+              ? TeamMemberStatusEnum.pendingLeave
+              : TeamMemberStatusEnum.active,
         lastSwitchTime: new Date(`2026-05-${String(index + 1).padStart(2, '0')}T00:00:00Z`)
       }))
     );
@@ -254,9 +259,12 @@ describe('GET /api/admin/team/list', () => {
       String(betaTeam._id),
       String(visitedTeams[14]._id)
     ]);
-    // leave 状态的成员记录不进入最近切换置顶段，回到剩余团队按 createTime 倒序
+    // leave 与 pendingLeave 状态的成员记录均不进入最近切换置顶段，回到剩余团队按 createTime 倒序
     expect(collectedIds.indexOf(String(visitedTeams[0]._id))).toBeGreaterThan(
-      collectedIds.indexOf(String(visitedTeams[1]._id))
+      collectedIds.indexOf(String(visitedTeams[2]._id))
+    );
+    expect(collectedIds.indexOf(String(visitedTeams[1]._id))).toBeGreaterThan(
+      collectedIds.indexOf(String(visitedTeams[2]._id))
     );
   });
 

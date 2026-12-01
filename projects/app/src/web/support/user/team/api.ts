@@ -27,6 +27,7 @@ import type {
   InvitationType
 } from '@fastgpt/service/support/user/team/invitationLink/type';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
+import type { DeleteTeamMemberActionType } from '@fastgpt/global/openapi/support/user/team/member/api';
 
 /* --------------- team  ---------------- */
 export const getTeamList = (status: `${TeamMemberSchema['status']}`) =>
@@ -66,13 +67,32 @@ export const putUpdateMemberNameByManager = (tmbId: string, name: string) =>
 
 export const putUpdateMemberName = (name: string) =>
   PUT(`/proApi/support/user/team/member/updateName`, { name });
-export const delRemoveMember = (tmbId: string) =>
-  DELETE(`/proApi/support/user/team/member/delete`, { tmbId });
+const TEAM_MEMBER_TRANSFER_REQUEST_TIMEOUT_MS = 180_000;
+
+export const delRemoveMember = (
+  tmbId: string,
+  transferTmbId?: string,
+  action?: DeleteTeamMemberActionType
+) =>
+  DELETE(
+    `/proApi/support/user/team/member/delete`,
+    {
+      tmbId,
+      ...(transferTmbId ? { transferTmbId } : {}),
+      ...(action ? { action } : {})
+    },
+    {
+      timeout: TEAM_MEMBER_TRANSFER_REQUEST_TIMEOUT_MS
+    }
+  );
 export const updateInviteResult = (data: UpdateInviteProps) =>
   PUT('/proApi/support/user/team/member/updateInvite', data);
 export const postRestoreMember = (tmbId: string) =>
   POST('/proApi/support/user/team/member/restore', { tmbId });
-export const delLeaveTeam = () => DELETE('/proApi/support/user/team/member/leave');
+export const delLeaveTeam = (transferTmbId?: string) =>
+  DELETE('/proApi/support/user/team/member/leave', transferTmbId ? { transferTmbId } : {}, {
+    timeout: TEAM_MEMBER_TRANSFER_REQUEST_TIMEOUT_MS
+  });
 
 /* -------------- team invitaionlink -------------------- */
 

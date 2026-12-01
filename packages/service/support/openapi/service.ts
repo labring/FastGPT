@@ -1,7 +1,10 @@
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { ApiKeyAuditParams } from '@fastgpt/global/support/openapi/schema';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import type { ClientSession } from '../../common/mongo';
+import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
 import { MongoApp } from '../../core/app/schema';
 import { MongoTeamMember } from '../user/team/teamMemberSchema';
 import { MongoOpenApi } from './schema';
@@ -20,60 +23,81 @@ const logger = getLogger(LogCategories.INFRA.MONGO);
 
 /**
  * 将指定成员的应用 Key 交给绑定应用的当前 owner，必须在应用交接之后、同一事务中调用。
- * 只更新 tmbId；条件写入防止覆盖其他交接。返回脱敏审计数据，由事务拥有者提交后记录。
+ * 区分显式接收人与已有应用归属：允许同团队 active 或可恢复的 forbidden 应用负责人承接该 Key，
+ * 同时继续校验应用未删除且负责人未离职/跨团队。返回脱敏审计数据，由事务拥有者提交后记录。
  */
 export const transferAppApiKeys = async ({
   teamId,
   fromTmbIds,
   appIds,
-  session
+  session,
+  tx
 }: {
   teamId: string;
   fromTmbIds: string[];
   appIds?: string[];
-  session: ClientSession;
+  session?: ClientSession;
+  tx?: DbSession;
 }): Promise<ApiKeyAuditParams[]> => {
   if (!fromTmbIds.length || appIds?.length === 0) return [];
+  const activeSession = session ?? bridgeDbSessionToClientSession(tx);
+  const normalizedFromTmbIds = fromTmbIds.map((id) => normalizeEntityId(String(id)));
   const keys = await MongoOpenApi.find(
     {
       teamId,
       ...getOpenApiTypeFilter(ApiKeyTypeEnum.app),
-      tmbId: { $in: fromTmbIds },
+      tmbId: { $in: normalizedFromTmbIds },
       ...(appIds ? getOpenApiAppIdFilter(appIds) : {})
     },
     '_id name appId tmbId',
-    { session }
+    activeSession ? { session: activeSession } : undefined
   ).lean();
+  if (keys.length === 0) return [];
+
   const apps = await MongoApp.find(
     { teamId, _id: { $in: keys.map((key) => key.appId) }, deleteTime: null },
     '_id tmbId',
-    { session }
+    activeSession ? { session: activeSession } : undefined
   ).lean();
-  const appMap = new Map(apps.map((app) => [String(app._id), String(app.tmbId)]));
+  const appMap = new Map(
+    apps.map((app) => [normalizeEntityId(String(app._id)), normalizeEntityId(String(app.tmbId))])
+  );
+  // 同步模式手动停用（forbidden）与待确认离开（pendingLeave）均保留应用归属等待恢复或交接，
+  // 因此允许同团队 active/forbidden/pendingLeave 应用负责人承接已有应用绑定 Key，同时继续拒绝已离职（leave）负责人。
   const owners = await MongoTeamMember.find(
-    { teamId, _id: { $in: [...appMap.values()] }, status: TeamMemberStatusEnum.active },
+    {
+      teamId,
+      _id: { $in: [...appMap.values()] },
+      status: {
+        $in: [
+          TeamMemberStatusEnum.active,
+          TeamMemberStatusEnum.forbidden,
+          TeamMemberStatusEnum.pendingLeave
+        ]
+      }
+    },
     '_id',
-    { session }
+    activeSession ? { session: activeSession } : undefined
   ).lean();
-  const ownerIds = new Set(owners.map((owner) => String(owner._id)));
+  const ownerIds = new Set(owners.map((owner) => normalizeEntityId(String(owner._id))));
   const changes: ApiKeyAuditParams[] = [];
   for (const key of keys) {
-    const appId = String(key.appId).toLowerCase();
+    const appId = normalizeEntityId(String(key.appId));
     const nextOwner = appMap.get(appId);
     if (!nextOwner || !ownerIds.has(nextOwner)) throw new Error('Application Key owner is invalid');
-    if (nextOwner === String(key.tmbId)) continue;
+    if (nextOwner === normalizeEntityId(String(key.tmbId))) continue;
     const result = await MongoOpenApi.updateOne(
       { _id: key._id, teamId, tmbId: key.tmbId, ...getOpenApiAppIdFilter([appId]) },
       { $set: { tmbId: nextOwner } },
-      { session }
+      activeSession ? { session: activeSession } : undefined
     );
     if (result.matchedCount !== 1) throw new Error('Application Key ownership changed');
     changes.push({
-      keyId: String(key._id),
+      keyId: normalizeEntityId(String(key._id)),
       keyName: key.name,
       keyType: ApiKeyTypeEnum.app,
       appId,
-      fromTmbId: String(key.tmbId),
+      fromTmbId: normalizeEntityId(String(key.tmbId)),
       toTmbId: nextOwner
     });
   }
