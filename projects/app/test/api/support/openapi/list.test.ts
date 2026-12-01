@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { describe, expect, it } from 'vitest';
 import handler from '@/pages/api/support/openapi/list';
@@ -6,8 +8,9 @@ import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
-import { MongoOpenApiTag } from '@fastgpt/service/support/openapi/tag/schema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+
+const openApiTagRepo = injectRepo(OpenApiTagRepoToken);
 
 describe('support/openapi/list', () => {
   it('团队级 APIKey 列表对有复制权限的记录返回脱敏值和复制权限', async () => {
@@ -198,23 +201,27 @@ describe('support/openapi/list', () => {
 
   it('returns tags and filters APIKeys by keyword and tags', async () => {
     const user = await getRootUser();
-    const [prodTag, customerTag] = await MongoOpenApiTag.create([
-      {
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        name: '生产环境',
-        normalizedName: '生产环境',
-        type: 'custom',
-        order: 100
-      },
-      {
-        teamId: user.teamId,
-        tmbId: user.tmbId,
-        name: '客户 A',
-        normalizedName: '客户 a',
-        type: 'custom',
-        order: 101
-      }
+    const [prodTag, customerTag] = await Promise.all([
+      openApiTagRepo.create({
+        data: {
+          teamId: user.teamId,
+          tmbId: user.tmbId,
+          name: '生产环境',
+          normalizedName: '生产环境',
+          type: 'custom',
+          order: 100
+        }
+      }),
+      openApiTagRepo.create({
+        data: {
+          teamId: user.teamId,
+          tmbId: user.tmbId,
+          name: '客户 A',
+          normalizedName: '客户 a',
+          type: 'custom',
+          order: 101
+        }
+      })
     ]);
     await MongoOpenApi.create([
       {

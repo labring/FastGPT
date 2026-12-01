@@ -6,7 +6,7 @@ import {
   type DeleteOpenApiTagResponseType
 } from '@fastgpt/global/openapi/support/openapi/tag';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { deleteOpenApiTag } from '@fastgpt/service/support/openapi/tag/service';
+import { deleteOpenApiTag } from '@fastgpt/service/support/openapi/tag/orchestration';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 

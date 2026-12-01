@@ -1,10 +1,11 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
 import { Types } from '@fastgpt/service/common/mongo';
 import type { EditApiKeyProps } from '@/global/support/openapi/api';
 import * as createapi from '@/pages/api/support/openapi/create';
 import { TeamApikeyCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
-import { MongoOpenApiTag } from '@fastgpt/service/support/openapi/tag/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -12,6 +13,8 @@ import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { OpenApiErrEnum } from '@fastgpt/global/common/error/code/openapi';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
+
+const openApiTagRepo = injectRepo(OpenApiTagRepoToken);
 
 const lock = vi.hoisted(() => ({ beforeCreate: undefined as undefined | (() => Promise<void>) }));
 vi.mock('@fastgpt/service/support/user/lock', () => ({
@@ -353,20 +356,22 @@ describe('support/openapi/create', () => {
       tmbId: member.tmbId,
       permission: TeamApikeyCreatePermissionVal
     });
-    const tag = await MongoOpenApiTag.create({
-      teamId: member.teamId,
-      tmbId: member.tmbId,
-      name: '生产',
-      normalizedName: '生产',
-      type: 'custom',
-      order: 100
+    const tag = await openApiTagRepo.create({
+      data: {
+        teamId: member.teamId,
+        tmbId: member.tmbId,
+        name: '生产',
+        normalizedName: '生产',
+        type: 'custom',
+        order: 100
+      }
     });
 
     const res = await Call<EditApiKeyProps>(createapi.default, {
       auth: member,
       body: {
         name: 'tagged key',
-        tags: [String(tag._id)],
+        tags: [tag._id],
         limit: {
           maxUsagePoints: 1000
         }
@@ -376,7 +381,7 @@ describe('support/openapi/create', () => {
     expect(res.code).toBe(200);
 
     const openapi = await MongoOpenApi.findOne({ name: 'tagged key' }).lean();
-    expect((openapi?.tagIds || []).map(String)).toEqual([String(tag._id)]);
+    expect((openapi?.tagIds || []).map(String)).toEqual([tag._id]);
   });
 
   it('rejects creating APIKey with tags from another member', async () => {
@@ -389,20 +394,22 @@ describe('support/openapi/create', () => {
       tmbId: member.tmbId,
       permission: TeamApikeyCreatePermissionVal
     });
-    const ownerTag = await MongoOpenApiTag.create({
-      teamId: users.owner.teamId,
-      tmbId: users.owner.tmbId,
-      name: 'owner tag',
-      normalizedName: 'owner tag',
-      type: 'custom',
-      order: 100
+    const ownerTag = await openApiTagRepo.create({
+      data: {
+        teamId: users.owner.teamId,
+        tmbId: users.owner.tmbId,
+        name: 'owner tag',
+        normalizedName: 'owner tag',
+        type: 'custom',
+        order: 100
+      }
     });
 
     const res = await Call<EditApiKeyProps>(createapi.default, {
       auth: member,
       body: {
         name: 'invalid tagged key',
-        tags: [String(ownerTag._id)],
+        tags: [ownerTag._id],
         limit: {
           maxUsagePoints: 1000
         }
