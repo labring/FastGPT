@@ -95,8 +95,10 @@ describe('s3 access link', () => {
       parseSignedS3DownloadAlias,
       verifyS3DownloadAccess,
       revokeS3DownloadAlias,
-      s3DownloadAliasService
+      s3DownloadAliasService,
+      MongoS3UploadSession
     } = await loadAccessLinkModules();
+    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
     const params = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/file.png',
@@ -114,16 +116,19 @@ describe('s3 access link', () => {
     );
     expect(firstUrl).not.toContain(params.objectKey);
 
-    const aliases = await s3DownloadAliasService.findByObject({
-      bucketName: params.bucketName,
-      objectKey: params.objectKey
-    });
-    expect(aliases).toHaveLength(1);
-    expect(aliases[0]?.bucketName).toBe(params.bucketName);
-    expect(aliases[0]?.objectKey).toBe(params.objectKey);
-    expect(aliases[0]?.purgeAt.getTime()).toBeGreaterThan(params.expiredTime.getTime());
-
     const signedAlias = extractLastPathSegment(firstUrl);
+    const { aliasId } = parseSignedS3DownloadAlias(signedAlias);
+    expect(
+      await aliasesCol.countDocuments({
+        bucketName: params.bucketName,
+        objectKey: params.objectKey
+      })
+    ).toBe(1);
+    const alias = await s3DownloadAliasService.findByAliasId({ aliasId });
+    expect(alias?.bucketName).toBe(params.bucketName);
+    expect(alias?.objectKey).toBe(params.objectKey);
+    expect(alias?.purgeAt.getTime()).toBeGreaterThan(params.expiredTime.getTime());
+
     const verified = await verifyS3DownloadAccess(signedAlias);
     expect(verified).toMatchObject({
       bucketName: params.bucketName,
@@ -133,7 +138,6 @@ describe('s3 access link', () => {
     });
     expect(verified.expiresAt).toBeInstanceOf(Date);
 
-    const { aliasId } = parseSignedS3DownloadAlias(signedAlias);
     await revokeS3DownloadAlias(aliasId);
 
     const revokedAlias = await s3DownloadAliasService.findByAliasId({ aliasId });
@@ -143,8 +147,9 @@ describe('s3 access link', () => {
   });
 
   it('uses one batch lookup and insert on s3DownloadAliasStore for unique download aliases', async () => {
-    const { createS3DownloadAccessUrls, s3DownloadAliasStore, s3DownloadAliasService } =
+    const { createS3DownloadAccessUrls, s3DownloadAliasStore, MongoS3UploadSession } =
       await loadAccessLinkModules();
+    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
     const findByAliasKeysWithNowSpy = vi.spyOn(s3DownloadAliasStore, 'findByAliasKeysWithNow');
     const createManySpy = vi.spyOn(s3DownloadAliasStore, 'createMany');
     const firstParams = {
@@ -170,17 +175,17 @@ describe('s3 access link', () => {
     expect(createManySpy).toHaveBeenCalledTimes(1);
     expect(createManySpy.mock.calls[0]?.[0]).toHaveLength(2);
     expect(
-      await s3DownloadAliasService.findByObject({
+      await aliasesCol.countDocuments({
         bucketName: firstParams.bucketName,
         objectKey: firstParams.objectKey
       })
-    ).toHaveLength(1);
+    ).toBe(1);
     expect(
-      await s3DownloadAliasService.findByObject({
+      await aliasesCol.countDocuments({
         bucketName: secondParams.bucketName,
         objectKey: secondParams.objectKey
       })
-    ).toHaveLength(1);
+    ).toBe(1);
   });
 
   it('uses one batch touchLeases call on s3DownloadAliasStore when a batch of reused aliases needs lease renewal', async () => {
@@ -209,11 +214,12 @@ describe('s3 access link', () => {
       createS3DownloadAccessUrl,
       createS3UploadAccessUrl,
       verifyS3DownloadAccess,
-      s3DownloadAliasService
+      MongoS3UploadSession
     } = await loadAccessLinkModules({
       fileDomain: 'https://app.example.com/',
       fileDownloadPublicUrlPrefix: 'https://files.example.com/'
     });
+    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
     const downloadParams = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/public-prefix.png',
@@ -247,11 +253,12 @@ describe('s3 access link', () => {
       objectKey: downloadParams.objectKey
     });
 
-    const aliases = await s3DownloadAliasService.findByObject({
-      bucketName: downloadParams.bucketName,
-      objectKey: downloadParams.objectKey
-    });
-    expect(aliases).toHaveLength(1);
+    expect(
+      await aliasesCol.countDocuments({
+        bucketName: downloadParams.bucketName,
+        objectKey: downloadParams.objectKey
+      })
+    ).toBe(1);
   });
 
   it('supports path based public download URL prefix', async () => {
@@ -273,34 +280,43 @@ describe('s3 access link', () => {
   });
 
   it('extends download alias purgeAt without creating another alias document', async () => {
-    const { createS3DownloadAccessUrl, s3DownloadAliasService } = await loadAccessLinkModules();
+    const {
+      createS3DownloadAccessUrl,
+      parseSignedS3DownloadAlias,
+      s3DownloadAliasService,
+      MongoS3UploadSession
+    } = await loadAccessLinkModules();
+    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
     const params = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/long-lived.png',
       filename: 'long-lived.png'
     };
 
-    await createS3DownloadAccessUrl({
+    const firstUrl = await createS3DownloadAccessUrl({
       ...params,
       expiredTime: getFutureDate(10)
     });
-    const [firstAlias] = await s3DownloadAliasService.findByObject({
-      bucketName: params.bucketName,
-      objectKey: params.objectKey
-    });
+    const { aliasId: firstAliasId } = parseSignedS3DownloadAlias(extractLastPathSegment(firstUrl));
+    const firstAlias = await s3DownloadAliasService.findByAliasId({ aliasId: firstAliasId });
     expect(firstAlias).toBeDefined();
 
-    await createS3DownloadAccessUrl({
+    const secondUrl = await createS3DownloadAccessUrl({
       ...params,
       expiredTime: getFutureDate(60 * 48)
     });
-    const aliases = await s3DownloadAliasService.findByObject({
-      bucketName: params.bucketName,
-      objectKey: params.objectKey
-    });
-
-    expect(aliases).toHaveLength(1);
-    expect(aliases[0]?.purgeAt.getTime()).toBeGreaterThan(firstAlias?.purgeAt.getTime() || 0);
+    const { aliasId: secondAliasId } = parseSignedS3DownloadAlias(
+      extractLastPathSegment(secondUrl)
+    );
+    expect(secondAliasId).toBe(firstAliasId);
+    expect(
+      await aliasesCol.countDocuments({
+        bucketName: params.bucketName,
+        objectKey: params.objectKey
+      })
+    ).toBe(1);
+    const renewedAlias = await s3DownloadAliasService.findByAliasId({ aliasId: secondAliasId });
+    expect(renewedAlias?.purgeAt.getTime()).toBeGreaterThan(firstAlias?.purgeAt.getTime() || 0);
   });
 
   it('rejects expired or tampered signed aliases before alias lookup', async () => {
@@ -887,6 +903,7 @@ describe('s3 access link', () => {
     const {
       createS3DownloadAccessUrl,
       createS3DownloadAccessUrls,
+      parseSignedS3DownloadAlias,
       verifyS3DownloadAccess,
       s3DownloadAliasService,
       MongoS3UploadSession
@@ -906,14 +923,12 @@ describe('s3 access link', () => {
         expiredTime: getFutureDate(15)
       };
 
-      await createS3DownloadAccessUrl(expiredItem);
-      const staleRows = await s3DownloadAliasService.findByObject({
-        bucketName: expiredItem.bucketName,
-        objectKey: expiredItem.objectKey
-      });
-      expect(staleRows).toHaveLength(1);
-      const staleRow = staleRows[0]!;
-      expect(staleRow.aliasId).toBeTruthy();
+      const staleUrl = await createS3DownloadAccessUrl(expiredItem);
+      const { aliasId: staleAliasId } = parseSignedS3DownloadAlias(
+        extractLastPathSegment(staleUrl)
+      );
+      const staleRow = await s3DownloadAliasService.findByAliasId({ aliasId: staleAliasId });
+      expect(staleRow?.aliasId).toBe(staleAliasId);
       await aliasesCol.updateOne(
         { objectKey: expiredItem.objectKey },
         { $set: { purgeAt: new Date(Date.now() - 60_000) } }
@@ -941,14 +956,22 @@ describe('s3 access link', () => {
       expect(verified0.objectKey).toBe(expectedKeys[0]);
       expect(verified1.objectKey).toBe(expectedKeys[1]);
 
-      const refreshedRows = await s3DownloadAliasService.findByObject({
-        bucketName: expiredItem.bucketName,
-        objectKey: expiredItem.objectKey
+      const refreshedExpiredUrl = order === 'active-first' ? urls[1]! : urls[0]!;
+      const { aliasId: refreshedAliasId } = parseSignedS3DownloadAlias(
+        extractLastPathSegment(refreshedExpiredUrl)
+      );
+      expect(
+        await aliasesCol.countDocuments({
+          bucketName: expiredItem.bucketName,
+          objectKey: expiredItem.objectKey
+        })
+      ).toBe(1);
+      const refreshedExpiredRow = await s3DownloadAliasService.findByAliasId({
+        aliasId: refreshedAliasId
       });
-      expect(refreshedRows).toHaveLength(1);
-      const refreshedExpiredRow = refreshedRows[0]!;
-      expect(refreshedExpiredRow.aliasId).not.toBe(staleRow.aliasId);
-      expect(refreshedExpiredRow.purgeAt.getTime()).toBeGreaterThan(Date.now());
+      expect(refreshedExpiredRow).not.toBeNull();
+      expect(refreshedExpiredRow!.aliasId).not.toBe(staleAliasId);
+      expect(refreshedExpiredRow!.purgeAt.getTime()).toBeGreaterThan(Date.now());
     };
 
     await runOrderScenario('active-first');
@@ -956,8 +979,12 @@ describe('s3 access link', () => {
   });
 
   it('creates and reads download aliases inside runInTransaction and deletes aliases by objects', async () => {
-    const { createS3DownloadAccessUrl, verifyS3DownloadAccess, s3DownloadAliasService } =
-      await loadAccessLinkModules();
+    const {
+      createS3DownloadAccessUrl,
+      parseSignedS3DownloadAlias,
+      verifyS3DownloadAccess,
+      s3DownloadAliasService
+    } = await loadAccessLinkModules();
     const { runInTransaction } = await import('@fastgpt/dal/db/transaction');
 
     const objectKey = `test/tx-existing-${Date.now()}.txt`;
@@ -966,40 +993,41 @@ describe('s3 access link', () => {
       objectKey,
       expiredTime: getFutureDate(15)
     });
-    const existingRows = await s3DownloadAliasService.findByObject({
-      bucketName: 'fastgpt-private',
-      objectKey
-    });
-    expect(existingRows).toHaveLength(1);
-    const existingRow = existingRows[0]!;
+    const { aliasId: existingAliasId } = parseSignedS3DownloadAlias(
+      extractLastPathSegment(downloadUrl)
+    );
+    const existingRow = await s3DownloadAliasService.findByAliasId({ aliasId: existingAliasId });
+    expect(existingRow).not.toBeNull();
 
     const siblingAliasKey = `tx-sibling-key-${Date.now()}`;
     const siblingAliasId = `tx-sibling-id-${Date.now()}`;
     const siblingObjectKey = `test/tx-sibling-${Date.now()}.txt`;
     const { reused, createdInTx } = await runInTransaction(async (tx) => {
-      const first = await s3DownloadAliasService.findByAliasKey({
-        aliasKey: existingRow.aliasKey,
+      const { items } = await s3DownloadAliasService.findByAliasKeysWithServerTime({
+        aliasKeys: [existingRow!.aliasKey],
         tx
       });
-      const second = await s3DownloadAliasService.create({
-        data: {
-          aliasKey: siblingAliasKey,
-          aliasId: siblingAliasId,
-          bucketName: 'fastgpt-private',
-          objectKey: siblingObjectKey,
-          lastIssuedAt: new Date(),
-          purgeAt: getFutureDate(20)
-        },
+      const [second] = await s3DownloadAliasService.createMany({
+        items: [
+          {
+            aliasKey: siblingAliasKey,
+            aliasId: siblingAliasId,
+            bucketName: 'fastgpt-private',
+            objectKey: siblingObjectKey,
+            lastIssuedAt: new Date(),
+            purgeAt: getFutureDate(20)
+          }
+        ],
         tx
       });
-      return { reused: first, createdInTx: second };
+      return { reused: items[0] ?? null, createdInTx: second! };
     });
 
-    expect(reused?.aliasId).toBe(existingRow.aliasId);
+    expect(reused?.aliasId).toBe(existingRow!.aliasId);
     expect(createdInTx.aliasId).toBe(siblingAliasId);
 
-    const committedSibling = await s3DownloadAliasService.findByAliasKey({
-      aliasKey: siblingAliasKey
+    const committedSibling = await s3DownloadAliasService.findByAliasId({
+      aliasId: siblingAliasId
     });
     expect(committedSibling?.aliasId).toBe(siblingAliasId);
 
@@ -1009,16 +1037,9 @@ describe('s3 access link', () => {
     });
     expect(deletedCount).toBe(2);
     expect(
-      await s3DownloadAliasService.findByObject({
-        bucketName: 'fastgpt-private',
-        objectKey
-      })
-    ).toEqual([]);
-    expect(
-      await s3DownloadAliasService.findByAliasKey({
-        aliasKey: siblingAliasKey
-      })
+      await s3DownloadAliasService.findByAliasId({ aliasId: existingRow!.aliasId })
     ).toBeNull();
+    expect(await s3DownloadAliasService.findByAliasId({ aliasId: siblingAliasId })).toBeNull();
     await expect(verifyS3DownloadAccess(extractLastPathSegment(downloadUrl))).rejects.toThrow(
       'DownloadAliasNotFound'
     );
@@ -1079,11 +1100,10 @@ describe('s3 access link', () => {
       const skewedPreviewParsed = parseSignedS3DownloadAlias(
         extractLastPathSegment(skewedPreviewUrl!)
       );
-      const [skewedPreviewAlias] = await s3DownloadAliasService.findByObject({
-        bucketName: 'fastgpt-private',
-        objectKey: skewedPreviewKey
+      const skewedPreviewAlias = await s3DownloadAliasService.findByAliasId({
+        aliasId: skewedPreviewParsed.aliasId
       });
-      expect(skewedPreviewAlias).toBeDefined();
+      expect(skewedPreviewAlias).not.toBeNull();
       const minExpectedPreviewExpMs =
         Math.ceil((dbNowBeforePreview.getTime() + dayTtlMs) / hourMs) * hourMs;
       const maxExpectedPreviewExpMs =
@@ -1112,11 +1132,10 @@ describe('s3 access link', () => {
       const skewedParsed = parseSignedS3DownloadAlias(extractLastPathSegment(skewedUrl));
       expect(skewedParsed.expMinute36).toBe(unskewedParsed.expMinute36);
 
-      const [skewedAlias] = await s3DownloadAliasService.findByObject({
-        bucketName: 'fastgpt-private',
-        objectKey: skewedKey
+      const skewedAlias = await s3DownloadAliasService.findByAliasId({
+        aliasId: skewedParsed.aliasId
       });
-      expect(skewedAlias).toBeDefined();
+      expect(skewedAlias).not.toBeNull();
       expect(skewedAlias!.lastIssuedAt.getTime()).toBe(skewedAlias!.createTime.getTime());
       expect(skewedAlias!.updateTime.getTime()).toBe(skewedAlias!.createTime.getTime());
       expect(Math.abs(skewedAlias!.createTime.getTime() - dbNow.getTime())).toBeLessThan(15_000);
@@ -1130,11 +1149,10 @@ describe('s3 access link', () => {
         expiredTime: explicitExpiredTime
       });
       const explicitParsed = parseSignedS3DownloadAlias(extractLastPathSegment(explicitUrl));
-      const [explicitAlias] = await s3DownloadAliasService.findByObject({
-        bucketName: 'fastgpt-private',
-        objectKey: explicitKey
+      const explicitAlias = await s3DownloadAliasService.findByAliasId({
+        aliasId: explicitParsed.aliasId
       });
-      expect(explicitAlias).toBeDefined();
+      expect(explicitAlias).not.toBeNull();
       expect(explicitAlias!.lastIssuedAt.getTime()).toBe(explicitAlias!.createTime.getTime());
       const verifiedExplicit = await verifyS3DownloadAccess(extractLastPathSegment(explicitUrl));
       expect(explicitAlias!.purgeAt.getTime()).toBeGreaterThanOrEqual(
@@ -1148,11 +1166,10 @@ describe('s3 access link', () => {
         objectKey: skewedKey,
         ttlMs: 48 * 60 * 60 * 1000
       });
-      const [renewedAlias] = await s3DownloadAliasService.findByObject({
-        bucketName: 'fastgpt-private',
-        objectKey: skewedKey
+      const renewedAlias = await s3DownloadAliasService.findByAliasId({
+        aliasId: skewedParsed.aliasId
       });
-      expect(renewedAlias).toBeDefined();
+      expect(renewedAlias).not.toBeNull();
       expect(Math.abs(renewedAlias!.lastIssuedAt.getTime() - dbNow.getTime())).toBeLessThan(15_000);
       expect(renewedAlias!.updateTime.getTime()).toBe(renewedAlias!.lastIssuedAt.getTime());
       expect(renewedAlias!.purgeAt.getTime()).toBeGreaterThan(skewedAlias!.purgeAt.getTime());

@@ -29,8 +29,9 @@ export const createS3DownloadAliasStore = (
   service: S3DownloadAliasService = s3DownloadAliasService
 ): S3DownloadAliasStore => ({
   findByAliasKeys: async (aliasKeys) => {
-    const records = await service.findByAliasKeys({ aliasKeys });
-    return records.map(toAliasRecord);
+    if (aliasKeys.length === 0) return [];
+    const { items } = await service.findByAliasKeysWithServerTime({ aliasKeys });
+    return items.map(toAliasRecord);
   },
   findByAliasKeysWithNow: async (aliasKeys) => {
     const { items, serverTime } = await service.findByAliasKeysWithServerTime({ aliasKeys });
@@ -63,7 +64,7 @@ export const createS3DownloadAliasStore = (
     await service.disableByAliasId({ aliasId, disabledAt });
   },
   deleteByObject: async ({ bucketName, objectKey }) => {
-    await service.deleteByObject({ bucketName, objectKey });
+    await service.deleteByObjects({ bucketName, objectKeys: [objectKey] });
   },
   deleteByObjects: async ({ bucketName, objectKeys }) => {
     await service.deleteByObjects({ bucketName, objectKeys });

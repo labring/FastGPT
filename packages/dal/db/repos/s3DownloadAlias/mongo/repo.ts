@@ -1,5 +1,4 @@
 import type { ClientSession } from 'mongoose';
-import z from 'zod';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
@@ -8,6 +7,7 @@ import type { DbSession } from '../../../types';
 import {
   CreateS3DownloadAliasWriteSchema,
   DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
+  RequiredS3DownloadAliasDateSchema,
   S3DownloadAliasDomainReadSchema,
   TouchS3DownloadAliasLeaseSchema,
   type CreateS3DownloadAliasWriteInput,
@@ -26,8 +26,8 @@ type PreparedCreateItem = {
   objectKey: string;
   filename?: string;
   responseContentType?: string;
-  createTime?: Date;
-  updateTime?: Date;
+  createTime: Date;
+  updateTime: Date;
   lastIssuedAt: Date;
   purgeAt: Date;
   disabledAt?: Date;
@@ -65,8 +65,6 @@ const EXPIRED_PURGE_AT_EXPR = {
     $and: [{ $eq: [{ $type: '$purgeAt' }, 'date'] }, { $lte: ['$purgeAt', '$$NOW'] }]
   }
 } as const;
-
-const buildOnlyActiveFilter = (onlyActive?: boolean) => (onlyActive ? ACTIVE_PURGE_AT_EXPR : {});
 
 const extractDbNow = (doc: unknown): Date => {
   if (
@@ -152,38 +150,26 @@ const getDocIdString = (doc: unknown): string | undefined => {
 
 const buildInsertDoc = ({
   entry,
-  oid,
-  defaultNow
+  oid
 }: {
   entry: PreparedCreateItem;
   oid: (id: string) => unknown;
-  defaultNow?: Date;
-}) => {
-  const createTime = entry.createTime ?? defaultNow;
-  const updateTime = entry.updateTime ?? defaultNow;
-  if (createTime === undefined || updateTime === undefined) {
-    throw new Error(
-      'Default server timestamp is required when createTime or updateTime is omitted'
-    );
-  }
-
-  return {
-    _id: oid(entry.id),
-    aliasId: entry.aliasId,
-    aliasKey: entry.aliasKey,
-    bucketName: entry.bucketName,
-    objectKey: entry.objectKey,
-    ...(entry.filename !== undefined ? { filename: entry.filename } : {}),
-    ...(entry.responseContentType !== undefined
-      ? { responseContentType: entry.responseContentType }
-      : {}),
-    createTime,
-    updateTime,
-    lastIssuedAt: entry.lastIssuedAt,
-    purgeAt: entry.purgeAt,
-    ...(entry.disabledAt !== undefined ? { disabledAt: entry.disabledAt } : {})
-  };
-};
+}) => ({
+  _id: oid(entry.id),
+  aliasId: entry.aliasId,
+  aliasKey: entry.aliasKey,
+  bucketName: entry.bucketName,
+  objectKey: entry.objectKey,
+  ...(entry.filename !== undefined ? { filename: entry.filename } : {}),
+  ...(entry.responseContentType !== undefined
+    ? { responseContentType: entry.responseContentType }
+    : {}),
+  createTime: entry.createTime,
+  updateTime: entry.updateTime,
+  lastIssuedAt: entry.lastIssuedAt,
+  purgeAt: entry.purgeAt,
+  ...(entry.disabledAt !== undefined ? { disabledAt: entry.disabledAt } : {})
+});
 
 /** S3DownloadAlias 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoS3DownloadAliasRepository
@@ -231,76 +217,27 @@ export class MongoS3DownloadAliasRepository
 
   async findByAliasId({
     aliasId,
-    onlyActive,
     tx
   }: {
     aliasId: string;
-    onlyActive?: boolean;
     tx?: DbSession;
   }): Promise<S3DownloadAliasDomainDTO | null> {
     // 按唯一键读取后先做 ReadSchema 校验再按同次查询投影的 $$NOW 判活，确保日期损坏行不会因条件过滤被误判为不存在。
-    const projection = onlyActive
-      ? S3_DOWNLOAD_ALIAS_PROJECTION_WITH_NOW
-      : S3_DOWNLOAD_ALIAS_PROJECTION;
-    const doc = await this.model.findOne({ aliasId }, projection, this.txOpts(tx)).lean();
-    const parsed = this.parseNullable(doc);
-    if (parsed !== null && onlyActive && parsed.purgeAt <= extractDbNow(doc)) {
-      return null;
-    }
-    return parsed;
-  }
-
-  async findByAliasKey({
-    aliasKey,
-    onlyActive,
-    tx
-  }: {
-    aliasKey: string;
-    onlyActive?: boolean;
-    tx?: DbSession;
-  }): Promise<S3DownloadAliasDomainDTO | null> {
-    const projection = onlyActive
-      ? S3_DOWNLOAD_ALIAS_PROJECTION_WITH_NOW
-      : S3_DOWNLOAD_ALIAS_PROJECTION;
-    const doc = await this.model.findOne({ aliasKey }, projection, this.txOpts(tx)).lean();
-    const parsed = this.parseNullable(doc);
-    if (parsed !== null && onlyActive && parsed.purgeAt <= extractDbNow(doc)) {
-      return null;
-    }
-    return parsed;
-  }
-
-  async findByAliasKeys({
-    aliasKeys,
-    onlyActive,
-    tx
-  }: {
-    aliasKeys: string[];
-    onlyActive?: boolean;
-    tx?: DbSession;
-  }): Promise<S3DownloadAliasDomainDTO[]> {
-    const uniqueKeys = Array.from(new Set(aliasKeys));
-    if (uniqueKeys.length === 0) {
-      return [];
-    }
-
-    const docs = await this.model
-      .find(
-        { aliasKey: { $in: uniqueKeys }, ...buildOnlyActiveFilter(onlyActive) },
-        S3_DOWNLOAD_ALIAS_PROJECTION,
-        this.txOpts(tx)
-      )
+    const doc = await this.model
+      .findOne({ aliasId }, S3_DOWNLOAD_ALIAS_PROJECTION_WITH_NOW, this.txOpts(tx))
       .lean();
-    return this.parseList(docs);
+    const parsed = this.parseNullable(doc);
+    if (parsed !== null && parsed.purgeAt <= extractDbNow(doc)) {
+      return null;
+    }
+    return parsed;
   }
 
   async findByAliasKeysWithServerTime({
     aliasKeys,
-    onlyActive,
     tx
   }: {
     aliasKeys: string[];
-    onlyActive?: boolean;
     tx?: DbSession;
   }): Promise<S3DownloadAliasLookupBatchResult> {
     const uniqueKeys = Array.from(new Set(aliasKeys));
@@ -311,13 +248,13 @@ export class MongoS3DownloadAliasRepository
       };
     }
 
-    // 通过 $facet 在单次 aggregate 往返内同时获取匹配记录与服务端权威时钟 $$NOW（0 命中也输出单行）。
+    // 通过 $facet 在单次 aggregate 往返内同时获取未过期记录与服务端权威时钟 $$NOW（0 命中也输出单行）。
     const [result] = await this.model.aggregate<{ docs?: unknown[]; serverTime?: unknown }>(
       [
         {
           $match: {
             aliasKey: { $in: uniqueKeys },
-            ...buildOnlyActiveFilter(onlyActive)
+            ...ACTIVE_PURGE_AT_EXPR
           }
         },
         {
@@ -345,27 +282,6 @@ export class MongoS3DownloadAliasRepository
     };
   }
 
-  async findByObject({
-    bucketName,
-    objectKey,
-    onlyActive,
-    tx
-  }: {
-    bucketName: string;
-    objectKey: string;
-    onlyActive?: boolean;
-    tx?: DbSession;
-  }): Promise<S3DownloadAliasDomainDTO[]> {
-    const docs = await this.model
-      .find(
-        { bucketName, objectKey, ...buildOnlyActiveFilter(onlyActive) },
-        S3_DOWNLOAD_ALIAS_PROJECTION,
-        this.txOpts(tx)
-      )
-      .lean();
-    return this.parseList(docs);
-  }
-
   private async preemptExpiredRow({
     entry,
     txOpts
@@ -373,14 +289,13 @@ export class MongoS3DownloadAliasRepository
     entry: PreparedCreateItem;
     txOpts: { session?: ClientSession };
   }): Promise<unknown | null> {
-    // 聚合更新管道内所有外部字符串字段均以 $literal 包裹，防止 `$` 前缀被解释为字段路径；
-    // 未显式指定的 createTime/updateTime 统一回退到数据库服务端 $$NOW。
+    // 聚合更新管道内所有外部字符串字段均以 $literal 包裹，防止 `$` 前缀被解释为字段路径。
     const setStage: Record<string, unknown> = {
       aliasId: { $literal: entry.aliasId },
       bucketName: { $literal: entry.bucketName },
       objectKey: { $literal: entry.objectKey },
-      createTime: entry.createTime ?? '$$NOW',
-      updateTime: entry.updateTime ?? '$$NOW',
+      createTime: entry.createTime,
+      updateTime: entry.updateTime,
       lastIssuedAt: entry.lastIssuedAt,
       purgeAt: entry.purgeAt
     };
@@ -448,8 +363,8 @@ export class MongoS3DownloadAliasRepository
         ...(parsed.responseContentType !== undefined
           ? { responseContentType: parsed.responseContentType }
           : {}),
-        ...(parsed.createTime !== undefined ? { createTime: parsed.createTime } : {}),
-        ...(parsed.updateTime !== undefined ? { updateTime: parsed.updateTime } : {}),
+        createTime: parsed.createTime ?? parsed.lastIssuedAt,
+        updateTime: parsed.updateTime ?? parsed.lastIssuedAt,
         lastIssuedAt: parsed.lastIssuedAt,
         purgeAt: parsed.purgeAt,
         ...(parsed.disabledAt !== undefined ? { disabledAt: parsed.disabledAt } : {})
@@ -471,30 +386,11 @@ export class MongoS3DownloadAliasRepository
     return prepared;
   }
 
-  async create({
-    data,
-    preemptExpired,
-    tx
-  }: {
-    data: CreateS3DownloadAliasWriteInput;
-    preemptExpired?: boolean;
-    tx?: DbSession;
-  }): Promise<S3DownloadAliasDomainDTO> {
-    const [created] = await this.createMany({
-      items: [data],
-      preemptExpired,
-      tx
-    });
-    return created!;
-  }
-
   async createMany({
     items,
-    preemptExpired = false,
     tx
   }: {
     items: CreateS3DownloadAliasWriteInput[];
-    preemptExpired?: boolean;
     tx?: DbSession;
   }): Promise<S3DownloadAliasDomainDTO[]> {
     if (items.length === 0) {
@@ -506,42 +402,27 @@ export class MongoS3DownloadAliasRepository
     // 只有已开启活跃事务的会话才会受 E11000 中止事务影响；普通 ClientSession 走 unordered insertMany + 过期抢占并透传 session。
     const inActiveTransaction = txOpts.session?.inTransaction() === true;
 
-    const resolveInsertDefaultNow = async (
-      entries: readonly PreparedCreateItem[]
-    ): Promise<Date | undefined> =>
-      entries.some((entry) => entry.createTime === undefined || entry.updateTime === undefined)
-        ? this.getServerTime()
-        : undefined;
-
     // 1. 活跃事务内禁止先 insert 再捕获 E11000（MongoDB 事务遇唯一索引冲突会直接中止当前会话）：
-    //    启用过期抢占时先原子尝试更新已知过期 aliasKey，再批量插入剩余未抢占记录。
+    //    先原子尝试覆盖已过期 aliasKey，再批量插入剩余未抢占记录。
     if (inActiveTransaction) {
       const resultsByIndex = new Array<unknown>(prepared.length);
       const pendingInsertIndices: number[] = [];
 
-      if (preemptExpired) {
-        for (let i = 0; i < prepared.length; i += 1) {
-          const preempted = await this.preemptExpiredRow({
-            entry: prepared[i]!,
-            txOpts
-          });
-          if (preempted !== null) {
-            resultsByIndex[i] = preempted;
-          } else {
-            pendingInsertIndices.push(i);
-          }
-        }
-      } else {
-        for (let i = 0; i < prepared.length; i += 1) {
+      for (let i = 0; i < prepared.length; i += 1) {
+        const preempted = await this.preemptExpiredRow({
+          entry: prepared[i]!,
+          txOpts
+        });
+        if (preempted !== null) {
+          resultsByIndex[i] = preempted;
+        } else {
           pendingInsertIndices.push(i);
         }
       }
 
       if (pendingInsertIndices.length > 0) {
-        const pendingEntries = pendingInsertIndices.map((index) => prepared[index]!);
-        const defaultNow = await resolveInsertDefaultNow(pendingEntries);
-        const docsToInsert = pendingEntries.map((entry) =>
-          buildInsertDoc({ entry, oid: (id) => this.oid(id), defaultNow })
+        const docsToInsert = pendingInsertIndices.map((index) =>
+          buildInsertDoc({ entry: prepared[index]!, oid: (id) => this.oid(id) })
         );
         try {
           const inserted = await this.model.insertMany(docsToInsert, {
@@ -563,9 +444,8 @@ export class MongoS3DownloadAliasRepository
     }
 
     // 2. 非事务路径保持单次 unordered insertMany 热路径，遇到唯一索引冲突时先完成整批剩余过期项抢占后再汇总抛出冲突。
-    const defaultNow = await resolveInsertDefaultNow(prepared);
     const docsToInsert = prepared.map((entry) =>
-      buildInsertDoc({ entry, oid: (id) => this.oid(id), defaultNow })
+      buildInsertDoc({ entry, oid: (id) => this.oid(id) })
     );
     try {
       const inserted = await this.model.insertMany(docsToInsert, {
@@ -576,9 +456,6 @@ export class MongoS3DownloadAliasRepository
     } catch (error) {
       if (!isPureUniqueConflictError(error)) {
         throw error;
-      }
-      if (!preemptExpired) {
-        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
       }
 
       const insertedById = new Map<string, unknown>();
@@ -671,46 +548,21 @@ export class MongoS3DownloadAliasRepository
     tx
   }: {
     aliasId: string;
-    disabledAt?: Date;
+    disabledAt: Date;
     tx?: DbSession;
   }): Promise<boolean> {
-    const update =
-      disabledAt !== undefined
-        ? {
-            $set: {
-              disabledAt: z.date().parse(disabledAt),
-              updateTime: z.date().parse(disabledAt)
-            }
-          }
-        : [
-            {
-              $set: {
-                disabledAt: '$$NOW',
-                updateTime: '$$NOW'
-              }
-            }
-          ];
-    const res = await this.model.updateOne({ aliasId }, update, this.txOpts(tx));
-    return (res.matchedCount ?? 0) > 0;
-  }
-
-  async deleteByObject({
-    bucketName,
-    objectKey,
-    tx
-  }: {
-    bucketName: string;
-    objectKey: string;
-    tx?: DbSession;
-  }): Promise<number> {
-    const res = await this.model.deleteMany(
+    const parsedDisabledAt = RequiredS3DownloadAliasDateSchema.parse(disabledAt);
+    const res = await this.model.updateOne(
+      { aliasId },
       {
-        bucketName,
-        objectKey
+        $set: {
+          disabledAt: parsedDisabledAt,
+          updateTime: parsedDisabledAt
+        }
       },
       this.txOpts(tx)
     );
-    return res.deletedCount ?? 0;
+    return (res.matchedCount ?? 0) > 0;
   }
 
   async deleteByObjects({
@@ -750,7 +602,10 @@ export class MongoS3DownloadAliasRepository
       return 0;
     }
 
-    const cutoff = before !== undefined ? z.date().parse(before) : await this.getServerTime();
+    const cutoff =
+      before !== undefined
+        ? RequiredS3DownloadAliasDateSchema.parse(before)
+        : await this.getServerTime();
     const txOpts = this.txOpts(tx);
     // 沿 purgeAt_1 索引最旧优先分批投影 _id，避免全表扫描与大事务锁表。
     const expiredDocs = await this.model

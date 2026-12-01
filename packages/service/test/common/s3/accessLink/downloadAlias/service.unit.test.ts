@@ -39,28 +39,9 @@ const createSampleDTO = (
 const createMockRepo = () => {
   const findById = vi.fn<S3DownloadAliasRepository['findById']>(async () => null);
   const findByAliasId = vi.fn<S3DownloadAliasRepository['findByAliasId']>(async () => null);
-  const findByAliasKey = vi.fn<S3DownloadAliasRepository['findByAliasKey']>(async () => null);
-  const findByAliasKeys = vi.fn<S3DownloadAliasRepository['findByAliasKeys']>(async () => []);
   const findByAliasKeysWithServerTime = vi.fn<
     S3DownloadAliasRepository['findByAliasKeysWithServerTime']
   >(async () => ({ items: [], serverTime: new Date('2026-11-30T10:00:00.000Z') }));
-  const findByObject = vi.fn<S3DownloadAliasRepository['findByObject']>(async () => []);
-  const create = vi.fn<S3DownloadAliasRepository['create']>(async ({ data }) =>
-    createSampleDTO({
-      _id: createEntityId(),
-      aliasId: data.aliasId,
-      aliasKey: data.aliasKey,
-      bucketName: data.bucketName,
-      objectKey: data.objectKey,
-      filename: data.filename,
-      responseContentType: data.responseContentType,
-      createTime: data.createTime ?? new Date(),
-      updateTime: data.updateTime ?? new Date(),
-      lastIssuedAt: data.lastIssuedAt,
-      purgeAt: data.purgeAt,
-      disabledAt: data.disabledAt
-    })
-  );
   const createMany = vi.fn<S3DownloadAliasRepository['createMany']>(async ({ items }) =>
     items.map((data) =>
       createSampleDTO({
@@ -71,8 +52,8 @@ const createMockRepo = () => {
         objectKey: data.objectKey,
         filename: data.filename,
         responseContentType: data.responseContentType,
-        createTime: data.createTime ?? new Date(),
-        updateTime: data.updateTime ?? new Date(),
+        createTime: data.createTime ?? data.lastIssuedAt,
+        updateTime: data.updateTime ?? data.lastIssuedAt,
         lastIssuedAt: data.lastIssuedAt,
         purgeAt: data.purgeAt,
         disabledAt: data.disabledAt
@@ -81,7 +62,6 @@ const createMockRepo = () => {
   );
   const touchLeases = vi.fn<S3DownloadAliasRepository['touchLeases']>(async () => undefined);
   const disableByAliasId = vi.fn<S3DownloadAliasRepository['disableByAliasId']>(async () => true);
-  const deleteByObject = vi.fn<S3DownloadAliasRepository['deleteByObject']>(async () => 0);
   const deleteByObjects = vi.fn<S3DownloadAliasRepository['deleteByObjects']>(async () => 0);
   const deleteExpiredBefore = vi.fn<S3DownloadAliasRepository['deleteExpiredBefore']>(
     async () => 0
@@ -90,15 +70,10 @@ const createMockRepo = () => {
   const repo: S3DownloadAliasRepository = {
     findById,
     findByAliasId,
-    findByAliasKey,
-    findByAliasKeys,
     findByAliasKeysWithServerTime,
-    findByObject,
-    create,
     createMany,
     touchLeases,
     disableByAliasId,
-    deleteByObject,
     deleteByObjects,
     deleteExpiredBefore
   };
@@ -107,101 +82,38 @@ const createMockRepo = () => {
     repo,
     findById,
     findByAliasId,
-    findByAliasKey,
-    findByAliasKeys,
     findByAliasKeysWithServerTime,
-    findByObject,
-    create,
     createMany,
     touchLeases,
     disableByAliasId,
-    deleteByObject,
     deleteByObjects,
     deleteExpiredBefore
   };
 };
 
 describe('S3DownloadAliasService (DI unit tests)', () => {
-  it('enforces server-clock onlyActive on all read methods, forwards tx, and short-circuits empty keys', async () => {
-    const mocks = createMockRepo();
-    const fakeTx = createTestDbSession();
-    const service = new S3DownloadAliasService({
-      s3DownloadAliasRepo: mocks.repo
-    });
-
-    const sample = createSampleDTO();
-    mocks.findByAliasId.mockResolvedValueOnce(sample);
-    mocks.findByAliasKey.mockResolvedValueOnce(sample);
-    mocks.findByAliasKeys.mockResolvedValueOnce([sample]);
-    mocks.findByObject.mockResolvedValueOnce([sample]);
-
-    expect(await service.findByAliasId({ aliasId: 'alias-id-1', tx: fakeTx })).toBe(sample);
-    expect(mocks.findByAliasId).toHaveBeenCalledWith({
-      aliasId: 'alias-id-1',
-      onlyActive: true,
-      tx: fakeTx
-    });
-
-    expect(await service.findByAliasKey({ aliasKey: sample.aliasKey, tx: fakeTx })).toBe(sample);
-    expect(mocks.findByAliasKey).toHaveBeenCalledWith({
-      aliasKey: sample.aliasKey,
-      onlyActive: true,
-      tx: fakeTx
-    });
-
-    expect(await service.findByAliasKeys({ aliasKeys: [], tx: fakeTx })).toEqual([]);
-    expect(mocks.findByAliasKeys).not.toHaveBeenCalled();
-
-    expect(await service.findByAliasKeys({ aliasKeys: [sample.aliasKey], tx: fakeTx })).toEqual([
-      sample
-    ]);
-    expect(mocks.findByAliasKeys).toHaveBeenCalledWith({
-      aliasKeys: [sample.aliasKey],
-      onlyActive: true,
-      tx: fakeTx
-    });
-
-    expect(
-      await service.findByObject({
-        bucketName: 'fastgpt-private',
-        objectKey: 'dataset/team-1/doc.pdf',
-        tx: fakeTx
-      })
-    ).toEqual([sample]);
-    expect(mocks.findByObject).toHaveBeenCalledWith({
-      bucketName: 'fastgpt-private',
-      objectKey: 'dataset/team-1/doc.pdf',
-      onlyActive: true,
-      tx: fakeTx
-    });
-  });
-
-  it('delegates server-clock preemptExpired on create and createMany without stamping host clock', async () => {
+  it('delegates reads, writes, empty-batch short-circuits, and bounded expired cleanup', async () => {
     const mocks = createMockRepo();
     const fixedNow = new Date('2026-11-30T12:00:00.000Z');
-    const explicitCreateTime = new Date('2026-11-30T08:00:00.000Z');
-    const purgeAt = new Date('2026-12-01T12:00:00.000Z');
+    const explicitTime = new Date('2026-11-30T09:00:00.000Z');
+    const purgeAt = new Date('2026-12-02T00:00:00.000Z');
     const fakeTx = createTestDbSession();
-    const service = new S3DownloadAliasService({
-      s3DownloadAliasRepo: mocks.repo
-    });
+    const service = new S3DownloadAliasService({ s3DownloadAliasRepo: mocks.repo });
+    const sample = createSampleDTO();
 
-    const createData = {
-      aliasId: 'alias-1',
-      aliasKey: 'k1'.padEnd(64, '0'),
-      bucketName: 'fastgpt-private',
-      objectKey: 'chat/a.txt',
-      lastIssuedAt: fixedNow,
-      purgeAt
-    };
-    const created = await service.create({
-      data: createData,
-      tx: fakeTx
+    mocks.findByAliasId.mockResolvedValueOnce(sample);
+    expect(await service.findByAliasId({ aliasId: 'alias-id-1', tx: fakeTx })).toBe(sample);
+    expect(mocks.findByAliasId).toHaveBeenCalledWith({ aliasId: 'alias-id-1', tx: fakeTx });
+
+    mocks.findByAliasKeysWithServerTime.mockResolvedValueOnce({
+      items: [sample],
+      serverTime: fixedNow
     });
-    expect(created.aliasId).toBe('alias-1');
-    expect(mocks.create).toHaveBeenCalledWith({
-      data: createData,
-      preemptExpired: true,
+    expect(
+      await service.findByAliasKeysWithServerTime({ aliasKeys: [sample.aliasKey], tx: fakeTx })
+    ).toEqual({ items: [sample], serverTime: fixedNow });
+    expect(mocks.findByAliasKeysWithServerTime).toHaveBeenCalledWith({
+      aliasKeys: [sample.aliasKey],
       tx: fakeTx
     });
 
@@ -214,31 +126,12 @@ describe('S3DownloadAliasService (DI unit tests)', () => {
         aliasKey: 'k2'.padEnd(64, '0'),
         bucketName: 'fastgpt-private',
         objectKey: 'chat/b.txt',
-        createTime: explicitCreateTime,
         lastIssuedAt: fixedNow,
         purgeAt
       }
     ];
-    await service.createMany({
-      items: batchItems,
-      tx: fakeTx
-    });
-    expect(mocks.createMany).toHaveBeenCalledWith({
-      items: batchItems,
-      preemptExpired: true,
-      tx: fakeTx
-    });
-  });
-
-  it('delegates lease updates, disabling, object deletions, and bounded expired cleanup', async () => {
-    const mocks = createMockRepo();
-    const fixedNow = new Date('2026-11-30T12:00:00.000Z');
-    const explicitTime = new Date('2026-11-30T09:00:00.000Z');
-    const purgeAt = new Date('2026-12-02T00:00:00.000Z');
-    const fakeTx = createTestDbSession();
-    const service = new S3DownloadAliasService({
-      s3DownloadAliasRepo: mocks.repo
-    });
+    await service.createMany({ items: batchItems, tx: fakeTx });
+    expect(mocks.createMany).toHaveBeenCalledWith({ items: batchItems, tx: fakeTx });
 
     await service.touchLeases({ items: [], tx: fakeTx });
     expect(mocks.touchLeases).not.toHaveBeenCalled();
@@ -247,24 +140,12 @@ describe('S3DownloadAliasService (DI unit tests)', () => {
     await service.touchLeases({ items: leaseItems, tx: fakeTx });
     expect(mocks.touchLeases).toHaveBeenCalledWith({ items: leaseItems, tx: fakeTx });
 
-    expect(await service.disableByAliasId({ aliasId: 'alias-1', tx: fakeTx })).toBe(true);
+    expect(
+      await service.disableByAliasId({ aliasId: 'alias-1', disabledAt: fixedNow, tx: fakeTx })
+    ).toBe(true);
     expect(mocks.disableByAliasId).toHaveBeenCalledWith({
       aliasId: 'alias-1',
-      disabledAt: undefined,
-      tx: fakeTx
-    });
-
-    mocks.deleteByObject.mockResolvedValueOnce(2);
-    expect(
-      await service.deleteByObject({
-        bucketName: 'fastgpt-private',
-        objectKey: 'chat/a.txt',
-        tx: fakeTx
-      })
-    ).toBe(2);
-    expect(mocks.deleteByObject).toHaveBeenCalledWith({
-      bucketName: 'fastgpt-private',
-      objectKey: 'chat/a.txt',
+      disabledAt: fixedNow,
       tx: fakeTx
     });
 
@@ -308,12 +189,10 @@ describe('S3DownloadAliasService (DI unit tests)', () => {
     });
   });
 
-  it('adapts service DTOs to SDK S3DownloadAliasStore and maps DbUniqueConflictError to duplicateAliasKey', async () => {
+  it('adapts service DTOs to SDK S3DownloadAliasStore, delegates single-object delete & key lookup, and maps DbUniqueConflictError', async () => {
     const mocks = createMockRepo();
     const fixedNow = new Date('2026-11-30T12:00:00.000Z');
-    const service = new S3DownloadAliasService({
-      s3DownloadAliasRepo: mocks.repo
-    });
+    const service = new S3DownloadAliasService({ s3DownloadAliasRepo: mocks.repo });
     const store = createS3DownloadAliasStore(service);
 
     const dtoWithMeta = createSampleDTO({
@@ -321,11 +200,13 @@ describe('S3DownloadAliasService (DI unit tests)', () => {
       responseContentType: 'application/pdf'
     });
     const serverNow = new Date('2026-11-30T12:00:00.000Z');
-    mocks.findByAliasKeys.mockResolvedValueOnce([dtoWithMeta]);
-    mocks.findByAliasKeysWithServerTime.mockResolvedValueOnce({
-      items: [dtoWithMeta],
-      serverTime: serverNow
-    });
+
+    expect(await store.findByAliasKeys([])).toEqual([]);
+    expect(mocks.findByAliasKeysWithServerTime).not.toHaveBeenCalled();
+
+    mocks.findByAliasKeysWithServerTime
+      .mockResolvedValueOnce({ items: [dtoWithMeta], serverTime: serverNow })
+      .mockResolvedValueOnce({ items: [dtoWithMeta], serverTime: serverNow });
     mocks.findByAliasId.mockResolvedValueOnce(dtoWithMeta);
 
     const byKeys = await store.findByAliasKeys([dtoWithMeta.aliasKey]);
@@ -352,13 +233,18 @@ describe('S3DownloadAliasService (DI unit tests)', () => {
     });
     expect(mocks.findByAliasKeysWithServerTime).toHaveBeenCalledWith({
       aliasKeys: [dtoWithMeta.aliasKey],
-      onlyActive: true,
       tx: undefined
     });
 
-    const byId = await store.findByAliasId(dtoWithMeta.aliasId);
-    expect(byId).toEqual(byKeys[0]);
+    expect(await store.findByAliasId(dtoWithMeta.aliasId)).toEqual(byKeys[0]);
     expect(await store.findByAliasId('missing')).toBeNull();
+
+    await store.deleteByObject({ bucketName: 'fastgpt-private', objectKey: 'chat/single.txt' });
+    expect(mocks.deleteByObjects).toHaveBeenCalledWith({
+      bucketName: 'fastgpt-private',
+      objectKeys: ['chat/single.txt'],
+      tx: undefined
+    });
 
     expect(await store.createMany([])).toEqual([]);
 

@@ -3,7 +3,7 @@ import {
   createDefaultInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createVitestStorageMock } from '@fastgpt-sdk/storage';
+import { createVitestStorageMock, parseSignedS3DownloadAlias } from '@fastgpt-sdk/storage';
 import { s3DownloadAliasService } from '@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService';
 
 const originalEnv = {
@@ -226,15 +226,13 @@ describe('s3 storage constants', () => {
     const bucket = new S3BaseBucket(storage, undefined);
     const key = 'chat/app/user/chat/%E6%96%87%E6%A1%A3.docx';
 
-    await bucket.createExternalUrl({ key });
+    const result = await bucket.createExternalUrl({ key });
+    const signedAlias = new URL(result.url, 'https://files.example.com').pathname.split('/').pop()!;
+    const { aliasId } = parseSignedS3DownloadAlias(signedAlias);
 
-    await expect(
-      s3DownloadAliasService.findByObject({ bucketName: 'fastgpt-private', objectKey: key })
-    ).resolves.toEqual([
-      expect.objectContaining({
-        filename: '文档.docx'
-      })
-    ]);
+    await expect(s3DownloadAliasService.findByAliasId({ aliasId })).resolves.toMatchObject({
+      filename: '文档.docx'
+    });
   });
 
   it('returns short download links by default even when an external endpoint is configured', async () => {

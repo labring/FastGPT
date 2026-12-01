@@ -14,7 +14,7 @@ export type S3DownloadAliasServiceDeps = {
   s3DownloadAliasRepo?: S3DownloadAliasRepository;
 };
 
-/** S3 下载短链别名领域服务，封装基于数据库服务端时钟的内联 TTL 过滤、过期别名抢占与批量续租。 */
+/** S3 下载短链别名领域服务，封装仓储注入与空批量短路。 */
 export class S3DownloadAliasService {
   private readonly s3DownloadAliasRepo: S3DownloadAliasRepository;
 
@@ -22,7 +22,7 @@ export class S3DownloadAliasService {
     this.s3DownloadAliasRepo = deps.s3DownloadAliasRepo ?? injectRepo(S3DownloadAliasRepoToken);
   }
 
-  /** 按 `aliasId` 查询未过期的下载别名（读路径按数据库服务端时钟 `purgeAt > dbNow` 内联过滤）。 */
+  /** 按 `aliasId` 查询未过期的下载别名。 */
   async findByAliasId({
     aliasId,
     tx
@@ -30,47 +30,10 @@ export class S3DownloadAliasService {
     aliasId: string;
     tx?: DbSession;
   }): Promise<S3DownloadAliasDomainDTO | null> {
-    return this.s3DownloadAliasRepo.findByAliasId({
-      aliasId,
-      onlyActive: true,
-      tx
-    });
+    return this.s3DownloadAliasRepo.findByAliasId({ aliasId, tx });
   }
 
-  /** 按 `aliasKey` 查询未过期的下载别名（读路径按数据库服务端时钟 `purgeAt > dbNow` 内联过滤）。 */
-  async findByAliasKey({
-    aliasKey,
-    tx
-  }: {
-    aliasKey: string;
-    tx?: DbSession;
-  }): Promise<S3DownloadAliasDomainDTO | null> {
-    return this.s3DownloadAliasRepo.findByAliasKey({
-      aliasKey,
-      onlyActive: true,
-      tx
-    });
-  }
-
-  /** 按 `aliasKeys` 批量查询未过期的下载别名。 */
-  async findByAliasKeys({
-    aliasKeys,
-    tx
-  }: {
-    aliasKeys: string[];
-    tx?: DbSession;
-  }): Promise<S3DownloadAliasDomainDTO[]> {
-    if (aliasKeys.length === 0) {
-      return [];
-    }
-    return this.s3DownloadAliasRepo.findByAliasKeys({
-      aliasKeys,
-      onlyActive: true,
-      tx
-    });
-  }
-
-  /** 按 `aliasKeys` 批量查询未过期的下载别名，并在单次数据库往返内返回服务端权威当前时刻。 */
+  /** 按 `aliasKeys` 批量查询未过期的下载别名，并在单次往返内返回数据库服务端权威时刻。 */
   async findByAliasKeysWithServerTime({
     aliasKeys,
     tx
@@ -78,47 +41,10 @@ export class S3DownloadAliasService {
     aliasKeys: string[];
     tx?: DbSession;
   }): Promise<S3DownloadAliasLookupBatchResult> {
-    return this.s3DownloadAliasRepo.findByAliasKeysWithServerTime({
-      aliasKeys,
-      onlyActive: true,
-      tx
-    });
+    return this.s3DownloadAliasRepo.findByAliasKeysWithServerTime({ aliasKeys, tx });
   }
 
-  /** 按存储对象 `(bucketName, objectKey)` 查询未过期的下载别名列表。 */
-  async findByObject({
-    bucketName,
-    objectKey,
-    tx
-  }: {
-    bucketName: string;
-    objectKey: string;
-    tx?: DbSession;
-  }): Promise<S3DownloadAliasDomainDTO[]> {
-    return this.s3DownloadAliasRepo.findByObject({
-      bucketName,
-      objectKey,
-      onlyActive: true,
-      tx
-    });
-  }
-
-  /** 创建下载别名，遇到同 `aliasKey` 已过期的历史记录时按数据库服务端时钟原子抢占覆盖。 */
-  async create({
-    data,
-    tx
-  }: {
-    data: CreateS3DownloadAliasWriteInput;
-    tx?: DbSession;
-  }): Promise<S3DownloadAliasDomainDTO> {
-    return this.s3DownloadAliasRepo.create({
-      data,
-      preemptExpired: true,
-      tx
-    });
-  }
-
-  /** 批量创建下载别名，遇到同 `aliasKey` 已过期记录时按数据库服务端时钟原子抢占覆盖。 */
+  /** 批量创建下载别名，同 `aliasKey` 存在已过期历史记录时原子抢占覆盖。 */
   async createMany({
     items,
     tx
@@ -129,11 +55,7 @@ export class S3DownloadAliasService {
     if (items.length === 0) {
       return [];
     }
-    return this.s3DownloadAliasRepo.createMany({
-      items,
-      preemptExpired: true,
-      tx
-    });
+    return this.s3DownloadAliasRepo.createMany({ items, tx });
   }
 
   /** 批量单调续租下载别名 `purgeAt`。 */
@@ -150,41 +72,20 @@ export class S3DownloadAliasService {
     return this.s3DownloadAliasRepo.touchLeases({ items, tx });
   }
 
-  /** 吊销指定 `aliasId` 的下载别名（省略 `disabledAt` 时使用数据库服务端时钟）。 */
+  /** 吊销指定 `aliasId` 的下载别名。 */
   async disableByAliasId({
     aliasId,
     disabledAt,
     tx
   }: {
     aliasId: string;
-    disabledAt?: Date;
+    disabledAt: Date;
     tx?: DbSession;
   }): Promise<boolean> {
-    return this.s3DownloadAliasRepo.disableByAliasId({
-      aliasId,
-      disabledAt,
-      tx
-    });
+    return this.s3DownloadAliasRepo.disableByAliasId({ aliasId, disabledAt, tx });
   }
 
-  /** 删除指定对象的全部下载别名。 */
-  async deleteByObject({
-    bucketName,
-    objectKey,
-    tx
-  }: {
-    bucketName: string;
-    objectKey: string;
-    tx?: DbSession;
-  }): Promise<number> {
-    return this.s3DownloadAliasRepo.deleteByObject({
-      bucketName,
-      objectKey,
-      tx
-    });
-  }
-
-  /** 批量删除指定多个对象的全部下载别名。 */
+  /** 按对象键批量删除下载别名。 */
   async deleteByObjects({
     bucketName,
     objectKeys,
@@ -197,11 +98,7 @@ export class S3DownloadAliasService {
     if (objectKeys.length === 0) {
       return 0;
     }
-    return this.s3DownloadAliasRepo.deleteByObjects({
-      bucketName,
-      objectKeys,
-      tx
-    });
+    return this.s3DownloadAliasRepo.deleteByObjects({ bucketName, objectKeys, tx });
   }
 
   /** 分批删除 `purgeAt <= before` 的过期下载别名（省略 `before` 时使用数据库服务端时钟）。 */
@@ -214,11 +111,7 @@ export class S3DownloadAliasService {
     limit?: number;
     tx?: DbSession;
   } = {}): Promise<number> {
-    return this.s3DownloadAliasRepo.deleteExpiredBefore({
-      before,
-      limit,
-      tx
-    });
+    return this.s3DownloadAliasRepo.deleteExpiredBefore({ before, limit, tx });
   }
 }
 
