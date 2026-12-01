@@ -10,6 +10,7 @@
     "../openapi/identity-proxy",
     "../openapi/interactive-and-variables",
     "---官方 SDK---",
+    "../openapi/sdk/typescript",
     "../openapi/sdk/python",
     "../openapi/sdk/go",
     "../openapi/sdk/java",
