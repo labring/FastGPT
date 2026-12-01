@@ -4,7 +4,10 @@ import dynamic from 'next/dynamic';
 import { getSecretPlainValue, getSecretCipherValue } from '@fastgpt/global/common/secret/utils';
 import { formatTime2YMDHMS, formatToISOWithTimezone } from '@fastgpt/global/common/string/time';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import type { SelectedDatasetType } from '@fastgpt/global/core/workflow/type/io';
+import {
+  StoredSelectedDatasetSchema,
+  type SelectedDatasetType
+} from '@fastgpt/global/core/workflow/type/io';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyNumberInput from '@fastgpt/web/components/common/Input/NumberInput';
 import MySelect from '@fastgpt/web/components/common/MySelect';
@@ -38,23 +41,38 @@ const DatasetPickerInput = ({
 
   const selectedDatasets = useMemo<SelectedDatasetType[]>(() => {
     if (!Array.isArray(value)) return [];
-    return value
-      .map((item) => {
-        if (typeof item === 'string') {
-          const datasetId = item.trim();
-          return datasetId ? { datasetId, name: datasetId, avatar: '' } : undefined;
+    const items: SelectedDatasetType[] = [];
+    for (const item of value) {
+      if (typeof item === 'string') {
+        const datasetId = item.trim();
+        if (datasetId) {
+          items.push({ datasetId, name: datasetId, avatar: '', vectorModel: { model: '' } });
         }
-        if (
-          typeof item === 'object' &&
-          item !== null &&
-          typeof (item as { datasetId?: unknown }).datasetId === 'string' &&
-          (item as { datasetId: string }).datasetId.trim()
-        ) {
-          return item as SelectedDatasetType;
-        }
-        return undefined;
-      })
-      .filter((item): item is SelectedDatasetType => !!item);
+        continue;
+      }
+      const parsed = StoredSelectedDatasetSchema.safeParse(item);
+      if (!parsed.success) continue;
+      const datasetId = parsed.data.datasetId.trim();
+      if (!datasetId) continue;
+      const error =
+        typeof item === 'object' &&
+        item !== null &&
+        'error' in item &&
+        typeof item.error === 'string'
+          ? item.error
+          : undefined;
+      items.push({
+        datasetId,
+        name: parsed.data.name ?? datasetId,
+        avatar: parsed.data.avatar ?? '',
+        vectorModel: {
+          modelId: parsed.data.vectorModel?.modelId,
+          model: parsed.data.vectorModel?.model ?? ''
+        },
+        ...(error !== undefined ? { error } : {})
+      });
+    }
+    return items;
   }, [value]);
 
   const onDelete = (datasetId: string) => {

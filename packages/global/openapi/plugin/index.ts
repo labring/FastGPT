@@ -1,12 +1,12 @@
 import type { OpenAPIPath } from '../type';
 import { DevApiTagsMap } from '../tag';
+import { DatasetSearchResultSchema } from '../../core/dataset/search/type';
 import {
   InvokeAuthorizationHeaderSchema,
   InvokeChatCompletionsBodySchema,
   InvokeChatCompletionsResponseSchema,
   InvokeChatCompletionsSseResponseSchema,
   InvokeDatasetSearchBodySchema,
-  InvokeDatasetSearchResponseSchema,
   InvokeFileUploadFormSchema,
   InvokeFileUploadResponseSchema,
   InvokeOpenAIErrorResponseSchema,
@@ -137,7 +137,7 @@ export const InvokePath: OpenAPIPath = {
           description: '检索成功，返回排序后的知识库数据块列表与检索元信息',
           content: {
             'application/json': {
-              schema: InvokeDatasetSearchResponseSchema
+              schema: DatasetSearchResultSchema
             }
           }
         }

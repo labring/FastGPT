@@ -9,11 +9,7 @@ import {
 } from '../../core/ai/llm/type';
 import { ReasoningEffortLevelSchema } from '../../core/ai/model/schema';
 import { ChatFileTypeEnum } from '../../core/chat/constants';
-import {
-  DatasetSearchParamsSchema,
-  DatasetSearchResultSchema,
-  type DatasetSearchResult
-} from '../../core/dataset/search/type';
+import { DatasetSearchParamsSchema } from '../../core/dataset/search/type';
 
 /* ============================================================================
  * API: 获取反向调用用户信息
@@ -532,7 +528,7 @@ export const InvokeDatasetSearchBodySchema = z.strictObject({
         .string()
         .trim()
         .min(1)
-        .max(100000)
+        .max(10000)
         .meta({ description: '检索文本', example: '如何创建知识库？' })
     })
     .meta({
@@ -547,6 +543,3 @@ export const InvokeDatasetSearchBodySchema = z.strictObject({
 
 export type InvokeDatasetSearchInputType = z.input<typeof InvokeDatasetSearchBodySchema>;
 export type InvokeDatasetSearchBodyType = z.output<typeof InvokeDatasetSearchBodySchema>;
-
-export const InvokeDatasetSearchResponseSchema = DatasetSearchResultSchema;
-export type InvokeDatasetSearchResponseType = DatasetSearchResult;

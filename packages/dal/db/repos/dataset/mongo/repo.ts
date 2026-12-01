@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -5,12 +6,20 @@ import {
   DatasetLegacySystemRootMetaReadSchema,
   DatasetPermissionLockReadSchema,
   DatasetPermissionSyncContextReadSchema,
+  DatasetSearchTargetReadSchema,
   type DatasetApiSyncRepository,
   type DatasetLegacySystemRootMetaDTO,
   type DatasetPermissionLockDTO,
-  type DatasetPermissionSyncContextDTO
+  type DatasetPermissionSyncContextDTO,
+  type DatasetSearchRepository,
+  type DatasetSearchTargetDTO
 } from '../repo.type';
-import { datasetApiSyncMongoCollection, type DatasetApiSyncMongoDoc } from './schema';
+import {
+  datasetApiSyncMongoCollection,
+  datasetSearchMongoCollection,
+  type DatasetApiSyncMongoDoc,
+  type DatasetSearchMongoDoc
+} from './schema';
 
 const PERMISSION_SYNC_CONTEXT_PROJECTION = {
   _id: 0,
@@ -172,5 +181,48 @@ export class MongoDatasetApiSyncRepository
     }
 
     await this.model.updateOne({ _id: datasetOid }, { $set: { syncAll: true } }, txOpts);
+  }
+}
+
+/**
+ * datasets 的 MongoDB 检索目标只读仓储实现。
+ * 在仓储边界拦截非法 ObjectId 并经 `DatasetSearchTargetReadSchema` 归一化出口，不向业务层暴露驱动异常。
+ */
+export class MongoDatasetSearchRepository
+  extends MongoRepositoryBase<DatasetSearchMongoDoc, typeof DatasetSearchTargetReadSchema>
+  implements DatasetSearchRepository
+{
+  constructor(runtime?: DbRuntime) {
+    super({
+      collection: datasetSearchMongoCollection,
+      readSchema: DatasetSearchTargetReadSchema,
+      runtime
+    });
+  }
+
+  /** 按团队与 ID 查询未删除的知识库检索目标；非法 ID 统一返回 null。 */
+  async findActiveSearchTargetById({
+    datasetId,
+    teamId,
+    tx
+  }: {
+    datasetId: string;
+    teamId: string;
+    tx?: DbSession;
+  }): Promise<DatasetSearchTargetDTO | null> {
+    if (!Types.ObjectId.isValid(datasetId) || !Types.ObjectId.isValid(teamId)) {
+      return null;
+    }
+
+    const doc = await this.model
+      .findOne({
+        _id: this.oid(datasetId),
+        teamId: this.oid(teamId),
+        deleteTime: null
+      })
+      .select('_id teamId name type vectorModelId vectorModel vlmModelId vlmModel')
+      .setOptions(this.txOpts(tx))
+      .lean();
+    return this.parseNullable(doc);
   }
 }

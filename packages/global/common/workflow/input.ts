@@ -40,7 +40,7 @@ export const normalizeDatasetIdList = (value: unknown): string[] => {
       continue;
     }
     if (item && typeof item === 'object' && 'datasetId' in item) {
-      const rawId = (item as { datasetId?: unknown }).datasetId;
+      const rawId = item.datasetId;
       if (typeof rawId === 'string') {
         const id = rawId.trim();
         if (id.length > 0) ids.add(id);
@@ -50,6 +50,21 @@ export const normalizeDatasetIdList = (value: unknown): string[] => {
 
   return Array.from(ids);
 };
+
+/**
+ * 将数组中的 `SelectedDatasetType` 展示对象投影为 `datasetId` 字符串，
+ * 保留非对象项与非法项以便下游严格 Schema 校验继续报错。
+ */
+export const mapSelectedDatasetsToIds = (items: unknown[]): unknown[] =>
+  items.map((item) =>
+    typeof item === 'object' &&
+    item !== null &&
+    !Array.isArray(item) &&
+    'datasetId' in item &&
+    typeof item.datasetId === 'string'
+      ? item.datasetId
+      : item
+  );
 
 /**
  * 根据节点类型和系统 key 确认凭据容器，迁移与保存共用，禁止仅凭同名业务字段推断。

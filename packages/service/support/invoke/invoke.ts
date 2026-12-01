@@ -118,8 +118,35 @@ export const resolveInvokeToolName = async ({
 };
 
 /**
+ * 从请求头提取标准 Bearer Token；非 Bearer 方案或空凭证统一返回空字符串。
+ */
+export const extractBearerToken = (authorization?: string | string[]): string => {
+  const rawHeader = Array.isArray(authorization) ? authorization[0] : authorization;
+  if (!rawHeader) {
+    return '';
+  }
+
+  const match = rawHeader.trim().match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() ?? '';
+};
+
+const getSchemaInputKeysByRenderType = (
+  inputSchema: JSONSchemaInputType | undefined,
+  renderType: FlowNodeInputTypeEnum
+): string[] => {
+  if (!inputSchema) return [];
+
+  return jsonSchema2NodeInput({
+    jsonSchema: inputSchema,
+    schemaType: 'systemTool'
+  })
+    .filter((schemaInput) => getSelectedInputRenderType(schemaInput) === renderType)
+    .map((schemaInput) => schemaInput.key);
+};
+
+/**
  * 将工作流发布资源快照中的模型授权收窄到当前工具实际声明并绑定的模型参数：
- * 1. 未声明 `model:invoke` 权限，或不存在同团队工作流资源快照时，不签发任何发布模型授权；
+ * 1. 未声明 `model:invoke` 或 `dataset:read` 权限，或不存在同团队工作流资源快照时，不签发任何发布模型授权；
  * 2. 仅从当前工具 `inputSchema` 中渲染类型为 `selectLLMModel` 的字段提取本次运行显式传入的模型参数；
  * 3. 仅保留命中应用发布快照 `resourceMap` 的模型 ID，防止同一应用内其他节点的模型越权进入当前工具凭证。
  *    未命中的模型由反向调用路由按实际运行成员执行 `use` ACL 校验。
@@ -140,7 +167,10 @@ export const resolveAuthorizedInvokeModelIds = ({
   inputSchema?: JSONSchemaInputType;
   toolInput?: Record<string, unknown>;
 }): string[] => {
-  if (!permissions?.includes(PluginPermissionEnum['model:invoke'])) {
+  if (
+    !permissions?.includes(PluginPermissionEnum['model:invoke']) &&
+    !permissions?.includes(PluginPermissionEnum['dataset:read'])
+  ) {
     return [];
   }
   if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
@@ -152,34 +182,31 @@ export const resolveAuthorizedInvokeModelIds = ({
       .filter((item) => item.type === 'model')
       .map((item) => normalizeEntityId(item.id.trim()))
   );
-  if (snapshotModelIds.size === 0 || !inputSchema) {
+  if (snapshotModelIds.size === 0 || !toolInput) {
     return [];
   }
 
-  const schemaInputs = jsonSchema2NodeInput({
-    jsonSchema: inputSchema,
-    schemaType: 'systemTool'
-  });
+  const modelKeys = getSchemaInputKeysByRenderType(
+    inputSchema,
+    FlowNodeInputTypeEnum.selectLLMModel
+  );
   const authorizedIds = new Set<string>();
 
-  for (const schemaInput of schemaInputs) {
-    if (getSelectedInputRenderType(schemaInput) !== FlowNodeInputTypeEnum.selectLLMModel) {
-      continue;
-    }
-
+  for (const key of modelKeys) {
     // 仅授权当前调用显式传入的模型参数，不采信插件 Schema 静态默认值。
-    if (!toolInput || !Object.hasOwn(toolInput, schemaInput.key)) {
+    if (!Object.hasOwn(toolInput, key)) {
       continue;
     }
-    const rawValue = toolInput[schemaInput.key];
+    const rawValue = toolInput[key];
     const rawModelId =
       typeof rawValue === 'string'
         ? rawValue.trim()
         : typeof rawValue === 'object' &&
             rawValue !== null &&
             !Array.isArray(rawValue) &&
-            typeof (rawValue as { modelId?: unknown }).modelId === 'string'
-          ? (rawValue as { modelId: string }).modelId.trim()
+            'modelId' in rawValue &&
+            typeof rawValue.modelId === 'string'
+          ? rawValue.modelId.trim()
           : '';
     const modelId = rawModelId ? normalizeEntityId(rawModelId) : '';
 
@@ -194,7 +221,7 @@ export const resolveAuthorizedInvokeModelIds = ({
 /**
  * 将工作流发布资源快照中的知识库授权收窄到当前工具实际声明并绑定的知识库参数：
  * 1. 未声明 `dataset:read` 权限，或不存在同团队工作流资源快照时，不签发任何发布知识库授权；
- * 2. 仅从当前工具 `inputSchema` 中渲染类型为 `selectDataset` 的字段提取本次运行入参（缺失时回退字段默认值）；
+ * 2. 仅从当前工具 `inputSchema` 中渲染类型为 `selectDataset` 的字段提取本次运行显式传入的知识库参数（不采信插件 Schema 静态默认值）；
  * 3. 仅保留命中应用发布快照 `resourceMap`（`type === 'dataset'`）的知识库 ID，防止同一应用内其他节点的知识库越权进入当前工具凭证。
  *    未命中的知识库由反向调用路由按实际运行成员执行读 ACL 校验。
  */
@@ -226,27 +253,23 @@ export const resolveAuthorizedInvokeDatasetIds = ({
       .filter((item) => item.type === 'dataset')
       .map((item) => item.id)
   );
-  if (snapshotDatasetIds.size === 0 || !inputSchema) {
+  if (snapshotDatasetIds.size === 0 || !toolInput) {
     return [];
   }
 
-  const schemaInputs = jsonSchema2NodeInput({
-    jsonSchema: inputSchema,
-    schemaType: 'systemTool'
-  });
+  const datasetKeys = getSchemaInputKeysByRenderType(
+    inputSchema,
+    FlowNodeInputTypeEnum.selectDataset
+  );
   const authorizedIds = new Set<string>();
 
-  for (const schemaInput of schemaInputs) {
-    if (getSelectedInputRenderType(schemaInput) !== FlowNodeInputTypeEnum.selectDataset) {
+  for (const key of datasetKeys) {
+    // 仅授权当前调用显式传入的知识库参数，不采信插件 Schema 静态默认值。
+    if (!Object.hasOwn(toolInput, key)) {
       continue;
     }
 
-    const rawValue =
-      toolInput && Object.hasOwn(toolInput, schemaInput.key)
-        ? toolInput[schemaInput.key]
-        : schemaInput.defaultValue;
-
-    for (const datasetId of normalizeDatasetIdList(rawValue)) {
+    for (const datasetId of normalizeDatasetIdList(toolInput[key])) {
       if (snapshotDatasetIds.has(datasetId)) {
         authorizedIds.add(datasetId);
       }
@@ -267,19 +290,10 @@ export const normalizeInvokeToolDatasetInputs = ({
   inputSchema?: JSONSchemaInputType;
   toolInput: Record<string, unknown>;
 }): Record<string, unknown> => {
-  if (!inputSchema) return toolInput;
-
-  const schemaInputs = jsonSchema2NodeInput({
-    jsonSchema: inputSchema,
-    schemaType: 'systemTool'
-  });
-  const datasetKeys = schemaInputs
-    .filter(
-      (schemaInput) =>
-        getSelectedInputRenderType(schemaInput) === FlowNodeInputTypeEnum.selectDataset
-    )
-    .map((schemaInput) => schemaInput.key);
-
+  const datasetKeys = getSchemaInputKeysByRenderType(
+    inputSchema,
+    FlowNodeInputTypeEnum.selectDataset
+  );
   if (datasetKeys.length === 0) return toolInput;
 
   let normalized: Record<string, unknown> | undefined;

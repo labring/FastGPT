@@ -2,10 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { openAPIDocument } from '../../../openapi/provider/devapi';
 import { openAPITagGroups } from '../../../openapi/path';
 import { DevApiTagsMap } from '../../../openapi/tag';
-import {
-  InvokeDatasetSearchBodySchema,
-  InvokeDatasetSearchResponseSchema
-} from '../../../openapi/plugin/invoke';
+import { DatasetSearchResultSchema } from '../../../core/dataset/search/type';
+import { InvokeDatasetSearchBodySchema } from '../../../openapi/plugin/invoke';
 
 describe('reverse invoke OpenAPI contracts', () => {
   it('groups plugin and sandbox reverse invoke APIs under the dedicated section', () => {
@@ -84,8 +82,16 @@ describe('reverse invoke OpenAPI contracts', () => {
       }).success
     ).toBe(false);
 
+    // Phase 1 aligns query.text max length (10000) with DatasetSearchParamsSchema
     expect(
-      InvokeDatasetSearchResponseSchema.parse({
+      InvokeDatasetSearchBodySchema.safeParse({
+        scope: { datasetIds: ['507f1f77bcf86cd799439011'] },
+        query: { text: 'a'.repeat(10001) }
+      }).success
+    ).toBe(false);
+
+    expect(
+      DatasetSearchResultSchema.parse({
         list: [],
         meta: {
           durationMs: 12,

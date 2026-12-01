@@ -1,13 +1,16 @@
+import { Types } from 'mongoose';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   DatasetCollectionDatasetIdReadSchema,
+  DatasetCollectionIdReadSchema,
   DatasetCollectionLegacySentinelReadSchema,
   DatasetCollectionTreeNodeReadSchema,
   type DatasetCollectionApiSyncRepository,
   type DatasetCollectionLegacySentinelDTO,
+  type DatasetCollectionSearchRepository,
   type DatasetCollectionTreeNodeDTO
 } from '../repo.type';
 import {
@@ -290,5 +293,53 @@ export class MongoDatasetCollectionApiSyncRepository
       { $unset: { apiFileParentId: '' } },
       txOpts
     );
+  }
+}
+
+/**
+ * dataset_collections 的 MongoDB 检索只读仓储实现。
+ */
+export class MongoDatasetCollectionSearchRepository
+  extends MongoRepositoryBase<
+    DatasetCollectionApiSyncMongoDoc,
+    typeof DatasetCollectionIdReadSchema
+  >
+  implements DatasetCollectionSearchRepository
+{
+  constructor(runtime?: DbRuntime) {
+    super({
+      collection: datasetCollectionApiSyncMongoCollection,
+      readSchema: DatasetCollectionIdReadSchema,
+      runtime
+    });
+  }
+
+  /** 查询指定知识库集合下的全部非目录集合 ID 列表。 */
+  async findNonFolderIdsByDatasetIds({
+    teamId,
+    datasetIds,
+    tx
+  }: {
+    teamId: string;
+    datasetIds: string[];
+    tx?: DbSession;
+  }): Promise<string[]> {
+    if (!Types.ObjectId.isValid(teamId)) return [];
+    const validDatasetIds = datasetIds.filter((id) => Types.ObjectId.isValid(id));
+    if (validDatasetIds.length === 0) return [];
+
+    const rows = await this.model
+      .find(
+        {
+          teamId: this.oid(teamId),
+          datasetId: { $in: this.oids(validDatasetIds) },
+          type: { $ne: DatasetCollectionTypeEnum.folder }
+        },
+        '_id',
+        this.txOpts(tx)
+      )
+      .lean();
+
+    return this.parseList(rows).map((row) => row._id);
   }
 }

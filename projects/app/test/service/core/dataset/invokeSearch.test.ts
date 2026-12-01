@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
   EmbeddingModelDataType,
@@ -13,6 +12,7 @@ import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import type {
+  DatasetSearchDataset,
   DatasetSearchProps,
   DatasetSearchUsage
 } from '@fastgpt/service/core/dataset/search/type';
@@ -20,8 +20,8 @@ import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 
 const mocks = vi.hoisted(() => ({
   search: vi.fn(),
-  datasetFindOne: vi.fn(),
-  collectionFind: vi.fn(),
+  findActiveSearchTargetById: vi.fn(),
+  findNonFolderIdsByDatasetIds: vi.fn(),
   authDatasetByTmbId: vi.fn(),
   resolveReadableCollectionIds: vi.fn(),
   getTmbInfoByTmbId: vi.fn(),
@@ -37,20 +37,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@fastgpt/service/core/dataset/search/service', () => ({
   search: mocks.search
-}));
-
-vi.mock('@fastgpt/service/core/dataset/schema', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  MongoDataset: {
-    findOne: mocks.datasetFindOne
-  }
-}));
-
-vi.mock('@fastgpt/service/core/dataset/collection/schema', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  MongoDatasetCollection: {
-    find: mocks.collectionFind
-  }
 }));
 
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
@@ -175,20 +161,24 @@ describe('createInvokeDatasetSearchRuntime', () => {
   });
 
   it('allows snapshot-authorized datasets to bypass member dataset/collection/embedding ACL while enforcing team isolation', async () => {
-    const snapshotDataset = {
+    const snapshotDataset: DatasetSearchDataset = {
       _id: DATASET_SNAPSHOT_ID,
       teamId: 'team-1',
       name: 'Published KB',
       type: DatasetTypeEnum.dataset,
       vectorModelId: EMBEDDING_SNAPSHOT_MODEL_ID
     };
-    mocks.datasetFindOne.mockReturnValue({
-      lean: vi.fn().mockResolvedValue(snapshotDataset)
-    });
+    mocks.findActiveSearchTargetById.mockResolvedValue(snapshotDataset);
 
     const runtime = createInvokeDatasetSearchRuntime({
       authorizedDatasetIds: [DATASET_SNAPSHOT_ID],
-      modelHandle: createTestModelHandle()
+      modelHandle: createTestModelHandle(),
+      datasetRepo: {
+        findActiveSearchTargetById: mocks.findActiveSearchTargetById
+      },
+      datasetCollectionRepo: {
+        findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
+      }
     });
 
     const loaded = await runtime.permissions.loadReadableDataset({
@@ -196,10 +186,9 @@ describe('createInvokeDatasetSearchRuntime', () => {
       datasetId: DATASET_SNAPSHOT_ID
     });
     expect(loaded).toEqual(snapshotDataset);
-    expect(mocks.datasetFindOne).toHaveBeenCalledWith({
-      _id: DATASET_SNAPSHOT_ID,
-      teamId: 'team-1',
-      deleteTime: null
+    expect(mocks.findActiveSearchTargetById).toHaveBeenCalledWith({
+      datasetId: DATASET_SNAPSHOT_ID,
+      teamId: 'team-1'
     });
     expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
 
@@ -212,7 +201,7 @@ describe('createInvokeDatasetSearchRuntime', () => {
 
     const models = await runtime.resolveModels({
       actor,
-      datasets: [snapshotDataset as any],
+      datasets: [snapshotDataset],
       rerank: { enabled: false },
       queryExtension: { enabled: false }
     });
@@ -222,12 +211,16 @@ describe('createInvokeDatasetSearchRuntime', () => {
   });
 
   it('throws DatasetErrEnum.unExist when a snapshot-authorized dataset is deleted or belongs to another team', async () => {
-    mocks.datasetFindOne.mockReturnValue({
-      lean: vi.fn().mockResolvedValue(null)
-    });
+    mocks.findActiveSearchTargetById.mockResolvedValue(null);
 
     const runtime = createInvokeDatasetSearchRuntime({
-      authorizedDatasetIds: [DATASET_SNAPSHOT_ID]
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID],
+      datasetRepo: {
+        findActiveSearchTargetById: mocks.findActiveSearchTargetById
+      },
+      datasetCollectionRepo: {
+        findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
+      }
     });
 
     await expect(
@@ -236,14 +229,14 @@ describe('createInvokeDatasetSearchRuntime', () => {
   });
 
   it('enforces member ACL for non-snapshot datasets and unions snapshot collections in mixed searches', async () => {
-    const snapshotDataset = {
+    const snapshotDataset: DatasetSearchDataset = {
       _id: DATASET_SNAPSHOT_ID,
       teamId: 'team-1',
       name: 'Published KB',
       type: DatasetTypeEnum.dataset,
       vectorModelId: EMBEDDING_SNAPSHOT_MODEL_ID
     };
-    const memberDataset = {
+    const memberDataset: DatasetSearchDataset = {
       _id: DATASET_UNCHECKED_ID,
       teamId: 'team-1',
       name: 'Member KB',
@@ -252,9 +245,7 @@ describe('createInvokeDatasetSearchRuntime', () => {
     };
     mocks.authDatasetByTmbId.mockResolvedValue({ dataset: memberDataset });
     mocks.resolveReadableCollectionIds.mockResolvedValue(['col-member-1']);
-    mocks.collectionFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([{ _id: 'col-snap-1' }, { _id: 'col-snap-2' }])
-    });
+    mocks.findNonFolderIdsByDatasetIds.mockResolvedValue(['col-snap-1', 'col-snap-2']);
     mocks.getAuthorizedModelIds.mockResolvedValue(
       new Set([EMBEDDING_MEMBER_MODEL_ID, RERANK_MODEL_ID])
     );
@@ -262,7 +253,13 @@ describe('createInvokeDatasetSearchRuntime', () => {
     const runtime = createInvokeDatasetSearchRuntime({
       authorizedDatasetIds: [DATASET_SNAPSHOT_ID],
       authorizedModelIds: [LLM_MODEL_ID],
-      modelHandle: createTestModelHandle()
+      modelHandle: createTestModelHandle(),
+      datasetRepo: {
+        findActiveSearchTargetById: mocks.findActiveSearchTargetById
+      },
+      datasetCollectionRepo: {
+        findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
+      }
     });
 
     const loadedMember = await runtime.permissions.loadReadableDataset({
@@ -285,7 +282,7 @@ describe('createInvokeDatasetSearchRuntime', () => {
 
     const models = await runtime.resolveModels({
       actor,
-      datasets: [snapshotDataset as any, memberDataset as any],
+      datasets: [snapshotDataset, memberDataset],
       rerank: { enabled: true, modelId: RERANK_MODEL_ID },
       queryExtension: { enabled: true, modelId: LLM_MODEL_ID }
     });
@@ -390,7 +387,7 @@ describe('searchDatasetForInvoke', () => {
           totalPoints: 100
         }),
         expect.objectContaining({
-          moduleName: i18nT('account_usage:rerank'),
+          moduleName: 'KB Helper',
           modelId: RERANK_MODEL_ID,
           inputTokens: 50,
           totalPoints: 50

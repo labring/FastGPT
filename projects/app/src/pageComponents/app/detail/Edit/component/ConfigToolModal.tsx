@@ -12,6 +12,7 @@ import {
   useForm,
   useWatch
 } from 'react-hook-form';
+import { mapSelectedDatasetsToIds } from '@fastgpt/global/common/workflow/input';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
@@ -95,14 +96,7 @@ export const parseConfigInputValue = ({
     }
     return {
       success: true as const,
-      value: value.map((item) =>
-        typeof item === 'object' &&
-        item !== null &&
-        !Array.isArray(item) &&
-        typeof (item as { datasetId?: unknown }).datasetId === 'string'
-          ? (item as { datasetId: string }).datasetId
-          : item
-      )
+      value: mapSelectedDatasetsToIds(value)
     };
   }
 

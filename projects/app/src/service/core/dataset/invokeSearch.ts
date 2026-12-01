@@ -1,26 +1,20 @@
 import { isProVersion } from '@fastgpt/service/common/system/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetSearchRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
+import type { DatasetSearchRepository } from '@fastgpt/dal/db/repos/dataset/repo.type';
+import { DatasetCollectionSearchRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
+import type { DatasetCollectionSearchRepository } from '@fastgpt/dal/db/repos/datasetCollection/repo.type';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { isDebugToolSource } from '@fastgpt/global/core/app/tool/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { search } from '@fastgpt/service/core/dataset/search/service';
-import type {
-  DatasetSearchActor,
-  DatasetSearchRuntime
-} from '@fastgpt/service/core/dataset/search/type';
-import { defaultSearchDatasetData } from '@fastgpt/service/core/dataset/search/index';
+import { createDatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/runtime';
+import type { DatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/type';
 import { findFirstDatasetSearchVlmModel } from '@fastgpt/service/core/dataset/search/vlm';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import mongoose from '@fastgpt/service/common/mongo';
-import { isAuthorizedTempFileS3Key } from '@fastgpt/service/common/s3/sources/temp/key';
-import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
-import { authDatasetByTmbId } from '@fastgpt/service/support/permission/dataset/auth';
-import { resolveReadableCollectionIds } from '@fastgpt/service/support/permission/collection/auth';
 import { getTmbInfoByTmbId } from '@fastgpt/service/support/user/team/controller';
 import {
   assertAuthModels,
@@ -40,6 +34,8 @@ import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
+const defaultDatasetRepo = injectRepo(DatasetSearchRepoToken);
+const defaultDatasetCollectionRepo = injectRepo(DatasetCollectionSearchRepoToken);
 
 const isDebugInvokeToolId = (toolId?: string): boolean => {
   const trimmedToolId = toolId?.trim() ?? '';
@@ -63,55 +59,37 @@ const isDebugInvokeToolId = (toolId?: string): boolean => {
 export const createInvokeDatasetSearchRuntime = ({
   authorizedDatasetIds = [],
   authorizedModelIds = [],
-  modelHandle
+  modelHandle,
+  datasetRepo = defaultDatasetRepo,
+  datasetCollectionRepo = defaultDatasetCollectionRepo
 }: {
   authorizedDatasetIds?: string[];
   authorizedModelIds?: string[];
   modelHandle?: ModelHandle;
+  datasetRepo?: DatasetSearchRepository;
+  datasetCollectionRepo?: DatasetCollectionSearchRepository;
 }): DatasetSearchRuntime => {
   const authorizedDatasetIdSet = new Set(authorizedDatasetIds);
-  const authorizedModelIdSet = new Set(authorizedModelIds);
-  const memberReads = new Map<string, ReturnType<typeof getTmbInfoByTmbId>>();
-
-  const getTmbInfo = (actor: DatasetSearchActor) => {
-    const key = JSON.stringify([actor.teamId, actor.tmbId]);
-    const cached = memberReads.get(key);
-    if (cached) return cached;
-    const promise = getTmbInfoByTmbId({ tmbId: actor.tmbId });
-    memberReads.set(key, promise);
-    return promise;
-  };
+  const authorizedModelIdSet = new Set(
+    authorizedModelIds.map((id) => normalizeEntityId(id.trim()))
+  );
+  const baseRuntime = createDatasetSearchRuntime({ modelHandle });
 
   return {
     permissions: {
       loadReadableDataset: async ({ actor, datasetId }) => {
         if (authorizedDatasetIdSet.has(datasetId)) {
-          let dataset;
-          try {
-            dataset = await MongoDataset.findOne({
-              _id: datasetId,
-              teamId: actor.teamId,
-              deleteTime: null
-            }).lean();
-          } catch (error) {
-            if (error instanceof mongoose.Error.CastError) {
-              throw DatasetErrEnum.unExist;
-            }
-            throw error;
-          }
+          const dataset = await datasetRepo.findActiveSearchTargetById({
+            datasetId,
+            teamId: actor.teamId
+          });
           if (!dataset) {
             throw DatasetErrEnum.unExist;
           }
           return dataset;
         }
 
-        const { dataset } = await authDatasetByTmbId({
-          ...actor,
-          datasetId,
-          per: ReadPermissionVal,
-          tmbInfo: getTmbInfo(actor)
-        });
-        return dataset;
+        return baseRuntime.permissions.loadReadableDataset({ actor, datasetId });
       },
       resolveReadableCollectionIds: async ({ actor, datasetIds }) => {
         const snapshotIds = datasetIds.filter((id) => authorizedDatasetIdSet.has(id));
@@ -121,10 +99,9 @@ export const createInvokeDatasetSearchRuntime = ({
           return undefined;
         }
 
-        const uncheckedReadable = await resolveReadableCollectionIds({
-          ...actor,
-          datasetIds: uncheckedIds,
-          tmbInfo: await getTmbInfo(actor)
+        const uncheckedReadable = await baseRuntime.permissions.resolveReadableCollectionIds({
+          actor,
+          datasetIds: uncheckedIds
         });
         if (uncheckedReadable === undefined) {
           return undefined;
@@ -133,21 +110,12 @@ export const createInvokeDatasetSearchRuntime = ({
           return uncheckedReadable;
         }
 
-        const snapshotCollections = await MongoDatasetCollection.find(
-          {
-            teamId: actor.teamId,
-            datasetId: { $in: snapshotIds },
-            type: { $ne: DatasetCollectionTypeEnum.folder }
-          },
-          '_id'
-        ).lean();
+        const snapshotCollectionIds = await datasetCollectionRepo.findNonFolderIdsByDatasetIds({
+          teamId: actor.teamId,
+          datasetIds: snapshotIds
+        });
 
-        return Array.from(
-          new Set([
-            ...uncheckedReadable,
-            ...snapshotCollections.map((collection) => String(collection._id))
-          ])
-        );
+        return Array.from(new Set([...uncheckedReadable, ...snapshotCollectionIds]));
       }
     },
     resolveModels: async ({ actor, datasets, rerank, queryExtension }) => {
@@ -158,7 +126,7 @@ export const createInvokeDatasetSearchRuntime = ({
       const isPreAuthorizedExtensionModel = Boolean(
         queryExtension.enabled &&
         queryExtension.modelId &&
-        authorizedModelIdSet.has(queryExtension.modelId)
+        authorizedModelIdSet.has(normalizeEntityId(queryExtension.modelId.trim()))
       );
       const needMemberModelAuth =
         hasUncheckedDataset ||
@@ -168,7 +136,10 @@ export const createInvokeDatasetSearchRuntime = ({
       const modelActor = needMemberModelAuth
         ? actor.isRoot
           ? actor
-          : { ...actor, teamPermission: (await getTmbInfo(actor)).permission }
+          : {
+              ...actor,
+              teamPermission: (await getTmbInfoByTmbId({ tmbId: actor.tmbId })).permission
+            }
         : undefined;
       const authorizedIds =
         needMemberModelAuth && modelActor
@@ -224,14 +195,8 @@ export const createInvokeDatasetSearchRuntime = ({
         imageCaption: findFirstDatasetSearchVlmModel(datasets, handle)
       };
     },
-    images: {
-      isAuthorizedKey: isAuthorizedTempFileS3Key,
-      createQueryUrl: async ({ key }) => {
-        const { url } = await getS3DatasetSource().createExternalUrl({ key, expiredHours: 1 });
-        return url;
-      }
-    },
-    recall: defaultSearchDatasetData
+    images: baseRuntime.images,
+    recall: baseRuntime.recall
   };
 };
 
@@ -301,14 +266,14 @@ export const searchDatasetForInvoke = ({
             await pushChatItemUsage({
               teamId: session.teamId,
               usageId,
-              nodeUsages: items.map((item, index) => ({
-                moduleName: item.phase === 'embedding' ? toolName : phaseModuleNames[item.phase],
-                modelId: list[index].modelId,
-                inputTokens: list[index].inputTokens,
-                outputTokens: list[index].outputTokens,
-                cacheReadTokens: list[index].cacheReadTokens,
-                cacheCreationTokens: list[index].cacheCreationTokens,
-                totalPoints: list[index].amount
+              nodeUsages: list.map((item) => ({
+                moduleName: toolName,
+                modelId: item.modelId,
+                inputTokens: item.inputTokens,
+                outputTokens: item.outputTokens,
+                cacheReadTokens: item.cacheReadTokens,
+                cacheCreationTokens: item.cacheCreationTokens,
+                totalPoints: item.amount
               }))
             });
             return;

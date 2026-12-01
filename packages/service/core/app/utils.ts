@@ -45,9 +45,10 @@ import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { getAppResourceKey, normalizeAppToolResource } from './resource/utils';
-import type {
-  FlowNodeInputItemType,
-  SelectedDatasetType
+import {
+  StoredSelectedDatasetSchema,
+  type FlowNodeInputItemType,
+  type SelectedDatasetType
 } from '@fastgpt/global/core/workflow/type/io';
 import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import { formatToolConfigHeaderSecrets, formatToolInputSecrets } from './tool/secretConfig';
@@ -323,16 +324,49 @@ export async function rewriteAppWorkflowToDetail({
         if (trimmed) {
           snapshots.push({ datasetId: trimmed });
         }
-      } else if (
+        continue;
+      }
+      const parsed = StoredSelectedDatasetSchema.safeParse(item);
+      if (!parsed.success) continue;
+      const datasetId = parsed.data.datasetId.trim();
+      if (!datasetId) continue;
+      const error =
         typeof item === 'object' &&
         item !== null &&
-        typeof (item as { datasetId?: unknown }).datasetId === 'string' &&
-        (item as { datasetId: string }).datasetId.trim()
-      ) {
-        snapshots.push(item as SelectedDatasetSnapshot);
-      }
+        'error' in item &&
+        typeof item.error === 'string'
+          ? item.error
+          : undefined;
+      snapshots.push({
+        datasetId,
+        ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+        ...(parsed.data.avatar !== undefined ? { avatar: parsed.data.avatar } : {}),
+        ...(parsed.data.vectorModel?.model !== undefined
+          ? {
+              vectorModel: {
+                modelId: parsed.data.vectorModel.modelId,
+                model: parsed.data.vectorModel.model
+              }
+            }
+          : {}),
+        ...(error !== undefined ? { error } : {})
+      });
     }
     return snapshots;
+  };
+  const hydrateToolSelectDatasetInputs = async (inputs: FlowNodeInputItemType[]) => {
+    await Promise.all(
+      inputs.map(async (input) => {
+        if (nodeInputIsReference(input)) return;
+        if (getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset) return;
+        const snapshots = toSelectedDatasetSnapshots(input.value);
+        if (!snapshots) return;
+        const datasets = await formatSelectedDatasetValue(snapshots);
+        if (datasets) {
+          input.value = datasets;
+        }
+      })
+    );
   };
   const formatSelectedDatasetValue = async (
     value?: SelectedDatasetSnapshot[] | SelectedDatasetSnapshot
@@ -569,20 +603,7 @@ export async function rewriteAppWorkflowToDetail({
                   };
                 });
 
-                await Promise.all(
-                  mergedInputs.map(async (input) => {
-                    if (nodeInputIsReference(input)) return;
-                    if (getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset) {
-                      return;
-                    }
-                    const snapshots = toSelectedDatasetSnapshots(input.value);
-                    if (!snapshots) return;
-                    const datasets = await formatSelectedDatasetValue(snapshots);
-                    if (datasets) {
-                      input.value = datasets;
-                    }
-                  })
-                );
+                await hydrateToolSelectDatasetInputs(mergedInputs);
 
                 formatToolInputSecrets({ inputs: mergedInputs, flowNodeType: data.flowNodeType });
                 // 旧工具用英文重建缺失文案，但不把回退语言写成历史 metadataLocale。
@@ -679,18 +700,7 @@ export async function rewriteAppWorkflowToDetail({
         );
       }
       if (node.flowNodeType === FlowNodeTypeEnum.tool) {
-        await Promise.all(
-          node.inputs.map(async (input) => {
-            if (nodeInputIsReference(input)) return;
-            if (getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset) return;
-            const snapshots = toSelectedDatasetSnapshots(input.value);
-            if (!snapshots) return;
-            const datasets = await formatSelectedDatasetValue(snapshots);
-            if (datasets) {
-              input.value = datasets;
-            }
-          })
-        );
+        await hydrateToolSelectDatasetInputs(node.inputs);
       }
     })
   );

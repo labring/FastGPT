@@ -379,6 +379,43 @@ describe('resolveAuthorizedInvokeModelIds', () => {
 
     expect(authorized).toEqual([lowerId]);
   });
+
+  it('允许仅声明 dataset:read 的工具继承显式绑定的 selectLLMModel 发布快照授权，但拒绝无关权限', () => {
+    const modelId = '68ad85a7463006c963799a06';
+    const resourceContext = {
+      teamId: 'team-1',
+      resourceMap: new Map([[`model:${modelId}`, { type: 'model', id: modelId }]])
+    };
+    const inputSchema = {
+      type: 'object',
+      properties: {
+        model: {
+          type: 'string',
+          format: 'modelId'
+        }
+      }
+    };
+
+    expect(
+      resolveAuthorizedInvokeModelIds({
+        permissions: [PluginPermissionEnum['dataset:read']],
+        teamId: 'team-1',
+        resourceContext,
+        inputSchema,
+        toolInput: { model: modelId }
+      })
+    ).toEqual([modelId]);
+
+    expect(
+      resolveAuthorizedInvokeModelIds({
+        permissions: [PluginPermissionEnum['file-upload:allow']],
+        teamId: 'team-1',
+        resourceContext,
+        inputSchema,
+        toolInput: { model: modelId }
+      })
+    ).toEqual([]);
+  });
 });
 
 describe('InvokeProcessor dataset:read & dataset input helpers', () => {
@@ -462,7 +499,7 @@ describe('InvokeProcessor dataset:read & dataset input helpers', () => {
       })
     ).toEqual([]);
 
-    // 兼容 SelectedDatasetType[] / string[] 及字段默认值，排除未绑定到本工具的快照知识库（...9099）和快照外知识库（...9088）
+    // 兼容 SelectedDatasetType[] / string[]，拒绝静态 schema defaultValue（...9013）、未绑定到本工具的快照知识库（...9099）和快照外知识库（...9088）
     expect(
       resolveAuthorizedInvokeDatasetIds({
         permissions: [PluginPermissionEnum['dataset:read']],
@@ -477,7 +514,7 @@ describe('InvokeProcessor dataset:read & dataset input helpers', () => {
           query: '507f1f77bcf86cd799439099'
         }
       })
-    ).toEqual(['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439013']);
+    ).toEqual(['507f1f77bcf86cd799439011']);
   });
 
   it('normalizeInvokeToolDatasetInputs 将 selectDataset 字段归一为去重 string[] 且保留其他字段', () => {
