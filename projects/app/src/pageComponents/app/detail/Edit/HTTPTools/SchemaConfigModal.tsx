@@ -1,5 +1,5 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
-import MyModal from '@fastgpt/web/components/common/MyModal';
+import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'next-i18next';
 import {
@@ -7,8 +7,6 @@ import {
   Button,
   Flex,
   Input,
-  ModalBody,
-  ModalFooter,
   Table,
   Tbody,
   Td,
@@ -337,275 +335,17 @@ const SchemaConfigModal = ({
     handleClose();
   };
 
+  const title = isWorkflowNodeConfig ? t('app:toolset_config') : t('app:Params_config');
+
   return (
     <MyModal
-      isOpen={true}
+      isOpen
       onClose={handleClose}
-      iconSrc={'common/setting'}
-      iconColor={'primary.600'}
-      title={isWorkflowNodeConfig ? t('app:toolset_config') : t('app:Params_config')}
+      title={title}
+      aria-label={title}
       w={600}
-    >
-      <ModalBody px={9}>
-        {isWorkflowNodeConfig ? (
-          <>
-            <Box mt={2}>
-              <Flex mb={2} alignItems={'center'} justifyContent={'space-between'}>
-                <Box color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
-                  OpenAPI Schema URL
-                </Box>
-                <Button
-                  size={'sm'}
-                  variant={'whitePrimary'}
-                  isLoading={isRefreshingWorkflowTools}
-                  onClick={onClickWorkflowRefresh}
-                >
-                  {t('common:Parse')}
-                </Button>
-              </Flex>
-              <Input
-                className="nodrag"
-                value={apiSchemaUrl}
-                placeholder={t('common:plugin.Import from URL')}
-                onChange={(event) => {
-                  apiSchemaUrlRef.current = event.target.value;
-                  cancelParse();
-                  setApiSchemaUrl(event.target.value);
-                  setWorkflowApiSchemaStr('');
-                }}
-              />
-            </Box>
-            <Box mt={4}>
-              <Box mb={2} color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
-                {t('common:support.openapi.Api baseurl')}
-              </Box>
-              <Input
-                {...register('baseUrl')}
-                className="nodrag"
-                aria-label={t('common:support.openapi.Api baseurl')}
-              />
-            </Box>
-            {workflowApiSchemaStr && (
-              <Box mt={4}>
-                <Box mb={2} color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
-                  OpenAPI Schema
-                </Box>
-                <Textarea
-                  className="nodrag"
-                  value={workflowApiSchemaStr}
-                  isReadOnly
-                  bg={'myWhite.600'}
-                  rows={10}
-                  minH={40}
-                />
-              </Box>
-            )}
-          </>
-        ) : (
-          <Box mt={2}>
-            <Box
-              color={'myGray.800'}
-              fontWeight={'bold'}
-              justifyContent={'space-between'}
-              display={'flex'}
-            >
-              <Box my={'auto'} color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
-                OpenAPI Schema
-              </Box>
-
-              <Box>
-                <Flex alignItems={'center'}>
-                  <Input
-                    mr={2}
-                    value={schemaUrl}
-                    placeholder={t('common:plugin.Import from URL')}
-                    h={'30px'}
-                    w={['150px', '250px']}
-                    fontSize={'sm'}
-                    onChange={(event) => {
-                      schemaUrlRef.current = event.target.value;
-                      cancelParse();
-                      setSchemaUrl(event.target.value);
-                    }}
-                  />
-                  <Button
-                    size={'sm'}
-                    variant={'whitePrimary'}
-                    isLoading={isLoadingUrlApi}
-                    onClick={() => onClickUrlLoadApi(schemaUrl.trim())}
-                  >
-                    {t('common:Import')}
-                  </Button>
-                </Flex>
-              </Box>
-            </Box>
-            <Textarea
-              {...register('apiSchemaStr', {
-                required: true
-              })}
-              bg={'myWhite.600'}
-              rows={10}
-              minH={40}
-              mt={3}
-            />
-          </Box>
-        )}
-
-        <Box mt={6} mb={2} color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
-          {t('common:auth_config')}
-        </Box>
-        <Box mt={2}>
-          <HeaderAuthForm
-            headerSecretValue={storeHeader2HeaderValue(authHeaderSecret)}
-            onChange={(data) => {
-              const requestHeaderSecrets = isWorkflowNodeConfig
-                ? Object.fromEntries(
-                    Object.entries(headerSecret).filter(([key]) => requestHeaderKeys.has(key))
-                  )
-                : {};
-              setValue('headerSecret', {
-                ...requestHeaderSecrets,
-                ...headerValue2StoreHeader(data)
-              });
-            }}
-            fontWeight="normal"
-          />
-        </Box>
-
-        <Box mt={6} mb={2} color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
-          {t('app:request_headers')}
-        </Box>
-        <Box
-          mt={1}
-          borderRadius={'md'}
-          overflow={'hidden'}
-          borderWidth={'1px'}
-          borderBottom={'none'}
-        >
-          <FixedTableContainer flush>
-            <Table>
-              <Thead>
-                <Tr>
-                  <Th px={2} borderRadius="none !important">
-                    {t('common:core.module.http.Props name')}
-                  </Th>
-                  <Th px={2} borderRadius="none !important">
-                    {t('common:core.module.http.Props value')}
-                  </Th>
-                </Tr>
-              </Thead>
-              <Tbody>
-                {customHeaders?.map((item, index) => {
-                  const storedValue = headerSecret[item.secretKey ?? item.key];
-
-                  return (
-                    <Tr key={item.id}>
-                      <Td p={0} w={'150px'}>
-                        <HttpInput
-                          placeholder={t('common:core.module.http.Props name')}
-                          value={item.key}
-                          onBlur={(val) => {
-                            setCustomHeaders((prev) => {
-                              const newHeaders = prev.map((h, i) =>
-                                i === index ? { ...h, key: val } : h
-                              );
-                              setValue('customHeaders', stringifyCustomHeaders(newHeaders));
-                              return newHeaders;
-                            });
-                          }}
-                          updateTrigger={updateTrigger}
-                        />
-                      </Td>
-                      <Td p={0}>
-                        <Box display={'flex'} alignItems={'center'}>
-                          {isWorkflowNodeConfig ? (
-                            <AuthValueDisplay
-                              isConfigured={!item.edited && !!getSecretCipherValue(storedValue)}
-                              value={
-                                item.edited
-                                  ? item.value
-                                  : (getSecretPlainValue(storedValue) ?? item.value)
-                              }
-                              onChange={(value) =>
-                                setCustomHeaders((prev) => {
-                                  const newHeaders = prev.map((h, i) =>
-                                    i === index ? { ...h, value, edited: true } : h
-                                  );
-                                  setValue('customHeaders', stringifyCustomHeaders(newHeaders));
-                                  return newHeaders;
-                                })
-                              }
-                              bg="myWhite.600"
-                            />
-                          ) : (
-                            <HttpInput
-                              placeholder={t('common:core.module.http.Props value')}
-                              value={item.value}
-                              onBlur={(val) =>
-                                setCustomHeaders((prev) => {
-                                  const newHeaders = prev.map((h, i) =>
-                                    i === index ? { ...h, value: val } : h
-                                  );
-                                  setValue('customHeaders', stringifyCustomHeaders(newHeaders));
-                                  return newHeaders;
-                                })
-                              }
-                            />
-                          )}
-                          <MyIcon
-                            name={'delete'}
-                            cursor={'pointer'}
-                            _hover={{ color: 'red.600' }}
-                            w={'14px'}
-                            onClick={() =>
-                              setCustomHeaders((prev) => {
-                                const newHeaders = prev.filter((_, i) => i !== index);
-                                setValue('customHeaders', stringifyCustomHeaders(newHeaders));
-                                const {
-                                  [item.secretKey ?? item.key]: _removedSecret,
-                                  ...remainingSecrets
-                                } = headerSecret;
-                                setValue('headerSecret', remainingSecrets);
-                                return newHeaders;
-                              })
-                            }
-                          />
-                        </Box>
-                      </Td>
-                    </Tr>
-                  );
-                })}
-                <Tr>
-                  <Td p={0} w={'150px'}>
-                    <HttpInput
-                      placeholder={t('common:core.module.http.Add props')}
-                      value={''}
-                      updateTrigger={updateTrigger}
-                      onBlur={(val) => {
-                        if (!val) return;
-                        setCustomHeaders((prev) => {
-                          const newHeaders = [...prev, { id: getNanoid(), key: val, value: '' }];
-                          setValue('customHeaders', stringifyCustomHeaders(newHeaders));
-                          return newHeaders;
-                        });
-                        setUpdateTrigger((prev) => !prev);
-                      }}
-                    />
-                  </Td>
-                  <Td p={0}>
-                    <Box display={'flex'} alignItems={'center'}>
-                      <HttpInput placeholder={t('common:core.module.http.Add_props_value')} />
-                    </Box>
-                  </Td>
-                </Tr>
-              </Tbody>
-            </Table>
-          </FixedTableContainer>
-        </Box>
-      </ModalBody>
-
-      <ModalFooter px={9} display={'flex'} flexDirection={'column'}>
-        <Box display={'flex'} justifyContent={'end'} w={'full'} gap={3}>
+      footer={
+        <>
           <Button variant={'whiteBase'} onClick={handleClose}>
             {t('common:Close')}
           </Button>
@@ -618,8 +358,258 @@ const SchemaConfigModal = ({
           >
             {t('common:Save')}
           </Button>
+        </>
+      }
+    >
+      {isWorkflowNodeConfig ? (
+        <>
+          <Box mt={2}>
+            <Flex mb={2} alignItems={'center'} justifyContent={'space-between'}>
+              <Box color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
+                OpenAPI Schema URL
+              </Box>
+              <Button
+                size={'sm'}
+                variant={'whitePrimary'}
+                isLoading={isRefreshingWorkflowTools}
+                onClick={onClickWorkflowRefresh}
+              >
+                {t('common:Parse')}
+              </Button>
+            </Flex>
+            <Input
+              className="nodrag"
+              value={apiSchemaUrl}
+              placeholder={t('common:plugin.Import from URL')}
+              onChange={(event) => {
+                apiSchemaUrlRef.current = event.target.value;
+                cancelParse();
+                setApiSchemaUrl(event.target.value);
+                setWorkflowApiSchemaStr('');
+              }}
+            />
+          </Box>
+          <Box mt={4}>
+            <Box mb={2} color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
+              {t('common:support.openapi.Api baseurl')}
+            </Box>
+            <Input
+              {...register('baseUrl')}
+              className="nodrag"
+              aria-label={t('common:support.openapi.Api baseurl')}
+            />
+          </Box>
+          {workflowApiSchemaStr && (
+            <Box mt={4}>
+              <Box mb={2} color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
+                OpenAPI Schema
+              </Box>
+              <Textarea
+                className="nodrag"
+                value={workflowApiSchemaStr}
+                isReadOnly
+                bg={'myWhite.600'}
+                rows={10}
+                minH={40}
+              />
+            </Box>
+          )}
+        </>
+      ) : (
+        <Box mt={2}>
+          <Box
+            color={'myGray.800'}
+            fontWeight={'bold'}
+            justifyContent={'space-between'}
+            display={'flex'}
+          >
+            <Box my={'auto'} color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
+              OpenAPI Schema
+            </Box>
+
+            <Box>
+              <Flex alignItems={'center'}>
+                <Input
+                  mr={2}
+                  value={schemaUrl}
+                  placeholder={t('common:plugin.Import from URL')}
+                  h={'30px'}
+                  w={['150px', '250px']}
+                  fontSize={'sm'}
+                  onChange={(event) => {
+                    schemaUrlRef.current = event.target.value;
+                    cancelParse();
+                    setSchemaUrl(event.target.value);
+                  }}
+                />
+                <Button
+                  size={'sm'}
+                  variant={'whitePrimary'}
+                  isLoading={isLoadingUrlApi}
+                  onClick={() => onClickUrlLoadApi(schemaUrl.trim())}
+                >
+                  {t('common:Import')}
+                </Button>
+              </Flex>
+            </Box>
+          </Box>
+          <Textarea
+            {...register('apiSchemaStr', {
+              required: true
+            })}
+            bg={'myWhite.600'}
+            rows={10}
+            minH={40}
+            mt={3}
+          />
         </Box>
-      </ModalFooter>
+      )}
+
+      <Box mt={6} mb={2} color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
+        {t('common:auth_config')}
+      </Box>
+      <Box mt={2}>
+        <HeaderAuthForm
+          headerSecretValue={storeHeader2HeaderValue(authHeaderSecret)}
+          onChange={(data) => {
+            const requestHeaderSecrets = isWorkflowNodeConfig
+              ? Object.fromEntries(
+                  Object.entries(headerSecret).filter(([key]) => requestHeaderKeys.has(key))
+                )
+              : {};
+            setValue('headerSecret', {
+              ...requestHeaderSecrets,
+              ...headerValue2StoreHeader(data)
+            });
+          }}
+          fontWeight="normal"
+        />
+      </Box>
+
+      <Box mt={6} mb={2} color={'myGray.900'} fontSize={'14px'} fontWeight={'medium'}>
+        {t('app:request_headers')}
+      </Box>
+      <Box mt={1} borderRadius={'md'} overflow={'hidden'} borderWidth={'1px'} borderBottom={'none'}>
+        <FixedTableContainer flush>
+          <Table>
+            <Thead>
+              <Tr>
+                <Th px={2} borderRadius="none !important">
+                  {t('common:core.module.http.Props name')}
+                </Th>
+                <Th px={2} borderRadius="none !important">
+                  {t('common:core.module.http.Props value')}
+                </Th>
+              </Tr>
+            </Thead>
+            <Tbody>
+              {customHeaders?.map((item, index) => {
+                const storedValue = headerSecret[item.secretKey ?? item.key];
+
+                return (
+                  <Tr key={item.id}>
+                    <Td p={0} w={'150px'}>
+                      <HttpInput
+                        placeholder={t('common:core.module.http.Props name')}
+                        value={item.key}
+                        onBlur={(val) => {
+                          setCustomHeaders((prev) => {
+                            const newHeaders = prev.map((h, i) =>
+                              i === index ? { ...h, key: val } : h
+                            );
+                            setValue('customHeaders', stringifyCustomHeaders(newHeaders));
+                            return newHeaders;
+                          });
+                        }}
+                        updateTrigger={updateTrigger}
+                      />
+                    </Td>
+                    <Td p={0}>
+                      <Box display={'flex'} alignItems={'center'}>
+                        {isWorkflowNodeConfig ? (
+                          <AuthValueDisplay
+                            isConfigured={!item.edited && !!getSecretCipherValue(storedValue)}
+                            value={
+                              item.edited
+                                ? item.value
+                                : (getSecretPlainValue(storedValue) ?? item.value)
+                            }
+                            onChange={(value) =>
+                              setCustomHeaders((prev) => {
+                                const newHeaders = prev.map((h, i) =>
+                                  i === index ? { ...h, value, edited: true } : h
+                                );
+                                setValue('customHeaders', stringifyCustomHeaders(newHeaders));
+                                return newHeaders;
+                              })
+                            }
+                            bg="myWhite.600"
+                          />
+                        ) : (
+                          <HttpInput
+                            placeholder={t('common:core.module.http.Props value')}
+                            value={item.value}
+                            onBlur={(val) =>
+                              setCustomHeaders((prev) => {
+                                const newHeaders = prev.map((h, i) =>
+                                  i === index ? { ...h, value: val } : h
+                                );
+                                setValue('customHeaders', stringifyCustomHeaders(newHeaders));
+                                return newHeaders;
+                              })
+                            }
+                          />
+                        )}
+                        <MyIcon
+                          name={'delete'}
+                          cursor={'pointer'}
+                          _hover={{ color: 'red.600' }}
+                          w={'14px'}
+                          onClick={() =>
+                            setCustomHeaders((prev) => {
+                              const newHeaders = prev.filter((_, i) => i !== index);
+                              setValue('customHeaders', stringifyCustomHeaders(newHeaders));
+                              const {
+                                [item.secretKey ?? item.key]: _removedSecret,
+                                ...remainingSecrets
+                              } = headerSecret;
+                              setValue('headerSecret', remainingSecrets);
+                              return newHeaders;
+                            })
+                          }
+                        />
+                      </Box>
+                    </Td>
+                  </Tr>
+                );
+              })}
+              <Tr>
+                <Td p={0} w={'150px'}>
+                  <HttpInput
+                    placeholder={t('common:core.module.http.Add props')}
+                    value={''}
+                    updateTrigger={updateTrigger}
+                    onBlur={(val) => {
+                      if (!val) return;
+                      setCustomHeaders((prev) => {
+                        const newHeaders = [...prev, { id: getNanoid(), key: val, value: '' }];
+                        setValue('customHeaders', stringifyCustomHeaders(newHeaders));
+                        return newHeaders;
+                      });
+                      setUpdateTrigger((prev) => !prev);
+                    }}
+                  />
+                </Td>
+                <Td p={0}>
+                  <Box display={'flex'} alignItems={'center'}>
+                    <HttpInput placeholder={t('common:core.module.http.Add_props_value')} />
+                  </Box>
+                </Td>
+              </Tr>
+            </Tbody>
+          </Table>
+        </FixedTableContainer>
+      </Box>
     </MyModal>
   );
 };
