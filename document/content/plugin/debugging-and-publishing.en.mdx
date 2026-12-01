@@ -47,6 +47,7 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 Local debug boundaries:
 
 - `ctx.invoke.uploadFile()` uses a local mock implementation and defaults to `.fastgpt-plugin-debug/uploads`.
+- Host capabilities that require real platform authorization and billing—such as `ctx.invoke.createModelClient()`—are **not mocked in local debug** and fail with an unsupported error. Use **FastGPT remote debugging** (`cli dev`) connected to a test environment to verify reverse model invocation and billing.
 - Local debug quickly validates plugin logic and schemas.
 - Local debug does not simulate the production child-process pool, real Node.js IPC, network environment, server timeout, or queue scheduling.
 - Before listing an official plugin, install it manually in a test environment and complete end-to-end testing.
@@ -126,12 +127,13 @@ The debug tool `source` is bound to the currently signed-in member, so other mem
 
 ### Troubleshooting Remote Debugging
 
-| Symptom | Cause | Action |
-| --- | --- | --- |
-| WSS connection fails or times out | Connection Key or network routing | Click **Refresh Link** in FastGPT, and verify connectivity and firewall rules from your dev machine to the Gateway port |
-| Debug tool does not appear in FastGPT | Debug account and channel binding | A debug tool is visible only to the member who generated the debug link; verify the signed-in account matches the CLI key |
-| `Input validation error` | Zod schema constraints | Check required fields, types, minimum values, and string constraints in `inputSchema`, then adjust test inputs |
-| Secret values are empty | `ctx.secrets` delivery | Confirm the secrets are filled in the tool configuration of the app, workflow, or Agent, or passed via `--secrets` / `--secrets-file` in local CLI |
+| Symptom                                                     | Cause                                | Action                                                                                                                                                                            |
+| ----------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| WSS connection fails or times out                           | Connection Key or network routing    | Click **Refresh Link** in FastGPT, and verify connectivity and firewall rules from your dev machine to the Gateway port                                                           |
+| Debug tool does not appear in FastGPT                       | Debug account and channel binding    | A debug tool is visible only to the member who generated the debug link; verify the signed-in account matches the CLI key                                                         |
+| `Input validation error`                                    | Zod schema constraints               | Check required fields, types, minimum values, and string constraints in `inputSchema`, then adjust test inputs                                                                    |
+| Secret values are empty                                     | `ctx.secrets` delivery               | Confirm the secrets are filled in the tool configuration of the app, workflow, or Agent, or passed via `--secrets` / `--secrets-file` in local CLI                                |
+| Reverse model call is rejected or returns `model_not_found` | `manifest.permission` or model input | Confirm `permission: ['model:invoke']` is declared, the model field uses `Model` (`format: 'modelId'`), and an active FastGPT `modelId` (not a raw upstream model name) is passed |
 
 ### 2.4 End the debug session
 
@@ -178,6 +180,7 @@ Before submitting, confirm:
 - `inputSchema` covers all user inputs and includes required type and range constraints.
 - `outputSchema` matches handler return values.
 - `secretSchema` covers all secret configuration and sensitive fields set `isSecret: true`.
+- `manifest.permission` follows least privilege: declare `file-upload:allow` for file uploads, and declare `model:invoke` with a `Model` (`format: 'modelId'`) input field for reverse model invocation.
 - External API success, failure, empty response, timeout, and auth failure are handled.
 - Error messages help locate issues and do not leak secrets or sensitive responses.
 - `pnpm run test` passes, or the reason it cannot be tested is documented.

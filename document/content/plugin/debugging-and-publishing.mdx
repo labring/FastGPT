@@ -47,6 +47,7 @@ pnpx @fastgpt-plugin/cli debug . --run --input-file input.json --secrets-file se
 本地 debug 的边界：
 
 - `ctx.invoke.uploadFile()` 使用本地虚拟实现，默认输出到 `.fastgpt-plugin-debug/uploads`。
+- `ctx.invoke.createModelClient()` 等需要真实平台模型鉴权与计费的宿主能力**不在本地模拟环境提供虚拟实现**（直接调用会提示不支持）；验证模型反向调用时，请使用下方的 **FastGPT 远程联调**（`cli dev`）连接测试环境。
 - 本地 debug 用于快速验证插件逻辑和 schema。
 - 本地 debug 不模拟生产子进程池、真实 Node.js IPC、网络环境、服务端超时和队列调度。
 - 上架官方插件前仍需在测试环境中手动安装插件并完成端到端测试。
@@ -124,12 +125,13 @@ CLI 显示远程调试已就绪后，回到 FastGPT 测试环境：
 
 ### 常见联调异常排查
 
-| 异常现象 | 定位点 | 处理措施 |
-| --- | --- | --- |
-| WSS 连接建立失败或超时 | Connection Key 或网络路由 | 在 FastGPT 界面点击“刷新链接”，检查开发机到 Gateway 端口连通性与防火墙配置 |
-| FastGPT 页面看不到调试工具 | 调试账号与通道绑定 | 调试工具仅对生成调试链接的当前成员可见，核对登录账号与 CLI 连接所用 Key 是否同属一人 |
-| 输入参数验证报错 `Input validation error` | Zod Schema 约束 | 对照 `inputSchema` 检查字段必填项、类型、最小值及字符串约束，调整测试参数 |
-| 密钥读取结果为空 | `ctx.secrets` 传递状态 | 确认已在应用、工作流或 Agent 的工具配置中填写对应密钥，或在本地 CLI 使用 `--secrets` / `--secrets-file` 传入 |
+| 异常现象                                  | 定位点                           | 处理措施                                                                                                                                              |
+| ----------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| WSS 连接建立失败或超时                    | Connection Key 或网络路由        | 在 FastGPT 界面点击“刷新链接”，检查开发机到 Gateway 端口连通性与防火墙配置                                                                            |
+| FastGPT 页面看不到调试工具                | 调试账号与通道绑定               | 调试工具仅对生成调试链接的当前成员可见，核对登录账号与 CLI 连接所用 Key 是否同属一人                                                                  |
+| 输入参数验证报错 `Input validation error` | Zod Schema 约束                  | 对照 `inputSchema` 检查字段必填项、类型、最小值及字符串约束，调整测试参数                                                                             |
+| 密钥读取结果为空                          | `ctx.secrets` 传递状态           | 确认已在应用、工作流或 Agent 的工具配置中填写对应密钥，或在本地 CLI 使用 `--secrets` / `--secrets-file` 传入                                          |
+| 模型反向调用被拒绝或报 `model_not_found`  | `manifest.permission` 或模型入参 | 确认已声明 `permission: ['model:invoke']`，输入字段使用 `Model`（`format: 'modelId'`），且传入的是当前团队可用的 FastGPT `modelId` 而非上游原始模型名 |
 
 ### 2.4 结束联调会话
 
@@ -172,6 +174,7 @@ pnpx @fastgpt-plugin/cli pack --entry packages/tools/my-tool --dist packages/too
 - `inputSchema` 覆盖所有用户输入，并有必要的类型和范围约束。
 - `outputSchema` 与 handler 返回值一致。
 - `secretSchema` 覆盖全部密钥配置，敏感字段设置 `isSecret: true`。
+- `manifest.permission` 按最小权限原则声明；使用文件上传时声明 `file-upload:allow`，使用模型反向调用时声明 `model:invoke` 并通过 `Model`（`format: 'modelId'`）声明模型入参。
 - 外部 API 的成功、失败、空响应、超时和鉴权失败都有处理。
 - 错误信息可定位问题，并且不会泄露密钥或敏感响应。
 - `pnpm run test` 通过，或明确说明无法测试的原因。
