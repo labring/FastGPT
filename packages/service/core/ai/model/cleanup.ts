@@ -1,7 +1,8 @@
 import type { ClientSession } from '../../../common/mongo';
+import { bridgeClientSessionToDbSession } from '../../../common/mongo/sessionRun';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { resourcePermissionRepo } from '../../../support/permission/repository/resourcePermissionRepo';
-import { MongoModelStatusProbeRecord } from '../modelStatus/schema';
+import { modelStatusProbeRecordService } from '../modelStatus/recordService';
 import { MongoAIModel } from './schema';
 
 /**
@@ -16,5 +17,8 @@ export const deleteModelRecords = async (modelIds: string[], session: ClientSess
     resourceIds: modelIds,
     session
   });
-  await MongoModelStatusProbeRecord.deleteMany({ modelId: { $in: modelIds } }, { session });
+  await modelStatusProbeRecordService.deleteByModelIds({
+    modelIds,
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 };
