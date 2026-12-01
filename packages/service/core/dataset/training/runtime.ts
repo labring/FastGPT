@@ -106,27 +106,6 @@ export const settleDatasetTrainingRoundAfterWrite = async (
   return result.modifiedCount > 0;
 };
 
-/** 确认暂停轮次能否恢复，余额读取异常由调用方处理。 */
-export const canResumeUnpaidDatasetTraining = async ({
-  teamId,
-  refreshBalance = false,
-  tx
-}: {
-  teamId: string;
-  refreshBalance?: boolean;
-  tx?: DbSession;
-}): Promise<boolean> => {
-  // 独立恢复先清理旧的欠费缓存，事务内读取由钱包在提交后清理。
-  if (refreshBalance && !tx) await teamPoint.clearTeamPointsCache(teamId);
-  try {
-    await checkTeamAIPoints(teamId, tx ? { tx } : { refreshBalance });
-    return true;
-  } catch (error) {
-    if (error === TeamErrEnum.aiPointsNotEnough) return false;
-    throw error;
-  }
-};
-
 /** 余额恢复后唤醒本团队的工作，只有确认欠费时返回 unpaid。 */
 export const resumeUnpaidDatasetTraining = async ({
   teamId,
@@ -152,7 +131,14 @@ export const resumeUnpaidDatasetTraining = async ({
   };
   if (!(await MongoDatasetCollection.exists(pausedMatch).read('primary'))) return;
 
-  if (!(await canResumeUnpaidDatasetTraining({ teamId, refreshBalance }))) return 'unpaid';
+  // 支付提交后清理旧的欠费缓存，Worker 领取时使用最新余额。
+  if (refreshBalance) await teamPoint.clearTeamPointsCache(teamId);
+  try {
+    await checkTeamAIPoints(teamId, { refreshBalance });
+  } catch (error) {
+    if (error === TeamErrEnum.aiPointsNotEnough) return 'unpaid';
+    throw error;
+  }
 
   const paused = MongoDatasetCollection.find(pausedMatch, {
     _id: 1,

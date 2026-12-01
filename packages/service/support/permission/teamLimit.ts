@@ -4,27 +4,31 @@ import { MongoDataset } from '../../core/dataset/schema';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
+import type { TeamPlanStatusType } from '@fastgpt/global/support/wallet/sub/type';
 import { AppTypeList, ToolTypeList, AppFolderTypeList } from '@fastgpt/global/core/app/constants';
 import { countEffectiveTeamMembers } from '../user/team/controller';
 import { getVectorCountByTeamId } from '../../common/vectorDB/controller';
 import { ReadPreference } from '../../common/mongo';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
 import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog';
-import type { DbSession } from '@fastgpt/dal/db/types';
 
-/** 事务中的积分检查从主库读取余额，套餐更新随调用方提交。 */
+export type TeamAIPointBalance = Pick<TeamPlanStatusType, 'totalPoints' | 'usedPoints'>;
+
+/** 按套餐余额判断是否还有可用积分，null 表示不限额。 */
+export const hasTeamAIPoints = ({ totalPoints, usedPoints }: TeamAIPointBalance) =>
+  totalPoints === null || usedPoints === null || usedPoints < totalPoints;
+
 export const checkTeamAIPoints = async (
   teamId: string,
-  { refreshBalance = false, tx }: { refreshBalance?: boolean; tx?: DbSession } = {}
+  { refreshBalance = false }: { refreshBalance?: boolean } = {}
 ) => {
   if (!getSystemInstanceConfig().commercial.subPlans?.standard) return;
 
-  const { totalPoints, usedPoints } =
-    refreshBalance || tx
-      ? await getTeamPlanStatus({ teamId }, tx)
-      : await teamPoint.getTeamPoints({ teamId });
+  const { totalPoints, usedPoints } = refreshBalance
+    ? await getTeamPlanStatus({ teamId })
+    : await teamPoint.getTeamPoints({ teamId });
 
-  if (usedPoints !== null && totalPoints !== null && usedPoints >= totalPoints) {
+  if (!hasTeamAIPoints({ totalPoints, usedPoints })) {
     return Promise.reject(TeamErrEnum.aiPointsNotEnough);
   }
 
@@ -136,26 +140,28 @@ export const checkTeamAppTypeLimit = async ({
   }
 };
 
+/** 校验训练配额并返回同次读取的积分余额，供追加文档时使用。 */
 export const checkDatasetIndexLimit = async ({
   teamId,
   insertLen = 0
 }: {
   teamId: string;
   insertLen?: number;
-}) => {
+}): Promise<TeamAIPointBalance> => {
   const [{ standard, totalPoints, usedPoints, datasetMaxSize }, usedDatasetIndexSize] =
     await Promise.all([getTeamPlanStatus({ teamId }), getVectorCountByTeamId(teamId)]);
 
-  if (!standard) return;
+  const teamPoints = { totalPoints, usedPoints };
+  if (!standard) return teamPoints;
 
   if (datasetMaxSize !== null && usedDatasetIndexSize + insertLen >= datasetMaxSize) {
     return Promise.reject(TeamErrEnum.datasetSizeNotEnough);
   }
 
-  if (usedPoints !== null && totalPoints !== null && usedPoints >= totalPoints) {
+  if (!hasTeamAIPoints(teamPoints)) {
     return Promise.reject(TeamErrEnum.aiPointsNotEnough);
   }
-  return;
+  return teamPoints;
 };
 
 export const checkTeamDatasetLimit = async (teamId: string) => {

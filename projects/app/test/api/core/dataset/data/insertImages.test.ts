@@ -177,7 +177,12 @@ describe('POST /api/core/dataset/data/insertImages', () => {
     mockGetDatasetEmbeddingModel.mockReturnValue(vectorModelData);
     mockGetDatasetAgentModel.mockReturnValue(agentModelData);
     mockGetDatasetVlmModel.mockReturnValue(undefined);
-    mockGetTeamPlanStatus.mockResolvedValue({ standard: { maxUploadFileCount: 10 } });
+    mockGetTeamPlanStatus.mockResolvedValue({
+      standard: { maxUploadFileCount: 10 },
+      totalPoints: 100,
+      usedPoints: 50,
+      datasetMaxSize: null
+    });
     mockReadFile.mockResolvedValue(pngBuffer);
     mockGetFileS3Key.dataset.mockReturnValue({ fileKey: 'dataset/team/cat.png' });
     mockUploadImage2S3Bucket.mockResolvedValue('dataset/team/cat.png');
@@ -193,6 +198,7 @@ describe('POST /api/core/dataset/data/insertImages', () => {
       tmbId: 'tmb-id',
       datasetId,
       collectionId,
+      teamPoints: { totalPoints: 100, usedPoints: 50 },
       indexStatus: DatasetDataIndexStageEnum.index,
       vectorModelId: vectorModelData.modelId,
       agentModelId: agentModelData.modelId,

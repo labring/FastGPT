@@ -125,6 +125,7 @@ async function handler(req: ApiRequestProps): Promise<InsertImagesResponse> {
       tmbId,
       datasetId: String(dataset._id),
       collectionId,
+      teamPoints: { totalPoints: planStatus.totalPoints, usedPoints: planStatus.usedPoints },
       indexStatus: supportVlm
         ? DatasetDataIndexStageEnum.imageParse
         : DatasetDataIndexStageEnum.index,

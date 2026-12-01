@@ -122,20 +122,11 @@ it.skipIf(!redisUrl)(
 );
 
 it.skipIf(!redisUrl)(
-  'preserves the paused round, subscription and points cache when an append rolls back',
+  'preserves the paused round and points cache when an append rolls back',
   async () => {
     const redis = await openTrainingQueue(redisUrl);
     const cache = new TeamPointCache();
-    const { commercial } = getTestInstanceConfig();
-    const previousSubPlans = commercial.subPlans;
-    const balance = vi.mocked(checkTeamAIPoints);
     try {
-      const { checkTeamAIPoints: readBalance } = await vi.importActual<
-        typeof import('@fastgpt/service/support/permission/teamLimit')
-      >('@fastgpt/service/support/permission/teamLimit');
-      balance.mockImplementation(readBalance);
-      commercial.subPlans = { standard: {} };
-
       const { scope } = await createDatasetCollectionFixture();
       const { llm, embedding } = getModelTestDefaults();
       if (!llm || !embedding) throw new Error('Default test models are not initialized');
@@ -148,14 +139,15 @@ it.skipIf(!redisUrl)(
       ).lean();
       if (!paused?.training) throw new Error('Expected a paused round');
 
-      const subscription = { teamId: scope.teamId, type: SubTypeEnum.standard };
-      const expiredTime = subDays(new Date(), 1);
-      await MongoTeamSub.updateOne(subscription, { $set: { expiredTime, surplusPoints: 0 } });
       const cachedPoints = { totalPoints: 100, surplusPoints: 0 };
       await cache.set({ teamId: scope.teamId, ...cachedPoints });
       expect(await cache.get(scope.teamId)).toEqual(cachedPoints);
 
-      const appendInput = { ...input, data: [{ q: 'New chunk after balance refresh' }] };
+      const appendInput = {
+        ...input,
+        teamPoints: { totalPoints: 100, usedPoints: 0 },
+        data: [{ q: 'New chunk after balance refresh' }]
+      };
       const rollback = new Error('Append transaction interrupted');
       await expect(
         runInTransaction(
@@ -174,10 +166,6 @@ it.skipIf(!redisUrl)(
         paused.training
       );
       expect(await MongoDatasetData.countDocuments(scope)).toBe(1);
-      expect(await MongoTeamSub.findOne(subscription).lean()).toMatchObject({
-        expiredTime,
-        surplusPoints: 0
-      });
 
       expect(await appendDatasetIndexTraining(appendInput)).toMatchObject({ insertLen: 1 });
       expect(await cache.get(scope.teamId)).toBeUndefined();
@@ -185,10 +173,7 @@ it.skipIf(!redisUrl)(
         training: { status: 'active', usageId: paused.training.usageId }
       });
       expect(await MongoDatasetData.countDocuments(scope)).toBe(2);
-      expect(await MongoTeamSub.findOne(subscription).lean()).toMatchObject({ surplusPoints: 100 });
     } finally {
-      commercial.subPlans = previousSubPlans;
-      balance.mockReset();
       await redis.close();
     }
   }
@@ -318,8 +303,11 @@ it.skipIf(!redisUrl).each([
   async ({ entry, paid }) => {
     const redis = await openTrainingQueue(redisUrl);
     const balance = vi.mocked(checkTeamAIPoints);
+    const { commercial } = getTestInstanceConfig();
+    const previousSubPlans = commercial.subPlans;
     balance.mockReset();
     try {
+      commercial.subPlans = { standard: {} };
       const { root, dataset, scope } = await createDatasetCollectionFixture();
       const { llm, embedding } = getModelTestDefaults();
       if (!llm || !embedding) throw new Error('Default test models are not initialized');
@@ -352,8 +340,10 @@ it.skipIf(!redisUrl).each([
       ).lean();
       if (!paused?.training) throw new Error('Expected a paused round');
       const { usageId } = paused.training;
-      if (paid) balance.mockResolvedValue({ totalPoints: 100, usedPoints: 0 });
-      else balance.mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
+      await MongoTeamSub.updateOne(
+        { teamId: scope.teamId, type: SubTypeEnum.standard },
+        { $set: { surplusPoints: paid ? 100 : 0 } }
+      );
 
       const queue = datasetTrainingMQService.getQueue();
       const addBulk = queue.addBulk.bind(queue);
@@ -376,9 +366,7 @@ it.skipIf(!redisUrl).each([
 
       const round = (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training;
       expect(enqueue).toHaveBeenCalledTimes(1);
-      expect(balance).toHaveBeenCalledExactlyOnceWith(scope.teamId, {
-        tx: expect.objectContaining({ dialect: 'mongo' })
-      });
+      expect(balance).not.toHaveBeenCalled();
       expect(recordedState).toHaveBeenCalledExactlyOnceWith(round);
       expect(round).toMatchObject({ status: paid ? 'active' : 'paused_unpaid', usageId });
       expect(round?.pausedAt).toEqual(paid ? undefined : pausedAt);
@@ -440,6 +428,7 @@ it.skipIf(!redisUrl).each([
         }
       }
     } finally {
+      commercial.subPlans = previousSubPlans;
       balance.mockReset();
       await redis.close();
     }

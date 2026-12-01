@@ -520,7 +520,7 @@ describe('checkDatasetIndexLimit', () => {
     vi.clearAllMocks();
   });
 
-  it('当 standard 不存在时直接返回', async () => {
+  it('当 standard 不存在时直接返回积分余额', async () => {
     const mockPlanStatus = {
       standard: undefined,
       totalPoints: 1000,
@@ -535,7 +535,7 @@ describe('checkDatasetIndexLimit', () => {
         teamId: mockTeamId,
         insertLen: 100
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ totalPoints: 1000, usedPoints: 500 });
   });
 
   it('当数据集大小未超限时正常通过', async () => {
@@ -555,7 +555,7 @@ describe('checkDatasetIndexLimit', () => {
         teamId: mockTeamId,
         insertLen: 1000
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ totalPoints: 2000, usedPoints: 500 });
   });
 
   it('积分和知识库额度为 null 时不限制', async () => {
@@ -574,7 +574,7 @@ describe('checkDatasetIndexLimit', () => {
         teamId: mockTeamId,
         insertLen: 1000
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ totalPoints: null, usedPoints: null });
   });
 
   it('当数据集大小超限时抛出错误', async () => {
@@ -673,7 +673,7 @@ describe('checkDatasetIndexLimit', () => {
       checkDatasetIndexLimit({
         teamId: mockTeamId
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ totalPoints: 2000, usedPoints: 500 });
   });
 
   it('数据集大小检查优先于积分检查', async () => {

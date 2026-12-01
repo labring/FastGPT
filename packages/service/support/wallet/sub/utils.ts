@@ -15,8 +15,6 @@ import {
 } from '@fastgpt/global/support/wallet/sub/type';
 import dayjs from 'dayjs';
 import { type ClientSession } from '../../../common/mongo';
-import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
-import type { DbSession } from '@fastgpt/dal/db/types';
 import { addMonths, addDays } from 'date-fns';
 import { readFromSecondary } from '../../../common/mongo/utils';
 import { TeamPointCache, teamQpmCache } from '@fastgpt/dal/redis/caches';
@@ -133,15 +131,11 @@ export const initTeamFreePlan = async ({
           ?.totalPoints || 100
   );
 
-  const freePlan = await MongoTeamSub.findOne(
-    {
-      teamId,
-      type: SubTypeEnum.standard,
-      currentSubLevel: StandardSubLevelEnum.free
-    },
-    undefined,
-    { session }
-  );
+  const freePlan = await MongoTeamSub.findOne({
+    teamId,
+    type: SubTypeEnum.standard,
+    currentSubLevel: StandardSubLevelEnum.free
+  });
 
   // Get basic plan config for wecom mode
   const specialConfig: Record<string, any> | null = (() => {
@@ -264,19 +258,18 @@ export const getTeamStandPlan = async ({
   };
 };
 
-/** 读取团队套餐与余额，事务内的免费套餐续期随调用方一起提交。 */
-export const getTeamPlanStatus = async (
-  { teamId }: { teamId: string },
-  tx?: DbSession
-): Promise<TeamPlanStatusType> => {
+// 获取团队所有套餐内容
+export const getTeamPlanStatus = async ({
+  teamId
+}: {
+  teamId: string;
+}): Promise<TeamPlanStatusType> => {
   /** 配置里的套餐 */
   const standardPlans = getSystemInstanceConfig().commercial.subPlans?.standard;
 
   /* Get all plans and datasetSize */
-  const session = bridgeDbSessionToClientSession(tx);
   const plans = await MongoTeamSub.find({ teamId }, undefined, {
-    readPreference: 'primary',
-    session
+    readPreference: 'primary'
   }).lean();
 
   /* Get all standardPlans and active standardPlan */
@@ -298,8 +291,8 @@ export const getTeamPlanStatus = async (
     teamStandardPlans.length === 0
   ) {
     logger.info('Initializing free standard plan', { teamId });
-    await initTeamFreePlan({ teamId, session });
-    return getTeamPlanStatus({ teamId }, tx);
+    await initTeamFreePlan({ teamId });
+    return getTeamPlanStatus({ teamId });
   }
 
   const totalPoints = standardPlans
@@ -336,10 +329,8 @@ export const getTeamPlanStatus = async (
     ? getStandardPlanConfig(standardPlan.currentSubLevel)
     : undefined;
 
-  // 普通读取异步更新缓存，事务读取在提交后清理旧余额。
-  if (tx) {
-    tx.afterCommit(() => teamPointCache.clear(teamId));
-  } else if (totalPoints === null || surplusPoints === null) {
+  // Redis 只承担积分读取加速，刷新失败或变慢都不应阻塞套餐主流程。
+  if (totalPoints === null || surplusPoints === null) {
     void teamPointCache.clear(teamId);
   } else {
     void teamPointCache.set({ teamId, totalPoints, surplusPoints });

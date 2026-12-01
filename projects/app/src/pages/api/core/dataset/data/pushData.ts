@@ -84,7 +84,7 @@ async function handler(req: ApiRequestProps): Promise<PushDataResponseType> {
   });
 
   // auth dataset limit
-  await checkDatasetIndexLimit({
+  const teamPoints = await checkDatasetIndexLimit({
     teamId,
     insertLen: predictDataLimitLength(mode, data)
   });
@@ -112,6 +112,7 @@ async function handler(req: ApiRequestProps): Promise<PushDataResponseType> {
     tmbId,
     datasetId: String(collection.datasetId),
     collectionId,
+    teamPoints,
     data: normalized.data,
     ...(normalized.imageUploadKeys.length > 0 && { imageUploadKeys: normalized.imageUploadKeys }),
     billId,

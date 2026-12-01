@@ -17,6 +17,8 @@ import { ApiHttpError } from '../../../common/http/apiError';
 import { Types } from '../../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { isS3ObjectKey, removeS3TTL } from '../../../common/s3/utils';
+import { hasTeamAIPoints, type TeamAIPointBalance } from '../../../support/permission/teamLimit';
+import { teamPoint } from '../../../support/wallet/sub/utils';
 import {
   createTrainingUsage,
   createTrainingUsages
@@ -33,7 +35,7 @@ import { MongoDataset } from '../schema';
 import { getDatasetSynonymTransformContext } from '../synonym/entity';
 import { getDatasetTrainingResumeUpdate } from './mongo/progress';
 import { datasetQaTrainingService } from './qaService';
-import { canResumeUnpaidDatasetTraining, enqueueDatasetTrainingBatch } from './runtime';
+import { enqueueDatasetTrainingBatch } from './runtime';
 import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from './utils';
 
 /** 预落库一批分块，并在同一事务取消已引用图片的临时过期设置。 */
@@ -199,6 +201,7 @@ type DocumentTrainingAdmission = {
   vectorModelId: string;
   agentModelId?: string;
   vlmModelId?: string;
+  teamPoints?: TeamAIPointBalance;
 };
 
 /** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账互斥。 */
@@ -220,6 +223,7 @@ export const ensureDatasetCollectionTraining = async (
     vectorModelId,
     agentModelId,
     vlmModelId,
+    teamPoints,
     hasWork = true,
     parse = false
   } = input;
@@ -247,10 +251,9 @@ export const ensureDatasetCollectionTraining = async (
   const usageItems = { teamId, vectorModelId, agentModelId, vllmModelId: vlmModelId };
   // 关账和追加都写同一个集合文档，并发发生写冲突时由 MongoDB 事务重试。
   if (collection.training) {
-    // 追加与恢复一起提交，提交后的投递可直接领取本轮原有和新增的工作。
+    // 使用入口已读取的余额，恢复和追加一起提交。
     const resume =
-      collection.training.status === 'paused_unpaid' &&
-      (await canResumeUnpaidDatasetTraining({ teamId, tx }))
+      collection.training.status === 'paused_unpaid' && teamPoints && hasTeamAIPoints(teamPoints)
         ? getDatasetTrainingResumeUpdate()
         : undefined;
     await MongoDatasetCollection.updateOne(
@@ -263,6 +266,8 @@ export const ensureDatasetCollectionTraining = async (
       { session }
     );
     await ensureTrainingUsageItems({ ...usageItems, usageId: collection.training.usageId }, tx);
+    // Worker 投递前失效旧余额，重新领取时会读取最新余额。
+    if (resume) tx.afterCommit(() => teamPoint.clearTeamPointsCache(teamId));
     return;
   }
 
