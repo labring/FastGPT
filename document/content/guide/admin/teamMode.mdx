@@ -1,7 +1,9 @@
 ---
 title: 团队模式说明文档
-description: "配置 FastGPT 多团队协作模式，管理团队创建、成员邀请、角色权限划分与企业组织架构同步。"
+description: '了解 FastGPT 单团队、多团队与成员同步模式的行为差异，以及 V4.18.0+ 环境变量与 V4.17.x 及以下后台配置方式。'
 ---
+
+import { Alert } from '@/components/docs/Alert';
 
 ## 介绍
 
@@ -9,7 +11,7 @@ description: "配置 FastGPT 多团队协作模式，管理团队创建、成员
 
 1. 单团队模式（默认模式，全局只有一个团队）
 2. 多团队模式
-3. 成员同步模式（所有成员自外部同步，需已配置商业版 License 与 SSO 服务地址后才显示该选项）
+3. 成员同步模式（所有成员自外部同步，需商业版 License 具备 SSO 能力并已配置外部用户系统服务地址）
 
 <table className="table-hover table-striped-columns" style={{ textAlign: 'center' }}>
   <thead>
@@ -83,6 +85,39 @@ description: "配置 FastGPT 多团队协作模式，管理团队创建、成员
 
 ## 配置
 
-在 FastGPT 前台的 `管理员` -> `系统配置` -> `用户配置` 中，可以配置团队模式。
+<Alert context="info">
 
-![配置：界面示例](/imgs/optimized/teammode.png.webp)
+团队模式的配置方式自 **V4.18.0** 起发生调整：
+
+- **V4.18.0 及以上版本**：开源社区版固定为单团队模式；商业版改由 `fastgpt-pro` 容器环境变量 `TEAM_MODE` 控制，管理后台已移除该配置项，不再从数据库读取。
+- **V4.17.x 及以下版本**：在 FastGPT 管理后台的 **管理员 → 系统配置 → 用户配置** 页面配置，修改后保存即可生效。
+
+</Alert>
+
+### V4.18.0 及以上版本（环境变量配置）
+
+- **开源社区版**：未接入商业版（未配置 `PRO_URL`）时固定为单团队模式（`single`），不支持切换为多团队或成员同步模式。
+- **商业版（部署 `fastgpt-pro`）**：必须在 `fastgpt-pro` 服务的环境变量中显式设置 `TEAM_MODE`（必填），修改后**重启 `fastgpt-pro`** 生效：
+  - `TEAM_MODE=single`：单团队模式
+  - `TEAM_MODE=multi`：多团队模式
+  - `TEAM_MODE=sync`：成员同步模式（需商业版 License 具备 SSO 能力，且**必须**同时配置 `EXTERNAL_USER_SYSTEM_BASE_URL`；若配置为 `sync` 但缺失该地址，`fastgpt-pro` 启动时会报错，主服务在外部用户系统未接通时将按单团队模式降级处理）
+
+```yaml
+# fastgpt-pro 服务环境变量示例
+environment:
+  - TEAM_MODE=single # 可选：single | multi | sync，修改后需重启 fastgpt-pro
+  # 当 TEAM_MODE=sync 时必须同时配置：
+  # - EXTERNAL_USER_SYSTEM_BASE_URL=http://fastgpt-sso:3000
+```
+
+<Alert context="warning">
+
+从 **V4.17.x 及以下版本升级到 V4.18.0+** 时，原保存在数据库中的团队模式不再生效，管理后台也不再提供或接受团队模式修改。升级前曾使用多团队（`multi`）或同步模式（`sync`）的商业版部署，请在升级启动前务必在 `fastgpt-pro` 中配置对应的 `TEAM_MODE`。其余环境变量参见[环境变量说明（V4.18.0+）](/zh-CN/self-host/config/env4180)。
+
+</Alert>
+
+### V4.17.x 及以下版本（管理后台配置）
+
+在 **V4.17.x 及以下**旧版本中，使用 `root` 管理员登录 FastGPT 前台后，前往 **管理员 → 系统配置 → 用户配置** 的**团队模式设置**下拉框选择对应模式并保存即可（选择**同步模式**前需先激活包含 SSO 能力的商业版 License 并配置外部用户系统地址）。
+
+![V4.17.x 及以下旧版本管理后台团队模式配置示例](/imgs/optimized/teammode.png.webp)

@@ -107,9 +107,12 @@ env:
   登录与成员同步。
 </Alert>
 
-#### 2. 在 FastGPT 前台的 `管理员` -> `系统配置` -> `用户配置` 中配置按钮文字，图标等。
+#### 2. 在 FastGPT 管理后台配置登录按钮展示项
 
-在“自定义用户系统配置”区域可查看只读的 SSO 服务地址，并设置 **SSO 登录按钮标题**、**SSO 登录按钮图标** 与 **自动跳转** 开关。下方三张品牌图标可直接下载并上传作为登录按钮图标：
+- **V4.18.0 及以上版本**：前往 **管理员 → 系统配置 → 账号与登录** 的 **SSO 登录配置** 区域（需同时配置 `EXTERNAL_USER_SYSTEM_BASE_URL` 且商业版 License 具备 SSO 能力才会展示），设置 **SSO 登录按钮标题**、**SSO 登录按钮图标**、**自动跳转** 以及 **禁用 SSO 用户密码登录** 开关。外部用户系统地址仅通过环境变量控制，后台不再单独显示只读地址。
+- **V4.17.x 及以下版本**：前往 **管理员 → 系统配置 → 用户配置** 的「自定义用户系统配置」区域，可查看只读的 SSO 服务地址，并设置 **SSO 登录按钮标题**、**SSO 登录按钮图标** 与 **自动跳转** 开关。
+
+下方三张品牌图标可直接下载并上传作为登录按钮图标：
 
 <table className="table-hover table-striped-columns text-center">
   <thead>
@@ -130,9 +133,18 @@ env:
 
 #### 3. 开启成员同步（可选）
 
-如果需要同步外部系统的成员，请在 **管理员 → 系统配置 → 用户配置** 的 **团队模式设置** 下拉框中选择 **同步模式**（需已配置 `EXTERNAL_USER_SYSTEM_BASE_URL` 且商业版 License 具备 SSO 能力）。团队模式规则可参考：[团队模式说明文档](/zh-CN/guide/admin/teamMode)。
+<Alert context="info">
 
-![3. 开启成员同步（可选）：界面示例](/imgs/optimized/sso1.png.webp)
+成员同步模式依赖外部用户系统地址与商业版 SSO 授权，**V4.18.0 与旧版本的开启位置不同**：
+
+- **V4.18.0 及以上版本**：直接在 `fastgpt-pro` 容器环境变量中设置 `TEAM_MODE=sync`（必须同时配置 `EXTERNAL_USER_SYSTEM_BASE_URL` 且商业版 License 具备 SSO 能力），修改后**重启 `fastgpt-pro`** 生效；旧数据库中的团队模式设置不再生效。
+- **V4.17.x 及以下版本**：在 **管理员 → 系统配置 → 用户配置** 的 **团队模式设置** 下拉框中选择 **同步模式**。
+
+</Alert>
+
+团队模式规则与版本差异详见：[团队模式说明文档](/zh-CN/guide/admin/teamMode)。
+
+![V4.17.x 及以下旧版本在管理后台选择同步模式的界面示例](/imgs/optimized/sso1.png.webp)
 
 #### 4. 可选配置
 
@@ -500,9 +512,14 @@ env:
   - EXTERNAL_USER_SYSTEM_BASE_URL=http://fastgpt-sso:3000
   - EXTERNAL_USER_SYSTEM_AUTH_TOKEN=replace-with-a-sync-token
   - SYNC_MEMBER_CRON=0 0 * * *
+  # V4.18.0 及以上必填：设为 sync 开启成员同步，修改后需重启 fastgpt-pro
+  - TEAM_MODE=sync
 ```
 
-然后在 FastGPT 前台的 `管理员` -> `系统配置` -> `用户配置` 中将 **团队模式设置** 切换为 **同步模式**。`SYNC_MEMBER_CRON` 使用 UTC 时区；留空表示不执行定时同步。
+- **V4.18.0 及以上版本**：确保已在 `fastgpt-pro` 中设置 `TEAM_MODE=sync` 并重启 `fastgpt-pro` 生效；管理后台不再提供团队模式切换。
+- **V4.17.x 及以下版本**：除上述环境变量外，还需前往 FastGPT 前台的 **管理员 → 系统配置 → 用户配置**，将 **团队模式设置** 切换为 **同步模式**。
+
+`SYNC_MEMBER_CRON` 使用 UTC 时区；留空表示不执行定时同步。
 
 #### LDAP 连接配置
 
@@ -848,5 +865,5 @@ type UserListResponseListType = {
 
 ## 如何对接非标准系统
 
-1. 客户自己开发：按 FastGPT 提供的标准接口进行开发，并通过环境变量 `EXTERNAL_USER_SYSTEM_BASE_URL` 配置部署后的服务地址（`管理员` -> `系统配置` -> `用户配置` 中只读展示该服务地址）可以参考该模版库：[fastgpt-sso-template](https://github.com/labring/fastgpt-sso-template) 进行开发
+1. 客户自己开发：按 FastGPT 提供的标准接口进行开发，并通过 `fastgpt-pro` 环境变量 `EXTERNAL_USER_SYSTEM_BASE_URL` 配置部署后的服务地址（V4.18.0+ 需同时配置 `TEAM_MODE=sync` 并可在 **管理员 → 系统配置 → 账号与登录** 设置登录按钮样式；V4.17.x 及以下可在 **管理员 → 系统配置 → 用户配置** 只读查看服务地址并选择**同步模式**）。可以参考模版库：[fastgpt-sso-template](https://github.com/labring/fastgpt-sso-template) 进行开发。
 2. 由 fastgpt 团队定制开发：a. 提供系统的 SSO 文档、获取成员和组织的文档、以及外网测试地址。b. 在 fastgpt-sso-service 中，增加对应的 provider 和环境变量，并编写代码来对接。

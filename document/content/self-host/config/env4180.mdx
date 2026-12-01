@@ -1,6 +1,6 @@
 ---
 title: 环境变量说明（V4.18.0+）
-description: FastGPT V4.18.0 及后续版本的 App、Code Sandbox、Volume Manager 和 Agent Sandbox Proxy 环境变量说明
+description: FastGPT V4.18.0 及后续版本的 App、Pro、Code Sandbox、Volume Manager 和 Agent Sandbox Proxy 环境变量说明
 ---
 
 V4.18.0 起，环境变量已简化，业务配置集中到管理员页面维护。本页仅列出仍保留的环境变量。请在对应服务中设置，修改后重启该服务。
@@ -25,17 +25,22 @@ V4.18.0 起，环境变量已简化，业务配置集中到管理员页面维护
 
 ### 服务地址与集成
 
-| 变量                            | 默认值                  | 说明                                                                                     |
-| ------------------------------- | ----------------------- | ---------------------------------------------------------------------------------------- |
-| `PLUGIN_BASE_URL`               | `http://localhost:3004` | FastGPT Plugin 服务地址，运行时由环境变量提供；修改后需重启服务。                        |
-| `PLUGIN_TOKEN`                  | `token`                 | 调用 Plugin 服务使用的认证 Token，运行时由环境变量提供，需与插件服务 `AUTH_TOKEN` 一致。 |
-| `AIPROXY_API_ENDPOINT`          | 空                      | AI Proxy 服务根地址，例如 `http://aiproxy:3000`，不要附加 `/v1`。                        |
-| `AIPROXY_API_TOKEN`             | 空                      | AI Proxy 管理员 Token；使用代理时须与服务端配置一致且不能为空。                          |
-| `CRM_API_URL`                   | 空                      | 官网访客归因 CRM 的 API 基础地址（包含 `/api/v1`）；为空时不进行身份上报。               |
-| `CRM_API_KEY`                   | 空                      | CRM 管理 API Key，用于注册或登录成功后按 `visitor_id` 绑定 FastGPT 用户。                |
-| `SANGFOR_CHUNK_URL`             | 未设置                  | Sangfor 智能分块服务地址，用于智能分块请求。                                             |
-| `SANGFOR_CHUNK_KEY`             | 未设置                  | Sangfor 智能分块服务的 Bearer Token。                                                    |
-| `SANGFOR_CHUNK_TIMEOUT_MINUTES` | `60`                    | 智能分块服务超时时间，单位分钟。                                                         |
+| 变量                            | 默认值                              | 说明                                                                                     |
+| ------------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------- |
+| `PLUGIN_BASE_URL`               | `http://localhost:3004`             | FastGPT Plugin 服务地址，运行时由环境变量提供；修改后需重启服务。                        |
+| `PLUGIN_TOKEN`                  | `token`                             | 调用 Plugin 服务使用的认证 Token，运行时由环境变量提供，需与插件服务 `AUTH_TOKEN` 一致。 |
+| `MARKETPLACE_URL`               | `https://v3.marketplace.fastgpt.cn` | 插件与模板市场服务地址；通常无需填写，默认值随 FastGPT 代码更新。                        |
+| `FEISHU_BASE_URL`               | `https://open.feishu.cn`            | 飞书开放平台基础地址，私有化部署可覆盖，默认使用官方地址。                               |
+| `DINGTALK_BASE_URL`             | `https://api.dingtalk.com`          | 钉钉 API 基础地址，默认使用官方地址。                                                    |
+| `DINGTALK_OAPI_BASE_URL`        | `https://oapi.dingtalk.com`         | 钉钉 OAPI 基础地址，默认使用官方地址。                                                   |
+| `YUQUE_DATASET_BASE_URL`        | `https://www.yuque.com`             | 语雀数据源基础地址，默认使用官方地址。                                                   |
+| `AIPROXY_API_ENDPOINT`          | 空                                  | AI Proxy 服务根地址，例如 `http://aiproxy:3000`，不要附加 `/v1`。                        |
+| `AIPROXY_API_TOKEN`             | 空                                  | AI Proxy 管理员 Token；使用代理时须与服务端配置一致且不能为空。                          |
+| `CRM_API_URL`                   | 空                                  | 官网访客归因 CRM 的 API 基础地址（包含 `/api/v1`）；为空时不进行身份上报。               |
+| `CRM_API_KEY`                   | 空                                  | CRM 管理 API Key，用于注册或登录成功后按 `visitor_id` 绑定 FastGPT 用户。                |
+| `SANGFOR_CHUNK_URL`             | 未设置                              | Sangfor 智能分块服务地址，用于智能分块请求。                                             |
+| `SANGFOR_CHUNK_KEY`             | 未设置                              | Sangfor 智能分块服务的 Bearer Token。                                                    |
+| `SANGFOR_CHUNK_TIMEOUT_MINUTES` | `60`                                | 智能分块服务超时时间，单位分钟。                                                         |
 
 ### Agent Sandbox
 
@@ -45,19 +50,21 @@ V4.18.0 起，环境变量已简化，业务配置集中到管理员页面维护
 
 ### 数据库、缓存与向量库
 
-| 变量                         | 默认值                                      | 说明                                                                                                                                                              |
-| ---------------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `REDIS_URL`                  | `redis://default:mypassword@localhost:6379` | Redis 连接地址。                                                                                                                                                  |
-| `MONGODB_URI`                | 本地 MongoDB 示例地址                       | 主业务 MongoDB 连接地址。                                                                                                                                         |
-| `MONGODB_LOG_URI`            | 同 `MONGODB_URI` 示例地址                   | 日志 MongoDB 连接地址；不配置时可复用主库。                                                                                                                       |
-| `VECTOR_VQ_LEVEL`            | `32`                                        | 向量量化等级；不同向量库支持范围不同。                                                                                                                            |
-| `PG_URL`                     | 空                                          | PostgreSQL/pgvector 向量库连接地址。                                                                                                                              |
-| `OCEANBASE_URL`              | 空                                          | OceanBase 向量库连接地址。                                                                                                                                        |
-| `SEEKDB_URL`                 | 空                                          | SeekDB 向量库连接地址。                                                                                                                                           |
-| `MILVUS_ADDRESS`             | 空                                          | Milvus/Zilliz 连接地址。                                                                                                                                          |
-| `MILVUS_TOKEN`               | 空                                          | Milvus/Zilliz 访问 Token。                                                                                                                                        |
-| `MILVUS_LANGUAGE_IDENTIFIER` | `lingua`                                    | Milvus BM25 全文检索的语言识别引擎：`lingua`（默认）\| `whatlang`。当向量库为 Milvus 时全文检索走 BM25（`modeldata_v2` 单表）；其他向量库全文走 MongoDB `$text`。 |
-| `OPENGAUSS_URL`              | 空                                          | openGauss 向量库连接地址。                                                                                                                                        |
+| 变量                         | 默认值                                      | 说明                                                                                                                                                                          |
+| ---------------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `REDIS_URL`                  | `redis://default:mypassword@localhost:6379` | Redis 连接地址。                                                                                                                                                              |
+| `MONGODB_URI`                | 本地 MongoDB 示例地址                       | 主业务 MongoDB 连接地址。                                                                                                                                                     |
+| `MONGODB_LOG_URI`            | 同 `MONGODB_URI` 示例地址                   | 日志 MongoDB 连接地址；不配置时可复用主库。                                                                                                                                   |
+| `MONGO_DEPRECATE_INDEX`      | `true`                                      | **V4.18.0+ 新增**：是否在废弃 MongoDB 索引清理迁移任务中删除已声明废弃的旧索引；设为 `false` 或 `0` 时仅检查并记录，不实际删除。                                              |
+| `SEARCH_MONGO_URL`           | 未设置                                      | **V4.18.0+ 新增**：独立 MongoDB 8.3+ 向量检索库连接地址（需启用 `mongot`），默认库名 `fastgpt_search`；仅适用于新建存储（不含存量迁移），配置后优先启用且不复用业务主库连接。 |
+| `VECTOR_VQ_LEVEL`            | `32`                                        | 向量量化等级；不同向量库支持范围不同。                                                                                                                                        |
+| `PG_URL`                     | 空                                          | PostgreSQL/pgvector 向量库连接地址。                                                                                                                                          |
+| `OCEANBASE_URL`              | 空                                          | OceanBase 向量库连接地址。                                                                                                                                                    |
+| `SEEKDB_URL`                 | 空                                          | SeekDB 向量库连接地址。                                                                                                                                                       |
+| `MILVUS_ADDRESS`             | 空                                          | Milvus/Zilliz 连接地址。                                                                                                                                                      |
+| `MILVUS_TOKEN`               | 空                                          | Milvus/Zilliz 访问 Token。                                                                                                                                                    |
+| `MILVUS_LANGUAGE_IDENTIFIER` | `lingua`                                    | Milvus BM25 全文检索的语言识别引擎：`lingua`（默认）\| `whatlang`。当向量库为 Milvus 时全文检索走 BM25（`modeldata_v2` 单表）；其他向量库全文走 MongoDB `$text`。             |
+| `OPENGAUSS_URL`              | 空                                          | openGauss 向量库连接地址。                                                                                                                                                    |
 
 ### 对象存储
 
@@ -114,9 +121,10 @@ V4.18.0 起，环境变量已简化，业务配置集中到管理员页面维护
 
 ### 运行时
 
-| 变量   | 默认值 | 说明                                       |
-| ------ | ------ | ------------------------------------------ |
-| `PORT` | `3000` | Next.js 服务监听端口，也用于本地地址识别。 |
+| 变量                   | 默认值 | 说明                                                            |
+| ---------------------- | ------ | --------------------------------------------------------------- |
+| `PORT`                 | `3000` | Next.js 服务监听端口，也用于本地地址识别。                      |
+| `NEXT_PUBLIC_BASE_URL` | 空     | Next.js 子路径部署前缀（例如 `/fastgpt`），需在构建镜像时确定。 |
 
 ### 安全配置
 
@@ -142,16 +150,46 @@ V4.18.0 起，环境变量已简化，业务配置集中到管理员页面维护
 | `SYSTEM_MIGRATION_DELAY_SECONDS`         | `0`     | 延迟型系统升级任务的等待时间，单位秒；`0` 为不延迟。                                                                                                                |
 | `AUXILIARY_GENERATION_SHOW_RUN_DETAIL`   | `false` | 是否展示 Skill、Agent 和工作流辅助生成的运行详情。                                                                                                                  |
 | `DATASET_SYNONYM_ENABLED`                | `false` | 是否启用知识库同义词检索能力。                                                                                                                                      |
+| `DISABLE_APIDATASET_SUPER_ADMIN`         | `false` | **V4.18.0+ 新增**：是否要求 `root` 与团队 Owner 在 API 文件库管理侧同样遵守文件级 ACL（不影响普通知识库与检索）。                                                   |
 
 ## App 环境变量
 
-| 变量                       | 默认值  | 说明                                                                                                              |
-| -------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
-| `CHINESE_IP_REDIRECT_URL`  | 未设置  | 中国大陆 IP 的跳转提示目标地址，用户点击后跳转；留空不显示提示。                                                  |
-| `SHOW_GIT`                 | `false` | 仅在 App 配置。配置 `PRO_URL` 即按此开关展示 Git 信息，与 License 是否激活无关；开源版忽略此变量，固定展示。      |
-| `SHOW_OUTLINK_BRAND`       | `false` | 仅在 App 配置。配置 `PRO_URL` 即按此开关展示免登录品牌标识，与 License 是否激活无关；开源版忽略此变量，固定开启。 |
-| `DISABLE_MARKETPLACE`      | `false` | 是否隐藏插件市场安装入口；设为 `true` 时仅保留本地文件安装。                                                      |
-| `ENABLE_SAAS_ADMIN_CONFIG` | `false` | 是否展示管理员页面中的 SaaS 专用配置项；仅在 App 设置。                                                           |
+| 变量                          | 默认值  | 说明                                                                                                              |
+| ----------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `CHINESE_IP_REDIRECT_URL`     | 未设置  | 中国大陆 IP 的跳转提示目标地址，用户点击后跳转；留空不显示提示。                                                  |
+| `SHOW_GIT`                    | `false` | 仅在 App 配置。配置 `PRO_URL` 即按此开关展示 Git 信息，与 License 是否激活无关；开源版忽略此变量，固定展示。      |
+| `SHOW_OUTLINK_BRAND`          | `false` | 仅在 App 配置。配置 `PRO_URL` 即按此开关展示免登录品牌标识，与 License 是否激活无关；开源版忽略此变量，固定开启。 |
+| `WECOM_LOGIN_AUTO_REDIRECT`   | `false` | 是否允许在企业微信内置浏览器打开登录页时自动跳转企微 OAuth 登录。                                                 |
+| `DISABLE_MARKETPLACE`         | `false` | 是否隐藏插件市场安装入口；设为 `true` 时仅保留本地文件安装。                                                      |
+| `ENABLE_SAAS_ADMIN_CONFIG`    | `false` | 是否展示管理员页面中的 SaaS 专用配置项；仅在 App 设置。                                                           |
+| `ENABLE_SANGFOR_ADMIN_CONFIG` | `false` | 是否展示管理员页面中的深信服专用配置项；默认隐藏。                                                                |
+
+## Pro 环境变量
+
+以下核心配置仅由商业版 `fastgpt-pro` 服务读取，修改后需重启 `fastgpt-pro` 生效；同时 Pro 也会复用上方 **App / Pro 共用环境变量** 与 `PRO_TOKEN`。
+
+| 变量                                  | 默认值                 | 说明                                                                                                                                                                                              |
+| ------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TEAM_MODE`                           | 无，**必填**           | **V4.18.0+ 新增**：商业版团队模式，可选 `single`（单团队）、`multi`（多团队）或 `sync`（外部账号同步）。V4.18.0 起不再通过管理后台或数据库配置；详见[团队模式说明](/zh-CN/guide/admin/teamMode)。 |
+| `EXTERNAL_USER_SYSTEM_BASE_URL`       | 未设置                 | 外部用户系统（SSO 与成员同步）API 地址；当 `TEAM_MODE=sync` 时**必须配置**，缺失时 `fastgpt-pro` 启动报错；详见 [SSO 与外部成员同步](/zh-CN/guide/admin/sso)。                                    |
+| `EXTERNAL_USER_SYSTEM_AUTH_TOKEN`     | 未设置                 | 外部用户系统 API 鉴权 Token。                                                                                                                                                                     |
+| `SYNC_MEMBER_CRON`                    | 未设置                 | 外部成员与组织自动同步 Cron 表达式（UTC 时区）；仅 `TEAM_MODE=sync` 时执行，留空则不自动同步。                                                                                                    |
+| `TRANSFER_RESOURCE_ON_MEMBER_LEAVE`   | `true`                 | 外部成员同步检测到成员离职时，是否将其名下资源转移给 `root`。                                                                                                                                     |
+| `LOGIN_2FA_ENABLED`                   | `false`                | 是否启用密码登录后的邮箱或短信二次验证；仅在 Pro 配置并下发给 FastGPT 主服务。                                                                                                                    |
+| `MAX_CRAWL_PAGE`                      | `2000`                 | 单个知识库网站同步默认最大抓取页面数。                                                                                                                                                            |
+| `CRAWL_MAX_HTML_SIZE`                 | `10`                   | 网页爬虫单页 HTML 最大估算大小，单位 MB。                                                                                                                                                         |
+| `CRAWL_EXCLUDE_LIST`                  | 未设置                 | 网页爬虫排除域名或路径规则列表，多个域名使用英文逗号分隔。                                                                                                                                        |
+| `SMS_PROXY`                           | 未设置                 | 短信发送代理服务地址。                                                                                                                                                                            |
+| `SHOW_WECOM_CONFIG`                   | `false`                | 是否在前端展示企业微信相关配置入口。                                                                                                                                                              |
+| `CLEAR_FREE_ACCOUNT`                  | `false`                | 是否启用免费账号资源清理任务。                                                                                                                                                                    |
+| `WORKORDER_BASE_URL`                  | 未设置                 | 工单系统访问地址；配置后前端展示工单入口。                                                                                                                                                        |
+| `WORKORDER_JWT_SECRET`                | 未设置                 | 工单系统跳转 JWT 签名密钥。                                                                                                                                                                       |
+| `INVOICE_FEISHU_WEBHOOK_URL`          | 未设置                 | 开票申请飞书 Webhook 通知地址。                                                                                                                                                                   |
+| `INVOICE_FEISHU_WEBHOOK_CALLBACK_URL` | 未设置                 | 开票申请飞书 Webhook 按钮回调地址。                                                                                                                                                               |
+| `WECHAT_AUTH_TOKEN`                   | `THEAIDATASETPLATFORM` | 微信公众号回调签名 Token。                                                                                                                                                                        |
+| `BATCH_UPDATE_TIME`                   | `3000`                 | 团队余额批量更新间隔，单位毫秒。                                                                                                                                                                  |
+| `LICENSE_PUBLIC_KEY`                  | 未设置                 | License 验签公钥文本（可选，用于覆盖镜像内置 `data/public_key.pem`）。                                                                                                                            |
+| `LICENSE_PUBLIC_KEY_PATH`             | 未设置                 | License 验签公钥文件路径（可选，用于覆盖镜像内置公钥）。                                                                                                                                          |
 
 ## Code Sandbox 环境变量
 
