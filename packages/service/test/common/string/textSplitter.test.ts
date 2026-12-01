@@ -1500,6 +1500,12 @@ it('Test splitText2Chunks - token mode counts headings toward budget for code, p
     });
 
     expect(chunks.length).toBeGreaterThan(1);
+    if (body === code40) {
+      // 标题尾随换行计入预算后，不会每片超 1 token 产生大量 1-token 碎渣分块。
+      chunks.slice(0, -1).forEach((chunk) => {
+        expect(countPromptTokensInWorker(chunk)).toBeGreaterThan(64);
+      });
+    }
     chunks.forEach((chunk) => {
       expect(chunk.startsWith(heading)).toBe(true);
       expect(countPromptTokensInWorker(chunk)).toBeLessThanOrEqual(128);
