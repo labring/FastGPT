@@ -16,30 +16,19 @@ import {
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
-  AppRecordDomainReadSchema,
   DEFAULT_RECENT_APP_RECORD_LIMIT,
   MAX_RECENT_APP_RECORD_LIMIT,
   RecentAppRecordReadSchema,
   UpsertAppRecordWriteSchema,
-  type AppRecordDomainDTO,
   type AppRecordRepository,
   type RecentAppRecordDTO,
   type UpsertAppRecordWriteInput
 } from '../repo.type';
 import { appRecordMongoCollection, type AppRecordMongoDoc } from './schema';
 
-const APP_RECORD_PROJECTION = {
-  _id: 1,
-  tmbId: 1,
-  teamId: 1,
-  appId: 1,
-  lastUsedTime: 1
-} as const;
-
 const RECENT_APP_RECORD_PROJECTION = {
-  _id: 1,
-  appId: 1,
-  lastUsedTime: 1
+  _id: 0,
+  appId: 1
 } as const;
 
 /** 区分业务复合唯一键 `(tmbId, appId)` 并发竞争与主键 `_id_` 冲突，避免将重复 `_id` 误判为可重试冲突。 */
@@ -48,13 +37,13 @@ const isAppRecordUniqueConflict = (error: unknown): boolean =>
 
 /** AppRecord 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoAppRecordRepository
-  extends MongoRepositoryBase<AppRecordMongoDoc, typeof AppRecordDomainReadSchema>
+  extends MongoRepositoryBase<AppRecordMongoDoc, typeof RecentAppRecordReadSchema>
   implements AppRecordRepository
 {
   constructor(runtime?: DbRuntime) {
     super({
       collection: appRecordMongoCollection,
-      readSchema: AppRecordDomainReadSchema,
+      readSchema: RecentAppRecordReadSchema,
       runtime
     });
   }
@@ -65,7 +54,7 @@ export class MongoAppRecordRepository
   }: {
     data: UpsertAppRecordWriteInput;
     tx?: DbSession;
-  }): Promise<AppRecordDomainDTO> {
+  }): Promise<void> {
     const session = unwrapMongoSession(tx, this.datasource);
     const txOpts = session !== undefined ? { session } : {};
     const inActiveTransaction = session?.inTransaction() === true;
@@ -73,35 +62,30 @@ export class MongoAppRecordRepository
     const lastUsedTime = parsed.lastUsedTime ?? new Date();
 
     const executeUpsert = () =>
-      this.model
-        .findOneAndUpdate(
-          {
+      this.model.updateOne(
+        {
+          tmbId: this.oid(parsed.tmbId),
+          appId: this.oid(parsed.appId)
+        },
+        {
+          $set: {
+            teamId: this.oid(parsed.teamId),
+            lastUsedTime
+          },
+          $setOnInsert: {
+            _id: this.oid(createEntityId()),
             tmbId: this.oid(parsed.tmbId),
             appId: this.oid(parsed.appId)
-          },
-          {
-            $set: {
-              teamId: this.oid(parsed.teamId),
-              lastUsedTime
-            },
-            $setOnInsert: {
-              _id: this.oid(createEntityId()),
-              tmbId: this.oid(parsed.tmbId),
-              appId: this.oid(parsed.appId)
-            }
-          },
-          {
-            ...txOpts,
-            upsert: true,
-            returnDocument: 'after',
-            projection: APP_RECORD_PROJECTION
           }
-        )
-        .lean();
+        },
+        {
+          ...txOpts,
+          upsert: true
+        }
+      );
 
     try {
-      const doc = await executeUpsert();
-      return this.parseRow(doc);
+      await executeUpsert();
     } catch (error) {
       if (!isDbUniqueConflictError(error)) {
         throw error;
@@ -127,8 +111,7 @@ export class MongoAppRecordRepository
 
       // 非活跃事务（含普通 ClientSession）下并发首次 upsert 同 (tmbId, appId) 命中 E11000 时重试一次落到既有行更新。
       try {
-        const retriedDoc = await executeUpsert();
-        return this.parseRow(retriedDoc);
+        await executeUpsert();
       } catch (retryError) {
         if (isAppRecordUniqueConflict(retryError)) {
           throw new DbTransactionConflictError(

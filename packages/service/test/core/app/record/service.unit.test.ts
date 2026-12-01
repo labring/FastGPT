@@ -4,7 +4,6 @@ import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import {
   UpsertAppRecordWriteSchema,
-  type AppRecordDomainDTO,
   type AppRecordRepository,
   type RecentAppRecordDTO
 } from '@fastgpt/dal/db/repos/appRecord/repo.type';
@@ -18,18 +17,9 @@ const createTestDbSession = () =>
   }).session;
 
 const createMockRepo = () => {
-  const upsertUsage = vi.fn<AppRecordRepository['upsertUsage']>(
-    async ({ data }): Promise<AppRecordDomainDTO> => {
-      const parsed = UpsertAppRecordWriteSchema.parse(data);
-      return {
-        _id: createEntityId(),
-        tmbId: parsed.tmbId,
-        teamId: parsed.teamId,
-        appId: parsed.appId,
-        lastUsedTime: parsed.lastUsedTime ?? new Date()
-      };
-    }
-  );
+  const upsertUsage = vi.fn<AppRecordRepository['upsertUsage']>(async ({ data }) => {
+    UpsertAppRecordWriteSchema.parse(data);
+  });
   const findRecentByMember = vi.fn<AppRecordRepository['findRecentByMember']>(async () => []);
   const deleteByMemberAndApp = vi.fn<AppRecordRepository['deleteByMemberAndApp']>(async () => 0);
   const deleteByTeamAndAppIds = vi.fn<AppRecordRepository['deleteByTeamAndAppIds']>(async () => 0);
@@ -142,13 +132,7 @@ describe('AppRecordService (DI unit tests)', () => {
     const logger = createMockLogger();
     const fakeTx = createTestDbSession();
     const tmbId = createEntityId();
-    const sampleRows: RecentAppRecordDTO[] = [
-      {
-        _id: createEntityId(),
-        appId: createEntityId(),
-        lastUsedTime: new Date('2026-12-01T09:00:00.000Z')
-      }
-    ];
+    const sampleRows: RecentAppRecordDTO[] = [{ appId: createEntityId() }];
     mocks.findRecentByMember.mockResolvedValueOnce(sampleRows);
 
     const service = new AppRecordService({

@@ -7,7 +7,7 @@ export type AppRecordMongoDoc = {
   tmbId: unknown;
   teamId: unknown;
   appId: unknown;
-  lastUsedTime: Date;
+  lastUsedTime?: Date | null;
 };
 
 const AppRecordMongoSchema = new Schema(

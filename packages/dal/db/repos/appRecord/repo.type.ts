@@ -8,21 +8,9 @@ export const DEFAULT_RECENT_APP_RECORD_LIMIT = 20;
 /** 最近使用应用查询单次允许的最大条数上限。 */
 export const MAX_RECENT_APP_RECORD_LIMIT = 100;
 
-/** AppRecord 读路径归一化基准 Schema。 */
-export const AppRecordDomainReadSchema = z.object({
-  _id: EntityIdSchema,
-  tmbId: EntityIdSchema,
-  teamId: EntityIdSchema,
-  appId: EntityIdSchema,
-  lastUsedTime: PersistedDateSchema
-});
-export type AppRecordDomainDTO = z.infer<typeof AppRecordDomainReadSchema>;
-
-/** 最近使用应用列表窄读契约（仅投影列表排序与回表所需字段）。 */
-export const RecentAppRecordReadSchema = AppRecordDomainReadSchema.pick({
-  _id: true,
-  appId: true,
-  lastUsedTime: true
+/** 最近使用应用列表窄读契约（数据库侧按 `lastUsedTime` 倒序排列，仅投影并校验调用方消费的 `appId`）。 */
+export const RecentAppRecordReadSchema = z.object({
+  appId: EntityIdSchema
 });
 export type RecentAppRecordDTO = z.infer<typeof RecentAppRecordReadSchema>;
 
@@ -36,10 +24,7 @@ export const UpsertAppRecordWriteSchema = z.object({
 export type UpsertAppRecordWriteInput = z.input<typeof UpsertAppRecordWriteSchema>;
 
 export type AppRecordRepository = {
-  upsertUsage: (params: {
-    data: UpsertAppRecordWriteInput;
-    tx?: DbSession;
-  }) => Promise<AppRecordDomainDTO>;
+  upsertUsage: (params: { data: UpsertAppRecordWriteInput; tx?: DbSession }) => Promise<void>;
   findRecentByMember: (params: {
     tmbId: string;
     limit?: number;

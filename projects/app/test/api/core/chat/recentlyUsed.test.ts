@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Types } from 'mongoose';
 import initHandler from '@/pages/api/core/chat/init';
 import recentlyUsedHandler from '@/pages/api/core/chat/recentlyUsed';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -99,5 +100,41 @@ describe('recentlyUsed chat apps API', () => {
     expect(
       afterInitCleanup.data.some((item: { appId: string }) => item.appId === String(lostPerApp._id))
     ).toBe(false);
+  });
+
+  it('keeps legacy app_records with null lastUsedTime in recentlyUsed response', async () => {
+    const legacyUser = await getUser('recent-legacy-null-user');
+    const datedApp = await MongoApp.create({
+      name: 'Dated Recent App',
+      teamId: legacyUser.teamId,
+      tmbId: legacyUser.tmbId,
+      type: AppTypeEnum.simple
+    });
+    const nullTimeApp = await MongoApp.create({
+      name: 'Legacy Null Time App',
+      teamId: legacyUser.teamId,
+      tmbId: legacyUser.tmbId,
+      type: AppTypeEnum.simple
+    });
+
+    await new AppRecordService({ now: () => new Date('2026-12-01T10:00:00.000Z') }).recordUsage({
+      appId: String(datedApp._id),
+      tmbId: legacyUser.tmbId,
+      teamId: legacyUser.teamId
+    });
+    await MongoApp.db.collection('app_records').insertOne({
+      _id: new Types.ObjectId(),
+      tmbId: new Types.ObjectId(legacyUser.tmbId),
+      teamId: new Types.ObjectId(legacyUser.teamId),
+      appId: nullTimeApp._id,
+      lastUsedTime: null
+    });
+
+    const res = await Call(recentlyUsedHandler, { auth: legacyUser });
+    expect(res.code).toBe(200);
+    expect(res.data.map((item: { appId: string }) => item.appId)).toEqual([
+      String(datedApp._id),
+      String(nullTimeApp._id)
+    ]);
   });
 });
