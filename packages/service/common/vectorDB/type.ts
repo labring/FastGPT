@@ -21,7 +21,7 @@ export const InsertVectorControllerPropsSchema = z.object({
   datasetId: z.string(),
   collectionId: z.string(),
   vectors: z.array(z.array(z.number())),
-  // 全文原文与 vectors 一一对应；Milvus 写入 text 字段，SQL provider 写库前经外置分析器转成 fulltext_tokens 词串。
+  // 全文原文与 vectors 一一对应；Milvus 写入 text 字段，SQL provider 写库前经外置分析器切词后写入全文列。
   texts: z.array(z.string()).optional()
 });
 export type InsertVectorControllerPropsType = z.infer<typeof InsertVectorControllerPropsSchema>;
@@ -178,7 +178,7 @@ export type FullTextWriteProps = {
 
 /**
  * 全文检索统一接口。
- * 兼容窗口内 SQL 向量库除在向量行同写 fulltext_tokens 外，继续同步维护旧 Mongo dataset_data_texts，
+ * 兼容窗口内 SQL 向量库除在向量行同写原生全文列外，继续同步维护旧 Mongo dataset_data_texts，
  * 且仅在当前物理 SQL 目标通过全量回填与验收后切换 search 读取；Milvus 实现写/删为空操作。
  */
 export interface FullTextStore {

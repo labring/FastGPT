@@ -10,10 +10,10 @@
 ```text
 Mongo dataset_datas._id             = 业务块 ID
 Mongo dataset_datas.indexes[].dataId = modeldata.id
-index.text → 对应历史同义词处理 → 统一分析器 → modeldata.fulltext_tokens
+index.text → 对应历史同义词处理 → 统一分析器 → PG(fulltext_tsv, fulltext_len) / 其他 SQL(fulltext_tokens)
 ```
 
-`fulltext_tokens IS NULL` 表示未回填；图片向量的全文词串为空串。检索库不额外保存业务原文。
+全文列为 `NULL` 表示未回填；图片向量的全文为空（PG 为空 `tsvector` 且 `fulltext_len=0`，其余为空串）。检索库不额外保存业务原文。
 
 新写入通过向量通道将向量和词串同行提交，随后在 Mongo 事务中写主数据及兼容全文；两个数据库之间没有分布式事务。原生全文查询结果须按 Mongo 当前有效引用核对，孤儿及已替换的旧向量不能成为有效业务命中。
 
@@ -54,18 +54,16 @@ SQL 的 `fastgpt_fulltext_metadata` 保存目标和版本。Runner 保存迁移�
 
 | Provider | 当前代码门槛 | 全文实现及检查 |
 | --- | --- | --- |
-| PG | 已安装并预加载与 PostgreSQL 兼容的 `pg_search` | 0.25.0 前使用 `bm25`，此后使用 `paradedb`；0.26.0 前显式指定 `key_field=id`。词串用 `pdb.whitespace`，归属字段用 `pdb.literal`。 |
+| PG | 内置 `btree_gin` 扩展（无需三方全文插件） | 仅新增 `fulltext_tsv`（`simple` 倒排向量）与 `fulltext_len`（有效词数）两列，不冗余存储原词串、无触发器；在线构建联合索引 `USING gin (team_id, dataset_id, fulltext_tsv)`；检索采用外置 jieba 词频 + `pg_stats` 混合 IDF 与两阶段精确 SQL BM25（`ts_rank_cd * 10` 提取词频，先高 IDF 双词 AND 门控，不足 `limit` 回退核心词 OR 门控）。 |
 | OceanBase | 至少 4.3.5.1，MySQL 模式 | FULLTEXT SPACE，`min_token_size=1`；核对索引列、可见性、解析器与属性。 |
 | SeekDB | 至少 1.0.1 | 与 OceanBase 共用 FULLTEXT 适配，独立解析产品版本。 |
 | OpenGauss | 7.0.x，至少 RC2，并具备 DataVec BM25 | 普通 astore 表、nullable TEXT、BM25 索引及对应执行计划。 |
 
 这些版本是当前适配范围，不表示厂商首次支持全文的版本，也不承诺所有更高版本均已验证。必要的产品/扩展约束保留，兼容开关不参与能力检查。
 
-启动先准备基础表、词串列及必要的向量侧索引。PG 只在管理员运行手动任务后构建全文索引，已存在的词串列通过目录查询确认，只有缺列才短暂获取表排他锁。列 DDL 提交后，`pg_search` 0.26.0 及以上使用 `CREATE INDEX CONCURRENTLY`。旧版扩展在构建期间使用普通 `CREATE INDEX`，由 PG 表锁阻塞写入，读取继续。索引建完后，回填与验收阶段都允许写入。建索引遇到长事务等待超时后可重试，仅对同表、同名、定义匹配的无效索引重建。扩展原地升级后会复用仍受支持的历史有效索引，并继续校验索引列、分词及固定查询结果。
+启动先准备基础表、全文列及必要的向量侧索引，随后 PG、OceanBase、SeekDB、openGauss 和 MongoDB 均在后台异步准备全文索引，不阻塞应用启动。PG 仅缺列时才短暂获取表锁（普通可空列加列仅改元数据、不触发全表重写），列 DDL 提交后始终使用 `CREATE INDEX CONCURRENTLY` 构建 GIN 联合索引并调高 `fulltext_tsv` 统计槽位（`STATISTICS 1000`），建索引、回填与验收阶段都允许线上读写。手动迁移的 `prepare` 阶段复查扩展、列、索引与元数据并兜底重建同表同名且定义匹配的无效索引（遇到长事务等待超时后可重试），再执行存量回填与验收；管理员确认 Runner 成功后再切读。
 
-MongoDB 及其他已适配的 SQL 向量库异步准备全文索引，应用启动可以继续。共享的 prepare Promise 合并本进程内对同一 provider 的并发准备。管理员确认 Runner 成功后再切读。
-
-仓库现有公开 PG 镜像未预装 pg_search，openGauss 示例仍为 RC1。使用这些组合时，升级前设置兼容变量可保留 Mongo 全文。切换 SQL 原生全文前需先准备上述数据库版本及扩展。
+PG 使用 PostgreSQL 标准内置扩展 `btree_gin` 与原生 GIN 索引，支持流复制高可用且无需安装三方插件；openGauss 示例仍为 RC1。使用缺少原生全文能力的镜像时，升级前设置兼容变量可保留 Mongo 全文，待数据库满足要求后再切换。
 
 ### MongoDB 向量库
 
@@ -139,7 +137,7 @@ validation：完整重验当前有效引用 → 核对能力和目标版本 → 
 - checkpoint 提交前退出、取消、lease 失效、意外数据库错误、恢复验收重扫及条件补 NULL。
 - 目标或规则与断点不匹配时拒绝续跑。
 - 迁移暂停期间读 Mongo 与双写，固定查询失败让任务失败。成功后仍保持兼容，移除变量后直接读写 SQL 全文。
-- PG 在线建索引期间仍可读写，取消后恢复无效索引，节点启动不触发建索引。
+- PG 启动异步在线建索引且期间仍可读写，迁移 `prepare` 可兜底恢复无效索引与中止接管。
 - 每库真实版本、DDL、索引属性、过滤和分词语义。缺少隔离实例时跳过，不能记作通过。
 
 真实 SQL 集成入口保留 database.integration.test.ts；PG 恢复演练为 service.integration.test.ts，公开语料为 quality.integration.test.ts。测试使用 Ubuntu 测试机上的独立容器与数据库/schema，通过 SSH 本地端口转发访问。

@@ -7,6 +7,8 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { migrateSqlFullTextMigration } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext';
+import { migrateSqlFullTextBatch } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext/service';
+import { SqlFullTextDataError } from '@fastgpt/service/common/vectorDB/fullText/utils';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
 import { searchNativeFullText } from '@fastgpt/service/core/dataset/fullText/store';
 import { systemMigrations, type SystemMigrationContext } from '@/migration/registry';
@@ -622,5 +624,115 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         state.context.saveCheckpoint.mock.invocationCallOrder.at(-1)!
       );
     });
+
+    it('batches multiple healthy records in one adapter.fill call per scan and validation batch', async () => {
+      const teamId = new Types.ObjectId();
+      const datasetId = new Types.ObjectId();
+      const collectionId = new Types.ObjectId();
+      for (const [vectorId, text] of [
+        ['11', '批量回填一'],
+        ['12', '批量回填二']
+      ]) {
+        await MongoDatasetData.create({
+          teamId,
+          datasetId,
+          collectionId,
+          tmbId: new Types.ObjectId(),
+          synonymVersion: 0,
+          indexes: [{ dataId: vectorId, text, type: 'custom' }]
+        });
+      }
+      const state = createContext();
+      expect(await migrateSqlFullTextMigration(state.context)).toMatchObject({
+        scanned: 2,
+        validated: 2
+      });
+      // systemMigrationBatchSize=2：scan 1 次批量填 + validation 1 次批量验，共 2 次而非 4 次。
+      expect(driver.fill).toHaveBeenCalledTimes(2);
+      expect(driver.fill.mock.calls[0][0].map((r: { vectorId: string }) => r.vectorId)).toEqual([
+        '11',
+        '12'
+      ]);
+      expect(driver.fill.mock.calls[1][0].map((r: { vectorId: string }) => r.vectorId)).toEqual([
+        '11',
+        '12'
+      ]);
+    });
   }
 );
+
+describe('SQL full-text batch edge cases', () => {
+  beforeEach(() => {
+    driver.provider = 'pg';
+    driver.fill.mockReset().mockResolvedValue([]);
+    driver.findMissingVectorIds.mockReset().mockResolvedValue([]);
+  });
+
+  it('falls back per record when batch adapter.fill throws SqlFullTextDataError', async () => {
+    const teamId = new Types.ObjectId();
+    const datasetId = new Types.ObjectId();
+    const collectionId = new Types.ObjectId();
+    const healthy = await MongoDatasetData.create({
+      teamId,
+      datasetId,
+      collectionId,
+      tmbId: new Types.ObjectId(),
+      synonymVersion: 0,
+      indexes: [{ dataId: '21', text: '健康记录', type: 'custom' }]
+    });
+    const oversized = await MongoDatasetData.create({
+      teamId,
+      datasetId,
+      collectionId,
+      tmbId: new Types.ObjectId(),
+      synonymVersion: 0,
+      indexes: [{ dataId: '22', text: '超长词串记录', type: 'custom' }]
+    });
+
+    driver.fill.mockImplementation(async (rows: { vectorId: string }[]) => {
+      if (rows.some((row) => row.vectorId === '22')) {
+        throw new SqlFullTextDataError('Full-text token string exceeds 16 MiB');
+      }
+      return [];
+    });
+
+    const result = await migrateSqlFullTextBatch({
+      ids: [String(healthy._id), String(oversized._id)]
+    });
+    expect(result.completedIds).toEqual(new Set([String(healthy._id)]));
+    expect([...result.errors.keys()]).toEqual([String(oversized._id)]);
+    expect(result.errors.get(String(oversized._id))?.message).toContain('exceeds 16 MiB');
+  });
+
+  it('accounts for resolved existing failures before stopping on failure budget', async () => {
+    const teamId = new Types.ObjectId();
+    const datasetId = new Types.ObjectId();
+    const collectionId = new Types.ObjectId();
+    const resolvedId = new Types.ObjectId().toString();
+    const badDoc = await MongoDatasetData.create({
+      teamId,
+      datasetId,
+      collectionId,
+      tmbId: new Types.ObjectId(),
+      synonymVersion: 0,
+      indexes: [{ dataId: 'invalid-id', text: '坏记录', type: 'custom' }]
+    });
+    const tailHealthy = await MongoDatasetData.create({
+      teamId,
+      datasetId,
+      collectionId,
+      tmbId: new Types.ObjectId(),
+      synonymVersion: 0,
+      indexes: [{ dataId: '23', text: '同批尾部健康记录', type: 'custom' }]
+    });
+
+    const result = await migrateSqlFullTextBatch({
+      ids: [resolvedId, String(badDoc._id), String(tailHealthy._id)],
+      existingFailureIds: new Set([resolvedId]),
+      maxNewFailures: 1
+    });
+    // resolvedId 抵消了 badDoc 的新增失败，净增为 0 < 1，同批尾部健康记录不得被提前跳过。
+    expect(result.completedIds).toEqual(new Set([resolvedId, String(tailHealthy._id)]));
+    expect([...result.errors.keys()]).toEqual([String(badDoc._id)]);
+  });
+});

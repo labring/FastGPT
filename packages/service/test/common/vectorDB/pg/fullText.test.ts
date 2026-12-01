@@ -17,7 +17,7 @@ import {
 import { PgClient } from '@fastgpt/service/common/vectorDB/pg/controller';
 import { PgVectorCtrl } from '@fastgpt/service/common/vectorDB/pg';
 
-// 测试环境默认替换 PG 向量控制器，这里需要真实实现来检查写入的词串
+// 测试环境默认替换 PG 向量控制器，这里需要真实实现来检查写入的倒排向量与词数
 vi.unmock('@fastgpt/service/common/vectorDB/pg');
 const client = vi.hoisted(() => ({
   query: vi.fn(),
@@ -26,15 +26,23 @@ const client = vi.hoisted(() => ({
   on: vi.fn(),
   release: vi.fn()
 }));
-vi.mock('pg', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('pg')>()),
-  Client: class {
+vi.mock('pg', async (importOriginal) => {
+  const original = await importOriginal<typeof import('pg')>();
+  class MockClient {
     query = client.query;
     connect = client.connect;
     end = client.end;
     on = client.on;
   }
-}));
+  return {
+    ...original,
+    Client: MockClient,
+    default: {
+      ...original.default,
+      Client: MockClient
+    }
+  };
+});
 vi.mock('@fastgpt/service/common/vectorDB/pg/controller', () => ({
   PgClient: { query: vi.fn() },
   connectPg: async () => ({ options: {}, connect: async () => client })
@@ -45,8 +53,8 @@ const identity = {
   analyzerVersion: 'fastgpt-jieba-search-v1'
 };
 const definition =
-  'CREATE INDEX fg_modeldata_fulltext ON public.modeldata USING paradedb (id, ((fulltext_tokens)::pdb.whitespace), ((team_id)::pdb.literal), ((dataset_id)::pdb.literal), ((collection_id)::pdb.literal))';
-// 外置分析器（jieba 搜索模式 + 小写 + 停用词）对测试原文的实际输出
+  'CREATE INDEX fg_modeldata_fulltext ON public.modeldata USING gin (team_id, dataset_id, fulltext_tsv)';
+// 外置分析器（jieba 搜索模式 + 小写 + 停用词）对测试原文的实际输出（有效索引词数：o、reilly、中文 共 3 个）
 const rawText = "O'Reilly 中文";
 const rawTokens = "o ' reilly 中文";
 
@@ -55,7 +63,6 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ rows: [], rowCount: 0 } as never);
   client.query.mockReset().mockImplementation(async (sql: string) => {
-    if (sql.startsWith('SELECT extversion')) return { rows: [{ extversion: '0.26.6' }] };
     if (sql.includes('target_id AS "targetId"')) return { rows: [identity] };
     return { rows: [] };
   });
@@ -92,34 +99,40 @@ describe('PG full-text contracts', () => {
 
   it.each([
     undefined,
-    { extversion: '0.24.3', indisvalid: true, definition },
-    { extversion: '0.25.0', indisvalid: true, definition },
+    { extversion: '1.3', indisvalid: false, definition },
     {
-      extversion: '0.26.6',
+      extversion: '1.3',
       indisvalid: true,
-      definition: `${definition} WITH (key_field=team_id)`
-    },
-    { extversion: '0.26.6', indisvalid: false, definition },
-    {
-      extversion: '0.26.6',
-      indisvalid: true,
-      definition: definition.replace('pdb.literal', 'pdb.simple')
+      definition: 'CREATE INDEX fg_modeldata_fulltext ON public.modeldata USING btree (team_id)'
     },
     {
-      extversion: '0.26.6',
+      extversion: '1.3',
       indisvalid: true,
-      definition: definition.replace('pdb.whitespace', 'pdb.jieba')
+      definition: 'CREATE INDEX fg_modeldata_fulltext ON public.modeldata USING gin (fulltext_tsv)'
+    },
+    {
+      extversion: '1.3',
+      indisvalid: true,
+      definition:
+        'CREATE INDEX fg_modeldata_fulltext ON public.modeldata USING gin (team_id, fulltext_tsv)'
     }
   ])('rejects incompatible or invalid indexes', async (row) => {
     vi.mocked(PgClient.query).mockResolvedValueOnce({ rows: row ? [row] : [] } as never);
     await expect(assertPgFullTextCapability()).rejects.toThrow('supported configuration');
   });
 
+  it('accepts a valid btree_gin composite GIN index', async () => {
+    vi.mocked(PgClient.query).mockResolvedValueOnce({
+      rows: [{ extversion: '1.3', indisvalid: true, definition }]
+    } as never);
+    await expect(assertPgFullTextCapability()).resolves.toBeUndefined();
+  });
+
   it.each([undefined, true, false])(
-    'uses online index DDL and only replaces a matching invalid index (existing validity: %s)',
+    'uses online GIN index DDL, sets statistics target and only replaces a matching invalid index (existing validity: %s)',
     async (existingValidity) => {
       const query = client.query.getMockImplementation()!;
-      const current = { extversion: '0.26.6', indisvalid: true, definition };
+      const current = { extversion: '1.3', indisvalid: true, definition };
       const indexes = [
         existingValidity === undefined ? [] : [{ ...current, indisvalid: existingValidity }],
         [current]
@@ -132,13 +145,15 @@ describe('PG full-text contracts', () => {
       const statements = client.query.mock.calls.map(([sql]) => String(sql));
       const build = statements.find((sql) => sql.startsWith('CREATE INDEX'));
       expect(statements).toContain('SELECT pg_advisory_lock(20261110, 1)');
+      expect(statements).toContain('CREATE EXTENSION IF NOT EXISTS btree_gin');
+      expect(statements.some((sql) => sql.includes('SET STATISTICS 1000'))).toBe(true);
       expect(statements.some((sql) => sql.startsWith('BEGIN'))).toBe(false);
       if (existingValidity === true) {
         expect(build).toBeUndefined();
       } else {
-        expect(build).toContain('CONCURRENTLY IF NOT EXISTS fg_modeldata_fulltext');
-        expect(build).toContain('((fulltext_tokens)::pdb.whitespace)');
-        expect(build).not.toContain('key_field');
+        expect(build).toBe(
+          'CREATE INDEX CONCURRENTLY IF NOT EXISTS fg_modeldata_fulltext ON modeldata USING gin (team_id, dataset_id, fulltext_tsv)'
+        );
       }
       expect(statements.includes('DROP INDEX CONCURRENTLY fg_modeldata_fulltext')).toBe(
         existingValidity === false
@@ -150,29 +165,6 @@ describe('PG full-text contracts', () => {
       expect(client.end).toHaveBeenCalledOnce();
     }
   );
-
-  it.each([
-    ['0.25.0', 'bm25'],
-    ['0.26.6', 'bm25'],
-    ['0.26.6', 'paradedb']
-  ])('reuses a valid historical index on pg_search %s built using %s', async (version, method) => {
-    const query = client.query.getMockImplementation()!;
-    const index = {
-      extversion: version,
-      indisvalid: true,
-      definition: `${definition.replace('USING paradedb', `USING ${method}`)} WITH (key_field=id)`
-    };
-    client.query.mockImplementation(async (sql: string) => {
-      if (sql.startsWith('SELECT extversion')) return { rows: [{ extversion: version }] };
-      if (sql.includes('pg_get_indexdef')) return { rows: [index] };
-      return query(sql);
-    });
-
-    await expect(preparePgFullText()).resolves.toEqual(identity);
-    expect(client.query.mock.calls.some(([sql]) => /^(?:DROP|CREATE) INDEX/.test(sql))).toBe(false);
-    vi.mocked(PgClient.query).mockResolvedValueOnce({ rows: [index] } as never);
-    await expect(assertPgFullTextCapability()).resolves.toBeUndefined();
-  });
 
   it('rejects incompatible metadata before building the index', async () => {
     const query = client.query.getMockImplementation()!;
@@ -189,68 +181,53 @@ describe('PG full-text contracts', () => {
     expect(client.end).toHaveBeenCalledOnce();
   });
 
-  it.each([
-    ['0.24.3', 'bm25', ' WITH (key_field=id)', ''],
-    ['0.25.0-rc.1', 'bm25', ' WITH (key_field=id)', ''],
-    ['0.25.0', 'paradedb', ' WITH (key_field=id)', ''],
-    ['0.26.0-rc.1', 'paradedb', ' WITH (key_field=id)', ''],
-    ['0.26.0', 'paradedb', '', ' CONCURRENTLY'],
-    ['1.0.0', 'paradedb', '', ' CONCURRENTLY']
-  ])(
-    'creates and accepts the expected index definition for pg_search %s',
-    async (version, method, options, concurrentOption) => {
-      const query = client.query.getMockImplementation()!;
-      const expectedDefinition = definition.replace('USING paradedb', `USING ${method}`) + options;
-      const index = { extversion: version, indisvalid: true, definition: expectedDefinition };
-      let created = false;
-      client.query.mockImplementation(async (sql: string) => {
-        if (sql.startsWith('SELECT extversion')) return { rows: [{ extversion: version }] };
-        if (sql.includes('pg_get_indexdef')) return { rows: created ? [index] : [] };
-        if (sql.startsWith('CREATE INDEX')) created = true;
-        return query(sql);
-      });
-
-      await expect(preparePgFullText()).resolves.toEqual(identity);
-      expect(client.query).toHaveBeenCalledWith(
-        expectedDefinition
-          .replace('CREATE INDEX', `CREATE INDEX${concurrentOption} IF NOT EXISTS`)
-          .replace('ON public.modeldata', 'ON modeldata'),
-        undefined
-      );
-      expect(client.query).not.toHaveBeenCalledWith('SHOW server_version_num');
-      vi.mocked(PgClient.query).mockResolvedValueOnce({ rows: [index] } as never);
-      await expect(assertPgFullTextCapability()).resolves.toBeUndefined();
-    }
-  );
-
-  it('rejects an unrecognized extension version before changing modeldata', async () => {
+  it('rejects a wrong same-name index before altering modeldata or dropping it', async () => {
     const query = client.query.getMockImplementation()!;
     client.query.mockImplementation(async (sql: string) => {
-      if (sql.startsWith('SELECT extversion')) return { rows: [{ extversion: 'unknown' }] };
+      if (sql.includes('pg_get_indexdef')) {
+        return {
+          rows: [
+            {
+              extversion: '1.3',
+              indisvalid: true,
+              definition:
+                'CREATE INDEX fg_modeldata_fulltext ON public.modeldata USING btree (team_id)'
+            }
+          ]
+        };
+      }
       return query(sql);
     });
-    await expect(preparePgFullText()).rejects.toThrow('installed pg_search version');
-    expect(client.query.mock.calls.some(([sql]) => sql.includes('ALTER TABLE'))).toBe(false);
+    await expect(preparePgFullText()).rejects.toThrow('supported configuration');
+    expect(client.query.mock.calls.some(([sql]) => String(sql).includes('DROP INDEX'))).toBe(false);
+    expect(client.query.mock.calls.some(([sql]) => String(sql).startsWith('CREATE INDEX'))).toBe(
+      false
+    );
     expect(client.end).toHaveBeenCalledOnce();
   });
 
-  it('fills only NULL tokens with bound values, classifies mismatches and can validate without writing', async () => {
+  it('fills only NULL tsvector and length columns with bound values and validates read-only', async () => {
     const row = { vectorId: '123', teamId: 't', datasetId: 'd', collectionId: 'c', text: rawText };
     vi.mocked(PgClient.query)
       .mockResolvedValueOnce({ rows: [] } as never)
       .mockResolvedValueOnce({ rows: [{ id: '123' }] } as never);
     expect(await fillPgFullText([row])).toEqual(['123']);
     const [sql, values] = vi.mocked(PgClient.query).mock.calls[0];
-    expect(sql).toContain('SET fulltext_tokens = v.tokens');
-    expect(sql).toContain('m.fulltext_tokens IS NULL');
+    expect(sql).toContain(
+      "SET fulltext_tsv = to_tsvector('simple', v.tokens), fulltext_len = v.len"
+    );
+    expect(sql).toContain('m.fulltext_tsv IS NULL AND m.fulltext_len IS NULL');
     expect(sql).not.toContain(rawTokens);
-    expect(values).toEqual(['123', 't', 'd', 'c', rawTokens]);
+    expect(values).toEqual(['123', 't', 'd', 'c', rawTokens, 3]);
     vi.mocked(PgClient.query).mockClear();
     expect(await fillPgFullText([row], true)).toEqual([]);
     expect(PgClient.query).toHaveBeenCalledOnce();
     expect(vi.mocked(PgClient.query).mock.calls[0][0]).not.toContain('UPDATE');
     expect(vi.mocked(PgClient.query).mock.calls[0][0]).toContain(
-      'm.fulltext_tokens IS DISTINCT FROM v.tokens'
+      "m.fulltext_tsv IS DISTINCT FROM to_tsvector('simple', v.tokens)"
+    );
+    expect(vi.mocked(PgClient.query).mock.calls[0][0]).toContain(
+      'm.fulltext_len IS DISTINCT FROM v.len'
     );
   });
 
@@ -281,7 +258,7 @@ describe('PG full-text contracts', () => {
     expect(PgClient.query).not.toHaveBeenCalled();
   });
 
-  it('short-circuits empty scopes and stopword-only queries, binding analyzed terms before Top-K', async () => {
+  it('short-circuits empty scopes, stopword-only and punctuation-only queries, and binds filtered terms safely', async () => {
     const props = {
       teamId: 't',
       datasetIds: ['d'],
@@ -292,6 +269,7 @@ describe('PG full-text contracts', () => {
     for (const extra of [
       { query: ' ' },
       { query: '是什么意思？' },
+      { query: "' = ; !!!" },
       { limit: 0 },
       { datasetIds: [] },
       { filterCollectionIdList: [] },
@@ -299,20 +277,111 @@ describe('PG full-text contracts', () => {
     ])
       expect(await searchPgFullText({ ...props, ...extra })).toEqual([]);
     expect(PgClient.query).not.toHaveBeenCalled();
-    await searchPgFullText({ ...props, filterCollectionIdList: ['allowed', 'hidden'] });
-    const [sql, values] = vi.mocked(PgClient.query).mock.calls[0];
-    expect(sql).toContain('fulltext_tokens ||| $1::text[]');
-    expect(sql).toContain('AND NOT (collection_id = ANY($6::varchar[]))');
-    expect(sql).not.toContain(props.query);
-    expect(values).toEqual([["'", '1', '=', ';', '中文'], 't', ['d'], ['allowed'], 10, ['hidden']]);
 
-    await searchPgFullText({ ...props, forbidCollectionIdList: [] });
-    const [sqlWithoutDeny, valuesWithoutDeny] = vi.mocked(PgClient.query).mock.calls[1];
-    expect(sqlWithoutDeny).not.toContain('AND NOT');
-    expect(valuesWithoutDeny).toEqual([["'", '1', '=', ';', '中文'], 't', ['d'], null, 10]);
+    await searchPgFullText({ ...props, filterCollectionIdList: ['allowed', 'hidden'] });
+    const searchCalls = vi
+      .mocked(PgClient.query)
+      .mock.calls.filter(([sql]) => String(sql).includes('ts_rank_cd'));
+    // 2 个有效词（1、中文），Stage 1 为 AND 且未凑满 limit=10，回退 Stage 2 OR。
+    expect(searchCalls).toHaveLength(2);
+    const [stage1Sql, stage1Values] = searchCalls[0];
+    expect(stage1Sql).toContain("plainto_tsquery('simple', $7) && plainto_tsquery('simple', $9)");
+    expect(stage1Sql).toContain('AND NOT (m.collection_id = ANY($6::varchar[]))');
+    expect(stage1Sql).not.toContain(props.query);
+    expect(stage1Values?.slice(0, 6)).toEqual(['t', ['d'], ['allowed'], 10, 100, ['hidden']]);
+    expect(new Set([stage1Values?.[6], stage1Values?.[8]])).toEqual(new Set(['1', '中文']));
+
+    vi.mocked(PgClient.query).mockClear();
+    await searchPgFullText({ ...props, query: '中文', forbidCollectionIdList: [] });
+    const singleCalls = vi
+      .mocked(PgClient.query)
+      .mock.calls.filter(([sql]) => String(sql).includes('ts_rank_cd'));
+    // 单词查询只执行一次检索 SQL，不触发第二阶段。
+    expect(singleCalls).toHaveLength(1);
+    const [singleSql, singleValues] = singleCalls[0];
+    expect(singleSql).not.toContain('AND NOT');
+    expect(singleSql).toContain("m.fulltext_tsv @@ (plainto_tsquery('simple', $6))");
+    expect(singleValues?.slice(0, 5)).toEqual(['t', ['d'], null, 10, 100]);
+    expect(singleValues?.[5]).toBe('中文');
   });
 
-  it('writes analyzed tokens, not raw text, in the same insert as the vectors', async () => {
+  it('uses two-stage AND-then-OR fallback with deterministic merge and hybrid pg_stats IDF', async () => {
+    const props = {
+      teamId: 't',
+      datasetIds: ['d'],
+      query: '数据库 架构 索引',
+      limit: 2,
+      forbidCollectionIdList: []
+    };
+
+    // 1. Stage 1 凑满 limit 时直接返回，不执行 Stage 2；并验证 pg_stats 高频词 IDF 权重压低与 avgdl 生效。
+    vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }) => {
+      const text = typeof sql === 'string' ? sql : sql.text;
+      if (text.includes('FROM pg_stats')) {
+        return {
+          rows: [
+            { attname: 'fulltext_tsv', elems: ['数据库'], freqs: [0.5, 0.01, 0.5, 0] },
+            { attname: 'fulltext_len', hist: [40, 80, 120] }
+          ]
+        } as never;
+      }
+      return {
+        rows: [
+          { vectorId: '10', collectionId: 'c1', score: 9.5 },
+          { vectorId: '20', collectionId: 'c1', score: 8.2 }
+        ]
+      } as never;
+    });
+
+    const stage1Only = await searchPgFullText(props);
+    expect(stage1Only).toEqual([
+      { vectorId: '10', collectionId: 'c1', score: 9.5 },
+      { vectorId: '20', collectionId: 'c1', score: 8.2 }
+    ]);
+    const firstRunSearchCalls = vi
+      .mocked(PgClient.query)
+      .mock.calls.filter(([sql]) => String(sql).includes('ts_rank_cd'));
+    expect(firstRunSearchCalls).toHaveLength(1);
+    const [, firstRunValues] = firstRunSearchCalls[0];
+    // avgdl = (40 + 80 + 120) / 3 = 80
+    expect(firstRunValues?.[4]).toBe(80);
+    // pg_stats 中高频词“数据库”(df=0.5) 应排在最后，前两个高 IDF 词用于 Stage 1 AND 门控。
+    expect(firstRunValues?.at(-2)).toBe('数据库');
+    expect(Number(firstRunValues?.at(-1))).toBeLessThan(Number(firstRunValues?.[6]));
+
+    // 2. pg_stats 读取异常时静默退化到词典先验 + 默认 avgdl=100；Stage 1 不足 limit 时回退 Stage 2 并去重排序。
+    vi.mocked(PgClient.query).mockReset();
+    let searchStage = 0;
+    vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }) => {
+      const text = typeof sql === 'string' ? sql : sql.text;
+      if (text.includes('FROM pg_stats')) throw new Error('pg_stats unavailable');
+      searchStage += 1;
+      if (searchStage === 1) {
+        return { rows: [{ vectorId: '20', collectionId: 'c1', score: 5.0 }] } as never;
+      }
+      return {
+        rows: [
+          { vectorId: '20', collectionId: 'c1', score: 5.0 },
+          { vectorId: '10', collectionId: 'c1', score: 5.0 },
+          { vectorId: '30', collectionId: 'c1', score: 4.0 }
+        ]
+      } as never;
+    });
+
+    const merged = await searchPgFullText(props);
+    expect(searchStage).toBe(2);
+    // 同分按 bigint ID 升序并截断到 limit=2。
+    expect(merged).toEqual([
+      { vectorId: '10', collectionId: 'c1', score: 5.0 },
+      { vectorId: '20', collectionId: 'c1', score: 5.0 }
+    ]);
+    const fallbackValues = vi
+      .mocked(PgClient.query)
+      .mock.calls.find(([sql]) => String(sql).includes('ts_rank_cd'))?.[1];
+    expect(fallbackValues?.[4]).toBe(100);
+  });
+
+  it('writes tsvector and indexed token count, not raw text, in the same insert as the vectors', async () => {
     vi.mocked(PgClient.query).mockResolvedValueOnce({
       rows: [{ id: '1' }, { id: '2' }]
     } as never);
@@ -328,8 +397,9 @@ describe('PG full-text contracts', () => {
     };
     expect(await new PgVectorCtrl().insert(props)).toEqual({ insertIds: ['1', '2'] });
     const [sql, values] = vi.mocked(PgClient.query).mock.calls[0];
-    expect(sql).toContain('(vector,team_id,dataset_id,collection_id,fulltext_tokens)');
-    expect(values).toEqual(['[1,0]', 't', 'd', 'c', rawTokens, '[0,1]', 't', 'd', 'c', '']);
+    expect(sql).toContain('(vector,team_id,dataset_id,collection_id,fulltext_tsv,fulltext_len)');
+    expect(sql).toContain("to_tsvector('simple',$5)");
+    expect(values).toEqual(['[1,0]', 't', 'd', 'c', rawTokens, 3, '[0,1]', 't', 'd', 'c', '', 0]);
     await expect(new PgVectorCtrl().insert({ ...props, texts: [] })).rejects.toThrow(
       'match vector'
     );

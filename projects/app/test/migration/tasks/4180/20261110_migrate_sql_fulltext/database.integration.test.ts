@@ -8,11 +8,9 @@ import type { SqlFullTextProvider } from '@fastgpt/global/core/dataset/fullText/
 const target = vi.hoisted(() => {
   const provider = process.env.FASTGPT_SQL_FULLTEXT_TEST_PROVIDER;
   const address = process.env.FASTGPT_SQL_FULLTEXT_TEST_URL;
-  const legacyPg = process.env.FASTGPT_SQL_FULLTEXT_TEST_LEGACY_PG === 'true';
-  if (!provider && !address && !legacyPg) return;
+  if (!provider && !address) return;
   if (!provider || !address || !['pg', 'oceanbase', 'seekdb', 'opengauss'].includes(provider))
     throw new Error('Specify a supported SQL full-text provider and its isolated test URL');
-  if (legacyPg && provider !== 'pg') throw new Error('The legacy image test requires PostgreSQL');
   const url = new URL(address);
   if (
     !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
@@ -33,7 +31,6 @@ const target = vi.hoisted(() => {
     provider: provider as SqlFullTextProvider,
     address,
     isMysql,
-    legacyPg,
     name: `fulltext_test_${provider}_${process.pid}_${Date.now()}`
   };
 });
@@ -156,6 +153,12 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
     limit: 10,
     forbidCollectionIdList: [] as string[]
   });
+  const queryFullTextMatch = (term: string) =>
+    target!.provider === 'pg'
+      ? query("SELECT id FROM modeldata WHERE fulltext_tsv @@ plainto_tsquery('simple', $1)", [
+          term
+        ])
+      : query(`SELECT id FROM modeldata WHERE fulltext_tokens LIKE '%${term}%'`);
   const snapshot = () =>
     query(
       'SELECT id,vector,team_id,dataset_id,collection_id,createtime FROM modeldata ORDER BY id'
@@ -197,56 +200,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
     await pgAdmin?.end();
   });
 
-  it.runIf(target?.legacyPg)(
-    'keeps Mongo full text available on the legacy PG image without pg_search',
-    async () => {
-      expect(
-        await query(
-          "SELECT EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_search') AS available"
-        )
-      ).toEqual([{ available: false }]);
-      await initVectorStore();
-      await ensureMigrationStates(
-        systemMigrations.filter((m) => m.id === '20261110_migrate_sql_fulltext')
-      );
-      await runner.tick();
-      expect(
-        await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-      ).toMatchObject({ status: 'waiting' });
-      const operation = new DatasetDataOperation(model);
-      const store = getFullTextStore();
-      const createAndSearch = async (term: string) => {
-        const row = await operation.create({
-          teamId,
-          datasetId,
-          collectionId,
-          tmbId: new Types.ObjectId().toString(),
-          q: term,
-          a: '',
-          embeddingModel: model
-        });
-        expect((await store.search(props(term))).map(({ dataId }) => dataId)).toEqual([
-          String(row.insertId)
-        ]);
-        expect(
-          await query('SELECT id FROM modeldata WHERE fulltext_tokens = $1', [term])
-        ).toHaveLength(1);
-      };
-      await createAndSearch('legacywaitingproof');
-
-      await enqueueManualMigration('20261110_migrate_sql_fulltext');
-      await runner.tick();
-      expect(
-        await MongoSystemMigrationState.findById('20261110_migrate_sql_fulltext').lean()
-      ).toMatchObject({ status: 'failed', lastError: { stageKey: 'prepare' } });
-      await createAndSearch('legacyfailedproof');
-    }
-  );
-
-  it('keeps Mongo reads and dual writes through a paused migration and switches reads and writes only after flag removal', async ({
-    skip
-  }) => {
-    if (target?.legacyPg) return skip();
+  it('keeps Mongo reads and dual writes through a paused migration and switches reads and writes only after flag removal', async () => {
     const examples = [
       ['南京市长江大桥通行指南', '长江大桥'],
       ['FastGPT authentication token', 'authentication'],
@@ -339,9 +293,7 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
       concurrentId = String(during.insertId);
       expect(await hits('concurrentproof')).toEqual([concurrentId]);
       expect(await MongoDatasetDataText.findOne({ dataId: concurrentId }).lean()).toBeTruthy();
-      expect(
-        await query("SELECT id FROM modeldata WHERE fulltext_tokens LIKE '%concurrentproof%'")
-      ).toHaveLength(1);
+      expect(await queryFullTextMatch('concurrentproof')).toHaveLength(1);
       env.compatibility = false;
       expect(await hits('legacyonlyproof')).toEqual([]);
       env.compatibility = true;
@@ -452,66 +404,61 @@ describe.skipIf(!target)('selected SQL database real full-text migration', () =>
     await operation.delete({ ...current, id: String(created.insertId) });
     expect(await hits('nativeupdateproof')).toEqual([]);
     expect(await MongoDatasetDataText.countDocuments()).toBe(5);
-    expect(
-      await query("SELECT id FROM modeldata WHERE fulltext_tokens LIKE '%nativeupdateproof%'")
-    ).toEqual([]);
+    expect(await queryFullTextMatch('nativeupdateproof')).toEqual([]);
   }, 120000);
 
-  it.runIf(target && !target.legacyPg)(
-    'repairs a physically missing vector and makes the new index reference searchable',
-    async () => {
-      const adapter = getSqlFullTextAdapter();
-      await adapter.prepare();
-      await MongoDataset.create({
-        _id: datasetId,
-        teamId,
-        tmbId: new Types.ObjectId(),
-        name: 'SQL full-text vector repair',
-        vectorModel: 'text-embedding-ada-002'
-      });
-      const missingText = '缺失向量 repairvectorproof';
-      const healthyText = '正常向量 preservedvectorproof';
-      const {
-        insertIds: [missingId, healthyId]
-      } = await createVectorController().insert({
-        teamId,
-        datasetId,
-        collectionId,
-        vectors: [vector, vector],
-        texts: [missingText, healthyText]
-      });
-      const idParameter = target!.isMysql ? '?' : '$1';
-      await query(`DELETE FROM modeldata WHERE id = ${idParameter}`, [missingId]);
-      const healthyBefore = await query(`SELECT * FROM modeldata WHERE id = ${idParameter}`, [
-        healthyId
-      ]);
-      const data = await MongoDatasetData.create({
-        teamId,
-        datasetId,
-        collectionId,
-        tmbId: new Types.ObjectId(),
-        synonymVersion: 0,
-        q: missingText,
-        a: '',
-        indexes: [
-          { dataId: missingId, text: missingText, type: 'custom' },
-          { dataId: healthyId, text: healthyText, type: 'custom' }
-        ]
-      });
+  it('repairs a physically missing vector and makes the new index reference searchable', async () => {
+    const adapter = getSqlFullTextAdapter();
+    await adapter.prepare();
+    await MongoDataset.create({
+      _id: datasetId,
+      teamId,
+      tmbId: new Types.ObjectId(),
+      name: 'SQL full-text vector repair',
+      vectorModel: 'text-embedding-ada-002'
+    });
+    const missingText = '缺失向量 repairvectorproof';
+    const healthyText = '正常向量 preservedvectorproof';
+    const {
+      insertIds: [missingId, healthyId]
+    } = await createVectorController().insert({
+      teamId,
+      datasetId,
+      collectionId,
+      vectors: [vector, vector],
+      texts: [missingText, healthyText]
+    });
+    const idParameter = target!.isMysql ? '?' : '$1';
+    await query(`DELETE FROM modeldata WHERE id = ${idParameter}`, [missingId]);
+    const healthyBefore = await query(`SELECT * FROM modeldata WHERE id = ${idParameter}`, [
+      healthyId
+    ]);
+    const data = await MongoDatasetData.create({
+      teamId,
+      datasetId,
+      collectionId,
+      tmbId: new Types.ObjectId(),
+      synonymVersion: 0,
+      q: missingText,
+      a: '',
+      indexes: [
+        { dataId: missingId, text: missingText, type: 'custom' },
+        { dataId: healthyId, text: healthyText, type: 'custom' }
+      ]
+    });
 
-      expect(await migrateSqlFullTextRecord(String(data._id))).toBe(2);
-      const repaired = await MongoDatasetData.findById(data._id).lean();
-      const repairedId = repaired?.indexes[0].dataId;
-      expect(repairedId).toEqual(expect.any(String));
-      expect(repairedId).not.toBe(missingId);
-      expect(repaired?.indexes[1]).toEqual(data.toObject().indexes[1]);
-      expect(repaired?.q).toBe(missingText);
-      expect(await query(`SELECT * FROM modeldata WHERE id = ${idParameter}`, [healthyId])).toEqual(
-        healthyBefore
-      );
-      expect(await adapter.search(props('repairvectorproof'))).toMatchObject([
-        { vectorId: repairedId, collectionId }
-      ]);
-    }
-  );
+    expect(await migrateSqlFullTextRecord(String(data._id))).toBe(2);
+    const repaired = await MongoDatasetData.findById(data._id).lean();
+    const repairedId = repaired?.indexes[0].dataId;
+    expect(repairedId).toEqual(expect.any(String));
+    expect(repairedId).not.toBe(missingId);
+    expect(repaired?.indexes[1]).toEqual(data.toObject().indexes[1]);
+    expect(repaired?.q).toBe(missingText);
+    expect(await query(`SELECT * FROM modeldata WHERE id = ${idParameter}`, [healthyId])).toEqual(
+      healthyBefore
+    );
+    expect(await adapter.search(props('repairvectorproof'))).toMatchObject([
+      { vectorId: repairedId, collectionId }
+    ]);
+  });
 });

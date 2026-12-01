@@ -195,6 +195,18 @@ describe('SQL full-text missing vector repair', () => {
     expect(raw?.indexes).toEqual([{ ...missing, dataId: '100' }, healthy]);
   });
 
+  it('repairs missing vectors when historical dataset vectorModelId is stored as BSON ObjectId', async () => {
+    const { dataset, id } = await seed();
+    const objectModelId = new Types.ObjectId();
+    // 复现历史迁移写入 BSON ObjectId 而 Schema 为 String 的真实存量形态。
+    await MongoDataset.collection.updateOne(
+      { _id: dataset._id },
+      { $set: { vectorModelId: objectModelId } }
+    );
+    expect(await migrateSqlFullTextRecord(id)).toBe(2);
+    expect((await MongoDatasetData.findById(id).lean())?.indexes[0].dataId).toBe('100');
+  });
+
   it.each(['ownership', 'text'] as const)(
     'rejects existing-row %s conflicts without generating replacements',
     async (kind) => {

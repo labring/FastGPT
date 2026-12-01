@@ -154,6 +154,11 @@ describe('SQL full-text external analyzer', () => {
       ]);
       expect(await freshModule.jiebaSplit({ text: '复旦大学' })).toBe('复旦大学');
       expect(withDictCalls).toHaveBeenCalledTimes(1);
+
+      const dictStats = await freshModule.getJiebaDictStats();
+      expect(dictStats.pseudoDocCount).toBeGreaterThan(1000);
+      expect(dictStats.freqs.get('数据库')).toBeGreaterThan(0);
+      expect(await freshModule.getJiebaDictStats()).toBe(dictStats);
     } finally {
       vi.doUnmock('@node-rs/jieba');
       vi.resetModules();

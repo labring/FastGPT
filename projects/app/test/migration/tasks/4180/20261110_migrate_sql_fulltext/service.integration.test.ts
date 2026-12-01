@@ -35,6 +35,7 @@ import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { PgVectorCtrl } from '@fastgpt/service/common/vectorDB/pg';
 import { toSqlFullTextTokens } from '@fastgpt/service/common/vectorDB/fullText/analyzer';
 import {
+  ensurePgFullTextColumnSql,
   fillPgFullText,
   searchPgFullText,
   preparePgFullText,
@@ -121,7 +122,20 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     forbidCollectionIdList: [] as string[]
   });
 
-  /** 模拟升级前的旧向量表行写入（不含 fulltext_tokens 列）或升级后的原生写入。 */
+  const toExpectedFullText = async (text: string) => {
+    const tokens = await toSqlFullTextTokens(text);
+    const {
+      rows: [{ tsv }]
+    } = await pool.query<{ tsv: string }>("SELECT to_tsvector('simple', $1)::text AS tsv", [
+      tokens
+    ]);
+    const len = tokens
+      ? tokens.split(' ').filter((token) => /[\p{L}\p{N}]/u.test(token)).length
+      : 0;
+    return { tsv, len };
+  };
+
+  /** 模拟升级前的旧向量表行写入（不含全文列）或升级后的原生写入。 */
   const seed = async (
     text: string,
     options: {
@@ -287,11 +301,12 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       expect(await MongoDatasetDataText.find().sort({ _id: 1 }).lean()).toEqual(oldText);
       expect(
         (
-          await pool.query('SELECT fulltext_tokens AS text FROM modeldata WHERE id=$1', [
-            healthy.insertIds[0]
-          ])
-        ).rows[0].text
-      ).toBe(await toSqlFullTextTokens('正常向量 healthyvectorproof'));
+          await pool.query(
+            'SELECT fulltext_tsv::text AS tsv, fulltext_len AS len FROM modeldata WHERE id=$1',
+            [healthy.insertIds[0]]
+          )
+        ).rows[0]
+      ).toEqual(await toExpectedFullText('正常向量 healthyvectorproof'));
       expect((await snapshot()).map((row) => row.id)).toEqual(healthy.insertIds);
 
       // 恢复知识库模型配置后重试，必须由迁移自身调用模型并补齐整行。
@@ -318,13 +333,13 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       expect(
         (
           await pool.query(
-            'SELECT fulltext_tokens AS text, vector_dims(vector) AS dims, team_id, dataset_id, collection_id FROM modeldata WHERE id=$1',
+            'SELECT fulltext_tsv::text AS tsv, fulltext_len AS len, vector_dims(vector) AS dims, team_id, dataset_id, collection_id FROM modeldata WHERE id=$1',
             [repairedId]
           )
         ).rows
       ).toEqual([
         {
-          text: await toSqlFullTextTokens(repaired.q),
+          ...(await toExpectedFullText(repaired.q)),
           dims: 1536,
           team_id: teamId,
           dataset_id: datasetId,
@@ -357,7 +372,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     expect(
       (
         await pool.query(
-          'SELECT count(*)::int AS n FROM modeldata WHERE fulltext_tokens IS NOT NULL'
+          'SELECT count(*)::int AS n FROM modeldata WHERE fulltext_tsv IS NOT NULL AND fulltext_len IS NOT NULL'
         )
       ).rows[0].n
     ).toBe(4);
@@ -370,22 +385,22 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       teamId,
       fixtures[4].insertIds[0]
     ]);
-    await pool.query('UPDATE modeldata SET fulltext_tokens=$1 WHERE id=$2', [
-      'conflict',
-      fixtures[0].insertIds[0]
-    ]);
+    await pool.query(
+      "UPDATE modeldata SET fulltext_tsv=to_tsvector('simple', $1), fulltext_len=1 WHERE id=$2",
+      ['conflict', fixtures[0].insertIds[0]]
+    );
     await expect(migrateSqlFullTextMigration(state.context)).rejects.toThrow('unresolved');
     expect(state.failures()).toMatchObject([
       { stageKey: 'validation', data: { id: fixtures[0].id } }
     ]);
     expect(
       (
-        await pool.query('SELECT fulltext_tokens FROM modeldata WHERE id=$1', [
+        await pool.query('SELECT fulltext_tsv::text AS tsv FROM modeldata WHERE id=$1', [
           fixtures[0].insertIds[0]
         ])
-      ).rows[0].fulltext_tokens
-    ).toBe('conflict');
-    await pool.query('UPDATE modeldata SET fulltext_tokens=NULL WHERE id=$1', [
+      ).rows[0].tsv
+    ).toBe("'conflict':1");
+    await pool.query('UPDATE modeldata SET fulltext_tsv=NULL, fulltext_len=NULL WHERE id=$1', [
       fixtures[0].insertIds[0]
     ]);
     expect(await migrateSqlFullTextMigration(state.context)).toMatchObject({
@@ -400,21 +415,22 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     const fixtures = [];
     for (let i = 0; i < 5; i++) fixtures.push(await seed(`check ${i}`));
     await preparePgFullText();
-    await pool.query('UPDATE modeldata SET fulltext_tokens=$1 WHERE id=$2', [
-      await toSqlFullTextTokens('check 1'),
-      fixtures[1].insertIds[0]
-    ]);
-    await pool.query('UPDATE modeldata SET fulltext_tokens=$1 WHERE id=$2', [
-      'conflict',
-      fixtures[2].insertIds[0]
-    ]);
+    const check1 = await toExpectedFullText('check 1');
+    await pool.query(
+      'UPDATE modeldata SET fulltext_tsv=$1::tsvector, fulltext_len=$2 WHERE id=$3',
+      [check1.tsv, check1.len, fixtures[1].insertIds[0]]
+    );
+    await pool.query(
+      "UPDATE modeldata SET fulltext_tsv=to_tsvector('simple', $1), fulltext_len=1 WHERE id=$2",
+      ['conflict', fixtures[2].insertIds[0]]
+    );
     await pool.query('DELETE FROM modeldata WHERE id=$1', [fixtures[3].insertIds[0]]);
     await pool.query('UPDATE modeldata SET collection_id=$1 WHERE id=$2', [
       hiddenCollectionId,
       fixtures[4].insertIds[0]
     ]);
     const before = await pool.query(
-      'SELECT id::text, fulltext_tokens, team_id, dataset_id, collection_id FROM modeldata ORDER BY id'
+      'SELECT id::text, fulltext_tsv::text, fulltext_len, team_id, dataset_id, collection_id FROM modeldata ORDER BY id'
     );
     expect(
       await fillPgFullText(
@@ -431,7 +447,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     expect(
       (
         await pool.query(
-          'SELECT id::text, fulltext_tokens, team_id, dataset_id, collection_id FROM modeldata ORDER BY id'
+          'SELECT id::text, fulltext_tsv::text, fulltext_len, team_id, dataset_id, collection_id FROM modeldata ORDER BY id'
         )
       ).rows
     ).toEqual(before.rows);
@@ -449,7 +465,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     expect(
       (
         await pool.query(
-          'SELECT count(*)::int AS n FROM modeldata WHERE fulltext_tokens IS NOT NULL'
+          'SELECT count(*)::int AS n FROM modeldata WHERE fulltext_tsv IS NOT NULL AND fulltext_len IS NOT NULL'
         )
       ).rows[0].n
     ).toBe(2);
@@ -469,10 +485,10 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     const state = createContext();
     state.context.reportProgress.mockImplementation(async ({ key, status }) => {
       if (key === 'scan' && status === 'running')
-        await pool.query('UPDATE modeldata SET fulltext_tokens=$1 WHERE id=$2', [
-          'conflicting',
-          missing.insertIds[0]
-        ]);
+        await pool.query(
+          "UPDATE modeldata SET fulltext_tsv=to_tsvector('simple', $1), fulltext_len=1 WHERE id=$2",
+          ['conflicting', missing.insertIds[0]]
+        );
     });
     await expect(migrateSqlFullTextMigration(state.context)).rejects.toThrow('unresolved');
     expect(state.failures()).toMatchObject([{ stageKey: 'scan', data: { id: missing.id } }]);
@@ -484,7 +500,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
         .map(({ stageKey }) => stageKey)
         .sort()
     ).toEqual(['scan']);
-    await pool.query('UPDATE modeldata SET fulltext_tokens=NULL WHERE id=$1', [
+    await pool.query('UPDATE modeldata SET fulltext_tsv=NULL, fulltext_len=NULL WHERE id=$1', [
       missing.insertIds[0]
     ]);
     expect(await migrateSqlFullTextMigration(state.context)).toMatchObject({ validated: 2 });
@@ -510,7 +526,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     expect(
       (
         await pool.query(
-          'SELECT count(*)::int AS n FROM modeldata WHERE fulltext_tokens IS NOT NULL'
+          'SELECT count(*)::int AS n FROM modeldata WHERE fulltext_tsv IS NOT NULL AND fulltext_len IS NOT NULL'
         )
       ).rows[0].n
     ).toBe(2);
@@ -531,10 +547,10 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     const state = createContext();
     state.context.reportProgress.mockImplementation(async ({ key, status }) => {
       if (key === 'validation' && status === 'running')
-        await pool.query('UPDATE modeldata SET fulltext_tokens=$1 WHERE id=$2', [
-          'conflict',
-          fixture.insertIds[0]
-        ]);
+        await pool.query(
+          "UPDATE modeldata SET fulltext_tsv=to_tsvector('simple', $1), fulltext_len=1 WHERE id=$2",
+          ['conflict', fixture.insertIds[0]]
+        );
     });
     await expect(migrateSqlFullTextMigration(state.context)).rejects.toThrow('unresolved');
     expect(state.failures()).toEqual([
@@ -542,10 +558,11 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     ]);
     expect(await MongoDatasetDataText.countDocuments()).toBe(2);
     state.context.reportProgress.mockReset();
-    await pool.query('UPDATE modeldata SET fulltext_tokens=$1 WHERE id=$2', [
-      await toSqlFullTextTokens('校验恢复 validationproof'),
-      fixture.insertIds[0]
-    ]);
+    const valid = await toExpectedFullText('校验恢复 validationproof');
+    await pool.query(
+      'UPDATE modeldata SET fulltext_tsv=$1::tsvector, fulltext_len=$2 WHERE id=$3',
+      [valid.tsv, valid.len, fixture.insertIds[0]]
+    );
     expect(await migrateSqlFullTextMigration(state.context)).toMatchObject({
       validated: 2
     });
@@ -619,9 +636,13 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     const state = createContext();
     await migrateSqlFullTextMigration(state.context);
     expect(
-      (await pool.query('SELECT fulltext_tokens AS text FROM modeldata WHERE id=$1', [oldOrphan]))
-        .rows[0].text
-    ).toBeNull();
+      (
+        await pool.query(
+          'SELECT fulltext_tsv::text AS tsv, fulltext_len AS len FROM modeldata WHERE id=$1',
+          [oldOrphan]
+        )
+      ).rows[0]
+    ).toEqual({ tsv: null, len: null });
     await ctrl.insert({
       teamId,
       datasetId,
@@ -639,11 +660,12 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     expect(await searchNativeFullText(props('private_image_secret_key'))).toEqual([]);
     expect(
       (
-        await pool.query('SELECT fulltext_tokens AS text FROM modeldata WHERE id=$1', [
-          image.insertIds[0]
-        ])
-      ).rows[0].text
-    ).toBe('');
+        await pool.query(
+          'SELECT fulltext_tsv::text AS tsv, fulltext_len AS len FROM modeldata WHERE id=$1',
+          [image.insertIds[0]]
+        )
+      ).rows[0]
+    ).toEqual({ tsv: '', len: 0 });
     expect(await searchPgFullText({ ...props('大桥'), filterCollectionIdList: [] })).toEqual([]);
     const dense = await ctrl.embRecall({ ...props(''), vector, limit: 2 });
     expect(dense.results.length).toBe(2);
@@ -718,11 +740,12 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     ).toEqual(fixture.insertIds);
     expect(
       (
-        await pool.query('SELECT fulltext_tokens AS text FROM modeldata WHERE id=$1', [
-          fixture.insertIds[0]
-        ])
-      ).rows[0].text
-    ).toBeNull();
+        await pool.query(
+          'SELECT fulltext_tsv::text AS tsv, fulltext_len AS len FROM modeldata WHERE id=$1',
+          [fixture.insertIds[0]]
+        )
+      ).rows[0]
+    ).toEqual({ tsv: null, len: null });
 
     await pool.query('DELETE FROM modeldata WHERE id=$1', [fixture.insertIds[0]]);
     const state = createContext();
@@ -742,13 +765,13 @@ describe.skipIf(!target)('PG full-text real migration', () => {
   });
 
   it('stops a waiting index build when the Runner stops and lets another Runner recover', async () => {
-    await ctrl.init();
+    // 仅准备全文列（跳过 init 触发的后台建索引），验证迁移 Runner 建索引阶段被中止与接管恢复。
+    await pool.query(ensurePgFullTextColumnSql);
     const readIndex = () =>
       pool.query<{ indisvalid: boolean }>(
         "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('fg_modeldata_fulltext')"
       );
     expect((await readIndex()).rows).toEqual([]);
-    // 普通建索引等待 ShareLock 时，新写事务也会排队，先准备可供接管后验收的数据。
     const inserted = await seed('线上数据库', { native: true });
     const migrations = systemMigrations.filter((m) => m.id === '20261110_migrate_sql_fulltext');
     await ensureMigrationStates(migrations);
@@ -756,23 +779,16 @@ describe.skipIf(!target)('PG full-text real migration', () => {
     const firstRunner = createSystemMigrationRunner({ migrations });
     const writer = await pool.connect();
     let running: ReturnType<typeof firstRunner.tick> | undefined;
-    let unfinishedIndex: { indisvalid: boolean }[] = [];
     try {
       await writer.query('BEGIN');
       await writer.query('LOCK TABLE modeldata IN ROW EXCLUSIVE MODE');
       running = firstRunner.tick();
-      const { pid, concurrently } = await vi.waitFor(
+      const { pid } = await vi.waitFor(
         async () => {
-          // 直接从 PG 观察正在执行的建索引方式，版本候选版也复用生产逻辑。
-          const { rows } = await pool.query<{ pid: number; concurrently: boolean }>(
-            `SELECT p.pid, true AS "concurrently"
+          const { rows } = await pool.query<{ pid: number }>(
+            `SELECT p.pid
              FROM pg_stat_progress_create_index p JOIN pg_stat_activity a USING (pid)
              WHERE p.relid = 'modeldata'::regclass AND p.phase = 'waiting for writers before build'
-               AND a.application_name = 'fastgpt-pg-fulltext-prepare'
-             UNION ALL
-             SELECT l.pid, false AS "concurrently"
-             FROM pg_locks l JOIN pg_stat_activity a USING (pid)
-             WHERE l.relation = 'modeldata'::regclass AND l.mode = 'ShareLock' AND NOT l.granted
                AND a.application_name = 'fastgpt-pg-fulltext-prepare'`
           );
           expect(rows).toHaveLength(1);
@@ -780,15 +796,12 @@ describe.skipIf(!target)('PG full-text real migration', () => {
         },
         { timeout: 3000, interval: 25 }
       );
-      unfinishedIndex = concurrently ? [{ indisvalid: false }] : [];
-      expect((await readIndex()).rows).toEqual(unfinishedIndex);
-      if (concurrently) {
-        const updated = await pool.query(
-          "UPDATE modeldata SET createtime = createtime + interval '1 second' WHERE id = $1",
-          [inserted.insertIds[0]]
-        );
-        expect(updated.rowCount).toBe(1);
-      }
+      expect((await readIndex()).rows).toEqual([{ indisvalid: false }]);
+      const updated = await pool.query(
+        "UPDATE modeldata SET createtime = createtime + interval '1 second' WHERE id = $1",
+        [inserted.insertIds[0]]
+      );
+      expect(updated.rowCount).toBe(1);
       expect((await snapshot()).map(({ id }) => id)).toEqual(inserted.insertIds);
       firstRunner.stop();
       await running;
@@ -805,7 +818,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       writer.release();
       await running;
     }
-    expect((await readIndex()).rows).toEqual(unfinishedIndex);
+    expect((await readIndex()).rows).toEqual([{ indisvalid: false }]);
     // 推进旧 lease 的到期时间，模拟另一节点接管，无需测试实际等待完整 lease。
     await MongoSystemMigrationState.updateOne(
       { _id: '20261110_migrate_sql_fulltext', status: 'running' },
@@ -826,6 +839,8 @@ describe.skipIf(!target)('PG full-text real migration', () => {
 
   it('writes, updates and deletes through the real business path with compatibility dual-writes', async () => {
     await ctrl.init();
+    // 验证 init() 无条件后台自动建好联合 GIN 索引，无需手动跑迁移即可就绪。
+    await vi.waitFor(() => assertPgFullTextCapability(), { timeout: 5000, interval: 50 });
     const state = createContext();
     await migrateSqlFullTextMigration(state.context);
     const model = {
@@ -913,7 +928,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       expect(
         (
           await pool.query(
-            'SELECT count(*)::int AS n FROM modeldata WHERE id=ANY($1::bigint[]) AND fulltext_tokens IS NULL',
+            'SELECT count(*)::int AS n FROM modeldata WHERE id=ANY($1::bigint[]) AND (fulltext_tsv IS NULL OR fulltext_len IS NULL)',
             [originalDocs.flatMap((doc) => doc.indexes.map((index) => index.dataId))]
           )
         ).rows[0].n

@@ -2,6 +2,50 @@ import { Jieba } from '@node-rs/jieba';
 
 let jiebaReady: Promise<Jieba> | undefined;
 
+export type JiebaDictStats = {
+  freqs: ReadonlyMap<string, number>;
+  pseudoDocCount: number;
+};
+
+let jiebaDictStatsReady: Promise<JiebaDictStats> | undefined;
+
+/**
+ * 按需解析内置 jieba 词典的词频表，供 PG 原生 GIN + SQL BM25 估算查询词先验 IDF。
+ * 与 getJieba 共享同一份 dict.json，仅在首次检索计算权重时懒加载，避免模块导入即占用内存。
+ */
+export const getJiebaDictStats = (): Promise<JiebaDictStats> => {
+  if (!jiebaDictStatsReady) {
+    jiebaDictStatsReady = (async () => {
+      const dictData = await import('./dict.json');
+      // @ts-ignore
+      const raw: string = dictData.dict ?? '';
+      const freqs = new Map<string, number>();
+      let totalFreq = 0;
+      for (const line of raw.split(/\r?\n|\\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const firstSpace = trimmed.indexOf(' ');
+        if (firstSpace <= 0) continue;
+        const secondSpace = trimmed.indexOf(' ', firstSpace + 1);
+        const word = trimmed.slice(0, firstSpace).toLowerCase();
+        const freqStr =
+          secondSpace === -1
+            ? trimmed.slice(firstSpace + 1)
+            : trimmed.slice(firstSpace + 1, secondSpace);
+        const freq = Number(freqStr) || 1;
+        freqs.set(word, (freqs.get(word) ?? 0) + freq);
+        totalFreq += freq;
+      }
+      // 按常见语料单篇词数折算等效文档规模，使 log((N+1)/(freq+1)) 落在标准 BM25 IDF 区间
+      return { freqs, pseudoDocCount: Math.max(1000, totalFreq / 50) };
+    })().catch((error) => {
+      jiebaDictStatsReady = undefined;
+      throw error;
+    });
+  }
+  return jiebaDictStatsReady;
+};
+
 /**
  * 词典按需异步加载一次，所有分词入口共享同一个实例。
  * 延迟到首次真正执行非空分词时才加载词典并构建原生前缀树，避免仅因模块被传递引用

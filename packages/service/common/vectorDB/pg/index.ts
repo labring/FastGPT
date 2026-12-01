@@ -6,9 +6,8 @@ import dayjs from 'dayjs';
 import { getLogger, LogCategories } from '../../logger';
 import { recordDatasetPgRoutePerf } from '../../opsPerf/datasetSearch';
 import { buildPgVectorRecallQuery } from './utils';
-import { SQL_FULL_TEXT_COLUMN } from '../fullText/utils';
-import { insertPostgresVectorFullTextRows } from '../fullText/postgres';
-import { ensurePgFullTextColumnSql } from './fullText';
+import { ensurePgFullTextColumnSql, insertPgVectorFullTextRows } from './fullText';
+import { startSqlFullTextIndexBuild } from '../fullText/controller';
 
 const logger = getLogger(LogCategories.INFRA.POSTGRES);
 
@@ -22,7 +21,7 @@ export class PgVectorCtrl implements VectorControllerType {
 
     try {
       await connectPg();
-      // 先创建基础向量表与标准 TEXT 词串列，避免未预装 pg_search 的镜像阻断表结构与向量写入。
+      // 创建基础向量表与全文列，GIN 联合全文索引在表列就绪后异步在线构建，避免阻塞启动。
       await PgClient.query(`
         CREATE EXTENSION IF NOT EXISTS vector;
         CREATE TABLE IF NOT EXISTS ${DatasetVectorTableName} (
@@ -31,7 +30,8 @@ export class PgVectorCtrl implements VectorControllerType {
             team_id VARCHAR(50) NOT NULL,
             dataset_id VARCHAR(50) NOT NULL,
             collection_id VARCHAR(50) NOT NULL,
-            ${SQL_FULL_TEXT_COLUMN} TEXT,
+            fulltext_tsv TSVECTOR,
+            fulltext_len INTEGER,
             createtime TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
       `);
@@ -43,6 +43,7 @@ export class PgVectorCtrl implements VectorControllerType {
       await PgClient.query(
         `CREATE INDEX CONCURRENTLY IF NOT EXISTS create_time_index ON ${DatasetVectorTableName} USING btree(createtime);`
       );
+      startSqlFullTextIndexBuild('pg');
       // 10w rows
       // await PgClient.query(`
       //   ALTER TABLE modeldata SET (
@@ -70,13 +71,7 @@ export class PgVectorCtrl implements VectorControllerType {
       logger.error('Postgres vector initialization failed', { error });
     }
   };
-  insert: VectorControllerType['insert'] = (props) =>
-    insertPostgresVectorFullTextRows({
-      props,
-      query: PgClient.query.bind(PgClient),
-      connect: async () => (await connectPg()).connect(),
-      missingTextsErrorMessage: 'PG full-text inputs must match vector inputs'
-    });
+  insert: VectorControllerType['insert'] = (props) => insertPgVectorFullTextRows(props);
   /** 仅刷新当前团队指定的旧向量，保留内容；缺失 ID 视为已经清理。 */
   refreshCreateTime: VectorControllerType['refreshCreateTime'] = async ({ teamId, idList }) => {
     if (idList.length === 0) return;

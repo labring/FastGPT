@@ -227,8 +227,10 @@ describe('validateSystemMigrationRegistry', () => {
     expect(task).not.toHaveProperty('delay');
   });
 
-  it('appends document training migration as a manual task with its four progress stages', () => {
-    const task = systemMigrations.at(-1);
+  it('registers document training migration as a manual task with its four progress stages', () => {
+    const task = systemMigrations.find(
+      ({ id }) => id === '20261125_migrate_dataset_document_training'
+    );
     expect(task).toMatchObject({
       id: '20261125_migrate_dataset_document_training',
       version: '4.18.0',

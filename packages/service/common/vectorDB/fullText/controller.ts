@@ -70,11 +70,11 @@ export const getSqlFullTextAdapter = (
 };
 
 /**
- * OceanBase、SeekDB 和 openGauss 在基础表和词串列就绪后异步准备全文索引。
+ * PG、OceanBase、SeekDB 和 openGauss 在基础表和全文列就绪后异步准备全文索引。
  * 失败仅记录告警，迁移仍会重新准备并严格核验；索引构建不代表允许原生切读。
  * 此处仅解除应用启动等待，数据库自身的建索引锁仍由各 provider 管理。
  */
-export const startSqlFullTextIndexBuild = (provider: Exclude<SqlFullTextProvider, 'pg'>): void => {
+export const startSqlFullTextIndexBuild = (provider: SqlFullTextProvider): void => {
   void getSqlFullTextAdapter(provider)
     .prepare()
     .catch((error) => {

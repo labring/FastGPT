@@ -17,6 +17,7 @@ import {
   SqlFullTextMigrationRecordError,
   getLatestDatasetDataId,
   listDatasetDataBatchIds,
+  migrateSqlFullTextBatch,
   migrateSqlFullTextRecord
 } from './service';
 import { verifySqlFullTextSearch } from './probe';
@@ -101,42 +102,80 @@ export const migrateSqlFullTextMigration = async (
     failures.set(`${record.stageKey}:${record.data.id}`, record);
   }
 
-  /** 仅将可定位的数据错误加入完整失败快照，连接/驱动异常交给 Runner 处理。 */
-  const processRecord = async (id: string, stage: 'scan' | 'validation') => {
+  const MAX_UNRESOLVED_FAILURES = 1000;
+
+  /** 记录单条可定位数据错误，达到上限即终止任务；连接/驱动异常由调用方原样上抛给 Runner。 */
+  const recordFailure = async (id: string, stage: 'scan' | 'validation', error: Error) => {
     const key = `${stage}:${id}`;
-    try {
-      try {
-        await migrateSqlFullTextRecord(id, { validateOnly: stage === 'validation', assertActive });
-      } catch (error) {
-        if (stage !== 'validation' || !(error instanceof SqlFullTextMigrationRecordError)) {
-          throw error;
-        }
-        // 中断或并发变更可能留下 NULL 或缺失的向量行，补齐后重验。
-        await assertActive();
-        await migrateSqlFullTextRecord(id, { assertActive });
-        await migrateSqlFullTextRecord(id, { validateOnly: true, assertActive });
-      }
-      failures.delete(key);
-    } catch (error) {
-      context.signal.throwIfAborted();
-      if (!(error instanceof SqlFullTextMigrationRecordError)) throw error;
-      const message = error.message.slice(0, 200);
-      context.logger.warn('SQL full-text migration record validation failed', {
-        stageKey: stage,
-        id,
-        message
+    const message = error.message.slice(0, 200);
+    context.logger.warn('SQL full-text migration record validation failed', {
+      stageKey: stage,
+      id,
+      message
+    });
+    failures.set(key, { stageKey: stage, data: { id }, reason: { message } });
+    if (failures.size >= MAX_UNRESOLVED_FAILURES) {
+      await context.fail({
+        message: 'Too many unresolved full-text records',
+        failedRecords: [...failures.values()]
       });
-      failures.set(key, { stageKey: stage, data: { id }, reason: { message } });
-      if (failures.size >= 1000) {
-        await context.fail({
-          message: 'Too many unresolved full-text records',
-          failedRecords: [...failures.values()]
-        });
-      }
     }
   };
 
-  // 3. 按游标回填；恢复验收时总是从头重验，不能用旧验收游标代表当前完整性。
+  /**
+   * 整批并发处理（按 systemMigrationBatchSize，默认 100 条/批）：
+   * scan 阶段批量回填与核对；validation 阶段先整批只读校验，仅对缺失/可修复行回退单条补齐后重验。
+   */
+  const processBatch = async (ids: string[], stage: 'scan' | 'validation') => {
+    if (!ids.length) return;
+    const existingFailureIds = new Set(
+      [...failures.values()]
+        .filter((failure) => failure.stageKey === stage)
+        .map((failure) => String(failure.data.id))
+    );
+    let batchErrors: Map<string, SqlFullTextMigrationRecordError>;
+    let completedIds: Set<string>;
+    try {
+      const remainingBudget = MAX_UNRESOLVED_FAILURES - failures.size;
+      ({ errors: batchErrors, completedIds } = await migrateSqlFullTextBatch({
+        ids,
+        validateOnly: stage === 'validation',
+        assertActive,
+        existingFailureIds,
+        maxNewFailures: stage === 'scan' ? remainingBudget : Infinity
+      }));
+    } catch (error) {
+      context.signal.throwIfAborted();
+      throw error;
+    }
+
+    for (const id of ids) {
+      const key = `${stage}:${id}`;
+      const error = batchErrors.get(id);
+      if (!error) {
+        if (completedIds.has(id)) failures.delete(key);
+        continue;
+      }
+      if (stage === 'validation') {
+        // 中断或并发变更可能留下 NULL 或缺失的向量行，补齐后重验。
+        try {
+          await assertActive();
+          await migrateSqlFullTextRecord(id, { assertActive });
+          await migrateSqlFullTextRecord(id, { validateOnly: true, assertActive });
+          failures.delete(key);
+          continue;
+        } catch (retryError) {
+          context.signal.throwIfAborted();
+          if (!(retryError instanceof SqlFullTextMigrationRecordError)) throw retryError;
+          await recordFailure(id, stage, retryError);
+          continue;
+        }
+      }
+      await recordFailure(id, stage, error);
+    }
+  };
+
+  // 3. 按游标分批回填；恢复验收时总是从头重验，不能用旧验收游标代表当前完整性。
   for (const stage of ['scan', 'validation'] as const) {
     await assertActive();
     await context.reportProgress({
@@ -156,11 +195,12 @@ export const migrateSqlFullTextMigration = async (
     }
     const current = () => (stage === 'scan' ? checkpoint!.scanned : checkpoint!.validated);
 
-    for (const failure of [...failures.values()]) {
-      if (failure.stageKey === stage) {
-        await assertActive();
-        await processRecord(String(failure.data.id), stage);
-      }
+    const retryIds = [...failures.values()]
+      .filter((failure) => failure.stageKey === stage)
+      .map((failure) => String(failure.data.id));
+    for (let start = 0; start < retryIds.length; start += systemMigrationBatchSize) {
+      await assertActive();
+      await processBatch(retryIds.slice(start, start + systemMigrationBatchSize), stage);
     }
     await context.reportFailedRecords([...failures.values()]);
 
@@ -178,7 +218,7 @@ export const migrateSqlFullTextMigration = async (
         limit: systemMigrationBatchSize
       });
       if (ids.length === 0) break;
-      for (const id of ids) await processRecord(id, stage);
+      await processBatch(ids, stage);
 
       // 先持久化完整错误快照再推进游标；任一位置中断均可安全重放当前批次。
       await assertActive();

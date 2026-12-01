@@ -3,28 +3,140 @@ import {
   SQL_FULL_TEXT_SCHEMA_VERSION
 } from '@fastgpt/global/core/dataset/fullText/constants';
 import { randomUUID } from 'node:crypto';
-import { Client } from 'pg';
+import pg from 'pg';
 import {
   SqlFullTextMetadataSchema,
   type SqlFullTextMetadata
 } from '@fastgpt/global/core/dataset/fullText/schema';
 import { connectPg, PgClient } from './controller';
 import { DatasetVectorTableName } from '../constants';
-import type { FullTextSearchProps } from '../type';
+import type { FullTextSearchProps, InsertVectorControllerPropsType } from '../type';
 import type { SqlFullTextRow } from '../fullText/type';
 import {
   normalizeSqlFullTextScope,
-  SQL_FULL_TEXT_COLUMN,
+  splitSqlFullTextRows,
   SQL_FULL_TEXT_INDEX
 } from '../fullText/utils';
-import { executePostgresFullTextRows, findMissingPostgresVectorIds } from '../fullText/postgres';
-import { toSqlFullTextQueryTerms } from '../fullText/analyzer';
+import { findMissingPostgresVectorIds } from '../fullText/postgres';
+import {
+  tokenizeSqlFullTextRows,
+  toSqlFullTextQueryTerms,
+  toSqlFullTextTokens
+} from '../fullText/analyzer';
+import { getJiebaDictStats, type JiebaDictStats } from '../../string/jieba';
 import { getLogger, LogCategories } from '../../logger';
 
 const metadataTable = 'fastgpt_fulltext_metadata';
 const indexName = SQL_FULL_TEXT_INDEX;
-const column = SQL_FULL_TEXT_COLUMN;
+const tsvColumn = 'fulltext_tsv';
+const lenColumn = 'fulltext_len';
+const expectedIndexDefinition = `gin (team_id, dataset_id, ${tsvColumn})`;
+const FULL_TEXT_STATS_TARGET = 1000;
+// 单条 INSERT 最多绑定 500 行（3000 个参数），避免大批量写入触及 PG 协议参数数量上限。
+const FULL_TEXT_INSERT_BATCH_SIZE = 500;
 const logger = getLogger(LogCategories.INFRA.POSTGRES);
+
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
+const DEFAULT_AVGDL = 100;
+const CORPUS_STATS_TTL_MS = 5 * 60 * 1000;
+const MAX_SCORED_TERMS = 32;
+const MAX_OR_GATE_TERMS = 12;
+const OOV_PSEUDO_FREQ = 50;
+// 至少包含一个字母或数字，过滤纯标点词，避免 plainto_tsquery 产生空 tsquery 与 NOTICE 日志。
+const INDEXABLE_TERM_PATTERN = /[\p{L}\p{N}]/u;
+
+// 英文高频实词先验 DF（仅在 pg_stats 尚未收集该词时兜底；表 ANALYZE 后优先使用真实语料统计）。
+const ENGLISH_COMMON_DF_FALLBACK = new Map<string, number>([
+  ['called', 0.08],
+  ['part', 0.08],
+  ['time', 0.09],
+  ['year', 0.08],
+  ['years', 0.08],
+  ['city', 0.06],
+  ['country', 0.06],
+  ['state', 0.07],
+  ['world', 0.07],
+  ['people', 0.07],
+  ['number', 0.07],
+  ['system', 0.07],
+  ['data', 0.08],
+  ['work', 0.07],
+  ['made', 0.08],
+  ['make', 0.07],
+  ['found', 0.06],
+  ['group', 0.06],
+  ['place', 0.06],
+  ['point', 0.06],
+  ['case', 0.06],
+  ['type', 0.06],
+  ['file', 0.06],
+  ['user', 0.06],
+  ['method', 0.05]
+]);
+
+type PgFullTextIndex = {
+  extversion: string;
+  indisvalid: boolean;
+  definition: string;
+};
+
+type PgCorpusStats = {
+  dfRatios: ReadonlyMap<string, number>;
+  avgdl: number;
+};
+
+type PgStatsRow = {
+  attname: string;
+  elems: string[] | null;
+  freqs: number[] | null;
+  hist: number[] | null;
+  mcv: number[] | null;
+  mcf: number[] | null;
+};
+
+const EMPTY_CORPUS_STATS: PgCorpusStats = {
+  dfRatios: new Map(),
+  avgdl: DEFAULT_AVGDL
+};
+
+// 按当前 PG 连接池隔离缓存，避免集成测试切换 schema/pool 时串用统计，并在池释放后自动回收。
+const corpusStatsCache = new WeakMap<object, { expiresAt: number; stats: PgCorpusStats }>();
+const corpusStatsInflight = new WeakMap<object, Promise<PgCorpusStats>>();
+
+const readCorpusStatsSql = `SELECT s.attname,
+    s.most_common_elems::text::text[] AS elems,
+    s.most_common_elem_freqs AS freqs,
+    s.histogram_bounds::text::integer[] AS hist,
+    s.most_common_vals::text::integer[] AS mcv,
+    s.most_common_freqs AS mcf
+  FROM pg_stats s
+  JOIN pg_class c ON c.oid = to_regclass('${DatasetVectorTableName}')
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE s.schemaname = n.nspname
+    AND s.tablename = c.relname
+    AND s.attname IN ('${tsvColumn}', '${lenColumn}')`;
+
+const readIndexSql = `SELECT e.extversion, i.indisvalid, pg_get_indexdef(i.indexrelid) AS definition
+  FROM pg_extension e, pg_index i
+  WHERE e.extname = 'btree_gin' AND i.indexrelid = to_regclass('${indexName}')
+    AND i.indrelid = to_regclass('${DatasetVectorTableName}')`;
+
+const capabilityError =
+  'PG full-text extension or index does not match the supported configuration';
+
+const hasExpectedDefinition = (row: Pick<PgFullTextIndex, 'definition'>) =>
+  row.definition.replace(/\s+/g, ' ').split(' USING ')[1] === expectedIndexDefinition;
+
+/** 统计经 to_tsvector('simple', ...) 实际入库的有效词数，与 BM25 文档长度归一化对齐。 */
+const countPgFullTextTokens = (tokens: string): number => {
+  if (!tokens) return 0;
+  let count = 0;
+  for (const token of tokens.split(' ')) {
+    if (INDEXABLE_TERM_PATTERN.test(token)) count += 1;
+  }
+  return count;
+};
 
 /** 读取目标库自身的持久身份；不使用连接串或主机名作为迁移身份。 */
 export const getPgFullTextMetadata = async (): Promise<SqlFullTextMetadata> => {
@@ -35,82 +147,51 @@ export const getPgFullTextMetadata = async (): Promise<SqlFullTextMetadata> => {
   return SqlFullTextMetadataSchema.parse(rows[0]);
 };
 
-type PgFullTextIndex = {
-  extversion: string;
-  indisvalid: boolean;
-  definition: string;
-};
-
-const readIndexSql = `SELECT e.extversion, i.indisvalid, pg_get_indexdef(i.indexrelid) AS definition
-  FROM pg_extension e, pg_index i
-  WHERE e.extname = 'pg_search' AND i.indexrelid = to_regclass('${indexName}')
-    AND i.indrelid = to_regclass('${DatasetVectorTableName}')`;
-const capabilityError =
-  'PG full-text extension or index does not match the supported configuration';
-
-/** 0.25 引入 paradedb，0.26 起可省略 key_field。新建及复用的索引共用相同的列和分词定义。 */
-const getIndexDefinitions = (extensionVersion: string) => {
-  const version = /^(\d+)\.(\d+)\.(\d+)(?:-([\w.-]+))?(?:\+[\w.-]+)?$/.exec(extensionVersion);
-  if (!version) throw new Error('PG full-text could not determine the installed pg_search version');
-
-  const [, major, minor, patch, prerelease] = version;
-  const precedes = (targetMinor: number) =>
-    Number(major) === 0 &&
-    (Number(minor) < targetMinor ||
-      (Number(minor) === targetMinor && Number(patch) === 0 && prerelease !== undefined));
-  const columns = `(id, ((${column})::pdb.whitespace), ((team_id)::pdb.literal), ((dataset_id)::pdb.literal), ((collection_id)::pdb.literal))`;
-  const legacyDefinition = `bm25 ${columns} WITH (key_field=id)`;
-  const keyedDefinition = `paradedb ${columns} WITH (key_field=id)`;
-  const keylessDefinition = `paradedb ${columns}`;
-
-  // 扩展原地升级后仍支持旧访问方法及选项，失败重试应复用已经有效的索引。
-  if (precedes(25)) {
-    return { preferred: legacyDefinition, compatible: [legacyDefinition], concurrently: false };
-  }
-  if (precedes(26)) {
-    return {
-      preferred: keyedDefinition,
-      compatible: [keyedDefinition, legacyDefinition],
-      concurrently: false
-    };
-  }
-  return {
-    preferred: keylessDefinition,
-    compatible: [keylessDefinition, keyedDefinition, legacyDefinition],
-    concurrently: true
-  };
-};
-
-const hasExpectedDefinition = (row: PgFullTextIndex) =>
-  getIndexDefinitions(row.extversion).compatible.includes(
-    row.definition.replace(/\s+/g, ' ').split(' USING ')[1]
-  );
-
-/** 精确核对已安装扩展和全文索引；同名错误索引不能被 IF NOT EXISTS 当作成功。 */
+/** 精确核对 btree_gin 扩展与 GIN 联合索引；同名错误索引不能当作就绪。 */
 export const assertPgFullTextCapability = async () => {
   const {
     rows: [index]
   } = await PgClient.query<PgFullTextIndex>(readIndexSql);
-  if (!index?.indisvalid || !hasExpectedDefinition(index)) throw new Error(capabilityError);
+  if (!index?.indisvalid || !hasExpectedDefinition(index)) {
+    throw new Error(capabilityError);
+  }
 };
 
-/** 仅旧表缺列时才申请短暂的表排他锁，重启和建索引都复用这个检查。 */
+/** 仅旧表缺列时才申请短暂表锁；普通可空列加列仅改元数据、不触发全表重写，稳态重启不加锁。 */
 export const ensurePgFullTextColumnSql = `DO $fulltext$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_attribute
-    WHERE attrelid = '${DatasetVectorTableName}'::regclass AND attname = '${column}'
+  IF (
+    SELECT count(*) FROM pg_attribute
+    WHERE attrelid = '${DatasetVectorTableName}'::regclass
+      AND attname IN ('${tsvColumn}', '${lenColumn}')
       AND attnum > 0 AND NOT attisdropped
-  ) THEN
+  ) < 2 THEN
     PERFORM set_config('lock_timeout', '5s', true);
-    ALTER TABLE ${DatasetVectorTableName} ADD COLUMN IF NOT EXISTS ${column} TEXT;
+    ALTER TABLE ${DatasetVectorTableName}
+      ADD COLUMN IF NOT EXISTS ${tsvColumn} TSVECTOR,
+      ADD COLUMN IF NOT EXISTS ${lenColumn} INTEGER;
+  END IF;
+END
+$fulltext$`;
+
+const ensureStatsTargetSql = `DO $fulltext$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = '${DatasetVectorTableName}'::regclass
+      AND attname = '${tsvColumn}'
+      AND attnum > 0 AND NOT attisdropped
+      AND attstattarget < ${FULL_TEXT_STATS_TARGET}
+  ) THEN
+    ALTER TABLE ${DatasetVectorTableName}
+      ALTER COLUMN ${tsvColumn} SET STATISTICS ${FULL_TEXT_STATS_TARGET};
   END IF;
 END
 $fulltext$`;
 
 /**
- * 手动迁移准备列、物理目标和索引。用会话级锁串行化跨节点准备，
- * 列 DDL 独立提交后再建索引，避免建索引时持有加列所需的表排他锁。
+ * 准备扩展、全文列与 GIN 联合索引（启动异步与手动迁移共用）。用会话级锁串行化跨节点准备，
+ * 列 DDL 提交后再执行 CREATE INDEX CONCURRENTLY，全程不阻塞线上写入。
  */
 export const preparePgFullText = async ({
   signal
@@ -120,7 +201,7 @@ export const preparePgFullText = async ({
   const { options } = await connectPg();
   signal?.throwIfAborted();
   const connection = { ...options, password: options.password };
-  const client = new Client({
+  const client = new pg.Client({
     ...connection,
     application_name: 'fastgpt-pg-fulltext-prepare',
     query_timeout: 0,
@@ -137,7 +218,7 @@ export const preparePgFullText = async ({
       try {
         if (signal?.aborted && backend) {
           // 仅终止本轮 DDL 会话。独立短连接等待服务端释放锁，PID 和启动时间必须同时匹配。
-          const control = new Client({
+          const control = new pg.Client({
             ...connection,
             connectionTimeoutMillis: 3000,
             query_timeout: 5000,
@@ -194,21 +275,11 @@ export const preparePgFullText = async ({
     }
     await client.query("SET lock_timeout = '5s'");
     await client.query('SELECT pg_advisory_lock(20261110, 1)');
-    await executeDdl('CREATE EXTENSION IF NOT EXISTS pg_search');
-    const extension = await client.query<{ extversion: string }>(
-      "SELECT extversion FROM pg_extension WHERE extname = 'pg_search'"
-    );
-    const { preferred: indexDefinition, concurrently } = getIndexDefinitions(
-      extension.rows[0]?.extversion ?? ''
-    );
+    await executeDdl('CREATE EXTENSION IF NOT EXISTS btree_gin');
     const existingMetaTable = await client.query<{ regclass: string | null }>(
       `SELECT to_regclass('${metadataTable}')::text AS regclass`
     );
     if (existingMetaTable.rows[0]?.regclass) {
-      // 兼容曾创建过无结构版本字段的预览库，保留目标 ID 和词串签名。
-      await executeDdl(
-        `ALTER TABLE ${metadataTable} ADD COLUMN IF NOT EXISTS schema_version INTEGER NOT NULL DEFAULT 1`
-      );
       const existingMeta = await client.query(
         `SELECT target_id AS "targetId", schema_version AS "schemaVersion",
           analyzer_version AS "analyzerVersion" FROM ${metadataTable} WHERE singleton = true`
@@ -224,17 +295,18 @@ export const preparePgFullText = async ({
     if (!index?.indisvalid) {
       // 并发建索引被中断时可能留下无效索引。仅重建同表、同名且定义完全匹配的索引。
       if (index) await executeDdl(`DROP INDEX CONCURRENTLY ${indexName}`);
-      // 0.26 修复了并发建索引时的资源清理缺陷。旧版用普通 CREATE INDEX，让 PG 仅在构建期间阻塞向量表写入。
-      const concurrentOption = concurrently ? ' CONCURRENTLY' : '';
       await executeDdl(
-        `CREATE INDEX${concurrentOption} IF NOT EXISTS ${indexName} ON ${DatasetVectorTableName} USING ${indexDefinition}`
+        `CREATE INDEX CONCURRENTLY IF NOT EXISTS ${indexName} ON ${DatasetVectorTableName} USING ${expectedIndexDefinition}`
       );
     }
+    // 调高 fulltext_tsv 统计抽样槽位，让 ANALYZE 后 pg_stats 收集高频词 DF 供 BM25 混合 IDF 使用。
+    await executeDdl(ensureStatsTargetSql);
     const {
       rows: [preparedIndex]
     } = await client.query<PgFullTextIndex>(readIndexSql);
-    if (!preparedIndex?.indisvalid || !hasExpectedDefinition(preparedIndex))
+    if (!preparedIndex?.indisvalid || !hasExpectedDefinition(preparedIndex)) {
       throw new Error(capabilityError);
+    }
 
     await executeDdl(`CREATE TABLE IF NOT EXISTS ${metadataTable} (
       singleton BOOLEAN PRIMARY KEY CHECK (singleton), target_id UUID NOT NULL,
@@ -259,48 +331,344 @@ export const preparePgFullText = async ({
 };
 
 /**
- * 只给同归属的已有行补 NULL 词串，不创建向量、不覆盖已填词串。
- * 返回逐行校验结果，调用方再次核对 Mongo 当前引用后决定失效引用还是迁移失败。
+ * PG 向量与全文倒排同写：原文经外置分析器切词后直接写入 fulltext_tsv 与 fulltext_len，
+ * 不冗余落盘原词串，超 500 行在同一事务中分批写入。
  */
-export const fillPgFullText = (rows: SqlFullTextRow[], validateOnly = false) =>
-  executePostgresFullTextRows({
-    query: PgClient.query.bind(PgClient),
-    rows,
-    mode: validateOnly ? 'validate' : 'fill'
-  });
+export const insertPgVectorFullTextRows = async (
+  props: InsertVectorControllerPropsType
+): Promise<{ insertIds: string[] }> => {
+  const { teamId, datasetId, collectionId, vectors } = props;
+  if (props.texts?.length !== vectors.length) {
+    throw new Error('PG full-text inputs must match vector inputs');
+  }
+  if (!vectors.length) return { insertIds: [] };
+  const tokens = await Promise.all(props.texts.map(toSqlFullTextTokens));
+  const lengths = tokens.map(countPgFullTextTokens);
+
+  const buildBatchInsert = (start: number, end: number) => {
+    const slice = vectors.slice(start, end);
+    const values = slice.flatMap((vector, offset) => [
+      `[${vector.join(',')}]`,
+      String(teamId),
+      String(datasetId),
+      String(collectionId),
+      tokens[start + offset],
+      lengths[start + offset]
+    ]);
+    const tuples = slice
+      .map((_, offset) => {
+        const n = offset * 6;
+        return `($${n + 1},$${n + 2},$${n + 3},$${n + 4},to_tsvector('simple',$${n + 5}),$${n + 6})`;
+      })
+      .join(',');
+    return {
+      sql: `INSERT INTO ${DatasetVectorTableName} (vector,team_id,dataset_id,collection_id,${tsvColumn},${lenColumn})
+       VALUES ${tuples} RETURNING id::text`,
+      values
+    };
+  };
+
+  if (vectors.length <= FULL_TEXT_INSERT_BATCH_SIZE) {
+    const { sql, values } = buildBatchInsert(0, vectors.length);
+    const { rows } = await PgClient.query<{ id: string }>(sql, values);
+    return { insertIds: rows.map(({ id }) => id) };
+  }
+
+  const client = await (await connectPg()).connect();
+  try {
+    await client.query('BEGIN');
+    const insertIds: string[] = [];
+    for (let start = 0; start < vectors.length; start += FULL_TEXT_INSERT_BATCH_SIZE) {
+      const { sql, values } = buildBatchInsert(start, start + FULL_TEXT_INSERT_BATCH_SIZE);
+      const { rows } = await client.query<{ id: string }>(sql, values);
+      insertIds.push(...rows.map(({ id }) => id));
+    }
+    await client.query('COMMIT');
+    return { insertIds };
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+const FULL_TEXT_FILL_CONCURRENCY = 4;
+
+/**
+ * 只给同归属的已有行补 NULL 的 fulltext_tsv 与 fulltext_len，不创建向量、不覆盖非空冲突行。
+ * 写后逐行精确比对 tsvector 与词数，验收模式只读，冲突行交由调用方定位。
+ */
+export const fillPgFullText = async (
+  rows: SqlFullTextRow[],
+  validateOnly = false
+): Promise<string[]> => {
+  if (!rows.length) return [];
+  const chunks = [...splitSqlFullTextRows(await tokenizeSqlFullTextRows(rows))];
+  const runChunk = async (chunk: (typeof chunks)[number]) => {
+    const values = chunk.flatMap(({ vectorId, teamId, datasetId, collectionId, tokens }) => [
+      vectorId,
+      teamId,
+      datasetId,
+      collectionId,
+      tokens,
+      countPgFullTextTokens(tokens)
+    ]);
+    const tuples = chunk
+      .map((_, index) => {
+        const n = index * 6;
+        return `($${n + 1}::bigint,$${n + 2}::text,$${n + 3}::text,$${n + 4}::text,$${n + 5}::text,$${n + 6}::integer)`;
+      })
+      .join(',');
+    if (!validateOnly) {
+      await PgClient.query(
+        `UPDATE ${DatasetVectorTableName} m
+        SET ${tsvColumn} = to_tsvector('simple', v.tokens), ${lenColumn} = v.len
+        FROM (VALUES ${tuples}) AS v(id,team_id,dataset_id,collection_id,tokens,len)
+        WHERE m.id=v.id AND m.team_id=v.team_id AND m.dataset_id=v.dataset_id
+          AND m.collection_id=v.collection_id
+          AND m.${tsvColumn} IS NULL AND m.${lenColumn} IS NULL`,
+        values
+      );
+    }
+    const { rows: invalid } = await PgClient.query<{ id: string }>(
+      `SELECT v.id::text FROM (VALUES ${tuples}) AS v(id,team_id,dataset_id,collection_id,tokens,len)
+      LEFT JOIN ${DatasetVectorTableName} m ON m.id=v.id AND m.team_id=v.team_id
+        AND m.dataset_id=v.dataset_id AND m.collection_id=v.collection_id
+      WHERE m.id IS NULL
+        OR m.${tsvColumn} IS DISTINCT FROM to_tsvector('simple', v.tokens)
+        OR m.${lenColumn} IS DISTINCT FROM v.len`,
+      values
+    );
+    return invalid.map(({ id }) => id);
+  };
+
+  if (chunks.length === 1) return runChunk(chunks[0]);
+
+  // 大批回填拆成多块（每块上限 50 行 / 1 MiB）后按有界并发执行，降低局域网 RTT 放大。
+  const results: string[][] = Array.from({ length: chunks.length }, () => []);
+  let nextIndex = 0;
+  const workerCount = Math.min(FULL_TEXT_FILL_CONCURRENCY, chunks.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < chunks.length) {
+        const index = nextIndex++;
+        results[index] = await runChunk(chunks[index]);
+      }
+    })
+  );
+  return results.flat();
+};
 
 /** 为迁移区分物理缺失与已有行的内容/归属冲突。 */
 export const findMissingPgVectorIds = (ids: string[]) =>
   findMissingPostgresVectorIds({ query: PgClient.query.bind(PgClient), ids });
 
+/** 从 pg_stats 零扫描读取语料高频词 DF 与文档平均长度，异常时退化到纯词典先验。 */
+const loadPgCorpusStats = async (): Promise<PgCorpusStats> => {
+  const poolKey = global.pgClient;
+  const now = Date.now();
+  if (poolKey) {
+    const cached = corpusStatsCache.get(poolKey);
+    if (cached && cached.expiresAt > now) return cached.stats;
+    const inflight = corpusStatsInflight.get(poolKey);
+    if (inflight) return inflight;
+  }
+
+  const fetchStats = (async (): Promise<PgCorpusStats> => {
+    try {
+      const { rows } = await PgClient.query<PgStatsRow>(readCorpusStatsSql);
+      const dfRatios = new Map<string, number>();
+      let avgdl = DEFAULT_AVGDL;
+      let hasLenStats = false;
+
+      for (const row of rows) {
+        if (row.attname === tsvColumn && Array.isArray(row.elems) && Array.isArray(row.freqs)) {
+          // PG tsvector 的 most_common_elem_freqs 尾部额外携带 3 个汇总值，仅按 elems 长度取词频。
+          for (let i = 0; i < row.elems.length; i++) {
+            const freq = Number(row.freqs[i]);
+            if (Number.isFinite(freq) && freq > 0 && freq <= 1) {
+              dfRatios.set(row.elems[i].toLowerCase(), freq);
+            }
+          }
+        } else if (row.attname === lenColumn) {
+          const hist = Array.isArray(row.hist)
+            ? row.hist.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+            : [];
+          if (hist.length > 0) {
+            avgdl = Math.max(1, hist.reduce((sum, n) => sum + n, 0) / hist.length);
+            hasLenStats = true;
+          } else if (Array.isArray(row.mcv) && Array.isArray(row.mcf) && row.mcv.length > 0) {
+            let weightedSum = 0;
+            let totalWeight = 0;
+            for (let i = 0; i < row.mcv.length; i++) {
+              const val = Number(row.mcv[i]);
+              const weight = Number(row.mcf[i]);
+              if (Number.isFinite(val) && val > 0 && Number.isFinite(weight) && weight > 0) {
+                weightedSum += val * weight;
+                totalWeight += weight;
+              }
+            }
+            if (totalWeight > 0) {
+              avgdl = Math.max(1, weightedSum / totalWeight);
+              hasLenStats = true;
+            }
+          }
+        }
+      }
+
+      const stats: PgCorpusStats = { dfRatios, avgdl };
+      // 仅在表已完成 ANALYZE（存在真实统计）时写入长缓存，未分析表立即可感知后续 ANALYZE。
+      if (poolKey && (dfRatios.size > 0 || hasLenStats)) {
+        corpusStatsCache.set(poolKey, { expiresAt: Date.now() + CORPUS_STATS_TTL_MS, stats });
+      }
+      return stats;
+    } catch {
+      return EMPTY_CORPUS_STATS;
+    } finally {
+      if (poolKey) corpusStatsInflight.delete(poolKey);
+    }
+  })();
+
+  if (poolKey) corpusStatsInflight.set(poolKey, fetchStats);
+  return fetchStats;
+};
+
+/** 混合 IDF：优先使用 PG pg_stats 语料真实 DF，未命中则回退到英文高频先验与内置 jieba 词频。 */
+const getHybridTermIdf = (
+  term: string,
+  corpusStats: PgCorpusStats,
+  dictStats: JiebaDictStats
+): number => {
+  const lower = term.toLowerCase();
+  const dfRatio = corpusStats.dfRatios.get(lower);
+  if (dfRatio !== undefined) {
+    return Math.max(0.5, Math.log(1 + (1 - dfRatio + 0.0005) / (dfRatio + 0.0005)));
+  }
+  const enFallbackDf = ENGLISH_COMMON_DF_FALLBACK.get(lower);
+  if (enFallbackDf !== undefined) {
+    return Math.max(0.5, Math.log(1 + (1 - enFallbackDf + 0.0005) / (enFallbackDf + 0.0005)));
+  }
+  const dictFreq = dictStats.freqs.get(lower);
+  if (dictFreq !== undefined) {
+    return Math.max(0.5, Math.log((dictStats.pseudoDocCount + 1) / (dictFreq + 1)));
+  }
+  // 词典未收录的专业词、英文实词或标识符，按低频高信息量词赋权，避免在混合查询中过度压制中文实词。
+  return Math.max(0.5, Math.log((dictStats.pseudoDocCount + 1) / (OOV_PSEUDO_FREQ + 1)));
+};
+
+type PgFullTextHit = {
+  vectorId: string;
+  collectionId: string;
+  score: number;
+};
+
 /**
- * 查询先经外置分析器切成去重后的词数组，按词精确匹配（不再由数据库分词），业务范围在 Top-K 前过滤。
- * 查询只含停用词、标点或空白时没有可检索的词，直接返回空结果。
+ * 基于 PG 原生 GIN(team_id, dataset_id, fulltext_tsv) + 两阶段精确 SQL BM25 检索：
+ * 1. 先按外置 jieba 分词并过滤纯标点词，结合 pg_stats 与词典频率计算混合 IDF 并截断长查询；
+ * 2. 多词查询优先走最高 IDF 双词 AND 门控，命中不足 limit 时回退核心词 OR 门控并合并去重排序；
+ * 3. 单行打分用 ts_rank_cd(..., 0) * 10 精确提取词频，按 BM25(k1=1.2, b=0.75) 归一化排序。
  */
-export const searchPgFullText = async (props: FullTextSearchProps) => {
+export const searchPgFullText = async (props: FullTextSearchProps): Promise<PgFullTextHit[]> => {
   const { teamId, datasetIds, query, limit, forbidCollectionIdList, filterCollectionIdList } =
     normalizeSqlFullTextScope(props);
   const allowed = filterCollectionIdList?.filter((id) => !forbidCollectionIdList.includes(id));
   if (!query.trim() || limit <= 0 || !datasetIds.length || allowed?.length === 0) return [];
-  const terms = await toSqlFullTextQueryTerms(query);
+
+  const rawTerms = await toSqlFullTextQueryTerms(query);
+  const terms = rawTerms.filter((term) => INDEXABLE_TERM_PATTERN.test(term));
   if (!terms.length) return [];
-  // 旧版 pg_search 会将 NOT ANY(空数组) 错误下推为无命中，空排除列表无需添加谓词。
+
+  const [dictStats, corpusStats] = await Promise.all([getJiebaDictStats(), loadPgCorpusStats()]);
+  const ranked = terms
+    .map((term) => ({ term, idf: getHybridTermIdf(term, corpusStats, dictStats) }))
+    .sort((a, b) => b.idf - a.idf)
+    .slice(0, MAX_SCORED_TERMS);
+
   const hasDeniedCollections = forbidCollectionIdList.length > 0;
-  const { rows } = await PgClient.query<{ vectorId: string; collectionId: string; score: number }>(
-    `SELECT id::text AS "vectorId", collection_id AS "collectionId", pdb.score(id) AS score
-     FROM ${DatasetVectorTableName}
-     WHERE ${column} ||| $1::text[] AND team_id = $2 AND dataset_id = ANY($3::varchar[])
-       AND ($4::varchar[] IS NULL OR collection_id = ANY($4::varchar[]))
-       ${hasDeniedCollections ? 'AND NOT (collection_id = ANY($6::varchar[]))' : ''}
-     ORDER BY pdb.score(id) DESC, id ASC LIMIT $5`,
-    [
-      terms,
-      teamId,
-      datasetIds,
-      allowed ?? null,
-      limit,
-      ...(hasDeniedCollections ? [forbidCollectionIdList] : [])
-    ]
+  // 参数布局：$1 teamId, $2 datasetIds, $3 allowed, $4 limit, $5 avgdl, [$6 denied], 后续依次为词与权重。
+  const baseValues: unknown[] = [
+    teamId,
+    datasetIds,
+    allowed ?? null,
+    limit,
+    corpusStats.avgdl,
+    ...(hasDeniedCollections ? [forbidCollectionIdList] : [])
+  ];
+  const denyClause = hasDeniedCollections ? 'AND NOT (m.collection_id = ANY($6::varchar[]))' : '';
+  const termStartParam = baseValues.length + 1;
+  const termValues: unknown[] = [];
+  const termMeta = ranked.map(({ term, idf }, index) => {
+    const termParam = termStartParam + index * 2;
+    const weightParam = termParam + 1;
+    termValues.push(term, idf);
+    return { termParam, weightParam, idf };
+  });
+
+  const allValues = [...baseValues, ...termValues];
+  // 代数等价变形：w * (tf * (k1+1)) / (tf + dl) = COALESCE(w * (k1+1) / (1 + dl / NULLIF(tf, 0)), 0)，
+  // 每词仅调用一次 ts_rank_cd，同时天然避免 tf=0 的除零风险。
+  const bm25K1Plus1 = BM25_K1 + 1;
+  const scoreExpr = termMeta
+    .map(
+      ({ termParam, weightParam }) =>
+        `COALESCE($${weightParam}::double precision * ${bm25K1Plus1} / (1.0 + dl.norm / NULLIF(ts_rank_cd(m.${tsvColumn}, plainto_tsquery('simple', $${termParam}), 0) * 10.0, 0.0)), 0.0)`
+    )
+    .join(' + ');
+
+  const runStage = async (gateExpr: string) => {
+    const { rows } = await PgClient.query<PgFullTextHit>(
+      `SELECT m.id::text AS "vectorId", m.collection_id AS "collectionId",
+         (${scoreExpr})::double precision AS score
+       FROM ${DatasetVectorTableName} m
+       CROSS JOIN LATERAL (
+         SELECT (${BM25_K1} * (${1 - BM25_B} + ${BM25_B} * COALESCE(m.${lenColumn}, GREATEST(length(m.${tsvColumn}), 1))::double precision / $5::double precision)) AS norm
+       ) dl
+       WHERE m.${tsvColumn} @@ (${gateExpr})
+         AND m.team_id = $1 AND m.dataset_id = ANY($2::varchar[])
+         AND ($3::varchar[] IS NULL OR m.collection_id = ANY($3::varchar[]))
+         ${denyClause}
+       ORDER BY score DESC, m.id ASC
+       LIMIT $4`,
+      allValues
+    );
+    return rows;
+  };
+
+  if (termMeta.length === 1) {
+    return runStage(`plainto_tsquery('simple', $${termMeta[0].termParam})`);
+  }
+
+  // 第一阶段：用最高 IDF 的两个核心词做 AND 门控，优先直接命中高相关且包含核心概念的文档。
+  const stage1Rows = await runStage(
+    `plainto_tsquery('simple', $${termMeta[0].termParam}) && plainto_tsquery('simple', $${termMeta[1].termParam})`
   );
-  return rows;
+  if (stage1Rows.length >= limit) return stage1Rows;
+
+  // 第二阶段：命中不足 limit 时放宽为 OR 门控，剪枝低 IDF 泛化词并限制门控词数，防长查询退化。
+  const maxIdf = termMeta[0].idf;
+  const orGateTerms = termMeta
+    .filter((item, index) => index < 3 || item.idf >= maxIdf * 0.45)
+    .slice(0, MAX_OR_GATE_TERMS);
+  const orGateExpr = orGateTerms
+    .map(({ termParam }) => `plainto_tsquery('simple', $${termParam})`)
+    .join(' || ');
+  const stage2Rows = await runStage(orGateExpr);
+
+  if (!stage1Rows.length) return stage2Rows;
+  const merged = new Map<string, PgFullTextHit>();
+  for (const row of [...stage1Rows, ...stage2Rows]) {
+    const existing = merged.get(row.vectorId);
+    if (!existing || row.score > existing.score) {
+      merged.set(row.vectorId, row);
+    }
+  }
+  return [...merged.values()]
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const aId = BigInt(a.vectorId);
+      const bId = BigInt(b.vectorId);
+      return aId < bId ? -1 : aId > bId ? 1 : 0;
+    })
+    .slice(0, limit);
 };

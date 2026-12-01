@@ -79,20 +79,22 @@ describe('getSqlFullTextAdapter', () => {
 });
 
 describe('startSqlFullTextIndexBuild', () => {
-  it('returns immediately while index construction is pending', async () => {
-    let resolve!: (value: typeof mocks.metadata) => void;
-    mocks.prepare.mockReturnValueOnce(
-      new Promise((done) => {
-        resolve = done;
-      })
-    );
-    expect(startSqlFullTextIndexBuild('opengauss')).toBeUndefined();
-    expect(mocks.prepare).toHaveBeenCalledOnce();
-    expect(mocks.warn).not.toHaveBeenCalled();
-    const pending = getSqlFullTextAdapter('opengauss').prepare();
-    resolve(mocks.metadata);
-    await pending;
-  });
+  it.each(['pg', 'opengauss'] as const)(
+    'returns immediately while %s index construction is pending',
+    async (provider) => {
+      let resolve!: (value: typeof mocks.metadata) => void;
+      mocks.prepare.mockReturnValueOnce(
+        new Promise((done) => {
+          resolve = done;
+        })
+      );
+      expect(startSqlFullTextIndexBuild(provider)).toBeUndefined();
+      expect(mocks.prepare).toHaveBeenCalledOnce();
+      expect(mocks.warn).not.toHaveBeenCalled();
+      resolve(mocks.metadata);
+      await Promise.resolve();
+    }
+  );
 
   it('handles background rejection and allows a subsequent migration retry', async () => {
     const error = new Error('extension unavailable');

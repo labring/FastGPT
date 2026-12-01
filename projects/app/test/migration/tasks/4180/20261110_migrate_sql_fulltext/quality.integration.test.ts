@@ -139,6 +139,7 @@ describe.skipIf(!target).each(qualityDatasets)(
       saveReport();
       admin = new Client({ connectionString: target!.address });
       await admin.connect();
+      await admin.query('CREATE EXTENSION IF NOT EXISTS vector');
       await admin.query(`CREATE SCHEMA ${schema}`);
       created = true;
       pool = new Pool({
@@ -153,7 +154,7 @@ describe.skipIf(!target).each(qualityDatasets)(
       createtime TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`);
       report.environment = (
         await pool.query(`SELECT version() AS version,
-      (SELECT extversion FROM pg_extension WHERE extname='pg_search') AS pg_search,
+      (SELECT extversion FROM pg_extension WHERE extname='btree_gin') AS btree_gin,
       (SELECT extversion FROM pg_extension WHERE extname='vector') AS pgvector`)
       ).rows[0];
       report.mongoVersion = (await connectionMongo.connection.db!.admin().serverInfo()).version;
@@ -310,7 +311,7 @@ describe.skipIf(!target).each(qualityDatasets)(
         expect(
           (
             await pool!.query(
-              'SELECT count(*)::int AS n FROM modeldata WHERE fulltext_tokens IS NULL'
+              'SELECT count(*)::int AS n FROM modeldata WHERE fulltext_tsv IS NULL OR fulltext_len IS NULL'
             )
           ).rows[0].n
         ).toBe(0);
@@ -392,11 +393,16 @@ describe.skipIf(!target).each(qualityDatasets)(
             milliseconds: performance.now() - t0
           };
         };
+        const readIndexInfo = async () =>
+          (
+            await pool!.query(
+              `SELECT pg_relation_size('fg_modeldata_fulltext'::regclass)::bigint AS "sizeBytes",
+                indisvalid FROM pg_index WHERE indexrelid = 'fg_modeldata_fulltext'::regclass`
+            )
+          ).rows;
         const selected = [...qrels.keys()].sort((a, b) => a.localeCompare(b));
         const beforeMaintenance = [];
-        const segmentsBeforeMaintenance = (
-          await pool!.query("SELECT * FROM pdb.index_segments('fg_modeldata_fulltext'::regclass)")
-        ).rows;
+        const indexBeforeMaintenance = await readIndexInfo();
         const probes = selected.slice(0, 10);
         for (const id of probes)
           beforeMaintenance.push({ queryId: id, ...(await retrieve(queries.get(id)!.text, 'pg')) });
@@ -409,10 +415,8 @@ describe.skipIf(!target).each(qualityDatasets)(
         report.maintenance = {
           operation: 'VACUUM (ANALYZE) modeldata on isolated target only',
           milliseconds: maintenanceMilliseconds,
-          segmentsBefore: segmentsBeforeMaintenance,
-          segmentsAfter: (
-            await pool!.query("SELECT * FROM pdb.index_segments('fg_modeldata_fulltext'::regclass)")
-          ).rows,
+          indexBefore: indexBeforeMaintenance,
+          indexAfter: await readIndexInfo(),
           before: beforeMaintenance,
           after: afterMaintenance
         };
@@ -487,9 +491,7 @@ describe.skipIf(!target).each(qualityDatasets)(
           );
         }
         acceptance.passed = true;
-        report.indexSegments = (
-          await pool!.query("SELECT * FROM pdb.index_segments('fg_modeldata_fulltext'::regclass)")
-        ).rows;
+        report.indexInfo = await readIndexInfo();
         saveReport();
 
         const nativeSearch = vi.spyOn(getSqlFullTextAdapter(), 'search');

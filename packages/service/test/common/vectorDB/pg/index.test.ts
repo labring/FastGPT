@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Client, type Pool } from 'pg';
+const startSqlFullTextIndexBuild = vi.hoisted(() => vi.fn());
+vi.mock('@fastgpt/service/common/vectorDB/fullText/controller', () => ({
+  startSqlFullTextIndexBuild
+}));
 import { PgClient } from '@fastgpt/service/common/vectorDB/pg/controller';
 import { PgVectorCtrl } from '@fastgpt/service/common/vectorDB/pg';
 
@@ -23,6 +27,7 @@ describe('PgVectorCtrl.init', () => {
     'uses configured storage for VectorVQ=%i without a global HNSW',
     async (vectorVQ) => {
       storage.vectorVQ = vectorVQ;
+      startSqlFullTextIndexBuild.mockClear();
       vi.mocked(PgClient.query)
         .mockReset()
         .mockResolvedValue({ rows: [], rowCount: 0, command: 'CREATE', oid: 0, fields: [] });
@@ -33,11 +38,16 @@ describe('PgVectorCtrl.init', () => {
       expect(statements[0]).toContain(
         `vector ${vectorVQ === 16 ? 'HALFVEC' : 'VECTOR'}(1536) NOT NULL`
       );
-      expect(statements[0]).toContain('fulltext_tokens TEXT');
-      expect(statements.join('\n')).not.toMatch(/pg_search|USING paradedb/i);
-      expect(statements[1]).toMatch(/IF NOT EXISTS[\s\S]*pg_attribute[\s\S]*ALTER TABLE/i);
+      expect(statements[0]).toContain('fulltext_tsv TSVECTOR');
+      expect(statements[0]).toContain('fulltext_len INTEGER');
+      expect(statements[0]).not.toContain('fulltext_tokens');
+      expect(statements.join('\n')).not.toMatch(/USING gin|CREATE TRIGGER/i);
+      expect(statements[1]).toMatch(
+        /pg_attribute[\s\S]*ALTER TABLE[\s\S]*fulltext_tsv TSVECTOR[\s\S]*fulltext_len INTEGER/i
+      );
       expect(statements.some((sql) => /USING hnsw/i.test(sql))).toBe(false);
       expect(statements).toHaveLength(4);
+      expect(startSqlFullTextIndexBuild).toHaveBeenCalledExactlyOnceWith('pg');
     }
   );
 });
