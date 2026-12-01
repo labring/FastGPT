@@ -1685,7 +1685,8 @@ describe('nodeInputs2JsonSchema', () => {
       FlowNodeInputTypeEnum.timePointSelect,
       FlowNodeInputTypeEnum.timeRangeSelect,
       FlowNodeInputTypeEnum.customVariable,
-      FlowNodeInputTypeEnum.selectLLMModel
+      FlowNodeInputTypeEnum.selectLLMModel,
+      FlowNodeInputTypeEnum.selectDataset
     ];
     const supportedValueTypes = [
       WorkflowIOValueTypeEnum.string,
@@ -1698,11 +1699,11 @@ describe('nodeInputs2JsonSchema', () => {
       WorkflowIOValueTypeEnum.string,
       WorkflowIOValueTypeEnum.arrayString,
       WorkflowIOValueTypeEnum.string,
-      WorkflowIOValueTypeEnum.string
+      WorkflowIOValueTypeEnum.string,
+      WorkflowIOValueTypeEnum.arrayString
     ];
     const ignoredRenderTypes = [
       FlowNodeInputTypeEnum.fileSelect,
-      FlowNodeInputTypeEnum.selectDataset,
       FlowNodeInputTypeEnum.addInputParam
     ];
     const inputs = [
@@ -1821,6 +1822,59 @@ describe('nodeInputs2JsonSchema', () => {
       valueType: WorkflowIOValueTypeEnum.number,
       defaultValue: 3,
       renderTypeList: [FlowNodeInputTypeEnum.off]
+    });
+  });
+
+  it('should map format: datasetIds array schemas to selectDataset node inputs', () => {
+    const inputs = jsonSchema2NodeInput({
+      jsonSchema: {
+        type: 'object',
+        properties: {
+          datasetIds: {
+            type: 'array',
+            items: { type: 'string' },
+            format: 'datasetIds',
+            title: 'Knowledge Bases',
+            description: 'Target datasets'
+          },
+          nullableDatasetIds: {
+            anyOf: [
+              {
+                type: 'array',
+                items: { type: 'string' },
+                format: 'datasetIds'
+              },
+              { type: 'null' }
+            ]
+          },
+          nonStringItems: {
+            type: 'array',
+            items: { type: 'number' },
+            format: 'datasetIds'
+          }
+        },
+        required: ['datasetIds']
+      },
+      schemaType: 'systemTool'
+    });
+
+    expect(inputs.find((item) => item.key === 'datasetIds')).toMatchObject({
+      key: 'datasetIds',
+      valueType: WorkflowIOValueTypeEnum.selectDataset,
+      renderTypeList: [FlowNodeInputTypeEnum.selectDataset, FlowNodeInputTypeEnum.reference],
+      selectedType: FlowNodeInputTypeEnum.selectDataset,
+      required: true
+    });
+    expect(inputs.find((item) => item.key === 'nullableDatasetIds')).toMatchObject({
+      key: 'nullableDatasetIds',
+      valueType: WorkflowIOValueTypeEnum.selectDataset,
+      renderTypeList: [FlowNodeInputTypeEnum.selectDataset, FlowNodeInputTypeEnum.reference],
+      selectedType: FlowNodeInputTypeEnum.selectDataset
+    });
+    expect(inputs.find((item) => item.key === 'nonStringItems')).toMatchObject({
+      key: 'nonStringItems',
+      valueType: WorkflowIOValueTypeEnum.arrayNumber,
+      renderTypeList: [FlowNodeInputTypeEnum.JSONEditor, FlowNodeInputTypeEnum.reference]
     });
   });
 });

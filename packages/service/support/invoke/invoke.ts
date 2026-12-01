@@ -11,6 +11,7 @@ import {
   type JSONSchemaInputType
 } from '@fastgpt/global/core/app/jsonschema';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
+import { normalizeDatasetIdList } from '@fastgpt/global/common/workflow/input';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   PluginPermissionEnum,
@@ -190,6 +191,111 @@ export const resolveAuthorizedInvokeModelIds = ({
   return Array.from(authorizedIds);
 };
 
+/**
+ * 将工作流发布资源快照中的知识库授权收窄到当前工具实际声明并绑定的知识库参数：
+ * 1. 未声明 `dataset:read` 权限，或不存在同团队工作流资源快照时，不签发任何发布知识库授权；
+ * 2. 仅从当前工具 `inputSchema` 中渲染类型为 `selectDataset` 的字段提取本次运行入参（缺失时回退字段默认值）；
+ * 3. 仅保留命中应用发布快照 `resourceMap`（`type === 'dataset'`）的知识库 ID，防止同一应用内其他节点的知识库越权进入当前工具凭证。
+ *    未命中的知识库由反向调用路由按实际运行成员执行读 ACL 校验。
+ */
+export const resolveAuthorizedInvokeDatasetIds = ({
+  permissions,
+  resourceContext,
+  teamId,
+  inputSchema,
+  toolInput
+}: {
+  permissions?: PluginPermissionEnumType[];
+  resourceContext?: {
+    teamId?: string;
+    resourceMap: Map<string, { type: string; id: string }>;
+  };
+  teamId: string;
+  inputSchema?: JSONSchemaInputType;
+  toolInput?: Record<string, unknown>;
+}): string[] => {
+  if (!permissions?.includes(PluginPermissionEnum['dataset:read'])) {
+    return [];
+  }
+  if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
+    return [];
+  }
+
+  const snapshotDatasetIds = new Set(
+    Array.from(resourceContext.resourceMap.values())
+      .filter((item) => item.type === 'dataset')
+      .map((item) => item.id)
+  );
+  if (snapshotDatasetIds.size === 0 || !inputSchema) {
+    return [];
+  }
+
+  const schemaInputs = jsonSchema2NodeInput({
+    jsonSchema: inputSchema,
+    schemaType: 'systemTool'
+  });
+  const authorizedIds = new Set<string>();
+
+  for (const schemaInput of schemaInputs) {
+    if (getSelectedInputRenderType(schemaInput) !== FlowNodeInputTypeEnum.selectDataset) {
+      continue;
+    }
+
+    const rawValue =
+      toolInput && Object.hasOwn(toolInput, schemaInput.key)
+        ? toolInput[schemaInput.key]
+        : schemaInput.defaultValue;
+
+    for (const datasetId of normalizeDatasetIdList(rawValue)) {
+      if (snapshotDatasetIds.has(datasetId)) {
+        authorizedIds.add(datasetId);
+      }
+    }
+  }
+
+  return Array.from(authorizedIds);
+};
+
+/**
+ * 将工具运行入参中声明为 `selectDataset` 的字段归一化为纯 `string[]`，
+ * 屏蔽前端选择器存储的 `SelectedDatasetType[]` 展示对象结构，使插件侧始终只处理标准知识库 ID 数组。
+ */
+export const normalizeInvokeToolDatasetInputs = ({
+  inputSchema,
+  toolInput
+}: {
+  inputSchema?: JSONSchemaInputType;
+  toolInput: Record<string, unknown>;
+}): Record<string, unknown> => {
+  if (!inputSchema) return toolInput;
+
+  const schemaInputs = jsonSchema2NodeInput({
+    jsonSchema: inputSchema,
+    schemaType: 'systemTool'
+  });
+  const datasetKeys = schemaInputs
+    .filter(
+      (schemaInput) =>
+        getSelectedInputRenderType(schemaInput) === FlowNodeInputTypeEnum.selectDataset
+    )
+    .map((schemaInput) => schemaInput.key);
+
+  if (datasetKeys.length === 0) return toolInput;
+
+  let normalized: Record<string, unknown> | undefined;
+  for (const key of datasetKeys) {
+    if (!Object.hasOwn(toolInput, key)) continue;
+    const rawValue = toolInput[key];
+    if (rawValue === undefined || rawValue === null) continue;
+    if (!normalized) {
+      normalized = { ...toolInput };
+    }
+    normalized[key] = normalizeDatasetIdList(rawValue);
+  }
+
+  return normalized ?? toolInput;
+};
+
 /** 反向调用处理器 */
 export class InvokeProcessor {
   private _session: InvokeSessionType;
@@ -237,6 +343,10 @@ export class InvokeProcessor {
     this.assertPermission(PluginPermissionEnum['model:invoke']);
   }
 
+  assertDatasetReadPermission() {
+    this.assertPermission(PluginPermissionEnum['dataset:read']);
+  }
+
   getSessionWithPermission(permission: PluginPermissionEnumType): InvokeSessionType {
     this.assertPermission(permission);
     return InvokeSessionSchema.parse(this._session);
@@ -244,6 +354,10 @@ export class InvokeProcessor {
 
   getModelInvokeSession(): InvokeSessionType {
     return this.getSessionWithPermission(PluginPermissionEnum['model:invoke']);
+  }
+
+  getDatasetReadSession(): InvokeSessionType {
+    return this.getSessionWithPermission(PluginPermissionEnum['dataset:read']);
   }
 
   async resolveToolName(options?: string | { lang?: string }): Promise<string> {

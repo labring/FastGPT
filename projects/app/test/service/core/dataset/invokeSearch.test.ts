@@ -1,0 +1,452 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import type {
+  EmbeddingModelDataType,
+  LLMModelDataType,
+  RerankModelDataType
+} from '@fastgpt/global/core/ai/model/schema';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetSearchParamsSchema } from '@fastgpt/global/core/dataset/search/type';
+import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
+import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import type {
+  DatasetSearchProps,
+  DatasetSearchUsage
+} from '@fastgpt/service/core/dataset/search/type';
+import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
+
+const mocks = vi.hoisted(() => ({
+  search: vi.fn(),
+  datasetFindOne: vi.fn(),
+  collectionFind: vi.fn(),
+  authDatasetByTmbId: vi.fn(),
+  resolveReadableCollectionIds: vi.fn(),
+  getTmbInfoByTmbId: vi.fn(),
+  getAuthorizedModelIds: vi.fn(),
+  assertAuthModels: vi.fn(),
+  getTeamModelHandle: vi.fn(),
+  assertTeamFrequencyLimit: vi.fn(),
+  checkTeamAIPoints: vi.fn(),
+  formatModelChars2Points: vi.fn(),
+  createUsage: vi.fn(),
+  pushChatItemUsage: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/core/dataset/search/service', () => ({
+  search: mocks.search
+}));
+
+vi.mock('@fastgpt/service/core/dataset/schema', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  MongoDataset: {
+    findOne: mocks.datasetFindOne
+  }
+}));
+
+vi.mock('@fastgpt/service/core/dataset/collection/schema', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  MongoDatasetCollection: {
+    find: mocks.collectionFind
+  }
+}));
+
+vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
+  authDatasetByTmbId: mocks.authDatasetByTmbId
+}));
+
+vi.mock('@fastgpt/service/support/permission/collection/auth', () => ({
+  resolveReadableCollectionIds: mocks.resolveReadableCollectionIds
+}));
+
+vi.mock('@fastgpt/service/support/user/team/controller', () => ({
+  getTmbInfoByTmbId: mocks.getTmbInfoByTmbId
+}));
+
+vi.mock('@fastgpt/service/support/permission/model/auth', () => ({
+  getAuthorizedModelIds: mocks.getAuthorizedModelIds,
+  assertAuthModels: mocks.assertAuthModels
+}));
+
+vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
+  getTeamModelHandle: mocks.getTeamModelHandle
+}));
+
+vi.mock('@fastgpt/service/common/api/frequencyLimit', () => ({
+  assertTeamFrequencyLimit: mocks.assertTeamFrequencyLimit,
+  LimitTypeEnum: { chat: 'chat' }
+}));
+
+vi.mock('@fastgpt/service/support/permission/teamLimit', () => ({
+  checkTeamAIPoints: mocks.checkTeamAIPoints
+}));
+
+vi.mock('@fastgpt/service/support/wallet/usage/utils', () => ({
+  formatModelChars2Points: mocks.formatModelChars2Points
+}));
+
+vi.mock('@fastgpt/service/support/wallet/usage/controller', () => ({
+  createUsage: mocks.createUsage,
+  pushChatItemUsage: mocks.pushChatItemUsage
+}));
+
+import {
+  createInvokeDatasetSearchRuntime,
+  searchDatasetForInvoke
+} from '@/service/core/dataset/invokeSearch';
+
+const DATASET_SNAPSHOT_ID = '507f1f77bcf86cd799439011';
+const DATASET_UNCHECKED_ID = '507f1f77bcf86cd799439012';
+const EMBEDDING_SNAPSHOT_MODEL_ID = '68ad85a7463006c963799b01';
+const EMBEDDING_MEMBER_MODEL_ID = '68ad85a7463006c963799b02';
+const RERANK_MODEL_ID = '68ad85a7463006c963799b03';
+const LLM_MODEL_ID = '68ad85a7463006c963799b04';
+
+const embeddingSnapshotModel: EmbeddingModelDataType = {
+  type: ModelTypeEnum.embedding,
+  modelId: EMBEDDING_SNAPSHOT_MODEL_ID,
+  provider: 'OpenAI',
+  model: 'text-embedding-snapshot',
+  name: 'Snapshot Embedding',
+  isActive: true,
+  scope: ModelScopeEnum.system,
+  config: { defaultToken: 512, maxToken: 8192, weight: 0 }
+};
+
+const embeddingMemberModel: EmbeddingModelDataType = {
+  type: ModelTypeEnum.embedding,
+  modelId: EMBEDDING_MEMBER_MODEL_ID,
+  provider: 'OpenAI',
+  model: 'text-embedding-member',
+  name: 'Member Embedding',
+  isActive: true,
+  scope: ModelScopeEnum.system,
+  config: { defaultToken: 512, maxToken: 8192, weight: 0 }
+};
+
+const rerankModel: RerankModelDataType = {
+  type: ModelTypeEnum.rerank,
+  modelId: RERANK_MODEL_ID,
+  provider: 'Cohere',
+  model: 'rerank-v3',
+  name: 'Rerank V3',
+  isActive: true,
+  scope: ModelScopeEnum.system
+};
+
+const extensionLLMModel: LLMModelDataType = {
+  type: ModelTypeEnum.llm,
+  modelId: LLM_MODEL_ID,
+  provider: 'OpenAI',
+  model: 'gpt-4o-mini',
+  name: 'GPT-4o mini',
+  isActive: true,
+  scope: ModelScopeEnum.system,
+  config: { maxContext: 128000, maxResponse: 4096, quoteMaxToken: 60000 }
+};
+
+const createTestModelHandle = () =>
+  createModelHandle({
+    models: [embeddingSnapshotModel, embeddingMemberModel, rerankModel, extensionLLMModel],
+    configuredDefaultModelIds: {
+      embedding: EMBEDDING_SNAPSHOT_MODEL_ID,
+      rerank: RERANK_MODEL_ID,
+      llm: LLM_MODEL_ID
+    },
+    revision: 1,
+    version: 'v1'
+  });
+
+const actor = { teamId: 'team-1', tmbId: 'member-1', isRoot: false };
+
+describe('createInvokeDatasetSearchRuntime', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getTmbInfoByTmbId.mockResolvedValue({
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      permission: { hasManagePer: false }
+    });
+    mocks.getAuthorizedModelIds.mockResolvedValue(new Set([EMBEDDING_MEMBER_MODEL_ID]));
+    mocks.assertAuthModels.mockResolvedValue(undefined);
+    mocks.getTeamModelHandle.mockResolvedValue(createTestModelHandle());
+  });
+
+  it('allows snapshot-authorized datasets to bypass member dataset/collection/embedding ACL while enforcing team isolation', async () => {
+    const snapshotDataset = {
+      _id: DATASET_SNAPSHOT_ID,
+      teamId: 'team-1',
+      name: 'Published KB',
+      type: DatasetTypeEnum.dataset,
+      vectorModelId: EMBEDDING_SNAPSHOT_MODEL_ID
+    };
+    mocks.datasetFindOne.mockReturnValue({
+      lean: vi.fn().mockResolvedValue(snapshotDataset)
+    });
+
+    const runtime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID],
+      modelHandle: createTestModelHandle()
+    });
+
+    const loaded = await runtime.permissions.loadReadableDataset({
+      actor,
+      datasetId: DATASET_SNAPSHOT_ID
+    });
+    expect(loaded).toEqual(snapshotDataset);
+    expect(mocks.datasetFindOne).toHaveBeenCalledWith({
+      _id: DATASET_SNAPSHOT_ID,
+      teamId: 'team-1',
+      deleteTime: null
+    });
+    expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
+
+    const readableCollections = await runtime.permissions.resolveReadableCollectionIds({
+      actor,
+      datasetIds: [DATASET_SNAPSHOT_ID]
+    });
+    expect(readableCollections).toBeUndefined();
+    expect(mocks.resolveReadableCollectionIds).not.toHaveBeenCalled();
+
+    const models = await runtime.resolveModels({
+      actor,
+      datasets: [snapshotDataset as any],
+      rerank: { enabled: false },
+      queryExtension: { enabled: false }
+    });
+    expect(models.embeddings).toEqual([embeddingSnapshotModel]);
+    expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+    expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+  });
+
+  it('throws DatasetErrEnum.unExist when a snapshot-authorized dataset is deleted or belongs to another team', async () => {
+    mocks.datasetFindOne.mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null)
+    });
+
+    const runtime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID]
+    });
+
+    await expect(
+      runtime.permissions.loadReadableDataset({ actor, datasetId: DATASET_SNAPSHOT_ID })
+    ).rejects.toBe(DatasetErrEnum.unExist);
+  });
+
+  it('enforces member ACL for non-snapshot datasets and unions snapshot collections in mixed searches', async () => {
+    const snapshotDataset = {
+      _id: DATASET_SNAPSHOT_ID,
+      teamId: 'team-1',
+      name: 'Published KB',
+      type: DatasetTypeEnum.dataset,
+      vectorModelId: EMBEDDING_SNAPSHOT_MODEL_ID
+    };
+    const memberDataset = {
+      _id: DATASET_UNCHECKED_ID,
+      teamId: 'team-1',
+      name: 'Member KB',
+      type: DatasetTypeEnum.dataset,
+      vectorModelId: EMBEDDING_MEMBER_MODEL_ID
+    };
+    mocks.authDatasetByTmbId.mockResolvedValue({ dataset: memberDataset });
+    mocks.resolveReadableCollectionIds.mockResolvedValue(['col-member-1']);
+    mocks.collectionFind.mockReturnValue({
+      lean: vi.fn().mockResolvedValue([{ _id: 'col-snap-1' }, { _id: 'col-snap-2' }])
+    });
+    mocks.getAuthorizedModelIds.mockResolvedValue(
+      new Set([EMBEDDING_MEMBER_MODEL_ID, RERANK_MODEL_ID])
+    );
+
+    const runtime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID],
+      authorizedModelIds: [LLM_MODEL_ID],
+      modelHandle: createTestModelHandle()
+    });
+
+    const loadedMember = await runtime.permissions.loadReadableDataset({
+      actor,
+      datasetId: DATASET_UNCHECKED_ID
+    });
+    expect(loadedMember).toEqual(memberDataset);
+    expect(mocks.authDatasetByTmbId).toHaveBeenCalledTimes(1);
+
+    const readableCollections = await runtime.permissions.resolveReadableCollectionIds({
+      actor,
+      datasetIds: [DATASET_SNAPSHOT_ID, DATASET_UNCHECKED_ID]
+    });
+    expect(readableCollections).toEqual(['col-member-1', 'col-snap-1', 'col-snap-2']);
+    expect(mocks.resolveReadableCollectionIds).toHaveBeenCalledWith(
+      expect.objectContaining({
+        datasetIds: [DATASET_UNCHECKED_ID]
+      })
+    );
+
+    const models = await runtime.resolveModels({
+      actor,
+      datasets: [snapshotDataset as any, memberDataset as any],
+      rerank: { enabled: true, modelId: RERANK_MODEL_ID },
+      queryExtension: { enabled: true, modelId: LLM_MODEL_ID }
+    });
+    expect(models.embeddings).toEqual([embeddingSnapshotModel, embeddingMemberModel]);
+    expect(models.rerank).toEqual(rerankModel);
+    expect(models.queryExtension).toEqual(extensionLLMModel);
+    // rerank requires member auth; queryExtension was pre-authorized via authorizedModelIds
+    expect(mocks.assertAuthModels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelIds: [RERANK_MODEL_ID],
+        action: 'use'
+      })
+    );
+  });
+});
+
+describe('searchDatasetForInvoke', () => {
+  const params = DatasetSearchParamsSchema.parse({
+    scope: { datasetIds: [DATASET_SNAPSHOT_ID] },
+    query: { text: 'FastGPT' }
+  });
+
+  let usage: DatasetSearchUsage;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    usage = {
+      items: [
+        {
+          phase: 'embedding',
+          model: embeddingSnapshotModel,
+          inputTokens: 100,
+          outputTokens: 0,
+          usedUserOpenAIKey: false
+        },
+        {
+          phase: 'rerank',
+          model: rerankModel,
+          inputTokens: 50,
+          outputTokens: 0,
+          usedUserOpenAIKey: false
+        }
+      ]
+    };
+    mocks.formatModelChars2Points.mockImplementation(({ inputTokens, outputTokens }) => ({
+      totalPoints: (inputTokens ?? 0) + (outputTokens ?? 0)
+    }));
+    mocks.search.mockImplementation(async ({ deps }: DatasetSearchProps) => {
+      await deps.beforeSearch();
+      await deps.onUsage(usage);
+      await deps.onSearched?.({
+        datasets: [
+          { _id: DATASET_SNAPSHOT_ID, name: 'Published KB', type: DatasetTypeEnum.dataset }
+        ],
+        resultCount: 1,
+        durationMs: 12
+      });
+      return {
+        list: [],
+        meta: {
+          durationMs: 12,
+          searchMode: 'embedding',
+          maxTokens: 5000,
+          similarity: 0,
+          usingSimilarityFilter: true,
+          usingReRank: true
+        }
+      };
+    });
+  });
+
+  it('pushes usage to active chat usage record when usageId is present and tracks search', async () => {
+    await searchDatasetForInvoke({
+      params,
+      session: {
+        appId: 'app-1',
+        chatId: 'chat-1',
+        uId: 'user-1',
+        teamId: 'team-1',
+        tmbId: 'member-1',
+        usageId: 'usage-1',
+        toolId: 'systemTool-kbHelper',
+        permissions: [PluginPermissionEnum['dataset:read']],
+        authorizedDatasetIds: [DATASET_SNAPSHOT_ID]
+      },
+      resolveToolName: async () => 'KB Helper'
+    });
+
+    expect(mocks.assertTeamFrequencyLimit).toHaveBeenCalledWith({
+      teamId: 'team-1',
+      type: 'chat'
+    });
+    expect(mocks.checkTeamAIPoints).toHaveBeenCalledWith('team-1');
+    expect(mocks.pushChatItemUsage).toHaveBeenCalledWith({
+      teamId: 'team-1',
+      usageId: 'usage-1',
+      nodeUsages: [
+        expect.objectContaining({
+          moduleName: 'KB Helper',
+          modelId: EMBEDDING_SNAPSHOT_MODEL_ID,
+          inputTokens: 100,
+          totalPoints: 100
+        }),
+        expect.objectContaining({
+          moduleName: i18nT('account_usage:rerank'),
+          modelId: RERANK_MODEL_ID,
+          inputTokens: 50,
+          totalPoints: 50
+        })
+      ]
+    });
+    expect(mocks.createUsage).not.toHaveBeenCalled();
+    expect(vi.mocked(pushTrack.datasetSearch)).toHaveBeenCalledWith({
+      teamId: 'team-1',
+      datasetIds: [DATASET_SNAPSHOT_ID]
+    });
+  });
+
+  it('creates standalone plugin usage when usageId is absent for non-debug tools', async () => {
+    await searchDatasetForInvoke({
+      params,
+      session: {
+        appId: 'app-1',
+        chatId: 'chat-1',
+        uId: 'user-1',
+        teamId: 'team-1',
+        tmbId: 'member-1',
+        toolId: 'systemTool-kbHelper',
+        permissions: [PluginPermissionEnum['dataset:read']]
+      },
+      resolveToolName: async () => 'KB Helper'
+    });
+
+    expect(mocks.pushChatItemUsage).not.toHaveBeenCalled();
+    expect(mocks.createUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId: 'team-1',
+        tmbId: 'member-1',
+        appName: 'KB Helper',
+        source: UsageSourceEnum.plugin,
+        totalPoints: 150
+      })
+    );
+  });
+
+  it('skips standalone usage creation for debug tool sessions without usageId', async () => {
+    await searchDatasetForInvoke({
+      params,
+      session: {
+        appId: 'app-1',
+        chatId: 'chat-1',
+        uId: 'user-1',
+        teamId: 'team-1',
+        tmbId: 'member-1',
+        toolId: 'debug:tmbId:member-1',
+        permissions: [PluginPermissionEnum['dataset:read']]
+      },
+      resolveToolName: async () => 'Debug Tool'
+    });
+
+    expect(mocks.pushChatItemUsage).not.toHaveBeenCalled();
+    expect(mocks.createUsage).not.toHaveBeenCalled();
+  });
+});

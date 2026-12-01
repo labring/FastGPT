@@ -38,6 +38,7 @@ const workflowToolPreservedInputRenderTypes = new Set<FlowNodeInputTypeEnum>([
   FlowNodeInputTypeEnum.timeRangeSelect,
   FlowNodeInputTypeEnum.customVariable,
   FlowNodeInputTypeEnum.selectLLMModel,
+  FlowNodeInputTypeEnum.selectDataset,
   // Agent 生成由工具配置补充，也需要在工作流工具往返时保留。
   FlowNodeInputTypeEnum.agentGenerated,
   // 内部变量不对外暴露，但需要保留元数据和默认值供工作流 runtime 恢复。
@@ -395,6 +396,7 @@ export const getNodeInputTypeFromSchemaInputType = ({
 
   // Array
   if (schemaType !== 'array') return WorkflowIOValueTypeEnum.any;
+  if (isDatasetIdsSchema(schema)) return WorkflowIOValueTypeEnum.selectDataset;
   const resolvedArrayItems = arrayItems ?? (isJsonSchemaValue(schema) ? schema.items : undefined);
   if (!resolvedArrayItems) return WorkflowIOValueTypeEnum.arrayAny;
 
@@ -459,12 +461,33 @@ const isModelIdSchema = (schema: unknown): boolean => {
   return nonNullBranches.length > 0 && nonNullBranches.every(isModelIdSchema);
 };
 
+/** 识别通过标准 JSON Schema `type: "array", items: { type: "string" }, format: "datasetIds"` 声明的知识库选择器字段（兼容可空联合）。 */
+const isDatasetIdsSchema = (schema: unknown): boolean => {
+  if (!isJsonSchemaValue(schema) || getJsonSchemaType(schema) !== 'array') return false;
+
+  if (schema.format === 'datasetIds') {
+    if (Array.isArray(schema.items)) return false;
+    return getJsonSchemaType(schema.items) === 'string';
+  }
+
+  const nonNullBranches = getJsonSchemaUnionBranches(schema).filter(
+    (branch) => getJsonSchemaType(branch) !== 'null'
+  );
+  return nonNullBranches.length > 0 && nonNullBranches.every(isDatasetIdsSchema);
+};
+
 const getNodeInputRenderTypeFromSchemaInputType = (schema: JsonSchemaPropertiesItemType) => {
   const type = getJsonSchemaType(schema);
   if (isModelIdSchema(schema)) {
     return {
       renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
       selectedType: FlowNodeInputTypeEnum.selectLLMModel
+    };
+  }
+  if (isDatasetIdsSchema(schema)) {
+    return {
+      renderTypeList: [FlowNodeInputTypeEnum.selectDataset, FlowNodeInputTypeEnum.reference],
+      selectedType: FlowNodeInputTypeEnum.selectDataset
     };
   }
   const enumSchema = type === 'array' ? schema.items : schema;
@@ -571,6 +594,7 @@ export const jsonSchema2NodeInput = ({
   return Object.entries(jsonSchema?.properties || {}).map(([key, value]) => {
     const canProjectToNodeInput = canProjectJsonSchemaToNodeInput(value);
     const isModelId = isModelIdSchema(value);
+    const isDatasetIds = isDatasetIdsSchema(value);
     const valueType = getNodeInputTypeFromSchemaInputType({
       type: getJsonSchemaType(value),
       arrayItems: value.items,
@@ -613,8 +637,8 @@ export const jsonSchema2NodeInput = ({
       valueType: nodeMetadata?.valueType ?? valueType,
       description: localizedDescription,
       ...(localizedPlaceholder !== undefined ? { placeholder: localizedPlaceholder } : {}),
-      // 模型选择字段严禁由 Agent 自动生成；MCP 普通参数未声明输入方式时默认交给 AI。
-      ...(isModelId
+      // 模型与知识库选择字段严禁由 Agent 自动生成；MCP 普通参数未声明输入方式时默认交给 AI。
+      ...(isModelId || isDatasetIds
         ? {
             canAgentGenerated: false,
             defaultToAgentGenerated: false
@@ -822,6 +846,7 @@ export const jsonSchema2SecretInput = ({
         case WorkflowIOValueTypeEnum.arrayAny:
           return InputConfigInputTypeEnum.select;
         case WorkflowIOValueTypeEnum.any:
+        default:
           return InputConfigInputTypeEnum.input;
       }
     })();

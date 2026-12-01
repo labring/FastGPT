@@ -59,5 +59,19 @@ export const getWorkflowInputValueForValidation = ({
   ) {
     return formatCollectionFilterMatchParam({ value }) ?? '';
   }
+  if (
+    getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset &&
+    input.customJsonSchema &&
+    Array.isArray(value)
+  ) {
+    return value.map((item) =>
+      typeof item === 'object' &&
+      item !== null &&
+      !Array.isArray(item) &&
+      typeof (item as { datasetId?: unknown }).datasetId === 'string'
+        ? (item as { datasetId: string }).datasetId
+        : item
+    );
+  }
   return value;
 };

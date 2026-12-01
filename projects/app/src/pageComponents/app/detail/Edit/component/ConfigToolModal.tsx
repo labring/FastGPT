@@ -81,13 +81,29 @@ export const parseConfigInputValue = ({
       ? { success: true as const, value: undefined }
       : parseJsonEditorValue(value);
   }
-
   if (
     inputType === FlowNodeInputTypeEnum.numberInput &&
     typeof value === 'string' &&
     value.trim() === ''
   ) {
     return { success: true as const, value: undefined };
+  }
+
+  if (inputType === FlowNodeInputTypeEnum.selectDataset && Array.isArray(value)) {
+    if (value.length === 0) {
+      return { success: true as const, value: undefined };
+    }
+    return {
+      success: true as const,
+      value: value.map((item) =>
+        typeof item === 'object' &&
+        item !== null &&
+        !Array.isArray(item) &&
+        typeof (item as { datasetId?: unknown }).datasetId === 'string'
+          ? (item as { datasetId: string }).datasetId
+          : item
+      )
+    };
   }
 
   return { success: true as const, value };

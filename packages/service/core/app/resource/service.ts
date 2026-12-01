@@ -33,6 +33,7 @@ import {
   isWorkflowModelExpression,
   type SelectedToolModelKeysResolver
 } from '@fastgpt/global/common/workflow/model';
+import { normalizeDatasetIdList } from '@fastgpt/global/common/workflow/input';
 import {
   getSelectedInputRenderType,
   nodeInputIsReference
@@ -79,7 +80,7 @@ const extractModelIdValue = (value: unknown): string => {
 };
 
 /**
- * 粗筛工具配置中是否可能包含手工模型绑定（排除鉴权容器 `systemInputConfig` 及非模型值），
+ * 粗筛工具配置中是否可能包含手工模型或知识库绑定（排除鉴权容器 `systemInputConfig` 及非目标值），
  * 避免仅配置密钥或开关/数字参数的普通工具在发布或保存时触发不必要的插件详情查询。
  */
 const hasPotentialModelConfigValue = (config: Record<string, unknown>): boolean =>
@@ -87,6 +88,20 @@ const hasPotentialModelConfigValue = (config: Record<string, unknown>): boolean 
     ([key, value]) =>
       key !== NodeInputKeyEnum.systemInputConfig && Boolean(extractModelIdValue(value))
   );
+
+const hasPotentialDatasetConfigValue = (config: Record<string, unknown>): boolean =>
+  Object.entries(config).some(([key, value]) => {
+    if (key === NodeInputKeyEnum.systemInputConfig) return false;
+    if (Array.isArray(value)) {
+      return normalizeDatasetIdList(value).some((id) => !isWorkflowModelExpression(id));
+    }
+    return (
+      isPlainObjectRecord(value) &&
+      typeof value.datasetId === 'string' &&
+      value.datasetId.trim().length > 0 &&
+      !isWorkflowModelExpression(value.datasetId.trim())
+    );
+  });
 
 export type ToolDetailErrorPolicy = 'ignore' | 'throw';
 
@@ -132,7 +147,9 @@ type SelectedToolCandidateIdentity = {
   version?: string;
 };
 
-type ToolModelKeysLookupResult = { status: 'resolved'; keys: string[] } | { status: 'unavailable' };
+type ToolModelKeysLookupResult =
+  | { status: 'resolved'; keys: string[]; datasetKeys: string[] }
+  | { status: 'unavailable' };
 
 export type SystemToolModelKeyCache = Map<string, Promise<ToolModelKeysLookupResult>>;
 
@@ -197,32 +214,39 @@ const extractSelectedToolIdentity = ({
   };
 };
 
-const extractSelectLLMModelKeysFromToolDetail = (
+const extractSelectResourceKeysFromToolDetail = (
   toolDetail: Awaited<
     ReturnType<ReturnType<typeof SystemToolRepo.getInstance>['getSystemToolDetail']>
   >
-): string[] => {
-  if (!toolDetail) return [];
+): { keys: string[]; datasetKeys: string[] } => {
+  if (!toolDetail) return { keys: [], datasetKeys: [] };
 
   const schemas = [
     toolDetail.inputSchema,
     ...(toolDetail.isToolSet ? (toolDetail.children ?? []).map((child) => child.inputSchema) : [])
   ].filter((schema): schema is NonNullable<typeof schema> => Boolean(schema));
-  if (schemas.length === 0) return [];
+  if (schemas.length === 0) return { keys: [], datasetKeys: [] };
 
   const keys = new Set<string>();
+  const datasetKeys = new Set<string>();
   for (const jsonSchema of schemas) {
     const schemaInputs = jsonSchema2NodeInput({
       jsonSchema,
       schemaType: 'systemTool'
     });
     for (const schemaInput of schemaInputs) {
-      if (getSelectedInputRenderType(schemaInput) === FlowNodeInputTypeEnum.selectLLMModel) {
+      const renderType = getSelectedInputRenderType(schemaInput);
+      if (renderType === FlowNodeInputTypeEnum.selectLLMModel) {
         keys.add(schemaInput.key);
+      } else if (renderType === FlowNodeInputTypeEnum.selectDataset) {
+        datasetKeys.add(schemaInput.key);
       }
     }
   }
-  return Array.from(keys);
+  return {
+    keys: Array.from(keys),
+    datasetKeys: Array.from(datasetKeys)
+  };
 };
 
 const lookupSystemToolSelectLLMModelKeys = ({
@@ -248,7 +272,7 @@ const lookupSystemToolSelectLLMModelKeys = ({
       .then(
         (detail): ToolModelKeysLookupResult => ({
           status: 'resolved',
-          keys: extractSelectLLMModelKeysFromToolDetail(detail)
+          ...extractSelectResourceKeysFromToolDetail(detail)
         })
       );
     // 仅跨记录复用成功解析的结果；临时故障不钉死在共享缓存中，避免同一批后续记录无法恢复查验。
@@ -417,7 +441,12 @@ const collectSelectedToolModelCandidates = ({
 
       for (const tool of input.value) {
         if (!isPlainObjectRecord(tool) || !isPlainObjectRecord(tool.config)) continue;
-        if (!hasPotentialModelConfigValue(tool.config)) continue;
+        if (
+          !hasPotentialModelConfigValue(tool.config) &&
+          !hasPotentialDatasetConfigValue(tool.config)
+        ) {
+          continue;
+        }
 
         const identity = extractSelectedToolIdentity({ tool, teamId });
         if (!identity) continue;
@@ -545,6 +574,18 @@ const inspectSelectedToolModelResources = async ({
         if (!modelValue) continue;
 
         resources.push({ type: 'model', id: resolveModelId(modelValue) });
+      }
+
+      for (const key of lookupResult.datasetKeys) {
+        if (savedModeMap.get(key) === AgentToolInputModeEnum.agentGenerated) {
+          continue;
+        }
+
+        // 仅提取用户在 config 中显式配置的知识库，不回退插件 Schema 静态默认值。
+        if (!Object.hasOwn(candidate.config, key)) continue;
+        for (const datasetId of normalizeDatasetIdList(candidate.config[key])) {
+          resources.push({ type: 'dataset', id: datasetId });
+        }
       }
     })
   );

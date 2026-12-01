@@ -26,6 +26,32 @@ export const normalizeDatasetSelectValue = (value: unknown) => {
 };
 
 /**
+ * 提取去重后的知识库 ID 字符串列表，兼容 `SelectedDatasetType[]`、`string[]` 及历史单值。
+ * 仅供已完成引用解析的运行边界或显式手动配置校验使用；未解析的工作流引用元组请先由调用方跳过。
+ */
+export const normalizeDatasetIdList = (value: unknown): string[] => {
+  const items = Array.isArray(value) ? value : [value];
+  const ids = new Set<string>();
+
+  for (const item of items) {
+    if (typeof item === 'string') {
+      const id = item.trim();
+      if (id.length > 0) ids.add(id);
+      continue;
+    }
+    if (item && typeof item === 'object' && 'datasetId' in item) {
+      const rawId = (item as { datasetId?: unknown }).datasetId;
+      if (typeof rawId === 'string') {
+        const id = rawId.trim();
+        if (id.length > 0) ids.add(id);
+      }
+    }
+  }
+
+  return Array.from(ids);
+};
+
+/**
  * 根据节点类型和系统 key 确认凭据容器，迁移与保存共用，禁止仅凭同名业务字段推断。
  * 密码控件和 inputList 的密钥声明由各自的显式字段元数据识别。
  */

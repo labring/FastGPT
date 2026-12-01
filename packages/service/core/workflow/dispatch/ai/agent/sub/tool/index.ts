@@ -36,6 +36,8 @@ import { SystemToolRepo } from '../../../../../../app/tool/systemTool/systemTool
 import { computedSystemToolUsage } from '../../../../../../app/tool/runtime/utils';
 import {
   InvokeProcessor,
+  normalizeInvokeToolDatasetInputs,
+  resolveAuthorizedInvokeDatasetIds,
   resolveAuthorizedInvokeModelIds
 } from '../../../../../../../support/invoke/invoke';
 import { getLogger, LogCategories } from '../../../../../../../common/logger';
@@ -217,12 +219,23 @@ export const dispatchTool = async ({
       // 系统工具的用户信息反向调用必须使用实际运行成员，不能使用应用 owner。
       const resourceContext = getWorkflowResourceContext();
       const teamId = String(runningUserInfo.teamId);
+      const normalizedToolInput = normalizeInvokeToolDatasetInputs({
+        inputSchema: toolDetail?.inputSchema,
+        toolInput: Object.fromEntries(Object.entries(params))
+      });
       const authorizedModelIds = resolveAuthorizedInvokeModelIds({
         permissions: tool.permissions,
         resourceContext,
         teamId,
         inputSchema: toolDetail?.inputSchema,
-        toolInput: params
+        toolInput: normalizedToolInput
+      });
+      const authorizedDatasetIds = resolveAuthorizedInvokeDatasetIds({
+        permissions: tool.permissions,
+        resourceContext,
+        teamId,
+        inputSchema: toolDetail?.inputSchema,
+        toolInput: normalizedToolInput
       });
       const invokeToken = appId
         ? new InvokeProcessor({
@@ -235,7 +248,8 @@ export const dispatchTool = async ({
             usageId,
             toolId: toolConfig.systemTool.toolId,
             ...(resourceContext?.isRoot ? { isRoot: true } : {}),
-            ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {})
+            ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {}),
+            ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {})
           }).generateToken()
         : undefined;
 
@@ -245,7 +259,7 @@ export const dispatchTool = async ({
         version: tool.version ?? version ?? '',
         source: runtimeToolSource,
         input: stripUnsetOptionalToolInputs({
-          input: Object.fromEntries(Object.entries(params)),
+          input: normalizedToolInput,
           inputSchema: toolDetail?.inputSchema
         }),
         secrets: inputConfigParams,

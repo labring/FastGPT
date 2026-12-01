@@ -39,6 +39,8 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
 import {
   DEFAULT_INVOKE_TOOL_NAME,
   InvokeProcessor,
+  normalizeInvokeToolDatasetInputs,
+  resolveAuthorizedInvokeDatasetIds,
   resolveAuthorizedInvokeModelIds,
   resolveInvokeToolName
 } from '@fastgpt/service/support/invoke/invoke';
@@ -376,5 +378,128 @@ describe('resolveAuthorizedInvokeModelIds', () => {
     });
 
     expect(authorized).toEqual([lowerId]);
+  });
+});
+
+describe('InvokeProcessor dataset:read & dataset input helpers', () => {
+  const datasetToolSchema = {
+    type: 'object',
+    properties: {
+      datasetIds: {
+        type: 'array',
+        items: { type: 'string' },
+        format: 'datasetIds'
+      },
+      extraDatasets: {
+        type: 'array',
+        items: { type: 'string' },
+        format: 'datasetIds',
+        default: ['507f1f77bcf86cd799439013']
+      },
+      query: {
+        type: 'string'
+      }
+    }
+  };
+
+  it('校验 dataset:read 权限并透传 authorizedDatasetIds 与 isRoot', () => {
+    const unauthorized = createProcessor();
+    expect(() => unauthorized.assertDatasetReadPermission()).toThrow(ERROR_ENUM.unAuthorization);
+    expect(() => unauthorized.getDatasetReadSession()).toThrow(ERROR_ENUM.unAuthorization);
+
+    const processor = new InvokeProcessor({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'user-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      permissions: [PluginPermissionEnum['dataset:read']],
+      isRoot: true,
+      authorizedDatasetIds: ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439012']
+    });
+
+    const token = processor.generateToken();
+    const restored = InvokeProcessor.getInstanceFromToken(token);
+    expect(restored.getDatasetReadSession()).toMatchObject({
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      isRoot: true,
+      permissions: [PluginPermissionEnum['dataset:read']],
+      authorizedDatasetIds: ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439012']
+    });
+  });
+
+  it('resolveAuthorizedInvokeDatasetIds 仅收窄到同团队快照内且绑定到 selectDataset 字段的知识库', () => {
+    const resourceContext = {
+      teamId: 'team-1',
+      resourceMap: new Map([
+        ['dataset:507f1f77bcf86cd799439011', { type: 'dataset', id: '507f1f77bcf86cd799439011' }],
+        ['dataset:507f1f77bcf86cd799439012', { type: 'dataset', id: '507f1f77bcf86cd799439012' }],
+        ['dataset:507f1f77bcf86cd799439013', { type: 'dataset', id: '507f1f77bcf86cd799439013' }],
+        ['dataset:507f1f77bcf86cd799439099', { type: 'dataset', id: '507f1f77bcf86cd799439099' }]
+      ])
+    };
+
+    // 未声明 dataset:read 时不签发快照授权
+    expect(
+      resolveAuthorizedInvokeDatasetIds({
+        permissions: [PluginPermissionEnum['model:invoke']],
+        resourceContext,
+        teamId: 'team-1',
+        inputSchema: datasetToolSchema,
+        toolInput: { datasetIds: ['507f1f77bcf86cd799439011'] }
+      })
+    ).toEqual([]);
+
+    // 跨团队快照直接拒绝
+    expect(
+      resolveAuthorizedInvokeDatasetIds({
+        permissions: [PluginPermissionEnum['dataset:read']],
+        resourceContext: { ...resourceContext, teamId: 'team-other' },
+        teamId: 'team-1',
+        inputSchema: datasetToolSchema,
+        toolInput: { datasetIds: ['507f1f77bcf86cd799439011'] }
+      })
+    ).toEqual([]);
+
+    // 兼容 SelectedDatasetType[] / string[] 及字段默认值，排除未绑定到本工具的快照知识库（...9099）和快照外知识库（...9088）
+    expect(
+      resolveAuthorizedInvokeDatasetIds({
+        permissions: [PluginPermissionEnum['dataset:read']],
+        resourceContext,
+        teamId: 'team-1',
+        inputSchema: datasetToolSchema,
+        toolInput: {
+          datasetIds: [
+            { datasetId: '507f1f77bcf86cd799439011', name: 'KB 1' },
+            '507f1f77bcf86cd799439088'
+          ],
+          query: '507f1f77bcf86cd799439099'
+        }
+      })
+    ).toEqual(['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439013']);
+  });
+
+  it('normalizeInvokeToolDatasetInputs 将 selectDataset 字段归一为去重 string[] 且保留其他字段', () => {
+    const input = {
+      datasetIds: [
+        { datasetId: '507f1f77bcf86cd799439011', name: 'KB 1' },
+        ' 507f1f77bcf86cd799439011 ',
+        { datasetId: '507f1f77bcf86cd799439012', avatar: '/icon.png' }
+      ],
+      extraDatasets: undefined,
+      query: 'hello'
+    };
+
+    expect(
+      normalizeInvokeToolDatasetInputs({
+        inputSchema: datasetToolSchema,
+        toolInput: input
+      })
+    ).toEqual({
+      datasetIds: ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439012'],
+      extraDatasets: undefined,
+      query: 'hello'
+    });
   });
 });

@@ -1,10 +1,16 @@
 import { getDatasetModelReference } from '../dataset/model';
 import { MongoDataset } from '../dataset/schema';
 import { DatasetTypeEnum, DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
+import {
+  getSelectedInputRenderType,
+  nodeInputIsReference
+} from '@fastgpt/global/common/workflow/reference';
 import { projectExternalVariableInput } from '@fastgpt/global/common/workflow/input';
 import {
   initAgentToolInputType,
@@ -307,6 +313,27 @@ export async function rewriteAppWorkflowToDetail({
       value: hasSavedValue ? savedInput.value : normalizedInput.value
     });
   };
+  const toSelectedDatasetSnapshots = (value: unknown): SelectedDatasetSnapshot[] | undefined => {
+    if (value === undefined || value === null) return undefined;
+    const rawItems = Array.isArray(value) ? value : [value];
+    const snapshots: SelectedDatasetSnapshot[] = [];
+    for (const item of rawItems) {
+      if (typeof item === 'string') {
+        const trimmed = item.trim();
+        if (trimmed) {
+          snapshots.push({ datasetId: trimmed });
+        }
+      } else if (
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as { datasetId?: unknown }).datasetId === 'string' &&
+        (item as { datasetId: string }).datasetId.trim()
+      ) {
+        snapshots.push(item as SelectedDatasetSnapshot);
+      }
+    }
+    return snapshots;
+  };
   const formatSelectedDatasetValue = async (
     value?: SelectedDatasetSnapshot[] | SelectedDatasetSnapshot
   ): Promise<SelectedDatasetType[] | undefined> => {
@@ -542,6 +569,21 @@ export async function rewriteAppWorkflowToDetail({
                   };
                 });
 
+                await Promise.all(
+                  mergedInputs.map(async (input) => {
+                    if (nodeInputIsReference(input)) return;
+                    if (getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset) {
+                      return;
+                    }
+                    const snapshots = toSelectedDatasetSnapshots(input.value);
+                    if (!snapshots) return;
+                    const datasets = await formatSelectedDatasetValue(snapshots);
+                    if (datasets) {
+                      input.value = datasets;
+                    }
+                  })
+                );
+
                 formatToolInputSecrets({ inputs: mergedInputs, flowNodeType: data.flowNodeType });
                 // 旧工具用英文重建缺失文案，但不把回退语言写成历史 metadataLocale。
                 const { metadataLocale: previewLocale, ...toolData } = data;
@@ -632,6 +674,20 @@ export async function rewriteAppWorkflowToDetail({
                   datasets
                 };
               }
+            }
+          })
+        );
+      }
+      if (node.flowNodeType === FlowNodeTypeEnum.tool) {
+        await Promise.all(
+          node.inputs.map(async (input) => {
+            if (nodeInputIsReference(input)) return;
+            if (getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset) return;
+            const snapshots = toSelectedDatasetSnapshots(input.value);
+            if (!snapshots) return;
+            const datasets = await formatSelectedDatasetValue(snapshots);
+            if (datasets) {
+              input.value = datasets;
             }
           })
         );

@@ -9,6 +9,11 @@ import {
 } from '../../core/ai/llm/type';
 import { ReasoningEffortLevelSchema } from '../../core/ai/model/schema';
 import { ChatFileTypeEnum } from '../../core/chat/constants';
+import {
+  DatasetSearchParamsSchema,
+  DatasetSearchResultSchema,
+  type DatasetSearchResult
+} from '../../core/dataset/search/type';
 
 /* ============================================================================
  * API: 获取反向调用用户信息
@@ -511,3 +516,37 @@ export const InvokeOpenAIErrorResponseSchema = z.object({
 });
 
 export type InvokeOpenAIErrorResponseType = z.infer<typeof InvokeOpenAIErrorResponseSchema>;
+
+/* ============================================================================
+ * API: 反向调用知识库检索
+ * Route: POST /api/invoke/dataset/search
+ * Method: POST
+ * Description: 插件通过 invoke token 检索团队知识库（一期仅支持纯文本检索）
+ * Tags: ['通用-反向调用', '插件']
+ * ============================================================================ */
+export const InvokeDatasetSearchBodySchema = z.strictObject({
+  scope: DatasetSearchParamsSchema.shape.scope,
+  query: z
+    .strictObject({
+      text: z
+        .string()
+        .trim()
+        .min(1)
+        .max(100000)
+        .meta({ description: '检索文本', example: '如何创建知识库？' })
+    })
+    .meta({
+      description: '搜索内容（一期仅支持纯文本检索，不支持 imageKeys）',
+      example: { text: '如何创建知识库？' }
+    }),
+  retrieval: DatasetSearchParamsSchema.shape.retrieval,
+  rerank: DatasetSearchParamsSchema.shape.rerank,
+  queryExtension: DatasetSearchParamsSchema.shape.queryExtension,
+  result: DatasetSearchParamsSchema.shape.result
+});
+
+export type InvokeDatasetSearchInputType = z.input<typeof InvokeDatasetSearchBodySchema>;
+export type InvokeDatasetSearchBodyType = z.output<typeof InvokeDatasetSearchBodySchema>;
+
+export const InvokeDatasetSearchResponseSchema = DatasetSearchResultSchema;
+export type InvokeDatasetSearchResponseType = DatasetSearchResult;

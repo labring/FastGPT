@@ -2,7 +2,10 @@ import { toUniqueEntityIds } from '@fastgpt/global/common/string/entityId';
 import { type AppSchemaType } from '@fastgpt/global/core/app/type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { isSystemOrCommercialToolId } from '@fastgpt/global/core/app/tool/utils';
 import { StoreSecretValueTypeSchema } from '@fastgpt/global/common/secret/type';
 import { HttpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
@@ -39,8 +42,14 @@ import {
   type AppFormEditFormType
 } from '@fastgpt/global/core/app/formEdit/type';
 import z from 'zod';
-import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
-import { normalizeDatasetSelectValue } from '@fastgpt/global/common/workflow/input';
+import {
+  getSelectedInputRenderType,
+  nodeInputIsReference
+} from '@fastgpt/global/common/workflow/reference';
+import {
+  normalizeDatasetIdList,
+  normalizeDatasetSelectValue
+} from '@fastgpt/global/common/workflow/input';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { deleteChatResourcesBySource } from '../chat/delete';
 
@@ -71,6 +80,9 @@ export const beforeUpdateAppFormat = async ({
    */
   const formatDatasetSelectValue = (value: unknown) => {
     return normalizeDatasetSelectValue(value).map(({ datasetId }) => ({ datasetId }));
+  };
+  const formatToolDatasetSelectValue = (value: unknown) => {
+    return normalizeDatasetIdList(value).map((datasetId) => ({ datasetId }));
   };
 
   nodes.forEach((node) => {
@@ -131,6 +143,16 @@ export const beforeUpdateAppFormat = async ({
         }
       }
 
+      // 工具节点的知识库选择入参仅持久化 datasetId，展示摘要由详情接口实时补全。
+      if (
+        node.flowNodeType === FlowNodeTypeEnum.tool &&
+        getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset &&
+        input.value !== undefined &&
+        input.value !== null
+      ) {
+        input.value = formatToolDatasetSelectValue(input.value);
+      }
+
       // Skills
       if (input.key === NodeInputKeyEnum.skills) {
         input.value = z.array(StoredSelectedAgentSkillItemTypeSchema).parse(input.value);
@@ -172,6 +194,13 @@ export const beforeUpdateAppFormat = async ({
             });
             formatToolInputSecrets({ inputs: configInputs, flowNodeType: preview.flowNodeType });
             configInputs.forEach((input) => {
+              if (
+                getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset &&
+                input.value !== undefined &&
+                input.value !== null
+              ) {
+                input.value = formatToolDatasetSelectValue(input.value);
+              }
               selectedTool.config[input.key] = input.value;
             });
           } catch {

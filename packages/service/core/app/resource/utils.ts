@@ -319,6 +319,13 @@ export const extractAppResources = ({
       ) {
         addLLMSelectorReference(input.value ?? input.defaultValue);
       }
+      if (
+        getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset &&
+        input.key !== NodeInputKeyEnum.datasetSelectList &&
+        input.key !== NodeInputKeyEnum.datasetParams
+      ) {
+        addDataset(input.value ?? input.defaultValue);
+      }
       if (input.key === NodeInputKeyEnum.skills) {
         addSkills(input.value);
       }
