@@ -30,11 +30,11 @@ const mockMongoDatasetCollectionTagsFind = vi.hoisted(() => vi.fn());
 const mockMongoDatasetCollectionTagsFindOne = vi.hoisted(() => vi.fn());
 const mockMongoDatasetCollectionTagsCreate = vi.hoisted(() => vi.fn());
 const mockMongoDatasetCollectionTagsUpdateOne = vi.hoisted(() => vi.fn());
-const mockMongoDatasetCollectionTagsLegacyFind = vi.hoisted(() => vi.fn());
+const mockListLegacyDatasetTagNames = vi.hoisted(() => vi.fn());
 
-vi.mock('@fastgpt/service/core/dataset/tag/schema', () => ({
-  MongoDatasetCollectionTags: {
-    find: mockMongoDatasetCollectionTagsLegacyFind
+vi.mock('@fastgpt/service/core/dataset/tag/service', () => ({
+  datasetCollectionTagService: {
+    listLegacyTagNames: mockListLegacyDatasetTagNames
   }
 }));
 
@@ -304,9 +304,7 @@ describe('createOrGetCollectionTags', () => {
     });
     mockMongoDatasetCollectionTagsFindOne.mockResolvedValue(null);
     mockMongoDatasetCollectionTagsCreate.mockResolvedValue([]);
-    mockMongoDatasetCollectionTagsLegacyFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([])
-    });
+    mockListLegacyDatasetTagNames.mockResolvedValue([]);
     mockMongoDatasetCollectionTagsUpdateOne.mockResolvedValue({ acknowledged: true });
   });
 
@@ -321,9 +319,7 @@ describe('createOrGetCollectionTags', () => {
   });
 
   it('creates the migration carrier on demand for legacy string names', async () => {
-    mockMongoDatasetCollectionTagsLegacyFind.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([{ _id: 'legacy-1', tag: 'preset-option' }])
-    });
+    mockListLegacyDatasetTagNames.mockResolvedValue(['preset-option']);
     mockMongoDatasetCollectionTagsCreate.mockResolvedValue([
       {
         _id: 'default-tag-id',

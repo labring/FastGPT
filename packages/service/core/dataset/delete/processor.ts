@@ -5,7 +5,7 @@ import {
   findDatasetAndAllChildren,
   dispatchDatasetStorageCleanup
 } from '../controller';
-import { MongoDatasetCollectionTags } from '../tag/schema';
+import { datasetCollectionTagService } from '../tag/service';
 import { MongoDatasetCollectionTagsV2 } from '../tag/schemaV2';
 import { removeDatasetSyncJobScheduler } from '../datasetSync';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
@@ -66,9 +66,9 @@ const deleteDatasets = async ({
   await removeDatasetVectorIndexes({ teamId, datasetIds });
 
   // delete collection.tags
-  await MongoDatasetCollectionTags.deleteMany({
+  await datasetCollectionTagService.deleteByDatasets({
     teamId,
-    datasetId: { $in: datasetIds }
+    datasetIds
   });
 
   await MongoDatasetCollectionTagsV2.deleteMany({
