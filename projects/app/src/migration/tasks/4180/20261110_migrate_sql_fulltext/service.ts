@@ -1,7 +1,5 @@
 import { assertMongoFullTextVectorId } from '@fastgpt/service/common/vectorDB/mongo/fullText';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
-import type { DatasetDataSchemaType } from '@fastgpt/global/core/dataset/type';
-import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import {
   getDatasetSynonymConfig,
   getDatasetSynonymMatcher
@@ -13,35 +11,25 @@ import {
   assertSqlFullText,
   assertSqlFullTextVectorId
 } from '@fastgpt/service/common/vectorDB/fullText/utils';
-import { Types } from '@fastgpt/service/common/mongo';
 import { isDatasetDataIndexed } from '@fastgpt/global/core/dataset/data/utils';
-import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { DatasetDataIndexOperation } from '@/service/core/dataset/data/dataIndex';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-
-type SqlFullTextSource = Pick<DatasetDataSchemaType, 'indexes' | 'synonymVersion'> &
-  Record<'teamId' | 'datasetId' | 'collectionId', string | Types.ObjectId>;
-type SqlFullTextSnapshot = SqlFullTextSource &
-  Pick<DatasetDataSchemaType, 'indexStatus' | 'updateTime'> & { _id: Types.ObjectId };
+import {
+  commitRepairedDatasetDataIndexes,
+  findActiveDatasetDataVectorIds,
+  findDatasetDataIdsInRange,
+  findDatasetDataSnapshotsByIds,
+  findDatasetModelRef,
+  findLatestDatasetDataId,
+  type SqlFullTextSnapshot,
+  type SqlFullTextSource
+} from './mongo/datasetData';
 
 type SynonymBatchCache = {
   configs: Map<string, ReturnType<typeof getDatasetSynonymConfig>>;
   matchers: Map<string, ReturnType<typeof getDatasetSynonymMatcher>>;
 };
-
-/** 迁移快照窄投影：保留 CAS 所需的归属、状态、时间、同义词版本及完整原始 indexes，排除 q/a/history 等大字段。 */
-const DATASET_DATA_SNAPSHOT_PROJECTION = {
-  _id: 1,
-  teamId: 1,
-  datasetId: 1,
-  collectionId: 1,
-  indexes: 1,
-  indexStatus: 1,
-  synonymVersion: 1,
-  updateTime: 1
-} as const;
 
 const createSynonymBatchCache = (): SynonymBatchCache => ({
   configs: new Map(),
@@ -165,38 +153,14 @@ export const buildSqlFullTextRows = async ({
   });
 
 /** 读取当前 dataset_datas 主库最大 _id 作为分批扫描或校验的固定上界。 */
-export const getLatestDatasetDataId = async (): Promise<string | null> => {
-  const last = await MongoDatasetData.findOne()
-    .sort({ _id: -1 })
-    .select('_id')
-    .read('primary')
-    .lean();
-  return last ? String(last._id) : null;
-};
+export const getLatestDatasetDataId = (): Promise<string | null> => findLatestDatasetDataId();
 
 /** 按固定上界与游标顺序读取下一批业务记录 ID。 */
-export const listDatasetDataBatchIds = async ({
-  endId,
-  cursor,
-  limit
-}: {
+export const listDatasetDataBatchIds = (props: {
   endId: string;
   cursor: string | null;
   limit: number;
-}): Promise<string[]> => {
-  const records: Pick<DatasetDataSchemaType, '_id'>[] = await MongoDatasetData.find({
-    _id: {
-      $lte: new Types.ObjectId(endId),
-      ...(cursor !== null ? { $gt: new Types.ObjectId(cursor) } : {})
-    }
-  })
-    .select('_id')
-    .sort({ _id: 1 })
-    .limit(limit)
-    .read('primary')
-    .lean();
-  return records.map((record) => String(record._id));
-};
+}): Promise<string[]> => findDatasetDataIdsInRange(props);
 
 /** 复用索引生成入口补建物理缺失向量，原文和历史同义词版本不变；失败只清理本次新建的向量。 */
 const repairMissingVectors = async ({
@@ -217,23 +181,10 @@ const repairMissingVectors = async ({
       'Data is awaiting indexing or rebuilding; retry after it completes'
     );
   }
-  // 原生 BSON 读取保留历史 ObjectId 与新版 String 的精确类型，避免后续 CAS 被 Mongoose 强转失配。
-  const datasetId = new Types.ObjectId(snapshot.datasetId);
-  const teamId = new Types.ObjectId(snapshot.teamId);
-  const dataset = await MongoDataset.collection.findOne<{
-    _id: Types.ObjectId;
-    vectorModelId?: string | Types.ObjectId;
-    vectorModel?: string;
-  }>(
-    {
-      _id: datasetId,
-      teamId
-    },
-    {
-      projection: { vectorModelId: 1, vectorModel: 1 },
-      readPreference: 'primary'
-    }
-  );
+  const dataset = await findDatasetModelRef({
+    datasetId: snapshot.datasetId,
+    teamId: snapshot.teamId
+  });
   if (!dataset)
     throw new SqlFullTextMigrationRecordError('Dataset is missing; cannot resolve embedding model');
   const modelHandle = await getTeamModelHandle({ teamId: String(snapshot.teamId) });
@@ -291,58 +242,20 @@ const repairMissingVectors = async ({
       );
     }
     await assertActive();
-    await mongoSessionRun(async (session) => {
-      // 模型切换与重建可能同时发生；用原生 BSON 核对原值，兼容历史 ObjectId 与 String。
-      const activeDataset = await MongoDataset.collection.findOne(
-        {
-          _id: dataset._id,
-          teamId,
-          vectorModelId: dataset.vectorModelId ?? { $exists: false },
-          vectorModel: dataset.vectorModel ?? { $exists: false }
-        },
-        { session, projection: { _id: 1 } }
+    const replacements = new Map(indexes.map((index, n) => [index.dataId, newIds[n]]));
+    const status = await commitRepairedDatasetDataIndexes({ snapshot, dataset, replacements });
+    if (status === 'model_changed') {
+      throw new SqlFullTextMigrationRecordError('Dataset embedding model changed; retry repair');
+    }
+    if (status === 'data_changed') {
+      throw new SqlFullTextMigrationRecordError(
+        'Data changed or was deleted during vector repair; retry'
       );
-      if (!activeDataset)
-        throw new SqlFullTextMigrationRecordError('Dataset embedding model changed; retry repair');
-      const replacements = new Map(indexes.map((index, n) => [index.dataId, newIds[n]]));
-      // 原生 BSON 过滤避免 Mongoose 给历史子文档补入 type 等默认字段。
-      const updated = await MongoDatasetData.collection.updateOne(
-        {
-          _id: snapshot._id,
-          teamId: snapshot.teamId,
-          datasetId: snapshot.datasetId,
-          collectionId: snapshot.collectionId,
-          updateTime: snapshot.updateTime,
-          indexes: snapshot.indexes,
-          indexStatus: snapshot.indexStatus ?? { $exists: false },
-          synonymVersion: snapshot.synonymVersion ?? { $exists: false }
-        },
-        {
-          $set: {
-            ...Object.fromEntries(
-              snapshot.indexes.flatMap((index, position) => {
-                const replacement = replacements.get(index.dataId);
-                return replacement === undefined
-                  ? []
-                  : [[`indexes.${position}.dataId`, replacement]];
-              })
-            ),
-            updateTime: new Date()
-          }
-        },
-        { session }
-      );
-      if (updated.matchedCount !== 1) {
-        throw new SqlFullTextMigrationRecordError(
-          'Data changed or was deleted during vector repair; retry'
-        );
-      }
-    });
+    }
   } catch (error) {
     // 提交结果不确定时先核对引用；主库不可读就留给孤儿清理，不能误删可能已提交的新向量。
     await (async () => {
-      const active = await MongoDatasetData.findById(id).select('indexes').read('primary').lean();
-      const referenced = new Set(active?.indexes.map((index) => index.dataId));
+      const referenced = await findActiveDatasetDataVectorIds(id);
       await operation.deleteVectors({
         teamId: String(snapshot.teamId),
         datasetId: String(snapshot.datasetId),
@@ -450,13 +363,7 @@ export const migrateSqlFullTextBatch = async ({
   const synonymCache = createSynonymBatchCache();
 
   // 1. 整批一次按窄投影读 Mongo 主库（排除 q/a/history 等正文大字段）。
-  const objectIds = ids.map((id) => new Types.ObjectId(id));
-  const docs = await MongoDatasetData.collection
-    .find<SqlFullTextSnapshot>(
-      { _id: { $in: objectIds } },
-      { projection: DATASET_DATA_SNAPSHOT_PROJECTION, readPreference: 'primary' }
-    )
-    .toArray();
+  const docs = await findDatasetDataSnapshotsByIds(ids);
   const docsById = new Map(docs.map((doc) => [String(doc._id), doc]));
 
   // 2. 批内并行校验源记录与历史同义词（按 dataset 去重查表），坏记录隔离，跨文档重复 vectorId 回退单条。
@@ -529,14 +436,9 @@ export const migrateSqlFullTextBatch = async ({
   }
 
   // 4. 整批一次按窄投影复核 Mongo 主库当前引用快照。
-  const currentDocs = activeEntries.length
-    ? await MongoDatasetData.collection
-        .find<SqlFullTextSnapshot>(
-          { _id: { $in: activeEntries.map((entry) => entry.doc._id) } },
-          { projection: DATASET_DATA_SNAPSHOT_PROJECTION, readPreference: 'primary' }
-        )
-        .toArray()
-    : [];
+  const currentDocs = await findDatasetDataSnapshotsByIds(
+    activeEntries.map((entry) => entry.doc._id)
+  );
   const currentById = new Map(currentDocs.map((doc) => [String(doc._id), doc]));
 
   const needsRepair: Array<{

@@ -117,6 +117,53 @@ describe('searchVectorFullTextDocs', () => {
     ]);
   });
 
+  it('re-ranks from scratch on widened budget so higher-scoring widened hits displace initial round chunks', async () => {
+    const top2Props = { ...props, limit: 2 };
+    // 首轮预算 4 条全部命中块 A（模拟 PG Stage 1 AND），扩候到 8 条后引擎放宽并重排，B/C 排在 A 前面。
+    mockRecallFullText
+      .mockResolvedValueOnce({
+        results: [
+          { id: 'a1', collectionId: 'col1', score: 10.82 },
+          { id: 'a2', collectionId: 'col1', score: 10.82 },
+          { id: 'a3', collectionId: 'col1', score: 10.82 },
+          { id: 'a4', collectionId: 'col1', score: 10.82 }
+        ]
+      })
+      .mockResolvedValueOnce({
+        results: [
+          { id: 'b1', collectionId: 'col1', score: 20.53 },
+          { id: 'c1', collectionId: 'col1', score: 20.53 },
+          { id: 'a1', collectionId: 'col1', score: 10.82 },
+          { id: 'a2', collectionId: 'col1', score: 10.82 },
+          { id: 'a3', collectionId: 'col1', score: 10.82 },
+          { id: 'a4', collectionId: 'col1', score: 10.82 }
+        ]
+      });
+    mockLean.mockResolvedValueOnce([
+      {
+        _id: 'dataA',
+        collectionId: 'col1',
+        indexes: [{ dataId: 'a1' }, { dataId: 'a2' }, { dataId: 'a3' }, { dataId: 'a4' }]
+      }
+    ]);
+    mockLean.mockResolvedValueOnce([
+      { _id: 'dataB', collectionId: 'col1', indexes: [{ dataId: 'b1' }] },
+      { _id: 'dataC', collectionId: 'col1', indexes: [{ dataId: 'c1' }] },
+      {
+        _id: 'dataA',
+        collectionId: 'col1',
+        indexes: [{ dataId: 'a1' }, { dataId: 'a2' }, { dataId: 'a3' }, { dataId: 'a4' }]
+      }
+    ]);
+
+    const items = await searchVectorFullTextDocs(top2Props);
+    expect(mockRecallFullText).toHaveBeenCalledTimes(2);
+    expect(items.map(({ dataId, score }) => ({ dataId, score }))).toEqual([
+      { dataId: 'dataB', score: 20.53 },
+      { dataId: 'dataC', score: 20.53 }
+    ]);
+  });
+
   it('short-circuits empty query, limit, datasetIds or collapsed collection filter', async () => {
     for (const extra of [
       { query: ' ' },

@@ -712,9 +712,7 @@ describe.skipIf(!target)('PG full-text real migration', () => {
       })
     ).rejects.toThrow('abort Mongo');
     expect(await MongoDatasetData.countDocuments()).toBe(0);
-    expect((await searchPgFullText(props('invisible'))).map(({ vectorId }) => vectorId)).toContain(
-      vectorId
-    );
+    expect((await searchPgFullText(props('invisible'))).map(({ id }) => id)).toContain(vectorId);
     expect(await searchVectorFullTextDocs(props('invisible'))).toEqual([]);
   });
 

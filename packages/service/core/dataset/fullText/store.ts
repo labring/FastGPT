@@ -1,8 +1,7 @@
 import type { DatasetDataSchemaType } from '@fastgpt/global/core/dataset/type';
 import { recallFullTextFromVectorStore } from '../../../common/vectorDB/controller';
 import type { FullTextSearchProps, FullTextSearchItem } from '../../../common/vectorDB/type';
-import { MongoDatasetData } from '../data/schema';
-import { datasetDataSelectField } from '../search/defaultRecall/constant';
+import { findActiveDatasetDataByVectorIds } from './mongo/dataQuery';
 
 /**
  * 召回 over-fetch：单条业务块可能对应多条索引向量，按 dataId 去重前扩大候选预算（2 倍起，上限 500）。
@@ -28,15 +27,14 @@ export const searchVectorFullTextDocs = async (
   const allowed = props.filterCollectionIdList?.map(String).filter((id) => !forbidden.has(id));
   if (allowed?.length === 0) return [];
 
-  const results: VectorFullTextDocHit[] = [];
-  const seen = new Set<string>();
+  let results: VectorFullTextDocHit[] = [];
   let budget = Math.min(
     FULL_TEXT_OVER_FETCH_MAX,
     Math.max(props.limit, props.limit * FULL_TEXT_OVER_FETCH_FACTOR)
   );
   while (budget > 0) {
     const { results: hits } = await recallFullTextFromVectorStore({ ...props, limit: budget });
-    if (hits.length === 0) break;
+    if (hits.length === 0) return [];
 
     const scopedHits = hits.filter((hit) => {
       const colId = String(hit.collectionId);
@@ -44,18 +42,16 @@ export const searchVectorFullTextDocs = async (
     });
     const hitCollectionIds = Array.from(new Set(scopedHits.map((hit) => String(hit.collectionId))));
 
+    // 扩候后底层引擎（如 PG 从 AND 放宽到 OR）可能重排完整 Top-K，每轮须按当前轮有序命中重新映射与去重。
+    const roundResults: VectorFullTextDocHit[] = [];
+    const seen = new Set<string>();
     if (hitCollectionIds.length > 0) {
-      const docs = (await MongoDatasetData.find(
-        {
-          teamId: props.teamId,
-          datasetId: { $in: props.datasetIds },
-          collectionId: { $in: hitCollectionIds },
-          'indexes.dataId': { $in: scopedHits.map((hit) => hit.id) }
-        },
-        datasetDataSelectField
-      )
-        .read('primary')
-        .lean()) as DatasetDataSchemaType[];
+      const docs = await findActiveDatasetDataByVectorIds({
+        teamId: props.teamId,
+        datasetIds: props.datasetIds,
+        collectionIds: hitCollectionIds,
+        vectorIds: scopedHits.map((hit) => hit.id)
+      });
 
       const mapping = new Map<string, DatasetDataSchemaType>();
       for (const doc of docs) {
@@ -70,16 +66,17 @@ export const searchVectorFullTextDocs = async (
         const dataId = String(doc._id);
         if (seen.has(dataId)) continue;
         seen.add(dataId);
-        results.push({
+        roundResults.push({
           data: doc,
           dataId,
           collectionId: String(hit.collectionId),
           score: hit.score
         });
-        if (results.length >= props.limit) return results;
+        if (roundResults.length >= props.limit) return roundResults;
       }
     }
 
+    results = roundResults;
     if (hits.length < budget || budget === FULL_TEXT_OVER_FETCH_MAX) break;
     budget = Math.min(FULL_TEXT_OVER_FETCH_MAX, budget * 2);
   }
