@@ -1,8 +1,8 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { PersistedDateSchema } from '@fastgpt/dal/db/parse';
 import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
 import {
   MODEL_STATUS_PROBE_RECORD_TTL_MS,
-  RequiredPersistedDateSchema,
   type CreateModelStatusProbeRecordWriteInput,
   type ModelStatusProbeRecordDomainDTO,
   type ModelStatusProbeRecordRepository
@@ -56,7 +56,7 @@ export class ModelStatusProbeRecordService {
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<ModelStatusProbeRecordDomainDTO[]> {
-    const validSince = RequiredPersistedDateSchema.parse(since);
+    const validSince = PersistedDateSchema.parse(since);
     if (modelIds.length === 0 && tx === undefined) {
       return [];
     }

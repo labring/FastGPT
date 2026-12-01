@@ -19,14 +19,14 @@ import {
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
 import {
   CreateModelStatusProbeRecordWriteSchema,
-  MODEL_STATUS_PROBE_RECORD_TTL_SECONDS,
-  RequiredPersistedDateSchema
+  MODEL_STATUS_PROBE_RECORD_TTL_SECONDS
 } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo.type';
 import {
   ModelStatusProbeRecordCollectionName,
@@ -50,22 +50,8 @@ describe('ModelStatusProbeRecordRepository Phase 1A dialect, schema purity & con
     );
   });
 
-  it('validates RequiredPersistedDateSchema and strict WriteSchema constraints without default requestEndedAt', () => {
+  it('enforces strict WriteSchema constraints without default requestEndedAt and uses shared PersistedDateSchema', () => {
     const validDate = new Date('2026-11-30T10:00:00.000Z');
-    expect(RequiredPersistedDateSchema.parse(validDate)).toEqual(validDate);
-
-    for (const invalidDate of [
-      null,
-      undefined,
-      '',
-      '2026-11-30T10:00:00.000Z',
-      Number.NaN,
-      new Date(Number.NaN),
-      0,
-      1700000000000
-    ]) {
-      expect(RequiredPersistedDateSchema.safeParse(invalidDate).success).toBe(false);
-    }
 
     // requestEndedAt 必须显式提供；modelId 允许非 24-hex 字符串（如系统模型测试 ID）
     const baseValid = {
@@ -86,6 +72,18 @@ describe('ModelStatusProbeRecordRepository Phase 1A dialect, schema purity & con
 
     const { requestEndedAt: _omitted, ...missingEndedAt } = baseValid;
     expect(CreateModelStatusProbeRecordWriteSchema.safeParse(missingEndedAt).success).toBe(false);
+    expect(
+      CreateModelStatusProbeRecordWriteSchema.safeParse({
+        ...baseValid,
+        requestEndedAt: '2026-11-30T10:00:00.120Z'
+      }).success
+    ).toBe(false);
+    expect(
+      CreateModelStatusProbeRecordWriteSchema.safeParse({
+        ...baseValid,
+        requestEndedAt: new Date(Number.NaN)
+      }).success
+    ).toBe(false);
     expect(
       CreateModelStatusProbeRecordWriteSchema.safeParse({ ...baseValid, attempts: 0 }).success
     ).toBe(false);
@@ -770,9 +768,7 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
       expect(latestStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(latestStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(
-        latestStages.some(
-          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'modelId_1_requestEndedAt_-1'
-        )
+        latestStages.some((stage) => isMongoIndexScanStage(stage, 'modelId_1_requestEndedAt_-1'))
       ).toBe(true);
       expect(latestExplain.executionStats.nReturned).toBe(1);
       expect(latestExplain.executionStats.totalKeysExamined).toBe(1);

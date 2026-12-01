@@ -3,20 +3,13 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { ModelStatusProbeStatusSchema } from '@fastgpt/global/core/ai/model/status';
 import { ModelStatusProbeRecordSchema } from '@fastgpt/global/openapi/admin/system/model/status';
+import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 /** 模型探测记录保留 TTL（30 天，单位：秒）。 */
 export const MODEL_STATUS_PROBE_RECORD_TTL_SECONDS = 30 * 24 * 60 * 60;
 /** 模型探测记录保留 TTL（30 天，单位：毫秒）。 */
 export const MODEL_STATUS_PROBE_RECORD_TTL_MS = MODEL_STATUS_PROBE_RECORD_TTL_SECONDS * 1000;
-
-/**
- * 必填持久化时间校验 Schema：仅接受有效 `Date` 实例，
- * 显式拒绝字符串日期、`null`、空字符串 `''`、`NaN` 及无效 `Date`，确保读取、时间范围筛选与排序口径完全一致。
- */
-export const RequiredPersistedDateSchema = z
-  .date()
-  .refine((date) => !Number.isNaN(date.getTime()), { message: 'Invalid date' });
 
 /**
  * ModelStatusProbeRecord 读路径归一化基准 Schema。
@@ -35,9 +28,9 @@ export const ModelStatusProbeRecordDomainReadSchema = z.object({
   latencyMs: optionalNullToUndefined(z.number().finite().nonnegative()),
   attempts: z.number().int().min(1).max(4),
   error: optionalNullToUndefined(z.string()),
-  startedAt: RequiredPersistedDateSchema,
-  requestStartedAt: RequiredPersistedDateSchema,
-  requestEndedAt: RequiredPersistedDateSchema
+  startedAt: PersistedDateSchema,
+  requestStartedAt: PersistedDateSchema,
+  requestEndedAt: PersistedDateSchema
 });
 export type ModelStatusProbeRecordDomainDTO = z.infer<
   typeof ModelStatusProbeRecordDomainReadSchema
@@ -55,9 +48,9 @@ export const CreateModelStatusProbeRecordWriteSchema = z.object({
   latencyMs: z.number().finite().nonnegative().optional(),
   attempts: z.number().int().min(1).max(4),
   error: z.string().optional(),
-  startedAt: RequiredPersistedDateSchema.optional(),
-  requestStartedAt: RequiredPersistedDateSchema,
-  requestEndedAt: RequiredPersistedDateSchema
+  startedAt: PersistedDateSchema.optional(),
+  requestStartedAt: PersistedDateSchema,
+  requestEndedAt: PersistedDateSchema
 });
 export type CreateModelStatusProbeRecordWriteInput = z.input<
   typeof CreateModelStatusProbeRecordWriteSchema

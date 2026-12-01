@@ -1,12 +1,12 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
+import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateModelStatusProbeRecordWriteSchema,
   ModelStatusProbeRecordDomainReadSchema,
-  RequiredPersistedDateSchema,
   type CreateModelStatusProbeRecordWriteInput,
   type ModelStatusProbeRecordDomainDTO,
   type ModelStatusProbeRecordRepository
@@ -100,7 +100,7 @@ export class MongoModelStatusProbeRecordRepository
     useReadReplica?: boolean;
   }): Promise<ModelStatusProbeRecordDomainDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const validSince = RequiredPersistedDateSchema.parse(since);
+    const validSince = PersistedDateSchema.parse(since);
     const uniqueModelIds = normalizeModelIds(modelIds);
     if (uniqueModelIds.length === 0) {
       return [];
@@ -136,9 +136,7 @@ export class MongoModelStatusProbeRecordRepository
   }): Promise<ModelStatusProbeRecordDomainDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const validMinEndedAt =
-      minRequestEndedAt !== undefined
-        ? RequiredPersistedDateSchema.parse(minRequestEndedAt)
-        : undefined;
+      minRequestEndedAt !== undefined ? PersistedDateSchema.parse(minRequestEndedAt) : undefined;
     if (modelId.length === 0) {
       return null;
     }
