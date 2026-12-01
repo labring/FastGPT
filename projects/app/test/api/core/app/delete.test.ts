@@ -6,7 +6,10 @@ import { appDeleteProcessor } from '@fastgpt/service/core/app/delete/processor';
 import handler from '@/pages/api/core/app/del';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
@@ -20,7 +23,7 @@ import { MongoChatFavouriteApp } from '@fastgpt/service/core/chat/favouriteApp/s
 import { MongoChatSetting } from '@fastgpt/service/core/chat/setting/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { MongoAppLogKeys } from '@fastgpt/service/core/app/logs/logkeysSchema';
+import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { MongoSystemTool } from '@fastgpt/service/core/plugin/tool/systemToolSchema';
 import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
@@ -683,12 +686,11 @@ describe('App Delete Data Cleanup Verification', () => {
       permission: 100 // 100 = write permission
     });
 
-    // 11. 创建日志密钥
-    await MongoAppLogKeys.create({
-      appId: appId,
-      teamId: teamId,
-      key: `test_key_${timestamp}`,
-      createTime: timestamp
+    // 11. 创建日志列配置
+    await appLogKeysService.updateLogKeys({
+      teamId: String(teamId),
+      appId: String(appId),
+      logKeys: []
     });
   }
 
@@ -714,7 +716,9 @@ describe('App Delete Data Cleanup Verification', () => {
       })
     ).toBeGreaterThan(0);
 
-    expect(await MongoAppLogKeys.countDocuments({ appId })).toBeGreaterThan(0);
+    expect(
+      await appLogKeysService.findByTeamAndApp({ teamId: String(teamId), appId: String(appId) })
+    ).not.toBeNull();
   }
 
   // 辅助函数：验证所有数据被删除
@@ -746,8 +750,10 @@ describe('App Delete Data Cleanup Verification', () => {
       })
     ).toBe(0);
 
-    // 验证日志密钥被删除
-    expect(await MongoAppLogKeys.countDocuments({ appId })).toBe(0);
+    // 验证日志列配置被删除
+    expect(
+      await appLogKeysService.findByTeamAndApp({ teamId: String(teamId), appId: String(appId) })
+    ).toBeNull();
   }
 
   // 辅助函数：清理测试数据
@@ -769,7 +775,11 @@ describe('App Delete Data Cleanup Verification', () => {
         },
         { session }
       );
-      await MongoAppLogKeys.deleteMany({ appId }, { session });
+      await appLogKeysService.deleteByTeamAndApp({
+        teamId: String(teamId),
+        appId: String(appId),
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
       await MongoSystemTool.deleteMany({ 'customConfig.associatedPluginId': appId }, { session });
       await MongoChatSetting.deleteMany({ teamId }, { session });
     });

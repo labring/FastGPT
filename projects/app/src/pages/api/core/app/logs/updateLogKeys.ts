@@ -1,7 +1,6 @@
-import { normalizeAppLogKeys } from '@fastgpt/global/core/app/logs/utils';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { MongoAppLogKeys } from '@fastgpt/service/core/app/logs/logkeysSchema';
+import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import {
@@ -19,18 +18,18 @@ async function handler(req: ApiRequestProps): Promise<updateLogKeysResponseType>
     bodySchema: UpdateLogKeysBodySchema
   });
 
-  const { teamId } = await authApp({
+  const { teamId, appId: authorizedAppId } = await authApp({
     req,
     authToken: true,
     appId,
     per: WritePermissionVal
   });
 
-  await MongoAppLogKeys.findOneAndUpdate(
-    { teamId, appId },
-    { logKeys: normalizeAppLogKeys(logKeys) },
-    { upsert: true }
-  );
+  await appLogKeysService.updateLogKeys({
+    teamId: String(teamId),
+    appId: authorizedAppId,
+    logKeys
+  });
 
   return UpdateLogKeysResponseSchema.parse(undefined);
 }

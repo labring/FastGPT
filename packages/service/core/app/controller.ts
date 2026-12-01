@@ -23,7 +23,7 @@ import { MongoChatSetting } from '../chat/setting/schema';
 import { resourcePermissionRepo } from '../../support/permission/repository/resourcePermissionRepo';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../common/file/image/controller';
-import { MongoAppLogKeys } from './logs/logkeysSchema';
+import { appLogKeysService } from './logs/logKeysService';
 import { MongoAppChatLog } from './logs/chatLogsSchema';
 import { appRegistrationService } from '../../support/appRegistration/service';
 import { MongoMcpKey } from '../../support/mcp/schema';
@@ -300,8 +300,8 @@ export const deleteAppDataProcessor = async ({
       teamId,
       resourceId: appId
     });
-    // 删除日志密钥
-    await MongoAppLogKeys.deleteMany({ appId });
+    // 删除日志列配置
+    await appLogKeysService.deleteByTeamAndApp({ teamId: String(teamId), appId });
     // 删除应用注册记录
     await appRegistrationService.deleteAppRegistrations({ teamId, appId });
 

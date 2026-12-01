@@ -9,6 +9,8 @@ const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
 
 const PUBLIC_DAL_REPO_SPECIFIERS = [
   '@fastgpt/dal/db/repos/registry',
+  '@fastgpt/dal/db/repos/appLogKeys/repo',
+  '@fastgpt/dal/db/repos/appLogKeys/repo.type',
   '@fastgpt/dal/db/repos/appRecord/repo',
   '@fastgpt/dal/db/repos/appRecord/repo.type',
   '@fastgpt/dal/db/repos/appRegistration/repo',
@@ -50,6 +52,9 @@ const PUBLIC_DAL_REPO_SPECIFIERS = [
 ] as const;
 
 const PRIVATE_DAL_REPO_SPECIFIERS = [
+  '@fastgpt/dal/db/repos/appLogKeys/mongo/repo',
+  '@fastgpt/dal/db/repos/appLogKeys/mongo/schema',
+  '@fastgpt/dal/db/repos/appLogKeys/oceanbase/repo',
   '@fastgpt/dal/db/repos/appRecord/mongo/repo',
   '@fastgpt/dal/db/repos/appRecord/mongo/schema',
   '@fastgpt/dal/db/repos/appRecord/oceanbase/repo',
