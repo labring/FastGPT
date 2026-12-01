@@ -7,6 +7,7 @@ import {
   Grid,
   HStack,
   IconButton,
+  Skeleton,
   Text,
   Tab,
   TabList,
@@ -292,6 +293,21 @@ export default function ReplaceModelsModal({
     () => allRows.flatMap(({ sourceModelId }) => (sourceModelId ? [sourceModelId] : [])),
     [allRows]
   );
+  const selectedAllModelIdsKey = selectedAllModelIds.join(',');
+  const readAllImpactSummary = useCallback(
+    () => getModelImpactSummary({ modelIds: selectedAllModelIdsKey.split(',') }),
+    [selectedAllModelIdsKey]
+  );
+  const allImpactQuery = useModelQuery({
+    enabled: !!sources && activeTab === 'all' && !!selectedAllModelIdsKey,
+    queryKey: `model-reference-all-summary:${selectedAllModelIdsKey}`,
+    observeCatalog: false,
+    read: readAllImpactSummary
+  });
+  const allImpactById = useMemo(
+    () => new Map(allImpactQuery.data?.items.map((item) => [item.modelId, item])),
+    [allImpactQuery.data?.items]
+  );
 
   const renderFixedRowsPanel = ({
     rows,
@@ -423,7 +439,7 @@ export default function ReplaceModelsModal({
                 key={id}
                 templateColumns={gridColumns}
                 gap={6}
-                alignItems="center"
+                alignItems="start"
                 px={3}
                 py={2}
                 borderBottom="1px solid"
@@ -448,6 +464,13 @@ export default function ReplaceModelsModal({
                       )
                     }
                   />
+                  {sourceModelId && allImpactQuery.loading && <Skeleton h={4} w="155px" mt={1} />}
+                  {sourceModelId && allImpactQuery.loaded && (
+                    <ImpactCounts
+                      appCount={allImpactById.get(sourceModelId)?.appCount ?? 0}
+                      datasetCount={allImpactById.get(sourceModelId)?.datasetCount ?? 0}
+                    />
+                  )}
                 </Box>
                 <Flex minW={0} align="center" gap={2}>
                   <Box minW={0} flex={1}>
@@ -501,6 +524,11 @@ export default function ReplaceModelsModal({
             );
           })}
         </>
+      )}
+      {!!allImpactQuery.error && (
+        <Button variant="link" size="sm" mt={2} onClick={allImpactQuery.refresh}>
+          {t('config_model:replace_impact_retry')}
+        </Button>
       )}
       <Button
         mt={3}
