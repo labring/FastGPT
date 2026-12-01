@@ -1,8 +1,8 @@
 {
   "content/developers/coze-migration.en.mdx": "2026-11-28T07:02:13+08:00",
   "content/developers/coze-migration.mdx": "2026-11-28T07:02:13+08:00",
-  "content/developers/index.en.mdx": "2026-11-19T17:16:49+08:00",
-  "content/developers/index.mdx": "2026-11-19T17:16:49+08:00",
+  "content/developers/index.en.mdx": "2026-12-01T15:46:00+08:00",
+  "content/developers/index.mdx": "2026-12-01T15:46:00+08:00",
   "content/faq/chat.en.mdx": "2026-11-30T11:32:28+08:00",
   "content/faq/chat.mdx": "2026-11-30T11:32:28+08:00",
   "content/guide/admin/platform-console.en.mdx": "2026-11-17T14:28:28+08:00",
@@ -730,5 +730,11 @@
   "content/self-host/upgrading/version-timeline.en.mdx": "2026-11-12T14:01:38+08:00",
   "content/self-host/upgrading/version-timeline.mdx": "2026-08-16T23:16:43+08:00",
   "content/toc.en.mdx": "2026-11-28T07:02:13+08:00",
-  "content/toc.mdx": "2026-11-28T07:02:13+08:00"
+  "content/toc.mdx": "2026-11-28T07:02:13+08:00",
+  "content/openapi/sdk/python.mdx": "2026-12-01T15:46:00+08:00",
+  "content/openapi/sdk/python.en.mdx": "2026-12-01T15:46:00+08:00",
+  "content/openapi/sdk/go.mdx": "2026-12-01T15:46:00+08:00",
+  "content/openapi/sdk/go.en.mdx": "2026-12-01T15:46:00+08:00",
+  "content/openapi/sdk/java.mdx": "2026-12-01T15:46:00+08:00",
+  "content/openapi/sdk/java.en.mdx": "2026-12-01T15:46:00+08:00"
 }
