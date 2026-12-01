@@ -3,7 +3,6 @@ import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
 import type { ImageRepository } from '@fastgpt/dal/db/repos/image/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 
 export type ImageServiceDeps = {
   imageRepo?: ImageRepository;
@@ -71,10 +70,6 @@ export class ImageService {
     teamId: string;
     tx?: DbSession;
   }): Promise<{ id: string; mime?: string } | null> {
-    if (!isValidEntityId(id) && tx === undefined) {
-      return null;
-    }
-
     const image = await this.imageRepo.findById({
       id,
       teamId,
@@ -114,10 +109,6 @@ export class ImageService {
     relatedIds: readonly string[];
     tx?: DbSession;
   }): Promise<number> {
-    if (relatedIds.length === 0 && tx === undefined) {
-      return 0;
-    }
-
     return this.imageRepo.deleteByRelatedIds({
       teamId,
       relatedIds,

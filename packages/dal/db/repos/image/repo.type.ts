@@ -22,18 +22,17 @@ export const ImageBinarySchema = z
 
 /**
  * Image 元数据读路径归一化 Schema：
- * 保留历史 Mixed 对象中可能存在的透传字段，同时将可选 `mime`/`relatedId` 的显式 `null` 归一为 `undefined`。
+ * 保留历史 Mixed 对象中可能存在的透传字段（包括历史非字符串或空值 `relatedId`），
+ * 同时将可选 `mime` 的显式 `null` 归一为 `undefined`。
  */
 export const ImageMetadataReadSchema = z.looseObject({
-  mime: optionalNullToUndefined(z.string()),
-  relatedId: optionalNullToUndefined(z.string())
+  mime: optionalNullToUndefined(z.string())
 });
 export type ImageMetadataDTO = z.infer<typeof ImageMetadataReadSchema>;
 
-/** Image 元数据写路径校验 Schema。 */
+/** Image 元数据写路径校验 Schema（保留历史透传字段以无损复制旧图片元数据）。 */
 export const ImageMetadataWriteSchema = z.looseObject({
-  mime: z.string().optional(),
-  relatedId: z.string().optional()
+  mime: z.string().optional()
 });
 export type ImageMetadataWriteInput = z.input<typeof ImageMetadataWriteSchema>;
 

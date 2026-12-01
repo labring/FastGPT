@@ -188,7 +188,7 @@ describe('ImageRepository live contract (Phase 1A MongoDB)', () => {
         expect(legacyNullRow?.expiredTime).toBeUndefined();
         expect(legacyNullRow?.metadata).toEqual({
           mime: undefined,
-          relatedId: undefined,
+          relatedId: null,
           legacyTag: 'v1'
         });
 
@@ -466,6 +466,64 @@ describe('ImageRepository legacy upgrade, index zero-drift, query explain & hybr
       const newReadByOld = await legacyModel.findById(newCreated._id).lean();
       expect(newReadByOld).not.toBeNull();
       expect(String(newReadByOld?.teamId)).toBe(teamId.toHexString());
+
+      // 旧写新读与原样复制回归：历史 Mixed metadata 允许非字符串 relatedId（如数字、ObjectId）
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const legacyNumericRelDoc = await legacyModel.create({
+        teamId,
+        binary: pngBytes,
+        metadata: { mime: 'image/png', relatedId: 12345, extra: 'keep' }
+      });
+      const legacyOid = new Types.ObjectId();
+      const legacyObjectIdRelDoc = await legacyModel.create({
+        teamId,
+        binary: pngBytes,
+        metadata: { mime: 'image/png', relatedId: legacyOid }
+      });
+
+      const readNumeric = await repo.findById({
+        id: String(legacyNumericRelDoc._id),
+        teamId: teamId.toHexString()
+      });
+      expect(readNumeric?.metadata).toEqual({
+        mime: 'image/png',
+        relatedId: 12345,
+        extra: 'keep'
+      });
+      const copiedNumeric = await repo.create({
+        data: {
+          teamId: teamId.toHexString(),
+          binary: readNumeric!.binary,
+          metadata: readNumeric!.metadata
+        }
+      });
+      expect(copiedNumeric.metadata).toEqual({
+        mime: 'image/png',
+        relatedId: 12345,
+        extra: 'keep'
+      });
+      const rawCopiedNumeric = await collection.findOne({
+        _id: new Types.ObjectId(copiedNumeric._id)
+      });
+      expect(rawCopiedNumeric?.metadata).toEqual({
+        mime: 'image/png',
+        relatedId: 12345,
+        extra: 'keep'
+      });
+
+      const readOid = await repo.findById({
+        id: String(legacyObjectIdRelDoc._id),
+        teamId: teamId.toHexString()
+      });
+      expect(readOid?.metadata?.relatedId).toEqual(legacyOid);
+      const copiedOid = await repo.create({
+        data: {
+          teamId: teamId.toHexString(),
+          binary: readOid!.binary,
+          metadata: readOid!.metadata
+        }
+      });
+      expect(copiedOid.metadata?.relatedId).toEqual(legacyOid);
     } finally {
       await harness.close();
     }

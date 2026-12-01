@@ -1,4 +1,3 @@
-import type { DbSession } from '@fastgpt/dal/db/types';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -16,14 +15,12 @@ export const copyAvatarImage = async ({
   teamId,
   imageUrl,
   temporary,
-  session,
-  tx
+  session
 }: {
   teamId: string;
   imageUrl: string;
   temporary: boolean;
   session?: ClientSession;
-  tx?: DbSession;
 }) => {
   if (!imageUrl) return;
 
@@ -51,7 +48,7 @@ export const copyAvatarImage = async ({
     const copied = await imageService.copyImage({
       id,
       teamId,
-      tx: tx ?? bridgeClientSessionToDbSession(session, 'main')
+      tx: bridgeClientSessionToDbSession(session, 'main')
     });
     if (!copied) return imageUrl;
     return `${imageRouteBase}${imageBaseUrl}${copied.id}.${copied.mime?.split('/')[1]}`;
@@ -81,26 +78,25 @@ export const removeImageByPath = (imagePath?: string, session?: ClientSession) =
   }
 };
 
-export async function readMongoImg({ id, tx }: { id: string; tx?: DbSession }) {
-  return imageService.readImage({ id, tx });
+export async function readMongoImg({ id }: { id: string }) {
+  return imageService.readImage({ id });
 }
 
 export async function delImgByRelatedId({
   teamId,
   relateIds,
-  session,
-  tx
+  session
 }: {
   teamId: string;
   relateIds: string[];
   session?: ClientSession;
-  tx?: DbSession;
 }): Promise<number | undefined> {
+  const tx = bridgeClientSessionToDbSession(session, 'main');
   if (relateIds.length === 0) return;
 
   return imageService.deleteImagesByRelatedIds({
     teamId,
     relatedIds: relateIds,
-    tx: tx ?? bridgeClientSessionToDbSession(session, 'main')
+    tx
   });
 }

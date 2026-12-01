@@ -82,19 +82,19 @@ describe('ImageService (DI unit tests)', () => {
     await expect(service.readImage({ id })).rejects.toThrow(new UserError('Image not found'));
   });
 
-  it('copies tenant-owned image and returns null on invalid id or missing source', async () => {
+  it('copies tenant-owned image, preserves non-string metadata.relatedId, and delegates id checks to repo', async () => {
     const mocks = createMockRepo();
     const tx = createTestDbSession();
     const service = new ImageService({ imageRepo: mocks.repo });
     const teamId = createEntityId();
     const sourceId = createEntityId();
 
+    // 无论是否传入 tx，均统一委托仓储由 DAL 负责非法 ID 与事务方言/数据源校验
     expect(await service.copyImage({ id: 'bad-id', teamId })).toBeNull();
-    expect(mocks.findById).not.toHaveBeenCalled();
+    expect(mocks.findById).toHaveBeenCalledWith({ id: 'bad-id', teamId, tx: undefined });
 
-    // 传入 tx 时透传至仓储执行方言与数据源一致校验，再由仓储对非法 ID 返回 null
     expect(await service.copyImage({ id: 'bad-id', teamId, tx })).toBeNull();
-    expect(mocks.findById).toHaveBeenCalledWith({ id: 'bad-id', teamId, tx });
+    expect(mocks.findById).toHaveBeenLastCalledWith({ id: 'bad-id', teamId, tx });
     mocks.findById.mockClear();
 
     mocks.findById.mockResolvedValueOnce(null);
@@ -107,7 +107,7 @@ describe('ImageService (DI unit tests)', () => {
       _id: sourceId,
       teamId,
       binary,
-      metadata: { mime: 'image/webp', relatedId: 'keep-me' }
+      metadata: { mime: 'image/webp', relatedId: 12345 }
     });
 
     const copied = await service.copyImage({ id: sourceId, teamId, tx });
@@ -117,13 +117,13 @@ describe('ImageService (DI unit tests)', () => {
       data: {
         teamId,
         binary,
-        metadata: { mime: 'image/webp', relatedId: 'keep-me' }
+        metadata: { mime: 'image/webp', relatedId: 12345 }
       },
       tx
     });
   });
 
-  it('delegates deleteById, short-circuits empty deleteImagesByRelatedIds, and delegates deleteImagesByTeam', async () => {
+  it('delegates deleteById, deleteImagesByRelatedIds, and deleteImagesByTeam uniformly to repo', async () => {
     const mocks = createMockRepo();
     const tx = createTestDbSession();
     const service = new ImageService({ imageRepo: mocks.repo });
@@ -135,10 +135,14 @@ describe('ImageService (DI unit tests)', () => {
     expect(mocks.deleteById).toHaveBeenCalledWith({ id, tx });
 
     expect(await service.deleteImagesByRelatedIds({ teamId, relatedIds: [] })).toBe(0);
-    expect(mocks.deleteByRelatedIds).not.toHaveBeenCalled();
+    expect(mocks.deleteByRelatedIds).toHaveBeenCalledWith({
+      teamId,
+      relatedIds: [],
+      tx: undefined
+    });
 
     expect(await service.deleteImagesByRelatedIds({ teamId, relatedIds: [], tx })).toBe(0);
-    expect(mocks.deleteByRelatedIds).toHaveBeenCalledWith({ teamId, relatedIds: [], tx });
+    expect(mocks.deleteByRelatedIds).toHaveBeenLastCalledWith({ teamId, relatedIds: [], tx });
     mocks.deleteByRelatedIds.mockClear();
 
     mocks.deleteByRelatedIds.mockResolvedValueOnce(3);

@@ -2,11 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.hoisted(() => {
   vi.stubEnv('NEXT_PUBLIC_BASE_URL', '');
 });
+import { Types } from 'mongoose';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import {
   readMongoImg,
@@ -267,7 +267,44 @@ describe('image controller session bridging & transactions', () => {
     await imageRepo.deleteByTeam({ teamId });
   });
 
-  it('commits and rolls back copyAvatarImage, removeImageByPath, and delImgByRelatedId inside real ClientSession transactions and prefers explicit tx', async () => {
+  it('reads and copies legacy images with non-string metadata.relatedId losslessly', async () => {
+    const legacyId = new Types.ObjectId();
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const collection = connectionMongo.connection.db!.collection('images');
+
+    await collection.insertOne({
+      _id: legacyId,
+      teamId: new Types.ObjectId(teamId),
+      binary: pngBytes,
+      createTime: new Date(),
+      metadata: {
+        mime: 'image/png',
+        relatedId: 12345
+      }
+    });
+
+    const loaded = await readMongoImg({ id: `${legacyId.toHexString()}.png` });
+    expect(loaded.mime).toBe('image/png');
+    expect(loaded.binary.equals(pngBytes)).toBe(true);
+
+    const legacyUrl = `${imageBaseUrl}${legacyId.toHexString()}.png`;
+    const copiedUrl = await copyAvatarImage({
+      teamId,
+      imageUrl: legacyUrl,
+      temporary: false
+    });
+    expect(copiedUrl).toContain(imageBaseUrl);
+    expect(copiedUrl).not.toBe(legacyUrl);
+
+    const copiedId = copiedUrl!.split('/').pop()!.split('.')[0]!;
+    const rawCopied = await collection.findOne({ _id: new Types.ObjectId(copiedId) });
+    expect(rawCopied?.metadata).toEqual({
+      mime: 'image/png',
+      relatedId: 12345
+    });
+  });
+
+  it('commits and rolls back copyAvatarImage, removeImageByPath, and delImgByRelatedId inside real ClientSession transactions', async () => {
     const source = await imageRepo.create({
       data: {
         teamId,
@@ -327,33 +364,6 @@ describe('image controller session bridging & transactions', () => {
     expect((await imageRepo.findById({ id: copiedId }))?.teamId).toBe(teamId);
     expect(await imageRepo.findById({ id: source._id })).toBeNull();
     expect(await imageRepo.findById({ id: toDelete._id })).toBeNull();
-
-    // 3. 显式 tx 优先于普通 session：即使同时传入未开启事务的 fallbackSession，仍随 explicitTx 回滚
-    const fallbackSession = await connectionMongo.startSession();
-    try {
-      await expect(
-        runInTransaction(async (explicitTx) => {
-          await copyAvatarImage({
-            teamId,
-            imageUrl: `${imageBaseUrl}${copiedId}.png`,
-            temporary: false,
-            tx: explicitTx,
-            session: fallbackSession
-          });
-          await delImgByRelatedId({
-            teamId,
-            relateIds: ['rel-tx-keep'],
-            tx: explicitTx,
-            session: fallbackSession
-          });
-          throw new Error('abort explicit tx');
-        })
-      ).rejects.toThrow('abort explicit tx');
-
-      expect((await imageRepo.findById({ id: copiedId }))?.metadata?.relatedId).toBe('rel-tx-keep');
-    } finally {
-      await fallbackSession.endSession();
-    }
   });
 
   it('passes through ordinary non-transactional ClientSession without starting a transaction', async () => {
