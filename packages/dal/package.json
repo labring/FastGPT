@@ -35,6 +35,8 @@
     "./db/oceanbase/runtime": "./db/oceanbase/runtime.ts",
     "./db/testing": "./db/testing.ts",
     "./db/repos/registry": "./db/repos/registry.ts",
+    "./db/repos/appRecord/repo": "./db/repos/appRecord/repo.ts",
+    "./db/repos/appRecord/repo.type": "./db/repos/appRecord/repo.type.ts",
     "./db/repos/appRegistration/repo": "./db/repos/appRegistration/repo.ts",
     "./db/repos/appRegistration/repo.type": "./db/repos/appRegistration/repo.type.ts",
     "./db/repos/countLimit/repo": "./db/repos/countLimit/repo.ts",

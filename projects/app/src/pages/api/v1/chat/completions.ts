@@ -39,7 +39,7 @@ import {
 import { createGeneratedChatTitleSender } from '@fastgpt/service/core/chat/title';
 import { buildChatSourceQuery } from '@fastgpt/service/core/chat/source';
 import { authOutLinkChatStart } from '@fastgpt/service/support/permission/publish/authChat';
-import { recordAppUsage } from '@fastgpt/service/core/app/record/utils';
+import { appRecordService } from '@fastgpt/service/core/app/record/service';
 import { pushResult2Remote, addOutLinkUsage } from '@fastgpt/service/support/outLink/tools';
 import { getUsageSourceByAuthType } from '@fastgpt/global/support/wallet/usage/tools';
 import {
@@ -490,7 +490,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     }
     const isOwnerUse = !shareId;
     if (isOwnerUse && source === ChatSourceEnum.online) {
-      await recordAppUsage({
+      await appRecordService.recordUsage({
         appId: app._id,
         tmbId,
         teamId

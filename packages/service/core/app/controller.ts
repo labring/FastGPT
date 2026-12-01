@@ -27,8 +27,8 @@ import { MongoAppLogKeys } from './logs/logkeysSchema';
 import { MongoAppChatLog } from './logs/chatLogsSchema';
 import { appRegistrationService } from '../../support/appRegistration/service';
 import { MongoMcpKey } from '../../support/mcp/schema';
-import { MongoAppRecord } from './record/schema';
-import { mongoSessionRun } from '../../common/mongo/sessionRun';
+import { appRecordService } from './record/service';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
 import { type ClientSession } from '../../common/mongo';
 import { getLogger, LogCategories } from '../../common/logger';
 import { deleteAppSandboxes } from '../ai/sandbox/interface/resource/sourceCleanup';
@@ -381,7 +381,11 @@ export const deleteAppsImmediate = async ({
   await cleanupWorkflowToolSystemToolAssociation(workflowToolApps.map((app) => String(app._id)));
 
   // 立即清理应用访问记录
-  await MongoAppRecord.deleteMany({ teamId, appId: { $in: appIds } }, { session });
+  await appRecordService.deleteByTeamAndAppIds({
+    teamId,
+    appIds,
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 
   // 立即清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，避免 MQ 异步延迟导致仍可访问）
   await cleanupAppDirectRefs({ teamId, appIds, session });
