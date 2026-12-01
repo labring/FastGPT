@@ -1,0 +1,122 @@
+import z from 'zod';
+import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import {
+  TeamInstalledPluginSchema,
+  TeamPluginInstallSourceSchema,
+  TeamPluginPolicyStatusSchema
+} from '@fastgpt/global/core/plugin/schema/type';
+import type { DbSession } from '../../types';
+
+export const TeamInstalledPluginPackageSourceWriteSchema =
+  TeamInstalledPluginSchema.shape.packageSource.unwrap();
+export type TeamInstalledPluginPackageSourceInput = z.input<
+  typeof TeamInstalledPluginPackageSourceWriteSchema
+>;
+
+export const TeamInstalledPluginPackageSourceReadSchema = z.object({
+  marketplaceToolId: optionalNullToUndefined(
+    TeamInstalledPluginPackageSourceWriteSchema.shape.marketplaceToolId.unwrap()
+  ),
+  marketplaceSource: optionalNullToUndefined(
+    TeamInstalledPluginPackageSourceWriteSchema.shape.marketplaceSource.unwrap()
+  ),
+  downloadUrlHash: optionalNullToUndefined(
+    TeamInstalledPluginPackageSourceWriteSchema.shape.downloadUrlHash.unwrap()
+  ),
+  uploadedFileName: optionalNullToUndefined(
+    TeamInstalledPluginPackageSourceWriteSchema.shape.uploadedFileName.unwrap()
+  )
+});
+export type TeamInstalledPluginPackageSourceDTO = z.infer<
+  typeof TeamInstalledPluginPackageSourceReadSchema
+>;
+
+/**
+ * TeamInstalledPlugin 读路径归一化基准 Schema（兼容历史缺失或 `null` 字段，
+ * 将可选 `null` 归一为 `undefined`，缺失/`null` 的 `pluginType` 归一为 `'tool'`、
+ * `confirmedPermissions` 归一为 `[]`）。
+ */
+export const TeamInstalledPluginDomainReadSchema = z.object({
+  _id: EntityIdSchema,
+  teamId: EntityIdSchema,
+  pluginType: z.preprocess(
+    (val) => (val === null || val === undefined ? 'tool' : val),
+    z.literal('tool')
+  ),
+  pluginId: z.string().min(1),
+  version: optionalNullToUndefined(z.string()),
+  etag: optionalNullToUndefined(z.string()),
+  installSource: optionalNullToUndefined(TeamPluginInstallSourceSchema),
+  status: optionalNullToUndefined(TeamPluginPolicyStatusSchema),
+  packageSource: optionalNullToUndefined(TeamInstalledPluginPackageSourceReadSchema),
+  confirmedPermissions: z
+    .array(z.string())
+    .nullish()
+    .transform((val) => val ?? []),
+  permissionsConfirmedAt: optionalNullToUndefined(z.date()),
+  installedByTmbId: optionalNullToUndefined(z.string()),
+  installedAt: optionalNullToUndefined(z.date()),
+  updatedByTmbId: optionalNullToUndefined(z.string()),
+  updatedAt: optionalNullToUndefined(z.date()),
+  deletedByTmbId: optionalNullToUndefined(z.string()),
+  deletedAt: optionalNullToUndefined(z.date()),
+  createTime: optionalNullToUndefined(z.date()),
+  updateTime: optionalNullToUndefined(z.date()),
+  installed: optionalNullToUndefined(z.boolean())
+});
+export type TeamInstalledPluginDomainDTO = z.infer<typeof TeamInstalledPluginDomainReadSchema>;
+
+export const UpsertTeamInstalledPluginWriteSchema = z.object({
+  _id: EntityIdStringSchema.optional(),
+  teamId: EntityIdStringSchema,
+  pluginId: z.string().min(1),
+  version: z.string().optional(),
+  etag: z.string().optional(),
+  installSource: TeamPluginInstallSourceSchema,
+  confirmedPermissions: z.array(z.string()).default([]),
+  packageSource: TeamInstalledPluginPackageSourceWriteSchema.optional(),
+  tmbId: z.string().min(1),
+  now: z.date().optional()
+});
+export type UpsertTeamInstalledPluginWriteInput = z.input<
+  typeof UpsertTeamInstalledPluginWriteSchema
+>;
+
+export const MarkTeamInstalledPluginDeletedWriteSchema = z.object({
+  teamId: EntityIdStringSchema,
+  pluginId: z.string().min(1),
+  deletedByTmbId: z.string().min(1),
+  now: z.date().optional()
+});
+export type MarkTeamInstalledPluginDeletedWriteInput = z.input<
+  typeof MarkTeamInstalledPluginDeletedWriteSchema
+>;
+
+export type TeamInstalledPluginRepository = {
+  findById: (params: {
+    id: string;
+    teamId: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<TeamInstalledPluginDomainDTO | null>;
+  findByTeamAndPlugin: (params: {
+    teamId: string;
+    pluginId: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<TeamInstalledPluginDomainDTO | null>;
+  listByTeam: (params: {
+    teamId: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<TeamInstalledPluginDomainDTO[]>;
+  upsertInstalled: (params: {
+    data: UpsertTeamInstalledPluginWriteInput;
+    tx?: DbSession;
+  }) => Promise<TeamInstalledPluginDomainDTO>;
+  markDeleted: (params: {
+    data: MarkTeamInstalledPluginDeletedWriteInput;
+    tx?: DbSession;
+  }) => Promise<TeamInstalledPluginDomainDTO | null>;
+};

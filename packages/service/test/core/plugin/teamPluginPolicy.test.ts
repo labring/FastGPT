@@ -3,16 +3,28 @@ import {
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import {
+  TeamPluginInstallSourceEnum,
+  TeamPluginPolicyStatusEnum
+} from '@fastgpt/global/core/plugin/schema/type';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 
 const mocks = vi.hoisted(() => ({
-  findOne: vi.fn(),
+  getPolicy: vi.fn(),
+  getPolicyMap: vi.fn(),
+  upsertInstalledPolicy: vi.fn(),
+  markPluginDeleted: vi.fn(),
   getInstance: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/plugin/schema/teamInstalledPluginSchema', () => ({
-  MongoTeamInstalledPlugin: {
-    findOne: mocks.findOne
+vi.mock('@fastgpt/service/core/plugin/teamInstalledPlugin/service', () => ({
+  teamInstalledPluginService: {
+    getPolicy: mocks.getPolicy,
+    getPolicyMap: mocks.getPolicyMap,
+    upsertInstalledPolicy: mocks.upsertInstalledPolicy,
+    markPluginDeleted: mocks.markPluginDeleted
   }
 }));
 
@@ -24,7 +36,11 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
 
 import {
   assertTeamPluginInstallEnabled,
-  assertTeamPluginSourceAccess
+  assertTeamPluginSourceAccess,
+  getTeamPluginPolicy,
+  getTeamPluginPolicyMap,
+  setTeamPluginDeleted,
+  upsertTeamInstalledPluginPolicy
 } from '@fastgpt/service/core/plugin/teamPluginPolicy';
 
 describe('assertTeamPluginInstallEnabled', () => {
@@ -63,18 +79,18 @@ describe('assertTeamPluginSourceAccess', () => {
       })
     ).rejects.toBe('plugin.team_source_forbidden');
 
-    expect(mocks.findOne).not.toHaveBeenCalled();
+    expect(mocks.getPolicy).not.toHaveBeenCalled();
   });
 
   it('allows an installed plugin from the current team source', async () => {
-    mocks.findOne.mockReturnValueOnce({
-      lean: vi.fn().mockResolvedValue({
-        teamId: 'team-a',
-        pluginId: 'weather',
-        pluginType: 'tool',
-        status: 'installed',
-        installed: true
-      })
+    mocks.getPolicy.mockResolvedValueOnce({
+      _id: createEntityId(),
+      teamId: 'team-a',
+      pluginId: 'weather',
+      pluginType: 'tool',
+      status: TeamPluginPolicyStatusEnum.installed,
+      confirmedPermissions: [],
+      installed: true
     });
 
     await expect(
@@ -85,9 +101,130 @@ describe('assertTeamPluginSourceAccess', () => {
       })
     ).resolves.toBe('teamId:team-a');
 
-    expect(mocks.findOne).toHaveBeenCalledWith({
+    expect(mocks.getPolicy).toHaveBeenCalledWith({
       teamId: 'team-a',
-      pluginId: 'weather'
+      pluginId: 'weather',
+      tx: undefined,
+      useReadReplica: undefined
+    });
+  });
+
+  it('rejects when policy is missing or deleted', async () => {
+    mocks.getPolicy.mockResolvedValueOnce(null);
+    await expect(
+      assertTeamPluginSourceAccess({
+        teamId: 'team-a',
+        source: 'teamId:team-a',
+        pluginId: 'weather'
+      })
+    ).rejects.toBe('plugin.team_not_installed');
+
+    mocks.getPolicy.mockResolvedValueOnce({
+      _id: createEntityId(),
+      teamId: 'team-a',
+      pluginId: 'weather',
+      pluginType: 'tool',
+      status: TeamPluginPolicyStatusEnum.deleted,
+      confirmedPermissions: [],
+      installed: false
+    });
+    await expect(
+      assertTeamPluginSourceAccess({
+        teamId: 'team-a',
+        source: 'teamId:team-a',
+        pluginId: 'weather'
+      })
+    ).rejects.toBe('plugin.team_not_installed');
+  });
+});
+
+describe('teamPluginPolicy service delegation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('delegates policy reads, upserts, and deletes to teamInstalledPluginService with tx', async () => {
+    const fakeTx = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: {}
+    }).session;
+    const teamId = createEntityId();
+    const policyMap = new Map();
+    const samplePolicy = {
+      _id: createEntityId(),
+      teamId,
+      pluginType: 'tool' as const,
+      pluginId: 'weather',
+      status: TeamPluginPolicyStatusEnum.installed,
+      confirmedPermissions: ['read']
+    };
+
+    mocks.getPolicyMap.mockResolvedValueOnce(policyMap);
+    mocks.getPolicy.mockResolvedValueOnce(samplePolicy);
+    mocks.upsertInstalledPolicy.mockResolvedValueOnce(samplePolicy);
+    mocks.markPluginDeleted.mockResolvedValueOnce({
+      ...samplePolicy,
+      status: TeamPluginPolicyStatusEnum.deleted,
+      installed: false
+    });
+
+    expect(await getTeamPluginPolicyMap(teamId, { tx: fakeTx, useReadReplica: true })).toBe(
+      policyMap
+    );
+    expect(mocks.getPolicyMap).toHaveBeenCalledWith({
+      teamId,
+      tx: fakeTx,
+      useReadReplica: true
+    });
+
+    expect(
+      await getTeamPluginPolicy({ teamId, pluginId: 'weather', tx: fakeTx, useReadReplica: false })
+    ).toBe(samplePolicy);
+    expect(mocks.getPolicy).toHaveBeenCalledWith({
+      teamId,
+      pluginId: 'weather',
+      tx: fakeTx,
+      useReadReplica: false
+    });
+
+    expect(
+      await upsertTeamInstalledPluginPolicy({
+        teamId,
+        tmbId: 'tmb-1',
+        pluginId: 'weather',
+        version: '1.0.0',
+        etag: 'etag-1',
+        installSource: TeamPluginInstallSourceEnum.upload,
+        confirmedPermissions: ['read'],
+        packageSource: { uploadedFileName: 'weather.pkg' },
+        tx: fakeTx
+      })
+    ).toBe(samplePolicy);
+    expect(mocks.upsertInstalledPolicy).toHaveBeenCalledWith({
+      teamId,
+      tmbId: 'tmb-1',
+      pluginId: 'weather',
+      version: '1.0.0',
+      etag: 'etag-1',
+      installSource: TeamPluginInstallSourceEnum.upload,
+      confirmedPermissions: ['read'],
+      packageSource: { uploadedFileName: 'weather.pkg' },
+      tx: fakeTx
+    });
+
+    const deleted = await setTeamPluginDeleted({
+      teamId,
+      tmbId: 'tmb-1',
+      pluginId: 'weather',
+      tx: fakeTx
+    });
+    expect(deleted?.status).toBe(TeamPluginPolicyStatusEnum.deleted);
+    expect(mocks.markPluginDeleted).toHaveBeenCalledWith({
+      teamId,
+      tmbId: 'tmb-1',
+      pluginId: 'weather',
+      tx: fakeTx
     });
   });
 });
