@@ -4,11 +4,15 @@ import {
 } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   getAgentSandboxCommonConfig,
   getAgentSandboxDiskBytes,
   getAgentSandboxOpenSandboxConfig,
   getAgentSandboxProxyConfig,
+  getAgentSandboxStorageSizeGi,
+  getInitialSandboxVolumeStorageSize,
+  getSkillPackageMaxBytes,
   isAgentSandboxEnabled,
   isAgentSandboxOpenSandboxConfigured
 } from '@fastgpt/service/core/ai/sandbox/config';
@@ -19,6 +23,8 @@ import {
 describe('agent sandbox config', () => {
   const originalAgentSandboxStorageSize =
     getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi;
+  const originalAgentSandboxDevStorageSize =
+    getTestInstanceConfig().subservice.agentSandbox.common.devStorageSizeGi;
   const originalAgentSandboxSuspendMinutes =
     getTestInstanceConfig().subservice.agentSandbox.common.suspendMinutes;
   const originalAgentSandboxArchiveInactiveDays =
@@ -33,6 +39,8 @@ describe('agent sandbox config', () => {
     getTestInstanceConfig().subservice.agentSandbox.enabled = false;
     getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi =
       originalAgentSandboxStorageSize;
+    getTestInstanceConfig().subservice.agentSandbox.common.devStorageSizeGi =
+      originalAgentSandboxDevStorageSize;
     getTestInstanceConfig().subservice.agentSandbox.common.suspendMinutes =
       originalAgentSandboxSuspendMinutes;
     getTestInstanceConfig().subservice.agentSandbox.common.archiveInactiveDays =
@@ -42,16 +50,50 @@ describe('agent sandbox config', () => {
       originalAgentSandboxMaxPerTeam;
     getTestInstanceConfig().subservice.agentSandbox.opensandbox.baseUrl = '';
     getTestInstanceConfig().subservice.agentSandbox.opensandbox.apiKey = '';
+    getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'docker';
+    getTestInstanceConfig().subservice.agentSandbox.opensandbox.enableDynamicPvcResize = false;
     getTestInstanceConfig().subservice.agentSandbox.proxy = { ...originalProxy };
     vi.unstubAllEnvs();
   });
 
-  it('derives disk bytes from instance config storageSizeGi without reserving fixed system capacity', () => {
-    ((global as any).systemInstanceConfig.subservice.agentSandbox.common as any).storageSizeGi = 1;
-    expect(getAgentSandboxDiskBytes()).toBe(1024 * 1024 * 1024);
+  it('derives and normalizes storage limits separately for app vs dev/debug sandboxes', () => {
+    const common = getTestInstanceConfig().subservice.agentSandbox.common;
+    const opensandbox = getTestInstanceConfig().subservice.agentSandbox.opensandbox;
+    common.storageSizeGi = 2;
+    common.devStorageSizeGi = 5;
 
-    ((global as any).systemInstanceConfig.subservice.agentSandbox.common as any).storageSizeGi = 2;
-    expect(getAgentSandboxDiskBytes()).toBe(2048 * 1024 * 1024);
+    expect(getAgentSandboxStorageSizeGi()).toBe(2);
+    expect(getAgentSandboxStorageSizeGi(ChatSourceTypeEnum.app)).toBe(2);
+    expect(getAgentSandboxStorageSizeGi(ChatSourceTypeEnum.skillEdit)).toBe(5);
+    expect(getAgentSandboxStorageSizeGi(ChatSourceTypeEnum.workflowBuilder)).toBe(5);
+
+    expect(getAgentSandboxDiskBytes()).toBe(2 * 1024 * 1024 * 1024);
+    expect(getAgentSandboxDiskBytes(ChatSourceTypeEnum.app)).toBe(2 * 1024 * 1024 * 1024);
+    expect(getAgentSandboxDiskBytes(ChatSourceTypeEnum.skillEdit)).toBe(5 * 1024 * 1024 * 1024);
+    expect(getAgentSandboxDiskBytes(ChatSourceTypeEnum.workflowBuilder)).toBe(
+      5 * 1024 * 1024 * 1024
+    );
+    expect(getSkillPackageMaxBytes()).toBe(5 * 1024 * 1024 * 1024);
+
+    expect(getInitialSandboxVolumeStorageSize(ChatSourceTypeEnum.app)).toBe('2Gi');
+    expect(getInitialSandboxVolumeStorageSize(ChatSourceTypeEnum.skillEdit)).toBe('5Gi');
+    expect(getInitialSandboxVolumeStorageSize(ChatSourceTypeEnum.workflowBuilder)).toBe('5Gi');
+
+    // 开启动态扩容且为 kubernetes 运行时才按 1Gi 起卷；Docker 不受影响。
+    opensandbox.runtime = 'kubernetes';
+    opensandbox.enableDynamicPvcResize = true;
+    expect(getInitialSandboxVolumeStorageSize(ChatSourceTypeEnum.app)).toBe('1Gi');
+    expect(getInitialSandboxVolumeStorageSize(ChatSourceTypeEnum.skillEdit)).toBe('1Gi');
+    opensandbox.runtime = 'docker';
+    expect(getInitialSandboxVolumeStorageSize(ChatSourceTypeEnum.app)).toBe('2Gi');
+
+    // 遗留小数或非法值统一在配置出口向上取整且最低 1Gi。
+    common.storageSizeGi = 1.5;
+    common.devStorageSizeGi = 0;
+    expect(getAgentSandboxStorageSizeGi(ChatSourceTypeEnum.app)).toBe(2);
+    expect(getAgentSandboxStorageSizeGi(ChatSourceTypeEnum.skillEdit)).toBe(1);
+    common.storageSizeGi = Number.NaN;
+    expect(getAgentSandboxStorageSizeGi(ChatSourceTypeEnum.app)).toBe(1);
   });
 
   it('reads lifecycle thresholds and quotas from instance config without env revival', () => {

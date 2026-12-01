@@ -27,6 +27,13 @@ describe('Domain default config and overrides validation', () => {
     const defaults = getDomainDefaultConfig('subservice').agentSandbox.opensandbox;
     expect(defaults.cpuOvercommitFactor).toBe(1);
     expect(defaults.memoryOvercommitFactor).toBe(1);
+    expect(defaults.enableDynamicPvcResize).toBe(false);
+    expect(
+      resolveDomainEffectiveConfig({
+        domain: 'subservice',
+        overrides: { agentSandbox: { opensandbox: { enableDynamicPvcResize: true } } }
+      }).agentSandbox.opensandbox.enableDynamicPvcResize
+    ).toBe(true);
     for (const key of ['cpuOvercommitFactor', 'memoryOvercommitFactor'] as const) {
       for (const value of [1, 1.5, 10]) {
         expect(
@@ -909,22 +916,30 @@ describe('agentSandbox.opensandbox.volumeNamePrefix validation', () => {
   });
 });
 
-describe('agentSandbox.common.storageSizeGi validation', () => {
-  const withStorageSize = (storageSizeGi: number) => ({
-    agentSandbox: { common: { storageSizeGi } }
-  });
-
-  it('rejects less than 1 Gi and keeps valid fractional sizes', () => {
-    expect(() =>
-      resolveDomainEffectiveConfig({ domain: 'subservice', overrides: withStorageSize(0.1) })
-    ).toThrow();
-    for (const size of [1, 1.5]) {
-      expect(
-        resolveDomainEffectiveConfig({ domain: 'subservice', overrides: withStorageSize(size) })
-          .agentSandbox.common.storageSizeGi
-      ).toBe(size);
+describe('agentSandbox.common storage size validation', () => {
+  it.each(['storageSizeGi', 'devStorageSizeGi'] as const)(
+    'requires positive integer Gi values for %s',
+    (field) => {
+      const defaults = getDomainDefaultConfig('subservice').agentSandbox.common;
+      expect(defaults[field]).toBe(1);
+      for (const invalid of [0, 0.1, 1.5, -2]) {
+        expect(() =>
+          resolveDomainEffectiveConfig({
+            domain: 'subservice',
+            overrides: { agentSandbox: { common: { [field]: invalid } } }
+          })
+        ).toThrow();
+      }
+      for (const size of [1, 2, 10]) {
+        expect(
+          resolveDomainEffectiveConfig({
+            domain: 'subservice',
+            overrides: { agentSandbox: { common: { [field]: size } } }
+          }).agentSandbox.common[field]
+        ).toBe(size);
+      }
     }
-  });
+  );
 });
 
 describe('agentSandbox.common outbound proxy validation', () => {

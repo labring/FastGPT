@@ -138,31 +138,48 @@ export const getDomainConfigForAdmin = async <T extends SystemInstanceConfigDoma
   return formatDomainConfigForAdmin(await getDomainConfig(domain), edition);
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' &&
+  value !== null &&
+  !Array.isArray(value) &&
+  !(value instanceof Date) &&
+  !(value instanceof RegExp);
+
+/** 归一化库中历史残留的小数或 < 1 GiB 沙盒存储上限。 */
+const normalizeSubserviceLimits = (
+  domain: SystemInstanceConfigDomainKey,
+  data: Record<string, unknown>
+): Record<string, unknown> => {
+  const sb = domain === 'subservice' ? data.agentSandbox : undefined;
+  if (!isRecord(sb) || !isRecord(sb.common)) return data;
+  const next = { ...sb.common };
+  for (const k of ['storageSizeGi', 'devStorageSizeGi'] as const) {
+    const v = next[k];
+    if (typeof v === 'number' && Number.isFinite(v)) next[k] = Math.max(1, Math.ceil(v));
+  }
+  return { ...data, agentSandbox: { ...sb, common: next } };
+};
+
 /** 将已读取或已提交的配置按版本过滤并脱敏；不再读库，保证保存响应对应本次 revision。 */
 export const formatDomainConfigForAdmin = <T extends SystemInstanceConfigDomainKey>(
   result: GetDomainConfigResult<T>,
   edition: SystemInstanceConfigEdition
 ): AdminDomainConfigResult<T> => {
   const { domain } = result;
-  const isRecord = (value: unknown): value is Record<string, unknown> =>
-    typeof value === 'object' &&
-    value !== null &&
-    !Array.isArray(value) &&
-    !(value instanceof Date) &&
-    !(value instanceof RegExp);
 
   // 根值损坏时运行期快照仍保留异常形态以触发安全拒绝；管理读取降级为可编辑空对象供管理员覆盖修复。
   const overrides = isRecord(result.overrides) ? markDomainSecrets(domain, result.overrides) : {};
   const effectiveConfig = isRecord(result.effectiveConfig)
     ? markDomainSecrets(domain, result.effectiveConfig)
     : markDomainSecrets(domain, getDomainDefaultConfig(domain));
+  const norm = (d: Record<string, unknown>) => normalizeSubserviceLimits(domain, d);
 
   // Pro 也只暴露注册字段，避免已退役的兼容字段重新进入管理表单。
   return {
     domain: result.domain,
     revision: result.revision,
-    overrides: filterDomainDataByEdition({ domain, data: overrides, edition }),
-    effectiveConfig: filterDomainDataByEdition({ domain, data: effectiveConfig, edition }),
+    overrides: filterDomainDataByEdition({ domain, data: norm(overrides), edition }),
+    effectiveConfig: filterDomainDataByEdition({ domain, data: norm(effectiveConfig), edition }),
     updatedAt: result.updatedAt,
     updatedBy: result.updatedBy
   };
@@ -603,7 +620,10 @@ export const batchUpdateDomainConfigs = async (
       );
     }
 
-    const existingDecryptedOverrides = decryptDomainSecrets(domain, existing?.overrides ?? {});
+    const existingDecryptedOverrides = normalizeSubserviceLimits(
+      domain,
+      decryptDomainSecrets(domain, existing?.overrides ?? {})
+    );
     // 合并前仅归一化库中可能残留的历史越界 retentionHours（如旧版 0 或 1440），
     // 避免同域局部保存被旧值阻断；显式提交非法值已在上方提交边界严格拒绝。
     if (domain === 'performance') {

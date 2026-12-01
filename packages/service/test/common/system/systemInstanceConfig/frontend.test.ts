@@ -170,10 +170,10 @@ describe('buildSystemFrontendConfig', () => {
     expect(buildSystemFrontendConfig(config).codeSandboxEnabled).toBe(true);
   });
 
-  it('derives skillSandboxMaxBytes directly from full storageSizeGi without half-capacity reserve', () => {
+  it('derives skillSandboxMaxBytes directly from devStorageSizeGi independently of storageSizeGi', () => {
     const config = resolveSystemInstanceConfig({
       subservice: {
-        agentSandbox: { common: { storageSizeGi: 2 } }
+        agentSandbox: { common: { storageSizeGi: 10, devStorageSizeGi: 2 } }
       }
     });
     expect(buildSystemFrontendConfig(config).limit?.skillSandboxMaxBytes).toBe(2048 * 1024 * 1024);

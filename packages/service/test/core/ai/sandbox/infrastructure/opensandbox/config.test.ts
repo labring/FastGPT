@@ -3,10 +3,12 @@ import {
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 
 vi.mock('@fastgpt/service/core/ai/sandbox/config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/core/ai/sandbox/config')>()),
-  getAgentSandboxDiskBytes: () => 10 * 1024 * 1024
+  getAgentSandboxDiskBytes: (sourceType?: ChatSourceTypeEnum) =>
+    sourceType === ChatSourceTypeEnum.skillEdit ? 20 * 1024 * 1024 : 10 * 1024 * 1024
 }));
 
 import {
@@ -70,7 +72,15 @@ describe('opensandbox config', () => {
     // base env 的完整内容由 runtimeProfile.test 覆盖，这里只验证调用方 env 与 base env 合并。
     expect(result.createConfig.env).toMatchObject({
       CUSTOM_FLAG: 'yes',
-      HOME: '/home/sandbox'
+      HOME: '/home/sandbox',
+      FASTGPT_IDE_MAX_FILE_BYTES: String(10 * 1024 * 1024)
+    });
+
+    const devResult = getOpenSandboxRuntimeConfig({
+      sourceType: ChatSourceTypeEnum.skillEdit
+    });
+    expect(devResult.createConfig.env).toMatchObject({
+      FASTGPT_IDE_MAX_FILE_BYTES: String(20 * 1024 * 1024)
     });
   });
 

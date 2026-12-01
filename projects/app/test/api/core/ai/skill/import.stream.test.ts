@@ -6,7 +6,7 @@ import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import { downloadSkillPackageStream } from '@fastgpt/service/core/ai/skill/package/storage';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
-import { getAgentSandboxDiskBytes } from '@fastgpt/service/core/ai/sandbox/config';
+import { getSkillPackageMaxBytes } from '@fastgpt/service/core/ai/sandbox/config';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { getUser } from '@test/datas/users';
 import type { MockReqType } from '@test/mocks/request';
@@ -135,7 +135,7 @@ describe('skill/import stream', () => {
       filename: 'package.zip',
       user,
       headers: {
-        'content-length': String(getAgentSandboxDiskBytes() + 1),
+        'content-length': String(getSkillPackageMaxBytes() + 1),
         'content-type': 'text/plain'
       }
     });

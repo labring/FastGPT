@@ -24,7 +24,7 @@ mod workspace;
 
 use archive::{extract_handler, pack_handler};
 use connection::{handle_connection, wait_for_shutdown};
-use disk::disk_usage_handler;
+use disk::{disk_usage_handler, filesystem_usage_handler};
 use password::{AGENT_TOKEN_HEADER, load_or_create_ide_agent_password, verify_ide_agent_token};
 use workspace::get_workspace_root;
 
@@ -52,6 +52,7 @@ async fn verify_http_agent_token(
 fn build_http_router(expected_password: Arc<String>) -> Router {
     preview::preview_router()
         .route("/disk-usage", get(disk_usage_handler))
+        .route("/filesystem-usage", get(filesystem_usage_handler))
         .route("/archive/pack", post(pack_handler))
         .route(
             "/archive/extract",
@@ -109,13 +110,8 @@ async fn main() {
         .await
         .unwrap_or_else(|err| panic!("Failed to create workspace root {:?}: {}", workspace, err));
 
-    let expected_password = Arc::new(
-        load_or_create_ide_agent_password()
-            .unwrap_or_else(|err| panic!("Failed to initialize IDE Agent password: {err}")),
-    );
-    let ws_password = Arc::clone(&expected_password);
-    let http_password = Arc::clone(&expected_password);
-
+    // Bind both listeners before writing the password file so any client that reads the token
+    // on cold start finds 1318/1319 already accepting connections in the kernel listen queue.
     let ws_listener = TcpListener::bind(WS_BIND_ADDR)
         .await
         .unwrap_or_else(|_| panic!("Failed to bind to {}", WS_BIND_ADDR));
@@ -125,6 +121,13 @@ async fn main() {
         .await
         .unwrap_or_else(|_| panic!("Failed to bind to {}", HTTP_BIND_ADDR));
     info!("FastGPT IDE Agent HTTP listening on {}", HTTP_BIND_ADDR);
+
+    let expected_password = Arc::new(
+        load_or_create_ide_agent_password()
+            .unwrap_or_else(|err| panic!("Failed to initialize IDE Agent password: {err}")),
+    );
+    let ws_password = Arc::clone(&expected_password);
+    let http_password = Arc::clone(&expected_password);
 
     let (shutdown_tx, mut ws_shutdown_rx) = watch::channel(false);
     let mut http_shutdown_rx = shutdown_tx.subscribe();
@@ -206,6 +209,7 @@ mod tests {
         for (method, uri) in [
             ("GET", "/preview/missing.txt"),
             ("GET", "/disk-usage"),
+            ("GET", "/filesystem-usage"),
             ("POST", "/archive/pack"),
             ("POST", "/archive/extract"),
         ] {
@@ -255,6 +259,7 @@ mod tests {
         assert_eq!(authorized_preview.status(), StatusCode::NOT_FOUND);
 
         let authorized_disk = router
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/disk-usage?refresh=1")
@@ -270,5 +275,31 @@ mod tests {
             .unwrap();
         let parsed: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
         assert!(parsed["usedBytes"].is_u64());
+
+        let filesystem_usage = router
+            .oneshot(
+                Request::builder()
+                    .uri("/filesystem-usage")
+                    .header(AGENT_TOKEN_HEADER, "expected-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        #[cfg(unix)]
+        {
+            assert_eq!(filesystem_usage.status(), StatusCode::OK);
+            let fs_body_bytes = axum::body::to_bytes(filesystem_usage.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let fs_parsed: serde_json::Value = serde_json::from_slice(&fs_body_bytes).unwrap();
+            assert!(fs_parsed["totalBytes"].as_u64().unwrap() > 0);
+            assert!(fs_parsed["availableBytes"].is_u64());
+            assert!(fs_parsed["usedBytes"].is_u64());
+            assert!(fs_parsed.get("filesystem").is_none());
+            assert!(fs_parsed.get("limitBytes").is_none());
+        }
+        #[cfg(not(unix))]
+        assert_eq!(filesystem_usage.status(), StatusCode::NOT_IMPLEMENTED);
     }
 }

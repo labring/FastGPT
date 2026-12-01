@@ -1,11 +1,11 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Button, Flex, HStack, Tag, Text } from '@chakra-ui/react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { POST } from '@/web/common/api/request';
 import type {
   TestDocumentParseBody,
   TestDocumentParseResponse
 } from '@fastgpt/global/openapi/admin/system/instanceConfig/testDocumentParse';
+import AdminTestActionBar from './AdminTestActionBar';
 
 type DocumentParseTestBarProps = {
   payload: TestDocumentParseBody;
@@ -59,44 +59,28 @@ const DocumentParseTestBar = ({ payload, isDisabled = false }: DocumentParseTest
   };
 
   return (
-    <Flex justifyContent={'flex-end'} alignItems={'center'} flexWrap={'wrap'} gap={3} mt={4}>
-      {result && (
-        <HStack spacing={2} alignItems={'center'} maxW={'100%'}>
-          {result.success ? (
-            <>
-              <Tag size={'sm'} colorScheme={'green'} variant={'subtle'}>
-                {t('admin:test_document_parse_passed')}
-              </Tag>
-              <Text fontSize={'xs'} color={'myGray.500'}>
-                {t('admin:probe_latency')}: {result.responseTimeMs}ms
-              </Text>
-            </>
-          ) : (
-            <>
-              <Tag size={'sm'} colorScheme={'red'} variant={'subtle'} flexShrink={0}>
-                {t('admin:test_document_parse_failed')}
-              </Tag>
-              {result.error && (
-                <Text fontSize={'xs'} color={'red.500'} wordBreak={'break-word'}>
-                  {result.error}
-                </Text>
-              )}
-            </>
-          )}
-        </HStack>
-      )}
-      <Button
-        colorScheme={'blue'}
-        variant={'outline'}
-        flexShrink={0}
-        px={5}
-        isLoading={isTesting}
-        isDisabled={isDisabled}
-        onClick={handleTest}
-      >
-        {t('admin:test_document_parse_file')}
-      </Button>
-    </Flex>
+    <AdminTestActionBar
+      mt={4}
+      label={t('admin:test_document_parse_file')}
+      isLoading={isTesting}
+      isDisabled={isDisabled}
+      result={
+        result
+          ? result.success
+            ? {
+                status: 'success',
+                label: t('admin:test_document_parse_passed'),
+                detail: `${t('admin:probe_latency')}: ${result.responseTimeMs}ms`
+              }
+            : {
+                status: 'error',
+                label: t('admin:test_document_parse_failed'),
+                detail: result.error
+              }
+          : undefined
+      }
+      onClick={handleTest}
+    />
   );
 };
 

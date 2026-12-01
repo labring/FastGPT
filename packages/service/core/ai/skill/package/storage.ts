@@ -14,7 +14,7 @@ import {
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import type { ClientSession } from '../../../../common/mongo';
-import { getAgentSandboxDiskBytes } from '../../sandbox/config';
+import { getSkillPackageMaxBytes } from '../../sandbox/config';
 import { createSizeLimitedStream } from '../../../../common/file/stream';
 import { createTarZstStream } from '../../../../common/file/tarZst';
 import { iterateRemoteZipAsTarEntries } from '../../../../common/file/zip';
@@ -51,7 +51,7 @@ export async function uploadSkillPackage(
   params: UploadSkillPackageParams
 ): Promise<SkillStorageInfo> {
   const { teamId, skillId, packageObjectId, packageBuffer, extension } = params;
-  const maxBytes = getAgentSandboxDiskBytes();
+  const maxBytes = getSkillPackageMaxBytes();
 
   if (packageBuffer.length > maxBytes) {
     throw new UserError(SkillErrEnum.archiveTooLarge);
@@ -81,7 +81,7 @@ export async function uploadSkillPackageStream(
 ): Promise<SkillStorageInfo> {
   const { teamId, skillId, packageObjectId, packageStream, contentLength, extension, signal } =
     params;
-  const maxBytes = getAgentSandboxDiskBytes();
+  const maxBytes = getSkillPackageMaxBytes();
   const knownContentLength =
     contentLength !== undefined && Number.isFinite(contentLength) && contentLength >= 0
       ? contentLength
@@ -141,7 +141,7 @@ export async function removeSkillPackageTTL(
 export async function downloadSkillPackageStream(
   params: DownloadSkillPackageParams
 ): Promise<Readable> {
-  const { storageKey, maxBytes = getAgentSandboxDiskBytes(), abortSignal } = params;
+  const { storageKey, maxBytes = getSkillPackageMaxBytes(), abortSignal } = params;
   const response = await getS3SkillSource().client.downloadObject({
     key: storageKey,
     ...(abortSignal ? { abortSignal } : {})
@@ -168,7 +168,7 @@ export async function openSkillPackageTarZstStream(params: {
   maxBytes?: number;
   signal?: AbortSignal;
 }): Promise<Readable> {
-  const { storageKey, maxBytes = getAgentSandboxDiskBytes(), signal } = params;
+  const { storageKey, maxBytes = getSkillPackageMaxBytes(), signal } = params;
   if (isSkillTarZstKey(storageKey)) {
     return downloadSkillPackageStream({ storageKey, maxBytes, abortSignal: signal });
   }

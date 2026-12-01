@@ -1441,5 +1441,31 @@ describe('systemInstanceConfig controller', () => {
       expect(siteDoc?.explicitDefaultPaths).toHaveLength(206);
       expect(siteDoc?.explicitDefaultPaths).toContain('description');
     });
+
+    it('normalizes legacy fractional storageSizeGi on admin read and save while rejecting explicit decimals', async () => {
+      await MongoSystemInstanceConfig.collection.insertOne({
+        domain: 'subservice',
+        schemaVersion: 1,
+        revision: 1,
+        overrides: { agentSandbox: { common: { storageSizeGi: 1.5, devStorageSizeGi: 0.5 } } }
+      });
+      const admin = await getDomainConfigForAdmin('subservice');
+      const norm = { agentSandbox: { common: { storageSizeGi: 2, devStorageSizeGi: 1 } } };
+      expect(admin).toMatchObject({ overrides: norm, effectiveConfig: norm });
+      const save = (expectedRevision: number, submittedOverrides: Record<string, unknown>) =>
+        updateDomainConfig({
+          domain: 'subservice',
+          expectedRevision,
+          submittedOverrides,
+          actor: { actor: 'admin' }
+        });
+      await expect(
+        save(1, { agentSandbox: { common: { storageSizeGi: 1.5 } } })
+      ).rejects.toBeInstanceOf(ApiRequestInputParseError);
+      const saved = await save(1, { mcp: { enabled: true } });
+      expect(saved.effectiveConfig).toMatchObject({ ...norm, mcp: { enabled: true } });
+      const resent = await save(2, { ...admin.overrides, mcp: { enabled: false } });
+      expect(resent.effectiveConfig).toMatchObject({ ...norm, mcp: { enabled: false } });
+    });
   });
 });

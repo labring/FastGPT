@@ -13,7 +13,8 @@ export const SANDBOX_INTERNAL_RUNTIME_DIR_NAME = '.fastgpt';
 export const SANDBOX_IDE_AGENT_WS_PORT = 1318;
 export const SANDBOX_IDE_AGENT_HTTP_PORT = 1319;
 
-const GIB_BYTES = 1024 * 1024 * 1024;
+export const MIB_BYTES = 1024 * 1024;
+export const GIB_BYTES = 1024 * MIB_BYTES;
 /** 将 GiB 配额统一按字节精度四舍五入换算，避免前后端/工具侧出现 MiB 与 byte 舍入偏差。 */
 export const storageSizeGiToBytes = (storageSizeGi: number): number =>
   Math.round(storageSizeGi * GIB_BYTES);

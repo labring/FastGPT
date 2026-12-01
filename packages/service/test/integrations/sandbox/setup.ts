@@ -40,7 +40,10 @@ const buildSandboxIntegrationInstanceConfig = () => {
             ? { memoryMiB: Number(process.env.AGENT_SANDBOX_MEMORY_MIB) }
             : {}),
           ...(process.env.AGENT_SANDBOX_STORAGE_SIZE_GI
-            ? { storageSizeGi: Number(process.env.AGENT_SANDBOX_STORAGE_SIZE_GI) }
+            ? {
+                storageSizeGi: Number(process.env.AGENT_SANDBOX_STORAGE_SIZE_GI),
+                devStorageSizeGi: Number(process.env.AGENT_SANDBOX_STORAGE_SIZE_GI)
+              }
             : {}),
           ...(process.env.AGENT_SANDBOX_SUSPEND_MINUTES
             ? { suspendMinutes: Number(process.env.AGENT_SANDBOX_SUSPEND_MINUTES) }

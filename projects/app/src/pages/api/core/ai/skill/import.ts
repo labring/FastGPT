@@ -20,7 +20,7 @@ import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { getAgentSandboxDiskBytes } from '@fastgpt/service/core/ai/sandbox/config';
+import { getSkillPackageMaxBytes } from '@fastgpt/service/core/ai/sandbox/config';
 
 export const config = {
   api: {
@@ -54,7 +54,7 @@ async function handler(
     return Promise.reject(SkillErrEnum.invalidArchiveFormat);
   }
 
-  const maxSkillPackageSize = getAgentSandboxDiskBytes();
+  const maxSkillPackageSize = getSkillPackageMaxBytes();
   const contentLengthHeader = req.headers['content-length'];
   const contentLength = contentLengthHeader ? Number(contentLengthHeader) : undefined;
 

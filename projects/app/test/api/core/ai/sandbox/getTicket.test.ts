@@ -41,6 +41,7 @@ describe('sandbox getTicket API', () => {
       previewUrl: 'https://proxy.example.com'
     };
     getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 1;
+    getTestInstanceConfig().subservice.agentSandbox.common.devStorageSizeGi = 3;
     mocks.authSandboxRuntimeSession.mockResolvedValue({
       uid: 'user-1',
       teamId: 'team-1',
@@ -115,7 +116,7 @@ describe('sandbox getTicket API', () => {
 
       expect(result).toEqual({
         wsUrl: expect.any(String),
-        maxFileBytes: 1024 ** 3,
+        maxFileBytes: (sourceType === ChatSourceTypeEnum.skillEdit ? 3 : 1) * 1024 ** 3,
         workspaceRoot: '/workspace',
         sessionWorkDirectory: '/workspace/sessions/chat-1'
       });

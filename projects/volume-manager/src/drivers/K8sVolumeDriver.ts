@@ -5,7 +5,9 @@ import { z } from 'zod';
 import {
   SandboxVolumeNameSchema,
   type SandboxVolumeEnsureRequest,
-  type SandboxVolumeEnsureResponse
+  type SandboxVolumeEnsureResponse,
+  type SandboxVolumeInspectResponse,
+  type SandboxVolumeResizeResponse
 } from '@fastgpt/global/core/ai/sandbox/volume';
 import type { IVolumeDriver } from './IVolumeDriver';
 import { env } from '../env';
@@ -20,11 +22,98 @@ const CA_PATH = '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt';
 const DEFAULT_PVC_STORAGE_SIZE = '1Gi';
 const DEFAULT_PVC_WAIT_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_PVC_POLL_INTERVAL_MS = 500;
+const MAX_RESIZE_CONFLICT_ATTEMPTS = 5;
+
+const K8S_UNIT_BYTES: Record<string, number> = {
+  Ki: 1024,
+  Mi: 1024 ** 2,
+  Gi: 1024 ** 3,
+  Ti: 1024 ** 4,
+  Pi: 1024 ** 5,
+  k: 1e3,
+  M: 1e6,
+  G: 1e9,
+  T: 1e12,
+  P: 1e15
+};
+
+/** 将 Kubernetes storage quantity（如 `1Gi`、`512Mi`、`1e9`）解析为正字节数；格式非法返回 `undefined`。 */
+const parseK8sStorageBytes = (quantity?: string): number | undefined => {
+  const raw = quantity?.trim();
+  if (!raw) return undefined;
+  const match = /^(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|Pi|k|M|G|T|P)?$/.exec(raw);
+  const bytes = match
+    ? Math.round(Number(match[1]) * (match[2] ? K8S_UNIT_BYTES[match[2]] : 1))
+    : /^\d+(?:\.\d+)?[eE][+-]?\d+$/.test(raw)
+      ? Math.round(Number(raw))
+      : NaN;
+  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : undefined;
+};
+
+const readNestedString = (root: unknown, path: readonly string[]): string | undefined => {
+  let cur: unknown = root;
+  for (const key of path) {
+    if (!cur || typeof cur !== 'object') return undefined;
+    cur = Reflect.get(cur, key);
+  }
+  return typeof cur === 'string' ? cur : undefined;
+};
+
+const K8S_CLIENT_ERROR_STATUSES = [400, 401, 403, 404, 409, 422, 429] as const;
+
+/** 构造单层 K8s API 错误摘要：仅解包标准 `Status.message`，绝不透传原始响应体（如代理 HTML / requestId）。 */
+const formatK8sApiError = ({
+  action,
+  status,
+  rawBody
+}: {
+  action: string;
+  status: number;
+  rawBody: string;
+}): string => {
+  let detail = '';
+  try {
+    const parsed: unknown = JSON.parse(rawBody);
+    const msg = readNestedString(parsed, ['message'])?.trim();
+    if (msg) detail = msg;
+  } catch {
+    // 非 JSON 或无有效 message 时回退为状态码摘要。
+  }
+  return detail
+    ? `K8s PVC ${action} failed (${status}): ${detail}`
+    : `K8s PVC ${action} failed (${status})`;
+};
+
+/** 读取非 2xx K8s 响应：明确 4xx 以 `HTTPException` 透传给 Hono，其余抛普通 `Error`。 */
+const throwK8sApiError = async (action: string, res: Response): Promise<never> => {
+  const raw = (await res.text().catch(() => '')).trim();
+  const message = formatK8sApiError({ action, status: res.status, rawBody: raw });
+  const clientStatus = K8S_CLIENT_ERROR_STATUSES.find((code) => code === res.status);
+  if (clientStatus !== undefined) throw new HTTPException(clientStatus, { message });
+  throw new Error(message);
+};
+
+const hasFileSystemResizePending = (root: unknown): boolean => {
+  const status = root && typeof root === 'object' ? Reflect.get(root, 'status') : undefined;
+  const conditions =
+    status && typeof status === 'object' ? Reflect.get(status, 'conditions') : undefined;
+  return (
+    Array.isArray(conditions) &&
+    conditions.some(
+      (c) =>
+        Boolean(c) &&
+        typeof c === 'object' &&
+        Reflect.get(c, 'type') === 'FileSystemResizePending' &&
+        Reflect.get(c, 'status') === 'True'
+    )
+  );
+};
 
 const K8sPvcSchema = z.object({
   metadata: z.object({
     name: z.string().min(1).optional(),
     uid: z.string().min(1),
+    resourceVersion: z.string().min(1).optional(),
     deletionTimestamp: z.string().nullable().optional(),
     labels: z.record(z.string(), z.string()).optional()
   })
@@ -34,10 +123,20 @@ const K8sPvcListSchema = z.object({
   items: z.array(K8sPvcSchema)
 });
 
+type K8sPvcMeta = {
+  uid: string;
+  resourceVersion?: string;
+  managed: boolean;
+  legacyAdoptable: boolean;
+  requestedBytes?: number;
+  capacityBytes?: number;
+  fileSystemResizePending: boolean;
+};
+
 type K8sPvcState =
   | { state: 'absent' }
-  | { state: 'active'; uid: string; managed: boolean; legacyAdoptable: boolean }
-  | { state: 'deleting'; uid: string; managed: boolean; legacyAdoptable: boolean };
+  | ({ state: 'active' } & K8sPvcMeta)
+  | ({ state: 'deleting' } & K8sPvcMeta);
 
 export type K8sVolumeDriverOptions = {
   namespace?: string;
@@ -83,7 +182,7 @@ export class K8sVolumeDriver implements IVolumeDriver {
     return name ? `${base}/${name}` : base;
   }
 
-  /** 读取 PVC 的 generation 和删除状态，避免把 Terminating 对象当成可挂载资源。 */
+  /** 读取 PVC 的 generation、容量与删除状态，避免把 Terminating 对象当成可挂载资源。 */
   private async readPvc(name: string): Promise<K8sPvcState> {
     const url = this.pvcUrl(name);
     const res = await this.k8sFetch(url);
@@ -94,8 +193,7 @@ export class K8sVolumeDriver implements IVolumeDriver {
       return { state: 'absent' };
     }
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`K8s PVC GET failed (${res.status}): ${text}`);
+      await throwK8sApiError('GET', res);
     }
 
     const body: unknown = await res.json();
@@ -103,12 +201,21 @@ export class K8sVolumeDriver implements IVolumeDriver {
     if (!parsed.success) {
       throw new Error(`K8s PVC GET returned invalid metadata for ${this.namespace}/${name}`);
     }
-    const { uid, deletionTimestamp, labels } = parsed.data.metadata;
-    const managed = isManagedLabels(labels);
-    const legacyAdoptable = canAdoptLegacyLabels(labels);
-    return deletionTimestamp
-      ? { state: 'deleting', uid, managed, legacyAdoptable }
-      : { state: 'active', uid, managed, legacyAdoptable };
+    const { uid, resourceVersion, deletionTimestamp, labels } = parsed.data.metadata;
+    const meta: K8sPvcMeta = {
+      uid,
+      resourceVersion,
+      managed: isManagedLabels(labels),
+      legacyAdoptable: canAdoptLegacyLabels(labels),
+      requestedBytes: parseK8sStorageBytes(
+        readNestedString(body, ['spec', 'resources', 'requests', 'storage'])
+      ),
+      capacityBytes: parseK8sStorageBytes(
+        readNestedString(body, ['status', 'capacity', 'storage'])
+      ),
+      fileSystemResizePending: hasFileSystemResizePending(body)
+    };
+    return deletionTimestamp ? { state: 'deleting', ...meta } : { state: 'active', ...meta };
   }
 
   /**
@@ -157,16 +264,88 @@ export class K8sVolumeDriver implements IVolumeDriver {
     }
   }
 
-  /** 只读核验 PVC 是否存在、处于活跃态且归属当前 volume-manager（绝不触发新建 PVC）。 */
-  async exists(name: string, options?: { allowLegacyUnlabeled?: boolean }): Promise<boolean> {
+  /** 只读读取 PVC 归属与容量/扩容条件状态；不存在或处于 Terminating 态时返回 `null`。 */
+  async inspect(
+    name: string,
+    options?: { allowLegacyUnlabeled?: boolean }
+  ): Promise<SandboxVolumeInspectResponse | null> {
     const current = await this.readPvc(name);
-    if (current.state === 'absent') return false;
+    if (current.state === 'absent') return null;
     this.assertPvcOwnership({
       name,
       current,
       allowLegacyUnlabeled: options?.allowLegacyUnlabeled
     });
-    return current.state === 'active';
+    if (current.state !== 'active') return null;
+    return {
+      claimName: name,
+      ...(current.capacityBytes !== undefined ? { capacityBytes: current.capacityBytes } : {}),
+      fileSystemResizePending: current.fileSystemResizePending
+    };
+  }
+
+  /**
+   * 幂等扩容已托管 PVC 的 `spec.resources.requests.storage`。
+   *
+   * 当前声明容量已满足目标时直接返回 `resized: false`（禁止缩容）；PATCH 携带 `metadata.resourceVersion`
+   * 乐观锁并在 `409 Conflict` 时有界重试，防止并发较小请求覆盖更大的在途扩容目标。
+   */
+  async resize(name: string, rawStorageSize: string): Promise<SandboxVolumeResizeResponse> {
+    const storageSize = rawStorageSize.trim();
+    const targetBytes = parseK8sStorageBytes(storageSize);
+    if (targetBytes === undefined) {
+      throw new HTTPException(400, { message: `Invalid K8s PVC storageSize: ${rawStorageSize}` });
+    }
+
+    const patchUrl = this.pvcUrl(name);
+
+    for (let attempt = 1; ; attempt += 1) {
+      const current = await this.readPvc(name);
+      if (current.state === 'absent') {
+        throw new HTTPException(404, { message: `K8s PVC ${this.namespace}/${name} not found` });
+      }
+      this.assertPvcOwnership({ name, current });
+      if (current.state === 'deleting') {
+        throw new HTTPException(409, {
+          message: `K8s PVC ${this.namespace}/${name} is terminating`
+        });
+      }
+
+      const capacity =
+        current.capacityBytes !== undefined ? { capacityBytes: current.capacityBytes } : {};
+      if (current.requestedBytes !== undefined && current.requestedBytes >= targetBytes) {
+        return { claimName: name, resized: false, ...capacity };
+      }
+
+      const patchRes = await this.k8sFetch(patchUrl, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/merge-patch+json' },
+        body: JSON.stringify({
+          ...(current.resourceVersion
+            ? { metadata: { resourceVersion: current.resourceVersion } }
+            : {}),
+          spec: { resources: { requests: { storage: storageSize } } }
+        })
+      });
+      logger.debug('K8s PATCH PVC resize', {
+        url: patchUrl,
+        claimName: name,
+        storageSize,
+        attempt,
+        status: patchRes.status
+      });
+
+      if (!patchRes.ok) {
+        if (patchRes.status === 409 && attempt < MAX_RESIZE_CONFLICT_ATTEMPTS) {
+          await patchRes.body?.cancel().catch(() => undefined);
+          continue;
+        }
+        await throwK8sApiError('resize', patchRes);
+      }
+
+      await patchRes.body?.cancel().catch(() => undefined);
+      return { claimName: name, resized: true, ...capacity };
+    }
   }
 
   async ensure(params: SandboxVolumeEnsureRequest): Promise<SandboxVolumeEnsureResponse> {
@@ -224,8 +403,7 @@ export class K8sVolumeDriver implements IVolumeDriver {
         continue;
       }
 
-      const text = await createRes.text().catch(() => '');
-      throw new Error(`K8s PVC create failed (${createRes.status}): ${text}`);
+      await throwK8sApiError('create', createRes);
     }
   }
 
@@ -265,11 +443,12 @@ export class K8sVolumeDriver implements IVolumeDriver {
       const text = await res.text().catch(() => '');
       const latest = await this.readPvc(name);
       if (latest.state === 'absent' || latest.uid !== targetUid) return;
-      throw new HTTPException(409, { message: `K8s PVC delete failed (${res.status}): ${text}` });
+      throw new HTTPException(409, {
+        message: formatK8sApiError({ action: 'delete', status: res.status, rawBody: text })
+      });
     }
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`K8s PVC delete failed (${res.status}): ${text}`);
+      await throwK8sApiError('delete', res);
     }
     await res.body?.cancel().catch(() => undefined);
 
@@ -286,8 +465,7 @@ export class K8sVolumeDriver implements IVolumeDriver {
     logger.debug('K8s LIST PVC', { url, status: res.status });
 
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`K8s PVC LIST failed (${res.status}): ${text}`);
+      await throwK8sApiError('LIST', res);
     }
 
     const body: unknown = await res.json();

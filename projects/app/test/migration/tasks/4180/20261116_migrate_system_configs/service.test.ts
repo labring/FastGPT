@@ -234,6 +234,27 @@ describe('sanitizeOverridesForSchema', () => {
     expect(config.agentSandbox.common.memoryMiB).toBe(4096);
   });
 
+  it('rounds legacy fractional AGENT_SANDBOX_STORAGE_SIZE_GI >= 1 up to integer GiB for both storage limits', () => {
+    const overrides = buildLegacyDomainOverrides({
+      feConfigs: {},
+      systemEnv: {},
+      legacyEnv: { AGENT_SANDBOX_STORAGE_SIZE_GI: '1.5' }
+    });
+    expect(overrides.subservice?.agentSandbox?.common).toEqual({
+      storageSizeGi: 2,
+      devStorageSizeGi: 2
+    });
+    const warnings: string[] = [];
+    const issues: SchemaSanitizedIssue[] = [];
+    const sanitized = sanitizeOverridesForSchema({ overrides, warnings, issues });
+    expect(warnings).toEqual([]);
+    expect(issues).toEqual([]);
+    expect(sanitized.subservice?.agentSandbox?.common).toEqual({
+      storageSizeGi: 2,
+      devStorageSizeGi: 2
+    });
+  });
+
   it('preserves enabled subservice provider settings during 4.17 sanitization before proxy backfill', () => {
     const warnings: string[] = [];
     const issues: SchemaSanitizedIssue[] = [];
