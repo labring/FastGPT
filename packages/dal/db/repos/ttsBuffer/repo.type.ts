@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 /** TTS 音频缓存默认 TTL（24 小时，单位：秒）。 */
@@ -34,7 +35,7 @@ export const TTSBufferDomainReadSchema = z.object({
   bufferId: z.string().min(1),
   text: z.string().min(1),
   buffer: TTSBufferBinarySchema,
-  createTime: optionalNullToUndefined(z.coerce.date())
+  createTime: optionalNullToUndefined(PersistedDateSchema)
 });
 export type TTSBufferDomainDTO = z.infer<typeof TTSBufferDomainReadSchema>;
 
@@ -51,7 +52,7 @@ export const CreateTTSBufferWriteSchema = z.object({
   bufferId: z.string().min(1),
   text: z.string().min(1),
   buffer: TTSBufferBinarySchema,
-  createTime: z.date().optional()
+  createTime: PersistedDateSchema.optional()
 });
 export type CreateTTSBufferWriteInput = z.input<typeof CreateTTSBufferWriteSchema>;
 

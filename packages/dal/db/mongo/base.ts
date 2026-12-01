@@ -1,6 +1,6 @@
-import { Types, type ClientSession, type Model } from 'mongoose';
+import { Types, type ClientSession, type Connection, type Model } from 'mongoose';
 import type z from 'zod';
-import { DbConfigurationError } from '../errors';
+import { DbConfigurationError, isDbUniqueConflictError } from '../errors';
 import { parseRepoRow, parseRepoRows } from '../parse';
 import { getDbRuntime, type DbRuntime } from '../runtime';
 import { unwrapNativeDbSession } from '../transaction';
@@ -9,6 +9,83 @@ import type { MongoCollectionDefinition } from './collection';
 
 export type MongoSessionStarter = {
   startSession: () => Promise<ClientSession>;
+};
+
+const extractMongoKeyPattern = (error: unknown, depth = 0): object | undefined => {
+  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
+    return undefined;
+  }
+
+  if ('keyPattern' in error && typeof error.keyPattern === 'object' && error.keyPattern !== null) {
+    return error.keyPattern;
+  }
+
+  if (
+    'errorResponse' in error &&
+    typeof error.errorResponse === 'object' &&
+    error.errorResponse !== null
+  ) {
+    const nested = extractMongoKeyPattern(error.errorResponse, depth + 1);
+    if (nested !== undefined) {
+      return nested;
+    }
+  }
+
+  if ('cause' in error && error.cause !== undefined && error.cause !== error) {
+    return extractMongoKeyPattern(error.cause, depth + 1);
+  }
+
+  return undefined;
+};
+
+/**
+ * 判断 MongoDB 唯一索引冲突是否命中指定业务键集合（用于区分业务唯一键竞争与主键 `_id_` 冲突）。
+ * 若底层驱动异常未携带 `keyPattern`，保持保守兼容返回 `true`。
+ */
+export const isMongoUniqueConflictOnFields = ({
+  error,
+  fields
+}: {
+  error: unknown;
+  fields: readonly string[];
+}): boolean => {
+  if (fields.length === 0 || !isDbUniqueConflictError(error)) {
+    return false;
+  }
+  const keyPattern = extractMongoKeyPattern(error);
+  if (keyPattern === undefined) {
+    return true;
+  }
+  return fields.every((field) => Object.hasOwn(keyPattern, field));
+};
+
+/** 从查询投影（`__dbNow`）中提取 MongoDB 服务端 `$$NOW` 时间戳，缺失或类型异常时 fail-fast。 */
+export const extractMongoProjectedNow = (doc: unknown): Date => {
+  if (
+    typeof doc === 'object' &&
+    doc !== null &&
+    '__dbNow' in doc &&
+    doc.__dbNow instanceof Date &&
+    !Number.isNaN(doc.__dbNow.getTime())
+  ) {
+    return doc.__dbNow;
+  }
+  throw new Error('MongoDB projection did not return a valid Date for server $$NOW');
+};
+
+/** 通过 `hello: 1` 读取指定 Mongoose 连接所在 MongoDB 服务端权威时钟（`localTime`）。 */
+export const readMongoServerTime = async (connection: Connection): Promise<Date> => {
+  const database = connection.db;
+  if (database === undefined) {
+    throw new Error('MongoDB is not connected');
+  }
+
+  const { localTime } = await database.command({ hello: 1 });
+  if (!(localTime instanceof Date) || Number.isNaN(localTime.getTime())) {
+    throw new Error('MongoDB hello response does not contain valid localTime');
+  }
+
+  return localTime;
 };
 
 /** 解包绑定在 `DbSession` 上的原生 Mongoose `ClientSession`（仅限 Mongo 仓储内部调用）。 */
@@ -92,6 +169,11 @@ export abstract class MongoRepositoryBase<
 
   protected oids(ids: readonly string[]): Types.ObjectId[] {
     return ids.map((id) => new Types.ObjectId(id));
+  }
+
+  /** 通过 `hello: 1` 读取当前连接所在 MongoDB 服务端权威时钟（`localTime`）。 */
+  protected getServerTime(): Promise<Date> {
+    return readMongoServerTime(this.model.db);
   }
 
   protected txOpts(tx?: DbSession): { session?: ClientSession } {

@@ -2,20 +2,13 @@ import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { ModerationRecordSchema } from '@fastgpt/global/core/plugin/moderation/type';
+import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 /** 审核记录分页查询默认每页条数。 */
 export const DEFAULT_MODERATION_RECORD_PAGE_LIMIT = 20;
 /** 审核记录分页查询单页最大条数上限。 */
 export const MAX_MODERATION_RECORD_PAGE_LIMIT = 100;
-
-/**
- * 必填持久化时间校验 Schema：仅接受有效 `Date` 实例，
- * 显式拒绝字符串日期、`null`、空字符串 `''`、`NaN` 及无效 `Date`，确保读取、时间范围筛选与排序口径完全一致。
- */
-export const RequiredPersistedDateSchema = z
-  .date()
-  .refine((date) => !Number.isNaN(date.getTime()), { message: 'Invalid date' });
 
 const PersistedStageSchema = ModerationRecordSchema.shape.stage;
 const PersistedVerdictSchema = ModerationRecordSchema.shape.verdict;
@@ -61,7 +54,7 @@ export const ModerationRecordDomainReadSchema = z.object({
   errorMessage: optionalNullToUndefined(ModerationRecordSchema.shape.errorMessage),
   actionTaken: PersistedActionTakenSchema,
   duration: optionalNullToUndefined(z.number().finite()),
-  createTime: RequiredPersistedDateSchema
+  createTime: PersistedDateSchema
 });
 export type ModerationRecordDomainDTO = z.infer<typeof ModerationRecordDomainReadSchema>;
 
@@ -69,7 +62,7 @@ export type ModerationRecordDomainDTO = z.infer<typeof ModerationRecordDomainRea
 export const CreateModerationRecordWriteSchema = ModerationRecordSchema.extend({
   _id: EntityIdStringSchema.optional(),
   duration: z.number().finite().optional(),
-  createTime: RequiredPersistedDateSchema.optional()
+  createTime: PersistedDateSchema.optional()
 });
 export type CreateModerationRecordWriteInput = z.input<typeof CreateModerationRecordWriteSchema>;
 

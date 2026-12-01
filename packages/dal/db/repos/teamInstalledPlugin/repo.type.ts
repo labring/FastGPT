@@ -6,6 +6,7 @@ import {
   TeamPluginInstallSourceSchema,
   TeamPluginPolicyStatusSchema
 } from '@fastgpt/global/core/plugin/schema/type';
+import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 export const TeamInstalledPluginPackageSourceWriteSchema =
@@ -54,15 +55,15 @@ export const TeamInstalledPluginDomainReadSchema = z.object({
     .array(z.string())
     .nullish()
     .transform((val) => val ?? []),
-  permissionsConfirmedAt: optionalNullToUndefined(z.date()),
+  permissionsConfirmedAt: optionalNullToUndefined(PersistedDateSchema),
   installedByTmbId: optionalNullToUndefined(z.string()),
-  installedAt: optionalNullToUndefined(z.date()),
+  installedAt: optionalNullToUndefined(PersistedDateSchema),
   updatedByTmbId: optionalNullToUndefined(z.string()),
-  updatedAt: optionalNullToUndefined(z.date()),
+  updatedAt: optionalNullToUndefined(PersistedDateSchema),
   deletedByTmbId: optionalNullToUndefined(z.string()),
-  deletedAt: optionalNullToUndefined(z.date()),
-  createTime: optionalNullToUndefined(z.date()),
-  updateTime: optionalNullToUndefined(z.date()),
+  deletedAt: optionalNullToUndefined(PersistedDateSchema),
+  createTime: optionalNullToUndefined(PersistedDateSchema),
+  updateTime: optionalNullToUndefined(PersistedDateSchema),
   installed: optionalNullToUndefined(z.boolean())
 });
 export type TeamInstalledPluginDomainDTO = z.infer<typeof TeamInstalledPluginDomainReadSchema>;
@@ -77,7 +78,7 @@ export const UpsertTeamInstalledPluginWriteSchema = z.object({
   confirmedPermissions: z.array(z.string()).default([]),
   packageSource: TeamInstalledPluginPackageSourceWriteSchema.optional(),
   tmbId: z.string().min(1),
-  now: z.date().optional()
+  now: PersistedDateSchema.optional()
 });
 export type UpsertTeamInstalledPluginWriteInput = z.input<
   typeof UpsertTeamInstalledPluginWriteSchema
@@ -87,7 +88,7 @@ export const MarkTeamInstalledPluginDeletedWriteSchema = z.object({
   teamId: EntityIdStringSchema,
   pluginId: z.string().min(1),
   deletedByTmbId: z.string().min(1),
-  now: z.date().optional()
+  now: PersistedDateSchema.optional()
 });
 export type MarkTeamInstalledPluginDeletedWriteInput = z.input<
   typeof MarkTeamInstalledPluginDeletedWriteSchema

@@ -1,6 +1,5 @@
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
@@ -9,11 +8,15 @@ import {
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
+  MongoExplainStatsSchema,
+  collectMongoWinningPlanStages,
   createContractBackends,
+  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  getCurrentMongoServerTime,
+  isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -24,66 +27,8 @@ import {
   type S3DownloadAliasMongoDoc
 } from '../../../../db/repos/s3DownloadAlias/mongo/schema';
 
-const ExplainStatsSchema = z.object({
-  queryPlanner: z.object({
-    winningPlan: z.looseObject({
-      queryPlan: z.unknown().optional()
-    })
-  }),
-  executionStats: z.object({
-    nReturned: z.number(),
-    totalKeysExamined: z.number(),
-    totalDocsExamined: z.number()
-  })
-});
-
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const PLAN_CHILD_KEYS = [
-  'queryPlan',
-  'inputStage',
-  'inputStages',
-  'outerStage',
-  'innerStage',
-  'thenStage',
-  'elseStage',
-  'shards',
-  'winningPlan'
-];
-
-const collectExplainStages = (node: unknown): Array<{ stage: string; indexName?: string }> => {
-  if (Array.isArray(node)) {
-    return node.flatMap(collectExplainStages);
-  }
-  if (!isRecord(node)) {
-    return [];
-  }
-  const stages: Array<{ stage: string; indexName?: string }> = [];
-  if (typeof node.stage === 'string') {
-    const indexName = typeof node.indexName === 'string' ? node.indexName : undefined;
-    stages.push({ stage: node.stage, indexName });
-  }
-  for (const key of PLAN_CHILD_KEYS) {
-    if (key in node) {
-      stages.push(...collectExplainStages(node[key]));
-    }
-  }
-  return stages;
-};
-
-/** 从获胜逻辑计划提取 stage 节点（兼容经典引擎 `winningPlan` 与 MongoDB 7/8 SBE `winningPlan.queryPlan`）。 */
-const collectWinningPlanStages = (explain: z.infer<typeof ExplainStatsSchema>) =>
-  collectExplainStages(
-    explain.queryPlanner.winningPlan.queryPlan ?? explain.queryPlanner.winningPlan
-  );
-
-/** 兼容 MongoDB 6/7 `IXSCAN` 与 MongoDB 8.0 唯一索引单行快速路径 `EXPRESS_IXSCAN`。 */
-const isIndexScanStage = (
-  stage: { stage: string; indexName?: string },
-  indexName: string
-): boolean =>
-  (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') && stage.indexName === indexName;
 
 const S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION = {
   _id: 1,
@@ -101,22 +46,6 @@ const S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION = {
 } as const;
 
 const makeAliasKey = (seed: string) => seed.padEnd(64, '0').slice(0, 64);
-
-const getCurrentRuntimeMongoServerTime = async (): Promise<Date> => {
-  const boundModel = getDbRuntime().bindMongoModel<
-    S3DownloadAliasMongoDoc,
-    Model<S3DownloadAliasMongoDoc>
-  >(s3DownloadAliasMongoCollection);
-  const database = boundModel.db.db;
-  if (database === undefined) {
-    throw new Error('MongoDB is not connected');
-  }
-  const { localTime } = await database.command({ hello: 1 });
-  if (!(localTime instanceof Date)) {
-    throw new Error('MongoDB hello response does not contain localTime');
-  }
-  return localTime;
-};
 
 describe('S3DownloadAliasRepository Phase 1A dialect, hybrid mode & contract backend guards', () => {
   afterEach(async () => {
@@ -162,26 +91,12 @@ describe('S3DownloadAliasRepository Phase 1A dialect, hybrid mode & contract bac
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase DbSession', async () => {
-    const harness = await createMongoTestHarness({
-      collections: [s3DownloadAliasMongoCollection]
+    const harness = await createHybridOceanBaseMongoTestHarness({
+      collections: [s3DownloadAliasMongoCollection],
+      oceanBaseTransactionRunner: async ({ execute }) => execute({ fakeOceanBaseTx: true })
     });
 
     try {
-      await closeDbRuntime();
-      const mongoDeps = createMongoRuntimeDeps({
-        getMainClient: () => harness.client
-      });
-
-      configureDbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-        transactionRunner: async ({ execute }) => execute({ fakeOceanBaseTx: true }),
-        fallbackMongo: {
-          mainWriteUrl: 'mongodb://127.0.0.1:27017/hybrid-fallback',
-          ...mongoDeps
-        }
-      });
-
       const repo = injectRepo(S3DownloadAliasRepoToken);
       const now = new Date();
       const purgeAt = new Date(now.getTime() + 60 * 60 * 1000);
@@ -256,7 +171,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('normalizes IDs, dates, optional nulls, defaults timestamps to lastIssuedAt, and enforces server-clock active reads', async () => {
-        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const serverNow = await getCurrentMongoServerTime(s3DownloadAliasMongoCollection);
         const createTime = new Date('2026-11-30T08:00:00.123Z');
         const updateTime = new Date('2026-11-30T08:01:00.123Z');
         const lastIssuedAt = new Date('2026-11-30T08:02:00.123Z');
@@ -333,7 +248,8 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
         expect(missLookup.items).toEqual([]);
         expect(
           Math.abs(
-            missLookup.serverTime.getTime() - (await getCurrentRuntimeMongoServerTime()).getTime()
+            missLookup.serverTime.getTime() -
+              (await getCurrentMongoServerTime(s3DownloadAliasMongoCollection)).getTime()
           )
         ).toBeLessThan(10_000);
 
@@ -494,7 +410,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('preempts expired aliasKey rows via DB server clock $$NOW preserving _id, clearing stale metadata, preventing skewed-clock preemption, and guarding $literal strings', async () => {
-        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const serverNow = await getCurrentMongoServerTime(s3DownloadAliasMongoCollection);
         const expiredPurgeAt = new Date(serverNow.getTime() - 1_500);
         const activePurgeAt = new Date(serverNow.getTime() + 60 * 60 * 1000);
         const skewedHostNow = new Date(serverNow.getTime() + 2 * 60 * 1000);
@@ -912,7 +828,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('commits with ordered afterCommit hooks, handles expired preemption inside tx safely, and rolls back cleanly', async () => {
-        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const serverNow = await getCurrentMongoServerTime(s3DownloadAliasMongoCollection);
         const expiredPurgeAt = new Date(serverNow.getTime() - 1_500);
         const activePurgeAt = new Date(serverNow.getTime() + 60 * 60 * 1000);
 
@@ -1036,7 +952,7 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           return;
         }
 
-        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const serverNow = await getCurrentMongoServerTime(s3DownloadAliasMongoCollection);
         const expiredPurgeAt = new Date(serverNow.getTime() - 1_500);
         const activePurgeAt = new Date(serverNow.getTime() + 60 * 60 * 1000);
 
@@ -1196,7 +1112,7 @@ describe('S3DownloadAliasRepository MongoDB indexes & query plans', () => {
       ]);
 
       // 1. findByAliasId 真实查询形态（{ aliasId }）：命中 aliasId_1，无 SORT / COLLSCAN
-      const aliasIdExplain = ExplainStatsSchema.parse(
+      const aliasIdExplain = MongoExplainStatsSchema.parse(
         await collection
           .find(
             { aliasId: 'plan-alias-fresh' },
@@ -1205,10 +1121,10 @@ describe('S3DownloadAliasRepository MongoDB indexes & query plans', () => {
           .limit(1)
           .explain('executionStats')
       );
-      const aliasIdStages = collectWinningPlanStages(aliasIdExplain);
+      const aliasIdStages = collectMongoWinningPlanStages(aliasIdExplain);
       expect(aliasIdStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(aliasIdStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
-      expect(aliasIdStages.some((stage) => isIndexScanStage(stage, 'aliasId_1'))).toBe(true);
+      expect(aliasIdStages.some((stage) => isMongoIndexScanStage(stage, 'aliasId_1'))).toBe(true);
       expect(aliasIdExplain.executionStats.nReturned).toBe(1);
 
       // 2. findByAliasKeysWithServerTime 实际 aggregate $facet 管道命中 aliasKey_1，无 SORT / COLLSCAN
@@ -1247,18 +1163,20 @@ describe('S3DownloadAliasRepository MongoDB indexes & query plans', () => {
         isRecord(aggregateExplainRoot) && Array.isArray(aggregateExplainRoot.stages)
           ? aggregateExplainRoot.stages.find((stage) => isRecord(stage) && '$cursor' in stage)
           : undefined;
-      const aggregateCursorExplain = ExplainStatsSchema.parse(
+      const aggregateCursorExplain = MongoExplainStatsSchema.parse(
         isRecord(cursorStage) && '$cursor' in cursorStage
           ? cursorStage.$cursor
           : aggregateExplainRoot
       );
-      const aggregateStages = collectWinningPlanStages(aggregateCursorExplain);
+      const aggregateStages = collectMongoWinningPlanStages(aggregateCursorExplain);
       expect(aggregateStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(aggregateStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
-      expect(aggregateStages.some((stage) => isIndexScanStage(stage, 'aliasKey_1'))).toBe(true);
+      expect(aggregateStages.some((stage) => isMongoIndexScanStage(stage, 'aliasKey_1'))).toBe(
+        true
+      );
 
       // 3. deleteByObjects 真实查询形态（bucketName + objectKey $in）命中 bucketName_1_objectKey_1，无 SORT / COLLSCAN
-      const objectDeleteExplain = ExplainStatsSchema.parse(
+      const objectDeleteExplain = MongoExplainStatsSchema.parse(
         await collection
           .find(
             {
@@ -1269,16 +1187,16 @@ describe('S3DownloadAliasRepository MongoDB indexes & query plans', () => {
           )
           .explain('executionStats')
       );
-      const objectDeleteStages = collectWinningPlanStages(objectDeleteExplain);
+      const objectDeleteStages = collectMongoWinningPlanStages(objectDeleteExplain);
       expect(objectDeleteStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(objectDeleteStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(
-        objectDeleteStages.some((stage) => isIndexScanStage(stage, 'bucketName_1_objectKey_1'))
+        objectDeleteStages.some((stage) => isMongoIndexScanStage(stage, 'bucketName_1_objectKey_1'))
       ).toBe(true);
       expect(objectDeleteExplain.executionStats.nReturned).toBe(1);
 
       // 4. preemptExpiredRow 真实查询形态（aliasKey + $expr 服务端时钟 $$NOW）走索引，无 SORT / COLLSCAN
-      const preemptExplain = ExplainStatsSchema.parse(
+      const preemptExplain = MongoExplainStatsSchema.parse(
         await collection
           .find(
             {
@@ -1291,12 +1209,13 @@ describe('S3DownloadAliasRepository MongoDB indexes & query plans', () => {
           )
           .explain('executionStats')
       );
-      const preemptStages = collectWinningPlanStages(preemptExplain);
+      const preemptStages = collectMongoWinningPlanStages(preemptExplain);
       expect(preemptStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(preemptStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(
         preemptStages.some(
-          (stage) => isIndexScanStage(stage, 'aliasKey_1') || isIndexScanStage(stage, 'purgeAt_1')
+          (stage) =>
+            isMongoIndexScanStage(stage, 'aliasKey_1') || isMongoIndexScanStage(stage, 'purgeAt_1')
         )
       ).toBe(true);
       expect(preemptExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);

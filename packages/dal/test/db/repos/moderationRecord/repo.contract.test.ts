@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   ModerationActionEnum,
@@ -15,78 +14,27 @@ import {
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
+  MongoExplainStatsSchema,
+  collectMongoWinningPlanStages,
   createContractBackends,
+  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { ModerationRecordRepoToken } from '@fastgpt/dal/db/repos/moderationRecord/repo';
 import {
   DEFAULT_MODERATION_RECORD_PAGE_LIMIT,
-  MAX_MODERATION_RECORD_PAGE_LIMIT,
-  RequiredPersistedDateSchema
+  MAX_MODERATION_RECORD_PAGE_LIMIT
 } from '@fastgpt/dal/db/repos/moderationRecord/repo.type';
 import {
   ModerationRecordCollectionName,
   moderationRecordMongoCollection,
   type ModerationRecordMongoDoc
 } from '../../../../db/repos/moderationRecord/mongo/schema';
-
-const ExplainStatsSchema = z.object({
-  queryPlanner: z.object({
-    winningPlan: z.looseObject({
-      queryPlan: z.unknown().optional()
-    })
-  }),
-  executionStats: z.object({
-    nReturned: z.number(),
-    totalKeysExamined: z.number(),
-    totalDocsExamined: z.number()
-  })
-});
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const PLAN_CHILD_KEYS = [
-  'queryPlan',
-  'inputStage',
-  'inputStages',
-  'outerStage',
-  'innerStage',
-  'thenStage',
-  'elseStage',
-  'shards',
-  'winningPlan'
-];
-
-const collectExplainStages = (node: unknown): Array<{ stage: string; indexName?: string }> => {
-  if (Array.isArray(node)) {
-    return node.flatMap(collectExplainStages);
-  }
-  if (!isRecord(node)) {
-    return [];
-  }
-  const stages: Array<{ stage: string; indexName?: string }> = [];
-  if (typeof node.stage === 'string') {
-    const indexName = typeof node.indexName === 'string' ? node.indexName : undefined;
-    stages.push({ stage: node.stage, indexName });
-  }
-  for (const key of PLAN_CHILD_KEYS) {
-    if (key in node) {
-      stages.push(...collectExplainStages(node[key]));
-    }
-  }
-  return stages;
-};
-
-const collectWinningPlanStages = (explain: z.infer<typeof ExplainStatsSchema>) =>
-  collectExplainStages(
-    explain.queryPlanner.winningPlan.queryPlan ?? explain.queryPlanner.winningPlan
-  );
 
 describe('ModerationRecordRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
@@ -101,26 +49,6 @@ describe('ModerationRecordRepository Phase 1A dialect, schema purity & contract 
     const source = fs.readFileSync(repoTypePath, 'utf8');
 
     expect(source).not.toMatch(/\b(mongoose|mongodb|bson|kysely|mysql2)\b/i);
-  });
-
-  it('validates RequiredPersistedDateSchema strictly without coercing string/null/empty/NaN', () => {
-    const validDate = new Date('2026-11-30T10:00:00.000Z');
-    expect(RequiredPersistedDateSchema.parse(validDate)).toEqual(validDate);
-
-    for (const invalidValue of [
-      null,
-      undefined,
-      '',
-      '   ',
-      '2026-11-30T10:00:00.000Z',
-      Number.NaN,
-      new Date(Number.NaN),
-      'not-a-date',
-      0,
-      1700000000000
-    ]) {
-      expect(RequiredPersistedDateSchema.safeParse(invalidValue).success).toBe(false);
-    }
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
@@ -902,13 +830,13 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
           createTime: 1
         });
 
-        const explain = ExplainStatsSchema.parse(
+        const explain = MongoExplainStatsSchema.parse(
           await capturedQuery.clone().explain('executionStats')
         );
-        const stagesUsed = collectWinningPlanStages(explain);
+        const stagesUsed = collectMongoWinningPlanStages(explain);
         expect(stagesUsed.some((stage) => stage.stage === 'SORT')).toBe(false);
         expect(
-          stagesUsed.some((stage) => stage.stage === 'IXSCAN' && stage.indexName === expectedIndex),
+          stagesUsed.some((stage) => isMongoIndexScanStage(stage, expectedIndex)),
           `Expected IXSCAN with ${expectedIndex} for filter ${JSON.stringify(filter)}, got ${JSON.stringify(stagesUsed)}`
         ).toBe(true);
       }
@@ -950,28 +878,13 @@ describe('ModerationRecordRepository MongoDB indexes, query plans & OceanBase mi
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase transactions', async () => {
-    const harness = await createMongoTestHarness({
-      collections: [moderationRecordMongoCollection]
+    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
+    const harness = await createHybridOceanBaseMongoTestHarness({
+      collections: [moderationRecordMongoCollection],
+      oceanBaseTransactionRunner: obTxRunner
     });
 
     try {
-      await closeDbRuntime();
-
-      const mongoDeps = createMongoRuntimeDeps({
-        getMainClient: () => harness.client
-      });
-      const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-
-      configureDbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-        transactionRunner: obTxRunner,
-        fallbackMongo: {
-          mainWriteUrl: `mongodb://127.0.0.1:27017/${harness.client.connection.name}`,
-          ...mongoDeps
-        }
-      });
-
       const repo = injectRepo(ModerationRecordRepoToken);
 
       const committed = await runInTransaction(

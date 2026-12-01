@@ -15,6 +15,7 @@ import { Mongoose, type Model } from 'mongoose';
 import { createPool } from 'mysql2';
 import z from 'zod';
 import { DbConfigurationError } from './errors';
+import { readMongoServerTime } from './mongo/base';
 import type { MongoCollectionDefinition } from './mongo/collection';
 import { createMongoRuntimeDeps } from './mongo/runtime';
 import { createOceanBaseRuntimeDeps } from './oceanbase/runtime';
@@ -25,7 +26,7 @@ import {
   getDbRuntime,
   type DbRuntime
 } from './runtime';
-import type { DbDatasource, DbDialect, DbLogMode } from './types';
+import type { DbDatasource, DbDialect, DbLogMode, DbTransactionRunner } from './types';
 
 export type MongoTestHarness = {
   client: Mongoose;
@@ -281,13 +282,16 @@ export const createHybridOceanBaseMongoTestHarness = async ({
   logCollections = [],
   logMode = 'shared',
   uri,
-  oceanBaseMainWriteUrl = DEFAULT_HYBRID_OCEANBASE_MAIN_WRITE_URL
+  oceanBaseMainWriteUrl = DEFAULT_HYBRID_OCEANBASE_MAIN_WRITE_URL,
+  oceanBaseTransactionRunner
 }: {
   collections: readonly MongoCollectionDefinition<any>[];
   logCollections?: readonly MongoCollectionDefinition<any>[];
   logMode?: DbLogMode;
   uri?: string;
   oceanBaseMainWriteUrl?: string;
+  /** 可选 OceanBase 主方言事务执行器（用于在混合模式测试中注入伪 OceanBase `DbSession`，验证 Mongo-only 仓储在会话边界拒绝跨方言事务）。 */
+  oceanBaseTransactionRunner?: DbTransactionRunner;
 }): Promise<MongoTestHarness> =>
   createMongoBackedTestHarness({
     collections,
@@ -298,6 +302,9 @@ export const createHybridOceanBaseMongoTestHarness = async ({
       const primaryRuntime = configureDbRuntime({
         dialect: 'oceanbase',
         mainWriteUrl: oceanBaseMainWriteUrl,
+        ...(oceanBaseTransactionRunner !== undefined
+          ? { transactionRunner: oceanBaseTransactionRunner }
+          : {}),
         fallbackMongo: {
           mainWriteUrl: baseUri,
           ...(hasSeparateLog ? { logWriteUrl: baseUri } : {}),
@@ -671,6 +678,22 @@ export const collectMongoWinningPlanStages = (explain: MongoExplainStats): Mongo
   collectMongoExplainStages(
     explain.queryPlanner.winningPlan.queryPlan ?? explain.queryPlanner.winningPlan
   );
+
+/** 兼容 MongoDB 6/7 `IXSCAN` 与 MongoDB 8.0 唯一索引单行快速路径 `EXPRESS_IXSCAN`。 */
+export const isMongoIndexScanStage = (stage: MongoExplainStage, indexName: string): boolean =>
+  (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') && stage.indexName === indexName;
+
+/** 读取指定 Mongoose 连接所在 MongoDB 服务端当前时钟（`hello: 1` -> `localTime`）。 */
+export const getMongoServerTime = async (client: Mongoose): Promise<Date> =>
+  readMongoServerTime(client.connection);
+
+/** 读取当前已配置 `DbRuntime` 绑定集合所在 MongoDB 服务端当前时钟（兼容纯 Mongo 与混合模式）。 */
+export const getCurrentMongoServerTime = async (
+  collection: MongoCollectionDefinition<any>
+): Promise<Date> => {
+  const boundModel = getDbRuntime('mongo').bindMongoModel<any, Model<any>>(collection);
+  return readMongoServerTime(boundModel.db);
+};
 
 // ============================================================================
 // 共享测试态 MongoDB 索引就绪屏障（供根 test/setup.ts、Pro 与集成测试统一复用）

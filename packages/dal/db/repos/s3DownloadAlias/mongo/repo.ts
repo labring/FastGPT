@@ -1,12 +1,12 @@
 import type { ClientSession } from 'mongoose';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
-import { MongoRepositoryBase } from '../../../mongo/base';
+import { extractMongoProjectedNow, MongoRepositoryBase } from '../../../mongo/base';
+import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateS3DownloadAliasWriteSchema,
-  RequiredS3DownloadAliasDateSchema,
   S3DownloadAliasDomainReadSchema,
   TouchS3DownloadAliasLeaseSchema,
   type CreateS3DownloadAliasWriteInput,
@@ -64,19 +64,6 @@ const EXPIRED_PURGE_AT_EXPR = {
     $and: [{ $eq: [{ $type: '$purgeAt' }, 'date'] }, { $lte: ['$purgeAt', '$$NOW'] }]
   }
 } as const;
-
-const extractDbNow = (doc: unknown): Date => {
-  if (
-    doc !== null &&
-    doc !== undefined &&
-    typeof doc === 'object' &&
-    '__dbNow' in doc &&
-    doc.__dbNow instanceof Date
-  ) {
-    return doc.__dbNow;
-  }
-  throw new Error('MongoDB projection did not return server $$NOW');
-};
 
 const toPlainDoc = (doc: unknown): unknown => {
   if (
@@ -183,20 +170,6 @@ export class MongoS3DownloadAliasRepository
     });
   }
 
-  private async getServerTime(): Promise<Date> {
-    const database = this.model.db.db;
-    if (database === undefined) {
-      throw new Error('MongoDB is not connected');
-    }
-
-    const { localTime } = await database.command({ hello: 1 });
-    if (!(localTime instanceof Date)) {
-      throw new Error('MongoDB hello response does not contain localTime');
-    }
-
-    return localTime;
-  }
-
   async findByAliasId({
     aliasId,
     tx
@@ -209,7 +182,7 @@ export class MongoS3DownloadAliasRepository
       .findOne({ aliasId }, S3_DOWNLOAD_ALIAS_PROJECTION_WITH_NOW, this.txOpts(tx))
       .lean();
     const parsed = this.parseNullable(doc);
-    if (parsed !== null && parsed.purgeAt <= extractDbNow(doc)) {
+    if (parsed !== null && parsed.purgeAt <= extractMongoProjectedNow(doc)) {
       return null;
     }
     return parsed;
@@ -533,7 +506,7 @@ export class MongoS3DownloadAliasRepository
     disabledAt: Date;
     tx?: DbSession;
   }): Promise<boolean> {
-    const parsedDisabledAt = RequiredS3DownloadAliasDateSchema.parse(disabledAt);
+    const parsedDisabledAt = PersistedDateSchema.parse(disabledAt);
     const res = await this.model.updateOne(
       { aliasId },
       {

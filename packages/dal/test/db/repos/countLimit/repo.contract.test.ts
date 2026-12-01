@@ -1,4 +1,4 @@
-import { Types, type Model, type Mongoose } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -8,13 +8,16 @@ import {
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
+  MongoExplainStatsSchema,
   collectMongoWinningPlanStages,
   createContractBackends,
+  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
-  MongoExplainStatsSchema,
+  getCurrentMongoServerTime,
+  getMongoServerTime,
+  isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -31,33 +34,6 @@ import {
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const getMongoServerTime = async (client: Mongoose): Promise<Date> => {
-  const database = client.connection.db;
-  if (database === undefined) {
-    throw new Error('MongoDB is not connected');
-  }
-  const { localTime } = await database.command({ hello: 1 });
-  if (!(localTime instanceof Date)) {
-    throw new Error('MongoDB hello response does not contain localTime');
-  }
-  return localTime;
-};
-
-const getCurrentRuntimeMongoServerTime = async (): Promise<Date> => {
-  const boundModel = getDbRuntime().bindMongoModel<CountLimitMongoDoc, Model<CountLimitMongoDoc>>(
-    countLimitMongoCollection
-  );
-  const database = boundModel.db.db;
-  if (database === undefined) {
-    throw new Error('MongoDB is not connected');
-  }
-  const { localTime } = await database.command({ hello: 1 });
-  if (!(localTime instanceof Date)) {
-    throw new Error('MongoDB hello response does not contain localTime');
-  }
-  return localTime;
-};
 
 /**
  * 构造相对真实墙钟未来 1 小时的基准时间，仅用于大批量 `deleteExpiredBefore({ before })` 分批测试，
@@ -136,7 +112,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('handles CRUD lookups, ID normalization, server-clock ttlMs filtering, legacy whitespace key read/delete, and strict write validation', async () => {
-        const serverBefore = await getCurrentRuntimeMongoServerTime();
+        const serverBefore = await getCurrentMongoServerTime(countLimitMongoCollection);
         const idA = createEntityId();
         const idB = createEntityId();
 
@@ -150,7 +126,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             ttlMs: COUNT_LIMIT_TTL_MS
           }
         });
-        const serverAfter = await getCurrentRuntimeMongoServerTime();
+        const serverAfter = await getCurrentMongoServerTime(countLimitMongoCollection);
         expect(createdA).not.toBeNull();
         expect(createdA?._id).toBe(idA);
         expect(createdA?.type).toBe('notice:30PercentPoints');
@@ -334,7 +310,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('fails fast on corrupted single rows and warns & skips corrupted rows in findByKey', async () => {
-        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const serverNow = await getCurrentMongoServerTime(countLimitMongoCollection);
         const shortTtlMs = 60_000;
 
         const valid = await repo.tryIncrement({
@@ -715,7 +691,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
           CountLimitMongoDoc,
           Model<CountLimitMongoDoc>
         >(countLimitMongoCollection);
-        const serverNowBefore = await getCurrentRuntimeMongoServerTime();
+        const serverNowBefore = await getCurrentMongoServerTime(countLimitMongoCollection);
         await boundModel.updateOne(
           { _id: new Types.ObjectId(originalId) },
           { $set: { createTime: new Date(serverNowBefore.getTime() - windowTtlMs + 10 * 60_000) } }
@@ -733,7 +709,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         ).toBeNull();
 
         // 超过 MongoDB 服务端窗口（createTime = serverNow - ttlMs - 1_000）：原地重置为 delta=2、刷新 createTime 为 $$NOW 且保留原 _id
-        const serverNowReset = await getCurrentRuntimeMongoServerTime();
+        const serverNowReset = await getCurrentMongoServerTime(countLimitMongoCollection);
         await boundModel.updateOne(
           { _id: new Types.ObjectId(originalId) },
           { $set: { createTime: new Date(serverNowReset.getTime() - windowTtlMs - 1_000) } }
@@ -748,7 +724,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             ttlMs: windowTtlMs
           }
         });
-        const serverNowAfter = await getCurrentRuntimeMongoServerTime();
+        const serverNowAfter = await getCurrentMongoServerTime(countLimitMongoCollection);
         expect(resetResult?._id).toBe(originalId);
         expect(resetResult?.count).toBe(2);
         expect(resetResult!.createTime.getTime()).toBeGreaterThanOrEqual(
@@ -787,7 +763,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         ).toBe(3);
 
         // 2. 已过期且原 count >= maxCount 的槽位 6 路并发竞争：恰好 3 路成功且全员保留原 _id
-        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const serverNow = await getCurrentMongoServerTime(countLimitMongoCollection);
         const staleId = createEntityId();
         await ctx.insertRawRow({
           table: CountLimitCollectionName,
@@ -814,7 +790,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
             })
           )
         );
-        const serverAfter = await getCurrentRuntimeMongoServerTime();
+        const serverAfter = await getCurrentMongoServerTime(countLimitMongoCollection);
         const expiredWinners = expiredSlotResults.filter((item) => item !== null);
         expect(expiredWinners).toHaveLength(3);
         expect(expiredSlotResults.filter((item) => item === null)).toHaveLength(3);
@@ -947,7 +923,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         expect(followUpEvents).toEqual(['followup:1']);
 
         // 3. 事务异常回滚：同时回滚新建记录、活跃递增与过期重置，且不触发 afterCommit
-        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const serverNow = await getCurrentMongoServerTime(countLimitMongoCollection);
         const staleTargetId = createEntityId();
         const staleStart = new Date(serverNow.getTime() - shortTtlMs - 5_000);
         await ctx.insertRawRow({
@@ -1097,7 +1073,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
       });
 
       it('retries ordinary non-transactional ClientSessions accurately under mid-flight first-write race', async () => {
-        const serverNow = await getCurrentRuntimeMongoServerTime();
+        const serverNow = await getCurrentMongoServerTime(countLimitMongoCollection);
         const shortTtlMs = 60_000;
 
         const boundModel = getDbRuntime().bindMongoModel<
@@ -1257,11 +1233,7 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
       expect(lookupStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(lookupStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(
-        lookupStages.some(
-          (stage) =>
-            (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') &&
-            stage.indexName === 'type_1_key_1'
-        ),
+        lookupStages.some((stage) => isMongoIndexScanStage(stage, 'type_1_key_1')),
         `Unexpected winningPlan: ${JSON.stringify(lookupExplain.queryPlanner.winningPlan)}`
       ).toBe(true);
       expect(lookupExplain.executionStats.nReturned).toBe(1);
@@ -1296,11 +1268,7 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
       expect(atomicUpdateStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(atomicUpdateStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(
-        atomicUpdateStages.some(
-          (stage) =>
-            (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') &&
-            stage.indexName === 'type_1_key_1'
-        ),
+        atomicUpdateStages.some((stage) => isMongoIndexScanStage(stage, 'type_1_key_1')),
         `Unexpected atomicUpdate winningPlan: ${JSON.stringify(atomicUpdateExplain.queryPlanner.winningPlan)}`
       ).toBe(true);
       expect(atomicUpdateExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
@@ -1316,11 +1284,9 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
       );
       const cleanupStages = collectMongoWinningPlanStages(cleanupExplain);
       expect(cleanupStages.some((stage) => stage.stage === 'SORT')).toBe(false);
-      expect(
-        cleanupStages.some(
-          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'createTime_1'
-        )
-      ).toBe(true);
+      expect(cleanupStages.some((stage) => isMongoIndexScanStage(stage, 'createTime_1'))).toBe(
+        true
+      );
 
       // 3. 边界与有界默认分批清理（忽略非正/非整数 limit，缺省分批 500 -> 2 -> 0）
       expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 0 })).toBe(0);
@@ -1405,21 +1371,11 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
   });
 
   it('routes CountLimitRepoToken through companion fallbackMongo in hybrid mode and rejects oceanbase tx', async () => {
-    const harness = await createMongoTestHarness({ collections: [countLimitMongoCollection] });
+    const harness = await createHybridOceanBaseMongoTestHarness({
+      collections: [countLimitMongoCollection],
+      oceanBaseTransactionRunner: async ({ execute }) => execute({ mockOceanBaseTx: true })
+    });
     try {
-      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => harness.client });
-      await closeDbRuntime();
-
-      configureDbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-        transactionRunner: async ({ execute }) => execute({ mockOceanBaseTx: true }),
-        fallbackMongo: {
-          mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt',
-          ...mongoDeps
-        }
-      });
-
       const repo = injectRepo(CountLimitRepoToken);
 
       const incremented = await runInTransaction(

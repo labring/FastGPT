@@ -1,17 +1,8 @@
 import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
-
-/**
- * 持久化必填日期校验 Schema：仅接受有效 BSON/JS `Date` 实例，
- * 拒绝字符串日期、`null`、`''` 与 `NaN`，保证读路径、内联 `purgeAt` 筛选与过期抢占口径一致。
- */
-export const RequiredS3DownloadAliasDateSchema = z
-  .date()
-  .refine((date) => !Number.isNaN(date.getTime()), {
-    message: 'Invalid date'
-  });
 
 export const S3DownloadAliasDomainReadSchema = z.object({
   _id: EntityIdSchema,
@@ -21,11 +12,11 @@ export const S3DownloadAliasDomainReadSchema = z.object({
   objectKey: z.string().min(1),
   filename: optionalNullToUndefined(z.string().min(1)),
   responseContentType: optionalNullToUndefined(z.string().min(1)),
-  createTime: RequiredS3DownloadAliasDateSchema,
-  updateTime: RequiredS3DownloadAliasDateSchema,
-  lastIssuedAt: RequiredS3DownloadAliasDateSchema,
-  purgeAt: RequiredS3DownloadAliasDateSchema,
-  disabledAt: optionalNullToUndefined(RequiredS3DownloadAliasDateSchema)
+  createTime: PersistedDateSchema,
+  updateTime: PersistedDateSchema,
+  lastIssuedAt: PersistedDateSchema,
+  purgeAt: PersistedDateSchema,
+  disabledAt: optionalNullToUndefined(PersistedDateSchema)
 });
 export type S3DownloadAliasDomainDTO = z.infer<typeof S3DownloadAliasDomainReadSchema>;
 
@@ -37,19 +28,19 @@ export const CreateS3DownloadAliasWriteSchema = z.object({
   filename: z.string().min(1).optional(),
   responseContentType: z.string().min(1).optional(),
   /** 省略时默认对齐 `lastIssuedAt`，不额外查询数据库时间。 */
-  createTime: RequiredS3DownloadAliasDateSchema.optional(),
+  createTime: PersistedDateSchema.optional(),
   /** 省略时默认对齐 `lastIssuedAt`，不额外查询数据库时间。 */
-  updateTime: RequiredS3DownloadAliasDateSchema.optional(),
-  lastIssuedAt: RequiredS3DownloadAliasDateSchema,
-  purgeAt: RequiredS3DownloadAliasDateSchema,
-  disabledAt: RequiredS3DownloadAliasDateSchema.optional()
+  updateTime: PersistedDateSchema.optional(),
+  lastIssuedAt: PersistedDateSchema,
+  purgeAt: PersistedDateSchema,
+  disabledAt: PersistedDateSchema.optional()
 });
 export type CreateS3DownloadAliasWriteInput = z.input<typeof CreateS3DownloadAliasWriteSchema>;
 
 export const TouchS3DownloadAliasLeaseSchema = z.object({
   aliasId: z.string().min(1),
-  purgeAt: RequiredS3DownloadAliasDateSchema,
-  lastIssuedAt: RequiredS3DownloadAliasDateSchema
+  purgeAt: PersistedDateSchema,
+  lastIssuedAt: PersistedDateSchema
 });
 export type TouchS3DownloadAliasLeaseInput = z.input<typeof TouchS3DownloadAliasLeaseSchema>;
 

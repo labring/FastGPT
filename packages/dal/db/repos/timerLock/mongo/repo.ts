@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import z from 'zod';
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import {
@@ -7,7 +6,8 @@ import {
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '../../../errors';
-import { MongoRepositoryBase } from '../../../mongo/base';
+import { isMongoUniqueConflictOnFields, MongoRepositoryBase } from '../../../mongo/base';
+import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -29,48 +29,9 @@ const TIMER_LOCK_PROJECTION = {
   ownerToken: 1
 } as const;
 
-const hasKeyPatternField = ({
-  error,
-  field,
-  depth = 0
-}: {
-  error: unknown;
-  field: string;
-  depth?: number;
-}): boolean | undefined => {
-  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
-    return undefined;
-  }
-
-  if ('keyPattern' in error && typeof error.keyPattern === 'object' && error.keyPattern !== null) {
-    return Object.hasOwn(error.keyPattern, field);
-  }
-
-  if (
-    'errorResponse' in error &&
-    typeof error.errorResponse === 'object' &&
-    error.errorResponse !== null
-  ) {
-    const nested = hasKeyPatternField({
-      error: error.errorResponse,
-      field,
-      depth: depth + 1
-    });
-    if (nested !== undefined) {
-      return nested;
-    }
-  }
-
-  if ('cause' in error && error.cause !== undefined && error.cause !== error) {
-    return hasKeyPatternField({ error: error.cause, field, depth: depth + 1 });
-  }
-
-  return undefined;
-};
-
 /** 区分业务唯一键 `timerId_1` 竞争与主键 `_id_` 冲突，避免将重复 `_id` 误吞为锁被占用。 */
 const isTimerIdDuplicateConflict = (error: unknown): boolean =>
-  isDbUniqueConflictError(error) && hasKeyPatternField({ error, field: 'timerId' }) !== false;
+  isMongoUniqueConflictOnFields({ error, fields: ['timerId'] });
 
 /** TimerLock 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoTimerLockRepository
@@ -83,20 +44,6 @@ export class MongoTimerLockRepository
       readSchema: TimerLockDomainReadSchema,
       runtime
     });
-  }
-
-  private async getServerTime(): Promise<Date> {
-    const database = this.model.db.db;
-    if (database === undefined) {
-      throw new Error('MongoDB is not connected');
-    }
-
-    const { localTime } = await database.command({ hello: 1 });
-    if (!(localTime instanceof Date)) {
-      throw new Error('MongoDB hello response does not contain localTime');
-    }
-
-    return localTime;
   }
 
   async findById({ id, tx }: { id: string; tx?: DbSession }): Promise<TimerLockDomainDTO | null> {
@@ -292,7 +239,8 @@ export class MongoTimerLockRepository
       return 0;
     }
 
-    const cutoff = before !== undefined ? z.date().parse(before) : await this.getServerTime();
+    const cutoff =
+      before !== undefined ? PersistedDateSchema.parse(before) : await this.getServerTime();
     const txOpts = this.txOpts(tx);
     // 沿 expiredTime_1 索引有序投影 _id，避免全表扫描与内存 SORT。
     const expiredDocs = await this.model

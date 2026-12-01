@@ -3,6 +3,13 @@ import { DbRecordCorruptedError } from './errors';
 import { getDbLogger } from './runtime';
 import type { DbLogger } from './types';
 
+/**
+ * 数据库持久化日期严格校验 Schema：仅接受有效 JS `Date` 实例（MongoDB BSON Date / OceanBase DATETIME），
+ * 显式拒绝字符串日期、`null`、`undefined`、`number`、`boolean` 与 `Invalid Date`（`NaN`），
+ * 避免 `z.coerce.date()` 将 `null`/`0`/`false` 静默转为 1970-01-01 或掩盖破坏 Mongo TTL 索引的字符串脏行。
+ */
+export const PersistedDateSchema = z.date();
+
 const extractRecordId = (rawRow: unknown): string => {
   if (rawRow !== null && rawRow !== undefined && typeof rawRow === 'object') {
     const record = rawRow as Record<string, unknown>;

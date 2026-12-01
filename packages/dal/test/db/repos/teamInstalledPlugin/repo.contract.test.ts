@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   TeamPluginInstallSourceEnum,
@@ -17,11 +16,14 @@ import {
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
+  MongoExplainStatsSchema,
+  collectMongoWinningPlanStages,
   createContractBackends,
+  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -32,60 +34,6 @@ import {
   teamInstalledPluginMongoCollection,
   type TeamInstalledPluginMongoDoc
 } from '../../../../db/repos/teamInstalledPlugin/mongo/schema';
-
-const ExplainStatsSchema = z.object({
-  queryPlanner: z.object({
-    winningPlan: z.looseObject({
-      queryPlan: z.unknown().optional()
-    })
-  }),
-  executionStats: z.object({
-    nReturned: z.number(),
-    totalKeysExamined: z.number(),
-    totalDocsExamined: z.number()
-  })
-});
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const PLAN_CHILD_KEYS = [
-  'queryPlan',
-  'inputStage',
-  'inputStages',
-  'outerStage',
-  'innerStage',
-  'thenStage',
-  'elseStage',
-  'shards',
-  'winningPlan'
-];
-
-const collectExplainStages = (node: unknown): Array<{ stage: string; indexName?: string }> => {
-  if (Array.isArray(node)) {
-    return node.flatMap(collectExplainStages);
-  }
-  if (!isRecord(node)) {
-    return [];
-  }
-  const stages: Array<{ stage: string; indexName?: string }> = [];
-  if (typeof node.stage === 'string') {
-    const indexName = typeof node.indexName === 'string' ? node.indexName : undefined;
-    stages.push({ stage: node.stage, indexName });
-  }
-  for (const key of PLAN_CHILD_KEYS) {
-    if (key in node) {
-      stages.push(...collectExplainStages(node[key]));
-    }
-  }
-  return stages;
-};
-
-/** 从获胜逻辑计划提取 stage 节点（兼容经典引擎 `winningPlan` 与 MongoDB 7/8 SBE `winningPlan.queryPlan`）。 */
-const collectWinningPlanStages = (explain: z.infer<typeof ExplainStatsSchema>) =>
-  collectExplainStages(
-    explain.queryPlanner.winningPlan.queryPlan ?? explain.queryPlanner.winningPlan
-  );
 
 describe('TeamInstalledPluginRepository Phase 1A dialect, schema purity & contract guards', () => {
   afterEach(async () => {
@@ -1054,7 +1002,7 @@ describe('TeamInstalledPluginRepository MongoDB indexes, query plans & OceanBase
         status: 1,
         installed: 1
       });
-      const findOneExplain = ExplainStatsSchema.parse(
+      const findOneExplain = MongoExplainStatsSchema.parse(
         await findOneQuery!.clone().explain('executionStats')
       );
 
@@ -1078,7 +1026,7 @@ describe('TeamInstalledPluginRepository MongoDB indexes, query plans & OceanBase
         status: 1,
         installed: 1
       });
-      const listAllExplain = ExplainStatsSchema.parse(
+      const listAllExplain = MongoExplainStatsSchema.parse(
         await listAllQuery!.clone().explain('executionStats')
       );
 
@@ -1088,11 +1036,11 @@ describe('TeamInstalledPluginRepository MongoDB indexes, query plans & OceanBase
       ] as const;
 
       for (const { explain, expectedIndex } of expectedPlans) {
-        const stages = collectWinningPlanStages(explain);
+        const stages = collectMongoWinningPlanStages(explain);
         expect(stages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
         expect(stages.some((stage) => stage.stage === 'SORT')).toBe(false);
         expect(
-          stages.some((stage) => stage.stage === 'IXSCAN' && stage.indexName === expectedIndex),
+          stages.some((stage) => isMongoIndexScanStage(stage, expectedIndex)),
           `Expected IXSCAN with ${expectedIndex}, got ${JSON.stringify(stages)}`
         ).toBe(true);
       }
@@ -1102,28 +1050,13 @@ describe('TeamInstalledPluginRepository MongoDB indexes, query plans & OceanBase
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase transactions', async () => {
-    const harness = await createMongoTestHarness({
-      collections: [teamInstalledPluginMongoCollection]
+    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
+    const harness = await createHybridOceanBaseMongoTestHarness({
+      collections: [teamInstalledPluginMongoCollection],
+      oceanBaseTransactionRunner: obTxRunner
     });
 
     try {
-      const mongoDeps = createMongoRuntimeDeps({
-        getMainClient: () => harness.client
-      });
-      const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
-
-      // 释放 harness 预注册的纯 Mongo Runtime（保持底层连接存活），再以伴生 fallbackMongo 挂载至 OceanBase 混合模式
-      await closeDbRuntime();
-      configureDbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-        transactionRunner: obTxRunner,
-        fallbackMongo: {
-          mainWriteUrl: `mongodb://127.0.0.1:27017/${harness.client.connection.name || 'fg_hybrid_fallback'}`,
-          ...mongoDeps
-        }
-      });
-
       const repo = injectRepo(TeamInstalledPluginRepoToken);
       const teamId = createEntityId();
 

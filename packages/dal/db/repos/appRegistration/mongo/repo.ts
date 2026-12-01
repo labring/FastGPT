@@ -1,4 +1,5 @@
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -109,20 +110,27 @@ export class MongoAppRegistrationRepository
     const id = parsed._id ?? createEntityId();
     const createdAt = parsed.createdAt ?? new Date();
 
-    const [created] = await this.model.create(
-      [
-        {
-          _id: this.oid(id),
-          teamId: this.oid(parsed.teamId),
-          tmbId: this.oid(parsed.tmbId),
-          appId: this.oid(parsed.appId),
-          createdAt
-        }
-      ],
-      this.txOpts(tx)
-    );
+    try {
+      const [created] = await this.model.create(
+        [
+          {
+            _id: this.oid(id),
+            teamId: this.oid(parsed.teamId),
+            tmbId: this.oid(parsed.tmbId),
+            appId: this.oid(parsed.appId),
+            createdAt
+          }
+        ],
+        this.txOpts(tx)
+      );
 
-    return this.parseRow(created.toObject());
+      return this.parseRow(created.toObject());
+    } catch (error) {
+      if (isDbUniqueConflictError(error)) {
+        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
+      }
+      throw error;
+    }
   }
 
   async deleteByApp({

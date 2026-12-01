@@ -1,20 +1,12 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
+import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 /** 计数限制窗口 TTL（30 天，单位：毫秒）。 */
 export const COUNT_LIMIT_TTL_MS = 60 * 60 * 24 * 30 * 1000;
 /** 单次分批清理过期计数限制记录的默认上限，防止缺省调用触发全表无界删除。 */
 export const DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT = 500;
-
-/**
- * 持久化必填日期校验 Schema：
- * 仅接受有效 BSON/JS `Date` 实例（与存量 Mongoose `Date` 定义及 30 天 TTL 索引一致），
- * 明确拒绝字符串日期、`null`、`undefined`、`NaN` 等异常表示。
- */
-export const RequiredPersistedDateSchema = z
-  .date()
-  .refine((date) => !Number.isNaN(date.getTime()), { message: 'Invalid date' });
 
 /** 写路径非空白字符串校验（仅约束新写入，保留原始字符不做隐式 trim）。 */
 const NonBlankStringSchema = z
@@ -27,7 +19,7 @@ export const CountLimitDomainReadSchema = z.object({
   type: z.string().min(1),
   key: z.string().min(1),
   count: z.number().finite(),
-  createTime: RequiredPersistedDateSchema
+  createTime: PersistedDateSchema
 });
 export type CountLimitDomainDTO = z.infer<typeof CountLimitDomainReadSchema>;
 
