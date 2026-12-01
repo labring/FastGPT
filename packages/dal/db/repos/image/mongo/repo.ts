@@ -95,6 +95,7 @@ export class MongoImageRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<ImageDomainDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
     if (!isValidEntityId(id)) {
       return null;
     }
@@ -109,7 +110,7 @@ export class MongoImageRepository
           ...(teamId !== undefined ? { teamId: this.oid(teamId) } : {})
         },
         IMAGE_DOMAIN_PROJECTION,
-        this.readOpts({ tx, useReadReplica })
+        readOpts
       )
       .lean();
 
@@ -123,6 +124,7 @@ export class MongoImageRepository
     data: CreateImageWriteInput;
     tx?: DbSession;
   }): Promise<ImageDomainDTO> {
+    const txOpts = this.txOpts(tx);
     const parsed = CreateImageWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const createTime = parsed.createTime ?? new Date();
@@ -141,7 +143,7 @@ export class MongoImageRepository
           }
         ],
         {
-          ...this.txOpts(tx),
+          ...txOpts,
           ordered: true
         }
       );
@@ -156,11 +158,12 @@ export class MongoImageRepository
   }
 
   async deleteById({ id, tx }: { id: string; tx?: DbSession }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     if (!isValidEntityId(id)) {
       return 0;
     }
 
-    const res = await this.model.deleteOne({ _id: this.oid(id) }, this.txOpts(tx));
+    const res = await this.model.deleteOne({ _id: this.oid(id) }, txOpts);
     return res.deletedCount ?? 0;
   }
 
@@ -173,6 +176,7 @@ export class MongoImageRepository
     relatedIds: readonly string[];
     tx?: DbSession;
   }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     if (!isValidEntityId(teamId)) {
       return 0;
     }
@@ -187,17 +191,18 @@ export class MongoImageRepository
         teamId: this.oid(teamId),
         'metadata.relatedId': { $in: uniqueRelatedIds }
       },
-      this.txOpts(tx)
+      txOpts
     );
     return res.deletedCount ?? 0;
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     if (!isValidEntityId(teamId)) {
       return 0;
     }
 
-    const res = await this.model.deleteMany({ teamId: this.oid(teamId) }, this.txOpts(tx));
+    const res = await this.model.deleteMany({ teamId: this.oid(teamId) }, txOpts);
     return res.deletedCount ?? 0;
   }
 }

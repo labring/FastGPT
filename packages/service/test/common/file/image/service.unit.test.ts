@@ -89,8 +89,13 @@ describe('ImageService (DI unit tests)', () => {
     const teamId = createEntityId();
     const sourceId = createEntityId();
 
-    expect(await service.copyImage({ id: 'bad-id', teamId, tx })).toBeNull();
+    expect(await service.copyImage({ id: 'bad-id', teamId })).toBeNull();
     expect(mocks.findById).not.toHaveBeenCalled();
+
+    // 传入 tx 时透传至仓储执行方言与数据源一致校验，再由仓储对非法 ID 返回 null
+    expect(await service.copyImage({ id: 'bad-id', teamId, tx })).toBeNull();
+    expect(mocks.findById).toHaveBeenCalledWith({ id: 'bad-id', teamId, tx });
+    mocks.findById.mockClear();
 
     mocks.findById.mockResolvedValueOnce(null);
     expect(await service.copyImage({ id: sourceId, teamId, tx })).toBeNull();
@@ -129,8 +134,12 @@ describe('ImageService (DI unit tests)', () => {
     expect(await service.deleteImageById({ id, tx })).toBe(1);
     expect(mocks.deleteById).toHaveBeenCalledWith({ id, tx });
 
-    expect(await service.deleteImagesByRelatedIds({ teamId, relatedIds: [], tx })).toBe(0);
+    expect(await service.deleteImagesByRelatedIds({ teamId, relatedIds: [] })).toBe(0);
     expect(mocks.deleteByRelatedIds).not.toHaveBeenCalled();
+
+    expect(await service.deleteImagesByRelatedIds({ teamId, relatedIds: [], tx })).toBe(0);
+    expect(mocks.deleteByRelatedIds).toHaveBeenCalledWith({ teamId, relatedIds: [], tx });
+    mocks.deleteByRelatedIds.mockClear();
 
     mocks.deleteByRelatedIds.mockResolvedValueOnce(3);
     expect(await service.deleteImagesByRelatedIds({ teamId, relatedIds: ['r1', 'r2'], tx })).toBe(

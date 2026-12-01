@@ -71,7 +71,7 @@ export class ImageService {
     teamId: string;
     tx?: DbSession;
   }): Promise<{ id: string; mime?: string } | null> {
-    if (!isValidEntityId(id)) {
+    if (!isValidEntityId(id) && tx === undefined) {
       return null;
     }
 
@@ -114,7 +114,7 @@ export class ImageService {
     relatedIds: readonly string[];
     tx?: DbSession;
   }): Promise<number> {
-    if (relatedIds.length === 0) {
+    if (relatedIds.length === 0 && tx === undefined) {
       return 0;
     }
 

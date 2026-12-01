@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Mongoose, Schema, Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -15,6 +17,7 @@ import {
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -28,6 +31,18 @@ import {
 describe('ImageRepository Phase 1A dialect & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
+  });
+
+  it('keeps repo.type.ts 100% database-driver independent', () => {
+    const repoTypePath = path.resolve(
+      import.meta.dirname,
+      '../../../../db/repos/image/repo.type.ts'
+    );
+    const source = fs.readFileSync(repoTypePath, 'utf8');
+
+    expect(source).not.toMatch(
+      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
+    );
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
@@ -575,32 +590,28 @@ describe('ImageRepository legacy upgrade, index zero-drift, query explain & hybr
       expect(teamQuery).toBeDefined();
 
       const relatedExplain = MongoExplainStatsSchema.parse(
-        await model.find(relatedQuery!.getFilter(), { _id: 1 }).explain('executionStats')
+        await relatedQuery!.clone().explain('executionStats')
       );
       const relatedStages = collectMongoWinningPlanStages(relatedExplain);
       expect(relatedStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(
-        relatedStages.some(
-          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'teamId_1_metadata.relatedId_1'
-        )
+        relatedStages.some((stage) => isMongoIndexScanStage(stage, 'teamId_1_metadata.relatedId_1'))
       ).toBe(true);
 
       const teamExplain = MongoExplainStatsSchema.parse(
-        await model.find(teamQuery!.getFilter(), { _id: 1 }).explain('executionStats')
+        await teamQuery!.clone().explain('executionStats')
       );
       const teamStages = collectMongoWinningPlanStages(teamExplain);
       expect(teamStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(
-        teamStages.some(
-          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'teamId_1_metadata.relatedId_1'
-        )
+        teamStages.some((stage) => isMongoIndexScanStage(stage, 'teamId_1_metadata.relatedId_1'))
       ).toBe(true);
     } finally {
       await harness.close();
     }
   });
 
-  it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase transactions', async () => {
+  it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase or log-datasource transactions', async () => {
     const harness = await createHybridOceanBaseMongoTestHarness({
       collections: [imageMongoCollection]
     });
@@ -635,13 +646,16 @@ describe('ImageRepository legacy upgrade, index zero-drift, query explain & hybr
       ).rejects.toThrow('rollback hybrid mongo tx');
       expect((await repo.findById({ id: committed._id }))?._id).toBe(committed._id);
 
-      // 传入 oceanbase DbSession 必须 fail-closed 抛 DbConfigurationError
+      // 传入 oceanbase 或 log 数据源 DbSession（含非法 ID / 空数组分支）必须 fail-closed 抛 DbConfigurationError
       const { session: obSession } = createManagedDbSession({
         dialect: 'oceanbase',
         datasource: 'main',
         nativeTx: {}
       });
       await expect(repo.findById({ id: committed._id, tx: obSession })).rejects.toThrow(
+        /DbSession dialect mismatch/
+      );
+      await expect(repo.findById({ id: 'invalid', tx: obSession })).rejects.toThrow(
         /DbSession dialect mismatch/
       );
       await expect(
@@ -653,11 +667,44 @@ describe('ImageRepository legacy upgrade, index zero-drift, query explain & hybr
       await expect(repo.deleteById({ id: committed._id, tx: obSession })).rejects.toThrow(
         /DbSession dialect mismatch/
       );
+      await expect(repo.deleteById({ id: 'invalid', tx: obSession })).rejects.toThrow(
+        /DbSession dialect mismatch/
+      );
       await expect(
         repo.deleteByRelatedIds({ teamId, relatedIds: ['hybrid-rel'], tx: obSession })
       ).rejects.toThrow(/DbSession dialect mismatch/);
+      await expect(
+        repo.deleteByRelatedIds({ teamId, relatedIds: [], tx: obSession })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
       await expect(repo.deleteByTeam({ teamId, tx: obSession })).rejects.toThrow(
         /DbSession dialect mismatch/
+      );
+      await expect(repo.deleteByTeam({ teamId: 'invalid', tx: obSession })).rejects.toThrow(
+        /DbSession dialect mismatch/
+      );
+
+      const { session: logSession } = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'log',
+        nativeTx: {}
+      });
+      await expect(repo.findById({ id: 'invalid', tx: logSession })).rejects.toThrow(
+        /datasource mismatch/i
+      );
+      await expect(
+        repo.create({
+          data: { teamId, binary: Buffer.from('bad-log') },
+          tx: logSession
+        })
+      ).rejects.toThrow(/datasource mismatch/i);
+      await expect(repo.deleteById({ id: 'invalid', tx: logSession })).rejects.toThrow(
+        /datasource mismatch/i
+      );
+      await expect(
+        repo.deleteByRelatedIds({ teamId, relatedIds: [], tx: logSession })
+      ).rejects.toThrow(/datasource mismatch/i);
+      await expect(repo.deleteByTeam({ teamId: 'invalid', tx: logSession })).rejects.toThrow(
+        /datasource mismatch/i
       );
 
       // 默认主方言（oceanbase）事务未提供 runner 时保持 fail-closed

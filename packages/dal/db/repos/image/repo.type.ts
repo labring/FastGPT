@@ -1,15 +1,8 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
-
-/**
- * 持久化图片时间戳校验 Schema：仅接受有效 BSON/JS `Date` 实例，
- * 拒绝字符串日期、`null`、`''` 与 `NaN`，确保读路径与 TTL/索引语义口径一致。
- */
-export const ValidImageDateSchema = z
-  .date()
-  .refine((date) => !Number.isNaN(date.getTime()), { message: 'Invalid date' });
 
 /**
  * 数据库无关的二进制图片载荷校验与归一化 Schema。
@@ -51,8 +44,8 @@ export const ImageDomainReadSchema = z.object({
   _id: EntityIdSchema,
   teamId: EntityIdSchema,
   binary: ImageBinarySchema,
-  createTime: optionalNullToUndefined(ValidImageDateSchema),
-  expiredTime: optionalNullToUndefined(ValidImageDateSchema),
+  createTime: optionalNullToUndefined(PersistedDateSchema),
+  expiredTime: optionalNullToUndefined(PersistedDateSchema),
   metadata: optionalNullToUndefined(ImageMetadataReadSchema)
 });
 export type ImageDomainDTO = z.infer<typeof ImageDomainReadSchema>;
@@ -61,8 +54,8 @@ export const CreateImageWriteSchema = z.object({
   _id: EntityIdStringSchema.optional(),
   teamId: EntityIdStringSchema,
   binary: ImageBinarySchema,
-  createTime: ValidImageDateSchema.optional(),
-  expiredTime: ValidImageDateSchema.optional(),
+  createTime: PersistedDateSchema.optional(),
+  expiredTime: PersistedDateSchema.optional(),
   metadata: ImageMetadataWriteSchema.optional()
 });
 export type CreateImageWriteInput = z.input<typeof CreateImageWriteSchema>;
