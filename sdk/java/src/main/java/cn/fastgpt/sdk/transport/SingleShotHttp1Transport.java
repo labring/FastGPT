@@ -21,15 +21,19 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.function.Supplier;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
 
 /**
  * Single-shot HTTP/1.1 transport used for non-retryable endpoints ({@code retryable == false})
- * so OpenJDK's built-in {@code HttpClient}/{@code HttpURLConnection} cannot transparently replay a
- * {@code GET} request across a dropped socket.
+ * without streaming request bodies so OpenJDK's built-in {@code HttpClient}/{@code
+ * HttpURLConnection} cannot transparently replay a request across a dropped socket.
  */
 final class SingleShotHttp1Transport {
   record Response(
@@ -42,8 +46,9 @@ final class SingleShotHttp1Transport {
       String fullUrl,
       Map<String, List<String>> headers,
       byte[] bodyBytes,
-      Supplier<InputStream> bodyStreamFactory,
       Duration timeout,
+      long deadlineNanos,
+      ScheduledExecutorService timeoutScheduler,
       FastGPTTransport.RequestCancelToken cancelToken,
       List<String> extraSecrets)
       throws IOException {
@@ -60,14 +65,24 @@ final class SingleShotHttp1Transport {
     }
     int port = uri.getPort() > 0 ? uri.getPort() : (tls ? 443 : 80);
 
-    int timeoutMs =
-        timeout != null && !timeout.isZero() && !timeout.isNegative()
-            ? (int) Math.min(Integer.MAX_VALUE, Math.max(1L, timeout.toMillis()))
-            : 0;
-
     if (cancelToken != null && cancelToken.isCanceled()) {
       throw new FastGPTAbortedException(
           "Request was canceled", 0, 0, "ABORTED", "", fullUrl, null, null, extraSecrets);
+    }
+
+    AtomicReference<Socket> activeSocketRef = new AtomicReference<>();
+    AtomicBoolean handshakeTimedOut = new AtomicBoolean(false);
+    ScheduledFuture<?> handshakeTimeoutTask = null;
+    if (deadlineNanos > 0L) {
+      int initialRemainingMs = remainingHandshakeMs(deadlineNanos, timeout, fullUrl, extraSecrets);
+      handshakeTimeoutTask =
+          timeoutScheduler.schedule(
+              () -> {
+                handshakeTimedOut.set(true);
+                closeQuietly(activeSocketRef.get());
+              },
+              initialRemainingMs,
+              TimeUnit.MILLISECONDS);
     }
 
     Socket socket = null;
@@ -75,13 +90,15 @@ final class SingleShotHttp1Transport {
     try {
       Socket rawSocket = new Socket();
       socket = rawSocket;
+      activeSocketRef.set(rawSocket);
       if (cancelToken != null) {
         final Socket toClose = rawSocket;
         cancelToken.register(() -> closeQuietly(toClose));
       }
-      if (timeoutMs > 0) {
-        rawSocket.connect(new InetSocketAddress(host, port), timeoutMs);
-        rawSocket.setSoTimeout(timeoutMs);
+      if (deadlineNanos > 0L) {
+        int connectTimeoutMs = remainingHandshakeMs(deadlineNanos, timeout, fullUrl, extraSecrets);
+        rawSocket.connect(new InetSocketAddress(host, port), connectTimeoutMs);
+        rawSocket.setSoTimeout(remainingHandshakeMs(deadlineNanos, timeout, fullUrl, extraSecrets));
       } else {
         rawSocket.connect(new InetSocketAddress(host, port));
       }
@@ -91,6 +108,7 @@ final class SingleShotHttp1Transport {
             (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
                 .createSocket(rawSocket, host, port, true);
         socket = sslSocket;
+        activeSocketRef.set(sslSocket);
         if (cancelToken != null) {
           final Socket toCloseSsl = sslSocket;
           cancelToken.register(() -> closeQuietly(toCloseSsl));
@@ -98,8 +116,8 @@ final class SingleShotHttp1Transport {
         SSLParameters sslParams = sslSocket.getSSLParameters();
         sslParams.setEndpointIdentificationAlgorithm("HTTPS");
         sslSocket.setSSLParameters(sslParams);
-        if (timeoutMs > 0) {
-          sslSocket.setSoTimeout(timeoutMs);
+        if (deadlineNanos > 0L) {
+          sslSocket.setSoTimeout(remainingHandshakeMs(deadlineNanos, timeout, fullUrl, extraSecrets));
         }
         sslSocket.startHandshake();
       }
@@ -108,7 +126,6 @@ final class SingleShotHttp1Transport {
       String hostHeader =
           (tls && port == 443) || (!tls && port == 80) ? host : host + ":" + port;
 
-      boolean chunkedBody = bodyStreamFactory != null;
       StringBuilder reqHead = new StringBuilder(256);
       reqHead.append(sanitizeHeader(method)).append(' ').append(pathAndQuery).append(" HTTP/1.1\r\n");
       reqHead.append("Host: ").append(sanitizeHeader(hostHeader)).append("\r\n");
@@ -128,9 +145,6 @@ final class SingleShotHttp1Transport {
             continue;
           }
           if ("content-length".equals(lower)) {
-            if (chunkedBody) {
-              continue;
-            }
             hasContentLength = true;
           }
           if (entry.getValue() != null) {
@@ -146,35 +160,25 @@ final class SingleShotHttp1Transport {
           }
         }
       }
-      if (chunkedBody) {
-        reqHead.append("Transfer-Encoding: chunked\r\n");
-      } else if (bodyBytes != null && bodyBytes.length > 0 && !hasContentLength) {
+      if (bodyBytes != null && bodyBytes.length > 0 && !hasContentLength) {
         reqHead.append("Content-Length: ").append(bodyBytes.length).append("\r\n");
       }
       reqHead.append("\r\n");
 
+      if (deadlineNanos > 0L) {
+        socket.setSoTimeout(remainingHandshakeMs(deadlineNanos, timeout, fullUrl, extraSecrets));
+      }
       OutputStream out = socket.getOutputStream();
       out.write(reqHead.toString().getBytes(StandardCharsets.US_ASCII));
-      if (chunkedBody) {
-        try (InputStream bodyStream = bodyStreamFactory.get()) {
-          byte[] buf = new byte[8192];
-          int read;
-          while ((read = bodyStream.read(buf)) != -1) {
-            if (read == 0) {
-              continue;
-            }
-            out.write((Integer.toHexString(read) + "\r\n").getBytes(StandardCharsets.US_ASCII));
-            out.write(buf, 0, read);
-            out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
-          }
-          out.write("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-        }
-      } else if (bodyBytes != null && bodyBytes.length > 0) {
+      if (bodyBytes != null && bodyBytes.length > 0) {
         out.write(bodyBytes);
       }
       out.flush();
 
       BufferedInputStream in = new BufferedInputStream(socket.getInputStream(), 8192);
+      if (deadlineNanos > 0L) {
+        socket.setSoTimeout(remainingHandshakeMs(deadlineNanos, timeout, fullUrl, extraSecrets));
+      }
       String statusLine = readHeaderLine(in);
       if (statusLine == null) {
         throw new EOFException("Connection closed before receiving HTTP status line");
@@ -182,8 +186,14 @@ final class SingleShotHttp1Transport {
       int statusCode = parseStatusCode(statusLine);
 
       Map<String, List<String>> respHeaderMap = new LinkedHashMap<>();
-      String line;
-      while ((line = readHeaderLine(in)) != null && !line.isEmpty()) {
+      while (true) {
+        if (deadlineNanos > 0L) {
+          socket.setSoTimeout(remainingHandshakeMs(deadlineNanos, timeout, fullUrl, extraSecrets));
+        }
+        String line = readHeaderLine(in);
+        if (line == null || line.isEmpty()) {
+          break;
+        }
         int colon = line.indexOf(':');
         if (colon > 0) {
           String hName = line.substring(0, colon).trim();
@@ -192,6 +202,20 @@ final class SingleShotHttp1Transport {
             respHeaderMap.computeIfAbsent(hName, k -> new ArrayList<>()).add(hVal);
           }
         }
+      }
+
+      if (handshakeTimeoutTask != null) {
+        handshakeTimeoutTask.cancel(false);
+      }
+      if (handshakeTimedOut.get()) {
+        throw newTimeoutException(timeout, fullUrl, null, extraSecrets);
+      }
+      if (cancelToken != null && cancelToken.isCanceled()) {
+        throw new FastGPTAbortedException(
+            "Request was canceled", 0, 0, "ABORTED", "", fullUrl, null, null, extraSecrets);
+      }
+      if (deadlineNanos > 0L) {
+        socket.setSoTimeout(remainingHandshakeMs(deadlineNanos, timeout, fullUrl, extraSecrets));
       }
 
       HttpHeaders httpHeaders = HttpHeaders.of(respHeaderMap, (k, v) -> true);
@@ -208,24 +232,50 @@ final class SingleShotHttp1Transport {
           };
       handedOff = true;
       return new Response(statusCode, httpHeaders, framedBody, clearReadTimeout);
-    } catch (SocketTimeoutException timeoutEx) {
-      throw new FastGPTTimeoutException(
-          timeout != null
-              ? "Request timed out after " + timeout.toMillis() + "ms"
-              : "Request timed out",
-          0,
-          0,
-          "TIMEOUT",
-          "",
-          fullUrl,
-          null,
-          timeoutEx,
-          extraSecrets);
+    } catch (FastGPTTimeoutException timeoutEx) {
+      throw timeoutEx;
+    } catch (IOException ioEx) {
+      if (handshakeTimedOut.get() || ioEx instanceof SocketTimeoutException) {
+        throw newTimeoutException(timeout, fullUrl, ioEx, extraSecrets);
+      }
+      if (cancelToken != null && cancelToken.isCanceled()) {
+        throw new FastGPTAbortedException(
+            "Request was canceled", 0, 0, "ABORTED", "", fullUrl, null, ioEx, extraSecrets);
+      }
+      throw ioEx;
     } finally {
+      if (handshakeTimeoutTask != null) {
+        handshakeTimeoutTask.cancel(false);
+      }
       if (!handedOff && socket != null) {
         closeQuietly(socket);
       }
     }
+  }
+
+  private static int remainingHandshakeMs(
+      long deadlineNanos, Duration timeout, String fullUrl, List<String> extraSecrets) {
+    long remainingNanos = deadlineNanos - System.nanoTime();
+    if (remainingNanos <= 0L) {
+      throw newTimeoutException(timeout, fullUrl, null, extraSecrets);
+    }
+    return (int) Math.min(Integer.MAX_VALUE, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
+  }
+
+  private static FastGPTTimeoutException newTimeoutException(
+      Duration timeout, String fullUrl, Throwable cause, List<String> extraSecrets) {
+    return new FastGPTTimeoutException(
+        timeout != null
+            ? "Request timed out after " + timeout.toMillis() + "ms"
+            : "Request timed out",
+        0,
+        0,
+        "TIMEOUT",
+        "",
+        fullUrl,
+        null,
+        cause,
+        extraSecrets);
   }
 
   private static void closeQuietly(Socket socket) {

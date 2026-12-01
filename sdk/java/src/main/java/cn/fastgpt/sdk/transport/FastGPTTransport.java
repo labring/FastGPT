@@ -815,7 +815,7 @@ public final class FastGPTTransport implements AutoCloseable {
 
         if (RETRYABLE_HTTP_STATUS.contains(raw.statusCode()) && attempt < maxRetries) {
           String retryAfter = raw.firstHeader("Retry-After");
-          drainAndCloseQuietly(resp.body(), 4096);
+          closeQuietly(resp.body());
           sleepBackoff(
               computeBackoffMs(attempt, retryAfter), cancelToken, prepared.url(), extraSecrets);
           attempt++;
@@ -864,18 +864,19 @@ public final class FastGPTTransport implements AutoCloseable {
       RequestCancelToken cancelToken,
       List<String> extraSecrets)
       throws IOException, InterruptedException {
-    // Non-retryable endpoints (such as batchDownload) must never replay at the HTTP stack level;
+    // Single-shot GET/buffered endpoints (such as batchDownload) must never replay at the HTTP stack level;
     // OpenJDK's HttpClient and HttpURLConnection internally retry GET requests on EOF, so we use
-    // SingleShotHttp1Transport unless the caller injected a custom HttpClient.
-    if (!spec.retryable() && options.httpClient() == null) {
+    // SingleShotHttp1Transport unless the caller injected a custom HttpClient or uses a streaming body.
+    if (!spec.retryable() && options.httpClient() == null && prepared.bodyStreamFactory() == null) {
       SingleShotHttp1Transport.Response single =
           SingleShotHttp1Transport.send(
               spec.method(),
               prepared.url(),
               headers,
               prepared.bodyBytes(),
-              prepared.bodyStreamFactory(),
               timeout,
+              deadlineNanos,
+              timeoutScheduler,
               cancelToken,
               extraSecrets);
       String requestId = extractRequestId(single.headers());
@@ -1689,24 +1690,6 @@ public final class FastGPTTransport implements AutoCloseable {
         stream.close();
       } catch (IOException ignored) {
       }
-    }
-  }
-
-  private static void drainAndCloseQuietly(InputStream stream, int maxBytes) {
-    if (stream == null) {
-      return;
-    }
-    try (stream) {
-      byte[] buf = new byte[1024];
-      int remaining = maxBytes;
-      while (remaining > 0) {
-        int n = stream.read(buf, 0, Math.min(buf.length, remaining));
-        if (n < 0) {
-          break;
-        }
-        remaining -= n;
-      }
-    } catch (IOException ignored) {
     }
   }
 

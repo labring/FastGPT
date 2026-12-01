@@ -104,7 +104,8 @@ public final class AutoPager<T> implements Iterable<T> {
         () ->
             new Iterator<>() {
               private int currentPage = startPage;
-              private int seenBeforePage = (startPage - 1) * size;
+              private int delivered = 0;
+              private int maxObservedPageSize = 0;
               private boolean exhausted = false;
 
               @Override
@@ -120,13 +121,16 @@ public final class AutoPager<T> implements Iterable<T> {
                 PageSlice<T> slice = fetchPage.apply(currentPage, size);
                 List<T> items =
                     slice != null && slice.items() != null ? slice.items() : List.of();
-                int cumulative = seenBeforePage + items.size();
-                seenBeforePage = cumulative;
+                delivered += items.size();
+                if (items.size() > maxObservedPageSize) {
+                  maxObservedPageSize = items.size();
+                }
                 currentPage++;
                 if (items.isEmpty()) {
                   exhausted = true;
                 } else if (slice.total() != null) {
-                  exhausted = cumulative >= slice.total();
+                  long minReached = (long) (startPage - 1) * maxObservedPageSize + delivered;
+                  exhausted = minReached >= slice.total();
                 } else if (items.size() < size) {
                   exhausted = true;
                 }

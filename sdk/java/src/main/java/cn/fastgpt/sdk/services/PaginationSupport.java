@@ -4,6 +4,7 @@ import cn.fastgpt.sdk.JsonField;
 import cn.fastgpt.sdk.RequestOptions;
 import cn.fastgpt.sdk.pagination.AutoPager;
 import cn.fastgpt.sdk.pagination.PagerOptions;
+import java.util.function.BiFunction;
 
 final class PaginationSupport {
   private PaginationSupport() {}
@@ -34,8 +35,23 @@ final class PaginationSupport {
     return total == null ? null : total.intValue();
   }
 
-  static int initialOffset(JsonField<Long> offset, JsonField<Long> pageNum, JsonField<Long> pageSize, PagerOptions cfg) {
-    int effectiveSize = cfg.effectivePageSize(defaultSize(pageSize));
-    return AutoPager.resolveInitialOffset(toIntOrNull(offset), toIntOrNull(pageNum), effectiveSize);
+  static <T> AutoPager<T> offsetOrPageNum(
+      JsonField<Long> offset,
+      JsonField<Long> pageNum,
+      JsonField<Long> pageSize,
+      PagerOptions cfg,
+      BiFunction<Integer, Integer, AutoPager.PageSlice<T>> fetchByOffset,
+      BiFunction<Integer, Integer, AutoPager.PageSlice<T>> fetchByPageNum) {
+    Integer resolvedOffset = toIntOrNull(offset);
+    Integer resolvedPageNum = toIntOrNull(pageNum);
+    int defaultSize = defaultSize(pageSize);
+    if (resolvedOffset == null && resolvedPageNum != null) {
+      return AutoPager.pageNum(Math.max(1, resolvedPageNum), defaultSize, cfg, fetchByPageNum);
+    }
+    return AutoPager.offset(
+        resolvedOffset != null ? Math.max(0, resolvedOffset) : 0,
+        defaultSize,
+        cfg,
+        fetchByOffset);
   }
 }

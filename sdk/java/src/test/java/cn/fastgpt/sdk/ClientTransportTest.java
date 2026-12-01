@@ -439,11 +439,28 @@ class ClientTransportTest {
           }
         });
     AtomicInteger streamUploadAttempts = new AtomicInteger();
+    AtomicInteger bytesUploadAttempts = new AtomicInteger();
     slowServer.createContext(
         "/api/core/dataset/collection/create/localFile",
         ex -> {
-          streamUploadAttempts.incrementAndGet();
-          ex.getRequestBody().readAllBytes();
+          String reqBody = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+          if (reqBody.contains("bytes.txt") && bytesUploadAttempts.incrementAndGet() >= 2) {
+            byte[] ok =
+                "{\"code\":200,\"data\":{\"collectionId\":\"col_retried\"}}"
+                    .getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, ok.length);
+            try (OutputStream os = ex.getResponseBody()) {
+              os.write(ok);
+            }
+            return;
+          }
+          if (reqBody.contains("stream.txt")) {
+            streamUploadAttempts.incrementAndGet();
+          } else if (!reqBody.contains("bytes.txt")) {
+            streamUploadAttempts.incrementAndGet();
+          }
+          ex.getResponseHeaders().add("Retry-After", "0");
           byte[] err = "{\"code\":503,\"message\":\"temporarily busy\"}".getBytes(StandardCharsets.UTF_8);
           ex.getResponseHeaders().add("Content-Type", "application/json");
           ex.sendResponseHeaders(503, err.length);
@@ -472,7 +489,7 @@ class ClientTransportTest {
       long elapsed = System.currentTimeMillis() - startMs;
       assertTrue(elapsed < 750L, "Expected timeout before body sleep completed, took " + elapsed + "ms");
 
-      // One-shot InputStream multipart upload must close stream and never retry on 503
+      // One-shot InputStream multipart upload must close stream and never retry on 503 even when RequestOptions enables retries
       AtomicBoolean streamClosed = new AtomicBoolean(false);
       var trackedStream =
           new FilterInputStream(
@@ -493,9 +510,28 @@ class ClientTransportTest {
                       DatasetsCollectionsCreateByLocalFileParams.builder()
                           .file(FileUpload.ofStream("stream.txt", trackedStream, "text/plain"))
                           .datasetId("ds_1")
-                          .build()));
+                          .build(),
+                      RequestOptions.builder().maxRetries(2).build()));
       assertEquals(1, streamUploadAttempts.get());
       assertTrue(streamClosed.get());
+
+      // Replayable byte-array multipart upload with explicit RequestOptions retries on 503 and succeeds
+      DatasetsCollectionsCreateByLocalFileRes retriedUpload =
+          client
+              .datasets()
+              .collections()
+              .createByLocalFile(
+                  DatasetsCollectionsCreateByLocalFileParams.builder()
+                      .file(
+                          FileUpload.ofBytes(
+                              "bytes.txt",
+                              "replayable-doc-bytes".getBytes(StandardCharsets.UTF_8),
+                              "text/plain"))
+                      .datasetId("ds_1")
+                      .build(),
+                  RequestOptions.builder().maxRetries(1).build());
+      assertEquals("col_retried", retriedUpload.collectionId());
+      assertEquals(2, bytesUploadAttempts.get());
     } finally {
       slowServer.stop(0);
       serverExec.shutdownNow();
@@ -604,6 +640,173 @@ class ClientTransportTest {
     } finally {
       releaseStreamHeaders.countDown();
       server.stop(0);
+      serverExec.shutdownNow();
+    }
+  }
+
+  @Test
+  void sseRetrySkipsSlow503BodyAndSingleShotHandshakeEnforcesSharedDeadline() throws Exception {
+    AtomicInteger sseAttempts = new AtomicInteger();
+    var serverExec = Executors.newCachedThreadPool();
+    HttpServer sseServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    sseServer.setExecutor(serverExec);
+    sseServer.createContext(
+        "/api/v2/chat/completions",
+        ex -> {
+          int attempt = sseAttempts.incrementAndGet();
+          ex.getRequestBody().readAllBytes();
+          if (attempt == 1) {
+            ex.getResponseHeaders().add("Retry-After", "0");
+            ex.getResponseHeaders().add("Content-Type", "text/plain");
+            ex.sendResponseHeaders(503, 0);
+            try (OutputStream os = ex.getResponseBody()) {
+              os.write("slow-503-".getBytes(StandardCharsets.UTF_8));
+              os.flush();
+              try {
+                Thread.sleep(1_500L);
+              } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+              }
+              os.write("end".getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) {
+            }
+            return;
+          }
+          ex.getResponseHeaders().add("Content-Type", "text/event-stream");
+          ex.sendResponseHeaders(200, 0);
+          try (OutputStream os = ex.getResponseBody()) {
+            os.write(
+                ("data: {\"choices\":[{\"delta\":{\"content\":\"ok-after-retry\"}}]}\n\n"
+                        + "data: [DONE]\n\n")
+                    .getBytes(StandardCharsets.UTF_8));
+          }
+        });
+    sseServer.start();
+
+    try (FastGPTClient sseClient =
+        FastGPTClient.builder()
+            .baseUrl("http://127.0.0.1:" + sseServer.getAddress().getPort())
+            .apiKey("fastgpt-sse-retry-key-123456")
+            .build()) {
+      long startMs = System.currentTimeMillis();
+      try (ChatStream stream =
+          sseClient
+              .chat()
+              .completionsV2Stream(
+                  ChatCompletionsV2Params.builder()
+                      .messages(List.of(ChatMessage.user("retry")))
+                      .build(),
+                  RequestOptions.builder()
+                      .maxRetries(1)
+                      .timeout(Duration.ofMillis(350))
+                      .build())) {
+        assertEquals("ok-after-retry", stream.finalResult().text());
+      }
+      long elapsedMs = System.currentTimeMillis() - startMs;
+      assertEquals(2, sseAttempts.get());
+      assertTrue(
+          elapsedMs < 900L,
+          "Expected SSE retry to close 503 immediately without waiting 1.5s body, took " + elapsedMs + "ms");
+    } finally {
+      sseServer.stop(0);
+    }
+
+    // Raw TCP ServerSocket to verify shared handshake deadline across trickled headers vs slow body
+    try (ServerSocket rawTcpServer = new ServerSocket(0)) {
+      Thread acceptLoop =
+          new Thread(
+              () -> {
+                for (int conn = 0; conn < 2; conn++) {
+                  final int index = conn;
+                  try {
+                    Socket sock = rawTcpServer.accept();
+                    serverExec.submit(
+                        () -> {
+                          try (sock) {
+                            byte[] buf = new byte[1024];
+                            sock.getInputStream().read(buf);
+                            OutputStream os = sock.getOutputStream();
+                            if (index == 0) {
+                              // Trickle headers 200ms apart (total > 1000ms), never hitting single read timeout > 250ms
+                              String[] lines = {
+                                "HTTP/1.1 200 OK\r\n",
+                                "Content-Type: application/zip\r\n",
+                                "X-Hdr-1: a\r\n",
+                                "X-Hdr-2: b\r\n",
+                                "X-Hdr-3: c\r\n",
+                                "X-Hdr-4: d\r\n"
+                              };
+                              for (String l : lines) {
+                                os.write(l.getBytes(StandardCharsets.US_ASCII));
+                                os.flush();
+                                Thread.sleep(200L);
+                              }
+                              os.write("\r\nPK".getBytes(StandardCharsets.US_ASCII));
+                              os.flush();
+                            } else {
+                              // Fast headers, slow binary body exceeding handshake timeout
+                              os.write(
+                                  ("HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\n"
+                                          + "Content-Length: 6\r\n\r\n")
+                                      .getBytes(StandardCharsets.US_ASCII));
+                              os.flush();
+                              os.write("PK".getBytes(StandardCharsets.US_ASCII));
+                              os.flush();
+                              Thread.sleep(320L);
+                              os.write("ZIP!".getBytes(StandardCharsets.US_ASCII));
+                              os.flush();
+                            }
+                          } catch (Exception ignored) {
+                          }
+                        });
+                  } catch (IOException ignored) {
+                  }
+                }
+              },
+              "raw-handshake-server");
+      acceptLoop.setDaemon(true);
+      acceptLoop.start();
+
+      try (FastGPTClient tcpClient =
+          FastGPTClient.builder()
+              .baseUrl("http://127.0.0.1:" + rawTcpServer.getLocalPort())
+              .apiKey("fastgpt-raw-handshake-key-123456")
+              .build()) {
+        long trickledStartMs = System.currentTimeMillis();
+        assertThrows(
+            FastGPTTimeoutException.class,
+            () ->
+                tcpClient
+                    .datasets()
+                    .collections()
+                    .batchDownload(
+                        DatasetsCollectionsBatchDownloadParams.builder().ticket("slow_hdr").build(),
+                        RequestOptions.builder()
+                            .maxRetries(0)
+                            .timeout(Duration.ofMillis(450))
+                            .build()));
+        long trickledElapsedMs = System.currentTimeMillis() - trickledStartMs;
+        assertTrue(
+            trickledElapsedMs < 850L,
+            "Expected trickled headers to time out under shared 450ms deadline, took "
+                + trickledElapsedMs
+                + "ms");
+
+        // Fast handshake + slow body (> 200ms handshake timeout) must succeed because clearReadTimeout runs
+        try (BinaryStream okZip =
+            tcpClient
+                .datasets()
+                .collections()
+                .batchDownload(
+                    DatasetsCollectionsBatchDownloadParams.builder().ticket("slow_body").build(),
+                    RequestOptions.builder()
+                        .maxRetries(0)
+                        .timeout(Duration.ofMillis(200))
+                        .build())) {
+          assertEquals("PKZIP!", new String(okZip.bytes(), StandardCharsets.US_ASCII));
+        }
+      }
+    } finally {
       serverExec.shutdownNow();
     }
   }

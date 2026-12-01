@@ -190,9 +190,22 @@ class InteractiveAndPaginationTest {
           String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
           capturedBodies.add(body);
           byte[] resp;
-          if (body.contains("\"offset\":20")) {
+          if (body.contains("\"pageNum\":2") && body.contains("\"pageSize\":1000")) {
+            // Server caps requested pageSize=1000 to 3 items per page, total=8
+            resp =
+                "{\"code\":200,\"data\":{\"list\":[{\"outLinkUid\":\"u4\",\"name\":\"U4\",\"count\":1},{\"outLinkUid\":\"u5\",\"name\":\"U5\",\"count\":1},{\"outLinkUid\":\"u6\",\"name\":\"U6\",\"count\":1}],\"total\":8}}"
+                    .getBytes(StandardCharsets.UTF_8);
+          } else if (body.contains("\"pageNum\":3") && body.contains("\"pageSize\":1000")) {
+            resp =
+                "{\"code\":200,\"data\":{\"list\":[{\"outLinkUid\":\"u7\",\"name\":\"U7\",\"count\":1},{\"outLinkUid\":\"u8\",\"name\":\"U8\",\"count\":1}],\"total\":8}}"
+                    .getBytes(StandardCharsets.UTF_8);
+          } else if (body.contains("\"pageNum\":2")) {
             resp =
                 "{\"code\":200,\"data\":{\"list\":[{\"outLinkUid\":\"u21\",\"name\":\"P2\",\"count\":1}],\"total\":21}}"
+                    .getBytes(StandardCharsets.UTF_8);
+          } else if (body.contains("\"pageNum\":3")) {
+            resp =
+                "{\"code\":200,\"data\":{\"list\":[],\"total\":21}}"
                     .getBytes(StandardCharsets.UTF_8);
           } else if (body.contains("\"offset\":3")) {
             resp =
@@ -215,7 +228,7 @@ class InteractiveAndPaginationTest {
             .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
             .apiKey("fastgpt-page-cap-key-123456")
             .build()) {
-      // Unspecified pageSize with pageNum=2 must resolve to offset=20, pageSize=20 (sync + async)
+      // 1. Unspecified pageSize with pageNum=2 must preserve pageNum=2 and default pageSize=20
       var page2Users =
           client
               .apps()
@@ -228,10 +241,12 @@ class InteractiveAndPaginationTest {
                       .build())
               .collect();
       assertEquals(1, page2Users.size());
-      assertTrue(capturedBodies.get(0).contains("\"offset\":20"), capturedBodies.get(0));
+      assertTrue(capturedBodies.get(0).contains("\"pageNum\":2"), capturedBodies.get(0));
       assertTrue(capturedBodies.get(0).contains("\"pageSize\":20"), capturedBodies.get(0));
+      assertFalse(capturedBodies.get(0).contains("\"offset\""), capturedBodies.get(0));
 
       try (FastGPTAsyncClient async = client.async()) {
+        capturedBodies.clear();
         var asyncPage2 =
             async
                 .apps()
@@ -244,10 +259,34 @@ class InteractiveAndPaginationTest {
                         .build())
                 .collect();
         assertEquals(1, asyncPage2.size());
+        assertTrue(capturedBodies.get(0).contains("\"pageNum\":2"), capturedBodies.get(0));
+        assertTrue(capturedBodies.get(0).contains("\"pageSize\":20"), capturedBodies.get(0));
+        assertFalse(capturedBodies.get(0).contains("\"offset\""), capturedBodies.get(0));
+
+        // 2. pageNum=2 + pageSize=1000 against server cap=3, total=8 must deliver all 5 remaining items
+        capturedBodies.clear();
+        var asyncCappedPageNum =
+            async
+                .apps()
+                .logs()
+                .listUsersAutoPaging(
+                    AppsLogsListUsersParams.builder()
+                        .dateStart("2026-01-01")
+                        .dateEnd("2026-01-02")
+                        .pageNum(2)
+                        .pageSize(1000)
+                        .build())
+                .collect();
+        assertEquals(5, asyncCappedPageNum.size());
+        assertEquals("u4", asyncCappedPageNum.get(0).outLinkUid());
+        assertEquals("u8", asyncCappedPageNum.get(4).outLinkUid());
+        assertEquals(2, capturedBodies.size());
+        assertFalse(capturedBodies.get(0).contains("\"offset\""), capturedBodies.get(0));
+        assertTrue(capturedBodies.get(1).contains("\"pageNum\":3"), capturedBodies.get(1));
       }
 
-      // Requested pageSize=1000, server returns 3 items per page with total=5 -> must fetch all 5
-      var capped =
+      capturedBodies.clear();
+      var syncCappedPageNum =
           client
               .apps()
               .logs()
@@ -255,10 +294,31 @@ class InteractiveAndPaginationTest {
                   AppsLogsListUsersParams.builder()
                       .dateStart("2026-01-01")
                       .dateEnd("2026-01-02")
+                      .pageNum(2)
+                      .pageSize(1000)
+                      .build())
+              .collect();
+      assertEquals(5, syncCappedPageNum.size());
+      assertEquals(2, capturedBodies.size());
+
+      // 3. Explicit offset(0) + pageNum(5) prioritizes offset(0) and omits pageNum, continuing across server cap
+      capturedBodies.clear();
+      var cappedOffset =
+          client
+              .apps()
+              .logs()
+              .listUsersAutoPaging(
+                  AppsLogsListUsersParams.builder()
+                      .dateStart("2026-01-01")
+                      .dateEnd("2026-01-02")
+                      .offset(0)
+                      .pageNum(5)
                       .build(),
                   PagerOptions.builder().pageSize(1000).build())
               .collect();
-      assertEquals(5, capped.size());
+      assertEquals(5, cappedOffset.size());
+      assertTrue(capturedBodies.get(0).contains("\"offset\":0"), capturedBodies.get(0));
+      assertFalse(capturedBodies.get(0).contains("\"pageNum\""), capturedBodies.get(0));
     } finally {
       server.stop(0);
     }

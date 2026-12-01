@@ -56,17 +56,21 @@ public final class AsyncAppsLogsService extends AsyncAppsLogsResource {
       AppsLogsListUsersParams params, PagerOptions options) {
     PagerOptions cfg = PaginationSupport.safeOptions(options);
     RequestOptions reqOpts = PaginationSupport.requestOptionsOrNone(cfg);
-    int startOffset =
-        PaginationSupport.initialOffset(params.offset(), params.pageNum(), params.pageSize(), cfg);
-    int defaultSize = PaginationSupport.defaultSize(params.pageSize());
 
-    return AutoPager.offset(
-        startOffset,
-        defaultSize,
+    return PaginationSupport.offsetOrPageNum(
+        params.offset(),
+        params.pageNum(),
+        params.pageSize(),
         cfg,
         (offset, pageSize) -> {
           AppsLogsListUsersParams pageParams =
               params.toBuilder().omitPageNum().offset(offset).pageSize(pageSize).build();
+          AppsLogsListUsersRes res = listUsers(pageParams, reqOpts).join();
+          return new AutoPager.PageSlice<>(res.list(), PaginationSupport.toTotalInt(res.total()));
+        },
+        (pageNum, pageSize) -> {
+          AppsLogsListUsersParams pageParams =
+              params.toBuilder().omitOffset().pageNum(pageNum).pageSize(pageSize).build();
           AppsLogsListUsersRes res = listUsers(pageParams, reqOpts).join();
           return new AutoPager.PageSlice<>(res.list(), PaginationSupport.toTotalInt(res.total()));
         });
