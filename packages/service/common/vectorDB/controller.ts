@@ -70,9 +70,9 @@ const vectorStoreHooksKey = Symbol.for('fastgpt.vectorStore.hooks');
 export const initVectorStore = async (hooks: VectorStoreHooks = {}) => {
   Reflect.set(globalThis, vectorStoreHooksKey, hooks);
   const type = getVectorType();
-  await getVectorController(type).init();
-  if (type !== 'milvus') {
-    // 非 Milvus 引擎在基础向量表/集合就绪后，统一由启动入口后台准备原生全文索引，不阻塞应用启动。
+  const initialized = await getVectorController(type).init();
+  if (initialized !== false && type !== 'milvus') {
+    // 仅在基础向量表/集合初始化成功后，统一由启动入口后台准备原生全文索引，避免基础 DDL 失败后留下额外库变更。
     void getFullTextAdapter(type)
       .prepare()
       .catch((error) => {

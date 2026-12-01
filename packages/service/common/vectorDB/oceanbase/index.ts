@@ -71,11 +71,13 @@ export class ObVectorCtrl implements VectorControllerType {
       logger.info('Vector DB initialization completed', {
         provider: this.controllerType
       });
+      return true;
     } catch (error) {
       logger.error('Vector DB initialization failed', {
         provider: this.controllerType,
         error
       });
+      return false;
     }
   };
 

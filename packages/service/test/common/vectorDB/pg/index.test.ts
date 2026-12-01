@@ -27,7 +27,7 @@ describe('PgVectorCtrl.init', () => {
         .mockReset()
         .mockResolvedValue({ rows: [], rowCount: 0, command: 'CREATE', oid: 0, fields: [] });
 
-      await new PgVectorCtrl().init();
+      expect(await new PgVectorCtrl().init()).toBe(true);
 
       const statements = vi.mocked(PgClient.query).mock.calls.map(([sql]) => String(sql));
       expect(statements[0]).toContain(
@@ -44,6 +44,14 @@ describe('PgVectorCtrl.init', () => {
       expect(statements).toHaveLength(4);
     }
   );
+
+  it('returns false when base DDL fails so callers skip background full-text preparation', async () => {
+    vi.mocked(PgClient.query)
+      .mockReset()
+      .mockRejectedValueOnce(Object.assign(new Error('permission denied'), { code: '42501' }));
+
+    expect(await new PgVectorCtrl().init()).toBe(false);
+  });
 });
 
 describe('PgVectorCtrl.embRecall', () => {

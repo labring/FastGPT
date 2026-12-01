@@ -222,6 +222,18 @@ describe('VectorDB Controller', () => {
         })
       );
     });
+
+    it('skips background full-text index build when base vector init fails or returns false', async () => {
+      mockVectorInit.mockResolvedValueOnce(false);
+      await expect(initVectorStore()).resolves.toBeUndefined();
+      expect(mockGetFullTextAdapter).not.toHaveBeenCalled();
+      expect(mockFullTextPrepare).not.toHaveBeenCalled();
+
+      mockVectorInit.mockRejectedValueOnce(new Error('base init failed'));
+      await expect(initVectorStore()).rejects.toThrow('base init failed');
+      expect(mockGetFullTextAdapter).not.toHaveBeenCalled();
+      expect(mockFullTextPrepare).not.toHaveBeenCalled();
+    });
   });
 
   describe('recallFullTextFromVectorStore', () => {

@@ -69,8 +69,10 @@ export class PgVectorCtrl implements VectorControllerType {
       // );`)
 
       logger.info('Postgres vector initialization completed');
+      return true;
     } catch (error) {
       logger.error('Postgres vector initialization failed', { error });
+      return false;
     }
   };
   insert: VectorControllerType['insert'] = (props) => insertPgVectorFullTextRows(props);

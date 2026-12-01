@@ -119,9 +119,10 @@ export type VectorStoreHooks = {
 // ==================== Vector Controller Interface ====================
 export interface VectorControllerType {
   /**
-   * Initialize vector database (create tables, indexes, etc.)
+   * Initialize vector database (create tables, indexes, etc.).
+   * Returning `false` signals a degraded initialization failure so callers skip follow-up index preparation.
    */
-  init(): Promise<void>;
+  init(): Promise<boolean | void>;
 
   /**
    * Insert vectors into the database

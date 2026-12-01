@@ -15,7 +15,7 @@ describe('OpenGaussVectorCtrl.init', () => {
     vi.mocked(OgClient.query)
       .mockReset()
       .mockResolvedValue({ rows: [] } as any);
-    await new OpenGaussVectorCtrl().init();
+    expect(await new OpenGaussVectorCtrl().init()).toBe(true);
     expect(
       vi.mocked(OgClient.query).mock.calls.some(([sql]) => String(sql).includes('USING hnsw'))
     ).toBe(false);
@@ -26,6 +26,11 @@ describe('OpenGaussVectorCtrl.init', () => {
     expect(
       vi.mocked(OgClient.query).mock.calls.some(([sql]) => String(sql).includes('USING bm25'))
     ).toBe(false);
+  });
+
+  it('returns false when base DDL fails so callers skip background full-text preparation', async () => {
+    vi.mocked(OgClient.query).mockReset().mockRejectedValueOnce(new Error('permission denied'));
+    expect(await new OpenGaussVectorCtrl().init()).toBe(false);
   });
 });
 

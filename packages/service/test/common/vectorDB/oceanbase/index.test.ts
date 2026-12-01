@@ -21,7 +21,7 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
 
   it('creates the vector and native full-text column without building FULLTEXT inline', async () => {
     query.mockResolvedValue([[]]);
-    await new ObVectorCtrl({ type }).init();
+    expect(await new ObVectorCtrl({ type }).init()).toBe(true);
     expect(query).toHaveBeenCalledWith(expect.stringContaining('m=32, ef_construction=256'));
     expect(query).toHaveBeenCalledWith(
       expect.stringContaining(
@@ -29,6 +29,11 @@ describe.each(['oceanbase', 'seekdb'] as const)('ObVectorCtrl (%s)', (type) => {
       )
     );
     expect(query.mock.calls.some(([sql]) => String(sql).includes('CREATE FULLTEXT'))).toBe(false);
+  });
+
+  it('returns false when base DDL fails so callers skip background full-text preparation', async () => {
+    query.mockRejectedValueOnce(new Error('permission denied'));
+    expect(await new ObVectorCtrl({ type }).init()).toBe(false);
   });
 
   it('preserves the existing vector index on restart', async () => {

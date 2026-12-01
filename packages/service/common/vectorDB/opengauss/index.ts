@@ -46,8 +46,10 @@ export class OpenGaussVectorCtrl implements VectorControllerType {
       );
 
       logger.info('openGauss DataVec vector initialization completed');
+      return true;
     } catch (error) {
       logger.error('openGauss DataVec vector initialization failed', { error });
+      return false;
     }
   };
   insert: VectorControllerType['insert'] = (props) => insertOpenGaussVectorFullTextRows(props);
