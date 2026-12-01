@@ -1616,3 +1616,101 @@ it('Test splitText2Chunks - token mode table degrades when header leaves budget 
   expect(joined).toContain('🚀0');
   expect(joined).toContain('🧬3');
 });
+
+it('Test splitText2Chunks - fenced code blocks ignore inline fence literals for both backticks and tildes', () => {
+  const bashCode = ['```bash', "printf '```'", '## shell comment', 'echo done', '```'].join('\n');
+  const jsCode = [
+    '~~~js',
+    'const fence = "~~~";',
+    '## not a heading',
+    'console.log(fence);',
+    '~~~'
+  ].join('\n');
+
+  for (const [title, code] of [
+    ['# Markdown example', bashCode],
+    ['# Tilde example', jsCode]
+  ] as const) {
+    const doc = `${title}\n\n${code}`;
+    for (const [lengthUnit, limit] of [
+      ['char', 512],
+      ['token', 64]
+    ] as const) {
+      const { chunks } = splitText2Chunks({
+        text: doc,
+        chunkSize: limit,
+        maxSize: limit,
+        lengthUnit,
+        paragraphChunkDeep: 5,
+        overlapRatio: 0
+      });
+      expect(chunks).toEqual([doc]);
+    }
+  }
+});
+
+it('Test splitText2Chunks - token mode degrades to once-only heading instead of dropping table headers', () => {
+  const parentHeading =
+    '# Enterprise Deployment Operations And Service Release Compatibility Handbook For Multi Region Clusters Across Staging Environments';
+  const subHeading =
+    '## Detailed Service Version Matrix And Upgrade Compatibility Guidelines For Production Releases And Rollback Checklists';
+  const header = '| Version | Release date | Node | Mongo | Redis | Vector | Compatibility |';
+  const separator = '| --- | --- | --- | --- | --- | --- | --- |';
+  const rows = [
+    '| v4.17.5 | 2026-11-10 | 22 | 8.0 | 7.2 | PG | Full |',
+    '| v4.17.6 | 2026-11-26 | 22 | 8.0 | 7.2 | PG | Full |'
+  ];
+  const table = [header, separator, ...rows].join('\n');
+
+  // 前提：父子标题和表头各自都在 64 token 预算内（每行与表头组合也不超过 64），但扣除父子标题后已容不下表头。
+  const headerTokens = countPromptTokensInWorker(`${header}\n${separator}\n`);
+  const headingTokens = countPromptTokensInWorker(`${parentHeading}\n${subHeading}\n`);
+  expect(headingTokens).toBeLessThan(64);
+  expect(headerTokens).toBeLessThan(64);
+  expect(headingTokens + headerTokens).toBeGreaterThanOrEqual(64);
+
+  for (const sep of ['\n', '\n\n']) {
+    const { chunks } = splitText2Chunks({
+      text: `${parentHeading}\n\n${subHeading}${sep}${table}`,
+      chunkSize: 64,
+      maxSize: 64,
+      lengthUnit: 'token',
+      paragraphChunkDeep: 5,
+      overlapRatio: 0
+    });
+
+    expect(chunks.length).toBeGreaterThan(1);
+    chunks.forEach((chunk) => {
+      expect(countPromptTokensInWorker(chunk)).toBeLessThanOrEqual(64);
+    });
+    const joined = chunks.join('\n');
+    expect(joined).toContain(parentHeading);
+    expect(joined).toContain(subHeading);
+    // 每条数据行所在的表格分块都应保留列名，而非退化为无表头碎片。
+    const rowChunks = chunks.filter((chunk) => chunk.includes('v4.17.'));
+    expect(rowChunks.length).toBe(rows.length);
+    rowChunks.forEach((chunk) => {
+      expect(chunk).toContain('Release date');
+      expect(chunk).toContain('Compatibility');
+    });
+    rows.forEach((row) => {
+      expect(joined).toContain(row);
+    });
+  }
+});
+
+it('Test splitText2Chunks - maxChunks counts actual segments around a single fenced code block', () => {
+  const doc = '## Install\n\n```bash\npip install foo\n```';
+  for (const lengthUnit of ['char', 'token'] as const) {
+    const { chunks } = splitText2Chunks({
+      text: doc,
+      chunkSize: 128,
+      maxSize: 128,
+      lengthUnit,
+      paragraphChunkDeep: 5,
+      overlapRatio: 0,
+      maxChunks: 2
+    });
+    expect(chunks).toEqual([doc]);
+  }
+});
