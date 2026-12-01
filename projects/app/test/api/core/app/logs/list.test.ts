@@ -4,7 +4,6 @@ import exportLogs from '@/pages/api/core/app/logs/exportLogs';
 import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
-import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import getLogKeys from '@/pages/api/core/app/logs/getLogKeys';
 import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
@@ -1038,7 +1037,12 @@ describe('logs list API - errorFilter', () => {
       { key: 'title', enable: true }
     ]);
     expect(
-      (await appLogKeysService.findByTeamAndApp({ teamId: testTeamId, appId: testAppId }))?.logKeys
+      (
+        await injectRepo(AppLogKeysRepoToken).findByTeamAndApp({
+          teamId: testTeamId,
+          appId: testAppId
+        })
+      )?.logKeys
     ).toHaveLength(2);
     const saved = await Call(updateLogKeys, {
       auth: authUser,

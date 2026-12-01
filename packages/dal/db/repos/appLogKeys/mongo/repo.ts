@@ -96,23 +96,14 @@ export class MongoAppLogKeysRepository
     }
   }
 
-  async deleteByTeamAndApp({
-    teamId,
-    appId,
-    tx
-  }: {
-    teamId: string;
-    appId: string;
-    tx?: DbSession;
-  }): Promise<number> {
+  async deleteByAppId({ appId, tx }: { appId: string; tx?: DbSession }): Promise<number> {
     const txOpts = this.txOpts(tx);
-    if (!isValidEntityId(teamId) || !isValidEntityId(appId)) {
+    if (!isValidEntityId(appId)) {
       return 0;
     }
 
     const res = await this.model.deleteMany(
       {
-        teamId: this.oid(teamId),
         appId: this.oid(appId)
       },
       txOpts

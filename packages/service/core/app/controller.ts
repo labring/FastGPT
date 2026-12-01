@@ -300,8 +300,8 @@ export const deleteAppDataProcessor = async ({
       teamId,
       resourceId: appId
     });
-    // 删除日志列配置
-    await appLogKeysService.deleteByTeamAndApp({ teamId: String(teamId), appId });
+    // 删除日志列配置（覆盖应用所属团队与 root 跨团队管理写入的全部记录）
+    await appLogKeysService.deleteByAppId({ appId });
     // 删除应用注册记录
     await appRegistrationService.deleteAppRegistrations({ teamId, appId });
 

@@ -10,8 +10,15 @@ import {
   bridgeClientSessionToDbSession,
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
-import { getRootUser } from '@test/datas/users';
+import { getRootUser, getUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
+import { AppLogKeysEnum } from '@fastgpt/global/core/app/logs/constants';
+import updateLogKeys from '@/pages/api/core/app/logs/updateLogKeys';
+import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
@@ -569,6 +576,92 @@ describe('App Delete Data Cleanup Verification', () => {
 
       await MongoSystemTool.deleteOne({ pluginId });
     });
+
+    it('should clean up cross-team root log keys as well as app owner log keys on permanent app deletion', async () => {
+      const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const ownerAuth = await getUser(`app-log-keys-owner-${uniqueSuffix}`);
+      const targetApp = await MongoApp.create({
+        name: 'Cross Team Target App',
+        teamId: ownerAuth.teamId,
+        tmbId: ownerAuth.tmbId,
+        type: AppTypeEnum.simple
+      });
+      const siblingApp = await MongoApp.create({
+        name: 'Cross Team Sibling App',
+        teamId: ownerAuth.teamId,
+        tmbId: ownerAuth.tmbId,
+        type: AppTypeEnum.simple
+      });
+      const targetAppId = String(targetApp._id);
+      const siblingAppId = String(siblingApp._id);
+      const repo = injectRepo(AppLogKeysRepoToken);
+
+      try {
+        const ownerSave = await Call(updateLogKeys, {
+          auth: ownerAuth,
+          headers: {},
+          body: {
+            appId: targetAppId,
+            logKeys: [{ key: AppLogKeysEnum.USER, enable: false }]
+          }
+        });
+        expect(ownerSave.code).toBe(200);
+
+        const rootSave = await Call(updateLogKeys, {
+          auth: rootUser,
+          headers: {},
+          body: {
+            appId: targetAppId,
+            logKeys: [{ key: AppLogKeysEnum.TITLE, enable: true }]
+          }
+        });
+        expect(rootSave.code).toBe(200);
+
+        const siblingSave = await Call(updateLogKeys, {
+          auth: ownerAuth,
+          headers: {},
+          body: {
+            appId: siblingAppId,
+            logKeys: [{ key: AppLogKeysEnum.SOURCE, enable: true }]
+          }
+        });
+        expect(siblingSave.code).toBe(200);
+
+        expect(
+          await repo.findByTeamAndApp({ teamId: ownerAuth.teamId, appId: targetAppId })
+        ).not.toBeNull();
+        expect(
+          await repo.findByTeamAndApp({ teamId: rootUser.teamId, appId: targetAppId })
+        ).not.toBeNull();
+        expect(
+          await repo.findByTeamAndApp({ teamId: ownerAuth.teamId, appId: siblingAppId })
+        ).not.toBeNull();
+
+        await MongoApp.updateOne({ _id: targetApp._id }, { deleteTime: new Date() });
+
+        await appDeleteProcessor({
+          data: { teamId: ownerAuth.teamId, appId: targetAppId },
+          id: 'test-cross-team-log-keys-job'
+        });
+
+        expect(
+          await repo.findByTeamAndApp({ teamId: ownerAuth.teamId, appId: targetAppId })
+        ).toBeNull();
+        expect(
+          await repo.findByTeamAndApp({ teamId: rootUser.teamId, appId: targetAppId })
+        ).toBeNull();
+        expect(
+          await repo.findByTeamAndApp({ teamId: ownerAuth.teamId, appId: siblingAppId })
+        ).not.toBeNull();
+      } finally {
+        await appLogKeysService.deleteByAppId({ appId: targetAppId });
+        await appLogKeysService.deleteByAppId({ appId: siblingAppId });
+        await MongoApp.deleteMany({ _id: { $in: [targetApp._id, siblingApp._id] } });
+        await MongoTeamMember.deleteMany({ teamId: ownerAuth.teamId });
+        await MongoTeam.deleteOne({ _id: ownerAuth.teamId });
+        await MongoUser.deleteOne({ _id: ownerAuth.userId });
+      }
+    });
   });
 
   // 辅助函数：创建所有相关测试数据
@@ -717,7 +810,10 @@ describe('App Delete Data Cleanup Verification', () => {
     ).toBeGreaterThan(0);
 
     expect(
-      await appLogKeysService.findByTeamAndApp({ teamId: String(teamId), appId: String(appId) })
+      await injectRepo(AppLogKeysRepoToken).findByTeamAndApp({
+        teamId: String(teamId),
+        appId: String(appId)
+      })
     ).not.toBeNull();
   }
 
@@ -752,7 +848,10 @@ describe('App Delete Data Cleanup Verification', () => {
 
     // 验证日志列配置被删除
     expect(
-      await appLogKeysService.findByTeamAndApp({ teamId: String(teamId), appId: String(appId) })
+      await injectRepo(AppLogKeysRepoToken).findByTeamAndApp({
+        teamId: String(teamId),
+        appId: String(appId)
+      })
     ).toBeNull();
   }
 
@@ -775,8 +874,7 @@ describe('App Delete Data Cleanup Verification', () => {
         },
         { session }
       );
-      await appLogKeysService.deleteByTeamAndApp({
-        teamId: String(teamId),
+      await appLogKeysService.deleteByAppId({
         appId: String(appId),
         tx: bridgeClientSessionToDbSession(session, 'main')
       });

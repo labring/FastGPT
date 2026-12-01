@@ -21,19 +21,19 @@ const createMockRepo = () => {
   const upsert = vi.fn<AppLogKeysRepository['upsert']>(async ({ data }) => {
     UpsertAppLogKeysWriteSchema.parse(data);
   });
-  const deleteByTeamAndApp = vi.fn<AppLogKeysRepository['deleteByTeamAndApp']>(async () => 0);
+  const deleteByAppId = vi.fn<AppLogKeysRepository['deleteByAppId']>(async () => 0);
 
   const repo: AppLogKeysRepository = {
     findByTeamAndApp,
     upsert,
-    deleteByTeamAndApp
+    deleteByAppId
   };
 
   return {
     repo,
     findByTeamAndApp,
     upsert,
-    deleteByTeamAndApp
+    deleteByAppId
   };
 };
 
@@ -97,29 +97,6 @@ describe('AppLogKeysService (DI unit tests)', () => {
     expect(mocks.upsert).not.toHaveBeenCalled();
   });
 
-  it('forwards findByTeamAndApp directly to repository without normalizing logKeys', async () => {
-    const mocks = createMockRepo();
-    const service = new AppLogKeysService({ repo: mocks.repo });
-    const teamId = createEntityId();
-    const appId = createEntityId();
-    const rawRecord: AppLogKeysRecordDTO = {
-      teamId,
-      appId,
-      logKeys: [{ key: AppLogKeysEnum.USER, enable: false }]
-    };
-    mocks.findByTeamAndApp.mockResolvedValueOnce(rawRecord);
-
-    const record = await service.findByTeamAndApp({ teamId, appId });
-
-    expect(record).toEqual(rawRecord);
-    expect(mocks.findByTeamAndApp).toHaveBeenCalledExactlyOnceWith({
-      teamId,
-      appId,
-      tx: undefined,
-      useReadReplica: undefined
-    });
-  });
-
   it('normalizes logKeys before persisting via upsert in updateLogKeys', async () => {
     const mocks = createMockRepo();
     const service = new AppLogKeysService({ repo: mocks.repo });
@@ -152,17 +129,15 @@ describe('AppLogKeysService (DI unit tests)', () => {
     });
   });
 
-  it('forwards deleteByTeamAndApp with optional tx and returns deleted count', async () => {
+  it('forwards deleteByAppId with optional tx and returns deleted count', async () => {
     const mocks = createMockRepo();
     const service = new AppLogKeysService({ repo: mocks.repo });
-    const teamId = createEntityId();
     const appId = createEntityId();
     const fakeTx = createTestDbSession();
-    mocks.deleteByTeamAndApp.mockResolvedValueOnce(1);
+    mocks.deleteByAppId.mockResolvedValueOnce(2);
 
-    await expect(service.deleteByTeamAndApp({ teamId, appId, tx: fakeTx })).resolves.toBe(1);
-    expect(mocks.deleteByTeamAndApp).toHaveBeenCalledExactlyOnceWith({
-      teamId,
+    await expect(service.deleteByAppId({ appId, tx: fakeTx })).resolves.toBe(2);
+    expect(mocks.deleteByAppId).toHaveBeenCalledExactlyOnceWith({
       appId,
       tx: fakeTx
     });

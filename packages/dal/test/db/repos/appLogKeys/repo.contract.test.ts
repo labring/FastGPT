@@ -67,7 +67,7 @@ describe('AppLogKeysRepository Phase 1A dialect, schema purity & contract backen
         }
       })
     ).toThrow(DbConfigurationError);
-    expect(() => repo.deleteByTeamAndApp({ teamId: id, appId: id })).toThrow(DbConfigurationError);
+    expect(() => repo.deleteByAppId({ appId: id })).toThrow(DbConfigurationError);
   });
 
   it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
@@ -118,8 +118,7 @@ describe('AppLogKeysRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findByTeamAndApp({ teamId: teamId1, appId: appId1 })).toBeNull();
         expect(await repo.findByTeamAndApp({ teamId: 'invalid-team', appId: appId1 })).toBeNull();
         expect(await repo.findByTeamAndApp({ teamId: teamId1, appId: 'invalid-app' })).toBeNull();
-        expect(await repo.deleteByTeamAndApp({ teamId: 'invalid-team', appId: appId1 })).toBe(0);
-        expect(await repo.deleteByTeamAndApp({ teamId: teamId1, appId: 'invalid-app' })).toBe(0);
+        expect(await repo.deleteByAppId({ appId: 'invalid-app' })).toBe(0);
 
         await repo.upsert({
           data: {
@@ -193,7 +192,7 @@ describe('AppLogKeysRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).rejects.toThrow();
 
-        // 跨团队、跨应用租户隔离与删除计数（含清理同 (teamId, appId) 历史非唯一重复行）
+        // 跨团队、跨应用按 appId 清理（覆盖同 (teamId, appId) 重复行及 root 跨团队配置），不误删其他应用配置
         await repo.upsert({
           data: {
             teamId: teamId2,
@@ -219,19 +218,13 @@ describe('AppLogKeysRepository live contract (Phase 1A MongoDB)', () => {
         });
 
         expect(
-          await repo.deleteByTeamAndApp({
-            teamId: teamId1.toUpperCase(),
+          await repo.deleteByAppId({
             appId: appId1.toUpperCase()
           })
-        ).toBe(2);
-        expect(await repo.deleteByTeamAndApp({ teamId: teamId1, appId: appId1 })).toBe(0);
+        ).toBe(3);
+        expect(await repo.deleteByAppId({ appId: appId1 })).toBe(0);
         expect(await repo.findByTeamAndApp({ teamId: teamId1, appId: appId1 })).toBeNull();
-
-        expect(await repo.findByTeamAndApp({ teamId: teamId2, appId: appId1 })).toEqual({
-          teamId: teamId2,
-          appId: appId1,
-          logKeys: [{ key: AppLogKeysEnum.USER, enable: false }]
-        });
+        expect(await repo.findByTeamAndApp({ teamId: teamId2, appId: appId1 })).toBeNull();
         expect(await repo.findByTeamAndApp({ teamId: teamId1, appId: appId2 })).toEqual({
           teamId: teamId1,
           appId: appId2,
@@ -506,7 +499,7 @@ describe('AppLogKeysRepository live contract (Phase 1A MongoDB)', () => {
               },
               tx
             });
-            await repo.deleteByTeamAndApp({ teamId, appId: committedAppId, tx });
+            await repo.deleteByAppId({ appId: committedAppId, tx });
             tx.afterCommit(abortedHook);
             throw new Error('simulated appLogKeys tx failure');
           })
@@ -647,31 +640,22 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
         true
       );
 
-      // 3b. deleteByTeamAndApp -> IXSCAN on teamId_1_appId_1
-      const deleteManySpy = vi.spyOn(model, 'deleteMany');
-      let capturedDeleteManyQuery: ReturnType<typeof model.deleteMany> | undefined;
-      try {
-        await repo.deleteByTeamAndApp({ teamId: targetTeamId, appId: targetAppId });
-        const firstResult = deleteManySpy.mock.results[0];
-        if (firstResult?.type === 'return') {
-          capturedDeleteManyQuery = firstResult.value;
-        }
-      } finally {
-        deleteManySpy.mockRestore();
-      }
-      expect(capturedDeleteManyQuery).toBeDefined();
-      if (capturedDeleteManyQuery === undefined) {
-        throw new Error('Expected model.deleteMany to return a Query');
-      }
-
-      const deleteExplain = MongoExplainStatsSchema.parse(
-        await capturedDeleteManyQuery.clone().explain('executionStats')
-      );
-      const deleteStages = collectMongoWinningPlanStages(deleteExplain);
-      expect(deleteStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
-      expect(deleteStages.some((stage) => isMongoIndexScanStage(stage, 'teamId_1_appId_1'))).toBe(
-        true
-      );
+      // 3b. deleteByAppId 跨团队清理同 appId 存量文档且不误删其他应用或破坏冻结索引
+      const crossTeamId = createEntityId();
+      await collection.insertOne({
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(crossTeamId),
+        appId: new Types.ObjectId(targetAppId),
+        logKeys: [{ key: AppLogKeysEnum.TITLE, enable: true }],
+        __v: 0
+      });
+      expect(await repo.deleteByAppId({ appId: targetAppId })).toBe(2);
+      expect(await repo.findByTeamAndApp({ teamId: targetTeamId, appId: targetAppId })).toBeNull();
+      expect(await repo.findByTeamAndApp({ teamId: crossTeamId, appId: targetAppId })).toBeNull();
+      expect(
+        await repo.findByTeamAndApp({ teamId: legacyTeamId, appId: legacyAppId })
+      ).not.toBeNull();
+      expect(await collection.indexes()).toEqual(beforeIndexes);
     } finally {
       await harness.close();
     }
@@ -743,9 +727,9 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
           tx: obSession
         })
       ).rejects.toThrow(/DbSession dialect mismatch/);
-      await expect(
-        repo.deleteByTeamAndApp({ teamId: 'invalid', appId: committedAppId, tx: obSession })
-      ).rejects.toThrow(/DbSession dialect mismatch/);
+      await expect(repo.deleteByAppId({ appId: 'invalid', tx: obSession })).rejects.toThrow(
+        /DbSession dialect mismatch/
+      );
 
       const { session: logSession } = createManagedDbSession({
         dialect: 'mongo',
@@ -761,9 +745,9 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
           tx: logSession
         })
       ).rejects.toThrow(/datasource mismatch/i);
-      await expect(
-        repo.deleteByTeamAndApp({ teamId: 'invalid', appId: committedAppId, tx: logSession })
-      ).rejects.toThrow(/datasource mismatch/i);
+      await expect(repo.deleteByAppId({ appId: 'invalid', tx: logSession })).rejects.toThrow(
+        /datasource mismatch/i
+      );
     } finally {
       await harness.close();
     }

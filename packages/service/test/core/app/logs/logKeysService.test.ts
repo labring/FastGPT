@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { AppLogKeysEnum, DefaultAppLogKeys } from '@fastgpt/global/core/app/logs/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
 import {
   bridgeClientSessionToDbSession,
   mongoSessionRun
@@ -34,7 +36,8 @@ describe('appLogKeysService (MongoDB integration & mongoSessionRun bridge)', () 
     vi.restoreAllMocks();
   });
 
-  it('reads defaults without writing, persists normalized logKeys, and deletes with tenant isolation', async () => {
+  it('reads defaults without writing, persists normalized logKeys, and deletes all team configs by appId', async () => {
+    const repo = injectRepo(AppLogKeysRepoToken);
     const teamId1 = createEntityId();
     const teamId2 = createEntityId();
     const appId1 = createEntityId();
@@ -44,7 +47,7 @@ describe('appLogKeysService (MongoDB integration & mongoSessionRun bridge)', () 
     expect(await appLogKeysService.getLogKeys({ teamId: teamId1, appId: appId1 })).toEqual(
       DefaultAppLogKeys
     );
-    expect(await appLogKeysService.findByTeamAndApp({ teamId: teamId1, appId: appId1 })).toBeNull();
+    expect(await repo.findByTeamAndApp({ teamId: teamId1, appId: appId1 })).toBeNull();
 
     // 2. 更新配置后持久化并在下次读取保留显式选择
     await appLogKeysService.updateLogKeys({
@@ -72,18 +75,15 @@ describe('appLogKeysService (MongoDB integration & mongoSessionRun bridge)', () 
       { key: AppLogKeysEnum.USER, enable: false }
     ]);
 
-    // 3. 按 (teamId, appId) 删除不误删同应用跨团队或同团队其他应用配置
-    expect(await appLogKeysService.deleteByTeamAndApp({ teamId: teamId1, appId: appId1 })).toBe(1);
-    expect(await appLogKeysService.findByTeamAndApp({ teamId: teamId1, appId: appId1 })).toBeNull();
-    expect(
-      await appLogKeysService.findByTeamAndApp({ teamId: teamId2, appId: appId1 })
-    ).not.toBeNull();
-    expect(
-      await appLogKeysService.findByTeamAndApp({ teamId: teamId1, appId: appId2 })
-    ).not.toBeNull();
+    // 3. 按 appId 删除该应用的全部配置（含跨团队管理写入），不误删其他应用配置
+    expect(await appLogKeysService.deleteByAppId({ appId: appId1 })).toBe(2);
+    expect(await repo.findByTeamAndApp({ teamId: teamId1, appId: appId1 })).toBeNull();
+    expect(await repo.findByTeamAndApp({ teamId: teamId2, appId: appId1 })).toBeNull();
+    expect(await repo.findByTeamAndApp({ teamId: teamId1, appId: appId2 })).not.toBeNull();
   });
 
   it('participates in mongoSessionRun commit and rollback via bridgeClientSessionToDbSession', async () => {
+    const repo = injectRepo(AppLogKeysRepoToken);
     const teamId = createEntityId();
     const appId = createEntityId();
 
@@ -96,14 +96,14 @@ describe('appLogKeysService (MongoDB integration & mongoSessionRun bridge)', () 
     await expect(
       mongoSessionRun(async (session) => {
         const tx = bridgeClientSessionToDbSession(session, 'main');
-        const deleted = await appLogKeysService.deleteByTeamAndApp({ teamId, appId, tx });
+        const deleted = await appLogKeysService.deleteByAppId({ appId, tx });
         expect(deleted).toBe(1);
-        expect(await appLogKeysService.findByTeamAndApp({ teamId, appId, tx })).toBeNull();
+        expect(await repo.findByTeamAndApp({ teamId, appId, tx })).toBeNull();
         throw new Error('rollback bridged appLogKeys delete');
       })
     ).rejects.toThrow('rollback bridged appLogKeys delete');
 
-    expect(await appLogKeysService.findByTeamAndApp({ teamId, appId })).not.toBeNull();
+    expect(await repo.findByTeamAndApp({ teamId, appId })).not.toBeNull();
 
     await mongoSessionRun(async (session) => {
       const tx = bridgeClientSessionToDbSession(session, 'main');
@@ -119,7 +119,8 @@ describe('appLogKeysService (MongoDB integration & mongoSessionRun bridge)', () 
     expect(refreshed[0]).toEqual({ key: AppLogKeysEnum.TITLE, enable: false });
   });
 
-  it('cleans app_log_keys inside deleteAppDataProcessor without affecting other apps or teams', async () => {
+  it('cleans all team app_log_keys for target app inside deleteAppDataProcessor without affecting sibling apps', async () => {
+    const repo = injectRepo(AppLogKeysRepoToken);
     const teamId = createEntityId();
     const otherTeamId = createEntityId();
     const tmbId = createEntityId();
@@ -157,12 +158,8 @@ describe('appLogKeysService (MongoDB integration & mongoSessionRun bridge)', () 
 
     await deleteAppDataProcessor({ app: targetApp.toObject(), teamId });
 
-    expect(await appLogKeysService.findByTeamAndApp({ teamId, appId: targetAppId })).toBeNull();
-    expect(
-      await appLogKeysService.findByTeamAndApp({ teamId, appId: siblingAppId })
-    ).not.toBeNull();
-    expect(
-      await appLogKeysService.findByTeamAndApp({ teamId: otherTeamId, appId: targetAppId })
-    ).not.toBeNull();
+    expect(await repo.findByTeamAndApp({ teamId, appId: targetAppId })).toBeNull();
+    expect(await repo.findByTeamAndApp({ teamId: otherTeamId, appId: targetAppId })).toBeNull();
+    expect(await repo.findByTeamAndApp({ teamId, appId: siblingAppId })).not.toBeNull();
   });
 });

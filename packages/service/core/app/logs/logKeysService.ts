@@ -1,9 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AppLogKeysRepoToken } from '@fastgpt/dal/db/repos/appLogKeys/repo';
-import type {
-  AppLogKeysRecordDTO,
-  AppLogKeysRepository
-} from '@fastgpt/dal/db/repos/appLogKeys/repo.type';
+import type { AppLogKeysRepository } from '@fastgpt/dal/db/repos/appLogKeys/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { AppLogKeysType } from '@fastgpt/global/core/app/logs/type';
 import { normalizeAppLogKeys } from '@fastgpt/global/core/app/logs/utils';
@@ -18,21 +15,6 @@ export class AppLogKeysService {
 
   constructor(deps: AppLogKeysServiceDeps = {}) {
     this.repo = deps.repo ?? injectRepo(AppLogKeysRepoToken);
-  }
-
-  /** 按团队与应用 ID 查询原始日志列配置记录（不做归一化或补齐）。 */
-  async findByTeamAndApp({
-    teamId,
-    appId,
-    tx,
-    useReadReplica
-  }: {
-    teamId: string;
-    appId: string;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }): Promise<AppLogKeysRecordDTO | null> {
-    return this.repo.findByTeamAndApp({ teamId, appId, tx, useReadReplica });
   }
 
   /** 读取应用日志列配置并补齐缺失默认列（纯读操作，不写回数据库）。 */
@@ -75,17 +57,9 @@ export class AppLogKeysService {
     return normalized;
   }
 
-  /** 按团队与应用 ID 删除日志列配置记录。 */
-  async deleteByTeamAndApp({
-    teamId,
-    appId,
-    tx
-  }: {
-    teamId: string;
-    appId: string;
-    tx?: DbSession;
-  }): Promise<number> {
-    return this.repo.deleteByTeamAndApp({ teamId, appId, tx });
+  /** 按应用 ID 删除该应用下的全部日志列配置记录（含跨团队管理写入与历史记录）。 */
+  async deleteByAppId({ appId, tx }: { appId: string; tx?: DbSession }): Promise<number> {
+    return this.repo.deleteByAppId({ appId, tx });
   }
 }
 

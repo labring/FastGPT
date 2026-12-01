@@ -37,9 +37,5 @@ export type AppLogKeysRepository = {
     useReadReplica?: boolean;
   }) => Promise<AppLogKeysRecordDTO | null>;
   upsert: (params: { data: UpsertAppLogKeysWriteInput; tx?: DbSession }) => Promise<void>;
-  deleteByTeamAndApp: (params: {
-    teamId: string;
-    appId: string;
-    tx?: DbSession;
-  }) => Promise<number>;
+  deleteByAppId: (params: { appId: string; tx?: DbSession }) => Promise<number>;
 };
