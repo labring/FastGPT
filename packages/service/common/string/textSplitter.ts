@@ -30,14 +30,12 @@ type InternalSplitContext = {
   fullTokenBudgetForTableHeader?: number;
 };
 
-const isClosingFenceLine = (line: string, fenceChar: '`' | '~', fenceLen: number) => {
-  const trimmed = line.trim();
-  if (trimmed.length < fenceLen) return false;
-  for (let i = 0; i < trimmed.length; i++) {
-    if (trimmed[i] !== fenceChar) return false;
-  }
-  return true;
+type FenceInfo = {
+  fenceChar: '`' | '~';
+  fenceLen: number;
 };
+
+const stripTrailingCr = (line: string) => (line.endsWith('\r') ? line.slice(0, -1) : line);
 
 const isSingleLineFencedCodeBlock = (line: string) => {
   const trimmed = line.trim();
@@ -51,48 +49,98 @@ const isSingleLineFencedCodeBlock = (line: string) => {
   );
 };
 
+const parseOpeningFence = (line: string): FenceInfo | null => {
+  const clean = stripTrailingCr(line);
+  const openMatch = FENCE_OPEN_REGEX.exec(clean);
+  if (!openMatch || isSingleLineFencedCodeBlock(clean)) return null;
+
+  const fence = openMatch[1];
+  const fenceChar = fence[0] as '`' | '~';
+  if (fenceChar === '`' && openMatch[2].includes('`')) return null;
+
+  return { fenceChar, fenceLen: fence.length };
+};
+
+const parseClosingFence = (line: string): FenceInfo | null => {
+  const trimmed = line.trim();
+  if (trimmed.length < 3) return null;
+  const fenceChar = trimmed[0];
+  if (fenceChar !== '`' && fenceChar !== '~') return null;
+
+  for (let i = 1; i < trimmed.length; i++) {
+    if (trimmed[i] !== fenceChar) return null;
+  }
+  return { fenceChar, fenceLen: trimmed.length };
+};
+
 /**
  * 按围栏行规则识别多行代码块，将其内部换行替换为 CODE_BLOCK_LINE_MARKER。
- * 仅在独立闭合行匹配起始围栏字符且长度不小于起始围栏时结束代码块，
- * 避免将代码字符串字面量中的 ``` / ~~~ 误判为闭合围栏。
+ * 兼容 LF 与 CRLF；通过预收集闭合围栏行及其后缀最大长度 + 单调游标，
+ * 在包含大量未闭合围栏时仍严格保持 O(N) 线性时间复杂度。
  */
 const maskFencedCodeBlocks = (text: string): string => {
   if (!text.includes('```') && !text.includes('~~~')) return text;
 
   const lines = text.split('\n');
+  const closersByChar: Record<'`' | '~', { index: number; len: number }[]> = {
+    '`': [],
+    '~': []
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const closing = parseClosingFence(lines[i]);
+    if (closing) {
+      closersByChar[closing.fenceChar].push({ index: i, len: closing.fenceLen });
+    }
+  }
+
+  const buildSuffixMaxLen = (closers: { index: number; len: number }[]) => {
+    const suffixMax = new Array<number>(closers.length);
+    for (let i = closers.length - 1; i >= 0; i--) {
+      suffixMax[i] =
+        i === closers.length - 1 ? closers[i].len : Math.max(closers[i].len, suffixMax[i + 1]);
+    }
+    return suffixMax;
+  };
+
+  const suffixMaxByChar: Record<'`' | '~', number[]> = {
+    '`': buildSuffixMaxLen(closersByChar['`']),
+    '~': buildSuffixMaxLen(closersByChar['~'])
+  };
+  const cursorByChar: Record<'`' | '~', number> = { '`': 0, '~': 0 };
+
   const output: string[] = [];
 
   for (let i = 0; i < lines.length; ) {
     const line = lines[i];
-    const openMatch = FENCE_OPEN_REGEX.exec(line);
-    if (!openMatch || isSingleLineFencedCodeBlock(line)) {
+    const opening = parseOpeningFence(line);
+    if (!opening) {
       output.push(line);
       i++;
       continue;
     }
 
-    const fence = openMatch[1];
-    const fenceChar = fence[0] as '`' | '~';
-    const fenceLen = fence.length;
-    if (fenceChar === '`' && openMatch[2].includes('`')) {
+    const closers = closersByChar[opening.fenceChar];
+    const suffixMax = suffixMaxByChar[opening.fenceChar];
+    let cursor = cursorByChar[opening.fenceChar];
+    while (cursor < closers.length && closers[cursor].index <= i) {
+      cursor++;
+    }
+    cursorByChar[opening.fenceChar] = cursor;
+
+    // 后缀中不存在长度足够的闭合行：O(1) 直接降级保留原文，不再重复扫描剩余后缀。
+    if (cursor >= closers.length || suffixMax[cursor] < opening.fenceLen) {
       output.push(line);
       i++;
       continue;
     }
 
-    let closeIndex = -1;
-    for (let j = i + 1; j < lines.length; j++) {
-      if (isClosingFenceLine(lines[j], fenceChar, fenceLen)) {
-        closeIndex = j;
-        break;
-      }
+    let matchCursor = cursor;
+    while (closers[matchCursor].len < opening.fenceLen) {
+      matchCursor++;
     }
-
-    if (closeIndex === -1) {
-      output.push(line);
-      i++;
-      continue;
-    }
+    const closeIndex = closers[matchCursor].index;
+    cursorByChar[opening.fenceChar] = matchCursor + 1;
 
     output.push(lines.slice(i, closeIndex + 1).join(CODE_BLOCK_LINE_MARKER));
     i = closeIndex + 1;
@@ -102,7 +150,7 @@ const maskFencedCodeBlocks = (text: string): string => {
 };
 
 /**
- * 判断文本是否为单个完整围栏代码块（同时兼容已替换 CODE_BLOCK_LINE_MARKER 与已还原换行的文本）。
+ * 判断文本是否为单个完整围栏代码块（同时兼容 LF/CRLF、已替换 CODE_BLOCK_LINE_MARKER 与已还原换行的文本）。
  * 与 maskFencedCodeBlocks 共用围栏行开闭规则，避免把代码字面量中的 ``` / ~~~ 误判为闭合，
  * 也避免把首尾均为代码块的多段正文吞并成一整块。
  */
@@ -119,20 +167,25 @@ const strIsCodeBlock = (str: string): boolean => {
     return isSingleLineFencedCodeBlock(lines[0]);
   }
 
-  const openMatch = FENCE_OPEN_REGEX.exec(lines[0]);
-  if (!openMatch || isSingleLineFencedCodeBlock(lines[0])) return false;
+  const opening = parseOpeningFence(lines[0]);
+  if (!opening) return false;
 
-  const fence = openMatch[1];
-  const fenceChar = fence[0] as '`' | '~';
-  const fenceLen = fence.length;
-  if (fenceChar === '`' && openMatch[2].includes('`')) return false;
-
-  if (!isClosingFenceLine(lines[lines.length - 1], fenceChar, fenceLen)) {
+  const lastClosing = parseClosingFence(lines[lines.length - 1]);
+  if (
+    !lastClosing ||
+    lastClosing.fenceChar !== opening.fenceChar ||
+    lastClosing.fenceLen < opening.fenceLen
+  ) {
     return false;
   }
 
   for (let i = 1; i < lines.length - 1; i++) {
-    if (isClosingFenceLine(lines[i], fenceChar, fenceLen)) {
+    const innerClosing = parseClosingFence(lines[i]);
+    if (
+      innerClosing &&
+      innerClosing.fenceChar === opening.fenceChar &&
+      innerClosing.fenceLen >= opening.fenceLen
+    ) {
       return false;
     }
   }

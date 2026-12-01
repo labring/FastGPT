@@ -1617,7 +1617,7 @@ it('Test splitText2Chunks - token mode table degrades when header leaves budget 
   expect(joined).toContain('🧬3');
 });
 
-it('Test splitText2Chunks - fenced code blocks ignore inline fence literals for both backticks and tildes', () => {
+it('Test splitText2Chunks - fenced code blocks ignore inline fence literals for LF and CRLF', () => {
   const bashCode = ['```bash', "printf '```'", '## shell comment', 'echo done', '```'].join('\n');
   const jsCode = [
     '~~~js',
@@ -1631,21 +1631,49 @@ it('Test splitText2Chunks - fenced code blocks ignore inline fence literals for 
     ['# Markdown example', bashCode],
     ['# Tilde example', jsCode]
   ] as const) {
-    const doc = `${title}\n\n${code}`;
-    for (const [lengthUnit, limit] of [
-      ['char', 512],
-      ['token', 64]
-    ] as const) {
-      const { chunks } = splitText2Chunks({
-        text: doc,
-        chunkSize: limit,
-        maxSize: limit,
-        lengthUnit,
-        paragraphChunkDeep: 5,
-        overlapRatio: 0
-      });
-      expect(chunks).toEqual([doc]);
+    const lfDoc = `${title}\n\n${code}`;
+    for (const eol of ['\n', '\r\n'] as const) {
+      const inputDoc = eol === '\n' ? lfDoc : lfDoc.replaceAll('\n', '\r\n');
+      for (const [lengthUnit, limit] of [
+        ['char', 512],
+        ['token', 64]
+      ] as const) {
+        const { chunks } = splitText2Chunks({
+          text: inputDoc,
+          chunkSize: limit,
+          maxSize: limit,
+          lengthUnit,
+          paragraphChunkDeep: 5,
+          overlapRatio: 0
+        });
+        expect(chunks).toEqual([lfDoc]);
+      }
     }
+  }
+});
+
+it('Test splitText2Chunks - handles large documents with many unclosed fences in linear time', () => {
+  // 约 180 KB 重复未闭合围栏（含 4 反引号与 3 反引号交错），验证不会退化为 O(N^2)。
+  const unclosedRepeated = Array.from({ length: 10_000 }, (_, i) => `\`\`\`bash\necho ${i}`).join(
+    '\n'
+  );
+  const unclosedInterleaved = Array.from(
+    { length: 5_000 },
+    (_, i) => `\`\`\`\`md\necho ${i}\n\`\`\``
+  ).join('\n');
+
+  for (const text of [unclosedRepeated, unclosedInterleaved]) {
+    const start = performance.now();
+    const { chunks } = splitText2Chunks({
+      text,
+      chunkSize: 512,
+      maxSize: 512,
+      overlapRatio: 0
+    });
+    const elapsedMs = performance.now() - start;
+
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(elapsedMs).toBeLessThan(1000);
   }
 });
 
