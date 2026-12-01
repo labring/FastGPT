@@ -57,9 +57,6 @@ export class ModelStatusProbeRecordService {
     useReadReplica?: boolean;
   }): Promise<ModelStatusProbeRecordDomainDTO[]> {
     const validSince = PersistedDateSchema.parse(since);
-    if (modelIds.length === 0 && tx === undefined) {
-      return [];
-    }
 
     const ttlLowerBound = new Date(this.now().getTime() - MODEL_STATUS_PROBE_RECORD_TTL_MS);
     const effectiveSince =
@@ -83,10 +80,6 @@ export class ModelStatusProbeRecordService {
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<ModelStatusProbeRecordDomainDTO | null> {
-    if (modelId.length === 0 && tx === undefined) {
-      return null;
-    }
-
     const minRequestEndedAt = new Date(this.now().getTime() - MODEL_STATUS_PROBE_RECORD_TTL_MS);
     return this.probeRecordRepo.findLatestByModelId({
       modelId,
@@ -104,10 +97,6 @@ export class ModelStatusProbeRecordService {
     modelIds: readonly string[];
     tx?: DbSession;
   }): Promise<number> {
-    if (modelIds.length === 0 && tx === undefined) {
-      return 0;
-    }
-
     return this.probeRecordRepo.deleteByModelIds({
       modelIds,
       tx

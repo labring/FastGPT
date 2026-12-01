@@ -165,21 +165,26 @@ describe('ModelStatusProbeRecordService (DI unit tests)', () => {
       now: () => fixedNow
     });
 
-    // 1. 无 tx 时空数组短路不查询仓储；带 tx 时透传仓储以校验方言一致性
+    // 1. 无论是否传入 tx，空数组均统一委托仓储由 DAL 负责空入参短路与事务方言/数据源校验
     expect(
       await service.findRecentByModelIds({
         modelIds: [],
         since: new Date('2026-11-29T00:00:00.000Z')
       })
     ).toEqual([]);
-    expect(mocks.findByModelIdsSince).not.toHaveBeenCalled();
+    expect(mocks.findByModelIdsSince).toHaveBeenCalledWith({
+      modelIds: [],
+      since: new Date('2026-11-29T00:00:00.000Z'),
+      tx: undefined,
+      useReadReplica: undefined
+    });
 
     await service.findRecentByModelIds({
       modelIds: [],
       since: new Date('2026-11-29T00:00:00.000Z'),
       tx: fakeTx
     });
-    expect(mocks.findByModelIdsSince).toHaveBeenCalledWith({
+    expect(mocks.findByModelIdsSince).toHaveBeenLastCalledWith({
       modelIds: [],
       since: new Date('2026-11-29T00:00:00.000Z'),
       tx: fakeTx,
@@ -227,7 +232,7 @@ describe('ModelStatusProbeRecordService (DI unit tests)', () => {
     ).rejects.toThrow();
   });
 
-  it('passes inline minRequestEndedAt = now - TTL in findLatestByModelId and short-circuits empty modelId', async () => {
+  it('passes inline minRequestEndedAt = now - TTL in findLatestByModelId and delegates empty modelId to repo', async () => {
     const mocks = createMockRepo();
     const fixedNow = new Date('2026-12-01T00:00:00.000Z');
     const expectedCutoff = new Date(fixedNow.getTime() - MODEL_STATUS_PROBE_RECORD_TTL_MS);
@@ -239,10 +244,15 @@ describe('ModelStatusProbeRecordService (DI unit tests)', () => {
     });
 
     expect(await service.findLatestByModelId({ modelId: '' })).toBeNull();
-    expect(mocks.findLatestByModelId).not.toHaveBeenCalled();
+    expect(mocks.findLatestByModelId).toHaveBeenCalledWith({
+      modelId: '',
+      minRequestEndedAt: expectedCutoff,
+      tx: undefined,
+      useReadReplica: undefined
+    });
 
     await service.findLatestByModelId({ modelId: '', tx: fakeTx });
-    expect(mocks.findLatestByModelId).toHaveBeenCalledWith({
+    expect(mocks.findLatestByModelId).toHaveBeenLastCalledWith({
       modelId: '',
       minRequestEndedAt: expectedCutoff,
       tx: fakeTx,
@@ -267,17 +277,20 @@ describe('ModelStatusProbeRecordService (DI unit tests)', () => {
     });
   });
 
-  it('forwards deleteByModelIds with empty-array short-circuit and tx propagation', async () => {
+  it('forwards deleteByModelIds uniformly to repo with optional tx', async () => {
     const mocks = createMockRepo();
     const fakeTx = createTestDbSession();
     const service = new ModelStatusProbeRecordService({ probeRecordRepo: mocks.repo });
 
     expect(await service.deleteByModelIds({ modelIds: [] })).toBe(0);
-    expect(mocks.deleteByModelIds).not.toHaveBeenCalled();
+    expect(mocks.deleteByModelIds).toHaveBeenCalledWith({
+      modelIds: [],
+      tx: undefined
+    });
 
     // 带 tx 的空数组也应透传仓储以确保错方言 DbSession fail-closed
     await service.deleteByModelIds({ modelIds: [], tx: fakeTx });
-    expect(mocks.deleteByModelIds).toHaveBeenCalledWith({
+    expect(mocks.deleteByModelIds).toHaveBeenLastCalledWith({
       modelIds: [],
       tx: fakeTx
     });
