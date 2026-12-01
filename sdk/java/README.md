@@ -1,6 +1,6 @@
 # FastGPT Java SDK
 
-Official **FastGPT System OpenAPI Java 17 SDK** (`cn.fastgpt:fastgpt-sdk`), generated from FastGPT's OpenAPI Intermediate Representation (IR) with idiomatic synchronous (`FastGPTClient`) and asynchronous (`FastGPTAsyncClient`) APIs built directly on JDK `java.net.http.HttpClient`.
+Official **FastGPT System OpenAPI Java 17 SDK** (`io.github.fastgpt-apps:fastgpt-sdk`), generated from FastGPT's OpenAPI Intermediate Representation (IR) with idiomatic synchronous (`FastGPTClient`) and asynchronous (`FastGPTAsyncClient`) APIs built directly on JDK `java.net.http.HttpClient`.
 
 ## Requirements
 
@@ -13,7 +13,7 @@ Official **FastGPT System OpenAPI Java 17 SDK** (`cn.fastgpt:fastgpt-sdk`), gene
 
 ```kotlin
 dependencies {
-  implementation("cn.fastgpt:fastgpt-sdk:0.1.0-beta.1")
+  implementation("io.github.fastgpt-apps:fastgpt-sdk:0.1.0-beta.1")
 }
 ```
 
@@ -21,7 +21,7 @@ dependencies {
 
 ```xml
 <dependency>
-  <groupId>cn.fastgpt</groupId>
+  <groupId>io.github.fastgpt-apps</groupId>
   <artifactId>fastgpt-sdk</artifactId>
   <version>0.1.0-beta.1</version>
 </dependency>
