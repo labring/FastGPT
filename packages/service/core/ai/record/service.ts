@@ -29,21 +29,25 @@ export class LLMRequestRecordService {
   /**
    * 静默保存 LLM 请求追踪记录（不阻塞业务主流程）。
    *
-   * 捕获入参校验与常规持久化异常并记录结构化日志；
+   * 在同一错误边界内覆盖快照准备（清洗与保留时长读取）与仓储写入：
+   * 捕获普通异常并记录结构化日志；
    * 若捕获 `DbTransactionOutcomeUnknownError` 则按规范向上传播，绝不吞掉提交结果未知异常。
    */
   async saveRecord({
-    data,
+    requestId,
+    prepareData,
     tx
   }: {
-    data: CreateLLMRequestRecordWriteInput;
+    requestId: string;
+    prepareData: () => CreateLLMRequestRecordWriteInput;
     tx?: DbSession;
   }): Promise<void> {
     try {
+      const data = prepareData();
       await this.llmRequestRecordRepo.create({ data, tx });
     } catch (error) {
       this.logger.error('Failed to save LLM request record', {
-        requestId: data.requestId,
+        requestId,
         error
       });
       if (isDbTransactionOutcomeUnknownError(error)) {

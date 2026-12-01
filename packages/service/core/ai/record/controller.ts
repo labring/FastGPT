@@ -121,7 +121,8 @@ export const saveLLMRequestRecord = async (params: {
   response: any;
 }) => {
   await llmRequestRecordService.saveRecord({
-    data: {
+    requestId: params.requestId,
+    prepareData: () => ({
       teamId: params.teamId,
       requestId: params.requestId,
       body: sanitizeLLMRequestRecordPayload(params.body, { omitErrorStack: true }),
@@ -130,7 +131,7 @@ export const saveLLMRequestRecord = async (params: {
       }),
       // 不再写入 createdAt，避免旧版 createdAt_1 TTL 索引提前删除新记录；旧记录由旧索引自然过期，N+1 统一清理旧索引。
       expiredTime: getLLMRequestRecordExpiredTime()
-    }
+    })
   });
 };
 

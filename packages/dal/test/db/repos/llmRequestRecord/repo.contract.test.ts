@@ -29,6 +29,16 @@ import {
   type LLMRequestRecordMongoDoc
 } from '../../../../db/repos/llmRequestRecord/mongo/schema';
 
+const getMongoServerNow = async (db: {
+  command: (cmd: Record<string, unknown>) => Promise<Record<string, unknown>>;
+}): Promise<Date> => {
+  const result = await db.command({ hello: 1 });
+  return result.localTime instanceof Date ? result.localTime : new Date();
+};
+
+const createFutureExpiredTime = (baseTime: Date = new Date(), offsetHours = 24): Date =>
+  new Date(baseTime.getTime() + offsetHours * 3600_000);
+
 describe('LLMRequestRecordRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
@@ -63,7 +73,7 @@ describe('LLMRequestRecordRepository Phase 1A dialect, schema purity & contract 
           requestId: 'req_fail_closed',
           body: { model: 'gpt-5' },
           response: { answerText: 'ok' },
-          expiredTime: new Date('2026-12-02T00:00:00.000Z')
+          expiredTime: createFutureExpiredTime()
         }
       })
     ).toThrow(/LLMRequestRecordRepository/);
@@ -113,7 +123,7 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
       it('creates records without createdAt, enforces (teamId, requestId) uniqueness, isolates teams, and validates inputs', async () => {
         const teamId1 = createEntityId();
         const teamId2 = createEntityId();
-        const expiredAt = new Date('2026-12-02T10:00:00.000Z');
+        const expiredAt = createFutureExpiredTime();
         const model = getDbRuntime().bindMongoModel<
           LLMRequestRecordMongoDoc,
           Model<LLMRequestRecordMongoDoc>
@@ -270,7 +280,7 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
 
       it('reads legacy documents with createdAt and missing/null expiredTime, and isolates corrupted rows', async () => {
         const teamId = createEntityId();
-        const legacyCreatedAt = new Date('2026-11-20T08:00:00.000Z');
+        const legacyCreatedAt = new Date(Date.now() - 60_000);
         const legacyId = createEntityId();
 
         // 兼容 #8530 之前写入 createdAt 且缺少 expiredTime 的历史记录
@@ -318,7 +328,7 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
             requestId: 'corrupted_body',
             body: 'not-a-record',
             response: { answerText: 'bad' },
-            expiredTime: new Date('2026-12-02T00:00:00.000Z')
+            expiredTime: createFutureExpiredTime()
           }
         });
 
@@ -369,7 +379,7 @@ describe('LLMRequestRecordRepository live contract (Phase 1A MongoDB shared mode
 
       it('commits and rolls back log transactions, passes ordinary ClientSession, and rejects main DbSession', async () => {
         const teamId = createEntityId();
-        const expiredAt = new Date('2026-12-02T12:00:00.000Z');
+        const expiredAt = createFutureExpiredTime();
         const events: string[] = [];
 
         // 1. 单 log 事务提交 + 事务内读己之写 + afterCommit 回调
@@ -516,7 +526,7 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
       const mainDb = harness.client.connection.db!;
       const repo = injectRepo(LLMRequestRecordRepoToken);
       const teamId = createEntityId();
-      const expiredAt = new Date('2026-12-02T14:00:00.000Z');
+      const expiredAt = createFutureExpiredTime(await getMongoServerNow(logDb));
 
       await repo.create({
         data: {
@@ -652,7 +662,8 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
 
       const legacyId = createEntityId();
       const legacyTeamId = createEntityId();
-      const legacyCreatedAt = new Date('2026-11-25T08:00:00.000Z');
+      const dbNow = await getMongoServerNow(logDb);
+      const legacyCreatedAt = new Date(dbNow.getTime());
       await collection.insertOne({
         _id: new Types.ObjectId(legacyId),
         teamId: new Types.ObjectId(legacyTeamId),
@@ -720,7 +731,7 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
           requestId: isTarget ? `plan_req_${i}` : `other_req_${i}`,
           body: { idx: i },
           response: { ok: true },
-          expiredTime: new Date('2026-12-03T00:00:00.000Z')
+          expiredTime: createFutureExpiredTime(dbNow, 24)
         });
       }
       await collection.insertMany(bulkDocs);
@@ -825,7 +836,7 @@ describe('LLMRequestRecordRepository separate log database, legacy index upgrade
       try {
         const repo = injectRepo(LLMRequestRecordRepoToken);
         const teamId = createEntityId();
-        const expiredAt = new Date('2026-12-02T16:00:00.000Z');
+        const expiredAt = createFutureExpiredTime();
 
         // 1. 混合模式下显式 { dialect: 'mongo', datasource: 'log' } 事务支持提交与回滚
         await runInTransaction(

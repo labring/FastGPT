@@ -54,7 +54,7 @@ describe('LLMRequestRecordService (DI unit tests)', () => {
     const logger = createMockLogger();
     const tx = createTestLogSession();
     const teamId = createEntityId();
-    const expiredTime = new Date('2026-12-02T12:00:00.000Z');
+    const expiredTime = new Date(Date.now() + 24 * 3600_000);
     const service = new LLMRequestRecordService({
       llmRequestRecordRepo: mocks.repo,
       logger
@@ -68,12 +68,14 @@ describe('LLMRequestRecordService (DI unit tests)', () => {
       expiredTime
     };
 
-    await expect(service.saveRecord({ data, tx })).resolves.toBeUndefined();
+    await expect(
+      service.saveRecord({ requestId: data.requestId, prepareData: () => data, tx })
+    ).resolves.toBeUndefined();
     expect(mocks.create).toHaveBeenCalledExactlyOnceWith({ data, tx });
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it('degrades silently on ordinary persistence/validation errors and rethrows DbTransactionOutcomeUnknownError', async () => {
+  it('degrades silently on preparation, validation, or ordinary persistence errors and rethrows DbTransactionOutcomeUnknownError', async () => {
     const mocks = createMockRepo();
     const logger = createMockLogger();
     const service = new LLMRequestRecordService({
@@ -81,20 +83,38 @@ describe('LLMRequestRecordService (DI unit tests)', () => {
       logger
     });
     const teamId = createEntityId();
-    const expiredTime = new Date('2026-12-02T12:00:00.000Z');
+    const expiredTime = new Date(Date.now() + 24 * 3600_000);
 
-    // 1. 常规数据库异常静默降级并打 error 日志
+    // 1. 快照准备阶段抛错（如循环引用清洗或配置读取异常）静默降级并打 error 日志，不触发仓储写入
+    const prepareError = new RangeError('Maximum call stack size exceeded');
+    await expect(
+      service.saveRecord({
+        requestId: 'req_prepare_err',
+        prepareData: () => {
+          throw prepareError;
+        }
+      })
+    ).resolves.toBeUndefined();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith('Failed to save LLM request record', {
+      requestId: 'req_prepare_err',
+      error: prepareError
+    });
+
+    // 2. 常规数据库异常静默降级并打 error 日志
+    logger.error.mockClear();
     const dbError = new Error('MongoDB log pool timeout');
     mocks.create.mockRejectedValueOnce(dbError);
     await expect(
       service.saveRecord({
-        data: {
+        requestId: 'req_err',
+        prepareData: () => ({
           teamId,
           requestId: 'req_err',
           body: {},
           response: {},
           expiredTime
-        }
+        })
       })
     ).resolves.toBeUndefined();
     expect(logger.error).toHaveBeenCalledExactlyOnceWith('Failed to save LLM request record', {
@@ -102,17 +122,18 @@ describe('LLMRequestRecordService (DI unit tests)', () => {
       error: dbError
     });
 
-    // 2. 非法入参触发 WriteSchema 校验异常同样静默降级
+    // 3. 非法入参触发 WriteSchema 校验异常同样静默降级
     logger.error.mockClear();
     await expect(
       service.saveRecord({
-        data: {
+        requestId: 'req_invalid_team',
+        prepareData: () => ({
           teamId: 'invalid-team-id',
           requestId: 'req_invalid_team',
           body: {},
           response: {},
           expiredTime
-        }
+        })
       })
     ).resolves.toBeUndefined();
     expect(logger.error).toHaveBeenCalledTimes(1);
@@ -121,19 +142,20 @@ describe('LLMRequestRecordService (DI unit tests)', () => {
       requestId: 'req_invalid_team'
     });
 
-    // 3. DbTransactionOutcomeUnknownError 必须记录日志后继续向上抛出
+    // 4. DbTransactionOutcomeUnknownError 必须记录日志后继续向上抛出
     logger.error.mockClear();
     const outcomeUnknown = new DbTransactionOutcomeUnknownError();
     mocks.create.mockRejectedValueOnce(outcomeUnknown);
     await expect(
       service.saveRecord({
-        data: {
+        requestId: 'req_outcome_unknown',
+        prepareData: () => ({
           teamId,
           requestId: 'req_outcome_unknown',
           body: {},
           response: {},
           expiredTime
-        }
+        })
       })
     ).rejects.toBe(outcomeUnknown);
     expect(logger.error).toHaveBeenCalledExactlyOnceWith('Failed to save LLM request record', {
@@ -153,7 +175,7 @@ describe('LLMRequestRecordService (DI unit tests)', () => {
       requestId: 'req_lookup',
       body: { model: 'gpt-5' },
       response: { answerText: 'hi' },
-      expiredTime: new Date('2026-12-02T12:00:00.000Z')
+      expiredTime: new Date(Date.now() + 24 * 3600_000)
     };
 
     mocks.findByTeamAndRequestId.mockResolvedValueOnce(sampleRecord);

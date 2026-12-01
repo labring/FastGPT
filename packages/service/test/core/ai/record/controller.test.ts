@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { connectionLogMongo } from '@fastgpt/service/common/mongo';
+import * as systemInstanceConfigRuntime from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import {
   getLLMRequestRecord,
   getLLMRequestRecords,
@@ -29,6 +31,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   global.systemInstanceConfig = originalSnapshot;
 });
 
@@ -389,5 +392,54 @@ describe('LLM request record team isolation', () => {
     expect(legacyZero!.expiredTime.getTime()).toBeLessThanOrEqual(tZeroAfter + 1 * 3600_000);
     expect(legacyOver!.expiredTime.getTime()).toBeGreaterThanOrEqual(tOverBefore + 1000 * 3600_000);
     expect(legacyOver!.expiredTime.getTime()).toBeLessThanOrEqual(tOverAfter + 1000 * 3600_000);
+  });
+
+  it('degrades silently without rejecting when preparation throws during sanitization or config lookup', async () => {
+    const logError = vi
+      .spyOn(getLogger(LogCategories.MODULE.AI), 'error')
+      .mockImplementation(() => {});
+    const rawCollection = getRawRecordCollection();
+
+    // 1. 循环引用错误对象在快照清洗阶段抛错：必须静默降级并记录错误日志
+    const circularError: Error & { self?: unknown } = new Error('stream callback error');
+    circularError.self = circularError;
+
+    await expect(
+      saveLLMRequestRecord({
+        teamId: '507f1f77bcf86cd799439011',
+        requestId: 'req_circular_prepare_err',
+        body: {},
+        response: { error: circularError }
+      })
+    ).resolves.toBeUndefined();
+
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledWith('Failed to save LLM request record', {
+      requestId: 'req_circular_prepare_err',
+      error: expect.any(Error)
+    });
+    expect(await rawCollection.findOne({ requestId: 'req_circular_prepare_err' })).toBeNull();
+
+    // 2. 运行时保留时长读取异常：同样在统一错误边界内静默降级并记录日志
+    logError.mockClear();
+    vi.spyOn(systemInstanceConfigRuntime, 'getSystemInstanceConfig').mockImplementationOnce(() => {
+      throw new Error('config read failed');
+    });
+
+    await expect(
+      saveLLMRequestRecord({
+        teamId: '507f1f77bcf86cd799439011',
+        requestId: 'req_config_prepare_err',
+        body: { prompt: 'hello' },
+        response: { ok: true }
+      })
+    ).resolves.toBeUndefined();
+
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledWith('Failed to save LLM request record', {
+      requestId: 'req_config_prepare_err',
+      error: expect.objectContaining({ message: 'config read failed' })
+    });
+    expect(await rawCollection.findOne({ requestId: 'req_config_prepare_err' })).toBeNull();
   });
 });
