@@ -68,12 +68,6 @@ type ReplacementRow = {
   targetModelId?: string;
 };
 
-const replaceTabs: { value: ReplaceTab; labelKey: string }[] = [
-  { value: 'all', labelKey: 'config_model:replace_all_tab' },
-  { value: 'invalid', labelKey: 'config_model:replace_invalid_tab' },
-  { value: 'disabled', labelKey: 'config_model:replace_disabled_tab' },
-  { value: 'upcoming', labelKey: 'config_model:replace_upcoming_tab' }
-];
 const badgeTabOrder: BadgeTab[] = ['invalid', 'disabled', 'upcoming'];
 
 /** 拉取源模型并调用两条 exists 接口检查后三个 Tab 是否有待替换条目。 */
@@ -131,6 +125,12 @@ export default function ReplaceModelsModal({
   const { t } = useSafeTranslation();
   const { toast } = useToast();
   const [selectedTab, setSelectedTab] = useState<ReplaceTab>();
+  const replaceTabs: { value: ReplaceTab; label: string }[] = [
+    { value: 'all', label: t('config_model:replace_all_tab') },
+    { value: 'invalid', label: t('config_model:replace_invalid_tab') },
+    { value: 'disabled', label: t('config_model:replace_disabled_tab') },
+    { value: 'upcoming', label: t('config_model:replace_upcoming_tab') }
+  ];
 
   // 优先复用页面已拉取的红点与源模型状态；若尚未就绪再在弹窗内补拉，定位到第一个有红点的 Tab。
   const statusQuery = useModelQuery({
@@ -269,7 +269,7 @@ export default function ReplaceModelsModal({
     } finally {
       toast({
         status: completed ? 'success' : 'error',
-        title: t(completed ? 'config_model:replace_success' : 'config_model:replace_failed')
+        title: completed ? t('config_model:replace_success') : t('config_model:replace_failed')
       });
       onSubmitted();
     }
@@ -674,7 +674,7 @@ export default function ReplaceModelsModal({
             onChange={(index) => setSelectedTab(replaceTabs[index]?.value ?? 'all')}
           >
             <TabList borderBottomWidth="1px" borderColor="myGray.250" mb={2}>
-              {replaceTabs.map(({ value, labelKey }) => {
+              {replaceTabs.map(({ value, label }) => {
                 const hasDot = value !== 'all' && !!badges?.[value];
                 return (
                   <Tab
@@ -685,7 +685,7 @@ export default function ReplaceModelsModal({
                     _selected={{ color: 'primary.700', borderColor: 'primary.600' }}
                   >
                     <Badge isDot dotSize="8px" count={hasDot ? 1 : 0}>
-                      <Text as="span">{t(labelKey)}</Text>
+                      <Text as="span">{label}</Text>
                     </Badge>
                   </Tab>
                 );
