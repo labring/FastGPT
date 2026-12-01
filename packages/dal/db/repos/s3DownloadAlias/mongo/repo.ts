@@ -647,37 +647,15 @@ export class MongoS3DownloadAliasRepository
       parsedItems.map((item) => ({
         updateOne: {
           filter: { aliasId: item.aliasId },
-          update:
-            item.lastIssuedAt !== undefined
-              ? {
-                  $set: {
-                    updateTime: item.lastIssuedAt,
-                    lastIssuedAt: item.lastIssuedAt
-                  },
-                  $max: {
-                    purgeAt: item.purgeAt
-                  }
-                }
-              : [
-                  {
-                    $set: {
-                      updateTime: '$$NOW',
-                      lastIssuedAt: '$$NOW',
-                      purgeAt: {
-                        $cond: {
-                          if: {
-                            $and: [
-                              { $eq: [{ $type: '$purgeAt' }, 'date'] },
-                              { $gt: ['$purgeAt', item.purgeAt] }
-                            ]
-                          },
-                          then: '$purgeAt',
-                          else: item.purgeAt
-                        }
-                      }
-                    }
-                  }
-                ]
+          update: {
+            $set: {
+              updateTime: item.lastIssuedAt,
+              lastIssuedAt: item.lastIssuedAt
+            },
+            $max: {
+              purgeAt: item.purgeAt
+            }
+          }
         }
       })),
       {

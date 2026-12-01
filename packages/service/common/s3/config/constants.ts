@@ -42,11 +42,15 @@ export const getStorageFileUrlExpiredDays = () => {
 };
 
 /**
- * 按毫秒精度计算文件短链过期时间。
+ * 按毫秒精度计算文件短链相对有效期（供服务端数据库时钟签发短链使用，避免多实例宿主机时钟偏差）。
  * `fileUrlExpiredDays` 允许配置小数天数（如 0.5 天 = 12 小时），不能使用 `addDays`（内部 `setDate` 会截断小数导致 0ms 立即过期）。
  */
+export const getStorageFileUrlTtlMs = (): number =>
+  Math.round(getStorageFileUrlExpiredDays() * DAY_IN_MS);
+
+/** 按毫秒精度计算文件短链过期时间（用于 S3 TTL 等需要显式绝对截止时间的路径）。 */
 export const getStorageFileUrlExpiredTime = (now: Date = new Date()): Date =>
-  new Date(now.getTime() + Math.round(getStorageFileUrlExpiredDays() * DAY_IN_MS));
+  new Date(now.getTime() + getStorageFileUrlTtlMs());
 
 /** 重定向签发的临时存储地址固定最多有效 30 秒，且不能超过原短链剩余有效期。 */
 export const getStorageRedirectTtlSeconds = () => 30;

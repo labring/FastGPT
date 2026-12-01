@@ -92,6 +92,19 @@ describe('formatDatasetDataValue', () => {
       'dataset/team/shared.png',
       'chat/app/file.pdf'
     ]);
+    expect(mockCreateS3DownloadAccessUrls.mock.calls[0][0]).toEqual([
+      expect.objectContaining({
+        objectKey: 'dataset/team/shared.png',
+        ttlMs: expect.any(Number)
+      }),
+      expect.objectContaining({
+        objectKey: 'chat/app/file.pdf',
+        ttlMs: expect.any(Number)
+      })
+    ]);
+    for (const item of mockCreateS3DownloadAccessUrls.mock.calls[0][0]) {
+      expect(item).not.toHaveProperty('expiredTime');
+    }
     expect(result).toEqual([
       {
         q: 'Question ![shared](https://files.test/dataset/team/shared.png)',

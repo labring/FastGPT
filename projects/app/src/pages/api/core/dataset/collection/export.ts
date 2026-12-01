@@ -19,7 +19,7 @@ import { type NextApiResponse } from 'next';
 import { sanitizeCsvField } from '@fastgpt/service/common/file/csv';
 import { replaceS3KeysToPreviewUrls } from '@fastgpt/service/common/s3/utils/preview';
 import { createDatasetFileS3KeyFilter } from '@fastgpt/service/common/s3/sources/dataset/key';
-import { getStorageFileUrlExpiredTime } from '@fastgpt/service/common/s3/config/constants';
+import { getStorageFileUrlTtlMs } from '@fastgpt/service/common/s3/config/constants';
 import { ExportCollectionBodySchema } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
@@ -156,7 +156,7 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       // 先在原始 Markdown/HTML 正文上签发预览链接，再做 CSV 转义，避免引号加倍破坏 HTML <img> 或标题匹配。
       const [previewQ, previewA] = await replaceS3KeysToPreviewUrls(
         [doc.q || '', doc.a || ''],
-        getStorageFileUrlExpiredTime(),
+        { ttlMs: getStorageFileUrlTtlMs() },
         {
           filter: createDatasetFileS3KeyFilter(collection.datasetId)
         }

@@ -1061,6 +1061,48 @@ describe('s3 access link', () => {
       toFake: ['Date']
     });
     try {
+      // 24 小时阈值对照：正文图片预览（如 getPreviewChunks 传 24h ttlMs）按数据库时钟做小时取整，
+      // 不因宿主机时钟快 2 分钟越过 24h 阈值退化为按天取整，且起止 bracketing 避免跨整点偶发抖动。
+      const { replaceS3KeysToPreviewUrls } =
+        await import('@fastgpt/service/common/s3/utils/preview');
+      const hourMs = 60 * 60 * 1000;
+      const dayTtlMs = 24 * hourMs;
+      const dbNowBeforePreview = await getDbNow();
+      const skewedPreviewKey = `dataset/team-1/skew-preview-24h-fast-${Date.now()}.png`;
+      const [skewedPreviewText] = await replaceS3KeysToPreviewUrls(
+        [`![img](${skewedPreviewKey})`],
+        { ttlMs: dayTtlMs }
+      );
+      const dbNowAfterPreview = await getDbNow();
+      const skewedPreviewUrl = skewedPreviewText!.match(/!\[\w+\]\(([^)]+)\)/)?.[1];
+      expect(skewedPreviewUrl).toBeTruthy();
+      const skewedPreviewParsed = parseSignedS3DownloadAlias(
+        extractLastPathSegment(skewedPreviewUrl!)
+      );
+      const [skewedPreviewAlias] = await s3DownloadAliasService.findByObject({
+        bucketName: 'fastgpt-private',
+        objectKey: skewedPreviewKey
+      });
+      expect(skewedPreviewAlias).toBeDefined();
+      const minExpectedPreviewExpMs =
+        Math.ceil((dbNowBeforePreview.getTime() + dayTtlMs) / hourMs) * hourMs;
+      const maxExpectedPreviewExpMs =
+        Math.ceil((dbNowAfterPreview.getTime() + dayTtlMs) / hourMs) * hourMs;
+      const actualPreviewExpMs = Number.parseInt(skewedPreviewParsed.expMinute36, 36) * 60 * 1000;
+      expect(actualPreviewExpMs % hourMs).toBe(0);
+      expect(actualPreviewExpMs).toBeGreaterThanOrEqual(minExpectedPreviewExpMs);
+      expect(actualPreviewExpMs).toBeLessThanOrEqual(maxExpectedPreviewExpMs);
+      expect(skewedPreviewAlias!.purgeAt.getTime()).toBe(actualPreviewExpMs + dayTtlMs);
+      expect(skewedPreviewAlias!.lastIssuedAt.getTime()).toBe(
+        skewedPreviewAlias!.createTime.getTime()
+      );
+      expect(skewedPreviewAlias!.createTime.getTime()).toBeGreaterThanOrEqual(
+        dbNowBeforePreview.getTime()
+      );
+      expect(skewedPreviewAlias!.createTime.getTime()).toBeLessThanOrEqual(
+        dbNowAfterPreview.getTime()
+      );
+
       const skewedKey = `dataset/team-1/skew-fast-${Date.now()}.png`;
       const skewedUrl = await createS3DownloadAccessUrl({
         bucketName: 'fastgpt-private',
@@ -1132,6 +1174,7 @@ describe('s3 access link', () => {
     const { configureDalRuntime } = await import('@fastgpt/service/common/db/dalRuntime');
 
     const monitoredMongoose = new Mongoose();
+    monitoredMongoose.set('autoIndex', false);
     await monitoredMongoose.connect(mongoUri, {
       monitorCommands: true,
       heartbeatFrequencyMS: 60_000

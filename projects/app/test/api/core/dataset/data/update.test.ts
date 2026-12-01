@@ -246,7 +246,7 @@ describe('PUT /api/core/dataset/data/update', () => {
 
     expect(mockReplaceS3KeysToPreviewUrls).toHaveBeenCalledWith(
       ['question', 'answer'],
-      expect.any(Date),
+      { ttlMs: 60 * 60 * 1000 },
       expect.objectContaining({
         filter: expect.any(Function)
       })

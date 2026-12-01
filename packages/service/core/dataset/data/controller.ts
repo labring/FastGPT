@@ -3,7 +3,7 @@ import {
   getS3ObjectKeysFromTexts,
   replaceS3KeysWithPreviewUrlMap
 } from '../../../common/s3/utils/preview';
-import { getStorageFileUrlExpiredTime } from '../../../common/s3/config/constants';
+import { getStorageFileUrlTtlMs } from '../../../common/s3/config/constants';
 import { addEndpointToImageUrl } from '../../../common/file/image/utils';
 import type { DatasetDataSchemaType } from '@fastgpt/global/core/dataset/type';
 import { isS3ObjectKey } from '../../../common/s3/utils';
@@ -107,7 +107,7 @@ export const formatDatasetDataValues = async (
 
   const previewUrlMap = await createS3KeysPreviewUrlMap({
     objectKeys: [...textObjectKeys, ...imageObjectKeys],
-    expiredTime: getStorageFileUrlExpiredTime()
+    ttlMs: getStorageFileUrlTtlMs()
   });
 
   return normalizedItems.map(({ q, a, imageId }) => {

@@ -48,8 +48,7 @@ export type CreateS3DownloadAliasWriteInput = z.input<typeof CreateS3DownloadAli
 export const TouchS3DownloadAliasLeaseSchema = z.object({
   aliasId: z.string().min(1),
   purgeAt: ValidDateSchema,
-  /** 省略时由数据库服务端时钟 `$$NOW` 写入。 */
-  lastIssuedAt: ValidDateSchema.optional()
+  lastIssuedAt: ValidDateSchema
 });
 export type TouchS3DownloadAliasLeaseInput = z.input<typeof TouchS3DownloadAliasLeaseSchema>;
 

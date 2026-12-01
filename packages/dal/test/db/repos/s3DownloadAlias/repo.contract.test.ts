@@ -989,22 +989,6 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
         expect(afterTouch2?.purgeAt).toEqual(t0);
         expect(afterTouch2?.lastIssuedAt).toEqual(reissuedAt);
 
-        // 省略 lastIssuedAt 时使用数据库服务端时钟 $$NOW 写入并保持 purgeAt 单调
-        const serverBeforeTouch = await getCurrentRuntimeMongoServerTime();
-        await repo.touchLeases({
-          items: [{ aliasId: a2.aliasId, purgeAt: tNewer }]
-        });
-        const serverAfterTouch = await getCurrentRuntimeMongoServerTime();
-        const afterServerTouch = await repo.findByAliasId({ aliasId: a2.aliasId });
-        expect(afterServerTouch?.purgeAt).toEqual(tNewer);
-        expect(afterServerTouch?.lastIssuedAt.getTime()).toBeGreaterThanOrEqual(
-          serverBeforeTouch.getTime()
-        );
-        expect(afterServerTouch?.lastIssuedAt.getTime()).toBeLessThanOrEqual(
-          serverAfterTouch.getTime()
-        );
-        expect(afterServerTouch?.updateTime).toEqual(afterServerTouch?.lastIssuedAt);
-
         const disabledAt = new Date(now.getTime() + 10_000);
         expect(await repo.disableByAliasId({ aliasId: a1.aliasId, disabledAt })).toBe(true);
         expect(await repo.disableByAliasId({ aliasId: 'missing-alias', disabledAt })).toBe(false);
