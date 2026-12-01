@@ -115,9 +115,12 @@ env:
   member sync.
 </Alert>
 
-#### 2. In the FastGPT frontend, go to `Admin` -> `System Configuration` -> `User Configuration` to configure button text, icons, etc.
+#### 2. Configure SSO Button Title and Icon in the FastGPT Admin Console
 
-In the admin panel's external user system settings, enter the **SSO login button title** and choose an **SSO login button icon**. Use a label that identifies your provider, such as "Sign in with Lark". The icons below are examples for the supported providers.
+- **V4.18.0 and later**: Go to **Admin → System Config → Account & Login** and scroll to **SSO Settings** (shown when `EXTERNAL_USER_SYSTEM_BASE_URL` is configured and your Commercial Edition license includes SSO). Set the **SSO login button title**, **SSO login button icon**, **Auto-login**, and **Disable password login for SSO users** toggles. The external user system URL is managed solely via environment variables and is no longer displayed as a read-only field in the Admin UI.
+- **V4.17.x and earlier**: Go to **Admin → System Configuration → User Configuration** to inspect the read-only SSO service URL and configure the **SSO login button title**, **SSO login button icon**, and **Auto-login** toggle.
+
+The icons below can be used as login button examples for supported providers:
 
 <table className="table-hover table-striped-columns text-center">
   <thead>
@@ -138,11 +141,18 @@ In the admin panel's external user system settings, enter the **SSO login button
 
 #### 3. Enable Member Sync (Optional)
 
-To synchronize members from an external system, select **Member sync mode** in the admin panel's team mode settings. See [Team Mode Documentation](/en/guide/admin/teamMode) for each mode's account and team behavior.
+<Alert context="info">
 
-The screenshot below shows the team mode selector and the SSO button title and icon controls. Its selector currently displays multi-team mode; choose member sync mode to enable synchronization. Use the service address from your deployment configuration above.
+Member sync mode requires a Commercial Edition license with SSO and `EXTERNAL_USER_SYSTEM_BASE_URL`, and its configuration entrance differs by version:
 
-![Team mode selector and SSO login button settings](/imgs/optimized/sso1.png.webp)
+- **V4.18.0 and later**: Set `TEAM_MODE=sync` in the `fastgpt-pro` container environment variables alongside `EXTERNAL_USER_SYSTEM_BASE_URL`, then **restart `fastgpt-pro`**. Legacy database team mode values no longer apply.
+- **V4.17.x and earlier**: Select **Member sync mode** in the Admin panel under **Admin → System Configuration → User Configuration** (**Team mode settings**).
+
+</Alert>
+
+See [Team Mode Documentation](/en/guide/admin/teamMode) for each mode's behavior and version differences.
+
+![Legacy Admin UI example for selecting Member sync mode (V4.17.x and earlier)](/imgs/optimized/sso1.png.webp)
 
 #### 4. Optional Configuration
 
@@ -511,9 +521,14 @@ env:
   - EXTERNAL_USER_SYSTEM_BASE_URL=http://fastgpt-sso:3000
   - EXTERNAL_USER_SYSTEM_AUTH_TOKEN=replace-with-a-sync-token
   - SYNC_MEMBER_CRON=0 0 * * *
+  # Required in V4.18.0+: set to sync to enable member synchronization, then restart fastgpt-pro
+  - TEAM_MODE=sync
 ```
 
-Select **Member sync mode** under **Team mode settings** in the FastGPT frontend at `Admin` -> `System Configuration` -> `User Configuration`. `SYNC_MEMBER_CRON` uses UTC; leaving it empty disables scheduled synchronization.
+- **V4.18.0 and later**: Set `TEAM_MODE=sync` on `fastgpt-pro` and restart `fastgpt-pro`; the Admin panel no longer exposes a team mode selector.
+- **V4.17.x and earlier**: Select **Member sync mode** under **Team mode settings** in the FastGPT frontend at `Admin` -> `System Configuration` -> `User Configuration`.
+
+`SYNC_MEMBER_CRON` uses UTC; leaving it empty disables scheduled synchronization.
 
 #### LDAP Connection Configuration
 
@@ -838,7 +853,7 @@ Example response:
 
 ## How to Integrate Non-Standard Systems
 
-1. Self-development: Build according to the standard interfaces provided by FastGPT, then configure the deployed service address via the `EXTERNAL_USER_SYSTEM_BASE_URL` environment variable (displayed as read-only under `Admin` -> `System Configuration` -> `User Configuration`).
+1. Self-development: Build according to the standard interfaces provided by FastGPT, then configure the deployed service address via `EXTERNAL_USER_SYSTEM_BASE_URL` on `fastgpt-pro` (in V4.18.0+, also set `TEAM_MODE=sync` and configure SSO button appearance under **Admin → System Config → Account & Login**; in V4.17.x and earlier, inspect the read-only URL and choose **Member sync mode** under **Admin → System Configuration → User Configuration**).
    You can use this template repository as a starting point: [fastgpt-sso-template](https://github.com/labring/fastgpt-sso-template)
 2. Custom development by the FastGPT team:
    a. Provide the system's SSO documentation, member and organization retrieval documentation, and an external test address.

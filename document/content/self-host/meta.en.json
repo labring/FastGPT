@@ -16,6 +16,7 @@
     "../guide/admin/platform-console",
     "../guide/admin/sso",
     "../guide/admin/teamMode",
+    "config/root-password",
     "---Operations and Troubleshooting---",
     "...troubleshooting",
     "---Migration and Backup---",
