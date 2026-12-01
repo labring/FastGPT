@@ -84,11 +84,15 @@ export const loadModelReferenceStatus = async () => {
   const upcomingIds = sources.models
     .filter(({ isActive, isUpcomingDeprecation }) => isActive !== false && isUpcomingDeprecation)
     .map(({ modelId }) => modelId);
-  const [invalidRes, disabledRes, upcomingRes] = await Promise.all([
+  const [invalidRes, upcomingRes] = await Promise.all([
     getInvalidModelImpactExists(),
-    disabledIds.length ? getModelImpactExists({ modelIds: disabledIds }) : { exists: false },
     upcomingIds.length ? getModelImpactExists({ modelIds: upcomingIds }) : { exists: false }
   ]);
+  // 停用模型是失效模型的子集：仅在存在失效引用时再确认其中是否包含已停用模型。
+  const disabledRes =
+    invalidRes.exists && disabledIds.length
+      ? await getModelImpactExists({ modelIds: disabledIds })
+      : { exists: false };
   const badges: ModelReferenceBadges = {
     invalid: invalidRes.exists,
     disabled: disabledRes.exists,
@@ -100,6 +104,7 @@ export const loadModelReferenceStatus = async () => {
     hasAnyBadge: badges.invalid || badges.disabled || badges.upcoming
   };
 };
+export type ModelReferenceStatus = Awaited<ReturnType<typeof loadModelReferenceStatus>>;
 
 const invalidFields = [
   { key: 'llmModelId', type: ModelTypeEnum.llm },
@@ -114,9 +119,11 @@ const gridColumns = 'minmax(0, 5fr) minmax(0, 7fr)';
 
 /** 按所有/已失效/已停用/即将下架四个 Tab 完成团队模型引用替换，提交结束时刷新模型页面。 */
 export default function ReplaceModelsModal({
+  initialStatus,
   onClose,
   onSubmitted
 }: {
+  initialStatus?: ModelReferenceStatus;
   onClose: () => void;
   onSubmitted: () => void;
 }) {
@@ -124,14 +131,17 @@ export default function ReplaceModelsModal({
   const { toast } = useToast();
   const [selectedTab, setSelectedTab] = useState<ReplaceTab>();
 
-  // 打开弹窗时先请求源模型与两条 exists 接口，定位到第一个有红点的 Tab；其余 summary 按需加载。
+  // 优先复用页面已拉取的红点与源模型状态；若尚未就绪再在弹窗内补拉，定位到第一个有红点的 Tab。
   const statusQuery = useModelQuery({
+    enabled: !initialStatus,
     queryKey: 'model-reference-status',
     observeCatalog: false,
     read: loadModelReferenceStatus
   });
-  const sources = statusQuery.data?.sources;
-  const badges = statusQuery.data?.badges;
+  const status = initialStatus ?? statusQuery.data;
+  const sources = status?.sources;
+  const badges = status?.badges;
+  const statusLoading = !initialStatus && statusQuery.loading;
   const activeTab: ReplaceTab =
     selectedTab ?? (badges ? (badgeTabOrder.find((tab) => badges[tab]) ?? 'all') : 'all');
 
@@ -336,25 +346,34 @@ export default function ReplaceModelsModal({
               borderBottom="1px solid"
               borderColor="myGray.200"
             >
-              <Box minW={0}>
-                <Flex align="center" gap={2}>
-                  <MyTooltip label={source.name} showOnlyWhenOverflow shouldWrapChildren={false}>
-                    <Text isTruncated fontSize="md" fontWeight="medium">
-                      {source.name}
-                    </Text>
-                  </MyTooltip>
-                  {tag === 'disabled' ? (
-                    <MyTag flexShrink={0} colorSchema="red" fontSize="10px">
-                      {t('config_model:replace_inactive')}
-                    </MyTag>
-                  ) : (
-                    <DeprecationTag size="sm" />
+              <Flex minW={0} align="center" gap={2.5}>
+                <Avatar
+                  flexShrink={0}
+                  borderRadius="0"
+                  src={source.avatar || HUGGING_FACE_ICON}
+                  fallbackSrc={HUGGING_FACE_ICON}
+                  w="1.5rem"
+                />
+                <Box minW={0} flex={1}>
+                  <Flex align="center" gap={2}>
+                    <MyTooltip label={source.name} showOnlyWhenOverflow shouldWrapChildren={false}>
+                      <Text isTruncated fontSize="md" fontWeight="medium">
+                        {source.name}
+                      </Text>
+                    </MyTooltip>
+                    {tag === 'disabled' ? (
+                      <MyTag flexShrink={0} colorSchema="red" fontSize="10px">
+                        {t('config_model:replace_inactive')}
+                      </MyTag>
+                    ) : (
+                      <DeprecationTag size="sm" />
+                    )}
+                  </Flex>
+                  {count && (
+                    <ImpactCounts appCount={count.appCount} datasetCount={count.datasetCount} />
                   )}
-                </Flex>
-                {count && (
-                  <ImpactCounts appCount={count.appCount} datasetCount={count.datasetCount} />
-                )}
-              </Box>
+                </Box>
+              </Flex>
               <Box minW={0}>
                 <AIModelSelector
                   h="40px"
@@ -569,12 +588,12 @@ export default function ReplaceModelsModal({
         borderRadius="10px"
         title={title}
         aria-label={title}
-        isLoading={statusQuery.loading || submitting}
+        isLoading={statusLoading || submitting}
         closeOnEsc={!submitting}
         closeOnOverlayClick={!submitting}
         showCloseButton={!submitting}
         onClose={submitting ? undefined : onClose}
-        bodyStyles={{ pt: 2, minH: statusQuery.loading ? '140px' : undefined }}
+        bodyStyles={{ pt: 2, minH: statusLoading ? '140px' : undefined }}
         footerStyles={{ align: 'center' }}
         footer={
           <>
@@ -774,6 +793,7 @@ const SourceModelSelector = ({
                 <Flex alignItems="center" justifyContent="space-between" py={1} w="100%" minW={0}>
                   <Flex alignItems="center" flex="1 1 0" minW={0}>
                     <Avatar
+                      flexShrink={0}
                       borderRadius="0"
                       mr={2}
                       src={model.avatar || HUGGING_FACE_ICON}
@@ -809,6 +829,7 @@ const SourceModelSelector = ({
         selectedModel ? (
           <Flex alignItems="center" minW={0} w="100%">
             <Avatar
+              flexShrink={0}
               borderRadius="0"
               mr={2}
               src={selectedModel.avatar || HUGGING_FACE_ICON}

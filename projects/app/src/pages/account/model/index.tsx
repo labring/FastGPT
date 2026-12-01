@@ -154,6 +154,7 @@ const ModelProvider = () => {
       </Flex>
       {isTeamOwner && replaceSession && replaceSession.teamId === teamId && (
         <ReplaceModelsModal
+          initialStatus={referenceStatus}
           onClose={closeReplaceModal}
           onSubmitted={() => {
             closeReplaceModal();

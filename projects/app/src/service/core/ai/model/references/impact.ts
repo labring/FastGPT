@@ -164,7 +164,7 @@ export const hasTeamModelImpact = async ({
     await datasetCursor.close();
   }
 
-  // 知识库未命中时再按批顺序扫描已发布版本，命中首条即关闭游标停止后续批次。
+  // 知识库未命中时先用小批次快速短路探测已发布版本，未命中再并发扫描剩余批次并共享早停标志。
   const apps = await findTeamPublishedVersionPointerKeys(teamId);
   const versionIds = getPublishedVersionIds(apps);
   if (versionIds.length === 0) return { exists: false };
@@ -173,7 +173,9 @@ export const hasTeamModelImpact = async ({
     ? buildAppResourceMongoQuery({ type: 'model', ids: [...requestedIds] })
     : { resources: { $elemMatch: { type: 'model' } } };
 
-  for (const batch of chunk(versionIds, 1000)) {
+  let found = false;
+  const scanVersionBatch = async (batch: string[]) => {
+    if (found) return;
     const versionQuery = MongoAppVersion.find(
       { _id: { $in: batch }, ...resourceQuery },
       { _id: 1, resources: 1 }
@@ -183,16 +185,28 @@ export const hasTeamModelImpact = async ({
       .cursor();
     try {
       for await (const version of versionCursor) {
+        if (found) return;
         if (getAppResourceModelIds(version.resources).some(matchesId)) {
-          return { exists: true };
+          found = true;
+          return;
         }
       }
     } finally {
       await versionCursor.close();
     }
+  };
+
+  const probeSize = 200;
+  await scanVersionBatch(versionIds.slice(0, probeSize));
+  if (found) return { exists: true };
+
+  const rest = versionIds.slice(probeSize);
+  if (rest.length > 0) {
+    const limit = pLimit(4);
+    await Promise.all(chunk(rest, 1000).map((batch) => limit(() => scanVersionBatch(batch))));
   }
 
-  return { exists: false };
+  return { exists: found };
 };
 
 /** 替换前仅从资源快照挑出候选应用，工作流留到单条改写时读取。 */
