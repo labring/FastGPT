@@ -1,7 +1,6 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { ModelStatusProbeRecordRepoToken } from '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo';
 import {
-  DEFAULT_MODEL_STATUS_PROBE_RECORD_DELETE_BATCH_LIMIT,
   MODEL_STATUS_PROBE_RECORD_TTL_MS,
   RequiredPersistedDateSchema,
   type CreateModelStatusProbeRecordWriteInput,
@@ -15,7 +14,7 @@ export type ModelStatusProbeRecordServiceDeps = {
   now?: () => Date;
 };
 
-/** 模型状态探测记录领域服务，封装 30 天内联 TTL 边界与分批清理并通过构造函数注入仓储。 */
+/** 模型状态探测记录领域服务，封装 30 天内联 TTL 边界与仓储调用并通过构造函数注入依赖。 */
 export class ModelStatusProbeRecordService {
   private readonly probeRecordRepo: ModelStatusProbeRecordRepository;
   private readonly now: () => Date;
@@ -58,7 +57,7 @@ export class ModelStatusProbeRecordService {
     useReadReplica?: boolean;
   }): Promise<ModelStatusProbeRecordDomainDTO[]> {
     const validSince = RequiredPersistedDateSchema.parse(since);
-    if (modelIds.length === 0) {
+    if (modelIds.length === 0 && tx === undefined) {
       return [];
     }
 
@@ -84,7 +83,7 @@ export class ModelStatusProbeRecordService {
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<ModelStatusProbeRecordDomainDTO | null> {
-    if (modelId.length === 0) {
+    if (modelId.length === 0 && tx === undefined) {
       return null;
     }
 
@@ -92,27 +91,6 @@ export class ModelStatusProbeRecordService {
     return this.probeRecordRepo.findLatestByModelId({
       modelId,
       minRequestEndedAt,
-      tx,
-      useReadReplica
-    });
-  }
-
-  /** 统计全部或指定模型 ID 的探测记录条数。 */
-  async countByModelIds({
-    modelIds,
-    tx,
-    useReadReplica
-  }: {
-    modelIds?: readonly string[];
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  } = {}): Promise<number> {
-    if (modelIds !== undefined && modelIds.length === 0) {
-      return 0;
-    }
-
-    return this.probeRecordRepo.countByModelIds({
-      modelIds,
       tx,
       useReadReplica
     });
@@ -126,34 +104,12 @@ export class ModelStatusProbeRecordService {
     modelIds: readonly string[];
     tx?: DbSession;
   }): Promise<number> {
-    if (modelIds.length === 0) {
+    if (modelIds.length === 0 && tx === undefined) {
       return 0;
     }
 
     return this.probeRecordRepo.deleteByModelIds({
       modelIds,
-      tx
-    });
-  }
-
-  /** 分批清理超过 30 天保留窗口的过期探测记录（省略 `before` 默认 `now - TTL`，省略 `limit` 默认 500）。 */
-  async deleteExpiredBefore({
-    before,
-    limit = DEFAULT_MODEL_STATUS_PROBE_RECORD_DELETE_BATCH_LIMIT,
-    tx
-  }: {
-    before?: Date;
-    limit?: number;
-    tx?: DbSession;
-  } = {}): Promise<number> {
-    const cutoff =
-      before !== undefined
-        ? RequiredPersistedDateSchema.parse(before)
-        : new Date(this.now().getTime() - MODEL_STATUS_PROBE_RECORD_TTL_MS);
-
-    return this.probeRecordRepo.deleteExpiredBefore({
-      before: cutoff,
-      limit,
       tx
     });
   }

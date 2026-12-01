@@ -142,10 +142,56 @@ describe('system model management integration: MongoDB transactions and runtime 
     );
 
     expect(await MongoAIModel.findById(modelId).lean()).not.toBeNull();
-    expect(await modelStatusProbeRecordService.countByModelIds({ modelIds: [modelId] })).toBe(1);
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId })
+    ).toBe(1);
     expect(await catalogEntity.readModelCatalogRevision({ scope: ModelScopeEnum.system })).toBe(1);
     expect(getCachedSystemModelHandle()?.revision).toBe(1);
     expect(removeModelsFromChannels).not.toHaveBeenCalled();
+  });
+
+  it('rolls back bridged modelStatusProbeRecordService deletions when transaction aborts after deleteModelRecords', async () => {
+    const { modelId } = await createSystemModel({
+      modelData: createDraft('rollback-probe-after-delete')
+    });
+    await modelStatusProbeRecordService.createRecord({
+      data: {
+        modelId,
+        name: 'rollback-probe-after-delete',
+        model: 'rollback-probe-after-delete',
+        provider: 'OpenAI',
+        type: ModelTypeEnum.llm,
+        status: 'green',
+        attempts: 1,
+        startedAt: new Date(),
+        requestStartedAt: new Date(),
+        requestEndedAt: new Date()
+      }
+    });
+
+    // deleteModelRecords 先完成模型/权限/探测记录删除，随后 bulkWrite 失败触发事务回滚。
+    vi.spyOn(MongoAIModel, 'bulkWrite').mockImplementationOnce(async (_ops, options) => {
+      const probeCountInTx = await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId }, { session: options?.session });
+      expect(probeCountInTx).toBe(0);
+      throw new Error('Injected bulkWrite failure after deleteModelRecords');
+    });
+
+    await expect(
+      importSystemModels({
+        config: [createDraft('replacement-fails')]
+      })
+    ).rejects.toThrow('Injected bulkWrite failure after deleteModelRecords');
+
+    expect(await MongoAIModel.findById(modelId).lean()).not.toBeNull();
+    expect(
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId })
+    ).toBe(1);
   });
 
   it('returns committed creation after reload failure and repairs the snapshot at the next read barrier', async () => {
@@ -298,7 +344,9 @@ describe('system model management integration: MongoDB transactions and runtime 
     await importSystemModels({ config: [] });
     expect(await MongoAIModel.findById(modelId).lean()).toBeNull();
     expect(await MongoAIModel.countDocuments()).toBe(0);
-    expect(await modelStatusProbeRecordService.countByModelIds()).toBe(0);
+    expect(
+      await connectionMongo.connection.collection('model_status_probe_records').countDocuments({})
+    ).toBe(0);
     expect(await MongoResourcePermission.countDocuments()).toBe(0);
   });
 

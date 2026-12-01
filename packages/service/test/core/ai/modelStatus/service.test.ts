@@ -27,7 +27,6 @@ import { systemInstanceConfig } from '../../../../common/system/systemInstanceCo
 import * as modelStatusService from '../../../../core/ai/modelStatus/service';
 import * as modelTestModule from '../../../../core/ai/model/test';
 import { MODEL_TEST_TIMEOUT_MS } from '../../../../core/ai/model/test';
-import { modelStatusProbeRecordService } from '../../../../core/ai/modelStatus/recordService';
 import { decryptDomainSecrets } from '../../../../common/system/systemInstanceConfig/secrets';
 
 beforeEach(() => {
@@ -206,10 +205,10 @@ describe('probeModelStatus', () => {
 
     const indexes = collection!.schema.indexes();
 
-    const path = collection!.schema.path('requestEndedAt') as unknown as {
-      defaultValue?: unknown;
-    };
-    expect(path.defaultValue).toBeUndefined();
+    const schemaPath = collection!.schema.path('requestEndedAt');
+    expect(
+      schemaPath && 'defaultValue' in schemaPath ? schemaPath.defaultValue : undefined
+    ).toBeUndefined();
     expect(indexes).toEqual(
       expect.arrayContaining([
         [{ modelId: 1, requestEndedAt: -1 }, expect.any(Object)],
@@ -686,7 +685,9 @@ describe('getModelStatus and runModelStatusProbe live MongoDB integration', () =
     expect(firstRound.skipped).toBe(false);
     expect(firstRound.records).toHaveLength(2);
     expect(firstRound.records.every((r) => r.status === 'red')).toBe(true);
-    expect(await modelStatusProbeRecordService.countByModelIds()).toBe(2);
+    expect(
+      await connectionMongo.connection.collection('model_status_probe_records').countDocuments({})
+    ).toBe(2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).event)).toEqual([
       'model_status_error',
@@ -697,14 +698,18 @@ describe('getModelStatus and runModelStatusProbe live MongoDB integration', () =
     fetchMock.mockClear();
     const secondRound = await runModelStatusProbe({ teamId: 'test-team' });
     expect(secondRound.records.every((r) => r.status === 'red')).toBe(true);
-    expect(await modelStatusProbeRecordService.countByModelIds()).toBe(4);
+    expect(
+      await connectionMongo.connection.collection('model_status_probe_records').countDocuments({})
+    ).toBe(4);
     expect(fetchMock).not.toHaveBeenCalled();
 
     // 第 3 轮：恢复正常 -> 落库 green 并基于 findLatestByModelId 上一状态触发 model_status_recovered
     testSpy.mockResolvedValue(undefined);
     const thirdRound = await runModelStatusProbe({ teamId: 'test-team' });
     expect(thirdRound.records.every((r) => r.status === 'green')).toBe(true);
-    expect(await modelStatusProbeRecordService.countByModelIds()).toBe(6);
+    expect(
+      await connectionMongo.connection.collection('model_status_probe_records').countDocuments({})
+    ).toBe(6);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).event)).toEqual([
       'model_status_recovered',

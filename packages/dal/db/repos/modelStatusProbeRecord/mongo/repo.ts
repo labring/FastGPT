@@ -1,11 +1,10 @@
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateModelStatusProbeRecordWriteSchema,
-  DEFAULT_MODEL_STATUS_PROBE_RECORD_DELETE_BATCH_LIMIT,
   ModelStatusProbeRecordDomainReadSchema,
   RequiredPersistedDateSchema,
   type CreateModelStatusProbeRecordWriteInput,
@@ -55,39 +54,6 @@ export class MongoModelStatusProbeRecordRepository
     });
   }
 
-  async findById({
-    id,
-    minRequestEndedAt,
-    tx,
-    useReadReplica
-  }: {
-    id: string;
-    minRequestEndedAt?: Date;
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }): Promise<ModelStatusProbeRecordDomainDTO | null> {
-    const validMinEndedAt =
-      minRequestEndedAt !== undefined
-        ? RequiredPersistedDateSchema.parse(minRequestEndedAt)
-        : undefined;
-    if (!isValidEntityId(id)) {
-      return null;
-    }
-
-    const doc = await this.model
-      .findOne(
-        {
-          _id: this.oid(id),
-          ...(validMinEndedAt !== undefined ? { requestEndedAt: { $gt: validMinEndedAt } } : {})
-        },
-        MODEL_STATUS_PROBE_RECORD_PROJECTION,
-        this.readOpts({ tx, useReadReplica })
-      )
-      .lean();
-
-    return this.parseNullable(doc);
-  }
-
   async create({
     data,
     tx
@@ -95,6 +61,7 @@ export class MongoModelStatusProbeRecordRepository
     data: CreateModelStatusProbeRecordWriteInput;
     tx?: DbSession;
   }): Promise<ModelStatusProbeRecordDomainDTO> {
+    const txOpts = this.txOpts(tx);
     const parsed = CreateModelStatusProbeRecordWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const startedAt = parsed.startedAt ?? new Date();
@@ -109,7 +76,7 @@ export class MongoModelStatusProbeRecordRepository
             startedAt
           }
         ],
-        this.txOpts(tx)
+        txOpts
       );
 
       return this.parseRow(created.toObject());
@@ -132,6 +99,7 @@ export class MongoModelStatusProbeRecordRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<ModelStatusProbeRecordDomainDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const validSince = RequiredPersistedDateSchema.parse(since);
     const uniqueModelIds = normalizeModelIds(modelIds);
     if (uniqueModelIds.length === 0) {
@@ -146,7 +114,7 @@ export class MongoModelStatusProbeRecordRepository
         },
         MODEL_STATUS_PROBE_RECORD_PROJECTION,
         {
-          ...this.readOpts({ tx, useReadReplica }),
+          ...readOpts,
           sort: { requestEndedAt: 1 }
         }
       )
@@ -166,6 +134,7 @@ export class MongoModelStatusProbeRecordRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<ModelStatusProbeRecordDomainDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const validMinEndedAt =
       minRequestEndedAt !== undefined
         ? RequiredPersistedDateSchema.parse(minRequestEndedAt)
@@ -182,35 +151,13 @@ export class MongoModelStatusProbeRecordRepository
         },
         MODEL_STATUS_PROBE_RECORD_PROJECTION,
         {
-          ...this.readOpts({ tx, useReadReplica }),
+          ...readOpts,
           sort: { requestEndedAt: -1 }
         }
       )
       .lean();
 
     return this.parseNullable(doc);
-  }
-
-  async countByModelIds({
-    modelIds,
-    tx,
-    useReadReplica
-  }: {
-    modelIds?: readonly string[];
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  } = {}): Promise<number> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    if (modelIds === undefined) {
-      return this.model.countDocuments({}, readOpts);
-    }
-
-    const uniqueModelIds = normalizeModelIds(modelIds);
-    if (uniqueModelIds.length === 0) {
-      return 0;
-    }
-
-    return this.model.countDocuments({ modelId: buildModelIdFilter(uniqueModelIds) }, readOpts);
   }
 
   async deleteByModelIds({
@@ -220,6 +167,7 @@ export class MongoModelStatusProbeRecordRepository
     modelIds: readonly string[];
     tx?: DbSession;
   }): Promise<number> {
+    const txOpts = this.txOpts(tx);
     const uniqueModelIds = normalizeModelIds(modelIds);
     if (uniqueModelIds.length === 0) {
       return 0;
@@ -227,45 +175,6 @@ export class MongoModelStatusProbeRecordRepository
 
     const res = await this.model.deleteMany(
       { modelId: buildModelIdFilter(uniqueModelIds) },
-      this.txOpts(tx)
-    );
-    return res.deletedCount ?? 0;
-  }
-
-  async deleteExpiredBefore({
-    before,
-    limit = DEFAULT_MODEL_STATUS_PROBE_RECORD_DELETE_BATCH_LIMIT,
-    tx
-  }: {
-    before: Date;
-    limit?: number;
-    tx?: DbSession;
-  }): Promise<number> {
-    const validBefore = RequiredPersistedDateSchema.parse(before);
-    if (!Number.isInteger(limit) || limit <= 0) {
-      return 0;
-    }
-
-    const txOpts = this.txOpts(tx);
-    // 沿 requestEndedAt_1 索引有序仅投影 _id 分批拉取过期记录，避免无界全表删除阻塞写入。
-    const expiredDocs = await this.model
-      .find(
-        { requestEndedAt: { $lte: validBefore } },
-        { _id: 1 },
-        {
-          ...txOpts,
-          sort: { requestEndedAt: 1 },
-          limit
-        }
-      )
-      .lean();
-
-    if (expiredDocs.length === 0) {
-      return 0;
-    }
-
-    const res = await this.model.deleteMany(
-      { _id: { $in: expiredDocs.map((doc) => doc._id) } },
       txOpts
     );
     return res.deletedCount ?? 0;

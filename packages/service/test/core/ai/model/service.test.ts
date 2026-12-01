@@ -370,11 +370,15 @@ describe('model lifecycle', () => {
     await deleteModels({ ...owner, modelIds: [removed.modelId] });
     expect(await MongoResourcePermission.countDocuments({ resourceId: removed.modelId })).toBe(0);
     expect(
-      await modelStatusProbeRecordService.countByModelIds({ modelIds: [removed.modelId] })
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId: removed.modelId })
     ).toBe(0);
     expect(await MongoResourcePermission.countDocuments({ resourceId: retained.modelId })).toBe(2);
     expect(
-      await modelStatusProbeRecordService.countByModelIds({ modelIds: [retained.modelId] })
+      await connectionMongo.connection
+        .collection('model_status_probe_records')
+        .countDocuments({ modelId: retained.modelId })
     ).toBe(1);
     expect(await MongoAIModel.exists({ _id: retained.modelId })).toBeTruthy();
     expect(

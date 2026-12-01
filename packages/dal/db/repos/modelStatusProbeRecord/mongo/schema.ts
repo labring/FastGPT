@@ -1,5 +1,6 @@
 import { Schema } from 'mongoose';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelStatusProbeStatusSchema } from '@fastgpt/global/core/ai/model/status';
 import { defineMongoCollection } from '../../../mongo/collection';
 import { MODEL_STATUS_PROBE_RECORD_TTL_SECONDS } from '../repo.type';
 
@@ -45,7 +46,7 @@ const ModelStatusProbeRecordSchema = new Schema(
     },
     status: {
       type: String,
-      enum: ['green', 'yellow', 'red'],
+      enum: [...ModelStatusProbeStatusSchema.options],
       required: true
     },
     latencyMs: {

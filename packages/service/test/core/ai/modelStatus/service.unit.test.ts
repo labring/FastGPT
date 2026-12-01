@@ -4,7 +4,6 @@ import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { ModelStatusProbeStatusEnum } from '@fastgpt/global/core/ai/model/status';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import {
-  DEFAULT_MODEL_STATUS_PROBE_RECORD_DELETE_BATCH_LIMIT,
   MODEL_STATUS_PROBE_RECORD_TTL_MS,
   type ModelStatusProbeRecordDomainDTO,
   type ModelStatusProbeRecordRepository
@@ -43,7 +42,6 @@ const buildRecordDto = (
 };
 
 const createMockRepo = () => {
-  const findById = vi.fn<ModelStatusProbeRecordRepository['findById']>(async () => null);
   const create = vi.fn<ModelStatusProbeRecordRepository['create']>(
     async ({ data }): Promise<ModelStatusProbeRecordDomainDTO> =>
       buildRecordDto({
@@ -68,33 +66,23 @@ const createMockRepo = () => {
   const findLatestByModelId = vi.fn<ModelStatusProbeRecordRepository['findLatestByModelId']>(
     async () => null
   );
-  const countByModelIds = vi.fn<ModelStatusProbeRecordRepository['countByModelIds']>(async () => 0);
   const deleteByModelIds = vi.fn<ModelStatusProbeRecordRepository['deleteByModelIds']>(
-    async () => 0
-  );
-  const deleteExpiredBefore = vi.fn<ModelStatusProbeRecordRepository['deleteExpiredBefore']>(
     async () => 0
   );
 
   const repo: ModelStatusProbeRecordRepository = {
-    findById,
     create,
     findByModelIdsSince,
     findLatestByModelId,
-    countByModelIds,
-    deleteByModelIds,
-    deleteExpiredBefore
+    deleteByModelIds
   };
 
   return {
     repo,
-    findById,
     create,
     findByModelIdsSince,
     findLatestByModelId,
-    countByModelIds,
-    deleteByModelIds,
-    deleteExpiredBefore
+    deleteByModelIds
   };
 };
 
@@ -177,7 +165,7 @@ describe('ModelStatusProbeRecordService (DI unit tests)', () => {
       now: () => fixedNow
     });
 
-    // 1. 空数组短路不查询仓储
+    // 1. 无 tx 时空数组短路不查询仓储；带 tx 时透传仓储以校验方言一致性
     expect(
       await service.findRecentByModelIds({
         modelIds: [],
@@ -185,6 +173,18 @@ describe('ModelStatusProbeRecordService (DI unit tests)', () => {
       })
     ).toEqual([]);
     expect(mocks.findByModelIdsSince).not.toHaveBeenCalled();
+
+    await service.findRecentByModelIds({
+      modelIds: [],
+      since: new Date('2026-11-29T00:00:00.000Z'),
+      tx: fakeTx
+    });
+    expect(mocks.findByModelIdsSince).toHaveBeenCalledWith({
+      modelIds: [],
+      since: new Date('2026-11-29T00:00:00.000Z'),
+      tx: fakeTx,
+      useReadReplica: undefined
+    });
 
     // 2. 48 小时窗口晚于 TTL 下界时保留原 since
     const recentSince = new Date(fixedNow.getTime() - 48 * 60 * 60 * 1000);
@@ -241,6 +241,14 @@ describe('ModelStatusProbeRecordService (DI unit tests)', () => {
     expect(await service.findLatestByModelId({ modelId: '' })).toBeNull();
     expect(mocks.findLatestByModelId).not.toHaveBeenCalled();
 
+    await service.findLatestByModelId({ modelId: '', tx: fakeTx });
+    expect(mocks.findLatestByModelId).toHaveBeenCalledWith({
+      modelId: '',
+      minRequestEndedAt: expectedCutoff,
+      tx: fakeTx,
+      useReadReplica: undefined
+    });
+
     const latest = buildRecordDto({ modelId: 'model-a' });
     mocks.findLatestByModelId.mockResolvedValueOnce(latest);
 
@@ -259,85 +267,26 @@ describe('ModelStatusProbeRecordService (DI unit tests)', () => {
     });
   });
 
-  it('forwards countByModelIds and deleteByModelIds with empty-array short-circuits and tx propagation', async () => {
+  it('forwards deleteByModelIds with empty-array short-circuit and tx propagation', async () => {
     const mocks = createMockRepo();
     const fakeTx = createTestDbSession();
     const service = new ModelStatusProbeRecordService({ probeRecordRepo: mocks.repo });
 
-    expect(await service.countByModelIds({ modelIds: [] })).toBe(0);
-    expect(mocks.countByModelIds).not.toHaveBeenCalled();
-
-    mocks.countByModelIds.mockResolvedValueOnce(7);
-    expect(await service.countByModelIds()).toBe(7);
-    expect(mocks.countByModelIds).toHaveBeenLastCalledWith({
-      modelIds: undefined,
-      tx: undefined,
-      useReadReplica: undefined
-    });
-
-    mocks.countByModelIds.mockResolvedValueOnce(3);
-    expect(
-      await service.countByModelIds({
-        modelIds: ['m1', 'm2'],
-        tx: fakeTx,
-        useReadReplica: true
-      })
-    ).toBe(3);
-    expect(mocks.countByModelIds).toHaveBeenLastCalledWith({
-      modelIds: ['m1', 'm2'],
-      tx: fakeTx,
-      useReadReplica: true
-    });
-
-    expect(await service.deleteByModelIds({ modelIds: [], tx: fakeTx })).toBe(0);
+    expect(await service.deleteByModelIds({ modelIds: [] })).toBe(0);
     expect(mocks.deleteByModelIds).not.toHaveBeenCalled();
+
+    // 带 tx 的空数组也应透传仓储以确保错方言 DbSession fail-closed
+    await service.deleteByModelIds({ modelIds: [], tx: fakeTx });
+    expect(mocks.deleteByModelIds).toHaveBeenCalledWith({
+      modelIds: [],
+      tx: fakeTx
+    });
 
     mocks.deleteByModelIds.mockResolvedValueOnce(4);
     expect(await service.deleteByModelIds({ modelIds: ['m1', 'm2'], tx: fakeTx })).toBe(4);
-    expect(mocks.deleteByModelIds).toHaveBeenCalledWith({
+    expect(mocks.deleteByModelIds).toHaveBeenLastCalledWith({
       modelIds: ['m1', 'm2'],
       tx: fakeTx
     });
-  });
-
-  it('runs bounded deleteExpiredBefore with default TTL cutoff and batch limit', async () => {
-    const mocks = createMockRepo();
-    const fixedNow = new Date('2026-12-01T00:00:00.000Z');
-    const defaultCutoff = new Date(fixedNow.getTime() - MODEL_STATUS_PROBE_RECORD_TTL_MS);
-    const customCutoff = new Date('2026-11-15T00:00:00.000Z');
-    const fakeTx = createTestDbSession();
-
-    const service = new ModelStatusProbeRecordService({
-      probeRecordRepo: mocks.repo,
-      now: () => fixedNow
-    });
-
-    mocks.deleteExpiredBefore.mockResolvedValueOnce(250);
-    expect(await service.deleteExpiredBefore()).toBe(250);
-    expect(mocks.deleteExpiredBefore).toHaveBeenCalledWith({
-      before: defaultCutoff,
-      limit: DEFAULT_MODEL_STATUS_PROBE_RECORD_DELETE_BATCH_LIMIT,
-      tx: undefined
-    });
-
-    mocks.deleteExpiredBefore.mockResolvedValueOnce(50);
-    expect(
-      await service.deleteExpiredBefore({
-        before: customCutoff,
-        limit: 50,
-        tx: fakeTx
-      })
-    ).toBe(50);
-    expect(mocks.deleteExpiredBefore).toHaveBeenLastCalledWith({
-      before: customCutoff,
-      limit: 50,
-      tx: fakeTx
-    });
-
-    await expect(
-      service.deleteExpiredBefore({
-        before: new Date(Number.NaN)
-      })
-    ).rejects.toThrow();
   });
 });
