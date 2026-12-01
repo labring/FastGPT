@@ -15,6 +15,7 @@ import { Mongoose, type Model } from 'mongoose';
 import { createPool } from 'mysql2';
 import z from 'zod';
 import { DbConfigurationError } from './errors';
+import { readMongoServerTime } from './mongo/base';
 import type { MongoCollectionDefinition } from './mongo/collection';
 import { createMongoRuntimeDeps } from './mongo/runtime';
 import { createOceanBaseRuntimeDeps } from './oceanbase/runtime';
@@ -682,27 +683,16 @@ export const collectMongoWinningPlanStages = (explain: MongoExplainStats): Mongo
 export const isMongoIndexScanStage = (stage: MongoExplainStage, indexName: string): boolean =>
   (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') && stage.indexName === indexName;
 
-const readMongoServerTime = async (database: Mongoose['connection']['db']): Promise<Date> => {
-  if (database === undefined) {
-    throw new Error('MongoDB is not connected');
-  }
-  const { localTime } = await database.command({ hello: 1 });
-  if (!(localTime instanceof Date) || Number.isNaN(localTime.getTime())) {
-    throw new Error('MongoDB hello response does not contain valid localTime');
-  }
-  return localTime;
-};
-
 /** 读取指定 Mongoose 连接所在 MongoDB 服务端当前时钟（`hello: 1` -> `localTime`）。 */
 export const getMongoServerTime = async (client: Mongoose): Promise<Date> =>
-  readMongoServerTime(client.connection.db);
+  readMongoServerTime(client.connection);
 
 /** 读取当前已配置 `DbRuntime` 绑定集合所在 MongoDB 服务端当前时钟（兼容纯 Mongo 与混合模式）。 */
 export const getCurrentMongoServerTime = async (
   collection: MongoCollectionDefinition<any>
 ): Promise<Date> => {
   const boundModel = getDbRuntime('mongo').bindMongoModel<any, Model<any>>(collection);
-  return readMongoServerTime(boundModel.db.db);
+  return readMongoServerTime(boundModel.db);
 };
 
 // ============================================================================

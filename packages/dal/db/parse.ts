@@ -8,9 +8,7 @@ import type { DbLogger } from './types';
  * 显式拒绝字符串日期、`null`、`undefined`、`number`、`boolean` 与 `Invalid Date`（`NaN`），
  * 避免 `z.coerce.date()` 将 `null`/`0`/`false` 静默转为 1970-01-01 或掩盖破坏 Mongo TTL 索引的字符串脏行。
  */
-export const PersistedDateSchema = z
-  .date()
-  .refine((date) => !Number.isNaN(date.getTime()), { message: 'Invalid date' });
+export const PersistedDateSchema = z.date();
 
 const extractRecordId = (rawRow: unknown): string => {
   if (rawRow !== null && rawRow !== undefined && typeof rawRow === 'object') {

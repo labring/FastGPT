@@ -1,4 +1,4 @@
-import { Types, type ClientSession, type Model } from 'mongoose';
+import { Types, type ClientSession, type Connection, type Model } from 'mongoose';
 import type z from 'zod';
 import { DbConfigurationError, isDbUniqueConflictError } from '../errors';
 import { parseRepoRow, parseRepoRows } from '../parse';
@@ -11,13 +11,13 @@ export type MongoSessionStarter = {
   startSession: () => Promise<ClientSession>;
 };
 
-const extractMongoKeyPattern = (error: unknown, depth = 0): Record<string, unknown> | undefined => {
+const extractMongoKeyPattern = (error: unknown, depth = 0): object | undefined => {
   if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
     return undefined;
   }
 
   if ('keyPattern' in error && typeof error.keyPattern === 'object' && error.keyPattern !== null) {
-    return error.keyPattern as Record<string, unknown>;
+    return error.keyPattern;
   }
 
   if (
@@ -59,15 +59,33 @@ export const isMongoUniqueConflictOnFields = ({
   return fields.every((field) => Object.hasOwn(keyPattern, field));
 };
 
-/** 从查询投影中提取 MongoDB 服务端 `$$NOW` 时间戳，缺失或类型异常时 fail-fast。 */
-export const extractMongoProjectedNow = (doc: unknown, field = '__dbNow'): Date => {
-  if (doc !== null && doc !== undefined && typeof doc === 'object' && field in doc) {
-    const value = (doc as Record<string, unknown>)[field];
-    if (value instanceof Date && !Number.isNaN(value.getTime())) {
-      return value;
-    }
+/** 从查询投影（`__dbNow`）中提取 MongoDB 服务端 `$$NOW` 时间戳，缺失或类型异常时 fail-fast。 */
+export const extractMongoProjectedNow = (doc: unknown): Date => {
+  if (
+    typeof doc === 'object' &&
+    doc !== null &&
+    '__dbNow' in doc &&
+    doc.__dbNow instanceof Date &&
+    !Number.isNaN(doc.__dbNow.getTime())
+  ) {
+    return doc.__dbNow;
   }
   throw new Error('MongoDB projection did not return a valid Date for server $$NOW');
+};
+
+/** 通过 `hello: 1` 读取指定 Mongoose 连接所在 MongoDB 服务端权威时钟（`localTime`）。 */
+export const readMongoServerTime = async (connection: Connection): Promise<Date> => {
+  const database = connection.db;
+  if (database === undefined) {
+    throw new Error('MongoDB is not connected');
+  }
+
+  const { localTime } = await database.command({ hello: 1 });
+  if (!(localTime instanceof Date) || Number.isNaN(localTime.getTime())) {
+    throw new Error('MongoDB hello response does not contain valid localTime');
+  }
+
+  return localTime;
 };
 
 /** 解包绑定在 `DbSession` 上的原生 Mongoose `ClientSession`（仅限 Mongo 仓储内部调用）。 */
@@ -154,18 +172,8 @@ export abstract class MongoRepositoryBase<
   }
 
   /** 通过 `hello: 1` 读取当前连接所在 MongoDB 服务端权威时钟（`localTime`）。 */
-  protected async getServerTime(): Promise<Date> {
-    const database = this.model.db.db;
-    if (database === undefined) {
-      throw new Error('MongoDB is not connected');
-    }
-
-    const { localTime } = await database.command({ hello: 1 });
-    if (!(localTime instanceof Date) || Number.isNaN(localTime.getTime())) {
-      throw new Error('MongoDB hello response does not contain valid localTime');
-    }
-
-    return localTime;
+  protected getServerTime(): Promise<Date> {
+    return readMongoServerTime(this.model.db);
   }
 
   protected txOpts(tx?: DbSession): { session?: ClientSession } {

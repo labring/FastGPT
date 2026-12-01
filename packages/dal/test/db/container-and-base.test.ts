@@ -583,7 +583,6 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
   it('extracts projected $$NOW timestamps and matches Mongo unique conflict keyPatterns', () => {
     const dbNow = new Date('2026-12-01T00:00:00.000Z');
     expect(extractMongoProjectedNow({ __dbNow: dbNow })).toEqual(dbNow);
-    expect(extractMongoProjectedNow({ serverTime: dbNow }, 'serverTime')).toEqual(dbNow);
     expect(() => extractMongoProjectedNow({ __dbNow: '2026-12-01T00:00:00.000Z' })).toThrow(
       /valid Date/
     );
