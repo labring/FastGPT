@@ -62,7 +62,7 @@ export type CountLimitRepository = {
    * 原子尝试递增计数限制（窗口过期判定与新窗口起点完全基于数据库服务端时钟）：
    * - `maxCount <= 0` 时直接返回 `null`；
    * - 记录已过期（`createTime <= dbNow - ttlMs`）时原地重置 `count = delta` 与 `createTime = dbNow`（保留原 `_id`）并返回 DTO；
-   * - 活跃记录且 `count < maxCount` 时原子 `$inc: delta` 并返回更新后 DTO；
+   * - 活跃记录且 `count < maxCount` 时原子累加 `delta` 并返回更新后 DTO；
    * - 活跃记录且 `count >= maxCount` 时保持原记录不变并返回 `null`；
    * - 记录不存在时创建新记录（`createTime = dbNow`）并返回 DTO。
    */

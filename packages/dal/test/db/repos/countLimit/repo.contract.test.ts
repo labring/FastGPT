@@ -1,6 +1,5 @@
 import { Types, type Model, type Mongoose } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
@@ -12,8 +11,10 @@ import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
+  collectMongoWinningPlanStages,
   createContractBackends,
   createMongoTestHarness,
+  MongoExplainStatsSchema,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -28,59 +29,8 @@ import {
   type CountLimitMongoDoc
 } from '../../../../db/repos/countLimit/mongo/schema';
 
-const ExplainStatsSchema = z.object({
-  queryPlanner: z.object({
-    winningPlan: z.looseObject({
-      queryPlan: z.unknown().optional()
-    })
-  }),
-  executionStats: z.object({
-    nReturned: z.number(),
-    totalKeysExamined: z.number(),
-    totalDocsExamined: z.number()
-  })
-});
-
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const PLAN_CHILD_KEYS = [
-  'queryPlan',
-  'inputStage',
-  'inputStages',
-  'outerStage',
-  'innerStage',
-  'thenStage',
-  'elseStage',
-  'shards',
-  'winningPlan'
-];
-
-const collectExplainStages = (node: unknown): Array<{ stage: string; indexName?: string }> => {
-  if (Array.isArray(node)) {
-    return node.flatMap(collectExplainStages);
-  }
-  if (!isRecord(node)) {
-    return [];
-  }
-  const stages: Array<{ stage: string; indexName?: string }> = [];
-  if (typeof node.stage === 'string') {
-    const indexName = typeof node.indexName === 'string' ? node.indexName : undefined;
-    stages.push({ stage: node.stage, indexName });
-  }
-  for (const key of PLAN_CHILD_KEYS) {
-    if (key in node) {
-      stages.push(...collectExplainStages(node[key]));
-    }
-  }
-  return stages;
-};
-
-/** 从获胜逻辑计划提取 stage 节点（兼容经典引擎 `winningPlan` 与 MongoDB 7/8 SBE `winningPlan.queryPlan`）。 */
-const collectWinningPlanStages = (explain: z.infer<typeof ExplainStatsSchema>) =>
-  collectExplainStages(
-    explain.queryPlanner.winningPlan.queryPlan ?? explain.queryPlanner.winningPlan
-  );
 
 const getMongoServerTime = async (client: Mongoose): Promise<Date> => {
   const database = client.connection.db;
@@ -1075,6 +1025,75 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         expect(raceWinners).toHaveLength(2);
         expect(raceResults.filter((item) => item === null)).toHaveLength(1);
         expect(raceWinners.map((item) => item.count).sort((a, b) => a - b)).toEqual([1, 2]);
+
+        // 5. 事务跨过期边界回归：单条原子 findOneAndUpdate 用同一 $$NOW 决定重置或递增，
+        //    count=1 < maxCount=3 的记录无论在窗口内还是刚跨过到期截止，事务内都绝不能误判超限返回 null。
+        const boundModel = getDbRuntime().bindMongoModel<
+          CountLimitMongoDoc,
+          Model<CountLimitMongoDoc>
+        >(countLimitMongoCollection);
+        const boundaryKey = 'team-tx-expiry-boundary';
+        const boundaryTtlMs = 200;
+        const seeded = await repo.tryIncrement({
+          data: {
+            type: 'notice:30PercentPoints',
+            key: boundaryKey,
+            delta: 1,
+            maxCount: 3,
+            ttlMs: boundaryTtlMs
+          }
+        });
+        expect(seeded?.count).toBe(1);
+
+        // 等待数据库服务端时钟跨过 200ms 过期截止，验证事务内通过单次 findOneAndUpdate 原子重置为 delta=1（保留 _id）
+        await new Promise((resolve) => setTimeout(resolve, boundaryTtlMs + 50));
+        const findOneAndUpdateSpy = vi.spyOn(boundModel, 'findOneAndUpdate');
+        try {
+          const txBoundaryReset = await runInTransaction((tx) =>
+            repo.tryIncrement({
+              data: {
+                type: 'notice:30PercentPoints',
+                key: boundaryKey,
+                delta: 1,
+                maxCount: 3,
+                ttlMs: boundaryTtlMs
+              },
+              tx
+            })
+          );
+          expect(findOneAndUpdateSpy).toHaveBeenCalledTimes(1);
+          expect(txBoundaryReset).not.toBeNull();
+          expect(txBoundaryReset?._id).toBe(seeded?._id);
+          expect(txBoundaryReset?.count).toBe(1);
+          expect(txBoundaryReset!.createTime.getTime()).toBeGreaterThan(
+            seeded!.createTime.getTime()
+          );
+
+          // 活跃期内事务递增同样在单次 findOneAndUpdate 内完成并保留重置后的 createTime
+          findOneAndUpdateSpy.mockClear();
+          const txActiveIncrement = await runInTransaction((tx) =>
+            repo.tryIncrement({
+              data: {
+                type: 'notice:30PercentPoints',
+                key: boundaryKey,
+                delta: 1,
+                maxCount: 3,
+                ttlMs: 60_000
+              },
+              tx
+            })
+          );
+          expect(findOneAndUpdateSpy).toHaveBeenCalledTimes(1);
+          expect(txActiveIncrement).toEqual({
+            _id: seeded?._id,
+            type: 'notice:30PercentPoints',
+            key: boundaryKey,
+            count: 2,
+            createTime: txBoundaryReset!.createTime
+          });
+        } finally {
+          findOneAndUpdateSpy.mockRestore();
+        }
       });
 
       it('retries ordinary non-transactional ClientSessions accurately under mid-flight first-write race', async () => {
@@ -1087,7 +1106,7 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
         >(countLimitMongoCollection);
         const client = boundModel.db.getClient();
 
-        // 1. 确定性竞态：普通非事务 ClientSession 在 tryIncrementActive 未命中后、findExistingRaw 前被并发首写 count=1（maxCount=3），
+        // 1. 确定性竞态：普通非事务 ClientSession 在 tryResetOrIncrementExisting 未命中后、findExistingRaw 前被并发首写 count=1（maxCount=3），
         //    必须重试并成功递增至 count=2，绝不能误判超限返回 null。
         const originalFindOne = boundModel.findOne.bind(boundModel);
         let injectedFirstWrite = false;
@@ -1228,14 +1247,15 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
         }
       ]);
 
-      // 1. 验证 findByTypeAndKey 走 type_1_key_1 唯一索引且零 SORT、单键单文档
-      const lookupExplain = ExplainStatsSchema.parse(
+      // 1. 验证 findByTypeAndKey 与 tryResetOrIncrementExisting 真实查询均走 type_1_key_1 唯一索引且零 SORT/COLLSCAN、单键单文档
+      const lookupExplain = MongoExplainStatsSchema.parse(
         await collection
           .find({ type: 'notice:30PercentPoints', key: 'expired-key-0' })
           .explain('executionStats')
       );
-      const lookupStages = collectWinningPlanStages(lookupExplain);
+      const lookupStages = collectMongoWinningPlanStages(lookupExplain);
       expect(lookupStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(lookupStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(
         lookupStages.some(
           (stage) =>
@@ -1248,15 +1268,53 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
       expect(lookupExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
       expect(lookupExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
 
+      const atomicUpdateExplain = MongoExplainStatsSchema.parse(
+        await collection
+          .find({
+            type: 'notice:30PercentPoints',
+            key: 'expired-key-0',
+            $expr: {
+              $and: [
+                { $eq: [{ $type: '$type' }, 'string'] },
+                { $eq: [{ $type: '$key' }, 'string'] },
+                { $eq: [{ $type: '$createTime' }, 'date'] },
+                { $in: [{ $type: '$count' }, ['double', 'int', 'long']] },
+                { $gte: ['$count', -Number.MAX_VALUE] },
+                { $lte: ['$count', Number.MAX_VALUE] },
+                {
+                  $or: [
+                    { $lte: ['$createTime', { $subtract: ['$$NOW', COUNT_LIMIT_TTL_MS] }] },
+                    { $lt: ['$count', 3] }
+                  ]
+                }
+              ]
+            }
+          })
+          .explain('executionStats')
+      );
+      const atomicUpdateStages = collectMongoWinningPlanStages(atomicUpdateExplain);
+      expect(atomicUpdateStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(atomicUpdateStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(
+        atomicUpdateStages.some(
+          (stage) =>
+            (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') &&
+            stage.indexName === 'type_1_key_1'
+        ),
+        `Unexpected atomicUpdate winningPlan: ${JSON.stringify(atomicUpdateExplain.queryPlanner.winningPlan)}`
+      ).toBe(true);
+      expect(atomicUpdateExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
+      expect(atomicUpdateExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
+
       // 2. 验证 deleteExpiredBefore 读批走 createTime_1 索引排序且无内存 SORT
-      const cleanupExplain = ExplainStatsSchema.parse(
+      const cleanupExplain = MongoExplainStatsSchema.parse(
         await collection
           .find({ createTime: { $lte: cutoff } }, { projection: { _id: 1 } })
           .sort({ createTime: 1 })
           .limit(DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT)
           .explain('executionStats')
       );
-      const cleanupStages = collectWinningPlanStages(cleanupExplain);
+      const cleanupStages = collectMongoWinningPlanStages(cleanupExplain);
       expect(cleanupStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(
         cleanupStages.some(

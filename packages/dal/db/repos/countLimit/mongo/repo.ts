@@ -229,70 +229,55 @@ export class MongoCountLimitRepository
     return this.parseList(docs);
   }
 
-  private async tryResetExpired({
+  private async tryResetOrIncrementExisting({
     parsed,
     txOpts
   }: {
     parsed: ParsedTryIncrementInput;
     txOpts: { session?: ClientSession };
   }): Promise<CountLimitDomainDTO | null> {
-    // 统一按数据库服务端 $$NOW 判定窗口过期与重写新窗口起点，消除多实例宿主机时钟偏差；
+    // 同一条原子命令内使用同一数据库服务端 $$NOW 同时判定窗口过期与活跃配额，
+    // 彻底消除跨到期边界的双命令时间窗分裂与多实例宿主机时钟偏差；
     // 使用 $subtract 而非 $dateSubtract 兼容 MongoDB 4.4+。
+    const expiredExpr = {
+      $lte: ['$createTime', { $subtract: ['$$NOW', parsed.ttlMs] }]
+    };
+
     const doc = await this.model
       .findOneAndUpdate(
         {
           type: parsed.type,
           key: parsed.key,
-          // 仅重置符合标量类型契约的合法记录；数组形态、字符串日期、非有限计数等坏数据交由后续 parseRow 报错并保留现场。
+          // 仅更新符合标量类型契约的合法记录；数组形态、字符串日期、非有限计数等坏数据交由后续 parseRow 报错并保留现场。
           $expr: {
             $and: [
               ...VALID_SCALAR_COUNT_LIMIT_EXPR,
-              { $lte: ['$createTime', { $subtract: ['$$NOW', parsed.ttlMs] }] }
+              {
+                $or: [expiredExpr, { $lt: ['$count', parsed.maxCount] }]
+              }
             ]
           }
         },
         [
           {
             $set: {
-              count: parsed.delta,
-              createTime: '$$NOW'
+              count: {
+                $cond: {
+                  if: expiredExpr,
+                  then: parsed.delta,
+                  else: { $add: ['$count', parsed.delta] }
+                }
+              },
+              createTime: {
+                $cond: {
+                  if: expiredExpr,
+                  then: '$$NOW',
+                  else: '$createTime'
+                }
+              }
             }
           }
         ],
-        {
-          ...txOpts,
-          projection: COUNT_LIMIT_PROJECTION,
-          returnDocument: 'after'
-        }
-      )
-      .lean();
-
-    return this.parseNullable(doc);
-  }
-
-  private async tryIncrementActive({
-    parsed,
-    txOpts
-  }: {
-    parsed: ParsedTryIncrementInput;
-    txOpts: { session?: ClientSession };
-  }): Promise<CountLimitDomainDTO | null> {
-    const doc = await this.model
-      .findOneAndUpdate(
-        {
-          type: parsed.type,
-          key: parsed.key,
-          $expr: {
-            $and: [
-              ...VALID_SCALAR_COUNT_LIMIT_EXPR,
-              { $gt: ['$createTime', { $subtract: ['$$NOW', parsed.ttlMs] }] },
-              { $lt: ['$count', parsed.maxCount] }
-            ]
-          }
-        },
-        {
-          $inc: { count: parsed.delta }
-        },
         {
           ...txOpts,
           projection: COUNT_LIMIT_PROJECTION,
@@ -377,15 +362,10 @@ export class MongoCountLimitRepository
     txOpts: { session?: ClientSession };
   }): Promise<CountLimitDomainDTO | null> {
     // 活跃事务内不能直接试探写入触发 E11000 中毒整个服务端事务：
-    // 先尝试原子重置过期记录，再尝试原子递增未超限活跃记录，随后查一次确认是否存在已满/损坏行，最后才插入。
-    const reset = await this.tryResetExpired({ parsed, txOpts });
-    if (reset !== null) {
-      return reset;
-    }
-
-    const incremented = await this.tryIncrementActive({ parsed, txOpts });
-    if (incremented !== null) {
-      return incremented;
+    // 先在单条原子命令内按同一 $$NOW 完成过期重置或未超限递增，随后查一次确认是否存在已满/损坏行，最后才插入。
+    const updated = await this.tryResetOrIncrementExisting({ parsed, txOpts });
+    if (updated !== null) {
+      return updated;
     }
 
     const existing = await this.findExistingRaw({
@@ -425,14 +405,9 @@ export class MongoCountLimitRepository
     txOpts: { session?: ClientSession };
   }): Promise<CountLimitDomainDTO | null> {
     for (let attempt = 0; attempt < MAX_NON_TX_TRY_INCREMENT_ATTEMPTS; attempt += 1) {
-      const reset = await this.tryResetExpired({ parsed, txOpts });
-      if (reset !== null) {
-        return reset;
-      }
-
-      const incremented = await this.tryIncrementActive({ parsed, txOpts });
-      if (incremented !== null) {
-        return incremented;
+      const updated = await this.tryResetOrIncrementExisting({ parsed, txOpts });
+      if (updated !== null) {
+        return updated;
       }
 
       const existing = await this.findExistingRaw({
@@ -449,7 +424,7 @@ export class MongoCountLimitRepository
         ) {
           return null;
         }
-        // 并发请求在 Step 2 与 Step 3 之间刚插入新行且仍未超限，或存在刚满足过期条件的边界行，进入下一轮原子尝试。
+        // 并发请求在 Step 1 与 Step 2 之间刚插入新行且仍未超限，或存在刚满足过期条件的边界行，进入下一轮原子尝试。
         continue;
       }
 
@@ -457,7 +432,7 @@ export class MongoCountLimitRepository
         return await this.createLimitDoc({ id, parsed, txOpts });
       } catch (error) {
         if (isTypeKeyDuplicateConflict(error)) {
-          // 空槽并发插入竞争时重试：胜者已建行，其余请求下轮命中 tryIncrementActive 配额递增或超限返回 null。
+          // 空槽并发插入竞争时重试：胜者已建行，其余请求下轮命中 tryResetOrIncrementExisting 配额递增或超限返回 null。
           continue;
         }
         if (isDbUniqueConflictError(error)) {
