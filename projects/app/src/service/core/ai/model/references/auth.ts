@@ -4,7 +4,10 @@ import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
-import type { ReplaceModelReferencesBody } from '@fastgpt/global/openapi/core/ai/model/references';
+import {
+  ReplaceableModelTypeSchema,
+  type ReplaceModelReferencesBody
+} from '@fastgpt/global/openapi/core/ai/model/references';
 import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
@@ -44,6 +47,9 @@ export const prepareTeamModelReplacement = async (
       ? body.replacements.map(({ sourceModelId, targetModelId }) => {
           const source = lookup.byId.get(sourceModelId);
           if (!source) throw new UserError(ModelErrEnum.unExist);
+          if (!ReplaceableModelTypeSchema.safeParse(source.type).success) {
+            throw new UserConfigError('Model type does not support reference replacement');
+          }
           return { source, targetModelId, type: source.type };
         })
       : (

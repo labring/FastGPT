@@ -852,9 +852,9 @@ const SourceModelSelector = ({
                       w="1.2rem"
                     />
                     <MyTooltip label={model.name} showOnlyWhenOverflow shouldWrapChildren={false}>
-                      <Box noOfLines={1} minW={0} overflow="hidden">
+                      <Text isTruncated minW={0}>
                         {model.name}
-                      </Box>
+                      </Text>
                     </MyTooltip>
                   </Flex>
                   {model.isActive === false ? (
@@ -888,9 +888,9 @@ const SourceModelSelector = ({
               w="1.2rem"
             />
             <MyTooltip label={selectedModel.name} showOnlyWhenOverflow shouldWrapChildren={false}>
-              <Box noOfLines={1} minW={0} overflow="hidden">
+              <Text isTruncated minW={0}>
                 {selectedModel.name}
-              </Box>
+              </Text>
             </MyTooltip>
           </Flex>
         ) : (

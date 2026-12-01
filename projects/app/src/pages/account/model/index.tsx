@@ -37,6 +37,7 @@ const ModelProvider = () => {
   const [modelRefreshKey, setModelRefreshKey] = useState(0);
   const referenceStatusQuery = useModelQuery({
     enabled: Boolean(initd && feConfigs.isPlus && isTeamOwner && teamId),
+    // 有意不监听目录变更，避免手工启停/编辑模型时高频触发全团队 exists 扫描；仅在页面进入与替换提交后刷新。
     observeCatalog: false,
     queryKey: `model-reference-badges:${modelRefreshKey}`,
     read: loadModelReferenceStatus

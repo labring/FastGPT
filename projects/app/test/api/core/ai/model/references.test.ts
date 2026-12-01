@@ -8,7 +8,8 @@ import catalog from '@/pages/api/core/ai/model/catalog';
 import * as impactService from '@/service/core/ai/model/references/impact';
 import { replaceTeamModelReferences } from '@/service/core/ai/model/references/replace';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { STTModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { AIModelPath } from '@fastgpt/global/openapi/core/ai/model';
 import { DevApiTagsMap } from '@fastgpt/global/openapi/tag';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
@@ -207,11 +208,24 @@ describe('team model reference routes', () => {
       isActive: false,
       scope: ModelScopeEnum.system
     };
+    const stt = STTModelDataSchema.parse({
+      ...llm,
+      type: ModelTypeEnum.stt,
+      modelId: 'stt-source',
+      model: 'stt-source',
+      isActive: true,
+      scope: ModelScopeEnum.system,
+      config: {}
+    });
     addModelTestModel(disabled);
+    addModelTestModel(stt);
     const allowed = await Call(sources, { method: 'GET', auth: owner });
     expect(allowed.code, JSON.stringify(allowed)).toBe(200);
     expect(allowed.data?.models).toContainEqual(
       expect.objectContaining({ modelId: disabled.modelId, isActive: false })
+    );
+    expect(allowed.data?.models).not.toContainEqual(
+      expect.objectContaining({ modelId: stt.modelId })
     );
     expect((await Call(sources, { method: 'GET', auth: member })).error).toBe(
       TeamErrEnum.unAuthTeam

@@ -5,7 +5,11 @@ import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/dat
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { RerankModelDataSchema, TTSModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
+import {
+  RerankModelDataSchema,
+  STTModelDataSchema,
+  TTSModelDataSchema
+} from '@fastgpt/global/core/ai/model/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
@@ -592,7 +596,21 @@ describe('replace team model references', () => {
   it('rejects missing sources, mismatched target types, inactive targets and TTS without a voice before writes', async () => {
     const { activeLlm, disabledLlm, activeTts, activeRerank, invalidTargets } = createModels();
     const noVoice = { ...activeTts, ...modelFields('no-voice'), config: { voices: [] } };
+    const sourceStt = STTModelDataSchema.parse({
+      ...activeLlm,
+      ...modelFields('source-stt'),
+      type: ModelTypeEnum.stt,
+      config: {}
+    });
+    const targetStt = STTModelDataSchema.parse({
+      ...activeLlm,
+      ...modelFields('target-stt'),
+      type: ModelTypeEnum.stt,
+      config: {}
+    });
     addModelTestModel(noVoice);
+    addModelTestModel(sourceStt);
+    addModelTestModel(targetStt);
     const scan = vi.spyOn(MongoApp, 'find');
     await expect(
       replaceTeamModelReferences(actor, {
@@ -600,6 +618,13 @@ describe('replace team model references', () => {
         replacements: [{ sourceModelId: 'deleted', targetModelId: activeLlm.modelId }]
       })
     ).rejects.toHaveProperty('message', ModelErrEnum.unExist);
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: sourceStt.modelId, targetModelId: targetStt.modelId }],
+        disableSourceModels: true
+      })
+    ).rejects.toThrow('does not support reference replacement');
     await expect(
       replaceTeamModelReferences(actor, {
         mode: 'specific',

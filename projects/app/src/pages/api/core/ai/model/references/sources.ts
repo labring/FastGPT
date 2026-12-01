@@ -2,6 +2,7 @@ import { authTeamModelReferences } from '@/service/core/ai/model/references/auth
 import { NextAPI } from '@/service/middleware/entry';
 import {
   ModelReferenceSourcesResponseSchema,
+  ReplaceableModelTypeSchema,
   type ModelReferenceSourcesResponse
 } from '@fastgpt/global/openapi/core/ai/model/references';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -16,7 +17,10 @@ export async function handler(req: ApiRequestProps): Promise<ModelReferenceSourc
   const { teamId } = await authTeamModelReferences(req);
   const handle = await getTeamModelHandle({ teamId });
   return ModelReferenceSourcesResponseSchema.parse({
-    models: handle.getAllModels().map(desensitizeModel),
+    models: handle
+      .getAllModels()
+      .filter((model) => ReplaceableModelTypeSchema.safeParse(model.type).success)
+      .map(desensitizeModel),
     providers: getModelProviderMetadata().providers
   });
 }

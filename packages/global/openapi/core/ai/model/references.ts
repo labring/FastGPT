@@ -9,7 +9,7 @@ import { ModelProviderSchema, MyModelItemSchema } from './api';
  */
 const ModelIdSchema = z.string().trim().min(1);
 const StableModelIdSchema = ModelIdSchema.overwrite(normalizeEntityId);
-const ReplaceableModelTypeSchema = z.enum([
+export const ReplaceableModelTypeSchema = z.enum([
   ModelTypeEnum.llm,
   ModelTypeEnum.embedding,
   ModelTypeEnum.tts,

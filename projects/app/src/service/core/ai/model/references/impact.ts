@@ -1,9 +1,11 @@
 import pLimit from 'p-limit';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
-import type { ModelImpactItem } from '@fastgpt/global/openapi/core/ai/model/references';
+import {
+  ReplaceableModelTypeSchema,
+  type ModelImpactItem
+} from '@fastgpt/global/openapi/core/ai/model/references';
 import { Types } from '@fastgpt/service/common/mongo';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { buildAppResourceMongoQuery } from '@fastgpt/service/core/app/resource/utils';
@@ -122,7 +124,7 @@ export const getTeamModelImpactSummary = async ({
           ? 'upcoming_deprecation'
           : 'active',
       source: model?.scope,
-      type: model?.type === ModelTypeEnum.stt ? undefined : model?.type,
+      type: ReplaceableModelTypeSchema.safeParse(model?.type).data,
       name: model?.name,
       appCount: 0,
       datasetCount: 0
