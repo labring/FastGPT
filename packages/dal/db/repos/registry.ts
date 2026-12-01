@@ -4,6 +4,7 @@ import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/tabl
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
+import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 
@@ -13,6 +14,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<any>[] = [
   countLimitMongoCollection,
   datasetQaTrainingMongoCollection,
   moderationRecordMongoCollection,
+  teamInstalledPluginMongoCollection,
   timerLockMongoCollection,
   ttsBufferMongoCollection
 ];
