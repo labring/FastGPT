@@ -14,16 +14,14 @@ import { fastgptMarkdownSanitizeSchema } from './sanitizeSchema';
 import { rehypeImageCitations } from './rehypeImageCitations';
 import { rehypeTablePipes } from './rehypeTablePipes';
 import { remarkCjkAutolink } from './remarkCjkAutolink';
-import { remarkListComparisonOperator } from './remarkListComparisonOperator';
 import { remarkSafeSingleDollarMath } from './remarkSafeSingleDollarMath';
 
 /**
  * Markdown Remark 解析插件配置：
  * - remarkCjkFriendly: 修正中文/CJK 全角标点紧贴加粗/斜体时解析失效的边界
- * - RemarkMath + remarkSafeSingleDollarMath: 解析 LaTeX 公式并按 Pandoc 规则防单 `$` 货币误判
- * - RemarkGfm + remarkCjkFriendlyGfmStrikethrough: 启用 GFM 扩展（关闭单波浪线误删，支持 CJK 删除线边界）
- * - remarkCjkAutolink: 在 CJK / 全角标点处截断 GFM 裸链接，防止后续标点与正文被吞入 href
- * - remarkListComparisonOperator: 将列表项首位数值比较符（如 `- > 25`）从误判引用还原为普通文本
+ * - RemarkMath + remarkSafeSingleDollarMath: 解析 LaTeX 公式（原生支持 `\(...\)` 显式行内公式，并对原生单 `$` 按 Pandoc 规则防货币误判）
+ * - RemarkGfm + remarkCjkFriendlyGfmStrikethrough: 启用 GFM 扩展（均关闭单波浪线误删，支持 CJK 删除线边界）
+ * - remarkCjkAutolink: 在 CJK / 全角标点处截断 GFM 裸链接（保留路径内成对全角括号及其续段）
  * - RemarkBreaks: 将软换行转换为真实 <br> 换行
  */
 export const markdownRemarkPlugins: PluggableList = [
@@ -31,9 +29,8 @@ export const markdownRemarkPlugins: PluggableList = [
   RemarkMath,
   remarkSafeSingleDollarMath,
   [RemarkGfm, { singleTilde: false }],
-  remarkCjkFriendlyGfmStrikethrough,
+  [remarkCjkFriendlyGfmStrikethrough, { singleTilde: false }],
   remarkCjkAutolink,
-  remarkListComparisonOperator,
   RemarkBreaks
 ];
 

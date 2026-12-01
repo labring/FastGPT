@@ -122,4 +122,114 @@ describe('remarkCjkAutolink', () => {
     const angleLinkHtml = renderStatic('<https://example.com，a>');
     expect(angleLinkHtml).toContain('>https://example.com，a</a>');
   });
+
+  it('保留 URL 路径内成对全角括号及其续段，同时准确切分外层括号与尾随中文说明', () => {
+    const preservedCases = [
+      {
+        input: '文件：https://example.com/report（终稿）.pdf',
+        expectedHref: 'https://example.com/report%EF%BC%88%E7%BB%88%E7%A8%BF%EF%BC%89.pdf',
+        expectedLabel: 'https://example.com/report（终稿）.pdf',
+        expectedTail: ''
+      },
+      {
+        input: '请看（https://example.com/report（终稿）.pdf）。',
+        expectedHref: 'https://example.com/report%EF%BC%88%E7%BB%88%E7%A8%BF%EF%BC%89.pdf',
+        expectedLabel: 'https://example.com/report（终稿）.pdf',
+        expectedTail: '）。'
+      },
+      {
+        input: '文件：https://example.com/report（v1）（终稿）.pdf',
+        expectedHref:
+          'https://example.com/report%EF%BC%88v1%EF%BC%89%EF%BC%88%E7%BB%88%E7%A8%BF%EF%BC%89.pdf',
+        expectedLabel: 'https://example.com/report（v1）（终稿）.pdf',
+        expectedTail: ''
+      },
+      {
+        input: '目录：https://example.com/文件夹（2025）/文档.pdf，请查收',
+        expectedHref:
+          'https://example.com/%E6%96%87%E4%BB%B6%E5%A4%B9%EF%BC%882025%EF%BC%89/%E6%96%87%E6%A1%A3.pdf',
+        expectedLabel: 'https://example.com/文件夹（2025）/文档.pdf',
+        expectedTail: '，请查收'
+      },
+      {
+        input: '点号：https://example.com/report（v1.）.pdf',
+        expectedHref: 'https://example.com/report%EF%BC%88v1.%EF%BC%89.pdf',
+        expectedLabel: 'https://example.com/report（v1.）.pdf',
+        expectedTail: ''
+      },
+      {
+        input: '锚点：https://example.com/doc（v1）#概述。',
+        expectedHref: 'https://example.com/doc%EF%BC%88v1%EF%BC%89#%E6%A6%82%E8%BF%B0',
+        expectedLabel: 'https://example.com/doc（v1）#概述',
+        expectedTail: '。'
+      },
+      {
+        input: '（www.example.com/report（终稿）.pdf），你好',
+        expectedHref: 'http://www.example.com/report%EF%BC%88%E7%BB%88%E7%A8%BF%EF%BC%89.pdf',
+        expectedLabel: 'www.example.com/report（终稿）.pdf',
+        expectedTail: '），你好'
+      }
+    ];
+
+    for (const item of preservedCases) {
+      const staticHtml = renderStatic(item.input);
+      const cachedHtml = renderCached(item.input);
+      expect(staticHtml).toBe(cachedHtml);
+      expect(staticHtml).toContain(
+        `<a href="${item.expectedHref}" rel="noopener noreferrer" target="_blank">${item.expectedLabel}</a>${item.expectedTail}`
+      );
+    }
+
+    const splitCases = [
+      {
+        input: '访问https://fastgpt.cn（官网）了解更多',
+        expectedUrl: 'https://fastgpt.cn',
+        expectedTail: '（官网）了解更多'
+      },
+      {
+        input: '访问https://fastgpt.cn/docs（见说明）',
+        expectedUrl: 'https://fastgpt.cn/docs',
+        expectedTail: '（见说明）'
+      },
+      {
+        input: '访问https://fastgpt.cn/docs（见说明）。',
+        expectedUrl: 'https://fastgpt.cn/docs',
+        expectedTail: '（见说明）。'
+      },
+      {
+        input: '访问https://fastgpt.cn/docs（见说明）.',
+        expectedUrl: 'https://fastgpt.cn/docs',
+        expectedTail: '（见说明）.'
+      },
+      {
+        input: '访问https://fastgpt.cn/docs（见说明）了解更多',
+        expectedUrl: 'https://fastgpt.cn/docs',
+        expectedTail: '（见说明）了解更多'
+      },
+      {
+        input: '访问https://fastgpt.cn/docs（见说明）.下一步',
+        expectedUrl: 'https://fastgpt.cn/docs',
+        expectedTail: '（见说明）.下一步'
+      },
+      {
+        input: '访问https://fastgpt.cn/a.（见说明）。',
+        expectedUrl: 'https://fastgpt.cn/a',
+        expectedTail: '.（见说明）。'
+      },
+      {
+        input: '文件：https://example.com/report（未闭合.pdf',
+        expectedUrl: 'https://example.com/report',
+        expectedTail: '（未闭合.pdf'
+      }
+    ];
+
+    for (const item of splitCases) {
+      const staticHtml = renderStatic(item.input);
+      const cachedHtml = renderCached(item.input);
+      expect(staticHtml).toBe(cachedHtml);
+      expect(staticHtml).toContain(
+        `<a href="${item.expectedUrl}" rel="noopener noreferrer" target="_blank">${item.expectedUrl}</a>${item.expectedTail}`
+      );
+    }
+  });
 });

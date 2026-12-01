@@ -8,14 +8,14 @@ import {
 
 describe('Markdown utils', () => {
   describe('mdTextFormat', () => {
-    it('should format latex expressions correctly', () => {
+    it('should format block latex expressions and preserve inline paren latex for Remark', () => {
       const input = 'Here is some math: \\[x^2 + y^2 = z^2\\] and inline \\( a+b=c \\)';
-      const expected = 'Here is some math: $$x^2 + y^2 = z^2$$ and inline $a+b=c$';
+      const expected = 'Here is some math: $$x^2 + y^2 = z^2$$ and inline \\( a+b=c \\)';
       expect(mdTextFormat(input)).toBe(expected);
     });
 
     it('should not format latex expressions inside code blocks', () => {
-      const input = '```math\n\\[x^2\\]\n```\n`\\[y^2\\]`';
+      const input = '```math\n\\[x^2\\]\n\\(a+b\\)\n```\n`\\[y^2\\]` `\\(c+d\\)`';
       expect(mdTextFormat(input)).toBe(input);
     });
 

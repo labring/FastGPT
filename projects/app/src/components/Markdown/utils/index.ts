@@ -478,16 +478,13 @@ export const prepareStreamingMarkdown = (text: string) => {
 };
 
 export const mdTextFormat = (text: string) => {
-  // Format latex to $$
-  const pattern = /(```[\s\S]*?```|`.*?`)|\\\[([\s\S]*?[^\\])\\\]|\\\((.*?)\\\)/g;
-  text = text.replace(pattern, (match, codeBlock, squareBracket, roundBracket) => {
+  // Format block latex \[...\] to $$; 显式行内公式 \(...\) 交由 Remark 插件原生解析，避免降级为单 $ 后与货币规则冲突
+  const pattern = /(```[\s\S]*?```|`.*?`)|\\\[([\s\S]*?[^\\])\\\]/g;
+  text = text.replace(pattern, (match, codeBlock, squareBracket) => {
     if (codeBlock) {
       return codeBlock;
     } else if (squareBracket) {
       return `$$${squareBracket}$$`;
-    } else if (roundBracket) {
-      const trimmed = roundBracket.trim();
-      return trimmed ? `$${trimmed}$` : match;
     }
     return match;
   });
