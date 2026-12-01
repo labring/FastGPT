@@ -27,15 +27,18 @@ const loadAccessLinkModules = async (
   vi.stubEnv('FE_DOMAIN', 'https://ignored-legacy.test');
   vi.stubEnv('NEXT_PUBLIC_BASE_URL', env.nextPublicBaseUrl ?? '/fastgpt');
 
-  const [accessLink, downloadAliasSchema, uploadSessionSchema] = await Promise.all([
-    import('@fastgpt/service/common/s3/accessLink'),
-    import('@fastgpt/service/common/s3/accessLink/downloadAlias/schema'),
-    import('@fastgpt/service/common/s3/accessLink/uploadSession/schema')
-  ]);
+  const [accessLink, downloadAliasServiceMod, downloadAliasStoreMod, uploadSessionSchema] =
+    await Promise.all([
+      import('@fastgpt/service/common/s3/accessLink'),
+      import('@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService'),
+      import('@fastgpt/service/common/s3/accessLink/downloadAlias/store'),
+      import('@fastgpt/service/common/s3/accessLink/uploadSession/schema')
+    ]);
 
   return {
     ...accessLink,
-    MongoS3DownloadAlias: downloadAliasSchema.MongoS3DownloadAlias,
+    s3DownloadAliasService: downloadAliasServiceMod.s3DownloadAliasService,
+    s3DownloadAliasStore: downloadAliasStoreMod.s3DownloadAliasStore,
     MongoS3UploadSession: uploadSessionSchema.MongoS3UploadSession
   };
 };
@@ -92,8 +95,10 @@ describe('s3 access link', () => {
       parseSignedS3DownloadAlias,
       verifyS3DownloadAccess,
       revokeS3DownloadAlias,
-      MongoS3DownloadAlias
+      s3DownloadAliasService,
+      MongoS3UploadSession
     } = await loadAccessLinkModules();
+    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
     const params = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/file.png',
@@ -111,13 +116,19 @@ describe('s3 access link', () => {
     );
     expect(firstUrl).not.toContain(params.objectKey);
 
-    const aliases = await MongoS3DownloadAlias.find({}).lean();
-    expect(aliases).toHaveLength(1);
-    expect(aliases[0]?.bucketName).toBe(params.bucketName);
-    expect(aliases[0]?.objectKey).toBe(params.objectKey);
-    expect(aliases[0]?.purgeAt.getTime()).toBeGreaterThan(params.expiredTime.getTime());
-
     const signedAlias = extractLastPathSegment(firstUrl);
+    const { aliasId } = parseSignedS3DownloadAlias(signedAlias);
+    expect(
+      await aliasesCol.countDocuments({
+        bucketName: params.bucketName,
+        objectKey: params.objectKey
+      })
+    ).toBe(1);
+    const alias = await s3DownloadAliasService.findByAliasId({ aliasId });
+    expect(alias?.bucketName).toBe(params.bucketName);
+    expect(alias?.objectKey).toBe(params.objectKey);
+    expect(alias?.purgeAt.getTime()).toBeGreaterThan(params.expiredTime.getTime());
+
     const verified = await verifyS3DownloadAccess(signedAlias);
     expect(verified).toMatchObject({
       bucketName: params.bucketName,
@@ -127,16 +138,20 @@ describe('s3 access link', () => {
     });
     expect(verified.expiresAt).toBeInstanceOf(Date);
 
-    const { aliasId } = parseSignedS3DownloadAlias(signedAlias);
     await revokeS3DownloadAlias(aliasId);
+
+    const revokedAlias = await s3DownloadAliasService.findByAliasId({ aliasId });
+    expect(revokedAlias?.disabledAt).toBeInstanceOf(Date);
 
     await expect(verifyS3DownloadAccess(signedAlias)).rejects.toThrow('DownloadAliasRevoked');
   });
 
-  it('uses one Mongo batch lookup and insert for unique download aliases', async () => {
-    const { createS3DownloadAccessUrls, MongoS3DownloadAlias } = await loadAccessLinkModules();
-    const findSpy = vi.spyOn(MongoS3DownloadAlias, 'find');
-    const insertManySpy = vi.spyOn(MongoS3DownloadAlias, 'insertMany');
+  it('uses one batch lookup and insert on s3DownloadAliasStore for unique download aliases', async () => {
+    const { createS3DownloadAccessUrls, s3DownloadAliasStore, MongoS3UploadSession } =
+      await loadAccessLinkModules();
+    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
+    const findByAliasKeysWithNowSpy = vi.spyOn(s3DownloadAliasStore, 'findByAliasKeysWithNow');
+    const createManySpy = vi.spyOn(s3DownloadAliasStore, 'createMany');
     const firstParams = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/batch-first.png',
@@ -152,26 +167,36 @@ describe('s3 access link', () => {
 
     expect(urls).toHaveLength(3);
     expect(urls[0]).toBe(urls[2]);
-    expect(findSpy).toHaveBeenCalledTimes(1);
-    expect(findSpy).toHaveBeenCalledWith({
-      aliasKey: {
-        $in: expect.arrayContaining([expect.any(String), expect.any(String)])
-      }
-    });
-    expect(insertManySpy).toHaveBeenCalledTimes(1);
-    expect(insertManySpy.mock.calls[0]?.[0]).toHaveLength(2);
-    expect(insertManySpy.mock.calls[0]?.[1]).toEqual({ ordered: false });
+    expect(findByAliasKeysWithNowSpy).toHaveBeenCalledTimes(1);
+    expect(findByAliasKeysWithNowSpy).toHaveBeenCalledWith([
+      expect.any(String),
+      expect.any(String)
+    ]);
+    expect(createManySpy).toHaveBeenCalledTimes(1);
+    expect(createManySpy.mock.calls[0]?.[0]).toHaveLength(2);
+    expect(
+      await aliasesCol.countDocuments({
+        bucketName: firstParams.bucketName,
+        objectKey: firstParams.objectKey
+      })
+    ).toBe(1);
+    expect(
+      await aliasesCol.countDocuments({
+        bucketName: secondParams.bucketName,
+        objectKey: secondParams.objectKey
+      })
+    ).toBe(1);
   });
 
-  it('uses one Mongo bulk write when a batch of reused aliases needs lease renewal', async () => {
-    const { createS3DownloadAccessUrls, MongoS3DownloadAlias } = await loadAccessLinkModules();
+  it('uses one batch touchLeases call on s3DownloadAliasStore when a batch of reused aliases needs lease renewal', async () => {
+    const { createS3DownloadAccessUrls, s3DownloadAliasStore } = await loadAccessLinkModules();
     const params = ['first', 'second'].map((name) => ({
       bucketName: 'fastgpt-private',
       objectKey: `dataset/team-1/renew-${name}.png`,
       expiredTime: getFutureDate(10)
     }));
     await createS3DownloadAccessUrls(params);
-    const bulkWriteSpy = vi.spyOn(MongoS3DownloadAlias, 'bulkWrite');
+    const touchLeasesSpy = vi.spyOn(s3DownloadAliasStore, 'touchLeases');
 
     await createS3DownloadAccessUrls(
       params.map((item) => ({
@@ -180,9 +205,8 @@ describe('s3 access link', () => {
       }))
     );
 
-    expect(bulkWriteSpy).toHaveBeenCalledTimes(1);
-    expect(bulkWriteSpy.mock.calls[0]?.[0]).toHaveLength(2);
-    expect(bulkWriteSpy.mock.calls[0]?.[1]).toEqual({ ordered: false });
+    expect(touchLeasesSpy).toHaveBeenCalledTimes(1);
+    expect(touchLeasesSpy.mock.calls[0]?.[0]).toHaveLength(2);
   });
 
   it('uses public download URL prefix without changing upload URLs', async () => {
@@ -190,11 +214,12 @@ describe('s3 access link', () => {
       createS3DownloadAccessUrl,
       createS3UploadAccessUrl,
       verifyS3DownloadAccess,
-      MongoS3DownloadAlias
+      MongoS3UploadSession
     } = await loadAccessLinkModules({
       fileDomain: 'https://app.example.com/',
       fileDownloadPublicUrlPrefix: 'https://files.example.com/'
     });
+    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
     const downloadParams = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/public-prefix.png',
@@ -228,8 +253,12 @@ describe('s3 access link', () => {
       objectKey: downloadParams.objectKey
     });
 
-    const aliases = await MongoS3DownloadAlias.find({ objectKey: downloadParams.objectKey }).lean();
-    expect(aliases).toHaveLength(1);
+    expect(
+      await aliasesCol.countDocuments({
+        bucketName: downloadParams.bucketName,
+        objectKey: downloadParams.objectKey
+      })
+    ).toBe(1);
   });
 
   it('supports path based public download URL prefix', async () => {
@@ -251,27 +280,43 @@ describe('s3 access link', () => {
   });
 
   it('extends download alias purgeAt without creating another alias document', async () => {
-    const { createS3DownloadAccessUrl, MongoS3DownloadAlias } = await loadAccessLinkModules();
+    const {
+      createS3DownloadAccessUrl,
+      parseSignedS3DownloadAlias,
+      s3DownloadAliasService,
+      MongoS3UploadSession
+    } = await loadAccessLinkModules();
+    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
     const params = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/long-lived.png',
       filename: 'long-lived.png'
     };
 
-    await createS3DownloadAccessUrl({
+    const firstUrl = await createS3DownloadAccessUrl({
       ...params,
       expiredTime: getFutureDate(10)
     });
-    const firstAlias = await MongoS3DownloadAlias.findOne({ objectKey: params.objectKey }).lean();
+    const { aliasId: firstAliasId } = parseSignedS3DownloadAlias(extractLastPathSegment(firstUrl));
+    const firstAlias = await s3DownloadAliasService.findByAliasId({ aliasId: firstAliasId });
+    expect(firstAlias).toBeDefined();
 
-    await createS3DownloadAccessUrl({
+    const secondUrl = await createS3DownloadAccessUrl({
       ...params,
       expiredTime: getFutureDate(60 * 48)
     });
-    const aliases = await MongoS3DownloadAlias.find({ objectKey: params.objectKey }).lean();
-
-    expect(aliases).toHaveLength(1);
-    expect(aliases[0]?.purgeAt.getTime()).toBeGreaterThan(firstAlias?.purgeAt.getTime() || 0);
+    const { aliasId: secondAliasId } = parseSignedS3DownloadAlias(
+      extractLastPathSegment(secondUrl)
+    );
+    expect(secondAliasId).toBe(firstAliasId);
+    expect(
+      await aliasesCol.countDocuments({
+        bucketName: params.bucketName,
+        objectKey: params.objectKey
+      })
+    ).toBe(1);
+    const renewedAlias = await s3DownloadAliasService.findByAliasId({ aliasId: secondAliasId });
+    expect(renewedAlias?.purgeAt.getTime()).toBeGreaterThan(firstAlias?.purgeAt.getTime() || 0);
   });
 
   it('rejects expired or tampered signed aliases before alias lookup', async () => {
@@ -852,5 +897,379 @@ describe('s3 access link', () => {
       /UploadSessionExpired|UploadSessionNotFound/
     );
     await expect(verifyS3UploadSessionToken(revokedToken)).rejects.toThrow('UploadSessionRevoked');
+  });
+
+  it('recovers batch download URLs when expired and concurrent active aliases conflict in either order', async () => {
+    const {
+      createS3DownloadAccessUrl,
+      createS3DownloadAccessUrls,
+      parseSignedS3DownloadAlias,
+      verifyS3DownloadAccess,
+      s3DownloadAliasService,
+      MongoS3UploadSession
+    } = await loadAccessLinkModules();
+    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
+
+    const runOrderScenario = async (order: 'active-first' | 'expired-first') => {
+      const suffix = `${order}-${Date.now()}`;
+      const activeItem = {
+        bucketName: 'fastgpt-private',
+        objectKey: `test/batch-race-active-${suffix}.txt`,
+        expiredTime: getFutureDate(15)
+      };
+      const expiredItem = {
+        bucketName: 'fastgpt-private',
+        objectKey: `test/batch-race-expired-${suffix}.txt`,
+        expiredTime: getFutureDate(15)
+      };
+
+      const staleUrl = await createS3DownloadAccessUrl(expiredItem);
+      const { aliasId: staleAliasId } = parseSignedS3DownloadAlias(
+        extractLastPathSegment(staleUrl)
+      );
+      const staleRow = await s3DownloadAliasService.findByAliasId({ aliasId: staleAliasId });
+      expect(staleRow?.aliasId).toBe(staleAliasId);
+      await aliasesCol.updateOne(
+        { objectKey: expiredItem.objectKey },
+        { $set: { purgeAt: new Date(Date.now() - 60_000) } }
+      );
+
+      vi.spyOn(s3DownloadAliasService, 'findByAliasKeysWithServerTime').mockImplementationOnce(
+        async () => {
+          await createS3DownloadAccessUrl(activeItem);
+          return { items: [], serverTime: new Date() };
+        }
+      );
+
+      const batchInput =
+        order === 'active-first' ? [activeItem, expiredItem] : [expiredItem, activeItem];
+      const urls = await createS3DownloadAccessUrls(batchInput);
+      expect(urls).toHaveLength(2);
+
+      const expectedKeys =
+        order === 'active-first'
+          ? [activeItem.objectKey, expiredItem.objectKey]
+          : [expiredItem.objectKey, activeItem.objectKey];
+
+      const verified0 = await verifyS3DownloadAccess(extractLastPathSegment(urls[0]));
+      const verified1 = await verifyS3DownloadAccess(extractLastPathSegment(urls[1]));
+      expect(verified0.objectKey).toBe(expectedKeys[0]);
+      expect(verified1.objectKey).toBe(expectedKeys[1]);
+
+      const refreshedExpiredUrl = order === 'active-first' ? urls[1]! : urls[0]!;
+      const { aliasId: refreshedAliasId } = parseSignedS3DownloadAlias(
+        extractLastPathSegment(refreshedExpiredUrl)
+      );
+      expect(
+        await aliasesCol.countDocuments({
+          bucketName: expiredItem.bucketName,
+          objectKey: expiredItem.objectKey
+        })
+      ).toBe(1);
+      const refreshedExpiredRow = await s3DownloadAliasService.findByAliasId({
+        aliasId: refreshedAliasId
+      });
+      expect(refreshedExpiredRow).not.toBeNull();
+      expect(refreshedExpiredRow!.aliasId).not.toBe(staleAliasId);
+      expect(refreshedExpiredRow!.purgeAt.getTime()).toBeGreaterThan(Date.now());
+    };
+
+    await runOrderScenario('active-first');
+    await runOrderScenario('expired-first');
+  });
+
+  it('creates and reads download aliases inside runInTransaction and deletes aliases by objects', async () => {
+    const {
+      createS3DownloadAccessUrl,
+      parseSignedS3DownloadAlias,
+      verifyS3DownloadAccess,
+      s3DownloadAliasService
+    } = await loadAccessLinkModules();
+    const { runInTransaction } = await import('@fastgpt/dal/db/transaction');
+
+    const objectKey = `test/tx-existing-${Date.now()}.txt`;
+    const downloadUrl = await createS3DownloadAccessUrl({
+      bucketName: 'fastgpt-private',
+      objectKey,
+      expiredTime: getFutureDate(15)
+    });
+    const { aliasId: existingAliasId } = parseSignedS3DownloadAlias(
+      extractLastPathSegment(downloadUrl)
+    );
+    const existingRow = await s3DownloadAliasService.findByAliasId({ aliasId: existingAliasId });
+    expect(existingRow).not.toBeNull();
+
+    const siblingAliasKey = `tx-sibling-key-${Date.now()}`;
+    const siblingAliasId = `tx-sibling-id-${Date.now()}`;
+    const siblingObjectKey = `test/tx-sibling-${Date.now()}.txt`;
+    const { reused, createdInTx } = await runInTransaction(async (tx) => {
+      const { items } = await s3DownloadAliasService.findByAliasKeysWithServerTime({
+        aliasKeys: [existingRow!.aliasKey],
+        tx
+      });
+      const [second] = await s3DownloadAliasService.createMany({
+        items: [
+          {
+            aliasKey: siblingAliasKey,
+            aliasId: siblingAliasId,
+            bucketName: 'fastgpt-private',
+            objectKey: siblingObjectKey,
+            lastIssuedAt: new Date(),
+            purgeAt: getFutureDate(20)
+          }
+        ],
+        tx
+      });
+      return { reused: items[0] ?? null, createdInTx: second! };
+    });
+
+    expect(reused?.aliasId).toBe(existingRow!.aliasId);
+    expect(createdInTx.aliasId).toBe(siblingAliasId);
+
+    const committedSibling = await s3DownloadAliasService.findByAliasId({
+      aliasId: siblingAliasId
+    });
+    expect(committedSibling?.aliasId).toBe(siblingAliasId);
+
+    const deletedCount = await s3DownloadAliasService.deleteByObjects({
+      bucketName: 'fastgpt-private',
+      objectKeys: [objectKey, siblingObjectKey]
+    });
+    expect(deletedCount).toBe(2);
+    expect(
+      await s3DownloadAliasService.findByAliasId({ aliasId: existingRow!.aliasId })
+    ).toBeNull();
+    expect(await s3DownloadAliasService.findByAliasId({ aliasId: siblingAliasId })).toBeNull();
+    await expect(verifyS3DownloadAccess(extractLastPathSegment(downloadUrl))).rejects.toThrow(
+      'DownloadAliasNotFound'
+    );
+  });
+
+  it('aligns relative ttlMs expiry buckets and timestamps with MongoDB server clock under skewed host clocks', async () => {
+    const {
+      createS3DownloadAccessUrl,
+      parseSignedS3DownloadAlias,
+      verifyS3DownloadAccess,
+      s3DownloadAliasService,
+      MongoS3UploadSession
+    } = await loadAccessLinkModules();
+    const database = MongoS3UploadSession.db.db;
+    expect(database).toBeDefined();
+    if (!database) return;
+
+    const getDbNow = async (): Promise<Date> => {
+      const { localTime } = await database.command({ hello: 1 });
+      expect(localTime).toBeInstanceOf(Date);
+      return localTime as Date;
+    };
+
+    const dbNow = await getDbNow();
+    const bucketMs = 15 * 60 * 1000;
+    const msUntilNextBucket = bucketMs - (dbNow.getTime() % bucketMs);
+    // 选取距下一 15 分钟分桶边界前约 30s 的相对时长：若按快 2 分钟的宿主机时钟计算会跨桶
+    const ttlMs = msUntilNextBucket + bucketMs - 30_000;
+
+    const unskewedUrl = await createS3DownloadAccessUrl({
+      bucketName: 'fastgpt-private',
+      objectKey: `dataset/team-1/skew-unskewed-${Date.now()}.png`,
+      ttlMs
+    });
+    const unskewedParsed = parseSignedS3DownloadAlias(extractLastPathSegment(unskewedUrl));
+
+    // 模拟另一实例宿主机时钟快 2 分钟
+    vi.useFakeTimers({
+      now: dbNow.getTime() + 2 * 60 * 1000,
+      toFake: ['Date']
+    });
+    try {
+      // 24 小时阈值对照：正文图片预览（如 getPreviewChunks 传 24h ttlMs）按数据库时钟做小时取整，
+      // 不因宿主机时钟快 2 分钟越过 24h 阈值退化为按天取整，且起止 bracketing 避免跨整点偶发抖动。
+      const { replaceS3KeysToPreviewUrls } =
+        await import('@fastgpt/service/common/s3/utils/preview');
+      const hourMs = 60 * 60 * 1000;
+      const dayTtlMs = 24 * hourMs;
+      const dbNowBeforePreview = await getDbNow();
+      const skewedPreviewKey = `dataset/team-1/skew-preview-24h-fast-${Date.now()}.png`;
+      const [skewedPreviewText] = await replaceS3KeysToPreviewUrls(
+        [`![img](${skewedPreviewKey})`],
+        { ttlMs: dayTtlMs }
+      );
+      const dbNowAfterPreview = await getDbNow();
+      const skewedPreviewUrl = skewedPreviewText!.match(/!\[\w+\]\(([^)]+)\)/)?.[1];
+      expect(skewedPreviewUrl).toBeTruthy();
+      const skewedPreviewParsed = parseSignedS3DownloadAlias(
+        extractLastPathSegment(skewedPreviewUrl!)
+      );
+      const skewedPreviewAlias = await s3DownloadAliasService.findByAliasId({
+        aliasId: skewedPreviewParsed.aliasId
+      });
+      expect(skewedPreviewAlias).not.toBeNull();
+      const minExpectedPreviewExpMs =
+        Math.ceil((dbNowBeforePreview.getTime() + dayTtlMs) / hourMs) * hourMs;
+      const maxExpectedPreviewExpMs =
+        Math.ceil((dbNowAfterPreview.getTime() + dayTtlMs) / hourMs) * hourMs;
+      const actualPreviewExpMs = Number.parseInt(skewedPreviewParsed.expMinute36, 36) * 60 * 1000;
+      expect(actualPreviewExpMs % hourMs).toBe(0);
+      expect(actualPreviewExpMs).toBeGreaterThanOrEqual(minExpectedPreviewExpMs);
+      expect(actualPreviewExpMs).toBeLessThanOrEqual(maxExpectedPreviewExpMs);
+      expect(skewedPreviewAlias!.purgeAt.getTime()).toBe(actualPreviewExpMs + dayTtlMs);
+      expect(skewedPreviewAlias!.lastIssuedAt.getTime()).toBe(
+        skewedPreviewAlias!.createTime.getTime()
+      );
+      expect(skewedPreviewAlias!.createTime.getTime()).toBeGreaterThanOrEqual(
+        dbNowBeforePreview.getTime()
+      );
+      expect(skewedPreviewAlias!.createTime.getTime()).toBeLessThanOrEqual(
+        dbNowAfterPreview.getTime()
+      );
+
+      const skewedKey = `dataset/team-1/skew-fast-${Date.now()}.png`;
+      const skewedUrl = await createS3DownloadAccessUrl({
+        bucketName: 'fastgpt-private',
+        objectKey: skewedKey,
+        ttlMs
+      });
+      const skewedParsed = parseSignedS3DownloadAlias(extractLastPathSegment(skewedUrl));
+      expect(skewedParsed.expMinute36).toBe(unskewedParsed.expMinute36);
+
+      const skewedAlias = await s3DownloadAliasService.findByAliasId({
+        aliasId: skewedParsed.aliasId
+      });
+      expect(skewedAlias).not.toBeNull();
+      expect(skewedAlias!.lastIssuedAt.getTime()).toBe(skewedAlias!.createTime.getTime());
+      expect(skewedAlias!.updateTime.getTime()).toBe(skewedAlias!.createTime.getTime());
+      expect(Math.abs(skewedAlias!.createTime.getTime() - dbNow.getTime())).toBeLessThan(15_000);
+
+      // 显式绝对 expiredTime 在偏快宿主机时钟下也保持 lastIssuedAt === createTime 且 purgeAt 完整覆盖签名有效期 + 24h
+      const explicitKey = `dataset/team-1/skew-explicit-${Date.now()}.png`;
+      const explicitExpiredTime = new Date(dbNow.getTime() + 30 * 60 * 1000);
+      const explicitUrl = await createS3DownloadAccessUrl({
+        bucketName: 'fastgpt-private',
+        objectKey: explicitKey,
+        expiredTime: explicitExpiredTime
+      });
+      const explicitParsed = parseSignedS3DownloadAlias(extractLastPathSegment(explicitUrl));
+      const explicitAlias = await s3DownloadAliasService.findByAliasId({
+        aliasId: explicitParsed.aliasId
+      });
+      expect(explicitAlias).not.toBeNull();
+      expect(explicitAlias!.lastIssuedAt.getTime()).toBe(explicitAlias!.createTime.getTime());
+      const verifiedExplicit = await verifyS3DownloadAccess(extractLastPathSegment(explicitUrl));
+      expect(explicitAlias!.purgeAt.getTime()).toBeGreaterThanOrEqual(
+        verifiedExplicit.expiresAt.getTime() + 24 * 60 * 60 * 1000
+      );
+      expect(explicitParsed.expMinute36).toBeTruthy();
+
+      // 续租触发 touchLeases 时同样写入 MongoDB 服务端时钟而非偏快的宿主机时钟
+      await createS3DownloadAccessUrl({
+        bucketName: 'fastgpt-private',
+        objectKey: skewedKey,
+        ttlMs: 48 * 60 * 60 * 1000
+      });
+      const renewedAlias = await s3DownloadAliasService.findByAliasId({
+        aliasId: skewedParsed.aliasId
+      });
+      expect(renewedAlias).not.toBeNull();
+      expect(Math.abs(renewedAlias!.lastIssuedAt.getTime() - dbNow.getTime())).toBeLessThan(15_000);
+      expect(renewedAlias!.updateTime.getTime()).toBe(renewedAlias!.lastIssuedAt.getTime());
+      expect(renewedAlias!.purgeAt.getTime()).toBeGreaterThan(skewedAlias!.purgeAt.getTime());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps cold issuance, reuse, and renewal free of extra hello round-trips on real MongoDB', async () => {
+    const mongoUri = process.env.MONGODB_URI;
+    expect(mongoUri).toBeTruthy();
+    if (!mongoUri) return;
+
+    const { Mongoose } = await import('mongoose');
+    const { createMongoRuntimeDeps } = await import('@fastgpt/dal/db/mongo/runtime');
+    const { syncMongoCollectionIndexes } = await import('@fastgpt/dal/db/mongo/indexSync');
+    const { coreMongoCollections } = await import('@fastgpt/dal/db/repos/registry');
+    const { closeDbRuntime, configureDbRuntime } = await import('@fastgpt/dal/db/runtime');
+    const { configureDalRuntime } = await import('@fastgpt/service/common/db/dalRuntime');
+
+    const monitoredMongoose = new Mongoose();
+    monitoredMongoose.set('autoIndex', false);
+    await monitoredMongoose.connect(mongoUri, {
+      monitorCommands: true,
+      heartbeatFrequencyMS: 60_000
+    });
+    const dbName = monitoredMongoose.connection.db!.databaseName;
+    const capturedCommands: string[] = [];
+    const onCommandStarted = (event: {
+      commandName: string;
+      databaseName: string;
+      command: Record<string, unknown>;
+    }) => {
+      if (event.databaseName !== dbName) return;
+      if (
+        event.commandName === 'hello' ||
+        event.command[event.commandName] === 's3_download_aliases'
+      ) {
+        capturedCommands.push(event.commandName);
+      }
+    };
+    monitoredMongoose.connection.getClient().on('commandStarted', onCommandStarted);
+
+    try {
+      await closeDbRuntime();
+      configureDbRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: mongoUri,
+        ...createMongoRuntimeDeps({ getMainClient: () => monitoredMongoose })
+      });
+      await syncMongoCollectionIndexes({
+        client: monitoredMongoose,
+        collections: coreMongoCollections
+      });
+
+      const { createS3DownloadAccessUrl } = await loadAccessLinkModules();
+
+      // 预热模型绑定
+      await createS3DownloadAccessUrl({
+        bucketName: 'fastgpt-private',
+        objectKey: `dataset/team-1/warmup-${Date.now()}.png`,
+        ttlMs: 30 * 60 * 1000
+      });
+
+      // 1. 冷签发热路径：仅 aggregate + insert，零 hello
+      const hotKey = `dataset/team-1/hotpath-${Date.now()}.png`;
+      capturedCommands.length = 0;
+      await createS3DownloadAccessUrl({
+        bucketName: 'fastgpt-private',
+        objectKey: hotKey,
+        ttlMs: 30 * 60 * 1000
+      });
+      expect(capturedCommands).toEqual(['aggregate', 'insert']);
+
+      // 2. 热复用路径：仅 aggregate，零 hello
+      capturedCommands.length = 0;
+      await createS3DownloadAccessUrl({
+        bucketName: 'fastgpt-private',
+        objectKey: hotKey,
+        ttlMs: 30 * 60 * 1000
+      });
+      expect(capturedCommands).toEqual(['aggregate']);
+
+      // 3. 续租路径：仅 aggregate + update，零 hello
+      capturedCommands.length = 0;
+      await createS3DownloadAccessUrl({
+        bucketName: 'fastgpt-private',
+        objectKey: hotKey,
+        ttlMs: 48 * 60 * 60 * 1000
+      });
+      expect(capturedCommands).toEqual(['aggregate', 'update']);
+    } finally {
+      monitoredMongoose.connection.getClient().off('commandStarted', onCommandStarted);
+      await closeDbRuntime();
+      configureDalRuntime({
+        dialect: 'mongo',
+        mainWriteUrl: mongoUri,
+        logWriteUrl: process.env.MONGODB_LOG_URI
+      });
+      await monitoredMongoose.disconnect();
+    }
   });
 });

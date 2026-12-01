@@ -28,18 +28,24 @@ export const getS3ObjectKeysFromTexts = (texts: Array<string | undefined>) => {
   return Array.from(objectKeys);
 };
 
+export type S3PreviewUrlExpiry = Date | { ttlMs: number; expiredTime?: Date };
+
+export type CreateS3KeysPreviewUrlMapParams = {
+  objectKeys: string[];
+} & ({ ttlMs: number; expiredTime?: Date } | { expiredTime: Date; ttlMs?: number });
+
 /**
  * 为一批 S3 对象键创建预览 URL 映射。
  *
  * 输入会先去重，并按 SDK 的批量上限分片，避免调用方因结果规模变化退化成逐条 Mongo 查询。
+ * 相对租期调用方应优先传 `ttlMs`，由存储访问链路按数据库服务端时钟计算分桶与 `purgeAt`；
+ * 仅在存在真实绝对截止时刻时传 `expiredTime`。
  */
 export const createS3KeysPreviewUrlMap = async ({
   objectKeys,
-  expiredTime
-}: {
-  objectKeys: string[];
-  expiredTime: Date;
-}) => {
+  expiredTime,
+  ttlMs
+}: CreateS3KeysPreviewUrlMapParams) => {
   const uniqueObjectKeys = Array.from(new Set(objectKeys));
   const previewUrlMap = new Map<string, string>();
 
@@ -49,7 +55,8 @@ export const createS3KeysPreviewUrlMap = async ({
       batchKeys.map((objectKey) => ({
         objectKey,
         bucketName: S3Buckets.private,
-        expiredTime
+        ...(ttlMs !== undefined ? { ttlMs } : {}),
+        ...(expiredTime !== undefined ? { expiredTime } : {})
       }))
     );
 
@@ -102,17 +109,25 @@ export type ReplaceS3KeysOptions = {
  */
 export const replaceS3KeysToPreviewUrls = async (
   documentQuoteTexts: string[],
-  expiredTime: Date,
+  expiry: S3PreviewUrlExpiry,
   options?: ReplaceS3KeysOptions
 ) => {
   const allObjectKeys = getS3ObjectKeysFromTexts(documentQuoteTexts);
   const objectKeys = options?.filter ? allObjectKeys.filter(options.filter) : allObjectKeys;
   if (objectKeys.length === 0) return documentQuoteTexts.slice();
 
-  const previewUrlMap = await createS3KeysPreviewUrlMap({
-    objectKeys,
-    expiredTime
-  });
+  const previewUrlMap = await createS3KeysPreviewUrlMap(
+    expiry instanceof Date
+      ? {
+          objectKeys,
+          expiredTime: expiry
+        }
+      : {
+          objectKeys,
+          ttlMs: expiry.ttlMs,
+          ...(expiry.expiredTime !== undefined ? { expiredTime: expiry.expiredTime } : {})
+        }
+  );
 
   return documentQuoteTexts.map((text) => replaceS3KeysWithPreviewUrlMap(text, previewUrlMap));
 };
@@ -121,14 +136,14 @@ export const replaceS3KeysToPreviewUrls = async (
  * 替换数据集引用文本中的 S3 对象键为短访问 URL。
  *
  * @param documentQuoteText 数据集引用文本
- * @param expiredTime 过期时间
+ * @param expiry 相对有效期 `{ ttlMs }`（推荐，按数据库服务端时钟计算）或显式绝对过期时间 `Date`
  * @returns 替换后的文本
  */
 export async function replaceS3KeyToPreviewUrl(
   documentQuoteText: string,
-  expiredTime: Date,
+  expiry: S3PreviewUrlExpiry,
   options?: ReplaceS3KeysOptions
 ) {
-  const [content] = await replaceS3KeysToPreviewUrls([documentQuoteText], expiredTime, options);
+  const [content] = await replaceS3KeysToPreviewUrls([documentQuoteText], expiry, options);
   return content!;
 }

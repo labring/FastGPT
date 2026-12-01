@@ -9,7 +9,6 @@ import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
 import { MongoDatasetImageSchema } from '@fastgpt/service/core/dataset/image/schema';
 import { readFromSecondary } from '@fastgpt/service/common/mongo/utils';
 import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
-import { addHours } from 'date-fns';
 import { isS3ObjectKey } from '@fastgpt/service/common/s3/utils';
 import { replaceS3KeysToPreviewUrls } from '@fastgpt/service/common/s3/utils/preview';
 import {
@@ -70,7 +69,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
   const previewTexts = list.flatMap(({ q, a }) => (a ? [q, a] : [q]));
   const previewTextsWithUrls = await replaceS3KeysToPreviewUrls(
     previewTexts,
-    addHours(new Date(), 1),
+    { ttlMs: 60 * 60 * 1000 },
     {
       filter: createDatasetFileS3KeyFilter(collection.datasetId)
     }
@@ -126,7 +125,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
           ? await createS3DownloadAccessUrl({
               objectKey: item.imageId,
               bucketName: S3Buckets.private,
-              expiredTime: addHours(new Date(), 1)
+              ttlMs: 60 * 60 * 1000
             })
           : undefined;
 

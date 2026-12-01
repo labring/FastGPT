@@ -1,7 +1,7 @@
 import { getLogger, LogCategories } from '../../logger';
 import { createHash } from 'node:crypto';
 import { batchRun } from '@fastgpt/global/common/system/utils';
-import { deleteS3DownloadAliasByObjects } from '../accessLink';
+import { s3DownloadAliasService } from '../accessLink/downloadAlias/aliasService';
 import { s3FileDeleteMQService, type S3MQJobData } from '@fastgpt/dal/redis/bullmq';
 import {
   InvalidStorageObjectKeyError,
@@ -116,16 +116,18 @@ export const executeS3DeleteJob = async ({ prefix, bucketName, key, keys }: S3MQ
       })) as { keys?: string[] } | undefined;
     assertNoFailedKeys(result?.keys, 'keys');
 
-    deleteS3DownloadAliasByObjects({
-      bucketName,
-      objectKeys: keysToDelete
-    }).catch((error) => {
-      logger.warn('S3 download alias cleanup failed after delete job', {
+    s3DownloadAliasService
+      .deleteByObjects({
         bucketName,
-        count: keysToDelete.length,
-        error
+        objectKeys: keysToDelete
+      })
+      .catch((error) => {
+        logger.warn('S3 download alias cleanup failed after delete job', {
+          bucketName,
+          count: keysToDelete.length,
+          error
+        });
       });
-    });
 
     await batchRun(keysToDelete, async (key) => {
       if (isOpaqueS3ParsedObjectKey(key) || key.includes('-parsed/')) return;

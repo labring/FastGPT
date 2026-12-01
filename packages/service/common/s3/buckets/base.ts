@@ -55,7 +55,6 @@ import { getContentDisposition } from '@fastgpt/global/common/file/tools';
 import {
   createS3DownloadAccessUrl,
   createS3UploadAccessUrl,
-  deleteS3DownloadAliasByObjects,
   markS3MultipartUploadAborted,
   markS3MultipartUploadCompleteFailed,
   markS3MultipartUploadCompleting,
@@ -63,6 +62,7 @@ import {
   retryS3MultipartUploadCompleting,
   verifyS3MultipartUploadSessionToken
 } from '../accessLink';
+import { s3DownloadAliasService } from '../accessLink/downloadAlias/aliasService';
 import { resolveS3DownloadMimeFallbackExtension } from '../accessLink/utils';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { MULTIPART_OBJECT_MARKER_METADATA_KEY } from '@fastgpt/global/common/file/constants';
@@ -183,16 +183,18 @@ export class S3BaseBucket {
       });
     }
 
-    deleteS3DownloadAliasByObjects({
-      bucketName: this.bucketName,
-      objectKeys: resolvedKey ? [resolvedKey] : getStorageKeyCandidates(objectKey)
-    }).catch((err) => {
-      logger.warn('S3 download alias cleanup failed after object delete', {
-        key: resolvedKey ?? objectKey,
+    s3DownloadAliasService
+      .deleteByObjects({
         bucketName: this.bucketName,
-        error: err
+        objectKeys: resolvedKey ? [resolvedKey] : getStorageKeyCandidates(objectKey)
+      })
+      .catch((err) => {
+        logger.warn('S3 download alias cleanup failed after object delete', {
+          key: resolvedKey ?? objectKey,
+          bucketName: this.bucketName,
+          error: err
+        });
       });
-    });
   }
 
   addDeleteJob(params: Omit<Parameters<typeof addS3DelJob>[0], 'bucketName'>) {
@@ -989,7 +991,7 @@ export class S3BaseBucket {
       url: await createS3DownloadAccessUrl({
         objectKey: key,
         bucketName: this.bucketName,
-        expiredTime: addMinutes(new Date(), Math.ceil(expires / 60)),
+        ttlMs: Math.ceil(expires / 60) * 60 * 1000,
         filename: filename ?? getDownloadFilenameFromKey(key),
         responseContentType,
         ...(fallbackExtension ? { fallbackExtension } : {})

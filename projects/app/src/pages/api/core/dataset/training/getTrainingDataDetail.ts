@@ -4,7 +4,6 @@ import { authDatasetCollection } from '@fastgpt/service/support/permission/datas
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
-import { addMinutes } from 'date-fns';
 import {
   GetTrainingDataDetailBodySchema,
   GetTrainingDataDetailResponseSchema,
@@ -46,7 +45,7 @@ async function handler(req: ApiRequestProps): Promise<GetTrainingDataDetailRespo
       ? await createS3DownloadAccessUrl({
           objectKey: data.imageId,
           bucketName: S3Buckets.private,
-          expiredTime: addMinutes(new Date(), 30)
+          ttlMs: 30 * 60 * 1000
         })
       : undefined;
 

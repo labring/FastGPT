@@ -26,7 +26,6 @@ export const S3AccessBucketNameSchema = z.string().min(1);
 export const S3AccessObjectKeySchema = StorageObjectKeySchema;
 
 export const S3DownloadAliasIdSchema = UrlSafeTokenSchema.min(12).max(32);
-export const S3DownloadAliasKeySchema = HexSha256Schema;
 export const S3DownloadExpiresMinuteSchema = z
   .string()
   .min(1)
@@ -38,29 +37,19 @@ export const S3SignedDownloadAliasValueSchema = z
   .string()
   .refine(isValidSignedDownloadAliasFormat, 'Invalid signed download alias');
 
-export const S3DownloadAliasSchema = z.object({
-  aliasId: S3DownloadAliasIdSchema,
-  aliasKey: S3DownloadAliasKeySchema,
-  bucketName: S3AccessBucketNameSchema,
-  objectKey: S3AccessObjectKeySchema,
-  filename: z.string().min(1).optional(),
-  responseContentType: z.string().min(1).optional(),
-  createTime: z.coerce.date(),
-  updateTime: z.coerce.date(),
-  lastIssuedAt: z.coerce.date(),
-  purgeAt: z.coerce.date(),
-  disabledAt: z.coerce.date().optional()
-});
-export type S3DownloadAliasType = z.infer<typeof S3DownloadAliasSchema>;
-
-export const CreateS3DownloadAccessUrlParamsSchema = z.object({
-  bucketName: S3AccessBucketNameSchema,
-  objectKey: S3AccessObjectKeySchema,
-  expiredTime: z.coerce.date(),
-  filename: z.string().min(1).optional(),
-  responseContentType: z.string().min(1).optional(),
-  fallbackExtension: z.string().min(1).optional()
-});
+export const CreateS3DownloadAccessUrlParamsSchema = z
+  .object({
+    bucketName: S3AccessBucketNameSchema,
+    objectKey: S3AccessObjectKeySchema,
+    expiredTime: z.coerce.date().optional(),
+    ttlMs: z.number().finite().positive().optional(),
+    filename: z.string().min(1).optional(),
+    responseContentType: z.string().min(1).optional(),
+    fallbackExtension: z.string().min(1).optional()
+  })
+  .refine((data) => data.expiredTime !== undefined || data.ttlMs !== undefined, {
+    message: 'Either expiredTime or ttlMs is required'
+  });
 export type CreateS3DownloadAccessUrlParams = z.infer<typeof CreateS3DownloadAccessUrlParamsSchema>;
 export const CreateS3DownloadAccessUrlsParamsSchema = z
   .array(CreateS3DownloadAccessUrlParamsSchema)

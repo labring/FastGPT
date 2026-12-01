@@ -3,6 +3,7 @@ import { appRegistrationMongoCollection } from './appRegistration/mongo/schema';
 import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/table';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
+import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
@@ -12,6 +13,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<any>[] = [
   appRegistrationMongoCollection,
   countLimitMongoCollection,
   moderationRecordMongoCollection,
+  s3DownloadAliasMongoCollection,
   teamInstalledPluginMongoCollection,
   timerLockMongoCollection,
   ttsBufferMongoCollection

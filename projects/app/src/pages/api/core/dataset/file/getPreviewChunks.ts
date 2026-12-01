@@ -27,7 +27,6 @@ import {
 } from '@fastgpt/global/openapi/core/dataset/file/api';
 import { replaceS3KeysToPreviewUrls } from '@fastgpt/service/common/s3/utils/preview';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { addDays } from 'date-fns';
 
 async function handler(
   req: ApiRequestProps<GetPreviewChunksBody>
@@ -121,7 +120,7 @@ async function handler(
   const previewTexts = previewChunks.flatMap(({ q, a }) => [q, a]);
   const previewTextsWithUrls = await replaceS3KeysToPreviewUrls(
     previewTexts,
-    addDays(new Date(), 1),
+    { ttlMs: 24 * 60 * 60 * 1000 },
     {
       filter: createDatasetFileS3KeyFilter(datasetId)
     }
