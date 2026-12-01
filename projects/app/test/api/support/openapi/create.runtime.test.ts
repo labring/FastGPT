@@ -40,7 +40,9 @@ vi.mock('@fastgpt/service/core/app/schema', () => ({ MongoApp: {} }));
 vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({ MongoTeam: {} }));
 vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({ MongoTeamMember: {} }));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({ addAuditLog: vi.fn() }));
-vi.mock('@fastgpt/service/support/openapi/tag/service', () => ({ validateOpenApiTags: vi.fn() }));
+vi.mock('@fastgpt/service/support/openapi/tag/service', () => ({
+  openApiTagService: { validateTags: vi.fn() }
+}));
 
 import { handler } from '@/pages/api/support/openapi/create';
 import { authOpenApiKey } from '@fastgpt/service/support/openapi/auth';

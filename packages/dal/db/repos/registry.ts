@@ -6,6 +6,7 @@ import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
+import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
@@ -19,6 +20,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<any>[] = [
   datasetQaTrainingMongoCollection,
   imageMongoCollection,
   moderationRecordMongoCollection,
+  openApiTagMongoCollection,
   s3DownloadAliasMongoCollection,
   teamInstalledPluginMongoCollection,
   timerLockMongoCollection,

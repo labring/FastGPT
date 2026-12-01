@@ -59,6 +59,8 @@
     "./db/repos/image/repo.type": "./db/repos/image/repo.type.ts",
     "./db/repos/moderationRecord/repo": "./db/repos/moderationRecord/repo.ts",
     "./db/repos/moderationRecord/repo.type": "./db/repos/moderationRecord/repo.type.ts",
+    "./db/repos/openApiTag/repo": "./db/repos/openApiTag/repo.ts",
+    "./db/repos/openApiTag/repo.type": "./db/repos/openApiTag/repo.type.ts",
     "./db/repos/s3DownloadAlias/repo": "./db/repos/s3DownloadAlias/repo.ts",
     "./db/repos/s3DownloadAlias/repo.type": "./db/repos/s3DownloadAlias/repo.type.ts",
     "./db/repos/timerLock/repo": "./db/repos/timerLock/repo.ts",

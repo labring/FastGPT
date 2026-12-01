@@ -1,0 +1,1083 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { Types } from 'mongoose';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
+import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import {
+  MongoExplainStatsSchema,
+  collectMongoWinningPlanStages,
+  createContractBackends,
+  createHybridOceanBaseMongoTestHarness,
+  createMongoTestHarness,
+  type ContractBackendContext
+} from '@fastgpt/dal/db/testing';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
+import {
+  CreateOpenApiTagWriteSchema,
+  DEFAULT_OPEN_API_TAG_ORDER,
+  OPEN_API_TAG_NAME_MAX_LENGTH,
+  RequiredPersistedDateSchema,
+  UpdateOpenApiTagWriteSchema
+} from '@fastgpt/dal/db/repos/openApiTag/repo.type';
+import {
+  OpenApiTagCollectionName,
+  openApiTagMongoCollection
+} from '../../../../db/repos/openApiTag/mongo/schema';
+
+describe('OpenApiTagRepository Phase 1A dialect, schema purity & contract backend guards', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('keeps repo.type.ts 100% database-driver independent', () => {
+    const repoTypePath = path.resolve(
+      import.meta.dirname,
+      '../../../../db/repos/openApiTag/repo.type.ts'
+    );
+    const source = fs.readFileSync(repoTypePath, 'utf8');
+
+    expect(source).not.toMatch(
+      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
+    );
+  });
+
+  it('validates RequiredPersistedDateSchema and write schemas strictly', () => {
+    const validDate = new Date('2026-12-01T10:00:00.000Z');
+    expect(RequiredPersistedDateSchema.parse(validDate)).toEqual(validDate);
+
+    for (const invalidValue of [
+      null,
+      undefined,
+      '',
+      '   ',
+      '2026-12-01T10:00:00.000Z',
+      Number.NaN,
+      new Date(Number.NaN),
+      0,
+      1700000000000
+    ]) {
+      expect(RequiredPersistedDateSchema.safeParse(invalidValue).success).toBe(false);
+    }
+
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const parsedSystem = CreateOpenApiTagWriteSchema.parse({
+      teamId: teamId.toUpperCase(),
+      tmbId: tmbId.toUpperCase(),
+      name: 'Legacy System',
+      normalizedName: 'legacy system',
+      type: 'system'
+    });
+    expect(parsedSystem.teamId).toBe(teamId);
+    expect(parsedSystem.tmbId).toBe(tmbId);
+    expect(parsedSystem.type).toBe('system');
+    expect(parsedSystem.order).toBe(DEFAULT_OPEN_API_TAG_ORDER);
+
+    const parsedDefaultCustom = CreateOpenApiTagWriteSchema.parse({
+      teamId,
+      tmbId,
+      name: 'Custom',
+      normalizedName: 'custom'
+    });
+    expect(parsedDefaultCustom.type).toBe('custom');
+
+    expect(
+      CreateOpenApiTagWriteSchema.safeParse({
+        teamId,
+        tmbId,
+        name: '   ',
+        normalizedName: 'blank'
+      }).success
+    ).toBe(false);
+    expect(
+      CreateOpenApiTagWriteSchema.safeParse({
+        teamId,
+        tmbId,
+        name: 'a'.repeat(OPEN_API_TAG_NAME_MAX_LENGTH + 1),
+        normalizedName: 'too-long'
+      }).success
+    ).toBe(false);
+    expect(
+      CreateOpenApiTagWriteSchema.safeParse({
+        teamId: 'not-hex',
+        tmbId,
+        name: 'Valid',
+        normalizedName: 'valid'
+      }).success
+    ).toBe(false);
+
+    expect(UpdateOpenApiTagWriteSchema.safeParse({}).success).toBe(false);
+    expect(UpdateOpenApiTagWriteSchema.safeParse({ order: 0 }).success).toBe(true);
+    expect(UpdateOpenApiTagWriteSchema.safeParse({ updateTime: validDate }).success).toBe(true);
+    expect(UpdateOpenApiTagWriteSchema.safeParse({ name: '   ' }).success).toBe(false);
+    expect(UpdateOpenApiTagWriteSchema.safeParse({ name: 'OnlyName' }).success).toBe(false);
+    expect(UpdateOpenApiTagWriteSchema.safeParse({ normalizedName: 'onlynorm' }).success).toBe(
+      false
+    );
+    expect(
+      UpdateOpenApiTagWriteSchema.safeParse({ name: 'Valid', normalizedName: 'valid' }).success
+    ).toBe(true);
+  });
+
+  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
+
+    const repo = injectRepo(OpenApiTagRepoToken);
+    const id = createEntityId();
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+
+    expect(() => repo.findByIdForMember({ id, teamId, tmbId })).toThrow(DbConfigurationError);
+    expect(() => repo.existsByNormalizedName({ teamId, tmbId, normalizedName: 'vip' })).toThrow(
+      /OpenApiTagRepository/
+    );
+    expect(() => repo.findFirstOrderByMember({ teamId, tmbId })).toThrow(DbConfigurationError);
+    expect(() => repo.findByMember({ teamId, tmbId })).toThrow(DbConfigurationError);
+    expect(() => repo.findByIdsForMember({ teamId, tmbId, tagIds: [id] })).toThrow(
+      DbConfigurationError
+    );
+    expect(() => repo.findExistingIdsForMember({ teamId, tmbId, tagIds: [id] })).toThrow(
+      DbConfigurationError
+    );
+    expect(() =>
+      repo.create({
+        data: { teamId, tmbId, name: 'VIP', normalizedName: 'vip' }
+      })
+    ).toThrow(DbConfigurationError);
+    expect(() => repo.updateByIdForMember({ id, teamId, tmbId, data: { order: 1 } })).toThrow(
+      DbConfigurationError
+    );
+    expect(() => repo.deleteByIdForMember({ id, teamId, tmbId })).toThrow(DbConfigurationError);
+  });
+
+  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+    const backends = createContractBackends({
+      mongoCollections: [openApiTagMongoCollection],
+      env: {
+        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
+        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
+      }
+    });
+
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+  });
+});
+
+describe('OpenApiTagRepository live contract (Phase 1A MongoDB)', () => {
+  const backends = createContractBackends({
+    mongoCollections: [openApiTagMongoCollection]
+  });
+
+  for (const backend of backends) {
+    describe(`[${backend.name}]`, () => {
+      let ctx!: ContractBackendContext;
+      const repo = injectRepo(OpenApiTagRepoToken);
+
+      beforeAll(async () => {
+        ctx = await backend.setup();
+      });
+
+      beforeEach(async () => {
+        await ctx.clearAll();
+      });
+
+      afterAll(async () => {
+        await backend.teardown();
+      });
+
+      it('supports full CRUD, normalizes EntityIds and Dates, sorts deterministically, and guards invalid IDs', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const otherTmbId = createEntityId();
+        const t1 = new Date('2026-12-01T08:00:00.000Z');
+        const t2 = new Date('2026-12-01T09:00:00.000Z');
+        const tag1Id = createEntityId(Date.UTC(2026, 11, 1, 8, 0, 0));
+        const tag2Id = createEntityId(Date.UTC(2026, 11, 1, 8, 0, 1));
+        const tag3Id = createEntityId(Date.UTC(2026, 11, 1, 8, 0, 2));
+
+        const tag2 = await repo.create({
+          data: {
+            _id: tag2Id.toUpperCase(),
+            teamId: teamId.toUpperCase(),
+            tmbId: tmbId.toUpperCase(),
+            name: 'Alpha',
+            normalizedName: 'alpha',
+            type: 'custom',
+            order: 0,
+            createTime: t1,
+            updateTime: t1
+          }
+        });
+        const tag3 = await repo.create({
+          data: {
+            _id: tag3Id,
+            teamId,
+            tmbId,
+            name: 'Beta',
+            normalizedName: 'beta',
+            type: 'system',
+            order: 0,
+            createTime: t1,
+            updateTime: t1
+          }
+        });
+        const tag1 = await repo.create({
+          data: {
+            _id: tag1Id,
+            teamId,
+            tmbId,
+            name: 'Pinned',
+            normalizedName: 'pinned',
+            type: 'custom',
+            order: -10,
+            createTime: t2,
+            updateTime: t2
+          }
+        });
+        const otherMemberTag = await repo.create({
+          data: {
+            teamId,
+            tmbId: otherTmbId,
+            name: 'Alpha',
+            normalizedName: 'alpha',
+            type: 'custom',
+            order: 100
+          }
+        });
+
+        expect(tag2).toEqual({
+          _id: tag2Id,
+          teamId,
+          tmbId,
+          name: 'Alpha',
+          normalizedName: 'alpha',
+          type: 'custom',
+          order: 0,
+          createTime: t1,
+          updateTime: t1
+        });
+
+        // 单查 & 成员隔离 & 非法 ID 安全兜底
+        expect(
+          await repo.findByIdForMember({
+            id: tag2Id.toUpperCase(),
+            teamId: teamId.toUpperCase(),
+            tmbId: tmbId.toUpperCase(),
+            useReadReplica: true
+          })
+        ).toEqual(tag2);
+        expect(await repo.findByIdForMember({ id: tag2Id, teamId, tmbId: otherTmbId })).toBeNull();
+        expect(await repo.findByIdForMember({ id: 'bad-id', teamId, tmbId })).toBeNull();
+        expect(await repo.findByIdForMember({ id: createEntityId(), teamId, tmbId })).toBeNull();
+
+        // 排序：{ order: 1, createTime: 1, _id: 1 }
+        expect(await repo.findFirstOrderByMember({ teamId, tmbId, useReadReplica: true })).toEqual({
+          _id: tag1Id,
+          order: -10
+        });
+        expect(await repo.findFirstOrderByMember({ teamId: 'bad-team', tmbId })).toBeNull();
+        expect(await repo.findByMember({ teamId, tmbId, useReadReplica: true })).toEqual([
+          tag1,
+          tag2,
+          tag3
+        ]);
+        expect(await repo.findByMember({ teamId, tmbId: 'bad-tmb' })).toEqual([]);
+
+        // existsByNormalizedName（含 excludeId 与非法 excludeId 防护）
+        expect(
+          await repo.existsByNormalizedName({
+            teamId,
+            tmbId,
+            normalizedName: 'alpha',
+            useReadReplica: true
+          })
+        ).toBe(true);
+        expect(
+          await repo.existsByNormalizedName({
+            teamId,
+            tmbId,
+            normalizedName: 'alpha',
+            excludeId: tag2Id.toUpperCase()
+          })
+        ).toBe(false);
+        expect(
+          await repo.existsByNormalizedName({
+            teamId,
+            tmbId,
+            normalizedName: 'alpha',
+            excludeId: 'invalid-exclude-id'
+          })
+        ).toBe(true);
+        expect(
+          await repo.existsByNormalizedName({
+            teamId: 'bad-team',
+            tmbId,
+            normalizedName: 'alpha'
+          })
+        ).toBe(false);
+
+        // findByIdsForMember & findExistingIdsForMember（过滤非法 ID、去重、跨成员隔离）
+        expect(
+          await repo.findByIdsForMember({
+            teamId,
+            tmbId,
+            tagIds: [tag3Id.toUpperCase(), tag1Id, otherMemberTag._id, 'not-an-id'],
+            useReadReplica: true
+          })
+        ).toEqual([tag1, tag3]);
+        expect(await repo.findByIdsForMember({ teamId, tmbId, tagIds: ['not-an-id'] })).toEqual([]);
+        expect(
+          await repo.findByIdsForMember({ teamId: 'bad-team', tmbId, tagIds: [tag1Id] })
+        ).toEqual([]);
+
+        const existingIds = await repo.findExistingIdsForMember({
+          teamId,
+          tmbId,
+          tagIds: [
+            tag3Id.toUpperCase(),
+            tag1Id.toUpperCase(),
+            tag2Id,
+            tag1Id,
+            otherMemberTag._id,
+            'invalid'
+          ],
+          useReadReplica: true
+        });
+        expect(existingIds).toEqual([tag1Id, tag2Id, tag3Id]);
+        expect(await repo.findExistingIdsForMember({ teamId, tmbId, tagIds: ['invalid'] })).toEqual(
+          []
+        );
+
+        // 更新与删除（含跨成员隔离与非法 ID 防护）
+        const updatedAt = new Date('2026-12-01T10:00:00.000Z');
+        expect(
+          await repo.updateByIdForMember({
+            id: tag2Id,
+            teamId,
+            tmbId,
+            data: {
+              name: 'Alpha Renamed',
+              normalizedName: 'alpha renamed',
+              order: 5,
+              updateTime: updatedAt
+            }
+          })
+        ).toEqual({ matchedCount: 1, modifiedCount: 1 });
+        expect(await repo.findByIdForMember({ id: tag2Id, teamId, tmbId })).toMatchObject({
+          name: 'Alpha Renamed',
+          normalizedName: 'alpha renamed',
+          order: 5,
+          updateTime: updatedAt
+        });
+        expect(
+          await repo.updateByIdForMember({
+            id: tag2Id,
+            teamId,
+            tmbId: otherTmbId,
+            data: { order: 99 }
+          })
+        ).toEqual({ matchedCount: 0, modifiedCount: 0 });
+        expect(
+          await repo.updateByIdForMember({
+            id: 'bad-id',
+            teamId,
+            tmbId,
+            data: { order: 99 }
+          })
+        ).toEqual({ matchedCount: 0, modifiedCount: 0 });
+
+        expect(await repo.deleteByIdForMember({ id: tag2Id, teamId, tmbId: otherTmbId })).toBe(0);
+        expect(await repo.deleteByIdForMember({ id: 'bad-id', teamId, tmbId })).toBe(0);
+        expect(await repo.deleteByIdForMember({ id: tag2Id, teamId, tmbId })).toBe(1);
+        expect(await repo.findByIdForMember({ id: tag2Id, teamId, tmbId })).toBeNull();
+      });
+
+      it('normalizes legacy null or missing order to DEFAULT_OPEN_API_TAG_ORDER across single and list reads', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const nullOrderId = createEntityId();
+        const omittedOrderId = createEntityId();
+        const t1 = new Date('2026-12-01T07:00:00.000Z');
+        const t2 = new Date('2026-12-01T08:00:00.000Z');
+
+        await ctx.insertRawRow({
+          table: OpenApiTagCollectionName,
+          row: {
+            _id: new Types.ObjectId(nullOrderId),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            name: 'Legacy Null Order',
+            normalizedName: 'legacy null order',
+            type: 'system',
+            order: null,
+            createTime: t1,
+            updateTime: t1
+          }
+        });
+        await ctx.insertRawRow({
+          table: OpenApiTagCollectionName,
+          row: {
+            _id: new Types.ObjectId(omittedOrderId),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            name: 'Legacy Omitted Order',
+            normalizedName: 'legacy omitted order',
+            type: 'custom',
+            createTime: t2,
+            updateTime: t2
+          }
+        });
+
+        expect((await repo.findByIdForMember({ id: nullOrderId, teamId, tmbId }))?.order).toBe(
+          DEFAULT_OPEN_API_TAG_ORDER
+        );
+        expect((await repo.findByIdForMember({ id: omittedOrderId, teamId, tmbId }))?.order).toBe(
+          DEFAULT_OPEN_API_TAG_ORDER
+        );
+        expect(await repo.findFirstOrderByMember({ teamId, tmbId })).toEqual({
+          _id: nullOrderId,
+          order: DEFAULT_OPEN_API_TAG_ORDER
+        });
+        expect((await repo.findByMember({ teamId, tmbId })).map((row) => row.order)).toEqual([
+          DEFAULT_OPEN_API_TAG_ORDER,
+          DEFAULT_OPEN_API_TAG_ORDER
+        ]);
+      });
+
+      it('wraps duplicate (teamId, tmbId, normalizedName) on create & update into DbUniqueConflictError without reusing aborted tx', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+
+        const first = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            name: 'Prod',
+            normalizedName: 'prod',
+            order: 10
+          }
+        });
+        const second = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            name: 'Dev',
+            normalizedName: 'dev',
+            order: 20
+          }
+        });
+
+        // 1. 非事务创建重复 normalizedName -> DbUniqueConflictError
+        let createCaught: unknown;
+        try {
+          await repo.create({
+            data: {
+              teamId,
+              tmbId,
+              name: 'PROD',
+              normalizedName: 'prod'
+            }
+          });
+        } catch (error) {
+          createCaught = error;
+        }
+        expect(createCaught).toBeInstanceOf(DbUniqueConflictError);
+        if (createCaught instanceof DbUniqueConflictError) {
+          expect(createCaught.code).toBe('DB_UNIQUE_CONFLICT');
+          expect(createCaught.table).toBe(OpenApiTagCollectionName);
+        }
+
+        // 2. 非事务重命名撞上其他标签的 normalizedName -> DbUniqueConflictError
+        let updateCaught: unknown;
+        try {
+          await repo.updateByIdForMember({
+            id: second._id,
+            teamId,
+            tmbId,
+            data: {
+              name: 'PROD',
+              normalizedName: 'prod'
+            }
+          });
+        } catch (error) {
+          updateCaught = error;
+        }
+        expect(updateCaught).toBeInstanceOf(DbUniqueConflictError);
+        expect((await repo.findByIdForMember({ id: second._id, teamId, tmbId }))?.name).toBe('Dev');
+
+        // 3. 活跃事务内撞唯一索引：直接抛 DbUniqueConflictError 并中止事务，不在仓储内复用已中止 tx
+        await expect(
+          runInTransaction(async (tx) => {
+            await repo.create({
+              data: {
+                teamId,
+                tmbId,
+                name: 'Temp In Tx',
+                normalizedName: 'temp in tx'
+              },
+              tx
+            });
+            await repo.create({
+              data: {
+                teamId,
+                tmbId,
+                name: 'PROD',
+                normalizedName: 'prod'
+              },
+              tx
+            });
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+
+        expect(
+          await repo.existsByNormalizedName({
+            teamId,
+            tmbId,
+            normalizedName: 'temp in tx'
+          })
+        ).toBe(false);
+
+        await expect(
+          runInTransaction(async (tx) => {
+            await repo.updateByIdForMember({
+              id: second._id,
+              teamId,
+              tmbId,
+              data: {
+                name: 'PROD',
+                normalizedName: 'prod'
+              },
+              tx
+            });
+          })
+        ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        expect((await repo.findByIdForMember({ id: first._id, teamId, tmbId }))?.name).toBe('Prod');
+      });
+
+      it('fails fast on corrupted single rows and warns-and-skips corrupted rows in list queries', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const valid = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            name: 'Valid Tag',
+            normalizedName: 'valid tag',
+            order: 10
+          }
+        });
+
+        const badTypeId = createEntityId();
+        const badDateId = createEntityId();
+        const badOrderId = createEntityId();
+
+        await ctx.insertRawRow({
+          table: OpenApiTagCollectionName,
+          row: {
+            _id: new Types.ObjectId(badTypeId),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            name: 'Bad Type',
+            normalizedName: 'bad type',
+            type: 'legacy-unknown-type',
+            order: 1,
+            createTime: new Date(),
+            updateTime: new Date()
+          }
+        });
+        await ctx.insertRawRow({
+          table: OpenApiTagCollectionName,
+          row: {
+            _id: new Types.ObjectId(badDateId),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            name: 'Bad Date',
+            normalizedName: 'bad date',
+            type: 'custom',
+            order: 2,
+            createTime: '2026-12-01T00:00:00.000Z',
+            updateTime: null
+          }
+        });
+        await ctx.insertRawRow({
+          table: OpenApiTagCollectionName,
+          row: {
+            _id: new Types.ObjectId(badOrderId),
+            teamId: new Types.ObjectId(teamId),
+            tmbId: new Types.ObjectId(tmbId),
+            name: 'Bad Order',
+            normalizedName: 'bad order',
+            type: 'custom',
+            order: 'not-a-number',
+            createTime: new Date(),
+            updateTime: new Date()
+          }
+        });
+
+        for (const badId of [badTypeId, badDateId, badOrderId]) {
+          await expect(repo.findByIdForMember({ id: badId, teamId, tmbId })).rejects.toBeInstanceOf(
+            DbRecordCorruptedError
+          );
+        }
+
+        expect(await repo.findByMember({ teamId, tmbId })).toEqual([valid]);
+        expect(
+          await repo.findByIdsForMember({
+            teamId,
+            tmbId,
+            tagIds: [valid._id, badTypeId, badDateId, badOrderId]
+          })
+        ).toEqual([valid]);
+      });
+
+      it('commits with afterCommit hooks, preserves read-your-writes, and rolls back on error', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const events: string[] = [];
+
+        const committed = await runInTransaction(async (tx) => {
+          const created = await repo.create({
+            data: {
+              teamId,
+              tmbId,
+              name: 'Tx Commit',
+              normalizedName: 'tx commit',
+              order: 10
+            },
+            tx
+          });
+
+          // 活跃事务内开启 useReadReplica 仍须读到未提交己写
+          const inTxRead = await repo.findByIdForMember({
+            id: created._id,
+            teamId,
+            tmbId,
+            tx,
+            useReadReplica: true
+          });
+          expect(inTxRead?._id).toBe(created._id);
+
+          await repo.updateByIdForMember({
+            id: created._id,
+            teamId,
+            tmbId,
+            data: { order: 20 },
+            tx
+          });
+
+          tx.afterCommit(() => {
+            events.push(`first:${created._id}`);
+          });
+          tx.afterCommit(() => {
+            events.push(`second:${teamId}`);
+          });
+          return created;
+        });
+
+        expect(events).toEqual([`first:${committed._id}`, `second:${teamId}`]);
+        expect((await repo.findByIdForMember({ id: committed._id, teamId, tmbId }))?.order).toBe(
+          20
+        );
+
+        const abortedHook = vi.fn();
+        await expect(
+          runInTransaction(async (tx) => {
+            await repo.create({
+              data: {
+                teamId,
+                tmbId,
+                name: 'Tx Rollback',
+                normalizedName: 'tx rollback'
+              },
+              tx
+            });
+            tx.afterCommit(abortedHook);
+            throw new Error('simulated rollback');
+          })
+        ).rejects.toThrow('simulated rollback');
+
+        expect(abortedHook).not.toHaveBeenCalled();
+        expect(
+          await repo.existsByNormalizedName({
+            teamId,
+            tmbId,
+            normalizedName: 'tx rollback'
+          })
+        ).toBe(false);
+      });
+    });
+  }
+});
+
+describe('OpenApiTagRepository MongoDB upgrade index sync, query plans & hybrid OceanBase mode', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('syncs additively against pre-existing legacy openapi_tags indexes with zero drift and verifies IXSCAN query plans', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+    try {
+      const db = harness.client.connection.db;
+      expect(db).toBeDefined();
+      if (db === undefined) {
+        return;
+      }
+
+      // 1. 模拟旧版 openapi_tags 存量库：先按旧索引定义建表建索引并写入存量数据（含 type=system 与 order=null）
+      const collection = db.collection(OpenApiTagCollectionName);
+      await collection.createIndex({ teamId: 1, tmbId: 1, normalizedName: 1 }, { unique: true });
+      await collection.createIndex({ teamId: 1, tmbId: 1, type: 1, order: 1 });
+
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const legacySystemId = createEntityId();
+      const legacyTime = new Date('2025-10-01T00:00:00.000Z');
+      await collection.insertOne({
+        _id: new Types.ObjectId(legacySystemId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        name: 'Legacy System Tag',
+        normalizedName: 'legacy system tag',
+        type: 'system',
+        order: null,
+        createTime: legacyTime,
+        updateTime: legacyTime
+      });
+
+      // 2. 用新版 DAL 声明执行只增同步与巡检：零错误、零漂移、零重建、未新增重复索引
+      const syncReport = await syncMongoCollectionIndexes({
+        client: harness.client,
+        collections: [openApiTagMongoCollection]
+      });
+      expect(syncReport.errors).toEqual([]);
+      expect(syncReport.optionDriftWarnings).toEqual([]);
+      expect(syncReport.created).toEqual([]);
+      expect(syncReport.skippedExisting).toHaveLength(2);
+
+      const inspect = await inspectMongoIndexes({
+        client: harness.client,
+        collections: [openApiTagMongoCollection]
+      });
+      expect(inspect.missingIndexes).toEqual([]);
+      expect(inspect.optionMismatches).toEqual([]);
+      expect(inspect.extraManagedIndexes).toEqual([]);
+
+      const liveIndexes = await collection.indexes();
+      const indexByName = new Map(liveIndexes.map((idx) => [idx.name, idx]));
+      expect(indexByName.get('teamId_1_tmbId_1_normalizedName_1')?.key).toEqual({
+        teamId: 1,
+        tmbId: 1,
+        normalizedName: 1
+      });
+      expect(indexByName.get('teamId_1_tmbId_1_normalizedName_1')?.unique).toBe(true);
+      expect(indexByName.get('teamId_1_tmbId_1_type_1_order_1')?.key).toEqual({
+        teamId: 1,
+        tmbId: 1,
+        type: 1,
+        order: 1
+      });
+
+      const repo = injectRepo(OpenApiTagRepoToken);
+      const loadedLegacy = await repo.findByIdForMember({ id: legacySystemId, teamId, tmbId });
+      expect(loadedLegacy).toEqual({
+        _id: legacySystemId,
+        teamId,
+        tmbId,
+        name: 'Legacy System Tag',
+        normalizedName: 'legacy system tag',
+        type: 'system',
+        order: DEFAULT_OPEN_API_TAG_ORDER,
+        createTime: legacyTime,
+        updateTime: legacyTime
+      });
+
+      // 3. 写入多成员样本并用 explain 验证真实查询索引命中
+      const sampleDocs = Array.from({ length: 120 }, (_, index) => ({
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(index % 4 === 0 ? teamId : createEntityId()),
+        tmbId: new Types.ObjectId(index % 4 === 0 ? tmbId : createEntityId()),
+        name: `Sample-${index}`,
+        normalizedName: `sample-${index}`,
+        type: 'custom',
+        order: index,
+        createTime: legacyTime,
+        updateTime: legacyTime
+      }));
+      await collection.insertMany(sampleDocs);
+
+      // 3a. existsByNormalizedName 命中唯一索引 teamId_1_tmbId_1_normalizedName_1，零 SORT / 零 COLLSCAN
+      const model = harness.getModel(openApiTagMongoCollection);
+      const findOneSpy = vi.spyOn(model, 'findOne');
+      let capturedExistsQuery: ReturnType<typeof model.findOne> | undefined;
+      try {
+        await repo.existsByNormalizedName({
+          teamId,
+          tmbId,
+          normalizedName: 'legacy system tag'
+        });
+        const firstResult = findOneSpy.mock.results[0];
+        if (firstResult?.type === 'return') {
+          capturedExistsQuery = firstResult.value;
+        }
+      } finally {
+        findOneSpy.mockRestore();
+      }
+      expect(capturedExistsQuery).toBeDefined();
+      const existsExplain = MongoExplainStatsSchema.parse(
+        await capturedExistsQuery!.clone().explain('executionStats')
+      );
+      const existsStages = collectMongoWinningPlanStages(existsExplain);
+      expect(existsStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(existsStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(
+        existsStages.some(
+          (stage) =>
+            (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') &&
+            stage.indexName === 'teamId_1_tmbId_1_normalizedName_1'
+        )
+      ).toBe(true);
+      expect(existsExplain.executionStats.nReturned).toBe(1);
+      expect(existsExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
+      expect(existsExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
+
+      // 3b. findByMember 命中 teamId + tmbId 前缀索引（零 COLLSCAN）
+      const findSpy = vi.spyOn(model, 'find');
+      let capturedMemberQuery: ReturnType<typeof model.find> | undefined;
+      try {
+        await repo.findByMember({ teamId, tmbId });
+        const firstResult = findSpy.mock.results[0];
+        if (firstResult?.type === 'return') {
+          capturedMemberQuery = firstResult.value;
+        }
+      } finally {
+        findSpy.mockRestore();
+      }
+      expect(capturedMemberQuery).toBeDefined();
+      const memberExplain = MongoExplainStatsSchema.parse(
+        await capturedMemberQuery!.clone().explain('executionStats')
+      );
+      const memberStages = collectMongoWinningPlanStages(memberExplain);
+      expect(memberStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(
+        memberStages.some(
+          (stage) =>
+            stage.stage === 'IXSCAN' &&
+            (stage.indexName === 'teamId_1_tmbId_1_normalizedName_1' ||
+              stage.indexName === 'teamId_1_tmbId_1_type_1_order_1')
+        )
+      ).toBe(true);
+
+      // 4. 普通非事务 ClientSession 与事务内 ClientSession 经 createManagedDbSession 透传
+      const ordinarySession = await harness.client.startSession();
+      try {
+        expect(ordinarySession.inTransaction()).toBe(false);
+        const ordinaryTx = createManagedDbSession({
+          dialect: 'mongo',
+          datasource: 'main',
+          nativeTx: ordinarySession
+        }).session;
+        const ordinaryCreated = await repo.create({
+          data: {
+            teamId,
+            tmbId,
+            name: 'Ordinary Session Tag',
+            normalizedName: 'ordinary session tag'
+          },
+          tx: ordinaryTx
+        });
+        expect(
+          await repo.findByIdForMember({
+            id: ordinaryCreated._id,
+            teamId,
+            tmbId,
+            tx: ordinaryTx
+          })
+        ).toEqual(ordinaryCreated);
+
+        // 核对原始 Mongo BSON 字段类型：ObjectId / Date / 无 Mongoose __v
+        const rawCreatedDoc = await collection.findOne({
+          _id: new Types.ObjectId(ordinaryCreated._id)
+        });
+        expect(rawCreatedDoc).toMatchObject({
+          _id: expect.any(Types.ObjectId),
+          teamId: expect.any(Types.ObjectId),
+          tmbId: expect.any(Types.ObjectId),
+          name: 'Ordinary Session Tag',
+          normalizedName: 'ordinary session tag',
+          type: 'custom'
+        });
+        expect(rawCreatedDoc?.createTime).toBeInstanceOf(Date);
+        expect(rawCreatedDoc?.updateTime).toBeInstanceOf(Date);
+        expect(rawCreatedDoc).not.toHaveProperty('__v');
+      } finally {
+        await ordinarySession.endSession();
+      }
+
+      const activeClientSession = await harness.client.startSession();
+      try {
+        let bridgedId = '';
+        await activeClientSession.withTransaction(async () => {
+          const bridgedTx = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: activeClientSession
+          }).session;
+          const row = await repo.create({
+            data: {
+              teamId,
+              tmbId,
+              name: 'Bridged Session Tag',
+              normalizedName: 'bridged session tag'
+            },
+            tx: bridgedTx
+          });
+          bridgedId = row._id;
+        });
+        expect(await repo.findByIdForMember({ id: bridgedId, teamId, tmbId })).not.toBeNull();
+      } finally {
+        await activeClientSession.endSession();
+      }
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('routes OpenApiTagRepoToken to fallbackMongo in hybrid OceanBase mode, runs mongo tx, and rejects oceanbase tx', async () => {
+    const harness = await createHybridOceanBaseMongoTestHarness({
+      collections: [openApiTagMongoCollection]
+    });
+
+    try {
+      const repo = injectRepo(OpenApiTagRepoToken);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+
+      // 1. 混合模式下显式 { dialect: 'mongo' } 事务提交与回滚正常执行
+      const committed = await runInTransaction(
+        async (mongoTx) =>
+          repo.create({
+            data: {
+              teamId,
+              tmbId,
+              name: 'Hybrid Mongo Tx',
+              normalizedName: 'hybrid mongo tx'
+            },
+            tx: mongoTx
+          }),
+        { dialect: 'mongo' }
+      );
+      expect(await repo.findByIdForMember({ id: committed._id, teamId, tmbId })).toEqual(committed);
+
+      await expect(
+        runInTransaction(
+          async (mongoTx) => {
+            await repo.create({
+              data: {
+                teamId,
+                tmbId,
+                name: 'Hybrid Mongo Rollback',
+                normalizedName: 'hybrid mongo rollback'
+              },
+              tx: mongoTx
+            });
+            throw new Error('simulated hybrid mongo abort');
+          },
+          { dialect: 'mongo' }
+        )
+      ).rejects.toThrow('simulated hybrid mongo abort');
+      expect(
+        await repo.existsByNormalizedName({
+          teamId,
+          tmbId,
+          normalizedName: 'hybrid mongo rollback'
+        })
+      ).toBe(false);
+
+      // 2. 混合模式下默认主事务走 oceanbase（未配 OB transactionRunner 抛配置错误），且传入 OceanBase DbSession 必须 fail-closed
+      await expect(runInTransaction(async () => 'noop')).rejects.toThrow(DbConfigurationError);
+
+      const { session: obSession } = createManagedDbSession({
+        dialect: 'oceanbase',
+        datasource: 'main',
+        nativeTx: {}
+      });
+      await expect(
+        repo.create({
+          data: {
+            teamId,
+            tmbId,
+            name: 'Should Reject OB Tx',
+            normalizedName: 'should reject ob tx'
+          },
+          tx: obSession
+        })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+      await expect(
+        repo.findByIdForMember({ id: committed._id, teamId, tmbId, tx: obSession })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+      await expect(
+        repo.updateByIdForMember({
+          id: committed._id,
+          teamId,
+          tmbId,
+          data: { order: 1 },
+          tx: obSession
+        })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+      await expect(
+        repo.deleteByIdForMember({ id: committed._id, teamId, tmbId, tx: obSession })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+
+      // 非法 ID 或空 tagIds 短路前也必须先校验 DbSession 方言（fail-closed）
+      await expect(
+        repo.findByIdForMember({ id: 'bad-id', teamId, tmbId, tx: obSession })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+      await expect(
+        repo.existsByNormalizedName({
+          teamId: 'bad-team',
+          tmbId,
+          normalizedName: 'x',
+          tx: obSession
+        })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+      await expect(
+        repo.findFirstOrderByMember({ teamId: 'bad-team', tmbId, tx: obSession })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+      await expect(repo.findByMember({ teamId: 'bad-team', tmbId, tx: obSession })).rejects.toThrow(
+        /DbSession dialect mismatch/
+      );
+      await expect(
+        repo.findByIdsForMember({ teamId, tmbId, tagIds: [], tx: obSession })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+      await expect(
+        repo.findExistingIdsForMember({ teamId, tmbId, tagIds: [], tx: obSession })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+      await expect(
+        repo.updateByIdForMember({
+          id: 'bad-id',
+          teamId,
+          tmbId,
+          data: { order: 1 },
+          tx: obSession
+        })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+      await expect(
+        repo.deleteByIdForMember({ id: 'bad-id', teamId, tmbId, tx: obSession })
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+    } finally {
+      await harness.close();
+    }
+  });
+});

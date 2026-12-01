@@ -1,13 +1,16 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { OpenApiTagRepoToken } from '@fastgpt/dal/db/repos/openApiTag/repo';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import createHandler from '@/pages/api/support/openapi/tag/create';
 import deleteHandler from '@/pages/api/support/openapi/tag/delete';
 import listHandler from '@/pages/api/support/openapi/tag/list';
 import updateHandler from '@/pages/api/support/openapi/tag/update';
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
-import { MongoOpenApiTag } from '@fastgpt/service/support/openapi/tag/schema';
 import { getFakeUsers, getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
+
+const openApiTagRepo = injectRepo(OpenApiTagRepoToken);
 
 describe('support/openapi/tag', () => {
   it('does not create default system tags when listing tags', async () => {
@@ -24,8 +27,8 @@ describe('support/openapi/tag', () => {
     expect(second.code).toBe(200);
     expect(first.data).toEqual([]);
     expect(second.data).toEqual([]);
-    expect(await MongoOpenApiTag.countDocuments({ teamId: user.teamId, tmbId: user.tmbId })).toBe(
-      0
+    expect(await openApiTagRepo.findByMember({ teamId: user.teamId, tmbId: user.tmbId })).toEqual(
+      []
     );
   });
 
@@ -106,8 +109,19 @@ describe('support/openapi/tag', () => {
     expect(created.code).toBe(200);
     expect(rejectedCreate.code).toBe(500);
     expect(rejectedUpdate.code).toBe(500);
-    expect(await MongoOpenApiTag.findOne({ name: allowedName })).not.toBeNull();
-    expect(await MongoOpenApiTag.findOne({ name: rejectedName })).toBeNull();
+    const persistedAllowed = await openApiTagRepo.findByIdForMember({
+      id: created.data._id,
+      teamId: user.teamId,
+      tmbId: user.tmbId
+    });
+    expect(persistedAllowed?.name).toBe(allowedName);
+    expect(
+      await openApiTagRepo.existsByNormalizedName({
+        teamId: user.teamId,
+        tmbId: user.tmbId,
+        normalizedName: rejectedName
+      })
+    ).toBe(false);
   });
 
   it('rejects empty tag name after trimming', async () => {
@@ -121,13 +135,15 @@ describe('support/openapi/tag', () => {
     });
 
     expect(rejectedCreate.code).toBe(500);
-    expect(await MongoOpenApiTag.findOne({ name: '   ' })).toBeNull();
+    expect(await openApiTagRepo.findByMember({ teamId: user.teamId, tmbId: user.tmbId })).toEqual(
+      []
+    );
   });
 
   it('updates custom tags and treats historical system tags as normal tags', async () => {
     const user = await getRootUser();
-    const [systemTag] = await MongoOpenApiTag.create([
-      {
+    const systemTag = await openApiTagRepo.create({
+      data: {
         teamId: user.teamId,
         tmbId: user.tmbId,
         name: '历史系统标签',
@@ -135,7 +151,7 @@ describe('support/openapi/tag', () => {
         type: 'system',
         order: 1
       }
-    ]);
+    });
     const customTag = await Call(createHandler, {
       auth: user,
       body: {
@@ -154,7 +170,7 @@ describe('support/openapi/tag', () => {
     const updateSystem = await Call(updateHandler, {
       auth: user,
       body: {
-        tagId: String(systemTag._id),
+        tagId: systemTag._id,
         name: '历史标签改名'
       }
     });
@@ -162,8 +178,16 @@ describe('support/openapi/tag', () => {
     expect(updateCustom.code).toBe(200);
     expect(updateSystem.code).toBe(200);
 
-    const updated = await MongoOpenApiTag.findById(customTag.data._id).lean();
-    const updatedSystem = await MongoOpenApiTag.findById(systemTag._id).lean();
+    const updated = await openApiTagRepo.findByIdForMember({
+      id: customTag.data._id,
+      teamId: user.teamId,
+      tmbId: user.tmbId
+    });
+    const updatedSystem = await openApiTagRepo.findByIdForMember({
+      id: systemTag._id,
+      teamId: user.teamId,
+      tmbId: user.tmbId
+    });
     expect(updated?.name).toBe('客户 B');
     expect(updated?.order).toBe(5);
     expect(updatedSystem?.name).toBe('历史标签改名');
@@ -171,8 +195,8 @@ describe('support/openapi/tag', () => {
 
   it('deletes historical system tags and unbinds them from APIKeys', async () => {
     const user = await getRootUser();
-    const [systemTag] = await MongoOpenApiTag.create([
-      {
+    const systemTag = await openApiTagRepo.create({
+      data: {
         teamId: user.teamId,
         tmbId: user.tmbId,
         name: '历史系统标签',
@@ -180,7 +204,7 @@ describe('support/openapi/tag', () => {
         type: 'system',
         order: 1
       }
-    ]);
+    });
     await MongoOpenApi.create({
       type: ApiKeyTypeEnum.personal,
       teamId: user.teamId,
@@ -193,12 +217,18 @@ describe('support/openapi/tag', () => {
     const deleted = await Call(deleteHandler, {
       auth: user,
       query: {
-        tagId: String(systemTag._id)
+        tagId: systemTag._id
       }
     });
 
     expect(deleted.code).toBe(200);
-    expect(await MongoOpenApiTag.findById(systemTag._id)).toBeNull();
+    expect(
+      await openApiTagRepo.findByIdForMember({
+        id: systemTag._id,
+        teamId: user.teamId,
+        tmbId: user.tmbId
+      })
+    ).toBeNull();
     const key = await MongoOpenApi.findOne({ name: 'system tagged' }).lean();
     expect(key?.tagIds || []).toHaveLength(0);
   });
@@ -246,7 +276,13 @@ describe('support/openapi/tag', () => {
     });
 
     expect(deleted.code).toBe(200);
-    expect(await MongoOpenApiTag.findById(ownerTag.data._id)).toBeNull();
+    expect(
+      await openApiTagRepo.findByIdForMember({
+        id: ownerTag.data._id,
+        teamId: owner.teamId,
+        tmbId: owner.tmbId
+      })
+    ).toBeNull();
 
     const ownerKey = await MongoOpenApi.findOne({ name: 'owner tagged' }).lean();
     const memberKey = await MongoOpenApi.findOne({ name: 'member tagged' }).lean();

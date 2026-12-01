@@ -1,7 +1,10 @@
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import type { ApiKeyAuditParams } from '@fastgpt/global/support/openapi/schema';
+import { isValidEntityId } from '@fastgpt/global/common/string/entityId';
 import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
-import type { ClientSession } from '../../common/mongo';
+import { type ClientSession, Types } from '../../common/mongo';
+import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
 import { MongoApp } from '../../core/app/schema';
 import { MongoTeamMember } from '../user/team/teamMemberSchema';
 import { MongoOpenApi } from './schema';
@@ -130,4 +133,92 @@ export const auditAppApiKeyTransfers = async ({
       params
     });
   }
+};
+
+/** 统计指定成员个人 API Key 中每个标签的绑定数量。 */
+export const countPersonalOpenApiKeysByTagIds = async ({
+  teamId,
+  tmbId,
+  tagIds,
+  tx
+}: {
+  teamId: string;
+  tmbId: string;
+  tagIds: string[];
+  tx?: DbSession;
+}): Promise<Map<string, number>> => {
+  if (tagIds.length === 0 || !isValidEntityId(teamId) || !isValidEntityId(tmbId)) {
+    return new Map();
+  }
+
+  const validTagIds = Array.from(new Set(tagIds.filter(isValidEntityId)));
+  if (validTagIds.length === 0) {
+    return new Map();
+  }
+
+  const tagObjectIds = validTagIds.map((id) => new Types.ObjectId(id));
+  const session = bridgeDbSessionToClientSession(tx);
+  const aggregate = MongoOpenApi.aggregate<{
+    _id: (typeof tagObjectIds)[number];
+    keyCount: number;
+  }>([
+    {
+      $match: {
+        ...getOpenApiTypeFilter(ApiKeyTypeEnum.personal),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        tagIds: { $in: tagObjectIds }
+      }
+    },
+    { $unwind: '$tagIds' },
+    {
+      $match: {
+        tagIds: { $in: tagObjectIds }
+      }
+    },
+    {
+      $group: {
+        _id: '$tagIds',
+        keyCount: { $sum: 1 }
+      }
+    }
+  ]);
+  if (session !== undefined) {
+    aggregate.session(session);
+  }
+
+  const keyCountAgg = await aggregate;
+  return new Map(keyCountAgg.map((item) => [String(item._id ?? ''), item.keyCount]));
+};
+
+/** 从指定成员的个人 API Key 中解绑已删除标签。 */
+export const unbindTagFromPersonalOpenApis = async ({
+  teamId,
+  tmbId,
+  tagId,
+  tx
+}: {
+  teamId: string;
+  tmbId: string;
+  tagId: string;
+  tx?: DbSession;
+}): Promise<void> => {
+  if (!isValidEntityId(tagId) || !isValidEntityId(teamId) || !isValidEntityId(tmbId)) {
+    return;
+  }
+
+  const session = bridgeDbSessionToClientSession(tx);
+  await MongoOpenApi.updateMany(
+    {
+      ...getOpenApiTypeFilter(ApiKeyTypeEnum.personal),
+      teamId,
+      tmbId
+    },
+    {
+      $pull: {
+        tagIds: new Types.ObjectId(tagId)
+      }
+    },
+    session !== undefined ? { session } : {}
+  );
 };
