@@ -1,8 +1,10 @@
 import { setCron } from '@fastgpt/service/common/system/cron';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { startTrainingQueue } from '@/service/core/dataset/training/utils';
 import { clearTmpUploadFiles } from '@fastgpt/service/common/file/utils';
 import { checkInvalidDatasetData, checkInvalidVector } from './cronTask';
-import { checkTimerLock, deleteTimerLock } from '@fastgpt/service/common/system/timerLock/utils';
+import { checkTimerLock } from '@fastgpt/service/common/system/timerLock/utils';
+import { timerLockService } from '@fastgpt/service/common/system/timerLock/service';
 import { TimerIdEnum } from '@fastgpt/service/common/system/timerLock/constants';
 import { addHours } from 'date-fns';
 import { getScheduleTriggerApp } from '@/service/core/app/utils';
@@ -10,6 +12,8 @@ import { cronJob as sandboxCronJob } from '@fastgpt/service/core/ai/sandbox/appl
 import { clearExpiredS3FilesCron } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { checkAndRunModelStatusProbe } from '@fastgpt/service/core/ai/modelStatus/service';
 import { wechatPollingReconcileCron } from '@fastgpt/service/support/outLink/wechat/mq';
+
+const logger = getLogger(LogCategories.SYSTEM);
 
 // Try to run train every minute
 const setTrainingQueueCron = () => {
@@ -68,17 +72,26 @@ const scheduleTriggerAppCron = () => {
 /** 每分钟先获取 timer lock，进入后由服务层统一校验开关与探测间隔。 */
 const modelStatusProbeCron = () => {
   setCron('*/1 * * * *', async () => {
-    if (
-      await checkTimerLock({
-        timerId: TimerIdEnum.modelStatusProbe,
-        // 正常完成后会主动释放；10 分钟只作为进程异常退出时的兜底 TTL。
-        lockMinuted: 10
-      })
-    ) {
+    const lease = await timerLockService.acquireLease({
+      timerId: TimerIdEnum.modelStatusProbe,
+      // 正常完成后会主动释放；10 分钟只作为进程异常退出时的兜底 TTL。
+      lockMinuted: 10
+    });
+    if (lease) {
       try {
         await checkAndRunModelStatusProbe();
       } finally {
-        await deleteTimerLock({ timerId: TimerIdEnum.modelStatusProbe });
+        await timerLockService
+          .releaseLock({
+            timerId: lease.timerId,
+            ownerToken: lease.ownerToken
+          })
+          .catch((error) => {
+            logger.warn('Failed to release model status probe timer lock', {
+              timerId: lease.timerId,
+              error
+            });
+          });
       }
     }
   });

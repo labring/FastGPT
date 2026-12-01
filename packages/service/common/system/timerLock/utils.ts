@@ -1,58 +1,63 @@
-import { type ClientSession } from '../../mongo';
-import { MongoTimerLock } from './schema';
-import { addMinutes } from 'date-fns';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import type { ClientSession } from '../../mongo';
+import { bridgeClientSessionToDbSession } from '../../mongo/sessionRun';
+import { timerLockService } from './service';
 
-/*
-  利用唯一健，使得同一时间只有一个任务在执行，后创建的锁，会因唯一健创建失败，从而无法继续执行任务
-*/
+/**
+ * 利用唯一键与内联过期覆盖语义，使得同一时间仅有一个任务持有指定 `timerId` 锁。
+ * 兼容存量 `session` 调用方；需要持有凭据租约语义的新代码请直接使用 `timerLockService.acquireLease`。
+ */
 export const checkTimerLock = async ({
   timerId,
   lockMinuted,
+  ownerToken,
+  tx,
   session
 }: {
   timerId: string;
   lockMinuted: number;
+  ownerToken?: string;
+  tx?: DbSession;
   session?: ClientSession;
-}) => {
-  try {
-    await MongoTimerLock.create(
-      [
-        {
-          timerId,
-          expiredTime: addMinutes(new Date(), lockMinuted)
-        }
-      ],
-      { session, ordered: true }
-    );
+}): Promise<boolean> =>
+  timerLockService.acquireLock({
+    timerId,
+    lockMinuted,
+    ...(ownerToken !== undefined ? { ownerToken } : {}),
+    tx: tx ?? bridgeClientSessionToDbSession(session, 'main')
+  });
 
-    return true;
-  } catch (error) {
-    return false;
-  }
-};
-
+/** 按 `--<teamId>` 后缀批量清理指定团队的定时锁。 */
 export const cleanTimerLock = async ({
   teamId,
+  tx,
   session
 }: {
   teamId: string;
+  tx?: DbSession;
   session?: ClientSession;
-}) => {
-  // Match timerId pattern where lockId (last segment) equals teamId
-  await MongoTimerLock.deleteMany(
-    {
-      timerId: new RegExp(`--${teamId}$`)
-    },
-    { session }
-  );
+}): Promise<void> => {
+  await timerLockService.cleanTeamLocks({
+    teamId,
+    tx: tx ?? bridgeClientSessionToDbSession(session, 'main')
+  });
 };
 
+/** 主动删除指定 `timerId` 的定时锁（传入 `ownerToken` 时按持有凭据原子核对）。 */
 export const deleteTimerLock = async ({
   timerId,
+  ownerToken,
+  tx,
   session
 }: {
   timerId: string;
+  ownerToken?: string;
+  tx?: DbSession;
   session?: ClientSession;
-}) => {
-  await MongoTimerLock.deleteOne({ timerId }, { session });
+}): Promise<void> => {
+  await timerLockService.deleteLock({
+    timerId,
+    ...(ownerToken !== undefined ? { ownerToken } : {}),
+    tx: tx ?? bridgeClientSessionToDbSession(session, 'main')
+  });
 };
