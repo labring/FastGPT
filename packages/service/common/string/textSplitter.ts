@@ -537,6 +537,10 @@ const commonSplit = (props: SplitProps): SplitResponse => {
   const maxCodeBlockChunks = 4;
   const codeBlockMaxLen = Math.min(maxSize, chunkSize * maxCodeBlockChunks);
   const strIsCodeBlock = (str: string) => /^(```[\s\S]*```|~~~[\s\S]*~~~)$/.test(str.trim());
+  // 代码块内的换行已替换为 codeBlockMarker，行首的 # 只会是 Markdown 标题。
+  // 小节里还有下级标题时，先交给标题层继续划分，不能整段当作代码块。
+  const strIsCodeBlockWithoutHeading = (str: string) =>
+    strIsCodeBlock(str) && !/^#{1,6}\s/m.test(str);
 
   // 特殊模块处理
   // 1. 代码块处理 - 去除空字符
@@ -804,7 +808,7 @@ const commonSplit = (props: SplitProps): SplitResponse => {
       const newTextLen = countLength(newText);
 
       // 代码块独立处理，避免“前面正文 + 代码块”被 maxSize 合成超大分块。
-      if (strIsCodeBlock(currentText)) {
+      if (strIsCodeBlockWithoutHeading(currentText)) {
         if (lastTextLen > 0) {
           pushChunks(chunks, [lastText], maxChunks);
           lastText = '';

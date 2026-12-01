@@ -1455,3 +1455,37 @@ it('Test splitText2Chunks - a heading that nearly fills the token budget keeps e
     }
   }
 });
+
+it('Test splitText2Chunks - a section that starts and ends with code but has a subheading is split by heading', () => {
+  const text = [
+    '# Guide',
+    '',
+    '```bash',
+    'npm install tool',
+    '```',
+    '',
+    '## Usage',
+    '',
+    'Run the tool from the project folder.',
+    '',
+    '```bash',
+    'tool run',
+    '```'
+  ].join('\n');
+
+  for (const lengthUnit of ['char', 'token'] as const) {
+    const { chunks } = splitText2Chunks({
+      text,
+      chunkSize: 512,
+      maxSize: 1024,
+      lengthUnit,
+      paragraphChunkDeep: 5,
+      overlapRatio: 0
+    });
+    expect(chunks).toEqual([
+      '# Guide\n\n```bash\nnpm install tool\n```',
+      '# Guide\n## Usage\n\nRun the tool from the project folder.',
+      '# Guide\n## Usage\n\n```bash\ntool run\n```'
+    ]);
+  }
+});
