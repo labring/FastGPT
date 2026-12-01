@@ -70,44 +70,68 @@ export const flushMongoAfterCommit = async (session: ClientSession): Promise<voi
 };
 
 /**
- * 注册在 MongoDB 事务提交后才执行的副作用回调（如 Redis Pub/Sub 广播、队列唤醒）。
- *
- * - `mongoSessionRun` 托管会话：暂存至当前事务尝试队列，提交后按 FIFO 执行，回滚/重试丢弃；
- * - 经 `bridgeDbSessionToClientSession` 桥接自 `runInTransaction` 的会话：委托至外层 `tx.afterCommit`；
- * - 未传入 `session` 或非托管测试替身：立即执行，保证无事务上下文与单测环境同样可触发通知，
- *   且回调异常不会破坏已成功的写操作。
+ * 同步校验并登记 MongoDB 提交后副作用回调：
+ * - `mongoSessionRun` 托管会话：同步入队等待 `flushMongoAfterCommit`，返回 `'queued'`；
+ * - 经 `bridgeDbSessionToClientSession` 桥接自 `runInTransaction` 的会话：同步委托 `tx.afterCommit`，返回 `'queued'`；
+ * - 未纳管但正处于活跃事务中的裸 `ClientSession`：**同步**抛 `DbConfigurationError`，确保事务回调在提交前失败回滚，
+ *   严禁因异步拒绝被吞导致“事务已提交但提交回调丢失”；
+ * - 无会话或非事务态普通会话/单测替身：返回 `'run_now'` 由调用方执行回调。
  */
-export const afterMongoCommit = async (
+export const registerMongoAfterCommitSync = (
   session: ClientSession | null | undefined,
   callback: AfterCommitCallback
-): Promise<void> => {
+): 'queued' | 'run_now' => {
   if (session === null || session === undefined) {
-    await runSafeCallback(callback);
-    return;
+    return 'run_now';
   }
 
   if (managedMongoSessions.has(session)) {
     const queue = pendingMongoAfterCommit.get(session);
     if (queue === undefined) {
       pendingMongoAfterCommit.set(session, [callback]);
-      return;
+      return 'queued';
     }
     queue.push(callback);
-    return;
+    return 'queued';
   }
 
   const bridgedTx = bridgedMongoSessions.get(session);
   if (bridgedTx !== undefined) {
     bridgedTx.afterCommit(callback);
-    return;
+    return 'queued';
   }
 
-  // 非托管但正处于活跃 Mongo 事务中的裸 ClientSession 绝不能在提交前提前执行副作用，必须 fail-closed。
+  // 非托管但正处于活跃 Mongo 事务中的裸 ClientSession 绝不能在提交前提前执行副作用或静默吞错，必须同步 fail-closed。
   if (typeof session.inTransaction === 'function' && session.inTransaction()) {
     throw new DbConfigurationError(
       'Cannot register afterMongoCommit on an unmanaged active ClientSession; use mongoSessionRun or runInTransaction'
     );
   }
 
-  await runSafeCallback(callback);
+  return 'run_now';
+};
+
+/**
+ * 供同步 `DbSession.afterCommit` 桥接入口调用：先同步校验/登记（非托管活跃事务立即同步抛错中断提交），
+ * 仅在非事务态下异步触发副作用回调并隔离回调内部异常。
+ */
+export const scheduleMongoAfterCommitSync = (
+  session: ClientSession | null | undefined,
+  callback: AfterCommitCallback
+): void => {
+  if (registerMongoAfterCommitSync(session, callback) === 'run_now') {
+    void runSafeCallback(callback);
+  }
+};
+
+/**
+ * 注册在 MongoDB 事务提交后才执行的副作用回调（如 Redis Pub/Sub 广播、队列唤醒）。
+ */
+export const afterMongoCommit = async (
+  session: ClientSession | null | undefined,
+  callback: AfterCommitCallback
+): Promise<void> => {
+  if (registerMongoAfterCommitSync(session, callback) === 'run_now') {
+    await runSafeCallback(callback);
+  }
 };

@@ -14,7 +14,6 @@ import {
 import { MongoRepositoryBase, type MongoReadOpts } from '../../../mongo/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
-import type { DbSession } from '../../../types';
 import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 import {
   DatasetTrainingErrorCollectionReadSchema,
@@ -117,18 +116,12 @@ export class MongoDatasetTrainingErrorRepository
   }
 
   private buildReadOptions({
-    tx,
     useReadReplica = true
   }: {
-    tx?: DbSession;
     useReadReplica?: boolean;
-  } = {}): MongoReadOpts & { readConcern?: { level: 'local' } } {
-    const base = this.readOpts({ tx, useReadReplica });
-    if (base.session !== undefined) {
-      return base;
-    }
+  } = {}): MongoReadOpts & { readConcern: { level: 'local' } } {
     return {
-      ...base,
+      ...this.readOpts({ useReadReplica }),
       readConcern: { level: 'local' }
     };
   }
@@ -142,7 +135,7 @@ export class MongoDatasetTrainingErrorRepository
     teamOid: Types.ObjectId;
     datasetOid: Types.ObjectId;
     collectionMatch?: Record<string, unknown>;
-    readOpts: MongoReadOpts & { readConcern?: { level: 'local' } };
+    readOpts: MongoReadOpts & { readConcern: { level: 'local' } };
   }): Promise<Types.ObjectId[]> {
     const pausedCollections = await this.model.aggregate<{ _id: Types.ObjectId }>(
       [
@@ -164,7 +157,7 @@ export class MongoDatasetTrainingErrorRepository
   /** 检查授权范围内是否有最终失败或欠费阻塞的工作项。 */
   async hasErrors(
     scope: DatasetTrainingErrorScope,
-    options?: { tx?: DbSession; useReadReplica?: boolean }
+    options?: { useReadReplica?: boolean }
   ): Promise<boolean> {
     const readOpts = this.buildReadOptions(options);
     const resolved = this.resolveScopeIds(scope);
@@ -188,13 +181,12 @@ export class MongoDatasetTrainingErrorRepository
     scope,
     offset,
     limit,
-    tx,
     useReadReplica = true
   }: DatasetTrainingErrorPageInput): Promise<{
     items: DatasetTrainingErrorItemDTO[];
     total: number;
   }> {
-    const readOpts = this.buildReadOptions({ tx, useReadReplica });
+    const readOpts = this.buildReadOptions({ useReadReplica });
     const resolved = this.resolveScopeIds(scope);
     if (resolved === null) {
       return { items: [], total: 0 };
@@ -243,10 +235,9 @@ export class MongoDatasetTrainingErrorRepository
     offset,
     limit,
     itemLimit,
-    tx,
     useReadReplica = true
   }: DatasetTrainingErrorCollectionPageInput): Promise<DatasetTrainingErrorCollectionPage> {
-    const readOpts = this.buildReadOptions({ tx, useReadReplica });
+    const readOpts = this.buildReadOptions({ useReadReplica });
     const resolved = this.resolveScopeIds(scope);
     if (resolved === null) {
       return { list: [], total: 0 };
@@ -302,32 +293,21 @@ export class MongoDatasetTrainingErrorRepository
         )
         .lean();
 
-    const fetchPreviews = async (): Promise<DatasetTrainingErrorItemDTO[][]> => {
-      const fetchOne = (colOid: Types.ObjectId) =>
-        this.listTrainingErrors({
-          teamOid: resolved.teamOid,
-          datasetOid: resolved.datasetOid,
-          collectionMatch: { $eq: colOid },
-          pausedIds: pausedIdSet.has(colOid.toHexString()) ? [colOid] : [],
-          limit: safeItemLimit,
-          readOpts
-        });
+    const fetchPreviews = (): Promise<DatasetTrainingErrorItemDTO[][]> =>
+      Promise.all(
+        stats.map(({ _id: colOid }) =>
+          this.listTrainingErrors({
+            teamOid: resolved.teamOid,
+            datasetOid: resolved.datasetOid,
+            collectionMatch: { $eq: colOid },
+            pausedIds: pausedIdSet.has(colOid.toHexString()) ? [colOid] : [],
+            limit: safeItemLimit,
+            readOpts
+          })
+        )
+      );
 
-      if (tx !== undefined) {
-        const serial: DatasetTrainingErrorItemDTO[][] = [];
-        for (const { _id } of stats) {
-          serial.push(await fetchOne(_id));
-        }
-        return serial;
-      }
-      return Promise.all(stats.map(({ _id }) => fetchOne(_id)));
-    };
-
-    const [collections, previews] = await this.runReadPair({
-      tx,
-      runFirst: fetchCollections,
-      runSecond: fetchPreviews
-    });
+    const [collections, previews] = await Promise.all([fetchCollections(), fetchPreviews()]);
 
     const collectionMap = new Map(
       this.parseList(collections, DatasetTrainingErrorCollectionReadSchema).map((collection) => [

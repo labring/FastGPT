@@ -2,12 +2,7 @@ import { Types, type ClientSession, type Connection, type FilterQuery, type Mode
 import type z from 'zod';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { RepositoryBase } from '../base';
-import {
-  DbConfigurationError,
-  DbTransactionConflictError,
-  DbUniqueConflictError,
-  isDbUniqueConflictError
-} from '../errors';
+import { DbConfigurationError, isDbUniqueConflictError } from '../errors';
 import { getDbRuntime, type DbRuntime } from '../runtime';
 import { unwrapNativeDbSession } from '../transaction';
 import type { DbDatasource, DbSession, DbTransactionRunner } from '../types';
@@ -306,47 +301,5 @@ export abstract class MongoRepositoryBase<
   protected async deleteManyCount(filter: FilterQuery<TDoc>, txOpts: MongoTxOpts): Promise<number> {
     const res = await this.model.deleteMany(filter, txOpts);
     return res.deletedCount ?? 0;
-  }
-
-  /**
-   * 封装业务唯一键 upsert 的并发 E11000 冲突收敛策略：
-   * - 命中业务唯一键冲突且处于活跃多文档事务内：服务端事务已被中止，禁止在同会话内重试，立即转为
-   *   `DbTransactionConflictError` 交由外层 `runInTransaction` 开新会话重试；
-   * - 命中业务唯一键冲突且非事务：按有界次数（默认 2 次）原地重跑幂等 upsert；
-   * - 其余唯一键冲突（如主键 `_id_` 或耗尽重试）映射为 `DbUniqueConflictError`。
-   */
-  protected async runUpsertWithConflictRetry<T>({
-    uniqueFields,
-    txOpts,
-    maxRetries = 2,
-    conflictMessage,
-    execute
-  }: {
-    uniqueFields: readonly string[];
-    txOpts: MongoTxOpts;
-    maxRetries?: number;
-    conflictMessage: string;
-    execute: (attempt: number) => Promise<T>;
-  }): Promise<T> {
-    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-      try {
-        return await execute(attempt);
-      } catch (error) {
-        if (isMongoUniqueConflictOnFields({ error, fields: uniqueFields })) {
-          if (this.isInActiveTransaction(txOpts)) {
-            throw new DbTransactionConflictError(error, conflictMessage);
-          }
-          if (attempt < maxRetries) {
-            continue;
-          }
-        }
-        if (isDbUniqueConflictError(error)) {
-          throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-        }
-        throw error;
-      }
-    }
-
-    throw new DbUniqueConflictError({ table: this.tableName });
   }
 }

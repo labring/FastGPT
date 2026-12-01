@@ -214,8 +214,27 @@ describe('@fastgpt/dal/db/mongo collection & constructor model binding', () => {
     const firstRepo = new DemoMongoRepo(firstDef);
     expect(firstRepo.getBoundModel().schema).toBe(firstSchema);
 
-    // 相同 modelName 复用不同 Schema 或不同物理集合名必须立即 fail-closed，绝不静默返回旧模型
+    // 1. HMR / vi.resetModules() 重载同一结构 DAL Schema 时幂等复用既有 Model（不误报冲突）
+    const reloadedIdenticalDef = defineMongoCollection({
+      name: 'shared_model_col_a',
+      modelName: 'conflict_model_name',
+      schema: new Schema({ a: String }, { versionKey: false })
+    });
+    const reloadedRepo = new DemoMongoRepo(reloadedIdenticalDef);
+    expect(reloadedRepo.getBoundModel()).toBe(firstRepo.getBoundModel());
+
+    // 2. 相同 modelName 复用不同 Schema 或不同物理集合名必须立即 fail-closed，绝不静默返回旧模型
     expect(() => new DemoMongoRepo(mismatchedSchemaDef)).toThrow(DbConfigurationError);
     expect(() => new DemoMongoRepo(mismatchedColDef)).toThrow(DbConfigurationError);
+
+    // 3. 存量非 DAL Model（无 DAL 指纹标记）占用了同一 modelName 时，即便结构相同也必须 fail-closed
+    const legacySchema = new Schema({ a: String }, { versionKey: false });
+    client.model('legacy_non_dal_model', legacySchema, 'legacy_non_dal_col');
+    const collidingDalDef = defineMongoCollection({
+      name: 'legacy_non_dal_col',
+      modelName: 'legacy_non_dal_model',
+      schema: new Schema({ a: String }, { versionKey: false })
+    });
+    expect(() => new DemoMongoRepo(collidingDalDef)).toThrow(DbConfigurationError);
   });
 });

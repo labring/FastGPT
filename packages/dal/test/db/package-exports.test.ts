@@ -636,6 +636,18 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         ruleId: 'no-restricted-syntax'
       },
       {
+        name: 'mongo/schema.ts declaring inline field index: { type: "hashed" }',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ field: { type: String, index: { type: 'hashed' } } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field index: { partialFilterExpression: { type: "a" } }',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ field: { type: String, index: { partialFilterExpression: { type: 'a' } } } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
         name: 'mongo/schema.ts declaring inline field unique: true',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
         code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ code: { type: String, unique: true } });\n",
@@ -716,9 +728,9 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         code: "export class Demo {\n  model!: { find: (f: object, p: object) => unknown; findOneAndUpdate: (f: object, u: object, o: object) => unknown };\n  run() {\n    this.model.find({}, { _id: 1, name: 1 });\n    return this.model.findOneAndUpdate({}, {}, { returnDocument: 'after' });\n  }\n}\n"
       },
       {
-        name: 'mongo/schema.ts with fields named text/index and explicit defineMongoCollection indexes unique/sparse',
+        name: 'mongo/schema.ts with fields named type/text/index and explicit defineMongoCollection indexes unique/sparse',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
-        code: "import { Schema } from 'mongoose';\nimport { defineMongoCollection } from '../../../mongo/collection';\nconst DemoSchema = new Schema({ text: { type: String, required: true }, index: { type: Number }, expires: { type: Date } }, { versionKey: false });\nexport const demoCol = defineMongoCollection({ name: 'demo', schema: DemoSchema, indexes: [{ key: { text: 1 }, options: { name: 'fg_demo_text', unique: true, sparse: true } }] });\n"
+        code: "import { Schema } from 'mongoose';\nimport { defineMongoCollection } from '../../../mongo/collection';\nconst DemoSchema = new Schema({ type: String, text: { type: String, required: true }, index: { type: Number }, expires: { type: Date } }, { versionKey: false });\nexport const demoCol = defineMongoCollection({ name: 'demo', schema: DemoSchema, indexes: [{ key: { text: 1 }, options: { name: 'fg_demo_text', unique: true, sparse: true } }] });\n"
       }
     ];
 

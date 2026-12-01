@@ -15,6 +15,7 @@ export async function registerNodeInstrumentation() {
     const [
       { connectMongo },
       { configureDalRuntime, registerDalRuntimeShutdown },
+      { DbConfigurationError },
       { getConfiguredDbRuntime },
       { connectionMongo, connectionLogMongo, hasSeparateMongoLogUri, MONGO_URL, MONGO_LOG_URL },
       { systemStartCb },
@@ -45,6 +46,7 @@ export async function registerNodeInstrumentation() {
     ] = await Promise.all([
       import('@fastgpt/service/common/mongo/init'),
       import('@fastgpt/service/common/db/dalRuntime'),
+      import('@fastgpt/dal/db/errors'),
       import('@fastgpt/dal/db/runtime'),
       import('@fastgpt/service/common/mongo/index'),
       import('@fastgpt/service/common/system/tools'),
@@ -97,16 +99,24 @@ export async function registerNodeInstrumentation() {
       logger
     });
 
-    // 先同步装配 DB Runtime 拓扑，再按实际是否启用 Mongo（主方言或 OceanBase 混合伴生）决定是否建立 Mongo 连接，
-    // 防止纯 OceanBase 部署无条件进入 connectMongo 无限重试导致进程永不就绪。
+    // 先同步装配 DB Runtime 拓扑；Phase 1A 完整应用启动链仍包含依赖 MongoDB 的存量模块（如 systemInstanceConfig、启动迁移），
+    // 若配置 DB_DIALECT=oceanbase 但未显式配置伴生 MONGODB_URI，在此立即 fail-fast 给出明确配置提示，
+    // 避免跳过 connect-main-mongo 后在 get-init-config 阶段等待 Mongoose buffering 10s 超时
+    // （`@fastgpt/dal` 与 `configureDalRuntime()` 自身仍保持纯 OceanBase 独立运行能力）。
     await runInitializationStep({
       step: 'configure-db-runtime',
       stage: InitialErrorEnum.MONGO_ERROR,
-      action: () => configureDalRuntime(),
+      action: () => {
+        const runtime = configureDalRuntime();
+        if (getConfiguredDbRuntime('mongo') === undefined) {
+          throw new DbConfigurationError(
+            `Application startup in Phase 1A requires MONGODB_URI even when DB_DIALECT=${runtime.dialect} because legacy Mongo-backed startup modules are still active`
+          );
+        }
+      },
       logger,
       getErrText
     });
-    const activeMongoRuntime = getConfiguredDbRuntime('mongo');
 
     // 初始化 REDIS/DB/S3
     await Promise.all([
@@ -127,40 +137,36 @@ export async function registerNodeInstrumentation() {
         logger,
         getErrText
       }),
-      ...(activeMongoRuntime !== undefined
+      runInitializationStep({
+        step: 'connect-main-mongo',
+        stage: InitialErrorEnum.MONGO_ERROR,
+        action: () =>
+          connectMongo({
+            db: connectionMongo,
+            url: MONGO_URL
+          }),
+        logger,
+        getErrText,
+        meta: {
+          mongoUrl: MONGO_URL
+        }
+      }),
+      ...(hasSeparateMongoLogUri && connectionLogMongo !== connectionMongo
         ? [
             runInitializationStep({
-              step: 'connect-main-mongo',
+              step: 'connect-log-mongo',
               stage: InitialErrorEnum.MONGO_ERROR,
               action: () =>
                 connectMongo({
-                  db: connectionMongo,
-                  url: MONGO_URL
+                  db: connectionLogMongo,
+                  url: MONGO_LOG_URL
                 }),
               logger,
               getErrText,
               meta: {
-                mongoUrl: MONGO_URL
+                mongoLogUrl: MONGO_LOG_URL
               }
-            }),
-            ...(hasSeparateMongoLogUri && connectionLogMongo !== connectionMongo
-              ? [
-                  runInitializationStep({
-                    step: 'connect-log-mongo',
-                    stage: InitialErrorEnum.MONGO_ERROR,
-                    action: () =>
-                      connectMongo({
-                        db: connectionLogMongo,
-                        url: MONGO_LOG_URL
-                      }),
-                    logger,
-                    getErrText,
-                    meta: {
-                      mongoLogUrl: MONGO_LOG_URL
-                    }
-                  })
-                ]
-              : [])
+            })
           ]
         : []),
       runInitializationStep({

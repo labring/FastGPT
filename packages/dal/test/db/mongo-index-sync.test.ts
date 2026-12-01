@@ -1,4 +1,4 @@
-import { Schema } from 'mongoose';
+import { mongo, Schema } from 'mongoose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
@@ -146,6 +146,65 @@ describe('@fastgpt/dal/db/mongo additive index sync, collMod TTL, safe drops, an
     const liveAfterDrop = (await nativeCol.indexes()).map((i) => i.name);
     expect(liveAfterDrop).toContain('dba_custom_idx');
     expect(liveAfterDrop).not.toContain('fg_sync_retired');
+  });
+
+  it('compares BSON partialFilterExpression values losslessly by type, subType, and raw bytes', async () => {
+    const colName = 'fg_sync_bson_partial_col';
+    const nativeCol = harness.client.connection.db!.collection(colName);
+
+    await nativeCol.createIndex(
+      { teamId: 1 },
+      {
+        name: 'fg_sync_bson_bin',
+        partialFilterExpression: {
+          marker: new mongo.BSON.Binary(Buffer.from([0xff]), 0)
+        }
+      }
+    );
+
+    // 1. 不同字节 0xfe vs 0xff（String() 会撞成同一字符）必须判为 skipped_mismatch，绝不误删索引
+    const diffBytesDrop = await dropManagedMongoIndexIfExists({
+      client: harness.client,
+      collectionName: colName,
+      indexName: 'fg_sync_bson_bin',
+      expectedKey: { teamId: 1 },
+      expectedOptions: {
+        partialFilterExpression: {
+          marker: new mongo.BSON.Binary(Buffer.from([0xfe]), 0)
+        }
+      }
+    });
+    expect(diffBytesDrop.status).toBe('skipped_mismatch');
+
+    // 2. 同字节但不同 BSON Binary subType 也必须判为 skipped_mismatch
+    const diffSubTypeDrop = await dropManagedMongoIndexIfExists({
+      client: harness.client,
+      collectionName: colName,
+      indexName: 'fg_sync_bson_bin',
+      expectedKey: { teamId: 1 },
+      expectedOptions: {
+        partialFilterExpression: {
+          marker: new mongo.BSON.Binary(Buffer.from([0xff]), 2)
+        }
+      }
+    });
+    expect(diffSubTypeDrop.status).toBe('skipped_mismatch');
+    expect((await nativeCol.indexes()).map((i) => i.name)).toContain('fg_sync_bson_bin');
+
+    // 3. 精确匹配 BSON Binary（0xff, subType=0）方可安全删除
+    const exactDrop = await dropManagedMongoIndexIfExists({
+      client: harness.client,
+      collectionName: colName,
+      indexName: 'fg_sync_bson_bin',
+      expectedKey: { teamId: 1 },
+      expectedOptions: {
+        partialFilterExpression: {
+          marker: new mongo.BSON.Binary(Buffer.from([0xff]), 0)
+        }
+      }
+    });
+    expect(exactDrop.status).toBe('dropped');
+    expect((await nativeCol.indexes()).map((i) => i.name)).not.toContain('fg_sync_bson_bin');
   });
 
   it('retries cleanly when MongoDB returns Error 285 (IndexBuildAlreadyInProgress)', async () => {

@@ -331,14 +331,7 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
       [colPaused, colQaErr, colChunkErr].sort()
     );
 
-    // 跨方言 tx 即使在空集合范围也必须首行 fail-closed
-    const fakeObTx = createManagedDbSession({
-      dialect: 'oceanbase',
-      datasource: 'main',
-      nativeTx: {}
-    }).session;
-    await expect(
-      repo.hasErrors({ teamId, datasetId, collectionIds: [] }, { tx: fakeObTx })
-    ).rejects.toThrow(DbConfigurationError);
+    // 显式直连主库读取路径同样工作
+    expect(await repo.hasErrors({ teamId, datasetId }, { useReadReplica: false })).toBe(true);
   });
 });

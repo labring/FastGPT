@@ -108,21 +108,4 @@ export abstract class OceanBaseRepositoryBase<
   protected tryNormalizeId(id: string): string | null {
     return isValidEntityId(id) ? normalizeEntityId(id) : null;
   }
-
-  /** 过滤合法 24-hex ID 并按小写保序去重（与 `MongoRepositoryBase.validUniqueOids` 对称）。 */
-  protected validUniqueIds(ids: readonly string[]): string[] {
-    const seen = new Set<string>();
-    const result: string[] = [];
-    for (const id of ids) {
-      if (!isValidEntityId(id)) {
-        continue;
-      }
-      const normalized = normalizeEntityId(id);
-      if (!seen.has(normalized)) {
-        seen.add(normalized);
-        result.push(normalized);
-      }
-    }
-    return result;
-  }
 }

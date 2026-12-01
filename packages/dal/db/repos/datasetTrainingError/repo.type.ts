@@ -7,7 +7,6 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexItemSchema } from '@fastgpt/global/core/dataset/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
-import type { DbSession } from '../../types';
 
 /** 训练异常列表的集合来源字段（DAL 专属 ReadSchema，统一使用 `EntityIdSchema` 并兼容存量 null）。 */
 export const DatasetTrainingErrorCollectionReadSchema = z.object({
@@ -64,11 +63,16 @@ export type DatasetTrainingErrorScope = {
   collectionIds?: readonly EntityId[];
 };
 
+/**
+ * 训练异常分页查询入参。
+ *
+ * 注：底层跨集合聚合依赖 MongoDB `$unionWith`（MongoDB 明确禁止在多文档事务内执行，错误码 263），
+ * 因此本只读 CQRS 视图契约不接受事务会话 `tx`，仅保留只读副本路由选项。
+ */
 export type DatasetTrainingErrorPageInput = {
   scope: DatasetTrainingErrorScope;
   offset: number;
   limit: number;
-  tx?: DbSession;
   useReadReplica?: boolean;
 };
 
@@ -85,11 +89,11 @@ export type DatasetTrainingErrorCollectionPage = {
   total: number;
 };
 
-/** 跨集合只读 CQRS 仓储：查询最终失败或欠费阻塞的训练项（文档解析、QA 原文与分块）。 */
+/** 跨集合只读 CQRS 仓储：查询最终失败或欠费阻塞的训练项（文档解析、QA 原文与分块；非事务只读聚合）。 */
 export type DatasetTrainingErrorRepository = {
   hasErrors: (
     scope: DatasetTrainingErrorScope,
-    options?: { tx?: DbSession; useReadReplica?: boolean }
+    options?: { useReadReplica?: boolean }
   ) => Promise<boolean>;
   getItemPage: (input: DatasetTrainingErrorPageInput) => Promise<{
     items: DatasetTrainingErrorItemDTO[];

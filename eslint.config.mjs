@@ -93,8 +93,13 @@ const MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES = [
   },
   {
     selector:
-      'NewExpression[callee.name="Schema"] Property[key.name="index"][value.type="ObjectExpression"]:not(:has(Property[key.name="type"]))',
+      'NewExpression[callee.name="Schema"] Property[key.name="index"] > ObjectExpression.value:not(:has(> Property[key.name="type"]))',
     message: '禁止字段级隐式索引 index: {...}，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+  },
+  {
+    selector:
+      'NewExpression[callee.name="Schema"] Property[key.name="index"] > ObjectExpression.value:has(> Property[key.name="type"][value.type="Literal"])',
+    message: '禁止字段级隐式索引 index: { type: "..." }，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
   },
   {
     selector: 'NewExpression[callee.name="Schema"] Property[key.name="unique"][value.value=true]',

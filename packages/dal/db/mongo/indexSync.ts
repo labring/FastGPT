@@ -1,4 +1,4 @@
-import type { Mongoose } from 'mongoose';
+import { mongo, type Mongoose } from 'mongoose';
 import { DbConfigurationError } from '../errors';
 import type { DbDatasource, DbLogger } from '../types';
 import {
@@ -77,6 +77,75 @@ export type DropMongoIndexResult = {
   reason?: string;
 };
 
+const normalizeBsonObject = (value: object, bsonType: string): unknown => {
+  const record = value as Record<string, unknown>;
+
+  if (bsonType === 'Binary' || bsonType === 'UUID') {
+    const subType =
+      typeof record.sub_type === 'number' ? record.sub_type : bsonType === 'UUID' ? 4 : 0;
+    const rawBuffer = record.buffer instanceof Uint8Array ? record.buffer : record.id;
+    const position = typeof record.position === 'number' ? record.position : undefined;
+    const base64 =
+      rawBuffer instanceof Uint8Array
+        ? Buffer.from(
+            rawBuffer.buffer,
+            rawBuffer.byteOffset,
+            position !== undefined ? Math.min(position, rawBuffer.byteLength) : rawBuffer.byteLength
+          ).toString('base64')
+        : '';
+    return { __bson: 'Binary', subType, base64 };
+  }
+
+  if (bsonType === 'ObjectId') {
+    return {
+      __bson: 'ObjectId',
+      hex: typeof record.toHexString === 'function' ? record.toHexString() : String(value)
+    };
+  }
+
+  if (bsonType === 'Decimal128') {
+    const bytes = record.bytes;
+    return {
+      __bson: 'Decimal128',
+      bytes:
+        bytes instanceof Uint8Array
+          ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('hex')
+          : String(value)
+    };
+  }
+
+  if (bsonType === 'Long') {
+    return {
+      __bson: 'Long',
+      value: typeof record.toString === 'function' ? record.toString() : String(value),
+      unsigned: Boolean(record.unsigned)
+    };
+  }
+
+  if (bsonType === 'Timestamp') {
+    return { __bson: 'Timestamp', low: record.low, high: record.high };
+  }
+
+  if (bsonType === 'BSONRegExp') {
+    const options = typeof record.options === 'string' ? [...record.options].sort().join('') : '';
+    return { __type: 'RegExp', source: record.pattern, flags: options };
+  }
+
+  if (bsonType === 'Int32' || bsonType === 'Double') {
+    return { __bson: bsonType, value: record.value };
+  }
+
+  if (bsonType === 'MinKey' || bsonType === 'MaxKey') {
+    return { __bson: bsonType };
+  }
+
+  // 其余罕见 BSON 类型（Code / DBRef / BSONSymbol 等）统一走 EJSON 严格无损序列化，绝不退化为有损 String(value)。
+  return {
+    __bson: bsonType,
+    ejson: normalizeValue(mongo.BSON.EJSON.serialize({ v: value }, { relaxed: false }))
+  };
+};
+
 const normalizeValue = (value: unknown): unknown => {
   if (value instanceof Date) {
     return {
@@ -85,7 +154,14 @@ const normalizeValue = (value: unknown): unknown => {
     };
   }
   if (value instanceof RegExp) {
-    return { __type: 'RegExp', source: value.source, flags: value.flags };
+    return { __type: 'RegExp', source: value.source, flags: [...value.flags].sort().join('') };
+  }
+  if (Buffer.isBuffer(value) || ArrayBuffer.isView(value)) {
+    return {
+      __bson: 'Binary',
+      subType: 0,
+      base64: Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64')
+    };
   }
   if (Array.isArray(value)) {
     return value.map(normalizeValue);
@@ -93,7 +169,7 @@ const normalizeValue = (value: unknown): unknown => {
   if (value !== null && typeof value === 'object') {
     const record = value as Record<string, unknown>;
     if (typeof record._bsontype === 'string') {
-      return { __type: record._bsontype, value: String(value) };
+      return normalizeBsonObject(value, record._bsontype);
     }
     const sorted: Record<string, unknown> = {};
     for (const key of Object.keys(record).sort()) {

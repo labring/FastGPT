@@ -10,12 +10,12 @@ import type { DbDatasource, DbSession } from '@fastgpt/dal/db/types';
 import { getLogger, LogCategories } from '../logger';
 import { connectionMongo, type ClientSession } from './index';
 import {
-  afterMongoCommit,
   clearPendingMongoAfterCommit,
   flushMongoAfterCommit,
   getBridgedMongoSession,
   registerBridgedMongoSession,
-  registerManagedMongoSession
+  registerManagedMongoSession,
+  scheduleMongoAfterCommitSync
 } from './sessionCommitHook';
 
 const logger = getLogger(LogCategories.INFRA.MONGO);
@@ -70,7 +70,7 @@ export const bridgeClientSessionToDbSession = (
     datasource: datasource ?? 'main',
     nativeTx: session,
     onAfterCommit: (callback) => {
-      void afterMongoCommit(session, callback);
+      scheduleMongoAfterCommitSync(session, callback);
     }
   }).session;
   bridgedWrapperSessions.add(managedSession);

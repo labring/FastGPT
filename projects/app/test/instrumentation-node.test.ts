@@ -108,6 +108,8 @@ vi.mock('@fastgpt/service/common/metrics', () => ({
 }));
 
 import { SystemMigrationStatusEnum } from '@fastgpt/global/migration/constants';
+import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
@@ -422,6 +424,27 @@ describe('registerNodeInstrumentation', () => {
       });
     } finally {
       global.systemInstanceConfig = previousSnapshot;
+    }
+  });
+
+  it('fails fast during configure-db-runtime when DB_DIALECT=oceanbase has no companion MONGODB_URI', async () => {
+    vi.clearAllMocks();
+    vi.stubEnv('DB_DIALECT', 'oceanbase');
+    vi.stubEnv('OCEANBASE_DB_URI', 'mysql://root@127.0.0.1:2881/fastgpt');
+    vi.stubEnv('MONGODB_URI', '');
+
+    const connectMongoSpy = vi.spyOn(mongoInit, 'connectMongo');
+    await closeDbRuntime();
+    try {
+      await expect(registerNodeInstrumentation()).rejects.toThrow('App exited before readiness');
+      expect(mocks.exit).toHaveBeenCalledTimes(1);
+      expect(mocks.exit).toHaveBeenCalledWith(1);
+      expect(connectMongoSpy).not.toHaveBeenCalled();
+      expect(mocks.getInitConfig).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      await closeDbRuntime();
+      configureDalRuntime({ dialect: 'mongo' });
     }
   });
 });
