@@ -167,8 +167,8 @@ const MarkdownRender = ({
 
   // 静态全量渲染时的格式化文本
   const formatSource = useMemo(
-    () => (forbidZhFormat ? source : mdTextFormat(source)),
-    [forbidZhFormat, source]
+    () => (renderStreamBlocks || forbidZhFormat ? source : mdTextFormat(source)),
+    [forbidZhFormat, renderStreamBlocks, source]
   );
 
   const markdownClassName = `markdown ${styles.markdown}
