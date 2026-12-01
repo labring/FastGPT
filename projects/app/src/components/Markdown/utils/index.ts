@@ -486,7 +486,8 @@ export const mdTextFormat = (text: string) => {
     } else if (squareBracket) {
       return `$$${squareBracket}$$`;
     } else if (roundBracket) {
-      return `$${roundBracket}$`;
+      const trimmed = roundBracket.trim();
+      return trimmed ? `$${trimmed}$` : match;
     }
     return match;
   });

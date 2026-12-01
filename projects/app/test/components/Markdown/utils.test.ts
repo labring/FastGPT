@@ -9,7 +9,7 @@ import {
 describe('Markdown utils', () => {
   describe('mdTextFormat', () => {
     it('should format latex expressions correctly', () => {
-      const input = 'Here is some math: \\[x^2 + y^2 = z^2\\] and inline \\(a+b=c\\)';
+      const input = 'Here is some math: \\[x^2 + y^2 = z^2\\] and inline \\( a+b=c \\)';
       const expected = 'Here is some math: $$x^2 + y^2 = z^2$$ and inline $a+b=c$';
       expect(mdTextFormat(input)).toBe(expected);
     });

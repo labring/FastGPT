@@ -3,6 +3,8 @@ import RemarkMath from 'remark-math';
 import RemarkBreaks from 'remark-breaks';
 import RehypeKatex from 'rehype-katex';
 import RemarkGfm from 'remark-gfm';
+import remarkCjkFriendly from 'remark-cjk-friendly';
+import remarkCjkFriendlyGfmStrikethrough from 'remark-cjk-friendly-gfm-strikethrough';
 import RehypeExternalLinks from 'rehype-external-links';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
@@ -12,18 +14,26 @@ import { fastgptMarkdownSanitizeSchema } from './sanitizeSchema';
 import { rehypeImageCitations } from './rehypeImageCitations';
 import { rehypeTablePipes } from './rehypeTablePipes';
 import { remarkCjkAutolink } from './remarkCjkAutolink';
+import { remarkListComparisonOperator } from './remarkListComparisonOperator';
+import { remarkSafeSingleDollarMath } from './remarkSafeSingleDollarMath';
 
 /**
  * Markdown Remark 解析插件配置：
- * - RemarkMath: 解析 LaTeX 数学公式语法 ($...$, $$...$$)
- * - RemarkGfm: 启用 GFM 扩展（表格、删除线等），关闭 singleTilde 避免波浪号混淆
+ * - remarkCjkFriendly: 修正中文/CJK 全角标点紧贴加粗/斜体时解析失效的边界
+ * - RemarkMath + remarkSafeSingleDollarMath: 解析 LaTeX 公式并按 Pandoc 规则防单 `$` 货币误判
+ * - RemarkGfm + remarkCjkFriendlyGfmStrikethrough: 启用 GFM 扩展（关闭单波浪线误删，支持 CJK 删除线边界）
  * - remarkCjkAutolink: 在 CJK / 全角标点处截断 GFM 裸链接，防止后续标点与正文被吞入 href
+ * - remarkListComparisonOperator: 将列表项首位数值比较符（如 `- > 25`）从误判引用还原为普通文本
  * - RemarkBreaks: 将软换行转换为真实 <br> 换行
  */
 export const markdownRemarkPlugins: PluggableList = [
+  remarkCjkFriendly,
   RemarkMath,
+  remarkSafeSingleDollarMath,
   [RemarkGfm, { singleTilde: false }],
+  remarkCjkFriendlyGfmStrikethrough,
   remarkCjkAutolink,
+  remarkListComparisonOperator,
   RemarkBreaks
 ];
 
