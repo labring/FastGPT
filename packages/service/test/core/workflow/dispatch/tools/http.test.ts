@@ -86,10 +86,47 @@ describe('replaceJsonBodyString', () => {
     it('should correctly replace object variables', () => {
       const input = '{"profile": {{userProfile}}, "info": "Profile: {{userProfile}}"}';
       const expected =
-        '{"profile": {"name":"John","email":"john@example.com"}, "info": "Profile: {"name":"John","email":"john@example.com"}"}';
+        '{"profile": {"name":"John","email":"john@example.com"}, "info": "Profile: {\\"name\\":\\"John\\",\\"email\\":\\"john@example.com\\"}"}';
 
       const result = replaceJsonBodyString({ text: input }, mockProps);
       expect(result).toBe(expected);
+      expect(JSON.parse(result)).toEqual({
+        profile: mockVariables.userProfile,
+        info: `Profile: ${JSON.stringify(mockVariables.userProfile)}`
+      });
+    });
+
+    it('should format each occurrence by its own quote context', () => {
+      // 同一变量先出现在引号内、再出现在引号外
+      expect(
+        JSON.parse(
+          replaceJsonBodyString(
+            { text: '{"text": "{{userProfile}}", "raw": {{userProfile}}}' },
+            mockProps
+          )
+        )
+      ).toEqual({
+        text: JSON.stringify(mockVariables.userProfile),
+        raw: mockVariables.userProfile
+      });
+
+      // 节点输出引用走同一套规则
+      expect(
+        JSON.parse(
+          replaceJsonBodyString(
+            { text: '{"raw": {{$node1.output4$}}, "text": "{{$node1.output4$}}"}' },
+            mockProps
+          )
+        )
+      ).toEqual({ raw: { nested: 'value' }, text: '{"nested":"value"}' });
+
+      // 空值在引号外是 null，在引号内是空字符串
+      expect(
+        replaceJsonBodyString({ text: '{"raw": {{nullVar}}, "text": "{{nullVar}}"}' }, mockProps)
+      ).toBe('{"raw": null, "text": ""}');
+      expect(
+        replaceJsonBodyString({ text: '{"text": "{{nullVar}}", "raw": {{nullVar}}}' }, mockProps)
+      ).toBe('{"text": "", "raw": null}');
     });
 
     it('should correctly replace array variables and node output variables', () => {
