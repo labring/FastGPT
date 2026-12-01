@@ -79,8 +79,49 @@ const DAL_REPO_TYPE_FORBIDDEN_DRIVER_PATTERNS = [
   }
 ];
 
+const MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES = [
+  {
+    selector:
+      'CallExpression[callee.property.name="index"][arguments.length>=1][arguments.0.type="ObjectExpression"]',
+    message:
+      '禁止直接调用 schema.index()，DAL 集合须使用 defineMongoCollection({ indexes })，存量旧集合须使用 defineIndex。'
+  },
+  {
+    selector:
+      'NewExpression[callee.name="Schema"] Property[key.name="index"][value.type="Literal"][value.value!=false][value.value!=null]',
+    message: '禁止字段级隐式索引 index，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+  },
+  {
+    selector:
+      'NewExpression[callee.name="Schema"] Property[key.name="index"][value.type="ObjectExpression"]:not(:has(Property[key.name="type"]))',
+    message: '禁止字段级隐式索引 index: {...}，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+  },
+  {
+    selector: 'NewExpression[callee.name="Schema"] Property[key.name="unique"][value.value=true]',
+    message: '禁止字段级隐式唯一索引 unique: true，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+  },
+  {
+    selector: 'NewExpression[callee.name="Schema"] Property[key.name="sparse"][value.value=true]',
+    message: '禁止字段级隐式索引 sparse: true，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+  },
+  {
+    selector: 'NewExpression[callee.name="Schema"] Property[key.name="text"][value.value=true]',
+    message: '禁止字段级隐式文本索引 text: true，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+  },
+  {
+    selector:
+      'NewExpression[callee.name="Schema"] Property[key.name="expires"][value.type="Literal"][value.value!=null]',
+    message: '禁止字段级隐式 TTL 索引 expires，请通过 defineMongoCollection({ indexes }) 的 expireAfterSeconds 显式声明。'
+  },
+  {
+    selector: 'Property[key.name="deprecated"][value.value=true]',
+    message: '严禁在 Schema 中新增 deprecated: true 索引墓碑，淘汰索引走两版本 Expand-Contract 迁移任务。'
+  }
+];
+
 const DAL_DB_REPO_SYNTAX_REDLINES = [
   groupedChatSourceComparisonRule,
+  ...MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES,
   {
     selector:
       'CallExpression[callee.property.name="date"][callee.object.property.name="coerce"]',
@@ -94,15 +135,6 @@ const DAL_DB_REPO_SYNTAX_REDLINES = [
   {
     selector: 'ExportNamedDeclaration[source!=null]',
     message: 'DAL 仓储禁止使用 export { ... } from 重导出，请直接从源模块导入。'
-  },
-  {
-    selector:
-      'CallExpression[callee.property.name="index"][arguments.length>=1][arguments.0.type="ObjectExpression"]',
-    message: '禁止直接调用 schema.index()，所有索引必须通过 defineMongoCollection({ indexes }) 声明。'
-  },
-  {
-    selector: 'Property[key.name="deprecated"][value.value=true]',
-    message: '严禁在 Schema 中新增 deprecated: true 索引墓碑，淘汰索引走两版本 Expand-Contract 迁移任务。'
   },
   {
     selector:
@@ -220,6 +252,28 @@ export default defineConfig([
             ...DAL_REPO_TYPE_FORBIDDEN_DRIVER_PATTERNS
           ]
         }
+      ]
+    }
+  },
+  {
+    name: 'fastgpt/mongo-schema-no-implicit-indexes',
+    files: [
+      'packages/service/**/*schema*.ts',
+      'packages/service/**/*Schema*.ts',
+      'pro/admin/src/**/*schema*.ts',
+      'pro/admin/src/**/*Schema*.ts'
+    ],
+    ignores: [
+      'packages/service/common/mongo/schemaIndexes.ts',
+      'pro/admin/src/dal/**',
+      '**/test/**',
+      '**/*.test.ts'
+    ],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        groupedChatSourceComparisonRule,
+        ...MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES
       ]
     }
   },

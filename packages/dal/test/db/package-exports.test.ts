@@ -624,6 +624,48 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         ruleId: 'no-restricted-syntax'
       },
       {
+        name: 'mongo/schema.ts declaring inline field index: true',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ teamId: { type: String, index: true } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field index: { unique: true }',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ code: { type: String, index: { unique: true } } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field unique: true',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ code: { type: String, unique: true } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field sparse: true',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ code: { type: String, sparse: true } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field text: true',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ body: { type: String, text: true } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'mongo/schema.ts declaring inline field expires TTL',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ createTime: { type: Date, expires: 3600 } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'legacy service schema.ts declaring inline unique: true',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nexport const s = new Schema({ code: { type: String, unique: true } });\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
         name: 'mongo/schema.ts declaring deprecated: true',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
         code: 'export const idx = { key: { a: 1 }, options: { deprecated: true } };\n',
@@ -672,6 +714,11 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'mongo/repo.ts using object projection and returnDocument: after',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
         code: "export class Demo {\n  model!: { find: (f: object, p: object) => unknown; findOneAndUpdate: (f: object, u: object, o: object) => unknown };\n  run() {\n    this.model.find({}, { _id: 1, name: 1 });\n    return this.model.findOneAndUpdate({}, {}, { returnDocument: 'after' });\n  }\n}\n"
+      },
+      {
+        name: 'mongo/schema.ts with fields named text/index and explicit defineMongoCollection indexes unique/sparse',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
+        code: "import { Schema } from 'mongoose';\nimport { defineMongoCollection } from '../../../mongo/collection';\nconst DemoSchema = new Schema({ text: { type: String, required: true }, index: { type: Number }, expires: { type: Date } }, { versionKey: false });\nexport const demoCol = defineMongoCollection({ name: 'demo', schema: DemoSchema, indexes: [{ key: { text: 1 }, options: { name: 'fg_demo_text', unique: true, sparse: true } }] });\n"
       }
     ];
 
