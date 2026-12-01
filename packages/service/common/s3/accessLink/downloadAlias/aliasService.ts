@@ -4,6 +4,7 @@ import {
   DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
   type CreateS3DownloadAliasWriteInput,
   type S3DownloadAliasDomainDTO,
+  type S3DownloadAliasLookupBatchResult,
   type S3DownloadAliasRepository,
   type TouchS3DownloadAliasLeaseInput
 } from '@fastgpt/dal/db/repos/s3DownloadAlias/repo.type';
@@ -63,6 +64,21 @@ export class S3DownloadAliasService {
       return [];
     }
     return this.s3DownloadAliasRepo.findByAliasKeys({
+      aliasKeys,
+      onlyActive: true,
+      tx
+    });
+  }
+
+  /** 按 `aliasKeys` 批量查询未过期的下载别名，并在单次数据库往返内返回服务端权威当前时刻。 */
+  async findByAliasKeysWithServerTime({
+    aliasKeys,
+    tx
+  }: {
+    aliasKeys: string[];
+    tx?: DbSession;
+  }): Promise<S3DownloadAliasLookupBatchResult> {
+    return this.s3DownloadAliasRepo.findByAliasKeysWithServerTime({
       aliasKeys,
       onlyActive: true,
       tx

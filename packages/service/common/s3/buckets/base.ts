@@ -991,7 +991,7 @@ export class S3BaseBucket {
       url: await createS3DownloadAccessUrl({
         objectKey: key,
         bucketName: this.bucketName,
-        expiredTime: addMinutes(new Date(), Math.ceil(expires / 60)),
+        ttlMs: Math.ceil(expires / 60) * 60 * 1000,
         filename: filename ?? getDownloadFilenameFromKey(key),
         responseContentType,
         ...(fallbackExtension ? { fallbackExtension } : {})

@@ -12,6 +12,7 @@ import {
   TouchS3DownloadAliasLeaseSchema,
   type CreateS3DownloadAliasWriteInput,
   type S3DownloadAliasDomainDTO,
+  type S3DownloadAliasLookupBatchResult,
   type S3DownloadAliasRepository,
   type TouchS3DownloadAliasLeaseInput
 } from '../repo.type';
@@ -149,26 +150,40 @@ const getDocIdString = (doc: unknown): string | undefined => {
   return undefined;
 };
 
-const buildInsertDoc = (
-  entry: PreparedCreateItem,
-  oid: (id: string) => unknown,
-  defaultNow: Date
-) => ({
-  _id: oid(entry.id),
-  aliasId: entry.aliasId,
-  aliasKey: entry.aliasKey,
-  bucketName: entry.bucketName,
-  objectKey: entry.objectKey,
-  ...(entry.filename !== undefined ? { filename: entry.filename } : {}),
-  ...(entry.responseContentType !== undefined
-    ? { responseContentType: entry.responseContentType }
-    : {}),
-  createTime: entry.createTime ?? defaultNow,
-  updateTime: entry.updateTime ?? defaultNow,
-  lastIssuedAt: entry.lastIssuedAt,
-  purgeAt: entry.purgeAt,
-  ...(entry.disabledAt !== undefined ? { disabledAt: entry.disabledAt } : {})
-});
+const buildInsertDoc = ({
+  entry,
+  oid,
+  defaultNow
+}: {
+  entry: PreparedCreateItem;
+  oid: (id: string) => unknown;
+  defaultNow?: Date;
+}) => {
+  const createTime = entry.createTime ?? defaultNow;
+  const updateTime = entry.updateTime ?? defaultNow;
+  if (createTime === undefined || updateTime === undefined) {
+    throw new Error(
+      'Default server timestamp is required when createTime or updateTime is omitted'
+    );
+  }
+
+  return {
+    _id: oid(entry.id),
+    aliasId: entry.aliasId,
+    aliasKey: entry.aliasKey,
+    bucketName: entry.bucketName,
+    objectKey: entry.objectKey,
+    ...(entry.filename !== undefined ? { filename: entry.filename } : {}),
+    ...(entry.responseContentType !== undefined
+      ? { responseContentType: entry.responseContentType }
+      : {}),
+    createTime,
+    updateTime,
+    lastIssuedAt: entry.lastIssuedAt,
+    purgeAt: entry.purgeAt,
+    ...(entry.disabledAt !== undefined ? { disabledAt: entry.disabledAt } : {})
+  };
+};
 
 /** S3DownloadAlias 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoS3DownloadAliasRepository
@@ -277,6 +292,57 @@ export class MongoS3DownloadAliasRepository
       )
       .lean();
     return this.parseList(docs);
+  }
+
+  async findByAliasKeysWithServerTime({
+    aliasKeys,
+    onlyActive,
+    tx
+  }: {
+    aliasKeys: string[];
+    onlyActive?: boolean;
+    tx?: DbSession;
+  }): Promise<S3DownloadAliasLookupBatchResult> {
+    const uniqueKeys = Array.from(new Set(aliasKeys));
+    if (uniqueKeys.length === 0) {
+      return {
+        items: [],
+        serverTime: await this.getServerTime()
+      };
+    }
+
+    // 通过 $facet 在单次 aggregate 往返内同时获取匹配记录与服务端权威时钟 $$NOW（0 命中也输出单行）。
+    const [result] = await this.model.aggregate<{ docs?: unknown[]; serverTime?: unknown }>(
+      [
+        {
+          $match: {
+            aliasKey: { $in: uniqueKeys },
+            ...buildOnlyActiveFilter(onlyActive)
+          }
+        },
+        {
+          $facet: {
+            docs: [{ $project: S3_DOWNLOAD_ALIAS_PROJECTION }]
+          }
+        },
+        {
+          $project: {
+            docs: 1,
+            serverTime: '$$NOW'
+          }
+        }
+      ],
+      this.txOpts(tx)
+    );
+
+    if (!(result?.serverTime instanceof Date)) {
+      throw new Error('MongoDB aggregation did not return server $$NOW');
+    }
+
+    return {
+      items: this.parseList(Array.isArray(result.docs) ? result.docs : []),
+      serverTime: result.serverTime
+    };
   }
 
   async findByObject({
@@ -440,10 +506,12 @@ export class MongoS3DownloadAliasRepository
     // 只有已开启活跃事务的会话才会受 E11000 中止事务影响；普通 ClientSession 走 unordered insertMany + 过期抢占并透传 session。
     const inActiveTransaction = txOpts.session?.inTransaction() === true;
 
-    const resolveInsertDefaultNow = async (entries: readonly PreparedCreateItem[]) =>
+    const resolveInsertDefaultNow = async (
+      entries: readonly PreparedCreateItem[]
+    ): Promise<Date | undefined> =>
       entries.some((entry) => entry.createTime === undefined || entry.updateTime === undefined)
         ? this.getServerTime()
-        : new Date();
+        : undefined;
 
     // 1. 活跃事务内禁止先 insert 再捕获 E11000（MongoDB 事务遇唯一索引冲突会直接中止当前会话）：
     //    启用过期抢占时先原子尝试更新已知过期 aliasKey，再批量插入剩余未抢占记录。
@@ -473,7 +541,7 @@ export class MongoS3DownloadAliasRepository
         const pendingEntries = pendingInsertIndices.map((index) => prepared[index]!);
         const defaultNow = await resolveInsertDefaultNow(pendingEntries);
         const docsToInsert = pendingEntries.map((entry) =>
-          buildInsertDoc(entry, (id) => this.oid(id), defaultNow)
+          buildInsertDoc({ entry, oid: (id) => this.oid(id), defaultNow })
         );
         try {
           const inserted = await this.model.insertMany(docsToInsert, {
@@ -497,7 +565,7 @@ export class MongoS3DownloadAliasRepository
     // 2. 非事务路径保持单次 unordered insertMany 热路径，遇到唯一索引冲突时先完成整批剩余过期项抢占后再汇总抛出冲突。
     const defaultNow = await resolveInsertDefaultNow(prepared);
     const docsToInsert = prepared.map((entry) =>
-      buildInsertDoc(entry, (id) => this.oid(id), defaultNow)
+      buildInsertDoc({ entry, oid: (id) => this.oid(id), defaultNow })
     );
     try {
       const inserted = await this.model.insertMany(docsToInsert, {
@@ -579,15 +647,37 @@ export class MongoS3DownloadAliasRepository
       parsedItems.map((item) => ({
         updateOne: {
           filter: { aliasId: item.aliasId },
-          update: {
-            $set: {
-              updateTime: item.lastIssuedAt,
-              lastIssuedAt: item.lastIssuedAt
-            },
-            $max: {
-              purgeAt: item.purgeAt
-            }
-          }
+          update:
+            item.lastIssuedAt !== undefined
+              ? {
+                  $set: {
+                    updateTime: item.lastIssuedAt,
+                    lastIssuedAt: item.lastIssuedAt
+                  },
+                  $max: {
+                    purgeAt: item.purgeAt
+                  }
+                }
+              : [
+                  {
+                    $set: {
+                      updateTime: '$$NOW',
+                      lastIssuedAt: '$$NOW',
+                      purgeAt: {
+                        $cond: {
+                          if: {
+                            $and: [
+                              { $eq: [{ $type: '$purgeAt' }, 'date'] },
+                              { $gt: ['$purgeAt', item.purgeAt] }
+                            ]
+                          },
+                          then: '$purgeAt',
+                          else: item.purgeAt
+                        }
+                      }
+                    }
+                  }
+                ]
         }
       })),
       {

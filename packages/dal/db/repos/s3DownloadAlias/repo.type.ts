@@ -48,9 +48,16 @@ export type CreateS3DownloadAliasWriteInput = z.input<typeof CreateS3DownloadAli
 export const TouchS3DownloadAliasLeaseSchema = z.object({
   aliasId: z.string().min(1),
   purgeAt: ValidDateSchema,
-  lastIssuedAt: ValidDateSchema
+  /** 省略时由数据库服务端时钟 `$$NOW` 写入。 */
+  lastIssuedAt: ValidDateSchema.optional()
 });
 export type TouchS3DownloadAliasLeaseInput = z.input<typeof TouchS3DownloadAliasLeaseSchema>;
+
+export type S3DownloadAliasLookupBatchResult = {
+  items: S3DownloadAliasDomainDTO[];
+  /** 数据库服务端权威当前时刻（与 `onlyActive` 过滤同源）。 */
+  serverTime: Date;
+};
 
 export type S3DownloadAliasRepository = {
   findById: (params: { id: string; tx?: DbSession }) => Promise<S3DownloadAliasDomainDTO | null>;
@@ -72,6 +79,12 @@ export type S3DownloadAliasRepository = {
     onlyActive?: boolean;
     tx?: DbSession;
   }) => Promise<S3DownloadAliasDomainDTO[]>;
+  findByAliasKeysWithServerTime: (params: {
+    aliasKeys: string[];
+    /** 若为 `true`，按数据库服务端时钟仅返回 `purgeAt > dbNow` 的未过期记录（跨引擎内联 TTL 过滤）。 */
+    onlyActive?: boolean;
+    tx?: DbSession;
+  }) => Promise<S3DownloadAliasLookupBatchResult>;
   findByObject: (params: {
     bucketName: string;
     objectKey: string;

@@ -233,10 +233,23 @@ export const assertCreateDownloadParams = (
 ): CreateS3DownloadAccessUrlParams => {
   if (!isRecord(params)) throw new S3AccessLinkError(S3AccessLinkErrCode.invalidSignedAlias);
 
+  const expiredTime =
+    params.expiredTime !== undefined
+      ? assertDate(params.expiredTime, S3AccessLinkErrCode.invalidSignedAlias)
+      : undefined;
+  const ttlMs =
+    params.ttlMs !== undefined
+      ? assertPositiveNumber(params.ttlMs, S3AccessLinkErrCode.invalidSignedAlias)
+      : undefined;
+  if (expiredTime === undefined && ttlMs === undefined) {
+    throw new S3AccessLinkError(S3AccessLinkErrCode.invalidSignedAlias);
+  }
+
   return {
     bucketName: assertNonEmptyString(params.bucketName, S3AccessLinkErrCode.invalidSignedAlias),
     objectKey: assertNonEmptyString(params.objectKey, S3AccessLinkErrCode.invalidSignedAlias),
-    expiredTime: assertDate(params.expiredTime, S3AccessLinkErrCode.invalidSignedAlias),
+    ...(expiredTime !== undefined ? { expiredTime } : {}),
+    ...(ttlMs !== undefined ? { ttlMs } : {}),
     ...(params.filename !== undefined
       ? { filename: assertNonEmptyString(params.filename, S3AccessLinkErrCode.invalidSignedAlias) }
       : {}),

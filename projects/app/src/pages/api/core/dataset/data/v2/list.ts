@@ -126,7 +126,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
           ? await createS3DownloadAccessUrl({
               objectKey: item.imageId,
               bucketName: S3Buckets.private,
-              expiredTime: addHours(new Date(), 1)
+              ttlMs: 60 * 60 * 1000
             })
           : undefined;
 

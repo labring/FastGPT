@@ -37,14 +37,19 @@ export const S3SignedDownloadAliasValueSchema = z
   .string()
   .refine(isValidSignedDownloadAliasFormat, 'Invalid signed download alias');
 
-export const CreateS3DownloadAccessUrlParamsSchema = z.object({
-  bucketName: S3AccessBucketNameSchema,
-  objectKey: S3AccessObjectKeySchema,
-  expiredTime: z.coerce.date(),
-  filename: z.string().min(1).optional(),
-  responseContentType: z.string().min(1).optional(),
-  fallbackExtension: z.string().min(1).optional()
-});
+export const CreateS3DownloadAccessUrlParamsSchema = z
+  .object({
+    bucketName: S3AccessBucketNameSchema,
+    objectKey: S3AccessObjectKeySchema,
+    expiredTime: z.coerce.date().optional(),
+    ttlMs: z.number().finite().positive().optional(),
+    filename: z.string().min(1).optional(),
+    responseContentType: z.string().min(1).optional(),
+    fallbackExtension: z.string().min(1).optional()
+  })
+  .refine((data) => data.expiredTime !== undefined || data.ttlMs !== undefined, {
+    message: 'Either expiredTime or ttlMs is required'
+  });
 export type CreateS3DownloadAccessUrlParams = z.infer<typeof CreateS3DownloadAccessUrlParamsSchema>;
 export const CreateS3DownloadAccessUrlsParamsSchema = z
   .array(CreateS3DownloadAccessUrlParamsSchema)

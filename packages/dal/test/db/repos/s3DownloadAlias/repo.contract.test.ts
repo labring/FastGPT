@@ -540,6 +540,32 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
           })
         ).toEqual([fresh]);
 
+        const emptyWithTime = await repo.findByAliasKeysWithServerTime({
+          aliasKeys: [],
+          onlyActive: true
+        });
+        expect(emptyWithTime.items).toEqual([]);
+        expect(emptyWithTime.serverTime).toBeInstanceOf(Date);
+
+        const missWithTime = await repo.findByAliasKeysWithServerTime({
+          aliasKeys: [makeAliasKey('ttlmiss')],
+          onlyActive: true
+        });
+        expect(missWithTime.items).toEqual([]);
+        expect(missWithTime.serverTime).toBeInstanceOf(Date);
+        expect(
+          Math.abs(
+            missWithTime.serverTime.getTime() - (await getCurrentRuntimeMongoServerTime()).getTime()
+          )
+        ).toBeLessThan(10_000);
+
+        const hitWithTime = await repo.findByAliasKeysWithServerTime({
+          aliasKeys: [makeAliasKey('ttlexp'), makeAliasKey('ttlfresh')],
+          onlyActive: true
+        });
+        expect(hitWithTime.items).toEqual([fresh]);
+        expect(hitWithTime.serverTime).toBeInstanceOf(Date);
+
         expect(
           await repo.findByObject({
             bucketName: 'fastgpt-private',
@@ -962,6 +988,22 @@ describe('S3DownloadAliasRepository live contract (Phase 1A MongoDB)', () => {
         // $max 绝不回退已更大的 purgeAt
         expect(afterTouch2?.purgeAt).toEqual(t0);
         expect(afterTouch2?.lastIssuedAt).toEqual(reissuedAt);
+
+        // 省略 lastIssuedAt 时使用数据库服务端时钟 $$NOW 写入并保持 purgeAt 单调
+        const serverBeforeTouch = await getCurrentRuntimeMongoServerTime();
+        await repo.touchLeases({
+          items: [{ aliasId: a2.aliasId, purgeAt: tNewer }]
+        });
+        const serverAfterTouch = await getCurrentRuntimeMongoServerTime();
+        const afterServerTouch = await repo.findByAliasId({ aliasId: a2.aliasId });
+        expect(afterServerTouch?.purgeAt).toEqual(tNewer);
+        expect(afterServerTouch?.lastIssuedAt.getTime()).toBeGreaterThanOrEqual(
+          serverBeforeTouch.getTime()
+        );
+        expect(afterServerTouch?.lastIssuedAt.getTime()).toBeLessThanOrEqual(
+          serverAfterTouch.getTime()
+        );
+        expect(afterServerTouch?.updateTime).toEqual(afterServerTouch?.lastIssuedAt);
 
         const disabledAt = new Date(now.getTime() + 10_000);
         expect(await repo.disableByAliasId({ aliasId: a1.aliasId, disabledAt })).toBe(true);
@@ -1416,6 +1458,52 @@ describe('S3DownloadAliasRepository MongoDB indexes, query plans & bounded defau
       expect(aliasKeysStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(aliasKeysStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(aliasKeysStages.some((stage) => isIndexScanStage(stage, 'aliasKey_1'))).toBe(true);
+
+      // 3b. findByAliasKeysWithServerTime 实际 aggregate $facet 管道命中 aliasKey_1，无 SORT / COLLSCAN
+      const rawAggregateExplain = await collection
+        .aggregate(
+          [
+            {
+              $match: {
+                aliasKey: {
+                  $in: [makeAliasKey('plankey-fresh-'), makeAliasKey('plankey-0-')]
+                },
+                $expr: {
+                  $and: [{ $eq: [{ $type: '$purgeAt' }, 'date'] }, { $gt: ['$purgeAt', '$$NOW'] }]
+                }
+              }
+            },
+            {
+              $facet: {
+                docs: [{ $project: S3_DOWNLOAD_ALIAS_EXPLAIN_PROJECTION }]
+              }
+            },
+            {
+              $project: {
+                docs: 1,
+                serverTime: '$$NOW'
+              }
+            }
+          ],
+          { explain: true }
+        )
+        .toArray();
+      const aggregateExplainRoot = isRecord(rawAggregateExplain[0])
+        ? rawAggregateExplain[0]
+        : rawAggregateExplain;
+      const cursorStage =
+        isRecord(aggregateExplainRoot) && Array.isArray(aggregateExplainRoot.stages)
+          ? aggregateExplainRoot.stages.find((stage) => isRecord(stage) && '$cursor' in stage)
+          : undefined;
+      const aggregateCursorExplain = ExplainStatsSchema.parse(
+        isRecord(cursorStage) && '$cursor' in cursorStage
+          ? cursorStage.$cursor
+          : aggregateExplainRoot
+      );
+      const aggregateStages = collectWinningPlanStages(aggregateCursorExplain);
+      expect(aggregateStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(aggregateStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(aggregateStages.some((stage) => isIndexScanStage(stage, 'aliasKey_1'))).toBe(true);
 
       // 4. findByObject 真实查询形态（+ $expr 服务端时钟 $$NOW）命中 bucketName_1_objectKey_1，无 SORT / COLLSCAN
       const objectExplain = ExplainStatsSchema.parse(

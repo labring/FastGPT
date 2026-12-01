@@ -133,6 +133,12 @@ export const createDownloadAliasSignatureAssert = ({
   };
 };
 
+type ValidatedDownloadRequest = {
+  parsed: CreateS3DownloadAccessUrlParams;
+  aliasKey: string;
+  extension: string;
+};
+
 type PreparedDownloadUrl = {
   parsed: CreateS3DownloadAccessUrlParams;
   aliasKey: string;
@@ -149,11 +155,23 @@ type DownloadAliasGroup = {
   leaseRefreshThreshold: number;
 };
 
+const resolveRequestedExpiredAt = (
+  parsed: CreateS3DownloadAccessUrlParams,
+  referenceNow: Date
+): Date => {
+  const fromTtl =
+    parsed.ttlMs !== undefined ? new Date(referenceNow.getTime() + parsed.ttlMs) : undefined;
+  if (fromTtl && parsed.expiredTime) {
+    return fromTtl.getTime() >= parsed.expiredTime.getTime() ? fromTtl : parsed.expiredTime;
+  }
+  return (fromTtl ?? parsed.expiredTime)!;
+};
+
 /**
  * 批量创建或复用下载 alias，并按输入顺序返回签名 URL。
  *
- * 同一批次先按 aliasKey 去重，再通过 store 批量查找、创建和续租。不同输入即使共享
- * alias，也会按各自过期时间独立生成 expMinute36 和签名。
+ * 同一批次先按 aliasKey 去重，再通过 store 单次查找（同时取回权威当前时刻）、创建和续租。
+ * 不同输入即使共享 alias，也会按各自过期时间独立生成 expMinute36 和签名。
  */
 export const createDownloadUrlsHandler =
   ({
@@ -186,26 +204,57 @@ export const createDownloadUrlsHandler =
       }
     };
 
-    const now = clock();
     const aliasKeyHmacStartedAt = performance.now();
-    const preparedItems: PreparedDownloadUrl[] = paramsList.map((params) => {
+    const validatedRequests: ValidatedDownloadRequest[] = paramsList.map((params) => {
       const parsed = assertCreateDownloadParams(params);
-      const expiresAt = resolveDownloadExpiresAt(parsed.expiredTime, now);
-
       return {
         parsed,
         aliasKey: crypto.buildDownloadAliasKey(parsed),
-        expiresAt,
-        expMinute36: encodeExpiresAtMinute(expiresAt),
         extension: resolveS3DownloadExtension({
           filename: parsed.filename,
           objectKey: parsed.objectKey,
           fallbackExtension: parsed.fallbackExtension
-        }),
-        purgeAt: addHours(expiresAt, S3_ACCESS_LINK_PURGE_GRACE_HOURS)
+        })
       };
     });
     const aliasKeyHmacDurationMs = performance.now() - aliasKeyHmacStartedAt;
+    const uniqueAliasKeys = Array.from(new Set(validatedRequests.map((item) => item.aliasKey)));
+
+    const { initialAliases, now } = await (async () => {
+      const startedAt = performance.now();
+      try {
+        if (stores.downloadAlias.findByAliasKeysWithNow) {
+          const result = await stores.downloadAlias.findByAliasKeysWithNow(uniqueAliasKeys);
+          return {
+            initialAliases: result.records,
+            now: result.now
+          };
+        }
+        const records = await stores.downloadAlias.findByAliasKeys(uniqueAliasKeys);
+        return {
+          initialAliases: records,
+          now: clock()
+        };
+      } finally {
+        storeFindDurationMs += performance.now() - startedAt;
+      }
+    })();
+
+    const preparedItems: PreparedDownloadUrl[] = validatedRequests.map(
+      ({ parsed, aliasKey, extension }) => {
+        const requestedExpiredAt = resolveRequestedExpiredAt(parsed, now);
+        const expiresAt = resolveDownloadExpiresAt(requestedExpiredAt, now);
+
+        return {
+          parsed,
+          aliasKey,
+          expiresAt,
+          expMinute36: encodeExpiresAtMinute(expiresAt),
+          extension,
+          purgeAt: addHours(expiresAt, S3_ACCESS_LINK_PURGE_GRACE_HOURS)
+        };
+      }
+    );
 
     const aliasGroups = Array.from(
       preparedItems
@@ -235,8 +284,6 @@ export const createDownloadUrlsHandler =
         }, new Map())
         .values()
     );
-    const aliasKeys = aliasGroups.map((item) => item.aliasKey);
-    const initialAliases = await findByAliasKeys(aliasKeys);
     const aliasesByKey = new Map(initialAliases.map((alias) => [alias.aliasKey, alias]));
     const aliasSourceByKey = new Map<string, 'reused' | 'created'>(
       initialAliases.map((alias) => [alias.aliasKey, 'reused'])
@@ -251,6 +298,8 @@ export const createDownloadUrlsHandler =
         objectKey: group.parsed.objectKey,
         filename: group.parsed.filename,
         responseContentType: group.parsed.responseContentType,
+        createTime: now,
+        updateTime: now,
         lastIssuedAt: now,
         purgeAt: group.purgeAt
       }));

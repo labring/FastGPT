@@ -41,6 +41,9 @@ const createMockRepo = () => {
   const findByAliasId = vi.fn<S3DownloadAliasRepository['findByAliasId']>(async () => null);
   const findByAliasKey = vi.fn<S3DownloadAliasRepository['findByAliasKey']>(async () => null);
   const findByAliasKeys = vi.fn<S3DownloadAliasRepository['findByAliasKeys']>(async () => []);
+  const findByAliasKeysWithServerTime = vi.fn<
+    S3DownloadAliasRepository['findByAliasKeysWithServerTime']
+  >(async () => ({ items: [], serverTime: new Date('2026-11-30T10:00:00.000Z') }));
   const findByObject = vi.fn<S3DownloadAliasRepository['findByObject']>(async () => []);
   const create = vi.fn<S3DownloadAliasRepository['create']>(async ({ data }) =>
     createSampleDTO({
@@ -89,6 +92,7 @@ const createMockRepo = () => {
     findByAliasId,
     findByAliasKey,
     findByAliasKeys,
+    findByAliasKeysWithServerTime,
     findByObject,
     create,
     createMany,
@@ -105,6 +109,7 @@ const createMockRepo = () => {
     findByAliasId,
     findByAliasKey,
     findByAliasKeys,
+    findByAliasKeysWithServerTime,
     findByObject,
     create,
     createMany,
@@ -315,7 +320,12 @@ describe('S3DownloadAliasService (DI unit tests)', () => {
       filename: 'report.pdf',
       responseContentType: 'application/pdf'
     });
+    const serverNow = new Date('2026-11-30T12:00:00.000Z');
     mocks.findByAliasKeys.mockResolvedValueOnce([dtoWithMeta]);
+    mocks.findByAliasKeysWithServerTime.mockResolvedValueOnce({
+      items: [dtoWithMeta],
+      serverTime: serverNow
+    });
     mocks.findByAliasId.mockResolvedValueOnce(dtoWithMeta);
 
     const byKeys = await store.findByAliasKeys([dtoWithMeta.aliasKey]);
@@ -334,6 +344,17 @@ describe('S3DownloadAliasService (DI unit tests)', () => {
       }
     ]);
     expect('_id' in byKeys[0]!).toBe(false);
+
+    const withNow = await store.findByAliasKeysWithNow?.([dtoWithMeta.aliasKey]);
+    expect(withNow).toEqual({
+      records: byKeys,
+      now: serverNow
+    });
+    expect(mocks.findByAliasKeysWithServerTime).toHaveBeenCalledWith({
+      aliasKeys: [dtoWithMeta.aliasKey],
+      onlyActive: true,
+      tx: undefined
+    });
 
     const byId = await store.findByAliasId(dtoWithMeta.aliasId);
     expect(byId).toEqual(byKeys[0]);

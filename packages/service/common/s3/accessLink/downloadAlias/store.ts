@@ -32,6 +32,13 @@ export const createS3DownloadAliasStore = (
     const records = await service.findByAliasKeys({ aliasKeys });
     return records.map(toAliasRecord);
   },
+  findByAliasKeysWithNow: async (aliasKeys) => {
+    const { items, serverTime } = await service.findByAliasKeysWithServerTime({ aliasKeys });
+    return {
+      records: items.map(toAliasRecord),
+      now: serverTime
+    };
+  },
   findByAliasId: async (aliasId) => {
     const record = await service.findByAliasId({ aliasId });
     return record ? toAliasRecord(record) : null;

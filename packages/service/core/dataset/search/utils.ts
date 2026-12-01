@@ -1,5 +1,4 @@
 import { queryExtension } from '../../ai/functions/queryExtension';
-import { addHours } from 'date-fns';
 import { type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { isHttpUrl } from '@fastgpt/global/common/string/url';
 import { hashStr } from '@fastgpt/global/common/string/tools';
@@ -225,7 +224,7 @@ export const normalizeDatasetIndexImageToModelInput = async ({
     return createS3DownloadAccessUrl({
       objectKey: imageUrl,
       bucketName: S3Buckets.private,
-      expiredTime: addHours(new Date(), 2)
+      ttlMs: 2 * 60 * 60 * 1000
     });
   }
 
