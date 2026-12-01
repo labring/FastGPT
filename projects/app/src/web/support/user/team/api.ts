@@ -43,7 +43,8 @@ export const putTransferTeamOwnership = (userId: string) =>
 /* --------------- team member ---------------- */
 export const getTeamMembers = (
   props: PaginationProps<{
-    status?: 'active' | 'inactive';
+    status?: `${TeamMemberSchema['status']}` | 'inactive';
+    statuses?: `${TeamMemberSchema['status']}`[];
     withOrgs?: boolean;
     withPermission?: boolean;
     searchKey?: string;

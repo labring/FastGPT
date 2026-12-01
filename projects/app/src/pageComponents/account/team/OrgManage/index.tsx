@@ -21,6 +21,7 @@ import type { IconNameType } from '@fastgpt/web/components/common/Icon/type';
 import MyMenu from '@fastgpt/web/components/common/MyMenu';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
+import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useState } from 'react';
 import MemberTag from '@/components/support/user/team/Info/MemberTag';
@@ -77,6 +78,7 @@ function ActionButton({
 
 function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
   const { t } = useSafeTranslation();
+  const { toast } = useToast();
   const { userInfo, isTeamAdmin } = useUserStore();
   const { feConfigs } = useSystemStore();
   const isSyncMember = getIsMemberSyncMode(feConfigs);
@@ -126,7 +128,15 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
   });
 
   const { runAsync: deleteMemberFromTeamReq } = useRequest(delRemoveMember, {
-    onSuccess: refresh,
+    onSuccess(_res, params) {
+      if (params[2] === 'remove') {
+        toast({
+          status: 'success',
+          title: t('account_team:remove_member_success')
+        });
+      }
+      refresh();
+    },
     onError(err: any) {
       if (err?.statusText === TeamErrEnum.memberStatusChanged) {
         setRemovingMember(null);
@@ -240,7 +250,9 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
                   members.map((member) => {
                     const canRemoveFromTeam =
                       member.role !== TeamMemberRoleEnum.owner &&
-                      member.tmbId !== userInfo?.team.tmbId;
+                      member.tmbId !== userInfo?.team.tmbId &&
+                      (!member.permission?.hasManagePer ||
+                        Boolean(userInfo?.team.permission.isOwner));
                     const memberMenuItems = [
                       ...(canRemoveFromTeam
                         ? [

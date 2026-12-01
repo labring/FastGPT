@@ -643,6 +643,15 @@ describe('support user OpenAPI contracts', () => {
     expect(ListTeamMembersBodySchema.safeParse({ tmbIds: ['not-an-id'] }).success).toBe(false);
   });
 
+  it('accepts statuses multi-status filter on team member list', () => {
+    expect(
+      ListTeamMembersBodySchema.parse({
+        statuses: [TeamMemberStatusEnum.pendingLeave, TeamMemberStatusEnum.leave]
+      }).statuses
+    ).toEqual([TeamMemberStatusEnum.pendingLeave, TeamMemberStatusEnum.leave]);
+    expect(ListTeamMembersBodySchema.safeParse({ statuses: ['invalid'] }).success).toBe(false);
+  });
+
   it('requires a login username in team member responses', () => {
     const member = {
       userId: objectId,

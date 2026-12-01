@@ -279,8 +279,8 @@ describe('audit filters and export interactions', () => {
     expect(detailCells[0]?.querySelector('[data-tag-schema]')).toBeNull();
 
     expect(detailCells[1]?.textContent).toContain('Target Pending');
-    expect(detailCells[1]?.querySelector('[data-tag-schema="yellow"]')?.textContent).toBe(
-      'account_team:pending_leave'
+    expect(detailCells[1]?.querySelector('[data-tag-schema="gray"]')?.textContent).toBe(
+      'common:user_leaved'
     );
 
     expect(detailCells[2]?.textContent).toContain('Target Forbidden');

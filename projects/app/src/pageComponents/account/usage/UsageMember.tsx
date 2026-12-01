@@ -6,14 +6,18 @@ import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant
 import type { UsageSourceMember } from '@fastgpt/global/support/wallet/usage/filter';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 
-/** 解析成员异常状态文案（物理缺失、待确认离开、离职、停用），正常在职返回空字符串。 */
+/** 解析成员异常状态文案（物理缺失、离职、停用），待交接按离职展示，正常在职返回空字符串。 */
 export const getUsageMemberStatusLabel = (
   member: Pick<UsageSourceMember, 'status' | 'unavailable'>,
   t: ReturnType<typeof useSafeTranslation>['t']
 ) => {
   if (member.unavailable) return t('account_usage:member_unavailable');
-  if (member.status === TeamMemberStatusEnum.pendingLeave) return t('account_team:pending_leave');
-  if (member.status === TeamMemberStatusEnum.leave) return t('account_team:leave');
+  if (
+    member.status === TeamMemberStatusEnum.pendingLeave ||
+    member.status === TeamMemberStatusEnum.leave
+  ) {
+    return t('account_team:leave');
+  }
   if (member.status === TeamMemberStatusEnum.forbidden) return t('account_team:forbidden');
   return '';
 };

@@ -34,6 +34,9 @@ vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
   useSafeTranslation: () => ({ t: (key: string) => key })
 }));
+vi.mock('@/web/support/user/team/usePendingLeaveCount', () => ({
+  usePendingLeaveCount: () => 0
+}));
 vi.mock('@/pageComponents/common/SecondaryNavigationContainer', () => ({
   default: ({ tabs }: { tabs: SecondaryNavigationTab<string>[] }) =>
     React.createElement(

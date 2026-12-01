@@ -138,6 +138,13 @@ export const ListTeamMembersBodySchema = createPaginationSchema({
       description: '按组织 ID 筛选；空字符串表示根组织'
     }),
   status: TeamMemberStatusSchema.optional(),
+  statuses: z
+    .array(TeamMemberStatusSchema)
+    .optional()
+    .meta({
+      example: [TeamMemberStatusEnum.pendingLeave, TeamMemberStatusEnum.leave],
+      description: '按多个成员状态筛选；与 status 同时传入时优先使用 statuses，空数组返回空列表'
+    }),
   tmbIds: z.array(TeamMemberIdSchema).optional().meta({
     description: '按成员 ID 精确筛选；空数组返回空列表，可与组织和成员组筛选求交'
   }),

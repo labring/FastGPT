@@ -50,11 +50,16 @@ import { SingleSelectFilter } from '@fastgpt/web/components/common/TagFilter';
 import { useEditTitle } from '@/web/common/hooks/useEditTitle';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
+import {
+  usePendingLeaveCount,
+  usePendingLeaveCountActions
+} from '@/web/support/user/team/usePendingLeaveCount';
 import type { MemberTransferTarget } from './MemberTransferLeaveModal';
 
 const InviteModal = dynamic(() => import('./Invite/InviteModal'));
 const TransferOwnershipModal = dynamic(() => import('./TransferOwnershipModal'));
 const MemberTransferLeaveModal = dynamic(() => import('./MemberTransferLeaveModal'));
+const PendingLeaveHandoverModal = dynamic(() => import('./PendingLeaveHandoverModal'));
 
 function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
   const { t } = useSafeTranslation();
@@ -63,14 +68,15 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
   const { feConfigs } = useSystemStore();
   const isSyncMode = getIsMemberSyncMode(feConfigs);
 
-  const { myTeams, onSwitchTeam } = useContextSelector(TeamContext, (v) => v);
+  const { myTeams, onSwitchTeam, refetchTeamSize } = useContextSelector(TeamContext, (v) => v);
+  const pendingLeaveCount = usePendingLeaveCount();
+  const { invalidatePendingLeaveCount } = usePendingLeaveCountActions();
 
   const [status, setStatus] = useState<string | undefined>(TeamMemberStatusEnum.active);
 
   const statusOptions = [
     { label: t('common:All'), value: undefined },
     { label: t('common:user.team.member.active'), value: TeamMemberStatusEnum.active },
-    { label: t('account_team:pending_leave'), value: TeamMemberStatusEnum.pendingLeave },
     { label: t('account_team:leave'), value: TeamMemberStatusEnum.leave },
     ...(isSyncMode
       ? [{ label: t('account_team:forbidden'), value: TeamMemberStatusEnum.forbidden }]
@@ -87,8 +93,23 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
     onClose: onCloseTransferModal
   } = useDisclosure();
 
+  const {
+    isOpen: isOpenHandoverModal,
+    onOpen: onOpenHandoverModal,
+    onClose: onCloseHandoverModal
+  } = useDisclosure();
+
   // member action
   const [searchKey, setSearchKey] = useState<string>('');
+  const statusQueryParams = useMemo(() => {
+    // 成员列表不再单列待交接状态，筛选「离开」时合并查询 pendingLeave 与 leave。
+    if (status === TeamMemberStatusEnum.leave) {
+      return {
+        statuses: [TeamMemberStatusEnum.pendingLeave, TeamMemberStatusEnum.leave]
+      };
+    }
+    return { status };
+  }, [status]);
   const {
     data: members = [],
     isInitialLoading: loadingMembers,
@@ -100,7 +121,7 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
   >(getTeamMembers, {
     pageSize: 20,
     params: {
-      status,
+      ...statusQueryParams,
       withPermission: true,
       withOrgs: true,
       searchKey
@@ -112,11 +133,13 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
 
   const onRefreshMembers = useCallback(() => {
     refetchMemberList();
-  }, [refetchMemberList]);
+    refetchTeamSize();
+    void invalidatePendingLeaveCount();
+  }, [invalidatePendingLeaveCount, refetchMemberList, refetchTeamSize]);
 
   const { isOpen: isOpenInvite, onOpen: onOpenInvite, onClose: onCloseInvite } = useDisclosure();
   const [transferLeaveState, setTransferLeaveState] = useState<{
-    mode: 'leave' | 'remove' | 'confirmLeave';
+    mode: 'leave' | 'remove';
     member: MemberTransferTarget;
   } | null>(null);
 
@@ -128,6 +151,10 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
 
   const { runAsync: onLeaveTeam } = useRequest(delLeaveTeam, {
     onSuccess() {
+      toast({
+        status: 'success',
+        title: t('account_team:leave_team_success')
+      });
       const nextTeam = myTeams.find((item) => item.teamId !== userInfo?.team.teamId) ?? myTeams[0];
       if (nextTeam) {
         onSwitchTeam(nextTeam.teamId);
@@ -137,7 +164,15 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
   });
 
   const { runAsync: onRemoveMember } = useRequest(delRemoveMember, {
-    onSuccess: onRefreshMembers,
+    onSuccess(_res, params) {
+      if (params[2] === 'remove') {
+        toast({
+          status: 'success',
+          title: t('account_team:remove_member_success')
+        });
+      }
+      onRefreshMembers();
+    },
     onError(err: any) {
       if (err?.statusText === TeamErrEnum.memberStatusChanged) {
         setTransferLeaveState(null);
@@ -305,6 +340,42 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
         </Flex>
       </Flex>
 
+      {pendingLeaveCount > 0 && (
+        <Box px={6} pb={3}>
+          <Flex
+            bg="primary.50"
+            borderRadius="xs"
+            px={1}
+            py="2px"
+            minH="28px"
+            alignItems="center"
+            gap={1}
+            data-testid="pending-leave-banner"
+          >
+            <Flex w="24px" h="24px" alignItems="center" justifyContent="center" flexShrink={0}>
+              <MyIcon name="infoRounded" w="16px" color="myGray.500" />
+            </Flex>
+            <Box fontSize="14px" fontWeight={500} lineHeight="20px" color="myGray.900">
+              {t('account_team:pending_leave_handover_banner', { count: pendingLeaveCount })}
+            </Box>
+            <Box
+              as="button"
+              type="button"
+              fontSize="14px"
+              fontWeight={500}
+              lineHeight="20px"
+              color="primary.700"
+              textDecoration="underline"
+              cursor="pointer"
+              _hover={{ color: 'primary.600' }}
+              onClick={onOpenHandoverModal}
+            >
+              {t('account_team:go_to_handle')}
+            </Box>
+          </Flex>
+        </Box>
+      )}
+
       <MyBox isLoading={isLoading} flex={['0 0 auto', '1 0 0']} h={['auto', 0]} minH={0}>
         <FixedTableContainer
           scrollContainer={MemberScrollData}
@@ -339,22 +410,10 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
                       <Box className={'textEllipsis'}>
                         {member.memberName}
                         {member.status !== TeamMemberStatusEnum.active && (
-                          <Tag
-                            ml="2"
-                            colorSchema={
-                              member.status === TeamMemberStatusEnum.pendingLeave
-                                ? 'yellow'
-                                : 'gray'
-                            }
-                            {...(member.status !== TeamMemberStatusEnum.pendingLeave
-                              ? { bg: 'myGray.100', color: 'myGray.700' }
-                              : {})}
-                          >
-                            {member.status === TeamMemberStatusEnum.pendingLeave
-                              ? t('account_team:pending_leave')
-                              : member.status === TeamMemberStatusEnum.forbidden
-                                ? t('account_team:forbidden')
-                                : t('account_team:leave')}
+                          <Tag ml="2" colorSchema="gray" bg={'myGray.100'} color={'myGray.700'}>
+                            {member.status === TeamMemberStatusEnum.forbidden
+                              ? t('account_team:forbidden')
+                              : t('account_team:leave')}
                           </Tag>
                         )}
                       </Box>
@@ -388,61 +447,45 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
                             hoverColor={'blue.500'}
                             onClick={() => handleEditMemberName(member.tmbId, member.memberName)}
                           />
-                          {isSyncMode ? (
-                            <PopoverConfirm
-                              Trigger={
-                                <Box>
-                                  <MyIconButton
-                                    icon={'common/trash'}
-                                    hoverColor={'red.500'}
-                                    hoverBg="red.50"
-                                    size={'1rem'}
-                                  />
-                                </Box>
-                              }
-                              type="delete"
-                              content={t('account_team:forbidden_tip', {
-                                username: member.memberName
-                              })}
-                              onConfirm={() => onRemoveMember(member.tmbId, undefined, 'forbid')}
-                            />
-                          ) : (
-                            <MyIconButton
-                              icon={'common/trash'}
-                              hoverColor={'red.500'}
-                              hoverBg="red.50"
-                              size={'1rem'}
-                              onClick={() =>
-                                setTransferLeaveState({
-                                  mode: 'remove',
-                                  member: {
-                                    tmbId: member.tmbId,
-                                    memberName: member.memberName,
-                                    avatar: member.avatar
-                                  }
-                                })
-                              }
-                            />
-                          )}
+                          {(!member.permission?.hasManagePer ||
+                            userInfo?.team.permission.isOwner) &&
+                            (isSyncMode ? (
+                              <PopoverConfirm
+                                Trigger={
+                                  <Box>
+                                    <MyIconButton
+                                      icon={'common/trash'}
+                                      hoverColor={'red.500'}
+                                      hoverBg="red.50"
+                                      size={'1rem'}
+                                    />
+                                  </Box>
+                                }
+                                type="delete"
+                                content={t('account_team:forbidden_tip', {
+                                  username: member.memberName
+                                })}
+                                onConfirm={() => onRemoveMember(member.tmbId, undefined, 'forbid')}
+                              />
+                            ) : (
+                              <MyIconButton
+                                icon={'common/trash'}
+                                hoverColor={'red.500'}
+                                hoverBg="red.50"
+                                size={'1rem'}
+                                onClick={() =>
+                                  setTransferLeaveState({
+                                    mode: 'remove',
+                                    member: {
+                                      tmbId: member.tmbId,
+                                      memberName: member.memberName,
+                                      avatar: member.avatar
+                                    }
+                                  })
+                                }
+                              />
+                            ))}
                         </HStack>
-                      ) : member.status === TeamMemberStatusEnum.pendingLeave &&
-                        (!member.permission?.hasManagePer || userInfo?.team.permission.isOwner) ? (
-                        <Button
-                          size="xs"
-                          variant="whiteDanger"
-                          onClick={() =>
-                            setTransferLeaveState({
-                              mode: 'confirmLeave',
-                              member: {
-                                tmbId: member.tmbId,
-                                memberName: member.memberName,
-                                avatar: member.avatar
-                              }
-                            })
-                          }
-                        >
-                          {t('account_team:confirm_leave')}
-                        </Button>
                       ) : isSyncMode && member.status === TeamMemberStatusEnum.forbidden ? (
                         <PopoverConfirm
                           Trigger={
@@ -488,13 +531,15 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
           onConfirm={(transferTmbId) =>
             transferLeaveState.mode === 'leave'
               ? onLeaveTeam(transferTmbId)
-              : onRemoveMember(
-                  transferLeaveState.member.tmbId,
-                  transferTmbId,
-                  transferLeaveState.mode === 'confirmLeave' ? 'confirmLeave' : 'remove'
-                )
+              : onRemoveMember(transferLeaveState.member.tmbId, transferTmbId, 'remove')
           }
           onClose={() => setTransferLeaveState(null)}
+        />
+      )}
+      {isOpenHandoverModal && (
+        <PendingLeaveHandoverModal
+          onClose={onCloseHandoverModal}
+          onHandoverComplete={onRefreshMembers}
         />
       )}
     </>
