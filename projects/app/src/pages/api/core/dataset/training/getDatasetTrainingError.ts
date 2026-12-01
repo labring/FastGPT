@@ -16,9 +16,9 @@ import {
   type GetDatasetTrainingErrorResponse
 } from '@fastgpt/global/openapi/core/dataset/training/api';
 import {
-  getTrainingErrorCollectionPage,
-  getTrainingErrorPage
-} from '@fastgpt/service/core/dataset/training/mongo/errorQuery';
+  datasetTrainingErrorQuery,
+  getTrainingErrorCollectionPage
+} from '@fastgpt/service/core/dataset/training/errorQuery';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getCollectionSourceData } from '@fastgpt/global/core/dataset/collection/utils';
 
@@ -64,7 +64,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetTrainingErrorRes
       });
     }
 
-    const { items, total: errorCount } = await getTrainingErrorPage({
+    const { items, total: errorCount } = await datasetTrainingErrorQuery.getItemPage({
       scope: { teamId: String(teamId), datasetId: String(dataset._id), collectionId },
       offset: itemSkip,
       limit: itemLimit

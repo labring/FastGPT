@@ -1,6 +1,7 @@
 import {
   CollectionTrainingStatusEnum,
-  TrainingModeEnum
+  TrainingModeEnum,
+  trainingModeRankMap
 } from '@fastgpt/global/core/dataset/constants';
 import type { CollectionTrainingStatusType } from '@fastgpt/global/core/dataset/type';
 import type { DatasetQaTrainingCounts } from '@fastgpt/dal/db/repos/datasetQaTraining/repo.type';
@@ -10,27 +11,6 @@ type TrainingStatusCount = {
   activeCount: number;
   finalErrorCount: number;
 };
-
-// 训练错误响应以原锁定值表示欠费。
-export const BLOCKED_LOCK_TIME = new Date('2050-01-01');
-
-export const trainingModeRankMap: Record<TrainingModeEnum, number> = {
-  // 保留公开枚举的排序键。
-  [TrainingModeEnum.chunk]: 5,
-  [TrainingModeEnum.parse]: 0,
-  [TrainingModeEnum.imageParse]: 1,
-  [TrainingModeEnum.qa]: 2,
-  [TrainingModeEnum.image]: 3,
-  [TrainingModeEnum.auto]: 4,
-  [TrainingModeEnum.rebuildIndex]: 5,
-  [TrainingModeEnum.rebuildSynonym]: 5,
-  [TrainingModeEnum.index]: 5
-};
-
-export const trainingModeRanks = Object.values(TrainingModeEnum).map((mode) => ({
-  mode,
-  rank: trainingModeRankMap[mode]
-}));
 
 /**
  * rank 越小表示流程越早；collection 的“最慢阶段”就是剩余任务里流程最早的阶段。

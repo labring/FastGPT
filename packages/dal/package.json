@@ -29,7 +29,6 @@
     "./db/container": "./db/container.ts",
     "./db/mongo/base": "./db/mongo/base.ts",
     "./db/mongo/collection": "./db/mongo/collection.ts",
-    "./db/mongo/datasetQaTrainingCollectionName": "./db/mongo/datasetQaTrainingCollectionName.ts",
     "./db/mongo/indexSync": "./db/mongo/indexSync.ts",
     "./db/mongo/runtime": "./db/mongo/runtime.ts",
     "./db/oceanbase/base": "./db/oceanbase/base.ts",

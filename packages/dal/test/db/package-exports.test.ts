@@ -155,7 +155,10 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         expect(resolved.endsWith('.ts')).toBe(true);
       }
 
-      for (const specifier of PRIVATE_DAL_REPO_SPECIFIERS) {
+      for (const specifier of [
+        ...PRIVATE_DAL_REPO_SPECIFIERS,
+        '@fastgpt/dal/db/mongo/datasetQaTrainingCollectionName'
+      ]) {
         let caught: unknown;
         try {
           nodeRequire.resolve(specifier);

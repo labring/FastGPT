@@ -10,7 +10,6 @@ import {
 import { DatasetCollectionTrainingSchema } from '@fastgpt/global/core/dataset/type';
 import { Types, type ClientSession } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { DatasetQaTrainingCollectionName } from '@fastgpt/dal/db/mongo/datasetQaTrainingCollectionName';
 import { isS3ObjectKey, removeS3TTL } from '@fastgpt/service/common/s3/utils';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
@@ -51,6 +50,9 @@ import {
   type SnapshotRow,
   type SourceStage
 } from './snapshot';
+
+// 固定 4.18.0 迁移写入并按原始 BSON 摘要核验的 QA 目标集合。
+const DatasetQaTrainingCollectionName = 'dataset_qa_trainings';
 
 type Parent = { collection: mongo.Document; dataset: mongo.Document };
 type Execution = { migrationId: string; cutoverAt: Date; assertActive: () => Promise<void> };

@@ -4,7 +4,7 @@ import { getDatasetTrainingErrorReadScope } from '@/service/core/dataset/trainin
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
-import { hasTrainingErrors } from '@fastgpt/service/core/dataset/training/mongo/errorQuery';
+import { datasetTrainingErrorQuery } from '@fastgpt/service/core/dataset/training/errorQuery';
 import {
   HasDatasetTrainingErrorQuerySchema,
   HasDatasetTrainingErrorResponseSchema,
@@ -27,7 +27,7 @@ async function handler(req: ApiRequestProps): Promise<HasDatasetTrainingErrorRes
   });
 
   const scope = await getDatasetTrainingErrorReadScope(auth);
-  const hasError = await hasTrainingErrors(scope);
+  const hasError = await datasetTrainingErrorQuery.hasErrors(scope);
   return HasDatasetTrainingErrorResponseSchema.parse({ hasError });
 }
 

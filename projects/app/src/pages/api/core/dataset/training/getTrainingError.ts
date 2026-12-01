@@ -10,7 +10,7 @@ import {
   type GetTrainingErrorBody,
   type GetTrainingErrorResponse
 } from '@fastgpt/global/openapi/core/dataset/training/api';
-import { getTrainingErrorPage } from '@fastgpt/service/core/dataset/training/mongo/errorQuery';
+import { datasetTrainingErrorQuery } from '@fastgpt/service/core/dataset/training/errorQuery';
 
 async function handler(req: ApiRequestProps): Promise<GetTrainingErrorResponse> {
   const { collectionId } = parseApiInput({
@@ -27,7 +27,7 @@ async function handler(req: ApiRequestProps): Promise<GetTrainingErrorResponse> 
     per: ReadPermissionVal
   });
 
-  const { items, total } = await getTrainingErrorPage({
+  const { items, total } = await datasetTrainingErrorQuery.getItemPage({
     scope: {
       teamId: String(collection.teamId),
       datasetId: String(collection.datasetId),

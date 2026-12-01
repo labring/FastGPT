@@ -5,16 +5,16 @@ import {
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   datasetDataDocumentWorkStatuses,
-  datasetDataRebuildFailedStatuses,
   datasetDataRebuildIndexProcessingStatuses,
   datasetDataRebuildSynonymProcessingStatuses,
+  datasetDataTrainingStatuses,
   indexedDatasetDataExpr,
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
 
 /** 集合列表和详情共用相同的数据阶段筛选。 */
 export const datasetDataTrainingStatusMatch = {
-  indexStatus: { $in: [...datasetDataDocumentWorkStatuses, ...datasetDataRebuildFailedStatuses] }
+  indexStatus: { $in: datasetDataTrainingStatuses }
 };
 
 /** 只匹配文档训练 Worker 可以领取的分块。 */

@@ -82,6 +82,17 @@ describe('dataset training error list test', () => {
         indexErrorMsg: 'Rebuild failed'
       });
     await createError(String(restricted._id), 'Restricted source');
+    await datasetQaTrainingService.createMany({
+      items: [
+        {
+          ...scope,
+          collectionId: String(restricted._id),
+          q: 'Restricted QA source',
+          status: 'error',
+          errorMsg: 'QA failed'
+        }
+      ]
+    });
     const errors = await Call(handler, { auth: reader, body: { datasetId } });
     expect(errors).toMatchObject({ code: 200, data: { total: 0, list: [] } });
     expect(await Call(hasErrorHandler, { auth: reader, query: { datasetId } })).toMatchObject({

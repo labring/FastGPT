@@ -91,6 +91,12 @@ export const datasetDataRebuildFailedStatuses = [
 /** 文档 Worker 能处理的阶段。 */
 export const datasetDataDocumentWorkStatuses = Object.values(DatasetDataIndexStageEnum);
 
+/** 训练状态统计和异常查询共用的分块阶段，含历史重建失败状态。 */
+export const datasetDataTrainingStatuses = [
+  ...datasetDataDocumentWorkStatuses,
+  ...datasetDataRebuildFailedStatuses
+];
+
 /** 判断分块是否归文档 Worker 调度。 */
 export const isDatasetDataDocumentWorkStatus = (
   status?: DatasetDataStoredIndexStatus
