@@ -1,0 +1,209 @@
+import exists from '@/pages/api/core/ai/model/references/impact/exists';
+import invalidExists from '@/pages/api/core/ai/model/references/impact/exists/invalid';
+import summary from '@/pages/api/core/ai/model/references/impact/summary';
+import invalidSummary from '@/pages/api/core/ai/model/references/impact/summary/invalid';
+import replace from '@/pages/api/core/ai/model/references/replace';
+import sources from '@/pages/api/core/ai/model/references/sources';
+import catalog from '@/pages/api/core/ai/model/catalog';
+import * as impactService from '@/service/core/ai/model/references/impact';
+import { replaceTeamModelReferences } from '@/service/core/ai/model/references/replace';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
+import { AIModelPath } from '@fastgpt/global/openapi/core/ai/model';
+import { DevApiTagsMap } from '@fastgpt/global/openapi/tag';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
+import { getRootUser, getUser } from '@test/datas/users';
+import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
+import { Call } from '@test/utils/request';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/service/core/ai/model/references/impact', () => ({
+  getTeamModelImpactSummary: vi.fn(),
+  hasTeamModelImpact: vi.fn()
+}));
+vi.mock('@/service/core/ai/model/references/replace', () => ({
+  replaceTeamModelReferences: vi.fn()
+}));
+
+const replaceBody = {
+  mode: 'invalid',
+  replacements: {
+    llmModelId: 'new-llm',
+    embeddingModelId: 'new-embedding',
+    ttsModelId: 'new-tts',
+    rerankModelId: 'new-rerank'
+  }
+};
+const getRequest = { method: 'GET', query: { modelIds: 'model-a' } };
+const emptySummary = { items: [], appCount: 0, datasetCount: 0 };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  global.ModelProviderRawCache = [];
+  vi.mocked(impactService.getTeamModelImpactSummary).mockResolvedValue(emptySummary);
+  vi.mocked(impactService.hasTeamModelImpact).mockResolvedValue({ exists: false });
+  vi.mocked(replaceTeamModelReferences).mockResolvedValue({ completed: true });
+});
+
+describe('team model reference routes', () => {
+  it('registers exactly six reference operations under the developer model tag', () => {
+    const paths = Object.keys(AIModelPath).filter((path) =>
+      path.startsWith('/core/ai/model/references/')
+    );
+    expect(paths).toHaveLength(6);
+    for (const path of paths) {
+      const operation = path.endsWith('/replace') ? AIModelPath[path].post : AIModelPath[path].get;
+      expect(operation?.tags).toEqual([DevApiTagsMap.model]);
+      expect(operation).not.toHaveProperty('x-fastgpt-sdk');
+    }
+    expect(AIModelPath['/core/ai/model/references/impact/summary/invalid'].get).not.toHaveProperty(
+      'requestParams'
+    );
+    expect(AIModelPath['/core/ai/model/references/impact/exists/invalid'].get).not.toHaveProperty(
+      'requestParams'
+    );
+    expect(AIModelPath['/core/ai/model/references/sources'].get).not.toHaveProperty(
+      'requestParams'
+    );
+    expect(AIModelPath['/core/ai/model/invalidReferences/replace']).toBeUndefined();
+  });
+
+  it.each([
+    { route: 'sources', handler: sources, request: { method: 'GET' } },
+    { route: 'invalid summary', handler: invalidSummary, request: { method: 'GET' } },
+    { route: 'specific summary', handler: summary, request: getRequest },
+    { route: 'invalid exists', handler: invalidExists, request: { method: 'GET' } },
+    { route: 'specific exists', handler: exists, request: getRequest },
+    { route: 'replace', handler: replace, request: { method: 'POST', body: replaceBody } }
+  ])('limits $route to active owners and root', async ({ handler, request }) => {
+    const owner = await getUser('reference-owner');
+    const member = await getUser('reference-member', owner.teamId);
+    const root = await getRootUser();
+
+    expect((await Call(handler, { ...request, auth: member })).error).toBe(TeamErrEnum.unAuthTeam);
+    expect((await Call(handler, { ...request, auth: owner })).code).toBe(200);
+    expect((await Call(handler, { ...request, auth: root })).code).toBe(200);
+
+    await MongoTeamMember.updateOne(
+      { _id: root.tmbId },
+      { status: TeamMemberStatusEnum.forbidden }
+    );
+    expect((await Call(handler, { ...request, auth: root })).error).toBe('member not exist');
+  });
+
+  it.each([
+    { route: 'summary', handler: summary, service: impactService.getTeamModelImpactSummary },
+    { route: 'exists', handler: exists, service: impactService.hasTeamModelImpact }
+  ])(
+    'parses modelIds in $route and rejects empty IDs at the request boundary',
+    async ({ handler, service }) => {
+      const auth = await getRootUser();
+      for (const [modelIds, expected] of [
+        [' model-a ', ['model-a']],
+        ['model-a, model-b', ['model-a', 'model-b']],
+        [
+          [' model-a', 'model-b'],
+          ['model-a', 'model-b']
+        ]
+      ] as const) {
+        const res = await Call(handler, { auth, method: 'GET', query: { modelIds } });
+        expect(res.code).toBe(200);
+        expect(service).toHaveBeenLastCalledWith({ teamId: auth.teamId, modelIds: expected });
+      }
+      const result = await Call(handler, { auth, method: 'GET', query: { modelIds: [' '] } });
+      expect(getZodParseErrorInputSource(result.error)).toEqual({ inputSource: 'query' });
+      expect(service).toHaveBeenCalledTimes(3);
+    }
+  );
+
+  it('returns summary items with deduplicated totals and uses the session team', async () => {
+    const auth = await getRootUser();
+    const invalid = await Call(invalidSummary, { auth, method: 'GET', query: { teamId: 'other' } });
+    const specific = await Call(summary, { ...getRequest, auth });
+    expect(invalid.data).toEqual(emptySummary);
+    expect(specific.data).toEqual(emptySummary);
+    expect(impactService.getTeamModelImpactSummary).toHaveBeenNthCalledWith(1, {
+      teamId: auth.teamId
+    });
+  });
+
+  it.each([
+    { mode: 'invalid', replacements: {} },
+    {
+      mode: 'invalid',
+      replacements: {
+        llmModelId: 'new-llm',
+        embeddingModelId: 'new-embedding',
+        ttsModelId: 'new-tts'
+      }
+    },
+    { mode: 'specific', replacements: [] },
+    { mode: 'specific', replacements: [{ sourceModelId: 'model-a', targetModelId: ' model-a ' }] },
+    {
+      mode: 'specific',
+      replacements: [
+        { sourceModelId: 'model-a', targetModelId: 'model-b' },
+        { sourceModelId: ' model-a ', targetModelId: 'model-c' }
+      ]
+    },
+    {
+      mode: 'specific',
+      disableSourceModels: 'false',
+      replacements: [{ sourceModelId: 'a', targetModelId: 'b' }]
+    }
+  ])('rejects an invalid replacement body %#', async (body) => {
+    const result = await Call(replace, { auth: await getRootUser(), method: 'POST', body });
+    expect(getZodParseErrorInputSource(result.error)).toEqual({ inputSource: 'body' });
+    expect(replaceTeamModelReferences).not.toHaveBeenCalled();
+  });
+
+  it('accepts a specific mapping, returning only the completion status and summary', async () => {
+    const auth = await getRootUser();
+    const body = {
+      mode: 'specific',
+      replacements: [{ sourceModelId: 'model-a', targetModelId: 'model-b' }],
+      disableSourceModels: true
+    };
+    const result = { completed: false, error: 'Some model references could not be replaced' };
+    vi.mocked(replaceTeamModelReferences).mockResolvedValue({
+      ...result,
+      ...{ failedSamples: ['internal'] }
+    });
+    expect((await Call(replace, { auth, method: 'POST', body })).data).toEqual(result);
+    expect(replaceTeamModelReferences).toHaveBeenCalledWith(
+      { teamId: auth.teamId, tmbId: auth.tmbId, isRoot: true },
+      body
+    );
+    const wrongMethod = await Call(replace, { auth, method: 'GET', body });
+    expect(wrongMethod.error).toHaveProperty('message', 'Method not allowed');
+  });
+
+  it('returns inactive model choices only from the dedicated owner sources endpoint', async () => {
+    const owner = await getUser('reference-catalog-owner');
+    const member = await getUser('reference-catalog-member', owner.teamId);
+    const { llm } = getModelTestDefaults();
+    if (!llm) throw new Error('Expected the default LLM test fixture');
+    const disabled = {
+      ...llm,
+      modelId: 'disabled-source',
+      model: 'disabled-source',
+      isActive: false,
+      scope: ModelScopeEnum.system
+    };
+    addModelTestModel(disabled);
+    const allowed = await Call(sources, { method: 'GET', auth: owner });
+    expect(allowed.code, JSON.stringify(allowed)).toBe(200);
+    expect(allowed.data?.models).toContainEqual(
+      expect.objectContaining({ modelId: disabled.modelId, isActive: false })
+    );
+    expect((await Call(sources, { method: 'GET', auth: member })).error).toBe(
+      TeamErrEnum.unAuthTeam
+    );
+    const normal = await Call(catalog, { method: 'GET', auth: owner });
+    expect(normal.data?.data?.models).not.toContainEqual(
+      expect.objectContaining({ modelId: disabled.modelId })
+    );
+  });
+});
