@@ -879,7 +879,7 @@ description: Read webpages
         sandbox: emptySandbox as any
       })
     ).resolves.toEqual([]);
-    expect(emptySandbox.execute).toHaveBeenCalledWith('true');
+    expect(emptySandbox.execute).toHaveBeenCalledWith('true', { idempotent: true });
 
     const dashSandbox = {
       execute: vi.fn(async () => ({ stdout: '', stderr: '', exitCode: 0 })),

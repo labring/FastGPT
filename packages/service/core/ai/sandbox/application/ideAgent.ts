@@ -6,7 +6,12 @@ import {
   OPEN_SANDBOX_CONTAINER_RUNTIME_DIR,
   SANDBOX_IDE_AGENT_HTTP_PORT
 } from '@fastgpt/global/core/ai/sandbox/constants';
-import { delayWithSignal, throwIfAborted } from '@fastgpt/global/common/system/utils';
+import {
+  delayWithSignal,
+  getAbortError,
+  throwIfAborted
+} from '@fastgpt/global/common/system/utils';
+import { raceWithAbortSignal } from '../../../../common/system/abort';
 import { SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS } from '../constants';
 import {
   hasMatchingErrorInCauseChain,
@@ -47,6 +52,14 @@ export function invalidateIdeAgentPasswordCache(sandboxId?: string): void {
   passwordCache.clear();
 }
 
+/** SDK 1.3.0 `getEndpoint`/`readFiles` 不接受 AbortSignal，竞态外层信号以让 3s 探针与取消按时生效。 */
+const raceIdeAgentSdkCall = async <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
+  if (!signal) return promise;
+  const raced = await raceWithAbortSignal(promise, signal);
+  if (raced.aborted) throw getAbortError(signal);
+  return raced.value;
+};
+
 /**
  * 从运行中容器临时层读取 `/var/lib/fastgpt-runtime/.fastgpt-ide-agent-password`；容器刚启动时文件可能尚未落盘，做有限次退避重试。
  */
@@ -82,7 +95,10 @@ async function readIdeAgentPassword(params: {
     }
     throwIfAborted(params.signal);
 
-    const [result] = await params.sandbox.readFiles([IDE_AGENT_PASSWORD_FILE_PATH]);
+    const [result] = await raceIdeAgentSdkCall(
+      params.sandbox.readFiles([IDE_AGENT_PASSWORD_FILE_PATH]),
+      params.signal
+    );
     if (result && !result.error) {
       const password = Buffer.from(result.content).toString('utf8').trim();
       if (password) {
@@ -130,8 +146,9 @@ export async function getAuthenticatedIdeAgentEndpoint(params: {
   passwordMaxAttempts?: number;
   signal?: AbortSignal;
 }): Promise<IdeAgentEndpoint> {
+  throwIfAborted(params.signal);
   const [endpoint, password] = await Promise.all([
-    params.sandbox.getEndpoint(params.port),
+    raceIdeAgentSdkCall(params.sandbox.getEndpoint(params.port), params.signal),
     readIdeAgentPassword({
       sandbox: params.sandbox,
       forceRefresh: params.forceRefreshPassword,

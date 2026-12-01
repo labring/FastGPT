@@ -61,6 +61,8 @@ export type ExecuteOptions = {
   env?: Record<string, string>;
   signal?: AbortSignal;
   maxOutputBytes?: number;
+  /** 声明命令可安全重放（默认 `false`）；非幂等命令在首包前遇未决瞬时超时、无终态 EOF 或首包后断流时将抛 `SandboxOutcomeUnknownError` 阻断重放。 */
+  idempotent?: boolean;
 };
 
 export type FileWriteResult = {

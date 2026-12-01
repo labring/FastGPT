@@ -115,4 +115,28 @@ describe('ideAgent HTTP transport security', () => {
       ]);
     }
   });
+
+  it('honors caller abort while SDK getEndpoint or readFiles (no AbortSignal support) hangs', async () => {
+    const hanging = () => new Promise<never>(() => {});
+    for (const [override, run] of [
+      [
+        { getEndpoint: vi.fn(hanging) },
+        (sandbox: IdeAgentEndpointClient, signal: AbortSignal) =>
+          getSandboxDiskUsage({ sandbox, signal })
+      ],
+      [
+        { readFiles: vi.fn(hanging) },
+        (sandbox: IdeAgentEndpointClient, signal: AbortSignal) =>
+          getSandboxFilesystemUsage(sandbox, { signal })
+      ]
+    ] as const) {
+      const ctrl = new AbortController();
+      const probe = run(
+        { ...createMockSandbox({ id: 'sbx-hang', url: 'http://127.0.0.1:1319' }), ...override },
+        ctrl.signal
+      );
+      ctrl.abort(new Error('user stopped'));
+      await expect(probe).rejects.toThrow('user stopped');
+    }
+  });
 });
