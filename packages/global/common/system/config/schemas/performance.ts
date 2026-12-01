@@ -19,9 +19,17 @@ const ParsePerformanceConfigSchema = z.strictObject({
   maxHtmlTransformChars: nonNegativeInteger(1_000_000)
 });
 
+export const DATASET_TRAINING_CONCURRENCY_MAX = 100;
+
+const DatasetTrainingConcurrencySchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(DATASET_TRAINING_CONCURRENCY_MAX);
+
 const DatasetPerformanceConfigSchema = z.object({
-  documentMaxProcess: positiveInteger(10),
-  documentChunkMaxProcess: positiveInteger(2),
+  documentMaxProcess: DatasetTrainingConcurrencySchema.default(10),
+  documentChunkMaxProcess: DatasetTrainingConcurrencySchema.default(2),
   // 兼容已保存的实例配置。
   parseMaxProcess: positiveInteger(10).meta({
     deprecated: true,

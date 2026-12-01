@@ -1,3 +1,10 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import insertImagesHandler from '@/pages/api/core/dataset/data/insertImages';
+import pushHandler from '@/pages/api/core/dataset/data/pushData';
+import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
@@ -7,15 +14,20 @@ import { closeRedisRuntime, configureRedisRuntime } from '@fastgpt/dal/redis/run
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { CollectionTrainingStatusEnum } from '@fastgpt/global/core/dataset/constants';
 import { Types } from '@fastgpt/service/common/mongo';
+import { multer } from '@fastgpt/service/common/file/multer';
+import * as s3Utils from '@fastgpt/service/common/s3/utils';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import { appendDatasetIndexTraining } from '@fastgpt/service/core/dataset/training/orchestration';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { resumeUnpaidDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
+import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
 import { subDays } from 'date-fns';
 import { expect, it, vi } from 'vitest';
+import { openTrainingQueue } from '../../../../utils/datasetTrainingQueue';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 vi.mock(import('@fastgpt/service/support/permission/teamLimit'), async (importOriginal) => ({
@@ -215,6 +227,141 @@ it.skipIf(!redisUrl)(
       ).not.toHaveProperty('pausedAt');
     } finally {
       await closeRedisRuntime();
+    }
+  }
+);
+
+it.skipIf(!redisUrl).each([
+  { entry: 'pushData', paid: true },
+  { entry: 'insertImages', paid: true },
+  { entry: 'insertImages', paid: false }
+])(
+  'enqueues $entry with the committed document state after a balance check (paid: $paid)',
+  async ({ entry, paid }) => {
+    const redis = await openTrainingQueue(redisUrl);
+    const balance = vi.mocked(checkTeamAIPoints);
+    balance.mockReset();
+    try {
+      const { root, dataset, scope } = await createDatasetCollectionFixture();
+      const { llm, embedding } = getModelTestDefaults();
+      if (!llm || !embedding) throw new Error('Default test models are not initialized');
+      const vlm = {
+        ...llm,
+        modelId: '507f1f77bcf86cd799439026',
+        model: 'append-paused-document-vlm',
+        name: 'append-paused-document-vlm',
+        config: { ...llm.config, vision: true }
+      };
+      addModelTestModel(vlm);
+      await dataset.updateOne({
+        $set: {
+          agentModelId: llm.modelId,
+          vectorModelId: embedding.modelId,
+          vlmModelId: vlm.modelId
+        }
+      });
+      await appendDatasetIndexTraining({
+        ...scope,
+        vectorModelId: embedding.modelId,
+        agentModelId: llm.modelId,
+        data: [{ q: 'Previously paused chunk' }]
+      });
+      const pausedAt = new Date();
+      const paused = await MongoDatasetCollection.findOneAndUpdate(
+        { _id: scope.collectionId },
+        { $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': pausedAt } },
+        { new: true }
+      ).lean();
+      if (!paused?.training) throw new Error('Expected a paused round');
+      const { usageId } = paused.training;
+      if (paid) balance.mockResolvedValue({ totalPoints: 100, usedPoints: 0 });
+      else balance.mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
+
+      const queue = datasetTrainingMQService.getQueue();
+      const addBulk = queue.addBulk.bind(queue);
+      const recordedState = vi.fn();
+      const enqueue = vi.spyOn(queue, 'addBulk').mockImplementation(async (jobs) => {
+        recordedState((await MongoDatasetCollection.findById(scope.collectionId).lean())?.training);
+        return addBulk(jobs);
+      });
+
+      if (entry === 'pushData') {
+        expect(
+          await Call(pushHandler, {
+            auth: root,
+            body: { collectionId: scope.collectionId, data: [{ q: 'New chunk after recharge' }] }
+          })
+        ).toMatchObject({ code: 200, data: { insertLen: 1 } });
+      } else {
+        expect(await appendImage()).toMatchObject({ code: 200 });
+      }
+
+      const round = (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training;
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      expect(balance).toHaveBeenCalledExactlyOnceWith(scope.teamId, { refreshBalance: true });
+      expect(recordedState).toHaveBeenCalledExactlyOnceWith(round);
+      expect(round).toMatchObject({ status: paid ? 'active' : 'paused_unpaid', usageId });
+      expect(round?.pausedAt).toEqual(paid ? undefined : pausedAt);
+      expect(await MongoDatasetData.countDocuments(scope)).toBe(2);
+      expect(await queue.getDeduplicationJobId(scope.collectionId)).toEqual(expect.any(String));
+
+      if (entry === 'pushData') {
+        await initDatasetTrainingWorker();
+        await vi.waitFor(
+          async () => {
+            const indexed = await MongoDatasetData.find(scope).sort({ _id: 1 }).lean();
+            expect(indexed.map(({ q, indexes }) => ({ q, size: indexes.length }))).toEqual([
+              { q: 'Previously paused chunk', size: 1 },
+              { q: 'New chunk after recharge', size: 1 }
+            ]);
+            expect(
+              (await MongoDatasetCollection.findById(scope.collectionId).lean())?.training
+            ).toBeUndefined();
+          },
+          { timeout: 8_000 }
+        );
+      }
+
+      async function appendImage() {
+        const directory = await mkdtemp(join(tmpdir(), 'fastgpt-paused-document-'));
+        const filename = 'image.png';
+        const path = join(directory, filename);
+        const buffer = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+          'base64'
+        );
+        const parse = vi.spyOn(multer, 'resolveMultipleFormData').mockResolvedValueOnce({
+          data: { collectionId: scope.collectionId },
+          fileMetadata: [
+            {
+              fieldname: 'file',
+              originalname: filename,
+              encoding: '7bit',
+              mimetype: 'image/png',
+              size: buffer.length,
+              destination: directory,
+              filename,
+              path,
+              buffer,
+              stream: Readable.from(buffer)
+            }
+          ]
+        });
+        const upload = vi
+          .spyOn(s3Utils, 'uploadImage2S3Bucket')
+          .mockImplementationOnce(async (_bucket, { uploadKey }) => uploadKey);
+        try {
+          await writeFile(path, buffer);
+          return await Call(insertImagesHandler, { auth: root });
+        } finally {
+          parse.mockRestore();
+          upload.mockRestore();
+          await rm(directory, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      balance.mockReset();
+      await redis.close();
     }
   }
 );

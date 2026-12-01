@@ -8,6 +8,7 @@ import { MongoDatasetCollection } from '../collection/schema';
 import { datasetDataTrainingStatusMatch } from '../data/query';
 import { MongoDatasetData } from '../data/schema';
 import { datasetQaTrainingService } from './qaService';
+import { getDatasetTrainingResumeUpdate } from './mongo/progress';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { teamPoint } from '../../../support/wallet/sub/utils';
@@ -105,6 +106,25 @@ export const settleDatasetTrainingRoundAfterWrite = async (
   return result.modifiedCount > 0;
 };
 
+/** 确认暂停轮次能否恢复，余额读取异常由调用方处理。 */
+export const canResumeUnpaidDatasetTraining = async ({
+  teamId,
+  refreshBalance
+}: {
+  teamId: string;
+  refreshBalance: boolean;
+}): Promise<boolean> => {
+  // 清理旧的欠费缓存，确保 Worker 领取恢复的轮次后能读到余额。
+  if (refreshBalance) await teamPoint.clearTeamPointsCache(teamId);
+  try {
+    await checkTeamAIPoints(teamId, { refreshBalance });
+    return true;
+  } catch (error) {
+    if (error === TeamErrEnum.aiPointsNotEnough) return false;
+    throw error;
+  }
+};
+
 /** 余额恢复后唤醒本团队的工作，只有确认欠费时返回 unpaid。 */
 export const resumeUnpaidDatasetTraining = async ({
   teamId,
@@ -130,15 +150,7 @@ export const resumeUnpaidDatasetTraining = async ({
   };
   if (!(await MongoDatasetCollection.exists(pausedMatch).read('primary'))) return;
 
-  // 支付提交后重新读余额，避免之前缓存的欠费结果使本次唤醒无效。
-  if (refreshBalance) await teamPoint.clearTeamPointsCache(teamId);
-
-  try {
-    await checkTeamAIPoints(teamId, { refreshBalance });
-  } catch (error) {
-    if (error === TeamErrEnum.aiPointsNotEnough) return 'unpaid';
-    throw error;
-  }
+  if (!(await canResumeUnpaidDatasetTraining({ teamId, refreshBalance }))) return 'unpaid';
 
   const paused = MongoDatasetCollection.find(pausedMatch, {
     _id: 1,
@@ -157,15 +169,7 @@ export const resumeUnpaidDatasetTraining = async ({
         _id: document._id,
         'training.pausedAt': document.training?.pausedAt
       },
-      {
-        $set: { 'training.status': 'active' },
-        $unset: {
-          'training.pausedAt': '',
-          'training.runId': '',
-          'training.runningItems': ''
-        },
-        $inc: { 'training.revision': 1 }
-      },
+      getDatasetTrainingResumeUpdate(),
       { new: true, projection: { 'training.parse.status': 1 } }
     ).lean();
     if (!resumed) continue;

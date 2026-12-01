@@ -157,6 +157,17 @@ export const clearDatasetTrainingProgress = async (
   );
 };
 
+/** 恢复本轮训练时保留账单与工作项，并清理暂停和上次执行的信息。 */
+export const getDatasetTrainingResumeUpdate = () => ({
+  $set: { 'training.status': 'active' as const },
+  $unset: {
+    'training.pausedAt': '',
+    'training.runId': '',
+    'training.runningItems': ''
+  } as const,
+  $inc: { 'training.revision': 1 }
+});
+
 /** 欠费暂停时释放执行权及进度，后续恢复会重新领取。 */
 export const pauseDatasetTrainingRun = async (
   run: DatasetTrainingRun,

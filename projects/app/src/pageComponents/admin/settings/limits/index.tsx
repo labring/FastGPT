@@ -20,6 +20,7 @@ import type { SettingTOCItem } from '@/pageComponents/admin/settings/AdminSettin
 import type { SystemInstanceConfigDomainMap } from '@fastgpt/global/common/system/config/schema';
 import { ResourceConfigSchema } from '@fastgpt/global/common/system/config/schemas/resource';
 import {
+  DATASET_TRAINING_CONCURRENCY_MAX,
   LLM_TRACE_RETENTION_DEFAULT_HOURS,
   LLM_TRACE_RETENTION_MAX_HOURS,
   LLM_TRACE_RETENTION_MIN_HOURS
@@ -915,7 +916,7 @@ const LimitsSettingComponent = () => {
                   isInvalid={Boolean(form.getFieldState(field.name, form.formState).error)}
                   {...numberInputProps}
                   min={1}
-                  max={100}
+                  max={DATASET_TRAINING_CONCURRENCY_MAX}
                   value={field.value ?? 10}
                   onChange={(_, val) => field.onChange(val || 10)}
                 >
@@ -941,7 +942,7 @@ const LimitsSettingComponent = () => {
                 <AdminNumberInput
                   {...numberInputProps}
                   min={1}
-                  max={100}
+                  max={DATASET_TRAINING_CONCURRENCY_MAX}
                   value={field.value}
                   fallbackValue={2}
                   onChange={field.onChange}

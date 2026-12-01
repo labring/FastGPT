@@ -491,6 +491,16 @@ async function processIndexes(context: DocumentTrainingContext) {
   };
 
   const processIndexItem = async (item: (typeof indexItems)[number]) => {
+    const matchItem = () => ({ ...pendingIndex, _id: item._id, indexStatus: item.indexStatus });
+    const markFailed = async (errorMsg: string, session: ClientSession) => {
+      const { matchedCount } = await MongoDatasetData.updateOne(
+        matchItem(),
+        { $set: { indexError: true, indexErrorMsg: errorMsg } },
+        { session }
+      );
+      return matchedCount > 0;
+    };
+
     // 同一分块可连续完成图片、自动增强后再写索引，只占本轮一个分块名额。
     while (
       isDatasetDataDocumentTrainingStatus(item.indexStatus) &&
@@ -547,7 +557,10 @@ async function processIndexes(context: DocumentTrainingContext) {
           }
           return postDatasetTrainingEnhance({ ...common, mode: stage, q: item.q, a: item.a });
         },
-        skipOnFailure: { status: 'skipped' }
+        // 图片解析失败保留当前阶段，异常列表可重新解析或补充描述后索引。
+        ...(stage === DatasetDataIndexStageEnum.imageParse
+          ? { markFailed }
+          : { skipOnFailure: { status: 'skipped' as const } })
       });
       if (!result || result.status === 'aborted') return;
 
@@ -588,7 +601,7 @@ async function processIndexes(context: DocumentTrainingContext) {
     const status = item.indexStatus;
     const diffSynonym = isDatasetDataSynonymRebuild(status);
     const rebuildModel = isDatasetDataModelRebuild(status);
-    const itemMatch = { ...pendingIndex, _id: item._id, indexStatus: status };
+    const itemMatch = matchItem();
     const indexed = await runItem(context, {
       stage: diffSynonym
         ? TrainingModeEnum.rebuildSynonym
@@ -641,14 +654,7 @@ async function processIndexes(context: DocumentTrainingContext) {
         });
         return { model, tokens };
       },
-      markFailed: async (errorMsg, session) => {
-        const { matchedCount } = await MongoDatasetData.updateOne(
-          itemMatch,
-          { $set: { indexError: true, indexErrorMsg: errorMsg } },
-          { session }
-        );
-        return matchedCount > 0;
-      }
+      markFailed
     });
     if (indexed) {
       pushGenerateVectorUsage({

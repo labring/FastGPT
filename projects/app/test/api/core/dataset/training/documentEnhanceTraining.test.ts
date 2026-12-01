@@ -1,5 +1,8 @@
 import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
+import trainingErrorHandler from '@/pages/api/core/dataset/training/getTrainingError';
+import hasTrainingErrorHandler from '@/pages/api/core/dataset/training/hasDatasetTrainingError';
+import updateTrainingHandler from '@/pages/api/core/dataset/training/updateTrainingData';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
@@ -27,6 +30,7 @@ import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { getTestInstanceConfig, setTestLicenseActive } from '@test/utils/instanceConfigSnapshot';
 import { Call } from '@test/utils/request';
 import { expect, it, vi } from 'vitest';
+import { openTrainingQueue } from '../../../../utils/datasetTrainingQueue';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
@@ -43,6 +47,11 @@ it.skipIf(!redisUrl).each([
     scenario: 'uses the Pro RPC to enhance and index a pushed document',
     enhancement: 'completed',
     expectedModes: ['auto']
+  },
+  {
+    scenario: 'indexes the original text after automatic enhancement exhausts its retries',
+    enhancement: 'failedAuto',
+    expectedModes: ['auto', 'auto', 'auto']
   },
   {
     scenario: 'indexes the original text when the Pro license expires after enqueue',
@@ -154,6 +163,9 @@ it.skipIf(!redisUrl).each([
     ).toEqual([{ collectionId: scope.collectionId }]);
     expect(await MongoDatasetTraining.countDocuments({ collectionId: scope.collectionId })).toBe(0);
 
+    if (enhancement === 'failedAuto') {
+      postToPro.mockReset().mockRejectedValue(new Error('Automatic enhancement failed'));
+    }
     if (enhancement === 'expiredLicense') {
       if (!license.data) throw new Error('Expected an active test license before enqueue');
       license.data.expiredTime = '2001-01-01T00:00:00.000Z';
@@ -268,3 +280,113 @@ it.skipIf(!redisUrl).each([
     }
   }
 });
+
+it.skipIf(!redisUrl)(
+  'keeps a failed image parse retryable and indexes a manually supplied description',
+  async () => {
+    const redis = await openTrainingQueue(redisUrl);
+    const { license } = getTestInstanceConfig();
+    const { frontendContext } = getSystemConfigRuntimeState();
+    const previousLicense = license.data;
+    const previousCommercialService = frontendContext.commercialService;
+    setTestLicenseActive(true);
+
+    try {
+      const { root, dataset, scope } = await createDatasetCollectionFixture();
+      const { llm, embedding } = getModelTestDefaults();
+      if (!llm || !embedding) throw new Error('Default test models are not initialized');
+      const vlm = {
+        ...llm,
+        modelId: '507f1f77bcf86cd799439025',
+        model: 'failing-image-parse-vlm',
+        name: 'failing-image-parse-vlm',
+        config: { ...llm.config, vision: true }
+      };
+      addModelTestModel(vlm);
+      await dataset.updateOne({
+        $set: {
+          agentModelId: llm.modelId,
+          vectorModelId: embedding.modelId,
+          vlmModelId: vlm.modelId
+        }
+      });
+      const message = 'Image description request returned HTTP 500';
+      postToPro
+        .mockReset()
+        .mockRejectedValue(Object.assign(new Error(message), { response: { status: 500 } }));
+
+      const pushed = await Call(pushHandler, {
+        auth: root,
+        body: {
+          collectionId: scope.collectionId,
+          trainingType: DatasetCollectionDataProcessModeEnum.imageParse,
+          data: [{ imageId: `dataset/${scope.datasetId}/file/image.png` }]
+        }
+      });
+      expect(pushed).toMatchObject({ code: 200, data: { insertLen: 1 } });
+      const [dataId] = pushed.data.dataIds;
+
+      const queue = datasetTrainingMQService.getQueue();
+      const waitForJob = () =>
+        vi.waitFor(
+          async () => expect(await queue.getDeduplicationJobId(scope.collectionId)).toBeNull(),
+          { timeout: 8_000 }
+        );
+      const getErrors = () =>
+        Call(trainingErrorHandler, {
+          auth: root,
+          body: { collectionId: scope.collectionId, pageSize: 10, offset: 0 }
+        });
+      const hasErrors = () =>
+        Call(hasTrainingErrorHandler, { auth: root, query: { datasetId: scope.datasetId } });
+
+      await initDatasetTrainingWorker();
+      await waitForJob();
+      expect(postToPro.mock.calls.map(([work]) => work.mode)).toEqual([
+        'imageParse',
+        'imageParse',
+        'imageParse'
+      ]);
+      expect(await MongoDatasetData.findById(dataId).lean()).toMatchObject({
+        q: '',
+        indexStatus: DatasetDataIndexStageEnum.imageParse,
+        indexError: true,
+        indexErrorMsg: message,
+        indexes: []
+      });
+      expect(await getErrors()).toMatchObject({
+        code: 200,
+        data: { total: 1, list: [{ _id: dataId, mode: 'imageParse', errorMsg: message }] }
+      });
+      expect(await hasErrors()).toMatchObject({ code: 200, data: { hasError: true } });
+
+      expect(
+        await Call(updateTrainingHandler, { auth: root, body: { datasetId: scope.datasetId } })
+      ).toMatchObject({ code: 200 });
+      await waitForJob();
+      expect(postToPro).toHaveBeenCalledTimes(6);
+      expect(await hasErrors()).toMatchObject({ code: 200, data: { hasError: true } });
+
+      const q = 'Manually supplied image description';
+      expect(await Call(updateTrainingHandler, { auth: root, body: { dataId, q } })).toMatchObject({
+        code: 200
+      });
+      await waitForJob();
+
+      const indexed = await MongoDatasetData.findById(dataId).lean();
+      expect(indexed).toMatchObject({
+        q,
+        indexes: [{ type: DatasetDataIndexTypeEnum.default, text: q, dataId: expect.any(String) }]
+      });
+      expect(indexed).not.toHaveProperty('indexStatus');
+      expect(indexed).not.toHaveProperty('indexError');
+      expect(postToPro).toHaveBeenCalledTimes(6);
+      expect(await hasErrors()).toMatchObject({ code: 200, data: { hasError: false } });
+    } finally {
+      postToPro.mockReset();
+      license.data = previousLicense;
+      frontendContext.commercialService = previousCommercialService;
+      await redis.close();
+    }
+  }
+);

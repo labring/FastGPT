@@ -39,6 +39,8 @@ import { Alert } from '@/components/docs/Alert';
 
 4.18.0 由 App 按文档处理知识库训练。已有待处理或失败的训练任务时，请安排维护窗口，商业版的 App 和 Pro 一并升级。旧 `dataset_trainings` 中仍受 TTL 管理的记录会继续过期，切换前应完成备份。
 
+`documentMaxProcess` 控制集群内同时训练的知识库文档数。`documentChunkMaxProcess` 控制单篇文档内同时处理的 QA 原文或索引分块数。
+
 1. 暂停导入、同步、追加、重建、重试、删除和充值触发的训练恢复。让旧版训练尽量处理完可执行项，然后停止旧版 App 和 Pro。备份 MongoDB 中的旧训练任务、知识库集合和分块、账单及临时图片的过期记录。
 2. 启动新版 App 前，连接与 App 相同的 `REDIS_URL`，对 BullMQ 的 `datasetTraining` 队列执行 `Queue.pause()`。确认 `isPaused()` 为 `true` 且 `getActiveCount()` 为 `0`，再启动新版服务。
 3. 在管理后台「版本升级」手动执行「迁移存量知识库训练」（`20261125_migrate_dataset_document_training`）。确认任务成功、迁移计数符合预期，并抽查已完成分块仍能检索。若任务失败，保持训练停写和队列暂停，按失败明细核对备份后重试。

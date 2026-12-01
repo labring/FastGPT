@@ -39,6 +39,8 @@ import { Alert } from '@/components/docs/Alert';
 
 In 4.18.0, App processes Dataset documents through a document-level queue. If you have pending or failed processing jobs, schedule a maintenance window. For the commercial edition, upgrade App and Pro together. Records with a TTL in the legacy `dataset_trainings` collection continue to expire, so back them up before switching.
 
+`documentMaxProcess` sets how many Dataset documents the cluster can process at once. `documentChunkMaxProcess` sets how many QA source chunks or index chunks can be processed at once within each document.
+
 1. Pause imports, sync, chunk appends, reindexing, retries, deletions, and processing resumed by payments. Let the old workers finish as much ready work as possible, then stop the old App and Pro processes. Back up the MongoDB collections for legacy processing jobs, Dataset Collections and chunks, usage bills, and temporary image expiration records.
 2. Before starting the new App, connect to the same `REDIS_URL` as App and call `Queue.pause()` on the BullMQ queue named `datasetTraining`. Confirm that `isPaused()` returns `true` and `getActiveCount()` returns `0`, then start the new services.
 3. In the admin console, open **System Upgrade** and run `20261125_migrate_dataset_document_training` manually. Confirm that the task succeeds, review the migrated record counts, and spot-check retrieval for previously indexed chunks. If the task fails, keep processing writes frozen and the queue paused. Check the failure details against the backup and retry.

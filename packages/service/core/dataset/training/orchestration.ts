@@ -31,8 +31,9 @@ import { MongoDatasetData } from '../data/schema';
 import { getDatasetModelReference } from '../model';
 import { MongoDataset } from '../schema';
 import { getDatasetSynonymTransformContext } from '../synonym/entity';
+import { getDatasetTrainingResumeUpdate } from './mongo/progress';
 import { datasetQaTrainingService } from './qaService';
-import { enqueueDatasetTrainingBatch } from './runtime';
+import { canResumeUnpaidDatasetTraining, enqueueDatasetTrainingBatch } from './runtime';
 import { filterTrainingDataList, prepareDatasetIndexTrainingChunks } from './utils';
 
 /** 预落库一批分块，并在同一事务取消已引用图片的临时过期设置。 */
@@ -246,11 +247,18 @@ export const ensureDatasetCollectionTraining = async (
   const usageItems = { teamId, vectorModelId, agentModelId, vllmModelId: vlmModelId };
   // 关账和追加都写同一个集合文档，并发发生写冲突时由 MongoDB 事务重试。
   if (collection.training) {
+    // 追加与恢复一起提交，提交后的投递可直接领取本轮原有和新增的工作。
+    const resume =
+      collection.training.status === 'paused_unpaid' &&
+      (await canResumeUnpaidDatasetTraining({ teamId, refreshBalance: true }))
+        ? getDatasetTrainingResumeUpdate()
+        : undefined;
     await MongoDatasetCollection.updateOne(
       collectionMatch,
       {
         $inc: { 'training.revision': 1 },
-        ...(parse && { $set: { 'training.parse': { status: 'active' } } })
+        ...resume,
+        ...(parse && { $set: { ...resume?.$set, 'training.parse': { status: 'active' } } })
       },
       { session }
     );
@@ -498,15 +506,7 @@ export const markDatasetDocumentRebuild = async (
               filter,
               update:
                 training.status === 'paused_unpaid'
-                  ? {
-                      $set: { 'training.status': 'active' as const },
-                      $unset: {
-                        'training.pausedAt': '',
-                        'training.runId': '',
-                        'training.runningItems': ''
-                      },
-                      $inc: { 'training.revision': 1 }
-                    }
+                  ? getDatasetTrainingResumeUpdate()
                   : { $inc: { 'training.revision': 1 } }
             }
           };
