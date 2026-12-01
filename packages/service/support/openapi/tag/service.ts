@@ -274,10 +274,6 @@ export class OpenApiTagService {
       new Set(tags.map((id) => normalizeEntityId(toStringId(id))).filter(Boolean))
     );
 
-    if (uniqueTagIds.length === 0) {
-      return [];
-    }
-
     const existingIds = await this.openApiTagRepo.findExistingIdsForMember({
       teamId,
       tmbId,
@@ -310,9 +306,6 @@ export class OpenApiTagService {
     const uniqueTagIds = Array.from(
       new Set(tagIds.map((id) => normalizeEntityId(toStringId(id))).filter(Boolean))
     );
-    if (uniqueTagIds.length === 0) {
-      return new Map<string, OpenApiTagType>();
-    }
 
     const tags = await this.openApiTagRepo.findByIdsForMember({
       teamId,

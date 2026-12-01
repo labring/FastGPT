@@ -106,6 +106,26 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
     ).rejects.toThrow(DbConfigurationError);
     await expect(
       runInTransaction(async (obTx) =>
+        openApiTagService.validateTags({
+          teamId,
+          tmbId,
+          tags: [],
+          tx: obTx
+        })
+      )
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      runInTransaction(async (obTx) =>
+        openApiTagService.getTagMap({
+          teamId,
+          tmbId,
+          tagIds: [],
+          tx: obTx
+        })
+      )
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      runInTransaction(async (obTx) =>
         countPersonalOpenApiKeysByTagIds({
           teamId: 'bad',
           tmbId: 'bad',
@@ -124,7 +144,7 @@ describe('OpenApiTagService (MongoDB integration & session bridge)', () => {
         })
       )
     ).rejects.toThrow(DbConfigurationError);
-    expect(obTxSpy).toHaveBeenCalledTimes(3);
+    expect(obTxSpy).toHaveBeenCalledTimes(5);
 
     // 4. 活跃事务内并发/重复名映射为 CommonErrEnum.invalidParams
     await expect(

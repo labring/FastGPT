@@ -412,10 +412,25 @@ describe('OpenApiTagService (DI unit tests)', () => {
       openApiTagRepo: mocks.repo
     });
 
-    // 1. 空列表直接返回 []，不查库
+    // 1. 空列表同样委托仓储由 DAL 统一执行空入参零查库短路与 tx 方言/数据源校验
     await expect(service.validateTags({ teamId, tmbId, tags: [] })).resolves.toEqual([]);
-    await expect(service.validateTags({ teamId, tmbId, tags: [''] })).resolves.toEqual([]);
-    expect(mocks.findExistingIdsForMember).not.toHaveBeenCalled();
+    expect(mocks.findExistingIdsForMember).toHaveBeenCalledWith({
+      teamId,
+      tmbId,
+      tagIds: [],
+      tx: undefined,
+      useReadReplica: undefined
+    });
+    await expect(service.validateTags({ teamId, tmbId, tags: [''], tx: fakeTx })).resolves.toEqual(
+      []
+    );
+    expect(mocks.findExistingIdsForMember).toHaveBeenLastCalledWith({
+      teamId,
+      tmbId,
+      tagIds: [],
+      tx: fakeTx,
+      useReadReplica: undefined
+    });
 
     // 2. 大小写重复 ID 去重归一后校验通过
     mocks.findExistingIdsForMember.mockResolvedValueOnce([id1, id2]);
@@ -461,7 +476,21 @@ describe('OpenApiTagService (DI unit tests)', () => {
     });
 
     expect(await service.getTagMap({ teamId, tmbId, tagIds: [] })).toEqual(new Map());
-    expect(mocks.findByIdsForMember).not.toHaveBeenCalled();
+    expect(mocks.findByIdsForMember).toHaveBeenCalledWith({
+      teamId,
+      tmbId,
+      tagIds: [],
+      tx: undefined,
+      useReadReplica: undefined
+    });
+    expect(await service.getTagMap({ teamId, tmbId, tagIds: [], tx: fakeTx })).toEqual(new Map());
+    expect(mocks.findByIdsForMember).toHaveBeenLastCalledWith({
+      teamId,
+      tmbId,
+      tagIds: [],
+      tx: fakeTx,
+      useReadReplica: undefined
+    });
 
     mocks.findByIdsForMember.mockResolvedValueOnce([tag1, tag2]);
     const map = await service.getTagMap({
