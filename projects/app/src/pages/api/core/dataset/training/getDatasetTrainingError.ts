@@ -15,10 +15,7 @@ import {
   type GetDatasetTrainingErrorBody,
   type GetDatasetTrainingErrorResponse
 } from '@fastgpt/global/openapi/core/dataset/training/api';
-import {
-  datasetTrainingErrorQuery,
-  getTrainingErrorCollectionPage
-} from '@fastgpt/service/core/dataset/training/errorQuery';
+import { datasetTrainingErrorService } from '@fastgpt/service/core/dataset/training/errorQuery';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getCollectionSourceData } from '@fastgpt/global/core/dataset/collection/utils';
 
@@ -64,7 +61,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetTrainingErrorRes
       });
     }
 
-    const { items, total: errorCount } = await datasetTrainingErrorQuery.getItemPage({
+    const { items, total: errorCount } = await datasetTrainingErrorService.getItemPage({
       scope: { teamId: String(teamId), datasetId: String(dataset._id), collectionId },
       offset: itemSkip,
       limit: itemLimit
@@ -95,7 +92,7 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetTrainingErrorRes
   }
 
   const scope = await getDatasetTrainingErrorReadScope(auth);
-  const result = await getTrainingErrorCollectionPage({
+  const result = await datasetTrainingErrorService.getCollectionPage({
     scope,
     offset,
     limit: pageSize,
