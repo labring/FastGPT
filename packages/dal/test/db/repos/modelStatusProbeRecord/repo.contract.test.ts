@@ -110,7 +110,7 @@ describe('ModelStatusProbeRecordRepository Phase 1A dialect, schema purity & con
     const repo = injectRepo(ModelStatusProbeRecordRepoToken);
     const now = new Date();
 
-    expect(() =>
+    const createWithObRuntime = () =>
       repo.create({
         data: {
           modelId: 'model-status-test-id',
@@ -123,8 +123,9 @@ describe('ModelStatusProbeRecordRepository Phase 1A dialect, schema purity & con
           requestStartedAt: now,
           requestEndedAt: now
         }
-      })
-    ).toThrow(/ModelStatusProbeRecordRepository/);
+      });
+    expect(createWithObRuntime).toThrow(DbConfigurationError);
+    expect(createWithObRuntime).toThrow(/ModelStatusProbeRecordRepository/);
     expect(() => repo.findByModelIdsSince({ modelIds: ['m1'], since: now })).toThrow(
       DbConfigurationError
     );
@@ -804,7 +805,11 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
       const singleSinceStages = collectMongoWinningPlanStages(singleSinceExplain);
       expect(singleSinceStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(singleSinceStages.some((stage) => stage.stage === 'SORT')).toBe(false);
-      expect(singleSinceStages.some((stage) => stage.stage === 'IXSCAN')).toBe(true);
+      expect(
+        singleSinceStages.some((stage) =>
+          isMongoIndexScanStage(stage, 'modelId_1_requestEndedAt_-1')
+        )
+      ).toBe(true);
 
       // 2c. findByModelIdsSince（多模型近期窗口）命中索引无 COLLSCAN，且显式投影
       const { query: multiSinceQuery } = await captureFindQuery(() =>
@@ -822,7 +827,13 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
       );
       const multiSinceStages = collectMongoWinningPlanStages(multiSinceExplain);
       expect(multiSinceStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
-      expect(multiSinceStages.some((stage) => stage.stage === 'IXSCAN')).toBe(true);
+      expect(
+        multiSinceStages.some(
+          (stage) =>
+            isMongoIndexScanStage(stage, 'modelId_1_requestEndedAt_-1') ||
+            isMongoIndexScanStage(stage, 'requestEndedAt_1')
+        )
+      ).toBe(true);
 
       // 3. 验证通过原生 ClientSession 包装 DbSession（等价于 bridgeClientSessionToDbSession）的事务提交与回滚
       const nativeSession = await harness.client.startSession();
@@ -858,8 +869,10 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
   });
 
   it('routes to fallbackMongo in OceanBase hybrid mode and rejects OceanBase or log-datasource transactions', async () => {
+    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
     const harness = await createHybridOceanBaseMongoTestHarness({
-      collections: [modelStatusProbeRecordMongoCollection]
+      collections: [modelStatusProbeRecordMongoCollection],
+      oceanBaseTransactionRunner: obTxRunner
     });
 
     try {
@@ -886,46 +899,58 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
         { dialect: 'mongo' }
       );
 
+      expect(obTxRunner).not.toHaveBeenCalled();
       expect(await repo.findLatestByModelId({ modelId: 'hybrid-model' })).toEqual(committed);
 
-      // 混合模式下默认事务为 oceanbase 方言：传入仓储必须 fail-closed 抛 DbConfigurationError
-      await expect(
-        runInTransaction(async (obTx) =>
-          repo.findLatestByModelId({ modelId: 'hybrid-model', tx: obTx })
-        )
-      ).rejects.toThrow(DbConfigurationError);
+      // 混合模式下默认事务为 oceanbase 方言：全部 4 个方法（含空输入早退分支）在真实 runInTransaction 下必须 fail-closed 拒绝
+      const expectRejectsOceanBaseTx = async (
+        fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+      ) => {
+        await expect(runInTransaction(fn)).rejects.toThrow(/dialect mismatch/i);
+      };
 
-      // 显式构造 oceanbase DbSession 与 log 数据源 DbSession，验证所有方法（含空输入分支）均 fail-closed
-      const { session: obSession } = createManagedDbSession({
-        dialect: 'oceanbase',
-        datasource: 'main',
-        nativeTx: {}
-      });
-      await expect(
-        repo.findLatestByModelId({ modelId: 'hybrid-model', tx: obSession })
-      ).rejects.toThrow(/dialect mismatch/i);
-      await expect(repo.findLatestByModelId({ modelId: '', tx: obSession })).rejects.toThrow(
-        /dialect mismatch/i
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.create({
+          data: {
+            modelId: 'ob-mismatch',
+            name: 'OB Mismatch',
+            model: 'gpt-5',
+            provider: 'OpenAI',
+            type: ModelTypeEnum.llm,
+            status: ModelStatusProbeStatusEnum.green,
+            attempts: 1,
+            requestStartedAt: now,
+            requestEndedAt: now
+          },
+          tx: obTx
+        })
       );
-      await expect(
-        repo.findByModelIdsSince({ modelIds: ['hybrid-model'], since: now, tx: obSession })
-      ).rejects.toThrow(/dialect mismatch/i);
-      await expect(
-        repo.findByModelIdsSince({ modelIds: [], since: now, tx: obSession })
-      ).rejects.toThrow(/dialect mismatch/i);
-      await expect(
-        repo.deleteByModelIds({ modelIds: ['hybrid-model'], tx: obSession })
-      ).rejects.toThrow(/dialect mismatch/i);
-      await expect(repo.deleteByModelIds({ modelIds: [], tx: obSession })).rejects.toThrow(
-        /dialect mismatch/i
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.findLatestByModelId({ modelId: 'hybrid-model', tx: obTx })
       );
+      await expectRejectsOceanBaseTx((obTx) => repo.findLatestByModelId({ modelId: '', tx: obTx }));
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.findByModelIdsSince({ modelIds: ['hybrid-model'], since: now, tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.findByModelIdsSince({ modelIds: [], since: now, tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.deleteByModelIds({ modelIds: ['hybrid-model'], tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) => repo.deleteByModelIds({ modelIds: [], tx: obTx }));
+      expect(obTxRunner).toHaveBeenCalledTimes(7);
 
-      const { session: logSession } = createManagedDbSession({
-        dialect: 'mongo',
-        datasource: 'log',
-        nativeTx: {}
-      });
-      await expect(
+      // 真实 log 数据源事务（shared 模式下绑定真实 ClientSession 且逻辑数据源为 'log'）传入主库仓储同样必须 fail-closed
+      const expectRejectsLogTx = async (
+        fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+      ) => {
+        await expect(runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })).rejects.toThrow(
+          /datasource mismatch/i
+        );
+      };
+
+      await expectRejectsLogTx((logTx) =>
         repo.create({
           data: {
             modelId: 'log-mismatch',
@@ -938,20 +963,16 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
             requestStartedAt: now,
             requestEndedAt: now
           },
-          tx: logSession
+          tx: logTx
         })
-      ).rejects.toThrow(/datasource mismatch/i);
-      await expect(repo.findLatestByModelId({ modelId: '', tx: logSession })).rejects.toThrow(
-        /datasource mismatch/i
       );
-      await expect(
-        repo.findByModelIdsSince({ modelIds: [], since: now, tx: logSession })
-      ).rejects.toThrow(/datasource mismatch/i);
-      await expect(repo.deleteByModelIds({ modelIds: [], tx: logSession })).rejects.toThrow(
-        /datasource mismatch/i
+      await expectRejectsLogTx((logTx) => repo.findLatestByModelId({ modelId: '', tx: logTx }));
+      await expectRejectsLogTx((logTx) =>
+        repo.findByModelIdsSince({ modelIds: [], since: now, tx: logTx })
       );
+      await expectRejectsLogTx((logTx) => repo.deleteByModelIds({ modelIds: [], tx: logTx }));
 
-      // 混合模式 { dialect: 'mongo' } 回滚同样完整生效
+      // 混合模式 { dialect: 'mongo' } 回滚同样完整生效，且不会触发 OceanBase runner
       await expect(
         runInTransaction(
           async (mongoTx) => {
@@ -961,6 +982,7 @@ describe('ModelStatusProbeRecordRepository MongoDB upgrade sync, explain plans, 
           { dialect: 'mongo' }
         )
       ).rejects.toThrow('abort hybrid mongo tx');
+      expect(obTxRunner).toHaveBeenCalledTimes(7);
       expect(await repo.findLatestByModelId({ modelId: 'hybrid-model' })).toEqual(committed);
     } finally {
       await harness.close();
