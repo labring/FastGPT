@@ -6,14 +6,18 @@ import {
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '../../../errors';
-import { MongoRepositoryBase } from '../../../mongo/base';
+import {
+  extractMongoProjectedNow,
+  isMongoUniqueConflictOnFields,
+  MongoRepositoryBase
+} from '../../../mongo/base';
+import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   COUNT_LIMIT_TTL_MS,
   CountLimitDomainReadSchema,
   DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT,
-  RequiredPersistedDateSchema,
   TryIncrementCountLimitWriteSchema,
   type CountLimitDomainDTO,
   type CountLimitRepository,
@@ -38,19 +42,6 @@ const COUNT_LIMIT_PROJECTION_WITH_NOW = {
   __dbNow: '$$NOW'
 } as const;
 
-const extractDbNow = (doc: unknown): Date => {
-  if (
-    doc !== null &&
-    doc !== undefined &&
-    typeof doc === 'object' &&
-    '__dbNow' in doc &&
-    doc.__dbNow instanceof Date
-  ) {
-    return doc.__dbNow;
-  }
-  throw new Error('MongoDB projection did not return server $$NOW');
-};
-
 /**
  * 使用聚合表达式 `$type` 严格校验标量字段自身类型，防止 MongoDB 查询级 `$type` 穿透数组元素
  * （如 `count: [1]`、`createTime: [Date]`）导致损坏记录被原子重置或递增改写。
@@ -66,57 +57,9 @@ const VALID_SCALAR_COUNT_LIMIT_EXPR = [
 
 type ParsedTryIncrementInput = z.output<typeof TryIncrementCountLimitWriteSchema>;
 
-const hasKeyPatternField = ({
-  error,
-  field,
-  depth = 0
-}: {
-  error: unknown;
-  field: string;
-  depth?: number;
-}): boolean | undefined => {
-  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
-    return undefined;
-  }
-
-  if ('keyPattern' in error && typeof error.keyPattern === 'object' && error.keyPattern !== null) {
-    return Object.hasOwn(error.keyPattern, field);
-  }
-
-  if (
-    'errorResponse' in error &&
-    typeof error.errorResponse === 'object' &&
-    error.errorResponse !== null
-  ) {
-    const nested = hasKeyPatternField({
-      error: error.errorResponse,
-      field,
-      depth: depth + 1
-    });
-    if (nested !== undefined) {
-      return nested;
-    }
-  }
-
-  if ('cause' in error && error.cause !== undefined && error.cause !== error) {
-    return hasKeyPatternField({ error: error.cause, field, depth: depth + 1 });
-  }
-
-  return undefined;
-};
-
 /** 区分业务复合唯一键 `type_1_key_1` 竞争与主键 `_id_` 冲突，避免将重复 `_id` 误判为并发计数竞争。 */
-const isTypeKeyDuplicateConflict = (error: unknown): boolean => {
-  if (!isDbUniqueConflictError(error)) {
-    return false;
-  }
-  const hasType = hasKeyPatternField({ error, field: 'type' });
-  const hasKey = hasKeyPatternField({ error, field: 'key' });
-  if (hasType === undefined || hasKey === undefined) {
-    return hasType !== false && hasKey !== false;
-  }
-  return hasType && hasKey;
-};
+const isTypeKeyDuplicateConflict = (error: unknown): boolean =>
+  isMongoUniqueConflictOnFields({ error, fields: ['type', 'key'] });
 
 /** CountLimit 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoCountLimitRepository
@@ -129,20 +72,6 @@ export class MongoCountLimitRepository
       readSchema: CountLimitDomainReadSchema,
       runtime
     });
-  }
-
-  private async getServerTime(): Promise<Date> {
-    const database = this.model.db.db;
-    if (database === undefined) {
-      throw new Error('MongoDB is not connected');
-    }
-
-    const { localTime } = await database.command({ hello: 1 });
-    if (!(localTime instanceof Date)) {
-      throw new Error('MongoDB hello response does not contain localTime');
-    }
-
-    return localTime;
   }
 
   async findById({ id, tx }: { id: string; tx?: DbSession }): Promise<CountLimitDomainDTO | null> {
@@ -182,7 +111,7 @@ export class MongoCountLimitRepository
     if (
       parsed !== null &&
       validTtlMs !== undefined &&
-      parsed.createTime.getTime() <= extractDbNow(doc).getTime() - validTtlMs
+      parsed.createTime.getTime() <= extractMongoProjectedNow(doc).getTime() - validTtlMs
     ) {
       return null;
     }
@@ -419,7 +348,8 @@ export class MongoCountLimitRepository
       if (existing !== null) {
         const parsedExisting = this.parseRow(existing);
         if (
-          parsedExisting.createTime.getTime() > extractDbNow(existing).getTime() - parsed.ttlMs &&
+          parsedExisting.createTime.getTime() >
+            extractMongoProjectedNow(existing).getTime() - parsed.ttlMs &&
           parsedExisting.count >= parsed.maxCount
         ) {
           return null;
@@ -498,7 +428,7 @@ export class MongoCountLimitRepository
 
     const cutoff =
       before !== undefined
-        ? RequiredPersistedDateSchema.parse(before)
+        ? PersistedDateSchema.parse(before)
         : new Date(
             (await this.getServerTime()).getTime() -
               (ttlMs !== undefined ? PositiveTtlMsSchema.parse(ttlMs) : COUNT_LIMIT_TTL_MS)

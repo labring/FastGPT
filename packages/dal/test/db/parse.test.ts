@@ -3,7 +3,7 @@ import z from 'zod';
 import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
-import { parseRepoRow, parseRepoRows } from '@fastgpt/dal/db/parse';
+import { PersistedDateSchema, parseRepoRow, parseRepoRows } from '@fastgpt/dal/db/parse';
 
 const SampleReadSchema = z.object({
   _id: EntityIdSchema,
@@ -94,5 +94,27 @@ describe('@fastgpt/dal/db row parsers', () => {
         recordId: corruptedId
       })
     );
+  });
+
+  it('validates PersistedDateSchema strictly as valid Date instances without coercing primitives', () => {
+    const validDate = new Date('2026-11-30T10:00:00.000Z');
+    expect(PersistedDateSchema.parse(validDate)).toEqual(validDate);
+
+    for (const invalidValue of [
+      null,
+      undefined,
+      '',
+      '   ',
+      '2026-11-30T10:00:00.000Z',
+      'not-a-date',
+      0,
+      1700000000000,
+      false,
+      true,
+      Number.NaN,
+      new Date(Number.NaN)
+    ]) {
+      expect(PersistedDateSchema.safeParse(invalidValue).success).toBe(false);
+    }
   });
 });

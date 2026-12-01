@@ -5,7 +5,7 @@ import {
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '../../../errors';
-import { MongoRepositoryBase } from '../../../mongo/base';
+import { isMongoUniqueConflictOnFields, MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -45,57 +45,9 @@ const TEAM_INSTALLED_PLUGIN_PROJECTION = {
   installed: 1
 } as const;
 
-const hasKeyPatternField = ({
-  error,
-  field,
-  depth = 0
-}: {
-  error: unknown;
-  field: string;
-  depth?: number;
-}): boolean | undefined => {
-  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
-    return undefined;
-  }
-
-  if ('keyPattern' in error && typeof error.keyPattern === 'object' && error.keyPattern !== null) {
-    return Object.hasOwn(error.keyPattern, field);
-  }
-
-  if (
-    'errorResponse' in error &&
-    typeof error.errorResponse === 'object' &&
-    error.errorResponse !== null
-  ) {
-    const nested = hasKeyPatternField({
-      error: error.errorResponse,
-      field,
-      depth: depth + 1
-    });
-    if (nested !== undefined) {
-      return nested;
-    }
-  }
-
-  if ('cause' in error && error.cause !== undefined && error.cause !== error) {
-    return hasKeyPatternField({ error: error.cause, field, depth: depth + 1 });
-  }
-
-  return undefined;
-};
-
 /** 区分业务复合唯一键 `(teamId, pluginId)` 竞争与主键 `_id_` 冲突，避免将重复 `_id` 误判为并发重试。 */
-const isTeamPluginUniqueConflict = (error: unknown): boolean => {
-  if (!isDbUniqueConflictError(error)) {
-    return false;
-  }
-  const hasTeamId = hasKeyPatternField({ error, field: 'teamId' });
-  const hasPluginId = hasKeyPatternField({ error, field: 'pluginId' });
-  if (hasTeamId === undefined || hasPluginId === undefined) {
-    return hasTeamId !== false && hasPluginId !== false;
-  }
-  return hasTeamId && hasPluginId;
-};
+const isTeamPluginUniqueConflict = (error: unknown): boolean =>
+  isMongoUniqueConflictOnFields({ error, fields: ['teamId', 'pluginId'] });
 
 const normalizePackageSourceInput = (
   packageSource?: TeamInstalledPluginPackageSourceInput

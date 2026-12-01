@@ -2,7 +2,7 @@ import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import { coreOceanBaseDdls } from '@fastgpt/dal/db/repos/registry';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
@@ -42,9 +42,16 @@ describe('AppRegistrationRepository OceanBase DDL & L0 SQL behavior', () => {
     const tmbId = createEntityId();
     const appId = createEntityId();
     const id = createEntityId();
+    const duplicateId = createEntityId();
     const corruptedId = createEntityId();
 
     const { db, queries } = createMockOceanBaseKysely((q) => {
+      if (q.sql.startsWith('insert into') && q.parameters[0] === duplicateId) {
+        throw Object.assign(new Error('Duplicate entry for key PRIMARY'), {
+          code: 'ER_DUP_ENTRY',
+          errno: 1062
+        });
+      }
       if (q.sql.includes('count(*)')) {
         return { rows: [{ count: '2' }] };
       }
@@ -123,6 +130,20 @@ describe('AppRegistrationRepository OceanBase DDL & L0 SQL behavior', () => {
     expect(
       await repo.deleteByApp({ teamId: teamId.toUpperCase(), appId: appId.toUpperCase() })
     ).toBe(1);
+
+    let duplicateError: unknown;
+    try {
+      await repo.create({
+        data: { _id: duplicateId, teamId, tmbId, appId }
+      });
+    } catch (error) {
+      duplicateError = error;
+    }
+    expect(duplicateError).toBeInstanceOf(DbUniqueConflictError);
+    if (duplicateError instanceof DbUniqueConflictError) {
+      expect(duplicateError.code).toBe('DB_UNIQUE_CONFLICT');
+      expect(duplicateError.table).toBe(AppRegistrationTableName);
+    }
   });
 });
 
@@ -302,6 +323,33 @@ describe('AppRegistrationRepository dual-engine live contract (MongoDB + optiona
 
         expect(abortedHook).not.toHaveBeenCalled();
         expect(await repo.findByTeamAndApp({ teamId, appId: appId2 })).toBeNull();
+      });
+
+      it('wraps duplicate _id conflict into DbUniqueConflictError', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const duplicatedId = createEntityId();
+
+        await repo.create({
+          data: { _id: duplicatedId, teamId, tmbId, appId: createEntityId() }
+        });
+
+        let caught: unknown;
+        try {
+          await repo.create({
+            data: { _id: duplicatedId, teamId, tmbId, appId: createEntityId() }
+          });
+        } catch (error) {
+          caught = error;
+        }
+
+        expect(caught).toBeInstanceOf(DbUniqueConflictError);
+        if (caught instanceof DbUniqueConflictError) {
+          expect(caught.code).toBe('DB_UNIQUE_CONFLICT');
+          expect(caught.table).toBe(
+            ctx.dialect === 'mongo' ? AppRegistrationCollectionName : AppRegistrationTableName
+          );
+        }
       });
     });
   }

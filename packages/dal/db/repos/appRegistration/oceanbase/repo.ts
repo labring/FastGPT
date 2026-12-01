@@ -1,4 +1,5 @@
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import { OceanBaseRepositoryBase } from '../../../oceanbase/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -135,16 +136,23 @@ export class OceanBaseAppRegistrationRepository
     const id = parsed._id ?? createEntityId();
     const createdAt = parsed.createdAt ?? new Date();
 
-    await this.db(tx)
-      .insertInto(AppRegistrationTableName)
-      .values({
-        _id: id,
-        team_id: parsed.teamId,
-        tmb_id: parsed.tmbId,
-        app_id: parsed.appId,
-        created_at: createdAt
-      })
-      .execute();
+    try {
+      await this.db(tx)
+        .insertInto(AppRegistrationTableName)
+        .values({
+          _id: id,
+          team_id: parsed.teamId,
+          tmb_id: parsed.tmbId,
+          app_id: parsed.appId,
+          created_at: createdAt
+        })
+        .execute();
+    } catch (error) {
+      if (isDbUniqueConflictError(error)) {
+        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
+      }
+      throw error;
+    }
 
     return this.parseRow({
       _id: id,

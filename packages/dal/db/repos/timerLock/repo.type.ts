@@ -1,23 +1,17 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 /** 单次分批清理过期定时锁的默认上限，防止缺省调用触发全表无界删除。 */
 export const DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT = 500;
 
-/**
- * 持久化必填日期严格 Schema：
- * 仅接受有效 `Date` 实例，与 MongoDB BSON Date 存储、`$expr` 抢占与 TTL 索引口径保持完全一致；
- * 拒绝 ISO 字符串、`null`/`undefined`/空串/`Invalid Date` 与其他非日期损坏值。
- */
-const RequiredPersistedDateSchema = z.date();
-
 /** TimerLock 读路径归一化基准 Schema（兼容升级窗口前未携带 `ownerToken` 的存量文档）。 */
 export const TimerLockDomainReadSchema = z.object({
   _id: EntityIdSchema,
   timerId: z.string().min(1),
-  expiredTime: RequiredPersistedDateSchema,
+  expiredTime: PersistedDateSchema,
   ownerToken: optionalNullToUndefined(z.string().min(1))
 });
 export type TimerLockDomainDTO = z.infer<typeof TimerLockDomainReadSchema>;

@@ -4,7 +4,11 @@ import z from 'zod';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { defineRepoToken, injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
+import {
+  MongoRepositoryBase,
+  extractMongoProjectedNow,
+  isMongoUniqueConflictOnFields
+} from '@fastgpt/dal/db/mongo/base';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { OceanBaseRepositoryBase } from '@fastgpt/dal/db/oceanbase/base';
 import {
@@ -21,7 +25,10 @@ import {
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
   createMockOceanBaseKysely,
-  createMongoTestHarness
+  createMongoTestHarness,
+  getCurrentMongoServerTime,
+  getMongoServerTime,
+  isMongoIndexScanStage
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -562,6 +569,61 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
         ]
       })
     ).toEqual([{ stage: 'SHARD_MERGE' }, { stage: 'EXPRESS_IXSCAN', indexName: 'fg_sharded_idx' }]);
+
+    expect(isMongoIndexScanStage({ stage: 'IXSCAN', indexName: 'timerId_1' }, 'timerId_1')).toBe(
+      true
+    );
+    expect(
+      isMongoIndexScanStage({ stage: 'EXPRESS_IXSCAN', indexName: 'timerId_1' }, 'timerId_1')
+    ).toBe(true);
+    expect(isMongoIndexScanStage({ stage: 'IXSCAN', indexName: '_id_' }, 'timerId_1')).toBe(false);
+    expect(isMongoIndexScanStage({ stage: 'COLLSCAN' }, 'timerId_1')).toBe(false);
+  });
+
+  it('extracts projected $$NOW timestamps and matches Mongo unique conflict keyPatterns', () => {
+    const dbNow = new Date('2026-12-01T00:00:00.000Z');
+    expect(extractMongoProjectedNow({ __dbNow: dbNow })).toEqual(dbNow);
+    expect(extractMongoProjectedNow({ serverTime: dbNow }, 'serverTime')).toEqual(dbNow);
+    expect(() => extractMongoProjectedNow({ __dbNow: '2026-12-01T00:00:00.000Z' })).toThrow(
+      /valid Date/
+    );
+    expect(() => extractMongoProjectedNow({ __dbNow: new Date(Number.NaN) })).toThrow(/valid Date/);
+    expect(() => extractMongoProjectedNow(null)).toThrow(/valid Date/);
+
+    expect(
+      isMongoUniqueConflictOnFields({
+        error: { code: 11000, keyPattern: { teamId: 1, pluginId: 1 } },
+        fields: ['teamId', 'pluginId']
+      })
+    ).toBe(true);
+    expect(
+      isMongoUniqueConflictOnFields({
+        error: {
+          code: 11000,
+          cause: { errorResponse: { keyPattern: { timerId: 1 } } }
+        },
+        fields: ['timerId']
+      })
+    ).toBe(true);
+    expect(
+      isMongoUniqueConflictOnFields({
+        error: { code: 11000, keyPattern: { _id: 1 } },
+        fields: ['teamId', 'pluginId']
+      })
+    ).toBe(false);
+    // 无 keyPattern 元信息时保守返回 true，避免漏判真实业务键冲突
+    expect(
+      isMongoUniqueConflictOnFields({
+        error: { code: 11000 },
+        fields: ['timerId']
+      })
+    ).toBe(true);
+    expect(
+      isMongoUniqueConflictOnFields({
+        error: new Error('network error'),
+        fields: ['timerId']
+      })
+    ).toBe(false);
   });
 
   it('routes fallbackMongo, rejects OceanBase DbSession, runs mongo transactions, and drops isolated database on close in createHybridOceanBaseMongoTestHarness', async () => {
@@ -714,9 +776,13 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
         super({ collection: isoCollection, readSchema: IsoReadSchema, runtime });
       }
 
-      async create({ label }: { label: string }) {
-        const [doc] = await this.model.create([{ label }]);
+      async create({ label, tx }: { label: string; tx?: DbSession }) {
+        const [doc] = await this.model.create([{ label }], this.txOpts(tx));
         return this.parseRow(doc.toObject());
+      }
+
+      async readServerTime() {
+        return this.getServerTime();
       }
     }
 
@@ -730,8 +796,10 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
     });
     await hybridA.close();
 
+    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
     const hybridB = await createHybridOceanBaseMongoTestHarness({
-      collections: [isoCollection]
+      collections: [isoCollection],
+      oceanBaseTransactionRunner: obTxRunner
     });
     try {
       const runtimeB = getDbRuntime();
@@ -744,8 +812,20 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
       expect(getConfiguredDbRuntime('mongo')).toBe(mongoRuntimeB);
       expect(hybridB.getModel(isoCollection).db).toBe(hybridB.client.connection);
 
-      const createdInB = await injectRepo(isoToken).create({ label: 'still-alive-in-b' });
+      const repoB = injectRepo(isoToken);
+      const createdInB = await repoB.create({ label: 'still-alive-in-b' });
       expect(createdInB.label).toBe('still-alive-in-b');
+
+      // oceanBaseTransactionRunner 注入的伪 OceanBase 事务传入 Mongo-only 仓储必须在会话边界拒绝
+      await expect(
+        runInTransaction((obTx) => repoB.create({ label: 'wrong-dialect', tx: obTx }))
+      ).rejects.toThrow(/DbSession dialect mismatch/);
+      expect(obTxRunner).toHaveBeenCalledTimes(1);
+
+      // 服务端时钟辅助在混合模式下同样指向伴生 Mongo
+      expect(await getMongoServerTime(hybridB.client)).toBeInstanceOf(Date);
+      expect(await getCurrentMongoServerTime(isoCollection)).toBeInstanceOf(Date);
+      expect(await repoB.readServerTime()).toBeInstanceOf(Date);
     } finally {
       await hybridB.close();
     }

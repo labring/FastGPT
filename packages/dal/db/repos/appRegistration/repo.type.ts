@@ -1,6 +1,7 @@
 import z from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
+import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
 /**
@@ -11,7 +12,7 @@ export const AppRegistrationDomainReadSchema = z.object({
   teamId: EntityIdSchema,
   tmbId: EntityIdSchema,
   appId: optionalNullToUndefined(EntityIdSchema),
-  createdAt: optionalNullToUndefined(z.coerce.date())
+  createdAt: optionalNullToUndefined(PersistedDateSchema)
 });
 export type AppRegistrationDomainDTO = z.infer<typeof AppRegistrationDomainReadSchema>;
 
@@ -20,7 +21,7 @@ export const CreateAppRegistrationWriteSchema = z.object({
   teamId: EntityIdStringSchema,
   tmbId: EntityIdStringSchema,
   appId: EntityIdStringSchema,
-  createdAt: z.date().optional()
+  createdAt: PersistedDateSchema.optional()
 });
 export type CreateAppRegistrationWriteInput = z.input<typeof CreateAppRegistrationWriteSchema>;
 

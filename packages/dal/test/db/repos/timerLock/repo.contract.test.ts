@@ -1,6 +1,5 @@
-import { Types, type Mongoose } from 'mongoose';
+import { Types } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import z from 'zod';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
@@ -9,11 +8,15 @@ import {
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
+  MongoExplainStatsSchema,
+  collectMongoWinningPlanStages,
   createContractBackends,
+  createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  getMongoServerTime,
+  isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
@@ -24,77 +27,11 @@ import {
   timerLockMongoCollection
 } from '../../../../db/repos/timerLock/mongo/schema';
 
-const ExplainStatsSchema = z.object({
-  queryPlanner: z.object({
-    winningPlan: z.looseObject({
-      queryPlan: z.unknown().optional()
-    })
-  }),
-  executionStats: z.object({
-    nReturned: z.number(),
-    totalKeysExamined: z.number(),
-    totalDocsExamined: z.number()
-  })
-});
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const PLAN_CHILD_KEYS = [
-  'queryPlan',
-  'inputStage',
-  'inputStages',
-  'outerStage',
-  'innerStage',
-  'thenStage',
-  'elseStage',
-  'shards',
-  'winningPlan'
-];
-
-const collectExplainStages = (node: unknown): Array<{ stage: string; indexName?: string }> => {
-  if (Array.isArray(node)) {
-    return node.flatMap(collectExplainStages);
-  }
-  if (!isRecord(node)) {
-    return [];
-  }
-  const stages: Array<{ stage: string; indexName?: string }> = [];
-  if (typeof node.stage === 'string') {
-    const indexName = typeof node.indexName === 'string' ? node.indexName : undefined;
-    stages.push({ stage: node.stage, indexName });
-  }
-  for (const key of PLAN_CHILD_KEYS) {
-    if (key in node) {
-      stages.push(...collectExplainStages(node[key]));
-    }
-  }
-  return stages;
-};
-
-/** 从获胜逻辑计划提取 stage 节点（兼容经典引擎 `winningPlan` 与 MongoDB 7/8 SBE `winningPlan.queryPlan`）。 */
-const collectWinningPlanStages = (explain: z.infer<typeof ExplainStatsSchema>) =>
-  collectExplainStages(
-    explain.queryPlanner.winningPlan.queryPlan ?? explain.queryPlanner.winningPlan
-  );
-
 /**
  * 构造相对真实墙钟未来 2 小时的逻辑基准时间。
  * 仅用于无 DB 守卫测试与 `deleteExpiredBefore` 大批量分批清理测试（避开 MongoDB 后台 5 秒 TTL 巡检干扰）。
  */
 const createLogicalNow = () => new Date(Date.now() + 2 * 60 * 60 * 1000);
-
-const getMongoServerTime = async (client: Mongoose): Promise<Date> => {
-  const database = client.connection.db;
-  if (database === undefined) {
-    throw new Error('MongoDB is not connected');
-  }
-  const { localTime } = await database.command({ hello: 1 });
-  if (!(localTime instanceof Date)) {
-    throw new Error('MongoDB hello response does not contain localTime');
-  }
-  return localTime;
-};
 
 describe('TimerLockRepository Phase 1A dialect & contract backend guards', () => {
   afterEach(async () => {
@@ -755,17 +692,13 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
       ]);
 
       // 1. 验证 findByTimerId 走 timerId_1 唯一索引且单键单文档
-      const lookupExplain = ExplainStatsSchema.parse(
+      const lookupExplain = MongoExplainStatsSchema.parse(
         await collection.find({ timerId: 'expired-lock-0' }).explain('executionStats')
       );
-      const lookupStages = collectWinningPlanStages(lookupExplain);
+      const lookupStages = collectMongoWinningPlanStages(lookupExplain);
       expect(lookupStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(
-        lookupStages.some(
-          (stage) =>
-            (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') &&
-            stage.indexName === 'timerId_1'
-        ),
+        lookupStages.some((stage) => isMongoIndexScanStage(stage, 'timerId_1')),
         `Unexpected winningPlan: ${JSON.stringify(lookupExplain.queryPlanner.winningPlan)}`
       ).toBe(true);
       expect(lookupExplain.executionStats.nReturned).toBe(1);
@@ -773,7 +706,7 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
       expect(lookupExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
 
       // 2. 验证 tryAcquire Step 1 带 $expr 的真实抢占谓词走 timerId_1 索引（IXSCAN，无 COLLSCAN/SORT 且单键单文档）
-      const preemptExplain = ExplainStatsSchema.parse(
+      const preemptExplain = MongoExplainStatsSchema.parse(
         await collection
           .find({
             timerId: 'expired-lock-0',
@@ -786,15 +719,11 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
           })
           .explain('executionStats')
       );
-      const preemptStages = collectWinningPlanStages(preemptExplain);
+      const preemptStages = collectMongoWinningPlanStages(preemptExplain);
       expect(preemptStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
       expect(preemptStages.some((stage) => stage.stage === 'SORT')).toBe(false);
       expect(
-        preemptStages.some(
-          (stage) =>
-            (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') &&
-            stage.indexName === 'timerId_1'
-        ),
+        preemptStages.some((stage) => isMongoIndexScanStage(stage, 'timerId_1')),
         `Unexpected winningPlan: ${JSON.stringify(preemptExplain.queryPlanner.winningPlan)}`
       ).toBe(true);
       expect(preemptExplain.executionStats.nReturned).toBe(0);
@@ -802,20 +731,18 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
       expect(preemptExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
 
       // 3. 验证 deleteExpiredBefore 读批走 expiredTime_1 索引排序且无内存 SORT
-      const cleanupExplain = ExplainStatsSchema.parse(
+      const cleanupExplain = MongoExplainStatsSchema.parse(
         await collection
           .find({ expiredTime: { $lte: cutoff } }, { projection: { _id: 1 } })
           .sort({ expiredTime: 1 })
           .limit(DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT)
           .explain('executionStats')
       );
-      const cleanupStages = collectWinningPlanStages(cleanupExplain);
+      const cleanupStages = collectMongoWinningPlanStages(cleanupExplain);
       expect(cleanupStages.some((stage) => stage.stage === 'SORT')).toBe(false);
-      expect(
-        cleanupStages.some(
-          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'expiredTime_1'
-        )
-      ).toBe(true);
+      expect(cleanupStages.some((stage) => isMongoIndexScanStage(stage, 'expiredTime_1'))).toBe(
+        true
+      );
 
       // 4. 边界与有界默认分批清理（忽略非正/非整数 limit，缺省分批 500 -> 2 -> 0）
       expect(await repo.deleteExpiredBefore({ before: cutoff, limit: 0 })).toBe(0);
@@ -1005,21 +932,11 @@ describe('TimerLockRepository MongoDB indexes, query plans, bounded cleanup & hy
   });
 
   it('routes TimerLockRepoToken through companion fallbackMongo in hybrid mode and rejects oceanbase tx', async () => {
-    const harness = await createMongoTestHarness({ collections: [timerLockMongoCollection] });
+    const harness = await createHybridOceanBaseMongoTestHarness({
+      collections: [timerLockMongoCollection],
+      oceanBaseTransactionRunner: async ({ execute }) => execute({ mockOceanBaseTx: true })
+    });
     try {
-      const mongoDeps = createMongoRuntimeDeps({ getMainClient: () => harness.client });
-      await closeDbRuntime();
-
-      configureDbRuntime({
-        dialect: 'oceanbase',
-        mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-        transactionRunner: async ({ execute }) => execute({ mockOceanBaseTx: true }),
-        fallbackMongo: {
-          mainWriteUrl: 'mongodb://127.0.0.1:27017/fastgpt',
-          ...mongoDeps
-        }
-      });
-
       const repo = injectRepo(TimerLockRepoToken);
 
       const acquired = await runInTransaction(
