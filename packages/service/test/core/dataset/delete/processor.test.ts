@@ -12,7 +12,7 @@ import {
 } from '@fastgpt/service/core/dataset/delete/processor';
 import { markDatasetsForDeletion } from '@fastgpt/service/core/dataset/delete/mongo/mark';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetCollectionTags } from '@fastgpt/service/core/dataset/tag/schema';
+import { datasetCollectionTagService } from '@fastgpt/service/core/dataset/tag/service';
 import { MongoDatasetCollectionTagsV2 } from '@fastgpt/service/core/dataset/tag/schemaV2';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { getUser } from '@test/datas/users';
@@ -21,7 +21,7 @@ import {
   MongoDatasetSynonymMapping
 } from '@fastgpt/service/core/dataset/synonym/schema';
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { mockVectorDelete } from '@test/mocks/common/vector';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -270,11 +270,28 @@ describe('datasetDeleteProcessor', () => {
       fingerprint: 'refund'
     });
 
-    await MongoDatasetCollectionTags.insertOne({
-      teamId: user.teamId,
-      datasetId: childDataset._id,
-      tag: 'legacy-child-tag'
-    });
+    const legacyTagCollection =
+      connectionMongo.connection.db!.collection('dataset_collection_tags');
+    await legacyTagCollection.insertMany([
+      {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(user.teamId),
+        datasetId: childDataset._id,
+        tag: 'legacy-child-tag'
+      },
+      {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(user.teamId),
+        datasetId: retainedDataset._id,
+        tag: 'legacy-retained-tag'
+      },
+      {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(otherTeamUser.teamId),
+        datasetId: rootDataset._id,
+        tag: 'legacy-other-team-same-dataset'
+      }
+    ]);
     await MongoDatasetCollectionTagsV2.insertMany([
       {
         teamId: user.teamId,
@@ -393,11 +410,29 @@ describe('datasetDeleteProcessor', () => {
     ).toBe(0);
     expect(await MongoDataset.countDocuments({ _id: retainedDataset._id })).toBe(1);
     expect(
-      await MongoDatasetCollectionTags.countDocuments({
+      await datasetCollectionTagService.listLegacyTagNames({
         teamId: user.teamId,
+        datasetId: String(childDataset._id)
+      })
+    ).toEqual([]);
+    expect(
+      await legacyTagCollection.countDocuments({
+        teamId: new Types.ObjectId(user.teamId),
         datasetId: childDataset._id
       })
     ).toBe(0);
+    expect(
+      await legacyTagCollection.countDocuments({
+        teamId: new Types.ObjectId(user.teamId),
+        datasetId: retainedDataset._id
+      })
+    ).toBe(1);
+    expect(
+      await legacyTagCollection.countDocuments({
+        teamId: new Types.ObjectId(otherTeamUser.teamId),
+        datasetId: rootDataset._id
+      })
+    ).toBe(1);
     expect(
       await MongoDatasetCollectionTagsV2.countDocuments({
         teamId: user.teamId,

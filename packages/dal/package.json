@@ -45,6 +45,8 @@
     "./db/repos/dataset/repo.type": "./db/repos/dataset/repo.type.ts",
     "./db/repos/datasetCollection/repo": "./db/repos/datasetCollection/repo.ts",
     "./db/repos/datasetCollection/repo.type": "./db/repos/datasetCollection/repo.type.ts",
+    "./db/repos/datasetCollectionTag/repo": "./db/repos/datasetCollectionTag/repo.ts",
+    "./db/repos/datasetCollectionTag/repo.type": "./db/repos/datasetCollectionTag/repo.type.ts",
     "./db/repos/datasetQaTraining/repo": "./db/repos/datasetQaTraining/repo.ts",
     "./db/repos/datasetQaTraining/repo.type": "./db/repos/datasetQaTraining/repo.type.ts",
     "./db/repos/user/repo": "./db/repos/user/repo.ts",

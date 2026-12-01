@@ -2,7 +2,7 @@ import { isProVersion } from '../../../common/system/constants';
 import { MongoDatasetCollection } from './schema';
 import { readChunkImagePrefixIdForRebuild } from './entity';
 import type { ClientSession } from '../../../common/mongo';
-import { MongoDatasetCollectionTags } from '../tag/schema';
+import { datasetCollectionTagService } from '../tag/service';
 import { MongoDatasetCollectionTagsV2 } from '../tag/schemaV2';
 import { readFromSecondary } from '../../../common/mongo/utils';
 import {
@@ -181,16 +181,11 @@ export async function ensureDatasetTagMigrationCarrier({
   const existing = await findDefaultTag();
   if (existing) return existing;
 
-  const legacyTags = await MongoDatasetCollectionTags.find({ teamId, datasetId }, 'tag', {
-    session
-  }).lean();
-  const initialOptions = [
-    ...new Set(
-      legacyTags
-        .map((t) => (typeof t.tag === 'string' ? t.tag.trim() : ''))
-        .filter((tag): tag is string => Boolean(tag))
-    )
-  ];
+  const initialOptions = await datasetCollectionTagService.listLegacyTagNames({
+    teamId,
+    datasetId,
+    tx: bridgeClientSessionToDbSession(session)
+  });
 
   try {
     const [created] = await MongoDatasetCollectionTagsV2.create(
