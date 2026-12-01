@@ -8,7 +8,11 @@ import {
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '../../../errors';
-import { MongoRepositoryBase, unwrapMongoSession } from '../../../mongo/base';
+import {
+  isMongoUniqueConflictOnFields,
+  MongoRepositoryBase,
+  unwrapMongoSession
+} from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -38,57 +42,9 @@ const RECENT_APP_RECORD_PROJECTION = {
   lastUsedTime: 1
 } as const;
 
-const hasKeyPatternField = ({
-  error,
-  field,
-  depth = 0
-}: {
-  error: unknown;
-  field: string;
-  depth?: number;
-}): boolean | undefined => {
-  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
-    return undefined;
-  }
-
-  if ('keyPattern' in error && typeof error.keyPattern === 'object' && error.keyPattern !== null) {
-    return Object.hasOwn(error.keyPattern, field);
-  }
-
-  if (
-    'errorResponse' in error &&
-    typeof error.errorResponse === 'object' &&
-    error.errorResponse !== null
-  ) {
-    const nested = hasKeyPatternField({
-      error: error.errorResponse,
-      field,
-      depth: depth + 1
-    });
-    if (nested !== undefined) {
-      return nested;
-    }
-  }
-
-  if ('cause' in error && error.cause !== undefined && error.cause !== error) {
-    return hasKeyPatternField({ error: error.cause, field, depth: depth + 1 });
-  }
-
-  return undefined;
-};
-
 /** 区分业务复合唯一键 `(tmbId, appId)` 并发竞争与主键 `_id_` 冲突，避免将重复 `_id` 误判为可重试冲突。 */
-const isAppRecordUniqueConflict = (error: unknown): boolean => {
-  if (!isDbUniqueConflictError(error)) {
-    return false;
-  }
-  const hasTmbId = hasKeyPatternField({ error, field: 'tmbId' });
-  const hasAppId = hasKeyPatternField({ error, field: 'appId' });
-  if (hasTmbId === undefined || hasAppId === undefined) {
-    return hasTmbId !== false && hasAppId !== false;
-  }
-  return hasTmbId && hasAppId;
-};
+const isAppRecordUniqueConflict = (error: unknown): boolean =>
+  isMongoUniqueConflictOnFields({ error, fields: ['tmbId', 'appId'] });
 
 /** AppRecord 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoAppRecordRepository

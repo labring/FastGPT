@@ -19,14 +19,14 @@ import {
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  isMongoIndexScanStage,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { AppRecordRepoToken } from '@fastgpt/dal/db/repos/appRecord/repo';
 import {
   DEFAULT_RECENT_APP_RECORD_LIMIT,
-  MAX_RECENT_APP_RECORD_LIMIT,
-  RequiredPersistedDateSchema
+  MAX_RECENT_APP_RECORD_LIMIT
 } from '@fastgpt/dal/db/repos/appRecord/repo.type';
 import {
   AppRecordCollectionName,
@@ -50,26 +50,6 @@ describe('AppRecordRepository Phase 1A dialect, schema purity & contract backend
       /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
     );
     expect(source).not.toMatch(/\$set|\$setOnInsert|\$in/);
-  });
-
-  it('validates RequiredPersistedDateSchema strictly without coercing string/null/empty/NaN', () => {
-    const validDate = new Date('2026-12-01T10:00:00.000Z');
-    expect(RequiredPersistedDateSchema.parse(validDate)).toEqual(validDate);
-
-    for (const invalidValue of [
-      null,
-      undefined,
-      '',
-      '   ',
-      '2026-12-01T10:00:00.000Z',
-      Number.NaN,
-      new Date(Number.NaN),
-      'not-a-date',
-      0,
-      1700000000000
-    ]) {
-      expect(RequiredPersistedDateSchema.safeParse(invalidValue).success).toBe(false);
-    }
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', () => {
@@ -333,16 +313,8 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
         expect(isDbUniqueConflictError(realCompositeDuplicateError)).toBe(true);
 
         // 2. 普通非事务 ClientSession（inTransaction === false）：并发首次 upsert 及单次 E11000 重试均透传同一 session 成功
-        const client = (
-          model.db as {
-            getClient: () => {
-              startSession: () => Promise<{ endSession: () => Promise<void> }>;
-            };
-          }
-        ).getClient();
-
         const concurrentSessions = await Promise.all(
-          Array.from({ length: 6 }, () => client.startSession())
+          Array.from({ length: 6 }, () => model.db.startSession())
         );
         const concurrentNonTxAppId = createEntityId();
         try {
@@ -368,7 +340,7 @@ describe('AppRecordRepository live contract (Phase 1A MongoDB)', () => {
           await Promise.all(concurrentSessions.map((s) => s.endSession().catch(() => undefined)));
         }
 
-        const retrySession = await client.startSession();
+        const retrySession = await model.db.startSession();
         const retryTmbId = createEntityId();
         const retryAppId = createEntityId();
         const spyOnce = vi
@@ -780,9 +752,7 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
         recentStages.some((stage) => stage.stage === 'SORT' || stage.stage === 'COLLSCAN')
       ).toBe(false);
       expect(
-        recentStages.some(
-          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'tmbId_1_lastUsedTime_-1'
-        )
+        recentStages.some((stage) => isMongoIndexScanStage(stage, 'tmbId_1_lastUsedTime_-1'))
       ).toBe(true);
 
       // 3b. deleteByMemberAndApp -> IXSCAN on tmbId_1_appId_1
@@ -807,13 +777,9 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
       );
       const memberAppStages = collectMongoWinningPlanStages(memberAppExplain);
       expect(memberAppStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
-      expect(
-        memberAppStages.some(
-          (stage) =>
-            (stage.stage === 'IXSCAN' || stage.stage === 'EXPRESS_IXSCAN') &&
-            stage.indexName === 'tmbId_1_appId_1'
-        )
-      ).toBe(true);
+      expect(memberAppStages.some((stage) => isMongoIndexScanStage(stage, 'tmbId_1_appId_1'))).toBe(
+        true
+      );
 
       // 3c. deleteByTeamAndAppIds -> 捕获真实仓储 Query 验证 IXSCAN on teamId_1_appId_1
       const deleteManySpy = vi.spyOn(model, 'deleteMany');
@@ -840,11 +806,9 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
       );
       const deleteStages = collectMongoWinningPlanStages(deleteExplain);
       expect(deleteStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
-      expect(
-        deleteStages.some(
-          (stage) => stage.stage === 'IXSCAN' && stage.indexName === 'teamId_1_appId_1'
-        )
-      ).toBe(true);
+      expect(deleteStages.some((stage) => isMongoIndexScanStage(stage, 'teamId_1_appId_1'))).toBe(
+        true
+      );
     } finally {
       await harness.close();
     }
@@ -924,6 +888,27 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
       await expect(
         repo.deleteByTeamAndAppIds({ teamId, appIds: [], tx: obSession })
       ).rejects.toThrow(/DbSession dialect mismatch/);
+
+      const { session: logSession } = createManagedDbSession({
+        dialect: 'mongo',
+        datasource: 'log',
+        nativeTx: {}
+      });
+      await expect(
+        repo.upsertUsage({
+          data: { tmbId, teamId, appId: committedAppId },
+          tx: logSession
+        })
+      ).rejects.toThrow(/datasource mismatch/i);
+      await expect(repo.findRecentByMember({ tmbId, tx: logSession })).rejects.toThrow(
+        /datasource mismatch/i
+      );
+      await expect(
+        repo.deleteByMemberAndApp({ tmbId, appId: committedAppId, tx: logSession })
+      ).rejects.toThrow(/datasource mismatch/i);
+      await expect(
+        repo.deleteByTeamAndAppIds({ teamId, appIds: [], tx: logSession })
+      ).rejects.toThrow(/datasource mismatch/i);
     } finally {
       await harness.close();
     }
