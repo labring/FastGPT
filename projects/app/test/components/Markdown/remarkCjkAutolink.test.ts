@@ -164,6 +164,27 @@ describe('remarkCjkAutolink', () => {
         expectedTail: '。'
       },
       {
+        input: '文件：https://example.com/report（修订—终稿）.pdf',
+        expectedHref:
+          'https://example.com/report%EF%BC%88%E4%BF%AE%E8%AE%A2%E2%80%94%E7%BB%88%E7%A8%BF%EF%BC%89.pdf',
+        expectedLabel: 'https://example.com/report（修订—终稿）.pdf',
+        expectedTail: ''
+      },
+      {
+        input: '（www.example.com/report（修订—终稿）.pdf），你好',
+        expectedHref:
+          'http://www.example.com/report%EF%BC%88%E4%BF%AE%E8%AE%A2%E2%80%94%E7%BB%88%E7%A8%BF%EF%BC%89.pdf',
+        expectedLabel: 'www.example.com/report（修订—终稿）.pdf',
+        expectedTail: '），你好'
+      },
+      {
+        input: '点号：https://example.com/report（甲.、乙）.pdf',
+        expectedHref:
+          'https://example.com/report%EF%BC%88%E7%94%B2.%E3%80%81%E4%B9%99%EF%BC%89.pdf',
+        expectedLabel: 'https://example.com/report（甲.、乙）.pdf',
+        expectedTail: ''
+      },
+      {
         input: '（www.example.com/report（终稿）.pdf），你好',
         expectedHref: 'http://www.example.com/report%EF%BC%88%E7%BB%88%E7%A8%BF%EF%BC%89.pdf',
         expectedLabel: 'www.example.com/report（终稿）.pdf',

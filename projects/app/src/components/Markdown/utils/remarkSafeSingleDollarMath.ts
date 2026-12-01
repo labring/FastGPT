@@ -51,7 +51,8 @@ const isLineEndingCode = (code: number | null) => typeof code === 'number' && co
  * 与原生 `$...$` 分离后：
  * - 显式定界符无歧义，不受单 `$` 货币规则影响（如 `将数值 \(x+1\)100 次代入`、`\( x + y \)` 正常渲染）；
  * - 复用 mdast-util-math 的 `mathText` / `mathTextSequence` / `mathTextData` 编译链路，无需额外依赖；
- * - 未闭合的 `\(` 回滚交还 CommonMark 默认字符转义处理；代码块与行内代码内不会触发。
+ * - 仅匹配同一物理行内的闭合定界符，遇换行或未闭合时回滚交还 CommonMark 默认转义，防止未闭合 `\(` 吞掉下一行内容；
+ * - 代码块与行内代码内不会触发。
  */
 const latexParenMathConstruct: MicromarkConstruct = {
   name: 'latexParenMath',
@@ -75,7 +76,7 @@ const latexParenMathConstruct: MicromarkConstruct = {
     };
 
     const between: MicromarkState = (code) => {
-      if (code === null) return nok(code);
+      if (code === null || isLineEndingCode(code)) return nok(code);
 
       if (code === BACKSLASH_CODE) {
         closeToken = effects.enter('mathTextSequence');
@@ -90,13 +91,6 @@ const latexParenMathConstruct: MicromarkConstruct = {
         return between;
       }
 
-      if (isLineEndingCode(code)) {
-        effects.enter('lineEnding');
-        effects.consume(code);
-        effects.exit('lineEnding');
-        return between;
-      }
-
       effects.enter('mathTextData');
       hasData = true;
       effects.consume(code);
@@ -104,12 +98,8 @@ const latexParenMathConstruct: MicromarkConstruct = {
     };
 
     const data: MicromarkState = (code) => {
-      if (
-        code === null ||
-        code === SPACE_CODE ||
-        code === BACKSLASH_CODE ||
-        isLineEndingCode(code)
-      ) {
+      if (code === null || isLineEndingCode(code)) return nok(code);
+      if (code === SPACE_CODE || code === BACKSLASH_CODE) {
         effects.exit('mathTextData');
         return between(code);
       }
@@ -126,7 +116,7 @@ const latexParenMathConstruct: MicromarkConstruct = {
         return ok;
       }
 
-      if (code === null) return nok(code);
+      if (code === null || isLineEndingCode(code)) return nok(code);
 
       // 并非闭合符 `\)`：将已消费的 `\` 转为公式正文，避免 `\\)` 或 `\alpha` 被误截断。
       if (closeToken) {
@@ -135,7 +125,7 @@ const latexParenMathConstruct: MicromarkConstruct = {
       }
       hasData = true;
 
-      if (code === SPACE_CODE || isLineEndingCode(code)) {
+      if (code === SPACE_CODE) {
         effects.exit('mathTextData');
         return between(code);
       }

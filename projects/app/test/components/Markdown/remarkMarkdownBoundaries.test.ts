@@ -91,6 +91,17 @@ describe('Markdown CJK emphasis and safe single-dollar / paren math boundaries',
         const html = renderStatic(source);
         expect(html).not.toContain('class="katex"');
       }
+
+      // 未闭合的 `\\(` 遇换行立即回滚，不吞掉下一行的链接与独立公式
+      const multiline = '开定界符写作 \\(\n示例：[文档](https://example.com) 和 \\(x\\)';
+      const staticMultiline = renderStatic(multiline);
+      const cachedMultiline = renderCached(multiline);
+      expect(staticMultiline).toBe(cachedMultiline);
+      expect(staticMultiline).not.toContain('katex-error');
+      expect(staticMultiline).toContain(
+        '<a href="https://example.com" rel="noopener noreferrer" target="_blank">文档</a>'
+      );
+      expect(staticMultiline.match(/class="katex"/g)).toHaveLength(1);
     });
 
     it('保留合法单 $ 行内公式、双 $$ 公式，且货币后同行公式可正常解析', () => {

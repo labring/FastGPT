@@ -123,94 +123,117 @@ const isUrlTerminatorCode = (code: number | null) =>
 const isPathStartCode = (code: number | null) =>
   code === SLASH_CODE || code === 63 || code === HASH_CODE;
 
+type FullwidthParenMatcherDecision = 'continue' | 'accept' | 'reject';
+
 /**
- * 前瞻校验：判断位于 URL 路径中的 `（` 是否构成成对 `（...）` 且紧随实质 URL 续段（如 `report（终稿）.pdf`、
- * `文件夹（2025）/文档.pdf`、`doc（v1）?download=1`、`doc（v1）#概述`）。
- * 若括号未闭合、内部含其他 CJK 标点，或闭合后为句末/空白/中文标点/中文正文（如 `docs（见说明）了解更多`），返回 nok。
+ * 路径内成对全角括号及后续 URL 续段的单一判定状态机（micromark 前瞻与 AST 兜底共用）。
+ *
+ * 仅要求括号成对闭合、内部不含空白/换行/`<`，且闭合后紧随明确 URL 续段（如 `.pdf`、`/文档`、`?v=1`、`#概述`）；
+ * 括号内部允许破折号、顿号等常见文件名标点（如 `report（修订—终稿）.pdf`），
+ * 闭合后若为空白/句末/中文标点/中文正文（如 `docs（见说明）了解更多`）则拒绝，由外层按 CJK 标点断句。
  */
+const createFullwidthParenContinuationMatcher = () => {
+  let state: 'start' | 'insideParen' | 'afterCloseParen' | 'afterHash' | 'afterTrailingAsciiPunct' =
+    'start';
+  let depth = 0;
+
+  const step = (code: number | null): FullwidthParenMatcherDecision => {
+    if (state === 'start') {
+      if (code !== FULLWIDTH_LEFT_PAREN) return 'reject';
+      depth = 1;
+      state = 'insideParen';
+      return 'continue';
+    }
+
+    if (state === 'insideParen') {
+      if (isUrlTerminatorCode(code)) return 'reject';
+      if (code === FULLWIDTH_LEFT_PAREN) {
+        depth += 1;
+        return 'continue';
+      }
+      if (code === FULLWIDTH_RIGHT_PAREN) {
+        depth -= 1;
+        if (depth === 0) {
+          state = 'afterCloseParen';
+        }
+        return 'continue';
+      }
+      return 'continue';
+    }
+
+    if (state === 'afterCloseParen') {
+      if (isUrlTerminatorCode(code)) return 'reject';
+      // 连续成对括号（如 `report（v1）（终稿）.pdf`）继续向后检验。
+      if (code === FULLWIDTH_LEFT_PAREN) {
+        depth = 1;
+        state = 'insideParen';
+        return 'continue';
+      }
+      if (code === HASH_CODE) {
+        state = 'afterHash';
+        return 'continue';
+      }
+      if (isDirectAsciiUrlContinuationCode(code)) return 'accept';
+      if (TRAILING_ASCII_PUNCT_CODES.has(code as number)) {
+        state = 'afterTrailingAsciiPunct';
+        return 'continue';
+      }
+      return 'reject';
+    }
+
+    if (state === 'afterHash') {
+      return isUrlTerminatorCode(code) || isCjkPunctuationCode(code) ? 'reject' : 'accept';
+    }
+
+    if (isUrlTerminatorCode(code)) return 'reject';
+    if (code === HASH_CODE) {
+      state = 'afterHash';
+      return 'continue';
+    }
+    if (isDirectAsciiUrlContinuationCode(code)) return 'accept';
+    if (TRAILING_ASCII_PUNCT_CODES.has(code as number)) return 'continue';
+    return 'reject';
+  };
+
+  return {
+    step,
+    isAtBalancedClose: () => state === 'afterCloseParen'
+  };
+};
+
 const fullwidthParenPathContinuationConstruct: MicromarkConstruct = {
   name: 'fullwidthParenPathContinuation',
   partial: true,
   tokenize(effects, ok, nok) {
-    let depth = 0;
+    const matcher = createFullwidthParenContinuationMatcher();
 
-    const start: MicromarkState = (code) => {
-      if (code !== FULLWIDTH_LEFT_PAREN) return nok(code);
-      depth = 1;
-      effects.consume(code);
-      return insideParen;
-    };
-
-    const insideParen: MicromarkState = (code) => {
-      if (isUrlTerminatorCode(code)) return nok(code);
-      if (code === FULLWIDTH_LEFT_PAREN) {
-        depth += 1;
-        effects.consume(code);
-        return insideParen;
-      }
-      if (code === FULLWIDTH_RIGHT_PAREN) {
-        depth -= 1;
-        effects.consume(code);
-        return depth === 0 ? afterCloseParen : insideParen;
-      }
-      if (isCjkPunctuationCode(code)) return nok(code);
+    const scan: MicromarkState = (code) => {
+      const decision = matcher.step(code);
+      if (decision === 'accept') return ok(code);
+      if (decision === 'reject') return nok(code);
       effects.consume(code as number);
-      return insideParen;
+      return scan;
     };
 
-    const afterCloseParen: MicromarkState = (code) => {
-      if (isUrlTerminatorCode(code)) return nok(code);
-      // 连续成对括号（如 `report（v1）（终稿）.pdf`）继续向后检验。
-      if (code === FULLWIDTH_LEFT_PAREN) {
-        depth = 1;
-        effects.consume(code);
-        return insideParen;
-      }
-      if (code === HASH_CODE) {
-        effects.consume(code);
-        return afterHash;
-      }
-      if (isDirectAsciiUrlContinuationCode(code)) {
-        return ok(code);
-      }
-      if (TRAILING_ASCII_PUNCT_CODES.has(code as number)) {
-        effects.consume(code as number);
-        return afterTrailingAsciiPunct;
-      }
-      return nok(code);
-    };
-
-    const afterHash: MicromarkState = (code) => {
-      if (isUrlTerminatorCode(code) || isCjkPunctuationCode(code)) return nok(code);
-      return ok(code);
-    };
-
-    const afterTrailingAsciiPunct: MicromarkState = (code) => {
-      if (isUrlTerminatorCode(code)) return nok(code);
-      if (code === HASH_CODE) {
-        effects.consume(code);
-        return afterHash;
-      }
-      if (isDirectAsciiUrlContinuationCode(code)) {
-        return ok(code);
-      }
-      if (TRAILING_ASCII_PUNCT_CODES.has(code as number)) {
-        effects.consume(code as number);
-        return afterTrailingAsciiPunct;
-      }
-      return nok(code);
-    };
-
-    return start;
+    return scan;
   }
 };
 
-type VirtualBoundaryContext = {
-  pendingRealCode: number | undefined;
+type AutolinkBoundarySnapshot = {
   openFullwidthParens: number;
   hasEnteredPath: boolean;
   schemeSlashesRemaining: number;
+};
+
+type VirtualBoundaryContext = AutolinkBoundarySnapshot & {
+  pendingRealCode: number | undefined;
   wrappedStates: WeakSet<MicromarkState>;
+};
+
+type WrapAutolinkTokenizerOptions = {
+  tokenize: NonNullable<MicromarkConstruct['tokenize']>;
+  isProtocolAutolink: boolean;
+  sharedContext?: VirtualBoundaryContext;
 };
 
 /**
@@ -218,13 +241,13 @@ type VirtualBoundaryContext = {
  *
  * GFM 规范只在空白符处终止裸链扫描且只回溯 ASCII 标点，导致中文标点及其后的
  * Markdown 语法（如 **加粗**、`代码`、[引用](CITE)）被一并吞入链接。
- * 同时对路径内成对全角括号（如 `report（终稿）.pdf`）做前瞻放行，避免误截断合法文件名路径。
+ * 同时对路径内成对全角括号（如 `report（修订—终稿）.pdf`）做前瞻放行，避免误截断合法文件名路径。
  */
-const wrapAutolinkTokenizer = (
-  tokenize: NonNullable<MicromarkConstruct['tokenize']>,
-  isProtocolAutolink: boolean,
-  sharedContext?: VirtualBoundaryContext
-): NonNullable<MicromarkConstruct['tokenize']> => {
+const wrapAutolinkTokenizer = ({
+  tokenize,
+  isProtocolAutolink,
+  sharedContext
+}: WrapAutolinkTokenizerOptions): NonNullable<MicromarkConstruct['tokenize']> => {
   return function wrappedTokenize(this: unknown, effects, ok, nok) {
     const context: VirtualBoundaryContext = sharedContext ?? {
       pendingRealCode: undefined,
@@ -235,6 +258,12 @@ const wrapAutolinkTokenizer = (
       wrappedStates: new WeakSet()
     };
     let exited = false;
+
+    const captureSnapshot = (): AutolinkBoundarySnapshot => ({
+      openFullwidthParens: context.openFullwidthParens,
+      hasEnteredPath: context.hasEnteredPath,
+      schemeSlashesRemaining: context.schemeSlashesRemaining
+    });
 
     const wrapExit = (callback?: MicromarkState): MicromarkState | undefined => {
       if (typeof callback !== 'function') return callback;
@@ -292,7 +321,10 @@ const wrapAutolinkTokenizer = (
           return exited ? next : wrapState(next);
         }
 
-        const next = isCjkPunctuationCode(code)
+        // 已通过前瞻校验的平衡全角括号内部（如 `（修订—终稿）`）不因内部标点截断 URL。
+        const shouldBreakAtCjkPunct =
+          context.openFullwidthParens === 0 && isCjkPunctuationCode(code);
+        const next = shouldBreakAtCjkPunct
           ? ((context.pendingRealCode = code as number), state(null))
           : (code !== null && (context.pendingRealCode = undefined), state(code));
         return exited ? next : wrapState(next);
@@ -309,7 +341,11 @@ const wrapAutolinkTokenizer = (
       if (typeof construct.tokenize === 'function') {
         return {
           ...construct,
-          tokenize: wrapAutolinkTokenizer(construct.tokenize, isProtocolAutolink, context)
+          tokenize: wrapAutolinkTokenizer({
+            tokenize: construct.tokenize,
+            isProtocolAutolink,
+            sharedContext: context
+          })
         };
       }
       return construct;
@@ -317,16 +353,14 @@ const wrapAutolinkTokenizer = (
 
     const wrapRestoringState = (
       state: MicromarkState | undefined,
-      savedDepth: number,
-      savedPath: boolean,
-      savedSchemeSlashes: number
+      snapshot: AutolinkBoundarySnapshot
     ): MicromarkState | undefined => {
       if (typeof state !== 'function') return state;
       const wrappedState = wrapState(state);
       const restoring: MicromarkState = (code) => {
-        context.openFullwidthParens = savedDepth;
-        context.hasEnteredPath = savedPath;
-        context.schemeSlashesRemaining = savedSchemeSlashes;
+        context.openFullwidthParens = snapshot.openFullwidthParens;
+        context.hasEnteredPath = snapshot.hasEnteredPath;
+        context.schemeSlashesRemaining = snapshot.schemeSlashesRemaining;
         return wrappedState?.(code);
       };
       context.wrappedStates.add(restoring);
@@ -336,23 +370,19 @@ const wrapAutolinkTokenizer = (
     const wrappedEffects: MicromarkEffects = {
       ...effects,
       attempt: (construct, ok2, nok2) => {
-        const savedDepth = context.openFullwidthParens;
-        const savedPath = context.hasEnteredPath;
-        const savedSchemeSlashes = context.schemeSlashesRemaining;
+        const snapshot = captureSnapshot();
         return effects.attempt(
           wrapConstruct(construct),
           wrapState(ok2),
-          wrapRestoringState(nok2, savedDepth, savedPath, savedSchemeSlashes)
+          wrapRestoringState(nok2, snapshot)
         );
       },
       check: (construct, ok2, nok2) => {
-        const savedDepth = context.openFullwidthParens;
-        const savedPath = context.hasEnteredPath;
-        const savedSchemeSlashes = context.schemeSlashesRemaining;
+        const snapshot = captureSnapshot();
         return effects.check(
           wrapConstruct(construct),
-          wrapRestoringState(ok2, savedDepth, savedPath, savedSchemeSlashes),
-          wrapRestoringState(nok2, savedDepth, savedPath, savedSchemeSlashes)
+          wrapRestoringState(ok2, snapshot),
+          wrapRestoringState(nok2, snapshot)
         );
       }
     };
@@ -368,40 +398,21 @@ const wrapAutolinkTokenizer = (
   };
 };
 
-/** 检查字符串从 startIndex 起是否构成路径内成对全角括号且紧跟实质 URL 续段，返回闭合后的偏移量。 */
+/** 复用统一状态机检查字符串从 startIndex 起是否构成路径内成对全角括号且紧跟实质 URL 续段，返回闭合后的偏移量。 */
 const getBalancedFullwidthParenEnd = (value: string, startIndex: number): number | undefined => {
+  const matcher = createFullwidthParenContinuationMatcher();
   let cursor = startIndex;
-  while (cursor < value.length && value.codePointAt(cursor) === FULLWIDTH_LEFT_PAREN) {
-    let depth = 1;
-    cursor += 1;
-    while (cursor < value.length && depth > 0) {
-      const cp = value.codePointAt(cursor) ?? 0;
-      const len = cp > 0xffff ? 2 : 1;
-      if (cp === FULLWIDTH_LEFT_PAREN) {
-        depth += 1;
-      } else if (cp === FULLWIDTH_RIGHT_PAREN) {
-        depth -= 1;
-      } else if (isUrlTerminatorCode(cp) || isCjkPunctuationCode(cp)) {
-        return undefined;
-      }
-      cursor += len;
-    }
-    if (depth !== 0) return undefined;
-  }
+  let closedAt: number | undefined;
 
-  let checkIndex = cursor;
-  while (checkIndex < value.length) {
-    const cp = value.codePointAt(checkIndex) ?? 0;
-    if (isUrlTerminatorCode(cp)) return undefined;
-    if (cp === HASH_CODE) {
-      const nextIndex = checkIndex + 1;
-      if (nextIndex >= value.length) return undefined;
-      const nextCp = value.codePointAt(nextIndex) ?? 0;
-      return isUrlTerminatorCode(nextCp) || isCjkPunctuationCode(nextCp) ? undefined : cursor;
+  while (cursor <= value.length) {
+    const code = cursor < value.length ? (value.codePointAt(cursor) ?? null) : null;
+    const decision = matcher.step(code);
+    if (decision === 'accept') return closedAt;
+    if (decision === 'reject') return undefined;
+    cursor += code !== null && code > 0xffff ? 2 : 1;
+    if (matcher.isAtBalancedClose()) {
+      closedAt = cursor;
     }
-    if (isDirectAsciiUrlContinuationCode(cp)) return cursor;
-    if (!TRAILING_ASCII_PUNCT_CODES.has(cp)) return undefined;
-    checkIndex += cp > 0xffff ? 2 : 1;
   }
   return undefined;
 };
@@ -457,7 +468,10 @@ export function remarkCjkAutolink(this: Processor) {
       ) {
         return {
           ...construct,
-          tokenize: wrapAutolinkTokenizer(construct.tokenize, construct.name === 'protocolAutolink')
+          tokenize: wrapAutolinkTokenizer({
+            tokenize: construct.tokenize,
+            isProtocolAutolink: construct.name === 'protocolAutolink'
+          })
         };
       }
       return construct;
