@@ -23,17 +23,18 @@ The `pack` command generates a `.pkg` installation file. Its output location fol
 
 Authors maintain the following fields in SDK definitions. The CLI and SDK versions determine the generated Manifest structure.
 
-| Declaration                                                              | Purpose                                                                                                                        |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `manifest.pluginId`                                                      | Stable identifier shared by the plugin's versions                                                                              |
-| `manifest.version`                                                       | Semantic version used during installation and updates                                                                          |
-| `manifest.name`, `manifest.description`                                  | English and Chinese display names and descriptions                                                                             |
-| `manifest.versionDescription`                                            | Changes in this version                                                                                                        |
-| `manifest.tags`                                                          | Plugin category tags                                                                                                           |
-| `createToolHandler({ inputSchema })`                                     | Input types, constraints, defaults, and UI field descriptions                                                                  |
-| `createToolHandler({ outputSchema })`                                    | Handler return types and field descriptions                                                                                    |
-| `createToolHandler({ secretSchema })`, `defineToolSet({ secretSchema })` | Secret configuration and sensitive field declarations (declared in handler for single tools, shared at top level for Toolkits) |
-| `defineToolSet({ children })`                                            | Toolkit child IDs, names, descriptions, and handlers                                                                           |
+| Declaration                                                              | Purpose                                                                                                                           |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `manifest.pluginId`                                                      | Stable identifier shared by the plugin's versions                                                                                 |
+| `manifest.version`                                                       | Semantic version used during installation and updates                                                                             |
+| `manifest.name`, `manifest.description`                                  | English and Chinese display names and descriptions                                                                                |
+| `manifest.versionDescription`                                            | Changes in this version                                                                                                           |
+| `manifest.tags`                                                          | Plugin category tags                                                                                                              |
+| `manifest.permission`                                                    | Host capability permissions required by the plugin (such as `file-upload:allow`, `model:invoke`, `userInfo:read`)                 |
+| `createToolHandler({ inputSchema })`                                     | Input types, constraints, defaults, and UI field descriptions; pair with `Model` to render a model selector (`format: 'modelId'`) |
+| `createToolHandler({ outputSchema })`                                    | Handler return types and field descriptions                                                                                       |
+| `createToolHandler({ secretSchema })`, `defineToolSet({ secretSchema })` | Secret configuration and sensitive field declarations (declared in handler for single tools, shared at top level for Toolkits)    |
+| `defineToolSet({ children })`                                            | Toolkit child IDs, names, descriptions, and handlers                                                                              |
 
 Keep child tool IDs stable so configured Workflows can continue to reference them. Declare secrets through `secretSchema` and read them from `ctx.secrets` in handlers. See [icon requirements](/en/plugin/system-tool-development#5-icon-conventions) for icon names.
 
@@ -43,11 +44,13 @@ The CLI uses `tool` and `tool-suite` to select project skeletons. Build artifact
 
 When executing a handler, the SDK supplies the `ctx` runtime context with the following capabilities:
 
-| Property / Method         | Purpose                                                                                                                    | Typical Use Case                                         |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| `ctx.secrets`             | Decrypted secret values configured for the tool                                                                            | Reading API keys, tokens, and trusted upstream endpoints |
-| `ctx.invoke.uploadFile()` | Uploads a file (`{ file, fileName, contentType }`) to the FastGPT host and returns `[result, err]` with `result.accessURL` | Returning generated reports, images, or media artifacts  |
-| `ctx.streamResponse()`    | Streams text answer chunks (`{ type: 'answer' \| 'fastAnswer', content }`) to the caller                                   | Streaming incremental text answers during execution      |
+| Property / Method                | Purpose                                                                                                                                                                                            | Typical Use Case                                               |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `ctx.secrets`                    | Decrypted secret values configured for the tool                                                                                                                                                    | Reading API keys, tokens, and trusted upstream endpoints       |
+| `ctx.invoke.uploadFile()`        | Uploads a file (`{ file, fileName, contentType }`) to the FastGPT host and returns `[result, err]` with `result.accessURL` (requires `file-upload:allow`)                                          | Returning generated reports, images, or media artifacts        |
+| `ctx.invoke.createModelClient()` | Creates a standard official `OpenAI` SDK client proxied through the host channel, supporting streaming/non-streaming `chat.completions.create()` and transparent billing (requires `model:invoke`) | Calling FastGPT-configured chat or vision models inside a tool |
+| `ctx.invoke.userInfo()`          | Reads user information for the current invocation context and returns `[result, err]` (requires `userInfo:read`)                                                                                   | Tools that need to identify the invoking member                |
+| `ctx.streamResponse()`           | Streams text answer chunks (`{ type: 'answer' \| 'fastAnswer', content }`) to the caller                                                                                                           | Streaming incremental text answers during execution            |
 
 ## SDK and CLI entry points
 
