@@ -66,6 +66,14 @@ beforeAll(async () => {
     vi.stubGlobal(key, value);
   }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  );
   window.matchMedia = vi.fn().mockImplementation(() => ({
     matches: false,
     addListener() {},
@@ -105,13 +113,21 @@ const render = async ({
   document.body.appendChild(container);
   root = createRoot(container);
   const config =
-    type === ModelTypeEnum.embedding
-      ? { batchSize: 64, defaultToken: 512, maxToken: 8192 }
-      : type === ModelTypeEnum.rerank
-        ? { maxToken: 8192 }
-        : type === ModelTypeEnum.tts
-          ? { voices: [{ label: 'Default', value: 'default' }] }
-          : {};
+    type === ModelTypeEnum.llm
+      ? { maxContext: 64000, maxResponse: 16000 }
+      : type === ModelTypeEnum.embedding
+        ? { batchSize: 64, defaultToken: 512, maxToken: 8192 }
+        : type === ModelTypeEnum.rerank
+          ? { maxToken: 8192 }
+          : type === ModelTypeEnum.tts
+            ? { voices: [{ label: 'Default', value: 'default' }] }
+            : {};
+  const pricing =
+    type === ModelTypeEnum.llm
+      ? { tiers: [] }
+      : type === ModelTypeEnum.stt
+        ? { type: 'duration', unitPrice }
+        : { unitPrice };
   await act(async () =>
     root.render(
       React.createElement(
@@ -125,7 +141,7 @@ const render = async ({
             name: 'Price model',
             scope: channelType === 'team' ? ModelScopeEnum.team : ModelScopeEnum.system,
             config,
-            pricing: type === ModelTypeEnum.stt ? { type: 'duration', unitPrice } : { unitPrice },
+            pricing,
             ...(isUpcomingDeprecation !== undefined && { isUpcomingDeprecation })
           } as AIModelDocumentDataType,
           providers: [],
@@ -267,4 +283,22 @@ describe('ModelConfigForm comprehensive price', () => {
     await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
     expect(save.mock.calls[0][0]).not.toHaveProperty('isUpcomingDeprecation');
   });
+
+  it.each([
+    [ModelTypeEnum.llm, 'auto'],
+    [ModelTypeEnum.embedding, '160px'],
+    [ModelTypeEnum.rerank, '160px'],
+    [ModelTypeEnum.tts, '160px'],
+    [ModelTypeEnum.stt, '160px']
+  ] as const)(
+    'uses %s price section title width %s for LLM vertical and non-LLM horizontal layout',
+    async (type, expectedWidth) => {
+      await render({ type });
+      const priceTitle = Array.from(container.querySelectorAll('div')).find(
+        (el) => el.textContent === 'config_model:model.price_config_section'
+      );
+      expect(priceTitle).toBeDefined();
+      expect(window.getComputedStyle(priceTitle!).width).toBe(expectedWidth);
+    }
+  );
 });
