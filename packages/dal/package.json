@@ -61,6 +61,8 @@
     "./db/repos/org/repo.type": "./db/repos/org/repo.type.ts",
     "./db/repos/image/repo": "./db/repos/image/repo.ts",
     "./db/repos/image/repo.type": "./db/repos/image/repo.type.ts",
+    "./db/repos/llmRequestRecord/repo": "./db/repos/llmRequestRecord/repo.ts",
+    "./db/repos/llmRequestRecord/repo.type": "./db/repos/llmRequestRecord/repo.type.ts",
     "./db/repos/modelStatusProbeRecord/repo": "./db/repos/modelStatusProbeRecord/repo.ts",
     "./db/repos/modelStatusProbeRecord/repo.type": "./db/repos/modelStatusProbeRecord/repo.type.ts",
     "./db/repos/moderationRecord/repo": "./db/repos/moderationRecord/repo.ts",

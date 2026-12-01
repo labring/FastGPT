@@ -48,7 +48,9 @@ const PUBLIC_DAL_REPO_SPECIFIERS = [
   '@fastgpt/dal/db/repos/teamInstalledPlugin/repo',
   '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type',
   '@fastgpt/dal/db/repos/image/repo',
-  '@fastgpt/dal/db/repos/image/repo.type'
+  '@fastgpt/dal/db/repos/image/repo.type',
+  '@fastgpt/dal/db/repos/llmRequestRecord/repo',
+  '@fastgpt/dal/db/repos/llmRequestRecord/repo.type'
 ] as const;
 
 const PRIVATE_DAL_REPO_SPECIFIERS = [
@@ -104,7 +106,10 @@ const PRIVATE_DAL_REPO_SPECIFIERS = [
   '@fastgpt/dal/db/repos/teamInstalledPlugin/oceanbase/repo',
   '@fastgpt/dal/db/repos/image/mongo/repo',
   '@fastgpt/dal/db/repos/image/mongo/schema',
-  '@fastgpt/dal/db/repos/image/oceanbase/repo'
+  '@fastgpt/dal/db/repos/image/oceanbase/repo',
+  '@fastgpt/dal/db/repos/llmRequestRecord/mongo/repo',
+  '@fastgpt/dal/db/repos/llmRequestRecord/mongo/schema',
+  '@fastgpt/dal/db/repos/llmRequestRecord/oceanbase/repo'
 ] as const;
 
 const PRIVATE_PRO_DAL_REPO_SPECIFIERS = [

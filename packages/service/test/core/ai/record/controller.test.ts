@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
+import { connectionLogMongo } from '@fastgpt/service/common/mongo';
 import {
   getLLMRequestRecord,
   getLLMRequestRecords,
   sanitizeLLMRequestRecordPayload,
   saveLLMRequestRecord
 } from '@fastgpt/service/core/ai/record/controller';
-import {
-  LLMRequestRecordExpiredTimeIndexName,
-  MongoLLMRequestRecord
-} from '@fastgpt/service/core/ai/record/schema';
+
+const LLM_REQUEST_RECORD_COLLECTION = 'llm_request_records';
+const LLM_REQUEST_RECORD_EXPIRED_TIME_INDEX_NAME = 'fg_llm_req_expired_time';
 
 const originalSnapshot = global.systemInstanceConfig;
 const setRetentionHours = (hours: number) => {
@@ -20,9 +20,12 @@ const setRetentionHours = (hours: number) => {
 
 const createBase64 = (length = 320) => 'a'.repeat(length);
 
+const getRawRecordCollection = () =>
+  connectionLogMongo.connection.db!.collection(LLM_REQUEST_RECORD_COLLECTION);
+
 beforeEach(async () => {
   setRetentionHours(6);
-  await MongoLLMRequestRecord.deleteMany({});
+  await connectionLogMongo.connection.db?.collection(LLM_REQUEST_RECORD_COLLECTION).deleteMany({});
 });
 
 afterEach(() => {
@@ -309,14 +312,6 @@ describe('LLM request record team isolation', () => {
   });
 
   it('writes expiredTime without createdAt from retentionHours, clamps legacy out-of-range values, and declares a fixed TTL index', async () => {
-    const ttlIndex = MongoLLMRequestRecord.schema
-      .indexes()
-      .find(([key]) => Object.keys(key).length === 1 && key.expiredTime === 1);
-    expect(ttlIndex?.[1]).toMatchObject({
-      name: LLMRequestRecordExpiredTimeIndexName,
-      expireAfterSeconds: 0
-    });
-
     const t1Before = Date.now();
     setRetentionHours(12);
     await saveLLMRequestRecord({
@@ -326,6 +321,17 @@ describe('LLM request record team isolation', () => {
       response: { ok: true }
     });
     const t1After = Date.now();
+
+    const rawCollection = getRawRecordCollection();
+    const liveIndexes = await rawCollection.indexes();
+    const ttlIndex = liveIndexes.find(
+      (idx) =>
+        idx.key !== undefined && Object.keys(idx.key).length === 1 && idx.key.expiredTime === 1
+    );
+    expect(ttlIndex).toMatchObject({
+      name: LLM_REQUEST_RECORD_EXPIRED_TIME_INDEX_NAME,
+      expireAfterSeconds: 0
+    });
 
     // 调大保留时长只影响后续新落库记录，不修改已入库记录的 expiredTime。
     setRetentionHours(48);
@@ -359,18 +365,20 @@ describe('LLM request record team isolation', () => {
     });
     const tOverAfter = Date.now();
 
-    const first = await MongoLLMRequestRecord.collection.findOne({ requestId: 'req_12h' });
-    const second = await MongoLLMRequestRecord.collection.findOne({ requestId: 'req_48h' });
-    const legacyZero = await MongoLLMRequestRecord.collection.findOne({
+    const first = await rawCollection.findOne({ requestId: 'req_12h' });
+    const second = await rawCollection.findOne({ requestId: 'req_48h' });
+    const legacyZero = await rawCollection.findOne({
       requestId: 'req_legacy_zero'
     });
-    const legacyOver = await MongoLLMRequestRecord.collection.findOne({
+    const legacyOver = await rawCollection.findOne({
       requestId: 'req_legacy_over'
     });
 
     // 新记录不写入 createdAt，确保旧版 createdAt_1 TTL 索引不会提前删除新记录。
     expect(first?.createdAt).toBeUndefined();
     expect(second?.createdAt).toBeUndefined();
+    expect(Object.hasOwn(first!, 'createdAt')).toBe(false);
+    expect(Object.hasOwn(second!, 'createdAt')).toBe(false);
     expect(first?.expiredTime).toBeInstanceOf(Date);
     expect(second?.expiredTime).toBeInstanceOf(Date);
     expect(first!.expiredTime.getTime()).toBeGreaterThanOrEqual(t1Before + 12 * 3600_000);

@@ -1,13 +1,12 @@
 import { addHours } from 'date-fns';
-import { MongoLLMRequestRecord } from './schema';
 import type { LLMRequestRecordSchemaType } from '@fastgpt/global/openapi/core/ai/api';
-import { getLogger, LogCategories } from '../../../common/logger';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import {
   clampLlmTraceRetentionHours,
   LLM_TRACE_RETENTION_DEFAULT_HOURS
 } from '@fastgpt/global/common/system/config/schemas/performance';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
+import { llmRequestRecordService } from './service';
 
 export const createLLMRequestId = () => {
   return getNanoid(12);
@@ -121,8 +120,8 @@ export const saveLLMRequestRecord = async (params: {
   body: any;
   response: any;
 }) => {
-  try {
-    await MongoLLMRequestRecord.create({
+  await llmRequestRecordService.saveRecord({
+    data: {
       teamId: params.teamId,
       requestId: params.requestId,
       body: sanitizeLLMRequestRecordPayload(params.body, { omitErrorStack: true }),
@@ -131,14 +130,8 @@ export const saveLLMRequestRecord = async (params: {
       }),
       // 不再写入 createdAt，避免旧版 createdAt_1 TTL 索引提前删除新记录；旧记录由旧索引自然过期，N+1 统一清理旧索引。
       expiredTime: getLLMRequestRecordExpiredTime()
-    });
-  } catch (error) {
-    // 记录错误但不影响主流程
-    getLogger(LogCategories.MODULE.AI).error('Failed to save LLM request record', {
-      requestId: params.requestId,
-      error
-    });
-  }
+    }
+  });
 };
 
 /**
@@ -150,9 +143,8 @@ export const saveLLMRequestRecord = async (params: {
 export const getLLMRequestRecord = async (
   requestId: string,
   teamId: string
-): Promise<LLMRequestRecordSchemaType | null> => {
-  return await MongoLLMRequestRecord.findOne({ requestId, teamId }).lean();
-};
+): Promise<LLMRequestRecordSchemaType | null> =>
+  llmRequestRecordService.getRecord({ requestId, teamId });
 
 /**
  * 批量查询追踪记录
@@ -163,9 +155,5 @@ export const getLLMRequestRecord = async (
 export const getLLMRequestRecords = async (
   requestIds: string[],
   teamId: string
-): Promise<LLMRequestRecordSchemaType[]> => {
-  return MongoLLMRequestRecord.find({
-    requestId: { $in: requestIds },
-    teamId
-  });
-};
+): Promise<LLMRequestRecordSchemaType[]> =>
+  llmRequestRecordService.getRecords({ requestIds, teamId });
