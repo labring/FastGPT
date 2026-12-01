@@ -1,10 +1,16 @@
+import { clearTestDalMongoModels } from '@fastgpt/dal/db/testing';
+import { connectionLogMongo, connectionMongo } from '@fastgpt/service/common/mongo';
 import {
   getTestInstanceConfig,
   createDefaultInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVitestStorageMock, parseSignedS3DownloadAlias } from '@fastgpt-sdk/storage';
-import { s3DownloadAliasService } from '@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService';
+
+const resetStorageConstantsModules = () => {
+  vi.resetModules();
+  clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
+};
 
 const originalEnv = {
   STORAGE_VENDOR: process.env.STORAGE_VENDOR,
@@ -15,13 +21,13 @@ const originalEnv = {
 };
 
 const loadConstants = async () => {
-  vi.resetModules();
+  resetStorageConstantsModules();
   return import('@fastgpt/service/common/s3/config/constants');
 };
 
 describe('s3 storage constants', () => {
   beforeEach(() => {
-    vi.resetModules();
+    resetStorageConstantsModules();
     global.systemInstanceConfig = createDefaultInstanceConfig();
     vi.stubEnv('STORAGE_VENDOR', undefined);
     getTestInstanceConfig().storage.externalEndpoint =
@@ -215,9 +221,12 @@ describe('s3 storage constants', () => {
     getTestInstanceConfig().storage.downloadMode =
       'short-redirect' ?? createDefaultInstanceConfig().storage.downloadMode;
 
-    const { S3BaseBucket } = await vi.importActual<
-      typeof import('@fastgpt/service/common/s3/buckets/base')
-    >('@fastgpt/service/common/s3/buckets/base');
+    const [{ S3BaseBucket }, { s3DownloadAliasService }] = await Promise.all([
+      vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
+        '@fastgpt/service/common/s3/buckets/base'
+      ),
+      import('@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService')
+    ]);
     const storage = createVitestStorageMock({
       vi,
       bucketName: 'fastgpt-private',

@@ -47,74 +47,7 @@ export const getSharedMongoLogConnection = (): Mongoose => {
 
 const instrumentedSchemas = new WeakSet<Schema>();
 const modelTimingStorage = new AsyncLocalStorage<{ startedAt: number; operation: string }>();
-const DAL_MONGO_SCHEMA_FINGERPRINT_SYMBOL = Symbol.for('fastgpt.dal.mongo.schemaFingerprint');
-
-const serializeStableFingerprintValue = (value: unknown): unknown => {
-  if (value instanceof Date) {
-    return { $date: value.toISOString() };
-  }
-  if (value instanceof RegExp) {
-    return { $regex: value.source, $flags: value.flags };
-  }
-  if (Array.isArray(value)) {
-    return value.map(serializeStableFingerprintValue);
-  }
-  if (typeof value === 'object' && value !== null) {
-    const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
-      const prop = (value as Record<string, unknown>)[key];
-      if (prop !== undefined) {
-        out[key] = serializeStableFingerprintValue(prop);
-      }
-    }
-    return out;
-  }
-  return value;
-};
-
-/**
- * 计算 DAL Mongo 集合定义的结构指纹（集合名、数据源、Schema 选项、字段路径与类型、声明索引）。
- *
- * 作用：
- * 1. 允许 Next.js HMR 与 Vitest `vi.resetModules()` 重载同一 `mongo/schema.ts` 时幂等复用既有 Model，
- *    避免将合法模块重载误判为冲突；
- * 2. 依然严格阻断存量旧 `getMongoModel`（无 DAL 指纹标记）与不同 DAL Schema/集合名的同名静默互劫。
- */
-const computeDalMongoSchemaFingerprint = (def: MongoCollectionDefinition<any>): string => {
-  const paths = Object.keys(def.schema.paths)
-    .sort()
-    .map((pathName) => {
-      const schemaType = def.schema.paths[pathName] as
-        | { instance?: string; isRequired?: boolean; options?: { enum?: unknown } }
-        | undefined;
-      return [
-        pathName,
-        schemaType?.instance ?? 'unknown',
-        Boolean(schemaType?.isRequired),
-        serializeStableFingerprintValue(schemaType?.options?.enum)
-      ];
-    });
-
-  const indexes = def.schema
-    .indexes()
-    .map(([key, options]) => [
-      serializeStableFingerprintValue(key),
-      serializeStableFingerprintValue(options)
-    ]);
-
-  return JSON.stringify({
-    name: def.name,
-    datasource: def.datasource,
-    options: serializeStableFingerprintValue({
-      strict: def.schema.get('strict'),
-      versionKey: def.schema.get('versionKey'),
-      minimize: def.schema.get('minimize'),
-      timestamps: def.schema.get('timestamps')
-    }),
-    paths,
-    indexes
-  });
-};
+const DAL_MANAGED_MONGO_MODEL_SYMBOL = Symbol.for('fastgpt.dal.mongo.managedModel');
 
 const TIMED_MONGO_OPERATIONS = [
   /^find/,
@@ -265,27 +198,10 @@ export const createMongoRuntimeDeps = ({
       if (existing.schema === def.schema && existing.collection.name === def.name) {
         return existing as unknown as TModel;
       }
-      // 兼容 HMR / vi.resetModules() 重载同一 DAL Schema：仅当既有模型同样由 DAL 注册且结构指纹与物理集合名完全一致时幂等复用；
-      // 存量旧 getMongoModel（无 DAL 标记）或不同 Schema/集合名撞名一律 fail-closed，严防静默互劫。
-      const existingFingerprint = Reflect.get(existing.schema, DAL_MONGO_SCHEMA_FINGERPRINT_SYMBOL);
-      const incomingFingerprint = computeDalMongoSchemaFingerprint(def);
-      if (
-        existing.collection.name === def.name &&
-        typeof existingFingerprint === 'string' &&
-        existingFingerprint === incomingFingerprint
-      ) {
-        return existing as unknown as TModel;
-      }
       throw new DbConfigurationError(
         `Mongo model key "${modelKey}" is already registered with a different schema or collection ("${existing.collection.name}" vs "${def.name}")`
       );
     }
-
-    Reflect.set(
-      def.schema,
-      DAL_MONGO_SCHEMA_FINGERPRINT_SYMBOL,
-      computeDalMongoSchemaFingerprint(def)
-    );
 
     installDalMongoObservabilityMiddleware(def.schema, {
       table: def.name,
@@ -294,6 +210,7 @@ export const createMongoRuntimeDeps = ({
 
     // 显式传入第三参数 collectionName，禁止 Mongoose 自动复数化或改写物理集合名
     const compiled = client.model(modelKey, def.schema, def.name);
+    Reflect.set(compiled, DAL_MANAGED_MONGO_MODEL_SYMBOL, true);
     return compiled as unknown as TModel;
   };
 

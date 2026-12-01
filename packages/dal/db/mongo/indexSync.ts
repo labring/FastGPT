@@ -77,105 +77,36 @@ export type DropMongoIndexResult = {
   reason?: string;
 };
 
-const normalizeBsonObject = (value: object, bsonType: string): unknown => {
-  const record = value as Record<string, unknown>;
-
-  if (bsonType === 'Binary' || bsonType === 'UUID') {
-    const subType =
-      typeof record.sub_type === 'number' ? record.sub_type : bsonType === 'UUID' ? 4 : 0;
-    const rawBuffer = record.buffer instanceof Uint8Array ? record.buffer : record.id;
-    const position = typeof record.position === 'number' ? record.position : undefined;
-    const base64 =
-      rawBuffer instanceof Uint8Array
-        ? Buffer.from(
-            rawBuffer.buffer,
-            rawBuffer.byteOffset,
-            position !== undefined ? Math.min(position, rawBuffer.byteLength) : rawBuffer.byteLength
-          ).toString('base64')
-        : '';
-    return { __bson: 'Binary', subType, base64 };
+const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
   }
-
-  if (bsonType === 'ObjectId') {
-    return {
-      __bson: 'ObjectId',
-      hex: typeof record.toHexString === 'function' ? record.toHexString() : String(value)
-    };
+  if (
+    value instanceof Date ||
+    value instanceof RegExp ||
+    Buffer.isBuffer(value) ||
+    ArrayBuffer.isView(value)
+  ) {
+    return false;
   }
-
-  if (bsonType === 'Decimal128') {
-    const bytes = record.bytes;
-    return {
-      __bson: 'Decimal128',
-      bytes:
-        bytes instanceof Uint8Array
-          ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('hex')
-          : String(value)
-    };
-  }
-
-  if (bsonType === 'Long') {
-    return {
-      __bson: 'Long',
-      value: typeof record.toString === 'function' ? record.toString() : String(value),
-      unsigned: Boolean(record.unsigned)
-    };
-  }
-
-  if (bsonType === 'Timestamp') {
-    return { __bson: 'Timestamp', low: record.low, high: record.high };
-  }
-
-  if (bsonType === 'BSONRegExp') {
-    const options = typeof record.options === 'string' ? [...record.options].sort().join('') : '';
-    return { __type: 'RegExp', source: record.pattern, flags: options };
-  }
-
-  if (bsonType === 'Int32' || bsonType === 'Double') {
-    return { __bson: bsonType, value: record.value };
-  }
-
-  if (bsonType === 'MinKey' || bsonType === 'MaxKey') {
-    return { __bson: bsonType };
-  }
-
-  // 其余罕见 BSON 类型（Code / DBRef / BSONSymbol 等）统一走 EJSON 严格无损序列化，绝不退化为有损 String(value)。
-  return {
-    __bson: bsonType,
-    ejson: normalizeValue(mongo.BSON.EJSON.serialize({ v: value }, { relaxed: false }))
-  };
+  const record = value as { _bsontype?: unknown; toBSON?: unknown };
+  return typeof record._bsontype !== 'string' && typeof record.toBSON !== 'function';
 };
 
-const normalizeValue = (value: unknown): unknown => {
-  if (value instanceof Date) {
-    return {
-      __type: 'Date',
-      value: Number.isNaN(value.getTime()) ? 'InvalidDate' : value.toISOString()
-    };
-  }
-  if (value instanceof RegExp) {
-    return { __type: 'RegExp', source: value.source, flags: [...value.flags].sort().join('') };
-  }
-  if (Buffer.isBuffer(value) || ArrayBuffer.isView(value)) {
-    return {
-      __bson: 'Binary',
-      subType: 0,
-      base64: Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64')
-    };
-  }
+/**
+ * 递归规范化普通对象的键序并剔除 `undefined` 字段，同时原样保留所有 BSON/Buffer/toBSON/Date/RegExp 实例，
+ * 确保后续交由 MongoDB 驱动官方 `BSON.serialize` 生成与实际写入库内完全一致的线缆字节。
+ */
+const canonicalizeForBson = (value: unknown): unknown => {
   if (Array.isArray(value)) {
-    return value.map(normalizeValue);
+    return value.map(canonicalizeForBson);
   }
-  if (value !== null && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    if (typeof record._bsontype === 'string') {
-      return normalizeBsonObject(value, record._bsontype);
-    }
+  if (isPlainRecord(value)) {
     const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(record).sort()) {
-      const entry = record[key];
+    for (const key of Object.keys(value).sort()) {
+      const entry = value[key];
       if (entry !== undefined) {
-        sorted[key] = normalizeValue(entry);
+        sorted[key] = canonicalizeForBson(entry);
       }
     }
     return sorted;
@@ -183,8 +114,15 @@ const normalizeValue = (value: unknown): unknown => {
   return value;
 };
 
+const serializeCanonicalBsonHex = (value: unknown): string => {
+  if (value === undefined) {
+    return '__undefined__';
+  }
+  return Buffer.from(mongo.BSON.serialize({ v: canonicalizeForBson(value) })).toString('hex');
+};
+
 const deepEqualNormalized = (a: unknown, b: unknown): boolean =>
-  JSON.stringify(normalizeValue(a)) === JSON.stringify(normalizeValue(b));
+  serializeCanonicalBsonHex(a) === serializeCanonicalBsonHex(b);
 
 const isTextIndexSpec = ({
   key,
@@ -216,7 +154,7 @@ const normalizeCollation = (collation: unknown): Record<string, unknown> | undef
   }
 
   const { version: _ignoredVersion, ...rest } = raw;
-  return normalizeValue({
+  return canonicalizeForBson({
     caseLevel: false,
     caseFirst: 'off',
     strength: 3,
@@ -259,7 +197,7 @@ const normalizeTextWeights = ({
     }
   }
 
-  return normalizeValue(normalized) as Record<string, number>;
+  return canonicalizeForBson(normalized) as Record<string, number>;
 };
 
 /**
@@ -539,12 +477,62 @@ const pickPreferredCandidate = ({
   return matching.find((candidate) => candidate.name === preferredName) ?? matching[0];
 };
 
+const unwrapBsonNumber = (value: unknown): unknown => {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  const record = value as { _bsontype?: unknown; value?: unknown; toNumber?: () => number };
+  if (record._bsontype === 'Int32' || record._bsontype === 'Double') {
+    return typeof record.value === 'number' ? record.value : value;
+  }
+  if (record._bsontype === 'Long' && typeof record.toNumber === 'function') {
+    return record.toNumber();
+  }
+  return value;
+};
+
 const getMongoErrorCode = (error: unknown): number | undefined => {
   if (error === null || error === undefined || typeof error !== 'object') {
     return undefined;
   }
-  const code = (error as { code?: unknown }).code;
+  const code = unwrapBsonNumber((error as { code?: unknown }).code);
   return typeof code === 'number' ? code : undefined;
+};
+
+const unwrapBsonNumberRecord = (value: unknown): Record<string, unknown> | undefined => {
+  if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = unwrapBsonNumber(v);
+  }
+  return out;
+};
+
+/**
+ * 还原 `listIndexes({ promoteValues: false, promoteLongs: false, promoteBuffers: false })` 返回的顶层索引标量元数据
+ * （`key`、`expireAfterSeconds`、`textIndexVersion`、`weights`、`collation`），同时完整保留 `partialFilterExpression`
+ * 内的原始 BSON 类型（`Int32`/`Double`/`Long`/`Binary` 子类型等），确保按驱动实际写入的 BSON 表示精确比对。
+ */
+const normalizeRawLiveIndexSpec = (raw: Record<string, unknown>): LiveMongoIndexSpec => {
+  const normalized: Record<string, unknown> = { ...raw };
+  if (raw.key !== undefined) {
+    normalized.key = unwrapBsonNumberRecord(raw.key) ?? raw.key;
+  }
+  if (raw.expireAfterSeconds !== undefined) {
+    normalized.expireAfterSeconds = unwrapBsonNumber(raw.expireAfterSeconds);
+  }
+  if (raw.textIndexVersion !== undefined) {
+    normalized.textIndexVersion = unwrapBsonNumber(raw.textIndexVersion);
+  }
+  if (raw.weights !== undefined) {
+    normalized.weights = unwrapBsonNumberRecord(raw.weights) ?? raw.weights;
+  }
+  if (raw.collation !== undefined) {
+    normalized.collation = unwrapBsonNumberRecord(raw.collation) ?? raw.collation;
+  }
+  return normalized as LiveMongoIndexSpec;
 };
 
 const listCollectionIndexesSafe = async (
@@ -556,8 +544,21 @@ const listCollectionIndexesSafe = async (
     throw new DbConfigurationError('MongoDB connection is not established');
   }
   try {
-    const indexes = await db.collection(collectionName).indexes();
-    return indexes as LiveMongoIndexSpec[];
+    const nativeCol = db.collection(collectionName) as unknown as {
+      listIndexes?: (options?: Record<string, unknown>) => { toArray: () => Promise<unknown[]> };
+      indexes: () => Promise<unknown[]>;
+    };
+    const rawIndexes =
+      typeof nativeCol.listIndexes === 'function'
+        ? await nativeCol
+            .listIndexes({
+              promoteValues: false,
+              promoteLongs: false,
+              promoteBuffers: false
+            })
+            .toArray()
+        : await nativeCol.indexes();
+    return rawIndexes.map((item) => normalizeRawLiveIndexSpec(item as Record<string, unknown>));
   } catch (error) {
     // 集合尚未建库时（NamespaceNotFound = 26）视为零索引
     if (getMongoErrorCode(error) === 26) {

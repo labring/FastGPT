@@ -6,6 +6,7 @@ import { MongoRepositoryBase } from '@fastgpt/dal/db/mongo/base';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import { closeDbRuntime, configureDbRuntime, type DbRuntime } from '@fastgpt/dal/db/runtime';
+import { clearTestDalMongoModels, createMongoTestHarness } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 
@@ -214,27 +215,82 @@ describe('@fastgpt/dal/db/mongo collection & constructor model binding', () => {
     const firstRepo = new DemoMongoRepo(firstDef);
     expect(firstRepo.getBoundModel().schema).toBe(firstSchema);
 
-    // 1. HMR / vi.resetModules() 重载同一结构 DAL Schema 时幂等复用既有 Model（不误报冲突）
-    const reloadedIdenticalDef = defineMongoCollection({
+    // 1. 同一 Schema 引用且集合名一致时幂等复用既有 Model
+    const sameRefRepo = new DemoMongoRepo(firstDef);
+    expect(sameRefRepo.getBoundModel()).toBe(firstRepo.getBoundModel());
+
+    // 2. 相同 modelName 复用不同 Schema 实例（含相同顶层结构但新建实例）或不同物理集合名必须立即 fail-closed，绝不静默返回旧模型
+    const recreatedSameShapeDef = defineMongoCollection({
       name: 'shared_model_col_a',
       modelName: 'conflict_model_name',
       schema: new Schema({ a: String }, { versionKey: false })
     });
-    const reloadedRepo = new DemoMongoRepo(reloadedIdenticalDef);
-    expect(reloadedRepo.getBoundModel()).toBe(firstRepo.getBoundModel());
-
-    // 2. 相同 modelName 复用不同 Schema 或不同物理集合名必须立即 fail-closed，绝不静默返回旧模型
+    expect(() => new DemoMongoRepo(recreatedSameShapeDef)).toThrow(DbConfigurationError);
     expect(() => new DemoMongoRepo(mismatchedSchemaDef)).toThrow(DbConfigurationError);
     expect(() => new DemoMongoRepo(mismatchedColDef)).toThrow(DbConfigurationError);
 
-    // 3. 存量非 DAL Model（无 DAL 指纹标记）占用了同一 modelName 时，即便结构相同也必须 fail-closed
+    // 3. 存量非 DAL Model 占用了同一 modelName 时必须 fail-closed，且 clearTestDalMongoModels 不会误删存量非 DAL Model
     const legacySchema = new Schema({ a: String }, { versionKey: false });
-    client.model('legacy_non_dal_model', legacySchema, 'legacy_non_dal_col');
+    const legacyModel = client.model('legacy_non_dal_model', legacySchema, 'legacy_non_dal_col');
     const collidingDalDef = defineMongoCollection({
       name: 'legacy_non_dal_col',
       modelName: 'legacy_non_dal_model',
       schema: new Schema({ a: String }, { versionKey: false })
     });
     expect(() => new DemoMongoRepo(collidingDalDef)).toThrow(DbConfigurationError);
+
+    clearTestDalMongoModels([client]);
+    expect(client.models.legacy_non_dal_model).toBe(legacyModel);
+    expect(client.models.conflict_model_name).toBeUndefined();
+    expect(new DemoMongoRepo(recreatedSameShapeDef).getBoundModel().schema).toBe(
+      recreatedSameShapeDef.schema
+    );
+  });
+
+  it('rejects nested subdocument schema drift instead of silently dropping fields, and persists new subdocument fields after unified model reset', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+    try {
+      const v1Def = defineMongoCollection({
+        name: 'subdoc_reload_col',
+        modelName: 'subdoc_reload_model',
+        schema: new Schema(
+          {
+            items: [{ label: String }]
+          },
+          { versionKey: false }
+        )
+      });
+      const v2Def = defineMongoCollection({
+        name: 'subdoc_reload_col',
+        modelName: 'subdoc_reload_model',
+        schema: new Schema(
+          {
+            items: [{ label: String, quantity: Number }]
+          },
+          { versionKey: false }
+        )
+      });
+
+      const v1Repo = new DemoMongoRepo(v1Def, harness.runtime);
+      expect(v1Repo.getBoundModel().schema).toBe(v1Def.schema);
+
+      // 未统一重置连接模型前，数组子文档新增 quantity 字段的异构 Schema 必须被严格拒绝，严禁复用旧 Model 静默丢字段
+      expect(() => new DemoMongoRepo(v2Def, harness.runtime)).toThrow(DbConfigurationError);
+
+      // 显式统一清理 DAL 模型生命周期后，重新绑定新 Schema 可完整持久化子文档新字段 quantity
+      clearTestDalMongoModels([harness.client]);
+      const v2Repo = new DemoMongoRepo(v2Def, harness.runtime);
+      const created = await v2Repo.getBoundModel().create({
+        items: [{ label: 'widget', quantity: 7 }]
+      });
+      const rawDoc = await harness.client.connection
+        .db!.collection('subdoc_reload_col')
+        .findOne({ _id: created._id });
+      expect(rawDoc).toMatchObject({
+        items: [expect.objectContaining({ label: 'widget', quantity: 7 })]
+      });
+    } finally {
+      await harness.close();
+    }
   });
 });

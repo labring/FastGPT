@@ -1,4 +1,4 @@
-import { mongo, Schema } from 'mongoose';
+import { mongo, Schema, Types } from 'mongoose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
@@ -176,7 +176,7 @@ describe('@fastgpt/dal/db/mongo additive index sync, collMod TTL, safe drops, an
     });
     expect(diffBytesDrop.status).toBe('skipped_mismatch');
 
-    // 2. 同字节但不同 BSON Binary subType 也必须判为 skipped_mismatch
+    // 2. 同字节但不同 BSON Binary subType（含满足 Buffer.isBuffer 的 mongoose.Types.Buffer subtype=128）也必须判为 skipped_mismatch
     const diffSubTypeDrop = await dropManagedMongoIndexIfExists({
       client: harness.client,
       collectionName: colName,
@@ -189,6 +189,22 @@ describe('@fastgpt/dal/db/mongo additive index sync, collMod TTL, safe drops, an
       }
     });
     expect(diffSubTypeDrop.status).toBe('skipped_mismatch');
+
+    const mongooseBuf128 = new Types.Buffer(Buffer.from([0xff]));
+    mongooseBuf128.subtype(128);
+    expect(Buffer.isBuffer(mongooseBuf128)).toBe(true);
+    const mongooseBufSubTypeDrop = await dropManagedMongoIndexIfExists({
+      client: harness.client,
+      collectionName: colName,
+      indexName: 'fg_sync_bson_bin',
+      expectedKey: { teamId: 1 },
+      expectedOptions: {
+        partialFilterExpression: {
+          marker: mongooseBuf128
+        }
+      }
+    });
+    expect(mongooseBufSubTypeDrop.status).toBe('skipped_mismatch');
     expect((await nativeCol.indexes()).map((i) => i.name)).toContain('fg_sync_bson_bin');
 
     // 3. 精确匹配 BSON Binary（0xff, subType=0）方可安全删除
@@ -205,6 +221,99 @@ describe('@fastgpt/dal/db/mongo additive index sync, collMod TTL, safe drops, an
     });
     expect(exactDrop.status).toBe('dropped');
     expect((await nativeCol.indexes()).map((i) => i.name)).not.toContain('fg_sync_bson_bin');
+
+    // 4. 同一份 Int32(7) / Double(7) / Long(7) 声明建索引后重复巡检必须零漂移，且跨 BSON 数值类型清理必须拒删
+    const numericColName = 'fg_sync_bson_numeric_col';
+    const numericDef = defineMongoCollection({
+      name: numericColName,
+      schema: new Schema({ a: String, b: String, c: String, count: Number }, { versionKey: false }),
+      indexes: [
+        {
+          key: { a: 1 },
+          options: {
+            name: 'fg_sync_int32_partial',
+            partialFilterExpression: { count: new mongo.BSON.Int32(7) }
+          }
+        },
+        {
+          key: { b: 1 },
+          options: {
+            name: 'fg_sync_double_partial',
+            partialFilterExpression: { count: new mongo.BSON.Double(7) }
+          }
+        },
+        {
+          key: { c: 1 },
+          options: {
+            name: 'fg_sync_long_partial',
+            partialFilterExpression: { count: mongo.BSON.Long.fromNumber(7) }
+          }
+        }
+      ]
+    });
+
+    const firstSync = await syncMongoCollectionIndexes({
+      client: harness.client,
+      collections: [numericDef]
+    });
+    expect(firstSync.errors).toEqual([]);
+    expect(firstSync.created.map((c) => c.indexName).sort()).toEqual([
+      'fg_sync_double_partial',
+      'fg_sync_int32_partial',
+      'fg_sync_long_partial'
+    ]);
+
+    const reinspect = await inspectMongoIndexes({
+      client: harness.client,
+      collections: [numericDef]
+    });
+    expect(reinspect.missingIndexes).toEqual([]);
+    expect(reinspect.optionMismatches).toEqual([]);
+    expect(reinspect.extraManagedIndexes).toEqual([]);
+
+    const secondSync = await syncMongoCollectionIndexes({
+      client: harness.client,
+      collections: [numericDef]
+    });
+    expect(secondSync.errors).toEqual([]);
+    expect(secondSync.created).toEqual([]);
+    expect(secondSync.optionDriftWarnings).toEqual([]);
+    expect(secondSync.skippedExisting).toHaveLength(3);
+
+    // 跨 BSON 数值类型（库内为 Int32(7)，声明 Double(7) 或 Long(7)）不得误删
+    const doubleVsInt32Drop = await dropManagedMongoIndexIfExists({
+      client: harness.client,
+      collectionName: numericColName,
+      indexName: 'fg_sync_int32_partial',
+      expectedKey: { a: 1 },
+      expectedOptions: {
+        partialFilterExpression: { count: new mongo.BSON.Double(7) }
+      }
+    });
+    expect(doubleVsInt32Drop.status).toBe('skipped_mismatch');
+
+    const longVsInt32Drop = await dropManagedMongoIndexIfExists({
+      client: harness.client,
+      collectionName: numericColName,
+      indexName: 'fg_sync_int32_partial',
+      expectedKey: { a: 1 },
+      expectedOptions: {
+        partialFilterExpression: { count: mongo.BSON.Long.fromNumber(7) }
+      }
+    });
+    expect(longVsInt32Drop.status).toBe('skipped_mismatch');
+
+    // 同为 BSON Int32(7)（JS 整数 7 与 BSON.Int32(7) 线缆表示等价）精确命中并删除
+    const exactInt32Drop = await dropManagedMongoIndexIfExists({
+      client: harness.client,
+      collectionName: numericColName,
+      indexName: 'fg_sync_int32_partial',
+      expectedKey: { a: 1 },
+      expectedOptions: {
+        partialFilterExpression: { count: new mongo.BSON.Int32(7) }
+      }
+    });
+    expect(exactInt32Drop.status).toBe('dropped');
   });
 
   it('retries cleanly when MongoDB returns Error 285 (IndexBuildAlreadyInProgress)', async () => {

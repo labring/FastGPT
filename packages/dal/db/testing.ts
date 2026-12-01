@@ -1173,3 +1173,28 @@ export const disableTestMongoIndexReadiness = (
     testReadinessStates.delete(client);
   }
 };
+
+const DAL_MANAGED_MONGO_MODEL_SYMBOL = Symbol.for('fastgpt.dal.mongo.managedModel');
+
+/**
+ * 清理指定 `Mongoose` 客户端上由 `@fastgpt/dal` `mongoModelBinder` 注册的 Model，
+ * 供测试在 `vi.resetModules()` 重载 Schema 声明时同步重置连接上的模型生命周期，
+ * 避免持久连接残留旧 Schema 实例导致跨模块图冲突，且不影响 `beforeAll` 注册的存量模型。
+ */
+export const clearTestDalMongoModels = (clients: readonly (Mongoose | undefined)[]): void => {
+  for (const client of dedupeMongoClients(clients)) {
+    const state = testReadinessStates.get(client);
+    for (const [modelName, model] of Object.entries(client.models)) {
+      if (Reflect.get(model, DAL_MANAGED_MONGO_MODEL_SYMBOL) !== true) {
+        continue;
+      }
+      if (state !== undefined) {
+        const collection = model.collection as unknown as Record<PropertyKey, unknown> | undefined;
+        if (collection !== undefined && collection !== null) {
+          state.collectionModels.get(collection)?.delete(model);
+        }
+      }
+      client.deleteModel(modelName);
+    }
+  }
+};
