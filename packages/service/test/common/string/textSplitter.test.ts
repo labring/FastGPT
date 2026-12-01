@@ -1344,3 +1344,447 @@ it('Test splitText2Chunks - rejects high-frequency custom separators before spli
     })
   ).toThrow('Text split exceeds the maximum chunk count of 5');
 });
+
+it('Test splitText2Chunks - code-only section keeps headings and follows codeBlockMaxLen', () => {
+  const shortCode = '```bash\npip install foo\n```';
+
+  const single = splitText2Chunks({
+    text: `## Installation\n\n${shortCode}`,
+    chunkSize: 1000,
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+  expect(single.chunks).toEqual([`## Installation\n\n${shortCode}`]);
+
+  const nested = splitText2Chunks({
+    text: `# Guide\n\n## Installation\n\n${shortCode}\n\n## Usage\n\nRun foo.`,
+    chunkSize: 1000,
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+  expect(nested.chunks).toEqual([
+    `# Guide\n## Installation\n\n${shortCode}`,
+    '# Guide\n## Usage\n\nRun foo.'
+  ]);
+
+  // 中等长度代码块（chunkSize < len <= 4 * chunkSize）与带前导正文的小节一致，保持完整不被腰斩。
+  const mediumCode =
+    '```bash\n' +
+    Array.from({ length: 30 }, (_, i) => `echo step_number_${i}_processing`).join('\n') +
+    '\n```';
+  const medium = splitText2Chunks({
+    text: `## Installation\n\n${mediumCode}`,
+    chunkSize: 500,
+    maxSize: 4000,
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+  expect(medium.chunks).toEqual([`## Installation\n\n${mediumCode}`]);
+
+  // 超出 maxSize 需强制切分时，每片均保留标题且不丢代码正文。
+  const longCode =
+    '```bash\n' + Array.from({ length: 8 }, (_, i) => `echo line${i}`).join('\n') + '\n```';
+  const long = splitText2Chunks({
+    text: `## Installation\n\n${longCode}`,
+    chunkSize: 30,
+    maxSize: 30,
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+  expect(long.chunks.length).toBeGreaterThan(1);
+  long.chunks.forEach((chunk) => {
+    expect(chunk.startsWith('## Installation\n')).toBe(true);
+  });
+  expect(
+    simpleChunks(long.chunks.map((chunk) => chunk.slice('## Installation\n'.length))).join('')
+  ).toBe(longCode.replace(/\s+/g, ''));
+});
+
+it('Test splitText2Chunks - sections bounded by code blocks preserve middle prose and subheadings', () => {
+  const withSubheading = [
+    '# Guide',
+    '',
+    '```bash',
+    'npm install tool',
+    '```',
+    '',
+    '## Usage',
+    '',
+    'Run the tool from the project folder.',
+    '',
+    '```bash',
+    'tool run',
+    '```'
+  ].join('\n');
+
+  for (const lengthUnit of ['char', 'token'] as const) {
+    const { chunks } = splitText2Chunks({
+      text: withSubheading,
+      chunkSize: 512,
+      maxSize: 1024,
+      lengthUnit,
+      paragraphChunkDeep: 5,
+      overlapRatio: 0
+    });
+    expect(chunks).toEqual([
+      '# Guide\n\n```bash\nnpm install tool\n```',
+      '# Guide\n## Usage\n\nRun the tool from the project folder.',
+      '# Guide\n## Usage\n\n```bash\ntool run\n```'
+    ]);
+  }
+
+  // 两段围栏之间只有普通正文（不含子标题）时，同样不能被吞并为单个代码块。
+  const withMiddleProse = [
+    '# Guide',
+    '',
+    '```bash',
+    'echo first',
+    '```',
+    '',
+    'Middle explanation without any subheading.',
+    '',
+    '```bash',
+    'echo second',
+    '```'
+  ].join('\n');
+  const proseResult = splitText2Chunks({
+    text: withMiddleProse,
+    chunkSize: 512,
+    maxSize: 1024,
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+  expect(proseResult.chunks).toEqual([
+    '# Guide\n\n```bash\necho first\n```',
+    '# Guide\n\nMiddle explanation without any subheading.',
+    '# Guide\n\n```bash\necho second\n```'
+  ]);
+});
+
+it('Test splitText2Chunks - heading directly followed by a table without blank line keeps headings', () => {
+  const rows = Array.from({ length: 15 }, (_, i) => `| row${i} | value_content_${i} |`);
+  const table = ['| col1 | col2 |', '| --- | --- |', ...rows].join('\n');
+
+  const { chunks } = splitText2Chunks({
+    text: `# Parent\n\n## Data\n${table}`,
+    chunkSize: 150,
+    maxSize: 4000,
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+
+  expect(chunks.length).toBeGreaterThan(1);
+  chunks.forEach((chunk) => {
+    expect(chunk.startsWith('# Parent\n## Data\n| col1 | col2 |\n| --- | --- |\n')).toBe(true);
+  });
+  const joined = chunks.join('\n');
+  rows.forEach((row) => {
+    expect(joined).toContain(row);
+  });
+});
+
+it('Test splitText2Chunks - token mode counts headings toward budget for code, prose, and tables', () => {
+  const heading = '## Installation\n';
+  const code40 =
+    '```bash\n' + Array.from({ length: 40 }, (_, i) => `echo item${i}`).join('\n') + '\n```';
+
+  // 纯代码小节 + 带前导说明的代码小节均应严格满足 128 token 上限且正文无损。
+  for (const body of [code40, `Run this:\n\n${code40}`]) {
+    const { chunks } = splitText2Chunks({
+      text: `## Installation\n\n${body}`,
+      chunkSize: 128,
+      maxSize: 128,
+      lengthUnit: 'token',
+      paragraphChunkDeep: 5,
+      overlapRatio: 0
+    });
+
+    expect(chunks.length).toBeGreaterThan(1);
+    if (body === code40) {
+      // 标题尾随换行计入预算后，不会每片超 1 token 产生大量 1-token 碎渣分块。
+      chunks.slice(0, -1).forEach((chunk) => {
+        expect(countPromptTokensInWorker(chunk)).toBeGreaterThan(64);
+      });
+    }
+    chunks.forEach((chunk) => {
+      expect(chunk.startsWith(heading)).toBe(true);
+      expect(countPromptTokensInWorker(chunk)).toBeLessThanOrEqual(128);
+    });
+    expect(simpleChunks(chunks.map((chunk) => chunk.slice(heading.length))).join('')).toBe(
+      body.replace(/\s+/g, '')
+    );
+  }
+
+  // 嵌套标题 + 普通正文（含默认 overlap）严格满足 64 token 上限。
+  const prose = Array.from({ length: 60 }, (_, i) => `word${i}token`).join(' ');
+  const proseResult = splitText2Chunks({
+    text: `# Parent Architecture\n\n## Detailed Guide\n\n${prose}`,
+    chunkSize: 64,
+    maxSize: 64,
+    lengthUnit: 'token',
+    paragraphChunkDeep: 5
+  });
+  expect(proseResult.chunks.length).toBeGreaterThan(1);
+  proseResult.chunks.forEach((chunk) => {
+    expect(chunk.startsWith('# Parent Architecture\n## Detailed Guide\n')).toBe(true);
+    expect(countPromptTokensInWorker(chunk)).toBeLessThanOrEqual(64);
+  });
+
+  // 标题 + 表格（有无空行）均满足 64 token 上限并保留标题。
+  const table =
+    '| col1 | col2 |\n| --- | --- |\n' +
+    Array.from({ length: 12 }, (_, i) => `| row${i} | value_${i} |`).join('\n');
+  for (const sep of ['\n', '\n\n']) {
+    const tableResult = splitText2Chunks({
+      text: `## Metrics${sep}${table}`,
+      chunkSize: 64,
+      maxSize: 64,
+      lengthUnit: 'token',
+      paragraphChunkDeep: 5,
+      overlapRatio: 0
+    });
+    expect(tableResult.chunks.length).toBeGreaterThan(1);
+    tableResult.chunks.forEach((chunk) => {
+      expect(chunk.startsWith('## Metrics\n')).toBe(true);
+      expect(countPromptTokensInWorker(chunk)).toBeLessThanOrEqual(64);
+    });
+  }
+});
+
+it('Test splitText2Chunks - token mode degrades gracefully when heading chain fills or exceeds budget', () => {
+  const words = (count: number) => Array.from({ length: count }, () => 'x').join(' ');
+  // 父子标题共 63 token，索引预算 64，剩余预算仅 1 token（小于 emoji / 中文单字符 token 数）。
+  expect(countPromptTokensInWorker(`# Guide\n## ${words(59)}\n`)).toBe(63);
+
+  for (const titleWords of [59, 80]) {
+    const titlePrefix = `# Guide\n## ${words(titleWords)}\n`;
+    for (const line of ['echo item', 'echo 🧬🙂 ', '中文']) {
+      const code =
+        '```\n' + Array.from({ length: 20 }, (_, i) => `${line}${i}`).join('\n') + '\n```';
+      const { chunks } = splitText2Chunks({
+        text: `# Guide\n\n## ${words(titleWords)}\n\n${code}`,
+        chunkSize: 64,
+        maxSize: 64,
+        lengthUnit: 'token',
+        paragraphChunkDeep: 5,
+        overlapRatio: 0
+      });
+
+      expect(chunks[0].startsWith('# Guide\n## x x')).toBe(true);
+      chunks.forEach((chunk) => {
+        expect(countPromptTokensInWorker(chunk)).toBeLessThanOrEqual(64);
+      });
+      expect(
+        simpleChunks(chunks)
+          .join('')
+          .replaceAll(simpleChunks([titlePrefix])[0], '')
+      ).toBe(code.replace(/\s+/g, ''));
+    }
+  }
+
+  // 纯超长标题（无正文）同样受 64 token 硬上限约束且不丢标题文本。
+  const longHeadingOnly = `## ${words(80)}\n`;
+  const headingOnly = splitText2Chunks({
+    text: longHeadingOnly,
+    chunkSize: 64,
+    maxSize: 64,
+    lengthUnit: 'token',
+    paragraphChunkDeep: 5,
+    overlapRatio: 0
+  });
+  expect(headingOnly.chunks.length).toBeGreaterThan(1);
+  headingOnly.chunks.forEach((chunk) => {
+    expect(countPromptTokensInWorker(chunk)).toBeLessThanOrEqual(64);
+  });
+  expect(simpleChunks(headingOnly.chunks).join('')).toBe(longHeadingOnly.replace(/\s+/g, ''));
+});
+
+it('Test splitText2Chunks - token mode table degrades when header leaves budget smaller than multi-token char', () => {
+  const header = '| col0 | col1 | col2 |\n| --- | --- | --- |\n';
+  const headerTokens = countPromptTokensInWorker(header);
+  // 表头仅余 1 token 预算，数据行含多 token emoji（🚀 / 🧬），应降级切分而非抛错。
+  const chunkSize = headerTokens + 1;
+  const text = `${header}| 🚀0 | 🧬1 | payload_row_data |\n| 🚀2 | 🧬3 | second_row_data |\n`;
+
+  const { chunks } = splitText2Chunks({
+    text,
+    chunkSize,
+    maxSize: chunkSize,
+    lengthUnit: 'token',
+    overlapRatio: 0
+  });
+
+  expect(chunks.length).toBeGreaterThan(0);
+  chunks.forEach((chunk) => {
+    expect(countPromptTokensInWorker(chunk)).toBeLessThanOrEqual(chunkSize);
+  });
+  const joined = simpleChunks(chunks).join('');
+  expect(joined).toContain('🚀0');
+  expect(joined).toContain('🧬3');
+});
+
+it('Test splitText2Chunks - fenced code blocks ignore inline fence literals for LF and CRLF', () => {
+  const bashCode = ['```bash', "printf '```'", '## shell comment', 'echo done', '```'].join('\n');
+  const jsCode = [
+    '~~~js',
+    'const fence = "~~~";',
+    '## not a heading',
+    'console.log(fence);',
+    '~~~'
+  ].join('\n');
+
+  for (const [title, code] of [
+    ['# Markdown example', bashCode],
+    ['# Tilde example', jsCode]
+  ] as const) {
+    const lfDoc = `${title}\n\n${code}`;
+    for (const eol of ['\n', '\r\n'] as const) {
+      const inputDoc = eol === '\n' ? lfDoc : lfDoc.replaceAll('\n', '\r\n');
+      for (const [lengthUnit, limit] of [
+        ['char', 512],
+        ['token', 64]
+      ] as const) {
+        const { chunks } = splitText2Chunks({
+          text: inputDoc,
+          chunkSize: limit,
+          maxSize: limit,
+          lengthUnit,
+          paragraphChunkDeep: 5,
+          overlapRatio: 0
+        });
+        expect(chunks).toEqual([lfDoc]);
+      }
+    }
+  }
+
+  // 嵌套围栏（````md 包裹 ```bash）：内部 3 反引号不得提前闭合，后续章节标题必须完整保留。
+  const nestedDoc = [
+    '# Guide',
+    '',
+    '## Writing code blocks',
+    '',
+    '````md',
+    '# Example Title',
+    '```bash',
+    'echo hi',
+    '```',
+    '````',
+    '',
+    '## Install',
+    '',
+    'Some install prose here.',
+    '',
+    '## Run',
+    '',
+    '```bash',
+    'npm run dev',
+    '```'
+  ].join('\n');
+  for (const lengthUnit of ['char', 'token'] as const) {
+    const { chunks } = splitText2Chunks({
+      text: nestedDoc,
+      chunkSize: 512,
+      maxSize: 512,
+      lengthUnit,
+      paragraphChunkDeep: 5,
+      overlapRatio: 0
+    });
+    expect(chunks).toEqual([
+      '# Guide\n## Writing code blocks\n\n````md\n# Example Title\n```bash\necho hi\n```\n````',
+      '# Guide\n## Install\n\nSome install prose here.',
+      '# Guide\n## Run\n\n```bash\nnpm run dev\n```'
+    ]);
+  }
+});
+
+it('Test splitText2Chunks - handles large documents with many unclosed fences in linear time', () => {
+  // 约 180 KB 重复未闭合围栏（含 4 反引号与 3 反引号交错），验证不会退化为 O(N^2)。
+  const unclosedRepeated = Array.from({ length: 10_000 }, (_, i) => `\`\`\`bash\necho ${i}`).join(
+    '\n'
+  );
+  const unclosedInterleaved = Array.from(
+    { length: 5_000 },
+    (_, i) => `\`\`\`\`md\necho ${i}\n\`\`\``
+  ).join('\n');
+
+  for (const text of [unclosedRepeated, unclosedInterleaved]) {
+    const start = performance.now();
+    const { chunks } = splitText2Chunks({
+      text,
+      chunkSize: 512,
+      maxSize: 512,
+      overlapRatio: 0
+    });
+    const elapsedMs = performance.now() - start;
+
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(elapsedMs).toBeLessThan(1000);
+  }
+});
+
+it('Test splitText2Chunks - token mode degrades to once-only heading instead of dropping table headers', () => {
+  const parentHeading =
+    '# Enterprise Deployment Operations And Service Release Compatibility Handbook For Multi Region Clusters Across Staging Environments';
+  const subHeading =
+    '## Detailed Service Version Matrix And Upgrade Compatibility Guidelines For Production Releases And Rollback Checklists';
+  const header = '| Version | Release date | Node | Mongo | Redis | Vector | Compatibility |';
+  const separator = '| --- | --- | --- | --- | --- | --- | --- |';
+  const rows = [
+    '| v4.17.5 | 2026-11-10 | 22 | 8.0 | 7.2 | PG | Full |',
+    '| v4.17.6 | 2026-11-26 | 22 | 8.0 | 7.2 | PG | Full |'
+  ];
+  const table = [header, separator, ...rows].join('\n');
+
+  // 前提：父子标题和表头各自都在 64 token 预算内（每行与表头组合也不超过 64），但扣除父子标题后已容不下表头。
+  const headerTokens = countPromptTokensInWorker(`${header}\n${separator}\n`);
+  const headingTokens = countPromptTokensInWorker(`${parentHeading}\n${subHeading}\n`);
+  expect(headingTokens).toBeLessThan(64);
+  expect(headerTokens).toBeLessThan(64);
+  expect(headingTokens + headerTokens).toBeGreaterThanOrEqual(64);
+
+  // 覆盖纯表格小节（有无空行）以及“前导说明 + 表格”的混合小节。
+  for (const sep of ['\n', '\n\n', '\n\nSee matrix below.\n\n']) {
+    const { chunks } = splitText2Chunks({
+      text: `${parentHeading}\n\n${subHeading}${sep}${table}`,
+      chunkSize: 64,
+      maxSize: 64,
+      lengthUnit: 'token',
+      paragraphChunkDeep: 5,
+      overlapRatio: 0
+    });
+
+    expect(chunks.length).toBeGreaterThan(1);
+    chunks.forEach((chunk) => {
+      expect(countPromptTokensInWorker(chunk)).toBeLessThanOrEqual(64);
+    });
+    const joined = chunks.join('\n');
+    expect(joined).toContain(parentHeading);
+    expect(joined).toContain(subHeading);
+    // 每条数据行所在的表格分块都应保留列名，而非退化为无表头碎片。
+    const rowChunks = chunks.filter((chunk) => chunk.includes('v4.17.'));
+    expect(rowChunks.length).toBe(rows.length);
+    rowChunks.forEach((chunk) => {
+      expect(chunk).toContain('Release date');
+      expect(chunk).toContain('Compatibility');
+    });
+    rows.forEach((row) => {
+      expect(joined).toContain(row);
+    });
+  }
+});
+
+it('Test splitText2Chunks - maxChunks counts actual segments around a single fenced code block', () => {
+  const doc = '## Install\n\n```bash\npip install foo\n```';
+  for (const lengthUnit of ['char', 'token'] as const) {
+    const { chunks } = splitText2Chunks({
+      text: doc,
+      chunkSize: 128,
+      maxSize: 128,
+      lengthUnit,
+      paragraphChunkDeep: 5,
+      overlapRatio: 0,
+      maxChunks: 2
+    });
+    expect(chunks).toEqual([doc]);
+  }
+});
