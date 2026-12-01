@@ -24,7 +24,6 @@ import {
   type CollectionTagLabelType
 } from '@fastgpt/global/core/dataset/type';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import type { DatasetQaTrainingCounts } from '@fastgpt/dal/db/repos/datasetQaTraining/repo.type';
 import { countDatasetQaTrainingByCollection } from '@fastgpt/service/core/dataset/training/qaService';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import type { ApiRequestProps } from '@fastgpt/next/type';
@@ -518,13 +517,7 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
     collectionId: { $in: collectionIds.map((id) => new Types.ObjectId(id)) }
   };
 
-  const [dataAmount, dataTraining, qaAmount, collectionPermissionMap, tags]: [
-    { _id: string; count: number }[],
-    (DatasetDataTrainingStatusCounts & { _id: string })[],
-    DatasetQaTrainingCounts[],
-    Map<string, CollectionPermission> | undefined,
-    (CollectionTagLabelType[] | undefined)[]
-  ] = await Promise.all([
+  const [dataAmount, dataTraining, qaAmount, collectionPermissionMap, tags] = await Promise.all([
     MongoDatasetData.aggregate(
       [{ $match: trainingMatch }, { $group: { _id: '$collectionId', count: { $sum: 1 } } }],
       readFromSecondary

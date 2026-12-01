@@ -6,110 +6,71 @@ import { describe, expect, it } from 'vitest';
 import { findBlockedPrivateDalImportsInSource } from '../../privateBoundary.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
+const DAL_REPOS_ROOT = path.join(REPO_ROOT, 'packages/dal/db/repos');
+
+/** 动态发现 `packages/dal/db/repos/` 下所有仓储域目录（含未来嵌套子仓储），消除 100 行手工维护清单漂移。 */
+const discoverDalRepoDomains = (rootDir: string, prefix = ''): string[] => {
+  const domains: string[] = [];
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    if (
+      !entry.isDirectory() ||
+      entry.name === '_catalog' ||
+      entry.name === 'mongo' ||
+      entry.name === 'oceanbase'
+    ) {
+      continue;
+    }
+    const domain = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
+    const fullDir = path.join(rootDir, entry.name);
+    if (fs.existsSync(path.join(fullDir, 'repo.ts'))) {
+      domains.push(domain);
+    }
+    domains.push(...discoverDalRepoDomains(fullDir, domain));
+  }
+  return domains.sort();
+};
+
+const DISCOVERED_DAL_REPO_DOMAINS = discoverDalRepoDomains(DAL_REPOS_ROOT);
 
 const PUBLIC_DAL_REPO_SPECIFIERS = [
   '@fastgpt/dal/db/repos/registry',
-  '@fastgpt/dal/db/repos/appLogKeys/repo',
-  '@fastgpt/dal/db/repos/appLogKeys/repo.type',
-  '@fastgpt/dal/db/repos/appRecord/repo',
-  '@fastgpt/dal/db/repos/appRecord/repo.type',
-  '@fastgpt/dal/db/repos/appRegistration/repo',
-  '@fastgpt/dal/db/repos/appRegistration/repo.type',
-  '@fastgpt/dal/db/repos/countLimit/repo',
-  '@fastgpt/dal/db/repos/countLimit/repo.type',
-  '@fastgpt/dal/db/repos/dataset/repo',
-  '@fastgpt/dal/db/repos/dataset/repo.type',
-  '@fastgpt/dal/db/repos/datasetCollection/repo',
-  '@fastgpt/dal/db/repos/datasetCollection/repo.type',
-  '@fastgpt/dal/db/repos/datasetCollectionTag/repo',
-  '@fastgpt/dal/db/repos/datasetCollectionTag/repo.type',
-  '@fastgpt/dal/db/repos/datasetQaTraining/repo',
-  '@fastgpt/dal/db/repos/datasetQaTraining/repo.type',
-  '@fastgpt/dal/db/repos/user/repo',
-  '@fastgpt/dal/db/repos/user/repo.type',
-  '@fastgpt/dal/db/repos/teamMember/repo',
-  '@fastgpt/dal/db/repos/teamMember/repo.type',
-  '@fastgpt/dal/db/repos/memberGroup/repo',
-  '@fastgpt/dal/db/repos/memberGroup/repo.type',
-  '@fastgpt/dal/db/repos/org/repo',
-  '@fastgpt/dal/db/repos/org/repo.type',
-  '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo',
-  '@fastgpt/dal/db/repos/modelStatusProbeRecord/repo.type',
-  '@fastgpt/dal/db/repos/moderationRecord/repo',
-  '@fastgpt/dal/db/repos/moderationRecord/repo.type',
-  '@fastgpt/dal/db/repos/openApiTag/repo',
-  '@fastgpt/dal/db/repos/openApiTag/repo.type',
-  '@fastgpt/dal/db/repos/s3DownloadAlias/repo',
-  '@fastgpt/dal/db/repos/s3DownloadAlias/repo.type',
-  '@fastgpt/dal/db/repos/timerLock/repo',
-  '@fastgpt/dal/db/repos/timerLock/repo.type',
-  '@fastgpt/dal/db/repos/ttsBuffer/repo',
-  '@fastgpt/dal/db/repos/ttsBuffer/repo.type',
-  '@fastgpt/dal/db/repos/teamInstalledPlugin/repo',
-  '@fastgpt/dal/db/repos/teamInstalledPlugin/repo.type',
-  '@fastgpt/dal/db/repos/image/repo',
-  '@fastgpt/dal/db/repos/image/repo.type',
-  '@fastgpt/dal/db/repos/llmRequestRecord/repo',
-  '@fastgpt/dal/db/repos/llmRequestRecord/repo.type'
-] as const;
+  ...DISCOVERED_DAL_REPO_DOMAINS.flatMap((domain) => [
+    `@fastgpt/dal/db/repos/${domain}/repo`,
+    `@fastgpt/dal/db/repos/${domain}/repo.type`
+  ])
+];
 
 const PRIVATE_DAL_REPO_SPECIFIERS = [
-  '@fastgpt/dal/db/repos/appLogKeys/mongo/repo',
-  '@fastgpt/dal/db/repos/appLogKeys/mongo/schema',
-  '@fastgpt/dal/db/repos/appLogKeys/oceanbase/repo',
-  '@fastgpt/dal/db/repos/appRecord/mongo/repo',
-  '@fastgpt/dal/db/repos/appRecord/mongo/schema',
-  '@fastgpt/dal/db/repos/appRecord/oceanbase/repo',
-  '@fastgpt/dal/db/repos/appRegistration/mongo/repo',
+  '@fastgpt/dal/db/repos/_catalog/mongoCollectionNames',
   '@fastgpt/dal/db/repos/appRegistration/mongo/repo.ts',
-  '@fastgpt/dal/db/repos/appRegistration/mongo/schema',
   '@fastgpt/dal/db/repos/appRegistration/mongo',
-  '@fastgpt/dal/db/repos/appRegistration/oceanbase/repo',
   '@fastgpt/dal/db/repos/appRegistration/oceanbase/repo.ts',
-  '@fastgpt/dal/db/repos/appRegistration/oceanbase/table',
   '@fastgpt/dal/db/repos/appRegistration/oceanbase',
-  '@fastgpt/dal/db/repos/countLimit/mongo/repo',
-  '@fastgpt/dal/db/repos/countLimit/mongo/schema',
-  '@fastgpt/dal/db/repos/countLimit/oceanbase/repo',
-  '@fastgpt/dal/db/repos/dataset/mongo/repo',
-  '@fastgpt/dal/db/repos/dataset/mongo/schema',
-  '@fastgpt/dal/db/repos/datasetCollection/mongo/repo',
-  '@fastgpt/dal/db/repos/datasetCollectionTag/mongo/repo',
-  '@fastgpt/dal/db/repos/datasetCollectionTag/mongo/schema',
-  '@fastgpt/dal/db/repos/datasetCollectionTag/oceanbase/repo',
-  '@fastgpt/dal/db/repos/datasetQaTraining/mongo/repo',
-  '@fastgpt/dal/db/repos/datasetQaTraining/mongo/schema',
-  '@fastgpt/dal/db/repos/user/mongo/repo',
-  '@fastgpt/dal/db/repos/teamMember/mongo/repo',
-  '@fastgpt/dal/db/repos/memberGroup/mongo/repo',
-  '@fastgpt/dal/db/repos/org/mongo/repo',
-  '@fastgpt/dal/db/repos/modelStatusProbeRecord/mongo/repo',
-  '@fastgpt/dal/db/repos/modelStatusProbeRecord/mongo/schema',
-  '@fastgpt/dal/db/repos/modelStatusProbeRecord/oceanbase/repo',
-  '@fastgpt/dal/db/repos/moderationRecord/mongo/repo',
-  '@fastgpt/dal/db/repos/moderationRecord/mongo/schema',
-  '@fastgpt/dal/db/repos/moderationRecord/oceanbase/repo',
-  '@fastgpt/dal/db/repos/openApiTag/mongo/repo',
-  '@fastgpt/dal/db/repos/openApiTag/mongo/schema',
-  '@fastgpt/dal/db/repos/openApiTag/oceanbase/repo',
-  '@fastgpt/dal/db/repos/s3DownloadAlias/mongo/repo',
-  '@fastgpt/dal/db/repos/s3DownloadAlias/mongo/schema',
-  '@fastgpt/dal/db/repos/s3DownloadAlias/oceanbase/repo',
-  '@fastgpt/dal/db/repos/timerLock/mongo/repo',
-  '@fastgpt/dal/db/repos/timerLock/mongo/schema',
-  '@fastgpt/dal/db/repos/timerLock/oceanbase/repo',
-  '@fastgpt/dal/db/repos/ttsBuffer/mongo/repo',
-  '@fastgpt/dal/db/repos/ttsBuffer/mongo/schema',
-  '@fastgpt/dal/db/repos/ttsBuffer/oceanbase/repo',
-  '@fastgpt/dal/db/repos/teamInstalledPlugin/mongo/repo',
-  '@fastgpt/dal/db/repos/teamInstalledPlugin/mongo/schema',
-  '@fastgpt/dal/db/repos/teamInstalledPlugin/oceanbase/repo',
-  '@fastgpt/dal/db/repos/image/mongo/repo',
-  '@fastgpt/dal/db/repos/image/mongo/schema',
-  '@fastgpt/dal/db/repos/image/oceanbase/repo',
-  '@fastgpt/dal/db/repos/llmRequestRecord/mongo/repo',
-  '@fastgpt/dal/db/repos/llmRequestRecord/mongo/schema',
-  '@fastgpt/dal/db/repos/llmRequestRecord/oceanbase/repo'
+  ...DISCOVERED_DAL_REPO_DOMAINS.flatMap((domain) => {
+    const specs: string[] = [
+      `@fastgpt/dal/db/repos/${domain}/mongo/repo`,
+      `@fastgpt/dal/db/repos/${domain}/mongo/schema`,
+      `@fastgpt/dal/db/repos/${domain}/oceanbase/repo`
+    ];
+    if (fs.existsSync(path.join(DAL_REPOS_ROOT, domain, 'oceanbase/table.ts'))) {
+      specs.push(`@fastgpt/dal/db/repos/${domain}/oceanbase/table`);
+    }
+    return specs;
+  })
+];
+
+const PUBLIC_DAL_CORE_SPECIFIERS = [
+  '@fastgpt/dal/db/base',
+  '@fastgpt/dal/db/types',
+  '@fastgpt/dal/db/errors',
+  '@fastgpt/dal/db/runtime',
+  '@fastgpt/dal/db/parse',
+  '@fastgpt/dal/db/transaction',
+  '@fastgpt/dal/db/container',
+  '@fastgpt/dal/redis',
+  '@fastgpt/dal/redis/runtime',
+  '@fastgpt/dal/redis/bullmq',
+  '@fastgpt/dal/redis/caches/lease'
 ] as const;
 
 const PRIVATE_PRO_DAL_REPO_SPECIFIERS = [
@@ -139,6 +100,7 @@ const collectTsFiles = (rootDir: string): string[] => {
       if (
         entry.name === 'node_modules' ||
         entry.name === '.next' ||
+        entry.name === '.tsc-out' ||
         entry.name === 'dist' ||
         entry.name === 'coverage'
       ) {
@@ -182,15 +144,16 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
       exports: Record<string, string | null>;
     };
 
+    expect(DISCOVERED_DAL_REPO_DOMAINS.length).toBeGreaterThanOrEqual(20);
     expect(dalPkg.exports['./db/repos/*/repo']).toBeUndefined();
     expect(dalPkg.exports['./db/repos/*/repo.type']).toBeUndefined();
-    expect(dalPkg.exports['./db/repos/*/mongo/*']).toBeNull();
-    expect(dalPkg.exports['./db/repos/*/oceanbase/*']).toBeNull();
+    expect(dalPkg.exports['./db/repos/*/mongo/*']).toBeUndefined();
+    expect(dalPkg.exports['./db/repos/*/oceanbase/*']).toBeUndefined();
 
     for (const pkgPath of [dalPkgPath, servicePkgPath]) {
       const nodeRequire = createRequire(pkgPath);
 
-      for (const specifier of PUBLIC_DAL_REPO_SPECIFIERS) {
+      for (const specifier of [...PUBLIC_DAL_CORE_SPECIFIERS, ...PUBLIC_DAL_REPO_SPECIFIERS]) {
         const resolved = nodeRequire.resolve(specifier);
         expect(resolved.endsWith('.ts')).toBe(true);
       }
@@ -523,6 +486,21 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'parent repo importing child private mongo schema',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/app/repo.ts'),
         code: "import { x } from './version/mongo/schema';\nexport { x };\n"
+      },
+      {
+        name: 'service business file importing @fastgpt/dal/db/mongo/base',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/dataset/apiDataset/service.ts'),
+        code: "import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';\nexport { unwrapMongoSession };\n"
+      },
+      {
+        name: 'app API route importing @fastgpt/dal/db/oceanbase/base',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/pages/api/core/app/list.ts'),
+        code: "import { OceanBaseRepositoryBase } from '@fastgpt/dal/db/oceanbase/base';\nexport { OceanBaseRepositoryBase };\n"
+      },
+      {
+        name: 'service importing private DAL _catalog',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/dataset/training/errorQuery.ts'),
+        code: "import { DAL_MONGO_COLLECTION_NAMES } from '@fastgpt/dal/db/repos/_catalog/mongoCollectionNames';\nexport { DAL_MONGO_COLLECTION_NAMES };\n"
       }
     ];
 
@@ -560,6 +538,24 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
           'pro/admin/test/dal/db/repos/teamInvoiceTitle/repo.contract.test.ts'
         ),
         code: "import { x } from '../../../../../src/dal/db/repos/teamInvoiceTitle/mongo/schema';\nexport { x };\n"
+      },
+      {
+        name: 'DAL repo importing shared _catalog collection names',
+        filePath: path.join(
+          REPO_ROOT,
+          'packages/dal/db/repos/datasetTrainingError/mongo/schema.ts'
+        ),
+        code: "import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';\nexport { DAL_MONGO_COLLECTION_NAMES };\n"
+      },
+      {
+        name: 'service common/db infra importing @fastgpt/dal/db/mongo/runtime',
+        filePath: path.join(REPO_ROOT, 'packages/service/common/db/dalRuntime.ts'),
+        code: "import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';\nexport { createMongoRuntimeDeps };\n"
+      },
+      {
+        name: 'app migration importing @fastgpt/dal/db/mongo/indexSync',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/migration/mongoIndexCleanup.ts'),
+        code: "import { dropManagedMongoIndexIfExists } from '@fastgpt/dal/db/mongo/indexSync';\nexport { dropManagedMongoIndexIfExists };\n"
       }
     ];
 

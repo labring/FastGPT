@@ -74,7 +74,7 @@ describe('DAL BullMQ binding', () => {
         stalledInterval: 30000,
         maxStalledCount: 3,
         removeOnComplete: { count: 0 },
-        removeOnFail: { count: 0 }
+        removeOnFail: { count: 10000 }
       })
     );
 

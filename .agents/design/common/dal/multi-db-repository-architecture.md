@@ -17,7 +17,8 @@
 - **拒绝两条死胡同**：① 不自研通用 Mongo Query → SQL 翻译器；② 不按 JSON 嵌套层数机械拆表，仅遵循**四信号拆表法则**（需进 `WHERE/ORDER BY` 反查、高频局部更新/CAS、数组无上限增长、跨行 `SUM/COUNT` 之一才拆关系列或子表，其余直接存 OceanBase 原生 `JSON`）。
 - **物理包硬隔离（与 Redis DAL 对称）**：
   - `@fastgpt/global`（browser-safe）：仅放 24 位 Hex `EntityId`、业务枚举与 OpenAPI DTO，不放物理表/集合名；
-  - `@fastgpt/dal`（纯服务端）：收口持久化基础设施与领域仓储 `packages/dal/db/repos/<domain>/`（Pro 10 表落 `pro/admin/src/dal/db/repos/`），`packages/dal/package.json` 仅暴露 `repo` 与 `repo.type`，显式把 `mongo/*` 与 `oceanbase/*` 设为 `null` 并辅以 Vitest 插件阻断；
+  - `@fastgpt/dal`（纯服务端，零 `@fastgpt-sdk/otel` 反向依赖）：收口持久化基础设施与领域仓储 `packages/dal/db/repos/<domain>/`（Pro 10 表落 `pro/admin/src/dal/db/repos/`），`packages/dal/package.json` 仅显式暴露目标域 `repo` 与 `repo.type`，并由 `privateBoundary.mjs`（Vitest + ESLint + AST 门禁）阻断 `mongo/*`、`oceanbase/*`、`_catalog/*` 以及业务层直连 `@fastgpt/dal/db/{mongo,oceanbase}/*`；
+  - **过渡期窄视图冻结与 CQRS 只读视图**：严禁新增面向未迁移旧集合的部分窄视图仓储（现有 6 个过渡窄视图由 `schema-drift-guard.test.ts` 冻结并随完整迁移单调收缩）；跨集合只读查询（如 `datasetTrainingError`）须独立落目录且不持有写契约与物理索引；
   - `@fastgpt/service`：领域编排封装为 `XxxService` 类 + 构造函数对象注入（默认 `injectRepo(Token)`），单测零 DB 隔离运行。
 
 ```text

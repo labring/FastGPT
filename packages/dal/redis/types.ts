@@ -31,9 +31,9 @@ export type RedisRuntimeMetrics = {
   shutdownCompleted?: (result: RedisRuntimeShutdownMetric) => void;
 };
 
-export type RedisCacheLoggerLevel = 'warn' | 'error';
+export type RedisCacheLoggerLevel = 'info' | 'warn' | 'error';
 
-export type RedisCacheLogger<Level extends RedisCacheLoggerLevel = RedisCacheLoggerLevel> = Pick<
+export type RedisCacheLogger<Level extends RedisCacheLoggerLevel = 'warn' | 'error'> = Pick<
   RedisRuntimeLogger,
   Level
 >;

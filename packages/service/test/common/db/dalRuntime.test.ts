@@ -393,4 +393,45 @@ server.listen(0, '127.0.0.1', () => {
       result.stdout.indexOf('EVENT:db_close_start')
     );
   }, 15_000);
+
+  it('bounds host drain wait with hostDrainTimeoutMs to prevent deadlocks when host listeners do not call process.exit', async () => {
+    const { registerDalRuntimeShutdown } = await loadDalRuntime();
+    const { processRef, emit } = createProcessMock();
+    const closeSpy = vi.fn(async () => undefined);
+    const nonExitingHostListener = vi.fn();
+
+    const logger = { info: vi.fn(), error: vi.fn() };
+    processRef.on('SIGTERM', nonExitingHostListener);
+    registerDalRuntimeShutdown({
+      processRef,
+      logger,
+      closeResources: [closeSpy],
+      signals: ['SIGTERM'],
+      hostDrainTimeoutMs: 40,
+      closeTimeoutMs: 200
+    });
+
+    emit('SIGTERM');
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    expect(nonExitingHostListener).toHaveBeenCalledWith('SIGTERM');
+    expect(logger.error).toHaveBeenCalledWith(
+      'Timed out waiting for host shutdown listeners to request process exit',
+      expect.objectContaining({ signal: 'SIGTERM', hostDrainTimeoutMs: 40 })
+    );
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(processRef.exit).toHaveBeenCalledWith(0);
+  });
+
+  it('keeps pure OceanBase mode without fallbackMongo when MONGODB_URI is not explicitly set', async () => {
+    vi.stubEnv('DB_DIALECT', 'oceanbase');
+    vi.stubEnv('OCEANBASE_DB_URI', 'mysql://root@127.0.0.1:2881/fastgpt');
+    vi.stubEnv('MONGODB_URI', '');
+
+    const { configureDalRuntime, getConfiguredDbRuntime } = await loadDalRuntime();
+    const runtime = configureDalRuntime();
+    expect(runtime.dialect).toBe('oceanbase');
+    expect(getConfiguredDbRuntime('oceanbase')).toBe(runtime);
+    expect(getConfiguredDbRuntime('mongo')).toBeUndefined();
+  });
 });

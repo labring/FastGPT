@@ -1,3 +1,5 @@
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
+import { onDbSessionDispose } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { getLogger, LogCategories } from '../logger';
 import type { ClientSession } from './index';
@@ -26,13 +28,24 @@ export const registerManagedMongoSession = (session: ClientSession): void => {
  * 将经 `bridgeDbSessionToClientSession` 解包出的 `ClientSession` 关联回外层 `runInTransaction`
  * 持有的 `DbSession`，使存量调用 `afterMongoCommit(session, cb)` 时统一汇入 `tx.afterCommit`。
  *
+ * 同步注册 `onDbSessionDispose`：当外层 `runInTransaction` 因驱动内部瞬态重试或事务结束销毁该 `DbSession`
+ * 时，立即摘除映射，防止后续重试误将 `afterCommit` 写入已废弃会话导致静默丢失。
+ *
  * 已由 `mongoSessionRun` 托管的会话忽略绑定，避免双向桥接往返形成递归。
  */
 export const registerBridgedMongoSession = (session: ClientSession, tx: DbSession): void => {
   if (managedMongoSessions.has(session)) {
     return;
   }
+  if (bridgedMongoSessions.get(session) === tx) {
+    return;
+  }
   bridgedMongoSessions.set(session, tx);
+  onDbSessionDispose(tx, () => {
+    if (bridgedMongoSessions.get(session) === tx) {
+      bridgedMongoSessions.delete(session);
+    }
+  });
 };
 
 /** 获取与反向桥接解包出的 `ClientSession` 关联的外层真实 `DbSession`。 */
@@ -87,6 +100,13 @@ export const afterMongoCommit = async (
   if (bridgedTx !== undefined) {
     bridgedTx.afterCommit(callback);
     return;
+  }
+
+  // 非托管但正处于活跃 Mongo 事务中的裸 ClientSession 绝不能在提交前提前执行副作用，必须 fail-closed。
+  if (typeof session.inTransaction === 'function' && session.inTransaction()) {
+    throw new DbConfigurationError(
+      'Cannot register afterMongoCommit on an unmanaged active ClientSession; use mongoSessionRun or runInTransaction'
+    );
   }
 
   await runSafeCallback(callback);

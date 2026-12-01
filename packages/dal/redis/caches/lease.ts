@@ -1,11 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { getLogger } from '@fastgpt-sdk/otel/logger';
 import { asRedisLogicalKey, redisCacheAdapter, type RedisCacheAdapter } from '../adapter';
-import { RedisInvalidArgumentError, RedisInvalidResponseError } from '../runtime/errors';
+import { getConfiguredRedisRuntime } from '../runtime/connection';
+import {
+  RedisError,
+  RedisInvalidArgumentError,
+  RedisInvalidResponseError
+} from '../runtime/errors';
 import { parsePositiveInteger } from '../runtime/validation';
+import type { RedisCacheLogger } from '../types';
 
-const leaseLogger = getLogger(['redis', 'lease']);
-const concurrencyLogger = getLogger(['redis', 'lease', 'concurrency']);
+type LeaseLogger = RedisCacheLogger<'info' | 'warn'>;
+const silentLeaseLogger: LeaseLogger = {
+  info: () => undefined,
+  warn: () => undefined
+};
 
 const LEASE_KEY_PREFIX = 'lock:';
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -54,34 +62,40 @@ return redis.call("ZCARD", KEYS[1])
 
 type LeaseOperations = Pick<RedisCacheAdapter, 'acquireLease' | 'renewLease' | 'releaseLease'>;
 
-export class RedisLeaseUnavailableError extends Error {
+export class RedisLeaseUnavailableError extends RedisError {
   constructor({ key, label }: { key: string; label: string }) {
-    super(`Redis lease is already held for ${label}: ${key}`);
-    this.name = 'RedisLeaseUnavailableError';
+    super({
+      message: `Redis lease is already held for ${label}: ${key}`,
+      code: 'REDIS_LEASE_UNAVAILABLE'
+    });
   }
 }
 
-export class RedisLeaseLostError extends Error {
+export class RedisLeaseLostError extends RedisError {
   constructor({ key, label }: { key: string; label: string }) {
-    super(`Redis lease was lost while running ${label}: ${key}`);
-    this.name = 'RedisLeaseLostError';
+    super({
+      message: `Redis lease was lost while running ${label}: ${key}`,
+      code: 'REDIS_LEASE_LOST'
+    });
   }
 }
 
-export class RedisLeaseAcquireError extends Error {
-  cause: unknown;
-
+export class RedisLeaseAcquireError extends RedisError {
   constructor({ key, label, cause }: { key: string; label: string; cause: unknown }) {
-    super(`Failed to acquire Redis lease for ${label}: ${key}`);
-    this.name = 'RedisLeaseAcquireError';
-    this.cause = cause;
+    super({
+      message: `Failed to acquire Redis lease for ${label}: ${key}`,
+      code: 'REDIS_LEASE_ACQUIRE_FAILED',
+      cause
+    });
   }
 }
 
-export class RedisLeaseWaitTimeoutError extends Error {
+export class RedisLeaseWaitTimeoutError extends RedisError {
   constructor({ key, label }: { key: string; label: string }) {
-    super(`Timed out waiting for Redis concurrency lease for ${label}: ${key}`);
-    this.name = 'RedisLeaseWaitTimeoutError';
+    super({
+      message: `Timed out waiting for Redis concurrency lease for ${label}: ${key}`,
+      code: 'REDIS_LEASE_WAIT_TIMEOUT'
+    });
   }
 }
 
@@ -93,6 +107,10 @@ export const isRedisLeaseError = (error: unknown) =>
 
 export type LeaseCacheOptions = {
   redis?: RedisCacheAdapter;
+  /** 可选租约日志端口；缺省惰性复用当前已配置 `RedisRuntime` 的 logger，保持 DAL 零 OTel 直接依赖。 */
+  logger?: LeaseLogger;
+  /** 可选并发排队日志端口；缺省复用 `logger` 或当前 `RedisRuntime` logger。 */
+  concurrencyLogger?: LeaseLogger;
 };
 
 export type RedisLeaseContext = {
@@ -128,9 +146,26 @@ export type WithConcurrencyOptions<T> = WithLeaseOptions<T> & {
  */
 export class LeaseCache {
   private readonly redis: RedisCacheAdapter;
+  private readonly logger?: LeaseLogger;
+  private readonly concurrencyLogger?: LeaseLogger;
 
-  constructor({ redis = redisCacheAdapter }: LeaseCacheOptions = {}) {
+  constructor({ redis = redisCacheAdapter, logger, concurrencyLogger }: LeaseCacheOptions = {}) {
     this.redis = redis;
+    this.logger = logger;
+    this.concurrencyLogger = concurrencyLogger;
+  }
+
+  private getLeaseLogger(): LeaseLogger {
+    return this.logger ?? getConfiguredRedisRuntime()?.getLogger() ?? silentLeaseLogger;
+  }
+
+  private getConcurrencyLogger(): LeaseLogger {
+    return (
+      this.concurrencyLogger ??
+      this.logger ??
+      getConfiguredRedisRuntime()?.getLogger() ??
+      silentLeaseLogger
+    );
   }
 
   private getLeaseKey = (key: string) => {
@@ -338,7 +373,11 @@ export class LeaseCache {
             Number.isSafeInteger(queuedCount) &&
             queuedCount > 0
           ) {
-            concurrencyLogger.info('Redis concurrency lease queued', { key, label, queuedCount });
+            this.getConcurrencyLogger().info('Redis concurrency lease queued', {
+              key,
+              label,
+              queuedCount
+            });
           }
         }
         assertWaiting();
@@ -455,12 +494,12 @@ export class LeaseCache {
         }
 
         markLeaseLost();
-        leaseLogger.warn('Redis lease renew failed because token no longer matches', {
+        this.getLeaseLogger().warn('Redis lease renew failed because token no longer matches', {
           key: leaseKey,
           label
         });
       } catch (error) {
-        leaseLogger.warn('Redis lease renew failed', { key: leaseKey, label, error });
+        this.getLeaseLogger().warn('Redis lease renew failed', { key: leaseKey, label, error });
         if (Date.now() >= leaseExpiresAt) {
           markLeaseLost();
         }
@@ -486,7 +525,7 @@ export class LeaseCache {
         void renew()
           .finally(() => scheduleRenewal())
           .catch((error) => {
-            leaseLogger.warn('Redis lease renewal scheduler failed', {
+            this.getLeaseLogger().warn('Redis lease renewal scheduler failed', {
               key: leaseKey,
               label,
               error
@@ -505,7 +544,7 @@ export class LeaseCache {
         ttlMs: parsedTtlMs
       });
     } catch (error) {
-      leaseLogger.warn('Redis lease acquire failed', { key: leaseKey, label, error });
+      this.getLeaseLogger().warn('Redis lease acquire failed', { key: leaseKey, label, error });
       throw new RedisLeaseAcquireError({ key: leaseKey, label, cause: error });
     }
 
@@ -533,7 +572,7 @@ export class LeaseCache {
       try {
         await operations.releaseLease({ key: leaseKey, token });
       } catch (error) {
-        leaseLogger.warn('Redis lease release failed', { key: leaseKey, label, error });
+        this.getLeaseLogger().warn('Redis lease release failed', { key: leaseKey, label, error });
       }
     }
   }

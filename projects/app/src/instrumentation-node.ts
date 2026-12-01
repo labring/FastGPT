@@ -15,6 +15,7 @@ export async function registerNodeInstrumentation() {
     const [
       { connectMongo },
       { configureDalRuntime, registerDalRuntimeShutdown },
+      { getConfiguredDbRuntime },
       { connectionMongo, connectionLogMongo, hasSeparateMongoLogUri, MONGO_URL, MONGO_LOG_URL },
       { systemStartCb },
       { initGlobalVariables, getInitConfig, initSystemPluginTags, initAppTemplateTypes },
@@ -44,6 +45,7 @@ export async function registerNodeInstrumentation() {
     ] = await Promise.all([
       import('@fastgpt/service/common/mongo/init'),
       import('@fastgpt/service/common/db/dalRuntime'),
+      import('@fastgpt/dal/db/runtime'),
       import('@fastgpt/service/common/mongo/index'),
       import('@fastgpt/service/common/system/tools'),
       import('@/service/common/system'),
@@ -95,6 +97,17 @@ export async function registerNodeInstrumentation() {
       logger
     });
 
+    // 先同步装配 DB Runtime 拓扑，再按实际是否启用 Mongo（主方言或 OceanBase 混合伴生）决定是否建立 Mongo 连接，
+    // 防止纯 OceanBase 部署无条件进入 connectMongo 无限重试导致进程永不就绪。
+    await runInitializationStep({
+      step: 'configure-db-runtime',
+      stage: InitialErrorEnum.MONGO_ERROR,
+      action: () => configureDalRuntime(),
+      logger,
+      getErrText
+    });
+    const activeMongoRuntime = getConfiguredDbRuntime('mongo');
+
     // 初始化 REDIS/DB/S3
     await Promise.all([
       runInitializationStep({
@@ -114,43 +127,40 @@ export async function registerNodeInstrumentation() {
         logger,
         getErrText
       }),
-      runInitializationStep({
-        step: 'configure-db-runtime',
-        stage: InitialErrorEnum.MONGO_ERROR,
-        action: () => configureDalRuntime(),
-        logger,
-        getErrText
-      }),
-      runInitializationStep({
-        step: 'connect-main-mongo',
-        stage: InitialErrorEnum.MONGO_ERROR,
-        action: () =>
-          connectMongo({
-            db: connectionMongo,
-            url: MONGO_URL
-          }),
-        logger,
-        getErrText,
-        meta: {
-          mongoUrl: MONGO_URL
-        }
-      }),
-      ...(hasSeparateMongoLogUri && connectionLogMongo !== connectionMongo
+      ...(activeMongoRuntime !== undefined
         ? [
             runInitializationStep({
-              step: 'connect-log-mongo',
+              step: 'connect-main-mongo',
               stage: InitialErrorEnum.MONGO_ERROR,
               action: () =>
                 connectMongo({
-                  db: connectionLogMongo,
-                  url: MONGO_LOG_URL
+                  db: connectionMongo,
+                  url: MONGO_URL
                 }),
               logger,
               getErrText,
               meta: {
-                mongoLogUrl: MONGO_LOG_URL
+                mongoUrl: MONGO_URL
               }
-            })
+            }),
+            ...(hasSeparateMongoLogUri && connectionLogMongo !== connectionMongo
+              ? [
+                  runInitializationStep({
+                    step: 'connect-log-mongo',
+                    stage: InitialErrorEnum.MONGO_ERROR,
+                    action: () =>
+                      connectMongo({
+                        db: connectionLogMongo,
+                        url: MONGO_LOG_URL
+                      }),
+                    logger,
+                    getErrText,
+                    meta: {
+                      mongoLogUrl: MONGO_LOG_URL
+                    }
+                  })
+                ]
+              : [])
           ]
         : []),
       runInitializationStep({

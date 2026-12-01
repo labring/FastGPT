@@ -1,4 +1,9 @@
-import { DbConfigurationError, DbTransactionConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbTransactionConflictError,
+  DbTransactionOutcomeUnknownError,
+  isDbTransactionOutcomeUnknownError
+} from '@fastgpt/dal/db/errors';
 import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type { DbDatasource, DbSession } from '@fastgpt/dal/db/types';
@@ -130,6 +135,16 @@ export const mongoSessionRun = async <T = unknown>(
       return result;
     } catch (error) {
       clearPendingMongoAfterCommit(session);
+      if (isDbTransactionOutcomeUnknownError(error)) {
+        const outcomeError =
+          error instanceof DbTransactionOutcomeUnknownError
+            ? error
+            : new DbTransactionOutcomeUnknownError(error);
+        logger.error('MongoDB transaction outcome is unknown; refusing to retry', {
+          error: outcomeError
+        });
+        throw outcomeError;
+      }
       if (error instanceof DbTransactionConflictError && conflictRetries < maxConflictRetries) {
         conflictRetries += 1;
         logger.warn('MongoDB transaction conflict, retrying transaction', {

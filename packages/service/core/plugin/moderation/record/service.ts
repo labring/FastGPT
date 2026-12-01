@@ -1,4 +1,5 @@
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { ModerationRecordRepoToken } from '@fastgpt/dal/db/repos/moderationRecord/repo';
 import type {
   CreateModerationRecordWriteInput,
@@ -33,7 +34,7 @@ export class ModerationRecordService {
   constructor(deps: ModerationRecordServiceDeps = {}) {
     this.moderationRecordRepo = deps.moderationRecordRepo ?? injectRepo(ModerationRecordRepoToken);
     this.now = deps.now ?? (() => new Date());
-    this.logger = deps.logger ?? getLogger(LogCategories.INFRA.MONGO);
+    this.logger = deps.logger ?? getLogger(LogCategories.MODULE.PLUGIN);
   }
 
   /** 插入单条内容审查审计记录（默认使用当前时钟作为 `createTime`）。 */
@@ -56,7 +57,9 @@ export class ModerationRecordService {
   /**
    * 异步静默记录审查事件。
    *
-   * 捕获全部持久化异常并通过结构化日志告警，绝不向业务主链路抛出错误。
+   * - 非事务场景下捕获普通持久化异常并通过结构化日志告警，不阻塞业务主链路；
+   * - 若命中 `DbTransactionOutcomeUnknownError` 或调用方传入了活跃事务 `tx`（写失败可能导致服务端事务中止），
+   *   记录日志后必须向上抛出，绝不吞掉提交结果未知异常或破坏外层事务一致性。
    */
   async recordEventSilently({
     data,
@@ -74,6 +77,9 @@ export class ModerationRecordService {
         targetField: data.targetField,
         pluginId: data.pluginId
       });
+      if (isDbTransactionOutcomeUnknownError(error) || tx !== undefined) {
+        throw error;
+      }
     }
   }
 

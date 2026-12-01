@@ -258,6 +258,7 @@ export const runLegacyDeprecatedMongoIndexCleanup = async ({
       indexName: entry.indexName,
       expectedKey: entry.key,
       expectedOptions: entry.options,
+      requiredIndexes: entry.requiredIndexes,
       apply
     });
     results.push(result);

@@ -1,5 +1,6 @@
 import type { RedisOptions } from 'ioredis';
 import { z } from 'zod';
+import { RedisError } from './errors';
 
 export type RedisEndpoint = {
   transport: 'tcp' | 'unix';
@@ -17,10 +18,9 @@ export type RedisConnectionConfig = {
   endpoint: RedisEndpoint;
 };
 
-export class RedisConfigurationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'RedisConfigurationError';
+export class RedisConfigurationError extends RedisError {
+  constructor(message: string, cause?: unknown) {
+    super({ message, code: 'REDIS_CONFIGURATION_ERROR', cause });
   }
 }
 

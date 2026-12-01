@@ -1,4 +1,3 @@
-import { unwrapMongoSession } from '@fastgpt/dal/db/mongo/base';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import {
   Types,
@@ -8,7 +7,10 @@ import {
   type MongoDeleteResult,
   type MongoFindCursor
 } from '../../../common/mongo';
-import { MongoTransactionConflictError } from '../../../common/mongo/sessionRun';
+import {
+  bridgeDbSessionToClientSession,
+  MongoTransactionConflictError
+} from '../../../common/mongo/sessionRun';
 import {
   CommonRolePerMap,
   OwnerPermissionVal,
@@ -187,7 +189,7 @@ export const resourcePermissionRepo = {
       .filter((filter) => Object.keys(filter).length === 1);
     if (collaboratorFilters.length === 0) return Promise.resolve([]);
 
-    const mongoSession = session ?? unwrapMongoSession(tx);
+    const mongoSession = session ?? bridgeDbSessionToClientSession(tx, 'main');
 
     return MongoResourcePermission.find(
       {
@@ -632,7 +634,7 @@ export const resourcePermissionRepo = {
   }): Promise<void> => {
     if (resourceIds.length === 0) return;
 
-    const mongoSession = unwrapMongoSession(tx);
+    const mongoSession = bridgeDbSessionToClientSession(tx, 'main');
     await MongoResourcePermission.deleteMany(
       {
         resourceType,
@@ -762,7 +764,7 @@ export const resourcePermissionRepo = {
   }) => {
     if (resources.length === 0) return;
 
-    const mongoSession = session ?? unwrapMongoSession(tx);
+    const mongoSession = session ?? bridgeDbSessionToClientSession(tx, 'main');
     const snapshots = new Map(
       resources.map((resource) => [String(resource.resourceId), resource.collaborators])
     );
@@ -800,7 +802,7 @@ export const resourcePermissionRepo = {
   }) => {
     if (patches.length === 0) return;
 
-    const mongoSession = session ?? unwrapMongoSession(tx);
+    const mongoSession = session ?? bridgeDbSessionToClientSession(tx, 'main');
     const patchesByKey = new Map<string, ResourcePermissionPatch>();
     for (const patch of patches) {
       const collaborator = pickCollaboratorIdFields(patch.collaborator);
