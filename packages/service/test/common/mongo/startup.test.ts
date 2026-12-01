@@ -310,15 +310,26 @@ describe('Mongo shared vs separate pool topology and DAL startup DDL index sync'
 
       await vi.waitFor(
         async () => {
-          const indexes = await mongoMod1.connectionMongo.connection
+          const mainIndexes = await mongoMod1.connectionMongo.connection
             .db!.collection('app_registrations')
             .indexes();
-          expect(indexes.map((idx) => idx.name)).toContain('teamId_1');
+          expect(mainIndexes.map((idx) => idx.name)).toContain('teamId_1');
+
+          const logIndexes = await mongoMod1.connectionLogMongo.connection
+            .db!.collection('llm_request_records')
+            .indexes();
+          expect(logIndexes.map((idx) => idx.name)).toEqual(
+            expect.arrayContaining(['teamId_1_requestId_1', 'fg_llm_req_expired_time'])
+          );
         },
         { timeout: 10_000 }
       );
 
       await new Promise((resolve) => setTimeout(resolve, 200));
+      const mainLogCollections = await mongoMod1.connectionMongo.connection
+        .db!.listCollections({ name: 'llm_request_records' })
+        .toArray();
+      expect(mainLogCollections).toEqual([]);
       const logCollections = await mongoMod1.connectionLogMongo.connection
         .db!.listCollections({ name: 'app_registrations' })
         .toArray();
@@ -364,10 +375,17 @@ describe('Mongo shared vs separate pool topology and DAL startup DDL index sync'
       await initMod2.connectMongo({ db: mongoMod2.connectionMongo, url: sharedMainUri });
       await vi.waitFor(
         async () => {
-          const indexes = await mongoMod2.connectionMongo.connection
+          const mainIndexes = await mongoMod2.connectionMongo.connection
             .db!.collection('app_registrations')
             .indexes();
-          expect(indexes.map((idx) => idx.name)).toContain('teamId_1');
+          expect(mainIndexes.map((idx) => idx.name)).toContain('teamId_1');
+
+          const logIndexes = await mongoMod2.connectionMongo.connection
+            .db!.collection('llm_request_records')
+            .indexes();
+          expect(logIndexes.map((idx) => idx.name)).toEqual(
+            expect.arrayContaining(['teamId_1_requestId_1', 'fg_llm_req_expired_time'])
+          );
         },
         { timeout: 10_000 }
       );

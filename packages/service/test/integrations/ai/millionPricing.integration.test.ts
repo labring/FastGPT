@@ -7,7 +7,6 @@ import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import { formatDbModelToRuntimeModel } from '@fastgpt/service/core/ai/model/runtime';
 import { createLLMResponse } from '@fastgpt/service/core/ai/llm/request/createLLMResponse';
 import { getAIApi } from '@fastgpt/service/core/ai/config';
-import { MongoLLMRequestRecord } from '@fastgpt/service/core/ai/record/schema';
 import * as recordController from '@fastgpt/service/core/ai/record/controller';
 import { runAgentLoop } from '@fastgpt/service/core/ai/llm/agentLoop/provider/fastAgent/loop/base';
 import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
@@ -118,13 +117,15 @@ describe('million-unit pricing with real HTTP/SSE and MongoDB', () => {
       expect(result.usage).toEqual({
         inputTokens: 10000,
         outputTokens: 2000,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
         usedUserOpenAIKey: false
       });
       expect(
         formatModelChars2Points({ model: storedModel, ...result.usage }).totalPoints
       ).toBeCloseTo(28);
       await Promise.all(writes.mock.results.map(({ value }) => value));
-      const record = await MongoLLMRequestRecord.findOne({ requestId: result.requestId }).lean();
+      const record = await recordController.getLLMRequestRecord(result.requestId, teamId);
       expect(record?.response.usage).toMatchObject({ inputTokens: 10000, outputTokens: 2000 });
       expect(ModelPricingSchema.parse(stored?.pricing).tiers?.[0]).toMatchObject({
         inputPrice: 2000,

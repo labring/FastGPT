@@ -37,7 +37,6 @@ vi.mock('@fastgpt/service/common/string/tiktoken/index', () => ({
 import { getAIApi } from '@fastgpt/service/core/ai/config';
 import { createLLMResponse } from '@fastgpt/service/core/ai/llm/request/createLLMResponse';
 import { runAgentLoop } from '@fastgpt/service/core/ai/llm/agentLoop/provider/fastAgent/loop/base';
-import { MongoLLMRequestRecord } from '@fastgpt/service/core/ai/record/schema';
 import * as recordController from '@fastgpt/service/core/ai/record/controller';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
@@ -354,12 +353,11 @@ afterEach(async () => {
 });
 
 /** 等待真实写入后回读 Mongo，校验实际记录内容而非仅校验 save 的调用参数。 */
-const readRecord = async (requestId?: string) => {
+const readRecord = async (requestId?: string): Promise<LLMRequestRecordSchemaType> => {
   await waitForRecordWrites();
-  const record: LLMRequestRecordSchemaType | null = await MongoLLMRequestRecord.findOne({
-    teamId,
-    ...(requestId && { requestId })
-  }).lean();
+  const targetRequestId = requestId ?? saveRecord.mock.lastCall?.[0]?.requestId;
+  expect(targetRequestId).toBeTruthy();
+  const record = await recordController.getLLMRequestRecord(targetRequestId!, teamId);
   expect(record).not.toBeNull();
   return record!;
 };

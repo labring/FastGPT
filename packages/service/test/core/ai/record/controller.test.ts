@@ -1,15 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { connectionLogMongo } from '@fastgpt/service/common/mongo';
+import * as systemInstanceConfigRuntime from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import {
   getLLMRequestRecord,
   getLLMRequestRecords,
   sanitizeLLMRequestRecordPayload,
   saveLLMRequestRecord
 } from '@fastgpt/service/core/ai/record/controller';
-import {
-  LLMRequestRecordExpiredTimeIndexName,
-  MongoLLMRequestRecord
-} from '@fastgpt/service/core/ai/record/schema';
+
+const LLM_REQUEST_RECORD_COLLECTION = 'llm_request_records';
+const LLM_REQUEST_RECORD_EXPIRED_TIME_INDEX_NAME = 'fg_llm_req_expired_time';
 
 const originalSnapshot = global.systemInstanceConfig;
 const setRetentionHours = (hours: number) => {
@@ -20,12 +22,16 @@ const setRetentionHours = (hours: number) => {
 
 const createBase64 = (length = 320) => 'a'.repeat(length);
 
+const getRawRecordCollection = () =>
+  connectionLogMongo.connection.db!.collection(LLM_REQUEST_RECORD_COLLECTION);
+
 beforeEach(async () => {
   setRetentionHours(6);
-  await MongoLLMRequestRecord.deleteMany({});
+  await connectionLogMongo.connection.db?.collection(LLM_REQUEST_RECORD_COLLECTION).deleteMany({});
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   global.systemInstanceConfig = originalSnapshot;
 });
 
@@ -309,14 +315,6 @@ describe('LLM request record team isolation', () => {
   });
 
   it('writes expiredTime without createdAt from retentionHours, clamps legacy out-of-range values, and declares a fixed TTL index', async () => {
-    const ttlIndex = MongoLLMRequestRecord.schema
-      .indexes()
-      .find(([key]) => Object.keys(key).length === 1 && key.expiredTime === 1);
-    expect(ttlIndex?.[1]).toMatchObject({
-      name: LLMRequestRecordExpiredTimeIndexName,
-      expireAfterSeconds: 0
-    });
-
     const t1Before = Date.now();
     setRetentionHours(12);
     await saveLLMRequestRecord({
@@ -326,6 +324,17 @@ describe('LLM request record team isolation', () => {
       response: { ok: true }
     });
     const t1After = Date.now();
+
+    const rawCollection = getRawRecordCollection();
+    const liveIndexes = await rawCollection.indexes();
+    const ttlIndex = liveIndexes.find(
+      (idx) =>
+        idx.key !== undefined && Object.keys(idx.key).length === 1 && idx.key.expiredTime === 1
+    );
+    expect(ttlIndex).toMatchObject({
+      name: LLM_REQUEST_RECORD_EXPIRED_TIME_INDEX_NAME,
+      expireAfterSeconds: 0
+    });
 
     // 调大保留时长只影响后续新落库记录，不修改已入库记录的 expiredTime。
     setRetentionHours(48);
@@ -359,18 +368,20 @@ describe('LLM request record team isolation', () => {
     });
     const tOverAfter = Date.now();
 
-    const first = await MongoLLMRequestRecord.collection.findOne({ requestId: 'req_12h' });
-    const second = await MongoLLMRequestRecord.collection.findOne({ requestId: 'req_48h' });
-    const legacyZero = await MongoLLMRequestRecord.collection.findOne({
+    const first = await rawCollection.findOne({ requestId: 'req_12h' });
+    const second = await rawCollection.findOne({ requestId: 'req_48h' });
+    const legacyZero = await rawCollection.findOne({
       requestId: 'req_legacy_zero'
     });
-    const legacyOver = await MongoLLMRequestRecord.collection.findOne({
+    const legacyOver = await rawCollection.findOne({
       requestId: 'req_legacy_over'
     });
 
     // 新记录不写入 createdAt，确保旧版 createdAt_1 TTL 索引不会提前删除新记录。
     expect(first?.createdAt).toBeUndefined();
     expect(second?.createdAt).toBeUndefined();
+    expect(Object.hasOwn(first!, 'createdAt')).toBe(false);
+    expect(Object.hasOwn(second!, 'createdAt')).toBe(false);
     expect(first?.expiredTime).toBeInstanceOf(Date);
     expect(second?.expiredTime).toBeInstanceOf(Date);
     expect(first!.expiredTime.getTime()).toBeGreaterThanOrEqual(t1Before + 12 * 3600_000);
@@ -381,5 +392,54 @@ describe('LLM request record team isolation', () => {
     expect(legacyZero!.expiredTime.getTime()).toBeLessThanOrEqual(tZeroAfter + 1 * 3600_000);
     expect(legacyOver!.expiredTime.getTime()).toBeGreaterThanOrEqual(tOverBefore + 1000 * 3600_000);
     expect(legacyOver!.expiredTime.getTime()).toBeLessThanOrEqual(tOverAfter + 1000 * 3600_000);
+  });
+
+  it('degrades silently without rejecting when preparation throws during sanitization or config lookup', async () => {
+    const logError = vi
+      .spyOn(getLogger(LogCategories.MODULE.AI), 'error')
+      .mockImplementation(() => {});
+    const rawCollection = getRawRecordCollection();
+
+    // 1. 循环引用错误对象在快照清洗阶段抛错：必须静默降级并记录错误日志
+    const circularError: Error & { self?: unknown } = new Error('stream callback error');
+    circularError.self = circularError;
+
+    await expect(
+      saveLLMRequestRecord({
+        teamId: '507f1f77bcf86cd799439011',
+        requestId: 'req_circular_prepare_err',
+        body: {},
+        response: { error: circularError }
+      })
+    ).resolves.toBeUndefined();
+
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledWith('Failed to save LLM request record', {
+      requestId: 'req_circular_prepare_err',
+      error: expect.any(Error)
+    });
+    expect(await rawCollection.findOne({ requestId: 'req_circular_prepare_err' })).toBeNull();
+
+    // 2. 运行时保留时长读取异常：同样在统一错误边界内静默降级并记录日志
+    logError.mockClear();
+    vi.spyOn(systemInstanceConfigRuntime, 'getSystemInstanceConfig').mockImplementationOnce(() => {
+      throw new Error('config read failed');
+    });
+
+    await expect(
+      saveLLMRequestRecord({
+        teamId: '507f1f77bcf86cd799439011',
+        requestId: 'req_config_prepare_err',
+        body: { prompt: 'hello' },
+        response: { ok: true }
+      })
+    ).resolves.toBeUndefined();
+
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledWith('Failed to save LLM request record', {
+      requestId: 'req_config_prepare_err',
+      error: expect.objectContaining({ message: 'config read failed' })
+    });
+    expect(await rawCollection.findOne({ requestId: 'req_config_prepare_err' })).toBeNull();
   });
 });

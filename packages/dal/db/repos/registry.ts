@@ -7,6 +7,7 @@ import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
+import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
@@ -24,6 +25,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<any>[] = [
   datasetCollectionTagMongoCollection,
   datasetQaTrainingMongoCollection,
   imageMongoCollection,
+  llmRequestRecordMongoCollection,
   modelStatusProbeRecordMongoCollection,
   moderationRecordMongoCollection,
   openApiTagMongoCollection,
