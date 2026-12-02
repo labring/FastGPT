@@ -28,9 +28,15 @@ type AppPropsWithLayout = AppProps & {
   renderPage?: () => ReactElement;
 };
 
-const routesWithCustomHead = ['/chat', '/chat/share', '/app/detail', '/dataset/detail'];
+const routesWithCustomHead = [
+  '/chat',
+  '/chat/share',
+  '/app/detail',
+  '/dataset/detail',
+  '/error/link'
+];
 const openAPIReferenceRoutes = ['/apidoc/devapi', '/apidoc/systemopenapi'];
-const routesWithoutLayout = openAPIReferenceRoutes;
+const routesWithoutLayout = [...openAPIReferenceRoutes, '/error/link'];
 
 /** 渲染依赖 common 翻译资源的 Head、应用初始化、Layout 和页面内容。 */
 const AppContent = ({ Component, pageProps, renderPage }: AppPropsWithLayout) => {

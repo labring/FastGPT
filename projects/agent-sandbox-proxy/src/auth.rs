@@ -1081,22 +1081,19 @@ mod tests {
     async fn test_request_verify_ticket_extracts_safe_preview_error_url_only() {
         use axum::{Router, http::StatusCode, routing::get};
 
-        let mut unsafe_headers = reqwest::header::HeaderMap::new();
-        unsafe_headers.insert(
-            PREVIEW_ERROR_URL_HEADER,
+        let unsafe_headers = reqwest::header::HeaderMap::from_iter([(
+            reqwest::header::HeaderName::from_static(PREVIEW_ERROR_URL_HEADER),
             "javascript:alert(1)".parse().unwrap(),
-        );
+        )]);
         assert_eq!(extract_preview_error_url(&unsafe_headers), None);
 
+        let url = "https://app.example.com/error/link";
         let config = spawn_verify_ticket_server(Router::new().route(
             "/api/core/ai/sandbox/verifyTicket",
-            get(|| async {
+            get(move || async move {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    [(
-                        PREVIEW_ERROR_URL_HEADER,
-                        "https://app.example.com/error/link",
-                    )],
+                    [(PREVIEW_ERROR_URL_HEADER, url)],
                     "expired",
                 )
             }),
@@ -1109,9 +1106,6 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(
-            err.redirect_url.as_deref(),
-            Some("https://app.example.com/error/link")
-        );
+        assert_eq!(err.redirect_url.as_deref(), Some(url));
     }
 }

@@ -232,10 +232,7 @@ async fn handle_preview_request(
 
     let resolved = resolve_cached_preview_sandbox_address(&credential)
         .await
-        .map_err(|err| PreviewError::ResolutionFailed {
-            detail: err.detail,
-            redirect_url: err.redirect_url,
-        })?;
+        .map_err(PreviewError::ResolutionFailed)?;
 
     match proxy_preview_file(&resolved.address, path, method, headers).await {
         Ok(response) => Ok(response),
@@ -265,10 +262,7 @@ async fn handle_preview_request(
             let fresh_address =
                 refresh_preview_sandbox_address(&credential, resolved.generation, is_unauthorized)
                     .await
-                    .map_err(|err| PreviewError::ResolutionFailed {
-                        detail: err.detail,
-                        redirect_url: err.redirect_url,
-                    })?;
+                    .map_err(PreviewError::ResolutionFailed)?;
 
             proxy_preview_file(&fresh_address, path, method, headers).await
         }
