@@ -422,4 +422,26 @@ describe('filterSensitiveNodesData', () => {
       '先用  与 ，保留 {{$start.q$}} 和 {{{{@literal@}}}}'
     );
   });
+
+  it('resets team system_input_config to undefined on export', () => {
+    const nodes = [
+      {
+        nodeId: 'tool-1',
+        flowNodeType: FlowNodeTypeEnum.tool,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.systemInputConfig,
+            value: {
+              type: 'team',
+              secretId: '68ad85a7463006c963799a10'
+            }
+          }
+        ],
+        outputs: []
+      }
+    ] as any;
+
+    const filtered = filterSensitiveNodesData(nodes);
+    expect(filtered[0].inputs[0].value).toBeUndefined();
+  });
 });

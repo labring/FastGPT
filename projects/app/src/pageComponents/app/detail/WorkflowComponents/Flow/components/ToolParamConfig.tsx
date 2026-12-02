@@ -88,6 +88,7 @@ const ToolConfig = ({ nodeId, inputs }: { nodeId?: string; inputs?: FlowNodeInpu
             readmeUrl={nodeData?.readmeUrl}
             parentId={nodeData?.pluginId}
             source={nodeData?.source}
+            version={nodeData?.version}
             onClose={setFalse}
             onSubmit={onSubmit}
           />

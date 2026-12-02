@@ -589,6 +589,12 @@ export const isToolInputValueConfigured = ({
   if (input.key === NodeInputKeyEnum.systemInputConfig && isRecord(configuredValue)) {
     // 平台托管优先，旧数据残留的空 value 表不影响已激活状态。
     if (configuredValue.type === SystemToolSecretInputTypeEnum.system) return true;
+    // 托管命名密钥（个人/团队共享）：静态结构校验要求存在非空 secretId，是否存在或满足版本必填项由后端列表状态进一步校验。
+    if (configuredValue.type === SystemToolSecretInputTypeEnum.team) {
+      return (
+        typeof configuredValue.secretId === 'string' && configuredValue.secretId.trim().length > 0
+      );
+    }
 
     const configValue = configuredValue.value;
     if (!isRecord(configValue)) return false;

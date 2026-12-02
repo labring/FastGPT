@@ -5,12 +5,10 @@ import { i18nT } from '../../../../common/i18n/utils';
 export enum SystemToolSecretInputTypeEnum {
   /** 系统密钥 */
   system = 'system',
-  /** 团队密钥
-   * @unimplemented
-   */
+  /** 团队/个人托管命名密钥（通过 secretId 引用，可见性由密钥自身分享范围决定） */
   team = 'team',
   /**
-   * 自定义的
+   * 自定义的（临时密钥）
    */
   manual = 'manual'
 }

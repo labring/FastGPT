@@ -16,6 +16,7 @@ type ToolDetailBodyProps = {
   readmeContent: string;
   loadingReadme?: boolean;
   actions?: ReactNode;
+  activationAction?: ReactNode;
   showPoint?: boolean;
   systemTitle?: string;
 };
@@ -31,6 +32,7 @@ const ToolDetailBody = ({
   readmeContent,
   loadingReadme = false,
   actions,
+  activationAction,
   showPoint = false,
   systemTitle
 }: ToolDetailBodyProps) => {
@@ -87,14 +89,23 @@ const ToolDetailBody = ({
         <Box fontWeight={'medium'} fontSize={'14px'} color={'myGray.900'}>
           {t('app:toolkit_activation_label')}
         </Box>
-        <Box fontSize={'12px'} color={'myGray.600'}>
-          {parentTool?.hasSystemSecret ||
-          (parentTool?.secrets && parentTool.secrets.length > 0) ||
-          (parentTool?.secretInputConfig && parentTool.secretInputConfig.length > 0) ||
-          (parentTool?.inputList && parentTool.inputList.length > 0)
-            ? t('app:toolkit_activation_required')
-            : t('app:toolkit_activation_not_required')}
-        </Box>
+        {parentTool?.hasSystemSecret ||
+        (parentTool?.secrets && parentTool.secrets.length > 0) ||
+        (parentTool?.secretInputConfig && parentTool.secretInputConfig.length > 0) ||
+        (parentTool?.inputList && parentTool.inputList.length > 0) ||
+        (parentTool?.secretSchema?.properties &&
+          Object.keys(parentTool.secretSchema.properties).length > 0) ? (
+          <>
+            <Box fontSize={'12px'} color={'myGray.600'}>
+              {t('app:toolkit_activation_required')}
+            </Box>
+            {activationAction}
+          </>
+        ) : (
+          <Box fontSize={'12px'} color={'myGray.600'}>
+            {t('app:toolkit_activation_not_required')}
+          </Box>
+        )}
       </Flex>
 
       {(!isModeration || hasGuide) && (

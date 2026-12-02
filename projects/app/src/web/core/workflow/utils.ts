@@ -497,6 +497,11 @@ export const filterSensitiveNodesData = (nodes: StoreNodeItemType[]) => {
   };
   const clearSystemInputConfig = (input: StoreNodeItemType['inputs'][number]) => {
     if (!isRecord(input.value)) return;
+    // 托管命名密钥绑定团队内 secretId，导出/发布模板时重置为未激活态，防止泄露或跨团队失效。
+    if (input.value.type === 'team') {
+      input.value = undefined;
+      return;
+    }
     const configValue = input.value.value;
     if (!isRecord(configValue)) return;
 

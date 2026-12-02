@@ -8,7 +8,7 @@ import type { NodeInputAutomationMeta } from '@fastgpt/global/core/workflow/temp
 /**
  * 为描述符、输入写入和草稿校验提供同一份值契约。
  * 工具授权从 inputList 派生画布实际使用的明文、密文或引用结构；
- * 允许草稿保留待填字段，完整授权仍由运行/发布前检查，不支持尚未实现的团队密钥来源。
+ * 允许草稿保留待填字段，完整授权仍由运行/发布前检查；支持系统密钥、托管命名密钥（team）与手工临时密钥。
  */
 export const getNodeInputValueSchema = ({
   input,
@@ -72,6 +72,15 @@ export const getNodeInputValueSchema = ({
         required: ['type'],
         additionalProperties: false,
         properties: { type: { const: SystemToolSecretInputTypeEnum.system } }
+      },
+      {
+        type: 'object',
+        required: ['type', 'secretId'],
+        additionalProperties: false,
+        properties: {
+          type: { const: SystemToolSecretInputTypeEnum.team },
+          secretId: { type: 'string', minLength: 1 }
+        }
       },
       {
         type: 'object',

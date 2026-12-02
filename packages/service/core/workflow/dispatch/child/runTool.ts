@@ -13,22 +13,18 @@ import {
   normalizeLegacyMcpHeaderSecret
 } from '../../../app/mcp';
 import { getSecretValue } from '../../../../common/secret/utils';
-import { resolveToolInputValues } from '../../../app/tool/secretConfig';
+import { resolveSystemToolInputConfig } from '../../../plugin/secret/service';
 import type { McpToolDataType } from '@fastgpt/global/core/app/tool/mcpTool/type';
 import { getMCPToolErrorText } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
-import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import type { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import { stripUnsetOptionalToolInputs } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
 import { getNodeErrResponse } from '../utils';
 import { getHTTPToolList, runHTTPTool } from '../../../app/http';
-import {
-  getWorkflowContext,
-  getWorkflowResourceContext,
-  isWorkflowStopping
-} from '../context';
+import { getWorkflowContext, getWorkflowResourceContext, isWorkflowStopping } from '../context';
 import { raceWithAbortSignal } from '../../../../common/system/abort';
 import { getAppVersionById } from '../../../app/version/controller';
 import {
@@ -62,7 +58,8 @@ import {
 
 type SystemInputConfigType = {
   type: SystemToolSecretInputTypeEnum;
-  value: StoreSecretValueType;
+  secretId?: string;
+  value?: StoreSecretValueType;
 };
 
 export const isPluginAnswerType = (type: string): type is 'answer' | 'fastAnswer' =>
@@ -283,23 +280,15 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
       });
       const inputList = jsonSchema2SecretInput({ jsonSchema: toolDetail.secretSchema });
 
-      const inputConfigParams = await (async () => {
-        switch (params.system_input_config?.type) {
-          case SystemToolSecretInputTypeEnum.team:
-            return Promise.reject(new Error('This is not supported yet'));
-          case SystemToolSecretInputTypeEnum.manual:
-            const val = params.system_input_config.value || {};
-            return resolveToolInputValues({
-              value: val,
-              inputList,
-              resolveReference
-            });
-          case SystemToolSecretInputTypeEnum.system:
-          default:
-            if (isDebugToolSource(runtimeToolSource)) return {};
-            return tool.secretsVal ?? {};
-        }
-      })();
+      const { inputConfigParams, useSystemKey } = await resolveSystemToolInputConfig({
+        systemInputConfig: params.system_input_config,
+        teamId: String(runningUserInfo.teamId),
+        toolId: toolConfig.systemTool.toolId,
+        runtimeToolSource,
+        toolSecretsVal: tool.secretsVal,
+        inputList,
+        resolveReference
+      });
       toolInput = Object.fromEntries(
         Object.entries(params).filter(([key]) => key !== NodeInputKeyEnum.systemInputConfig)
       );
@@ -427,9 +416,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
 
       const usagePoints = computedSystemToolUsage({
         tool,
-        useSystemKey:
-          params.system_input_config?.type !== SystemToolSecretInputTypeEnum.team &&
-          params.system_input_config?.type !== SystemToolSecretInputTypeEnum.manual
+        useSystemKey
       });
       props.usagePush([
         {

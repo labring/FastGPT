@@ -5,7 +5,7 @@ import SecretInputModal, {
 import { getAppPermission } from '@/web/core/app/api';
 import { getClientToolPreviewNode } from '@/web/core/app/api/tool';
 import { getAppVersionList } from '@/web/core/app/api/version';
-import { getTeamToolVersions } from '@/web/core/plugin/team/api';
+import { getPluginToolSecretList, getTeamToolVersions } from '@/web/core/plugin/team/api';
 import {
   useWorkflowIssueFocusAction,
   useWorkflowIssueFocusNodeId,
@@ -24,6 +24,7 @@ import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
+import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
 import type { SystemToolVersionType } from '@fastgpt/global/core/app/tool/systemTool/type/base';
 import {
   getToolRawId,
@@ -217,6 +218,37 @@ const NodeCard = (props: Props) => {
     { nodeId, fieldKey: NodeInputKeyEnum.systemInputConfig, kind: 'input' },
     (field) => field?.data.input
   );
+
+  const boundTeamSecretId =
+    inputConfig?.value?.type === SystemToolSecretInputTypeEnum.team &&
+    typeof inputConfig?.value?.secretId === 'string'
+      ? inputConfig.value.secretId.trim()
+      : undefined;
+
+  const { data: teamSecretCheck } = useRequest(
+    async () => {
+      if (!boundTeamSecretId || !node?.pluginId) return null;
+      const res = await getPluginToolSecretList({
+        toolId: node.pluginId,
+        source: node.source,
+        version: node.version,
+        selectedSecretId: boundTeamSecretId
+      });
+      return res.selectedSecretStatus ?? null;
+    },
+    {
+      manual: false,
+      refreshDeps: [boundTeamSecretId, node?.pluginId, node?.source, node?.version],
+      errorToast: ''
+    }
+  );
+
+  // 若节点绑定的托管密钥已被删除或缺少当前工具版本必填字段，则自动回退到未激活状态。
+  const isTeamSecretInvalid =
+    !!boundTeamSecretId &&
+    !!teamSecretCheck &&
+    teamSecretCheck.id === boundTeamSecretId &&
+    (!teamSecretCheck.exists || !teamSecretCheck.available);
 
   const handleDoubleClick = useCallback(() => {
     nodeActions?.setFolded(false);
@@ -512,7 +544,7 @@ const NodeCard = (props: Props) => {
             >
               {!isFolded ? (
                 <>
-                  {inputConfig && !inputConfig?.value ? (
+                  {inputConfig && (!inputConfig?.value || isTeamSecretInvalid) ? (
                     <NodeSecret
                       nodeId={nodeId}
                       isFolder={node?.isFolder}
@@ -521,6 +553,7 @@ const NodeCard = (props: Props) => {
                       hasSystemSecret={node?.hasSystemSecret}
                       pluginId={node?.pluginId}
                       source={node?.source}
+                      version={node?.version}
                       systemKeyCost={node?.systemKeyCost}
                       inputConfig={inputConfig as unknown as FlowNodeInputItemType}
                     />
@@ -1249,6 +1282,7 @@ const NodeSecret = React.memo(function NodeSecret({
   hasSystemSecret,
   pluginId,
   source,
+  version,
   systemKeyCost,
   inputConfig
 }: {
@@ -1259,6 +1293,7 @@ const NodeSecret = React.memo(function NodeSecret({
   hasSystemSecret?: boolean;
   pluginId?: string;
   source?: string;
+  version?: string;
   systemKeyCost?: number;
   inputConfig: FlowNodeInputItemType | undefined;
 }) {
@@ -1316,6 +1351,7 @@ const NodeSecret = React.memo(function NodeSecret({
             hasSystemSecret={hasSystemSecret}
             parentId={pluginId}
             source={source}
+            version={version}
             secretCost={systemKeyCost}
           />
         </WorkflowFieldScope>

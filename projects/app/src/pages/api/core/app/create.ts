@@ -49,6 +49,7 @@ import { getFolderAncestorIdsFromParentId } from '@fastgpt/service/common/parent
 import { getAppFolderTree, validateParentFolderType } from '@fastgpt/service/core/app/folderTree';
 
 import { checkCreateResourceParent } from '@fastgpt/service/common/parentFolder/depth';
+import { assertNodesTeamSecretAccess } from '@fastgpt/service/core/plugin/secret/nodeGuard';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
 async function handler(req: ApiRequestProps<CreateAppBodyType>) {
@@ -179,6 +180,7 @@ const formatAppWorkflowForSave = async ({
     modelReferencePolicy: 'fallback'
   });
   await beforeUpdateAppFormat({ nodes: workflow.nodes, teamId });
+  await assertNodesTeamSecretAccess({ nodes: workflow.nodes, teamId, tmbId });
   workflow.referenceSnapshots = compactWorkflowReferenceSnapshots(workflow);
 
   return { workflow, modelHandle };

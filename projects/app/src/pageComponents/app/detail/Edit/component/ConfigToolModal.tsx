@@ -368,7 +368,10 @@ const isSecretInputConfigValid = ({
   value?: ToolParamsFormType;
 }) => {
   if (!value) return false;
-  if (value.type !== SystemToolSecretInputTypeEnum.manual) return true;
+  if (value.type === SystemToolSecretInputTypeEnum.system) return true;
+  if (value.type === SystemToolSecretInputTypeEnum.team) {
+    return typeof value.secretId === 'string' && value.secretId.trim().length > 0;
+  }
 
   return (input.inputList || []).every((item) => {
     if (!item.required) return true;
@@ -585,6 +588,7 @@ const SecretInputControl = ({
             readmeUrl={configTool?.readmeUrl}
             parentId={configTool?.pluginId}
             source={configTool?.source}
+            version={configTool?.version}
             showTitle={false}
             showExpandControl
             isExpanded={isExpanded}

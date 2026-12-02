@@ -24,6 +24,7 @@ import {
   ToolDetailBody,
   useToolDetail,
   drawerScrollbarStyles,
+  type ToolDetailExtendedType,
   type ToolDetailFetchResponse,
   type ToolDetailVersionType
 } from './ToolDetail';
@@ -73,7 +74,8 @@ const ToolDetailDrawer = ({
   showPoint,
   mode,
   installedVersion,
-  showActionButton = true
+  showActionButton = true,
+  renderActivationAction
 }: {
   onClose: () => void;
   selectedTool: ToolCardItemType;
@@ -91,6 +93,11 @@ const ToolDetailDrawer = ({
   mode: 'admin' | 'team' | 'marketplace';
   installedVersion?: string;
   showActionButton?: boolean;
+  renderActivationAction?: (params: {
+    parentTool?: Partial<ToolDetailExtendedType>;
+    isToolSet: boolean;
+    currentVersion?: string;
+  }) => React.ReactNode;
 }) => {
   const { t, i18n } = useTranslation();
   const isInstalled = selectedTool.installed;
@@ -278,6 +285,11 @@ const ToolDetailDrawer = ({
               loadingReadme={loadingReadme}
               showPoint={showPoint}
               systemTitle={systemTitle}
+              activationAction={renderActivationAction?.({
+                parentTool,
+                isToolSet,
+                currentVersion
+              })}
               actions={
                 (showInstallButton || showUninstallButton || hasUpdateButton) && (
                   <Flex gap={2}>

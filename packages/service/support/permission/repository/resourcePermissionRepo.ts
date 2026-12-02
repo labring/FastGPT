@@ -15,6 +15,7 @@ import {
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
 import { AppRolePerMap } from '@fastgpt/global/support/permission/app/constant';
+import { ToolSecretRolePerMap } from '@fastgpt/global/support/permission/toolSecret/constant';
 import type {
   CollaboratorIdType,
   CollaboratorItemType
@@ -262,7 +263,8 @@ export const resourcePermissionRepo = {
           PerResourceTypeEnum.dataset,
           PerResourceTypeEnum.agentSkill,
           // 模型权限已切换到稳定 ID；4163 前旧 resourceName 暂时失效是已接受的迁移窗口语义。
-          PerResourceTypeEnum.model
+          PerResourceTypeEnum.model,
+          PerResourceTypeEnum.toolSecret
         ].includes(resourceType)
       ) {
         return 'resourceId';
@@ -288,10 +290,14 @@ export const resourcePermissionRepo = {
 
     const getRoleMasks = () => {
       const permissionBits = getPermissionBits();
-      const rolePerMap =
-        resourceType === PerResourceTypeEnum.app ? AppRolePerMap : CommonRolePerMap;
+      const resolvedRolePerMap =
+        resourceType === PerResourceTypeEnum.app
+          ? AppRolePerMap
+          : resourceType === PerResourceTypeEnum.toolSecret
+            ? ToolSecretRolePerMap
+            : rolePerMap;
       return permissionBits.map((permissionBit) => {
-        const roleMask = Array.from(rolePerMap.entries()).reduce(
+        const roleMask = Array.from(resolvedRolePerMap.entries()).reduce(
           (mask, [role, rolePermission]) =>
             (rolePermission & permissionBit) === permissionBit ? mask | role : mask,
           0

@@ -1,0 +1,511 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import type {
+  PluginToolSecretDomainDTO,
+  PluginToolSecretRepository
+} from '@fastgpt/dal/db/repos/pluginToolSecret/repo.type';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { SystemToolSecretMaskedValue } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import {
+  decryptSystemToolSecrets,
+  encryptSystemToolSecrets
+} from '@fastgpt/service/core/app/tool/systemTool/secrets';
+import { PluginToolSecretService } from '@fastgpt/service/core/plugin/secret/service';
+
+const mocks = vi.hoisted(() => ({
+  getSystemToolDetail: vi.fn(),
+  getSharedToolSecretIds: vi.fn(),
+  getResourceOwnedClbs: vi.fn(),
+  getResourceOwnedClbsByResourceIds: vi.fn(),
+  getClbsInfo: vi.fn(),
+  replaceResource: vi.fn(),
+  deleteByResource: vi.fn(),
+  mongoSessionRun: vi.fn(),
+  bridgeClientSessionToDbSession: vi.fn(),
+  findTeamMembers: vi.fn(),
+  assertTeamPluginSourceAccess: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
+  SystemToolRepo: {
+    getInstance: () => ({
+      getSystemToolDetail: mocks.getSystemToolDetail
+    })
+  }
+}));
+vi.mock('@fastgpt/service/support/permission/toolSecret/auth', async () => {
+  const actual = await vi.importActual<
+    typeof import('@fastgpt/service/support/permission/toolSecret/auth')
+  >('@fastgpt/service/support/permission/toolSecret/auth');
+  return {
+    ...actual,
+    getSharedToolSecretIds: mocks.getSharedToolSecretIds
+  };
+});
+vi.mock('@fastgpt/service/support/permission/controller', () => ({
+  getResourceOwnedClbs: mocks.getResourceOwnedClbs,
+  getResourceOwnedClbsByResourceIds: mocks.getResourceOwnedClbsByResourceIds,
+  getClbsInfo: mocks.getClbsInfo
+}));
+vi.mock('@fastgpt/service/support/permission/repository/resourcePermissionRepo', () => ({
+  resourcePermissionRepo: {
+    replaceResource: mocks.replaceResource,
+    deleteByResource: mocks.deleteByResource
+  }
+}));
+vi.mock('@fastgpt/service/common/mongo/sessionRun', () => ({
+  mongoSessionRun: mocks.mongoSessionRun,
+  bridgeClientSessionToDbSession: mocks.bridgeClientSessionToDbSession
+}));
+vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
+  MongoTeamMember: {
+    find: mocks.findTeamMembers
+  }
+}));
+vi.mock('@fastgpt/service/core/plugin/teamPluginPolicy', async () => {
+  const actual = await vi.importActual<
+    typeof import('@fastgpt/service/core/plugin/teamPluginPolicy')
+  >('@fastgpt/service/core/plugin/teamPluginPolicy');
+  return {
+    ...actual,
+    assertTeamPluginSourceAccess: mocks.assertTeamPluginSourceAccess
+  };
+});
+
+import {
+  createPluginToolSecret,
+  deletePluginToolSecret,
+  getPluginToolSecretDetail,
+  listPluginToolSecrets,
+  updatePluginToolSecret
+} from '@fastgpt/service/core/plugin/secret/controller';
+
+const sampleSecretSchema = {
+  type: 'object',
+  required: ['apiKey'],
+  properties: {
+    apiKey: {
+      type: 'string',
+      title: 'API Key',
+      isSecret: true
+    },
+    baseUrl: {
+      type: 'string',
+      title: 'Base URL'
+    },
+    optionalToken: {
+      type: 'string',
+      title: 'Optional Token',
+      isSecret: true
+    }
+  }
+};
+
+describe('PluginToolSecret controller', () => {
+  const teamId = createEntityId();
+  const ownerA = createEntityId();
+  const memberB = createEntityId();
+  const group1 = createEntityId();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getSystemToolDetail.mockResolvedValue({
+      secretSchema: sampleSecretSchema
+    });
+    mocks.getSharedToolSecretIds.mockResolvedValue([]);
+    mocks.getResourceOwnedClbs.mockResolvedValue([]);
+    mocks.getResourceOwnedClbsByResourceIds.mockResolvedValue([]);
+    mocks.getClbsInfo.mockResolvedValue([]);
+    mocks.replaceResource.mockResolvedValue(undefined);
+    mocks.deleteByResource.mockResolvedValue({ deletedCount: 1 });
+    mocks.mongoSessionRun.mockImplementation(async (fn: (session: unknown) => Promise<unknown>) =>
+      fn({ id: 'mock-session' })
+    );
+    mocks.bridgeClientSessionToDbSession.mockReturnValue({ dialect: 'mongo' });
+    mocks.findTeamMembers.mockReturnValue({
+      lean: vi.fn().mockResolvedValue([
+        { _id: ownerA, name: 'Alice', avatar: '/avatar/a.png' },
+        { _id: memberB, name: 'Bob', avatar: '/avatar/b.png' }
+      ])
+    });
+  });
+
+  it('creates encrypted secret with deduped read-only collaborators, rejects missing required fields and name conflicts', async () => {
+    const createdId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const repo = {
+      create: vi.fn().mockImplementation(async ({ data }) => ({
+        _id: createdId,
+        teamId: data.teamId,
+        tmbId: data.tmbId,
+        pluginId: data.pluginId,
+        source: data.source,
+        name: data.name,
+        description: data.description,
+        secretsVal: data.secretsVal,
+        createTime: now,
+        updateTime: now
+      }))
+    } as unknown as PluginToolSecretRepository;
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    const created = await createPluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      toolId: 'systemTool-dalle3/generate',
+      source: 'system',
+      name: '生产 Key',
+      collaborators: [
+        { tmbId: ownerA },
+        { tmbId: memberB },
+        { tmbId: memberB },
+        { groupId: group1 }
+      ],
+      secretsVal: {
+        apiKey: 'sk-plain-123',
+        baseUrl: 'https://api.example.com'
+      },
+      secretService
+    });
+
+    expect(created.id).toBe(createdId);
+    expect(created.isOwner).toBe(true);
+    expect(created.isShared).toBe(true);
+    expect(created.available).toBe(true);
+    expect(created.owner).toEqual({ tmbId: ownerA, name: 'Alice', avatar: '/avatar/a.png' });
+
+    // 验证存储已加密且归属父级 pluginId
+    const createCallArg = (repo.create as ReturnType<typeof vi.fn>).mock.calls[0][0].data;
+    expect(createCallArg.pluginId).toBe('dalle3');
+    expect(createCallArg.secretsVal.apiKey).toEqual({ secret: expect.any(String) });
+    expect(decryptSystemToolSecrets(createCallArg.secretsVal)).toEqual({
+      apiKey: 'sk-plain-123',
+      baseUrl: 'https://api.example.com'
+    });
+
+    // 验证协作者去重、排除创建者本人且仅授予 ReadRoleVal
+    expect(mocks.replaceResource).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId,
+        resourceType: PerResourceTypeEnum.toolSecret,
+        resourceId: createdId,
+        collaborators: [
+          { tmbId: memberB, permission: ReadRoleVal },
+          { groupId: group1, permission: ReadRoleVal }
+        ]
+      })
+    );
+
+    // 缺必填字段应拒绝
+    await expect(
+      createPluginToolSecret({
+        teamId,
+        tmbId: ownerA,
+        toolId: 'systemTool-dalle3',
+        name: '缺必填',
+        collaborators: [],
+        secretsVal: { baseUrl: 'https://api.example.com' },
+        secretService
+      })
+    ).rejects.toThrow(/apiKey/);
+
+    // 名称唯一冲突映射为 UserError
+    (repo.create as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new DbUniqueConflictError({ table: 'plugin_tool_secrets' })
+    );
+    await expect(
+      createPluginToolSecret({
+        teamId,
+        tmbId: ownerA,
+        toolId: 'systemTool-dalle3',
+        name: '生产 Key',
+        collaborators: [],
+        secretsVal: { apiKey: 'sk-1' },
+        secretService
+      })
+    ).rejects.toThrow(/same name/i);
+
+    // 跨成员 debug 来源拒绝
+    await expect(
+      createPluginToolSecret({
+        teamId,
+        tmbId: memberB,
+        toolId: 'systemTool-dalle3',
+        source: `debug:tmbId:${ownerA}`,
+        name: '越权调试',
+        collaborators: [],
+        secretsVal: { apiKey: 'sk-1' },
+        secretService
+      })
+    ).rejects.toThrow(/No permission/i);
+  });
+
+  it('enforces owner-only detail access and masks secret fields', async () => {
+    const secretId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const stored: PluginToolSecretDomainDTO = {
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: '我的密钥',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-secret-999', baseUrl: 'https://api.example.com' },
+        secretKeys: new Set(['apiKey', 'optionalToken'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+    const repo = {
+      findById: vi.fn().mockResolvedValue(stored)
+    } as unknown as PluginToolSecretRepository;
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    // 非创建者（哪怕是团队管理员）禁止读取编辑详情
+    await expect(
+      getPluginToolSecretDetail({ teamId, tmbId: memberB, id: secretId, secretService })
+    ).rejects.toThrow(/No permission/i);
+
+    mocks.getResourceOwnedClbs.mockResolvedValueOnce([{ tmbId: memberB, permission: ReadRoleVal }]);
+    mocks.getClbsInfo.mockResolvedValueOnce([
+      { tmbId: memberB, name: 'Bob', avatar: '/avatar/b.png' }
+    ]);
+
+    const detail = await getPluginToolSecretDetail({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      secretService
+    });
+    expect(detail.secretsVal).toEqual({
+      apiKey: SystemToolSecretMaskedValue,
+      baseUrl: 'https://api.example.com'
+    });
+    expect(detail.isShared).toBe(true);
+    expect(detail.collaborators).toEqual([
+      { tmbId: memberB, name: 'Bob', avatar: '/avatar/b.png' }
+    ]);
+  });
+
+  it('supports owner-only incremental secret update (preserves masked fields, clears empty optional fields, updates collaborators)', async () => {
+    const secretId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const existing: PluginToolSecretDomainDTO = {
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: '旧名称',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: {
+          apiKey: 'sk-keep-me',
+          baseUrl: 'https://old.example.com',
+          optionalToken: 'opt-old'
+        },
+        secretKeys: new Set(['apiKey', 'optionalToken'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+    const repo = {
+      findById: vi.fn().mockResolvedValue(existing),
+      updateByOwner: vi.fn().mockImplementation(async ({ data }) => ({
+        ...existing,
+        ...data,
+        updateTime: new Date('2026-12-02T11:00:00.000Z')
+      }))
+    } as unknown as PluginToolSecretRepository;
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    // 非创建者拒绝修改
+    await expect(
+      updatePluginToolSecret({
+        teamId,
+        tmbId: memberB,
+        id: secretId,
+        name: '篡改',
+        secretService
+      })
+    ).rejects.toThrow(/No permission/i);
+
+    const updated = await updatePluginToolSecret({
+      teamId,
+      tmbId: ownerA,
+      id: secretId,
+      name: '新名称',
+      collaborators: [],
+      secretsVal: {
+        apiKey: SystemToolSecretMaskedValue,
+        baseUrl: 'https://new.example.com',
+        optionalToken: ''
+      },
+      secretService
+    });
+
+    expect(updated.name).toBe('新名称');
+    expect(updated.isShared).toBe(false);
+    const savedSecretsVal = (repo.updateByOwner as ReturnType<typeof vi.fn>).mock.calls[0][0].data
+      .secretsVal;
+    expect(decryptSystemToolSecrets(savedSecretsVal)).toEqual({
+      apiKey: 'sk-keep-me',
+      baseUrl: 'https://new.example.com'
+    });
+    expect(mocks.replaceResource).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resourceId: secretId,
+        collaborators: []
+      })
+    );
+  });
+
+  it('lists mySecrets and teamSecrets and returns masked selectedSecretStatus for private/deleted secrets', async () => {
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const ownSecret: PluginToolSecretDomainDTO = {
+      _id: createEntityId(),
+      teamId,
+      tmbId: memberB,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: 'Bob 的密钥',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-b' },
+        secretKeys: new Set(['apiKey'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+    const sharedFromA: PluginToolSecretDomainDTO = {
+      _id: createEntityId(),
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: 'Alice 共享密钥',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { baseUrl: 'https://missing-key.example.com' },
+        secretKeys: new Set(['apiKey'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+    const privateFromA: PluginToolSecretDomainDTO = {
+      _id: createEntityId(),
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: 'Alice 私有密钥',
+      secretsVal: encryptSystemToolSecrets({
+        secretsVal: { apiKey: 'sk-private-a' },
+        secretKeys: new Set(['apiKey'])
+      })!,
+      createTime: now,
+      updateTime: now
+    };
+
+    const repo = {
+      listAccessibleByTool: vi.fn().mockResolvedValue([ownSecret, sharedFromA]),
+      findById: vi.fn().mockResolvedValue(privateFromA)
+    } as unknown as PluginToolSecretRepository;
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    mocks.getSharedToolSecretIds.mockResolvedValueOnce([sharedFromA._id]);
+    mocks.getResourceOwnedClbsByResourceIds.mockResolvedValueOnce([
+      { resourceId: sharedFromA._id, permission: ReadRoleVal }
+    ]);
+
+    const res = await listPluginToolSecrets({
+      teamId,
+      tmbId: memberB,
+      toolId: 'systemTool-dalle3',
+      selectedSecretId: privateFromA._id,
+      secretService
+    });
+
+    expect(res.mySecrets).toHaveLength(1);
+    expect(res.mySecrets[0]).toMatchObject({
+      id: ownSecret._id,
+      isOwner: true,
+      isShared: false,
+      available: true
+    });
+    expect(res.teamSecrets).toHaveLength(1);
+    expect(res.teamSecrets[0]).toMatchObject({
+      id: sharedFromA._id,
+      isOwner: false,
+      isShared: true,
+      available: false,
+      missingRequiredKeys: ['apiKey']
+    });
+    // 协作者查看他人私有密钥的脱敏状态
+    expect(res.selectedSecretStatus).toEqual({
+      id: privateFromA._id,
+      exists: true,
+      available: true,
+      missingRequiredKeys: [],
+      name: 'Alice 私有密钥',
+      isShared: false,
+      isOwner: false,
+      owner: { tmbId: ownerA, name: 'Alice', avatar: '/avatar/a.png' }
+    });
+
+    // 已删除的 selectedSecretId 回退为 exists: false
+    (repo.findById as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+    const deletedId = createEntityId();
+    const resDeleted = await listPluginToolSecrets({
+      teamId,
+      tmbId: memberB,
+      toolId: 'systemTool-dalle3',
+      selectedSecretId: deletedId,
+      secretService
+    });
+    expect(resDeleted.selectedSecretStatus).toEqual({
+      id: deletedId,
+      exists: false,
+      available: false,
+      missingRequiredKeys: []
+    });
+  });
+
+  it('enforces owner-only delete and cleans up collaborator permissions', async () => {
+    const secretId = createEntityId();
+    const now = new Date('2026-12-02T10:00:00.000Z');
+    const existing: PluginToolSecretDomainDTO = {
+      _id: secretId,
+      teamId,
+      tmbId: ownerA,
+      pluginId: 'dalle3',
+      source: 'system',
+      name: '待删除',
+      secretsVal: {},
+      createTime: now,
+      updateTime: now
+    };
+    const repo = {
+      findById: vi.fn().mockResolvedValue(existing),
+      deleteByOwner: vi.fn().mockResolvedValue(true)
+    } as unknown as PluginToolSecretRepository;
+    const secretService = new PluginToolSecretService({ pluginToolSecretRepo: repo });
+
+    await expect(
+      deletePluginToolSecret({ teamId, tmbId: memberB, id: secretId, secretService })
+    ).rejects.toThrow(/No permission/i);
+
+    await expect(
+      deletePluginToolSecret({ teamId, tmbId: ownerA, id: secretId, secretService })
+    ).resolves.toBeUndefined();
+    expect(repo.deleteByOwner).toHaveBeenCalledWith(
+      expect.objectContaining({ id: secretId, teamId, tmbId: ownerA })
+    );
+    expect(mocks.deleteByResource).toHaveBeenCalledWith(
+      expect.objectContaining({
+        teamId,
+        resourceType: PerResourceTypeEnum.toolSecret,
+        resourceId: secretId
+      })
+    );
+  });
+});

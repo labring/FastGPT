@@ -1,9 +1,21 @@
-import { Box, Button, Flex, HStack, Input, useDisclosure } from '@chakra-ui/react';
+import {
+  Box,
+  Button,
+  Flex,
+  HStack,
+  Input,
+  Skeleton,
+  Tag,
+  VStack,
+  useDisclosure
+} from '@chakra-ui/react';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { DEFAULT_USER_AVATAR } from '@fastgpt/global/common/system/constants';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
-import LeftRadio from '@fastgpt/web/components/common/Radio/LeftRadio';
+import MyAvatar from '@fastgpt/web/components/common/Avatar';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useTranslation } from 'next-i18next';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import type {
@@ -26,6 +38,8 @@ import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import InputRender from '@/components/core/app/formRender';
 import { secretInputTypeToInputType } from '@/components/core/app/formRender/utils';
 import { getAppToolTemplates } from '@/web/core/app/api/tool';
+import { getPluginToolSecretList } from '@/web/core/plugin/team/api';
+import type { PluginToolSecretListItemType } from '@fastgpt/global/openapi/core/plugin/team/secret/api';
 import type { NodeTemplateListItemType } from '@fastgpt/global/core/workflow/type/node';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { InputTypeEnum } from '@/components/core/app/formRender/constant';
@@ -34,9 +48,11 @@ import SecretValueInput from '@/components/common/secret/SecretValueInput';
 import NodeInputSelect from '@fastgpt/web/components/core/workflow/NodeInputSelect';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
+import InlineSecretForm from './ToolSecret/InlineSecretForm';
 
 export type ToolParamsFormType = {
   type: SystemToolSecretInputTypeEnum;
+  secretId?: string;
   value?: Record<string, SecretInputValue>;
 };
 
@@ -49,6 +65,7 @@ type SecretInputFormProps = {
   }) => React.ReactElement;
   parentId?: string;
   source?: string;
+  version?: string;
   isFolder?: boolean;
   inputConfig: FlowNodeInputItemType;
   hasSystemSecret?: boolean;
@@ -120,11 +137,29 @@ export const filterReferenceListByInputType = (
     .filter((source) => source.children.length > 0);
 };
 
+const RadioDot = ({ isChecked, isDisabled }: { isChecked: boolean; isDisabled?: boolean }) => (
+  <Flex
+    w={'16px'}
+    h={'16px'}
+    borderRadius={'50%'}
+    border={'1px solid'}
+    borderColor={isChecked ? 'primary.600' : 'myGray.300'}
+    bg={isChecked ? 'primary.50' : 'white'}
+    alignItems={'center'}
+    justifyContent={'center'}
+    flexShrink={0}
+    opacity={isDisabled ? 0.5 : 1}
+  >
+    {isChecked && <Box w={'8px'} h={'8px'} borderRadius={'50%'} bg={'primary.600'} />}
+  </Flex>
+);
+
 export const SecretInputForm = ({
   referenceList = [],
   renderReference,
   parentId,
   source,
+  version,
   hasSystemSecret,
   secretCost = 0,
   isFolder,
@@ -146,18 +181,32 @@ export const SecretInputForm = ({
   });
   const inputList = inputConfig?.inputList || [];
   const [fieldModes, setFieldModes] = useState<Record<string, FieldMode>>({});
+  const [isCreatingSecret, setIsCreatingSecret] = useState(false);
 
-  /** 平台授权没有凭证字段；同时清理旧表单遗留值，保证提交与实时保存使用同一契约。 */
+  const initialValue = inputConfig.value as ToolParamsFormType | undefined;
+  const initialSelectedSecretId =
+    initialValue?.type === SystemToolSecretInputTypeEnum.team ? initialValue.secretId : undefined;
+  const userTouchedSelectionRef = useRef(false);
+
+  /** 按类型收敛提交载荷：system 不带凭证与 secretId，team 只带 secretId，manual 只带 value。 */
   const normalizeFormValue = useCallback((data: ToolParamsFormType): ToolParamsFormType => {
-    if (data.type !== SystemToolSecretInputTypeEnum.manual) return { type: data.type };
+    if (data.type === SystemToolSecretInputTypeEnum.system) {
+      return { type: SystemToolSecretInputTypeEnum.system };
+    }
+    if (data.type === SystemToolSecretInputTypeEnum.team) {
+      return {
+        type: SystemToolSecretInputTypeEnum.team,
+        secretId: data.secretId
+      };
+    }
     return data.value
       ? {
-          ...data,
+          type: SystemToolSecretInputTypeEnum.manual,
           value: Object.fromEntries(
             Object.entries(data.value).filter(([, value]) => value !== null)
           )
         }
-      : data;
+      : { type: SystemToolSecretInputTypeEnum.manual };
   }, []);
 
   const form = useForm<ToolParamsFormType>({
@@ -199,9 +248,90 @@ export const SecretInputForm = ({
       );
     })()
   });
-  const { unregister, setValue, getValues, handleSubmit, control } = form;
+  const { unregister, setValue, getValues, handleSubmit, control, register } = form;
   const configType = useWatch({ control, name: 'type' });
+  const selectedSecretId = useWatch({ control, name: 'secretId' });
   const formValues = useWatch({ control });
+
+  const {
+    data: secretListData,
+    loading: loadingSecrets,
+    runAsync: refreshSecrets
+  } = useRequest(
+    async () => {
+      if (!parentId) return null;
+      return getPluginToolSecretList({
+        toolId: parentId,
+        source,
+        version,
+        selectedSecretId: initialSelectedSecretId
+      });
+    },
+    {
+      manual: false,
+      refreshDeps: [parentId, source, version, initialSelectedSecretId],
+      onSuccess(data) {
+        // 首次未配置状态按产品优先级自动选中：团队密钥 > 我的密钥 > 系统密钥 > 临时密钥
+        if (!data || initialValue || userTouchedSelectionRef.current) return;
+        const firstAvailableTeam = data.teamSecrets.find((item) => item.available);
+        if (firstAvailableTeam) {
+          setValue('type', SystemToolSecretInputTypeEnum.team);
+          setValue('secretId', firstAvailableTeam.id);
+          setValue('value', undefined);
+          onTypeChange?.(SystemToolSecretInputTypeEnum.team);
+          return;
+        }
+        const firstAvailableMine = data.mySecrets.find((item) => item.available);
+        if (firstAvailableMine) {
+          setValue('type', SystemToolSecretInputTypeEnum.team);
+          setValue('secretId', firstAvailableMine.id);
+          setValue('value', undefined);
+          onTypeChange?.(SystemToolSecretInputTypeEnum.team);
+        }
+      }
+    }
+  );
+
+  const mySecrets = useMemo(() => secretListData?.mySecrets ?? [], [secretListData?.mySecrets]);
+  const teamSecrets = useMemo(
+    () => secretListData?.teamSecrets ?? [],
+    [secretListData?.teamSecrets]
+  );
+  const selectedSecretStatus = secretListData?.selectedSecretStatus;
+
+  const isSelectedInLists = useMemo(() => {
+    if (!selectedSecretStatus) return false;
+    return (
+      mySecrets.some((item) => item.id === selectedSecretStatus.id) ||
+      teamSecrets.some((item) => item.id === selectedSecretStatus.id)
+    );
+  }, [mySecrets, teamSecrets, selectedSecretStatus]);
+
+  const showOtherOwnerSecretCard =
+    !!selectedSecretStatus &&
+    !isSelectedInLists &&
+    selectedSecretStatus.exists &&
+    selectedSecretStatus.available;
+
+  const showInvalidSelectedBanner =
+    !!selectedSecretStatus && (!selectedSecretStatus.exists || !selectedSecretStatus.available);
+
+  const isTeamSecretSelectable = useCallback(
+    (id?: string) => {
+      const trimmed = id?.trim();
+      if (!trimmed) return false;
+      if (!secretListData) return true;
+      const inMine = mySecrets.find((item) => item.id === trimmed);
+      if (inMine) return inMine.available;
+      const inTeam = teamSecrets.find((item) => item.id === trimmed);
+      if (inTeam) return inTeam.available;
+      if (selectedSecretStatus?.id === trimmed) {
+        return selectedSecretStatus.exists && selectedSecretStatus.available;
+      }
+      return false;
+    },
+    [mySecrets, teamSecrets, secretListData, selectedSecretStatus]
+  );
 
   const { data: childTools = [] } = useRequest<NodeTemplateListItemType[], []>(
     async () => {
@@ -214,10 +344,17 @@ export const SecretInputForm = ({
     }
   );
 
-  const changeConfigType = (type: SystemToolSecretInputTypeEnum) => {
+  const changeConfigType = (type: SystemToolSecretInputTypeEnum, nextSecretId?: string) => {
+    userTouchedSelectionRef.current = true;
     setValue('type', type);
-    if (type !== SystemToolSecretInputTypeEnum.manual) {
+    if (type === SystemToolSecretInputTypeEnum.team) {
+      setValue('secretId', nextSecretId);
       setValue('value', undefined);
+    } else if (type === SystemToolSecretInputTypeEnum.system) {
+      setValue('secretId', undefined);
+      setValue('value', undefined);
+    } else {
+      setValue('secretId', undefined);
     }
     onTypeChange?.(type);
   };
@@ -357,6 +494,93 @@ export const SecretInputForm = ({
     onChange(normalizeFormValue(formValues as ToolParamsFormType));
   }, [formValues, onChange, normalizeFormValue]);
 
+  const renderSecretOptionCard = ({
+    item,
+    showOwner
+  }: {
+    item: PluginToolSecretListItemType;
+    showOwner?: boolean;
+  }) => {
+    const isChecked =
+      configType === SystemToolSecretInputTypeEnum.team && selectedSecretId === item.id;
+    const isDisabled = !item.available;
+
+    const card = (
+      <Flex
+        key={item.id}
+        alignItems={'center'}
+        justifyContent={'space-between'}
+        px={3}
+        py={2.5}
+        borderRadius={'md'}
+        border={'1px solid'}
+        borderColor={isChecked ? 'primary.600' : 'myGray.200'}
+        bg={isChecked ? 'primary.50' : isDisabled ? 'myGray.50' : 'white'}
+        opacity={isDisabled ? 0.55 : 1}
+        cursor={isDisabled ? 'not-allowed' : 'pointer'}
+        _hover={isDisabled ? undefined : { borderColor: 'primary.400' }}
+        onClick={() => {
+          if (isDisabled) return;
+          changeConfigType(SystemToolSecretInputTypeEnum.team, item.id);
+        }}
+        gap={2}
+      >
+        <HStack spacing={2.5} minW={0} flex={1}>
+          <RadioDot isChecked={isChecked} isDisabled={isDisabled} />
+          <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.900'} noOfLines={1}>
+            {item.name}
+          </Box>
+          {!showOwner && (
+            <Tag
+              size={'sm'}
+              flexShrink={0}
+              colorScheme={item.isShared ? 'green' : 'gray'}
+              variant={'subtle'}
+            >
+              {item.isShared ? t('app:tool_secret_shared') : t('app:tool_secret_private')}
+            </Tag>
+          )}
+        </HStack>
+
+        {showOwner && (
+          <HStack spacing={1.5} flexShrink={0}>
+            <MyAvatar
+              src={item.owner.avatar || DEFAULT_USER_AVATAR}
+              w={'18px'}
+              h={'18px'}
+              borderRadius={'50%'}
+            />
+            <Box fontSize={'xs'} color={'myGray.600'} maxW={'110px'} noOfLines={1}>
+              {item.owner.name}
+            </Box>
+          </HStack>
+        )}
+      </Flex>
+    );
+
+    if (isDisabled && item.missingRequiredKeys.length > 0) {
+      return (
+        <MyTooltip
+          key={item.id}
+          label={t('app:tool_secret_missing_fields_tip', {
+            fields: item.missingRequiredKeys.join(', ')
+          })}
+        >
+          {card}
+        </MyTooltip>
+      );
+    }
+
+    return card;
+  };
+
+  useEffect(() => {
+    register('secretId', {
+      validate: (val) =>
+        configType !== SystemToolSecretInputTypeEnum.team || isTeamSecretSelectable(val)
+    });
+  }, [register, configType, isTeamSecretSelectable]);
+
   return (
     <Box
       as={onSubmit ? 'form' : 'div'}
@@ -365,34 +589,230 @@ export const SecretInputForm = ({
     >
       <>
         {showTitle && (
-          <FormLabel mb={1} fontSize={'md'}>
+          <FormLabel mb={2} fontSize={'md'}>
             {t('common:secret_key')}
           </FormLabel>
         )}
-        <Box>
-          <LeftRadio
-            gap={2}
-            defaultBg="white"
-            activeBg="white"
-            list={[
-              ...(hasSystemSecret
-                ? [
-                    {
-                      title: renderSecretTitle({
-                        type: SystemToolSecretInputTypeEnum.system,
-                        title: <Box fontSize={'sm'}>{t('app:system_secret')}</Box>
-                      }),
-                      desc: t('app:tool_active_system_config_desc'),
-                      value: SystemToolSecretInputTypeEnum.system,
-                      children:
-                        configType === SystemToolSecretInputTypeEnum.system
-                          ? systemCostContent
-                          : null
-                    }
-                  ]
-                : []),
-              {
-                title: renderSecretTitle({
+        <VStack align={'stretch'} spacing={3.5}>
+          {/* 失效/不兼容原绑定密钥提示 */}
+          {showInvalidSelectedBanner && (
+            <Flex
+              alignItems={'center'}
+              gap={2}
+              px={3}
+              py={2}
+              borderRadius={'md'}
+              bg={'amber.50'}
+              border={'1px solid'}
+              borderColor={'amber.200'}
+              color={'amber.700'}
+              fontSize={'xs'}
+            >
+              <MyIcon name={'common/warn'} w={'14px'} flexShrink={0} />
+              <Box>{t('app:tool_secret_selected_invalid')}</Box>
+            </Flex>
+          )}
+
+          {/* 协作者查看他人私有密钥的脱敏已配置态 */}
+          {showOtherOwnerSecretCard && selectedSecretStatus && (
+            <Flex
+              alignItems={'center'}
+              justifyContent={'space-between'}
+              px={3}
+              py={2.5}
+              borderRadius={'md'}
+              border={'1px solid'}
+              borderColor={
+                configType === SystemToolSecretInputTypeEnum.team &&
+                selectedSecretId === selectedSecretStatus.id
+                  ? 'primary.600'
+                  : 'myGray.200'
+              }
+              bg={
+                configType === SystemToolSecretInputTypeEnum.team &&
+                selectedSecretId === selectedSecretStatus.id
+                  ? 'primary.50'
+                  : 'white'
+              }
+              cursor={'pointer'}
+              onClick={() =>
+                changeConfigType(SystemToolSecretInputTypeEnum.team, selectedSecretStatus.id)
+              }
+              gap={2}
+            >
+              <HStack spacing={2.5} minW={0}>
+                <RadioDot
+                  isChecked={
+                    configType === SystemToolSecretInputTypeEnum.team &&
+                    selectedSecretId === selectedSecretStatus.id
+                  }
+                />
+                <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.900'} noOfLines={1}>
+                  {t('app:tool_secret_selected_other_owner', {
+                    owner: selectedSecretStatus.owner?.name || '',
+                    name: selectedSecretStatus.name || ''
+                  })}
+                </Box>
+              </HStack>
+            </Flex>
+          )}
+
+          {/* 1. 我的密钥 */}
+          {parentId && (
+            <Box>
+              <Flex alignItems={'center'} justifyContent={'space-between'} mb={2}>
+                <Box fontSize={'xs'} fontWeight={'600'} color={'myGray.700'}>
+                  {t('app:my_secret')}
+                </Box>
+                <Button
+                  type="button"
+                  size={'xs'}
+                  variant={'whiteBase'}
+                  leftIcon={<MyIcon name={'common/addLight'} w={'13px'} />}
+                  onClick={() => setIsCreatingSecret(true)}
+                >
+                  {t('common:Add')}
+                </Button>
+              </Flex>
+
+              <VStack align={'stretch'} spacing={2}>
+                {isCreatingSecret && (
+                  <InlineSecretForm
+                    toolId={parentId}
+                    source={source}
+                    version={version}
+                    inputList={inputList}
+                    onCancel={() => setIsCreatingSecret(false)}
+                    onSaved={async (created) => {
+                      setIsCreatingSecret(false);
+                      await refreshSecrets();
+                      if (created.available) {
+                        changeConfigType(SystemToolSecretInputTypeEnum.team, created.id);
+                      }
+                    }}
+                  />
+                )}
+
+                {loadingSecrets ? (
+                  <Skeleton h={10} borderRadius={'md'} />
+                ) : mySecrets.length > 0 ? (
+                  mySecrets.map((item) => renderSecretOptionCard({ item }))
+                ) : (
+                  !isCreatingSecret && (
+                    <Flex
+                      alignItems={'center'}
+                      justifyContent={'center'}
+                      py={3}
+                      borderRadius={'md'}
+                      border={'1px dashed'}
+                      borderColor={'myGray.200'}
+                      color={'myGray.500'}
+                      fontSize={'xs'}
+                      cursor={'pointer'}
+                      _hover={{ borderColor: 'primary.400', color: 'primary.600' }}
+                      onClick={() => setIsCreatingSecret(true)}
+                    >
+                      {t('app:tool_secret_empty_mine')}
+                    </Flex>
+                  )
+                )}
+              </VStack>
+            </Box>
+          )}
+
+          {/* 2. 团队密钥 */}
+          {parentId && (
+            <Box>
+              <Box fontSize={'xs'} fontWeight={'600'} color={'myGray.700'} mb={2}>
+                {t('app:team_secret')}
+              </Box>
+              {loadingSecrets ? (
+                <Skeleton h={10} borderRadius={'md'} />
+              ) : teamSecrets.length > 0 ? (
+                <VStack align={'stretch'} spacing={2}>
+                  {teamSecrets.map((item) => renderSecretOptionCard({ item, showOwner: true }))}
+                </VStack>
+              ) : (
+                <Flex
+                  alignItems={'center'}
+                  justifyContent={'center'}
+                  py={3}
+                  borderRadius={'md'}
+                  border={'1px solid'}
+                  borderColor={'myGray.150'}
+                  bg={'myGray.25'}
+                  color={'myGray.500'}
+                  fontSize={'xs'}
+                >
+                  {t('app:tool_secret_empty_team')}
+                </Flex>
+              )}
+            </Box>
+          )}
+
+          {/* 3. 系统密钥 */}
+          {hasSystemSecret && (
+            <Box
+              data-mode={SystemToolSecretInputTypeEnum.system}
+              p={3}
+              borderRadius={'md'}
+              border={'1px solid'}
+              borderColor={
+                configType === SystemToolSecretInputTypeEnum.system ? 'primary.600' : 'myGray.200'
+              }
+              bg={'white'}
+              cursor={'pointer'}
+              _hover={{ borderColor: 'primary.400' }}
+              onClick={() => changeConfigType(SystemToolSecretInputTypeEnum.system)}
+            >
+              <Flex alignItems={'flex-start'} gap={2.5}>
+                <Box mt={0.5}>
+                  <RadioDot isChecked={configType === SystemToolSecretInputTypeEnum.system} />
+                </Box>
+                <Box flex={1} minW={0}>
+                  {renderSecretTitle({
+                    type: SystemToolSecretInputTypeEnum.system,
+                    title: (
+                      <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.900'}>
+                        {t('app:system_secret')}
+                      </Box>
+                    )
+                  })}
+                  <Box fontSize={'xs'} color={'myGray.500'} mt={1}>
+                    {t('app:tool_active_system_config_desc')}
+                  </Box>
+                  {configType === SystemToolSecretInputTypeEnum.system && (
+                    <Box mt={2.5}>{systemCostContent}</Box>
+                  )}
+                </Box>
+              </Flex>
+            </Box>
+          )}
+
+          {/* 4. 临时密钥 */}
+          <Box
+            data-mode={SystemToolSecretInputTypeEnum.manual}
+            p={3}
+            borderRadius={'md'}
+            border={'1px solid'}
+            borderColor={
+              configType === SystemToolSecretInputTypeEnum.manual ? 'primary.600' : 'myGray.200'
+            }
+            bg={'white'}
+            cursor={'pointer'}
+            _hover={{ borderColor: 'primary.400' }}
+            onClick={() => {
+              if (configType !== SystemToolSecretInputTypeEnum.manual) {
+                changeConfigType(SystemToolSecretInputTypeEnum.manual);
+              }
+            }}
+          >
+            <Flex alignItems={'flex-start'} gap={2.5}>
+              <Box mt={0.5}>
+                <RadioDot isChecked={configType === SystemToolSecretInputTypeEnum.manual} />
+              </Box>
+              <Box flex={1} minW={0}>
+                {renderSecretTitle({
                   type: SystemToolSecretInputTypeEnum.manual,
                   title:
                     courseUrl || readmeUrl ? (
@@ -432,15 +852,18 @@ export const SecretInputForm = ({
                         </UseGuideModal>
                       </HStack>
                     ) : (
-                      <Box fontSize={'sm'}>{t('app:manual_secret')}</Box>
+                      <Box fontSize={'sm'} fontWeight={'500'} color={'myGray.900'}>
+                        {t('app:manual_secret')}
+                      </Box>
                     )
-                }),
-                desc: t('app:tool_active_manual_config_desc'),
-                value: SystemToolSecretInputTypeEnum.manual,
-                children:
-                  configType === SystemToolSecretInputTypeEnum.manual &&
-                  (!showExpandControl || isExpanded) ? (
-                    <>
+                })}
+                <Box fontSize={'xs'} color={'myGray.500'} mt={1}>
+                  {t('app:tool_active_manual_config_desc')}
+                </Box>
+
+                {configType === SystemToolSecretInputTypeEnum.manual &&
+                  (!showExpandControl || isExpanded) && (
+                    <Box mt={3} cursor={'default'} onClick={(e) => e.stopPropagation()}>
                       {inputList.map((item, i) => {
                         const inputKey = `value.${item.key}.value` as any;
                         const value = getValues(`value.${item.key}`);
@@ -482,18 +905,20 @@ export const SecretInputForm = ({
                                   />
                                 </Box>
                               )}
-                              <Box flex={'1 0 0'} />
                             </Flex>
+
                             {fieldMode === 'reference' ? (
                               <Controller
                                 control={control}
                                 name={`value.${item.key}` as any}
                                 rules={{
-                                  required: item.required
+                                  validate: (val) =>
+                                    !item.required || !!getSecretReferenceValue(val)
                                 }}
                                 render={({ field: { value: referenceValue, onChange } }) =>
                                   renderReference &&
-                                  !Array.isArray(getSecretReferenceValue(referenceValue)?.[0]) ? (
+                                  (fieldReferenceList.length > 0 ||
+                                    !getSecretReferenceValue(referenceValue)?.[0]) ? (
                                     renderReference({
                                       list: fieldReferenceList,
                                       value: getSecretReferenceValue(referenceValue),
@@ -600,14 +1025,12 @@ export const SecretInputForm = ({
                           </Box>
                         );
                       })}
-                    </>
-                  ) : null
-              }
-            ]}
-            value={configType}
-            onChange={changeConfigType}
-          />
-        </Box>
+                    </Box>
+                  )}
+              </Box>
+            </Flex>
+          </Box>
+        </VStack>
       </>
     </Box>
   );

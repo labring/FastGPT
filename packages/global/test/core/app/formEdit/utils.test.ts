@@ -521,6 +521,20 @@ describe('isToolInputValueConfigured', () => {
         inputList: [{ key: 'required', label: 'Required', inputType: 'input', required: true }]
       },
       true
+    ],
+    [
+      {
+        value: { type: 'team', secretId: '68ad85a7463006c963799a10' },
+        inputList: [{ key: 'required', label: 'Required', inputType: 'secret', required: true }]
+      },
+      true
+    ],
+    [
+      {
+        value: { type: 'team', secretId: '   ' },
+        inputList: [{ key: 'required', label: 'Required', inputType: 'secret', required: true }]
+      },
+      false
     ]
   ])('checks required system input entries: %j', ({ value, inputList }, expected) => {
     expect(

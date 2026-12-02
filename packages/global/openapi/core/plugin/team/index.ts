@@ -17,6 +17,17 @@ import {
   UploadTeamPkgPluginBodySchema,
   UploadTeamPkgPluginResponseSchema
 } from './pkg/api';
+import {
+  CreatePluginToolSecretBodySchema,
+  CreatePluginToolSecretResponseSchema,
+  DeletePluginToolSecretQuerySchema,
+  GetPluginToolSecretDetailQuerySchema,
+  GetPluginToolSecretDetailResponseSchema,
+  ListPluginToolSecretsQuerySchema,
+  ListPluginToolSecretsResponseSchema,
+  UpdatePluginToolSecretBodySchema,
+  UpdatePluginToolSecretResponseSchema
+} from './secret/api';
 import { TeamPluginEmptyResponseSchema } from './common';
 
 export const PluginTeamPath: OpenAPIPath = {
@@ -172,6 +183,117 @@ export const PluginTeamPath: OpenAPIPath = {
           content: {
             'application/json': {
               schema: InstallTeamPluginFromUrlResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  // Secret
+  '/core/plugin/team/secret/list': {
+    get: {
+      summary: '获取工具可用密钥列表',
+      description: '查询当前用户在目标工具下可用的个人密钥与团队共享密钥元数据列表（不含密文）',
+      tags: [DevApiTagsMap.pluginTeam],
+      requestParams: {
+        query: ListPluginToolSecretsQuerySchema
+      },
+      responses: {
+        200: {
+          description: '获取工具可用密钥列表成功',
+          content: {
+            'application/json': {
+              schema: ListPluginToolSecretsResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/core/plugin/team/secret/detail': {
+    get: {
+      summary: '获取工具密钥编辑详情',
+      description: '获取单套密钥的脱敏编辑详情（仅创建者本人可访问，密文字段返回占位符）',
+      tags: [DevApiTagsMap.pluginTeam],
+      requestParams: {
+        query: GetPluginToolSecretDetailQuerySchema
+      },
+      responses: {
+        200: {
+          description: '获取工具密钥编辑详情成功',
+          content: {
+            'application/json': {
+              schema: GetPluginToolSecretDetailResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/core/plugin/team/secret/create': {
+    post: {
+      summary: '新增工具密钥',
+      description: '为指定工具创建命名密钥（任意团队成员可创建，可设为私有或团队共享）',
+      tags: [DevApiTagsMap.pluginTeam],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: CreatePluginToolSecretBodySchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '新增工具密钥成功',
+          content: {
+            'application/json': {
+              schema: CreatePluginToolSecretResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/core/plugin/team/secret/update': {
+    put: {
+      summary: '更新工具密钥',
+      description: '更新密钥名称、描述、分享范围或加密字段（仅创建者本人可修改）',
+      tags: [DevApiTagsMap.pluginTeam],
+      requestBody: {
+        required: true,
+        content: {
+          'application/json': {
+            schema: UpdatePluginToolSecretBodySchema
+          }
+        }
+      },
+      responses: {
+        200: {
+          description: '更新工具密钥成功',
+          content: {
+            'application/json': {
+              schema: UpdatePluginToolSecretResponseSchema
+            }
+          }
+        }
+      }
+    }
+  },
+  '/core/plugin/team/secret/delete': {
+    delete: {
+      summary: '删除工具密钥',
+      description: '删除指定工具密钥（仅创建者本人可删除）',
+      tags: [DevApiTagsMap.pluginTeam],
+      requestParams: {
+        query: DeletePluginToolSecretQuerySchema
+      },
+      responses: {
+        200: {
+          description: '删除工具密钥成功',
+          content: {
+            'application/json': {
+              schema: TeamPluginEmptyResponseSchema
             }
           }
         }

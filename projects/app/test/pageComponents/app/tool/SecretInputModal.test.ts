@@ -44,12 +44,15 @@ vi.mock('next-i18next', () => ({
 }));
 vi.mock('@chakra-ui/react', async () => {
   const { createElement, forwardRef } = await import('react');
-  const box = ({ as = 'div', children, id, onSubmit, onClick }: any) =>
-    createElement(as, { id, onSubmit, onClick }, children);
+  const box = ({ as = 'div', children, id, onSubmit, onClick, 'data-mode': dataMode }: any) =>
+    createElement(as, { id, onSubmit, onClick, 'data-mode': dataMode }, children);
   return {
     Box: box,
     Flex: box,
     HStack: box,
+    VStack: box,
+    Tag: box,
+    Skeleton: () => null,
     IconButton: ({ onClick, 'aria-label': label }: any) =>
       createElement('button', { type: 'button', onClick, 'aria-label': label }),
     Button: ({ children, onClick }: any) =>
@@ -102,8 +105,18 @@ vi.mock('@fastgpt/web/components/core/workflow/NodeInputSelect', async () => {
   };
 });
 
-vi.mock('@fastgpt/web/hooks/useRequest', () => ({ useRequest: () => ({ data: [] }) }));
+vi.mock('@fastgpt/web/hooks/useRequest', () => ({
+  useRequest: () => ({ data: undefined, loading: false, runAsync: vi.fn() })
+}));
 vi.mock('@/web/core/app/api/tool', () => ({ getAppToolTemplates: vi.fn() }));
+vi.mock('@/web/core/plugin/team/api', () => ({ getPluginToolSecretList: vi.fn() }));
+vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
+vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
+  default: ({ children }: any) => children
+}));
+vi.mock('@/pageComponents/app/tool/ToolSecret/InlineSecretForm', () => ({
+  default: () => null
+}));
 vi.mock('@fastgpt/web/components/common/MyBox/FormLabel', () => ({
   default: ({ children }: any) => children
 }));
@@ -196,6 +209,23 @@ describe('SecretInputForm authorization output', () => {
     await render({ value });
     expect(onChange).toHaveBeenLastCalledWith({ type: 'system' });
     expect(await submit()).toEqual({ type: 'system' });
+  });
+
+  it('emits only type and secretId for team secret authorization', async () => {
+    const value = {
+      type: SystemToolSecretInputTypeEnum.team,
+      secretId: '68ad85a7463006c963799a10',
+      value: { apiKey: { value: 'stale-manual' } }
+    } as ToolParamsFormType;
+    await render({ value });
+    expect(onChange).toHaveBeenLastCalledWith({
+      type: 'team',
+      secretId: '68ad85a7463006c963799a10'
+    });
+    expect(await submit()).toEqual({
+      type: 'team',
+      secretId: '68ad85a7463006c963799a10'
+    });
   });
 
   it('normalizes legacy manual credentials and removes value when switching to platform authorization', async () => {

@@ -67,6 +67,8 @@
     "./db/repos/ttsBuffer/repo.type": "./db/repos/ttsBuffer/repo.type.ts",
     "./db/repos/teamInstalledPlugin/repo": "./db/repos/teamInstalledPlugin/repo.ts",
     "./db/repos/teamInstalledPlugin/repo.type": "./db/repos/teamInstalledPlugin/repo.type.ts",
+    "./db/repos/pluginToolSecret/repo": "./db/repos/pluginToolSecret/repo.ts",
+    "./db/repos/pluginToolSecret/repo.type": "./db/repos/pluginToolSecret/repo.type.ts",
     "./db/repos/*/mongo/*": null,
     "./db/repos/*/oceanbase/*": null
   },
