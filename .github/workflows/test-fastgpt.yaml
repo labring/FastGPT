@@ -30,6 +30,7 @@ on:
       - 'tsconfig.json'
       - 'vitest.config.mts'
       - 'vitest.eslint.config.mts'
+      - 'vitest.scripts.config.mts'
       - 'eslint.config.mjs'
       - '.npmrc'
       - '.github/workflows/test-fastgpt.yaml'
@@ -88,6 +89,7 @@ jobs:
       mode_cli: ${{ steps.plan.outputs.mode_cli }}
       checks_cli: ${{ steps.plan.outputs.checks_cli }}
       run_lint_diff: ${{ steps.plan.outputs.run_lint_diff }}
+      run_planner_guard: ${{ steps.plan.outputs.run_planner_guard }}
       should_report_coverage: ${{ steps.plan.outputs.should_report_coverage }}
       should_report: ${{ steps.plan.outputs.should_report }}
 
@@ -117,7 +119,12 @@ jobs:
             if [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
               BASE_REF="${DISPATCH_BASE_REF:-main}"
               git fetch --no-tags --depth=50 origin "${BASE_REF}" || true
-              EXTRA_ARGS+=(--base FETCH_HEAD --full-probability 0)
+              RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD 2>/dev/null || true)"
+              if [ -n "${RESOLVED_BASE}" ]; then
+                EXTRA_ARGS+=(--base "${RESOLVED_BASE}" --full-probability 0)
+              else
+                EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed:${BASE_REF}")
+              fi
             else
               EXTRA_ARGS+=(--force-full --force-full-reason "workflow-dispatch-full")
             fi
@@ -151,7 +158,7 @@ jobs:
 
   lint-diff:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' || needs.detect-changes.outputs.run_planner_guard == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -170,10 +177,11 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 'Test ESLint Rules & Diff Linter'
+        if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' }}
         run: pnpm test:eslint
 
       - name: 'Run Diff ESLint'
-        if: github.event_name == 'pull_request'
+        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.run_lint_diff == 'true' }}
         run: |
           if git rev-parse --verify -q HEAD^2 >/dev/null; then
             pnpm lint:diff --base HEAD^1
@@ -181,6 +189,10 @@ jobs:
             echo "::error::Expected pull_request merge commit (HEAD^2) for diff ESLint."
             exit 1
           fi
+
+      - name: 'Test Incremental Planner & Guardrails'
+        if: ${{ needs.detect-changes.outputs.run_planner_guard == 'true' }}
+        run: pnpm test:scripts
 
   test-global:
     needs: detect-changes

@@ -57,7 +57,7 @@ jobs:
       run_admin: ${{ steps.plan.outputs.run_admin }}
       mode_admin: ${{ steps.plan.outputs.mode_admin }}
       checks_admin: ${{ steps.plan.outputs.checks_admin }}
-      should_report: ${{ steps.plan.outputs.should_report }}
+      base_sha: ${{ steps.base.outputs.base_sha }}
 
     steps:
       - uses: actions/checkout@v4
@@ -70,35 +70,70 @@ jobs:
           allow-unsafe-pr-checkout: true
           persist-credentials: false
 
-      - name: Fetch base commit for diff
+      - name: Checkout trusted base planner & fetch diff base
+        id: base
         env:
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_MODE: ${{ github.event.inputs.mode }}
           DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REPO: ${{ github.repository }}
+          TRUSTED_WORKFLOW_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+
+          # 始终从受信任目标分支（与当前 workflow 同源的 github.sha）稀疏检出规划器，
+          # 避免依赖 PR head 自带脚本（兼容尚未同步 main 的旧 PR，且不在带凭据环境执行 PR 代码）。
+          PLANNER_DIR="${RUNNER_TEMP}/base-planner"
+          rm -rf "${PLANNER_DIR}"
+          mkdir -p "${PLANNER_DIR}"
+          git -C "${PLANNER_DIR}" init -q
+          git -C "${PLANNER_DIR}" sparse-checkout set scripts/test
+          git -C "${PLANNER_DIR}" fetch --no-tags --depth=1 --filter=blob:none \
+            "https://github.com/${BASE_REPO}.git" "${TRUSTED_WORKFLOW_SHA}"
+          git -C "${PLANNER_DIR}" checkout -q FETCH_HEAD
+
+          RESOLVED_BASE=""
           if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
             BASE_REF="${DISPATCH_BASE_REF:-main}"
             git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${BASE_REF}" || true
+            RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD 2>/dev/null || true)"
           elif [ "${EVENT_NAME}" = "pull_request_target" ] && [ -n "${PR_BASE_SHA}" ]; then
             if ! git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
               git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${PR_BASE_SHA}" || true
             fi
+            if git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+              RESOLVED_BASE="${PR_BASE_SHA}"
+            fi
           fi
+          echo "base_sha=${RESOLVED_BASE}" >> "${GITHUB_OUTPUT}"
 
-      - name: Update pro submodule
+      - name: Update pro submodule (scoped credentials)
         env:
           PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+          RESOLVED_BASE: ${{ steps.base.outputs.base_sha }}
         run: |
+          set -euo pipefail
           if [ -f .gitmodules ]; then
             if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
               echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
               exit 1
             fi
-            git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
-            git submodule update --init --depth=50 pro || git submodule update --init pro
+            AUTH_CFG="url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/"
+            git -c "${AUTH_CFG}" submodule update --init --depth=50 pro || \
+              git -c "${AUTH_CFG}" submodule update --init pro
+
+            # 仅在子模块指针相对基线发生变化且基线提交不在浅克隆内时，按需补充拉取基线提交。
+            if [ -n "${RESOLVED_BASE}" ]; then
+              MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
+              OLD_PRO_SHA="$(git rev-parse "${MERGE_BASE}:pro" 2>/dev/null || true)"
+              NEW_PRO_SHA="$(git rev-parse HEAD:pro 2>/dev/null || true)"
+              if [ -n "${OLD_PRO_SHA}" ] && [ "${OLD_PRO_SHA}" != "${NEW_PRO_SHA}" ]; then
+                if ! git -C pro cat-file -e "${OLD_PRO_SHA}^{commit}" 2>/dev/null; then
+                  git -C pro -c "${AUTH_CFG}" fetch --no-tags --depth=1 origin "${OLD_PRO_SHA}" || true
+                fi
+              fi
+            fi
           fi
 
       - uses: actions/setup-node@v4
@@ -110,7 +145,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_MODE: ${{ github.event.inputs.mode }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RESOLVED_BASE: ${{ steps.base.outputs.base_sha }}
           HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-tests') }}
         run: |
           set -euo pipefail
@@ -118,7 +153,11 @@ jobs:
 
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
-              EXTRA_ARGS+=(--base FETCH_HEAD --full-probability 0)
+              if [ -n "${RESOLVED_BASE}" ]; then
+                EXTRA_ARGS+=(--base "${RESOLVED_BASE}" --full-probability 0)
+              else
+                EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed")
+              fi
             else
               EXTRA_ARGS+=(--force-full --force-full-reason "workflow-dispatch-full")
             fi
@@ -127,26 +166,21 @@ jobs:
           else
             if [ "${HAS_FULL_LABEL}" = "true" ]; then
               EXTRA_ARGS+=(--force-full --force-full-reason "pr-label:run-full-tests")
-            elif [ -n "${PR_BASE_SHA}" ]; then
-              EXTRA_ARGS+=(--base "${PR_BASE_SHA}")
+            elif [ -n "${RESOLVED_BASE}" ]; then
+              EXTRA_ARGS+=(--base "${RESOLVED_BASE}")
             fi
           fi
 
-          node ./scripts/test/affected.mjs \
+          # 仅使用目标分支规划器计算最小标量输出，脱敏私有路径，且绝不向公开主仓上传含 Pro 路径的 artifact。
+          node "${RUNNER_TEMP}/base-planner/scripts/test/affected.mjs" \
+            --repo-root "${GITHUB_WORKSPACE}" \
             --scopes admin \
             --include-pro \
+            --redact-pro-paths \
             --full-probability 0.05 \
-            --plan-out test-plan-pro.json \
             --github-output "${GITHUB_OUTPUT}" \
             --summary-file "${GITHUB_STEP_SUMMARY}" \
             "${EXTRA_ARGS[@]}"
-
-      - name: Upload pro test plan
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-plan-pro
-          path: test-plan-pro.json
-          retention-days: 1
 
   test:
     needs: detect-changes
@@ -163,27 +197,56 @@ jobs:
             github.event.pull_request.head.sha || github.ref }}
           repository: ${{ github.event_name == 'pull_request_target' &&
             github.event.pull_request.head.repo.full_name || github.repository }}
+          fetch-depth: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' && 50 || 1 }}
           allow-unsafe-pr-checkout: true
           persist-credentials: false
 
-      - name: Download pro test plan
+      - name: Checkout trusted base planner & fetch diff base
         if: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: test-plan-pro
-          path: ${{ runner.temp }}/ci-test-plan
+        env:
+          BASE_REPO: ${{ github.repository }}
+          TRUSTED_WORKFLOW_SHA: ${{ github.sha }}
+          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          PLANNER_DIR="${RUNNER_TEMP}/base-planner"
+          rm -rf "${PLANNER_DIR}"
+          mkdir -p "${PLANNER_DIR}"
+          git -C "${PLANNER_DIR}" init -q
+          git -C "${PLANNER_DIR}" sparse-checkout set scripts/test
+          git -C "${PLANNER_DIR}" fetch --no-tags --depth=1 --filter=blob:none \
+            "https://github.com/${BASE_REPO}.git" "${TRUSTED_WORKFLOW_SHA}"
+          git -C "${PLANNER_DIR}" checkout -q FETCH_HEAD
 
-      - name: Update submodules
+          if [ -n "${RESOLVED_BASE}" ] && ! git rev-parse --verify "${RESOLVED_BASE}^{commit}" >/dev/null 2>&1; then
+            git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${RESOLVED_BASE}" || true
+          fi
+
+      - name: Update submodules (scoped credentials)
         env:
           PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
         run: |
+          set -euo pipefail
           if [ -f .gitmodules ]; then
             if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
               echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
               exit 1
             fi
-            git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
-            git submodule update --init --recursive --jobs 8
+            AUTH_CFG="url.https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/.insteadOf=https://github.com/"
+            git -c "${AUTH_CFG}" submodule update --init --recursive --jobs 8
+
+            if [ "${MODE_ADMIN}" = "incremental" ] && [ -n "${RESOLVED_BASE}" ]; then
+              MERGE_BASE="$(git merge-base "${RESOLVED_BASE}" HEAD 2>/dev/null || printf '%s' "${RESOLVED_BASE}")"
+              OLD_PRO_SHA="$(git rev-parse "${MERGE_BASE}:pro" 2>/dev/null || true)"
+              NEW_PRO_SHA="$(git rev-parse HEAD:pro 2>/dev/null || true)"
+              if [ -n "${OLD_PRO_SHA}" ] && [ "${OLD_PRO_SHA}" != "${NEW_PRO_SHA}" ]; then
+                if ! git -C pro cat-file -e "${OLD_PRO_SHA}^{commit}" 2>/dev/null; then
+                  git -C pro -c "${AUTH_CFG}" fetch --no-tags --depth=1 origin "${OLD_PRO_SHA}" || true
+                fi
+              fi
+            fi
           fi
 
       - name: Install system deps for node-canvas
@@ -197,6 +260,28 @@ jobs:
         with:
           node-version: '24'
           cache: 'pnpm'
+
+      - name: Generate local-only incremental test plan
+        if: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' }}
+        env:
+          RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ -n "${RESOLVED_BASE}" ]; then
+            EXTRA_ARGS+=(--base "${RESOLVED_BASE}")
+          else
+            EXTRA_ARGS+=(--force-full --force-full-reason "missing-base-sha")
+          fi
+          # 完整测试计划仅保存在本 runner 临时目录中消费，不上传为公开 artifact。
+          node "${RUNNER_TEMP}/base-planner/scripts/test/affected.mjs" \
+            --repo-root "${GITHUB_WORKSPACE}" \
+            --scopes admin \
+            --include-pro \
+            --redact-pro-paths \
+            --full-probability 0 \
+            --plan-out "${RUNNER_TEMP}/test-plan-pro.json" \
+            "${EXTRA_ARGS[@]}"
 
       - name: Install Deps
         run: pnpm install --frozen-lockfile
@@ -212,8 +297,14 @@ jobs:
         env:
           INVOKE_TOKEN_SECRET: fastgpt_test_invoke_token_secret_32
           FASTGPT_TEST_SCOPE: admin
-          FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' && format('{0}/ci-test-plan/test-plan-pro.json', runner.temp) || '' }}
-        run: pnpm test
+          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+        run: |
+          set -euo pipefail
+          # 兼容尚未同步 main 的旧 PR：若 PR head 的 scripts/test/run.mjs 尚未支持 FASTGPT_TEST_PLAN_FILE，沿用全量入口。
+          if [ "${MODE_ADMIN}" = "incremental" ] && [ -f "${RUNNER_TEMP}/test-plan-pro.json" ] && grep -q 'FASTGPT_TEST_PLAN_FILE' scripts/test/run.mjs; then
+            export FASTGPT_TEST_PLAN_FILE="${RUNNER_TEMP}/test-plan-pro.json"
+          fi
+          pnpm test
 
       - name: Upload Coverage
         if: always() && hashFiles('pro/admin/coverage/coverage-summary.json') != ''

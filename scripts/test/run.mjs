@@ -19,8 +19,9 @@ const workspaceFilters = {
 };
 const workspaceScopes = Object.keys(workspaceFilters);
 const optionalWorkspaceScopes = new Set(['workflow-core']);
-const mongoRequiredScopes = new Set(['app', 'admin', 'dal', 'service']);
 const supportedModes = ['unit', 'integration', 'sandbox', 'all'];
+
+const scopeRequiresMongo = (scope) => Boolean(SCOPE_CONFIGS[scope]?.needsMongo);
 
 const parseListValue = (raw) =>
   (raw ?? '')
@@ -250,7 +251,7 @@ export const resolveTestPlan = ({
 
   // 2. 全量 workspace 测试仅在包含 Mongo 依赖包时启动共享 MongoMemoryReplSet。
   if (selectedWorkspaces.length > 0) {
-    const needsMongo = selectedWorkspaces.some((scope) => mongoRequiredScopes.has(scope));
+    const needsMongo = selectedWorkspaces.some(scopeRequiresMongo);
     plan.push(
       wrapWithMongoIfNeeded({
         needsMongo,

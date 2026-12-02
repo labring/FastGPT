@@ -30,6 +30,7 @@ on:
       - 'tsconfig.json'
       - 'vitest.config.mts'
       - 'vitest.eslint.config.mts'
+      - 'vitest.scripts.config.mts'
       - 'eslint.config.mjs'
       - '.npmrc'
       - '.github/workflows/test-fastgpt.yaml'
@@ -87,6 +88,7 @@ jobs:
       mode_cli: ${{ steps.plan.outputs.mode_cli }}
       checks_cli: ${{ steps.plan.outputs.checks_cli }}
       run_lint_diff: ${{ steps.plan.outputs.run_lint_diff }}
+      run_planner_guard: ${{ steps.plan.outputs.run_planner_guard }}
       should_report_coverage: ${{ steps.plan.outputs.should_report_coverage }}
       should_report: ${{ steps.plan.outputs.should_report }}
 
@@ -108,14 +110,34 @@ jobs:
           DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-tests') }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           EXTRA_ARGS=()
 
+          fetch_ref() {
+            local target="$1"
+            if [ -n "${GITHUB_TOKEN:-}" ]; then
+              local auth_header
+              auth_header="$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 | tr -d '\n')"
+              git -c "http.extraheader=AUTHORIZATION: basic ${auth_header}" \
+                fetch --no-tags --depth=50 origin "${target}" || \
+                git fetch --no-tags --depth=50 origin "${target}" || true
+            else
+              git fetch --no-tags --depth=50 origin "${target}" || true
+            fi
+          }
+
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
               BASE_REF="${DISPATCH_BASE_REF:-main}"
-              EXTRA_ARGS+=(--base "origin/${BASE_REF}" --full-probability 0)
+              fetch_ref "${BASE_REF}"
+              RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD 2>/dev/null || true)"
+              if [ -n "${RESOLVED_BASE}" ]; then
+                EXTRA_ARGS+=(--base "${RESOLVED_BASE}" --full-probability 0)
+              else
+                EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed:${BASE_REF}")
+              fi
             else
               EXTRA_ARGS+=(--force-full --force-full-reason "workflow-dispatch-full")
             fi
@@ -125,6 +147,9 @@ jobs:
             if [ "${HAS_FULL_LABEL}" = "true" ]; then
               EXTRA_ARGS+=(--force-full --force-full-reason "pr-label:run-full-tests")
             elif [ -n "${PR_BASE_SHA}" ]; then
+              if ! git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+                fetch_ref "${PR_BASE_SHA}"
+              fi
               EXTRA_ARGS+=(--base "${PR_BASE_SHA}")
             fi
           fi
@@ -146,7 +171,7 @@ jobs:
 
   lint-diff:
     needs: detect-changes
-    if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' }}
+    if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' || needs.detect-changes.outputs.run_planner_guard == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -165,10 +190,11 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 'Test ESLint Rules & Diff Linter'
+        if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' }}
         run: pnpm test:eslint
 
       - name: 'Run Diff ESLint'
-        if: github.event_name == 'pull_request'
+        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.run_lint_diff == 'true' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -180,6 +206,10 @@ jobs:
             echo "::error::Unable to determine PR base commit for diff ESLint."
             exit 1
           fi
+
+      - name: 'Test Incremental Planner & Guardrails'
+        if: ${{ needs.detect-changes.outputs.run_planner_guard == 'true' }}
+        run: pnpm test:scripts
 
   test-global:
     needs: detect-changes

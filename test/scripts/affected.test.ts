@@ -181,7 +181,7 @@ describe('affected test planner', () => {
     expect(randomFull.globalFullReason).toBe('random-full (5% sampling)');
     expect(randomFull.scopes.service.mode).toBe('full');
 
-    // 2. 单文件业务改动精准裁剪，且无关 scope 自动 skip
+    // 2. 单文件业务改动精准裁剪：命中对应 service 测试与 DAL AST 守卫，无关 scope 自动 skip
     const narrow = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
       repoIndex,
@@ -197,11 +197,39 @@ describe('affected test planner', () => {
     expect(narrow.scopes.service.changedCoverageFiles).toEqual([
       'common/middle/reqFrequencyLimit.ts'
     ]);
+    expect(narrow.scopes.dal.mode).toBe('incremental');
+    expect(narrow.scopes.dal.selectedTests).toEqual(['test/db/package-exports.test.ts']);
     expect(narrow.scopes.global.mode).toBe('skip');
     expect(narrow.scopes.web.mode).toBe('skip');
     expect(narrow.scopes.cli.mode).toBe('skip');
+    expect(narrow.runPlannerGuard).toBe(false);
 
-    // 3. 根 test/mocks 改动仅将挂载 root setup 的 service/app 升级为 full，不拖累其他包
+    // 2b. Worker 源码与单测不能被误剪枝，且产物目录 projects/app/worker 仍被排除
+    const workerSrcChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['packages/service/worker/readFile/extension/xlsxPreflight.ts']
+    });
+    expect(workerSrcChange.scopes.service.mode).toBe('incremental');
+    expect(workerSrcChange.scopes.service.selectedTests).toContain(
+      'test/worker/readFile/extension/xlsxPreflight.test.ts'
+    );
+
+    const workerTestChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['packages/service/test/worker/utils.test.ts']
+    });
+    expect(workerTestChange.scopes.service.mode).toBe('incremental');
+    expect(workerTestChange.scopes.service.selectedTests).toContain('test/worker/utils.test.ts');
+    expect(workerTestChange.runPlannerGuard).toBe(true);
+
+    expect(repoIndex.existingFileSet.has('packages/service/test/worker/utils.test.ts')).toBe(true);
+    expect(
+      [...repoIndex.existingFileSet].some((file) => file.startsWith('projects/app/worker/'))
+    ).toBe(false);
+
+    // 3. 公共 setup 及其传递依赖（test/mocks 与 test/utils/env.ts）触发挂载该 setup 的 service/app 全量
     const mockChange = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
       repoIndex,
@@ -214,7 +242,19 @@ describe('affected test planner', () => {
     expect(mockChange.scopes.dal.mode).toBe('skip');
     expect(mockChange.scopes.web.mode).toBe('skip');
 
-    // 4. eslint.config.mjs 仅触发 cli 静态检查，不再触发全量单测
+    const setupHelperChange = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['test/utils/env.ts']
+    });
+    expect(setupHelperChange.globalFull).toBe(false);
+    expect(setupHelperChange.scopes.service.mode).toBe('full');
+    expect(setupHelperChange.scopes.service.reason).toContain('setup-dependency-changed');
+    expect(setupHelperChange.scopes.app.mode).toBe('full');
+    expect(setupHelperChange.scopes.global.mode).toBe('skip');
+    expect(setupHelperChange.scopes.dal.mode).toBe('skip');
+
+    // 4. eslint.config.mjs 触发 lint-diff、cli 静态检查与 DAL ESLint 规则守卫，不触发全量单测
     const eslintChange = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
       repoIndex,
@@ -223,6 +263,8 @@ describe('affected test planner', () => {
     expect(eslintChange.globalFull).toBe(false);
     expect(eslintChange.scopes.cli.mode).toBe('skip');
     expect(eslintChange.scopes.cli.runChecks).toBe(true);
+    expect(eslintChange.scopes.dal.mode).toBe('incremental');
+    expect(eslintChange.scopes.dal.selectedTests).toEqual(['test/db/package-exports.test.ts']);
     const outputs = formatActionOutputs(eslintChange);
     expect(outputs.run_lint_diff).toBe('true');
     expect(outputs.should_report).toBe('true');
@@ -241,6 +283,19 @@ describe('affected test planner', () => {
     expect(vmOutputs.run_lint_diff).toBe('true');
     expect(vmOutputs.should_report).toBe('true');
     expect(vmOutputs.should_report_coverage).toBe('false');
+
+    // 4c. redactProPaths 模式隐藏私有 pro 路径且保持计数与脱敏 reason
+    const redacted = computeAffectedTestPlan({
+      repoRoot: REPO_ROOT,
+      repoIndex,
+      changedFiles: ['pro/admin/src/service/secret.ts'],
+      redactProPaths: true,
+      forceFull: true,
+      forceFullReason: 'pro-file-changed (pro/admin/src/service/secret.ts)'
+    });
+    expect(redacted.changedFiles).toEqual([]);
+    expect(redacted.changedFileCount).toBe(1);
+    expect(redacted.globalFullReason).toBe('pro-file-changed (pro/**)');
 
     // 5. 隐式依赖规则：修改 API 路由文件自动命中 OpenAPI contract 守卫与直读测试
     const apiChange = computeAffectedTestPlan({

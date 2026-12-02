@@ -115,6 +115,11 @@ describe('resolveTestPlan', () => {
     expect(globalPlan[0]?.command).toBe('pnpm');
     expect(globalPlan[0]?.args).not.toContain('./scripts/test/withMongo.mjs');
 
+    const sdkPlan = resolveTestPlan({ scopeValue: 'sdk,sdk-codegen' });
+    expect(sdkPlan).toHaveLength(1);
+    expect(sdkPlan[0]?.command).toBe('pnpm');
+    expect(sdkPlan[0]?.args).not.toContain('./scripts/test/withMongo.mjs');
+
     const dalPlan = resolveTestPlan({ scopeValue: 'dal' });
     expect(dalPlan).toHaveLength(1);
     expect(dalPlan[0]?.command).toBe('node');

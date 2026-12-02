@@ -15,10 +15,15 @@ const IGNORED_DIRS = new Set([
   'dist',
   'coverage',
   '.turbo',
-  'worker',
   '.git',
   '.tsc-out'
 ]);
+
+/**
+ * 仅按精确仓库相对路径排除 worker 构建产物目录，
+ * 避免误剪枝 `packages/service/worker` 与 `packages/service/test/worker` 业务源码与单测。
+ */
+const IGNORED_REL_PATHS = new Set(['projects/app/worker', 'pro/admin/worker']);
 
 const INDEXED_SOURCE_EXT_RE = /\.(?:ts|tsx|mts|cts|mjs|cjs|js|jsx|json)$/;
 const PARSEABLE_CODE_EXT_RE = /\.(?:ts|tsx|mts|cts|mjs|cjs|js|jsx)$/;
@@ -36,6 +41,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/global',
     configFile: 'vitest.config.ts',
     testDir: 'packages/global/test',
+    setupEntries: ['test/vitestWorkers.ts'],
     coverageDirs: [
       'packages/global/common',
       'packages/global/core',
@@ -51,6 +57,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/dal',
     configFile: 'vitest.config.ts',
     testDir: 'packages/dal/test',
+    setupEntries: ['packages/dal/test/global-setup.ts', 'packages/dal/vitestBoundary.ts'],
     coverageDirs: ['packages/dal/redis', 'packages/dal/db'],
     needsMongo: true,
     downstream: ['service', 'app', 'admin']
@@ -62,6 +69,12 @@ export const SCOPE_CONFIGS = {
     configFile: 'vitest.config.ts',
     testDir: 'packages/service/test',
     excludeTestPrefixes: ['packages/service/test/integrations/'],
+    setupEntries: [
+      'test/setup.ts',
+      'test/globalSetup.ts',
+      'test/vitestWorkers.ts',
+      'packages/dal/vitestBoundary.ts'
+    ],
     coverageDirs: [
       'packages/service/common',
       'packages/service/core',
@@ -77,6 +90,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/web',
     configFile: 'vitest.config.ts',
     testDir: 'packages/web/test',
+    setupEntries: ['test/vitestWorkers.ts'],
     coverageDirs: ['packages/web/i18n'],
     needsMongo: false,
     downstream: ['app', 'admin']
@@ -87,6 +101,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/workflow-core',
     configFile: 'vitest.config.ts',
     testDir: 'packages/workflow-core/test',
+    setupEntries: [],
     coverageDirs: ['packages/workflow-core/src'],
     needsMongo: false,
     downstream: ['app', 'cli', 'admin']
@@ -97,6 +112,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/app',
     configFile: 'vitest.config.ts',
     testDir: 'projects/app/test',
+    setupEntries: ['test/setup.ts', 'test/globalSetup.ts', 'packages/dal/vitestBoundary.ts'],
     coverageDirs: ['projects/app/src'],
     needsMongo: true,
     downstream: []
@@ -107,6 +123,7 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/cli',
     configFile: 'vitest.config.ts',
     testDir: 'cli/test',
+    setupEntries: [],
     coverageDirs: ['cli/src'],
     needsMongo: false,
     downstream: ['app', 'admin']
@@ -117,6 +134,12 @@ export const SCOPE_CONFIGS = {
     packageName: '@fastgpt/admin',
     configFile: 'vitest.config.ts',
     testDir: 'pro/admin/test',
+    setupEntries: [
+      'pro/admin/test/support/polyfills.ts',
+      'pro/admin/test/support/setup.ts',
+      'pro/admin/test/support/globalSetup.ts',
+      'packages/dal/vitestBoundary.ts'
+    ],
     coverageDirs: ['pro/admin/src'],
     needsMongo: true,
     optional: true,
@@ -171,36 +194,22 @@ const MAIN_WORKFLOW_FULL_FILES = new Set([
 const PRO_WORKFLOW_FULL_FILES = new Set(['.github/workflows/test-fastgpt-pro.yaml', '.gitmodules']);
 
 /**
- * 根 `test/` 下被 Vitest `setupFiles` / `globalSetup` 加载的公共运行时文件，
- * 仅对实际挂载了该 setup 的 scope 触发全量，避免拖累无 setup 的包。
+ * 判断文件是否属于测试基础设施基座（setup / mocks / harness / boundary 插件）。
+ * 从各 scope 实际挂载的 `setupEntries` 出发，在测试基座域内递归追踪全部静态传递依赖，
+ * 并包含 `setupEntries` 直接调用的 1-hop 引导模块，自动覆盖如 `test/utils/env.ts`、`privateBoundary.mjs` 等依赖。
  */
-const ROOT_SETUP_SCOPED_FULL_RULES = [
-  {
-    match: (file) =>
-      file === 'test/setup.ts' ||
-      file === 'test/globalSetup.ts' ||
-      file === 'test/setupModels.ts' ||
-      file === 'test/modelCache.ts' ||
-      matchesPrefix(file, 'test/mocks') ||
-      matchesPrefix(file, 'test/datas'),
-    scopes: ['service', 'app'],
-    reason: 'root-test-setup-changed'
-  },
-  {
-    match: (file) => file === 'test/vitestWorkers.ts',
-    scopes: ['global', 'service', 'web', 'app'],
-    reason: 'vitest-workers-config-changed'
-  },
-  {
-    match: (file) => matchesPrefix(file, 'pro/admin/test/support'),
-    scopes: ['admin'],
-    reason: 'pro-admin-test-setup-changed'
-  }
-];
+const isSetupHarnessFile = (filePath) =>
+  matchesPrefix(filePath, 'test') ||
+  matchesPrefix(filePath, 'pro/admin/test/support') ||
+  filePath === 'packages/dal/test/global-setup.ts' ||
+  filePath === 'packages/dal/vitestBoundary.ts' ||
+  filePath === 'packages/dal/privateBoundary.mjs' ||
+  filePath === 'packages/dal/db/testing.ts' ||
+  matchesPrefix(filePath, 'packages/dal/db/testing');
 
 /**
  * 显式声明通过 `fs.readFile*` / `readdir*` 扫描源码或静态资产的非 import 依赖测试。
- * 与 `test/affectedTests.test.ts` 的自检联动，避免新增架构守卫测试时静默漏测。
+ * 与 `test/scripts/affected.test.ts` 的自检联动，避免新增架构守卫测试时静默漏测。
  */
 export const IMPLICIT_DEPENDENCY_RULES = [
   {
@@ -220,7 +229,16 @@ export const IMPLICIT_DEPENDENCY_RULES = [
       file === 'packages/service/package.json' ||
       file === 'packages/dal/vitestBoundary.ts' ||
       file === 'packages/dal/privateBoundary.mjs' ||
-      /(?:^|\/)vitest(?:\.[^/]+)?\.config\.[cm]?ts$/.test(file)
+      file === 'eslint.config.mjs' ||
+      matchesPrefix(file, 'scripts/eslint') ||
+      /(?:^|\/)vitest(?:\.[^/]+)?\.config\.[cm]?ts$/.test(file) ||
+      (/\.tsx?$/.test(file) &&
+        matchesAnyPrefix(file, [
+          'packages/dal/db',
+          'packages/service',
+          'projects/app/src',
+          'pro/admin/src'
+        ]))
   },
   {
     id: 'global-i18n-boundary',
@@ -424,12 +442,35 @@ const SCOPE_EXTRA_CHECK_RULES = {
   admin: (files) =>
     files.some(
       (file) =>
-        matchesAnyPrefix(file, ['packages/dal', 'pro/admin/src']) ||
-        (matchesPrefix(file, 'packages/service') &&
-          /(?:schema|Schema)[A-Za-z0-9_]*\.ts$|(?:^|\/)ttl\.ts$/.test(file)) ||
+        matchesAnyPrefix(file, ['packages/dal', 'pro/admin/src', 'scripts/eslint']) ||
+        file === 'eslint.config.mjs' ||
+        file === 'packages/service/package.json' ||
+        (/\.tsx?$/.test(file) &&
+          matchesAnyPrefix(file, ['packages/service', 'projects/app/src'])) ||
         /(?:^|\/)vitest(?:\.[^/]+)?\.config\.[cm]?ts$/.test(file)
     )
 };
+
+const PLANNER_GUARD_PREFIXES = [
+  'scripts/test',
+  'test/scripts',
+  'test/testRunner.test.ts',
+  'test/vitestWorkers.ts',
+  'test/vitestWorkers.test.ts',
+  'vitest.scripts.config.mts'
+];
+
+/**
+ * 任何新增/修改单测或测试规划脚本的 PR 均须执行根脚本防漂移自检（`pnpm test:scripts`），
+ * 防止新加入的 `fs` 扫描型守卫测试遗漏登记。
+ *
+ * @param {string[]} changedFiles
+ * @returns {boolean}
+ */
+export const shouldRunPlannerGuard = (changedFiles) =>
+  changedFiles.some(
+    (file) => TEST_FILE_RE.test(file) || matchesAnyPrefix(file, PLANNER_GUARD_PREFIXES)
+  );
 
 /**
  * 轻量级 JS/TS 词法扫描器：跳过单行/多行注释及字符串字面量内部文本，
@@ -555,9 +596,10 @@ const VI_MOCK_METHODS = new Set(['mock', 'doMock', 'unmock', 'importActual', 'im
  * require.resolve()、vi.mock/doMock/unmock/importActual/importMock() 及 new URL('./...', import.meta.url)。
  *
  * @param {string} source
+ * @param {{ includeMocks?: boolean }} [options]
  * @returns {string[]}
  */
-export const extractModuleSpecifiers = (source) => {
+export const extractModuleSpecifiers = (source, { includeMocks = true } = {}) => {
   const tokens = tokenizeCode(source);
   const specifiers = new Set();
 
@@ -639,6 +681,7 @@ export const extractModuleSpecifiers = (source) => {
 
     // 3. vi.mock / vi.doMock / vi.unmock / vi.importActual / vi.importMock
     if (
+      includeMocks &&
       tok.type === 'id' &&
       tok.value === 'vi' &&
       prev?.value !== '.' &&
@@ -874,10 +917,11 @@ const collectRepoFiles = ({ repoRoot, includePro }) => {
     for (const entry of readdirSync(absDir, { withFileTypes: true })) {
       if (IGNORED_DIRS.has(entry.name)) continue;
       const absPath = path.join(absDir, entry.name);
+      const rel = toPosixPath(path.relative(repoRoot, absPath));
+      if (IGNORED_REL_PATHS.has(rel)) continue;
       if (entry.isDirectory()) {
         walk(absPath);
       } else if (entry.isFile() && !entry.name.endsWith('.d.ts')) {
-        const rel = toPosixPath(path.relative(repoRoot, absPath));
         // 源码/测试/JSON 以及测试 fixtures（如 .pem.txt/.base64）都纳入节点集
         if (INDEXED_SOURCE_EXT_RE.test(entry.name) || rel.includes('/fixtures/')) {
           collected.push(rel);
@@ -1191,10 +1235,58 @@ const isExcludedCoverageFile = (scopeName, repoRelativePath) => {
  *   globalFull: boolean;
  *   globalFullReason: string | null;
  *   runLintDiff: boolean;
+ *   runPlannerGuard: boolean;
+ *   changedFileCount: number;
  *   changedFiles: string[];
  *   scopes: Record<string, ScopeExecutionPlan>;
  * }} AffectedTestPlan
  */
+
+const redactProPathInText = (text) =>
+  typeof text === 'string' ? text.replace(/\bpro\/[^\s),]+/g, 'pro/**') : text;
+
+/**
+ * 收集单个 scope 挂载的 `setupEntries` 的测试基座依赖集合：
+ * - 沿测试基座域（`test/**`、`pro/admin/test/support/**`、`vitestBoundary` 等）递归追踪所有真实 import（跳过 `vi.mock`）；
+ * - 同时纳入 `setupEntries` 直接调用的 1-hop 引导模块（如 `connectMongo`、`initGlobalVariables`、`loadVectorDBEnv`）。
+ *
+ * @param {{ repoRoot: string; entries: string[]; graphNodeSet: Set<string>; existingFileSet: Set<string> }} params
+ * @returns {Set<string>}
+ */
+const collectSetupDependencies = ({ repoRoot, entries, graphNodeSet, existingFileSet }) => {
+  const deps = new Set();
+  const queue = [];
+  const entrySet = new Set(entries);
+
+  for (const entry of entries) {
+    deps.add(entry);
+    queue.push(entry);
+  }
+
+  for (let i = 0; i < queue.length; i += 1) {
+    const current = queue[i];
+    if (!existingFileSet.has(current) || !PARSEABLE_CODE_EXT_RE.test(current)) continue;
+    const content = readFileSync(path.join(repoRoot, current), 'utf8');
+    // 跳过 vi.mock(...) 目标：被 mock 替换掉的业务模块不会在 setup 阶段执行。
+    const specifiers = extractModuleSpecifiers(content, { includeMocks: false });
+    for (const specifier of specifiers) {
+      const target = resolveModuleSpecifier({
+        fromFile: current,
+        specifier,
+        fileSet: graphNodeSet
+      });
+      if (target === undefined || deps.has(target)) continue;
+      if (isSetupHarnessFile(target)) {
+        deps.add(target);
+        queue.push(target);
+      } else if (entrySet.has(current)) {
+        deps.add(target);
+      }
+    }
+  }
+
+  return deps;
+};
 
 /**
  * 预构建全仓源码索引与静态反向依赖图，供同仓库多次规划查询复用。
@@ -1227,7 +1319,21 @@ export const buildRepoDependencyIndex = ({ repoRoot, includePro = false, extraNo
     }
   }
 
-  return { indexedFiles, existingFileSet, reverseGraph };
+  const setupDepsByScope = new Map();
+  for (const [scopeName, config] of Object.entries(SCOPE_CONFIGS)) {
+    if (config.optional && !includePro) continue;
+    setupDepsByScope.set(
+      scopeName,
+      collectSetupDependencies({
+        repoRoot,
+        entries: config.setupEntries ?? [],
+        graphNodeSet,
+        existingFileSet
+      })
+    );
+  }
+
+  return { indexedFiles, existingFileSet, reverseGraph, setupDepsByScope };
 };
 
 /**
@@ -1246,6 +1352,7 @@ export const buildRepoDependencyIndex = ({ repoRoot, includePro = false, extraNo
  *   maxIncrementalFiles?: number;
  *   maxIncrementalRatio?: number;
  *   proDiffFailed?: boolean;
+ *   redactProPaths?: boolean;
  *   repoIndex?: ReturnType<typeof buildRepoDependencyIndex>;
  * }} options
  * @returns {AffectedTestPlan}
@@ -1263,8 +1370,10 @@ export const computeAffectedTestPlan = ({
   maxIncrementalFiles = DEFAULT_MAX_INCREMENTAL_FILES,
   maxIncrementalRatio = DEFAULT_MAX_INCREMENTAL_RATIO,
   proDiffFailed = false,
+  redactProPaths = false,
   repoIndex
 }) => {
+  const formatReason = (reason) => (redactProPaths ? redactProPathInText(reason) : reason);
   const normalizedChanged = [...new Set(changedFiles.map(toPosixPath).filter(Boolean))].sort();
   const deletedSet = new Set(deletedFiles.map(toPosixPath).filter(Boolean));
   const activeScopes = scopes.filter((scope) => {
@@ -1296,7 +1405,7 @@ export const computeAffectedTestPlan = ({
   // 2. 检查全局全量触发条件：强制开关 > 随机全量抽样 > 仓库级基础设施文件变更。
   let globalFullReason = null;
   if (forceFull) {
-    globalFullReason = forceFullReason ?? 'force-full';
+    globalFullReason = formatReason(forceFullReason ?? 'force-full');
   } else if (shouldRunRandomFull({ fullProbability, random })) {
     globalFullReason = `random-full (${formatProbabilityPct(fullProbability)} sampling)`;
   } else {
@@ -1307,7 +1416,7 @@ export const computeAffectedTestPlan = ({
         (isMainMode && MAIN_WORKFLOW_FULL_FILES.has(file))
     );
     if (hitGlobalTrigger !== undefined) {
-      globalFullReason = `global-config-changed (${hitGlobalTrigger})`;
+      globalFullReason = formatReason(`global-config-changed (${hitGlobalTrigger})`);
     }
   }
 
@@ -1333,16 +1442,30 @@ export const computeAffectedTestPlan = ({
       globalFull: true,
       globalFullReason,
       runLintDiff: true,
-      changedFiles: normalizedChanged,
+      runPlannerGuard: true,
+      changedFileCount: normalizedChanged.length,
+      changedFiles: redactProPaths ? [] : normalizedChanged,
       scopes: scopePlans
     };
   }
 
-  // 3. 计算局部全量升级规则（setup/mocks、workspace 配置、Pro workflow/子模块 diff 失败）。
+  // 3. 构建或复用全仓静态反向依赖图与各 scope 的 setup 依赖集合。
+  const hasMissingNodes = normalizedChanged.some((file) => !existingFileSet.has(file));
+  const resolvedIndex =
+    repoIndex !== undefined && !hasMissingNodes
+      ? repoIndex
+      : buildRepoDependencyIndex({
+          repoRoot,
+          includePro,
+          extraNodes: normalizedChanged
+        });
+  const { reverseGraph, setupDepsByScope } = resolvedIndex;
+
+  // 4. 计算局部全量升级规则（setup 及其传递依赖、workspace 配置、Pro workflow/子模块 diff 失败）。
   const scopedFullReasons = new Map();
   const markScopeFull = (scope, reason) => {
     if (allTestsByScope.has(scope) && !scopedFullReasons.has(scope)) {
-      scopedFullReasons.set(scope, reason);
+      scopedFullReasons.set(scope, formatReason(reason));
     }
   };
 
@@ -1355,11 +1478,10 @@ export const computeAffectedTestPlan = ({
       markScopeFull('admin', `pro-workflow-config-changed (${file})`);
     }
 
-    for (const rule of ROOT_SETUP_SCOPED_FULL_RULES) {
-      if (rule.match(file)) {
-        for (const targetScope of rule.scopes) {
-          markScopeFull(targetScope, `${rule.reason} (${file})`);
-        }
+    for (const scope of activeScopes) {
+      const setupDeps = setupDepsByScope.get(scope);
+      if (setupDeps?.has(file)) {
+        markScopeFull(scope, `setup-dependency-changed (${file})`);
       }
     }
 
@@ -1378,17 +1500,6 @@ export const computeAffectedTestPlan = ({
       }
     }
   }
-
-  // 4. 构建全仓静态反向依赖图 (target -> Set<importer>)；若已传入预构建索引且无删除节点则直接复用。
-  const hasMissingNodes = normalizedChanged.some((file) => !existingFileSet.has(file));
-  const reverseGraph =
-    repoIndex !== undefined && !hasMissingNodes
-      ? repoIndex.reverseGraph
-      : buildRepoDependencyIndex({
-          repoRoot,
-          includePro,
-          extraNodes: normalizedChanged
-        }).reverseGraph;
 
   // 5. 从所有变更节点出发做反向 BFS，收集直接与传递受影响的测试文件。
   const visited = new Set(normalizedChanged);
@@ -1532,13 +1643,16 @@ export const computeAffectedTestPlan = ({
   const runLintDiff = normalizedChanged.some(
     (file) => isLintableTsFile(file) || matchesAnyPrefix(file, LINT_DIFF_CONFIG_PREFIXES)
   );
+  const runPlannerGuard = shouldRunPlannerGuard(normalizedChanged);
 
   return {
     fullProbability,
     globalFull: false,
     globalFullReason: null,
     runLintDiff,
-    changedFiles: normalizedChanged,
+    runPlannerGuard,
+    changedFileCount: normalizedChanged.length,
+    changedFiles: redactProPaths ? [] : normalizedChanged,
     scopes: scopePlans
   };
 };
@@ -1553,7 +1667,8 @@ export const formatActionOutputs = (plan) => {
   const outputs = {
     global_full: plan.globalFull ? 'true' : 'false',
     global_full_reason: plan.globalFullReason ?? '',
-    run_lint_diff: plan.runLintDiff ? 'true' : 'false'
+    run_lint_diff: plan.runLintDiff ? 'true' : 'false',
+    run_planner_guard: plan.runPlannerGuard ? 'true' : 'false'
   };
 
   let shouldReportCoverage = false;
@@ -1575,7 +1690,8 @@ export const formatActionOutputs = (plan) => {
   }
 
   outputs.should_report_coverage = shouldReportCoverage ? 'true' : 'false';
-  outputs.should_report = shouldReportCoverage || plan.runLintDiff ? 'true' : 'false';
+  outputs.should_report =
+    shouldReportCoverage || plan.runLintDiff || plan.runPlannerGuard ? 'true' : 'false';
   return outputs;
 };
 
@@ -1586,9 +1702,10 @@ export const formatActionOutputs = (plan) => {
  * @returns {string}
  */
 export const formatPlanMarkdownSummary = (plan) => {
+  const changedCount = plan.changedFileCount ?? plan.changedFiles.length;
   const headerNote = plan.globalFull
     ? `**Mode:** Full (${plan.globalFullReason})`
-    : `**Mode:** Incremental (changed files: ${plan.changedFiles.length}${
+    : `**Mode:** Incremental (changed files: ${changedCount}${
         plan.fullProbability > 0
           ? `, ${formatProbabilityPct(plan.fullProbability)} random full sampling`
           : ''
@@ -1618,8 +1735,10 @@ export const formatPlanMarkdownSummary = (plan) => {
 
 const parseCliArgs = (argv) => {
   const args = {
+    repoRoot: undefined,
     scopes: MAIN_CI_SCOPES,
     includePro: false,
+    redactProPaths: false,
     forceFull: false,
     forceFullReason: undefined,
     baseRef: undefined,
@@ -1638,6 +1757,10 @@ const parseCliArgs = (argv) => {
     const flag = argv[i];
     const next = argv[i + 1];
     switch (flag) {
+      case '--repo-root':
+        args.repoRoot = next;
+        i += 1;
+        break;
       case '--scopes':
         args.scopes = next
           .split(',')
@@ -1647,6 +1770,9 @@ const parseCliArgs = (argv) => {
         break;
       case '--include-pro':
         args.includePro = true;
+        break;
+      case '--redact-pro-paths':
+        args.redactProPaths = true;
         break;
       case '--force-full':
         args.forceFull = true;
@@ -1703,8 +1829,10 @@ const parseCliArgs = (argv) => {
 };
 
 const runCli = () => {
-  const repoRoot = path.resolve(import.meta.dirname, '../..');
   const cli = parseCliArgs(process.argv.slice(2));
+  const repoRoot = cli.repoRoot
+    ? path.resolve(process.cwd(), cli.repoRoot)
+    : path.resolve(import.meta.dirname, '../..');
 
   const envFullProbability = process.env.FASTGPT_TEST_FULL_PROBABILITY
     ? Number(process.env.FASTGPT_TEST_FULL_PROBABILITY)
@@ -1769,7 +1897,8 @@ const runCli = () => {
     random: () => 1,
     maxIncrementalFiles: cli.maxIncrementalFiles,
     maxIncrementalRatio: cli.maxIncrementalRatio,
-    proDiffFailed
+    proDiffFailed,
+    redactProPaths: cli.redactProPaths
   });
 
   if (cli.planOut) {
