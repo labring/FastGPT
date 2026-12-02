@@ -502,6 +502,40 @@ describe('FastGPT root ESLint governance rules', () => {
     expect(afterJs).toBe(beforeJs);
   });
 
+  it('preserves module initialization order under default type erasure when inline-type and runtime value imports surround a side-effect import', async () => {
+    const fixEslint = new ESLint({ cwd: REPO_ROOT, fix: true });
+    const source = [
+      "import { type Label } from './register.mjs';",
+      "import './init.mjs';",
+      "import { readLabel } from './register.mjs';",
+      'export const out: Label = readLabel();',
+      ''
+    ].join('\n');
+
+    const [result] = await fixEslint.lintText(source, {
+      filePath: path.join(REPO_ROOT, 'packages/global/core/demo/initOrder.ts')
+    });
+    expect(result.messages.filter((m) => m.severity === 2)).toEqual([]);
+    expect(result.output).toBeUndefined();
+
+    const transpile = (code: string) =>
+      ts.transpileModule(code, {
+        fileName: 'initOrder.ts',
+        compilerOptions: {
+          module: ts.ModuleKind.ESNext,
+          target: ts.ScriptTarget.ES2022,
+          verbatimModuleSyntax: false
+        }
+      }).outputText;
+
+    const beforeJs = transpile(source);
+    const afterJs = transpile(result.output ?? source);
+    expect(beforeJs.indexOf("import './init.mjs';")).toBeLessThan(
+      beforeJs.indexOf("import { readLabel } from './register.mjs';")
+    );
+    expect(afterJs).toBe(beforeJs);
+  });
+
   it('skips autofix when either the first or second duplicate import contains inner comments', async () => {
     const fixEslint = new ESLint({ cwd: REPO_ROOT, fix: true });
 

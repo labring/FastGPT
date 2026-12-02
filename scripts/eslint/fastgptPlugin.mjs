@@ -663,10 +663,23 @@ const disableReasonGuardProcessor = {
 const isTypeOnlyImportDeclaration = (node) => node.importKind === 'type';
 
 /**
+ * 判断导入声明是否为「仅含内联 `type` 具名绑定」的声明（如 `import { type A } from '...'`）。
+ * 在默认类型擦除模式下该语句会被整条擦除，若与后方含运行时值的 `import` 合并到前一条位置，会提前触发模块初始化；
+ * 在 `verbatimModuleSyntax: true` 下它又会保留 `import {}`，因此需单独分组，仅同组内合并。
+ *
+ * @param {any} node
+ * @returns {boolean}
+ */
+const isInlineTypeOnlyNamedImportDeclaration = (node) =>
+  node.importKind !== 'type' &&
+  node.specifiers.length > 0 &&
+  node.specifiers.every((spec) => spec.type === 'ImportSpecifier' && spec.importKind === 'type');
+
+/**
  * 为导入声明计算去重分组键：
- * - 区分运行期值导入、声明级类型导入（默认/具名/命名空间）、运行期命名空间导入与纯副作用导入，
- *   避免误将运行期值合并进 `import type`（TS1361）、把 `import { type X }` 降级成 `import type` 丢失 `verbatimModuleSyntax` 副作用，
- *   或把默认+具名类型拼成非法 `import type A, { B }`（TS1363）。
+ * - 区分运行期值导入、仅内联 `type` 具名导入、声明级类型导入（默认/具名/命名空间）、运行期命名空间导入与纯副作用导入，
+ *   同时保证在 `verbatimModuleSyntax: true` 与默认类型擦除两种编译模式下均不丢失模块加载副作用或改变模块首次初始化顺序，
+ *   并避免 `TS1361` / `TS1363` 编译错误。
  *
  * @param {any} node
  * @returns {string | null}
@@ -690,6 +703,9 @@ const getDuplicateImportGroupKey = (node) => {
   }
   if (node.specifiers.some((spec) => spec.type === 'ImportNamespaceSpecifier')) {
     return `namespace::${source}`;
+  }
+  if (isInlineTypeOnlyNamedImportDeclaration(node)) {
+    return `inline-type-named::${source}`;
   }
   return `value::${source}`;
 };
@@ -756,7 +772,7 @@ const createMergeDuplicateImportFixer = ({ sourceCode, first, second, groupKind 
     return (fixer) => fixer.removeRange(removeRangeFor(second));
   }
 
-  if (groupKind !== 'value' && groupKind !== 'type-named') {
+  if (groupKind !== 'value' && groupKind !== 'type-named' && groupKind !== 'inline-type-named') {
     return undefined;
   }
 
