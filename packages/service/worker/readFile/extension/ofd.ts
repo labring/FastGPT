@@ -3,7 +3,7 @@ import { type Entry, fromBuffer, type ZipFile } from 'yauzl';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { type ReadRawTextByBuffer, type ReadFileResponse } from '../type';
-import { getLogger, LogCategories } from '../../../common/logger';
+import { getWorkerLogger } from '../../utils/logger';
 
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
@@ -428,7 +428,7 @@ const parseDocumentPages = (documentXml: string, documentPath: string) => {
 };
 
 export const readOfdFile = async ({ buffer }: ReadRawTextByBuffer): Promise<ReadFileResponse> => {
-  const logger = getLogger(LogCategories.INFRA.WORKER);
+  const logger = getWorkerLogger();
   let zip: ZipFile | undefined;
   let zipClosed = false;
   const closeZip = () => {

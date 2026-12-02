@@ -436,6 +436,37 @@ export default defineConfig([
     }
   },
   {
+    name: 'fastgpt/worker-no-direct-otel-logger',
+    files: [
+      'packages/service/worker/readFile/**/*.{ts,tsx,mts,cts}',
+      'packages/service/worker/htmlStr2Md/**/*.{ts,tsx,mts,cts}',
+      'packages/service/worker/countGptMessagesTokens/**/*.{ts,tsx,mts,cts}',
+      'packages/service/worker/text2Chunks/**/*.{ts,tsx,mts,cts}',
+      'packages/service/worker/utils/**/*.{ts,tsx,mts,cts}'
+    ],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '**/common/logger',
+                '**/common/logger/*',
+                '@fastgpt/service/common/logger',
+                '@fastgpt/service/common/logger/*',
+                '@fastgpt-sdk/otel',
+                '@fastgpt-sdk/otel/*'
+              ],
+              message:
+                'worker 线程未初始化 OTel/LogTape，禁止直接引入 common/logger 或 @fastgpt-sdk/otel，请使用 worker/utils/logger 的 getWorkerLogger()（经主线程 WorkerPool 统一采集）。'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
     name: 'fastgpt/server-no-console',
     files: [
       'packages/service/**/*.{ts,tsx,mts,cts}',

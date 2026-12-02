@@ -1,9 +1,11 @@
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 // @ts-ignore
 import('pdfjs-dist/legacy/build/pdf.worker.min.mjs');
-import { type WorkerLogger } from '../../../../utils/logger';
+import { getWorkerLogger } from '../../../../utils/logger';
 import { type ParsedPage, type ReadFileResponse, type ReadRawTextByBuffer } from '../../../type';
 import { postprocessPdfPages } from '../pdfTextPostprocess';
+
+const logger = getWorkerLogger();
 
 type PdfJsTextToken = {
   str: string;
@@ -84,12 +86,9 @@ export const convertPdfJsTokenToTextItem = ({
  * PDF.js 仍作为 LiteParse WASM 依赖不可用时的兼容兜底，但两条解析路径会先各自
  * 标准化为 ParsedPage，再共享页眉页脚识别、坐标组行与段落合并规则。
  */
-export const readPdfByPdfJs = async (
-  { buffer }: ReadRawTextByBuffer,
-  options: {
-    logger?: Pick<WorkerLogger, 'error'>;
-  } = {}
-): Promise<ReadFileResponse> => {
+export const readPdfByPdfJs = async ({
+  buffer
+}: ReadRawTextByBuffer): Promise<ReadFileResponse> => {
   const readPDFPage = async (doc: any, pageNo: number): Promise<ParsedPage> => {
     let page: any;
 
@@ -114,7 +113,7 @@ export const readPdfByPdfJs = async (
         textItems
       };
     } catch (error) {
-      options.logger?.error('Failed to read pdf page', { pageNo, error });
+      logger.error('Failed to read pdf page', { pageNo, error });
       return {
         pageNum: pageNo,
         width: 0,

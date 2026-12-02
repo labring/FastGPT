@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { MessagePort } from 'worker_threads';
 
 export type WorkerLogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -8,15 +9,37 @@ export type WorkerLogPayload = {
   meta?: Record<string, unknown>;
 };
 
+export type WorkerLogPort = Pick<MessagePort, 'postMessage'>;
+
 export type WorkerLogger = Record<
   WorkerLogLevel,
   (message: string, meta?: Record<string, unknown>) => void
 >;
 
-const WORKER_LOG_LEVELS = new Set<WorkerLogLevel>(['debug', 'info', 'warn', 'error']);
+const workerLoggerStorage = new AsyncLocalStorage<WorkerLogger>();
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export const isWorkerLogLevel = (level: unknown): level is WorkerLogLevel =>
-  typeof level === 'string' && WORKER_LOG_LEVELS.has(level as WorkerLogLevel);
+  level === 'debug' || level === 'info' || level === 'warn' || level === 'error';
+
+/**
+ * 校验并收窄 worker 发回主线程的单向日志载荷。
+ */
+export const parseWorkerLogPayload = (data: unknown): WorkerLogPayload | undefined => {
+  if (!isPlainRecord(data)) return undefined;
+  const level = 'level' in data ? data.level : undefined;
+  const message = 'message' in data ? data.message : undefined;
+  if (!isWorkerLogLevel(level) || typeof message !== 'string') return undefined;
+
+  const rawMeta = 'meta' in data ? data.meta : undefined;
+  return {
+    level,
+    message,
+    meta: isPlainRecord(rawMeta) ? rawMeta : undefined
+  };
+};
 
 const toCloneSafeValue = (value: unknown, depth = 0): unknown => {
   if (
@@ -58,7 +81,11 @@ const toCloneSafeValue = (value: unknown, depth = 0): unknown => {
 
 const toCloneSafeMeta = (meta?: Record<string, unknown>): Record<string, unknown> | undefined => {
   if (!meta) return undefined;
-  return toCloneSafeValue(meta) as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(meta)) {
+    out[key] = toCloneSafeValue(entry, 1);
+  }
+  return out;
 };
 
 /**
@@ -72,7 +99,7 @@ export const createWorkerLogger = ({
   parentPort
 }: {
   taskId: string;
-  parentPort?: MessagePort | null;
+  parentPort?: WorkerLogPort | null;
 }): WorkerLogger => {
   const emit = (level: WorkerLogLevel, message: string, meta?: Record<string, unknown>) => {
     if (!parentPort) return;
@@ -112,3 +139,26 @@ export const createWorkerLogger = ({
     error: (message, meta) => emit('error', message, meta)
   };
 };
+
+/**
+ * 在 worker 任务异步上下文中绑定日志转发器，使深层解析模块可通过 `getWorkerLogger()` 无侵入记录日志。
+ */
+export const runWithWorkerLogger = <T>(
+  options: {
+    taskId: string;
+    parentPort?: WorkerLogPort | null;
+  },
+  fn: () => T
+): T => workerLoggerStorage.run(createWorkerLogger(options), fn);
+
+const contextualWorkerLogger: WorkerLogger = {
+  debug: (message, meta) => workerLoggerStorage.getStore()?.debug(message, meta),
+  info: (message, meta) => workerLoggerStorage.getStore()?.info(message, meta),
+  warn: (message, meta) => workerLoggerStorage.getStore()?.warn(message, meta),
+  error: (message, meta) => workerLoggerStorage.getStore()?.error(message, meta)
+};
+
+/**
+ * 获取当前 worker 任务上下文的日志转发器；脱离 worker 上下文（如单测直接调用解析函数）时安全 no-op。
+ */
+export const getWorkerLogger = (): WorkerLogger => contextualWorkerLogger;

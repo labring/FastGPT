@@ -1,8 +1,8 @@
 import { type UploadFileHandler } from '../readFile/type';
 import { resolveMimeExtension } from '../../common/s3/utils/mime';
-import { getLogger, LogCategories } from '../../common/logger';
+import { getWorkerLogger } from './logger';
 
-const logger = getLogger(LogCategories.INFRA.WORKER);
+const logger = getWorkerLogger();
 const MAX_PARSED_IMAGE_BUFFER_SIZE = 40 * 1024 * 1024;
 
 export class ParsedImageTooLargeError extends Error {

@@ -136,6 +136,18 @@ describe('FastGPT root ESLint governance rules', () => {
         ruleId: 'no-console'
       },
       {
+        name: 'worker thread importing common/logger directly',
+        filePath: 'packages/service/worker/readFile/extension/demo.ts',
+        code: "import { getLogger } from '../../../common/logger';\nexport const run = () => getLogger();\n",
+        ruleId: '@typescript-eslint/no-restricted-imports'
+      },
+      {
+        name: 'worker thread importing @fastgpt-sdk/otel directly',
+        filePath: 'packages/service/worker/htmlStr2Md/demo.ts',
+        code: "import { getLogger } from '@fastgpt-sdk/otel/logger';\nexport const run = () => getLogger();\n",
+        ruleId: '@typescript-eslint/no-restricted-imports'
+      },
+      {
         name: 'z.coerce.number() in .mts file',
         filePath: 'packages/next/demo.mts',
         code: "import z from 'zod';\nexport const s = z.coerce.number();\n",
@@ -248,6 +260,11 @@ describe('FastGPT root ESLint governance rules', () => {
         name: 'pre-logger bootstrap file instrumentation-node.ts may use console',
         filePath: 'projects/app/src/instrumentation-node.ts',
         code: "console.error('System initialization failed');\n"
+      },
+      {
+        name: 'main-thread worker pool utils.ts may use common/logger',
+        filePath: 'packages/service/worker/utils.ts',
+        code: "import { getLogger } from '../common/logger';\nexport const logger = getLogger();\n"
       },
       {
         name: 'benchmark script may use console',

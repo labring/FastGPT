@@ -42,6 +42,7 @@ describe('scripts/eslint/diff', () => {
     runGit(['init', '-q'], dir);
     runGit(['config', 'user.name', 'Test'], dir);
     runGit(['config', 'user.email', 'test@example.com'], dir);
+    runGit(['config', 'commit.gpgSign', 'false'], dir);
     return dir;
   };
 

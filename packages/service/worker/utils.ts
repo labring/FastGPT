@@ -5,7 +5,7 @@ import path from 'path';
 import { getLogger, LogCategories } from '../common/logger';
 import { getSystemInstanceConfig } from '../common/system/systemInstanceConfig/runtime';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { isWorkerLogLevel } from './utils/logger';
+import { parseWorkerLogPayload } from './utils/logger';
 
 type WorkerTaskOutcome =
   | 'success'
@@ -1006,17 +1006,11 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 
   /** 接收 worker 线程转发的单向日志，统一经由主线程已初始化的 OTel logger 输出。 */
   private handleLogMessage({ item, data }: { item: WorkerQueueItem<Props>; data: unknown }) {
-    if (typeof data !== 'object' || data === null) return;
-    const record = data as { level?: unknown; message?: unknown; meta?: unknown };
-    if (!isWorkerLogLevel(record.level) || typeof record.message !== 'string') return;
+    const payload = parseWorkerLogPayload(data);
+    if (!payload) return;
 
-    const meta =
-      typeof record.meta === 'object' && record.meta !== null && !Array.isArray(record.meta)
-        ? (record.meta as Record<string, unknown>)
-        : {};
-
-    this.logger[record.level](record.message, {
-      ...meta,
+    this.logger[payload.level](payload.message, {
+      ...payload.meta,
       workerName: this.name,
       workerId: item.id,
       taskId: item.currentTask?.taskId,
