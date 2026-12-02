@@ -10,6 +10,7 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
+import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import {
   deleteAppDataProcessor,
   getAppNameAndDeletedMap
@@ -116,8 +117,13 @@ describe('deleteAppDataProcessor', () => {
         chatId: 'other-helper'
       });
       await createChatTree({ sourceId, sourceType: ChatSourceTypeEnum.skillEdit, chatId: 'skill' });
+      await chatInputGuideService.createMany({ appId: sourceId, textList: ['target-guide'] });
+      await chatInputGuideService.createMany({ appId: otherId, textList: ['other-guide'] });
 
       await deleteAppDataProcessor({ app: app.toObject(), teamId });
+
+      expect(await chatInputGuideService.countTotal({ appId: sourceId })).toBe(0);
+      expect(await chatInputGuideService.countTotal({ appId: otherId })).toBe(1);
 
       const remaining = await Promise.all([
         MongoChat.find({}, 'chatId').lean(),
