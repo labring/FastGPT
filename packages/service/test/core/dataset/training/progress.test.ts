@@ -4,8 +4,9 @@ import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/con
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { pauseTeamDatasetTrainingRuns } from '@fastgpt/service/core/dataset/training/runtime';
+import { listActiveTeamTrainingCollectionsPage } from '@fastgpt/service/core/dataset/training/mongo/progress';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
+import { pauseTeamDatasetTrainingRuns } from '@fastgpt/service/core/dataset/training/runtime';
 
 const teamA = new Types.ObjectId('65f000000000000000000201');
 const teamB = new Types.ObjectId('65f000000000000000000202');
@@ -339,6 +340,80 @@ describe('team-level dataset training progress locks', () => {
       });
     } finally {
       updateManySpy.mockRestore();
+    }
+  });
+
+  it('pauses active-parse siblings in-place and paginates remaining active collections by _id cursor', async () => {
+    const [owned, parseSibling, col1, col2, col3] = await Promise.all([
+      createCollection({
+        name: 'owned-parse',
+        training: {
+          status: 'active',
+          usageId: String(new Types.ObjectId()),
+          revision: 1,
+          runId: 'run-1',
+          parse: { status: 'active' }
+        }
+      }),
+      createCollection({
+        name: 'parse-sibling',
+        training: {
+          status: 'active',
+          usageId: String(new Types.ObjectId()),
+          revision: 1,
+          parse: { status: 'active' }
+        }
+      }),
+      createCollection({
+        name: 'page-1',
+        training: { status: 'active', usageId: String(new Types.ObjectId()), revision: 1 }
+      }),
+      createCollection({
+        name: 'page-2',
+        training: { status: 'active', usageId: String(new Types.ObjectId()), revision: 1 }
+      }),
+      createCollection({
+        name: 'page-3',
+        training: { status: 'active', usageId: String(new Types.ObjectId()), revision: 1 }
+      })
+    ]);
+
+    const page1 = await listActiveTeamTrainingCollectionsPage({ teamId: String(teamA), limit: 2 });
+    const page2 = await listActiveTeamTrainingCollectionsPage({
+      teamId: String(teamA),
+      afterId: page1[page1.length - 1]?.collectionId,
+      limit: 2
+    });
+    const page3 = await listActiveTeamTrainingCollectionsPage({
+      teamId: String(teamA),
+      afterId: page2[page2.length - 1]?.collectionId,
+      limit: 2
+    });
+    expect(page1).toHaveLength(2);
+    expect(page2).toHaveLength(2);
+    expect(page3).toHaveLength(1);
+    expect([...page1, ...page2, ...page3].map(({ collectionId }) => collectionId).sort()).toEqual(
+      [owned._id, parseSibling._id, col1._id, col2._id, col3._id].map(String).sort()
+    );
+
+    // 删除无解析工作的 3 个集合，验证待解析兄弟集合直接原地暂停、不会进入分页拉取。
+    await MongoDatasetCollection.deleteMany({ _id: { $in: [col1._id, col2._id, col3._id] } });
+    const findSpy = vi.spyOn(MongoDatasetCollection, 'find');
+    try {
+      expect(
+        await pauseTeamDatasetTrainingRuns({
+          teamId: String(teamA),
+          run: { collectionId: String(owned._id), runId: 'run-1' },
+          status: 'paused_capacity'
+        })
+      ).toBe(true);
+      expect(
+        (await MongoDatasetCollection.findById(parseSibling._id).lean())?.training
+      ).toMatchObject({ status: 'paused_capacity' });
+      // 第一页返回空数组即终止，未拉回任何待解析文档。
+      expect(findSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      findSpy.mockRestore();
     }
   });
 });

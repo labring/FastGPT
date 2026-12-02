@@ -7,18 +7,19 @@ import {
   datasetTrainingPausedStatuses,
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
-import { Types } from '../../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
-import { serviceEnv } from '../../../env';
 import { checkDatasetIndexLimit, checkTeamAIPoints } from '../../../support/permission/teamLimit';
 import { MongoDatasetCollection } from '../collection/schema';
-import { datasetDataTrainingStatusMatch, getRunnableDatasetIndexMatch } from '../data/query';
+import { datasetDataTrainingStatusMatch } from '../data/query';
 import { MongoDatasetData } from '../data/schema';
 import { datasetQaTrainingService } from './qaService';
 import {
-  getDatasetTrainingPauseUpdate,
+  findCollectionIdsWithRunnableDatasetIndex,
   getDatasetTrainingResumeUpdate,
-  getMongoTrainingRunMatch,
+  listActiveTeamTrainingCollectionsPage,
+  pauseOwnedDatasetTrainingRun,
+  pauseTeamActiveParseTrainingRuns,
+  pauseTeamDatasetTrainingCollections,
   type DatasetTrainingRun
 } from './mongo/progress';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
@@ -118,9 +119,9 @@ export const settleDatasetTrainingRoundAfterWrite = async (
   return result.modifiedCount > 0;
 };
 
-const pauseTeamBatchSize = 1000;
+const pauseTeamPageSize = 1000;
 
-/** 团队额度不足时在同一事务内先校验当前执行权，再仅暂停同团队仍有可执行工作的活跃集合。 */
+/** 团队额度不足时在同一事务内先校验当前执行权，再按稳定 _id 游标逐页暂停同团队仍有可执行工作的活跃集合。 */
 export const pauseTeamDatasetTrainingRuns = async (
   {
     teamId,
@@ -139,95 +140,70 @@ export const pauseTeamDatasetTrainingRuns = async (
       { dialect: 'mongo' }
     );
   }
-  const pauseUpdate = getDatasetTrainingPauseUpdate({ status, pausedAt: new Date() });
-  const session = bridgeDbSessionToClientSession(tx);
-  // 先校验当前 runId，避免已失权或刚恢复的旧 Worker 误暂停团队新轮次；与全队更新在同一事务提交。
-  const { matchedCount } = await MongoDatasetCollection.updateOne(
-    { ...getMongoTrainingRunMatch(run), teamId },
-    pauseUpdate,
-    { session }
-  );
-  if (!matchedCount) return false;
-
-  const siblings = await MongoDatasetCollection.find(
-    { teamId, 'training.status': 'active' },
-    { _id: 1, datasetId: 1, 'training.parse.status': 1 }
-  )
-    .session(session ?? null)
-    .lean();
-  if (siblings.length === 0) return true;
-
-  const pausableIds: Types.ObjectId[] = [];
-  const candidatesByDataset = new Map<string, Types.ObjectId[]>();
-  for (const sibling of siblings) {
-    const siblingOid = new Types.ObjectId(String(sibling._id));
-    if (sibling.training?.parse?.status === 'active') {
-      pausableIds.push(siblingOid);
-      continue;
-    }
-    const datasetId = String(sibling.datasetId);
-    const list = candidatesByDataset.get(datasetId);
-    if (list) {
-      list.push(siblingOid);
-    } else {
-      candidatesByDataset.set(datasetId, [siblingOid]);
-    }
+  const pausedAt = new Date();
+  if (!(await pauseOwnedDatasetTrainingRun({ teamId, run, status, pausedAt }, tx))) {
+    return false;
   }
 
-  const teamOid = new Types.ObjectId(teamId);
-  const runnableIndexMatch = getRunnableDatasetIndexMatch(serviceEnv.DATASET_SYNONYM_ENABLED);
-  // 同一 Mongo ClientSession 事务内必须串行查询；只暂停仍有可执行 QA 或分块的集合，避免误停纯失败集合。
-  for (const [datasetId, candidateOids] of candidatesByDataset) {
-    const datasetOid = new Types.ObjectId(datasetId);
-    for (let offset = 0; offset < candidateOids.length; offset += pauseTeamBatchSize) {
-      const batchOids = candidateOids.slice(offset, offset + pauseTeamBatchSize);
+  // 待解析集合直接按条件在数据库侧原地暂停，无需拉入 Worker 内存。
+  await pauseTeamActiveParseTrainingRuns({ teamId, status, pausedAt }, tx);
+
+  // 其余活跃集合按稳定 _id 游标逐页筛选可执行 QA/分块并立即更新释放，保证内存有界且不误停纯失败集合。
+  let afterId: string | undefined;
+  for (;;) {
+    const page = await listActiveTeamTrainingCollectionsPage(
+      { teamId, afterId, limit: pauseTeamPageSize },
+      tx
+    );
+    if (page.length === 0) break;
+    afterId = page[page.length - 1].collectionId;
+
+    const byDataset = new Map<string, string[]>();
+    for (const { collectionId, datasetId } of page) {
+      const list = byDataset.get(datasetId);
+      if (list) {
+        list.push(collectionId);
+      } else {
+        byDataset.set(datasetId, [collectionId]);
+      }
+    }
+
+    const pausableIds: string[] = [];
+    // 同一 Mongo ClientSession 事务内必须串行查询，避免事务号冲突。
+    for (const [datasetId, candidateIds] of byDataset) {
       const qaCounts = await datasetQaTrainingService.countByCollections({
         teamId,
         datasetId,
-        collectionIds: batchOids.map((id) => String(id)),
+        collectionIds: candidateIds,
         tx
       });
       const qaRunnableIds = new Set(
         qaCounts.filter(({ activeCount }) => activeCount > 0).map(({ _id }) => String(_id))
       );
-      const remainingOids: Types.ObjectId[] = [];
-      for (const oid of batchOids) {
-        if (qaRunnableIds.has(String(oid))) {
-          pausableIds.push(oid);
+      const remainingIds: string[] = [];
+      for (const collectionId of candidateIds) {
+        if (qaRunnableIds.has(collectionId)) {
+          pausableIds.push(collectionId);
         } else {
-          remainingOids.push(oid);
+          remainingIds.push(collectionId);
         }
       }
-      if (remainingOids.length === 0) continue;
+      if (remainingIds.length === 0) continue;
 
-      const runnableDataCols = await MongoDatasetData.aggregate<{ _id: Types.ObjectId }>([
-        {
-          $match: {
-            teamId: teamOid,
-            datasetId: datasetOid,
-            collectionId: { $in: remainingOids },
-            ...runnableIndexMatch
-          }
-        },
-        { $group: { _id: '$collectionId' } }
-      ]).session(session ?? null);
-      for (const { _id } of runnableDataCols) {
-        pausableIds.push(_id);
-      }
+      const indexRunnableIds = await findCollectionIdsWithRunnableDatasetIndex(
+        { teamId, datasetId, collectionIds: remainingIds },
+        tx
+      );
+      pausableIds.push(...indexRunnableIds);
     }
+
+    await pauseTeamDatasetTrainingCollections(
+      { teamId, collectionIds: pausableIds, status, pausedAt },
+      tx
+    );
+    if (page.length < pauseTeamPageSize) break;
   }
 
-  for (let offset = 0; offset < pausableIds.length; offset += pauseTeamBatchSize) {
-    await MongoDatasetCollection.updateMany(
-      {
-        teamId,
-        _id: { $in: pausableIds.slice(offset, offset + pauseTeamBatchSize) },
-        'training.status': 'active'
-      },
-      pauseUpdate,
-      { session }
-    );
-  }
   return true;
 };
 
