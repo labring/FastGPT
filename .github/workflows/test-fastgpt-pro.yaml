@@ -298,14 +298,20 @@ jobs:
         run: |
           set -euo pipefail
           # 优先执行 PR 自身脚本（允许同 PR 新增 Pro 单测并同步登记规则）；尚未同步 main 的旧 PR 回退使用目标分支守卫脚本。
-          if [ -f scripts/test/affected.mjs ] && grep -q 'check-fs-guard' scripts/test/affected.mjs; then
-            node ./scripts/test/affected.mjs --check-fs-guard --include-pro --require-pro
+          # 始终启用 --redact-pro-paths，避免失败日志在公开主仓暴露私有 Pro 测试路径。
+          if [ -f scripts/test/affected.mjs ] && grep -q 'formatUnregisteredFsGuardError' scripts/test/affected.mjs; then
+            node ./scripts/test/affected.mjs \
+              --check-fs-guard \
+              --include-pro \
+              --require-pro \
+              --redact-pro-paths
           else
             node "${RUNNER_TEMP}/base-planner/scripts/test/affected.mjs" \
               --repo-root "${GITHUB_WORKSPACE}" \
               --check-fs-guard \
               --include-pro \
-              --require-pro
+              --require-pro \
+              --redact-pro-paths
           fi
 
       - name: Install Deps

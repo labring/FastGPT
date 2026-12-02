@@ -483,6 +483,33 @@ export const findUnregisteredFsTests = ({
   return unregistered.sort();
 };
 
+/**
+ * 格式化未登记 `fs` 扫描单测的错误输出；当开启 `redactProPaths` 时仅汇报脱敏数量与本地排查命令，
+ * 避免公开 CI 日志暴露私有 Pro 测试文件路径。
+ *
+ * @param {{ unregistered: string[]; redactProPaths?: boolean }} params
+ * @returns {string}
+ */
+export const formatUnregisteredFsGuardError = ({ unregistered, redactProPaths = false }) => {
+  const header =
+    'Unregistered fs-reading test files found (register in IMPLICIT_DEPENDENCY_RULES or KNOWN_SAFE_FS_TESTS in scripts/test/affected.mjs):';
+
+  if (!redactProPaths) {
+    return `${header}\n${unregistered.map((file) => `- ${file}`).join('\n')}`;
+  }
+
+  const publicFiles = unregistered.filter((file) => !matchesPrefix(file, 'pro'));
+  const proCount = unregistered.length - publicFiles.length;
+  const lines = publicFiles.map((file) => `- ${file}`);
+  if (proCount > 0) {
+    lines.push(
+      `- pro/** (${proCount} redacted Pro test file(s); run \`node ./scripts/test/affected.mjs --check-fs-guard --include-pro --require-pro\` locally to list paths)`
+    );
+  }
+
+  return `${header}\n${lines.join('\n')}`;
+};
+
 const LINT_DIFF_CONFIG_PREFIXES = [
   'eslint.config.mjs',
   'vitest.eslint.config.mts',
@@ -1952,9 +1979,10 @@ const runCli = () => {
     });
     if (unregistered.length > 0) {
       throw new Error(
-        `Unregistered fs-reading test files found (register in IMPLICIT_DEPENDENCY_RULES or KNOWN_SAFE_FS_TESTS in scripts/test/affected.mjs):\n${unregistered
-          .map((file) => `- ${file}`)
-          .join('\n')}`
+        formatUnregisteredFsGuardError({
+          unregistered,
+          redactProPaths: cli.redactProPaths
+        })
       );
     }
     process.stdout.write(

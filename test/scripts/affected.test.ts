@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import {
   extractModuleSpecifiers,
   findUnregisteredFsTests,
   formatActionOutputs,
+  formatUnregisteredFsGuardError,
   parseGitNameStatus,
   resolveModuleSpecifier,
   shouldRunRandomFull
@@ -387,6 +389,38 @@ describe('affected test planner', () => {
       expect(
         findUnregisteredFsTests({ repoRoot: tempRoot, includePro: true, requirePro: true })
       ).toEqual(['pro/admin/test/custom/unregisteredGuard.test.ts']);
+
+      // 公开 CI 日志脱敏模式：不泄露私有 Pro 路径，保留数量、本地排查命令与公仓路径
+      const redactedMsg = formatUnregisteredFsGuardError({
+        unregistered: [
+          'packages/service/test/custom.test.ts',
+          'pro/admin/test/custom/unregisteredGuard.test.ts'
+        ],
+        redactProPaths: true
+      });
+      expect(redactedMsg).toContain('packages/service/test/custom.test.ts');
+      expect(redactedMsg).toContain('1 redacted Pro test file(s)');
+      expect(redactedMsg).toContain(
+        'node ./scripts/test/affected.mjs --check-fs-guard --include-pro --require-pro'
+      );
+      expect(redactedMsg).not.toContain('unregisteredGuard.test.ts');
+
+      const cliRes = spawnSync(
+        process.execPath,
+        [
+          path.join(REPO_ROOT, 'scripts/test/affected.mjs'),
+          '--repo-root',
+          tempRoot,
+          '--check-fs-guard',
+          '--include-pro',
+          '--require-pro',
+          '--redact-pro-paths'
+        ],
+        { encoding: 'utf8' }
+      );
+      expect(cliRes.status).toBe(1);
+      expect(cliRes.stderr).toContain('1 redacted Pro test file(s)');
+      expect(cliRes.stderr).not.toContain('unregisteredGuard.test.ts');
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
