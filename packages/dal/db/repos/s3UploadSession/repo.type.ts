@@ -31,6 +31,7 @@ export const S3UploadPolicyReadSchema = S3UploadPolicyBaseSchema.extend({
   allowedMimeTypes: optionalNullToUndefined(z.array(z.string().min(1))),
   fallbackExtension: optionalNullToUndefined(z.string().min(1)),
   allowMissingExtension: optionalNullToUndefined(z.boolean()),
+  allowAnyFileType: optionalNullToUndefined(z.boolean()),
   textFallbackExtension: optionalNullToUndefined(z.string().min(1))
 });
 export type S3UploadPolicyDTO = z.infer<typeof S3UploadPolicyReadSchema>;

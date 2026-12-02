@@ -22,7 +22,8 @@ export const ChatFileUploadSchema = z.object({
   expiredTime: z.coerce.date().optional(),
   maxFileSize: z.number().positive().optional(),
   allowedExtensions: z.array(z.string().nonempty()).optional(),
-  extensionRules: z.array(UploadExtensionRuleSchema).optional()
+  extensionRules: z.array(UploadExtensionRuleSchema).optional(),
+  allowAnyFileType: z.boolean().optional()
 });
 export type CheckChatFileKeys = z.input<typeof ChatFileUploadSchema>;
 

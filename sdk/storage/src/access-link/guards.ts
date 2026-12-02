@@ -195,6 +195,9 @@ const assertUploadPolicy = (value: unknown, code: S3AccessLinkErrorCode): S3Uplo
     ...(value.allowMissingExtension !== undefined
       ? { allowMissingExtension: value.allowMissingExtension === true }
       : {}),
+    ...(value.allowAnyFileType !== undefined
+      ? { allowAnyFileType: value.allowAnyFileType === true }
+      : {}),
     ...(value.textFallbackExtension !== undefined
       ? { textFallbackExtension: assertNonEmptyString(value.textFallbackExtension, code) }
       : {})

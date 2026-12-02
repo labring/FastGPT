@@ -261,6 +261,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
               allowedMimeTypes: ['application/pdf'],
               fallbackExtension: '.pdf',
               allowMissingExtension: false,
+              allowAnyFileType: true,
               textFallbackExtension: '.txt'
             },
             fileHint: {
@@ -301,6 +302,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
             allowedMimeTypes: ['application/pdf'],
             fallbackExtension: '.pdf',
             allowMissingExtension: false,
+            allowAnyFileType: true,
             textFallbackExtension: '.txt'
           },
           fileHint: {
@@ -385,6 +387,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
               allowedMimeTypes: null,
               fallbackExtension: null,
               allowMissingExtension: null,
+              allowAnyFileType: null,
               textFallbackExtension: null
             },
             fileHint: {
@@ -417,6 +420,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
             allowedMimeTypes: undefined,
             fallbackExtension: undefined,
             allowMissingExtension: undefined,
+            allowAnyFileType: undefined,
             textFallbackExtension: undefined
           },
           fileHint: {

@@ -16,7 +16,10 @@ import {
 } from '../../../../common/file/read/source';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { S3Buckets } from '../../../../common/s3/config/constants';
-import { createChatFilePreviewUrlGetter } from '../../../../common/s3/sources/chat';
+import {
+  createChatFilePreviewUrlGetter,
+  type S3ChatFilePreviewUrlGetter
+} from '../../../../common/s3/sources/chat';
 import { isAuthorizedChatFileS3Key } from '../../../../common/s3/sources/chat/key';
 import type { ChatS3SourceType } from '../../../../common/s3/sources/chat/type';
 import { isSignedDownloadAliasFilename } from '../../../../common/s3/accessLink/url';
@@ -119,7 +122,7 @@ type PrepareWorkflowFileContextParams = {
   scope: WorkflowFileEntryScope;
   maxFileAmount: number;
   maxBytesPerFile?: number;
-  getPreviewUrl?: (key: string) => Promise<string>;
+  getPreviewUrl?: S3ChatFilePreviewUrlGetter;
 };
 
 export type PreparedWorkflowFileContext = {
@@ -278,6 +281,12 @@ const decodeMetadataFilename = (value?: string) => {
   } catch {
     return value;
   }
+};
+
+const sanitizeMetadataFilename = (value?: string) => {
+  if (!value) return '';
+  const safeName = path.basename(value.replace(/\\/g, '/')).trim();
+  return safeName && safeName !== '.' && safeName !== '..' ? safeName : '';
 };
 
 const getChatImageParsePrefix = (objectKey: string) => {
@@ -510,17 +519,24 @@ export const prepareWorkflowFileContext = async ({
       return parsed ? resolve(parsed.url) : undefined;
     }
 
+    // 私有文件缺名（如聊天协议 image_url 仅保留 key）时，复用预览签发阶段解析出的原始文件名。
+    const resolvedName =
+      file.name?.trim() ||
+      sanitizeMetadataFilename(getPreviewUrlInput.getResolvedFilename?.(fileSource.objectKey)) ||
+      path.basename(fileSource.objectKey) ||
+      'file';
+
     // 私有文件按可信 key 推断，不对签名下载链接发起外部 HEAD 请求。
     const parsedFile = await parseUrlToChatFileType({
       url: fileSource.objectKey,
       type: file.type,
-      name: file.name,
+      name: resolvedName,
       fileContext
     });
     // register 同步复用首个 Ref，覆盖类型推断期间另一调用已完成登记的情况。
     return registry.register({
       ref: {
-        name: file.name || path.basename(fileSource.objectKey) || 'file',
+        name: resolvedName,
         type: parsedFile?.type ?? file.type,
         modelUrl,
         source: fileSource

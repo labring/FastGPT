@@ -45,7 +45,8 @@ export type UploadConstraints = z.infer<typeof UploadConstraintsSchema>;
 export const UploadConstraintsInputSchema = z.object({
   defaultContentType: z.string().nonempty().optional(),
   allowedExtensions: z.array(z.string().nonempty()).optional(),
-  extensionRules: z.array(UploadExtensionRuleSchema).optional()
+  extensionRules: z.array(UploadExtensionRuleSchema).optional(),
+  allowAnyFileType: z.boolean().optional()
 });
 export type UploadConstraintsInput = z.infer<typeof UploadConstraintsInputSchema>;
 

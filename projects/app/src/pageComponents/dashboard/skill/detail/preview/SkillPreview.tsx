@@ -12,12 +12,12 @@ import { getSkillEditChatSourceKey } from '@/web/core/chat/utils';
 import { streamSkillDebugChat } from '@/web/core/skill/api';
 import { Box } from '@chakra-ui/react';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { skillDebugFileSelectConfig } from '@fastgpt/global/core/ai/skill/constants';
 import {
   AppTypeEnum,
   defaultQGConfig,
   defaultWhisperConfig
 } from '@fastgpt/global/core/app/constants';
-import type { AppFileSelectConfigType } from '@fastgpt/global/core/app/type/config.schema';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import type { GetPaginationRecordsBodyType } from '@fastgpt/global/openapi/core/chat/record/api';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -27,17 +27,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useContextSelector } from 'use-context-selector';
 import { SkillDetailContext } from '../context';
 import { useSkillDebugChatStore } from '../useSkillDebugChatStore';
-
-const fileSelectConfig: AppFileSelectConfigType = {
-  maxFiles: 10,
-  canSelectFile: true,
-  canSelectImg: true,
-  customPdfParse: false,
-  canSelectVideo: true,
-  canSelectAudio: true,
-  canSelectCustomFileExtension: false,
-  customFileExtensionList: []
-};
 
 const SkillPreview = () => {
   const { t } = useTranslation(['skill', 'common']);
@@ -87,7 +76,7 @@ const SkillPreview = () => {
           hasBeenRead: isSameChat ? prev.hasBeenRead : undefined,
           app: {
             chatConfig: {
-              fileSelectConfig,
+              fileSelectConfig: skillDebugFileSelectConfig,
               questionGuide: {
                 ...defaultQGConfig,
                 open: true,

@@ -1,3 +1,4 @@
+import { isUnrestrictedChatFileUploadSourceType } from '@fastgpt/global/common/chat/source';
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { getFileUploadLimits } from '@fastgpt/global/common/file/limit';
 import type { CreatePostPresignedUrlResponseType } from '@fastgpt/global/common/file/s3/type';
@@ -71,6 +72,7 @@ export const createAuthorizedChatFileUploadUrl = async ({
     uId: uid,
     allowedExtensions,
     extensionRules,
+    allowAnyFileType: isUnrestrictedChatFileUploadSourceType(sourceType),
     maxFileSize: uploadLimits.maxUploadFileSize
   });
 };

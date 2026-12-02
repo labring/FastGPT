@@ -660,6 +660,29 @@ describe('S3 access link SDK core', () => {
     expect(stores.uploadSessions.get(tokenHash!)?.usedAt).toEqual(baseNow);
   });
 
+  it('preserves allowAnyFileType in uploadPolicy across upload session round-trips', async () => {
+    const { service } = createDeterministicService();
+    const url = await service.createUploadUrl({
+      bucketName: 'private',
+      objectKey: 'chat/skillEdit/skill-1/Dockerfile',
+      expiredTime: getFutureDate(10),
+      maxSize: 1024,
+      uploadPolicy: {
+        defaultContentType: 'application/octet-stream',
+        allowMissingExtension: true,
+        allowAnyFileType: true
+      }
+    });
+
+    const payload = await service.verifyUploadToken(extractLastPathSegment(url));
+
+    expect(payload.uploadPolicy).toEqual({
+      defaultContentType: 'application/octet-stream',
+      allowMissingExtension: true,
+      allowAnyFileType: true
+    });
+  });
+
   it('rejects invalid Multipart create state, size, and part count', async () => {
     const createParams = {
       bucketName: 'private',
