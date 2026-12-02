@@ -4,6 +4,7 @@ import type { Root } from 'react-dom/client';
 import { ChakraProvider } from '@chakra-ui/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
+  ModelImpactItem,
   ModelImpactSummaryResponse,
   ModelReferenceSourcesResponse
 } from '@fastgpt/global/openapi/core/ai/model/references';
@@ -194,8 +195,14 @@ const Fixture = () => {
   );
 };
 
-const getSummary = (modelIds: string[], embeddingDatasetCount = 0): ModelImpactSummaryResponse => ({
-  items: modelIds.map((modelId) => ({ modelId, status: 'invalid', appCount: 1, datasetCount: 0 })),
+const getSummary = (
+  modelIds: string[],
+  {
+    status = 'upcoming_deprecation',
+    embeddingDatasetCount = 0
+  }: { status?: ModelImpactItem['status']; embeddingDatasetCount?: number } = {}
+): ModelImpactSummaryResponse => ({
+  items: modelIds.map((modelId) => ({ modelId, status, appCount: 1, datasetCount: 0 })),
   appCount: modelIds.length,
   datasetCount: embeddingDatasetCount,
   embeddingDatasetCount
@@ -294,6 +301,22 @@ describe('ReplaceModelsModal', () => {
     expect(targets()).toEqual(['', 'upcoming-2', 'active-llm']);
   });
 
+  it('omits a source from the disabled tab once its latest impact reports it as active', async () => {
+    vi.mocked(getModelReferenceSources).mockResolvedValue(
+      makeSources([
+        { modelId: 'disabled-1', isActive: false },
+        { modelId: 'active-llm', isActive: true }
+      ])
+    );
+    vi.mocked(getModelImpactSummary).mockResolvedValue(
+      getSummary(['disabled-1'], { status: 'active' })
+    );
+    await render();
+    expect(getModelImpactSummary).toHaveBeenCalledWith({ modelIds: ['disabled-1'] });
+    expect(getSelector('llm')).toBeNull();
+    expect(container.textContent).toContain('config_model:replace_no_disabled_models');
+  });
+
   it.each([
     { completed: true, remaining: true, closes: false },
     { completed: true, remaining: false, closes: true },
@@ -344,11 +367,27 @@ describe('ReplaceModelsModal', () => {
     }
   );
 
+  it('refreshes the active impact and retains the modal when the badge refresh fails', async () => {
+    await render();
+    await select('llm', 'active-llm');
+    vi.mocked(getInvalidModelImpactExists).mockRejectedValueOnce(new Error('Badge lookup failed'));
+    vi.mocked(postReplaceModelReferences).mockResolvedValue({ completed: true });
+
+    await click('config_model:replace_action');
+
+    expect(getModelImpactSummary).toHaveBeenCalledTimes(2);
+    expect(findButton('config_model:replace_upcoming_tab')?.outerHTML).toContain('data-count="1"');
+    expect(findButton('config_model:replace_impact_retry')).toBeDefined();
+    expect(callbacks.close).not.toHaveBeenCalled();
+  });
+
   it.each([0, 1])(
     'requires an embedding target and confirmation only for affected indexes (%s)',
     async (count) => {
       vi.mocked(getInvalidModelImpactExists).mockResolvedValue({ exists: true });
-      vi.mocked(getInvalidModelImpactSummary).mockResolvedValue(getSummary(['removed-llm'], count));
+      vi.mocked(getInvalidModelImpactSummary).mockResolvedValue(
+        getSummary(['removed-llm'], { status: 'invalid', embeddingDatasetCount: count })
+      );
       vi.mocked(postReplaceModelReferences).mockResolvedValue({ completed: false });
       await render();
       await select('llm', 'target-llm');

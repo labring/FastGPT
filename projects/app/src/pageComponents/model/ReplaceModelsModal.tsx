@@ -158,6 +158,8 @@ export default function ReplaceModelsModal({
   // 弹窗和入口共享同一请求，包括加载、失败重试与目录结果。
   const { data: status, previousData, loading: statusLoading } = statusQuery;
   const visibleStatus = status ?? previousData;
+  // 红点查询失败时仍按最近一次目录刷新当前页签。提交和自动关闭只使用新状态。
+  const impactStatus = status ?? (statusQuery.error ? previousData : undefined);
   const sources = visibleStatus?.sources;
   const badges = visibleStatus?.badges;
   const activeTab: ReplaceTab =
@@ -195,9 +197,9 @@ export default function ReplaceModelsModal({
     activeTab === 'all'
       ? selectedAllModelIds
       : activeTab === 'disabled'
-        ? status?.disabledIds
+        ? impactStatus?.disabledIds
         : activeTab === 'upcoming'
-          ? status?.upcomingIds
+          ? impactStatus?.upcomingIds
           : undefined;
   const specificIdsKey = specificIds?.join(',') ?? '';
   const readSpecificSummary = useCallback(
@@ -205,13 +207,13 @@ export default function ReplaceModelsModal({
     [specificIdsKey]
   );
   const specificQuery = useModelQuery({
-    enabled: !!status && !!specificIdsKey,
+    enabled: !!impactStatus && !!specificIdsKey,
     queryKey: `model-reference-summary:${activeTab}:${specificIdsKey}`,
     observeCatalog: false,
     read: readSpecificSummary
   });
   const invalidQuery = useModelQuery({
-    enabled: !!status && activeTab === 'invalid',
+    enabled: !!impactStatus && activeTab === 'invalid',
     queryKey: 'model-reference-invalid-summary',
     observeCatalog: false,
     read: getInvalidModelImpactSummary
@@ -223,7 +225,8 @@ export default function ReplaceModelsModal({
   const fixedRows: ReplacementRow[] =
     activeTab === 'disabled' || activeTab === 'upcoming'
       ? (specificIds ?? []).flatMap((modelId) => {
-          if (!impactById.has(modelId)) return [];
+          const expectedStatus = activeTab === 'disabled' ? 'disabled' : 'upcoming_deprecation';
+          if (impactById.get(modelId)?.status !== expectedStatus) return [];
           const targetModelId =
             activeTab === 'disabled' ? disabledTargets[modelId] : upcomingTargets[modelId];
           const target = targetModelId ? modelsById.get(targetModelId) : undefined;

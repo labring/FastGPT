@@ -75,7 +75,8 @@ export const prepareTeamModelReplacement = async (
     }
 
     const currentHandle = await getTeamModelHandle({ teamId });
-    if (currentHandle.version !== handle.version) {
+    // 系统目录内容版本只包含启用模型，删除已停用模型也会改变源模型资格。
+    if (currentHandle.revision !== handle.revision || currentHandle.version !== handle.version) {
       throw new Error('Model catalog changed during replacement');
     }
     const authorizedIds = await getAuthorizedModelIds({

@@ -750,31 +750,34 @@ describe('replace team model references', () => {
     expect(scan).not.toHaveBeenCalled();
   });
 
-  it('stops before writing when the catalogue version changes during replacement', async () => {
-    const { invalidTargets } = createModels();
-    const { appId, published } = await createPublishedApp({
-      nodes: [chatNode('original', 'removed-llm')],
-      modelIds: ['removed-llm']
-    });
-    const initial = await modelCatalog.getTeamModelHandle({ teamId: actor.teamId });
-    const changed = createModelHandle({
-      models: [...initial.getAllModels()],
-      configuredDefaultModelIds: {},
-      revision: initial.revision + 1,
-      version: 'new-catalog-version'
-    });
-    vi.spyOn(modelCatalog, 'getTeamModelHandle')
-      .mockResolvedValueOnce(initial)
-      .mockResolvedValueOnce(initial)
-      .mockResolvedValueOnce(changed);
-    await expect(
-      replaceTeamModelReferences(actor, {
-        mode: 'invalid',
-        replacements: invalidTargets
-      })
-    ).resolves.toEqual({ completed: false, error: 'Replacement conditions changed' });
-    expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
-  });
+  it.each(['version', 'revision'] as const)(
+    'stops before writing when the catalogue %s changes during replacement',
+    async (changedPart) => {
+      const { invalidTargets } = createModels();
+      const { appId, published } = await createPublishedApp({
+        nodes: [chatNode('original', 'removed-llm')],
+        modelIds: ['removed-llm']
+      });
+      const initial = await modelCatalog.getTeamModelHandle({ teamId: actor.teamId });
+      const changed = createModelHandle({
+        models: [...initial.getAllModels()],
+        configuredDefaultModelIds: {},
+        revision: initial.revision + Number(changedPart === 'revision'),
+        version: changedPart === 'version' ? 'new-catalog-version' : initial.version
+      });
+      vi.spyOn(modelCatalog, 'getTeamModelHandle')
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce(changed);
+      await expect(
+        replaceTeamModelReferences(actor, {
+          mode: 'invalid',
+          replacements: invalidTargets
+        })
+      ).resolves.toEqual({ completed: false, error: 'Replacement conditions changed' });
+      expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+    }
+  );
 
   it('keeps committed dataset writes and stops before publishing when the owner loses access', async () => {
     const { teamId, tmbId, isRoot } = await getUser('replacement-revoked-owner');
