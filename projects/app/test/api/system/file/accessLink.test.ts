@@ -68,12 +68,15 @@ const makeMockRes = () => {
 
 const makeMockStream = () => Readable.from([Buffer.from('hello')]);
 
-const createDownloadReq = (signedAlias: string) => {
+const createDownloadReq = (
+  signedAlias: string,
+  options?: { headers?: Record<string, string>; method?: string }
+) => {
   const req = new EventEmitter();
   return Object.assign(req, {
-    method: 'GET',
+    method: options?.method ?? 'GET',
     url: `/api/system/file/d/${signedAlias}`,
-    headers: {},
+    headers: options?.headers ?? {},
     query: { signedAlias },
     aborted: false
   }) as any;
@@ -271,6 +274,48 @@ describe('s3 short access link api', () => {
 
     expect(res.statusCode).toBe(404);
     expect(res.body.statusText).toBe(CommonErrEnum.fileNotFound);
+  });
+
+  it('redirects browser document navigation on expired/missing links to /error/link while keeping JSON for non-navigation requests', async () => {
+    const expiredAlias = buildSignedAlias({ expiresAt: getFutureDate(-10), extension: 'html' });
+    const browserRes = makeMockRes() as any;
+
+    await downloadAccessHandler(
+      createDownloadReq(expiredAlias, {
+        headers: {
+          accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'sec-fetch-dest': 'document'
+        }
+      }),
+      browserRes
+    );
+    expect(browserRes.statusCode).toBe(302);
+    expect(browserRes.headers['Cache-Control']).toBe('private, no-store');
+    expect(browserRes.headers.Location).toMatch(/\/error\/link$/);
+
+    const imageRes = makeMockRes() as any;
+    await downloadAccessHandler(
+      createDownloadReq(expiredAlias, {
+        headers: {
+          accept: 'image/webp,image/*,*/*;q=0.8',
+          'sec-fetch-dest': 'image'
+        }
+      }),
+      imageRes
+    );
+    expect(imageRes.statusCode).toBe(403);
+    expect(imageRes.body.statusText).toBe(CommonErrEnum.unAuthFile);
+
+    const headRes = makeMockRes() as any;
+    await downloadAccessHandler(
+      createDownloadReq(expiredAlias, {
+        headers: { accept: 'text/html,application/xhtml+xml', 'sec-fetch-dest': 'document' },
+        method: 'HEAD'
+      }),
+      headRes
+    );
+    expect(headRes.statusCode).toBe(403);
+    expect(headRes.body.statusText).toBe(CommonErrEnum.unAuthFile);
   });
 
   it('streams a valid short download alias with S3 metadata headers', async () => {

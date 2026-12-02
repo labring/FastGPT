@@ -897,6 +897,8 @@
   "error.verification_channel_unavailable": "This verification method is currently unavailable.",
   "error.too_many_request": "Too many request",
   "error.tool_not_exist": "Uninstalled",
+  "error.link_invalid_or_expired_desc": "This access link is invalid or has expired. Please request a new access URL.",
+  "error.link_invalid_or_expired_title": "Link Invalid or Expired",
   "error.unAuthFile": "Unauthorized to read this file",
   "error.unAuthFileKey": "Unauthorized to access this file key",
   "error.unKnow": "Something went wrong",

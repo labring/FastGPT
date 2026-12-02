@@ -1,8 +1,10 @@
 use axum::{
     body::Body,
     http::{
-        StatusCode,
-        header::{CACHE_CONTROL, CONTENT_TYPE, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS},
+        HeaderMap, HeaderValue, Method, StatusCode,
+        header::{
+            ACCEPT, CACHE_CONTROL, CONTENT_TYPE, LOCATION, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+        },
     },
     response::{IntoResponse, Response},
 };
@@ -93,8 +95,11 @@ pub enum PreviewError {
     #[error("Invalid preview session id: {0}")]
     InvalidSessionId(&'static str),
 
-    #[error("Preview session resolution failed: {0}")]
-    ResolutionFailed(String),
+    #[error("Preview session resolution failed: {detail}")]
+    ResolutionFailed {
+        detail: String,
+        redirect_url: Option<String>,
+    },
 
     #[error("Missing upstream endpoint: {0}")]
     MissingEndpoint(&'static str),
@@ -109,6 +114,60 @@ pub enum PreviewError {
     UpstreamStatus(StatusCode),
 }
 
+fn is_browser_navigation(method: &Method, headers: &HeaderMap) -> bool {
+    if method != Method::GET {
+        return false;
+    }
+
+    if let Some(dest) = headers
+        .get("sec-fetch-dest")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && !matches!(
+            dest.to_ascii_lowercase().as_str(),
+            "document" | "iframe" | "frame"
+        )
+    {
+        return false;
+    }
+
+    headers
+        .get(ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|accept| accept.to_ascii_lowercase().contains("text/html"))
+}
+
+impl PreviewError {
+    /**
+     * 浏览器导航且主站回传了公网错误页地址时返回 302 跳转至主站统一错误页；
+     * 其余场景维持恒定纯文本安全响应，代理侧不维护任何 HTML 模板。
+     */
+    pub fn into_preview_response(self, method: &Method, headers: &HeaderMap) -> Response<Body> {
+        if let PreviewError::ResolutionFailed {
+            ref redirect_url, ..
+        } = self
+            && let Some(url) = redirect_url.as_deref()
+            && is_browser_navigation(method, headers)
+            && let Ok(location) = HeaderValue::from_str(url)
+        {
+            warn!(error = %self, "[Preview] Redirecting browser preview error");
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::FOUND;
+            response.headers_mut().insert(LOCATION, location);
+            response
+                .headers_mut()
+                .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+            response
+                .headers_mut()
+                .insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+            return response;
+        }
+
+        self.into_response()
+    }
+}
+
 impl IntoResponse for PreviewError {
     fn into_response(self) -> Response {
         warn!(error = %self, "[Preview] Request rejected or upstream failed");
@@ -117,7 +176,7 @@ impl IntoResponse for PreviewError {
             PreviewError::InvalidSessionId(_) => {
                 safe_error_response(StatusCode::UNAUTHORIZED, "Unauthorized preview session")
             }
-            PreviewError::ResolutionFailed(_) => {
+            PreviewError::ResolutionFailed { .. } => {
                 safe_error_response(StatusCode::FORBIDDEN, "Preview session resolution failed")
             }
             PreviewError::InvalidRequest(_) => {
@@ -129,5 +188,61 @@ impl IntoResponse for PreviewError {
                 safe_error_response(StatusCode::BAD_GATEWAY, "Sandbox preview is unavailable")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderName;
+
+    #[test]
+    fn redirects_browser_navigation_and_falls_back_for_non_navigation_requests() {
+        let mk_err = |redirect_url: Option<&str>| PreviewError::ResolutionFailed {
+            detail: "expired".to_string(),
+            redirect_url: redirect_url.map(str::to_string),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(ACCEPT, HeaderValue::from_static("text/html,*/*;q=0.8"));
+        headers.insert(
+            HeaderName::from_static("sec-fetch-dest"),
+            HeaderValue::from_static("document"),
+        );
+
+        let redirected = mk_err(Some("https://app.example.com/error/link"))
+            .into_preview_response(&Method::GET, &headers);
+        assert_eq!(redirected.status(), StatusCode::FOUND);
+        assert_eq!(
+            redirected.headers().get(LOCATION).unwrap(),
+            "https://app.example.com/error/link"
+        );
+        assert_eq!(
+            redirected.headers().get(CACHE_CONTROL).unwrap(),
+            "private, no-store"
+        );
+
+        assert_eq!(
+            mk_err(None)
+                .into_preview_response(&Method::GET, &headers)
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            mk_err(Some("https://app.example.com/error/link"))
+                .into_preview_response(&Method::HEAD, &headers)
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        headers.insert(
+            HeaderName::from_static("sec-fetch-dest"),
+            HeaderValue::from_static("image"),
+        );
+        assert_eq!(
+            mk_err(Some("https://app.example.com/error/link"))
+                .into_preview_response(&Method::GET, &headers)
+                .status(),
+            StatusCode::FORBIDDEN
+        );
     }
 }

@@ -66,7 +66,13 @@ struct AuthConfig {
     http_client: reqwest::Client,
 }
 
-type InflightLookupCell = Arc<OnceCell<Result<(SandboxAddress, u64), String>>>;
+#[derive(Debug, Clone)]
+pub(crate) struct VerifyTicketError {
+    pub(crate) detail: String,
+    pub(crate) redirect_url: Option<String>,
+}
+
+type InflightLookupCell = Arc<OnceCell<Result<(SandboxAddress, u64), VerifyTicketError>>>;
 type InflightLookupKey = ([u8; 32], bool);
 
 static AUTH_CONFIG: OnceLock<AuthConfig> = OnceLock::new();
@@ -85,6 +91,7 @@ const DEFAULT_ADDRESS_CACHE_TTL_SECS: u64 = 30;
 const MAX_ADDRESS_CACHE_ENTRIES: usize = 2_000;
 const MIN_PROXY_SECRET_BYTES: usize = 32;
 const SANDBOX_PREVIEW_SESSION_HEADER: &str = "X-Sandbox-Preview-Session";
+const PREVIEW_ERROR_URL_HEADER: &str = "x-preview-error-url";
 
 #[derive(Clone)]
 struct CachedSandboxAddress {
@@ -329,7 +336,7 @@ pub async fn authenticate_ws_ticket(
     let claims = verify_ticket_for_channel(&ticket, expected_channel)?;
     let address = request_verify_ticket(VerifyTicketTarget::WebSocketTicket(&ticket), false)
         .await
-        .map_err(AuthError::ResolutionFailed)?;
+        .map_err(|err| AuthError::ResolutionFailed(err.detail))?;
 
     Ok((address, claims, ticket))
 }
@@ -338,13 +345,19 @@ pub async fn authenticate_ws_ticket(
 pub async fn refresh_ws_ticket_address(ticket: &str) -> Result<SandboxAddress, AuthError> {
     request_verify_ticket(VerifyTicketTarget::WebSocketTicket(ticket), true)
         .await
-        .map_err(AuthError::ResolutionFailed)
+        .map_err(|err| AuthError::ResolutionFailed(err.detail))
+}
+
+fn extract_preview_error_url(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let raw = headers.get(PREVIEW_ERROR_URL_HEADER)?.to_str().ok()?.trim();
+    let parsed = reqwest::Url::parse(raw).ok()?;
+    matches!(parsed.scheme(), "http" | "https").then(|| parsed.into())
 }
 
 async fn request_verify_ticket(
     target: VerifyTicketTarget<'_>,
     force_refresh: bool,
-) -> Result<SandboxAddress, String> {
+) -> Result<SandboxAddress, VerifyTicketError> {
     request_verify_ticket_with_config(get_auth_config(), target, force_refresh).await
 }
 
@@ -352,7 +365,8 @@ async fn request_verify_ticket_with_config(
     config: &AuthConfig,
     target: VerifyTicketTarget<'_>,
     force_refresh: bool,
-) -> Result<SandboxAddress, String> {
+) -> Result<SandboxAddress, VerifyTicketError> {
+    let is_preview = matches!(target, VerifyTicketTarget::PreviewSession(_));
     let (label, mut request) = match target {
         VerifyTicketTarget::WebSocketTicket(ticket) => (
             "ticket",
@@ -379,14 +393,22 @@ async fn request_verify_ticket_with_config(
     );
 
     request = request.header("X-Proxy-Token", config.proxy_secret.as_str());
-    let response = request.send().await.map_err(|err| {
-        format!(
+    let response = request.send().await.map_err(|err| VerifyTicketError {
+        detail: format!(
             "HTTP request to App verifyTicket failed: {}",
             err.without_url()
-        )
+        ),
+        redirect_url: None,
     })?;
 
     let status = response.status();
+    let redirect_url = is_preview
+        .then(|| extract_preview_error_url(response.headers()))
+        .flatten();
+    let make_err = |detail: String| VerifyTicketError {
+        detail,
+        redirect_url: redirect_url.clone(),
+    };
     if !status.is_success() {
         let err_text = response
             .text()
@@ -396,27 +418,27 @@ async fn request_verify_ticket_with_config(
             "[Auth] {} validation rejected by App (Status {}): {}",
             label, status, err_text
         );
-        return Err(format!("{} rejected by App: {}", label, err_text));
+        return Err(make_err(format!("{} rejected by App: {}", label, err_text)));
     }
 
     let app_res = response
         .json::<AppResponse<SandboxAddress>>()
         .await
         .map_err(|err| {
-            format!(
+            make_err(format!(
                 "Failed to parse response JSON from App: {}",
                 err.without_url()
-            )
+            ))
         })?;
 
     if app_res.code != 200 {
-        return Err(format!(
+        return Err(make_err(format!(
             "App returned error code {}: {:?}",
             app_res.code,
             app_res
                 .status_text
                 .unwrap_or_else(|| "Unknown error".to_string())
-        ));
+        )));
     }
 
     debug!("[Auth] {label} resolved successfully.");
@@ -431,7 +453,7 @@ async fn resolve_and_cache_preview_address(
     cache_key: [u8; 32],
     session_id: &str,
     force_refresh: bool,
-) -> Result<(SandboxAddress, u64), String> {
+) -> Result<(SandboxAddress, u64), VerifyTicketError> {
     let address = request_verify_ticket(
         VerifyTicketTarget::PreviewSession(session_id),
         force_refresh,
@@ -467,10 +489,10 @@ async fn resolve_and_cache_preview_address(
 async fn coalesce_preview_address_lookup<F, Fut>(
     lookup_key: InflightLookupKey,
     resolver: F,
-) -> Result<(SandboxAddress, u64), String>
+) -> Result<(SandboxAddress, u64), VerifyTicketError>
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<(SandboxAddress, u64), String>>,
+    Fut: std::future::Future<Output = Result<(SandboxAddress, u64), VerifyTicketError>>,
 {
     let guard = {
         let mut inflight = INFLIGHT_PREVIEW_LOOKUPS
@@ -497,7 +519,7 @@ where
  */
 pub(crate) async fn resolve_cached_preview_sandbox_address(
     session_id: &str,
-) -> Result<ResolvedPreviewAddress, String> {
+) -> Result<ResolvedPreviewAddress, VerifyTicketError> {
     let now = Instant::now();
     let cache_key = get_preview_session_cache_key(session_id);
     if let Some(cached) = SANDBOX_ADDRESS_CACHE.read().await.get(&cache_key)
@@ -526,7 +548,7 @@ pub(crate) async fn refresh_preview_sandbox_address(
     session_id: &str,
     stale_generation: u64,
     force_refresh: bool,
-) -> Result<SandboxAddress, String> {
+) -> Result<SandboxAddress, VerifyTicketError> {
     let cache_key = get_preview_session_cache_key(session_id);
     {
         let now = Instant::now();
@@ -905,8 +927,12 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(transport_err.starts_with("HTTP request to App verifyTicket failed:"));
-        assert!(!transport_err.contains(secret_ticket));
+        assert!(
+            transport_err
+                .detail
+                .starts_with("HTTP request to App verifyTicket failed:")
+        );
+        assert!(!transport_err.detail.contains(secret_ticket));
 
         let bad_json_config = spawn_verify_ticket_server(Router::new().route(
             "/api/core/ai/sandbox/verifyTicket",
@@ -926,8 +952,12 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(json_err.starts_with("Failed to parse response JSON from App:"));
-        assert!(!json_err.contains(secret_ticket));
+        assert!(
+            json_err
+                .detail
+                .starts_with("Failed to parse response JSON from App:")
+        );
+        assert!(!json_err.detail.contains(secret_ticket));
     }
 
     #[tokio::test]
@@ -1045,5 +1075,43 @@ mod tests {
             Some(2)
         );
         SANDBOX_ADDRESS_CACHE.write().await.remove(&cache_key);
+    }
+
+    #[tokio::test]
+    async fn test_request_verify_ticket_extracts_safe_preview_error_url_only() {
+        use axum::{Router, http::StatusCode, routing::get};
+
+        let mut unsafe_headers = reqwest::header::HeaderMap::new();
+        unsafe_headers.insert(
+            PREVIEW_ERROR_URL_HEADER,
+            "javascript:alert(1)".parse().unwrap(),
+        );
+        assert_eq!(extract_preview_error_url(&unsafe_headers), None);
+
+        let config = spawn_verify_ticket_server(Router::new().route(
+            "/api/core/ai/sandbox/verifyTicket",
+            get(|| async {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    [(
+                        PREVIEW_ERROR_URL_HEADER,
+                        "https://app.example.com/error/link",
+                    )],
+                    "expired",
+                )
+            }),
+        ))
+        .await;
+        let err = request_verify_ticket_with_config(
+            &config,
+            VerifyTicketTarget::PreviewSession("a12345678901234567890123"),
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.redirect_url.as_deref(),
+            Some("https://app.example.com/error/link")
+        );
     }
 }

@@ -59,6 +59,13 @@ export class SandboxPreviewSessionLimitError extends Error {
   }
 }
 
+export class SandboxPreviewSessionInvalidError extends Error {
+  constructor(message = 'Invalid or expired sandbox preview session') {
+    super(message);
+    this.name = 'SandboxPreviewSessionInvalidError';
+  }
+}
+
 /**
  * 创建短期 Preview session。
  *
@@ -112,24 +119,39 @@ export async function createSandboxPreviewSession(context: SandboxPreviewSession
 export async function resolveSandboxPreviewSession(
   credential: string
 ): Promise<SandboxPreviewSession> {
-  const { sessionKey, legacySandboxId } = credential.includes(':')
-    ? parseLegacySandboxPreviewCredential({
-        credential,
-        keyPrefix: SANDBOX_PREVIEW_SESSION_KEY_PREFIX,
-        sessionIdSchema: SandboxPreviewSessionIdSchema
-      })
-    : {
-        sessionKey: getPreviewSessionKey(SandboxPreviewSessionIdSchema.parse(credential)),
-        legacySandboxId: undefined
-      };
+  let sessionKey: ReturnType<typeof getPreviewSessionKey>;
+  let legacySandboxId: string | undefined;
+  try {
+    const parsed = credential.includes(':')
+      ? parseLegacySandboxPreviewCredential({
+          credential,
+          keyPrefix: SANDBOX_PREVIEW_SESSION_KEY_PREFIX,
+          sessionIdSchema: SandboxPreviewSessionIdSchema
+        })
+      : {
+          sessionKey: getPreviewSessionKey(SandboxPreviewSessionIdSchema.parse(credential)),
+          legacySandboxId: undefined
+        };
+    sessionKey = parsed.sessionKey;
+    legacySandboxId = parsed.legacySandboxId;
+  } catch {
+    throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
+  }
+
+  // Redis 读取异常保持原样上抛，不与“会话不存在/已过期”混淆。
   const serializedContext = await redisCacheAdapter.get(sessionKey);
 
   if (!serializedContext) {
-    throw new Error('Invalid or expired sandbox preview session');
+    throw new SandboxPreviewSessionInvalidError('Invalid or expired sandbox preview session');
   }
-  const context = SandboxPreviewSessionSchema.parse(JSON.parse(serializedContext));
+  let context: SandboxPreviewSession;
+  try {
+    context = SandboxPreviewSessionSchema.parse(JSON.parse(serializedContext));
+  } catch {
+    throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
+  }
   if (legacySandboxId && context.sandboxId !== legacySandboxId) {
-    throw new Error('Invalid sandbox preview session');
+    throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
   }
   return context;
 }

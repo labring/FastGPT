@@ -897,6 +897,8 @@
   "error.verification_channel_unavailable": "该身份验证方式当前不可用",
   "error.too_many_request": "请求太频繁了，请稍后重试",
   "error.tool_not_exist": "已卸载",
+  "error.link_invalid_or_expired_desc": "当前访问链接无效或已过期，请重新申请访问地址。",
+  "error.link_invalid_or_expired_title": "链接错误或已过期",
   "error.unAuthFile": "无权读取该文件",
   "error.unAuthFileKey": "无权访问该文件标识",
   "error.unKnow": "出现了点意外~",
