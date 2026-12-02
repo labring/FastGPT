@@ -11,7 +11,7 @@ import {
 import { connectPg, PgClient } from './controller';
 import { DatasetVectorTableName } from '../constants';
 import type { FullTextSearchProps, InsertVectorControllerPropsType } from '../type';
-import type { FullTextRecallHit, SqlFullTextRow } from '../fullText/type';
+import type { FullTextRecallHit, SqlFullTextRow, SqlFullTextVectorOwner } from '../fullText/type';
 import {
   assertSqlFullTextVectorId,
   splitSqlFullTextRows,
@@ -495,18 +495,27 @@ export const fillPgFullText = async (
   return results.flat();
 };
 
-/** 按全局 ID 判断物理缺失，区分缺失与归属/内容冲突。 */
-export const findMissingPgVectorIds = async (ids: string[]): Promise<string[]> => {
+/** 按全局主键批量查询已存在向量行的物理归属，供迁移区分缺失/异归属碰撞与同归属内容冲突。 */
+export const findPgVectorOwners = async (
+  ids: string[]
+): Promise<Map<string, SqlFullTextVectorOwner>> => {
   ids.forEach(assertSqlFullTextVectorId);
-  const existing = new Set<string>();
+  const owners = new Map<string, SqlFullTextVectorOwner>();
   for (let start = 0; start < ids.length; start += 50) {
-    const { rows } = await PgClient.query<{ id: string }>(
-      `SELECT id::text FROM ${DatasetVectorTableName} WHERE id = ANY($1::bigint[])`,
+    const { rows } = await PgClient.query<{
+      id: string;
+      teamId: string;
+      datasetId: string;
+      collectionId: string;
+    }>(
+      `SELECT id::text, team_id AS "teamId", dataset_id AS "datasetId", collection_id AS "collectionId" FROM ${DatasetVectorTableName} WHERE id = ANY($1::bigint[])`,
       [ids.slice(start, start + 50)]
     );
-    rows.forEach(({ id }) => existing.add(id));
+    rows.forEach(({ id, teamId, datasetId, collectionId }) =>
+      owners.set(id, { teamId, datasetId, collectionId })
+    );
   }
-  return ids.filter((id) => !existing.has(id));
+  return owners;
 };
 
 /** 从 pg_stats 零扫描读取语料高频词 DF 与文档平均长度，异常时退化到纯词典先验。 */

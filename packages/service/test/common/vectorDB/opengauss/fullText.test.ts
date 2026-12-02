@@ -8,7 +8,7 @@ import {
   prepareOpenGaussFullText,
   getOpenGaussFullTextMetadata,
   fillOpenGaussFullText,
-  findMissingOpenGaussVectorIds,
+  findOpenGaussVectorOwners,
   searchOpenGaussFullText
 } from '@fastgpt/service/common/vectorDB/opengauss/fullText';
 
@@ -257,11 +257,15 @@ describe('OpenGauss native BM25', () => {
     );
   });
 
-  it('checks physical vector absence through the openGauss connection without ownership filtering', async () => {
-    vi.mocked(OgClient.query).mockResolvedValueOnce(result([{ id: '9007199254740993' }]));
-    expect(await findMissingOpenGaussVectorIds(['1', '9007199254740993'])).toEqual(['1']);
+  it('loads vector ownership through the openGauss connection by primary key', async () => {
+    vi.mocked(OgClient.query).mockResolvedValueOnce(
+      result([{ id: '9007199254740993', teamId: 't1', datasetId: 'd1', collectionId: 'c1' }])
+    );
+    expect(await findOpenGaussVectorOwners(['1', '9007199254740993'])).toEqual(
+      new Map([['9007199254740993', { teamId: 't1', datasetId: 'd1', collectionId: 'c1' }]])
+    );
     expect(OgClient.query).toHaveBeenCalledWith(
-      'SELECT id::text FROM modeldata WHERE id = ANY($1::bigint[])',
+      'SELECT id::text, team_id AS "teamId", dataset_id AS "datasetId", collection_id AS "collectionId" FROM modeldata WHERE id = ANY($1::bigint[])',
       [['1', '9007199254740993']]
     );
   });

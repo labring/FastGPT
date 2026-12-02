@@ -11,7 +11,12 @@ import {
 import { DatasetVectorTableName } from '../constants';
 import { ObClass } from './controller';
 import type { FullTextSearchProps } from '../type';
-import type { FullTextRecallHit, SqlFullTextAdapter, SqlFullTextRow } from '../fullText/type';
+import type {
+  FullTextRecallHit,
+  SqlFullTextAdapter,
+  SqlFullTextRow,
+  SqlFullTextVectorOwner
+} from '../fullText/type';
 import {
   splitSqlFullTextRows,
   assertSqlFullTextVectorId,
@@ -220,19 +225,28 @@ export class OceanBaseFullTextAdapter implements SqlFullTextAdapter {
   fill = (rows: SqlFullTextRow[], validateOnly = false) =>
     this.executeRows(rows, validateOnly ? 'validate' : 'fill');
 
-  /** 按全局 ID 判断物理缺失，错误归属的已有行始终不进入自动补建。 */
-  findMissingVectorIds = async (ids: string[]): Promise<string[]> => {
+  /** 按全局主键批量查询已存在向量行的物理归属，供迁移区分缺失/异归属碰撞与同归属内容冲突。 */
+  findVectorOwners = async (ids: string[]): Promise<Map<string, SqlFullTextVectorOwner>> => {
     ids.forEach(assertSqlFullTextVectorId);
-    const existing = new Set<string>();
+    const owners = new Map<string, SqlFullTextVectorOwner>();
     for (let start = 0; start < ids.length; start += 50) {
       const chunk = ids.slice(start, start + 50);
-      const [rows] = await this.client.query<({ id: string } & RowDataPacket)[]>(
-        `SELECT CAST(id AS CHAR) AS id FROM ${DatasetVectorTableName} WHERE id IN (${chunk.map(() => '?').join(',')})`,
+      const [rows] = await this.client.query<
+        ({
+          id: string;
+          teamId: string;
+          datasetId: string;
+          collectionId: string;
+        } & RowDataPacket)[]
+      >(
+        `SELECT CAST(id AS CHAR) AS id, team_id AS teamId, dataset_id AS datasetId, collection_id AS collectionId FROM ${DatasetVectorTableName} WHERE id IN (${chunk.map(() => '?').join(',')})`,
         chunk
       );
-      rows.forEach(({ id }) => existing.add(id));
+      rows.forEach(({ id, teamId, datasetId, collectionId }) =>
+        owners.set(id, { teamId, datasetId, collectionId })
+      );
     }
-    return ids.filter((id) => !existing.has(id));
+    return owners;
   };
 
   /**

@@ -219,7 +219,18 @@ describe.skipIf(!config.searchUrl)('Mongo native full-text migration', () => {
         { ...scope, teamId: 'another-team', vectorId, text: 'conflict' }
       ])
     ).toEqual([vectorId]);
-    expect(await mongoFullTextAdapter.findMissingVectorIds([vectorId])).toEqual([]);
+    expect(await mongoFullTextAdapter.findVectorOwners([vectorId])).toEqual(
+      new Map([
+        [
+          vectorId,
+          {
+            teamId: scope.teamId,
+            datasetId: scope.datasetId,
+            collectionId: scope.collectionId
+          }
+        ]
+      ])
+    );
     expect(await MongoDatasetDataEmbedding.findById(vectorId).lean()).toMatchObject({
       fulltextTokens: 'conflict'
     });

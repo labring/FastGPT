@@ -194,16 +194,26 @@ describe.each(['oceanbase', 'seekdb'] as const)('%s native full text', (provider
     expect(state.query).not.toHaveBeenCalled();
   });
 
-  it('checks physical absence in bounded batches and validates every ID before querying', async () => {
+  it('loads vector ownership in bounded batches and validates every ID before querying', async () => {
     const ids = Array.from({ length: 51 }, (_, n) => String(n + 1));
-    state.query.mockResolvedValueOnce([[{ id: '1' }]]).mockResolvedValueOnce([[{ id: '51' }]]);
-    expect(await adapter.findMissingVectorIds(ids)).toEqual(ids.slice(1, 50));
+    state.query
+      .mockResolvedValueOnce([[{ id: '1', teamId: 't1', datasetId: 'd1', collectionId: 'c1' }]])
+      .mockResolvedValueOnce([[{ id: '51', teamId: 't2', datasetId: 'd2', collectionId: 'c2' }]]);
+    expect(await adapter.findVectorOwners(ids)).toEqual(
+      new Map([
+        ['1', { teamId: 't1', datasetId: 'd1', collectionId: 'c1' }],
+        ['51', { teamId: 't2', datasetId: 'd2', collectionId: 'c2' }]
+      ])
+    );
     expect(state.query).toHaveBeenCalledTimes(2);
+    expect(state.query.mock.calls[0][0]).toContain(
+      'team_id AS teamId, dataset_id AS datasetId, collection_id AS collectionId'
+    );
     expect(state.query.mock.calls[0][0]).toContain('WHERE id IN (');
     expect(state.query.mock.calls[0][1]).toEqual(ids.slice(0, 50));
     state.query.mockClear();
-    expect(await adapter.findMissingVectorIds([])).toEqual([]);
-    await expect(adapter.findMissingVectorIds(['1', 'bad'])).rejects.toThrow('bigint');
+    expect(await adapter.findVectorOwners([])).toEqual(new Map());
+    await expect(adapter.findVectorOwners(['1', 'bad'])).rejects.toThrow('bigint');
     expect(state.query).not.toHaveBeenCalled();
   });
   it('filters before Top-K, binds the analyzed terms and preserves native scores', async () => {
