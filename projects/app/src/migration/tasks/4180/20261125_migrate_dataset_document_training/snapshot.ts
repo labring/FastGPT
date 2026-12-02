@@ -9,6 +9,7 @@ import { DatasetColCollectionName } from '@fastgpt/service/core/dataset/collecti
 import { DatasetDataCollectionName } from '@fastgpt/service/core/dataset/data/schema';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import { trainingMigrationError as errorMessage } from './errors';
+import { MongoIdSchema, type Scope } from './records';
 
 const taskSnapshotName = 'migration_20261125_dataset_training_tasks';
 const dataSnapshotName = 'migration_20261125_dataset_training_data';
@@ -16,6 +17,7 @@ const unmigratedLegacyTask = { documentTrainingMigrationId: { $exists: false } }
 
 export const sourceStages = ['legacyTasks', 'remainingData'] as const;
 export type SourceStage = (typeof sourceStages)[number];
+export const roundFilter = { _id: { $gte: 'round:', $lt: 'round;' } };
 
 const CursorSchema = ObjectIdSchema.nullable();
 const BoundsSchema = z.object({
@@ -27,27 +29,39 @@ const ProcessingCheckpointSchema = BoundsSchema.extend({
   processedThrough: CursorSchema,
   processed: z.int().nonnegative()
 });
-export const CheckpointSchema = z.object({
-  cutoverAt: z.iso.datetime(),
-  sealed: z.boolean(),
-  preflightDone: z.boolean(),
-  legacyTasks: ProcessingCheckpointSchema.extend({ copiedThrough: CursorSchema }),
-  remainingData: ProcessingCheckpointSchema.extend({
-    indexStatus: CopyCheckpointSchema,
-    rebuilding: CopyCheckpointSchema
-  }),
-  preparedResult: SystemMigrationResultDataSchema.optional()
-});
+export const CheckpointSchema = z
+  .object({
+    cutoverAt: z.iso.datetime(),
+    sealed: z.boolean(),
+    preflightDone: z.boolean(),
+    legacyTasks: ProcessingCheckpointSchema.extend({ copiedThrough: CursorSchema }),
+    remainingData: ProcessingCheckpointSchema.extend({
+      indexStatus: CopyCheckpointSchema,
+      rebuilding: CopyCheckpointSchema
+    }),
+    prepared: z.literal(true).optional(),
+    verifiedResult: SystemMigrationResultDataSchema.optional()
+  })
+  .refine(({ prepared, verifiedResult }) => !verifiedResult || prepared === true);
 export type Checkpoint = z.infer<typeof CheckpointSchema>;
 type CopyCheckpoint = z.infer<typeof CopyCheckpointSchema>;
 type DataSource = 'indexStatus' | 'rebuilding';
 
-export type Receipt =
-  | { kind: 'deletedParent' | 'indexed' | 'duplicateParse' | 'rebuildSource' | 'coveredData' }
-  | {
-      kind: 'parse' | 'qa' | 'data';
-      targetId: Types.ObjectId;
-    };
+const workKinds = ['parse', 'qa', 'data'] as const;
+const WorkReceiptSchema = z.object({
+  kind: z.enum(workKinds),
+  targetId: MongoIdSchema,
+  runnable: z.boolean(),
+  fields: z.array(z.string().min(1)).min(1),
+  digest: z.string().regex(/^[0-9a-f]{64}$/)
+});
+export const ReceiptSchema = z.discriminatedUnion('kind', [
+  WorkReceiptSchema,
+  z.object({
+    kind: z.enum(['deletedParent', 'indexed', 'duplicateParse', 'rebuildSource', 'coveredData'])
+  })
+]);
+export type Receipt = z.infer<typeof ReceiptSchema>;
 
 export type SnapshotRow = {
   _id: Types.ObjectId;
@@ -209,18 +223,9 @@ export const copySnapshotBatch = async ({
 export const countSnapshot = (stage: SourceStage, endId: string | null) =>
   endId ? getSnapshot(stage).countDocuments(idRange(endId, null)) : Promise.resolve(0);
 
-/** 迁移结果来自事务内提交的回执，发布后业务数据可以正常变化。 */
-export const countSnapshotReceipts = (stage: SourceStage, endId: string) =>
-  getSnapshot(stage)
-    .aggregate<{ _id: Receipt['kind']; count: number }>([
-      { $match: { ...idRange(endId, null), 'receipt.kind': { $exists: true } } },
-      { $group: { _id: '$receipt.kind', count: { $sum: 1 } } }
-    ])
-    .toArray();
-
 export const readSnapshotBatch = (
   stage: SourceStage,
-  { endId, processedThrough }: Checkpoint[SourceStage]
+  { endId, processedThrough }: Pick<Checkpoint[SourceStage], 'endId' | 'processedThrough'>
 ) =>
   endId
     ? getSnapshot(stage)
@@ -235,6 +240,65 @@ export const streamSnapshot = (stage: SourceStage, endId: string) =>
     .find(idRange(endId, null))
     .sort({ _id: 1 })
     .batchSize(systemMigrationBatchSize);
+
+type PreparedRound = {
+  _id: Types.ObjectId;
+  minScope: Pick<Scope, 'teamId' | 'datasetId'> | null;
+  maxScope: Pick<Scope, 'teamId' | 'datasetId'> | null;
+  runnable: boolean | null;
+  parse: z.infer<typeof WorkReceiptSchema> | null;
+  round: mongo.Document | null;
+  roundCount: number;
+};
+
+/** 在 Mongo 中按文档汇总期望轮次与实际轮次，流式返回，便于同时发现缺失和多余轮次。 */
+export const streamPreparedRounds = (checkpoint: Checkpoint) => {
+  const expectedRounds = (stage: SourceStage) => {
+    const { endId } = checkpoint[stage];
+    return [
+      {
+        $match: endId
+          ? { ...idRange(endId, null), 'receipt.kind': { $in: workKinds } }
+          : { _id: { $in: [] } }
+      },
+      {
+        $project: {
+          collectionId: '$source.collectionId',
+          scope: { teamId: '$source.teamId', datasetId: '$source.datasetId' },
+          runnable: '$receipt.runnable',
+          parse: { $cond: [{ $eq: ['$receipt.kind', 'parse'] }, '$receipt', null] }
+        }
+      }
+    ];
+  };
+
+  return getSnapshot('legacyTasks')
+    .aggregate<PreparedRound>(
+      [
+        ...expectedRounds('legacyTasks'),
+        { $unionWith: { coll: dataSnapshotName, pipeline: expectedRounds('remainingData') } },
+        {
+          $unionWith: {
+            coll: taskSnapshotName,
+            pipeline: [{ $match: roundFilter }, { $project: { collectionId: 1, round: '$$ROOT' } }]
+          }
+        },
+        {
+          $group: {
+            _id: '$collectionId',
+            minScope: { $min: '$scope' },
+            maxScope: { $max: '$scope' },
+            runnable: { $max: '$runnable' },
+            parse: { $max: '$parse' },
+            round: { $max: '$round' },
+            roundCount: { $sum: { $cond: ['$round', 1, 0] } }
+          }
+        }
+      ],
+      { allowDiskUse: true }
+    )
+    .batchSize(systemMigrationBatchSize);
+};
 
 const idRange = (endId: string, lastId: string | null) => ({
   _id: {

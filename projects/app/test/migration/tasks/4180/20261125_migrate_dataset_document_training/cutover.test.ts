@@ -90,7 +90,12 @@ it.skipIf(!redisUrl)(
             ...context,
             reportProgress: async (progress) => {
               await context.reportProgress(progress);
-              if (progress.key !== 'validation' || progress.status !== 'running') return;
+              if (
+                progress.key !== 'verifyPrepared' ||
+                progress.status !== 'running' ||
+                progress.current !== 0
+              )
+                return;
 
               // Both source stages committed. The migrated document remains invisible to cron.
               expect(await chunks.findOne({ _id: legacyChunk.dataId })).toMatchObject({

@@ -495,6 +495,12 @@ export const systemMigrations = [
         )
       },
       {
+        key: 'verifyPrepared',
+        labelKey: i18nT(
+          'system_migration:migrations.20261125_migrate_dataset_document_training.verifyPrepared'
+        )
+      },
+      {
         key: 'validation',
         labelKey: i18nT(
           'system_migration:migrations.20261125_migrate_dataset_document_training.validation'

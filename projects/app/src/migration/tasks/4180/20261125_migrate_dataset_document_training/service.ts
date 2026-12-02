@@ -1,4 +1,5 @@
-import type { mongo } from 'mongoose';
+import { createHash } from 'node:crypto';
+import { mongo } from 'mongoose';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetDataIndexStageEnum as Stage,
@@ -25,6 +26,7 @@ import {
   LegacyTaskRepairSchema,
   LegacyTaskSchema,
   MigrationRecordError,
+  MongoIdSchema,
   parseRecord,
   ScopeSchema,
   type LegacyData,
@@ -36,6 +38,10 @@ import {
   getSnapshot,
   getSnapshotMetadata,
   markLegacyTaskMigrated,
+  ReceiptSchema,
+  roundFilter,
+  streamPreparedRounds,
+  type Checkpoint,
   type Receipt,
   type SnapshotRow,
   type SourceStage
@@ -55,6 +61,7 @@ type Work = {
   value: mongo.Document;
   unset?: string[];
   insert?: boolean;
+  existingIndexes?: unknown;
 };
 
 type ParseWork = {
@@ -75,7 +82,7 @@ export const preflightSource = async ({ stage, row }: Source) => {
   const scope = parseRecord(ScopeSchema, row.source);
   const parent = await readParent(scope);
   if (!parent) return;
-  if (await isDuplicateParse({ source: { stage, row }, scope })) return;
+  if (await findNewerParse({ source: { stage, row }, scope })) return;
   parseSource({ stage, row });
   assertDocumentWithoutRound(parent.collection);
 };
@@ -95,7 +102,7 @@ export const applySource = ({ stage, row }: Source, execution: Execution) =>
     let repaired: mongo.Document | undefined;
     const result = await (async (): Promise<Receipt> => {
       if (!parent) return { kind: 'deletedParent' };
-      if (await isDuplicateParse({ source, scope }, session)) return { kind: 'duplicateParse' };
+      if (await findNewerParse({ source, scope }, session)) return { kind: 'duplicateParse' };
       repaired = getRepairedSource(source);
       const input = repaired ?? current.source;
       const planned =
@@ -111,10 +118,11 @@ export const applySource = ({ stage, row }: Source, execution: Execution) =>
       if (!('runnable' in planned)) return planned;
 
       assertDocumentWithoutRound(parent.collection);
+      const receipt = createWorkReceipt(planned);
       await execution.assertActive();
       if (planned.kind !== 'parse') await writeWork({ scope, work: planned }, session);
       await recordRound({ scope, work: planned }, session);
-      return { kind: planned.kind, targetId: planned.targetId };
+      return receipt;
     })();
     await execution.assertActive();
     const recorded = await snapshot.updateOne(
@@ -130,6 +138,232 @@ export const applySource = ({ stage, row }: Source, execution: Execution) =>
       await markLegacyTaskMigrated({ id: row._id, migrationId: execution.migrationId }, session);
     }
   });
+
+/** 批量回读准备完成的 QA 和分块，并逐条核对来源回执。 */
+export const verifyPreparedSourceBatch = async (
+  { stage, rows }: { stage: SourceStage; rows: SnapshotRow[] },
+  report: (row: SnapshotRow, verify: () => Promise<Receipt['kind']>) => Promise<void>
+) => {
+  const sources = rows.map((row) => ({ row, receipt: ReceiptSchema.safeParse(row.receipt) }));
+  const qaIds: Types.ObjectId[] = [];
+  const dataIds: Types.ObjectId[] = [];
+  for (const { row, receipt } of sources) {
+    if (!receipt.success) continue;
+    if (receipt.data.kind === 'qa') qaIds.push(receipt.data.targetId);
+    if (receipt.data.kind === 'data') dataIds.push(receipt.data.targetId);
+    if (receipt.data.kind === 'indexed') {
+      const id = MongoIdSchema.safeParse(stage === 'legacyTasks' ? row.source?.dataId : row._id);
+      if (id.success) dataIds.push(id.data);
+    }
+  }
+
+  const readTargets = async (collection: string, ids: Types.ObjectId[]) => {
+    if (ids.length === 0) return new Map<string, mongo.Document>();
+    const targets = await getMigrationDb()
+      .collection(collection)
+      .find({ _id: { $in: ids } })
+      .toArray();
+    return new Map(targets.map((target) => [String(target._id), target]));
+  };
+  const [qa, data] = await Promise.all([
+    readTargets(DatasetQaTrainingCollectionName, qaIds),
+    readTargets(DatasetDataCollectionName, dataIds)
+  ]);
+
+  for (const { row, receipt } of sources) {
+    await report(row, async () => {
+      if (!receipt.success) throw new MigrationRecordError(errorMessage('preparedReceiptInvalid'));
+      await verifyPreparedSource({ source: { stage, row }, receipt: receipt.data, qa, data });
+      return receipt.data.kind;
+    });
+  }
+};
+
+/** 核对准备好的轮次集合与逐条验证过的工作回执，并确认文档仍可发布。 */
+export const verifyPreparedRounds = async (
+  checkpoint: Checkpoint,
+  report: (id: Types.ObjectId, action: () => Promise<void>) => Promise<void>
+) => {
+  for await (const {
+    _id,
+    minScope,
+    maxScope,
+    runnable,
+    parse,
+    round,
+    roundCount
+  } of streamPreparedRounds(checkpoint)) {
+    await report(_id, async () => {
+      if (!minScope || !maxScope || !round || roundCount !== 1) {
+        throw new MigrationRecordError(errorMessage('preparedRoundMismatch'));
+      }
+      const scope = parseRecord(ScopeSchema, { ...minScope, collectionId: _id });
+      if (
+        !sameMongoId(scope.teamId, maxScope.teamId) ||
+        !sameMongoId(scope.datasetId, maxScope.datasetId) ||
+        round._id !== `round:${_id}` ||
+        !matchesScope(scope, round) ||
+        (round.published !== undefined && round.published !== false) ||
+        round.runnable !== runnable
+      ) {
+        throw new MigrationRecordError(errorMessage('preparedRoundMismatch'));
+      }
+
+      const actualParse: unknown = round.parse;
+      if (parse) {
+        if (
+          typeof actualParse !== 'object' ||
+          actualParse === null ||
+          Array.isArray(actualParse) ||
+          digestFields(actualParse, parse.fields) !== parse.digest
+        ) {
+          throw new MigrationRecordError(errorMessage('preparedRoundMismatch'));
+        }
+      } else if (actualParse !== undefined) {
+        throw new MigrationRecordError(errorMessage('preparedRoundMismatch'));
+      }
+
+      const parent = await readParent(scope);
+      if (!parent) throw new MigrationRecordError(errorMessage('roundMissing'));
+      assertDocumentWithoutRound(parent.collection);
+    });
+  }
+};
+
+const verifyPreparedSource = async ({
+  source,
+  receipt,
+  qa,
+  data
+}: {
+  source: Source;
+  receipt: Receipt;
+  qa: Map<string, mongo.Document>;
+  data: Map<string, mongo.Document>;
+}) => {
+  const { stage, row } = source;
+  const scope = parseRecord(ScopeSchema, row.source);
+  if (!sameMongoId(row._id, row.source._id))
+    throw new MigrationRecordError(errorMessage('invalidSourceId'));
+
+  if (!('targetId' in receipt)) {
+    if (!(await verifySkippedSource({ source, scope, kind: receipt.kind, data }))) {
+      throw new MigrationRecordError(errorMessage('preparedSkipUnverified', receipt.kind));
+    }
+    return;
+  }
+
+  const task = stage === 'legacyTasks' ? parseRecord(LegacyTaskSchema, row.source) : undefined;
+  const { targetId, fields, digest } = receipt;
+  const mismatch = () =>
+    new MigrationRecordError(errorMessage('preparedTargetMismatch', String(targetId)));
+  if (receipt.kind === 'parse') {
+    if (
+      task?.mode !== 'parse' ||
+      !targetId.equals(scope.collectionId) ||
+      (await findNewerParse({ source, scope }))
+    ) {
+      throw mismatch();
+    }
+    const expected = getParseWork(task);
+    if (receipt.runnable !== expected.runnable || digestFields(expected.value, fields) !== digest) {
+      throw mismatch();
+    }
+    return;
+  }
+
+  const target = (receipt.kind === 'qa' ? qa : data).get(String(targetId));
+  if (!target || !matchesScope(scope, target) || digestFields(target, fields) !== digest)
+    throw mismatch();
+  if (receipt.kind === 'qa') {
+    if (
+      task?.mode !== 'qa' ||
+      !targetId.equals(row._id) ||
+      receipt.runnable !== (target.status === 'active')
+    ) {
+      throw mismatch();
+    }
+    const qaFields = ['tmbId', 'q', 'chunkIndex', 'dataMetadata'];
+    if (digestFields(target, qaFields) !== digestFields(getQaContent(task), qaFields))
+      throw mismatch();
+    return;
+  }
+
+  if (
+    task?.mode === 'qa' ||
+    task?.mode === 'parse' ||
+    !targetId.equals(task?.dataId ?? row._id) ||
+    receipt.runnable !== (target.indexError !== true)
+  ) {
+    throw mismatch();
+  }
+};
+
+const verifySkippedSource = async ({
+  source,
+  scope,
+  kind,
+  data
+}: {
+  source: Source;
+  scope: Scope;
+  kind: SkippedReceipt['kind'];
+  data: Map<string, mongo.Document>;
+}) => {
+  if (kind === 'deletedParent') return !(await readParent(scope));
+  if (kind === 'duplicateParse') {
+    const winner = await findNewerParse({ source, scope });
+    return (
+      winner?.receipt?.kind === 'parse' && sameMongoId(scope.collectionId, winner.receipt.targetId)
+    );
+  }
+
+  const { stage, row } = source;
+  const task = stage === 'legacyTasks' ? parseRecord(LegacyTaskSchema, row.source) : undefined;
+  const dataId = task ? task.dataId : row._id;
+  if (!dataId || task?.mode === 'parse' || task?.mode === 'qa') return false;
+  if (kind === 'indexed') {
+    const target = data.get(String(dataId));
+    return (
+      (!task || task.mode === 'index') &&
+      !!target &&
+      matchesScope(scope, target) &&
+      hasFormalIndexes(target)
+    );
+  }
+
+  const frozenScope = {
+    'source.teamId': scope.teamId,
+    'source.datasetId': scope.datasetId,
+    'source.collectionId': scope.collectionId
+  };
+  if (kind === 'coveredData') {
+    return !!(await getSnapshot('legacyTasks').findOne(
+      {
+        ...frozenScope,
+        'source.dataId': dataId,
+        'receipt.kind': 'data',
+        'receipt.targetId': dataId
+      },
+      { projection: { _id: 1 } }
+    ));
+  }
+
+  return (
+    !!task &&
+    !!(await getSnapshot('remainingData').findOne(
+      {
+        _id: dataId,
+        ...frozenScope,
+        $or: [
+          { 'receipt.kind': 'data', 'receipt.targetId': dataId },
+          { 'receipt.kind': { $in: ['coveredData', 'indexed'] } }
+        ]
+      },
+      { projection: { _id: 1 } }
+    ))
+  );
+};
 
 const parseSource = (source: Source) => {
   const input = getRepairedSource(source) ?? source.row.source;
@@ -176,6 +410,11 @@ const readParent = async (scope: Scope, session?: ClientSession): Promise<Parent
 const sameMongoId = (expected: Types.ObjectId, value: unknown) =>
   value instanceof Types.ObjectId && expected.equals(value);
 
+const matchesScope = (scope: Scope, value: mongo.Document) =>
+  sameMongoId(scope.teamId, value.teamId) &&
+  sameMongoId(scope.datasetId, value.datasetId) &&
+  sameMongoId(scope.collectionId, value.collectionId);
+
 const assertDocumentWithoutRound = (collection: mongo.Document) => {
   if (collection.training !== null && collection.training !== undefined) {
     throw new MigrationRecordError(errorMessage('documentRoundConflict'));
@@ -189,35 +428,45 @@ const readScopedData = async (
   const data = await getMigrationDb()
     .collection(DatasetDataCollectionName)
     .findOne({ _id: id }, { session });
-  if (
-    data &&
-    (!sameMongoId(scope.teamId, data.teamId) ||
-      !sameMongoId(scope.datasetId, data.datasetId) ||
-      !sameMongoId(scope.collectionId, data.collectionId))
-  ) {
+  if (data && !matchesScope(scope, data)) {
     throw new MigrationRecordError(errorMessage('dataScopeMismatch'));
   }
   return data;
 };
 
 /** 先按冻结的归属选出唯一解析源，再校验获选任务的内容。 */
-const isDuplicateParse = async (
+const findNewerParse = async (
   { source: { stage, row }, scope }: { source: Source; scope: Scope },
   session?: ClientSession
 ) => {
-  if (stage !== 'legacyTasks' || row.source.mode !== 'parse') return false;
-  return Boolean(
-    await getSnapshot('legacyTasks').findOne(
-      {
-        'source.collectionId': scope.collectionId,
-        'source.teamId': scope.teamId,
-        'source.datasetId': scope.datasetId,
-        'source.mode': 'parse',
-        _id: { $gt: row._id }
-      },
-      { projection: { _id: 1 }, session }
-    )
+  if (stage !== 'legacyTasks' || row.source.mode !== 'parse') return;
+  return getSnapshot('legacyTasks').findOne(
+    {
+      'source.collectionId': scope.collectionId,
+      'source.teamId': scope.teamId,
+      'source.datasetId': scope.datasetId,
+      'source.mode': 'parse',
+      _id: { $gt: row._id }
+    },
+    { sort: { _id: -1 }, projection: { _id: 1, receipt: 1 }, session }
   );
+};
+
+const getQaContent = (task: LegacyTask) => ({
+  tmbId: task.tmbId,
+  q: task.q,
+  chunkIndex: task.chunkIndex ?? 0,
+  ...(task.dataMetadata && { dataMetadata: task.dataMetadata })
+});
+
+const getParseWork = (task: LegacyTask): ParseWork => {
+  const errorMsg = getTaskError(task);
+  return {
+    kind: 'parse',
+    targetId: task.collectionId,
+    runnable: !errorMsg,
+    value: { status: errorMsg ? 'error' : 'active', ...(errorMsg && { errorMsg }) }
+  };
 };
 
 const planTask = async (
@@ -225,15 +474,7 @@ const planTask = async (
   session: ClientSession
 ): Promise<SkippedReceipt | Work | ParseWork> => {
   const scope = ScopeSchema.parse(task);
-  if (task.mode === 'parse') {
-    const errorMsg = getTaskError(task);
-    return {
-      kind: 'parse',
-      targetId: scope.collectionId,
-      runnable: !errorMsg,
-      value: { status: errorMsg ? 'error' : 'active', ...(errorMsg && { errorMsg }) }
-    };
-  }
+  if (task.mode === 'parse') return getParseWork(task);
   if (task.mode === 'qa') {
     if (!task.q?.trim()) throw new MigrationRecordError(errorMessage('qaTextEmpty'));
     const errorMsg = getTaskError(task);
@@ -244,10 +485,7 @@ const planTask = async (
       insert: true,
       value: {
         ...scope,
-        tmbId: task.tmbId,
-        q: task.q,
-        chunkIndex: task.chunkIndex ?? 0,
-        ...(task.dataMetadata && { dataMetadata: task.dataMetadata }),
+        ...getQaContent(task),
         status: errorMsg ? 'error' : 'active',
         ...(errorMsg && { errorMsg }),
         createTime: cutoverAt,
@@ -286,7 +524,12 @@ const planTask = async (
       return { kind: 'rebuildSource' };
     if (!hasFormalIndexes(data))
       throw new MigrationRecordError(errorMessage('rebuildIndexesMissing'));
-    return rebuildWork({ data: legacy, stage: rebuildStage, evidence: task });
+    return rebuildWork({
+      data: legacy,
+      stage: rebuildStage,
+      evidence: task,
+      indexes: data.indexes
+    });
   }
 
   if (legacy.indexStatus === Status.indexing || legacy.indexStatus === Status.error) {
@@ -302,7 +545,12 @@ const planTask = async (
   if (task.mode === 'index') return { kind: 'indexed' };
 
   // 旧增强任务可直接转入 rebuildIndex，已存在的正式索引不会取消这项重建任务。
-  return rebuildWork({ data: legacy, stage: Stage.rebuildIndexPending, evidence: task });
+  return rebuildWork({
+    data: legacy,
+    stage: Stage.rebuildIndexPending,
+    evidence: task,
+    indexes: data.indexes
+  });
 };
 
 const planRemainingData = async (
@@ -343,7 +591,7 @@ const planRemainingData = async (
       { sort: { _id: -1 }, session }
     );
     const evidence = related ? parseRecord(LegacyTaskSchema, related.source) : undefined;
-    return rebuildWork({ data: legacy, stage, evidence });
+    return rebuildWork({ data: legacy, stage, evidence, indexes: data.indexes });
   }
   if (
     (legacy.indexStatus == null || legacy.indexStatus === Status.indexed) &&
@@ -359,6 +607,7 @@ const planRemainingData = async (
     kind: 'data',
     targetId: frozen._id,
     runnable: false,
+    existingIndexes: data.indexes,
     value: {
       indexStatus: Stage.index,
       indexError: true,
@@ -407,6 +656,7 @@ const firstIndexWork = ({
     targetId,
     runnable: !errorMsg,
     insert: !data,
+    existingIndexes: data?.indexes,
     value: {
       ...(!data && {
         ...ScopeSchema.parse(task),
@@ -453,11 +703,13 @@ const getRebuildStage = ({ indexStatus, rebuilding }: LegacyData) => {
 const rebuildWork = ({
   data,
   stage,
-  evidence
+  evidence,
+  indexes
 }: {
   data: LegacyData;
   stage: Stage;
   evidence?: LegacyTask;
+  indexes: unknown;
 }): Work => {
   const failed =
     data.indexStatus === Status.rebuildIndexFailed ||
@@ -491,6 +743,7 @@ const rebuildWork = ({
     kind: 'data',
     targetId: data._id,
     runnable: !errorMsg,
+    existingIndexes: indexes,
     value: {
       indexStatus: useHistoricalSynonym ? Stage.rebuildSynonymPending : stage,
       ...(synonymVersion && { synonymRebuildingVersion: synonymVersion }),
@@ -513,6 +766,41 @@ const hasFormalIndexes = (data: mongo.Document | null) =>
   Array.isArray(data.indexes) &&
   data.indexes.length > 0 &&
   data.indexes.every((index) => typeof index?.dataId === 'string' && Boolean(index.dataId.trim()));
+
+/** 记录写前预期值，BSON 摘要区分字段缺失、null 和有效空值。 */
+const createWorkReceipt = (
+  work: Work | ParseWork
+): Extract<Receipt, { targetId: Types.ObjectId }> => {
+  const { kind, targetId, runnable } = work;
+  const fields = new Set(Object.keys(work.value));
+  const value: mongo.Document = { ...work.value };
+  if ('unset' in work) work.unset?.forEach((field) => fields.add(field));
+  if (kind === 'qa' || kind === 'parse') fields.add('errorMsg');
+  if (kind === 'data' && !work.insert) {
+    fields.add('indexes');
+    if (work.existingIndexes !== undefined) value.indexes = work.existingIndexes;
+  }
+  const sortedFields = [...fields].sort();
+  return {
+    kind,
+    targetId,
+    runnable,
+    fields: sortedFields,
+    digest: digestFields(value, sortedFields)
+  };
+};
+
+const digestFields = (value: object, fields: string[]) =>
+  createHash('sha256')
+    .update(
+      mongo.BSON.serialize({
+        fields: fields.map((field) => {
+          const entry = Object.getOwnPropertyDescriptor(value, field);
+          return [field, entry !== undefined, entry?.value];
+        })
+      })
+    )
+    .digest('hex');
 
 const verifyNewTarget = async (work: Work, session: ClientSession) => {
   const name = work.kind === 'qa' ? DatasetQaTrainingCollectionName : DatasetDataCollectionName;
@@ -620,7 +908,7 @@ export const publishRounds = async (
   report: (id: Types.ObjectId, action: () => Promise<void>) => Promise<void>
 ) => {
   const rounds = getSnapshotMetadata<Round>()
-    .find({ _id: { $gte: 'round:', $lt: 'round;' } })
+    .find(roundFilter)
     .sort({ teamId: 1, _id: 1 })
     .allowDiskUse();
   let checkedTeam: string | undefined;

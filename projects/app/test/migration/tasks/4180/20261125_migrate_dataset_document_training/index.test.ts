@@ -103,8 +103,209 @@ describe('文档级训练存量迁移', () => {
         .map(([progress]) => progress)
         .filter(({ status }) => status === 'succeeded')
         .map(({ key }) => key)
-    ).toEqual(['preflight', 'legacyTasks', 'remainingData', 'validation']);
+    ).toEqual(['preflight', 'legacyTasks', 'remainingData', 'verifyPrepared', 'validation']);
   });
+
+  it('QA 正文不一致时阻止整批发布，修正后重新核对并发布', async () => {
+    await seedDocument();
+    const otherCollectionId = id(65);
+    const db = getDb();
+    const collections = db.collection('dataset_collections');
+    const qa = db.collection('dataset_qa_trainings');
+    await collections.insertOne({
+      _id: otherCollectionId,
+      teamId: scope.teamId,
+      tmbId: scope.tmbId,
+      datasetId: scope.datasetId,
+      type: 'file',
+      name: 'second legacy document'
+    });
+    await db.collection('dataset_trainings').insertMany([
+      { _id: id(1), ...scope, mode: 'qa', q: 'first text', retryCount: 3 },
+      {
+        _id: id(2),
+        ...scope,
+        collectionId: otherCollectionId,
+        mode: 'qa',
+        q: 'second text',
+        retryCount: 3
+      }
+    ]);
+
+    const context = createContext();
+    const report = context.reportProgress.getMockImplementation();
+    context.reportProgress.mockImplementation(async (progress) => {
+      await report?.(progress);
+      if (progress.key === 'remainingData' && progress.status === 'succeeded') {
+        await qa.updateOne({ _id: id(2) }, { $set: { q: 'changed text' } });
+      }
+    });
+
+    await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
+      trainingMigrationError('unresolvedSourceRecords')
+    );
+    expect(await qa.countDocuments()).toBe(2);
+    expect(await context.getFailedRecords()).toEqual([
+      {
+        stageKey: 'verifyPrepared',
+        data: { sourceStage: 'legacyTasks', id: String(id(2)) },
+        reason: { message: trainingMigrationError('preparedTargetMismatch', String(id(2))) }
+      }
+    ]);
+    expect(await context.getCheckpoint(CheckpointSchema)).not.toHaveProperty('verifiedResult');
+    expect(await collections.countDocuments({ training: { $exists: true } })).toBe(0);
+    expect(await db.collection('usages').countDocuments()).toBe(0);
+    expect(balance.check).not.toHaveBeenCalled();
+
+    await qa.updateOne({ _id: id(2) }, { $set: { q: 'second text' } });
+    await expect(migrateDatasetDocumentTraining(context)).resolves.toMatchObject({
+      qa: 2,
+      documents: 2
+    });
+    expect(await context.getFailedRecords()).toEqual([]);
+    expect(await context.getCheckpoint(CheckpointSchema)).toMatchObject({
+      verifiedResult: { qa: 2, legacyTasks: 2, documents: 2 }
+    });
+    expect(await collections.countDocuments({ 'training.status': 'active' })).toBe(2);
+  });
+
+  it.each(['receipt', 'source', 'digest'] as const)(
+    '封存快照缺少 %s 时阻止发布',
+    async (missing) => {
+      await seedDocument();
+      const db = getDb();
+      await db.collection('dataset_trainings').insertOne({
+        _id: id(1),
+        ...scope,
+        mode: 'parse',
+        retryCount: 3
+      });
+      const snapshot = db.collection('migration_20261125_dataset_training_tasks');
+      const context = createContext();
+      context.reportProgress.mockImplementation(async (progress) => {
+        SystemMigrationProgressInputSchema.parse(progress);
+        if (progress.key !== 'verifyPrepared' || progress.current !== 0) return;
+        if (missing === 'receipt') {
+          await snapshot.updateOne({ _id: id(1) }, { $unset: { receipt: '' } });
+        } else if (missing === 'source') {
+          await snapshot.deleteOne({ _id: id(1) });
+        } else {
+          await snapshot.updateOne(
+            { _id: id(1) },
+            { $set: { receipt: { kind: 'parse', targetId: scope.collectionId } } }
+          );
+        }
+      });
+
+      await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
+        missing === 'source'
+          ? trainingMigrationError('incompleteSnapshot', 'legacyTasks')
+          : trainingMigrationError('unresolvedSourceRecords')
+      );
+      if (missing !== 'source') {
+        expect(await context.getFailedRecords()).toEqual([
+          {
+            stageKey: 'verifyPrepared',
+            data: { sourceStage: 'legacyTasks', id: String(id(1)) },
+            reason: { message: trainingMigrationError('preparedReceiptInvalid') }
+          }
+        ]);
+      }
+      expect(await db.collection('usages').countDocuments()).toBe(0);
+      expect(
+        await db.collection('dataset_collections').findOne({ _id: scope.collectionId })
+      ).not.toHaveProperty('training');
+    }
+  );
+
+  it('待重建分块的正式索引引用不同于写前值时阻止发布', async () => {
+    await seedDocument();
+    const db = getDb();
+    const data = db.collection('dataset_datas');
+    await data.insertOne({
+      _id: id(1),
+      ...scope,
+      q: 'original text',
+      indexes: [{ dataId: 'original-vector', text: 'original text' }],
+      indexStatus: 'rebuildIndexRunning'
+    });
+    const context = createContext();
+    context.reportProgress.mockImplementation(async (progress) => {
+      SystemMigrationProgressInputSchema.parse(progress);
+      if (progress.key === 'verifyPrepared' && progress.current === 0) {
+        await data.updateOne({ _id: id(1) }, { $set: { 'indexes.0.dataId': 'another-vector' } });
+      }
+    });
+
+    await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
+      trainingMigrationError('unresolvedSourceRecords')
+    );
+    expect(await context.getFailedRecords()).toEqual([
+      {
+        stageKey: 'verifyPrepared',
+        data: { sourceStage: 'remainingData', id: String(id(1)) },
+        reason: { message: trainingMigrationError('preparedTargetMismatch', String(id(1))) }
+      }
+    ]);
+    expect(await db.collection('usages').countDocuments()).toBe(0);
+  });
+
+  it.each(['extra', 'parse', 'runnable'] as const)(
+    '待发布轮次异常 %s 时阻止发布，修正后可以重试',
+    async (mismatch) => {
+      await seedDocument();
+      const db = getDb();
+      await db.collection('dataset_trainings').insertOne({
+        _id: id(1),
+        ...scope,
+        mode: 'parse',
+        retryCount: 3
+      });
+      const snapshot = db.collection<{ _id: string }>('migration_20261125_dataset_training_tasks');
+      const collectionId = mismatch === 'extra' ? id(65) : scope.collectionId;
+      const roundId = `round:${collectionId}`;
+      let changed = false;
+      const context = createContext();
+      context.reportProgress.mockImplementation(async (progress) => {
+        SystemMigrationProgressInputSchema.parse(progress);
+        if (progress.key !== 'verifyPrepared' || progress.current !== 0 || changed) return;
+        if (mismatch === 'extra') {
+          await snapshot.insertOne({ _id: roundId, ...scope, collectionId, runnable: true });
+        } else {
+          await snapshot.updateOne(
+            { _id: roundId },
+            { $set: mismatch === 'parse' ? { 'parse.status': 'error' } : { runnable: false } }
+          );
+        }
+        changed = true;
+      });
+
+      await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
+        trainingMigrationError('unresolvedSourceRecords')
+      );
+      expect(await context.getFailedRecords()).toEqual([
+        {
+          stageKey: 'verifyPrepared',
+          data: { sourceStage: 'round', id: String(collectionId) },
+          reason: { message: trainingMigrationError('preparedRoundMismatch') }
+        }
+      ]);
+      expect(await db.collection('usages').countDocuments()).toBe(0);
+
+      if (mismatch === 'extra') {
+        await snapshot.deleteOne({ _id: roundId });
+      } else {
+        await snapshot.updateOne(
+          { _id: roundId },
+          { $set: { runnable: true, parse: { status: 'active' } } }
+        );
+      }
+      await expect(migrateDatasetDocumentTraining(context)).resolves.toMatchObject({
+        documents: 1
+      });
+      expect(await context.getFailedRecords()).toEqual([]);
+    }
+  );
 
   it('只迁入最新的解析任务，旧表标记和断点防止重复发布', async () => {
     await seedDocument();

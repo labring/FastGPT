@@ -10,12 +10,18 @@ import {
   trainingMigrationError as errorMessage
 } from './errors';
 import { MigrationRecordError } from './records';
-import { applySource, preflightSource, publishRounds, type Execution } from './service';
+import {
+  applySource,
+  preflightSource,
+  publishRounds,
+  verifyPreparedRounds,
+  verifyPreparedSourceBatch,
+  type Execution
+} from './service';
 import {
   CheckpointSchema,
   copySnapshotBatch,
   countSnapshot,
-  countSnapshotReceipts,
   getInitialCheckpoint,
   getSnapshot,
   hasLegacySources,
@@ -28,7 +34,7 @@ import {
   type SourceStage
 } from './snapshot';
 
-const stages = ['preflight', ...sourceStages, 'validation'] as const;
+const stages = ['preflight', ...sourceStages, 'verifyPrepared', 'validation'] as const;
 const maxFailureRecords = 500;
 
 const emptyResult = () => ({
@@ -45,7 +51,7 @@ const emptyResult = () => ({
   coveredData: 0
 });
 
-/** 在固定源快照上准备训练数据，完成后按文档发布可领取的训练轮次。 */
+/** 在固定源快照上准备训练数据，全量核对通过后按文档发布可领取的训练轮次。 */
 export const migrateDatasetDocumentTraining = async (context: SystemMigrationContext) => {
   await loadTrainingMigrationErrorTranslations();
   const checkpoint = await context.getCheckpoint(CheckpointSchema);
@@ -62,7 +68,7 @@ export const migrateDatasetDocumentTraining = async (context: SystemMigrationCon
     return emptyResult();
   }
 
-  if (!checkpoint?.preparedResult) {
+  if (!checkpoint?.prepared) {
     await context.reportProgress({ key: 'preflight', status: Status.running });
   }
   if (hasSnapshot) await context.fail({ message: errorMessage('snapshotWithoutCheckpoint') });
@@ -83,11 +89,14 @@ export const migrateDatasetDocumentTraining = async (context: SystemMigrationCon
     cutoverAt: new Date(progress.cutoverAt),
     assertActive
   };
-  if (!progress.preparedResult) {
-    progress.preparedResult = await prepareMigration(run, execution);
+  if (!progress.prepared) {
+    await prepareMigration(run, execution);
     await assertActive();
+    progress.prepared = true;
     await context.saveCheckpoint(progress);
   }
+
+  const verifiedResult = await verifyPreparedMigration(run);
 
   await context.reportProgress({ key: 'validation', status: Status.running });
   let reportedRoundFailures = failures.size;
@@ -99,13 +108,16 @@ export const migrateDatasetDocumentTraining = async (context: SystemMigrationCon
     }
   });
   await failIfUnresolved(run, 'validation');
+  if (documents !== verifiedResult.documents) {
+    await context.fail({ message: errorMessage('preparedRoundMismatch') });
+  }
   await context.reportFailedRecords([]);
   await context.reportProgress({ key: 'validation', status: Status.succeeded });
 
   void reconcileDatasetTrainingDocuments().catch((error) => {
     context.logger.warn('Failed to reconcile dataset training after migration', { error });
   });
-  return { ...progress.preparedResult, documents };
+  return verifiedResult;
 };
 
 type Run = {
@@ -190,18 +202,81 @@ const prepareMigration = async (run: Run, execution: Execution) => {
       total: cursor.total
     });
   }
+};
 
-  const result = emptyResult();
-  result.legacyTasks = progress.legacyTasks.processed;
-  result.candidateData = progress.remainingData.processed;
-  for (const stage of sourceStages) {
-    const { endId } = progress[stage];
-    if (!endId) continue;
-    for (const { _id: kind, count } of await countSnapshotReceipts(stage, endId)) {
-      result[kind] += count;
+/** 首次发布前重新扫描全部封存来源和待发布轮次，全部通过后才保存校验结果。 */
+const verifyPreparedMigration = async (run: Run) => {
+  const { context, progress, failures, assertActive } = run;
+  const key = 'verifyPrepared';
+  const total = progress.legacyTasks.total + progress.remainingData.total;
+  if (!progress.verifiedResult) {
+    await context.reportProgress({ key, status: Status.running, current: 0, total });
+    // 校验失败后整阶段重扫，按当前记录重建错误明细，包含被移除的多余轮次。
+    for (const [id, record] of failures) {
+      if (record.stageKey === key) failures.delete(id);
     }
+
+    const result = {
+      ...emptyResult(),
+      legacyTasks: progress.legacyTasks.total,
+      candidateData: progress.remainingData.total
+    };
+    let checked = 0;
+    let reportedFailures = failures.size;
+    const reportFailures = async () => {
+      if (failures.size === reportedFailures) return;
+      await context.reportFailedRecords([...failures.values()]);
+      reportedFailures = failures.size;
+    };
+    for (const stage of sourceStages) {
+      const { endId, total: expected } = progress[stage];
+      let processedThrough: string | null = null;
+      let scanned = 0;
+      while (true) {
+        await assertActive();
+        const rows = await readSnapshotBatch(stage, { endId, processedThrough });
+        const last = rows.at(-1);
+        if (!last) break;
+        await verifyPreparedSourceBatch({ stage, rows }, (row, verify) =>
+          tryRecord({ run, key, stage, row }, async () => {
+            const kind = await verify();
+            result[kind]++;
+          })
+        );
+
+        await reportFailures();
+        processedThrough = String(last._id);
+        scanned += rows.length;
+        checked += rows.length;
+        if (scanned > expected) break;
+        await context.reportProgress({ key, status: Status.running, current: checked, total });
+      }
+      if (scanned !== expected) {
+        await context.fail({
+          message: errorMessage('incompleteSnapshot', stage),
+          failedRecords: [...failures.values()]
+        });
+      }
+    }
+    await failIfUnresolved(run, key);
+
+    await verifyPreparedRounds(progress, async (_id, action) => {
+      await assertActive();
+      await tryRecord({ run, key, stage: 'round', row: { _id } }, async () => {
+        await action();
+        result.documents++;
+      });
+      await reportFailures();
+    });
+    await failIfUnresolved(run, key);
+    await assertActive();
+    await context.reportFailedRecords([...failures.values()]);
+    // 发布后 Worker 可能立即推进目标状态，后续重试使用已核对的断点。
+    progress.verifiedResult = result;
+    await context.saveCheckpoint(progress);
   }
-  return result;
+  await context.reportProgress({ key, status: Status.succeeded, current: total, total });
+  return progress.verifiedResult;
 };
 
 const sealSnapshots = async ({ context, progress, assertActive }: Run) => {

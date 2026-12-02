@@ -1,6 +1,6 @@
 # 知识库文档级训练存量迁移
 
-升级后由管理员启动一次性迁移。任务在后台准备旧任务和分块，最后将文档训练状态和续跑账单一并发布。新版队列和训练对账在迁移期间继续运行。对账只领取已有训练状态的文档，迁入文档从发布后开始续跑。[迁移入口](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/index.ts) · [训练对账](../../../../projects/app/src/service/core/dataset/training/documentReconcile.ts)
+升级后由管理员启动一次性迁移。任务在后台准备旧任务和分块，全量核对通过后将文档训练状态和续跑账单一并发布。新版队列和训练对账在迁移期间继续运行。对账只领取已有训练状态的文档，迁入文档从发布后开始续跑。[迁移入口](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/index.ts) · [训练对账](../../../../projects/app/src/service/core/dataset/training/documentReconcile.ts)
 
 脚本通过原生 Mongo 集合读取旧 `dataset_trainings` 和 `dataset_datas` 的历史状态。目标包括 `dataset_collections.training`、`dataset_qa_trainings`、`dataset_datas` 和续跑账单。现有正式索引继续使用。仍存在的旧任务会记录 `documentTrainingMigrationId`，原字段和 TTL 继续保留。旧表和迁移快照留待运维复核。[Training Schema](../../../../packages/global/core/dataset/type.ts)
 
@@ -8,13 +8,13 @@
 
 任务 `20261125_migrate_dataset_document_training` 属于 4.18.0 迁移系列，在 `systemMigrations` 中登记为 `manual: true`。管理员在「版本升级」点击「执行迁移」后，任务进入普通后台队列。失败后重试沿用同一次迁移的断点，`succeeded` 是终态。系统配置由 App 启动链准备，向量物理索引初始化与训练状态转换各自执行。[注册表](../../../../projects/app/src/migration/registry.ts) · [手动启动与重试](../../../../projects/app/src/migration/service.ts#L146)
 
-`index.ts` 编排四个阶段，`service.ts` 准备训练数据、记录迁移回执并发布文档训练状态。进度、失败明细与执行状态由 `SystemMigrationContext` 管理。任务按 App 进程语言生成错误正文，记录 ID 和字段名以原值展示。[任务错误文案](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/errors.ts) · [系统升级任务约定](../../../../projects/app/src/migration/tasks/README.md)
+`index.ts` 编排五个阶段，`service.ts` 准备训练数据、记录迁移回执、核对准备结果并发布文档训练状态。进度、失败明细与执行状态由 `SystemMigrationContext` 管理。任务按 App 进程语言生成错误正文，记录 ID 和字段名以原值展示。[任务错误文案](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/errors.ts) · [系统升级任务约定](../../../../projects/app/src/migration/tasks/README.md)
 
 ## 切换顺序
 
 1. 冻结待迁知识库的训练写入，包括同步、导入、追加、重建、重试、删除和充值触发的训练恢复。停止旧版 App 和 Pro，确认旧消费者及其唤醒入口退出。备份 `dataset_trainings`、受影响的目标集合、账单和图片 TTL 记录。
 2. 启动新版服务，在「版本升级」点击「执行迁移」。快照保存待迁旧任务和候选分块状态，解析状态暂存在迁移元数据。新版队列继续处理现有文档。
-3. 旧任务和候选分块准备完成后，任务按文档发布训练状态和账单，并触发现有对账。管理员看到「已完成」后核对计数，抽查迁入文档续跑和历史分块检索，再恢复待迁知识库的训练写入。
+3. 旧任务和候选分块准备完成后，任务先全量核对迁移数据，再按文档发布训练状态和账单并触发现有对账。管理员看到「已完成」后核对计数，抽查迁入文档续跑和历史分块检索，再恢复待迁知识库的训练写入。
 
 ## 批次与完成条件
 
@@ -23,13 +23,16 @@
 | `preflight` | 在同一个 Mongo 快照读中固定源的 `_id` 上界和预期总量。分批复制源记录，封存前核对源覆盖范围，校验旧记录格式与文档归属。首次执行时没有待迁旧任务或分块，则返回零统计。 |
 | `legacyTasks` | 按旧任务 `_id` 处理解析、QA、首次索引和增强任务。解析状态保存在待发布的文档记录。其他工作先写入目标集合。每条源的业务结果、旧表迁移标记和快照回执同事务提交。 |
 | `remainingData` | 按分块 `_id` 处理没有对应旧任务的 `indexing` 分块及两类重建状态。使用分块的当前状态确定处理方式，已完成的正式索引沿用。 |
-| 发布文档训练状态 | 准备完成后按文档启动事务，基于团队当前余额创建续跑账单并写入 `collection.training` 和发布标记。统计来自准备时的回执，已发布的文档可以立即由 Worker 处理。 |
+| `verifyPrepared` | 分批扫完两份封存快照，核对回执、目标字段与跳过依据，并逐文档核对待发布轮次。确认全部来源及轮次通过后保存校验结果。 |
+| 发布文档训练状态 | 校验通过后按文档启动事务，基于团队当前余额创建续跑账单并写入 `collection.training` 和发布标记。统计来自核对通过的回执，已发布的文档可以立即由 Worker 处理。 |
 
-采用分批断点续跑，复用 `SYSTEM_MIGRATION_BATCH_SIZE`（默认 100）。checkpoint 保存两份来源的上界、计数、复制和处理游标、封存状态及准备结果。回执与目标写入原子提交，游标保存前断开时可重放已提交批次。旧表仍按原 TTL 过期。若未复制的源在快照封存前过期，任务会报告快照缺口，可从切换前的备份补入后重试。[迁移运行约定](../../../../.agents/skills/system/system-migration-development/SKILL.md)
+采用分批断点续跑，复用 `SYSTEM_MIGRATION_BATCH_SIZE`（默认 100）。checkpoint 保存两份来源的上界、计数、复制和处理游标、封存状态、准备结果及校验结果。回执与目标写入原子提交，游标保存前断开时可重放已提交批次。旧表仍按原 TTL 过期。若未复制的源在快照封存前过期，任务会报告快照缺口，可从切换前的备份补入后重试。[迁移运行约定](../../../../.agents/skills/system/system-migration-development/SKILL.md)
 
 旧任务快照保留原始字段，捕获到快照后仍存在的旧记录会随写入事务记录 `documentTrainingMigrationId`。新扫描排除已标记记录。分块按 `indexStatus` 和 `rebuilding: true` 分别统计上界和复制游标，同时命中的分块归入旧布尔标记一侧。[源读取](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/snapshot.ts)
 
 同一分块已有旧任务提交 `data` 回执时，后续指向该分块的旧任务记为 `coveredData`，并在旧表写入迁移标记。分块沿用首次写入的状态和失败原因。重试按同一份快照回执继续处理。
+
+准备工作时，用写前预期值为写入和清除的字段生成摘要。更新已有分块时，摘要也覆盖原 `indexes` 引用。校验从主库读回 QA 和分块，并按文档汇总回执，核对解析状态和可执行标记。每份快照的扫描数必须匹配封存总量，每一条都要有可核实的目标或跳过依据。[发布前校验](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/service.ts)
 
 训练状态只在发布阶段写入，事务同时记录确定性的账单 ID 和快照发布标记。发布时以 `training: null` 为条件写入文档，避免覆盖已有轮次。重试根据已发布标记识别完成的文档，即使 Worker 已继续训练，也可以继续发布其他文档。[文档发布](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/service.ts)
 
@@ -65,7 +68,7 @@
 
 迁移以 `teamId / datasetId / collectionId` 和已知 `dataId` 确认归属。已删除文档的任务单独计数。遇到已有新版训练轮次时，保留该轮次并报告冲突。
 
-准备阶段失败时，后续重试沿用已提交的快照回执。发布阶段失败时，已发布文档可继续训练，重试按标记跳过已发布文档。
+准备阶段失败时，后续重试沿用已提交的快照回执。发布前核对失败时，按来源或文档 ID 复核并修正对应数据，重试时重新扫描两份快照及轮次。已写入但缺少摘要的试运行回执需要从切换前备份恢复后重新准备。发布阶段失败时，已发布文档可继续训练，重试沿用通过的校验结果，并按标记发布剩余文档。
 
 源字段有误时，从管理页的错误明细读取 `sourceStage` 和 `id`，对照切换备份确认正确值。`legacyTasks` 对应任务快照，`remainingData` 对应分块快照。对尚无 `receipt` 的对应记录写入 `repair`，保留原始 `source` 供核对。以下示例补回分块的旧错误原因。
 
@@ -86,5 +89,6 @@ db.getCollection('migration_20261125_dataset_training_data').updateOne(
 - [ ] 中断快照复制后验证可继续。模拟 TTL 清理尚未复制的旧记录，确认快照缺口可以从备份补齐。
 - [ ] 在写入业务数据和旧表标记后、保存游标前中断。重试应复用回执。清理已完成迁移的快照后再次扫描，确认按旧表标记跳过已迁任务。
 - [ ] 使用真实 Redis 运行训练 Worker 和对账。准备阶段确认待迁文档仍无训练状态，其他文档的训练与欠费清理继续运行。发布后确认迁入文档接续训练。
+- [ ] 在核对阶段模拟 QA 正文、分块正式索引引用或回执不一致，确认失败明细定位到相应记录，并且待迁文档的训练状态和续跑账单均未发布。
 - [ ] 在发布后、Runner 返回成功前中断。重试应沿用发布标记，保留 Worker 已推进的状态和用量。
 - [ ] 抽查历史分块检索、失败与欠费状态，并在恢复待迁知识库写入前复核迁移计数。

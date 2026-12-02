@@ -40,6 +40,18 @@ const messageKeys = {
   receiptChanged: i18nT(
     'system_migration:migrations.20261125_migrate_dataset_document_training.errors.receiptChanged'
   ),
+  preparedReceiptInvalid: i18nT(
+    'system_migration:migrations.20261125_migrate_dataset_document_training.errors.preparedReceiptInvalid'
+  ),
+  preparedTargetMismatch: i18nT(
+    'system_migration:migrations.20261125_migrate_dataset_document_training.errors.preparedTargetMismatch'
+  ),
+  preparedSkipUnverified: i18nT(
+    'system_migration:migrations.20261125_migrate_dataset_document_training.errors.preparedSkipUnverified'
+  ),
+  preparedRoundMismatch: i18nT(
+    'system_migration:migrations.20261125_migrate_dataset_document_training.errors.preparedRoundMismatch'
+  ),
   roundMissing: i18nT(
     'system_migration:migrations.20261125_migrate_dataset_document_training.errors.roundMissing'
   ),
