@@ -25,5 +25,6 @@ export const runMongoSessionTasks = async <const TTasks extends readonly MongoSe
     }
     return results as MongoSessionTaskResults<TTasks>;
   }
-  return (await Promise.all(tasks.map((task) => task()))) as MongoSessionTaskResults<TTasks>;
+  // 用 async 包装每个 thunk，确保后序 thunk 同步抛错时也被收口到 Promise.all，避免先发 Promise 产生 unhandledRejection
+  return (await Promise.all(tasks.map(async (task) => task()))) as MongoSessionTaskResults<TTasks>;
 };

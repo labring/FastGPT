@@ -738,6 +738,24 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         ruleId: 'fastgpt/no-parallel-tx-session'
       },
       {
+        name: 'service overlapping un-awaited tx writes across conditional branch',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const writeA: (o: { session?: unknown }) => Promise<void>;\ndeclare const writeB: (o: { session?: unknown }) => Promise<void>;\nexport const run = async (flag: boolean, session?: unknown) => {\n  const p = writeA({ session });\n  if (flag) {\n    await writeB({ session });\n  }\n  await p;\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service overlapping native Collection.findOne Promise with updateOne on same session',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const col: { findOne: (f: object, o: { session?: unknown }) => Promise<unknown>; updateOne: (f: object, u: object, o: { session?: unknown }) => Promise<unknown> };\nexport const run = async (session?: unknown) => {\n  const p = col.findOne({}, { session });\n  await col.updateOne({}, {}, { session });\n  return await p;\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service passing named tx closure identifier to batchRun',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const batchRun: <T>(items: T[], fn: (item: T) => Promise<void>) => Promise<void>;\ndeclare const write: (o: { id: string; session?: unknown }) => Promise<void>;\nexport const run = async (ids: string[], session?: unknown) => {\n  const update = async (id: string) => write({ id, session });\n  await batchRun(ids, update);\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
         name: 'service fire-and-forget un-awaited tx write statement',
         filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
         code: 'declare const updateOne: (o: { session?: unknown }) => Promise<void>;\nexport const run = async (session?: unknown) => {\n  updateOne({ session });\n};\n',
@@ -783,6 +801,11 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'mongo/repo.ts running Promise.all with non-tx this.readOpts({ useReadReplica })',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
         code: 'export class Demo {\n  readOpts!: (o: object) => object;\n  model!: { find: (f: object, p: object, o: object) => Promise<unknown>; countDocuments: (f: object, o: object) => Promise<number> };\n  run(useReadReplica?: boolean) {\n    const readOpts = this.readOpts({ useReadReplica });\n    return Promise.all([this.model.find({}, { _id: 1 }, readOpts), this.model.countDocuments({}, readOpts)]);\n  }\n}\n'
+      },
+      {
+        name: 'service combining single tx write with external fetch, chained Model.findOne().session() without tainting Model, and lazy Mongoose Query',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const Model: { findOne: (f?: object) => { session: (s: unknown) => { lean: () => Promise<unknown> }; lean: () => Promise<unknown> } };\ndeclare const write: (o: { session?: unknown }) => Promise<void>;\ndeclare const fetchMetadata: () => Promise<string>;\nexport const run = async (flag: boolean, session?: unknown) => {\n  await Model.findOne().session(session).lean();\n  await Promise.all([Model.findOne({ a: 1 }).lean(), Model.findOne({ b: 2 }).lean()]);\n  await Promise.all([write({ session }), fetchMetadata()]);\n  const lazyQuery = Model.findOne({ c: 3 }).session(session);\n  await write({ session });\n  await lazyQuery.lean();\n  const p = write({ session });\n  if (flag) {\n    await p;\n  } else {\n    await p;\n  }\n  await write({ session });\n};\n'
       }
     ];
 

@@ -640,6 +640,30 @@ describe('mongoSessionRun', () => {
       await expect(parallelPromise).resolves.toEqual(['a', 2]);
     }
 
+    // 无 session 并发分支中前一个任务异步 reject、后一个任务同步 throw 时，不得遗留 unhandledRejection
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      await expect(
+        runMongoSessionTasks(undefined, [
+          () =>
+            new Promise<string>((_, reject) => {
+              setTimeout(() => reject(new Error('async-first-failed')), 5);
+            }),
+          () => {
+            throw new Error('sync-second-failed');
+          }
+        ])
+      ).rejects.toThrow('sync-second-failed');
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+
     // 真实 MongoDB 8 事务内通过 runMongoSessionTasks 顺序读己之写，无 NoSuchTransaction 竞态
     const colName = `fg_session_tasks_live_${Date.now()}`;
     const col = connectionMongo.connection.db!.collection(colName);

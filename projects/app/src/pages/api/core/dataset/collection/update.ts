@@ -63,9 +63,13 @@ const updateFolderChildrenForbid = async ({
 
     const idList = children.map((item) => String(item._id));
 
-    const IdChildren = (await Promise.all(idList.map(find))).flat();
+    // 同一事务 session 内必须串行递归查询子节点，避免同会话并发触发驱动状态机竞态
+    const idChildren: string[] = [];
+    for (const id of idList) {
+      idChildren.push(...(await find(id)));
+    }
 
-    return [...idList, ...IdChildren];
+    return [...idList, ...idChildren];
   };
 
   const allChildrenIdList = await find(collection._id);
