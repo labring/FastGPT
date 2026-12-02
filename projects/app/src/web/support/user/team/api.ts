@@ -1,5 +1,4 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
-import { unlockSystemTask } from '@/web/common/system/api';
 import type {
   CollaboratorListType,
   DeletePermissionQuery,
@@ -132,10 +131,7 @@ export const getTeamPlans = () =>
   GET<TeamSubSchemaType[]>(`/proApi/support/user/team/plan/getTeamPlans`);
 
 export const redeemCoupon = (couponCode: string) =>
-  GET(`/proApi/support/wallet/coupon/redeem`, { key: couponCode }).then((data) => {
-    unlockSystemTask();
-    return data;
-  });
+  GET(`/proApi/support/wallet/coupon/redeem`, { key: couponCode });
 
 export const getTeamInvoiceHeader = () =>
   GET<TeamInvoiceHeaderType>(`/proApi/support/wallet/bill/invoice/account/getTeamHeader`);
