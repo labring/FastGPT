@@ -26,16 +26,131 @@ on:
       - '.gitmodules'
       - '.github/workflows/test-fastgpt-pro.yaml'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Test execution mode (full or incremental)'
+        required: false
+        default: 'full'
+        type: choice
+        options:
+          - full
+          - incremental
+      base_ref:
+        description: 'Base git ref for incremental diff (used when mode=incremental)'
+        required: false
+        default: 'main'
+        type: string
 
 concurrency:
   group: 'fastgpt-pro-test-${{ github.event.pull_request.number || github.ref }}'
   cancel-in-progress: true
 
 jobs:
-  test:
+  detect-changes:
     if: ${{ github.event_name != 'pull_request_target' ||
       contains(fromJSON('["COLLABORATOR", "OWNER"]'),
       github.event.pull_request.author_association) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      run_admin: ${{ steps.plan.outputs.run_admin }}
+      mode_admin: ${{ steps.plan.outputs.mode_admin }}
+      checks_admin: ${{ steps.plan.outputs.checks_admin }}
+      should_report: ${{ steps.plan.outputs.should_report }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' &&
+            github.event.pull_request.head.sha || github.ref }}
+          repository: ${{ github.event_name == 'pull_request_target' &&
+            github.event.pull_request.head.repo.full_name || github.repository }}
+          fetch-depth: 50
+          allow-unsafe-pr-checkout: true
+          persist-credentials: false
+
+      - name: Fetch base commit for diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_MODE: ${{ github.event.inputs.mode }}
+          DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
+            BASE_REF="${DISPATCH_BASE_REF:-main}"
+            git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${BASE_REF}" || true
+          elif [ "${EVENT_NAME}" = "pull_request_target" ] && [ -n "${PR_BASE_SHA}" ]; then
+            if ! git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+              git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${PR_BASE_SHA}" || true
+            fi
+          fi
+
+      - name: Update pro submodule
+        env:
+          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+        run: |
+          if [ -f .gitmodules ]; then
+            if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
+              echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
+              exit 1
+            fi
+            git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
+            git submodule update --init --depth=50 pro || git submodule update --init pro
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Compute affected pro test plan
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_MODE: ${{ github.event.inputs.mode }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-tests') }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
+              EXTRA_ARGS+=(--base FETCH_HEAD --full-probability 0)
+            else
+              EXTRA_ARGS+=(--force-full --force-full-reason "workflow-dispatch-full")
+            fi
+          elif [ "${EVENT_NAME}" != "pull_request_target" ]; then
+            EXTRA_ARGS+=(--force-full --force-full-reason "event:${EVENT_NAME}")
+          else
+            if [ "${HAS_FULL_LABEL}" = "true" ]; then
+              EXTRA_ARGS+=(--force-full --force-full-reason "pr-label:run-full-tests")
+            elif [ -n "${PR_BASE_SHA}" ]; then
+              EXTRA_ARGS+=(--base "${PR_BASE_SHA}")
+            fi
+          fi
+
+          node ./scripts/test/affected.mjs \
+            --scopes admin \
+            --include-pro \
+            --full-probability 0.05 \
+            --plan-out test-plan-pro.json \
+            --github-output "${GITHUB_OUTPUT}" \
+            --summary-file "${GITHUB_STEP_SUMMARY}" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload pro test plan
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-plan-pro
+          path: test-plan-pro.json
+          retention-days: 1
+
+  test:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_admin == 'true' }}
     runs-on: ubuntu-latest
 
     permissions:
@@ -47,10 +162,17 @@ jobs:
           ref: ${{ github.event_name == 'pull_request_target' &&
             github.event.pull_request.head.sha || github.ref }}
           repository: ${{ github.event_name == 'pull_request_target' &&
-            github.event.pull_request.head.repo.full_name || github.repository
-            }}
+            github.event.pull_request.head.repo.full_name || github.repository }}
           allow-unsafe-pr-checkout: true
           persist-credentials: false
+
+      - name: Download pro test plan
+        if: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: test-plan-pro
+          path: ${{ runner.temp }}/ci-test-plan
+
       - name: Update submodules
         env:
           PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
@@ -60,11 +182,10 @@ jobs:
               echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
               exit 1
             fi
-            if [ -n "${PRO_SUBMODULE_TOKEN}" ]; then
-              git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
-            fi
+            git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
             git submodule update --init --recursive --jobs 8
           fi
+
       - name: Install system deps for node-canvas
         run: |
           sudo apt-get update
@@ -76,17 +197,24 @@ jobs:
         with:
           node-version: '24'
           cache: 'pnpm'
+
       - name: Install Deps
         run: pnpm install --frozen-lockfile
+
       - name: Verify DAL & Pro Schema Guard
+        if: ${{ needs.detect-changes.outputs.checks_admin == 'true' || needs.detect-changes.outputs.mode_admin == 'full' }}
         env:
           FASTGPT_TEST_REQUIRE_PRO_SCHEMA_GUARD: '1'
         run: node ./scripts/test/withMongo.mjs pnpm --filter @fastgpt/dal exec vitest run --no-coverage test/db/schema-drift-guard.test.ts test/db/package-exports.test.ts
+
       - name: Test
+        if: ${{ needs.detect-changes.outputs.mode_admin != 'skip' }}
         env:
           INVOKE_TOKEN_SECRET: fastgpt_test_invoke_token_secret_32
           FASTGPT_TEST_SCOPE: admin
+          FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' && format('{0}/ci-test-plan/test-plan-pro.json', runner.temp) || '' }}
         run: pnpm test
+
       - name: Upload Coverage
         if: always() && hashFiles('pro/admin/coverage/coverage-summary.json') != ''
         uses: actions/upload-artifact@v4
@@ -98,8 +226,8 @@ jobs:
           retention-days: 1
 
   report-coverage:
-    needs: test
-    if: always()
+    needs: [detect-changes, test]
+    if: ${{ always() && needs.detect-changes.outputs.run_admin == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -112,9 +240,16 @@ jobs:
           name: coverage-fastgpt-pro
           path: pro/admin/coverage
         continue-on-error: true
+
       - name: Report Coverage
         if: hashFiles('pro/admin/coverage/coverage-summary.json') != ''
         uses: davelosert/vitest-coverage-report-action@v2
         with:
           json-final-path: pro/admin/coverage/coverage-final.json
           json-summary-path: pro/admin/coverage/coverage-summary.json
+
+      - name: Check Test Results
+        run: |
+          if [ "${{ needs.test.result }}" != "success" ] && [ "${{ needs.test.result }}" != "skipped" ]; then
+            exit 1
+          fi

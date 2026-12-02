@@ -21,6 +21,8 @@ on:
       - 'test/**'
       - 'scripts/eslint/**'
       - 'scripts/test/**'
+      - 'scripts/check-i18n-resource-loaders.mjs'
+      - 'scripts/generate-i18n-resource-loaders.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -33,8 +35,22 @@ on:
       - '.github/workflows/test-fastgpt.yaml'
       - '.forgejo/workflows/test-fastgpt.yaml'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Test execution mode (full or incremental)'
+        required: false
+        default: 'full'
+        type: choice
+        options:
+          - full
+          - incremental
+      base_ref:
+        description: 'Base git ref for incremental diff (used when mode=incremental)'
+        required: false
+        default: 'main'
+        type: string
 
-    # Only one build per PR branch at a time
+# Only one build per PR branch at a time
 concurrency:
   group: 'test-fastgpt-${{ github.event.pull_request.number || github.ref }}'
   cancel-in-progress: true
@@ -44,7 +60,93 @@ permissions:
   contents: read
 
 jobs:
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      global_full: ${{ steps.plan.outputs.global_full }}
+      global_full_reason: ${{ steps.plan.outputs.global_full_reason }}
+      run_global: ${{ steps.plan.outputs.run_global }}
+      mode_global: ${{ steps.plan.outputs.mode_global }}
+      checks_global: ${{ steps.plan.outputs.checks_global }}
+      run_dal: ${{ steps.plan.outputs.run_dal }}
+      mode_dal: ${{ steps.plan.outputs.mode_dal }}
+      checks_dal: ${{ steps.plan.outputs.checks_dal }}
+      run_service: ${{ steps.plan.outputs.run_service }}
+      mode_service: ${{ steps.plan.outputs.mode_service }}
+      checks_service: ${{ steps.plan.outputs.checks_service }}
+      run_web: ${{ steps.plan.outputs.run_web }}
+      mode_web: ${{ steps.plan.outputs.mode_web }}
+      checks_web: ${{ steps.plan.outputs.checks_web }}
+      run_app: ${{ steps.plan.outputs.run_app }}
+      mode_app: ${{ steps.plan.outputs.mode_app }}
+      checks_app: ${{ steps.plan.outputs.checks_app }}
+      run_workflow_core: ${{ steps.plan.outputs.run_workflow_core }}
+      mode_workflow_core: ${{ steps.plan.outputs.mode_workflow_core }}
+      checks_workflow_core: ${{ steps.plan.outputs.checks_workflow_core }}
+      run_cli: ${{ steps.plan.outputs.run_cli }}
+      mode_cli: ${{ steps.plan.outputs.mode_cli }}
+      checks_cli: ${{ steps.plan.outputs.checks_cli }}
+      run_lint_diff: ${{ steps.plan.outputs.run_lint_diff }}
+      should_report_coverage: ${{ steps.plan.outputs.should_report_coverage }}
+      should_report: ${{ steps.plan.outputs.should_report }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Compute affected test plan
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_MODE: ${{ github.event.inputs.mode }}
+          DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-tests') }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
+              BASE_REF="${DISPATCH_BASE_REF:-main}"
+              EXTRA_ARGS+=(--base "origin/${BASE_REF}" --full-probability 0)
+            else
+              EXTRA_ARGS+=(--force-full --force-full-reason "workflow-dispatch-full")
+            fi
+          elif [ "${EVENT_NAME}" != "pull_request" ]; then
+            EXTRA_ARGS+=(--force-full --force-full-reason "event:${EVENT_NAME}")
+          else
+            if [ "${HAS_FULL_LABEL}" = "true" ]; then
+              EXTRA_ARGS+=(--force-full --force-full-reason "pr-label:run-full-tests")
+            elif [ -n "${PR_BASE_SHA}" ]; then
+              EXTRA_ARGS+=(--base "${PR_BASE_SHA}")
+            fi
+          fi
+
+          node ./scripts/test/affected.mjs \
+            --scopes global,dal,service,web,app,workflow-core,cli \
+            --full-probability 0.05 \
+            --plan-out test-plan.json \
+            --github-output "${GITHUB_OUTPUT}" \
+            --summary-file "${GITHUB_STEP_SUMMARY}" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload test plan
+        uses: forgejo/upload-artifact@v4
+        with:
+          name: test-plan
+          path: test-plan.json
+          retention-days: 1
+
   lint-diff:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,8 +169,9 @@ jobs:
 
       - name: 'Run Diff ESLint'
         if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
           if git rev-parse --verify -q HEAD^2 >/dev/null; then
             pnpm lint:diff --base HEAD^1
           elif [ -n "${BASE_SHA}" ] && git rev-parse --verify -q "${BASE_SHA}^{commit}" >/dev/null; then
@@ -79,14 +182,20 @@ jobs:
           fi
 
   test-global:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_global == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name ||
-            github.repository }}
           persist-credentials: false
+
+      - name: Download test plan
+        if: ${{ needs.detect-changes.outputs.mode_global == 'incremental' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: test-plan
+          path: ${{ runner.temp }}/ci-test-plan
 
       - uses: pnpm/action-setup@v4
 
@@ -99,8 +208,10 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 'Test Global'
+        if: ${{ needs.detect-changes.outputs.mode_global != 'skip' }}
         env:
           FASTGPT_TEST_SCOPE: global
+          FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_global == 'incremental' && format('{0}/ci-test-plan/test-plan.json', runner.temp) || '' }}
         run: pnpm test
 
       - name: 'Upload Coverage (Global)'
@@ -113,14 +224,20 @@ jobs:
             packages/global/coverage/coverage-summary.json
 
   test-dal:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_dal == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name ||
-            github.repository }}
           persist-credentials: false
+
+      - name: Download test plan
+        if: ${{ needs.detect-changes.outputs.mode_dal == 'incremental' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: test-plan
+          path: ${{ runner.temp }}/ci-test-plan
 
       - uses: pnpm/action-setup@v4
 
@@ -137,6 +254,7 @@ jobs:
           echo "MONGOMS_DOWNLOAD_DIR=$HOME/.cache/mongodb-binaries" >> "$GITHUB_ENV"
 
       - name: Pre-download MongoDB binary
+        if: ${{ needs.detect-changes.outputs.mode_dal != 'skip' }}
         run: |
           MONGODB_VERSION="8.2.6"
           UBUNTU_TAG="ubuntu2204"
@@ -170,11 +288,14 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 'Typecheck DAL'
+        if: ${{ needs.detect-changes.outputs.checks_dal == 'true' || needs.detect-changes.outputs.mode_dal == 'full' }}
         run: pnpm --filter @fastgpt/dal typecheck
 
       - name: 'Test DAL'
+        if: ${{ needs.detect-changes.outputs.mode_dal != 'skip' }}
         env:
           FASTGPT_TEST_SCOPE: dal
+          FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_dal == 'incremental' && format('{0}/ci-test-plan/test-plan.json', runner.temp) || '' }}
           FASTGPT_TEST_OCEANBASE_URI: ${{ vars.AB_TEST_OCEANBASE_URI }}
         run: |
           if [ -n "$(printf '%s' "${FASTGPT_TEST_OCEANBASE_URI}" | tr -d '[:space:]')" ]; then
@@ -192,14 +313,20 @@ jobs:
             packages/dal/coverage/coverage-summary.json
 
   test-service:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_service == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name ||
-            github.repository }}
           persist-credentials: false
+
+      - name: Download test plan
+        if: ${{ needs.detect-changes.outputs.mode_service == 'incremental' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: test-plan
+          path: ${{ runner.temp }}/ci-test-plan
 
       - uses: pnpm/action-setup@v4
 
@@ -216,6 +343,7 @@ jobs:
           echo "MONGOMS_DOWNLOAD_DIR=$HOME/.cache/mongodb-binaries" >> "$GITHUB_ENV"
 
       - name: Pre-download MongoDB binary
+        if: ${{ needs.detect-changes.outputs.mode_service != 'skip' }}
         run: |
           MONGODB_VERSION="8.2.6"
           UBUNTU_TAG="ubuntu2204"
@@ -249,8 +377,10 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 'Test Service'
+        if: ${{ needs.detect-changes.outputs.mode_service != 'skip' }}
         env:
           FASTGPT_TEST_SCOPE: service
+          FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_service == 'incremental' && format('{0}/ci-test-plan/test-plan.json', runner.temp) || '' }}
         run: pnpm test
 
       - name: 'Upload Coverage (Service)'
@@ -263,14 +393,20 @@ jobs:
             packages/service/coverage/coverage-summary.json
 
   test-app:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_app == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name ||
-            github.repository }}
           persist-credentials: false
+
+      - name: Download test plan
+        if: ${{ needs.detect-changes.outputs.mode_app == 'incremental' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: test-plan
+          path: ${{ runner.temp }}/ci-test-plan
 
       - uses: pnpm/action-setup@v4
 
@@ -287,6 +423,7 @@ jobs:
           echo "MONGOMS_DOWNLOAD_DIR=$HOME/.cache/mongodb-binaries" >> "$GITHUB_ENV"
 
       - name: Pre-download MongoDB binary
+        if: ${{ needs.detect-changes.outputs.mode_app != 'skip' }}
         run: |
           MONGODB_VERSION="8.2.6"
           UBUNTU_TAG="ubuntu2204"
@@ -320,8 +457,10 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 'Test App'
+        if: ${{ needs.detect-changes.outputs.mode_app != 'skip' }}
         env:
           FASTGPT_TEST_SCOPE: app
+          FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_app == 'incremental' && format('{0}/ci-test-plan/test-plan.json', runner.temp) || '' }}
         run: pnpm test
 
       - name: 'Upload Coverage (App)'
@@ -334,14 +473,20 @@ jobs:
             projects/app/coverage/coverage-summary.json
 
   test-web:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_web == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name ||
-            github.repository }}
           persist-credentials: false
+
+      - name: Download test plan
+        if: ${{ needs.detect-changes.outputs.mode_web == 'incremental' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: test-plan
+          path: ${{ runner.temp }}/ci-test-plan
 
       - uses: pnpm/action-setup@v4
 
@@ -353,9 +498,15 @@ jobs:
       - name: 'Install Deps'
         run: pnpm install --frozen-lockfile
 
+      - name: 'Check Web i18n Loaders'
+        if: ${{ needs.detect-changes.outputs.checks_web == 'true' && needs.detect-changes.outputs.mode_web != 'full' }}
+        run: node ./scripts/check-i18n-resource-loaders.mjs
+
       - name: 'Test Web'
+        if: ${{ needs.detect-changes.outputs.mode_web != 'skip' }}
         env:
           FASTGPT_TEST_SCOPE: web
+          FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_web == 'incremental' && format('{0}/ci-test-plan/test-plan.json', runner.temp) || '' }}
         run: pnpm test
 
       - name: 'Upload Coverage (Web)'
@@ -368,14 +519,20 @@ jobs:
             packages/web/coverage/coverage-summary.json
 
   test-workflow-core:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_workflow_core == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name ||
-            github.repository }}
           persist-credentials: false
+
+      - name: Download test plan
+        if: ${{ needs.detect-changes.outputs.mode_workflow_core == 'incremental' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: test-plan
+          path: ${{ runner.temp }}/ci-test-plan
 
       - uses: pnpm/action-setup@v4
 
@@ -388,14 +545,18 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 'Typecheck Workflow Core'
+        if: ${{ needs.detect-changes.outputs.checks_workflow_core == 'true' || needs.detect-changes.outputs.mode_workflow_core == 'full' }}
         run: pnpm --filter @fastgpt/workflow-core typecheck
 
       - name: 'Test Workflow Core'
+        if: ${{ needs.detect-changes.outputs.mode_workflow_core != 'skip' }}
         env:
           FASTGPT_TEST_SCOPE: workflow-core
+          FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_workflow_core == 'incremental' && format('{0}/ci-test-plan/test-plan.json', runner.temp) || '' }}
         run: pnpm test
 
       - name: 'Build Workflow Core'
+        if: ${{ needs.detect-changes.outputs.checks_workflow_core == 'true' || needs.detect-changes.outputs.mode_workflow_core == 'full' }}
         run: pnpm --filter @fastgpt/workflow-core build
 
       - name: 'Upload Coverage (Workflow Core)'
@@ -406,14 +567,20 @@ jobs:
           path: packages/workflow-core/coverage/coverage-summary.json
 
   test-cli:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_cli == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name ||
-            github.repository }}
           persist-credentials: false
+
+      - name: Download test plan
+        if: ${{ needs.detect-changes.outputs.mode_cli == 'incremental' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: test-plan
+          path: ${{ runner.temp }}/ci-test-plan
 
       - uses: pnpm/action-setup@v4
 
@@ -426,17 +593,22 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: 'Typecheck CLI'
+        if: ${{ needs.detect-changes.outputs.checks_cli == 'true' || needs.detect-changes.outputs.mode_cli == 'full' }}
         run: pnpm --filter @fastgpt/cli typecheck
 
       - name: 'Lint CLI'
+        if: ${{ needs.detect-changes.outputs.checks_cli == 'true' || needs.detect-changes.outputs.mode_cli == 'full' }}
         run: pnpm --filter @fastgpt/cli lint
 
       - name: 'Test CLI'
+        if: ${{ needs.detect-changes.outputs.mode_cli != 'skip' }}
         env:
           FASTGPT_TEST_SCOPE: cli
+          FASTGPT_TEST_PLAN_FILE: ${{ needs.detect-changes.outputs.mode_cli == 'incremental' && format('{0}/ci-test-plan/test-plan.json', runner.temp) || '' }}
         run: pnpm test
 
       - name: 'Verify CLI bin smoke'
+        if: ${{ needs.detect-changes.outputs.checks_cli == 'true' || needs.detect-changes.outputs.mode_cli == 'full' }}
         run: pnpm --filter @fastgpt/cli test:bin
 
       - name: 'Upload Coverage (CLI)'
@@ -448,12 +620,32 @@ jobs:
 
   report-coverage:
     runs-on: ubuntu-latest
-    needs: [lint-diff, test-global, test-dal, test-service, test-web, test-app, test-workflow-core, test-cli]
-    if: ${{ always() }}
+    needs:
+      [
+        detect-changes,
+        lint-diff,
+        test-global,
+        test-dal,
+        test-service,
+        test-web,
+        test-app,
+        test-workflow-core,
+        test-cli
+      ]
+    if: ${{ always() && needs.detect-changes.outputs.should_report == 'true' }}
     permissions:
       contents: read
     steps:
-      - name: 'Download Coverage Artifacts'
+      - name: 'Download Test Plan'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
+        uses: forgejo/download-artifact@v4
+        with:
+          name: test-plan
+          path: coverage-artifacts/test-plan
+        continue-on-error: true
+
+      - name: 'Download Coverage (Global)'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-global
@@ -461,27 +653,31 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage (DAL)'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-dal
           path: coverage-artifacts/coverage-dal
         continue-on-error: true
 
-      - name: 'Download Coverage Artifacts'
+      - name: 'Download Coverage (Service)'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-service
           path: coverage-artifacts/coverage-service
         continue-on-error: true
 
-      - name: 'Download Coverage Artifacts'
+      - name: 'Download Coverage (Web)'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-web
           path: coverage-artifacts/coverage-web
         continue-on-error: true
 
-      - name: 'Download Coverage Artifacts'
+      - name: 'Download Coverage (App)'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-app
@@ -489,6 +685,7 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage (Workflow Core)'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-workflow-core
@@ -496,6 +693,7 @@ jobs:
         continue-on-error: true
 
       - name: 'Download Coverage (CLI)'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: forgejo/download-artifact@v4
         with:
           name: coverage-cli
@@ -503,48 +701,71 @@ jobs:
         continue-on-error: true
 
       - name: 'Generate Coverage Summary'
-        if: github.event_name == 'pull_request'
+        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         run: |
-          node -e "
-          const fs = require('fs');
-          const path = require('path');
-          const marker = '<!-- fastgpt-coverage-report -->';
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          const marker = "<!-- fastgpt-coverage-report -->";
+          const planPath = path.join(process.cwd(), "coverage-artifacts", "test-plan", "test-plan.json");
+          const plan = fs.existsSync(planPath) ? JSON.parse(fs.readFileSync(planPath, "utf8")) : null;
           const packages = [
-            { name: 'Global', dir: 'coverage-global' },
-            { name: 'DAL', dir: 'coverage-dal' },
-            { name: 'Service', dir: 'coverage-service' },
-            { name: 'Web', dir: 'coverage-web' },
-            { name: 'App', dir: 'coverage-app' },
-            { name: 'Workflow Core', dir: 'coverage-workflow-core' },
-            { name: 'CLI', dir: 'coverage-cli' }
+            { name: "Global", scope: "global", dir: "coverage-global" },
+            { name: "DAL", scope: "dal", dir: "coverage-dal" },
+            { name: "Service", scope: "service", dir: "coverage-service" },
+            { name: "Web", scope: "web", dir: "coverage-web" },
+            { name: "App", scope: "app", dir: "coverage-app" },
+            { name: "Workflow Core", scope: "workflow-core", dir: "coverage-workflow-core" },
+            { name: "CLI", scope: "cli", dir: "coverage-cli" }
           ];
-          const formatPct = (value) => {
-            if (typeof value !== 'number') return 'N/A';
-            return value.toFixed(2) + '%';
-          };
+          const formatPct = (value) => (typeof value !== "number" ? "—" : value.toFixed(2) + "%");
           const rows = packages.map((pkg) => {
-            const summaryPath = path.join(process.cwd(), 'coverage-artifacts', pkg.dir, 'coverage-summary.json');
-            if (!fs.existsSync(summaryPath)) {
-              return '| ' + pkg.name + ' | N/A | N/A | N/A | N/A |';
+            const scopePlan = plan && plan.scopes ? plan.scopes[pkg.scope] : null;
+            const summaryPath = path.join(process.cwd(), "coverage-artifacts", pkg.dir, "coverage-summary.json");
+            const hasSummary = fs.existsSync(summaryPath);
+            const modeLabel = !scopePlan
+              ? (hasSummary ? "Full" : "Skipped")
+              : scopePlan.mode === "full"
+                ? "Full"
+                : scopePlan.mode === "skip"
+                  ? (scopePlan.runChecks ? "Checks only" : "Skipped")
+                  : (hasSummary ? "Incremental (Diff)" : "Incremental (No pkg diff)");
+            const testsLabel = !scopePlan
+              ? "—"
+              : scopePlan.mode === "full"
+                ? scopePlan.totalTests + "/" + scopePlan.totalTests
+                : ((scopePlan.selectedTests ? scopePlan.selectedTests.length : 0) + "/" + scopePlan.totalTests);
+            if (!hasSummary) {
+              return "| " + pkg.name + " | " + modeLabel + " | " + testsLabel + " | — | — | — | — |";
             }
-            const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf8'));
+            const summary = JSON.parse(fs.readFileSync(summaryPath, "utf8"));
             const total = summary.total || {};
-            return '| ' + pkg.name + ' | ' +
-              formatPct(total.statements?.pct) + ' | ' +
-              formatPct(total.branches?.pct) + ' | ' +
-              formatPct(total.functions?.pct) + ' | ' +
-              formatPct(total.lines?.pct) + ' |';
+            return [
+              "| " + pkg.name,
+              modeLabel,
+              testsLabel,
+              formatPct(total.statements && total.statements.pct),
+              formatPct(total.branches && total.branches.pct),
+              formatPct(total.functions && total.functions.pct),
+              formatPct(total.lines && total.lines.pct) + " |"
+            ].join(" | ");
           });
+          const modeSubtitle = plan
+            ? (plan.globalFull
+                ? "> Mode: **Full** (" + plan.globalFullReason + ")"
+                : "> Mode: **Incremental** (" + Number((((plan.fullProbability ?? 0.05) * 100)).toFixed(2)) + "% random full regression · Diff coverage for changed files)")
+            : "";
           const body = [
             marker,
-            '## Coverage Report',
-            '',
-            '| Package | Statements | Branches | Functions | Lines |',
-            '| --- | ---: | ---: | ---: | ---: |',
+            "## Coverage Report",
+            ...(modeSubtitle ? ["", modeSubtitle] : []),
+            "",
+            "| Package | Mode | Tests | Statements | Branches | Functions | Lines |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
             ...rows
-          ].join('\n');
-          fs.writeFileSync(process.env.GITHUB_STEP_SUMMARY, body, { flag: 'a' });
-          "
+          ].join("\n");
+          fs.writeFileSync(process.env.GITHUB_STEP_SUMMARY, body + "\n", { flag: "a" });
+          '
 
       - name: 'Check Test Results'
         run: |
