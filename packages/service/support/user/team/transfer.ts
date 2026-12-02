@@ -7,6 +7,7 @@ import type { ApiKeyAuditParams } from '@fastgpt/global/support/openapi/schema';
 import type { CollaboratorIdType } from '@fastgpt/global/support/permission/collaborator';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import type { TransferredResourceItem } from '@fastgpt/global/support/user/team/type';
 import { transferMemberSkills } from '../../../core/ai/skill/mongo/skillTransfer';
 import { findActiveAppOwnersByIds, transferMemberApps } from '../../../core/app/mongo/appTransfer';
 import {
@@ -18,6 +19,7 @@ import {
   lockDatasetCollectionPermissionMeta,
   transferMemberDatasets
 } from '../../../core/dataset/mongo/datasetTransfer';
+import { deleteMemberMcpKeys } from '../../mcp/mongo/mcpTransfer';
 import { disablePersonalApiKeys } from '../../openapi/mongo/apiKeyTransfer';
 import { transferAppApiKeys } from '../../openapi/service';
 import { transferMemberOutLinks } from '../../outLink/mongo/outLinkTransfer';
@@ -57,17 +59,20 @@ export type TransferTeamMemberResourcesParams = {
 
 export type TransferTeamMemberResourcesResult = {
   targetTmbId: string;
+  targetUserId: string;
   targetMemberName?: string;
   isTargetTeamOwner: boolean;
   appKeyChanges: ApiKeyAuditParams[];
   disabledPersonalApiKeyCount: number;
+  deletedMcpKeyCount: number;
+  transferredResources: TransferredResourceItem[];
 };
 
 /**
  * 编排团队成员离职/移出时的资源与权限转移（复用外部 `tx: DbSession` 或自建事务）：
  * - 通过各领域仓储转移成员组、应用（含外链）、知识库、非托管集合与技能的所有权到目标成员（默认团队 owner）；
  * - 应用 API Key 按绑定应用当前 owner 分别交接（必须在应用所有权转移之后、同一事务内执行）；
- * - 个人 API Key 不删除也不转移，直接停用；
+ * - 个人 API Key 停用且不转移，个人创建的 MCP 服务凭证在事务内彻底删除；
  * - 目标为指定非 owner 成员时，按资源合并成员个人 ACL（核对接收人组/组织继承权限避免降级，排除团队级权限与托管/未开启集合）；
  * - 最终清理离职成员残余 ACL 时保持外部托管集合 ACL 不被本地改写。
  */
@@ -100,7 +105,7 @@ export async function transferTeamMemberResources({
     const isTargetTeamOwner = targetMember.role === TeamMemberRoleEnum.owner;
 
     // 2. 转移由离职成员担任 owner 的成员组所有权，并清理旧 owner 行避免同一群组出现双 owner。
-    await transferOwnedMemberGroups({
+    const transferredGroupResources = await transferOwnedMemberGroups({
       teamId: normalizedTeamId,
       fromTmbId: sourceTmbId,
       toTmbId: targetTmbId,
@@ -108,7 +113,7 @@ export async function transferTeamMemberResources({
     });
 
     // 3. 转移应用所有权及离职成员创建的分享外链。
-    const ownedAppIds = await transferMemberApps({
+    const { ids: ownedAppIds, resources: transferredAppResources } = await transferMemberApps({
       teamId: normalizedTeamId,
       fromTmbId: sourceTmbId,
       toTmbId: targetTmbId,
@@ -163,12 +168,13 @@ export async function transferTeamMemberResources({
     };
 
     // 4. 转移知识库、非托管集合与技能所有权（集合按 _id 游标分批加锁并就地为开启集合权限的集合授予新 owner ACL）。
-    const ownedDatasetIds = await transferMemberDatasets({
-      teamId: normalizedTeamId,
-      fromTmbId: sourceTmbId,
-      toTmbId: targetTmbId,
-      tx: activeTx
-    });
+    const { ids: ownedDatasetIds, resources: transferredDatasetResources } =
+      await transferMemberDatasets({
+        teamId: normalizedTeamId,
+        fromTmbId: sourceTmbId,
+        toTmbId: targetTmbId,
+        tx: activeTx
+      });
     await transferMemberCollections({
       teamId: normalizedTeamId,
       fromTmbId: sourceTmbId,
@@ -187,14 +193,16 @@ export async function transferTeamMemberResources({
       batchSize: COLLECTION_ACL_BATCH_SIZE,
       tx: activeTx
     });
-    const ownedSkillIds = await transferMemberSkills({
-      teamId: normalizedTeamId,
-      fromTmbId: sourceTmbId,
-      toTmbId: targetTmbId,
-      tx: activeTx
-    });
+    const { ids: ownedSkillIds, resources: transferredSkillResources } = await transferMemberSkills(
+      {
+        teamId: normalizedTeamId,
+        fromTmbId: sourceTmbId,
+        toTmbId: targetTmbId,
+        tx: activeTx
+      }
+    );
 
-    // 5. 在应用所有权更新后的同一事务内交接应用 API Key，并停用个人 API Key。
+    // 5. 在应用所有权更新后的同一事务内交接应用 API Key、停用个人 API Key 并删除个人创建的 MCP 服务凭证。
     const appKeyChanges = await transferAppApiKeys({
       teamId: normalizedTeamId,
       fromTmbIds: [sourceTmbId],
@@ -203,6 +211,11 @@ export async function transferTeamMemberResources({
     const disabledPersonalApiKeyCount = await disablePersonalApiKeys({
       teamId: normalizedTeamId,
       tmbIds: [sourceTmbId],
+      tx: activeTx
+    });
+    const deletedMcpKeyCount = await deleteMemberMcpKeys({
+      teamId: normalizedTeamId,
+      tmbId: sourceTmbId,
       tx: activeTx
     });
 
@@ -325,10 +338,18 @@ export async function transferTeamMemberResources({
 
     return {
       targetTmbId,
+      targetUserId: targetMember.userId,
       ...(targetMember.name ? { targetMemberName: targetMember.name } : {}),
       isTargetTeamOwner,
       appKeyChanges,
-      disabledPersonalApiKeyCount
+      disabledPersonalApiKeyCount,
+      deletedMcpKeyCount,
+      transferredResources: [
+        ...transferredAppResources,
+        ...transferredDatasetResources,
+        ...transferredSkillResources,
+        ...transferredGroupResources
+      ]
     };
   };
 

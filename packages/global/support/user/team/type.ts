@@ -140,3 +140,20 @@ export type TeamInvoiceHeaderInfoSchemaType = TeamInvoiceHeaderType & {
   _id: string;
   teamId: string;
 };
+
+export type TransferredResourceKind =
+  | 'agent'
+  | 'workflow'
+  | 'appFolder'
+  | 'plugin'
+  | 'toolFolder'
+  | 'dataset'
+  | 'datasetFolder'
+  | 'skill'
+  | 'skillFolder'
+  | 'group';
+
+export type TransferredResourceItem = {
+  kind: TransferredResourceKind;
+  name: string;
+};

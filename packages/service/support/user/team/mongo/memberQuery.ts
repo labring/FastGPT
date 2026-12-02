@@ -18,7 +18,7 @@ export const findActiveTeamMemberForTransfer = async ({
   teamId: string;
   tmbId?: string;
   tx?: DbSession;
-}): Promise<{ _id: string; role?: string; name?: string } | null> => {
+}): Promise<{ _id: string; userId: string; role?: string; name?: string } | null> => {
   if (tmbId !== undefined && !Types.ObjectId.isValid(tmbId)) {
     return null;
   }
@@ -29,7 +29,7 @@ export const findActiveTeamMemberForTransfer = async ({
       status: TeamMemberStatusEnum.active,
       ...(tmbId ? { _id: tmbId } : { role: TeamMemberRoleEnum.owner })
     },
-    '_id role name',
+    '_id userId role name',
     session ? { session } : undefined
   ).lean();
 
@@ -38,6 +38,7 @@ export const findActiveTeamMemberForTransfer = async ({
     typeof member.name === 'string' && member.name.trim() ? member.name.trim() : undefined;
   return {
     _id: normalizeEntityId(String(member._id)),
+    userId: normalizeEntityId(String(member.userId)),
     role: member.role,
     ...(memberName ? { name: memberName } : {})
   };

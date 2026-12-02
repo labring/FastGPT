@@ -2,12 +2,13 @@ import type { DbSession } from '@fastgpt/dal/db/types';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
+import type { TransferredResourceItem } from '@fastgpt/global/support/user/team/type';
 import { Types } from '../../../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../../../common/mongo/sessionRun';
 import { MongoGroupMemberModel } from '../groupMemberSchema';
 import { MongoMemberGroupModel } from '../memberGroupSchema';
 
-const findTeamGroupIds = async ({
+const findTeamGroups = async ({
   teamId,
   memberFilter,
   tx
@@ -15,7 +16,7 @@ const findTeamGroupIds = async ({
   teamId: string;
   memberFilter: Record<string, unknown>;
   tx?: DbSession;
-}): Promise<string[]> => {
+}): Promise<Array<{ id: string; name: string }>> => {
   const session = bridgeDbSessionToClientSession(tx);
   const sessionOpts = session ? { session } : undefined;
   const rows = await MongoGroupMemberModel.find(memberFilter, 'groupId', sessionOpts).lean();
@@ -25,13 +26,13 @@ const findTeamGroupIds = async ({
   );
   const groups = await MongoMemberGroupModel.find(
     { _id: { $in: candidateIds }, teamId },
-    '_id',
+    '_id name',
     sessionOpts
   ).lean();
-  return groups.map((group) => normalizeEntityId(String(group._id)));
+  return groups.map((group) => ({ id: normalizeEntityId(String(group._id)), name: group.name }));
 };
 
-/** 将离职成员在当前团队内担任 owner 的成员组所有权转移给目标成员，并清理旧 owner 行防止双 owner。 */
+/** 将离职成员在当前团队内担任 owner 的成员组所有权转移给目标成员，清理旧 owner 行并返回已转移群组清单。 */
 export const transferOwnedMemberGroups = async ({
   teamId,
   fromTmbId,
@@ -42,17 +43,17 @@ export const transferOwnedMemberGroups = async ({
   fromTmbId: string;
   toTmbId: string;
   tx?: DbSession;
-}): Promise<void> => {
-  const groupIds = await findTeamGroupIds({
+}): Promise<TransferredResourceItem[]> => {
+  const groups = await findTeamGroups({
     teamId,
     memberFilter: { tmbId: fromTmbId, role: GroupMemberRole.owner },
     tx
   });
-  if (groupIds.length === 0) return;
+  if (groups.length === 0) return [];
 
   const session = bridgeDbSessionToClientSession(tx);
   const sessionOpts = session ? { session } : undefined;
-  const ownedGroupIds = groupIds.map((id) => new Types.ObjectId(id));
+  const ownedGroupIds = groups.map(({ id }) => new Types.ObjectId(id));
   await MongoGroupMemberModel.bulkWrite(
     ownedGroupIds.map((groupId) => ({
       updateOne: {
@@ -67,6 +68,7 @@ export const transferOwnedMemberGroups = async ({
     { groupId: { $in: ownedGroupIds }, tmbId: fromTmbId },
     sessionOpts
   );
+  return groups.map(({ name }) => ({ kind: 'group', name }));
 };
 
 /**
@@ -82,7 +84,9 @@ export const findMemberGroupIds = async ({
   tmbId: string;
   tx?: DbSession;
 }): Promise<string[]> => {
-  const groupIdSet = new Set(await findTeamGroupIds({ teamId, memberFilter: { tmbId }, tx }));
+  const groupIdSet = new Set(
+    (await findTeamGroups({ teamId, memberFilter: { tmbId }, tx })).map(({ id }) => id)
+  );
   const session = bridgeDbSessionToClientSession(tx);
   const defaultGroup = await MongoMemberGroupModel.findOne(
     { teamId, name: DefaultGroupName },

@@ -29,6 +29,7 @@ import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { getTmbPermission } from '@fastgpt/service/support/permission/controller';
@@ -91,11 +92,43 @@ describe('transferTeamMemberResources', () => {
       { groupId: groupB._id, tmbId: leaving.tmbId, role: GroupMemberRole.owner }
     ]);
 
-    const [ownedApp, ownerApp, deniedApp] = await Promise.all([
-      seed.app(leaving.tmbId, 'Leaving App'),
-      seed.app(owner.tmbId, 'Owner Shared App'),
-      seed.app(owner.tmbId, 'Denied App')
-    ]);
+    const [ownedApp, ownerApp, deniedApp, workflowApp, pluginApp, hiddenApp, deletedApp] =
+      await Promise.all([
+        seed.app(leaving.tmbId, 'Leaving App'),
+        seed.app(owner.tmbId, 'Owner Shared App'),
+        seed.app(owner.tmbId, 'Denied App'),
+        MongoApp.create({
+          teamId,
+          tmbId: leaving.tmbId,
+          name: 'Leaving Workflow',
+          type: AppTypeEnum.workflow
+        }),
+        MongoApp.create({
+          teamId,
+          tmbId: leaving.tmbId,
+          name: 'Leaving Plugin',
+          type: AppTypeEnum.mcpToolSet
+        }),
+        MongoApp.create({
+          teamId,
+          tmbId: leaving.tmbId,
+          name: 'Hidden App',
+          type: AppTypeEnum.hidden
+        }),
+        MongoApp.create({
+          teamId,
+          tmbId: leaving.tmbId,
+          name: 'Deleted App',
+          type: AppTypeEnum.simple,
+          deleteTime: new Date()
+        })
+      ]);
+    const mcpKey = await MongoMcpKey.create({
+      teamId,
+      tmbId: leaving.tmbId,
+      name: 'Leaving MCP',
+      apps: []
+    });
     const [ownAppOutLink, otherAppOutLink] = await MongoOutLink.create([
       {
         shareId: `share-own-${Date.now()}`,
@@ -237,9 +270,30 @@ describe('transferTeamMemberResources', () => {
     });
     expect(result).toMatchObject({
       targetTmbId: target.tmbId,
+      targetUserId: target.userId,
       isTargetTeamOwner: false,
-      disabledPersonalApiKeyCount: 1
+      disabledPersonalApiKeyCount: 1,
+      deletedMcpKeyCount: 1
     });
+    expect(result.transferredResources).toEqual(
+      expect.arrayContaining([
+        { kind: 'agent', name: 'Leaving App' },
+        { kind: 'workflow', name: 'Leaving Workflow' },
+        { kind: 'plugin', name: 'Leaving Plugin' },
+        { kind: 'dataset', name: 'Enabled Ds' },
+        { kind: 'skill', name: 'Leaving Skill' },
+        { kind: 'group', name: 'Group A' },
+        { kind: 'group', name: 'Group B' }
+      ])
+    );
+    expect(result.transferredResources.map((item) => item.name)).not.toEqual(
+      expect.arrayContaining(['Hidden App', 'Deleted App'])
+    );
+    expect(await ownerOf(MongoApp, workflowApp._id)).toBe(target.tmbId);
+    expect(await ownerOf(MongoApp, pluginApp._id)).toBe(target.tmbId);
+    expect(await ownerOf(MongoApp, hiddenApp._id)).toBe(target.tmbId);
+    expect(await ownerOf(MongoApp, deletedApp._id)).toBe(target.tmbId);
+    expect(await MongoMcpKey.findById(mcpKey._id).lean()).toBeNull();
     expect(result.appKeyChanges).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -394,6 +448,12 @@ describe('transferTeamMemberResources', () => {
       type: ApiKeyTypeEnum.personal,
       name: 'Protected'
     });
+    const mcpKey = await MongoMcpKey.create({
+      teamId: teamA.owner.teamId,
+      tmbId: leaving.tmbId,
+      name: 'Protected MCP',
+      apps: []
+    });
 
     await expect(
       transferTeamMemberResources({
@@ -413,6 +473,7 @@ describe('transferTeamMemberResources', () => {
     }
     expect(await ownerOf(MongoApp, app._id)).toBe(leaving.tmbId);
     expect((await MongoOpenApi.findById(personalKey._id).lean())?.disabled).toBe(false);
+    expect(await MongoMcpKey.findById(mcpKey._id).lean()).not.toBeNull();
   });
 
   it('allows handing over app keys to a forbidden app owner in the same team during another member departure', async () => {

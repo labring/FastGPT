@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import { describe, expect, it } from 'vitest';
 import { CachedMarkdown } from '@/components/Markdown/stream/CachedMarkdown';
+import { escapeMarkdownInlineText } from '@fastgpt/global/common/string/markdown';
 import { mdTextFormat } from '@/components/Markdown/utils';
 import {
   markdownBaseRehypePlugins,
@@ -124,6 +125,62 @@ describe('Markdown CJK emphasis and safe single-dollar / paren math boundaries',
 
       expect(staticHtml).toBe(cachedHtml);
       expect(staticHtml.match(/<blockquote>/g)).toHaveLength(2);
+    });
+  });
+
+  describe('escapeMarkdownInlineText 纯文本渲染保护', () => {
+    it('转义含 Markdown、公式、HTML 与裸链接标点的动态名称并在真实渲染器中还原原文', () => {
+      const memberRaw = 'Alice *ops* [admin](https://evil.com) <tag>';
+      const samples = [
+        'Q4 *draft*',
+        '[click](https://evil.com)',
+        '![img](https://evil.com/x.png)',
+        'https://evil.com/path',
+        '访问www.evil.com',
+        'user@example.com',
+        'foo_bar_baz',
+        '~~deleted~~',
+        '`inline code`',
+        '<b>bold</b> & <script>alert(1)</script> &copy;',
+        '$x+1$ and $$y+2$$ and \\[z\\] and \\(w\\)',
+        '[507f1f77bcf86cd799439011]',
+        'col1 | col2',
+        'C:\\Users\\Alice',
+        '普通中文名称 v1.0-prod'
+      ];
+      const decodeHtml = (html: string) =>
+        html
+          .replace(/<br\s*\/?>\n?/gi, '\n')
+          .replace(/<[^>]+>/g, '')
+          .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+          .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"')
+          .replace(/&amp;/g, '&');
+
+      for (const lang of ['zh', 'en'] as const) {
+        const content =
+          lang === 'zh'
+            ? `成员「${escapeMarkdownInlineText(memberRaw)}」已离职，以下资源已转交给你：\n` +
+              samples.map((name) => `【Agent】 ${escapeMarkdownInlineText(name)}`).join('\n')
+            : `Member "${escapeMarkdownInlineText(memberRaw)}" has left the team. The following resources have been transferred to you:\n` +
+              samples.map((name) => `[Agent] ${escapeMarkdownInlineText(name)}`).join('\n');
+        const expectedText =
+          lang === 'zh'
+            ? `成员「${memberRaw}」已离职，以下资源已转交给你：\n` +
+              samples.map((name) => `【Agent】 ${name}`).join('\n')
+            : `Member "${memberRaw}" has left the team. The following resources have been transferred to you:\n` +
+              samples.map((name) => `[Agent] ${name}`).join('\n');
+
+        const html = renderStatic(mdTextFormat(content));
+        const nonBasicTags = [...html.matchAll(/<\/?([a-z0-9]+)/gi)]
+          .map((match) => match[1].toLowerCase())
+          .filter((tag) => tag !== 'p' && tag !== 'br');
+
+        expect(nonBasicTags).toEqual([]);
+        expect(decodeHtml(html)).toBe(expectedText);
+      }
     });
   });
 });

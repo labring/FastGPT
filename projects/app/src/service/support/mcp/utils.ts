@@ -1,6 +1,10 @@
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { type Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -11,10 +15,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { type FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { type toolCallProps } from './type';
 
-import {
-  getRunningUserInfoByTmbId,
-  getUserIdByTmbId
-} from '@fastgpt/service/support/user/team/utils';
+import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { type AIChatItemType, type UserChatItemType } from '@fastgpt/global/core/chat/type';
 import {
@@ -58,9 +59,25 @@ import {
 
 const assertMcpTeamUsable = async (mcp: { teamId?: string; tmbId?: string }) => {
   if (!mcp.teamId || !mcp.tmbId) return;
+  // 发布者须为同团队活跃成员：pendingLeave/forbidden/leave 期间统一拒绝（含 tools/list 与 authProxy 代理调用），
+  // 同步恢复为 active 后未删除的 MCP 服务自动恢复可用；同步投影 userId 供注销检查复用，省去一次查询。
+  const [team, publisher] = await Promise.all([
+    MongoTeam.exists({ _id: mcp.teamId, deleteTime: null }),
+    MongoTeamMember.findOne(
+      {
+        _id: mcp.tmbId,
+        teamId: mcp.teamId,
+        status: TeamMemberStatusEnum.active
+      },
+      'userId'
+    ).lean()
+  ]);
+  if (!team || !publisher) {
+    return Promise.reject(ERROR_ENUM.unAuthorization);
+  }
   await assertCancellation({
     teamId: mcp.teamId,
-    userId: await getUserIdByTmbId(mcp.tmbId)
+    userId: String(publisher.userId)
   });
 };
 
