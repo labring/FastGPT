@@ -70,7 +70,7 @@ export async function registerNodeInstrumentation() {
       import('@fastgpt/dal/redis/runtime'),
       import('@fastgpt/service/env'),
       import('@fastgpt/service/common/system/constants'),
-      import('@fastgpt/service/common/system/resource'),
+      import('@fastgpt/service/common/system/readableResource'),
       import('@/migration/runner'),
       import('@/migration/startup'),
       import('@fastgpt/service/core/dataset/vectorData/mq')

@@ -946,7 +946,53 @@ describe('worker/utils WorkerPool', () => {
     expect(first.resourceLimits).toEqual({ maxOldGenerationSizeMb: 512 });
   });
 
-  it('无进程级 --max-old-space-size 覆盖时，Worker 内实际 V8 heap_size_limit 按 resourceLimits 生效', () => {
+  it('按真实生产 Dockerfile runner 入口参数启动时，Worker 内实际 V8 heap_size_limit 按 resourceLimits 生效', () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../../../../');
+    const dockerfiles = [
+      path.join(repoRoot, 'projects/app/Dockerfile'),
+      path.join(repoRoot, 'pro/admin/Dockerfile')
+    ].filter((filePath, index) => index === 0 || fs.existsSync(filePath));
+
+    const parseRunnerNodeLaunch = (dockerfilePath: string) => {
+      const content = fs.readFileSync(dockerfilePath, 'utf8');
+      // 只解析最终 runner stage（最后一个 FROM 之后）的 ENV NODE_OPTIONS 与 ENTRYPOINT。
+      const runnerStage = content.split(/^FROM\s+/m).at(-1) ?? content;
+      const nodeOptionsLine = runnerStage
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => /^ENV\s+NODE_OPTIONS=/.test(line))
+        .at(-1);
+      const nodeOptions = nodeOptionsLine
+        ? nodeOptionsLine
+            .replace(/^ENV\s+NODE_OPTIONS=/, '')
+            .trim()
+            .replace(/^["']|["']$/g, '')
+        : '';
+
+      const entrypointLine = runnerStage
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('ENTRYPOINT '))
+        .at(-1);
+      if (!entrypointLine) {
+        throw new Error(`Missing ENTRYPOINT in ${dockerfilePath}`);
+      }
+      const args = JSON.parse(entrypointLine.slice('ENTRYPOINT '.length)) as string[];
+      const tokens =
+        args[0] === 'node'
+          ? args.slice(1)
+          : args[0] === 'sh' && args[1] === '-c'
+            ? args[2]
+                .trim()
+                .split(/\s+/)
+                .slice(args[2].trim().startsWith('exec ') ? 2 : 1)
+            : [];
+      if (tokens.length === 0) {
+        throw new Error(`Unexpected ENTRYPOINT format in ${dockerfilePath}: ${entrypointLine}`);
+      }
+      return { nodeFlags: tokens.slice(0, -1), nodeOptions };
+    };
+
     const script = `
       const { Worker } = require('node:worker_threads');
       const w = new Worker(
@@ -955,13 +1001,17 @@ describe('worker/utils WorkerPool', () => {
       );
       w.on('message', (mb) => process.stdout.write(String(mb)));
     `;
-    const output = execFileSync(process.execPath, ['-e', script], {
-      env: { ...process.env, NODE_OPTIONS: '' },
-      encoding: 'utf8'
-    });
-    const effectiveHeapLimitMb = Number(output.trim());
-    expect(effectiveHeapLimitMb).toBeGreaterThanOrEqual(256);
-    expect(effectiveHeapLimitMb).toBeLessThanOrEqual(512);
+
+    for (const dockerfilePath of dockerfiles) {
+      const { nodeFlags, nodeOptions } = parseRunnerNodeLaunch(dockerfilePath);
+      const output = execFileSync(process.execPath, [...nodeFlags, '-e', script], {
+        env: { ...process.env, NODE_OPTIONS: nodeOptions },
+        encoding: 'utf8'
+      });
+      const effectiveHeapLimitMb = Number(output.trim());
+      expect(effectiveHeapLimitMb, dockerfilePath).toBeGreaterThanOrEqual(256);
+      expect(effectiveHeapLimitMb, dockerfilePath).toBeLessThanOrEqual(512);
+    }
   });
 
   it('worker 触发 resourceLimits 堆上限时只终止当前线程，后续任务继续可用', async () => {

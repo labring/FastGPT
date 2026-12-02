@@ -7,12 +7,10 @@ const osMock = vi.hoisted(() => ({
 
 vi.mock('node:os', () => osMock);
 
-const {
-  getReadableSystemResourceInfo,
-  getSystemCpuInfo,
-  getSystemMemoryInfo,
-  getSystemResourceInfo
-} = await import('@fastgpt/service/common/system/resource');
+const { getSystemCpuInfo, getSystemMemoryInfo, getSystemResourceInfo } =
+  await import('@fastgpt/service/common/system/resource');
+const { getReadableSystemResourceInfo } =
+  await import('@fastgpt/service/common/system/readableResource');
 
 describe('common/system/resource', () => {
   beforeEach(() => {
