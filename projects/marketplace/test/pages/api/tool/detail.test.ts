@@ -1,7 +1,11 @@
+import { createServer } from 'node:http';
+import { apiResolver } from 'next/dist/server/api-utils/node/api-resolver';
+import type { GetMarketplaceToolDetailQueryType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const modelMocks = vi.hoisted(() => ({ find: vi.fn() }));
 const downloadMocks = vi.hoisted(() => ({ getDownloadCounts: vi.fn() }));
+const fixtures = vi.hoisted(() => ({ removeLatestChild: false }));
 
 vi.mock('@/service/mongo/models/tool', () => ({
   MongoMarketplaceTool: modelMocks,
@@ -26,7 +30,12 @@ vi.mock('@/service/s3', () => ({
           version,
           type,
           etag: version,
-          tool: { children: type === 'tool' ? [{ id: 'child' }] : [] },
+          tool: {
+            children:
+              type === 'tool' && !(fixtures.removeLatestChild && version === '1.10.0')
+                ? [{ id: 'child' }]
+                : []
+          },
           downloadUrl: `https://cdn.example.com/${pluginId}/${version}.pkg`,
           readmeUrl: `https://cdn.example.com/${pluginId}/${version}/README.md`
         })
@@ -37,39 +46,54 @@ vi.mock('@/service/s3', () => ({
   getReadmeURL: (toolId: string) => `https://fallback.example.com/${toolId}/README.md`
 }));
 
-const createResponse = () => {
-  const res = {
-    statusCode: 200,
-    body: undefined as unknown,
-    writableFinished: false,
-    setHeader: vi.fn(),
-    status: vi.fn((code: number) => {
-      res.statusCode = code;
-      return res;
-    }),
-    json: vi.fn((payload: unknown) => {
-      res.body = payload;
-      res.writableFinished = true;
-    })
-  };
-  return res;
-};
-
 const versions = ['1.2.0', '1.10.0', '1.6.0'];
 
-const requestDetail = async (query: { toolId: string; version?: string; type?: 'moderation' }) => {
+const requestRoute = async (query: GetMarketplaceToolDetailQueryType, method = 'GET') => {
   const { default: handler } = await import('@/pages/api/tool/detail');
-  const res = createResponse();
-  await handler(
-    { method: 'GET', query } as Parameters<typeof handler>[0],
-    res as unknown as Parameters<typeof handler>[1]
-  );
-  expect(res.statusCode).toBe(200);
-  return res.body;
+  let fixtureError: unknown;
+  const server = createServer((req, res) => {
+    void apiResolver(
+      req,
+      res,
+      query,
+      { default: handler, config: { api: { bodyParser: false } } },
+      { previewModeId: '', previewModeEncryptionKey: '', previewModeSigningKey: '', dev: false },
+      true
+    ).catch((error: unknown) => {
+      fixtureError = error;
+      res.statusCode = 500;
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('HTTP fixture failed to bind');
+    const response = await fetch(`http://127.0.0.1:${address.port}/api/tool/detail`, { method });
+    const text = await response.text();
+    if (fixtureError) throw fixtureError;
+    const body: unknown = text ? JSON.parse(text) : null;
+    return { status: response.status, headers: response.headers, body };
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))
+    );
+  }
+};
+
+const requestDetail = async (query: GetMarketplaceToolDetailQueryType) => {
+  const response = await requestRoute(query);
+  expect(response.status).toBe(200);
+  return response.body;
 };
 
 describe('/api/tool/detail', () => {
   beforeEach(() => {
+    fixtures.removeLatestChild = false;
+    modelMocks.find.mockClear();
     Reflect.deleteProperty(globalThis, 'marketplacePluginManifestCache');
     modelMocks.find.mockImplementation(
       ({ type, pluginId, version }: { type: string; pluginId: string; version?: string }) => ({
@@ -140,6 +164,25 @@ describe('/api/tool/detail', () => {
       });
     }
   );
+
+  it('uses the newest version that still contains the requested child', async () => {
+    fixtures.removeLatestChild = true;
+    const body = await requestDetail({ toolId: 'tool-a/child' });
+    expect(body).toMatchObject({
+      data: {
+        downloadUrl: 'https://cdn.example.com/tool-a/1.6.0.pkg',
+        tools: ['1.2.0', '1.6.0'].map((version) => ({ toolId: 'tool-a/child', version }))
+      }
+    });
+  });
+
+  it('ends an OPTIONS request with CORS headers without querying plugins', async () => {
+    const response = await requestRoute({ toolId: 'tool-a' }, 'OPTIONS');
+    expect(response.status).toBe(200);
+    expect(response.body).toBeNull();
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(modelMocks.find).not.toHaveBeenCalled();
+  });
 
   it('selects the latest package within the moderation type', async () => {
     const body = await requestDetail({ toolId: 'mod-a', type: 'moderation' });
