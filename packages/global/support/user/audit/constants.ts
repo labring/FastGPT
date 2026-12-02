@@ -48,6 +48,9 @@ export enum AuditEventEnum {
   JOIN_TEAM = 'JOIN_TEAM',
   CHANGE_MEMBER_NAME = 'CHANGE_MEMBER_NAME',
   KICK_OUT_TEAM = 'KICK_OUT_TEAM',
+  FORBID_TEAM_MEMBER = 'FORBID_TEAM_MEMBER',
+  CONFIRM_LEAVE_TEAM = 'CONFIRM_LEAVE_TEAM',
+  LEAVE_TEAM = 'LEAVE_TEAM',
   RECOVER_TEAM_MEMBER = 'RECOVER_TEAM_MEMBER',
   CREATE_DEPARTMENT = 'CREATE_DEPARTMENT',
   CHANGE_DEPARTMENT = 'CHANGE_DEPARTMENT',
@@ -151,7 +154,24 @@ export type AuditEventParamsType = {
   [AuditEventEnum.CREATE_INVITATION_LINK]: { name?: string; link: string };
   [AuditEventEnum.JOIN_TEAM]: { name?: string; link: string };
   [AuditEventEnum.CHANGE_MEMBER_NAME]: { name?: string; memberName: string; newName: string };
-  [AuditEventEnum.KICK_OUT_TEAM]: { name?: string; memberName: string };
+  [AuditEventEnum.KICK_OUT_TEAM]: {
+    name?: string;
+    memberName: string;
+    transferTmbId?: string;
+    transferTargetName?: string;
+  };
+  [AuditEventEnum.FORBID_TEAM_MEMBER]: { name?: string; memberName: string };
+  [AuditEventEnum.CONFIRM_LEAVE_TEAM]: {
+    name?: string;
+    memberName: string;
+    transferTmbId?: string;
+    transferTargetName?: string;
+  };
+  [AuditEventEnum.LEAVE_TEAM]: {
+    name?: string;
+    transferTmbId?: string;
+    transferTargetName?: string;
+  };
   [AuditEventEnum.RECOVER_TEAM_MEMBER]: { name?: string; memberName: string };
   [AuditEventEnum.CREATE_DEPARTMENT]: { name?: string; departmentName: string };
   [AuditEventEnum.CHANGE_DEPARTMENT]: {

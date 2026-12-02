@@ -263,7 +263,12 @@ const pickMetadataFallbackName = (
   if (event === AuditEventEnum.CHANGE_MEMBER_NAME_ACCOUNT) {
     return asNonEmptyString(metadata.newName) ?? asNonEmptyString(metadata.oldName);
   }
-  if (event === AuditEventEnum.KICK_OUT_TEAM || event === AuditEventEnum.RECOVER_TEAM_MEMBER) {
+  if (
+    event === AuditEventEnum.KICK_OUT_TEAM ||
+    event === AuditEventEnum.FORBID_TEAM_MEMBER ||
+    event === AuditEventEnum.CONFIRM_LEAVE_TEAM ||
+    event === AuditEventEnum.RECOVER_TEAM_MEMBER
+  ) {
     return asNonEmptyString(metadata.memberName);
   }
   if (
@@ -359,6 +364,8 @@ const buildLegacyPresentedResources = ({
     event === AuditEventEnum.CHANGE_MEMBER_NAME ||
     event === AuditEventEnum.CHANGE_MEMBER_NAME_ACCOUNT ||
     event === AuditEventEnum.KICK_OUT_TEAM ||
+    event === AuditEventEnum.FORBID_TEAM_MEMBER ||
+    event === AuditEventEnum.CONFIRM_LEAVE_TEAM ||
     event === AuditEventEnum.RECOVER_TEAM_MEMBER
   ) {
     return fromTyped(AuditResourceTypeEnum.member, pickMetadataFallbackName(event, metadata));
@@ -698,6 +705,13 @@ export const formatAuditSummary = ({
       const oldName = asNonEmptyString(processed.oldName);
       const newName = asNonEmptyString(processed.newName);
       return oldName && newName ? t('account_team:audit_detail_rename', { oldName, newName }) : '-';
+    }
+
+    case AuditEventEnum.KICK_OUT_TEAM:
+    case AuditEventEnum.CONFIRM_LEAVE_TEAM:
+    case AuditEventEnum.LEAVE_TEAM: {
+      const targetName = asNonEmptyString(processed.transferTargetName);
+      return targetName ? t('account_team:audit_detail_transfer_recipient', { targetName }) : '-';
     }
 
     case AuditEventEnum.CHANGE_DEPARTMENT: {

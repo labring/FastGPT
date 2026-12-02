@@ -21,7 +21,7 @@ import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { effectiveTeamMemberStatuses } from '@fastgpt/global/support/user/team/constant';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
 
@@ -197,7 +197,7 @@ describe('checkTeamMemberLimit', () => {
     await expect(checkTeamMemberLimit(mockTeamId, 50)).resolves.toBeUndefined();
   });
 
-  it('查询时排除已离开的成员', async () => {
+  it('查询时仅统计有效在册状态成员（排除已离开与待确认离开）', async () => {
     const countSpy = vi.spyOn(MongoTeamMember, 'countDocuments').mockResolvedValue(5);
 
     const mockStandard = {
@@ -211,7 +211,7 @@ describe('checkTeamMemberLimit', () => {
 
     expect(countSpy).toHaveBeenCalledWith({
       teamId: mockTeamId,
-      status: { $ne: TeamMemberStatusEnum.leave }
+      status: { $in: [...effectiveTeamMemberStatuses] }
     });
   });
 });

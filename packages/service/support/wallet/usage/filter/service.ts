@@ -243,10 +243,11 @@ export const getUsageFilterOptions = async ({
               $switch: {
                 branches: [
                   { case: { $eq: ['$status', 'active'] }, then: 1 },
-                  { case: { $eq: ['$status', 'leave'] }, then: 2 },
-                  { case: { $eq: ['$status', 'forbidden'] }, then: 3 }
+                  { case: { $eq: ['$status', 'pendingLeave'] }, then: 2 },
+                  { case: { $eq: ['$status', 'leave'] }, then: 3 },
+                  { case: { $eq: ['$status', 'forbidden'] }, then: 4 }
                 ],
-                default: 4
+                default: 5
               }
             }
           }

@@ -1,4 +1,5 @@
 import type { DbSession } from '@fastgpt/dal/db/types';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   Types,
   type AnyBulkWriteOperation,
@@ -13,10 +14,15 @@ import {
 } from '../../../common/mongo/sessionRun';
 import {
   CommonRolePerMap,
+  NullRoleVal,
   OwnerPermissionVal,
+  OwnerRoleVal,
   PerResourceTypeEnum
 } from '@fastgpt/global/support/permission/constant';
+import { calculatePermissionByRole } from '@fastgpt/global/support/permission/controller';
 import { AppRolePerMap } from '@fastgpt/global/support/permission/app/constant';
+import { TeamRolePerMap } from '@fastgpt/global/support/permission/user/constant';
+import { sumPer } from '@fastgpt/global/support/permission/utils';
 import type {
   CollaboratorIdType,
   CollaboratorItemType
@@ -567,7 +573,8 @@ export const resourcePermissionRepo = {
     resourceIds,
     collaborator,
     permission,
-    session
+    session,
+    tx
   }: {
     teamId: string;
     resourceTypes: PerResourceTypeEnum[];
@@ -575,9 +582,11 @@ export const resourcePermissionRepo = {
     collaborator: CollaboratorIdType;
     permission: PermissionValueType;
     session?: ClientSession;
+    tx?: DbSession;
   }) => {
     if (resourceIds.length === 0) return;
 
+    const activeSession = session ?? bridgeDbSessionToClientSession(tx);
     await MongoResourcePermission.bulkWrite(
       resourceIds.flatMap((resourceId) =>
         resourceTypes.map((resourceType) => ({
@@ -593,7 +602,7 @@ export const resourcePermissionRepo = {
           }
         }))
       ) as AnyBulkWriteOperation<ResourcePermissionType>[],
-      withSession(session)
+      withSession(activeSession)
     );
   },
 
@@ -669,27 +678,99 @@ export const resourcePermissionRepo = {
   deleteByTeam: (teamId: string, session?: ClientSession): Promise<MongoDeleteResult> =>
     MongoResourcePermission.deleteMany({ teamId }, withSession(session)),
 
+  /**
+   * 按 `_id` 升序稳定游标分页读取协作者在团队内某类资源上实际持有的 ACL 标识（每批严格有界）。
+   * 供离职交接在单批内完成筛选、合并与清理，避免全量载入大知识库集合 ACL。
+   */
+  findCollaboratorResourcePage: async ({
+    teamId,
+    collaborator,
+    resourceType,
+    afterId,
+    limit,
+    session,
+    tx
+  }: {
+    teamId: string;
+    collaborator: CollaboratorIdType;
+    resourceType: PerResourceTypeEnum;
+    afterId?: string;
+    limit: number;
+    session?: ClientSession;
+    tx?: DbSession;
+  }): Promise<{
+    items: { id: string; resourceId: string }[];
+    nextCursor?: string;
+  }> => {
+    const activeSession = session ?? bridgeDbSessionToClientSession(tx);
+    const rows = await MongoResourcePermission.find(
+      {
+        teamId,
+        resourceType,
+        ...pickCollaboratorIdFields(collaborator),
+        resourceId: { $ne: null },
+        ...(afterId ? { _id: { $gt: afterId } } : {})
+      },
+      '_id resourceId',
+      withSession(activeSession)
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean();
+    const items = rows
+      .filter((row) => Boolean(row.resourceId))
+      .map((row) => ({
+        id: normalizeEntityId(String(row._id)),
+        resourceId: normalizeEntityId(String(row.resourceId))
+      }));
+    const lastRow = rows.at(-1);
+    return {
+      items,
+      nextCursor:
+        rows.length === limit && lastRow ? normalizeEntityId(String(lastRow._id)) : undefined
+    };
+  },
+
   deleteCollaborator: ({
     teamId,
     collaborator,
     resourceType,
-    session
+    excludeResourceType,
+    resourceIds,
+    session,
+    tx
   }: {
     teamId?: string;
     collaborator: CollaboratorIdType;
     resourceType?: PerResourceTypeEnum | PerResourceTypeEnum[];
+    excludeResourceType?: PerResourceTypeEnum | PerResourceTypeEnum[];
+    resourceIds?: string[];
     session?: ClientSession;
-  }): Promise<MongoDeleteResult> =>
-    MongoResourcePermission.deleteMany(
+    tx?: DbSession;
+  }): Promise<MongoDeleteResult> => {
+    if (resourceIds && resourceIds.length === 0) {
+      return Promise.resolve({ acknowledged: true, deletedCount: 0 });
+    }
+    const activeSession = session ?? bridgeDbSessionToClientSession(tx);
+    const resourceTypeFilter = resourceType
+      ? { resourceType: Array.isArray(resourceType) ? { $in: resourceType } : resourceType }
+      : excludeResourceType
+        ? {
+            resourceType: Array.isArray(excludeResourceType)
+              ? { $nin: excludeResourceType }
+              : { $ne: excludeResourceType }
+          }
+        : {};
+    return MongoResourcePermission.deleteMany(
       {
         ...(teamId ? { teamId } : {}),
-        ...(resourceType
-          ? { resourceType: Array.isArray(resourceType) ? { $in: resourceType } : resourceType }
-          : {}),
+        ...resourceTypeFilter,
+        ...(resourceIds ? { resourceId: { $in: resourceIds } } : {}),
         ...pickCollaboratorIdFields(collaborator)
       },
-      withSession(session)
-    ),
+      withSession(activeSession)
+    );
+  },
 
   /** 供数据清洗使用的有界游标读取，游标实现仍隐藏在仓储层。 */
   findCursor: ({
@@ -953,71 +1034,217 @@ export const resourcePermissionRepo = {
     );
   },
 
-  /** 将一个成员的 ACL 转移给另一个成员，同资源冲突时按位合并权限。 */
+  /**
+   * 将一个成员的 ACL 转移给另一个成员，同资源冲突时按位合并权限。
+   * 传入 `newTmbInheritedCollaborators` 时，会在创建接收人个人覆盖行前核对其组/组织继承权限：
+   * 若继承权限已覆盖离职成员权限则保留继承关系不写个人行，否则按继承权限与源权限并集写入，避免个人行覆盖导致降级。
+   */
   transferTmbPermissions: async ({
     teamId,
     oldTmbId,
     newTmbId,
     resourceType,
     resourceIds,
-    session
+    newTmbInheritedCollaborators,
+    session,
+    tx
   }: {
     teamId: string;
     oldTmbId: string;
     newTmbId: string;
     resourceType?: PerResourceTypeEnum | PerResourceTypeEnum[];
     resourceIds?: string[];
+    newTmbInheritedCollaborators?: CollaboratorIdType[];
     session?: ClientSession;
+    tx?: DbSession;
   }) => {
+    const normalizedOldTmbId = normalizeEntityId(String(oldTmbId));
+    const normalizedNewTmbId = normalizeEntityId(String(newTmbId));
+    if (normalizedOldTmbId === normalizedNewTmbId) return;
+
+    const activeSession = session ?? bridgeDbSessionToClientSession(tx);
     const rows = await MongoResourcePermission.find(
       {
         teamId,
-        tmbId: { $in: [oldTmbId, newTmbId] },
+        tmbId: { $in: [normalizedOldTmbId, normalizedNewTmbId] },
         ...(resourceType
           ? { resourceType: Array.isArray(resourceType) ? { $in: resourceType } : resourceType }
           : {}),
         ...(resourceIds ? { resourceId: { $in: resourceIds } } : {})
       },
       undefined,
-      withSession(session)
+      withSession(activeSession)
     ).lean();
 
-    const oldRows = rows.filter((row) => String(row.tmbId) === String(oldTmbId));
-    const newRows = rows.filter((row) => String(row.tmbId) === String(newTmbId));
-    const operations: AnyBulkWriteOperation<ResourcePermissionType>[] = [];
+    const oldRows = rows.filter(
+      (row) => normalizeEntityId(String(row.tmbId)) === normalizedOldTmbId
+    );
+    if (oldRows.length === 0) return;
+
     const resourceKey = (row: {
       resourceType: string;
       resourceId?: unknown;
       resourceName?: unknown;
-    }) => `${row.resourceType}:${String(row.resourceId ?? '')}:${String(row.resourceName ?? '')}`;
+    }) =>
+      `${row.resourceType}:${row.resourceId ? normalizeEntityId(String(row.resourceId)) : ''}:${String(row.resourceName ?? '')}`;
+
+    const newRowMap = new Map(
+      rows
+        .filter((row) => normalizeEntityId(String(row.tmbId)) === normalizedNewTmbId)
+        .map((row) => [resourceKey(row), row])
+    );
+
+    // 针对接收人无个人 ACL 的非模型资源，批量读取其成员组/组织继承权限，防止个人 ACL 覆盖规则导致降级。
+    // 模型鉴权为 tmb/group/直属组织纯并集、个人行不覆盖继承权限，因此不参与继承覆盖裁剪。
+    const inheritedPermissionMap = new Map<string, PermissionValueType>();
+    const inheritedCollaboratorFilters = (newTmbInheritedCollaborators ?? [])
+      .map((collaborator) => pickCollaboratorIdFields(collaborator))
+      .filter((filter) => Object.keys(filter).length > 0);
+    if (inheritedCollaboratorFilters.length > 0) {
+      const resourceIdsByType = new Map<`${PerResourceTypeEnum}`, Set<string>>();
+      const nullResourceIdTypes = new Set<`${PerResourceTypeEnum}`>();
+
+      for (const oldRow of oldRows) {
+        if (oldRow.permission === NullRoleVal) continue;
+        if (oldRow.resourceType === PerResourceTypeEnum.model) continue;
+        if (newRowMap.has(resourceKey(oldRow))) continue;
+
+        if (oldRow.resourceId) {
+          const ids = resourceIdsByType.get(oldRow.resourceType) ?? new Set<string>();
+          ids.add(normalizeEntityId(String(oldRow.resourceId)));
+          resourceIdsByType.set(oldRow.resourceType, ids);
+        } else {
+          nullResourceIdTypes.add(oldRow.resourceType);
+        }
+      }
+
+      // Mongo 事务内同一 session 不允许并发查询，按资源类型与 1000 条批次顺序读取。
+      for (const [type, idSet] of resourceIdsByType.entries()) {
+        const ids = Array.from(idSet);
+        for (let offset = 0; offset < ids.length; offset += 1000) {
+          const inheritedRows = await MongoResourcePermission.find(
+            {
+              teamId,
+              resourceType: type,
+              resourceId: { $in: ids.slice(offset, offset + 1000) },
+              $or: inheritedCollaboratorFilters
+            },
+            'resourceType resourceId resourceName permission',
+            withSession(activeSession)
+          ).lean();
+          for (const inheritedRow of inheritedRows) {
+            const key = resourceKey(inheritedRow);
+            const prev = inheritedPermissionMap.get(key) ?? NullRoleVal;
+            inheritedPermissionMap.set(key, sumPer(prev, inheritedRow.permission) ?? NullRoleVal);
+          }
+        }
+      }
+
+      for (const type of nullResourceIdTypes) {
+        const inheritedRows = await MongoResourcePermission.find(
+          {
+            teamId,
+            resourceType: type,
+            ...resourceIdFilter(undefined),
+            $or: inheritedCollaboratorFilters
+          },
+          'resourceType resourceId resourceName permission',
+          withSession(activeSession)
+        ).lean();
+        for (const inheritedRow of inheritedRows) {
+          const key = resourceKey(inheritedRow);
+          const prev = inheritedPermissionMap.get(key) ?? NullRoleVal;
+          inheritedPermissionMap.set(key, sumPer(prev, inheritedRow.permission) ?? NullRoleVal);
+        }
+      }
+    }
+
+    const getRolePerMap = (type: `${PerResourceTypeEnum}`): RolePerMapType =>
+      type === PerResourceTypeEnum.app
+        ? AppRolePerMap
+        : type === PerResourceTypeEnum.team
+          ? TeamRolePerMap
+          : CommonRolePerMap;
+
+    const getUnknownRoleBits = (
+      roleValue: PermissionValueType,
+      rolePerMap: RolePerMapType
+    ): PermissionValueType => {
+      if (roleValue === OwnerRoleVal || roleValue <= 0) return 0;
+      let knownMask = 0;
+      for (const bit of rolePerMap.keys()) {
+        knownMask = (knownMask | bit) >>> 0;
+      }
+      return ((roleValue >>> 0) & ~knownMask) >>> 0;
+    };
+
+    const operations: AnyBulkWriteOperation<ResourcePermissionType>[] = [];
 
     for (const oldRow of oldRows) {
-      const newRow = newRows.find((row) => resourceKey(row) === resourceKey(oldRow));
+      // 显式空权限（0）仅代表旧成员被单独拒绝，不能转移成接收人的个人拒绝记录而覆盖其组/组织权限。
+      if (oldRow.permission === NullRoleVal) {
+        operations.push({ deleteOne: { filter: { _id: oldRow._id } } });
+        continue;
+      }
+
+      const key = resourceKey(oldRow);
+      const newRow = newRowMap.get(key);
       if (newRow) {
-        operations.push({ deleteOne: { filter: { _id: newRow._id } } });
-        operations.push({
-          updateOne: {
-            filter: { _id: oldRow._id },
-            update: {
-              $set: {
-                tmbId: newTmbId,
-                permission: oldRow.permission | newRow.permission
+        // 使用 sumPer 避免 OwnerRoleVal（0xFFFFFFFF）在 JS 有符号按位或时溢出为 -1。
+        const mergedPermission = sumPer(oldRow.permission, newRow.permission) ?? NullRoleVal;
+        operations.push({ deleteOne: { filter: { _id: oldRow._id } } });
+        if (mergedPermission !== newRow.permission) {
+          operations.push({
+            updateOne: {
+              filter: { _id: newRow._id },
+              update: {
+                $set: {
+                  permission: mergedPermission
+                }
               }
             }
-          }
-        });
+          });
+        }
       } else {
-        operations.push({
-          updateOne: {
-            filter: { _id: oldRow._id },
-            update: { $set: { tmbId: newTmbId } }
-          }
-        });
+        const inheritedPermission = inheritedPermissionMap.get(key) ?? NullRoleVal;
+        const rolePerMap = getRolePerMap(oldRow.resourceType);
+        const inheritedEffective =
+          inheritedPermission !== NullRoleVal
+            ? calculatePermissionByRole({ role: inheritedPermission, rolePerMap })
+            : NullRoleVal;
+        const sourceEffective = calculatePermissionByRole({ role: oldRow.permission, rolePerMap });
+        const sourceUnknownBits = getUnknownRoleBits(oldRow.permission, rolePerMap);
+        const inheritedUnknownBits = getUnknownRoleBits(inheritedPermission, rolePerMap);
+
+        if (
+          inheritedPermission !== NullRoleVal &&
+          sumPer(sourceEffective, inheritedEffective) === inheritedEffective &&
+          (sourceUnknownBits & ~inheritedUnknownBits) >>> 0 === 0
+        ) {
+          // 接收人通过组/组织继承的有效能力（及未知存储位）已完全覆盖离职成员所授角色，直接删源行并保留组/组织继承，
+          // 避免把 ManageRoleVal 等继承角色固化到个人 ACL 而导致撤销组授权后无法收回权限。
+          operations.push({ deleteOne: { filter: { _id: oldRow._id } } });
+        } else {
+          const mergedPermission = sumPer(oldRow.permission, inheritedPermission) ?? NullRoleVal;
+          operations.push({
+            updateOne: {
+              filter: { _id: oldRow._id },
+              update: {
+                $set: {
+                  tmbId: normalizedNewTmbId,
+                  ...(mergedPermission !== oldRow.permission
+                    ? { permission: mergedPermission }
+                    : {})
+                }
+              }
+            }
+          });
+        }
       }
     }
 
     if (operations.length > 0)
-      await MongoResourcePermission.bulkWrite(operations, withSession(session));
+      await MongoResourcePermission.bulkWrite(operations, withSession(activeSession));
   },
 
   /** 按组织 pathId 替换组织 ACL，目标组织冲突时按位合并权限位。 */
@@ -1055,14 +1282,15 @@ export const resourcePermissionRepo = {
       const targetKey = `${rowKey(row)}:${newOrgId}`;
       const target = targetRows.get(targetKey);
       if (target && String(target._id) !== String(row._id)) {
+        const mergedPermission = sumPer(target.permission, row.permission) ?? NullRoleVal;
         operations.push({ deleteOne: { filter: { _id: row._id } } });
         operations.push({
           updateOne: {
             filter: { _id: target._id },
-            update: { $set: { permission: target.permission | row.permission } }
+            update: { $set: { permission: mergedPermission } }
           }
         });
-        target.permission |= row.permission;
+        target.permission = mergedPermission;
       } else {
         operations.push({
           updateOne: {

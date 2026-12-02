@@ -272,7 +272,22 @@ function AuditLog({ Tabs }: { Tabs: React.ReactNode }) {
                       wordBreak={['normal', 'break-word']}
                       overflowWrap={['normal', 'anywhere']}
                     >
-                      {summary}
+                      {log.transferTargetMember ? (
+                        <Flex align="center" gap={1} minW={0}>
+                          <Box as="span" flexShrink={0}>
+                            {t('account_team:audit_detail_transfer_recipient_label')}
+                          </Box>
+                          <UserBox
+                            sourceMember={log.transferTargetMember}
+                            fontSize="sm"
+                            avatarSize="1rem"
+                            spacing={0.5}
+                            minW={0}
+                          />
+                        </Flex>
+                      ) : (
+                        summary
+                      )}
                     </Td>
                   </Tr>
                 );

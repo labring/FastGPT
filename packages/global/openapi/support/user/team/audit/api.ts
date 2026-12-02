@@ -83,6 +83,9 @@ export const AuditListItemSchema = z
       description: '操作发生时间'
     }),
     resources: AuditListResourcesSchema.optional().meta({ description: '关联的操作资源列表' }),
+    transferTargetMember: SourceMemberSchema.optional().meta({
+      description: '成员移出、确认离开或主动离开时实时补齐的资源移交接收人'
+    }),
     metadata: z
       .record(
         z.string(),

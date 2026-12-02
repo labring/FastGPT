@@ -3,6 +3,7 @@ import { type ClientSession, Types } from '../../../common/mongo';
 import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum,
+  effectiveTeamMemberStatuses,
   notLeaveStatus
 } from '@fastgpt/global/support/user/team/constant';
 import { MongoTeamMember } from './teamMemberSchema';
@@ -478,7 +479,7 @@ export async function countEffectiveTeamMembers(teamId: string): Promise<number>
 
   return MongoTeamMember.countDocuments({
     teamId,
-    status: { $ne: TeamMemberStatusEnum.leave },
+    status: { $in: [...effectiveTeamMemberStatuses] },
     ...(shouldExcludeRoot ? { userId: { $ne: rootUser!._id } } : {})
   });
 }

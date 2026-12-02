@@ -15,6 +15,7 @@ export const TeamMemberRoleMap = {
 
 export enum TeamMemberStatusEnum {
   active = 'active',
+  pendingLeave = 'pendingLeave',
   leave = 'leave',
   forbidden = 'forbidden'
 }
@@ -23,6 +24,10 @@ export const TeamMemberStatusMap = {
   [TeamMemberStatusEnum.active]: {
     label: 'user.team.member.active',
     color: 'green.600'
+  },
+  [TeamMemberStatusEnum.pendingLeave]: {
+    label: 'user.team.member.pendingLeave',
+    color: 'yellow.600'
   },
   [TeamMemberStatusEnum.leave]: {
     label: 'user.team.member.leave',
@@ -33,6 +38,12 @@ export const TeamMemberStatusMap = {
     color: 'red.600'
   }
 };
+
+/** 计入团队有效席位与在册成员的状态白名单（排除已离开与待确认离开）。 */
+export const effectiveTeamMemberStatuses = [
+  TeamMemberStatusEnum.active,
+  TeamMemberStatusEnum.forbidden
+] as const;
 
 export const notLeaveStatus = {
   $eq: TeamMemberStatusEnum.active
