@@ -4,7 +4,6 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import { useTranslation } from 'next-i18next';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { useToast } from '@fastgpt/web/hooks/useToast';
 import { AppContext } from '../../context';
 import { useContextSelector } from 'use-context-selector';
 import MyIconButton from '@fastgpt/web/components/common/Icon/button';
@@ -38,7 +37,6 @@ const EditForm = ({
   setHeaderSecret: (headerSecret: StoreSecretValueType) => void;
 }) => {
   const { t } = useTranslation();
-  const { toast } = useToast();
 
   const [toolDetail, setToolDetail] = useState<McpToolConfigType | null>(null);
 
@@ -85,13 +83,7 @@ const EditForm = ({
             isLoading={isGettingTools}
             onClick={() => {
               const trimmedUrl = url.trim();
-              if (!trimmedUrl) {
-                toast({
-                  status: 'warning',
-                  title: t('app:MCP_tools_url_is_empty')
-                });
-                return;
-              }
+              if (!trimmedUrl) return;
               runGetMCPTools({ url: trimmedUrl, headerSecret });
             }}
           >
