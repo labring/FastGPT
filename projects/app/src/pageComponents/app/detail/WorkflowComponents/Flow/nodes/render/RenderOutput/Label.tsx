@@ -90,7 +90,7 @@ const OutputLabel = ({ nodeId, output }: { nodeId: string; output: FlowNodeOutpu
       {output.type === FlowNodeOutputTypeEnum.source && (
         <MySourceHandle
           nodeId={nodeId}
-          handleId={getHandleId(nodeId, 'source', output.key)}
+          handleId={getHandleId({ nodeId, type: 'source', key: output.key })}
           translate={sourceTranslate}
           position={Position.Right}
           nodeAnchored

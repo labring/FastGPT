@@ -30,11 +30,15 @@ export const verifyS3MultipartUploadSessionToken = async (token: string) => {
 };
 
 /** 将已占用完成权的 Multipart session 从 completing 原子地标记为 completed。 */
-export const markS3MultipartUploadCompleted = (
-  token: string,
-  completionAttemptId: string,
-  completedAt?: Date
-) => {
+export const markS3MultipartUploadCompleted = ({
+  token,
+  completionAttemptId,
+  completedAt
+}: {
+  token: string;
+  completionAttemptId: string;
+  completedAt?: Date;
+}) => {
   return s3AccessLinkService.markMultipartCompleted({ token, completionAttemptId, completedAt });
 };
 
@@ -49,11 +53,15 @@ export const retryS3MultipartUploadCompleting = (token: string, leaseMs: number)
 };
 
 /** 将已占用完成权但 provider complete 失败的 session 标记为 aborted。 */
-export const markS3MultipartUploadCompleteFailed = (
-  token: string,
-  completionAttemptId: string,
-  abortedAt?: Date
-) => {
+export const markS3MultipartUploadCompleteFailed = ({
+  token,
+  completionAttemptId,
+  abortedAt
+}: {
+  token: string;
+  completionAttemptId: string;
+  abortedAt?: Date;
+}) => {
   return s3AccessLinkService.markMultipartCompleteFailed({ token, completionAttemptId, abortedAt });
 };
 

@@ -255,7 +255,11 @@ export async function dispatchWorkFlow({
             return usageId;
           })(),
           // 复用 Context 的鉴权和请求级签名缓存，刷新 history 里其它服务端文件引用。
-          addPreviewUrlToChatItems(preparedHistories, 'chatFlow', getHistoryPreviewUrl)
+          addPreviewUrlToChatItems({
+            histories: preparedHistories,
+            type: 'chatFlow',
+            getPreviewUrl: getHistoryPreviewUrl
+          })
         ])
     );
 
@@ -429,12 +433,12 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
 
     const isRootRuntime = currentWorkflowDispatchDeep === 1;
 
-    return await observeWorkflowRun(
-      {
+    return await observeWorkflowRun({
+      attributes: {
         mode: runtimeControl.mode,
         isRoot: isRootRuntime
       },
-      () => {
+      fn: () => {
         onWorkflowStart({
           isRootRuntime,
           mode: runtimeControl.mode,
@@ -590,10 +594,10 @@ export const runWorkflow = async (data: RunWorkflowProps): Promise<DispatchFlowR
           }
         );
       },
-      {
+      options: {
         getRunTimes: (result) => result[DispatchNodeResponseKeyEnum.runTimes]
       }
-    );
+    });
   } finally {
     if (runtimeControl.workflowDispatchDeep === currentWorkflowDispatchDeep) {
       runtimeControl.workflowDispatchDeep = previousWorkflowDispatchDeep;

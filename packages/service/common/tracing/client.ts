@@ -87,11 +87,15 @@ export function getTraceLogContext(): TraceLogContext | undefined {
   };
 }
 
-export function setSpanError(
-  span: SpanLike,
-  error: unknown,
-  extraStatus?: Partial<SpanStatusLike>
-) {
+export function setSpanError({
+  span,
+  error,
+  extraStatus
+}: {
+  span: SpanLike;
+  error: unknown;
+  extraStatus?: Partial<SpanStatusLike>;
+}) {
   span.recordException(error instanceof Error ? error : new Error(getErrText(error)));
   span.setStatus({
     code: SpanStatusCode.ERROR,
@@ -116,7 +120,7 @@ export async function withActiveSpan<T>(
       } catch (error) {
         // 用户配置错误不写入 OTel 异常事件与 ERROR 状态，保留原异常向外传播。
         if (options.shouldRecordError?.(error) ?? !isUserConfigError(error)) {
-          setSpanError(span, error);
+          setSpanError({ span, error });
         }
         throw error;
       } finally {

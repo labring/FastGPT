@@ -93,7 +93,7 @@ export const getNodeHandleRenderMode = ({
  */
 export const getNodeShellHandleModel = (node: NodeShellHandleData): NodeShellHandleModel => {
   const showDefaultSource = node.showSourceHandle === true;
-  const defaultSourceId = getHandleId(node.nodeId, 'source', 'right');
+  const defaultSourceId = getHandleId({ nodeId: node.nodeId, type: 'source', key: 'right' });
 
   return {
     sourceHandles: getFoldedSourceHandleIds({

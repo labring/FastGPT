@@ -64,10 +64,10 @@ describe('dispatchIfElse branch handles', () => {
           }
         ],
         sourceHandles: [
-          getHandleId('ifElse', 'source', IfElseResultEnum.IF),
-          getHandleId('ifElse', 'source', `${IfElseResultEnum.ELSE_IF} 1`),
-          getHandleId('ifElse', 'source', `${IfElseResultEnum.ELSE_IF} 2`),
-          getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.IF }),
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: `${IfElseResultEnum.ELSE_IF} 1` }),
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: `${IfElseResultEnum.ELSE_IF} 2` }),
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
         ]
       })
     );
@@ -75,9 +75,9 @@ describe('dispatchIfElse branch handles', () => {
     expect(result.data?.[NodeOutputKeyEnum.ifElseResult]).toBe(`${IfElseResultEnum.ELSE_IF} 1`);
     expect(result[DispatchNodeResponseKeyEnum.toolResponse]).toBe(`${IfElseResultEnum.ELSE_IF} 1`);
     expect(result[DispatchNodeResponseKeyEnum.skipHandleId]).toEqual([
-      getHandleId('ifElse', 'source', IfElseResultEnum.IF),
-      getHandleId('ifElse', 'source', `${IfElseResultEnum.ELSE_IF} 2`),
-      getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+      getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.IF }),
+      getHandleId({ nodeId: 'ifElse', type: 'source', key: `${IfElseResultEnum.ELSE_IF} 2` }),
+      getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
     ]);
   });
 
@@ -98,9 +98,9 @@ describe('dispatchIfElse branch handles', () => {
           }
         ],
         sourceHandles: [
-          getHandleId('ifElse', 'source', 'stableA'),
-          getHandleId('ifElse', 'source', 'stableB'),
-          getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: 'stableA' }),
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: 'stableB' }),
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
         ]
       })
     );
@@ -108,8 +108,8 @@ describe('dispatchIfElse branch handles', () => {
     expect(result.data?.[NodeOutputKeyEnum.ifElseResult]).toBe(IfElseResultEnum.IF);
     expect(result[DispatchNodeResponseKeyEnum.toolResponse]).toBe(IfElseResultEnum.IF);
     expect(result[DispatchNodeResponseKeyEnum.skipHandleId]).toEqual([
-      getHandleId('ifElse', 'source', 'stableB'),
-      getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+      getHandleId({ nodeId: 'ifElse', type: 'source', key: 'stableB' }),
+      getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
     ]);
   });
 });
@@ -126,8 +126,8 @@ describe('dispatchIfElse startWith / endWith', () => {
           }
         ],
         sourceHandles: [
-          getHandleId('ifElse', 'source', IfElseResultEnum.IF),
-          getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.IF }),
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
         ]
       })
     );
@@ -164,8 +164,8 @@ describe('dispatchIfElse include / notInclude', () => {
           }
         ],
         sourceHandles: [
-          getHandleId('ifElse', 'source', IfElseResultEnum.IF),
-          getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.IF }),
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
         ]
       })
     );
@@ -190,8 +190,8 @@ describe('dispatchIfElse include / notInclude', () => {
           }
         ],
         sourceHandles: [
-          getHandleId('ifElse', 'source', IfElseResultEnum.IF),
-          getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.IF }),
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
         ]
       })
     );
@@ -295,8 +295,8 @@ describe('dispatchIfElse regex', () => {
           }
         ],
         sourceHandles: [
-          getHandleId('ifElse', 'source', IfElseResultEnum.IF),
-          getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.IF }),
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
         ]
       })
     );
@@ -319,8 +319,8 @@ describe('dispatchIfElse regex', () => {
           }
         ],
         sourceHandles: [
-          getHandleId('ifElse', 'source', IfElseResultEnum.IF),
-          getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.IF }),
+          getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
         ]
       })
     );
@@ -438,8 +438,8 @@ const runCondition = ({
         }
       ],
       sourceHandles: [
-        getHandleId('ifElse', 'source', IfElseResultEnum.IF),
-        getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+        getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.IF }),
+        getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
       ]
     })
   );
@@ -479,8 +479,8 @@ const runMultiCondition = (
         }
       ],
       sourceHandles: [
-        getHandleId('ifElse', 'source', IfElseResultEnum.IF),
-        getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+        getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.IF }),
+        getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
       ]
     })
   );
@@ -498,11 +498,15 @@ const runMultiBranch = (inputValue: unknown, targets: string[]) =>
         list: [{ variable: ref('input'), condition: VariableConditionEnum.equalTo, value: target }]
       })),
       sourceHandles: [
-        getHandleId('ifElse', 'source', IfElseResultEnum.IF),
-        ...targets
-          .slice(1)
-          .map((_, i) => getHandleId('ifElse', 'source', `${IfElseResultEnum.ELSE_IF} ${i + 1}`)),
-        getHandleId('ifElse', 'source', IfElseResultEnum.ELSE)
+        getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.IF }),
+        ...targets.slice(1).map((_, i) =>
+          getHandleId({
+            nodeId: 'ifElse',
+            type: 'source',
+            key: `${IfElseResultEnum.ELSE_IF} ${i + 1}`
+          })
+        ),
+        getHandleId({ nodeId: 'ifElse', type: 'source', key: IfElseResultEnum.ELSE })
       ]
     })
   );

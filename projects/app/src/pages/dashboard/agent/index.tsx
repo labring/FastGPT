@@ -63,7 +63,11 @@ const MyApps = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
   const { userInfo } = useUserStore();
   const { feConfigs } = useSystemStore();
   const maxFolderDepth = feConfigs?.limit?.maxFolderDepth ?? DEFAULT_MAX_FOLDER_DEPTH;
-  const canCreateFolder = canCreateSubFolder(parentId, paths, maxFolderDepth);
+  const canCreateFolder = canCreateSubFolder({
+    parentId,
+    pathsOrLength: paths,
+    maxFolderLevel: maxFolderDepth
+  });
   const folderDepthLimitTip = t('common:folder_depth_limit_tip');
 
   const {

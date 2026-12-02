@@ -35,7 +35,7 @@ const MyIcon = ({ name, w = 'auto', h = 'auto', ...props }: { name: IconNameType
     );
     if (!svg) return;
 
-    scopeSvgElementIds(svg, scopeId, `${scopeId}-${name}`);
+    scopeSvgElementIds({ svg, scopeId, scopeKey: `${scopeId}-${name}` });
   }, [IconComponent, name, scopeId]);
 
   return !!IconComponent ? (

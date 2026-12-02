@@ -26,10 +26,10 @@ const isValidDatasetSearchPerfOverview = (
 export const getDatasetSearchPerfOverview = async (
   params: Partial<GetDatasetSearchPerfQuery>
 ): Promise<GetDatasetSearchPerfResponse | undefined> => {
-  const data = await GET<GetDatasetSearchPerfResponse>(
-    '/proApi/admin/ops/performance/datasetSearch',
+  const data = await GET<GetDatasetSearchPerfResponse>({
+    url: '/proApi/admin/ops/performance/datasetSearch',
     params
-  );
+  });
   return isValidDatasetSearchPerfOverview(data) ? data : undefined;
 };
 
@@ -37,10 +37,10 @@ export const getDatasetSearchPerfOverview = async (
 export const getDatasetSearchPerfEvents = async (
   params: Partial<GetDatasetSearchPerfEventsQuery>
 ): Promise<GetDatasetSearchPerfEventsResponse> => {
-  const data = await GET<GetDatasetSearchPerfEventsResponse>(
-    '/proApi/admin/ops/performance/datasetSearch/events',
+  const data = await GET<GetDatasetSearchPerfEventsResponse>({
+    url: '/proApi/admin/ops/performance/datasetSearch/events',
     params
-  );
+  });
   if (data && Array.isArray(data.list) && typeof data.total === 'number') {
     return data;
   }

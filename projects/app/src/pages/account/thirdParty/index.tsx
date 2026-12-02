@@ -70,8 +70,11 @@ const ThirdParty = () => {
         (feConfigs?.externalProviderWorkflowVariables || []).map(async (item) => {
           const usage = await (async () => {
             try {
-              return await GET<checkUsageResponse>('/support/user/team/thirtdParty/checkUsage', {
-                key: item.key
+              return await GET<checkUsageResponse>({
+                url: '/support/user/team/thirtdParty/checkUsage',
+                params: {
+                  key: item.key
+                }
               });
             } catch {
               return;

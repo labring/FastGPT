@@ -116,7 +116,7 @@ describe('language storage capability and persistence', () => {
     expect(canUseLanguageLocalStorage()).toBe(true);
     expect(getLanguageStorageKind()).toBe('localStorage');
 
-    persistLanguagePreference(LangEnum.zh_CN, 'test-language');
+    persistLanguagePreference({ value: LangEnum.zh_CN, key: 'test-language' });
     expect(readLanguagePreference('test-language', 'localStorage')).toBe(LangEnum.zh_CN);
     expect(getLangFromLocalStorage('test-language')).toBe(LangEnum.zh_CN);
   });
@@ -126,7 +126,7 @@ describe('language storage capability and persistence', () => {
     expect(canUseLanguageCookie()).toBe(true);
     expect(getLanguageStorageKind()).toBe('cookie');
 
-    persistLanguagePreference(LangEnum.en, 'cookie-language', 'cookie');
+    persistLanguagePreference({ value: LangEnum.en, key: 'cookie-language', kind: 'cookie' });
     expect(readLanguagePreference('cookie-language', 'cookie')).toBe(LangEnum.en);
     expect(cookieDocument.writes.some((value: string) => /path=\//i.test(value))).toBe(true);
     expect(cookieDocument.writes.some((value: string) => /expires=/i.test(value))).toBe(true);
@@ -138,7 +138,7 @@ describe('language storage capability and persistence', () => {
     vi.stubGlobal('localStorage', undefined);
 
     expect(getLanguageStorageKind('cookie-only-language')).toBe('cookie');
-    persistLanguagePreference(LangEnum.zh_Hant, 'cookie-only-language');
+    persistLanguagePreference({ value: LangEnum.zh_Hant, key: 'cookie-only-language' });
     expect(readLanguagePreference('cookie-only-language', 'cookie')).toBe(LangEnum.zh_Hant);
   });
 
@@ -147,7 +147,7 @@ describe('language storage capability and persistence', () => {
 
     expect(canUseLanguageCookie()).toBe(false);
     expect(getLanguageStorageKind()).toBe('localStorage');
-    persistLanguagePreference(LangEnum.zh_CN, 'blocked-cookie-language');
+    persistLanguagePreference({ value: LangEnum.zh_CN, key: 'blocked-cookie-language' });
     expect(readLanguagePreference('blocked-cookie-language', 'localStorage')).toBe(LangEnum.zh_CN);
   });
 
@@ -167,7 +167,7 @@ describe('language storage capability and persistence', () => {
     expect(canUseLanguageLocalStorage()).toBe(false);
     expect(getLanguageStorageKind()).toBe('memory');
     expect(getLangFromLocalStorage()).toBeUndefined();
-    persistLanguagePreference(LangEnum.en, 'throwing-local-storage');
+    persistLanguagePreference({ value: LangEnum.en, key: 'throwing-local-storage' });
     expect(readLanguagePreference('throwing-local-storage', 'memory')).toBe(LangEnum.en);
   });
 
@@ -175,21 +175,29 @@ describe('language storage capability and persistence', () => {
     vi.stubGlobal('localStorage', undefined);
     expect(getLanguageStorageKind()).toBe('memory');
 
-    persistLanguagePreference(LangEnum.zh_Hant, 'memory-language', 'memory');
+    persistLanguagePreference({ value: LangEnum.zh_Hant, key: 'memory-language', kind: 'memory' });
     expect(readLanguagePreference('memory-language', 'memory')).toBe(LangEnum.zh_Hant);
   });
 
   it('captures and restores a localStorage preference snapshot', () => {
-    persistLanguagePreference(LangEnum.en, 'rollback-language', 'localStorage');
+    persistLanguagePreference({
+      value: LangEnum.en,
+      key: 'rollback-language',
+      kind: 'localStorage'
+    });
     const snapshot = snapshotLanguagePreference('rollback-language');
-    persistLanguagePreference(LangEnum.zh_CN, 'rollback-language', 'localStorage');
+    persistLanguagePreference({
+      value: LangEnum.zh_CN,
+      key: 'rollback-language',
+      kind: 'localStorage'
+    });
 
     restoreLanguagePreference(snapshot, 'rollback-language');
     expect(readLanguagePreference('rollback-language', 'localStorage')).toBe(LangEnum.en);
   });
 
   it('reads the request language from localStorage before memory and navigator.language', () => {
-    persistLanguagePreference(LangEnum.zh_Hant, 'request-language', 'memory');
+    persistLanguagePreference({ value: LangEnum.zh_Hant, key: 'request-language', kind: 'memory' });
     const storage = createLocalStorage();
     storage.getItem.mockReturnValue(LangEnum.zh_CN);
     vi.stubGlobal('localStorage', storage);
@@ -199,7 +207,7 @@ describe('language storage capability and persistence', () => {
   });
 
   it('falls back to memory when localStorage is unavailable', () => {
-    persistLanguagePreference(LangEnum.zh_Hant, undefined, 'memory');
+    persistLanguagePreference({ value: LangEnum.zh_Hant, kind: 'memory' });
     vi.stubGlobal('localStorage', undefined);
     vi.stubGlobal('navigator', { language: 'en-US' });
 

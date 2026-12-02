@@ -31,14 +31,17 @@ const ChatTest = ({
 }) => {
   const { t } = useTranslation();
 
-  const [output, setOutput] = useState<string>('');
+  const [outputState, setOutputState] = useState<{
+    tool?: McpToolConfigType;
+    value: string;
+  }>({ tool: currentTool, value: '' });
+  const output = outputState.tool === currentTool ? outputState.value : '';
 
   const form = useForm();
   const { handleSubmit, reset } = form;
 
   useEffect(() => {
     reset({});
-    setOutput('');
   }, [currentTool, reset]);
 
   const { runAsync: runTool, loading: isRunning } = useRequest(
@@ -53,7 +56,7 @@ const ChatTest = ({
             arrayItems: paramInfo.items
           });
           if (data[paramName] !== undefined) {
-            data[paramName] = valueTypeFormat(data[paramName], valueType);
+            data[paramName] = valueTypeFormat({ value: data[paramName], valueType });
           }
         }
       );
@@ -69,7 +72,7 @@ const ChatTest = ({
       onSuccess: (res) => {
         try {
           const resStr = JSON.stringify(res, null, 2);
-          setOutput(resStr);
+          setOutputState({ tool: currentTool, value: resStr });
         } catch (error) {
           console.error(error);
         }

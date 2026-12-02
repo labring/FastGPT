@@ -13,16 +13,19 @@ import type {
 } from '@fastgpt/global/openapi/core/dataset/apiDataset/api';
 
 export const getApiDatasetFileList = (data: GetApiDatasetFileListBody) =>
-  POST<GetApiDatasetFileListResponse>('/core/dataset/apiDataset/list', data);
+  POST<GetApiDatasetFileListResponse>({ url: '/core/dataset/apiDataset/list', data });
 
 export const getApiDatasetFileListExistId = (data: GetApiDatasetFileListExistIdQuery) =>
-  GET<GetApiDatasetFileListExistIdResponse>('/core/dataset/apiDataset/listExistId', data);
+  GET<GetApiDatasetFileListExistIdResponse>({
+    url: '/core/dataset/apiDataset/listExistId',
+    params: data
+  });
 
 export const getApiDatasetSyncState = (data: GetApiDatasetSyncStateQuery) =>
-  GET<GetApiDatasetSyncStateResponse>('/core/dataset/apiDataset/syncState', data);
+  GET<GetApiDatasetSyncStateResponse>({ url: '/core/dataset/apiDataset/syncState', params: data });
 
 export const getApiDatasetCatalog = (data: GetApiDatasetCatalogBody) =>
-  POST<GetApiDatasetCatalogResponse>('/core/dataset/apiDataset/getCatalog', data);
+  POST<GetApiDatasetCatalogResponse>({ url: '/core/dataset/apiDataset/getCatalog', data });
 
 export const getApiDatasetPaths = (data: GetApiDatasetPathNamesBody) =>
-  POST<GetApiDatasetPathNamesResponse>('/core/dataset/apiDataset/getPathNames', data);
+  POST<GetApiDatasetPathNamesResponse>({ url: '/core/dataset/apiDataset/getPathNames', data });

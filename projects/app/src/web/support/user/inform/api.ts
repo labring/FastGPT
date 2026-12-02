@@ -5,11 +5,12 @@ import type { SystemMsgModalValueType } from '@fastgpt/global/openapi/admin/syst
 import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
 
 export const getInforms = (data: PaginationProps) =>
-  POST<PaginationResponse<UserInformType>>(`/proApi/support/user/inform/list`, data);
+  POST<PaginationResponse<UserInformType>>({ url: `/proApi/support/user/inform/list`, data });
 
 export const getUnreadCount = () =>
-  GET<GetUnreadInformResponseType>('/proApi/support/user/inform/countUnread');
-export const readInform = (id: string) => GET(`/proApi/support/user/inform/read`, { id });
+  GET<GetUnreadInformResponseType>({ url: '/proApi/support/user/inform/countUnread' });
+export const readInform = (id: string) =>
+  GET({ url: `/proApi/support/user/inform/read`, params: { id } });
 
 export const getSystemMsgModalData = () =>
-  GET<SystemMsgModalValueType>(`/proApi/support/user/inform/getSystemMsgModal`);
+  GET<SystemMsgModalValueType>({ url: `/proApi/support/user/inform/getSystemMsgModal` });

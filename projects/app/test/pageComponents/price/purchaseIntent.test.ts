@@ -63,7 +63,7 @@ describe('savePricePurchaseIntent and consumePricePurchaseIntent', () => {
       subMode: SubModeEnum.year
     } as const;
 
-    expect(savePricePurchaseIntent(intent, storage, 1000)).toBe(true);
+    expect(savePricePurchaseIntent({ intent, storage, now: 1000 })).toBe(true);
     expect(consumePricePurchaseIntent(storage, 2000)).toEqual(intent);
     expect(consumePricePurchaseIntent(storage, 2000)).toBeUndefined();
   });
@@ -76,14 +76,18 @@ describe('savePricePurchaseIntent and consumePricePurchaseIntent', () => {
     ] as const;
 
     for (const intent of intents) {
-      savePricePurchaseIntent(intent, storage, 1000);
+      savePricePurchaseIntent({ intent, storage, now: 1000 });
       expect(consumePricePurchaseIntent(storage, 2000)).toEqual(intent);
     }
   });
 
   it('丢弃过期、损坏和参数非法的购买意图', () => {
     const storage = createStorage();
-    savePricePurchaseIntent({ type: 'extraPoints', points: 1000, month: 1 }, storage, 1000);
+    savePricePurchaseIntent({
+      intent: { type: 'extraPoints', points: 1000, month: 1 },
+      storage,
+      now: 1000
+    });
     expect(consumePricePurchaseIntent(storage, 31 * 60 * 1000)).toBeUndefined();
 
     storage.setItem('fastgpt-price-purchase-intent', '{invalid-json');
@@ -125,7 +129,10 @@ describe('savePricePurchaseIntent and consumePricePurchaseIntent', () => {
     } satisfies Storage;
 
     expect(
-      savePricePurchaseIntent({ type: 'extraDataset', datasetSize: 1, month: 1 }, storage)
+      savePricePurchaseIntent({
+        intent: { type: 'extraDataset', datasetSize: 1, month: 1 },
+        storage
+      })
     ).toBe(false);
     expect(consumePricePurchaseIntent(storage)).toBeUndefined();
   });

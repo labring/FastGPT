@@ -461,14 +461,14 @@ describe('WorkflowLocalService', () => {
           {
             source: 'source',
             target: 'branch',
-            sourceHandle: getHandleId('source', 'source_catch', 'right'),
-            targetHandle: getHandleId('branch', 'target', 'left')
+            sourceHandle: getHandleId({ nodeId: 'source', type: 'source_catch', key: 'right' }),
+            targetHandle: getHandleId({ nodeId: 'branch', type: 'target', key: 'left' })
           },
           {
             source: 'branch',
             target: input.nodeId,
-            sourceHandle: getHandleId('branch', 'source', branchKey),
-            targetHandle: getHandleId(input.nodeId, 'target', 'left')
+            sourceHandle: getHandleId({ nodeId: 'branch', type: 'source', key: branchKey }),
+            targetHandle: getHandleId({ nodeId: input.nodeId, type: 'target', key: 'left' })
           }
         ],
         chatConfig: {},

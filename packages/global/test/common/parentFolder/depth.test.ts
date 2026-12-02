@@ -61,28 +61,38 @@ describe('parent folder depth utils', () => {
 
   describe('canCreateSubFolder', () => {
     it('supports numeric paths length', () => {
-      expect(canCreateSubFolder(null, 10)).toBe(true);
-      expect(canCreateSubFolder('parent-3', 3)).toBe(true);
-      expect(canCreateSubFolder('parent-4', 4)).toBe(false);
-      expect(canCreateSubFolder('parent-2', 2, 2)).toBe(false);
+      expect(canCreateSubFolder({ parentId: null, pathsOrLength: 10 })).toBe(true);
+      expect(canCreateSubFolder({ parentId: 'parent-3', pathsOrLength: 3 })).toBe(true);
+      expect(canCreateSubFolder({ parentId: 'parent-4', pathsOrLength: 4 })).toBe(false);
+      expect(
+        canCreateSubFolder({ parentId: 'parent-2', pathsOrLength: 2, maxFolderLevel: 2 })
+      ).toBe(false);
     });
 
     it('allows creation when paths are stale and otherwise follows synced paths depth', () => {
-      expect(canCreateSubFolder('parent-2', [{ parentId: 'parent-1' }])).toBe(true);
       expect(
-        canCreateSubFolder('parent-4', [
-          { parentId: 'parent-1' },
-          { parentId: 'parent-2' },
-          { parentId: 'parent-3' },
-          { parentId: 'parent-4' }
-        ])
+        canCreateSubFolder({ parentId: 'parent-2', pathsOrLength: [{ parentId: 'parent-1' }] })
+      ).toBe(true);
+      expect(
+        canCreateSubFolder({
+          parentId: 'parent-4',
+          pathsOrLength: [
+            { parentId: 'parent-1' },
+            { parentId: 'parent-2' },
+            { parentId: 'parent-3' },
+            { parentId: 'parent-4' }
+          ]
+        })
       ).toBe(false);
       expect(
-        canCreateSubFolder('parent-3', [
-          { parentId: 'parent-1' },
-          { parentId: 'parent-2' },
-          { parentId: 'parent-3' }
-        ])
+        canCreateSubFolder({
+          parentId: 'parent-3',
+          pathsOrLength: [
+            { parentId: 'parent-1' },
+            { parentId: 'parent-2' },
+            { parentId: 'parent-3' }
+          ]
+        })
       ).toBe(true);
     });
   });

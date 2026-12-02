@@ -61,9 +61,9 @@ export const getScheduleTriggerApp = async () => {
   logger.info('Schedule trigger scan completed', { dueCount: apps.length, startAt });
 
   // 2. Run apps
-  await batchRun(
-    apps,
-    async (app) => {
+  await batchRun({
+    arr: apps,
+    fn: async (app) => {
       if (!app.scheduledTriggerConfig) return;
       const chatId = getNanoid();
       const responseChatItemId = getNanoid(24);
@@ -258,6 +258,6 @@ export const getScheduleTriggerApp = async () => {
         }
       }
     },
-    50
-  );
+    batchSize: 50
+  });
 };

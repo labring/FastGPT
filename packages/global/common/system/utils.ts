@@ -58,11 +58,15 @@ export const retryFn = async <T>(fn: () => Promise<T>, attempts = 3): Promise<T>
   }
 };
 
-export const withTimeout = async <T>(
-  promise: Promise<T>,
-  timeoutMs: number,
+export const withTimeout = async <T>({
+  promise,
+  timeoutMs,
   timeoutMessage = `Operation timed out after ${timeoutMs}ms`
-): Promise<T> => {
+}: {
+  promise: Promise<T>;
+  timeoutMs: number;
+  timeoutMessage?: string;
+}): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
@@ -80,11 +84,15 @@ export const withTimeout = async <T>(
 };
 
 /** 按固定并发执行任务；任一任务失败时立即向调用方抛出该错误。 */
-export const batchRun = async <T, R>(
-  arr: T[],
-  fn: (item: T, index: number) => Promise<R>,
+export const batchRun = async <T, R>({
+  arr,
+  fn,
   batchSize = 10
-): Promise<R[]> => {
+}: {
+  arr: T[];
+  fn: (item: T, index: number) => Promise<R>;
+  batchSize?: number;
+}): Promise<R[]> => {
   const result: R[] = new Array(arr.length);
   let nextIndex = 0;
   // 任一任务失败后，其余并发槽不再领取新任务：调用方已经收到错误，
@@ -110,14 +118,18 @@ export type BatchRunSettledResult<T> =
   | { success: false; error: unknown };
 
 /** 按固定并发执行全部任务，并按输入顺序返回每项成功或失败结果。 */
-export const batchRunSettled = async <T, R>(
-  arr: T[],
-  fn: (item: T, index: number) => Promise<R>,
+export const batchRunSettled = async <T, R>({
+  arr,
+  fn,
   batchSize = 10
-): Promise<BatchRunSettledResult<R>[]> =>
-  batchRun(
+}: {
+  arr: T[];
+  fn: (item: T, index: number) => Promise<R>;
+  batchSize?: number;
+}): Promise<BatchRunSettledResult<R>[]> =>
+  batchRun({
     arr,
-    async (item, index) => {
+    fn: async (item, index) => {
       try {
         return { success: true, data: await fn(item, index) } as const;
       } catch (error) {
@@ -125,4 +137,4 @@ export const batchRunSettled = async <T, R>(
       }
     },
     batchSize
-  );
+  });

@@ -79,13 +79,13 @@ export const getTeamAppTemplates = async (data?: {
     (parentType === AppTypeEnum.mcpToolSet || parentType === AppTypeEnum.httpToolSet) &&
     (!data.type || data.type.includes(parentType))
   ) {
-    const { type, tools } = await GET<GetToolSetChildrenResponseType>(
-      '/core/app/tool/getToolSetChildren',
-      {
+    const { type, tools } = await GET<GetToolSetChildrenResponseType>({
+      url: '/core/app/tool/getToolSetChildren',
+      params: {
         appId: data.parentId,
         searchKey: data.searchKey
       }
-    );
+    });
     if (type === AppTypeEnum.mcpToolSet || type === AppTypeEnum.httpToolSet) {
       return tools.map((item) => ({
         ...item,
@@ -138,19 +138,23 @@ export const getTeamAppTemplatesV2 = async (
 
 /** Fetch one paginated page from an MCP or HTTP toolset. */
 export const getToolSetListV2 = (data: ListToolSetV2BodyType, cancelToken?: AbortController) =>
-  POST<ListToolSetV2ResponseType>('/core/app/toolSet/listV2', data, { cancelToken });
+  POST<ListToolSetV2ResponseType>({
+    url: '/core/app/toolSet/listV2',
+    data,
+    config: { cancelToken }
+  });
 
 /* ============ Tool ============== */
 export const getAppToolTemplates = (data: GetSystemToolTemplatesBodyType) =>
-  POST<NodeTemplateListItemType[]>('/core/app/tool/getSystemToolTemplates', data);
+  POST<NodeTemplateListItemType[]>({ url: '/core/app/tool/getSystemToolTemplates', data });
 
 export const getAppToolPaths = (data: GetToolPathQueryType) => {
   if (!data.sourceId) return Promise.resolve<ParentTreePathItemType[]>([]);
-  return GET<ParentTreePathItemType[]>('/core/app/tool/path', data);
+  return GET<ParentTreePathItemType[]>({ url: '/core/app/tool/path', params: data });
 };
 
 export const getClientToolPreviewNode = (data: GetPreviewNodeQuery) =>
-  GET<FlowNodeTemplateType>('/core/app/tool/getPreviewNode', data);
+  GET<FlowNodeTemplateType>({ url: '/core/app/tool/getPreviewNode', params: data });
 
 /**
  * 添加工具时，个人工作流和 Agent 默认跟随最新发布版本；系统工具保留固定最新版本的策略。

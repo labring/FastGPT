@@ -20,7 +20,15 @@ const joinSandboxIdePath = (root: string, path: string) => {
 };
 
 /** 给 IDE Agent RPC 参数附加当前 Chat 的相对目录，不改变编辑器内部的相对路径模型。 */
-export const scopeSandboxIdeRpcParams = (method: string, params: unknown, sessionRoot: string) => {
+export const scopeSandboxIdeRpcParams = ({
+  method,
+  params,
+  sessionRoot
+}: {
+  method: string;
+  params: unknown;
+  sessionRoot: string;
+}) => {
   if (sessionRoot === '.' || !params || typeof params !== 'object') return params;
   const value = params as Record<string, unknown>;
 
@@ -81,7 +89,15 @@ export const joinSandboxPath = (parentPath: string, name: string) =>
   parentPath === '.' ? name : `${parentPath}/${name}`;
 
 /** 将 oldPath 及其子路径替换为 newPath，用于移动/重命名后的状态同步。 */
-export const replacePathPrefix = (path: string, oldPath: string, newPath: string) => {
+export const replacePathPrefix = ({
+  path,
+  oldPath,
+  newPath
+}: {
+  path: string;
+  oldPath: string;
+  newPath: string;
+}) => {
   if (path === oldPath) return newPath;
   if (path.startsWith(oldPath + '/')) return `${newPath}${path.slice(oldPath.length)}`;
   return path;
@@ -130,17 +146,21 @@ export const buildSandboxMoveOperations = (
     .filter((item) => item.currentParentPath !== targetDirPath);
 };
 
-export const applySandboxMoveOperationsToExpandedDirs = (
-  expandedDirs: Set<string>,
-  operations: SandboxMoveOperation[],
-  expandPath?: string | null
-) => {
+export const applySandboxMoveOperationsToExpandedDirs = ({
+  expandedDirs,
+  operations,
+  expandPath
+}: {
+  expandedDirs: Set<string>;
+  operations: SandboxMoveOperation[];
+  expandPath?: string | null;
+}) => {
   let next = new Set(expandedDirs);
 
   operations.forEach((item) => {
     const updated = new Set<string>();
     next.forEach((path) => {
-      updated.add(replacePathPrefix(path, item.sourcePath, item.newPath));
+      updated.add(replacePathPrefix({ path, oldPath: item.sourcePath, newPath: item.newPath }));
     });
     next = updated;
   });
@@ -294,18 +314,26 @@ export const updateTreeNode = <
     children?: T[];
     loaded?: boolean;
   }
->(
-  tree: T[],
-  targetPath: string,
-  children: T[],
-  loaded: boolean = false
-): T[] => {
+>({
+  tree,
+  targetPath,
+  children,
+  loaded = false
+}: {
+  tree: T[];
+  targetPath: string;
+  children: T[];
+  loaded?: boolean;
+}): T[] => {
   return tree.map((node) => {
     if (node.path === targetPath) {
       return { ...node, children, loaded } as T;
     }
     if (node.children) {
-      return { ...node, children: updateTreeNode(node.children, targetPath, children, loaded) };
+      return {
+        ...node,
+        children: updateTreeNode({ tree: node.children, targetPath, children, loaded })
+      };
     }
     return node;
   });
@@ -394,11 +422,15 @@ export const addTreeNode = <
     children?: T[];
     loaded?: boolean;
   }
->(
-  tree: T[],
-  parentPath: string,
-  newNode: T
-): T[] => {
+>({
+  tree,
+  parentPath,
+  newNode
+}: {
+  tree: T[];
+  parentPath: string;
+  newNode: T;
+}): T[] => {
   if (parentPath === '.') {
     // 检查是否已存在同名节点，若存在则不重复添加，只覆盖
     const exists = tree.some((node) => node.path === newNode.path);
@@ -422,7 +454,7 @@ export const addTreeNode = <
       return node;
     }
     if (node.children) {
-      return { ...node, children: addTreeNode(node.children, parentPath, newNode) };
+      return { ...node, children: addTreeNode({ tree: node.children, parentPath, newNode }) };
     }
     return node;
   });
@@ -432,12 +464,17 @@ export const addTreeNode = <
  * 递归更新树节点路径（重命名、移动等）
  * 它需要处理被修改节点本身，以及该节点下所有子孙节点的 path 属性递归更新
  */
-export const updateDescendantsPath = <T extends { path: string; children?: T[]; level: number }>(
-  node: T,
-  oldPath: string,
-  newPath: string,
-  levelDiff: number
-): T => {
+export const updateDescendantsPath = <T extends { path: string; children?: T[]; level: number }>({
+  node,
+  oldPath,
+  newPath,
+  levelDiff
+}: {
+  node: T;
+  oldPath: string;
+  newPath: string;
+  levelDiff: number;
+}): T => {
   const nextPath = node.path.startsWith(oldPath + '/')
     ? newPath + node.path.substring(oldPath.length)
     : node.path === oldPath
@@ -452,7 +489,7 @@ export const updateDescendantsPath = <T extends { path: string; children?: T[]; 
       path: nextPath,
       level: nextLevel,
       children: node.children.map((child) =>
-        updateDescendantsPath(child, oldPath, newPath, levelDiff)
+        updateDescendantsPath({ node: child, oldPath, newPath, levelDiff })
       )
     };
   }
@@ -471,11 +508,15 @@ export const moveTreeNodeInTree = <
     children?: T[];
     loaded?: boolean;
   }
->(
-  tree: T[],
-  srcPath: string,
-  destDirPath: string
-): T[] => {
+>({
+  tree,
+  srcPath,
+  destDirPath
+}: {
+  tree: T[];
+  srcPath: string;
+  destDirPath: string;
+}): T[] => {
   // 1. 找到源节点
   const srcNode = findNodeByPath(tree, srcPath);
   if (!srcNode) return tree;
@@ -502,10 +543,15 @@ export const moveTreeNodeInTree = <
   const levelDiff = targetLevel - srcNode.level;
 
   // 递归更新源节点及所有子孙节点的路径和层级
-  const updatedSrcNode = updateDescendantsPath(srcNode, srcPath, newPath, levelDiff);
+  const updatedSrcNode = updateDescendantsPath({
+    node: srcNode,
+    oldPath: srcPath,
+    newPath,
+    levelDiff
+  });
 
   // 5. 添加到新位置
-  return addTreeNode(cleanTree, destDirPath, updatedSrcNode);
+  return addTreeNode({ tree: cleanTree, parentPath: destDirPath, newNode: updatedSrcNode });
 };
 
 /**
@@ -520,19 +566,32 @@ export const renameTreeNodeInTree = <
     children?: T[];
     loaded?: boolean;
   }
->(
-  tree: T[],
-  oldPath: string,
-  newPath: string,
-  newName: string
-): T[] => {
+>({
+  tree,
+  oldPath,
+  newPath,
+  newName
+}: {
+  tree: T[];
+  oldPath: string;
+  newPath: string;
+  newName: string;
+}): T[] => {
   const newTree = tree.map((node) => {
     if (node.path === oldPath) {
       // 递归更新子孙节点的路径
-      return updateDescendantsPath({ ...node, name: newName }, oldPath, newPath, 0) as T;
+      return updateDescendantsPath({
+        node: { ...node, name: newName },
+        oldPath,
+        newPath,
+        levelDiff: 0
+      }) as T;
     }
     if (node.children) {
-      return { ...node, children: renameTreeNodeInTree(node.children, oldPath, newPath, newName) };
+      return {
+        ...node,
+        children: renameTreeNodeInTree({ tree: node.children, oldPath, newPath, newName })
+      };
     }
     return node;
   });

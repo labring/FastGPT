@@ -765,9 +765,9 @@ export const parseMarkdownBase64Images = async (
   };
 
   const uploadResults = controller
-    ? await batchRun(
-        images,
-        async (image, index) => {
+    ? await batchRun({
+        arr: images,
+        fn: async (image, index) => {
           try {
             // 上传回调返回的是对象存储 key，markdown 中先保留 key，后续业务层再决定是否签名成 URL。
             const { key } = await controller(image);
@@ -776,8 +776,8 @@ export const parseMarkdownBase64Images = async (
             return image.type === 'http' ? preserveMarkdownImage(image, index) : '';
           }
         },
-        markdownImageUploadConcurrency
-      )
+        batchSize: markdownImageUploadConcurrency
+      })
     : images.map((image, index) =>
         image.type === 'http' ? preserveMarkdownImage(image, index) : ''
       );

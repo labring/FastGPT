@@ -67,11 +67,11 @@ export const datasetPermissionSyncProcessor: DatasetPermissionSyncProcessor<
   };
 
   try {
-    const stats = await withTimeout(
-      runPermissionSyncJob(job.data),
-      DATASET_PERMISSION_SYNC_JOB_TIMEOUT_MS,
-      `Dataset permission sync job timed out: ${job.data.datasetId}`
-    );
+    const stats = await withTimeout({
+      promise: runPermissionSyncJob(job.data),
+      timeoutMs: DATASET_PERMISSION_SYNC_JOB_TIMEOUT_MS,
+      timeoutMessage: `Dataset permission sync job timed out: ${job.data.datasetId}`
+    });
 
     logger.info('[permissionSync] job finished', {
       jobId: job.id,

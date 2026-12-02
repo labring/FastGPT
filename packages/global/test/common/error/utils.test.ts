@@ -104,7 +104,7 @@ describe('getErrText', () => {
       }
     };
 
-    expect(getErrText(err, '', 'zh-CN')).toBe('中文原因');
+    expect(getErrText(err, { lang: 'zh-CN' })).toBe('中文原因');
   });
 
   it('should keep existing nested object behavior when locale is not provided', () => {

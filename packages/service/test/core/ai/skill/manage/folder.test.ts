@@ -100,14 +100,22 @@ describe('getSkillFolderPath', () => {
     const scope = fixture();
     const root = await createSkillFolder({ ...scope, name: 'root' });
     const child = await createSkillFolder({ ...scope, name: 'child', parentId: String(root._id) });
-    await expect(getSkillFolderPath(null, 'current', scope.teamId)).resolves.toEqual([]);
     await expect(
-      getSkillFolderPath(new Types.ObjectId().toHexString(), 'current', scope.teamId)
+      getSkillFolderPath({ skillId: null, type: 'current', teamId: scope.teamId })
     ).resolves.toEqual([]);
-    await expect(getSkillFolderPath(String(child._id), 'parent', scope.teamId)).resolves.toEqual([
-      { parentId: String(root._id), parentName: 'root' }
-    ]);
-    await expect(getSkillFolderPath(String(child._id), 'current', scope.teamId)).resolves.toEqual([
+    await expect(
+      getSkillFolderPath({
+        skillId: new Types.ObjectId().toHexString(),
+        type: 'current',
+        teamId: scope.teamId
+      })
+    ).resolves.toEqual([]);
+    await expect(
+      getSkillFolderPath({ skillId: String(child._id), type: 'parent', teamId: scope.teamId })
+    ).resolves.toEqual([{ parentId: String(root._id), parentName: 'root' }]);
+    await expect(
+      getSkillFolderPath({ skillId: String(child._id), type: 'current', teamId: scope.teamId })
+    ).resolves.toEqual([
       { parentId: String(root._id), parentName: 'root' },
       { parentId: String(child._id), parentName: 'child' }
     ]);
@@ -121,7 +129,11 @@ describe('getSkillFolderPath', () => {
         ? a
         : await createSkillFolder({ ...scope, name: 'B', parentId: String(a._id) });
     await MongoAgentSkills.updateOne({ _id: a._id }, { parentId: b._id });
-    const paths = await getSkillFolderPath(String(a._id), 'current', scope.teamId);
+    const paths = await getSkillFolderPath({
+      skillId: String(a._id),
+      type: 'current',
+      teamId: scope.teamId
+    });
     expect(paths.map(({ parentId }) => parentId)).toEqual(
       cycle === 'self' ? [String(a._id)] : [String(b._id), String(a._id)]
     );
@@ -140,7 +152,11 @@ describe('getSkillFolderPath', () => {
       });
       ids.push(String(folder._id));
     }
-    const paths = await getSkillFolderPath(ids.at(-1)!, 'current', scope.teamId);
+    const paths = await getSkillFolderPath({
+      skillId: ids.at(-1)!,
+      type: 'current',
+      teamId: scope.teamId
+    });
     expect(paths.map(({ parentId }) => parentId)).toEqual(ids.slice(1));
   });
 });

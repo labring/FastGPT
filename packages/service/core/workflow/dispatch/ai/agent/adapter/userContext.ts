@@ -28,11 +28,15 @@ type AgentSelectedDatasetContext = AgentLoopCoreSelectedDatasetContext;
 /**
  * 加载知识库
  */
-export const loadAgentDatasetContext = async (
-  selectedDataset: AgentSelectedDatasetInput[] = [],
-  tmbId: string,
+export const loadAgentDatasetContext = async ({
+  selectedDataset = [],
+  tmbId,
   authTmbId = false
-): Promise<AgentSelectedDatasetContext[]> => {
+}: {
+  selectedDataset?: AgentSelectedDatasetInput[];
+  tmbId: string;
+  authTmbId?: boolean;
+}): Promise<AgentSelectedDatasetContext[]> => {
   if (selectedDataset.length === 0) return [];
 
   const datasetIds = selectedDataset.map((item) => item.datasetId);
@@ -178,7 +182,11 @@ export const useUserContext = async ({
   });
 
   // 获取知识库
-  const selectedDatasetWithIntro = await loadAgentDatasetContext(selectedDataset, tmbId, authTmbId);
+  const selectedDatasetWithIntro = await loadAgentDatasetContext({
+    selectedDataset,
+    tmbId,
+    authTmbId
+  });
 
   return {
     chatHistories,

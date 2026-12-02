@@ -312,7 +312,7 @@ export const useSandboxStatus = ({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅按 shareId/outLinkUid 稳定字段重检，避免 outLinkAuthData 对象引用变化触发重复请求
   }, [
     sandboxTarget,
     sandboxTargetId,
@@ -641,7 +641,11 @@ export const useSandboxFileStore = ({
             jsonrpc: '2.0',
             id,
             method,
-            params: scopeSandboxIdeRpcParams(method, params, ideSessionRootRef.current)
+            params: scopeSandboxIdeRpcParams({
+              method,
+              params,
+              sessionRoot: ideSessionRootRef.current
+            })
           })
         );
       } catch (error) {
@@ -1119,7 +1123,7 @@ export const useSandboxFileStore = ({
       rejectConnectRef.current?.(new Error('WebSocket connection closed'));
       resetConnectPromise();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅按关键稳定字段重建连接，避免 outLinkAuthData/回调引用变化导致频繁重连
   }, [
     sandboxTarget,
     sandboxTargetId,
@@ -1133,10 +1137,9 @@ export const useSandboxFileStore = ({
   ]);
   // =========================================================================
 
-  // 激活文件变更时，自动同步选中态
   useEffect(() => {
     if (activeFilePath) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- 激活文件变更时自动同步目录树选中态
       setSelectedPath(activeFilePath);
     }
   }, [activeFilePath]);
@@ -1199,7 +1202,12 @@ export const useSandboxFileStore = ({
             return sortedNodes;
           }
           // 更新目标节点，标记为已加载
-          return updateTreeNode(prevTree, path, sortedNodes, true);
+          return updateTreeNode({
+            tree: prevTree,
+            targetPath: path,
+            children: sortedNodes,
+            loaded: true
+          });
         });
 
         return sortedNodes;
@@ -1510,24 +1518,24 @@ export const useSandboxFileStore = ({
           return { ...f, path: newPath, ...(newName ? { name: newName } : {}) };
         }
         if (f.path.startsWith(oldPath + '/')) {
-          return { ...f, path: replacePathPrefix(f.path, oldPath, newPath) };
+          return { ...f, path: replacePathPrefix({ path: f.path, oldPath, newPath }) };
         }
         return f;
       })
     );
 
     setActiveFilePath((prev) => {
-      return replacePathPrefix(prev, oldPath, newPath);
+      return replacePathPrefix({ path: prev, oldPath, newPath });
     });
 
     setSelectedPath((prev) => {
-      return replacePathPrefix(prev, oldPath, newPath);
+      return replacePathPrefix({ path: prev, oldPath, newPath });
     });
 
     setExpandedDirs((prev) => {
       const next = new Set<string>();
       prev.forEach((path) => {
-        next.add(replacePathPrefix(path, oldPath, newPath));
+        next.add(replacePathPrefix({ path, oldPath, newPath }));
       });
       return next;
     });
@@ -1594,7 +1602,7 @@ export const useSandboxFileStore = ({
       };
 
       // 1. 乐观更新文件树 UI
-      setFileTree((prevTree) => addTreeNode(prevTree, parentPath, newNode));
+      setFileTree((prevTree) => addTreeNode({ tree: prevTree, parentPath, newNode }));
 
       // 2. 如果是文件，乐观更新标签页并打开
       if (type === 'file') {
@@ -1673,7 +1681,9 @@ export const useSandboxFileStore = ({
 
       // 1. 乐观更新
       updateStatePaths(oldPath, newPath, newName);
-      setFileTree((prevTree) => renameTreeNodeInTree(prevTree, oldPath, newPath, newName));
+      setFileTree((prevTree) =>
+        renameTreeNodeInTree({ tree: prevTree, oldPath, newPath, newName })
+      );
 
       // 2. 异步请求，失败时回滚
       try {
@@ -1689,7 +1699,14 @@ export const useSandboxFileStore = ({
           status: 'error'
         });
         updateStatePaths(newPath, oldPath, oldName);
-        setFileTree((prevTree) => renameTreeNodeInTree(prevTree, newPath, oldPath, oldName));
+        setFileTree((prevTree) =>
+          renameTreeNodeInTree({
+            tree: prevTree,
+            oldPath: newPath,
+            newPath: oldPath,
+            newName: oldName
+          })
+        );
         await refreshWorkspace({ preserveExpandedDirs: true });
       }
     },
@@ -1705,11 +1722,16 @@ export const useSandboxFileStore = ({
         updateStatePaths(item.sourcePath, item.newPath);
       });
       setExpandedDirs((prev) =>
-        applySandboxMoveOperationsToExpandedDirs(prev, operations, options?.expandPath)
+        applySandboxMoveOperationsToExpandedDirs({
+          expandedDirs: prev,
+          operations,
+          expandPath: options?.expandPath
+        })
       );
       setFileTree((prevTree) =>
         operations.reduce(
-          (tree, item) => moveTreeNodeInTree(tree, item.sourcePath, item.targetDirPath),
+          (tree, item) =>
+            moveTreeNodeInTree({ tree, srcPath: item.sourcePath, destDirPath: item.targetDirPath }),
           prevTree
         )
       );
@@ -1751,7 +1773,10 @@ export const useSandboxFileStore = ({
             }
           });
         setExpandedDirs((prev) =>
-          applySandboxMoveOperationsToExpandedDirs(prev, rollbackOperations.reverse())
+          applySandboxMoveOperationsToExpandedDirs({
+            expandedDirs: prev,
+            operations: rollbackOperations.reverse()
+          })
         );
         setFileTree((prevTree) =>
           operations
@@ -1760,7 +1785,11 @@ export const useSandboxFileStore = ({
             .reduce((tree, item) => {
               return movedPathSet.has(item.newPath)
                 ? tree
-                : moveTreeNodeInTree(tree, item.newPath, item.currentParentPath);
+                : moveTreeNodeInTree({
+                    tree,
+                    srcPath: item.newPath,
+                    destDirPath: item.currentParentPath
+                  });
             }, prevTree)
         );
         await refreshWorkspace({ preserveExpandedDirs: true });

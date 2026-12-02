@@ -73,9 +73,9 @@ describe('login verification service', () => {
     mocks.getProConfig.mockResolvedValue({ enabled: false });
 
     await expect(isLoginVerificationEnabled()).resolves.toBe(false);
-    expect(mocks.getProConfig).toHaveBeenCalledWith(
-      '/support/user/account/login/verification/config'
-    );
+    expect(mocks.getProConfig).toHaveBeenCalledWith({
+      url: '/support/user/account/login/verification/config'
+    });
   });
 
   it('keeps community edition disabled without making a Pro request', async () => {
@@ -261,15 +261,16 @@ describe('login verification service', () => {
       sendLoginVerificationCode({ challenge: challenge.challenge, captcha: '1234' })
     ).resolves.toEqual({ message: 'sent' });
     expect(mocks.getProConfig).toHaveBeenCalledTimes(2);
-    expect(mocks.postToPro).toHaveBeenNthCalledWith(
-      1,
-      '/support/user/account/login/verification/captcha',
-      { challengeHash: hashStr(challenge.challenge) }
-    );
-    expect(mocks.postToPro).toHaveBeenNthCalledWith(
-      2,
-      '/support/user/account/login/verification/sendCode',
-      expect.objectContaining({ challengeHash: hashStr(challenge.challenge), channel: 'email' })
-    );
+    expect(mocks.postToPro).toHaveBeenNthCalledWith(1, {
+      url: '/support/user/account/login/verification/captcha',
+      data: { challengeHash: hashStr(challenge.challenge) }
+    });
+    expect(mocks.postToPro).toHaveBeenNthCalledWith(2, {
+      url: '/support/user/account/login/verification/sendCode',
+      data: expect.objectContaining({
+        challengeHash: hashStr(challenge.challenge),
+        channel: 'email'
+      })
+    });
   });
 });

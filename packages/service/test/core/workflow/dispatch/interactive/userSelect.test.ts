@@ -191,7 +191,7 @@ describe('dispatchUserSelect', () => {
           [source.nodeId, source],
           [selectNode.nodeId, selectNode]
         ]),
-        runtimeEdges: [createEdge('source', 'selectNode', 'active')],
+        runtimeEdges: [createEdge({ source: 'source', target: 'selectNode', status: 'active' })],
         params: { userSelectOptions: optionRefs },
         query: []
       } as Parameters<typeof dispatchUserSelect>[0]);

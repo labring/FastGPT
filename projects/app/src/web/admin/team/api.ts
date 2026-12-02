@@ -11,15 +11,24 @@ import type {
 } from '@fastgpt/global/openapi/admin/team/api';
 
 export const getTeams = (data: GetTeamsBodyType) =>
-  POST<GetTeamsResponseType>('/proApi/admin/team/getTeams', data, { maxQuantity: 1 });
+  POST<GetTeamsResponseType>({
+    url: '/proApi/admin/team/getTeams',
+    data,
+    config: { maxQuantity: 1 }
+  });
 
 export const getTeamMembers = (teamId: string) =>
-  GET<GetTeamMembersResponseType>('/proApi/admin/team/getTeamMembers', { teamId });
+  GET<GetTeamMembersResponseType>({ url: '/proApi/admin/team/getTeamMembers', params: { teamId } });
 
 export const putAdminSwitchTeam = (data: AdminSwitchTeamBodyType) =>
-  appPUT<AdminSwitchTeamResponseType>('/admin/team/switch', data);
+  appPUT<AdminSwitchTeamResponseType>({ url: '/admin/team/switch', data });
 
 export const getAdminTeamSelectorList = (
   params?: AdminTeamSelectorQueryType,
   cancelToken?: AbortController
-) => appGET<AdminTeamSelectorResponseType>('/admin/team/list', params, { cancelToken });
+) =>
+  appGET<AdminTeamSelectorResponseType>({
+    url: '/admin/team/list',
+    params,
+    config: { cancelToken }
+  });

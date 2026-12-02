@@ -129,7 +129,17 @@ instance.interceptors.response.use(
   (err) => Promise.reject(err)
 );
 
-export function request(url: string, data: any, config: ConfigType, method: Method): any {
+export function request({
+  url,
+  data = {},
+  config = {},
+  method
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+  method: Method;
+}): any {
   try {
     assertInternalProRequestConfig({ url });
   } catch (err) {
@@ -155,20 +165,52 @@ export function request(url: string, data: any, config: ConfigType, method: Meth
     .catch((err) => responseError(err));
 }
 
-export function GET<T = undefined>(url: string, params = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, params, config, 'GET');
+export function GET<T = undefined>({
+  url,
+  params = {},
+  config = {}
+}: {
+  url: string;
+  params?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data: params, config, method: 'GET' });
 }
 
-export function POST<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, data, config, 'POST');
+export function POST<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data, config, method: 'POST' });
 }
 
-export function PUT<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, data, config, 'PUT');
+export function PUT<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data, config, method: 'PUT' });
 }
 
-export function DELETE<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, data, config, 'DELETE');
+export function DELETE<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data, config, method: 'DELETE' });
 }
 
 /**

@@ -79,12 +79,17 @@ export const isAbsentAllowedOp = (op: string): boolean => {
  * - array：支持包含、属于、等值等集合操作。
  * - string：支持正则、包含、前缀、后缀、等值比对。
  */
-export function checkValue(
-  op: DatasetTagCompareOp,
-  target: unknown,
-  storedVal: string | number | string[] | null | undefined,
-  tagType: string
-): boolean {
+export function checkValue({
+  op,
+  target,
+  storedVal,
+  tagType
+}: {
+  op: DatasetTagCompareOp;
+  target: unknown;
+  storedVal: string | number | string[] | null | undefined;
+  tagType: string;
+}): boolean {
   if (op === '$empty') {
     return tagType === 'array'
       ? !Array.isArray(storedVal) || storedVal.length === 0
@@ -284,7 +289,12 @@ export async function filterCollectionByKeyValueTags({
     if (!entry) {
       return isAbsentAllowedOp(op);
     }
-    return checkValue(op as DatasetTagCompareOp, opObj[op], entry.value, tagInfo.type);
+    return checkValue({
+      op: op as DatasetTagCompareOp,
+      target: opObj[op],
+      storedVal: entry.value,
+      tagType: tagInfo.type
+    });
   };
 
   const allCollectionIds: string[] = [];

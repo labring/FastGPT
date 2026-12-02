@@ -86,11 +86,15 @@ export const findFailedResponseNode = (
 };
 
 // Keep the first n and last n characters
-export const getHistoryPreview = (
-  completeMessages: ChatItemMiniType[],
+export const getHistoryPreview = ({
+  completeMessages,
   size = 100,
   useVision = false
-): {
+}: {
+  completeMessages: ChatItemMiniType[];
+  size?: number;
+  useVision?: boolean;
+}): {
   obj: ChatRoleEnum;
   value: string;
 }[] => {
@@ -132,7 +136,7 @@ export const getHistoryPreview = (
 
     return {
       obj: item.obj,
-      value: sliceStrStartEnd(rawText, n, n)
+      value: sliceStrStartEnd({ str: rawText, start: n, end: n })
     };
   });
 };

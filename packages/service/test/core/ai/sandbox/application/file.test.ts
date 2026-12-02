@@ -48,14 +48,14 @@ const resolveSessionPath = (
   path: string,
   options?: { allowAbsolutePath?: boolean; allowOutsideWorkspace?: boolean }
 ) =>
-  resolveSandboxRuntimePath(
+  resolveSandboxRuntimePath({
     path,
-    {
+    runtimePaths: {
       workspaceRoot: '/workspace',
       sessionWorkDirectory
     },
     options
-  );
+  });
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
@@ -248,27 +248,41 @@ describe('resolveSandboxRuntimePath', () => {
 
   it('把根路径和相对路径锚定到 workDirectory，默认拒绝绝对路径', () => {
     expect(
-      resolveSandboxRuntimePath('.', {
-        workspaceRoot: '/home/devbox/workspace',
-        sessionWorkDirectory: '/home/devbox/workspace'
+      resolveSandboxRuntimePath({
+        path: '.',
+        runtimePaths: {
+          workspaceRoot: '/home/devbox/workspace',
+          sessionWorkDirectory: '/home/devbox/workspace'
+        }
       })
     ).toBe('/home/devbox/workspace');
     expect(
-      resolveSandboxRuntimePath('', {
-        workspaceRoot: '/home/devbox/workspace',
-        sessionWorkDirectory: '/home/devbox/workspace/'
+      resolveSandboxRuntimePath({
+        path: '',
+        runtimePaths: {
+          workspaceRoot: '/home/devbox/workspace',
+          sessionWorkDirectory: '/home/devbox/workspace/'
+        }
       })
     ).toBe('/home/devbox/workspace');
     expect(
-      resolveSandboxRuntimePath('skills/a/SKILL.md', {
-        workspaceRoot: '/home/devbox/workspace',
-        sessionWorkDirectory: '/home/devbox/workspace'
+      resolveSandboxRuntimePath({
+        path: 'skills/a/SKILL.md',
+        runtimePaths: {
+          workspaceRoot: '/home/devbox/workspace',
+          sessionWorkDirectory: '/home/devbox/workspace'
+        }
       })
     ).toBe('/home/devbox/workspace/skills/a/SKILL.md');
-    expect(resolveSandboxRuntimePath('./src/index.ts', paths)).toBe('/workspace/src/index.ts');
-    expect(() => resolveSandboxRuntimePath('/home/devbox/workspace/src/index.ts', paths)).toThrow(
-      'Absolute sandbox paths are not allowed'
+    expect(resolveSandboxRuntimePath({ path: './src/index.ts', runtimePaths: paths })).toBe(
+      '/workspace/src/index.ts'
     );
+    expect(() =>
+      resolveSandboxRuntimePath({
+        path: '/home/devbox/workspace/src/index.ts',
+        runtimePaths: paths
+      })
+    ).toThrow('Absolute sandbox paths are not allowed');
   });
 });
 

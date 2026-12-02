@@ -5,7 +5,8 @@ import type { LLMRequestRecordSchemaType } from '@fastgpt/global/openapi/core/ai
 export const postQuestionGuide = (
   data: CreateQuestionGuideV2BodyType,
   cancelToken: AbortController
-) => POST<string[]>('/core/ai/agent/v2/createQuestionGuide', data, { cancelToken });
+) =>
+  POST<string[]>({ url: '/core/ai/agent/v2/createQuestionGuide', data, config: { cancelToken } });
 
 export const getLLMRequestRecordAPI = (requestId: string) =>
-  GET<LLMRequestRecordSchemaType>(`/core/ai/record/getRecord?requestId=${requestId}`);
+  GET<LLMRequestRecordSchemaType>({ url: `/core/ai/record/getRecord?requestId=${requestId}` });

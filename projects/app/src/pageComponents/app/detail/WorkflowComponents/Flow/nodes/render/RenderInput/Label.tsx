@@ -112,7 +112,9 @@ const InputLabel = ({ nodeId, input, RightComponent, isTool }: Props) => {
       const edges = runtime.getWorkflow().edges;
       const optionHandleIds =
         nextRenderType === FlowNodeInputTypeEnum.reference && Array.isArray(input.value)
-          ? input.value.map((item: { key: string }) => getHandleId(nodeId, 'source', item.key))
+          ? input.value.map((item: { key: string }) =>
+              getHandleId({ nodeId, type: 'source', key: item.key })
+            )
           : [];
       const sourceEdges = edges.filter((edge) => edge.source === nodeId);
       if (sourceEdges.length === 0) {
@@ -127,8 +129,8 @@ const InputLabel = ({ nodeId, input, RightComponent, isTool }: Props) => {
 
       const nextFirstHandleId =
         nextRenderType === FlowNodeInputTypeEnum.reference
-          ? getHandleId(nodeId, 'source', USER_SELECT_REFERENCE_HANDLE_KEY)
-          : getHandleId(nodeId, 'source', USER_SELECT_DEFAULT_OPTIONS[0].key);
+          ? getHandleId({ nodeId, type: 'source', key: USER_SELECT_REFERENCE_HANDLE_KEY })
+          : getHandleId({ nodeId, type: 'source', key: USER_SELECT_DEFAULT_OPTIONS[0].key });
       const commands: WorkflowCommand[] = edges
         .flatMap((edge, index) =>
           edge.source === nodeId &&

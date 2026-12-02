@@ -14,6 +14,10 @@ export type AdminDatasetListItemType = {
 };
 
 export const getDatasets = (data: GetDatasetsBodyType) =>
-  POST<PaginationResponse<AdminDatasetListItemType>>('/proApi/admin/dataset/getDatasets', data, {
-    maxQuantity: 1
+  POST<PaginationResponse<AdminDatasetListItemType>>({
+    url: '/proApi/admin/dataset/getDatasets',
+    data,
+    config: {
+      maxQuantity: 1
+    }
   });

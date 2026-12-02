@@ -26,13 +26,13 @@ import type {
  * crete a api key
  */
 export const createAOpenApiKey = (data: CreateApiKeyBodyType) =>
-  POST<CreateApiKeyResponseType>('/support/openapi/create', data);
+  POST<CreateApiKeyResponseType>({ url: '/support/openapi/create', data });
 
 /**
  * update a api key
  */
 export const putOpenApiKey = (data: UpdateApiKeyBodyType) =>
-  PUT<UpdateApiKeyResponseType>('/support/openapi/update', data);
+  PUT<UpdateApiKeyResponseType>({ url: '/support/openapi/update', data });
 
 /**
  * get api keys
@@ -40,9 +40,12 @@ export const putOpenApiKey = (data: UpdateApiKeyBodyType) =>
 export const getOpenApiKeys = (params?: GetApiKeyListQueryType) => {
   const { tags, ...rest } = params || {};
 
-  return GET<GetApiKeyListResponseType>('/support/openapi/list', {
-    ...rest,
-    tags: tags && tags.length > 0 ? tags.join(',') : undefined
+  return GET<GetApiKeyListResponseType>({
+    url: '/support/openapi/list',
+    params: {
+      ...rest,
+      tags: tags && tags.length > 0 ? tags.join(',') : undefined
+    }
   });
 };
 
@@ -50,22 +53,22 @@ export const getOpenApiKeys = (params?: GetApiKeyListQueryType) => {
  * copy api key and record audit
  */
 export const copyOpenApiKey = (data: CopyApiKeyBodyType) =>
-  POST<CopyApiKeyResponseType>('/support/openapi/copy', data);
+  POST<CopyApiKeyResponseType>({ url: '/support/openapi/copy', data });
 
 /**
  * delete api by id
  */
 export const delOpenApiById = (id: DeleteApiKeyQueryType['id']) =>
-  DELETE<DeleteApiKeyResponseType>(`/support/openapi/delete`, { id });
+  DELETE<DeleteApiKeyResponseType>({ url: `/support/openapi/delete`, data: { id } });
 
 export const getOpenApiTags = (params?: GetOpenApiTagListQueryType) =>
-  GET<GetOpenApiTagListResponseType>('/support/openapi/tag/list', params);
+  GET<GetOpenApiTagListResponseType>({ url: '/support/openapi/tag/list', params });
 
 export const createOpenApiTag = (data: CreateOpenApiTagBodyType) =>
-  POST<CreateOpenApiTagResponseType>('/support/openapi/tag/create', data);
+  POST<CreateOpenApiTagResponseType>({ url: '/support/openapi/tag/create', data });
 
 export const updateOpenApiTag = (data: UpdateOpenApiTagBodyType) =>
-  PUT<UpdateOpenApiTagResponseType>('/support/openapi/tag/update', data);
+  PUT<UpdateOpenApiTagResponseType>({ url: '/support/openapi/tag/update', data });
 
 export const deleteOpenApiTag = (tagId: DeleteOpenApiTagQueryType['tagId']) =>
-  DELETE<DeleteOpenApiTagResponseType>('/support/openapi/tag/delete', { tagId });
+  DELETE<DeleteOpenApiTagResponseType>({ url: '/support/openapi/tag/delete', data: { tagId } });

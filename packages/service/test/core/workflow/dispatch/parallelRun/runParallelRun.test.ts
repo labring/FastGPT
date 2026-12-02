@@ -32,8 +32,8 @@ const runWorkflowMock = vi.fn();
 
 vi.mock('@fastgpt/global/common/system/utils', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/global/common/system/utils')>()),
-  batchRun: async (list: any[], handler: (item: any, index: number) => Promise<any>) =>
-    Promise.all(list.map((item, index) => handler(item, index)))
+  batchRun: async ({ arr, fn }: { arr: any[]; fn: (item: any, index: number) => Promise<any> }) =>
+    Promise.all(arr.map((item, index) => fn(item, index)))
 }));
 
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({

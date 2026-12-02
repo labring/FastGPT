@@ -408,19 +408,37 @@ describe('checkValue', () => {
     ['$empty', true, undefined, 'array', true],
     ['$unsupported', 'x', 'x', 'string', false]
   ])('compares %s for %s values', (op, target, stored, tagType, expected) => {
-    expect(checkValue(op as any, target, stored as any, tagType)).toBe(expected);
+    expect(checkValue({ op: op as any, target, storedVal: stored as any, tagType })).toBe(expected);
   });
 
   it('rejects invalid value shapes and unsafe regex patterns', () => {
-    expect(checkValue('$eq', null, 'x', 'string')).toBe(false);
-    expect(checkValue('$eq', 2, Number.NaN, 'number')).toBe(false);
-    expect(checkValue('$eq', 'not-a-date', 1789097700000, 'datetime')).toBe(false);
-    expect(checkValue('$is', ['a'], 'not-array', 'array')).toBe(false);
-    expect(checkValue('$regex', 'foo', 'foobar', 'string')).toBe(true);
-    expect(checkValue('$regex', '[invalid', 'foobar', 'string')).toBe(false);
-    expect(checkValue('$regex', '(a+)+$', 'aaaaab', 'string')).toBe(false);
-    expect(checkValue('$regex', '(a|aa)+$', 'aaaaab', 'string')).toBe(false);
-    expect(checkValue('$regex', 'a'.repeat(65), 'aaaaa', 'string')).toBe(false);
-    expect(checkValue('$regex', 'a', 'x'.repeat(257), 'string')).toBe(false);
+    expect(checkValue({ op: '$eq', target: null, storedVal: 'x', tagType: 'string' })).toBe(false);
+    expect(checkValue({ op: '$eq', target: 2, storedVal: Number.NaN, tagType: 'number' })).toBe(
+      false
+    );
+    expect(
+      checkValue({ op: '$eq', target: 'not-a-date', storedVal: 1789097700000, tagType: 'datetime' })
+    ).toBe(false);
+    expect(checkValue({ op: '$is', target: ['a'], storedVal: 'not-array', tagType: 'array' })).toBe(
+      false
+    );
+    expect(
+      checkValue({ op: '$regex', target: 'foo', storedVal: 'foobar', tagType: 'string' })
+    ).toBe(true);
+    expect(
+      checkValue({ op: '$regex', target: '[invalid', storedVal: 'foobar', tagType: 'string' })
+    ).toBe(false);
+    expect(
+      checkValue({ op: '$regex', target: '(a+)+$', storedVal: 'aaaaab', tagType: 'string' })
+    ).toBe(false);
+    expect(
+      checkValue({ op: '$regex', target: '(a|aa)+$', storedVal: 'aaaaab', tagType: 'string' })
+    ).toBe(false);
+    expect(
+      checkValue({ op: '$regex', target: 'a'.repeat(65), storedVal: 'aaaaa', tagType: 'string' })
+    ).toBe(false);
+    expect(
+      checkValue({ op: '$regex', target: 'a', storedVal: 'x'.repeat(257), tagType: 'string' })
+    ).toBe(false);
   });
 });

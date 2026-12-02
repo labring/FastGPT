@@ -13,7 +13,9 @@ const mocks = vi.hoisted(() => ({
   getCollectionWithDataset: vi.fn(),
   loggerError: vi.fn(),
   nextAPI: vi.fn((handler) => handler),
-  replaceS3KeysToPreviewUrls: vi.fn(async (texts: string[]) => texts),
+  replaceS3KeysToPreviewUrls: vi.fn(
+    async ({ documentQuoteTexts }: { documentQuoteTexts: string[] }) => documentQuoteTexts
+  ),
   responseWriteController: vi.fn(),
   query: {
     sort: vi.fn(),
@@ -167,8 +169,9 @@ describe('POST /core/dataset/collection/export audit scope', () => {
     const writes: string[] = [];
     mocks.responseWriteController.mockReturnValueOnce((chunk: string) => writes.push(chunk));
     const key = `dataset/${collection.datasetId}/chunk-images/prefix1/file/img.png`;
-    mocks.replaceS3KeysToPreviewUrls.mockImplementationOnce(async (texts: string[]) =>
-      texts.map((text) => text.replaceAll(key, 'https://preview.test/signed.png'))
+    mocks.replaceS3KeysToPreviewUrls.mockImplementationOnce(
+      async ({ documentQuoteTexts }: { documentQuoteTexts: string[] }) =>
+        documentQuoteTexts.map((text) => text.replaceAll(key, 'https://preview.test/signed.png'))
     );
 
     const res = createResponse();
@@ -180,11 +183,14 @@ describe('POST /core/dataset/collection/export audit scope', () => {
     await new Promise((resolve) => setImmediate(resolve));
     cursor.emit('end');
 
-    expect(mocks.replaceS3KeysToPreviewUrls).toHaveBeenCalledWith(
-      [`=cmd ![Figure [1]](${key}) <img src="${key}" alt="pic" />`, `Answer with "quote"`],
-      { ttlMs: expect.any(Number) },
-      expect.objectContaining({ filter: expect.any(Function) })
-    );
+    expect(mocks.replaceS3KeysToPreviewUrls).toHaveBeenCalledWith({
+      documentQuoteTexts: [
+        `=cmd ![Figure [1]](${key}) <img src="${key}" alt="pic" />`,
+        `Answer with "quote"`
+      ],
+      expiry: { ttlMs: expect.any(Number) },
+      options: expect.objectContaining({ filter: expect.any(Function) })
+    });
     expect(writes[1]).toBe(
       `\n"'=cmd ![Figure [1]](https://preview.test/signed.png) <img src=""https://preview.test/signed.png"" alt=""pic"" />","Answer with ""quote"""`
     );

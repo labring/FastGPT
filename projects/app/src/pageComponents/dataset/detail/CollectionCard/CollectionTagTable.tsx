@@ -81,7 +81,7 @@ export const CollectionTagTable = <T extends CollectionTagRow>({
                 <Box px={6} minW={0}>
                   <TagNameSelect
                     value={row.tagId}
-                    options={unusedTagSelectOptions(tags, rows, row.id)}
+                    options={unusedTagSelectOptions({ tags, rows, currentRowId: row.id })}
                     onChange={(newTagId) => onTagChange(row.id, newTagId)}
                     onManage={onManage}
                   />

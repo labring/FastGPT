@@ -29,14 +29,17 @@ type LegacyOutLinkCreateBodyType =
   | Exclude<OutLinkCreateBodyType, { type: PublishChannelEnum.share }>;
 
 export function createShareChat(data: LegacyOutLinkCreateBodyType) {
-  return POST<OutLinkCreateResponseType>(`/support/outLink/create`, {
-    ...data,
-    allowAnonymous: true
+  return POST<OutLinkCreateResponseType>({
+    url: `/support/outLink/create`,
+    data: {
+      ...data,
+      allowAnonymous: true
+    }
   });
 }
 
 export const putShareChat = (data: OutLinkUpdateBodyType) =>
-  PUT<OutLinkUpdateResponseType>(`/support/outLink/update`, data);
+  PUT<OutLinkUpdateResponseType>({ url: `/support/outLink/update`, data });
 
 // get shareChat
 export function getShareChatList(
@@ -47,28 +50,31 @@ export function getShareChatList<T extends OutlinkAppType>(
   data: OutLinkListQueryType
 ): Promise<CoreOutLinkSchemaType<T>[]>;
 export function getShareChatList(data: OutLinkListQueryType) {
-  return GET<OutLinkListResponseType>(`/support/outLink/list`, data);
+  return GET<OutLinkListResponseType>({ url: `/support/outLink/list`, params: data });
 }
 
 export const getOutLinkCounts = (data: OutLinkCountQueryType) =>
-  GET<OutLinkCountResponseType>('/support/outLink/count', data);
+  GET<OutLinkCountResponseType>({ url: '/support/outLink/count', params: data });
 
 // delete a  shareChat
 export function delShareChatById(id: OutLinkDeleteQueryType['id']) {
-  return DELETE<OutLinkDeleteResponseType>(`/support/outLink/delete?id=${id}`);
+  return DELETE<OutLinkDeleteResponseType>({ url: `/support/outLink/delete?id=${id}` });
 }
 
 // update a shareChat
 export function updateShareChat(data: OutLinkUpdateBodyType) {
-  return PUT<OutLinkUpdateResponseType>(`/support/outLink/update`, data);
+  return PUT<OutLinkUpdateResponseType>({ url: `/support/outLink/update`, data });
 }
 
 export function getPlaygroundVisibilityConfig(data: GetPlaygroundVisibilityConfigParamsType) {
-  return GET<PlaygroundVisibilityConfigType>('/support/outLink/playground/config', data);
+  return GET<PlaygroundVisibilityConfigType>({
+    url: '/support/outLink/playground/config',
+    params: data
+  });
 }
 
 export function updatePlaygroundVisibilityConfig(data: UpdatePlaygroundVisibilityConfigParamsType) {
-  return PUT<PlaygroundUpdateResponseType>(`/support/outLink/playground/update`, data);
+  return PUT<PlaygroundUpdateResponseType>({ url: `/support/outLink/playground/update`, data });
 }
 
 // /**

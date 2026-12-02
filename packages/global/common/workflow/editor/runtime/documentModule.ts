@@ -1231,7 +1231,9 @@ export const createDocumentModule = (
       });
       const removedOutputHandles = new Set(
         derived.changes.flatMap(({ after, removedOutputKeys }) =>
-          removedOutputKeys.map((key) => getHandleId(after.data.nodeId, 'source', key))
+          removedOutputKeys.map((key) =>
+            getHandleId({ nodeId: after.data.nodeId, type: 'source', key })
+          )
         )
       );
       if (removedOutputHandles.size > 0) {

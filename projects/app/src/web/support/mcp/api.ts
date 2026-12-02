@@ -6,17 +6,17 @@ import type {
 } from '@fastgpt/global/openapi/support/mcpServer/api';
 
 export const getMcpServerList = () => {
-  return GET<McpListResponseType>('/support/mcp/list');
+  return GET<McpListResponseType>({ url: '/support/mcp/list' });
 };
 
 export const postCreateMcpServer = (data: McpCreateBodyType) => {
-  return POST('/support/mcp/create', data);
+  return POST({ url: '/support/mcp/create', data });
 };
 
 export const putUpdateMcpServer = (data: McpUpdateBodyType) => {
-  return PUT('/support/mcp/update', data);
+  return PUT({ url: '/support/mcp/update', data });
 };
 
 export const deleteMcpServer = (id: string) => {
-  return DELETE(`/support/mcp/delete`, { id });
+  return DELETE({ url: `/support/mcp/delete`, data: { id } });
 };

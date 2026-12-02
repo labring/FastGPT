@@ -60,7 +60,11 @@ const SkillPageContent = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
     setIsBatchMode
   } = useContextSelector(SkillListContext, (v) => v);
   const maxFolderDepth = feConfigs?.limit?.maxFolderDepth ?? DEFAULT_MAX_FOLDER_DEPTH;
-  const canCreateFolder = canCreateSubFolder(parentId, paths, maxFolderDepth);
+  const canCreateFolder = canCreateSubFolder({
+    parentId,
+    pathsOrLength: paths,
+    maxFolderLevel: maxFolderDepth
+  });
   const folderDepthLimitTip = t('common:folder_depth_limit_tip');
 
   const { runAsync: onCreateFolder } = useRequest(postCreateSkillFolder, {

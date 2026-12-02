@@ -97,7 +97,11 @@ export const getScopedTeamModelHandle = async ({
 
   const loadWithTimeout = async () => {
     try {
-      return await withTimeout(load(), 5000, 'Team model catalog refresh timed out');
+      return await withTimeout({
+        promise: load(),
+        timeoutMs: 5000,
+        timeoutMessage: 'Team model catalog refresh timed out'
+      });
     } catch (error) {
       const cached = teamHandles.get(teamId);
       if (cached) {

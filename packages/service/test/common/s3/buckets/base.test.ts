@@ -374,7 +374,9 @@ describe('S3BaseBucket Multipart helpers', () => {
     }
 
     // 原持有者仍可凭原 completionAttemptId 正常完成
-    await expect(markS3MultipartUploadCompleted(token, initialAttemptId!)).resolves.toBe(true);
+    await expect(
+      markS3MultipartUploadCompleted({ token, completionAttemptId: initialAttemptId! })
+    ).resolves.toBe(true);
     expect((await getUploadSessionByToken(token))?.multipart).toMatchObject({
       status: 'completed',
       completionAttemptId: initialAttemptId

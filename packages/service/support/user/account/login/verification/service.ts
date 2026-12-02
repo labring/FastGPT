@@ -64,9 +64,9 @@ export const isLoginVerificationEnabled = async () => {
   if (!FastGPTProUrl) return false;
 
   try {
-    const config = await GET<LoginVerificationConfigResponseType>(
-      '/support/user/account/login/verification/config'
-    );
+    const config = await GET<LoginVerificationConfigResponseType>({
+      url: '/support/user/account/login/verification/config'
+    });
     return LoginVerificationConfigResponseSchema.parse(config).enabled;
   } catch {
     // 网络异常可能包含服务间令牌，响应校验异常也可能包含服务端数据；禁止交给公共登录日志。
@@ -87,10 +87,10 @@ export const resolveLoginVerification = async ({
 }: {
   username: string;
 }): Promise<LoginVerificationResolveResponseType> => {
-  const result = await POST<LoginVerificationResolveResponseType>(
-    '/support/user/account/login/verification/resolve',
-    { username }
-  );
+  const result = await POST<LoginVerificationResolveResponseType>({
+    url: '/support/user/account/login/verification/resolve',
+    data: { username }
+  });
 
   return LoginVerificationResolveResponseSchema.parse(result);
 };
@@ -178,10 +178,10 @@ export const createLoginVerificationCaptcha = async ({
 }): Promise<LoginVerificationCaptchaResponseType> => {
   await assertLoginVerificationEnabled();
   const { challengeHash } = await getLoginChallenge({ challenge });
-  const result = await POST<LoginVerificationCaptchaResponseType>(
-    '/support/user/account/login/verification/captcha',
-    { challengeHash }
-  );
+  const result = await POST<LoginVerificationCaptchaResponseType>({
+    url: '/support/user/account/login/verification/captcha',
+    data: { challengeHash }
+  });
 
   return LoginVerificationCaptchaResponseSchema.parse(result);
 };
@@ -196,16 +196,16 @@ export const sendLoginVerificationCode = async ({
 }): Promise<LoginVerificationSendCodeResponseType> => {
   await assertLoginVerificationEnabled();
   const { challengeHash, material } = await getLoginChallenge({ challenge });
-  const result = await POST<LoginVerificationSendCodeResponseType>(
-    '/support/user/account/login/verification/sendCode',
-    {
+  const result = await POST<LoginVerificationSendCodeResponseType>({
+    url: '/support/user/account/login/verification/sendCode',
+    data: {
       challengeHash,
       target: material.target,
       channel: material.channel,
       captcha,
       lang: material.language
     }
-  );
+  });
 
   return LoginVerificationSendCodeResponseSchema.parse(result);
 };

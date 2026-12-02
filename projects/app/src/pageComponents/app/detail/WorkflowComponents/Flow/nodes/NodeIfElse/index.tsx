@@ -60,7 +60,7 @@ const IfElseEditor = ({
     { nodeId, fieldKey: NodeInputKeyEnum.ifElseList, kind: 'input' },
     (field) => field?.data.input
   );
-  const elseHandleId = getHandleId(nodeId, 'source', IfElseResultEnum.ELSE);
+  const elseHandleId = getHandleId({ nodeId, type: 'source', key: IfElseResultEnum.ELSE });
   const ifElseList = (ifElseListInput?.value as IfElseListItemType[] | undefined) ?? [];
 
   // 单分支时 ListItem 不渲染拖拽手柄，必须显式禁用拖拽，否则 rbd 会抛 "Unable to find drag handle"。

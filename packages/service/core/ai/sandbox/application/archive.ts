@@ -457,9 +457,9 @@ async function archiveSandboxCandidates(params: {
     const last = candidates[candidates.length - 1];
     after = { lastActiveAt: last.lastActiveAt, _id: last._id };
 
-    await batchRun(
-      candidates,
-      async (candidate) => {
+    await batchRun({
+      arr: candidates,
+      fn: async (candidate) => {
         sweepLease.assertValid();
         const result = await archiveSingleSandbox({
           sandboxId: candidate.sandboxId,
@@ -474,8 +474,8 @@ async function archiveSandboxCandidates(params: {
         });
         onResult?.(result);
       },
-      SANDBOX_ARCHIVE_CONCURRENCY
-    );
+      batchSize: SANDBOX_ARCHIVE_CONCURRENCY
+    });
 
     if (candidates.length < SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE) {
       return;

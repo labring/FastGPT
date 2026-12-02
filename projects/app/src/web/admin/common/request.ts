@@ -6,7 +6,7 @@ import {
 } from '@/web/common/api/request';
 
 /** app 请求实例的 ConfigType（非导出，通过参数类型推断） */
-type ConfigType = Parameters<typeof appGET>[2];
+type ConfigType = Parameters<typeof appGET>[0]['config'];
 
 /**
  * admin 前端请求封装：复用 app 的 axios 请求实例（baseURL /api、token、错误处理）。
@@ -61,14 +61,42 @@ const silentDegrade404 = (error: unknown) => {
   throw error;
 };
 
-export const GET = <T = undefined>(url: string, params = {}, config?: ConfigType): Promise<T> =>
-  appGET<T>(url, params, config).catch(silentDegrade404);
+export const GET = <T = undefined>({
+  url,
+  params = {},
+  config
+}: {
+  url: string;
+  params?: any;
+  config?: ConfigType;
+}): Promise<T> => appGET<T>({ url, params, config }).catch(silentDegrade404);
 
-export const POST = <T = undefined>(url: string, data = {}, config?: ConfigType): Promise<T> =>
-  appPOST<T>(url, data, config).catch(silentDegrade404);
+export const POST = <T = undefined>({
+  url,
+  data = {},
+  config
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> => appPOST<T>({ url, data, config }).catch(silentDegrade404);
 
-export const PUT = <T = undefined>(url: string, data = {}, config?: ConfigType): Promise<T> =>
-  appPUT<T>(url, data, config).catch(silentDegrade404);
+export const PUT = <T = undefined>({
+  url,
+  data = {},
+  config
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> => appPUT<T>({ url, data, config }).catch(silentDegrade404);
 
-export const DELETE = <T = undefined>(url: string, data = {}, config?: ConfigType): Promise<T> =>
-  appDELETE<T>(url, data, config).catch(silentDegrade404);
+export const DELETE = <T = undefined>({
+  url,
+  data = {},
+  config
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> => appDELETE<T>({ url, data, config }).catch(silentDegrade404);

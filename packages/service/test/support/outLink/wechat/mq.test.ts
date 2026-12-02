@@ -147,8 +147,11 @@ describe('Wechat polling worker and reconcile cron', () => {
 
   it('reconciles online channels every 10 minutes only when the timer lock is acquired', async () => {
     wechatPollingReconcileCron();
-    expect(mocks.setCron).toHaveBeenCalledWith('*/10 * * * *', expect.any(Function));
-    const callback = mocks.setCron.mock.calls[0]?.[1];
+    expect(mocks.setCron).toHaveBeenCalledWith({
+      time: '*/10 * * * *',
+      cb: expect.any(Function)
+    });
+    const callback = mocks.setCron.mock.calls[0]?.[0]?.cb;
 
     mocks.checkTimerLock.mockResolvedValueOnce(false);
     await callback();

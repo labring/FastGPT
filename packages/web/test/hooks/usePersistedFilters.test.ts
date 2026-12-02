@@ -13,8 +13,10 @@ describe('usePersistedFilters helpers', () => {
   it('treats blank keys as unready and falls back on invalid storage', () => {
     expect(isFilterStorageKeyReady('')).toBe(false);
     expect(isFilterStorageKeyReady('fastgpt:filters:team')).toBe(true);
-    expect(resolvePersistedFilterValue(undefined, numberSchema, 3)).toBe(3);
-    expect(resolvePersistedFilterValue('bad', numberSchema, 3)).toBe(3);
-    expect(resolvePersistedFilterValue(8, numberSchema, 3)).toBe(8);
+    expect(resolvePersistedFilterValue({ schema: numberSchema, defaultValue: 3 })).toBe(3);
+    expect(resolvePersistedFilterValue({ raw: 'bad', schema: numberSchema, defaultValue: 3 })).toBe(
+      3
+    );
+    expect(resolvePersistedFilterValue({ raw: 8, schema: numberSchema, defaultValue: 3 })).toBe(8);
   });
 });

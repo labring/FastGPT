@@ -67,8 +67,8 @@ const chainNode = (nodeId: string, name: string) => ({
 const edge = (source: string, target: string) => ({
   source,
   target,
-  sourceHandle: getHandleId(source, 'source', 'right'),
-  targetHandle: getHandleId(target, 'target', 'left')
+  sourceHandle: getHandleId({ nodeId: source, type: 'source', key: 'right' }),
+  targetHandle: getHandleId({ nodeId: target, type: 'target', key: 'left' })
 });
 
 /** start -> A -> B，外加一个不连线的 C：用来验证「无关节点写入」不带动任何人。 */
@@ -98,8 +98,8 @@ const createStoreWorkflow = () => ({
     {
       source: 'start',
       target: 'A',
-      sourceHandle: getHandleId('start', 'source', 'right'),
-      targetHandle: getHandleId('A', 'target', 'left')
+      sourceHandle: getHandleId({ nodeId: 'start', type: 'source', key: 'right' }),
+      targetHandle: getHandleId({ nodeId: 'A', type: 'target', key: 'left' })
     },
     edge('A', 'B'),
     edge('B', 'answer')

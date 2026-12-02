@@ -51,11 +51,11 @@ const SandboxPvcResizeTestBar = ({
     setTestState({ context: probeContext, status: 'testing' });
 
     try {
-      const res = await POST<TestSandboxPvcResizeResponse>(
-        '/admin/system/config/testSandboxPvcResize',
-        {},
-        { timeout: 180_000 }
-      );
+      const res = await POST<TestSandboxPvcResizeResponse>({
+        url: '/admin/system/config/testSandboxPvcResize',
+        data: {},
+        config: { timeout: 180_000 }
+      });
       if (requestIdRef.current !== requestId) return;
       setTestState({ context: probeContext, status: 'complete', result: res });
     } catch (err: unknown) {

@@ -68,13 +68,13 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
   ]);
 
   const previewTexts = list.flatMap(({ q, a }) => (a ? [q, a] : [q]));
-  const previewTextsWithUrls = await replaceS3KeysToPreviewUrls(
-    previewTexts,
-    { ttlMs: 60 * 60 * 1000 },
-    {
+  const previewTextsWithUrls = await replaceS3KeysToPreviewUrls({
+    documentQuoteTexts: previewTexts,
+    expiry: { ttlMs: 60 * 60 * 1000 },
+    options: {
       filter: createDatasetFileS3KeyFilter(collection.datasetId)
     }
-  );
+  });
   let previewTextIndex = 0;
   list.forEach((item) => {
     item.q = previewTextsWithUrls[previewTextIndex++] ?? item.q;
@@ -104,16 +104,16 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
         isS3ObjectKey(id, 'dataset') &&
         isAuthorizedDatasetFileS3Key({ key: id, datasetId: collection.datasetId })
     );
-    await batchRun(
-      s3ImageIds,
-      async (id) => {
+    await batchRun({
+      arr: s3ImageIds,
+      fn: async (id) => {
         const metadata = await getS3DatasetSource().getFileMetadata(id);
         if (metadata?.contentLength) {
           imageSizeMap.set(id, metadata.contentLength);
         }
       },
-      5
-    );
+      batchSize: 5
+    });
   }
 
   const formatList = await Promise.all(

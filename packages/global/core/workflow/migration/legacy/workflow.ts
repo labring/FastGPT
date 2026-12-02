@@ -91,8 +91,8 @@ const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): Canonica
             branchIds.add(branchId);
             // 分支 ID 改变后，旧 edge 的 sourceHandle 也必须在下面同步替换。
             branchHandleMap.set(
-              getHandleId(node.nodeId, 'source', getElseIFLabel(index)),
-              getHandleId(node.nodeId, 'source', branchId)
+              getHandleId({ nodeId: node.nodeId, type: 'source', key: getElseIFLabel(index) }),
+              getHandleId({ nodeId: node.nodeId, type: 'source', key: branchId })
             );
             return { ...item, branchId };
           })
@@ -182,7 +182,11 @@ const migrateLegacyCanvasStructure = (workflow: CanonicalWorkflowData): Canonica
       .filter((edge) => edge.source === node.nodeId)
       .forEach((edge) => {
         // catch 边复用原目标，仅把 sourceHandle 切换到统一的 source_catch/right。
-        const sourceHandle = getHandleId(edge.source, 'source_catch', 'right');
+        const sourceHandle = getHandleId({
+          nodeId: edge.source,
+          type: 'source_catch',
+          key: 'right'
+        });
         const key = `${edge.source}|${sourceHandle}|${edge.target}|${edge.targetHandle}`;
         if (edgeKeys.has(key)) return;
         edgeKeys.add(key);

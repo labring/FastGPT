@@ -18,11 +18,15 @@ type UpdateCurrentVersionParams = {
  * This function intentionally does not update SKILL.md/package content. Content
  * changes must go through version/deploy flows so the current version pointer stays valid.
  */
-export async function updateSkill(
-  skillId: string,
-  data: UpdateSkillData,
-  session?: ClientSession
-): Promise<void> {
+export async function updateSkill({
+  skillId,
+  data,
+  session
+}: {
+  skillId: string;
+  data: UpdateSkillData;
+  session?: ClientSession;
+}): Promise<void> {
   const updateData = {
     ...data,
     updateTime: new Date()

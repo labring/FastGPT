@@ -137,8 +137,8 @@ export const dispatchUserSelect = async (props: Props): Promise<UserSelectRespon
   if (userSelectedVal === undefined) {
     return {
       [DispatchNodeResponseKeyEnum.skipHandleId]: isReferenceMode
-        ? [getHandleId(nodeId, 'source', USER_SELECT_REFERENCE_HANDLE_KEY)]
-        : manualOptions.map((item) => getHandleId(nodeId, 'source', item.key))
+        ? [getHandleId({ nodeId, type: 'source', key: USER_SELECT_REFERENCE_HANDLE_KEY })]
+        : manualOptions.map((item) => getHandleId({ nodeId, type: 'source', key: item.key }))
     };
   }
 
@@ -151,7 +151,7 @@ export const dispatchUserSelect = async (props: Props): Promise<UserSelectRespon
       ? []
       : manualOptions
           .filter((item) => item.value !== userSelectedVal)
-          .map((item: any) => getHandleId(nodeId, 'source', item.key)),
+          .map((item: any) => getHandleId({ nodeId, type: 'source', key: item.key })),
     [DispatchNodeResponseKeyEnum.nodeResponse]: {
       userSelectResult: userSelectedVal
     },

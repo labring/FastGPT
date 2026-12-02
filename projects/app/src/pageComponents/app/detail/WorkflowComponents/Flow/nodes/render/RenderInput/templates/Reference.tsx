@@ -241,7 +241,11 @@ const Reference = ({ item, nodeId }: RenderInputProps) => {
         {isDynamicOptionsInput && (
           <MySourceHandle
             nodeId={nodeId}
-            handleId={getHandleId(nodeId, 'source', USER_SELECT_REFERENCE_HANDLE_KEY)}
+            handleId={getHandleId({
+              nodeId,
+              type: 'source',
+              key: USER_SELECT_REFERENCE_HANDLE_KEY
+            })}
             position={Position.Right}
             translate={[34, 0]}
             nodeAnchored

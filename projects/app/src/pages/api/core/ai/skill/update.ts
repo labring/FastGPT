@@ -94,7 +94,7 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
   if (avatar !== undefined) updateData.avatar = avatar;
 
   await mongoSessionRun(async (session) => {
-    await updateSkill(skillId, updateData, session);
+    await updateSkill({ skillId, data: updateData, session });
     await getS3AvatarSource().refreshAvatar(avatar, skill.avatar, session);
   });
 

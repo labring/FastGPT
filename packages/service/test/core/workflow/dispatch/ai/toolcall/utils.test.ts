@@ -171,9 +171,13 @@ describe('workflow tool runner utils', () => {
         }
       ] as any[];
 
-      initAgentLoopCoreWorkflowToolNodes(nodes, ['entry'], {
-        query: 'new query',
-        limit: 0
+      initAgentLoopCoreWorkflowToolNodes({
+        nodes,
+        entryNodeIds: ['entry'],
+        startParams: {
+          query: 'new query',
+          limit: 0
+        }
       });
 
       expect(nodes[0]).toMatchObject({
@@ -208,7 +212,7 @@ describe('workflow tool runner utils', () => {
         }
       ] as any[];
 
-      initAgentLoopCoreWorkflowToolNodes(nodes, ['entry']);
+      initAgentLoopCoreWorkflowToolNodes({ nodes, entryNodeIds: ['entry'] });
 
       expect(nodes[0].isEntry).toBe(true);
       expect(nodes[0].inputs).toBe(inputs);

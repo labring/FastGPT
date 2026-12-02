@@ -859,9 +859,13 @@ describe('s3 access link', () => {
     });
     const completionAttemptId = await markS3MultipartUploadCompleting(token);
     expect(completionAttemptId).toEqual(expect.any(String));
-    expect(await markS3MultipartUploadCompleted(token, completionAttemptId!, completedAt)).toBe(
-      true
-    );
+    expect(
+      await markS3MultipartUploadCompleted({
+        token,
+        completionAttemptId: completionAttemptId!,
+        completedAt
+      })
+    ).toBe(true);
     expect(await markS3MultipartUploadAborted(token)).toBe(false);
 
     const session = await s3UploadSessionStore.findByTokenHash(hashS3UploadToken(token));
@@ -954,7 +958,9 @@ describe('s3 access link', () => {
 
     expect(await markS3MultipartUploadAborted(token)).toBe(true);
     expect(await markS3MultipartUploadAborted(token)).toBe(false);
-    expect(await markS3MultipartUploadCompleted(token, 'stale-attempt')).toBe(false);
+    expect(
+      await markS3MultipartUploadCompleted({ token, completionAttemptId: 'stale-attempt' })
+    ).toBe(false);
 
     const session = await s3UploadSessionStore.findByTokenHash(hashS3UploadToken(token));
     expect(session?.multipart?.status).toBe('aborted');

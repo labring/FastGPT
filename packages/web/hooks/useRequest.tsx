@@ -13,11 +13,11 @@ export const useRequest = <TData, TParams extends any[]>(
   options: UseRequestFunProps<TData, TParams>[1] & {
     errorToast?: string;
     successToast?: string;
-  } = {},
-  plugin?: UseRequestFunProps<TData, TParams>[2]
+    plugin?: UseRequestFunProps<TData, TParams>[2];
+  } = {}
 ) => {
   const { t, i18n } = useTranslation();
-  const { errorToast = 'Error', successToast, ...rest } = options || {};
+  const { errorToast = 'Error', successToast, plugin, ...rest } = options || {};
   const { toast } = useToast();
 
   const res = ahooksUseRequest<TData, TParams>(
@@ -30,7 +30,10 @@ export const useRequest = <TData, TParams extends any[]>(
         if (err instanceof ToastHandledError) return;
         if (errorToast !== '') {
           const errText = t(
-            getErrText(err, errorToast || '', i18n?.language as localeType | undefined) as any
+            getErrText(err, {
+              def: errorToast || '',
+              lang: i18n?.language as localeType | undefined
+            }) as any
           );
           if (errText) {
             toast({
