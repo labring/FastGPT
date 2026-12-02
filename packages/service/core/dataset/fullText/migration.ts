@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { LoadState } from '@zilliz/milvus2-sdk-node';
+import { LoadState, type MilvusClient } from '@zilliz/milvus2-sdk-node';
 import type { DatasetDataSchemaType } from '@fastgpt/global/core/dataset/type';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { retryFn } from '@fastgpt/global/common/system/utils';
@@ -19,14 +19,9 @@ import {
 } from '../../../common/vectorDB/milvus/fullTextConfig';
 import {
   assertFullTextCapability,
-  assertMilvusVersion,
-  type MilvusFullTextCapabilityClient,
-  type MilvusVersionClient
+  assertMilvusVersion
 } from '../../../common/vectorDB/milvus/fullText';
-import {
-  resolveMutationErrIndex,
-  type MilvusMutationStatusResult
-} from '../../../common/vectorDB/milvus/utils';
+import { resolveMutationErrIndex } from '../../../common/vectorDB/milvus/utils';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import type { FullTextMigrationStatus } from '@fastgpt/dal/db/repos/fullTextMigrationLog/repo.type';
@@ -43,32 +38,21 @@ type MigrationTargetRow = {
   createTime: number;
 };
 
-export type FullTextMigrationClient = MilvusVersionClient &
-  MilvusFullTextCapabilityClient & {
-    hasCollection: (data: {
-      collection_name: string;
-    }) => Promise<{ value: { valueOf(): boolean } }>;
-    getLoadState: (data: { collection_name: string }) => Promise<{ state: LoadState | string }>;
-    loadCollectionSync: (data: { collection_name: string }) => Promise<unknown>;
-    releaseCollection: (data: { collection_name: string }) => Promise<unknown>;
-    dropCollection: (data: { collection_name: string }) => Promise<unknown>;
-    flush: (data: { collection_names: string[] }) => Promise<unknown>;
-    query: (data: {
-      collection_name: string;
-      output_fields?: string[];
-      filter?: string;
-    }) => Promise<{ data?: Record<string, unknown>[] }>;
-    queryIterator: (data: {
-      collection_name: string;
-      output_fields?: string[];
-      filter?: string;
-      batchSize: number;
-    }) => Promise<AsyncIterable<Record<string, unknown>[]>>;
-    upsert: (data: {
-      collection_name: string;
-      data: MigrationTargetRow[];
-    }) => Promise<MilvusMutationStatusResult>;
-  };
+export type FullTextMigrationClient = Pick<
+  MilvusClient,
+  | 'getVersion'
+  | 'describeCollection'
+  | 'describeIndex'
+  | 'hasCollection'
+  | 'getLoadState'
+  | 'loadCollectionSync'
+  | 'releaseCollection'
+  | 'dropCollection'
+  | 'flush'
+  | 'query'
+  | 'queryIterator'
+  | 'upsert'
+>;
 
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 
@@ -323,10 +307,9 @@ export const runFullTextMigration = async (
 
   // 3. 旧表探测/加载(全部封装在迁移脚本内,init 不碰 modeldata):
   //    存在且有数据 → 纯拷贝迁移;缺失/为空(Milvus 数据已不在)→ 报错引导走 rebuildEmbedding
-  const hasOldTableRes = await client.hasCollection({
+  const { value: hasOldTable } = await client.hasCollection({
     collection_name: DatasetVectorTableName
   });
-  const hasOldTable = hasOldTableRes.value.valueOf();
   if (hasOldTable) {
     await ensureCollectionLoaded(client, DatasetVectorTableName);
   }

@@ -1,4 +1,17 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import {
+  DataType,
+  ErrorCode,
+  FunctionType,
+  LoadState,
+  type BoolResponse,
+  type DescribeCollectionResponse,
+  type DescribeIndexResponse,
+  type FieldSchema,
+  type MutationResult,
+  type QueryResults,
+  type ResStatus
+} from '@zilliz/milvus2-sdk-node';
 
 // 被测对象: runFullTextMigration(migration.ts)  等级: 3-High
 // provider 由 MIGRATION_VECTOR_TYPE 控制(getVectorType mock 读取),默认 milvus。
@@ -7,18 +20,18 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 // 通过 FullTextMigrationService 注入 fake 仓储覆盖全部控制流,并附带真实 MongoDB 并发冲突回归。
 
 const mockClient = {
-  query: vi.fn(),
-  queryIterator: vi.fn(),
-  upsert: vi.fn(),
-  dropCollection: vi.fn(),
-  releaseCollection: vi.fn(),
-  loadCollectionSync: vi.fn(),
-  describeCollection: vi.fn(),
-  describeIndex: vi.fn(),
-  hasCollection: vi.fn(),
-  getLoadState: vi.fn(),
-  flush: vi.fn(),
-  getVersion: vi.fn()
+  query: vi.fn<FullTextMigrationClient['query']>(),
+  queryIterator: vi.fn<FullTextMigrationClient['queryIterator']>(),
+  upsert: vi.fn<FullTextMigrationClient['upsert']>(),
+  dropCollection: vi.fn<FullTextMigrationClient['dropCollection']>(),
+  releaseCollection: vi.fn<FullTextMigrationClient['releaseCollection']>(),
+  loadCollectionSync: vi.fn<FullTextMigrationClient['loadCollectionSync']>(),
+  describeCollection: vi.fn<FullTextMigrationClient['describeCollection']>(),
+  describeIndex: vi.fn<FullTextMigrationClient['describeIndex']>(),
+  hasCollection: vi.fn<FullTextMigrationClient['hasCollection']>(),
+  getLoadState: vi.fn<FullTextMigrationClient['getLoadState']>(),
+  flush: vi.fn<FullTextMigrationClient['flush']>(),
+  getVersion: vi.fn<FullTextMigrationClient['getVersion']>()
 } satisfies FullTextMigrationClient;
 
 const mockFind = vi.hoisted(() => vi.fn());
@@ -94,24 +107,145 @@ const setVectorType = (t: 'milvus' | 'pg') => {
   process.env.MIGRATION_VECTOR_TYPE = t;
 };
 
-// 源读:query 负责 count(*) 与自愈 id in [...] 回读,queryIterator 负责全量遍历
-const mockSourceQuery = (rows: any[], count?: number) => {
-  mockClient.query.mockImplementation(({ output_fields }: { output_fields: string[] }) => {
-    if (output_fields.includes('count(*)')) {
-      return Promise.resolve({ data: [{ 'count(*)': count ?? rows.length }] });
+const makeResStatus = (overrides: Partial<ResStatus> = {}): ResStatus => ({
+  extra_info: {},
+  error_code: ErrorCode.SUCCESS,
+  reason: '',
+  retriable: false,
+  detail: '',
+  ...overrides
+});
+
+const makeBoolResponse = (value: boolean): BoolResponse => ({
+  status: makeResStatus(),
+  value
+});
+
+const makeQueryResults = (data: Record<string, unknown>[]): QueryResults => ({
+  status: makeResStatus(),
+  data
+});
+
+const makeMutationResult = (overrides: Partial<MutationResult> = {}): MutationResult => ({
+  status: makeResStatus(),
+  succ_index: [],
+  err_index: [],
+  acknowledged: true,
+  insert_cnt: '0',
+  delete_cnt: '0',
+  upsert_cnt: '0',
+  timestamp: '0',
+  IDs: { int_id: { data: [] } },
+  ...overrides
+});
+
+const makeFieldSchema = (
+  overrides: Partial<FieldSchema> & Pick<FieldSchema, 'name' | 'data_type' | 'dataType'>
+): FieldSchema => ({
+  type_params: [],
+  index_params: [],
+  fieldID: '0',
+  is_primary_key: false,
+  description: '',
+  autoID: false,
+  state: 'FieldCreated',
+  is_function_output: false,
+  ...overrides
+});
+
+const makeDescribeCollectionResponse = (): DescribeCollectionResponse => ({
+  status: makeResStatus(),
+  schema: {
+    name: 'modeldata_v2',
+    description: '',
+    enable_dynamic_field: false,
+    autoID: false,
+    fields: [
+      makeFieldSchema({
+        name: 'id',
+        data_type: 'Int64',
+        dataType: DataType.Int64,
+        is_primary_key: true
+      }),
+      makeFieldSchema({
+        name: 'text',
+        data_type: 'VarChar',
+        dataType: DataType.VarChar,
+        type_params: [{ key: 'analyzer_params', value: '{}' }]
+      }),
+      makeFieldSchema({
+        name: 'sparse',
+        data_type: 'SparseFloatVector',
+        dataType: DataType.SparseFloatVector,
+        is_function_output: true
+      })
+    ],
+    functions: [
+      {
+        name: 'text_bm25_emb',
+        type: FunctionType.BM25,
+        input_field_names: ['text'],
+        output_field_names: ['sparse'],
+        params: {}
+      }
+    ],
+    struct_array_fields: []
+  },
+  collectionID: '1',
+  collection_name: 'modeldata_v2',
+  consistency_level: 'Bounded',
+  aliases: [],
+  virtual_channel_names: [],
+  physical_channel_names: [],
+  start_positions: [],
+  properties: [],
+  created_timestamp: '0',
+  created_utc_timestamp: '0',
+  shards_num: 1,
+  db_name: 'default',
+  functions: [],
+  update_timestamp_str: '0',
+  update_timestamp: 0,
+  anns_fields: {},
+  scalar_fields: {},
+  function_fields: {}
+});
+
+const makeDescribeIndexResponse = (): DescribeIndexResponse => ({
+  status: makeResStatus(),
+  index_descriptions: [
+    {
+      index_name: 'sparse_BM25',
+      indexID: 1,
+      field_name: 'sparse',
+      params: [{ key: 'metric_type', value: 'BM25' }],
+      indexed_rows: '0',
+      total_rows: '0',
+      state: 'Finished',
+      index_state_fail_reason: '',
+      pending_index_rows: '0'
     }
-    return Promise.resolve({ data: rows });
+  ]
+});
+
+// 源读:query 负责 count(*) 与自愈 id in [...] 回读,queryIterator 负责全量遍历
+const mockSourceQuery = (rows: Record<string, unknown>[], count?: number) => {
+  mockClient.query.mockImplementation(({ output_fields }) => {
+    if (output_fields?.includes('count(*)')) {
+      return Promise.resolve(makeQueryResults([{ 'count(*)': count ?? rows.length }]));
+    }
+    return Promise.resolve(makeQueryResults(rows));
   });
 };
 
 // queryIterator 返回 SDK 异步迭代器(按主键递增分页);mockIter 构造按批 yield 的 async iterable
-const mockIter = (...batches: any[][]) => ({
+const mockIter = (...batches: Record<string, unknown>[][]) => ({
   [Symbol.asyncIterator]: async function* () {
     for (const b of batches) yield b;
   }
 });
 
-const mockSourceIterator = (...batches: any[][]) => {
+const mockSourceIterator = (...batches: Record<string, unknown>[][]) => {
   mockClient.queryIterator.mockResolvedValue(mockIter(...batches));
 };
 
@@ -119,33 +253,21 @@ beforeEach(() => {
   setVectorType('milvus');
   mockClient.query.mockReset();
   mockClient.queryIterator.mockReset();
-  mockClient.upsert.mockReset().mockResolvedValue({ status: { error_code: 'Success' } });
-  mockClient.dropCollection.mockReset().mockResolvedValue({});
-  mockClient.releaseCollection.mockReset().mockResolvedValue({});
-  mockClient.loadCollectionSync.mockReset();
-  mockClient.describeCollection.mockReset().mockResolvedValue({
-    schema: {
-      fields: [
-        { name: 'id' },
-        { name: 'text', type_params: [{ key: 'analyzer_params', value: '{}' }] },
-        { name: 'sparse' }
-      ],
-      functions: [
-        {
-          name: 'text_bm25_emb',
-          type: 'BM25',
-          input_field_names: ['text'],
-          output_field_names: ['sparse']
-        }
-      ]
-    }
+  mockClient.upsert.mockReset().mockResolvedValue(makeMutationResult());
+  mockClient.dropCollection.mockReset().mockResolvedValue(makeResStatus());
+  mockClient.releaseCollection.mockReset().mockResolvedValue(makeResStatus());
+  mockClient.loadCollectionSync.mockReset().mockResolvedValue(makeResStatus());
+  mockClient.describeCollection.mockReset().mockResolvedValue(makeDescribeCollectionResponse());
+  mockClient.describeIndex.mockReset().mockResolvedValue(makeDescribeIndexResponse());
+  mockClient.hasCollection.mockReset().mockResolvedValue(makeBoolResponse(true));
+  mockClient.getLoadState.mockReset().mockResolvedValue({
+    status: makeResStatus(),
+    state: LoadState.LoadStateLoaded
   });
-  mockClient.describeIndex.mockReset().mockResolvedValue({
-    index_descriptions: [{ field_name: 'sparse', params: [{ key: 'metric_type', value: 'BM25' }] }]
+  mockClient.flush.mockReset().mockResolvedValue({
+    status: makeResStatus(),
+    coll_segIDs: {}
   });
-  mockClient.hasCollection.mockReset().mockResolvedValue({ value: true });
-  mockClient.getLoadState.mockReset().mockResolvedValue({ state: 'LoadStateLoaded' });
-  mockClient.flush.mockReset().mockResolvedValue({});
   mockClient.getVersion.mockReset().mockResolvedValue({ version: 'v2.5.16' });
   mockFind.mockReset().mockResolvedValue([]);
   mockDataTextDeleteMany.mockReset().mockResolvedValue({ deletedCount: 0 });
@@ -198,7 +320,7 @@ describe('runFullTextMigration', () => {
 
   // ==================== 旧表缺失/为空 → 引导 rebuildEmbedding ====================
   it('TC-15.20 rejects when old modeldata is missing (Milvus data gone) and hints rebuildEmbedding', async () => {
-    mockClient.hasCollection.mockResolvedValue({ value: false });
+    mockClient.hasCollection.mockResolvedValue(makeBoolResponse(false));
     await expect(
       runFullTextMigration({ batchSize: 500, client: mockClient, migrationService })
     ).rejects.toThrow(/rebuildEmbedding/);
@@ -207,7 +329,7 @@ describe('runFullTextMigration', () => {
   });
 
   it('TC-15.21 rejects when old modeldata is empty and hints rebuildEmbedding', async () => {
-    mockClient.hasCollection.mockResolvedValue({ value: true });
+    mockClient.hasCollection.mockResolvedValue(makeBoolResponse(true));
     mockSourceQuery([], 0);
     await expect(
       runFullTextMigration({ batchSize: 500, client: mockClient, migrationService })
@@ -301,9 +423,9 @@ describe('runFullTextMigration', () => {
       client: mockClient,
       migrationService
     });
-    const upsertData = mockClient.upsert.mock.calls[0][0].data[0];
-    expect(upsertData.id).toBe(1);
-    expect(upsertData.text).toBe('');
+    const upsertData = mockClient.upsert.mock.calls[0]?.[0]?.data?.[0];
+    expect(upsertData?.id).toBe(1);
+    expect(upsertData?.text).toBe('');
     expect(res.processedCount).toBe(1);
     expect(res.status).toBe('done');
   });
@@ -317,9 +439,12 @@ describe('runFullTextMigration', () => {
       client: mockClient,
       migrationService
     });
-    const upsertData = mockClient.upsert.mock.calls[0][0].data[0];
-    expect(Buffer.byteLength(upsertData.text, 'utf8')).toBeLessThanOrEqual(65535);
-    expect(upsertData.text).toBe('中'.repeat(21845)); // 21845*3 = 65535,完整中文字符
+    const upsertData = mockClient.upsert.mock.calls[0]?.[0]?.data?.[0];
+    expect(typeof upsertData?.text).toBe('string');
+    if (typeof upsertData?.text === 'string') {
+      expect(Buffer.byteLength(upsertData.text, 'utf8')).toBeLessThanOrEqual(65535);
+      expect(upsertData.text).toBe('中'.repeat(21845)); // 21845*3 = 65535,完整中文字符
+    }
     expect(res.processedCount).toBe(1);
   });
 
@@ -397,12 +522,12 @@ describe('runFullTextMigration', () => {
   it('TC-15.17 fails when actual target count is below processed', async () => {
     // 完成条件实际校验目标表数量:modeldata 源 1 行但 modeldata_v2 实际 0 行 → failed(不能只信 processed)
     let countCalls = 0;
-    mockClient.query.mockImplementation(({ output_fields }: { output_fields: string[] }) => {
-      if (output_fields.includes('count(*)')) {
+    mockClient.query.mockImplementation(({ output_fields }) => {
+      if (output_fields?.includes('count(*)')) {
         countCalls++;
-        return Promise.resolve({ data: [{ 'count(*)': countCalls === 1 ? 1 : 0 }] });
+        return Promise.resolve(makeQueryResults([{ 'count(*)': countCalls === 1 ? 1 : 0 }]));
       }
-      return Promise.resolve({ data: [] });
+      return Promise.resolve(makeQueryResults([]));
     });
     mockSourceIterator([makeSourceRow('1')]);
     mockFind.mockResolvedValue([makeDataDoc([{ dataId: '1', text: 'hello' }])]);
@@ -438,7 +563,7 @@ describe('runFullTextMigration', () => {
     // 主循环 upsert 失败一次(落失败表),自愈重试成功
     mockClient.upsert
       .mockRejectedValueOnce(new Error('temporary milvus failure'))
-      .mockResolvedValue({ status: { error_code: 'Success' } });
+      .mockResolvedValue(makeMutationResult());
     mockFailedListByMigrationId.mockResolvedValue([
       {
         _id: createEntityId(),
@@ -578,7 +703,11 @@ describe('runFullTextMigration', () => {
     mockSourceIterator([makeSourceRow('1')]);
     mockFind.mockResolvedValue([makeDataDoc([{ dataId: '1', text: 'hello' }])]);
     // 服务端错误不 reject:upsert resolve 但 status.error_code != Success → 整批失败落失败表
-    mockClient.upsert.mockResolvedValue({ status: { error_code: 'Fail', reason: 'OOM' } });
+    mockClient.upsert.mockResolvedValue(
+      makeMutationResult({
+        status: makeResStatus({ error_code: ErrorCode.UnexpectedError, reason: 'OOM' })
+      })
+    );
     const res = await runFullTextMigration({
       batchSize: 500,
       client: mockClient,
@@ -601,8 +730,8 @@ describe('runFullTextMigration', () => {
     ]);
     // 主循环:行 2 部分失败(err_index=[1])→ 计 failed 并落失败表;自愈重试成功
     mockClient.upsert
-      .mockResolvedValueOnce({ status: { error_code: 'Success' }, succ_index: [0], err_index: [1] })
-      .mockResolvedValue({ status: { error_code: 'Success' } });
+      .mockResolvedValueOnce(makeMutationResult({ succ_index: [0], err_index: [1] }))
+      .mockResolvedValue(makeMutationResult());
     mockFailedListByMigrationId.mockResolvedValue([
       { _id: createEntityId(), migrationId: 'm1', dataId: '2', error: 'batch fail' }
     ]);
