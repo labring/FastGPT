@@ -114,7 +114,7 @@ export class MongoModerationRecordRepository
     data: CreateModerationRecordWriteInput;
     tx?: DbSession;
   }): Promise<ModerationRecordDomainDTO> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
     const parsed = CreateModerationRecordWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const createTime = parsed.createTime ?? new Date();
@@ -126,7 +126,7 @@ export class MongoModerationRecordRepository
         _id: this.oid(id),
         createTime
       },
-      tx
+      txOpts
     });
   }
 
@@ -143,7 +143,7 @@ export class MongoModerationRecordRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<{ total: number; list: ModerationRecordDomainDTO[] }> {
-    this.readOpts({ tx, useReadReplica });
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const match = buildMatchFilter(filter);
 
     return this.findOffsetPage({
@@ -155,8 +155,7 @@ export class MongoModerationRecordRepository
       limit,
       defaultLimit: DEFAULT_MODERATION_RECORD_PAGE_LIMIT,
       maxLimit: MAX_MODERATION_RECORD_PAGE_LIMIT,
-      tx,
-      useReadReplica
+      readOpts
     });
   }
 }

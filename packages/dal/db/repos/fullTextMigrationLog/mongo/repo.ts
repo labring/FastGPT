@@ -100,7 +100,7 @@ export class MongoFullTextMigrationLogRepository
     data: CreateFullTextMigrationLogWriteInput;
     tx?: DbSession;
   }): Promise<FullTextMigrationLogDomainDTO> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
     const parsed = CreateFullTextMigrationLogWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const now = new Date();
@@ -123,7 +123,7 @@ export class MongoFullTextMigrationLogRepository
         updatedAt,
         createdAt
       },
-      tx
+      txOpts
     });
   }
 

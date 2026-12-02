@@ -235,7 +235,7 @@ export class MongoTimerLockRepository
       before,
       limit,
       defaultLimit: DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT,
-      tx
+      txOpts: this.txOpts(tx)
     });
   }
 }

@@ -342,13 +342,11 @@ export const createOceanBaseTestHarness = async ({
   uri,
   tables,
   ddls = [],
-  logDdls = [],
   logMode = 'shared'
 }: {
   uri: string;
   tables: readonly string[];
   ddls?: readonly string[];
-  logDdls?: readonly string[];
   logMode?: DbLogMode;
 }): Promise<OceanBaseTestHarness> => {
   await closeDbRuntime();
@@ -386,9 +384,6 @@ export const createOceanBaseTestHarness = async ({
 
     for (const ddl of ddls) {
       await sql.raw(ddl).execute(mainDb);
-    }
-    for (const ddl of logDdls) {
-      await sql.raw(ddl).execute(logDb);
     }
 
     const clearTables = async (targetDb: Kysely<any>) => {

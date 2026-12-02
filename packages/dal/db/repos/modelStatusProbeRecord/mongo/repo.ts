@@ -61,7 +61,7 @@ export class MongoModelStatusProbeRecordRepository
     data: CreateModelStatusProbeRecordWriteInput;
     tx?: DbSession;
   }): Promise<ModelStatusProbeRecordDomainDTO> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
     const parsed = CreateModelStatusProbeRecordWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const startedAt = parsed.startedAt ?? new Date();
@@ -73,7 +73,7 @@ export class MongoModelStatusProbeRecordRepository
         _id: this.oid(id),
         startedAt
       },
-      tx
+      txOpts
     });
   }
 

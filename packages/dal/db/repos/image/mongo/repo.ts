@@ -92,7 +92,7 @@ export class MongoImageRepository
     data: CreateImageWriteInput;
     tx?: DbSession;
   }): Promise<ImageDomainDTO> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
     const parsed = CreateImageWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const createTime = parsed.createTime ?? new Date();
@@ -108,7 +108,7 @@ export class MongoImageRepository
         ...(sanitizedMetadata !== undefined ? { metadata: sanitizedMetadata } : {})
       },
       transformRaw: (raw) => normalizeMongoBinaryField(raw, 'binary'),
-      tx
+      txOpts
     });
   }
 

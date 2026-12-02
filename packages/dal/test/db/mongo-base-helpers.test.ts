@@ -12,20 +12,18 @@ import {
 } from '@fastgpt/dal/db/errors';
 import {
   applyKeysetCursor,
-  extractMongoBulkInsertedCount,
   isPureMongoDuplicateKeyBulkError,
-  isPureMongoDuplicateKeyBulkErrorOnFields,
   MAX_MONGO_INSERT_CHUNK_SIZE,
   MongoRepositoryBase,
   type MongoUpsertUniqueKey
 } from '@fastgpt/dal/db/mongo/base';
+import { isPureMongoDuplicateKeyBulkErrorOnFields } from '../../db/mongo/errors';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
 import {
   dedupeNonEmptyStrings,
   PersistedDateSchema,
-  resolveEntityIdScope,
-  validUniqueEntityIds
+  resolveEntityIdScope
 } from '@fastgpt/dal/db/parse';
 import { DbRuntime } from '@fastgpt/dal/db/runtime';
 import {
@@ -144,7 +142,7 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
     });
   }
 
-  public insertManyChunkedCount({
+  public async insertManyChunkedCount({
     items,
     chunkSize,
     tx
@@ -159,6 +157,7 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
     chunkSize?: number;
     tx?: DbSession;
   }) {
+    const txOpts = this.txOpts(tx);
     const docs = items.map((item) => ({
       _id: this.oid(item._id ?? createEntityId()),
       teamId: this.oid(item.teamId),
@@ -170,11 +169,11 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
     return this.insertChunkedCount({
       docs,
       ...(chunkSize !== undefined ? { chunkSize } : {}),
-      tx
+      txOpts
     });
   }
 
-  public bulkUpsertByTeamAndCode({
+  public async bulkUpsertByTeamAndCode({
     items,
     maxNonTxAttempts,
     tx
@@ -188,6 +187,7 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
     maxNonTxAttempts?: number;
     tx?: DbSession;
   }) {
+    const txOpts = this.txOpts(tx);
     return this.bulkUpsertChunked({
       uniqueKeyFields: ['teamId', 'code'],
       operations: items.map((item) => ({
@@ -203,7 +203,7 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
         }
       })),
       ...(maxNonTxAttempts !== undefined ? { maxNonTxAttempts } : {}),
-      tx
+      txOpts
     });
   }
 
@@ -1498,13 +1498,6 @@ describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain
       isPureMongoDuplicateKeyBulkError({
         code: 11000,
         writeErrors: [{ code: 11000 }],
-        mongoose: { validationErrors: [new Error('schema validation failed')] }
-      })
-    ).toBe(false);
-    expect(
-      isPureMongoDuplicateKeyBulkError({
-        code: 11000,
-        writeErrors: [{ code: 11000 }],
         results: [
           { _id: 'ok-doc' },
           Object.assign(new Error('Validation failed'), { name: 'ValidationError' })
@@ -1644,26 +1637,13 @@ describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain
         indexNames: ['migrationId_1_dataId_1']
       })
     ).toBe(false);
-    expect(
-      extractMongoBulkInsertedCount({
-        error: { result: { writeErrors: [{ code: 11000 }, { code: 11000 }] } },
-        attemptedCount: 5
-      })
-    ).toBe(3);
-    expect(
-      extractMongoBulkInsertedCount({
-        error: { result: { insertedCount: 4 } },
-        attemptedCount: 5
-      })
-    ).toBe(4);
   });
 
-  it('provides dialect-agnostic dedupeNonEmptyStrings, validUniqueEntityIds, resolveEntityIdScope and detects aggregate pipeline $sort', () => {
+  it('provides dialect-agnostic dedupeNonEmptyStrings, resolveEntityIdScope and detects aggregate pipeline $sort', () => {
     expect(dedupeNonEmptyStrings(['', 'a', 'b', 'a', ''])).toEqual(['a', 'b']);
 
     const idA = createEntityId();
     const idB = createEntityId();
-    expect(validUniqueEntityIds([idA.toUpperCase(), 'bad', idB, idA])).toEqual([idA, idB]);
     expect(resolveEntityIdScope({})).toBeUndefined();
     expect(resolveEntityIdScope({ singleId: 'bad' })).toBeNull();
     expect(resolveEntityIdScope({ multiIds: ['bad'] })).toBeNull();

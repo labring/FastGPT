@@ -106,7 +106,7 @@ export class MongoTTSBufferRepository
     data: CreateTTSBufferWriteInput;
     tx?: DbSession;
   }): Promise<TTSBufferDomainDTO> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
     const parsed = CreateTTSBufferWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const createTime = parsed.createTime ?? new Date();
@@ -120,7 +120,7 @@ export class MongoTTSBufferRepository
         createTime
       },
       transformRaw: (raw) => normalizeMongoBinaryField(raw, 'buffer'),
-      tx
+      txOpts
     });
   }
 
@@ -139,7 +139,7 @@ export class MongoTTSBufferRepository
       limit,
       defaultLimit: DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
       recheckDateOnDelete: false,
-      tx
+      txOpts: this.txOpts(tx)
     });
   }
 }

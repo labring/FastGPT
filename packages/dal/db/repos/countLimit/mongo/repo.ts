@@ -424,7 +424,7 @@ export class MongoCountLimitRepository
     limit?: number;
     tx?: DbSession;
   } = {}): Promise<number> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
     const validBefore = before !== undefined ? PersistedDateSchema.parse(before) : undefined;
     const validTtlMs =
       validBefore === undefined
@@ -444,7 +444,7 @@ export class MongoCountLimitRepository
       before: cutoff,
       limit,
       defaultLimit: DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT,
-      tx
+      txOpts
     });
   }
 }

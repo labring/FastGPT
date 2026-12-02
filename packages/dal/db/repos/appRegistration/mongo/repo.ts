@@ -132,7 +132,7 @@ export class MongoAppRegistrationRepository
     data: CreateAppRegistrationWriteInput;
     tx?: DbSession;
   }): Promise<AppRegistrationDomainDTO> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
     const parsed = CreateAppRegistrationWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const createdAt = parsed.createdAt ?? new Date();
@@ -145,7 +145,7 @@ export class MongoAppRegistrationRepository
         appId: this.oid(parsed.appId),
         createdAt
       },
-      tx
+      txOpts
     });
   }
 

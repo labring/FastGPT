@@ -4,11 +4,10 @@ import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import { DbTransactionConflictError, DbUniqueConflictError } from '../../../errors';
 import {
   buildEqOrInFilter,
-  DEFAULT_MONGO_INSERT_CHUNK_SIZE,
-  extractMongoBulkInsertedCount,
   isPureMongoDuplicateKeyBulkError,
   MongoRepositoryBase
 } from '../../../mongo/base';
+import { getMongoBulkWriteErrors } from '../../../mongo/errors';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -44,6 +43,42 @@ const buildAppSearchFilter = ({
     ? { text: { $regex: replaceRegChars(searchKey), $options: 'i' } }
     : {})
 });
+
+const extractBulkInsertedCount = ({
+  error,
+  attemptedCount
+}: {
+  error: unknown;
+  attemptedCount: number;
+}): number => {
+  if (typeof error !== 'object' || error === null) {
+    return 0;
+  }
+  if (
+    'insertedCount' in error &&
+    typeof error.insertedCount === 'number' &&
+    Number.isInteger(error.insertedCount) &&
+    error.insertedCount >= 0
+  ) {
+    return error.insertedCount;
+  }
+  if (
+    'result' in error &&
+    typeof error.result === 'object' &&
+    error.result !== null &&
+    'insertedCount' in error.result &&
+    typeof error.result.insertedCount === 'number' &&
+    Number.isInteger(error.result.insertedCount) &&
+    error.result.insertedCount >= 0
+  ) {
+    return error.result.insertedCount;
+  }
+  if ('insertedDocs' in error && Array.isArray(error.insertedDocs)) {
+    return error.insertedDocs.length;
+  }
+  const writeErrors = getMongoBulkWriteErrors(error);
+  return writeErrors !== undefined ? Math.max(0, attemptedCount - writeErrors.length) : 0;
+};
 
 /** ChatInputGuide 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoChatInputGuideRepository
@@ -91,7 +126,7 @@ export class MongoChatInputGuideRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<{ list: ChatInputGuideDTO[]; total: number }> {
-    this.readOpts({ tx, useReadReplica });
+    const readOpts = this.readOpts({ tx, useReadReplica });
     const appOid = this.tryOid(appId);
     if (appOid === null) {
       return { list: [], total: 0 };
@@ -105,8 +140,7 @@ export class MongoChatInputGuideRepository
       limit,
       defaultLimit: DEFAULT_CHAT_INPUT_GUIDE_PAGE_LIMIT,
       maxLimit: MAX_CHAT_INPUT_GUIDE_PAGE_LIMIT,
-      tx,
-      useReadReplica
+      readOpts
     });
   }
 
@@ -171,8 +205,7 @@ export class MongoChatInputGuideRepository
     if (this.isInActiveTransaction(txOpts)) {
       // 活跃事务内触发 E11000 会直接中止服务端事务，先按块排查已存在文本，再有序插入未冲突项。
       const existingTexts = new Set<string>();
-      for (let offset = 0; offset < uniqueTexts.length; offset += DEFAULT_MONGO_INSERT_CHUNK_SIZE) {
-        const chunkTexts = uniqueTexts.slice(offset, offset + DEFAULT_MONGO_INSERT_CHUNK_SIZE);
+      for (const chunkTexts of this.chunkBatch(uniqueTexts)) {
         const existingDocs = await this.model
           .find(
             {
@@ -192,14 +225,8 @@ export class MongoChatInputGuideRepository
 
       const textsToInsert = uniqueTexts.filter((text) => !existingTexts.has(text));
       let insertedCount = 0;
-      for (
-        let offset = 0;
-        offset < textsToInsert.length;
-        offset += DEFAULT_MONGO_INSERT_CHUNK_SIZE
-      ) {
-        const chunkDocs = toInsertDocs(
-          textsToInsert.slice(offset, offset + DEFAULT_MONGO_INSERT_CHUNK_SIZE)
-        );
+      for (const chunkTexts of this.chunkBatch(textsToInsert)) {
+        const chunkDocs = toInsertDocs(chunkTexts);
         try {
           const inserted = await this.model.insertMany(chunkDocs, {
             ...txOpts,
@@ -224,10 +251,8 @@ export class MongoChatInputGuideRepository
     }
 
     let insertedCount = 0;
-    for (let offset = 0; offset < uniqueTexts.length; offset += DEFAULT_MONGO_INSERT_CHUNK_SIZE) {
-      const chunkDocs = toInsertDocs(
-        uniqueTexts.slice(offset, offset + DEFAULT_MONGO_INSERT_CHUNK_SIZE)
-      );
+    for (const chunkTexts of this.chunkBatch(uniqueTexts)) {
+      const chunkDocs = toInsertDocs(chunkTexts);
       try {
         const inserted = await this.model.insertMany(chunkDocs, {
           ...txOpts,
@@ -239,7 +264,7 @@ export class MongoChatInputGuideRepository
         if (!isPureMongoDuplicateKeyBulkError(error)) {
           throw error;
         }
-        insertedCount += extractMongoBulkInsertedCount({
+        insertedCount += extractBulkInsertedCount({
           error,
           attemptedCount: chunkDocs.length
         });

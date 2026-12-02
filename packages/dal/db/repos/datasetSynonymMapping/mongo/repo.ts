@@ -109,7 +109,7 @@ export class MongoDatasetSynonymMappingRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<{ total: number; list: DatasetSynonymMappingDomainDTO[] }> {
-    this.readOpts({ tx, useReadReplica, forcePrimary: true });
+    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: true });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
     if (
@@ -137,9 +137,7 @@ export class MongoDatasetSynonymMappingRepository
       limit,
       defaultLimit: DEFAULT_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
       maxLimit: MAX_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
-      tx,
-      useReadReplica,
-      forcePrimary: true
+      readOpts
     });
   }
 
@@ -184,7 +182,7 @@ export class MongoDatasetSynonymMappingRepository
     items: readonly CreateDatasetSynonymMappingWriteInput[];
     tx?: DbSession;
   }): Promise<number> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
 
     const now = new Date();
     const docsToInsert = items.map((item) => {
@@ -211,7 +209,7 @@ export class MongoDatasetSynonymMappingRepository
     return this.insertChunkedCount({
       docs: docsToInsert,
       chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
-      tx
+      txOpts
     });
   }
 

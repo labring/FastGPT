@@ -1,5 +1,9 @@
 import z from 'zod';
-import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  isValidEntityId,
+  normalizeEntityId,
+  toUniqueEntityIds
+} from '@fastgpt/global/common/string/entityId';
 import { DbRecordCorruptedError } from './errors';
 import { getDbLogger } from './runtime';
 import type { DbLogger } from './types';
@@ -92,23 +96,6 @@ export const dedupeNonEmptyStrings = (values: readonly string[]): string[] => {
   return result;
 };
 
-/** 过滤合法 24-hex 实体 ID 并按小写保序去重（供 Mongo / OceanBase 双引擎共享）。 */
-export const validUniqueEntityIds = (ids: readonly string[]): string[] => {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const id of ids) {
-    if (!isValidEntityId(id)) {
-      continue;
-    }
-    const normalized = normalizeEntityId(id);
-    if (!seen.has(normalized)) {
-      seen.add(normalized);
-      result.push(normalized);
-    }
-  }
-  return result;
-};
-
 /**
  * 方言无关的单 ID 与 ID 列表作用域归约（同时传入时求交集，避免互相覆盖）：
  * - 均未传入返回 `undefined`（调用方按需忽略该过滤维度或按空作用域早退）；
@@ -132,7 +119,7 @@ export const resolveEntityIdScope = ({
 
   let validMulti: string[] | undefined;
   if (multiIds !== undefined) {
-    validMulti = validUniqueEntityIds(multiIds);
+    validMulti = toUniqueEntityIds(multiIds);
     if (validMulti.length === 0) {
       return null;
     }

@@ -94,7 +94,7 @@ export class MongoFullTextMigrationFailedRepository
     items: readonly UpsertFullTextMigrationFailedItemWriteInput[];
     tx?: DbSession;
   }): Promise<void> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
     if (items.length === 0) {
       return;
     }
@@ -124,7 +124,7 @@ export class MongoFullTextMigrationFailedRepository
           }
         }
       })),
-      tx
+      txOpts
     });
   }
 

@@ -103,7 +103,7 @@ export class MongoDatasetSynonymRepository
     data: CreateDatasetSynonymWriteInput;
     tx?: DbSession;
   }): Promise<DatasetSynonymDomainDTO> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
     const parsed = CreateDatasetSynonymWriteSchema.parse(data);
 
     return this.createOne({
@@ -121,7 +121,7 @@ export class MongoDatasetSynonymRepository
         schemaVersion: parsed.schemaVersion,
         updateTime: parsed.updateTime ?? new Date()
       },
-      tx
+      txOpts
     });
   }
 

@@ -2,7 +2,6 @@ import type { ClientSession } from 'mongoose';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import {
-  DEFAULT_MONGO_INSERT_CHUNK_SIZE,
   extractMongoProjectedNow,
   isPureMongoDuplicateKeyBulkError,
   MongoRepositoryBase
@@ -342,15 +341,7 @@ export class MongoS3DownloadAliasRepository
         }
       }
 
-      for (
-        let offset = 0;
-        offset < pendingInsertIndices.length;
-        offset += DEFAULT_MONGO_INSERT_CHUNK_SIZE
-      ) {
-        const chunkIndices = pendingInsertIndices.slice(
-          offset,
-          offset + DEFAULT_MONGO_INSERT_CHUNK_SIZE
-        );
+      for (const chunkIndices of this.chunkBatch(pendingInsertIndices)) {
         const docsToInsert = chunkIndices.map((index) =>
           buildInsertDoc({ entry: prepared[index]!, oid: (id) => this.oid(id) })
         );
@@ -376,8 +367,8 @@ export class MongoS3DownloadAliasRepository
     // 2. 非事务路径按分片执行 unordered insertMany，遇到唯一索引冲突时完成整批剩余过期项抢占后再汇总抛出冲突。
     const resultsByIndex = new Array<unknown>(prepared.length);
     let firstConflictError: DbUniqueConflictError | undefined;
-    for (let offset = 0; offset < prepared.length; offset += DEFAULT_MONGO_INSERT_CHUNK_SIZE) {
-      const chunkPrepared = prepared.slice(offset, offset + DEFAULT_MONGO_INSERT_CHUNK_SIZE);
+    let offset = 0;
+    for (const chunkPrepared of this.chunkBatch(prepared)) {
       const docsToInsert = chunkPrepared.map((entry) =>
         buildInsertDoc({ entry, oid: (id) => this.oid(id) })
       );
@@ -435,6 +426,7 @@ export class MongoS3DownloadAliasRepository
           }
         }
       }
+      offset += chunkPrepared.length;
     }
 
     if (firstConflictError !== undefined) {
@@ -458,8 +450,7 @@ export class MongoS3DownloadAliasRepository
 
     const parsedItems = items.map((item) => TouchS3DownloadAliasLeaseSchema.parse(item));
     const ordered = this.isInActiveTransaction(txOpts);
-    for (let offset = 0; offset < parsedItems.length; offset += DEFAULT_MONGO_INSERT_CHUNK_SIZE) {
-      const chunk = parsedItems.slice(offset, offset + DEFAULT_MONGO_INSERT_CHUNK_SIZE);
+    for (const chunk of this.chunkBatch(parsedItems)) {
       await this.model.bulkWrite(
         chunk.map((item) => ({
           updateOne: {
@@ -546,7 +537,7 @@ export class MongoS3DownloadAliasRepository
       before,
       limit,
       defaultLimit: DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
-      tx
+      txOpts: this.txOpts(tx)
     });
   }
 }

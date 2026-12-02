@@ -107,7 +107,7 @@ export class MongoS3UploadSessionRepository
     data: CreateS3UploadSessionWriteInput;
     tx?: DbSession;
   }): Promise<S3UploadSessionDomainDTO> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
     const parsed = CreateS3UploadSessionWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const createTime = parsed.createTime ?? new Date();
@@ -128,7 +128,7 @@ export class MongoS3UploadSessionRepository
         ...(parsed.revokedAt !== undefined ? { revokedAt: parsed.revokedAt } : {}),
         ...(parsed.multipart !== undefined ? { multipart: parsed.multipart } : {})
       },
-      tx
+      txOpts
     });
   }
 
@@ -322,7 +322,7 @@ export class MongoS3UploadSessionRepository
       before,
       limit,
       defaultLimit: DEFAULT_S3_UPLOAD_SESSION_DELETE_BATCH_LIMIT,
-      tx
+      txOpts: this.txOpts(tx)
     });
   }
 }
