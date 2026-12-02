@@ -83,6 +83,8 @@
     "./db/repos/org/repo.type": "./db/repos/org/repo.type.ts",
     "./db/repos/s3DownloadAlias/repo": "./db/repos/s3DownloadAlias/repo.ts",
     "./db/repos/s3DownloadAlias/repo.type": "./db/repos/s3DownloadAlias/repo.type.ts",
+    "./db/repos/s3Ttl/repo": "./db/repos/s3Ttl/repo.ts",
+    "./db/repos/s3Ttl/repo.type": "./db/repos/s3Ttl/repo.type.ts",
     "./db/repos/s3UploadSession/repo": "./db/repos/s3UploadSession/repo.ts",
     "./db/repos/s3UploadSession/repo.type": "./db/repos/s3UploadSession/repo.type.ts",
     "./db/repos/teamInstalledPlugin/repo": "./db/repos/teamInstalledPlugin/repo.ts",

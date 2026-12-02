@@ -1,12 +1,16 @@
 import { isAfter } from 'date-fns';
 import { createHash } from 'node:crypto';
 import type { ClientSession } from 'mongoose';
+import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { MongoDeleteResult } from '../mongo';
-import { bridgeDbSessionToClientSession } from '../mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  bridgeDbSessionToClientSession
+} from '../mongo/sessionRun';
 import { buffer as consumeStreamToBuffer } from 'node:stream/consumers';
 import type { Readable } from 'node:stream';
-import { MongoS3TTL } from './models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from './config/constants';
 import { S3PrivateBucket } from './buckets/private';
 import {
@@ -125,6 +129,27 @@ export function truncateFilename(
   return truncatedName + extension;
 }
 
+export type S3TtlDeleteResult = {
+  deletedCount: number;
+};
+
+const resolveS3TtlTx = ({
+  session,
+  tx
+}: {
+  session?: ClientSession;
+  tx?: DbSession;
+}): DbSession | undefined => {
+  if (session !== undefined && tx !== undefined) {
+    const txClientSession = bridgeDbSessionToClientSession(tx, 'main');
+    if (txClientSession !== session) {
+      throw new DbConfigurationError('Conflicting session and tx passed to removeS3TTL');
+    }
+    return tx;
+  }
+  return tx ?? bridgeClientSessionToDbSession(session, 'main');
+};
+
 /** 登记 S3 临时对象的过期回收记录；支持通过可选 `tx` 加入业务事务。 */
 export async function registerS3TTL({
   key,
@@ -137,17 +162,14 @@ export async function registerS3TTL({
   expiredTime: Date;
   tx?: DbSession;
 }): Promise<void> {
-  const session = bridgeDbSessionToClientSession(tx);
-  const record = {
-    minioKey: key,
-    bucketName: S3Buckets[bucketName],
-    expiredTime
-  };
-  if (session) {
-    await MongoS3TTL.create([record], { session });
-    return;
-  }
-  await MongoS3TTL.create(record);
+  await injectRepo(S3TtlRepoToken).create(
+    {
+      minioKey: key,
+      bucketName: S3Buckets[bucketName],
+      expiredTime
+    },
+    tx
+  );
 }
 
 /** 查询指定对象键集合中仍处于未提升（TTL 存在）状态的 key 列表。 */
@@ -160,15 +182,13 @@ export async function findPendingS3TTLKeys({
   bucketName: keyof typeof S3Buckets;
   tx?: DbSession;
 }): Promise<string[]> {
-  if (keys.length === 0) return [];
-  const session = bridgeDbSessionToClientSession(tx);
-  const query = MongoS3TTL.find({
-    bucketName: S3Buckets[bucketName],
-    minioKey: { $in: keys }
-  }).select('minioKey');
-  if (session) query.session(session);
-  const pending = await query.lean();
-  return pending.map((file) => file.minioKey);
+  return injectRepo(S3TtlRepoToken).findPendingKeys(
+    {
+      bucketName: S3Buckets[bucketName],
+      keys
+    },
+    tx
+  );
 }
 
 export function removeS3TTL({
@@ -181,28 +201,36 @@ export function removeS3TTL({
   bucketName: keyof typeof S3Buckets;
   session?: ClientSession;
   tx?: DbSession;
-}): Promise<MongoDeleteResult> | undefined {
+}): Promise<S3TtlDeleteResult> | undefined {
+  const resolvedTx = resolveS3TtlTx({ session, tx });
   if (!key) return;
-  const resolvedSession = session ?? bridgeDbSessionToClientSession(tx);
+
+  const targetBucket = S3Buckets[bucketName];
 
   if (Array.isArray(key)) {
-    return MongoS3TTL.deleteMany(
-      {
-        minioKey: { $in: key },
-        bucketName: S3Buckets[bucketName]
-      },
-      { session: resolvedSession }
-    );
+    return (async (): Promise<S3TtlDeleteResult> => {
+      const deletedCount = await injectRepo(S3TtlRepoToken).deleteByKeys(
+        {
+          bucketName: targetBucket,
+          minioKeys: key
+        },
+        resolvedTx
+      );
+      return { deletedCount };
+    })();
   }
 
   if (typeof key === 'string') {
-    return MongoS3TTL.deleteOne(
-      {
-        minioKey: key,
-        bucketName: S3Buckets[bucketName]
-      },
-      { session: resolvedSession }
-    );
+    return (async (): Promise<S3TtlDeleteResult> => {
+      const deletedCount = await injectRepo(S3TtlRepoToken).deleteByKey(
+        {
+          bucketName: targetBucket,
+          minioKey: key
+        },
+        resolvedTx
+      );
+      return { deletedCount };
+    })();
   }
 }
 
@@ -246,10 +274,10 @@ export async function uploadImage2S3Bucket(
 
   const now = new Date();
   if (expiredTime && isAfter(expiredTime, now)) {
-    await MongoS3TTL.create({
-      minioKey: uploadKey,
+    await injectRepo(S3TtlRepoToken).create({
       bucketName: bucket.bucketName,
-      expiredTime: expiredTime
+      minioKey: uploadKey,
+      expiredTime
     });
   }
 

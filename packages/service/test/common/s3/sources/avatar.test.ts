@@ -1,13 +1,30 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const { s3TtlRepoOverrides } = vi.hoisted(
+  (): {
+    s3TtlRepoOverrides: Partial<Pick<S3TtlRepository, 'deleteByKey' | 'extendExpirationUpsert'>>;
+  } => ({ s3TtlRepoOverrides: {} })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'S3TtlRepository',
+    overrides: s3TtlRepoOverrides
+  });
+});
 
 vi.resetModules();
 
 const { S3AvatarSource, SiteAvatarReferenceUnavailableError } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/sources/avatar')
 >('@fastgpt/service/common/s3/sources/avatar');
-const { MongoS3TTL } = await vi.importActual<
-  typeof import('@fastgpt/service/common/s3/models/ttl')
->('@fastgpt/service/common/s3/models/ttl');
 
 describe('S3AvatarSource', () => {
   const createAvatarSource = () => {
@@ -21,6 +38,7 @@ describe('S3AvatarSource', () => {
   };
 
   beforeEach(() => {
+    resetDalRepoOverrides(s3TtlRepoOverrides);
     vi.restoreAllMocks();
   });
 
@@ -41,9 +59,8 @@ describe('S3AvatarSource', () => {
 
   it('旧头像为默认静态路径时 refreshAvatar 仅移除新头像 TTL，不触发空/脏 key 删除', async () => {
     const { source, removeObject } = createAvatarSource();
-    const deleteTtl = vi
-      .spyOn(MongoS3TTL, 'deleteOne')
-      .mockResolvedValue({ acknowledged: true, deletedCount: 1 });
+    const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
+    s3TtlRepoOverrides.deleteByKey = deleteTtl;
 
     await source.refreshAvatar('/api/system/img/avatar/team-1/new.png', '/icon/logo.svg');
     await source.refreshAvatar(
@@ -67,9 +84,8 @@ describe('S3AvatarSource', () => {
 
   it('旧头像为 S3 托管对象时 refreshAvatar 删除新头像 TTL 并清理旧对象', async () => {
     const { source, removeObject } = createAvatarSource();
-    const deleteTtl = vi
-      .spyOn(MongoS3TTL, 'deleteOne')
-      .mockResolvedValue({ acknowledged: true, deletedCount: 1 });
+    const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
+    s3TtlRepoOverrides.deleteByKey = deleteTtl;
 
     await source.refreshAvatar(
       '/api/system/img/avatar/team-1/new.png',
@@ -89,13 +105,10 @@ describe('S3AvatarSource', () => {
 
   it('非托管路径调用 scheduleAvatarDeletion 和 copyForSiteReference 时按边界处理', async () => {
     const { source, isObjectExists } = createAvatarSource();
-    const updateTtl = vi.spyOn(MongoS3TTL, 'updateOne').mockResolvedValue({
-      acknowledged: true,
-      matchedCount: 0,
-      modifiedCount: 0,
-      upsertedCount: 0,
-      upsertedId: null
-    });
+    const updateTtl = vi
+      .fn<S3TtlRepository['extendExpirationUpsert']>()
+      .mockResolvedValue(undefined);
+    s3TtlRepoOverrides.extendExpirationUpsert = updateTtl;
 
     await source.scheduleAvatarDeletion({ avatar: '/icon/logo.svg' });
     expect(updateTtl).not.toHaveBeenCalled();

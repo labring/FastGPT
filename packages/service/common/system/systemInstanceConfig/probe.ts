@@ -11,8 +11,9 @@ import { getStorageVendorCapabilities } from '@fastgpt/global/common/system/conf
 import { axiosWithoutSSRF } from '../../api/axios';
 import { isValidServiceBaseUrl } from '@fastgpt/global/common/string/url';
 import { serviceEnv } from '../../../env';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { replaceS3UrlWithCdnEndpoint, S3Buckets } from '../../s3/config/constants';
-import { MongoS3TTL } from '../../s3/models/ttl';
 
 const maxResponseBytes = 16 * 1024;
 
@@ -120,7 +121,7 @@ export const probeUrlConnection = async ({
       const marker = `${markerPrefix}-${randomUUID()}`;
       /** 超时后仍等待已开始的上传完成，再清理对象；删除失败时保留 TTL 供后台回收。 */
       const runProbe = async (): Promise<ProbeConnectionResponse> => {
-        await MongoS3TTL.create({
+        await injectRepo(S3TtlRepoToken).create({
           bucketName: bucket.bucketName,
           minioKey: key,
           expiredTime: new Date(Date.now() + 60 * 60 * 1000)
@@ -151,7 +152,12 @@ export const probeUrlConnection = async ({
         } finally {
           void bucket.client
             .deleteObject({ key })
-            .then(() => MongoS3TTL.deleteOne({ bucketName: bucket.bucketName, minioKey: key }))
+            .then(() =>
+              injectRepo(S3TtlRepoToken).deleteByKey({
+                bucketName: bucket.bucketName,
+                minioKey: key
+              })
+            )
             .catch(() => {});
         }
       };

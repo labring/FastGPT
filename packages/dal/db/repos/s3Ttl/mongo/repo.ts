@@ -1,0 +1,322 @@
+import type { Types } from 'mongoose';
+import { MongoRepositoryBase, applyKeysetCursor, buildEqOrInFilter } from '../../../mongo/base';
+import { clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
+import type { DbRuntime } from '../../../runtime';
+import type { DbSession } from '../../../types';
+import {
+  CreateS3TtlInputSchema,
+  DeleteS3TtlByKeyInputSchema,
+  DeleteS3TtlByKeysInputSchema,
+  DeleteS3TtlMultipartInputSchema,
+  ExtendS3TtlExpirationInputSchema,
+  FinalizeS3MultipartTtlInputSchema,
+  FindExpiredS3TtlInputSchema,
+  FindPendingS3TtlKeysInputSchema,
+  MarkS3TtlMultipartInputSchema,
+  S3TtlDomainSchema,
+  type CreateS3TtlInput,
+  type DeleteS3TtlByKeyInput,
+  type DeleteS3TtlByKeysInput,
+  type DeleteS3TtlMultipartInput,
+  type ExtendS3TtlExpirationInput,
+  type FinalizeS3MultipartTtlInput,
+  type FindExpiredS3TtlInput,
+  type FindPendingS3TtlKeysInput,
+  type MarkS3TtlMultipartInput,
+  type S3MultipartFinalizeStatus,
+  type S3TtlDomainDTO,
+  type S3TtlExpiredBatchResult,
+  type S3TtlExpiredCursor,
+  type S3TtlRepository
+} from '../repo.type';
+import { s3TtlMongoCollection, type S3TtlMongoDoc } from './schema';
+
+const S3_TTL_PROJECTION = {
+  _id: 1,
+  bucketName: 1,
+  minioKey: 1,
+  expiredTime: 1,
+  multipart: 1
+} as const;
+
+type S3TtlLeanRow = S3TtlMongoDoc & {
+  _id: Types.ObjectId;
+};
+
+const toDomainInput = (row: S3TtlLeanRow) => ({
+  id: String(row._id),
+  bucketName: row.bucketName,
+  minioKey: row.minioKey,
+  expiredTime: row.expiredTime,
+  multipart: row.multipart
+});
+
+const toCreatedDomainInput = (raw: unknown) => {
+  if (
+    typeof raw !== 'object' ||
+    raw === null ||
+    !('_id' in raw) ||
+    !('bucketName' in raw) ||
+    !('minioKey' in raw) ||
+    !('expiredTime' in raw)
+  ) {
+    return raw;
+  }
+  const { _id, bucketName, minioKey, expiredTime } = raw;
+  const multipart = 'multipart' in raw ? raw.multipart : undefined;
+  return {
+    id: String(_id),
+    bucketName,
+    minioKey,
+    expiredTime,
+    multipart
+  };
+};
+
+export class MongoS3TtlRepository
+  extends MongoRepositoryBase<S3TtlMongoDoc, typeof S3TtlDomainSchema>
+  implements S3TtlRepository
+{
+  constructor(runtime?: DbRuntime) {
+    super({
+      collection: s3TtlMongoCollection,
+      readSchema: S3TtlDomainSchema,
+      runtime
+    });
+  }
+
+  async create(input: CreateS3TtlInput, tx?: DbSession): Promise<S3TtlDomainDTO> {
+    const txOpts = this.txOpts(tx);
+    const parsed = CreateS3TtlInputSchema.parse(input);
+    return this.createOne({
+      doc: {
+        bucketName: parsed.bucketName,
+        minioKey: parsed.minioKey,
+        expiredTime: parsed.expiredTime,
+        ...(parsed.multipart !== undefined ? { multipart: parsed.multipart } : {})
+      },
+      txOpts,
+      transformRaw: toCreatedDomainInput
+    });
+  }
+
+  async extendExpirationUpsert(input: ExtendS3TtlExpirationInput, tx?: DbSession): Promise<void> {
+    const txOpts = this.txOpts(tx);
+    const parsed = ExtendS3TtlExpirationInputSchema.parse(input);
+    await this.model.updateOne(
+      {
+        bucketName: parsed.bucketName,
+        minioKey: parsed.minioKey
+      },
+      {
+        $max: { expiredTime: parsed.expiredTime }
+      },
+      {
+        ...txOpts,
+        upsert: true
+      }
+    );
+  }
+
+  async markMultipartUploadById(input: MarkS3TtlMultipartInput, tx?: DbSession): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = MarkS3TtlMultipartInputSchema.parse(input);
+    const oid = this.tryOid(parsed.id);
+    if (!oid) {
+      return false;
+    }
+    const result = await this.model.updateOne(
+      { _id: oid },
+      { $set: { multipart: { uploadId: parsed.uploadId } } },
+      txOpts
+    );
+    return result.matchedCount > 0;
+  }
+
+  async clearMultipartMarkerById(id: string, tx?: DbSession): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const oid = this.tryOid(id);
+    if (!oid) {
+      return false;
+    }
+    const result = await this.model.updateOne({ _id: oid }, { $unset: { multipart: 1 } }, txOpts);
+    return result.matchedCount > 0;
+  }
+
+  async finalizeMultipartUpload(
+    input: FinalizeS3MultipartTtlInput,
+    tx?: DbSession
+  ): Promise<S3MultipartFinalizeStatus> {
+    const txOpts = this.txOpts(tx);
+    const parsed = FinalizeS3MultipartTtlInputSchema.parse(input);
+
+    const unsetResult = await this.model.updateOne(
+      {
+        bucketName: parsed.bucketName,
+        minioKey: parsed.minioKey,
+        'multipart.uploadId': parsed.uploadId
+      },
+      {
+        $unset: { multipart: 1 }
+      },
+      txOpts
+    );
+    if (unsetResult.matchedCount === 1) {
+      return 'finalized';
+    }
+
+    // 同一事务会话下禁止并发查库，顺序歧义消解：区分未移除、已幂等完成或记录丢失。
+    const stillPending = await this.model
+      .findOne(
+        {
+          bucketName: parsed.bucketName,
+          minioKey: parsed.minioKey,
+          'multipart.uploadId': parsed.uploadId
+        },
+        { _id: 1 },
+        txOpts
+      )
+      .lean();
+    if (stillPending) {
+      return 'pending_multipart';
+    }
+
+    const alreadyFinalized = await this.model
+      .findOne(
+        {
+          bucketName: parsed.bucketName,
+          minioKey: parsed.minioKey,
+          $or: [{ multipart: { $exists: false } }, { multipart: null }]
+        },
+        { _id: 1 },
+        txOpts
+      )
+      .lean();
+    if (alreadyFinalized) {
+      return 'already_finalized';
+    }
+
+    return 'not_found';
+  }
+
+  async findExpired(
+    input?: FindExpiredS3TtlInput,
+    tx?: DbSession
+  ): Promise<S3TtlExpiredBatchResult> {
+    const readOpts = this.readOpts({ tx });
+    const parsed = FindExpiredS3TtlInputSchema.parse(input ?? {});
+    const safeLimit = clampQueryLimit(parsed.limit, { defaultLimit: 500, maxLimit: 1000 });
+    const serverTime = parsed.before ?? (await this.getServerTime());
+
+    // 严格对齐托管复合索引 fg_s3_ttls_expired_time_id（{ expiredTime: 1, _id: 1 }），
+    // 通过固定大小 (expiredTime, _id) 复合 keyset 游标与 limit+1 探测保证同毫秒多页保留记录扫描有界且零内存 SORT。
+    const filter = applyKeysetCursor({
+      filter: { expiredTime: { $lte: serverTime } },
+      cursor:
+        parsed.cursor !== undefined
+          ? {
+              id: parsed.cursor.id,
+              sortField: 'expiredTime',
+              sortValue: parsed.cursor.expiredTime
+            }
+          : undefined,
+      direction: 'asc'
+    });
+
+    const docs = await this.model
+      .find(filter, S3_TTL_PROJECTION, { ...readOpts, sort: { expiredTime: 1, _id: 1 } })
+      .limit(safeLimit + 1)
+      .lean<S3TtlLeanRow[]>();
+
+    const hasMore = docs.length > safeLimit;
+    const pageDocs = hasMore ? docs.slice(0, safeLimit) : docs;
+    const items = this.parseList(pageDocs.map(toDomainInput));
+    const lastDoc = pageDocs.at(-1);
+
+    const nextCursor: S3TtlExpiredCursor | undefined =
+      hasMore && lastDoc
+        ? {
+            expiredTime: new Date(lastDoc.expiredTime),
+            id: String(lastDoc._id)
+          }
+        : undefined;
+
+    return {
+      items,
+      serverTime,
+      ...(nextCursor !== undefined ? { nextCursor } : {})
+    };
+  }
+
+  async findPendingKeys(input: FindPendingS3TtlKeysInput, tx?: DbSession): Promise<string[]> {
+    const readOpts = this.readOpts({ tx });
+    const parsed = FindPendingS3TtlKeysInputSchema.parse(input);
+    const keys = dedupeNonEmptyStrings(parsed.keys);
+    if (keys.length === 0) {
+      return [];
+    }
+
+    const rows = await this.model
+      .find(
+        {
+          bucketName: parsed.bucketName,
+          minioKey: buildEqOrInFilter(keys)
+        },
+        { _id: 0, minioKey: 1 },
+        readOpts
+      )
+      .lean<Array<{ minioKey: string }>>();
+
+    return dedupeNonEmptyStrings(rows.map((row) => row.minioKey));
+  }
+
+  async deleteById(id: string, tx?: DbSession): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const oid = this.tryOid(id);
+    if (!oid) {
+      return 0;
+    }
+    return this.deleteOneCount({ _id: oid }, txOpts);
+  }
+
+  async deleteByKey(input: DeleteS3TtlByKeyInput, tx?: DbSession): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const parsed = DeleteS3TtlByKeyInputSchema.parse(input);
+    return this.deleteOneCount(
+      {
+        bucketName: parsed.bucketName,
+        minioKey: parsed.minioKey
+      },
+      txOpts
+    );
+  }
+
+  async deleteByKeys(input: DeleteS3TtlByKeysInput, tx?: DbSession): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const parsed = DeleteS3TtlByKeysInputSchema.parse(input);
+    const keys = dedupeNonEmptyStrings(parsed.minioKeys);
+    if (keys.length === 0) {
+      return 0;
+    }
+    return this.deleteManyCount(
+      {
+        bucketName: parsed.bucketName,
+        minioKey: buildEqOrInFilter(keys)
+      },
+      txOpts
+    );
+  }
+
+  async deleteMultipartUpload(input: DeleteS3TtlMultipartInput, tx?: DbSession): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const parsed = DeleteS3TtlMultipartInputSchema.parse(input);
+    return this.deleteOneCount(
+      {
+        bucketName: parsed.bucketName,
+        minioKey: parsed.minioKey,
+        'multipart.uploadId': parsed.uploadId
+      },
+      txOpts
+    );
+  }
+}

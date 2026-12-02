@@ -7,8 +7,10 @@ import {
   readChunkImagePrefixIdForRebuild
 } from '@fastgpt/service/core/dataset/collection/entity';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import {
   bridgeClientSessionToDbSession,
@@ -24,7 +26,7 @@ const setup = async () => {
     { chunkImagePrefixId: scope.collectionId }
   );
   const key = `dataset/${scope.datasetId}/chunk-images/${scope.collectionId}/file/${'a'.repeat(32)}.png`;
-  const record = await MongoS3TTL.create({
+  const record = await injectRepo(S3TtlRepoToken).create({
     bucketName: S3Buckets.private,
     minioKey: key,
     expiredTime: new Date(Date.now() + 3600000)
@@ -44,7 +46,12 @@ describe('persistChunkImageReferences', () => {
         tx: bridgeClientSessionToDbSession(session)
       });
     });
-    expect(await MongoS3TTL.countDocuments({ minioKey: key })).toBe(0);
+    expect(
+      await injectRepo(S3TtlRepoToken).findPendingKeys({
+        bucketName: S3Buckets.private,
+        keys: [key]
+      })
+    ).toEqual([]);
     expect(
       await MongoDatasetData.findOne({ collectionId: scope.collectionId }).lean()
     ).not.toHaveProperty('relatedImgId');
@@ -75,7 +82,12 @@ describe('persistChunkImageReferences', () => {
       })
     ).rejects.toThrow('rollback');
     expect(await MongoDatasetData.countDocuments({ collectionId: scope.collectionId })).toBe(0);
-    expect(await MongoS3TTL.countDocuments({ minioKey: key })).toBe(1);
+    expect(
+      await injectRepo(S3TtlRepoToken).findPendingKeys({
+        bucketName: S3Buckets.private,
+        keys: [key]
+      })
+    ).toEqual([key]);
   });
 
   it('only promotes keys actually referenced by accepted content', async () => {
@@ -88,12 +100,17 @@ describe('persistChunkImageReferences', () => {
         tx: bridgeClientSessionToDbSession(session)
       })
     );
-    expect(await MongoS3TTL.findById(record._id)).toBeTruthy();
+    expect(
+      await connectionMongo.connection
+        .db!.collection('s3_ttls')
+        .find({ bucketName: S3Buckets.private, minioKey: key })
+        .toArray()
+    ).toEqual([expect.objectContaining({ _id: new Types.ObjectId(record.id) })]);
   });
 
   it('rejects a new upload whose temporary record is missing', async () => {
     const { scope, key, record } = await setup();
-    await MongoS3TTL.deleteOne({ _id: record._id });
+    await injectRepo(S3TtlRepoToken).deleteById(record.id);
     await expect(
       mongoSessionRun((session) =>
         persistChunkImageReferences({
@@ -206,6 +223,11 @@ describe('persistChunkImageReferences', () => {
         })
       )
     ).rejects.toThrow('at most 3 inline images');
-    expect(await MongoS3TTL.countDocuments({ minioKey: key })).toBe(1);
+    expect(
+      await injectRepo(S3TtlRepoToken).findPendingKeys({
+        bucketName: S3Buckets.private,
+        keys: [key]
+      })
+    ).toEqual([key]);
   });
 });

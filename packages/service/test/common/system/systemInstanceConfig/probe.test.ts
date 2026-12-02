@@ -1,10 +1,36 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import http from 'http';
 import type { AddressInfo } from 'net';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { probeUrlConnection } from '../../../../common/system/systemInstanceConfig/probe';
 import { S3Buckets } from '../../../../common/s3/config/constants';
 import { serviceEnv } from '../../../../env';
-import { MongoS3TTL } from '../../../../common/s3/models/ttl';
+import { connectionMongo } from '../../../../common/mongo';
+
+const { s3TtlRepoOverrides } = vi.hoisted(
+  (): {
+    s3TtlRepoOverrides: Partial<Pick<S3TtlRepository, 'create'>>;
+  } => ({ s3TtlRepoOverrides: {} })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'S3TtlRepository',
+    overrides: s3TtlRepoOverrides
+  });
+});
+
+const countProbeTtls = () =>
+  connectionMongo.connection
+    .db!.collection('s3_ttls')
+    .countDocuments({ minioKey: /^system\/probe\// });
 
 describe('probeUrlConnection', () => {
   let server: http.Server;
@@ -302,7 +328,7 @@ describe('probeUrlConnection', () => {
         expect(privateBucket.client.deleteObject).toHaveBeenCalledTimes(2);
         expect(removedBuckets.filter((b) => b === S3Buckets.private)).toHaveLength(2);
         expect(probeObjects.size).toBe(0);
-        expect(await MongoS3TTL.countDocuments({ minioKey: /^system\/probe\// })).toBe(0);
+        expect(await countProbeTtls()).toBe(0);
       });
     } finally {
       global.s3BucketMap = previous;
@@ -352,7 +378,7 @@ describe('probeUrlConnection', () => {
       await vi.waitFor(async () => {
         expect(remove).toHaveBeenCalledTimes(2);
         expect(probeObjects.size).toBe(0);
-        expect(await MongoS3TTL.countDocuments({ minioKey: /^system\/probe\// })).toBe(0);
+        expect(await countProbeTtls()).toBe(0);
       });
     } finally {
       global.s3BucketMap = previous;
@@ -368,11 +394,12 @@ describe('probeUrlConnection', () => {
     const pendingTtl = new Promise<void>((resolve) => {
       releaseTtl = resolve;
     });
-    const originalCreate = MongoS3TTL.create.bind(MongoS3TTL);
-    const create = vi.spyOn(MongoS3TTL, 'create').mockImplementationOnce((async (doc: any) => {
+    const originalCreate = injectRepo(S3TtlRepoToken).create;
+    const create = vi.fn<S3TtlRepository['create']>().mockImplementationOnce(async (doc, tx) => {
       await pendingTtl;
-      return originalCreate(doc);
-    }) as typeof MongoS3TTL.create);
+      return originalCreate(doc, tx);
+    });
+    s3TtlRepoOverrides.create = create;
     const upload = vi.fn();
     const remove = vi.fn();
     global.s3BucketMap = {
@@ -391,13 +418,13 @@ describe('probeUrlConnection', () => {
 
       releaseTtl();
       await vi.waitFor(async () => {
-        expect(await MongoS3TTL.countDocuments({ minioKey: /^system\/probe\// })).toBe(1);
+        expect(await countProbeTtls()).toBe(1);
       });
       expect(upload).not.toHaveBeenCalled();
       expect(remove).not.toHaveBeenCalled();
     } finally {
       releaseTtl();
-      create.mockRestore();
+      s3TtlRepoOverrides.create = undefined;
       global.s3BucketMap = previous;
       Object.assign(serviceEnv, { STORAGE_VENDOR: vendor });
     }
@@ -416,9 +443,12 @@ describe('probeUrlConnection', () => {
       probeObjects.set(`${S3Buckets.public}/${key}`, body.toString());
     });
     const remove = vi.fn(async ({ key }: { key: string }) => {
-      expect(await MongoS3TTL.countDocuments({ bucketName: S3Buckets.public, minioKey: key })).toBe(
-        1
-      );
+      expect(
+        await injectRepo(S3TtlRepoToken).findPendingKeys({
+          bucketName: S3Buckets.public,
+          keys: [key]
+        })
+      ).toHaveLength(1);
       probeObjects.delete(`${S3Buckets.public}/${key}`);
     });
     const generatePublicGetUrl = vi.fn();
@@ -436,13 +466,13 @@ describe('probeUrlConnection', () => {
       ).resolves.toMatchObject({ connected: false, errorCode: 'timeout' });
       expect(upload).toHaveBeenCalledOnce();
       expect(remove).not.toHaveBeenCalled();
-      expect(await MongoS3TTL.countDocuments({ minioKey: /^system\/probe\// })).toBe(1);
+      expect(await countProbeTtls()).toBe(1);
 
       releaseUpload();
       await vi.waitFor(async () => {
         expect(remove).toHaveBeenCalledOnce();
         expect(probeObjects.size).toBe(0);
-        expect(await MongoS3TTL.countDocuments({ minioKey: /^system\/probe\// })).toBe(0);
+        expect(await countProbeTtls()).toBe(0);
       });
       expect(generatePublicGetUrl).not.toHaveBeenCalled();
     } finally {

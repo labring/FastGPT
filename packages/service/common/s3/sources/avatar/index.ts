@@ -1,7 +1,9 @@
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import type { ClientSession } from 'mongoose';
+import { bridgeClientSessionToDbSession } from '../../../mongo/sessionRun';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { getFileS3Key, isS3ObjectKey } from '../../utils';
-import { MongoS3TTL } from '../../models/ttl';
 import { S3PublicBucket } from '../../buckets/public';
 import { avatarAllowedExtensions, createUploadConstraints } from '../../utils/uploadConstraints';
 
@@ -64,9 +66,13 @@ export class S3AvatarSource extends S3PublicBucket {
   }
 
   async removeAvatarTTL(avatar: string, session?: ClientSession): Promise<void> {
+    const tx = bridgeClientSessionToDbSession(session, 'main');
     const key = this.extractManagedKey(avatar);
     if (!key) return;
-    await MongoS3TTL.deleteOne({ minioKey: key, bucketName: this.bucketName }, session);
+    await injectRepo(S3TtlRepoToken).deleteByKey(
+      { minioKey: key, bucketName: this.bucketName },
+      tx
+    );
   }
 
   /**
@@ -83,12 +89,16 @@ export class S3AvatarSource extends S3PublicBucket {
     delayMs?: number;
     session?: ClientSession;
   }): Promise<void> {
+    const tx = bridgeClientSessionToDbSession(session, 'main');
     const key = this.extractManagedKey(avatar);
     if (!key) return;
-    await MongoS3TTL.updateOne(
-      { minioKey: key, bucketName: this.bucketName },
-      { $max: { expiredTime: new Date(Date.now() + delayMs) } },
-      { upsert: true, session }
+    await injectRepo(S3TtlRepoToken).extendExpirationUpsert(
+      {
+        minioKey: key,
+        bucketName: this.bucketName,
+        expiredTime: new Date(Date.now() + delayMs)
+      },
+      tx
     );
   }
 
@@ -122,9 +132,13 @@ export class S3AvatarSource extends S3PublicBucket {
   }
 
   async deleteAvatar(avatar: string, session?: ClientSession): Promise<void> {
+    const tx = bridgeClientSessionToDbSession(session, 'main');
     const key = this.extractManagedKey(avatar);
     if (!key) return;
-    await MongoS3TTL.deleteOne({ minioKey: key, bucketName: this.bucketName }, session);
+    await injectRepo(S3TtlRepoToken).deleteByKey(
+      { minioKey: key, bucketName: this.bucketName },
+      tx
+    );
     await this.removeObject(key);
   }
 

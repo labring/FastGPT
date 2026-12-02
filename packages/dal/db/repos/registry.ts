@@ -18,6 +18,7 @@ import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
+import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
@@ -44,6 +45,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   moderationRecordMongoCollection,
   openApiTagMongoCollection,
   s3DownloadAliasMongoCollection,
+  s3TtlMongoCollection,
   s3UploadSessionMongoCollection,
   teamInstalledPluginMongoCollection,
   timerLockMongoCollection,
