@@ -31,8 +31,8 @@ const { createAppFromTemplate } =
 const t = (key: string) => key;
 
 const makeTemplateDetail = (
-  overrides: Partial<AppTemplateSchemaType> & { workflow: unknown }
-): AppTemplateSchemaType => ({
+  overrides: Omit<Partial<AppTemplateSchemaType>, 'workflow'> & { workflow: unknown }
+) => ({
   templateId: 'tpl-1',
   name: 'Test Template',
   intro: 'intro',
@@ -40,8 +40,7 @@ const makeTemplateDetail = (
   tags: [],
   type: AppTypeEnum.simple,
   isActive: true,
-  ...overrides,
-  workflow: overrides.workflow as AppTemplateSchemaType['workflow']
+  ...overrides
 });
 
 describe('createAppFromTemplate', () => {

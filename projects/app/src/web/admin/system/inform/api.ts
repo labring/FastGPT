@@ -1,4 +1,4 @@
-import { GET, POST, isAdminProUnavailableFallback } from '@/web/admin/common/request';
+import { GET, POST } from '@/web/admin/common/request';
 import type {
   CreateModelDeprecationInformBodyType,
   CreateModelDeprecationInformResponseType,
@@ -64,31 +64,28 @@ export const postTerminateModelDeprecationInform = (
   });
 
 // 系统公告
-export const getSystemMsgModal = async (): Promise<SystemMsgModalValueType | undefined> => {
-  const res = await GET<SystemMsgModalValueType>({
-    url: '/proApi/support/user/inform/getSystemMsgModal'
+export const getSystemMsgModal = () =>
+  GET<SystemMsgModalValueType, undefined>({
+    url: '/proApi/support/user/inform/getSystemMsgModal',
+    config: { fallback: undefined }
   });
-  return isAdminProUnavailableFallback(res) ? undefined : res;
-};
 export const postUpdateSystemMsgModal = (data: UpdateSystemModalBodyType) =>
   POST({ url: '/proApi/admin/system/inform/updateSystemModal', data });
 
 // 全屏广告
 export const postUpdateOperationalAd = (data: UpdateOperationalAdBodyType) =>
   POST({ url: '/proApi/admin/system/inform/updateOperationalAd', data });
-export const getOperationalAd = async (): Promise<OperationalAdResponseType | undefined> => {
-  const res = await GET<OperationalAdResponseType>({
-    url: '/proApi/support/user/inform/getOperationalAd'
+export const getOperationalAd = () =>
+  GET<OperationalAdResponseType, undefined>({
+    url: '/proApi/support/user/inform/getOperationalAd',
+    config: { fallback: undefined }
   });
-  return isAdminProUnavailableFallback(res) ? undefined : res;
-};
 
 // 底部广告
 export const postUpdateActivityAd = (data: UpdateActivityAdBodyType) =>
   POST({ url: '/proApi/admin/system/inform/updateActivityAd', data });
-export const getActivityAd = async (): Promise<ActivityAdResponseType | undefined> => {
-  const res = await GET<ActivityAdResponseType>({
-    url: '/proApi/support/user/inform/getActivityAd'
+export const getActivityAd = () =>
+  GET<ActivityAdResponseType, undefined>({
+    url: '/proApi/support/user/inform/getActivityAd',
+    config: { fallback: undefined }
   });
-  return isAdminProUnavailableFallback(res) ? undefined : res;
-};

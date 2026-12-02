@@ -1,4 +1,4 @@
-import { GET, POST, isAdminProUnavailableFallback } from '@/web/admin/common/request';
+import { GET, POST } from '@/web/admin/common/request';
 import type {
   GetAppStatsResponseType,
   GetChatFormDataResponseType,
@@ -13,73 +13,58 @@ import type {
 
 type DashboardRequestConfig = Parameters<typeof GET>[0]['config'];
 
-export const getUserStats = async (): Promise<GetUserStatsResponseType | undefined> => {
-  const res = await GET<GetUserStatsResponseType>({ url: '/proApi/admin/dashboard/getUserStats' });
-  return isAdminProUnavailableFallback(res) ? undefined : res;
-};
-
-export const getAppStats = async (): Promise<GetAppStatsResponseType | undefined> => {
-  const res = await GET<GetAppStatsResponseType>({ url: '/proApi/admin/dashboard/getAppStats' });
-  return isAdminProUnavailableFallback(res) ? undefined : res;
-};
-
-export const getDatasetStats = async (): Promise<GetDatasetStatsResponseType | undefined> => {
-  const res = await GET<GetDatasetStatsResponseType>({
-    url: '/proApi/admin/dashboard/getDatasetStats'
+export const getUserStats = () =>
+  GET<GetUserStatsResponseType, undefined>({
+    url: '/proApi/admin/dashboard/getUserStats',
+    config: { fallback: undefined }
   });
-  return isAdminProUnavailableFallback(res) ? undefined : res;
-};
 
-export const getChatFormData = async (
-  params: GetDataChartsQueryType,
-  config?: DashboardRequestConfig
-): Promise<GetChatFormDataResponseType> => {
-  const res = await GET<GetChatFormDataResponseType>({
+export const getAppStats = () =>
+  GET<GetAppStatsResponseType, undefined>({
+    url: '/proApi/admin/dashboard/getAppStats',
+    config: { fallback: undefined }
+  });
+
+export const getDatasetStats = () =>
+  GET<GetDatasetStatsResponseType, undefined>({
+    url: '/proApi/admin/dashboard/getDatasetStats',
+    config: { fallback: undefined }
+  });
+
+export const getChatFormData = (params: GetDataChartsQueryType, config?: DashboardRequestConfig) =>
+  GET<GetChatFormDataResponseType>({
     url: '/proApi/admin/dashboard/getChatFormData',
     params,
-    config
+    config: {
+      ...config,
+      fallback: { chatAmounts: [], chatItemAmounts: [] }
+    }
   });
-  return isAdminProUnavailableFallback(res) ? { chatAmounts: [], chatItemAmounts: [] } : res;
-};
 
-export const getWorkflowQpmRange = async (
-  params: GetDataChartsQueryType
-): Promise<GetQpmRangeResponseType> => {
-  const res = await GET<GetQpmRangeResponseType>({
+export const getWorkflowQpmRange = (params: GetDataChartsQueryType) =>
+  GET<GetQpmRangeResponseType>({
     url: '/proApi/admin/dashboard/getWorkflowQpmRange',
-    params
+    params,
+    config: { fallback: { ranges: [] } }
   });
-  return isAdminProUnavailableFallback(res) ? { ranges: [] } : res;
-};
 
-export const getCostFormData = async (
-  data: GetDataChartsQueryType
-): Promise<GetCostFormDataResponseType> => {
-  const res = await POST<GetCostFormDataResponseType>({
+export const getCostFormData = (data: GetDataChartsQueryType) =>
+  POST<GetCostFormDataResponseType>({
     url: '/proApi/admin/dashboard/getCostFormData',
-    data
+    data,
+    config: { fallback: { pointUsages: [] } }
   });
-  return isAdminProUnavailableFallback(res) ? { pointUsages: [] } : res;
-};
 
-export const getPaysFormData = async (
-  params: GetDataChartsQueryType
-): Promise<GetPaysFormDataResponseType> => {
-  const res = await GET<GetPaysFormDataResponseType>({
+export const getPaysFormData = (params: GetDataChartsQueryType) =>
+  GET<GetPaysFormDataResponseType>({
     url: '/proApi/admin/dashboard/getPaysFormData',
-    params
+    params,
+    config: { fallback: { orderAmounts: [], payAmounts: [], payTeams: [] } }
   });
-  return isAdminProUnavailableFallback(res)
-    ? { orderAmounts: [], payAmounts: [], payTeams: [] }
-    : res;
-};
 
-export const getUserFormData = async (
-  params: GetDataChartsQueryType
-): Promise<GetUserFormDataResponseType> => {
-  const res = await GET<GetUserFormDataResponseType>({
+export const getUserFormData = (params: GetDataChartsQueryType) =>
+  GET<GetUserFormDataResponseType>({
     url: '/proApi/admin/dashboard/getUserFormData',
-    params
+    params,
+    config: { fallback: { startUserCount: 0, registeredUserCount: [] } }
   });
-  return isAdminProUnavailableFallback(res) ? { startUserCount: 0, registeredUserCount: [] } : res;
-};
