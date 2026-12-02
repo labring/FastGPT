@@ -48,6 +48,10 @@ export const AdminUpdateFeedbackBodyRawSchema = createOutLinkChatTargetInputSche
     example: 'dataset123',
     description: '数据集 ID'
   }),
+  collectionId: z.string().min(1).optional().meta({
+    example: 'collection123',
+    description: '集合 ID'
+  }),
   feedbackDataId: z.string().min(1).meta({
     example: 'feedback123',
     description: '反馈数据 ID'

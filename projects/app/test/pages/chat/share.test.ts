@@ -4,7 +4,11 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { serviceSideProps } from '@/web/common/i18n/utils';
-import { getServerSideProps } from '@/pages/chat/share';
+import {
+  formatShareCustomVariables,
+  getServerSideProps,
+  mergeShareChatVariables
+} from '@/pages/chat/share';
 
 vi.mock('@/web/common/i18n/utils', () => ({
   serviceSideProps: vi.fn().mockResolvedValue({})
@@ -137,5 +141,53 @@ describe('getServerSideProps', () => {
     const result = await getServerSideProps({ query: { shareId: 'deleted-app' } });
 
     expect(result.props).toMatchObject({ appName: 'AI', appAvatar: '', appIntro: 'AI' });
+  });
+});
+
+describe('share custom variable merging', () => {
+  it('filters empty query values so they do not overwrite app variable defaults', () => {
+    expect(
+      formatShareCustomVariables({
+        empty_var: '',
+        undef_var: undefined,
+        empty_arr: ['', ''],
+        valid_var: 'hello',
+        zero_str: '0'
+      })
+    ).toEqual({
+      valid_var: 'hello',
+      zero_str: '0'
+    });
+
+    expect(
+      mergeShareChatVariables({
+        customVariables: { empty_var: '', implicit_var: 'from-url' },
+        formVariables: { empty_var: 'KEEP_DEFAULT' }
+      })
+    ).toEqual({
+      empty_var: 'KEEP_DEFAULT',
+      implicit_var: 'from-url'
+    });
+  });
+
+  it('prefers edited and typed form variables over URL query strings while keeping implicit query params', () => {
+    expect(
+      mergeShareChatVariables({
+        customVariables: {
+          region: 'cn',
+          count: '42',
+          hidden_ext: 'token-123',
+          hidden_empty: ''
+        },
+        formVariables: {
+          region: 'us',
+          count: 42
+        }
+      })
+    ).toEqual({
+      region: 'us',
+      count: 42,
+      hidden_ext: 'token-123'
+    });
   });
 });

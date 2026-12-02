@@ -23,6 +23,7 @@ import { getUploadAvatarPresignedUrl } from '@/web/common/file/api';
 import { useRouter } from 'next/router';
 import { getEmptyAppsTemplate } from '@/web/core/app/templates';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
+import { useToast } from '@fastgpt/web/hooks/useToast';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -77,6 +78,7 @@ export type CreateAppType =
 
 const CreateAppsPage = () => {
   const { t } = useSafeTranslation();
+  const { toast } = useToast();
   const router = useRouter();
   const { isPc } = useSystem();
   const { query } = router;
@@ -150,7 +152,7 @@ const CreateAppsPage = () => {
           const headerSecret = headerValue2StoreHeader(mcpHeaderSecret || {});
           return postCreateMCPTools({
             ...baseParams,
-            url: mcpUrl || '',
+            url: (mcpUrl || '').trim(),
             headerSecret,
             toolList: mcpToolList || []
           });
@@ -518,9 +520,17 @@ const CreateAppsPage = () => {
                     h={8}
                     isLoading={isGettingMCPTools}
                     onClick={() => {
+                      const trimmedUrl = mcpUrl?.trim() || '';
+                      if (!trimmedUrl) {
+                        toast({
+                          status: 'warning',
+                          title: t('app:MCP_tools_url_is_empty')
+                        });
+                        return;
+                      }
                       const headerSecret = headerValue2StoreHeader(mcpHeaderSecret || {});
                       runGetMCPTools({
-                        url: mcpUrl || '',
+                        url: trimmedUrl,
                         headerSecret
                       });
                     }}

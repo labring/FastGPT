@@ -6,7 +6,6 @@ import { type ClientSession } from '../../../common/mongo';
 import { serviceEnv } from '../../../env';
 import { bridgeClientSessionToDbSession } from '../../mongo/sessionRun';
 import { getS3AvatarSource } from '../../s3/sources/avatar';
-import { isS3ObjectKey } from '../../s3/utils';
 import { imageService } from './service';
 
 const imageRouteBase = serviceEnv.NEXT_PUBLIC_BASE_URL;
@@ -25,13 +24,13 @@ export const copyAvatarImage = async ({
   if (!imageUrl) return;
 
   const avatarSource = getS3AvatarSource();
-  if (isS3ObjectKey(imageUrl?.slice(avatarSource.prefix.length), 'avatar')) {
+  if (avatarSource.extractManagedKey(imageUrl)) {
     const filename = (() => {
       const extname = path.extname(imageUrl);
       if (!extname) return getNanoid(6);
       return path.basename(imageUrl);
     })();
-    const key = await getS3AvatarSource().copyAvatar({
+    const key = await avatarSource.copyAvatar({
       key: imageUrl,
       teamId,
       filename,
@@ -73,7 +72,7 @@ export const removeImageByPath = (imagePath?: string, session?: ClientSession) =
       id,
       tx: bridgeClientSessionToDbSession(session, 'main')
     });
-  } else if (isS3ObjectKey(imagePath?.slice(getS3AvatarSource().prefix.length), 'avatar')) {
+  } else if (getS3AvatarSource().extractManagedKey(imagePath)) {
     return getS3AvatarSource().deleteAvatar(imagePath, session);
   }
 };

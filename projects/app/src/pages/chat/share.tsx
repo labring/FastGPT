@@ -83,6 +83,35 @@ type BrandingPageProps = {
   brandSession: React.MutableRefObject<ShareBrandSession>;
 };
 
+/**
+ * 过滤分享链接 URL query 中的空值，避免 `?var=` 覆盖应用变量默认值或污染上下文。
+ */
+export const formatShareCustomVariables = (
+  customVariables: Record<string, string | string[] | undefined>
+) =>
+  Object.fromEntries(
+    Object.entries(customVariables).filter(([_, value]) => {
+      if (value === undefined || value === '') return false;
+      if (Array.isArray(value)) return value.some((item) => item !== '');
+      return true;
+    })
+  );
+
+/**
+ * 合并分享链接外部变量与规范化后的表单变量：
+ * 表单变量（含用户编辑、默认值回退和类型转换）优先，未声明的非空 URL 参数继续透传。
+ */
+export const mergeShareChatVariables = ({
+  customVariables,
+  formVariables
+}: {
+  customVariables: Record<string, string | string[] | undefined>;
+  formVariables?: Record<string, any>;
+}) => ({
+  ...formatShareCustomVariables(customVariables),
+  ...formVariables
+});
+
 const OutLink = (props: Props & BrandingPageProps) => {
   const { t } = useSafeTranslation();
   const router = useRouter();
@@ -108,8 +137,8 @@ const OutLink = (props: Props & BrandingPageProps) => {
   const { outLinkAuthData, appId, chatId } = useChatStore();
 
   // Remove empty value field
-  const formatedCustomVariables = useMemo(() => {
-    return Object.fromEntries(Object.entries(customVariables).filter(([_, value]) => value !== ''));
+  const formatedCustomVariables = useMemoEnhance(() => {
+    return formatShareCustomVariables(customVariables);
   }, [customVariables]);
 
   const forbidLoadChatRef = useContextSelector(ChatContext, (v) => v.forbidLoadChat);
@@ -247,10 +276,10 @@ const OutLink = (props: Props & BrandingPageProps) => {
       const { responseText } = await streamFetch({
         data: {
           messages: histories,
-          variables: {
-            ...variables,
-            ...customVariables
-          },
+          variables: mergeShareChatVariables({
+            customVariables: formatedCustomVariables,
+            formVariables: variables
+          }),
           responseChatItemId,
           chatId: completionChatId,
           outLinkAuthData,
@@ -285,7 +314,7 @@ const OutLink = (props: Props & BrandingPageProps) => {
     },
     [
       chatId,
-      customVariables,
+      formatedCustomVariables,
       outLinkAuthData,
       isShowCite,
       props.showSkillReferences,

@@ -1,8 +1,16 @@
 import handler from '@/pages/api/core/chat/feedback/adminUpdate';
+import getRecordsV2Handler from '@/pages/api/core/chat/record/getRecords_v2';
+import getPaginationRecordsHandler from '@/pages/api/core/chat/record/getPaginationRecords';
 import {
   type AdminUpdateFeedbackBodyType,
   type AdminUpdateFeedbackResponseType
 } from '@fastgpt/global/openapi/core/chat/feedback/api';
+import type {
+  GetPaginationRecordsBodyType,
+  GetPaginationRecordsResponseType,
+  GetRecordsV2BodyType,
+  GetRecordsV2ResponseType
+} from '@fastgpt/global/openapi/core/chat/record/api';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ChatRoleEnum,
@@ -71,8 +79,9 @@ describe('adminUpdate api test', () => {
     });
   });
 
-  it('should update admin feedback successfully', async () => {
+  it('should update admin feedback and remain readable by record endpoints', async () => {
     const datasetId = getNanoid();
+    const collectionId = getNanoid();
     const feedbackDataId = getNanoid();
     const q = 'What is AI?';
     const a = 'AI stands for Artificial Intelligence';
@@ -88,6 +97,7 @@ describe('adminUpdate api test', () => {
         chatId,
         dataId,
         datasetId,
+        collectionId,
         feedbackDataId,
         q,
         a
@@ -97,18 +107,94 @@ describe('adminUpdate api test', () => {
     expect(res.code).toBe(200);
     expect(res.error).toBeUndefined();
 
-    // Verify that adminFeedback was updated
     const updatedChatItem = await MongoChatItem.findOne({
       appId,
       chatId,
       dataId
+    }).lean();
+
+    expect(updatedChatItem?.adminFeedback).toMatchObject({
+      datasetId,
+      collectionId,
+      feedbackDataId,
+      q,
+      a
     });
 
-    expect(updatedChatItem?.adminFeedback).toBeDefined();
-    expect(updatedChatItem?.adminFeedback?.datasetId).toBe(datasetId);
-    expect(updatedChatItem?.adminFeedback?.dataId).toBe(feedbackDataId);
-    expect(updatedChatItem?.adminFeedback?.q).toBe(q);
-    expect(updatedChatItem?.adminFeedback?.a).toBe(a);
+    const recordsV2Res = await Call<GetRecordsV2BodyType, EmptyQuery, GetRecordsV2ResponseType>(
+      getRecordsV2Handler,
+      {
+        auth: testUser,
+        body: { appId, chatId, pageSize: 10 }
+      }
+    );
+    expect(recordsV2Res.code).toBe(200);
+    expect(recordsV2Res.data?.list[0]).toMatchObject({
+      obj: ChatRoleEnum.AI,
+      adminFeedback: {
+        datasetId,
+        collectionId,
+        feedbackDataId,
+        q,
+        a
+      }
+    });
+
+    const paginationRes = await Call<
+      GetPaginationRecordsBodyType,
+      EmptyQuery,
+      GetPaginationRecordsResponseType
+    >(getPaginationRecordsHandler, {
+      auth: testUser,
+      body: { appId, chatId, offset: 0, pageSize: 10 }
+    });
+    expect(paginationRes.code).toBe(200);
+    expect(paginationRes.data?.list[0]).toMatchObject({
+      obj: ChatRoleEnum.AI,
+      adminFeedback: {
+        datasetId,
+        collectionId,
+        feedbackDataId,
+        q,
+        a
+      }
+    });
+  });
+
+  it('normalizes legacy persisted adminFeedback records without failing record queries', async () => {
+    await MongoChatItem.collection.updateOne(
+      { chatId, dataId, obj: ChatRoleEnum.AI },
+      {
+        $set: {
+          adminFeedback: {
+            datasetId: 'legacy-dataset',
+            dataId: 'legacy-feedback-data-id',
+            q: 'legacy question',
+            a: 'legacy answer'
+          }
+        }
+      }
+    );
+
+    const recordsV2Res = await Call<GetRecordsV2BodyType, EmptyQuery, GetRecordsV2ResponseType>(
+      getRecordsV2Handler,
+      {
+        auth: testUser,
+        body: { appId, chatId, pageSize: 10 }
+      }
+    );
+
+    expect(recordsV2Res.code).toBe(200);
+    expect(recordsV2Res.data?.list[0]).toMatchObject({
+      obj: ChatRoleEnum.AI,
+      adminFeedback: {
+        datasetId: 'legacy-dataset',
+        collectionId: '',
+        feedbackDataId: 'legacy-feedback-data-id',
+        q: 'legacy question',
+        a: 'legacy answer'
+      }
+    });
   });
 
   it('should fail when user does not have permission', async () => {
@@ -166,7 +252,7 @@ describe('adminUpdate api test', () => {
     const afterHuman = await MongoChatItem.findById(human._id).lean();
     expect(afterHuman?.adminFeedback).toBeUndefined();
     expect(afterHuman?.customFeedbacks).toEqual(['human-keep']);
-    expect((await MongoChatItem.findById(ai._id).lean())?.adminFeedback?.dataId).toBe(
+    expect((await MongoChatItem.findById(ai._id).lean())?.adminFeedback?.feedbackDataId).toBe(
       'fixture-reference'
     );
   });

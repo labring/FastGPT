@@ -5,6 +5,25 @@ import { StoreSecretValueTypeApiInputSchema } from '../../../../common/secret/ut
 import { CreateAppBodyBaseSchema } from '../common/api';
 import { McpToolConfigSchema } from '../../../../core/app/tool/mcpTool/type';
 
+const isValidMcpHttpUrl = (url: string) => {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
+export const McpServerUrlSchema = z
+  .string()
+  .trim()
+  .min(1, 'MCP server URL is required')
+  .refine(isValidMcpHttpUrl, 'MCP server URL must be a valid http or https URL')
+  .meta({
+    example: 'https://example.com/mcp',
+    description: 'MCP 服务地址'
+  });
+
 // Create mcp tool
 export const CreateMcpToolsBodySchema = CreateAppBodyBaseSchema.omit({
   type: true,
@@ -13,10 +32,7 @@ export const CreateMcpToolsBodySchema = CreateAppBodyBaseSchema.omit({
   chatConfig: true
 })
   .extend({
-    url: z.string().meta({
-      example: 'https://example.com/mcp',
-      description: 'MCP 服务地址'
-    }),
+    url: McpServerUrlSchema,
     headerSecret: StoreSecretValueTypeApiInputSchema.optional().meta({
       example: { Authorization: { value: 'token' } },
       description: '请求头密钥'
@@ -102,10 +118,7 @@ export type GetMcpChildrenResponseType = z.infer<typeof GetMcpChildrenResponseSc
 // Get MCP tools from remote server
 export const GetMcpToolsBodySchema = z
   .object({
-    url: z.string().meta({
-      example: 'https://example.com/mcp',
-      description: 'MCP 服务地址'
-    }),
+    url: McpServerUrlSchema,
     headerSecret: StoreSecretValueTypeApiInputSchema.optional().meta({
       example: { Authorization: { value: 'token' } },
       description: '请求头密钥'
@@ -128,10 +141,7 @@ export type GetMcpToolsResponseType = z.infer<typeof GetMcpToolsResponseSchema>;
 // Run MCP tool
 export const RunMcpToolBodySchema = z
   .object({
-    url: z.string().meta({
-      example: 'https://example.com/mcp',
-      description: 'MCP 服务地址'
-    }),
+    url: McpServerUrlSchema,
     toolName: z.string().meta({
       example: 'search',
       description: '工具名称'

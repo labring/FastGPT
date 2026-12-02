@@ -3,7 +3,7 @@ import {
   extractDeepestInteractive,
   isAgentAskInteractive
 } from '@fastgpt/global/core/workflow/runtime/utils';
-import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import { AdminFbkSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai/agent/type';
 import { MongoChatItem } from './chatItemSchema';
 import { MongoChat } from './chatSchema';
@@ -88,10 +88,42 @@ export async function getChatItems({
   hasMoreNext: boolean;
 }> {
   /**
-   * 读取时校验交互回复和计划展示数据；无效 select 按普通消息读取，不推断旧协议动作或恢复答案。
+   * 归一化历史持久化的管理员标注数据：兼容旧字段名（dataId/kbId/content）与缺失 collectionId，
+   * 避免存量记录阻断整页会话读取。
+   */
+  const normalizePersistedAdminFeedback = (raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const feedback = raw as Record<string, unknown>;
+    const normalized = {
+      feedbackDataId: feedback.feedbackDataId ?? feedback.dataId,
+      datasetId: feedback.datasetId ?? feedback.kbId,
+      collectionId: typeof feedback.collectionId === 'string' ? feedback.collectionId : '',
+      q: feedback.q ?? feedback.content,
+      ...(typeof feedback.a === 'string' ? { a: feedback.a } : {})
+    };
+    const parsed = AdminFbkSchema.safeParse(normalized);
+    if (parsed.success) return parsed.data;
+
+    logger.warn('Failed to parse persisted admin feedback', {
+      issues: parsed.error.issues
+    });
+    return undefined;
+  };
+
+  /**
+   * 读取时校验交互回复、管理员标注和计划展示数据；无效数据按降级处理，不阻断整页历史读取。
    */
   const normalizePersistedAgentData = (histories: ChatItemMiniType[]) => {
     histories.forEach((item) => {
+      if (item.obj === ChatRoleEnum.AI && item.adminFeedback !== undefined) {
+        const normalizedFeedback = normalizePersistedAdminFeedback(item.adminFeedback);
+        if (normalizedFeedback) {
+          item.adminFeedback = normalizedFeedback;
+        } else {
+          delete item.adminFeedback;
+        }
+      }
+
       if (!item.value) return;
 
       if (item.obj === ChatRoleEnum.Human) {

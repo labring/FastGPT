@@ -2,6 +2,7 @@ import { Box, Button, Flex } from '@chakra-ui/react';
 import FolderPath from '@/components/common/folder/Path';
 import { useTranslation } from 'next-i18next';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
+import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useContextSelector } from 'use-context-selector';
 import { AppContext } from '../../context';
 import { getAppFolderPath } from '@/web/core/app/api/app';
@@ -23,6 +24,7 @@ const Header = ({
   headerSecret: StoreSecretValueType;
 }) => {
   const { t } = useTranslation();
+  const { toast } = useToast();
   const appId = useContextSelector(AppContext, (v) => v.appId);
   const appName = useContextSelector(AppContext, (v) => v.appDetail?.name);
   const router = useRouter();
@@ -51,13 +53,25 @@ const Header = ({
   );
 
   const { runAsync: saveMCPTools, loading: isSavingMCPTools } = useRequest(
-    async () => {
-      return await postUpdateMCPTools({ appId, url, toolList, headerSecret });
+    async (trimmedUrl: string) => {
+      return await postUpdateMCPTools({ appId, url: trimmedUrl, toolList, headerSecret });
     },
     {
       successToast: t('common:update_success')
     }
   );
+
+  const onClickSave = () => {
+    const trimmedUrl = url.trim();
+    if (!trimmedUrl) {
+      toast({
+        status: 'warning',
+        title: t('app:MCP_tools_url_is_empty')
+      });
+      return;
+    }
+    void saveMCPTools(trimmedUrl);
+  };
 
   return (
     <Box h={14}>
@@ -82,7 +96,7 @@ const Header = ({
             <RouteTab />
           </Box>
         )} */}
-        <Button size={'sm'} isLoading={isSavingMCPTools} onClick={() => saveMCPTools()}>
+        <Button size={'sm'} isLoading={isSavingMCPTools} onClick={onClickSave}>
           {t('common:Save')}
         </Button>
       </Flex>
