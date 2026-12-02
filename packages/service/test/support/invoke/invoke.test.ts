@@ -549,6 +549,7 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       uId: 'user-1',
       teamId: 'team-1',
       tmbId: 'member-1',
+      hasVerifiedMember: true,
       usageId: 'usage-1',
       toolId: 'systemTool-kbSearch',
       permissions: [PluginPermissionEnum['dataset:read']],
@@ -630,6 +631,26 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
     ).getDatasetReadSession();
     expect(anonymousSession.isAnonymousVisitor).toBe(true);
     expect(anonymousSession.hasVerifiedMember).toBeUndefined();
+  });
+
+  it('prepareSystemToolInvoke 未显式传入 hasVerifiedMember 时不写入成员校验标记（应用 API Key 场景）', () => {
+    const prepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'external-uid-1',
+      teamId: 'team-1',
+      tmbId: 'key-owner-member-1',
+      hasVerifiedMember: false,
+      permissions: [PluginPermissionEnum['dataset:read']],
+      inputSchema: datasetToolSchema,
+      rawToolInput: { query: 'hello' }
+    });
+
+    const appKeySession = InvokeProcessor.getInstanceFromToken(
+      prepared.invokeToken
+    ).getDatasetReadSession();
+    expect(appKeySession.hasVerifiedMember).toBeUndefined();
+    expect(appKeySession.isAnonymousVisitor).toBeUndefined();
   });
 
   it('isDebugInvokeToolId 识别调试前缀并忽略普通工具或空值', () => {

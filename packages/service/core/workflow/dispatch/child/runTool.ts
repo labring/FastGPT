@@ -319,6 +319,7 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         uId,
         teamId: String(runningUserInfo.teamId),
         tmbId: String(runningUserInfo.tmbId),
+        hasVerifiedMember: runningUserInfo.hasVerifiedMember,
         isAnonymousVisitor: runningUserInfo.isAnonymousVisitor,
         usageId: props.usageId,
         toolId: toolConfig.systemTool.toolId,

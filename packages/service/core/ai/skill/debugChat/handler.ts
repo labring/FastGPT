@@ -262,7 +262,10 @@ export async function runSkillDebugChat({
         teamId,
         tmbId
       },
-      runningUserInfo: await getRunningUserInfoByTmbId(tmbId),
+      runningUserInfo: {
+        ...(await getRunningUserInfoByTmbId(tmbId)),
+        hasVerifiedMember: true
+      },
       chatId: runningChatId,
       responseChatItemId: finalResponseChatItemId,
       runtimeNodes,

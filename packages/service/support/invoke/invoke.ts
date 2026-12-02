@@ -244,6 +244,7 @@ export const prepareSystemToolInvoke = ({
   uId,
   teamId,
   tmbId,
+  hasVerifiedMember,
   isAnonymousVisitor,
   usageId,
   toolId,
@@ -258,6 +259,7 @@ export const prepareSystemToolInvoke = ({
   uId: string;
   teamId: string;
   tmbId: string;
+  hasVerifiedMember?: boolean;
   isAnonymousVisitor?: boolean;
   usageId?: string;
   toolId: string;
@@ -320,7 +322,8 @@ export const prepareSystemToolInvoke = ({
         tmbId,
         usageId,
         toolId,
-        ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : { hasVerifiedMember: true }),
+        ...(hasVerifiedMember && !isAnonymousVisitor ? { hasVerifiedMember: true } : {}),
+        ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {}),
         ...(resourceContext?.isRoot ? { isRoot: true } : {}),
         ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {}),
         ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {})

@@ -156,6 +156,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       responseAllData,
       canReadModerationRecords,
       outLinkUserId = customUid,
+      hasVerifiedMember,
       isAnonymousVisitor,
       showRunningStatus
     } = await (async () => {
@@ -425,6 +426,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       },
       runningUserInfo: {
         ...(await getRunningUserInfoByTmbId(tmbId)),
+        ...(hasVerifiedMember && !isAnonymousVisitor ? { hasVerifiedMember: true } : {}),
         ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {})
       },
       uid: String(outLinkUserId || tmbId),
@@ -689,6 +691,7 @@ const authShareChat = async ({
     responseAllData: app.type === AppTypeEnum.workflowTool,
     showCite,
     outLinkUserId: uid,
+    hasVerifiedMember,
     isAnonymousVisitor: !hasVerifiedMember,
     showRunningStatus,
     showSkillReferences

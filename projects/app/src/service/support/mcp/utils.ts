@@ -95,8 +95,7 @@ export const pluginNodes2InputSchema = (
     };
 
     if (input.required) {
-      // @ts-ignore
-      schema.required.push(input.key);
+      schema.required?.push(input.key);
     }
   });
 
@@ -140,8 +139,7 @@ export const workflow2InputSchema = (chatConfig?: {
     };
 
     if (item.required) {
-      // @ts-ignore
-      schema.required!.push(item.key);
+      schema.required?.push(item.key);
     }
   });
 
@@ -324,9 +322,10 @@ export const callMcpServerTool = async ({ key, toolName, inputs, authProxy }: to
 
     try {
       // 保持在 dispatchWorkFlow 参数求值时的原始顺序：先读运行成员，再构建资源快照。
-      const runningUserInfo = await profileStage({ event: 'runningUser.read' }, () =>
-        getRunningUserInfoByTmbId(effectiveTmbId)
-      );
+      const runningUserInfo = await profileStage({ event: 'runningUser.read' }, async () => ({
+        ...(await getRunningUserInfoByTmbId(effectiveTmbId)),
+        hasVerifiedMember: true
+      }));
       const resourceContext = createWorkflowResourceContext({
         resources,
         teamId: app.teamId

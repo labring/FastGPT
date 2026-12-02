@@ -231,6 +231,7 @@ export const dispatchTool = async ({
         uId: uid,
         teamId: String(runningUserInfo.teamId),
         tmbId: String(runningUserInfo.tmbId),
+        hasVerifiedMember: runningUserInfo.hasVerifiedMember,
         isAnonymousVisitor: runningUserInfo.isAnonymousVisitor,
         usageId,
         toolId: toolConfig.systemTool.toolId,
