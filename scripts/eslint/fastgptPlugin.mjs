@@ -859,6 +859,521 @@ const noDuplicateImportsRule = {
   })
 };
 
+/**
+ * 判断 AST 节点是否为 TypeScript 类型断言（`as T` 或 `<T>expr`）。
+ *
+ * @param {any} node
+ * @returns {boolean}
+ */
+const isTypeCastNode = (node) =>
+  Boolean(node && (node.type === 'TSAsExpression' || node.type === 'TSTypeAssertion'));
+
+/**
+ * 仅剥离非类型断言的 TypeScript 包装（`!`、`satisfies`、括号），保留内层 `as` / `<T>` 断言以便检测链式强转。
+ *
+ * @param {any} node
+ * @returns {any}
+ */
+const unwrapNonCastTsWrappers = (node) => {
+  let current = node;
+  while (
+    current &&
+    (current.type === 'TSNonNullExpression' ||
+      current.type === 'TSSatisfiesExpression' ||
+      current.type === 'ParenthesizedExpression')
+  ) {
+    current = current.expression;
+  }
+  return current;
+};
+
+/**
+ * 提取类型断言关键字与目标类型的源码位置（`as T` 或 `<T>`），
+ * 让多行表达式上新增/修改断言精确命中 diff 行级门禁，同时避免编辑存量多行表达式内部时被无关旧断言阻塞。
+ *
+ * @param {import('eslint').SourceCode} sourceCode
+ * @param {any} castNode
+ */
+const getCastAnnotationLoc = (sourceCode, castNode) => {
+  if (castNode.type === 'TSAsExpression') {
+    const asToken = sourceCode.getTokenAfter(castNode.expression, (token) => token.value === 'as');
+    return {
+      start: asToken?.loc.start ?? castNode.typeAnnotation.loc.start,
+      end: castNode.typeAnnotation.loc.end
+    };
+  }
+  const closeAngle = sourceCode.getTokenAfter(
+    castNode.typeAnnotation,
+    (token) => token.value === '>'
+  );
+  return {
+    start: castNode.loc.start,
+    end: closeAngle?.loc.end ?? castNode.typeAnnotation.loc.end
+  };
+};
+
+/**
+ * 合并两个源码位置区间为其最小包围区间。
+ *
+ * @param {{ start: { line: number; column: number }; end: { line: number; column: number } }} locA
+ * @param {{ start: { line: number; column: number }; end: { line: number; column: number } }} locB
+ */
+const mergeSourceLocs = (locA, locB) => {
+  const isBefore = (a, b) => a.line < b.line || (a.line === b.line && a.column < b.column);
+  return {
+    start: isBefore(locA.start, locB.start) ? locA.start : locB.start,
+    end: isBefore(locA.end, locB.end) ? locB.end : locA.end
+  };
+};
+
+const GLOBAL_OBJECT_NAMES = new Set(['globalThis', 'window', 'self']);
+
+/**
+ * 判断成员表达式的属性名是否静态匹配给定名称（支持 `.prop` 与 `['prop']`）。
+ *
+ * @param {any} memberExpr
+ * @param {string} name
+ * @returns {boolean}
+ */
+const isStaticMemberProperty = (memberExpr, name) => {
+  if (!memberExpr || memberExpr.type !== 'MemberExpression') return false;
+  if (!memberExpr.computed) {
+    return memberExpr.property?.type === 'Identifier' && memberExpr.property.name === name;
+  }
+  return memberExpr.property?.type === 'Literal' && memberExpr.property.value === name;
+};
+
+/**
+ * 判断表达式是否为 `JSON.parse(...)` 调用（含可选链及 `globalThis`/`window`/`self` 前缀与非空断言包装）。
+ *
+ * @param {any} node
+ * @returns {boolean}
+ */
+const isJsonParseCall = (node) => {
+  let current = unwrapNonCastTsWrappers(node);
+  if (current?.type === 'ChainExpression') {
+    current = current.expression;
+  }
+  if (current?.type !== 'CallExpression') return false;
+
+  let callee = unwrapNonCastTsWrappers(current.callee);
+  if (callee?.type === 'ChainExpression') {
+    callee = callee.expression;
+  }
+  if (!isStaticMemberProperty(callee, 'parse')) return false;
+
+  const targetObj = unwrapNonCastTsWrappers(callee.object);
+  if (targetObj?.type === 'Identifier' && targetObj.name === 'JSON') {
+    return true;
+  }
+  if (
+    isStaticMemberProperty(targetObj, 'JSON') &&
+    targetObj.object?.type === 'Identifier' &&
+    GLOBAL_OBJECT_NAMES.has(targetObj.object.name)
+  ) {
+    return true;
+  }
+  return false;
+};
+
+/**
+ * 判断类型断言目标是否为禁止用于 i18n key 的逃逸类型（`any`、`never` 或 `ParseKeys` / `*.ParseKeys`）。
+ *
+ * @param {any} typeNode
+ * @returns {boolean}
+ */
+const isForbiddenI18nCastType = (typeNode) => {
+  if (!typeNode) return false;
+  if (typeNode.type === 'TSAnyKeyword' || typeNode.type === 'TSNeverKeyword') {
+    return true;
+  }
+  if (typeNode.type === 'TSTypeReference') {
+    const typeName = typeNode.typeName;
+    if (typeName?.type === 'Identifier' && typeName.name === 'ParseKeys') {
+      return true;
+    }
+    if (
+      typeName?.type === 'TSQualifiedName' &&
+      typeName.right?.type === 'Identifier' &&
+      typeName.right.name === 'ParseKeys'
+    ) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * 判断调用目标是否为 i18n 翻译函数（`t(...)`、`i18nT(...)` 或 `*.t(...)` / `*?.t(...)`）。
+ *
+ * @param {any} callee
+ * @returns {boolean}
+ */
+const isTranslateCallee = (callee) => {
+  const target = callee?.type === 'ChainExpression' ? callee.expression : callee;
+  if (target?.type === 'Identifier') {
+    return target.name === 't' || target.name === 'i18nT';
+  }
+  return isStaticMemberProperty(target, 't');
+};
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noUnsafeTypeAssertionRule = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow high-risk TypeScript type assertions (as never, double casts via unknown/any, and direct JSON.parse casts)'
+    },
+    schema: []
+  },
+  create: (context) => {
+    const sourceCode = context.sourceCode;
+
+    const checkCast = (node) => {
+      const targetType = node.typeAnnotation;
+
+      if (targetType?.type === 'TSNeverKeyword') {
+        context.report({
+          loc: getCastAnnotationLoc(sourceCode, node),
+          message:
+            '禁止使用 as never / <never> 强转绕过类型检查，请补齐真实类型约束、使用类型守卫或收窄测试替身契约。'
+        });
+        return;
+      }
+
+      // 宽化为 unknown（例如 JSON.parse(raw) as unknown）是安全收窄起点，始终放行。
+      if (targetType?.type === 'TSUnknownKeyword') {
+        return;
+      }
+
+      const inner = unwrapNonCastTsWrappers(node.expression);
+      if (
+        isTypeCastNode(inner) &&
+        (inner.typeAnnotation?.type === 'TSUnknownKeyword' ||
+          inner.typeAnnotation?.type === 'TSAnyKeyword')
+      ) {
+        const innerLoc = getCastAnnotationLoc(sourceCode, inner);
+        const outerLoc = getCastAnnotationLoc(sourceCode, node);
+        context.report({
+          loc: mergeSourceLocs(innerLoc, outerLoc),
+          message:
+            '禁止使用 as unknown as T / as any as T 双重强转绕过类型检查，请通过 Zod Schema、类型守卫或收窄接口契约处理。'
+        });
+        return;
+      }
+
+      if (isJsonParseCall(node.expression)) {
+        context.report({
+          node,
+          message:
+            '禁止直接对 JSON.parse(...) 使用类型断言，请先收窄为 unknown（JSON.parse(...) as unknown）再经 Zod Schema 或类型守卫校验。'
+        });
+      }
+    };
+
+    return {
+      TSAsExpression: checkCast,
+      TSTypeAssertion: checkCast
+    };
+  }
+};
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noTAsAnyRule = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow casting the first argument of t()/i18nT()/*.t() to any, ParseKeys, or never'
+    },
+    schema: []
+  },
+  create: (context) => ({
+    CallExpression(node) {
+      if (!isTranslateCallee(node.callee) || node.arguments.length === 0) return;
+
+      let current = node.arguments[0];
+      while (
+        current &&
+        (current.type === 'TSAsExpression' ||
+          current.type === 'TSTypeAssertion' ||
+          current.type === 'TSNonNullExpression' ||
+          current.type === 'TSSatisfiesExpression' ||
+          current.type === 'ParenthesizedExpression')
+      ) {
+        if (isTypeCastNode(current) && isForbiddenI18nCastType(current.typeAnnotation)) {
+          context.report({
+            node: current,
+            message:
+              '禁止在 t()/i18nT() 首参使用 as any / as ParseKeys / as never 强转（会触发全量 i18n key 重载实例化或绕过校验），动态 key 请先将 t 收窄为 (key: string, options?: Record<string, unknown>) => string 后调用。'
+          });
+          return;
+        }
+        current = current.expression;
+      }
+    }
+  })
+};
+
+const EXPORTED_MAX_PARAMS = 2;
+
+/**
+ * 提取形参的规范化基础标识符名称（去除前导下划线并转小写），解构或 rest 形参返回 `null`。
+ *
+ * @param {any} param
+ * @returns {string | null}
+ */
+const getNormalizedParamName = (param) => {
+  const target = param?.type === 'AssignmentPattern' ? param.left : param;
+  if (target?.type !== 'Identifier') return null;
+  return target.name.replace(/^_+/, '').toLowerCase();
+};
+
+/**
+ * 提取函数签名中计入上限的形参列表（剔除 TypeScript 编译期 `this` 伪参数）。
+ *
+ * @param {any} fnNode
+ * @returns {any[]}
+ */
+const getCountedFunctionParams = (fnNode) => {
+  const params = fnNode?.params ?? [];
+  if (params.length > 0 && params[0]?.type === 'Identifier' && params[0].name === 'this') {
+    return params.slice(1);
+  }
+  return params;
+};
+
+/**
+ * 识别由 Express / Connect 框架强制位置参数约定的中间件签名：
+ * `(req, res, next)` 与 4 参数错误处理中间件 `(err, req, res, next)`。
+ *
+ * @param {any[]} countedParams
+ * @returns {boolean}
+ */
+const isFrameworkMiddlewareSignature = (countedParams) => {
+  if (countedParams.length === 3) {
+    const [p0, p1, p2] = countedParams.map(getNormalizedParamName);
+    return (
+      (p0 === 'req' || p0 === 'request') && (p1 === 'res' || p1 === 'response') && p2 === 'next'
+    );
+  }
+  if (countedParams.length === 4) {
+    const [p0, p1, p2, p3] = countedParams.map(getNormalizedParamName);
+    return (
+      (p0 === 'err' || p0 === 'error') &&
+      (p1 === 'req' || p1 === 'request') &&
+      (p2 === 'res' || p2 === 'response') &&
+      p3 === 'next'
+    );
+  }
+  return false;
+};
+
+/**
+ * 定位函数参数列表 `(...)` 的源码区间，确保报错仅覆盖签名行而非整个函数体，
+ * 避免修改存量多参函数内部实现时触发无关 diff 阻塞。
+ *
+ * @param {import('eslint').SourceCode} sourceCode
+ * @param {any} fnNode
+ */
+const getFunctionParamsLoc = (sourceCode, fnNode) => {
+  const params = fnNode.params;
+  const firstParam = params[0];
+  const lastParam = params[params.length - 1];
+  const openParen = sourceCode.getTokenBefore(firstParam, (token) => token.value === '(');
+  const closeParen = sourceCode.getTokenAfter(lastParam, (token) => token.value === ')');
+  return {
+    start: openParen?.loc.start ?? firstParam.loc.start,
+    end: closeParen?.loc.end ?? lastParam.loc.end
+  };
+};
+
+/**
+ * 提取变量声明初始化表达式中的函数节点（支持外层 `as` / `satisfies` / `!` 包装）。
+ *
+ * @param {any} initNode
+ * @returns {any | null}
+ */
+const extractFunctionInitializer = (initNode) => {
+  const unwrapped = unwrapTsExpression(initNode);
+  if (
+    unwrapped &&
+    (unwrapped.type === 'ArrowFunctionExpression' || unwrapped.type === 'FunctionExpression')
+  ) {
+    return unwrapped;
+  }
+  return null;
+};
+
+/** @type {import('eslint').Rule.RuleModule} */
+const exportedMaxParamsRule = {
+  meta: {
+    type: 'suggestion',
+    docs: {
+      description:
+        'Require object parameter when an exported function declares more than 2 parameters'
+    },
+    schema: []
+  },
+  create: (context) => {
+    if (isAmbientDeclarationFile(context.filename)) {
+      return {};
+    }
+
+    const sourceCode = context.sourceCode;
+
+    return {
+      Program(programNode) {
+        /** @type {Set<string>} */
+        const overloadedFnNames = new Set();
+        /** @type {Map<string, any[]>} */
+        const topLevelFnsByName = new Map();
+
+        const registerTopLevelFn = (name, fnNode) => {
+          if (!name) return;
+          const list = topLevelFnsByName.get(name) ?? [];
+          list.push(fnNode);
+          topLevelFnsByName.set(name, list);
+        };
+
+        // 1. 收集模块顶层函数声明、重载签名与函数变量，供重载去重及 `export { fn }` / `export default fn` 解析。
+        for (const stmt of programNode.body) {
+          if (stmt.type === 'TSDeclareFunction' && stmt.id?.name) {
+            overloadedFnNames.add(stmt.id.name);
+            registerTopLevelFn(stmt.id.name, stmt);
+          } else if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
+            registerTopLevelFn(stmt.id.name, stmt);
+          } else if (stmt.type === 'VariableDeclaration') {
+            for (const decl of stmt.declarations) {
+              if (decl.id?.type !== 'Identifier') continue;
+              const fnInit = extractFunctionInitializer(decl.init);
+              if (fnInit) registerTopLevelFn(decl.id.name, fnInit);
+            }
+          } else if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration) {
+            const decl = stmt.declaration;
+            if (decl.type === 'TSDeclareFunction' && decl.id?.name) {
+              overloadedFnNames.add(decl.id.name);
+              registerTopLevelFn(decl.id.name, decl);
+            } else if (decl.type === 'FunctionDeclaration' && decl.id?.name) {
+              registerTopLevelFn(decl.id.name, decl);
+            } else if (decl.type === 'VariableDeclaration') {
+              for (const varDecl of decl.declarations) {
+                if (varDecl.id?.type !== 'Identifier') continue;
+                const fnInit = extractFunctionInitializer(varDecl.init);
+                if (fnInit) registerTopLevelFn(varDecl.id.name, fnInit);
+              }
+            }
+          } else if (stmt.type === 'ExportDefaultDeclaration' && stmt.declaration) {
+            const decl = stmt.declaration;
+            if (decl.type === 'TSDeclareFunction' && decl.id?.name) {
+              overloadedFnNames.add(decl.id.name);
+              registerTopLevelFn(decl.id.name, decl);
+            } else if (decl.type === 'FunctionDeclaration' && decl.id?.name) {
+              registerTopLevelFn(decl.id.name, decl);
+            }
+          }
+        }
+
+        /** @type {Set<any>} */
+        const reportedFnNodes = new Set();
+
+        const formatMessage = (count) =>
+          `导出函数独立参数数量为 ${count}（超过 ${EXPORTED_MAX_PARAMS} 个），请改用对象参数传递以方便扩展且避免依赖位置顺序。`;
+
+        const checkFnNode = (fnNode) => {
+          const counted = getCountedFunctionParams(fnNode);
+          if (counted.length <= EXPORTED_MAX_PARAMS) return 0;
+          if (isFrameworkMiddlewareSignature(counted)) return 0;
+
+          if (!reportedFnNodes.has(fnNode)) {
+            reportedFnNodes.add(fnNode);
+            context.report({
+              loc: getFunctionParamsLoc(sourceCode, fnNode),
+              message: formatMessage(counted.length)
+            });
+          }
+          return counted.length;
+        };
+
+        const checkIndirectExportedName = (localName, exportNode) => {
+          const candidates = topLevelFnsByName.get(localName);
+          if (!candidates || candidates.length === 0) return;
+
+          const hasOverloads = overloadedFnNames.has(localName);
+          let maxViolationCount = 0;
+          for (const candidate of candidates) {
+            if (hasOverloads && candidate.type === 'FunctionDeclaration') continue;
+            const count = checkFnNode(candidate);
+            if (count > maxViolationCount) {
+              maxViolationCount = count;
+            }
+          }
+
+          // 间接导出（export { fn } / export default fn）同步报告在导出语句节点上，
+          // 确保仅新增导出行将存量内部多参函数对外暴露时同样命中 lint:diff。
+          if (maxViolationCount > 0) {
+            context.report({
+              node: exportNode,
+              message: formatMessage(maxViolationCount)
+            });
+          }
+        };
+
+        // 2. 遍历模块导出语句并校验直接导出与间接导出函数。
+        for (const stmt of programNode.body) {
+          if (stmt.type === 'ExportNamedDeclaration') {
+            if (stmt.exportKind === 'type') continue;
+
+            if (stmt.declaration) {
+              const decl = stmt.declaration;
+              if (decl.type === 'TSDeclareFunction') {
+                checkFnNode(decl);
+              } else if (decl.type === 'FunctionDeclaration') {
+                if (!decl.id?.name || !overloadedFnNames.has(decl.id.name)) {
+                  checkFnNode(decl);
+                }
+              } else if (decl.type === 'VariableDeclaration') {
+                for (const varDecl of decl.declarations) {
+                  if (varDecl.id?.type !== 'Identifier') continue;
+                  const fnInit = extractFunctionInitializer(varDecl.init);
+                  if (fnInit) checkFnNode(fnInit);
+                }
+              }
+            } else if (!stmt.source) {
+              for (const spec of stmt.specifiers) {
+                if (spec.type !== 'ExportSpecifier' || spec.exportKind === 'type') continue;
+                if (spec.local?.type === 'Identifier') {
+                  checkIndirectExportedName(spec.local.name, spec);
+                }
+              }
+            }
+          } else if (stmt.type === 'ExportDefaultDeclaration') {
+            const decl = stmt.declaration;
+            if (decl.type === 'TSDeclareFunction') {
+              checkFnNode(decl);
+            } else if (decl.type === 'FunctionDeclaration') {
+              if (!decl.id?.name || !overloadedFnNames.has(decl.id.name)) {
+                checkFnNode(decl);
+              }
+            } else {
+              const directFn = extractFunctionInitializer(decl);
+              if (directFn) {
+                checkFnNode(directFn);
+              } else {
+                const unwrapped = unwrapTsExpression(decl);
+                if (unwrapped?.type === 'Identifier') {
+                  checkIndirectExportedName(unwrapped.name, unwrapped);
+                }
+              }
+            }
+          }
+        }
+      }
+    };
+  }
+};
+
 /** @type {import('eslint').ESLint.Plugin} */
 export const fastgptEslintPlugin = {
   processors: {
@@ -875,6 +1390,9 @@ export const fastgptEslintPlugin = {
     'no-dynamic-i18n-key': noDynamicI18nKeyRule,
     'no-native-title-tooltip': noNativeTitleTooltipRule,
     'require-eslint-disable-reason': requireEslintDisableReasonRule,
-    'no-duplicate-imports': noDuplicateImportsRule
+    'no-duplicate-imports': noDuplicateImportsRule,
+    'no-unsafe-type-assertion': noUnsafeTypeAssertionRule,
+    'no-t-as-any': noTAsAnyRule,
+    'exported-max-params': exportedMaxParamsRule
   }
 };

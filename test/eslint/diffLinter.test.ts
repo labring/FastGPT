@@ -510,4 +510,133 @@ describe('scripts/eslint/diff', () => {
       })
     ]);
   });
+
+  it('isolates untouched legacy Batch 4 violations and catches only newly added casts, t(key as any), and >2-param signatures', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/batch4.ts';
+
+    const baseLines = [
+      'export const legacyNever = (v: unknown) => v as never;',
+      'export const legacyDouble = (v: string) => v as unknown as number;',
+      'export const legacyJson = (raw: string) => JSON.parse(raw) as { ok: boolean };',
+      'export const legacyTranslate = (t: (k: string) => string, k: string) => t(k as any);',
+      'export function legacyMultiParam(',
+      '  a: string,',
+      '  b: number,',
+      '  c: boolean',
+      ') {',
+      '  const prefix = `${a}:${b}`;',
+      '  return c ? prefix : a;',
+      '}',
+      'export const clean = 1;',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init legacy batch4 violations'], repoDir);
+
+    // 仅修改存量多参函数内部实现行，不应被未改动的旧签名或其他旧违规阻塞
+    const bodyOnlyLines = [...baseLines];
+    bodyOnlyLines[9] = '  const prefix = `${a}-${b}`;';
+    writeRepoFile(repoDir, relPath, bodyOnlyLines.join('\n'));
+
+    const bodyEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(bodyEditResult.errorCount).toBe(0);
+
+    // 增量新增高危强转、t(key as any) 与新的 3 参导出函数时，必须精准拦截新增行
+    const addedViolationLines = [
+      ...bodyOnlyLines.slice(0, -1),
+      'export const addedNever = (v: unknown) => v as never;',
+      'export const addedJson = (raw: string) => JSON.parse(raw) as { id: string };',
+      'export const addedT = (t: (k: string) => string, k: string) => t(k as any);',
+      'export const addedParams = (a: string, b: number, c: boolean) => [a, b, c];',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, addedViolationLines.join('\n'));
+
+    const addedResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(addedResult.errorCount).toBe(4);
+    expect(addedResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-unsafe-type-assertion',
+        line: 14
+      }),
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-unsafe-type-assertion',
+        line: 15
+      }),
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-t-as-any',
+        line: 16
+      }),
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 17
+      })
+    ]);
+  });
+
+  it('catches indirect export of a legacy 3-param internal function and newly inserted middle as unknown cast in diff', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/batch4Edge.ts';
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'function internalHelper(a: number, b: number, c: number) {',
+        '  return a + b + c;',
+        '}',
+        'export const castValue = (v: string | number) =>',
+        '  (',
+        '    v',
+        '  ) as number;',
+        'export const useHelper = () => internalHelper(1, 2, 3);',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init valid internal helper and single cast'], repoDir);
+
+    // 增量仅在中间行插入 as unknown 且在末尾通过 export { internalHelper } 暴露旧内部函数
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'function internalHelper(a: number, b: number, c: number) {',
+        '  return a + b + c;',
+        '}',
+        'export const castValue = (v: string | number) =>',
+        '  (',
+        '    v as unknown',
+        '  ) as number;',
+        'export const useHelper = () => internalHelper(1, 2, 3);',
+        'export { internalHelper };',
+        ''
+      ].join('\n')
+    );
+
+    const result = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(result.errorCount).toBe(2);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-unsafe-type-assertion',
+        line: 6,
+        endLine: 7
+      }),
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 9
+      })
+    ]);
+  });
 });

@@ -381,6 +381,192 @@ describe('FastGPT root ESLint governance rules', () => {
         filePath: 'packages/global/core/demo/dupInlineType.ts',
         code: "import { type A } from './x';\nimport { type B } from './x';\nexport type T = A & B;\n",
         ruleId: 'fastgpt/no-duplicate-imports'
+      },
+      {
+        name: 'as never cast in production file',
+        filePath: 'packages/service/core/demo/cast.ts',
+        code: 'export const run = (v: unknown) => v as never;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'as never cast in test file (unified test rules)',
+        filePath: 'packages/service/test/core/demo/cast.test.ts',
+        code: 'export const mock = {} as never;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'angle-bracket <never> cast',
+        filePath: 'packages/service/core/demo/castAngleNever.ts',
+        code: 'export const run = (v: unknown) => <never>v;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'double cast via as unknown as T',
+        filePath: 'packages/service/core/demo/castDouble.ts',
+        code: 'export const run = (v: string) => v as unknown as number;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'angle-bracket double cast <T>(v as unknown)',
+        filePath: 'packages/service/core/demo/castAngleDouble.ts',
+        code: 'export const run = (v: string) => <number>(v as unknown);\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'angle-bracket double cast (<unknown>v) as T',
+        filePath: 'packages/service/core/demo/castAngleInner.ts',
+        code: 'export const run = (v: string) => (<unknown>v) as number;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'double cast via as any as T',
+        filePath: 'packages/service/core/demo/castAnyDouble.ts',
+        code: 'export const run = (v: string) => v as any as number;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'double cast wrapped with non-null assertion (v as unknown)! as T',
+        filePath: 'packages/service/core/demo/castNonNullDouble.ts',
+        code: 'export const run = (v: string) => (v as unknown)! as number;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'direct JSON.parse(...) as T cast',
+        filePath: 'packages/service/core/demo/jsonCast.ts',
+        code: 'export const parseCfg = (raw: string) => JSON.parse(raw) as { ok: boolean };\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'direct JSON.parse(...) as any cast',
+        filePath: 'packages/service/core/demo/jsonCastAny.ts',
+        code: 'export const parseCfg = (raw: string) => JSON.parse(raw) as any;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'angle-bracket <T>JSON.parse(...) cast',
+        filePath: 'packages/service/core/demo/jsonAngleCast.ts',
+        code: 'export const parseCfg = (raw: string) => <{ ok: boolean }>JSON.parse(raw);\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'globalThis.JSON.parse(...) as T cast',
+        filePath: 'packages/service/core/demo/jsonGlobalCast.ts',
+        code: 'export const parseCfg = (raw: string) => globalThis.JSON.parse(raw) as { ok: boolean };\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'optional-chained JSON?.parse(...) as T cast',
+        filePath: 'packages/service/core/demo/jsonOptionalCast.ts',
+        code: 'export const parseCfg = (raw: string) => JSON?.parse(raw) as { ok: boolean };\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 't(key as any) in production file',
+        filePath: 'projects/app/src/pageComponents/demo/Label.tsx',
+        code: 'export const run = (t: (k: string) => string, k: string) => t(k as any);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 'i18n.t(key as any) in test file (unified test rules)',
+        filePath: 'projects/app/test/web/demo/i18n.test.ts',
+        code: 'export const run = (i18n: { t: (k: string) => string }, k: string) => i18n.t(k as any);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(<any>key) angle-bracket cast',
+        filePath: 'packages/web/components/demo/label.ts',
+        code: 'export const run = (t: (k: string) => string, k: string) => t(<any>k);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(key as ParseKeys)',
+        filePath: 'projects/app/src/pageComponents/demo/Label.tsx',
+        code: 'type ParseKeys<Ns = string> = Ns;\nexport const run = (t: (k: ParseKeys) => string, k: string) => t(k as ParseKeys);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(key as i18next.ParseKeys)',
+        filePath: 'projects/app/src/pageComponents/demo/Label.tsx',
+        code: 'export const run = (t: (k: string) => string, k: string) => t(k as i18next.ParseKeys);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(key as unknown as ParseKeys)',
+        filePath: 'projects/app/src/pageComponents/demo/Label.tsx',
+        code: 'type ParseKeys = string;\nexport const run = (t: (k: ParseKeys) => string, k: unknown) => t(k as unknown as ParseKeys);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(key as never)',
+        filePath: 'projects/app/src/pageComponents/demo/Label.tsx',
+        code: 'export const run = (t: (k: string) => string, k: string) => t(k as never);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 'i18nT(key as any)',
+        filePath: 'packages/global/core/demo/i18n.ts',
+        code: 'export const run = (i18nT: (k: string) => string, k: string) => i18nT(k as any);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 'member translator flow.t(key as any) and optional i18n?.t(key as any)',
+        filePath: 'projects/app/src/pageComponents/demo/FlowLabel.tsx',
+        code: 'export const run = (flow: { t?: (k: string) => string }, k: string) => flow.t?.(k as any);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 'exported function declaration with 3 params',
+        filePath: 'packages/service/core/demo/params.ts',
+        code: 'export function createItem(a: string, b: number, c: boolean) { return [a, b, c]; }\n',
+        ruleId: 'fastgpt/exported-max-params'
+      },
+      {
+        name: 'exported arrow function with default/optional 3rd param',
+        filePath: 'packages/service/core/demo/paramsArrow.ts',
+        code: 'export const createItem = (a: string, b?: number, c = true) => [a, b, c];\n',
+        ruleId: 'fastgpt/exported-max-params'
+      },
+      {
+        name: 'exported arrow function with rest param as 3rd slot',
+        filePath: 'packages/service/core/demo/paramsRest.ts',
+        code: 'export const joinPath = (base: string, seg: string, ...rest: string[]) => [base, seg, ...rest].join("/");\n',
+        ruleId: 'fastgpt/exported-max-params'
+      },
+      {
+        name: 'export default anonymous function with 3 params',
+        filePath: 'packages/service/core/demo/paramsDefault.ts',
+        code: 'export default function (a: string, b: number, c: boolean) { return [a, b, c]; }\n',
+        ruleId: 'fastgpt/exported-max-params'
+      },
+      {
+        name: 'export default arrow function with 3 params',
+        filePath: 'packages/service/core/demo/paramsDefaultArrow.ts',
+        code: 'export default (a: string, b: number, c: boolean) => [a, b, c];\n',
+        ruleId: 'fastgpt/exported-max-params'
+      },
+      {
+        name: 'indirect export { fn } referencing top-level 3-param function',
+        filePath: 'packages/service/core/demo/paramsIndirect.ts',
+        code: 'function createItem(a: string, b: number, c: boolean) { return [a, b, c]; }\nexport { createItem };\n',
+        ruleId: 'fastgpt/exported-max-params'
+      },
+      {
+        name: 'indirect export default fn referencing top-level 3-param arrow',
+        filePath: 'packages/service/core/demo/paramsIndirectDefault.ts',
+        code: 'const createItem = (a: string, b: number, c: boolean) => [a, b, c];\nexport default createItem;\n',
+        ruleId: 'fastgpt/exported-max-params'
+      },
+      {
+        name: 'exported function with this pseudo-param plus 3 real params',
+        filePath: 'packages/service/core/demo/paramsThis.ts',
+        code: 'export function run(this: { id: string }, a: string, b: number, c: boolean) { return [this.id, a, b, c]; }\n',
+        ruleId: 'fastgpt/exported-max-params'
+      },
+      {
+        name: 'business handler (req, res, body, options?) is not exempt as Express middleware',
+        filePath: 'packages/service/core/demo/handler.ts',
+        code: 'export function handleDebug(req: unknown, res: unknown, body: unknown, options?: unknown) { return [req, res, body, options]; }\n',
+        ruleId: 'fastgpt/exported-max-params'
       }
     ];
 
@@ -599,6 +785,48 @@ describe('FastGPT root ESLint governance rules', () => {
     expect(result.messages.filter((m) => m.severity === 2)).toEqual([]);
   });
 
+  it('reports overloaded exported functions once per violating overload and only on parameter lines', async () => {
+    const messages = await lintSnippet({
+      filePath: 'packages/service/core/demo/overloads.ts',
+      code: [
+        'export function format(a: string): string;',
+        'export function format(',
+        '  a: string,',
+        '  b: number,',
+        '  c: boolean',
+        '): string;',
+        'export function format(a: string, b?: number, c?: boolean): string {',
+        '  return `${a}-${b ?? 0}-${String(c ?? false)}`;',
+        '}',
+        ''
+      ].join('\n')
+    });
+    const hits = messages.filter(
+      (message) => message.severity === 2 && message.ruleId === 'fastgpt/exported-max-params'
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.line).toBe(2);
+    expect(hits[0]?.endLine).toBe(6);
+  });
+
+  it('reports a single unsafe-type-assertion error per chained or combined cast node', async () => {
+    const cases = [
+      'export const a = (v: unknown) => (v as unknown) as never;\n',
+      'export const b = (raw: string) => JSON.parse(raw) as unknown as { ok: boolean };\n',
+      'export const c = (v: string) => (v as unknown as number) as boolean;\n'
+    ];
+    for (const code of cases) {
+      const messages = await lintSnippet({
+        filePath: 'packages/service/core/demo/singleReport.ts',
+        code
+      });
+      const hits = messages.filter(
+        (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-unsafe-type-assertion'
+      );
+      expect(hits).toHaveLength(1);
+    }
+  });
+
   it('allows valid replacements and documented bootstrap exemptions without false positives', async () => {
     const allowedCases = [
       {
@@ -731,6 +959,84 @@ describe('FastGPT root ESLint governance rules', () => {
         name: 'benchmark script may use console',
         filePath: 'packages/service/test/core/demo/perf.benchmark.ts',
         code: "console.log('benchmark summary');\n"
+      },
+      {
+        name: 'JSON.parse(...) as unknown is allowed as safe narrowing entry',
+        filePath: 'packages/service/core/demo/safeJson.ts',
+        code: 'export const parseSafe = (raw: string) => JSON.parse(raw) as unknown;\nexport const parseSafeAngle = (raw: string) => <unknown>JSON.parse(raw);\n'
+      },
+      {
+        name: 'exhaustiveness checks with satisfies never and typed never binding are allowed',
+        filePath: 'packages/global/core/demo/exhaustive.ts',
+        code: 'export const check = (v: never) => {\n  const unreachable: never = v;\n  return unreachable satisfies never;\n};\n'
+      },
+      {
+        name: 'single type assertion and as const are allowed outside forbidden patterns',
+        filePath: 'packages/global/core/demo/singleCast.ts',
+        code: "export const list = ['a', 'b'] as const;\nexport const widen = (x: string) => x as string | number;\n"
+      },
+      {
+        name: 'narrowing t at call boundary instead of casting key as any',
+        filePath: 'projects/app/src/pageComponents/demo/SafeTranslate.tsx',
+        code: [
+          'export const run = (t: (k: string) => string, dynamicKey: string) => {',
+          '  const translate = t as (key: string, options?: Record<string, unknown>) => string;',
+          '  return translate(dynamicKey);',
+          '};',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'cast on inner helper argument inside t(...) is not treated as t(key as any)',
+        filePath: 'projects/app/src/pageComponents/demo/NestedCall.tsx',
+        code: "export const run = ({ t, getErr, e }: { t: (k: string) => string; getErr: (err: unknown, d: unknown) => string; e: unknown }) => t(getErr(e, t('common:err') as any));\n"
+      },
+      {
+        name: 'exported functions with <=2 params, this pseudo-param, or 1 fixed + rest param',
+        filePath: 'packages/service/core/demo/validParams.ts',
+        code: [
+          'export function pair(a: string, b: number) { return [a, b]; }',
+          'export function withThis(this: { id: string }, a: string, b: number) { return [this.id, a, b]; }',
+          'export const withRest = (base: string, ...parts: string[]) => [base, ...parts].join("/");',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'overloaded exported function where all public overloads have <=2 params',
+        filePath: 'packages/service/core/demo/validOverload.ts',
+        code: [
+          'export function parse(a: string): string;',
+          'export function parse(a: string, b: number): string;',
+          'export function parse(a: string, b?: number, _internalDepth?: number): string {',
+          '  return `${a}:${b ?? 0}:${_internalDepth ?? 0}`;',
+          '}',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'Express/Connect middleware (req, res, next) and error middleware (err, req, res, next)',
+        filePath: 'packages/service/common/middle/demo.ts',
+        code: [
+          'export function authMiddleware(req: unknown, res: unknown, next: () => void) { void req; void res; next(); }',
+          'export const errorMiddleware = (err: unknown, req: unknown, res: unknown, next: () => void) => { void err; void req; void res; next(); };',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'unexported internal helper, inline array callback, exported class method, curried factory, and ambient .d.ts',
+        filePath: 'packages/service/core/demo/nonExported.ts',
+        code: [
+          'function internalHelper(a: number, b: number, c: number) { return a + b + c; }',
+          'export const sum = (items: number[]) => items.map((item, idx, arr) => internalHelper(item, idx, arr.length));',
+          'export const makeReducer = (init: number) => (acc: number, item: number, idx: number) => acc + item + idx + init;',
+          'export class Cache { set(key: string, val: string, ttl?: number) { return [key, val, ttl]; } }',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'ambient .d.ts exported function with >2 params is exempt',
+        filePath: 'packages/service/types/thirdParty.d.ts',
+        code: 'export function thirdPartyCall(a: string, b: number, c: boolean): void;\n'
       }
     ];
 

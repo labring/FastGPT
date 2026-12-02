@@ -229,6 +229,9 @@ export default defineConfig([
       'fastgpt/no-native-title-tooltip': 'error',
       'fastgpt/require-eslint-disable-reason': 'error',
       'fastgpt/no-duplicate-imports': 'error',
+      'fastgpt/no-unsafe-type-assertion': 'error',
+      'fastgpt/no-t-as-any': 'error',
+      'fastgpt/exported-max-params': 'error',
 
       '@next/next/no-html-link-for-pages': 'off',
       'react-hooks/rules-of-hooks': 'off'

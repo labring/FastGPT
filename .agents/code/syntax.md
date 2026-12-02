@@ -183,7 +183,7 @@ export type MessageParam = z.infer<typeof MessageParamSchema>;
 
 ### 类型守卫与 `unknown` 收窄
 
-- **边界值先校验再收窄**：外部输入、JSON/文件载荷、上游 HTTP 2xx 业务载荷与 `catch` 捕获的 `unknown`，统一通过 Zod Schema 或 `is` 类型守卫收窄，**禁止用 `as T`、`as Record<string, unknown>`、`as never`、`as unknown as` 绕过运行时校验**（测试同理：用真实工厂或窄契约替身，不将残缺对象强转为完整上下文）。实体 ID 同样在边界校验并规范化：外部入参用 `createEntityIdSchema` / `EntityIdStringSchema` 校验并统一为小写 hex；`normalizeEntityId` 不做校验（非法值原样返回），只用于已确认合法的 ID。后续的比较、去重、`Map` key、置顶与排除都使用规范化后的值，与数据库等值语义保持一致。
+- **边界值先校验再收窄**：外部输入、JSON/文件载荷、上游 HTTP 2xx 业务载荷与 `catch` 捕获的 `unknown`，统一通过 Zod Schema 或 `is` 类型守卫收窄，**禁止用类型断言绕过运行时校验**（测试同理：用真实工厂或窄契约替身，不将残缺对象强转为完整上下文）。实体 ID 同样在边界校验并规范化：外部入参用 `createEntityIdSchema` / `EntityIdStringSchema` 校验并统一为小写 hex；`normalizeEntityId` 不做校验（非法值原样返回），只用于已确认合法的 ID。后续的比较、去重、`Map` key、置顶与排除都使用规范化后的值，与数据库等值语义保持一致。
 - **读取 `unknown` 对象属性用 `in` 检查存在性**：对象判非空后以 `'code' in err` 或 `Object.hasOwn` 判定，不靠 `as { code?: string }` 扩充形状，避免 `null` 或非对象抛出新异常。
 - **禁止半截类型守卫**：守卫声明的目标类型所依赖的所有字段都须经过验证，不能仅查单个判别字段（如 `role`）即断言为完整复杂类型。
 
@@ -508,7 +508,7 @@ export const cleanCountLimit = async ({
 
 ### 规避高开销类型实例化热点，不以牺牲契约为代价
 
-- **动态 i18n Key 收窄调用边界**：项目 i18next 联合类型包含数千个 key，禁止对运行期动态字符串直接写 `t(dynamicKey as any)` 或 `t(dynamicKey as ParseKeys)`；应先将 `t` 收窄为 `(key: string, options?: Record<string, unknown>) => string` 或通过统一动态翻译 helper 调用。
+- **动态 i18n Key 收窄调用边界**：项目 i18next 联合类型包含数千个 key，运行期动态字符串须先将 `t` 收窄为 `(key: string, options?: Record<string, unknown>) => string` 或通过统一动态翻译 helper 调用，避免触发全量重载分发。
 - **表单泛型剔除无关递归字段**：`useForm<T>()` 仅包含表单实际 `register` / `watch` 的字段，用 `Omit<...>` 排除深层递归字段（如 `workflow`），避免 `FieldPath<T>` 递归路径展开爆炸。
 - **严禁破坏公共类型契约的“伪优化”**：不得为压 `.d.ts` 体积将公开 Zod Object 强擦除为 `z.ZodType`（会丢失 `.shape` / `.strict()` / `.safeExtend()`），也不得破坏已发布 SDK 的 `protected` 继承契约。
 
