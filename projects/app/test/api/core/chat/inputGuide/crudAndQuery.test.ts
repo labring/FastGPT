@@ -14,6 +14,7 @@ import {
   WriteRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { getUser } from '@test/datas/users';
@@ -219,6 +220,22 @@ describe('ChatInputGuide CRUD & query API regression', () => {
     expect(afterDel.data.total).toBe(2);
     expect(afterDel.data.list.map((item: { _id: string }) => item._id)).not.toContain(guide1._id);
     expect(afterDel.data.list.map((item: { _id: string }) => item._id)).toContain(guide2._id);
+
+    // 批量删除包含非法 ID 时在 API 边界整批拒绝，不执行部分删除
+    const invalidDelRes = await Call(deleteHandler, {
+      auth: owner,
+      body: { appId, dataIdList: [guide2._id, 'invalid-id'] }
+    });
+    expect(invalidDelRes.code).not.toBe(200);
+    expect(getZodParseErrorInputSource(invalidDelRes.error)).toEqual({ inputSource: 'body' });
+    const afterInvalidDel = await Call(listHandler, {
+      auth: owner,
+      body: { appId, pageNum: 1, pageSize: 10 }
+    });
+    expect(afterInvalidDel.data.total).toBe(2);
+    expect(afterInvalidDel.data.list.map((item: { _id: string }) => item._id)).toContain(
+      guide2._id
+    );
 
     // 清空本应用引导词不误删他应用
     const delAllRes = await Call(deleteAllHandler, {

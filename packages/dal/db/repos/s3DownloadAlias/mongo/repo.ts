@@ -1,7 +1,11 @@
 import type { ClientSession } from 'mongoose';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
-import { extractMongoProjectedNow, MongoRepositoryBase } from '../../../mongo/base';
+import {
+  extractMongoProjectedNow,
+  isPureMongoDuplicateKeyBulkError,
+  MongoRepositoryBase
+} from '../../../mongo/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -76,42 +80,6 @@ const toPlainDoc = (doc: unknown): unknown => {
     return doc.toObject();
   }
   return doc;
-};
-
-const getWriteErrorCode = (entry: unknown): unknown => {
-  if (entry === null || entry === undefined || typeof entry !== 'object') {
-    return undefined;
-  }
-  if ('code' in entry && entry.code !== undefined) {
-    return entry.code;
-  }
-  if (
-    'err' in entry &&
-    entry.err !== null &&
-    entry.err !== undefined &&
-    typeof entry.err === 'object' &&
-    'code' in entry.err
-  ) {
-    return entry.err.code;
-  }
-  return undefined;
-};
-
-const isPureUniqueConflictError = (error: unknown): boolean => {
-  if (!isDbUniqueConflictError(error)) {
-    return false;
-  }
-  if (
-    error !== null &&
-    error !== undefined &&
-    typeof error === 'object' &&
-    'writeErrors' in error &&
-    Array.isArray(error.writeErrors) &&
-    error.writeErrors.length > 0
-  ) {
-    return error.writeErrors.every((entry) => getWriteErrorCode(entry) === 11000);
-  }
-  return true;
 };
 
 const extractInsertedDocs = (error: unknown): unknown[] => {
@@ -385,7 +353,7 @@ export class MongoS3DownloadAliasRepository
             resultsByIndex[pendingInsertIndices[j]!] = toPlainDoc(inserted[j]);
           }
         } catch (error) {
-          if (isPureUniqueConflictError(error)) {
+          if (isPureMongoDuplicateKeyBulkError(error)) {
             throw new DbUniqueConflictError({ table: this.tableName, cause: error });
           }
           throw error;
@@ -406,7 +374,7 @@ export class MongoS3DownloadAliasRepository
       });
       return inserted.map((doc) => this.parseRow(toPlainDoc(doc)));
     } catch (error) {
-      if (!isPureUniqueConflictError(error)) {
+      if (!isPureMongoDuplicateKeyBulkError(error)) {
         throw error;
       }
 

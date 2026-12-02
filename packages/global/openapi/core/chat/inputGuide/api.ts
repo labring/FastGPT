@@ -89,7 +89,7 @@ export type CreateChatInputGuideResponseType = z.infer<typeof CreateChatInputGui
 export const DeleteChatInputGuideBodySchema = z.object({
   appId: z.string().meta({ example: '68ad85a7463006c963799a05', description: '应用 ID' }),
   dataIdList: z
-    .array(z.string())
+    .array(ObjectIdSchema)
     .min(1)
     .meta({
       example: ['68ad85a7463006c963799a05', '68ad85a7463006c963799a06'],

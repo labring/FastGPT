@@ -296,7 +296,7 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
           insertManySpy.mockRejectedValueOnce({
             code: 11000,
             writeErrors: [{ err: { code: 11000 } }, { err: { code: 121 } }]
-          } as unknown as never);
+          });
           await expect(
             repo.createManyIgnoreDuplicates({
               data: { appId, textList: ['dup', 'doc-validation-err'] }
@@ -313,7 +313,7 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
                 errmsg: 'waiting for replication timed out'
               })
             }
-          } as unknown as never);
+          });
           await expect(
             repo.createManyIgnoreDuplicates({
               data: { appId, textList: ['write-concern-err'] }

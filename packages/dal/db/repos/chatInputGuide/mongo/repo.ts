@@ -1,10 +1,10 @@
 import type { FilterQuery, Types } from 'mongoose';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { isDbUniqueConflictError } from '../../../errors';
 import {
   buildEqOrInFilter,
   DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+  isPureMongoDuplicateKeyBulkError,
   MongoRepositoryBase
 } from '../../../mongo/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
@@ -42,83 +42,6 @@ const buildAppSearchFilter = ({
     ? { text: { $regex: replaceRegChars(searchKey), $options: 'i' } }
     : {})
 });
-
-const getWriteErrorCode = (entry: unknown): unknown => {
-  if (entry === null || entry === undefined || typeof entry !== 'object') {
-    return undefined;
-  }
-  if ('code' in entry && entry.code !== undefined) {
-    return entry.code;
-  }
-  if (
-    'err' in entry &&
-    entry.err !== null &&
-    entry.err !== undefined &&
-    typeof entry.err === 'object' &&
-    'code' in entry.err
-  ) {
-    return entry.err.code;
-  }
-  return undefined;
-};
-
-const hasWriteConcernErrors = (error: unknown): boolean => {
-  if (error === null || error === undefined || typeof error !== 'object') {
-    return false;
-  }
-  if (
-    'writeConcernErrors' in error &&
-    Array.isArray(error.writeConcernErrors) &&
-    error.writeConcernErrors.length > 0
-  ) {
-    return true;
-  }
-  if (
-    'result' in error &&
-    error.result !== null &&
-    error.result !== undefined &&
-    typeof error.result === 'object'
-  ) {
-    if (
-      'writeConcernErrors' in error.result &&
-      Array.isArray(error.result.writeConcernErrors) &&
-      error.result.writeConcernErrors.length > 0
-    ) {
-      return true;
-    }
-    if (
-      'getWriteConcernError' in error.result &&
-      typeof error.result.getWriteConcernError === 'function'
-    ) {
-      const writeConcernError: unknown = error.result.getWriteConcernError();
-      if (writeConcernError !== null && writeConcernError !== undefined) {
-        return true;
-      }
-    }
-  }
-  return false;
-};
-
-/**
- * 仅当批量写入异常完全由唯一索引冲突（11000）引起且不含写关注或非重复键错误时返回 true，
- * 防止无意吞掉校验、超时或网络等系统性故障。
- */
-const isPureDuplicateKeyBulkError = (error: unknown): boolean => {
-  if (!isDbUniqueConflictError(error) || hasWriteConcernErrors(error)) {
-    return false;
-  }
-  if (
-    error !== null &&
-    error !== undefined &&
-    typeof error === 'object' &&
-    'writeErrors' in error &&
-    Array.isArray(error.writeErrors) &&
-    error.writeErrors.length > 0
-  ) {
-    return error.writeErrors.every((entry) => getWriteErrorCode(entry) === 11000);
-  }
-  return true;
-};
 
 const extractBulkInsertedCount = ({
   error,
@@ -354,7 +277,7 @@ export class MongoChatInputGuideRepository
         });
         insertedCount += inserted.length;
       } catch (error) {
-        if (!isPureDuplicateKeyBulkError(error)) {
+        if (!isPureMongoDuplicateKeyBulkError(error)) {
           throw error;
         }
         insertedCount += extractBulkInsertedCount({

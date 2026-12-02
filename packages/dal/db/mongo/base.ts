@@ -220,6 +220,117 @@ export const isMongoUniqueConflictOnFields = ({
   );
 };
 
+const getMongoWriteErrorCode = (entry: unknown): unknown => {
+  if (entry === null || entry === undefined || typeof entry !== 'object') {
+    return undefined;
+  }
+  if ('code' in entry && entry.code !== undefined) {
+    return entry.code;
+  }
+  if (
+    'err' in entry &&
+    entry.err !== null &&
+    entry.err !== undefined &&
+    typeof entry.err === 'object' &&
+    'code' in entry.err
+  ) {
+    return entry.err.code;
+  }
+  return undefined;
+};
+
+const hasWriteConcernFields = (obj: object): boolean => {
+  if (
+    'writeConcernError' in obj &&
+    obj.writeConcernError !== null &&
+    obj.writeConcernError !== undefined
+  ) {
+    return true;
+  }
+  if (
+    'writeConcernErrors' in obj &&
+    Array.isArray(obj.writeConcernErrors) &&
+    obj.writeConcernErrors.length > 0
+  ) {
+    return true;
+  }
+  return false;
+};
+
+const hasMongoWriteConcernError = (error: unknown): boolean => {
+  if (error === null || error === undefined || typeof error !== 'object') {
+    return false;
+  }
+  if (hasWriteConcernFields(error)) {
+    return true;
+  }
+  if (
+    'result' in error &&
+    error.result !== null &&
+    error.result !== undefined &&
+    typeof error.result === 'object'
+  ) {
+    if (hasWriteConcernFields(error.result)) {
+      return true;
+    }
+    if (
+      'getWriteConcernError' in error.result &&
+      typeof error.result.getWriteConcernError === 'function'
+    ) {
+      const writeConcernError: unknown = error.result.getWriteConcernError();
+      if (writeConcernError !== null && writeConcernError !== undefined) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+const getMongoBulkWriteErrors = (error: unknown): unknown[] | undefined => {
+  if (error === null || error === undefined || typeof error !== 'object') {
+    return undefined;
+  }
+  if ('writeErrors' in error && Array.isArray(error.writeErrors) && error.writeErrors.length > 0) {
+    return error.writeErrors;
+  }
+  if (
+    'result' in error &&
+    error.result !== null &&
+    error.result !== undefined &&
+    typeof error.result === 'object'
+  ) {
+    if (
+      'writeErrors' in error.result &&
+      Array.isArray(error.result.writeErrors) &&
+      error.result.writeErrors.length > 0
+    ) {
+      return error.result.writeErrors;
+    }
+    if ('getWriteErrors' in error.result && typeof error.result.getWriteErrors === 'function') {
+      const resultWriteErrors: unknown = error.result.getWriteErrors();
+      if (Array.isArray(resultWriteErrors) && resultWriteErrors.length > 0) {
+        return resultWriteErrors;
+      }
+    }
+  }
+  return undefined;
+};
+
+/**
+ * 仅当批量写入异常完全由 MongoDB 唯一索引冲突（11000）引起且不含写关注或非重复键错误时返回 `true`，
+ * 供 `insertMany(..., { ordered: false })` 等批量容忍重复路径统一复用，防止误吞校验、写关注或网络故障。
+ */
+export const isPureMongoDuplicateKeyBulkError = (error: unknown): boolean => {
+  if (!isDbUniqueConflictError(error) || hasMongoWriteConcernError(error)) {
+    return false;
+  }
+  const writeErrors = getMongoBulkWriteErrors(error);
+  if (writeErrors !== undefined) {
+    return writeErrors.every((entry) => getMongoWriteErrorCode(entry) === 11000);
+  }
+  return true;
+};
+
 /** 从查询投影（`__dbNow`）中提取 MongoDB 服务端 `$$NOW` 时间戳，缺失或类型异常时 fail-fast。 */
 export const extractMongoProjectedNow = (doc: unknown): Date => {
   if (

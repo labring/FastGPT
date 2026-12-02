@@ -10,6 +10,7 @@ import {
 } from '@fastgpt/dal/db/errors';
 import {
   applyKeysetCursor,
+  isPureMongoDuplicateKeyBulkError,
   MAX_MONGO_INSERT_CHUNK_SIZE,
   MongoRepositoryBase,
   type MongoUpsertUniqueKey
@@ -1259,5 +1260,72 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
     ).rejects.toThrow(DbConfigurationError);
     expect(insertSpy).not.toHaveBeenCalled();
     expect(upsertSpy).not.toHaveBeenCalled();
+  });
+
+  it('classifies pure Mongo 11000 bulk write errors while rejecting writeConcern and mixed errors', () => {
+    expect(isPureMongoDuplicateKeyBulkError({ code: 11000 })).toBe(true);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ code: 11000 }, { err: { code: 11000 } }]
+      })
+    ).toBe(true);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        result: {
+          getWriteErrors: () => [{ code: 11000 }],
+          getWriteConcernError: () => null
+        }
+      })
+    ).toBe(true);
+
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ code: 11000 }, { err: { code: 121 } }]
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        result: {
+          getWriteErrors: () => [{ err: { code: 11000 } }, { err: { code: 121 } }]
+        }
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ code: 11000 }],
+        writeConcernError: { code: 64, errmsg: 'wtimeout' }
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeConcernErrors: [{ code: 64 }]
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        result: {
+          writeConcernErrors: [{ code: 64 }]
+        }
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ err: { code: 11000 } }],
+        result: {
+          getWriteConcernError: () => ({ code: 64, errmsg: 'wtimeout' })
+        }
+      })
+    ).toBe(false);
+    expect(isPureMongoDuplicateKeyBulkError({ code: 121 })).toBe(false);
+    expect(isPureMongoDuplicateKeyBulkError(null)).toBe(false);
+    expect(isPureMongoDuplicateKeyBulkError(undefined)).toBe(false);
   });
 });
