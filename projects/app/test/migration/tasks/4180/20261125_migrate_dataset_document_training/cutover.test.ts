@@ -1,6 +1,5 @@
 import { expect, it, vi } from 'vitest';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
-import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { getMigrationStates } from '@/migration/entity';
@@ -20,32 +19,33 @@ const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
 const migrationId = '20261125_migrate_dataset_document_training';
 
 it.skipIf(!redisUrl)(
-  '管理入口失败重试后，通过真实 Redis 对账让文档 Worker 完成历史解析',
+  'publishes prepared documents after both source stages while the queue and reconciliation keep running',
   async () => {
     const redis = await openTrainingQueue(redisUrl);
-
     const db = connectionMongo.connection.db;
     const registered = systemMigrations.find(({ id }) => id === migrationId);
     const models = getModelTestDefaults();
     if (!db || !registered || !models.embedding?.modelId)
       throw new Error('Database, registered migration or embedding fixture is unavailable');
+
     const teamId = new Types.ObjectId();
     const tmbId = new Types.ObjectId();
     const datasetId = new Types.ObjectId();
     const collectionId = new Types.ObjectId();
-    const expiredCollectionId = new Types.ObjectId();
+    const runningCollectionId = new Types.ObjectId();
     const unpaidTeamId = new Types.ObjectId();
     const unpaidTmbId = new Types.ObjectId();
     const unpaidDatasetId = new Types.ObjectId();
-    const dummyJobId = new Types.ObjectId();
-    const legacySource = {
+    const expiredCollectionId = new Types.ObjectId();
+    const scope = { teamId, tmbId, datasetId, collectionId };
+    const legacyParse = { ...scope, _id: new Types.ObjectId(), mode: 'parse', retryCount: 3 };
+    const legacyChunk = {
+      ...scope,
       _id: new Types.ObjectId(),
-      teamId,
-      tmbId,
-      datasetId,
-      collectionId,
-      mode: 'parse',
-      retryCount: 3
+      mode: 'index',
+      dataId: new Types.ObjectId(),
+      retryCount: 3,
+      q: 'A pending chunk from the legacy training table.'
     };
     const expiredQa = {
       _id: new Types.ObjectId(),
@@ -60,13 +60,24 @@ it.skipIf(!redisUrl)(
       updateTime: new Date('2020-01-01')
     };
     const collections = db.collection('dataset_collections');
+    const chunks = db.collection('dataset_datas');
+    const tasks = db.collection('dataset_trainings');
     const qa = db.collection('dataset_qa_trainings');
-    const received: string[] = [];
     const queue = datasetTrainingMQService.getQueue();
     const sourceText = 'The migrated source still trains through the document worker.';
+    const runningSource = 'https://example.com/already-running-document';
+    const runningText = 'This result comes from the existing training job.';
+    const activeRead = Promise.withResolvers<void>();
+    const received: string[] = [];
+    let activeJobId: string | null | undefined;
+    let activeRunId: string | undefined;
     const read = vi
       .spyOn(datasetRead, 'readDatasetSourceRawText')
-      .mockResolvedValue({ rawText: sourceText });
+      .mockImplementation(async ({ sourceId }) => {
+        if (sourceId !== runningSource) return { rawText: sourceText };
+        await activeRead.promise;
+        return { rawText: runningText };
+      });
     const balance = vi.spyOn(teamLimit, 'checkTeamAIPoints').mockImplementation(async (id) => {
       if (id === String(unpaidTeamId)) throw TeamErrEnum.aiPointsNotEnough;
     });
@@ -79,11 +90,37 @@ it.skipIf(!redisUrl)(
             ...context,
             reportProgress: async (progress) => {
               await context.reportProgress(progress);
-              if (progress.key === 'validation' && progress.status === 'running') {
-                await reconcileDatasetTrainingDocuments();
-                expect(await qa.findOne({ _id: expiredQa._id })).toBeTruthy();
-                expect(received).toEqual([]);
-              }
+              if (
+                progress.key !== 'verifyPrepared' ||
+                progress.status !== 'running' ||
+                progress.current !== 0
+              )
+                return;
+
+              // Both source stages committed. The migrated document remains invisible to cron.
+              expect(await chunks.findOne({ _id: legacyChunk.dataId })).toMatchObject({
+                indexStatus: 'index',
+                q: legacyChunk.q
+              });
+              expect(await tasks.countDocuments({ documentTrainingMigrationId: migrationId })).toBe(
+                2
+              );
+              expect(await collections.findOne({ _id: collectionId })).not.toHaveProperty(
+                'training'
+              );
+              expect(await queue.isPaused()).toBe(false);
+              if (!activeJobId || !activeRunId)
+                throw new Error('Expected an in-flight training job');
+
+              await reconcileDatasetTrainingDocuments();
+              expect(await qa.findOne({ _id: expiredQa._id })).toBeNull();
+              expect(await queue.getDeduplicationJobId(String(collectionId))).toBeNull();
+              expect(await queue.getJobState(activeJobId)).toBe('active');
+              expect(await collections.findOne({ _id: runningCollectionId })).toHaveProperty(
+                'training.runId',
+                activeRunId
+              );
+              expect(received).toEqual([]);
             }
           })
       }
@@ -91,13 +128,9 @@ it.skipIf(!redisUrl)(
     const runner = createSystemMigrationRunner({ migrations });
 
     try {
-      await queue.pause();
       const worker = await initDatasetTrainingWorker();
-      worker.on('completed', ({ data }) => {
-        received.push(data.collectionId);
-      });
+      worker.on('completed', ({ data }) => received.push(data.collectionId));
       await worker.waitUntilReady();
-      await datasetTrainingMQService.enqueueBatch([String(dummyJobId)]);
       await db.collection('datasets').insertMany([
         {
           _id: datasetId,
@@ -128,6 +161,22 @@ it.skipIf(!redisUrl)(
           trainingType: 'chunk'
         },
         {
+          _id: runningCollectionId,
+          teamId,
+          tmbId,
+          datasetId,
+          type: 'link',
+          name: 'Already running document',
+          rawLink: runningSource,
+          trainingType: 'chunk',
+          training: {
+            status: 'active',
+            usageId: String(new Types.ObjectId()),
+            revision: 1,
+            parse: { status: 'active' }
+          }
+        },
+        {
           _id: expiredCollectionId,
           teamId: unpaidTeamId,
           tmbId: unpaidTmbId,
@@ -143,71 +192,84 @@ it.skipIf(!redisUrl)(
         }
       ]);
       await qa.insertOne(expiredQa);
-      await db.collection('dataset_trainings').insertOne(legacySource);
+      await chunks.insertOne({
+        _id: legacyChunk.dataId,
+        ...scope,
+        q: legacyChunk.q,
+        indexStatus: 'indexing',
+        indexes: []
+      });
+      await tasks.insertMany([legacyParse, legacyChunk]);
+      await datasetTrainingMQService.enqueueBatch([String(runningCollectionId)]);
+      await vi.waitFor(() =>
+        expect(read).toHaveBeenCalledWith(expect.objectContaining({ sourceId: runningSource }))
+      );
+      activeJobId = await queue.getDeduplicationJobId(String(runningCollectionId));
+      activeRunId = (await collections.findOne({ _id: runningCollectionId }))?.training?.runId;
 
       await runner.start();
       await runner.waitForBlockingMigrations();
       runner.startBackgroundMigrations();
-      await new LeaseCache().withLease({
-        key: 'datasetTrainingReconcile',
-        label: 'test running reconciliation',
-        ttlMs: 60_000,
-        fn: async () => {
-          await startManualSystemMigration(migrationId, migrations);
-          await runner.wake();
-          expect((await getMigrationStates([migrationId]))[0]).toMatchObject({ status: 'failed' });
-          expect(await collections.findOne({ _id: collectionId })).not.toHaveProperty('training');
-        }
-      });
-
-      await retrySystemMigration(migrationId, migrations);
+      await startManualSystemMigration(migrationId, migrations);
       await runner.wake();
+
       expect((await getMigrationStates([migrationId]))[0]).toMatchObject({
         status: 'succeeded',
-        result: { legacyTasks: 1, documents: 1, parse: 1 }
+        result: {
+          legacyTasks: 2,
+          candidateData: 1,
+          coveredData: 1,
+          documents: 1,
+          parse: 1,
+          data: 1
+        }
       });
+      expect(await tasks.findOne({ _id: legacyParse._id })).toEqual({
+        ...legacyParse,
+        documentTrainingMigrationId: migrationId
+      });
+      expect(await queue.isPaused()).toBe(false);
+      if (!activeJobId) throw new Error('Expected an in-flight training job');
+      expect(await queue.getJobState(activeJobId)).toBe('active');
+      activeRead.resolve();
+
+      await vi.waitFor(
+        async () => {
+          expect(received).toContain(String(runningCollectionId));
+          expect(received).toContain(String(collectionId));
+          expect(await collections.findOne({ _id: collectionId })).not.toHaveProperty('training');
+          expect(await chunks.findOne({ collectionId, q: sourceText })).toMatchObject({
+            indexes: expect.arrayContaining([
+              expect.objectContaining({ dataId: expect.any(String) })
+            ])
+          });
+          expect(await chunks.findOne({ _id: legacyChunk.dataId })).toMatchObject({
+            indexes: expect.arrayContaining([
+              expect.objectContaining({ dataId: expect.any(String) })
+            ])
+          });
+          expect(await chunks.findOne({ collectionId: runningCollectionId })).toMatchObject({
+            q: runningText
+          });
+        },
+        { timeout: 10_000 }
+      );
+      expect(read).toHaveBeenCalledTimes(2);
       await expect(startManualSystemMigration(migrationId, migrations)).rejects.toThrow(
         'Only a waiting system migration can be started'
       );
       await expect(retrySystemMigration(migrationId, migrations)).rejects.toThrow(
         'Only a failed system migration can be retried'
       );
-      expect(await db.collection('dataset_trainings').findOne({ _id: legacySource._id })).toEqual(
-        legacySource
-      );
-      expect(await queue.isPaused()).toBe(true);
-      expect(await qa.findOne({ _id: expiredQa._id })).toBeTruthy();
-      expect(received).toEqual([]);
-
-      await queue.resume();
-      await reconcileDatasetTrainingDocuments();
-      await vi.waitFor(
-        async () => {
-          expect(received).toContain(String(collectionId));
-          expect(await collections.findOne({ _id: collectionId })).not.toHaveProperty('training');
-          expect(await db.collection('dataset_datas').findOne({ collectionId })).toMatchObject({
-            q: sourceText,
-            indexes: expect.arrayContaining([
-              expect.objectContaining({ dataId: expect.any(String) })
-            ])
-          });
-        },
-        { timeout: 10_000 }
-      );
-      expect(read).toHaveBeenCalledOnce();
-      expect(await qa.findOne({ _id: expiredQa._id })).toBeNull();
-
-      // 仅在隔离测试库演练验收后人工清理，Runner 的终态仍然不变。
-      await db.collection('dataset_trainings').drop();
-      await db.collection('migration_20261125_dataset_training_tasks').drop();
-      await runner.wake();
-      expect((await getMigrationStates([migrationId]))[0]).toMatchObject({ status: 'succeeded' });
-      expect(await db.collection('dataset_datas').countDocuments({ collectionId })).toBe(1);
     } finally {
       runner.stop();
-      read.mockRestore();
-      balance.mockRestore();
-      await redis.close();
+      activeRead.resolve();
+      try {
+        await redis.close();
+      } finally {
+        read.mockRestore();
+        balance.mockRestore();
+      }
     }
   }
 );

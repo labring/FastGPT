@@ -1,20 +1,27 @@
 import z from 'zod';
 import type { mongo } from 'mongoose';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
+import { SystemMigrationResultDataSchema } from '@fastgpt/global/migration/schema';
 import { DatasetDataIndexStatusEnum as Status } from '@fastgpt/global/core/dataset/data/constants';
+import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import { Types, connectionMongo, type ClientSession } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { DatasetColCollectionName } from '@fastgpt/service/core/dataset/collection/schema';
 import { DatasetDataCollectionName } from '@fastgpt/service/core/dataset/data/schema';
 import { systemMigrationBatchSize } from '@/migration/constants';
+import { trainingMigrationError as errorMessage } from './errors';
+import { MongoIdSchema, type Scope } from './records';
 
 const taskSnapshotName = 'migration_20261125_dataset_training_tasks';
 const dataSnapshotName = 'migration_20261125_dataset_training_data';
+const unmigratedLegacyTask = { documentTrainingMigrationId: { $exists: false } };
 
 export const sourceStages = ['legacyTasks', 'remainingData'] as const;
 export type SourceStage = (typeof sourceStages)[number];
+const roundFilter = { _id: { $gte: 'round:', $lt: 'round;' } };
 
 const CursorSchema = ObjectIdSchema.nullable();
+const DigestSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const BoundsSchema = z.object({
   endId: CursorSchema,
   total: z.int().nonnegative()
@@ -24,28 +31,44 @@ const ProcessingCheckpointSchema = BoundsSchema.extend({
   processedThrough: CursorSchema,
   processed: z.int().nonnegative()
 });
-export const CheckpointSchema = z.object({
-  cutoverAt: z.iso.datetime(),
-  sealed: z.boolean(),
-  preflightDone: z.boolean(),
-  legacyTasks: ProcessingCheckpointSchema.extend({ copiedThrough: CursorSchema }),
-  remainingData: ProcessingCheckpointSchema.extend({
-    indexStatus: CopyCheckpointSchema,
-    rebuilding: CopyCheckpointSchema
+export const CheckpointSchema = z
+  .object({
+    cutoverAt: z.iso.datetime(),
+    sealed: z.boolean(),
+    preflightDone: z.boolean(),
+    legacyTasks: ProcessingCheckpointSchema.extend({ copiedThrough: CursorSchema }),
+    remainingData: ProcessingCheckpointSchema.extend({
+      indexStatus: CopyCheckpointSchema,
+      rebuilding: CopyCheckpointSchema
+    }),
+    prepared: z.literal(true).optional(),
+    verification: z
+      .object({
+        result: SystemMigrationResultDataSchema,
+        roundsDigest: DigestSchema
+      })
+      .optional()
   })
-});
+  .refine(({ prepared, verification }) => !verification || prepared === true);
 export type Checkpoint = z.infer<typeof CheckpointSchema>;
 type CopyCheckpoint = z.infer<typeof CopyCheckpointSchema>;
 type DataSource = 'indexStatus' | 'rebuilding';
 
-export type Receipt =
-  | { kind: 'deletedParent' | 'indexed' | 'duplicateParse' | 'rebuildSource' | 'coveredData' }
-  | {
-      kind: 'parse' | 'qa' | 'data';
-      targetId: Types.ObjectId;
-      fields: string[];
-      digest: string;
-    };
+const workKinds = ['parse', 'qa', 'data'] as const;
+const WorkReceiptSchema = z.object({
+  kind: z.enum(workKinds),
+  targetId: MongoIdSchema,
+  runnable: z.boolean(),
+  fields: z.array(z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/)).min(1),
+  digest: DigestSchema
+});
+export const ReceiptSchema = z.discriminatedUnion('kind', [
+  WorkReceiptSchema,
+  z.object({
+    kind: z.enum(['deletedParent', 'indexed', 'duplicateParse', 'rebuildSource', 'coveredData'])
+  })
+]);
+export type Receipt = z.infer<typeof ReceiptSchema>;
 
 export type SnapshotRow = {
   _id: Types.ObjectId;
@@ -90,7 +113,7 @@ const dataProjection = {
 export const getMigrationDb = () => {
   const connection = connectionMongo.connection;
   const db = connection.db;
-  if (!db) throw new Error('MongoDB connection is unavailable');
+  if (!db) throw new Error(errorMessage('mongoUnavailable'));
   return connection.getClient().db(db.databaseName, { readPreference: 'primary' });
 };
 
@@ -103,13 +126,22 @@ export const getSnapshot = (stage: SourceStage) =>
 export const getSnapshotMetadata = <T extends { _id: string }>() =>
   getMigrationDb().collection<T>(taskSnapshotName);
 
+const getLegacyTasks = () => getMigrationDb().collection('dataset_trainings');
+
+/** 已复制到快照的旧任务可能被 TTL 清理。仍存在的源记录和迁移回执一起标记。 */
+export const markLegacyTaskMigrated = (
+  { id, migrationId }: { id: Types.ObjectId; migrationId: string },
+  session: ClientSession
+) =>
+  getLegacyTasks().updateOne(
+    { _id: id, ...unmigratedLegacyTask },
+    { $set: { documentTrainingMigrationId: migrationId } },
+    { session }
+  );
+
 /** 空库判定只读，已有新版文档轮次的共享重建阶段由业务链路接管。 */
 export const hasLegacySources = async () => {
-  if (
-    await getMigrationDb()
-      .collection('dataset_trainings')
-      .findOne({}, { projection: { _id: 1 } })
-  ) {
+  if (await getLegacyTasks().findOne(unmigratedLegacyTask, { projection: { _id: 1 } })) {
     return true;
   }
   return Boolean(
@@ -171,7 +203,9 @@ export const copySnapshotBatch = async ({
   const range = idRange(endId, copiedThrough);
   const cursor =
     source === 'legacyTasks'
-      ? getMigrationDb().collection('dataset_trainings').find(range).sort({ _id: 1 })
+      ? getLegacyTasks()
+          .find({ ...range, ...unmigratedLegacyTask })
+          .sort({ _id: 1 })
       : readDataSource(source, { match: range, order: 1 });
   const rows = await cursor.limit(systemMigrationBatchSize).toArray();
   const last = rows.at(-1);
@@ -180,8 +214,7 @@ export const copySnapshotBatch = async ({
   await assertActive();
   await getSnapshot(source === 'legacyTasks' ? 'legacyTasks' : 'remainingData').bulkWrite(
     rows.map((source) => {
-      if (!(source._id instanceof Types.ObjectId))
-        throw new Error('Legacy training source ID is invalid');
+      if (!(source._id instanceof Types.ObjectId)) throw new Error(errorMessage('invalidSourceId'));
       return {
         updateOne: {
           filter: { _id: source._id },
@@ -199,7 +232,7 @@ export const countSnapshot = (stage: SourceStage, endId: string | null) =>
 
 export const readSnapshotBatch = (
   stage: SourceStage,
-  { endId, processedThrough }: Checkpoint[SourceStage]
+  { endId, processedThrough }: Pick<Checkpoint[SourceStage], 'endId' | 'processedThrough'>
 ) =>
   endId
     ? getSnapshot(stage)
@@ -214,6 +247,73 @@ export const streamSnapshot = (stage: SourceStage, endId: string) =>
     .find(idRange(endId, null))
     .sort({ _id: 1 })
     .batchSize(systemMigrationBatchSize);
+
+export type Round = Scope & {
+  _id: string;
+  runnable: boolean;
+  parse?: NonNullable<NonNullable<DatasetCollectionSchemaType['training']>['parse']>;
+  published?: boolean;
+};
+
+export type PreparedRound = {
+  _id: Types.ObjectId;
+  minScope: Pick<Scope, 'teamId' | 'datasetId'> | null;
+  maxScope: Pick<Scope, 'teamId' | 'datasetId'> | null;
+  runnable: boolean | null;
+  parse: z.infer<typeof WorkReceiptSchema> | null;
+  round: Round | null;
+  roundCount: number;
+};
+
+/** 在 Mongo 中按文档汇总期望轮次与实际轮次，流式返回，便于同时发现缺失和多余轮次。 */
+export const streamPreparedRounds = (checkpoint: Checkpoint) => {
+  const expectedRounds = (stage: SourceStage) => {
+    const { endId } = checkpoint[stage];
+    return [
+      {
+        $match: endId
+          ? { ...idRange(endId, null), 'receipt.kind': { $in: workKinds } }
+          : { _id: { $in: [] } }
+      },
+      {
+        $project: {
+          collectionId: '$source.collectionId',
+          scope: { teamId: '$source.teamId', datasetId: '$source.datasetId' },
+          runnable: '$receipt.runnable',
+          parse: { $cond: [{ $eq: ['$receipt.kind', 'parse'] }, '$receipt', null] }
+        }
+      }
+    ];
+  };
+
+  return getSnapshot('legacyTasks')
+    .aggregate<PreparedRound>(
+      [
+        ...expectedRounds('legacyTasks'),
+        { $unionWith: { coll: dataSnapshotName, pipeline: expectedRounds('remainingData') } },
+        {
+          $unionWith: {
+            coll: taskSnapshotName,
+            pipeline: [{ $match: roundFilter }, { $project: { collectionId: 1, round: '$$ROOT' } }]
+          }
+        },
+        {
+          $group: {
+            _id: '$collectionId',
+            minScope: { $min: '$scope' },
+            maxScope: { $max: '$scope' },
+            runnable: { $max: '$runnable' },
+            parse: { $max: '$parse' },
+            round: { $max: '$round' },
+            roundCount: { $sum: { $cond: ['$round', 1, 0] } }
+          }
+        },
+        { $sort: { 'minScope.teamId': 1, _id: 1 } }
+      ],
+      { allowDiskUse: true }
+    )
+    .batchSize(systemMigrationBatchSize);
+};
 
 const idRange = (endId: string, lastId: string | null) => ({
   _id: {
@@ -271,22 +371,27 @@ const readDataSource = (source: DataSource, { match, session, order }: DataReadO
 };
 
 const getTaskBounds = async (session: ClientSession): Promise<CopyCheckpoint> => {
-  const tasks = getMigrationDb().collection('dataset_trainings');
+  const tasks = getLegacyTasks();
   // Mongo 范围比较按 BSON 类型匹配，先显式校验旧 ID，避免异常记录消失在 ObjectId 游标之外。
   if (
     await tasks.findOne(
-      { _id: { $not: { $type: 'objectId' } } },
+      { _id: { $not: { $type: 'objectId' } }, ...unmigratedLegacyTask },
       { session, projection: { _id: 1 } }
     )
   ) {
-    throw new Error(
-      'Invalid source ID in legacyTasks. Review legacy records with non-ObjectId _id values.'
-    );
+    throw new Error(errorMessage('invalidLegacyTaskId'));
   }
-  const last = await tasks.findOne({}, { session, sort: { _id: -1 }, projection: { _id: 1 } });
+  const last = await tasks.findOne(unmigratedLegacyTask, {
+    session,
+    sort: { _id: -1 },
+    projection: { _id: 1 }
+  });
   if (!last) return { endId: null, total: 0, copiedThrough: null };
   const endId = String(last._id);
-  const total = await tasks.countDocuments(idRange(endId, null), { session });
+  const total = await tasks.countDocuments(
+    { ...idRange(endId, null), ...unmigratedLegacyTask },
+    { session }
+  );
   return { endId, total, copiedThrough: null };
 };
 
@@ -305,9 +410,7 @@ const getDataBounds = async (
     .next();
   if (!bounds) return { endId: null, total: 0, copiedThrough: null };
   if (bounds.invalidIds || !(bounds.endId instanceof Types.ObjectId)) {
-    throw new Error(
-      'Invalid source ID in remainingData. Review legacy records with non-ObjectId _id values.'
-    );
+    throw new Error(errorMessage('invalidLegacyDataId'));
   }
   return { endId: String(bounds.endId), total: bounds.total, copiedThrough: null };
 };
