@@ -329,8 +329,7 @@ export class MongoDatasetQaTrainingRepository
     items: readonly CreateDatasetQaTrainingWriteInput[];
     tx?: DbSession;
   }): Promise<DatasetQaTrainingDomainDTO[]> {
-    const txOpts = this.txOpts(tx);
-    if (items.length === 0) return [];
+    this.txOpts(tx);
 
     const docsToInsert = items.map((item) => {
       const parsed = CreateDatasetQaTrainingWriteSchema.parse(item);
@@ -348,14 +347,10 @@ export class MongoDatasetQaTrainingRepository
       };
     });
 
-    const inserted = await this.withUniqueConflict(() =>
-      this.model.insertMany(docsToInsert, {
-        ...txOpts,
-        ordered: true
-      })
-    );
-
-    return this.parseList(inserted.map((doc) => doc.toObject()));
+    return this.insertChunked({
+      docs: docsToInsert,
+      tx
+    });
   }
 
   async markFailed({

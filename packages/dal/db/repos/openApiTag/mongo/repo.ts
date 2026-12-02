@@ -5,7 +5,6 @@ import {
   normalizeEntityId,
   type EntityId
 } from '@fastgpt/global/common/string/entityId';
-import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -319,8 +318,8 @@ export class MongoOpenApiTagRepository
     const createTime = parsed.createTime ?? now;
     const updateTime = parsed.updateTime ?? now;
 
-    try {
-      const [created] = await this.model.create(
+    const [created] = await this.withUniqueConflict(() =>
+      this.model.create(
         [
           {
             _id: this.oid(id),
@@ -335,15 +334,10 @@ export class MongoOpenApiTagRepository
           }
         ],
         txOpts
-      );
+      )
+    );
 
-      return this.parseRow(created.toObject());
-    } catch (error) {
-      if (isDbUniqueConflictError(error)) {
-        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-      }
-      throw error;
-    }
+    return this.parseRow(created.toObject());
   }
 
   async updateByIdForMember({
@@ -372,8 +366,8 @@ export class MongoOpenApiTagRepository
       updateTime: parsed.updateTime ?? new Date()
     };
 
-    try {
-      const res = await this.model.updateOne(
+    const res = await this.withUniqueConflict(() =>
+      this.model.updateOne(
         {
           _id: this.oid(id),
           teamId: this.oid(teamId),
@@ -381,18 +375,13 @@ export class MongoOpenApiTagRepository
         },
         { $set: updateFields },
         txOpts
-      );
+      )
+    );
 
-      return {
-        matchedCount: res.matchedCount ?? 0,
-        modifiedCount: res.modifiedCount ?? 0
-      };
-    } catch (error) {
-      if (isDbUniqueConflictError(error)) {
-        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-      }
-      throw error;
-    }
+    return {
+      matchedCount: res.matchedCount ?? 0,
+      modifiedCount: res.modifiedCount ?? 0
+    };
   }
 
   async deleteByIdForMember({

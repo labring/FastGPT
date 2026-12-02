@@ -1,12 +1,161 @@
-import { Types, type ClientSession, type Connection, type FilterQuery, type Model } from 'mongoose';
+import {
+  Types,
+  type ClientSession,
+  type Connection,
+  type FilterQuery,
+  type Model,
+  type ProjectionType,
+  type UpdateQuery
+} from 'mongoose';
 import type z from 'zod';
-import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  createEntityId,
+  isValidEntityId,
+  normalizeEntityId
+} from '@fastgpt/global/common/string/entityId';
 import { RepositoryBase } from '../base';
-import { DbConfigurationError, isDbUniqueConflictError } from '../errors';
+import {
+  DbConfigurationError,
+  DbTransactionConflictError,
+  DbUniqueConflictError,
+  isDbUniqueConflictError
+} from '../errors';
 import { getDbRuntime, type DbRuntime } from '../runtime';
 import { unwrapNativeDbSession } from '../transaction';
 import type { DbDatasource, DbSession, DbTransactionRunner } from '../types';
 import type { MongoCollectionDefinition } from './collection';
+
+export const DEFAULT_MONGO_INSERT_CHUNK_SIZE = 500;
+export const MAX_MONGO_INSERT_CHUNK_SIZE = 1000;
+export const DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS = 3;
+
+export type MongoKeysetDirection = 'asc' | 'desc';
+
+export type MongoKeysetCursor =
+  | {
+      id: string;
+      sortField?: undefined;
+      sortValue?: undefined;
+    }
+  | {
+      id: string;
+      sortField: string;
+      sortValue: Date | number | string;
+    };
+
+const isValidMongoFieldPath = (field: string): boolean => {
+  if (field.length === 0 || field.includes('\0')) {
+    return false;
+  }
+  return field
+    .split('.')
+    .every(
+      (segment) =>
+        segment.length > 0 &&
+        !segment.startsWith('$') &&
+        segment !== '__proto__' &&
+        segment !== 'constructor' &&
+        segment !== 'prototype'
+    );
+};
+
+const hasFieldPathOverlap = (fieldA: string, fieldB: string): boolean =>
+  fieldA === fieldB || fieldA.startsWith(`${fieldB}.`) || fieldB.startsWith(`${fieldA}.`);
+
+export type MongoUpsertKeyValue = Types.ObjectId | string | number | boolean | Date;
+
+export type MongoUpsertPrimaryKey = {
+  _id: Types.ObjectId | string;
+};
+
+export type MongoUpsertBusinessKey = Record<string, MongoUpsertKeyValue> & {
+  _id?: never;
+};
+
+export type MongoUpsertUniqueKey = MongoUpsertPrimaryKey | MongoUpsertBusinessKey;
+
+const isValidUpsertKeyScalar = (value: unknown): value is MongoUpsertKeyValue => {
+  if (value instanceof Types.ObjectId) {
+    return true;
+  }
+  if (typeof value === 'string' || typeof value === 'boolean') {
+    return true;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value);
+  }
+  if (value instanceof Date) {
+    return !Number.isNaN(value.getTime());
+  }
+  return false;
+};
+
+const isValidKeysetSortValue = (value: Date | number | string): boolean => {
+  if (value instanceof Date) {
+    return !Number.isNaN(value.getTime());
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value);
+  }
+  return typeof value === 'string';
+};
+
+/**
+ * 为 MongoDB 查询条件纯函数叠加 Keyset 游标分页谓词（不原地修改 `filter`）。
+ * 支持单键 `_id` 游标及复合 `(sortField, _id)` 游标，并在顶层叠加边界范围以引导优化器走复合索引顺序扫描，避免内存 `SORT`。
+ */
+export const applyKeysetCursor = <
+  TFilter extends Record<string, unknown> = Record<string, unknown>
+>({
+  filter,
+  cursor,
+  direction = 'asc'
+}: {
+  filter: TFilter;
+  cursor?: MongoKeysetCursor;
+  direction?: MongoKeysetDirection;
+}): Record<string, unknown> => {
+  if (cursor === undefined) {
+    return { ...filter };
+  }
+
+  if (!isValidEntityId(cursor.id)) {
+    throw new RangeError(`Invalid keyset cursor id: ${cursor.id}`);
+  }
+  const cursorOid = new Types.ObjectId(normalizeEntityId(cursor.id));
+  const strictOp = direction === 'asc' ? '$gt' : '$lt';
+  const inclusiveOp = direction === 'asc' ? '$gte' : '$lte';
+
+  if (cursor.sortField === undefined) {
+    const predicate: Record<string, unknown> = {
+      _id: { [strictOp]: cursorOid }
+    };
+    if (Object.hasOwn(filter, '_id')) {
+      return { $and: [filter, predicate] };
+    }
+    return { ...filter, ...predicate };
+  }
+
+  if (cursor.sortField === '_id' || !isValidMongoFieldPath(cursor.sortField)) {
+    throw new RangeError(`Invalid keyset cursor sortField: ${cursor.sortField}`);
+  }
+  if (!isValidKeysetSortValue(cursor.sortValue)) {
+    throw new RangeError(`Invalid keyset cursor sortValue for field "${cursor.sortField}"`);
+  }
+
+  const predicate: Record<string, unknown> = {
+    [cursor.sortField]: { [inclusiveOp]: cursor.sortValue },
+    $or: [
+      { [cursor.sortField]: { [strictOp]: cursor.sortValue } },
+      { [cursor.sortField]: cursor.sortValue, _id: { [strictOp]: cursorOid } }
+    ]
+  };
+
+  if (Object.hasOwn(filter, cursor.sortField) || Object.hasOwn(filter, '$or')) {
+    return { $and: [filter, predicate] };
+  }
+  return { ...filter, ...predicate };
+};
 
 export type MongoTxOpts = { session?: ClientSession };
 export type MongoReadOpts = {
@@ -46,7 +195,7 @@ const extractMongoKeyPattern = (error: unknown, depth = 0): object | undefined =
 };
 
 /**
- * 判断 MongoDB 唯一索引冲突是否命中指定业务键集合（用于区分业务唯一键竞争与主键 `_id_` 冲突）。
+ * 判断 MongoDB 唯一索引冲突的 `keyPattern` 是否与目标唯一键字段集合精确匹配（用于区分唯一键竞争与非目标唯一索引冲突）。
  * 若底层驱动异常未携带 `keyPattern`，保持保守兼容返回 `true`。
  */
 export const isMongoUniqueConflictOnFields = ({
@@ -63,10 +212,11 @@ export const isMongoUniqueConflictOnFields = ({
   if (keyPattern === undefined) {
     return true;
   }
-  const patternKeys = Object.keys(keyPattern);
+  const targetFields = new Set(fields);
+  const patternFields = Object.keys(keyPattern);
   return (
-    patternKeys.length === fields.length &&
-    fields.every((field) => Object.hasOwn(keyPattern, field))
+    patternFields.length === targetFields.size &&
+    patternFields.every((field) => targetFields.has(field))
   );
 };
 
@@ -301,5 +451,230 @@ export abstract class MongoRepositoryBase<
   protected async deleteManyCount(filter: FilterQuery<TDoc>, txOpts: MongoTxOpts): Promise<number> {
     const res = await this.model.deleteMany(filter, txOpts);
     return res.deletedCount ?? 0;
+  }
+
+  /**
+   * 按固定分片大小顺序执行 `insertMany({ ordered: true })`，统一映射唯一冲突并通过 `parseList` 归一化返回。
+   * 即使在活跃事务内也严格顺序分片，避免同一 `ClientSession` 并发写入触发驱动异常。
+   */
+  protected async insertChunked<
+    TInsert extends Record<string, unknown>,
+    TSchema extends z.ZodTypeAny = TReadSchema
+  >({
+    docs,
+    chunkSize = DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+    readSchema,
+    tx
+  }: {
+    docs: readonly TInsert[];
+    chunkSize?: number;
+    readSchema?: TSchema;
+    tx?: DbSession;
+  }): Promise<z.output<TSchema>[]> {
+    const txOpts = this.txOpts(tx);
+    if (!Number.isInteger(chunkSize) || chunkSize < 1 || chunkSize > MAX_MONGO_INSERT_CHUNK_SIZE) {
+      throw new RangeError(
+        `chunkSize must be an integer between 1 and ${MAX_MONGO_INSERT_CHUNK_SIZE}, got ${chunkSize}`
+      );
+    }
+    if (docs.length === 0) {
+      return [];
+    }
+
+    const plainDocs: unknown[] = [];
+    for (let offset = 0; offset < docs.length; offset += chunkSize) {
+      const chunk = docs.slice(offset, offset + chunkSize);
+      const inserted = await this.withUniqueConflict(() =>
+        this.model.insertMany(chunk, { ...txOpts, ordered: true })
+      );
+      for (const doc of inserted) {
+        plainDocs.push(doc.toObject());
+      }
+    }
+
+    return this.parseList(plainDocs, readSchema);
+  }
+
+  /**
+   * 原子 `findOneAndUpdate({ upsert: true, returnDocument: 'after' })` 封装：
+   * - 入口仅接受等值唯一键对象 `uniqueKey`（主键模式 `{ _id }` 或业务唯一键平铺标量对象），单一来源构造查询条件与冲突重试字段集合；需要附加状态/归属条件的更新应保留在领域仓储显式实现；
+   * - 冲突更新禁止覆盖既有 `_id` 或篡改 `uniqueKey` 字段（`set` / `unset` / `setOnInsert` 与之重叠时 fail-fast 拒绝）；
+   * - 区分活跃事务（禁止复用已中止会话重试，目标键精确竞争转抛 `DbTransactionConflictError`）与普通会话（允许有限次收敛重试）；
+   * - 非预期唯一索引或次级唯一键冲突统一映射为 `DbUniqueConflictError`。
+   */
+  protected async upsertRow<TSchema extends z.ZodTypeAny = TReadSchema>({
+    uniqueKey,
+    set,
+    unset,
+    setOnInsert,
+    insertId,
+    projection,
+    readSchema,
+    maxNonTxAttempts = DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS,
+    tx
+  }: {
+    uniqueKey: MongoUpsertUniqueKey;
+    set?: Record<string, unknown>;
+    unset?: Record<string, 1 | '' | true>;
+    setOnInsert?: Record<string, unknown>;
+    insertId?: string;
+    projection?: ProjectionType<TDoc>;
+    readSchema?: TSchema;
+    maxNonTxAttempts?: number;
+    tx?: DbSession;
+  }): Promise<z.output<TSchema>> {
+    const parsePrimaryKeyId = (value: unknown): string => {
+      if (value instanceof Types.ObjectId) {
+        return normalizeEntityId(value.toHexString());
+      }
+      if (typeof value === 'string' && isValidEntityId(value)) {
+        return normalizeEntityId(value);
+      }
+      throw new RangeError('upsertRow uniqueKey._id must be an ObjectId or valid EntityId');
+    };
+
+    const assertNoKeyOverlap = ({
+      payload,
+      payloadName,
+      uniqueKeyFields
+    }: {
+      payload?: Record<string, unknown>;
+      payloadName: 'set' | 'unset' | 'setOnInsert';
+      uniqueKeyFields: readonly string[];
+    }) => {
+      if (payload === undefined) {
+        return;
+      }
+      for (const field of Object.keys(payload)) {
+        if (hasFieldPathOverlap(field, '_id')) {
+          throw new RangeError(
+            payloadName === 'setOnInsert'
+              ? 'upsertRow setOnInsert must not include _id; pass insertId or uniqueKey._id instead'
+              : `upsertRow ${payloadName} payload must not mutate _id`
+          );
+        }
+        if (uniqueKeyFields.some((keyField) => hasFieldPathOverlap(field, keyField))) {
+          throw new RangeError(
+            `upsertRow ${payloadName} payload must not overlap uniqueKey field "${field}"`
+          );
+        }
+      }
+    };
+
+    const txOpts = this.txOpts(tx);
+    if (!Number.isInteger(maxNonTxAttempts) || maxNonTxAttempts < 1) {
+      throw new RangeError(`maxNonTxAttempts must be a positive integer, got ${maxNonTxAttempts}`);
+    }
+
+    const rawUniqueKey: unknown = uniqueKey;
+    if (typeof rawUniqueKey !== 'object' || rawUniqueKey === null || Array.isArray(rawUniqueKey)) {
+      throw new RangeError('upsertRow uniqueKey must be a plain non-empty object');
+    }
+    const uniqueKeyProto = Object.getPrototypeOf(rawUniqueKey);
+    if (uniqueKeyProto !== Object.prototype && uniqueKeyProto !== null) {
+      throw new RangeError('upsertRow uniqueKey must be a plain non-empty object');
+    }
+
+    const entries = Object.entries(uniqueKey);
+    if (entries.length === 0) {
+      throw new RangeError('upsertRow uniqueKey must contain at least one field');
+    }
+
+    const filter: Record<string, MongoUpsertKeyValue> = {};
+    const uniqueKeyFields: string[] = [];
+    let primaryKeyId: string | undefined;
+
+    if (Object.hasOwn(uniqueKey, '_id') && '_id' in uniqueKey) {
+      if (entries.length !== 1) {
+        throw new RangeError(
+          'upsertRow primary-key mode only accepts { _id } without extra fields'
+        );
+      }
+      primaryKeyId = parsePrimaryKeyId(uniqueKey._id);
+      filter._id = this.oid(primaryKeyId);
+      uniqueKeyFields.push('_id');
+    } else {
+      for (const [field, value] of entries) {
+        if (!isValidMongoFieldPath(field)) {
+          throw new RangeError(`Invalid upsertRow uniqueKey field: ${field}`);
+        }
+        if (!isValidUpsertKeyScalar(value)) {
+          throw new RangeError(`Invalid upsertRow uniqueKey scalar value for field "${field}"`);
+        }
+        filter[field] = value;
+        uniqueKeyFields.push(field);
+      }
+    }
+
+    if (insertId !== undefined && !isValidEntityId(insertId)) {
+      throw new RangeError(`Invalid upsertRow insertId: ${insertId}`);
+    }
+    const normalizedInsertId = insertId !== undefined ? normalizeEntityId(insertId) : undefined;
+    if (
+      primaryKeyId !== undefined &&
+      normalizedInsertId !== undefined &&
+      normalizedInsertId !== primaryKeyId
+    ) {
+      throw new RangeError(
+        `upsertRow insertId (${normalizedInsertId}) conflicts with uniqueKey._id (${primaryKeyId})`
+      );
+    }
+
+    assertNoKeyOverlap({ payload: set, payloadName: 'set', uniqueKeyFields });
+    assertNoKeyOverlap({ payload: unset, payloadName: 'unset', uniqueKeyFields });
+    assertNoKeyOverlap({ payload: setOnInsert, payloadName: 'setOnInsert', uniqueKeyFields });
+
+    const resolvedInsertId = primaryKeyId ?? normalizedInsertId ?? createEntityId();
+    const updateDoc: UpdateQuery<TDoc> = {
+      ...(set !== undefined && Object.keys(set).length > 0 ? { $set: set } : {}),
+      ...(unset !== undefined && Object.keys(unset).length > 0 ? { $unset: unset } : {}),
+      $setOnInsert: {
+        ...setOnInsert,
+        _id: this.oid(resolvedInsertId)
+      }
+    };
+
+    const inActiveTransaction = this.isInActiveTransaction(txOpts);
+    const maxAttempts = inActiveTransaction ? 1 : maxNonTxAttempts;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        const doc = await this.model
+          .findOneAndUpdate(filter, updateDoc, {
+            ...txOpts,
+            upsert: true,
+            returnDocument: 'after',
+            ...(projection !== undefined ? { projection } : {})
+          })
+          .lean();
+
+        return this.parseRow(doc, readSchema);
+      } catch (error) {
+        if (isMongoUniqueConflictOnFields({ error, fields: uniqueKeyFields })) {
+          if (inActiveTransaction) {
+            throw new DbTransactionConflictError(
+              error,
+              `${this.tableName} concurrent upsert conflict inside transaction`
+            );
+          }
+          if (attempt + 1 < maxAttempts) {
+            continue;
+          }
+          throw new DbTransactionConflictError(
+            error,
+            `${this.tableName} concurrent upsert exceeded retry attempts`
+          );
+        }
+        if (isDbUniqueConflictError(error)) {
+          throw new DbUniqueConflictError({ table: this.tableName, cause: error });
+        }
+        throw error;
+      }
+    }
+
+    throw new DbTransactionConflictError(
+      undefined,
+      `${this.tableName} concurrent upsert exceeded retry attempts`
+    );
   }
 }

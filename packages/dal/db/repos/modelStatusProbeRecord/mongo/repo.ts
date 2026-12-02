@@ -1,5 +1,4 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -74,8 +73,8 @@ export class MongoModelStatusProbeRecordRepository
     const startedAt = parsed.startedAt ?? new Date();
     const { _id: _ignoredId, ...fields } = parsed;
 
-    try {
-      const [created] = await this.model.create(
+    const [created] = await this.withUniqueConflict(() =>
+      this.model.create(
         [
           {
             ...fields,
@@ -84,15 +83,10 @@ export class MongoModelStatusProbeRecordRepository
           }
         ],
         txOpts
-      );
+      )
+    );
 
-      return this.parseRow(created.toObject());
-    } catch (error) {
-      if (isDbUniqueConflictError(error)) {
-        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-      }
-      throw error;
-    }
+    return this.parseRow(created.toObject());
   }
 
   async findByModelIdsSince({
