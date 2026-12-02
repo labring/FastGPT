@@ -57,6 +57,13 @@ const definition =
 // 外置分析器（jieba 搜索模式 + 小写 + 停用词）对测试原文的实际输出（有效索引词数：o、reilly、中文 共 3 个）
 const rawText = "O'Reilly 中文";
 const rawTokens = "o ' reilly 中文";
+const queryResult = <T extends Record<string, unknown>>(rows: T[]) => ({
+  rows,
+  command: 'SELECT',
+  rowCount: rows.length,
+  oid: 0,
+  fields: []
+});
 
 beforeEach(() => {
   vi.mocked(PgClient.query)
@@ -209,8 +216,8 @@ describe('PG full-text contracts', () => {
   it('fills only NULL tsvector and length columns with primary-key lookups and validates read-only', async () => {
     const row = { vectorId: '123', teamId: 't', datasetId: 'd', collectionId: 'c', text: rawText };
     vi.mocked(PgClient.query)
-      .mockResolvedValueOnce({ rows: [] } as never)
-      .mockResolvedValueOnce({ rows: [{ id: '123' }] } as never);
+      .mockResolvedValueOnce(queryResult([]))
+      .mockResolvedValueOnce(queryResult([{ id: '123' }]));
     expect(await fillPgFullText([row])).toEqual(['123']);
     const [sql, values] = vi.mocked(PgClient.query).mock.calls[0];
     expect(sql).toContain(
@@ -225,7 +232,7 @@ describe('PG full-text contracts', () => {
 
     // When all unique rows are updated by UPDATE RETURNING, skip redundant post-write SELECT.
     vi.mocked(PgClient.query).mockClear();
-    vi.mocked(PgClient.query).mockResolvedValueOnce({ rows: [{ id: '123' }] } as never);
+    vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult([{ id: '123' }]));
     expect(await fillPgFullText([row])).toEqual([]);
     expect(PgClient.query).toHaveBeenCalledOnce();
 
@@ -233,8 +240,8 @@ describe('PG full-text contracts', () => {
     const row2 = { vectorId: '124', teamId: 't', datasetId: 'd', collectionId: 'c', text: rawText };
     vi.mocked(PgClient.query).mockClear();
     vi.mocked(PgClient.query)
-      .mockResolvedValueOnce({ rows: [{ id: '123' }] } as never)
-      .mockResolvedValueOnce({ rows: [{ id: '124' }] } as never);
+      .mockResolvedValueOnce(queryResult([{ id: '123' }]))
+      .mockResolvedValueOnce(queryResult([{ id: '124' }]));
     expect(await fillPgFullText([row, row2])).toEqual(['124']);
     expect(PgClient.query).toHaveBeenCalledTimes(2);
     expect(vi.mocked(PgClient.query).mock.calls[1][1]).toEqual([
@@ -249,8 +256,8 @@ describe('PG full-text contracts', () => {
     // Duplicate vectorId in the same chunk must still run full SELECT verification.
     vi.mocked(PgClient.query).mockClear();
     vi.mocked(PgClient.query)
-      .mockResolvedValueOnce({ rows: [{ id: '123' }] } as never)
-      .mockResolvedValueOnce({ rows: [{ id: '123' }] } as never);
+      .mockResolvedValueOnce(queryResult([{ id: '123' }]))
+      .mockResolvedValueOnce(queryResult([{ id: '123' }]));
     expect(await fillPgFullText([row, { ...row, text: '不同文本' }])).toEqual(['123']);
     expect(PgClient.query).toHaveBeenCalledTimes(2);
 

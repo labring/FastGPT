@@ -427,9 +427,10 @@ export const fillPgFullText = async (
   });
 
   const runChunk = async (chunk: (typeof chunks)[number]) => {
+    const initialBound = buildBoundValues(chunk);
     let toValidate = chunk;
     if (!validateOnly) {
-      const { values, tuples } = buildBoundValues(chunk);
+      const { values, tuples } = initialBound;
       // 仅对 id 使用等值条件以强制走主键索引，归属列用 IS NOT DISTINCT FROM 防止 PG 按列独立估算误选 team_dataset_collection_index 造成大集合扫描放大。
       const { rows: updated } = await PgClient.query<{ id: string }>(
         `UPDATE ${DatasetVectorTableName} m
@@ -450,7 +451,7 @@ export const fillPgFullText = async (
         if (!toValidate.length) return [];
       }
     }
-    const { values, tuples } = buildBoundValues(toValidate);
+    const { values, tuples } = toValidate === chunk ? initialBound : buildBoundValues(toValidate);
     const { rows: invalid } = await PgClient.query<{ id: string }>(
       `SELECT v.id::text FROM (VALUES ${tuples}) AS v(id,team_id,dataset_id,collection_id,tokens,len)
       LEFT JOIN ${DatasetVectorTableName} m ON m.id = v.id

@@ -278,9 +278,10 @@ export const fillOpenGaussFullText = async (
 
   const invalidIds: string[] = [];
   for (const chunk of chunks) {
+    const initialBound = buildBoundValues(chunk);
     let toValidate = chunk;
     if (!validateOnly) {
-      const { values, tuples } = buildBoundValues(chunk);
+      const { values, tuples } = initialBound;
       // 仅对 id 使用等值条件以强制走主键索引，归属列用 IS NOT DISTINCT FROM 防止优化器误选集合复合索引。
       const { rows: updated } = await OgClient.query<{ id: string }>(
         `UPDATE ${DatasetVectorTableName} m SET ${column} = v.tokens
@@ -300,7 +301,7 @@ export const fillOpenGaussFullText = async (
         if (!toValidate.length) continue;
       }
     }
-    const { values, tuples } = buildBoundValues(toValidate);
+    const { values, tuples } = toValidate === chunk ? initialBound : buildBoundValues(toValidate);
     const { rows: invalid } = await OgClient.query<{ id: string }>(
       `SELECT v.id::text FROM (VALUES ${tuples}) AS v(id,team_id,dataset_id,collection_id,tokens)
       LEFT JOIN ${DatasetVectorTableName} m ON m.id = v.id
