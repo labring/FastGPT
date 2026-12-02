@@ -345,6 +345,21 @@ describe('S3UploadSessionService (DI unit tests)', () => {
     });
 
     await expect(
+      store.markMultipartCompleting({
+        tokenHash: minimalDto.tokenHash,
+        completionAttemptId: 'attempt-5',
+        completingAt: fixedNow,
+        leaseMs: 300_000,
+        reclaimBefore: new Date(fixedNow.getTime() - 30_000)
+      })
+    ).resolves.toBe('attempt-5');
+    expect(mocks.markMultipartCompleting).toHaveBeenLastCalledWith({
+      tokenHash: minimalDto.tokenHash,
+      completionAttemptId: 'attempt-5',
+      leaseMs: 300_000
+    });
+
+    await expect(
       store.markMultipartCompleted({
         tokenHash: minimalDto.tokenHash,
         completionAttemptId: 'attempt-3',
