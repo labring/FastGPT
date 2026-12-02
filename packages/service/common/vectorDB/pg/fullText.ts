@@ -401,7 +401,7 @@ const FULL_TEXT_FILL_CONCURRENCY = 4;
 
 /**
  * 只给同归属的已有行补 NULL 的 fulltext_tsv 与 fulltext_len，不创建向量、不覆盖非空冲突行。
- * 写后逐行精确比对 tsvector 与词数，验收模式只读，冲突行交由调用方定位。
+ * 写后通过 UPDATE RETURNING 确认已回填行，仅对未更新行（或验收模式/批内重复 ID）走主键精确校验。
  */
 export const fillPgFullText = async (
   rows: SqlFullTextRow[],
@@ -409,37 +409,56 @@ export const fillPgFullText = async (
 ): Promise<string[]> => {
   if (!rows.length) return [];
   const chunks = [...splitSqlFullTextRows(await tokenizeSqlFullTextRows(rows))];
-  const runChunk = async (chunk: (typeof chunks)[number]) => {
-    const values = chunk.flatMap(({ vectorId, teamId, datasetId, collectionId, tokens }) => [
+  const buildBoundValues = (target: (typeof chunks)[number]) => ({
+    values: target.flatMap(({ vectorId, teamId, datasetId, collectionId, tokens }) => [
       vectorId,
       teamId,
       datasetId,
       collectionId,
       tokens,
       countPgFullTextTokens(tokens)
-    ]);
-    const tuples = chunk
+    ]),
+    tuples: target
       .map((_, index) => {
         const n = index * 6;
         return `($${n + 1}::bigint,$${n + 2}::text,$${n + 3}::text,$${n + 4}::text,$${n + 5}::text,$${n + 6}::integer)`;
       })
-      .join(',');
+      .join(',')
+  });
+
+  const runChunk = async (chunk: (typeof chunks)[number]) => {
+    const initialBound = buildBoundValues(chunk);
+    let toValidate = chunk;
     if (!validateOnly) {
-      await PgClient.query(
+      const { values, tuples } = initialBound;
+      // 仅对 id 使用等值条件以强制走主键索引，归属列用 IS NOT DISTINCT FROM 防止 PG 按列独立估算误选 team_dataset_collection_index 造成大集合扫描放大。
+      const { rows: updated } = await PgClient.query<{ id: string }>(
         `UPDATE ${DatasetVectorTableName} m
         SET ${tsvColumn} = to_tsvector('simple', v.tokens), ${lenColumn} = v.len
         FROM (VALUES ${tuples}) AS v(id,team_id,dataset_id,collection_id,tokens,len)
-        WHERE m.id=v.id AND m.team_id=v.team_id AND m.dataset_id=v.dataset_id
-          AND m.collection_id=v.collection_id
-          AND m.${tsvColumn} IS NULL AND m.${lenColumn} IS NULL`,
+        WHERE m.id = v.id
+          AND m.team_id IS NOT DISTINCT FROM v.team_id
+          AND m.dataset_id IS NOT DISTINCT FROM v.dataset_id
+          AND m.collection_id IS NOT DISTINCT FROM v.collection_id
+          AND m.${tsvColumn} IS NULL AND m.${lenColumn} IS NULL
+        RETURNING m.id::text`,
         values
       );
+      const hasUniqueIds = new Set(chunk.map(({ vectorId }) => vectorId)).size === chunk.length;
+      if (hasUniqueIds && updated.length > 0) {
+        const updatedIds = new Set(updated.map(({ id }) => id));
+        toValidate = chunk.filter(({ vectorId }) => !updatedIds.has(vectorId));
+        if (!toValidate.length) return [];
+      }
     }
+    const { values, tuples } = toValidate === chunk ? initialBound : buildBoundValues(toValidate);
     const { rows: invalid } = await PgClient.query<{ id: string }>(
       `SELECT v.id::text FROM (VALUES ${tuples}) AS v(id,team_id,dataset_id,collection_id,tokens,len)
-      LEFT JOIN ${DatasetVectorTableName} m ON m.id=v.id AND m.team_id=v.team_id
-        AND m.dataset_id=v.dataset_id AND m.collection_id=v.collection_id
+      LEFT JOIN ${DatasetVectorTableName} m ON m.id = v.id
       WHERE m.id IS NULL
+        OR m.team_id IS DISTINCT FROM v.team_id
+        OR m.dataset_id IS DISTINCT FROM v.dataset_id
+        OR m.collection_id IS DISTINCT FROM v.collection_id
         OR m.${tsvColumn} IS DISTINCT FROM to_tsvector('simple', v.tokens)
         OR m.${lenColumn} IS DISTINCT FROM v.len`,
       values
