@@ -154,7 +154,7 @@ overrides:
   '@tootallnate/once': 2.0.1
   '@types/react': ^18
   '@types/react-dom': ^18
-  fast-xml-parser@5: ^5.12.0
+  fast-xml-parser@5: ^5.12.1
   katex@0.16: ^0.18.2
   postcss@8: ^8.5.23
   prismjs@1: ^1.30.0
