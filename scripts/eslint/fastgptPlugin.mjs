@@ -317,34 +317,21 @@ const preferTypeOverInterfaceRule = {
     docs: {
       description: 'Prefer `type` aliases over `interface` outside TypeScript declaration merging'
     },
-    schema: [
-      {
-        type: 'object',
-        properties: {
-          allowExported: {
-            type: 'boolean'
-          }
-        },
-        additionalProperties: false
-      }
-    ]
+    schema: []
   },
   create: (context) => {
     if (isAmbientDeclarationFile(context.filename)) {
       return {};
     }
 
-    const allowExported = context.options[0]?.allowExported === true;
-
     return {
       TSInterfaceDeclaration(node) {
         if (isInsideDeclarationMergingBlock(node)) return;
-        if (allowExported && node.parent?.type === 'ExportNamedDeclaration') return;
 
         context.report({
           node: node.id ?? node,
           message:
-            '统一使用 type 替代 interface 声明类型（仅 declare global / declare module / .d.ts 及已发布 SDK 公开声明合并场景除外）。'
+            '统一使用 type 替代 interface 声明类型（仅 declare global / declare module / .d.ts 声明合并场景除外）。'
         });
       }
     };
