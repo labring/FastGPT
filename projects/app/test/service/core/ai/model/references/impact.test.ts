@@ -69,7 +69,7 @@ it('counts only current publications and active datasets, deduplicating each res
               key: NodeInputKeyEnum.aiModelId,
               label: 'Model',
               renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
-              value: 'deleted-llm'
+              value: 'workflow-only'
             }
           ],
           outputs: []
@@ -124,6 +124,7 @@ it('counts only current publications and active datasets, deduplicating each res
 
   const appFind = vi.spyOn(MongoApp, 'find');
   const versionFind = vi.spyOn(MongoAppVersion, 'find');
+  const versionFindOne = vi.spyOn(MongoAppVersion, 'findOne');
   const invalid = await getTeamModelImpactSummary({ teamId });
   expect(invalid).toEqual({
     appCount: 1,
@@ -227,12 +228,13 @@ it('counts only current publications and active datasets, deduplicating each res
   expect(appFind).toHaveBeenCalled();
   expect(versionFind).toHaveBeenCalled();
 
-  await expect(hasTeamModelImpact({ teamId, modelIds: ['missing'] })).resolves.toEqual({
+  await expect(hasTeamModelImpact({ teamId, modelIds: ['workflow-only'] })).resolves.toEqual({
     exists: false
   });
+  expect(versionFindOne).not.toHaveBeenCalled();
 });
 
-it('counts a disabled language model independently and ignores current and removed STT references', async () => {
+it('counts a disabled language model independently and ignores STT references', async () => {
   const { llm } = getModelTestDefaults();
   if (!llm) throw new Error('Expected the default LLM test fixture');
   const scanTeamId = String(new Types.ObjectId());
@@ -246,7 +248,7 @@ it('counts a disabled language model independently and ignores current and remov
   });
   addModelTestModel(disabledLlm);
   addModelTestModel(disabledStt);
-  for (const modelId of [disabledLlm.modelId, disabledStt.modelId, 'deleted-stt']) {
+  for (const modelId of [disabledLlm.modelId, disabledStt.modelId]) {
     const app = await MongoApp.create({ teamId: scanTeamId, tmbId, name: modelId });
     const version = await MongoAppVersion.create({
       appId: app._id,
@@ -261,7 +263,7 @@ it('counts a disabled language model independently and ignores current and remov
     items: [],
     appCount: 0
   });
-  const modelIds = [disabledLlm.modelId, disabledStt.modelId, 'deleted-stt'];
+  const modelIds = [disabledLlm.modelId, disabledStt.modelId];
   await expect(getTeamModelImpactSummary({ teamId: scanTeamId, modelIds })).resolves.toMatchObject({
     appCount: 1,
     embeddingDatasetCount: 0,

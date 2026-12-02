@@ -1,6 +1,5 @@
 import pLimit from 'p-limit';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { walkWorkflowModelReferences } from '@fastgpt/global/common/workflow/model';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import {
@@ -9,17 +8,11 @@ import {
 } from '@fastgpt/global/openapi/core/ai/model/references';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import {
-  createSystemToolModelKeyCache,
-  resolveSelectedToolModelKeysResolver
-} from '@fastgpt/service/core/app/resource/service';
-import {
-  findPublishedVersionModelInputs,
   findPublishedVersionModelResources,
   findTeamPublishedAppPointerPage,
   iteratePublishedVersionModelResources,
   iterateTeamPublishedVersionIds
 } from '@fastgpt/service/core/app/resourceLookup';
-import { normalizeAppWorkflow } from '@fastgpt/service/core/app/version/controller';
 import {
   datasetModelSlots,
   getDatasetStoredModelId,
@@ -55,73 +48,16 @@ const prepareModelImpact = async ({ teamId, modelIds }: ImpactQuery) => {
     modelIds && new Set(modelIds.map(normalizeEntityId).filter(supportsReplacement));
   const matchesId = (id: string) =>
     requestedIds ? requestedIds.has(id) : lookup.isMissingModelId(id);
-  const cache = createSystemToolModelKeyCache();
+  // 发布快照只记录模型 ID。目录缺失的引用计入失效，槽位类型在执行替换时判断。
+  const matchesAppId = (id: string) =>
+    matchesId(id) && lookup.byId.get(id)?.type !== ModelTypeEnum.embedding;
 
-  const matchPublishedModels = async ({
-    versionId,
-    resources,
-    stopOnFirstMatch = false
-  }: {
-    versionId: string;
-    resources: AppResourcesType | undefined;
-    stopOnFirstMatch?: boolean;
-  }) => {
-    const matched = new Set<string>();
-    const missing = new Set<string>();
-    for (const id of getAppResourceModelIds(resources)) {
-      if (!matchesId(id)) continue;
-      const model = lookup.byId.get(id);
-      if (!model) {
-        missing.add(id);
-        continue;
-      }
-      if (model.type === ModelTypeEnum.embedding) continue;
-      matched.add(id);
-      if (stopOnFirstMatch) return matched;
-    }
-    if (missing.size === 0) return matched;
-
-    // 旧快照只有 ID。目录缺失时按实际槽位判断，避免把历史 STT 等引用计入红点。
-    const workflow = await findPublishedVersionModelInputs(versionId);
-    if (!workflow) return matched;
-    const nodes = Array.isArray(workflow.nodes) ? workflow.nodes : [];
-    const { getSelectedToolModelKeys } = await resolveSelectedToolModelKeysResolver({
-      nodes,
-      teamId,
-      cache,
-      onToolDetailError: 'throw'
-    });
-    walkWorkflowModelReferences({
-      nodes,
-      chatConfig: workflow.chatConfig,
-      referenceNodes: normalizeAppWorkflow({ ...workflow, nodes }).nodes,
-      getSelectedToolModelKeys,
-      includeCustomSelectors: true,
-      onReference: ({ reference, type }) => {
-        if (
-          type === ModelTypeEnum.embedding ||
-          !ReplaceableModelTypeSchema.safeParse(type).success
-        ) {
-          return;
-        }
-        const staticReference = getStaticModelReference(reference);
-        if (!staticReference || lookup.find(staticReference)) return;
-        const id = staticReference.modelId ?? normalizeEntityId(staticReference.model);
-        if (missing.has(id)) {
-          matched.add(id);
-          return stopOnFirstMatch;
-        }
-      }
-    });
-    return matched;
-  };
-
-  return { lookup, requestedIds, matchesId, matchPublishedModels };
+  return { lookup, requestedIds, matchesId, matchesAppId };
 };
 
-/** 按当前发布指针及知识库模型槽位流式统计受影响资源。 */
+/** 按当前发布版本的资源快照及知识库模型槽位流式统计受影响资源。 */
 export const getTeamModelImpactSummary = async ({ teamId, modelIds }: ImpactQuery) => {
-  const { lookup, requestedIds, matchesId, matchPublishedModels } = await prepareModelImpact({
+  const { lookup, requestedIds, matchesId, matchesAppId } = await prepareModelImpact({
     teamId,
     modelIds
   });
@@ -178,7 +114,7 @@ export const getTeamModelImpactSummary = async ({ teamId, modelIds }: ImpactQuer
     });
     for (const versionId of versionIds) {
       appCount += count(
-        await matchPublishedModels({ versionId, resources: resources.get(versionId) }),
+        getAppResourceModelIds(resources.get(versionId)).filter(matchesAppId),
         'appCount'
       );
     }
@@ -210,7 +146,7 @@ export const hasTeamModelImpact = async ({
   teamId,
   modelIds
 }: ImpactQuery): Promise<{ exists: boolean }> => {
-  const { requestedIds, matchesId, matchPublishedModels } = await prepareModelImpact({
+  const { requestedIds, matchesId, matchesAppId } = await prepareModelImpact({
     teamId,
     modelIds
   });
@@ -228,13 +164,12 @@ export const hasTeamModelImpact = async ({
   let found = false;
   const scanVersionBatch = async (batch: string[]) => {
     if (found || batch.length === 0) return;
-    for await (const { versionId, resources } of iteratePublishedVersionModelResources({
+    for await (const resources of iteratePublishedVersionModelResources({
       versionIds: batch,
       modelIds: requestedIdList
     })) {
       if (found) return;
-      const matched = await matchPublishedModels({ versionId, resources, stopOnFirstMatch: true });
-      if (matched.size > 0) {
+      if (getAppResourceModelIds(resources).some(matchesAppId)) {
         found = true;
         return;
       }
