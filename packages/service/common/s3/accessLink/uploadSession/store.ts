@@ -36,13 +36,18 @@ export const createS3UploadSessionStore = (
     tokenHash,
     completionAttemptId,
     completingAt,
-    reclaimBefore
+    reclaimBefore,
+    leaseMs
   }) => {
+    const resolvedLeaseMs =
+      leaseMs ??
+      (reclaimBefore !== undefined
+        ? Math.max(1, completingAt.getTime() - reclaimBefore.getTime())
+        : undefined);
     return service.markMultipartCompleting({
       tokenHash,
       completionAttemptId,
-      completingAt,
-      reclaimBefore
+      leaseMs: resolvedLeaseMs
     });
   },
   markMultipartCompleted: async ({ tokenHash, completionAttemptId, completedAt }) => {

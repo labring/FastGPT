@@ -160,14 +160,19 @@ export const createMemoryS3AccessLinkStores = (): MemoryS3AccessLinkStores => {
       tokenHash,
       completionAttemptId,
       completingAt,
-      reclaimBefore
+      reclaimBefore,
+      leaseMs
     }) => {
       const record = uploadSessions.get(tokenHash);
       const multipart = record?.multipart;
       const canReclaimCompleting =
         multipart?.status === 'completing' &&
-        !!reclaimBefore &&
-        (!multipart.completingAt || multipart.completingAt.getTime() <= reclaimBefore.getTime());
+        ((leaseMs !== undefined &&
+          (!multipart.completingAt ||
+            completingAt.getTime() - multipart.completingAt.getTime() >= leaseMs)) ||
+          (reclaimBefore !== undefined &&
+            (!multipart.completingAt ||
+              multipart.completingAt.getTime() <= reclaimBefore.getTime())));
       if (!record || !multipart || (multipart.status !== 'active' && !canReclaimCompleting)) {
         return null;
       }

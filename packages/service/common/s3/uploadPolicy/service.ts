@@ -25,7 +25,8 @@ import {
   resolveExtensionForMime,
   resolveExtensionRule
 } from './utils';
-import type { ResolvedUploadFile, UploadFileEvidence, UploadFileHint, UploadPolicy } from './type';
+import type { UploadFileHint } from '@fastgpt/global/common/file/s3/type';
+import type { ResolvedUploadFile, UploadFileEvidence, UploadPolicy } from './type';
 
 const preferredTextFallbackExtensions = ['.txt', '.md', '.csv', '.json', '.html'];
 

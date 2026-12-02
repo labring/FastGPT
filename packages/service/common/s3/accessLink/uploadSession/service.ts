@@ -39,13 +39,13 @@ export const markS3MultipartUploadCompleted = (
 };
 
 /** 原子地占用 Multipart 完成权，防止 complete 与 abort 并发操作同一个 provider upload。 */
-export const markS3MultipartUploadCompleting = (token: string, completingAt?: Date) => {
-  return s3AccessLinkService.markMultipartCompleting({ token, completingAt });
+export const markS3MultipartUploadCompleting = (token: string) => {
+  return s3AccessLinkService.markMultipartCompleting({ token });
 };
 
-/** 仅在 completing 租约过期后重新占用完成权，允许网络超时后的 complete 重试。 */
-export const retryS3MultipartUploadCompleting = (token: string, reclaimBefore: Date) => {
-  return s3AccessLinkService.markMultipartCompleting({ token, reclaimBefore });
+/** 仅在 completing 租约过期后按数据库服务端时钟重新占用完成权，允许网络超时后的 complete 重试。 */
+export const retryS3MultipartUploadCompleting = (token: string, leaseMs: number) => {
+  return s3AccessLinkService.markMultipartCompleting({ token, leaseMs });
 };
 
 /** 将已占用完成权但 provider complete 失败的 session 标记为 aborted。 */

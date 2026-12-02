@@ -217,6 +217,7 @@ export type S3AccessLinkService = {
     token: string;
     completingAt?: Date;
     reclaimBefore?: Date;
+    leaseMs?: number;
   }) => Promise<string | null>;
   markMultipartCompleted: (params: {
     token: string;

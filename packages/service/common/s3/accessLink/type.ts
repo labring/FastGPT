@@ -1,7 +1,8 @@
 import z from 'zod';
 import { MAX_MULTIPART_PART_COUNT } from '@fastgpt/global/common/file/constants';
+import { UploadFileHintSchema } from '@fastgpt/global/common/file/s3/type';
 import { StorageObjectKeySchema } from '../contracts/type';
-import { UploadFileHintSchema, UploadPolicySchema } from '../uploadPolicy/type';
+import { UploadPolicySchema } from '../uploadPolicy/type';
 import {
   S3_DOWNLOAD_URL_BATCH_MAX_SIZE,
   parseSignedS3DownloadAlias

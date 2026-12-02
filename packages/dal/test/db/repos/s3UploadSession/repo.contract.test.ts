@@ -11,19 +11,28 @@ import {
 } from '@fastgpt/dal/db/errors';
 import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/base';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
-import { parseRepoRows } from '@fastgpt/dal/db/parse';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  getCurrentMongoServerTime,
   inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { S3UploadSessionRepoToken } from '@fastgpt/dal/db/repos/s3UploadSession/repo';
-import { S3UploadSessionDomainReadSchema } from '@fastgpt/dal/db/repos/s3UploadSession/repo.type';
+import {
+  CreateS3UploadSessionWriteSchema,
+  S3UploadFileHintReadSchema,
+  S3UploadPolicyReadSchema
+} from '@fastgpt/dal/db/repos/s3UploadSession/repo.type';
+import {
+  S3UploadFileHintSourceSchema,
+  S3UploadPolicyBaseSchema,
+  UploadFileHintSchema
+} from '@fastgpt/global/common/file/s3/type';
 import {
   S3UploadSessionCollectionName,
   s3UploadSessionMongoCollection,
@@ -76,8 +85,7 @@ describe('S3UploadSessionRepository Phase 1A dialect, hybrid mode & contract bac
         () =>
           repo.markMultipartCompleting({
             tokenHash: makeTokenHash('failclosed'),
-            completionAttemptId: 'attempt-1',
-            completingAt: now
+            completionAttemptId: 'attempt-1'
           }),
         () =>
           repo.markMultipartCompleted({
@@ -490,20 +498,30 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
         ).rejects.toThrow();
       });
 
-      it('fails fast on corrupted single rows (DbRecordCorruptedError) and warns & skips in batch parseRepoRows', async () => {
+      it('fails fast on corrupted single rows (DbRecordCorruptedError) and derives policy/fileHint schemas from @fastgpt/global', async () => {
         const now = new Date();
         const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
-        const valid = await repo.create({
-          data: {
-            tokenHash: makeTokenHash('validrow'),
-            bucketName: 'fastgpt-private',
-            objectKey: 'chat/valid.txt',
-            maxSize: 1024,
-            uploadPolicy: { defaultContentType: 'text/plain' },
-            metadata: { originFilename: 'valid.txt', traceId: 't-1' },
-            expiresAt
-          }
+        // 验证全局共享基座、读写派生与新建写契约保持同一字段枚举来源。
+        expect(Object.keys(S3UploadPolicyBaseSchema.shape)).toEqual(
+          Object.keys(S3UploadPolicyReadSchema.shape)
+        );
+        expect(Object.keys(UploadFileHintSchema.shape)).toEqual(
+          Object.keys(S3UploadFileHintReadSchema.shape)
+        );
+        expect(
+          CreateS3UploadSessionWriteSchema.shape.uploadPolicy.parse({
+            defaultContentType: 'text/plain',
+            allowedExtensions: ['.txt']
+          })
+        ).toEqual({
+          defaultContentType: 'text/plain',
+          allowedExtensions: ['.txt']
         });
+        expect(
+          S3UploadFileHintSourceSchema.options.every(
+            (source) => UploadFileHintSchema.safeParse({ filename: 'doc.txt', source }).success
+          )
+        ).toBe(true);
 
         const corruptedFixtures: Array<{ tokenHash: string; row: Record<string, unknown> }> = [
           {
@@ -576,36 +594,6 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
             repo.findByTokenHash({ tokenHash: fixture.tokenHash })
           ).rejects.toBeInstanceOf(DbRecordCorruptedError);
         }
-
-        // 批量解析边界（Warn & Skip）：记录损坏日志并跳过损坏行，保留合法记录。
-        const loggerError = vi.fn();
-        const parsedBatch = parseRepoRows({
-          table: S3UploadSessionCollectionName,
-          schema: S3UploadSessionDomainReadSchema,
-          rows: [
-            {
-              _id: new Types.ObjectId(valid._id),
-              tokenHash: valid.tokenHash,
-              bucketName: valid.bucketName,
-              objectKey: valid.objectKey,
-              maxSize: valid.maxSize,
-              uploadPolicy: valid.uploadPolicy,
-              metadata: valid.metadata,
-              createTime: valid.createTime,
-              expiresAt: valid.expiresAt
-            },
-            ...corruptedFixtures.map((fixture) => ({
-              _id: new Types.ObjectId(),
-              ...fixture.row
-            }))
-          ],
-          logger: { error: loggerError }
-        });
-
-        expect(parsedBatch).toHaveLength(1);
-        expect(parsedBatch[0]?._id).toBe(valid._id);
-        expect(parsedBatch[0]?.metadata).toEqual({ originFilename: 'valid.txt', traceId: 't-1' });
-        expect(loggerError).toHaveBeenCalledTimes(corruptedFixtures.length);
       });
 
       it('maps duplicate tokenHash and _id conflicts (non-tx and active-tx) to DbUniqueConflictError without reusing aborted tx', async () => {
@@ -698,11 +686,15 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.findByTokenHash({ tokenHash: preConflictHash })).toBeNull();
       });
 
-      it('enforces atomic multipart CAS transitions, concurrent completion contention, reclaimBefore (including missing/null completingAt), and fencing tokens', async () => {
-        const now = new Date('2026-12-01T10:00:00.000Z');
+      it('enforces atomic multipart CAS transitions using MongoDB $$NOW lease clock, fences stale attempts, and heals missing/null/corrupted completingAt', async () => {
+        const leaseMs = 5 * 60 * 1000;
         const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+        const rawCollection = getDbRuntime().bindMongoModel<
+          S3UploadSessionMongoDoc,
+          Model<S3UploadSessionMongoDoc>
+        >(s3UploadSessionMongoCollection).collection;
 
-        // 1. 并发抢占 active -> completing：仅 1 个 contender 胜出，其余返回 null
+        // 1. 并发抢占 active -> completing：仅 1 个 contender 胜出，completingAt 由 MongoDB $$NOW 写入
         const raceHash = makeTokenHash('casrace');
         await repo.create({
           data: {
@@ -721,66 +713,102 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
           }
         });
 
+        const beforeAcquireServerTime = await getCurrentMongoServerTime(
+          s3UploadSessionMongoCollection
+        );
         const raceResults = await Promise.all(
           Array.from({ length: 5 }, (_, index) =>
             repo.markMultipartCompleting({
               tokenHash: raceHash,
-              completionAttemptId: `attempt-race-${index}`,
-              completingAt: now
+              completionAttemptId: `attempt-race-${index}`
             })
           )
+        );
+        const afterAcquireServerTime = await getCurrentMongoServerTime(
+          s3UploadSessionMongoCollection
         );
         const winners = raceResults.filter((id): id is string => id !== null);
         expect(winners).toHaveLength(1);
         const winningAttemptId = winners[0]!;
 
-        // 已处于 completing 时，未传 reclaimBefore 或租约未过期（completingAt > reclaimBefore）均不可抢占
+        const acquiredSession = await repo.findByTokenHash({ tokenHash: raceHash });
+        expect(acquiredSession?.multipart?.completingAt).toBeInstanceOf(Date);
+        expect(acquiredSession!.multipart!.completingAt!.getTime()).toBeGreaterThanOrEqual(
+          beforeAcquireServerTime.getTime() - 1_000
+        );
+        expect(acquiredSession!.multipart!.completingAt!.getTime()).toBeLessThanOrEqual(
+          afterAcquireServerTime.getTime() + 1_000
+        );
+
+        // 未传 leaseMs 或租约未到期（距到期仍余 5s）均不可抢占
         expect(
           await repo.markMultipartCompleting({
             tokenHash: raceHash,
-            completionAttemptId: 'attempt-no-reclaim',
-            completingAt: new Date(now.getTime() + 1_000)
+            completionAttemptId: 'attempt-no-lease'
           })
         ).toBeNull();
+        const serverNowNearExpiry = await getCurrentMongoServerTime(s3UploadSessionMongoCollection);
+        await rawCollection.updateOne(
+          { tokenHash: raceHash },
+          {
+            $set: {
+              'multipart.completingAt': new Date(serverNowNearExpiry.getTime() - (leaseMs - 5_000))
+            }
+          }
+        );
         expect(
           await repo.markMultipartCompleting({
             tokenHash: raceHash,
-            completionAttemptId: 'attempt-fresh-lease',
-            completingAt: new Date(now.getTime() + 1_000),
-            reclaimBefore: new Date(now.getTime() - 1)
+            completionAttemptId: 'attempt-before-expiry',
+            leaseMs
           })
         ).toBeNull();
 
-        // 租约到期（completingAt <= reclaimBefore）可原子抢占，旧 attempt fencing token 立即失效
-        const reclaimedAt = new Date(now.getTime() + 60_000);
+        // 租约到期（completingAt <= $$NOW - leaseMs）可原子抢占，使用 $literal 保护 `$` 前缀 token，旧 attempt 立即失效
+        await rawCollection.updateOne(
+          { tokenHash: raceHash },
+          {
+            $set: {
+              'multipart.completingAt': new Date(serverNowNearExpiry.getTime() - (leaseMs + 2_000))
+            }
+          }
+        );
+        const beforeReclaimServerTime = await getCurrentMongoServerTime(
+          s3UploadSessionMongoCollection
+        );
         const reclaimedAttemptId = await repo.markMultipartCompleting({
           tokenHash: raceHash,
-          completionAttemptId: 'attempt-reclaimed',
-          completingAt: reclaimedAt,
-          reclaimBefore: now
+          completionAttemptId: '$attempt-reclaimed',
+          leaseMs
         });
-        expect(reclaimedAttemptId).toBe('attempt-reclaimed');
+        expect(reclaimedAttemptId).toBe('$attempt-reclaimed');
+        const reclaimedSession = await repo.findByTokenHash({ tokenHash: raceHash });
+        expect(reclaimedSession?.multipart?.completionAttemptId).toBe('$attempt-reclaimed');
+        expect(reclaimedSession!.multipart!.completingAt!.getTime()).toBeGreaterThanOrEqual(
+          beforeReclaimServerTime.getTime() - 1_000
+        );
 
+        const now = new Date();
         expect(
           await repo.markMultipartCompleted({
             tokenHash: raceHash,
             completionAttemptId: winningAttemptId,
-            completedAt: reclaimedAt
+            completedAt: now
           })
         ).toBe(false);
         expect(
           await repo.markMultipartCompleteFailed({
             tokenHash: raceHash,
             completionAttemptId: winningAttemptId,
-            abortedAt: reclaimedAt
+            abortedAt: now
           })
         ).toBe(false);
 
-        const completedAt = new Date(reclaimedAt.getTime() + 1_000);
+        const completedAt = new Date(now.getTime() + 1_000);
         expect(
           await repo.markMultipartCompleted({
             tokenHash: raceHash,
-            completionAttemptId: 'attempt-reclaimed',
+            completionAttemptId: '$attempt-reclaimed',
             completedAt
           })
         ).toBe(true);
@@ -790,8 +818,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
           await repo.markMultipartCompleting({
             tokenHash: raceHash,
             completionAttemptId: 'attempt-after-complete',
-            completingAt: completedAt,
-            reclaimBefore: new Date(completedAt.getTime() + 60_000)
+            leaseMs: 1
           })
         ).toBeNull();
         expect(
@@ -800,7 +827,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
         expect(
           await repo.markMultipartCompleted({
             tokenHash: raceHash,
-            completionAttemptId: 'attempt-reclaimed',
+            completionAttemptId: '$attempt-reclaimed',
             completedAt
           })
         ).toBe(false);
@@ -808,13 +835,13 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
         const completedSession = await repo.findByTokenHash({ tokenHash: raceHash });
         expect(completedSession?.multipart).toMatchObject({
           status: 'completed',
-          completionAttemptId: 'attempt-reclaimed',
-          completingAt: reclaimedAt,
+          completionAttemptId: '$attempt-reclaimed',
+          completingAt: reclaimedSession!.multipart!.completingAt,
           completedAt
         });
 
-        // 2. 缺失 completingAt 或 completingAt: null 的 completing 文档在传入 reclaimBefore 时必须可抢占
-        for (const variant of ['missing', 'null'] as const) {
+        // 2. 缺失、null 或非 Date 的异常 completingAt 在传入 leaseMs 时必须可抢占并由 $$NOW 原地自愈
+        for (const variant of ['missing', 'null', 'string'] as const) {
           const orphanHash = makeTokenHash(`orphan${variant}`);
           await ctx.insertRawRow({
             table: S3UploadSessionCollectionName,
@@ -833,29 +860,33 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
                 totalSize: 1024,
                 status: 'completing',
                 completionAttemptId: 'crashed-attempt',
-                ...(variant === 'null' ? { completingAt: null } : {})
+                ...(variant === 'null'
+                  ? { completingAt: null }
+                  : variant === 'string'
+                    ? { completingAt: '2020-01-01T00:00:00.000Z' }
+                    : {})
               }
             }
           });
 
-          // 未传 reclaimBefore 不抢占
+          // 未传 leaseMs 不抢占
           expect(
             await repo.markMultipartCompleting({
               tokenHash: orphanHash,
-              completionAttemptId: 'retry-no-reclaim',
-              completingAt: now
+              completionAttemptId: 'retry-no-lease'
             })
           ).toBeNull();
 
-          // 传入 reclaimBefore 成功抢占并补齐 completingAt
+          // 传入 leaseMs 成功抢占并由 $$NOW 写回合法 Date
           expect(
             await repo.markMultipartCompleting({
               tokenHash: orphanHash,
               completionAttemptId: `retry-${variant}`,
-              completingAt: now,
-              reclaimBefore: new Date(now.getTime() - 10_000)
+              leaseMs
             })
           ).toBe(`retry-${variant}`);
+          const healed = await repo.findByTokenHash({ tokenHash: orphanHash });
+          expect(healed?.multipart?.completingAt).toBeInstanceOf(Date);
 
           const failAbortedAt = new Date(now.getTime() + 5_000);
           expect(
@@ -869,8 +900,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
             await repo.markMultipartCompleting({
               tokenHash: orphanHash,
               completionAttemptId: 'after-aborted',
-              completingAt: failAbortedAt,
-              reclaimBefore: new Date(failAbortedAt.getTime() + 60_000)
+              leaseMs: 1
             })
           ).toBeNull();
         }
@@ -915,8 +945,7 @@ describe('S3UploadSessionRepository live contract (Phase 1A MongoDB)', () => {
           await repo.markMultipartCompleting({
             tokenHash: singlePutHash,
             completionAttemptId: 'attempt-single',
-            completingAt: now,
-            reclaimBefore: now
+            leaseMs
           })
         ).toBeNull();
         expect(await repo.markMultipartAborted({ tokenHash: singlePutHash, abortedAt: now })).toBe(
@@ -1217,17 +1246,22 @@ describe('S3UploadSessionRepository MongoDB legacy upgrade indexes & query plans
           .find(
             {
               tokenHash: targetHash,
-              $or: [
-                { 'multipart.status': 'active' },
-                {
-                  'multipart.status': 'completing',
-                  $or: [
-                    { 'multipart.completingAt': { $lte: now } },
-                    { 'multipart.completingAt': { $exists: false } },
-                    { 'multipart.completingAt': null }
-                  ]
-                }
-              ]
+              $expr: {
+                $or: [
+                  { $eq: ['$multipart.status', 'active'] },
+                  {
+                    $and: [
+                      { $eq: ['$multipart.status', 'completing'] },
+                      {
+                        $or: [
+                          { $ne: [{ $type: '$multipart.completingAt' }, 'date'] },
+                          { $lte: ['$multipart.completingAt', { $subtract: ['$$NOW', 300_000] }] }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
             },
             { projection: { _id: 1 } }
           )

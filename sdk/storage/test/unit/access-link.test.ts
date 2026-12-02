@@ -788,11 +788,27 @@ describe('S3 access link SDK core', () => {
     expect(reclaimedAttemptId).toEqual(expect.any(String));
     expect(reclaimedAttemptId).not.toBe(firstAttemptId);
 
+    const leaseProtectedAttemptId = await service.markMultipartCompleting({
+      token,
+      completingAt: new Date(baseNow.getTime() + 10_000),
+      leaseMs: 30_000
+    });
+    expect(leaseProtectedAttemptId).toBeNull();
+
+    const leaseReclaimedAttemptId = await service.markMultipartCompleting({
+      token,
+      completingAt: new Date(baseNow.getTime() + 30_000),
+      leaseMs: 30_000
+    });
+    expect(leaseReclaimedAttemptId).toEqual(expect.any(String));
+    expect(leaseReclaimedAttemptId).not.toBe(reclaimedAttemptId);
+
     const storedSession = Array.from(stores.uploadSessions.values())[0];
     expect(storedSession?.multipart).toMatchObject({
       uploadId: 'upload-retry',
       status: 'completing',
-      completingAt: baseNow
+      completionAttemptId: leaseReclaimedAttemptId,
+      completingAt: new Date(baseNow.getTime() + 30_000)
     });
   });
 

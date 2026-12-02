@@ -117,7 +117,7 @@ describe('S3UploadSessionService (DI unit tests)', () => {
     const service = new S3UploadSessionService({ s3UploadSessionRepo: mocks.repo });
     const fakeTx = createTestDbSession();
     const fixedNow = new Date('2026-12-01T12:00:00.000Z');
-    const reclaimBefore = new Date('2026-12-01T11:55:00.000Z');
+    const leaseMs = 300_000;
     const expiresAt = new Date('2026-12-01T13:00:00.000Z');
 
     const created = await service.create({
@@ -172,16 +172,14 @@ describe('S3UploadSessionService (DI unit tests)', () => {
       await service.markMultipartCompleting({
         tokenHash: 'b'.repeat(64),
         completionAttemptId: 'attempt-1',
-        completingAt: fixedNow,
-        reclaimBefore,
+        leaseMs,
         tx: fakeTx
       })
     ).toBe('attempt-1');
     expect(mocks.markMultipartCompleting).toHaveBeenCalledWith({
       tokenHash: 'b'.repeat(64),
       completionAttemptId: 'attempt-1',
-      completingAt: fixedNow,
-      reclaimBefore,
+      leaseMs,
       tx: fakeTx
     });
 
@@ -323,9 +321,28 @@ describe('S3UploadSessionService (DI unit tests)', () => {
         tokenHash: minimalDto.tokenHash,
         completionAttemptId: 'attempt-3',
         completingAt: fixedNow,
-        reclaimBefore: fixedNow
+        leaseMs: 300_000
       })
     ).resolves.toBe('attempt-3');
+    expect(mocks.markMultipartCompleting).toHaveBeenLastCalledWith({
+      tokenHash: minimalDto.tokenHash,
+      completionAttemptId: 'attempt-3',
+      leaseMs: 300_000
+    });
+
+    await expect(
+      store.markMultipartCompleting({
+        tokenHash: minimalDto.tokenHash,
+        completionAttemptId: 'attempt-4',
+        completingAt: fixedNow,
+        reclaimBefore: new Date(fixedNow.getTime() - 120_000)
+      })
+    ).resolves.toBe('attempt-4');
+    expect(mocks.markMultipartCompleting).toHaveBeenLastCalledWith({
+      tokenHash: minimalDto.tokenHash,
+      completionAttemptId: 'attempt-4',
+      leaseMs: 120_000
+    });
 
     await expect(
       store.markMultipartCompleted({

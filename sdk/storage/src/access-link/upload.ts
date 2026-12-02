@@ -93,11 +93,13 @@ export const markMultipartCompletingHandler =
   async ({
     token,
     completingAt,
-    reclaimBefore
+    reclaimBefore,
+    leaseMs
   }: {
     token: string;
     completingAt?: Date;
     reclaimBefore?: Date;
+    leaseMs?: number;
   }) => {
     assertUploadTokenFormat(token);
     const completionAttemptId = idGenerator.multipartCompletionAttemptId();
@@ -105,7 +107,8 @@ export const markMultipartCompletingHandler =
       tokenHash: crypto.hashUploadToken(token),
       completionAttemptId,
       completingAt: completingAt ?? clock(),
-      reclaimBefore
+      reclaimBefore,
+      leaseMs
     });
   };
 

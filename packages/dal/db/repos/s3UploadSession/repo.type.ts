@@ -1,5 +1,13 @@
 import z from 'zod';
 import { MAX_MULTIPART_PART_COUNT } from '@fastgpt/global/common/file/constants';
+import {
+  S3UploadExtensionRuleBaseSchema,
+  S3UploadExtensionRuleSourceSchema,
+  S3UploadExtensionRuleVerificationSchema,
+  S3UploadFileHintSourceSchema,
+  S3UploadPolicyBaseSchema,
+  UploadFileHintSchema
+} from '@fastgpt/global/common/file/s3/type';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { PersistedDateSchema } from '../../parse';
@@ -11,30 +19,13 @@ const PositiveSafeIntegerSchema = z
   .positive()
   .refine(Number.isSafeInteger, 'Must be a safe integer');
 
-export const S3UploadExtensionRuleSourceSchema = z.enum(['builtin', 'custom']);
-export type S3UploadExtensionRuleSource = z.infer<typeof S3UploadExtensionRuleSourceSchema>;
-
-export const S3UploadExtensionRuleVerificationSchema = z.enum(['content', 'text', 'opaque']);
-export type S3UploadExtensionRuleVerification = z.infer<
-  typeof S3UploadExtensionRuleVerificationSchema
->;
-
-export const S3UploadExtensionRuleReadSchema = z.object({
-  extension: z.string().min(1),
+export const S3UploadExtensionRuleReadSchema = S3UploadExtensionRuleBaseSchema.extend({
   source: optionalNullToUndefined(S3UploadExtensionRuleSourceSchema),
   verification: optionalNullToUndefined(S3UploadExtensionRuleVerificationSchema)
 });
 export type S3UploadExtensionRuleDTO = z.infer<typeof S3UploadExtensionRuleReadSchema>;
 
-export const S3UploadExtensionRuleWriteSchema = z.object({
-  extension: z.string().min(1),
-  source: S3UploadExtensionRuleSourceSchema.optional(),
-  verification: S3UploadExtensionRuleVerificationSchema.optional()
-});
-export type S3UploadExtensionRuleWriteInput = z.input<typeof S3UploadExtensionRuleWriteSchema>;
-
-export const S3UploadPolicyReadSchema = z.object({
-  defaultContentType: z.string().min(1),
+export const S3UploadPolicyReadSchema = S3UploadPolicyBaseSchema.extend({
   allowedExtensions: optionalNullToUndefined(z.array(z.string().min(1))),
   extensionRules: optionalNullToUndefined(z.array(S3UploadExtensionRuleReadSchema)),
   allowedMimeTypes: optionalNullToUndefined(z.array(z.string().min(1))),
@@ -44,26 +35,7 @@ export const S3UploadPolicyReadSchema = z.object({
 });
 export type S3UploadPolicyDTO = z.infer<typeof S3UploadPolicyReadSchema>;
 
-export const S3UploadPolicyWriteSchema = z.object({
-  defaultContentType: z.string().min(1),
-  allowedExtensions: z.array(z.string().min(1)).optional(),
-  extensionRules: z.array(S3UploadExtensionRuleWriteSchema).optional(),
-  allowedMimeTypes: z.array(z.string().min(1)).optional(),
-  fallbackExtension: z.string().min(1).optional(),
-  allowMissingExtension: z.boolean().optional(),
-  textFallbackExtension: z.string().min(1).optional()
-});
-export type S3UploadPolicyWriteInput = z.input<typeof S3UploadPolicyWriteSchema>;
-
-export const S3UploadFileHintSourceSchema = z.enum([
-  'local-file',
-  'remote-url',
-  'server-generated'
-]);
-export type S3UploadFileHintSource = z.infer<typeof S3UploadFileHintSourceSchema>;
-
-export const S3UploadFileHintReadSchema = z.object({
-  filename: z.string().min(1),
+export const S3UploadFileHintReadSchema = UploadFileHintSchema.extend({
   contentType: optionalNullToUndefined(z.string().min(1)),
   declaredExtension: optionalNullToUndefined(z.string().min(1)),
   declaredFilename: optionalNullToUndefined(z.string().min(1)),
@@ -71,16 +43,6 @@ export const S3UploadFileHintReadSchema = z.object({
   size: optionalNullToUndefined(z.number().finite().nonnegative())
 });
 export type S3UploadFileHintDTO = z.infer<typeof S3UploadFileHintReadSchema>;
-
-export const S3UploadFileHintWriteSchema = z.object({
-  filename: z.string().min(1),
-  contentType: z.string().min(1).optional(),
-  declaredExtension: z.string().min(1).optional(),
-  declaredFilename: z.string().min(1).optional(),
-  source: S3UploadFileHintSourceSchema.optional(),
-  size: z.number().int().nonnegative().optional()
-});
-export type S3UploadFileHintWriteInput = z.input<typeof S3UploadFileHintWriteSchema>;
 
 export const S3MultipartUploadStatusSchema = z.enum([
   'active',
@@ -154,8 +116,8 @@ export const CreateS3UploadSessionWriteSchema = z
     bucketName: z.string().min(1),
     objectKey: z.string().min(1),
     maxSize: PositiveSafeIntegerSchema,
-    uploadPolicy: S3UploadPolicyWriteSchema,
-    fileHint: S3UploadFileHintWriteSchema.optional(),
+    uploadPolicy: S3UploadPolicyBaseSchema,
+    fileHint: UploadFileHintSchema.optional(),
     metadata: z.record(z.string(), z.string()).optional(),
     createTime: PersistedDateSchema.optional(),
     expiresAt: PersistedDateSchema,
@@ -183,8 +145,7 @@ export type MarkS3UploadSessionUsedWriteInput = z.input<typeof MarkS3UploadSessi
 export const MarkMultipartCompletingWriteSchema = z.object({
   tokenHash: z.string().min(1),
   completionAttemptId: z.string().min(1),
-  completingAt: PersistedDateSchema,
-  reclaimBefore: PersistedDateSchema.optional()
+  leaseMs: PositiveSafeIntegerSchema.optional()
 });
 export type MarkMultipartCompletingWriteInput = z.input<typeof MarkMultipartCompletingWriteSchema>;
 
@@ -230,7 +191,7 @@ export type S3UploadSessionRepository = {
   }) => Promise<S3UploadSessionDomainDTO | null>;
   /** 标记上传会话已使用。 */
   markUsed: (params: MarkS3UploadSessionUsedWriteInput & { tx?: DbSession }) => Promise<boolean>;
-  /** 原子占用 Multipart 完成权（未传 `reclaimBefore` 时仅匹配 `active`；传入时同时允许抢占 `completingAt <= reclaimBefore` 或缺失 `completingAt` 的过期租约）。 */
+  /** 原子占用 Multipart 完成权并由数据库服务端时钟 `$$NOW` 记录 `completingAt`（未传 `leaseMs` 时仅匹配 `active`；传入时同时允许抢占超过租期或缺少有效 `completingAt` 的租约）。 */
   markMultipartCompleting: (
     params: MarkMultipartCompletingWriteInput & { tx?: DbSession }
   ) => Promise<string | null>;

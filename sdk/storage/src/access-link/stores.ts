@@ -29,6 +29,7 @@ export type S3UploadSessionStore = {
     completionAttemptId: string;
     completingAt: Date;
     reclaimBefore?: Date;
+    leaseMs?: number;
   }) => Promise<string | null>;
   markMultipartCompleted: (params: {
     tokenHash: string;

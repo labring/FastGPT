@@ -176,44 +176,58 @@ export class MongoS3UploadSessionRepository
   async markMultipartCompleting({
     tokenHash,
     completionAttemptId,
-    completingAt,
-    reclaimBefore,
+    leaseMs,
     tx
   }: MarkMultipartCompletingWriteInput & { tx?: DbSession }): Promise<string | null> {
     const txOpts = this.txOpts(tx);
     const parsed = MarkMultipartCompletingWriteSchema.parse({
       tokenHash,
       completionAttemptId,
-      completingAt,
-      reclaimBefore
+      leaseMs
     });
 
-    const statusFilter =
-      parsed.reclaimBefore !== undefined
+    const filter =
+      parsed.leaseMs !== undefined
         ? {
-            $or: [
-              { 'multipart.status': 'active' },
-              {
-                'multipart.status': 'completing',
-                $or: [
-                  { 'multipart.completingAt': { $lte: parsed.reclaimBefore } },
-                  { 'multipart.completingAt': { $exists: false } },
-                  { 'multipart.completingAt': null }
-                ]
-              }
-            ]
+            tokenHash: parsed.tokenHash,
+            $expr: {
+              $or: [
+                { $eq: ['$multipart.status', 'active'] },
+                {
+                  $and: [
+                    { $eq: ['$multipart.status', 'completing'] },
+                    {
+                      $or: [
+                        // 历史缺失、null 或非 Date 的异常 completingAt 在传入 leaseMs 时允许自愈回收。
+                        { $ne: [{ $type: '$multipart.completingAt' }, 'date'] },
+                        {
+                          $lte: [
+                            '$multipart.completingAt',
+                            { $subtract: ['$$NOW', parsed.leaseMs] }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
           }
-        : { 'multipart.status': 'active' };
+        : { tokenHash: parsed.tokenHash, 'multipart.status': 'active' };
 
+    // 使用聚合更新管道写入数据库服务端 $$NOW 与 $literal fencing token，
+    // 消除多实例宿主机时钟偏差并防止以 `$` 开头的 token 被解析为字段路径。
     const result = await this.model.updateOne(
-      { tokenHash: parsed.tokenHash, ...statusFilter },
-      {
-        $set: {
-          'multipart.status': 'completing',
-          'multipart.completionAttemptId': parsed.completionAttemptId,
-          'multipart.completingAt': parsed.completingAt
+      filter,
+      [
+        {
+          $set: {
+            'multipart.status': 'completing',
+            'multipart.completionAttemptId': { $literal: parsed.completionAttemptId },
+            'multipart.completingAt': '$$NOW'
+          }
         }
-      },
+      ],
       txOpts
     );
 

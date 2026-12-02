@@ -286,15 +286,18 @@ describe('S3BaseBucket Multipart helpers', () => {
     });
 
     const uploadSessionsCol = connectionMongo.connection.db?.collection('s3_upload_sessions');
-    if (!uploadSessionsCol) {
+    if (!uploadSessionsCol || !connectionMongo.connection.db) {
       throw new Error('MongoDB test connection is not ready');
     }
+    const { localTime } = await connectionMongo.connection.db.command({ hello: 1 });
     await uploadSessionsCol.updateOne(
       { tokenHash: hashS3UploadToken(token) },
       {
         $set: {
           'multipart.status': 'completing',
-          'multipart.completingAt': new Date(Date.now() - S3_MULTIPART_COMPLETING_LEASE_MS - 1)
+          'multipart.completingAt': new Date(
+            new Date(localTime).getTime() - S3_MULTIPART_COMPLETING_LEASE_MS - 1_000
+          )
         }
       }
     );
@@ -310,6 +313,123 @@ describe('S3BaseBucket Multipart helpers', () => {
     expect((await getUploadSessionByToken(token))?.multipart).toMatchObject({
       status: 'completed'
     });
+  });
+
+  it('prevents premature lease theft under fast local clock skew and still reclaims expired leases under slow local clock skew', async () => {
+    const { storage, bucket } = createBucket();
+    const result = await bucket.createMultipartUploadAccessUrl(
+      {
+        rawKey: fileKey,
+        filename: 'clock-skew-file.bin',
+        size: 4
+      },
+      {
+        partSize: 4,
+        uploadPolicy: multipartUploadPolicy
+      }
+    );
+    const token = result.url.split('/').at(-1) || '';
+    const part = await bucket.uploadMultipartPart({
+      token,
+      partNumber: 1,
+      body: Buffer.alloc(4),
+      contentLength: 4
+    });
+
+    const uploadSessionsCol = connectionMongo.connection.db?.collection('s3_upload_sessions');
+    if (!uploadSessionsCol || !connectionMongo.connection.db) {
+      throw new Error('MongoDB test connection is not ready');
+    }
+
+    const { markS3MultipartUploadCompleting, markS3MultipartUploadCompleted } =
+      await import('@fastgpt/service/common/s3/accessLink/uploadSession/service');
+    const initialAttemptId = await markS3MultipartUploadCompleting(token);
+    expect(initialAttemptId).toEqual(expect.any(String));
+
+    // 1. 距 5 分钟租约到期还有 5 秒时，本地时钟快 10 秒的重试实例不得抢占完成权
+    const { localTime: beforeExpiryNow } = await connectionMongo.connection.db.command({
+      hello: 1
+    });
+    const mongoNowMs = new Date(beforeExpiryNow).getTime();
+    await uploadSessionsCol.updateOne(
+      { tokenHash: hashS3UploadToken(token) },
+      {
+        $set: {
+          'multipart.completingAt': new Date(
+            mongoNowMs - (S3_MULTIPART_COMPLETING_LEASE_MS - 5_000)
+          )
+        }
+      }
+    );
+
+    const realNow = Date.now;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 10_000);
+    try {
+      await expect(
+        bucket.completeMultipartUpload({
+          token,
+          parts: [{ partNumber: 1, etag: part.etag }]
+        })
+      ).rejects.toThrow('Multipart upload session is completing');
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+
+    // 原持有者仍可凭原 completionAttemptId 正常完成
+    await expect(markS3MultipartUploadCompleted(token, initialAttemptId!)).resolves.toBe(true);
+    expect((await getUploadSessionByToken(token))?.multipart).toMatchObject({
+      status: 'completed',
+      completionAttemptId: initialAttemptId
+    });
+
+    // 2. 服务端租约确已过期时，本地时钟慢 30 秒的重试实例依然可以回收租约并完成上传
+    const expiredRes = await bucket.createMultipartUploadAccessUrl(
+      {
+        rawKey: fileKey,
+        filename: 'clock-skew-expired.bin',
+        size: 4
+      },
+      {
+        partSize: 4,
+        uploadPolicy: multipartUploadPolicy
+      }
+    );
+    const expiredToken = expiredRes.url.split('/').at(-1) || '';
+    const expiredPart = await bucket.uploadMultipartPart({
+      token: expiredToken,
+      partNumber: 1,
+      body: Buffer.alloc(4),
+      contentLength: 4
+    });
+    const staleAttemptId = await markS3MultipartUploadCompleting(expiredToken);
+    const { localTime: afterExpiryNow } = await connectionMongo.connection.db.command({ hello: 1 });
+    await uploadSessionsCol.updateOne(
+      { tokenHash: hashS3UploadToken(expiredToken) },
+      {
+        $set: {
+          'multipart.completingAt': new Date(
+            new Date(afterExpiryNow).getTime() - (S3_MULTIPART_COMPLETING_LEASE_MS + 5_000)
+          )
+        }
+      }
+    );
+
+    const slowClockSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() - 30_000);
+    try {
+      await expect(
+        bucket.completeMultipartUpload({
+          token: expiredToken,
+          parts: [{ partNumber: 1, etag: expiredPart.etag }]
+        })
+      ).resolves.toMatchObject({ key: fileKey });
+    } finally {
+      slowClockSpy.mockRestore();
+    }
+
+    expect(storage.__multipartUploads.size).toBe(1);
+    const completedAfterReclaim = (await getUploadSessionByToken(expiredToken))?.multipart;
+    expect(completedAfterReclaim?.status).toBe('completed');
+    expect(completedAfterReclaim?.completionAttemptId).not.toBe(staleAttemptId);
   });
 
   it('does not abort the provider upload while complete owns the session', async () => {

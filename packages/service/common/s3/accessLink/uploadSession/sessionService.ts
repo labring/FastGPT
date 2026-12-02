@@ -54,7 +54,7 @@ export class S3UploadSessionService {
     return this.s3UploadSessionRepo.markUsed(params);
   }
 
-  /** 原子占用 Multipart 完成权（未传 `reclaimBefore` 时仅匹配 `active`，传入时同时抢占过期或缺失 `completingAt` 的租约）。 */
+  /** 原子占用 Multipart 完成权并由数据库服务端时钟写入 `completingAt`（未传 `leaseMs` 时仅匹配 `active`，传入时抢占过期或缺失 `completingAt` 的租约）。 */
   async markMultipartCompleting(
     params: MarkMultipartCompletingWriteInput & { tx?: DbSession }
   ): Promise<string | null> {

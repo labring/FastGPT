@@ -1,6 +1,49 @@
 import z from 'zod';
 import { IntSchema } from '../../zod';
 
+export const S3UploadExtensionRuleSourceSchema = z.enum(['builtin', 'custom']);
+export type S3UploadExtensionRuleSource = z.infer<typeof S3UploadExtensionRuleSourceSchema>;
+
+export const S3UploadExtensionRuleVerificationSchema = z.enum(['content', 'text', 'opaque']);
+export type S3UploadExtensionRuleVerification = z.infer<
+  typeof S3UploadExtensionRuleVerificationSchema
+>;
+
+export const S3UploadExtensionRuleBaseSchema = z.object({
+  extension: z.string().min(1),
+  source: S3UploadExtensionRuleSourceSchema.optional(),
+  verification: S3UploadExtensionRuleVerificationSchema.optional()
+});
+export type S3UploadExtensionRuleBase = z.infer<typeof S3UploadExtensionRuleBaseSchema>;
+
+export const S3UploadPolicyBaseSchema = z.object({
+  defaultContentType: z.string().min(1),
+  allowedExtensions: z.array(z.string().min(1)).optional(),
+  extensionRules: z.array(S3UploadExtensionRuleBaseSchema).optional(),
+  allowedMimeTypes: z.array(z.string().min(1)).optional(),
+  fallbackExtension: z.string().min(1).optional(),
+  allowMissingExtension: z.boolean().optional(),
+  textFallbackExtension: z.string().min(1).optional()
+});
+export type S3UploadPolicyBase = z.infer<typeof S3UploadPolicyBaseSchema>;
+
+export const S3UploadFileHintSourceSchema = z.enum([
+  'local-file',
+  'remote-url',
+  'server-generated'
+]);
+export type S3UploadFileHintSource = z.infer<typeof S3UploadFileHintSourceSchema>;
+
+export const UploadFileHintSchema = z.object({
+  filename: z.string().min(1),
+  contentType: z.string().min(1).optional(),
+  declaredExtension: z.string().min(1).optional(),
+  declaredFilename: z.string().min(1).optional(),
+  source: S3UploadFileHintSourceSchema.optional(),
+  size: z.number().int().nonnegative().optional()
+});
+export type UploadFileHint = z.infer<typeof UploadFileHintSchema>;
+
 export const PresignFileUploadParamsSchema = z.object({
   filename: z.string().min(1),
   size: IntSchema.optional()
