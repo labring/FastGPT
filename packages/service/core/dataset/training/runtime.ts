@@ -2,8 +2,13 @@ import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { datasetDataDocumentWorkStatuses } from '@fastgpt/global/core/dataset/data/utils';
+import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
+import {
+  DatasetCollectionTrainingPausedStatusSchema,
+  type DatasetCollectionTrainingPausedStatus
+} from '@fastgpt/global/core/dataset/type';
 import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
-import { checkTeamAIPoints } from '../../../support/permission/teamLimit';
+import { checkDatasetIndexLimit, checkTeamAIPoints } from '../../../support/permission/teamLimit';
 import { MongoDatasetCollection } from '../collection/schema';
 import { datasetDataTrainingStatusMatch } from '../data/query';
 import { MongoDatasetData } from '../data/schema';
@@ -106,8 +111,8 @@ export const settleDatasetTrainingRoundAfterWrite = async (
   return result.modifiedCount > 0;
 };
 
-/** 余额恢复后唤醒本团队的工作，只有确认欠费时返回 unpaid。 */
-export const resumeUnpaidDatasetTraining = async ({
+/** 额度恢复后唤醒本团队暂停的工作，返回当前仍被额度阻塞的暂停状态列表。 */
+export const resumePausedDatasetTraining = async ({
   teamId,
   datasetId,
   collectionId,
@@ -119,32 +124,83 @@ export const resumeUnpaidDatasetTraining = async ({
   collectionId?: string;
   collectionIds?: string[];
   refreshBalance?: boolean;
-}): Promise<void | 'unpaid'> => {
-  if (collectionIds !== undefined && collectionIds.length === 0) return;
-  const pausedMatch = {
+}): Promise<DatasetCollectionTrainingPausedStatus[]> => {
+  if (collectionIds !== undefined && collectionIds.length === 0) return [];
+  const pausedStatuses = [...DatasetCollectionTrainingPausedStatusSchema.options];
+  const baseMatch = {
     teamId,
     ...(datasetId && { datasetId }),
     ...(collectionId !== undefined
       ? { _id: collectionId }
-      : collectionIds !== undefined && { _id: { $in: collectionIds } }),
-    'training.status': 'paused_unpaid'
+      : collectionIds !== undefined && { _id: { $in: collectionIds } })
   };
-  if (!(await MongoDatasetCollection.exists(pausedMatch).read('primary'))) return;
+  const existingStatuses = (
+    await MongoDatasetCollection.distinct('training.status', {
+      ...baseMatch,
+      'training.status': { $in: pausedStatuses }
+    }).read('primary')
+  ).filter((status): status is DatasetCollectionTrainingPausedStatus =>
+    isDatasetTrainingPausedStatus(status)
+  );
+  if (existingStatuses.length === 0) return [];
 
   // 支付提交后清理旧的欠费缓存，Worker 领取时使用最新余额。
   if (refreshBalance) await teamPoint.clearTeamPointsCache(teamId);
-  try {
-    await checkTeamAIPoints(teamId, { refreshBalance });
-  } catch (error) {
-    if (error === TeamErrEnum.aiPointsNotEnough) return 'unpaid';
-    throw error;
+
+  const hasUnpaid = existingStatuses.includes('paused_unpaid');
+  const hasCapacity = existingStatuses.includes('paused_capacity');
+  const resumableStatuses: DatasetCollectionTrainingPausedStatus[] = [];
+  const blockedStatuses: DatasetCollectionTrainingPausedStatus[] = [];
+
+  if (hasCapacity) {
+    try {
+      await checkDatasetIndexLimit({ teamId, insertLen: 1 });
+      resumableStatuses.push(...existingStatuses);
+    } catch (error) {
+      if (error === TeamErrEnum.aiPointsNotEnough) {
+        blockedStatuses.push(...existingStatuses);
+      } else if (error === TeamErrEnum.datasetSizeNotEnough) {
+        blockedStatuses.push('paused_capacity');
+        if (hasUnpaid) {
+          try {
+            await checkTeamAIPoints(teamId, { refreshBalance });
+            resumableStatuses.push('paused_unpaid');
+          } catch (pointsError) {
+            if (pointsError === TeamErrEnum.aiPointsNotEnough) {
+              blockedStatuses.push('paused_unpaid');
+            } else {
+              throw pointsError;
+            }
+          }
+        }
+      } else {
+        throw error;
+      }
+    }
+  } else if (hasUnpaid) {
+    try {
+      await checkTeamAIPoints(teamId, { refreshBalance });
+      resumableStatuses.push('paused_unpaid');
+    } catch (error) {
+      if (error === TeamErrEnum.aiPointsNotEnough) {
+        blockedStatuses.push('paused_unpaid');
+      } else {
+        throw error;
+      }
+    }
   }
 
-  const paused = MongoDatasetCollection.find(pausedMatch, {
-    _id: 1,
-    datasetId: 1,
-    'training.pausedAt': 1
-  })
+  if (resumableStatuses.length === 0) return blockedStatuses;
+
+  const paused = MongoDatasetCollection.find(
+    { ...baseMatch, 'training.status': { $in: resumableStatuses } },
+    {
+      _id: 1,
+      datasetId: 1,
+      'training.status': 1,
+      'training.pausedAt': 1
+    }
+  )
     .read('primary')
     .lean()
     .cursor();
@@ -153,8 +209,9 @@ export const resumeUnpaidDatasetTraining = async ({
     // 和 QA 清理使用同一集合写入，恢复只能命中本次读取到的暂停。
     const resumed = await MongoDatasetCollection.findOneAndUpdate(
       {
-        ...pausedMatch,
+        ...baseMatch,
         _id: document._id,
+        'training.status': document.training?.status,
         'training.pausedAt': document.training?.pausedAt
       },
       getDatasetTrainingResumeUpdate(),
@@ -181,4 +238,5 @@ export const resumeUnpaidDatasetTraining = async ({
     }
   }
   await enqueueDatasetTrainingBatch({ teamId, collectionIds: wake });
+  return blockedStatuses;
 };

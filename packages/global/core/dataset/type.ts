@@ -219,9 +219,22 @@ export const DatasetSchema = z
 export type DatasetSchemaType = z.infer<typeof DatasetSchema>;
 
 /* ===== Collection ===== */
+export const DatasetCollectionTrainingPausedStatusSchema = z.enum([
+  'paused_unpaid',
+  'paused_capacity'
+]);
+export type DatasetCollectionTrainingPausedStatus = z.infer<
+  typeof DatasetCollectionTrainingPausedStatusSchema
+>;
+export const DatasetCollectionTrainingStatusSchema = z.enum([
+  'active',
+  ...DatasetCollectionTrainingPausedStatusSchema.options
+]);
+export type DatasetCollectionTrainingStatus = z.infer<typeof DatasetCollectionTrainingStatusSchema>;
+
 /** 文档本轮训练的持久状态，仅供训练写入、消费与对账读取。 */
 export const DatasetCollectionTrainingSchema = z.object({
-  status: z.enum(['active', 'paused_unpaid']),
+  status: DatasetCollectionTrainingStatusSchema,
   pausedAt: z.date().optional(),
   parse: z
     .object({ status: z.enum(['active', 'error']), errorMsg: z.string().optional() })
@@ -440,7 +453,10 @@ export const CollectionTrainingStatusSchema = z.object({
     .enum(CollectionTrainingStatusEnum)
     .optional()
     .default(CollectionTrainingStatusEnum.ready)
-    .meta({ description: '最慢训练阶段状态' })
+    .meta({ description: '最慢训练阶段状态' }),
+  pausedStatus: DatasetCollectionTrainingPausedStatusSchema.optional()
+    .catch(undefined)
+    .meta({ description: '集合因团队额度不足暂停的原因（积分不足或知识库容量不足）' })
 });
 export type CollectionTrainingStatusType = z.infer<typeof CollectionTrainingStatusSchema>;
 

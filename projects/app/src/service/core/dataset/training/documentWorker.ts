@@ -54,7 +54,6 @@ import {
   claimDatasetTrainingRun,
   clearDatasetTrainingProgress,
   datasetTrainingIndexWorkProjection,
-  failTeamDatasetTrainingParses,
   getMongoTrainingRunMatch,
   hasActiveDatasetTrainingParse,
   lockDatasetTrainingRun,
@@ -788,7 +787,7 @@ async function runItem<T>(
         if (error instanceof DocumentTrainingCommitError) throw error.cause;
         const quotaError = getDatasetParseQuotaErrorCode(error);
         if (quotaError === TeamErrEnum.aiPointsNotEnough) {
-          await pauseTeamDatasetTrainingRuns({ teamId, run: ownership });
+          await pauseTeamDatasetTrainingRuns({ teamId, run: ownership, status: 'paused_unpaid' });
           return;
         }
         if (
@@ -833,19 +832,15 @@ async function canStartWork(
   } catch (error) {
     const quotaError = getDatasetParseQuotaErrorCode(error);
     if (quotaError === TeamErrEnum.aiPointsNotEnough) {
-      await pauseTeamDatasetTrainingRuns({ teamId, run: ownership });
+      await pauseTeamDatasetTrainingRuns({ teamId, run: ownership, status: 'paused_unpaid' });
       return false;
     }
     if (checkDatasetCapacity && quotaError === TeamErrEnum.datasetSizeNotEnough) {
-      logger.info('Dataset parse stopped because team dataset capacity is full', {
+      logger.info('Dataset training paused because team dataset capacity is full', {
         teamId,
         collectionId: ownership.collectionId
       });
-      await failTeamDatasetTrainingParses({
-        teamId,
-        run: ownership,
-        errorMsg: getErrText(TeamErrEnum.datasetSizeNotEnough)
-      });
+      await pauseTeamDatasetTrainingRuns({ teamId, run: ownership, status: 'paused_capacity' });
       return false;
     }
     throw error;

@@ -1,3 +1,4 @@
+import { DatasetCollectionTrainingPausedStatusSchema } from '@fastgpt/global/core/dataset/type';
 import {
   bridgeClientSessionToDbSession,
   mongoSessionRun
@@ -5,7 +6,7 @@ import {
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
-  resumeUnpaidDatasetTraining,
+  resumePausedDatasetTraining,
   settleDatasetTrainingRoundAfterWrite
 } from '@fastgpt/service/core/dataset/training/runtime';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
@@ -47,25 +48,32 @@ export const reconcileDatasetTrainingDocuments = async () => {
   }
 };
 
-/** 每个暂停团队查一次主库余额，充值回调中断可由下一次对账恢复。 */
+/** 每个暂停团队查一次主库额度，扩容、删数据或充值回调中断可由下一次对账恢复。 */
 async function reconcilePausedDocuments(assertValid: () => void) {
   const cutoff = new Date(Date.now() - unpaidQaRetentionMs);
-  const paused = { 'training.status': 'paused_unpaid' };
-  const teams = await MongoDatasetCollection.distinct('teamId', paused).read('primary');
+  const pausedStatuses = [...DatasetCollectionTrainingPausedStatusSchema.options];
+  const teams = await MongoDatasetCollection.distinct('teamId', {
+    'training.status': { $in: pausedStatuses }
+  }).read('primary');
 
   for (const id of teams) {
     assertValid();
     const teamId = String(id);
-    const balance = await resumeUnpaidDatasetTraining({ teamId, refreshBalance: true }).catch(
-      (error) => {
-        logger.error('Failed to reconcile unpaid dataset training', { teamId, error });
-      }
-    );
-    if (balance !== 'unpaid') continue;
+    const blockedStatuses = await resumePausedDatasetTraining({
+      teamId,
+      refreshBalance: true
+    }).catch((error) => {
+      logger.error('Failed to reconcile paused dataset training', { teamId, error });
+    });
+    if (!blockedStatuses?.length) continue;
 
     const documents = MongoDatasetCollection.find(
-      { ...paused, teamId, 'training.pausedAt': { $lte: cutoff } },
-      { _id: 1, datasetId: 1, 'training.pausedAt': 1 }
+      {
+        'training.status': { $in: blockedStatuses },
+        teamId,
+        'training.pausedAt': { $lte: cutoff }
+      },
+      { _id: 1, datasetId: 1, 'training.status': 1, 'training.pausedAt': 1 }
     )
       .read('primary')
       .lean()
@@ -83,9 +91,15 @@ async function reconcilePausedDocuments(assertValid: () => void) {
         continue;
       await mongoSessionRun(async (session) => {
         const tx = bridgeClientSessionToDbSession(session);
-        // 和充值恢复竞争同一个集合写锁，只清理仍处于本次暂停的 QA。
+        // 和额度恢复竞争同一个集合写锁，只清理仍处于本次暂停的 QA。
         const result = await MongoDatasetCollection.updateOne(
-          { ...paused, _id, teamId, datasetId, 'training.pausedAt': training?.pausedAt },
+          {
+            _id,
+            teamId,
+            datasetId,
+            'training.status': training?.status,
+            'training.pausedAt': training?.pausedAt
+          },
           { $inc: { 'training.revision': 1 } },
           { session }
         );
@@ -99,7 +113,7 @@ async function reconcilePausedDocuments(assertValid: () => void) {
         });
         await settleDatasetTrainingRoundAfterWrite(scope, tx);
       }).catch((error) => {
-        logger.error('Failed to expire unpaid dataset QA', { ...scope, error });
+        logger.error('Failed to expire paused dataset QA', { ...scope, error });
       });
     }
   }

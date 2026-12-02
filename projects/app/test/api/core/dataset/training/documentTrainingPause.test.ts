@@ -23,7 +23,7 @@ import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { appendDatasetIndexTraining } from '@fastgpt/service/core/dataset/training/orchestration';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { resumeUnpaidDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
+import { resumePausedDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
 import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
@@ -217,7 +217,7 @@ it.skipIf(!redisUrl)(
 
       vi.mocked(checkTeamAIPoints).mockRejectedValueOnce(new Error('Balance read interrupted'));
       await expect(
-        resumeUnpaidDatasetTraining({ teamId: scope.teamId, refreshBalance: true })
+        resumePausedDatasetTraining({ teamId: scope.teamId, refreshBalance: true })
       ).rejects.toThrow('Balance read interrupted');
 
       await reconcileDatasetTrainingDocuments();

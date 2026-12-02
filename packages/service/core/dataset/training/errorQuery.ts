@@ -9,18 +9,22 @@ import type {
 } from '@fastgpt/dal/db/repos/datasetTrainingError/repo.type';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { getCollectionSourceData } from '@fastgpt/global/core/dataset/collection/utils';
+import type { DatasetCollectionTrainingPausedStatus } from '@fastgpt/global/core/dataset/type';
 import type {
   GetDatasetTrainingErrorResponse,
   TrainingErrorItemType
 } from '@fastgpt/global/openapi/core/dataset/training/api';
 
+const pausedErrorMsgMap: Record<DatasetCollectionTrainingPausedStatus, string> = {
+  paused_unpaid: i18nT('common:code_error.team_error.ai_points_not_enough'),
+  paused_capacity: i18nT('common:code_error.team_error.dataset_size_not_enough')
+};
+
 const mapTrainingErrorItem = (item: DatasetTrainingErrorItemDTO): TrainingErrorItemType => {
-  const { isPausedUnpaid, ...rest } = item;
+  const { pausedStatus, ...rest } = item;
   return {
     ...rest,
-    ...(isPausedUnpaid
-      ? { errorMsg: rest.errorMsg ?? i18nT('common:code_error.team_error.ai_points_not_enough') }
-      : {})
+    ...(pausedStatus ? { errorMsg: rest.errorMsg ?? pausedErrorMsgMap[pausedStatus] } : {})
   };
 };
 

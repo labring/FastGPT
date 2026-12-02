@@ -3,7 +3,9 @@ import linkHandler from '@/pages/api/core/dataset/collection/create/link';
 import detailHandler from '@/pages/api/core/dataset/collection/detail';
 import trainingDetailHandler from '@/pages/api/core/dataset/collection/trainingDetail';
 import pushHandler from '@/pages/api/core/dataset/data/pushData';
+import trainingErrorHandler from '@/pages/api/core/dataset/training/getTrainingError';
 import retryHandler from '@/pages/api/core/dataset/training/updateTrainingData';
+import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
 import { initDatasetTrainingWorker } from '@/service/core/dataset/training/documentWorker';
 import { bullMQ } from '@fastgpt/dal/redis/bullmq';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
@@ -305,7 +307,7 @@ it.skipIf(!redisUrl)(
 );
 
 it.skipIf(!redisUrl)(
-  'fails all pending parses of a team before reading sources when dataset capacity is full',
+  'pauses all active collections of a team with paused_capacity before reading sources and resumes once capacity recovers',
   async () => {
     const redis = await openTrainingQueue(redisUrl);
     const performance = getSystemInstanceConfig().performance.dataset;
@@ -313,10 +315,14 @@ it.skipIf(!redisUrl)(
     performance.documentMaxProcess = 1;
     const read = vi
       .spyOn(datasetRead, 'readDatasetSourceRawText')
-      .mockResolvedValue({ title: 'Team B document', rawText: 'Searchable text for team B.' });
+      .mockImplementation(async ({ teamId }) => ({
+        title: `Parsed doc ${teamId}`,
+        rawText: `Searchable text for ${teamId}.`
+      }));
     let limitSpy:
       | ReturnType<typeof vi.spyOn<typeof teamLimit, 'checkDatasetIndexLimit'>>
       | undefined;
+    let teamACapacityFull = true;
 
     try {
       const queue = datasetTrainingMQService.getQueue();
@@ -335,7 +341,7 @@ it.skipIf(!redisUrl)(
       expect(a3.code).toBe(200);
       expect(b1.code).toBe(200);
 
-      // 已有其他失败原因的集合不应被容量收敛覆盖。
+      // 已有显式解析失败的集合在团队容量暂停后必须保留原报错，且不被误标为容量暂停提示。
       await MongoDatasetCollection.updateOne(
         { _id: a3.data.collectionId },
         { $set: { 'training.parse': { status: 'error', errorMsg: 'Previous parse error' } } }
@@ -344,7 +350,7 @@ it.skipIf(!redisUrl)(
       limitSpy = vi
         .spyOn(teamLimit, 'checkDatasetIndexLimit')
         .mockImplementation(async ({ teamId }) => {
-          if (teamId === teamA.root.teamId) {
+          if (teamId === teamA.root.teamId && teamACapacityFull) {
             return Promise.reject(TeamErrEnum.datasetSizeNotEnough);
           }
           return { totalPoints: null, usedPoints: null };
@@ -359,7 +365,11 @@ it.skipIf(!redisUrl)(
           for (const collectionId of [a1.data.collectionId, a2.data.collectionId]) {
             expect(await teamA.detail(collectionId)).toMatchObject({
               code: 200,
-              data: { activeTrainingAmount: 0, finalErrorAmount: 1 }
+              data: {
+                activeTrainingAmount: 0,
+                finalErrorAmount: 1,
+                pausedStatus: 'paused_capacity'
+              }
             });
             expect(
               await Call(trainingDetailHandler, { auth: teamA.root, query: { collectionId } })
@@ -367,12 +377,25 @@ it.skipIf(!redisUrl)(
               code: 200,
               data: { errorCounts: { parse: 1 } }
             });
-            expect(await MongoDatasetCollection.findById(collectionId).lean()).toMatchObject({
-              training: {
-                status: 'active',
-                parse: { status: 'error', errorMsg: expectedErrorMsg }
+            expect(
+              await Call(trainingErrorHandler, {
+                auth: teamA.root,
+                body: { collectionId, pageSize: 10, offset: 0 }
+              })
+            ).toMatchObject({
+              code: 200,
+              data: {
+                total: 1,
+                list: [{ _id: collectionId, errorMsg: expectedErrorMsg }]
               }
             });
+            const doc = await MongoDatasetCollection.findById(collectionId).lean();
+            expect(doc?.training).toMatchObject({
+              status: 'paused_capacity',
+              parse: { status: 'active' }
+            });
+            expect(doc?.training?.pausedAt).toBeInstanceOf(Date);
+            expect(doc?.training).not.toHaveProperty('runId');
             expect((await queue.getDeduplicationJobId(collectionId)) ?? undefined).toBeUndefined();
           }
           expect(await teamB.detail(b1.data.collectionId)).toMatchObject({
@@ -390,15 +413,58 @@ it.skipIf(!redisUrl)(
         { timeout: 10_000 }
       );
 
+      // 已有显式失败集合保留原错误文案且不透出 pausedStatus。
       expect(await MongoDatasetCollection.findById(a3.data.collectionId).lean()).toMatchObject({
         training: { parse: { status: 'error', errorMsg: 'Previous parse error' } }
       });
+      const a3Detail = await teamA.detail(a3.data.collectionId);
+      expect(a3Detail.data.pausedStatus).toBeUndefined();
+
       // Team A 仅首篇触发一次容量校验，第二篇直接短路跳过校验与原文读取。
       expect(
         limitSpy.mock.calls.filter(([args]) => args.teamId === teamA.root.teamId)
       ).toHaveLength(1);
       expect(read).toHaveBeenCalledTimes(1);
       expect(read).toHaveBeenCalledWith(expect.objectContaining({ teamId: teamB.root.teamId }));
+
+      // 容量仍满时点击手动重试直接短路：不改状态、不入队、不触发 Worker 读取原文。
+      expect(
+        await Call(retryHandler, {
+          auth: teamA.root,
+          body: { collectionId: a1.data.collectionId, dataId: a1.data.collectionId }
+        })
+      ).toMatchObject({ code: 200 });
+      expect(
+        (await queue.getDeduplicationJobId(a1.data.collectionId)) ?? undefined
+      ).toBeUndefined();
+      expect(await MongoDatasetCollection.findById(a1.data.collectionId).lean()).toMatchObject({
+        training: { status: 'paused_capacity', parse: { status: 'active' } }
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+
+      // 扩容或释放空间后，周期对账自动恢复整队 paused_capacity 并完成解析与索引。
+      teamACapacityFull = false;
+      await reconcileDatasetTrainingDocuments();
+
+      await vi.waitFor(
+        async () => {
+          for (const collectionId of [a1.data.collectionId, a2.data.collectionId]) {
+            expect(await teamA.detail(collectionId)).toMatchObject({
+              code: 200,
+              data: {
+                activeTrainingAmount: 0,
+                finalErrorAmount: 0,
+                slowestTrainingStatus: CollectionTrainingStatusEnum.ready
+              }
+            });
+            expect(
+              (await MongoDatasetCollection.findById(collectionId).lean())?.training
+            ).toBeUndefined();
+          }
+        },
+        { timeout: 10_000 }
+      );
+      expect(read).toHaveBeenCalledTimes(3);
     } finally {
       limitSpy?.mockRestore();
       read.mockRestore();
@@ -406,7 +472,7 @@ it.skipIf(!redisUrl)(
       await redis.close();
     }
   },
-  15_000
+  20_000
 );
 
 it.skipIf(!redisUrl)(

@@ -1,6 +1,7 @@
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { countDatasetQaTrainingByCollection } from '@fastgpt/service/core/dataset/training/qaService';
 import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
+import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import { NextAPI } from '@/service/middleware/entry';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
@@ -107,7 +108,7 @@ async function handler(req: ApiRequestProps): Promise<GetCollectionTrainingDetai
     failed?: number;
     running?: number;
   }) => {
-    if (document?.training?.status === 'paused_unpaid') {
+    if (isDatasetTrainingPausedStatus(document?.training?.status)) {
       errorCounts[mode] = active + failed;
       return;
     }

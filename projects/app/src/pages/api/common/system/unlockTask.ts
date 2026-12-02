@@ -1,7 +1,7 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { resumeUnpaidDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
+import { resumePausedDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
 import { NextAPI } from '@/service/middleware/entry';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
@@ -17,7 +17,7 @@ async function handler(req: ApiRequestProps): Promise<UnlockSystemTaskResponse> 
 
   try {
     const { teamId } = await authCert({ req, authToken: true });
-    void resumeUnpaidDatasetTraining({ teamId: String(teamId), refreshBalance: true }).catch(
+    void resumePausedDatasetTraining({ teamId: String(teamId), refreshBalance: true }).catch(
       (error) => logger.error('Failed to resume document training after unlock', { error })
     );
   } catch {

@@ -4,6 +4,10 @@ import {
   TrainingModeEnum,
   trainingModeRankMap
 } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionTrainingPausedStatusSchema,
+  type DatasetCollectionTrainingPausedStatus
+} from '@fastgpt/global/core/dataset/type';
 import { DatasetDataIndexStatusEnum } from '@fastgpt/global/core/dataset/data/constants';
 import {
   datasetDataRebuildFailedStatuses,
@@ -44,6 +48,14 @@ const DATASET_TRAINING_ERROR_COLLECTION_PROJECTION = {
 const MAX_PAGE_LIMIT = 500;
 const EPOCH = new Date(0);
 const BLOCKED_LOCK_TIME = new Date('2050-01-01');
+const PAUSED_TRAINING_STATUSES = [...DatasetCollectionTrainingPausedStatusSchema.options];
+
+type PausedCollections = {
+  unpaidIds: Types.ObjectId[];
+  capacityIds: Types.ObjectId[];
+  allIds: Types.ObjectId[];
+  statusById: Map<string, DatasetCollectionTrainingPausedStatus>;
+};
 
 /** 集合错误与知识库错误统一排序，详情和翻页使用同一个顺序。 */
 const pageTrainingErrors = (offset: number, limit: number): PipelineStage.FacetPipelineStage[] => [
@@ -126,7 +138,7 @@ export class MongoDatasetTrainingErrorRepository
     };
   }
 
-  private async findPausedUnpaidCollectionIds({
+  private async findPausedCollections({
     teamOid,
     datasetOid,
     collectionMatch,
@@ -136,25 +148,38 @@ export class MongoDatasetTrainingErrorRepository
     datasetOid: Types.ObjectId;
     collectionMatch?: Record<string, unknown>;
     readOpts: MongoReadOpts & { readConcern: { level: 'local' } };
-  }): Promise<Types.ObjectId[]> {
-    const pausedCollections = await this.model.aggregate<{ _id: Types.ObjectId }>(
+  }): Promise<PausedCollections> {
+    const pausedCollections = await this.model.aggregate<{
+      _id: Types.ObjectId;
+      status: DatasetCollectionTrainingPausedStatus;
+    }>(
       [
         {
           $match: {
             teamId: teamOid,
             datasetId: datasetOid,
             ...(collectionMatch !== undefined ? { _id: collectionMatch } : {}),
-            'training.status': 'paused_unpaid'
+            'training.status': { $in: PAUSED_TRAINING_STATUSES }
           }
         },
-        { $project: { _id: 1 } }
+        { $project: { _id: 1, status: '$training.status' } }
       ],
       readOpts
     );
-    return pausedCollections.map(({ _id }) => _id);
+    const unpaidIds: Types.ObjectId[] = [];
+    const capacityIds: Types.ObjectId[] = [];
+    const allIds: Types.ObjectId[] = [];
+    const statusById = new Map<string, DatasetCollectionTrainingPausedStatus>();
+    for (const { _id, status } of pausedCollections) {
+      allIds.push(_id);
+      statusById.set(_id.toHexString(), status);
+      if (status === 'paused_unpaid') unpaidIds.push(_id);
+      else if (status === 'paused_capacity') capacityIds.push(_id);
+    }
+    return { unpaidIds, capacityIds, allIds, statusById };
   }
 
-  /** 检查授权范围内是否有最终失败或欠费阻塞的工作项。 */
+  /** 检查授权范围内是否有最终失败或额度暂停阻塞的工作项。 */
   async hasErrors(
     scope: DatasetTrainingErrorScope,
     options?: { useReadReplica?: boolean }
@@ -165,10 +190,10 @@ export class MongoDatasetTrainingErrorRepository
       return false;
     }
 
-    const pausedIds = await this.findPausedUnpaidCollectionIds({ ...resolved, readOpts });
+    const paused = await this.findPausedCollections({ ...resolved, readOpts });
     const [result] = await this.model.aggregate(
       [
-        ...this.buildTrainingErrorPipeline({ ...resolved, pausedIds, summaryOnly: true }),
+        ...this.buildTrainingErrorPipeline({ ...resolved, paused, summaryOnly: true }),
         { $limit: 1 }
       ],
       readOpts
@@ -197,14 +222,14 @@ export class MongoDatasetTrainingErrorRepository
 
     const safeOffset = clampQueryOffset(offset);
     const safeLimit = clampQueryLimit(limit, { defaultLimit: 20, maxLimit: MAX_PAGE_LIMIT });
-    const pausedIds = await this.findPausedUnpaidCollectionIds({ ...resolved, readOpts });
+    const paused = await this.findPausedCollections({ ...resolved, readOpts });
 
     const [result] = await this.model.aggregate<{
       items: { _id: Types.ObjectId }[];
       counts: { total: number }[];
     }>(
       [
-        ...this.buildTrainingErrorPipeline({ ...resolved, pausedIds, summaryOnly: true }),
+        ...this.buildTrainingErrorPipeline({ ...resolved, paused, summaryOnly: true }),
         {
           $facet: {
             items: [...pageTrainingErrors(safeOffset, safeLimit), { $project: { _id: 1 } }],
@@ -220,7 +245,7 @@ export class MongoDatasetTrainingErrorRepository
       itemIds.length > 0
         ? await this.listTrainingErrors({
             ...resolved,
-            pausedIds,
+            paused,
             limit: safeLimit,
             itemIds,
             readOpts
@@ -229,7 +254,7 @@ export class MongoDatasetTrainingErrorRepository
     return { items, total };
   }
 
-  /** 在数据库分页选出有异常的集合，再分别读取每个集合的预览（复用同一次 `pausedIds` 消除 N+1 聚合）。 */
+  /** 在数据库分页选出有异常的集合，再分别读取每个集合的预览（复用同一次暂停集合查询消除 N+1 聚合）。 */
   async getCollectionPage({
     scope,
     offset,
@@ -253,16 +278,15 @@ export class MongoDatasetTrainingErrorRepository
         ? clampQueryLimit(itemLimit, { defaultLimit: 10, maxLimit: MAX_PAGE_LIMIT })
         : 0;
 
-    // 一次查出欠费暂停集合，后续集合预览直接复用，避免 N+1 次重复聚合。
-    const pausedIds = await this.findPausedUnpaidCollectionIds({ ...resolved, readOpts });
-    const pausedIdSet = new Set(pausedIds.map((id) => id.toHexString()));
+    // 一次查出暂停集合，后续集合预览直接复用，避免 N+1 次重复聚合。
+    const paused = await this.findPausedCollections({ ...resolved, readOpts });
 
     const [result] = await this.model.aggregate<{
       list: { _id: Types.ObjectId; errorCount: number }[];
       counts: { total: number }[];
     }>(
       [
-        ...this.buildTrainingErrorPipeline({ ...resolved, pausedIds, summaryOnly: true }),
+        ...this.buildTrainingErrorPipeline({ ...resolved, paused, summaryOnly: true }),
         { $group: { _id: '$collectionId', errorCount: { $sum: 1 } } },
         {
           $facet: {
@@ -295,16 +319,25 @@ export class MongoDatasetTrainingErrorRepository
 
     const fetchPreviews = (): Promise<DatasetTrainingErrorItemDTO[][]> =>
       Promise.all(
-        stats.map(({ _id: colOid }) =>
-          this.listTrainingErrors({
+        stats.map(({ _id: colOid }) => {
+          const status = paused.statusById.get(colOid.toHexString());
+          const colPaused: PausedCollections = status
+            ? {
+                unpaidIds: status === 'paused_unpaid' ? [colOid] : [],
+                capacityIds: status === 'paused_capacity' ? [colOid] : [],
+                allIds: [colOid],
+                statusById: new Map([[colOid.toHexString(), status]])
+              }
+            : { unpaidIds: [], capacityIds: [], allIds: [], statusById: new Map() };
+          return this.listTrainingErrors({
             teamOid: resolved.teamOid,
             datasetOid: resolved.datasetOid,
             collectionMatch: { $eq: colOid },
-            pausedIds: pausedIdSet.has(colOid.toHexString()) ? [colOid] : [],
+            paused: colPaused,
             limit: safeItemLimit,
             readOpts
-          })
-        )
+          });
+        })
       );
 
     const [collections, previews] = await Promise.all([fetchCollections(), fetchPreviews()]);
@@ -329,7 +362,7 @@ export class MongoDatasetTrainingErrorRepository
     teamOid,
     datasetOid,
     collectionMatch,
-    pausedIds,
+    paused,
     limit,
     itemIds,
     readOpts
@@ -337,7 +370,7 @@ export class MongoDatasetTrainingErrorRepository
     teamOid: Types.ObjectId;
     datasetOid: Types.ObjectId;
     collectionMatch?: Record<string, unknown>;
-    pausedIds: Types.ObjectId[];
+    paused: PausedCollections;
     limit: number;
     itemIds?: Types.ObjectId[];
     readOpts: MongoReadOpts & { readConcern?: { level: 'local' } };
@@ -348,7 +381,7 @@ export class MongoDatasetTrainingErrorRepository
           teamOid,
           datasetOid,
           collectionMatch,
-          pausedIds,
+          paused,
           itemIds
         }),
         ...pageTrainingErrors(0, limit)
@@ -358,19 +391,19 @@ export class MongoDatasetTrainingErrorRepository
     return this.parseList(rows);
   }
 
-  /** 解析、QA 原文和分块在同一条聚合管道内合并后排序和分页（DAL 仅输出结构化 `isPausedUnpaid`，不含 UI 文案）。 */
+  /** 解析、QA 原文和分块在同一条聚合管道内合并后排序和分页（DAL 仅输出结构化 `pausedStatus`，不含 UI 文案）。 */
   private buildTrainingErrorPipeline({
     teamOid,
     datasetOid,
     collectionMatch,
-    pausedIds,
+    paused,
     summaryOnly = false,
     itemIds
   }: {
     teamOid: Types.ObjectId;
     datasetOid: Types.ObjectId;
     collectionMatch?: Record<string, unknown>;
-    pausedIds: Types.ObjectId[];
+    paused: PausedCollections;
     summaryOnly?: boolean;
     itemIds?: Types.ObjectId[];
   }): PipelineStage[] {
@@ -387,9 +420,18 @@ export class MongoDatasetTrainingErrorRepository
       ...datasetScope,
       ...(collectionMatch !== undefined ? { _id: collectionMatch } : {})
     };
-    const paused = { $in: ['$collectionId', pausedIds] };
+    const isPausedCollection = { $in: ['$collectionId', paused.allIds] };
+    const collectionPausedStatusExpr = {
+      $cond: [
+        { $in: ['$collectionId', paused.unpaidIds] },
+        'paused_unpaid',
+        {
+          $cond: [{ $in: ['$collectionId', paused.capacityIds] }, 'paused_capacity', '$$REMOVE']
+        }
+      ]
+    };
 
-    // 旧队列的调度字段继续以固定值返回，欠费沿用原暂停标记。
+    // 旧队列的调度字段继续以固定值返回，额度暂停沿用原阻塞标记。
     const compatibilityFields = {
       teamId: 1,
       tmbId: 1,
@@ -399,7 +441,7 @@ export class MongoDatasetTrainingErrorRepository
       a: { $ifNull: ['$a', ''] },
       chunkIndex: { $ifNull: ['$chunkIndex', 0] },
       expireAt: { $literal: EPOCH },
-      lockTime: { $cond: [paused, BLOCKED_LOCK_TIME, EPOCH] },
+      lockTime: { $cond: [isPausedCollection, BLOCKED_LOCK_TIME, EPOCH] },
       retryCount: { $literal: 0 },
       weight: { $literal: 0 }
     };
@@ -443,7 +485,10 @@ export class MongoDatasetTrainingErrorRepository
           ...(itemIds !== undefined ? { $and: [{ _id: { $in: itemIds } }] } : {}),
           $or: [
             { 'training.parse.status': 'error' },
-            { 'training.status': 'paused_unpaid', 'training.parse.status': 'active' }
+            {
+              'training.status': { $in: PAUSED_TRAINING_STATUSES },
+              'training.parse.status': 'active'
+            }
           ]
         }
       },
@@ -460,9 +505,19 @@ export class MongoDatasetTrainingErrorRepository
               mode: { $literal: TrainingModeEnum.parse },
               indexes: { $literal: [] },
               lockTime: {
-                $cond: [{ $eq: ['$training.status', 'paused_unpaid'] }, BLOCKED_LOCK_TIME, EPOCH]
+                $cond: [
+                  { $in: ['$training.status', PAUSED_TRAINING_STATUSES] },
+                  BLOCKED_LOCK_TIME,
+                  EPOCH
+                ]
               },
-              isPausedUnpaid: { $ne: ['$training.parse.status', 'error'] },
+              pausedStatus: {
+                $cond: [
+                  { $ne: ['$training.parse.status', 'error'] },
+                  '$training.status',
+                  '$$REMOVE'
+                ]
+              },
               errorMsg: {
                 $cond: [
                   { $eq: ['$training.parse.status', 'error'] },
@@ -479,7 +534,10 @@ export class MongoDatasetTrainingErrorRepository
             {
               $match: {
                 ...scope,
-                $or: [{ status: 'error' }, { collectionId: { $in: pausedIds }, status: 'active' }]
+                $or: [
+                  { status: 'error' },
+                  { collectionId: { $in: paused.allIds }, status: 'active' }
+                ]
               }
             },
             {
@@ -494,7 +552,9 @@ export class MongoDatasetTrainingErrorRepository
                     mode: { $literal: TrainingModeEnum.qa },
                     dataMetadata: 1,
                     indexes: { $literal: [] },
-                    isPausedUnpaid: { $ne: ['$status', 'error'] },
+                    pausedStatus: {
+                      $cond: [{ $ne: ['$status', 'error'] }, collectionPausedStatusExpr, '$$REMOVE']
+                    },
                     errorMsg: {
                       $cond: [{ $eq: ['$status', 'error'] }, '$errorMsg', '$$REMOVE']
                     }
@@ -514,7 +574,7 @@ export class MongoDatasetTrainingErrorRepository
                 $or: [
                   { indexError: true },
                   { indexStatus: { $in: datasetDataRebuildFailedStatuses } },
-                  { collectionId: { $in: pausedIds } }
+                  { collectionId: { $in: paused.allIds } }
                 ]
               }
             },
@@ -534,14 +594,16 @@ export class MongoDatasetTrainingErrorRepository
                     dataMetadata: '$metadata',
                     indexSize: '$trainingIndexSize',
                     indexes: { $ifNull: ['$draftIndexes', { $ifNull: ['$indexes', []] }] },
-                    isPausedUnpaid: {
-                      $not: [
+                    pausedStatus: {
+                      $cond: [
                         {
                           $or: [
                             { $eq: ['$indexError', true] },
                             { $in: ['$indexStatus', datasetDataRebuildFailedStatuses] }
                           ]
-                        }
+                        },
+                        '$$REMOVE',
+                        collectionPausedStatusExpr
                       ]
                     },
                     errorMsg: {

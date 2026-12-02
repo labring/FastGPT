@@ -293,6 +293,8 @@
   "yuque_dataset_config": "Yuque veri kümesini yapılandır",
   "yuque_dataset_desc": "Yuque belge izinlerini yapılandırarak Yuque belgeleriyle veri kümesi oluşturabilirsin. Belgeler ikinci kez depolanmaz",
   "training.status_error": "Dizinleme hatası",
+  "training.status_paused_capacity": "Yetersiz kapasite",
+  "training.status_paused_unpaid": "Yetersiz puan",
   "training_error_list": "Hata listesi",
   "training_error_empty": "Henüz dizinleme hatası yok",
   "filtered_no_delete_permission_tip": "Silme izni olmayan veri kümeleri filtrelendi",

@@ -28,6 +28,7 @@ import { countDatasetQaTrainingByCollection } from '@fastgpt/service/core/datase
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
+import { getDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import { getCollectionTrainingStatusFromCounts } from '@fastgpt/service/core/dataset/training/query';
 import {
   datasetDataTrainingStatusCountFields,
@@ -560,7 +561,7 @@ async function handler(req: ApiRequestProps): Promise<ListCollectionV2ResponseTy
         dataCounts: dataTrainingMap.get(collectionId),
         qaCounts: qaAmountMap.get(collectionId),
         parseStatus: item.training?.parse?.status,
-        pausedUnpaid: item.training?.status === 'paused_unpaid'
+        pausedStatus: getDatasetTrainingPausedStatus(item.training?.status)
       }),
       collectionPermissionMap
     });

@@ -293,6 +293,8 @@
   "yuque_dataset_config": "Yuque 데이터셋 설정",
   "yuque_dataset_desc": "문서 권한 설정을 통해 Yuque 문서를 이용한 데이터셋을 구축하며, 문서가 이중으로 저장되지 않습니다",
   "training.status_error": "학습 오류",
+  "training.status_paused_capacity": "용량 부족",
+  "training.status_paused_unpaid": "포인트 부족",
   "training_error_list": "오류 목록",
   "training_error_empty": "학습 오류가 없습니다",
   "filtered_no_delete_permission_tip": "삭제 권한이 없는 지식베이스는 제외되었습니다",

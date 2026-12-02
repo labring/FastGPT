@@ -4,6 +4,7 @@ import type { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type {
   DatasetCollectionSchemaType,
+  DatasetCollectionTrainingPausedStatus,
   DatasetDataSchemaType
 } from '@fastgpt/global/core/dataset/type';
 import { bridgeDbSessionToClientSession } from '../../../../common/mongo/sessionRun';
@@ -168,14 +169,22 @@ export const getDatasetTrainingResumeUpdate = () => ({
   $inc: { 'training.revision': 1 }
 });
 
-/** 欠费暂停时先用当前执行权原子暂停本集合，再同步暂停同团队其余活跃集合。 */
+/** 团队额度不足时先用当前执行权原子暂停本集合，再同步暂停同团队其余活跃集合。 */
 export const pauseTeamDatasetTrainingRuns = async (
-  { teamId, run }: { teamId: string; run: DatasetTrainingRun },
+  {
+    teamId,
+    run,
+    status = 'paused_unpaid'
+  }: {
+    teamId: string;
+    run: DatasetTrainingRun;
+    status?: DatasetCollectionTrainingPausedStatus;
+  },
   tx?: DbSession
 ): Promise<boolean> => {
   const pausedAt = new Date();
   const pauseUpdate = {
-    $set: { 'training.status': 'paused_unpaid' as const, 'training.pausedAt': pausedAt },
+    $set: { 'training.status': status, 'training.pausedAt': pausedAt },
     $unset: { 'training.runId': '', 'training.runningItems': '' },
     $inc: { 'training.revision': 1 }
   };
@@ -191,31 +200,5 @@ export const pauseTeamDatasetTrainingRuns = async (
   await MongoDatasetCollection.updateMany({ teamId, 'training.status': 'active' }, pauseUpdate, {
     session
   });
-  return true;
-};
-
-/** 容量不足时先用当前解析执行权原子标记本集合失败，再同步收敛同团队其余待解析集合。 */
-export const failTeamDatasetTrainingParses = async (
-  { teamId, run, errorMsg }: { teamId: string; run: DatasetTrainingRun; errorMsg: string },
-  tx?: DbSession
-): Promise<boolean> => {
-  const session = bridgeDbSessionToClientSession(tx);
-  const failUpdate = {
-    $set: { 'training.parse': { status: 'error' as const, errorMsg } },
-    $inc: { 'training.revision': 1 }
-  };
-  // 先校验当前 runId 与待解析态，避免已失权或已重试的旧 Worker 误写团队新解析任务。
-  const { matchedCount } = await MongoDatasetCollection.updateOne(
-    { ...getMongoTrainingRunMatch(run), teamId, 'training.parse.status': 'active' },
-    failUpdate,
-    { session }
-  );
-  if (!matchedCount) return false;
-
-  await MongoDatasetCollection.updateMany(
-    { teamId, 'training.status': 'active', 'training.parse.status': 'active' },
-    failUpdate,
-    { session }
-  );
   return true;
 };

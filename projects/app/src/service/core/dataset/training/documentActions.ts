@@ -14,6 +14,7 @@ import {
   isDatasetDataModelRebuild,
   isDatasetDataSynonymRebuild
 } from '@fastgpt/global/core/dataset/data/utils';
+import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import {
   bridgeClientSessionToDbSession,
   bridgeDbSessionToClientSession,
@@ -26,7 +27,7 @@ import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training
 import { documentIndexTrainingModes } from '@fastgpt/service/core/dataset/data/query';
 import {
   enqueueDatasetTrainingBatch,
-  resumeUnpaidDatasetTraining,
+  resumePausedDatasetTraining,
   settleDatasetTrainingRoundAfterWrite
 } from '@fastgpt/service/core/dataset/training/runtime';
 import { deleteDatasetData } from '@/service/core/dataset/data/data';
@@ -133,8 +134,9 @@ const retryDocumentTrainingItems = async ({
 
     const match = { ...scope, ...(taskId && { _id: taskId }) };
     const editFields = taskId && edit && Object.keys(edit).length > 0 ? edit : undefined;
-    // 欠费时异常列表也包含尚未执行的分块和 QA；以事务内的暂停状态决定是否接受编辑。
-    const editingWhilePaused = !!editFields && collection.training.status === 'paused_unpaid';
+    // 额度暂停时异常列表也包含尚未执行的分块和 QA；以事务内的暂停状态决定是否接受编辑。
+    const editingWhilePaused =
+      !!editFields && isDatasetTrainingPausedStatus(collection.training.status);
     const indexMatch = { ...match, ...(!editingWhilePaused && { indexError: true }) };
     if (
       editFields &&
@@ -255,17 +257,17 @@ export const retryDocumentTrainingWork = async (input: RetryDocumentTrainingWork
   const { teamId, collectionId } = input.scope;
   const hasEdit = Boolean(input.taskId && input.edit && Object.keys(input.edit).length > 0);
   if (hasEdit) {
-    // 欠费态允许保存单条编辑内容，余额正常时再补投队列。
+    // 暂停态允许保存单条编辑内容，额度正常时再补投队列。
     const modified = await retryDocumentTrainingItems(input);
-    const balance = await resumeUnpaidDatasetTraining(input.scope);
-    if (modified && balance !== 'unpaid') {
+    const blockedStatuses = await resumePausedDatasetTraining(input.scope);
+    if (modified && blockedStatuses.length === 0) {
       await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
     }
     return;
   }
 
-  // 非编辑重试先确认余额，团队仍欠费时保留原业务报错不被清空。
-  if ((await resumeUnpaidDatasetTraining(input.scope)) === 'unpaid') return;
+  // 非编辑重试先确认额度，团队仍受限时保留暂停态与原业务报错不被清空。
+  if ((await resumePausedDatasetTraining(input.scope)).length > 0) return;
   if (await retryDocumentTrainingItems(input)) {
     await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
   }
@@ -278,7 +280,7 @@ export const retryDatasetDocumentTrainingWork = async ({
   collectionIds
 }: Omit<TrainingScope, 'collectionId'> & { collectionIds?: string[] }) => {
   if (collectionIds !== undefined && collectionIds.length === 0) return;
-  if ((await resumeUnpaidDatasetTraining({ teamId, datasetId, collectionIds })) === 'unpaid') {
+  if ((await resumePausedDatasetTraining({ teamId, datasetId, collectionIds })).length > 0) {
     return;
   }
 

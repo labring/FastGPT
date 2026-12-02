@@ -2,6 +2,7 @@ import {
   CollectionTrainingStatusEnum,
   TrainingModeEnum
 } from '@fastgpt/global/core/dataset/constants';
+import type { DatasetCollectionTrainingPausedStatus } from '@fastgpt/global/core/dataset/type';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { TFunction } from 'next-i18next';
 import type { ColorSchemaType } from '@fastgpt/web/components/common/Tag';
@@ -32,16 +33,25 @@ export const getTrainingStageText = (mode?: TrainingModeEnum) => {
  * 根据集合中最慢的训练任务和状态，获取整体训练状态文本
  * @param params.slowestTrainingMode - 最慢任务的训练模式
  * @param params.slowestTrainingStatus - 最慢任务的训练状态
- * @returns 国际化后的状态文本（错误/进行中具体阶段/等待中/已就绪）
+ * @param params.pausedStatus - 团队额度不足暂停原因
+ * @returns 国际化后的状态文本（暂停原因/错误/进行中具体阶段/等待中/已就绪）
  */
 export const getCollectionTrainingStatusText = ({
   slowestTrainingMode,
-  slowestTrainingStatus
+  slowestTrainingStatus,
+  pausedStatus
 }: {
   slowestTrainingMode?: TrainingModeEnum;
   slowestTrainingStatus?: CollectionTrainingStatusEnum;
+  pausedStatus?: DatasetCollectionTrainingPausedStatus;
 }) => {
   if (slowestTrainingStatus === CollectionTrainingStatusEnum.error) {
+    if (pausedStatus === 'paused_capacity') {
+      return i18nT('dataset:training.status_paused_capacity');
+    }
+    if (pausedStatus === 'paused_unpaid') {
+      return i18nT('dataset:training.status_paused_unpaid');
+    }
     return i18nT('dataset:training.status_error');
   }
 
