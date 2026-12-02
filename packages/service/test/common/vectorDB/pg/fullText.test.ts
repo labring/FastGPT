@@ -206,7 +206,7 @@ describe('PG full-text contracts', () => {
     expect(client.end).toHaveBeenCalledOnce();
   });
 
-  it('fills only NULL tsvector and length columns with bound values and validates read-only', async () => {
+  it('fills only NULL tsvector and length columns with primary-key lookups and validates read-only', async () => {
     const row = { vectorId: '123', teamId: 't', datasetId: 'd', collectionId: 'c', text: rawText };
     vi.mocked(PgClient.query)
       .mockResolvedValueOnce({ rows: [] } as never)
@@ -216,13 +216,55 @@ describe('PG full-text contracts', () => {
     expect(sql).toContain(
       "SET fulltext_tsv = to_tsvector('simple', v.tokens), fulltext_len = v.len"
     );
+    expect(sql).toContain('WHERE m.id = v.id');
+    expect(sql).toContain('AND m.team_id IS NOT DISTINCT FROM v.team_id');
     expect(sql).toContain('m.fulltext_tsv IS NULL AND m.fulltext_len IS NULL');
+    expect(sql).toContain('RETURNING m.id::text');
     expect(sql).not.toContain(rawTokens);
     expect(values).toEqual(['123', 't', 'd', 'c', rawTokens, 3]);
+
+    // When all unique rows are updated by UPDATE RETURNING, skip redundant post-write SELECT.
+    vi.mocked(PgClient.query).mockClear();
+    vi.mocked(PgClient.query).mockResolvedValueOnce({ rows: [{ id: '123' }] } as never);
+    expect(await fillPgFullText([row])).toEqual([]);
+    expect(PgClient.query).toHaveBeenCalledOnce();
+
+    // When only part of a chunk is updated, validate only the remaining un-updated rows.
+    const row2 = { vectorId: '124', teamId: 't', datasetId: 'd', collectionId: 'c', text: rawText };
+    vi.mocked(PgClient.query).mockClear();
+    vi.mocked(PgClient.query)
+      .mockResolvedValueOnce({ rows: [{ id: '123' }] } as never)
+      .mockResolvedValueOnce({ rows: [{ id: '124' }] } as never);
+    expect(await fillPgFullText([row, row2])).toEqual(['124']);
+    expect(PgClient.query).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(PgClient.query).mock.calls[1][1]).toEqual([
+      '124',
+      't',
+      'd',
+      'c',
+      rawTokens,
+      3
+    ]);
+
+    // Duplicate vectorId in the same chunk must still run full SELECT verification.
+    vi.mocked(PgClient.query).mockClear();
+    vi.mocked(PgClient.query)
+      .mockResolvedValueOnce({ rows: [{ id: '123' }] } as never)
+      .mockResolvedValueOnce({ rows: [{ id: '123' }] } as never);
+    expect(await fillPgFullText([row, { ...row, text: '不同文本' }])).toEqual(['123']);
+    expect(PgClient.query).toHaveBeenCalledTimes(2);
+
+    // Read-only validation uses PK-only LEFT JOIN and checks ownership via IS DISTINCT FROM.
     vi.mocked(PgClient.query).mockClear();
     expect(await fillPgFullText([row], true)).toEqual([]);
     expect(PgClient.query).toHaveBeenCalledOnce();
     expect(vi.mocked(PgClient.query).mock.calls[0][0]).not.toContain('UPDATE');
+    expect(vi.mocked(PgClient.query).mock.calls[0][0]).toContain(
+      'LEFT JOIN modeldata m ON m.id = v.id'
+    );
+    expect(vi.mocked(PgClient.query).mock.calls[0][0]).toContain(
+      'm.team_id IS DISTINCT FROM v.team_id'
+    );
     expect(vi.mocked(PgClient.query).mock.calls[0][0]).toContain(
       "m.fulltext_tsv IS DISTINCT FROM to_tsvector('simple', v.tokens)"
     );
