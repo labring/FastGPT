@@ -842,16 +842,20 @@ const getPromiseCombinatorInFlightOrigins = (call, scope, ts) => {
 
 /**
  * 提取 `Promise.race` / `Promise.any` 中**尚未由具名 pending 变量跟踪**的在途事务来源：
- * - 若分支是已登记在 `scope.pendingTxOps` 中的具名标识符（如 `const op = write({ session }); await Promise.race([op, delay(10)])`），
+ * - 若分支是已登记在 `scope.pendingTxOps` 中且未被本次赋值覆写的具名标识符
+ *   （如 `const op = write({ session }); await Promise.race([op, delay(10)])`），
  *   它已由 `op` 自身跟踪（跳过 `await op` 时仍报错，显式 `await op` 后则正确解除挂起）；
- * - 仅对匿名内联事务分支（如 `Promise.race([writeA({ session }), delay(100)])`）或动态参数收集无法被后续单独 `await` 清除的来源。
+ * - 若该具名变量正被本次赋值覆写（如 `op = Promise.race([op, timeout])`），原 Promise 引用已丢失，
+ *   必须保留其在途来源并标记不可由 `await op` 清除；
+ * - 对匿名内联事务分支或动态参数同样收集不可由单独 `await` 清除的来源。
  *
  * @param {import('typescript').CallExpression} call
  * @param {Scope} scope
  * @param {import('typescript')} ts
+ * @param {string | null} [overwrittenVarName]
  * @returns {Set<string>}
  */
-const getUntrackedCombinatorInFlightOrigins = (call, scope, ts) => {
+const getUntrackedCombinatorInFlightOrigins = (call, scope, ts, overwrittenVarName = null) => {
   const firstArg = call.arguments[0];
   if (!firstArg) return new Set();
   const unwrapped = unwrapTransparentExpr(firstArg, ts);
@@ -873,7 +877,11 @@ const getUntrackedCombinatorInFlightOrigins = (call, scope, ts) => {
       }
       const elUnwrapped = unwrapTransparentExpr(element, ts);
       if (isFunctionLikeNode(elUnwrapped, ts)) continue;
-      if (ts.isIdentifier(elUnwrapped) && scope.pendingTxOps.has(elUnwrapped.text)) {
+      if (
+        ts.isIdentifier(elUnwrapped) &&
+        scope.pendingTxOps.has(elUnwrapped.text) &&
+        elUnwrapped.text !== overwrittenVarName
+      ) {
         continue;
       }
       addAll(
@@ -897,7 +905,7 @@ const getUntrackedCombinatorInFlightOrigins = (call, scope, ts) => {
 
 /**
  * 判断表达式是否为一个会因 `await` 或 `async` 函数返回而触发 `.then()` 执行的惰性 Mongoose Query thenable
- * （排除惰性 thunk 工厂 `() => ...` 与普通配置对象字面量 `{ ... }`）。
+ * （支持沿三元/逻辑分支展开，排除惰性 thunk 工厂 `() => ...` 与普通配置对象字面量 `{ ... }`）。
  *
  * @param {import('typescript').Expression} expr
  * @param {Scope} scope
@@ -908,6 +916,21 @@ const getThenableQueryExecutionOrigins = (expr, scope, ts) => {
   const unwrapped = unwrapTransparentExpr(expr, ts);
   if (isFunctionLikeNode(unwrapped, ts) || ts.isObjectLiteralExpression(unwrapped)) {
     return new Set();
+  }
+  if (ts.isConditionalExpression(unwrapped)) {
+    const out = getThenableQueryExecutionOrigins(unwrapped.whenTrue, scope, ts);
+    addAll(out, getThenableQueryExecutionOrigins(unwrapped.whenFalse, scope, ts));
+    return out;
+  }
+  if (
+    ts.isBinaryExpression(unwrapped) &&
+    (unwrapped.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+      unwrapped.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+      unwrapped.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+  ) {
+    const out = getThenableQueryExecutionOrigins(unwrapped.left, scope, ts);
+    addAll(out, getThenableQueryExecutionOrigins(unwrapped.right, scope, ts));
+    return out;
   }
   if (ts.isIdentifier(unwrapped) && isLazyQueryBuilder(scope, unwrapped.text)) {
     return new Set(getTxCarrierOrigins(scope, unwrapped.text) ?? []);
@@ -1542,7 +1565,7 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
             if (combinatorKind) {
               const isNonSettling = NON_SETTLING_COMBINATOR_METHODS.has(combinatorKind);
               const inFlight = isNonSettling
-                ? getUntrackedCombinatorInFlightOrigins(rhs, scope, ts)
+                ? getUntrackedCombinatorInFlightOrigins(rhs, scope, ts, expr.left.text)
                 : getPromiseCombinatorInFlightOrigins(rhs, scope, ts);
               if (inFlight.size > 0) {
                 scope.pendingTxOps.set(expr.left.text, new Set(inFlight));
