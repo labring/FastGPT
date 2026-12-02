@@ -386,27 +386,46 @@ describe('useSandboxFileStore reconnect lifecycle', () => {
     expect(latestStore.isWsConnected).toBe(false);
   });
 
-  it('enters exhausted state without requesting a ticket when a queued timer wakes up past 5 minutes', async () => {
+  it('enters exhausted state without requesting a ticket and settles pending openFile when a timer wakes up past 5 minutes', async () => {
     await render();
     await flush();
     expect(apiMocks.getSandboxTicket).toHaveBeenCalledTimes(1);
 
-    // 首次失败排入 3s 定时器后，模拟标签页挂起 10 分钟再唤醒。
+    // 首次建连成功并加载文件树后断线，排入 3s 定时器。
+    const firstWs = FakeWebSocket.instances[0];
     await act(async () => {
-      FakeWebSocket.instances[0].serverClose(1011);
+      firstWs.open();
+    });
+    await flush();
+    const initialDirReq = JSON.parse(firstWs.sent[0]) as { id: number };
+    await act(async () => {
+      firstWs.message({
+        jsonrpc: '2.0',
+        id: initialDirReq.id,
+        result: { files: [{ name: 'a.txt', path: 'a.txt', type: 'file', level: 0 }] }
+      });
+      firstWs.serverClose(1011);
+    });
+
+    // 退避等待期间点击文件，随后模拟标签页挂起 10 分钟再唤醒：应拒绝等待中的读取并回滚临时加载态。
+    let openPromise!: Promise<void>;
+    await act(async () => {
+      openPromise = latestStore.openFile('a.txt');
     });
     vi.setSystemTime(Date.now() + 10 * 60 * 1_000);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_000);
+      await openPromise;
     });
     await flush();
 
     expect(apiMocks.getSandboxTicket).toHaveBeenCalledTimes(1);
     expect(latestStore.connectError).toBe('chat:sandbox_connect_failed_max_attempts');
+    expect(latestStore.openedFiles).toHaveLength(0);
   });
 
-  it('resets backoff only on valid JSON-RPC responses or notifications, not incomplete frames', async () => {
+  it('resets backoff only on valid JSON-RPC responses or notifications, not incomplete or malformed frames', async () => {
     await render();
     await flush();
 
@@ -420,11 +439,24 @@ describe('useSandboxFileStore reconnect lifecycle', () => {
     await flush();
     expect(FakeWebSocket.instances).toHaveLength(2);
 
-    // 第 2 次收到缺少 result/error 的不完整 JSON-RPC 帧后断开：不得清零，下一次仍需等 6s。
+    // 第 2 次建连后收到缺 result/error、空 error: {}、或同时含 result 与 error 的非法帧后断开：
+    // 均不得清零退避，也不得误判结束在途 RPC，下一次仍需等 6s。
+    const secondWs = FakeWebSocket.instances[1];
     await act(async () => {
-      FakeWebSocket.instances[1].open();
-      FakeWebSocket.instances[1].message({ jsonrpc: '2.0', id: 1 });
-      FakeWebSocket.instances[1].serverClose(1011);
+      secondWs.open();
+    });
+    await flush();
+    const dirReq = JSON.parse(secondWs.sent[0]) as { id: number };
+    await act(async () => {
+      secondWs.message({ jsonrpc: '2.0', id: dirReq.id });
+      secondWs.message({ jsonrpc: '2.0', id: dirReq.id, error: {} });
+      secondWs.message({
+        jsonrpc: '2.0',
+        id: dirReq.id,
+        result: { files: [] },
+        error: { code: -1, message: 'conflict' }
+      });
+      secondWs.serverClose(1011);
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3_000);
@@ -436,10 +468,14 @@ describe('useSandboxFileStore reconnect lifecycle', () => {
     await flush();
     expect(FakeWebSocket.instances).toHaveLength(3);
 
-    // 第 3 次收到有效 JSON-RPC 响应后断开：已清零退避，下一次只需等 3s。
+    // 第 3 次收到有效 JSON-RPC 错误响应（含数值 code 与字符串 message）后断开：已清零退避，下一次只需等 3s。
     await act(async () => {
       FakeWebSocket.instances[2].open();
-      FakeWebSocket.instances[2].message({ jsonrpc: '2.0', id: 99, result: { ok: true } });
+      FakeWebSocket.instances[2].message({
+        jsonrpc: '2.0',
+        id: 99,
+        error: { code: -32603, message: 'internal error' }
+      });
       FakeWebSocket.instances[2].serverClose(1011);
     });
     await act(async () => {

@@ -127,7 +127,7 @@ type ParsedSandboxRpcMessage =
       kind: 'response';
       id: number;
       result?: unknown;
-      error?: { message?: string; code?: number };
+      error?: { message: string; code: number };
     }
   | {
       kind: 'notification';
@@ -145,25 +145,38 @@ const parseSandboxRpcMessage = (data: unknown): ParsedSandboxRpcMessage | null =
     return { kind: 'notification', method: record.method, params: record.params };
   }
 
+  if (typeof record.id !== 'number' || !Number.isFinite(record.id)) return null;
+
   const hasResult = 'result' in record;
-  const hasError =
-    typeof record.error === 'object' && record.error !== null && !Array.isArray(record.error);
-  if (typeof record.id === 'number' && Number.isFinite(record.id) && (hasResult || hasError)) {
-    const rawError = hasError ? (record.error as Record<string, unknown>) : undefined;
-    return {
-      kind: 'response',
-      id: record.id,
-      result: record.result,
-      error: rawError
-        ? {
-            message: typeof rawError.message === 'string' ? rawError.message : undefined,
-            code: typeof rawError.code === 'number' ? rawError.code : undefined
-          }
-        : undefined
-    };
+  const hasError = 'error' in record;
+  // JSON-RPC 2.0 响应必须且只能包含 result 与 error 之一。
+  if (hasResult === hasError) return null;
+
+  if (hasResult) {
+    return { kind: 'response', id: record.id, result: record.result };
   }
 
-  return null;
+  const rawError = record.error;
+  if (typeof rawError !== 'object' || rawError === null || Array.isArray(rawError)) {
+    return null;
+  }
+  const errorRecord = rawError as Record<string, unknown>;
+  if (
+    typeof errorRecord.code !== 'number' ||
+    !Number.isFinite(errorRecord.code) ||
+    typeof errorRecord.message !== 'string'
+  ) {
+    return null;
+  }
+
+  return {
+    kind: 'response',
+    id: record.id,
+    error: {
+      code: errorRecord.code,
+      message: errorRecord.message
+    }
+  };
 };
 
 /**
@@ -892,9 +905,12 @@ export const useSandboxFileStore = ({
     const enterRetryExhausted = () => {
       // 5 分钟指数退避耗尽：停止重试等待手动点击重试，仅在已结束重试状态下监听网络变化自动重启。
       const exhaustedError = getExhaustedConnectError();
+      const error = new Error(exhaustedError);
       setIsWsConnected(false);
       setConnectError(exhaustedError);
-      stoppedConnectErrorRef.current = new Error(exhaustedError);
+      stoppedConnectErrorRef.current = error;
+      // 结算正在等待连接 Promise 的读取方（如退避期间发起的 openFile），避免标签页永久停在加载态。
+      rejectConnectRef.current?.(error);
       clearNetworkChangeListener();
       unsubscribeNetworkChange = subscribeNetworkChangeOnce({
         onNetworkChange: () => {
@@ -952,6 +968,7 @@ export const useSandboxFileStore = ({
         pendingRpcRequests.clear();
       }
 
+      rejectConnectRef.current?.(new Error('WebSocket connection restarted'));
       stoppedConnectErrorRef.current = null;
       setConnectError(null);
       setIsWsConnected(false);
