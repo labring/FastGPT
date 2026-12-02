@@ -12,7 +12,7 @@ import { searchDatasetForInvoke } from '@/service/core/dataset/invokeSearch';
 const extractLang = (acceptLanguage?: string | string[]): string | undefined => {
   const rawHeader = Array.isArray(acceptLanguage) ? acceptLanguage[0] : acceptLanguage;
   const primary = rawHeader?.split(',')[0]?.trim();
-  return primary || undefined;
+  return primary !== undefined && primary.length > 0 ? primary : undefined;
 };
 
 export async function handler(

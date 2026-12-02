@@ -7,7 +7,6 @@ import type { DatasetCollectionSearchRepository } from '@fastgpt/dal/db/repos/da
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { isDebugToolSource } from '@fastgpt/global/core/app/tool/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { search } from '@fastgpt/service/core/dataset/search/service';
@@ -31,23 +30,12 @@ import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/u
 import { createUsage, pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
+import { isDebugInvokeToolId } from '@fastgpt/service/support/invoke/invoke';
 import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 const defaultDatasetRepo = injectRepo(DatasetSearchRepoToken);
 const defaultDatasetCollectionRepo = injectRepo(DatasetCollectionSearchRepoToken);
-
-const isDebugInvokeToolId = (toolId?: string): boolean => {
-  const trimmedToolId = toolId?.trim() ?? '';
-  if (trimmedToolId === '') {
-    return false;
-  }
-  return (
-    trimmedToolId.startsWith('debug:') ||
-    trimmedToolId.startsWith('debug-') ||
-    isDebugToolSource(trimmedToolId)
-  );
-};
 
 /**
  * 组装反向调用场景的知识库检索运行时适配：

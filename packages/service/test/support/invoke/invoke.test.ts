@@ -39,6 +39,7 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
 import {
   DEFAULT_INVOKE_TOOL_NAME,
   InvokeProcessor,
+  isDebugInvokeToolId,
   normalizeInvokeToolDatasetInputs,
   prepareSystemToolInvoke,
   resolveAuthorizedInvokeDatasetIds,
@@ -608,5 +609,13 @@ describe('InvokeProcessor dataset:read & dataset input helpers', () => {
       rawToolInput: { datasetIds: ['507f1f77bcf86cd799439011'] }
     });
     expect(withoutAppId.invokeToken).toBeUndefined();
+  });
+
+  it('isDebugInvokeToolId 识别调试前缀并忽略普通工具或空值', () => {
+    expect(isDebugInvokeToolId(undefined)).toBe(false);
+    expect(isDebugInvokeToolId('   ')).toBe(false);
+    expect(isDebugInvokeToolId('systemTool-kbSearch')).toBe(false);
+    expect(isDebugInvokeToolId(' debug:tmbId:123 ')).toBe(true);
+    expect(isDebugInvokeToolId('debug-local-tool')).toBe(true);
   });
 });

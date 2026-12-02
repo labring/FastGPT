@@ -6,7 +6,11 @@ import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { i18nT, parseLocale, selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import { stripUnsetOptionalToolInputs } from '@fastgpt/global/core/app/tool/systemTool/utils';
-import { getTeamPluginSource, splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
+import {
+  getTeamPluginSource,
+  isDebugToolSource,
+  splitCombineToolId
+} from '@fastgpt/global/core/app/tool/utils';
 import {
   jsonSchema2NodeInput,
   type JSONSchemaInputType
@@ -129,6 +133,22 @@ export const extractBearerToken = (authorization?: string | string[]): string =>
 
   const match = rawHeader.trim().match(/^Bearer\s+(.+)$/i);
   return match?.[1]?.trim() ?? '';
+};
+
+/**
+ * 判断 session.toolId 是否来自本地调试通道（如 `debug:tmbId:...` 或 `debug-...`）。
+ * 无 usageId 的纯调试调用不创建兜底 Usage 账单。
+ */
+export const isDebugInvokeToolId = (toolId?: string): boolean => {
+  const trimmedToolId = toolId?.trim() ?? '';
+  if (trimmedToolId === '') {
+    return false;
+  }
+  return (
+    trimmedToolId.startsWith('debug:') ||
+    trimmedToolId.startsWith('debug-') ||
+    isDebugToolSource(trimmedToolId)
+  );
 };
 
 const getSchemaInputKeysByRenderType = (
