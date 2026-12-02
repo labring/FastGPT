@@ -78,7 +78,7 @@ const createMockRepos = () => {
     listByVersion: vi.fn(async () => [sampleMapping]),
     searchPage: vi.fn(async () => ({ total: 1, list: [sampleMapping] })),
     count: vi.fn(async () => 1),
-    createMany: vi.fn(async () => [sampleMapping]),
+    createMany: vi.fn(async () => 1),
     deleteBelowVersion: vi.fn(async () => 3),
     deleteByDatasets: vi.fn(async () => 4)
   };
@@ -245,7 +245,7 @@ describe('DatasetSynonymService (unit)', () => {
         fingerprint: 'fp-1'
       }
     ];
-    await expect(service.createMappings({ items, tx })).resolves.toEqual([sampleMapping]);
+    await expect(service.createMappings({ items, tx })).resolves.toBe(1);
     expect(mappingRepo.createMany).toHaveBeenCalledWith({ items, tx });
 
     await expect(

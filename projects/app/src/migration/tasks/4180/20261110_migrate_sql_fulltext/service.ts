@@ -1,9 +1,9 @@
 import { assertMongoFullTextVectorId } from '@fastgpt/service/common/vectorDB/mongo/fullText';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import {
-  getDatasetSynonymConfig,
+  datasetSynonymService,
   getDatasetSynonymMatcher
-} from '@fastgpt/service/core/dataset/synonym/entity';
+} from '@fastgpt/service/core/dataset/synonym/service';
 import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
 import type { SqlFullTextRow } from '@fastgpt/service/common/vectorDB/fullText/type';
 import {
@@ -27,7 +27,7 @@ import {
 } from './mongo/datasetData';
 
 type SynonymBatchCache = {
-  configs: Map<string, ReturnType<typeof getDatasetSynonymConfig>>;
+  configs: Map<string, ReturnType<typeof datasetSynonymService.getConfig>>;
   matchers: Map<string, ReturnType<typeof getDatasetSynonymMatcher>>;
 };
 
@@ -100,10 +100,10 @@ export const buildSqlFullTextRows = async ({
       (data.synonymVersion === undefined || version > 0);
     const readConfig = () => {
       const key = `${teamId}:${datasetId}`;
-      if (!synonymCache) return getDatasetSynonymConfig({ teamId, datasetId });
+      if (!synonymCache) return datasetSynonymService.getConfig({ teamId, datasetId });
       let pending = synonymCache.configs.get(key);
       if (!pending) {
-        pending = getDatasetSynonymConfig({ teamId, datasetId });
+        pending = datasetSynonymService.getConfig({ teamId, datasetId });
         synonymCache.configs.set(key, pending);
       }
       return pending;

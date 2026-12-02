@@ -263,6 +263,46 @@ describe('FullTextMigrationLogRepository live contract (Phase 1A MongoDB)', () =
         expect(afterClear?.status).toBe('done');
         expect(afterClear?.error).toBeUndefined();
 
+        // CAS expected 条件：历史缺失 updatedAt 的 running 日志仅允许首个接管者命中，第二次立即返回 false
+        await ctx.insertRawRow({
+          table: FullTextMigrationLogCollectionName,
+          row: {
+            _id: new Types.ObjectId(),
+            migrationId: 'mig-legacy-cas',
+            newEngine: 'milvus',
+            status: 'running',
+            cursor: '7'
+          }
+        });
+        const claimTime = new Date('2026-12-02T10:00:00.000Z');
+        const [claimA, claimB] = await Promise.all([
+          repo.updateByMigrationId({
+            migrationId: 'mig-legacy-cas',
+            data: { status: 'running', error: null, updatedAt: claimTime },
+            expected: { status: 'running', updatedAt: null }
+          }),
+          repo.updateByMigrationId({
+            migrationId: 'mig-legacy-cas',
+            data: { status: 'running', error: null, updatedAt: claimTime },
+            expected: { status: 'running', updatedAt: null }
+          })
+        ]);
+        expect([claimA, claimB].filter(Boolean)).toHaveLength(1);
+        expect(
+          await repo.updateByMigrationId({
+            migrationId: 'mig-legacy-cas',
+            data: { status: 'running', updatedAt: new Date(claimTime.getTime() + 1000) },
+            expected: { status: 'cancelled', updatedAt: claimTime }
+          })
+        ).toBe(false);
+        expect(
+          await repo.updateByMigrationId({
+            migrationId: 'mig-legacy-cas',
+            data: { status: 'done', updatedAt: new Date(claimTime.getTime() + 1000) },
+            expected: { status: 'running', updatedAt: claimTime }
+          })
+        ).toBe(true);
+
         // 写契约拒绝非法入参
         await expect(
           repo.create({ data: { migrationId: '', newEngine: 'milvus' } })

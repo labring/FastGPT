@@ -65,6 +65,15 @@ export type UpdateFullTextMigrationLogWriteInput = z.input<
   typeof UpdateFullTextMigrationLogWriteSchema
 >;
 
+/** 断点续跑原子接管 CAS 预置条件（`updatedAt: null` 显式匹配缺失或 `null` 的历史记录）。 */
+export const UpdateFullTextMigrationLogExpectedSchema = z.object({
+  status: FullTextMigrationStatusSchema.optional(),
+  updatedAt: PersistedDateSchema.nullable().optional()
+});
+export type UpdateFullTextMigrationLogExpectedInput = z.input<
+  typeof UpdateFullTextMigrationLogExpectedSchema
+>;
+
 export type FullTextMigrationLogRepository = {
   findByMigrationId: (params: {
     migrationId: string;
@@ -83,6 +92,7 @@ export type FullTextMigrationLogRepository = {
   updateByMigrationId: (params: {
     migrationId: string;
     data: UpdateFullTextMigrationLogWriteInput;
+    expected?: UpdateFullTextMigrationLogExpectedInput;
     tx?: DbSession;
   }) => Promise<boolean>;
 };

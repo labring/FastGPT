@@ -22,6 +22,7 @@ import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames'
 import {
   DatasetTrainingErrorCollectionReadSchema,
   DatasetTrainingErrorItemReadSchema,
+  MAX_DATASET_TRAINING_ERROR_PAGE_LIMIT,
   type DatasetTrainingErrorCollectionPage,
   type DatasetTrainingErrorCollectionPageInput,
   type DatasetTrainingErrorItemDTO,
@@ -45,7 +46,6 @@ const DATASET_TRAINING_ERROR_COLLECTION_PROJECTION = {
   apiFileId: 1
 } as const;
 
-const MAX_PAGE_LIMIT = 500;
 const EPOCH = new Date(0);
 const BLOCKED_LOCK_TIME = new Date('2050-01-01');
 const PAUSED_TRAINING_STATUSES = [...datasetTrainingPausedStatuses];
@@ -99,7 +99,7 @@ export class MongoDatasetTrainingErrorRepository
   private resolveScopeIds(scope: DatasetTrainingErrorScope): {
     teamOid: Types.ObjectId;
     datasetOid: Types.ObjectId;
-    collectionMatch?: Record<string, unknown>;
+    collectionMatch?: Types.ObjectId | { $in: Types.ObjectId[] };
   } | null {
     const teamOid = this.tryOid(scope.teamId);
     const datasetOid = this.tryOid(scope.datasetId);
@@ -107,23 +107,12 @@ export class MongoDatasetTrainingErrorRepository
       return null;
     }
 
-    let collectionMatch: Record<string, unknown> | undefined;
-    if (scope.collectionId !== undefined) {
-      const collectionOid = this.tryOid(scope.collectionId);
-      if (collectionOid === null) {
-        return null;
-      }
-      collectionMatch = { $eq: collectionOid };
-    }
-    if (scope.collectionIds !== undefined) {
-      const validIds = this.validUniqueOids(scope.collectionIds);
-      if (validIds.length === 0) {
-        return null;
-      }
-      collectionMatch = {
-        ...(collectionMatch ?? {}),
-        $in: validIds
-      };
+    const collectionMatch = this.buildEntityScopeFilter({
+      singleId: scope.collectionId,
+      multiIds: scope.collectionIds
+    });
+    if (collectionMatch === null) {
+      return null;
     }
 
     return { teamOid, datasetOid, collectionMatch };
@@ -148,7 +137,7 @@ export class MongoDatasetTrainingErrorRepository
   }: {
     teamOid: Types.ObjectId;
     datasetOid: Types.ObjectId;
-    collectionMatch?: Record<string, unknown>;
+    collectionMatch?: Types.ObjectId | { $in: Types.ObjectId[] };
     readOpts: MongoReadOpts & { readConcern: { level: 'local' } };
   }): Promise<PausedCollections> {
     const pausedCollections = await this.model.aggregate<{
@@ -221,7 +210,10 @@ export class MongoDatasetTrainingErrorRepository
     }
 
     const safeOffset = clampQueryOffset(offset);
-    const safeLimit = clampQueryLimit(limit, { defaultLimit: 20, maxLimit: MAX_PAGE_LIMIT });
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: 20,
+      maxLimit: MAX_DATASET_TRAINING_ERROR_PAGE_LIMIT
+    });
     const paused = await this.findPausedCollections({ ...resolved, readOpts });
 
     const [result] = await this.model.aggregate<{
@@ -272,10 +264,16 @@ export class MongoDatasetTrainingErrorRepository
     }
 
     const safeOffset = clampQueryOffset(offset);
-    const safeLimit = clampQueryLimit(limit, { defaultLimit: 20, maxLimit: MAX_PAGE_LIMIT });
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: 20,
+      maxLimit: MAX_DATASET_TRAINING_ERROR_PAGE_LIMIT
+    });
     const safeItemLimit =
       Number.isFinite(itemLimit) && itemLimit > 0
-        ? clampQueryLimit(itemLimit, { defaultLimit: 10, maxLimit: MAX_PAGE_LIMIT })
+        ? clampQueryLimit(itemLimit, {
+            defaultLimit: 10,
+            maxLimit: MAX_DATASET_TRAINING_ERROR_PAGE_LIMIT
+          })
         : 0;
 
     // 一次查出暂停集合，后续集合预览直接复用，避免 N+1 次重复聚合。
@@ -328,7 +326,7 @@ export class MongoDatasetTrainingErrorRepository
           return this.listTrainingErrors({
             teamOid: resolved.teamOid,
             datasetOid: resolved.datasetOid,
-            collectionMatch: { $eq: colOid },
+            collectionMatch: colOid,
             paused: colPaused,
             limit: safeItemLimit,
             readOpts
@@ -365,7 +363,7 @@ export class MongoDatasetTrainingErrorRepository
   }: {
     teamOid: Types.ObjectId;
     datasetOid: Types.ObjectId;
-    collectionMatch?: Record<string, unknown>;
+    collectionMatch?: Types.ObjectId | { $in: Types.ObjectId[] };
     paused: PausedCollectionGroups;
     limit: number;
     itemIds?: Types.ObjectId[];
@@ -398,7 +396,7 @@ export class MongoDatasetTrainingErrorRepository
   }: {
     teamOid: Types.ObjectId;
     datasetOid: Types.ObjectId;
-    collectionMatch?: Record<string, unknown>;
+    collectionMatch?: Types.ObjectId | { $in: Types.ObjectId[] };
     paused: PausedCollectionGroups;
     summaryOnly?: boolean;
     itemIds?: Types.ObjectId[];

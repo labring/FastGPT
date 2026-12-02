@@ -1,4 +1,3 @@
-import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -43,7 +42,9 @@ export class MongoDatasetCollectionTagRepository
   }): Promise<DatasetCollectionTagNameDTO[]> {
     // 先校验并解包会话（保证异库/异方言会话在空 ID 短路前即 fail-closed）。
     const readOpts = this.readOpts({ tx, useReadReplica });
-    if (!isValidEntityId(teamId) || !isValidEntityId(datasetId)) {
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    if (teamOid === null || datasetOid === null) {
       return [];
     }
 
@@ -51,8 +52,8 @@ export class MongoDatasetCollectionTagRepository
     const docs = await this.model
       .find(
         {
-          teamId: this.oid(teamId),
-          datasetId: this.oid(datasetId)
+          teamId: teamOid,
+          datasetId: datasetOid
         },
         DATASET_COLLECTION_TAG_NAME_PROJECTION,
         {
@@ -76,23 +77,23 @@ export class MongoDatasetCollectionTagRepository
   }): Promise<number> {
     // 先校验并解包事务会话，防止空数组或非法 ID 绕过跨库/跨方言 fail-closed 检查。
     const txOpts = this.txOpts(tx);
-    if (!isValidEntityId(teamId) || datasetIds.length === 0) {
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null || datasetIds.length === 0) {
       return 0;
     }
 
-    const validDatasetIds = [...new Set(datasetIds.filter(isValidEntityId).map(normalizeEntityId))];
-    if (validDatasetIds.length === 0) {
+    const validDatasetOids = this.validUniqueOids(datasetIds);
+    if (validDatasetOids.length === 0) {
       return 0;
     }
 
-    const result = await this.model.deleteMany(
-      {
-        teamId: this.oid(teamId),
-        datasetId: { $in: this.oids(validDatasetIds) }
-      },
-      txOpts
-    );
-
-    return result.deletedCount ?? 0;
+    return this.deleteManyByInChunks({
+      values: validDatasetOids,
+      txOpts,
+      buildFilter: (datasetIdFilter) => ({
+        teamId: teamOid,
+        datasetId: datasetIdFilter
+      })
+    });
   }
 }

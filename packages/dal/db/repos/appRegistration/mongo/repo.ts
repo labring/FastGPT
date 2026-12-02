@@ -137,22 +137,16 @@ export class MongoAppRegistrationRepository
     const id = parsed._id ?? createEntityId();
     const createdAt = parsed.createdAt ?? new Date();
 
-    const [created] = await this.withUniqueConflict(() =>
-      this.model.create(
-        [
-          {
-            _id: this.oid(id),
-            teamId: this.oid(parsed.teamId),
-            tmbId: this.oid(parsed.tmbId),
-            appId: this.oid(parsed.appId),
-            createdAt
-          }
-        ],
-        txOpts
-      )
-    );
-
-    return this.parseRow(created.toObject());
+    return this.createOne({
+      doc: {
+        _id: this.oid(id),
+        teamId: this.oid(parsed.teamId),
+        tmbId: this.oid(parsed.tmbId),
+        appId: this.oid(parsed.appId),
+        createdAt
+      },
+      txOpts
+    });
   }
 
   async deleteByApp({

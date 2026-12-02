@@ -8,11 +8,10 @@ import {
   dispatchDatasetStorageCleanup
 } from '@fastgpt/service/core/dataset/controller';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import {
-  getDatasetSynonymConfig,
+  datasetSynonymService,
   getDatasetSynonymMatcher
-} from '@fastgpt/service/core/dataset/synonym/entity';
+} from '@fastgpt/service/core/dataset/synonym/service';
 import { normalizeSynonymTerm } from '@fastgpt/service/core/dataset/synonym/utils';
 import { serviceEnv } from '@fastgpt/service/env';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
@@ -137,7 +136,7 @@ describe('delDatasetRelevantData synonym retention', () => {
     );
 
     // 配置仍可读取，且版本未变化（重建后的分块写入仍以该版本为准）。
-    const keptConfig = await getDatasetSynonymConfig({ teamId, datasetId });
+    const keptConfig = await datasetSynonymService.getConfig({ teamId, datasetId });
     expect(keptConfig?._id.toString()).toBe(config._id.toString());
     expect(keptConfig?.version).toBe(2);
 
@@ -159,20 +158,37 @@ describe('delDatasetRelevantData synonym retention', () => {
     ]);
   });
 
-  it('still cascades the vocabulary when the dataset itself is deleted', async () => {
+  it('still cascades the vocabulary when the dataset itself is deleted and preserves cache on rollback', async () => {
     const teamId = new Types.ObjectId().toString();
     const datasetId = new Types.ObjectId().toString();
     await seedSynonymConfig({ teamId, datasetId, version: 2 });
 
-    // 先预热 matcher 缓存：删除路径必须同时失效缓存，否则同一 key 会继续命中旧词表。
+    // 先预热 matcher 缓存：回滚不得提前失效缓存，提交后才失效。
     const warmMatcher = await getDatasetSynonymMatcher({ teamId, datasetId, fileVersion: 2 });
     expect(warmMatcher.hasMappings).toBe(true);
+
+    const getMappingsSpy = vi.spyOn(datasetSynonymService, 'getMappings');
+    await expect(
+      mongoSessionRun(async (session) => {
+        await delDatasetRelevantData({ datasets: [{ _id: datasetId, teamId }], session });
+        throw new Error('rollback delete');
+      })
+    ).rejects.toThrow('rollback delete');
+    // 事务回滚后仍命中本地热缓存（未回库查询）。
+    const afterRollbackMatcher = await getDatasetSynonymMatcher({
+      teamId,
+      datasetId,
+      fileVersion: 2
+    });
+    expect(afterRollbackMatcher).toBe(warmMatcher);
+    expect(getMappingsSpy).not.toHaveBeenCalled();
+    getMappingsSpy.mockRestore();
 
     await mongoSessionRun((session) =>
       delDatasetRelevantData({ datasets: [{ _id: datasetId, teamId }], session })
     );
 
-    expect(await getDatasetSynonymConfig({ teamId, datasetId })).toBeNull();
+    expect(await datasetSynonymService.getConfig({ teamId, datasetId })).toBeNull();
     expect(await datasetSynonymService.countMappings({ teamId, datasetId })).toBe(0);
 
     const matcher = await getDatasetSynonymMatcher({ teamId, datasetId, fileVersion: 2 });

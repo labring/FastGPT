@@ -48,7 +48,6 @@ const loadAccessLinkModules = async (
     accessLinkUtils,
     downloadAliasServiceMod,
     downloadAliasStoreMod,
-    uploadSessionServiceMod,
     uploadSessionStoreMod
   ] = await Promise.all([
     import('@fastgpt/service/common/s3/accessLink'),
@@ -56,7 +55,6 @@ const loadAccessLinkModules = async (
     import('@fastgpt/service/common/s3/accessLink/utils'),
     import('@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService'),
     import('@fastgpt/service/common/s3/accessLink/downloadAlias/store'),
-    import('@fastgpt/service/common/s3/accessLink/uploadSession/sessionService'),
     import('@fastgpt/service/common/s3/accessLink/uploadSession/store')
   ]);
 
@@ -66,7 +64,6 @@ const loadAccessLinkModules = async (
     hashS3UploadToken: accessLinkUtils.hashS3UploadToken,
     s3DownloadAliasService: downloadAliasServiceMod.s3DownloadAliasService,
     s3DownloadAliasStore: downloadAliasStoreMod.s3DownloadAliasStore,
-    s3UploadSessionService: uploadSessionServiceMod.s3UploadSessionService,
     s3UploadSessionStore: uploadSessionStoreMod.s3UploadSessionStore
   };
 };
@@ -281,6 +278,43 @@ describe('s3 access link', () => {
         objectKey: downloadParams.objectKey
       })
     ).toBe(1);
+  });
+
+  it('verifies a persisted legacy upload session containing float maxSize and fileHint.size on real MongoDB', async () => {
+    const { createS3UploadAccessUrl, verifyS3UploadSessionToken } = await loadAccessLinkModules();
+    const sessionsCol = getMongoTestCollection('s3_upload_sessions');
+
+    const uploadUrl = await createS3UploadAccessUrl({
+      bucketName: 'fastgpt-private',
+      objectKey: 'chat/app/user/chat/legacy-float.txt',
+      expiredTime: getFutureDate(10),
+      maxSize: 1024,
+      uploadPolicy: {
+        defaultContentType: 'text/plain',
+        allowedExtensions: ['.txt']
+      },
+      fileHint: {
+        filename: 'legacy-float.txt',
+        size: 12
+      }
+    });
+    const token = extractLastPathSegment(uploadUrl);
+
+    // 模拟历史持久化会话中的浮点 maxSize 与 fileHint.size
+    await sessionsCol.updateOne(
+      { objectKey: 'chat/app/user/chat/legacy-float.txt' },
+      { $set: { maxSize: 12.5, 'fileHint.size': 12.5 } }
+    );
+
+    await expect(verifyS3UploadSessionToken(token)).resolves.toMatchObject({
+      bucketName: 'fastgpt-private',
+      objectKey: 'chat/app/user/chat/legacy-float.txt',
+      maxSize: 12.5,
+      fileHint: {
+        filename: 'legacy-float.txt',
+        size: 12.5
+      }
+    });
   });
 
   it('supports path based public download URL prefix', async () => {
@@ -677,7 +711,7 @@ describe('s3 access link', () => {
       verifyS3UploadSessionToken,
       parseSignedS3DownloadAlias,
       hashS3UploadToken,
-      s3UploadSessionService
+      s3UploadSessionStore
     } = await loadAccessLinkModules();
 
     const url = await createS3UploadAccessUrl({
@@ -746,9 +780,7 @@ describe('s3 access link', () => {
       }
     });
 
-    const usedSession = await s3UploadSessionService.findByTokenHash({
-      tokenHash: expectedTokenHash
-    });
+    const usedSession = await s3UploadSessionStore.findByTokenHash(expectedTokenHash);
     expect(usedSession?.usedAt).toBeInstanceOf(Date);
 
     // allowAnyFileType 无后缀策略经过上传会话 DAL 写入/读出后仍保留，不被内容检测改名
@@ -797,7 +829,7 @@ describe('s3 access link', () => {
       markS3MultipartUploadCompleted,
       markS3MultipartUploadAborted,
       hashS3UploadToken,
-      s3UploadSessionService
+      s3UploadSessionStore
     } = await loadAccessLinkModules();
     const url = await createS3UploadAccessUrl({
       bucketName: 'fastgpt-private',
@@ -832,9 +864,7 @@ describe('s3 access link', () => {
     );
     expect(await markS3MultipartUploadAborted(token)).toBe(false);
 
-    const session = await s3UploadSessionService.findByTokenHash({
-      tokenHash: hashS3UploadToken(token)
-    });
+    const session = await s3UploadSessionStore.findByTokenHash(hashS3UploadToken(token));
     expect(session?.multipart).toMatchObject({
       uploadId: 'upload-1',
       status: 'completed',
@@ -903,7 +933,7 @@ describe('s3 access link', () => {
       markS3MultipartUploadCompleted,
       markS3MultipartUploadAborted,
       hashS3UploadToken,
-      s3UploadSessionService
+      s3UploadSessionStore
     } = await loadAccessLinkModules();
     const url = await createS3UploadAccessUrl({
       bucketName: 'fastgpt-private',
@@ -926,9 +956,7 @@ describe('s3 access link', () => {
     expect(await markS3MultipartUploadAborted(token)).toBe(false);
     expect(await markS3MultipartUploadCompleted(token, 'stale-attempt')).toBe(false);
 
-    const session = await s3UploadSessionService.findByTokenHash({
-      tokenHash: hashS3UploadToken(token)
-    });
+    const session = await s3UploadSessionStore.findByTokenHash(hashS3UploadToken(token));
     expect(session?.multipart?.status).toBe('aborted');
     expect(session?.multipart?.abortedAt).toBeInstanceOf(Date);
   });
@@ -939,8 +967,7 @@ describe('s3 access link', () => {
       markS3MultipartUploadCompleting,
       s3AccessLinkService,
       s3UploadSessionStore,
-      hashS3UploadToken,
-      s3UploadSessionService
+      hashS3UploadToken
     } = await loadAccessLinkModules();
     const url = await createS3UploadAccessUrl({
       bucketName: 'fastgpt-private',
@@ -1017,7 +1044,7 @@ describe('s3 access link', () => {
     expect(legacyReclaimedAttemptId).toEqual(expect.any(String));
     expect(legacyReclaimedAttemptId).not.toBe(leaseReclaimedAttemptId);
 
-    const updated = await s3UploadSessionService.findByTokenHash({ tokenHash });
+    const updated = await s3UploadSessionStore.findByTokenHash(tokenHash);
     expect(updated?.multipart?.completionAttemptId).toBe(legacyReclaimedAttemptId);
   });
 

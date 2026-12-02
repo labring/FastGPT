@@ -4,6 +4,8 @@ import z from 'zod';
 import { createEntityId, EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import {
   DbConfigurationError,
+  DbRecordCorruptedError,
+  DbTransactionConflictError,
   DbUniqueConflictError,
   isDbUniqueConflictError,
   withUniqueConflict
@@ -17,7 +19,11 @@ import {
 } from '@fastgpt/dal/db/mongo/base';
 import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';
 import { createMongoRuntimeDeps } from '@fastgpt/dal/db/mongo/runtime';
-import { PersistedDateSchema } from '@fastgpt/dal/db/parse';
+import {
+  dedupeNonEmptyStrings,
+  PersistedDateSchema,
+  resolveEntityIdScope
+} from '@fastgpt/dal/db/parse';
 import { DbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   createMongoTestHarness,
@@ -103,6 +109,7 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
   public insertManyChunked({
     items,
     chunkSize,
+    readSchema,
     tx
   }: {
     items: ReadonlyArray<{
@@ -114,6 +121,7 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
       createTime: Date;
     }>;
     chunkSize?: number;
+    readSchema?: z.ZodTypeAny;
     tx?: DbSession;
   }) {
     const docs = items.map((item) => ({
@@ -128,8 +136,93 @@ class HelperDemoMongoRepo extends MongoRepositoryBase<
     return this.insertChunked({
       docs,
       ...(chunkSize !== undefined ? { chunkSize } : {}),
+      ...(readSchema !== undefined ? { readSchema } : {}),
       tx
     });
+  }
+
+  public async insertManyChunkedCount({
+    items,
+    chunkSize,
+    tx
+  }: {
+    items: ReadonlyArray<{
+      _id?: string;
+      teamId: string;
+      code: string;
+      label?: string;
+      createTime: Date;
+    }>;
+    chunkSize?: number;
+    tx?: DbSession;
+  }) {
+    const txOpts = this.txOpts(tx);
+    const docs = items.map((item) => ({
+      _id: this.oid(item._id ?? createEntityId()),
+      teamId: this.oid(item.teamId),
+      code: item.code,
+      ...(item.label !== undefined ? { label: item.label } : {}),
+      createTime: item.createTime
+    }));
+
+    return this.insertChunkedCount({
+      docs,
+      ...(chunkSize !== undefined ? { chunkSize } : {}),
+      txOpts
+    });
+  }
+
+  public async bulkUpsertByTeamAndCode({
+    items,
+    maxNonTxAttempts,
+    tx
+  }: {
+    items: ReadonlyArray<{
+      teamId: string;
+      code: string;
+      label: string;
+      createTime: Date;
+    }>;
+    maxNonTxAttempts?: number;
+    tx?: DbSession;
+  }) {
+    const txOpts = this.txOpts(tx);
+    return this.bulkUpsertChunked({
+      uniqueKeyFields: ['teamId', 'code'],
+      operations: items.map((item) => ({
+        filter: { teamId: this.oid(item.teamId), code: item.code },
+        update: {
+          $set: { label: item.label },
+          $setOnInsert: {
+            _id: this.oid(createEntityId()),
+            teamId: this.oid(item.teamId),
+            code: item.code,
+            createTime: item.createTime
+          }
+        }
+      })),
+      ...(maxNonTxAttempts !== undefined ? { maxNonTxAttempts } : {}),
+      txOpts
+    });
+  }
+
+  public readServerTime() {
+    return this.getServerTime();
+  }
+
+  public exposeReadOpts(params?: {
+    tx?: DbSession;
+    useReadReplica?: boolean;
+    forcePrimary?: boolean;
+  }) {
+    return this.readOpts(params);
+  }
+
+  public exposeIsPureBulkUniqueConflictOnFields(params: {
+    error: unknown;
+    fields: readonly string[];
+  }) {
+    return this.isPureBulkUniqueConflictOnFields(params);
   }
 
   public upsertByTeamAndCode({
@@ -1231,7 +1324,7 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
     }
   });
 
-  it('fails closed on closed DbRuntime in both insertChunked and upsertRow before any DB call', async () => {
+  it('fails closed on closed DbRuntime in insertChunked, insertChunkedCount, bulkUpsertChunked, upsertRow and getServerTime before any DB call', async () => {
     const isolatedRuntime = new DbRuntime({
       dialect: 'mongo',
       mainWriteUrl: 'mongodb://127.0.0.1:27017/closed-helper-test',
@@ -1242,12 +1335,24 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
 
     const model = boundRepo.exposeModel();
     const insertSpy = vi.spyOn(model, 'insertMany');
+    const colInsertSpy = vi.spyOn(model.collection, 'insertMany');
+    const bulkSpy = vi.spyOn(model, 'bulkWrite');
     const upsertSpy = vi.spyOn(model.collection, 'findOneAndUpdate');
     const teamId = createEntityId();
     const now = new Date('2026-12-01T08:00:00.000Z');
     await expect(
       boundRepo.insertManyChunked({
         items: [{ teamId, code: 'closed-insert', createTime: now }]
+      })
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      boundRepo.insertManyChunkedCount({
+        items: [{ teamId, code: 'closed-insert-void', createTime: now }]
+      })
+    ).rejects.toThrow(DbConfigurationError);
+    await expect(
+      boundRepo.bulkUpsertByTeamAndCode({
+        items: [{ teamId, code: 'closed-bulk-upsert', label: 'v1', createTime: now }]
       })
     ).rejects.toThrow(DbConfigurationError);
     await expect(
@@ -1258,11 +1363,245 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
         createTime: now
       })
     ).rejects.toThrow(DbConfigurationError);
+    expect(() => boundRepo.readServerTime()).toThrow(DbConfigurationError);
     expect(insertSpy).not.toHaveBeenCalled();
+    expect(colInsertSpy).not.toHaveBeenCalled();
+    expect(bulkSpy).not.toHaveBeenCalled();
     expect(upsertSpy).not.toHaveBeenCalled();
   });
 
-  it('classifies pure Mongo 11000 bulk write errors while rejecting writeConcern and mixed errors', () => {
+  it('insertChunked fails fast via parseRow, insertChunkedCount inserts zero-hydration batches, and bulkUpsertChunked handles non-tx retry vs active-tx conflict', async () => {
+    const teamId = createEntityId();
+    const now = new Date('2026-12-01T08:00:00.000Z');
+    const model = repo.exposeModel();
+
+    // 1. insertChunked 写后走 Fail-Fast parseRow（不静默吞掉损坏行）
+    const strictReadSchema = HelperDemoReadSchema.extend({
+      label: z.string().min(1)
+    });
+    await expect(
+      repo.insertManyChunked({
+        items: [{ teamId, code: 'missing-label', createTime: now }],
+        readSchema: strictReadSchema
+      })
+    ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+
+    // 2. insertChunkedCount 无水合快速分片写入 + 事务回滚原子性
+    expect(await repo.insertManyChunkedCount({ items: [] })).toBe(0);
+    const insertedCount = await repo.insertManyChunkedCount({
+      items: Array.from({ length: 5 }, (_, i) => ({
+        teamId,
+        code: `void-${i}`,
+        label: `L-${i}`,
+        createTime: now
+      })),
+      chunkSize: 2
+    });
+    expect(insertedCount).toBe(5);
+    expect(await model.countDocuments({ teamId: new Types.ObjectId(teamId), code: /^void-/ })).toBe(
+      5
+    );
+
+    // 3. bulkUpsertChunked 非事务目标键 E11000 有限次收敛重试 + 活跃事务转 DbTransactionConflictError + 非目标键转 DbUniqueConflictError
+    const targetDupError = {
+      code: 11000,
+      writeErrors: [{ err: { code: 11000, keyPattern: { teamId: 1, code: 1 } } }]
+    };
+    const bulkSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(targetDupError);
+    try {
+      await repo.bulkUpsertByTeamAndCode({
+        items: [{ teamId, code: 'bulk-retry-ok', label: 'v1', createTime: now }]
+      });
+      expect(bulkSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      bulkSpy.mockRestore();
+    }
+
+    const txBulkSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValue(targetDupError);
+    try {
+      await expect(
+        runInTransaction(
+          async (tx) => {
+            await repo.bulkUpsertByTeamAndCode({
+              items: [{ teamId, code: 'bulk-tx-conflict', label: 'v1', createTime: now }],
+              tx
+            });
+          },
+          { maxConflictRetries: 0 }
+        )
+      ).rejects.toBeInstanceOf(DbTransactionConflictError);
+    } finally {
+      txBulkSpy.mockRestore();
+    }
+
+    const otherIndexDupError = {
+      code: 11000,
+      writeErrors: [{ err: { code: 11000, keyPattern: { _id: 1 } } }]
+    };
+    const otherSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(otherIndexDupError);
+    try {
+      await expect(
+        repo.bulkUpsertByTeamAndCode({
+          items: [{ teamId, code: 'bulk-secondary-dup', label: 'v1', createTime: now }]
+        })
+      ).rejects.toBeInstanceOf(DbUniqueConflictError);
+    } finally {
+      otherSpy.mockRestore();
+    }
+
+    // 4. readOpts({ forcePrimary: true }) 在非事务非从库路径附带 primary
+    expect(repo.exposeReadOpts({ forcePrimary: true })).toEqual({ readPreference: 'primary' });
+    expect(repo.exposeReadOpts({ useReadReplica: true, forcePrimary: true })).toEqual({
+      readPreference: 'secondaryPreferred'
+    });
+  });
+
+  it('rejects real unordered bulkWrite mixed E11000 + CastError while matching real 2-level cause-wrapped and quote-containing target duplicates', async () => {
+    const teamId = createEntityId();
+    const teamOid = new Types.ObjectId(teamId);
+    const now = new Date('2026-12-01T08:00:00.000Z');
+    const model = repo.exposeModel();
+
+    const quoteCode = 'How many cm in 12"?';
+    const existingId = new Types.ObjectId(createEntityId());
+    await model.create({
+      _id: existingId,
+      teamId: teamOid,
+      code: quoteCode,
+      label: 'seed',
+      createTime: now
+    });
+
+    // 1. 真实无序 bulkWrite 同时命中 E11000 与非法 ObjectId 转换失败（error.mongoose.validationErrors 非空且顶层无 results）
+    let mixedBulkError: unknown;
+    try {
+      await model.bulkWrite(
+        [
+          {
+            insertOne: {
+              document: {
+                _id: new Types.ObjectId(createEntityId()),
+                teamId: teamOid,
+                code: quoteCode,
+                label: 'dup-entry',
+                createTime: now
+              }
+            }
+          },
+          {
+            insertOne: {
+              document: {
+                _id: new Types.ObjectId(createEntityId()),
+                teamId: 'not-a-valid-objectid' as unknown as Types.ObjectId,
+                code: 'bad-oid',
+                label: 'bad-cast',
+                createTime: now
+              }
+            }
+          }
+        ],
+        { ordered: false }
+      );
+    } catch (error) {
+      mixedBulkError = error;
+    }
+    expect(mixedBulkError).toBeDefined();
+    expect(isPureMongoDuplicateKeyBulkError(mixedBulkError)).toBe(false);
+    expect(
+      repo.exposeIsPureBulkUniqueConflictOnFields({
+        error: mixedBulkError,
+        fields: ['teamId', 'code']
+      })
+    ).toBe(false);
+
+    // 2. 真实纯目标键重复（含未转义双引号）与两层 Error.cause 包装均精准返回 true
+    let pureTargetDupError: unknown;
+    try {
+      await model.bulkWrite(
+        [
+          {
+            insertOne: {
+              document: {
+                _id: new Types.ObjectId(createEntityId()),
+                teamId: teamOid,
+                code: quoteCode,
+                label: 'pure-dup',
+                createTime: now
+              }
+            }
+          }
+        ],
+        { ordered: false }
+      );
+    } catch (error) {
+      pureTargetDupError = error;
+    }
+    expect(pureTargetDupError).toBeDefined();
+    expect(isPureMongoDuplicateKeyBulkError(pureTargetDupError)).toBe(true);
+    expect(
+      repo.exposeIsPureBulkUniqueConflictOnFields({
+        error: pureTargetDupError,
+        fields: ['teamId', 'code']
+      })
+    ).toBe(true);
+
+    const wrappedTwoLevels = new Error('outer', {
+      cause: new Error('middle', { cause: pureTargetDupError })
+    });
+    expect(isPureMongoDuplicateKeyBulkError(wrappedTwoLevels)).toBe(true);
+    expect(
+      repo.exposeIsPureBulkUniqueConflictOnFields({
+        error: wrappedTwoLevels,
+        fields: ['teamId', 'code']
+      })
+    ).toBe(true);
+
+    // 3. 真实 `_id_` 重复（即使文本伪造 `index: fg_demo_helper_team_code dup key:`）仍精准排除
+    let idDupError: unknown;
+    try {
+      await model.bulkWrite(
+        [
+          {
+            insertOne: {
+              document: {
+                _id: existingId,
+                teamId: teamOid,
+                code: 'index: fg_demo_helper_team_code dup key: {}',
+                label: 'forged',
+                createTime: now
+              }
+            }
+          }
+        ],
+        { ordered: false }
+      );
+    } catch (error) {
+      idDupError = error;
+    }
+    expect(idDupError).toBeDefined();
+    expect(isPureMongoDuplicateKeyBulkError(idDupError)).toBe(true);
+    expect(
+      repo.exposeIsPureBulkUniqueConflictOnFields({
+        error: idDupError,
+        fields: ['teamId', 'code']
+      })
+    ).toBe(false);
+
+    // 4. 缺失索引元信息时严格 fail-closed 返回 false
+    expect(
+      repo.exposeIsPureBulkUniqueConflictOnFields({
+        error: {
+          code: 11000,
+          writeErrors: [{ err: { code: 11000, errmsg: 'E11000 duplicate key error' } }]
+        },
+        fields: ['teamId', 'code']
+      })
+    ).toBe(false);
+  });
+});
+
+describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain pipeline $sort detection', () => {
+  it('classifies pure Mongo 11000 bulk errors consistently across cause chains while rejecting writeConcern, OceanBase 1062, and Mongoose validation errors', () => {
     expect(isPureMongoDuplicateKeyBulkError({ code: 11000 })).toBe(true);
     expect(
       isPureMongoDuplicateKeyBulkError({
@@ -1279,7 +1618,48 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
         }
       })
     ).toBe(true);
+    expect(
+      isPureMongoDuplicateKeyBulkError(
+        new Error('wrapped bulk dup', {
+          cause: { code: 11000, writeErrors: [{ code: 11000 }] }
+        })
+      )
+    ).toBe(true);
 
+    // 因果链内的写关注错、混合错、OceanBase 1062、Mongoose ordered:false 预校验错均必须拒绝
+    expect(
+      isPureMongoDuplicateKeyBulkError(
+        new Error('wrapped write concern', {
+          cause: { code: 11000, writeConcernError: { code: 64 } }
+        })
+      )
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError(
+        new Error('wrapped mixed errors', {
+          cause: { code: 11000, writeErrors: [{ code: 11000 }, { code: 121 }] }
+        })
+      )
+    ).toBe(false);
+    expect(isPureMongoDuplicateKeyBulkError({ code: 1062 })).toBe(false);
+    expect(isPureMongoDuplicateKeyBulkError({ code: 'ER_DUP_ENTRY' })).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ code: 11000 }],
+        mongoose: { validationErrors: [new Error('schema validation failed')] }
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkError({
+        code: 11000,
+        writeErrors: [{ code: 11000 }],
+        results: [
+          { _id: 'ok-doc' },
+          Object.assign(new Error('Validation failed'), { name: 'ValidationError' })
+        ]
+      })
+    ).toBe(false);
     expect(
       isPureMongoDuplicateKeyBulkError({
         code: 11000,
@@ -1327,5 +1707,33 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
     expect(isPureMongoDuplicateKeyBulkError({ code: 121 })).toBe(false);
     expect(isPureMongoDuplicateKeyBulkError(null)).toBe(false);
     expect(isPureMongoDuplicateKeyBulkError(undefined)).toBe(false);
+  });
+
+  it('provides dialect-agnostic dedupeNonEmptyStrings, resolveEntityIdScope and detects aggregate pipeline $sort', () => {
+    expect(dedupeNonEmptyStrings(['', 'a', 'b', 'a', ''])).toEqual(['a', 'b']);
+
+    const idA = createEntityId();
+    const idB = createEntityId();
+    expect(resolveEntityIdScope({})).toBeUndefined();
+    expect(resolveEntityIdScope({ singleId: 'bad' })).toBeNull();
+    expect(resolveEntityIdScope({ multiIds: ['bad'] })).toBeNull();
+    expect(resolveEntityIdScope({ singleId: idA.toUpperCase(), multiIds: [idB] })).toBeNull();
+    expect(resolveEntityIdScope({ singleId: idA.toUpperCase(), multiIds: [idA, idB] })).toEqual([
+      idA
+    ]);
+
+    const aggExplain = inspectMongoExplainResult({
+      stages: [
+        {
+          $cursor: {
+            queryPlanner: { winningPlan: { stage: 'IXSCAN', indexName: 'teamId_1' } },
+            executionStats: { nReturned: 2, totalKeysExamined: 2, totalDocsExamined: 2 }
+          }
+        },
+        { $sort: { sortKey: { order: 1 } } }
+      ]
+    });
+    expect(aggExplain.hasCollscan).toBe(false);
+    expect(aggExplain.hasSort).toBe(true);
   });
 });

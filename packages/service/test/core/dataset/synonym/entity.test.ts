@@ -2,13 +2,15 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
-import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import {
   assertDatasetSynonymEnabled,
+  datasetSynonymService,
   getCachedDatasetSynonymConfig,
+  getDatasetSynonymMatcher,
   getDatasetSynonymRuntimeConfig,
-  getDatasetSynonymTransformContext
-} from '@fastgpt/service/core/dataset/synonym/entity';
+  getDatasetSynonymTransformContext,
+  invalidateDatasetSynonymMatcherCache
+} from '@fastgpt/service/core/dataset/synonym/service';
 
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
 
@@ -23,19 +25,22 @@ describe('dataset synonym feature switch', () => {
 
   it('returns no-op runtime values without querying MongoDB when disabled', async () => {
     const findConfig = vi.spyOn(datasetSynonymService, 'getConfig');
+    try {
+      await expect(
+        getDatasetSynonymRuntimeConfig({ teamId: 'team-id', datasetId: 'dataset-id' })
+      ).resolves.toBeNull();
+      const context = await getDatasetSynonymTransformContext({
+        teamId: 'team-id',
+        datasetId: 'dataset-id'
+      });
 
-    await expect(
-      getDatasetSynonymRuntimeConfig({ teamId: 'team-id', datasetId: 'dataset-id' })
-    ).resolves.toBeNull();
-    const context = await getDatasetSynonymTransformContext({
-      teamId: 'team-id',
-      datasetId: 'dataset-id'
-    });
-
-    expect(context.version).toBe(0);
-    expect(context.transformText('keep original text')).toBe('keep original text');
-    await expect(context.isCurrent()).resolves.toBe(true);
-    expect(findConfig).not.toHaveBeenCalled();
+      expect(context.version).toBe(0);
+      expect(context.transformText('keep original text')).toBe('keep original text');
+      await expect(context.isCurrent()).resolves.toBe(true);
+      expect(findConfig).not.toHaveBeenCalled();
+    } finally {
+      findConfig.mockRestore();
+    }
   });
 
   it('rejects management operations when disabled', () => {
@@ -133,4 +138,67 @@ describe('dataset synonym feature switch', () => {
       await expect(context.isCurrent()).resolves.toBe(true);
     }
   );
+
+  it('normalizes 24-hex entity ID case across matcher/config caches and invalidation', async () => {
+    serviceEnv.DATASET_SYNONYM_ENABLED = true;
+    const teamIdLower = createEntityId();
+    const datasetIdLower = createEntityId();
+    const teamIdUpper = teamIdLower.toUpperCase();
+    const datasetIdUpper = datasetIdLower.toUpperCase();
+
+    const config = await datasetSynonymService.createConfig({
+      data: { teamId: teamIdLower, datasetId: datasetIdLower, version: 1, enabled: true }
+    });
+    await datasetSynonymService.createMappings({
+      items: [
+        {
+          teamId: teamIdLower,
+          datasetId: datasetIdLower,
+          synonymFileId: config._id,
+          fileVersion: 1,
+          standardizedTerm: '退款',
+          normalizedStandardizedTerm: '退款',
+          synonymTerms: ['退钱'],
+          normalizedSynonymTerms: ['退钱'],
+          allTerms: '退款 退钱',
+          fingerprint: 'case-norm'
+        }
+      ]
+    });
+
+    const getMappingsSpy = vi.spyOn(datasetSynonymService, 'getMappings');
+    const getConfigSpy = vi.spyOn(datasetSynonymService, 'getConfig');
+    try {
+      const mUpper = await getDatasetSynonymMatcher({
+        teamId: teamIdUpper,
+        datasetId: datasetIdUpper,
+        fileVersion: 1
+      });
+      const mLower = await getDatasetSynonymMatcher({
+        teamId: teamIdLower,
+        datasetId: datasetIdLower,
+        fileVersion: 1
+      });
+      expect(mLower).toBe(mUpper);
+      expect(getMappingsSpy).toHaveBeenCalledTimes(1);
+
+      await getCachedDatasetSynonymConfig({ teamId: teamIdUpper, datasetId: datasetIdUpper });
+      await getCachedDatasetSynonymConfig({ teamId: teamIdLower, datasetId: datasetIdLower });
+      expect(getConfigSpy).toHaveBeenCalledTimes(1);
+
+      // 用小写失效，必须同时清掉以大写写入的缓存项。
+      invalidateDatasetSynonymMatcherCache({ teamId: teamIdLower, datasetId: datasetIdLower });
+      await getDatasetSynonymMatcher({
+        teamId: teamIdUpper,
+        datasetId: datasetIdUpper,
+        fileVersion: 1
+      });
+      await getCachedDatasetSynonymConfig({ teamId: teamIdUpper, datasetId: datasetIdUpper });
+      expect(getMappingsSpy).toHaveBeenCalledTimes(2);
+      expect(getConfigSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      getMappingsSpy.mockRestore();
+      getConfigSpy.mockRestore();
+    }
+  });
 });

@@ -20,7 +20,7 @@ import type {
   EmbeddingModelDataType,
   LLMModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
-import { getDatasetSynonymRuntimeConfig, isDatasetSynonymEnabled } from '../synonym/entity';
+import { getDatasetSynonymRuntimeConfig, isDatasetSynonymEnabled } from '../synonym/service';
 import {
   buildSynonymMatcher,
   normalizeSynonymTerm,

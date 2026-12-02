@@ -1,7 +1,8 @@
 import { Schema } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
+import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 
-export const DatasetColCollectionName = 'dataset_collections';
+export const DatasetColCollectionName = DAL_MONGO_COLLECTION_NAMES.datasetCollections;
 
 export type DatasetCollectionApiSyncMongoDoc = {
   _id: unknown;

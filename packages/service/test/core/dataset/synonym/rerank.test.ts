@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({
   runtimeConfig: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/core/dataset/synonym/entity', () => ({
+vi.mock('@fastgpt/service/core/dataset/synonym/service', () => ({
   getDatasetSynonymRuntimeConfig: mocks.runtimeConfig
 }));
 vi.mock('@fastgpt/service/core/ai/rerank', () => ({

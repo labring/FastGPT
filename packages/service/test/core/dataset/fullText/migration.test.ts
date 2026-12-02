@@ -697,6 +697,71 @@ describe('runFullTextMigration', () => {
     );
   });
 
+  it('TC-15.15a takes over a legacy running log with missing updatedAt and clears previous error', async () => {
+    mockLogFindByMigrationId.mockResolvedValue({
+      _id: createEntityId(),
+      migrationId: 'm-legacy-null-ts',
+      newEngine: 'milvus',
+      status: 'running',
+      cursor: '5',
+      totalCount: 6,
+      processedCount: 5,
+      skippedCount: 0,
+      failedCount: 0,
+      error: 'old crash',
+      updatedAt: undefined
+    });
+    const remaining = [makeSourceRow('6')];
+    mockSourceQuery(remaining, 6);
+    mockSourceIterator(remaining);
+    mockFind.mockResolvedValue([makeDataDoc([{ dataId: '6', text: 'ok' }])]);
+
+    const res = await runFullTextMigration({
+      batchSize: 500,
+      resumeMigrationId: 'm-legacy-null-ts',
+      client: mockClient,
+      migrationService
+    });
+    expect(res.status).toBe('done');
+    expect(res.processedCount).toBe(6);
+    expect(mockLogUpdateByMigrationId).toHaveBeenNthCalledWith(1, {
+      migrationId: 'm-legacy-null-ts',
+      data: expect.objectContaining({ status: 'running', error: null }),
+      expected: { status: 'running', updatedAt: null }
+    });
+    expect(mockLogUpdateByMigrationId).toHaveBeenLastCalledWith({
+      migrationId: 'm-legacy-null-ts',
+      data: expect.objectContaining({ status: 'done', error: null })
+    });
+  });
+
+  it('TC-15.7a dryRun with resumeMigrationId validates without mutating the failed/cancelled log', async () => {
+    mockLogFindByMigrationId.mockResolvedValue({
+      _id: createEntityId(),
+      migrationId: 'm-dry-resume',
+      newEngine: 'milvus',
+      status: 'failed',
+      cursor: '5',
+      totalCount: 8,
+      processedCount: 5,
+      skippedCount: 0,
+      failedCount: 1,
+      error: 'previous error'
+    });
+    mockSourceQuery([makeSourceRow('6')], 8);
+
+    const res = await runFullTextMigration({
+      batchSize: 500,
+      dryRun: true,
+      resumeMigrationId: 'm-dry-resume',
+      client: mockClient,
+      migrationService
+    });
+    expect(res.status).toBe('dry-run');
+    expect(mockLogUpdateByMigrationId).not.toHaveBeenCalled();
+    expect(mockClient.queryIterator).not.toHaveBeenCalled();
+  });
+
   // ==================== upsert 状态拆分(Fix 2) ====================
   it('TC-15.18 treats non-SUCCESS upsert status as a failed batch', async () => {
     mockSourceQuery([makeSourceRow('1')]);
@@ -838,5 +903,39 @@ describe('runFullTextMigration', () => {
     }
     expect(mockClient.queryIterator).not.toHaveBeenCalled();
     expect(mockClient.upsert).not.toHaveBeenCalled();
+  });
+
+  it('TC-15.25 allows only one concurrent resumeRun to claim a legacy running log with missing updatedAt on real MongoDB', async () => {
+    const { connectionMongo, Types } = await import('@fastgpt/service/common/mongo');
+    const db = connectionMongo.connection.db!;
+    await db.collection('full_text_migration_logs').insertOne({
+      _id: new Types.ObjectId(),
+      migrationId: 'real-legacy-missing-updated-at',
+      newEngine: 'milvus',
+      status: 'running',
+      cursor: '12',
+      totalCount: 100,
+      processedCount: 12,
+      skippedCount: 0,
+      failedCount: 0
+    });
+
+    const results = await Promise.allSettled([
+      fullTextMigrationService.resumeRun({
+        migrationId: 'real-legacy-missing-updated-at',
+        newEngine: 'milvus',
+        staleMs: 5 * 60 * 1000
+      }),
+      fullTextMigrationService.resumeRun({
+        migrationId: 'real-legacy-missing-updated-at',
+        newEngine: 'milvus',
+        staleMs: 5 * 60 * 1000
+      })
+    ]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(rejected).toHaveLength(1);
+    expect(String(rejected[0].reason)).toMatch(/already claimed|still running/);
   });
 });

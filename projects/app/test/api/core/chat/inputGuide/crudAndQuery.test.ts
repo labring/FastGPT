@@ -190,6 +190,14 @@ describe('ChatInputGuide CRUD & query API regression', () => {
     });
     expect(okUpdate.code).toBe(200);
 
+    // 非法 dataId 在 API 边界显式拒绝，不得静默返回 200
+    const invalidUpdateRes = await Call(updateHandler, {
+      auth: owner,
+      body: { appId, dataId: 'invalid-guide-id', text: 'should-reject' }
+    });
+    expect(invalidUpdateRes.code).not.toBe(200);
+    expect(getZodParseErrorInputSource(invalidUpdateRes.error)).toEqual({ inputSource: 'body' });
+
     // 跨应用 ID 不可更新
     await Call(updateHandler, {
       auth: owner,

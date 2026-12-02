@@ -1,4 +1,5 @@
-import { dedupeNonEmptyStrings, MongoRepositoryBase } from '../../../mongo/base';
+import { buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import { UserLookupReadSchema, type UserLookupRepository } from '../repo.type';
@@ -32,7 +33,7 @@ export class MongoUserLookupRepository
     if (uniqueUsernames.length === 0) return new Map();
 
     const users = await this.model
-      .find({ username: { $in: uniqueUsernames } }, USER_LOOKUP_PROJECTION, readOpts)
+      .find({ username: buildEqOrInFilter(uniqueUsernames) }, USER_LOOKUP_PROJECTION, readOpts)
       .lean();
 
     const parsed = this.parseList(users);

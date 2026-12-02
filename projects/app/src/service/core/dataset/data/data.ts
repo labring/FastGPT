@@ -36,7 +36,7 @@ import {
   getCachedDatasetSynonymConfig,
   getDatasetSynonymMatcher,
   getDatasetSynonymTransformContext
-} from '@fastgpt/service/core/dataset/synonym/entity';
+} from '@fastgpt/service/core/dataset/synonym/service';
 import { serviceEnv } from '@fastgpt/service/env';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { refreshDatasetDataVectorCreateTime } from '@fastgpt/service/common/vectorDB/controller';

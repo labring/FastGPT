@@ -5,14 +5,14 @@ import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
 import { hashS3UploadToken } from '@fastgpt/service/common/s3/accessLink/utils';
-import { s3UploadSessionService } from '@fastgpt/service/common/s3/accessLink/uploadSession/sessionService';
+import { s3UploadSessionStore } from '@fastgpt/service/common/s3/accessLink/uploadSession/store';
 import { S3_MULTIPART_COMPLETING_LEASE_MS } from '@fastgpt/service/common/s3/config/constants';
 import { MULTIPART_OBJECT_MARKER_METADATA_KEY } from '@fastgpt/global/common/file/constants';
 import { isFileNotFoundError } from '@fastgpt/service/common/s3/utils/assert';
 import type { UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type';
 
 const getUploadSessionByToken = (token: string) =>
-  s3UploadSessionService.findByTokenHash({ tokenHash: hashS3UploadToken(token) });
+  s3UploadSessionStore.findByTokenHash(hashS3UploadToken(token));
 
 const { S3BaseBucket } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/buckets/base')
@@ -766,7 +766,7 @@ describe('S3BaseBucket Multipart helpers', () => {
   it('aborts the provider upload when the upload session cannot be created', async () => {
     const { storage, bucket } = createBucket();
     const createSessionSpy = vi
-      .spyOn(s3UploadSessionService, 'create')
+      .spyOn(s3UploadSessionStore, 'create')
       .mockRejectedValueOnce(new Error('session create failed'));
 
     try {
@@ -797,7 +797,7 @@ describe('S3BaseBucket Multipart helpers', () => {
   it('keeps the TTL cleanup credential when session creation fails to abort', async () => {
     const { storage, bucket } = createBucket();
     const createSessionSpy = vi
-      .spyOn(s3UploadSessionService, 'create')
+      .spyOn(s3UploadSessionStore, 'create')
       .mockRejectedValueOnce(new Error('session create failed'));
     vi.spyOn(storage, 'abortMultipartUpload').mockRejectedValueOnce(new Error('storage offline'));
 
@@ -835,7 +835,7 @@ describe('S3BaseBucket Multipart helpers', () => {
   it('removes the TTL when initialization cleanup returns NoSuchUpload', async () => {
     const { storage, bucket } = createBucket();
     const createSessionSpy = vi
-      .spyOn(s3UploadSessionService, 'create')
+      .spyOn(s3UploadSessionStore, 'create')
       .mockRejectedValueOnce(new Error('session create failed'));
     vi.spyOn(storage, 'abortMultipartUpload').mockRejectedValueOnce({ Code: 'NoSuchUpload' });
 
