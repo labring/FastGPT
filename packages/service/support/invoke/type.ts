@@ -13,6 +13,8 @@ export const InvokeSessionSchema = z.object({
   usageId: z.string().optional(),
   toolId: z.string().optional(),
   isRoot: z.boolean().optional(),
+  /** True when the workflow was triggered by an unauthenticated/anonymous share visitor. */
+  isAnonymousVisitor: z.boolean().optional(),
   /** Model IDs pre-authorized by the active workflow's published resource snapshot. */
   authorizedModelIds: z.array(z.string()).optional(),
   /** Dataset IDs pre-authorized by the active workflow's published resource snapshot. */

@@ -1885,6 +1885,34 @@ describe('nodeInputs2JsonSchema', () => {
       renderTypeList: [FlowNodeInputTypeEnum.JSONEditor, FlowNodeInputTypeEnum.reference]
     });
   });
+
+  it.each(['mcp', 'http'] as const)(
+    'should not map format: datasetIds to selectDataset for %s tools',
+    (schemaType) => {
+      const inputs = jsonSchema2NodeInput({
+        jsonSchema: {
+          type: 'object',
+          properties: {
+            datasetIds: {
+              type: 'array',
+              items: { type: 'string' },
+              format: 'datasetIds',
+              default: ['507f1f77bcf86cd799439011']
+            }
+          }
+        },
+        schemaType
+      });
+
+      expect(inputs[0]).toMatchObject({
+        key: 'datasetIds',
+        valueType: WorkflowIOValueTypeEnum.arrayString,
+        renderTypeList: [FlowNodeInputTypeEnum.JSONEditor, FlowNodeInputTypeEnum.reference]
+      });
+      expect(inputs[0].renderTypeList).not.toContain(FlowNodeInputTypeEnum.selectDataset);
+      expect(inputs[0].canAgentGenerated).not.toBe(false);
+    }
+  );
 });
 
 describe('nodeOutputs2JsonSchema', () => {

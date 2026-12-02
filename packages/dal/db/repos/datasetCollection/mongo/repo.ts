@@ -1,4 +1,4 @@
-import { Types } from 'mongoose';
+import type { Types } from 'mongoose';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
@@ -324,19 +324,23 @@ export class MongoDatasetCollectionSearchRepository
     datasetIds: string[];
     tx?: DbSession;
   }): Promise<string[]> {
-    if (!Types.ObjectId.isValid(teamId)) return [];
-    const validDatasetIds = datasetIds.filter((id) => Types.ObjectId.isValid(id));
-    if (validDatasetIds.length === 0) return [];
+    const readOpts = this.readOpts({ tx });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) return [];
+    const validDatasetOids = datasetIds
+      .map((id) => this.tryOid(id))
+      .filter((oid): oid is Types.ObjectId => oid !== null);
+    if (validDatasetOids.length === 0) return [];
 
     const rows = await this.model
       .find(
         {
-          teamId: this.oid(teamId),
-          datasetId: { $in: this.oids(validDatasetIds) },
+          teamId: teamOid,
+          datasetId: { $in: validDatasetOids },
           type: { $ne: DatasetCollectionTypeEnum.folder }
         },
-        '_id',
-        this.txOpts(tx)
+        { _id: 1 },
+        readOpts
       )
       .lean();
 

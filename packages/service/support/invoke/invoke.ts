@@ -244,18 +244,21 @@ export const prepareSystemToolInvoke = ({
   uId,
   teamId,
   tmbId,
+  isAnonymousVisitor,
   usageId,
   toolId,
   permissions,
   resourceContext,
   inputSchema,
-  rawToolInput
+  rawToolInput,
+  boundToolInput
 }: {
   appId?: string;
   chatId: string;
   uId: string;
   teamId: string;
   tmbId: string;
+  isAnonymousVisitor?: boolean;
   usageId?: string;
   toolId: string;
   permissions?: PluginPermissionEnumType[];
@@ -266,6 +269,11 @@ export const prepareSystemToolInvoke = ({
   };
   inputSchema?: JSONSchemaInputType;
   rawToolInput: Record<string, unknown>;
+  /**
+   * 当前工具节点/Agent 工具持久化的静态手动绑定入参（排除工作流引用、模板插值、AI 生成和调试覆盖值）。
+   * 仅此处的资源 ID 允许与工作流发布快照取交集签发预授权白名单，缺省时 fail-closed 不签发预授权。
+   */
+  boundToolInput?: Record<string, unknown>;
 }): {
   toolInput: Record<string, unknown>;
   pluginInput: Record<string, unknown>;
@@ -277,6 +285,9 @@ export const prepareSystemToolInvoke = ({
     inputSchema,
     input: toolInput
   });
+  const authorizationInput = boundToolInput
+    ? normalizeInvokeToolDatasetInputsByKeys(datasetKeys, boundToolInput)
+    : undefined;
   const authorizedModelIds =
     permissions?.includes(PluginPermissionEnum['model:invoke']) ||
     permissions?.includes(PluginPermissionEnum['dataset:read'])
@@ -285,7 +296,7 @@ export const prepareSystemToolInvoke = ({
           teamId,
           resourceType: 'model',
           schemaKeys: modelKeys,
-          toolInput,
+          toolInput: authorizationInput,
           extractInputIds: extractExplicitModelIds
         })
       : [];
@@ -295,7 +306,7 @@ export const prepareSystemToolInvoke = ({
         teamId,
         resourceType: 'dataset',
         schemaKeys: datasetKeys,
-        toolInput,
+        toolInput: authorizationInput,
         extractInputIds: extractExplicitDatasetIds
       })
     : [];
@@ -309,6 +320,7 @@ export const prepareSystemToolInvoke = ({
         tmbId,
         usageId,
         toolId,
+        ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {}),
         ...(resourceContext?.isRoot ? { isRoot: true } : {}),
         ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {}),
         ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {})

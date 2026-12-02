@@ -63,6 +63,8 @@ export type WorkflowDispatchProps = {
     contact: string;
     teamId: string;
     tmbId: string;
+    /** 免登录外链/第三方渠道匿名访客标记：此时 tmbId 仅用于归属与计费，不可作为成员 ACL 身份回退。 */
+    isAnonymousVisitor?: boolean;
     timezone?: string;
     externalProvider?: ExternalProviderType;
   };

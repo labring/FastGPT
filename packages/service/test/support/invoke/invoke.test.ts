@@ -416,8 +416,43 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       ])
     };
 
-    // 仅声明 dataset:read：可同时继承显式绑定的 selectLLMModel 与 selectDataset 快照授权，且拒绝静态默认值与快照外/他节点资源
+    // 仅声明 dataset:read：可同时继承显式绑定的 selectLLMModel 与 selectDataset 快照授权，且拒绝静态默认值、动态运行时入参与快照外/他节点资源
+    const boundToolInput = {
+      model: ` ${upperModelId} `,
+      datasetIds: [{ datasetId: ` ${upperDatasetId} `, name: 'KB 1' }, '507f1f77bcf86cd799439088'],
+      query: '507f1f77bcf86cd799439099'
+    };
     const datasetReadPrepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'user-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      isAnonymousVisitor: true,
+      permissions: [PluginPermissionEnum['dataset:read']],
+      resourceContext,
+      inputSchema: datasetToolSchema,
+      rawToolInput: {
+        ...boundToolInput,
+        // 运行时动态引用带入同应用其他节点已绑定的快照知识库，不得进入当前工具的预授权白名单
+        datasetIds: [
+          { datasetId: ` ${upperDatasetId} `, name: 'KB 1' },
+          '507f1f77bcf86cd799439099',
+          '507f1f77bcf86cd799439088'
+        ]
+      },
+      boundToolInput
+    });
+    expect(
+      InvokeProcessor.getInstanceFromToken(datasetReadPrepared.invokeToken).getDatasetReadSession()
+    ).toMatchObject({
+      isAnonymousVisitor: true,
+      authorizedModelIds: [lowerModelId],
+      authorizedDatasetIds: [lowerDatasetId]
+    });
+
+    // 未提供 boundToolInput 时 fail-closed，不签发任何快照预授权
+    const dynamicOnlyPrepared = prepareSystemToolInvoke({
       appId: 'app-1',
       chatId: 'chat-1',
       uId: 'user-1',
@@ -427,20 +462,15 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       resourceContext,
       inputSchema: datasetToolSchema,
       rawToolInput: {
-        model: ` ${upperModelId} `,
-        datasetIds: [
-          { datasetId: ` ${upperDatasetId} `, name: 'KB 1' },
-          '507f1f77bcf86cd799439088'
-        ],
-        query: '507f1f77bcf86cd799439099'
+        model: upperModelId,
+        datasetIds: [lowerDatasetId]
       }
     });
-    expect(
-      InvokeProcessor.getInstanceFromToken(datasetReadPrepared.invokeToken).getDatasetReadSession()
-    ).toMatchObject({
-      authorizedModelIds: [lowerModelId],
-      authorizedDatasetIds: [lowerDatasetId]
-    });
+    const dynamicOnlySession = InvokeProcessor.getInstanceFromToken(
+      dynamicOnlyPrepared.invokeToken
+    ).getDatasetReadSession();
+    expect(dynamicOnlySession.authorizedModelIds).toBeUndefined();
+    expect(dynamicOnlySession.authorizedDatasetIds).toBeUndefined();
 
     // 仅声明 model:invoke：签发模型授权，不签发知识库授权
     const modelOnlyPrepared = prepareSystemToolInvoke({
@@ -453,6 +483,10 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       resourceContext,
       inputSchema: datasetToolSchema,
       rawToolInput: {
+        model: upperModelId,
+        datasetIds: [lowerDatasetId]
+      },
+      boundToolInput: {
         model: upperModelId,
         datasetIds: [lowerDatasetId]
       }
@@ -528,6 +562,13 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
         ],
         extraDatasets: undefined,
         query: 'hello'
+      },
+      boundToolInput: {
+        datasetIds: [
+          { datasetId: '507f1f77bcf86cd799439011', name: 'KB 1' },
+          ' 507f1f77bcf86cd799439011 ',
+          '507f1f77bcf86cd799439088'
+        ]
       }
     });
 

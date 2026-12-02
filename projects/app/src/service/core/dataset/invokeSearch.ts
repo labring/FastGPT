@@ -7,6 +7,7 @@ import type { DatasetCollectionSearchRepository } from '@fastgpt/dal/db/repos/da
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { search } from '@fastgpt/service/core/dataset/search/service';
 import { createDatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/runtime';
@@ -46,12 +47,14 @@ const defaultDatasetCollectionRepo = injectRepo(DatasetCollectionSearchRepoToken
 export const createInvokeDatasetSearchRuntime = ({
   authorizedDatasetIds = [],
   authorizedModelIds = [],
+  isAnonymousVisitor = false,
   modelHandle,
   datasetRepo = defaultDatasetRepo,
   datasetCollectionRepo = defaultDatasetCollectionRepo
 }: {
   authorizedDatasetIds?: string[];
   authorizedModelIds?: string[];
+  isAnonymousVisitor?: boolean;
   modelHandle?: ModelHandle;
   datasetRepo?: DatasetSearchRepository;
   datasetCollectionRepo?: DatasetCollectionSearchRepository;
@@ -80,6 +83,10 @@ export const createInvokeDatasetSearchRuntime = ({
           return dataset;
         }
 
+        if (isAnonymousVisitor) {
+          throw DatasetErrEnum.unAuthDataset;
+        }
+
         return baseRuntime.permissions.loadReadableDataset({ actor, datasetId });
       },
       resolveReadableCollectionIds: async ({ actor, datasetIds }) => {
@@ -88,6 +95,9 @@ export const createInvokeDatasetSearchRuntime = ({
 
         if (uncheckedIds.length === 0) {
           return undefined;
+        }
+        if (isAnonymousVisitor) {
+          throw DatasetErrEnum.unAuthDataset;
         }
 
         const uncheckedReadable = await baseRuntime.permissions.resolveReadableCollectionIds({
@@ -114,15 +124,32 @@ export const createInvokeDatasetSearchRuntime = ({
       const hasUncheckedDataset = datasets.some(
         (dataset) => !isAuthorizedDataset(String(dataset._id))
       );
+      const isPreAuthorizedRerankModel = Boolean(
+        rerank.enabled &&
+        rerank.modelId &&
+        authorizedModelIdSet.has(normalizeEntityId(rerank.modelId.trim()))
+      );
       const isPreAuthorizedExtensionModel = Boolean(
         queryExtension.enabled &&
         queryExtension.modelId &&
         authorizedModelIdSet.has(normalizeEntityId(queryExtension.modelId.trim()))
       );
+      if (isAnonymousVisitor) {
+        if (hasUncheckedDataset) {
+          throw DatasetErrEnum.unAuthDataset;
+        }
+        if (
+          (rerank.enabled && rerank.modelId && !isPreAuthorizedRerankModel) ||
+          (queryExtension.enabled && queryExtension.modelId && !isPreAuthorizedExtensionModel)
+        ) {
+          throw ModelErrEnum.unAuthModel;
+        }
+      }
       const needMemberModelAuth =
-        hasUncheckedDataset ||
-        rerank.enabled ||
-        (queryExtension.enabled && !isPreAuthorizedExtensionModel);
+        !isAnonymousVisitor &&
+        (hasUncheckedDataset ||
+          (rerank.enabled && !isPreAuthorizedRerankModel) ||
+          (queryExtension.enabled && !isPreAuthorizedExtensionModel));
 
       const modelActor = needMemberModelAuth
         ? actor.isRoot
@@ -146,10 +173,12 @@ export const createInvokeDatasetSearchRuntime = ({
       });
 
       const rerankModel = rerank.enabled
-        ? handle.getModelData(
-            { modelId: rerank.modelId },
-            { type: 'rerank', authorizedIds, fallbackToDefault: rerank.modelId === undefined }
-          )
+        ? isPreAuthorizedRerankModel
+          ? handle.getModelData({ modelId: rerank.modelId }, { type: 'rerank' })
+          : handle.getModelData(
+              { modelId: rerank.modelId },
+              { type: 'rerank', authorizedIds, fallbackToDefault: rerank.modelId === undefined }
+            )
         : undefined;
 
       const extensionModel = queryExtension.enabled
@@ -166,7 +195,7 @@ export const createInvokeDatasetSearchRuntime = ({
         : undefined;
 
       const modelIdsToAuth = [
-        rerankModel?.modelId,
+        isPreAuthorizedRerankModel ? undefined : rerankModel?.modelId,
         isPreAuthorizedExtensionModel ? undefined : extensionModel?.modelId
       ].filter((id): id is string => Boolean(id));
 
@@ -220,6 +249,7 @@ export const searchDatasetForInvoke = ({
       ...createInvokeDatasetSearchRuntime({
         authorizedDatasetIds: session.authorizedDatasetIds,
         authorizedModelIds: session.authorizedModelIds,
+        isAnonymousVisitor: session.isAnonymousVisitor,
         modelHandle
       }),
       beforeSearch: async () => {

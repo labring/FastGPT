@@ -246,6 +246,9 @@ export const AuthResponseSchema = z.object({
     description: '是否返回所有数据'
   }),
   outLinkUserId: z.string().optional().meta({ description: '外部链接用户ID' }),
+  isAnonymousVisitor: z.boolean().optional().meta({
+    description: '是否为免登录外链匿名访客（此时 tmbId 仅用于归属与计费，不代表已校验成员身份）'
+  }),
   sourceName: z.string().optional().meta({ description: '来源名称' })
 });
 export type AuthResponseType = z.infer<typeof AuthResponseSchema>;

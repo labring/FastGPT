@@ -1497,6 +1497,33 @@ describe('prepareAppWorkflowResources', () => {
         teamId
       });
       expect(extracted).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+
+      // Single-string dataset binding in Agent tool config must also be extracted.
+      const singleStringNodes = [
+        {
+          nodeId: 'agent-ds-single',
+          flowNodeType: FlowNodeTypeEnum.agent,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              value: [
+                {
+                  id: 'systemTool-kbSearch',
+                  name: 'KB Search',
+                  config: {
+                    datasets: String(verifiedDataset._id).toUpperCase()
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ];
+      const extractedSingle = await extractSelectedToolResources({
+        nodes: singleStringNodes as any,
+        teamId
+      });
+      expect(extractedSingle).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
     } finally {
       schemaDetailSpy.mockRestore();
     }

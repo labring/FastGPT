@@ -15,7 +15,7 @@ import { resolveToolInputValues } from '../../../../../../app/tool/secretConfig'
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { WorkflowDispatchProps } from '../../../../../types/runtime';
 import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
-import { type NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 
 import { pushTrack } from '../../../../../../../common/middle/tracks/utils';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -72,6 +72,8 @@ export type Props = {
     [NodeInputKeyEnum.systemInputConfig]?: SystemInputConfigType;
     [key: string]: any;
   };
+  /** 当前 Agent 工具持久化的静态手动绑定参数（排除 AI 生成参数），用于反向调用快照授权校验。 */
+  fixedInputBindings?: Record<string, unknown>;
   runningUserInfo: WorkflowDispatchProps['runningUserInfo'];
   runningAppInfo: WorkflowDispatchProps['runningAppInfo'];
   chatId: WorkflowDispatchProps['chatId'];
@@ -84,6 +86,7 @@ export type Props = {
 export const dispatchTool = async ({
   tool: { name, avatar, version, toolConfig },
   params: { system_input_config, ...params },
+  fixedInputBindings,
   runningUserInfo,
   runningAppInfo,
   chatId,
@@ -211,18 +214,31 @@ export const dispatchTool = async ({
       const appId = getWorkflowAppId(runningAppInfo);
 
       // 系统工具的用户信息反向调用必须使用实际运行成员，不能使用应用 owner。
+      const boundToolInput = fixedInputBindings
+        ? Object.fromEntries(
+            Object.entries(fixedInputBindings).filter(
+              ([key, value]) =>
+                key !== NodeInputKeyEnum.systemInputConfig &&
+                value !== undefined &&
+                value !== null &&
+                !(typeof value === 'string' && value.includes('{{'))
+            )
+          )
+        : undefined;
       const { pluginInput, invokeToken } = prepareSystemToolInvoke({
         appId,
         chatId,
         uId: uid,
         teamId: String(runningUserInfo.teamId),
         tmbId: String(runningUserInfo.tmbId),
+        isAnonymousVisitor: runningUserInfo.isAnonymousVisitor,
         usageId,
         toolId: toolConfig.systemTool.toolId,
         permissions: tool.permissions,
         resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail?.inputSchema,
-        rawToolInput: Object.fromEntries(Object.entries(params))
+        rawToolInput: Object.fromEntries(Object.entries(params)),
+        boundToolInput
       });
 
       const streamParams = {

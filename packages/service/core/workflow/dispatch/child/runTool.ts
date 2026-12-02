@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { NodeOutputKeyEnum, NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  getSelectedInputRenderType,
+  nodeInputIsReference
+} from '@fastgpt/global/common/workflow/reference';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
@@ -292,12 +297,29 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
             return tool.secretsVal ?? {};
         }
       })();
+      const boundToolInput = Object.fromEntries(
+        (props.node.inputs ?? []).flatMap((input) => {
+          if (
+            input.key === NodeInputKeyEnum.systemInputConfig ||
+            input.debugValueOverride === true ||
+            nodeInputIsReference(input) ||
+            getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.agentGenerated ||
+            input.value === undefined ||
+            input.value === null ||
+            (typeof input.value === 'string' && input.value.includes('{{'))
+          ) {
+            return [];
+          }
+          return [[input.key, input.value]];
+        })
+      );
       const preparedInvoke = prepareSystemToolInvoke({
         appId,
         chatId,
         uId,
         teamId: String(runningUserInfo.teamId),
         tmbId: String(runningUserInfo.tmbId),
+        isAnonymousVisitor: runningUserInfo.isAnonymousVisitor,
         usageId: props.usageId,
         toolId: toolConfig.systemTool.toolId,
         permissions: tool.permissions,
@@ -305,7 +327,8 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
         inputSchema: toolDetail.inputSchema,
         rawToolInput: Object.fromEntries(
           Object.entries(params).filter(([key]) => key !== NodeInputKeyEnum.systemInputConfig)
-        )
+        ),
+        boundToolInput
       });
       toolInput = preparedInvoke.toolInput;
       const { pluginInput, invokeToken } = preparedInvoke;

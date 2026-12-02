@@ -5,7 +5,10 @@ import {
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import {
   dispatchRunTool as dispatchRunToolWithoutContext,
   parseToolId
@@ -988,6 +991,15 @@ describe('dispatchRunTool runtime toolset auth', () => {
 
     const propsA = createRunToolProps({ systemTool: { toolId: 'systemTool-toolA' } });
     propsA.params = { model: modelA };
+    propsA.node.inputs = [
+      {
+        key: 'model',
+        label: 'Model',
+        renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel, FlowNodeInputTypeEnum.reference],
+        selectedType: FlowNodeInputTypeEnum.selectLLMModel,
+        value: modelA
+      }
+    ];
     propsA.runningAppInfo = {
       ...propsA.runningAppInfo,
       sourceType: ChatSourceTypeEnum.app,
@@ -996,6 +1008,15 @@ describe('dispatchRunTool runtime toolset auth', () => {
 
     const propsB = createRunToolProps({ systemTool: { toolId: 'systemTool-toolB' } });
     propsB.params = { model: modelB };
+    propsB.node.inputs = [
+      {
+        key: 'model',
+        label: 'Model',
+        renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel, FlowNodeInputTypeEnum.reference],
+        selectedType: FlowNodeInputTypeEnum.selectLLMModel,
+        value: modelB
+      }
+    ];
     propsB.runningAppInfo = {
       ...propsB.runningAppInfo,
       sourceType: ChatSourceTypeEnum.app,
@@ -1018,6 +1039,83 @@ describe('dispatchRunTool runtime toolset auth', () => {
 
     expect(payloadA.authorizedModelIds).toEqual([modelA]);
     expect(payloadB.authorizedModelIds).toEqual([modelB]);
+  });
+
+  it('does not authorize datasetIds supplied via dynamic reference or debug override even when present in app resource snapshot', async () => {
+    const datasetOtherNode = '507f1f77bcf86cd799439011';
+    const datasetBoundHere = '507f1f77bcf86cd799439012';
+    const resourceContext = createWorkflowResourceContext({
+      teamId: 'attacker-team',
+      resources: [
+        { type: 'dataset', id: datasetOtherNode },
+        { type: 'dataset', id: datasetBoundHere }
+      ]
+    });
+
+    const toolDatasetSchema = {
+      type: 'object',
+      properties: {
+        datasetIds: {
+          type: 'array',
+          items: { type: 'string' },
+          format: 'datasetIds'
+        },
+        extraDatasets: {
+          type: 'array',
+          items: { type: 'string' },
+          format: 'datasetIds'
+        }
+      }
+    };
+
+    getSystemToolRuntimeMock.mockResolvedValueOnce({
+      id: 'systemTool-kbTool',
+      version: '1.0.0',
+      currentCost: 0,
+      systemKeyCost: 0,
+      permissions: [PluginPermissionEnum['dataset:read']]
+    });
+    getSystemToolDetailMock.mockResolvedValueOnce({ inputSchema: toolDatasetSchema });
+
+    const props = createRunToolProps({ systemTool: { toolId: 'systemTool-kbTool' } });
+    // Runtime params resolved from dynamic reference + bound input
+    props.params = {
+      datasetIds: [datasetOtherNode],
+      extraDatasets: [{ datasetId: datasetBoundHere }]
+    };
+    props.node.inputs = [
+      {
+        key: 'datasetIds',
+        label: 'Datasets',
+        renderTypeList: [FlowNodeInputTypeEnum.selectDataset, FlowNodeInputTypeEnum.reference],
+        selectedType: FlowNodeInputTypeEnum.reference,
+        value: ['upstreamNode', 'out']
+      },
+      {
+        key: 'extraDatasets',
+        label: 'Extra Datasets',
+        renderTypeList: [FlowNodeInputTypeEnum.selectDataset, FlowNodeInputTypeEnum.reference],
+        selectedType: FlowNodeInputTypeEnum.selectDataset,
+        value: [{ datasetId: datasetBoundHere }]
+      }
+    ];
+    props.runningAppInfo = {
+      ...props.runningAppInfo,
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-dynamic-ref-dataset'
+    };
+
+    const fileContext = await createTestWorkflowFileContext();
+    await runWithTestWorkflowContext(
+      { checkIsStopping: () => false, fileContext, resourceContext },
+      async () => {
+        await dispatchRunToolWithoutContext(props);
+      }
+    );
+
+    const token = runToolStreamMock.mock.calls[0][0].systemVar.invokeToken as string;
+    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+    expect(payload.authorizedDatasetIds).toEqual([datasetBoundHere]);
   });
 });
 

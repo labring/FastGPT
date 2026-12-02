@@ -8,6 +8,13 @@ export type DatasetApiSyncMongoDoc = {
   _id: unknown;
   teamId: unknown;
   tmbId?: unknown;
+  name?: string;
+  type?: string;
+  vectorModelId?: string | null;
+  vectorModel?: string | null;
+  vlmModelId?: string | null;
+  vlmModel?: string | null;
+  deleteTime?: Date | null;
   apiDatasetServer?: ApiDatasetServerType;
   collectionPermissionVersion?: number;
   collectionPermissionEnabled?: boolean;
@@ -23,6 +30,28 @@ const DatasetApiSyncMongoSchema = new Schema(
     },
     tmbId: {
       type: Schema.Types.ObjectId
+    },
+    name: {
+      type: String
+    },
+    type: {
+      type: String
+    },
+    vectorModelId: {
+      type: String
+    },
+    vectorModel: {
+      type: String
+    },
+    vlmModelId: {
+      type: String
+    },
+    vlmModel: {
+      type: String
+    },
+    deleteTime: {
+      type: Date,
+      default: null
     },
     apiDatasetServer: {
       type: Schema.Types.Mixed
@@ -47,68 +76,11 @@ const DatasetApiSyncMongoSchema = new Schema(
 );
 
 /**
- * Dataset API 同步窄视图 Mongo 集合声明（渐进迁移期使用独立 modelName，避免与旧 MongoDataset 抢占模型缓存）。
+ * Dataset 过渡期 Mongo 集合声明（渐进迁移期复用同一 modelName，避免与旧 MongoDataset 抢占模型缓存，也不为同一物理集合新增第二份窄视图）。
  */
 export const datasetApiSyncMongoCollection = defineMongoCollection<DatasetApiSyncMongoDoc>({
   name: DatasetCollectionName,
   modelName: 'dal_dataset_api_sync',
   datasource: 'main',
   schema: DatasetApiSyncMongoSchema
-});
-
-export type DatasetSearchMongoDoc = {
-  _id: unknown;
-  teamId: unknown;
-  name?: string;
-  type?: string;
-  vectorModelId?: string | null;
-  vectorModel?: string | null;
-  vlmModelId?: string | null;
-  vlmModel?: string | null;
-  deleteTime?: Date | null;
-};
-
-const DatasetSearchMongoSchema = new Schema(
-  {
-    teamId: {
-      type: Schema.Types.ObjectId,
-      required: true
-    },
-    name: {
-      type: String
-    },
-    type: {
-      type: String
-    },
-    vectorModelId: {
-      type: String
-    },
-    vectorModel: {
-      type: String
-    },
-    vlmModelId: {
-      type: String
-    },
-    vlmModel: {
-      type: String
-    },
-    deleteTime: {
-      type: Date,
-      default: null
-    }
-  },
-  {
-    versionKey: false,
-    strict: false
-  }
-);
-
-/**
- * Dataset 检索目标窄视图 Mongo 集合声明（渐进迁移期使用独立 modelName，避免与旧 MongoDataset 抢占模型缓存）。
- */
-export const datasetSearchMongoCollection = defineMongoCollection<DatasetSearchMongoDoc>({
-  name: DatasetCollectionName,
-  modelName: 'dal_dataset_search',
-  datasource: 'main',
-  schema: DatasetSearchMongoSchema
 });

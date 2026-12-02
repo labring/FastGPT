@@ -1,4 +1,3 @@
-import { Types } from 'mongoose';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -14,12 +13,7 @@ import {
   type DatasetSearchRepository,
   type DatasetSearchTargetDTO
 } from '../repo.type';
-import {
-  datasetApiSyncMongoCollection,
-  datasetSearchMongoCollection,
-  type DatasetApiSyncMongoDoc,
-  type DatasetSearchMongoDoc
-} from './schema';
+import { datasetApiSyncMongoCollection, type DatasetApiSyncMongoDoc } from './schema';
 
 const PERMISSION_SYNC_CONTEXT_PROJECTION = {
   _id: 0,
@@ -184,17 +178,28 @@ export class MongoDatasetApiSyncRepository
   }
 }
 
+const SEARCH_TARGET_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  name: 1,
+  type: 1,
+  vectorModelId: 1,
+  vectorModel: 1,
+  vlmModelId: 1,
+  vlmModel: 1
+} as const;
+
 /**
- * datasets 的 MongoDB 检索目标只读仓储实现。
- * 在仓储边界拦截非法 ObjectId 并经 `DatasetSearchTargetReadSchema` 归一化出口，不向业务层暴露驱动异常。
+ * datasets 的 MongoDB 检索目标只读仓储实现（复用既有 `datasetApiSyncMongoCollection` 物理集合声明）。
+ * 在仓储边界先校验会话再拦截非法 ObjectId，经 `DatasetSearchTargetReadSchema` 归一化出口。
  */
 export class MongoDatasetSearchRepository
-  extends MongoRepositoryBase<DatasetSearchMongoDoc, typeof DatasetSearchTargetReadSchema>
+  extends MongoRepositoryBase<DatasetApiSyncMongoDoc, typeof DatasetSearchTargetReadSchema>
   implements DatasetSearchRepository
 {
   constructor(runtime?: DbRuntime) {
     super({
-      collection: datasetSearchMongoCollection,
+      collection: datasetApiSyncMongoCollection,
       readSchema: DatasetSearchTargetReadSchema,
       runtime
     });
@@ -210,18 +215,23 @@ export class MongoDatasetSearchRepository
     teamId: string;
     tx?: DbSession;
   }): Promise<DatasetSearchTargetDTO | null> {
-    if (!Types.ObjectId.isValid(datasetId) || !Types.ObjectId.isValid(teamId)) {
+    const readOpts = this.readOpts({ tx });
+    const datasetOid = this.tryOid(datasetId);
+    const teamOid = this.tryOid(teamId);
+    if (datasetOid === null || teamOid === null) {
       return null;
     }
 
     const doc = await this.model
-      .findOne({
-        _id: this.oid(datasetId),
-        teamId: this.oid(teamId),
-        deleteTime: null
-      })
-      .select('_id teamId name type vectorModelId vectorModel vlmModelId vlmModel')
-      .setOptions(this.txOpts(tx))
+      .findOne(
+        {
+          _id: datasetOid,
+          teamId: teamOid,
+          deleteTime: null
+        },
+        SEARCH_TARGET_PROJECTION,
+        readOpts
+      )
       .lean();
     return this.parseNullable(doc);
   }

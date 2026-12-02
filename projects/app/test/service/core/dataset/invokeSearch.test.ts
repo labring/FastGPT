@@ -297,6 +297,73 @@ describe('createInvokeDatasetSearchRuntime', () => {
       })
     );
   });
+
+  it('blocks publisher member ACL fallback for anonymous share visitors outside snapshot', async () => {
+    const snapshotDataset = {
+      _id: DATASET_SNAPSHOT_ID,
+      teamId: 'team-1',
+      name: 'Published KB',
+      type: DatasetTypeEnum.dataset,
+      vectorModelId: EMBEDDING_SNAPSHOT_MODEL_ID
+    };
+    mocks.findActiveSearchTargetById.mockResolvedValue(snapshotDataset);
+
+    const runtime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID],
+      authorizedModelIds: [LLM_MODEL_ID],
+      isAnonymousVisitor: true,
+      modelHandle: createTestModelHandle(),
+      datasetRepo: {
+        findActiveSearchTargetById: mocks.findActiveSearchTargetById
+      },
+      datasetCollectionRepo: {
+        findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
+      }
+    });
+
+    // Snapshot dataset is allowed without member ACL
+    await expect(
+      runtime.permissions.loadReadableDataset({ actor, datasetId: DATASET_SNAPSHOT_ID })
+    ).resolves.toEqual(snapshotDataset);
+
+    // Non-snapshot dataset is rejected immediately without falling back to publisher's tmbId ACL
+    await expect(
+      runtime.permissions.loadReadableDataset({ actor, datasetId: DATASET_UNCHECKED_ID })
+    ).rejects.toBe(DatasetErrEnum.unAuthDataset);
+    expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
+
+    // Non-snapshot dataset in collection resolution is also rejected
+    await expect(
+      runtime.permissions.resolveReadableCollectionIds({
+        actor,
+        datasetIds: [DATASET_SNAPSHOT_ID, DATASET_UNCHECKED_ID]
+      })
+    ).rejects.toBe(DatasetErrEnum.unAuthDataset);
+    expect(mocks.resolveReadableCollectionIds).not.toHaveBeenCalled();
+
+    // Explicit non-snapshot rerank model is rejected
+    await expect(
+      runtime.resolveModels({
+        actor,
+        datasets: [snapshotDataset],
+        rerank: { enabled: true, modelId: RERANK_MODEL_ID },
+        queryExtension: { enabled: false }
+      })
+    ).rejects.toBe('unAuthModel');
+
+    // Default rerank (modelId omitted) + pre-authorized extension model succeeds without publisher member ACL lookup
+    const models = await runtime.resolveModels({
+      actor,
+      datasets: [snapshotDataset],
+      rerank: { enabled: true },
+      queryExtension: { enabled: true, modelId: LLM_MODEL_ID }
+    });
+    expect(models.embeddings).toEqual([embeddingSnapshotModel]);
+    expect(models.rerank).toEqual(rerankModel);
+    expect(models.queryExtension).toEqual(extensionLLMModel);
+    expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+    expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+  });
 });
 
 describe('searchDatasetForInvoke', () => {

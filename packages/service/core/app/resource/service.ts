@@ -83,8 +83,11 @@ const hasPotentialModelConfigValue = (config: Record<string, unknown>): boolean 
       key !== NodeInputKeyEnum.systemInputConfig && Boolean(extractModelIdValue(value))
   );
 
-const extractDatasetIdValues = (value: unknown): string[] => {
-  if (!Array.isArray(value) && !isPlainObjectRecord(value)) return [];
+const extractDatasetIdValues = (
+  value: unknown,
+  { allowSingleString = true }: { allowSingleString?: boolean } = {}
+): string[] => {
+  if (!allowSingleString && !Array.isArray(value) && !isPlainObjectRecord(value)) return [];
   const ids = new Set<string>();
   for (const rawId of normalizeDatasetIdList(value)) {
     if (isWorkflowModelExpression(rawId)) continue;
@@ -96,7 +99,8 @@ const extractDatasetIdValues = (value: unknown): string[] => {
 const hasPotentialDatasetConfigValue = (config: Record<string, unknown>): boolean =>
   Object.entries(config).some(
     ([key, value]) =>
-      key !== NodeInputKeyEnum.systemInputConfig && extractDatasetIdValues(value).length > 0
+      key !== NodeInputKeyEnum.systemInputConfig &&
+      extractDatasetIdValues(value, { allowSingleString: false }).length > 0
   );
 
 export type ToolDetailErrorPolicy = 'ignore' | 'throw';

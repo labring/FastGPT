@@ -103,12 +103,13 @@ export async function authOutLinkChatStart({
     : { uid: outLinkUid };
 
   // 需登录链接下 appAccess.tmbId 是校验过的访客，运行身份（runningUserInfo）与存档
-  // 归属都取访客；免登录链接 appAccess 为 undefined，回退发布者。
+  // 归属都取访客；免登录链接 appAccess 为 undefined，回退发布者但显式标记未校验成员身份。
   return {
     publishSource: { type: ChatSourceEnum.share, id: String(outLinkConfig._id) },
     sourceName: outLinkConfig.name,
     teamId: outLinkConfig.teamId,
     tmbId: appAccess?.tmbId ?? outLinkConfig.tmbId,
+    hasVerifiedMember: Boolean(appAccess?.tmbId),
     authType: AuthUserTypeEnum.token,
     showCite: outLinkConfig.showCite,
     showRunningStatus: outLinkConfig.showRunningStatus,

@@ -397,7 +397,6 @@ export const getNodeInputTypeFromSchemaInputType = ({
 
   // Array
   if (schemaType !== 'array') return WorkflowIOValueTypeEnum.any;
-  if (isDatasetIdsSchema(schema)) return WorkflowIOValueTypeEnum.selectDataset;
   const resolvedArrayItems = arrayItems ?? (isJsonSchemaValue(schema) ? schema.items : undefined);
   if (!resolvedArrayItems) return WorkflowIOValueTypeEnum.arrayAny;
 
@@ -477,7 +476,10 @@ const isDatasetIdsSchema = (schema: unknown): boolean => {
   return nonNullBranches.length > 0 && nonNullBranches.every(isDatasetIdsSchema);
 };
 
-const getNodeInputRenderTypeFromSchemaInputType = (schema: JsonSchemaPropertiesItemType) => {
+const getNodeInputRenderTypeFromSchemaInputType = (
+  schema: JsonSchemaPropertiesItemType,
+  schemaType?: 'mcp' | 'http' | 'systemTool'
+) => {
   const type = getJsonSchemaType(schema);
   if (isModelIdSchema(schema)) {
     return {
@@ -485,7 +487,7 @@ const getNodeInputRenderTypeFromSchemaInputType = (schema: JsonSchemaPropertiesI
       selectedType: FlowNodeInputTypeEnum.selectLLMModel
     };
   }
-  if (isDatasetIdsSchema(schema)) {
+  if (schemaType === 'systemTool' && isDatasetIdsSchema(schema)) {
     return {
       renderTypeList: [FlowNodeInputTypeEnum.selectDataset, FlowNodeInputTypeEnum.reference],
       selectedType: FlowNodeInputTypeEnum.selectDataset
@@ -595,12 +597,14 @@ export const jsonSchema2NodeInput = ({
   return Object.entries(jsonSchema?.properties || {}).map(([key, value]) => {
     const canProjectToNodeInput = canProjectJsonSchemaToNodeInput(value);
     const isModelId = isModelIdSchema(value);
-    const isDatasetIds = isDatasetIdsSchema(value);
-    const valueType = getNodeInputTypeFromSchemaInputType({
-      type: getJsonSchemaType(value),
-      arrayItems: value.items,
-      schema: value
-    });
+    const isDatasetIds = schemaType === 'systemTool' && isDatasetIdsSchema(value);
+    const valueType = isDatasetIds
+      ? WorkflowIOValueTypeEnum.selectDataset
+      : getNodeInputTypeFromSchemaInputType({
+          type: getJsonSchemaType(value),
+          arrayItems: value.items,
+          schema: value
+        });
     const rawNodeMetadata =
       schemaType === 'systemTool' ? value[JsonSchemaNodeInputMetadataKey] : undefined;
     const {
@@ -620,7 +624,7 @@ export const jsonSchema2NodeInput = ({
 
     return {
       ...(canProjectToNodeInput
-        ? getNodeInputRenderTypeFromSchemaInputType(value)
+        ? getNodeInputRenderTypeFromSchemaInputType(value, schemaType)
         : {
             renderTypeList: [FlowNodeInputTypeEnum.agentGenerated],
             selectedType: FlowNodeInputTypeEnum.agentGenerated
