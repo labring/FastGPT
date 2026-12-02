@@ -986,6 +986,8 @@ const exportedMaxParamsRule = {
         const overloadedFnNames = new Set();
         /** @type {Map<string, any[]>} */
         const topLevelFnsByName = new Map();
+        /** @type {Map<string, string>} */
+        const topLevelAliasesByName = new Map();
 
         const registerTopLevelFn = (name, fnNode) => {
           if (!name) return;
@@ -994,7 +996,37 @@ const exportedMaxParamsRule = {
           topLevelFnsByName.set(name, list);
         };
 
-        // 1. 收集模块顶层函数声明、重载签名与函数变量，供重载去重及 `export { fn }` / `export default fn` 解析。
+        const registerVariableDeclarators = (varDeclStmt) => {
+          for (const decl of varDeclStmt.declarations) {
+            if (decl.id?.type !== 'Identifier') continue;
+            const fnInit = extractFunctionInitializer(decl.init);
+            if (fnInit) {
+              registerTopLevelFn(decl.id.name, fnInit);
+              continue;
+            }
+            const unwrappedInit = unwrapTsExpression(decl.init);
+            if (unwrappedInit?.type === 'Identifier' && unwrappedInit.name !== decl.id.name) {
+              topLevelAliasesByName.set(decl.id.name, unwrappedInit.name);
+            }
+          }
+        };
+
+        const resolveLocalFnBinding = (localName) => {
+          /** @type {Set<string>} */
+          const visited = new Set();
+          let current = localName;
+          while (current && !visited.has(current)) {
+            visited.add(current);
+            const candidates = topLevelFnsByName.get(current);
+            if (candidates && candidates.length > 0) {
+              return { targetName: current, candidates };
+            }
+            current = topLevelAliasesByName.get(current);
+          }
+          return null;
+        };
+
+        // 1. 收集模块顶层函数声明、重载签名、函数变量及变量别名，供重载去重与间接/别名导出解析。
         for (const stmt of programNode.body) {
           if (stmt.type === 'TSDeclareFunction' && stmt.id?.name) {
             overloadedFnNames.add(stmt.id.name);
@@ -1002,11 +1034,7 @@ const exportedMaxParamsRule = {
           } else if (stmt.type === 'FunctionDeclaration' && stmt.id?.name) {
             registerTopLevelFn(stmt.id.name, stmt);
           } else if (stmt.type === 'VariableDeclaration') {
-            for (const decl of stmt.declarations) {
-              if (decl.id?.type !== 'Identifier') continue;
-              const fnInit = extractFunctionInitializer(decl.init);
-              if (fnInit) registerTopLevelFn(decl.id.name, fnInit);
-            }
+            registerVariableDeclarators(stmt);
           } else if (stmt.type === 'ExportNamedDeclaration' && stmt.declaration) {
             const decl = stmt.declaration;
             if (decl.type === 'TSDeclareFunction' && decl.id?.name) {
@@ -1015,11 +1043,7 @@ const exportedMaxParamsRule = {
             } else if (decl.type === 'FunctionDeclaration' && decl.id?.name) {
               registerTopLevelFn(decl.id.name, decl);
             } else if (decl.type === 'VariableDeclaration') {
-              for (const varDecl of decl.declarations) {
-                if (varDecl.id?.type !== 'Identifier') continue;
-                const fnInit = extractFunctionInitializer(varDecl.init);
-                if (fnInit) registerTopLevelFn(varDecl.id.name, fnInit);
-              }
+              registerVariableDeclarators(decl);
             }
           } else if (stmt.type === 'ExportDefaultDeclaration' && stmt.declaration) {
             const decl = stmt.declaration;
@@ -1078,13 +1102,21 @@ const exportedMaxParamsRule = {
           return counted.length;
         };
 
-        const checkIndirectExportedName = (localName, exportNode) => {
-          const candidates = topLevelFnsByName.get(localName);
-          if (!candidates || candidates.length === 0) return;
+        /**
+         * 校验间接导出（`export { fn }` / `export default fn`）与变量别名导出（`export const alias = fn`）。
+         * 同步在导出位置与原函数签名处报错，确保仅新增导出/别名行将存量内部多参函数对外暴露时命中 `lint:diff`。
+         *
+         * @param {string} localName
+         * @param {any} exportLoc
+         * @param {any} [separateExportTokenLoc]
+         */
+        const checkIndirectExportedName = (localName, exportLoc, separateExportTokenLoc) => {
+          const resolved = resolveLocalFnBinding(localName);
+          if (!resolved) return;
 
-          const hasOverloads = overloadedFnNames.has(localName);
+          const hasOverloads = overloadedFnNames.has(resolved.targetName);
           let maxViolationCount = 0;
-          for (const candidate of candidates) {
+          for (const candidate of resolved.candidates) {
             if (hasOverloads && candidate.type === 'FunctionDeclaration') continue;
             const count = checkFnNode(candidate);
             if (count > maxViolationCount) {
@@ -1092,17 +1124,24 @@ const exportedMaxParamsRule = {
             }
           }
 
-          // 间接导出（export { fn } / export default fn）同步报告在导出语句节点上，
-          // 确保仅新增导出行将存量内部多参函数对外暴露时同样命中 lint:diff。
           if (maxViolationCount > 0) {
             context.report({
-              node: exportNode,
+              loc: exportLoc,
               message: formatMessage(maxViolationCount)
             });
+            if (
+              separateExportTokenLoc &&
+              separateExportTokenLoc.start.line < exportLoc.start.line
+            ) {
+              context.report({
+                loc: separateExportTokenLoc,
+                message: formatMessage(maxViolationCount)
+              });
+            }
           }
         };
 
-        // 2. 遍历模块导出语句并校验直接导出与间接导出函数。
+        // 2. 遍历模块导出语句并校验直接导出、别名导出与间接导出函数。
         for (const stmt of programNode.body) {
           if (stmt.type === 'ExportNamedDeclaration') {
             if (stmt.exportKind === 'type') continue;
@@ -1131,6 +1170,18 @@ const exportedMaxParamsRule = {
                         ? { headerLoc: varDecl.id.loc, separateExportTokenLoc: exportTokenLoc }
                         : { headerLoc: exportTokenLoc }
                     );
+                    continue;
+                  }
+                  const aliasInit = unwrapTsExpression(varDecl.init);
+                  if (aliasInit?.type === 'Identifier') {
+                    const aliasLoc = isMultiDeclarator
+                      ? varDecl.loc
+                      : mergeSourceLocs(exportTokenLoc, varDecl.loc);
+                    checkIndirectExportedName(
+                      aliasInit.name,
+                      aliasLoc,
+                      isMultiDeclarator ? exportTokenLoc : undefined
+                    );
                   }
                 }
               }
@@ -1138,7 +1189,7 @@ const exportedMaxParamsRule = {
               for (const spec of stmt.specifiers) {
                 if (spec.type !== 'ExportSpecifier' || spec.exportKind === 'type') continue;
                 if (spec.local?.type === 'Identifier') {
-                  checkIndirectExportedName(spec.local.name, spec);
+                  checkIndirectExportedName(spec.local.name, spec.loc);
                 }
               }
             }
@@ -1161,7 +1212,10 @@ const exportedMaxParamsRule = {
               } else {
                 const unwrapped = unwrapTsExpression(decl);
                 if (unwrapped?.type === 'Identifier') {
-                  checkIndirectExportedName(unwrapped.name, unwrapped);
+                  checkIndirectExportedName(
+                    unwrapped.name,
+                    mergeSourceLocs(exportTokenLoc, unwrapped.loc)
+                  );
                 }
               }
             }

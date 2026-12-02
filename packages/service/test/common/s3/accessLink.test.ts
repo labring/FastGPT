@@ -1277,10 +1277,10 @@ describe('s3 access link', () => {
       const dayTtlMs = 24 * hourMs;
       const dbNowBeforePreview = await getDbNow();
       const skewedPreviewKey = `dataset/team-1/skew-preview-24h-fast-${Date.now()}.png`;
-      const [skewedPreviewText] = await replaceS3KeysToPreviewUrls(
-        [`![img](${skewedPreviewKey})`],
-        { ttlMs: dayTtlMs }
-      );
+      const [skewedPreviewText] = await replaceS3KeysToPreviewUrls({
+        documentQuoteTexts: [`![img](${skewedPreviewKey})`],
+        expiry: { ttlMs: dayTtlMs }
+      });
       const dbNowAfterPreview = await getDbNow();
       const skewedPreviewUrl = skewedPreviewText!.match(/!\[\w+\]\(([^)]+)\)/)?.[1];
       expect(skewedPreviewUrl).toBeTruthy();

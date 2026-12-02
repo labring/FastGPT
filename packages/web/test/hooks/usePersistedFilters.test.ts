@@ -13,7 +13,9 @@ describe('usePersistedFilters helpers', () => {
   it('treats blank keys as unready and falls back on invalid storage', () => {
     expect(isFilterStorageKeyReady('')).toBe(false);
     expect(isFilterStorageKeyReady('fastgpt:filters:team')).toBe(true);
-    expect(resolvePersistedFilterValue({ schema: numberSchema, defaultValue: 3 })).toBe(3);
+    expect(
+      resolvePersistedFilterValue({ raw: undefined, schema: numberSchema, defaultValue: 3 })
+    ).toBe(3);
     expect(resolvePersistedFilterValue({ raw: 'bad', schema: numberSchema, defaultValue: 3 })).toBe(
       3
     );

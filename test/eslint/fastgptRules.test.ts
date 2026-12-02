@@ -485,6 +485,18 @@ describe('FastGPT root ESLint governance rules', () => {
         ruleId: 'fastgpt/exported-max-params'
       },
       {
+        name: 'variable alias export referencing top-level 3-param arrow',
+        filePath: 'packages/service/core/demo/paramsAliasExport.ts',
+        code: 'const format = (a: string, b: number, c: boolean) => [a, b, c];\nexport const normalize = format;\n',
+        ruleId: 'fastgpt/exported-max-params'
+      },
+      {
+        name: 'chained variable alias export referencing top-level 3-param function',
+        filePath: 'packages/service/core/demo/paramsChainedAliasExport.ts',
+        code: 'function format(a: string, b: number, c: boolean) { return [a, b, c]; }\nconst alias = format;\nexport const normalize = alias;\n',
+        ruleId: 'fastgpt/exported-max-params'
+      },
+      {
         name: 'exported function with this pseudo-param plus 3 real params',
         filePath: 'packages/service/core/demo/paramsThis.ts',
         code: 'export function run(this: { id: string }, a: string, b: number, c: boolean) { return [this.id, a, b, c]; }\n',

@@ -305,7 +305,9 @@ describe('getMaxHistoryLimitFromNodes', () => {
 
 describe('valueTypeFormat', () => {
   it('should return undefined/null as is', () => {
-    expect(valueTypeFormat({ valueType: WorkflowIOValueTypeEnum.string })).toBe(undefined);
+    expect(valueTypeFormat({ value: undefined, valueType: WorkflowIOValueTypeEnum.string })).toBe(
+      undefined
+    );
     expect(valueTypeFormat({ value: null, valueType: WorkflowIOValueTypeEnum.string })).toBe(null);
   });
 

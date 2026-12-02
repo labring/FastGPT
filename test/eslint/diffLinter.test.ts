@@ -608,4 +608,50 @@ describe('scripts/eslint/diff', () => {
       })
     ]);
   });
+
+  it('catches adding variable alias export (export const normalize = format) in diff while ignoring body-only edits', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/exportedMaxParamsAlias.ts';
+
+    const baseLines = [
+      'const format = (a: string, b: number, c: boolean) => {',
+      '  const sep = "-";',
+      '  return `${a}${sep}${b}${sep}${String(c)}`;',
+      '};',
+      'export const useFormat = () => format("x", 1, true);',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init internal multi-param arrow'], repoDir);
+
+    // 1. 仅新增别名导出行 `export const normalize = format;`，必须命中 lint:diff
+    const withAliasLines = [...baseLines.slice(0, -1), 'export const normalize = format;', ''];
+    writeRepoFile(repoDir, relPath, withAliasLines.join('\n'));
+
+    const addAliasResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(addAliasResult.errorCount).toBe(1);
+    expect(addAliasResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 6
+      })
+    ]);
+
+    // 2. 将别名导出纳入基线后，仅修改原函数体内部行，不应误报
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'add alias export'], repoDir);
+    const bodyEditedLines = [...withAliasLines];
+    bodyEditedLines[1] = '  const sep = ":";';
+    writeRepoFile(repoDir, relPath, bodyEditedLines.join('\n'));
+
+    const bodyEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(bodyEditResult.errorCount).toBe(0);
+  });
 });
