@@ -405,8 +405,109 @@ const noNativeTitleTooltipRule = {
   })
 };
 
+const REQUIRE_DISABLE_REASON_RULE_ID = 'fastgpt/require-eslint-disable-reason';
+const MIN_DISABLE_REASON_LENGTH = 3;
+const VALID_ESLINT_RULE_ID_RE = /^(?:@?[a-z0-9_.-]+\/)*[a-z0-9_.-]+$/i;
+
+/**
+ * 解析 ESLint 行内禁用指令注释；非指令注释或无效单行 `// eslint-disable` 返回 `null`。
+ *
+ * @param {{ type: string; value: string }} comment
+ * @returns {{ directive: string; rules: string[]; description: string } | null}
+ */
+const parseEslintDisableDirective = (comment) => {
+  const match = /^\s*(eslint-disable(?:-next-line|-line)?)(?:\s+([\s\S]*))?$/.exec(comment.value);
+  if (!match) return null;
+
+  const directive = match[1];
+  // ESLint 仅识别块注释形式的 `/* eslint-disable */`，单行 `// eslint-disable` 并非有效指令。
+  if (comment.type === 'Line' && directive === 'eslint-disable') return null;
+
+  const rest = (match[2] ?? '').trim();
+  const sepMatch = /(?:^|\s)--(?:\s|$)/.exec(rest);
+  const rulesRaw = (sepMatch ? rest.slice(0, sepMatch.index) : rest).trim();
+  const description = (sepMatch ? rest.slice(sepMatch.index + sepMatch[0].length) : '').trim();
+  const rules = rulesRaw
+    ? rulesRaw
+        .split(/[\s,]+/)
+        .map((item) => item.trim())
+        .filter((item) => VALID_ESLINT_RULE_ID_RE.test(item))
+    : [];
+
+  return { directive, rules, description };
+};
+
+/** @type {import('eslint').Rule.RuleModule} */
+const requireEslintDisableReasonRule = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Require explicit rule names and a `-- reason` justification on all eslint-disable directives'
+    },
+    schema: []
+  },
+  create: (context) => ({
+    Program() {
+      const comments = context.sourceCode.getAllComments();
+      for (const comment of comments) {
+        const parsed = parseEslintDisableDirective(comment);
+        if (!parsed || !comment.loc) continue;
+
+        if (parsed.rules.length === 0) {
+          context.report({
+            loc: comment.loc,
+            message:
+              '禁止无规则名的通配 eslint-disable，必须指定具体规则名并附带 "-- 原因说明"（至少 3 个字符）。'
+          });
+        } else if (parsed.rules.includes(REQUIRE_DISABLE_REASON_RULE_ID)) {
+          context.report({
+            loc: comment.loc,
+            message: `禁止通过行内注释禁用 ${REQUIRE_DISABLE_REASON_RULE_ID} 规则本身。`
+          });
+        } else if (parsed.description.length < MIN_DISABLE_REASON_LENGTH) {
+          context.report({
+            loc: comment.loc,
+            message:
+              'eslint-disable 必须在规则名后使用 "-- 原因说明"（至少 3 个字符）说明豁免理由。'
+          });
+        }
+      }
+    }
+  })
+};
+
+/**
+ * 防止 `/* eslint-disable *\/`、`// eslint-disable-line` 或自禁用注释在 ESLint 内部吞掉
+ * `fastgpt/require-eslint-disable-reason` 自身诊断：在 postprocess 阶段无状态移除该规则上的行内抑制标记。
+ *
+ * @type {import('eslint').Linter.Processor}
+ */
+const disableReasonGuardProcessor = {
+  meta: {
+    name: 'fastgpt/disable-reason-guard'
+  },
+  supportsAutofix: true,
+  preprocess: (text) => [text],
+  postprocess: (messageLists) =>
+    (messageLists[0] ?? []).map((message) => {
+      if (
+        message.ruleId === REQUIRE_DISABLE_REASON_RULE_ID &&
+        Array.isArray(message.suppressions) &&
+        message.suppressions.length > 0
+      ) {
+        const { suppressions: _suppressions, ...unsuppressed } = message;
+        return unsuppressed;
+      }
+      return message;
+    })
+};
+
 /** @type {import('eslint').ESLint.Plugin} */
 export const fastgptEslintPlugin = {
+  processors: {
+    'disable-reason-guard': disableReasonGuardProcessor
+  },
   rules: {
     'no-private-dal-repo-imports': noPrivateDalRepoImportsRule,
     'no-parallel-tx-session': createNoParallelTxSessionRule(ts),
@@ -416,6 +517,7 @@ export const fastgptEslintPlugin = {
     'no-dynamic-import-as-string': noDynamicImportAsStringRule,
     'prefer-type-over-interface': preferTypeOverInterfaceRule,
     'no-dynamic-i18n-key': noDynamicI18nKeyRule,
-    'no-native-title-tooltip': noNativeTitleTooltipRule
+    'no-native-title-tooltip': noNativeTitleTooltipRule,
+    'require-eslint-disable-reason': requireEslintDisableReasonRule
   }
 };

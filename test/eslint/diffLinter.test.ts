@@ -452,4 +452,62 @@ describe('scripts/eslint/diff', () => {
       })
     ]);
   });
+
+  it('catches newly added blanket eslint-disable and @ts-ignore in diff while ignoring untouched legacy ones', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/directives.ts';
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        '// @ts-ignore',
+        'export const legacyIgnored = 1;',
+        '// eslint-disable-next-line no-var',
+        'export const legacyDisable = () => {',
+        '  var a = 1;',
+        '  return a;',
+        '};',
+        'export const ok = 2;',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init legacy suppressions'], repoDir);
+
+    // 增量仅新增一行 /* eslint-disable */ 与一行 // @ts-ignore，旧行保持不动
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        '// @ts-ignore',
+        'export const legacyIgnored = 1;',
+        '// eslint-disable-next-line no-var',
+        'export const legacyDisable = () => {',
+        '  var a = 1;',
+        '  return a;',
+        '};',
+        '// @ts-ignore',
+        '/* eslint-disable */',
+        'export const ok = 2;',
+        ''
+      ].join('\n')
+    );
+
+    const result = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(result.errorCount).toBe(2);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: '@typescript-eslint/ban-ts-comment',
+        line: 8
+      }),
+      expect.objectContaining({
+        ruleId: 'fastgpt/require-eslint-disable-reason',
+        line: 9
+      })
+    ]);
+  });
 });

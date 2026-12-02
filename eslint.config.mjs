@@ -180,6 +180,7 @@ export default defineConfig([
     plugins: {
       fastgpt: fastgptEslintPlugin
     },
+    processor: 'fastgpt/disable-reason-guard',
     rules: {
       'no-var': 'error',
       'prefer-const': 'error',
@@ -207,7 +208,7 @@ export default defineConfig([
         'error',
         {
           'ts-expect-error': 'allow-with-description',
-          'ts-ignore': false,
+          'ts-ignore': true,
           'ts-nocheck': true,
           'ts-check': false,
           minimumDescriptionLength: 3
@@ -226,6 +227,7 @@ export default defineConfig([
       'fastgpt/prefer-type-over-interface': 'error',
       'fastgpt/no-dynamic-i18n-key': 'error',
       'fastgpt/no-native-title-tooltip': 'error',
+      'fastgpt/require-eslint-disable-reason': 'error',
 
       '@next/next/no-html-link-for-pages': 'off',
       'react-hooks/rules-of-hooks': 'off'

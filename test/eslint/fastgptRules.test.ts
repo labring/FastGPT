@@ -278,6 +278,66 @@ describe('FastGPT root ESLint governance rules', () => {
         filePath: 'packages/web/components/demo/Btn.tsx',
         code: 'export const Btn = () => <button aria-not-a-prop="true">ok</button>;\n',
         ruleId: 'jsx-a11y/aria-props'
+      },
+      {
+        name: '@ts-ignore without description',
+        filePath: 'packages/service/core/demo/ignore.ts',
+        code: '// @ts-ignore\nexport const x: number = "1";\n',
+        ruleId: '@typescript-eslint/ban-ts-comment'
+      },
+      {
+        name: '@ts-ignore even with description is rejected',
+        filePath: 'packages/service/core/demo/ignoreDesc.ts',
+        code: '// @ts-ignore -- legacy bypass\nexport const x: number = "1";\n',
+        ruleId: '@typescript-eslint/ban-ts-comment'
+      },
+      {
+        name: '@ts-expect-error without description',
+        filePath: 'packages/service/core/demo/expectNoDesc.ts',
+        code: '// @ts-expect-error\nexport const x: number = "1";\n',
+        ruleId: '@typescript-eslint/ban-ts-comment'
+      },
+      {
+        name: 'blanket block /* eslint-disable */ cannot bypass guard',
+        filePath: 'packages/service/core/demo/blanketBlock.ts',
+        code: '/* eslint-disable */\nexport const run = () => { var x = 1; return x; };\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'blanket block /* eslint-disable -- reason */ without rule name',
+        filePath: 'packages/service/core/demo/blanketReason.ts',
+        code: '/* eslint-disable -- 试图全文件关闭 */\nexport const run = () => { var x = 1; return x; };\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'same-line blanket // eslint-disable-line cannot bypass guard',
+        filePath: 'packages/service/core/demo/blanketLine.ts',
+        code: 'export const run = () => { var x = 1; return x; }; // eslint-disable-line\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'next-line eslint-disable without -- reason',
+        filePath: 'packages/service/core/demo/noReason.ts',
+        code: '// eslint-disable-next-line no-var\nexport const run = () => { var x = 1; return x; };\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'next-line eslint-disable with too-short reason',
+        filePath: 'packages/service/core/demo/shortReason.ts',
+        code: '// eslint-disable-next-line no-var -- ok\nexport const run = () => { var x = 1; return x; };\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'self-disable of require-eslint-disable-reason is rejected',
+        filePath: 'packages/service/core/demo/selfDisable.ts',
+        code: '/* eslint-disable fastgpt/require-eslint-disable-reason -- bypass */\nexport const ok = 1;\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'JSX comment eslint-disable without -- reason',
+        filePath: 'packages/web/components/demo/JsxDisable.tsx',
+        code: 'export const Comp = () => (\n  <div>\n    {/* eslint-disable-next-line jsx-a11y/aria-props */}\n    <button aria-not-a-prop="true">ok</button>\n  </div>\n);\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
       }
     ];
 
@@ -318,12 +378,23 @@ describe('FastGPT root ESLint governance rules', () => {
   it('reports unused eslint-disable directives as errors', async () => {
     const messages = await lintSnippet({
       filePath: 'packages/global/core/demo/unusedDisable.ts',
-      code: '// eslint-disable-next-line no-var\nexport const ok = 1;\n'
+      code: '// eslint-disable-next-line no-var -- 历史遗留豁免\nexport const ok = 1;\n'
     });
     const unused = messages.filter(
       (message) => message.severity === 2 && message.message.includes('Unused eslint-disable')
     );
     expect(unused.length).toBe(1);
+  });
+
+  it('preserves autofix behavior while the disable-reason-guard processor is active', async () => {
+    const fixEslint = new ESLint({ cwd: REPO_ROOT, fix: true });
+    const [result] = await fixEslint.lintText(
+      'export const run = () => {\n  let x = 1;\n  return x;\n};\n',
+      {
+        filePath: path.join(REPO_ROOT, 'packages/global/core/demo/autofix.ts')
+      }
+    );
+    expect(result.output).toBe('export const run = () => {\n  const x = 1;\n  return x;\n};\n');
   });
 
   it('allows valid replacements and documented bootstrap exemptions without false positives', async () => {
@@ -382,6 +453,32 @@ describe('FastGPT root ESLint governance rules', () => {
         name: 'type alias declaration',
         filePath: 'packages/global/core/demo/type.ts',
         code: 'export type DemoItem = { id: string };\n'
+      },
+      {
+        name: '@ts-expect-error with description and @ts-check',
+        filePath: 'packages/service/core/demo/tsCommentOk.ts',
+        code: '// @ts-check\n// @ts-expect-error -- upstream type omits internal field\nexport const x: number = 1;\n'
+      },
+      {
+        name: 'eslint-disable-next-line with explicit rule and -- reason',
+        filePath: 'packages/service/core/demo/disableWithReason.ts',
+        code: 'export const run = () => {\n  // eslint-disable-next-line no-var -- 第三方协议演示需保留 var\n  var x = 1;\n  return x;\n};\n'
+      },
+      {
+        name: 'block eslint-disable with explicit rule and -- reason',
+        filePath: 'packages/service/core/demo/blockDisableWithReason.ts',
+        code: '/* eslint-disable no-var -- 第三方协议演示需保留 var */\nexport const run = () => {\n  var x = 1;\n  return x;\n};\n/* eslint-enable no-var */\n'
+      },
+      {
+        name: 'non-directive comment text in JSX, regex, template literal, and plain // eslint-disable',
+        filePath: 'packages/web/components/demo/SafeText.tsx',
+        code: [
+          '// eslint-disable',
+          'export const re = /https?:\\/\\/ eslint-disable-next-line no-var/;',
+          'export const tpl = (s: string) => `${s} // eslint-disable-next-line no-var`;',
+          "export const Comp = () => <div>{'// eslint-disable-next-line no-var'}</div>;",
+          ''
+        ].join('\n')
       },
       {
         name: 'iframe title attribute is not blocked',
