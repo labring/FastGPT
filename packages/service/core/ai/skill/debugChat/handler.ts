@@ -33,7 +33,7 @@ import { authSkill } from '../../../../support/permission/skill/auth';
 import { getRunningUserInfoByTmbId } from '../../../../support/user/team/utils';
 import { formatModelChars2Points } from '../../../../support/wallet/usage/utils';
 
-import type { AppFileSelectConfigType } from '@fastgpt/global/core/app/type/config.schema';
+import { skillDebugFileSelectConfig } from '@fastgpt/global/core/ai/skill/constants';
 import { getChatItems } from '../../../chat/controller';
 import {
   failChatRound,
@@ -55,16 +55,6 @@ import { getRunningSkillEditSandbox } from '../../sandbox/application/skillEdit/
 import { buildDebugRuntimeNodes } from './runtime';
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS);
-const skillDebugFileSelectConfig: AppFileSelectConfigType = {
-  maxFiles: 10,
-  canSelectFile: true,
-  canSelectImg: true,
-  customPdfParse: false,
-  canSelectVideo: true,
-  canSelectAudio: true,
-  canSelectCustomFileExtension: false,
-  customFileExtensionList: []
-};
 
 export type SkillDebugChatStreamContextFactoryParams = {
   teamId: string;

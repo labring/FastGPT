@@ -34,6 +34,7 @@ export type S3UploadPolicy = S3UploadConstraints & {
   allowedMimeTypes?: string[];
   fallbackExtension?: string;
   allowMissingExtension?: boolean;
+  allowAnyFileType?: boolean;
   textFallbackExtension?: string;
 };
 

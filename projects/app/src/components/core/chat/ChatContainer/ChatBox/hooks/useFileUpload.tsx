@@ -23,6 +23,7 @@ import {
   getUploadChatFilePresignedUrl,
   getUploadDraftChatFilePresignedUrl
 } from '@/web/common/file/api';
+import { isUnrestrictedChatFileUploadSourceType } from '@fastgpt/global/common/chat/source';
 import { getUploadFileType } from '@fastgpt/global/core/app/constants';
 import { S3FileUploader } from '@fastgpt/web/common/file/uploader';
 import { getUploadChatFileType } from '../utils/file';
@@ -128,7 +129,9 @@ export const useFileUpload = (props: UseFileUploadOptions) => {
     return {};
   }, [canUploadFile, t]);
 
+  const allowAnyFileType = isUnrestrictedChatFileUploadSourceType(sourceTarget.sourceType);
   const fileType = useMemo(() => {
+    if (allowAnyFileType) return '*';
     return getUploadFileType({
       canSelectFile: showSelectFile,
       canSelectImg: showSelectImg,
@@ -138,6 +141,7 @@ export const useFileUpload = (props: UseFileUploadOptions) => {
       customFileExtensionList: fileSelectConfig?.customFileExtensionList
     });
   }, [
+    allowAnyFileType,
     fileSelectConfig?.customFileExtensionList,
     showSelectAudio,
     showSelectCustomFileExtension,

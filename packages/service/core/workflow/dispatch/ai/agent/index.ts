@@ -209,7 +209,6 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
   const effectiveSelectedSkills = effectiveUseAgentSandbox ? selectedSkills : [];
   const effectiveSandboxEntrypoint =
     effectiveUseAgentSandbox && useAgentSandbox ? sandboxEntrypoint : undefined;
-  const skipSandboxInputFiles = runningAppInfo.sourceType === ChatSourceTypeEnum.skillEdit;
 
   // 初始化对话框输入的文件
   const fileUrlInput = inputs.find((item) => item.key === NodeInputKeyEnum.fileUrlList);
@@ -315,7 +314,7 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
         selectedSkills: effectiveSelectedSkills,
         editSkillId,
         prepareActions: agentSandboxPrepareActions,
-        currentFiles: skipSandboxInputFiles ? [] : userContext.currentFiles,
+        currentFiles: userContext.currentFiles,
         onUpgrade: runtimeOptions?.onUpgrade,
         onUpgradeComplete: runtimeOptions?.onUpgradeComplete
       });

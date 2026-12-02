@@ -23,6 +23,7 @@ export const S3UploadPolicyBaseSchema = z.object({
   allowedMimeTypes: z.array(z.string().min(1)).optional(),
   fallbackExtension: z.string().min(1).optional(),
   allowMissingExtension: z.boolean().optional(),
+  allowAnyFileType: z.boolean().optional(),
   textFallbackExtension: z.string().min(1).optional()
 });
 export type S3UploadPolicyBase = z.infer<typeof S3UploadPolicyBaseSchema>;

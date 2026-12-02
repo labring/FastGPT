@@ -750,6 +750,43 @@ describe('s3 access link', () => {
       tokenHash: expectedTokenHash
     });
     expect(usedSession?.usedAt).toBeInstanceOf(Date);
+
+    // allowAnyFileType 无后缀策略经过上传会话 DAL 写入/读出后仍保留，不被内容检测改名
+    const { createUploadPolicy, resolveUploadFile } =
+      await import('@fastgpt/service/common/s3/uploadPolicy/service');
+    const unrestrictedPolicy = createUploadPolicy({
+      hint: { filename: 'Dockerfile' },
+      uploadConstraints: { allowAnyFileType: true }
+    });
+    const unrestrictedUrl = await createS3UploadAccessUrl({
+      bucketName: 'fastgpt-private',
+      objectKey: 'chat/skillEdit/skill-1/Dockerfile',
+      expiredTime: getFutureDate(10),
+      maxSize: 1024,
+      uploadPolicy: unrestrictedPolicy,
+      fileHint: { filename: 'Dockerfile' }
+    });
+    const verifiedUnrestricted = await verifyS3UploadSessionToken(
+      extractLastPathSegment(unrestrictedUrl)
+    );
+    expect(verifiedUnrestricted.uploadPolicy).toEqual(unrestrictedPolicy);
+    expect(
+      resolveUploadFile({
+        hint: { filename: 'Dockerfile', contentType: 'text/plain' },
+        policy: verifiedUnrestricted.uploadPolicy,
+        evidence: {
+          detectedExtension: '.png',
+          detectedMime: 'image/png',
+          isTextLike: false,
+          source: 'magic'
+        }
+      })
+    ).toMatchObject({
+      filename: 'Dockerfile',
+      contentType: 'application/octet-stream',
+      extension: '',
+      correctedFilename: false
+    });
   });
 
   it('stores multipart state and prevents complete/abort races from overwriting terminal state', async () => {

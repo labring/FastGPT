@@ -280,7 +280,8 @@ export const getSafeSandboxInputFilename = ({
   usedNames,
   url,
   allocation,
-  batchUsedFilenames
+  batchUsedFilenames,
+  existingFilenames
 }: {
   filename: string;
   index: number;
@@ -288,6 +289,7 @@ export const getSafeSandboxInputFilename = ({
   url?: string;
   allocation?: SandboxInputFileNameAllocation;
   batchUsedFilenames?: Set<string>;
+  existingFilenames?: ReadonlySet<string>;
 }) => {
   const fallbackName = `file-${index}`;
   const normalized = filename.replace(/\\/g, '/').split('/').pop()?.trim() || fallbackName;
@@ -314,6 +316,7 @@ export const getSafeSandboxInputFilename = ({
   let candidate = count === 0 ? baseName : `${stem}-${count}${extension}`;
   while (
     batchUsedFilenames?.has(candidate) ||
+    existingFilenames?.has(candidate) ||
     (allocation &&
       allocation.urlByFilename.has(candidate) &&
       allocation.urlByFilename.get(candidate) !== normalizedUrl)
@@ -337,6 +340,7 @@ export const allocateSandboxInputFiles = <T extends { url?: string }>(params: {
   items: readonly T[];
   getFilename: (item: T) => string;
   allocation?: SandboxInputFileNameAllocation;
+  existingFilenames?: ReadonlySet<string>;
 }): Array<{ item: T; filename: string }> => {
   const usedNames = new Map<string, number>();
   const batchUsedFilenames = new Set<string>();
@@ -348,7 +352,8 @@ export const allocateSandboxInputFiles = <T extends { url?: string }>(params: {
       usedNames,
       url: item.url,
       allocation: params.allocation,
-      batchUsedFilenames
+      batchUsedFilenames,
+      existingFilenames: params.existingFilenames
     })
   }));
 };

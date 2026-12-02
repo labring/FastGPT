@@ -53,25 +53,54 @@ describe('useFileUpload', () => {
     onabort: (() => void) | null;
     abort: ReturnType<typeof vi.fn>;
   }> = [];
-  const Harness = ({ chatId, autoUpload = false }: { chatId: string; autoUpload?: boolean }) => {
+  const Harness = ({
+    chatId,
+    autoUpload = false,
+    sourceType = ChatSourceTypeEnum.app,
+    renderFileInput = false
+  }: {
+    chatId: string;
+    autoUpload?: boolean;
+    sourceType?: ChatSourceTypeEnum;
+    renderFileInput?: boolean;
+  }) => {
     form = useForm<ChatBoxInputFormType>({ defaultValues: { input: '', files: [] } });
     const fileCtrl = useFieldArray({ control: form.control, name: 'files' });
     const upload = useFileUpload({
       fileCtrl,
       getValues: form.getValues,
       chatId,
-      sourceTarget: { sourceType: ChatSourceTypeEnum.app, sourceId: 'app' },
+      sourceTarget: { sourceType, sourceId: 'app' },
       fileSelectConfig: { canSelectFile: true, canSelectImg: true }
     });
     result = upload;
-    const { uploadFiles } = upload;
+    const { uploadFiles, File: SelectFile } = upload;
     useEffect(() => {
       if (autoUpload) void uploadFiles();
     }, [autoUpload, uploadFiles, fileCtrl.fields]);
-    return null;
+    return renderFileInput ? React.createElement(SelectFile, { onSelect: () => {} }) : null;
   };
-  const render = async (chatId = 'A', autoUpload = false) => {
-    await act(async () => root.render(React.createElement(Harness, { chatId, autoUpload })));
+  const render = async ({
+    chatId = 'A',
+    autoUpload = false,
+    sourceType = ChatSourceTypeEnum.app,
+    renderFileInput = false
+  }: {
+    chatId?: string;
+    autoUpload?: boolean;
+    sourceType?: ChatSourceTypeEnum;
+    renderFileInput?: boolean;
+  } = {}) => {
+    await act(async () =>
+      root.render(
+        React.createElement(Harness, {
+          chatId,
+          autoUpload,
+          sourceType,
+          renderFileInput
+        })
+      )
+    );
     mounted = true;
   };
   beforeEach(() => {
@@ -130,9 +159,9 @@ describe('useFileUpload', () => {
         await act(async () => result.clearFiles());
       } else {
         if (change === 'member') mocks.member = 'member-b';
-        await render(change === 'chat round trip' ? 'B' : 'A');
+        await render({ chatId: change === 'chat round trip' ? 'B' : 'A' });
         expect(form.getValues('files')).toEqual([]);
-        if (change === 'chat round trip') await render('A');
+        if (change === 'chat round trip') await render({ chatId: 'A' });
       }
       expect(readers[0].abort).toHaveBeenCalledOnce();
       await act(async () => {
@@ -193,10 +222,10 @@ describe('useFileUpload', () => {
     );
     expect(form.getValues('files')).toHaveLength(3);
 
-    await render('B');
+    await render({ chatId: 'B' });
     expect(oldUpload.signal?.aborted).toBe(true);
     expect(form.getValues('files')).toEqual([completed]);
-    await render('A');
+    await render({ chatId: 'A' });
     await act(async () => {
       oldUpload.onProgress?.(100, 100);
       upload.resolve();
@@ -233,7 +262,7 @@ describe('useFileUpload', () => {
   it('does not reassign an old pending file when automatic upload runs during a conversation switch', async () => {
     const presign = Promise.withResolvers<{ key: string; previewUrl: string }>();
     mocks.presign.mockReturnValueOnce(presign.promise);
-    await render('A', true);
+    await render({ chatId: 'A', autoUpload: true });
     await act(async () =>
       result.onSelectFile({
         files: [new dom.window.File(['old'], 'old.pdf', { type: 'application/pdf' })]
@@ -242,7 +271,7 @@ describe('useFileUpload', () => {
     const oldController = mocks.presign.mock.calls[0][1].cancelToken as AbortController;
     expect(mocks.presign.mock.calls[0][0].chatId).toBe('A');
 
-    await render('B', true);
+    await render({ chatId: 'B', autoUpload: true });
     expect(oldController.signal.aborted).toBe(true);
     expect(form.getValues('files')).toEqual([]);
     expect(mocks.presign).toHaveBeenCalledOnce();
@@ -355,5 +384,22 @@ describe('useFileUpload', () => {
     expect(form.getValues('files')).toEqual([]);
     expect(mocks.presign).not.toHaveBeenCalled();
     expect(mocks.toast).toHaveBeenCalledTimes(3);
+  });
+
+  it('omits file input accept attribute for skillEdit while preserving allowlist accept for app', async () => {
+    await render({
+      sourceType: ChatSourceTypeEnum.app,
+      renderFileInput: true
+    });
+    const appInput = document.querySelector('input[type="file"]');
+    expect(appInput?.getAttribute('accept')).toContain('.pdf');
+    expect(appInput?.getAttribute('accept')).toContain('.png');
+
+    await render({
+      sourceType: ChatSourceTypeEnum.skillEdit,
+      renderFileInput: true
+    });
+    const skillInput = document.querySelector('input[type="file"]');
+    expect(skillInput?.getAttribute('accept')).toBeNull();
   });
 });
