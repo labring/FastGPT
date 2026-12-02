@@ -19,7 +19,7 @@ const state = vi.hoisted(() => ({
   provider: 'pg' as SqlFullTextProvider,
   rows: new Map<string, SqlFullTextRow>(),
   fill: vi.fn(),
-  missing: vi.fn(),
+  owners: vi.fn(),
   model: vi.fn(),
   points: vi.fn(),
   usage: vi.fn(),
@@ -30,7 +30,7 @@ vi.mock('@fastgpt/service/common/vectorDB/fullText/controller', () => ({
   getFullTextAdapter: () => ({
     provider: state.provider,
     fill: state.fill,
-    findMissingVectorIds: state.missing
+    findVectorOwners: state.owners
   })
 }));
 vi.mock('@fastgpt/service/core/ai/model/catalog/service', () => ({
@@ -90,9 +90,26 @@ beforeEach(() => {
         )
         .map((row) => row.vectorId)
     );
-  state.missing
-    .mockReset()
-    .mockImplementation(async (ids: string[]) => ids.filter((id) => !state.rows.has(id)));
+  state.owners.mockReset().mockImplementation(
+    async (ids: string[]) =>
+      new Map(
+        ids.flatMap((id) => {
+          const row = state.rows.get(id);
+          return row
+            ? [
+                [
+                  id,
+                  {
+                    teamId: row.teamId,
+                    datasetId: row.datasetId,
+                    collectionId: row.collectionId
+                  }
+                ] as const
+              ]
+            : [];
+        })
+      )
+  );
   state.model
     .mockReset()
     .mockReturnValue({ model: 'original-embedding', config: { maxToken: 8192 } });
@@ -207,27 +224,43 @@ describe('SQL full-text missing vector repair', () => {
     expect((await MongoDatasetData.findById(id).lean())?.indexes[0].dataId).toBe('100');
   });
 
-  it.each(['ownership', 'text'] as const)(
-    'rejects existing-row %s conflicts without generating replacements',
-    async (kind) => {
+  it.each(['teamId', 'datasetId', 'collectionId'] as const)(
+    'repairs foreign-owned collided rows (%s mismatch) as missing without touching the foreign row',
+    async (mismatchField) => {
       const { id } = await seed();
-      state.rows.set('1', {
+      const foreignRow = {
         ...state.rows.get('2')!,
         vectorId: '1',
-        text: '缺失的索引',
-        ...(kind === 'ownership' ? { teamId: 'other-team' } : { text: 'conflict' })
-      });
-      await expect(migrateSqlFullTextRecord(id)).rejects.toThrow('wrong ownership or conflicting');
-      expect(mockGetVectors).not.toHaveBeenCalled();
+        text: '异租户原内容',
+        [mismatchField]: `other-${mismatchField}`
+      };
+      state.rows.set('1', foreignRow);
+      expect(await migrateSqlFullTextRecord(id)).toBe(2);
+      const current = (await MongoDatasetData.findById(id).lean())!;
+      expect(current.indexes.map((index) => index.dataId)).toEqual(['100', '2']);
+      expect(state.rows.get('1')).toEqual(foreignRow);
+      expect(state.rows.get('100')?.text).toBe('缺失的索引');
+      expect(mockVectorDelete).not.toHaveBeenCalled();
     }
   );
+
+  it('rejects same-owner full-text content conflicts without generating replacements', async () => {
+    const { id } = await seed();
+    state.rows.set('1', {
+      ...state.rows.get('2')!,
+      vectorId: '1',
+      text: 'conflict'
+    });
+    await expect(migrateSqlFullTextRecord(id)).rejects.toThrow('conflicting full text');
+    expect(mockGetVectors).not.toHaveBeenCalled();
+  });
 
   it('keeps explicit validation read-only even for physically missing rows', async () => {
     const { id } = await seed();
     await expect(migrateSqlFullTextRecord(id, { validateOnly: true })).rejects.toThrow(
       'requires repair'
     );
-    expect(state.missing).not.toHaveBeenCalled();
+    expect(state.owners).not.toHaveBeenCalled();
     expect(mockVectorInsert).not.toHaveBeenCalled();
   });
 

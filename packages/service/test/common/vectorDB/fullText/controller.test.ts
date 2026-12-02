@@ -12,7 +12,7 @@ vi.mock('@fastgpt/service/common/vectorDB/pg/fullText', () => ({
   assertPgFullTextCapability: vi.fn(),
   getPgFullTextMetadata: vi.fn(),
   fillPgFullText: vi.fn(),
-  findMissingPgVectorIds: vi.fn(),
+  findPgVectorOwners: vi.fn(),
   searchPgFullText: vi.fn()
 }));
 vi.mock('@fastgpt/service/common/vectorDB/opengauss/fullText', () => ({
@@ -20,7 +20,7 @@ vi.mock('@fastgpt/service/common/vectorDB/opengauss/fullText', () => ({
   assertOpenGaussFullTextCapability: vi.fn(),
   getOpenGaussFullTextMetadata: vi.fn(),
   fillOpenGaussFullText: vi.fn(),
-  findMissingOpenGaussVectorIds: vi.fn(),
+  findOpenGaussVectorOwners: vi.fn(),
   searchOpenGaussFullText: vi.fn()
 }));
 vi.mock('@fastgpt/service/common/vectorDB/oceanbase/fullText', () => ({
@@ -40,7 +40,7 @@ vi.mock('@fastgpt/service/common/vectorDB/mongo/fullText', () => ({
     assertCapability: vi.fn(),
     getMetadata: vi.fn(),
     fill: vi.fn(),
-    findMissingVectorIds: vi.fn(),
+    findVectorOwners: vi.fn(),
     search: vi.fn()
   }
 }));

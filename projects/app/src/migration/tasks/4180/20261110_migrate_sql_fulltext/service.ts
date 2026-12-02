@@ -490,20 +490,32 @@ export const migrateSqlFullTextBatch = async ({
     }
   }
 
-  // 5. 整批一次区分物理缺失与归属/内容冲突；仅确认物理缺失的记录执行补建与只读重验。
+  // 5. 整批一次区分物理缺失/异归属碰撞与同归属内容冲突：
+  // 物理不存在或该向量 ID 归属于其他租户/知识库/集合时，对当前业务块等同于缺失，新建向量并 CAS 重绑（绝不改动他方向量行）；
+  // 同归属但全文内容冲突的已有行仍记入失败，避免在同集合内遗留孤儿向量。
   if (needsRepair.length) {
     const allInvalidIds = [...new Set(needsRepair.flatMap((entry) => entry.invalidActiveIds))];
-    const missingIds = new Set(
-      await withRecordDataErrorBoundary(() => adapter.findMissingVectorIds(allInvalidIds))
+    const existingOwners = await withRecordDataErrorBoundary(() =>
+      adapter.findVectorOwners(allInvalidIds)
     );
     for (const entry of needsRepair) {
-      if (entry.invalidActiveIds.some((vectorId) => !missingIds.has(vectorId))) {
+      const expectedTeamId = String(entry.snapshot.teamId);
+      const expectedDatasetId = String(entry.snapshot.datasetId);
+      const expectedCollectionId = String(entry.snapshot.collectionId);
+      const hasOwnedConflict = entry.invalidActiveIds.some((vectorId) => {
+        const owner = existingOwners.get(vectorId);
+        return (
+          owner !== undefined &&
+          owner.teamId === expectedTeamId &&
+          owner.datasetId === expectedDatasetId &&
+          owner.collectionId === expectedCollectionId
+        );
+      });
+      if (hasOwnedConflict) {
         if (
           pushError(
             entry.id,
-            new SqlFullTextMigrationRecordError(
-              'Active vector row has wrong ownership or conflicting full text'
-            )
+            new SqlFullTextMigrationRecordError('Active vector row has conflicting full text')
           )
         ) {
           return { errors, completedIds, activeCounts };

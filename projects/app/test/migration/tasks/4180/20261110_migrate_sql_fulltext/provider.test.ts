@@ -43,7 +43,7 @@ const driver = vi.hoisted(() => ({
   assertCapability: vi.fn(),
   getMetadata: vi.fn(),
   fill: vi.fn(),
-  findMissingVectorIds: vi.fn(),
+  findVectorOwners: vi.fn(),
   search: vi.fn()
 }));
 vi.mock('@fastgpt/service/common/vectorDB/constants', async (importOriginal) => ({
@@ -104,7 +104,7 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       driver.getMetadata.mockReset().mockResolvedValue(metadata);
       driver.assertCapability.mockReset().mockResolvedValue(undefined);
       driver.fill.mockReset().mockResolvedValue([]);
-      driver.findMissingVectorIds.mockReset().mockResolvedValue([]);
+      driver.findVectorOwners.mockReset().mockResolvedValue(new Map());
       driver.search.mockReset().mockResolvedValue([]);
     });
 
@@ -211,6 +211,18 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
 
       const state = createContext();
       driver.fill.mockResolvedValue(['1']);
+      driver.findVectorOwners.mockResolvedValue(
+        new Map([
+          [
+            '1',
+            {
+              teamId: String(teamId),
+              datasetId: String(datasetId),
+              collectionId: String(collectionId)
+            }
+          ]
+        ])
+      );
       await expect(migrateSqlFullTextMigration(state.context)).rejects.toThrow('unresolved');
       expect(driver.fill).toHaveBeenCalledOnce();
       expect(await MongoDatasetDataText.countDocuments()).toBe(1);
@@ -226,9 +238,7 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
             id: String(doc._id)
           },
           reason: {
-            message: expect.stringContaining(
-              'Active vector row has wrong ownership or conflicting full text'
-            )
+            message: expect.stringContaining('Active vector row has conflicting full text')
           }
         }
       ]);
@@ -351,7 +361,7 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
         indexes: [{ dataId: '1', text: '删除中', type: 'custom' }]
       });
       driver.fill.mockResolvedValueOnce(['1']);
-      driver.findMissingVectorIds.mockResolvedValueOnce(['1']);
+      driver.findVectorOwners.mockResolvedValueOnce(new Map());
       const state = createContext();
       await expect(migrateSqlFullTextMigration(state.context)).rejects.toThrow('unresolved');
       await MongoDatasetData.deleteOne({ _id: doc._id });
@@ -675,7 +685,7 @@ describe('SQL full-text batch edge cases', () => {
   beforeEach(() => {
     driver.provider = 'pg';
     driver.fill.mockReset().mockResolvedValue([]);
-    driver.findMissingVectorIds.mockReset().mockResolvedValue([]);
+    driver.findVectorOwners.mockReset().mockResolvedValue(new Map());
   });
 
   it('falls back per record when batch adapter.fill throws SqlFullTextDataError', async () => {

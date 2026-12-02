@@ -97,15 +97,20 @@ export const mongoFullTextAdapter: NativeFullTextAdapter<'mongo'> = {
     }
     return invalid;
   },
-  async findMissingVectorIds(ids) {
+  async findVectorOwners(ids) {
     ids.forEach(assertMongoFullTextVectorId);
+    if (!ids.length) return new Map();
     const existing = await MongoDatasetDataEmbedding.find({ _id: { $in: ids } })
       .collation({ locale: 'simple' })
-      .select('_id')
+      .select('_id teamId datasetId collectionId')
       .read('primary')
       .lean();
-    const found = new Set(existing.map(({ _id }) => _id));
-    return ids.filter((id) => !found.has(id));
+    return new Map(
+      existing.map(({ _id, teamId, datasetId, collectionId }) => [
+        _id,
+        { teamId, datasetId, collectionId }
+      ])
+    );
   },
   async search(input) {
     const prepared = await prepareSqlFullTextSearch(input);

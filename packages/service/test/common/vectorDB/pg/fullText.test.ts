@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import {
   assertPgFullTextCapability,
   fillPgFullText,
-  findMissingPgVectorIds,
+  findPgVectorOwners,
   getPgFullTextMetadata,
   preparePgFullText,
   searchPgFullText
@@ -290,20 +290,30 @@ describe('PG full-text contracts', () => {
     expect(PgClient.query).not.toHaveBeenCalled();
   });
 
-  it('distinguishes physically missing IDs in bounded batches without filtering out foreign-owned rows', async () => {
+  it('loads vector ownership in bounded batches by primary key and rejects malformed IDs', async () => {
     const ids = Array.from({ length: 51 }, (_, n) => String(n + 1));
     vi.mocked(PgClient.query)
-      .mockResolvedValueOnce({ rows: [{ id: '1' }] } as never)
-      .mockResolvedValueOnce({ rows: [{ id: '51' }] } as never);
-    expect(await findMissingPgVectorIds(ids)).toEqual(ids.slice(1, 50));
+      .mockResolvedValueOnce(
+        queryResult([{ id: '1', teamId: 't1', datasetId: 'd1', collectionId: 'c1' }])
+      )
+      .mockResolvedValueOnce(
+        queryResult([{ id: '51', teamId: 't2', datasetId: 'd2', collectionId: 'c2' }])
+      );
+    const owners = await findPgVectorOwners(ids);
+    expect(owners).toEqual(
+      new Map([
+        ['1', { teamId: 't1', datasetId: 'd1', collectionId: 'c1' }],
+        ['51', { teamId: 't2', datasetId: 'd2', collectionId: 'c2' }]
+      ])
+    );
     expect(PgClient.query).toHaveBeenCalledTimes(2);
     expect(vi.mocked(PgClient.query).mock.calls[0]).toEqual([
-      'SELECT id::text FROM modeldata WHERE id = ANY($1::bigint[])',
+      'SELECT id::text, team_id AS "teamId", dataset_id AS "datasetId", collection_id AS "collectionId" FROM modeldata WHERE id = ANY($1::bigint[])',
       [ids.slice(0, 50)]
     ]);
     vi.mocked(PgClient.query).mockClear();
-    expect(await findMissingPgVectorIds([])).toEqual([]);
-    await expect(findMissingPgVectorIds(['1', 'bad'])).rejects.toThrow('bigint');
+    expect(await findPgVectorOwners([])).toEqual(new Map());
+    await expect(findPgVectorOwners(['1', 'bad'])).rejects.toThrow('bigint');
     expect(PgClient.query).not.toHaveBeenCalled();
   });
 
