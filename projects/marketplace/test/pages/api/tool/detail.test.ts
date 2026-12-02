@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { apiResolver } from 'next/dist/server/api-utils/node/api-resolver';
+import z from 'zod';
 import {
   MarketplaceToolDetailSchema,
   type GetMarketplaceToolDetailQueryType
@@ -26,6 +27,7 @@ const s3Mocks = vi.hoisted(() => ({
               ...(fixtures.omitChildDescription
                 ? {}
                 : { description: { en: 'Child description', 'zh-CN': '子工具描述' } }),
+              toolDescription: `Child tool call description ${version}`,
               icon: `https://cdn.example.com/${pluginId}/${version}/child.svg`,
               inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
               outputSchema: { type: 'object', properties: { result: { type: 'string' } } }
@@ -42,6 +44,7 @@ const s3Mocks = vi.hoisted(() => ({
           tool: {
             name: { en: pluginId, 'zh-CN': pluginId },
             description: { en: `${pluginId} description`, 'zh-CN': `${pluginId} 简介` },
+            toolDescription: `${pluginId} call description ${version}`,
             icon: `https://cdn.example.com/${pluginId}/${version}/icon.svg`,
             ...(type === 'tool' ? { children } : {})
           },
@@ -111,19 +114,15 @@ const requestRoute = async (query: GetMarketplaceToolDetailQueryType, method = '
   }
 };
 
-const isDetailEnvelope = (value: unknown): value is { code: number; data: unknown } =>
-  typeof value === 'object' && value !== null && 'code' in value && 'data' in value;
+const DetailResponseEnvelopeSchema = z.object({
+  code: z.literal(200),
+  data: MarketplaceToolDetailSchema
+});
 
 const requestDetail = async (query: GetMarketplaceToolDetailQueryType) => {
   const response = await requestRoute(query);
   expect(response.status).toBe(200);
-  if (!isDetailEnvelope(response.body)) {
-    throw new Error('Unexpected detail response envelope');
-  }
-  return {
-    code: response.body.code,
-    data: MarketplaceToolDetailSchema.parse(response.body.data)
-  };
+  return DetailResponseEnvelopeSchema.parse(response.body);
 };
 
 describe('/api/tool/detail', () => {
@@ -164,8 +163,24 @@ describe('/api/tool/detail', () => {
         downloadCount: 7,
         downloadUrl: 'https://cdn.example.com/tool-a/1.10.0.pkg',
         tools: [
-          { toolId: 'tool-a', version: '1.10.0', isLatestVersion: true },
-          { toolId: 'tool-a/child', version: '1.10.0', isLatestVersion: true }
+          {
+            toolId: 'tool-a',
+            version: '1.10.0',
+            isLatestVersion: true,
+            toolDescription: 'tool-a call description 1.10.0',
+            children: [
+              {
+                id: 'child',
+                toolDescription: 'Child tool call description 1.10.0'
+              }
+            ]
+          },
+          {
+            toolId: 'tool-a/child',
+            version: '1.10.0',
+            isLatestVersion: true,
+            toolDescription: 'Child tool call description 1.10.0'
+          }
         ]
       }
     });
