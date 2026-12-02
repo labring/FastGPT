@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useUnmountedRef } from 'ahooks';
 import {
   Box,
   Button,
@@ -31,6 +32,7 @@ import {
   postReplaceModelReferences
 } from '@/web/core/ai/model/api';
 import { useModelQuery } from '@/web/core/ai/model/useModelQuery';
+import { getErrText } from '@fastgpt/global/common/error/utils';
 import { HUGGING_FACE_ICON } from '@fastgpt/global/common/system/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { ModelTypeEnum, modelTypeList } from '@fastgpt/global/core/ai/constants';
@@ -79,15 +81,11 @@ export const loadModelReferenceStatus = async () => {
   const upcomingIds = sources.models
     .filter(({ isActive, isUpcomingDeprecation }) => isActive !== false && isUpcomingDeprecation)
     .map(({ modelId }) => modelId);
-  const [invalidRes, upcomingRes] = await Promise.all([
+  const [invalidRes, disabledRes, upcomingRes] = await Promise.all([
     getInvalidModelImpactExists(),
+    disabledIds.length ? getModelImpactExists({ modelIds: disabledIds }) : { exists: false },
     upcomingIds.length ? getModelImpactExists({ modelIds: upcomingIds }) : { exists: false }
   ]);
-  // 停用模型是失效模型的子集：仅在存在失效引用时再确认其中是否包含已停用模型。
-  const disabledRes =
-    invalidRes.exists && disabledIds.length
-      ? await getModelImpactExists({ modelIds: disabledIds })
-      : { exists: false };
   const badges: ModelReferenceBadges = {
     invalid: invalidRes.exists,
     disabled: disabledRes.exists,
@@ -95,11 +93,17 @@ export const loadModelReferenceStatus = async () => {
   };
   return {
     sources,
+    disabledIds,
+    upcomingIds,
     badges,
     hasAnyBadge: badges.invalid || badges.disabled || badges.upcoming
   };
 };
 export type ModelReferenceStatus = Awaited<ReturnType<typeof loadModelReferenceStatus>>;
+type Submission =
+  | { status: 'submitting' }
+  | { status: 'refreshing'; completed: boolean; previousStatus: ModelReferenceStatus }
+  | { status: 'closing' };
 
 const invalidFields = [
   { key: 'llmModelId', type: ModelTypeEnum.llm },
@@ -131,7 +135,7 @@ const getTargetOptions = ({
 const getSelectedTargetIds = (rows: ReplacementRow[]) =>
   rows.flatMap(({ targetModelId }) => (targetModelId ? [targetModelId] : []));
 
-/** 按所有/已失效/已停用/即将下架四个 Tab 完成团队模型引用替换，提交结束时刷新模型页面。 */
+/** 替换团队模型引用。提交后刷新影响范围，按最新红点决定是否关闭弹窗。 */
 export default function ReplaceModelsModal({
   statusQuery,
   onClose,
@@ -152,47 +156,22 @@ export default function ReplaceModelsModal({
   ];
 
   // 弹窗和入口共享同一请求，包括加载、失败重试与目录结果。
-  const { data: status, loading: statusLoading } = statusQuery;
-  const sources = status?.sources;
-  const badges = status?.badges;
+  const { data: status, previousData, loading: statusLoading } = statusQuery;
+  const visibleStatus = status ?? previousData;
+  const sources = visibleStatus?.sources;
+  const badges = visibleStatus?.badges;
   const activeTab: ReplaceTab =
     selectedTab ?? (badges ? (badgeTabOrder.find((tab) => badges[tab]) ?? 'all') : 'all');
-
-  const invalidQuery = useModelQuery({
-    enabled: !!sources && (activeTab === 'invalid' || activeTab === 'disabled'),
-    queryKey: 'model-reference-invalid-summary',
-    observeCatalog: false,
-    read: getInvalidModelImpactSummary
-  });
-
-  const upcomingIds = useMemo(
-    () =>
-      sources?.models
-        .filter(
-          ({ isActive, isUpcomingDeprecation }) => isActive !== false && isUpcomingDeprecation
-        )
-        .map(({ modelId }) => modelId) ?? [],
-    [sources?.models]
-  );
-  const upcomingIdsKey = upcomingIds.join(',');
-  const readUpcomingSummary = useCallback(
-    () => getModelImpactSummary({ modelIds: upcomingIdsKey.split(',') }),
-    [upcomingIdsKey]
-  );
-  const upcomingQuery = useModelQuery({
-    enabled: activeTab === 'upcoming' && !!upcomingIdsKey,
-    queryKey: `model-reference-upcoming-summary:${upcomingIdsKey}`,
-    observeCatalog: false,
-    read: readUpcomingSummary
-  });
 
   const [allRows, setAllRows] = useState<ReplacementRow[]>(() => [{ id: getNanoid() }]);
   const [invalidTargets, setInvalidTargets] = useState<Partial<InvalidTargets>>({});
   const [disabledTargets, setDisabledTargets] = useState<Record<string, string | undefined>>({});
   const [upcomingTargets, setUpcomingTargets] = useState<Record<string, string | undefined>>({});
   const [disableSourceModels, setDisableSourceModels] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
+  const [submission, setSubmission] = useState<Submission>();
   const submitLock = useRef(false);
+  const isUnmounted = useUnmountedRef();
+  const submitting = submission !== undefined;
 
   const { openConfirm, ConfirmModal } = useConfirm({
     title: t('common:action_confirm'),
@@ -207,123 +186,150 @@ export default function ReplaceModelsModal({
     [sources?.models]
   );
 
-  const invalidImpactById = useMemo(
-    () => new Map(invalidQuery.data?.items.map((item) => [item.modelId, item])),
-    [invalidQuery.data?.items]
+  const selectedAllModelIds = allRows.flatMap(({ sourceModelId }) =>
+    sourceModelId ? [sourceModelId] : []
   );
-  const upcomingImpactById = useMemo(
-    () => new Map(upcomingQuery.data?.items.map((item) => [item.modelId, item])),
-    [upcomingQuery.data?.items]
+  const selectedAllSources = new Set(selectedAllModelIds);
+  const selectedAllTargets = getSelectedTargetIds(allRows);
+  const specificIds =
+    activeTab === 'all'
+      ? selectedAllModelIds
+      : activeTab === 'disabled'
+        ? status?.disabledIds
+        : activeTab === 'upcoming'
+          ? status?.upcomingIds
+          : undefined;
+  const specificIdsKey = specificIds?.join(',') ?? '';
+  const readSpecificSummary = useCallback(
+    () => getModelImpactSummary({ modelIds: specificIdsKey.split(',') }),
+    [specificIdsKey]
   );
+  const specificQuery = useModelQuery({
+    enabled: !!status && !!specificIdsKey,
+    queryKey: `model-reference-summary:${activeTab}:${specificIdsKey}`,
+    observeCatalog: false,
+    read: readSpecificSummary
+  });
+  const invalidQuery = useModelQuery({
+    enabled: !!status && activeTab === 'invalid',
+    queryKey: 'model-reference-invalid-summary',
+    observeCatalog: false,
+    read: getInvalidModelImpactSummary
+  });
+  const impactQuery = activeTab === 'invalid' ? invalidQuery : specificQuery;
+  const impactById = new Map(specificQuery.data?.items.map((item) => [item.modelId, item]));
+  const invalidNeedsEmbedding = (invalidQuery.data?.embeddingDatasetCount ?? 0) > 0;
 
-  const disabledRows = useMemo(
-    () =>
-      (sources?.models ?? [])
-        .filter(({ modelId, isActive }) => isActive === false && invalidImpactById.has(modelId))
-        .map(({ modelId }) => ({
-          id: modelId,
-          sourceModelId: modelId,
-          targetModelId: disabledTargets[modelId]
-        })),
-    [disabledTargets, invalidImpactById, sources?.models]
-  );
+  const fixedRows: ReplacementRow[] =
+    activeTab === 'disabled' || activeTab === 'upcoming'
+      ? (specificIds ?? []).flatMap((modelId) => {
+          if (!impactById.has(modelId)) return [];
+          const targetModelId =
+            activeTab === 'disabled' ? disabledTargets[modelId] : upcomingTargets[modelId];
+          const target = targetModelId ? modelsById.get(targetModelId) : undefined;
+          return [
+            {
+              id: modelId,
+              sourceModelId: modelId,
+              targetModelId:
+                target?.isActive !== false &&
+                (activeTab !== 'upcoming' || !target?.isUpcomingDeprecation)
+                  ? target?.modelId
+                  : undefined
+            }
+          ];
+        })
+      : [];
 
-  const upcomingRows = useMemo(
-    () =>
-      (sources?.models ?? [])
-        .filter(
-          ({ modelId, isActive, isUpcomingDeprecation }) =>
-            isActive !== false && isUpcomingDeprecation && upcomingImpactById.has(modelId)
-        )
-        .map(({ modelId }) => ({
-          id: modelId,
-          sourceModelId: modelId,
-          targetModelId: upcomingTargets[modelId]
-        })),
-    [sources?.models, upcomingImpactById, upcomingTargets]
-  );
-
-  const buildSpecificBody = (
-    rows: ReplacementRow[],
-    shouldDisableSources: boolean
-  ): ReplaceModelReferencesBody | undefined => {
+  const buildSpecificBody = ({
+    rows,
+    mode,
+    disableSources
+  }: {
+    rows: ReplacementRow[];
+    mode: Exclude<ReplaceModelReferencesBody['mode'], 'invalid'>;
+    disableSources: boolean;
+  }): ReplaceModelReferencesBody | undefined => {
     const replacements = rows.flatMap(({ sourceModelId, targetModelId }) =>
       sourceModelId && targetModelId ? [{ sourceModelId, targetModelId }] : []
     );
     return ReplaceModelReferencesBodySchema.safeParse({
-      mode: 'specific',
+      mode,
       replacements,
-      disableSourceModels: shouldDisableSources
+      disableSourceModels: disableSources
     }).data;
   };
 
   const body: ReplaceModelReferencesBody | undefined = (() => {
-    if (!sources) return undefined;
+    if (!status || impactQuery.loading || impactQuery.error) return undefined;
     if (activeTab === 'invalid') {
       if (!invalidQuery.data?.items.length) return undefined;
+      const { embeddingModelId, ...otherTargets } = invalidTargets;
+      if (invalidNeedsEmbedding && !embeddingModelId) return undefined;
       return ReplaceModelReferencesBodySchema.safeParse({
         mode: 'invalid',
-        replacements: invalidTargets
+        replacements: invalidNeedsEmbedding ? invalidTargets : otherTargets
       }).data;
     }
-    if (activeTab === 'all') return buildSpecificBody(allRows, disableSourceModels);
-    if (activeTab === 'disabled') return buildSpecificBody(disabledRows, false);
-    return buildSpecificBody(upcomingRows, disableSourceModels);
+    return buildSpecificBody({
+      rows: activeTab === 'all' ? allRows : fixedRows,
+      mode: activeTab === 'all' ? 'specific' : activeTab,
+      disableSources: activeTab !== 'disabled' && disableSourceModels
+    });
   })();
 
+  if (
+    submission?.status === 'refreshing' &&
+    !statusLoading &&
+    status !== submission.previousStatus &&
+    !impactQuery.loading
+  ) {
+    const canClose = submission.completed && status?.hasAnyBadge === false && !impactQuery.error;
+    setSubmission(canClose ? { status: 'closing' } : undefined);
+  }
+  useEffect(() => {
+    if (!submission) submitLock.current = false;
+    if (submission?.status === 'closing') onClose();
+  }, [submission, onClose]);
+
   const submit = async (payload: ReplaceModelReferencesBody) => {
-    if (submitLock.current) return;
+    if (!status || submitLock.current) return;
     submitLock.current = true;
-    setSubmitting(true);
+    setSelectedTab(activeTab);
+    setSubmission({ status: 'submitting' });
     let completed = false;
+    let description: unknown;
     try {
-      ({ completed } = await postReplaceModelReferences(payload));
-    } catch {
-      // HTTP 校验错误和批量执行失败使用相同的结束反馈。
-    } finally {
-      toast({
-        status: completed ? 'success' : 'error',
-        title: completed ? t('config_model:replace_success') : t('config_model:replace_failed')
-      });
-      onSubmitted();
+      const result = await postReplaceModelReferences(payload);
+      completed = result.completed;
+      description = result.error;
+    } catch (error) {
+      description = getErrText(error);
     }
+    if (isUnmounted.current) return;
+    toast({
+      status: completed ? 'success' : 'error',
+      title: completed ? t('config_model:replace_success') : t('config_model:replace_failed'),
+      description: typeof description === 'string' ? description : undefined
+    });
+    setSubmission({ status: 'refreshing', completed, previousStatus: status });
+    onSubmitted();
   };
 
-  const onReplace = () => {
-    if (!sources || !body) return;
+  const onReplace = async () => {
+    if (!status || !body) return;
     const includesEmbedding =
-      body.mode === 'invalid' ||
-      body.replacements.some(
-        ({ sourceModelId }) => modelsById.get(sourceModelId)?.type === ModelTypeEnum.embedding
-      );
+      body.mode === 'invalid'
+        ? invalidNeedsEmbedding
+        : body.replacements.some(
+            ({ sourceModelId }) => modelsById.get(sourceModelId)?.type === ModelTypeEnum.embedding
+          );
     if (includesEmbedding) {
       openConfirm({ onConfirm: () => submit(body) })();
     } else {
-      void submit(body);
+      await submit(body);
     }
   };
-
-  const selectedAllModelIds = useMemo(
-    () => allRows.flatMap(({ sourceModelId }) => (sourceModelId ? [sourceModelId] : [])),
-    [allRows]
-  );
-  const selectedAllModelIdsKey = selectedAllModelIds.join(',');
-  const selectedAllSources = new Set(selectedAllModelIds);
-  const selectedAllTargets = getSelectedTargetIds(allRows);
-  const readAllImpactSummary = useCallback(
-    () => getModelImpactSummary({ modelIds: selectedAllModelIdsKey.split(',') }),
-    [selectedAllModelIdsKey]
-  );
-  const allImpactQuery = useModelQuery({
-    enabled: !!sources && activeTab === 'all' && !!selectedAllModelIdsKey,
-    queryKey: `model-reference-all-summary:${selectedAllModelIdsKey}`,
-    observeCatalog: false,
-    read: readAllImpactSummary
-  });
-  const allImpactById = useMemo(
-    () => new Map(allImpactQuery.data?.items.map((item) => [item.modelId, item])),
-    [allImpactQuery.data?.items]
-  );
 
   const renderFixedRowsPanel = ({
     rows,
@@ -364,6 +370,10 @@ export default function ReplaceModelsModal({
       )
     );
     const selectedTargets = new Set(getSelectedTargetIds(rows));
+    const targetModels =
+      tag === 'upcoming'
+        ? sources.models.filter(({ isUpcomingDeprecation }) => !isUpcomingDeprecation)
+        : sources.models;
 
     return (
       <>
@@ -423,7 +433,7 @@ export default function ReplaceModelsModal({
                   requireTtsVoice={source.type === ModelTypeEnum.tts}
                   isDisabled={selectedTargets.has(sourceModelId)}
                   canBeUnset={Boolean(targetModelId)}
-                  list={getTargetOptions({ models: sources.models, source, selectedSources })}
+                  list={getTargetOptions({ models: targetModels, source, selectedSources })}
                   aria-label={targetPlaceholder}
                   placeholder={targetPlaceholder}
                   value={targetModelId}
@@ -487,11 +497,11 @@ export default function ReplaceModelsModal({
                       )
                     }
                   />
-                  {sourceModelId && allImpactQuery.loading && <Skeleton h={4} w="155px" mt={1} />}
-                  {sourceModelId && allImpactQuery.loaded && (
+                  {sourceModelId && specificQuery.loading && <Skeleton h={4} w="155px" mt={1} />}
+                  {sourceModelId && specificQuery.loaded && (
                     <ImpactCounts
-                      appCount={allImpactById.get(sourceModelId)?.appCount ?? 0}
-                      datasetCount={allImpactById.get(sourceModelId)?.datasetCount ?? 0}
+                      appCount={impactById.get(sourceModelId)?.appCount ?? 0}
+                      datasetCount={impactById.get(sourceModelId)?.datasetCount ?? 0}
                     />
                   )}
                 </Box>
@@ -548,8 +558,8 @@ export default function ReplaceModelsModal({
           })}
         </>
       )}
-      {!!allImpactQuery.error && (
-        <Button variant="link" size="sm" mt={2} onClick={allImpactQuery.refresh}>
+      {!!specificQuery.error && (
+        <Button variant="link" size="sm" mt={2} onClick={specificQuery.refresh}>
           {t('config_model:replace_impact_retry')}
         </Button>
       )}
@@ -571,7 +581,7 @@ export default function ReplaceModelsModal({
 
   const invalidPanel = sources && (
     <>
-      {invalidQuery.loading ? (
+      {statusLoading || invalidQuery.loading ? (
         <MyBox isLoading minH="160px" />
       ) : invalidQuery.error ? (
         <Button variant="link" onClick={invalidQuery.refresh}>
@@ -598,38 +608,40 @@ export default function ReplaceModelsModal({
             left={t('config_model:replace_model_type')}
             right={t('config_model:replace_target')}
           />
-          {invalidFields.map(({ key, type }) => (
-            <Grid
-              key={key}
-              templateColumns={gridColumns}
-              alignItems="center"
-              gap={6}
-              px={3}
-              py={3}
-              borderBottom="1px solid"
-              borderColor="myGray.200"
-            >
-              <Text fontWeight="medium">{t(getTypeLabel(type))}</Text>
-              <AIModelSelector
-                h="40px"
-                fontWeight="normal"
-                color={invalidTargets[key] ? 'myGray.900' : 'myGray.500'}
-                modelType={type}
-                requireTtsVoice={type === ModelTypeEnum.tts}
-                aria-label={`${t(getTypeLabel(type))} ${targetPlaceholder}`}
-                placeholder={targetPlaceholder}
-                value={invalidTargets[key]}
-                onChange={(id) => setInvalidTargets((current) => ({ ...current, [key]: id }))}
-              />
-            </Grid>
-          ))}
+          {invalidFields
+            .filter(({ key }) => key !== 'embeddingModelId' || invalidNeedsEmbedding)
+            .map(({ key, type }) => (
+              <Grid
+                key={key}
+                templateColumns={gridColumns}
+                alignItems="center"
+                gap={6}
+                px={3}
+                py={3}
+                borderBottom="1px solid"
+                borderColor="myGray.200"
+              >
+                <Text fontWeight="medium">{t(getTypeLabel(type))}</Text>
+                <AIModelSelector
+                  h="40px"
+                  fontWeight="normal"
+                  color={invalidTargets[key] ? 'myGray.900' : 'myGray.500'}
+                  modelType={type}
+                  requireTtsVoice={type === ModelTypeEnum.tts}
+                  aria-label={`${t(getTypeLabel(type))} ${targetPlaceholder}`}
+                  placeholder={targetPlaceholder}
+                  value={invalidTargets[key]}
+                  onChange={(id) => setInvalidTargets((current) => ({ ...current, [key]: id }))}
+                />
+              </Grid>
+            ))}
         </>
       )}
     </>
   );
 
   const showDisableCheckbox =
-    sources && (activeTab === 'all' || (activeTab === 'upcoming' && upcomingRows.length > 0));
+    sources && (activeTab === 'all' || (activeTab === 'upcoming' && fixedRows.length > 0));
 
   return (
     <>
@@ -694,7 +706,9 @@ export default function ReplaceModelsModal({
             isFitted
             isLazy
             index={replaceTabs.findIndex(({ value }) => value === activeTab)}
-            onChange={(index) => setSelectedTab(replaceTabs[index]?.value ?? 'all')}
+            onChange={(index) => {
+              if (!submitting) setSelectedTab(replaceTabs[index]?.value ?? 'all');
+            }}
           >
             <TabList borderBottomWidth="1px" borderColor="myGray.250" mb={2}>
               {replaceTabs.map(({ value, label }) => {
@@ -702,6 +716,7 @@ export default function ReplaceModelsModal({
                 return (
                   <Tab
                     key={value}
+                    aria-disabled={submitting}
                     fontSize="md"
                     fontWeight="medium"
                     color="myGray.500"
@@ -718,36 +733,38 @@ export default function ReplaceModelsModal({
               <TabPanel p={0}>{allPanel}</TabPanel>
               <TabPanel p={0}>{invalidPanel}</TabPanel>
               <TabPanel p={0}>
-                {renderFixedRowsPanel({
-                  rows: disabledRows,
-                  impactById: invalidImpactById,
-                  loading: invalidQuery.loading,
-                  error: invalidQuery.error,
-                  onRetry: invalidQuery.refresh,
-                  emptyText: t('config_model:replace_no_disabled_models'),
-                  tag: 'disabled',
-                  onTargetChange: (sourceModelId, targetModelId) =>
-                    setDisabledTargets((current) => ({
-                      ...current,
-                      [sourceModelId]: targetModelId
-                    }))
-                })}
+                {activeTab === 'disabled' &&
+                  renderFixedRowsPanel({
+                    rows: fixedRows,
+                    impactById,
+                    loading: statusLoading || specificQuery.loading,
+                    error: specificQuery.error,
+                    onRetry: specificQuery.refresh,
+                    emptyText: t('config_model:replace_no_disabled_models'),
+                    tag: 'disabled',
+                    onTargetChange: (sourceModelId, targetModelId) =>
+                      setDisabledTargets((current) => ({
+                        ...current,
+                        [sourceModelId]: targetModelId
+                      }))
+                  })}
               </TabPanel>
               <TabPanel p={0}>
-                {renderFixedRowsPanel({
-                  rows: upcomingRows,
-                  impactById: upcomingImpactById,
-                  loading: !!upcomingIdsKey && upcomingQuery.loading,
-                  error: upcomingQuery.error,
-                  onRetry: upcomingQuery.refresh,
-                  emptyText: t('config_model:replace_no_upcoming_models'),
-                  tag: 'upcoming',
-                  onTargetChange: (sourceModelId, targetModelId) =>
-                    setUpcomingTargets((current) => ({
-                      ...current,
-                      [sourceModelId]: targetModelId
-                    }))
-                })}
+                {activeTab === 'upcoming' &&
+                  renderFixedRowsPanel({
+                    rows: fixedRows,
+                    impactById,
+                    loading: statusLoading || specificQuery.loading,
+                    error: specificQuery.error,
+                    onRetry: specificQuery.refresh,
+                    emptyText: t('config_model:replace_no_upcoming_models'),
+                    tag: 'upcoming',
+                    onTargetChange: (sourceModelId, targetModelId) =>
+                      setUpcomingTargets((current) => ({
+                        ...current,
+                        [sourceModelId]: targetModelId
+                      }))
+                  })}
               </TabPanel>
             </TabPanels>
           </Tabs>

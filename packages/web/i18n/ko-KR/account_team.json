@@ -399,6 +399,8 @@
   "update_dataset_collaborator": "데이터셋 권한 변경",
   "save_app": "앱 저장",
   "publish_app": "앱 게시",
+  "replace_model_references": "일괄 모델 교체",
+  "audit_model_replacement_partial": "부분 완료",
   "update_publish_app": "앱 업데이트",
   "update_skill": "스킬 업데이트",
   "update_skill_collaborator": "스킬 협업자 업데이트",

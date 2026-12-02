@@ -367,6 +367,8 @@
   "replace_no_upcoming_models": "No references to models marked for deprecation",
   "replace_success": "Model replacement complete",
   "replace_failed": "Model replacement failed",
+  "replace_conditions_changed": "Replacement conditions changed. Review the refreshed impact before submitting again.",
+  "replace_target_upcoming": "Choose a target model that is not scheduled for deprecation.",
   "model.custom_sort": "Custom sort",
   "model.cancel_sort": "Cancel",
   "model.save_sort": "Save order",

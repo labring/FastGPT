@@ -69,7 +69,7 @@ export const AIModelPath: OpenAPIPath = {
       tags: [DevApiTagsMap.model],
       responses: {
         200: {
-          description: '当前团队仍被已发布应用或知识库引用的停用、已删除模型的影响数量',
+          description: '当前团队的已发布应用或知识库中，引用目录已缺失模型的影响数量',
           content: { 'application/json': { schema: ModelImpactSummaryResponseSchema } }
         }
       }
@@ -94,7 +94,7 @@ export const AIModelPath: OpenAPIPath = {
       tags: [DevApiTagsMap.model],
       responses: {
         200: {
-          description: '当前团队是否存在至少一个引用了停用或已删除模型的已发布应用或知识库',
+          description: '当前团队是否存在引用目录已缺失模型的已发布应用或知识库',
           content: { 'application/json': { schema: ModelImpactExistsResponseSchema } }
         }
       }

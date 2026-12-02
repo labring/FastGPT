@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { AuditFilterSchema } from '@fastgpt/global/openapi/support/user/team/audit/api';
+import { auditLogMap } from '@fastgpt/web/support/user/audit/constants';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { AuditResourceTypeEnum } from '@fastgpt/global/support/user/audit/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -21,6 +23,27 @@ const t = (key: string, options?: Record<string, any>) => {
     .join('|');
   return `${key}(${pairs})`;
 };
+
+it('exposes replacement audit in the event filter and displays the committed mappings', () => {
+  const event = AuditEventEnum.REPLACE_MODEL_REFERENCES;
+  expect(auditLogMap[event].typeLabel).toBe('account_team:replace_model_references');
+  expect(
+    AuditFilterSchema.parse({
+      dateStart: '2026-01-01T00:00:00+08:00',
+      dateEnd: '2026-01-02T00:00:00+08:00',
+      tmbIds: ['68ad85a7463006c963799a05'],
+      events: [event]
+    })
+  ).toHaveProperty('events', [event]);
+
+  const replacements = [
+    'Old LLM (old-llm) → New LLM (new-llm)',
+    'deleted-index → Index (new-index)'
+  ];
+  expect(formatAuditSummary({ event, metadata: { replacements, result: 'partial' }, t })).toBe(
+    ['account_team:audit_model_replacement_partial', ...replacements].join('\n')
+  );
+});
 
 describe('audit presenter resources', () => {
   const id = '68ad85a7463006c963799a05';

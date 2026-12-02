@@ -60,7 +60,7 @@ import {
   getDatasetReferenceId,
   type PublishedModelReplacementCandidate
 } from './impact';
-import { rewritePublishedWorkflow } from './rewriteWorkflow';
+import { rewritePublishedWorkflow, type ModelReplacement } from './rewriteWorkflow';
 
 type Actor = Awaited<ReturnType<typeof authTeamModelReferences>>;
 type ReplacementPlan = Awaited<ReturnType<typeof prepareTeamModelReplacement>>;
@@ -68,6 +68,7 @@ type ReplacementContext = {
   actor: Actor;
   plan: ReplacementPlan;
   assertWritable: () => Promise<void>;
+  recordReplacement: (replacement: ModelReplacement) => void;
 };
 
 class ReferenceConflictError extends Error {}
@@ -79,7 +80,7 @@ const writeBatchSize = 50;
 const writeConcurrency = 10;
 const visionErrorMessage = 'Replacement LLM must support vision for dataset image models';
 
-/** 用同一模型目录匹配团队资源，按游标分页流式提交写入，详细执行结果只进入服务端日志。 */
+/** 按同一模型目录流式替换团队引用，并为已确认的变更写入批次审计。 */
 export const replaceTeamModelReferences = async (
   actor: Actor,
   body: ReplaceModelReferencesBody
@@ -87,9 +88,17 @@ export const replaceTeamModelReferences = async (
   const { teamId } = actor;
   const plan = await prepareTeamModelReplacement(actor, body);
 
-  // 视觉能力预检单独流式遍历，命中不兼容引用后在写入前拒绝。
-  if (plan.affectsDatasets && plan.needsVisionPreflight) {
+  const requiresEmbeddingCheck = body.mode === 'invalid' && !body.replacements.embeddingModelId;
+
+  // 页面查询后可能新增失效的索引引用，缺少目标时先返回让操作者重新确认。
+  if (requiresEmbeddingCheck || plan.needsVisionPreflight) {
     for await (const dataset of iterateDatasetModelReferences({ teamId })) {
+      if (requiresEmbeddingCheck) {
+        const embeddingId = getDatasetReferenceId(dataset.vectorModelId);
+        if (embeddingId && plan.isMissingModelId(embeddingId)) {
+          return { completed: false, error: i18nT('config_model:replace_conditions_changed') };
+        }
+      }
       const target = getDatasetTarget({ row: dataset, slot: 'vlm', plan });
       if (target?.type === ModelTypeEnum.llm && !target.config.vision) {
         throw new UserConfigError(visionErrorMessage);
@@ -119,6 +128,16 @@ export const replaceTeamModelReferences = async (
     reason: string;
   }> = [];
   let stopped: ReplacementConditionsChangedError | undefined;
+  const committedMappings = new Map<string, string>();
+  const recordReplacement = ({ source, target }: ModelReplacement) => {
+    const sourceModel = plan.findModel(source);
+    const sourceId = sourceModel?.modelId ?? source.modelId ?? source.model;
+    if (!sourceId) return;
+    const key = JSON.stringify([sourceId, target.modelId]);
+    if (committedMappings.has(key)) return;
+    const sourceLabel = sourceModel ? `${sourceModel.name} (${sourceId})` : sourceId;
+    committedMappings.set(key, `${sourceLabel} → ${target.name} (${target.modelId})`);
+  };
 
   const assertWritable = async () => {
     if (stopped) throw stopped;
@@ -132,7 +151,7 @@ export const replaceTeamModelReferences = async (
     if (stopped) throw stopped;
   };
 
-  const context: ReplacementContext = { actor, plan, assertWritable };
+  const context: ReplacementContext = { actor, plan, assertWritable, recordReplacement };
 
   /** 每组并发写入前重验权限，撤权后停止启动尚未执行的写入。 */
   const runBatch = async <T>({
@@ -295,6 +314,17 @@ export const replaceTeamModelReferences = async (
   }
 
   const completed = error === undefined;
+  if (committedMappings.size > 0) {
+    await addAuditLog({
+      teamId,
+      tmbId: actor.tmbId,
+      event: AuditEventEnum.REPLACE_MODEL_REFERENCES,
+      params: {
+        replacements: [...committedMappings.values()],
+        result: completed ? 'completed' : 'partial'
+      }
+    });
+  }
   logger.info('Team model replacement finished', {
     teamId,
     mode: body.mode,
@@ -422,7 +452,7 @@ const addDatasetLanguageModelAuditLogs = ({
 
 const replaceDatasetLanguageModels = async ({
   row,
-  context: { actor, plan }
+  context: { actor, plan, recordReplacement }
 }: {
   row: DatasetModelReferenceRow;
   context: ReplacementContext;
@@ -448,6 +478,18 @@ const replaceDatasetLanguageModels = async ({
         }
       });
       if (!updated) throw new ReferenceConflictError('Dataset language models changed');
+      if (agent) {
+        recordReplacement({
+          source: { modelId: getDatasetReferenceId(current.agentModelId) },
+          target: agent
+        });
+      }
+      if (vlm) {
+        recordReplacement({
+          source: { modelId: getDatasetReferenceId(current.vlmModelId) },
+          target: vlm
+        });
+      }
       addDatasetLanguageModelAuditLogs({ actor, plan, dataset: current, agent, vlm });
       return Number(Boolean(agent)) + Number(Boolean(vlm));
     }
@@ -457,7 +499,7 @@ const replaceDatasetLanguageModels = async ({
 
 const replaceDatasetIndexModel = async ({
   row,
-  context: { actor, plan, assertWritable }
+  context: { actor, plan, assertWritable, recordReplacement }
 }: {
   row: DatasetModelReferenceRow;
   context: ReplacementContext;
@@ -484,6 +526,10 @@ const replaceDatasetIndexModel = async ({
         vectorModel: target,
         modelHandle: plan.handle,
         expectedModelId
+      });
+      recordReplacement({
+        source: { modelId: getDatasetReferenceId(current.vectorModelId) },
+        target
       });
       return true;
     }
@@ -519,7 +565,7 @@ const retryDatasetWrite = async <T>({
 
 const replacePublishedApp = async ({
   candidate: { appId, publishedVersionId: initialVersionId },
-  context: { actor, plan },
+  context: { actor, plan, recordReplacement },
   toolModelKeyCache
 }: {
   candidate: PublishedModelReplacementCandidate;
@@ -590,7 +636,8 @@ const replacePublishedApp = async ({
           }),
         { dialect: 'mongo' }
       );
-      addAuditLog({
+      next.replacements.forEach(recordReplacement);
+      await addAuditLog({
         tmbId: actor.tmbId,
         teamId: actor.teamId,
         event: AuditEventEnum.PUBLISH_APP,

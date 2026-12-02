@@ -106,6 +106,34 @@ describe('useModelQuery', () => {
     expect(render(props)).toMatchObject({ data: [], loaded: true, error: undefined });
   });
 
+  it('preserves display data during refresh and errors only for the same query and identity', async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(['badge'])
+      .mockRejectedValueOnce(new Error('offline'));
+    const props = { queryKey: 'badges', read, keepPreviousData: true };
+    render(props);
+    mocks.effect?.();
+    await flush();
+
+    render(props).refresh();
+    expect(render(props)).toMatchObject({
+      data: undefined,
+      previousData: ['badge'],
+      loading: true
+    });
+    mocks.effect?.();
+    await flush();
+    expect(render(props)).toMatchObject({
+      data: undefined,
+      previousData: ['badge'],
+      error: new Error('offline')
+    });
+    expect(render({ ...props, queryKey: 'other' }).previousData).toBeUndefined();
+    mocks.identity = 'other';
+    expect(render(props).previousData).toBeUndefined();
+  });
+
   it.each(['resolve', 'reject'] as const)(
     'ignores a late %s after disabling and reopening',
     async (outcome) => {

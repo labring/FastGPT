@@ -1,6 +1,7 @@
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
@@ -43,23 +44,29 @@ export const prepareTeamModelReplacement = async (
   const handle = await getTeamModelHandle({ teamId });
   const lookup = createReferenceModelLookup(handle.getAllModels());
   const targetRequests: TargetRequest[] =
-    body.mode === 'specific'
-      ? body.replacements.map(({ sourceModelId, targetModelId }) => {
-          const source = lookup.byId.get(sourceModelId);
-          if (!source) throw new UserError(ModelErrEnum.unExist);
-          if (!ReplaceableModelTypeSchema.safeParse(source.type).success) {
-            throw new UserConfigError('Model type does not support reference replacement');
-          }
-          return { source, targetModelId, type: source.type };
-        })
-      : (
+    body.mode === 'invalid'
+      ? (
           [
             [ModelTypeEnum.llm, body.replacements.llmModelId],
             [ModelTypeEnum.embedding, body.replacements.embeddingModelId],
             [ModelTypeEnum.tts, body.replacements.ttsModelId],
             [ModelTypeEnum.rerank, body.replacements.rerankModelId]
           ] as const
-        ).map(([type, targetModelId]) => ({ targetModelId, type }));
+        ).flatMap(([type, targetModelId]) => (targetModelId ? [{ targetModelId, type }] : []))
+      : body.replacements.map(({ sourceModelId, targetModelId }) => {
+          const source = lookup.byId.get(sourceModelId);
+          if (!source) throw new UserError(ModelErrEnum.unExist);
+          if (!ReplaceableModelTypeSchema.safeParse(source.type).success) {
+            throw new UserConfigError('Model type does not support reference replacement');
+          }
+          if (body.mode === 'disabled' && source.isActive) {
+            throw new UserConfigError(i18nT('config_model:replace_conditions_changed'));
+          }
+          if (body.mode === 'upcoming' && (!source.isActive || !source.isUpcomingDeprecation)) {
+            throw new UserConfigError(i18nT('config_model:replace_conditions_changed'));
+          }
+          return { source, targetModelId, type: source.type };
+        });
 
   const assertCanContinue = async () => {
     const member = await getTmbInfoByTmbId({ tmbId });
@@ -82,6 +89,9 @@ export const prepareTeamModelReplacement = async (
         { modelId: normalizeEntityId(targetModelId) },
         { type, authorizedIds }
       );
+      if (body.mode === 'upcoming' && target.isUpcomingDeprecation) {
+        throw new UserConfigError(i18nT('config_model:replace_target_upcoming'));
+      }
       if (
         target.type === ModelTypeEnum.tts &&
         !target.config.voices.some(({ value }) => value.trim())
@@ -102,8 +112,7 @@ export const prepareTeamModelReplacement = async (
   const resolveTarget = (reference: ModelReferenceType, type: ModelTypeEnum) => {
     const source = lookup.find(reference);
     if (body.mode === 'invalid') {
-      // 与影响查询一致，只有停用或已经删除的模型引用进入失效替换。
-      return source?.isActive ? undefined : targetsByType.get(type);
+      return source ? undefined : targetsByType.get(type);
     }
     return source?.type === type ? targetsBySource.get(source.modelId) : undefined;
   };
@@ -112,9 +121,11 @@ export const prepareTeamModelReplacement = async (
     handle,
     assertCanContinue,
     resolveTarget,
+    findModel: lookup.find,
+    isMissingModelId: lookup.isMissingModelId,
     isKnownModelId: (id: string) => lookup.byId.has(normalizeEntityId(id)),
     matchesAppModelId: (id: string) => {
-      if (body.mode === 'invalid') return !lookup.byId.get(id)?.isActive;
+      if (body.mode === 'invalid') return lookup.isMissingModelId(id);
       const target = targetsBySource.get(id);
       return target !== undefined && target.type !== ModelTypeEnum.embedding;
     },
@@ -125,7 +136,7 @@ export const prepareTeamModelReplacement = async (
       (target) => target.type === ModelTypeEnum.llm && !target.config.vision
     ),
     disableModelIds:
-      body.mode === 'specific' && body.disableSourceModels
+      body.mode !== 'invalid' && body.disableSourceModels
         ? targetRequests.flatMap(({ source }) =>
             source?.scope === ModelScopeEnum.team &&
             String(source.teamId) === teamId &&

@@ -33,25 +33,28 @@ const ModelProvider = () => {
     userInfo?.team?.role === TeamMemberRoleEnum.owner
   );
   const teamId = userInfo?.team?.teamId;
-  const [replaceSession, setReplaceSession] = useState<{ teamId: string }>();
+  const tmbId = userInfo?.team?.tmbId;
+  const [replaceSession, setReplaceSession] = useState<{ teamId: string; tmbId?: string }>();
   const [modelRefreshKey, setModelRefreshKey] = useState(0);
   const referenceStatusQuery = useModelQuery({
     enabled: Boolean(initd && feConfigs.isPlus && isTeamOwner && teamId),
     // 有意不监听目录变更，避免手工启停/编辑模型时高频触发全团队 exists 扫描；仅在页面进入与替换提交后刷新。
     observeCatalog: false,
-    queryKey: `model-reference-badges:${modelRefreshKey}`,
+    keepPreviousData: true,
+    queryKey: 'model-reference-badges',
     read: loadModelReferenceStatus
   });
+  const referenceStatus = referenceStatusQuery.data ?? referenceStatusQuery.previousData;
   const closeReplaceModal = () =>
     setReplaceSession((current) => (current === replaceSession ? undefined : current));
   const replaceAction =
     isTeamOwner && teamId ? (
-      <Badge isDot dotSize="8px" count={referenceStatusQuery.data?.hasAnyBadge ? 1 : 0}>
+      <Badge isDot dotSize="8px" count={referenceStatus?.hasAnyBadge ? 1 : 0}>
         <Button
           variant="whiteBase"
           h="36px"
           whiteSpace="nowrap"
-          onClick={() => setReplaceSession({ teamId })}
+          onClick={() => setReplaceSession({ teamId, tmbId })}
         >
           {t('config_model:replace_entry')}
         </Button>
@@ -92,7 +95,7 @@ const ModelProvider = () => {
     void router.replace('/account/info');
   }, [feConfigs.isPlus, initd, router]);
 
-  if (replaceSession && replaceSession.teamId !== teamId) {
+  if (replaceSession && (replaceSession.teamId !== teamId || replaceSession.tmbId !== tmbId)) {
     setReplaceSession(undefined);
   }
 
@@ -153,16 +156,19 @@ const ModelProvider = () => {
           )}
         </Flex>
       </Flex>
-      {isTeamOwner && replaceSession && replaceSession.teamId === teamId && (
-        <ReplaceModelsModal
-          statusQuery={referenceStatusQuery}
-          onClose={closeReplaceModal}
-          onSubmitted={() => {
-            closeReplaceModal();
-            setModelRefreshKey((current) => current + 1);
-          }}
-        />
-      )}
+      {isTeamOwner &&
+        replaceSession &&
+        replaceSession.teamId === teamId &&
+        replaceSession.tmbId === tmbId && (
+          <ReplaceModelsModal
+            statusQuery={referenceStatusQuery}
+            onClose={closeReplaceModal}
+            onSubmitted={() => {
+              referenceStatusQuery.refresh();
+              setModelRefreshKey((current) => current + 1);
+            }}
+          />
+        )}
     </AccountContainer>
   );
 };

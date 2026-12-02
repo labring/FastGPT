@@ -38,7 +38,7 @@ const replaceBody = {
   }
 };
 const getRequest = { method: 'GET', query: { modelIds: 'model-a' } };
-const emptySummary = { items: [], appCount: 0, datasetCount: 0 };
+const emptySummary = { items: [], appCount: 0, datasetCount: 0, embeddingDatasetCount: 0 };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -133,11 +133,7 @@ describe('team model reference routes', () => {
     { mode: 'invalid', replacements: {} },
     {
       mode: 'invalid',
-      replacements: {
-        llmModelId: 'new-llm',
-        embeddingModelId: 'new-embedding',
-        ttsModelId: 'new-tts'
-      }
+      replacements: { llmModelId: ' ' }
     },
     { mode: 'specific', replacements: [] },
     { mode: 'specific', replacements: [{ sourceModelId: 'model-a', targetModelId: ' model-a ' }] },
@@ -175,25 +171,39 @@ describe('team model reference routes', () => {
     expect(replaceTeamModelReferences).not.toHaveBeenCalled();
   });
 
-  it('accepts a specific mapping, returning only the completion status and summary', async () => {
+  it.each(['specific', 'disabled', 'upcoming'] as const)(
+    'accepts a %s mapping, returning only the completion status and summary',
+    async (mode) => {
+      const auth = await getRootUser();
+      const body = {
+        mode,
+        replacements: [{ sourceModelId: 'model-a', targetModelId: 'model-b' }],
+        disableSourceModels: true
+      };
+      const result = { completed: false, error: 'Some model references could not be replaced' };
+      vi.mocked(replaceTeamModelReferences).mockResolvedValue({
+        ...result,
+        ...{ failedSamples: ['internal'] }
+      });
+      expect((await Call(replace, { auth, method: 'POST', body })).data).toEqual(result);
+      expect(replaceTeamModelReferences).toHaveBeenCalledWith(
+        { teamId: auth.teamId, tmbId: auth.tmbId, isRoot: true },
+        body
+      );
+      const wrongMethod = await Call(replace, { auth, method: 'GET', body });
+      expect(wrongMethod.error).toHaveProperty('message', 'Method not allowed');
+    }
+  );
+
+  it('accepts a single target category for invalid references', async () => {
     const auth = await getRootUser();
-    const body = {
-      mode: 'specific',
-      replacements: [{ sourceModelId: 'model-a', targetModelId: 'model-b' }],
-      disableSourceModels: true
-    };
-    const result = { completed: false, error: 'Some model references could not be replaced' };
-    vi.mocked(replaceTeamModelReferences).mockResolvedValue({
-      ...result,
-      ...{ failedSamples: ['internal'] }
-    });
-    expect((await Call(replace, { auth, method: 'POST', body })).data).toEqual(result);
+    const body = { mode: 'invalid', replacements: { llmModelId: 'new-llm' } };
+    const result = await Call(replace, { auth, method: 'POST', body });
+    expect(result.data).toEqual({ completed: true });
     expect(replaceTeamModelReferences).toHaveBeenCalledWith(
       { teamId: auth.teamId, tmbId: auth.tmbId, isRoot: true },
       body
     );
-    const wrongMethod = await Call(replace, { auth, method: 'GET', body });
-    expect(wrongMethod.error).toHaveProperty('message', 'Method not allowed');
   });
 
   it('returns inactive model choices only from the dedicated owner sources endpoint', async () => {

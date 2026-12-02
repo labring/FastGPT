@@ -1,12 +1,106 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ModelReferenceSourcesResponse } from '@fastgpt/global/openapi/core/ai/model/references';
+import React, { act } from 'react';
+import { JSDOM } from 'jsdom';
+import type { Root } from 'react-dom/client';
+import { ChakraProvider } from '@chakra-ui/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  ModelImpactSummaryResponse,
+  ModelReferenceSourcesResponse
+} from '@fastgpt/global/openapi/core/ai/model/references';
 import { getModelTestDefaults } from '@test/modelCache';
 import {
   getInvalidModelImpactExists,
+  getInvalidModelImpactSummary,
   getModelImpactExists,
-  getModelReferenceSources
+  getModelImpactSummary,
+  getModelReferenceSources,
+  postReplaceModelReferences
 } from '@/web/core/ai/model/api';
-import { loadModelReferenceStatus } from '@/pageComponents/model/ReplaceModelsModal';
+import ReplaceModelsModal, {
+  loadModelReferenceStatus
+} from '@/pageComponents/model/ReplaceModelsModal';
+import { useModelQuery } from '@/web/core/ai/model/useModelQuery';
+
+const callbacks = vi.hoisted(() => ({
+  toast: vi.fn(),
+  confirm: vi.fn(),
+  close: vi.fn(),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } })
+}));
+vi.mock('next-i18next', () => ({ useTranslation: callbacks.useTranslation }));
+vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
+  useSafeTranslation: callbacks.useTranslation
+}));
+vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: callbacks.toast }) }));
+vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
+  useConfirm: () => ({
+    openConfirm:
+      ({ onConfirm }: { onConfirm: () => Promise<void> }) =>
+      () =>
+        callbacks.confirm(onConfirm),
+    ConfirmModal: () => null
+  })
+}));
+vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
+  default: ({ children, footer }: React.PropsWithChildren<{ footer: React.ReactNode }>) =>
+    React.createElement('section', null, children, footer)
+}));
+vi.mock('@/web/core/ai/model/modelData', () => ({
+  getModelReadIdentity: () => ({ key: 'owner' })
+}));
+vi.mock('@/components/Badge', () => ({
+  default: ({ children, count }: React.PropsWithChildren<{ count: number }>) =>
+    React.createElement('span', { 'data-count': count }, children)
+}));
+vi.mock('@/components/Select/AIModelSelector', () => ({
+  default: ({
+    list,
+    modelType,
+    value,
+    onChange
+  }: {
+    list?: { value: string }[];
+    modelType: string;
+    value?: string;
+    onChange: (value: string) => void;
+  }) =>
+    React.createElement(
+      'select',
+      {
+        'aria-label': modelType,
+        value: value ?? '',
+        onChange: (e: React.ChangeEvent<HTMLSelectElement>) => onChange(e.target.value)
+      },
+      ['', ...(list?.map(({ value }) => value) ?? [`target-${modelType}`])].map((id) =>
+        React.createElement('option', { key: id, value: id }, id)
+      )
+    )
+}));
+vi.mock('@fastgpt/web/components/common/MySelect/MultipleRowSelect', () => ({
+  default: ({
+    list,
+    onSelect
+  }: {
+    list: { value: string; children: { value: string }[] }[];
+    onSelect: (values: string[]) => void;
+  }) =>
+    React.createElement(
+      'select',
+      {
+        'aria-label': 'source',
+        onChange: (e: React.ChangeEvent<HTMLSelectElement>) => {
+          const group = list.find(({ children }) =>
+            children.some(({ value }) => value === e.target.value)
+          );
+          if (group) onSelect([group.value, e.target.value]);
+        }
+      },
+      React.createElement('option', { value: '' }),
+      list.flatMap(({ children }) =>
+        children.map(({ value }) => React.createElement('option', { key: value, value }, value))
+      )
+    )
+}));
 
 vi.mock('@/web/core/ai/model/api', () => ({
   getInvalidModelImpactExists: vi.fn(),
@@ -38,7 +132,7 @@ describe('loadModelReferenceStatus', () => {
     vi.clearAllMocks();
   });
 
-  it('skips the disabled exists query when no invalid references exist', async () => {
+  it('queries disabled references independently when there are no invalid references', async () => {
     vi.mocked(getModelReferenceSources).mockResolvedValue(
       makeSources([
         { modelId: 'disabled-1', isActive: false },
@@ -52,13 +146,14 @@ describe('loadModelReferenceStatus', () => {
     const status = await loadModelReferenceStatus();
 
     expect(getInvalidModelImpactExists).toHaveBeenCalledTimes(1);
-    expect(getModelImpactExists).toHaveBeenCalledTimes(1);
+    expect(getModelImpactExists).toHaveBeenCalledTimes(2);
+    expect(getModelImpactExists).toHaveBeenCalledWith({ modelIds: ['disabled-1'] });
     expect(getModelImpactExists).toHaveBeenCalledWith({ modelIds: ['upcoming-1'] });
-    expect(status.badges).toEqual({ invalid: false, disabled: false, upcoming: true });
+    expect(status.badges).toEqual({ invalid: false, disabled: true, upcoming: true });
     expect(status.hasAnyBadge).toBe(true);
   });
 
-  it('queries disabled models only when invalid references exist and aggregates badges', async () => {
+  it('queries a disabled deprecation only in the disabled group', async () => {
     vi.mocked(getModelReferenceSources).mockResolvedValue(
       makeSources([
         { modelId: 'disabled-1', isActive: false },
@@ -79,4 +174,205 @@ describe('loadModelReferenceStatus', () => {
     expect(status.badges).toEqual({ invalid: true, disabled: true, upcoming: false });
     expect(status.hasAnyBadge).toBe(true);
   });
+});
+
+const Fixture = () => {
+  const statusQuery = useModelQuery({
+    queryKey: 'replacement-status',
+    keepPreviousData: true,
+    observeCatalog: false,
+    read: loadModelReferenceStatus
+  });
+  return React.createElement(
+    ChakraProvider,
+    null,
+    React.createElement(ReplaceModelsModal, {
+      statusQuery,
+      onClose: callbacks.close,
+      onSubmitted: statusQuery.refresh
+    })
+  );
+};
+
+const getSummary = (modelIds: string[], embeddingDatasetCount = 0): ModelImpactSummaryResponse => ({
+  items: modelIds.map((modelId) => ({ modelId, status: 'invalid', appCount: 1, datasetCount: 0 })),
+  appCount: modelIds.length,
+  datasetCount: embeddingDatasetCount,
+  embeddingDatasetCount
+});
+
+describe('ReplaceModelsModal', () => {
+  let dom: JSDOM;
+  let root: Root;
+  let container: HTMLDivElement;
+  let upcomingSources: ModelReferenceSourcesResponse;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true });
+    for (const key of [
+      'window',
+      'document',
+      'Element',
+      'Node',
+      'HTMLElement',
+      'Image',
+      'Event',
+      'getComputedStyle',
+      'requestAnimationFrame',
+      'cancelAnimationFrame'
+    ] as const) {
+      vi.stubGlobal(key, key === 'window' ? dom.window : dom.window[key]);
+    }
+    vi.stubGlobal('React', React);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    window.matchMedia = vi.fn(() => ({
+      matches: false,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn()
+    }));
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    const { createRoot } = await import('react-dom/client');
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    upcomingSources = makeSources([
+      { modelId: 'upcoming-1', isActive: true, isUpcomingDeprecation: true },
+      { modelId: 'upcoming-2', isActive: true, isUpcomingDeprecation: true },
+      { modelId: 'active-llm', isActive: true }
+    ]);
+    vi.mocked(getModelReferenceSources).mockResolvedValue(upcomingSources);
+    vi.mocked(getInvalidModelImpactExists).mockResolvedValue({ exists: false });
+    vi.mocked(getModelImpactExists).mockResolvedValue({ exists: true });
+    vi.mocked(getModelImpactSummary).mockImplementation(async () => getSummary(['upcoming-1']));
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    dom.window.close();
+    vi.unstubAllGlobals();
+  });
+
+  const render = async () => {
+    await act(async () => root.render(React.createElement(Fixture)));
+  };
+  const findButton = (key: string) =>
+    Array.from(container.querySelectorAll('button')).find((button) => button.textContent === key);
+  const click = async (key: string) => {
+    const button = findButton(key);
+    if (!button) throw new Error(`Missing button: ${key}`);
+    await act(async () => button.click());
+  };
+  const getSelector = (name: string) =>
+    container.querySelector<HTMLSelectElement>(`select[aria-label="${name}"]`);
+  const select = async (name: string, value: string) => {
+    const field = getSelector(name);
+    if (!field) throw new Error(`Missing selector: ${name}`);
+    await act(async () => {
+      field.value = value;
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  };
+  const targets = () => Array.from(getSelector('llm')?.options ?? []).map(({ value }) => value);
+
+  it('excludes deprecated targets only on the upcoming tab', async () => {
+    await render();
+    expect(targets()).toEqual(['', 'active-llm']);
+    await click('config_model:replace_all_tab');
+    await select('source', 'upcoming-1');
+    expect(targets()).toEqual(['', 'upcoming-2', 'active-llm']);
+  });
+
+  it.each([
+    { completed: true, remaining: true, closes: false },
+    { completed: true, remaining: false, closes: true },
+    { completed: false, remaining: false, closes: false }
+  ])(
+    'refreshes the current tab and closes only on success with no badges (%#)',
+    async ({ completed, remaining, closes }) => {
+      await render();
+      await select('llm', 'active-llm');
+      let resolveSources: (sources: ModelReferenceSourcesResponse) => void = () => {};
+      vi.mocked(getModelReferenceSources).mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSources = resolve;
+        })
+      );
+      vi.mocked(getModelImpactExists).mockResolvedValue({ exists: remaining });
+      vi.mocked(getModelImpactSummary).mockResolvedValueOnce(
+        getSummary(remaining ? ['upcoming-1'] : [])
+      );
+      vi.mocked(postReplaceModelReferences).mockResolvedValue({
+        completed,
+        ...(completed ? {} : { error: 'Conditions changed' })
+      });
+
+      await click('config_model:replace_action');
+      expect(postReplaceModelReferences).toHaveBeenCalledWith(
+        expect.objectContaining({ mode: 'upcoming' })
+      );
+      expect(findButton('config_model:replace_upcoming_tab')?.outerHTML).toContain(
+        'data-count="1"'
+      );
+      expect(callbacks.close).not.toHaveBeenCalled();
+      await act(async () => resolveSources(upcomingSources));
+
+      expect(getModelImpactSummary).toHaveBeenCalledTimes(2);
+      expect(getInvalidModelImpactSummary).not.toHaveBeenCalled();
+      expect(getModelImpactSummary).toHaveBeenLastCalledWith({
+        modelIds: ['upcoming-1', 'upcoming-2']
+      });
+      if (remaining) expect(targets()).toEqual(['', 'active-llm']);
+      else expect(container.textContent).toContain('config_model:replace_no_upcoming_models');
+      expect(callbacks.close).toHaveBeenCalledTimes(Number(closes));
+      if (!completed) {
+        expect(callbacks.toast).toHaveBeenCalledWith(
+          expect.objectContaining({ description: 'Conditions changed' })
+        );
+      }
+    }
+  );
+
+  it.each([0, 1])(
+    'requires an embedding target and confirmation only for affected indexes (%s)',
+    async (count) => {
+      vi.mocked(getInvalidModelImpactExists).mockResolvedValue({ exists: true });
+      vi.mocked(getInvalidModelImpactSummary).mockResolvedValue(getSummary(['removed-llm'], count));
+      vi.mocked(postReplaceModelReferences).mockResolvedValue({ completed: false });
+      await render();
+      await select('llm', 'target-llm');
+
+      if (count > 0) {
+        expect(findButton('config_model:replace_action')?.disabled).toBe(true);
+        await select('embedding', 'target-embedding');
+        await click('config_model:replace_action');
+        expect(postReplaceModelReferences).not.toHaveBeenCalled();
+        const confirm = callbacks.confirm.mock.calls[0]?.[0];
+        if (typeof confirm !== 'function') throw new Error('Missing index rebuild confirmation');
+        await act(async () => confirm());
+      } else {
+        expect(getSelector('embedding')).toBeNull();
+        await click('config_model:replace_action');
+        expect(callbacks.confirm).not.toHaveBeenCalled();
+      }
+      expect(postReplaceModelReferences).toHaveBeenCalledWith({
+        mode: 'invalid',
+        replacements: {
+          llmModelId: 'target-llm',
+          ...(count > 0 && { embeddingModelId: 'target-embedding' })
+        }
+      });
+    }
+  );
 });

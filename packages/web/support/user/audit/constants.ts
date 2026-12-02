@@ -171,6 +171,10 @@ export const adminAuditLogMap = {
 };
 
 export const auditLogMap = {
+  [AuditEventEnum.REPLACE_MODEL_REFERENCES]: {
+    typeLabel: i18nT('account_team:replace_model_references'),
+    params: {} as AuditEventParamsType[AuditEventEnum.REPLACE_MODEL_REFERENCES]
+  },
   [AuditEventEnum.EXPORT_AUDIT_LOGS]: {
     content: i18nT('account_team:log_export_audit_logs'),
     typeLabel: i18nT('account_team:export_audit_logs'),

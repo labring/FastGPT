@@ -26,9 +26,9 @@ export type ModelImpactQuery = z.infer<typeof ModelImpactQuerySchema>;
 
 const ModelImpactItemSchema = z.object({
   modelId: ModelIdSchema.meta({ example: 'model-a', description: '模型 ID 或历史引用标识' }),
-  status: z.enum(['invalid', 'upcoming_deprecation', 'active']).meta({
+  status: z.enum(['invalid', 'disabled', 'upcoming_deprecation', 'active']).meta({
     example: 'invalid',
-    description: '失效（停用或删除）、即将下架或可用'
+    description: '目录中已缺失、已停用、即将下架或可用'
   }),
   source: z.enum(ModelScopeEnum).optional().meta({ example: 'team', description: '模型归属' }),
   type: ReplaceableModelTypeSchema.optional().meta({ example: 'llm', description: '模型类型' }),
@@ -43,7 +43,11 @@ export const ModelImpactSummaryResponseSchema = z.object({
     .array(ModelImpactItemSchema)
     .meta({ description: '至少影响一个已发布应用或知识库的模型汇总' }),
   appCount: IntSchema.meta({ example: 3, description: '合计受影响的已发布应用去重数量' }),
-  datasetCount: IntSchema.meta({ example: 2, description: '合计受影响的知识库去重数量' })
+  datasetCount: IntSchema.meta({ example: 2, description: '合计受影响的知识库去重数量' }),
+  embeddingDatasetCount: IntSchema.meta({
+    example: 2,
+    description: '索引模型受影响的知识库数量，仅统计 vectorModelId'
+  })
 });
 export type ModelImpactSummaryResponse = z.infer<typeof ModelImpactSummaryResponseSchema>;
 
@@ -68,18 +72,22 @@ export type ModelReferenceSourcesResponse = z.infer<typeof ModelReferenceSources
 /* POST /api/core/ai/model/references/replace
  * 当前团队 owner/root 按类型替换失效引用，或按指定的模型映射替换。Tag: 模型管理。
  */
-const InvalidModelReplacementsSchema = z.object({
-  llmModelId: ModelIdSchema.meta({ example: 'llm-id', description: '目标语言模型' }),
-  embeddingModelId: ModelIdSchema.meta({
-    example: 'embedding-id',
-    description: '目标索引模型'
-  }),
-  ttsModelId: ModelIdSchema.meta({ example: 'tts-id', description: '目标语音模型' }),
-  rerankModelId: ModelIdSchema.meta({
-    example: 'rerank-id',
-    description: '目标重排模型'
+const InvalidModelReplacementsSchema = z
+  .object({
+    llmModelId: ModelIdSchema.optional().meta({ example: 'llm-id', description: '目标语言模型' }),
+    embeddingModelId: ModelIdSchema.optional().meta({
+      example: 'embedding-id',
+      description: '目标索引模型，存在失效索引引用时必填'
+    }),
+    ttsModelId: ModelIdSchema.optional().meta({ example: 'tts-id', description: '目标语音模型' }),
+    rerankModelId: ModelIdSchema.optional().meta({
+      example: 'rerank-id',
+      description: '目标重排模型'
+    })
   })
-});
+  .refine((replacements) => Object.values(replacements).some(Boolean), {
+    message: 'At least one replacement model is required'
+  });
 
 /** 禁止同一模型既是源又是目标，避免重放继续改写已完成的引用。 */
 const hasOverlappingModelReplacements = (
@@ -119,10 +127,12 @@ const SpecificModelReplacementsSchema = z
 export const ReplaceModelReferencesBodySchema = z.discriminatedUnion('mode', [
   z.object({
     mode: z.literal('invalid').meta({ description: '按类别替换失效模型' }),
-    replacements: InvalidModelReplacementsSchema.meta({ description: '指定全部四个类别的目标模型' })
+    replacements: InvalidModelReplacementsSchema.meta({ description: '指定所选类别的目标模型' })
   }),
   z.object({
-    mode: z.literal('specific').meta({ description: '按模型 ID 替换指定模型' }),
+    mode: z.enum(['specific', 'disabled', 'upcoming']).meta({
+      description: '按模型 ID 替换。disabled 要求源已停用，upcoming 要求源即将下架、目标未标记下架'
+    }),
     replacements: SpecificModelReplacementsSchema.meta({
       description: '同类型模型之间的替换映射。同一批次源模型与目标模型不能交叉'
     }),

@@ -29,5 +29,5 @@ export const createReferenceModelLookup = (models: readonly AIModelDataType[]) =
     if (typeof modelId === 'string' && !isEmptyModelValue(modelId)) return byId.get(modelId);
     return typeof model === 'string' ? byName.get(model) : undefined;
   };
-  return { byId, find };
+  return { byId, find, isMissingModelId: (id: string) => !byId.has(id) };
 };

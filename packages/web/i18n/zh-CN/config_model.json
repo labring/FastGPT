@@ -367,6 +367,8 @@
   "replace_no_upcoming_models": "暂无即将下架模型引用",
   "replace_success": "模型替换成功",
   "replace_failed": "模型替换失败",
+  "replace_conditions_changed": "替换条件已变化，请查看最新影响后重新提交。",
+  "replace_target_upcoming": "请选择未标记为即将下架的目标模型。",
   "model.custom_sort": "自定义排序",
   "model.cancel_sort": "取消",
   "model.save_sort": "保存排序",

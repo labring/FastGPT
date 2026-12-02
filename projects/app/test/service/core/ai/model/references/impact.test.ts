@@ -2,9 +2,16 @@ import {
   getTeamModelImpactSummary,
   hasTeamModelImpact
 } from '@/service/core/ai/model/references/impact';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { STTModelDataSchema } from '@fastgpt/global/core/ai/model/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 import { findTeamPublishedVersionPointerKeys } from '@fastgpt/service/core/app/resourceLookup';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
@@ -48,16 +55,33 @@ it('counts only current publications and active datasets, deduplicating each res
       type: AppTypeEnum.workflow,
       deleteTime
     });
-    const version = await makeVersion(
-      String(app._id),
-      [
+    const version = await MongoAppVersion.create({
+      appId: app._id,
+      tmbId,
+      versionName: '线上版本',
+      nodes: [
+        {
+          nodeId: 'chat',
+          name: 'Chat',
+          flowNodeType: FlowNodeTypeEnum.chatNode,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.aiModelId,
+              label: 'Model',
+              renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+              value: 'deleted-llm'
+            }
+          ],
+          outputs: []
+        }
+      ],
+      resources: [
         { type: 'model', id: disabled.modelId },
         { type: 'model', id: disabled.modelId },
         { type: 'model', id: upcoming.modelId.toUpperCase() },
         { type: 'model', id: 'deleted-llm' }
-      ],
-      '线上版本'
-    );
+      ]
+    });
     await MongoApp.updateOne({ _id: app._id }, { $set: { publishedVersionId: version._id } });
     return app;
   };
@@ -104,13 +128,8 @@ it('counts only current publications and active datasets, deduplicating each res
   expect(invalid).toEqual({
     appCount: 1,
     datasetCount: 1,
+    embeddingDatasetCount: 1,
     items: expect.arrayContaining([
-      expect.objectContaining({
-        modelId: disabled.modelId,
-        status: 'invalid',
-        appCount: 1,
-        datasetCount: 1
-      }),
       expect.objectContaining({
         modelId: 'deleted-llm',
         status: 'invalid',
@@ -125,7 +144,7 @@ it('counts only current publications and active datasets, deduplicating each res
       })
     ])
   });
-  expect(invalid.items).toHaveLength(3);
+  expect(invalid.items).toHaveLength(2);
   expect(appFind).toHaveBeenCalledWith(
     {},
     { _id: 0, publishedVersionId: 1 },
@@ -139,12 +158,25 @@ it('counts only current publications and active datasets, deduplicating each res
   versionFind.mockClear();
   const requested = await getTeamModelImpactSummary({
     teamId,
-    modelIds: [upcoming.modelId, upcoming.modelId, llm.modelId, 'missing', 'deleted-embedding']
+    modelIds: [
+      upcoming.modelId,
+      upcoming.modelId,
+      disabled.modelId,
+      llm.modelId,
+      'missing',
+      'deleted-embedding'
+    ]
   });
   expect(requested.items).toEqual([
     expect.objectContaining({
       modelId: upcoming.modelId,
       status: 'upcoming_deprecation',
+      appCount: 1,
+      datasetCount: 1
+    }),
+    expect.objectContaining({
+      modelId: disabled.modelId,
+      status: 'disabled',
       appCount: 1,
       datasetCount: 1
     }),
@@ -155,6 +187,8 @@ it('counts only current publications and active datasets, deduplicating each res
       datasetCount: 1
     })
   ]);
+  expect(requested.datasetCount).toBe(1);
+  expect(requested.embeddingDatasetCount).toBe(1);
   expect(versionFind).toHaveBeenCalledWith(
     expect.objectContaining({
       resources: expect.objectContaining({ $elemMatch: expect.anything() })
@@ -176,7 +210,8 @@ it('counts only current publications and active datasets, deduplicating each res
   await expect(getTeamModelImpactSummary({ teamId, modelIds: ['missing'] })).resolves.toEqual({
     items: [],
     appCount: 0,
-    datasetCount: 0
+    datasetCount: 0,
+    embeddingDatasetCount: 0
   });
 
   // exists 短路：命中知识库时立即返回，不再查询已发布应用版本；仅命中应用时返回 true；无命中返回 false。
@@ -195,6 +230,46 @@ it('counts only current publications and active datasets, deduplicating each res
   await expect(hasTeamModelImpact({ teamId, modelIds: ['missing'] })).resolves.toEqual({
     exists: false
   });
+});
+
+it('counts a disabled language model independently and ignores current and removed STT references', async () => {
+  const { llm } = getModelTestDefaults();
+  if (!llm) throw new Error('Expected the default LLM test fixture');
+  const scanTeamId = String(new Types.ObjectId());
+  const disabledLlm = { ...llm, modelId: 'disabled-impact-llm', isActive: false };
+  const disabledStt = STTModelDataSchema.parse({
+    ...llm,
+    modelId: 'disabled-impact-stt',
+    isActive: false,
+    type: ModelTypeEnum.stt,
+    config: {}
+  });
+  addModelTestModel(disabledLlm);
+  addModelTestModel(disabledStt);
+  for (const modelId of [disabledLlm.modelId, disabledStt.modelId, 'deleted-stt']) {
+    const app = await MongoApp.create({ teamId: scanTeamId, tmbId, name: modelId });
+    const version = await MongoAppVersion.create({
+      appId: app._id,
+      tmbId,
+      resources: [{ type: 'model', id: modelId }]
+    });
+    await MongoApp.updateOne({ _id: app._id }, { $set: { publishedVersionId: version._id } });
+  }
+
+  await expect(hasTeamModelImpact({ teamId: scanTeamId })).resolves.toEqual({ exists: false });
+  await expect(getTeamModelImpactSummary({ teamId: scanTeamId })).resolves.toMatchObject({
+    items: [],
+    appCount: 0
+  });
+  const modelIds = [disabledLlm.modelId, disabledStt.modelId, 'deleted-stt'];
+  await expect(getTeamModelImpactSummary({ teamId: scanTeamId, modelIds })).resolves.toMatchObject({
+    appCount: 1,
+    embeddingDatasetCount: 0,
+    items: [expect.objectContaining({ modelId: disabledLlm.modelId, status: 'disabled' })]
+  });
+  await expect(
+    hasTeamModelImpact({ teamId: scanTeamId, modelIds: [disabledStt.modelId] })
+  ).resolves.toEqual({ exists: false });
 });
 
 it('reports a failed version lookup while scanning beyond the first pointer batch', async () => {

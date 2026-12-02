@@ -137,14 +137,20 @@ export const findPublishedVersionModelResources = async (
 /** 流式读取模型资源快照，供存在性检查命中后短路。 */
 export async function* iteratePublishedVersionModelResources(
   params: PublishedVersionModelResourceQuery
-): AsyncGenerator<AppResourcesType | undefined> {
+): AsyncGenerator<{ versionId: string; resources: AppResourcesType | undefined }> {
   const cursor = findPublishedVersionModelResourceQuery(params).lean().cursor();
   try {
-    for await (const { resources } of cursor) yield resources;
+    for await (const { _id, resources } of cursor) yield { versionId: String(_id), resources };
   } finally {
     await cursor.close();
   }
 }
+
+/** 已按团队发布指针和资源快照筛过的版本，只补读判断模型槽位需要的字段。 */
+export const findPublishedVersionModelInputs = async (
+  versionId: string
+): Promise<Pick<AppVersionSchemaType, 'nodes' | 'chatConfig'> | null> =>
+  MongoAppVersion.findOne({ _id: versionId }, { nodes: 1, chatConfig: 1 }).lean();
 
 type AppVersionLookup = { appId: string; versionId: string };
 

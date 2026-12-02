@@ -367,6 +367,8 @@
   "replace_no_upcoming_models": "Yakında kaldırılacak modellere başvuru yok",
   "replace_success": "Model değiştirme tamamlandı",
   "replace_failed": "Model değiştirme başarısız oldu",
+  "replace_conditions_changed": "Değiştirme koşulları değişti. Yeniden göndermeden önce güncel etkiyi inceleyin.",
+  "replace_target_upcoming": "Kullanımdan kaldırılması planlanmayan bir hedef model seçin.",
   "model.custom_sort": "Özel sıralama",
   "model.cancel_sort": "İptal",
   "model.save_sort": "Sıralamayı kaydet",

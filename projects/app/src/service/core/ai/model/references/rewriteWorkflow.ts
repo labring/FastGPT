@@ -10,6 +10,8 @@ import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getStaticModelReference } from './reference';
 
+export type ModelReplacement = { source: ModelReferenceType; target: AIModelDataType };
+
 /** 只改写原工作流中可静态确定的模型槽位，保留存量节点结构、变量与表达式。 */
 export const rewritePublishedWorkflow = ({
   nodes: sourceNodes,
@@ -31,8 +33,8 @@ export const rewritePublishedWorkflow = ({
 }) => {
   const nodes = cloneDeep(sourceNodes);
   const chatConfig = cloneDeep(sourceChatConfig);
-  let replacedReferences = 0;
   let skippedReferences = 0;
+  const replacements: ModelReplacement[] = [];
 
   const getTarget = (value: { modelId?: unknown; model?: unknown }, type: ModelTypeEnum) => {
     const reference = getStaticModelReference(value);
@@ -40,7 +42,9 @@ export const rewritePublishedWorkflow = ({
       skippedReferences++;
       return;
     }
-    return resolveTarget(reference, type);
+    const target = resolveTarget(reference, type);
+    if (target) replacements.push({ source: reference, target });
+    return target;
   };
   const getSelectorTarget = (value: unknown) =>
     getTarget(
@@ -66,7 +70,6 @@ export const rewritePublishedWorkflow = ({
     if (target.type === ModelTypeEnum.tts) {
       config.voice = target.config.voices.find(({ value }) => value.trim())?.value;
     }
-    replacedReferences++;
   };
 
   walkWorkflowModelReferences({
@@ -102,7 +105,6 @@ export const rewritePublishedWorkflow = ({
           input.value = target.model;
           node.inputs.push({ ...input, key: slot.modelIdKey, value: target.modelId });
         }
-        replacedReferences++;
         return;
       }
 
@@ -118,7 +120,6 @@ export const rewritePublishedWorkflow = ({
         } else {
           input.value = target.modelId;
         }
-        replacedReferences++;
         return;
       }
 
@@ -160,10 +161,15 @@ export const rewritePublishedWorkflow = ({
             config[agentTool.inputKey] = target.modelId;
           }
         }
-        replacedReferences++;
       }
     }
   });
 
-  return { nodes, chatConfig, replacedReferences, skippedReferences };
+  return {
+    nodes,
+    chatConfig,
+    replacedReferences: replacements.length,
+    skippedReferences,
+    replacements
+  };
 };

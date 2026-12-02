@@ -692,6 +692,16 @@ export const formatAuditSummary = ({
     case AuditEventEnum.EXPORT_AUDIT_LOGS:
       return t('account_team:audit_detail_export_audit_logs', processed);
 
+    case AuditEventEnum.REPLACE_MODEL_REFERENCES: {
+      const mappings = metadata?.replacements;
+      if (!Array.isArray(mappings)) return '-';
+      const lines = mappings.filter((value) => typeof value === 'string' && value.length > 0);
+      if (lines.length === 0) return '-';
+      if (metadata?.result === 'partial')
+        lines.unshift(t('account_team:audit_model_replacement_partial'));
+      return lines.join('\n');
+    }
+
     case AuditEventEnum.CREATE_INVITATION_LINK:
     case AuditEventEnum.JOIN_TEAM: {
       const link =
