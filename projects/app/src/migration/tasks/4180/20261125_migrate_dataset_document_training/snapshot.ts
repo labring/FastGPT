@@ -1,12 +1,14 @@
 import z from 'zod';
 import type { mongo } from 'mongoose';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
+import { SystemMigrationResultDataSchema } from '@fastgpt/global/migration/schema';
 import { DatasetDataIndexStatusEnum as Status } from '@fastgpt/global/core/dataset/data/constants';
 import { Types, connectionMongo, type ClientSession } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { DatasetColCollectionName } from '@fastgpt/service/core/dataset/collection/schema';
 import { DatasetDataCollectionName } from '@fastgpt/service/core/dataset/data/schema';
 import { systemMigrationBatchSize } from '@/migration/constants';
+import { trainingMigrationError as errorMessage } from './errors';
 
 const taskSnapshotName = 'migration_20261125_dataset_training_tasks';
 const dataSnapshotName = 'migration_20261125_dataset_training_data';
@@ -32,7 +34,8 @@ export const CheckpointSchema = z.object({
   remainingData: ProcessingCheckpointSchema.extend({
     indexStatus: CopyCheckpointSchema,
     rebuilding: CopyCheckpointSchema
-  })
+  }),
+  validatedResult: SystemMigrationResultDataSchema.optional()
 });
 export type Checkpoint = z.infer<typeof CheckpointSchema>;
 type CopyCheckpoint = z.infer<typeof CopyCheckpointSchema>;
@@ -90,7 +93,7 @@ const dataProjection = {
 export const getMigrationDb = () => {
   const connection = connectionMongo.connection;
   const db = connection.db;
-  if (!db) throw new Error('MongoDB connection is unavailable');
+  if (!db) throw new Error(errorMessage('mongoUnavailable'));
   return connection.getClient().db(db.databaseName, { readPreference: 'primary' });
 };
 
@@ -180,8 +183,7 @@ export const copySnapshotBatch = async ({
   await assertActive();
   await getSnapshot(source === 'legacyTasks' ? 'legacyTasks' : 'remainingData').bulkWrite(
     rows.map((source) => {
-      if (!(source._id instanceof Types.ObjectId))
-        throw new Error('Legacy training source ID is invalid');
+      if (!(source._id instanceof Types.ObjectId)) throw new Error(errorMessage('invalidSourceId'));
       return {
         updateOne: {
           filter: { _id: source._id },
@@ -279,9 +281,7 @@ const getTaskBounds = async (session: ClientSession): Promise<CopyCheckpoint> =>
       { session, projection: { _id: 1 } }
     )
   ) {
-    throw new Error(
-      'Invalid source ID in legacyTasks. Review legacy records with non-ObjectId _id values.'
-    );
+    throw new Error(errorMessage('invalidLegacyTaskId'));
   }
   const last = await tasks.findOne({}, { session, sort: { _id: -1 }, projection: { _id: 1 } });
   if (!last) return { endId: null, total: 0, copiedThrough: null };
@@ -305,9 +305,7 @@ const getDataBounds = async (
     .next();
   if (!bounds) return { endId: null, total: 0, copiedThrough: null };
   if (bounds.invalidIds || !(bounds.endId instanceof Types.ObjectId)) {
-    throw new Error(
-      'Invalid source ID in remainingData. Review legacy records with non-ObjectId _id values.'
-    );
+    throw new Error(errorMessage('invalidLegacyDataId'));
   }
   return { endId: String(bounds.endId), total: bounds.total, copiedThrough: null };
 };

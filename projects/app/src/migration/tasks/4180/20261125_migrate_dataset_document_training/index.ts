@@ -1,13 +1,26 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { SystemMigrationStatusEnum as Status } from '@fastgpt/global/migration/constants';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { Types } from '@fastgpt/service/common/mongo';
-import { LeaseCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches/lease';
+import {
+  LeaseCache,
+  RedisLeaseUnavailableError,
+  type RedisLeaseContext
+} from '@fastgpt/dal/redis/caches/lease';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
+import { reconcileDatasetTrainingDocuments } from '@/service/core/dataset/training/documentReconcile';
 import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
+import { trainingMigrationError as errorMessage } from './errors';
 import { MigrationRecordError } from './records';
-import { applySource, preflightSource, validateAndRefreshRounds, validateSource } from './service';
+import {
+  applySource,
+  discardActiveTrainingJobs,
+  preflightSource,
+  validateAndRefreshRounds,
+  validateSource
+} from './service';
 import {
   CheckpointSchema,
   copySnapshotBatch,
@@ -27,6 +40,8 @@ import {
 const stages = ['preflight', ...sourceStages, 'validation'] as const;
 const reconcileLease = new LeaseCache();
 const maxFailureRecords = 500;
+const cutoverWaitTimeoutMs = 30 * 60_000;
+const cutoverPollIntervalMs = 1_000;
 
 const emptyResult = () => ({
   legacyTasks: 0,
@@ -58,42 +73,93 @@ export const migrateDatasetDocumentTraining = async (context: SystemMigrationCon
     return emptyResult();
   }
 
-  await context.reportProgress({ key: 'preflight', status: Status.running });
-  if (hasSnapshot)
-    await context.fail({ message: 'Migration snapshot exists without its checkpoint' });
+  await context.reportProgress({
+    key: checkpoint?.validatedResult ? 'validation' : 'preflight',
+    status: Status.running
+  });
+  if (hasSnapshot) await context.fail({ message: errorMessage('snapshotWithoutCheckpoint') });
 
   const queue = datasetTrainingMQService.getQueue();
-  if (!(await queue.isPaused()) || (await queue.getActiveCount()) !== 0) {
-    await context.fail({
-      message: 'Pause the datasetTraining queue and wait for active jobs to finish'
-    });
-  }
-  try {
-    return await reconcileLease.withLease({
-      key: 'datasetTrainingReconcile',
-      label: 'dataset document training migration',
-      ttlMs: 60_000,
-      fn: async (lease) => {
-        const assertActive = async () => {
-          context.signal.throwIfAborted();
-          lease.assertValid();
-          await context.assertActive();
-          lease.assertValid();
-        };
-        await assertActive();
-        const progress = checkpoint ?? (await getInitialCheckpoint());
-        if (!checkpoint) await context.saveCheckpoint(progress);
-        const failures = new Map(failedRecords.map((record) => [failureKey(record), record]));
-        return runMigration({ context, progress, failures, assertActive });
-      }
-    });
-  } catch (error) {
-    if (error instanceof RedisLeaseUnavailableError) {
-      return context.fail({
-        message: 'Dataset training reconciliation is running. Retry after it finishes.'
+  const result = await withTrainingReconcileLease(context, async (lease) => {
+    const signal = AbortSignal.any([context.signal, lease.signal]);
+    const assertActive = async () => {
+      signal.throwIfAborted();
+      lease.assertValid();
+      await context.assertActive();
+      signal.throwIfAborted();
+      lease.assertValid();
+    };
+
+    const validatedResult = await (async () => {
+      // 恢复命令可能已执行。重试时沿用验收结果，避免重新检查已由 Worker 修改的轮次。
+      if (checkpoint?.validatedResult) return checkpoint.validatedResult;
+
+      await assertActive();
+      await queue.pause().catch((cause) => {
+        throw new Error(errorMessage('queuePauseFailed'), { cause });
       });
+      await discardActiveTrainingJobs({ queue, assertActive }).catch((cause) => {
+        signal.throwIfAborted();
+        throw new Error(errorMessage('discardActiveJobsFailed'), { cause });
+      });
+
+      const progress = checkpoint ?? (await getInitialCheckpoint());
+      if (!checkpoint) await context.saveCheckpoint(progress);
+      const failures = new Map(failedRecords.map((record) => [failureKey(record), record]));
+      const result = await runMigration({ context, progress, failures, assertActive });
+
+      if (!(await queue.isPaused())) {
+        throw new Error(errorMessage('queueResumedEarly'));
+      }
+      await assertActive();
+      await context.saveCheckpoint({ ...progress, validatedResult: result });
+      return result;
+    })();
+
+    // 保留验证后的断点，恢复队列中断时可以直接重试恢复命令。
+    await assertActive();
+    await queue.resume().catch((cause) => {
+      throw new Error(errorMessage('queueResumeFailed'), { cause });
+    });
+    return validatedResult;
+  });
+
+  await context.reportProgress({ key: 'validation', status: Status.succeeded });
+  // 对账使用同一把租约，释放迁移租约后触发一次，由周期对账补投未领取的工作。
+  void reconcileDatasetTrainingDocuments().catch((error) => {
+    context.logger.warn('Failed to reconcile dataset training after migration', { error });
+  });
+  return result;
+};
+
+/** 等待当前对账释放租约，已进入临界区的错误直接交给 Runner。 */
+const withTrainingReconcileLease = async <T>(
+  context: SystemMigrationContext,
+  run: (lease: RedisLeaseContext) => Promise<T>
+): Promise<T> => {
+  const deadline = performance.now() + cutoverWaitTimeoutMs;
+  while (true) {
+    await context.assertActive();
+    let acquired = false;
+    try {
+      return await reconcileLease.withLease({
+        key: 'datasetTrainingReconcile',
+        label: 'dataset document training migration',
+        ttlMs: 60_000,
+        fn: (lease) => {
+          acquired = true;
+          return run(lease);
+        }
+      });
+    } catch (error) {
+      if (acquired || !(error instanceof RedisLeaseUnavailableError)) throw error;
+      if (performance.now() >= deadline) {
+        return context.fail({
+          message: errorMessage('reconcileBusy')
+        });
+      }
+      await delay(cutoverPollIntervalMs, undefined, { signal: context.signal });
     }
-    throw error;
   }
 };
 
@@ -152,7 +218,7 @@ const runMigration = async (run: Run) => {
       if (record.stageKey !== stage) continue;
       const id = ObjectIdSchema.parse(record.data.id);
       const row = await getSnapshot(stage).findOne({ _id: new Types.ObjectId(id) });
-      if (!row) throw new Error(`Frozen source ${id} is missing during retry`);
+      if (!row) throw new Error(errorMessage('frozenSourceMissing', id));
       await tryRecord({ run, key: stage, stage, row }, () => apply(row));
     }
 
@@ -177,7 +243,7 @@ const runMigration = async (run: Run) => {
     }
     await failIfUnresolved(run, stage);
     if (cursor.processed !== cursor.total)
-      throw new Error(`Frozen source count changed in ${stage}`);
+      throw new Error(errorMessage('frozenCountChanged', stage));
     await context.reportFailedRecords([...failures.values()]);
     await context.reportProgress({
       key: stage,
@@ -205,14 +271,14 @@ const runMigration = async (run: Run) => {
           await context.reportFailedRecords([...failures.values()]);
         }
       }
-      if (checked !== total) throw new Error(`Frozen source count changed in ${stage}`);
+      if (checked !== total) throw new Error(errorMessage('frozenCountChanged', stage));
     }
     if (stage === 'legacyTasks') result.legacyTasks = total;
     else result.candidateData = total;
   }
   if ([...failures.values()].some(({ data }) => data.sourceStage !== 'round'))
     await context.fail({
-      message: 'Dataset training migration still has unresolved records',
+      message: errorMessage('unresolvedRecords'),
       failedRecords: [...failures.values()]
     });
   let reportedRoundFailures = failures.size;
@@ -225,12 +291,6 @@ const runMigration = async (run: Run) => {
   });
   await failIfUnresolved(run, 'validation');
   await context.reportFailedRecords([]);
-  await assertActive();
-  if (!(await datasetTrainingMQService.getQueue().isPaused()))
-    await context.fail({
-      message: 'The datasetTraining queue was resumed before migration completed'
-    });
-  await context.reportProgress({ key: 'validation', status: Status.succeeded });
   return result;
 };
 
@@ -257,7 +317,7 @@ const sealSnapshots = async ({ context, progress, assertActive }: Run) => {
     const { endId, total } = progress[stage];
     if ((await countSnapshot(stage, endId)) !== total) {
       await context.fail({
-        message: `Incomplete ${stage} snapshot. Restore the missing records from the cutover backup before retrying.`
+        message: errorMessage('incompleteSnapshot', stage)
       });
     }
   }
@@ -293,7 +353,7 @@ const tryRecord = async (
     run.failures.set(id, { ...record, reason: { message: error.message } });
     if (run.failures.size >= maxFailureRecords) {
       await run.context.fail({
-        message: 'Too many dataset training records need repair',
+        message: errorMessage('tooManyFailedRecords'),
         failedRecords: [...run.failures.values()]
       });
     }
@@ -303,7 +363,7 @@ const tryRecord = async (
 const failIfUnresolved = async ({ context, failures }: Run, stageKey: (typeof stages)[number]) => {
   if ([...failures.values()].some((record) => record.stageKey === stageKey)) {
     await context.fail({
-      message: 'Dataset training migration has unresolved source records',
+      message: errorMessage('unresolvedSourceRecords'),
       failedRecords: [...failures.values()]
     });
   }

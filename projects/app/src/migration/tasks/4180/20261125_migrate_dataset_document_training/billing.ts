@@ -10,6 +10,7 @@ import {
   UsageCollectionName,
   UsageItemCollectionName
 } from '@fastgpt/service/support/wallet/usage/constants';
+import { trainingMigrationError as errorMessage } from './errors';
 import { getMigrationDb, getSnapshotMetadata } from './snapshot';
 import { MigrationRecordError, type Scope } from './records';
 
@@ -30,8 +31,7 @@ export const prepareBalance = async (teamId: Types.ObjectId, assertActive: () =>
 
 export const getInitialBalance = async (teamId: Types.ObjectId) => {
   const balance = await getSnapshotMetadata<Balance>().findOne({ _id: balanceId(teamId) });
-  if (typeof balance?.paid !== 'boolean')
-    throw new Error('Migration team balance has not been recorded');
+  if (typeof balance?.paid !== 'boolean') throw new Error(errorMessage('balanceMissing'));
   return balance.paid;
 };
 
@@ -83,11 +83,11 @@ export const createMigrationBill = async (bill: Bill, session: ClientSession) =>
   const db = getMigrationDb();
   const usage = db.collection(UsageCollectionName);
   if (await usage.findOne({ _id: bill.usageId }, { session })) {
-    throw new MigrationRecordError('Migration usage ID is already in use');
+    throw new MigrationRecordError(errorMessage('usageIdConflict'));
   }
   const { scope, collection, usageId, time } = bill;
   if (!(collection.tmbId instanceof Types.ObjectId) || typeof collection.name !== 'string') {
-    throw new MigrationRecordError('Document is missing its billing owner or name');
+    throw new MigrationRecordError(errorMessage('billingOwnerOrNameMissing'));
   }
   const items = getBillItems(bill);
   await usage.insertOne(
@@ -117,7 +117,7 @@ export const validateMigrationBill = async (bill: Bill) => {
     source: UsageSourceEnum.training,
     totalPoints: 0
   });
-  if (!account) throw new MigrationRecordError('Migration training bill is missing or mismatched');
+  if (!account) throw new MigrationRecordError(errorMessage('billInvalid'));
 
   const items = await db.collection(UsageItemCollectionName).find({ usageId }).toArray();
   const expected = getBillItems(bill);
@@ -135,7 +135,7 @@ export const validateMigrationBill = async (bill: Bill) => {
         )
     )
   ) {
-    throw new MigrationRecordError('Migration training bill items are missing or mismatched');
+    throw new MigrationRecordError(errorMessage('billItemsInvalid'));
   }
 };
 
@@ -151,8 +151,7 @@ const getBillItems = ({ scope, usageId, dataset, time }: Bill) => {
   const embedding = model(dataset.vectorModelId, dataset.vectorModel);
   const agent = model(dataset.agentModelId, dataset.agentModel);
   const vlm = model(dataset.vlmModelId, dataset.vlmModel);
-  if (!embedding)
-    throw new MigrationRecordError('Knowledge base is missing its embedding model reference');
+  if (!embedding) throw new MigrationRecordError(errorMessage('embeddingModelMissing'));
 
   // 与业务建单使用相同的零用量明细，迁移单独提供可重放的 ID 与切换时间。
   return getTrainingUsageItems({

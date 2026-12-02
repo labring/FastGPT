@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { mongo } from 'mongoose';
+import { UnrecoverableError } from '@fastgpt/dal/redis/bullmq';
+import type { Queue } from '@fastgpt/dal/redis/bullmq/types';
+import type { DatasetTrainingJobData } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetDataIndexStageEnum as Stage,
@@ -16,6 +19,7 @@ import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources
 import { DatasetColCollectionName } from '@fastgpt/service/core/dataset/collection/schema';
 import { DatasetDataCollectionName } from '@fastgpt/service/core/dataset/data/schema';
 import { DatasetCollectionName } from '@fastgpt/service/core/dataset/schema';
+import { trainingMigrationError as errorMessage } from './errors';
 import {
   createMigrationBill,
   getCurrentBalance,
@@ -66,6 +70,51 @@ type Work = {
   insert?: boolean;
 };
 
+/** 在队列暂停后撤销旧执行权，结束在途 Job，放行后由对账重投剩余工作。 */
+export const discardActiveTrainingJobs = async ({
+  queue,
+  assertActive
+}: {
+  queue: Queue<DatasetTrainingJobData>;
+  assertActive: () => Promise<void>;
+}) => {
+  // 现有 Worker 在领取工作前检查队列是否暂停，已开始的写入继续由 Mongo runId 校验隔离。
+  await assertActive();
+  await getMigrationDb()
+    .collection(DatasetColCollectionName)
+    .updateMany(
+      {
+        'training.status': 'active',
+        'training.runId': { $exists: true }
+      },
+      {
+        $unset: { 'training.runId': '', 'training.runningItems': '' },
+        $inc: { 'training.revision': 1 }
+      }
+    );
+
+  const client = await queue.client;
+  for (const job of await queue.getActive()) {
+    if (!job?.id) continue;
+    // BullMQ 5.52 将在途锁放在 <jobId>:lock。用实际 token 执行原生失败转换，保留锁校验和去重清理。
+    const token = await client.get(queue.toKey(`${job.id}:lock`));
+    await assertActive();
+    try {
+      if (token) {
+        await job.moveToFailed(
+          new UnrecoverableError(errorMessage('jobDiscardedForMigration')),
+          token
+        );
+      } else {
+        await job.remove();
+      }
+    } catch (error) {
+      // Worker 或 stalled 检查可能已移走本条 Job。仍在 active 时交给迁移重试。
+      if ((await job.getState()) === 'active') throw error;
+    }
+  }
+};
+
 /** 在写入前核验源记录及所属文档，并为有效团队保留一份跨批余额判定。 */
 export const preflightSource = async ({ stage, row }: Source, execution: Execution) => {
   const scope = parseRecord(ScopeSchema, row.source);
@@ -83,7 +132,7 @@ export const applySource = ({ stage, row }: Source, execution: Execution) =>
     await execution.assertActive();
     const snapshot = getSnapshot(stage);
     const current = await snapshot.findOne({ _id: row._id }, { session });
-    if (!current) throw new Error('Frozen migration source disappeared');
+    if (!current) throw new Error(errorMessage('frozenSourceDisappeared'));
     if (current.receipt) return;
 
     const source = { stage, row: current };
@@ -122,24 +171,23 @@ export const applySource = ({ stage, row }: Source, execution: Execution) =>
       },
       { session }
     );
-    if (recorded.matchedCount !== 1)
-      throw new Error('Frozen migration result changed before commit');
+    if (recorded.matchedCount !== 1) throw new Error(errorMessage('receiptChanged'));
   });
 
 /** 从冻结来源逐条验收目标引用、所有权和实际保存的训练字段。 */
 export const validateSource = async ({ stage, row }: Source, migrationId: string) => {
   const receipt = row.receipt;
-  if (!receipt) throw new MigrationRecordError('Frozen source has no completed migration result');
+  if (!receipt) throw new MigrationRecordError(errorMessage('receiptMissing'));
   const scope = parseRecord(ScopeSchema, row.source);
   if (receipt.kind === 'deletedParent') {
     if (await readParent(scope))
-      throw new MigrationRecordError('Deleted source parent is now present');
+      throw new MigrationRecordError(errorMessage('deletedParentRestored'));
     return receipt.kind;
   }
   if (receipt.kind === 'indexed') {
     const task = parseRecord(LegacyTaskSchema, row.source);
     if (!task.dataId || !hasFormalIndexes(await readScopedData({ id: task.dataId, scope }))) {
-      throw new MigrationRecordError('Completed data is missing its formal index references');
+      throw new MigrationRecordError(errorMessage('completedDataIndexesMissing'));
     }
   }
   if (receipt.kind === 'coveredData') {
@@ -151,7 +199,7 @@ export const validateSource = async ({ stage, row }: Source, migrationId: string
         'source.dataId': row._id
       }))
     ) {
-      throw new MigrationRecordError('Data has no matching legacy task result');
+      throw new MigrationRecordError(errorMessage('legacyTaskResultMissing'));
     }
   }
   if (receipt.kind === 'rebuildSource') {
@@ -160,7 +208,7 @@ export const validateSource = async ({ stage, row }: Source, migrationId: string
       !task.dataId ||
       !(await getSnapshot('remainingData').findOne({ _id: task.dataId, 'receipt.kind': 'data' }))
     ) {
-      throw new MigrationRecordError('Legacy rebuild task has no migrated data result');
+      throw new MigrationRecordError(errorMessage('rebuildResultMissing'));
     }
   }
   if (!('targetId' in receipt)) return receipt.kind;
@@ -169,11 +217,10 @@ export const validateSource = async ({ stage, row }: Source, migrationId: string
     _id: `round:${scope.collectionId}`,
     ...scope
   });
-  if (!round)
-    throw new MigrationRecordError('Migrated target is missing its round validation record');
+  if (!round) throw new MigrationRecordError(errorMessage('roundValidationMissing'));
   const parent = await readParent(scope);
   if (!parent?.collection.training)
-    throw new MigrationRecordError('Migrated document training round is missing');
+    throw new MigrationRecordError(errorMessage('migratedRoundMissing'));
   verifyRound({ parent, scope, migrationId });
   const target =
     receipt.kind === 'parse'
@@ -184,9 +231,7 @@ export const validateSource = async ({ stage, row }: Source, migrationId: string
             .findOne({ _id: receipt.targetId, ...scope })
         : await readScopedData({ id: receipt.targetId, scope });
   if (!target || digestFields(target, receipt.fields) !== receipt.digest) {
-    throw new MigrationRecordError(
-      'Migrated target is missing or differs from the committed result'
-    );
+    throw new MigrationRecordError(errorMessage('targetChanged'));
   }
   return receipt.kind;
 };
@@ -205,7 +250,7 @@ export const validateAndRefreshRounds = async (
       const scope = parseRecord(ScopeSchema, round);
       const parent = await readParent(scope);
       if (!parent?.collection.training)
-        throw new MigrationRecordError('Migration training round is missing');
+        throw new MigrationRecordError(errorMessage('roundMissing'));
       const usageId = verifyRound({ parent, scope, migrationId: execution.migrationId });
       await validateMigrationBill({ ...parent, scope, usageId, time: execution.cutoverAt });
 
@@ -249,18 +294,18 @@ const readParent = async (scope: Scope, session?: ClientSession): Promise<Parent
     (!sameMongoId(scope.teamId, collection.teamId) ||
       !sameMongoId(scope.datasetId, collection.datasetId))
   ) {
-    throw new MigrationRecordError('Document belongs to a different team or knowledge base');
+    throw new MigrationRecordError(errorMessage('documentScopeMismatch'));
   }
   const dataset = await db
     .collection(DatasetCollectionName)
     .findOne({ _id: scope.datasetId }, { session });
   if (dataset && !sameMongoId(scope.teamId, dataset.teamId)) {
-    throw new MigrationRecordError('Knowledge base belongs to a different team');
+    throw new MigrationRecordError(errorMessage('datasetTeamMismatch'));
   }
   if (!dataset || (dataset.deleteTime !== null && dataset.deleteTime !== undefined) || !collection)
     return;
   if (dataset.type === DatasetTypeEnum.folder)
-    throw new MigrationRecordError('A folder cannot own training work');
+    throw new MigrationRecordError(errorMessage('folderCannotTrain'));
   return { collection, dataset };
 };
 
@@ -280,7 +325,7 @@ const verifyRound = ({
   if (parent.collection.training !== null && parent.collection.training !== undefined) {
     const training = parseRecord(DatasetCollectionTrainingSchema, parent.collection.training);
     if (training.usageId !== String(usageId) || training.runId) {
-      throw new MigrationRecordError('Document already has a different or running training round');
+      throw new MigrationRecordError(errorMessage('documentRoundConflict'));
     }
   }
   return usageId;
@@ -299,7 +344,7 @@ const readScopedData = async (
       !sameMongoId(scope.datasetId, data.datasetId) ||
       !sameMongoId(scope.collectionId, data.collectionId))
   ) {
-    throw new MigrationRecordError('Referenced data belongs to a different document');
+    throw new MigrationRecordError(errorMessage('dataScopeMismatch'));
   }
   return data;
 };
@@ -339,7 +384,7 @@ const planTask = async (
     };
   }
   if (task.mode === 'qa') {
-    if (!task.q?.trim()) throw new MigrationRecordError('QA source text is empty');
+    if (!task.q?.trim()) throw new MigrationRecordError(errorMessage('qaTextEmpty'));
     const errorMsg = getTaskError(task);
     return {
       kind: 'qa',
@@ -363,11 +408,11 @@ const planTask = async (
   if (!task.dataId) {
     if (task.mode === 'chunk' || isEnhancement(task.mode))
       return firstIndexWork({ task, cutoverAt });
-    throw new MigrationRecordError('Legacy index task is missing its data ID');
+    throw new MigrationRecordError(errorMessage('indexDataIdMissing'));
   }
 
   const data = await readScopedData({ id: task.dataId, scope }, session);
-  if (!data) throw new MigrationRecordError('Legacy index task references missing data');
+  if (!data) throw new MigrationRecordError(errorMessage('indexDataMissing'));
   const frozen = await getSnapshot('remainingData').findOne({ _id: task.dataId }, { session });
   const legacy = parseRecord(
     LegacyDataSchema,
@@ -383,16 +428,13 @@ const planTask = async (
       { session, projection: { _id: 1 } }
     )
   ) {
-    throw new MigrationRecordError('Multiple legacy tasks target the same data');
+    throw new MigrationRecordError(errorMessage('duplicateDataTask'));
   }
   if (legacy.indexStatus === Status.indexing || legacy.indexStatus === Status.error) {
     if (isRebuildTask(task))
-      throw new MigrationRecordError('Rebuild task references data that has never been indexed');
+      throw new MigrationRecordError(errorMessage('rebuildTargetNeverIndexed'));
     if (legacy.indexStatus === Status.indexing) {
-      if (!frozen)
-        throw new MigrationRecordError(
-          'Legacy first-index target is absent from the frozen snapshot'
-        );
+      if (!frozen) throw new MigrationRecordError(errorMessage('firstIndexTargetMissing'));
       assertUnchangedData({ data, frozen: frozen.source });
     } else if (frozen) {
       assertUnchangedData({ data, frozen: frozen.source });
@@ -403,7 +445,7 @@ const planTask = async (
     (legacy.indexStatus !== undefined && legacy.indexStatus !== Status.indexed) ||
     !hasFormalIndexes(data)
   )
-    throw new MigrationRecordError('Cannot determine legacy index state');
+    throw new MigrationRecordError(errorMessage('indexStateUnknown'));
   if (task.mode === 'index') return { kind: 'indexed' };
 
   // 旧增强任务可直接转入 rebuildIndex，已存在的正式索引不会取消这项重建任务。
@@ -416,7 +458,7 @@ const planRemainingData = async (
 ): Promise<Receipt | Work> => {
   const scope = ScopeSchema.parse(frozen);
   const data = await readScopedData({ id: frozen._id, scope }, session);
-  if (!data) throw new MigrationRecordError('Frozen data no longer exists');
+  if (!data) throw new MigrationRecordError(errorMessage('frozenDataMissing'));
   if (
     await getSnapshot('legacyTasks').findOne(
       {
@@ -434,7 +476,7 @@ const planRemainingData = async (
   const stage = getRebuildStage(frozen);
   if (stage) {
     if (!hasFormalIndexes(data))
-      throw new MigrationRecordError('Rebuild data has no formal index references');
+      throw new MigrationRecordError(errorMessage('rebuildIndexesMissing'));
     const related = await getSnapshot('legacyTasks').findOne(
       {
         'source.dataId': frozen._id,
@@ -449,10 +491,9 @@ const planRemainingData = async (
     return rebuildWork({ data: frozen, stage, evidence });
   }
   if (frozen.indexStatus !== Status.indexing) {
-    throw new MigrationRecordError('Unrecognized legacy data status');
+    throw new MigrationRecordError(errorMessage('unrecognizedDataStatus'));
   }
-  if (!hasIndexInput(data))
-    throw new MigrationRecordError('Legacy data has no usable text or image');
+  if (!hasIndexInput(data)) throw new MigrationRecordError(errorMessage('legacyDataInputMissing'));
   return {
     kind: 'data',
     targetId: frozen._id,
@@ -462,7 +503,7 @@ const planRemainingData = async (
       indexError: true,
       indexErrorMsg: frozen.indexErrorMsg?.trim()
         ? frozen.indexErrorMsg
-        : 'Legacy index task is missing. Retry using the saved data.'
+        : errorMessage('legacyIndexTaskMissing')
     }
   };
 };
@@ -481,13 +522,13 @@ const firstIndexWork = ({
   const a = task.a ?? content.a ?? undefined;
   const imageId = task.imageId ?? content.imageId;
   if (!hasIndexInput({ q, a, imageId }))
-    throw new MigrationRecordError('Legacy index task has no usable text or image');
+    throw new MigrationRecordError(errorMessage('legacyTaskInputMissing'));
   if (isS3ObjectKey(imageId, 'dataset')) {
     if (!isAuthorizedDatasetFileS3Key({ key: imageId, datasetId: String(task.datasetId) })) {
-      throw new MigrationRecordError('Legacy image belongs to a different knowledge base');
+      throw new MigrationRecordError(errorMessage('legacyImageScopeMismatch'));
     }
     if (!data && !S3Buckets.private)
-      throw new MigrationRecordError('Private storage is required to retain the migrated image');
+      throw new MigrationRecordError(errorMessage('privateStorageRequired'));
   }
   const errorMsg = getTaskError(task);
   const targetId = task.dataId ?? task._id;
@@ -570,7 +611,7 @@ const rebuildWork = ({
   const errorMsg = (() => {
     if (failed) {
       const message = data.indexErrorMsg?.trim() ? data.indexErrorMsg : evidence?.errorMsg;
-      if (!message?.trim()) throw new MigrationRecordError('Failed legacy rebuild has no error');
+      if (!message?.trim()) throw new MigrationRecordError(errorMessage('rebuildErrorMissing'));
       return message === insufficientPoints ? undefined : message;
     }
     return evidence && doHistoricalRebuild ? getTaskError(evidence) : undefined;
@@ -623,7 +664,7 @@ const assertUnchangedData = ({
   if (
     Object.keys(LegacyDataSchema.shape).some((key) => !isDeepStrictEqual(data[key], frozen[key]))
   ) {
-    throw new MigrationRecordError('Data status changed since the migration source was frozen');
+    throw new MigrationRecordError(errorMessage('dataStatusChanged'));
   }
 };
 
@@ -634,7 +675,7 @@ const verifyNewTarget = async (work: Work, session: ClientSession) => {
       .collection(name)
       .findOne({ _id: work.targetId }, { session, projection: { _id: 1 } })
   ) {
-    throw new MigrationRecordError('Migration target ID is already in use');
+    throw new MigrationRecordError(errorMessage('targetIdConflict'));
   }
 };
 
@@ -675,7 +716,7 @@ const ensureRound = async (
       { session }
     );
     if (updated.matchedCount !== 1)
-      throw new MigrationRecordError('Training round changed before creation');
+      throw new MigrationRecordError(errorMessage('roundChangedBeforeCreation'));
   } else if (pause && training.status !== 'paused_unpaid') {
     const updated = await collection.updateOne(
       { ...match, 'training.usageId': String(usageId) },
@@ -688,7 +729,7 @@ const ensureRound = async (
       { session }
     );
     if (updated.matchedCount !== 1)
-      throw new MigrationRecordError('Training round changed before pausing');
+      throw new MigrationRecordError(errorMessage('roundChangedBeforePausing'));
   }
   await recordRound({ scope, runnable: work.runnable }, session);
 };
@@ -710,7 +751,7 @@ const writeWork = async (
       { session }
     );
     if (updated.matchedCount !== 1)
-      throw new MigrationRecordError('Training round changed before writing the parse task');
+      throw new MigrationRecordError(errorMessage('roundChangedBeforeParse'));
   } else {
     const target = db.collection(
       work.kind === 'qa' ? DatasetQaTrainingCollectionName : DatasetDataCollectionName
@@ -732,7 +773,7 @@ const writeWork = async (
         { session }
       );
       if (updated.matchedCount !== 1)
-        throw new MigrationRecordError('Migration data changed before commit');
+        throw new MigrationRecordError(errorMessage('dataChangedBeforeCommit'));
     }
   }
   const fields = [...Object.keys(work.value), ...(work.unset ?? [])].sort();
@@ -777,5 +818,5 @@ const setRoundBalance = async ({
         : { $set: { 'training.status': 'active' }, $unset: { 'training.pausedAt': '' } }
     );
   if (result.matchedCount !== 1)
-    throw new MigrationRecordError('Migration round changed during balance refresh');
+    throw new MigrationRecordError(errorMessage('roundChangedDuringBalanceRefresh'));
 };

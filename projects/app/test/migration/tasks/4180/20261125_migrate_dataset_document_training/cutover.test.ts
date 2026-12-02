@@ -3,6 +3,7 @@ import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/dat
 import { LeaseCache } from '@fastgpt/dal/redis/caches/lease';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
+import { trainingMigrationError } from '@/migration/tasks/4180/20261125_migrate_dataset_document_training/errors';
 import { getMigrationStates } from '@/migration/entity';
 import { createSystemMigrationRunner } from '@/migration/runner';
 import { retrySystemMigration, startManualSystemMigration } from '@/migration/service';
@@ -20,7 +21,7 @@ const redisUrl = process.env.FASTGPT_TEST_REDIS_URL;
 const migrationId = '20261125_migrate_dataset_document_training';
 
 it.skipIf(!redisUrl)(
-  '管理入口失败重试后，通过真实 Redis 对账让文档 Worker 完成历史解析',
+  'discards an in-flight training job before its read returns and resumes saved work after cutover',
   async () => {
     const redis = await openTrainingQueue(redisUrl);
 
@@ -37,7 +38,8 @@ it.skipIf(!redisUrl)(
     const unpaidTeamId = new Types.ObjectId();
     const unpaidTmbId = new Types.ObjectId();
     const unpaidDatasetId = new Types.ObjectId();
-    const dummyJobId = new Types.ObjectId();
+    const runningCollectionId = new Types.ObjectId();
+    const waitingJobId = new Types.ObjectId();
     const legacySource = {
       _id: new Types.ObjectId(),
       teamId,
@@ -64,9 +66,20 @@ it.skipIf(!redisUrl)(
     const received: string[] = [];
     const queue = datasetTrainingMQService.getQueue();
     const sourceText = 'The migrated source still trains through the document worker.';
+    const runningSource = 'https://example.com/already-running-document';
+    const resumedText = 'This result comes from the new processing job.';
+    const activeRead = Promise.withResolvers<void>();
+    let initialRead = true;
+    let stoppedJobId: string | null | undefined;
     const read = vi
       .spyOn(datasetRead, 'readDatasetSourceRawText')
-      .mockResolvedValue({ rawText: sourceText });
+      .mockImplementation(async ({ sourceId }) => {
+        if (sourceId !== runningSource) return { rawText: sourceText };
+        if (!initialRead) return { rawText: resumedText };
+        initialRead = false;
+        await activeRead.promise;
+        return { rawText: 'This result belongs to the discarded job.' };
+      });
     const balance = vi.spyOn(teamLimit, 'checkTeamAIPoints').mockImplementation(async (id) => {
       if (id === String(unpaidTeamId)) throw TeamErrEnum.aiPointsNotEnough;
     });
@@ -80,6 +93,17 @@ it.skipIf(!redisUrl)(
             reportProgress: async (progress) => {
               await context.reportProgress(progress);
               if (progress.key === 'validation' && progress.status === 'running') {
+                await datasetTrainingMQService.enqueueBatch([String(waitingJobId)]);
+                expect(await queue.getJobCounts('paused')).toMatchObject({ paused: 1 });
+                expect(await queue.getActiveCount()).toBe(0);
+                if (!stoppedJobId) throw new Error('Expected a started Job');
+                expect(await queue.getJobState(stoppedJobId)).toBe('failed');
+                expect((await queue.getJob(stoppedJobId))?.failedReason).toBe(
+                  trainingMigrationError('jobDiscardedForMigration')
+                );
+                expect(await collections.findOne({ _id: runningCollectionId })).not.toHaveProperty(
+                  'training.runId'
+                );
                 await reconcileDatasetTrainingDocuments();
                 expect(await qa.findOne({ _id: expiredQa._id })).toBeTruthy();
                 expect(received).toEqual([]);
@@ -89,15 +113,14 @@ it.skipIf(!redisUrl)(
       }
     ];
     const runner = createSystemMigrationRunner({ migrations });
+    const leaseCalls = vi.spyOn(LeaseCache.prototype, 'withLease');
 
     try {
-      await queue.pause();
       const worker = await initDatasetTrainingWorker();
       worker.on('completed', ({ data }) => {
         received.push(data.collectionId);
       });
       await worker.waitUntilReady();
-      await datasetTrainingMQService.enqueueBatch([String(dummyJobId)]);
       await db.collection('datasets').insertMany([
         {
           _id: datasetId,
@@ -128,6 +151,22 @@ it.skipIf(!redisUrl)(
           trainingType: 'chunk'
         },
         {
+          _id: runningCollectionId,
+          teamId,
+          tmbId,
+          datasetId,
+          type: 'link',
+          name: 'Already running document',
+          rawLink: runningSource,
+          trainingType: 'chunk',
+          training: {
+            status: 'active',
+            usageId: String(new Types.ObjectId()),
+            revision: 1,
+            parse: { status: 'active' }
+          }
+        },
+        {
           _id: expiredCollectionId,
           teamId: unpaidTeamId,
           tmbId: unpaidTmbId,
@@ -144,24 +183,33 @@ it.skipIf(!redisUrl)(
       ]);
       await qa.insertOne(expiredQa);
       await db.collection('dataset_trainings').insertOne(legacySource);
+      await datasetTrainingMQService.enqueueBatch([String(runningCollectionId)]);
+      await vi.waitFor(() =>
+        expect(read).toHaveBeenCalledWith(expect.objectContaining({ sourceId: runningSource }))
+      );
+      stoppedJobId = await queue.getDeduplicationJobId(String(runningCollectionId));
 
       await runner.start();
       await runner.waitForBlockingMigrations();
       runner.startBackgroundMigrations();
-      await new LeaseCache().withLease({
+      const { wake } = await new LeaseCache().withLease({
         key: 'datasetTrainingReconcile',
         label: 'test running reconciliation',
         ttlMs: 60_000,
         fn: async () => {
           await startManualSystemMigration(migrationId, migrations);
-          await runner.wake();
-          expect((await getMigrationStates([migrationId]))[0]).toMatchObject({ status: 'failed' });
-          expect(await collections.findOne({ _id: collectionId })).not.toHaveProperty('training');
+          const wake = runner.wake();
+          await vi.waitFor(() =>
+            expect(leaseCalls).toHaveBeenCalledWith(
+              expect.objectContaining({ label: 'dataset document training migration' })
+            )
+          );
+          expect(await queue.isPaused()).toBe(false);
+          return { wake };
         }
       });
 
-      await retrySystemMigration(migrationId, migrations);
-      await runner.wake();
+      await wake;
       expect((await getMigrationStates([migrationId]))[0]).toMatchObject({
         status: 'succeeded',
         result: { legacyTasks: 1, documents: 1, parse: 1 }
@@ -175,14 +223,14 @@ it.skipIf(!redisUrl)(
       expect(await db.collection('dataset_trainings').findOne({ _id: legacySource._id })).toEqual(
         legacySource
       );
-      expect(await queue.isPaused()).toBe(true);
-      expect(await qa.findOne({ _id: expiredQa._id })).toBeTruthy();
-      expect(received).toEqual([]);
+      expect(await queue.isPaused()).toBe(false);
+      if (!stoppedJobId) throw new Error('Expected a started Job');
+      expect(await queue.getJobState(stoppedJobId)).toBe('failed');
+      activeRead.resolve();
 
-      await queue.resume();
-      await reconcileDatasetTrainingDocuments();
       await vi.waitFor(
         async () => {
+          expect(received).toContain(String(waitingJobId));
           expect(received).toContain(String(collectionId));
           expect(await collections.findOne({ _id: collectionId })).not.toHaveProperty('training');
           expect(await db.collection('dataset_datas').findOne({ collectionId })).toMatchObject({
@@ -191,11 +239,17 @@ it.skipIf(!redisUrl)(
               expect.objectContaining({ dataId: expect.any(String) })
             ])
           });
+          expect(
+            await db.collection('dataset_datas').findOne({ collectionId: runningCollectionId })
+          ).toMatchObject({ q: resumedText });
+          expect(await qa.findOne({ _id: expiredQa._id })).toBeNull();
         },
         { timeout: 10_000 }
       );
-      expect(read).toHaveBeenCalledOnce();
-      expect(await qa.findOne({ _id: expiredQa._id })).toBeNull();
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(
+        await db.collection('dataset_datas').countDocuments({ collectionId: runningCollectionId })
+      ).toBe(1);
 
       // 仅在隔离测试库演练验收后人工清理，Runner 的终态仍然不变。
       await db.collection('dataset_trainings').drop();
@@ -205,9 +259,11 @@ it.skipIf(!redisUrl)(
       expect(await db.collection('dataset_datas').countDocuments({ collectionId })).toBe(1);
     } finally {
       runner.stop();
+      activeRead.resolve();
+      leaseCalls.mockRestore();
+      await redis.close();
       read.mockRestore();
       balance.mockRestore();
-      await redis.close();
     }
   }
 );
