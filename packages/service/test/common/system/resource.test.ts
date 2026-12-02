@@ -86,4 +86,15 @@ describe('common/system/resource', () => {
       availableMemoryBytes: 16 * 1024 ** 3
     });
   });
+
+  it('无配额 cgroup 返回 UINT64_MAX 等超出物理内存的读数时回退到系统总内存', () => {
+    vi.mocked(process.constrainedMemory).mockReturnValue(18_446_744_073_709_552_000);
+    vi.mocked(process.availableMemory).mockReturnValue(10 * 1024 ** 3);
+
+    expect(getSystemMemoryInfo()).toEqual({
+      totalMemoryBytes: 16 * 1024 ** 3,
+      constrainedMemoryBytes: 16 * 1024 ** 3,
+      availableMemoryBytes: 10 * 1024 ** 3
+    });
+  });
 });

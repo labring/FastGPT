@@ -28,7 +28,7 @@ describe('worker/lightweightResource', () => {
       idleWorkerTimeoutMs: 60 * 1000,
       minIdleWorkers: 1
     });
-    expect(getLightweightWorkerPoolOptions().resourceLimits).toEqual(
+    expect(getLightweightWorkerPoolOptions().resourceLimits()).toEqual(
       getWorkerResourceLimits({ maxOldGenerationSizeMbCap: 1024 })
     );
   });

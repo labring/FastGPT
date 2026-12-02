@@ -178,7 +178,7 @@ describe('worker/function', () => {
       expect(poolCfg.maxReservedThreads).toBe(availableParallelism());
       expect(poolCfg.taskTimeoutMs).toBe(5 * 60 * 1000);
       expect(poolCfg.maxTasksPerWorker).toBe(100);
-      expect(poolCfg.resourceLimits).toEqual(getWorkerResourceLimits());
+      expect(poolCfg.resourceLimits).toBeUndefined();
       expect(poolCfg.resourcePolicy.queueTimeoutMs).toBe(30 * 60 * 1000);
       expect(poolCfg.idleWorkerTimeoutMs).toBe(60 * 1000);
       expect(poolCfg.minIdleWorkers).toBe(1);
@@ -604,7 +604,7 @@ describe('worker/function', () => {
       const poolCfg = mockGetWorkerController.mock.calls[0][0];
       expect(poolCfg.name).toBe(WorkerNameEnum.htmlStr2Md);
       expect(poolCfg.maxReservedThreads).toBe(Math.min(availableParallelism(), 8));
-      expect(poolCfg.resourceLimits).toEqual(
+      expect(poolCfg.resourceLimits()).toEqual(
         getWorkerResourceLimits({ maxOldGenerationSizeMbCap: 1024 })
       );
       expect(poolCfg.taskTimeoutMs).toBe(5 * 60 * 1000);

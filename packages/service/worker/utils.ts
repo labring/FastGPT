@@ -70,7 +70,10 @@ export const getWorkerResourceLimits = ({
   const effectiveBytes = (() => {
     if (constrainedMemoryBytes !== undefined) return constrainedMemoryBytes;
     const { constrainedMemoryBytes: constrained, totalMemoryBytes } = getSystemMemoryInfo();
-    return constrained > 0 ? constrained : totalMemoryBytes;
+    if (constrained > 0 && (totalMemoryBytes <= 0 || constrained <= totalMemoryBytes)) {
+      return constrained;
+    }
+    return totalMemoryBytes;
   })();
 
   if (!Number.isFinite(effectiveBytes) || effectiveBytes <= 0) return undefined;
@@ -1315,7 +1318,7 @@ export const getWorkerController = <Props, Response>(props: {
   maxReservedThreads: number; // 池内线程数量上限，达到上限且没有空闲线程时排队
   taskTimeoutMs?: number; // 单任务执行超时（毫秒），默认 60000，从派发时计时，超时终止线程
   maxTasksPerWorker?: number; // 单线程完成任务数上限，默认 1000，达到后回收线程
-  resourceLimits?: ResourceLimits; // 单 Worker 线程 Node 原生内存上限，默认按容器一半内存兜底
+  resourceLimits?: ResourceLimits | (() => ResourceLimits | undefined); // 单 Worker 线程 Node 原生内存上限；支持惰性工厂，仅首次建池时求值
   resourcePolicy?: WorkerPoolResourcePolicy<Props>; // 资源准入和排队超时策略，未配置时仅按线程容量调度
   idleWorkerTimeoutMs?: number; // 空闲回收等待时间（毫秒），未配置或为 0 时不按空闲时长回收
   minIdleWorkers?: number; // 空闲回收时保留的线程数，默认 0，不会主动创建线程
@@ -1341,7 +1344,13 @@ export const getWorkerController = <Props, Response>(props: {
     return pool;
   }
 
-  global.workerPoll[name] = new WorkerPool(props);
+  const { resourceLimits, ...poolProps } = props;
+  const resolvedResourceLimits =
+    typeof resourceLimits === 'function' ? resourceLimits() : resourceLimits;
+  global.workerPoll[name] = new WorkerPool({
+    ...poolProps,
+    ...(resolvedResourceLimits !== undefined && { resourceLimits: resolvedResourceLimits })
+  });
 
   return global.workerPoll[name] as WorkerPool<Props, Response>;
 };

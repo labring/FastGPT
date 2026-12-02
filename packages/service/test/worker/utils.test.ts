@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -923,6 +924,46 @@ describe('worker/utils WorkerPool', () => {
     );
   });
 
+  it('getWorkerController 仅在首次建池时求值惰性 resourceLimits 工厂', () => {
+    fs.writeFileSync(path.join(tmpDir, 'worker', 'workflowBuilderMermaid.js'), workerScript);
+    const factory = vi.fn(() => ({ maxOldGenerationSizeMb: 512 }));
+    const first = getWorkerController({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 1,
+      resourceLimits: factory,
+      logger: createLogger()
+    });
+    pools.push(first);
+    const second = getWorkerController({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 1,
+      resourceLimits: factory,
+      logger: createLogger()
+    });
+
+    expect(second).toBe(first);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(first.resourceLimits).toEqual({ maxOldGenerationSizeMb: 512 });
+  });
+
+  it('无进程级 --max-old-space-size 覆盖时，Worker 内实际 V8 heap_size_limit 按 resourceLimits 生效', () => {
+    const script = `
+      const { Worker } = require('node:worker_threads');
+      const w = new Worker(
+        "const v8=require('node:v8');const {parentPort}=require('node:worker_threads');parentPort.postMessage(Math.round(v8.getHeapStatistics().heap_size_limit/1024/1024));",
+        { eval: true, resourceLimits: { maxOldGenerationSizeMb: 256 } }
+      );
+      w.on('message', (mb) => process.stdout.write(String(mb)));
+    `;
+    const output = execFileSync(process.execPath, ['-e', script], {
+      env: { ...process.env, NODE_OPTIONS: '' },
+      encoding: 'utf8'
+    });
+    const effectiveHeapLimitMb = Number(output.trim());
+    expect(effectiveHeapLimitMb).toBeGreaterThanOrEqual(256);
+    expect(effectiveHeapLimitMb).toBeLessThanOrEqual(512);
+  });
+
   it('worker 触发 resourceLimits 堆上限时只终止当前线程，后续任务继续可用', async () => {
     const logger = createLogger();
     const pool = createPool<{ simple: true; oom?: true; payload?: string }, { payload: string }>({
@@ -962,6 +1003,21 @@ describe('worker/utils getWorkerResourceLimits', () => {
     expect(getWorkerResourceLimits({ constrainedMemoryBytes: 128 * 1024 * 1024 })).toEqual({
       maxOldGenerationSizeMb: 128
     });
+  });
+
+  it('无配额 cgroup 返回 UINT64_MAX 时按物理内存兜底，真实小配额仍按 cgroup 生效', () => {
+    const constrainedSpy = vi
+      .spyOn(process, 'constrainedMemory')
+      .mockReturnValue(18_446_744_073_709_552_000);
+    const expectedFromTotal = Math.max(128, Math.floor((os.totalmem() / (1024 * 1024)) * 0.5));
+    try {
+      expect(getWorkerResourceLimits()).toEqual({ maxOldGenerationSizeMb: expectedFromTotal });
+
+      constrainedSpy.mockReturnValue(2 * GIB);
+      expect(getWorkerResourceLimits()).toEqual({ maxOldGenerationSizeMb: 1024 });
+    } finally {
+      constrainedSpy.mockRestore();
+    }
   });
 
   it('内存上限无效时返回 undefined', () => {

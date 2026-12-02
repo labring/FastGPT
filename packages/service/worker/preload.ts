@@ -16,7 +16,7 @@ export const preLoadWorker = async () => {
   const workerController = getWorkerController({
     name: WorkerNameEnum.countGptMessagesTokens,
     maxReservedThreads: max,
-    resourceLimits: getTokenWorkerResourceLimits()
+    resourceLimits: getTokenWorkerResourceLimits
   });
 
   await Promise.all(

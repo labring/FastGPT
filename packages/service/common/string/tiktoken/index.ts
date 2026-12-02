@@ -40,7 +40,7 @@ const getTokenCountWorkerController = <Response = number>() =>
   getWorkerController<CountGptMessagesTokensWorkerPayload, Response>({
     name: WorkerNameEnum.countGptMessagesTokens,
     maxReservedThreads: getTokenWorkerCount(),
-    resourceLimits: getTokenWorkerResourceLimits()
+    resourceLimits: getTokenWorkerResourceLimits
   });
 
 /**

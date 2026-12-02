@@ -1,5 +1,5 @@
 import type { SplitProps, SplitResponse } from '../common/string/textSplitter';
-import { getWorkerController, getWorkerResourceLimits, WorkerNameEnum } from './utils';
+import { getWorkerController, WorkerNameEnum } from './utils';
 import type { ReadFileResponse } from './readFile/type';
 import { isTestEnv } from '@fastgpt/global/common/system/constants';
 import { getAbortError, throwIfAborted } from '@fastgpt/global/common/system/utils';
@@ -72,9 +72,9 @@ const getReadFileWorker = () => {
     taskTimeoutMs: fileTimeoutSeconds * 1000,
     // worker 环境只在创建线程时注入，版本变化时回收空闲线程使新配置生效
     workerEnvVersion,
-    // mammoth/xlsx/pdf-parse 历史上有 module 级缓存与潜在内存泄漏，定期回收 worker
+    // mammoth/xlsx/pdf-parse 历史上有 module 级缓存与潜在内存泄漏，定期回收 worker；
+    // resourceLimits 复用 WorkerPool 构造器默认值（容器一半内存），避免每次获取池时重复探测系统内存。
     maxTasksPerWorker: 100,
-    resourceLimits: getWorkerResourceLimits(),
     resourcePolicy: {
       getTaskResourceBytes: ({ extension, bufferSize, initialResourceBytes }) =>
         initialResourceBytes ??

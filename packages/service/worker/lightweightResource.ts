@@ -47,12 +47,15 @@ export const createLightweightWorkerResourcePolicy = <
   resourcePollIntervalMs: lightweightWorkerResourceConstants.resourcePollIntervalMs
 });
 
+const getLightweightWorkerResourceLimits = () =>
+  getWorkerResourceLimits({
+    maxOldGenerationSizeMbCap: lightweightWorkerResourceConstants.maxOldGenerationSizeMb
+  });
+
 /** 返回 HTML 转 Markdown 和文本切块共用的 WorkerPool 资源参数。 */
 export const getLightweightWorkerPoolOptions = <Props>() => ({
   maxReservedThreads: getLightweightWorkerMaxWorkers(),
-  resourceLimits: getWorkerResourceLimits({
-    maxOldGenerationSizeMbCap: lightweightWorkerResourceConstants.maxOldGenerationSizeMb
-  }),
+  resourceLimits: getLightweightWorkerResourceLimits,
   resourcePolicy: createLightweightWorkerResourcePolicy<Props>(),
   idleWorkerTimeoutMs: lightweightWorkerResourceConstants.idleWorkerTimeoutMs,
   minIdleWorkers: lightweightWorkerResourceConstants.minIdleWorkers

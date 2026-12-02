@@ -38,7 +38,7 @@ describe('worker/function production text2Chunks', () => {
     const poolConfig = mockGetWorkerController.mock.calls[0][0];
     expect(poolConfig.name).toBe(WorkerNameEnum.text2Chunks);
     expect(poolConfig.maxReservedThreads).toBe(Math.min(availableParallelism(), 8));
-    expect(poolConfig.resourceLimits).toEqual(
+    expect(poolConfig.resourceLimits()).toEqual(
       getWorkerResourceLimits({ maxOldGenerationSizeMbCap: 1024 })
     );
     expect(poolConfig.taskTimeoutMs).toBe(5 * 60 * 1000);

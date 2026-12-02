@@ -65,8 +65,12 @@ export const getSystemMemoryInfo = (): SystemMemoryInfo => {
       ? detectedTotalMemoryBytes
       : 0;
   const detectedConstrainedMemoryBytes = process.constrainedMemory();
+  // Linux cgroup v2 未配置内存配额（memory.max = max）时，Node.js 的 process.constrainedMemory()
+  // 会返回 UINT64_MAX（~1.84e19）；高于宿主机物理总内存的读数视为无有效容器约束，回退到总内存。
   const constrainedMemoryBytes =
-    Number.isFinite(detectedConstrainedMemoryBytes) && detectedConstrainedMemoryBytes > 0
+    Number.isFinite(detectedConstrainedMemoryBytes) &&
+    detectedConstrainedMemoryBytes > 0 &&
+    (totalMemoryBytes <= 0 || detectedConstrainedMemoryBytes <= totalMemoryBytes)
       ? detectedConstrainedMemoryBytes
       : totalMemoryBytes;
   const detectedAvailableMemoryBytes = process.availableMemory();
