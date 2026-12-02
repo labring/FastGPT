@@ -76,13 +76,7 @@ const DatasetPickerInput = ({
       </Grid>
       {isOpen && (
         <DatasetSelectModal
-          defaultSelectedDatasets={selectedDatasets.map((item) => ({
-            datasetId: item.datasetId,
-            name: item.name,
-            avatar: item.avatar,
-            vectorModel: item.vectorModel,
-            error: item.error
-          }))}
+          defaultSelectedDatasets={selectedDatasets}
           onChange={(nextDatasets) => onChange?.(nextDatasets)}
           onClose={onClose}
         />

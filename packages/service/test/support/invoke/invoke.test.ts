@@ -443,7 +443,6 @@ describe('InvokeProcessor dataset:read & dataset input helpers', () => {
 
   it('校验 dataset:read 权限并透传 authorizedDatasetIds 与 isRoot', () => {
     const unauthorized = createProcessor();
-    expect(() => unauthorized.assertDatasetReadPermission()).toThrow(ERROR_ENUM.unAuthorization);
     expect(() => unauthorized.getDatasetReadSession()).toThrow(ERROR_ENUM.unAuthorization);
 
     const processor = new InvokeProcessor({

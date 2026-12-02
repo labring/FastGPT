@@ -1350,4 +1350,106 @@ describe('prepareAppWorkflowResources', () => {
       getSystemToolDetailSpy.mockRestore();
     }
   });
+
+  it('preserves unchanged verified tool dataset bindings across degraded draft saves', async () => {
+    const verifiedDataset = await MongoDataset.create({
+      teamId,
+      tmbId: '65f000000000000000000099',
+      name: 'Verified Tool Dataset'
+    });
+    const unverifiedDataset = await MongoDataset.create({
+      teamId,
+      tmbId: '65f000000000000000000099',
+      name: 'Unverified Tool Dataset'
+    });
+
+    const buildDatasetToolNodes = (datasetIds: string[]) => [
+      {
+        nodeId: 'agent-ds-1',
+        name: 'Agent',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+            value: [
+              {
+                id: 'systemTool-datasetInvokeTest',
+                source: 'system',
+                version: '1.0.0',
+                inputs: [{ key: 'datasets', mode: AgentToolInputModeEnum.manual }],
+                config: {
+                  datasets: datasetIds.map((datasetId) => ({ datasetId }))
+                }
+              }
+            ]
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    const appId = 'app-degraded-dataset-recovery';
+    const initialNodes = buildDatasetToolNodes([String(verifiedDataset._id)]);
+    const initialDraftVersion = {
+      appId,
+      nodes: initialNodes as any,
+      resources: [{ type: 'dataset' as const, id: String(verifiedDataset._id) }]
+    };
+
+    const getSystemToolDetailSpy = vi
+      .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')
+      .mockRejectedValue(new Error('Plugin service temporarily unavailable'));
+
+    try {
+      // Unchanged verified dataset binding is preserved on degraded draft save.
+      const degradedExtraction = await inspectAppResourcesWithToolModels({
+        nodes: initialNodes as any,
+        teamId,
+        onToolDetailError: 'ignore'
+      });
+      expect(degradedExtraction.resources).toEqual([]);
+      expect(degradedExtraction.unresolvedToolCandidates).toHaveLength(1);
+
+      const savedDraftResources = await resolveAppResourcesByPermission({
+        appId,
+        extracted: degradedExtraction.resources,
+        unresolvedToolCandidates: degradedExtraction.unresolvedToolCandidates,
+        tmbId,
+        teamId,
+        blockOnUnauthorized: false,
+        draftVersion: initialDraftVersion
+      });
+      expect(savedDraftResources).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+
+      // Adding a new dataset ID (even if in baseline) is not preserved unless it was already bound on the same key.
+      const addedNodes = buildDatasetToolNodes([
+        String(verifiedDataset._id),
+        String(unverifiedDataset._id)
+      ]);
+      const addedExtraction = await inspectAppResourcesWithToolModels({
+        nodes: addedNodes as any,
+        teamId,
+        onToolDetailError: 'ignore'
+      });
+      const addedDraftResources = await resolveAppResourcesByPermission({
+        appId,
+        extracted: addedExtraction.resources,
+        unresolvedToolCandidates: addedExtraction.unresolvedToolCandidates,
+        tmbId,
+        teamId,
+        blockOnUnauthorized: false,
+        draftVersion: {
+          ...initialDraftVersion,
+          resources: [
+            { type: 'dataset' as const, id: String(verifiedDataset._id) },
+            { type: 'dataset' as const, id: String(unverifiedDataset._id) }
+          ]
+        }
+      });
+      expect(addedDraftResources).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+    } finally {
+      getSystemToolDetailSpy.mockRestore();
+    }
+  });
 });

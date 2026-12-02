@@ -151,18 +151,95 @@ export const isDebugInvokeToolId = (toolId?: string): boolean => {
   );
 };
 
-const getSchemaInputKeysByRenderType = (
-  inputSchema: JSONSchemaInputType | undefined,
-  renderType: FlowNodeInputTypeEnum
-): string[] => {
-  if (!inputSchema) return [];
+type SchemaResourceKeys = {
+  modelKeys: string[];
+  datasetKeys: string[];
+};
 
-  return jsonSchema2NodeInput({
+const extractSchemaResourceKeys = (
+  inputSchema: JSONSchemaInputType | undefined
+): SchemaResourceKeys => {
+  if (!inputSchema) return { modelKeys: [], datasetKeys: [] };
+
+  const modelKeys: string[] = [];
+  const datasetKeys: string[] = [];
+  for (const schemaInput of jsonSchema2NodeInput({
     jsonSchema: inputSchema,
     schemaType: 'systemTool'
-  })
-    .filter((schemaInput) => getSelectedInputRenderType(schemaInput) === renderType)
-    .map((schemaInput) => schemaInput.key);
+  })) {
+    const renderType = getSelectedInputRenderType(schemaInput);
+    if (renderType === FlowNodeInputTypeEnum.selectLLMModel) {
+      modelKeys.push(schemaInput.key);
+    } else if (renderType === FlowNodeInputTypeEnum.selectDataset) {
+      datasetKeys.push(schemaInput.key);
+    }
+  }
+
+  return { modelKeys, datasetKeys };
+};
+
+const extractExplicitModelIds = (rawValue: unknown): string[] => {
+  const rawModelId =
+    typeof rawValue === 'string'
+      ? rawValue.trim()
+      : typeof rawValue === 'object' &&
+          rawValue !== null &&
+          !Array.isArray(rawValue) &&
+          'modelId' in rawValue &&
+          typeof rawValue.modelId === 'string'
+        ? rawValue.modelId.trim()
+        : '';
+  return rawModelId ? [normalizeEntityId(rawModelId)] : [];
+};
+
+const resolveAuthorizedInvokeResourceIds = ({
+  resourceContext,
+  teamId,
+  resourceType,
+  normalizeSnapshotId = (id: string) => id,
+  schemaKeys,
+  toolInput,
+  extractInputIds
+}: {
+  resourceContext?: {
+    teamId?: string;
+    resourceMap: Map<string, { type: string; id: string }>;
+  };
+  teamId: string;
+  resourceType: 'model' | 'dataset';
+  normalizeSnapshotId?: (id: string) => string;
+  schemaKeys: string[];
+  toolInput?: Record<string, unknown>;
+  extractInputIds: (rawValue: unknown) => string[];
+}): string[] => {
+  if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
+    return [];
+  }
+
+  const snapshotIds = new Set(
+    Array.from(resourceContext.resourceMap.values())
+      .filter((item) => item.type === resourceType)
+      .map((item) => normalizeSnapshotId(item.id))
+  );
+  if (snapshotIds.size === 0 || !toolInput || schemaKeys.length === 0) {
+    return [];
+  }
+
+  const authorizedIds = new Set<string>();
+  for (const key of schemaKeys) {
+    // 仅授权当前调用显式传入的参数，不采信插件 Schema 静态默认值。
+    if (!Object.hasOwn(toolInput, key)) {
+      continue;
+    }
+
+    for (const id of extractInputIds(toolInput[key])) {
+      if (snapshotIds.has(id)) {
+        authorizedIds.add(id);
+      }
+    }
+  }
+
+  return Array.from(authorizedIds);
 };
 
 /**
@@ -194,49 +271,16 @@ export const resolveAuthorizedInvokeModelIds = ({
   ) {
     return [];
   }
-  if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
-    return [];
-  }
 
-  const snapshotModelIds = new Set(
-    Array.from(resourceContext.resourceMap.values())
-      .filter((item) => item.type === 'model')
-      .map((item) => normalizeEntityId(item.id.trim()))
-  );
-  if (snapshotModelIds.size === 0 || !toolInput) {
-    return [];
-  }
-
-  const modelKeys = getSchemaInputKeysByRenderType(
-    inputSchema,
-    FlowNodeInputTypeEnum.selectLLMModel
-  );
-  const authorizedIds = new Set<string>();
-
-  for (const key of modelKeys) {
-    // 仅授权当前调用显式传入的模型参数，不采信插件 Schema 静态默认值。
-    if (!Object.hasOwn(toolInput, key)) {
-      continue;
-    }
-    const rawValue = toolInput[key];
-    const rawModelId =
-      typeof rawValue === 'string'
-        ? rawValue.trim()
-        : typeof rawValue === 'object' &&
-            rawValue !== null &&
-            !Array.isArray(rawValue) &&
-            'modelId' in rawValue &&
-            typeof rawValue.modelId === 'string'
-          ? rawValue.modelId.trim()
-          : '';
-    const modelId = rawModelId ? normalizeEntityId(rawModelId) : '';
-
-    if (modelId && snapshotModelIds.has(modelId)) {
-      authorizedIds.add(modelId);
-    }
-  }
-
-  return Array.from(authorizedIds);
+  return resolveAuthorizedInvokeResourceIds({
+    resourceContext,
+    teamId,
+    resourceType: 'model',
+    normalizeSnapshotId: (id) => normalizeEntityId(id.trim()),
+    schemaKeys: extractSchemaResourceKeys(inputSchema).modelKeys,
+    toolInput,
+    extractInputIds: extractExplicitModelIds
+  });
 };
 
 /**
@@ -265,56 +309,21 @@ export const resolveAuthorizedInvokeDatasetIds = ({
   if (!permissions?.includes(PluginPermissionEnum['dataset:read'])) {
     return [];
   }
-  if (!resourceContext || (resourceContext.teamId && resourceContext.teamId !== teamId)) {
-    return [];
-  }
 
-  const snapshotDatasetIds = new Set(
-    Array.from(resourceContext.resourceMap.values())
-      .filter((item) => item.type === 'dataset')
-      .map((item) => item.id)
-  );
-  if (snapshotDatasetIds.size === 0 || !toolInput) {
-    return [];
-  }
-
-  const datasetKeys = getSchemaInputKeysByRenderType(
-    inputSchema,
-    FlowNodeInputTypeEnum.selectDataset
-  );
-  const authorizedIds = new Set<string>();
-
-  for (const key of datasetKeys) {
-    // 仅授权当前调用显式传入的知识库参数，不采信插件 Schema 静态默认值。
-    if (!Object.hasOwn(toolInput, key)) {
-      continue;
-    }
-
-    for (const datasetId of normalizeDatasetIdList(toolInput[key])) {
-      if (snapshotDatasetIds.has(datasetId)) {
-        authorizedIds.add(datasetId);
-      }
-    }
-  }
-
-  return Array.from(authorizedIds);
+  return resolveAuthorizedInvokeResourceIds({
+    resourceContext,
+    teamId,
+    resourceType: 'dataset',
+    schemaKeys: extractSchemaResourceKeys(inputSchema).datasetKeys,
+    toolInput,
+    extractInputIds: normalizeDatasetIdList
+  });
 };
 
-/**
- * 将工具运行入参中声明为 `selectDataset` 的字段归一化为纯 `string[]`，
- * 屏蔽前端选择器存储的 `SelectedDatasetType[]` 展示对象结构，使插件侧始终只处理标准知识库 ID 数组。
- */
-export const normalizeInvokeToolDatasetInputs = ({
-  inputSchema,
-  toolInput
-}: {
-  inputSchema?: JSONSchemaInputType;
-  toolInput: Record<string, unknown>;
-}): Record<string, unknown> => {
-  const datasetKeys = getSchemaInputKeysByRenderType(
-    inputSchema,
-    FlowNodeInputTypeEnum.selectDataset
-  );
+const normalizeInvokeToolDatasetInputsByKeys = (
+  datasetKeys: string[],
+  toolInput: Record<string, unknown>
+): Record<string, unknown> => {
   if (datasetKeys.length === 0) return toolInput;
 
   let normalized: Record<string, unknown> | undefined;
@@ -330,6 +339,22 @@ export const normalizeInvokeToolDatasetInputs = ({
 
   return normalized ?? toolInput;
 };
+
+/**
+ * 将工具运行入参中声明为 `selectDataset` 的字段归一化为纯 `string[]`，
+ * 屏蔽前端选择器存储的 `SelectedDatasetType[]` 展示对象结构，使插件侧始终只处理标准知识库 ID 数组。
+ */
+export const normalizeInvokeToolDatasetInputs = ({
+  inputSchema,
+  toolInput
+}: {
+  inputSchema?: JSONSchemaInputType;
+  toolInput: Record<string, unknown>;
+}): Record<string, unknown> =>
+  normalizeInvokeToolDatasetInputsByKeys(
+    extractSchemaResourceKeys(inputSchema).datasetKeys,
+    toolInput
+  );
 
 /**
  * 统一编排系统工具执行的入参归一（`selectDataset` 展示对象投影与未填可选字段清理）
@@ -368,28 +393,35 @@ export const prepareSystemToolInvoke = ({
   pluginInput: Record<string, unknown>;
   invokeToken?: string;
 } => {
-  const toolInput = normalizeInvokeToolDatasetInputs({
-    inputSchema,
-    toolInput: rawToolInput
-  });
+  const { modelKeys, datasetKeys } = extractSchemaResourceKeys(inputSchema);
+  const toolInput = normalizeInvokeToolDatasetInputsByKeys(datasetKeys, rawToolInput);
   const pluginInput = stripUnsetOptionalToolInputs({
     input: toolInput,
     inputSchema
   });
-  const authorizedModelIds = resolveAuthorizedInvokeModelIds({
-    permissions,
-    resourceContext,
-    teamId,
-    inputSchema,
-    toolInput
-  });
-  const authorizedDatasetIds = resolveAuthorizedInvokeDatasetIds({
-    permissions,
-    resourceContext,
-    teamId,
-    inputSchema,
-    toolInput
-  });
+  const authorizedModelIds =
+    permissions?.includes(PluginPermissionEnum['model:invoke']) ||
+    permissions?.includes(PluginPermissionEnum['dataset:read'])
+      ? resolveAuthorizedInvokeResourceIds({
+          resourceContext,
+          teamId,
+          resourceType: 'model',
+          normalizeSnapshotId: (id) => normalizeEntityId(id.trim()),
+          schemaKeys: modelKeys,
+          toolInput,
+          extractInputIds: extractExplicitModelIds
+        })
+      : [];
+  const authorizedDatasetIds = permissions?.includes(PluginPermissionEnum['dataset:read'])
+    ? resolveAuthorizedInvokeResourceIds({
+        resourceContext,
+        teamId,
+        resourceType: 'dataset',
+        schemaKeys: datasetKeys,
+        toolInput,
+        extractInputIds: normalizeDatasetIdList
+      })
+    : [];
   const invokeToken = appId
     ? new InvokeProcessor({
         appId,
@@ -458,10 +490,6 @@ export class InvokeProcessor {
 
   assertModelInvokePermission() {
     this.assertPermission(PluginPermissionEnum['model:invoke']);
-  }
-
-  assertDatasetReadPermission() {
-    this.assertPermission(PluginPermissionEnum['dataset:read']);
   }
 
   getSessionWithPermission(permission: PluginPermissionEnumType): InvokeSessionType {

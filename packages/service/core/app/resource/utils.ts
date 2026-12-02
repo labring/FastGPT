@@ -324,7 +324,8 @@ export const extractAppResources = ({
         input.key !== NodeInputKeyEnum.datasetSelectList &&
         input.key !== NodeInputKeyEnum.datasetParams
       ) {
-        addDataset(input.value ?? input.defaultValue);
+        // 仅提取用户在节点上显式绑定的知识库，不采信插件静态 Schema 默认值。
+        addDataset(input.value);
       }
       if (input.key === NodeInputKeyEnum.skills) {
         addSkills(input.value);

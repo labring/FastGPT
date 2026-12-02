@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
+import { Call } from '@test/utils/request';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
@@ -26,7 +26,7 @@ vi.mock('@fastgpt/service/core/app/tool/systemTool/systemTool.repo', () => ({
   }
 }));
 
-import { handler } from '@/pages/api/invoke/dataset/search';
+import apiHandler from '@/pages/api/invoke/dataset/search';
 
 const DATASET_ID = '507f1f77bcf86cd799439011';
 
@@ -44,24 +44,22 @@ const createToken = (overrides?: Partial<ConstructorParameters<typeof InvokeProc
     ...overrides
   }).generateToken();
 
-const createReq = ({
+const callApi = ({
   body,
   token,
   acceptLanguage
 }: {
-  body: unknown;
+  body: Record<string, unknown>;
   token?: string;
   acceptLanguage?: string;
 }) =>
-  ({
+  Call(apiHandler, {
     body,
     headers: {
       ...(token !== undefined ? { authorization: `Bearer ${token}` } : {}),
       ...(acceptLanguage ? { 'accept-language': acceptLanguage } : {})
     }
-  }) as ApiRequestProps;
-
-const res = {} as ApiResponseType<any>;
+  });
 
 describe('POST /api/invoke/dataset/search', () => {
   beforeEach(() => {
@@ -88,17 +86,14 @@ describe('POST /api/invoke/dataset/search', () => {
 
   it('authenticates invoke token, normalizes text-only params, and returns validated search result', async () => {
     const token = createToken();
-    const result = await handler(
-      createReq({
-        token,
-        acceptLanguage: 'zh-CN,zh;q=0.9',
-        body: {
-          scope: { datasetIds: [DATASET_ID] },
-          query: { text: '  FastGPT plugin  ' }
-        }
-      }),
-      res
-    );
+    const { raw: _raw, ...result } = await callApi({
+      token,
+      acceptLanguage: 'zh-CN,zh;q=0.9',
+      body: {
+        scope: { datasetIds: [DATASET_ID] },
+        query: { text: '  FastGPT plugin  ' }
+      }
+    });
 
     expect(mocks.searchDatasetForInvoke).toHaveBeenCalledTimes(1);
     const call = mocks.searchDatasetForInvoke.mock.calls[0][0];
@@ -134,22 +129,16 @@ describe('POST /api/invoke/dataset/search', () => {
 
   it('rejects missing or invalid bearer tokens', async () => {
     await expect(
-      handler(
-        createReq({
-          body: { scope: { datasetIds: [DATASET_ID] }, query: { text: 'q' } }
-        }),
-        res
-      )
+      callApi({
+        body: { scope: { datasetIds: [DATASET_ID] }, query: { text: 'q' } }
+      })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
 
     await expect(
-      handler(
-        createReq({
-          token: 'invalid-token',
-          body: { scope: { datasetIds: [DATASET_ID] }, query: { text: 'q' } }
-        }),
-        res
-      )
+      callApi({
+        token: 'invalid-token',
+        body: { scope: { datasetIds: [DATASET_ID] }, query: { text: 'q' } }
+      })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
 
     expect(mocks.searchDatasetForInvoke).not.toHaveBeenCalled();
@@ -161,13 +150,10 @@ describe('POST /api/invoke/dataset/search', () => {
     });
 
     await expect(
-      handler(
-        createReq({
-          token,
-          body: { scope: { datasetIds: [DATASET_ID] }, query: { text: 'q' } }
-        }),
-        res
-      )
+      callApi({
+        token,
+        body: { scope: { datasetIds: [DATASET_ID] }, query: { text: 'q' } }
+      })
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
 
     expect(mocks.searchDatasetForInvoke).not.toHaveBeenCalled();
@@ -189,26 +175,21 @@ describe('POST /api/invoke/dataset/search', () => {
   ])('rejects invalid request body: %j', async (body) => {
     const token = createToken();
 
-    await expect(handler(createReq({ token, body }), res)).rejects.toBeInstanceOf(
-      ApiRequestInputParseError
-    );
+    await expect(callApi({ token, body })).rejects.toBeInstanceOf(ApiRequestInputParseError);
     expect(mocks.searchDatasetForInvoke).not.toHaveBeenCalled();
   });
 
   it('strips unknown top-level fields for forward-compatible rolling upgrades', async () => {
     const token = createToken();
 
-    await handler(
-      createReq({
-        token,
-        body: {
-          scope: { datasetIds: [DATASET_ID] },
-          query: { text: 'q' },
-          actor: { isRoot: true }
-        }
-      }),
-      res
-    );
+    await callApi({
+      token,
+      body: {
+        scope: { datasetIds: [DATASET_ID] },
+        query: { text: 'q' },
+        actor: { isRoot: true }
+      }
+    });
 
     expect(mocks.searchDatasetForInvoke).toHaveBeenCalledTimes(1);
     expect(mocks.searchDatasetForInvoke.mock.calls[0][0].params).not.toHaveProperty('actor');

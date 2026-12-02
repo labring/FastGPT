@@ -7,7 +7,6 @@ import type { DatasetCollectionSearchRepository } from '@fastgpt/dal/db/repos/da
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
-import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { search } from '@fastgpt/service/core/dataset/search/service';
 import { createDatasetSearchRuntime } from '@fastgpt/service/core/dataset/search/runtime';
@@ -26,8 +25,8 @@ import {
   LimitTypeEnum
 } from '@fastgpt/service/common/api/frequencyLimit';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
-import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
 import { createUsage, pushChatItemUsage } from '@fastgpt/service/support/wallet/usage/controller';
+import { buildDatasetSearchUsageItems } from './search';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { isDebugInvokeToolId } from '@fastgpt/service/support/invoke/invoke';
@@ -230,24 +229,8 @@ export const searchDatasetForInvoke = ({
         if (items.length === 0) return;
 
         try {
-          const phaseModuleNames = {
-            embedding: i18nT('account_usage:embedding_index'),
-            rerank: i18nT('account_usage:rerank'),
-            queryExtension: i18nT('common:core.module.template.Query extension'),
-            queryExtensionEmbedding: i18nT('account_usage:ai.query_extension_embedding'),
-            imageCaption: i18nT('account_usage:image_parse')
-          };
           const toolName = await resolveToolName();
-          const list = items.map((item) => ({
-            moduleName: phaseModuleNames[item.phase],
-            modelId: item.model.modelId,
-            inputTokens: item.inputTokens,
-            outputTokens: item.outputTokens,
-            cacheReadTokens: item.cacheReadTokens,
-            cacheCreationTokens: item.cacheCreationTokens,
-            amount: item.usedUserOpenAIKey ? 0 : formatModelChars2Points(item).totalPoints
-          }));
-          const totalPoints = list.reduce((sum, item) => sum + item.amount, 0);
+          const { list, totalPoints } = buildDatasetSearchUsageItems(items);
 
           const usageId = session.usageId?.trim() ?? '';
           if (usageId !== '') {
