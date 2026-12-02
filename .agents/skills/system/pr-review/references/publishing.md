@@ -11,7 +11,7 @@
 
 ## 发布内容与提交
 
-正文以 `# AI Review：{PR Title}` 开头，采用主 skill 精简结构（无内容章节省略），列出 `pro` 两端 SHA 及变化情况，末尾附快照标记与唯一结果标记（第二行替换为 `pass`、`needs_changes`、`blocked` 或 `rejected`）：
+正文以 `# AI Review：{PR Title}` 开头，严格按主 skill 固定二级标题与顺序输出（`## 审查结论` → `## PR 总结` → `## 必须修复` → `## 讨论项` → `## 非阻塞建议` → `## 评论与复审核对` → `## 验证与摘要`）：除 `rejected` 外，**`## 审查结论`、`## PR 总结`、`## 验证与摘要` 及各自的固定加粗子项在首审与复审中均不得省略、合并或改名**，`base / head / merge-base / pro / worktree`（含 `pro` 两端 SHA 及变化情况）固定写在 `## 审查结论` 第二行，仅无内容的条件章节整节省略；末尾附快照标记与唯一结果标记（第二行替换为 `pass`、`needs_changes`、`blocked` 或 `rejected`）：
 
 ```text
 <!-- fastgpt-codex-review:v2:{owner}/{repo}:{number}:{headRefOid}:{baseRefName}:{merge_base_commit.sha} -->
