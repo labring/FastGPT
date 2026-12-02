@@ -164,6 +164,7 @@ describe('opsPerf histogram and scale utilities', () => {
       queryExtensionByModel: []
     });
     expect(legacyOverview.embeddingByModel).toEqual([]);
+    expect('fullTextEngine' in legacyOverview.meta).toBe(false);
 
     const evt = OpsPerfEventSchema.parse({
       domain: 'dataset.rerank',

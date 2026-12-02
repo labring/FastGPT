@@ -414,14 +414,9 @@ export default function DatasetSearchPerf(): JSX.Element {
       >
         <HStack spacing={2} flexWrap={'wrap'} fontSize={'xs'}>
           {overview?.meta && (
-            <>
-              <MyTag type={'borderFill'} colorSchema={'blue'}>
-                {t('admin:ops_perf_vector_engine')}: {overview.meta.vectorEngine.toUpperCase()}
-              </MyTag>
-              <MyTag type={'borderFill'} colorSchema={'purple'}>
-                {t('admin:ops_perf_fulltext_engine')}: {overview.meta.fullTextEngine.toUpperCase()}
-              </MyTag>
-            </>
+            <MyTag type={'borderFill'} colorSchema={'blue'}>
+              {t('admin:ops_perf_search_engine')}: {overview.meta.vectorEngine.toUpperCase()}
+            </MyTag>
           )}
         </HStack>
 
