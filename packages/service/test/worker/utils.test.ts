@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -20,8 +21,14 @@ vi.mock('@fastgpt/service/env', () => ({
   serviceEnv: mockEnv
 }));
 
-const { getSafeEnv, getWorkerController, WorkerPool, WorkerNameEnum, isExpectedWorkerTaskError } =
-  await import('@fastgpt/service/worker/utils');
+const {
+  getSafeEnv,
+  getWorkerController,
+  getWorkerResourceLimits,
+  WorkerPool,
+  WorkerNameEnum,
+  isExpectedWorkerTaskError
+} = await import('@fastgpt/service/worker/utils');
 
 const workerScript = `
 const { parentPort } = require('worker_threads');
@@ -52,6 +59,10 @@ parentPort.on('message', (message) => {
   }
 
   if (message.simple) {
+    if (message.oom) {
+      const chunks = [];
+      while (true) chunks.push('x'.repeat(1024 * 1024));
+    }
     if (message.exit) {
       process.exit(0);
     }
@@ -898,6 +909,170 @@ describe('worker/utils WorkerPool', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('默认将一半内存 resourceLimits 透传给 worker 线程', async () => {
+    const pool = createPool<{ simple: true; payload: string }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1
+    });
+
+    await expect(pool.run({ simple: true, payload: 'ok' })).resolves.toEqual({ payload: 'ok' });
+    expect(pool.workerQueue).toHaveLength(1);
+    expect(pool.workerQueue[0].worker.resourceLimits?.maxOldGenerationSizeMb).toBe(
+      getWorkerResourceLimits()?.maxOldGenerationSizeMb
+    );
+  });
+
+  it('getWorkerController 仅在首次建池时求值惰性 resourceLimits 工厂', () => {
+    fs.writeFileSync(path.join(tmpDir, 'worker', 'workflowBuilderMermaid.js'), workerScript);
+    const factory = vi.fn(() => ({ maxOldGenerationSizeMb: 512 }));
+    const first = getWorkerController({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 1,
+      resourceLimits: factory,
+      logger: createLogger()
+    });
+    pools.push(first);
+    const second = getWorkerController({
+      name: WorkerNameEnum.workflowBuilderMermaid,
+      maxReservedThreads: 1,
+      resourceLimits: factory,
+      logger: createLogger()
+    });
+
+    expect(second).toBe(first);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(first.resourceLimits).toEqual({ maxOldGenerationSizeMb: 512 });
+  });
+
+  it('按真实生产 Dockerfile runner 入口参数启动时，Worker 内实际 V8 heap_size_limit 按 resourceLimits 生效', () => {
+    const repoRoot = path.resolve(import.meta.dirname, '../../../../');
+    const dockerfiles = [
+      path.join(repoRoot, 'projects/app/Dockerfile'),
+      path.join(repoRoot, 'pro/admin/Dockerfile')
+    ].filter((filePath, index) => index === 0 || fs.existsSync(filePath));
+
+    const parseRunnerNodeLaunch = (dockerfilePath: string) => {
+      const content = fs.readFileSync(dockerfilePath, 'utf8');
+      // 只解析最终 runner stage（最后一个 FROM 之后）的 ENV NODE_OPTIONS 与 ENTRYPOINT。
+      const runnerStage = content.split(/^FROM\s+/m).at(-1) ?? content;
+      const nodeOptionsLine = runnerStage
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => /^ENV\s+NODE_OPTIONS=/.test(line))
+        .at(-1);
+      const nodeOptions = nodeOptionsLine
+        ? nodeOptionsLine
+            .replace(/^ENV\s+NODE_OPTIONS=/, '')
+            .trim()
+            .replace(/^["']|["']$/g, '')
+        : '';
+
+      const entrypointLine = runnerStage
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('ENTRYPOINT '))
+        .at(-1);
+      if (!entrypointLine) {
+        throw new Error(`Missing ENTRYPOINT in ${dockerfilePath}`);
+      }
+      const args = JSON.parse(entrypointLine.slice('ENTRYPOINT '.length)) as string[];
+      const tokens =
+        args[0] === 'node'
+          ? args.slice(1)
+          : args[0] === 'sh' && args[1] === '-c'
+            ? args[2]
+                .trim()
+                .split(/\s+/)
+                .slice(args[2].trim().startsWith('exec ') ? 2 : 1)
+            : [];
+      if (tokens.length === 0) {
+        throw new Error(`Unexpected ENTRYPOINT format in ${dockerfilePath}: ${entrypointLine}`);
+      }
+      return { nodeFlags: tokens.slice(0, -1), nodeOptions };
+    };
+
+    const script = `
+      const { Worker } = require('node:worker_threads');
+      const w = new Worker(
+        "const v8=require('node:v8');const {parentPort}=require('node:worker_threads');parentPort.postMessage(Math.round(v8.getHeapStatistics().heap_size_limit/1024/1024));",
+        { eval: true, resourceLimits: { maxOldGenerationSizeMb: 256 } }
+      );
+      w.on('message', (mb) => process.stdout.write(String(mb)));
+    `;
+
+    for (const dockerfilePath of dockerfiles) {
+      const { nodeFlags, nodeOptions } = parseRunnerNodeLaunch(dockerfilePath);
+      const output = execFileSync(process.execPath, [...nodeFlags, '-e', script], {
+        env: { ...process.env, NODE_OPTIONS: nodeOptions },
+        encoding: 'utf8'
+      });
+      const effectiveHeapLimitMb = Number(output.trim());
+      expect(effectiveHeapLimitMb, dockerfilePath).toBeGreaterThanOrEqual(256);
+      expect(effectiveHeapLimitMb, dockerfilePath).toBeLessThanOrEqual(512);
+    }
+  });
+
+  it('worker 触发 resourceLimits 堆上限时只终止当前线程，后续任务继续可用', async () => {
+    const logger = createLogger();
+    const pool = createPool<{ simple: true; oom?: true; payload?: string }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      resourceLimits: { maxOldGenerationSizeMb: 64 },
+      logger
+    });
+
+    await expect(pool.run({ simple: true, oom: true })).rejects.toMatchObject({
+      code: 'ERR_WORKER_OUT_OF_MEMORY'
+    });
+    expect(pool.workerQueue).toHaveLength(0);
+    await expect(pool.run({ simple: true, payload: 'recovered' })).resolves.toEqual({
+      payload: 'recovered'
+    });
+  });
+});
+
+describe('worker/utils getWorkerResourceLimits', () => {
+  const GIB = 1024 * 1024 * 1024;
+
+  it('默认按容器内存一半设置 maxOldGenerationSizeMb，支持固定封顶与小容器退让', () => {
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: 8 * GIB })).toEqual({
+      maxOldGenerationSizeMb: 4096
+    });
+    expect(
+      getWorkerResourceLimits({ constrainedMemoryBytes: 8 * GIB, maxOldGenerationSizeMbCap: 1024 })
+    ).toEqual({
+      maxOldGenerationSizeMb: 1024
+    });
+    expect(
+      getWorkerResourceLimits({ constrainedMemoryBytes: GIB, maxOldGenerationSizeMbCap: 1024 })
+    ).toEqual({
+      maxOldGenerationSizeMb: 512
+    });
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: 128 * 1024 * 1024 })).toEqual({
+      maxOldGenerationSizeMb: 128
+    });
+  });
+
+  it('无配额 cgroup 返回 UINT64_MAX 时按物理内存兜底，真实小配额仍按 cgroup 生效', () => {
+    const constrainedSpy = vi
+      .spyOn(process, 'constrainedMemory')
+      .mockReturnValue(18_446_744_073_709_552_000);
+    const expectedFromTotal = Math.max(128, Math.floor((os.totalmem() / (1024 * 1024)) * 0.5));
+    try {
+      expect(getWorkerResourceLimits()).toEqual({ maxOldGenerationSizeMb: expectedFromTotal });
+
+      constrainedSpy.mockReturnValue(2 * GIB);
+      expect(getWorkerResourceLimits()).toEqual({ maxOldGenerationSizeMb: 1024 });
+    } finally {
+      constrainedSpy.mockRestore();
+    }
+  });
+
+  it('内存上限无效时返回 undefined', () => {
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: 0 })).toBeUndefined();
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: Number.NaN })).toBeUndefined();
   });
 });
 

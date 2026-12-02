@@ -1,8 +1,9 @@
-import type { TransferListItem, Worker as NodeWorker } from 'worker_threads';
+import type { ResourceLimits, TransferListItem, Worker as NodeWorker } from 'worker_threads';
 import { Worker } from 'worker_threads';
 import { randomUUID } from 'node:crypto';
 import path from 'path';
 import { getLogger, LogCategories } from '../common/logger';
+import { getSystemMemoryInfo } from '../common/system/resource';
 import { getSystemInstanceConfig } from '../common/system/systemInstanceConfig/runtime';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { parseWorkerLogPayload } from './utils/logger';
@@ -48,15 +49,52 @@ export const getSafeEnv = () => {
   };
 };
 
-const createNodeWorker = (workerPath: string) => {
+const MIB = 1024 * 1024;
+const WORKER_HALF_MEMORY_RATIO = 0.5;
+const MIN_WORKER_OLD_GEN_SIZE_MB = 128;
+
+/**
+ * 计算单个 Worker 线程的 Node 原生 V8 堆内存上限（resourceLimits）。
+ *
+ * 默认按容器内存上限的一半兜底，避免单任务失控把整个 Pod OOMKill；
+ * 传入 `maxOldGenerationSizeMbCap` 时在“一半内存”与固定上限之间取较小值，
+ * 兼顾轻量任务固定封顶（如 1024 MB）与小内存容器自动退让。
+ */
+export const getWorkerResourceLimits = ({
+  maxOldGenerationSizeMbCap,
+  constrainedMemoryBytes
+}: {
+  maxOldGenerationSizeMbCap?: number;
+  constrainedMemoryBytes?: number;
+} = {}): ResourceLimits | undefined => {
+  // 容器内存约束与无配额回退统一以 getSystemMemoryInfo 为单一事实源。
+  const effectiveBytes = constrainedMemoryBytes ?? getSystemMemoryInfo().constrainedMemoryBytes;
+
+  if (!Number.isFinite(effectiveBytes) || effectiveBytes <= 0) return undefined;
+
+  const halfMemoryMb = Math.floor((effectiveBytes / MIB) * WORKER_HALF_MEMORY_RATIO);
+  const cappedMb =
+    maxOldGenerationSizeMbCap !== undefined &&
+    Number.isFinite(maxOldGenerationSizeMbCap) &&
+    maxOldGenerationSizeMbCap > 0
+      ? Math.min(halfMemoryMb, Math.floor(maxOldGenerationSizeMbCap))
+      : halfMemoryMb;
+
+  return {
+    maxOldGenerationSizeMb: Math.max(MIN_WORKER_OLD_GEN_SIZE_MB, cappedMb)
+  };
+};
+
+const createNodeWorker = (workerPath: string, resourceLimits?: ResourceLimits) => {
   return new Worker(workerPath, {
-    env: getSafeEnv()
+    env: getSafeEnv(),
+    ...(resourceLimits && { resourceLimits })
   });
 };
 
-export const getWorker = (name: `${WorkerNameEnum}`) => {
+export const getWorker = (name: `${WorkerNameEnum}`, resourceLimits?: ResourceLimits) => {
   const workerPath = path.join(process.cwd(), 'worker', `${name}.js`);
-  return createNodeWorker(workerPath);
+  return createNodeWorker(workerPath, resourceLimits);
 };
 
 type WorkerTaskLogContext = {
@@ -164,6 +202,21 @@ export type WorkerPoolLogger = Pick<
   ReturnType<typeof getLogger>,
   'debug' | 'info' | 'warn' | 'error'
 >;
+
+export type WorkerPoolOptions<Props = Record<string, any>> = {
+  name: WorkerNameEnum; // Worker 类型，对应 worker/<name>.js 线程入口
+  maxReservedThreads: number; // 池内线程数量上限，达到上限且没有空闲线程时排队
+  taskTimeoutMs?: number; // 单任务执行超时（毫秒），默认 60000，从派发时计时，超时终止线程
+  maxTasksPerWorker?: number; // 单线程完成任务数上限，默认 1000，达到后回收线程
+  resourceLimits?: ResourceLimits; // 单 Worker 线程 Node 原生内存上限，默认按容器一半内存兜底
+  resourcePolicy?: WorkerPoolResourcePolicy<Props>; // 资源准入和排队超时策略，未配置时仅按线程容量调度
+  idleWorkerTimeoutMs?: number; // 空闲回收等待时间（毫秒），未配置或为 0 时不按空闲时长回收
+  minIdleWorkers?: number; // 空闲回收时保留的线程数，默认 0，不会主动创建线程
+  queueWarningThreshold?: number; // 排队告警阈值，默认取线程上限且至少为 1，仅告警、不限制排队
+  getTaskType?: (data: Props) => string; // 提取日志中的任务类型，默认返回 'default'
+  logger?: WorkerPoolLogger; // 日志记录器，默认使用 INFRA.WORKER 分类
+  workerEnvVersion?: string; // worker 启动环境版本；变化时回收空闲线程
+};
 
 export class WorkerTaskResourceLimitError extends Error {
   constructor({ requiredBytes, maximumBytes }: { requiredBytes: number; maximumBytes: number }) {
@@ -290,6 +343,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
   maxReservedThreads: number;
   taskTimeoutMs: number;
   maxTasksPerWorker: number;
+  resourceLimits?: ResourceLimits;
   resourcePolicy?: WorkerPoolResourcePolicy<Props>;
   idleWorkerTimeoutMs?: number;
   minIdleWorkers: number;
@@ -310,6 +364,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     maxReservedThreads,
     taskTimeoutMs = 60000,
     maxTasksPerWorker = 1000,
+    resourceLimits = getWorkerResourceLimits(),
     resourcePolicy,
     idleWorkerTimeoutMs,
     minIdleWorkers = 0,
@@ -317,23 +372,12 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     getTaskType = () => 'default',
     logger = getLogger(LogCategories.INFRA.WORKER),
     workerEnvVersion
-  }: {
-    name: WorkerNameEnum; // Worker 类型，对应 worker/<name>.js 线程入口
-    maxReservedThreads: number; // 池内线程数量上限，达到上限且没有空闲线程时排队
-    taskTimeoutMs?: number; // 单任务执行超时（毫秒），默认 60000，从派发时计时，超时终止线程
-    maxTasksPerWorker?: number; // 单线程完成任务数上限，默认 1000，达到后回收线程
-    resourcePolicy?: WorkerPoolResourcePolicy<Props>; // 资源准入和排队超时策略，未配置时仅按线程容量调度
-    idleWorkerTimeoutMs?: number; // 空闲回收等待时间（毫秒），未配置或为 0 时不按空闲时长回收
-    minIdleWorkers?: number; // 空闲回收时保留的线程数，默认 0，不会主动创建线程
-    queueWarningThreshold?: number; // 排队告警阈值，默认取线程上限且至少为 1，仅告警、不限制排队
-    getTaskType?: (data: Props) => string; // 提取日志中的任务类型，默认返回 'default'
-    logger?: WorkerPoolLogger; // 日志记录器，默认使用 INFRA.WORKER 分类
-    workerEnvVersion?: string; // worker 启动环境版本；变化时回收空闲线程
-  }) {
+  }: WorkerPoolOptions<Props>) {
     this.name = name;
     this.maxReservedThreads = maxReservedThreads;
     this.taskTimeoutMs = taskTimeoutMs;
     this.maxTasksPerWorker = maxTasksPerWorker;
+    this.resourceLimits = resourceLimits;
     this.resourcePolicy = resourcePolicy;
     this.idleWorkerTimeoutMs = idleWorkerTimeoutMs;
     this.minIdleWorkers = minIdleWorkers;
@@ -347,6 +391,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       workerName: this.name,
       maxWorkers: this.maxReservedThreads,
       taskTimeoutMs: this.taskTimeoutMs,
+      resourceLimits: this.resourceLimits,
       queueTimeoutMs: this.resourcePolicy?.queueTimeoutMs,
       queueWarningThreshold: this.queueWarningThreshold,
       maxTasksPerWorker: this.maxTasksPerWorker,
@@ -798,7 +843,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     const logger = this.logger;
     // Create a new worker and push it queue.
     const workerId = randomUUID();
-    const worker = getWorker(this.name);
+    const worker = getWorker(this.name, this.resourceLimits);
 
     const item: WorkerQueueItem<Props> = {
       id: workerId,
@@ -1264,19 +1309,11 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
 }
 
 /** 按任务类型复用进程内线程池；首次调用确定调度参数和线程入口，后续调用复用同一实例。 */
-export const getWorkerController = <Props, Response>(props: {
-  name: WorkerNameEnum; // Worker 类型，对应线程入口；同类型复用缓存的线程池
-  maxReservedThreads: number; // 池内线程数量上限，达到上限且没有空闲线程时排队
-  taskTimeoutMs?: number; // 单任务执行超时（毫秒），默认 60000，从派发时计时，超时终止线程
-  maxTasksPerWorker?: number; // 单线程完成任务数上限，默认 1000，达到后回收线程
-  resourcePolicy?: WorkerPoolResourcePolicy<Props>; // 资源准入和排队超时策略，未配置时仅按线程容量调度
-  idleWorkerTimeoutMs?: number; // 空闲回收等待时间（毫秒），未配置或为 0 时不按空闲时长回收
-  minIdleWorkers?: number; // 空闲回收时保留的线程数，默认 0，不会主动创建线程
-  queueWarningThreshold?: number; // 排队告警阈值，默认取线程上限且至少为 1，仅告警、不限制排队
-  getTaskType?: (data: Props) => string; // 提取日志中的任务类型，默认返回 'default'
-  logger?: WorkerPoolLogger; // 日志记录器，默认使用 INFRA.WORKER 分类
-  workerEnvVersion?: string; // worker 启动环境版本；变化时回收空闲线程
-}) => {
+export const getWorkerController = <Props, Response>(
+  props: Omit<WorkerPoolOptions<Props>, 'resourceLimits'> & {
+    resourceLimits?: ResourceLimits | (() => ResourceLimits | undefined); // 单 Worker 线程 Node 原生内存上限；支持惰性工厂，仅首次建池时求值
+  }
+) => {
   if (!global.workerPoll) {
     // @ts-ignore
     global.workerPoll = {};
@@ -1294,7 +1331,13 @@ export const getWorkerController = <Props, Response>(props: {
     return pool;
   }
 
-  global.workerPoll[name] = new WorkerPool(props);
+  const { resourceLimits, ...poolProps } = props;
+  const resolvedResourceLimits =
+    typeof resourceLimits === 'function' ? resourceLimits() : resourceLimits;
+  global.workerPoll[name] = new WorkerPool({
+    ...poolProps,
+    ...(resolvedResourceLimits !== undefined && { resourceLimits: resolvedResourceLimits })
+  });
 
   return global.workerPoll[name] as WorkerPool<Props, Response>;
 };

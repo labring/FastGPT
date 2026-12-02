@@ -110,4 +110,6 @@ EXPOSE 3000
 
 USER nextjs
 
-ENTRYPOINT ["node","--max-old-space-size=4096","./projects/app/server.js"]
+# 不在启动参数写死 --max-old-space-size，避免 V8 进程级参数覆盖 WorkerPool 单线程 resourceLimits；
+# Node 24 会按容器 cgroup 内存自动估算主线程堆上限，各 Worker 池按自身 resourceLimits 独立收敛。
+ENTRYPOINT ["node","./projects/app/server.js"]

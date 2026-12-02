@@ -1,9 +1,10 @@
 import { getSystemCpuInfo } from '../common/system/resource';
 import { fileParseResourceConstants, getFileParseMemoryState } from './fileParseResource';
-import type { WorkerPoolResourcePolicy } from './utils';
+import { getWorkerResourceLimits, type WorkerPoolResourcePolicy } from './utils';
 
 export const lightweightWorkerResourceConstants = {
-  maxWorkers: 5,
+  maxWorkers: 8,
+  maxOldGenerationSizeMb: 1024,
   queueTimeoutMs: fileParseResourceConstants.queueTimeoutMs,
   resourcePollIntervalMs: 30 * 1000,
   idleWorkerTimeoutMs: fileParseResourceConstants.idleWorkerTimeoutMs,
@@ -13,7 +14,7 @@ export const lightweightWorkerResourceConstants = {
 /**
  * 返回轻量转换 Worker 的并发硬上限。
  *
- * CPU 并行度已考虑容器配额与进程亲和性；额外限制为 5，避免轻量任务在大规格机器上瞬间创建过多线程。
+ * CPU 并行度已考虑容器配额与进程亲和性；额外限制为 8，避免轻量任务在大规格机器上瞬间创建过多线程。
  */
 export const getLightweightWorkerMaxWorkers = (
   parallelism = getSystemCpuInfo().availableCpuCount
@@ -46,9 +47,15 @@ export const createLightweightWorkerResourcePolicy = <
   resourcePollIntervalMs: lightweightWorkerResourceConstants.resourcePollIntervalMs
 });
 
+const getLightweightWorkerResourceLimits = () =>
+  getWorkerResourceLimits({
+    maxOldGenerationSizeMbCap: lightweightWorkerResourceConstants.maxOldGenerationSizeMb
+  });
+
 /** 返回 HTML 转 Markdown 和文本切块共用的 WorkerPool 资源参数。 */
 export const getLightweightWorkerPoolOptions = <Props>() => ({
   maxReservedThreads: getLightweightWorkerMaxWorkers(),
+  resourceLimits: getLightweightWorkerResourceLimits,
   resourcePolicy: createLightweightWorkerResourcePolicy<Props>(),
   idleWorkerTimeoutMs: lightweightWorkerResourceConstants.idleWorkerTimeoutMs,
   minIdleWorkers: lightweightWorkerResourceConstants.minIdleWorkers
