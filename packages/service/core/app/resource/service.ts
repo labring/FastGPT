@@ -147,11 +147,11 @@ type SelectedToolCandidateIdentity = {
   version?: string;
 };
 
-type ToolModelKeysLookupResult =
+type ToolResourceKeysLookupResult =
   | { status: 'resolved'; keys: string[]; datasetKeys: string[] }
   | { status: 'unavailable' };
 
-export type SystemToolModelKeyCache = Map<string, Promise<ToolModelKeysLookupResult>>;
+export type SystemToolModelKeyCache = Map<string, Promise<ToolResourceKeysLookupResult>>;
 
 export const createSystemToolModelKeyCache = (): SystemToolModelKeyCache => new Map();
 
@@ -249,7 +249,7 @@ const extractSelectResourceKeysFromToolDetail = (
   };
 };
 
-const lookupSystemToolSelectLLMModelKeys = ({
+const lookupSystemToolSelectResourceKeys = ({
   identity,
   cache,
   onToolDetailError = 'ignore'
@@ -257,7 +257,7 @@ const lookupSystemToolSelectLLMModelKeys = ({
   identity: SelectedToolCandidateIdentity;
   cache: SystemToolModelKeyCache;
   onToolDetailError?: ToolDetailErrorPolicy;
-}): Promise<ToolModelKeysLookupResult> => {
+}): Promise<ToolResourceKeysLookupResult> => {
   const cacheKey = getToolCandidateIdentityKey(identity);
   let pending = cache.get(cacheKey);
   if (!pending) {
@@ -270,7 +270,7 @@ const lookupSystemToolSelectLLMModelKeys = ({
         version: identity.version || undefined
       })
       .then(
-        (detail): ToolModelKeysLookupResult => ({
+        (detail): ToolResourceKeysLookupResult => ({
           status: 'resolved',
           ...extractSelectResourceKeysFromToolDetail(detail)
         })
@@ -278,7 +278,7 @@ const lookupSystemToolSelectLLMModelKeys = ({
     // 仅跨记录复用成功解析的结果；临时故障不钉死在共享缓存中，避免同一批后续记录无法恢复查验。
     pending =
       onToolDetailError === 'ignore'
-        ? request.catch((): ToolModelKeysLookupResult => {
+        ? request.catch((): ToolResourceKeysLookupResult => {
             if (cache.get(cacheKey) === pending) {
               cache.delete(cacheKey);
             }
@@ -392,7 +392,7 @@ export const resolveSelectedToolModelKeysResolver = async ({
 
   await Promise.all(
     Array.from(uniqueIdentities.entries()).map(async ([cacheKey, identity]) => {
-      const result = await lookupSystemToolSelectLLMModelKeys({
+      const result = await lookupSystemToolSelectResourceKeys({
         identity,
         cache,
         onToolDetailError
@@ -417,7 +417,7 @@ export const resolveSelectedToolModelKeysResolver = async ({
   };
 };
 
-const collectSelectedToolModelCandidates = ({
+const collectSelectedToolResourceCandidates = ({
   nodes = [],
   teamId
 }: {
@@ -534,7 +534,7 @@ const inspectSelectedToolModelResources = async ({
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
 }): Promise<AppResourcesExtractionResult> => {
-  const candidates = collectSelectedToolModelCandidates({ nodes, teamId });
+  const candidates = collectSelectedToolResourceCandidates({ nodes, teamId });
 
   if (candidates.length === 0) {
     return {
@@ -551,7 +551,7 @@ const inspectSelectedToolModelResources = async ({
 
   await Promise.all(
     candidates.map(async (candidate) => {
-      const lookupResult = await lookupSystemToolSelectLLMModelKeys({
+      const lookupResult = await lookupSystemToolSelectResourceKeys({
         identity: candidate,
         cache: modelKeyCache,
         onToolDetailError
@@ -700,7 +700,7 @@ const resolvePreservedUnresolvedToolModelResources = async ({
   );
   if (baselineModelIds.size === 0) return [];
 
-  const draftCandidates = collectSelectedToolModelCandidates({
+  const draftCandidates = collectSelectedToolResourceCandidates({
     nodes: draftNodes,
     teamId
   });

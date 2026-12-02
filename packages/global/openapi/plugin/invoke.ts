@@ -520,16 +520,17 @@ export type InvokeOpenAIErrorResponseType = z.infer<typeof InvokeOpenAIErrorResp
  * Description: 插件通过 invoke token 检索团队知识库（一期仅支持纯文本检索）
  * Tags: ['通用-反向调用', '插件']
  * ============================================================================ */
-export const InvokeDatasetSearchBodySchema = z.strictObject({
+export const InvokeDatasetSearchBodySchema = z.object({
   scope: DatasetSearchParamsSchema.shape.scope,
   query: z
-    .strictObject({
+    .object({
       text: z
         .string()
         .trim()
         .min(1)
         .max(10000)
-        .meta({ description: '检索文本', example: '如何创建知识库？' })
+        .meta({ description: '检索文本', example: '如何创建知识库？' }),
+      imageKeys: z.never().optional()
     })
     .meta({
       description: '搜索内容（一期仅支持纯文本检索，不支持 imageKeys）',

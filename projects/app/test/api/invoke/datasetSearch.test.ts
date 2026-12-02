@@ -185,11 +185,6 @@ describe('POST /api/invoke/dataset/search', () => {
     {
       scope: { datasetIds: [DATASET_ID] },
       query: { text: '   ' }
-    },
-    {
-      scope: { datasetIds: [DATASET_ID] },
-      query: { text: 'q' },
-      actor: { isRoot: true }
     }
   ])('rejects invalid request body: %j', async (body) => {
     const token = createToken();
@@ -198,5 +193,24 @@ describe('POST /api/invoke/dataset/search', () => {
       ApiRequestInputParseError
     );
     expect(mocks.searchDatasetForInvoke).not.toHaveBeenCalled();
+  });
+
+  it('strips unknown top-level fields for forward-compatible rolling upgrades', async () => {
+    const token = createToken();
+
+    await handler(
+      createReq({
+        token,
+        body: {
+          scope: { datasetIds: [DATASET_ID] },
+          query: { text: 'q' },
+          actor: { isRoot: true }
+        }
+      }),
+      res
+    );
+
+    expect(mocks.searchDatasetForInvoke).toHaveBeenCalledTimes(1);
+    expect(mocks.searchDatasetForInvoke.mock.calls[0][0].params).not.toHaveProperty('actor');
   });
 });

@@ -72,8 +72,8 @@ sequenceDiagram
 ### 3.2 FastGPT 服务端设计
 
 1. **OpenAPI 契约（`packages/global/openapi/plugin/invoke.ts`、`index.ts`）**：
-   - 定义 `InvokeDatasetSearchBodySchema`（`z.strictObject`，复用 `DatasetSearchParamsSchema.shape.{scope,retrieval,rerank,queryExtension,result}`，并将 `query` 收窄为纯文本 `text` 1..10000 字符）。
-   - 响应契约直接复用 `DatasetSearchResultSchema` / `DatasetSearchResult`，不定义重命名别名。
+   - 定义 `InvokeDatasetSearchBodySchema`（`z.object`，复用 `DatasetSearchParamsSchema.shape.{scope,retrieval,rerank,queryExtension,result}`，并将 `query` 收窄为纯文本 `text` 1..10000 字符且通过 `imageKeys: z.never().optional()` 显式拒绝图片检索，保持跨版本滚动升级兼容）。
+   - 响应契约直接复用 `DatasetSearchResultSchema` / `DatasetSearchResult`，不定义重命名别名；同步将 `DatasetSearchResultSchema.meta.maxTokens` 调整为可选，在 `topk` 模式下省略无意义的 `Infinity`（`searchTest.ts` 兜底本次请求的 `maxTokens`）。
 2. **HTTP 路由（`projects/app/src/pages/api/invoke/dataset/search.ts`）**：
    - 通过公共 `extractBearerToken` 提取 Bearer Token，`InvokeProcessor.getInstanceFromToken(token).getDatasetReadSession()` 校验 `dataset:read` 权限。
    - 使用 `parseApiInput` 校验请求体，调用 `searchDatasetForInvoke` 并以 `DatasetSearchResultSchema.parse` 输出响应。
