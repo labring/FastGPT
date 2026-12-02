@@ -27,7 +27,7 @@ import type {
   GetInvitationLinkListResponseType
 } from '@fastgpt/global/openapi/support/user/team/invitationLink/api';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
-import type { DeleteTeamMemberActionType } from '@fastgpt/global/openapi/support/user/team/member/api';
+import type { DeleteTeamMemberQueryType } from '@fastgpt/global/openapi/support/user/team/member/api';
 
 /* --------------- team  ---------------- */
 export const getTeamList = (status: `${TeamMemberSchema['status']}`) =>
@@ -44,7 +44,8 @@ export const putTransferTeamOwnership = (userId: string) =>
 /* --------------- team member ---------------- */
 export const getTeamMembers = (
   props: PaginationProps<{
-    status?: 'active' | 'inactive';
+    status?: `${TeamMemberSchema['status']}` | 'inactive';
+    statuses?: `${TeamMemberSchema['status']}`[];
     withOrgs?: boolean;
     withPermission?: boolean;
     searchKey?: string;
@@ -74,11 +75,7 @@ export const putUpdateMemberName = (name: string) =>
   PUT({ url: `/proApi/support/user/team/member/updateName`, data: { name } });
 const TEAM_MEMBER_TRANSFER_REQUEST_TIMEOUT_MS = 180_000;
 
-export const delRemoveMember = (
-  tmbId: string,
-  transferTmbId?: string,
-  action?: DeleteTeamMemberActionType
-) =>
+export const delRemoveMember = ({ tmbId, transferTmbId, action }: DeleteTeamMemberQueryType) =>
   DELETE({
     url: `/proApi/support/user/team/member/delete`,
     data: {

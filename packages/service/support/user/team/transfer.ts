@@ -206,24 +206,21 @@ export async function transferTeamMemberResources({
       tx: activeTx
     });
 
-    // 6. 处理资源 ACL：
-    // - 指定转移给非团队 owner 成员时，读取接收人的组/组织继承主体，按有效能力合并并避免降级或固化继承管理权；
-    // - 集合 ACL 按 `_id` 稳定游标分批读取、先对涉及知识库加写锁确认托管/开关状态，
-    //   在每批内就地完成非托管集合的合并与清理，保证内存严格有界且不改写外部托管集合授权。
-    const targetInheritedCollaborators: CollaboratorIdType[] = await (async () => {
-      if (isTargetTeamOwner) return [];
-      const groupIds = await findMemberGroupIds({
-        teamId: normalizedTeamId,
-        tmbId: targetTmbId,
-        tx: activeTx
-      });
-      const orgIds = await findMemberOrgIdsWithParents({
-        teamId: normalizedTeamId,
-        tmbId: targetTmbId,
-        tx: activeTx
-      });
-      return [...groupIds.map((groupId) => ({ groupId })), ...orgIds.map((orgId) => ({ orgId }))];
-    })();
+    // 6. 处理资源 ACL：非 owner 接收人需读取组/组织继承主体避免覆盖降级；集合 ACL 按 _id 游标分批加锁就地合并/清理，保留外部托管集合。
+    const targetInheritedCollaborators: CollaboratorIdType[] = isTargetTeamOwner
+      ? []
+      : [
+          ...(
+            await findMemberGroupIds({ teamId: normalizedTeamId, tmbId: targetTmbId, tx: activeTx })
+          ).map((groupId) => ({ groupId })),
+          ...(
+            await findMemberOrgIdsWithParents({
+              teamId: normalizedTeamId,
+              tmbId: targetTmbId,
+              tx: activeTx
+            })
+          ).map((orgId) => ({ orgId }))
+        ];
 
     if (!isTargetTeamOwner) {
       await transferTmbPermissions({
@@ -254,10 +251,9 @@ export async function transferTeamMemberResources({
         collectionIds: batchCollectionIds,
         tx: activeTx
       });
-      const batchDatasetIds = Array.from(new Set(collectionDatasetMap.values()));
       const datasetMetaMap = await lockAndGetDatasetMeta({
         teamId: normalizedTeamId,
-        datasetIds: batchDatasetIds,
+        datasetIds: Array.from(new Set(collectionDatasetMap.values())),
         tx: activeTx
       });
 
@@ -268,12 +264,10 @@ export async function transferTeamMemberResources({
         const datasetMeta = datasetId ? datasetMetaMap.get(datasetId) : undefined;
         // 外部托管知识库的集合 ACL 由外部同步整份驱动，既不合并也不本地删除。
         if (datasetMeta?.isPermissionSync) continue;
-
-        if (!isTargetTeamOwner && datasetMeta?.collectionPermissionEnabled) {
-          mergeableBatchIds.push(collectionId);
-        } else {
-          deleteOnlyBatchIds.push(collectionId);
-        }
+        (!isTargetTeamOwner && datasetMeta?.collectionPermissionEnabled
+          ? mergeableBatchIds
+          : deleteOnlyBatchIds
+        ).push(collectionId);
       }
 
       if (mergeableBatchIds.length > 0) {
@@ -301,31 +295,16 @@ export async function transferTeamMemberResources({
       collectionAclCursor = nextCursor;
     }
 
-    if (ownedAppIds.length > 0) {
+    for (const [resourceType, resourceIds] of [
+      [PerResourceTypeEnum.app, ownedAppIds],
+      [PerResourceTypeEnum.dataset, ownedDatasetIds],
+      [PerResourceTypeEnum.agentSkill, ownedSkillIds]
+    ] as const) {
+      if (resourceIds.length === 0) continue;
       await grantCollaboratorOnResources({
         teamId: normalizedTeamId,
-        resourceTypes: [PerResourceTypeEnum.app],
-        resourceIds: ownedAppIds,
-        collaborator: { tmbId: targetTmbId },
-        permission: OwnerRoleVal,
-        tx: activeTx
-      });
-    }
-    if (ownedDatasetIds.length > 0) {
-      await grantCollaboratorOnResources({
-        teamId: normalizedTeamId,
-        resourceTypes: [PerResourceTypeEnum.dataset],
-        resourceIds: ownedDatasetIds,
-        collaborator: { tmbId: targetTmbId },
-        permission: OwnerRoleVal,
-        tx: activeTx
-      });
-    }
-    if (ownedSkillIds.length > 0) {
-      await grantCollaboratorOnResources({
-        teamId: normalizedTeamId,
-        resourceTypes: [PerResourceTypeEnum.agentSkill],
-        resourceIds: ownedSkillIds,
+        resourceTypes: [resourceType],
+        resourceIds,
         collaborator: { tmbId: targetTmbId },
         permission: OwnerRoleVal,
         tx: activeTx

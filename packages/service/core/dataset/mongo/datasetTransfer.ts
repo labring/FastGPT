@@ -22,28 +22,17 @@ export const transferMemberDatasets = async ({
   tx?: DbSession;
 }): Promise<string[]> => {
   const session = bridgeDbSessionToClientSession(tx);
-  const ownedDatasets = await MongoDataset.find(
-    { teamId, tmbId: fromTmbId },
-    '_id',
-    session ? { session } : undefined
-  ).lean();
-  const ownedDatasetIds = ownedDatasets.map((dataset) => normalizeEntityId(String(dataset._id)));
-
-  if (ownedDatasetIds.length > 0) {
+  const sessionOpts = session ? { session } : undefined;
+  const rows = await MongoDataset.find({ teamId, tmbId: fromTmbId }, '_id', sessionOpts).lean();
+  const ids = rows.map((dataset) => normalizeEntityId(String(dataset._id)));
+  if (ids.length > 0) {
     await MongoDataset.updateMany(
-      {
-        teamId,
-        _id: { $in: ownedDatasetIds },
-        tmbId: fromTmbId
-      },
-      {
-        $set: { tmbId: toTmbId }
-      },
-      session ? { session } : undefined
+      { teamId, _id: { $in: ids }, tmbId: fromTmbId },
+      { $set: { tmbId: toTmbId } },
+      sessionOpts
     );
   }
-
-  return ownedDatasetIds;
+  return ids;
 };
 
 /**

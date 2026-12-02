@@ -1118,44 +1118,39 @@ export const resourcePermissionRepo = {
         }
       }
 
+      const mergeInheritedRows = (rows: ResourcePermissionType[]) => {
+        for (const row of rows) {
+          const key = resourceKey(row);
+          inheritedPermissionMap.set(
+            key,
+            sumPer(inheritedPermissionMap.get(key) ?? NullRoleVal, row.permission) ?? NullRoleVal
+          );
+        }
+      };
+
+      const fetchInherited = (filter: Record<string, unknown>) =>
+        MongoResourcePermission.find(
+          { teamId, ...filter, $or: inheritedCollaboratorFilters },
+          'resourceType resourceId resourceName permission',
+          withSession(activeSession)
+        ).lean();
+
       // Mongo 事务内同一 session 不允许并发查询，按资源类型与 1000 条批次顺序读取。
       for (const [type, idSet] of resourceIdsByType.entries()) {
         const ids = Array.from(idSet);
         for (let offset = 0; offset < ids.length; offset += 1000) {
-          const inheritedRows = await MongoResourcePermission.find(
-            {
-              teamId,
+          mergeInheritedRows(
+            await fetchInherited({
               resourceType: type,
-              resourceId: { $in: ids.slice(offset, offset + 1000) },
-              $or: inheritedCollaboratorFilters
-            },
-            'resourceType resourceId resourceName permission',
-            withSession(activeSession)
-          ).lean();
-          for (const inheritedRow of inheritedRows) {
-            const key = resourceKey(inheritedRow);
-            const prev = inheritedPermissionMap.get(key) ?? NullRoleVal;
-            inheritedPermissionMap.set(key, sumPer(prev, inheritedRow.permission) ?? NullRoleVal);
-          }
+              resourceId: { $in: ids.slice(offset, offset + 1000) }
+            })
+          );
         }
       }
-
       for (const type of nullResourceIdTypes) {
-        const inheritedRows = await MongoResourcePermission.find(
-          {
-            teamId,
-            resourceType: type,
-            ...resourceIdFilter(undefined),
-            $or: inheritedCollaboratorFilters
-          },
-          'resourceType resourceId resourceName permission',
-          withSession(activeSession)
-        ).lean();
-        for (const inheritedRow of inheritedRows) {
-          const key = resourceKey(inheritedRow);
-          const prev = inheritedPermissionMap.get(key) ?? NullRoleVal;
-          inheritedPermissionMap.set(key, sumPer(prev, inheritedRow.permission) ?? NullRoleVal);
-        }
+        mergeInheritedRows(
+          await fetchInherited({ resourceType: type, ...resourceIdFilter(undefined) })
+        );
       }
     }
 

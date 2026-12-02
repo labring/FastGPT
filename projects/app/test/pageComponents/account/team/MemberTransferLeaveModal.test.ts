@@ -1,257 +1,167 @@
-import { JSDOM } from 'jsdom';
-import React, { act, useState } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import React, { act } from 'react';
 import { Simulate } from 'react-dom/test-utils';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 import {
-  TeamMemberRoleEnum,
-  TeamMemberStatusEnum
-} from '@fastgpt/global/support/user/team/constant';
-import type { TeamMemberItemType } from '@fastgpt/global/support/user/team/type';
-
-const mocks = vi.hoisted(() => ({
-  members: [] as TeamMemberItemType[],
-  isInitialLoading: false,
-  lastParams: undefined as Record<string, unknown> | undefined
-}));
-
-vi.mock('@/web/support/user/team/api', () => ({ getTeamMembers: vi.fn() }));
-vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
-  useSafeTranslation: () => ({ t: (key: string) => key })
-}));
-vi.mock('@fastgpt/web/hooks/useScrollPagination', () => ({
-  useScrollPagination: (_api: unknown, options?: { params?: Record<string, unknown> }) => {
-    mocks.lastParams = options?.params;
-    const keyword = String(options?.params?.searchKey ?? '')
-      .trim()
-      .toLowerCase();
-    const data = keyword
-      ? mocks.members.filter((item) => item.memberName.toLowerCase().includes(keyword))
-      : mocks.members;
-    return {
-      data,
-      isInitialLoading: mocks.isInitialLoading,
-      ScrollData: ({ children }: { children: React.ReactNode }) =>
-        React.createElement('div', { 'data-testid': 'member-scroll' }, children)
-    };
-  }
-}));
-vi.mock('@chakra-ui/react', () => {
-  const Box = React.forwardRef(function MockBox(
-    { children, onClick, onMouseDown, ...rest }: any,
-    ref: any
-  ) {
-    return React.createElement(
-      'div',
-      { ref, onClick, onMouseDown, 'data-testid': rest['data-testid'] },
-      children
-    );
-  });
-  return {
-    Box,
-    Flex: Box,
-    HStack: Box,
-    Button: ({ children, onClick, isDisabled, isLoading }: any) =>
-      React.createElement('button', { onClick, disabled: isDisabled || isLoading }, children),
-    Input: ({ value, placeholder, onChange, onFocus, onClick }: any) =>
-      React.createElement('input', {
-        value,
-        placeholder,
-        onChange,
-        onFocus,
-        onClick
-      }),
-    useDisclosure: () => {
-      const [isOpen, setIsOpen] = useState(false);
-      return {
-        isOpen,
-        onOpen: () => setIsOpen(true),
-        onClose: () => setIsOpen(false)
-      };
-    },
-    useOutsideClick: () => undefined
-  };
-});
-vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
-  default: ({ title, children, footer }: any) =>
-    React.createElement(
-      'div',
-      { 'data-testid': 'modal' },
-      React.createElement('h2', null, title),
-      children,
-      React.createElement('div', { 'data-testid': 'footer' }, footer)
-    )
-}));
-vi.mock('@fastgpt/web/components/common/Avatar', () => ({
-  default: ({
-    src,
-    zIndex,
-    pointerEvents
-  }: {
-    src?: string;
-    zIndex?: number;
-    pointerEvents?: string;
-  }) =>
-    React.createElement('span', {
-      'data-avatar': src ?? '',
-      'data-z-index': zIndex !== undefined ? String(zIndex) : undefined,
-      'data-pointer-events': pointerEvents
-    })
-}));
-vi.mock('@fastgpt/web/components/common/Icon', () => ({
-  default: ({ name }: { name: string }) => React.createElement('span', { 'data-icon': name })
-}));
-vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
-  default: ({ children }: { children: React.ReactNode }) =>
-    React.createElement(React.Fragment, null, children)
-}));
-vi.mock('@fastgpt/web/components/common/Tag', () => ({
-  default: ({ children }: { children: React.ReactNode }) =>
-    React.createElement('span', { 'data-tag': 'true' }, children)
-}));
-
+  handoverModalMocks,
+  makeTeamMember,
+  setupHandoverModalTest
+} from './handoverModalTestUtils';
 import MemberTransferLeaveModal from '@/pageComponents/account/team/MemberTransferLeaveModal';
 
-const createMember = (
-  tmbId: string,
-  memberName: string,
-  role: `${TeamMemberRoleEnum}` = TeamMemberRoleEnum.member
-): TeamMemberItemType => ({
-  userId: `user-${tmbId}`,
-  tmbId,
-  teamId: 'team-1',
-  memberName,
-  avatar: `/avatar/${tmbId}.png`,
-  role,
-  status: TeamMemberStatusEnum.active,
-  createTime: new Date('2026-01-01T00:00:00Z'),
-  contact: ''
-});
-
 describe('MemberTransferLeaveModal', () => {
-  let root: Root;
-  let container: HTMLDivElement;
+  const ctx = setupHandoverModalTest();
 
   beforeEach(() => {
-    const dom = new JSDOM('<!doctype html><html><body></body></html>');
-    vi.stubGlobal('window', dom.window);
-    vi.stubGlobal('document', dom.window.document);
-    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    mocks.isInitialLoading = false;
-    mocks.lastParams = undefined;
-    mocks.members = [
-      createMember('tmb-owner', 'Owner Wang', TeamMemberRoleEnum.owner),
-      createMember('tmb-self', 'Leaving Zhang'),
-      createMember('tmb-target', 'Target Li')
+    handoverModalMocks.activeMembers = [
+      makeTeamMember({
+        tmbId: 'tmb-owner',
+        memberName: 'Owner Wang',
+        role: TeamMemberRoleEnum.owner
+      }),
+      makeTeamMember({ tmbId: 'tmb-self', memberName: 'Leaving Zhang' }),
+      makeTeamMember({ tmbId: 'tmb-target', memberName: 'Target Li' })
     ];
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
   });
 
-  afterEach(async () => {
-    await act(async () => root.unmount());
-    container.remove();
-    window.close();
-    vi.unstubAllGlobals();
-  });
-
-  const renderModal = async (
+  const renderModal = async ({
+    mode = 'leave',
     onConfirm = vi.fn().mockResolvedValue(undefined),
     onClose = vi.fn()
-  ) => {
-    await act(async () => {
-      root.render(
-        React.createElement(MemberTransferLeaveModal, {
-          mode: 'leave',
-          member: { tmbId: 'tmb-self', memberName: 'Leaving Zhang', avatar: '' },
-          onConfirm,
-          onClose
-        })
-      );
-    });
+  }: {
+    mode?: 'leave' | 'remove';
+    onConfirm?: (transferTmbId: string) => Promise<unknown>;
+    onClose?: () => void;
+  } = {}) => {
+    await ctx.render(
+      React.createElement(MemberTransferLeaveModal, {
+        mode,
+        member: { tmbId: 'tmb-self', memberName: 'Leaving Zhang', avatar: '/avatar/self.png' },
+        onConfirm,
+        onClose
+      })
+    );
     return { onConfirm, onClose };
   };
 
-  it('lists only real members excluding self, marks the owner, and disables confirm until selected', async () => {
-    await renderModal();
-    const confirmBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => btn.textContent === 'account_team:user_team_leave_team'
+  const buttonByText = (text: string) =>
+    Array.from(ctx.container.querySelectorAll('button')).find((btn) => btn.textContent === text);
+
+  it('omits self header in leave mode, filters self, guards IME composition, and supports keyboard selection', async () => {
+    await renderModal({ mode: 'leave' });
+    expect(ctx.container.querySelector('[data-avatar="/avatar/self.png"]')).toBeNull();
+    expect(ctx.container.textContent).toContain('account_team:leave_team_transfer_tip');
+
+    const cancelBtn = buttonByText('common:Cancel');
+    const confirmBtn = buttonByText('account_team:user_team_leave_team')!;
+    expect(cancelBtn?.getAttribute('data-size')).toBe('sm');
+    expect(confirmBtn.getAttribute('data-size')).toBe('sm');
+    expect(confirmBtn.getAttribute('data-variant')).toBe('dangerFill');
+    expect(confirmBtn.disabled).toBe(true);
+
+    const input = ctx.container.querySelector('input')!;
+    expect(input.placeholder).toBe('account_team:select_resource_recipient');
+    await act(async () => Simulate.focus(input));
+    expect(ctx.container.querySelector('[data-testid="popover-content"]')).toBeNull();
+
+    await act(async () => Simulate.keyDown(input, { key: 'ArrowDown' }));
+    const options = Array.from(
+      ctx.container.querySelectorAll('[data-testid="member-scroll"] button[role="option"]')
     );
-    expect(confirmBtn?.disabled).toBe(true);
-
-    const input = container.querySelector('input')!;
-    expect(input.value).toBe('');
-    await act(async () => {
-      input.click();
-    });
-
-    const scrollText = container.querySelector('[data-testid="member-scroll"]')?.textContent ?? '';
-    expect(scrollText).toContain('Owner Wang');
+    expect(options.map((el) => el.textContent)).toEqual([
+      expect.stringContaining('Owner Wang'),
+      expect.stringContaining('Target Li')
+    ]);
+    const scrollText =
+      ctx.container.querySelector('[data-testid="member-scroll"]')?.textContent ?? '';
     expect(scrollText).toContain('account_team:owner');
-    expect(scrollText).toContain('Target Li');
     expect(scrollText).not.toContain('Leaving Zhang');
-    expect(scrollText).not.toContain('default_transfer_to_team_owner');
+
+    // 验证 isComposing=true 与 keyCode=229 两种输入法组合态均不提前触发选中。
+    for (const init of [{ isComposing: true }, { keyCode: 229 }]) {
+      await act(async () =>
+        Simulate.keyDown(input, {
+          key: 'Enter',
+          ...(init.keyCode ? { keyCode: init.keyCode } : {}),
+          nativeEvent: new window.KeyboardEvent('keydown', { key: 'Enter', ...init })
+        })
+      );
+      expect(input.value).toBe('');
+      expect(confirmBtn.disabled).toBe(true);
+    }
+
+    await act(async () => Simulate.keyDown(input, { key: 'ArrowDown' }));
+    await act(async () => Simulate.keyDown(input, { key: 'Enter' }));
+    expect(input.value).toBe('Target Li');
+    expect(confirmBtn.disabled).toBe(false);
   });
 
-  it('submits the selected member tmbId (including owner) and closes on success', async () => {
-    const { onConfirm, onClose } = await renderModal();
-    const input = container.querySelector('input')!;
-    await act(async () => {
-      input.click();
-    });
+  it('shows target header in remove mode, keeps modal open for retry, and blocks close while submitting', async () => {
+    let resolveSecond!: () => void;
+    const onConfirm = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockImplementationOnce(() => new Promise<void>((r) => (resolveSecond = r)));
+    const { onClose } = await renderModal({ mode: 'remove', onConfirm });
 
-    const ownerOption = Array.from(
-      container.querySelectorAll('[data-testid="member-scroll"] > div')
-    ).find((el) => el.textContent?.includes('Owner Wang')) as HTMLElement;
-    expect(ownerOption).toBeDefined();
+    expect(ctx.container.querySelector('h2')?.textContent).toBe('account_team:kick_out_team');
+    expect(ctx.container.querySelector('[data-avatar="/avatar/self.png"]')).not.toBeNull();
+    expect(ctx.container.textContent).toContain('account_team:remove_member_transfer_tip');
 
-    await act(async () => {
-      ownerOption.click();
-    });
-
-    expect(input.value).toBe('Owner Wang');
-    const selectedAvatar = container.querySelector('[data-avatar="/avatar/tmb-owner.png"]');
-    expect(selectedAvatar?.getAttribute('data-z-index')).toBe('2');
-    expect(selectedAvatar?.getAttribute('data-pointer-events')).toBe('none');
-    const confirmBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => btn.textContent === 'account_team:user_team_leave_team'
-    )!;
+    await ctx.selectOption(ctx.container, 'Owner Wang');
+    const confirmBtn = buttonByText('account_team:kick_out_team')!;
     expect(confirmBtn.disabled).toBe(false);
 
-    await act(async () => {
-      confirmBtn.click();
-    });
-
+    // 首次失败保留弹窗并恢复可重试。
+    await act(async () => confirmBtn.click());
     expect(onConfirm).toHaveBeenCalledWith('tmb-owner');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(confirmBtn.disabled).toBe(false);
+
+    // 提交中保留关闭按钮可见但拦截关闭，提交完成后关闭弹窗。
+    await act(async () => confirmBtn.click());
+    expect(
+      ctx.container.querySelector('[data-testid="modal"]')?.getAttribute('data-show-close-button')
+    ).toBe('true');
+    await act(async () =>
+      ctx.container.querySelector<HTMLButtonElement>('[data-testid="modal-close"]')!.click()
+    );
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => resolveSecond());
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('clears selection when searching and renders empty state when only self or nobody matches', async () => {
-    await renderModal();
-    const input = container.querySelector('input')!;
-    await act(async () => {
-      input.click();
-    });
+  it('shows loading spinner during debounce, blocks stale Enter selection, and shows empty state when only self matches', async () => {
+    vi.useFakeTimers();
+    try {
+      await renderModal({ mode: 'leave' });
+      const input = ctx.container.querySelector('input')!;
+      await act(async () => input.click());
 
-    const targetOption = Array.from(
-      container.querySelectorAll('[data-testid="member-scroll"] > div')
-    ).find((el) => el.textContent?.includes('Target Li')) as HTMLElement;
-    await act(async () => {
-      targetOption.click();
-    });
-    expect(input.value).toBe('Target Li');
+      await act(async () => {
+        input.value = 'Target';
+        Simulate.change(input);
+      });
+      expect(ctx.container.querySelector('[data-testid="transferee-loading"]')).not.toBeNull();
+      await act(async () => Simulate.keyDown(input, { key: 'Enter' }));
+      const confirmBtn = buttonByText('account_team:user_team_leave_team')!;
+      expect(confirmBtn.disabled).toBe(true);
 
-    await act(async () => {
-      input.value = 'Leaving Zhang';
-      Simulate.change(input);
-    });
+      await act(async () => vi.advanceTimersByTime(250));
+      await act(async () => Simulate.keyDown(input, { key: 'Enter' }));
+      expect(input.value).toBe('Target Li');
+      expect(confirmBtn.disabled).toBe(false);
 
-    const confirmBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => btn.textContent === 'account_team:user_team_leave_team'
-    )!;
-    expect(confirmBtn.disabled).toBe(true);
-    expect(container.textContent).toContain('account_team:no_transfer_member_found');
+      await act(async () => {
+        input.value = 'Leaving Zhang';
+        Simulate.change(input);
+      });
+      expect(confirmBtn.disabled).toBe(true);
+      await act(async () => vi.advanceTimersByTime(250));
+      expect(ctx.container.textContent).toContain('account_team:no_transfer_member_found');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -16,28 +16,17 @@ export const transferMemberApps = async ({
   tx?: DbSession;
 }): Promise<string[]> => {
   const session = bridgeDbSessionToClientSession(tx);
-  const ownedApps = await MongoApp.find(
-    { teamId, tmbId: fromTmbId },
-    '_id',
-    session ? { session } : undefined
-  ).lean();
-  const ownedAppIds = ownedApps.map((app) => normalizeEntityId(String(app._id)));
-
-  if (ownedAppIds.length > 0) {
+  const sessionOpts = session ? { session } : undefined;
+  const rows = await MongoApp.find({ teamId, tmbId: fromTmbId }, '_id', sessionOpts).lean();
+  const ids = rows.map((app) => normalizeEntityId(String(app._id)));
+  if (ids.length > 0) {
     await MongoApp.updateMany(
-      {
-        teamId,
-        _id: { $in: ownedAppIds },
-        tmbId: fromTmbId
-      },
-      {
-        $set: { tmbId: toTmbId }
-      },
-      session ? { session } : undefined
+      { teamId, _id: { $in: ids }, tmbId: fromTmbId },
+      { $set: { tmbId: toTmbId } },
+      sessionOpts
     );
   }
-
-  return ownedAppIds;
+  return ids;
 };
 
 /** 批量查询未删除应用的当前负责人映射（appId -> ownerTmbId）。 */

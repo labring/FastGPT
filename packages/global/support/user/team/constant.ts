@@ -15,6 +15,8 @@ export const TeamMemberRoleMap = {
 
 export enum TeamMemberStatusEnum {
   active = 'active',
+  // 不兼容旧版 Pro 读取：旧版 ListTeamMembersResponseSchema 仅接受 active/forbidden/leave/waiting，
+  // 升级时必须先摘除全部旧 Pro 读流量并下线旧节点，再启用新版 Pro 同步与注销写入。
   pendingLeave = 'pendingLeave',
   leave = 'leave',
   forbidden = 'forbidden'

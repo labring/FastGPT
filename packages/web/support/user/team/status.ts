@@ -3,12 +3,12 @@ import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant
 
 export type InactiveTeamMemberStatusBadge = {
   labelKey: ReturnType<typeof i18nT>;
-  colorSchema: 'gray' | 'yellow';
+  colorSchema: 'gray';
 };
 
 /**
- * 统一非活跃团队成员（待确认离开 / 停用 / 离开）的展示文案与标签色，
- * 供 `UserBox` 与审计 CSV 导出共用，避免页面与导出状态展示不一致。
+ * 统一非活跃团队成员（待交接 / 停用 / 离开）的展示文案与标签色，
+ * 供 `UserBox` 与审计 CSV 导出共用；待交接成员在界面中统一按「已离职」展示。
  */
 export const INACTIVE_TEAM_MEMBER_STATUS_BADGE_MAP: Partial<
   Record<`${TeamMemberStatusEnum}`, InactiveTeamMemberStatusBadge>
@@ -18,8 +18,8 @@ export const INACTIVE_TEAM_MEMBER_STATUS_BADGE_MAP: Partial<
     colorSchema: 'gray'
   },
   [TeamMemberStatusEnum.pendingLeave]: {
-    labelKey: i18nT('account_team:pending_leave'),
-    colorSchema: 'yellow'
+    labelKey: i18nT('common:user_leaved'),
+    colorSchema: 'gray'
   },
   [TeamMemberStatusEnum.forbidden]: {
     labelKey: i18nT('account_team:forbidden'),

@@ -100,6 +100,15 @@ async function assertHandover(w, before, expected) {
   w.c.record('Key 交接恒等核对', { before, after });
 }
 
+/** 核对个人 Key 不转移归属、不改明文与其他元数据，仅按预期切换 disabled 状态。 */
+async function assertPersonalState(w, beforePersonal, { disabled }) {
+  const [current] = await keyState(w, [{ id: beforePersonal.id }]);
+  assert.equal(String(current.tmbId), String(beforePersonal.tmbId));
+  assert.equal(Boolean(current.disabled), disabled);
+  assert.deepEqual({ ...current, disabled: undefined }, { ...beforePersonal, disabled: undefined });
+  w.c.record('个人 Key 状态核对', { before: beforePersonal, after: current, disabled });
+}
+
 /** 用同一真实数据库变更流核对离职自有应用与 Key 的提交顺序，不以最终归属替代顺序证据。 */
 async function ownerFirst(w, action) {
   if (!w.V) return action();
@@ -151,7 +160,15 @@ async function ownerFirst(w, action) {
   }
 }
 
-async function remove(w, role = 'A', leave = false) {
+const memberStatus = async (w, role = 'A') =>
+  (await w.db.collection('team_members').findOne({ _id: w.oid(w.c.actor(role).tmbId) })).status;
+
+const appOwner = async (w, appId) =>
+  String((await w.db.collection('apps').findOne({ _id: w.oid(appId) })).tmbId);
+
+async function remove(w, { role = 'A', leave = false, action } = {}) {
+  const query = new URLSearchParams({ tmbId: w.c.actor(role).tmbId });
+  if (action) query.set('action', action);
   success(
     await ownerFirst(w, () =>
       w.c.request({
@@ -160,25 +177,18 @@ async function remove(w, role = 'A', leave = false) {
         method: 'DELETE',
         route: leave
           ? '/api/proApi/support/user/team/member/leave'
-          : '/api/proApi/support/user/team/member/delete?tmbId=' + w.c.actor(role).tmbId
+          : '/api/proApi/support/user/team/member/delete?' + query.toString()
       })
     )
   );
-  const member = await w.db
-    .collection('team_members')
-    .findOne({ _id: w.oid(w.c.actor(role).tmbId) });
-  assert.equal(member.status, 'leave');
+  assert.equal(await memberStatus(w, role), 'leave');
 }
 async function service(w, action, extra = {}) {
-  const execute = () =>
-    appKeyService(w.scoped, w.c, 'lifecycle', {
-      action,
-      memberId: w.c.actor('A').tmbId,
-      ...extra
-    });
-  return action === 'cancel' || (action === 'sync' && extra.transferResources)
-    ? ownerFirst(w, execute)
-    : execute();
+  return appKeyService(w.scoped, w.c, 'lifecycle', {
+    action,
+    memberId: w.c.actor('A').tmbId,
+    ...extra
+  });
 }
 async function personalDenied(w) {
   const chatId = w.label('personal-refused');
@@ -291,12 +301,14 @@ async function execute(context) {
       const foreign = await w.foreignApp();
       const histories = [await historyFile(w, w.Ka, w.W), await historyFile(w, w.Kx, w.X, true)];
       const chats = await immutableChats(w, histories);
-      const before = await keyState(w, [...w.keys, w.Kb, w.personal, foreign.key]);
-      await remove(w, 'A', leave);
+      const before = await keyState(w, [...w.keys, w.Kb, foreign.key]);
+      const [beforePersonal] = await keyState(w, [w.personal]);
+      await remove(w, { role: 'A', leave });
       await assertHandover(w, before, {
         [w.Ka.id]: w.c.actor('B').tmbId,
         [w.Kx.id]: w.c.actor('C').tmbId
       });
+      await assertPersonalState(w, beforePersonal, { disabled: true });
       assert.deepEqual(await immutableChats(w, histories), chats);
       await personalDenied(w);
       await continued(w, w.Ka, w.W, histories[0]);
@@ -472,79 +484,99 @@ async function execute(context) {
     return '非法接收人和提交前真实故障均回滚 Mongo；创建前/占锁中/离职后边界正确，移出与转让竞争显式重试后归属收敛';
   }
   if (context.itemId === 'T6') {
-    for (const transferResources of [true, false]) {
-      const w = await world(context, transferResources ? '同步开启交接' : '同步关闭交接', {
-        ownApp: true
-      });
-      const history = await historyFile(w, w.Ka, w.W);
-      const before = await keyState(w, w.keys);
-      const actors = Object.entries(w.c.fixture.actors).map(([role, actor]) => ({
-        role,
-        username: actor.username,
-        memberName: actor.name
-      }));
-      await service(w, 'sync', {
-        transferResources,
-        latestUserList: actors
-          .filter((actor) => actor.role !== 'A')
-          .map(({ username, memberName }) => ({ username, memberName }))
-      });
-      await assertHandover(
-        w,
-        before,
-        transferResources
-          ? {
-              [w.Ka.id]: w.c.actor('B').tmbId,
-              [w.Kx.id]: w.c.actor('C').tmbId,
-              [w.Kv.id]: w.c.actor('owner').tmbId
-            }
-          : {}
-      );
+    const w = await world(context, '同步待确认离开与交接', { ownApp: true });
+    const history = await historyFile(w, w.Ka, w.W);
+    const before = await keyState(w, w.keys);
+    const [beforePersonal] = await keyState(w, [w.personal]);
+    const actors = Object.entries(w.c.fixture.actors).map(([role, actor]) => ({
+      role,
+      username: actor.username,
+      memberName: actor.name
+    }));
+    const withoutA = actors
+      .filter((actor) => actor.role !== 'A')
+      .map(({ username, memberName }) => ({ username, memberName }));
+    const allActors = actors.map(({ username, memberName }) => ({ username, memberName }));
+
+    // 1. 同步消失先进入 pendingLeave：保留自有应用、应用 Key 与个人 Key（未 disabled），个人 Key 拒绝鉴权，应用 Key 持续可用。
+    await service(w, 'sync', { latestUserList: withoutA });
+    assert.equal(await memberStatus(w), 'pendingLeave');
+    assert.equal(await appOwner(w, w.V), w.c.actor('A').tmbId);
+    await assertHandover(w, before, {});
+    await assertPersonalState(w, beforePersonal, { disabled: false });
+    await personalDenied(w);
+    await readFileByKey(w, history.file);
+    await w.completion(w.Ka, w.W, { uid: w.label('pending-leave-member') });
+
+    // 2. 确认前上游恢复：成员自动复原为 active，自有应用与全部 Key 保持原归属。
+    const beforeRestore = await keyState(w, w.keys);
+    await service(w, 'sync', { latestUserList: allActors });
+    assert.equal(await memberStatus(w), 'active');
+    assert.equal(await appOwner(w, w.V), w.c.actor('A').tmbId);
+    await assertHandover(w, beforeRestore, {});
+    await assertPersonalState(w, beforePersonal, { disabled: false });
+
+    // 3. 再次同步消失后由管理员显式确认离开（action=confirmLeave）：先转应用再按各应用 owner 交接 Key，并停用个人 Key。
+    await service(w, 'sync', { latestUserList: withoutA });
+    assert.equal(await memberStatus(w), 'pendingLeave');
+    await remove(w, { action: 'confirmLeave' });
+    assert.equal(await appOwner(w, w.V), w.c.actor('owner').tmbId);
+    await assertHandover(w, beforeRestore, {
+      [w.Ka.id]: w.c.actor('B').tmbId,
+      [w.Kx.id]: w.c.actor('C').tmbId,
+      [w.Kv.id]: w.c.actor('owner').tmbId
+    });
+    await assertPersonalState(w, beforePersonal, { disabled: true });
+    await personalDenied(w);
+    const stateAfterConfirm = await keyState(w, w.keys);
+    await continued(w, w.Ka, w.W, history);
+
+    // 4. 确认离开后上游再次恢复：成员恢复为 active，已交接的应用与 Key 不自动夺回，已停用个人 Key 仍不可用。
+    await service(w, 'sync', { latestUserList: allActors });
+    assert.equal(await memberStatus(w), 'active');
+    assert.equal(await appOwner(w, w.V), w.c.actor('owner').tmbId);
+    for (const key of w.keys)
       assert.equal(
-        String((await w.db.collection('apps').findOne({ _id: w.oid(w.V) })).tmbId),
-        w.c.actor(transferResources ? 'owner' : 'A').tmbId
+        String((await w.db.collection('openapis').findOne({ _id: w.oid(key.id) })).tmbId),
+        String(stateAfterConfirm.find((row) => row.id === key.id).tmbId)
       );
-      const removed = await w.db
-        .collection('team_members')
-        .findOne({ _id: w.oid(w.c.actor('A').tmbId) });
-      assert.equal(removed.status, 'leave');
-      const stateAfterLeave = await keyState(w, w.keys);
-      await readFileByKey(w, history.file);
-      await w.completion(w.Ka, w.W, { uid: w.label('disabled-member') });
-      await service(w, 'sync', {
-        transferResources,
-        latestUserList: actors.map(({ username, memberName }) => ({ username, memberName }))
-      });
-      assert.equal(
-        (await w.db.collection('team_members').findOne({ _id: w.oid(w.c.actor('A').tmbId) }))
-          .status,
-        'active'
-      );
-      for (const key of w.keys)
-        assert.equal(
-          String((await w.db.collection('openapis').findOne({ _id: w.oid(key.id) })).tmbId),
-          String(stateAfterLeave.find((row) => row.id === key.id).tmbId)
-        );
-    }
-    return '真实同步服务覆盖开关开启/关闭及成员恢复；应用与 Key 同步交接，恢复不夺回，停用成员的有效应用 Key 仍可调用';
+    await assertPersonalState(w, beforePersonal, { disabled: true });
+    await personalDenied(w);
+
+    return '同步消失进入 pendingLeave 保留资源与原归属；确认前恢复无损复原，确认离开后先转应用再转 Key 并停用个人凭证，后续恢复不夺回';
   }
   if (context.itemId === 'T7') {
     const w = await world(context, '非 owner 注销清理', { ownApp: true });
     const history = await historyFile(w, w.Ka, w.W);
     const before = await keyState(w, w.keys);
+    const [beforePersonal] = await keyState(w, [w.personal]);
+
+    // 1. 非 owner 注销清理：仅标记为 pendingLeave，保留自有应用、应用 Key 与个人 Key，且不阻塞 residualCheck。
     const result = await service(w, 'cancel');
     assert.equal(result.cleanup.ownerTeams, 0);
     assert.equal(result.residual.complete, true);
-    await assertHandover(w, before, {
+    assert.equal(await memberStatus(w), 'pendingLeave');
+    assert.equal(await appOwner(w, w.V), w.c.actor('A').tmbId);
+    await assertHandover(w, before, {});
+    await assertPersonalState(w, beforePersonal, { disabled: false });
+    await personalDenied(w);
+    await readFileByKey(w, history.file);
+    await w.completion(w.Ka, w.W, { uid: w.label('cancel-pending-leave') });
+
+    // 2. 团队管理员显式确认离开（action=confirmLeave）：先转应用再转应用 Key 并停用个人 Key，原应用 Key 与历史文件持续可用。
+    const beforeConfirm = await keyState(w, w.keys);
+    await remove(w, { action: 'confirmLeave' });
+    assert.equal(await appOwner(w, w.V), w.c.actor('owner').tmbId);
+    await assertHandover(w, beforeConfirm, {
       [w.Ka.id]: w.c.actor('B').tmbId,
       [w.Kx.id]: w.c.actor('C').tmbId,
       [w.Kv.id]: w.c.actor('owner').tmbId
     });
-    assert.equal(
-      await w.db.collection('openapis').countDocuments({ _id: w.oid(w.personal.id) }),
-      0
-    );
+    await assertPersonalState(w, beforePersonal, { disabled: true });
+    await personalDenied(w);
     await continued(w, w.Ka, w.W, history);
+
+    // 3. owner 团队删除：自有团队内全部 Key 随团队删除回收，不向其他团队转移。
     const owned = await world(context, 'owner 团队删除');
     const ownerResult = await service(owned, 'cancel', { memberId: owned.c.actor('owner').tmbId });
     assert.equal(ownerResult.cleanup.ownerTeams, 1);
@@ -557,7 +589,7 @@ async function execute(context) {
         ),
       60000
     );
-    return '真实注销清理服务先交接再清残留，原 Key 与旧文件仍可用；owner 团队删除回收全部 Key，不宣称覆盖完整注销等待链路';
+    return '非 owner 注销清理先转入 pendingLeave 且不阻塞残留检查，管理员确认离开后按应用 owner 交接并停用个人凭证；owner 团队删除回收全部 Key，不宣称覆盖完整注销等待链路';
   }
 }
 

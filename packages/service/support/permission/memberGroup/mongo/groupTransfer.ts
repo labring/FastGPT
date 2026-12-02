@@ -7,6 +7,30 @@ import { bridgeDbSessionToClientSession } from '../../../../common/mongo/session
 import { MongoGroupMemberModel } from '../groupMemberSchema';
 import { MongoMemberGroupModel } from '../memberGroupSchema';
 
+const findTeamGroupIds = async ({
+  teamId,
+  memberFilter,
+  tx
+}: {
+  teamId: string;
+  memberFilter: Record<string, unknown>;
+  tx?: DbSession;
+}): Promise<string[]> => {
+  const session = bridgeDbSessionToClientSession(tx);
+  const sessionOpts = session ? { session } : undefined;
+  const rows = await MongoGroupMemberModel.find(memberFilter, 'groupId', sessionOpts).lean();
+  if (rows.length === 0) return [];
+  const candidateIds = Array.from(
+    new Set(rows.map((row) => normalizeEntityId(String(row.groupId))).filter(Boolean))
+  );
+  const groups = await MongoMemberGroupModel.find(
+    { _id: { $in: candidateIds }, teamId },
+    '_id',
+    sessionOpts
+  ).lean();
+  return groups.map((group) => normalizeEntityId(String(group._id)));
+};
+
 /** 将离职成员在当前团队内担任 owner 的成员组所有权转移给目标成员，并清理旧 owner 行防止双 owner。 */
 export const transferOwnedMemberGroups = async ({
   teamId,
@@ -19,46 +43,29 @@ export const transferOwnedMemberGroups = async ({
   toTmbId: string;
   tx?: DbSession;
 }): Promise<void> => {
+  const groupIds = await findTeamGroupIds({
+    teamId,
+    memberFilter: { tmbId: fromTmbId, role: GroupMemberRole.owner },
+    tx
+  });
+  if (groupIds.length === 0) return;
+
   const session = bridgeDbSessionToClientSession(tx);
-  const ownedMemberRows = await MongoGroupMemberModel.find(
-    { tmbId: fromTmbId, role: GroupMemberRole.owner },
-    'groupId',
-    session ? { session } : undefined
-  ).lean();
-  if (ownedMemberRows.length === 0) return;
-
-  const candidateGroupIds = Array.from(
-    new Set(ownedMemberRows.map((row) => normalizeEntityId(String(row.groupId))).filter(Boolean))
-  );
-  const teamGroups = await MongoMemberGroupModel.find(
-    { _id: { $in: candidateGroupIds }, teamId },
-    '_id',
-    session ? { session } : undefined
-  ).lean();
-  if (teamGroups.length === 0) return;
-
-  const ownedGroupIds = teamGroups.map((group) => new Types.ObjectId(String(group._id)));
+  const sessionOpts = session ? { session } : undefined;
+  const ownedGroupIds = groupIds.map((id) => new Types.ObjectId(id));
   await MongoGroupMemberModel.bulkWrite(
     ownedGroupIds.map((groupId) => ({
       updateOne: {
-        filter: {
-          groupId,
-          tmbId: new Types.ObjectId(toTmbId)
-        },
-        update: {
-          $set: { role: GroupMemberRole.owner }
-        },
+        filter: { groupId, tmbId: new Types.ObjectId(toTmbId) },
+        update: { $set: { role: GroupMemberRole.owner } },
         upsert: true
       }
     })),
-    session ? { session } : undefined
+    sessionOpts
   );
   await MongoGroupMemberModel.deleteMany(
-    {
-      groupId: { $in: ownedGroupIds },
-      tmbId: fromTmbId
-    },
-    session ? { session } : undefined
+    { groupId: { $in: ownedGroupIds }, tmbId: fromTmbId },
+    sessionOpts
   );
 };
 
@@ -75,36 +82,13 @@ export const findMemberGroupIds = async ({
   tmbId: string;
   tx?: DbSession;
 }): Promise<string[]> => {
+  const groupIdSet = new Set(await findTeamGroupIds({ teamId, memberFilter: { tmbId }, tx }));
   const session = bridgeDbSessionToClientSession(tx);
-  const groupIdSet = new Set<string>();
-
-  const memberRows = await MongoGroupMemberModel.find(
-    { tmbId },
-    'groupId',
-    session ? { session } : undefined
-  ).lean();
-  if (memberRows.length > 0) {
-    const candidateGroupIds = Array.from(
-      new Set(memberRows.map((row) => normalizeEntityId(String(row.groupId))).filter(Boolean))
-    );
-    const teamGroups = await MongoMemberGroupModel.find(
-      { _id: { $in: candidateGroupIds }, teamId },
-      '_id',
-      session ? { session } : undefined
-    ).lean();
-    for (const group of teamGroups) {
-      groupIdSet.add(normalizeEntityId(String(group._id)));
-    }
-  }
-
   const defaultGroup = await MongoMemberGroupModel.findOne(
     { teamId, name: DefaultGroupName },
     '_id',
     session ? { session } : undefined
   ).lean();
-  if (defaultGroup?._id) {
-    groupIdSet.add(normalizeEntityId(String(defaultGroup._id)));
-  }
-
+  if (defaultGroup?._id) groupIdSet.add(normalizeEntityId(String(defaultGroup._id)));
   return Array.from(groupIdSet);
 };

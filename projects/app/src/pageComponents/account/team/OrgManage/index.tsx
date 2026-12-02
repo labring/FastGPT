@@ -22,6 +22,7 @@ import MyMenu from '@fastgpt/web/components/common/MyMenu';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
+import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useState } from 'react';
 import MemberTag from '@/components/support/user/team/Info/MemberTag';
@@ -78,6 +79,7 @@ function ActionButton({
 
 function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
   const { t } = useSafeTranslation();
+  const { toast } = useToast();
   const { userInfo, isTeamAdmin } = useUserStore();
   const { feConfigs } = useSystemStore();
   const isSyncMember = getIsMemberSyncMode(feConfigs);
@@ -119,7 +121,8 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
 
   const { ConfirmModal: ConfirmForbidMemberFromTeam, openConfirm: openForbidMemberFromTeamModal } =
     useConfirm({
-      type: 'delete'
+      type: 'delete',
+      title: t('account_team:confirm_forbidden')
     });
 
   const { runAsync: deleteMemberReq } = useRequest(deleteOrgMember, {
@@ -127,13 +130,27 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
   });
 
   const { runAsync: deleteMemberFromTeamReq } = useRequest(delRemoveMember, {
-    onSuccess: refresh,
+    onSuccess(_res, [params]) {
+      if (params?.action === 'remove') {
+        toast({
+          status: 'success',
+          title: t('account_team:remove_member_success')
+        });
+      } else if (params?.action === 'forbid') {
+        toast({
+          status: 'success',
+          title: t('account_team:forbid_success')
+        });
+      }
+      refresh();
+    },
     onError(err: any) {
       if (err?.statusText === TeamErrEnum.memberStatusChanged) {
         setRemovingMember(null);
         refresh();
       }
-    }
+    },
+    errorToast: t('common:request_error')
   });
 
   return (
@@ -241,7 +258,9 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
                   members.map((member) => {
                     const canRemoveFromTeam =
                       member.role !== TeamMemberRoleEnum.owner &&
-                      member.tmbId !== userInfo?.team.tmbId;
+                      member.tmbId !== userInfo?.team.tmbId &&
+                      (!member.permission?.hasManagePer ||
+                        Boolean(userInfo?.team.permission.isOwner));
                     const memberMenuItems = [
                       ...(canRemoveFromTeam
                         ? [
@@ -261,7 +280,10 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
                                 if (isSyncMember) {
                                   openForbidMemberFromTeamModal({
                                     onConfirm: () =>
-                                      deleteMemberFromTeamReq(member.tmbId, undefined, 'forbid'),
+                                      deleteMemberFromTeamReq({
+                                        tmbId: member.tmbId,
+                                        action: 'forbid'
+                                      }),
                                     customContent: t('account_team:forbidden_tip', {
                                       username: member.memberName
                                     })
@@ -418,7 +440,11 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
           mode="remove"
           member={removingMember}
           onConfirm={(transferTmbId) =>
-            deleteMemberFromTeamReq(removingMember.tmbId, transferTmbId, 'remove')
+            deleteMemberFromTeamReq({
+              tmbId: removingMember.tmbId,
+              transferTmbId,
+              action: 'remove'
+            })
           }
           onClose={() => setRemovingMember(null)}
         />

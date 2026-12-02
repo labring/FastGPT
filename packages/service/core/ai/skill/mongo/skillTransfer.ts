@@ -16,26 +16,15 @@ export const transferMemberSkills = async ({
   tx?: DbSession;
 }): Promise<string[]> => {
   const session = bridgeDbSessionToClientSession(tx);
-  const ownedSkills = await MongoAgentSkills.find(
-    { teamId, tmbId: fromTmbId },
-    '_id',
-    session ? { session } : undefined
-  ).lean();
-  const ownedSkillIds = ownedSkills.map((skill) => normalizeEntityId(String(skill._id)));
-
-  if (ownedSkillIds.length > 0) {
+  const sessionOpts = session ? { session } : undefined;
+  const rows = await MongoAgentSkills.find({ teamId, tmbId: fromTmbId }, '_id', sessionOpts).lean();
+  const ids = rows.map((skill) => normalizeEntityId(String(skill._id)));
+  if (ids.length > 0) {
     await MongoAgentSkills.updateMany(
-      {
-        teamId,
-        _id: { $in: ownedSkillIds },
-        tmbId: fromTmbId
-      },
-      {
-        $set: { tmbId: toTmbId }
-      },
-      session ? { session } : undefined
+      { teamId, _id: { $in: ids }, tmbId: fromTmbId },
+      { $set: { tmbId: toTmbId } },
+      sessionOpts
     );
   }
-
-  return ownedSkillIds;
+  return ids;
 };

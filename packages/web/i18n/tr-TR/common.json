@@ -263,6 +263,7 @@
   "code_error.team_error.only_multi_team": "Sahiplik devri yalnızca çoklu ekip modunda desteklenir",
   "code_error.team_error.owner_transfer_conflict": "Ekip sahipliği değişti, lütfen tekrar dene",
   "code_error.team_error.member_status_changed": "Üye durumu değişti, lütfen sayfayı yenileyip tekrar dene",
+  "code_error.team_error.operation_in_progress": "Bu ekipte başka bir üye değişikliği işlemi devam ediyor. Lütfen daha sonra tekrar dene",
   "code_error.team_error.plugin_amount_not_enough": "Eklenti sayısı sınıra ulaştı",
   "code_error.team_error.team_plugin_install_disabled": "Ekip eklentisi kurulumu açık değil",
   "code_error.team_error.re_rank_not_enough": "Ücretsiz planda arama yeniden sıralaması kullanılamaz",

@@ -9,8 +9,6 @@ let rawInput = '';
 for await (const chunk of process.stdin) rawInput += chunk;
 const input = JSON.parse(rawInput);
 const env = JSON.parse(await readFile(input.environmentFile, 'utf8'));
-if (typeof input.transferResources === 'boolean')
-  env.TRANSFER_RESOURCE_ON_MEMBER_LEAVE = String(input.transferResources);
 Object.assign(process.env, env);
 const appConfig = fileURLToPath(new URL('../../../projects/app/tsconfig.json', import.meta.url));
 let temporaryConfig;
@@ -55,16 +53,25 @@ const load = (file) =>
     fileURLToPath(new URL('../../../' + file, import.meta.url)),
     fileURLToPath(import.meta.url)
   );
-let mongo, redis;
+let mongo, redis, dbRuntime;
 try {
   mongo = load('packages/service/common/mongo/index.ts');
   await mongo.connectionMongo.connect(env.MONGODB_URI);
-  await mongo.connectionLogMongo.connect(env.MONGODB_LOG_URI ?? env.MONGODB_URI);
+  if (mongo.connectionLogMongo !== mongo.connectionMongo) {
+    await mongo.connectionLogMongo.connect(env.MONGODB_LOG_URI ?? env.MONGODB_URI);
+  }
   const db = mongo.connectionMongo.connection.db;
   const team = await db
     .collection('teams')
     .findOne({ _id: new mongo.Types.ObjectId(input.teamId) });
   assert.ok(team && /^FG-TEST(?:[- ])/.test(team.name ?? ''), '服务操作仅限本轮测试团队');
+  const dalRuntime = load('packages/service/common/db/dalRuntime.ts');
+  dbRuntime = load('packages/dal/db/runtime.ts');
+  dalRuntime.configureDalRuntime({
+    dialect: 'mongo',
+    mainWriteUrl: env.MONGODB_URI,
+    logWriteUrl: env.MONGODB_LOG_URI
+  });
   redis = load('packages/dal/redis/runtime/index.ts');
   await redis.configureRedisRuntime({ redisUrl: env.REDIS_URL });
   let result;
@@ -198,8 +205,12 @@ try {
   );
   process.exitCode = 1;
 } finally {
+  await dbRuntime?.closeDbRuntime().catch(() => {});
+  await redis?.closeRedisRuntime?.().catch(() => {});
   await mongo?.connectionMongo.disconnect();
-  await mongo?.connectionLogMongo.disconnect();
+  if (mongo?.connectionLogMongo && mongo.connectionLogMongo !== mongo.connectionMongo) {
+    await mongo.connectionLogMongo.disconnect();
+  }
   await unregisterEsm?.();
   if (temporaryConfig) await rm(temporaryConfig, { force: true });
   // DAL 客户端由本子进程拥有，不让全局 logger/定时器阻止进程结束。
