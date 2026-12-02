@@ -154,7 +154,6 @@
   "migrations.20261125_migrate_dataset_document_training.errors.qaTextEmpty": "QA 원본 텍스트가 비어 있습니다.",
   "migrations.20261125_migrate_dataset_document_training.errors.indexDataIdMissing": "이전 인덱싱 작업에 청크 ID가 없습니다.",
   "migrations.20261125_migrate_dataset_document_training.errors.indexDataMissing": "이전 인덱싱 작업이 존재하지 않는 청크를 참조합니다.",
-  "migrations.20261125_migrate_dataset_document_training.errors.duplicateDataTask": "여러 이전 작업이 같은 청크를 대상으로 합니다.",
   "migrations.20261125_migrate_dataset_document_training.errors.rebuildTargetNeverIndexed": "재인덱싱 작업이 한 번도 인덱싱되지 않은 청크를 참조합니다.",
   "migrations.20261125_migrate_dataset_document_training.errors.indexStateUnknown": "이전 청크의 인덱싱 상태를 확인할 수 없습니다.",
   "migrations.20261125_migrate_dataset_document_training.errors.frozenDataMissing": "스냅샷이 참조하는 원본 청크가 더 이상 존재하지 않습니다.",

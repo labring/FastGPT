@@ -67,9 +67,6 @@ const messageKeys = {
   indexDataMissing: i18nT(
     'system_migration:migrations.20261125_migrate_dataset_document_training.errors.indexDataMissing'
   ),
-  duplicateDataTask: i18nT(
-    'system_migration:migrations.20261125_migrate_dataset_document_training.errors.duplicateDataTask'
-  ),
   rebuildTargetNeverIndexed: i18nT(
     'system_migration:migrations.20261125_migrate_dataset_document_training.errors.rebuildTargetNeverIndexed'
   ),

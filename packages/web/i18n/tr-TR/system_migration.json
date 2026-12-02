@@ -154,7 +154,6 @@
   "migrations.20261125_migrate_dataset_document_training.errors.qaTextEmpty": "QA kaynak metni boş.",
   "migrations.20261125_migrate_dataset_document_training.errors.indexDataIdMissing": "Eski dizinleme işinin veri parçası kimliği eksik.",
   "migrations.20261125_migrate_dataset_document_training.errors.indexDataMissing": "Eski dizinleme işi artık mevcut olmayan bir veri parçasına başvuruyor.",
-  "migrations.20261125_migrate_dataset_document_training.errors.duplicateDataTask": "Birden fazla eski iş aynı veri parçasını hedefliyor.",
   "migrations.20261125_migrate_dataset_document_training.errors.rebuildTargetNeverIndexed": "Yeniden dizinleme işi hiç dizinlenmemiş bir veri parçasına başvuruyor.",
   "migrations.20261125_migrate_dataset_document_training.errors.indexStateUnknown": "Eski veri parçasının dizinleme durumu belirlenemedi.",
   "migrations.20261125_migrate_dataset_document_training.errors.frozenDataMissing": "Anlık görüntünün başvurduğu orijinal veri parçası artık mevcut değil.",

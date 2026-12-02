@@ -29,6 +29,8 @@
 
 旧任务快照保留原始字段，捕获到快照后仍存在的旧记录会随写入事务记录 `documentTrainingMigrationId`。新扫描排除已标记记录。分块按 `indexStatus` 和 `rebuilding: true` 分别统计上界和复制游标，同时命中的分块归入旧布尔标记一侧。[源读取](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/snapshot.ts)
 
+同一分块已有旧任务提交 `data` 回执时，后续指向该分块的旧任务记为 `coveredData`，并在旧表写入迁移标记。分块沿用首次写入的状态和失败原因。重试按同一份快照回执继续处理。
+
 训练状态只在发布阶段写入，事务同时记录确定性的账单 ID 和快照发布标记。发布时以 `training: null` 为条件写入文档，避免覆盖已有轮次。重试根据已发布标记识别完成的文档，即使 Worker 已继续训练，也可以继续发布其他文档。[文档发布](../../../../projects/app/src/migration/tasks/4180/20261125_migrate_dataset_document_training/service.ts)
 
 任务自有错误通过 `system_migration` 按 App 进程语言渲染。Runner 保存最终文案，记录 ID、阶段和字段名保留原值。

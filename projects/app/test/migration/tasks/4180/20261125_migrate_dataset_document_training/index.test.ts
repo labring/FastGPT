@@ -10,6 +10,7 @@ import {
   trainingMigrationError
 } from '@/migration/tasks/4180/20261125_migrate_dataset_document_training/errors';
 import { getMigrationUsageId } from '@/migration/tasks/4180/20261125_migrate_dataset_document_training/billing';
+import { CheckpointSchema } from '@/migration/tasks/4180/20261125_migrate_dataset_document_training/snapshot';
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 
@@ -651,6 +652,84 @@ describe('文档级训练存量迁移', () => {
       indexes: []
     });
     expect(await getDb().collection('s3_ttls').findOne({ minioKey: imageId })).toBeNull();
+  });
+
+  it.each([
+    { scenario: '首次迁移', retry: false },
+    { scenario: '重复任务报错后重试', retry: true }
+  ])('$scenario 会跳过已被回执覆盖的旧任务', async ({ retry }) => {
+    await seedDocument();
+    const data = getDb().collection('dataset_datas');
+    const tasks = getDb().collection('dataset_trainings');
+    const dataId = id(11);
+    const indexes = [{ type: 'default', dataId: 'stable-vector', text: 'existing index' }];
+    await data.insertOne({
+      _id: dataId,
+      ...scope,
+      indexStatus: 'indexed',
+      q: 'existing chunk',
+      indexes
+    });
+    const first = {
+      _id: id(1),
+      ...scope,
+      mode: 'auto',
+      dataId,
+      retryCount: 0,
+      errorMsg: 'first failed'
+    };
+    const duplicate = { ...first, _id: id(2), errorMsg: 'duplicate failed' };
+    await tasks.insertMany([first, duplicate]);
+
+    const context = createContext();
+    const run = () => migrateDatasetDocumentTraining(context);
+    if (retry) {
+      context.reportProgress.mockImplementation(async (progress) => {
+        SystemMigrationProgressInputSchema.parse(progress);
+        if (progress.key !== 'legacyTasks' || progress.current !== 1) return;
+
+        // 旧版已提交第一条，第二条报错后处理游标仍会推进。
+        const saved = await context.getCheckpoint(CheckpointSchema);
+        if (!saved) throw new Error('Expected saved migration checkpoint');
+        await context.reportFailedRecords([
+          {
+            stageKey: 'legacyTasks',
+            data: { sourceStage: 'legacyTasks', id: String(duplicate._id) },
+            reason: { message: 'Multiple legacy tasks target the same data' }
+          }
+        ]);
+        await context.saveCheckpoint({
+          ...saved,
+          legacyTasks: {
+            ...saved.legacyTasks,
+            processedThrough: String(duplicate._id),
+            processed: 2
+          }
+        });
+        throw new Error('Interrupted before document publication');
+      });
+      await expect(run()).rejects.toThrow('Interrupted before document publication');
+    }
+
+    const result = await run();
+    expect(result).toMatchObject({ legacyTasks: 2, data: 1, coveredData: 1, documents: 1 });
+    await expect(run()).resolves.toEqual(result);
+    expect(await context.getFailedRecords()).toEqual([]);
+    expect(await data.findOne({ _id: dataId })).toMatchObject({
+      indexStatus: 'rebuildIndexPending',
+      indexError: true,
+      indexErrorMsg: first.errorMsg,
+      indexes
+    });
+    expect(await tasks.findOne({ _id: first._id })).toMatchObject(migrated);
+    expect(await tasks.findOne({ _id: duplicate._id })).toEqual({ ...duplicate, ...migrated });
+    expect(
+      await getDb().collection('dataset_collections').findOne({ _id: scope.collectionId })
+    ).toHaveProperty(
+      'training.usageId',
+      String(getMigrationUsageId(migrationId, scope.collectionId))
+    );
+    expect(await getDb().collection('usages').countDocuments()).toBe(1);
   });
 
   it.each([

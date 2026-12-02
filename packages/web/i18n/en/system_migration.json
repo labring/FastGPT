@@ -154,7 +154,6 @@
   "migrations.20261125_migrate_dataset_document_training.errors.qaTextEmpty": "QA source text is empty",
   "migrations.20261125_migrate_dataset_document_training.errors.indexDataIdMissing": "Legacy index task is missing its data ID",
   "migrations.20261125_migrate_dataset_document_training.errors.indexDataMissing": "Legacy index task references missing data",
-  "migrations.20261125_migrate_dataset_document_training.errors.duplicateDataTask": "Multiple legacy tasks target the same data",
   "migrations.20261125_migrate_dataset_document_training.errors.rebuildTargetNeverIndexed": "Rebuild task references data that has never been indexed",
   "migrations.20261125_migrate_dataset_document_training.errors.indexStateUnknown": "Cannot determine legacy index state",
   "migrations.20261125_migrate_dataset_document_training.errors.frozenDataMissing": "Frozen data no longer exists",

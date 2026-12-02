@@ -154,7 +154,6 @@
   "migrations.20261125_migrate_dataset_document_training.errors.qaTextEmpty": "QA 源文本为空。",
   "migrations.20261125_migrate_dataset_document_training.errors.indexDataIdMissing": "旧索引任务缺少分块 ID。",
   "migrations.20261125_migrate_dataset_document_training.errors.indexDataMissing": "旧索引任务引用的分块不存在。",
-  "migrations.20261125_migrate_dataset_document_training.errors.duplicateDataTask": "多个旧任务指向同一个分块。",
   "migrations.20261125_migrate_dataset_document_training.errors.rebuildTargetNeverIndexed": "重建任务引用的分块从未建立过索引。",
   "migrations.20261125_migrate_dataset_document_training.errors.indexStateUnknown": "无法确定旧分块的索引状态。",
   "migrations.20261125_migrate_dataset_document_training.errors.frozenDataMissing": "快照所引用的原分块已不存在。",

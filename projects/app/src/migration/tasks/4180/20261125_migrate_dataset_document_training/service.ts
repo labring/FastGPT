@@ -264,6 +264,16 @@ const planTask = async (
 
   const data = await readScopedData({ id: task.dataId, scope }, session);
   if (!data) throw new MigrationRecordError(errorMessage('indexDataMissing'));
+  // 分块状态可能由前一条迁移写入，先查回执，避免后续旧任务覆盖。
+  if (
+    await getSnapshot('legacyTasks').findOne(
+      { 'source.dataId': task.dataId, 'receipt.kind': 'data' },
+      { session, projection: { _id: 1 } }
+    )
+  ) {
+    return { kind: 'coveredData' };
+  }
+
   const legacy = parseRecord(LegacyDataSchema, data);
   const rebuildStage = getRebuildStage(legacy);
   if (rebuildStage) {
@@ -279,15 +289,6 @@ const planTask = async (
     return rebuildWork({ data: legacy, stage: rebuildStage, evidence: task });
   }
 
-  // 多条旧任务除 parse 外可能持有不同草稿，不能互相覆盖。
-  if (
-    await getSnapshot('legacyTasks').findOne(
-      { 'source.dataId': task.dataId, 'receipt.kind': 'data' },
-      { session, projection: { _id: 1 } }
-    )
-  ) {
-    throw new MigrationRecordError(errorMessage('duplicateDataTask'));
-  }
   if (legacy.indexStatus === Status.indexing || legacy.indexStatus === Status.error) {
     if (isRebuildTask(task))
       throw new MigrationRecordError(errorMessage('rebuildTargetNeverIndexed'));
