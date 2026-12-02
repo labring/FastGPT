@@ -1,15 +1,37 @@
 import { createServer } from 'node:http';
 import { apiResolver } from 'next/dist/server/api-utils/node/api-resolver';
-import type { GetMarketplaceToolDetailQueryType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import {
+  MarketplaceToolDetailSchema,
+  type GetMarketplaceToolDetailQueryType
+} from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const modelMocks = vi.hoisted(() => ({ find: vi.fn() }));
 const downloadMocks = vi.hoisted(() => ({ getDownloadCounts: vi.fn() }));
-const fixtures = vi.hoisted(() => ({ removeLatestChild: false, omitReadmeUrl: false }));
+const fixtures = vi.hoisted(() => ({
+  removeLatestChild: false,
+  omitReadmeUrl: false,
+  omitChildDescription: false
+}));
 const s3Mocks = vi.hoisted(() => ({
   downloadBufferFromS3: vi.fn((objectKey: string) => {
     const [pluginId, version] = objectKey.split('/');
     const type = pluginId === 'mod-a' ? 'moderation' : 'tool';
+    const children =
+      type === 'tool' && !(fixtures.removeLatestChild && version === '1.10.0')
+        ? [
+            {
+              id: 'child',
+              name: { en: 'Child tool', 'zh-CN': '子工具' },
+              ...(fixtures.omitChildDescription
+                ? {}
+                : { description: { en: 'Child description', 'zh-CN': '子工具描述' } }),
+              icon: `https://cdn.example.com/${pluginId}/${version}/child.svg`,
+              inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+              outputSchema: { type: 'object', properties: { result: { type: 'string' } } }
+            }
+          ]
+        : [];
     return Promise.resolve(
       Buffer.from(
         JSON.stringify({
@@ -18,10 +40,10 @@ const s3Mocks = vi.hoisted(() => ({
           type,
           etag: version,
           tool: {
-            children:
-              type === 'tool' && !(fixtures.removeLatestChild && version === '1.10.0')
-                ? [{ id: 'child' }]
-                : []
+            name: { en: pluginId, 'zh-CN': pluginId },
+            description: { en: `${pluginId} description`, 'zh-CN': `${pluginId} 简介` },
+            icon: `https://cdn.example.com/${pluginId}/${version}/icon.svg`,
+            ...(type === 'tool' ? { children } : {})
           },
           downloadUrl: `https://cdn.example.com/${pluginId}/${version}.pkg`,
           ...(fixtures.omitReadmeUrl
@@ -89,16 +111,26 @@ const requestRoute = async (query: GetMarketplaceToolDetailQueryType, method = '
   }
 };
 
+const isDetailEnvelope = (value: unknown): value is { code: number; data: unknown } =>
+  typeof value === 'object' && value !== null && 'code' in value && 'data' in value;
+
 const requestDetail = async (query: GetMarketplaceToolDetailQueryType) => {
   const response = await requestRoute(query);
   expect(response.status).toBe(200);
-  return response.body;
+  if (!isDetailEnvelope(response.body)) {
+    throw new Error('Unexpected detail response envelope');
+  }
+  return {
+    code: response.body.code,
+    data: MarketplaceToolDetailSchema.parse(response.body.data)
+  };
 };
 
 describe('/api/tool/detail', () => {
   beforeEach(() => {
     fixtures.removeLatestChild = false;
     fixtures.omitReadmeUrl = false;
+    fixtures.omitChildDescription = false;
     modelMocks.find.mockClear();
     s3Mocks.downloadBufferFromS3.mockClear();
     downloadMocks.getDownloadCounts.mockClear();
@@ -179,8 +211,9 @@ describe('/api/tool/detail', () => {
     }
   );
 
-  it('falls back to the parent readme path when child manifest omits readmeUrl', async () => {
+  it('falls back to the parent readme path and empty description when child manifest omits them', async () => {
     fixtures.omitReadmeUrl = true;
+    fixtures.omitChildDescription = true;
     const body = await requestDetail({ toolId: 'tool-a/child' });
     expect(body).toMatchObject({
       data: {
@@ -188,6 +221,7 @@ describe('/api/tool/detail', () => {
           {
             toolId: 'tool-a/child',
             version: '1.10.0',
+            description: '',
             readme: 'https://fallback.example.com/tool-a/README.md'
           }
         ]

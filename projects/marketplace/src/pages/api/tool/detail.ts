@@ -1,29 +1,18 @@
 import { getToolDetails } from '@/service/tool/data';
-import { type ToolDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { getPkgdownloadURL, getReadmeURL } from '@/service/s3';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
-import type { localeType } from '@fastgpt/global/common/i18n/type';
 import {
   GetMarketplaceToolDetailQuerySchema,
-  type GetMarketplaceToolDetailQueryType
+  MarketplaceToolDetailSchema,
+  type GetMarketplaceToolDetailQueryType,
+  type GetMarketplaceToolDetailResponseType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { NextAPI } from '@/service/middleware/entry';
 
 export type ToolDetailQuery = GetMarketplaceToolDetailQueryType;
-export type ToolDetailBody = {};
-
-export type ToolDetailResponse = {
-  tools: Array<
-    Omit<ToolDetailType, 'type'> & {
-      type?: 'tool' | 'moderation';
-      readme: string;
-      readmeUrls?: Partial<Record<localeType, string>>;
-    }
-  >;
-  downloadCount: number;
-  downloadUrl: string;
-};
+export type ToolDetailBody = Record<string, never>;
+export type ToolDetailResponse = GetMarketplaceToolDetailResponseType;
 
 async function handler(
   req: ApiRequestProps<ToolDetailBody, ToolDetailQuery>,
@@ -43,14 +32,14 @@ async function handler(
     return Promise.reject('tool not found');
   }
 
-  return {
+  return MarketplaceToolDetailSchema.parse({
     tools: tools.map((tool) => ({
       ...tool,
       readme: tool.readme || tool.readmeUrl || getReadmeURL(parentToolId)
     })),
     downloadCount: packageTool?.downloadCount ?? 0,
     downloadUrl: packageTool?.downloadUrl || getPkgdownloadURL(parentToolId)
-  };
+  });
 }
 
 export default NextAPI(handler);

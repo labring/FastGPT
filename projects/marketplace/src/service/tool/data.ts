@@ -95,6 +95,7 @@ const getMarketplaceChildToolsFromRecord = ({
       etag: record.etag,
       source: record.source,
       icon: child.icon || tool.icon,
+      description: child.description ?? '',
       author: tool.author,
       tags: tool.tags,
       readme: record.readmeUrl,
