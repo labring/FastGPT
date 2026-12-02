@@ -37,7 +37,7 @@ import SingleSelectFilter from '@fastgpt/web/components/common/TagFilter/SingleS
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'next-i18next';
 import { useDebounce, useEventListener, useLocalStorageState } from 'ahooks';
-import { getLogKeys } from '@/web/core/app/api/log';
+import { getLogKeys, searchAppChatLogs } from '@/web/core/app/api/log';
 import type { AppLogKeysType } from '@fastgpt/global/core/app/logs/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import {
@@ -50,7 +50,6 @@ import SyncLogKeysPopover from './SyncLogKeysPopover';
 import LogKeysConfigPopover from './LogKeysConfigPopover';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
 import { downloadFetch } from '@/web/common/system/utils';
-import { searchAppChatLogs } from '@/web/core/app/api/log';
 import { useStaticVirtualList } from '@fastgpt/web/hooks/useVirtualList';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import type {

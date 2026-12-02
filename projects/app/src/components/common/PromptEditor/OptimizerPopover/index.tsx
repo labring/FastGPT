@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { onOptimizePrompt } from '@/web/common/api/fetch';
 import { getModelDefault } from '@/web/core/ai/model/modelData';
 import type { FlexProps } from '@chakra-ui/react';
@@ -11,7 +11,6 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useLocalStorageState } from 'ahooks';
 import { useTranslation } from 'next-i18next';
-import { useMemo, useRef, useState } from 'react';
 import AIModelSelector from '../../../Select/AIModelSelector';
 
 export type OptimizerPromptProps = {

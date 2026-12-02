@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo } from 'react';
 import SideBar from '@/components/SideBar';
 import NextHead from '@/components/common/NextHead';
 import ChatBox from '@/components/core/chat/ChatContainer/ChatBox';
@@ -55,7 +55,6 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { useLocalStorageState, useMemoizedFn, useMount } from 'ahooks';
-import { useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useContextSelector } from 'use-context-selector';
 import { ChatSidebarPaneEnum } from '../constants';
@@ -188,7 +187,7 @@ const HomeChatWindow = () => {
         )
     );
 
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在可用工具或服务端配置变更时同步已选工具列表
   }, [availableTools, chatSettings?.selectedTools]);
 
   // 初始化聊天数据

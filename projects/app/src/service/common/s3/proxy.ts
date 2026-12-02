@@ -11,13 +11,15 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { isS3AccessLinkError } from '@fastgpt/service/common/s3/accessLink';
+import {
+  isS3AccessLinkError,
+  verifyS3MultipartUploadSessionToken
+} from '@fastgpt/service/common/s3/accessLink';
 import type { MultipartUploadPart } from '@fastgpt-sdk/storage';
 import type {
   S3ProxyDownloadPayload,
   S3ProxyUploadPayload
 } from '@fastgpt/service/common/s3/accessLink';
-import { verifyS3MultipartUploadSessionToken } from '@fastgpt/service/common/s3/accessLink';
 import type { UploadFileHint } from '@fastgpt/global/common/file/s3/type';
 import type { UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type';
 import {

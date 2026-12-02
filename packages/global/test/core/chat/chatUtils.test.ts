@@ -6,7 +6,11 @@ import {
 } from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
-import type { ChatItemMiniType, ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
+import type {
+  ChatItemMiniType,
+  ChatHistoryItemResType,
+  AIChatItemValueItemType
+} from '@fastgpt/global/core/chat/type';
 import { SANDBOX_SHELL_TOOL_NAME } from '@fastgpt/global/core/ai/sandbox/tools';
 import {
   concatHistories,
@@ -23,7 +27,6 @@ import {
   isToolExecutionResponse,
   findFailedResponseNode
 } from '@fastgpt/global/core/chat/utils';
-import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 
 describe('concatHistories', () => {
   it('should concat two history arrays', () => {

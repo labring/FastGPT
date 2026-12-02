@@ -4,11 +4,13 @@ import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { deepMergeConfig } from '@fastgpt/global/common/system/config/merge';
 import { parseDomainOverrides } from '@fastgpt/global/common/system/config/schema';
 import { stripDomainSecretMarkers } from '@fastgpt/global/common/system/config/permission';
-import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
+import {
+  ApiRequestInputParseError,
+  parseApiInput
+} from '@fastgpt/service/common/zod/requestParseError';
 import { ZodError } from 'zod';
 import { NextAPI } from '@/service/middleware/entry';
 import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
-import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   UpdateDomainConfigBodySchema,
   UpdateDomainConfigResponseSchema,

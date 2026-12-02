@@ -1,6 +1,5 @@
 import type { CollaboratorIdType, CollaboratorItemType } from './collaborator';
-import type { RoleValueType } from './type';
-import { type PermissionValueType } from './type';
+import type { RoleValueType, PermissionValueType } from './type';
 
 const OwnerRoleVal = ~0 >>> 0;
 const ManageRoleVal = 0b001;

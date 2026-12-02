@@ -6,18 +6,18 @@ import { runAgentLoop } from './base';
 import { parseAgentAskToolCall } from '../../../domain/systemTool/ask';
 import type { AgentAskInteractive } from '@fastgpt/global/core/ai/agent/type';
 import { applyPlanUpdate, applySetPlan } from '../../../domain/systemTool/plan';
-import type { AgentLoopEvent } from './type';
-import { normalizeAgentLoopUsages, type AgentLoopUsage } from '../../../domain';
-import { getToolsForFastAgentLoop, normalizeToolCatalog } from '../tools';
-import { toSandboxToolName } from '../../../domain/systemTool/sandbox';
-import { patchDatasetSearchParams } from '../../../domain/systemTool/datasetSearch';
-import { AgentUsageModuleName } from '../../../domain/usage';
 import type {
+  AgentLoopEvent,
   AgentLoopRuntime,
   AgentLoopToolExecutionResult,
   FastAgentLoopInput,
   FastAgentLoopResult
 } from './type';
+import { normalizeAgentLoopUsages, type AgentLoopUsage } from '../../../domain';
+import { getToolsForFastAgentLoop, normalizeToolCatalog } from '../tools';
+import { toSandboxToolName } from '../../../domain/systemTool/sandbox';
+import { patchDatasetSearchParams } from '../../../domain/systemTool/datasetSearch';
+import { AgentUsageModuleName } from '../../../domain/usage';
 import { runSandboxTools } from '../../../../../sandbox/application/toolCall';
 import {
   isModerationBlockErrorMessage,

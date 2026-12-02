@@ -3,16 +3,17 @@ import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import { useTranslation } from 'next-i18next';
 import MyTag from '@fastgpt/web/components/common/Tag/index';
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
-import { useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useDatasetStatusPolling } from '@/web/core/dataset/hooks/useDatasetStatusPolling';
 import { getDatasetCollectionTrainingDetail } from '@/web/core/dataset/api/collection';
-import { DatasetCollectionDataProcessModeEnum } from '@fastgpt/global/core/dataset/constants';
-import { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  DatasetCollectionDataProcessModeEnum,
+  TrainingModeEnum
+} from '@fastgpt/global/core/dataset/constants';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { TrainingProcess } from '@/web/core/dataset/constants';
 import type { GetCollectionTrainingDetailResponseType } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import type { Permission } from '@fastgpt/global/support/permission/controller';
-import React from 'react';
 import TrainingErrorList from './TrainingErrorList';
 import {
   getTrainingStepStatus,

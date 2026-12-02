@@ -29,7 +29,7 @@ import { getDatasetModelReference } from '../model';
 import { rawText2Chunks } from '../read';
 import { datasetQaTrainingService } from '../training/qaService';
 import { MongoDatasetCollection } from './schema';
-import { createOrGetCollectionTags } from './utils';
+import { createOrGetCollectionTags, getTrainingModeByCollection } from './utils';
 
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { retryFn } from '@fastgpt/global/common/system/utils';
@@ -60,7 +60,6 @@ import {
 } from '../training/orchestration';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getDatasetImageIndexCapability } from '../utils';
-import { getTrainingModeByCollection } from './utils';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
 

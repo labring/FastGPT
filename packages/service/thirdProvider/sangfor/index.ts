@@ -1,5 +1,4 @@
-import { getErrText } from '@fastgpt/global/common/error/utils';
-import { UserError } from '@fastgpt/global/common/error/utils';
+import { getErrText, UserError } from '@fastgpt/global/common/error/utils';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { parseMarkdownBase64Images } from '@fastgpt/global/common/string/markdown';
 import type { IultmzhFileParseConfigType } from '@fastgpt/global/core/dataset/type';

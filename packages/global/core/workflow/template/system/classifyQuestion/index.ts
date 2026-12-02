@@ -13,9 +13,9 @@ import {
 import {
   Input_Template_SelectAIModel,
   Input_Template_History,
-  Input_Template_UserChatInput
+  Input_Template_UserChatInput,
+  Input_Template_System_Prompt
 } from '../../input';
-import { Input_Template_System_Prompt } from '../../input';
 import { i18nT } from '../../../../../common/i18n/utils';
 
 export const ClassifyQuestionModule: FlowNodeTemplateType = {

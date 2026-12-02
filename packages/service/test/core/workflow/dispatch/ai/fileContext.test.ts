@@ -6,12 +6,12 @@ import {
   parseWorkflowAIInputFiles as parseWorkflowAIInputFilesWithoutContext,
   rewriteWorkflowAIUserMessageWithFiles as rewriteWorkflowAIUserMessageWithFilesWithoutContext
 } from '@fastgpt/service/core/workflow/dispatch/ai/fileContext';
-import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
-import type { WorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import {
+  runWithTestWorkflowContext as runWithContext,
   createTestWorkflowFileContext,
   runInTestWorkflowContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+import type { WorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 
 const parseWorkflowAIInputFiles: typeof parseWorkflowAIInputFilesWithoutContext = (params) =>
   runInTestWorkflowContext(() => parseWorkflowAIInputFilesWithoutContext(params));

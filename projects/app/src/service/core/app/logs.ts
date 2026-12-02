@@ -2,7 +2,11 @@ import { getChatPublishSourceType } from '@fastgpt/global/common/chat/publishSou
 import { formatSourceMember } from '@fastgpt/service/support/user/utils';
 import { getTeamMemberMap } from '@fastgpt/service/support/user/team/utils';
 import { getLocationFromIp } from '@fastgpt/service/common/geo';
-import type { AppLogsListItemType } from '@fastgpt/global/openapi/core/app/log/api';
+import type {
+  AppLogsListItemType,
+  getAppChatLogsBody,
+  SearchAppChatLogsBody
+} from '@fastgpt/global/openapi/core/app/log/api';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { getDisplayChatTitle } from '@fastgpt/service/core/chat/title';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
@@ -11,10 +15,6 @@ import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { AppReadChatLogPerVal } from '@fastgpt/global/support/permission/app/constant';
 import { buildAppChatLogFilter } from '@fastgpt/service/core/app/logs/utils';
 import { isUnselectedLogUserFilter, normalizeOriginIp } from '@fastgpt/global/core/app/logs/utils';
-import type {
-  getAppChatLogsBody,
-  SearchAppChatLogsBody
-} from '@fastgpt/global/openapi/core/app/log/api';
 
 /** 完成日志查询鉴权和筛选构造；列表与游标搜索共用同一业务边界。 */
 export const getAuthenticatedAppChatLogFilter = async ({

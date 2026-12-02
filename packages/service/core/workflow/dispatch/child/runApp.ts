@@ -1,5 +1,5 @@
 import type { ChatItemMiniType, UserChatItemFileItemType } from '@fastgpt/global/core/chat/type';
-import { createWorkflowRuntimeSummary } from '../utils/summary';
+import { createWorkflowRuntimeSummary, getWorkflowRuntimeSummary } from '../utils/summary';
 
 import { runWorkflow } from '../index';
 import type { RunWorkflowProps } from '../type';
@@ -29,7 +29,6 @@ import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/ru
 import { getWorkflowContext, runWithDerivedWorkflowFileContext, runWithContext } from '../context';
 import { loadChildWorkflowWithResource } from '../../resource/service';
 import { getUserChatInfo } from '../../../../support/user/team/utils';
-import { getWorkflowRuntimeSummary } from '../utils/summary';
 import { MODERATION_BLOCKED_REPLACE_TEXT } from '@fastgpt/global/core/plugin/moderation/constants';
 
 /**

@@ -21,9 +21,11 @@ import type {
   CollaboratorIdType,
   CollaboratorItemType
 } from '@fastgpt/global/support/permission/collaborator';
-import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
-import type { ResourcePermissionType } from '@fastgpt/global/support/permission/type';
-import type { RolePerMapType } from '@fastgpt/global/support/permission/type';
+import type {
+  PermissionValueType,
+  ResourcePermissionType,
+  RolePerMapType
+} from '@fastgpt/global/support/permission/type';
 import { MongoResourcePermission } from '../schema';
 import { pickCollaboratorIdFields } from '../utils';
 

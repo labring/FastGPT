@@ -11,7 +11,7 @@ import {
   TeamAuditEventList,
   type TeamAuditEvent
 } from '@fastgpt/global/support/user/audit/constants';
-import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
+import { formatTime2YMDHMS, formatToISOWithTimezone } from '@fastgpt/global/common/string/time';
 import UserBox from '@fastgpt/web/components/common/UserBox';
 import {
   MultiSelectFilter,
@@ -30,7 +30,6 @@ import DateRangePicker, {
 } from '@fastgpt/web/components/common/DateRangePicker';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import { formatToISOWithTimezone } from '@fastgpt/global/common/string/time';
 import { downloadFetch } from '@/web/common/system/utils';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { parseLocale } from '@fastgpt/global/common/i18n/utils';

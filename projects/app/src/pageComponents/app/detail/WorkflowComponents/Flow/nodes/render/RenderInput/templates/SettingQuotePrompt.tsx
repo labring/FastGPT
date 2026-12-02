@@ -1,12 +1,19 @@
 import React, { useCallback, useMemo, useState } from 'react';
 import type { RenderInputProps } from '../type';
-import { Box, type BoxProps, Button, Flex, ModalFooter, useDisclosure } from '@chakra-ui/react';
+import {
+  Box,
+  type BoxProps,
+  Button,
+  Flex,
+  ModalFooter,
+  useDisclosure,
+  ModalBody
+} from '@chakra-ui/react';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import { useForm } from 'react-hook-form';
 import { type PromptTemplateItem } from '@fastgpt/global/core/ai/llm/type';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { ModalBody } from '@chakra-ui/react';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import {
   Prompt_userQuotePromptList,

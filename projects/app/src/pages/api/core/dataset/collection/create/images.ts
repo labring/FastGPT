@@ -1,7 +1,8 @@
 import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import {
   assertAppDatasetIndexModelsAvailable,
-  getAssertedDatasetEmbeddingModel
+  getAssertedDatasetEmbeddingModel,
+  getDatasetModelReference
 } from '@fastgpt/service/core/dataset/model';
 import { getFileUploadLimits } from '@fastgpt/global/common/file/limit';
 import { NextAPI } from '@/service/middleware/entry';
@@ -23,7 +24,6 @@ import { parseAllowedExtensions } from '@fastgpt/service/common/s3/utils/uploadC
 import { validateUploadFile } from '@fastgpt/service/common/s3/validation/upload';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 import { createCollectionAndInsertData } from '@fastgpt/service/core/dataset/collection/controller';
-import { getDatasetModelReference } from '@fastgpt/service/core/dataset/model';
 import { authDatasetCollectionCreate } from '@fastgpt/service/support/permission/dataset/auth';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
 import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/teamLimit';

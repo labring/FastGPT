@@ -1,5 +1,4 @@
-import type { ReqHeaderAuthType } from '../type';
-import { type AuthModeType } from '../type';
+import type { ReqHeaderAuthType, AuthModeType } from '../type';
 import { SERVICE_LOCAL_HOST } from '../../../common/system/tools';
 import type { NodeHttpRequest, NodeHttpResponse } from '../../../types/http';
 import Cookie from 'cookie';

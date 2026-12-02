@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ModelStatusLabel } from '@/components/Select/ModelStatusLabel';
 import { downloadFetch } from '@/web/common/system/utils';
 import { useModelSummary } from '@/web/core/ai/model/useModelSummary';
@@ -38,7 +38,6 @@ import { usePagination } from '@fastgpt/web/hooks/usePagination';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { type TFunction } from 'i18next';
 import { useTranslation } from 'next-i18next';
-import { useEffect, useMemo, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 
 const formatEvaluationStatus = (item: { status: number; errorMessage?: string }, t: TFunction) => {

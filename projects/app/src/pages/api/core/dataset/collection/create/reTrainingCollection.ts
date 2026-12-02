@@ -1,5 +1,8 @@
 import { readChunkImagePrefixIdForRebuild } from '@fastgpt/service/core/dataset/collection/entity';
-import { createCollectionAndInsertData } from '@fastgpt/service/core/dataset/collection/controller';
+import {
+  createCollectionAndInsertData,
+  delCollection
+} from '@fastgpt/service/core/dataset/collection/controller';
 import { enqueueDatasetTrainingBatch } from '@fastgpt/service/core/dataset/training/runtime';
 import { getDatasetModelAuthContext } from '@fastgpt/service/core/dataset/model';
 import {
@@ -8,13 +11,11 @@ import {
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { NextAPI } from '@/service/middleware/entry';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { delCollection } from '@fastgpt/service/core/dataset/collection/controller';
 import { authDatasetCollection } from '@fastgpt/service/support/permission/dataset/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
-import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
+import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
 import { collectionTagsToTagLabel } from '@fastgpt/service/core/dataset/collection/utils';
 import { getCollectionCollaborators } from '@fastgpt/service/support/permission/collection/collaborator';
 import { carryOverCollectionPermission } from '@fastgpt/service/support/permission/collection/controller';

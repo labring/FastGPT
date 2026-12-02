@@ -1,6 +1,6 @@
 import { parentPort } from 'worker_threads';
 import { readFileRawText } from './extension/rawText';
-import { type ReadRawTextByBuffer, type ReadRawTextProps } from './type';
+import type { ReadRawTextByBuffer, ReadRawTextProps, UploadFileHandler } from './type';
 import { readHtmlRawText } from './extension/html';
 import { readPdfFile } from './extension/pdf';
 import { readDocsFile } from './extension/docx';
@@ -11,7 +11,6 @@ import { readOfdFile } from './extension/ofd';
 import { isAnydocDocumentExtension, readAnydocRawText } from './extension/anydoc';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { documentFileType } from '@fastgpt/global/common/file/constants';
-import { type UploadFileHandler } from './type';
 import {
   createWorkerUploadFileHandlerWithListener,
   isWorkerUploadFileResponse

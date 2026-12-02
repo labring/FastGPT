@@ -1,16 +1,18 @@
 import type {
   EmbeddingModelDataType,
   LLMModelDataType,
-  RerankModelDataType
+  RerankModelDataType,
+  AIModelDataType
 } from '@fastgpt/global/core/ai/model/schema';
 import type { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
-import type { SearchDataResponseItemType } from '@fastgpt/global/core/dataset/type';
+import type {
+  SearchDataResponseItemType,
+  DatasetSchemaType
+} from '@fastgpt/global/core/dataset/type';
 import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
-import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { DatasetSearchParams } from '@fastgpt/global/core/dataset/search/type';
-import type { DatasetSchemaType } from '@fastgpt/global/core/dataset/type';
 
 export type DatasetSearchActor = { teamId: string; tmbId: string; isRoot: boolean };
 

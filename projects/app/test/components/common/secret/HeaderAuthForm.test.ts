@@ -4,11 +4,10 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Simulate } from 'react-dom/test-utils';
 import type { HeaderSecretConfigType } from '@/components/common/secret/HeaderAuthConfig';
-import {
+import HeaderAuthForm, {
   getSingleReference,
   shouldRenderReferenceSelector
 } from '@/components/common/secret/HeaderAuthForm';
-import HeaderAuthForm from '@/components/common/secret/HeaderAuthForm';
 
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key })

@@ -12,7 +12,10 @@ import { type UpdateTeamProps } from '@fastgpt/global/support/user/team/controll
 import { getTmbPermission } from '../../permission/controller';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
-import { TeamDefaultRoleVal } from '@fastgpt/global/support/permission/user/constant';
+import {
+  TeamDefaultRoleVal,
+  TeamDefaultPermissionVal
+} from '@fastgpt/global/support/permission/user/constant';
 import { MongoMemberGroupModel } from '../../permission/memberGroup/memberGroupSchema';
 import { mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { runMongoSessionTasks } from '../../../common/mongo/sessionTasks';
@@ -22,7 +25,6 @@ import { createRootOrg } from '../../permission/org/controllers';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { LOGO_ICON } from '@fastgpt/global/common/system/constants';
-import { TeamDefaultPermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { initTeamFreePlan } from '../../wallet/sub/utils';
 import { getUserFallbackTeam } from './fallback';
 import {

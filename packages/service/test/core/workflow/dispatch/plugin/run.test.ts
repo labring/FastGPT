@@ -1,7 +1,8 @@
 import {
   createTestWorkflowDispatch,
   captureTestWorkflowContext,
-  getCapturedTestWorkflowContext
+  getCapturedTestWorkflowContext,
+  runWithTestWorkflowContext as runWithContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import {
@@ -23,7 +24,6 @@ import {
 import { ChatFileTypeEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import { getWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context';
-import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 
 const runWorkflowMock = vi.fn();
 const getSystemToolWorkflowRuntimeMock = vi.fn();

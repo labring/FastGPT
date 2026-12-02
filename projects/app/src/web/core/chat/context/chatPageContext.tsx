@@ -5,7 +5,7 @@ import {
   defaultCollapseStatus,
   type CollapseStatusType
 } from '@/pageComponents/chat/constants';
-import { getChatSetting } from '@/web/core/chat/api';
+import { getChatSetting, getRecentlyUsedApps } from '@/web/core/chat/api';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
 import type { ChatSettingType } from '@fastgpt/global/core/chat/setting/type';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -13,7 +13,6 @@ import { useRouter } from 'next/router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createContext } from 'use-context-selector';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';
-import { getRecentlyUsedApps } from '@/web/core/chat/api';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import { useLatest, useMemoizedFn, useMount } from 'ahooks';
 import type { GetRecentlyUsedAppsResponseType } from '@fastgpt/global/openapi/core/chat/api';

@@ -14,7 +14,9 @@ import {
   type createPreviewUrlParams,
   CreateGetPresignedUrlParamsSchema,
   CreatePostPresignedUrlOptionsSchema,
-  CreatePostPresignedUrlParamsSchema
+  CreatePostPresignedUrlParamsSchema,
+  type UploadFileByBodyParams,
+  UploadFileByBodySchema
 } from '../contracts/type';
 import {
   getSystemMaxFileSize,
@@ -44,7 +46,6 @@ import { MongoS3TTL } from '../models/ttl';
 import { addHours, addMinutes, differenceInHours, differenceInSeconds } from 'date-fns';
 import { getLogger, LogCategories } from '../../logger';
 import { addS3DelJob } from '../queue/delete';
-import { type UploadFileByBodyParams, UploadFileByBodySchema } from '../contracts/type';
 import type {
   CompleteMultipartUploadResult,
   UploadMultipartPartResult,

@@ -18,15 +18,15 @@ import type {
   ReasoningEffortLevel
 } from '@fastgpt/global/core/ai/model/schema';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
-import { MAX_MODEL_PRICE_TIERS } from '@fastgpt/global/core/ai/model/pricing';
-import type { ModelProviderItemType } from '@fastgpt/global/core/ai/model/provider';
 import {
+  MAX_MODEL_PRICE_TIERS,
   getRuntimeResolvedPriceTiers,
   resolveSTTPricing,
   roundModelPrice,
   normalizeModelPricingForRead,
   normalizeModelPricingForSave
 } from '@fastgpt/global/core/ai/model/pricing';
+import type { ModelProviderItemType } from '@fastgpt/global/core/ai/model/provider';
 import { normalizeModelReasoningEffortForSave } from '@fastgpt/global/core/ai/model/utils';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyNumberInput from '@fastgpt/web/components/common/Input/NumberInput';

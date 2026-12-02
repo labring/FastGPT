@@ -13,7 +13,13 @@ import { compileStoreWorkflow } from '@fastgpt/workflow-core/store/compile';
 import { decompileStoreWorkflow } from '@fastgpt/workflow-core/store/decompile';
 import { describe, expect, it, vi } from 'vitest';
 import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
-import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  NodeInputKeyEnum,
+  NodeOutputKeyEnum,
+  WorkflowIOValueTypeEnum,
+  VARIABLE_NODE_ID,
+  VariableInputEnum
+} from '@fastgpt/global/core/workflow/constants';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
@@ -21,15 +27,12 @@ import {
 } from '@fastgpt/global/core/workflow/node/constant';
 import { ToolCallNode } from '@fastgpt/global/core/workflow/template/system/toolCall';
 import { VariableConditionEnum } from '@fastgpt/global/core/workflow/template/system/ifElse/constant';
-import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import {
   hydrateRuntime,
   getWorkflowConnectionError,
   materializeWorkflow,
   serializeRuntime
 } from '@/web/core/workflow/editor/codec';
-import { VARIABLE_NODE_ID } from '@fastgpt/global/core/workflow/constants';
-import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
 import { WorkflowDiagnosticSchema } from '@fastgpt/workflow-core/domain/diagnostic';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';

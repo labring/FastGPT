@@ -9,9 +9,8 @@ import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import ChatBoxDivider from '../../../Divider';
 import DeletedItemsCollapse from '../../DeletedItemsCollapse';
 import { formatChatValue2InputType } from '../utils/chatValue';
-import type { ChatSiteItemType } from '../type';
+import type { ChatSiteItemType, ChatBoxInputType } from '../type';
 import ChatItem from './ChatItem';
-import type { ChatBoxInputType } from '../type';
 import {
   hasAiAnswerContent,
   hasAiInteractiveContent,

@@ -5,8 +5,9 @@ import { useRouter } from 'next/router';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import FolderPath from '@/components/common/folder/Path';
 import List from '@/pageComponents/dataset/list/List';
-import { DatasetsContext } from '../../../pageComponents/dataset/list/context';
-import DatasetContextProvider from '../../../pageComponents/dataset/list/context';
+import DatasetContextProvider, {
+  DatasetsContext
+} from '../../../pageComponents/dataset/list/context';
 import { useContextSelector } from 'use-context-selector';
 import MultipleMenu from '@fastgpt/web/components/common/MyMenu/Multiple';
 import { AddIcon } from '@chakra-ui/icons';

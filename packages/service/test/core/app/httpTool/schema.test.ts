@@ -1,6 +1,5 @@
-import { IncomingMessage, ServerResponse } from 'node:http';
+import http, { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
-import http from 'node:http';
 import dns from 'node:dns/promises';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';

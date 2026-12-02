@@ -1,6 +1,5 @@
-import { NodeInputKeyEnum } from '../constants';
+import { NodeInputKeyEnum, WorkflowIOValueTypeEnum } from '../constants';
 import { FlowNodeInputTypeEnum } from '../node/constant';
-import { WorkflowIOValueTypeEnum } from '../constants';
 import { chatNodeSystemPromptTip, systemPromptTip } from './tip';
 import { type FlowNodeInputItemType } from '../type/io';
 import { i18nT } from '../../../common/i18n/utils';

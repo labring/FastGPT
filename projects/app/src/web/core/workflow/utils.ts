@@ -12,7 +12,10 @@ import {
 } from '@fastgpt/global/common/workflow/reference';
 import { isWorkflowSystemModelInput } from '@fastgpt/global/common/workflow/model';
 import { normalizeFlowNodeInputType } from '@fastgpt/global/core/app/formEdit/utils';
-import { isToolParamInput } from '@fastgpt/global/common/workflow/editor/utils';
+import {
+  isToolParamInput,
+  isWorkflowTemplateOutputLabel
+} from '@fastgpt/global/common/workflow/editor/utils';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import { DatasetTagFilterVersionEnum } from '@fastgpt/global/core/dataset/constants';
@@ -30,7 +33,6 @@ import {
   FlowNodeTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import { moduleTemplatesFlat } from '@fastgpt/global/core/workflow/template/constants';
-import { isWorkflowTemplateOutputLabel } from '@fastgpt/global/common/workflow/editor/utils';
 import { EmptyNode } from '@fastgpt/global/core/workflow/template/system/emptyNode';
 import type { ClassifyQuestionAgentItemType } from '@fastgpt/global/core/workflow/template/system/classifyQuestion/type';
 import { HttpToolSetNode } from '@fastgpt/global/core/workflow/template/system/httpToolSet';

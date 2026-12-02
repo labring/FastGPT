@@ -1,6 +1,5 @@
-import type { RestoreModerationPluginBodyType } from '@fastgpt/global/openapi/core/plugin/admin/moderation/api';
-import { GET, POST } from '@/web/common/api/request';
 import type {
+  RestoreModerationPluginBodyType,
   GetModerationPluginListQueryType,
   GetModerationPluginListResponseType,
   SaveModerationConfigBodyType,
@@ -14,6 +13,7 @@ import type {
   GetModerationRecordsBodyType,
   GetModerationRecordsResponseType
 } from '@fastgpt/global/openapi/core/plugin/admin/moderation/api';
+import { GET, POST } from '@/web/common/api/request';
 
 /** 获取内容审查插件管理列表 */
 export const getAdminModerationPluginList = (data?: GetModerationPluginListQueryType) =>

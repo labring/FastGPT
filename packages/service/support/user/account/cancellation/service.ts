@@ -1,6 +1,8 @@
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
-import { isAccountCancellationMethod } from '@fastgpt/global/support/user/account/cancellation/utils';
-import { deriveAccountCancellationSchedule } from '@fastgpt/global/support/user/account/cancellation/utils';
+import {
+  isAccountCancellationMethod,
+  deriveAccountCancellationSchedule
+} from '@fastgpt/global/support/user/account/cancellation/utils';
 import { AccountCancellationCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { getActiveAccountCancellationByUserId } from './read';

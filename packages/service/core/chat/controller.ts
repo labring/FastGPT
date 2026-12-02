@@ -1,11 +1,14 @@
-import { AgentAskInteractiveSchema } from '@fastgpt/global/core/ai/agent/type';
+import {
+  AgentAskInteractiveSchema,
+  AgentLoopAskSchema,
+  AgentPlanReadSchema
+} from '@fastgpt/global/core/ai/agent/type';
 import {
   extractDeepestInteractive,
   isAgentAskInteractive
 } from '@fastgpt/global/core/workflow/runtime/utils';
 import { AdminFbkSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import z from 'zod';
-import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai/agent/type';
 import { MongoChatItem } from './chatItemSchema';
 import { MongoChat } from './chatSchema';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';

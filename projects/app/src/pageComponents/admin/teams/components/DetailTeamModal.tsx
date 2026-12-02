@@ -1,5 +1,5 @@
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { useState } from 'react';
+import React, { useState } from 'react';
 import { getTeamMembers } from '@/web/admin/team/api';
 import { Box, Button, Center, Spinner, useDisclosure } from '@chakra-ui/react';
 import { useQuery } from '@tanstack/react-query';
@@ -9,7 +9,6 @@ import {
   getCoreRowModel,
   useReactTable
 } from '@tanstack/react-table';
-import React from 'react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 
 type TMember = {

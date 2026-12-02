@@ -32,10 +32,10 @@ import type {
   ReadCollectionSourceBodyType,
   ReadCollectionSourceResponseType,
   UpdateCollectionCollaboratorBody,
-  UpdateDatasetCollectionBodyType
+  UpdateDatasetCollectionBodyType,
+  GetCollectionTrainingDetailResponseType
 } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import type { PaginationResponse } from '@fastgpt/global/openapi/api';
-import type { GetCollectionTrainingDetailResponseType } from '@fastgpt/global/openapi/core/dataset/collection/api';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import type {

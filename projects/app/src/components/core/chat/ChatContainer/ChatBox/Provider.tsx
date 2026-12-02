@@ -11,7 +11,7 @@ import {
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { type AppFileSelectConfigType } from '@fastgpt/global/core/app/type/config.schema';
 import { type ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
-import { ChatStatusEnum } from '@fastgpt/global/core/chat/constants';
+import { ChatStatusEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   defaultAppSelectFileConfig,
   defaultChatInputGuideConfig,
@@ -31,7 +31,6 @@ import {
   type ChatSourceTarget,
   toChatAuthApiTarget
 } from '@/web/core/chat/utils';
-import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { resolveChatFileUploadMode } from './utils/file';
 
 export type ChatProviderProps = {
@@ -142,7 +141,7 @@ export const ChatBoxContext = createContext<useChatStoreType>({
   },
   boxBodyProps: undefined,
   inputBodyProps: undefined,
-  // @ts-ignore
+  // @ts-expect-error -- createContext 默认占位值，运行时由 Provider 注入真实表单实例
   variablesForm: undefined
 });
 

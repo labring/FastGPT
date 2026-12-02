@@ -9,8 +9,7 @@ import {
   AccordionIcon
 } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
-import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
-import { selectPluginText } from '@fastgpt/global/common/i18n/utils';
+import { parseI18nString, selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { FlowValueTypeMap } from '@fastgpt/global/core/workflow/node/constant';
 import type {
   FlowNodeInputItemType,

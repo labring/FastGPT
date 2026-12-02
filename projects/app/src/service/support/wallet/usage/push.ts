@@ -2,8 +2,7 @@ import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wall
 import { createUsage, concatUsage } from '@fastgpt/service/support/wallet/usage/controller';
 import { formatModelChars2Points } from '@fastgpt/service/support/wallet/usage/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import type { TTSModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { TTSModelDataType, AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 
 export const pushGenerateVectorUsage = ({
   usageId,

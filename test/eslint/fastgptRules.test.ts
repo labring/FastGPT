@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { ESLint } from 'eslint';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -278,6 +279,108 @@ describe('FastGPT root ESLint governance rules', () => {
         filePath: 'packages/web/components/demo/Btn.tsx',
         code: 'export const Btn = () => <button aria-not-a-prop="true">ok</button>;\n',
         ruleId: 'jsx-a11y/aria-props'
+      },
+      {
+        name: '@ts-ignore without description',
+        filePath: 'packages/service/core/demo/ignore.ts',
+        code: '// @ts-ignore\nexport const x: number = "1";\n',
+        ruleId: '@typescript-eslint/ban-ts-comment'
+      },
+      {
+        name: '@ts-ignore even with description is rejected',
+        filePath: 'packages/service/core/demo/ignoreDesc.ts',
+        code: '// @ts-ignore -- legacy bypass\nexport const x: number = "1";\n',
+        ruleId: '@typescript-eslint/ban-ts-comment'
+      },
+      {
+        name: '@ts-expect-error without description',
+        filePath: 'packages/service/core/demo/expectNoDesc.ts',
+        code: '// @ts-expect-error\nexport const x: number = "1";\n',
+        ruleId: '@typescript-eslint/ban-ts-comment'
+      },
+      {
+        name: 'blanket block /* eslint-disable */ cannot bypass guard',
+        filePath: 'packages/service/core/demo/blanketBlock.ts',
+        code: '/* eslint-disable */\nexport const run = () => { var x = 1; return x; };\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'blanket block /* eslint-disable -- reason */ without rule name',
+        filePath: 'packages/service/core/demo/blanketReason.ts',
+        code: '/* eslint-disable -- 试图全文件关闭 */\nexport const run = () => { var x = 1; return x; };\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'same-line blanket // eslint-disable-line cannot bypass guard',
+        filePath: 'packages/service/core/demo/blanketLine.ts',
+        code: 'export const run = () => { var x = 1; return x; }; // eslint-disable-line\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'next-line eslint-disable without -- reason',
+        filePath: 'packages/service/core/demo/noReason.ts',
+        code: '// eslint-disable-next-line no-var\nexport const run = () => { var x = 1; return x; };\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'next-line eslint-disable with too-short reason',
+        filePath: 'packages/service/core/demo/shortReason.ts',
+        code: '// eslint-disable-next-line no-var -- ok\nexport const run = () => { var x = 1; return x; };\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'self-disable of require-eslint-disable-reason is rejected',
+        filePath: 'packages/service/core/demo/selfDisable.ts',
+        code: '/* eslint-disable fastgpt/require-eslint-disable-reason -- bypass */\nexport const ok = 1;\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'quoted self-disable of require-eslint-disable-reason is rejected',
+        filePath: 'packages/service/core/demo/quotedSelfDisable.ts',
+        code: '// eslint-disable-next-line "fastgpt/require-eslint-disable-reason" -- bypass\nexport const ok = 1;\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'file-inline /* eslint ...: off */ cannot bypass disable-reason guard',
+        filePath: 'packages/service/core/demo/inlineConfigOff.ts',
+        code: '/* eslint fastgpt/require-eslint-disable-reason: "off" */\n/* eslint-disable */\nexport const run = () => { var x = 1; return x; };\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'file-inline /* eslint ...: 0 */ with unicode escape cannot bypass guard',
+        filePath: 'packages/service/core/demo/inlineConfigUnicode.ts',
+        code: '/* eslint "fastgpt/require-eslint-disable-\\u0072eason": [0] */\n/* eslint-disable */\nexport const run = () => { var x = 1; return x; };\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'file-inline /* eslint ...: warn */ cannot downgrade guard to warning',
+        filePath: 'packages/service/core/demo/inlineConfigWarn.ts',
+        code: '/* eslint fastgpt/require-eslint-disable-reason: "warn" */\n// eslint-disable-next-line no-var\nexport const run = () => { var x = 1; return x; };\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'JSX comment eslint-disable without -- reason',
+        filePath: 'packages/web/components/demo/JsxDisable.tsx',
+        code: 'export const Comp = () => (\n  <div>\n    {/* eslint-disable-next-line jsx-a11y/aria-props */}\n    <button aria-not-a-prop="true">ok</button>\n  </div>\n);\n',
+        ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'duplicate value imports from same module',
+        filePath: 'packages/global/core/demo/dup.ts',
+        code: "import { a } from './x';\nimport { b } from './x';\nexport const r = [a, b];\n",
+        ruleId: 'fastgpt/no-duplicate-imports'
+      },
+      {
+        name: 'duplicate declaration-level type imports from same module',
+        filePath: 'packages/global/core/demo/dupType.ts',
+        code: "import type { A } from './x';\nimport type { B } from './x';\nexport type T = A & B;\n",
+        ruleId: 'fastgpt/no-duplicate-imports'
+      },
+      {
+        name: 'duplicate inline-type value imports from same module',
+        filePath: 'packages/global/core/demo/dupInlineType.ts',
+        code: "import { type A } from './x';\nimport { type B } from './x';\nexport type T = A & B;\n",
+        ruleId: 'fastgpt/no-duplicate-imports'
       }
     ];
 
@@ -318,12 +421,182 @@ describe('FastGPT root ESLint governance rules', () => {
   it('reports unused eslint-disable directives as errors', async () => {
     const messages = await lintSnippet({
       filePath: 'packages/global/core/demo/unusedDisable.ts',
-      code: '// eslint-disable-next-line no-var\nexport const ok = 1;\n'
+      code: '// eslint-disable-next-line no-var -- 历史遗留豁免\nexport const ok = 1;\n'
     });
     const unused = messages.filter(
       (message) => message.severity === 2 && message.message.includes('Unused eslint-disable')
     );
     expect(unused.length).toBe(1);
+  });
+
+  it('preserves autofix behavior while the disable-reason-guard processor is active', async () => {
+    const fixEslint = new ESLint({ cwd: REPO_ROOT, fix: true });
+    const [result] = await fixEslint.lintText(
+      'export const run = () => {\n  let x = 1;\n  return x;\n};\n',
+      {
+        filePath: path.join(REPO_ROOT, 'packages/global/core/demo/autofix.ts')
+      }
+    );
+    expect(result.output).toBe('export const run = () => {\n  const x = 1;\n  return x;\n};\n');
+
+    const [dupResult] = await fixEslint.lintText(
+      "import { a } from './x';\nimport { b } from './x';\nexport const r = [a, b];\n",
+      {
+        filePath: path.join(REPO_ROOT, 'packages/global/core/demo/dupFix.ts')
+      }
+    );
+    expect(dupResult.output).toBe("import { a, b } from './x';\nexport const r = [a, b];\n");
+    expect(dupResult.messages.filter((m) => m.severity === 2)).toEqual([]);
+
+    // 合并两条 import type 时生成单条 import type
+    const [dupTypeResult] = await fixEslint.lintText(
+      "import type { A } from './x';\nimport type { B } from './x';\nexport type T = A & B;\n",
+      {
+        filePath: path.join(REPO_ROOT, 'packages/global/core/demo/dupTypeFix.ts')
+      }
+    );
+    expect(dupTypeResult.output).toBe("import type { A, B } from './x';\nexport type T = A & B;\n");
+    expect(dupTypeResult.messages.filter((m) => m.severity === 2)).toEqual([]);
+
+    // 合并两条运行期 import { type ... } 时保留 import（不降级成 import type），以维持 verbatimModuleSyntax 副作用加载
+    const [dupInlineTypeResult] = await fixEslint.lintText(
+      "import { type A } from './register.js';\nimport { type B } from './register.js';\nexport type T = A & B;\n",
+      {
+        filePath: path.join(REPO_ROOT, 'sdk/client/src/dupInlineTypeFix.ts')
+      }
+    );
+    expect(dupInlineTypeResult.output).toBe(
+      "import { type A, type B } from './register.js';\nexport type T = A & B;\n"
+    );
+    expect(dupInlineTypeResult.messages.filter((m) => m.severity === 2)).toEqual([]);
+  });
+
+  it('preserves verbatimModuleSyntax runtime module load when import type and import { type } coexist', async () => {
+    const fixEslint = new ESLint({ cwd: REPO_ROOT, fix: true });
+    const source = [
+      "import type { A } from './register.js';",
+      "import { type B } from './register.js';",
+      'export type T = A & B;',
+      ''
+    ].join('\n');
+
+    const [result] = await fixEslint.lintText(source, {
+      filePath: path.join(REPO_ROOT, 'sdk/client/src/verbatimDemo.ts')
+    });
+    expect(result.messages.filter((m) => m.severity === 2)).toEqual([]);
+    expect(result.output).toBeUndefined();
+
+    const transpile = (code: string) =>
+      ts.transpileModule(code, {
+        fileName: 'verbatimDemo.ts',
+        compilerOptions: {
+          module: ts.ModuleKind.ESNext,
+          target: ts.ScriptTarget.ES2022,
+          verbatimModuleSyntax: true
+        }
+      }).outputText;
+
+    const beforeJs = transpile(source);
+    const afterJs = transpile(result.output ?? source);
+    expect(beforeJs).toContain("import {} from './register.js';");
+    expect(afterJs).toBe(beforeJs);
+  });
+
+  it('preserves module initialization order under default type erasure when inline-type and runtime value imports surround a side-effect import', async () => {
+    const fixEslint = new ESLint({ cwd: REPO_ROOT, fix: true });
+    const source = [
+      "import { type Label } from './register.mjs';",
+      "import './init.mjs';",
+      "import { readLabel } from './register.mjs';",
+      'export const out: Label = readLabel();',
+      ''
+    ].join('\n');
+
+    const [result] = await fixEslint.lintText(source, {
+      filePath: path.join(REPO_ROOT, 'packages/global/core/demo/initOrder.ts')
+    });
+    expect(result.messages.filter((m) => m.severity === 2)).toEqual([]);
+    expect(result.output).toBeUndefined();
+
+    const transpile = (code: string) =>
+      ts.transpileModule(code, {
+        fileName: 'initOrder.ts',
+        compilerOptions: {
+          module: ts.ModuleKind.ESNext,
+          target: ts.ScriptTarget.ES2022,
+          verbatimModuleSyntax: false
+        }
+      }).outputText;
+
+    const beforeJs = transpile(source);
+    const afterJs = transpile(result.output ?? source);
+    expect(beforeJs.indexOf("import './init.mjs';")).toBeLessThan(
+      beforeJs.indexOf("import { readLabel } from './register.mjs';")
+    );
+    expect(afterJs).toBe(beforeJs);
+  });
+
+  it('skips autofix when either the first or second duplicate import contains inner comments', async () => {
+    const fixEslint = new ESLint({ cwd: REPO_ROOT, fix: true });
+
+    const firstWithComment = [
+      'import {',
+      '  // 保留首条导入内部绑定说明',
+      '  a',
+      "} from './x';",
+      "import { b } from './x';",
+      'export const r = [a, b];',
+      ''
+    ].join('\n');
+    const [firstResult] = await fixEslint.lintText(firstWithComment, {
+      filePath: path.join(REPO_ROOT, 'packages/global/core/demo/firstCommentDup.ts')
+    });
+    expect(firstResult.output).toBeUndefined();
+    expect(
+      firstResult.messages.filter(
+        (m) => m.severity === 2 && m.ruleId === 'fastgpt/no-duplicate-imports'
+      ).length
+    ).toBe(2);
+
+    const secondWithComment = [
+      "import { a } from './x';",
+      'import {',
+      '  // 保留第二条导入内部绑定说明',
+      '  b',
+      "} from './x';",
+      'export const r = [a, b];',
+      ''
+    ].join('\n');
+    const [secondResult] = await fixEslint.lintText(secondWithComment, {
+      filePath: path.join(REPO_ROOT, 'packages/global/core/demo/secondCommentDup.ts')
+    });
+    expect(secondResult.output).toBeUndefined();
+    expect(
+      secondResult.messages.filter(
+        (m) => m.severity === 2 && m.ruleId === 'fastgpt/no-duplicate-imports'
+      ).length
+    ).toBe(2);
+  });
+
+  it('preserves root-config control over require-eslint-disable-reason while blocking inline tampering', async () => {
+    const disabledByRootConfig = new ESLint({
+      cwd: REPO_ROOT,
+      overrideConfig: [
+        {
+          rules: {
+            'fastgpt/require-eslint-disable-reason': 'off'
+          }
+        }
+      ]
+    });
+
+    const [result] = await disabledByRootConfig.lintText(
+      '/* eslint-disable */\nexport const run = () => { var x = 1; return x; };\n',
+      {
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/rootConfigOff.ts')
+      }
+    );
+    expect(result.messages.filter((m) => m.severity === 2)).toEqual([]);
   });
 
   it('allows valid replacements and documented bootstrap exemptions without false positives', async () => {
@@ -379,9 +652,60 @@ describe('FastGPT root ESLint governance rules', () => {
         code: 'export const isMissing = (v: unknown) => v === null || v === undefined;\n'
       },
       {
+        name: 'separate runtime value (with inline type) and type imports from the same module',
+        filePath: 'packages/global/core/demo/sepTypeValue.ts',
+        code: "import type { Bar } from './x';\nimport { foo, type Baz } from './x';\nexport const fn = (bar: Bar, baz: Baz) => foo(bar, baz);\n"
+      },
+      {
+        name: 'separate default type import and named type import from the same module (TS1363)',
+        filePath: 'packages/global/core/demo/sepDefaultType.ts',
+        code: "import type Foo from './x';\nimport type { Bar } from './x';\nexport type T = Foo & Bar;\n"
+      },
+      {
         name: 'type alias declaration',
         filePath: 'packages/global/core/demo/type.ts',
         code: 'export type DemoItem = { id: string };\n'
+      },
+      {
+        name: '@ts-expect-error with description and @ts-check',
+        filePath: 'packages/service/core/demo/tsCommentOk.ts',
+        code: '// @ts-check\n// @ts-expect-error -- upstream type omits internal field\nexport const x: number = 1;\n'
+      },
+      {
+        name: 'eslint-disable-next-line with explicit rule and -- reason',
+        filePath: 'packages/service/core/demo/disableWithReason.ts',
+        code: 'export const run = () => {\n  // eslint-disable-next-line no-var -- 第三方协议演示需保留 var\n  var x = 1;\n  return x;\n};\n'
+      },
+      {
+        name: 'eslint-disable-next-line with quoted rule name and -- reason',
+        filePath: 'packages/service/core/demo/disableQuotedRule.ts',
+        code: 'export const run = () => {\n  // eslint-disable-next-line "no-var" -- 带引号规则名的合法豁免\n  var x = 1;\n  return x;\n};\n'
+      },
+      {
+        name: 'eslint-disable-next-line with triple-dash separator reason',
+        filePath: 'packages/service/core/demo/disableTripleDash.ts',
+        code: 'export const run = () => {\n  // eslint-disable-next-line no-var --- 三连字符分隔的合法豁免\n  var x = 1;\n  return x;\n};\n'
+      },
+      {
+        name: 'block eslint-disable with explicit rule and -- reason',
+        filePath: 'packages/service/core/demo/blockDisableWithReason.ts',
+        code: '/* eslint-disable no-var -- 第三方协议演示需保留 var */\nexport const run = () => {\n  var x = 1;\n  return x;\n};\n/* eslint-enable no-var */\n'
+      },
+      {
+        name: 'string literal resembling inline eslint config is not treated as comment tampering',
+        filePath: 'packages/service/core/demo/inlineStringLiteral.ts',
+        code: 'export const doc = \'/* eslint fastgpt/require-eslint-disable-reason: "off" */\';\n'
+      },
+      {
+        name: 'non-directive comment text in JSX, regex, template literal, and plain // eslint-disable',
+        filePath: 'packages/web/components/demo/SafeText.tsx',
+        code: [
+          '// eslint-disable',
+          'export const re = /https?:\\/\\/ eslint-disable-next-line no-var/;',
+          'export const tpl = (s: string) => `${s} // eslint-disable-next-line no-var`;',
+          "export const Comp = () => <div>{'// eslint-disable-next-line no-var'}</div>;",
+          ''
+        ].join('\n')
       },
       {
         name: 'iframe title attribute is not blocked',

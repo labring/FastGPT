@@ -2,9 +2,7 @@ import { GET, POST } from '@/web/common/api/request';
 import type {
   DeleteTeamToolBodyType,
   GetTeamSystemPluginListQueryType,
-  GetTeamPluginListResponseType
-} from '@fastgpt/global/openapi/core/plugin/team/tool/api';
-import type {
+  GetTeamPluginListResponseType,
   GetTeamToolDetailQueryType,
   GetTeamToolDetailResponseType,
   GetTeamToolVersionsQueryType,

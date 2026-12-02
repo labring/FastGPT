@@ -1,8 +1,8 @@
 import {
   createTestWorkflowFileContext,
-  runWithTestWorkflowContext
+  runWithTestWorkflowContext,
+  createTestWorkflowDispatch
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
-import { createTestWorkflowDispatch } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { createWorkflowResourceContext } from '@fastgpt/service/core/workflow/dispatch/context/resource';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';

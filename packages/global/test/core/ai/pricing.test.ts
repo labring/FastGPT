@@ -1,7 +1,6 @@
-import { STTModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
+import { STTModelPricingSchema, LLMModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
 import { describe, expect, it } from 'vitest';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { LLMModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
 import type { AIModelDocumentDataType } from '@fastgpt/global/core/ai/model/schema';
 import {
   calculateModelPrice,

@@ -1,5 +1,8 @@
-import { DYNAMIC_OPTION_EXCLUDED_VALUE_TYPES } from '@fastgpt/global/common/workflow/reference';
-import React from 'react';
+import {
+  DYNAMIC_OPTION_EXCLUDED_VALUE_TYPES,
+  getWorkflowReferenceItems
+} from '@fastgpt/global/common/workflow/reference';
+import React, { useCallback, useMemo } from 'react';
 import MyTextarea from '@/components/common/Textarea/MyTextarea';
 import TimeInput from '@/components/core/app/formRender/TimeInput';
 import {
@@ -34,7 +37,6 @@ import MultipleSelect from '@fastgpt/web/components/common/MySelect/MultipleSele
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import JsonEditor from '@fastgpt/web/components/common/Textarea/JsonEditor';
 import { useTranslation } from 'next-i18next';
-import { useCallback, useMemo } from 'react';
 import { useFieldArray, type UseFormReturn } from 'react-hook-form';
 import { DatasetSelectModal } from '@/components/core/app/DatasetSelectModal';
 import AIModelSelector from '@/components/Select/AIModelSelector';
@@ -43,7 +45,6 @@ import { formatTime2YMDHMS } from '@fastgpt/global/common/string/time';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { canInputBeAgentGenerated } from '@fastgpt/global/core/app/formEdit/utils';
 import { getUserFileAmountLimit } from '@fastgpt/global/core/workflow/fileLimit';
-import { getWorkflowReferenceItems } from '@fastgpt/global/common/workflow/reference';
 import {
   MAX_SELECT_OPTION_COUNT,
   MAX_SELECT_OPTION_LENGTH
@@ -530,7 +531,6 @@ const InputTypeConfig = ({
               value={maxLength}
               max={50000}
               onChange={(e) => {
-                // @ts-ignore
                 setValue('maxLength', e ?? '');
               }}
             />
@@ -546,7 +546,6 @@ const InputTypeConfig = ({
               <MyNumberInput
                 value={max}
                 onChange={(e) => {
-                  // @ts-ignore
                   setValue('max', e ?? '');
                 }}
               />
@@ -558,7 +557,6 @@ const InputTypeConfig = ({
               <MyNumberInput
                 value={min}
                 onChange={(e) => {
-                  // @ts-ignore
                   setValue('min', e ?? '');
                 }}
               />
@@ -635,7 +633,6 @@ const InputTypeConfig = ({
                   min={min ? min : undefined}
                   max={max ? max : undefined}
                   onChange={(e) => {
-                    // @ts-ignore
                     setValue('defaultValue', e ?? '');
                   }}
                 />

@@ -18,7 +18,8 @@ import {
   FlowNodeTypeEnum,
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
-  EDGE_TYPE
+  EDGE_TYPE,
+  LoopRunModeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
 import {
   WorkflowIOValueTypeEnum,
@@ -26,7 +27,6 @@ import {
   NodeOutputKeyEnum,
   VARIABLE_NODE_ID
 } from '@fastgpt/global/core/workflow/constants';
-import { LoopRunModeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   checkWorkflowNodeIssues,
   checkWorkflowBeforeRunOrPublish,

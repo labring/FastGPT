@@ -14,21 +14,20 @@ import {
   DatasetTypeEnum,
   DatasetTypeMap,
   DatasetStatusEnum,
-  ApiDatasetTypeMap
+  ApiDatasetTypeMap,
+  ImportDataSourceEnum
 } from '@fastgpt/global/core/dataset/constants';
 import EditFolderModal, { useEditFolder } from '../../EditFolderModal';
 import { TabEnum } from '../../../../pages/dataset/detail/index';
 import FolderPath from '@/components/common/folder/Path';
 import dynamic from 'next/dynamic';
 
-import { ImportDataSourceEnum } from '@fastgpt/global/core/dataset/constants';
 import { useContextSelector } from 'use-context-selector';
 import { CollectionPageContext } from './Context';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import DatasetTagFilter from './DatasetTagFilter';
 import MyBox from '@fastgpt/web/components/common/MyBox';
-import Icon from '@fastgpt/web/components/common/Icon';
 import MyTag from '@fastgpt/web/components/common/Tag/index';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import TagManageModal from './TagManageModal';
@@ -373,7 +372,7 @@ const Header = ({
                     <HStack gap={2}>
                       <Button
                         onClick={onOpenWebsiteModal}
-                        leftIcon={<Icon name="change" w={'1rem'} />}
+                        leftIcon={<MyIcon name="change" w={'1rem'} />}
                       >
                         {t('dataset:params_config')}
                       </Button>
@@ -381,7 +380,7 @@ const Header = ({
                         <Button
                           variant={'whitePrimary'}
                           onClick={openDatasetSyncConfirm}
-                          leftIcon={<Icon name="common/confirm/restoreTip" w={'1rem'} />}
+                          leftIcon={<MyIcon name="common/confirm/restoreTip" w={'1rem'} />}
                           isDisabled={hasTrainingData}
                         >
                           {t('dataset:immediate_sync')}
@@ -431,7 +430,7 @@ const Header = ({
               ) : (
                 <Button
                   onClick={onOpenWebsiteModal}
-                  leftIcon={<Icon name="common/setting" w={'18px'} />}
+                  leftIcon={<MyIcon name="common/setting" w={'18px'} />}
                 >
                   {t('common:core.dataset.Set Website Config')}
                 </Button>
@@ -520,7 +519,7 @@ const Header = ({
                     <Button
                       variant={'whitePrimary'}
                       onClick={openDatasetSyncConfirm}
-                      leftIcon={<Icon name="common/confirm/restoreTip" w={'1rem'} />}
+                      leftIcon={<MyIcon name="common/confirm/restoreTip" w={'1rem'} />}
                     >
                       {t('dataset:immediate_sync')}
                     </Button>

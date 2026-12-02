@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 
-import React, { useLayoutEffect } from 'react';
-import { act } from 'react';
+import React, { useLayoutEffect, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useStaticVirtualList, useVirtualList } from '../../hooks/useVirtualList';

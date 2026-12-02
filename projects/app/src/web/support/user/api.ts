@@ -26,8 +26,8 @@ import type {
 import type { UpdatePasswordByCodeBodyType } from '@fastgpt/global/openapi/support/user/account/password/api';
 import type { UpdateContactBodyType } from '@fastgpt/global/openapi/support/user/account/update/api';
 import type { CaptchaVerificationPurpose } from '@fastgpt/global/support/user/account/verification/type';
-import type { GetImgCaptchaResponse } from '@fastgpt/global/openapi/support/user/account/captcha/api';
 import type {
+  GetImgCaptchaResponse,
   VerifyPuzzleCaptchaBody,
   VerifyPuzzleCaptchaResponse
 } from '@fastgpt/global/openapi/support/user/account/captcha/api';

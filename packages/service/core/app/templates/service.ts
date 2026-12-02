@@ -1,6 +1,9 @@
 import { isProduction } from '@fastgpt/global/common/system/constants';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
-import { type AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
+import type {
+  AppTemplateSchemaType,
+  AppTemplateStorageSchemaType
+} from '@fastgpt/global/core/app/type';
 import { MongoAppTemplate } from './templateSchema';
 import { pluginClient } from '../../../thirdProvider/fastgptPlugin';
 import { VersionedDataCache } from '../../../common/cache/versionedDataCache';
@@ -11,7 +14,6 @@ import type { ClientSession } from '../../../common/mongo';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
 import { MongoTemplateTypes } from './templateTypeSchema';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
-import type { AppTemplateStorageSchemaType } from '@fastgpt/global/core/app/type';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { migrateAppTemplateWorkflowToCurrent } from './utils';
 

@@ -5,8 +5,7 @@ import {
 } from '@fastgpt/service/core/chat/generationLease';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Call } from '@test/utils/request';
-import { getRedisRuntime } from '@fastgpt/dal/redis/runtime';
-import { FASTGPT_REDIS_PREFIX } from '@fastgpt/dal/redis/runtime';
+import { getRedisRuntime, FASTGPT_REDIS_PREFIX } from '@fastgpt/dal/redis/runtime';
 import { ChatGenerationLeaseCache } from '@fastgpt/dal/redis/lease/chat/chatGenerationLease';
 import {
   ChatGenerateStatusEnum,
