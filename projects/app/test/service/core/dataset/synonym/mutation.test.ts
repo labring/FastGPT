@@ -113,6 +113,7 @@ import {
   getDatasetSynonymMatcher,
   invalidateDatasetSynonymMatcherCache
 } from '@fastgpt/service/core/dataset/synonym/entity';
+import { createNextHttpContext } from '#fastgpt/app/test/api/httpFixture';
 
 const teamId = new Types.ObjectId();
 const tmbId = new Types.ObjectId();
@@ -298,7 +299,7 @@ describe('createDatasetSynonymMutation', () => {
       });
 
       await createDatasetSynonymMutation({
-        req: {} as never,
+        req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
         datasetId: String(datasetId),
         mappings: [createMapping()],
         fileName: 'synonyms.csv',

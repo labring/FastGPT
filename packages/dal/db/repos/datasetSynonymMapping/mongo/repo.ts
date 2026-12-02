@@ -138,27 +138,22 @@ export class MongoDatasetSynonymMappingRepository
       ...(escapedSearch ? { allTerms: { $regex: escapedSearch, $options: 'i' } } : {})
     };
 
+    const queryReadOpts =
+      readOpts.session === undefined && !useReadReplica
+        ? { ...readOpts, readPreference: 'primary' as const }
+        : readOpts;
     const [total, docs] = await this.runReadPair({
       tx,
-      runFirst: () => {
-        const countQuery = this.model.countDocuments(filter, readOpts);
-        if (readOpts.session === undefined && !useReadReplica) {
-          countQuery.read('primary');
-        }
-        return countQuery;
-      },
-      runSecond: () => {
-        const findQuery = this.model.find(filter, DATASET_SYNONYM_MAPPING_PROJECTION, {
-          ...readOpts,
-          sort: { normalizedStandardizedTerm: 1 },
-          skip: safeOffset,
-          limit: safeLimit
-        });
-        if (readOpts.session === undefined && !useReadReplica) {
-          findQuery.read('primary');
-        }
-        return findQuery.lean();
-      }
+      runFirst: () => this.model.countDocuments(filter, queryReadOpts),
+      runSecond: () =>
+        this.model
+          .find(filter, DATASET_SYNONYM_MAPPING_PROJECTION, {
+            ...queryReadOpts,
+            sort: { normalizedStandardizedTerm: 1 },
+            skip: safeOffset,
+            limit: safeLimit
+          })
+          .lean()
     });
 
     return {
