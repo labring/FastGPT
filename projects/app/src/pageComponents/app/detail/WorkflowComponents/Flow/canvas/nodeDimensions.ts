@@ -519,17 +519,30 @@ export const areNodeRectsIntersecting = (left: NodeRect, right: NodeRect) =>
   left.top < right.bottom &&
   left.bottom > right.top;
 
+let nextFallbackFrameHandle = 1;
+const fallbackFrameTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
 const defaultScheduler: DimensionFrameScheduler = {
   schedule: (callback) => {
     if (typeof requestAnimationFrame === 'function') return requestAnimationFrame(callback);
-    return setTimeout(callback, 0) as unknown as number;
+    const id = nextFallbackFrameHandle++;
+    const timer = setTimeout(() => {
+      fallbackFrameTimers.delete(id);
+      callback();
+    }, 0);
+    fallbackFrameTimers.set(id, timer);
+    return id;
   },
   cancel: (handle) => {
     if (typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(handle);
       return;
     }
-    clearTimeout(handle);
+    const timer = fallbackFrameTimers.get(handle);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      fallbackFrameTimers.delete(handle);
+    }
   }
 };
 

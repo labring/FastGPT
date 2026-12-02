@@ -32,7 +32,7 @@ const isApiErrorShape = (value: unknown): value is ApiErrorShape =>
  * - 商业版服务未启动：ECONNREFUSED，按请求地址确认是 /proApi，避免吞掉其它服务的连接错误
  * - 接口在商业版中不存在：404
  */
-const silentDegrade404 = (error: unknown) => {
+const silentDegrade404 = <T>(error: unknown): T => {
   const detail = isApiErrorShape(error) ? error : undefined;
   const text = [
     typeof error === 'string' ? error : undefined,
@@ -53,19 +53,20 @@ const silentDegrade404 = (error: unknown) => {
   if (status === 404 || error === 'Not Found' || proUnavailable) {
     console.warn('[admin] pro 服务未配置或接口不可达，静默降级为空数据');
     // 返回对 usePagination（{ total, list }）与统计接口（字段 undefined 可接受）都安全的结构
-    return { total: 0, list: [] } as never;
+    const fallback: unknown = { total: 0, list: [] };
+    return fallback as T;
   }
   throw error;
 };
 
 export const GET = <T = undefined>(params: Parameters<typeof appGET>[0]): Promise<T> =>
-  appGET<T>(params).catch(silentDegrade404);
+  appGET<T>(params).catch(silentDegrade404<T>);
 
 export const POST = <T = undefined>(params: Parameters<typeof appPOST>[0]): Promise<T> =>
-  appPOST<T>(params).catch(silentDegrade404);
+  appPOST<T>(params).catch(silentDegrade404<T>);
 
 export const PUT = <T = undefined>(params: Parameters<typeof appPUT>[0]): Promise<T> =>
-  appPUT<T>(params).catch(silentDegrade404);
+  appPUT<T>(params).catch(silentDegrade404<T>);
 
 export const DELETE = <T = undefined>(params: Parameters<typeof appDELETE>[0]): Promise<T> =>
-  appDELETE<T>(params).catch(silentDegrade404);
+  appDELETE<T>(params).catch(silentDegrade404<T>);

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BullMQBinding } from '@fastgpt/dal/redis/bullmq';
+import { BullMQBinding, type Queue, type Worker } from '@fastgpt/dal/redis/bullmq';
+import type { RedisRuntimeLogger } from '@fastgpt/dal/redis/runtime';
 import {
   AppDeleteMQService,
   appDeleteMQService
@@ -12,6 +13,31 @@ import {
 import { CollectionUpdateMQService } from '@fastgpt/dal/redis/bullmq/services/collectionUpdate';
 import { S3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq/services/s3FileDelete';
 import { SkillDeleteMQService } from '@fastgpt/dal/redis/bullmq/services/skillDelete';
+
+type QueueStub = Partial<Pick<Queue, 'add' | 'getJob'>>;
+type WorkerStub = Partial<Pick<Worker, 'name'>>;
+
+const createLogger = () => ({
+  info: vi.fn<RedisRuntimeLogger['info']>(),
+  warn: vi.fn<RedisRuntimeLogger['warn']>(),
+  error: vi.fn<RedisRuntimeLogger['error']>()
+});
+
+const createBinding = ({
+  queue,
+  worker,
+  logger = createLogger()
+}: {
+  queue?: QueueStub;
+  worker?: WorkerStub;
+  logger?: RedisRuntimeLogger;
+} = {}) => {
+  const binding = new BullMQBinding();
+  vi.spyOn(binding, 'getQueue').mockReturnValue((queue ?? {}) as Queue);
+  vi.spyOn(binding, 'getWorker').mockReturnValue((worker ?? {}) as Worker);
+  vi.spyOn(binding, 'getLogger').mockReturnValue(logger);
+  return binding;
+};
 
 describe('BullMQ business services', () => {
   beforeEach(() => {
@@ -28,11 +54,7 @@ describe('BullMQ business services', () => {
       add: vi.fn().mockResolvedValue({ id: 'job-1' }),
       getJob: vi.fn().mockResolvedValue(null)
     };
-    const binding = {
-      getQueue: vi.fn(() => queue),
-      getWorker: vi.fn(),
-      getLogger: vi.fn(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }))
-    } as unknown as BullMQBinding;
+    const binding = createBinding({ queue });
     const service = new AppDeleteMQService(binding);
     const data = { teamId: 'team-1', appId: 'app-1' };
 
@@ -60,11 +82,7 @@ describe('BullMQ business services', () => {
       add: vi.fn().mockResolvedValue({ id: 'job-2' }),
       getJob: vi.fn().mockResolvedValue(null)
     };
-    const binding = {
-      getQueue: vi.fn(() => queue),
-      getWorker: vi.fn(),
-      getLogger: vi.fn(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }))
-    } as unknown as BullMQBinding;
+    const binding = createBinding({ queue });
     const service = new DatasetDeleteMQService(binding);
     const data = { teamId: 'team-1', datasetId: 'dataset-1' };
 
@@ -86,11 +104,7 @@ describe('BullMQ business services', () => {
       add: vi.fn().mockResolvedValue({ id: 'job-2' }),
       getJob: vi.fn().mockResolvedValue(terminalJob)
     };
-    const binding = {
-      getQueue: vi.fn(() => queue),
-      getWorker: vi.fn(),
-      getLogger: vi.fn(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }))
-    } as unknown as BullMQBinding;
+    const binding = createBinding({ queue });
     const service = new CollectionUpdateMQService(binding);
     const data = { teamId: 'team-1', datasetId: 'dataset-1', collectionId: 'collection-1' };
 
@@ -113,11 +127,7 @@ describe('BullMQ business services', () => {
 
   it('forces terminal failure cleanup on the collection update worker', () => {
     const worker = { name: 'collectionUpdate' };
-    const binding = {
-      getQueue: vi.fn(),
-      getWorker: vi.fn(() => worker),
-      getLogger: vi.fn()
-    } as unknown as BullMQBinding;
+    const binding = createBinding({ worker });
     const service = new CollectionUpdateMQService(binding);
     const processor = vi.fn();
 
@@ -134,11 +144,7 @@ describe('BullMQ business services', () => {
       add: vi.fn().mockResolvedValue({ id: 'job-skill-delete' }),
       getJob: vi.fn().mockResolvedValue(null)
     };
-    const binding = {
-      getQueue: vi.fn(() => queue),
-      getWorker: vi.fn(),
-      getLogger: vi.fn(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }))
-    } as unknown as BullMQBinding;
+    const binding = createBinding({ queue });
     const service = new SkillDeleteMQService(binding);
     const data = { teamId: 'team-1', skillId: 'skill-1' };
 
@@ -157,12 +163,8 @@ describe('BullMQ business services', () => {
       add: vi.fn().mockRejectedValue(error),
       getJob: vi.fn().mockResolvedValue(null)
     };
-    const logger = { error: vi.fn(), info: vi.fn(), warn: vi.fn() };
-    const binding = {
-      getQueue: vi.fn(() => queue),
-      getWorker: vi.fn(),
-      getLogger: vi.fn(() => logger)
-    } as unknown as BullMQBinding;
+    const logger = createLogger();
+    const binding = createBinding({ queue, logger });
     const service = new CollectionUpdateMQService(binding);
 
     await expect(
@@ -187,12 +189,8 @@ describe('BullMQ business services', () => {
       add: vi.fn().mockRejectedValue(new Error('Job already exists')),
       getJob: vi.fn().mockResolvedValueOnce(terminalJob).mockResolvedValueOnce(activeJob)
     };
-    const logger = { error: vi.fn(), info: vi.fn(), warn: vi.fn() };
-    const binding = {
-      getQueue: vi.fn(() => queue),
-      getWorker: vi.fn(),
-      getLogger: vi.fn(() => logger)
-    } as unknown as BullMQBinding;
+    const logger = createLogger();
+    const binding = createBinding({ queue, logger });
     const service = new CollectionUpdateMQService(binding);
 
     await expect(
@@ -210,10 +208,7 @@ describe('BullMQ business services', () => {
       add: vi.fn().mockResolvedValue({ id: 'job-3' }),
       getJob: vi.fn().mockResolvedValue(null)
     };
-    const binding = {
-      getQueue: vi.fn(() => queue),
-      getWorker: vi.fn()
-    } as unknown as BullMQBinding;
+    const binding = createBinding({ queue });
     const service = new S3FileDeleteMQService(binding);
 
     await service.addJob({ bucketName: 'bucket-a', key: 'folder/a:b.txt' });

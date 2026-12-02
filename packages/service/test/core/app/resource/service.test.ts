@@ -302,12 +302,13 @@ describe('App dataset references require an available index model', () => {
 
   it('skips model lookup when no knowledge base is referenced', async () => {
     const getModelData = vi.fn();
+    const modelHandle: Partial<ModelHandle> = { getModelData };
 
     await expect(
       assertAppDatasetIndexModelsAvailable({
         resources: [],
         teamId,
-        modelHandle: { getModelData } as unknown as ModelHandle,
+        modelHandle: modelHandle as ModelHandle,
         authorizedIds: new Set<string>()
       })
     ).resolves.toEqual(new Map());

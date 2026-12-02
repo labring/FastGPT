@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createInstance } from 'i18next';
+import { createInstance, type TFunction } from 'i18next';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { WorkflowIssueCode } from '@fastgpt/global/core/workflow/editor/issueCode';
 import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import {
@@ -29,14 +30,15 @@ const i18nRoot = resolve(
 );
 const languages = ['zh-CN', 'en', 'zh-Hant', 'ko-KR'] as const;
 
+const NamespaceSchema = z.record(z.string(), z.string());
 const namespaceCache = new Map<string, Record<string, string>>();
 const readNamespace = (language: string, namespace: string) => {
   const cacheKey = `${language}/${namespace}`;
   const cached = namespaceCache.get(cacheKey);
   if (cached) return cached;
-  const parsed = JSON.parse(
-    readFileSync(resolve(i18nRoot, language, `${namespace}.json`), 'utf8')
-  ) as Record<string, string>;
+  const parsed = NamespaceSchema.parse(
+    JSON.parse(readFileSync(resolve(i18nRoot, language, `${namespace}.json`), 'utf8')) as unknown
+  );
   namespaceCache.set(cacheKey, parsed);
   return parsed;
 };
@@ -49,7 +51,7 @@ const t = ((key: string, params?: Record<string, string>) => {
         .map(([name, value]) => `${name}=${value}`)
         .join(',')}`
     : key;
-}) as never;
+}) as TFunction;
 
 const createIssue = (issue: Omit<WorkflowCheckIssue, 'nodeId' | 'level'>): WorkflowCheckIssue => ({
   nodeId: 'node',
@@ -59,7 +61,7 @@ const createIssue = (issue: Omit<WorkflowCheckIssue, 'nodeId' | 'level'>): Workf
 
 describe('getToolErrorMessage', () => {
   it('translates known errors and falls back for whitespace', () => {
-    const translate = ((key: string) => `translated:${key}`) as never;
+    const translate = ((key: string) => `translated:${key}`) as TFunction;
     expect(getToolErrorMessage({ error: 'invalidAppType', t: translate })).toBe(
       'translated:common:code_error.app_error.invalid_app_type'
     );
@@ -244,7 +246,7 @@ describe('getWorkflowIssueUIStatus', () => {
 
 describe('workflow issue translations', () => {
   it.each(languages)('has a translation for every issue code in %s', (language) => {
-    const translate = ((key: string) => key) as never;
+    const translate = ((key: string) => key) as TFunction;
     const missing = Object.values(WorkflowIssueCode).filter((code) => {
       const [namespace, ...rest] = renderWorkflowIssueMessage(
         createIssue({ code }),

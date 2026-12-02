@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -16,16 +17,45 @@ vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({ runWorkflow: runWork
 
 import { dispatchLoop } from '@fastgpt/service/core/workflow/dispatch/abandoned/runLoop';
 
-const makeProps = () =>
-  ({
-    params: { loopInputArray: ['first', 'second'], childrenNodeIdList: [] },
-    runtimeNodes: [],
-    runtimeEdges: [],
-    node: { nodeId: 'legacy-loop', name: 'Legacy loop', flowNodeType: FlowNodeTypeEnum.loop },
-    nodeResponseParentId: 'loop-parent',
-    nodeSummary: createNodeSummary(),
-    usagePush: vi.fn()
-  }) as unknown as Parameters<typeof dispatchLoop>[0];
+const makeProps = (): Parameters<typeof dispatchLoop>[0] => ({
+  timezone: 'Asia/Shanghai',
+  externalProvider: {},
+  runningAppInfo: {
+    sourceType: ChatSourceTypeEnum.app,
+    sourceId: 'app-id',
+    teamId: 'team-id',
+    tmbId: 'tmb-id',
+    name: 'Test App'
+  },
+  runningUserInfo: {
+    username: 'tester',
+    teamName: 'team',
+    memberName: 'member',
+    contact: '',
+    teamId: 'team-id',
+    tmbId: 'tmb-id'
+  },
+  uid: 'uid',
+  chatId: 'chat-id',
+  responseChatItemId: 'response-id',
+  histories: [],
+  query: [],
+  stream: false,
+  params: { loopInputArray: ['first', 'second'], childrenNodeIdList: [] },
+  runtimeNodes: [],
+  runtimeNodesMap: new Map(),
+  runtimeEdges: [],
+  node: {
+    nodeId: 'legacy-loop',
+    name: 'Legacy loop',
+    flowNodeType: FlowNodeTypeEnum.loop,
+    inputs: [],
+    outputs: []
+  },
+  nodeResponseParentId: 'loop-parent',
+  nodeSummary: createNodeSummary(),
+  usagePush: vi.fn()
+});
 
 describe('abandoned dispatchLoop response Context', () => {
   it('每轮独立响应统计，共享父变量和节点图，执行完恢复父 Context', async () => {

@@ -583,20 +583,21 @@ describe('axios.ts', () => {
       expect(response.data).toEqual({ ok: true });
       expect(lookupSpy).not.toHaveBeenCalled();
       expect(capturedAgent).toBeInstanceOf(http.Agent);
-      const pinnedLookup = (
-        capturedAgent as unknown as {
-          options?: {
-            lookup?: (
-              hostname: string,
-              options: object,
-              cb: (err: Error | null, address: string, family: number) => void
-            ) => void;
-          };
-        }
-      )?.options?.lookup;
-      expect(typeof pinnedLookup).toBe('function');
+      const agentOptions: unknown = capturedAgent
+        ? Reflect.get(capturedAgent, 'options')
+        : undefined;
+      const rawLookup: unknown =
+        agentOptions && typeof agentOptions === 'object'
+          ? Reflect.get(agentOptions, 'lookup')
+          : undefined;
+      expect(typeof rawLookup).toBe('function');
+      const pinnedLookup = rawLookup as (
+        hostname: string,
+        options: object,
+        cb: (err: Error | null, address: string, family: number) => void
+      ) => void;
       const resolved = await new Promise<{ address: string; family: number }>((resolve, reject) => {
-        pinnedLookup!('2606:4700:4700::1111', {}, (err, address, family) => {
+        pinnedLookup('2606:4700:4700::1111', {}, (err, address, family) => {
           if (err) reject(err);
           else resolve({ address, family });
         });

@@ -1,18 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
-type ProfilePayload = {
-  kind: string;
-  toolName?: string;
-  ok: boolean;
-  error?: string;
-  totalMs: number;
-  stages: Record<string, { n: number; ms: number; params?: Record<string, unknown>[] }>;
-  mongo: { ops: number; ms: number; top: Record<string, number> };
-  inflight: number;
-  cpuMs: number;
-  elu: number;
-  meta?: Record<string, unknown>;
-};
+const ProfilePayloadSchema = z.object({
+  kind: z.string(),
+  toolName: z.string().optional(),
+  ok: z.boolean(),
+  error: z.string().optional(),
+  totalMs: z.number(),
+  stages: z.record(
+    z.string(),
+    z.object({
+      n: z.number(),
+      ms: z.number(),
+      params: z.array(z.record(z.string(), z.unknown())).optional()
+    })
+  ),
+  mongo: z.object({
+    ops: z.number(),
+    ms: z.number(),
+    top: z.record(z.string(), z.number())
+  }),
+  inflight: z.number(),
+  cpuMs: z.number(),
+  elu: z.number(),
+  meta: z.record(z.string(), z.unknown()).optional()
+});
+
+type ProfilePayload = z.infer<typeof ProfilePayloadSchema>;
 
 type ProfilingModule = typeof import('@fastgpt/service/common/profiling');
 let loggerMocks: { info: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn> };
@@ -29,7 +43,8 @@ const getLastPayload = (): ProfilePayload => {
     .replaceAll('{{', '{')
     .replaceAll('}}', '}');
 
-  return JSON.parse(json) as ProfilePayload;
+  const parsed: unknown = JSON.parse(json);
+  return ProfilePayloadSchema.parse(parsed);
 };
 
 // profiler 会被 common/mongo 在 setup 阶段提前加载，必须先重置模块注册表再注入 mock。

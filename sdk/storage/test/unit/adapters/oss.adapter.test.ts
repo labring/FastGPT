@@ -17,9 +17,9 @@ const createAdapter = () =>
 
 describe('OssStorageAdapter.constructor', () => {
   it('rejects a non-OSS vendor', () => {
-    expect(
-      () =>
-        new OssStorageAdapter({
+    expect(() =>
+      Reflect.construct(OssStorageAdapter, [
+        {
           vendor: 'cos',
           bucket: 'fastgpt-private',
           endpoint: 'http://localhost:9000',
@@ -28,7 +28,8 @@ describe('OssStorageAdapter.constructor', () => {
             accessKeyId: 'access-key',
             secretAccessKey: 'secret-key'
           }
-        } as never)
+        }
+      ])
     ).toThrow('Invalid storage vendor: expected "oss"');
   });
 });

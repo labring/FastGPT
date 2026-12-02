@@ -81,7 +81,7 @@ describe('AppShell startup boundaries', () => {
         React.createElement(AppShell, {
           Component: Page,
           pageProps: {},
-          router: mocks.router as unknown as AppProps['router'],
+          router: mocks.router as AppProps['router'],
           clientOnly
         })
       )
@@ -150,7 +150,7 @@ describe('AppShell startup boundaries', () => {
           React.createElement(AppShell, {
             Component: Page,
             pageProps: {},
-            router: mocks.router as unknown as AppProps['router'],
+            router: mocks.router as AppProps['router'],
             clientOnly: false
           })
         )

@@ -41,6 +41,8 @@ import { useField } from '@/web/core/workflow/editor/react/useField';
 import { useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { WorkflowFieldScope } from '@/web/core/workflow/editor/WorkflowFieldScope';
 
+const toManualUpdateValue = (val: unknown): ReferenceValueType => ['', val] as ReferenceValueType;
+
 /** 切换目标变量时按新类型初始化操作。布尔默认值和手动输入模式必须一起写入。 */
 const getDefaultsForValueType = (valueType?: WorkflowIOValueTypeEnum): Partial<TUpdateListItem> => {
   const isArray = typeof valueType === 'string' && valueType.startsWith('array');
@@ -51,7 +53,7 @@ const getDefaultsForValueType = (valueType?: WorkflowIOValueTypeEnum): Partial<T
     numberOperator: valueType === WorkflowIOValueTypeEnum.number ? '=' : undefined,
     booleanMode: isBoolean ? 'true' : undefined,
     arrayMode: isArray ? 'equal' : undefined,
-    value: isBoolean ? (['', true] as unknown as ReferenceValueType) : ['', '']
+    value: isBoolean ? toManualUpdateValue(true) : ['', '']
   };
 };
 

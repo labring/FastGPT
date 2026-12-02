@@ -57,15 +57,18 @@ describe('beforeUpdateAppFormat', () => {
       }
     }));
     const businessValue = { headerSecret: 'ordinary-business-value' };
-    const nodes = [
+    const nodes: StoreNodeItemType[] = [
       {
+        nodeId: 'agent-1',
+        name: 'Agent',
         flowNodeType: FlowNodeTypeEnum.agent,
         inputs: [
-          { key: NodeInputKeyEnum.selectedTools, renderTypeList: [], value: tools },
-          { key: 'business', renderTypeList: [], value: businessValue }
-        ]
+          { key: NodeInputKeyEnum.selectedTools, label: '', renderTypeList: [], value: tools },
+          { key: 'business', label: '', renderTypeList: [], value: businessValue }
+        ],
+        outputs: []
       }
-    ] as unknown as StoreNodeItemType[];
+    ];
     tools.forEach(() => mocks.getClientToolPreviewNode.mockRejectedValueOnce(new Error('missing')));
 
     await beforeUpdateAppFormat({ nodes });

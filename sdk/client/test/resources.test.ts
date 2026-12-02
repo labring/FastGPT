@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { FastGPT } from '../src/index';
 
+const parseJsonRecord = (raw: unknown): Record<string, unknown> => {
+  const parsed: unknown = JSON.parse(String(raw));
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Expected JSON object body');
+  }
+  return parsed as Record<string, unknown>;
+};
+
 describe('Generated Domain Resources End-to-End Transport Coverage', () => {
   it('handles rawJson completionsV2 vs SSE completionsV2Stream dual-mode methods', async () => {
     const capturedBodies: Array<Record<string, unknown>> = [];
@@ -9,7 +17,7 @@ describe('Generated Domain Resources End-to-End Transport Coverage', () => {
       baseUrl: 'https://api.example.com',
       apiKey: 'fastgpt-app-key',
       fetch: async (_url, init) => {
-        const parsedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const parsedBody = parseJsonRecord(init?.body);
         capturedBodies.push(parsedBody);
 
         if (parsedBody.stream === true) {

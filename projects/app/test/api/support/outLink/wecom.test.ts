@@ -1,19 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { forwardWecom } from '@fastgpt/service/thirdProvider/fastgptPro/api';
 import handler from '@/pages/api/support/outLink/wecom/[token]';
 
-vi.mock('@fastgpt/service/thirdProvider/fastgptPro/api', () => ({
+const mocks = vi.hoisted(() => ({
   forwardWecom: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/thirdProvider/fastgptPro/api', () => ({
+  forwardWecom: mocks.forwardWecom
 }));
 
 describe('WeCom outlink proxy', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('forwards callback method and sends encrypted response once', async () => {
-    vi.mocked(forwardWecom).mockResolvedValue({
+    mocks.forwardWecom.mockResolvedValue({
       data: { data: { message: 'encrypted-response' } }
-    } as any);
+    });
     const req = {
       method: 'POST',
       query: {
@@ -23,10 +26,10 @@ describe('WeCom outlink proxy', () => {
         nonce: 'nonce'
       },
       body: { encrypt: 'encrypted-body' }
-    } as any as ApiRequestProps<any, any>;
-    const res = { send: vi.fn() } as any as ApiResponseType<any>;
+    };
+    const res = { send: vi.fn() };
 
-    await handler(req, res);
+    await Reflect.apply(handler, undefined, [req, res]);
 
     expect(forwardWecom).toHaveBeenCalledWith({
       token: 'share-id',

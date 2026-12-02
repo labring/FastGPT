@@ -56,16 +56,18 @@ const createStream = (
   chunks: Chunk[],
   { error, withController = true }: { error?: unknown; withController?: boolean } = {}
 ) => {
-  const abort = vi.fn();
-  async function* generate() {
-    for (const part of chunks) yield part;
+  const controller = new AbortController();
+  const abort = vi.spyOn(controller, 'abort');
+  async function* generate(): AsyncGenerator<ChatCompletionChunk, void, unknown> {
+    for (const part of chunks) yield part as Partial<ChatCompletionChunk> as ChatCompletionChunk;
     if (error !== undefined) throw error;
   }
   // SDK Stream 还带 HTTP 专用方法，测试只实现本函数实际消费的异步迭代和 controller。
-  const response = Object.assign(
+  const partial: Partial<StreamResponseType> = Object.assign(
     generate(),
-    withController ? { controller: { abort } } : {}
-  ) as unknown as StreamResponseType;
+    withController ? { controller } : {}
+  );
+  const response = partial as StreamResponseType;
   return { response, abort };
 };
 const createCallbacks = () => ({

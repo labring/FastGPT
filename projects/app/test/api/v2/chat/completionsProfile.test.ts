@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 vi.unmock('@fastgpt/service/common/http/entry');
 
@@ -67,10 +68,11 @@ vi.mock('@/service/support/permission/auth/chatCompletion', () => ({
   authChatCompletionHeaderRequest: mocks.authChatCompletionHeaderRequest
 }));
 
-type ProfilePayload = {
-  ok: boolean;
-  error?: string;
-};
+const ProfilePayloadSchema = z.object({
+  ok: z.boolean(),
+  error: z.string().optional()
+});
+type ProfilePayload = z.infer<typeof ProfilePayloadSchema>;
 
 let handler: (req: any, res: any) => Promise<unknown>;
 
@@ -81,12 +83,13 @@ const getLastProfile = (): ProfilePayload => {
 
   expect(profileCall).toBeDefined();
 
-  return JSON.parse(
+  const parsed: unknown = JSON.parse(
     profileCall!
       .replace(/^Request profile /, '')
       .replaceAll('{{', '{')
       .replaceAll('}}', '}')
-  ) as ProfilePayload;
+  );
+  return ProfilePayloadSchema.parse(parsed);
 };
 
 const createRes = () => {

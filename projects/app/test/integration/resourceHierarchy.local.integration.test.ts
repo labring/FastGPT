@@ -135,7 +135,7 @@ const startHttp = async (port: number, handlers: Map<string, Handler>) => {
       }
     });
     try {
-      await handler(request as unknown as ApiRequestProps, response as unknown as ApiResponseType);
+      await Reflect.apply(handler, undefined, [request, response]);
     } catch {
       if (!res.writableEnded)
         res.writeHead(500).end(JSON.stringify({ code: 500, message: 'HTTP host error' }));

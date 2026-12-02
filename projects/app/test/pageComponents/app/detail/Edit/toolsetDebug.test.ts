@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ContentTypes } from '@fastgpt/global/core/workflow/constants';
 
 const mocks = vi.hoisted(() => ({
-  run: undefined as unknown as (data: Record<string, any>) => Promise<unknown>,
+  run: async (_data: Record<string, any>): Promise<unknown> => undefined,
   fields: [] as { fieldName: string; required?: boolean }[],
   postHTTP: vi.fn(),
   postMCP: vi.fn()

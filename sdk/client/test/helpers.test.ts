@@ -4,6 +4,22 @@ import { isUserInputInteractive, isUserSelectInteractive } from '../src/helpers/
 import { createCursorPaginator, createPageNumPaginator } from '../src/helpers/pagination';
 import { FastGPT } from '../src/index';
 
+const parseJsonRecord = (raw: unknown): Record<string, unknown> => {
+  const parsed: unknown = JSON.parse(String(raw));
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Expected JSON object body');
+  }
+  return parsed as Record<string, unknown>;
+};
+
+const parseOffsetPageBody = (raw: unknown): { offset: number; pageSize: number } => {
+  const body = parseJsonRecord(raw);
+  if (typeof body.offset !== 'number' || typeof body.pageSize !== 'number') {
+    throw new Error('Expected numeric offset and pageSize in request body');
+  }
+  return { offset: body.offset, pageSize: body.pageSize };
+};
+
 const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
@@ -18,7 +34,7 @@ describe('OpenAPI-Backed Helpers (Interactive Workflow & Auto-Pagination)', () =
       baseUrl: 'https://api.example.com',
       apiKey: 'fastgpt-app-key',
       fetch: async (_url, init) => {
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const body = parseJsonRecord(init?.body);
         sentPayloads.push(body);
         return jsonRes({
           id: 'cmpl-resume',
@@ -113,7 +129,7 @@ describe('OpenAPI-Backed Helpers (Interactive Workflow & Auto-Pagination)', () =
       baseUrl: 'https://api.example.com',
       apiKey: 'fastgpt-personal-key',
       fetch: async (_url, init) => {
-        const body = JSON.parse(String(init?.body)) as { offset: number; pageSize: number };
+        const body = parseOffsetPageBody(init?.body);
         requestedOffsets.push(body.offset);
         return jsonRes({
           code: 200,
@@ -185,7 +201,7 @@ describe('OpenAPI-Backed Helpers (Interactive Workflow & Auto-Pagination)', () =
       baseUrl: 'https://api.example.com',
       apiKey: 'fastgpt-personal-key',
       fetch: async (_url, init) => {
-        const body = JSON.parse(String(init?.body)) as { offset: number; pageSize: number };
+        const body = parseOffsetPageBody(init?.body);
         requestedPageSizes.push(body.pageSize);
         const serverClampedSize = Math.min(body.pageSize, 500);
         return jsonRes({
@@ -212,7 +228,7 @@ describe('OpenAPI-Backed Helpers (Interactive Workflow & Auto-Pagination)', () =
       baseUrl: 'https://api.example.com',
       apiKey: 'fastgpt-personal-key',
       fetch: async (_url, init) => {
-        const body = JSON.parse(String(init?.body)) as { offset: number; pageSize: number };
+        const body = parseOffsetPageBody(init?.body);
         const clamped = Math.min(body.pageSize, 100);
         return jsonRes({
           code: 200,
@@ -328,7 +344,7 @@ describe('OpenAPI-Backed Helpers (Interactive Workflow & Auto-Pagination)', () =
       fetch: async (input, init) => {
         const url = String(input);
         expect(url.endsWith('/api/core/app/logs/search')).toBe(true);
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        const body = parseJsonRecord(init?.body);
         sentBodies.push(body);
 
         if (body.cursor === undefined) {

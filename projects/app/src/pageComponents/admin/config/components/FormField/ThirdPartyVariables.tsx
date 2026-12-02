@@ -7,7 +7,7 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useState } from 'react';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
-import { useForm, useWatch } from 'react-hook-form';
+import { useForm, useWatch, type FieldPath } from 'react-hook-form';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
 import type { ReactNode } from 'react';
@@ -215,8 +215,25 @@ const ThirdPartyVariableItemModal = ({
                 externalProviderWorkflowVariables: [data]
               });
               if (!result.success) {
-                getConfigFormErrors({ error: result.error, values: form.getValues() }).forEach(
-                  ({ name, message }) => form.setError(name as never, { type: 'validate', message })
+                const values = form.getValues();
+                const isFieldPath = (
+                  path: string
+                ): path is FieldPath<ExternalProviderWorkflowVarType> => {
+                  let current: unknown = values;
+                  for (const segment of path.split('.')) {
+                    if (!current || typeof current !== 'object' || !(segment in current)) {
+                      return false;
+                    }
+                    current = Reflect.get(current, segment);
+                  }
+                  return true;
+                };
+                getConfigFormErrors({ error: result.error, values }).forEach(
+                  ({ name, message }) => {
+                    if (isFieldPath(name)) {
+                      form.setError(name, { type: 'validate', message });
+                    }
+                  }
                 );
                 return;
               }

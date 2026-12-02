@@ -10,7 +10,7 @@ import React, {
 import { Box, Button, Flex, HStack, Input, Switch, Text, Textarea } from '@chakra-ui/react';
 import dayjs from 'dayjs';
 import dynamic from 'next/dynamic';
-import { FormProvider, useForm, useFormState } from 'react-hook-form';
+import { FormProvider, useForm, useFormState, type FieldPath } from 'react-hook-form';
 import { getConfigFormErrors } from '@/web/common/system/configFormErrors';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -129,6 +129,12 @@ export type PlansSettingSectionHandle = {
   reload: () => Promise<unknown>;
 };
 
+type PlansFormType = {
+  subPlans: Omit<ConfigFormType['paySettings']['subPlans'], 'activityExpirationTime'> & {
+    activityExpirationTime?: Date | string;
+  };
+};
+
 type PlansSettingSectionProps = {
   className?: string;
   onDirtyChange?: (isDirty: boolean) => void;
@@ -181,7 +187,7 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
 
     const [openPlan, setOpenPlan] = useState(false);
 
-    const form = useForm<ConfigFormType['paySettings']>();
+    const form = useForm<PlansFormType>();
     const {
       setValue,
       reset,
@@ -269,7 +275,7 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
 
       // 服务端错误包含 watch 控件，重试前清理旧错误后重新验证当前草稿。
       form.clearErrors();
-      const formData = await new Promise<ConfigFormType['paySettings'] | undefined>((resolve) => {
+      const formData = await new Promise<PlansFormType | undefined>((resolve) => {
         void handleSubmit(
           (data) => resolve(data),
           () => resolve(undefined)
@@ -289,17 +295,30 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
         getSubPlansData,
         reload: loadPlans,
         applySaveErrors: (error) => {
+          const values = form.getValues();
           const errors = getConfigFormErrors({
             error,
-            values: form.getValues(),
+            values,
             aliases: {
               'subPlans.extraDatasetSize.price': 'subPlans.extraDatasetSizePrice',
               'subPlans.extraPoints.packages': 'subPlans.extraPointsPackages'
             }
           });
-          errors.forEach(({ name, message }) =>
-            form.setError(name as never, { type: 'server', message })
-          );
+          const isFieldPath = (path: string): path is FieldPath<PlansFormType> => {
+            let current: unknown = values;
+            for (const segment of path.split('.')) {
+              if (!current || typeof current !== 'object' || !(segment in current)) {
+                return false;
+              }
+              current = Reflect.get(current, segment);
+            }
+            return true;
+          };
+          errors.forEach(({ name, message }) => {
+            if (isFieldPath(name)) {
+              form.setError(name, { type: 'server', message });
+            }
+          });
         }
       }),
       [getSubPlansData, loadPlans, form]
@@ -481,7 +500,7 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
                     )}
                     value={watch('subPlans.activityExpirationTime')}
                     onChange={(val) =>
-                      setValue('subPlans.activityExpirationTime', val as never, {
+                      setValue('subPlans.activityExpirationTime', val, {
                         shouldDirty: true
                       })
                     }
@@ -490,7 +509,7 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
                     size={'sm'}
                     variant={'whiteBase'}
                     onClick={() =>
-                      setValue('subPlans.activityExpirationTime', undefined as never, {
+                      setValue('subPlans.activityExpirationTime', undefined, {
                         shouldDirty: true
                       })
                     }

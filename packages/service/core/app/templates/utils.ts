@@ -16,19 +16,18 @@ export const migrateAppTemplateWorkflowToCurrent = (
   if (!template.workflow || typeof template.workflow !== 'object') return template;
 
   if (template.type === AppTypeEnum.simple) {
-    const workflow = template.workflow as unknown as Record<string, unknown>;
     const migrated = migrateWorkflowToCurrent({
       nodes: [],
       edges: [],
-      chatConfig: workflow.chatConfig
+      chatConfig: template.workflow.chatConfig
     });
 
     return {
       ...template,
       workflow: {
-        ...workflow,
+        ...template.workflow,
         chatConfig: migrated.chatConfig
-      } as AppTemplateSchemaType['workflow']
+      }
     };
   }
 
@@ -36,7 +35,7 @@ export const migrateAppTemplateWorkflowToCurrent = (
     return template;
   }
 
-  const workflow = template.workflow as unknown as Record<string, unknown>;
+  const workflow = template.workflow;
   // 插件模板是不可信边界；单条坏快照不能触发严格迁移异常并清空整个模板目录。
   const rawReferenceSnapshots = Array.isArray(workflow.referenceSnapshots)
     ? workflow.referenceSnapshots

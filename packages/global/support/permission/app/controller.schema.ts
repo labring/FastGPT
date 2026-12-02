@@ -19,7 +19,23 @@ const AppPermissionObjectSchema = z
   .passthrough()
   .meta({ description: '应用权限对象序列化后的 JSON 结构' });
 
-export const AppPermissionSchema = AppPermissionObjectSchema as unknown as z.ZodType<AppPermission>;
+type SerializedAppPermissionFields = Pick<
+  AppPermission,
+  | 'role'
+  | 'isOwner'
+  | 'hasManagePer'
+  | 'hasWritePer'
+  | 'hasReadPer'
+  | 'hasManageRole'
+  | 'hasWriteRole'
+  | 'hasReadRole'
+  | 'hasReadChatLogPer'
+  | 'hasReadChatLogRole'
+>;
+
+const AppPermissionBaseSchema: z.ZodType<SerializedAppPermissionFields> = AppPermissionObjectSchema;
+
+export const AppPermissionSchema = AppPermissionBaseSchema as z.ZodType<AppPermission>;
 
 export const AppPermissionCheckSchema = AppPermissionObjectSchema.pick({
   hasReadPer: true,

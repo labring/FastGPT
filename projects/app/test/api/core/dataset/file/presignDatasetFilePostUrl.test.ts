@@ -49,9 +49,7 @@ describe('presignDatasetFilePostUrl upload limits', () => {
     const request = {
       body: { filename: 'file.pdf', datasetId: '507f1f77bcf86cd799439011', size: 1024 }
     } as ApiRequestProps;
-    const result = await (
-      handler as unknown as (req: ApiRequestProps) => Promise<{ maxSize: number }>
-    )(request);
+    const result: unknown = await Reflect.apply(handler, undefined, [request]);
     expect(mocks.assertUploadRateLimit).toHaveBeenCalledWith({
       identity: 'user-1',
       limit: plan.expectedCount
@@ -59,6 +57,6 @@ describe('presignDatasetFilePostUrl upload limits', () => {
     expect(mocks.createUploadDatasetFileURL).toHaveBeenCalledWith(
       expect.objectContaining({ maxFileSize: plan.expectedSize })
     );
-    expect(result.maxSize).toBe(plan.expectedSize * 1024 ** 2);
+    expect(result).toMatchObject({ maxSize: plan.expectedSize * 1024 ** 2 });
   });
 });

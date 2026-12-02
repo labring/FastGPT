@@ -1,4 +1,5 @@
 import type { FlowNodeItemType, StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import type { WorkflowNodeSnapshot } from '@fastgpt/global/core/workflow/editor/types';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, CloseButton, Flex, usePrefersReducedMotion } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
@@ -69,9 +70,10 @@ const ChatTest = ({ isOpen, nodes = [], edges = [], onClose, chatId, leftBoundar
   // 详情与运行请求使用同一次打开预览的快照，后台编辑不替换本次请求的资源诊断。
   const resourceNodes = useMemo(() => {
     const nodeIds = new Set(nodes.map((node) => node.nodeId));
-    return (getWorkflow()?.nodes ?? [])
-      .filter((node) => nodeIds.has(node.nodeId))
-      .map((node) => node as unknown as FlowNodeItemType);
+    return (getWorkflow()?.nodes ?? []).filter(
+      (node): node is WorkflowNodeSnapshot & Pick<FlowNodeItemType, 'nodeId' | 'inputs'> =>
+        nodeIds.has(node.nodeId) && Array.isArray(node.inputs)
+    );
   }, [getWorkflow, nodes]);
   const { restartChat, ChatContainer } = useChatTest({
     getResourceNodes: () => resourceNodes,

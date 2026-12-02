@@ -160,24 +160,33 @@ describe('initGeo', () => {
   });
 });
 
+const createMockHttpRequest = ({
+  headers = {},
+  socket = {}
+}: {
+  headers?: NodeHttpRequest['headers'];
+  socket?: Partial<NodeHttpRequest['socket']>;
+}): NodeHttpRequest => {
+  const req: Partial<NodeHttpRequest> = {
+    headers,
+    connection: {} as NodeHttpRequest['connection'],
+    socket: socket as NodeHttpRequest['socket']
+  };
+  return req as NodeHttpRequest;
+};
+
 describe('getIpFromRequest', () => {
   it('should return 127.0.0.1 when no IP headers present', () => {
-    const req = {
-      headers: {},
-      connection: {},
-      socket: {}
-    } as unknown as NodeHttpRequest;
+    const req = createMockHttpRequest({});
 
     const ip = getIpFromRequest(req);
     expect(ip).toBe('127.0.0.1');
   });
 
   it('should return 127.0.0.1 for ::1 (IPv6 loopback)', () => {
-    const req = {
-      headers: { 'x-forwarded-for': '::1' },
-      connection: {},
-      socket: {}
-    } as unknown as NodeHttpRequest;
+    const req = createMockHttpRequest({
+      headers: { 'x-forwarded-for': '::1' }
+    });
 
     const ip = getIpFromRequest(req);
     expect(ip).toBe('127.0.0.1');
@@ -186,11 +195,10 @@ describe('getIpFromRequest', () => {
   it('should return the IP from x-forwarded-for header', () => {
     setTrustedProxyEnable(true);
 
-    const req = {
+    const req = createMockHttpRequest({
       headers: { 'x-forwarded-for': '203.0.113.50' },
-      connection: {},
       socket: { remoteAddress: '127.0.0.1' }
-    } as unknown as NodeHttpRequest;
+    });
 
     const ip = getIpFromRequest(req);
     expect(ip).toBe('203.0.113.50');
@@ -199,11 +207,10 @@ describe('getIpFromRequest', () => {
   it('should return the IP from x-real-ip header', () => {
     setTrustedProxyEnable(true);
 
-    const req = {
+    const req = createMockHttpRequest({
       headers: { 'x-real-ip': '198.51.100.10' },
-      connection: {},
       socket: { remoteAddress: '127.0.0.1' }
-    } as unknown as NodeHttpRequest;
+    });
 
     const ip = getIpFromRequest(req);
     expect(ip).toBe('198.51.100.10');
@@ -212,11 +219,10 @@ describe('getIpFromRequest', () => {
   it('should ignore spoofed IP headers from untrusted direct clients', () => {
     setTrustedProxyEnable(true);
 
-    const req = {
+    const req = createMockHttpRequest({
       headers: { 'x-forwarded-for': '203.0.113.50', 'x-real-ip': '198.51.100.10' },
-      connection: {},
       socket: { remoteAddress: '192.0.2.20' }
-    } as unknown as NodeHttpRequest;
+    });
 
     const ip = getIpFromRequest(req);
     expect(ip).toBe('192.0.2.20');

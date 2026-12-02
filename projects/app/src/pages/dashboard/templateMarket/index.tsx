@@ -43,6 +43,16 @@ const UseGuideModal = dynamic(() => import('@/components/common/Modal/UseGuideMo
   ssr: false
 });
 
+const isAppFormEditForm = (value: unknown): value is AppFormEditFormType =>
+  typeof value === 'object' &&
+  value !== null &&
+  'aiSettings' in value &&
+  typeof value.aiSettings === 'object' &&
+  value.aiSettings !== null &&
+  'dataset' in value &&
+  typeof value.dataset === 'object' &&
+  value.dataset !== null;
+
 const TemplateMarket = ({
   templateList,
   templateTags,
@@ -95,12 +105,8 @@ const TemplateMarket = ({
     async (template: AppTemplateListItemType) => {
       const templateDetail = await getTemplateMarketItemDetail(template.templateId);
 
-      if (template.type === AppTypeEnum.simple) {
-        // TODO: 特殊类型
-        const completeWorkflow = form2AppWorkflow(
-          templateDetail.workflow as unknown as AppFormEditFormType,
-          t
-        );
+      if (template.type === AppTypeEnum.simple && isAppFormEditForm(templateDetail.workflow)) {
+        const completeWorkflow = form2AppWorkflow(templateDetail.workflow, t);
         templateDetail.workflow = completeWorkflow;
       }
 

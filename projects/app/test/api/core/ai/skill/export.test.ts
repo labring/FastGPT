@@ -123,7 +123,7 @@ describe('GET /api/core/ai/skill/export', () => {
       async ({ createArchive, onHeadersReady, outputStream }) => {
         onHeadersReady();
         const archive = createArchive();
-        const task = pipeline(archive as unknown as NodeJS.ReadableStream, outputStream);
+        const task = pipeline(archive, outputStream);
         archive.append(Buffer.alloc(0), { name: 'skills/' });
         archive.append(Buffer.alloc(0), { name: 'skills/demo/' });
         archive.append(Buffer.from('---\nname: demo\n---\n# Demo'), {

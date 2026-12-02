@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { z } from 'zod';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -556,9 +557,9 @@ describe('worker/utils WorkerPool', () => {
       pool.run({ resourceBytes: 100 }).catch(() => undefined)
     );
     expect(pool.waitQueue).toHaveLength(20);
-    expect(
-      (pool as unknown as { getPoolSnapshot: () => Record<string, number> }).getPoolSnapshot()
-    ).toMatchObject({ queuedExecutionResourceBytes: 2000 });
+    expect(Reflect.apply(Reflect.get(pool, 'getPoolSnapshot'), pool, [])).toMatchObject({
+      queuedExecutionResourceBytes: 2000
+    });
     pool.waitQueue.forEach((task) => clearTimeout(task.queueTimeoutId));
     await Promise.race([Promise.all(queued), Promise.resolve()]);
   });
@@ -977,7 +978,9 @@ describe('worker/utils WorkerPool', () => {
       if (!entrypointLine) {
         throw new Error(`Missing ENTRYPOINT in ${dockerfilePath}`);
       }
-      const args = JSON.parse(entrypointLine.slice('ENTRYPOINT '.length)) as string[];
+      const args = z
+        .array(z.string())
+        .parse(JSON.parse(entrypointLine.slice('ENTRYPOINT '.length)) as unknown);
       const tokens =
         args[0] === 'node'
           ? args.slice(1)

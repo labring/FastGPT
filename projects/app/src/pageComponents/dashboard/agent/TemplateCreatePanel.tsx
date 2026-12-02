@@ -33,6 +33,16 @@ import {
   openExperienceUrl
 } from '@/web/core/app/utils';
 
+const isAppFormEditForm = (value: unknown): value is AppFormEditFormType =>
+  typeof value === 'object' &&
+  value !== null &&
+  'aiSettings' in value &&
+  typeof value.aiSettings === 'object' &&
+  value.aiSettings !== null &&
+  'dataset' in value &&
+  typeof value.dataset === 'object' &&
+  value.dataset !== null;
+
 const TemplateCreatePanel = ({ type }: { type: AppTypeEnum | 'all' }) => {
   const { t } = useTranslation();
   const router = useRouter();
@@ -80,11 +90,11 @@ const TemplateCreatePanel = ({ type }: { type: AppTypeEnum | 'all' }) => {
       setCreatingTemplateId(templateId);
       const templateDetail = await getTemplateMarketItemDetail(templateId);
 
-      if (templateDetail.type === AppTypeEnum.simple) {
-        const completeWorkflow = form2AppWorkflow(
-          templateDetail.workflow as unknown as AppFormEditFormType,
-          t
-        );
+      if (
+        templateDetail.type === AppTypeEnum.simple &&
+        isAppFormEditForm(templateDetail.workflow)
+      ) {
+        const completeWorkflow = form2AppWorkflow(templateDetail.workflow, t);
         templateDetail.workflow = completeWorkflow;
       }
 

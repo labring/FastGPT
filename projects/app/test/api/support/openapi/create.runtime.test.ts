@@ -72,7 +72,7 @@ describe('API key prefix runtime consumer', () => {
         body: { name: 'owned runtime key' },
         headers: {},
         query: {}
-      } as never);
+      } as Parameters<typeof handler>[0]);
       expect(key.startsWith(`${prefix.trim() || 'fastgpt'}-`)).toBe(true);
       expect(fixture.records.at(-1)?.apiKey === key).toBe(true);
       keys.push(key);
@@ -94,7 +94,11 @@ describe('API key prefix runtime consumer', () => {
   it('does not create a credential when the real create handler is denied by its permission boundary', async () => {
     fixture.authorized = false;
     await expect(
-      handler({ body: { name: 'denied key' }, headers: {}, query: {} } as never)
+      handler({
+        body: { name: 'denied key' },
+        headers: {},
+        query: {}
+      } as Parameters<typeof handler>[0])
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
     expect(fixture.records).toHaveLength(0);
   });

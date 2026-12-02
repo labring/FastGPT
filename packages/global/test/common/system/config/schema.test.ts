@@ -693,7 +693,7 @@ describe('systemInstanceConfigRegistry', () => {
     // 可选开关没有默认值，显式提供后才能纳入叶子字段覆盖检查。
     const config = parseSystemInstanceConfig({
       security: { allowedOriginsEnabled: false }
-    }) as unknown as Record<string, unknown>;
+    });
 
     const getLeafPaths = (obj: Record<string, unknown>, prefix = ''): string[] => {
       const paths: string[] = [];

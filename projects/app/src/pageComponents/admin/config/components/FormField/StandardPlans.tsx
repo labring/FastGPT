@@ -11,7 +11,7 @@ import type {
 } from '@fastgpt/global/support/wallet/sub/type';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import React, { useMemo, useState } from 'react';
-import { useForm } from 'react-hook-form';
+import { useForm, type FieldPath } from 'react-hook-form';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import {
@@ -42,9 +42,22 @@ export const CustomPlanModal = ({
   const onSubmit = (data: TeamStandardSubPlanItemType) => {
     const parsed = SubPlanInputSchema.safeParse({ standard: { [level]: data } });
     if (!parsed.success) {
-      getConfigFormErrors({ error: parsed.error, values: form.getValues() }).forEach(
-        ({ name, message }) => form.setError(name as never, { type: 'validate', message })
-      );
+      const values = form.getValues();
+      const isFieldPath = (path: string): path is FieldPath<TeamStandardSubPlanItemType> => {
+        let current: unknown = values;
+        for (const segment of path.split('.')) {
+          if (!current || typeof current !== 'object' || !(segment in current)) {
+            return false;
+          }
+          current = Reflect.get(current, segment);
+        }
+        return true;
+      };
+      getConfigFormErrors({ error: parsed.error, values }).forEach(({ name, message }) => {
+        if (isFieldPath(name)) {
+          form.setError(name, { type: 'validate', message });
+        }
+      });
       return;
     }
     onChange({

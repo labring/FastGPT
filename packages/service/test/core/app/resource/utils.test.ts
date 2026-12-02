@@ -23,16 +23,19 @@ const createInput = (
     renderTypeList?: FlowNodeInputTypeEnum[];
     selectedType?: FlowNodeInputTypeEnum;
   } = {}
-) => ({
-  key,
-  label: key,
-  value,
-  ...(options.defaultValue !== undefined ? { defaultValue: options.defaultValue } : {}),
-  renderTypeList:
-    options.renderTypeList ??
-    (reference ? [FlowNodeInputTypeEnum.reference] : [FlowNodeInputTypeEnum.input]),
-  ...(options.selectedType ? { selectedType: options.selectedType } : {})
-});
+): StoreNodeItemType['inputs'][number] => {
+  const partial: Partial<StoreNodeItemType['inputs'][number]> = {
+    key,
+    label: key,
+    value,
+    ...(options.defaultValue !== undefined ? { defaultValue: options.defaultValue } : {}),
+    renderTypeList:
+      options.renderTypeList ??
+      (reference ? [FlowNodeInputTypeEnum.reference] : [FlowNodeInputTypeEnum.input]),
+    ...(options.selectedType ? { selectedType: options.selectedType } : {})
+  };
+  return partial as StoreNodeItemType['inputs'][number];
+};
 
 const createNode = ({
   flowNodeType = FlowNodeTypeEnum.workflowStart,
@@ -41,16 +44,18 @@ const createNode = ({
 }: {
   flowNodeType?: FlowNodeTypeEnum;
   pluginId?: string;
-  inputs?: ReturnType<typeof createInput>[];
-}) =>
-  ({
+  inputs?: StoreNodeItemType['inputs'];
+}): StoreNodeItemType => {
+  const partial: Partial<StoreNodeItemType> = {
     nodeId: `${flowNodeType}-node`,
     name: 'node',
     flowNodeType,
     pluginId,
     inputs,
     outputs: []
-  }) as unknown as StoreNodeItemType;
+  };
+  return partial as StoreNodeItemType;
+};
 
 describe('extractAppResources', () => {
   it.each([NodeInputKeyEnum.aiModel, NodeInputKeyEnum.aiModelId])(

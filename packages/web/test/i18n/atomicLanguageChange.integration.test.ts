@@ -47,7 +47,7 @@ const installCookieDocument = () => {
       if (maxAge?.split('=')[1] === '0') values.delete(key);
       else values.set(key, cookieValue);
     }
-  } as unknown as Document);
+  });
 };
 
 beforeEach(() => {

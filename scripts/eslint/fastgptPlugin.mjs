@@ -1255,10 +1255,29 @@ const exportedMaxParamsRule = {
 /**
  * @typedef {import('@typescript-eslint/types').TSESTree.Node} TsNode
  * @typedef {import('@typescript-eslint/types').TSESTree.CallExpression} TsCallExpression
+ * @typedef {import('@typescript-eslint/types').TSESTree.MemberExpression} TsMemberExpression
  * @typedef {import('@typescript-eslint/types').TSESTree.TypeNode} TsTypeNode
  * @typedef {import('@typescript-eslint/types').TSESTree.TSAsExpression | import('@typescript-eslint/types').TSESTree.TSTypeAssertion} TsCastNode
  * @typedef {Parameters<import('eslint').SourceCode['getTokenAfter']>[0]} SourceCodeCursorNode
  */
+
+/**
+ * 判断 AST 节点是否为 TypeScript 类型断言（`as T` 或 `<T>expr`）。
+ *
+ * @param {TsNode | null | undefined} node
+ * @returns {node is TsCastNode}
+ */
+const isTypeCastNode = (node) =>
+  Boolean(node && (node.type === 'TSAsExpression' || node.type === 'TSTypeAssertion'));
+
+/**
+ * 判断类型注解节点是否为 `any` 或 `unknown`。
+ *
+ * @param {TsTypeNode | null | undefined} typeNode
+ * @returns {boolean}
+ */
+const isAnyOrUnknownType = (typeNode) =>
+  typeNode?.type === 'TSUnknownKeyword' || typeNode?.type === 'TSAnyKeyword';
 
 /**
  * 仅剥离非类型断言的 TypeScript 包装（`!`、`satisfies`），保留内层 `as` / `<T>` 断言以便检测链式强转。
@@ -1275,6 +1294,28 @@ const unwrapNonCastTsWrappers = (node) => {
     current = current.expression;
   }
   return current;
+};
+
+/**
+ * 沿父链剥离非类型断言包装，查找直接包裹当前节点的上层类型断言节点。
+ *
+ * @param {TsNode} node
+ * @returns {TsCastNode | null}
+ */
+const getEnclosingCastNode = (node) => {
+  /** @type {TsNode} */
+  let current = node;
+  /** @type {TsNode | undefined} */
+  let parent = node.parent;
+  while (
+    parent &&
+    ((parent.type === 'TSNonNullExpression' && parent.expression === current) ||
+      (parent.type === 'TSSatisfiesExpression' && parent.expression === current))
+  ) {
+    current = parent;
+    parent = parent.parent;
+  }
+  return isTypeCastNode(parent) && parent.expression === current ? parent : null;
 };
 
 /**
@@ -1311,7 +1352,7 @@ const getCastAnnotationLoc = (sourceCode, castNode) => {
  *
  * @param {TsNode | null | undefined} memberExpr
  * @param {string} name
- * @returns {boolean}
+ * @returns {memberExpr is TsMemberExpression}
  */
 const isStaticMemberProperty = (memberExpr, name) => {
   if (!memberExpr || memberExpr.type !== 'MemberExpression') return false;
@@ -1418,6 +1459,121 @@ const noTAsAnyRule = {
   }
 };
 
+const GLOBAL_OBJECT_NAMES = new Set(['globalThis', 'window', 'self']);
+
+/**
+ * 判断表达式是否为 `JSON.parse(...)` 调用（含可选链及 `globalThis`/`window`/`self` 前缀与非空断言包装）。
+ *
+ * @param {TsNode | null | undefined} node
+ * @returns {boolean}
+ */
+const isJsonParseCall = (node) => {
+  let current = unwrapNonCastTsWrappers(node);
+  if (current?.type === 'ChainExpression') {
+    current = current.expression;
+  }
+  if (current?.type !== 'CallExpression') return false;
+
+  let callee = unwrapNonCastTsWrappers(current.callee);
+  if (callee?.type === 'ChainExpression') {
+    callee = callee.expression;
+  }
+  if (!isStaticMemberProperty(callee, 'parse')) return false;
+
+  const targetObj = unwrapNonCastTsWrappers(callee.object);
+  if (targetObj?.type === 'Identifier' && targetObj.name === 'JSON') {
+    return true;
+  }
+  if (
+    isStaticMemberProperty(targetObj, 'JSON') &&
+    targetObj.object.type === 'Identifier' &&
+    GLOBAL_OBJECT_NAMES.has(targetObj.object.name)
+  ) {
+    return true;
+  }
+  return false;
+};
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noUnsafeTypeAssertionRule = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow high-risk TypeScript type assertions (as never, double casts via unknown/any, and direct JSON.parse casts)'
+    },
+    schema: []
+  },
+  create: (context) => {
+    const sourceCode = context.sourceCode;
+
+    /** @param {import('estree').Node} estreeNode */
+    const checkCast = (estreeNode) => {
+      const node = /** @type {TsCastNode} */ (/** @type {unknown} */ (estreeNode));
+      const targetType = node.typeAnnotation;
+
+      // 宽化为 unknown（例如 JSON.parse(raw) as unknown）是安全收窄起点，始终放行。
+      if (targetType.type === 'TSUnknownKeyword') {
+        return;
+      }
+
+      // 若当前节点是链式强转中的中间 `as any`（例如 `JSON.parse(raw) as any as Item`），
+      // 且外层仍存在非 unknown 类型断言，则交由外层断言一次性合并上报，避免同条强转链重复报错。
+      if (targetType.type === 'TSAnyKeyword') {
+        const enclosingCast = getEnclosingCastNode(node);
+        if (enclosingCast && enclosingCast.typeAnnotation.type !== 'TSUnknownKeyword') {
+          return;
+        }
+      }
+
+      /** @type {TsCastNode | null} */
+      let innermostBypassCast = null;
+      let cursor = unwrapNonCastTsWrappers(node.expression);
+      while (isTypeCastNode(cursor) && isAnyOrUnknownType(cursor.typeAnnotation)) {
+        innermostBypassCast = cursor;
+        cursor = unwrapNonCastTsWrappers(cursor.expression);
+      }
+
+      if (targetType.type === 'TSNeverKeyword') {
+        const outerLoc = getCastAnnotationLoc(sourceCode, node);
+        const reportLoc = innermostBypassCast
+          ? mergeSourceLocs(getCastAnnotationLoc(sourceCode, innermostBypassCast), outerLoc)
+          : outerLoc;
+        context.report({
+          loc: reportLoc,
+          message:
+            '禁止使用 as never / <never> 强转绕过类型检查，请补齐真实类型约束、使用类型守卫或收窄测试替身契约。'
+        });
+        return;
+      }
+
+      if (innermostBypassCast) {
+        const innerLoc = getCastAnnotationLoc(sourceCode, innermostBypassCast);
+        const outerLoc = getCastAnnotationLoc(sourceCode, node);
+        context.report({
+          loc: mergeSourceLocs(innerLoc, outerLoc),
+          message:
+            '禁止使用 as unknown as T / as any as T 双重强转绕过类型检查，请通过 Zod Schema、类型守卫或收窄接口契约处理。'
+        });
+        return;
+      }
+
+      if (isJsonParseCall(node.expression)) {
+        context.report({
+          loc: getCastAnnotationLoc(sourceCode, node),
+          message:
+            '禁止直接对 JSON.parse(...) 使用类型断言，请先收窄为 unknown（JSON.parse(...) as unknown）再经 Zod Schema 或类型守卫校验。'
+        });
+      }
+    };
+
+    return {
+      TSAsExpression: checkCast,
+      TSTypeAssertion: checkCast
+    };
+  }
+};
+
 /** @type {import('eslint').ESLint.Plugin} */
 export const fastgptEslintPlugin = {
   processors: {
@@ -1436,6 +1592,7 @@ export const fastgptEslintPlugin = {
     'require-eslint-disable-reason': requireEslintDisableReasonRule,
     'no-duplicate-imports': noDuplicateImportsRule,
     'exported-max-params': exportedMaxParamsRule,
-    'no-t-as-any': noTAsAnyRule
+    'no-t-as-any': noTAsAnyRule,
+    'no-unsafe-type-assertion': noUnsafeTypeAssertionRule
   }
 };

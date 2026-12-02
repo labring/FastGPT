@@ -157,15 +157,21 @@ describe('useFeishuDatasetRequest 访问内网飞书服务', () => {
           const { jsonRes } = await vi.importActual<
             typeof import('@fastgpt/service/common/response')
           >('@fastgpt/service/common/response');
-          const res = { status: vi.fn().mockReturnThis(), json: vi.fn(), setHeader: vi.fn() };
-          jsonRes(res as unknown as Parameters<typeof jsonRes>[0], { code: 500, error });
-          const payload = JSON.parse(JSON.stringify(res.json.mock.calls[0][0]));
+          const baseRes = new http.ServerResponse({} as http.IncomingMessage);
+          const setHeader = vi.spyOn(baseRes, 'setHeader').mockReturnThis();
+          const json = vi.fn<Parameters<typeof jsonRes>[0]['json']>();
+          const res: Parameters<typeof jsonRes>[0] = Object.assign(baseRes, {
+            status: vi.fn<Parameters<typeof jsonRes>[0]['status']>().mockReturnThis(),
+            json
+          });
+          jsonRes(res, { code: 500, error });
+          const payload = JSON.parse(JSON.stringify(json.mock.calls[0][0]));
           const { getErrText } = await import('@fastgpt/global/common/error/utils');
           expect(getErrText(payload)).toBe(message);
           expect(payload.code).toBe(500);
           expect(payload.data).toBeNull();
           expect(JSON.stringify(payload)).not.toContain('app-secret');
-          expect(res.setHeader).not.toHaveBeenCalled();
+          expect(setHeader).not.toHaveBeenCalled();
         } else {
           expect(await request.listFiles({})).toHaveLength(1);
         }

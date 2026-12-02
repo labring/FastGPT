@@ -3,6 +3,7 @@ import type { FlowNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type {
   WorkflowChange,
   WorkflowGraphQueries,
+  WorkflowNodeSnapshot,
   WorkflowRuntimePort
 } from '@fastgpt/global/core/workflow/editor/types';
 import { useWorkflow } from '@/web/core/workflow/editor/react/useWorkflow';
@@ -40,14 +41,25 @@ export const useGraphQueries = (): WorkflowGraphQueries | undefined => {
  * 非订阅读取，读到的永远是当前值；只读快照与纯函数入参只差 readonly 修饰，
  * 桥接统一在这里做一次，纯函数签名不动。
  */
+const isFlowNodeSnapshot = (
+  node: WorkflowNodeSnapshot | undefined
+): node is WorkflowNodeSnapshot & FlowNodeItemType =>
+  Boolean(
+    node &&
+    typeof node.nodeId === 'string' &&
+    Array.isArray(node.inputs) &&
+    Array.isArray(node.outputs)
+  );
+
 export const useDocumentGetNodeById = () => {
   const runtime = useWorkflowRuntime();
 
   return useCallback(
-    (nodeId: string | null | undefined) =>
-      nodeId && runtime && !runtime.isDisposed()
-        ? (runtime.getNode(nodeId) as unknown as FlowNodeItemType | undefined)
-        : undefined,
+    (nodeId: string | null | undefined): FlowNodeItemType | undefined => {
+      if (!nodeId || !runtime || runtime.isDisposed()) return undefined;
+      const snapshot = runtime.getNode(nodeId);
+      return isFlowNodeSnapshot(snapshot) ? snapshot : undefined;
+    },
     [runtime]
   );
 };
@@ -96,9 +108,7 @@ const createUpstreamRevisionStore = ({
   let unsubscribeIssues: (() => void) | undefined;
 
   const readNode = (id: string | null | undefined) =>
-    id && runtime && !runtime.isDisposed()
-      ? (runtime.getNode(id) as unknown as FlowNodeItemType | undefined)
-      : undefined;
+    id && runtime && !runtime.isDisposed() ? runtime.getNode(id) : undefined;
 
   const computeNodeSets = () => {
     const sources = new Set<string>([nodeId]);
@@ -223,8 +233,7 @@ export const useNodeWorkflowDocument = ({
   const graph = useGraphQueries();
   // revision 是唯一的失效信号：无关字段提交不 bump，memo 直接命中缓存，
   // 派生列表既不重算也不带动子树重渲染。
-  // revision 是刻意的 memo key：闭包里不读它，只借身份变化触发作废。
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- revision 是刻意的 memo 失效信号，闭包内不直接读取
   const workflow = useMemo(() => getWorkflow(), [revision, getWorkflow]);
 
   return { workflow, getNodeById, graph };

@@ -39,6 +39,14 @@ const buildFileFilter = (allowedExtensions: string[]) => {
 
 type MulterRequestHandler = (req: unknown, res: unknown, next: (error?: unknown) => void) => void;
 
+// @types/multer 将中间件返回类型硬编码为 express.RequestHandler，但 multer 实际仅依赖 Node IncomingMessage 与 next 回调；
+// 显式收敛为框架无关的 MulterRequestHandler，避免向导出签名泄露传递依赖 @types/express。
+const wrapMulterHandler = (handler: ReturnType<m.Multer['single']>): MulterRequestHandler => {
+  return (req, res, next) => {
+    Reflect.apply(handler, undefined, [req, res, next]);
+  };
+};
+
 export const multer = {
   _storage: m.diskStorage({
     filename: (_, file, cb) => {
@@ -57,15 +65,17 @@ export const multer = {
       ? buildFileFilter(options.allowedExtensions)
       : undefined;
 
-    return m({
-      limits: {
-        fileSize
-      },
-      preservePath: true,
-      storage: this._storage,
-      ...(options?.defParamCharset ? { defParamCharset: options.defParamCharset } : {}),
-      ...(fileFilter ? { fileFilter } : {})
-    }).single('file') as unknown as MulterRequestHandler;
+    return wrapMulterHandler(
+      m({
+        limits: {
+          fileSize
+        },
+        preservePath: true,
+        storage: this._storage,
+        ...(options?.defParamCharset ? { defParamCharset: options.defParamCharset } : {}),
+        ...(fileFilter ? { fileFilter } : {})
+      }).single('file')
+    );
   },
 
   multipleStore(
@@ -77,17 +87,16 @@ export const multer = {
       ? buildFileFilter(options.allowedExtensions)
       : undefined;
 
-    return m({
-      limits: {
-        fileSize
-      },
-      preservePath: true,
-      storage: this._storage,
-      ...(fileFilter ? { fileFilter } : {})
-    }).array(
-      'file',
-      getSystemInstanceConfig().resource.uploadFileMaxAmount
-    ) as unknown as MulterRequestHandler;
+    return wrapMulterHandler(
+      m({
+        limits: {
+          fileSize
+        },
+        preservePath: true,
+        storage: this._storage,
+        ...(fileFilter ? { fileFilter } : {})
+      }).array('file', getSystemInstanceConfig().resource.uploadFileMaxAmount)
+    );
   },
 
   resolveFormData<T extends Record<string, any>>({

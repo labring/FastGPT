@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
@@ -126,7 +126,7 @@ describe('checkSandboxQuota', () => {
 
 describe('docker disk soft-limit quota (background Redis sync + foreground pure read)', () => {
   const originalFetch = globalThis.fetch;
-  let fetchMock: ReturnType<typeof vi.fn>;
+  let fetchMock: MockInstance<typeof fetch>;
 
   const createMockSandbox = (id = 'sbx-disk-1', claimName = `claim-${id}`) =>
     ({
@@ -151,8 +151,7 @@ describe('docker disk soft-limit quota (background Redis sync + foreground pure 
   beforeEach(() => {
     global.systemInstanceConfig = createDefaultInstanceConfig();
     invalidateIdeAgentPasswordCache();
-    fetchMock = vi.fn();
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    fetchMock = vi.spyOn(globalThis, 'fetch');
   });
 
   afterEach(() => {

@@ -79,12 +79,24 @@ const setCanvasNodes = (nodes: Node<FlowNodeItemType>[]) => {
   mocks.nodes = nodes;
   mocks.contentRevision += 1;
   mocks.workflowSnapshot = {
-    nodes: nodes.map(({ data }) => ({ ...data, issues: [] })),
+    nodes: nodes.map(({ data }) => ({
+      ...data,
+      outputs: data.outputs.map((output) => ({
+        ...output,
+        id: output.id ?? output.key
+      })),
+      issues: []
+    })),
     get edges() {
-      return mocks.edges;
+      return mocks.edges.map((edge) => ({
+        source: edge.source,
+        target: edge.target,
+        sourceHandle: edge.sourceHandle ?? '',
+        targetHandle: edge.targetHandle ?? ''
+      }));
     },
     chatConfig: {}
-  } as unknown as WorkflowSnapshot;
+  };
 };
 
 describe('workflow layout data compatibility', () => {

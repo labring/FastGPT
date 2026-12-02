@@ -256,7 +256,7 @@ describe('getFileContent', () => {
   });
   it('拒绝非字符串 ID 与缺少标题的文档', async () => {
     const api = provider();
-    await expect(api.getFileContent({ apiFileId: 123 as unknown as string })).rejects.toBe(
+    await expect(Reflect.apply(api.getFileContent, api, [{ apiFileId: 123 }])).rejects.toBe(
       'Invalid file id'
     );
     expect(request).not.toHaveBeenCalled();

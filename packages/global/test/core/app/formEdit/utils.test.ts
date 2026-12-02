@@ -48,15 +48,14 @@ const createMockInput = (
 });
 
 // Helper to create mock tool template
-const createMockToolTemplate = (inputs: FlowNodeInputItemType[] = []): FlowNodeTemplateType =>
-  ({
-    id: 'test-tool',
-    name: 'Test Tool',
-    flowNodeType: 'tool',
-    templateType: 'test',
-    inputs,
-    outputs: []
-  }) as unknown as FlowNodeTemplateType;
+const createMockToolTemplate = (inputs: FlowNodeInputItemType[] = []): FlowNodeTemplateType => ({
+  id: 'test-tool',
+  name: 'Test Tool',
+  flowNodeType: FlowNodeTypeEnum.tool,
+  templateType: 'test',
+  inputs,
+  outputs: []
+});
 
 describe('parseJsonEditorValue', () => {
   it.each([
@@ -370,9 +369,9 @@ describe('checkNeedsUserConfiguration', () => {
             renderTypeList: undefined
           }
         ]
-      } as unknown as { inputs: FlowNodeInputItemType[] };
+      };
 
-      expect(checkNeedsUserConfiguration(tool)).toBe(false);
+      expect(Reflect.apply(checkNeedsUserConfiguration, undefined, [tool])).toBe(false);
     });
   });
 

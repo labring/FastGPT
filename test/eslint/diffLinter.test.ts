@@ -782,4 +782,116 @@ describe('scripts/eslint/diff', () => {
       })
     ]);
   });
+
+  it('narrows JSON.parse(...) as T location to the assertion span so editing inner argument lines does not trigger legacy casts', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/jsonParseSpan.ts';
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'export const parsePayload = (raw: string) =>',
+        '  JSON.parse(',
+        '    raw.trim()',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init legacy multiline JSON.parse cast'], repoDir);
+
+    // 仅修改多行 JSON.parse 内部入参行，不触碰 as Payload 行 -> 0 error
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'export const parsePayload = (raw: string) =>',
+        '  JSON.parse(',
+        '    raw',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+
+    const innerArgEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(innerArgEditResult.errorCount).toBe(0);
+
+    // 新增或修改 `as T` 所在行 -> 精确命中报错
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'type NextPayload = { id: string; name?: string };',
+        'export const parsePayload = (raw: string) =>',
+        '  JSON.parse(',
+        '    raw',
+        '  ) as NextPayload;',
+        ''
+      ].join('\n')
+    );
+
+    const castLineEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(castLineEditResult.errorCount).toBe(1);
+    expect(castLineEditResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-unsafe-type-assertion',
+        line: 6,
+        endLine: 6
+      })
+    ]);
+  });
+
+  it('catches newly inserted intermediate as unknown cast in multi-line double cast diff', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/doubleCastSpan.ts';
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'export const castValue = (v: string | number) =>',
+        '  (',
+        '    v',
+        '  ) as number;',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init valid single cast'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'export const castValue = (v: string | number) =>',
+        '  (',
+        '    v as unknown',
+        '  ) as number;',
+        ''
+      ].join('\n')
+    );
+
+    const result = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(result.errorCount).toBe(1);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-unsafe-type-assertion',
+        line: 3,
+        endLine: 4
+      })
+    ]);
+  });
 });

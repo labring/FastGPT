@@ -158,8 +158,20 @@ export class Permission {
   }
 }
 
+type SerializedPermissionFields = Pick<
+  Permission,
+  | 'role'
+  | 'isOwner'
+  | 'hasManagePer'
+  | 'hasWritePer'
+  | 'hasReadPer'
+  | 'hasManageRole'
+  | 'hasWriteRole'
+  | 'hasReadRole'
+>;
+
 // HTTP 响应会把 Permission 类实例序列化为普通对象，OpenAPI 需要声明前端实际依赖的 JSON 字段。
-export const PermissionSchema = z
+const PermissionBaseSchema: z.ZodType<SerializedPermissionFields> = z
   .object({
     role: z.number().int().meta({ description: '权限角色值' }),
     isOwner: z.boolean().meta({ description: '是否为所有者' }),
@@ -171,4 +183,6 @@ export const PermissionSchema = z
     hasReadRole: z.boolean().meta({ description: '是否包含读角色' })
   })
   .passthrough()
-  .meta({ description: '权限对象序列化后的 JSON 结构' }) as unknown as z.ZodType<Permission>;
+  .meta({ description: '权限对象序列化后的 JSON 结构' });
+
+export const PermissionSchema = PermissionBaseSchema as z.ZodType<Permission>;

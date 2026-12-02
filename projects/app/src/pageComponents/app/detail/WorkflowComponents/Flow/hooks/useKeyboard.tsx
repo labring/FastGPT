@@ -29,6 +29,20 @@ import {
   useWorkflowRuntime
 } from '@/web/core/workflow/editor/session/workflowSession';
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isCopiedWorkflowNode = (
+  value: unknown
+): value is Node<FlowNodeItemType, FlowNodeTypeEnum> & { type: FlowNodeTypeEnum } =>
+  isRecord(value) &&
+  typeof value.type === 'string' &&
+  value.type.length > 0 &&
+  isRecord(value.data) &&
+  isRecord(value.position) &&
+  typeof value.position.x === 'number' &&
+  typeof value.position.y === 'number';
+
 export const useKeyboard = () => {
   const { t } = useTranslation();
   const mouseInCanvas = useWorkflowUIValue((v) => v.mouseInCanvas);
@@ -91,13 +105,13 @@ export const useKeyboard = () => {
 
     const copyResult = await navigator.clipboard.readText();
     try {
-      const parseData = JSON.parse(copyResult) as Node<FlowNodeItemType, FlowNodeTypeEnum>[];
+      const parsed: unknown = JSON.parse(copyResult);
       // check is array
-      if (!Array.isArray(parseData)) return;
+      if (!Array.isArray(parsed)) return;
       // filter workflow data
-      const filteredData = parseData.filter(
-        (item) => !!item.type && item.data?.unique !== true && !isNestedParentNodeType(item.type)
-      );
+      const filteredData = parsed
+        .filter(isCopiedWorkflowNode)
+        .filter((item) => item.data.unique !== true && !isNestedParentNodeType(item.type));
 
       if (filteredData.length === 0) return;
 

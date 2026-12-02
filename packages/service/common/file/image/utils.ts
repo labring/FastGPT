@@ -235,7 +235,7 @@ export const getImageBuffer = async (
           if (abortController.signal.aborted) {
             return finish(() => reject(createTimeoutError()));
           }
-          finish(() => resolve(Buffer.concat(chunks as unknown as Uint8Array[])));
+          finish(() => resolve(Buffer.concat(chunks)));
         });
 
         response.data.on('error', (err: Error) => {

@@ -1,9 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ApiRequestProps } from '@fastgpt/next/type';
-import type {
-  TestDocumentParseBody,
-  TestDocumentParseResponse
-} from '@fastgpt/global/openapi/admin/system/instanceConfig/testDocumentParse';
+import type { TestDocumentParseBody } from '@fastgpt/global/openapi/admin/system/instanceConfig/testDocumentParse';
 
 const mocks = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -24,12 +20,8 @@ vi.mock('@fastgpt/service/common/file/read/testDocumentParse', () => ({
 
 import handler from '@/pages/api/admin/system/config/testDocumentParse';
 
-const call = (body: TestDocumentParseBody) =>
-  (
-    handler as unknown as (
-      request: ApiRequestProps<TestDocumentParseBody>
-    ) => Promise<TestDocumentParseResponse>
-  )({ body } as ApiRequestProps<TestDocumentParseBody>);
+const call = async (body: TestDocumentParseBody): Promise<unknown> =>
+  Reflect.apply(handler, undefined, [{ body }]);
 
 describe('admin testDocumentParse API', () => {
   beforeEach(() => {

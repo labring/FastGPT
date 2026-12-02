@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import z from 'zod';
 import { delay } from '@fastgpt/global/common/system/utils';
 import { fetchWechat, getWechatBaseUrl, WechatRequestPolicyError } from './request';
 
@@ -134,6 +135,99 @@ export type QRStatusResponse = {
   ilink_user_id?: string;
 };
 
+const CDNMediaSchema = z.object({
+  encrypt_query_param: z.string().optional(),
+  aes_key: z.string().optional(),
+  encrypt_type: z.number().optional(),
+  full_url: z.string().optional()
+});
+
+const ImageItemSchema = z.object({
+  media: CDNMediaSchema.optional(),
+  thumb_media: CDNMediaSchema.optional(),
+  aeskey: z.string().optional(),
+  url: z.string().optional()
+});
+
+const FileItemSchema = z.object({
+  media: CDNMediaSchema.optional(),
+  file_name: z.string().optional(),
+  md5: z.string().optional(),
+  len: z.string().optional()
+});
+
+const VideoItemSchema = z.object({
+  media: CDNMediaSchema.optional(),
+  file_name: z.string().optional()
+});
+
+const RefMessageSchema: z.ZodType<RefMessage> = z.object({
+  title: z.string().optional(),
+  message_item: z.lazy(() => MessageItemSchema).optional()
+});
+
+const MessageItemSchema: z.ZodType<MessageItem> = z.object({
+  type: z.number().optional(),
+  msg_id: z.string().optional(),
+  text_item: z.object({ text: z.string().optional() }).optional(),
+  voice_item: z
+    .object({
+      text: z.string().optional(),
+      media: CDNMediaSchema.optional()
+    })
+    .optional(),
+  image_item: ImageItemSchema.optional(),
+  file_item: FileItemSchema.optional(),
+  video_item: VideoItemSchema.optional(),
+  ref_msg: z.lazy(() => RefMessageSchema).optional()
+});
+
+const WeixinMessageSchema = z.object({
+  message_id: z.string().optional(),
+  from_user_id: z.string().optional(),
+  to_user_id: z.string().optional(),
+  message_type: z.number().optional(),
+  message_state: z.number().optional(),
+  item_list: z.array(MessageItemSchema).optional(),
+  context_token: z.string().optional(),
+  create_time_ms: z.number().optional()
+});
+
+const GetUpdatesResponseSchema = z.object({
+  ret: z.number().optional(),
+  errcode: z.number().optional(),
+  errmsg: z.string().optional(),
+  msgs: z.array(WeixinMessageSchema).optional(),
+  get_updates_buf: z.string().optional()
+});
+
+const QRCodeResponseSchema = z.object({
+  qrcode: z.string(),
+  qrcode_img_content: z.string()
+});
+
+const QRStatusResponseSchema = z.object({
+  status: z.enum([
+    'wait',
+    'scaned',
+    'confirmed',
+    'expired',
+    'scaned_but_redirect',
+    'need_verifycode',
+    'verify_code_blocked',
+    'binded_redirect'
+  ]),
+  bot_token: z.string().optional(),
+  ilink_bot_id: z.string().optional(),
+  baseurl: z.string().optional(),
+  ilink_user_id: z.string().optional()
+});
+
+const SendMessageResponseSchema = z.object({
+  ret: z.number().optional(),
+  errmsg: z.string().optional()
+});
+
 export class ILinkClient {
   private baseUrl: string;
   private token?: string;
@@ -224,27 +318,23 @@ export class ILinkClient {
   private parseJson<T>(
     operation: string,
     raw: string,
+    schema: z.ZodType<T>,
     reviver?: (key: string, value: unknown, context: { source: string }) => unknown
   ): T {
+    let rawParsed: unknown;
     try {
-      const parsed = reviver
-        ? (
-            JSON.parse as (
-              text: string,
-              reviver: (key: string, value: unknown, context: { source: string }) => unknown
-            ) => T
-          )(raw, reviver)
-        : (JSON.parse(raw) as T);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error(`iLink ${operation} returned unexpected JSON payload`);
-      }
-      return parsed;
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith(`iLink ${operation} returned`)) {
-        throw error;
-      }
+      rawParsed = reviver ? Reflect.apply(JSON.parse, JSON, [raw, reviver]) : JSON.parse(raw);
+    } catch {
       throw new Error(`iLink ${operation} returned invalid JSON`);
     }
+    if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+      throw new Error(`iLink ${operation} returned unexpected JSON payload`);
+    }
+    const parsed = schema.safeParse(rawParsed);
+    if (!parsed.success) {
+      throw new Error(`iLink ${operation} returned unexpected JSON payload`);
+    }
+    return parsed.data;
   }
 
   async getQRCode(): Promise<QRCodeResponse> {
@@ -253,7 +343,7 @@ export class ILinkClient {
       JSON.stringify({ local_token_list: [] }),
       SEND_TIMEOUT_MS
     );
-    return this.parseJson<QRCodeResponse>('get_bot_qrcode', raw);
+    return this.parseJson('get_bot_qrcode', raw, QRCodeResponseSchema);
   }
 
   async getQRCodeStatus(qrcode: string): Promise<QRStatusResponse> {
@@ -265,7 +355,7 @@ export class ILinkClient {
           timeoutMs: LONG_POLL_TIMEOUT_MS
         }
       );
-      return this.parseJson<QRStatusResponse>('get_qrcode_status', raw);
+      return this.parseJson('get_qrcode_status', raw, QRStatusResponseSchema);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return { status: 'wait' };
       throw err;
@@ -281,7 +371,7 @@ export class ILinkClient {
     try {
       const raw = await this.post('ilink/bot/getupdates', body, LONG_POLL_TIMEOUT_MS);
       // ! JSON.parse reviver context.source requires Node.js >=22.
-      return this.parseJson<GetUpdatesResponse>('getupdates', raw, (key, value, context) => {
+      return this.parseJson('getupdates', raw, GetUpdatesResponseSchema, (key, value, context) => {
         if (key !== 'message_id' || typeof value !== 'number') return value;
         return context.source;
       });
@@ -315,7 +405,7 @@ export class ILinkClient {
     });
     const send = async () => {
       const raw = await this.post('ilink/bot/sendmessage', body, SEND_TIMEOUT_MS);
-      const resp = this.parseJson<Pick<GetUpdatesResponse, 'ret' | 'errmsg'>>('sendmessage', raw);
+      const resp = this.parseJson('sendmessage', raw, SendMessageResponseSchema);
       if (resp.ret && resp.ret !== 0) {
         throw new Error(`sendMessage ret=${resp.ret} errmsg=${resp.errmsg ?? '(none)'}`);
       }

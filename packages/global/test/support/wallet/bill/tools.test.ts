@@ -129,8 +129,10 @@ describe('wallet/bill/tools', () => {
       it('should throw error for invalid type', () => {
         const option = {
           type: 'invalid'
-        } as unknown as PriceOption;
-        expect(() => calculatePrice(10, option)).toThrow('Invalid price option type');
+        };
+        expect(() => Reflect.apply(calculatePrice, undefined, [10, option])).toThrow(
+          'Invalid price option type'
+        );
       });
 
       it('should throw error for undefined type', () => {

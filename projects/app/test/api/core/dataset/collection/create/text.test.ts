@@ -96,14 +96,16 @@ describe('dataset collection create/text audit snapshot', () => {
   });
 
   it('records the same file collectionType in createCollectionAndInsertData and audit log', async () => {
-    const res = await textHandler({
-      body: {
-        datasetId,
-        parentId,
-        name: '接入说明',
-        text: 'hello fastgpt'
+    const res: unknown = await Reflect.apply(textHandler, undefined, [
+      {
+        body: {
+          datasetId,
+          parentId,
+          name: '接入说明',
+          text: 'hello fastgpt'
+        }
       }
-    } as never);
+    ]);
 
     expect(res).toEqual({
       collectionId,

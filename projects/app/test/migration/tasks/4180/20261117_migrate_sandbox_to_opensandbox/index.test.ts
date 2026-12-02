@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { buffer } from 'node:stream/consumers';
 import zlib from 'node:zlib';
 import { createTarZstStream } from '@fastgpt/service/common/file/tarZst';
@@ -117,6 +118,56 @@ import {
   LEGACY_MIGRATABLE_SANDBOX_FILTER,
   type SandboxMigrationDoc
 } from '@/migration/tasks/4180/sandbox_opensandbox_shared/utils';
+
+const SandboxMigrationDocSchema = z.object({
+  _id: z.instanceof(Types.ObjectId),
+  sandboxId: z.string(),
+  sourceType: SandboxInstanceZodSchema.shape.sourceType,
+  sourceId: z.string(),
+  userId: z.string(),
+  teamId: z.string().nullish(),
+  provider: z.enum(['opensandbox', 'sealosdevbox']),
+  status: SandboxInstanceZodSchema.shape.status,
+  createdAt: z.date().optional(),
+  lastActiveAt: z.date().optional(),
+  limit: SandboxInstanceZodSchema.shape.limit.nullish(),
+  versionId: z.string().nullish(),
+  storage: z
+    .object({
+      volumes: z
+        .array(
+          z.object({
+            name: z.string(),
+            claimName: z.string().optional(),
+            mountPath: z.string().default('/workspace'),
+            subPath: z.string().optional()
+          })
+        )
+        .optional(),
+      mountPath: z.string().optional(),
+      archive: z
+        .object({
+          objectKey: z.string(),
+          generation: z.string(),
+          format: z.literal('tar.zst'),
+          sizeBytes: z.number(),
+          archivedAt: z.coerce.date()
+        })
+        .optional()
+    })
+    .nullish(),
+  operation: z
+    .object({
+      type: z.string().optional(),
+      phase: z.string().optional(),
+      previousStatus: z.string().optional()
+    })
+    .loose()
+    .optional()
+});
+
+const toSandboxMigrationDoc = (doc: Record<string, unknown>): SandboxMigrationDoc =>
+  SandboxMigrationDocSchema.parse(doc);
 
 const createMigrationContext = () =>
   createSharedMigrationContext('20261117_migrate_sandbox_to_opensandbox');
@@ -900,7 +951,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     s3State.objects.set(sourceKeyUpload.objectKey, Buffer.from('raced-zst-1'));
 
     const committedSameSource = await commitMigratedSandboxArchive({
-      current: existingV3 as unknown as SandboxMigrationDoc,
+      current: toSandboxMigrationDoc(existingV3),
       archive: sourceKeyUpload
     });
     expect(committedSameSource).toBe(false);
@@ -920,7 +971,7 @@ describe('migrateSandboxToOpenSandbox', () => {
     s3State.objects.set(dupSandboxUpload.objectKey, Buffer.from('raced-zst-2'));
 
     const committedDupSandboxId = await commitMigratedSandboxArchive({
-      current: dupSandboxDoc as unknown as SandboxMigrationDoc,
+      current: toSandboxMigrationDoc(dupSandboxDoc),
       archive: dupSandboxUpload
     });
     expect(committedDupSandboxId).toBe(false);
@@ -981,19 +1032,17 @@ describe('migrateSandboxToOpenSandbox', () => {
       status: SandboxInstanceStatusEnum.deleting
     });
 
-    expect(
-      isLegacyOpenSandboxArchiveAuthoritative(blockedWithoutOp as unknown as SandboxMigrationDoc)
-    ).toBe(true);
-    expect(
-      isLegacyOpenSandboxArchiveAuthoritative(blockedWrongOp as unknown as SandboxMigrationDoc)
-    ).toBe(true);
-    expect(
-      isLegacyOpenSandboxArchiveAuthoritative(activeArchiveRow as unknown as SandboxMigrationDoc)
-    ).toBe(false);
-
-    expect(await hasMigratedV3Record(activeArchiveRow as unknown as SandboxMigrationDoc)).toBe(
+    expect(isLegacyOpenSandboxArchiveAuthoritative(toSandboxMigrationDoc(blockedWithoutOp))).toBe(
+      true
+    );
+    expect(isLegacyOpenSandboxArchiveAuthoritative(toSandboxMigrationDoc(blockedWrongOp))).toBe(
+      true
+    );
+    expect(isLegacyOpenSandboxArchiveAuthoritative(toSandboxMigrationDoc(activeArchiveRow))).toBe(
       false
     );
+
+    expect(await hasMigratedV3Record(toSandboxMigrationDoc(activeArchiveRow))).toBe(false);
     await insertV3SandboxRow({
       provider: 'opensandbox',
       sandboxId: activeArchiveRow.sandboxId,
@@ -1002,9 +1051,7 @@ describe('migrateSandboxToOpenSandbox', () => {
       userId: activeArchiveRow.userId,
       status: SandboxInstanceStatusEnum.archived
     });
-    expect(await hasMigratedV3Record(activeArchiveRow as unknown as SandboxMigrationDoc)).toBe(
-      true
-    );
+    expect(await hasMigratedV3Record(toSandboxMigrationDoc(activeArchiveRow))).toBe(true);
 
     const matchedIds = (
       await getLegacySandboxInstanceCollection()

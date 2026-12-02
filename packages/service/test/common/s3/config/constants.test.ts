@@ -69,7 +69,7 @@ describe('s3 storage constants', () => {
     'keeps invalid external endpoints readable without passing them to the storage SDK: %j',
     async (value) => {
       vi.stubEnv('STORAGE_VENDOR', 'minio');
-      getTestInstanceConfig().storage.externalEndpoint = value as never;
+      Reflect.set(getTestInstanceConfig().storage, 'externalEndpoint', value);
       const {
         getStorageExternalEndpoint,
         createDefaultStorageOptions,

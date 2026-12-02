@@ -64,12 +64,14 @@ describe('direct data image ingestion', () => {
       await storage.uploadObject({ key: params.uploadKey, body: params.buffer! });
       return params.uploadKey;
     });
-    vi.spyOn(datasetSource, 'getS3DatasetSource').mockReturnValue({
-      deleteDatasetFilesByKeys: vi.fn().mockResolvedValue(undefined),
-      createGetDatasetFileURL: vi.fn(
-        async ({ key }: { key: string }) => `https://preview.test/${key}`
-      )
-    } as unknown as ReturnType<typeof datasetSource.getS3DatasetSource>);
+    const mockDatasetSource = new datasetSource.S3DatasetSource();
+    vi.spyOn(mockDatasetSource, 'deleteDatasetFilesByKeys').mockResolvedValue(undefined);
+    vi.spyOn(mockDatasetSource, 'createGetDatasetFileURL').mockImplementation(async ({ key }) => ({
+      bucket: S3Buckets.private,
+      key,
+      url: `https://preview.test/${key}`
+    }));
+    vi.spyOn(datasetSource, 'getS3DatasetSource').mockReturnValue(mockDatasetSource);
   });
   afterEach(() => {
     global.s3BucketMap = previousBuckets;

@@ -1,3 +1,4 @@
+import type { z } from 'zod';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { NextAPI } from '@/service/middleware/entry';
 import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
@@ -19,7 +20,7 @@ import type {
   ChatCompletionMessageParam,
   ChatCompletionTool,
   CompletionUsage,
-  UnStreamResponseType
+  LLMCompletionUsage
 } from '@fastgpt/global/core/ai/llm/type';
 import { getLLMSupportParams } from '@fastgpt/global/core/ai/llm/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
@@ -69,6 +70,41 @@ type OpenAIErrorPayload = {
   code: string;
 };
 
+type UpstreamChatCompletion = z.infer<typeof InvokeUpstreamChatCompletionSchema>;
+type UpstreamChatCompletionChunk = z.infer<typeof InvokeUpstreamChatCompletionChunkSchema>;
+type UpstreamUsage = NonNullable<UpstreamChatCompletion['usage']>;
+
+const toLLMCompletionUsage = (usage: CompletionUsage | UpstreamUsage): LLMCompletionUsage => {
+  const rawDetails =
+    'prompt_tokens_details' in usage &&
+    typeof usage.prompt_tokens_details === 'object' &&
+    usage.prompt_tokens_details !== null
+      ? usage.prompt_tokens_details
+      : undefined;
+  const readNum = (obj: object, key: string): number | undefined => {
+    const val: unknown = Reflect.get(obj, key);
+    return typeof val === 'number' ? val : undefined;
+  };
+  return {
+    prompt_tokens: usage.prompt_tokens ?? 0,
+    completion_tokens: usage.completion_tokens ?? 0,
+    total_tokens: usage.total_tokens ?? (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0),
+    cache_creation_tokens: readNum(usage, 'cache_creation_tokens'),
+    prompt_cache_hit_tokens: readNum(usage, 'prompt_cache_hit_tokens'),
+    ...(rawDetails
+      ? {
+          prompt_tokens_details: {
+            cached_tokens: readNum(rawDetails, 'cached_tokens'),
+            audio_tokens: readNum(rawDetails, 'audio_tokens'),
+            cache_read_tokens: readNum(rawDetails, 'cache_read_tokens'),
+            cache_write_tokens: readNum(rawDetails, 'cache_write_tokens'),
+            cache_creation_tokens: readNum(rawDetails, 'cache_creation_tokens')
+          }
+        }
+      : {})
+  };
+};
+
 /**
  * 反向模型调用单次请求结算上下文，供后续实时账单计费（Task 6）直接消费。
  * 非流式请求在拿到响应后结算一次；流式请求在正常完成、客户端断连或流异常的 finally 阶段幂等结算一次。
@@ -78,7 +114,7 @@ export type InvokeChatCompletionUsageContext = {
   session: InvokeSessionType;
   modelData: LLMModelDataType;
   requestBody: ChatCompletionCreateParamsNonStreaming | ChatCompletionCreateParamsStreaming;
-  usage?: CompletionUsage;
+  usage?: CompletionUsage | UpstreamUsage;
   streamAccumulated?: {
     answerText: string;
     reasoningText: string;
@@ -93,15 +129,13 @@ export type InvokeChatCompletionUsageContext = {
  * 从非流式完整响应中提取生成的文本、思考内容与工具调用参数，
  * 供上游未返回 usage 时兜底统计输出 Token。
  */
-const extractAccumulatedFromCompletion = (completion: UnStreamResponseType) => {
+const extractAccumulatedFromCompletion = (completion: UpstreamChatCompletion) => {
   let answerText = '';
   let reasoningText = '';
   let toolCallArguments = '';
 
   for (const choice of completion.choices ?? []) {
-    const message = choice.message as
-      | (typeof choice.message & { reasoning_content?: unknown })
-      | undefined;
+    const message = choice.message;
     if (typeof message?.content === 'string') {
       answerText += message.content;
     }
@@ -191,7 +225,7 @@ export const settleInvokeModelUsage = async (
 
     // 2. 提取缓存读写 Token 并按最新模型定价计算积分（用户自带 Key 时按平台惯例记为 0 积分）。
     const { cacheReadTokens, cacheCreationTokens } = context.usage
-      ? normalizeLLMCacheUsage(context.usage)
+      ? normalizeLLMCacheUsage(toLLMCompletionUsage(context.usage))
       : { cacheReadTokens: 0, cacheCreationTokens: 0 };
     const { totalPoints: calculatedPoints, modelId } = formatModelChars2Points({
       model: context.modelData,
@@ -434,7 +468,7 @@ const formatInvokeCompletionRequestBody = async ({
     toolCallMode: tools?.length ? 'toolChoice' : undefined
   });
 
-  const mutableBody: Record<string, unknown> = { ...requestBody };
+  const extraOverrides: Record<string, unknown> = {};
   const supportParams = getLLMSupportParams(modelData);
   const defaultConfig = modelData.config.defaultConfig ?? {};
 
@@ -446,7 +480,7 @@ const formatInvokeCompletionRequestBody = async ({
   ) {
     const targetTempKey = modelData.config.fieldMap?.temperature ?? 'temperature';
     if (!Object.hasOwn(defaultConfig, targetTempKey)) {
-      mutableBody[targetTempKey] = Math.min(
+      extraOverrides[targetTempKey] = Math.min(
         Math.max(temperature, 0),
         modelData.config.maxTemperature
       );
@@ -457,24 +491,33 @@ const formatInvokeCompletionRequestBody = async ({
   if (stop !== undefined && supportParams.stop) {
     const targetStopKey = modelData.config.fieldMap?.stop ?? 'stop';
     if (!Object.hasOwn(defaultConfig, targetStopKey)) {
-      mutableBody[targetStopKey] = stop;
+      extraOverrides[targetStopKey] = stop;
     }
   }
 
   if (isStream) {
-    mutableBody.stream = true;
-    if (!Object.hasOwn(defaultConfig, 'stream_options')) {
-      mutableBody.stream_options = {
-        ...stream_options,
-        include_usage: true
-      };
-    }
-    return mutableBody as unknown as ChatCompletionCreateParamsStreaming;
+    const streamOptionsOverride = !Object.hasOwn(defaultConfig, 'stream_options')
+      ? {
+          stream_options: {
+            ...stream_options,
+            include_usage: true
+          }
+        }
+      : {};
+    return {
+      ...requestBody,
+      ...extraOverrides,
+      ...streamOptionsOverride,
+      stream: true
+    };
   }
 
-  mutableBody.stream = false;
-  delete mutableBody.stream_options;
-  return mutableBody as unknown as ChatCompletionCreateParamsNonStreaming;
+  const { stream_options: _unusedStreamOptions, ...nonStreamRequestBody } = requestBody;
+  return {
+    ...nonStreamRequestBody,
+    ...extraOverrides,
+    stream: false
+  };
 };
 
 /**
@@ -555,7 +598,7 @@ const extractUpstreamPayloadError = (payload: unknown): string | undefined => {
  */
 const validateNonStreamCompletionResponse = (
   payload: unknown
-): { ok: true; response: UnStreamResponseType } | { ok: false; message: string } => {
+): { ok: true; response: UpstreamChatCompletion } | { ok: false; message: string } => {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
     return { ok: false, message: 'Upstream returned invalid JSON completion payload' };
   }
@@ -571,7 +614,7 @@ const validateNonStreamCompletionResponse = (
         parsed.error.issues[0]?.message || 'Upstream completion response failed schema validation'
     };
   }
-  return { ok: true, response: parsed.data as unknown as UnStreamResponseType };
+  return { ok: true, response: parsed.data };
 };
 
 /**
@@ -579,7 +622,7 @@ const validateNonStreamCompletionResponse = (
  */
 const validateStreamChunkPayload = (
   payload: unknown
-): { ok: true; chunk: ChatCompletionChunk } | { ok: false; message: string } => {
+): { ok: true; chunk: UpstreamChatCompletionChunk } | { ok: false; message: string } => {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
     return { ok: false, message: 'Upstream stream emitted invalid chunk payload' };
   }
@@ -594,7 +637,7 @@ const validateStreamChunkPayload = (
       message: parsed.error.issues[0]?.message || 'Upstream stream chunk failed schema validation'
     };
   }
-  return { ok: true, chunk: parsed.data as unknown as ChatCompletionChunk };
+  return { ok: true, chunk: parsed.data };
 };
 
 /**
@@ -602,8 +645,8 @@ const validateStreamChunkPayload = (
  * 独立用量尾帧由统一的流输出逻辑按 `stream_options.include_usage` 决定是否在 `[DONE]` 前追加。
  */
 const buildFallbackContentChunkFromCompletion = (
-  completion: UnStreamResponseType
-): ChatCompletionChunk => ({
+  completion: UpstreamChatCompletion
+): Record<string, unknown> => ({
   id: completion.id,
   object: 'chat.completion.chunk',
   created: completion.created,
@@ -614,16 +657,21 @@ const buildFallbackContentChunkFromCompletion = (
     delta: {
       role: 'assistant',
       content: choice.message?.content ?? null,
-      ...(choice.message &&
-      'reasoning_content' in choice.message &&
-      typeof choice.message.reasoning_content === 'string'
+      ...(typeof choice.message?.reasoning_content === 'string'
         ? { reasoning_content: choice.message.reasoning_content }
         : {}),
       ...(choice.message?.refusal ? { refusal: choice.message.refusal } : {}),
       ...(choice.message?.tool_calls?.length
         ? {
             tool_calls: choice.message.tool_calls
-              .filter((toolCall) => toolCall.type === 'function')
+              .filter(
+                (
+                  toolCall
+                ): toolCall is typeof toolCall & {
+                  type: 'function';
+                  function: NonNullable<(typeof toolCall)['function']>;
+                } => toolCall.type === 'function' && Boolean(toolCall.function)
+              )
               .map((toolCall, toolIdx) => ({
                 index: toolIdx,
                 id: toolCall.id,
@@ -655,8 +703,8 @@ const buildUsageOnlyChunk = ({
   created?: number;
   model?: string;
   system_fingerprint?: string | null;
-  usage: CompletionUsage;
-}): ChatCompletionChunk => ({
+  usage: CompletionUsage | UpstreamUsage;
+}): Record<string, unknown> => ({
   id: id ?? '',
   object: 'chat.completion.chunk',
   created: created ?? Math.floor(Date.now() / 1000),
@@ -901,7 +949,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       }
 
       await settleOnce({
-        usage: validatedResponse.response.usage,
+        usage: validatedResponse.response.usage ?? undefined,
         streamAccumulated: extractAccumulatedFromCompletion(validatedResponse.response),
         usedUserOpenAIKey: completionResult.requestMeta.usedUserOpenAIKey,
         aborted: abortController.signal.aborted
@@ -935,7 +983,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    let latestUsage: CompletionUsage | undefined;
+    let latestUsage: CompletionUsage | UpstreamUsage | undefined;
     let hasValidStreamPayload = false;
     let emittedUsageOnlyChunk = false;
     let lastChunkMeta: {
@@ -950,7 +998,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       toolCallArguments: ''
     };
 
-    const writeSseChunk = (chunk: ChatCompletionChunk) => {
+    const writeSseChunk = (chunk: Record<string, unknown> | ChatCompletionChunk) => {
       if (!isResponseClosed()) {
         res.write(`data: ${JSON.stringify(chunk)}\n\n`);
       }
@@ -978,7 +1026,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     try {
       if (validatedFallbackResponse?.ok) {
         hasValidStreamPayload = true;
-        latestUsage = validatedFallbackResponse.response.usage;
+        latestUsage = validatedFallbackResponse.response.usage ?? undefined;
         lastChunkMeta = {
           id: validatedFallbackResponse.response.id,
           created: validatedFallbackResponse.response.created,

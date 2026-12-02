@@ -166,8 +166,9 @@ describe('getMaxIndexSize', () => {
   });
 
   it('should return 512 when model object has no maxToken', () => {
-    const model = createMockEmbeddingModel({ maxToken: undefined as unknown as number });
-    expect(getMaxIndexSize(model)).toBe(512);
+    const base = createMockEmbeddingModel();
+    const model = { ...base, config: { ...base.config, maxToken: undefined } };
+    expect(Reflect.apply(getMaxIndexSize, undefined, [model])).toBe(512);
   });
 });
 
@@ -182,8 +183,9 @@ describe('getAutoIndexSize', () => {
   });
 
   it('should return 512 when model object has no defaultToken', () => {
-    const model = createMockEmbeddingModel({ defaultToken: undefined as unknown as number });
-    expect(getAutoIndexSize(model)).toBe(512);
+    const base = createMockEmbeddingModel();
+    const model = { ...base, config: { ...base.config, defaultToken: undefined } };
+    expect(Reflect.apply(getAutoIndexSize, undefined, [model])).toBe(512);
   });
 });
 

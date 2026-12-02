@@ -20,6 +20,7 @@ import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { MongoUsageItem } from '@fastgpt/service/support/wallet/usage/usageItemSchema';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
 import * as modelCatalog from '@fastgpt/service/core/ai/model/catalog/service';
 import * as datasetPermissionState from '@fastgpt/service/support/permission/collection/datasetSwitch';
 import {
@@ -509,23 +510,30 @@ describe.sequential('createCollections / createCollectionPermission', () => {
     const datasetId = String(dataset._id);
     await enableDatasetCollectionPermissions({ teamId, datasetId });
     const modelHandle = vi.spyOn(modelCatalog, 'getTeamModelHandle').mockResolvedValue({
-      getModelData: (
-        _ref: unknown,
-        options?: { type?: string; vision?: boolean; optional?: boolean }
-      ) => {
-        if (options?.vision) return undefined;
-        if (options?.type === 'embedding') {
-          return {
-            modelId: 'embedding',
-            config: { defaultToken: 100, maxToken: 100, weight: 0 }
-          };
-        }
-        return {
-          modelId: 'agent',
-          config: { maxContext: 8000, maxResponse: 1000 }
-        };
-      }
-    } as unknown as Awaited<ReturnType<typeof modelCatalog.getTeamModelHandle>>);
+      ...createModelHandle({
+        models: [],
+        configuredDefaultModelIds: {},
+        revision: 0,
+        version: 'test'
+      }),
+      getModelData: vi
+        .fn()
+        .mockImplementation(
+          (_ref: unknown, options?: { type?: string; vision?: boolean; optional?: boolean }) => {
+            if (options?.vision) return undefined;
+            if (options?.type === 'embedding') {
+              return {
+                modelId: 'embedding',
+                config: { defaultToken: 100, maxToken: 100, weight: 0 }
+              };
+            }
+            return {
+              modelId: 'agent',
+              config: { maxContext: 8000, maxResponse: 1000 }
+            };
+          }
+        )
+    });
     const error = new Error('queue unavailable');
     const queueWrite = vi.spyOn(MongoUsageItem, 'insertMany').mockRejectedValueOnce(error);
     const { mongoSessionRun: runRealTransaction } = await vi.importActual<

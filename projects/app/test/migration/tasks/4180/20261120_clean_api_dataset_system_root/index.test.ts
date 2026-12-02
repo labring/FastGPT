@@ -18,20 +18,26 @@ import { cleanSingleDatasetSystemRoot } from '@/migration/tasks/4180/20261120_cl
 import { getFakeUsers } from '@test/datas/users';
 
 const createMigrationContext = () => {
-  const reportProgress = vi.fn(async (input) => {
+  const reportProgress = vi.fn<SystemMigrationContext['reportProgress']>(async (input) => {
     SystemMigrationProgressInputSchema.parse(input);
   });
-  const fail = vi.fn(async (err) => {
+  const fail = vi.fn<SystemMigrationContext['fail']>(async (err) => {
     throw new Error(err.message);
   });
   const controller = new AbortController();
-  const context = {
+  const context: SystemMigrationContext = {
+    migrationId: '20261120_clean_api_dataset_system_root',
+    runId: 'test-run',
     signal: controller.signal,
+    getCheckpoint: async () => undefined,
+    getFailedRecords: async () => [],
+    reportFailedRecords: async () => {},
+    saveCheckpoint: async () => {},
     reportProgress,
     assertActive: vi.fn(async () => {}),
     fail,
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
-  } as unknown as SystemMigrationContext;
+  };
   return { context, reportProgress, fail };
 };
 

@@ -13,6 +13,14 @@ import {
 } from '../src/core/errors';
 import { FastGPT } from '../src/index';
 
+const parseJsonRecord = (raw: string): Record<string, unknown> => {
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error('Expected JSON object');
+  }
+  return parsed as Record<string, unknown>;
+};
+
 const createJsonResponse = ({
   body,
   status = 200,
@@ -48,9 +56,9 @@ describe('FastGPT Core Client, Auth, Identity & Error Semantics', () => {
   });
 
   it('exposes only OpenAPI-declared domains, omits rawRequest, and aligns SDK_VERSION with package.json', async () => {
-    const pkg = JSON.parse(
+    const pkg = parseJsonRecord(
       fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')
-    ) as { version: string };
+    );
     expect(SDK_VERSION).toBe(pkg.version);
 
     let clientHeader: string | null = null;
@@ -135,7 +143,7 @@ describe('FastGPT Core Client, Auth, Identity & Error Semantics', () => {
       } = { url: String(input) };
 
       if (typeof init?.body === 'string') {
-        entry.jsonBody = JSON.parse(init.body) as Record<string, unknown>;
+        entry.jsonBody = parseJsonRecord(init.body);
       }
       captured.push(entry);
 

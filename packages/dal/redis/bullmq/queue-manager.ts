@@ -5,6 +5,17 @@ import { closeWithTimeout, forceDisconnect } from './close';
 import type { BullMQDisconnectable } from './types';
 import { BullMQLifecycleListeners } from './listeners';
 
+const isBullMQDisconnectable = (value: unknown): value is BullMQDisconnectable =>
+  typeof value === 'object' &&
+  value !== null &&
+  'disconnect' in value &&
+  typeof value.disconnect === 'function';
+
+const getDisconnectableConnection = (target: object): BullMQDisconnectable | undefined => {
+  const conn: unknown = Reflect.get(target, 'connection');
+  return isBullMQDisconnectable(conn) ? conn : undefined;
+};
+
 /** 管理 Queue 的创建、复用、错误 listener 和有序关闭。 */
 export class BullMQQueueManager {
   private readonly queues = new Map<string, Queue>();
@@ -68,8 +79,7 @@ export class BullMQQueueManager {
       timeoutMs: this.options.closeTimeoutMs
     }).catch((error) => {
       this.options.logger.warn('BullMQ queue close failed', { name, error });
-      const queueConnection = (queue as unknown as { connection?: BullMQDisconnectable })
-        .connection;
+      const queueConnection = getDisconnectableConnection(queue);
       forceDisconnect({
         name,
         resource: 'queue connection',

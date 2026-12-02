@@ -12,6 +12,20 @@ import type {
   WorkerListenerSnapshot
 } from './types';
 
+const isBullMQDisconnectable = (value: unknown): value is BullMQDisconnectable =>
+  typeof value === 'object' &&
+  value !== null &&
+  'disconnect' in value &&
+  typeof value.disconnect === 'function';
+
+const getDisconnectableConnection = (
+  target: object,
+  key: 'connection' | 'blockingConnection'
+): BullMQDisconnectable | undefined => {
+  const conn: unknown = Reflect.get(target, key);
+  return isBullMQDisconnectable(conn) ? conn : undefined;
+};
+
 /** 管理 Worker 的创建、异常恢复、业务 listener 迁移和有序关闭。 */
 export class BullMQWorkerManager {
   private readonly workers = new Map<string, Worker>();
@@ -217,8 +231,7 @@ export class BullMQWorkerManager {
       timeoutMs: this.options.closeTimeoutMs
     }).catch((error) => {
       this.options.logger.warn('BullMQ worker close failed', { name, error });
-      const workerConnection = (worker as unknown as { connection?: BullMQDisconnectable })
-        .connection;
+      const workerConnection = getDisconnectableConnection(worker, 'connection');
       forceDisconnect({
         name,
         resource: 'worker connection',
@@ -228,9 +241,7 @@ export class BullMQWorkerManager {
         logger: this.options.logger
       });
 
-      const blockingConnection = (
-        worker as unknown as { blockingConnection?: BullMQDisconnectable }
-      ).blockingConnection;
+      const blockingConnection = getDisconnectableConnection(worker, 'blockingConnection');
       if (blockingConnection) {
         forceDisconnect({
           name,

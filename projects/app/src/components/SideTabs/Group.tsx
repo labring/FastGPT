@@ -69,7 +69,12 @@ const SideTabsGroup = <ValueType = string,>({
 
     try {
       const stored = window.localStorage.getItem(storageKey);
-      const values = stored ? (JSON.parse(stored) as ValueType[]) : [];
+      const parsed: unknown = stored ? JSON.parse(stored) : [];
+      const values: ValueType[] = Array.isArray(parsed)
+        ? parsed.filter(
+            (item): item is ValueType => typeof item === 'string' || typeof item === 'number'
+          )
+        : [];
       return Array.from(new Set([...values, ...defaultExpand]));
     } catch {
       return defaultExpand;

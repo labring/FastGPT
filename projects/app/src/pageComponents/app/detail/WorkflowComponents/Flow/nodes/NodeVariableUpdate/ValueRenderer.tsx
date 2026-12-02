@@ -17,6 +17,12 @@ import ArrayValue from './renderers/ArrayValue';
 const isArrayValueType = (valueType?: WorkflowIOValueTypeEnum) =>
   typeof valueType === 'string' && valueType.startsWith('array');
 
+/**
+ * variableUpdate 在 input 模式下复用 `['', value]` 二元组承载 boolean/number 等原始值，
+ * 而上游 `TUpdateListItem['value']` 声明为 `ReferenceValueType`。
+ */
+const toManualUpdateValue = (val: unknown): ReferenceValueType => ['', val] as ReferenceValueType;
+
 export type ValueRendererProps = {
   nodeId: string;
   valueType?: WorkflowIOValueTypeEnum;
@@ -89,7 +95,7 @@ const ValueRenderer: React.FC<ValueRendererProps> = (props) => {
         onChange={(patch) => {
           const next: Partial<TUpdateListItem> = {};
           if ('operator' in patch) next.numberOperator = patch.operator;
-          if ('value' in patch) next.value = ['', patch.value] as ReferenceValueType;
+          if ('value' in patch) next.value = toManualUpdateValue(patch.value);
           onChange(next);
         }}
       />
@@ -100,9 +106,7 @@ const ValueRenderer: React.FC<ValueRendererProps> = (props) => {
     return (
       <BooleanSelect
         mode={booleanMode}
-        onChange={(m) =>
-          onChange({ booleanMode: m, value: ['', m !== 'false'] as unknown as ReferenceValueType })
-        }
+        onChange={(m) => onChange({ booleanMode: m, value: toManualUpdateValue(m !== 'false') })}
       />
     );
   }

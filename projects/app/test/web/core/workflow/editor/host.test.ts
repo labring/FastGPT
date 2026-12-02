@@ -1,10 +1,13 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
+import type { TFunction } from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReactFlowProvider } from '@xyflow/react';
-import { AppContext } from '@/pageComponents/app/detail/context';
-import type { AppSaveHandler } from '@/pageComponents/app/detail/context';
+import { AppContext, type AppSaveHandler, type TabEnum } from '@/pageComponents/app/detail/context';
+import { defaultApp } from '@/web/core/app/constants';
+import type { AppChatConfigType, AppDetailType } from '@fastgpt/global/core/app/type';
+import { AppPermission } from '@fastgpt/global/support/permission/app/controller';
 import { materializeWorkflow, serializeRuntime } from '@/web/core/workflow/editor/codec';
 import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import {
@@ -94,13 +97,18 @@ vi.mock('@/web/core/workflow/editor/react/workflowEditorProvider', () => ({
   WorkflowEditorProvider: ({ children }: { children: React.ReactNode }) => children
 }));
 
-const t = ((key: string) => key) as never;
+const t = ((key: string) => key) as TFunction;
 
-type TestAppDetail = {
-  _id: string;
-  permission: { hasWritePer: boolean };
-  chatConfig: Record<string, unknown>;
-};
+const createCloudVersion = (
+  overrides: Pick<AppVersionSchemaType, 'nodes' | 'edges' | 'chatConfig' | 'versionName'>
+): AppVersionSchemaType => ({
+  _id: '507f1f77bcf86cd799439011',
+  tmbId: '507f1f77bcf86cd799439012',
+  appId: '507f1f77bcf86cd799439013',
+  time: new Date('2026-01-01T00:00:00.000Z'),
+  ...overrides
+});
+
 type TestHost = {
   runtime: WorkflowRuntimePort | null;
   initialLoadFailed: boolean;
@@ -186,27 +194,39 @@ describe('workflow renderer overlays', () => {
 
 describe('workflow save request coordination', () => {
   it('accepts only the newest response and rejects app/session/runtime changes', () => {
-    const runtime = {
-      isDisposed: vi.fn(() => false)
-    } as unknown as WorkflowRuntimePort;
+    const runtime = hydrateWorkflowEditor(emptyDocument());
+    const isDisposedSpy = vi.spyOn(runtime, 'isDisposed').mockReturnValue(false);
     const coordinator = createWorkflowSaveCoordinator();
     const scope = {
       runtime,
       sessionId: 'session-a',
       appId: 'app-a'
     };
+    const initialData = emptyDocument();
     const requestA = coordinator.begin({
       ...scope,
       contentRevision: 1,
-      data: {} as never
+      data: initialData
     });
     const requestB = coordinator.begin({
       ...scope,
       contentRevision: 2,
-      data: { nodes: [{ nodeId: 'latest' }] } as never
+      data: {
+        nodes: [
+          {
+            nodeId: 'latest',
+            name: 'Latest',
+            flowNodeType: FlowNodeTypeEnum.answerNode,
+            inputs: [],
+            outputs: []
+          }
+        ],
+        edges: [],
+        chatConfig: {}
+      }
     });
 
-    expect(requestA.data).toEqual({});
+    expect(requestA.data).toEqual(initialData);
     expect(coordinator.isCurrent(requestA, scope)).toBe(false);
     expect(coordinator.isCurrent(requestB, scope)).toBe(true);
     expect(coordinator.isCurrent(requestB, { ...scope, appId: 'app-b' })).toBe(false);
@@ -215,8 +235,9 @@ describe('workflow save request coordination', () => {
     coordinator.invalidate();
     expect(coordinator.isCurrent(requestB, scope)).toBe(false);
 
-    runtime.isDisposed.mockReturnValue(true);
+    isDisposedSpy.mockReturnValue(true);
     expect(coordinator.isCurrent(requestB, scope)).toBe(false);
+    runtime.dispose();
   });
 });
 
@@ -233,18 +254,23 @@ const renderHost = async ({
   additionalChildren,
   onSaveApp
 }: {
-  chatConfig?: unknown;
+  chatConfig?: AppChatConfigType;
   initialRuntime?: WorkflowRuntimePort;
   additionalChildren?: React.ReactNode;
   onSaveApp?: AppSaveHandler;
 } = {}) => {
   const container = document.createElement('div');
   const root = createRoot(container);
-  const appDetail = {
-    current: { _id: 'app-a', permission: { hasWritePer: true }, chatConfig } as TestAppDetail
+  const appDetail: { current: AppDetailType } = {
+    current: {
+      ...defaultApp,
+      _id: 'app-a',
+      permission: new AppPermission({ isOwner: true }),
+      chatConfig
+    }
   };
-  const setAppDetail = vi.fn((updater: (detail: TestAppDetail) => TestAppDetail) => {
-    appDetail.current = updater(appDetail.current);
+  const setAppDetail = vi.fn<React.Dispatch<React.SetStateAction<AppDetailType>>>((updater) => {
+    appDetail.current = typeof updater === 'function' ? updater(appDetail.current) : updater;
   });
   let host: TestHost | undefined;
   const onObserve = (nextHost: TestHost) => {
@@ -263,11 +289,26 @@ const renderHost = async ({
     return null;
   };
 
-  const render = (runtime?: WorkflowRuntimePort) =>
-    root.render(
+  const render = (runtime?: WorkflowRuntimePort) => {
+    const contextValue: React.ComponentProps<typeof AppContext.Provider>['value'] = {
+      appId: 'app-a',
+      currentTab: 'appEdit' as TabEnum,
+      route2Tab: () => undefined,
+      appDetail: appDetail.current,
+      setAppDetail,
+      loadingApp: false,
+      updateAppDetail: async () => undefined,
+      onOpenInfoEdit: () => undefined,
+      onDelApp: () => undefined,
+      onSaveApp: onSaveApp ?? (async () => false),
+      appLatestVersion: undefined,
+      reloadAppLatestVersion: () => undefined,
+      reloadApp: () => undefined
+    };
+    return root.render(
       React.createElement(
         AppContext.Provider,
-        { value: { appDetail: appDetail.current, setAppDetail, onSaveApp } as never },
+        { value: contextValue },
         React.createElement(
           ReactFlowProvider,
           null,
@@ -277,7 +318,7 @@ const renderHost = async ({
               runtime,
               appId: 'app-a',
               appDetailChatConfig: chatConfig,
-              onChatConfigChange: (nextChatConfig: Record<string, unknown>) => {
+              onChatConfigChange: (nextChatConfig: AppChatConfigType) => {
                 appDetail.current.chatConfig = nextChatConfig;
               }
             },
@@ -291,6 +332,7 @@ const renderHost = async ({
         )
       )
     );
+  };
 
   await act(async () => render(initialRuntime));
 
@@ -892,12 +934,12 @@ describe('WorkflowSessionProvider version history', () => {
     });
     const localCount = readHost().versions.length;
 
-    const cloudVersion = {
+    const cloudVersion = createCloudVersion({
       nodes: [createReasoningChatNode()],
       edges: [],
       chatConfig: { welcomeText: 'cloud hello' },
       versionName: 'v1'
-    } as unknown as AppVersionSchemaType;
+    });
 
     act(() => {
       expect(readHost().switchCloudVersion(cloudVersion)).toBe(true);
@@ -955,12 +997,12 @@ describe('WorkflowSessionProvider version history', () => {
     act(() => readHost().initRuntime(initial));
     const localVersion = readHost().versions[0]!;
 
-    const cloudVersion = {
+    const cloudVersion = createCloudVersion({
       nodes: [],
       edges: [],
       chatConfig: { welcomeText: 'cloud hello' },
       versionName: 'v1'
-    } as unknown as AppVersionSchemaType;
+    });
 
     act(() => {
       expect(readHost().switchCloudVersion(cloudVersion)).toBe(true);
@@ -1005,12 +1047,12 @@ describe('WorkflowSessionProvider version history', () => {
       readHost().undo();
     });
     const abandonedVersion = readHost().versions[0]!;
-    const cloudVersion = {
+    const cloudVersion = createCloudVersion({
       nodes: [],
       edges: [],
       chatConfig: { welcomeText: 'Cloud copy' },
       versionName: 'v1'
-    } as unknown as AppVersionSchemaType;
+    });
 
     act(() => {
       expect(readHost().switchCloudVersion(cloudVersion)).toBe(true);
@@ -1249,7 +1291,7 @@ describe('WorkflowSessionProvider version history', () => {
     expect(markResult).toBe(false);
 
     act(() => {
-      expect(() => readHost().initRuntime(null as never)).toThrow();
+      expect(() => Reflect.apply(readHost().initRuntime, undefined, [null])).toThrow();
     });
     expect(readHost().runtime).toBeNull();
     expect(readHost().versions).toEqual([]);
