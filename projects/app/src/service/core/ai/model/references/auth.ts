@@ -74,17 +74,17 @@ export const prepareTeamModelReplacement = async (
       throw TeamErrEnum.unAuthTeam;
     }
 
+    const authorizedIds = await getAuthorizedModelIds({
+      actor: { teamId, tmbId, isRoot, teamPermission: member.permission },
+      handle,
+      // 绕过成员目录缓存，以本次替换的目录快照计算权限。
+      includeInactive: true
+    });
+    // ACL 查询结束后再复验目录。删除已停用系统模型时，可能只有修订号变化。
     const currentHandle = await getTeamModelHandle({ teamId });
-    // 系统目录内容版本只包含启用模型，删除已停用模型也会改变源模型资格。
     if (currentHandle.revision !== handle.revision || currentHandle.version !== handle.version) {
       throw new Error('Model catalog changed during replacement');
     }
-    const authorizedIds = await getAuthorizedModelIds({
-      actor: { teamId, tmbId, isRoot, teamPermission: member.permission },
-      handle: currentHandle,
-      // 绕过成员目录缓存，getModelData 再检查目标的实时启用态。
-      includeInactive: true
-    });
     return targetRequests.map(({ targetModelId, type }) => {
       const target = currentHandle.getModelData(
         { modelId: normalizeEntityId(targetModelId) },

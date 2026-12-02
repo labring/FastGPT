@@ -372,6 +372,7 @@
   "replace_incomplete": "이번 모델 교체를 완료하지 못했습니다.",
   "replace_conditions_changed": "교체 조건이 변경되었습니다. 최신 영향 범위를 확인한 후 다시 제출하세요.",
   "replace_target_upcoming": "지원 종료 예정이 아닌 대상 모델을 선택하세요.",
+  "replace_target_requires_vision": "지식 베이스의 이미지 이해에 사용할 수 있는 비전 지원 언어 모델을 선택하세요.",
   "model.custom_sort": "사용자 지정 정렬",
   "model.cancel_sort": "취소",
   "model.save_sort": "정렬 저장",

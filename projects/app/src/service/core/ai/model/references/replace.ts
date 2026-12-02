@@ -78,7 +78,7 @@ const logger = getLogger(LogCategories.MODULE.AI.CONFIG);
 const maxConflictRetries = 3;
 const writeBatchSize = 50;
 const writeConcurrency = 10;
-const visionErrorMessage = 'Replacement LLM must support vision for dataset image models';
+const visionErrorMessage = i18nT('config_model:replace_target_requires_vision');
 
 /** 按同一模型目录流式替换团队引用，并为已确认的变更写入批次审计。 */
 export const replaceTeamModelReferences = async (

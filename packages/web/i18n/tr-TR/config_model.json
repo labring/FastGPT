@@ -372,6 +372,7 @@
   "replace_incomplete": "Bu model değiştirme işlemi tamamlanamadı.",
   "replace_conditions_changed": "Değiştirme koşulları değişti. Yeniden göndermeden önce güncel etkiyi inceleyin.",
   "replace_target_upcoming": "Kullanımdan kaldırılması planlanmayan bir hedef model seçin.",
+  "replace_target_requires_vision": "Bilgi tabanında görsel anlama için görsel destekli bir dil modeli seçin.",
   "model.custom_sort": "Özel sıralama",
   "model.cancel_sort": "İptal",
   "model.save_sort": "Sıralamayı kaydet",

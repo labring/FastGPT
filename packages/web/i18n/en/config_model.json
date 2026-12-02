@@ -372,6 +372,7 @@
   "replace_incomplete": "This model replacement could not be completed.",
   "replace_conditions_changed": "Replacement conditions changed. Review the refreshed impact before submitting again.",
   "replace_target_upcoming": "Choose a target model that is not scheduled for deprecation.",
+  "replace_target_requires_vision": "Choose a language model with vision support for knowledge-base image understanding.",
   "model.custom_sort": "Custom sort",
   "model.cancel_sort": "Cancel",
   "model.save_sort": "Save order",

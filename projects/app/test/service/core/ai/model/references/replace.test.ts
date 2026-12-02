@@ -33,6 +33,7 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import * as datasetEntity from '@fastgpt/service/core/dataset/entity';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import * as modelAuth from '@fastgpt/service/support/permission/model/auth';
 import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
@@ -556,7 +557,7 @@ describe('replace team model references', () => {
         mode: 'specific',
         replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: textLlm.modelId }]
       })
-    ).rejects.toThrow('must support vision');
+    ).rejects.toThrow(i18nT('config_model:replace_target_requires_vision'));
     expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
     expect(
       (await MongoDataset.collection.findOne({ _id: dataset.insertedId }))?.agentModelId
@@ -597,6 +598,39 @@ describe('replace team model references', () => {
     ).resolves.toMatchObject({
       agentModel: disabledLlm.model,
       vlmModelId: activeLlm.modelId
+    });
+  });
+
+  it('returns the same vision validation key if an image reference appears after preflight', async () => {
+    const { disabledLlm, textLlm } = createModels();
+    const dataset = await MongoDataset.create({
+      ...actor,
+      name: '并发修改图片理解模型',
+      agentModelId: disabledLlm.modelId
+    });
+    const iterateRows = datasetEntity.iterateDatasetModelReplacementRows;
+    vi.spyOn(datasetEntity, 'iterateDatasetModelReplacementRows').mockImplementationOnce(
+      async function* (teamId) {
+        await MongoDataset.updateOne(
+          { _id: dataset._id },
+          { $set: { vlmModelId: disabledLlm.modelId } }
+        );
+        yield* iterateRows(teamId);
+      }
+    );
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: textLlm.modelId }]
+      })
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_target_requires_vision')
+    });
+    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+      agentModelId: disabledLlm.modelId,
+      vlmModelId: disabledLlm.modelId
     });
   });
 
@@ -777,49 +811,63 @@ describe('replace team model references', () => {
     }
   );
 
-  it('stops publication when the target is disabled after the app snapshot is prepared', async () => {
-    const { disabledLlm, activeLlm } = createModels();
-    const teamTarget = {
-      ...activeLlm,
-      ...modelFields('team-app-target'),
-      scope: ModelScopeEnum.team,
-      teamId: actor.teamId,
-      tmbId: actor.tmbId
-    };
-    await MongoAIModel.create({ ...teamTarget, _id: teamTarget.modelId });
-    const { appId, published } = await createPublishedApp({
-      nodes: [chatNode('original', disabledLlm.modelId)],
-      modelIds: [disabledLlm.modelId]
-    });
-    const extractResources = appResourceService.extractAppResourcesWithToolModels;
-    vi.spyOn(appResourceService, 'extractAppResourcesWithToolModels').mockImplementationOnce(
-      async (input) => {
-        const resources = await extractResources(input);
-        await modelService.updateModelStatus({
+  it.each(['after preparing the app', 'during the final ACL read'] as const)(
+    'stops publication when the target is disabled %s',
+    async (stage) => {
+      const { disabledLlm, activeLlm } = createModels();
+      const teamTarget = {
+        ...activeLlm,
+        ...modelFields('team-app-target'),
+        scope: ModelScopeEnum.team,
+        teamId: actor.teamId,
+        tmbId: actor.tmbId
+      };
+      await MongoAIModel.create({ ...teamTarget, _id: teamTarget.modelId });
+      const { appId, published } = await createPublishedApp({
+        nodes: [chatNode('original', disabledLlm.modelId)],
+        modelIds: [disabledLlm.modelId]
+      });
+      const disableTarget = () =>
+        modelService.updateModelStatus({
           teamId: actor.teamId,
           allTeamMembers: true,
           modelIds: [teamTarget.modelId],
           isActive: false
         });
-        return resources;
-      }
-    );
+      const extractResources = appResourceService.extractAppResourcesWithToolModels;
+      const getAuthorizedIds = modelAuth.getAuthorizedModelIds;
+      vi.spyOn(appResourceService, 'extractAppResourcesWithToolModels').mockImplementationOnce(
+        async (input) => {
+          const resources = await extractResources(input);
+          if (stage === 'after preparing the app') {
+            await disableTarget();
+          } else {
+            vi.spyOn(modelAuth, 'getAuthorizedModelIds').mockImplementationOnce(async (options) => {
+              const ids = await getAuthorizedIds(options);
+              await disableTarget();
+              return ids;
+            });
+          }
+          return resources;
+        }
+      );
 
-    await expect(
-      replaceTeamModelReferences(actor, {
-        mode: 'specific',
-        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: teamTarget.modelId }]
-      })
-    ).resolves.toEqual({
-      completed: false,
-      error: i18nT('config_model:replace_conditions_changed')
-    });
-    await expect(MongoAIModel.findById(teamTarget.modelId).lean()).resolves.toMatchObject({
-      isActive: false
-    });
-    expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
-    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
-  });
+      await expect(
+        replaceTeamModelReferences(actor, {
+          mode: 'specific',
+          replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: teamTarget.modelId }]
+        })
+      ).resolves.toEqual({
+        completed: false,
+        error: i18nT('config_model:replace_conditions_changed')
+      });
+      await expect(MongoAIModel.findById(teamTarget.modelId).lean()).resolves.toMatchObject({
+        isActive: false
+      });
+      expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+      await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
+    }
+  );
 
   it('keeps committed dataset writes and stops before publishing when the owner loses access', async () => {
     const { teamId, tmbId, isRoot } = await getUser('replacement-revoked-owner');

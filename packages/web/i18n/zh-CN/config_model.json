@@ -372,6 +372,7 @@
   "replace_incomplete": "本次模型替换未完成。",
   "replace_conditions_changed": "替换条件已变化，请查看最新影响后重新提交。",
   "replace_target_upcoming": "请选择未标记为即将下架的目标模型。",
+  "replace_target_requires_vision": "请选择支持视觉的语言模型，替换知识库的图片理解模型。",
   "model.custom_sort": "自定义排序",
   "model.cancel_sort": "取消",
   "model.save_sort": "保存排序",
