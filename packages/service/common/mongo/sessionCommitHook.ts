@@ -6,10 +6,34 @@ import type { ClientSession } from './index';
 
 type AfterCommitCallback = () => Promise<void> | void;
 
+type MongoSessionCommitHookRegistries = {
+  managedMongoSessions: WeakSet<ClientSession>;
+  pendingMongoAfterCommit: WeakMap<ClientSession, AfterCommitCallback[]>;
+  bridgedMongoSessions: WeakMap<ClientSession, DbSession>;
+};
+
+const MONGO_SESSION_COMMIT_HOOKS_SYMBOL = Symbol.for('@fastgpt/service/mongo-session-commit-hooks');
+
+const getMongoSessionCommitHookRegistries = (): MongoSessionCommitHookRegistries => {
+  const existing = Reflect.get(globalThis, MONGO_SESSION_COMMIT_HOOKS_SYMBOL) as
+    | MongoSessionCommitHookRegistries
+    | undefined;
+  if (existing !== undefined) {
+    return existing;
+  }
+  const registries: MongoSessionCommitHookRegistries = {
+    managedMongoSessions: new WeakSet<ClientSession>(),
+    pendingMongoAfterCommit: new WeakMap<ClientSession, AfterCommitCallback[]>(),
+    bridgedMongoSessions: new WeakMap<ClientSession, DbSession>()
+  };
+  Reflect.set(globalThis, MONGO_SESSION_COMMIT_HOOKS_SYMBOL, registries);
+  return registries;
+};
+
 const getMongoLogger = () => getLogger(LogCategories?.INFRA?.MONGO ?? LogCategories?.SYSTEM);
-const managedMongoSessions = new WeakSet<ClientSession>();
-const pendingMongoAfterCommit = new WeakMap<ClientSession, AfterCommitCallback[]>();
-const bridgedMongoSessions = new WeakMap<ClientSession, DbSession>();
+// 挂载至 globalThis Symbol，避免 Next.js 多服务端 chunk 重复加载时丢失托管会话与 afterCommit 映射
+const { managedMongoSessions, pendingMongoAfterCommit, bridgedMongoSessions } =
+  getMongoSessionCommitHookRegistries();
 
 const runSafeCallback = async (callback: AfterCommitCallback): Promise<void> => {
   try {
