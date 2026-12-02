@@ -195,12 +195,19 @@ export const createMongoRuntimeDeps = ({
 
     const existing = client.models[modelKey];
     if (existing !== undefined) {
-      if (existing.schema === def.schema && existing.collection.name === def.name) {
-        return existing as unknown as TModel;
+      if (existing.collection.name !== def.name) {
+        throw new DbConfigurationError(
+          `Mongo model key "${modelKey}" is already registered for a different collection ("${existing.collection.name}" vs "${def.name}")`
+        );
       }
-      throw new DbConfigurationError(
-        `Mongo model key "${modelKey}" is already registered with a different schema or collection ("${existing.collection.name}" vs "${def.name}")`
-      );
+      // 过渡期拦截 DAL 漏配 modelName 撞上存量非 DAL getMongoModel；
+      // 同物理集合且同为 DAL 托管的既有 Model（Next.js 多服务端 chunk / HMR）直接幂等复用，不自写 Schema 反射。
+      if (Reflect.get(existing, DAL_MANAGED_MONGO_MODEL_SYMBOL) !== true) {
+        throw new DbConfigurationError(
+          `Mongo model key "${modelKey}" is already registered by a non-DAL model on collection "${existing.collection.name}"`
+        );
+      }
+      return existing as unknown as TModel;
     }
 
     installDalMongoObservabilityMiddleware(def.schema, {

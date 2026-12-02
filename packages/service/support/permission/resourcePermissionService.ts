@@ -529,23 +529,23 @@ export const moveResourcePermissions = async ({
   oldParentCollaborators?: CollaboratorItemType[];
   session: ClientSession;
 }) => {
-  const [oldParentCollaborators, oldResourceCollaborators] = await Promise.all([
+  // 同一事务 session 内必须串行读取
+  const oldParentCollaborators =
     oldParentCollaboratorsOverride ??
-      (resource.parentId
-        ? resourcePermissionRepo.findByResource({
-            teamId: resource.teamId,
-            resourceType,
-            resourceId: String(resource.parentId),
-            session
-          })
-        : []),
-    resourcePermissionRepo.findByResource({
-      teamId: resource.teamId,
-      resourceType,
-      resourceId: String(resource._id),
-      session
-    })
-  ]);
+    (resource.parentId
+      ? await resourcePermissionRepo.findByResource({
+          teamId: resource.teamId,
+          resourceType,
+          resourceId: String(resource.parentId),
+          session
+        })
+      : []);
+  const oldResourceCollaborators = await resourcePermissionRepo.findByResource({
+    teamId: resource.teamId,
+    resourceType,
+    resourceId: String(resource._id),
+    session
+  });
   const newResourceCollaborators = calculateInheritedResourceCollaborators({
     oldParentCollaborators,
     newParentCollaborators,

@@ -305,6 +305,14 @@ describe('root cross-team member helpers', () => {
     const rootTmbInfo = await getTmbInfoByTmbId({ tmbId: String(tmb._id) });
     expect(rootTmbInfo.permission.isOwner).toBe(true);
     expect(rootTmbInfo.permission.hasManagePer).toBe(true);
+
+    // 真实事务内传入 session 读取 tmb 信息（经 runMongoSessionTasks 串行执行）结果一致
+    const txRootTmbInfo = await mongoSessionRun((session) =>
+      getTmbInfoByTmbId({ tmbId: String(tmb._id), session })
+    );
+    expect(txRootTmbInfo.permission.isOwner).toBe(true);
+    expect(txRootTmbInfo.permission.hasManagePer).toBe(true);
+    expect(txRootTmbInfo.teamId).toBe(String(tenantTeam._id));
   });
 
   it('reactivates non-active root member and preserves owner role on root own team', async () => {

@@ -125,29 +125,27 @@ export const moveSkill = async ({
       return;
     }
 
-    // 继承态，需要改内容，同时更新协作者
-    const [parentClbs, oldParentClbs, oldResourceClbs] = await Promise.all([
-      getResourceOwnedClbs({
-        teamId,
-        resourceId: parentId,
-        resourceType: PerResourceTypeEnum.agentSkill,
-        session
-      }),
-      skill.parentId
-        ? getResourceOwnedClbs({
-            teamId,
-            resourceId: skill.parentId,
-            resourceType: PerResourceTypeEnum.agentSkill,
-            session
-          })
-        : Promise.resolve([]),
-      getResourceOwnedClbs({
-        teamId,
-        resourceId: skillId,
-        resourceType: PerResourceTypeEnum.agentSkill,
-        session
-      })
-    ]);
+    // 继承态，需要改内容，同时更新协作者（同一事务 session 内必须串行读取）
+    const parentClbs = await getResourceOwnedClbs({
+      teamId,
+      resourceId: parentId,
+      resourceType: PerResourceTypeEnum.agentSkill,
+      session
+    });
+    const oldParentClbs = skill.parentId
+      ? await getResourceOwnedClbs({
+          teamId,
+          resourceId: skill.parentId,
+          resourceType: PerResourceTypeEnum.agentSkill,
+          session
+        })
+      : [];
+    const oldResourceClbs = await getResourceOwnedClbs({
+      teamId,
+      resourceId: skillId,
+      resourceType: PerResourceTypeEnum.agentSkill,
+      session
+    });
     const newResourceClbs = await syncCollaborators({
       resourceId: skillId,
       resourceType: PerResourceTypeEnum.agentSkill,

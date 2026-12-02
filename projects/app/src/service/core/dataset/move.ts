@@ -174,29 +174,27 @@ export const moveDataset = async ({
       return;
     }
 
-    // 继承态，需要改内容，同时更新协作者
-    const [parentClbs, oldParentClbs, oldResourceClbs] = await Promise.all([
-      getResourceOwnedClbs({
-        teamId: dataset.teamId,
-        resourceId: parentId,
-        resourceType: PerResourceTypeEnum.dataset,
-        session
-      }),
-      dataset.parentId
-        ? getResourceOwnedClbs({
-            teamId: dataset.teamId,
-            resourceId: dataset.parentId,
-            resourceType: PerResourceTypeEnum.dataset,
-            session
-          })
-        : Promise.resolve([]),
-      getResourceOwnedClbs({
-        teamId: dataset.teamId,
-        resourceId: id,
-        resourceType: PerResourceTypeEnum.dataset,
-        session
-      })
-    ]);
+    // 继承态，需要改内容，同时更新协作者（同一事务 session 内必须串行读取）
+    const parentClbs = await getResourceOwnedClbs({
+      teamId: dataset.teamId,
+      resourceId: parentId,
+      resourceType: PerResourceTypeEnum.dataset,
+      session
+    });
+    const oldParentClbs = dataset.parentId
+      ? await getResourceOwnedClbs({
+          teamId: dataset.teamId,
+          resourceId: dataset.parentId,
+          resourceType: PerResourceTypeEnum.dataset,
+          session
+        })
+      : [];
+    const oldResourceClbs = await getResourceOwnedClbs({
+      teamId: dataset.teamId,
+      resourceId: id,
+      resourceType: PerResourceTypeEnum.dataset,
+      session
+    });
     const newResourceClbs = await syncCollaborators({
       teamId: dataset.teamId,
       resourceId: id,

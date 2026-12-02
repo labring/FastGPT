@@ -2,6 +2,7 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { describe, it, expect, vi } from 'vitest';
 import {
   createSkillFolder,
+  findSkillAndAllChildren,
   getSkillFolderPath
 } from '@fastgpt/service/core/ai/skill/manage/folder';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
@@ -34,9 +35,24 @@ describe('createSkillFolder', () => {
     >('@fastgpt/service/common/mongo/sessionRun');
     const child = await mongoSessionRun(async (session) => {
       const parent = await createSkillFolder({ ...scope, name: 'parent' }, session);
-      return createSkillFolder({ ...scope, name: 'child', parentId: String(parent._id) }, session);
+      const createdChild = await createSkillFolder(
+        { ...scope, name: 'child', parentId: String(parent._id) },
+        session
+      );
+      const inTxSubtree = await findSkillAndAllChildren({
+        teamId: scope.teamId,
+        skillId: String(parent._id),
+        session
+      });
+      expect(inTxSubtree.map((item) => item.name)).toEqual(['parent', 'child']);
+      return createdChild;
     });
     expect(await MongoAgentSkills.countDocuments({ _id: child._id })).toBe(1);
+    const committedSubtree = await findSkillAndAllChildren({
+      teamId: scope.teamId,
+      skillId: String(child.parentId)
+    });
+    expect(committedSubtree.map((item) => item.name)).toEqual(['parent', 'child']);
   });
 
   it('persists inheritPermission and defaults it to true', async () => {

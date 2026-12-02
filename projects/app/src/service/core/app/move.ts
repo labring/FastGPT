@@ -165,29 +165,27 @@ export const moveApp = async ({
       return;
     }
 
-    // 继承态，需要改内容，同时更新协作者
-    const [parentClbs, oldParentClbs, oldResourceClbs] = await Promise.all([
-      getResourceOwnedClbs({
-        teamId: app.teamId,
-        resourceId: parentId,
-        resourceType: PerResourceTypeEnum.app,
-        session
-      }),
-      app.parentId
-        ? getResourceOwnedClbs({
-            teamId: app.teamId,
-            resourceId: app.parentId,
-            resourceType: PerResourceTypeEnum.app,
-            session
-          })
-        : Promise.resolve([]),
-      getResourceOwnedClbs({
-        teamId: app.teamId,
-        resourceId: app._id,
-        resourceType: PerResourceTypeEnum.app,
-        session
-      })
-    ]);
+    // 继承态，需要改内容，同时更新协作者（同一事务 session 内必须串行读取）
+    const parentClbs = await getResourceOwnedClbs({
+      teamId: app.teamId,
+      resourceId: parentId,
+      resourceType: PerResourceTypeEnum.app,
+      session
+    });
+    const oldParentClbs = app.parentId
+      ? await getResourceOwnedClbs({
+          teamId: app.teamId,
+          resourceId: app.parentId,
+          resourceType: PerResourceTypeEnum.app,
+          session
+        })
+      : [];
+    const oldResourceClbs = await getResourceOwnedClbs({
+      teamId: app.teamId,
+      resourceId: app._id,
+      resourceType: PerResourceTypeEnum.app,
+      session
+    });
 
     const newResourceClbs = await syncCollaborators({
       resourceId: app._id,

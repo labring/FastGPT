@@ -180,7 +180,7 @@ describe('@fastgpt/dal/db/mongo collection & constructor model binding', () => {
     expect(() => readRepo.inspectReadOpts()).toThrow(DbConfigurationError);
   });
 
-  it('rejects schema or collection mismatch on duplicate modelName and reports dialect=mongo in hybrid mode', async () => {
+  it('reuses DAL model idempotently across chunks for same collection, rejects collection mismatch or non-DAL collision', async () => {
     const client = new Mongoose();
     const firstSchema = new Schema({ a: String }, { versionKey: false });
     const secondSchema = new Schema({ b: Number }, { versionKey: false });
@@ -190,7 +190,7 @@ describe('@fastgpt/dal/db/mongo collection & constructor model binding', () => {
       modelName: 'conflict_model_name',
       schema: firstSchema
     });
-    const mismatchedSchemaDef = defineMongoCollection({
+    const recreatedDef = defineMongoCollection({
       name: 'shared_model_col_a',
       modelName: 'conflict_model_name',
       schema: secondSchema
@@ -215,21 +215,14 @@ describe('@fastgpt/dal/db/mongo collection & constructor model binding', () => {
     const firstRepo = new DemoMongoRepo(firstDef);
     expect(firstRepo.getBoundModel().schema).toBe(firstSchema);
 
-    // 1. 同一 Schema 引用且集合名一致时幂等复用既有 Model
-    const sameRefRepo = new DemoMongoRepo(firstDef);
-    expect(sameRefRepo.getBoundModel()).toBe(firstRepo.getBoundModel());
+    // 1. 同一物理集合且均为 DAL 托管（模拟 Next.js 多服务端 chunk / HMR 重复求值）直接幂等复用既有 Model
+    expect(new DemoMongoRepo(firstDef).getBoundModel()).toBe(firstRepo.getBoundModel());
+    expect(new DemoMongoRepo(recreatedDef).getBoundModel()).toBe(firstRepo.getBoundModel());
 
-    // 2. 相同 modelName 复用不同 Schema 实例（含相同顶层结构但新建实例）或不同物理集合名必须立即 fail-closed，绝不静默返回旧模型
-    const recreatedSameShapeDef = defineMongoCollection({
-      name: 'shared_model_col_a',
-      modelName: 'conflict_model_name',
-      schema: new Schema({ a: String }, { versionKey: false })
-    });
-    expect(() => new DemoMongoRepo(recreatedSameShapeDef)).toThrow(DbConfigurationError);
-    expect(() => new DemoMongoRepo(mismatchedSchemaDef)).toThrow(DbConfigurationError);
+    // 2. 不同物理集合名占用同一 modelKey 必须立即 fail-closed
     expect(() => new DemoMongoRepo(mismatchedColDef)).toThrow(DbConfigurationError);
 
-    // 3. 存量非 DAL Model 占用了同一 modelName 时必须 fail-closed，且 clearTestDalMongoModels 不会误删存量非 DAL Model
+    // 3. 存量非 DAL Model 占用了同一 modelKey 时必须 fail-closed，且 clearTestDalMongoModels 不会误删存量非 DAL Model
     const legacySchema = new Schema({ a: String }, { versionKey: false });
     const legacyModel = client.model('legacy_non_dal_model', legacySchema, 'legacy_non_dal_col');
     const collidingDalDef = defineMongoCollection({
@@ -242,12 +235,10 @@ describe('@fastgpt/dal/db/mongo collection & constructor model binding', () => {
     clearTestDalMongoModels([client]);
     expect(client.models.legacy_non_dal_model).toBe(legacyModel);
     expect(client.models.conflict_model_name).toBeUndefined();
-    expect(new DemoMongoRepo(recreatedSameShapeDef).getBoundModel().schema).toBe(
-      recreatedSameShapeDef.schema
-    );
+    expect(new DemoMongoRepo(recreatedDef).getBoundModel().schema).toBe(recreatedDef.schema);
   });
 
-  it('rejects nested subdocument schema drift instead of silently dropping fields, and persists new subdocument fields after unified model reset', async () => {
+  it('persists new subdocument fields after clearTestDalMongoModels resets the DAL model', async () => {
     const harness = await createMongoTestHarness({ collections: [] });
     try {
       const v1Def = defineMongoCollection({
@@ -273,9 +264,6 @@ describe('@fastgpt/dal/db/mongo collection & constructor model binding', () => {
 
       const v1Repo = new DemoMongoRepo(v1Def, harness.runtime);
       expect(v1Repo.getBoundModel().schema).toBe(v1Def.schema);
-
-      // 未统一重置连接模型前，数组子文档新增 quantity 字段的异构 Schema 必须被严格拒绝，严禁复用旧 Model 静默丢字段
-      expect(() => new DemoMongoRepo(v2Def, harness.runtime)).toThrow(DbConfigurationError);
 
       // 显式统一清理 DAL 模型生命周期后，重新绑定新 Schema 可完整持久化子文档新字段 quantity
       clearTestDalMongoModels([harness.client]);

@@ -8,6 +8,7 @@ import { type AuthModeType, type AuthResponseType } from '../type';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { TeamPermission } from '@fastgpt/global/support/permission/user/controller';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
+import { runMongoSessionTasks } from '../../../common/mongo/sessionTasks';
 import { parseHeaderCert } from '../auth/common';
 
 /**
@@ -68,23 +69,24 @@ export const getGroupsByTmbId = async ({
   session?: ClientSession;
 }) =>
   (
-    await Promise.all([
-      (
-        await MongoGroupMemberModel.find(
-          {
-            tmbId,
-            groupId: {
-              $exists: true
+    await runMongoSessionTasks(session, [
+      async () =>
+        (
+          await MongoGroupMemberModel.find(
+            {
+              tmbId,
+              groupId: {
+                $exists: true
+              },
+              ...(role ? { role: { $in: role } } : {})
             },
-            ...(role ? { role: { $in: role } } : {})
-          },
-          undefined,
-          { session }
-        )
-          .populate<{ group: MemberGroupSchemaType }>('group')
-          .lean()
-      ).map((item) => item.group),
-      role ? [] : getTeamDefaultGroup({ teamId, session })
+            undefined,
+            { session }
+          )
+            .populate<{ group: MemberGroupSchemaType }>('group')
+            .lean()
+        ).map((item) => item.group),
+      () => (role ? [] : getTeamDefaultGroup({ teamId, session }))
     ])
   ).flat();
 

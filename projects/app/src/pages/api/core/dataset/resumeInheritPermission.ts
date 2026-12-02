@@ -39,20 +39,19 @@ async function handler(req: ApiRequestProps<ResumeDatasetInheritPermissionBody>)
   const parentResourceName = parentDataset?.name;
   if (dataset.parentId) {
     await mongoSessionRun(async (session) => {
-      const [parentClbs, oldEffectiveClbs] = await Promise.all([
-        getResourceOwnedClbs({
-          teamId,
-          resourceId: String(dataset.parentId),
-          resourceType: PerResourceTypeEnum.dataset,
-          session
-        }),
-        getResourceOwnedClbs({
-          teamId,
-          resourceId: datasetId,
-          resourceType: PerResourceTypeEnum.dataset,
-          session
-        })
-      ]);
+      // 同一事务 session 内必须串行读取
+      const parentClbs = await getResourceOwnedClbs({
+        teamId,
+        resourceId: String(dataset.parentId),
+        resourceType: PerResourceTypeEnum.dataset,
+        session
+      });
+      const oldEffectiveClbs = await getResourceOwnedClbs({
+        teamId,
+        resourceId: datasetId,
+        resourceType: PerResourceTypeEnum.dataset,
+        session
+      });
       // 与 resumeResourcePermissionInheritance 内部重算公式一致：merge(父级, 自身独有位)
       const newEffectiveClbs = calculateInheritedResourceCollaborators({
         oldParentCollaborators: parentClbs,

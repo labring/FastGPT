@@ -23,13 +23,27 @@ type InternalSessionRecord = {
   disposeHooks: Array<() => void>;
 };
 
+const NATIVE_SESSION_REGISTRY_SYMBOL = Symbol.for('@fastgpt/dal/native-session-registry');
+
+const getNativeSessionRegistry = (): WeakMap<DbSession, InternalSessionRecord> => {
+  const existing = Reflect.get(globalThis, NATIVE_SESSION_REGISTRY_SYMBOL) as
+    | WeakMap<DbSession, InternalSessionRecord>
+    | undefined;
+  if (existing !== undefined) {
+    return existing;
+  }
+  const registry = new WeakMap<DbSession, InternalSessionRecord>();
+  Reflect.set(globalThis, NATIVE_SESSION_REGISTRY_SYMBOL, registry);
+  return registry;
+};
+
 /**
- * 私有原生会话映射表。
+ * 进程共享的私有原生会话映射表（挂载在 `globalThis` Symbol 下以兼容 Next.js 多服务端 chunk）。
  *
- * 通过模块私有 WeakMap 隐藏底层 ClientSession / Kysely Transaction，确保业务代码拿到的 DbSession
- * 在运行时也无法枚举或篡改底层驱动句柄，并在会话结束后立即摘除并随 GC 自动回收。
+ * 通过 WeakMap 隐藏底层 ClientSession / Kysely Transaction，确保业务代码拿到的 DbSession
+ * 在运行时无法枚举或篡改底层驱动句柄，跨 chunk 传递 `tx` 仍可稳定解包，并在会话结束后立即摘除自动 GC。
  */
-const nativeSessionRegistry = new WeakMap<DbSession, InternalSessionRecord>();
+const nativeSessionRegistry = getNativeSessionRegistry();
 
 /**
  * 为已注册的 `DbSession` 挂接销毁通知钩子（仅供事务桥接层清理 `bridgedMongoSessions` 映射，

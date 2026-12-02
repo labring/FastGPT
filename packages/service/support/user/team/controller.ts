@@ -15,6 +15,7 @@ import { TeamPermission } from '@fastgpt/global/support/permission/user/controll
 import { TeamDefaultRoleVal } from '@fastgpt/global/support/permission/user/constant';
 import { MongoMemberGroupModel } from '../../permission/memberGroup/memberGroupSchema';
 import { mongoSessionRun } from '../../../common/mongo/sessionRun';
+import { runMongoSessionTasks } from '../../../common/mongo/sessionTasks';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { getAIApi } from '../../../core/ai/config';
 import { createRootOrg } from '../../permission/org/controllers';
@@ -54,17 +55,19 @@ async function getTeamMember(
     return Promise.reject('member not exist');
   }
 
-  const [[cancellation], roleResult, memberUser] = await Promise.all([
-    getActiveAccountCancellationsByTeamIds([String(tmb.teamId)]),
-    getTmbPermission({
-      resourceType: PerResourceTypeEnum.team,
-      teamId: tmb.teamId,
-      tmbId: tmb._id,
-      session
-    }),
-    MongoUser.findById(tmb.userId, 'username')
-      .session(session ?? null)
-      .lean()
+  const [[cancellation], roleResult, memberUser] = await runMongoSessionTasks(session, [
+    () => getActiveAccountCancellationsByTeamIds([String(tmb.teamId)]),
+    () =>
+      getTmbPermission({
+        resourceType: PerResourceTypeEnum.team,
+        teamId: tmb.teamId,
+        tmbId: tmb._id,
+        session
+      }),
+    () =>
+      MongoUser.findById(tmb.userId, 'username')
+        .session(session ?? null)
+        .lean()
   ]);
 
   const role = roleResult ?? TeamDefaultRoleVal;

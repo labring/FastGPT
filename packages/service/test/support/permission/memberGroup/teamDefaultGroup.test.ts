@@ -12,7 +12,10 @@ import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant
 import { Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 
+import { GroupMemberRole } from '@fastgpt/global/support/permission/memberGroup/constant';
 import { getTmbPermission } from '@fastgpt/service/support/permission/controller';
+import { getGroupsByTmbId } from '@fastgpt/service/support/permission/memberGroup/controllers';
+import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
 import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/memberGroup/memberGroupSchema';
 import { createTeamDefaultGroup } from '@fastgpt/service/support/permission/memberGroup/teamDefaultGroup';
 import { resourcePermissionRepo } from '@fastgpt/service/support/permission/repository/resourcePermissionRepo';
@@ -146,5 +149,38 @@ describe('createTeamDefaultGroup', () => {
     await expect(
       MongoMemberGroupModel.findOne({ teamId, name: DefaultGroupName }).lean()
     ).resolves.toBeNull();
+  });
+
+  it('reads member groups and default group cleanly via getGroupsByTmbId both inside and outside a transaction', async () => {
+    const teamId = String(new Types.ObjectId());
+    const member = await MongoTeamMember.create({
+      teamId,
+      userId: new Types.ObjectId(),
+      name: 'Group Member',
+      role: 'member',
+      status: 'active'
+    });
+    const customGroup = await MongoMemberGroupModel.create({
+      teamId,
+      name: 'Engineering'
+    });
+    await MongoGroupMemberModel.create({
+      groupId: customGroup._id,
+      tmbId: member._id,
+      role: GroupMemberRole.owner
+    });
+
+    const txGroups = await mongoSessionRun(async (session) => {
+      await createTeamDefaultGroup({ teamId, session });
+      return getGroupsByTmbId({ tmbId: String(member._id), teamId, session });
+    });
+    expect(txGroups.map((g) => g.name).sort()).toEqual([DefaultGroupName, 'Engineering'].sort());
+
+    const ownerOnlyGroups = await getGroupsByTmbId({
+      tmbId: String(member._id),
+      teamId,
+      role: [GroupMemberRole.owner]
+    });
+    expect(ownerOnlyGroups.map((g) => g.name)).toEqual(['Engineering']);
   });
 });
