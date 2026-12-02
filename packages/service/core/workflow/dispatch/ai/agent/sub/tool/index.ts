@@ -3,7 +3,6 @@ import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import { jsonSchema2SecretInput } from '@fastgpt/global/core/app/jsonschema';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { stripUnsetOptionalToolInputs } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import type { DispatchSubAppResponse } from '../../type';
 import {
   getToolNameCandidates,
@@ -34,12 +33,7 @@ import type { RequireOnlyOne } from '@fastgpt/global/common/type/utils';
 import { pluginClient } from '../../../../../../../thirdProvider/fastgptPlugin';
 import { SystemToolRepo } from '../../../../../../app/tool/systemTool/systemTool.repo';
 import { computedSystemToolUsage } from '../../../../../../app/tool/runtime/utils';
-import {
-  InvokeProcessor,
-  normalizeInvokeToolDatasetInputs,
-  resolveAuthorizedInvokeDatasetIds,
-  resolveAuthorizedInvokeModelIds
-} from '../../../../../../../support/invoke/invoke';
+import { prepareSystemToolInvoke } from '../../../../../../../support/invoke/invoke';
 import { getLogger, LogCategories } from '../../../../../../../common/logger';
 import { isWorkflowResourceError, loadWorkflowAppResource } from '../../../../../resource/service';
 import {
@@ -217,51 +211,26 @@ export const dispatchTool = async ({
       const appId = getWorkflowAppId(runningAppInfo);
 
       // 系统工具的用户信息反向调用必须使用实际运行成员，不能使用应用 owner。
-      const resourceContext = getWorkflowResourceContext();
-      const teamId = String(runningUserInfo.teamId);
-      const normalizedToolInput = normalizeInvokeToolDatasetInputs({
-        inputSchema: toolDetail?.inputSchema,
-        toolInput: Object.fromEntries(Object.entries(params))
-      });
-      const authorizedModelIds = resolveAuthorizedInvokeModelIds({
+      const { pluginInput, invokeToken } = prepareSystemToolInvoke({
+        appId,
+        chatId,
+        uId: uid,
+        teamId: String(runningUserInfo.teamId),
+        tmbId: String(runningUserInfo.tmbId),
+        usageId,
+        toolId: toolConfig.systemTool.toolId,
         permissions: tool.permissions,
-        resourceContext,
-        teamId,
+        resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail?.inputSchema,
-        toolInput: normalizedToolInput
+        rawToolInput: Object.fromEntries(Object.entries(params))
       });
-      const authorizedDatasetIds = resolveAuthorizedInvokeDatasetIds({
-        permissions: tool.permissions,
-        resourceContext,
-        teamId,
-        inputSchema: toolDetail?.inputSchema,
-        toolInput: normalizedToolInput
-      });
-      const invokeToken = appId
-        ? new InvokeProcessor({
-            appId,
-            chatId,
-            uId: uid,
-            permissions: tool.permissions ?? [],
-            teamId,
-            tmbId: String(runningUserInfo.tmbId),
-            usageId,
-            toolId: toolConfig.systemTool.toolId,
-            ...(resourceContext?.isRoot ? { isRoot: true } : {}),
-            ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {}),
-            ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {})
-          }).generateToken()
-        : undefined;
 
       const streamParams = {
         pluginId,
         ...(childId ? { childId } : {}),
         version: tool.version ?? version ?? '',
         source: runtimeToolSource,
-        input: stripUnsetOptionalToolInputs({
-          input: normalizedToolInput,
-          inputSchema: toolDetail?.inputSchema
-        }),
+        input: pluginInput,
         secrets: inputConfigParams,
         systemVar: {
           app: {

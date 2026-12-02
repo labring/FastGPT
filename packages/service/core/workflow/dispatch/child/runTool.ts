@@ -18,7 +18,6 @@ import type { McpToolDataType } from '@fastgpt/global/core/app/tool/mcpTool/type
 import { getMCPToolErrorText } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import type { HttpToolConfigType } from '@fastgpt/global/core/app/tool/httpTool/type';
 import { SystemToolSecretInputTypeEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
-import { stripUnsetOptionalToolInputs } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import type { StoreSecretValueType } from '@fastgpt/global/common/secret/type';
 import type { ReferenceValueType } from '@fastgpt/global/core/workflow/type/io';
 import { pushTrack } from '../../../../common/middle/tracks/utils';
@@ -41,12 +40,7 @@ import {
 import { pluginClient } from '../../../../thirdProvider/fastgptPlugin';
 import { SystemToolRepo } from '../../../app/tool/systemTool/systemTool.repo';
 import { computedSystemToolUsage } from '../../../app/tool/runtime/utils';
-import {
-  InvokeProcessor,
-  normalizeInvokeToolDatasetInputs,
-  resolveAuthorizedInvokeDatasetIds,
-  resolveAuthorizedInvokeModelIds
-} from '../../../../support/invoke/invoke';
+import { prepareSystemToolInvoke } from '../../../../support/invoke/invoke';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { getWorkflowAppId } from '../utils/source';
 import {
@@ -298,47 +292,23 @@ export const dispatchRunTool = async (props: RunToolProps): Promise<RunToolRespo
             return tool.secretsVal ?? {};
         }
       })();
-      toolInput = normalizeInvokeToolDatasetInputs({
+      const preparedInvoke = prepareSystemToolInvoke({
+        appId,
+        chatId,
+        uId,
+        teamId: String(runningUserInfo.teamId),
+        tmbId: String(runningUserInfo.tmbId),
+        usageId: props.usageId,
+        toolId: toolConfig.systemTool.toolId,
+        permissions: tool.permissions,
+        resourceContext: getWorkflowResourceContext(),
         inputSchema: toolDetail.inputSchema,
-        toolInput: Object.fromEntries(
+        rawToolInput: Object.fromEntries(
           Object.entries(params).filter(([key]) => key !== NodeInputKeyEnum.systemInputConfig)
         )
       });
-      const pluginInput = stripUnsetOptionalToolInputs({
-        input: toolInput,
-        inputSchema: toolDetail?.inputSchema
-      });
-      const resourceContext = getWorkflowResourceContext();
-      const teamId = String(runningUserInfo.teamId);
-      const authorizedModelIds = resolveAuthorizedInvokeModelIds({
-        permissions: tool.permissions,
-        resourceContext,
-        teamId,
-        inputSchema: toolDetail.inputSchema,
-        toolInput
-      });
-      const authorizedDatasetIds = resolveAuthorizedInvokeDatasetIds({
-        permissions: tool.permissions,
-        resourceContext,
-        teamId,
-        inputSchema: toolDetail.inputSchema,
-        toolInput
-      });
-      const invokeToken = appId
-        ? new InvokeProcessor({
-            appId,
-            chatId,
-            uId,
-            teamId,
-            tmbId: String(runningUserInfo.tmbId),
-            permissions: tool.permissions ?? [],
-            usageId: props.usageId,
-            toolId: toolConfig.systemTool.toolId,
-            ...(resourceContext?.isRoot ? { isRoot: true } : {}),
-            ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {}),
-            ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {})
-          }).generateToken()
-        : undefined;
+      toolInput = preparedInvoke.toolInput;
+      const { pluginInput, invokeToken } = preparedInvoke;
 
       const { parentId: pluginId, toolName: childId } = parseToolsetToolId(
         toolConfig.systemTool.toolId

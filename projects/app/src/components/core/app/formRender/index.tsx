@@ -3,11 +3,9 @@ import { Box, Button, Grid, Switch, useDisclosure } from '@chakra-ui/react';
 import dynamic from 'next/dynamic';
 import { getSecretPlainValue, getSecretCipherValue } from '@fastgpt/global/common/secret/utils';
 import { formatTime2YMDHMS, formatToISOWithTimezone } from '@fastgpt/global/common/string/time';
+import { parseSelectedDatasetSnapshots } from '@fastgpt/global/common/workflow/input';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import {
-  StoredSelectedDatasetSchema,
-  type SelectedDatasetType
-} from '@fastgpt/global/core/workflow/type/io';
+import type { SelectedDatasetType } from '@fastgpt/global/core/workflow/type/io';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyNumberInput from '@fastgpt/web/components/common/Input/NumberInput';
 import MySelect from '@fastgpt/web/components/common/MySelect';
@@ -41,38 +39,16 @@ const DatasetPickerInput = ({
 
   const selectedDatasets = useMemo<SelectedDatasetType[]>(() => {
     if (!Array.isArray(value)) return [];
-    const items: SelectedDatasetType[] = [];
-    for (const item of value) {
-      if (typeof item === 'string') {
-        const datasetId = item.trim();
-        if (datasetId) {
-          items.push({ datasetId, name: datasetId, avatar: '', vectorModel: { model: '' } });
-        }
-        continue;
-      }
-      const parsed = StoredSelectedDatasetSchema.safeParse(item);
-      if (!parsed.success) continue;
-      const datasetId = parsed.data.datasetId.trim();
-      if (!datasetId) continue;
-      const error =
-        typeof item === 'object' &&
-        item !== null &&
-        'error' in item &&
-        typeof item.error === 'string'
-          ? item.error
-          : undefined;
-      items.push({
-        datasetId,
-        name: parsed.data.name ?? datasetId,
-        avatar: parsed.data.avatar ?? '',
-        vectorModel: {
-          modelId: parsed.data.vectorModel?.modelId,
-          model: parsed.data.vectorModel?.model ?? ''
-        },
-        ...(error !== undefined ? { error } : {})
-      });
-    }
-    return items;
+    return parseSelectedDatasetSnapshots(value).map((snapshot) => ({
+      datasetId: snapshot.datasetId,
+      name: snapshot.name ?? snapshot.datasetId,
+      avatar: snapshot.avatar ?? '',
+      vectorModel: {
+        modelId: snapshot.vectorModel?.modelId,
+        model: snapshot.vectorModel?.model ?? ''
+      },
+      ...(snapshot.error !== undefined ? { error: snapshot.error } : {})
+    }));
   }, [value]);
 
   const onDelete = (datasetId: string) => {

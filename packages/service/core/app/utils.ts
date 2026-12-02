@@ -11,7 +11,11 @@ import {
   getSelectedInputRenderType,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
-import { projectExternalVariableInput } from '@fastgpt/global/common/workflow/input';
+import {
+  parseSelectedDatasetSnapshots,
+  projectExternalVariableInput,
+  type SelectedDatasetSnapshot
+} from '@fastgpt/global/common/workflow/input';
 import {
   initAgentToolInputType,
   normalizeFlowNodeInputType
@@ -45,10 +49,9 @@ import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { getAppResourceKey, normalizeAppToolResource } from './resource/utils';
-import {
-  StoredSelectedDatasetSchema,
-  type FlowNodeInputItemType,
-  type SelectedDatasetType
+import type {
+  FlowNodeInputItemType,
+  SelectedDatasetType
 } from '@fastgpt/global/core/workflow/type/io';
 import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import { formatToolConfigHeaderSecrets, formatToolInputSecrets } from './tool/secretConfig';
@@ -83,8 +86,6 @@ export async function rewriteAppWorkflowToDetail({
   const snapshotResourceKeys = new Set(resources.map(getAppResourceKey));
   const hasSnapshotResource = (type: 'agent' | 'tool' | 'dataset' | 'skill', id: string) =>
     snapshotResourceKeys.has(getAppResourceKey({ type, id }));
-  type SelectedDatasetSnapshot = Pick<SelectedDatasetType, 'datasetId'> &
-    Partial<SelectedDatasetType>;
   const defaultDeletedDatasetAvatar = DatasetTypeMap[DatasetTypeEnum.dataset].avatar;
 
   /**
@@ -314,54 +315,15 @@ export async function rewriteAppWorkflowToDetail({
       value: hasSavedValue ? savedInput.value : normalizedInput.value
     });
   };
-  const toSelectedDatasetSnapshots = (value: unknown): SelectedDatasetSnapshot[] | undefined => {
-    if (value === undefined || value === null) return undefined;
-    const rawItems = Array.isArray(value) ? value : [value];
-    const snapshots: SelectedDatasetSnapshot[] = [];
-    for (const item of rawItems) {
-      if (typeof item === 'string') {
-        const trimmed = item.trim();
-        if (trimmed) {
-          snapshots.push({ datasetId: trimmed });
-        }
-        continue;
-      }
-      const parsed = StoredSelectedDatasetSchema.safeParse(item);
-      if (!parsed.success) continue;
-      const datasetId = parsed.data.datasetId.trim();
-      if (!datasetId) continue;
-      const error =
-        typeof item === 'object' &&
-        item !== null &&
-        'error' in item &&
-        typeof item.error === 'string'
-          ? item.error
-          : undefined;
-      snapshots.push({
-        datasetId,
-        ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
-        ...(parsed.data.avatar !== undefined ? { avatar: parsed.data.avatar } : {}),
-        ...(parsed.data.vectorModel?.model !== undefined
-          ? {
-              vectorModel: {
-                modelId: parsed.data.vectorModel.modelId,
-                model: parsed.data.vectorModel.model
-              }
-            }
-          : {}),
-        ...(error !== undefined ? { error } : {})
-      });
-    }
-    return snapshots;
-  };
   const hydrateToolSelectDatasetInputs = async (inputs: FlowNodeInputItemType[]) => {
     await Promise.all(
       inputs.map(async (input) => {
         if (nodeInputIsReference(input)) return;
         if (getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset) return;
-        const snapshots = toSelectedDatasetSnapshots(input.value);
-        if (!snapshots) return;
-        const datasets = await formatSelectedDatasetValue(snapshots);
+        if (input.value === undefined || input.value === null) return;
+        const datasets = await formatSelectedDatasetValue(
+          parseSelectedDatasetSnapshots(input.value)
+        );
         if (datasets) {
           input.value = datasets;
         }

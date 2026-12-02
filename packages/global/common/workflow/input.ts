@@ -7,9 +7,58 @@ import {
 import {
   StoredSelectedDatasetSchema,
   type InputConfigType,
-  type FlowNodeInputItemType
+  type FlowNodeInputItemType,
+  type SelectedDatasetType
 } from '../../core/workflow/type/io';
 import type { VariableItemType } from '../../core/app/variable/type';
+
+/** 手动知识库选择项的持久化/展示快照结构。 */
+export type SelectedDatasetSnapshot = Pick<SelectedDatasetType, 'datasetId'> &
+  Partial<SelectedDatasetType>;
+
+/**
+ * 解析手动知识库选择值为快照列表，兼容 `string[]`、`SelectedDatasetType[]` 及历史单值。
+ * 自动过滤空白 ID 与非法项，并保留持久化快照中的展示字段和 `error` 标记。
+ */
+export const parseSelectedDatasetSnapshots = (value: unknown): SelectedDatasetSnapshot[] => {
+  if (value === undefined || value === null) return [];
+  const rawItems = Array.isArray(value) ? value : [value];
+  const snapshots: SelectedDatasetSnapshot[] = [];
+
+  for (const item of rawItems) {
+    if (typeof item === 'string') {
+      const datasetId = item.trim();
+      if (datasetId) {
+        snapshots.push({ datasetId });
+      }
+      continue;
+    }
+    const parsed = StoredSelectedDatasetSchema.safeParse(item);
+    if (!parsed.success) continue;
+    const datasetId = parsed.data.datasetId.trim();
+    if (!datasetId) continue;
+    const error =
+      typeof item === 'object' && item !== null && 'error' in item && typeof item.error === 'string'
+        ? item.error
+        : undefined;
+    snapshots.push({
+      datasetId,
+      ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+      ...(parsed.data.avatar !== undefined ? { avatar: parsed.data.avatar } : {}),
+      ...(parsed.data.vectorModel?.model !== undefined
+        ? {
+            vectorModel: {
+              modelId: parsed.data.vectorModel.modelId,
+              model: parsed.data.vectorModel.model
+            }
+          }
+        : {}),
+      ...(error !== undefined ? { error } : {})
+    });
+  }
+
+  return snapshots;
+};
 
 /**
  * 归一手动知识库选择值，兼容历史单对象，并过滤引用元组、嵌套数组和缺少有效 ID 的项。

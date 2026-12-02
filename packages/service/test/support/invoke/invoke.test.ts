@@ -40,6 +40,7 @@ import {
   DEFAULT_INVOKE_TOOL_NAME,
   InvokeProcessor,
   normalizeInvokeToolDatasetInputs,
+  prepareSystemToolInvoke,
   resolveAuthorizedInvokeDatasetIds,
   resolveAuthorizedInvokeModelIds,
   resolveInvokeToolName
@@ -538,5 +539,74 @@ describe('InvokeProcessor dataset:read & dataset input helpers', () => {
       extraDatasets: undefined,
       query: 'hello'
     });
+  });
+
+  it('prepareSystemToolInvoke 统一完成 selectDataset 归一、未填可选字段清理与 invokeToken 签发', () => {
+    const resourceContext = {
+      teamId: 'team-1',
+      isRoot: true,
+      resourceMap: new Map([
+        ['dataset:507f1f77bcf86cd799439011', { type: 'dataset', id: '507f1f77bcf86cd799439011' }],
+        ['dataset:507f1f77bcf86cd799439099', { type: 'dataset', id: '507f1f77bcf86cd799439099' }]
+      ])
+    };
+
+    const prepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'user-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      usageId: 'usage-1',
+      toolId: 'systemTool-kbSearch',
+      permissions: [PluginPermissionEnum['dataset:read']],
+      resourceContext,
+      inputSchema: datasetToolSchema,
+      rawToolInput: {
+        datasetIds: [
+          { datasetId: '507f1f77bcf86cd799439011', name: 'KB 1' },
+          '507f1f77bcf86cd799439088'
+        ],
+        extraDatasets: undefined,
+        query: 'hello'
+      }
+    });
+
+    expect(prepared.toolInput).toEqual({
+      datasetIds: ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439088'],
+      extraDatasets: undefined,
+      query: 'hello'
+    });
+    expect(prepared.pluginInput).toEqual({
+      datasetIds: ['507f1f77bcf86cd799439011', '507f1f77bcf86cd799439088'],
+      query: 'hello'
+    });
+    expect(prepared.invokeToken).toBeDefined();
+
+    const session = InvokeProcessor.getInstanceFromToken(
+      prepared.invokeToken
+    ).getDatasetReadSession();
+    expect(session).toMatchObject({
+      appId: 'app-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      usageId: 'usage-1',
+      toolId: 'systemTool-kbSearch',
+      isRoot: true,
+      authorizedDatasetIds: ['507f1f77bcf86cd799439011']
+    });
+
+    const withoutAppId = prepareSystemToolInvoke({
+      chatId: 'chat-1',
+      uId: 'user-1',
+      teamId: 'team-1',
+      tmbId: 'member-1',
+      toolId: 'systemTool-kbSearch',
+      permissions: [PluginPermissionEnum['dataset:read']],
+      resourceContext,
+      inputSchema: datasetToolSchema,
+      rawToolInput: { datasetIds: ['507f1f77bcf86cd799439011'] }
+    });
+    expect(withoutAppId.invokeToken).toBeUndefined();
   });
 });

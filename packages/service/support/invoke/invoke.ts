@@ -5,6 +5,7 @@ import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { LangEnum } from '@fastgpt/global/common/i18n/type';
 import { i18nT, parseLocale, selectPluginText } from '@fastgpt/global/common/i18n/utils';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
+import { stripUnsetOptionalToolInputs } from '@fastgpt/global/core/app/tool/systemTool/utils';
 import { getTeamPluginSource, splitCombineToolId } from '@fastgpt/global/core/app/tool/utils';
 import {
   jsonSchema2NodeInput,
@@ -308,6 +309,88 @@ export const normalizeInvokeToolDatasetInputs = ({
   }
 
   return normalized ?? toolInput;
+};
+
+/**
+ * 统一编排系统工具执行的入参归一（`selectDataset` 展示对象投影与未填可选字段清理）
+ * 与反向调用 `invokeToken` 签发（按发布快照收敛本次调用的模型与知识库授权白名单）。
+ */
+export const prepareSystemToolInvoke = ({
+  appId,
+  chatId,
+  uId,
+  teamId,
+  tmbId,
+  usageId,
+  toolId,
+  permissions,
+  resourceContext,
+  inputSchema,
+  rawToolInput
+}: {
+  appId?: string;
+  chatId: string;
+  uId: string;
+  teamId: string;
+  tmbId: string;
+  usageId?: string;
+  toolId: string;
+  permissions?: PluginPermissionEnumType[];
+  resourceContext?: {
+    teamId?: string;
+    isRoot?: boolean;
+    resourceMap: Map<string, { type: string; id: string }>;
+  };
+  inputSchema?: JSONSchemaInputType;
+  rawToolInput: Record<string, unknown>;
+}): {
+  toolInput: Record<string, unknown>;
+  pluginInput: Record<string, unknown>;
+  invokeToken?: string;
+} => {
+  const toolInput = normalizeInvokeToolDatasetInputs({
+    inputSchema,
+    toolInput: rawToolInput
+  });
+  const pluginInput = stripUnsetOptionalToolInputs({
+    input: toolInput,
+    inputSchema
+  });
+  const authorizedModelIds = resolveAuthorizedInvokeModelIds({
+    permissions,
+    resourceContext,
+    teamId,
+    inputSchema,
+    toolInput
+  });
+  const authorizedDatasetIds = resolveAuthorizedInvokeDatasetIds({
+    permissions,
+    resourceContext,
+    teamId,
+    inputSchema,
+    toolInput
+  });
+  const invokeToken = appId
+    ? new InvokeProcessor({
+        appId,
+        chatId,
+        uId,
+        permissions: permissions ?? [],
+        teamId,
+        tmbId,
+        usageId,
+        toolId,
+        ...(resourceContext?.isRoot ? { isRoot: true } : {}),
+        ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {}),
+        ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {})
+      }).generateToken()
+    : undefined;
+
+  return {
+    toolInput,
+    pluginInput,
+    invokeToken
+  };
 };
 
 /** 反向调用处理器 */
