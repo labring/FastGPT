@@ -12,6 +12,7 @@ import type {
   FullTextMigrationEngine,
   FullTextMigrationLogDomainDTO,
   FullTextMigrationLogRepository,
+  UpdateFullTextMigrationLogExpectedInput,
   UpdateFullTextMigrationLogWriteInput
 } from '@fastgpt/dal/db/repos/fullTextMigrationLog/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
@@ -79,14 +80,16 @@ export class FullTextMigrationService {
     });
   }
 
-  /** 按迁移 ID 更新迁移状态与进度（缺省 `updatedAt` 使用注入时钟）。 */
+  /** 按迁移 ID 更新迁移状态与进度（缺省 `updatedAt` 使用注入时钟，支持可选 CAS `expected` 条件）。 */
   async updateLog({
     migrationId,
     data,
+    expected,
     tx
   }: {
     migrationId: string;
     data: UpdateFullTextMigrationLogWriteInput;
+    expected?: UpdateFullTextMigrationLogExpectedInput;
     tx?: DbSession;
   }): Promise<boolean> {
     return this.logRepo.updateByMigrationId({
@@ -95,6 +98,7 @@ export class FullTextMigrationService {
         ...data,
         updatedAt: data.updatedAt ?? this.now()
       },
+      ...(expected !== undefined ? { expected } : {}),
       tx
     });
   }
@@ -247,14 +251,30 @@ export class FullTextMigrationService {
     }
 
     if (!dryRun) {
+      // 原子 CAS 接管：要求旧状态与旧 updatedAt 同时匹配且推进新时间戳，防止双并发续跑重复接管同一条日志。
+      const now = this.now();
+      const claimUpdatedAt =
+        lastUpdatedAt !== undefined && now.getTime() <= lastUpdatedAt.getTime()
+          ? new Date(lastUpdatedAt.getTime() + 1)
+          : now;
+      let claimed: boolean;
       try {
-        await this.updateLog({
+        claimed = await this.updateLog({
           migrationId,
-          data: { status: 'running', error: null },
+          data: { status: 'running', error: null, updatedAt: claimUpdatedAt },
+          expected: {
+            status: log.status,
+            updatedAt: lastUpdatedAt ?? null
+          },
           tx
         });
       } catch (error) {
         return this.throwConcurrentRunningError({ error, newEngine, tx });
+      }
+      if (!claimed) {
+        throw new Error(
+          `Migration ${migrationId} is still running or was already claimed by another request.`
+        );
       }
     }
 

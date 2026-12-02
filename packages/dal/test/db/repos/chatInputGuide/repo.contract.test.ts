@@ -10,10 +10,11 @@ import {
   DbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/base';
-import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { parseRepoRow } from '@fastgpt/dal/db/parse';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
+  assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
@@ -574,10 +575,8 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
         return;
       }
 
-      // 1. 模拟旧版 inputGuide/schema.ts 预建唯一索引与存量文档（含 __v: 0）
+      // 1. 模拟旧版 inputGuide/schema.ts 预置存量文档（含 __v: 0）并验证存量唯一索引原地只增升级
       const collection = db.collection(ChatInputGuideCollectionName);
-      await collection.createIndex({ appId: 1, text: 1 }, { unique: true });
-
       const legacyAppId = createEntityId();
       const legacyDocId = createEntityId();
       await collection.insertOne({
@@ -587,15 +586,13 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
         __v: 0
       });
 
-      const beforeIndexes = await collection.indexes();
-
-      // 2. 只增同步与巡检：原样保留存量唯一索引 appId_1_text_1，并增量创建托管排序索引 fg_chat_input_guide_app_id
-      const syncReport = await syncMongoCollectionIndexes({
-        client: harness.client,
-        collections: [chatInputGuideMongoCollection]
-      });
-      expect(syncReport.errors).toEqual([]);
-      expect(syncReport.optionDriftWarnings).toEqual([]);
+      const { report: syncReport, liveIndexes: afterIndexes } =
+        await assertLegacyMongoIndexUpgradeInPlace({
+          client: harness.client,
+          collection: chatInputGuideMongoCollection,
+          legacyIndexes: [{ key: { appId: 1, text: 1 }, options: { unique: true } }],
+          expectedCreatedIndexNames: ['fg_chat_input_guide_app_id']
+        });
       expect(syncReport.created).toEqual([
         { collection: ChatInputGuideCollectionName, indexName: 'fg_chat_input_guide_app_id' }
       ]);
@@ -611,8 +608,7 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
       expect(inspect.optionMismatches).toEqual([]);
       expect(inspect.extraManagedIndexes).toEqual([]);
 
-      const afterIndexes = await collection.indexes();
-      expect(afterIndexes.length).toBe(beforeIndexes.length + 1);
+      expect(afterIndexes.length).toBe(3);
       const uniqueIndex = afterIndexes.find((idx) => idx.name === 'appId_1_text_1');
       expect(uniqueIndex?.key).toEqual({ appId: 1, text: 1 });
       expect(uniqueIndex?.unique).toBe(true);

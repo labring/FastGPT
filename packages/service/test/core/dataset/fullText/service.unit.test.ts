@@ -377,7 +377,7 @@ describe('FullTextMigrationService (DI unit tests)', () => {
     expect(dryRes).toEqual({ log: legacyStaleLog, staleRunning: true });
     expect(logMocks.updateByMigrationId).not.toHaveBeenCalled();
 
-    // 2. 正式续跑将状态置回 running 并传 error: null 清理旧错误
+    // 2. 正式续跑通过 CAS expected 原子接管、将状态置回 running 并传 error: null 清理旧错误
     logMocks.findByMigrationId.mockResolvedValueOnce(legacyStaleLog);
     const liveRes = await service.resumeRun({
       migrationId: 'mig-legacy',
@@ -392,8 +392,23 @@ describe('FullTextMigrationService (DI unit tests)', () => {
         error: null,
         updatedAt: fixedNow
       },
+      expected: {
+        status: 'running',
+        updatedAt: null
+      },
       tx: undefined
     });
+
+    // 2b. 并发接管 CAS 未命中（返回 false）必须拒绝启动循环
+    logMocks.findByMigrationId.mockResolvedValueOnce(legacyStaleLog);
+    logMocks.updateByMigrationId.mockResolvedValueOnce(false);
+    await expect(
+      service.resumeRun({
+        migrationId: 'mig-legacy',
+        newEngine: 'milvus',
+        staleMs: 5 * 60 * 1000
+      })
+    ).rejects.toThrow(/already claimed/);
 
     // 3. 活跃 running 日志拒绝接管
     logMocks.findByMigrationId.mockResolvedValueOnce({

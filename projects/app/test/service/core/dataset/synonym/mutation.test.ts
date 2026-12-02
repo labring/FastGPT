@@ -578,36 +578,45 @@ describe('createDatasetSynonymMutation', () => {
     );
   });
 
-  it('allows only one concurrent upload to activate a mapping snapshot', async () => {
-    const createMutation = (term: string) =>
-      createDatasetSynonymMutation({
-        req: {} as never,
-        datasetId: String(datasetId),
-        mappings: [createMapping(term, `${term}-alias`)],
-        fileName: 'synonyms.csv',
-        size: 10,
-        type: DatasetSynonymMutationTypeEnum.upload
+  it.each([
+    { label: 'distinct terms', terms: ['term-a', 'term-b'] as const },
+    { label: 'identical standardized term', terms: ['same-term', 'same-term'] as const }
+  ])(
+    'allows only one concurrent upload to activate a mapping snapshot ($label)',
+    async ({ terms }) => {
+      const createMutation = (term: string) =>
+        createDatasetSynonymMutation({
+          req: {} as never,
+          datasetId: String(datasetId),
+          mappings: [createMapping(term, `${term}-alias`)],
+          fileName: 'synonyms.csv',
+          size: 10,
+          type: DatasetSynonymMutationTypeEnum.upload
+        });
+
+      const results = await Promise.allSettled([
+        createMutation(terms[0]),
+        createMutation(terms[1])
+      ]);
+
+      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      const rejected = results.filter(
+        (result): result is PromiseRejectedResult => result.status === 'rejected'
+      );
+      expect(rejected).toHaveLength(1);
+      expect(String(rejected[0].reason)).toContain('同义词配置已变化，请刷新页面后重试');
+      const config = await datasetSynonymService.getConfig({
+        teamId: String(teamId),
+        datasetId: String(datasetId)
       });
-
-    const results = await Promise.allSettled([createMutation('term-a'), createMutation('term-b')]);
-
-    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-    const rejected = results.filter(
-      (result): result is PromiseRejectedResult => result.status === 'rejected'
-    );
-    expect(rejected).toHaveLength(1);
-    expect(String(rejected[0].reason)).toContain('同义词配置已变化，请刷新页面后重试');
-    const config = await datasetSynonymService.getConfig({
-      teamId: String(teamId),
-      datasetId: String(datasetId)
-    });
-    expect(config).not.toBeNull();
-    const mappings = await datasetSynonymService.getMappings({
-      teamId: String(teamId),
-      datasetId: String(datasetId),
-      fileVersion: config!.version
-    });
-    expect(mappings).toHaveLength(1);
-    expect(mappings[0].synonymFileId).toBe(config?._id);
-  });
+      expect(config).not.toBeNull();
+      const mappings = await datasetSynonymService.getMappings({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        fileVersion: config!.version
+      });
+      expect(mappings).toHaveLength(1);
+      expect(mappings[0].synonymFileId).toBe(config?._id);
+    }
+  );
 });

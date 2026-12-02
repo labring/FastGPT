@@ -726,7 +726,8 @@ describe('runFullTextMigration', () => {
     expect(res.processedCount).toBe(6);
     expect(mockLogUpdateByMigrationId).toHaveBeenNthCalledWith(1, {
       migrationId: 'm-legacy-null-ts',
-      data: expect.objectContaining({ status: 'running', error: null })
+      data: expect.objectContaining({ status: 'running', error: null }),
+      expected: { status: 'running', updatedAt: null }
     });
     expect(mockLogUpdateByMigrationId).toHaveBeenLastCalledWith({
       migrationId: 'm-legacy-null-ts',
@@ -902,5 +903,39 @@ describe('runFullTextMigration', () => {
     }
     expect(mockClient.queryIterator).not.toHaveBeenCalled();
     expect(mockClient.upsert).not.toHaveBeenCalled();
+  });
+
+  it('TC-15.25 allows only one concurrent resumeRun to claim a legacy running log with missing updatedAt on real MongoDB', async () => {
+    const { connectionMongo, Types } = await import('@fastgpt/service/common/mongo');
+    const db = connectionMongo.connection.db!;
+    await db.collection('full_text_migration_logs').insertOne({
+      _id: new Types.ObjectId(),
+      migrationId: 'real-legacy-missing-updated-at',
+      newEngine: 'milvus',
+      status: 'running',
+      cursor: '12',
+      totalCount: 100,
+      processedCount: 12,
+      skippedCount: 0,
+      failedCount: 0
+    });
+
+    const results = await Promise.allSettled([
+      fullTextMigrationService.resumeRun({
+        migrationId: 'real-legacy-missing-updated-at',
+        newEngine: 'milvus',
+        staleMs: 5 * 60 * 1000
+      }),
+      fullTextMigrationService.resumeRun({
+        migrationId: 'real-legacy-missing-updated-at',
+        newEngine: 'milvus',
+        staleMs: 5 * 60 * 1000
+      })
+    ]);
+
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(rejected).toHaveLength(1);
+    expect(String(rejected[0].reason)).toMatch(/already claimed|still running/);
   });
 });

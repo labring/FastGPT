@@ -234,27 +234,43 @@ describe('FullTextMigrationFailedRepository live contract (Phase 1A MongoDB)', (
         ).rejects.toThrow();
         expect(await repo.listByMigrationId({ migrationId: 'mig-atomic' })).toEqual([]);
 
-        // 1. 触发真实 MongoDB (migrationId, dataId) E11000：非事务路径收敛重试并成功落库
-        await repo.upsertMany({
-          items: [{ migrationId: 'mig-dup', dataId: '1', error: 'seed' }]
+        // 1. 触发真实 MongoDB bulkWrite (migrationId, dataId) E11000（writeErrors[].err 无 keyPattern，仅带 errmsg）：
+        //    非事务路径收敛重试并成功落库，活跃事务内转抛可重试 DbTransactionConflictError
+        const seededId = new Types.ObjectId();
+        await ctx.insertRawRow({
+          table: FullTextMigrationFailedCollectionName,
+          row: {
+            _id: seededId,
+            migrationId: 'mig-dup',
+            dataId: '1',
+            error: 'seed'
+          }
         });
-        let realDupError: unknown;
+        let realBusinessBulkDupError: unknown;
         try {
-          await ctx.insertRawRow({
-            table: FullTextMigrationFailedCollectionName,
-            row: {
-              _id: new Types.ObjectId(),
-              migrationId: 'mig-dup',
-              dataId: '1',
-              error: 'dup'
-            }
-          });
+          await model.bulkWrite(
+            [
+              {
+                insertOne: {
+                  document: {
+                    _id: new Types.ObjectId(),
+                    migrationId: 'mig-dup',
+                    dataId: '1',
+                    error: 'dup'
+                  }
+                }
+              }
+            ],
+            { ordered: false }
+          );
         } catch (err) {
-          realDupError = err;
+          realBusinessBulkDupError = err;
         }
-        expect(isDbUniqueConflictError(realDupError)).toBe(true);
+        expect(isDbUniqueConflictError(realBusinessBulkDupError)).toBe(true);
 
-        const retrySpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realDupError);
+        const retrySpy = vi
+          .spyOn(model, 'bulkWrite')
+          .mockRejectedValueOnce(realBusinessBulkDupError);
         try {
           await repo.upsertMany({
             items: [{ migrationId: 'mig-dup', dataId: '2', error: 'recovered-after-race' }]
@@ -267,8 +283,7 @@ describe('FullTextMigrationFailedRepository live contract (Phase 1A MongoDB)', (
           (await repo.listByMigrationId({ migrationId: 'mig-dup' })).map((item) => item.dataId)
         ).toEqual(['1', '2']);
 
-        // 2. 活跃事务内目标唯一键 (migrationId, dataId) E11000 转抛可重试 DbTransactionConflictError
-        const txSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValue(realDupError);
+        const txSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValue(realBusinessBulkDupError);
         try {
           await expect(
             runInTransaction(
@@ -285,20 +300,57 @@ describe('FullTextMigrationFailedRepository live contract (Phase 1A MongoDB)', (
           txSpy.mockRestore();
         }
 
-        // 3. 非目标唯一索引（如 _id）冲突映射为 DbUniqueConflictError
-        const idDupError = {
-          code: 11000,
-          writeErrors: [{ err: { code: 11000, keyPattern: { _id: 1 } } }]
-        };
-        const idSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(idDupError);
+        // 2. 触发真实 MongoDB bulkWrite `_id_` 重复键（无 keyPattern）：非事务与活跃事务均必须映射为 DbUniqueConflictError，不得重试或转事务冲突
+        let realIdBulkDupError: unknown;
+        try {
+          await model.bulkWrite(
+            [
+              {
+                insertOne: {
+                  document: {
+                    _id: seededId,
+                    migrationId: 'mig-other',
+                    dataId: 'other-id',
+                    error: 'pk-dup'
+                  }
+                }
+              }
+            ],
+            { ordered: false }
+          );
+        } catch (err) {
+          realIdBulkDupError = err;
+        }
+        expect(isDbUniqueConflictError(realIdBulkDupError)).toBe(true);
+
+        const idSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realIdBulkDupError);
         try {
           await expect(
             repo.upsertMany({
               items: [{ migrationId: 'mig-dup', dataId: '4', error: 'id-conflict' }]
             })
           ).rejects.toBeInstanceOf(DbUniqueConflictError);
+          expect(idSpy).toHaveBeenCalledTimes(1);
         } finally {
           idSpy.mockRestore();
+        }
+
+        const idTxSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realIdBulkDupError);
+        try {
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                await repo.upsertMany({
+                  items: [{ migrationId: 'mig-dup', dataId: '5', error: 'id-tx-conflict' }],
+                  tx
+                });
+              },
+              { maxConflictRetries: 0 }
+            )
+          ).rejects.toBeInstanceOf(DbUniqueConflictError);
+          expect(idTxSpy).toHaveBeenCalledTimes(1);
+        } finally {
+          idTxSpy.mockRestore();
         }
 
         // 4. >500 条 deleteByDataIds 自动分片删除

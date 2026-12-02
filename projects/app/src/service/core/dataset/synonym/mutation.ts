@@ -122,28 +122,7 @@ export const createDatasetSynonymMutation = async ({
       if (await hasBlockingDatasetTrainingTask({ teamId, datasetId }, tx)) {
         throw new Error('知识库正在训练或者重建中，请稍后再修改同义词');
       }
-      // 复用 DAL 分块顺序写入，避免单个批量命令接近 MongoDB 上限。
-      if (mappings.length > 0) {
-        await datasetSynonymService.createMappings({
-          items: mappings.map((mapping) => ({
-            logicalMappingId: createEntityId(),
-            teamId,
-            datasetId,
-            synonymFileId: synonymId,
-            fileVersion,
-            standardizedTerm: mapping.standardizedTerm,
-            normalizedStandardizedTerm: mapping.normalizedStandardizedTerm,
-            synonymTerms: mapping.synonymTerms,
-            normalizedSynonymTerms: mapping.normalizedSynonymTerms,
-            allTerms: mapping.allTerms,
-            fingerprint: mapping.fingerprint,
-            createTime: now,
-            updateTime: now
-          })),
-          tx
-        });
-      }
-
+      // 事务内先争用/切换聚合根配置版本再写 mappings：防止双并发首传相同标准词时先撞上映射唯一索引而暴露底层错误。
       if (current) {
         const updated =
           mappings.length > 0
@@ -206,6 +185,28 @@ export const createDatasetSynonymMutation = async ({
           }
           throw error;
         }
+      }
+
+      // 复用 DAL 分块顺序写入，避免单个批量命令接近 MongoDB 上限；任一失败均随外层事务回滚配置变更。
+      if (mappings.length > 0) {
+        await datasetSynonymService.createMappings({
+          items: mappings.map((mapping) => ({
+            logicalMappingId: createEntityId(),
+            teamId,
+            datasetId,
+            synonymFileId: synonymId,
+            fileVersion,
+            standardizedTerm: mapping.standardizedTerm,
+            normalizedStandardizedTerm: mapping.normalizedStandardizedTerm,
+            synonymTerms: mapping.synonymTerms,
+            normalizedSynonymTerms: mapping.normalizedSynonymTerms,
+            allTerms: mapping.allTerms,
+            fingerprint: mapping.fingerprint,
+            createTime: now,
+            updateTime: now
+          })),
+          tx
+        });
       }
 
       const vectorModelData = modelHandle.getModelData(

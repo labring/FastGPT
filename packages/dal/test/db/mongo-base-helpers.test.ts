@@ -1559,7 +1559,7 @@ describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain
     expect(isPureMongoDuplicateKeyBulkError(null)).toBe(false);
     expect(isPureMongoDuplicateKeyBulkError(undefined)).toBe(false);
 
-    // isPureMongoDuplicateKeyBulkErrorOnFields & extractMongoBulkInsertedCount
+    // isPureMongoDuplicateKeyBulkErrorOnFields（含无 keyPattern 的真实 bulkWrite errmsg 解析与 fail-closed）
     expect(
       isPureMongoDuplicateKeyBulkErrorOnFields({
         error: {
@@ -1576,6 +1576,51 @@ describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain
           writeErrors: [{ err: { code: 11000, keyPattern: { _id: 1 } } }]
         },
         fields: ['appId', 'text']
+      })
+    ).toBe(false);
+    // 真实 MongoBulkWriteError 的 writeErrors[].err 不带 keyPattern，必须从 errmsg 解析 dup key 字段并精准排除 _id_
+    expect(
+      isPureMongoDuplicateKeyBulkErrorOnFields({
+        error: {
+          code: 11000,
+          writeErrors: [
+            {
+              err: {
+                code: 11000,
+                errmsg:
+                  "E11000 duplicate key error collection: db.full_text_migration_failed index: _id_ dup key: { _id: ObjectId('674b00000000000000000001') }"
+              }
+            }
+          ]
+        },
+        fields: ['migrationId', 'dataId']
+      })
+    ).toBe(false);
+    expect(
+      isPureMongoDuplicateKeyBulkErrorOnFields({
+        error: {
+          code: 11000,
+          writeErrors: [
+            {
+              err: {
+                code: 11000,
+                errmsg:
+                  'E11000 duplicate key error collection: db.chat_input_guides index: appId_1_text_1 dup key: { appId: ObjectId(\'507f1f77bcf86cd799439011\'), text: "a, b: \\"c\\", { d: 1 }" }'
+              }
+            }
+          ]
+        },
+        fields: ['appId', 'text']
+      })
+    ).toBe(true);
+    // 既无 keyPattern 也无 dup key 元信息时 fail-closed 返回 false，绝不误判为目标业务键竞争
+    expect(
+      isPureMongoDuplicateKeyBulkErrorOnFields({
+        error: {
+          code: 11000,
+          writeErrors: [{ err: { code: 11000, errmsg: 'E11000 duplicate key error' } }]
+        },
+        fields: ['migrationId', 'dataId']
       })
     ).toBe(false);
     expect(

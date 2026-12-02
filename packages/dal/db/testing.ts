@@ -31,8 +31,7 @@ import {
   getDbRuntime,
   type DbRuntime
 } from './runtime';
-import { createManagedDbSession, runInTransaction } from './transaction';
-import type { DbDatasource, DbDialect, DbLogMode, DbSession, DbTransactionRunner } from './types';
+import type { DbDatasource, DbDialect, DbLogMode, DbTransactionRunner } from './types';
 
 export type MongoTestHarness = {
   client: Mongoose;
@@ -905,81 +904,6 @@ export const assertLegacyMongoIndexUpgradeInPlace = async ({
   }
 
   return { report, liveIndexes };
-};
-
-/**
- * 统一验证 Phase 1A Mongo-only 仓储在混合模式（主 `oceanbase` + 伴生 `fallbackMongo`）下的会话安全边界：
- * 1. 拒绝 OceanBase 主方言事务会话（`DbConfigurationError`）；
- * 2. 拒绝跨数据源 Mongo 会话（`main` 拒 `log`，`log` 拒 `main`）。
- */
-export const assertPhase1AHybridSessionGuards = async ({
-  collections,
-  logCollections = [],
-  datasource = 'main',
-  invocations
-}: {
-  collections: readonly MongoCollectionDefinition<any>[];
-  logCollections?: readonly MongoCollectionDefinition<any>[];
-  datasource?: DbDatasource;
-  invocations: readonly ((tx: DbSession) => Promise<unknown>)[];
-}): Promise<void> => {
-  const harness = await createHybridOceanBaseMongoTestHarness({
-    collections,
-    logCollections,
-    logMode: 'separate',
-    oceanBaseTransactionRunner: async ({ execute }) => execute({ fakeOceanBaseTx: true })
-  });
-
-  const wrongDatasource: DbDatasource = datasource === 'main' ? 'log' : 'main';
-  const wrongClient = wrongDatasource === 'log' ? harness.logClient : harness.client;
-  const wrongNativeSession =
-    wrongClient !== undefined ? await wrongClient.startSession() : undefined;
-  const wrongManaged =
-    wrongNativeSession !== undefined
-      ? createManagedDbSession({
-          dialect: 'mongo',
-          datasource: wrongDatasource,
-          nativeTx: wrongNativeSession
-        })
-      : undefined;
-
-  try {
-    await runInTransaction(async (obTx) => {
-      for (const [index, invoke] of invocations.entries()) {
-        let caught: unknown;
-        try {
-          await invoke(obTx);
-        } catch (error) {
-          caught = error;
-        }
-        if (!(caught instanceof DbConfigurationError)) {
-          throw new Error(
-            `Expected invocation #${index} to reject OceanBase DbSession with DbConfigurationError, got: ${String(caught)}`
-          );
-        }
-      }
-    });
-
-    if (wrongManaged !== undefined) {
-      for (const [index, invoke] of invocations.entries()) {
-        let caught: unknown;
-        try {
-          await invoke(wrongManaged.session);
-        } catch (error) {
-          caught = error;
-        }
-        if (!(caught instanceof DbConfigurationError)) {
-          throw new Error(
-            `Expected invocation #${index} to reject cross-datasource "${wrongDatasource}" DbSession with DbConfigurationError, got: ${String(caught)}`
-          );
-        }
-      }
-    }
-  } finally {
-    wrongManaged?.dispose('aborted');
-    await wrongNativeSession?.endSession().catch(() => undefined);
-    await harness.close();
-  }
 };
 
 /**

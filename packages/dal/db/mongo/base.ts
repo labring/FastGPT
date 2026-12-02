@@ -236,27 +236,157 @@ const extractMongoKeyPattern = (error: unknown, depth = 0): object | undefined =
   return undefined;
 };
 
-const matchesKeyPatternFields = ({
-  keyPattern,
-  fields
+const extractDupKeyFieldsFromMessage = (message: string): string[] | undefined => {
+  const dupKeyIdx = message.indexOf('dup key:');
+  if (dupKeyIdx < 0) {
+    return undefined;
+  }
+  const openBraceIdx = message.indexOf('{', dupKeyIdx + 'dup key:'.length);
+  if (openBraceIdx < 0) {
+    return undefined;
+  }
+
+  const fields: string[] = [];
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let readingKey = false;
+  let keyStart = -1;
+
+  for (let i = openBraceIdx; i < message.length; i += 1) {
+    const ch = message[i]!;
+    if (quote !== null) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+
+    if (ch === '{' || ch === '[' || ch === '(') {
+      depth += 1;
+      if (depth === 1 && ch === '{') {
+        readingKey = true;
+        keyStart = i + 1;
+      }
+      continue;
+    }
+
+    if (ch === '}' || ch === ']' || ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        return fields.length > 0 ? fields : undefined;
+      }
+      if (depth < 0) {
+        return undefined;
+      }
+      continue;
+    }
+
+    if (depth === 1) {
+      if (readingKey && ch === ':') {
+        const rawKey = message.slice(keyStart, i).trim();
+        const unquotedKey =
+          rawKey.length >= 2 &&
+          ((rawKey.startsWith('"') && rawKey.endsWith('"')) ||
+            (rawKey.startsWith("'") && rawKey.endsWith("'")))
+            ? rawKey.slice(1, -1)
+            : rawKey;
+        if (unquotedKey.length === 0) {
+          return undefined;
+        }
+        fields.push(unquotedKey);
+        readingKey = false;
+      } else if (!readingKey && ch === ',') {
+        readingKey = true;
+        keyStart = i + 1;
+      }
+    }
+  }
+
+  return undefined;
+};
+
+const extractMongoDupKeyFields = (error: unknown, depth = 0): string[] | undefined => {
+  if (depth > 3 || !isNonNullObject(error)) {
+    return undefined;
+  }
+
+  if ('errmsg' in error && typeof error.errmsg === 'string') {
+    const parsed = extractDupKeyFieldsFromMessage(error.errmsg);
+    if (parsed !== undefined) {
+      return parsed;
+    }
+  }
+
+  if ('message' in error && typeof error.message === 'string') {
+    const parsed = extractDupKeyFieldsFromMessage(error.message);
+    if (parsed !== undefined) {
+      return parsed;
+    }
+  }
+
+  if ('err' in error && isNonNullObject(error.err)) {
+    const nested = extractMongoDupKeyFields(error.err, depth + 1);
+    if (nested !== undefined) {
+      return nested;
+    }
+  }
+
+  if ('errorResponse' in error && isNonNullObject(error.errorResponse)) {
+    const nested = extractMongoDupKeyFields(error.errorResponse, depth + 1);
+    if (nested !== undefined) {
+      return nested;
+    }
+  }
+
+  if ('cause' in error && error.cause !== undefined && error.cause !== error) {
+    return extractMongoDupKeyFields(error.cause, depth + 1);
+  }
+
+  return undefined;
+};
+
+const extractMongoConflictFields = (error: unknown): string[] | undefined => {
+  const keyPattern = extractMongoKeyPattern(error);
+  if (keyPattern !== undefined) {
+    const keys = Object.keys(keyPattern);
+    return keys.length > 0 ? keys : undefined;
+  }
+  return extractMongoDupKeyFields(error);
+};
+
+const matchesConflictFields = ({
+  extractedFields,
+  fields,
+  fallbackWhenUnknown
 }: {
-  keyPattern: object | undefined;
+  extractedFields: readonly string[] | undefined;
   fields: readonly string[];
+  fallbackWhenUnknown: boolean;
 }): boolean => {
-  if (keyPattern === undefined) {
-    return true;
+  if (extractedFields === undefined) {
+    return fallbackWhenUnknown;
   }
   const targetFields = new Set(fields);
-  const patternFields = Object.keys(keyPattern);
+  const conflictFields = new Set(extractedFields);
   return (
-    patternFields.length === targetFields.size &&
-    patternFields.every((field) => targetFields.has(field))
+    conflictFields.size === targetFields.size &&
+    Array.from(conflictFields).every((field) => targetFields.has(field))
   );
 };
 
 /**
- * 判断 MongoDB 唯一索引冲突的 `keyPattern` 是否与目标唯一键字段集合精确匹配（用于区分唯一键竞争与非目标唯一索引冲突）。
- * 若底层驱动异常未携带 `keyPattern`，保持保守兼容返回 `true`。
+ * 判断 MongoDB 唯一索引冲突的 `keyPattern` 或 `errmsg` 中 `dup key` 字段集合是否与目标唯一键精确匹配
+ * （用于区分唯一键竞争与非目标唯一索引冲突）。若单文档驱动异常缺失字段元信息，保持保守兼容返回 `true`。
  */
 export const isMongoUniqueConflictOnFields = ({
   error,
@@ -268,9 +398,10 @@ export const isMongoUniqueConflictOnFields = ({
   if (fields.length === 0 || !isDbUniqueConflictError(error)) {
     return false;
   }
-  return matchesKeyPatternFields({
-    keyPattern: extractMongoKeyPattern(error),
-    fields
+  return matchesConflictFields({
+    extractedFields: extractMongoConflictFields(error),
+    fields,
+    fallbackWhenUnknown: true
   });
 };
 
@@ -437,8 +568,9 @@ export const isPureMongoDuplicateKeyBulkError = (error: unknown): boolean => {
 };
 
 /**
- * 判断纯 MongoDB 批量唯一键冲突（11000）的所有冲突项是否均命中目标唯一键字段集合。
- * 用于区分目标业务键并发竞争（可重试/转 `DbTransactionConflictError`）与非目标唯一索引冲突。
+ * 判断纯 MongoDB 批量唯一键冲突（11000）的所有冲突项是否均明确命中目标唯一键字段集合。
+ * 严格 fail-closed：仅当每条冲突项均可通过 `keyPattern` 或 `errmsg` 的 `dup key` 确认为目标索引时返回 `true`，
+ * 防止真实 `bulkWrite` 的 `_id_` 重复键（无 `keyPattern`）被误判为业务键竞争。
  */
 export const isPureMongoDuplicateKeyBulkErrorOnFields = ({
   error,
@@ -458,9 +590,10 @@ export const isPureMongoDuplicateKeyBulkErrorOnFields = ({
     if (writeErrors !== undefined) {
       sawWriteErrors = true;
       const allMatch = writeErrors.every((entry) =>
-        matchesKeyPatternFields({
-          keyPattern: extractMongoKeyPattern(entry),
-          fields
+        matchesConflictFields({
+          extractedFields: extractMongoConflictFields(entry),
+          fields,
+          fallbackWhenUnknown: false
         })
       );
       if (!allMatch) {
@@ -473,9 +606,10 @@ export const isPureMongoDuplicateKeyBulkErrorOnFields = ({
     return true;
   }
 
-  return matchesKeyPatternFields({
-    keyPattern: extractMongoKeyPattern(error),
-    fields
+  return matchesConflictFields({
+    extractedFields: extractMongoConflictFields(error),
+    fields,
+    fallbackWhenUnknown: false
   });
 };
 

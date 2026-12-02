@@ -932,6 +932,40 @@ describe('S3 access link SDK core', () => {
     ).resolves.toEqual(expect.any(String));
   });
 
+  it('rejects float maxSize on createUploadUrl while accepting persisted legacy float maxSize on verifyUploadToken', async () => {
+    const { service, stores } = createDeterministicService();
+
+    await expect(
+      service.createUploadUrl({
+        bucketName: 'private',
+        objectKey: 'dataset/team-1/float-create.txt',
+        expiredTime: getFutureDate(10),
+        maxSize: 12.5,
+        uploadPolicy: { defaultContentType: 'text/plain' }
+      })
+    ).rejects.toMatchObject({ code: S3AccessLinkErrCode.uploadSessionNotFound });
+
+    const url = await service.createUploadUrl({
+      bucketName: 'private',
+      objectKey: 'dataset/team-1/legacy-float-read.txt',
+      expiredTime: getFutureDate(10),
+      maxSize: 1024,
+      uploadPolicy: { defaultContentType: 'text/plain' },
+      fileHint: { filename: 'legacy-float-read.txt', size: 12.5 }
+    });
+    const token = extractLastPathSegment(url);
+    const stored = Array.from(stores.uploadSessions.values())[0];
+    expect(stored).toBeDefined();
+    stored!.maxSize = 12.5;
+
+    await expect(service.verifyUploadToken(token)).resolves.toMatchObject({
+      bucketName: 'private',
+      objectKey: 'dataset/team-1/legacy-float-read.txt',
+      maxSize: 12.5,
+      fileHint: { filename: 'legacy-float-read.txt', size: 12.5 }
+    });
+  });
+
   it('fences stale completion updates after a lease is reclaimed', async () => {
     const { service } = createDeterministicService();
     const url = await service.createUploadUrl({

@@ -7,11 +7,13 @@ import {
   CreateFullTextMigrationLogWriteSchema,
   FullTextMigrationEngineSchema,
   FullTextMigrationLogDomainReadSchema,
+  UpdateFullTextMigrationLogExpectedSchema,
   UpdateFullTextMigrationLogWriteSchema,
   type CreateFullTextMigrationLogWriteInput,
   type FullTextMigrationEngine,
   type FullTextMigrationLogDomainDTO,
   type FullTextMigrationLogRepository,
+  type UpdateFullTextMigrationLogExpectedInput,
   type UpdateFullTextMigrationLogWriteInput
 } from '../repo.type';
 import { fullTextMigrationLogMongoCollection, type FullTextMigrationLogMongoDoc } from './schema';
@@ -128,17 +130,40 @@ export class MongoFullTextMigrationLogRepository
   async updateByMigrationId({
     migrationId,
     data,
+    expected,
     tx
   }: {
     migrationId: string;
     data: UpdateFullTextMigrationLogWriteInput;
+    expected?: UpdateFullTextMigrationLogExpectedInput;
     tx?: DbSession;
   }): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const parsed = UpdateFullTextMigrationLogWriteSchema.parse(data);
+    const parsedExpected =
+      expected !== undefined ? UpdateFullTextMigrationLogExpectedSchema.parse(expected) : undefined;
     if (migrationId.length === 0) {
       return false;
     }
+
+    const filterConditions: Record<string, unknown>[] = [{ migrationId }];
+    if (parsedExpected?.status !== undefined) {
+      // 读路径将缺失或 null 的历史 status 归一化为 running，CAS 匹配 running 时需覆盖该历史形态。
+      filterConditions.push(
+        parsedExpected.status === 'running'
+          ? { $or: [{ status: 'running' }, { status: null }, { status: { $exists: false } }] }
+          : { status: parsedExpected.status }
+      );
+    }
+    if (parsedExpected?.updatedAt !== undefined) {
+      filterConditions.push(
+        parsedExpected.updatedAt === null
+          ? { $or: [{ updatedAt: { $exists: false } }, { updatedAt: null }] }
+          : { updatedAt: parsedExpected.updatedAt }
+      );
+    }
+    const filter =
+      filterConditions.length === 1 ? filterConditions[0]! : { $and: filterConditions };
 
     const setFields: Partial<FullTextMigrationLogMongoDoc> = {
       updatedAt: parsed.updatedAt ?? new Date()
@@ -172,7 +197,7 @@ export class MongoFullTextMigrationLogRepository
 
     // 续跑将状态切回 running 时可能命中 newEngine_1_status_running 并发唯一冲突，统一映射为 DbUniqueConflictError。
     const res = await this.withUniqueConflict(() =>
-      this.model.updateOne({ migrationId }, updateDoc, txOpts)
+      this.model.updateOne(filter, updateDoc, txOpts)
     );
 
     return (res.matchedCount ?? 0) > 0;

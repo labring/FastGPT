@@ -280,6 +280,43 @@ describe('s3 access link', () => {
     ).toBe(1);
   });
 
+  it('verifies a persisted legacy upload session containing float maxSize and fileHint.size on real MongoDB', async () => {
+    const { createS3UploadAccessUrl, verifyS3UploadSessionToken } = await loadAccessLinkModules();
+    const sessionsCol = getMongoTestCollection('s3_upload_sessions');
+
+    const uploadUrl = await createS3UploadAccessUrl({
+      bucketName: 'fastgpt-private',
+      objectKey: 'chat/app/user/chat/legacy-float.txt',
+      expiredTime: getFutureDate(10),
+      maxSize: 1024,
+      uploadPolicy: {
+        defaultContentType: 'text/plain',
+        allowedExtensions: ['.txt']
+      },
+      fileHint: {
+        filename: 'legacy-float.txt',
+        size: 12
+      }
+    });
+    const token = extractLastPathSegment(uploadUrl);
+
+    // 模拟历史持久化会话中的浮点 maxSize 与 fileHint.size
+    await sessionsCol.updateOne(
+      { objectKey: 'chat/app/user/chat/legacy-float.txt' },
+      { $set: { maxSize: 12.5, 'fileHint.size': 12.5 } }
+    );
+
+    await expect(verifyS3UploadSessionToken(token)).resolves.toMatchObject({
+      bucketName: 'fastgpt-private',
+      objectKey: 'chat/app/user/chat/legacy-float.txt',
+      maxSize: 12.5,
+      fileHint: {
+        filename: 'legacy-float.txt',
+        size: 12.5
+      }
+    });
+  });
+
   it('supports path based public download URL prefix', async () => {
     const { createS3DownloadAccessUrl } = await loadAccessLinkModules({
       fileDomain: 'https://app.example.com/',

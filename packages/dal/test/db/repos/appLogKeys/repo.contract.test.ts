@@ -10,10 +10,11 @@ import {
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
-import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
+  assertLegacyMongoIndexUpgradeInPlace,
   collectMongoWinningPlanStages,
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
@@ -533,9 +534,7 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
       }
 
       const collection = db.collection(AppLogKeysCollectionName);
-      // 1. 模拟旧版 logkeysSchema.ts 预置存量非唯一索引与存量文档（含 __v: 0 与历史未知 key）
-      await collection.createIndex({ teamId: 1, appId: 1 });
-
+      // 1. 模拟旧版 logkeysSchema.ts 预置存量文档（含 __v: 0 与历史未知 key）并验证存量索引原地只增升级
       const legacyId = createEntityId();
       const legacyTeamId = createEntityId();
       const legacyAppId = createEntityId();
@@ -547,15 +546,13 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
         __v: 0
       });
 
-      const beforeIndexes = await collection.indexes();
-
-      // 2. 执行只增同步与检查：原样保留存量非唯一索引 teamId_1_appId_1，并增量创建托管索引 fg_app_log_keys_app_id
-      const syncReport = await syncMongoCollectionIndexes({
-        client: harness.client,
-        collections: [appLogKeysMongoCollection]
-      });
-      expect(syncReport.errors).toEqual([]);
-      expect(syncReport.optionDriftWarnings).toEqual([]);
+      const { report: syncReport, liveIndexes: afterIndexes } =
+        await assertLegacyMongoIndexUpgradeInPlace({
+          client: harness.client,
+          collection: appLogKeysMongoCollection,
+          legacyIndexes: [{ key: { teamId: 1, appId: 1 } }],
+          expectedCreatedIndexNames: ['fg_app_log_keys_app_id']
+        });
       expect(syncReport.created).toEqual([
         { collection: AppLogKeysCollectionName, indexName: 'fg_app_log_keys_app_id' }
       ]);
@@ -571,8 +568,7 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
       expect(inspect.optionMismatches).toEqual([]);
       expect(inspect.extraManagedIndexes).toEqual([]);
 
-      const afterIndexes = await collection.indexes();
-      expect(afterIndexes.length).toBe(beforeIndexes.length + 1);
+      expect(afterIndexes.length).toBe(3);
       const teamAppIndex = afterIndexes.find((index) => index.name === 'teamId_1_appId_1');
       expect(teamAppIndex?.unique).toBeUndefined();
       const appIdIndex = afterIndexes.find((index) => index.name === 'fg_app_log_keys_app_id');
