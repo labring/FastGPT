@@ -215,7 +215,6 @@
   "sandbox_new_folder_placeholder": "새 폴더...",
   "sandbox_no_file": "샌드박스에 아직 파일이 없습니다",
   "sandbox_open_file_failed": "파일 열기 실패",
-  "sandbox_reconnect_retry_tip": "네트워크를 확인한 후 다시 시도를 클릭하세요. 네트워크가 변경되면 자동으로 다시 연결됩니다.",
   "sandbox_rename": "이름 변경",
   "sandbox_rename_failed": "이름 변경 실패",
   "sandbox_retry": "다시 시도",

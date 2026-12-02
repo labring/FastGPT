@@ -215,7 +215,6 @@
   "sandbox_new_folder_placeholder": "New folder...",
   "sandbox_no_file": "There are no files in the sandbox yet",
   "sandbox_open_file_failed": "Failed to open file",
-  "sandbox_reconnect_retry_tip": "Check your network and click Retry, or wait for a network change to reconnect automatically.",
   "sandbox_rename": "Rename",
   "sandbox_rename_failed": "Rename failed",
   "sandbox_retry": "Retry",

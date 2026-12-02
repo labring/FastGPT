@@ -215,7 +215,6 @@
   "sandbox_new_folder_placeholder": "Yeni klasör...",
   "sandbox_no_file": "Sanal makinede henüz dosya yok",
   "sandbox_open_file_failed": "Dosya açılamadı",
-  "sandbox_reconnect_retry_tip": "Ağını kontrol edip Yeniden dene'ye tıkla; ağ değiştiğinde bağlantı otomatik olarak yeniden denenir.",
   "sandbox_rename": "Yeniden adlandır",
   "sandbox_rename_failed": "Yeniden adlandırılamadı",
   "sandbox_retry": "Yeniden dene",

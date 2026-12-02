@@ -203,13 +203,8 @@ const SandboxEditor = ({
         >
           <MyIcon name="common/errorFill" w="48px" h="48px" color="red.500" />
           <Box mt="16px" fontSize="md" fontWeight="bold" color="myGray.900" textAlign="center">
-            {connectError.title}
+            {connectError}
           </Box>
-          {connectError.description && (
-            <Box mt="8px" fontSize="sm" color="myGray.500" maxW="400px" textAlign="center">
-              {connectError.description}
-            </Box>
-          )}
           <Button mt="20px" variant="primary" size="sm" onClick={retryConnect}>
             {t('chat:sandbox_retry')}
           </Button>
@@ -334,9 +329,8 @@ const SandboxEditor = ({
           >
             <Flex alignItems="center" gap={2} minW={0}>
               <MyIcon name="common/errorFill" w="16px" h="16px" color="red.500" flexShrink={0} />
-              <Box fontSize="sm" color="myGray.900" noOfLines={1}>
-                {connectError.title}
-                {connectError.description ? ` ${connectError.description}` : ''}
+              <Box fontSize="sm" color="myGray.900" wordBreak="break-word">
+                {connectError}
               </Box>
             </Flex>
             <Button size="xs" variant="primary" flexShrink={0} onClick={retryConnect}>

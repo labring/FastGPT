@@ -113,24 +113,28 @@ describe('createSandboxReconnectController', () => {
     expect(delays.reduce((sum, item) => sum + item, 0)).toBe(
       SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS
     );
-    expect(controller.isExhausted()).toBe(true);
-    expect(controller.getAttempts()).toBe(7);
     expect(controller.nextDelay()).toBeNull();
   });
 
-  it('stops cleanly when remaining budget is below the initial 3s delay and resets for new cycles', () => {
+  it('stops cleanly when remaining budget is below 3s, tracks deadline expiry, and resets for new cycles', () => {
     let now = 0;
     const controller = createSandboxReconnectController({ now: () => now });
 
+    expect(controller.isExpired()).toBe(false);
     expect(controller.nextDelay()).toBe(SANDBOX_WS_INITIAL_RETRY_DELAY_MS);
-    now = SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS - 2_000;
+    now = SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS;
+    // 恰好到达 5 分钟边界仍允许执行按计划排入的最后一次尝试；超过 5 分钟才判过期。
+    expect(controller.isExpired()).toBe(false);
+    now = SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS + 1;
+    expect(controller.isExpired()).toBe(true);
     expect(controller.nextDelay()).toBeNull();
-    expect(controller.isExhausted()).toBe(true);
 
     controller.reset();
-    expect(controller.isExhausted()).toBe(false);
-    expect(controller.getAttempts()).toBe(0);
+    expect(controller.isExpired()).toBe(false);
     expect(controller.nextDelay()).toBe(SANDBOX_WS_INITIAL_RETRY_DELAY_MS);
+    now =
+      SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS + 1 + SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS - 2_000;
+    expect(controller.nextDelay()).toBeNull();
   });
 });
 
@@ -292,10 +296,7 @@ describe('useSandboxFileStore reconnect lifecycle', () => {
       FakeWebSocket.instances[7].open();
       FakeWebSocket.instances[7].serverClose(1011);
     });
-    expect(latestStore.connectError).toEqual({
-      title: 'chat:sandbox_connect_failed_max_attempts',
-      description: 'chat:sandbox_reconnect_retry_tip'
-    });
+    expect(latestStore.connectError).toBe('chat:sandbox_connect_failed_max_attempts');
     expect(onError).not.toHaveBeenCalled();
 
     // 耗尽后不再继续重试。
@@ -355,7 +356,7 @@ describe('useSandboxFileStore reconnect lifecycle', () => {
     await flush();
 
     expect(apiMocks.getSandboxTicket).toHaveBeenCalledTimes(1);
-    expect(latestStore.connectError).toEqual({ title: 'disk full', description: undefined });
+    expect(latestStore.connectError).toBe('disk full');
     expect(onError).toHaveBeenCalledTimes(1);
 
     // 确定性业务错误不会随网络变化自动重连。
@@ -383,5 +384,68 @@ describe('useSandboxFileStore reconnect lifecycle', () => {
     // 重新进入 preparing 时立刻对外表现为未连接。
     await render({ isPreparing: true });
     expect(latestStore.isWsConnected).toBe(false);
+  });
+
+  it('enters exhausted state without requesting a ticket when a queued timer wakes up past 5 minutes', async () => {
+    await render();
+    await flush();
+    expect(apiMocks.getSandboxTicket).toHaveBeenCalledTimes(1);
+
+    // 首次失败排入 3s 定时器后，模拟标签页挂起 10 分钟再唤醒。
+    await act(async () => {
+      FakeWebSocket.instances[0].serverClose(1011);
+    });
+    vi.setSystemTime(Date.now() + 10 * 60 * 1_000);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    await flush();
+
+    expect(apiMocks.getSandboxTicket).toHaveBeenCalledTimes(1);
+    expect(latestStore.connectError).toBe('chat:sandbox_connect_failed_max_attempts');
+  });
+
+  it('resets backoff only on valid JSON-RPC responses or notifications, not incomplete frames', async () => {
+    await render();
+    await flush();
+
+    // 第 1 次断开 -> 等待 3s 后发起第 2 次连接。
+    await act(async () => {
+      FakeWebSocket.instances[0].serverClose(1011);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    // 第 2 次收到缺少 result/error 的不完整 JSON-RPC 帧后断开：不得清零，下一次仍需等 6s。
+    await act(async () => {
+      FakeWebSocket.instances[1].open();
+      FakeWebSocket.instances[1].message({ jsonrpc: '2.0', id: 1 });
+      FakeWebSocket.instances[1].serverClose(1011);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(3);
+
+    // 第 3 次收到有效 JSON-RPC 响应后断开：已清零退避，下一次只需等 3s。
+    await act(async () => {
+      FakeWebSocket.instances[2].open();
+      FakeWebSocket.instances[2].message({ jsonrpc: '2.0', id: 99, result: { ok: true } });
+      FakeWebSocket.instances[2].serverClose(1011);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(4);
   });
 });

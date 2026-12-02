@@ -11,24 +11,18 @@ export const SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS = 5 * 60 * 1_000;
 export type SandboxReconnectController = {
   /** 记录一次失败并返回下一次重连延迟（ms）；达到总时长上限后返回 null 表示停止重试。 */
   nextDelay: () => number | null;
+  /** 定时器唤醒后复核当前是否已越过 5 分钟总预算（保留按计划到达 5 分钟边界的最后一次尝试）。 */
+  isExpired: () => boolean;
   /** 连接真正可用或重启重连时清零状态，下次中断重新从 3 秒开始。 */
   reset: () => void;
-  /** 当前是否已耗尽退避总时长并停止自动重试。 */
-  isExhausted: () => boolean;
-  /** 当前退避周期内已安排的重试次数。 */
-  getAttempts: () => number;
 };
 
-/** 创建有限次指数退避控制器（按首次失败起算总时长预算）。 */
+/** 创建有限次指数退避控制器（按首次失败起算 5 分钟总时长预算）。 */
 export const createSandboxReconnectController = (
   options: {
-    initialDelayMs?: number;
-    maxTotalDurationMs?: number;
     now?: () => number;
   } = {}
 ): SandboxReconnectController => {
-  const initialDelayMs = options.initialDelayMs ?? SANDBOX_WS_INITIAL_RETRY_DELAY_MS;
-  const maxTotalDurationMs = options.maxTotalDurationMs ?? SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS;
   const now = options.now ?? (() => Date.now());
 
   let attempts = 0;
@@ -45,25 +39,32 @@ export const createSandboxReconnectController = (
       }
 
       const elapsed = Math.max(0, currentTime - startedAt);
-      const remaining = maxTotalDurationMs - elapsed;
+      const remaining = SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS - elapsed;
 
       // 剩余预算不足一个最小退避间隔时停止重试，避免在 5 分钟边界附近触发极短间隔抖动重试。
-      if (remaining < initialDelayMs) {
+      if (remaining < SANDBOX_WS_INITIAL_RETRY_DELAY_MS) {
         exhausted = true;
         return null;
       }
 
-      const delay = Math.min(initialDelayMs * 2 ** attempts, remaining);
+      const delay = Math.min(SANDBOX_WS_INITIAL_RETRY_DELAY_MS * 2 ** attempts, remaining);
       attempts += 1;
       return delay;
+    },
+    isExpired() {
+      if (exhausted) return true;
+      if (startedAt === null) return false;
+      const expired = now() - startedAt > SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS;
+      if (expired) {
+        exhausted = true;
+      }
+      return expired;
     },
     reset() {
       attempts = 0;
       startedAt = null;
       exhausted = false;
-    },
-    isExhausted: () => exhausted,
-    getAttempts: () => attempts
+    }
   };
 };
 

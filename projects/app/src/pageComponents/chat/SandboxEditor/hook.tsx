@@ -122,6 +122,50 @@ const isDiskQuotaExceededApiError = (error: unknown): boolean =>
   'statusText' in error &&
   error.statusText === SandboxErrEnum.agentSandboxDiskQuotaExceeded;
 
+type ParsedSandboxRpcMessage =
+  | {
+      kind: 'response';
+      id: number;
+      result?: unknown;
+      error?: { message?: string; code?: number };
+    }
+  | {
+      kind: 'notification';
+      method: string;
+      params?: unknown;
+    };
+
+/** 单一入口校验服务端 JSON-RPC 2.0 响应或通知；仅有效消息才可清零退避并分发处理。 */
+const parseSandboxRpcMessage = (data: unknown): ParsedSandboxRpcMessage | null => {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const record = data as Record<string, unknown>;
+  if (record.jsonrpc !== '2.0') return null;
+
+  if (typeof record.method === 'string' && record.method.length > 0) {
+    return { kind: 'notification', method: record.method, params: record.params };
+  }
+
+  const hasResult = 'result' in record;
+  const hasError =
+    typeof record.error === 'object' && record.error !== null && !Array.isArray(record.error);
+  if (typeof record.id === 'number' && Number.isFinite(record.id) && (hasResult || hasError)) {
+    const rawError = hasError ? (record.error as Record<string, unknown>) : undefined;
+    return {
+      kind: 'response',
+      id: record.id,
+      result: record.result,
+      error: rawError
+        ? {
+            message: typeof rawError.message === 'string' ? rawError.message : undefined,
+            code: typeof rawError.code === 'number' ? rawError.code : undefined
+          }
+        : undefined
+    };
+  }
+
+  return null;
+};
+
 /**
  * useSandboxEditor —— UI Hook
  *
@@ -457,10 +501,7 @@ export const useSandboxFileStore = ({
   const [loadingRoot, setLoadingRoot] = useState(false);
   const [downloadingFile, setDownloadingFile] = useState(false);
   const [isWsConnected, setIsWsConnected] = useState(false);
-  const [connectError, setConnectError] = useState<{
-    title: string;
-    description?: string;
-  } | null>(null);
+  const [connectError, setConnectError] = useState<string | null>(null);
 
   // 多标签页状态与选中节点路径状态
   const [openedFiles, setOpenedFiles] = useState<OpenedFile[]>([]);
@@ -500,9 +541,9 @@ export const useSandboxFileStore = ({
     connectPromiseRef.current = promise;
   }, []);
 
-  const stopConnectWithError = useMemoizedFn((errMsg: string, description?: string) => {
+  const stopConnectWithError = useMemoizedFn((errMsg: string) => {
     setIsWsConnected(false);
-    setConnectError({ title: errMsg, description });
+    setConnectError(errMsg);
     const error = new Error(errMsg);
     stoppedConnectErrorRef.current = error;
     rejectConnectRef.current?.(error);
@@ -510,10 +551,9 @@ export const useSandboxFileStore = ({
   });
 
   // 连接生命周期只响应连接参数；提示文案始终读取最新 render 值。
-  const getExhaustedConnectError = useMemoizedFn(() => ({
-    title: t('chat:sandbox_connect_failed_max_attempts'),
-    description: t('chat:sandbox_reconnect_retry_tip')
-  }));
+  const getExhaustedConnectError = useMemoizedFn(() =>
+    t('chat:sandbox_connect_failed_max_attempts')
+  );
 
   const retryConnect = useCallback(() => {
     retryConnectRef.current?.();
@@ -849,29 +889,39 @@ export const useSandboxFileStore = ({
       }
     };
 
+    const enterRetryExhausted = () => {
+      // 5 分钟指数退避耗尽：停止重试等待手动点击重试，仅在已结束重试状态下监听网络变化自动重启。
+      const exhaustedError = getExhaustedConnectError();
+      setIsWsConnected(false);
+      setConnectError(exhaustedError);
+      stoppedConnectErrorRef.current = new Error(exhaustedError);
+      clearNetworkChangeListener();
+      unsubscribeNetworkChange = subscribeNetworkChangeOnce({
+        onNetworkChange: () => {
+          unsubscribeNetworkChange = null;
+          restartConnect();
+        }
+      });
+    };
+
     const scheduleReconnectOrStop = (generation: number) => {
       if (isDestroyed || generation !== connectGeneration || reconnectTimer !== null) return;
 
       const delay = reconnectController.nextDelay();
       if (delay === null) {
-        // 5 分钟指数退避耗尽：停止重试等待手动点击重试，仅在已结束重试状态下监听网络变化自动重启。
-        const exhaustedError = getExhaustedConnectError();
-        setIsWsConnected(false);
-        setConnectError(exhaustedError);
-        stoppedConnectErrorRef.current = new Error(exhaustedError.title);
-        clearNetworkChangeListener();
-        unsubscribeNetworkChange = subscribeNetworkChangeOnce({
-          onNetworkChange: () => {
-            unsubscribeNetworkChange = null;
-            restartConnect();
-          }
-        });
+        enterRetryExhausted();
         return;
       }
 
       resetConnectPromise();
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
+        if (isDestroyed || generation !== connectGeneration) return;
+        // 浏览器标签页挂起/休眠可能导致定时器延迟唤醒，实际取票前复核 5 分钟总预算。
+        if (reconnectController.isExpired()) {
+          enterRetryExhausted();
+          return;
+        }
         void connect(generation);
       }, delay);
     };
@@ -953,31 +1003,25 @@ export const useSandboxFileStore = ({
         nextWs.onmessage = (event) => {
           if (isDestroyed || generation !== connectGeneration || wsRef.current !== nextWs) return;
           try {
-            const data = JSON.parse(event.data);
-            if (
-              data &&
-              typeof data === 'object' &&
-              data.jsonrpc === '2.0' &&
-              (data.id !== undefined || typeof data.method === 'string')
-            ) {
-              reconnectController.reset();
-            }
-            if (data?.jsonrpc === '2.0' && data.id !== undefined) {
-              const rpcId = Number(data.id);
-              const pending = pendingRpcRequests.get(rpcId);
+            const message = parseSandboxRpcMessage(JSON.parse(event.data));
+            if (!message) return;
+
+            reconnectController.reset();
+            if (message.kind === 'response') {
+              const pending = pendingRpcRequests.get(message.id);
               if (pending) {
-                pendingRpcRequests.delete(rpcId);
-                if (data.error) {
+                pendingRpcRequests.delete(message.id);
+                if (message.error) {
                   const errorMessage =
-                    data.error.code === SANDBOX_RPC_DISK_QUOTA_EXCEEDED_CODE
+                    message.error.code === SANDBOX_RPC_DISK_QUOTA_EXCEEDED_CODE
                       ? t('common:code_error.sandbox_error.agent_sandbox_disk_quota_exceeded')
-                      : data.error.message || 'Sandbox RPC failed';
-                  pending.reject(createSandboxRpcError(errorMessage, data.error.code));
+                      : message.error.message || 'Sandbox RPC failed';
+                  pending.reject(createSandboxRpcError(errorMessage, message.error.code));
                 } else {
-                  pending.resolve(data.result);
+                  pending.resolve(message.result);
                 }
               }
-            } else if (data?.jsonrpc === '2.0' && data.method === 'fs/did_change') {
+            } else if (message.method === 'fs/did_change') {
               void refreshWorkspaceRef.current?.({ preserveExpandedDirs: true });
             }
           } catch (e) {
