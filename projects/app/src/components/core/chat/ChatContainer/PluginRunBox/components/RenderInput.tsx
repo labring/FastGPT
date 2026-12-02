@@ -38,24 +38,56 @@ const parseBooleanPreset = (val: unknown): boolean | undefined => {
   return undefined;
 };
 
+const isEmptyPresetItem = (val: unknown) => val === undefined || val === null || val === '';
+
+const normalizeTimeRangeTuple = (items: unknown[]): [string, string] => [
+  isEmptyPresetItem(items[0]) ? '' : String(items[0]),
+  isEmptyPresetItem(items[1]) ? '' : String(items[1])
+];
+
 /**
  * 按工具输入声明把分享链接等外部预设值转换为表单控件和运行提交一致的类型。
  * 空值或无法解析的值回退到 `input.defaultValue`。
  */
 export const resolvePluginInitialValue = (input: FlowNodeInputItemType, preset: unknown) => {
-  if (preset === undefined || preset === null || preset === '') {
+  if (isEmptyPresetItem(preset)) {
     return input.defaultValue;
   }
 
-  const nonEmptyArray = Array.isArray(preset)
-    ? preset.filter((item) => item !== undefined && item !== null && item !== '')
-    : undefined;
-  if (nonEmptyArray && nonEmptyArray.length === 0) {
+  if (Array.isArray(preset) && preset.every(isEmptyPresetItem)) {
     return input.defaultValue;
   }
 
   const inputType = nodeInputTypeToInputType(input.renderTypeList);
   const valueType = input.valueType;
+
+  // 时间范围按位置区分 [开始, 结束]，不能先过滤空元素，否则只传结束时间会被前移成开始时间。
+  if (inputType === InputTypeEnum.timeRangeSelect) {
+    if (Array.isArray(preset)) {
+      return normalizeTimeRangeTuple(preset);
+    }
+    if (typeof preset === 'string') {
+      const trimmed = preset.trim();
+      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            return parsed.every(isEmptyPresetItem)
+              ? input.defaultValue
+              : normalizeTimeRangeTuple(parsed);
+          }
+        } catch {
+          // 非法 JSON 按单个开始时间透传
+        }
+      }
+      return [preset, ''];
+    }
+    return input.defaultValue;
+  }
+
+  const nonEmptyArray = Array.isArray(preset)
+    ? preset.filter((item) => !isEmptyPresetItem(item))
+    : undefined;
 
   // 布尔开关/布尔变量：将 URL 字符串 "false"/"true" 转为真实布尔值，避免 Switch 误判为选中并提交字符串。
   if (inputType === InputTypeEnum.switch || valueType === WorkflowIOValueTypeEnum.boolean) {

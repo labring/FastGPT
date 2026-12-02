@@ -166,6 +166,16 @@ vi.mock('@/components/core/app/formRender', () => ({
       });
     }
 
+    if (inputType === InputTypeEnum.timeRangeSelect) {
+      // 模拟真实时间范围控件：按位置读取 [start, end]。
+      const range = Array.isArray(value) ? value : [null, null];
+      return React.createElement('div', {
+        'data-testid': fieldName,
+        'data-start': range[0] ?? '',
+        'data-end': range[1] ?? ''
+      });
+    }
+
     if (inputType === InputTypeEnum.numberInput) {
       return React.createElement('input', {
         type: 'number',
@@ -835,6 +845,14 @@ describe('PluginRunBox RenderInput clear input', () => {
       defaultValue: 5,
       required: false
     };
+    const periodInput: FlowNodeInputItemType = {
+      key: 'period',
+      label: 'Period',
+      renderTypeList: [FlowNodeInputTypeEnum.timeRangeSelect],
+      valueType: WorkflowIOValueTypeEnum.arrayString,
+      defaultValue: undefined,
+      required: false
+    };
     const hiddenCustomInput: FlowNodeInputItemType = {
       key: 'tenantToken',
       label: 'TenantToken',
@@ -874,6 +892,7 @@ describe('PluginRunBox RenderInput clear input', () => {
                   tagsInput,
                   multiTagsInput,
                   limitInput,
+                  periodInput,
                   hiddenCustomInput
                 ],
                 chatConfig: {}
@@ -907,6 +926,7 @@ describe('PluginRunBox RenderInput clear input', () => {
                 tags: 'alpha',
                 multiTags: ['beta', 'gamma'],
                 limit: '12',
+                period: ['', '2026-12-02'],
                 tenantToken: 'url-token'
               },
               onNewChat: () => setChatRecords([]),
@@ -939,6 +959,7 @@ describe('PluginRunBox RenderInput clear input', () => {
       '[data-testid="variables.multiTags"]'
     )!;
     const limitEl = container.querySelector<HTMLInputElement>('[data-testid="variables.limit"]')!;
+    const periodEl = container.querySelector<HTMLDivElement>('[data-testid="variables.period"]')!;
 
     expect(regionEl.value).toBe('us');
     expect(emptyEl.value).toBe('keep-default');
@@ -955,10 +976,13 @@ describe('PluginRunBox RenderInput clear input', () => {
     // 数字输入转换为真实 number
     expect(limitEl.value).toBe('12');
     expect(limitEl.getAttribute('data-value-type')).toBe('number');
+    // 时间范围：只指定结束日期时保留空起点位置，避免结束日期前移为开始日期
+    expect(periodEl.getAttribute('data-start')).toBe('');
+    expect(periodEl.getAttribute('data-end')).toBe('2026-12-02');
     // 分享页中 customVariable 隐藏不渲染输入框，但表单仍应携带非空 URL 初值
     expect(container.querySelector('[data-testid="variables.tenantToken"]')).toBeNull();
 
-    // 直接运行：带入类型转换后的预设值（含布尔、多选数组、数字与隐藏 customVariable），空值回退 defaultValue
+    // 直接运行：带入类型转换后的预设值（含布尔、多选数组、数字、时间范围与隐藏 customVariable），空值回退 defaultValue
     const runBtn = Array.from(container.querySelectorAll('button')).find(
       (btn) => btn.textContent === 'common:Run'
     )!;
@@ -977,6 +1001,7 @@ describe('PluginRunBox RenderInput clear input', () => {
       tags: ['alpha'],
       multiTags: ['beta', 'gamma'],
       limit: 12,
+      period: ['', '2026-12-02'],
       tenantToken: 'url-token'
     });
 
@@ -1074,5 +1099,26 @@ describe('resolvePluginInitialValue', () => {
       defaultValue: '[]'
     };
     expect(resolvePluginInitialValue(jsonEditorInput, '["raw"]')).toBe('["raw"]');
+
+    const timeRangeInput: FlowNodeInputItemType = {
+      key: 'period',
+      label: 'Period',
+      renderTypeList: [FlowNodeInputTypeEnum.timeRangeSelect],
+      valueType: WorkflowIOValueTypeEnum.arrayString,
+      defaultValue: ['2026-01-01', '2026-01-31']
+    };
+    expect(resolvePluginInitialValue(timeRangeInput, ['', '2026-12-02'])).toEqual([
+      '',
+      '2026-12-02'
+    ]);
+    expect(resolvePluginInitialValue(timeRangeInput, '["","2026-12-02"]')).toEqual([
+      '',
+      '2026-12-02'
+    ]);
+    expect(resolvePluginInitialValue(timeRangeInput, '2026-12-01')).toEqual(['2026-12-01', '']);
+    expect(resolvePluginInitialValue(timeRangeInput, ['', ''])).toEqual([
+      '2026-01-01',
+      '2026-01-31'
+    ]);
   });
 });
