@@ -1,14 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { mockConfigLean, mockAuthDataset, mockGetDatasetSynonymMappings } = vi.hoisted(() => ({
-  mockConfigLean: vi.fn(),
+const { mockGetConfigById, mockAuthDataset, mockGetDatasetSynonymMappings } = vi.hoisted(() => ({
+  mockGetConfigById: vi.fn(),
   mockAuthDataset: vi.fn(),
   mockGetDatasetSynonymMappings: vi.fn()
 }));
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
-vi.mock('@fastgpt/service/core/dataset/synonym/schema', () => ({
-  MongoDatasetSynonym: { findById: vi.fn(() => ({ lean: mockConfigLean })) }
+vi.mock('@fastgpt/service/core/dataset/synonym/service', () => ({
+  datasetSynonymService: { getConfigById: mockGetConfigById }
 }));
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
   authDataset: mockAuthDataset
@@ -34,7 +34,7 @@ describe('dataset synonym download API', () => {
   });
 
   it('generates normalized CSV from active Mongo mappings (csv 配置)', async () => {
-    mockConfigLean.mockResolvedValue({
+    mockGetConfigById.mockResolvedValue({
       _id: synonymId,
       teamId,
       datasetId,
@@ -45,6 +45,7 @@ describe('dataset synonym download API', () => {
     const res = { setHeader: vi.fn(), end: vi.fn() } as any;
     await downloadHandler({ query: { id: synonymId } } as any, res);
 
+    expect(mockGetConfigById).toHaveBeenCalledWith({ id: synonymId });
     expect(mockGetDatasetSynonymMappings).toHaveBeenCalledWith({
       teamId,
       datasetId,
@@ -61,7 +62,7 @@ describe('dataset synonym download API', () => {
 
   // 下载格式跟随上传格式：xlsx 配置回重新生成的工作簿（不再是强制 CSV）。
   it('regenerates an xlsx workbook when the config was uploaded as xlsx', async () => {
-    mockConfigLean.mockResolvedValue({
+    mockGetConfigById.mockResolvedValue({
       _id: synonymId,
       teamId,
       datasetId,

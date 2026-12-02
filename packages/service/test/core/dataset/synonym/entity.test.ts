@@ -1,10 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Types } from '@fastgpt/service/common/mongo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { serviceEnv } from '@fastgpt/service/env';
-import {
-  MongoDatasetSynonym,
-  MongoDatasetSynonymMapping
-} from '@fastgpt/service/core/dataset/synonym/schema';
+import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import {
   assertDatasetSynonymEnabled,
   getCachedDatasetSynonymConfig,
@@ -24,7 +21,7 @@ describe('dataset synonym feature switch', () => {
   });
 
   it('returns no-op runtime values without querying MongoDB when disabled', async () => {
-    const findConfig = vi.spyOn(MongoDatasetSynonym, 'findOne');
+    const findConfig = vi.spyOn(datasetSynonymService, 'getConfig');
 
     await expect(
       getDatasetSynonymRuntimeConfig({ teamId: 'team-id', datasetId: 'dataset-id' })
@@ -46,22 +43,27 @@ describe('dataset synonym feature switch', () => {
 
   it('reads the latest synonym config for writes with a stale local cache', async () => {
     serviceEnv.DATASET_SYNONYM_ENABLED = true;
-    const scope = { teamId: String(new Types.ObjectId()), datasetId: String(new Types.ObjectId()) };
+    const scope = { teamId: createEntityId(), datasetId: createEntityId() };
     await expect(getCachedDatasetSynonymConfig(scope)).resolves.toBeNull();
 
     // 模拟另一个进程保存并发布词表，本地缓存仍持有旧快照。
-    const config = await MongoDatasetSynonym.create({ ...scope, version: 1, enabled: true });
-    await MongoDatasetSynonymMapping.create({
-      ...scope,
-      synonymFileId: config._id,
-      logicalMappingId: new Types.ObjectId(),
-      fileVersion: 1,
-      standardizedTerm: '退款',
-      normalizedStandardizedTerm: '退款',
-      synonymTerms: ['退钱'],
-      normalizedSynonymTerms: ['退钱'],
-      allTerms: '退款 退钱',
-      fingerprint: 'version-1'
+    const config = await datasetSynonymService.createConfig({
+      data: { ...scope, version: 1, enabled: true }
+    });
+    await datasetSynonymService.createMappings({
+      items: [
+        {
+          ...scope,
+          synonymFileId: config._id,
+          fileVersion: 1,
+          standardizedTerm: '退款',
+          normalizedStandardizedTerm: '退款',
+          synonymTerms: ['退钱'],
+          normalizedSynonymTerms: ['退钱'],
+          allTerms: '退款 退钱',
+          fingerprint: 'version-1'
+        }
+      ]
     });
 
     const context = await getDatasetSynonymTransformContext(scope);
@@ -69,7 +71,14 @@ describe('dataset synonym feature switch', () => {
     expect(context.transformText('如何退钱')).toBe('如何退款');
     await expect(context.isCurrent()).resolves.toBe(true);
 
-    await config.updateOne({ $set: { version: 2, enabled: false } });
+    await datasetSynonymService.disableVersion({
+      data: {
+        id: config._id,
+        ...scope,
+        expectedVersion: 1,
+        version: 2
+      }
+    });
     await expect(context.isCurrent()).resolves.toBe(false);
     const disabled = await getDatasetSynonymTransformContext(scope);
     expect(disabled.version).toBe(2);

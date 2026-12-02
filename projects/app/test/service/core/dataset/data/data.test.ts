@@ -46,10 +46,7 @@ import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
 import { retryDocumentTrainingWork } from '@/service/core/dataset/training/documentActions';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import {
-  MongoDatasetSynonym,
-  MongoDatasetSynonymMapping
-} from '@fastgpt/service/core/dataset/synonym/schema';
+import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
 import {
   DatasetDataIndexStageEnum,
@@ -315,12 +312,14 @@ describe('Dataset data service', () => {
       Object.assign(serviceEnv, { DATASET_SYNONYM_ENABLED: item.synonymEnabled });
       const { data, collection, root, dataset } = await createFailedData(item);
       if (item.synonymEnabled) {
-        await MongoDatasetSynonym.create({
-          teamId: root.teamId,
-          datasetId: dataset._id,
-          version: 3,
-          enabled: true,
-          schemaVersion: DatasetSynonymSchemaVersion
+        await datasetSynonymService.createConfig({
+          data: {
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            version: 3,
+            enabled: true,
+            schemaVersion: DatasetSynonymSchemaVersion
+          }
         });
       }
       const props = { dataId: String(data._id), q: data.q, a: '', model: embeddingModel };
@@ -438,7 +437,7 @@ describe('Dataset data service', () => {
     it('does not persist synonym state when the feature is disabled', async () => {
       serviceEnv.DATASET_SYNONYM_ENABLED = false;
       const { root, dataset, collection } = await createDatasetContext();
-      const findSynonymSpy = vi.spyOn(MongoDatasetSynonym, 'findOne');
+      const findSynonymSpy = vi.spyOn(datasetSynonymService, 'getConfig');
 
       const { insertId } = await mongoSessionRun((session) =>
         createDatasetData({
@@ -461,25 +460,30 @@ describe('Dataset data service', () => {
 
     it('persists the synonym version and leaves the completed stage absent', async () => {
       const { root, dataset, collection } = await createDatasetContext();
-      const synonym = await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      const synonym = await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
-      await MongoDatasetSynonymMapping.create({
-        logicalMappingId: new Types.ObjectId(),
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        synonymFileId: synonym._id,
-        fileVersion: 1,
-        standardizedTerm: '退款',
-        normalizedStandardizedTerm: '退款',
-        synonymTerms: ['退钱'],
-        normalizedSynonymTerms: ['退钱'],
-        allTerms: '退款 退钱',
-        fingerprint: 'refund'
+      await datasetSynonymService.createMappings({
+        items: [
+          {
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            synonymFileId: synonym._id,
+            fileVersion: 1,
+            standardizedTerm: '退款',
+            normalizedStandardizedTerm: '退款',
+            synonymTerms: ['退钱'],
+            normalizedSynonymTerms: ['退钱'],
+            allTerms: '退款 退钱',
+            fingerprint: 'refund'
+          }
+        ]
       });
 
       const { insertId } = await mongoSessionRun((session) =>
@@ -501,7 +505,7 @@ describe('Dataset data service', () => {
 
     it('should read and validate the current synonym configuration for every write', async () => {
       const { root, dataset, collection } = await createDatasetContext();
-      const findSynonymSpy = vi.spyOn(MongoDatasetSynonym, 'findOne');
+      const findSynonymSpy = vi.spyOn(datasetSynonymService, 'getConfig');
 
       for (const q of ['first chunk', 'second chunk']) {
         await mongoSessionRun((session) =>
@@ -523,25 +527,30 @@ describe('Dataset data service', () => {
 
     it('should write transformed synonym text to embedding and Milvus full-text inputs', async () => {
       const { root, dataset, collection } = await createDatasetContext();
-      const synonym = await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      const synonym = await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
-      await MongoDatasetSynonymMapping.create({
-        logicalMappingId: new Types.ObjectId(),
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        synonymFileId: synonym._id,
-        fileVersion: 1,
-        standardizedTerm: '退款',
-        normalizedStandardizedTerm: '退款',
-        synonymTerms: ['退钱'],
-        normalizedSynonymTerms: ['退钱'],
-        allTerms: '退款 退钱',
-        fingerprint: 'refund'
+      await datasetSynonymService.createMappings({
+        items: [
+          {
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            synonymFileId: synonym._id,
+            fileVersion: 1,
+            standardizedTerm: '退款',
+            normalizedStandardizedTerm: '退款',
+            synonymTerms: ['退钱'],
+            normalizedSynonymTerms: ['退钱'],
+            allTerms: '退款 退钱',
+            fingerprint: 'refund'
+          }
+        ]
       });
 
       await mongoSessionRun((session) =>
@@ -568,15 +577,25 @@ describe('Dataset data service', () => {
 
     it('should abort and clean new vectors when the synonym snapshot changes during embedding', async () => {
       const { root, dataset, collection } = await createDatasetContext();
-      const synonym = await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      const synonym = await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await MongoDatasetSynonym.updateOne({ _id: synonym._id }, { $set: { version: 2 } });
+        await datasetSynonymService.activateVersion({
+          data: {
+            id: synonym._id,
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            expectedVersion: 1,
+            version: 2
+          }
+        });
         return createMockVectorsResponse(inputs.map((input) => input.input));
       });
 
@@ -940,12 +959,14 @@ describe('Dataset data service', () => {
 
     it('should preserve concurrent edits and clean replacement vectors when rebuild CAS fails', async () => {
       const { root, dataset, data } = await createMongoData();
-      await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
         await MongoDatasetData.updateOne(
@@ -1124,30 +1145,35 @@ describe('Dataset data service', () => {
         ]
       });
       const { root, dataset, data } = context;
-      const synonym = await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 2,
-        enabled,
-        schemaVersion: DatasetSynonymSchemaVersion
+      const synonym = await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 2,
+          enabled,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
       for (const [fileVersion, term] of [
         [1, '返款'],
         [2, currentTerm]
       ] as const) {
         if ((fileVersion === 1 && !hasHistory) || (fileVersion === 2 && !enabled)) continue;
-        await MongoDatasetSynonymMapping.create({
-          logicalMappingId: new Types.ObjectId(),
-          teamId: root.teamId,
-          datasetId: dataset._id,
-          synonymFileId: synonym._id,
-          fileVersion,
-          standardizedTerm: term,
-          normalizedStandardizedTerm: term,
-          synonymTerms: ['退钱'],
-          normalizedSynonymTerms: ['退钱'],
-          allTerms: `${term} 退钱`,
-          fingerprint: `${term}:退钱`
+        await datasetSynonymService.createMappings({
+          items: [
+            {
+              teamId: String(root.teamId),
+              datasetId: String(dataset._id),
+              synonymFileId: synonym._id,
+              fileVersion,
+              standardizedTerm: term,
+              normalizedStandardizedTerm: term,
+              synonymTerms: ['退钱'],
+              normalizedSynonymTerms: ['退钱'],
+              allTerms: `${term} 退钱`,
+              fingerprint: `${term}:退钱`
+            }
+          ]
         });
       }
       await MongoDatasetData.updateOne(
@@ -1276,27 +1302,32 @@ describe('Dataset data service', () => {
             { type: DatasetDataIndexTypeEnum.default, text: '稳定文本', dataId: 'old_stable' }
           ]
         });
-        const config = await MongoDatasetSynonym.create({
-          teamId: root.teamId,
-          datasetId: dataset._id,
-          version: 3,
-          enabled: true,
-          schemaVersion: DatasetSynonymSchemaVersion,
-          // 版本 2 是删除词表后形成的空版本
-          ...(recordEmpty ? { emptyVersions: [2] } : {})
+        const config = await datasetSynonymService.createConfig({
+          data: {
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            version: 3,
+            enabled: true,
+            schemaVersion: DatasetSynonymSchemaVersion,
+            // 版本 2 是删除词表后形成的空版本
+            ...(recordEmpty ? { emptyVersions: [2] } : {})
+          }
         });
-        await MongoDatasetSynonymMapping.create({
-          logicalMappingId: new Types.ObjectId(),
-          teamId: root.teamId,
-          datasetId: dataset._id,
-          synonymFileId: config._id,
-          fileVersion: 3,
-          standardizedTerm: '新标准词',
-          normalizedStandardizedTerm: '新标准词',
-          synonymTerms: ['新别名'],
-          normalizedSynonymTerms: ['新别名'],
-          allTerms: '新标准词 新别名',
-          fingerprint: '新标准词:新别名'
+        await datasetSynonymService.createMappings({
+          items: [
+            {
+              teamId: String(root.teamId),
+              datasetId: String(dataset._id),
+              synonymFileId: config._id,
+              fileVersion: 3,
+              standardizedTerm: '新标准词',
+              normalizedStandardizedTerm: '新标准词',
+              synonymTerms: ['新别名'],
+              normalizedSynonymTerms: ['新别名'],
+              allTerms: '新标准词 新别名',
+              fingerprint: '新标准词:新别名'
+            }
+          ]
         });
         const oldUpdateTime = new Date('2024-01-01T00:00:00.000Z');
         await MongoDatasetData.updateOne(
@@ -1388,8 +1419,8 @@ describe('Dataset data service', () => {
         });
         serviceEnv.DATASET_SYNONYM_ENABLED = enabled;
         const buildPatch = vi.spyOn(DatasetDataIndexOperation.prototype, 'buildPatch');
-        const findConfig = vi.spyOn(MongoDatasetSynonym, 'findOne');
-        const findMappings = vi.spyOn(MongoDatasetSynonymMapping, 'find');
+        const findConfig = vi.spyOn(datasetSynonymService, 'getConfig');
+        const findMappings = vi.spyOn(datasetSynonymService, 'getMappings');
         try {
           await rebuildDatasetDataIndexes({
             dataId: String(data._id),
@@ -1563,25 +1594,30 @@ describe('Dataset data service', () => {
         q: 'unrelated body',
         indexes: [{ type: DatasetDataIndexTypeEnum.custom, text: '退钱', dataId: 'old_vector' }]
       });
-      const synonym = await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      const synonym = await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
-      await MongoDatasetSynonymMapping.create({
-        logicalMappingId: new Types.ObjectId(),
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        synonymFileId: synonym._id,
-        fileVersion: 1,
-        standardizedTerm: '退款',
-        normalizedStandardizedTerm: '退款',
-        synonymTerms: ['退钱'],
-        normalizedSynonymTerms: ['退钱'],
-        allTerms: '退款 退钱',
-        fingerprint: '退款:退钱'
+      await datasetSynonymService.createMappings({
+        items: [
+          {
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            synonymFileId: synonym._id,
+            fileVersion: 1,
+            standardizedTerm: '退款',
+            normalizedStandardizedTerm: '退款',
+            synonymTerms: ['退钱'],
+            normalizedSynonymTerms: ['退钱'],
+            allTerms: '退款 退钱',
+            fingerprint: '退款:退钱'
+          }
+        ]
       });
       await MongoDatasetData.updateOne(
         { _id: data._id },
@@ -1606,15 +1642,25 @@ describe('Dataset data service', () => {
 
     it('rolls back rebuilt indexes when the synonym snapshot changes during embedding', async () => {
       const { root, dataset, data } = await createMongoData();
-      const synonym = await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      const synonym = await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await MongoDatasetSynonym.updateOne({ _id: synonym._id }, { $set: { version: 2 } });
+        await datasetSynonymService.activateVersion({
+          data: {
+            id: synonym._id,
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            expectedVersion: 1,
+            version: 2
+          }
+        });
         return createMockVectorsResponse(inputs.map((input) => input.input));
       });
       await expect(
@@ -1747,12 +1793,14 @@ describe('Dataset data service', () => {
 
     it('should preserve concurrent data edits and clean newly generated system vectors', async () => {
       const { root, dataset, data } = await createMongoData({ q: 'old question', a: '' });
-      await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
         await MongoDatasetData.updateOne(
@@ -1785,15 +1833,25 @@ describe('Dataset data service', () => {
 
     it('should reject stale system vectors when the synonym matcher changes', async () => {
       const { root, dataset, data } = await createMongoData({ q: '退钱', a: '' });
-      const synonym = await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      const synonym = await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await MongoDatasetSynonym.updateOne({ _id: synonym._id }, { $set: { version: 2 } });
+        await datasetSynonymService.activateVersion({
+          data: {
+            id: synonym._id,
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            expectedVersion: 1,
+            version: 2
+          }
+        });
         return createMockVectorsResponse(inputs.map((input) => input.input));
       });
 

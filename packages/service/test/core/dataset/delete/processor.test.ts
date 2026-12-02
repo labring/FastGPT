@@ -16,10 +16,7 @@ import { datasetCollectionTagService } from '@fastgpt/service/core/dataset/tag/s
 import { MongoDatasetCollectionTagsV2 } from '@fastgpt/service/core/dataset/tag/schemaV2';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { getUser } from '@test/datas/users';
-import {
-  MongoDatasetSynonym,
-  MongoDatasetSynonymMapping
-} from '@fastgpt/service/core/dataset/synonym/schema';
+import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -249,25 +246,30 @@ describe('datasetDeleteProcessor', () => {
       type: DatasetTypeEnum.dataset,
       deleteTime
     });
-    const synonym = await MongoDatasetSynonym.create({
-      teamId: user.teamId,
-      datasetId: childDataset._id,
-      version: 1,
-      enabled: true,
-      schemaVersion: DatasetSynonymSchemaVersion
+    const synonym = await datasetSynonymService.createConfig({
+      data: {
+        teamId: String(user.teamId),
+        datasetId: String(childDataset._id),
+        version: 1,
+        enabled: true,
+        schemaVersion: DatasetSynonymSchemaVersion
+      }
     });
-    await MongoDatasetSynonymMapping.create({
-      logicalMappingId: new Types.ObjectId(),
-      teamId: user.teamId,
-      datasetId: childDataset._id,
-      synonymFileId: synonym._id,
-      fileVersion: 1,
-      standardizedTerm: '退款',
-      normalizedStandardizedTerm: '退款',
-      synonymTerms: ['退钱'],
-      normalizedSynonymTerms: ['退钱'],
-      allTerms: '退款 退钱',
-      fingerprint: 'refund'
+    await datasetSynonymService.createMappings({
+      items: [
+        {
+          teamId: String(user.teamId),
+          datasetId: String(childDataset._id),
+          synonymFileId: synonym._id,
+          fileVersion: 1,
+          standardizedTerm: '退款',
+          normalizedStandardizedTerm: '退款',
+          synonymTerms: ['退钱'],
+          normalizedSynonymTerms: ['退钱'],
+          allTerms: '退款 退钱',
+          fingerprint: 'refund'
+        }
+      ]
     });
 
     const legacyTagCollection =
@@ -457,11 +459,17 @@ describe('datasetDeleteProcessor', () => {
         datasetId: otherTeamDataset._id
       })
     ).toBe(1);
-    await expect(MongoDatasetSynonym.countDocuments({ datasetId: childDataset._id })).resolves.toBe(
-      0
-    );
     await expect(
-      MongoDatasetSynonymMapping.countDocuments({ datasetId: childDataset._id })
+      datasetSynonymService.getConfig({
+        teamId: String(user.teamId),
+        datasetId: String(childDataset._id)
+      })
+    ).resolves.toBeNull();
+    await expect(
+      datasetSynonymService.countMappings({
+        teamId: String(user.teamId),
+        datasetId: String(childDataset._id)
+      })
     ).resolves.toBe(0);
   });
 });

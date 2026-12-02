@@ -19,10 +19,7 @@ import {
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import {
-  MongoDatasetSynonym,
-  MongoDatasetSynonymMapping
-} from '@fastgpt/service/core/dataset/synonym/schema';
+import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -41,19 +38,24 @@ it('reclaims the old synonym version on reconciliation while a QA error remains'
   try {
     const { collection, scope } = await createDatasetCollectionFixture();
     const { teamId, datasetId, collectionId } = scope;
-    const config = await MongoDatasetSynonym.create({ teamId, datasetId, version: 2 });
-    const oldMapping = await MongoDatasetSynonymMapping.create({
-      teamId,
-      datasetId,
-      synonymFileId: config._id,
-      logicalMappingId: new Types.ObjectId(),
-      fileVersion: 1,
-      standardizedTerm: '退款',
-      normalizedStandardizedTerm: '退款',
-      synonymTerms: ['退钱'],
-      normalizedSynonymTerms: ['退钱'],
-      allTerms: '退款 退钱',
-      fingerprint: 'old-version'
+    const config = await datasetSynonymService.createConfig({
+      data: { teamId: String(teamId), datasetId: String(datasetId), version: 2 }
+    });
+    await datasetSynonymService.createMappings({
+      items: [
+        {
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          synonymFileId: config._id,
+          fileVersion: 1,
+          standardizedTerm: '退款',
+          normalizedStandardizedTerm: '退款',
+          synonymTerms: ['退钱'],
+          normalizedSynonymTerms: ['退钱'],
+          allTerms: '退款 退钱',
+          fingerprint: 'old-version'
+        }
+      ]
     });
     await MongoDatasetData.create({ ...scope, q: '如何退钱', synonymVersion: 2 });
     const [failedQa] = await datasetQaTrainingService.createMany({
@@ -73,7 +75,13 @@ it('reclaims the old synonym version on reconciliation while a QA error remains'
 
     await reconcileDatasetTraining(collectionId);
 
-    expect(await MongoDatasetSynonymMapping.exists({ _id: oldMapping._id })).toBeNull();
+    await expect(
+      datasetSynonymService.getMappings({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        fileVersion: 1
+      })
+    ).resolves.toEqual([]);
     expect(await datasetQaTrainingService.exists({ id: failedQa._id })).toBe(true);
     expect((await MongoDatasetCollection.findById(collectionId).lean())?.training).toMatchObject({
       status: 'active',
