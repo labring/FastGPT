@@ -1174,7 +1174,6 @@ describe('parseToolId', () => {
       }
 
       const duration = Date.now() - start;
-      console.log(`Parsed ${iterations} tool IDs in ${duration}ms`);
 
       // 性能检查: 10000 次解析应该在 100ms 内完成
       expect(duration).toBeLessThan(100);

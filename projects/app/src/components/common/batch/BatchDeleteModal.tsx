@@ -3,6 +3,7 @@ import { Box, Button, Flex, HStack, VStack } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import MyIcon from '@fastgpt/web/components/common/Icon';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import DeleteConfirmInput from '@fastgpt/web/components/common/DeleteConfirmInput';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useToast } from '@fastgpt/web/hooks/useToast';
@@ -300,9 +301,11 @@ export const CommonBatchDeleteModal = <T extends BatchDeleteItemType>({
                     h={'16px'}
                     flexShrink={0}
                   />
-                  <Box isTruncated title={item.name} flex={1}>
-                    {item.name}
-                  </Box>
+                  <MyTooltip label={item.name} showOnlyWhenOverflow>
+                    <Box isTruncated flex={1} minW={0}>
+                      {item.name}
+                    </Box>
+                  </MyTooltip>
                 </Flex>
               ))}
             </VStack>

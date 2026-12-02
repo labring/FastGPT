@@ -22,7 +22,6 @@ const LanguageMenuTrigger = ({ iconName, label, isCollapsed = false }: Props) =>
       borderRadius="4px"
       cursor="pointer"
       color="myGray.600"
-      title={label}
     >
       <Flex alignItems="center" gap={1} flex="0 1 auto" minW={0} maxW="100%">
         <MyIcon name={iconName} w="18px" color="currentColor" flexShrink={0} />

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { Box, Button, Flex, HStack, Text, Textarea } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { postAdminCheckModeration } from '@/web/core/plugin/admin/moderation/api';
@@ -223,18 +224,20 @@ const ModerationTestCard: React.FC<ModerationTestCardProps> = ({ activePlugin })
             mt={2}
           >
             {/* 右上角关闭按钮 */}
-            <Box
-              position={'absolute'}
-              top={'6px'}
-              right={'6px'}
-              cursor={'pointer'}
-              color={'myGray.500'}
-              _hover={{ color: 'myGray.800' }}
-              onClick={() => setIsDetailCardClosed(true)}
-              title={t('admin:moderation.close_detail')}
-            >
-              <MyIcon name="common/closeLight" w={'16px'} />
-            </Box>
+            <MyTooltip label={t('admin:moderation.close_detail')}>
+              <Box
+                position={'absolute'}
+                top={'6px'}
+                right={'6px'}
+                cursor={'pointer'}
+                color={'myGray.500'}
+                _hover={{ color: 'myGray.800' }}
+                onClick={() => setIsDetailCardClosed(true)}
+                aria-label={t('admin:moderation.close_detail')}
+              >
+                <MyIcon name="common/closeLight" w={'16px'} />
+              </Box>
+            </MyTooltip>
 
             <Flex flexDirection={'column'} gap={2} pr={6}>
               {/* 命中标签 */}

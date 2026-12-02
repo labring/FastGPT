@@ -32,6 +32,10 @@ vi.mock('@/web/core/plugin/admin/moderation/api', () => ({
 vi.mock('@fastgpt/web/components/common/Icon', () => ({
   default: ({ name }: { name: string }) => React.createElement('span', { 'data-icon': name })
 }));
+vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
+  default: ({ children }: React.PropsWithChildren) =>
+    React.createElement(React.Fragment, null, children)
+}));
 vi.mock('@/web/core/plugin/admin/moderation/highlight', () => ({
   extractContentSnippet: (text: string) => text,
   renderHighlightedModerationContent: (text: string) => text

@@ -1,6 +1,6 @@
 # 代码规范
 
-本文档约束新增或修改的业务代码；存量代码在修改相关模块时渐进对齐，不借无关 PR 批量重构。方案取舍见[工程设计原则与质量把控](./design-principles.md)。
+本文档约束新增或修改的业务代码；存量代码在修改相关模块时渐进对齐，不借无关 PR 批量重构。已由 [eslint.config.mjs](../../eslint.config.mjs)（`pnpm lint:diff`）强制校验的语法与导入边界红线不再在此重复；方案取舍见[工程设计原则与质量把控](./design-principles.md)。
 
 ## 模块边界与目录分层
 
@@ -23,7 +23,7 @@
 - **单向依赖**：只能向下依赖，禁止反向依赖上层；原子层与实例业务层禁止 import 其他实例的 `schema.ts`、`entity.ts`、`service.ts`。
 - **操作函数注入**：跨实例依赖优先传操作函数，不传其他实例的模块对象、Model 或整个 service；函数签名由使用方在本实例用 `type` 声明最小契约，不用 `typeof` 引用其他实例实现。单实例用例由 API 层直接调实例业务层，不新增纯透传编排函数。
 - **鉴权与事务归属**：`auth.ts` 仅由 API 层或编排层入口调用，实例业务层接收已确认的 `teamId`、`tmbId` 等可信参数；事务由发起组合的层通过 `runInTransaction` 开启并逐层显式传入 `tx?: DbSession`（见[数据写操作支持可选 `tx?: DbSession` 显式事务参数](#数据写操作支持可选-tx-dbsession-显式事务参数)）。
-- **包与持久化隔离**：`global/core/` 禁止引入 `mongoose`、`kysely`、`pg`、`mysql2`、服务端 SDK，严禁声明物理表名/集合名，实体 ID 统一用 `@fastgpt/global/common/string/entityId`；`service/core/` 禁止被 `packages/web/` 或前端页面直接引用；除 `**/mongo/**`、`**/oceanbase/**` 与 `packages/dal/db/**` 外，业务与 API 代码严禁直接引用数据库驱动或裸 `MongoXxx` Model。
+- **包与持久化隔离**：`global/core/` 严禁声明物理表名/集合名，实体 ID 统一用 `@fastgpt/global/common/string/entityId`；除 `**/mongo/**`、`**/oceanbase/**` 与 `packages/dal/db/**` 外，业务与 API 代码严禁直接引用数据库驱动或裸 `MongoXxx` Model。
 - **文件职责纯度**：`type.ts` 仅放类型声明与对应 Zod Schema，不塞入业务解析或通用工具函数；`utils.ts` 纯函数禁止原地修改（mutate）调用方传入的对象或数组；仅用于单次迁移的过渡 Schema 留在迁移目录，不污染 `packages/global`；不新增 `controller.ts`（存量按职责渐进迁入上述各层）。
 
 ### 目录结构
@@ -57,7 +57,7 @@ packages/
         └── utils.ts          # 无副作用纯函数工具
 ```
 
-> 架构设计详见 [多数据库适配与领域仓储重构设计](../design/common/dal/multi-db-repository-architecture.md)。新增与重构持久化模块一律采用上述领域仓储结构（`repo.type.ts` 严禁泄漏 `FilterQuery`、空格投影字符串等驱动类型；日志类仓储未配置 `logWriteUrl` 时透明回退复用主池）。
+> 架构设计详见 [多数据库适配与领域仓储重构设计](../design/common/dal/multi-db-repository-architecture.md)。新增与重构持久化模块一律采用上述领域仓储结构（日志类仓储未配置 `logWriteUrl` 时透明回退复用主池）。
 
 ```typescript
 // packages/dal/db/repos/app/repo.ts —— 注册方言工厂，模块加载期零副作用
@@ -228,7 +228,7 @@ Zod schema 同时承担运行时校验、TypeScript 类型推导和 OpenAPI 生�
 - **业务结构归属业务目录**：通用结构放在 `packages/global/core/**/type.ts` 等业务归属目录；`packages/global/openapi/**` 只声明接口 query/body/response/path、接口专用兼容 wrapper（须在旁注释原因）与文档元信息，不复制通用业务类型。
 - **优先复用并就地补 `meta`**：OpenAPI schema 直接复用业务 schema；通用字段说明写在业务 schema 的 `meta`，单接口视角说明用 `SomeSchema.shape.field.meta(...)` 补充；每个对外字段补齐 `description`，关键入参与返回值补 `example`。
 - **不定义占位 Schema 与多余信封**：response schema 默认只声明业务 `data`，不重复声明统一响应 envelope（`code`、`statusText`），仅路由直接返回这些字段时才声明。无 query/body/params 时不建 `z.object({})` 且不调 `parseApiInput`；无业务返回数据时不建 `z.undefined()` / `z.null()` / `z.object({})`，handler 直接返回 `undefined`（统一中间件包成 `data: null`）。存在实际业务数据时仍须在 API 边界做 Zod 校验。
-- **容错数值与布尔**：API 入参、客户端传输结构与配置字段优先用 `@fastgpt/global/common/zod` 的 `BoolSchema`、`NumSchema`、`IntSchema`，禁止直接写 `z.coerce.number()`；普通数值用 `NumSchema`，非负整数/数量/分页用 `IntSchema`，布尔用 `BoolSchema`（仅明确拒绝字符串形态时保留 `z.number()` / `z.boolean()`）。仅客户端使用的 API 也须按客户端实际传参形态定义 schema。
+- **容错数值与布尔**：API 入参、客户端传输结构与配置字段优先用 `@fastgpt/global/common/zod` 的 `BoolSchema`、`NumSchema`、`IntSchema`；普通数值用 `NumSchema`，非负整数/数量/分页用 `IntSchema`，布尔用 `BoolSchema`（仅明确拒绝字符串形态时保留 `z.number()` / `z.boolean()`）。仅客户端使用的 API 也须按客户端实际传参形态定义 schema。
 - **废弃标记与 Tag 归属**：废弃字段用 `.meta({ deprecated: true })` 标记（不单靠 `@deprecated` 或文案，已发布字段的弃用流程见[契约兼容与跨仓联动](#契约兼容与跨仓联动)）；通用能力被业务复用时挂通用 + 业务双 tag，业务私有接口只挂业务 tag；仅实际开放接口加 apikey tag。
 
 ```typescript
@@ -328,7 +328,7 @@ await cleanupReplacedVectors(oldVectorIds);
 ### 错误分类与统一日志
 
 - **保留系统级异常分类**：捕获 `fetch`、代理或外部调用异常时，先按结构化 `code` / `cause`（如 `EMFILE`、`ENOSPC`、部署方配置的实例级代理故障）保留系统异常，禁止将通用 `'fetch failed'` 无条件降级为 `UserConfigError`（4xx）。
-- **统一日志入口与载荷脱敏**：服务端（`packages/service`、API 路由、后台任务）及被服务端调用的共享转换一律使用 `@fastgpt/service/common/logger`（`getLogger` + `LogCategories`，详见 [Logger 使用规范](../design/common/logger/index.md)），禁止 `console.*`（CLI 与独立构建脚本除外）；共享纯转换如需告警，返回诊断信息交由调用方记录。错误通过 `error` 字段传入完整对象；日志与 OTel 严禁写入密钥、Token、完整签名 URL、完整 `response.headers`、完整对话/用户输入及上游未脱敏错误原文。
+- **统一日志入口与载荷脱敏**：服务端及被服务端调用的共享转换统一使用 `@fastgpt/service/common/logger`（`getLogger` + `LogCategories`，详见 [Logger 使用规范](../design/common/logger/index.md)）；共享纯转换如需告警，返回诊断信息交由调用方记录。错误通过 `error` 字段传入完整对象；日志与 OTel 严禁写入密钥、Token、完整签名 URL、完整 `response.headers`、完整对话/用户输入及上游未脱敏错误原文。
 
 ### 权限、凭据与输入安全
 
@@ -376,7 +376,7 @@ async createAppAndInitVersion({ data, tx }: { data: CreateAppWriteInput; tx?: Db
 ### 显式投影与大字段过滤
 
 - 业务列表、检索与批量回表查询须显式指定投影，仅读取所需字段，避免无投影拉取 `content`、`vectorData`、`fileContent`、大二进制等大字段。
-- DAL 仓储读取出口统一经过 `parseRow` / `parseList` 归一化校验，不得用 `z.unknown()` 绕过仓储出口校验。
+- DAL 仓储读取出口统一经过 `parseRow` / `parseList` 归一化校验。
 
 ### 分页与列表查询
 
@@ -385,10 +385,7 @@ async createAppAndInitVersion({ data, tx }: { data: CreateAppWriteInput; tx?: Db
 
 ### MongoDB 4.4 `$lookup` 兼容
 
-数据库侧过滤、排序或分页必须保留 `$lookup` 时遵守：
-
-- 禁止在同一个 `$lookup` 中混用 `localField`/`foreignField` 与 `pipeline`（MongoDB 4.4 / FCV=4.4 会直接报错），必须改用 `let + pipeline + $match($expr)`。
-- 可缺省外键在 `let` 中必须用 `$ifNull: ['$field', null]` 归一化，防止 MongoDB 4.4/5.0 因 missing 字段跳过索引改写退化为全表扫描。
+数据库侧过滤、排序或分页必须保留 `$lookup` 时，可缺省外键在 `let` 中必须用 `$ifNull: ['$field', null]` 归一化，防止 MongoDB 4.4/5.0 因 missing 字段跳过索引改写退化为全表扫描。
 
 ### 跨集合补充字段优先应用层批量回表
 
@@ -430,7 +427,7 @@ const versionNameMap = new Map(
 
 下拉选项、选择器回显、侧栏标题、列表单元格，以及与右侧标签/操作按钮同行排列的文本等**单行展示且可能发生截断的文案**（尤其是团队名、应用名、知识库名、用户名、文件名等长度不可控内容），必须统一使用 `@fastgpt/web/components/common/MyTooltip` 并开启 `showOnlyWhenOverflow`：
 
-- **`label` 传完整原始文本，并启用 `showOnlyWhenOverflow`**：未溢出时不弹出多余提示，真正截断时 hover/focus 展示完整文案；禁止只加省略号不给提示、无条件弹出 Tooltip、仅用原生 `title`，或在业务组件里重复手写按字数估算 / `scrollWidth > clientWidth` 测量逻辑。
+- **`label` 传完整原始文本，并启用 `showOnlyWhenOverflow`**：未溢出时不弹出多余提示，真正截断时 hover/focus 展示完整文案；禁止只加省略号不给提示、无条件弹出 Tooltip，或在业务组件里重复手写按字数估算 / `scrollWidth > clientWidth` 测量逻辑。
 - **直接子节点为单个可转发 `ref` 的截断元素**：`showOnlyWhenOverflow` 会自动以 `shouldWrapChildren={false}` 向直接子节点注入测量 `ref`，因此直接子节点应为 Chakra `Box` / `Text` 或原生元素（不可包 Fragment 或非 `forwardRef` 组件）。
 - **单行截断与 Flex 布局约束**：单行文本优先使用 `overflow={'hidden'} textOverflow={'ellipsis'} whiteSpace={'nowrap'}`（或 `isTruncated` / `className={'textEllipsis'}`），在 Flex 容器内配合 `minW={0}`（占满剩余宽度时加 `flex={1}`），相邻图标或标签加 `flexShrink={0}`；避免在继承 `whiteSpace="pre-wrap"` 的菜单项中只用 `noOfLines={1}` 导致按空格提前折行截断。
 
@@ -460,7 +457,7 @@ import MyTag from '@fastgpt/web/components/common/Tag';
 
 ### i18n 文案
 
-- 每个用户可见文案 key 必须以完整静态字面量注册：前端 `t('ns:key')`、服务端或映射表 `i18nT('ns:key')`；禁止模板拼接、变量拼接或三元表达式拼出 key，避免清理脚本误删或界面裸显 key。新增 key 时补齐 [LocaleList](../../packages/global/common/i18n/type.ts) 全部语言。
+- 每个用户可见文案 key 必须以完整静态字面量注册：前端 `t('ns:key')`、服务端或映射表 `i18nT('ns:key')`；禁止三元表达式等动态方式拼出 key，避免清理脚本误删或界面裸显 key。新增 key 时补齐 [LocaleList](../../packages/global/common/i18n/type.ts) 全部语言。
 - 运行时从已静态注册的映射中选取完整 key（如工作流诊断按错误码选取 `i18nT` 注册的 key），或使用后端、配置下发的已注册完整 key 时，按[动态 i18n Key 收窄调用边界](#规避高开销类型实例化热点不以牺牲契约为代价)调用。
 
 ### 禁止在 UI 文案中硬编码品牌名
@@ -485,10 +482,9 @@ t('common:share_brand', { systemName: feConfigs?.systemTitle || 'FastGPT' });
 
 `packages/{global,dal,web,service}` 通过 `tsconfig.composite.json` 接入 Project References（`tsc -b`），用于将 `projects/app` 的类型检查拆分为分层增量构建。日常开发须遵守以下约定：
 
-### 保持包间单向依赖，禁止反向 `import type`
+### 保持包间单向依赖
 
-- 包依赖必须保持有向无环图（`global → dal / web → service → app`），底层包禁止引用上层包，即使只用 `import type` 也会破坏 `composite` 编译边界。
-- 共享数据结构与参数契约下沉至 `packages/global`，上层包（如 `packages/web` 的 UI 展示文案映射）单向引用底层契约，且不留过渡性 re-export。
+- 包依赖必须保持有向无环图（`global → dal / web → service → app`），共享数据结构与参数契约下沉至 `packages/global`，上层包（如 `packages/web` 的 UI 展示文案映射）单向引用底层契约，且不留过渡性 re-export。
 
 ### Composite 包导出须满足 `--declaration` 可序列化
 

@@ -413,9 +413,6 @@ describe('filterOrphanEdges', () => {
     const duration = Date.now() - start;
 
     expect(filteredEdges.length).toBe(nodeCount / 2);
-    // Performance check: should be very fast (e.g., < 50ms)
-    // We log it instead of failing to avoid flaky tests on slow machines
-    console.log(`Performance test took ${duration}ms for ${nodeCount} edges`);
     expect(duration).toBeLessThan(100);
   });
 });

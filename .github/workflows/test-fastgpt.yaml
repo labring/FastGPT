@@ -9,8 +9,10 @@ on:
       - 'packages/workflow-core/**'
       - 'cli/**'
       - 'projects/app/**'
+      - 'projects/volume-manager/**'
       - 'sdk/**'
       - 'test/**'
+      - 'scripts/eslint/**'
       - 'scripts/test/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -18,6 +20,7 @@ on:
       - 'turbo.json'
       - 'tsconfig.json'
       - 'vitest.config.mts'
+      - 'vitest.eslint.config.mts'
       - 'eslint.config.mjs'
       - '.npmrc'
       - '.github/workflows/test-fastgpt.yaml'
@@ -46,6 +49,7 @@ jobs:
       run_app: ${{ steps.scope.outputs.run_app }}
       run_workflow_core: ${{ steps.scope.outputs.run_workflow_core }}
       run_cli: ${{ steps.scope.outputs.run_cli }}
+      run_lint_diff: ${{ steps.scope.outputs.run_lint_diff }}
       should_report: ${{ steps.scope.outputs.should_report }}
 
     steps:
@@ -54,7 +58,7 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            const setOutputs = ({ global, dal, service, web, app, workflowCore, cli }) => {
+            const setOutputs = ({ global, dal, service, web, app, workflowCore, cli, lintDiff }) => {
               const shouldReport = global || dal || service || web || app || workflowCore || cli;
               core.setOutput('run_global', global ? 'true' : 'false');
               core.setOutput('run_dal', dal ? 'true' : 'false');
@@ -63,14 +67,15 @@ jobs:
               core.setOutput('run_app', app ? 'true' : 'false');
               core.setOutput('run_workflow_core', workflowCore ? 'true' : 'false');
               core.setOutput('run_cli', cli ? 'true' : 'false');
+              core.setOutput('run_lint_diff', lintDiff ? 'true' : 'false');
               core.setOutput('should_report', shouldReport ? 'true' : 'false');
               core.info(
-                `Test scopes selected: global=${global}, dal=${dal}, service=${service}, web=${web}, app=${app}, workflowCore=${workflowCore}, cli=${cli}`
+                `Test scopes selected: global=${global}, dal=${dal}, service=${service}, web=${web}, app=${app}, workflowCore=${workflowCore}, cli=${cli}, lintDiff=${lintDiff}`
               );
             };
 
             if (context.eventName !== 'pull_request') {
-              setOutputs({ global: true, dal: true, service: true, web: true, app: true, workflowCore: true, cli: true });
+              setOutputs({ global: true, dal: true, service: true, web: true, app: true, workflowCore: true, cli: true, lintDiff: true });
               return;
             }
 
@@ -92,7 +97,9 @@ jobs:
               'turbo.json',
               'tsconfig.json',
               'vitest.config.mts',
+              'vitest.eslint.config.mts',
               'eslint.config.mjs',
+              'scripts/eslint',
               '.npmrc',
               'test',
               'scripts/test',
@@ -119,6 +126,9 @@ jobs:
               'packages/workflow-core',
               'cli'
             ]);
+            const runLintDiff =
+              affectsAll ||
+              fileNames.some((fileName) => /\.(?:ts|tsx|mts|cts)$/.test(fileName));
 
             setOutputs({
               global: runGlobal,
@@ -127,8 +137,42 @@ jobs:
               web: runWeb,
               app: runApp,
               workflowCore: runWorkflowCore,
-              cli: runCli
+              cli: runCli,
+              lintDiff: runLintDiff
             });
+
+  lint-diff:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.run_lint_diff == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: 'Install Deps'
+        run: pnpm install --frozen-lockfile
+
+      - name: 'Test ESLint Rules & Diff Linter'
+        run: pnpm test:eslint
+
+      - name: 'Run Diff ESLint'
+        if: github.event_name == 'pull_request'
+        run: |
+          if git rev-parse --verify -q HEAD^2 >/dev/null; then
+            pnpm lint:diff --base HEAD^1
+          else
+            echo "::error::Expected pull_request merge commit (HEAD^2) for diff ESLint."
+            exit 1
+          fi
 
   test-global:
     needs: detect-changes
@@ -408,6 +452,7 @@ jobs:
     needs:
       [
         detect-changes,
+        lint-diff,
         test-global,
         test-dal,
         test-service,
@@ -522,7 +567,9 @@ jobs:
 
       - name: 'Check Test Results'
         run: |
-          if { [ "${{ needs.test-global.result }}" != "success" ] &&
+          if { [ "${{ needs.lint-diff.result }}" != "success" ] &&
+               [ "${{ needs.lint-diff.result }}" != "skipped" ]; } ||
+             { [ "${{ needs.test-global.result }}" != "success" ] &&
                [ "${{ needs.test-global.result }}" != "skipped" ]; } ||
              { [ "${{ needs.test-dal.result }}" != "success" ] &&
                [ "${{ needs.test-dal.result }}" != "skipped" ]; } ||

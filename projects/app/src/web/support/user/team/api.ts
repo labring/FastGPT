@@ -22,10 +22,10 @@ import type {
 import type { TeamInvoiceHeaderType } from '@fastgpt/global/support/user/team/type';
 import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
 import type {
-  InvitationInfoType,
-  InvitationLinkCreateType,
-  InvitationType
-} from '@fastgpt/service/support/user/team/invitationLink/type';
+  CreateInvitationLinkBodyType,
+  GetInvitationLinkInfoResponseType,
+  GetInvitationLinkListResponseType
+} from '@fastgpt/global/openapi/support/user/team/invitationLink/api';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 
 /* --------------- team  ---------------- */
@@ -76,11 +76,11 @@ export const delLeaveTeam = () => DELETE('/proApi/support/user/team/member/leave
 
 /* -------------- team invitaionlink -------------------- */
 
-export const postCreateInvitationLink = (data: InvitationLinkCreateType) =>
+export const postCreateInvitationLink = (data: CreateInvitationLinkBodyType) =>
   POST<string>(`/proApi/support/user/team/invitationLink/create`, data);
 
 export const getInvitationLinkList = () =>
-  GET<InvitationType[]>(`/proApi/support/user/team/invitationLink/list`);
+  GET<GetInvitationLinkListResponseType>(`/proApi/support/user/team/invitationLink/list`);
 
 export const postAcceptInvitationWithMemberName = (data: { linkId: string; memberName: string }) =>
   POST<{ teamId: string; tmbId: string }>(
@@ -89,7 +89,9 @@ export const postAcceptInvitationWithMemberName = (data: { linkId: string; membe
   );
 
 export const getInvitationInfo = (linkId: string) =>
-  GET<InvitationInfoType>(`/proApi/support/user/team/invitationLink/info`, { linkId });
+  GET<GetInvitationLinkInfoResponseType>(`/proApi/support/user/team/invitationLink/info`, {
+    linkId
+  });
 export const putForbidInvitationLink = (linkId: string) =>
   PUT<string>(`/proApi/support/user/team/invitationLink/forbid`, { linkId });
 

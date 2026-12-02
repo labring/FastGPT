@@ -8,6 +8,7 @@ import {
 } from '@fastgpt/global/common/opsPerf/constants';
 import type { DatasetSearchPerfEventItem } from '@fastgpt/global/openapi/admin/ops/performance';
 import MyTag, { type ColorSchemaType } from '@fastgpt/web/components/common/Tag';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 
 const STAGE_COLOR_MAP: Record<string, string> = {
@@ -228,42 +229,45 @@ export const EventWaterfallCard = ({
         </Box>
         <Box>
           <Text color={'myGray.500'}>{t('admin:ops_perf_embedding_model')}</Text>
-          <Text
-            fontWeight={'semibold'}
-            fontFamily={'mono'}
-            color={'myGray.900'}
-            mt={0.5}
-            noOfLines={1}
-            title={event.detail.embeddingModel || '-'}
-          >
-            {event.detail.embeddingModel || '-'}
-          </Text>
+          <MyTooltip label={event.detail.embeddingModel || '-'} showOnlyWhenOverflow>
+            <Text
+              fontWeight={'semibold'}
+              fontFamily={'mono'}
+              color={'myGray.900'}
+              mt={0.5}
+              noOfLines={1}
+            >
+              {event.detail.embeddingModel || '-'}
+            </Text>
+          </MyTooltip>
         </Box>
         <Box>
           <Text color={'myGray.500'}>{t('admin:ops_perf_rerank_model')}</Text>
-          <Text
-            fontWeight={'semibold'}
-            fontFamily={'mono'}
-            color={'myGray.900'}
-            mt={0.5}
-            noOfLines={1}
-            title={event.detail.rerankModel || '-'}
-          >
-            {event.detail.rerankModel || '-'}
-          </Text>
+          <MyTooltip label={event.detail.rerankModel || '-'} showOnlyWhenOverflow>
+            <Text
+              fontWeight={'semibold'}
+              fontFamily={'mono'}
+              color={'myGray.900'}
+              mt={0.5}
+              noOfLines={1}
+            >
+              {event.detail.rerankModel || '-'}
+            </Text>
+          </MyTooltip>
         </Box>
         <Box>
           <Text color={'myGray.500'}>{t('admin:ops_perf_extension_model')}</Text>
-          <Text
-            fontWeight={'semibold'}
-            fontFamily={'mono'}
-            color={'myGray.900'}
-            mt={0.5}
-            noOfLines={1}
-            title={event.detail.extensionModel || '-'}
-          >
-            {event.detail.extensionModel || '-'}
-          </Text>
+          <MyTooltip label={event.detail.extensionModel || '-'} showOnlyWhenOverflow>
+            <Text
+              fontWeight={'semibold'}
+              fontFamily={'mono'}
+              color={'myGray.900'}
+              mt={0.5}
+              noOfLines={1}
+            >
+              {event.detail.extensionModel || '-'}
+            </Text>
+          </MyTooltip>
         </Box>
       </Grid>
 

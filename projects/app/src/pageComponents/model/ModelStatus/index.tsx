@@ -27,6 +27,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
+import { i18nT } from '@fastgpt/web/i18n/utils';
 import { useUserModelStore } from '@/web/core/ai/model/useUserModelStore';
 import type {
   GetModelStatusResponse,
@@ -49,6 +50,13 @@ const statusColorMap = {
   yellow: 'yellow',
   red: 'red',
   unknown: 'gray'
+} as const;
+
+const statusLabelKeyMap = {
+  green: i18nT('config_model:model_status_green'),
+  yellow: i18nT('config_model:model_status_yellow'),
+  red: i18nT('config_model:model_status_red'),
+  unknown: i18nT('config_model:model_status_unknown')
 } as const;
 
 const formatTime = (time?: string | null) => {
@@ -307,7 +315,7 @@ const ModelStatusCard = ({
   model: ModelStatusProbeModel;
   t: (key: string, options?: Record<string, unknown>) => string;
 }) => {
-  const statusLabel = t(`config_model:model_status_${model.status}`);
+  const statusLabel = t(statusLabelKeyMap[model.status]);
   const { i18n } = useSafeTranslation();
   const getModelProvider = useUserModelStore((state) => state.getModelProvider);
   const avatar = model.avatar || getModelProvider(model.provider, i18n.language)?.avatar;

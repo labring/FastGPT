@@ -1,0 +1,208 @@
+import path from 'node:path';
+import { ESLint } from 'eslint';
+import { describe, expect, it } from 'vitest';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+const eslint = new ESLint({ cwd: REPO_ROOT });
+
+const lintSnippet = async ({ filePath, code }: { filePath: string; code: string }) => {
+  const [result] = await eslint.lintText(code, {
+    filePath: path.join(REPO_ROOT, filePath)
+  });
+  return result.messages;
+};
+
+describe('FastGPT root ESLint governance rules', () => {
+  it('blocks every Batch-1 forbidden pattern across production and test files', async () => {
+    const forbiddenCases = [
+      {
+        name: 'z.coerce.number() in service file',
+        filePath: 'packages/service/core/demo/env.ts',
+        code: "import z from 'zod';\nexport const s = z.coerce.number();\n",
+        ruleId: 'fastgpt/no-zod-coerce-number'
+      },
+      {
+        name: 'z.coerce.number() in test file (unified test rules)',
+        filePath: 'packages/global/test/demo/schema.test.ts',
+        code: "import z from 'zod';\nexport const s = z.coerce.number();\n",
+        ruleId: 'fastgpt/no-zod-coerce-number'
+      },
+      {
+        name: 'top-level z.unknown() in DAL repo.type.ts',
+        filePath: 'packages/dal/db/repos/demo/repo.type.ts',
+        code: "import z from 'zod';\nexport const DemoReadSchema = z.unknown();\n",
+        ruleId: 'fastgpt/no-dal-root-zod-unknown'
+      },
+      {
+        name: 'parseRow(..., z.unknown()) in DAL mongo repo',
+        filePath: 'packages/dal/db/repos/demo/mongo/repo.ts',
+        code: "import z from 'zod';\nexport const run = (repo: { parseRow: (d: unknown, s: unknown) => unknown }) => repo.parseRow({}, z.unknown());\n",
+        ruleId: 'fastgpt/no-dal-root-zod-unknown'
+      },
+      {
+        name: 'explicit any in DAL repo',
+        filePath: 'packages/dal/db/repos/demo/repo.ts',
+        code: 'export const x: any = 1;\n',
+        ruleId: '@typescript-eslint/no-explicit-any'
+      },
+      {
+        name: 'MongoDB 4.4 incompatible $lookup mixing localField and pipeline',
+        filePath: 'packages/service/core/demo/list.ts',
+        code: "export const stage = { $lookup: { from: 'users', localField: 'uid', foreignField: '_id', pipeline: [], as: 'u' } };\n",
+        ruleId: 'fastgpt/no-mongo-lookup-mixed'
+      },
+      {
+        name: 'template literal dynamic i18n key in prod',
+        filePath: 'projects/app/src/pageComponents/demo/Card.tsx',
+        code: 'export const run = (t: (k: string) => string, s: string) => t(`common:status_${s}`);\n',
+        ruleId: 'fastgpt/no-dynamic-i18n-key'
+      },
+      {
+        name: 'string concat dynamic i18nT key in test',
+        filePath: 'packages/web/test/demo/i18n.test.ts',
+        code: "export const run = (i18nT: (k: string) => string, s: string) => i18nT('common:' + s);\n",
+        ruleId: 'fastgpt/no-dynamic-i18n-key'
+      },
+      {
+        name: 'native title on Box',
+        filePath: 'projects/app/src/pageComponents/demo/Cell.tsx',
+        code: 'export const Cell = ({ name }: { name: string }) => <Box title={name}>{name}</Box>;\n',
+        ruleId: 'fastgpt/no-native-title-tooltip'
+      },
+      {
+        name: 'native title on span',
+        filePath: 'packages/web/components/demo/Cell.tsx',
+        code: 'export const Cell = ({ name }: { name: string }) => <span title={name}>{name}</span>;\n',
+        ruleId: 'fastgpt/no-native-title-tooltip'
+      },
+      {
+        name: 'packages/global importing @fastgpt/service',
+        filePath: 'packages/global/core/demo/type.ts',
+        code: "import type { Foo } from '@fastgpt/service/core/demo/type';\nexport type Bar = Foo;\n",
+        ruleId: '@typescript-eslint/no-restricted-imports'
+      },
+      {
+        name: 'packages/global test importing @fastgpt/dal',
+        filePath: 'packages/global/test/demo/boundary.test.ts',
+        code: "import type { DbSession } from '@fastgpt/dal/db/types';\nexport type T = DbSession;\n",
+        ruleId: '@typescript-eslint/no-restricted-imports'
+      },
+      {
+        name: 'frontend component importing @fastgpt/service',
+        filePath: 'projects/app/src/pageComponents/demo/Modal.tsx',
+        code: "import type { Foo } from '@fastgpt/service/core/demo/type';\nexport type Bar = Foo;\n",
+        ruleId: '@typescript-eslint/no-restricted-imports'
+      },
+      {
+        name: 'packages/web test importing @fastgpt/dal',
+        filePath: 'packages/web/test/demo/boundary.test.ts',
+        code: "import type { DbSession } from '@fastgpt/dal/db/types';\nexport type T = DbSession;\n",
+        ruleId: '@typescript-eslint/no-restricted-imports'
+      },
+      {
+        name: 'server code calling console.log',
+        filePath: 'packages/service/core/demo/service.ts',
+        code: "export const run = () => { console.log('hi'); };\n",
+        ruleId: 'no-console'
+      },
+      {
+        name: 'server test calling console.warn (unified test rules)',
+        filePath: 'packages/service/test/core/demo/service.test.ts',
+        code: "export const run = () => { console.warn('hi'); };\n",
+        ruleId: 'no-console'
+      },
+      {
+        name: 'API route calling console.error',
+        filePath: 'projects/app/src/pages/api/demo/test.ts',
+        code: "export const run = () => { console.error('boom'); };\n",
+        ruleId: 'no-console'
+      },
+      {
+        name: 'var declaration',
+        filePath: 'packages/global/core/demo/var.ts',
+        code: 'export const run = () => { var x = 1; return x; };\n',
+        ruleId: 'no-var'
+      },
+      {
+        name: 'reassigned-never let declaration',
+        filePath: 'packages/global/core/demo/let.ts',
+        code: 'export const run = () => { let x = 1; return x; };\n',
+        ruleId: 'prefer-const'
+      },
+      {
+        name: 'invalid aria attribute is error',
+        filePath: 'packages/web/components/demo/Btn.tsx',
+        code: 'export const Btn = () => <button aria-not-a-prop="true">ok</button>;\n',
+        ruleId: 'jsx-a11y/aria-props'
+      }
+    ];
+
+    for (const testCase of forbiddenCases) {
+      const messages = await lintSnippet(testCase);
+      const hits = messages.filter(
+        (message) => message.severity === 2 && message.ruleId === testCase.ruleId
+      );
+      expect(
+        hits.length,
+        `Expected rule ${testCase.ruleId} to reject: ${testCase.name}`
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it('reports unused eslint-disable directives as errors', async () => {
+    const messages = await lintSnippet({
+      filePath: 'packages/global/core/demo/unusedDisable.ts',
+      code: '// eslint-disable-next-line no-var\nexport const ok = 1;\n'
+    });
+    const unused = messages.filter(
+      (message) => message.severity === 2 && message.message.includes('Unused eslint-disable')
+    );
+    expect(unused.length).toBe(1);
+  });
+
+  it('allows valid replacements and documented bootstrap exemptions without false positives', async () => {
+    const allowedCases = [
+      {
+        name: 'NumSchema definition in packages/global/common/zod/index.ts',
+        filePath: 'packages/global/common/zod/index.ts',
+        code: "import z from 'zod';\nexport const NumSchema = z.coerce.number<number>();\n"
+      },
+      {
+        name: 'element-level z.array(z.unknown()) inside DAL read schema',
+        filePath: 'packages/dal/db/repos/demo/repo.type.ts',
+        code: "import z from 'zod';\nexport const ReadSchema = z.object({ items: z.array(z.unknown()), meta: z.record(z.string(), z.unknown()) });\n"
+      },
+      {
+        name: 'MongoDB 4.4 compatible $lookup with let + pipeline',
+        filePath: 'packages/service/core/demo/list.ts',
+        code: "export const stage = { $lookup: { from: 'users', let: { uid: '$uid' }, pipeline: [], as: 'u' } };\n"
+      },
+      {
+        name: 'static i18n key lookup via map',
+        filePath: 'projects/app/src/pageComponents/demo/Card.tsx',
+        code: "const keys = { ok: 'common:ok' } as const;\nexport const run = (t: (k: string) => string) => t(keys.ok);\n"
+      },
+      {
+        name: 'iframe title attribute is not blocked',
+        filePath: 'projects/app/src/pageComponents/demo/Frame.tsx',
+        code: 'export const Frame = () => <iframe title="preview" />;\n'
+      },
+      {
+        name: 'pre-logger bootstrap file proxy/index.ts may use console',
+        filePath: 'packages/service/common/proxy/index.ts',
+        code: "console.info('HTTP_PROXY', process.env.HTTP_PROXY);\n"
+      },
+      {
+        name: 'benchmark script may use console',
+        filePath: 'packages/service/test/core/demo/perf.benchmark.ts',
+        code: "console.log('benchmark summary');\n"
+      }
+    ];
+
+    for (const testCase of allowedCases) {
+      const messages = await lintSnippet(testCase);
+      const errors = messages.filter((message) => message.severity === 2);
+      expect(errors, `Unexpected ESLint false positive for: ${testCase.name}`).toEqual([]);
+    }
+  });
+});

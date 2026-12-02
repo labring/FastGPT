@@ -5,6 +5,7 @@ import { UsageSourceMap } from '@fastgpt/global/support/wallet/usage/constants';
 import { type UsageListItemType } from '@fastgpt/global/support/wallet/usage/type';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyBox from '@fastgpt/web/components/common/MyBox';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import dayjs from 'dayjs';
 import React, { useRef, useState } from 'react';
 import { usePagination } from '@fastgpt/web/hooks/usePagination';
@@ -113,8 +114,10 @@ const UsageTableList = ({
                   <UsageMember member={item.sourceMember} />
                 </Td>
                 <Td>{t(UsageSourceMap[item.source]?.label as any) || '-'}</Td>
-                <Td className="textEllipsis" maxW={'400px'} title={t(item.appName as any)}>
-                  {t(item.appName as any) || '-'}
+                <Td maxW={'400px'}>
+                  <MyTooltip label={t(item.appName as any)} showOnlyWhenOverflow>
+                    <Box className="textEllipsis">{t(item.appName as any) || '-'}</Box>
+                  </MyTooltip>
                 </Td>
                 <Td>{formatNumber(item.totalPoints) || 0}</Td>
                 <Td>

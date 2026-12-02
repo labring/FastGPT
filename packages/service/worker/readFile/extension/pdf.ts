@@ -1,13 +1,16 @@
+import { getLogger, LogCategories } from '../../../common/logger';
 import { type ReadRawTextByBuffer, type ReadFileResponse } from '../type';
 import { readPdfByLiteParse } from '../utils/LiteParse';
 import { readPdfByPdfJs } from '../utils/pdf/pdfjs';
+
+const logger = getLogger(LogCategories.INFRA.WORKER);
 
 type PdfReader = (params: ReadRawTextByBuffer) => Promise<ReadFileResponse>;
 
 type PdfFallbackReaders = {
   readByLiteParse: PdfReader;
   readByPdfJs: PdfReader;
-  warn?: typeof console.warn;
+  warn?: (message: string, error?: unknown) => void;
 };
 
 const LITE_PARSE_WASM_LOAD_ERROR_PATTERNS = [
@@ -64,5 +67,5 @@ export const readPdfFile = async (params: ReadRawTextByBuffer): Promise<ReadFile
   readPdfFileWithFallback(params, {
     readByLiteParse: readPdfByLiteParse,
     readByPdfJs: readPdfByPdfJs,
-    warn: console.warn
+    warn: (message, error) => logger.warn(message, { error })
   });

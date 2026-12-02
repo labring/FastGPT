@@ -2,6 +2,9 @@ import type { IncomingHttpHeaders, IncomingMessage } from 'http';
 import ipaddr from 'ipaddr.js';
 import proxyaddr from 'proxy-addr';
 import { serviceEnv } from '../../env';
+import { getLogger, LogCategories } from '../logger';
+
+const logger = getLogger(LogCategories.SYSTEM);
 
 type IPAddress = ipaddr.IPv4 | ipaddr.IPv6;
 
@@ -98,11 +101,9 @@ const parseTrustedProxyIpEnv = (trustedProxyIpEnv?: string) => {
     warnedInvalidTrustedProxyIpEnv !== trustedProxyIpEnv
   ) {
     warnedInvalidTrustedProxyIpEnv = trustedProxyIpEnv;
-    console.warn(
-      `[security:client-ip] Ignored invalid TRUSTED_PROXY_IPS entries: ${Array.from(
-        invalidAddresses
-      ).join(', ')}`
-    );
+    logger.warn('Ignored invalid TRUSTED_PROXY_IPS entries', {
+      invalidAddresses: Array.from(invalidAddresses)
+    });
   }
 
   return Array.from(validAddresses);

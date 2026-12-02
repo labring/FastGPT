@@ -3,51 +3,7 @@
 import { defineConfig, globalIgnores } from 'eslint/config';
 import nextVitals from 'eslint-config-next/core-web-vitals';
 import nextTs from 'eslint-config-next/typescript';
-import ts from 'typescript';
-import { findBlockedPrivateDalImportsInSource } from './packages/dal/privateBoundary.mjs';
-import { createNoParallelTxSessionRule } from './scripts/eslint/noParallelTxSession.mjs';
-
-const DAL_PRIVATE_BOUNDARY_MESSAGE =
-  '禁止越界导入 DAL 私有实现（repos/*/mongo|oceanbase|_catalog 或业务层直连 db/mongo|oceanbase），请改用公开的 .../repo 或 .../repo.type。';
-
-/**
- * 复用 `privateBoundary.mjs` 的 TypeScript AST 提取器精确校验静态/类型/动态导入与重导出，
- * 确保 ESLint 规则与 CI 静态扫描保持完全一致的语法覆盖与作用域边界。
- *
- * @type {import('eslint').Rule.RuleModule}
- */
-const noPrivateDalRepoImportsRule = {
-  meta: {
-    type: 'problem',
-    docs: {
-      description: 'Disallow importing private DAL repository mongo/oceanbase implementations'
-    },
-    schema: []
-  },
-  create: (context) => ({
-    Program: () => {
-      const content = context.sourceCode?.text ?? context.getSourceCode().text;
-      const violations = findBlockedPrivateDalImportsInSource({
-        filePath: context.filename,
-        content,
-        ts
-      });
-      for (const violation of violations) {
-        context.report({
-          loc: violation.loc,
-          message: DAL_PRIVATE_BOUNDARY_MESSAGE
-        });
-      }
-    }
-  })
-};
-
-const fastgptPlugin = {
-  rules: {
-    'no-private-dal-repo-imports': noPrivateDalRepoImportsRule,
-    'no-parallel-tx-session': createNoParallelTxSessionRule(ts)
-  }
-};
+import { fastgptEslintPlugin } from './scripts/eslint/fastgptPlugin.mjs';
 
 // 枚举分组规则集中在来源分类模块；业务代码只消费语义化判断。
 const groupedChatSourceComparisonsSelector =
@@ -82,7 +38,19 @@ const DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS = [
 
 const DAL_REPO_TYPE_FORBIDDEN_DRIVER_PATTERNS = [
   {
-    group: ['mongoose', 'mongoose/*', 'mongodb', 'mongodb/*', 'bson', 'kysely', 'mysql2', 'mysql2/*'],
+    group: [
+      'mongoose',
+      'mongoose/*',
+      'mongodb',
+      'mongodb/*',
+      'bson',
+      'kysely',
+      'kysely/*',
+      'mysql2',
+      'mysql2/*',
+      'pg',
+      'pg/*'
+    ],
     message: 'repo.type.ts 必须保持 100% 数据库驱动无关，禁止引入底层驱动包。'
   }
 ];
@@ -97,34 +65,41 @@ const MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES = [
   {
     selector:
       'NewExpression[callee.name="Schema"] Property[key.name="index"][value.type="Literal"][value.value!=false][value.value!=null]',
-    message: '禁止字段级隐式索引 index，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+    message:
+      '禁止字段级隐式索引 index，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
   },
   {
     selector:
       'NewExpression[callee.name="Schema"] Property[key.name="index"] > ObjectExpression.value:not(:has(> Property[key.name="type"]))',
-    message: '禁止字段级隐式索引 index: {...}，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+    message:
+      '禁止字段级隐式索引 index: {...}，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
   },
   {
     selector:
       'NewExpression[callee.name="Schema"] Property[key.name="index"] > ObjectExpression.value:has(> Property[key.name="type"][value.type="Literal"])',
-    message: '禁止字段级隐式索引 index: { type: "..." }，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+    message:
+      '禁止字段级隐式索引 index: { type: "..." }，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
   },
   {
     selector: 'NewExpression[callee.name="Schema"] Property[key.name="unique"][value.value=true]',
-    message: '禁止字段级隐式唯一索引 unique: true，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+    message:
+      '禁止字段级隐式唯一索引 unique: true，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
   },
   {
     selector: 'NewExpression[callee.name="Schema"] Property[key.name="sparse"][value.value=true]',
-    message: '禁止字段级隐式索引 sparse: true，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+    message:
+      '禁止字段级隐式索引 sparse: true，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
   },
   {
     selector: 'NewExpression[callee.name="Schema"] Property[key.name="text"][value.value=true]',
-    message: '禁止字段级隐式文本索引 text: true，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
+    message:
+      '禁止字段级隐式文本索引 text: true，所有索引必须通过 defineMongoCollection({ indexes }) 或 defineIndex 显式声明。'
   },
   {
     selector:
       'NewExpression[callee.name="Schema"] Property[key.name="expires"][value.type="Literal"][value.value!=null]',
-    message: '禁止字段级隐式 TTL 索引 expires，请通过 defineMongoCollection({ indexes }) 的 expireAfterSeconds 显式声明。'
+    message:
+      '禁止字段级隐式 TTL 索引 expires，请通过 defineMongoCollection({ indexes }) 的 expireAfterSeconds 显式声明。'
   },
   {
     selector: 'Property[key.name="deprecated"][value.value=true]',
@@ -182,6 +157,12 @@ export default defineConfig([
   ...nextVitals,
   ...nextTs,
   {
+    name: 'fastgpt/linter-options',
+    linterOptions: {
+      reportUnusedDisableDirectives: 'error'
+    }
+  },
+  {
     name: 'fastgpt/next-settings',
     settings: {
       next: {
@@ -192,7 +173,12 @@ export default defineConfig([
   {
     name: 'fastgpt/rules',
     files: ['**/*.{ts,tsx}'],
+    plugins: {
+      fastgpt: fastgptEslintPlugin
+    },
     rules: {
+      'no-var': 'error',
+      'prefer-const': 'error',
       '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-non-null-asserted-optional-chain': 'off',
       '@typescript-eslint/no-unused-vars': [
@@ -223,8 +209,27 @@ export default defineConfig([
         }
       ],
 
+      'jsx-a11y/aria-props': 'error',
+      'jsx-a11y/aria-proptypes': 'error',
+      'jsx-a11y/aria-unsupported-elements': 'error',
+      'jsx-a11y/role-has-required-aria-props': 'error',
+      'jsx-a11y/role-supports-aria-props': 'error',
+
+      'fastgpt/no-zod-coerce-number': 'error',
+      'fastgpt/no-mongo-lookup-mixed': 'error',
+      'fastgpt/no-dynamic-i18n-key': 'error',
+      'fastgpt/no-native-title-tooltip': 'error',
+
       '@next/next/no-html-link-for-pages': 'off',
       'react-hooks/rules-of-hooks': 'off'
+    }
+  },
+  {
+    // NumSchema 自身定义文件除外
+    name: 'fastgpt/zod-primitive-definition-exemption',
+    files: ['packages/global/common/zod/index.ts'],
+    rules: {
+      'fastgpt/no-zod-coerce-number': 'off'
     }
   },
   {
@@ -244,7 +249,6 @@ export default defineConfig([
   {
     name: 'fastgpt/dal-package-purity',
     files: ['packages/dal/**/*.{ts,tsx}', 'pro/admin/src/dal/**/*.{ts,tsx}'],
-    ignores: ['**/test/**', '**/*.test.ts'],
     rules: {
       'no-console': 'error',
       'no-restricted-imports': ['error', { patterns: DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS }]
@@ -279,9 +283,6 @@ export default defineConfig([
       'pro/admin/src/dal/db/**/*.{ts,tsx}'
     ],
     ignores: ['**/test/**', '**/tests/**', '**/*.test.ts', '**/*.spec.ts'],
-    plugins: {
-      fastgpt: fastgptPlugin
-    },
     rules: {
       'fastgpt/no-parallel-tx-session': 'error'
     }
@@ -291,14 +292,15 @@ export default defineConfig([
     files: [
       'packages/service/**/*schema*.ts',
       'packages/service/**/*Schema*.ts',
+      'projects/**/*schema*.ts',
+      'projects/**/*Schema*.ts',
       'pro/admin/src/**/*schema*.ts',
       'pro/admin/src/**/*Schema*.ts'
     ],
     ignores: [
       'packages/service/common/mongo/schemaIndexes.ts',
-      'pro/admin/src/dal/**',
-      '**/test/**',
-      '**/*.test.ts'
+      'packages/service/test/common/mongo/schemaIndexes.test.ts',
+      'pro/admin/src/dal/**'
     ],
     rules: {
       'no-restricted-syntax': [
@@ -310,11 +312,10 @@ export default defineConfig([
   },
   {
     name: 'fastgpt/dal-db-repo-redlines',
-    files: [
-      'packages/dal/db/repos/**/*.{ts,tsx}',
-      'pro/admin/src/dal/db/repos/**/*.{ts,tsx}'
-    ],
+    files: ['packages/dal/db/repos/**/*.{ts,tsx}', 'pro/admin/src/dal/db/repos/**/*.{ts,tsx}'],
     rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
+      'fastgpt/no-dal-root-zod-unknown': 'error',
       'no-restricted-syntax': ['error', ...DAL_DB_REPO_SYNTAX_REDLINES]
     }
   },
@@ -337,9 +338,6 @@ export default defineConfig([
       'pro/**/*.{ts,tsx}',
       'test/**/*.{ts,tsx}'
     ],
-    plugins: {
-      fastgpt: fastgptPlugin
-    },
     rules: {
       'fastgpt/no-private-dal-repo-imports': 'error'
     }
@@ -368,7 +366,7 @@ export default defineConfig([
     }
   },
   {
-    name: 'fastgpt/global-no-db-drivers',
+    name: 'fastgpt/global-layer-boundary',
     files: ['packages/global/**/*.{ts,tsx}'],
     rules: {
       '@typescript-eslint/no-restricted-imports': [
@@ -379,6 +377,9 @@ export default defineConfig([
               group: [
                 'mongoose',
                 'mongoose/*',
+                'mongodb',
+                'mongodb/*',
+                'bson',
                 'kysely',
                 'kysely/*',
                 'pg',
@@ -389,10 +390,59 @@ export default defineConfig([
                 '@zilliz/milvus2-sdk-node/*'
               ],
               message: 'packages/global 保持 browser-safe，严禁引入服务端数据库驱动或 SDK。'
+            },
+            {
+              group: [
+                '@fastgpt/dal',
+                '@fastgpt/dal/*',
+                '@fastgpt/web',
+                '@fastgpt/web/*',
+                '@fastgpt/service',
+                '@fastgpt/service/*'
+              ],
+              message:
+                'packages/global 为最底层共享原子包，禁止反向依赖 @fastgpt/dal、@fastgpt/web 或 @fastgpt/service（含 import type）。'
             }
           ]
         }
       ]
+    }
+  },
+  {
+    name: 'fastgpt/frontend-no-server-imports',
+    files: [
+      'packages/web/**/*.{ts,tsx}',
+      'projects/app/src/pageComponents/**/*.{ts,tsx}',
+      'projects/app/src/components/**/*.{ts,tsx}',
+      'projects/app/src/web/**/*.{ts,tsx}'
+    ],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@fastgpt/service', '@fastgpt/service/*', '@fastgpt/dal', '@fastgpt/dal/*'],
+              message:
+                '前端包与页面组件禁止引入 @fastgpt/service 或 @fastgpt/dal（含 import type），共享契约请下沉至 @fastgpt/global。'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    name: 'fastgpt/server-no-console',
+    files: ['packages/service/**/*.{ts,tsx}', 'projects/app/src/pages/api/**/*.{ts,tsx}'],
+    ignores: [
+      // 进程启动阶段运行于 configureLogger 之前，必须保留 console 兜底输出
+      'packages/service/common/proxy/index.ts',
+      'packages/service/common/system/initError.ts',
+      // 独立命令行压测脚本输出汇总表格
+      '**/*.benchmark.ts'
+    ],
+    rules: {
+      'no-console': 'error'
     }
   },
   globalIgnores(
@@ -411,6 +461,7 @@ export default defineConfig([
       '**/*.min.js',
       '**/*.config.js',
       '**/vitest.config.mts',
+      'vitest.eslint.config.mts',
       '**/next-env.d.ts',
       '**/bin/',
       '**/scripts/',
