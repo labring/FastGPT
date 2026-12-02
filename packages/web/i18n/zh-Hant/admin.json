@@ -1370,7 +1370,7 @@
   "ops_perf_events_dropped_notice": "目前明細時間窗內突發高峰觸發單點有界緩衝保護，已省略 {{count}} 筆異常/降級明細（頂部聚合指標與小時趨勢皆完整統計）。",
   "ops_perf_events_dropped_notice_clamped": "近 {{days}} 天明細視窗內突發高峰觸發單點有界緩衝保護，已省略 {{count}} 筆異常/降級明細（頂部聚合指標與趨勢皆完整統計）。",
   "ops_perf_events_retention_badge": "明細僅保留近 {{days}} 天",
-  "ops_perf_events_sub": "報錯 / 降級於有界緩衝內優先留痕（突發溢位將提示缺口），正常檢索按比例取樣",
+  "ops_perf_events_sub": "報錯 / 降級於有界緩衝內優先留痕（突發溢位將提示缺口），正常檢索按比例取樣，僅保留近 {{days}} 天",
   "ops_perf_reason_all": "全部類型",
   "ops_perf_reason_error": "檢索異常",
   "ops_perf_reason_degraded": "降級",

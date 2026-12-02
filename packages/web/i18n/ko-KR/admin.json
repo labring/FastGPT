@@ -1370,7 +1370,7 @@
   "ops_perf_events_dropped_notice": "현재 상세 조회 구간의 급증으로 유한 버퍼 보호가 동작해 오류/폴백 상세 {{count}}건이 생략되었습니다(상단 집계 지표 및 추이는 모두 반영됨).",
   "ops_perf_events_dropped_notice_clamped": "최근 {{days}}일 상세 보관 구간의 급증으로 유한 버퍼 보호가 동작해 오류/폴백 상세 {{count}}건이 생략되었습니다(상단 집계 지표 및 추이는 모두 반영됨).",
   "ops_perf_events_retention_badge": "상세 최근 {{days}}일 보관",
-  "ops_perf_events_sub": "오류/폴백은 유한 버퍼 내에서 우선 보존(초과 누락 시 안내) 및 정상 요청 샘플링",
+  "ops_perf_events_sub": "오류/폴백은 유한 버퍼 내에서 우선 보존(초과 누락 시 안내) 및 정상 요청 샘플링, 최근 {{days}}일간 보관",
   "ops_perf_reason_all": "전체 유형",
   "ops_perf_reason_error": "오류",
   "ops_perf_reason_degraded": "폴백",

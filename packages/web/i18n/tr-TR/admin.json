@@ -1375,7 +1375,7 @@
   "ops_perf_events_dropped_notice": "Mevcut ayrıntı zaman penceresinde ani yoğunluk tek noktalı sınırlı tampon korumasını tetikledi, {{count}} hata/geri dönüş ayrıntısı atlandı (üstteki toplu metrikler ve saatlik trend eksiksiz hesaplanmıştır).",
   "ops_perf_events_dropped_notice_clamped": "Son {{days}} günlük ayrıntı penceresinde ani yoğunluk tek noktalı sınırlı tampon korumasını tetikledi, {{count}} hata/geri dönüş ayrıntısı atlandı (üstteki toplu metrikler ve trend eksiksiz hesaplanmıştır).",
   "ops_perf_events_retention_badge": "Ayrıntılar yalnızca son {{days}} gün saklanır",
-  "ops_perf_events_sub": "Hata / geri dönüş kayıtları sınırlı tamponda öncelikli tutulur (ani taşma olursa boşluk bildirilir), normal aramalar oranlı örneklenir",
+  "ops_perf_events_sub": "Hata / geri dönüş kayıtları sınırlı tamponda öncelikli tutulur (ani taşma olursa boşluk bildirilir), normal aramalar oranlı örneklenir; yalnızca son {{days}} gün saklanır",
   "ops_perf_reason_all": "Tüm türler",
   "ops_perf_reason_error": "Arama hatası",
   "ops_perf_reason_degraded": "Geri dönüş",
