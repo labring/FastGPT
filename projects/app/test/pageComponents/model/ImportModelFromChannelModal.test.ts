@@ -109,6 +109,10 @@ vi.mock('@fastgpt/web/components/common/MySelect', () => ({
 vi.mock('@fastgpt/web/components/common/MySelect/MultipleRowSelect', () => ({
   default: () => null
 }));
+vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
+  default: ({ children }: React.PropsWithChildren) =>
+    React.createElement(React.Fragment, null, children)
+}));
 vi.mock('@fastgpt/web/components/common/Tag', () => ({
   default: ({ children }: React.PropsWithChildren) => React.createElement('span', null, children)
 }));
