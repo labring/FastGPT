@@ -8,10 +8,10 @@ export type EdgeIndex = {
 
 export type EdgeType = 'tree' | 'back' | 'forward' | 'cross';
 
-export interface SCCResult {
+export type SCCResult = {
   nodeToSCC: Map<string, number>;
   sccSizes: Map<number, number>;
-}
+};
 
 /**
  * 使用 Tarjan 算法找出所有强连通分量（SCC）

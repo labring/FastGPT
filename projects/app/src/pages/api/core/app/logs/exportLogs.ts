@@ -47,7 +47,7 @@ import {
 const logger = getLogger(LogCategories.MODULE.APP.LOGS);
 
 const formatJsonString = (data: any) => {
-  if (data == null) return '';
+  if (data === null || data === undefined) return '';
   if (typeof data === 'object') {
     return sanitizeCsvField(JSON.stringify(data));
   }

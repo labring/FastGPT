@@ -165,16 +165,15 @@ import type { LLMResponse } from '@fastgpt/global/core/ai/llm/type';
 
 ### 类型声明与契约单一来源
 
-- **使用 `type`，不使用 `interface`**。
 - **Zod Schema 同时承担校验与类型，并跨层直接复用**：用 `z.infer` 从 Schema 推导类型；前端 API 客户端、服务层、CLI 与测试直接复用已导出的共享 Schema、`z.infer` 类型与公共校验器，禁止手写同构类型、重复枚举映射或重命名 alias（`export const A = B`）。仅当表单内部状态与传输契约确实不同构时，才独立定义表单类型。
 - **区分 `z.input` 与 `z.infer`**：含 `transform`、`default`、`catch` 或容错数值转换的 Schema，输入与输出类型不同。调用方入参、客户端请求参数用 `z.input<typeof Schema>`，解析后的结果用 `z.infer<typeof Schema>`；不手写目标类型，也不用 `as any` 把两者桥接起来。
 
 ```typescript
 // ❌ 不好的实践：重复手写与 Schema 同构的传输类型
-interface MessageParam {
+type MessageParam = {
   role: 'user' | 'assistant';
   content: string;
-}
+};
 const MessageParamSchema = z.object({ role: z.enum(['user', 'assistant']), content: z.string() });
 
 // ✅ 好的实践：Schema 单一来源推导类型，客户端与服务端直接复用
@@ -208,12 +207,12 @@ const isValidNumber = (value: unknown): value is number =>
 ### 空值、缺省与增量更新语义
 
 - **区分三态**：严格区分 `undefined`（未传/上游缺失，保留原值或模板默认值）、`null`（显式清空）与有效零值（`0`、`false`、`''`）。
-- **严格比较与空值合并**：所有相等比较必须使用 `===` / `!==`（禁止 `== null` / `!= null`）；同时判断空值写成 `value === null || value === undefined`；有效业务值可为 `0`/`false`/`''` 时，禁止 `!value` 判空并用 `??` 替代 `||` 取默认值。
+- **保留有效零值的空值合并**：有效业务值可为 `0`/`false`/`''` 时，禁止 `!value` 判空并用 `??` 替代 `||` 取默认值；需同时判 `null` 与 `undefined` 时显式写成 `value === null || value === undefined`。
 - **只写回用户修改的内容**：外部目录导入、配置解析或局部保存（patch）时，禁止将上游缺失值强转为 `0` 或 `''` 覆盖既有有效配置与模板默认值。保存只提交本次实际修改的字段，不把整份对象、整张表单或旧列表数据一并回传；读取或展示阶段产生的兜底值（`.catch()`、`.default()`、归一化或预览回退）只用于展示和运行，未被修改的字段按原值保留，不得写回持久化。
 
 ```typescript
-// ❌ 不好的实践：宽松比较与 || 误覆盖 0、''
-if (maxInputTokens == null) return tier;
+// ❌ 不好的实践：!value 与 || 误覆盖有效零值 0、''
+if (!maxInputTokens) return tier;
 const version = lastVersion?.version || 0;
 
 // ✅ 好的实践：显式空值判断与 ?? 保留有效零值
@@ -457,7 +456,7 @@ import MyTag from '@fastgpt/web/components/common/Tag';
 
 ### i18n 文案
 
-- 每个用户可见文案 key 必须以完整静态字面量注册：前端 `t('ns:key')`、服务端或映射表 `i18nT('ns:key')`；禁止三元表达式等动态方式拼出 key，避免清理脚本误删或界面裸显 key。新增 key 时补齐 [LocaleList](../../packages/global/common/i18n/type.ts) 全部语言。
+- 每个用户可见文案 key 必须以完整静态字面量注册（前端 `t('ns:key')`、服务端或映射表 `i18nT('ns:key')`）；新增 key 时补齐 [LocaleList](../../packages/global/common/i18n/type.ts) 全部语言。
 - 运行时从已静态注册的映射中选取完整 key（如工作流诊断按错误码选取 `i18nT` 注册的 key），或使用后端、配置下发的已注册完整 key 时，按[动态 i18n Key 收窄调用边界](#规避高开销类型实例化热点不以牺牲契约为代价)调用。
 
 ### 禁止在 UI 文案中硬编码品牌名
@@ -481,10 +480,6 @@ t('common:share_brand', { systemName: feConfigs?.systemTitle || 'FastGPT' });
 ## TypeScript 编译性能与 Composite 规范
 
 `packages/{global,dal,web,service}` 通过 `tsconfig.composite.json` 接入 Project References（`tsc -b`），用于将 `projects/app` 的类型检查拆分为分层增量构建。日常开发须遵守以下约定：
-
-### 保持包间单向依赖
-
-- 包依赖必须保持有向无环图（`global → dal / web → service → app`），共享数据结构与参数契约下沉至 `packages/global`，上层包（如 `packages/web` 的 UI 展示文案映射）单向引用底层契约，且不留过渡性 re-export。
 
 ### Composite 包导出须满足 `--declaration` 可序列化
 
@@ -515,7 +510,7 @@ export const cleanCountLimit = async ({
 
 - **动态 i18n Key 收窄调用边界**：项目 i18next 联合类型包含数千个 key，禁止对运行期动态字符串直接写 `t(dynamicKey as any)` 或 `t(dynamicKey as ParseKeys)`；应先将 `t` 收窄为 `(key: string, options?: Record<string, unknown>) => string` 或通过统一动态翻译 helper 调用。
 - **表单泛型剔除无关递归字段**：`useForm<T>()` 仅包含表单实际 `register` / `watch` 的字段，用 `Omit<...>` 排除深层递归字段（如 `workflow`），避免 `FieldPath<T>` 递归路径展开爆炸。
-- **严禁破坏公共类型契约的“伪优化”**：不得通过 `import('pkg' as string)` 绕过三方库类型检查，不得为压 `.d.ts` 体积将公开 Zod Object 强擦除为 `z.ZodType`（会丢失 `.shape` / `.strict()` / `.safeExtend()`），也不得破坏已发布 SDK 的 `protected` 继承契约。
+- **严禁破坏公共类型契约的“伪优化”**：不得为压 `.d.ts` 体积将公开 Zod Object 强擦除为 `z.ZodType`（会丢失 `.shape` / `.strict()` / `.safeExtend()`），也不得破坏已发布 SDK 的 `protected` 继承契约。
 
 ```typescript
 // ❌ 不好的实践：触发全量 6,000+ i18n key 重载分发

@@ -99,6 +99,6 @@ export async function handler(
       }
     });
   })();
-  return OutLinkUpdateResponseSchema.parse(doc?.shareId!);
+  return OutLinkUpdateResponseSchema.parse(doc?.shareId);
 }
 export default NextAPI(handler);

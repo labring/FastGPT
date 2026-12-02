@@ -4,8 +4,7 @@ import { useTranslation } from 'next-i18next';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 
-// @ts-ignore
-interface Props extends GridProps {
+type Props = Omit<GridProps, 'onChange'> & {
   list: {
     icon?: string;
     title: string | React.ReactNode;
@@ -19,7 +18,7 @@ interface Props extends GridProps {
   hiddenCircle?: boolean;
 
   onChange: (e: any) => void;
-}
+};
 
 const MyRadio = ({
   list,

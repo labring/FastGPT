@@ -384,7 +384,7 @@ export class MongoIndexManager {
     return (
       index.key?._fts === 'text' ||
       typeof index.textIndexVersion === 'number' ||
-      (index.weights != null && typeof index.weights === 'object')
+      (index.weights !== null && index.weights !== undefined && typeof index.weights === 'object')
     );
   }
 

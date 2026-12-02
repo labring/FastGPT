@@ -153,7 +153,7 @@ const NodePluginInput = ({ data, selected }: CanvasNodeProps) => {
             }}
           />
         </Container>
-        {outputs.length != inputs.length && (
+        {outputs.length !== inputs.length && (
           <Container>
             <IOTitle text={t('common:Output')} />
             <RenderOutput nodeId={nodeId} flowOutputList={outputs} />

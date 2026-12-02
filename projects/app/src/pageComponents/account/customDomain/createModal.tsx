@@ -113,7 +113,7 @@ function CreateCustomDomainModal<T extends 'create' | 'refresh'>({
 
   const cnameDomain = useMemo(() => {
     if (type === 'refresh') {
-      return data?.cnameDomain!;
+      return data?.cnameDomain ?? '';
     }
     const domain = feConfigs?.customDomain?.domain?.[provider];
     if (domain) {

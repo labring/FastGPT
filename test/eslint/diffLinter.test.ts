@@ -126,10 +126,26 @@ describe('scripts/eslint/diff', () => {
             message: 'file-level',
             line: 0,
             column: 0
+          },
+          {
+            ruleId: '@typescript-eslint/no-non-null-asserted-optional-chain',
+            severity: 2,
+            message: 'multiline overlap',
+            line: 8,
+            endLine: 10,
+            column: 1
+          },
+          {
+            ruleId: '@typescript-eslint/no-non-null-asserted-optional-chain',
+            severity: 2,
+            message: 'multiline untouched',
+            line: 20,
+            endLine: 22,
+            column: 1
           }
         ],
         suppressedMessages: [],
-        errorCount: 4,
+        errorCount: 6,
         fatalErrorCount: 1,
         warningCount: 1,
         fixableErrorCount: 0,
@@ -148,9 +164,10 @@ describe('scripts/eslint/diff', () => {
       'new error',
       'new warn',
       'Parsing error',
-      'file-level'
+      'file-level',
+      'multiline overlap'
     ]);
-    expect(filtered[0]?.errorCount).toBe(3);
+    expect(filtered[0]?.errorCount).toBe(4);
     expect(filtered[0]?.fatalErrorCount).toBe(1);
     expect(filtered[0]?.warningCount).toBe(1);
   });
@@ -383,6 +400,55 @@ describe('scripts/eslint/diff', () => {
       expect.objectContaining({
         ruleId: 'no-var',
         line: 1
+      })
+    ]);
+  });
+
+  it('catches non-null assertion added only on the final line of a multi-line optional chain', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'projects/app/src/service/demo/chain.ts';
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'export const pick = (getHandle: () => { getItems: () => { ok: boolean }[] } | undefined) => {',
+        '  const item = getHandle()',
+        '    ?.getItems()',
+        '    .find((entry) => entry.ok);',
+        '  return item;',
+        '};',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init multiline optional chain'], repoDir);
+
+    // 仅在第 4 行末尾新增 `!`（第 2–3 行未改动），增量门禁必须命中跨行诊断
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'export const pick = (getHandle: () => { getItems: () => { ok: boolean }[] } | undefined) => {',
+        '  const item = getHandle()',
+        '    ?.getItems()',
+        '    .find((entry) => entry.ok)!;',
+        '  return item;',
+        '};',
+        ''
+      ].join('\n')
+    );
+
+    const result = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(result.errorCount).toBe(1);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: '@typescript-eslint/no-non-null-asserted-optional-chain',
+        line: 2,
+        endLine: 4
       })
     ]);
   });

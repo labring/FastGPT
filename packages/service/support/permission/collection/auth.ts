@@ -176,7 +176,8 @@ export async function getReadableCollectionIds({
   if (collections.length === 0) return [];
 
   const datasetHasRead =
-    datasetPermission != null &&
+    datasetPermission !== null &&
+    datasetPermission !== undefined &&
     new Permission({ role: datasetPermission, isOwner: false }).checkPer(ReadRoleVal);
 
   // 短路：Dataset 处于关闭态（默认，含全部存量数据）→ 调用方已通过 Dataset read 门槛，

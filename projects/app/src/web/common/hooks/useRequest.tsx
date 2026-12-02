@@ -4,10 +4,10 @@ import type { UseMutationOptions } from '@tanstack/react-query';
 import { getErrText, ToastHandledError } from '@fastgpt/global/common/error/utils';
 import { useTranslation } from 'next-i18next';
 
-interface Props extends UseMutationOptions<any, any, any, any> {
+type Props = UseMutationOptions<any, any, any, any> & {
   successToast?: string | null;
   errorToast?: string | null;
-}
+};
 
 export const useRequest = ({ successToast, errorToast, onSuccess, onError, ...props }: Props) => {
   const { toast } = useToast();

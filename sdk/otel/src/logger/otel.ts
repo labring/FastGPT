@@ -37,21 +37,21 @@ type ILoggerProvider = LoggerProviderBase & {
   shutdown?: () => Promise<void>;
 };
 
-interface OpenTelemetrySinkOptionsBase {
+type OpenTelemetrySinkOptionsBase = {
   diagnostics?: boolean;
   loggerName?: string;
-}
+};
 
-export interface OpenTelemetrySinkProviderOptions extends OpenTelemetrySinkOptionsBase {
+export type OpenTelemetrySinkProviderOptions = OpenTelemetrySinkOptionsBase & {
   loggerProvider: ILoggerProvider;
-}
+};
 
-export interface OpenTelemetrySinkExporterOptions extends OpenTelemetrySinkOptionsBase {
+export type OpenTelemetrySinkExporterOptions = OpenTelemetrySinkOptionsBase & {
   loggerProvider?: undefined;
   otlpExporterConfig?: OtlpHttpExporterConfig;
   serviceName?: string;
   additionalResource?: Resource;
-}
+};
 
 export type OpenTelemetrySinkOptions =
   | OpenTelemetrySinkProviderOptions
@@ -99,9 +99,10 @@ function emitLogRecord(logger: OTLogger, record: LogRecord): void {
   } satisfies OTLogRecord);
 }
 
-export interface OpenTelemetrySink extends Sink, AsyncDisposable {
-  readonly ready: Promise<void>;
-}
+export type OpenTelemetrySink = Sink &
+  AsyncDisposable & {
+    readonly ready: Promise<void>;
+  };
 
 function getOpenTelemetryLoggerName(options: OpenTelemetrySinkOptions): string {
   const serviceName = 'serviceName' in options ? options.serviceName : undefined;
@@ -114,7 +115,7 @@ export function getOpenTelemetrySink(options: OpenTelemetrySinkOptions = {}): Op
     diag.setLogger(new DiagLoggerAdaptor(), DiagLogLevel.DEBUG);
   }
 
-  if (options.loggerProvider != null) {
+  if (options.loggerProvider !== null && options.loggerProvider !== undefined) {
     const loggerProvider = options.loggerProvider;
     const logger = loggerProvider.getLogger(getOpenTelemetryLoggerName(options));
     const shutdown = loggerProvider.shutdown?.bind(loggerProvider);
@@ -129,7 +130,7 @@ export function getOpenTelemetrySink(options: OpenTelemetrySinkOptions = {}): Op
       {
         ready: Promise.resolve(),
         async [Symbol.asyncDispose](): Promise<void> {
-          if (shutdown != null) await shutdown();
+          if (shutdown !== undefined) await shutdown();
         }
       }
     );
@@ -149,18 +150,18 @@ export function getOpenTelemetrySink(options: OpenTelemetrySinkOptions = {}): Op
         return;
       }
 
-      if (logger != null) {
+      if (logger !== null) {
         emitLogRecord(logger, record);
         return;
       }
 
-      if (initError != null) {
+      if (initError !== null) {
         return;
       }
 
       pendingRecords.push(record);
 
-      if (initPromise == null) {
+      if (initPromise === null) {
         initPromise = initializeLoggerProvider(options)
           .then((provider) => {
             loggerProvider = provider;
@@ -182,14 +183,14 @@ export function getOpenTelemetrySink(options: OpenTelemetrySinkOptions = {}): Op
         return initPromise ?? Promise.resolve();
       },
       async [Symbol.asyncDispose](): Promise<void> {
-        if (initPromise != null) {
+        if (initPromise !== null) {
           try {
             await initPromise;
           } catch {
             return;
           }
         }
-        if (loggerProvider?.shutdown != null) {
+        if (typeof loggerProvider?.shutdown === 'function') {
           await loggerProvider.shutdown();
         }
       }
@@ -212,14 +213,14 @@ const defaultMaxObjectKeys = 128;
 const reservedStructuredBodyKeys = new Set(['traceId', 'spanId']);
 
 function convertValueToAnyValue(value: unknown): AnyValue | null {
-  if (value == null) return null;
+  if (value === null || value === undefined) return null;
 
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
     return value;
   }
 
   const normalized = normalizeLogValue(value, { bytesAsSummary: false });
-  if (normalized == null) return null;
+  if (normalized === null || normalized === undefined) return null;
 
   if (
     typeof normalized === 'string' ||
@@ -314,7 +315,7 @@ function normalizeLogValue(value: unknown, options: SafeNormalizeOptions = {}): 
     bytesAsSummary = false
   } = options;
 
-  if (value == null) return null;
+  if (value === null || value === undefined) return null;
 
   const valueType = typeof value;
   if (valueType === 'string' || valueType === 'number' || valueType === 'boolean') {

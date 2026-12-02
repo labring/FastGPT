@@ -218,7 +218,9 @@ const Header = ({
                     : publishStatusStyle.unPublish.colorSchema
                 }
               >
-                {t(isSaved ? publishStatusStyle.published.text : publishStatusStyle.unPublish.text)}
+                {isSaved
+                  ? t(publishStatusStyle.published.text)
+                  : t(publishStatusStyle.unPublish.text)}
               </MyTag>
             )}
 

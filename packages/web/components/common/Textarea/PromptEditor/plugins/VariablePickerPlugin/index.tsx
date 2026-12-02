@@ -27,7 +27,11 @@ export default function VariablePickerPlugin({
     (selectedOption: any, nodeToRemove: TextNode | null, closeMenu: () => void) => {
       editor.update(() => {
         const selection = $getSelection();
-        if (!$isRangeSelection(selection) || selectedOption == null) {
+        if (
+          !$isRangeSelection(selection) ||
+          selectedOption === null ||
+          selectedOption === undefined
+        ) {
           return;
         }
         if (nodeToRemove) {
@@ -54,7 +58,7 @@ export default function VariablePickerPlugin({
         anchorElementRef,
         { selectedIndex, selectOptionAndCleanUp, setHighlightedIndex }
       ) => {
-        if (anchorElementRef.current == null) {
+        if (anchorElementRef.current === null || anchorElementRef.current === undefined) {
           return null;
         }
         return anchorElementRef.current && variables.length

@@ -183,8 +183,9 @@ export default defineConfig([
     rules: {
       'no-var': 'error',
       'prefer-const': 'error',
+      eqeqeq: ['error', 'always'],
       '@typescript-eslint/no-explicit-any': 'off',
-      '@typescript-eslint/no-non-null-asserted-optional-chain': 'off',
+      '@typescript-eslint/no-non-null-asserted-optional-chain': 'error',
       '@typescript-eslint/no-unused-vars': [
         'warn',
         {
@@ -221,6 +222,8 @@ export default defineConfig([
 
       'fastgpt/no-zod-coerce-number': 'error',
       'fastgpt/no-mongo-lookup-mixed': 'error',
+      'fastgpt/no-dynamic-import-as-string': 'error',
+      'fastgpt/prefer-type-over-interface': 'error',
       'fastgpt/no-dynamic-i18n-key': 'error',
       'fastgpt/no-native-title-tooltip': 'error',
 

@@ -30,7 +30,9 @@ export const isPathsSyncedWithParent = (
   }
 
   const lastPathId = paths[paths.length - 1]?.parentId;
-  return lastPathId != null && String(lastPathId) === normalizedParentId;
+  return (
+    lastPathId !== null && lastPathId !== undefined && String(lastPathId) === normalizedParentId
+  );
 };
 
 /**

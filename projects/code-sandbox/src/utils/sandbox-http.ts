@@ -179,7 +179,7 @@ export async function runSandboxHttpRequest({
   const method = (payload.method || 'GET').toUpperCase();
   const headers: Record<string, any> = { ...(payload.headers || {}) };
   const body =
-    payload.body != null
+    payload.body !== null && payload.body !== undefined
       ? typeof payload.body === 'string'
         ? payload.body
         : JSON.stringify(payload.body)

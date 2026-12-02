@@ -105,7 +105,7 @@ export const formatCollectionTagValueText = (
   value: string | number | string[] | undefined,
   tagType?: DatasetTagType['tagType']
 ): string => {
-  if (value == null || value === '') return '';
+  if (value === null || value === undefined || value === '') return '';
   if (Array.isArray(value)) return value.filter(Boolean).join(', ');
   if (tagType === 'datetime') {
     const d = dayjs(value);
@@ -128,7 +128,7 @@ export const resolveDisplayedCollectionTag = (
 
   const value = (() => {
     if (typeof item !== 'string') {
-      if (item.value != null && item.value !== '') return item.value;
+      if (item.value !== null && item.value !== undefined && item.value !== '') return item.value;
       return tagDoc.tagType === DatasetCollectionTagTypeEnum.array ? [] : '';
     }
     return tagDoc.tagType === DatasetCollectionTagTypeEnum.array ? [item] : item;

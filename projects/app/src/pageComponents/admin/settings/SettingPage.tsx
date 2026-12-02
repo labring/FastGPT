@@ -9,10 +9,10 @@ import MyLoading from '@fastgpt/web/components/common/MyLoading';
 import FirstTitle from './FirstTitle';
 import SecondTitle from './SecondTitle';
 
-interface titleType {
+type titleType = {
   mainTitle: string;
   subTitles: string[];
-}
+};
 
 /** 简单节流：限制高频触发（滚动监听） */
 const throttle = (fn: () => void, wait: number) => {

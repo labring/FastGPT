@@ -13,7 +13,7 @@ const lintSnippet = async ({ filePath, code }: { filePath: string; code: string 
 };
 
 describe('FastGPT root ESLint governance rules', () => {
-  it('blocks every Batch-1 forbidden pattern across production and test files', async () => {
+  it('blocks every governed forbidden pattern across production and test files', async () => {
     const forbiddenCases = [
       {
         name: 'z.coerce.number() in service file',
@@ -62,6 +62,96 @@ describe('FastGPT root ESLint governance rules', () => {
         filePath: 'packages/web/test/demo/i18n.test.ts',
         code: "export const run = (i18nT: (k: string) => string, s: string) => i18nT('common:' + s);\n",
         ruleId: 'fastgpt/no-dynamic-i18n-key'
+      },
+      {
+        name: 'ternary dynamic i18n key',
+        filePath: 'projects/app/src/pageComponents/demo/Card.tsx',
+        code: "export const run = (t: (k: string) => string, ok: boolean) => t(ok ? 'common:yes' : 'common:no');\n",
+        ruleId: 'fastgpt/no-dynamic-i18n-key'
+      },
+      {
+        name: 'type-cast wrapped ternary dynamic i18n key',
+        filePath: 'projects/app/src/pageComponents/demo/Card.tsx',
+        code: "export const run = (i18n: { t: (k: string) => string }, ok: boolean) => i18n.t((ok ? 'common:yes' : 'common:no') as string);\n",
+        ruleId: 'fastgpt/no-dynamic-i18n-key'
+      },
+      {
+        name: 'type-cast wrapped template dynamic i18n key',
+        filePath: 'projects/app/src/pageComponents/demo/Card.tsx',
+        code: 'export const run = (t: (k: string) => string, s: string) => t(`common:${s}` as string);\n',
+        ruleId: 'fastgpt/no-dynamic-i18n-key'
+      },
+      {
+        name: 'dynamic import with as string cast',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: "export const load = () => import('pdf-parse' as string);\n",
+        ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
+        name: 'dynamic import with chained as unknown as string cast',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: "export const load = () => import('pdf-parse' as unknown as string);\n",
+        ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
+        name: 'dynamic import with template literal cast as any',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: 'export const load = () => import(`pdf-parse` as any);\n',
+        ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
+        name: 'dynamic import with angle-bracket cast',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: "export const load = () => import(<string>'pdf-parse');\n",
+        ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
+        name: 'dynamic import with satisfies wrapper (degrades to Promise<any>)',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: "export const load = () => import('./mod' satisfies string);\n",
+        ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
+        name: 'dynamic import with non-null assertion wrapper (degrades to Promise<any>)',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: "export const load = () => import('./mod'!);\n",
+        ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
+        name: 'dynamic import with as const wrapper (degrades to Promise<any>)',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: "export const load = () => import('./mod' as const);\n",
+        ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
+        name: 'dynamic import with widening cast wrapped by satisfies',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: "export const load = () => import(('pdf-parse' as string) satisfies string);\n",
+        ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
+        name: 'non-null assertion after optional chain property access',
+        filePath: 'packages/service/core/demo/user.ts',
+        code: 'export const getTeamId = (u?: { team?: { id: string } }) => u?.team?.id!;\n',
+        ruleId: '@typescript-eslint/no-non-null-asserted-optional-chain'
+      },
+      {
+        name: 'non-null assertion after optional chain call',
+        filePath: 'packages/service/core/demo/user.ts',
+        code: 'export const run = (fn?: () => string) => fn?.()!;\n',
+        ruleId: '@typescript-eslint/no-non-null-asserted-optional-chain'
+      },
+      {
+        name: 'interface declaration in production file',
+        filePath: 'packages/global/core/demo/type.ts',
+        code: 'export interface DemoItem { id: string; }\n',
+        ruleId: 'fastgpt/prefer-type-over-interface'
+      },
+      {
+        name: 'interface declaration in test file (unified test rules)',
+        filePath: 'packages/global/test/demo/type.test.ts',
+        code: 'interface MockRow { id: string; }\nexport const row: MockRow = { id: "1" };\n',
+        ruleId: 'fastgpt/prefer-type-over-interface'
       },
       {
         name: 'native title on Box',
@@ -160,6 +250,18 @@ describe('FastGPT root ESLint governance rules', () => {
         ruleId: 'fastgpt/no-zod-coerce-number'
       },
       {
+        name: 'loose equality ==',
+        filePath: 'packages/global/core/demo/eq.ts',
+        code: 'export const check = (a: number, b: number) => a == b;\n',
+        ruleId: 'eqeqeq'
+      },
+      {
+        name: 'loose null inequality != null',
+        filePath: 'packages/service/core/demo/eq.ts',
+        code: 'export const check = (v: unknown) => v != null;\n',
+        ruleId: 'eqeqeq'
+      },
+      {
         name: 'var declaration',
         filePath: 'packages/global/core/demo/var.ts',
         code: 'export const run = () => { var x = 1; return x; };\n',
@@ -245,6 +347,41 @@ describe('FastGPT root ESLint governance rules', () => {
         name: 'static i18n key lookup via map',
         filePath: 'projects/app/src/pageComponents/demo/Card.tsx',
         code: "const keys = { ok: 'common:ok' } as const;\nexport const run = (t: (k: string) => string) => t(keys.ok);\n"
+      },
+      {
+        name: 'ternary outside t() with static i18n literals',
+        filePath: 'projects/app/src/pageComponents/demo/Card.tsx',
+        code: "export const run = (t: (k: string) => string, ok: boolean) => (ok ? t('common:yes') : t('common:no'));\n"
+      },
+      {
+        name: 'plain static and runtime variable dynamic imports',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: "export const loadStatic = () => import('node:fs');\nexport const loadRuntime = (pkg: string) => import(pkg);\n"
+      },
+      {
+        name: 'interface inside declare global augmentation',
+        filePath: 'projects/app/src/types/demo.ts',
+        code: 'declare global {\n  interface Window {\n    __DEMO__?: boolean;\n  }\n}\nexport {};\n'
+      },
+      {
+        name: 'interface inside declare module augmentation',
+        filePath: 'packages/web/i18n/demo.ts',
+        code: "declare module 'i18next' {\n  interface CustomTypeOptions {\n    returnNull: false;\n  }\n}\nexport {};\n"
+      },
+      {
+        name: 'interface inside ambient .d.ts file',
+        filePath: 'packages/service/types/demo.d.ts',
+        code: 'export interface ThirdPartyOption {\n  limit?: number;\n}\n'
+      },
+      {
+        name: 'strict equality with explicit null and undefined checks',
+        filePath: 'packages/global/core/demo/eq.ts',
+        code: 'export const isMissing = (v: unknown) => v === null || v === undefined;\n'
+      },
+      {
+        name: 'type alias declaration',
+        filePath: 'packages/global/core/demo/type.ts',
+        code: 'export type DemoItem = { id: string };\n'
       },
       {
         name: 'iframe title attribute is not blocked',

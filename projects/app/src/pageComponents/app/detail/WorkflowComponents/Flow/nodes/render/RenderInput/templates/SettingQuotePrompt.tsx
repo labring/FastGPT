@@ -337,10 +337,12 @@ const EditModal = ({ onClose, ...props }: RenderInputProps & { onClose: () => vo
           onSuccess={(e) => {
             const quoteVal = e.value;
 
-            const promptVal = quotePromptTemplates.find((item) => item.title === e.title)?.value!;
+            const promptVal = quotePromptTemplates.find((item) => item.title === e.title)?.value;
 
             setValue('quoteTemplate', Object.values(quoteVal)[0]);
-            setValue('quotePrompt', Object.values(promptVal)[0]);
+            if (promptVal) {
+              setValue('quotePrompt', Object.values(promptVal)[0]);
+            }
           }}
         />
       )}
