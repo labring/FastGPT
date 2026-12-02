@@ -259,17 +259,6 @@ const isStaticStringExpr = (node) =>
   (node?.type === 'TemplateLiteral' && node.expressions.length === 0);
 
 /**
- * 判断类型断言节点是否为 `as const` / `<const>`。
- *
- * @param {any} node
- * @returns {boolean}
- */
-const isConstAssertion = (node) =>
-  node?.typeAnnotation?.type === 'TSTypeReference' &&
-  node.typeAnnotation.typeName?.type === 'Identifier' &&
-  node.typeAnnotation.typeName.name === 'const';
-
-/**
  * 判断文件是否为环境声明文件（`.d.ts` / `.d.mts` / `.d.cts`）。
  *
  * @param {string} filename
@@ -302,36 +291,19 @@ const noDynamicImportAsStringRule = {
   meta: {
     type: 'problem',
     docs: {
-      description: 'Disallow widening static dynamic import specifiers via type casts'
+      description:
+        'Disallow wrapping static dynamic import specifiers with TypeScript type expressions'
     },
     schema: []
   },
   create: (context) => ({
     ImportExpression(node) {
-      let current = node.source;
-      let hasWideningCast = false;
-
-      while (
-        current &&
-        (current.type === 'TSAsExpression' ||
-          current.type === 'TSTypeAssertion' ||
-          current.type === 'TSSatisfiesExpression' ||
-          current.type === 'TSNonNullExpression')
-      ) {
-        if (
-          (current.type === 'TSAsExpression' || current.type === 'TSTypeAssertion') &&
-          !isConstAssertion(current)
-        ) {
-          hasWideningCast = true;
-        }
-        current = current.expression;
-      }
-
-      if (hasWideningCast && isStaticStringExpr(current)) {
+      const unwrapped = unwrapTsExpression(node.source);
+      if (unwrapped !== node.source && isStaticStringExpr(unwrapped)) {
         context.report({
           node: node.source,
           message:
-            '禁止通过 import("pkg" as string) 等类型强转绕过模块类型检查，请直接引入目标模块并保留完整类型契约。'
+            '禁止对静态模块名添加 as / satisfies / ! 等 TypeScript 包装（会导致 import() 退化为 Promise<any> 绕过类型检查），请直接书写静态字面量。'
         });
       }
     }
@@ -345,21 +317,34 @@ const preferTypeOverInterfaceRule = {
     docs: {
       description: 'Prefer `type` aliases over `interface` outside TypeScript declaration merging'
     },
-    schema: []
+    schema: [
+      {
+        type: 'object',
+        properties: {
+          allowExported: {
+            type: 'boolean'
+          }
+        },
+        additionalProperties: false
+      }
+    ]
   },
   create: (context) => {
     if (isAmbientDeclarationFile(context.filename)) {
       return {};
     }
 
+    const allowExported = context.options[0]?.allowExported === true;
+
     return {
       TSInterfaceDeclaration(node) {
         if (isInsideDeclarationMergingBlock(node)) return;
+        if (allowExported && node.parent?.type === 'ExportNamedDeclaration') return;
 
         context.report({
           node: node.id ?? node,
           message:
-            '统一使用 type 替代 interface 声明类型（仅 declare global / declare module / .d.ts 声明合并场景除外）。'
+            '统一使用 type 替代 interface 声明类型（仅 declare global / declare module / .d.ts 及已发布 SDK 公开声明合并场景除外）。'
         });
       }
     };

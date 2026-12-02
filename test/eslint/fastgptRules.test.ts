@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { ESLint } from 'eslint';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
@@ -106,10 +109,34 @@ describe('FastGPT root ESLint governance rules', () => {
         ruleId: 'fastgpt/no-dynamic-import-as-string'
       },
       {
+        name: 'dynamic import with satisfies wrapper (degrades to Promise<any>)',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: "export const load = () => import('./mod' satisfies string);\n",
+        ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
+        name: 'dynamic import with non-null assertion wrapper (degrades to Promise<any>)',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: "export const load = () => import('./mod'!);\n",
+        ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
+        name: 'dynamic import with as const wrapper (degrades to Promise<any>)',
+        filePath: 'packages/service/core/demo/loader.ts',
+        code: "export const load = () => import('./mod' as const);\n",
+        ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
         name: 'dynamic import with widening cast wrapped by satisfies',
         filePath: 'packages/service/core/demo/loader.ts',
         code: "export const load = () => import(('pdf-parse' as string) satisfies string);\n",
         ruleId: 'fastgpt/no-dynamic-import-as-string'
+      },
+      {
+        name: 'non-exported internal interface inside published SDK file is still rejected',
+        filePath: 'sdk/storage/src/interface.ts',
+        code: 'interface InternalHelper { ok: boolean; }\nexport type Helper = InternalHelper;\n',
+        ruleId: 'fastgpt/prefer-type-over-interface'
       },
       {
         name: 'non-null assertion after optional chain property access',
@@ -361,6 +388,16 @@ describe('FastGPT root ESLint governance rules', () => {
         code: 'export const isMissing = (v: unknown) => v === null || v === undefined;\n'
       },
       {
+        name: 'published SDK exported interface retains declaration-merging exemption',
+        filePath: 'sdk/storage/src/interface.ts',
+        code: 'export interface ICommonStorageOptions {\n  bucket: string;\n}\n'
+      },
+      {
+        name: 'published OTel SDK exported interface retains declaration-merging exemption',
+        filePath: 'sdk/otel/src/logger/otel.ts',
+        code: 'export interface OpenTelemetrySink {\n  readonly ready: Promise<void>;\n}\n'
+      },
+      {
         name: 'type alias declaration',
         filePath: 'packages/global/core/demo/type.ts',
         code: 'export type DemoItem = { id: string };\n'
@@ -396,6 +433,64 @@ describe('FastGPT root ESLint governance rules', () => {
       const messages = await lintSnippet(testCase);
       const errors = messages.filter((message) => message.severity === 2);
       expect(errors, `Unexpected ESLint false positive for: ${testCase.name}`).toEqual([]);
+    }
+  });
+
+  it('preserves downstream declare module declaration merging for published SDK interfaces', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-sdk-augment-'));
+    try {
+      const consumerFile = path.join(tmpDir, 'consumer.ts');
+      fs.writeFileSync(
+        consumerFile,
+        [
+          "import type { ICommonStorageOptions, IStorage } from '@fastgpt-sdk/storage';",
+          "import type { OpenTelemetrySink } from '@fastgpt-sdk/otel';",
+          '',
+          "declare module '@fastgpt-sdk/storage' {",
+          '  interface ICommonStorageOptions {',
+          '    tenantLabel?: string;',
+          '  }',
+          '  interface IStorage {',
+          '    customTag?: string;',
+          '  }',
+          '}',
+          '',
+          "declare module '@fastgpt-sdk/otel' {",
+          '  interface OpenTelemetrySink {',
+          '    customLabel?: string;',
+          '  }',
+          '}',
+          '',
+          'export const verify = (',
+          '  opts: ICommonStorageOptions,',
+          '  storage: IStorage,',
+          '  sink: OpenTelemetrySink',
+          ') => [opts.tenantLabel, storage.customTag, sink.customLabel];',
+          ''
+        ].join('\n'),
+        'utf8'
+      );
+
+      const program = ts.createProgram([consumerFile], {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        strict: true,
+        skipLibCheck: true,
+        noEmit: true,
+        paths: {
+          '@fastgpt-sdk/storage': [path.join(REPO_ROOT, 'sdk/storage/src/index.ts')],
+          '@fastgpt-sdk/otel': [path.join(REPO_ROOT, 'sdk/otel/src/index.ts')]
+        }
+      });
+
+      const consumerDiagnostics = ts
+        .getPreEmitDiagnostics(program, program.getSourceFile(consumerFile))
+        .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, '\n')}`);
+
+      expect(consumerDiagnostics).toEqual([]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

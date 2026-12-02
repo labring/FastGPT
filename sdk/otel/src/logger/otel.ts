@@ -42,16 +42,16 @@ type OpenTelemetrySinkOptionsBase = {
   loggerName?: string;
 };
 
-export type OpenTelemetrySinkProviderOptions = OpenTelemetrySinkOptionsBase & {
+export interface OpenTelemetrySinkProviderOptions extends OpenTelemetrySinkOptionsBase {
   loggerProvider: ILoggerProvider;
-};
+}
 
-export type OpenTelemetrySinkExporterOptions = OpenTelemetrySinkOptionsBase & {
+export interface OpenTelemetrySinkExporterOptions extends OpenTelemetrySinkOptionsBase {
   loggerProvider?: undefined;
   otlpExporterConfig?: OtlpHttpExporterConfig;
   serviceName?: string;
   additionalResource?: Resource;
-};
+}
 
 export type OpenTelemetrySinkOptions =
   | OpenTelemetrySinkProviderOptions
@@ -99,10 +99,9 @@ function emitLogRecord(logger: OTLogger, record: LogRecord): void {
   } satisfies OTLogRecord);
 }
 
-export type OpenTelemetrySink = Sink &
-  AsyncDisposable & {
-    readonly ready: Promise<void>;
-  };
+export interface OpenTelemetrySink extends Sink, AsyncDisposable {
+  readonly ready: Promise<void>;
+}
 
 function getOpenTelemetryLoggerName(options: OpenTelemetrySinkOptions): string {
   const serviceName = 'serviceName' in options ? options.serviceName : undefined;

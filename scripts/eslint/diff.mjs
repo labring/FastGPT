@@ -70,9 +70,27 @@ export const parseUnifiedDiffAddedLines = (diffText) => {
 };
 
 /**
+ * 判断一条 ESLint 诊断的源码行范围 `[line, endLine]` 是否与本次变更行集合有交集，
+ * 确保跨行表达式（如多行可选链末尾新增 `!`）在仅修改非首行时同样被增量门禁捕获。
+ *
+ * @param {import('eslint').Linter.LintMessage} message
+ * @param {Set<number> | undefined} changedLines
+ * @returns {boolean}
+ */
+const messageTouchesChangedLines = (message, changedLines) => {
+  if (!changedLines || changedLines.size === 0) return false;
+  const startLine = message.line;
+  const endLine = Math.max(startLine, message.endLine ?? startLine);
+  for (let line = startLine; line <= endLine; line += 1) {
+    if (changedLines.has(line)) return true;
+  }
+  return false;
+};
+
+/**
  * 按变更行号过滤 ESLint 结果：
  * - 语法解析致命错误（`fatal`）和文件级无行号错误始终保留；
- * - 其余消息仅保留命中变更行号集合的诊断（避免修改老文件 1 行被未改动旧行阻塞）。
+ * - 其余消息仅保留诊断行范围与变更行集合相交的条目（避免修改老文件 1 行被未改动旧行阻塞）。
  *
  * @param {{
  *   results: import('eslint').ESLint.LintResult[];
@@ -89,7 +107,7 @@ export const filterLintResultsByChangedLines = ({ results, changedLinesByFile, r
     const filteredMessages = result.messages.filter((message) => {
       if (message.fatal) return true;
       if (message.line === undefined || message.line <= 0) return true;
-      return changedLines?.has(message.line) ?? false;
+      return messageTouchesChangedLines(message, changedLines);
     });
 
     const errorCount = filteredMessages.filter((message) => message.severity === 2).length;

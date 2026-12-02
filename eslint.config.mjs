@@ -240,6 +240,15 @@ export default defineConfig([
     }
   },
   {
+    // 已发布 npm SDK（@fastgpt-sdk/storage、@fastgpt-sdk/otel）的公开 export interface
+    // 需保留下游 declare module 声明合并能力（避免下游消费方升级报 TS2300）；非导出内部类型仍须用 type。
+    name: 'fastgpt/published-sdk-public-interface-exemption',
+    files: ['sdk/storage/src/interface.ts', 'sdk/otel/src/logger/otel.ts'],
+    rules: {
+      'fastgpt/prefer-type-over-interface': ['error', { allowExported: true }]
+    }
+  },
+  {
     name: 'fastgpt/chat-source-semantics',
     files: ['packages/**/*.{ts,tsx}', 'projects/**/*.{ts,tsx}', 'pro/**/*.{ts,tsx}'],
     ignores: [

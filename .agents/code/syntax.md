@@ -170,10 +170,10 @@ import type { LLMResponse } from '@fastgpt/global/core/ai/llm/type';
 
 ```typescript
 // ❌ 不好的实践：重复手写与 Schema 同构的传输类型
-interface MessageParam {
+type MessageParam = {
   role: 'user' | 'assistant';
   content: string;
-}
+};
 const MessageParamSchema = z.object({ role: z.enum(['user', 'assistant']), content: z.string() });
 
 // ✅ 好的实践：Schema 单一来源推导类型，客户端与服务端直接复用
@@ -207,12 +207,12 @@ const isValidNumber = (value: unknown): value is number =>
 ### 空值、缺省与增量更新语义
 
 - **区分三态**：严格区分 `undefined`（未传/上游缺失，保留原值或模板默认值）、`null`（显式清空）与有效零值（`0`、`false`、`''`）。
-- **显式空值判断与空值合并**：同时判断空值写成 `value === null || value === undefined`；有效业务值可为 `0`/`false`/`''` 时，禁止 `!value` 判空并用 `??` 替代 `||` 取默认值。
+- **保留有效零值的空值合并**：有效业务值可为 `0`/`false`/`''` 时，禁止 `!value` 判空并用 `??` 替代 `||` 取默认值；需同时判 `null` 与 `undefined` 时显式写成 `value === null || value === undefined`。
 - **只写回用户修改的内容**：外部目录导入、配置解析或局部保存（patch）时，禁止将上游缺失值强转为 `0` 或 `''` 覆盖既有有效配置与模板默认值。保存只提交本次实际修改的字段，不把整份对象、整张表单或旧列表数据一并回传；读取或展示阶段产生的兜底值（`.catch()`、`.default()`、归一化或预览回退）只用于展示和运行，未被修改的字段按原值保留，不得写回持久化。
 
 ```typescript
-// ❌ 不好的实践：宽松比较与 || 误覆盖 0、''
-if (maxInputTokens == null) return tier;
+// ❌ 不好的实践：!value 与 || 误覆盖有效零值 0、''
+if (!maxInputTokens) return tier;
 const version = lastVersion?.version || 0;
 
 // ✅ 好的实践：显式空值判断与 ?? 保留有效零值
@@ -480,10 +480,6 @@ t('common:share_brand', { systemName: feConfigs?.systemTitle || 'FastGPT' });
 ## TypeScript 编译性能与 Composite 规范
 
 `packages/{global,dal,web,service}` 通过 `tsconfig.composite.json` 接入 Project References（`tsc -b`），用于将 `projects/app` 的类型检查拆分为分层增量构建。日常开发须遵守以下约定：
-
-### 保持包间单向依赖
-
-- 包依赖必须保持有向无环图（`global → dal / web → service → app`），共享数据结构与参数契约下沉至 `packages/global`，上层包（如 `packages/web` 的 UI 展示文案映射）单向引用底层契约，且不留过渡性 re-export。
 
 ### Composite 包导出须满足 `--declaration` 可序列化
 

@@ -12,7 +12,7 @@ import type * as Storage from './types';
  * - 不同厂商对 `region` 的含义略有差异（有的会叫作 `region`，有的叫 `location`），这里统一命名为 `region`，
  *   由各 adapter 在内部做映射或直传。
  */
-export type ICommonStorageOptions = {
+export interface ICommonStorageOptions {
   /**
    * 存储桶名称（Bucket）。
    *
@@ -56,7 +56,7 @@ export type ICommonStorageOptions = {
    * 公共对象访问域名，可选。适用于 R2 自定义域名等不应暴露 bucket 名称的场景。
    */
   publicEndpoint?: string;
-};
+}
 
 /**
  * AWS S3 兼容协议的存储配置。
@@ -99,17 +99,17 @@ type IAwsS3StorageBaseOptions = ICommonStorageOptions & {
   maxRetries?: number;
 };
 
-export type IAwsS3StorageOptions = IAwsS3StorageBaseOptions & {
+export interface IAwsS3StorageOptions extends IAwsS3StorageBaseOptions {
   vendor: 'aws-s3';
-};
+}
 
-export type IMinioStorageOptions = IAwsS3StorageBaseOptions & {
+export interface IMinioStorageOptions extends IAwsS3StorageBaseOptions {
   vendor: 'minio';
-};
+}
 
-export type IR2StorageOptions = IAwsS3StorageBaseOptions & {
+export interface IR2StorageOptions extends IAwsS3StorageBaseOptions {
   vendor: 'r2';
-};
+}
 
 export type IAwsS3CompatibleStorageOptions =
   | IAwsS3StorageOptions
@@ -119,7 +119,7 @@ export type IAwsS3CompatibleStorageOptions =
 /**
  * 阿里云 OSS 存储配置。
  */
-export type IOssStorageOptions = ICommonStorageOptions & {
+export interface IOssStorageOptions extends ICommonStorageOptions {
   /** 存储厂商标识（OSS）。 */
   vendor: 'oss';
 
@@ -158,12 +158,12 @@ export type IOssStorageOptions = ICommonStorageOptions & {
    * - 若设置为 true，adapter 可能会自动选择 internal endpoint。
    */
   internal?: boolean;
-};
+}
 
 /**
  * 腾讯云 COS 存储配置。
  */
-export type ICosStorageOptions = ICommonStorageOptions & {
+export interface ICosStorageOptions extends ICommonStorageOptions {
   /** 存储厂商标识（COS）。 */
   vendor: 'cos';
 
@@ -200,7 +200,7 @@ export type ICosStorageOptions = ICommonStorageOptions & {
    * - 用于 HTTP 代理访问，例如 `http://127.0.0.1:8080`。
    */
   proxy?: string;
-};
+}
 
 /**
  * 百度 BOS 存储配置（预留）。
@@ -209,10 +209,10 @@ export type ICosStorageOptions = ICommonStorageOptions & {
  * - 当前 `IStorageOptions` 并未包含该类型，可能尚未完整实现/接入。
  * - 先保留接口便于后续扩展。
  */
-export type IBosStorageOptions = ICommonStorageOptions & {
+export interface IBosStorageOptions extends ICommonStorageOptions {
   /** 存储厂商标识（BOS）。 */
   vendor: 'bos';
-};
+}
 
 /**
  * 存储配置联合类型（判别联合）。
@@ -236,7 +236,7 @@ export type IStorageOptions =
  * - `key` 通常表示对象在 bucket 内的路径（例如 `a/b/c.txt`），由调用方自行约定命名规则。
  * - 所有方法都应当是幂等或尽可能接近幂等（例如删除不存在的对象不应抛出致命错误），以便业务层重试。
  */
-export type IStorage = {
+export interface IStorage {
   bucketName: string;
 
   /**
@@ -431,4 +431,4 @@ export type IStorage = {
    * - 若 adapter 无需清理，应实现为空操作（resolved Promise）。
    */
   destroy(): Promise<void>;
-};
+}
