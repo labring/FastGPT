@@ -1,35 +1,21 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type z from 'zod';
-import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches/lease';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
 import { SystemMigrationProgressInputSchema } from '@fastgpt/global/migration/schema';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import type { SystemMigrationContext } from '@/migration/registry';
 import { migrateDatasetDocumentTraining } from '@/migration/tasks/4180/20261125_migrate_dataset_document_training';
-import { trainingMigrationError } from '@/migration/tasks/4180/20261125_migrate_dataset_document_training/errors';
+import {
+  loadTrainingMigrationErrorTranslations,
+  trainingMigrationError
+} from '@/migration/tasks/4180/20261125_migrate_dataset_document_training/errors';
+import { getMigrationUsageId } from '@/migration/tasks/4180/20261125_migrate_dataset_document_training/billing';
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
-const queue = vi.hoisted(() => ({
-  client: Promise.resolve({ get: vi.fn() }),
-  pause: vi.fn(),
-  isPaused: vi.fn(),
-  getActive: vi.fn(),
-  resume: vi.fn()
-}));
 const balance = vi.hoisted(() => ({ check: vi.fn() }));
-vi.mock('@fastgpt/dal/redis/bullmq/services/datasetTraining', () => ({
-  datasetTrainingMQService: { getQueue: () => queue }
-}));
-vi.mock('@fastgpt/dal/redis/caches/lease', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@fastgpt/dal/redis/caches/lease')>()),
-  LeaseCache: class {
-    withLease = async <T>({ fn }: { fn: (lease: RedisLeaseContext) => Promise<T> }) =>
-      fn({ assertValid: () => {}, signal: new AbortController().signal });
-  }
-}));
 vi.mock('@/service/core/dataset/training/documentReconcile', () => ({
   reconcileDatasetTrainingDocuments: vi.fn().mockResolvedValue(undefined)
 }));
@@ -41,11 +27,14 @@ vi.mock('@fastgpt/service/support/wallet/sub/utils', () => ({
 }));
 vi.mock('@/migration/constants', () => ({ systemMigrationBatchSize: 1 }));
 
+const migrationId = '20261125_migrate_dataset_document_training';
+const migrated = { documentTrainingMigrationId: migrationId };
+
 const createContext = () => {
   let checkpoint: Record<string, unknown> | undefined;
   let failedRecords: SystemMigrationFailedRecord[] = [];
   return {
-    migrationId: '20261125_migrate_dataset_document_training',
+    migrationId,
     runId: 'test',
     signal: new AbortController().signal,
     getCheckpoint: async <T>(schema: z.ZodType<T>) =>
@@ -69,15 +58,9 @@ const createContext = () => {
   } satisfies SystemMigrationContext;
 };
 
+beforeAll(loadTrainingMigrationErrorTranslations);
+
 beforeEach(() => {
-  queue.isPaused.mockReset().mockResolvedValue(false);
-  queue.pause.mockReset().mockImplementation(async () => {
-    queue.isPaused.mockResolvedValue(true);
-  });
-  queue.getActive.mockReset().mockResolvedValue([]);
-  queue.resume.mockReset().mockImplementation(async () => {
-    queue.isPaused.mockResolvedValue(false);
-  });
   balance.check.mockReset().mockResolvedValue(undefined);
 });
 
@@ -107,15 +90,13 @@ const seedDocument = async () => {
 };
 
 describe('文档级训练存量迁移', () => {
-  it('空库无需暂停队列即可完成所有公开阶段', async () => {
+  it('空库完成所有公开阶段', async () => {
     const context = createContext();
     expect(await migrateDatasetDocumentTraining(context)).toMatchObject({
       legacyTasks: 0,
       candidateData: 0,
       documents: 0
     });
-    expect(queue.pause).not.toHaveBeenCalled();
-    expect(queue.resume).not.toHaveBeenCalled();
     expect(
       context.reportProgress.mock.calls
         .map(([progress]) => progress)
@@ -124,7 +105,7 @@ describe('文档级训练存量迁移', () => {
     ).toEqual(['preflight', 'legacyTasks', 'remainingData', 'validation']);
   });
 
-  it('只迁入最新的解析任务，提交后中断重放仍复用一张账单', async () => {
+  it('只迁入最新的解析任务，旧表标记和断点防止重复发布', async () => {
     await seedDocument();
     const tasks = getDb().collection('dataset_trainings');
     const oldest = { _id: id(1), ...scope, mode: 'parse', retryCount: 3, indexSize: 'obsolete' };
@@ -142,38 +123,48 @@ describe('文档级训练存量迁移', () => {
     if (!save) throw new Error('Test checkpoint writer unavailable');
     let interrupted = false;
     context.saveCheckpoint.mockImplementation(async (checkpoint) => {
-      const parent = await getDb()
-        .collection('dataset_collections')
-        .findOne({ _id: scope.collectionId });
-      if (!interrupted && parent?.training) {
+      if (!interrupted && (await tasks.countDocuments(migrated)) > 0) {
         interrupted = true;
-        throw new Error('interrupted after Mongo commit');
+        throw new Error('interrupted after staging a legacy task');
       }
       await save(checkpoint);
     });
 
     await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
-      'interrupted after Mongo commit'
+      'interrupted after staging a legacy task'
     );
-    const collection = getDb().collection('dataset_collections');
-    const before = await collection.findOne({ _id: scope.collectionId });
-    expect(before?.training.parse).toEqual({ status: 'error', errorMsg: 'source file is missing' });
+    const collections = getDb().collection('dataset_collections');
+    const usages = getDb().collection('usages');
+    expect(await tasks.countDocuments(migrated)).toBe(1);
+    expect(await collections.findOne({ _id: scope.collectionId })).not.toHaveProperty('training');
+    expect(await usages.countDocuments()).toBe(0);
 
     expect(await migrateDatasetDocumentTraining(context)).toMatchObject({
       legacyTasks: 2,
       documents: 1,
+      parse: 1,
       duplicateParse: 1
     });
-    expect((await collection.findOne({ _id: scope.collectionId }))?.training).toEqual(
-      before?.training
-    );
-    expect(
-      await getDb()
-        .collection('usages')
-        .countDocuments({ trainingCollectionId: scope.collectionId })
-    ).toBe(1);
+    const published = await collections.findOne({ _id: scope.collectionId });
+    expect(published?.training.parse).toEqual({
+      status: 'error',
+      errorMsg: 'source file is missing'
+    });
+    expect(await usages.countDocuments({ trainingCollectionId: scope.collectionId })).toBe(1);
     expect(await getDb().collection('usage_items').countDocuments()).toBe(1);
-    expect(await tasks.find().sort({ _id: 1 }).toArray()).toEqual([oldest, latest]);
+    expect(await tasks.find().sort({ _id: 1 }).toArray()).toEqual([
+      { ...oldest, ...migrated },
+      { ...latest, ...migrated }
+    ]);
+
+    // 模拟任务结束后运维清理快照，同样可以通过旧表标记跳过已迁任务。
+    await getDb().collection('migration_20261125_dataset_training_tasks').drop();
+    expect(await migrateDatasetDocumentTraining(createContext())).toMatchObject({
+      legacyTasks: 0,
+      documents: 0
+    });
+    expect(await collections.findOne({ _id: scope.collectionId })).toEqual(published);
+    expect(await usages.countDocuments()).toBe(1);
   });
 
   it('续拷中断快照，TTL 缺失时先失败，补回备份后保持原上界继续', async () => {
@@ -211,10 +202,10 @@ describe('文档级训练存量迁移', () => {
       parse: 1,
       qa: 1
     });
-    expect(await tasks.find().toArray()).toEqual([records[0]]);
+    expect(await tasks.find().toArray()).toEqual([{ ...records[0], ...migrated }]);
   });
 
-  it('修复封存的旧任务后从原断点继续，旧任务表保持只读', async () => {
+  it('修复快照后从原断点继续，旧任务正文保留', async () => {
     await seedDocument();
     const tasks = getDb().collection('dataset_trainings');
     const data = getDb().collection('dataset_datas');
@@ -255,7 +246,7 @@ describe('文档级训练存量迁移', () => {
     const snapshot = await snapshots.findOne({ _id: task._id });
     expect(snapshot).toMatchObject({ source: { imageDescMap }, receipt: { kind: 'data' } });
     expect(snapshot).not.toHaveProperty('repair');
-    expect(await tasks.findOne({ _id: task._id })).toEqual(task);
+    expect(await tasks.findOne({ _id: task._id })).toEqual({ ...task, ...migrated });
     expect(await context.getFailedRecords()).toEqual([]);
   });
 
@@ -297,7 +288,7 @@ describe('文档级训练存量迁移', () => {
     expect(await getDb().collection('usages').countDocuments()).toBe(1);
   });
 
-  it('沿用有向量的分块，恢复索引草稿、QA 和两类重建，并在放行前重查余额', async () => {
+  it('沿用有向量的分块，恢复索引草稿、QA 和两类重建，在发布时查询余额', async () => {
     await seedDocument();
     const data = getDb().collection('dataset_datas');
     const indexes = [{ dataId: 'old-vector', type: 'default', text: 'existing index' }];
@@ -392,8 +383,18 @@ describe('文档级训练存量迁移', () => {
       { _id: id(5), ...scope, mode: 'rebuild', dataId: id(17), synonymVersion: 5, retryCount: 3 }
     ];
     await tasks.insertMany(legacy);
-    balance.check.mockRejectedValueOnce(TeamErrEnum.aiPointsNotEnough);
+    balance.check.mockRejectedValue(TeamErrEnum.aiPointsNotEnough);
     const context = createContext();
+    context.reportProgress.mockImplementation(async (progress) => {
+      SystemMigrationProgressInputSchema.parse(progress);
+      if (progress.key === 'validation' && progress.status === 'running') {
+        expect(balance.check).not.toHaveBeenCalled();
+        expect(
+          await getDb().collection('dataset_collections').findOne({ _id: scope.collectionId })
+        ).not.toHaveProperty('training');
+        balance.check.mockResolvedValue(undefined);
+      }
+    });
     const result = await migrateDatasetDocumentTraining(context);
     expect(result).toMatchObject({
       legacyTasks: 5,
@@ -405,7 +406,7 @@ describe('文档级训练存量迁移', () => {
       coveredData: 1,
       rebuildSource: 1
     });
-    expect(balance.check).toHaveBeenCalledTimes(2);
+    expect(balance.check).toHaveBeenCalledOnce();
     expect(await data.findOne({ _id: id(11) })).toEqual(indexed);
     expect(await getDb().collection('dataset_data_texts').findOne({ _id: fullText._id })).toEqual(
       fullText
@@ -475,57 +476,71 @@ describe('文档级训练存量迁移', () => {
       .findOne({ _id: scope.collectionId });
     expect(document?.training).toMatchObject({ status: 'active' });
     expect(document?.training).not.toHaveProperty('pausedAt');
-    expect(await tasks.find().sort({ _id: 1 }).toArray()).toEqual(legacy);
-  });
-
-  it('读取在途任务失败后保留暂停，重试再开始迁移', async () => {
-    await seedDocument();
-    const source = { _id: id(1), ...scope, mode: 'parse', retryCount: 3 };
-    await getDb().collection('dataset_trainings').insertOne(source);
-    const context = createContext();
-    queue.getActive.mockRejectedValueOnce(new Error('Could not read the active jobs'));
-
-    await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
-      trainingMigrationError('discardActiveJobsFailed')
+    expect(await tasks.find().sort({ _id: 1 }).toArray()).toEqual(
+      legacy.map((row) => ({ ...row, ...migrated }))
     );
-    expect(await queue.isPaused()).toBe(true);
-    expect(queue.resume).not.toHaveBeenCalled();
-    expect(context.saveCheckpoint).not.toHaveBeenCalled();
-    expect(await getDb().collection('usages').countDocuments()).toBe(0);
-    expect(await migrateDatasetDocumentTraining(context)).toMatchObject({ parse: 1 });
-    expect(await queue.isPaused()).toBe(false);
   });
 
-  it('恢复队列应答丢失后重试时，沿用验收结果并保留 Worker 已推进的状态', async () => {
+  it('发布后中断，重试沿用发布记录并保留 Worker 已推进的状态', async () => {
     await seedDocument();
     const source = { _id: id(1), ...scope, mode: 'parse', retryCount: 3 };
-    await getDb().collection('dataset_trainings').insertOne(source);
+    const tasks = getDb().collection('dataset_trainings');
+    await tasks.insertOne(source);
     const context = createContext();
     const collections = getDb().collection('dataset_collections');
-    queue.resume.mockImplementationOnce(async () => {
-      queue.isPaused.mockResolvedValue(false);
-      await collections.updateOne({ _id: scope.collectionId }, { $unset: { training: '' } });
-      throw new Error('Connection closed after resuming the queue');
+    let interrupted = false;
+    context.reportProgress.mockImplementation(async (progress) => {
+      SystemMigrationProgressInputSchema.parse(progress);
+      if (!interrupted && progress.key === 'validation' && progress.status === 'succeeded') {
+        interrupted = true;
+        expect(await collections.findOne({ _id: scope.collectionId })).toHaveProperty(
+          'training.parse.status',
+          'active'
+        );
+        await collections.updateOne({ _id: scope.collectionId }, { $unset: { training: '' } });
+        await getDb()
+          .collection('usages')
+          .updateOne({ trainingCollectionId: scope.collectionId }, { $set: { totalPoints: 42 } });
+        throw new Error('interrupted after publishing training');
+      }
     });
 
     await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
-      trainingMigrationError('queueResumeFailed')
+      'interrupted after publishing training'
     );
     expect(await migrateDatasetDocumentTraining(context)).toMatchObject({
       legacyTasks: 1,
       documents: 1,
       parse: 1
     });
-
-    expect(queue.pause).toHaveBeenCalledOnce();
-    expect(queue.getActive).toHaveBeenCalledOnce();
-    expect(queue.resume).toHaveBeenCalledTimes(2);
     expect(await collections.findOne({ _id: scope.collectionId })).not.toHaveProperty('training');
-    expect(await getDb().collection('dataset_trainings').findOne()).toEqual(source);
+    expect(await tasks.findOne()).toEqual({ ...source, ...migrated });
     expect(await getDb().collection('usages').countDocuments()).toBe(1);
+    expect(await getDb().collection('usages').findOne()).toHaveProperty('totalPoints', 42);
   });
 
-  it('只存在新版重建轮次的库不需要暂停队列', async () => {
+  it('按当前分块状态处理封存后已经完成的索引', async () => {
+    await seedDocument();
+    const data = getDb().collection('dataset_datas');
+    const indexes = [{ dataId: 'saved-vector', text: 'Saved text' }];
+    await data.insertOne({ _id: id(1), ...scope, q: 'Saved text', indexStatus: 'indexing' });
+    const context = createContext();
+    context.reportProgress.mockImplementation(async (progress) => {
+      SystemMigrationProgressInputSchema.parse(progress);
+      if (progress.key === 'remainingData' && progress.status === 'running') {
+        await data.updateOne({ _id: id(1) }, { $set: { indexStatus: 'indexed', indexes } });
+      }
+    });
+
+    expect(await migrateDatasetDocumentTraining(context)).toMatchObject({
+      candidateData: 1,
+      indexed: 1,
+      documents: 0
+    });
+    expect(await data.findOne({ _id: id(1) })).toMatchObject({ indexStatus: 'indexed', indexes });
+  });
+
+  it('只存在新版重建轮次时跳过', async () => {
     await seedDocument();
     await getDb()
       .collection('dataset_collections')
@@ -547,7 +562,6 @@ describe('文档级训练存量迁移', () => {
       documents: 0,
       candidateData: 0
     });
-    expect(queue.isPaused).not.toHaveBeenCalled();
     expect(
       await getDb()
         .collection('dataset_datas')
@@ -567,8 +581,6 @@ describe('文档级训练存量迁移', () => {
     await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
       trainingMigrationError('unresolvedSourceRecords')
     );
-    expect(await queue.isPaused()).toBe(true);
-    expect(queue.resume).not.toHaveBeenCalled();
     expect(await context.getFailedRecords()).toMatchObject([
       {
         data: { id: String(source._id) },
@@ -827,42 +839,54 @@ describe('文档级训练存量迁移', () => {
     expect(await context.getFailedRecords()).toEqual([]);
   });
 
-  it('账单验收失败保留文档定位，修复后同一断点完成验证', async () => {
+  it('部分发布后只重试失败文档，已发布的训练可以继续', async () => {
     await seedDocument();
+    const otherCollectionId = id(65);
+    const collections = getDb().collection('dataset_collections');
+    await collections.insertOne({
+      _id: otherCollectionId,
+      teamId: scope.teamId,
+      tmbId: scope.tmbId,
+      datasetId: scope.datasetId,
+      type: 'file',
+      name: 'second legacy document'
+    });
     await getDb()
       .collection('dataset_trainings')
-      .insertOne({ _id: id(1), ...scope, mode: 'parse', retryCount: 3 });
+      .insertMany([
+        { _id: id(1), ...scope, mode: 'parse', retryCount: 3 },
+        { _id: id(2), ...scope, collectionId: otherCollectionId, mode: 'parse', retryCount: 3 }
+      ]);
     const usages = getDb().collection('usages');
+    const usageId = getMigrationUsageId(migrationId, otherCollectionId);
+    await usages.insertOne({ _id: usageId, totalPoints: 42 });
     const context = createContext();
-    context.reportProgress.mockImplementation(async (progress) => {
-      SystemMigrationProgressInputSchema.parse(progress);
-      if (progress.key === 'validation' && progress.status === 'running') {
-        await usages.updateOne(
-          { trainingCollectionId: scope.collectionId },
-          { $set: { totalPoints: 42 } }
-        );
-      }
-    });
+
     await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
       trainingMigrationError('unresolvedSourceRecords')
+    );
+    expect(await collections.findOne({ _id: otherCollectionId })).not.toHaveProperty('training');
+    expect(await collections.findOne({ _id: scope.collectionId })).toHaveProperty(
+      'training.parse.status',
+      'active'
     );
     expect(await context.getFailedRecords()).toEqual([
       {
         stageKey: 'validation',
-        data: { sourceStage: 'round', id: String(scope.collectionId) },
-        reason: { message: trainingMigrationError('billInvalid') }
+        data: { sourceStage: 'round', id: String(otherCollectionId) },
+        reason: { message: trainingMigrationError('usageIdConflict') }
       }
     ]);
 
-    await usages.updateOne(
-      { trainingCollectionId: scope.collectionId },
-      { $set: { totalPoints: 0 } }
-    );
-    context.reportProgress.mockImplementation(async (progress) => {
-      SystemMigrationProgressInputSchema.parse(progress);
-    });
-    expect(await migrateDatasetDocumentTraining(context)).toMatchObject({ documents: 1, parse: 1 });
+    await collections.updateOne({ _id: scope.collectionId }, { $unset: { training: '' } });
+    await usages.deleteOne({ _id: usageId });
+    expect(await migrateDatasetDocumentTraining(context)).toMatchObject({ documents: 2, parse: 2 });
     expect(await context.getFailedRecords()).toEqual([]);
-    expect(await usages.countDocuments({ trainingCollectionId: scope.collectionId })).toBe(1);
+    expect(await collections.findOne({ _id: scope.collectionId })).not.toHaveProperty('training');
+    expect(await collections.findOne({ _id: otherCollectionId })).toHaveProperty(
+      'training.parse.status',
+      'active'
+    );
+    expect(await usages.countDocuments()).toBe(2);
   });
 });

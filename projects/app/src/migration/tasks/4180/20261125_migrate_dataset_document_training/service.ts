@@ -1,16 +1,11 @@
-import { createHash } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import type { mongo } from 'mongoose';
-import { UnrecoverableError } from '@fastgpt/dal/redis/bullmq';
-import type { Queue } from '@fastgpt/dal/redis/bullmq/types';
-import type { DatasetTrainingJobData } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   DatasetDataIndexStageEnum as Stage,
   DatasetDataIndexStatusEnum as Status,
   DatasetDataIndexTypeEnum as IndexType
 } from '@fastgpt/global/core/dataset/data/constants';
-import { DatasetCollectionTrainingSchema } from '@fastgpt/global/core/dataset/type';
+import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import { Types, type ClientSession } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { isS3ObjectKey, removeS3TTL } from '@fastgpt/service/common/s3/utils';
@@ -20,17 +15,7 @@ import { DatasetColCollectionName } from '@fastgpt/service/core/dataset/collecti
 import { DatasetDataCollectionName } from '@fastgpt/service/core/dataset/data/schema';
 import { DatasetCollectionName } from '@fastgpt/service/core/dataset/schema';
 import { trainingMigrationError as errorMessage } from './errors';
-import {
-  createMigrationBill,
-  getCurrentBalance,
-  getInitialBalance,
-  getMigrationUsageId,
-  prepareBalance,
-  recordRound,
-  streamRounds,
-  validateMigrationBill,
-  type Round
-} from './billing';
+import { createMigrationBill, getCurrentBalance, getMigrationUsageId } from './billing';
 import {
   getTaskError,
   insufficientPoints,
@@ -50,19 +35,21 @@ import {
   getMigrationDb,
   getSnapshot,
   getSnapshotMetadata,
+  markLegacyTaskMigrated,
   type Receipt,
   type SnapshotRow,
   type SourceStage
 } from './snapshot';
 
-// 固定 4.18.0 迁移写入并按原始 BSON 摘要核验的 QA 目标集合。
+// 固定 4.18.0 迁移写入的 QA 目标集合。
 const DatasetQaTrainingCollectionName = 'dataset_qa_trainings';
 
 type Parent = { collection: mongo.Document; dataset: mongo.Document };
-type Execution = { migrationId: string; cutoverAt: Date; assertActive: () => Promise<void> };
+export type Execution = { migrationId: string; cutoverAt: Date; assertActive: () => Promise<void> };
 type Source = { stage: SourceStage; row: SnapshotRow };
+type SkippedReceipt = Exclude<Receipt, { targetId: Types.ObjectId }>;
 type Work = {
-  kind: 'parse' | 'qa' | 'data';
+  kind: 'qa' | 'data';
   targetId: Types.ObjectId;
   runnable: boolean;
   value: mongo.Document;
@@ -70,63 +57,30 @@ type Work = {
   insert?: boolean;
 };
 
-/** 在队列暂停后撤销旧执行权，结束在途 Job，放行后由对账重投剩余工作。 */
-export const discardActiveTrainingJobs = async ({
-  queue,
-  assertActive
-}: {
-  queue: Queue<DatasetTrainingJobData>;
-  assertActive: () => Promise<void>;
-}) => {
-  // 现有 Worker 在领取工作前检查队列是否暂停，已开始的写入继续由 Mongo runId 校验隔离。
-  await assertActive();
-  await getMigrationDb()
-    .collection(DatasetColCollectionName)
-    .updateMany(
-      {
-        'training.status': 'active',
-        'training.runId': { $exists: true }
-      },
-      {
-        $unset: { 'training.runId': '', 'training.runningItems': '' },
-        $inc: { 'training.revision': 1 }
-      }
-    );
-
-  const client = await queue.client;
-  for (const job of await queue.getActive()) {
-    if (!job?.id) continue;
-    // BullMQ 5.52 将在途锁放在 <jobId>:lock。用实际 token 执行原生失败转换，保留锁校验和去重清理。
-    const token = await client.get(queue.toKey(`${job.id}:lock`));
-    await assertActive();
-    try {
-      if (token) {
-        await job.moveToFailed(
-          new UnrecoverableError(errorMessage('jobDiscardedForMigration')),
-          token
-        );
-      } else {
-        await job.remove();
-      }
-    } catch (error) {
-      // Worker 或 stalled 检查可能已移走本条 Job。仍在 active 时交给迁移重试。
-      if ((await job.getState()) === 'active') throw error;
-    }
-  }
+type ParseWork = {
+  kind: 'parse';
+  targetId: Types.ObjectId;
+  runnable: boolean;
+  value: NonNullable<NonNullable<DatasetCollectionSchemaType['training']>['parse']>;
+};
+type Round = Scope & {
+  _id: string;
+  runnable: boolean;
+  parse?: ParseWork['value'];
+  published?: boolean;
 };
 
-/** 在写入前核验源记录及所属文档，并为有效团队保留一份跨批余额判定。 */
-export const preflightSource = async ({ stage, row }: Source, execution: Execution) => {
+/** 在准备训练数据前校验来源和文档归属。 */
+export const preflightSource = async ({ stage, row }: Source) => {
   const scope = parseRecord(ScopeSchema, row.source);
   const parent = await readParent(scope);
   if (!parent) return;
   if (await isDuplicateParse({ source: { stage, row }, scope })) return;
   parseSource({ stage, row });
-  verifyRound({ parent, scope, migrationId: execution.migrationId });
-  await prepareBalance(scope.teamId, execution.assertActive);
+  assertDocumentWithoutRound(parent.collection);
 };
 
-/** 单条源的业务结果和快照回执原子提交，重放沿用本次迁移已经确认的结果。 */
+/** 原子保存一条来源的训练数据、迁移回执与旧任务标记。 */
 export const applySource = ({ stage, row }: Source, execution: Execution) =>
   mongoSessionRun(async (session) => {
     await execution.assertActive();
@@ -142,7 +96,6 @@ export const applySource = ({ stage, row }: Source, execution: Execution) =>
     const result = await (async (): Promise<Receipt> => {
       if (!parent) return { kind: 'deletedParent' };
       if (await isDuplicateParse({ source, scope }, session)) return { kind: 'duplicateParse' };
-      const usageId = verifyRound({ parent, scope, migrationId: execution.migrationId });
       repaired = getRepairedSource(source);
       const input = repaired ?? current.source;
       const planned =
@@ -157,10 +110,11 @@ export const applySource = ({ stage, row }: Source, execution: Execution) =>
             );
       if (!('runnable' in planned)) return planned;
 
-      if (planned.insert) await verifyNewTarget(planned, session);
+      assertDocumentWithoutRound(parent.collection);
       await execution.assertActive();
-      await ensureRound({ parent, scope, usageId, work: planned, execution }, session);
-      return writeWork({ scope, usageId, work: planned }, session);
+      if (planned.kind !== 'parse') await writeWork({ scope, work: planned }, session);
+      await recordRound({ scope, work: planned }, session);
+      return { kind: planned.kind, targetId: planned.targetId };
     })();
     await execution.assertActive();
     const recorded = await snapshot.updateOne(
@@ -172,100 +126,10 @@ export const applySource = ({ stage, row }: Source, execution: Execution) =>
       { session }
     );
     if (recorded.matchedCount !== 1) throw new Error(errorMessage('receiptChanged'));
+    if (stage === 'legacyTasks') {
+      await markLegacyTaskMigrated({ id: row._id, migrationId: execution.migrationId }, session);
+    }
   });
-
-/** 从冻结来源逐条验收目标引用、所有权和实际保存的训练字段。 */
-export const validateSource = async ({ stage, row }: Source, migrationId: string) => {
-  const receipt = row.receipt;
-  if (!receipt) throw new MigrationRecordError(errorMessage('receiptMissing'));
-  const scope = parseRecord(ScopeSchema, row.source);
-  if (receipt.kind === 'deletedParent') {
-    if (await readParent(scope))
-      throw new MigrationRecordError(errorMessage('deletedParentRestored'));
-    return receipt.kind;
-  }
-  if (receipt.kind === 'indexed') {
-    const task = parseRecord(LegacyTaskSchema, row.source);
-    if (!task.dataId || !hasFormalIndexes(await readScopedData({ id: task.dataId, scope }))) {
-      throw new MigrationRecordError(errorMessage('completedDataIndexesMissing'));
-    }
-  }
-  if (receipt.kind === 'coveredData') {
-    if (
-      stage !== 'remainingData' ||
-      !(await getSnapshot('legacyTasks').findOne({
-        'receipt.kind': 'data',
-        'receipt.targetId': row._id,
-        'source.dataId': row._id
-      }))
-    ) {
-      throw new MigrationRecordError(errorMessage('legacyTaskResultMissing'));
-    }
-  }
-  if (receipt.kind === 'rebuildSource') {
-    const task = parseRecord(LegacyTaskSchema, row.source);
-    if (
-      !task.dataId ||
-      !(await getSnapshot('remainingData').findOne({ _id: task.dataId, 'receipt.kind': 'data' }))
-    ) {
-      throw new MigrationRecordError(errorMessage('rebuildResultMissing'));
-    }
-  }
-  if (!('targetId' in receipt)) return receipt.kind;
-
-  const round = await getSnapshotMetadata<Round>().findOne({
-    _id: `round:${scope.collectionId}`,
-    ...scope
-  });
-  if (!round) throw new MigrationRecordError(errorMessage('roundValidationMissing'));
-  const parent = await readParent(scope);
-  if (!parent?.collection.training)
-    throw new MigrationRecordError(errorMessage('migratedRoundMissing'));
-  verifyRound({ parent, scope, migrationId });
-  const target =
-    receipt.kind === 'parse'
-      ? parent.collection.training.parse
-      : receipt.kind === 'qa'
-        ? await getMigrationDb()
-            .collection(DatasetQaTrainingCollectionName)
-            .findOne({ _id: receipt.targetId, ...scope })
-        : await readScopedData({ id: receipt.targetId, scope });
-  if (!target || digestFields(target, receipt.fields) !== receipt.digest) {
-    throw new MigrationRecordError(errorMessage('targetChanged'));
-  }
-  return receipt.kind;
-};
-
-/** 仅校验、刷新本次建立的文档轮次，实际续跑留给正常的队列和对账。 */
-export const validateAndRefreshRounds = async (
-  execution: Execution,
-  validate: (id: Types.ObjectId, action: () => Promise<void>) => Promise<void>
-) => {
-  let checkedTeam: string | undefined;
-  let paid = false;
-  let count = 0;
-  for await (const round of streamRounds()) {
-    await execution.assertActive();
-    await validate(round.collectionId, async () => {
-      const scope = parseRecord(ScopeSchema, round);
-      const parent = await readParent(scope);
-      if (!parent?.collection.training)
-        throw new MigrationRecordError(errorMessage('roundMissing'));
-      const usageId = verifyRound({ parent, scope, migrationId: execution.migrationId });
-      await validateMigrationBill({ ...parent, scope, usageId, time: execution.cutoverAt });
-
-      const teamId = String(scope.teamId);
-      if (checkedTeam !== teamId) {
-        paid = await getCurrentBalance(scope.teamId);
-        checkedTeam = teamId;
-      }
-      await execution.assertActive();
-      await setRoundBalance({ round, usageId, paid, cutoverAt: execution.cutoverAt });
-      count++;
-    });
-  }
-  return count;
-};
 
 const parseSource = (source: Source) => {
   const input = getRepairedSource(source) ?? source.row.source;
@@ -312,23 +176,10 @@ const readParent = async (scope: Scope, session?: ClientSession): Promise<Parent
 const sameMongoId = (expected: Types.ObjectId, value: unknown) =>
   value instanceof Types.ObjectId && expected.equals(value);
 
-const verifyRound = ({
-  parent,
-  scope,
-  migrationId
-}: {
-  parent: Parent;
-  scope: Scope;
-  migrationId: string;
-}) => {
-  const usageId = getMigrationUsageId(migrationId, scope.collectionId);
-  if (parent.collection.training !== null && parent.collection.training !== undefined) {
-    const training = parseRecord(DatasetCollectionTrainingSchema, parent.collection.training);
-    if (training.usageId !== String(usageId) || training.runId) {
-      throw new MigrationRecordError(errorMessage('documentRoundConflict'));
-    }
+const assertDocumentWithoutRound = (collection: mongo.Document) => {
+  if (collection.training !== null && collection.training !== undefined) {
+    throw new MigrationRecordError(errorMessage('documentRoundConflict'));
   }
-  return usageId;
 };
 
 const readScopedData = async (
@@ -372,7 +223,7 @@ const isDuplicateParse = async (
 const planTask = async (
   { task, cutoverAt }: { task: LegacyTask; cutoverAt: Date },
   session: ClientSession
-): Promise<Receipt | Work> => {
+): Promise<SkippedReceipt | Work | ParseWork> => {
   const scope = ScopeSchema.parse(task);
   if (task.mode === 'parse') {
     const errorMsg = getTaskError(task);
@@ -413,13 +264,20 @@ const planTask = async (
 
   const data = await readScopedData({ id: task.dataId, scope }, session);
   if (!data) throw new MigrationRecordError(errorMessage('indexDataMissing'));
-  const frozen = await getSnapshot('remainingData').findOne({ _id: task.dataId }, { session });
-  const legacy = parseRecord(
-    LegacyDataSchema,
-    frozen ? (getRepairedSource({ stage: 'remainingData', row: frozen }) ?? frozen.source) : data
-  );
+  const legacy = parseRecord(LegacyDataSchema, data);
   const rebuildStage = getRebuildStage(legacy);
-  if (rebuildStage) return { kind: 'rebuildSource' };
+  if (rebuildStage) {
+    if (
+      await getSnapshot('remainingData').findOne(
+        { _id: task.dataId },
+        { session, projection: { _id: 1 } }
+      )
+    )
+      return { kind: 'rebuildSource' };
+    if (!hasFormalIndexes(data))
+      throw new MigrationRecordError(errorMessage('rebuildIndexesMissing'));
+    return rebuildWork({ data: legacy, stage: rebuildStage, evidence: task });
+  }
 
   // 多条旧任务除 parse 外可能持有不同草稿，不能互相覆盖。
   if (
@@ -433,12 +291,6 @@ const planTask = async (
   if (legacy.indexStatus === Status.indexing || legacy.indexStatus === Status.error) {
     if (isRebuildTask(task))
       throw new MigrationRecordError(errorMessage('rebuildTargetNeverIndexed'));
-    if (legacy.indexStatus === Status.indexing) {
-      if (!frozen) throw new MigrationRecordError(errorMessage('firstIndexTargetMissing'));
-      assertUnchangedData({ data, frozen: frozen.source });
-    } else if (frozen) {
-      assertUnchangedData({ data, frozen: frozen.source });
-    }
     return firstIndexWork({ task, data, cutoverAt });
   }
   if (
@@ -455,7 +307,7 @@ const planTask = async (
 const planRemainingData = async (
   { row, frozen }: { row: SnapshotRow; frozen: LegacyData },
   session: ClientSession
-): Promise<Receipt | Work> => {
+): Promise<SkippedReceipt | Work> => {
   const scope = ScopeSchema.parse(frozen);
   const data = await readScopedData({ id: frozen._id, scope }, session);
   if (!data) throw new MigrationRecordError(errorMessage('frozenDataMissing'));
@@ -471,9 +323,11 @@ const planRemainingData = async (
   ) {
     return { kind: 'coveredData' };
   }
-  assertUnchangedData({ data, frozen: row.source });
-
-  const stage = getRebuildStage(frozen);
+  const legacy = parseRecord(LegacyDataSchema, {
+    ...data,
+    ...(row.repair !== undefined && { indexErrorMsg: frozen.indexErrorMsg })
+  });
+  const stage = getRebuildStage(legacy);
   if (stage) {
     if (!hasFormalIndexes(data))
       throw new MigrationRecordError(errorMessage('rebuildIndexesMissing'));
@@ -488,9 +342,15 @@ const planRemainingData = async (
       { sort: { _id: -1 }, session }
     );
     const evidence = related ? parseRecord(LegacyTaskSchema, related.source) : undefined;
-    return rebuildWork({ data: frozen, stage, evidence });
+    return rebuildWork({ data: legacy, stage, evidence });
   }
-  if (frozen.indexStatus !== Status.indexing) {
+  if (
+    (legacy.indexStatus == null || legacy.indexStatus === Status.indexed) &&
+    hasFormalIndexes(data)
+  ) {
+    return { kind: 'indexed' };
+  }
+  if (legacy.indexStatus !== Status.indexing) {
     throw new MigrationRecordError(errorMessage('unrecognizedDataStatus'));
   }
   if (!hasIndexInput(data)) throw new MigrationRecordError(errorMessage('legacyDataInputMissing'));
@@ -501,8 +361,8 @@ const planRemainingData = async (
     value: {
       indexStatus: Stage.index,
       indexError: true,
-      indexErrorMsg: frozen.indexErrorMsg?.trim()
-        ? frozen.indexErrorMsg
+      indexErrorMsg: legacy.indexErrorMsg?.trim()
+        ? legacy.indexErrorMsg
         : errorMessage('legacyIndexTaskMissing')
     }
   };
@@ -653,21 +513,6 @@ const hasFormalIndexes = (data: mongo.Document | null) =>
   data.indexes.length > 0 &&
   data.indexes.every((index) => typeof index?.dataId === 'string' && Boolean(index.dataId.trim()));
 
-const assertUnchangedData = ({
-  data,
-  frozen
-}: {
-  data: mongo.Document;
-  frozen: mongo.Document;
-}) => {
-  // 以原始快照核对分块，确认需要修复的错误字段在实际分块中也符合冻结时的值。
-  if (
-    Object.keys(LegacyDataSchema.shape).some((key) => !isDeepStrictEqual(data[key], frozen[key]))
-  ) {
-    throw new MigrationRecordError(errorMessage('dataStatusChanged'));
-  }
-};
-
 const verifyNewTarget = async (work: Work, session: ClientSession) => {
   const name = work.kind === 'qa' ? DatasetQaTrainingCollectionName : DatasetDataCollectionName;
   if (
@@ -679,144 +524,120 @@ const verifyNewTarget = async (work: Work, session: ClientSession) => {
   }
 };
 
-const ensureRound = async (
-  {
-    parent,
-    scope,
-    usageId,
-    work,
-    execution
-  }: {
-    parent: Parent;
-    scope: Scope;
-    usageId: Types.ObjectId;
-    work: Work;
-    execution: Execution;
-  },
+/** 暂存解析工作和各文档的可执行状态，所有来源处理完成以后才发布。 */
+const recordRound = async (
+  { scope, work }: { scope: Scope; work: Work | ParseWork },
   session: ClientSession
 ) => {
-  const collection = getMigrationDb().collection(DatasetColCollectionName);
-  const match = { _id: scope.collectionId, teamId: scope.teamId, datasetId: scope.datasetId };
-  const pause = work.runnable && !(await getInitialBalance(scope.teamId));
-  const training = parent.collection.training;
-  if (!training) {
-    await createMigrationBill({ ...parent, scope, usageId, time: execution.cutoverAt }, session);
-    const updated = await collection.updateOne(
-      { ...match, training: null },
-      {
-        $set: {
-          training: {
-            status: pause ? 'paused_unpaid' : 'active',
-            ...(pause && { pausedAt: execution.cutoverAt }),
-            usageId: String(usageId),
-            revision: 1
-          }
-        }
-      },
-      { session }
-    );
-    if (updated.matchedCount !== 1)
-      throw new MigrationRecordError(errorMessage('roundChangedBeforeCreation'));
-  } else if (pause && training.status !== 'paused_unpaid') {
-    const updated = await collection.updateOne(
-      { ...match, 'training.usageId': String(usageId) },
-      {
-        $set: {
-          'training.status': 'paused_unpaid',
-          'training.pausedAt': execution.cutoverAt
-        }
-      },
-      { session }
-    );
-    if (updated.matchedCount !== 1)
-      throw new MigrationRecordError(errorMessage('roundChangedBeforePausing'));
-  }
-  await recordRound({ scope, runnable: work.runnable }, session);
+  const { runnable } = work;
+  await getSnapshotMetadata<Round>().updateOne(
+    { _id: 'round:' + scope.collectionId },
+    {
+      $setOnInsert: { ...scope, ...(!runnable && { runnable: false }) },
+      $set: {
+        ...(runnable && { runnable: true }),
+        ...(work.kind === 'parse' && { parse: work.value })
+      }
+    },
+    { session, upsert: true }
+  );
 };
 
-const writeWork = async (
-  { work, scope, usageId }: { work: Work; scope: Scope; usageId: Types.ObjectId },
-  session: ClientSession
-): Promise<Receipt> => {
-  const db = getMigrationDb();
-  if (work.kind === 'parse') {
-    const updated = await db.collection(DatasetColCollectionName).updateOne(
-      {
-        _id: scope.collectionId,
-        teamId: scope.teamId,
-        datasetId: scope.datasetId,
-        'training.usageId': String(usageId)
-      },
-      { $set: { 'training.parse': work.value } },
-      { session }
-    );
-    if (updated.matchedCount !== 1)
-      throw new MigrationRecordError(errorMessage('roundChangedBeforeParse'));
-  } else {
-    const target = db.collection(
-      work.kind === 'qa' ? DatasetQaTrainingCollectionName : DatasetDataCollectionName
-    );
-    if (work.insert) {
-      await target.insertOne({ _id: work.targetId, ...work.value }, { session });
-      if (work.kind === 'data' && isS3ObjectKey(work.value.imageId, 'dataset')) {
-        await removeS3TTL({ key: work.value.imageId, bucketName: 'private', session });
-      }
-    } else {
-      const updated = await target.updateOne(
-        { _id: work.targetId, ...scope },
+const writeWork = async ({ work, scope }: { work: Work; scope: Scope }, session: ClientSession) => {
+  const target = getMigrationDb().collection(
+    work.kind === 'qa' ? DatasetQaTrainingCollectionName : DatasetDataCollectionName
+  );
+  if (work.insert) {
+    await verifyNewTarget(work, session);
+    await target.insertOne({ _id: work.targetId, ...work.value }, { session });
+    if (work.kind === 'data' && isS3ObjectKey(work.value.imageId, 'dataset')) {
+      await removeS3TTL({ key: work.value.imageId, bucketName: 'private', session });
+    }
+    return;
+  }
+  const updated = await target.updateOne(
+    { _id: work.targetId, ...scope },
+    {
+      $set: work.value,
+      ...(work.unset?.length && { $unset: Object.fromEntries(work.unset.map((key) => [key, ''])) })
+    },
+    { session }
+  );
+  if (updated.matchedCount !== 1) {
+    throw new MigrationRecordError(errorMessage('dataChangedBeforeCommit'));
+  }
+};
+
+/** 发布标记与账单、训练状态同事务保存，Worker 可以在事务提交后立即领取。 */
+const publishRound = ({ id, paid }: { id: string; paid: boolean }, execution: Execution) =>
+  mongoSessionRun(async (session) => {
+    await execution.assertActive();
+    const rounds = getSnapshotMetadata<Round>();
+    const round = await rounds.findOne({ _id: id }, { session });
+    if (!round) throw new MigrationRecordError(errorMessage('roundMissing'));
+    if (round.published) return;
+
+    const scope = parseRecord(ScopeSchema, round);
+    const parent = await readParent(scope, session);
+    if (!parent) throw new MigrationRecordError(errorMessage('roundMissing'));
+    assertDocumentWithoutRound(parent.collection);
+    const usageId = getMigrationUsageId(execution.migrationId, scope.collectionId);
+    const pause = round.runnable && !paid;
+    await createMigrationBill({ ...parent, scope, usageId, time: execution.cutoverAt }, session);
+    const updated = await getMigrationDb()
+      .collection(DatasetColCollectionName)
+      .updateOne(
         {
-          $set: work.value,
-          ...(work.unset?.length && {
-            $unset: Object.fromEntries(work.unset.map((key) => [key, '']))
-          })
+          _id: scope.collectionId,
+          teamId: scope.teamId,
+          datasetId: scope.datasetId,
+          training: null
+        },
+        {
+          $set: {
+            training: {
+              status: pause ? 'paused_unpaid' : 'active',
+              ...(pause && { pausedAt: execution.cutoverAt }),
+              ...(round.parse && { parse: round.parse }),
+              usageId: String(usageId),
+              revision: 1
+            }
+          }
         },
         { session }
       );
-      if (updated.matchedCount !== 1)
-        throw new MigrationRecordError(errorMessage('dataChangedBeforeCommit'));
+    if (updated.matchedCount !== 1) {
+      throw new MigrationRecordError(errorMessage('documentRoundConflict'));
     }
+    await execution.assertActive();
+    await rounds.updateOne({ _id: id }, { $set: { published: true } }, { session });
+  });
+
+/** 每个团队查询一次当前余额。恢复时从快照跳过已发布轮次。 */
+export const publishRounds = async (
+  execution: Execution,
+  report: (id: Types.ObjectId, action: () => Promise<void>) => Promise<void>
+) => {
+  const rounds = getSnapshotMetadata<Round>()
+    .find({ _id: { $gte: 'round:', $lt: 'round;' } })
+    .sort({ teamId: 1, _id: 1 })
+    .allowDiskUse();
+  let checkedTeam: string | undefined;
+  let paid = true;
+  let count = 0;
+  for await (const round of rounds) {
+    await execution.assertActive();
+    await report(round.collectionId, async () => {
+      if (!round.published) {
+        const teamId = String(round.teamId);
+        if (round.runnable && checkedTeam !== teamId) {
+          paid = await getCurrentBalance(round.teamId);
+          checkedTeam = teamId;
+        }
+        await publishRound({ id: round._id, paid }, execution);
+      }
+      count++;
+    });
   }
-  const fields = [...Object.keys(work.value), ...(work.unset ?? [])].sort();
-  return {
-    kind: work.kind,
-    targetId: work.targetId,
-    fields,
-    digest: digestFields(work.value, fields)
-  };
-};
-
-const digestFields = (value: mongo.Document, fields: string[]) =>
-  createHash('sha256')
-    .update(JSON.stringify(fields.map((key) => [key, Object.hasOwn(value, key), value[key]])))
-    .digest('hex');
-
-const setRoundBalance = async ({
-  round,
-  usageId,
-  paid,
-  cutoverAt
-}: {
-  round: Round;
-  usageId: Types.ObjectId;
-  paid: boolean;
-  cutoverAt: Date;
-}) => {
-  const scope = ScopeSchema.parse(round);
-  const pause = round.runnable && !paid;
-  const result = await getMigrationDb()
-    .collection(DatasetColCollectionName)
-    .updateOne(
-      {
-        _id: scope.collectionId,
-        teamId: scope.teamId,
-        datasetId: scope.datasetId,
-        'training.usageId': String(usageId),
-        'training.runId': { $exists: false }
-      },
-      pause
-        ? { $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': cutoverAt } }
-        : { $set: { 'training.status': 'active' }, $unset: { 'training.pausedAt': '' } }
-    );
-  if (result.matchedCount !== 1)
-    throw new MigrationRecordError(errorMessage('roundChangedDuringBalanceRefresh'));
+  return count;
 };

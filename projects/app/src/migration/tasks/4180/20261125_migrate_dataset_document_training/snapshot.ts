@@ -12,6 +12,7 @@ import { trainingMigrationError as errorMessage } from './errors';
 
 const taskSnapshotName = 'migration_20261125_dataset_training_tasks';
 const dataSnapshotName = 'migration_20261125_dataset_training_data';
+const unmigratedLegacyTask = { documentTrainingMigrationId: { $exists: false } };
 
 export const sourceStages = ['legacyTasks', 'remainingData'] as const;
 export type SourceStage = (typeof sourceStages)[number];
@@ -35,7 +36,7 @@ export const CheckpointSchema = z.object({
     indexStatus: CopyCheckpointSchema,
     rebuilding: CopyCheckpointSchema
   }),
-  validatedResult: SystemMigrationResultDataSchema.optional()
+  preparedResult: SystemMigrationResultDataSchema.optional()
 });
 export type Checkpoint = z.infer<typeof CheckpointSchema>;
 type CopyCheckpoint = z.infer<typeof CopyCheckpointSchema>;
@@ -46,8 +47,6 @@ export type Receipt =
   | {
       kind: 'parse' | 'qa' | 'data';
       targetId: Types.ObjectId;
-      fields: string[];
-      digest: string;
     };
 
 export type SnapshotRow = {
@@ -106,13 +105,22 @@ export const getSnapshot = (stage: SourceStage) =>
 export const getSnapshotMetadata = <T extends { _id: string }>() =>
   getMigrationDb().collection<T>(taskSnapshotName);
 
+const getLegacyTasks = () => getMigrationDb().collection('dataset_trainings');
+
+/** 已复制到快照的旧任务可能被 TTL 清理。仍存在的源记录和迁移回执一起标记。 */
+export const markLegacyTaskMigrated = (
+  { id, migrationId }: { id: Types.ObjectId; migrationId: string },
+  session: ClientSession
+) =>
+  getLegacyTasks().updateOne(
+    { _id: id, ...unmigratedLegacyTask },
+    { $set: { documentTrainingMigrationId: migrationId } },
+    { session }
+  );
+
 /** 空库判定只读，已有新版文档轮次的共享重建阶段由业务链路接管。 */
 export const hasLegacySources = async () => {
-  if (
-    await getMigrationDb()
-      .collection('dataset_trainings')
-      .findOne({}, { projection: { _id: 1 } })
-  ) {
+  if (await getLegacyTasks().findOne(unmigratedLegacyTask, { projection: { _id: 1 } })) {
     return true;
   }
   return Boolean(
@@ -174,7 +182,9 @@ export const copySnapshotBatch = async ({
   const range = idRange(endId, copiedThrough);
   const cursor =
     source === 'legacyTasks'
-      ? getMigrationDb().collection('dataset_trainings').find(range).sort({ _id: 1 })
+      ? getLegacyTasks()
+          .find({ ...range, ...unmigratedLegacyTask })
+          .sort({ _id: 1 })
       : readDataSource(source, { match: range, order: 1 });
   const rows = await cursor.limit(systemMigrationBatchSize).toArray();
   const last = rows.at(-1);
@@ -198,6 +208,15 @@ export const copySnapshotBatch = async ({
 
 export const countSnapshot = (stage: SourceStage, endId: string | null) =>
   endId ? getSnapshot(stage).countDocuments(idRange(endId, null)) : Promise.resolve(0);
+
+/** 迁移结果来自事务内提交的回执，发布后业务数据可以正常变化。 */
+export const countSnapshotReceipts = (stage: SourceStage, endId: string) =>
+  getSnapshot(stage)
+    .aggregate<{ _id: Receipt['kind']; count: number }>([
+      { $match: { ...idRange(endId, null), 'receipt.kind': { $exists: true } } },
+      { $group: { _id: '$receipt.kind', count: { $sum: 1 } } }
+    ])
+    .toArray();
 
 export const readSnapshotBatch = (
   stage: SourceStage,
@@ -273,20 +292,27 @@ const readDataSource = (source: DataSource, { match, session, order }: DataReadO
 };
 
 const getTaskBounds = async (session: ClientSession): Promise<CopyCheckpoint> => {
-  const tasks = getMigrationDb().collection('dataset_trainings');
+  const tasks = getLegacyTasks();
   // Mongo 范围比较按 BSON 类型匹配，先显式校验旧 ID，避免异常记录消失在 ObjectId 游标之外。
   if (
     await tasks.findOne(
-      { _id: { $not: { $type: 'objectId' } } },
+      { _id: { $not: { $type: 'objectId' } }, ...unmigratedLegacyTask },
       { session, projection: { _id: 1 } }
     )
   ) {
     throw new Error(errorMessage('invalidLegacyTaskId'));
   }
-  const last = await tasks.findOne({}, { session, sort: { _id: -1 }, projection: { _id: 1 } });
+  const last = await tasks.findOne(unmigratedLegacyTask, {
+    session,
+    sort: { _id: -1 },
+    projection: { _id: 1 }
+  });
   if (!last) return { endId: null, total: 0, copiedThrough: null };
   const endId = String(last._id);
-  const total = await tasks.countDocuments(idRange(endId, null), { session });
+  const total = await tasks.countDocuments(
+    { ...idRange(endId, null), ...unmigratedLegacyTask },
+    { session }
+  );
   return { endId, total, copiedThrough: null };
 };
 
