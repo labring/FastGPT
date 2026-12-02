@@ -7,7 +7,10 @@ import {
 import { chats2GPTMessages } from '@fastgpt/global/core/chat/adapt';
 import { type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import { WorkerNameEnum, getWorkerController } from '../../../worker/utils';
-import { getTokenWorkerCount } from '../../../worker/tokenWorkerConfig';
+import {
+  getTokenWorkerCount,
+  getTokenWorkerResourceLimits
+} from '../../../worker/tokenWorkerConfig';
 import type { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
 import { getLogger, LogCategories } from '../../logger';
 
@@ -36,7 +39,8 @@ type CountGptMessagesTokensWorkerPayload = {
 const getTokenCountWorkerController = <Response = number>() =>
   getWorkerController<CountGptMessagesTokensWorkerPayload, Response>({
     name: WorkerNameEnum.countGptMessagesTokens,
-    maxReservedThreads: getTokenWorkerCount()
+    maxReservedThreads: getTokenWorkerCount(),
+    resourceLimits: getTokenWorkerResourceLimits()
   });
 
 /**

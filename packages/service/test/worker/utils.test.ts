@@ -20,8 +20,14 @@ vi.mock('@fastgpt/service/env', () => ({
   serviceEnv: mockEnv
 }));
 
-const { getSafeEnv, getWorkerController, WorkerPool, WorkerNameEnum, isExpectedWorkerTaskError } =
-  await import('@fastgpt/service/worker/utils');
+const {
+  getSafeEnv,
+  getWorkerController,
+  getWorkerResourceLimits,
+  WorkerPool,
+  WorkerNameEnum,
+  isExpectedWorkerTaskError
+} = await import('@fastgpt/service/worker/utils');
 
 const workerScript = `
 const { parentPort } = require('worker_threads');
@@ -52,6 +58,10 @@ parentPort.on('message', (message) => {
   }
 
   if (message.simple) {
+    if (message.oom) {
+      const chunks = [];
+      while (true) chunks.push('x'.repeat(1024 * 1024));
+    }
     if (message.exit) {
       process.exit(0);
     }
@@ -898,6 +908,65 @@ describe('worker/utils WorkerPool', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('默认将一半内存 resourceLimits 透传给 worker 线程', async () => {
+    const pool = createPool<{ simple: true; payload: string }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1
+    });
+
+    await expect(pool.run({ simple: true, payload: 'ok' })).resolves.toEqual({ payload: 'ok' });
+    expect(pool.workerQueue).toHaveLength(1);
+    expect(pool.workerQueue[0].worker.resourceLimits?.maxOldGenerationSizeMb).toBe(
+      getWorkerResourceLimits()?.maxOldGenerationSizeMb
+    );
+  });
+
+  it('worker 触发 resourceLimits 堆上限时只终止当前线程，后续任务继续可用', async () => {
+    const logger = createLogger();
+    const pool = createPool<{ simple: true; oom?: true; payload?: string }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      resourceLimits: { maxOldGenerationSizeMb: 64 },
+      logger
+    });
+
+    await expect(pool.run({ simple: true, oom: true })).rejects.toMatchObject({
+      code: 'ERR_WORKER_OUT_OF_MEMORY'
+    });
+    expect(pool.workerQueue).toHaveLength(0);
+    await expect(pool.run({ simple: true, payload: 'recovered' })).resolves.toEqual({
+      payload: 'recovered'
+    });
+  });
+});
+
+describe('worker/utils getWorkerResourceLimits', () => {
+  const GIB = 1024 * 1024 * 1024;
+
+  it('默认按容器内存一半设置 maxOldGenerationSizeMb，支持固定封顶与小容器退让', () => {
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: 8 * GIB })).toEqual({
+      maxOldGenerationSizeMb: 4096
+    });
+    expect(
+      getWorkerResourceLimits({ constrainedMemoryBytes: 8 * GIB, maxOldGenerationSizeMbCap: 1024 })
+    ).toEqual({
+      maxOldGenerationSizeMb: 1024
+    });
+    expect(
+      getWorkerResourceLimits({ constrainedMemoryBytes: GIB, maxOldGenerationSizeMbCap: 1024 })
+    ).toEqual({
+      maxOldGenerationSizeMb: 512
+    });
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: 128 * 1024 * 1024 })).toEqual({
+      maxOldGenerationSizeMb: 128
+    });
+  });
+
+  it('内存上限无效时返回 undefined', () => {
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: 0 })).toBeUndefined();
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: Number.NaN })).toBeUndefined();
   });
 });
 

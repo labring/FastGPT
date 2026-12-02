@@ -1,4 +1,10 @@
 import { getSystemCpuInfo } from '../common/system/resource';
+import { getWorkerResourceLimits } from './utils';
+
+export const tokenWorkerResourceConstants = {
+  maxWorkers: 4,
+  maxOldGenerationSizeMb: 1024
+} as const;
 
 /**
  * Token 计算 worker 数量跟随当前运行环境可用 CPU 数，最多保留 4 个。
@@ -9,5 +15,11 @@ import { getSystemCpuInfo } from '../common/system/resource';
  */
 export const getTokenWorkerCount = () => {
   const { availableCpuCount } = getSystemCpuInfo();
-  return Math.max(1, Math.min(availableCpuCount, 4));
+  return Math.max(1, Math.min(availableCpuCount, tokenWorkerResourceConstants.maxWorkers));
 };
+
+/** 返回 Token 计数 worker 的 Node 原生内存上限（固定封顶 1024 MB，小容器自动退让至一半内存）。 */
+export const getTokenWorkerResourceLimits = () =>
+  getWorkerResourceLimits({
+    maxOldGenerationSizeMbCap: tokenWorkerResourceConstants.maxOldGenerationSizeMb
+  });
