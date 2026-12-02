@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { createVitestStorageMock } from '@fastgpt-sdk/storage';
+import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
 import { hashS3UploadToken } from '@fastgpt/service/common/s3/accessLink/utils';
@@ -286,17 +287,17 @@ describe('S3BaseBucket Multipart helpers', () => {
     });
 
     const uploadSessionsCol = connectionMongo.connection.db?.collection('s3_upload_sessions');
-    if (!uploadSessionsCol || !connectionMongo.connection.db) {
+    if (!uploadSessionsCol) {
       throw new Error('MongoDB test connection is not ready');
     }
-    const { localTime } = await connectionMongo.connection.db.command({ hello: 1 });
+    const serverNow = await getMongoServerTime(connectionMongo);
     await uploadSessionsCol.updateOne(
       { tokenHash: hashS3UploadToken(token) },
       {
         $set: {
           'multipart.status': 'completing',
           'multipart.completingAt': new Date(
-            new Date(localTime).getTime() - S3_MULTIPART_COMPLETING_LEASE_MS - 1_000
+            serverNow.getTime() - S3_MULTIPART_COMPLETING_LEASE_MS - 1_000
           )
         }
       }
@@ -337,7 +338,7 @@ describe('S3BaseBucket Multipart helpers', () => {
     });
 
     const uploadSessionsCol = connectionMongo.connection.db?.collection('s3_upload_sessions');
-    if (!uploadSessionsCol || !connectionMongo.connection.db) {
+    if (!uploadSessionsCol) {
       throw new Error('MongoDB test connection is not ready');
     }
 
@@ -347,10 +348,7 @@ describe('S3BaseBucket Multipart helpers', () => {
     expect(initialAttemptId).toEqual(expect.any(String));
 
     // 1. 距 5 分钟租约到期还有 5 秒时，本地时钟快 10 秒的重试实例不得抢占完成权
-    const { localTime: beforeExpiryNow } = await connectionMongo.connection.db.command({
-      hello: 1
-    });
-    const mongoNowMs = new Date(beforeExpiryNow).getTime();
+    const mongoNowMs = (await getMongoServerTime(connectionMongo)).getTime();
     await uploadSessionsCol.updateOne(
       { tokenHash: hashS3UploadToken(token) },
       {
@@ -402,13 +400,13 @@ describe('S3BaseBucket Multipart helpers', () => {
       contentLength: 4
     });
     const staleAttemptId = await markS3MultipartUploadCompleting(expiredToken);
-    const { localTime: afterExpiryNow } = await connectionMongo.connection.db.command({ hello: 1 });
+    const afterExpiryNow = await getMongoServerTime(connectionMongo);
     await uploadSessionsCol.updateOne(
       { tokenHash: hashS3UploadToken(expiredToken) },
       {
         $set: {
           'multipart.completingAt': new Date(
-            new Date(afterExpiryNow).getTime() - (S3_MULTIPART_COMPLETING_LEASE_MS + 5_000)
+            afterExpiryNow.getTime() - (S3_MULTIPART_COMPLETING_LEASE_MS + 5_000)
           )
         }
       }

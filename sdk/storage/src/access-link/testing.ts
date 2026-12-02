@@ -167,12 +167,12 @@ export const createMemoryS3AccessLinkStores = (): MemoryS3AccessLinkStores => {
       const multipart = record?.multipart;
       const canReclaimCompleting =
         multipart?.status === 'completing' &&
-        ((leaseMs !== undefined &&
-          (!multipart.completingAt ||
-            completingAt.getTime() - multipart.completingAt.getTime() >= leaseMs)) ||
-          (reclaimBefore !== undefined &&
-            (!multipart.completingAt ||
-              multipart.completingAt.getTime() <= reclaimBefore.getTime())));
+        (leaseMs !== undefined
+          ? !multipart.completingAt ||
+            completingAt.getTime() - multipart.completingAt.getTime() >= leaseMs
+          : reclaimBefore !== undefined
+            ? !multipart.completingAt || multipart.completingAt.getTime() <= reclaimBefore.getTime()
+            : false);
       if (!record || !multipart || (multipart.status !== 'active' && !canReclaimCompleting)) {
         return null;
       }

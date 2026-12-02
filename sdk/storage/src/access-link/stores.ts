@@ -28,7 +28,9 @@ export type S3UploadSessionStore = {
     tokenHash: string;
     completionAttemptId: string;
     completingAt: Date;
+    /** 兼容旧绝对抢占截止点；同时传入 `leaseMs` 时由 `leaseMs` 优先接管。 */
     reclaimBefore?: Date;
+    /** 相对租期毫秒数；显式传入时优先于 `reclaimBefore`。 */
     leaseMs?: number;
   }) => Promise<string | null>;
   markMultipartCompleted: (params: {

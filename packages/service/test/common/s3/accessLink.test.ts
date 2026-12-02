@@ -1,4 +1,4 @@
-import { clearTestDalMongoModels } from '@fastgpt/dal/db/testing';
+import { clearTestDalMongoModels, getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { connectionLogMongo, connectionMongo } from '@fastgpt/service/common/mongo';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,24 +44,30 @@ const loadAccessLinkModules = async (
 
   const [
     accessLink,
+    accessLinkServiceMod,
     accessLinkUtils,
     downloadAliasServiceMod,
     downloadAliasStoreMod,
-    uploadSessionServiceMod
+    uploadSessionServiceMod,
+    uploadSessionStoreMod
   ] = await Promise.all([
     import('@fastgpt/service/common/s3/accessLink'),
+    import('@fastgpt/service/common/s3/accessLink/accessLinkService'),
     import('@fastgpt/service/common/s3/accessLink/utils'),
     import('@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService'),
     import('@fastgpt/service/common/s3/accessLink/downloadAlias/store'),
-    import('@fastgpt/service/common/s3/accessLink/uploadSession/sessionService')
+    import('@fastgpt/service/common/s3/accessLink/uploadSession/sessionService'),
+    import('@fastgpt/service/common/s3/accessLink/uploadSession/store')
   ]);
 
   return {
     ...accessLink,
+    s3AccessLinkService: accessLinkServiceMod.s3AccessLinkService,
     hashS3UploadToken: accessLinkUtils.hashS3UploadToken,
     s3DownloadAliasService: downloadAliasServiceMod.s3DownloadAliasService,
     s3DownloadAliasStore: downloadAliasStoreMod.s3DownloadAliasStore,
-    s3UploadSessionService: uploadSessionServiceMod.s3UploadSessionService
+    s3UploadSessionService: uploadSessionServiceMod.s3UploadSessionService,
+    s3UploadSessionStore: uploadSessionStoreMod.s3UploadSessionStore
   };
 };
 
@@ -888,6 +894,94 @@ describe('s3 access link', () => {
     });
     expect(session?.multipart?.status).toBe('aborted');
     expect(session?.multipart?.abortedAt).toBeInstanceOf(Date);
+  });
+
+  it('enforces leaseMs precedence over reclaimBefore consistently on real MongoDB store and SDK dispatch', async () => {
+    const {
+      createS3UploadAccessUrl,
+      markS3MultipartUploadCompleting,
+      s3AccessLinkService,
+      s3UploadSessionStore,
+      hashS3UploadToken,
+      s3UploadSessionService
+    } = await loadAccessLinkModules();
+    const url = await createS3UploadAccessUrl({
+      bucketName: 'fastgpt-private',
+      objectKey: `dataset/team-1/dual-lease-mongo-${Date.now()}.pdf`,
+      expiredTime: getFutureDate(30),
+      maxSize: 100 * 1024 * 1024,
+      uploadPolicy: {
+        defaultContentType: 'application/pdf'
+      },
+      multipart: {
+        uploadId: 'upload-dual-mongo',
+        partSize: 8 * 1024 * 1024,
+        totalSize: 50 * 1024 * 1024,
+        status: 'active'
+      }
+    });
+    const token = extractLastPathSegment(url);
+    const tokenHash = hashS3UploadToken(token);
+    const firstAttemptId = await markS3MultipartUploadCompleting(token);
+    expect(firstAttemptId).toEqual(expect.any(String));
+
+    const uploadSessionsCol = getMongoTestCollection('s3_upload_sessions');
+    const mongoNow = await getMongoServerTime(connectionMongo);
+    await uploadSessionsCol.updateOne(
+      { tokenHash },
+      {
+        $set: {
+          'multipart.completingAt': new Date(mongoNow.getTime() - 60_000)
+        }
+      }
+    );
+
+    // 占用 60s 后同时传 5 分钟 leaseMs 与 30s 前 reclaimBefore：与内存 store 一致拒绝接管
+    await expect(
+      s3AccessLinkService.markMultipartCompleting({
+        token,
+        leaseMs: 5 * 60_000,
+        reclaimBefore: new Date(mongoNow.getTime() - 30_000)
+      })
+    ).resolves.toBeNull();
+    await expect(
+      s3UploadSessionStore.markMultipartCompleting({
+        tokenHash,
+        completionAttemptId: 'direct-store-rejected',
+        completingAt: new Date(),
+        leaseMs: 5 * 60_000,
+        reclaimBefore: new Date(mongoNow.getTime() - 30_000)
+      })
+    ).resolves.toBeNull();
+
+    // 反向双参数：leaseMs 已到期但 reclaimBefore 未到期 -> 仍按 leaseMs 接管
+    const leaseReclaimedAttemptId = await s3AccessLinkService.markMultipartCompleting({
+      token,
+      leaseMs: 30_000,
+      reclaimBefore: new Date(mongoNow.getTime() - 120_000)
+    });
+    expect(leaseReclaimedAttemptId).toEqual(expect.any(String));
+    expect(leaseReclaimedAttemptId).not.toBe(firstAttemptId);
+
+    // 仅传旧参数 reclaimBefore 时仍支持按截止点折算接管
+    const secondMongoNow = await getMongoServerTime(connectionMongo);
+    await uploadSessionsCol.updateOne(
+      { tokenHash },
+      {
+        $set: {
+          'multipart.completingAt': new Date(secondMongoNow.getTime() - 60_000)
+        }
+      }
+    );
+    const legacyReclaimedAttemptId = await s3AccessLinkService.markMultipartCompleting({
+      token,
+      reclaimBefore: new Date(secondMongoNow.getTime() - 30_000)
+    });
+    expect(legacyReclaimedAttemptId).toEqual(expect.any(String));
+    expect(legacyReclaimedAttemptId).not.toBe(leaseReclaimedAttemptId);
+
+    const updated = await s3UploadSessionService.findByTokenHash({ tokenHash });
+    expect(updated?.multipart?.completionAttemptId).toBe(legacyReclaimedAttemptId);
   });
 
   it('rejects expired and revoked upload sessions', async () => {
