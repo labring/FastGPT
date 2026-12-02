@@ -1,5 +1,4 @@
 import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
-import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -66,7 +65,8 @@ export class MongoAppLogKeysRepository
     const txOpts = this.txOpts(tx);
     const parsed = UpsertAppLogKeysWriteSchema.parse(data);
 
-    try {
+    // 当前 Mongo 集合仅 `_id_` 为唯一索引，命中唯一冲突（含活跃事务内 `_id_` 冲突）时绝不复用已中止事务重试，统一映射为 DbUniqueConflictError。
+    await this.withUniqueConflict(async () => {
       await this.model.updateOne(
         {
           teamId: this.oid(parsed.teamId),
@@ -87,13 +87,7 @@ export class MongoAppLogKeysRepository
           upsert: true
         }
       );
-    } catch (error) {
-      // 当前 Mongo 集合仅 `_id_` 为唯一索引，命中唯一冲突（含活跃事务内 `_id_` 冲突）时绝不复用已中止事务重试，统一映射为 DbUniqueConflictError。
-      if (isDbUniqueConflictError(error)) {
-        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-      }
-      throw error;
-    }
+    });
   }
 
   async deleteByAppId({ appId, tx }: { appId: string; tx?: DbSession }): Promise<number> {

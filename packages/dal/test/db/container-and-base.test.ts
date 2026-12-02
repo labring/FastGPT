@@ -611,6 +611,25 @@ describe('@fastgpt/dal/db DI container & OceanBaseRepositoryBase', () => {
         fields: ['teamId', 'pluginId']
       })
     ).toBe(false);
+    // 复合唯一索引的子集、附带多余非索引字段或重复声明字段均按集合精确判定
+    expect(
+      isMongoUniqueConflictOnFields({
+        error: { code: 11000, keyPattern: { teamId: 1, pluginId: 1 } },
+        fields: ['teamId']
+      })
+    ).toBe(false);
+    expect(
+      isMongoUniqueConflictOnFields({
+        error: { code: 11000, keyPattern: { teamId: 1, pluginId: 1 } },
+        fields: ['teamId', 'pluginId', 'status']
+      })
+    ).toBe(false);
+    expect(
+      isMongoUniqueConflictOnFields({
+        error: { code: 11000, keyPattern: { teamId: 1 } },
+        fields: ['teamId', 'teamId']
+      })
+    ).toBe(true);
     // 无 keyPattern 元信息时保守返回 true，避免漏判真实业务键冲突
     expect(
       isMongoUniqueConflictOnFields({

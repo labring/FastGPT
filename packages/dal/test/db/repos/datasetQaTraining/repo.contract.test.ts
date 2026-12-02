@@ -10,7 +10,7 @@ import {
   createHybridOceanBaseMongoTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
 import { DatasetQaTrainingDomainReadSchema } from '@fastgpt/dal/db/repos/datasetQaTraining/repo.type';
 import {
@@ -352,5 +352,29 @@ describe.each(backends)('DatasetQaTrainingRepository contract ($name)', (backend
       status: 'active',
       errorMsg: undefined
     });
+  });
+
+  it('validates tx dialect and datasource even when createMany receives an empty batch', async () => {
+    const repo = injectRepo(DatasetQaTrainingRepoToken);
+
+    expect(await repo.createMany({ items: [] })).toEqual([]);
+
+    const { session: obSession } = createManagedDbSession({
+      dialect: 'oceanbase',
+      datasource: 'main',
+      nativeTx: {}
+    });
+    await expect(repo.createMany({ items: [], tx: obSession })).rejects.toThrow(
+      DbConfigurationError
+    );
+
+    const { session: logSession } = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'log',
+      nativeTx: {}
+    });
+    await expect(repo.createMany({ items: [], tx: logSession })).rejects.toThrow(
+      /datasource mismatch/i
+    );
   });
 });

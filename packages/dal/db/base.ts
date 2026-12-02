@@ -1,5 +1,5 @@
 import type z from 'zod';
-import { DbUniqueConflictError, isDbUniqueConflictError } from './errors';
+import { withUniqueConflict } from './errors';
 import { parseRepoRow, parseRepoRows } from './parse';
 import type { DbRuntime } from './runtime';
 import type { DbDatasource, DbSession } from './types';
@@ -64,20 +64,20 @@ export abstract class RepositoryBase<
     this.runtime.assertOpen(action);
   }
 
-  /** 统一捕获底层驱动唯一键冲突（Mongo E11000 / OceanBase 1062）并映射为 `DbUniqueConflictError`。 */
-  protected async withUniqueConflict<T>(fn: () => Promise<T>, message?: string): Promise<T> {
-    try {
-      return await fn();
-    } catch (error) {
-      if (isDbUniqueConflictError(error)) {
-        throw new DbUniqueConflictError({
-          table: this.tableName,
-          ...(message !== undefined ? { message } : {}),
-          cause: error
-        });
-      }
-      throw error;
-    }
+  /**
+   * 在当前表/集合作用域内捕获并映射唯一键冲突（Mongo `11000` / OceanBase `1062` / `ER_DUP_ENTRY`）为 `DbUniqueConflictError`。
+   * 已为匹配的 `DbUniqueConflictError` 时直接透传原实例，避免重复嵌套包装。
+   */
+  protected withUniqueConflict<T>(
+    run: () => Promise<T>,
+    options?: { constraint?: string; message?: string }
+  ): Promise<T> {
+    return withUniqueConflict({
+      table: this.tableName,
+      constraint: options?.constraint,
+      message: options?.message,
+      run
+    });
   }
 
   /** 在仓储内安全执行成对只读查询（如分页 `count + list`）：有 `tx` 时串行、无 `tx` 时并发。 */

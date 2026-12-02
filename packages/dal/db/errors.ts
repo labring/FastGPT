@@ -202,6 +202,50 @@ export const isDbUniqueConflictError = (error: unknown): boolean => {
 };
 
 /**
+ * 统一捕获并映射 MongoDB (`11000`) 与 OceanBase (`1062` / `ER_DUP_ENTRY`) 唯一索引冲突为 `DbUniqueConflictError`。
+ * 已为 `DbUniqueConflictError` 且无需补全 `table` / `constraint` / `message` 时直接透传原实例，避免重复嵌套包装。
+ */
+export const withUniqueConflict = async <T>({
+  table,
+  constraint,
+  message,
+  run
+}: {
+  table?: string;
+  constraint?: string;
+  message?: string;
+  run: () => Promise<T>;
+}): Promise<T> => {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof DbUniqueConflictError) {
+      const sameTable = table === undefined || error.table === table;
+      const sameConstraint = constraint === undefined || error.constraint === constraint;
+      const sameMessage = message === undefined || error.message === message;
+      if (sameTable && sameConstraint && sameMessage) {
+        throw error;
+      }
+      throw new DbUniqueConflictError({
+        message: message ?? error.message,
+        table: table ?? error.table,
+        constraint: constraint ?? error.constraint,
+        cause: error
+      });
+    }
+    if (isDbUniqueConflictError(error)) {
+      throw new DbUniqueConflictError({
+        ...(message !== undefined ? { message } : {}),
+        ...(table !== undefined ? { table } : {}),
+        ...(constraint !== undefined ? { constraint } : {}),
+        cause: error
+      });
+    }
+    throw error;
+  }
+};
+
+/**
  * 识别事务提交结果未知的歧义异常：
  * - OceanBase 内部错误 `6225`（Transaction result is unknown）及复用错误码 `4012`；
  * - MongoDB `UnknownTransactionCommitResult`；
