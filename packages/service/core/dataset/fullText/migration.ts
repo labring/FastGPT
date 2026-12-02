@@ -23,13 +23,9 @@ import {
 } from '../../../common/vectorDB/milvus/fullText';
 import { resolveMutationErrIndex } from '../../../common/vectorDB/milvus/utils';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
-import {
-  MongoFullTextMigrationFailed,
-  MongoFullTextMigrationLog,
-  type FullTextMigrationFailedSchemaType,
-  type FullTextMigrationLogSchemaType,
-  type FullTextMigrationStatus
-} from './schema';
+import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import type { FullTextMigrationStatus } from '@fastgpt/dal/db/repos/fullTextMigrationLog/repo.type';
+import { fullTextMigrationService, type FullTextMigrationService } from './service';
 
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 
@@ -150,7 +146,7 @@ export const buildTargetRows = (
   });
 };
 
-/** full_text_migration_logs 的 $set 进度载荷(主循环与自愈共用) */
+/** full_text_migration_logs 的更新进度载荷(主循环与自愈共用) */
 const buildLogUpdate = ({
   status,
   cursor,
@@ -168,8 +164,7 @@ const buildLogUpdate = ({
   cursor,
   processedCount: processed,
   skippedCount: skipped,
-  failedCount: failed,
-  updatedAt: new Date()
+  failedCount: failed
 });
 
 /**
@@ -197,32 +192,6 @@ const fetchDataDocs = async (rows: MigrationSourceRow[]): Promise<DatasetDataSch
     },
     { _id: 1, teamId: 1, datasetId: 1, collectionId: 1, indexes: 1 }
   )) as DatasetDataSchemaType[];
-};
-
-/** 失败行写入 full_text_migration_failed(按 migrationId+dataId upsert 幂等) */
-const writeFailedRows = async (
-  migrationId: string,
-  ids: string[],
-  error: unknown
-): Promise<void> => {
-  if (ids.length === 0) return;
-  await MongoFullTextMigrationFailed.bulkWrite(
-    ids.map((dataId) => ({
-      updateOne: {
-        filter: { migrationId, dataId },
-        update: {
-          $set: {
-            migrationId,
-            dataId,
-            error: getErrText(error),
-            createdAt: new Date()
-          }
-        },
-        upsert: true
-      }
-    })),
-    { ordered: false }
-  );
 };
 
 /**
@@ -257,12 +226,23 @@ const upsertChunk = async (
  * 唯一部分索引 {newEngine:1, status:'running'} 重复键 → 转成明确的并发拒绝错误。
  * findOne 检查与 create 之间可能有 TOCTOU 窗口,索引兜底保证同引擎同时只有一个 running 日志。
  */
-const toConcurrentRunningError = async (error: unknown, newEngine: 'milvus'): Promise<never> => {
-  if ((error as { code?: number })?.code === 11000) {
-    const running = await MongoFullTextMigrationLog.findOne({ newEngine, status: 'running' });
-    throw new Error(
-      `Migration already running (${running?.migrationId}). Resume it with resumeMigrationId=${running?.migrationId}; if the previous run was interrupted (server restart), resume takes over from the last batch.`
-    );
+const toConcurrentRunningError = async ({
+  error,
+  newEngine,
+  migrationService
+}: {
+  error: unknown;
+  newEngine: 'milvus';
+  migrationService: FullTextMigrationService;
+}): Promise<never> => {
+  if (isDbUniqueConflictError(error)) {
+    const running = await migrationService.findRunningLog({ newEngine });
+    if (running) {
+      throw new Error(
+        `Migration already running (${running.migrationId}). Resume it with resumeMigrationId=${running.migrationId}; if the previous run was interrupted (server restart), resume takes over from the last batch.`
+      );
+    }
+    throw new Error('Migration already running or just completed; please retry.');
   }
   throw error;
 };
@@ -281,8 +261,12 @@ const toConcurrentRunningError = async (error: unknown, newEngine: 'milvus'): Pr
  * 完成后 release 旧 modeldata(removeOld=true 时显式 drop 并清空 dataset_data_texts)。
  */
 export const runFullTextMigration = async (
-  query: InitMilvusFullTextQuery & { client?: MilvusClient }
+  query: InitMilvusFullTextQuery & {
+    client?: MilvusClient;
+    migrationService?: FullTextMigrationService;
+  }
 ): Promise<InitMilvusFullTextResult> => {
+  const migrationService = query.migrationService ?? fullTextMigrationService;
   const startTime = Date.now();
   const batchSize = Math.max(1, Math.min(query.batchSize || 500, MAX_BATCH_SIZE));
   const dryRun = !!query.dryRun;
@@ -324,15 +308,16 @@ export const runFullTextMigration = async (
   let cursor = '';
   let resumeCounts = { processed: 0, skipped: 0, failed: 0 };
   if (migrationId) {
-    const log = (await MongoFullTextMigrationLog.findOne({ migrationId })) as
-      | (FullTextMigrationLogSchemaType & { _id: unknown })
-      | null;
+    const log = await migrationService.findLogByMigrationId({ migrationId });
     if (!log) throw new Error(`Migration log not found: ${migrationId}`);
     if (log.status === 'done') throw new Error(`Migration ${migrationId} already done`);
     // running 可能是服务重启遗留的僵死日志(批更新中断,updatedAt 停在最后一批):
     // 超阈值判定旧循环已死,允许续跑接管;仍在批更新的 running 拒绝续跑。
+    const lastUpdatedAt = log.updatedAt;
     const staleRunning =
-      log.status === 'running' && Date.now() - new Date(log.updatedAt).getTime() > RUNNING_STALE_MS;
+      log.status === 'running' &&
+      lastUpdatedAt !== undefined &&
+      Date.now() - lastUpdatedAt.getTime() > RUNNING_STALE_MS;
     if (log.status === 'running' && !staleRunning) {
       throw new Error(
         `Migration ${migrationId} is still running. Interrupt the original request (curl Ctrl+C) to cancel it first.`
@@ -341,21 +326,21 @@ export const runFullTextMigration = async (
     if (log.newEngine !== newEngine) {
       throw new Error(`Migration log engine mismatch: expected ${newEngine}`);
     }
-    if (staleRunning) {
+    if (staleRunning && lastUpdatedAt !== undefined) {
       logger.warn(
-        `[initMilvusFullText] take over stale running migration ${migrationId} (last batch update ${new Date(log.updatedAt).toISOString()})`
+        `[initMilvusFullText] take over stale running migration ${migrationId} (last batch update ${lastUpdatedAt.toISOString()})`
       );
     }
     // 续跑把 cancelled/failed/僵死 running 状态回 running
     try {
-      await MongoFullTextMigrationLog.updateOne(
-        { migrationId },
-        { $set: { status: 'running', updatedAt: new Date() } }
-      );
+      await migrationService.updateLog({
+        migrationId,
+        data: { status: 'running' }
+      });
     } catch (error) {
       // 唯一部分索引 {newEngine,status:'running'} 兜底:若此刻已有其他 running 日志,拒绝续跑,
       // 避免两个循环并发处理同一批源行。
-      await toConcurrentRunningError(error, newEngine);
+      await toConcurrentRunningError({ error, newEngine, migrationService });
     }
     cursor = log.cursor || '';
     // 续跑从日志续起计数:processed/skipped/failed 记录的是 cursor 之前已处理的行,
@@ -388,7 +373,7 @@ export const runFullTextMigration = async (
   // 僵死 running(服务重启遗留)也不在此放行新日志,统一走 resume 接管,避免与存活循环并发。
   // dryRun(只读统计)不受影响,可随时执行。
   if (!migrationId) {
-    const running = await MongoFullTextMigrationLog.findOne({ newEngine, status: 'running' });
+    const running = await migrationService.findRunningLog({ newEngine });
     if (running) {
       throw new Error(
         `Migration already running (${running.migrationId}). Resume it with resumeMigrationId=${running.migrationId}; if the previous run was interrupted (server restart), resume takes over from the last batch.`
@@ -402,20 +387,20 @@ export const runFullTextMigration = async (
   if (!migrationId) {
     migrationId = randomUUID();
     try {
-      await MongoFullTextMigrationLog.create({
-        migrationId,
-        newEngine,
-        status: 'running',
-        cursor: '',
-        totalCount: sourceCount,
-        processedCount: 0,
-        skippedCount: 0,
-        failedCount: 0,
-        updatedAt: new Date(),
-        createdAt: new Date()
+      await migrationService.createLog({
+        data: {
+          migrationId,
+          newEngine,
+          status: 'running',
+          cursor: '',
+          totalCount: sourceCount,
+          processedCount: 0,
+          skippedCount: 0,
+          failedCount: 0
+        }
       });
     } catch (error) {
-      await toConcurrentRunningError(error, newEngine);
+      await toConcurrentRunningError({ error, newEngine, migrationService });
     }
   }
 
@@ -469,36 +454,36 @@ export const runFullTextMigration = async (
           processed += successIds.length;
           // 成功后清掉失败表残留,避免续跑时重复计数/重复迁移
           if (successIds.length > 0) {
-            await MongoFullTextMigrationFailed.deleteMany({
+            await migrationService.clearFailedRows({
               migrationId,
-              dataId: { $in: successIds }
+              dataIds: successIds
             });
           }
           if (failedIds.length > 0) {
             failed += failedIds.length;
-            await writeFailedRows(
+            await migrationService.recordFailedRows({
               migrationId,
-              failedIds,
-              new Error(error ?? 'Milvus upsert failed')
-            );
+              dataIds: failedIds,
+              error: new Error(error ?? 'Milvus upsert failed')
+            });
           }
         } catch (retryErr) {
           // 整批抛错(传输/客户端异常):全部失败
           failed += chunk.length;
-          await writeFailedRows(
+          await migrationService.recordFailedRows({
             migrationId,
-            chunk.map((c) => String(c.id)),
-            retryErr
-          );
+            dataIds: chunk.map((c) => String(c.id)),
+            error: retryErr
+          });
         }
       }
 
       // 游标按批内最大 id 推进,续跑从该点继续
       cursor = String(Math.max(...rows.map((r) => Number(r.id))));
-      await MongoFullTextMigrationLog.updateOne(
-        { migrationId },
-        { $set: buildLogUpdate({ status: 'running', cursor, processed, skipped, failed }) }
-      );
+      await migrationService.updateLog({
+        migrationId,
+        data: buildLogUpdate({ status: 'running', cursor, processed, skipped, failed })
+      });
 
       logger.info(
         `[initMilvusFullText] batch done, processed ${processed}/${sourceCount}, total failed ${failed}, cursor ${cursor}`
@@ -507,19 +492,10 @@ export const runFullTextMigration = async (
 
     // 取消:跳过自愈/计数校验/release,进度保留在日志中,续跑从已提交的最后一个游标继续
     if (cancelled) {
-      await MongoFullTextMigrationLog.updateOne(
-        { migrationId },
-        {
-          $set: {
-            status: 'cancelled',
-            cursor,
-            processedCount: processed,
-            skippedCount: skipped,
-            failedCount: failed,
-            updatedAt: new Date()
-          }
-        }
-      );
+      await migrationService.updateLog({
+        migrationId,
+        data: buildLogUpdate({ status: 'cancelled', cursor, processed, skipped, failed })
+      });
       const message = `Migration cancelled: processed ${processed}, skipped ${skipped}, failed ${failed} of ${sourceCount}. Resume with resumeMigrationId=${migrationId}.`;
       logger.info(`[initMilvusFullText] ${message}`);
       return {
@@ -538,10 +514,8 @@ export const runFullTextMigration = async (
     // 7. 失败行自愈:重试 full_text_migration_failed 表遗留失败行。
     // 源行已删或 join 未命中(孤儿)→ 计 skipped 并从失败表移除;重试成功 → 计 processed 并移除;
     // 仍失败 → 保留失败表供下一轮续跑重试。最终 failed 数 = 失败表剩余行数。
-    const failedRows = (await MongoFullTextMigrationFailed.find({ migrationId }).lean()) as
-      | (FullTextMigrationFailedSchemaType & { _id: unknown })[]
-      | null;
-    if (failedRows && failedRows.length > 0) {
+    const failedRows = await migrationService.listFailedRows({ migrationId });
+    if (failedRows.length > 0) {
       const failedIds = failedRows.map((f) => String(f.dataId));
       // 回源读取失败行对应的源行(仍存在 → 可重试;已删 → 孤儿)
       const sourceRes = await client.query({
@@ -571,9 +545,9 @@ export const runFullTextMigration = async (
       let recoveredSuccess = 0;
 
       if (orphanIds.length > 0) {
-        await MongoFullTextMigrationFailed.deleteMany({
+        await migrationService.clearFailedRows({
           migrationId,
-          dataId: { $in: orphanIds }
+          dataIds: orphanIds
         });
         recoveredOrphan = orphanIds.length;
       }
@@ -584,26 +558,26 @@ export const runFullTextMigration = async (
           const { successIds, failedIds, error } = await upsertChunk(client, chunk);
           recoveredSuccess += successIds.length;
           if (successIds.length > 0) {
-            await MongoFullTextMigrationFailed.deleteMany({
+            await migrationService.clearFailedRows({
               migrationId,
-              dataId: { $in: successIds }
+              dataIds: successIds
             });
           }
           if (failedIds.length > 0) {
             // 仍失败:保留失败表记录并刷新错误信息(计数不变)
-            await writeFailedRows(
+            await migrationService.recordFailedRows({
               migrationId,
-              failedIds,
-              new Error(error ?? 'Milvus upsert failed')
-            );
+              dataIds: failedIds,
+              error: new Error(error ?? 'Milvus upsert failed')
+            });
           }
         } catch (retryErr) {
           // 仍失败:保留失败表记录并刷新错误信息(计数不变)
-          await writeFailedRows(
+          await migrationService.recordFailedRows({
             migrationId,
-            chunk.map((c) => String(c.id)),
-            retryErr
-          );
+            dataIds: chunk.map((c) => String(c.id)),
+            error: retryErr
+          });
         }
       }
 
@@ -616,10 +590,10 @@ export const runFullTextMigration = async (
     }
   } catch (err) {
     const errText = getErrText(err);
-    await MongoFullTextMigrationLog.updateOne(
-      { migrationId },
-      { $set: { status: 'failed', error: errText, updatedAt: new Date() } }
-    );
+    await migrationService.updateLog({
+      migrationId,
+      data: { status: 'failed', error: errText }
+    });
     logger.error('[initMilvusFullText] migration aborted', { error: errText });
     throw err;
   }
@@ -653,10 +627,10 @@ export const runFullTextMigration = async (
     }
   }
 
-  await MongoFullTextMigrationLog.updateOne(
-    { migrationId },
-    { $set: buildLogUpdate({ status, cursor, processed, skipped, failed }) }
-  );
+  await migrationService.updateLog({
+    migrationId,
+    data: buildLogUpdate({ status, cursor, processed, skipped, failed })
+  });
 
   const message =
     status === 'done'
