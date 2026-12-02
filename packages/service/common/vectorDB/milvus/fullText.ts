@@ -1,4 +1,3 @@
-import type { MilvusClient } from '@zilliz/milvus2-sdk-node';
 import { getDatasetVectorTableName } from '../constants';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '../../logger';
@@ -6,6 +5,32 @@ import { getLogger, LogCategories } from '../../logger';
 const logger = getLogger(LogCategories.INFRA.VECTOR);
 
 const MIN_MILVUS_VERSION = { major: 2, minor: 5, patch: 16 };
+
+export type MilvusVersionClient = {
+  getVersion: () => Promise<{ version: string }>;
+};
+
+export type MilvusFullTextCapabilityClient = {
+  describeCollection: (data: { collection_name: string }) => Promise<{
+    schema?: {
+      fields?: ReadonlyArray<{
+        name: string;
+        type_params?: ReadonlyArray<{ key: string | number; value: unknown }>;
+      }>;
+      functions?: ReadonlyArray<{
+        type: unknown;
+        input_field_names?: readonly string[];
+        output_field_names?: readonly string[];
+      }>;
+    };
+  }>;
+  describeIndex: (data: { collection_name: string; index_name: string }) => Promise<{
+    index_descriptions?: ReadonlyArray<{
+      field_name: string;
+      params?: ReadonlyArray<{ key: string; value: unknown }>;
+    }>;
+  }>;
+};
 
 export const parseMilvusVersion = (
   version: string
@@ -18,7 +43,7 @@ export const parseMilvusVersion = (
   return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) };
 };
 
-export const assertMilvusVersion = async (client: MilvusClient): Promise<void> => {
+export const assertMilvusVersion = async (client: MilvusVersionClient): Promise<void> => {
   let version = '';
   try {
     version = (await client.getVersion()).version;
@@ -91,7 +116,9 @@ export const buildCollectionFilter = (props: {
  * 2. sparse 字段存在,且存在 text -> sparse 的 BM25 function
  * 3. sparse 索引存在且 metric 为 BM25(全文检索依赖该索引)
  */
-export const assertFullTextCapability = async (client: MilvusClient): Promise<void> => {
+export const assertFullTextCapability = async (
+  client: MilvusFullTextCapabilityClient
+): Promise<void> => {
   const collectionName = getDatasetVectorTableName();
   const desc = await client.describeCollection({ collection_name: collectionName });
   const fields = desc.schema?.fields ?? [];

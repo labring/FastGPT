@@ -19,7 +19,7 @@ const mockClient = {
   getLoadState: vi.fn(),
   flush: vi.fn(),
   getVersion: vi.fn()
-};
+} satisfies FullTextMigrationClient;
 
 const mockFind = vi.hoisted(() => vi.fn());
 const mockDataTextDeleteMany = vi.hoisted(() => vi.fn());
@@ -64,7 +64,10 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import type { FullTextMigrationFailedRepository } from '@fastgpt/dal/db/repos/fullTextMigrationFailed/repo.type';
 import type { FullTextMigrationLogRepository } from '@fastgpt/dal/db/repos/fullTextMigrationLog/repo.type';
-import { runFullTextMigration } from '@fastgpt/service/core/dataset/fullText/migration';
+import {
+  runFullTextMigration,
+  type FullTextMigrationClient
+} from '@fastgpt/service/core/dataset/fullText/migration';
 import {
   FullTextMigrationService,
   fullTextMigrationService
@@ -189,7 +192,7 @@ describe('runFullTextMigration', () => {
   it('TC-15.1 rejects non-milvus vector store', async () => {
     setVectorType('pg');
     await expect(
-      runFullTextMigration({ batchSize: 500, client: mockClient, migrationService } as never)
+      runFullTextMigration({ batchSize: 500, client: mockClient, migrationService })
     ).rejects.toThrow(/milvus/i);
   });
 
@@ -197,7 +200,7 @@ describe('runFullTextMigration', () => {
   it('TC-15.20 rejects when old modeldata is missing (Milvus data gone) and hints rebuildEmbedding', async () => {
     mockClient.hasCollection.mockResolvedValue({ value: false });
     await expect(
-      runFullTextMigration({ batchSize: 500, client: mockClient, migrationService } as never)
+      runFullTextMigration({ batchSize: 500, client: mockClient, migrationService })
     ).rejects.toThrow(/rebuildEmbedding/);
     expect(mockClient.queryIterator).not.toHaveBeenCalled();
     expect(mockLogCreate).not.toHaveBeenCalled();
@@ -207,7 +210,7 @@ describe('runFullTextMigration', () => {
     mockClient.hasCollection.mockResolvedValue({ value: true });
     mockSourceQuery([], 0);
     await expect(
-      runFullTextMigration({ batchSize: 500, client: mockClient, migrationService } as never)
+      runFullTextMigration({ batchSize: 500, client: mockClient, migrationService })
     ).rejects.toThrow(/rebuildEmbedding/);
   });
 
@@ -235,7 +238,7 @@ describe('runFullTextMigration', () => {
       resumeMigrationId: 'm1',
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(mockLogCreate).not.toHaveBeenCalled();
     expect(mockClient.queryIterator).toHaveBeenCalledWith(
       expect.objectContaining({ filter: expect.stringContaining('(id > 5)') })
@@ -253,7 +256,7 @@ describe('runFullTextMigration', () => {
       batchSize: 500,
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(mockFind).toHaveBeenCalledWith(
       {
         teamId: { $in: [TEAM_ID] },
@@ -281,7 +284,7 @@ describe('runFullTextMigration', () => {
       batchSize: 500,
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(mockClient.upsert).not.toHaveBeenCalled();
     expect(res.skippedCount).toBe(1);
     expect(res.status).toBe('done');
@@ -297,7 +300,7 @@ describe('runFullTextMigration', () => {
       batchSize: 500,
       client: mockClient,
       migrationService
-    } as never);
+    });
     const upsertData = mockClient.upsert.mock.calls[0][0].data[0];
     expect(upsertData.id).toBe(1);
     expect(upsertData.text).toBe('');
@@ -313,7 +316,7 @@ describe('runFullTextMigration', () => {
       batchSize: 500,
       client: mockClient,
       migrationService
-    } as never);
+    });
     const upsertData = mockClient.upsert.mock.calls[0][0].data[0];
     expect(Buffer.byteLength(upsertData.text, 'utf8')).toBeLessThanOrEqual(65535);
     expect(upsertData.text).toBe('中'.repeat(21845)); // 21845*3 = 65535,完整中文字符
@@ -337,7 +340,7 @@ describe('runFullTextMigration', () => {
       batchSize: 500,
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(mockFind).toHaveBeenCalledWith(
       expect.objectContaining({ teamId: { $in: [TEAM_ID] } }),
       expect.any(Object)
@@ -356,7 +359,7 @@ describe('runFullTextMigration', () => {
       removeOld: true,
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(mockClient.releaseCollection).toHaveBeenCalledWith({ collection_name: 'modeldata' });
     expect(mockClient.dropCollection).toHaveBeenCalledWith({ collection_name: 'modeldata' });
     expect(mockDataTextDeleteMany).toHaveBeenCalledWith({});
@@ -371,7 +374,7 @@ describe('runFullTextMigration', () => {
       batchSize: 500,
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(mockClient.releaseCollection).toHaveBeenCalledWith({ collection_name: 'modeldata' });
     expect(mockClient.dropCollection).not.toHaveBeenCalled();
     expect(mockDataTextDeleteMany).not.toHaveBeenCalled();
@@ -382,7 +385,7 @@ describe('runFullTextMigration', () => {
     mockSourceQuery([makeSourceRow('1')]);
     mockSourceIterator([makeSourceRow('1')]);
     mockFind.mockResolvedValue([makeDataDoc([{ dataId: '1', text: 'hello' }])]);
-    await runFullTextMigration({ batchSize: 500, client: mockClient, migrationService } as never);
+    await runFullTextMigration({ batchSize: 500, client: mockClient, migrationService });
     expect(mockClient.releaseCollection).toHaveBeenCalledWith({ collection_name: 'modeldata' });
     expect(mockClient.releaseCollection).not.toHaveBeenCalledWith({
       collection_name: 'modeldata_v2'
@@ -407,7 +410,7 @@ describe('runFullTextMigration', () => {
       batchSize: 500,
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(res.status).toBe('failed');
     expect(res.targetCount).toBe(0);
     expect(res.error).toMatch(/target\(0\) < processed\(1\)/);
@@ -420,7 +423,7 @@ describe('runFullTextMigration', () => {
       dryRun: true,
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(res.status).toBe('dry-run');
     expect(mockClient.upsert).not.toHaveBeenCalled();
     expect(mockClient.queryIterator).not.toHaveBeenCalled();
@@ -448,7 +451,7 @@ describe('runFullTextMigration', () => {
       batchSize: 500,
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(mockFailedUpsertMany).toHaveBeenCalledWith({
       items: [
         expect.objectContaining({
@@ -482,7 +485,7 @@ describe('runFullTextMigration', () => {
       signal,
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(res.status).toBe('cancelled');
     expect(res.processedCount).toBe(1);
     expect(mockClient.upsert).toHaveBeenCalledTimes(1);
@@ -508,7 +511,7 @@ describe('runFullTextMigration', () => {
       failedCount: 0
     });
     await expect(
-      runFullTextMigration({ batchSize: 500, client: mockClient, migrationService } as never)
+      runFullTextMigration({ batchSize: 500, client: mockClient, migrationService })
     ).rejects.toThrow(/already running/);
     expect(mockClient.queryIterator).not.toHaveBeenCalled();
     expect(mockClient.upsert).not.toHaveBeenCalled();
@@ -534,7 +537,7 @@ describe('runFullTextMigration', () => {
         resumeMigrationId: 'm1',
         client: mockClient,
         migrationService
-      } as never)
+      })
     ).rejects.toThrow(/still running/);
     expect(mockClient.queryIterator).not.toHaveBeenCalled();
   });
@@ -561,7 +564,7 @@ describe('runFullTextMigration', () => {
       resumeMigrationId: 'm1',
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(res.status).toBe('done');
     expect(res.processedCount).toBe(8);
     expect(mockClient.queryIterator).toHaveBeenCalledWith(
@@ -580,7 +583,7 @@ describe('runFullTextMigration', () => {
       batchSize: 500,
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(res.processedCount).toBe(0);
     expect(res.failedCount).toBe(1);
     expect(res.status).toBe('failed');
@@ -607,7 +610,7 @@ describe('runFullTextMigration', () => {
       batchSize: 500,
       client: mockClient,
       migrationService
-    } as never);
+    });
     expect(res.processedCount).toBe(2);
     expect(res.failedCount).toBe(0);
     expect(res.status).toBe('done');
@@ -636,7 +639,7 @@ describe('runFullTextMigration', () => {
       new DbUniqueConflictError({ table: 'full_text_migration_logs' })
     );
     await expect(
-      runFullTextMigration({ batchSize: 500, client: mockClient, migrationService } as never)
+      runFullTextMigration({ batchSize: 500, client: mockClient, migrationService })
     ).rejects.toThrow(/Migration already running \(running-1\)/);
     expect(mockClient.queryIterator).not.toHaveBeenCalled();
     expect(mockClient.upsert).not.toHaveBeenCalled();
@@ -676,7 +679,7 @@ describe('runFullTextMigration', () => {
         resumeMigrationId: 'm-resume',
         client: mockClient,
         migrationService
-      } as never)
+      })
     ).rejects.toThrow(/Migration already running \(running-other\)/);
     expect(mockClient.queryIterator).not.toHaveBeenCalled();
   });
@@ -698,9 +701,9 @@ describe('runFullTextMigration', () => {
       .spyOn(fullTextMigrationService, 'findRunningLog')
       .mockResolvedValueOnce(null);
     try {
-      await expect(
-        runFullTextMigration({ batchSize: 500, client: mockClient } as never)
-      ).rejects.toThrow(/Migration already running \(real-running-1\)/);
+      await expect(runFullTextMigration({ batchSize: 500, client: mockClient })).rejects.toThrow(
+        /Migration already running \(real-running-1\)/
+      );
     } finally {
       findRunningSpy.mockRestore();
     }

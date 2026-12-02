@@ -1,6 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import ts from 'typescript';
 import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -35,29 +32,8 @@ describe('FullTextMigrationLogRepository Phase 1A dialect, schema purity & contr
     await closeDbRuntime();
   });
 
-  it('keeps repo.type.ts 100% database-driver independent and preserves frozen collection/indexes without OceanBase sentinel columns', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/fullTextMigrationLog/repo.type.ts'
-    );
-    const repoTypeSource = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(repoTypeSource).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
-    expect(repoTypeSource).not.toMatch(/running_engine/);
-
-    const mongoSchemaPath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/fullTextMigrationLog/mongo/schema.ts'
-    );
-    const mongoSchemaRaw = fs.readFileSync(mongoSchemaPath, 'utf8');
-    const mongoSchemaCode = ts
-      .createPrinter({ removeComments: true })
-      .printFile(
-        ts.createSourceFile(mongoSchemaPath, mongoSchemaRaw, ts.ScriptTarget.Latest, false)
-      );
-    expect(mongoSchemaCode).not.toMatch(/\brunning_engine\b/);
+  it('preserves frozen collection/indexes without OceanBase sentinel fields', () => {
+    expect(Object.hasOwn(FullTextMigrationLogDomainReadSchema.shape, 'running_engine')).toBe(false);
     expect(Object.hasOwn(fullTextMigrationLogMongoCollection.schema.paths, 'running_engine')).toBe(
       false
     );

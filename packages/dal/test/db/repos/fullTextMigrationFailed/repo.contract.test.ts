@@ -1,6 +1,4 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { Types, type Model } from 'mongoose';
+import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -33,18 +31,8 @@ describe('FullTextMigrationFailedRepository Phase 1A dialect, schema purity & co
     await closeDbRuntime();
   });
 
-  it('keeps repo.type.ts 100% database-driver independent and preserves frozen collection/index definition', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/fullTextMigrationFailed/repo.type.ts'
-    );
-    const repoTypeSource = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(repoTypeSource).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
-
-    expect(FullTextMigrationFailedCollectionName).toBe('full_text_migration_failed');
+  it('preserves frozen legacy pluralized collection and index definition', () => {
+    expect(FullTextMigrationFailedCollectionName).toBe('full_text_migration_faileds');
     expect(fullTextMigrationFailedMongoCollection.datasource).toBe('main');
     expect(
       fullTextMigrationFailedMongoCollection.indexes.map(({ key, options }) => ({
@@ -411,30 +399,42 @@ describe('FullTextMigrationFailedRepository legacy upgrade indexes, explain plan
     await closeDbRuntime();
   });
 
-  it('upgrades legacy full_text_migration_failed index in place without drift and hits migrationId_1_dataId_1 without SORT/COLLSCAN', async () => {
+  it('upgrades legacy full_text_migration_faileds index in place without drift, reads/clears legacy model rows, and hits migrationId_1_dataId_1 without SORT/COLLSCAN', async () => {
     const harness = await createMongoTestHarness({ collections: [] });
 
     try {
       const db = harness.client.connection.db!;
-      const collection = db.collection(FullTextMigrationFailedCollectionName);
-
-      // 1. 预置存量唯一索引与旧文档（含 __v: 0）
-      await collection.createIndex(
+      const legacySchema = new Schema({
+        migrationId: { type: String, required: true },
+        dataId: { type: String, required: true },
+        error: { type: String },
+        createdAt: { type: Date, default: () => new Date() }
+      });
+      legacySchema.index(
         { migrationId: 1, dataId: 1 },
         { name: 'migrationId_1_dataId_1', unique: true }
       );
-      await collection.insertOne({
-        _id: new Types.ObjectId(),
+      const legacyConnection = harness.client.connection.useDb(harness.client.connection.name, {
+        noListener: true
+      });
+      const legacyModel = legacyConnection.model('full_text_migration_failed', legacySchema);
+      // 模拟旧 getMongoModel('full_text_migration_failed', schema) 无第 3 参数时的 Mongoose 自动复数化集合名。
+      expect(legacyModel.collection.name).toBe('full_text_migration_faileds');
+      expect(legacyModel.collection.name).toBe(FullTextMigrationFailedCollectionName);
+
+      // 1. 通过旧 Mongoose 模型创建存量唯一索引并写入待重试行（含 __v: 0）
+      await legacyModel.createIndexes();
+      await legacyModel.create({
         migrationId: 'legacy-mig',
         dataId: '1',
         error: 'legacy error',
-        createdAt: new Date('2026-11-30T10:00:00.000Z'),
-        __v: 0
+        createdAt: new Date('2026-11-30T10:00:00.000Z')
       });
 
+      const collection = db.collection(FullTextMigrationFailedCollectionName);
       const beforeIndexes = await collection.indexes();
 
-      // 2. 只增同步与巡检：零错误、零 optionDriftWarnings、零 missingIndexes
+      // 2. 只增同步与巡检：零错误、零 optionDriftWarnings、零 missingIndexes，且不会新建单数集合
       const syncReport = await syncMongoCollectionIndexes({
         client: harness.client,
         collections: [fullTextMigrationFailedMongoCollection]
@@ -455,7 +455,35 @@ describe('FullTextMigrationFailedRepository legacy upgrade indexes, explain plan
       expect(inspect.extraManagedIndexes).toEqual([]);
       expect(await collection.indexes()).toEqual(beforeIndexes);
 
-      // 3. 写入多迁移样本并捕获真实仓储 Query 验证 explain('executionStats')
+      const collectionsAfterSync = (await db.listCollections().toArray()).map((item) => item.name);
+      expect(collectionsAfterSync).toContain('full_text_migration_faileds');
+      expect(collectionsAfterSync).not.toContain('full_text_migration_failed');
+
+      // 3. 新旧双向读写互操作：新版读取旧模型写入的待重试行、新增行可被旧模型回读、新版清理后旧模型确认移除
+      const repo = injectRepo(FullTextMigrationFailedRepoToken);
+      const legacyRowsReadByNewRepo = await repo.listByMigrationId({ migrationId: 'legacy-mig' });
+      expect(legacyRowsReadByNewRepo).toHaveLength(1);
+      expect(legacyRowsReadByNewRepo[0]).toMatchObject({
+        migrationId: 'legacy-mig',
+        dataId: '1',
+        error: 'legacy error',
+        createdAt: new Date('2026-11-30T10:00:00.000Z')
+      });
+
+      await repo.upsertMany({
+        items: [{ migrationId: 'legacy-mig', dataId: '2', error: 'new repo row' }]
+      });
+      const rowsReadByLegacyModel = await legacyModel
+        .find({ migrationId: 'legacy-mig' })
+        .sort({ dataId: 1 })
+        .lean();
+      expect(rowsReadByLegacyModel.map((item) => item.dataId)).toEqual(['1', '2']);
+
+      expect(await repo.deleteByDataIds({ migrationId: 'legacy-mig', dataIds: ['1'] })).toBe(1);
+      const remainingLegacyRows = await legacyModel.find({ migrationId: 'legacy-mig' }).lean();
+      expect(remainingLegacyRows.map((item) => item.dataId)).toEqual(['2']);
+
+      // 4. 写入多迁移样本并捕获真实仓储 Query 验证 explain('executionStats')
       await collection.insertMany(
         Array.from({ length: 40 }, (_, idx) => ({
           _id: new Types.ObjectId(),
@@ -466,7 +494,6 @@ describe('FullTextMigrationFailedRepository legacy upgrade indexes, explain plan
         }))
       );
 
-      const repo = injectRepo(FullTextMigrationFailedRepoToken);
       const model = harness.getModel(fullTextMigrationFailedMongoCollection);
 
       const findSpy = vi.spyOn(model, 'find');

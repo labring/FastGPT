@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { LoadState, type MilvusClient } from '@zilliz/milvus2-sdk-node';
+import { LoadState } from '@zilliz/milvus2-sdk-node';
 import type { DatasetDataSchemaType } from '@fastgpt/global/core/dataset/type';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { retryFn } from '@fastgpt/global/common/system/utils';
@@ -19,13 +19,56 @@ import {
 } from '../../../common/vectorDB/milvus/fullTextConfig';
 import {
   assertFullTextCapability,
-  assertMilvusVersion
+  assertMilvusVersion,
+  type MilvusFullTextCapabilityClient,
+  type MilvusVersionClient
 } from '../../../common/vectorDB/milvus/fullText';
-import { resolveMutationErrIndex } from '../../../common/vectorDB/milvus/utils';
+import {
+  resolveMutationErrIndex,
+  type MilvusMutationStatusResult
+} from '../../../common/vectorDB/milvus/utils';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
 import type { FullTextMigrationStatus } from '@fastgpt/dal/db/repos/fullTextMigrationLog/repo.type';
 import { fullTextMigrationService, type FullTextMigrationService } from './service';
+
+/** modeldata_v2 目标行(单表:向量 + 全文 text + 归属) */
+type MigrationTargetRow = {
+  id: number;
+  vector: number[];
+  text: string;
+  teamId: string;
+  datasetId: string;
+  collectionId: string;
+  createTime: number;
+};
+
+export type FullTextMigrationClient = MilvusVersionClient &
+  MilvusFullTextCapabilityClient & {
+    hasCollection: (data: {
+      collection_name: string;
+    }) => Promise<{ value: { valueOf(): boolean } }>;
+    getLoadState: (data: { collection_name: string }) => Promise<{ state: LoadState | string }>;
+    loadCollectionSync: (data: { collection_name: string }) => Promise<unknown>;
+    releaseCollection: (data: { collection_name: string }) => Promise<unknown>;
+    dropCollection: (data: { collection_name: string }) => Promise<unknown>;
+    flush: (data: { collection_names: string[] }) => Promise<unknown>;
+    query: (data: {
+      collection_name: string;
+      output_fields?: string[];
+      filter?: string;
+    }) => Promise<{ data?: Record<string, unknown>[] }>;
+    queryIterator: (data: {
+      collection_name: string;
+      output_fields?: string[];
+      filter?: string;
+      batchSize: number;
+    }) => Promise<AsyncIterable<Record<string, unknown>[]>>;
+    upsert: (data: {
+      collection_name: string;
+      data: MigrationTargetRow[];
+    }) => Promise<MilvusMutationStatusResult>;
+  };
 
 const logger = getLogger(LogCategories.MODULE.DATASET.DATA);
 
@@ -72,24 +115,13 @@ type MigrationSourceRow = {
   createTime: number;
 };
 
-/** modeldata_v2 目标行(单表:向量 + 全文 text + 归属) */
-type MigrationTargetRow = {
-  id: number;
-  vector: number[];
-  text: string;
-  teamId: string;
-  datasetId: string;
-  collectionId: string;
-  createTime: number;
-};
-
 /** text 超出 modeldata_v2 VarChar 上限时按 UTF-8 字节截断(中文等 3 字节字符,不能用 JS 字符长度) */
 const truncateText = (text?: string): string => {
   return truncateFullTextByBytes(text ?? '', MILVUS_TEXT_MAX_LENGTH);
 };
 
 /** 目标集合行数统计(query 的 output_fields=['count(*)'] 分支,经 retryFn 抗瞬断) */
-const countRows = async (client: MilvusClient, collection: string): Promise<number> => {
+const countRows = async (client: FullTextMigrationClient, collection: string): Promise<number> => {
   const res = await retryFn(() =>
     client.query({
       collection_name: collection,
@@ -100,7 +132,10 @@ const countRows = async (client: MilvusClient, collection: string): Promise<numb
 };
 
 /** 集合未加载则加载(收尾 count 前必须 load 回来,否则 query/count 报错) */
-const ensureCollectionLoaded = async (client: MilvusClient, collection: string): Promise<void> => {
+const ensureCollectionLoaded = async (
+  client: FullTextMigrationClient,
+  collection: string
+): Promise<void> => {
   const { state } = await client.getLoadState({ collection_name: collection });
   if (state === LoadState.LoadStateNotExist || state === LoadState.LoadStateNotLoad) {
     await client.loadCollectionSync({ collection_name: collection });
@@ -201,7 +236,7 @@ const fetchDataDocs = async (rows: MigrationSourceRow[]): Promise<DatasetDataSch
  * 失败批次计为成功。返回 { successIds, failedIds, error } 供调用方分别计数与落失败表。
  */
 const upsertChunk = async (
-  client: MilvusClient,
+  client: FullTextMigrationClient,
   chunk: MigrationTargetRow[]
 ): Promise<{ successIds: string[]; failedIds: string[]; error?: string }> => {
   const result = await retryFn(() =>
@@ -255,14 +290,14 @@ const toConcurrentRunningError = async ({
  * 前提:Milvus 数据仍在(旧表 modeldata 存在且有向量)。若 Milvus 数据已不存在(跨版本升级后全新实例),
  * 本接口无法拷贝向量,请改用 ${REBUILD_EMBEDDING_API_HINT} 从 dataset_data 全量重新嵌入。
  *
- * 公共语义:进度按批持久化 full_text_migration_logs,失败行落 full_text_migration_failed;
+ * 公共语义:进度按批持久化 full_text_migration_logs,失败行落 full_text_migration_faileds;
  * 断点续跑从 cursor 继续并自愈重试失败表;dryRun 只统计;
  * 收尾先确保 modeldata_v2 已加载再 flush 再计数;完成条件实际校验目标表数量(targetCount >= processed);
  * 完成后 release 旧 modeldata(removeOld=true 时显式 drop 并清空 dataset_data_texts)。
  */
 export const runFullTextMigration = async (
   query: InitMilvusFullTextQuery & {
-    client?: MilvusClient;
+    client?: FullTextMigrationClient;
     migrationService?: FullTextMigrationService;
   }
 ): Promise<InitMilvusFullTextResult> => {
@@ -280,16 +315,18 @@ export const runFullTextMigration = async (
   }
 
   // 2. 目标能力探测:版本门禁 + modeldata_v2 的 text/sparse 字段校验
-  const client = query.client ?? global.milvusClient;
+  const client: FullTextMigrationClient | undefined =
+    query.client ?? global.milvusClient ?? undefined;
   if (!client) throw new Error('Milvus client not initialized');
   await assertMilvusVersion(client);
   await assertFullTextCapability(client);
 
   // 3. 旧表探测/加载(全部封装在迁移脚本内,init 不碰 modeldata):
   //    存在且有数据 → 纯拷贝迁移;缺失/为空(Milvus 数据已不在)→ 报错引导走 rebuildEmbedding
-  const { value: hasOldTable } = await client.hasCollection({
+  const hasOldTableRes = await client.hasCollection({
     collection_name: DatasetVectorTableName
   });
+  const hasOldTable = hasOldTableRes.value.valueOf();
   if (hasOldTable) {
     await ensureCollectionLoaded(client, DatasetVectorTableName);
   }
@@ -511,7 +548,7 @@ export const runFullTextMigration = async (
       };
     }
 
-    // 7. 失败行自愈:重试 full_text_migration_failed 表遗留失败行。
+    // 7. 失败行自愈:重试 full_text_migration_faileds 表遗留失败行。
     // 源行已删或 join 未命中(孤儿)→ 计 skipped 并从失败表移除;重试成功 → 计 processed 并移除;
     // 仍失败 → 保留失败表供下一轮续跑重试。最终 failed 数 = 失败表剩余行数。
     const failedRows = await migrationService.listFailedRows({ migrationId });
