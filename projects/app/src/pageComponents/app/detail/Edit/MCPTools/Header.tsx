@@ -96,7 +96,12 @@ const Header = ({
             <RouteTab />
           </Box>
         )} */}
-        <Button size={'sm'} isLoading={isSavingMCPTools} onClick={onClickSave}>
+        <Button
+          size={'sm'}
+          isDisabled={!url.trim()}
+          isLoading={isSavingMCPTools}
+          onClick={onClickSave}
+        >
           {t('common:Save')}
         </Button>
       </Flex>

@@ -518,6 +518,7 @@ const CreateAppsPage = () => {
                     size={'sm'}
                     variant={'whitePrimary'}
                     h={8}
+                    isDisabled={!mcpUrl?.trim()}
                     isLoading={isGettingMCPTools}
                     onClick={() => {
                       const trimmedUrl = mcpUrl?.trim() || '';
@@ -613,7 +614,7 @@ const CreateAppsPage = () => {
               <Flex justifyContent={'end'}>
                 <Button
                   isLoading={isCreating}
-                  isDisabled={!mcpToolList || mcpToolList.length === 0}
+                  isDisabled={!mcpUrl?.trim() || !mcpToolList || mcpToolList.length === 0}
                   onClick={handleSubmit((data) => onClickCreate(data))}
                   w={20}
                 >

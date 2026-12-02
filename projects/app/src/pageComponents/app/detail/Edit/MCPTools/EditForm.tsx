@@ -81,6 +81,7 @@ const EditForm = ({
             size={'sm'}
             variant={'whitePrimary'}
             h={8}
+            isDisabled={!url.trim()}
             isLoading={isGettingTools}
             onClick={() => {
               const trimmedUrl = url.trim();
