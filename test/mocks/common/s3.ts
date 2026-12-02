@@ -237,21 +237,29 @@ vi.mock('@fastgpt/service/common/s3/buckets/private', () => ({
 }));
 
 // Mock S3 source modules
-vi.mock('@fastgpt/service/common/s3/sources/avatar', () => ({
-  getS3AvatarSource: vi.fn(() => ({
-    prefix: '/avatar/',
-    createUploadAvatarURL: vi.fn().mockResolvedValue({
-      url: 'http://localhost:9000/mock-bucket',
-      fields: { key: 'mock-key' },
-      maxSize: 5 * 1024 * 1024
-    }),
-    createPublicUrl: vi.fn((key: string) => `http://localhost:9000/mock-bucket/${key}`),
-    removeAvatarTTL: vi.fn().mockResolvedValue(undefined),
-    deleteAvatar: vi.fn().mockResolvedValue(undefined),
-    refreshAvatar: vi.fn().mockResolvedValue(undefined),
-    copyAvatar: vi.fn().mockResolvedValue('http://localhost:9000/mock-bucket/mock-avatar')
-  }))
-}));
+vi.mock('@fastgpt/service/common/s3/sources/avatar', () => {
+  const prefix = '/api/system/img/';
+  return {
+    getS3AvatarSource: vi.fn(() => ({
+      prefix,
+      extractManagedKey: vi.fn((avatar?: string | null) => {
+        if (!avatar || !avatar.startsWith(prefix)) return null;
+        const key = avatar.slice(prefix.length);
+        return key.startsWith('avatar/') ? key : null;
+      }),
+      createUploadAvatarURL: vi.fn().mockResolvedValue({
+        url: 'http://localhost:9000/mock-bucket',
+        fields: { key: 'mock-key' },
+        maxSize: 5 * 1024 * 1024
+      }),
+      createPublicUrl: vi.fn((key: string) => `http://localhost:9000/mock-bucket/${key}`),
+      removeAvatarTTL: vi.fn().mockResolvedValue(undefined),
+      deleteAvatar: vi.fn().mockResolvedValue(undefined),
+      refreshAvatar: vi.fn().mockResolvedValue(undefined),
+      copyAvatar: vi.fn().mockResolvedValue('http://localhost:9000/mock-bucket/mock-avatar')
+    }))
+  };
+});
 
 vi.mock('@fastgpt/service/common/s3/sources/dataset/index', () => ({
   getS3DatasetSource: vi.fn(() => ({

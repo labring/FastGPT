@@ -258,6 +258,24 @@ describe('copyAvatarImage', () => {
 
     expect(result).toBe(imageUrl);
   });
+
+  it('should delegate managed S3 avatar URLs to S3AvatarSource while keeping built-in static avatars untouched', async () => {
+    const s3AvatarUrl = `${imageBaseUrl}avatar/${teamId}/demo.png`;
+    const copiedS3Url = await copyAvatarImage({
+      teamId,
+      imageUrl: s3AvatarUrl,
+      temporary: false
+    });
+    expect(copiedS3Url).toBe('http://localhost:9000/mock-bucket/mock-avatar');
+
+    const builtInAvatarUrl = '/imgs/avatar/user.svg';
+    const unchangedUrl = await copyAvatarImage({
+      teamId,
+      imageUrl: builtInAvatarUrl,
+      temporary: false
+    });
+    expect(unchangedUrl).toBe(builtInAvatarUrl);
+  });
 });
 
 describe('image controller session bridging & transactions', () => {
