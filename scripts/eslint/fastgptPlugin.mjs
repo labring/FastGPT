@@ -1,8 +1,29 @@
 // @ts-check
 
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import ts from 'typescript';
 import { findBlockedPrivateDalImportsInSource } from '../../packages/dal/privateBoundary.mjs';
 import { createNoParallelTxSessionRule } from './noParallelTxSession.mjs';
+
+const repoRequire = createRequire(import.meta.url);
+const eslintRequire = createRequire(fs.realpathSync(repoRequire.resolve('eslint/package.json')));
+const { ConfigCommentParser } = eslintRequire('@eslint/plugin-kit');
+const eslintCommentParser = new ConfigCommentParser();
+
+/** @type {{ parseForESLint: (code: string, options?: Record<string, unknown>) => { ast?: { comments?: any[] } } } | null} */
+let cachedTsParser = null;
+const getTsParser = () => {
+  if (cachedTsParser) return cachedTsParser;
+  const nextTsConfigs = repoRequire('eslint-config-next/typescript');
+  const tsConfig = Array.isArray(nextTsConfigs)
+    ? nextTsConfigs.find(
+        (entry) => typeof entry?.languageOptions?.parser?.parseForESLint === 'function'
+      )
+    : null;
+  cachedTsParser = tsConfig?.languageOptions?.parser ?? null;
+  return cachedTsParser;
+};
 
 const DAL_PRIVATE_BOUNDARY_MESSAGE =
   '禁止越界导入 DAL 私有实现（repos/*/mongo|oceanbase|_catalog 或业务层直连 db/mongo|oceanbase），请改用公开的 .../repo 或 .../repo.type。';
@@ -408,34 +429,96 @@ const noNativeTitleTooltipRule = {
 const REQUIRE_DISABLE_REASON_RULE_ID = 'fastgpt/require-eslint-disable-reason';
 const MIN_DISABLE_REASON_LENGTH = 3;
 const VALID_ESLINT_RULE_ID_RE = /^(?:@?[a-z0-9_.-]+\/)*[a-z0-9_.-]+$/i;
+const INLINE_ESLINT_CONFIG_RE = /\/\*\s*eslint(?=\s)/;
+
+/** @type {Map<string, string>} */
+const pendingInlineConfigSourceByFile = new Map();
 
 /**
- * 解析 ESLint 行内禁用指令注释；非指令注释或无效单行 `// eslint-disable` 返回 `null`。
+ * 复用 ESLint `ConfigCommentParser.parseListConfig` 语义校验单条禁用指令，返回违规提示或 `null`。
  *
- * @param {{ type: string; value: string }} comment
- * @returns {{ directive: string; rules: string[]; description: string } | null}
+ * @param {{ value: string; justification: string }} directive
+ * @returns {string | null}
  */
-const parseEslintDisableDirective = (comment) => {
-  const match = /^\s*(eslint-disable(?:-next-line|-line)?)(?:\s+([\s\S]*))?$/.exec(comment.value);
-  if (!match) return null;
+const validateDisableDirective = ({ value, justification }) => {
+  const parsedRuleIds = Object.keys(eslintCommentParser.parseListConfig(value));
+  const validRules = parsedRuleIds.filter((item) => VALID_ESLINT_RULE_ID_RE.test(item));
 
-  const directive = match[1];
-  // ESLint 仅识别块注释形式的 `/* eslint-disable */`，单行 `// eslint-disable` 并非有效指令。
-  if (comment.type === 'Line' && directive === 'eslint-disable') return null;
-
-  const rest = (match[2] ?? '').trim();
-  const sepMatch = /(?:^|\s)--(?:\s|$)/.exec(rest);
-  const rulesRaw = (sepMatch ? rest.slice(0, sepMatch.index) : rest).trim();
-  const description = (sepMatch ? rest.slice(sepMatch.index + sepMatch[0].length) : '').trim();
-  const rules = rulesRaw
-    ? rulesRaw
-        .split(/[\s,]+/)
-        .map((item) => item.trim())
-        .filter((item) => VALID_ESLINT_RULE_ID_RE.test(item))
-    : [];
-
-  return { directive, rules, description };
+  if (validRules.length === 0) {
+    return '禁止无规则名的通配 eslint-disable，必须指定具体规则名并附带 "-- 原因说明"（至少 3 个字符）。';
+  }
+  if (validRules.includes(REQUIRE_DISABLE_REASON_RULE_ID)) {
+    return `禁止通过行内注释禁用 ${REQUIRE_DISABLE_REASON_RULE_ID} 规则本身。`;
+  }
+  if (justification.trim().length < MIN_DISABLE_REASON_LENGTH) {
+    return 'eslint-disable 必须在规则名后使用 "-- 原因说明"（至少 3 个字符）说明豁免理由。';
+  }
+  return null;
 };
+
+/**
+ * 判断行内 `/* eslint ... *\/` 规则配置是否试图关闭或降级目标规则（非 error / 2）。
+ *
+ * @param {unknown} ruleConfig
+ * @returns {boolean}
+ */
+const isDisablingOrDowngradingRule = (ruleConfig) => {
+  const severity = Array.isArray(ruleConfig) ? ruleConfig[0] : ruleConfig;
+  const normalized = typeof severity === 'string' ? severity.toLowerCase() : severity;
+  return normalized !== 2 && normalized !== 'error';
+};
+
+/**
+ * 仅在检测到 `/* eslint ... *\/` 行内配置注释时解析源码注释，用于阻断行内开关绕过。
+ *
+ * @param {string} sourceText
+ * @param {string} filename
+ * @returns {any[]}
+ */
+const parseCommentsForInlineGuard = (sourceText, filename) => {
+  const parser = getTsParser();
+  if (!parser) return [];
+
+  const isJsxFile = /\.[cm]?[jt]sx$/i.test(filename);
+  const parseWithJsx = (jsx) =>
+    parser.parseForESLint(sourceText, {
+      filePath: filename,
+      jsx,
+      comment: true,
+      loc: true,
+      range: true
+    }).ast?.comments ?? [];
+
+  try {
+    return parseWithJsx(isJsxFile);
+  } catch {
+    // 匿名 `<input>` 可能包含 JSX，按需回退一次；若存在真实语法错误则由 ESLint 主流程报错。
+    if (!isJsxFile && filename === '<input>') {
+      try {
+        return parseWithJsx(true);
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+};
+
+/**
+ * 将 ESTree 注释位置转为 ESLint `LintMessage`（列号从 1 开始）。
+ *
+ * @param {{ start: { line: number; column: number }; end: { line: number; column: number } }} loc
+ * @param {string} message
+ */
+const toGuardLintMessage = (loc, message) => ({
+  ruleId: REQUIRE_DISABLE_REASON_RULE_ID,
+  severity: /** @type {2} */ (2),
+  message,
+  line: loc.start.line,
+  column: loc.start.column + 1,
+  endLine: loc.end.line,
+  endColumn: loc.end.column + 1
+});
 
 /** @type {import('eslint').Rule.RuleModule} */
 const requireEslintDisableReasonRule = {
@@ -449,27 +532,14 @@ const requireEslintDisableReasonRule = {
   },
   create: (context) => ({
     Program() {
-      const comments = context.sourceCode.getAllComments();
-      for (const comment of comments) {
-        const parsed = parseEslintDisableDirective(comment);
-        if (!parsed || !comment.loc) continue;
-
-        if (parsed.rules.length === 0) {
+      const { directives } = context.sourceCode.getDisableDirectives();
+      for (const directive of directives) {
+        if (directive.type === 'enable' || !directive.node?.loc) continue;
+        const message = validateDisableDirective(directive);
+        if (message) {
           context.report({
-            loc: comment.loc,
-            message:
-              '禁止无规则名的通配 eslint-disable，必须指定具体规则名并附带 "-- 原因说明"（至少 3 个字符）。'
-          });
-        } else if (parsed.rules.includes(REQUIRE_DISABLE_REASON_RULE_ID)) {
-          context.report({
-            loc: comment.loc,
-            message: `禁止通过行内注释禁用 ${REQUIRE_DISABLE_REASON_RULE_ID} 规则本身。`
-          });
-        } else if (parsed.description.length < MIN_DISABLE_REASON_LENGTH) {
-          context.report({
-            loc: comment.loc,
-            message:
-              'eslint-disable 必须在规则名后使用 "-- 原因说明"（至少 3 个字符）说明豁免理由。'
+            loc: directive.node.loc,
+            message
           });
         }
       }
@@ -478,8 +548,9 @@ const requireEslintDisableReasonRule = {
 };
 
 /**
- * 防止 `/* eslint-disable *\/`、`// eslint-disable-line` 或自禁用注释在 ESLint 内部吞掉
- * `fastgpt/require-eslint-disable-reason` 自身诊断：在 postprocess 阶段无状态移除该规则上的行内抑制标记。
+ * 防止行内禁用指令（`/* eslint-disable *\/`、`// eslint-disable-line` 等）或行内规则开关
+ * （`/* eslint fastgpt/require-eslint-disable-reason: off *\/`）绕过豁免理由门禁；
+ * 仅拦截文件内篡改，不干扰 `eslint.config.mjs` 根配置对规则的显式开关控制。
  *
  * @type {import('eslint').Linter.Processor}
  */
@@ -488,9 +559,19 @@ const disableReasonGuardProcessor = {
     name: 'fastgpt/disable-reason-guard'
   },
   supportsAutofix: true,
-  preprocess: (text) => [text],
-  postprocess: (messageLists) =>
-    (messageLists[0] ?? []).map((message) => {
+  preprocess: (text, filename) => {
+    if (INLINE_ESLINT_CONFIG_RE.test(text)) {
+      pendingInlineConfigSourceByFile.set(filename, text);
+    } else {
+      pendingInlineConfigSourceByFile.delete(filename);
+    }
+    return [text];
+  },
+  postprocess: (messageLists, filename) => {
+    const sourceText = pendingInlineConfigSourceByFile.get(filename);
+    pendingInlineConfigSourceByFile.delete(filename);
+
+    const messages = (messageLists[0] ?? []).map((message) => {
       if (
         message.ruleId === REQUIRE_DISABLE_REASON_RULE_ID &&
         Array.isArray(message.suppressions) &&
@@ -500,24 +581,92 @@ const disableReasonGuardProcessor = {
         return unsuppressed;
       }
       return message;
-    })
+    });
+
+    if (!sourceText) return messages;
+
+    const comments = parseCommentsForInlineGuard(sourceText, filename);
+    if (comments.length === 0) return messages;
+
+    const existingKeys = new Set(
+      messages
+        .filter(
+          (message) => message.ruleId === REQUIRE_DISABLE_REASON_RULE_ID && message.severity === 2
+        )
+        .map((message) => `${message.line}:${message.column}:${message.message}`)
+    );
+
+    let hasInlineRuleTampering = false;
+    for (const comment of comments) {
+      if (comment.type !== 'Block' || !comment.loc) continue;
+      const parsed = eslintCommentParser.parseDirective(comment.value);
+      if (!parsed || parsed.label !== 'eslint') continue;
+
+      const jsonConfig = eslintCommentParser.parseJSONLikeConfig(parsed.value);
+      if (!jsonConfig.ok || !Object.hasOwn(jsonConfig.config, REQUIRE_DISABLE_REASON_RULE_ID)) {
+        continue;
+      }
+      if (!isDisablingOrDowngradingRule(jsonConfig.config[REQUIRE_DISABLE_REASON_RULE_ID])) {
+        continue;
+      }
+
+      hasInlineRuleTampering = true;
+      const message = `禁止通过行内 /* eslint ... */ 配置关闭或降级 ${REQUIRE_DISABLE_REASON_RULE_ID} 规则。`;
+      const key = `${comment.loc.start.line}:${comment.loc.start.column + 1}:${message}`;
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        messages.push(toGuardLintMessage(comment.loc, message));
+      }
+    }
+
+    // 文件内 /* eslint ... */ 关闭或降级该规则时，规则本体会被跳过或降为 warn，此处以 error 级别补全校验。
+    if (hasInlineRuleTampering) {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        if (messages[i].ruleId === REQUIRE_DISABLE_REASON_RULE_ID && messages[i].severity !== 2) {
+          messages.splice(i, 1);
+        }
+      }
+      for (const comment of comments) {
+        if (comment.type === 'Shebang' || !comment.loc) continue;
+        const parsed = eslintCommentParser.parseDirective(comment.value);
+        if (!parsed) continue;
+
+        const isDisableDirective =
+          parsed.label === 'eslint-disable' ||
+          parsed.label === 'eslint-disable-next-line' ||
+          parsed.label === 'eslint-disable-line';
+        if (!isDisableDirective) continue;
+        if (comment.type === 'Line' && parsed.label === 'eslint-disable') continue;
+
+        const violation = validateDisableDirective(parsed);
+        if (!violation) continue;
+        const key = `${comment.loc.start.line}:${comment.loc.start.column + 1}:${violation}`;
+        if (!existingKeys.has(key)) {
+          existingKeys.add(key);
+          messages.push(toGuardLintMessage(comment.loc, violation));
+        }
+      }
+    }
+
+    return messages;
+  }
 };
 
 /**
- * 判断导入声明是否仅包含类型导入（`import type ...` 或全部具名导入均为 `import { type X }`）。
+ * 判断导入声明本身是否为声明级 `import type`（不含 `import { type X }`）。
+ * 在 `verbatimModuleSyntax: true` 下，`import { type X }` 仍会产出 `import {} from '...'` 以保留模块加载副作用，
+ * 因此不能与 `import type` 归为同组或改写为 `import type`。
  *
  * @param {any} node
  * @returns {boolean}
  */
-const isTypeOnlyImportDeclaration = (node) =>
-  node.importKind === 'type' ||
-  (node.specifiers.length > 0 &&
-    node.specifiers.every((spec) => spec.type === 'ImportSpecifier' && spec.importKind === 'type'));
+const isTypeOnlyImportDeclaration = (node) => node.importKind === 'type';
 
 /**
  * 为导入声明计算去重分组键：
- * - 区分值导入、命名空间导入、默认类型导入、具名类型导入与纯副作用导入，
- *   避免误将运行期值合并进 `import type`（TS1361）或把默认+具名类型拼成非法 `import type A, { B }`（TS1363）。
+ * - 区分运行期值导入、声明级类型导入（默认/具名/命名空间）、运行期命名空间导入与纯副作用导入，
+ *   避免误将运行期值合并进 `import type`（TS1361）、把 `import { type X }` 降级成 `import type` 丢失 `verbatimModuleSyntax` 副作用，
+ *   或把默认+具名类型拼成非法 `import type A, { B }`（TS1363）。
  *
  * @param {any} node
  * @returns {string | null}
@@ -532,12 +681,15 @@ const getDuplicateImportGroupKey = (node) => {
   if (node.specifiers.length === 0) {
     return `side-effect::${source}`;
   }
-  if (node.specifiers.some((spec) => spec.type === 'ImportNamespaceSpecifier')) {
-    return `namespace::${source}`;
-  }
   if (isTypeOnlyImportDeclaration(node)) {
+    if (node.specifiers.some((spec) => spec.type === 'ImportNamespaceSpecifier')) {
+      return `type-namespace::${source}`;
+    }
     const hasDefault = node.specifiers.some((spec) => spec.type === 'ImportDefaultSpecifier');
     return `${hasDefault ? 'type-default' : 'type-named'}::${source}`;
+  }
+  if (node.specifiers.some((spec) => spec.type === 'ImportNamespaceSpecifier')) {
+    return `namespace::${source}`;
   }
   return `value::${source}`;
 };
@@ -573,7 +725,12 @@ const formatNamedImportSpecifier = (spec, stripInlineType) => {
  * @returns {import('eslint').Rule.ReportFixer | undefined}
  */
 const createMergeDuplicateImportFixer = ({ sourceCode, first, second, groupKind }) => {
-  if (sourceCode.getCommentsInside(second).length > 0) return undefined;
+  if (
+    sourceCode.getCommentsInside(first).length > 0 ||
+    sourceCode.getCommentsInside(second).length > 0
+  ) {
+    return undefined;
+  }
 
   const removeRangeFor = (node) => {
     const [start, end] = node.range;
