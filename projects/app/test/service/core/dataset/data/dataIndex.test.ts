@@ -39,7 +39,7 @@ import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetSynonym } from '@fastgpt/service/core/dataset/synonym/schema';
+import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { DatasetSynonymSchemaVersion } from '@fastgpt/global/core/dataset/synonym';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -1125,12 +1125,14 @@ describe('DatasetDataIndexOperation', () => {
 
     it('should preserve concurrent edits and clean the new manual index vector', async () => {
       const { root, dataset, data, dataItem } = await createData();
-      await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
         await MongoDatasetData.updateOne(
@@ -1162,15 +1164,25 @@ describe('DatasetDataIndexOperation', () => {
 
     it('should clean the new manual index vector when the synonym matcher changes', async () => {
       const { root, dataset, data, dataItem } = await createData();
-      const synonym = await MongoDatasetSynonym.create({
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+      const synonym = await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(root.teamId),
+          datasetId: String(dataset._id),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
       });
       mockGetVectors.mockImplementationOnce(async ({ inputs }) => {
-        await MongoDatasetSynonym.updateOne({ _id: synonym._id }, { $set: { version: 2 } });
+        await datasetSynonymService.activateVersion({
+          data: {
+            id: synonym._id,
+            teamId: String(root.teamId),
+            datasetId: String(dataset._id),
+            expectedVersion: 1,
+            version: 2
+          }
+        });
         return createMockVectorsResponse(inputs.map((input) => input.input));
       });
 

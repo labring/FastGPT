@@ -11,7 +11,7 @@ import { deleteDatasetDataVector } from '../../common/vectorDB/controller';
 import { getFullTextStore } from './data/textStore';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { MongoDatasetSynonym, MongoDatasetSynonymMapping } from './synonym/schema';
+import { datasetSynonymService } from './synonym/service';
 import { invalidateDatasetSynonymMatcherCache } from './synonym/entity';
 import {
   s3FileDeleteMQService,
@@ -144,12 +144,16 @@ export async function delDatasetRelevantData(
     ];
   })();
 
+  const tx = bridgeClientSessionToDbSession(session, 'main');
+  const normalizedTeamId = String(teamId);
+  const normalizedDatasetIds = datasetIds.map(String);
+
   // 集合先参与事务写入，阻止仍持有 runId 的 Worker 在清理期间提交新分块。
   await MongoDatasetCollection.deleteMany({ teamId, datasetId: { $in: datasetIds } }, { session });
   await datasetQaTrainingService.deleteMany({
-    teamId: String(teamId),
-    datasetIds: datasetIds.map(String),
-    tx: bridgeClientSessionToDbSession(session)
+    teamId: normalizedTeamId,
+    datasetIds: normalizedDatasetIds,
+    tx
   });
 
   // 同义词配置和映射属于 dataset 数据，即使功能关闭也必须随知识库删除。
@@ -157,23 +161,25 @@ export async function delDatasetRelevantData(
   // keepSynonyms: true——配置与当前生效版本的映射原地保留（重建后的分块仍需
   // 同义词对齐能力），仅顺手清理当前版本之前的历史残留映射，交给既有队列回收。
   if (!keepSynonyms) {
-    await MongoDatasetSynonymMapping.deleteMany({
-      teamId,
-      datasetId: { $in: datasetIds }
-    }).session(session);
-    await MongoDatasetSynonym.deleteMany({
-      teamId,
-      datasetId: { $in: datasetIds }
-    }).session(session);
+    await datasetSynonymService.deleteByDatasets({
+      teamId: normalizedTeamId,
+      datasetIds: normalizedDatasetIds,
+      tx
+    });
   } else if (datasets.length === 1) {
-    const config = await MongoDatasetSynonym.findOne({ teamId, datasetId: datasetIds[0] }, null, {
-      session
-    }).lean();
+    const targetDatasetId = normalizedDatasetIds[0];
+    const config = await datasetSynonymService.getConfig({
+      teamId: normalizedTeamId,
+      datasetId: targetDatasetId,
+      tx
+    });
     if (config) {
-      await MongoDatasetSynonymMapping.deleteMany(
-        { teamId, datasetId: datasetIds[0], fileVersion: { $lt: config.version } },
-        { session }
-      );
+      await datasetSynonymService.deleteMappingsBelowVersion({
+        teamId: normalizedTeamId,
+        datasetId: targetDatasetId,
+        beforeVersion: config.version,
+        tx
+      });
     }
   }
 

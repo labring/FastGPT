@@ -41,14 +41,11 @@ import {
   DatasetSynonymSchemaVersion,
   type NormalizedSynonymMappingType
 } from '@fastgpt/global/core/dataset/synonym';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import {
-  MongoDatasetSynonym,
-  MongoDatasetSynonymMapping
-} from '@fastgpt/service/core/dataset/synonym/schema';
+import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/schema';
 import { serviceEnv } from '@fastgpt/service/env';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -116,6 +113,7 @@ import {
   getDatasetSynonymMatcher,
   invalidateDatasetSynonymMatcherCache
 } from '@fastgpt/service/core/dataset/synonym/entity';
+import { createNextHttpContext } from '#fastgpt/app/test/api/httpFixture';
 
 const teamId = new Types.ObjectId();
 const tmbId = new Types.ObjectId();
@@ -144,8 +142,11 @@ describe('createDatasetSynonymMutation', () => {
       MongoDatasetCollection.init(),
       MongoDatasetData.init(),
       MongoDatasetTraining.init(),
-      MongoDatasetSynonym.init(),
-      MongoDatasetSynonymMapping.init()
+      datasetSynonymService.getConfig({ teamId: String(teamId), datasetId: String(datasetId) }),
+      datasetSynonymService.countMappings({
+        teamId: String(teamId),
+        datasetId: String(datasetId)
+      })
     ]);
   });
 
@@ -248,15 +249,21 @@ describe('createDatasetSynonymMutation', () => {
       type: DatasetSynonymMutationTypeEnum.upload
     });
 
-    await expect(MongoDatasetSynonym.findOne({ datasetId }).lean()).resolves.toMatchObject({
+    await expect(
+      datasetSynonymService.getConfig({ teamId: String(teamId), datasetId: String(datasetId) })
+    ).resolves.toMatchObject({
       enabled: true,
       version: 1,
       fileName: 'synonyms.csv',
       schemaVersion: DatasetSynonymSchemaVersion
     });
-    await expect(MongoDatasetSynonymMapping.findOne({ datasetId }).lean()).resolves.toMatchObject({
-      fileVersion: 1
-    });
+    await expect(
+      datasetSynonymService.getMappings({
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        fileVersion: 1
+      })
+    ).resolves.toMatchObject([{ fileVersion: 1 }]);
     await expect(MongoDatasetData.findById(data._id).lean()).resolves.toMatchObject({
       indexStatus: DatasetDataIndexStageEnum.rebuildSynonymPending
     });
@@ -273,23 +280,65 @@ describe('createDatasetSynonymMutation', () => {
     expect(result.affectedDataCount).toBe(1);
   });
 
-  it.each([true, false])(
-    'retains the old snapshot only while data references it (hasData=%s)',
-    async (hasData) => {
-      const synonym = await MongoDatasetSynonym.create({
+  it.each(['null', 'missing'] as const)(
+    'allows initial upload when legacy dataset_synonyms config has %s enabled',
+    async (variant) => {
+      const db = connectionMongo.connection.db;
+      if (!db) {
+        throw new Error('MongoDB test connection is not ready');
+      }
+
+      const legacySynonymId = new Types.ObjectId();
+      await db.collection('dataset_synonyms').insertOne({
+        _id: legacySynonymId,
         teamId,
         datasetId,
         version: 1,
-        enabled: true,
-        schemaVersion: DatasetSynonymSchemaVersion
+        ...(variant === 'null' ? { enabled: null } : {}),
+        updateTime: new Date('2026-01-01T00:00:00.000Z')
       });
-      await MongoDatasetSynonymMapping.create({
-        logicalMappingId: new Types.ObjectId(),
-        teamId,
-        datasetId,
-        synonymFileId: synonym._id,
-        fileVersion: 1,
-        ...createMapping('旧标准词', '旧同义词')
+
+      await createDatasetSynonymMutation({
+        req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
+        datasetId: String(datasetId),
+        mappings: [createMapping()],
+        fileName: 'synonyms.csv',
+        size: 12,
+        type: DatasetSynonymMutationTypeEnum.upload
+      });
+
+      await expect(
+        datasetSynonymService.getConfig({ teamId: String(teamId), datasetId: String(datasetId) })
+      ).resolves.toMatchObject({
+        _id: String(legacySynonymId),
+        enabled: true,
+        version: 2
+      });
+    }
+  );
+
+  it.each([true, false])(
+    'retains the old snapshot only while data references it (hasData=%s)',
+    async (hasData) => {
+      const synonym = await datasetSynonymService.createConfig({
+        data: {
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          version: 1,
+          enabled: true,
+          schemaVersion: DatasetSynonymSchemaVersion
+        }
+      });
+      await datasetSynonymService.createMappings({
+        items: [
+          {
+            teamId: String(teamId),
+            datasetId: String(datasetId),
+            synonymFileId: synonym._id,
+            fileVersion: 1,
+            ...createMapping('旧标准词', '旧同义词')
+          }
+        ]
       });
       if (hasData) {
         await MongoDatasetData.create({
@@ -309,21 +358,30 @@ describe('createDatasetSynonymMutation', () => {
         mappings: [createMapping('新标准词', '新同义词')],
         fileName: 'new.csv',
         size: 20,
-        expectedSynonymId: String(synonym._id),
+        expectedSynonymId: synonym._id,
         expectedFileVersion: 1,
         type: DatasetSynonymMutationTypeEnum.update
       });
 
       expect(result.fileVersion).toBe(2);
-      await expect(MongoDatasetSynonymMapping.countDocuments({ datasetId })).resolves.toBe(
-        hasData ? 2 : 1
-      );
       await expect(
-        MongoDatasetSynonymMapping.findOne({ datasetId, fileVersion: 2 }).lean()
-      ).resolves.toMatchObject({
-        fileVersion: 2,
-        standardizedTerm: '新标准词'
-      });
+        datasetSynonymService.countMappings({
+          teamId: String(teamId),
+          datasetId: String(datasetId)
+        })
+      ).resolves.toBe(hasData ? 2 : 1);
+      await expect(
+        datasetSynonymService.getMappings({
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          fileVersion: 2
+        })
+      ).resolves.toMatchObject([
+        {
+          fileVersion: 2,
+          standardizedTerm: '新标准词'
+        }
+      ]);
       const context = { teamId: String(teamId), datasetId: String(datasetId) };
       if (hasData) {
         // 失败数据也需要保留旧快照用于手动重试，不能按 training 是否为空回收。
@@ -343,26 +401,36 @@ describe('createDatasetSynonymMutation', () => {
         expect((await getDatasetSynonymMatcher({ ...context, fileVersion: 1 })).hasMappings).toBe(
           false
         );
-        await expect(MongoDatasetSynonymMapping.countDocuments({ datasetId })).resolves.toBe(1);
+        await expect(
+          datasetSynonymService.countMappings({
+            teamId: String(teamId),
+            datasetId: String(datasetId)
+          })
+        ).resolves.toBe(1);
       }
     }
   );
 
   it('disables the dictionary but keeps its snapshot until all data is rebuilt', async () => {
-    const synonym = await MongoDatasetSynonym.create({
-      teamId,
-      datasetId,
-      version: 1,
-      enabled: true,
-      schemaVersion: DatasetSynonymSchemaVersion
+    const synonym = await datasetSynonymService.createConfig({
+      data: {
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        version: 1,
+        enabled: true,
+        schemaVersion: DatasetSynonymSchemaVersion
+      }
     });
-    await MongoDatasetSynonymMapping.create({
-      logicalMappingId: new Types.ObjectId(),
-      teamId,
-      datasetId,
-      synonymFileId: synonym._id,
-      fileVersion: 1,
-      ...createMapping()
+    await datasetSynonymService.createMappings({
+      items: [
+        {
+          teamId: String(teamId),
+          datasetId: String(datasetId),
+          synonymFileId: synonym._id,
+          fileVersion: 1,
+          ...createMapping()
+        }
+      ]
     });
     await MongoDatasetData.create({
       teamId,
@@ -380,36 +448,42 @@ describe('createDatasetSynonymMutation', () => {
       mappings: [],
       fileName: '',
       size: 0,
-      expectedSynonymId: String(synonym._id),
+      expectedSynonymId: synonym._id,
       expectedFileVersion: 1,
       type: DatasetSynonymMutationTypeEnum.delete
     });
 
-    await expect(MongoDatasetSynonym.findById(synonym._id).lean()).resolves.toMatchObject({
+    await expect(datasetSynonymService.getConfigById({ id: synonym._id })).resolves.toMatchObject({
       enabled: false,
       version: 2,
       emptyVersions: [2]
     });
-    await expect(MongoDatasetSynonymMapping.countDocuments({ datasetId })).resolves.toBe(1);
+    await expect(
+      datasetSynonymService.countMappings({ teamId: String(teamId), datasetId: String(datasetId) })
+    ).resolves.toBe(1);
     await MongoDatasetData.updateMany({ datasetId }, { $set: { synonymVersion: 2 } });
     await cleanupUnusedDatasetSynonymMappings({
       teamId: String(teamId),
       datasetId: String(datasetId)
     });
-    await expect(MongoDatasetSynonymMapping.countDocuments({ datasetId })).resolves.toBe(0);
+    await expect(
+      datasetSynonymService.countMappings({ teamId: String(teamId), datasetId: String(datasetId) })
+    ).resolves.toBe(0);
     // 当前空版本仍被数据引用，必须保留，供下一次上传做差量比较。
-    await expect(MongoDatasetSynonym.findById(synonym._id).lean()).resolves.toMatchObject({
+    await expect(datasetSynonymService.getConfigById({ id: synonym._id })).resolves.toMatchObject({
       emptyVersions: [2]
     });
   });
 
   it('rejects updates while the existing rebuild queue is busy', async () => {
-    const synonym = await MongoDatasetSynonym.create({
-      teamId,
-      datasetId,
-      version: 1,
-      enabled: true,
-      schemaVersion: DatasetSynonymSchemaVersion
+    const synonym = await datasetSynonymService.createConfig({
+      data: {
+        teamId: String(teamId),
+        datasetId: String(datasetId),
+        version: 1,
+        enabled: true,
+        schemaVersion: DatasetSynonymSchemaVersion
+      }
     });
     await MongoDatasetData.create({
       teamId,
@@ -458,8 +532,12 @@ describe('createDatasetSynonymMutation', () => {
       })
     ).rejects.toThrow();
 
-    await expect(MongoDatasetSynonym.countDocuments({ datasetId })).resolves.toBe(0);
-    await expect(MongoDatasetSynonymMapping.countDocuments({ datasetId })).resolves.toBe(0);
+    await expect(
+      datasetSynonymService.getConfig({ teamId: String(teamId), datasetId: String(datasetId) })
+    ).resolves.toBeNull();
+    await expect(
+      datasetSynonymService.countMappings({ teamId: String(teamId), datasetId: String(datasetId) })
+    ).resolves.toBe(0);
     await expect(MongoDatasetData.findById(data._id).lean()).resolves.not.toHaveProperty(
       'rebuilding'
     );
@@ -487,8 +565,12 @@ describe('createDatasetSynonymMutation', () => {
       })
     ).rejects.toThrow('training billing failed');
 
-    await expect(MongoDatasetSynonym.countDocuments({ datasetId })).resolves.toBe(0);
-    await expect(MongoDatasetSynonymMapping.countDocuments({ datasetId })).resolves.toBe(0);
+    await expect(
+      datasetSynonymService.getConfig({ teamId: String(teamId), datasetId: String(datasetId) })
+    ).resolves.toBeNull();
+    await expect(
+      datasetSynonymService.countMappings({ teamId: String(teamId), datasetId: String(datasetId) })
+    ).resolves.toBe(0);
     await expect(MongoDatasetTraining.countDocuments({ datasetId })).resolves.toBe(0);
     expect(mockEnqueue).not.toHaveBeenCalled();
     await expect(MongoDatasetData.findById(data._id).lean()).resolves.not.toHaveProperty(
@@ -511,13 +593,17 @@ describe('createDatasetSynonymMutation', () => {
 
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
-    const config = await MongoDatasetSynonym.findOne({ datasetId }).lean();
-    await expect(
-      MongoDatasetSynonymMapping.countDocuments({
-        datasetId,
-        synonymFileId: config?._id,
-        fileVersion: config?.version
-      })
-    ).resolves.toBe(1);
+    const config = await datasetSynonymService.getConfig({
+      teamId: String(teamId),
+      datasetId: String(datasetId)
+    });
+    expect(config).not.toBeNull();
+    const mappings = await datasetSynonymService.getMappings({
+      teamId: String(teamId),
+      datasetId: String(datasetId),
+      fileVersion: config!.version
+    });
+    expect(mappings).toHaveLength(1);
+    expect(mappings[0].synonymFileId).toBe(config?._id);
   });
 });

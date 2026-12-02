@@ -6,6 +6,8 @@ import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/tabl
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
+import { datasetSynonymMongoCollection } from './datasetSynonym/mongo/schema';
+import { datasetSynonymMappingMongoCollection } from './datasetSynonymMapping/mongo/schema';
 import { fullTextMigrationFailedMongoCollection } from './fullTextMigrationFailed/mongo/schema';
 import { fullTextMigrationLogMongoCollection } from './fullTextMigrationLog/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
@@ -26,6 +28,8 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   countLimitMongoCollection,
   datasetCollectionTagMongoCollection,
   datasetQaTrainingMongoCollection,
+  datasetSynonymMongoCollection,
+  datasetSynonymMappingMongoCollection,
   fullTextMigrationFailedMongoCollection,
   fullTextMigrationLogMongoCollection,
   imageMongoCollection,

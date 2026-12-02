@@ -1,5 +1,4 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import type { Types } from 'mongoose';
 import { buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
 import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -48,40 +47,6 @@ export class MongoDatasetQaTrainingRepository
     });
   }
 
-  private buildEntityScopeFilter(
-    singleId?: string,
-    multiIds?: readonly string[]
-  ): Types.ObjectId | { $in: Types.ObjectId[] } | undefined | null {
-    let singleOid: Types.ObjectId | undefined;
-    if (singleId !== undefined) {
-      const parsed = this.tryOid(singleId);
-      if (parsed === null) {
-        return null;
-      }
-      singleOid = parsed;
-    }
-
-    let validMulti: Types.ObjectId[] | undefined;
-    if (multiIds !== undefined) {
-      validMulti = this.validUniqueOids(multiIds);
-      if (validMulti.length === 0) {
-        return null;
-      }
-    }
-
-    if (singleOid !== undefined && validMulti !== undefined) {
-      const singleHex = singleOid.toHexString();
-      return validMulti.some((item) => item.toHexString() === singleHex) ? singleOid : null;
-    }
-    if (singleOid !== undefined) {
-      return singleOid;
-    }
-    if (validMulti !== undefined) {
-      return buildEqOrInFilter(validMulti);
-    }
-    return undefined;
-  }
-
   private buildFilter(params: {
     id?: string;
     teamId?: string;
@@ -104,13 +69,19 @@ export class MongoDatasetQaTrainingRepository
       filter.teamId = teamOid;
     }
 
-    const datasetFilter = this.buildEntityScopeFilter(params.datasetId, params.datasetIds);
+    const datasetFilter = this.buildEntityScopeFilter({
+      singleId: params.datasetId,
+      multiIds: params.datasetIds
+    });
     if (datasetFilter === null) return null;
     if (datasetFilter !== undefined) {
       filter.datasetId = datasetFilter;
     }
 
-    const collectionFilter = this.buildEntityScopeFilter(params.collectionId, params.collectionIds);
+    const collectionFilter = this.buildEntityScopeFilter({
+      singleId: params.collectionId,
+      multiIds: params.collectionIds
+    });
     if (collectionFilter === null) return null;
     if (collectionFilter !== undefined) {
       filter.collectionId = collectionFilter;

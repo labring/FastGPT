@@ -9,7 +9,7 @@ import { DatasetSynonymMutationTypeEnum } from '@fastgpt/global/core/dataset/syn
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
-import { MongoDatasetSynonym } from '@fastgpt/service/core/dataset/synonym/schema';
+import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import { createDatasetSynonymMutation } from '@/service/core/dataset/synonym/mutation';
 import { assertDatasetSynonymEnabled } from '@fastgpt/service/core/dataset/synonym/entity';
 
@@ -20,9 +20,9 @@ async function handler(req: ApiRequestProps): Promise<DeleteDatasetSynonymRespon
     req,
     querySchema: DeleteDatasetSynonymQuerySchema
   }).query;
-  const config = await MongoDatasetSynonym.findById(id).lean();
+  const config = await datasetSynonymService.getConfigById({ id });
   if (!config) throw new Error('同义词配置不存在');
-  const datasetId = String(config.datasetId);
+  const datasetId = config.datasetId;
   const { teamId } = await authDataset({
     req,
     authToken: true,
@@ -30,7 +30,7 @@ async function handler(req: ApiRequestProps): Promise<DeleteDatasetSynonymRespon
     datasetId,
     per: WritePermissionVal
   });
-  if (String(config.teamId) !== teamId) throw new Error('无权删除该同义词配置');
+  if (config.teamId !== teamId) throw new Error('无权删除该同义词配置');
   const result = await createDatasetSynonymMutation({
     req,
     datasetId,

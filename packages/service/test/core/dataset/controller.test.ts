@@ -8,10 +8,7 @@ import {
   dispatchDatasetStorageCleanup
 } from '@fastgpt/service/core/dataset/controller';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
-import {
-  MongoDatasetSynonym,
-  MongoDatasetSynonymMapping
-} from '@fastgpt/service/core/dataset/synonym/schema';
+import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import {
   getDatasetSynonymConfig,
   getDatasetSynonymMatcher
@@ -47,14 +44,15 @@ const seedSynonymConfig = async ({
   datasetId: string;
   version?: number;
 }) => {
-  const config = await MongoDatasetSynonym.create({ teamId, datasetId, version, enabled: true });
-  await MongoDatasetSynonymMapping.create(
-    [version - 1, version].map((fileVersion) => ({
+  const config = await datasetSynonymService.createConfig({
+    data: { teamId, datasetId, version, enabled: true }
+  });
+  await datasetSynonymService.createMappings({
+    items: [version - 1, version].map((fileVersion) => ({
       teamId,
       datasetId,
       synonymFileId: config._id,
       fileVersion,
-      logicalMappingId: new Types.ObjectId(),
       standardizedTerm: '冬瓜',
       normalizedStandardizedTerm: normalizeSynonymTerm('冬瓜'),
       synonymTerms: ['枕瓜'],
@@ -62,7 +60,7 @@ const seedSynonymConfig = async ({
       allTerms: '冬瓜 枕瓜',
       fingerprint: `v${fileVersion}`
     }))
-  );
+  });
   return config;
 };
 
@@ -144,10 +142,13 @@ describe('delDatasetRelevantData synonym retention', () => {
     expect(keptConfig?.version).toBe(2);
 
     // 当前版本的映射原地保留，历史版本残留被顺手回收。
-    const remainingVersions = await MongoDatasetSynonymMapping.distinct('fileVersion', {
-      teamId,
-      datasetId
-    });
+    const [v1Mappings, v2Mappings] = await Promise.all([
+      datasetSynonymService.getMappings({ teamId, datasetId, fileVersion: 1 }),
+      datasetSynonymService.getMappings({ teamId, datasetId, fileVersion: 2 })
+    ]);
+    const remainingVersions = Array.from(
+      new Set([...v1Mappings, ...v2Mappings].map((item) => item.fileVersion))
+    );
     expect(remainingVersions).toEqual([2]);
 
     // 真实检索能力：matcher 仍能命中「枕瓜 → 冬瓜」。
@@ -172,7 +173,7 @@ describe('delDatasetRelevantData synonym retention', () => {
     );
 
     expect(await getDatasetSynonymConfig({ teamId, datasetId })).toBeNull();
-    expect(await MongoDatasetSynonymMapping.countDocuments({ teamId, datasetId })).toBe(0);
+    expect(await datasetSynonymService.countMappings({ teamId, datasetId })).toBe(0);
 
     const matcher = await getDatasetSynonymMatcher({ teamId, datasetId, fileVersion: 2 });
     expect(matcher.hasMappings).toBe(false);

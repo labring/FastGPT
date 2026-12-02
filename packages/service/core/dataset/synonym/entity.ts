@@ -1,14 +1,12 @@
-import {
-  DatasetSynonymLimits,
-  type DatasetSynonymConfigType,
-  type DatasetSynonymMappingType
-} from '@fastgpt/global/core/dataset/synonym';
+import type { DatasetSynonymDomainDTO } from '@fastgpt/dal/db/repos/datasetSynonym/repo.type';
+import type { DatasetSynonymMappingDomainDTO } from '@fastgpt/dal/db/repos/datasetSynonymMapping/repo.type';
+import { DatasetSynonymLimits } from '@fastgpt/global/core/dataset/synonym';
 import {
   buildSynonymMatcher,
   type DatasetSynonymMatcher,
   type DatasetSynonymMatcherMapping
 } from './utils';
-import { MongoDatasetSynonym, MongoDatasetSynonymMapping } from './schema';
+import { datasetSynonymService } from './service';
 import { serviceEnv } from '../../../env';
 
 type DatasetSynonymMatcherSnapshot = DatasetSynonymMatcher & { hasMappings: boolean };
@@ -20,7 +18,7 @@ const transformConfigCacheTtl = 5000;
 const transformConfigCacheMaxSize = 1000;
 const transformConfigCache = new Map<
   string,
-  { expiresAt: number; promise: Promise<DatasetSynonymConfigType | null> }
+  { expiresAt: number; promise: Promise<DatasetSynonymDomainDTO | null> }
 >();
 
 /**
@@ -82,9 +80,11 @@ export const getCachedDatasetSynonymConfig = ({
   return promise;
 };
 
-const toMatcherMapping = (mapping: DatasetSynonymMappingType): DatasetSynonymMatcherMapping => ({
-  logicalMappingId: String(mapping.logicalMappingId),
-  datasetId: String(mapping.datasetId),
+const toMatcherMapping = (
+  mapping: DatasetSynonymMappingDomainDTO
+): DatasetSynonymMatcherMapping => ({
+  logicalMappingId: mapping.logicalMappingId,
+  datasetId: mapping.datasetId,
   fileVersion: mapping.fileVersion,
   standardizedTerm: mapping.standardizedTerm,
   normalizedStandardizedTerm: mapping.normalizedStandardizedTerm,
@@ -99,8 +99,8 @@ export const getDatasetSynonymConfig = async ({
 }: {
   teamId: string;
   datasetId: string;
-}): Promise<DatasetSynonymConfigType | null> => {
-  return MongoDatasetSynonym.findOne({ teamId, datasetId }).read('primary').lean();
+}): Promise<DatasetSynonymDomainDTO | null> => {
+  return datasetSynonymService.getConfig({ teamId, datasetId });
 };
 
 /** 读取指定不可变版本的 mappings，结果按标准词匹配键稳定排序。 */
@@ -112,13 +112,10 @@ export const getDatasetSynonymMappings = async ({
   teamId: string;
   datasetId: string;
   fileVersion: number;
-}): Promise<DatasetSynonymMappingType[]> => {
+}): Promise<DatasetSynonymMappingDomainDTO[]> => {
   if (fileVersion <= 0) return [];
 
-  return MongoDatasetSynonymMapping.find({ teamId, datasetId, fileVersion })
-    .read('primary')
-    .sort({ normalizedStandardizedTerm: 1 })
-    .lean();
+  return datasetSynonymService.getMappings({ teamId, datasetId, fileVersion });
 };
 
 /**
