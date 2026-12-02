@@ -60,16 +60,16 @@ test('isExcludedFile retains production code, workflows, and non-test configs', 
 test('sizeLabelForLines maps exact threshold boundaries', () => {
   const cases = [
     [0, 'size/XS'],
-    [9, 'size/XS'],
-    [10, 'size/S'],
-    [29, 'size/S'],
-    [30, 'size/M'],
-    [99, 'size/M'],
-    [100, 'size/L'],
-    [499, 'size/L'],
-    [500, 'size/XL'],
-    [999, 'size/XL'],
-    [1000, 'size/XXL'],
+    [29, 'size/XS'],
+    [30, 'size/S'],
+    [99, 'size/S'],
+    [100, 'size/M'],
+    [499, 'size/M'],
+    [500, 'size/L'],
+    [999, 'size/L'],
+    [1000, 'size/XL'],
+    [1999, 'size/XL'],
+    [2000, 'size/XXL'],
     [2656, 'size/XXL']
   ];
 
@@ -88,7 +88,7 @@ test('calculatePrSize ignores test and doc changes when sizing', () => {
   assert.equal(result.countedLines, 92);
   assert.equal(result.excludedLines, 204);
   assert.equal(result.totalLines, 296);
-  assert.equal(result.targetLabel, 'size/M');
+  assert.equal(result.targetLabel, 'size/S');
 });
 
 test('run reconciles existing size labels and preserves non-size labels', async () => {
@@ -148,9 +148,9 @@ test('run reconciles existing size labels and preserves non-size labels', async 
     pullNumber: 8649
   });
 
-  assert.equal(result.targetLabel, 'size/M');
+  assert.equal(result.targetLabel, 'size/S');
   assert.deepEqual(removed, ['size/L', 'size/XL']);
-  assert.deepEqual(added, ['size/M']);
+  assert.deepEqual(added, ['size/S']);
   assert.equal(summaryWritten, true);
   assert.equal(infos.length, 1);
 });

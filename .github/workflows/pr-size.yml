@@ -2,7 +2,7 @@ name: PR Size
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       prNumber:
@@ -21,6 +21,11 @@ permissions:
 
 jobs:
   label:
+    if: >-
+      github.event_name != 'pull_request_target' ||
+      github.event.action != 'labeled' ||
+      (github.event.sender.login == 'pull-request-size[bot]' &&
+      startsWith(github.event.label.name, 'size/'))
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout PR size script from trusted base

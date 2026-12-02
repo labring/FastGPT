@@ -12,11 +12,11 @@ const DOC_PATH_PATTERNS = [
 ];
 
 export const SIZE_THRESHOLDS = [
-  { max: 9, label: 'size/XS' },
-  { max: 29, label: 'size/S' },
-  { max: 99, label: 'size/M' },
-  { max: 499, label: 'size/L' },
-  { max: 999, label: 'size/XL' },
+  { max: 29, label: 'size/XS' },
+  { max: 99, label: 'size/S' },
+  { max: 499, label: 'size/M' },
+  { max: 999, label: 'size/L' },
+  { max: 1999, label: 'size/XL' },
   { max: Infinity, label: 'size/XXL' }
 ];
 
