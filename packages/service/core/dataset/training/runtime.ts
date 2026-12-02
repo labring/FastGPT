@@ -111,8 +111,8 @@ export const settleDatasetTrainingRoundAfterWrite = async (
   return result.modifiedCount > 0;
 };
 
-/** 额度恢复后唤醒本团队暂停的工作，返回当前仍被额度阻塞的暂停状态列表。 */
-export const resumePausedDatasetTraining = async ({
+/** 额度恢复后唤醒本团队暂停的工作；若仍有状态被额度阻塞，返回对应暂停状态列表。保持导出名与返回契约以兼容 Pro 支付回调。 */
+export const resumeUnpaidDatasetTraining = async ({
   teamId,
   datasetId,
   collectionId,
@@ -124,8 +124,8 @@ export const resumePausedDatasetTraining = async ({
   collectionId?: string;
   collectionIds?: string[];
   refreshBalance?: boolean;
-}): Promise<DatasetCollectionTrainingPausedStatus[]> => {
-  if (collectionIds !== undefined && collectionIds.length === 0) return [];
+}): Promise<void | DatasetCollectionTrainingPausedStatus[]> => {
+  if (collectionIds !== undefined && collectionIds.length === 0) return;
   const pausedStatuses = [...DatasetCollectionTrainingPausedStatusSchema.options];
   const baseMatch = {
     teamId,
@@ -142,7 +142,7 @@ export const resumePausedDatasetTraining = async ({
   ).filter((status): status is DatasetCollectionTrainingPausedStatus =>
     isDatasetTrainingPausedStatus(status)
   );
-  if (existingStatuses.length === 0) return [];
+  if (existingStatuses.length === 0) return;
 
   // 支付提交后清理旧的欠费缓存，Worker 领取时使用最新余额。
   if (refreshBalance) await teamPoint.clearTeamPointsCache(teamId);
@@ -238,5 +238,5 @@ export const resumePausedDatasetTraining = async ({
     }
   }
   await enqueueDatasetTrainingBatch({ teamId, collectionIds: wake });
-  return blockedStatuses;
+  if (blockedStatuses.length > 0) return blockedStatuses;
 };

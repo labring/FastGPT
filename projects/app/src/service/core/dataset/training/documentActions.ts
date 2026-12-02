@@ -27,7 +27,7 @@ import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training
 import { documentIndexTrainingModes } from '@fastgpt/service/core/dataset/data/query';
 import {
   enqueueDatasetTrainingBatch,
-  resumePausedDatasetTraining,
+  resumeUnpaidDatasetTraining,
   settleDatasetTrainingRoundAfterWrite
 } from '@fastgpt/service/core/dataset/training/runtime';
 import { deleteDatasetData } from '@/service/core/dataset/data/data';
@@ -110,9 +110,16 @@ const retryDocumentTrainingItems = async ({
   imageUploadKeys
 }: RetryDocumentTrainingWork) => {
   const { collectionId, teamId, datasetId } = scope;
+  const editFields = taskId && edit && Object.keys(edit).length > 0 ? edit : undefined;
   return mongoSessionRun(async (session) => {
     const collection = await MongoDatasetCollection.findOneAndUpdate(
-      { _id: collectionId, teamId, datasetId, training: { $exists: true } },
+      {
+        _id: collectionId,
+        teamId,
+        datasetId,
+        // 非编辑重试仅处理已恢复为 active 的轮次，避免清空仍暂停集合的业务报错。
+        ...(editFields ? { training: { $exists: true } } : { 'training.status': 'active' })
+      },
       { $inc: { 'training.revision': 1 } },
       { session }
     ).lean();
@@ -133,7 +140,6 @@ const retryDocumentTrainingItems = async ({
     }
 
     const match = { ...scope, ...(taskId && { _id: taskId }) };
-    const editFields = taskId && edit && Object.keys(edit).length > 0 ? edit : undefined;
     // 额度暂停时异常列表也包含尚未执行的分块和 QA；以事务内的暂停状态决定是否接受编辑。
     const editingWhilePaused =
       !!editFields && isDatasetTrainingPausedStatus(collection.training.status);
@@ -259,15 +265,15 @@ export const retryDocumentTrainingWork = async (input: RetryDocumentTrainingWork
   if (hasEdit) {
     // 暂停态允许保存单条编辑内容，额度正常时再补投队列。
     const modified = await retryDocumentTrainingItems(input);
-    const blockedStatuses = await resumePausedDatasetTraining(input.scope);
-    if (modified && blockedStatuses.length === 0) {
+    const blockedStatuses = await resumeUnpaidDatasetTraining(input.scope);
+    if (modified && !blockedStatuses?.length) {
       await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
     }
     return;
   }
 
   // 非编辑重试先确认额度，团队仍受限时保留暂停态与原业务报错不被清空。
-  if ((await resumePausedDatasetTraining(input.scope)).length > 0) return;
+  if ((await resumeUnpaidDatasetTraining(input.scope))?.length) return;
   if (await retryDocumentTrainingItems(input)) {
     await enqueueDatasetTrainingBatch({ teamId, collectionIds: [collectionId] });
   }
@@ -280,19 +286,19 @@ export const retryDatasetDocumentTrainingWork = async ({
   collectionIds
 }: Omit<TrainingScope, 'collectionId'> & { collectionIds?: string[] }) => {
   if (collectionIds !== undefined && collectionIds.length === 0) return;
-  if ((await resumePausedDatasetTraining({ teamId, datasetId, collectionIds })).length > 0) {
-    return;
-  }
+  // 混合暂停原因时先按各自配额唤醒已恢复的集合，再仅对 active 集合重试显式失败项，仍受限集合保持暂停。
+  await resumeUnpaidDatasetTraining({ teamId, datasetId, collectionIds });
 
   const collections = MongoDatasetCollection.find(
     {
       teamId,
       datasetId,
       ...(collectionIds !== undefined && { _id: { $in: collectionIds } }),
-      training: { $exists: true }
+      'training.status': 'active'
     },
     { _id: 1 }
   )
+    .read('primary')
     .lean()
     .cursor();
   const enqueueIds: string[] = [];

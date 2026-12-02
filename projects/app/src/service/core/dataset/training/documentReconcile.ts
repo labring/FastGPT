@@ -6,7 +6,7 @@ import {
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
-  resumePausedDatasetTraining,
+  resumeUnpaidDatasetTraining,
   settleDatasetTrainingRoundAfterWrite
 } from '@fastgpt/service/core/dataset/training/runtime';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
@@ -59,21 +59,22 @@ async function reconcilePausedDocuments(assertValid: () => void) {
   for (const id of teams) {
     assertValid();
     const teamId = String(id);
-    const blockedStatuses = await resumePausedDatasetTraining({
+    const blockedStatuses = await resumeUnpaidDatasetTraining({
       teamId,
       refreshBalance: true
     }).catch((error) => {
       logger.error('Failed to reconcile paused dataset training', { teamId, error });
     });
-    if (!blockedStatuses?.length) continue;
+    // 30 天 QA 过期清理仅适用于欠费暂停，容量暂停保留待扩容后恢复。
+    if (!blockedStatuses?.includes('paused_unpaid')) continue;
 
     const documents = MongoDatasetCollection.find(
       {
-        'training.status': { $in: blockedStatuses },
+        'training.status': 'paused_unpaid',
         teamId,
         'training.pausedAt': { $lte: cutoff }
       },
-      { _id: 1, datasetId: 1, 'training.status': 1, 'training.pausedAt': 1 }
+      { _id: 1, datasetId: 1, 'training.pausedAt': 1 }
     )
       .read('primary')
       .lean()
@@ -91,13 +92,13 @@ async function reconcilePausedDocuments(assertValid: () => void) {
         continue;
       await mongoSessionRun(async (session) => {
         const tx = bridgeClientSessionToDbSession(session);
-        // 和额度恢复竞争同一个集合写锁，只清理仍处于本次暂停的 QA。
+        // 和欠费恢复竞争同一个集合写锁，只清理仍处于本次欠费暂停的 QA。
         const result = await MongoDatasetCollection.updateOne(
           {
             _id,
             teamId,
             datasetId,
-            'training.status': training?.status,
+            'training.status': 'paused_unpaid',
             'training.pausedAt': training?.pausedAt
           },
           { $inc: { 'training.revision': 1 } },

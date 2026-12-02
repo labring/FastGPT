@@ -413,9 +413,12 @@ it.skipIf(!redisUrl)(
         { timeout: 10_000 }
       );
 
-      // 已有显式失败集合保留原错误文案且不透出 pausedStatus。
+      // 已有显式失败且无可执行工作的集合保持 active，保留原错误文案且不透出 pausedStatus。
       expect(await MongoDatasetCollection.findById(a3.data.collectionId).lean()).toMatchObject({
-        training: { parse: { status: 'error', errorMsg: 'Previous parse error' } }
+        training: {
+          status: 'active',
+          parse: { status: 'error', errorMsg: 'Previous parse error' }
+        }
       });
       const a3Detail = await teamA.detail(a3.data.collectionId);
       expect(a3Detail.data.pausedStatus).toBeUndefined();

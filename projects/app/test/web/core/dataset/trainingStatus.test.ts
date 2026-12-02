@@ -19,7 +19,7 @@ describe('canOpenCollectionTrainingStates', () => {
 });
 
 describe('collection paused status text and color', () => {
-  it('shows distinct paused reason text while keeping lightRed error tag color', () => {
+  it('shows distinct paused reason text with yellow warning color and lightRed for plain errors', () => {
     expect(
       getCollectionTrainingStatusText({
         slowestTrainingStatus: CollectionTrainingStatusEnum.error,
@@ -28,9 +28,10 @@ describe('collection paused status text and color', () => {
     ).toBe(i18nT('dataset:training.status_paused_capacity'));
     expect(
       getCollectionTrainingStatusColorSchema({
-        slowestTrainingStatus: CollectionTrainingStatusEnum.error
+        slowestTrainingStatus: CollectionTrainingStatusEnum.error,
+        pausedStatus: 'paused_capacity'
       })
-    ).toBe('lightRed');
+    ).toBe('yellow');
 
     expect(
       getCollectionTrainingStatusText({
@@ -38,11 +39,22 @@ describe('collection paused status text and color', () => {
         pausedStatus: 'paused_unpaid'
       })
     ).toBe(i18nT('dataset:training.status_paused_unpaid'));
+    expect(
+      getCollectionTrainingStatusColorSchema({
+        slowestTrainingStatus: CollectionTrainingStatusEnum.error,
+        pausedStatus: 'paused_unpaid'
+      })
+    ).toBe('yellow');
 
     expect(
       getCollectionTrainingStatusText({
         slowestTrainingStatus: CollectionTrainingStatusEnum.error
       })
     ).toBe(i18nT('dataset:training.status_error'));
+    expect(
+      getCollectionTrainingStatusColorSchema({
+        slowestTrainingStatus: CollectionTrainingStatusEnum.error
+      })
+    ).toBe('lightRed');
   });
 });

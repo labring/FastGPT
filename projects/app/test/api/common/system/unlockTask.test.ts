@@ -1,11 +1,11 @@
 import handler from '@/pages/api/common/system/unlockTask';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { resumePausedDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
+import { resumeUnpaidDatasetTraining } from '@fastgpt/service/core/dataset/training/runtime';
 import { Call } from '@test/utils/request';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@fastgpt/service/core/dataset/training/runtime', () => ({
-  resumePausedDatasetTraining: vi.fn()
+  resumeUnpaidDatasetTraining: vi.fn()
 }));
 
 describe('unlockTask', () => {
@@ -13,7 +13,7 @@ describe('unlockTask', () => {
 
   it('resumes training only for the authenticated team', async () => {
     const teamId = '507f1f77bcf86cd799439011';
-    vi.mocked(resumePausedDatasetTraining).mockRejectedValueOnce(new Error('training unavailable'));
+    vi.mocked(resumeUnpaidDatasetTraining).mockRejectedValueOnce(new Error('training unavailable'));
 
     const result = await Call(handler, {
       headers: {},
@@ -31,7 +31,7 @@ describe('unlockTask', () => {
     });
 
     expect(result).toMatchObject({ code: 200, data: undefined });
-    expect(resumePausedDatasetTraining).toHaveBeenCalledExactlyOnceWith({
+    expect(resumeUnpaidDatasetTraining).toHaveBeenCalledExactlyOnceWith({
       teamId,
       refreshBalance: true
     });
@@ -41,6 +41,6 @@ describe('unlockTask', () => {
     const result = await Call(handler, { headers: {} });
 
     expect(result).toMatchObject({ code: 200, data: undefined });
-    expect(resumePausedDatasetTraining).not.toHaveBeenCalled();
+    expect(resumeUnpaidDatasetTraining).not.toHaveBeenCalled();
   });
 });

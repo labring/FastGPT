@@ -80,17 +80,20 @@ export const formatTrainingStageText = (mode: TrainingModeEnum | undefined, t: T
  * 根据集合中最慢的训练任务和状态，获取状态标签的颜色主题
  * @param params.slowestTrainingMode - 最慢任务的训练模式
  * @param params.slowestTrainingStatus - 最慢任务的训练状态
+ * @param params.pausedStatus - 团队额度不足暂停原因
  * @returns MyTag 可消费的颜色主题名
  */
 export const getCollectionTrainingStatusColorSchema = ({
   slowestTrainingMode,
-  slowestTrainingStatus
+  slowestTrainingStatus,
+  pausedStatus
 }: {
   slowestTrainingMode?: TrainingModeEnum;
   slowestTrainingStatus?: CollectionTrainingStatusEnum;
+  pausedStatus?: DatasetCollectionTrainingPausedStatus;
 }): ColorSchemaType => {
   if (slowestTrainingStatus === CollectionTrainingStatusEnum.error) {
-    return 'lightRed';
+    return pausedStatus ? 'yellow' : 'lightRed';
   }
 
   if (slowestTrainingStatus !== CollectionTrainingStatusEnum.running) {
