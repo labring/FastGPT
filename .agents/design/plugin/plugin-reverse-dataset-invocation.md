@@ -90,9 +90,9 @@ sequenceDiagram
      - `onUsage` 在存在 `usageId` 时通过 `pushChatItemUsage` 将全部阶段用量记入当前对话账单（`moduleName = toolName`），否则（非 debug 工具）创建独立 `UsageSourceEnum.plugin` 账单；
      - `onSearched` 调用 `pushTrack.datasetSearch` 上报检索埋点。
 5. **快照收窄与运行边界归一化（`packages/service/support/invoke/invoke.ts`、`runTool.ts`、`agent/sub/tool/index.ts`）**：
-   - `resolveAuthorizedInvokeDatasetIds` 仅在插件声明 `dataset:read` 且存在同团队工作流资源快照时，从工具 `inputSchema` 的 `selectDataset` 字段提取本次运行显式传入的知识库 ID 并与 `resourceMap` 取交集（不采信 Schema 静态 `defaultValue`）。
-   - `resolveAuthorizedInvokeModelIds` 同时允许 `model:invoke` 与 `dataset:read` 权限的工具提取显式绑定的 `selectLLMModel` 快照授权，使仅声明 `dataset:read` 的检索工具也能为 `queryExtension.modelId` 沿用应用发布者授权，而无需额外申请 `model:invoke`。
-   - `normalizeInvokeToolDatasetInputs` 在调用插件前将 `selectDataset` 字段由 `SelectedDatasetType[]` 归一化为去重 `string[]`。
+   - `prepareSystemToolInvoke` 统一执行工具入参归一化（将 `selectDataset` 字段由 `SelectedDatasetType[]` 归一化为去重 `string[]`）、未填可选字段清理与 `invokeToken` 签发：
+     - 仅在插件声明 `dataset:read` 且存在同团队工作流资源快照时，从工具 `inputSchema` 的 `selectDataset` 字段提取本次运行显式传入的知识库 ID（经 `normalizeEntityId` 规范化，不采信 Schema 静态 `defaultValue`）并与 `resourceMap` 取交集，签入 `authorizedDatasetIds`；
+     - 同时允许 `model:invoke` 与 `dataset:read` 权限的工具提取显式绑定的 `selectLLMModel` 快照授权，使仅声明 `dataset:read` 的检索工具也能为 `queryExtension.modelId` 沿用应用发布者授权，而无需额外申请 `model:invoke`。
 6. **资源提取与 UI 适配**：
    - `jsonSchema2NodeInput` 将 `type: "array", items: { type: "string" }, format: "datasetIds"` 映射为 `FlowNodeInputTypeEnum.selectDataset`（且不可 `agentGenerated`）。
    - `packages/service/core/app/resource/service.ts` 与 `utils.ts` 同步提取与回填 Agent `selectedTools[*].config` 与工作流工具节点中的 `selectDataset` 资源引用。

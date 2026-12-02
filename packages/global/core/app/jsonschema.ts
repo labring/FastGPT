@@ -22,6 +22,7 @@ import z from 'zod';
 import { parseOpenAPISchemaString } from '../../common/string/swagger';
 import { cloneDeep, isEqual } from 'lodash-es';
 import { getToolInputManualRenderType } from './formEdit/utils';
+import { getSelectedInputRenderType } from '../../common/workflow/reference';
 import { PluginTextSchema } from '../plugin/type';
 
 const JsonSchemaNodeInputMetadataKey = 'x-fastgpt-node-input' as const;
@@ -624,8 +625,8 @@ export const jsonSchema2NodeInput = ({
             renderTypeList: [FlowNodeInputTypeEnum.agentGenerated],
             selectedType: FlowNodeInputTypeEnum.agentGenerated
           }),
-      // 模型 ID 强依赖部署实例与团队权限，不透传插件 Schema 静态默认值，必须由用户在配置中显式选择。
-      ...(isModelId
+      // 模型与知识库 ID 强依赖部署实例与团队权限，不透传插件 Schema 静态默认值，必须由用户在配置中显式选择。
+      ...(isModelId || isDatasetIds
         ? {}
         : {
             ...(value.default !== undefined ? { defaultValue: value.default } : {}),
@@ -661,6 +662,29 @@ export const jsonSchema2NodeInput = ({
         jsonSchema?.required?.includes(key)
     };
   });
+};
+
+/** 从系统工具 inputSchema 中提取模型与知识库选择器字段名，作为资源提取与运行时授权收窄的单一事实源。 */
+export const extractSystemToolResourceKeys = (
+  inputSchema: JSONSchemaInputType | undefined
+): { modelKeys: string[]; datasetKeys: string[] } => {
+  if (!inputSchema) return { modelKeys: [], datasetKeys: [] };
+
+  const modelKeys: string[] = [];
+  const datasetKeys: string[] = [];
+  for (const schemaInput of jsonSchema2NodeInput({
+    jsonSchema: inputSchema,
+    schemaType: 'systemTool'
+  })) {
+    const renderType = getSelectedInputRenderType(schemaInput);
+    if (renderType === FlowNodeInputTypeEnum.selectLLMModel) {
+      modelKeys.push(schemaInput.key);
+    } else if (renderType === FlowNodeInputTypeEnum.selectDataset) {
+      datasetKeys.push(schemaInput.key);
+    }
+  }
+
+  return { modelKeys, datasetKeys };
 };
 
 export const jsonSchema2NodeOutput = ({

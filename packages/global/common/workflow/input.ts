@@ -74,6 +74,15 @@ export const normalizeDatasetSelectValue = (value: unknown) => {
   });
 };
 
+const extractDatasetIdFromObject = (item: unknown): string | undefined =>
+  typeof item === 'object' &&
+  item !== null &&
+  !Array.isArray(item) &&
+  'datasetId' in item &&
+  typeof item.datasetId === 'string'
+    ? item.datasetId
+    : undefined;
+
 /**
  * 提取去重后的知识库 ID 字符串列表，兼容 `SelectedDatasetType[]`、`string[]` 及历史单值。
  * 仅供已完成引用解析的运行边界或显式手动配置校验使用；未解析的工作流引用元组请先由调用方跳过。
@@ -83,18 +92,9 @@ export const normalizeDatasetIdList = (value: unknown): string[] => {
   const ids = new Set<string>();
 
   for (const item of items) {
-    if (typeof item === 'string') {
-      const id = item.trim();
-      if (id.length > 0) ids.add(id);
-      continue;
-    }
-    if (item && typeof item === 'object' && 'datasetId' in item) {
-      const rawId = item.datasetId;
-      if (typeof rawId === 'string') {
-        const id = rawId.trim();
-        if (id.length > 0) ids.add(id);
-      }
-    }
+    const rawId = typeof item === 'string' ? item : extractDatasetIdFromObject(item);
+    const id = rawId?.trim();
+    if (id) ids.add(id);
   }
 
   return Array.from(ids);
@@ -105,15 +105,7 @@ export const normalizeDatasetIdList = (value: unknown): string[] => {
  * 保留非对象项与非法项以便下游严格 Schema 校验继续报错。
  */
 export const mapSelectedDatasetsToIds = (items: unknown[]): unknown[] =>
-  items.map((item) =>
-    typeof item === 'object' &&
-    item !== null &&
-    !Array.isArray(item) &&
-    'datasetId' in item &&
-    typeof item.datasetId === 'string'
-      ? item.datasetId
-      : item
-  );
+  items.map((item) => extractDatasetIdFromObject(item) ?? item);
 
 /**
  * 根据节点类型和系统 key 确认凭据容器，迁移与保存共用，禁止仅凭同名业务字段推断。

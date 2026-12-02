@@ -1825,7 +1825,7 @@ describe('nodeInputs2JsonSchema', () => {
     });
   });
 
-  it('should map format: datasetIds array schemas to selectDataset node inputs', () => {
+  it('should map format: datasetIds array schemas to selectDataset node inputs and strip static defaults', () => {
     const inputs = jsonSchema2NodeInput({
       jsonSchema: {
         type: 'object',
@@ -1835,7 +1835,11 @@ describe('nodeInputs2JsonSchema', () => {
             items: { type: 'string' },
             format: 'datasetIds',
             title: 'Knowledge Bases',
-            description: 'Target datasets'
+            description: 'Target datasets',
+            default: ['507f1f77bcf86cd799439011'],
+            'x-fastgpt-node-input': {
+              defaultValue: ['507f1f77bcf86cd799439012']
+            }
           },
           nullableDatasetIds: {
             anyOf: [
@@ -1858,13 +1862,17 @@ describe('nodeInputs2JsonSchema', () => {
       schemaType: 'systemTool'
     });
 
-    expect(inputs.find((item) => item.key === 'datasetIds')).toMatchObject({
+    const datasetIdsInput = inputs.find((item) => item.key === 'datasetIds');
+    expect(datasetIdsInput).toMatchObject({
       key: 'datasetIds',
       valueType: WorkflowIOValueTypeEnum.selectDataset,
       renderTypeList: [FlowNodeInputTypeEnum.selectDataset, FlowNodeInputTypeEnum.reference],
       selectedType: FlowNodeInputTypeEnum.selectDataset,
+      canAgentGenerated: false,
+      defaultToAgentGenerated: false,
       required: true
     });
+    expect(datasetIdsInput?.defaultValue).toBeUndefined();
     expect(inputs.find((item) => item.key === 'nullableDatasetIds')).toMatchObject({
       key: 'nullableDatasetIds',
       valueType: WorkflowIOValueTypeEnum.selectDataset,

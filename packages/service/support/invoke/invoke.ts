@@ -12,12 +12,10 @@ import {
   splitCombineToolId
 } from '@fastgpt/global/core/app/tool/utils';
 import {
-  jsonSchema2NodeInput,
+  extractSystemToolResourceKeys,
   type JSONSchemaInputType
 } from '@fastgpt/global/core/app/jsonschema';
-import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
 import { normalizeDatasetIdList } from '@fastgpt/global/common/workflow/input';
-import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   PluginPermissionEnum,
   type PluginPermissionEnumType
@@ -151,33 +149,6 @@ export const isDebugInvokeToolId = (toolId?: string): boolean => {
   );
 };
 
-type SchemaResourceKeys = {
-  modelKeys: string[];
-  datasetKeys: string[];
-};
-
-const extractSchemaResourceKeys = (
-  inputSchema: JSONSchemaInputType | undefined
-): SchemaResourceKeys => {
-  if (!inputSchema) return { modelKeys: [], datasetKeys: [] };
-
-  const modelKeys: string[] = [];
-  const datasetKeys: string[] = [];
-  for (const schemaInput of jsonSchema2NodeInput({
-    jsonSchema: inputSchema,
-    schemaType: 'systemTool'
-  })) {
-    const renderType = getSelectedInputRenderType(schemaInput);
-    if (renderType === FlowNodeInputTypeEnum.selectLLMModel) {
-      modelKeys.push(schemaInput.key);
-    } else if (renderType === FlowNodeInputTypeEnum.selectDataset) {
-      datasetKeys.push(schemaInput.key);
-    }
-  }
-
-  return { modelKeys, datasetKeys };
-};
-
 const extractExplicitModelIds = (rawValue: unknown): string[] => {
   const rawModelId =
     typeof rawValue === 'string'
@@ -192,11 +163,13 @@ const extractExplicitModelIds = (rawValue: unknown): string[] => {
   return rawModelId ? [normalizeEntityId(rawModelId)] : [];
 };
 
+const extractExplicitDatasetIds = (rawValue: unknown): string[] =>
+  normalizeDatasetIdList(rawValue).map((id) => normalizeEntityId(id));
+
 const resolveAuthorizedInvokeResourceIds = ({
   resourceContext,
   teamId,
   resourceType,
-  normalizeSnapshotId = (id: string) => id,
   schemaKeys,
   toolInput,
   extractInputIds
@@ -207,7 +180,6 @@ const resolveAuthorizedInvokeResourceIds = ({
   };
   teamId: string;
   resourceType: 'model' | 'dataset';
-  normalizeSnapshotId?: (id: string) => string;
   schemaKeys: string[];
   toolInput?: Record<string, unknown>;
   extractInputIds: (rawValue: unknown) => string[];
@@ -219,7 +191,7 @@ const resolveAuthorizedInvokeResourceIds = ({
   const snapshotIds = new Set(
     Array.from(resourceContext.resourceMap.values())
       .filter((item) => item.type === resourceType)
-      .map((item) => normalizeSnapshotId(item.id))
+      .map((item) => normalizeEntityId(item.id.trim()))
   );
   if (snapshotIds.size === 0 || !toolInput || schemaKeys.length === 0) {
     return [];
@@ -242,84 +214,6 @@ const resolveAuthorizedInvokeResourceIds = ({
   return Array.from(authorizedIds);
 };
 
-/**
- * 将工作流发布资源快照中的模型授权收窄到当前工具实际声明并绑定的模型参数：
- * 1. 未声明 `model:invoke` 或 `dataset:read` 权限，或不存在同团队工作流资源快照时，不签发任何发布模型授权；
- * 2. 仅从当前工具 `inputSchema` 中渲染类型为 `selectLLMModel` 的字段提取本次运行显式传入的模型参数；
- * 3. 仅保留命中应用发布快照 `resourceMap` 的模型 ID，防止同一应用内其他节点的模型越权进入当前工具凭证。
- *    未命中的模型由反向调用路由按实际运行成员执行 `use` ACL 校验。
- */
-export const resolveAuthorizedInvokeModelIds = ({
-  permissions,
-  resourceContext,
-  teamId,
-  inputSchema,
-  toolInput
-}: {
-  permissions?: PluginPermissionEnumType[];
-  resourceContext?: {
-    teamId?: string;
-    resourceMap: Map<string, { type: string; id: string }>;
-  };
-  teamId: string;
-  inputSchema?: JSONSchemaInputType;
-  toolInput?: Record<string, unknown>;
-}): string[] => {
-  if (
-    !permissions?.includes(PluginPermissionEnum['model:invoke']) &&
-    !permissions?.includes(PluginPermissionEnum['dataset:read'])
-  ) {
-    return [];
-  }
-
-  return resolveAuthorizedInvokeResourceIds({
-    resourceContext,
-    teamId,
-    resourceType: 'model',
-    normalizeSnapshotId: (id) => normalizeEntityId(id.trim()),
-    schemaKeys: extractSchemaResourceKeys(inputSchema).modelKeys,
-    toolInput,
-    extractInputIds: extractExplicitModelIds
-  });
-};
-
-/**
- * 将工作流发布资源快照中的知识库授权收窄到当前工具实际声明并绑定的知识库参数：
- * 1. 未声明 `dataset:read` 权限，或不存在同团队工作流资源快照时，不签发任何发布知识库授权；
- * 2. 仅从当前工具 `inputSchema` 中渲染类型为 `selectDataset` 的字段提取本次运行显式传入的知识库参数（不采信插件 Schema 静态默认值）；
- * 3. 仅保留命中应用发布快照 `resourceMap`（`type === 'dataset'`）的知识库 ID，防止同一应用内其他节点的知识库越权进入当前工具凭证。
- *    未命中的知识库由反向调用路由按实际运行成员执行读 ACL 校验。
- */
-export const resolveAuthorizedInvokeDatasetIds = ({
-  permissions,
-  resourceContext,
-  teamId,
-  inputSchema,
-  toolInput
-}: {
-  permissions?: PluginPermissionEnumType[];
-  resourceContext?: {
-    teamId?: string;
-    resourceMap: Map<string, { type: string; id: string }>;
-  };
-  teamId: string;
-  inputSchema?: JSONSchemaInputType;
-  toolInput?: Record<string, unknown>;
-}): string[] => {
-  if (!permissions?.includes(PluginPermissionEnum['dataset:read'])) {
-    return [];
-  }
-
-  return resolveAuthorizedInvokeResourceIds({
-    resourceContext,
-    teamId,
-    resourceType: 'dataset',
-    schemaKeys: extractSchemaResourceKeys(inputSchema).datasetKeys,
-    toolInput,
-    extractInputIds: normalizeDatasetIdList
-  });
-};
-
 const normalizeInvokeToolDatasetInputsByKeys = (
   datasetKeys: string[],
   toolInput: Record<string, unknown>
@@ -339,22 +233,6 @@ const normalizeInvokeToolDatasetInputsByKeys = (
 
   return normalized ?? toolInput;
 };
-
-/**
- * 将工具运行入参中声明为 `selectDataset` 的字段归一化为纯 `string[]`，
- * 屏蔽前端选择器存储的 `SelectedDatasetType[]` 展示对象结构，使插件侧始终只处理标准知识库 ID 数组。
- */
-export const normalizeInvokeToolDatasetInputs = ({
-  inputSchema,
-  toolInput
-}: {
-  inputSchema?: JSONSchemaInputType;
-  toolInput: Record<string, unknown>;
-}): Record<string, unknown> =>
-  normalizeInvokeToolDatasetInputsByKeys(
-    extractSchemaResourceKeys(inputSchema).datasetKeys,
-    toolInput
-  );
 
 /**
  * 统一编排系统工具执行的入参归一（`selectDataset` 展示对象投影与未填可选字段清理）
@@ -393,11 +271,11 @@ export const prepareSystemToolInvoke = ({
   pluginInput: Record<string, unknown>;
   invokeToken?: string;
 } => {
-  const { modelKeys, datasetKeys } = extractSchemaResourceKeys(inputSchema);
+  const { modelKeys, datasetKeys } = extractSystemToolResourceKeys(inputSchema);
   const toolInput = normalizeInvokeToolDatasetInputsByKeys(datasetKeys, rawToolInput);
   const pluginInput = stripUnsetOptionalToolInputs({
-    input: toolInput,
-    inputSchema
+    inputSchema,
+    input: toolInput
   });
   const authorizedModelIds =
     permissions?.includes(PluginPermissionEnum['model:invoke']) ||
@@ -406,7 +284,6 @@ export const prepareSystemToolInvoke = ({
           resourceContext,
           teamId,
           resourceType: 'model',
-          normalizeSnapshotId: (id) => normalizeEntityId(id.trim()),
           schemaKeys: modelKeys,
           toolInput,
           extractInputIds: extractExplicitModelIds
@@ -419,7 +296,7 @@ export const prepareSystemToolInvoke = ({
         resourceType: 'dataset',
         schemaKeys: datasetKeys,
         toolInput,
-        extractInputIds: normalizeDatasetIdList
+        extractInputIds: extractExplicitDatasetIds
       })
     : [];
   const invokeToken = appId

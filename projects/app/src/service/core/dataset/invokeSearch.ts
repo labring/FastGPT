@@ -56,7 +56,11 @@ export const createInvokeDatasetSearchRuntime = ({
   datasetRepo?: DatasetSearchRepository;
   datasetCollectionRepo?: DatasetCollectionSearchRepository;
 }): DatasetSearchRuntime => {
-  const authorizedDatasetIdSet = new Set(authorizedDatasetIds);
+  const authorizedDatasetIdSet = new Set(
+    authorizedDatasetIds.map((id) => normalizeEntityId(id.trim()))
+  );
+  const isAuthorizedDataset = (datasetId: string) =>
+    authorizedDatasetIdSet.has(normalizeEntityId(datasetId.trim()));
   const authorizedModelIdSet = new Set(
     authorizedModelIds.map((id) => normalizeEntityId(id.trim()))
   );
@@ -65,7 +69,7 @@ export const createInvokeDatasetSearchRuntime = ({
   return {
     permissions: {
       loadReadableDataset: async ({ actor, datasetId }) => {
-        if (authorizedDatasetIdSet.has(datasetId)) {
+        if (isAuthorizedDataset(datasetId)) {
           const dataset = await datasetRepo.findActiveSearchTargetById({
             datasetId,
             teamId: actor.teamId
@@ -79,8 +83,8 @@ export const createInvokeDatasetSearchRuntime = ({
         return baseRuntime.permissions.loadReadableDataset({ actor, datasetId });
       },
       resolveReadableCollectionIds: async ({ actor, datasetIds }) => {
-        const snapshotIds = datasetIds.filter((id) => authorizedDatasetIdSet.has(id));
-        const uncheckedIds = datasetIds.filter((id) => !authorizedDatasetIdSet.has(id));
+        const snapshotIds = datasetIds.filter((id) => isAuthorizedDataset(id));
+        const uncheckedIds = datasetIds.filter((id) => !isAuthorizedDataset(id));
 
         if (uncheckedIds.length === 0) {
           return undefined;
@@ -108,7 +112,7 @@ export const createInvokeDatasetSearchRuntime = ({
     resolveModels: async ({ actor, datasets, rerank, queryExtension }) => {
       const handle = modelHandle ?? (await getTeamModelHandle({ teamId: actor.teamId }));
       const hasUncheckedDataset = datasets.some(
-        (dataset) => !authorizedDatasetIdSet.has(String(dataset._id))
+        (dataset) => !isAuthorizedDataset(String(dataset._id))
       );
       const isPreAuthorizedExtensionModel = Boolean(
         queryExtension.enabled &&
@@ -134,7 +138,7 @@ export const createInvokeDatasetSearchRuntime = ({
           : undefined;
 
       const embeddings = datasets.map((dataset) => {
-        const isSnapshotDataset = authorizedDatasetIdSet.has(String(dataset._id));
+        const isSnapshotDataset = isAuthorizedDataset(String(dataset._id));
         return handle.getModelData(getDatasetModelReference(dataset, 'embedding'), {
           type: 'embedding',
           ...(isSnapshotDataset ? {} : { authorizedIds })

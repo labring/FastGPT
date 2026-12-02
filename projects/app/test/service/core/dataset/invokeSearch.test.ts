@@ -446,4 +446,38 @@ describe('searchDatasetForInvoke', () => {
     expect(mocks.pushChatItemUsage).not.toHaveBeenCalled();
     expect(mocks.createUsage).not.toHaveBeenCalled();
   });
+
+  it('normalizes uppercase hex dataset IDs when matching snapshot authorization', async () => {
+    const lowerId = '507f1f77bcf86cd799439011';
+    const upperId = lowerId.toUpperCase();
+    const datasetRepo = {
+      findActiveSearchTargetById: vi.fn().mockResolvedValue({
+        _id: upperId,
+        teamId: 'team-1',
+        vectorModel: 'text-embedding-3-small',
+        vectorModelId: 'emb-1'
+      })
+    };
+    const runtime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [lowerId],
+      datasetRepo
+    });
+
+    const loaded = await runtime.permissions.loadReadableDataset({
+      actor: { teamId: 'team-1', tmbId: 'member-1', isRoot: false },
+      datasetId: upperId
+    });
+    expect(loaded._id).toBe(upperId);
+    expect(datasetRepo.findActiveSearchTargetById).toHaveBeenCalledWith({
+      datasetId: upperId,
+      teamId: 'team-1'
+    });
+    expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
+
+    const readableCollections = await runtime.permissions.resolveReadableCollectionIds({
+      actor: { teamId: 'team-1', tmbId: 'member-1', isRoot: false },
+      datasetIds: [upperId]
+    });
+    expect(readableCollections).toBeUndefined();
+  });
 });

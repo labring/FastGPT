@@ -2,7 +2,7 @@ import { assertAppDatasetIndexModelsAvailable } from '@fastgpt/service/core/data
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import {
   extractAppResourcesWithToolModels,
-  extractSelectedToolModelResources,
+  extractSelectedToolResources,
   getAppDraftResourceBaseline,
   inspectAppResourcesWithToolModels,
   prepareAppWorkflowResources,
@@ -762,7 +762,7 @@ describe('prepareAppWorkflowResources', () => {
 
       const modelHandle = (await mocks.getTeamModelHandle()) as ModelHandle;
 
-      const extractedOnlyToolModels = await extractSelectedToolModelResources({
+      const extractedOnlyToolModels = await extractSelectedToolResources({
         nodes: agentNodes as any,
         teamId,
         modelHandle
@@ -1012,7 +1012,7 @@ describe('prepareAppWorkflowResources', () => {
 
       // 2) Publish / debug strict mode (onToolDetailError='throw') rejects so publish keeps the previous valid version.
       await expect(
-        extractSelectedToolModelResources({
+        extractSelectedToolResources({
           nodes: nodesWithUnavailableTools as any,
           teamId,
           onToolDetailError: 'throw'
@@ -1056,7 +1056,7 @@ describe('prepareAppWorkflowResources', () => {
         }
       ];
       await expect(
-        extractSelectedToolModelResources({
+        extractSelectedToolResources({
           nodes: ordinaryToolNodes as any,
           teamId,
           onToolDetailError: 'throw'
@@ -1448,8 +1448,57 @@ describe('prepareAppWorkflowResources', () => {
         }
       });
       expect(addedDraftResources).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+
+      // Uppercase hex dataset IDs still match lowercase baseline while workflow expressions are ignored.
+      const mixedNodes = buildDatasetToolNodes([
+        String(verifiedDataset._id).toUpperCase(),
+        '{{$node.out$}}'
+      ]);
+      const mixedExtraction = await inspectAppResourcesWithToolModels({
+        nodes: mixedNodes as any,
+        teamId,
+        onToolDetailError: 'ignore'
+      });
+      const mixedDraftResources = await resolveAppResourcesByPermission({
+        appId,
+        extracted: mixedExtraction.resources,
+        unresolvedToolCandidates: mixedExtraction.unresolvedToolCandidates,
+        tmbId,
+        teamId,
+        blockOnUnauthorized: false,
+        draftVersion: initialDraftVersion
+      });
+      expect(mixedDraftResources).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
     } finally {
       getSystemToolDetailSpy.mockRestore();
+    }
+
+    // Normal schema-based extraction also filters workflow expressions and normalizes hex case.
+    const schemaDetailSpy = vi
+      .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')
+      .mockResolvedValue({
+        inputSchema: {
+          type: 'object',
+          properties: {
+            datasets: {
+              type: 'array',
+              items: { type: 'string' },
+              format: 'datasetIds'
+            }
+          }
+        }
+      } as any);
+    try {
+      const extracted = await extractSelectedToolResources({
+        nodes: buildDatasetToolNodes([
+          String(verifiedDataset._id).toUpperCase(),
+          '{{$node.out$}}'
+        ]) as any,
+        teamId
+      });
+      expect(extracted).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+    } finally {
+      schemaDetailSpy.mockRestore();
     }
   });
 });
