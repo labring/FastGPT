@@ -1,6 +1,6 @@
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import type { ClientSession } from 'mongoose';
-import { getFileS3Key } from '../../utils';
+import { getFileS3Key, isS3ObjectKey } from '../../utils';
 import { MongoS3TTL } from '../../models/ttl';
 import { S3PublicBucket } from '../../buckets/public';
 import { avatarAllowedExtensions, createUploadConstraints } from '../../utils/uploadConstraints';
@@ -16,13 +16,22 @@ export class SiteAvatarReferenceUnavailableError extends Error {
 /** 站点图片失去引用后的回收宽限期：留出撤销/改回以及旧异步清理完成的时间。 */
 export const SITE_AVATAR_DELETE_DELAY_MS = 24 * 60 * 60 * 1000;
 
-class S3AvatarSource extends S3PublicBucket {
+export class S3AvatarSource extends S3PublicBucket {
   constructor() {
     super();
   }
 
   get prefix(): string {
     return imageBaseUrl;
+  }
+
+  /**
+   * 提取本服务 S3 托管头像的对象 key；内置静态图标、外部 URL 或历史 Mongo 图片返回 null。
+   */
+  extractManagedKey(avatar?: string | null): string | null {
+    if (!avatar || !avatar.startsWith(this.prefix)) return null;
+    const key = avatar.slice(this.prefix.length);
+    return isS3ObjectKey(key, 'avatar') ? key : null;
   }
 
   async createUploadAvatarURL({
@@ -55,7 +64,8 @@ class S3AvatarSource extends S3PublicBucket {
   }
 
   async removeAvatarTTL(avatar: string, session?: ClientSession): Promise<void> {
-    const key = avatar.slice(this.prefix.length);
+    const key = this.extractManagedKey(avatar);
+    if (!key) return;
     await MongoS3TTL.deleteOne({ minioKey: key, bucketName: this.bucketName }, session);
   }
 
@@ -73,7 +83,8 @@ class S3AvatarSource extends S3PublicBucket {
     delayMs?: number;
     session?: ClientSession;
   }): Promise<void> {
-    const key = avatar.slice(this.prefix.length);
+    const key = this.extractManagedKey(avatar);
+    if (!key) return;
     await MongoS3TTL.updateOne(
       { minioKey: key, bucketName: this.bucketName },
       { $max: { expiredTime: new Date(Date.now() + delayMs) } },
@@ -89,8 +100,8 @@ class S3AvatarSource extends S3PublicBucket {
    * 生命周期同步会移除 TTL；保存失败时由 TTL 自动回收。
    */
   async copyForSiteReference({ avatar }: { avatar: string }): Promise<string> {
-    const from = avatar.slice(this.prefix.length);
-    if (!(await this.isObjectExists(from))) {
+    const from = this.extractManagedKey(avatar);
+    if (!from || !(await this.isObjectExists(from))) {
       throw new SiteAvatarReferenceUnavailableError(avatar);
     }
 
@@ -111,7 +122,8 @@ class S3AvatarSource extends S3PublicBucket {
   }
 
   async deleteAvatar(avatar: string, session?: ClientSession): Promise<void> {
-    const key = avatar.slice(this.prefix.length);
+    const key = this.extractManagedKey(avatar);
+    if (!key) return;
     await MongoS3TTL.deleteOne({ minioKey: key, bucketName: this.bucketName }, session);
     await this.removeObject(key);
   }
@@ -147,7 +159,8 @@ class S3AvatarSource extends S3PublicBucket {
     filename: string;
     temporary: boolean;
   }) {
-    const from = key.slice(this.prefix.length);
+    const from = this.extractManagedKey(key);
+    if (!from) return key;
     const to = getFileS3Key.avatar({ teamId, filename }).fileKey;
     await this.copy({ from, to, options: { temporary } });
     return this.prefix.concat(to);

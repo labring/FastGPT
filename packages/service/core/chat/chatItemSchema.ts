@@ -79,6 +79,8 @@ const ChatItemSchema = new Schema({
     type: {
       datasetId: String,
       collectionId: String,
+      feedbackDataId: String,
+      // 历史版本写入的字段名（对应 feedbackDataId），保留 schema path 以兼容存量数据读取。
       dataId: String,
       q: String,
       a: String

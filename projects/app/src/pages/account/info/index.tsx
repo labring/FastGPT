@@ -12,7 +12,6 @@ import {
 } from '@chakra-ui/react';
 import { useForm } from 'react-hook-form';
 import { type UserUpdateParams } from '@/types/user';
-import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import type { UserType } from '@fastgpt/global/support/user/type';
 import dynamic from 'next/dynamic';
@@ -145,7 +144,6 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
   });
   const standardPlan = teamPlanStatus?.standard;
   const { isPc } = useSystem();
-  const { toast } = useToast();
   const canManagePassword = canManagePasswordFromAccountInfo({
     username: userInfo?.username,
     passwordAvailable: userInfo?.passwordAvailable
@@ -186,7 +184,7 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
     }
   }, [onOpenUpdateContact, shouldPromptContact]);
 
-  const onClickSave = useCallback(
+  const { run: onClickSave } = useRequest(
     async (data: UserType) => {
       await updateUserInfo({
         avatar: data.avatar ?? undefined,
@@ -196,12 +194,11 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
         avatar: data.avatar ?? undefined,
         timezone: data.timezone
       });
-      toast({
-        title: t('account_info:update_success_tip'),
-        status: 'success'
-      });
     },
-    [reset, t, toast, updateUserInfo]
+    {
+      successToast: t('account_info:update_success_tip'),
+      errorToast: t('common:update_failed')
+    }
   );
 
   const afterUploadAvatar = useCallback(

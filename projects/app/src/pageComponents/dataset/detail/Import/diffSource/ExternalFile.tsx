@@ -2,7 +2,7 @@ import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import React, { useEffect } from 'react';
 import dynamic from 'next/dynamic';
 import { useTranslation } from 'next-i18next';
-import { useFieldArray, useForm } from 'react-hook-form';
+import { useFieldArray, useForm, useWatch } from 'react-hook-form';
 import { Box, Button, Flex, Table, Thead, Tbody, Tr, Th, Td, Input } from '@chakra-ui/react';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -33,10 +33,36 @@ const ExternalFileCollection = () => {
 
 export default React.memo(ExternalFileCollection);
 
+/**
+ * 从外部文件 URL 提取默认文件名（剥离 query/hash，并容错非法百分号编码）。
+ * 仅当路径末段包含扩展名分隔符 `.` 时返回提取结果，避免把域名或无扩展名路径段误判为文件名。
+ */
+export const extractFilenameFromExternalUrl = (rawUrl: string): string => {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+
+  const pathname = (() => {
+    try {
+      return new URL(trimmed).pathname;
+    } catch {
+      return trimmed.split(/[?#]/)[0] || '';
+    }
+  })();
+
+  const lastSegment = pathname.split('/').pop() || '';
+  if (!lastSegment || !lastSegment.includes('.')) return '';
+
+  try {
+    return decodeURIComponent(lastSegment);
+  } catch {
+    return lastSegment;
+  }
+};
+
 const CustomLinkInput = () => {
   const { t } = useTranslation();
   const { goToNext, sources, setSources } = useContextSelector(DatasetImportContext, (v) => v);
-  const { register, reset, handleSubmit, control } = useForm<{
+  const { register, reset, handleSubmit, control, getValues, setValue } = useForm<{
     list: {
       sourceName: string;
       externalFileUrl: string;
@@ -57,9 +83,12 @@ const CustomLinkInput = () => {
   const {
     fields: list,
     append,
-    remove,
-    update
+    remove
   } = useFieldArray({
+    control,
+    name: 'list'
+  });
+  const watchedList = useWatch({
     control,
     name: 'list'
   });
@@ -96,14 +125,17 @@ const CustomLinkInput = () => {
                     {...register(`list.${index}.externalFileUrl`, {
                       required: index !== list.length - 1,
                       onBlur(e) {
-                        const val = (e.target.value || '') as string;
-                        if (val.includes('.') && !list[index]?.sourceName) {
-                          const sourceName = val.split('/').pop() || '';
-                          update(index, {
-                            ...list[index],
-                            externalFileUrl: val,
-                            sourceName: decodeURIComponent(sourceName)
-                          });
+                        const val = ((e.target.value || '') as string).trim();
+                        // 读取实时表单值，避免非受控输入未刷新 useFieldArray 快照时覆盖手填文件名，
+                        // 并通过 setValue 精准更新单字段，避免整行 update 清空同行的 externalFileId。
+                        const currentSourceName = getValues(`list.${index}.sourceName`) || '';
+                        if (val && !currentSourceName.trim()) {
+                          const extractedName = extractFilenameFromExternalUrl(val);
+                          if (extractedName) {
+                            setValue(`list.${index}.sourceName`, extractedName, {
+                              shouldDirty: true
+                            });
+                          }
                         }
                         if (val && index === list.length - 1) {
                           append({
@@ -151,19 +183,22 @@ const CustomLinkInput = () => {
           {t('common:add_new')}
         </Button>
         <Button
-          isDisabled={list.filter((item) => !!item.externalFileUrl).length === 0}
+          isDisabled={!watchedList?.some((item) => !!item?.externalFileUrl?.trim())}
           onClick={handleSubmit((data) => {
             setSources(
               data.list
-                .filter((item) => !!item.externalFileUrl)
-                .map((item) => ({
-                  id: getNanoid(32),
-                  createStatus: 'waiting',
-                  sourceName: item.sourceName || item.externalFileUrl,
-                  icon: getFileIcon(item.externalFileUrl),
-                  externalFileId: item.externalFileId,
-                  externalFileUrl: item.externalFileUrl
-                }))
+                .filter((item) => !!item.externalFileUrl?.trim())
+                .map((item) => {
+                  const externalFileUrl = item.externalFileUrl.trim();
+                  return {
+                    id: getNanoid(32),
+                    createStatus: 'waiting',
+                    sourceName: item.sourceName?.trim() || externalFileUrl,
+                    icon: getFileIcon(externalFileUrl),
+                    externalFileId: item.externalFileId,
+                    externalFileUrl
+                  };
+                })
             );
 
             goToNext();

@@ -119,7 +119,7 @@ const CreateAppsPage = () => {
       }
     });
 
-  const { runAsync: runGetMCPTools, loading: isGettingMCPTools } = useRequest(
+  const { run: runGetMCPTools, loading: isGettingMCPTools } = useRequest(
     (data: { url: string; headerSecret: StoreSecretValueType }) => getMCPTools(data),
     {
       onSuccess: (res: McpToolConfigType[]) => {
@@ -150,7 +150,7 @@ const CreateAppsPage = () => {
           const headerSecret = headerValue2StoreHeader(mcpHeaderSecret || {});
           return postCreateMCPTools({
             ...baseParams,
-            url: mcpUrl || '',
+            url: (mcpUrl || '').trim(),
             headerSecret,
             toolList: mcpToolList || []
           });
@@ -516,11 +516,14 @@ const CreateAppsPage = () => {
                     size={'sm'}
                     variant={'whitePrimary'}
                     h={8}
+                    isDisabled={!mcpUrl?.trim()}
                     isLoading={isGettingMCPTools}
                     onClick={() => {
+                      const trimmedUrl = mcpUrl?.trim();
+                      if (!trimmedUrl) return;
                       const headerSecret = headerValue2StoreHeader(mcpHeaderSecret || {});
                       runGetMCPTools({
-                        url: mcpUrl || '',
+                        url: trimmedUrl,
                         headerSecret
                       });
                     }}
@@ -603,7 +606,7 @@ const CreateAppsPage = () => {
               <Flex justifyContent={'end'}>
                 <Button
                   isLoading={isCreating}
-                  isDisabled={!mcpToolList || mcpToolList.length === 0}
+                  isDisabled={!mcpUrl?.trim() || !mcpToolList || mcpToolList.length === 0}
                   onClick={handleSubmit((data) => onClickCreate(data))}
                   w={20}
                 >

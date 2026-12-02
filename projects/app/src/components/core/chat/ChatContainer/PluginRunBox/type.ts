@@ -14,6 +14,7 @@ export type PluginRunBoxProps = {
   appId: string;
   chatId: string;
   outLinkAuthData?: OutLinkChatAuthProps;
+  initialVariables?: Record<string, any>;
   fileUploadMode?: 'runtime' | 'draft';
 
   onStartChat?: onStartChatType;

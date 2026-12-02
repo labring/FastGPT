@@ -40,7 +40,7 @@ const EditForm = ({
 
   const [toolDetail, setToolDetail] = useState<McpToolConfigType | null>(null);
 
-  const { runAsync: runGetMCPTools, loading: isGettingTools } = useRequest(
+  const { run: runGetMCPTools, loading: isGettingTools } = useRequest(
     async (data: GetMcpToolsBodyType) => await getMCPTools(data),
     {
       onSuccess: (res) => {
@@ -79,9 +79,12 @@ const EditForm = ({
             size={'sm'}
             variant={'whitePrimary'}
             h={8}
+            isDisabled={!url.trim()}
             isLoading={isGettingTools}
             onClick={() => {
-              runGetMCPTools({ url, headerSecret });
+              const trimmedUrl = url.trim();
+              if (!trimmedUrl) return;
+              runGetMCPTools({ url: trimmedUrl, headerSecret });
             }}
           >
             {t('common:Parse')}
