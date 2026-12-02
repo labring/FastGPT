@@ -888,6 +888,8 @@
   "error.verify_code_too_frequently": "작업이 너무 많습니다. 잠시 후 다시 시도하세요.",
   "error.too_many_request": "요청이 너무 많습니다",
   "error.tool_not_exist": "제거됨",
+  "error.link_invalid_or_expired_desc": "현재 접근 링크가 유효하지 않거나 만료되었습니다. 새로운 접근 주소를 다시 요청해 주세요.",
+  "error.link_invalid_or_expired_title": "링크가 잘못되었거나 만료되었습니다",
   "error.unAuthFile": "이 파일을 읽을 권한이 없습니다",
   "error.unAuthFileKey": "해당 파일 키에 대한 권한이 없습니다",
   "error.unKnow": "예상치 못한 오류가 발생했습니다",

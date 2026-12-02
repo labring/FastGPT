@@ -44,7 +44,7 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
       ...(isShortRedirect ? { cacheControl: 'no-store' } : {})
     });
   } catch (error) {
-    return handleS3ProxyRouteError({ res, error });
+    return handleS3ProxyRouteError({ req, res, error });
   }
 }
 

@@ -216,14 +216,28 @@ async fn preview_handler(
     Path(params): Path<PreviewPath>,
     method: Method,
     headers: HeaderMap,
+) -> Response<Body> {
+    match handle_preview_request(params, &method, &headers).await {
+        Ok(response) => response,
+        Err(error) => error.into_preview_response(&method, &headers),
+    }
+}
+
+async fn handle_preview_request(
+    params: PreviewPath,
+    method: &Method,
+    headers: &HeaderMap,
 ) -> Result<Response<Body>, PreviewError> {
     let (credential, path) = resolve_preview_request(&params.session_id, &params.path)?;
 
     let resolved = resolve_cached_preview_sandbox_address(&credential)
         .await
-        .map_err(PreviewError::ResolutionFailed)?;
+        .map_err(|err| PreviewError::ResolutionFailed {
+            detail: err.detail,
+            redirect_url: err.redirect_url,
+        })?;
 
-    match proxy_preview_file(&resolved.address, path, &method, &headers).await {
+    match proxy_preview_file(&resolved.address, path, method, headers).await {
         Ok(response) => Ok(response),
         Err(first_error) => {
             let is_unauthorized = matches!(
@@ -251,9 +265,12 @@ async fn preview_handler(
             let fresh_address =
                 refresh_preview_sandbox_address(&credential, resolved.generation, is_unauthorized)
                     .await
-                    .map_err(PreviewError::ResolutionFailed)?;
+                    .map_err(|err| PreviewError::ResolutionFailed {
+                        detail: err.detail,
+                        redirect_url: err.redirect_url,
+                    })?;
 
-            proxy_preview_file(&fresh_address, path, &method, &headers).await
+            proxy_preview_file(&fresh_address, path, method, headers).await
         }
     }
 }

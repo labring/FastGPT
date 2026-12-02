@@ -897,6 +897,8 @@
   "error.verification_channel_unavailable": "Bu kimlik doğrulama yöntemi şu an kullanılamıyor",
   "error.too_many_request": "İstekler çok sık, lütfen daha sonra tekrar dene",
   "error.tool_not_exist": "Kaldırıldı",
+  "error.link_invalid_or_expired_desc": "Bu erişim bağlantısı geçersiz veya süresi dolmuş. Lütfen yeni bir erişim adresi talep edin.",
+  "error.link_invalid_or_expired_title": "Bağlantı Geçersiz veya Süresi Dolmuş",
   "error.unAuthFile": "Bu dosyayı okuma iznin yok",
   "error.unAuthFileKey": "Bu dosya anahtarına erişim iznin yok",
   "error.unKnow": "Beklenmedik bir sorun oluştu",

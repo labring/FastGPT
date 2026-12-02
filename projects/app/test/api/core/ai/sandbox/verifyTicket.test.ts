@@ -1,3 +1,4 @@
+import { validateHeaderValue } from 'node:http';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import jwt from 'jsonwebtoken';
@@ -28,16 +29,22 @@ vi.mock('@fastgpt/service/core/ai/sandbox/application/runtime/client', () => ({
   getSandboxClient: mocks.getSandboxClient
 }));
 
-vi.mock('@fastgpt/service/core/ai/sandbox/application/preview', () => ({
+vi.mock('@fastgpt/service/core/ai/sandbox/application/preview', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@fastgpt/service/core/ai/sandbox/application/preview')
+  >()),
   resolveSandboxPreviewSession: mocks.resolveSandboxPreviewSession
 }));
 
 import { invalidateIdeAgentPasswordCache } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
+import { SandboxPreviewSessionInvalidError } from '@fastgpt/service/core/ai/sandbox/application/preview';
+import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import apiHandler from '@/pages/api/core/ai/sandbox/verifyTicket';
 
 // NextAPI 在本文件中返回原始业务 handler，调用时无需 HTTP response 参数。
 const handler = apiHandler as (
-  req: Parameters<typeof apiHandler>[0]
+  req: Parameters<typeof apiHandler>[0],
+  res?: { setHeader: (name: string, value: string) => void }
 ) => ReturnType<typeof apiHandler>;
 
 const secret = 'preview-secret-1234567890-1234567890';
@@ -152,15 +159,41 @@ describe('sandbox verifyTicket API', () => {
     expect(mocks.getEndpoint).toHaveBeenCalledWith(1319);
   });
 
-  it('rejects expired preview sessions', async () => {
-    mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(
-      new Error('Invalid or expired sandbox preview session')
-    );
+  it('attaches ASCII-serialized x-preview-error-url only when preview session is invalid/expired, not on backend failures', async () => {
+    const prevPublicUrl = getTestInstanceConfig().site.publicUrl;
+    getTestInstanceConfig().site.publicUrl = 'https://示例.test/站点/';
+    const setHeader = vi.fn();
 
-    await expect(handler(createPreviewReq())).rejects.toThrow(
-      'Invalid or expired sandbox preview session'
-    );
-    expect(mocks.getSandboxClient).not.toHaveBeenCalled();
+    try {
+      mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(
+        new SandboxPreviewSessionInvalidError('Invalid or expired sandbox preview session')
+      );
+      await expect(handler(createPreviewReq(), { setHeader })).rejects.toThrow(
+        'Invalid or expired sandbox preview session'
+      );
+      const expectedUrl = 'https://xn--fsq092h.test/%E7%AB%99%E7%82%B9/error/link';
+      expect(() => validateHeaderValue('x-preview-error-url', expectedUrl)).not.toThrow();
+      expect(setHeader).toHaveBeenCalledWith('x-preview-error-url', expectedUrl);
+      expect(mocks.getSandboxClient).not.toHaveBeenCalled();
+
+      // Redis/会话读取基础设施故障：不附加过期跳转头
+      setHeader.mockClear();
+      mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(new Error('Redis connection lost'));
+      await expect(handler(createPreviewReq(), { setHeader })).rejects.toThrow(
+        'Redis connection lost'
+      );
+      expect(setHeader).not.toHaveBeenCalled();
+
+      // 有效会话遇到沙盒客户端或端点恢复故障：不附加过期跳转头
+      setHeader.mockClear();
+      mocks.getEndpoint.mockRejectedValueOnce(new Error('IDE Agent endpoint unavailable'));
+      await expect(handler(createPreviewReq(), { setHeader })).rejects.toThrow(
+        'IDE Agent endpoint unavailable'
+      );
+      expect(setHeader).not.toHaveBeenCalled();
+    } finally {
+      getTestInstanceConfig().site.publicUrl = prevPublicUrl;
+    }
   });
 
   it.each(['', '   '])(

@@ -39,6 +39,7 @@ import {
   encodeS3Filename,
   getS3UploadContentDisposition
 } from '@fastgpt/service/common/s3/filename';
+import { getLinkErrorPageUrl, isBrowserDocumentNavigation } from '@/service/common/linkError';
 
 const logger = getLogger(LogCategories.INFRA.FILE);
 const MULTIPART_UPLOAD_REQUEST_ABORTED = 'Multipart upload request aborted';
@@ -820,9 +821,18 @@ export function resolveS3ProxyErrorResponse(error: unknown): {
 /**
  * 文件代理 API 的统一错误出口。
  *
- * 对已经开始流式输出的响应，只结束连接；否则交给 `jsonRes` 保持统一响应结构。
+ * 对已经开始流式输出的响应，只结束连接；浏览器直接打开过期/失效文件链接时 302 跳转至
+ * 统一错误页，其余 API/子资源请求交给 `jsonRes` 保持既有 JSON 响应结构。
  */
-export function handleS3ProxyRouteError({ res, error }: { res: NextApiResponse; error: unknown }) {
+export function handleS3ProxyRouteError({
+  req,
+  res,
+  error
+}: {
+  req?: NextApiRequest;
+  res: NextApiResponse;
+  error: unknown;
+}) {
   // 客户端主动取消后连接已经断开，不应再写响应，更不能把预期取消记成服务端异常。
   const errorKey = getProxyErrorKey(error);
   if (errorKey === MULTIPART_UPLOAD_REQUEST_ABORTED || errorKey === UPLOAD_REQUEST_ABORTED) {
@@ -843,6 +853,17 @@ export function handleS3ProxyRouteError({ res, error }: { res: NextApiResponse; 
   }
 
   const { httpStatus, publicError } = resolveS3ProxyErrorResponse(error);
+
+  if (req && (httpStatus === 403 || httpStatus === 404) && isBrowserDocumentNavigation(req)) {
+    const redirectUrl = getLinkErrorPageUrl();
+    if (redirectUrl) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('Location', redirectUrl);
+      res.status(302).end();
+      return;
+    }
+  }
 
   return jsonRes(res, {
     code: httpStatus,
