@@ -9,7 +9,7 @@ import { resolveApiKeyScope } from './utils';
 import { MongoApp } from '../../core/app/schema';
 import { MongoTeam } from '../user/team/teamSchema';
 import { MongoTeamMember } from '../user/team/teamMemberSchema';
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { buildActiveOrPendingLeaveMemberFilter } from '../user/team/controller';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { AppTypeList } from '@fastgpt/global/core/app/constants';
 
@@ -77,14 +77,14 @@ export async function authOpenApiKey({
       throw ERROR_ENUM.unAuthApiKey;
     }
     // 应用凭证独立于成员 ACL/活跃状态，仅校验同团队归属记录存在；
-    // 个人凭证必须归属同团队的活跃成员，待确认离开/停用/离开期间统一拒绝（避免 authProxy 等入口放行），
-    // 上游同步恢复为 active 后同一凭证自动重新可用。
+    // 个人凭证在 active 与非停用转入的 pendingLeave 暂存期间保持可用（直至确认离职置 disabled: true / status: leave），
+    // 手动停用（含停用后转入 pendingLeave）与正式离开（leave）均拒绝。
     const [team, member] = await Promise.all([
       MongoTeam.exists({ _id: openApi.teamId, deleteTime: null }),
       MongoTeamMember.exists({
         _id: openApi.tmbId,
         teamId: openApi.teamId,
-        ...(scope.type === ApiKeyTypeEnum.personal ? { status: TeamMemberStatusEnum.active } : {})
+        ...(scope.type === ApiKeyTypeEnum.personal ? buildActiveOrPendingLeaveMemberFilter() : {})
       })
     ]);
     if (!team || !member) throw ERROR_ENUM.unAuthApiKey;

@@ -222,6 +222,16 @@ export const auditLogMap = {
     typeLabel: i18nT('account_team:recover_team_member'),
     params: {} as AuditEventParamsType[AuditEventEnum.RECOVER_TEAM_MEMBER]
   },
+  [AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER]: {
+    content: i18nT('account_team:log_sync_pending_leave_team_member'),
+    typeLabel: i18nT('account_team:sync_pending_leave_team_member'),
+    params: {} as AuditEventParamsType[AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER]
+  },
+  [AuditEventEnum.SYNC_RECOVER_TEAM_MEMBER]: {
+    content: i18nT('account_team:log_sync_recover_team_member'),
+    typeLabel: i18nT('account_team:sync_recover_team_member'),
+    params: {} as AuditEventParamsType[AuditEventEnum.SYNC_RECOVER_TEAM_MEMBER]
+  },
   [AuditEventEnum.CREATE_DEPARTMENT]: {
     content: i18nT('account_team:log_create_department'),
     typeLabel: i18nT('account_team:create_department'),

@@ -11,6 +11,7 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
+import { useOverflowCount } from '@fastgpt/web/hooks/useOverflowCount';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useToast } from '@fastgpt/web/hooks/useToast';
@@ -44,6 +45,114 @@ export const parseOrgDisplay = (orgs?: string[]): { leafNames: string[]; fullPat
     leafNames: segmentsList.map((segments) => segments[segments.length - 1]),
     fullPaths: segmentsList.map((segments) => segments.join(' / '))
   };
+};
+
+const HANDOVER_ORG_MAX_WIDTH = 240;
+
+const OrgOverflowBadge = ({ count, isMeasure = false }: { count: number; isMeasure?: boolean }) => (
+  <Box
+    as="span"
+    flexShrink={0}
+    px={1.5}
+    py={0.5}
+    fontSize="12px"
+    lineHeight="16px"
+    fontWeight="500"
+    color="myGray.600"
+    bg="myGray.100"
+    borderRadius="xs"
+    {...(isMeasure
+      ? { 'data-overflow-badge': 'true' }
+      : { 'data-testid': 'handover-member-orgs-overflow' })}
+  >
+    +{count}
+  </Box>
+);
+
+/** 离职交接卡片部门行：复用通用溢出测量 Hook，多部门超宽时折叠为 `+N`，悬停/聚焦展示完整部门路径。 */
+const HandoverOrgSummary = ({
+  leafNames,
+  fullPaths
+}: {
+  leafNames: string[];
+  fullPaths: string[];
+}) => {
+  const leafKey = leafNames.join('\0');
+  const { measureRef, visibleCount } = useOverflowCount({
+    itemKey: leafKey,
+    itemCount: leafNames.length,
+    gapPx: 0,
+    overflowGapPx: 4,
+    minVisible: 1,
+    maxWidth: HANDOVER_ORG_MAX_WIDTH
+  });
+
+  const hiddenCount = Math.max(0, leafNames.length - visibleCount);
+  const displayedText = leafNames.slice(0, visibleCount).join(', ');
+  // 仅单一顶级部门且无折叠、行内文案与完整路径完全相同时，才按溢出控制提示；否则悬停/聚焦始终展示完整路径。
+  const showTooltipOnlyWhenOverflow =
+    hiddenCount === 0 && fullPaths.length === 1 && fullPaths[0] === leafNames[0];
+
+  const triggerProps = {
+    tabIndex: 0,
+    maxW: `${HANDOVER_ORG_MAX_WIDTH}px`,
+    minW: 0,
+    _focusVisible: {
+      outline: '2px solid',
+      outlineColor: 'primary.500',
+      borderRadius: 'xs'
+    },
+    'data-testid': 'handover-member-orgs'
+  } as const;
+
+  return (
+    <Box position="relative" maxW={`${HANDOVER_ORG_MAX_WIDTH}px`} minW={0}>
+      <MyTooltip
+        shouldWrapChildren={false}
+        showOnlyWhenOverflow={showTooltipOnlyWhenOverflow}
+        label={
+          <VStack gap={1} alignItems="start">
+            {fullPaths.map((path, index) => (
+              <Box key={`${path}-${index}`} fontSize="sm" color="myGray.500" maxW="300px">
+                {path}
+              </Box>
+            ))}
+          </VStack>
+        }
+      >
+        {hiddenCount > 0 ? (
+          <Flex {...triggerProps} alignItems="center" gap={1}>
+            <Box minW={0} overflow="hidden" textOverflow="ellipsis" whiteSpace="nowrap">
+              {displayedText}
+            </Box>
+            <OrgOverflowBadge count={hiddenCount} />
+          </Flex>
+        ) : (
+          <Box {...triggerProps} overflow="hidden" textOverflow="ellipsis" whiteSpace="nowrap">
+            {displayedText}
+          </Box>
+        )}
+      </MyTooltip>
+
+      {leafNames.length > 1 && (
+        <Flex
+          ref={measureRef}
+          aria-hidden="true"
+          position="fixed"
+          visibility="hidden"
+          pointerEvents="none"
+          whiteSpace="pre"
+        >
+          {leafNames.map((name, index) => (
+            <Box as="span" key={`${name}-${index}`} data-overflow-item="true">
+              {index > 0 ? `, ${name}` : name}
+            </Box>
+          ))}
+          <OrgOverflowBadge count={leafNames.length} isMeasure />
+        </Flex>
+      )}
+    </Box>
+  );
 };
 
 const formatLeaveDate = (updateTime?: Date | string): string => {
@@ -215,8 +324,6 @@ export function PendingLeaveHandoverModal({
   }) => {
     const { leafNames, fullPaths } = parseOrgDisplay(member.orgs);
     const leaveDate = formatLeaveDate(member.updateTime);
-    // 仅单一顶级部门且行内文案与完整路径完全相同时，才按溢出控制提示；含层级或多部门时悬停/聚焦始终展示完整路径。
-    const showTooltipOnlyWhenOverflow = fullPaths.length === 1 && fullPaths[0] === leafNames[0];
 
     return (
       <Box
@@ -241,36 +348,7 @@ export function PendingLeaveHandoverModal({
               minW={0}
             >
               {fullPaths.length > 0 && (
-                <MyTooltip
-                  shouldWrapChildren={false}
-                  showOnlyWhenOverflow={showTooltipOnlyWhenOverflow}
-                  label={
-                    <VStack gap={1} alignItems="start">
-                      {fullPaths.map((path, index) => (
-                        <Box key={`${path}-${index}`} fontSize="sm" color="myGray.500" maxW="300px">
-                          {path}
-                        </Box>
-                      ))}
-                    </VStack>
-                  }
-                >
-                  <Box
-                    tabIndex={0}
-                    maxW="240px"
-                    minW={0}
-                    overflow="hidden"
-                    textOverflow="ellipsis"
-                    whiteSpace="nowrap"
-                    _focusVisible={{
-                      outline: '2px solid',
-                      outlineColor: 'primary.500',
-                      borderRadius: 'xs'
-                    }}
-                    data-testid="handover-member-orgs"
-                  >
-                    {leafNames.join(', ')}
-                  </Box>
-                </MyTooltip>
+                <HandoverOrgSummary leafNames={leafNames} fullPaths={fullPaths} />
               )}
               {leaveDate && (
                 <Box flexShrink={0} data-testid="handover-member-leave-time">

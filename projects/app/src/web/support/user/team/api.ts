@@ -80,21 +80,23 @@ export const delRemoveMember = ({ tmbId, transferTmbId, action }: DeleteTeamMemb
     url: `/proApi/support/user/team/member/delete`,
     data: {
       tmbId,
-      ...(transferTmbId ? { transferTmbId } : {}),
+      transferTmbId,
       ...(action ? { action } : {})
     },
     config: {
       timeout: TEAM_MEMBER_TRANSFER_REQUEST_TIMEOUT_MS
     }
   });
+export const postForbidMember = (tmbId: string) =>
+  POST({ url: '/proApi/support/user/team/member/forbid', data: { tmbId } });
 export const updateInviteResult = (data: UpdateInviteProps) =>
   PUT({ url: '/proApi/support/user/team/member/updateInvite', data });
 export const postRestoreMember = (tmbId: string) =>
   POST({ url: '/proApi/support/user/team/member/restore', data: { tmbId } });
-export const delLeaveTeam = (transferTmbId?: string) =>
+export const delLeaveTeam = (transferTmbId: string) =>
   DELETE({
     url: '/proApi/support/user/team/member/leave',
-    data: transferTmbId ? { transferTmbId } : {},
+    data: { transferTmbId },
     config: {
       timeout: TEAM_MEMBER_TRANSFER_REQUEST_TIMEOUT_MS
     }

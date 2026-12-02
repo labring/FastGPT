@@ -363,76 +363,57 @@ describe('openapi auth', () => {
     expect(updateApiKeyUsedTimeSpy).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    TeamMemberStatusEnum.pendingLeave,
-    TeamMemberStatusEnum.forbidden,
-    TeamMemberStatusEnum.leave
-  ])(
-    '归属成员处于 %s 时统一拒绝个人 Key（含 authProxy），同步恢复 active 后同一凭证重新可用',
-    async (inactiveStatus) => {
-      const user = await MongoUser.create({
-        username: `inactive-api-key-user-${inactiveStatus}-${new Types.ObjectId()}`,
-        password: 'password'
-      });
-      const team = await MongoTeam.create({
-        name: `Inactive API Key team ${inactiveStatus}`,
-        ownerId: user._id
-      });
-      const member = await MongoTeamMember.create({
-        teamId: team._id,
-        userId: user._id,
-        status: inactiveStatus
-      });
-      const personalKey = `fastgpt-inactive-member-${inactiveStatus}`;
-      const appKey = `fastgpt-inactive-app-${inactiveStatus}`;
-      await MongoOpenApi.create([
-        {
-          ...teamApiKey,
-          apiKey: personalKey,
-          teamId: String(team._id),
-          tmbId: String(member._id),
-          authProxy: true
-        },
-        {
-          type: ApiKeyTypeEnum.app,
-          appId,
-          apiKey: appKey,
-          name: 'app key independent of member status',
-          teamId: String(team._id),
-          tmbId: String(member._id)
-        }
-      ]);
-
-      await expect(authOpenApiKey({ apikey: personalKey })).rejects.toBe(ERROR_ENUM.unAuthApiKey);
-      await expect(
-        parseHeaderCert({
-          req: { headers: { authorization: `Bearer ${personalKey}` } } as any,
-          authApiKey: true
-        })
-      ).rejects.toBe(ERROR_ENUM.unAuthApiKey);
-      expect(updateApiKeyUsedTimeSpy).not.toHaveBeenCalled();
-
-      // 应用 Key 保持独立语义，不受归属成员非活跃状态影响。
-      await expect(
-        authOpenApiKey({ apikey: appKey, authApiKey: false, authAppApiKey: true })
-      ).resolves.toMatchObject({
-        apiKeyType: ApiKeyTypeEnum.app,
-        boundAppId: appId,
+  const createMemberWithKeys = async (status: TeamMemberStatusEnum) => {
+    const suffix = `${status}-${new Types.ObjectId()}`;
+    const user = await MongoUser.create({ username: `api-key-${suffix}`, password: 'password' });
+    const team = await MongoTeam.create({ name: `Team ${suffix}`, ownerId: user._id });
+    const member = await MongoTeamMember.create({ teamId: team._id, userId: user._id, status });
+    const personalKey = `fastgpt-personal-${status}`;
+    const appKey = `fastgpt-app-${status}`;
+    await MongoOpenApi.create([
+      {
+        ...teamApiKey,
+        apiKey: personalKey,
+        teamId: String(team._id),
+        tmbId: String(member._id),
+        authProxy: true
+      },
+      {
+        type: ApiKeyTypeEnum.app,
+        appId,
+        apiKey: appKey,
+        name: 'app key',
         teamId: String(team._id),
         tmbId: String(member._id)
-      });
+      }
+    ]);
+    return { team, member, personalKey, appKey };
+  };
 
-      // 模拟上游同步恢复活跃后，未修改的同一份个人凭证立即可再次通过鉴权。
+  const authBearer = (key: string) =>
+    parseHeaderCert({
+      req: { headers: { authorization: `Bearer ${key}` } } as any,
+      authApiKey: true
+    });
+
+  it.each([TeamMemberStatusEnum.forbidden, TeamMemberStatusEnum.leave])(
+    '归属成员处于 %s 时统一拒绝个人 Key（含 authProxy），应用 Key 独立可用，恢复 active 后个人 Key 重新可用',
+    async (inactiveStatus) => {
+      const { team, member, personalKey, appKey } = await createMemberWithKeys(inactiveStatus);
+
+      await expect(authOpenApiKey({ apikey: personalKey })).rejects.toBe(ERROR_ENUM.unAuthApiKey);
+      await expect(authBearer(personalKey)).rejects.toBe(ERROR_ENUM.unAuthApiKey);
+      expect(updateApiKeyUsedTimeSpy).not.toHaveBeenCalled();
+
+      await expect(
+        authOpenApiKey({ apikey: appKey, authApiKey: false, authAppApiKey: true })
+      ).resolves.toMatchObject({ apiKeyType: ApiKeyTypeEnum.app, boundAppId: appId });
+
       await MongoTeamMember.updateOne(
         { _id: member._id },
         { $set: { status: TeamMemberStatusEnum.active } }
       );
-      await expect(
-        parseHeaderCert({
-          req: { headers: { authorization: `Bearer ${personalKey}` } } as any,
-          authApiKey: true
-        })
-      ).resolves.toMatchObject({
+      await expect(authBearer(personalKey)).resolves.toMatchObject({
         teamId: String(team._id),
         tmbId: String(member._id),
         apiKeyAuthProxy: true,
@@ -447,38 +428,52 @@ describe('openapi auth', () => {
       apiKey: 'fastgpt-team-auth-proxy',
       authProxy: true
     });
-
-    const result = await authOpenApiKey({
-      apikey: 'fastgpt-team-auth-proxy'
-    });
-
-    expect(result.authProxy).toBe(true);
+    expect((await authOpenApiKey({ apikey: 'fastgpt-team-auth-proxy' })).authProxy).toBe(true);
   });
 
   it.each([true, false])(
     '已停用的 API Key 在商业版/社区版（isPlus=%s）均被拒绝且不更新最后使用时间',
     async (isPlus) => {
       setTestProLicense(isPlus);
-      await MongoOpenApi.create({
-        ...teamApiKey,
-        apiKey: `fastgpt-disabled-${isPlus}`,
-        disabled: true
-      });
+      const apikey = `fastgpt-disabled-${isPlus}`;
+      await MongoOpenApi.create({ ...teamApiKey, apiKey: apikey, disabled: true });
 
-      await expect(authOpenApiKey({ apikey: `fastgpt-disabled-${isPlus}` })).rejects.toBe(
-        ERROR_ENUM.unAuthApiKey
-      );
-      await expect(
-        parseHeaderCert({
-          req: {
-            headers: {
-              authorization: `Bearer fastgpt-disabled-${isPlus}`
-            }
-          } as any,
-          authApiKey: true
-        })
-      ).rejects.toBe(ERROR_ENUM.unAuthApiKey);
+      await expect(authOpenApiKey({ apikey })).rejects.toBe(ERROR_ENUM.unAuthApiKey);
+      await expect(authBearer(apikey)).rejects.toBe(ERROR_ENUM.unAuthApiKey);
       expect(updateApiKeyUsedTimeSpy).not.toHaveBeenCalled();
     }
   );
+
+  it('pendingLeave 暂存态放行个人 Key 而拦截默认 Web 查询；禁前已停用时全链路拒绝', async () => {
+    const { getTmbInfoByTmbId } = await import('@fastgpt/service/support/user/team/controller');
+    const { team, member, personalKey } = await createMemberWithKeys(
+      TeamMemberStatusEnum.pendingLeave
+    );
+
+    await expect(authOpenApiKey({ apikey: personalKey })).resolves.toMatchObject({
+      teamId: String(team._id),
+      tmbId: String(member._id),
+      apiKeyType: ApiKeyTypeEnum.personal,
+      authProxy: true
+    });
+    await expect(authBearer(personalKey)).resolves.toMatchObject({
+      tmbId: String(member._id),
+      authType: AuthUserTypeEnum.apikey
+    });
+    await expect(getTmbInfoByTmbId({ tmbId: String(member._id) })).rejects.toBe('member not exist');
+    await expect(
+      getTmbInfoByTmbId({ tmbId: String(member._id), allowPendingLeave: true })
+    ).resolves.toMatchObject({ status: TeamMemberStatusEnum.pendingLeave });
+
+    // 进入 pendingLeave 前已被管理员停用时，个人 Key 与下游放行链均持续拒绝。
+    await MongoTeamMember.updateOne(
+      { _id: member._id },
+      { $set: { forbiddenBeforePendingLeave: true } }
+    );
+    await expect(authOpenApiKey({ apikey: personalKey })).rejects.toBe(ERROR_ENUM.unAuthApiKey);
+    await expect(authBearer(personalKey)).rejects.toBe(ERROR_ENUM.unAuthApiKey);
+    await expect(
+      getTmbInfoByTmbId({ tmbId: String(member._id), allowPendingLeave: true })
+    ).rejects.toBe('member not exist');
+  });
 });

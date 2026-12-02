@@ -152,34 +152,29 @@ describe('Markdown CJK emphasis and safe single-dollar / paren math boundaries',
         html
           .replace(/<br\s*\/?>\n?/gi, '\n')
           .replace(/<[^>]+>/g, '')
-          .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-          .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+          .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+          .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
           .replace(/&lt;/g, '<')
           .replace(/&gt;/g, '>')
           .replace(/&quot;/g, '"')
           .replace(/&amp;/g, '&');
 
-      for (const lang of ['zh', 'en'] as const) {
-        const content =
-          lang === 'zh'
-            ? `成员「${escapeMarkdownInlineText(memberRaw)}」已离职，以下资源已转交给你：\n` +
-              samples.map((name) => `【Agent】 ${escapeMarkdownInlineText(name)}`).join('\n')
-            : `Member "${escapeMarkdownInlineText(memberRaw)}" has left the team. The following resources have been transferred to you:\n` +
-              samples.map((name) => `[Agent] ${escapeMarkdownInlineText(name)}`).join('\n');
-        const expectedText =
-          lang === 'zh'
-            ? `成员「${memberRaw}」已离职，以下资源已转交给你：\n` +
-              samples.map((name) => `【Agent】 ${name}`).join('\n')
-            : `Member "${memberRaw}" has left the team. The following resources have been transferred to you:\n` +
-              samples.map((name) => `[Agent] ${name}`).join('\n');
-
-        const html = renderStatic(mdTextFormat(content));
+      for (const fmt of [
+        (m: string, items: string[]) =>
+          `成员「${m}」已离职：\n${items.map((n) => `【Agent】 ${n}`).join('\n')}`,
+        (m: string, items: string[]) =>
+          `Member "${m}" left:\n${items.map((n) => `[Agent] ${n}`).join('\n')}`
+      ]) {
+        const html = renderStatic(
+          mdTextFormat(
+            fmt(escapeMarkdownInlineText(memberRaw), samples.map(escapeMarkdownInlineText))
+          )
+        );
         const nonBasicTags = [...html.matchAll(/<\/?([a-z0-9]+)/gi)]
-          .map((match) => match[1].toLowerCase())
+          .map((m) => m[1].toLowerCase())
           .filter((tag) => tag !== 'p' && tag !== 'br');
-
         expect(nonBasicTags).toEqual([]);
-        expect(decodeHtml(html)).toBe(expectedText);
+        expect(decodeHtml(html)).toBe(fmt(memberRaw, samples));
       }
     });
   });

@@ -563,5 +563,10 @@
   "log_confirm_leave_team": "【{{name}}】님이 멤버【{{memberName}}】님의 팀 퇴사를 확인함",
   "log_leave_team": "【{{name}}】님이 팀을 떠남",
   "audit_detail_transfer_recipient_label": "리소스 이전 대상: ",
-  "audit_detail_transfer_recipient": "리소스 이전 대상: {{targetName}}"
+  "audit_detail_transfer_recipient": "리소스 이전 대상: {{targetName}}",
+  "audit_system_operator": "시스템",
+  "sync_pending_leave_team_member": "계정 임시 보류",
+  "log_sync_pending_leave_team_member": "【{{name}}】이(가) 멤버【{{memberName}}】을(를) 퇴사 확인 대기로 표시함",
+  "sync_recover_team_member": "동기화 계정 복구",
+  "log_sync_recover_team_member": "【{{name}}】이(가) 외부 동기화로 멤버【{{memberName}}】을(를) 복구함"
 }

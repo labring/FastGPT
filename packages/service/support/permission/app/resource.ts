@@ -171,7 +171,7 @@ export const getUnauthorizedAppResources = async ({
     | undefined;
   const getTmbInfo = () => {
     if (!tmbInfoPromise) {
-      tmbInfoPromise = getTmbInfoByTmbId({ tmbId });
+      tmbInfoPromise = getTmbInfoByTmbId({ tmbId, allowPendingLeave: true });
     }
     return tmbInfoPromise;
   };

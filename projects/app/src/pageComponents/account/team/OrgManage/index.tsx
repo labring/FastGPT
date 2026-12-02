@@ -35,7 +35,7 @@ import dynamic from 'next/dynamic';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import Path from '@/components/common/folder/Path';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
-import { delRemoveMember } from '@/web/support/user/team/api';
+import { delRemoveMember, postForbidMember } from '@/web/support/user/team/api';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import useOrg from '@/web/support/user/team/org/hooks/useOrg';
 import { getIsMemberSyncMode } from '@/web/common/system/utils';
@@ -130,23 +130,32 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
   });
 
   const { runAsync: deleteMemberFromTeamReq } = useRequest(delRemoveMember, {
-    onSuccess(_res, [params]) {
-      if (params?.action === 'remove') {
-        toast({
-          status: 'success',
-          title: t('account_team:remove_member_success')
-        });
-      } else if (params?.action === 'forbid') {
-        toast({
-          status: 'success',
-          title: t('account_team:forbid_success')
-        });
-      }
+    onSuccess() {
+      toast({
+        status: 'success',
+        title: t('account_team:remove_member_success')
+      });
       refresh();
     },
     onError(err: any) {
       if (err?.statusText === TeamErrEnum.memberStatusChanged) {
         setRemovingMember(null);
+        refresh();
+      }
+    },
+    errorToast: t('common:request_error')
+  });
+
+  const { runAsync: forbidMemberFromTeamReq } = useRequest(postForbidMember, {
+    onSuccess() {
+      toast({
+        status: 'success',
+        title: t('account_team:forbid_success')
+      });
+      refresh();
+    },
+    onError(err: any) {
+      if (err?.statusText === TeamErrEnum.memberStatusChanged) {
         refresh();
       }
     },
@@ -279,11 +288,7 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
                               onClick: () => {
                                 if (isSyncMember) {
                                   openForbidMemberFromTeamModal({
-                                    onConfirm: () =>
-                                      deleteMemberFromTeamReq({
-                                        tmbId: member.tmbId,
-                                        action: 'forbid'
-                                      }),
+                                    onConfirm: () => forbidMemberFromTeamReq(member.tmbId),
                                     customContent: t('account_team:forbidden_tip', {
                                       username: member.memberName
                                     })

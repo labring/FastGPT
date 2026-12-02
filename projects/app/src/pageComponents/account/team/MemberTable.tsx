@@ -17,11 +17,12 @@ import {
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import {
+  delLeaveTeam,
   delRemoveMember,
   getTeamMembers,
-  putUpdateMemberNameByManager,
+  postForbidMember,
   postRestoreMember,
-  delLeaveTeam
+  putUpdateMemberNameByManager
 } from '@/web/support/user/team/api';
 import Tag from '@fastgpt/web/components/common/Tag';
 import { useContextSelector } from 'use-context-selector';
@@ -164,23 +165,32 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
   });
 
   const { runAsync: onRemoveMember } = useRequest(delRemoveMember, {
-    onSuccess(_res, [params]) {
-      if (params?.action === 'remove') {
-        toast({
-          status: 'success',
-          title: t('account_team:remove_member_success')
-        });
-      } else if (params?.action === 'forbid') {
-        toast({
-          status: 'success',
-          title: t('account_team:forbid_success')
-        });
-      }
+    onSuccess() {
+      toast({
+        status: 'success',
+        title: t('account_team:remove_member_success')
+      });
       onRefreshMembers();
     },
     onError(err: any) {
       if (err?.statusText === TeamErrEnum.memberStatusChanged) {
         setTransferLeaveState(null);
+        onRefreshMembers();
+      }
+    },
+    errorToast: t('common:request_error')
+  });
+
+  const { runAsync: onForbidMember } = useRequest(postForbidMember, {
+    onSuccess() {
+      toast({
+        status: 'success',
+        title: t('account_team:forbid_success')
+      });
+      onRefreshMembers();
+    },
+    onError(err: any) {
+      if (err?.statusText === TeamErrEnum.memberStatusChanged) {
         onRefreshMembers();
       }
     },
@@ -471,9 +481,7 @@ function MemberTable({ Tabs }: { Tabs: React.ReactNode }) {
                                 content={t('account_team:forbidden_tip', {
                                   username: member.memberName
                                 })}
-                                onConfirm={() =>
-                                  onRemoveMember({ tmbId: member.tmbId, action: 'forbid' })
-                                }
+                                onConfirm={() => onForbidMember(member.tmbId)}
                               />
                             ) : (
                               <MyIconButton

@@ -2,7 +2,7 @@ import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSou
 import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import { buildActiveOrPendingLeaveMemberFilter } from '@fastgpt/service/support/user/team/controller';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
@@ -59,15 +59,16 @@ import {
 
 const assertMcpTeamUsable = async (mcp: { teamId?: string; tmbId?: string }) => {
   if (!mcp.teamId || !mcp.tmbId) return;
-  // 发布者须为同团队活跃成员：pendingLeave/forbidden/leave 期间统一拒绝（含 tools/list 与 authProxy 代理调用），
-  // 同步恢复为 active 后未删除的 MCP 服务自动恢复可用；同步投影 userId 供注销检查复用，省去一次查询。
+  // 发布者在 active 与非停用转入的 pendingLeave 暂存期间保持 MCP 服务可用；
+  // 手动停用（含停用后转入 pendingLeave）与正式离职（leave，且事务内已删除 MongoMcpKey）期间统一拒绝（含 tools/list 与 authProxy 代理调用）；
+  // 同步投影 userId 供注销检查复用，省去一次查询。
   const [team, publisher] = await Promise.all([
     MongoTeam.exists({ _id: mcp.teamId, deleteTime: null }),
     MongoTeamMember.findOne(
       {
         _id: mcp.tmbId,
         teamId: mcp.teamId,
-        status: TeamMemberStatusEnum.active
+        ...buildActiveOrPendingLeaveMemberFilter()
       },
       'userId'
     ).lean()
@@ -112,7 +113,7 @@ export const pluginNodes2InputSchema = (
     };
 
     if (input.required) {
-      schema.required?.push(input.key);
+      (schema.required ??= []).push(input.key);
     }
   });
 
@@ -156,7 +157,7 @@ export const workflow2InputSchema = (chatConfig?: {
     };
 
     if (item.required) {
-      schema.required?.push(item.key);
+      (schema.required ??= []).push(item.key);
     }
   });
 

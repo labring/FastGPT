@@ -399,6 +399,17 @@ describe('callMcpServerTool profiling', () => {
         authProxy: { tmbId: 'active-proxy-tmb' }
       } as any)
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
+    expect(MongoTeamMember.findOne).toHaveBeenCalledWith(
+      {
+        _id: 'inactive-tmb',
+        teamId: 'test-team',
+        $or: [
+          { status: 'active' },
+          { status: 'pendingLeave', forbiddenBeforePendingLeave: { $ne: true } }
+        ]
+      },
+      'userId'
+    );
     expect(MongoApp.find).not.toHaveBeenCalled();
     expect(dispatchWorkFlow).not.toHaveBeenCalled();
   });

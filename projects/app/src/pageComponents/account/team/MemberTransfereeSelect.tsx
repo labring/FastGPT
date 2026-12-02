@@ -81,7 +81,7 @@ export function MemberTransfereeSelect({
     onOpen();
   }, [isDisabled, onOpen]);
 
-  // 弹窗下拉走 Portal，统一在 document 监听外部点击与 Esc 关闭，避免滚动条点击误关面板。
+  // 弹窗下拉走 Portal，监听外部点击关闭面板，避免滚动条点击误关。
   useEffect(() => {
     if (!menuOpen) return;
     const handlePointerDown = (event: MouseEvent) => {
@@ -91,15 +91,8 @@ export function MemberTransfereeSelect({
       }
       closeMenu();
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeMenu();
-    };
     document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
+    return () => document.removeEventListener('mousedown', handlePointerDown);
   }, [closeMenu, menuOpen]);
 
   const {
@@ -144,6 +137,14 @@ export function MemberTransfereeSelect({
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     // 保留输入法组合期间的回车与方向键选词行为，不提前拦截选中成员。
     if (isDisabled || event.nativeEvent.isComposing || event.keyCode === 229) return;
+
+    if (event.key === 'Escape' && menuOpen) {
+      // 输入框在 PopoverAnchor 内保留焦点，展开时先消费 Esc 仅收起候选并阻止关闭外层弹窗。
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu();
+      return;
+    }
 
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();

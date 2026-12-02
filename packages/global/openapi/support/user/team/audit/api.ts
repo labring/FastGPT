@@ -69,7 +69,10 @@ export const AuditListItemSchema = z
       description: '操作日志 ID'
     }),
     sourceMember: SourceMemberSchema.meta({
-      description: '发起操作的团队成员'
+      description: '发起操作的团队成员或系统操作者'
+    }),
+    scope: z.enum(['member', 'system']).optional().meta({
+      description: '审计操作来源作用域；system 表示由系统自动触发（如外部成员同步）'
     }),
     event: z
       .enum([...TeamAuditEventList, 'unknown'] as const)

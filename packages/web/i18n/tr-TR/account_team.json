@@ -563,5 +563,10 @@
   "log_confirm_leave_team": "【{{name}}】【{{memberName}}】üyesinin takımdan ayrılışını onayladı",
   "log_leave_team": "【{{name}}】takımdan ayrıldı",
   "audit_detail_transfer_recipient_label": "Kaynak devralan: ",
-  "audit_detail_transfer_recipient": "Kaynak devralan: {{targetName}}"
+  "audit_detail_transfer_recipient": "Kaynak devralan: {{targetName}}",
+  "audit_system_operator": "Sistem",
+  "sync_pending_leave_team_member": "Hesap Geçici Askıda",
+  "log_sync_pending_leave_team_member": "【{{name}}】, 【{{memberName}}】üyesini ayrılış onayı bekliyor olarak işaretledi",
+  "sync_recover_team_member": "Senkronizasyon Hesap Geri Yükleme",
+  "log_sync_recover_team_member": "【{{name}}】, harici senkronizasyon ile 【{{memberName}}】üyesini geri yükledi"
 }

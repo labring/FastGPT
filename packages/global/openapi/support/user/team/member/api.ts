@@ -57,27 +57,39 @@ export type GetTeamMemberCountResponseType = z.infer<typeof GetTeamMemberCountRe
  * API: 删除团队成员
  * Route: DELETE /api/proApi/support/user/team/member/delete
  * Method: DELETE
- * Description: 将指定团队成员移出当前团队，并可指定成员接收其资源与权限（默认转移给团队所有者）。
+ * Description: 将指定团队成员移出当前团队或确认待交接离职成员离开，必须指定成员接收其资源与权限。
  * Tags: ['成员管理', '团队管理', 'Delete']
  * ============================================================================ */
 
-export const DeleteTeamMemberActionEnum = z.enum(['remove', 'forbid', 'confirmLeave']).meta({
-  description:
-    '界面确认的操作类型：remove 移出团队、forbid 同步模式停用、confirmLeave 确认待离开成员离职交接'
+export const DeleteTeamMemberActionEnum = z.enum(['remove', 'confirmLeave']).meta({
+  description: '界面确认的操作类型：remove 移出团队、confirmLeave 确认待离开成员离职交接'
 });
 export type DeleteTeamMemberActionType = z.infer<typeof DeleteTeamMemberActionEnum>;
 
 export const DeleteTeamMemberQuerySchema = z.object({
   tmbId: NormalizedTeamMemberIdSchema,
-  transferTmbId: NormalizedTeamMemberIdSchema.optional().meta({
-    description: '接收离职成员资源与权限的团队成员 ID，不传时默认转移给团队所有者'
+  transferTmbId: NormalizedTeamMemberIdSchema.meta({
+    description: '接收离职成员资源与权限的活跃团队成员 ID（必填）'
   }),
   action: DeleteTeamMemberActionEnum.optional().meta({
     description:
-      '显式操作类型；确认 pendingLeave 成员离开时必传 confirmLeave，缺省仅兼容旧版页面移出或停用非待离开成员，若目标已变为 pendingLeave 则返回 409 提示刷新'
+      '显式操作类型；确认 pendingLeave 成员离开时必传 confirmLeave，缺省在非同步模式下按 remove 处理，若目标已变为 pendingLeave 则返回 409 提示刷新'
   })
 });
 export type DeleteTeamMemberQueryType = z.infer<typeof DeleteTeamMemberQuerySchema>;
+
+/* ============================================================================
+ * API: 停用团队成员
+ * Route: POST /api/proApi/support/user/team/member/forbid
+ * Method: POST
+ * Description: 在外部成员同步模式下停用指定活跃团队成员（保留原有资源、权限与凭证）。
+ * Tags: ['成员管理', '团队管理', 'Write']
+ * ============================================================================ */
+
+export const ForbidTeamMemberBodySchema = z.object({
+  tmbId: NormalizedTeamMemberIdSchema.meta({ description: '需要停用的团队成员 ID' })
+});
+export type ForbidTeamMemberBodyType = z.infer<typeof ForbidTeamMemberBodySchema>;
 
 /* ============================================================================
  * API: 导出团队成员
@@ -96,13 +108,13 @@ export type ExportTeamMembersResponseType = z.infer<typeof ExportTeamMembersResp
  * API: 离开团队
  * Route: DELETE /api/proApi/support/user/team/member/leave
  * Method: DELETE
- * Description: 当前用户主动离开当前团队，可指定成员接收其资源与权限（默认转移给团队所有者）；团队所有者不能执行此操作。
+ * Description: 当前用户主动离开当前团队，必须指定成员接收其资源与权限；团队所有者不能执行此操作。
  * Tags: ['成员管理', '团队管理', 'Delete']
  * ============================================================================ */
 
 export const LeaveTeamQuerySchema = z.object({
-  transferTmbId: NormalizedTeamMemberIdSchema.optional().meta({
-    description: '接收离职成员资源与权限的团队成员 ID，不传时默认转移给团队所有者'
+  transferTmbId: NormalizedTeamMemberIdSchema.meta({
+    description: '接收离职成员资源与权限的活跃团队成员 ID（必填）'
   })
 });
 export type LeaveTeamQueryType = z.infer<typeof LeaveTeamQuerySchema>;

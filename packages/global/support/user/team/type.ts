@@ -51,6 +51,8 @@ export type TeamMemberSchema = {
   isSetMemberName?: boolean;
   role: TeamMemberRoleEnum;
   status: TeamMemberStatusEnum;
+  /** 进入 `pendingLeave` 前是否已由管理员显式停用（`forbidden`）；为 true 时暂存期间不放行个人 API Key 与 MCP，同步复出后恢复为 `forbidden`。 */
+  forbiddenBeforePendingLeave?: boolean;
   avatar: string;
 };
 

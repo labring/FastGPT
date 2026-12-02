@@ -563,5 +563,10 @@
   "log_confirm_leave_team": "【{{name}}】確認了成員【{{memberName}}】離開團隊",
   "log_leave_team": "【{{name}}】離開了團隊",
   "audit_detail_transfer_recipient_label": "資源移交人：",
-  "audit_detail_transfer_recipient": "資源移交人：{{targetName}}"
+  "audit_detail_transfer_recipient": "資源移交人：{{targetName}}",
+  "audit_system_operator": "系統",
+  "sync_pending_leave_team_member": "帳號進入暫存",
+  "log_sync_pending_leave_team_member": "【{{name}}】將成員【{{memberName}}】標記為待確認離開",
+  "sync_recover_team_member": "同步恢復帳號",
+  "log_sync_recover_team_member": "【{{name}}】透過外部同步恢復了成員【{{memberName}}】"
 }

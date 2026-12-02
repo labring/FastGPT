@@ -919,7 +919,7 @@ export const resolveAppResourcesByPermission = async ({
   const outOfTeam = kept.length
     ? await getAppResourcesOutsideTeam({
         resources: kept,
-        teamId: teamId ?? (await getTmbInfoByTmbId({ tmbId })).teamId,
+        teamId: teamId ?? (await getTmbInfoByTmbId({ tmbId, allowPendingLeave: true })).teamId,
         modelHandle,
         session
       })

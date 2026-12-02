@@ -267,7 +267,9 @@ const pickMetadataFallbackName = (
     event === AuditEventEnum.KICK_OUT_TEAM ||
     event === AuditEventEnum.FORBID_TEAM_MEMBER ||
     event === AuditEventEnum.CONFIRM_LEAVE_TEAM ||
-    event === AuditEventEnum.RECOVER_TEAM_MEMBER
+    event === AuditEventEnum.RECOVER_TEAM_MEMBER ||
+    event === AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER ||
+    event === AuditEventEnum.SYNC_RECOVER_TEAM_MEMBER
   ) {
     return asNonEmptyString(metadata.memberName);
   }
@@ -366,7 +368,9 @@ const buildLegacyPresentedResources = ({
     event === AuditEventEnum.KICK_OUT_TEAM ||
     event === AuditEventEnum.FORBID_TEAM_MEMBER ||
     event === AuditEventEnum.CONFIRM_LEAVE_TEAM ||
-    event === AuditEventEnum.RECOVER_TEAM_MEMBER
+    event === AuditEventEnum.RECOVER_TEAM_MEMBER ||
+    event === AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER ||
+    event === AuditEventEnum.SYNC_RECOVER_TEAM_MEMBER
   ) {
     return fromTyped(AuditResourceTypeEnum.member, pickMetadataFallbackName(event, metadata));
   }

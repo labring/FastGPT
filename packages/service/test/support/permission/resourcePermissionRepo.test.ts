@@ -600,48 +600,27 @@ describe('resourcePermissionRepo mutation helpers', () => {
   });
 
   it('merges OwnerRoleVal without 32-bit sign overflow and skips NullRoleVal deny rows on transfer', async () => {
-    const oldTmbId = objectId();
-    const newTmbId = objectId();
-    const oldOwnerAppId = objectId();
-    const newOwnerAppId = objectId();
-    const deniedAppId = objectId();
+    const [oldTmbId, newTmbId, oldOwnerAppId, newOwnerAppId, deniedAppId] = [
+      objectId(),
+      objectId(),
+      objectId(),
+      objectId(),
+      objectId()
+    ];
+    const appRow = (resourceId: unknown, tmbId: unknown, permission: number) => ({
+      teamId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId,
+      tmbId,
+      permission
+    });
 
     await MongoResourcePermission.collection.insertMany([
-      {
-        teamId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: oldOwnerAppId,
-        tmbId: oldTmbId,
-        permission: OwnerRoleVal
-      },
-      {
-        teamId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: oldOwnerAppId,
-        tmbId: newTmbId,
-        permission: ReadPermissionVal
-      },
-      {
-        teamId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: newOwnerAppId,
-        tmbId: oldTmbId,
-        permission: WritePermissionVal
-      },
-      {
-        teamId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: newOwnerAppId,
-        tmbId: newTmbId,
-        permission: OwnerRoleVal
-      },
-      {
-        teamId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: deniedAppId,
-        tmbId: oldTmbId,
-        permission: NullRoleVal
-      }
+      appRow(oldOwnerAppId, oldTmbId, OwnerRoleVal),
+      appRow(oldOwnerAppId, newTmbId, ReadPermissionVal),
+      appRow(newOwnerAppId, oldTmbId, WritePermissionVal),
+      appRow(newOwnerAppId, newTmbId, OwnerRoleVal),
+      appRow(deniedAppId, oldTmbId, NullRoleVal)
     ]);
 
     await resourcePermissionRepo.transferTmbPermissions({
@@ -654,23 +633,15 @@ describe('resourcePermissionRepo mutation helpers', () => {
     const rows = await MongoResourcePermission.find({ teamId }).lean();
     expect(rows).toHaveLength(2);
     expect(
-      rows.map((row) => ({
-        resourceId: String(row.resourceId),
-        tmbId: String(row.tmbId),
-        permission: row.permission
+      rows.map((r) => ({
+        resourceId: String(r.resourceId),
+        tmbId: String(r.tmbId),
+        permission: r.permission
       }))
     ).toEqual(
       expect.arrayContaining([
-        {
-          resourceId: String(oldOwnerAppId),
-          tmbId: String(newTmbId),
-          permission: OwnerRoleVal
-        },
-        {
-          resourceId: String(newOwnerAppId),
-          tmbId: String(newTmbId),
-          permission: OwnerRoleVal
-        }
+        { resourceId: String(oldOwnerAppId), tmbId: String(newTmbId), permission: OwnerRoleVal },
+        { resourceId: String(newOwnerAppId), tmbId: String(newTmbId), permission: OwnerRoleVal }
       ])
     );
 
@@ -685,44 +656,34 @@ describe('resourcePermissionRepo mutation helpers', () => {
   });
 
   it('preserves inherited group/org permissions without downgrade and normalizes uppercase member IDs on transfer', async () => {
-    const oldTmbId = objectId();
-    const newTmbId = objectId();
-    const groupId = objectId();
-    const orgId = objectId();
-    const managedByGroupAppId = objectId();
-    const partialOverlapAppId = objectId();
+    const [oldTmbId, newTmbId, groupId, orgId, managedAppId, partialAppId, unknownBitAppId] = [
+      objectId(),
+      objectId(),
+      objectId(),
+      objectId(),
+      objectId(),
+      objectId(),
+      objectId()
+    ];
+    const customStoredBit = 0x400;
+    const acl = (resourceId: unknown, target: Record<string, unknown>, permission: number) => ({
+      teamId,
+      resourceType: PerResourceTypeEnum.app,
+      resourceId,
+      ...target,
+      permission
+    });
 
     await MongoResourcePermission.collection.insertMany([
-      // 接收人通过成员组仅存 ManageRoleVal(1)，按 AppRolePerMap 展开已覆盖 ReadRoleVal(4) -> 应删源行且不创建个人行。
-      {
-        teamId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: managedByGroupAppId,
-        groupId,
-        permission: ManagePermissionVal
-      },
-      {
-        teamId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: managedByGroupAppId,
-        tmbId: oldTmbId,
-        permission: ReadPermissionVal
-      },
-      // 接收人通过组织拥有写权限，离职者拥有管理权限 -> 需按继承权限与源权限并集写入，避免丢失写权限。
-      {
-        teamId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: partialOverlapAppId,
-        orgId,
-        permission: WritePermissionVal
-      },
-      {
-        teamId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: partialOverlapAppId,
-        tmbId: oldTmbId,
-        permission: ManagePermissionVal
-      }
+      // 组继承 ManageRoleVal 已覆盖 ReadRoleVal -> 不写入个人行。
+      acl(managedAppId, { groupId }, ManagePermissionVal),
+      acl(managedAppId, { tmbId: oldTmbId }, ReadPermissionVal),
+      // 组织写 + 源管理 -> 合并并集写入。
+      acl(partialAppId, { orgId }, WritePermissionVal),
+      acl(partialAppId, { tmbId: oldTmbId }, ManagePermissionVal),
+      // 源含未知存储位 -> 写回保留未知位。
+      acl(unknownBitAppId, { groupId }, ManagePermissionVal),
+      acl(unknownBitAppId, { tmbId: oldTmbId }, ReadPermissionVal | customStoredBit)
     ]);
 
     await resourcePermissionRepo.transferTmbPermissions({
@@ -734,69 +695,25 @@ describe('resourcePermissionRepo mutation helpers', () => {
     });
 
     expect(await MongoResourcePermission.countDocuments({ teamId, tmbId: oldTmbId })).toBe(0);
-    // 继承权限已覆盖源权限时，不写入个人覆盖行。
-    expect(
-      await MongoResourcePermission.findOne({
-        teamId,
-        tmbId: newTmbId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: managedByGroupAppId
-      }).lean()
-    ).toBeNull();
-    // 源权限带来增量权限位时，写入与继承权限合并后的并集。
-    await expect(
+    const findNew = (resourceId: unknown) =>
       MongoResourcePermission.findOne({
         teamId,
         tmbId: newTmbId,
         resourceType: PerResourceTypeEnum.app,
-        resourceId: partialOverlapAppId
-      }).lean()
-    ).resolves.toMatchObject({
+        resourceId
+      }).lean();
+    expect(await findNew(managedAppId)).toBeNull();
+    await expect(findNew(partialAppId)).resolves.toMatchObject({
       permission: ManagePermissionVal | WritePermissionVal
     });
-
-    // 源权限包含未知存储位时，即使已知有效能力被继承角色覆盖，写回仍保留未知位。
-    const unknownBitAppId = objectId();
-    const customStoredBit = 0x400;
-    await MongoResourcePermission.collection.insertMany([
-      {
-        teamId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: unknownBitAppId,
-        groupId,
-        permission: ManagePermissionVal
-      },
-      {
-        teamId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: unknownBitAppId,
-        tmbId: oldTmbId,
-        permission: ReadPermissionVal | customStoredBit
-      }
-    ]);
-    await resourcePermissionRepo.transferTmbPermissions({
-      teamId: String(teamId),
-      oldTmbId: String(oldTmbId),
-      newTmbId: String(newTmbId),
-      resourceType: PerResourceTypeEnum.app,
-      resourceIds: [String(unknownBitAppId)],
-      newTmbInheritedCollaborators: [{ groupId: String(groupId) }]
-    });
-    await expect(
-      MongoResourcePermission.findOne({
-        teamId,
-        tmbId: newTmbId,
-        resourceType: PerResourceTypeEnum.app,
-        resourceId: unknownBitAppId
-      }).lean()
-    ).resolves.toMatchObject({
+    await expect(findNew(unknownBitAppId)).resolves.toMatchObject({
       permission: ManagePermissionVal | ReadPermissionVal | customStoredBit
     });
   });
 
   it('paginates collaborator resource IDs with a stable _id cursor across in-place deletions and retained rows', async () => {
     const tmbId = objectId();
-    const colIds = [objectId(), objectId(), objectId(), objectId(), objectId()];
+    const colIds = Array.from({ length: 5 }, () => objectId());
     await MongoResourcePermission.collection.insertMany(
       colIds.map((resourceId) => ({
         teamId,
@@ -820,7 +737,7 @@ describe('resourcePermissionRepo mutation helpers', () => {
         limit: 2
       });
       visited.push(...page.items.map((item) => item.resourceId));
-      // 模拟每批保留第一条（如外部托管集合）并就地删除第二条：稳定 _id 游标既不重扫也不漏扫。
+      // 每批保留第一条并就地删除第二条：稳定 _id 游标既不重扫也不漏扫。
       if (page.items[1]) {
         await resourcePermissionRepo.deleteCollaborator({
           teamId: String(teamId),

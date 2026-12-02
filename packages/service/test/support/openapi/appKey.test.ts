@@ -388,67 +388,46 @@ describe('application API key boundaries', () => {
 
   it('hands over app keys to recoverable forbidden or pendingLeave app owners while still rejecting leave owners', async () => {
     const { owner, member, appId, appKey } = await fixture();
-    await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status: 'forbidden' } });
-
-    const changes = await transferAppApiKeys({
-      teamId: owner.teamId,
-      fromTmbIds: [member.tmbId.toUpperCase()],
-      appIds: [appId]
-    });
-
-    expect(changes).toEqual([
-      expect.objectContaining({
-        keyId: String(appKey._id),
-        fromTmbId: member.tmbId,
-        toTmbId: owner.tmbId,
-        appId
-      })
-    ]);
-    expect(String((await MongoOpenApi.findById(appKey._id).lean())?.tmbId)).toBe(owner.tmbId);
-
-    const pendingOwnerKey = await MongoOpenApi.create({
-      teamId: owner.teamId,
-      tmbId: member.tmbId,
-      type: ApiKeyTypeEnum.app,
-      appId,
-      apiKey: `fastgpt-pending-leave-owner-check-${Date.now()}`,
-      name: 'Pending Leave Owner App Key'
-    });
-    await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status: 'pendingLeave' } });
-
-    const pendingChanges = await transferAppApiKeys({
-      teamId: owner.teamId,
-      fromTmbIds: [member.tmbId],
-      appIds: [appId]
-    });
-    expect(pendingChanges).toEqual([
-      expect.objectContaining({
-        keyId: String(pendingOwnerKey._id),
-        fromTmbId: member.tmbId,
-        toTmbId: owner.tmbId,
-        appId
-      })
-    ]);
-    expect(String((await MongoOpenApi.findById(pendingOwnerKey._id).lean())?.tmbId)).toBe(
-      owner.tmbId
-    );
+    for (const status of ['forbidden', 'pendingLeave'] as const) {
+      const keyDoc =
+        status === 'forbidden'
+          ? appKey
+          : await MongoOpenApi.create({
+              teamId: owner.teamId,
+              tmbId: member.tmbId,
+              type: ApiKeyTypeEnum.app,
+              appId,
+              apiKey: `fastgpt-${status}-owner-${Date.now()}`,
+              name: `${status} Owner App Key`
+            });
+      await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status } });
+      const changes = await transferAppApiKeys({
+        teamId: owner.teamId,
+        fromTmbIds: [member.tmbId.toUpperCase()],
+        appIds: [appId]
+      });
+      expect(changes).toEqual([
+        expect.objectContaining({
+          keyId: String(keyDoc._id),
+          fromTmbId: member.tmbId,
+          toTmbId: owner.tmbId,
+          appId
+        })
+      ]);
+      expect(String((await MongoOpenApi.findById(keyDoc._id).lean())?.tmbId)).toBe(owner.tmbId);
+    }
 
     const leaveOwnerKey = await MongoOpenApi.create({
       teamId: owner.teamId,
       tmbId: member.tmbId,
       type: ApiKeyTypeEnum.app,
       appId,
-      apiKey: `fastgpt-leave-owner-check-${Date.now()}`,
+      apiKey: `fastgpt-leave-owner-${Date.now()}`,
       name: 'Leave Owner App Key'
     });
     await MongoTeamMember.updateOne({ _id: owner.tmbId }, { $set: { status: 'leave' } });
-
     await expect(
-      transferAppApiKeys({
-        teamId: owner.teamId,
-        fromTmbIds: [member.tmbId],
-        appIds: [appId]
-      })
+      transferAppApiKeys({ teamId: owner.teamId, fromTmbIds: [member.tmbId], appIds: [appId] })
     ).rejects.toThrow('Application Key owner is invalid');
     expect(String((await MongoOpenApi.findById(leaveOwnerKey._id).lean())?.tmbId)).toBe(
       member.tmbId

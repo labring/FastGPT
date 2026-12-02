@@ -3,7 +3,11 @@ import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/a
 import type { AgentSkillSchemaType } from '@fastgpt/global/core/ai/skill/type';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { SkillPermission } from '@fastgpt/global/support/permission/skill/controller';
-import { PerResourceTypeEnum, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import {
+  AuthUserTypeEnum,
+  PerResourceTypeEnum,
+  ReadRoleVal
+} from '@fastgpt/global/support/permission/constant';
 import type { PermissionValueType } from '@fastgpt/global/support/permission/type';
 import type { AuthModeType, AuthResponseType } from '../type';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
@@ -33,19 +37,21 @@ export const authSkillByTmbId = async ({
   skillId,
   per,
   isRoot = false,
-  tmbInfo
+  tmbInfo,
+  allowPendingLeave = true
 }: {
   tmbId: string;
   skillId: string;
   per: PermissionValueType;
   isRoot?: boolean;
   tmbInfo?: Pick<TeamTmbItemType, 'teamId' | 'permission'>;
+  allowPendingLeave?: boolean;
 }): Promise<{
   skill: AgentSkillSchemaType & { permission: SkillPermission };
 }> => {
   const skill = await (async () => {
     const [{ teamId, permission: tmbPer }, skill] = await Promise.all([
-      tmbInfo ?? getTmbInfoByTmbId({ tmbId }),
+      tmbInfo ?? getTmbInfoByTmbId({ tmbId, allowPendingLeave }),
       MongoAgentSkills.findOne({ _id: skillId, deleteTime: null }).lean()
     ]);
 
@@ -140,7 +146,8 @@ export const authSkill = async ({
     tmbId,
     skillId,
     per,
-    isRoot: result.isRoot
+    isRoot: result.isRoot,
+    allowPendingLeave: result.authType === AuthUserTypeEnum.apikey
   });
 
   return {

@@ -223,74 +223,49 @@ describe('audit filters and export interactions', () => {
   });
 
   it('renders real UserBox with status badges for active, pendingLeave, forbidden, and leave transfer targets', async () => {
+    const cases = [
+      { event: 'CONFIRM_LEAVE_TEAM', name: 'Target Active', status: 'active', badge: null },
+      {
+        event: 'CONFIRM_LEAVE_TEAM',
+        name: 'Target Pending',
+        status: 'pendingLeave',
+        badge: 'common:user_leaved'
+      },
+      {
+        event: 'KICK_OUT_TEAM',
+        name: 'Target Forbidden',
+        status: 'forbidden',
+        badge: 'account_team:forbidden'
+      },
+      { event: 'LEAVE_TEAM', name: 'Target Leave', status: 'leave', badge: 'common:user_leaved' }
+    ] as const;
     mocks.getLogs.mockResolvedValue({
-      total: 4,
-      list: [
-        {
-          _id: '68ad85a7463006c963799b10',
-          event: 'CONFIRM_LEAVE_TEAM',
-          timestamp: '2026-11-29T12:00:00.000Z',
-          sourceMember: { name: 'Owner Wang', avatar: '/a.png', status: 'active' },
-          transferTargetMember: { name: 'Target Active', avatar: '/active.png', status: 'active' },
-          metadata: { memberName: 'Leaving 1', transferTargetName: 'Target Active' }
-        },
-        {
-          _id: '68ad85a7463006c963799b11',
-          event: 'CONFIRM_LEAVE_TEAM',
-          timestamp: '2026-11-29T12:01:00.000Z',
-          sourceMember: { name: 'Owner Wang', avatar: '/a.png', status: 'active' },
-          transferTargetMember: {
-            name: 'Target Pending',
-            avatar: '/pending.png',
-            status: 'pendingLeave'
-          },
-          metadata: { memberName: 'Leaving 2', transferTargetName: 'Target Pending' }
-        },
-        {
-          _id: '68ad85a7463006c963799b12',
-          event: 'KICK_OUT_TEAM',
-          timestamp: '2026-11-29T12:02:00.000Z',
-          sourceMember: { name: 'Owner Wang', avatar: '/a.png', status: 'active' },
-          transferTargetMember: {
-            name: 'Target Forbidden',
-            avatar: '/forbidden.png',
-            status: 'forbidden'
-          },
-          metadata: { memberName: 'Leaving 3', transferTargetName: 'Target Forbidden' }
-        },
-        {
-          _id: '68ad85a7463006c963799b13',
-          event: 'LEAVE_TEAM',
-          timestamp: '2026-11-29T12:03:00.000Z',
-          sourceMember: { name: 'Leaving 4', avatar: '/l4.png', status: 'leave' },
-          transferTargetMember: { name: 'Target Leave', avatar: '/leave.png', status: 'leave' },
-          metadata: { transferTargetName: 'Target Leave' }
-        }
-      ]
+      total: cases.length,
+      list: cases.map((c, idx) => ({
+        _id: `68ad85a7463006c963799b1${idx}`,
+        event: c.event,
+        timestamp: `2026-11-29T12:0${idx}:00.000Z`,
+        sourceMember: { name: 'Owner Wang', avatar: '/a.png', status: 'active' },
+        transferTargetMember: { name: c.name, avatar: `/${c.status}.png`, status: c.status },
+        metadata: { memberName: `Leaving ${idx}`, transferTargetName: c.name }
+      }))
     });
     await render();
 
-    const rows = Array.from(host.querySelectorAll('tbody tr'));
-    expect(rows).toHaveLength(4);
-
-    const detailCells = rows.map((tr) => tr.querySelectorAll('td')[4]);
-    expect(detailCells[0]?.querySelector('[data-avatar="/active.png"]')).not.toBeNull();
-    expect(detailCells[0]?.textContent).toContain('Target Active');
-    expect(detailCells[0]?.querySelector('[data-tag-schema]')).toBeNull();
-
-    expect(detailCells[1]?.textContent).toContain('Target Pending');
-    expect(detailCells[1]?.querySelector('[data-tag-schema="gray"]')?.textContent).toBe(
-      'common:user_leaved'
+    const detailCells = Array.from(host.querySelectorAll('tbody tr')).map(
+      (tr) => tr.querySelectorAll('td')[4]
     );
-
-    expect(detailCells[2]?.textContent).toContain('Target Forbidden');
-    expect(detailCells[2]?.querySelector('[data-tag-schema="gray"]')?.textContent).toBe(
-      'account_team:forbidden'
-    );
-
-    expect(detailCells[3]?.textContent).toContain('Target Leave');
-    expect(detailCells[3]?.querySelector('[data-tag-schema="gray"]')?.textContent).toBe(
-      'common:user_leaved'
-    );
+    expect(detailCells).toHaveLength(cases.length);
+    cases.forEach((c, idx) => {
+      expect(detailCells[idx]?.textContent).toContain(c.name);
+      const tag = detailCells[idx]?.querySelector('[data-tag-schema]');
+      if (c.badge === null) {
+        expect(detailCells[idx]?.querySelector(`[data-avatar="/${c.status}.png"]`)).not.toBeNull();
+        expect(tag).toBeNull();
+      } else {
+        expect(tag?.getAttribute('data-tag-schema')).toBe('gray');
+        expect(tag?.textContent).toBe(c.badge);
+      }
+    });
   });
 });

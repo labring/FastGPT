@@ -166,18 +166,27 @@ const memberStatus = async (w, role = 'A') =>
 const appOwner = async (w, appId) =>
   String((await w.db.collection('apps').findOne({ _id: w.oid(appId) })).tmbId);
 
-async function remove(w, { role = 'A', leave = false, action } = {}) {
-  const query = new URLSearchParams({ tmbId: w.c.actor(role).tmbId });
-  if (action) query.set('action', action);
+async function remove(w, { role = 'A', leave = false, action, transferRole = 'owner' } = {}) {
+  const transferTmbId = w.c.actor(transferRole).tmbId;
+  const query = new URLSearchParams(
+    leave
+      ? { transferTmbId }
+      : {
+          tmbId: w.c.actor(role).tmbId,
+          transferTmbId
+        }
+  );
+  if (!leave && action) query.set('action', action);
   success(
     await ownerFirst(w, () =>
       w.c.request({
         role: leave ? role : 'owner',
         kind: 'state',
         method: 'DELETE',
-        route: leave
-          ? '/api/proApi/support/user/team/member/leave'
-          : '/api/proApi/support/user/team/member/delete?' + query.toString()
+        route:
+          (leave
+            ? '/api/proApi/support/user/team/member/leave?'
+            : '/api/proApi/support/user/team/member/delete?') + query.toString()
       })
     )
   );
@@ -446,7 +455,11 @@ async function execute(context) {
       role: 'owner',
       kind: 'state',
       method: 'DELETE',
-      route: '/api/proApi/support/user/team/member/delete?tmbId=' + w.c.actor('A').tmbId
+      route:
+        '/api/proApi/support/user/team/member/delete?tmbId=' +
+        w.c.actor('A').tmbId +
+        '&transferTmbId=' +
+        w.c.actor('owner').tmbId
     });
     assert.equal(rejected.error, true);
     assert.match(JSON.stringify(rejected.json), /Application Key owner is invalid/);
@@ -498,23 +511,27 @@ async function execute(context) {
       .map(({ username, memberName }) => ({ username, memberName }));
     const allActors = actors.map(({ username, memberName }) => ({ username, memberName }));
 
-    // 1. 同步消失先进入 pendingLeave：保留自有应用、应用 Key 与个人 Key（未 disabled），个人 Key 拒绝鉴权，应用 Key 持续可用。
+    // 1. 同步消失先进入 pendingLeave：保留自有应用、应用 Key 与个人 Key（未 disabled），交接确认前个人 Key 与应用 Key 均持续可用。
     await service(w, 'sync', { latestUserList: withoutA });
     assert.equal(await memberStatus(w), 'pendingLeave');
     assert.equal(await appOwner(w, w.V), w.c.actor('A').tmbId);
     await assertHandover(w, before, {});
     await assertPersonalState(w, beforePersonal, { disabled: false });
-    await personalDenied(w);
+    await w.completion(w.personal, w.W, {
+      uid: w.label('pending-leave-personal'),
+      body: { appId: w.W }
+    });
     await readFileByKey(w, history.file);
     await w.completion(w.Ka, w.W, { uid: w.label('pending-leave-member') });
 
-    // 2. 确认前上游恢复：成员自动复原为 active，自有应用与全部 Key 保持原归属。
+    // 2. 确认前上游恢复：成员自动复原为 active，自有应用与全部 Key 保持原归属（刷新调用后的凭证快照用于核对交接/恢复窗口零额外改写）。
     const beforeRestore = await keyState(w, w.keys);
+    const [beforeRestorePersonal] = await keyState(w, [w.personal]);
     await service(w, 'sync', { latestUserList: allActors });
     assert.equal(await memberStatus(w), 'active');
     assert.equal(await appOwner(w, w.V), w.c.actor('A').tmbId);
     await assertHandover(w, beforeRestore, {});
-    await assertPersonalState(w, beforePersonal, { disabled: false });
+    await assertPersonalState(w, beforeRestorePersonal, { disabled: false });
 
     // 3. 再次同步消失后由管理员显式确认离开（action=confirmLeave）：先转应用再按各应用 owner 交接 Key，并停用个人 Key。
     await service(w, 'sync', { latestUserList: withoutA });
@@ -526,7 +543,7 @@ async function execute(context) {
       [w.Kx.id]: w.c.actor('C').tmbId,
       [w.Kv.id]: w.c.actor('owner').tmbId
     });
-    await assertPersonalState(w, beforePersonal, { disabled: true });
+    await assertPersonalState(w, beforeRestorePersonal, { disabled: true });
     await personalDenied(w);
     const stateAfterConfirm = await keyState(w, w.keys);
     await continued(w, w.Ka, w.W, history);
@@ -540,7 +557,7 @@ async function execute(context) {
         String((await w.db.collection('openapis').findOne({ _id: w.oid(key.id) })).tmbId),
         String(stateAfterConfirm.find((row) => row.id === key.id).tmbId)
       );
-    await assertPersonalState(w, beforePersonal, { disabled: true });
+    await assertPersonalState(w, beforeRestorePersonal, { disabled: true });
     await personalDenied(w);
 
     return '同步消失进入 pendingLeave 保留资源与原归属；确认前恢复无损复原，确认离开后先转应用再转 Key 并停用个人凭证，后续恢复不夺回';
@@ -551,7 +568,7 @@ async function execute(context) {
     const before = await keyState(w, w.keys);
     const [beforePersonal] = await keyState(w, [w.personal]);
 
-    // 1. 非 owner 注销清理：仅标记为 pendingLeave，保留自有应用、应用 Key 与个人 Key，且不阻塞 residualCheck。
+    // 1. 非 owner 注销清理：仅标记为 pendingLeave，保留自有应用、应用 Key 与个人 Key（交接确认前持续可用），且不阻塞 residualCheck。
     const result = await service(w, 'cancel');
     assert.equal(result.cleanup.ownerTeams, 0);
     assert.equal(result.residual.complete, true);
@@ -559,12 +576,16 @@ async function execute(context) {
     assert.equal(await appOwner(w, w.V), w.c.actor('A').tmbId);
     await assertHandover(w, before, {});
     await assertPersonalState(w, beforePersonal, { disabled: false });
-    await personalDenied(w);
+    await w.completion(w.personal, w.W, {
+      uid: w.label('cancel-pending-leave-personal'),
+      body: { appId: w.W }
+    });
     await readFileByKey(w, history.file);
     await w.completion(w.Ka, w.W, { uid: w.label('cancel-pending-leave') });
 
     // 2. 团队管理员显式确认离开（action=confirmLeave）：先转应用再转应用 Key 并停用个人 Key，原应用 Key 与历史文件持续可用。
     const beforeConfirm = await keyState(w, w.keys);
+    const [beforeConfirmPersonal] = await keyState(w, [w.personal]);
     await remove(w, { action: 'confirmLeave' });
     assert.equal(await appOwner(w, w.V), w.c.actor('owner').tmbId);
     await assertHandover(w, beforeConfirm, {
@@ -572,7 +593,7 @@ async function execute(context) {
       [w.Kx.id]: w.c.actor('C').tmbId,
       [w.Kv.id]: w.c.actor('owner').tmbId
     });
-    await assertPersonalState(w, beforePersonal, { disabled: true });
+    await assertPersonalState(w, beforeConfirmPersonal, { disabled: true });
     await personalDenied(w);
     await continued(w, w.Ka, w.W, history);
 

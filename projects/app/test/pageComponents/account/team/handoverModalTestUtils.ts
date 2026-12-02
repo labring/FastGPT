@@ -11,7 +11,7 @@ import type { TeamMemberItemType } from '@fastgpt/global/support/user/team/type'
 const mocks = vi.hoisted(() => ({
   pendingMembers: [] as TeamMemberItemType<{ withOrgs: true }>[],
   pendingInitialTotal: undefined as number | undefined,
-  activeMembers: [] as TeamMemberItemType[],
+  activeMembers: [] as TeamMemberItemType<{ withOrgs: true }>[],
   delRemoveMember: vi.fn(),
   toast: vi.fn(),
   setPendingLeaveCount: vi.fn(),
@@ -40,13 +40,11 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock('@fastgpt/web/hooks/useScrollPagination', () => {
-  const Scroll = (testId: string) => {
-    const Comp = ({ children }: { children: React.ReactNode }) =>
-      React.createElement('div', { 'data-testid': testId }, children);
-    return Comp;
-  };
-  const PendingScroll = Scroll('pending-scroll');
-  const MemberScroll = Scroll('member-scroll');
+  const mkScroll = (testId: string) =>
+    function MockScroll({ children }: { children: React.ReactNode }) {
+      return React.createElement('div', { 'data-testid': testId }, children);
+    };
+  const [PendingScroll, MemberScroll] = [mkScroll('pending-scroll'), mkScroll('member-scroll')];
   return {
     useScrollPagination: (
       _api: unknown,
@@ -75,100 +73,47 @@ vi.mock('@fastgpt/web/hooks/useScrollPagination', () => {
           ScrollData: PendingScroll
         };
       }
-      const keyword = String(options?.params?.searchKey ?? '')
+      const kw = String(options?.params?.searchKey ?? '')
         .trim()
         .toLowerCase();
       const data = options?.disabled
         ? []
-        : keyword
-          ? mocks.activeMembers.filter((item) => item.memberName.toLowerCase().includes(keyword))
+        : kw
+          ? mocks.activeMembers.filter((m) => m.memberName.toLowerCase().includes(kw))
           : mocks.activeMembers;
       return { data, total: data.length, isInitialLoading: false, ScrollData: MemberScroll };
     }
   };
 });
 vi.mock('@chakra-ui/react', () => {
-  const Box = React.forwardRef(function MockBox(
-    { children, onClick, onMouseDown, onMouseEnter, onMouseLeave, onFocus, onBlur, ...rest }: any,
-    ref: any
-  ) {
+  const Box = React.forwardRef(function MockBox({ children, ...r }: any, ref: any) {
     return React.createElement(
-      rest.as === 'button' ? 'button' : 'div',
+      r.as === 'button' ? 'button' : r.as === 'span' ? 'span' : 'div',
       {
         ref,
-        type: rest.as === 'button' ? (rest.type ?? 'button') : undefined,
-        role: rest.role,
-        tabIndex: rest.tabIndex,
-        'aria-selected': rest['aria-selected'],
-        'aria-label': rest['aria-label'],
-        onClick,
-        onMouseDown,
-        onMouseEnter,
-        onMouseLeave,
-        onFocus,
-        onBlur,
-        'data-max-w': rest.maxW,
-        'data-testid': rest['data-testid']
+        type: r.as === 'button' ? (r.type ?? 'button') : undefined,
+        role: r.role,
+        tabIndex: r.tabIndex,
+        'aria-hidden': r['aria-hidden'],
+        'aria-label': r['aria-label'],
+        onClick: r.onClick,
+        onMouseDown: r.onMouseDown,
+        onMouseEnter: r.onMouseEnter,
+        'data-testid': r['data-testid'],
+        'data-overflow-item': r['data-overflow-item'],
+        'data-overflow-badge': r['data-overflow-badge']
       },
       children
     );
   });
-  const useMergeRefs =
-    (...refs: Array<React.Ref<HTMLElement> | undefined>) =>
-    (node: HTMLElement | null) => {
-      refs.forEach((ref) => {
-        if (typeof ref === 'function') ref(node);
-        else if (ref) (ref as React.MutableRefObject<HTMLElement | null>).current = node;
-      });
-    };
-  const Tooltip = ({ children, label, isDisabled, shouldWrapChildren = false }: any) => {
-    const [open, setOpen] = useState(false);
-    const wrap = (handler: any, nextOpen: boolean) => (event: any) => {
-      handler?.(event);
-      setOpen(nextOpen);
-    };
-    const trigger = shouldWrapChildren
-      ? React.createElement(
-          'span',
-          {
-            tabIndex: 0,
-            'data-tooltip-wrapper': 'true',
-            onMouseEnter: () => setOpen(true),
-            onMouseLeave: () => setOpen(false),
-            onFocus: () => setOpen(true),
-            onBlur: () => setOpen(false)
-          },
-          children
-        )
-      : React.isValidElement(children)
-        ? React.cloneElement(children as React.ReactElement<any>, {
-            onMouseEnter: wrap((children as any).props?.onMouseEnter, true),
-            onMouseLeave: wrap((children as any).props?.onMouseLeave, false),
-            onFocus: wrap((children as any).props?.onFocus, true),
-            onBlur: wrap((children as any).props?.onBlur, false)
-          })
-        : children;
-    return React.createElement(
-      React.Fragment,
-      null,
-      trigger,
-      open && !isDisabled ? React.createElement('div', { role: 'tooltip' }, label) : null
-    );
-  };
   const PopoverCtx = React.createContext(false);
   return {
     Box,
     Flex: Box,
     HStack: Box,
     VStack: Box,
-    Tooltip,
-    useMergeRefs,
-    Button: ({ children, onClick, isDisabled, isLoading, variant, size }: any) =>
-      React.createElement(
-        'button',
-        { onClick, disabled: isDisabled || isLoading, 'data-variant': variant, 'data-size': size },
-        children
-      ),
+    Button: ({ children, onClick, isDisabled, isLoading }: any) =>
+      React.createElement('button', { onClick, disabled: isDisabled || isLoading }, children),
     Spinner: () => React.createElement('span', { 'data-testid': 'spinner' }),
     Input: ({ value, placeholder, onChange, onFocus, onClick, onKeyDown, isDisabled }: any) =>
       React.createElement('input', {
@@ -195,24 +140,37 @@ vi.mock('@chakra-ui/react', () => {
     }
   };
 });
-vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
-  default: ({ title, children, footer, showCloseButton = true, onClose }: any) =>
+vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
+  default: ({ children, label, showOnlyWhenOverflow }: any) =>
     React.createElement(
       'div',
-      { 'data-testid': 'modal', 'data-show-close-button': String(showCloseButton) },
-      showCloseButton &&
-        React.createElement('button', { 'data-testid': 'modal-close', onClick: onClose }, 'x'),
+      { 'data-overflow-only': String(Boolean(showOnlyWhenOverflow)) },
+      children,
+      React.createElement('div', { role: 'tooltip' }, label)
+    )
+}));
+vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
+  default: ({ title, children, footer, onClose, closeOnEsc = true }: any) =>
+    React.createElement(
+      'div',
+      {
+        'data-testid': 'modal',
+        onKeyDown: (e: React.KeyboardEvent) => {
+          if (e.key === 'Escape' && closeOnEsc) onClose?.();
+        }
+      },
+      React.createElement('button', { 'data-testid': 'modal-close', onClick: onClose }, 'x'),
       title && React.createElement('h2', null, title),
       children,
       footer && React.createElement('div', { 'data-testid': 'footer' }, footer)
     )
 }));
 vi.mock('@fastgpt/web/components/common/MyPopover/PopoverConfirm', () => ({
-  default: ({ Trigger, onConfirm, placement }: any) => {
+  default: ({ Trigger, onConfirm }: any) => {
     const [open, setOpen] = useState(false);
     return React.createElement(
       'div',
-      { 'data-testid': 'popover-confirm', 'data-placement': placement },
+      { 'data-testid': 'popover-confirm' },
       React.createElement('span', { onClick: () => setOpen(true) }, Trigger),
       open &&
         React.createElement(
@@ -242,7 +200,7 @@ vi.mock('@fastgpt/web/components/common/Tag', () => ({
 export const makeTeamMember = ({
   tmbId,
   memberName,
-  role = TeamMemberRoleEnum.member,
+  role,
   status = TeamMemberStatusEnum.active,
   orgs,
   updateTime
@@ -258,8 +216,9 @@ export const makeTeamMember = ({
   tmbId,
   teamId: 'team-1',
   memberName,
+  isSetMemberName: true,
   avatar: `/avatar/${tmbId}.png`,
-  role,
+  role: role ?? TeamMemberRoleEnum.owner,
   status,
   createTime: new Date('2026-01-01T00:00:00Z'),
   updateTime,

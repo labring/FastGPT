@@ -563,5 +563,10 @@
   "log_confirm_leave_team": "【{{name}}】confirmed member【{{memberName}}】left the team",
   "log_leave_team": "【{{name}}】left the team",
   "audit_detail_transfer_recipient_label": "Resources transferred to: ",
-  "audit_detail_transfer_recipient": "Resources transferred to: {{targetName}}"
+  "audit_detail_transfer_recipient": "Resources transferred to: {{targetName}}",
+  "audit_system_operator": "System",
+  "sync_pending_leave_team_member": "Account Pending Leave",
+  "log_sync_pending_leave_team_member": "【{{name}}】marked member【{{memberName}}】as pending leave",
+  "sync_recover_team_member": "Sync Restore Account",
+  "log_sync_recover_team_member": "【{{name}}】restored member【{{memberName}}】via external sync"
 }
