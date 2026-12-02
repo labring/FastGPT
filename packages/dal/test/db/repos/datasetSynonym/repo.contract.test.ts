@@ -565,11 +565,42 @@ describe.each(contractBackends)('DatasetSynonymRepository contract ($name)', (ba
       uploadTime: undefined,
       uploaderId: undefined,
       version: 1,
-      enabled: true,
+      enabled: false,
       emptyVersions: [],
       schemaVersion: DatasetSynonymSchemaVersion,
       updateTime: new Date('2026-01-01T00:00:00.000Z')
     });
+
+    const missingEnabledId = createEntityId();
+    const missingEnabledDatasetId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetSynonymCollectionName,
+      row: {
+        _id: new Types.ObjectId(missingEnabledId),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(missingEnabledDatasetId),
+        version: 1,
+        updateTime: new Date('2026-01-02T00:00:00.000Z')
+      }
+    });
+    const missingEnabledExpected = {
+      _id: missingEnabledId,
+      teamId,
+      datasetId: missingEnabledDatasetId,
+      fileName: undefined,
+      size: undefined,
+      uploadTime: undefined,
+      uploaderId: undefined,
+      version: 1,
+      enabled: false,
+      emptyVersions: [],
+      schemaVersion: DatasetSynonymSchemaVersion,
+      updateTime: new Date('2026-01-02T00:00:00.000Z')
+    };
+    expect(await repo.findById({ id: missingEnabledId })).toEqual(missingEnabledExpected);
+    expect(await repo.findByTeamAndDataset({ teamId, datasetId: missingEnabledDatasetId })).toEqual(
+      missingEnabledExpected
+    );
 
     await ctx.insertRawRow({
       table: DatasetSynonymCollectionName,

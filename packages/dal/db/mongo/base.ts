@@ -408,6 +408,48 @@ export abstract class MongoRepositoryBase<
     return result;
   }
 
+  /**
+   * 计算单 ID 与 ID 列表的作用域过滤条件（同时传入时求交集，避免互相覆盖）：
+   * - 均未传入返回 `undefined`（调用方按需忽略该字段或按空作用域早退）；
+   * - 任一输入非法或交集为空返回 `null`（调用方短路返回空结果 / `0`）。
+   */
+  protected buildEntityScopeFilter({
+    singleId,
+    multiIds
+  }: {
+    singleId?: string;
+    multiIds?: readonly string[];
+  }): Types.ObjectId | { $in: Types.ObjectId[] } | undefined | null {
+    let singleOid: Types.ObjectId | undefined;
+    if (singleId !== undefined) {
+      const parsed = this.tryOid(singleId);
+      if (parsed === null) {
+        return null;
+      }
+      singleOid = parsed;
+    }
+
+    let validMulti: Types.ObjectId[] | undefined;
+    if (multiIds !== undefined) {
+      validMulti = this.validUniqueOids(multiIds);
+      if (validMulti.length === 0) {
+        return null;
+      }
+    }
+
+    if (singleOid !== undefined && validMulti !== undefined) {
+      const singleHex = singleOid.toHexString();
+      return validMulti.some((item) => item.toHexString() === singleHex) ? singleOid : null;
+    }
+    if (singleOid !== undefined) {
+      return singleOid;
+    }
+    if (validMulti !== undefined) {
+      return buildEqOrInFilter(validMulti);
+    }
+    return undefined;
+  }
+
   /** 通过 `hello: 1` 读取当前连接所在 MongoDB 服务端权威时钟（`localTime`）。 */
   protected getServerTime(): Promise<Date> {
     return readMongoServerTime(this.model.db);

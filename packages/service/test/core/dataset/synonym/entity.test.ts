@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { serviceEnv } from '@fastgpt/service/env';
 import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
 import {
@@ -85,4 +86,51 @@ describe('dataset synonym feature switch', () => {
     expect(disabled.transformText('如何退钱')).toBe('如何退钱');
     await expect(disabled.isCurrent()).resolves.toBe(true);
   });
+
+  it.each(['null', 'missing'] as const)(
+    'treats legacy synonym records with %s enabled as disabled during retrieval and transform',
+    async (variant) => {
+      serviceEnv.DATASET_SYNONYM_ENABLED = true;
+      const teamId = createEntityId();
+      const datasetId = createEntityId();
+      const synonymId = createEntityId();
+      const db = connectionMongo.connection.db;
+      if (!db) {
+        throw new Error('MongoDB test connection is not ready');
+      }
+
+      await db.collection('dataset_synonyms').insertOne({
+        _id: new Types.ObjectId(synonymId),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        version: 1,
+        ...(variant === 'null' ? { enabled: null } : {}),
+        updateTime: new Date('2026-01-01T00:00:00.000Z')
+      });
+      await datasetSynonymService.createMappings({
+        items: [
+          {
+            teamId,
+            datasetId,
+            synonymFileId: synonymId,
+            fileVersion: 1,
+            standardizedTerm: '退款',
+            normalizedStandardizedTerm: '退款',
+            synonymTerms: ['退钱'],
+            normalizedSynonymTerms: ['退钱'],
+            allTerms: '退款 退钱',
+            fingerprint: `legacy-${variant}`
+          }
+        ]
+      });
+
+      const runtimeConfig = await getDatasetSynonymRuntimeConfig({ teamId, datasetId });
+      expect(runtimeConfig?.config.enabled).toBe(false);
+      expect(runtimeConfig?.active).toBeUndefined();
+
+      const context = await getDatasetSynonymTransformContext({ teamId, datasetId });
+      expect(context.transformText('如何退钱')).toBe('如何退钱');
+      await expect(context.isCurrent()).resolves.toBe(true);
+    }
+  );
 });

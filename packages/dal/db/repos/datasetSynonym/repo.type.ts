@@ -18,7 +18,8 @@ export const DatasetSynonymDomainReadSchema = z.object({
   uploadTime: optionalNullToUndefined(PersistedDateSchema),
   uploaderId: optionalNullToUndefined(EntityIdSchema),
   version: z.number().int().positive(),
-  enabled: nullishToDefault(z.boolean(), true),
+  // 历史 .lean() 读取中缺失或 null 的 enabled 均按禁用跳过，禁止升级后静默激活存量词表；新建默认 true 见写契约。
+  enabled: nullishToDefault(z.boolean(), false),
   emptyVersions: nullishToDefault(z.array(z.number().int().nonnegative()), () => []),
   schemaVersion: nullishToDefault(
     z.literal(DatasetSynonymSchemaVersion),

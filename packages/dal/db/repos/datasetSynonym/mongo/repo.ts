@@ -1,6 +1,5 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import type { Types } from 'mongoose';
-import { buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -43,40 +42,6 @@ export class MongoDatasetSynonymRepository
       readSchema: DatasetSynonymDomainReadSchema,
       runtime
     });
-  }
-
-  private buildDatasetScopeFilter(
-    datasetId?: string,
-    datasetIds?: readonly string[]
-  ): Types.ObjectId | { $in: Types.ObjectId[] } | undefined | null {
-    let singleOid: Types.ObjectId | undefined;
-    if (datasetId !== undefined) {
-      const parsed = this.tryOid(datasetId);
-      if (parsed === null) {
-        return null;
-      }
-      singleOid = parsed;
-    }
-
-    let validMulti: Types.ObjectId[] | undefined;
-    if (datasetIds !== undefined) {
-      validMulti = this.validUniqueOids(datasetIds);
-      if (validMulti.length === 0) {
-        return null;
-      }
-    }
-
-    if (singleOid !== undefined && validMulti !== undefined) {
-      const singleHex = singleOid.toHexString();
-      return validMulti.some((item) => item.toHexString() === singleHex) ? singleOid : null;
-    }
-    if (singleOid !== undefined) {
-      return singleOid;
-    }
-    if (validMulti !== undefined) {
-      return buildEqOrInFilter(validMulti);
-    }
-    return undefined;
   }
 
   async findById({
@@ -314,7 +279,10 @@ export class MongoDatasetSynonymRepository
       return 0;
     }
 
-    const datasetFilter = this.buildDatasetScopeFilter(datasetId, datasetIds);
+    const datasetFilter = this.buildEntityScopeFilter({
+      singleId: datasetId,
+      multiIds: datasetIds
+    });
     if (datasetFilter === null || datasetFilter === undefined) {
       return 0;
     }

@@ -41,7 +41,7 @@ import {
   DatasetSynonymSchemaVersion,
   type NormalizedSynonymMappingType
 } from '@fastgpt/global/core/dataset/synonym';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
@@ -278,6 +278,43 @@ describe('createDatasetSynonymMutation', () => {
     );
     expect(result.affectedDataCount).toBe(1);
   });
+
+  it.each(['null', 'missing'] as const)(
+    'allows initial upload when legacy dataset_synonyms config has %s enabled',
+    async (variant) => {
+      const db = connectionMongo.connection.db;
+      if (!db) {
+        throw new Error('MongoDB test connection is not ready');
+      }
+
+      const legacySynonymId = new Types.ObjectId();
+      await db.collection('dataset_synonyms').insertOne({
+        _id: legacySynonymId,
+        teamId,
+        datasetId,
+        version: 1,
+        ...(variant === 'null' ? { enabled: null } : {}),
+        updateTime: new Date('2026-01-01T00:00:00.000Z')
+      });
+
+      await createDatasetSynonymMutation({
+        req: {} as never,
+        datasetId: String(datasetId),
+        mappings: [createMapping()],
+        fileName: 'synonyms.csv',
+        size: 12,
+        type: DatasetSynonymMutationTypeEnum.upload
+      });
+
+      await expect(
+        datasetSynonymService.getConfig({ teamId: String(teamId), datasetId: String(datasetId) })
+      ).resolves.toMatchObject({
+        _id: String(legacySynonymId),
+        enabled: true,
+        version: 2
+      });
+    }
+  );
 
   it.each([true, false])(
     'retains the old snapshot only while data references it (hasData=%s)',
