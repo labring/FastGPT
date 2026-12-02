@@ -5,14 +5,16 @@ import { useMemoizedFn } from 'ahooks';
 import { useContextSelector } from 'use-context-selector';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { createChatAgentHelperAppConfig } from '@fastgpt/global/core/ai/auxiliaryGeneration/chatAgentHelper';
-import { ChatAgentHelperTypeEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
+import {
+  ChatAgentHelperTypeEnum,
+  AuxiliaryGenerationEventEnum
+} from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
 import { ChatTypeEnum } from '../ChatContainer/ChatBox/constants';
 import ChatBox from '../ChatContainer/ChatBox';
 import ChatItemContextProvider, { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import ChatRecordContextProvider from '@/web/core/chat/context/chatRecordContext';
 import { streamFetch } from '@/web/common/api/fetch';
 import type { generatingMessageProps, StartChatFnProps } from '../ChatContainer/type';
-import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
 import { getChatSourceKey, type ChatSourceTarget } from '@/web/core/chat/utils';
 import { useAppBuilderChat } from '@/web/core/chat/useAppBuilderChat';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';

@@ -20,7 +20,8 @@ import {
   delRemoveMember,
   getTeamMembers,
   putUpdateMemberNameByManager,
-  postRestoreMember
+  postRestoreMember,
+  delLeaveTeam
 } from '@/web/support/user/team/api';
 import Tag from '@fastgpt/web/components/common/Tag';
 import { useContextSelector } from 'use-context-selector';
@@ -29,7 +30,6 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import dynamic from 'next/dynamic';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { delLeaveTeam } from '@/web/support/user/team/api';
 import { postSyncMembers } from '@/web/support/user/api';
 import {
   TeamMemberRoleEnum,

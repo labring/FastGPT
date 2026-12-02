@@ -6,10 +6,9 @@ import Loading from '@fastgpt/web/components/common/MyLoading';
 import { useRequiredQueryParam } from '@/web/common/hooks/useRequiredQueryParam';
 import NextHead from '@/components/common/NextHead';
 import { useContextSelector } from 'use-context-selector';
-import AppContextProvider, { AppContext } from '@/pageComponents/app/detail/context';
+import AppContextProvider, { AppContext, TabEnum } from '@/pageComponents/app/detail/context';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
-import { TabEnum } from '@/pageComponents/app/detail/context';
 import { ChatSourceEnum } from '@fastgpt/global/core/chat/constants';
 import { shouldRouteReadOnlyAppToLogs } from '@/pageComponents/app/detail/permissionRouting';
 

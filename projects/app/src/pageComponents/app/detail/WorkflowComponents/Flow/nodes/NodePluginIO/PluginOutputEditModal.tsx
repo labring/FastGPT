@@ -1,4 +1,7 @@
-import { FlowValueTypeMap } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowValueTypeMap,
+  FlowNodeInputTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import {
   Box,
   Button,
@@ -11,7 +14,6 @@ import {
   Switch
 } from '@chakra-ui/react';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
-import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import {
   type CustomFieldConfigType,
   type FlowNodeInputItemType
@@ -111,7 +113,7 @@ const PluginOutputEditModal = ({
     [defaultOutput.key, isEdit, keys, onClose, onSubmit, toast, t]
   );
   const onSubmitError = useCallback(
-    (e: Object) => {
+    (e: object) => {
       for (const item of Object.values(e)) {
         if (item.message) {
           toast({

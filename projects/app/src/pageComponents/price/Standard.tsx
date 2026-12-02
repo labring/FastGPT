@@ -4,9 +4,12 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import { Box, Button, Flex, Grid } from '@chakra-ui/react';
 import { Trans } from 'next-i18next';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { StandardSubLevelEnum, SubModeEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import {
+  StandardSubLevelEnum,
+  SubModeEnum,
+  standardSubLevelMap
+} from '@fastgpt/global/support/wallet/sub/constants';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
-import { standardSubLevelMap } from '@fastgpt/global/support/wallet/sub/constants';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import type { TeamPlanStandardType } from '@fastgpt/global/support/wallet/sub/type';
 

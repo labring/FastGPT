@@ -37,13 +37,18 @@ import {
   resolveInteractiveResponseChatItemId,
   rewriteHistoriesByInteractiveResponse
 } from '../utils/interactive';
-import { shouldAppendResumeInteractive } from '../utils/resume';
+import { shouldAppendResumeInteractive, getLastAiDataId } from '../utils/resume';
 import { formatChatRequestVariables } from '../utils/requestVariables';
 import {
   createStreamRenderScheduler,
   shouldScheduleStreamRender
 } from '../utils/streamRenderScheduler';
-import type { ChatSiteItemType, ChatBoxInputType, SendPromptFnType } from '../type';
+import type {
+  ChatSiteItemType,
+  ChatBoxInputType,
+  SendPromptFnType,
+  ChatGeneratingConflictRecovery
+} from '../type';
 import type { StartChatFnProps, generatingMessageProps } from '../../type';
 import { cloneDeep } from 'lodash-es';
 import type { ResolvedChatAuthTargetInput } from '@/web/core/chat/type';
@@ -55,8 +60,6 @@ import {
   safeAbortController,
   shouldRestoreSubmittedChatInput
 } from '../utils/generate';
-import { getLastAiDataId } from '../utils/resume';
-import type { ChatGeneratingConflictRecovery } from '../type';
 
 import type { ChatInputSubmission } from '@/web/core/chat/inputDraft/useChatInputDraft';
 

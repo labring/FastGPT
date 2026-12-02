@@ -23,7 +23,10 @@ import {
   uploadSkillPackageStream
 } from '../../../skill/package/storage';
 import { findSkillMdEntries } from '../../../skill/utils';
-import type { RuntimeSkillMetadataType } from '@fastgpt/global/core/ai/skill/type';
+import type {
+  RuntimeSkillMetadataType,
+  AgentSkillsVersionSchemaType
+} from '@fastgpt/global/core/ai/skill/type';
 import {
   ArchiveTooLargeError,
   InvalidArchiveEntryPathError,
@@ -33,7 +36,6 @@ import { packSandboxDirectory } from '../ideAgent';
 import { EDIT_DEBUG_SANDBOX_CHAT_ID, getEditDebugSandboxId } from '../../../skill/edit/config';
 import { getOpenSandboxRuntimeConfig } from '../../infrastructure/opensandbox/config';
 import { getSandboxStaticRuntimePaths } from '../../infrastructure/opensandbox/runtimeProfile';
-import type { AgentSkillsVersionSchemaType } from '@fastgpt/global/core/ai/skill/type';
 import { SandboxStatusEnum } from '@fastgpt/global/core/ai/sandbox/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';

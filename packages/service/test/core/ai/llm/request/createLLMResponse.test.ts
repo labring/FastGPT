@@ -4,11 +4,14 @@ import type {
   ChatCompletionMessageToolCall,
   StreamResponseType
 } from '@fastgpt/global/core/ai/llm/type';
-import { ChatCompletionRequestMessageRoleEnum } from '@fastgpt/global/core/ai/constants';
+import {
+  ChatCompletionRequestMessageRoleEnum,
+  ModelScopeEnum,
+  ModelTypeEnum
+} from '@fastgpt/global/core/ai/constants';
 import { getErrText, UserConfigError } from '@fastgpt/global/common/error/utils';
 import { MODERATION_BLOCKED_ERROR_MESSAGE } from '@fastgpt/global/core/plugin/moderation/constants';
 import type { LLMModelConfigType, LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
-import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 
 // Mock dependencies
 vi.mock('@fastgpt/service/core/ai/config', async (importOriginal) => ({

@@ -8,8 +8,10 @@ import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runti
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
-import type { ChatHistoryItemResType } from '@fastgpt/global/core/chat/type';
-import type { AIChatItemValueItemType } from '@fastgpt/global/core/chat/type';
+import type {
+  ChatHistoryItemResType,
+  AIChatItemValueItemType
+} from '@fastgpt/global/core/chat/type';
 import type { DispatchFlowResponse } from '../type';
 
 // ─── 1. clampParallelConcurrency ─────────────────────────────────────────────

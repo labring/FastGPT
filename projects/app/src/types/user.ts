@@ -1,6 +1,5 @@
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
-import type { UserModelSchema } from '@fastgpt/global/support/user/type';
-import type { UserType } from '@fastgpt/global/support/user/type';
+import type { UserModelSchema, UserType } from '@fastgpt/global/support/user/type';
 
 export type UserUpdateParams = {
   avatar?: string;

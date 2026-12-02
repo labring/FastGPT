@@ -1,7 +1,6 @@
 import { ModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
-import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelTypeEnum, ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
 import {
   clearTeamModelCatalogCache,
   publishSystemModelHandle

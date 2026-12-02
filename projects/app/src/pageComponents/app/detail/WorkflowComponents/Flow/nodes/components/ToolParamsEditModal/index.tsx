@@ -1,4 +1,7 @@
-import { toolValueTypeList } from '@fastgpt/global/core/workflow/constants';
+import {
+  toolValueTypeList,
+  WorkflowIOValueTypeEnum
+} from '@fastgpt/global/core/workflow/constants';
 import { Box, Button, Flex, Input, Switch, Textarea } from '@chakra-ui/react';
 import { type FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { parseToolParamJsonSchema } from '@fastgpt/global/core/app/jsonschema';
@@ -13,7 +16,6 @@ import { useToast } from '@fastgpt/web/hooks/useToast';
 import { FlowNodeOutputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
-import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import { z } from 'zod';
 import { toolParamKeyReg } from './utils';
 import { defaultToolParamFormData } from './constants';

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
-import { useTranslation } from 'next-i18next';
+import { useTranslation, Trans } from 'next-i18next';
 import { Box, Button, HStack, VStack, Flex, Link } from '@chakra-ui/react';
 import FileSelector, { type SelectFileItemType } from '@/components/Select/FileSelectorBox';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -10,7 +10,6 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
 import { useContextSelector } from 'use-context-selector';
 import { getDocPath } from '@/web/common/system/doc';
-import { Trans } from 'next-i18next';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 
 const TemplateImportModal = ({

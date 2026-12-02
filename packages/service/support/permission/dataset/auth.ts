@@ -1,5 +1,5 @@
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
-import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { getPublicDatasetDataIndexStatus } from '@fastgpt/global/core/dataset/data/utils';
 import { type PermissionValueType } from '@fastgpt/global/support/permission/type';
 import { getTmbPermission } from '../controller';
@@ -32,7 +32,6 @@ import { parseHeaderCert } from '../auth/common';
 import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
 import { isS3ObjectKey } from '../../../common/s3/utils';
 import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
-import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   shouldInheritResourcePermission,
   toInheritedPermissionValue

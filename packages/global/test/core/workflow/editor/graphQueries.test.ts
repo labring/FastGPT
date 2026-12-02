@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeTypeEnum,
+  FlowNodeInputTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import {
   NodeInputKeyEnum,
   NodeOutputKeyEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
-import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
 

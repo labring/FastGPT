@@ -1,9 +1,6 @@
 import React, { useCallback } from 'react';
-import { useDisclosure } from '@chakra-ui/react';
-import { useTranslation } from 'next-i18next';
-import { getActivityAd } from '@/web/common/system/api';
-import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import {
+  useDisclosure,
   Box,
   Flex,
   Button,
@@ -13,6 +10,9 @@ import {
   ModalContent,
   ModalCloseButton
 } from '@chakra-ui/react';
+import { useTranslation } from 'next-i18next';
+import { getActivityAd } from '@/web/common/system/api';
+import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useLocalStorageState } from 'ahooks';
 import { useRouter } from 'next/router';

@@ -4,8 +4,7 @@ import type {
   ChatCompletionToolMessageContentPart,
   CompletionFinishReason
 } from '@fastgpt/global/core/ai/llm/type';
-import type { AgentPlanType } from '@fastgpt/global/core/ai/agent/type';
-import type { AgentAskPayload } from '@fastgpt/global/core/ai/agent/type';
+import type { AgentPlanType, AgentAskPayload } from '@fastgpt/global/core/ai/agent/type';
 import type { AgentLoopUsage } from './usage';
 import type { AgentLoopAssistantResponse } from './tool';
 

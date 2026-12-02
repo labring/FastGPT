@@ -1,5 +1,5 @@
 import { ChatIdSchema } from '../../../../core/chat/schema';
-import { ChatAuthProxySchema } from '../../../../support/permission/chat';
+import { ChatAuthProxySchema, OutLinkChatAuthSchema } from '../../../../support/permission/chat';
 import { withChatApiIdentity } from '../identity';
 import { ChatPublishSourceSchema } from '../../../../core/chat/publishSource/type';
 import { OpenObjectOpenApiMeta } from '../../../../common/zod/openapi';
@@ -10,7 +10,6 @@ import { ChatCompletionMessageParamSchema } from '../../../../core/ai/llm/type';
 import { getNanoid } from '../../../../common/string/tools';
 import { AppSchemaTypeSchema } from '../../../../core/app/type';
 import { AuthUserTypeEnum } from '../../../../support/permission/constant';
-import { OutLinkChatAuthSchema } from '../../../../support/permission/chat';
 import {
   CanonicalSelectedToolsValueSchema,
   CanonicalWorkflowDataSchema

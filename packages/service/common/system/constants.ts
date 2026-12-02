@@ -1,8 +1,10 @@
-import { getSystemInstanceConfig } from './systemInstanceConfig/runtime';
+import {
+  getSystemInstanceConfig,
+  getSystemConfigRuntimeState
+} from './systemInstanceConfig/runtime';
 import { logInstanceConfigRead } from './migrationCoverageLog';
 import { serviceEnv } from '../../env';
 import { isLicenseActive } from '@fastgpt/global/common/system/license/utils';
-import { getSystemConfigRuntimeState } from './systemInstanceConfig/runtime';
 
 export const FastGPTProUrl = serviceEnv.PRO_URL ? `${serviceEnv.PRO_URL}/api` : '';
 /** @deprecated 插件地址由插件服务连接环境变量管理，业务调用使用插件客户端。 */

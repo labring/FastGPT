@@ -338,6 +338,18 @@ describe('FastGPT root ESLint governance rules', () => {
         filePath: 'packages/web/components/demo/JsxDisable.tsx',
         code: 'export const Comp = () => (\n  <div>\n    {/* eslint-disable-next-line jsx-a11y/aria-props */}\n    <button aria-not-a-prop="true">ok</button>\n  </div>\n);\n',
         ruleId: 'fastgpt/require-eslint-disable-reason'
+      },
+      {
+        name: 'duplicate value imports from same module',
+        filePath: 'packages/global/core/demo/dup.ts',
+        code: "import { a } from './x';\nimport { b } from './x';\nexport const r = [a, b];\n",
+        ruleId: 'fastgpt/no-duplicate-imports'
+      },
+      {
+        name: 'duplicate type imports from same module (including inline type import)',
+        filePath: 'packages/global/core/demo/dupType.ts',
+        code: "import type { A } from './x';\nimport { type B } from './x';\nexport type T = A & B;\n",
+        ruleId: 'fastgpt/no-duplicate-imports'
       }
     ];
 
@@ -395,6 +407,25 @@ describe('FastGPT root ESLint governance rules', () => {
       }
     );
     expect(result.output).toBe('export const run = () => {\n  const x = 1;\n  return x;\n};\n');
+
+    const [dupResult] = await fixEslint.lintText(
+      "import { a } from './x';\nimport { b } from './x';\nexport const r = [a, b];\n",
+      {
+        filePath: path.join(REPO_ROOT, 'packages/global/core/demo/dupFix.ts')
+      }
+    );
+    expect(dupResult.output).toBe("import { a, b } from './x';\nexport const r = [a, b];\n");
+    expect(dupResult.messages.filter((m) => m.severity === 2)).toEqual([]);
+
+    // 合并 import type 与内联 import { type B } 时必须去掉多余内联 type（避免 TS2206）
+    const [dupTypeResult] = await fixEslint.lintText(
+      "import type { A } from './x';\nimport { type B } from './x';\nexport type T = A & B;\n",
+      {
+        filePath: path.join(REPO_ROOT, 'packages/global/core/demo/dupTypeFix.ts')
+      }
+    );
+    expect(dupTypeResult.output).toBe("import type { A, B } from './x';\nexport type T = A & B;\n");
+    expect(dupTypeResult.messages.filter((m) => m.severity === 2)).toEqual([]);
   });
 
   it('allows valid replacements and documented bootstrap exemptions without false positives', async () => {
@@ -448,6 +479,16 @@ describe('FastGPT root ESLint governance rules', () => {
         name: 'strict equality with explicit null and undefined checks',
         filePath: 'packages/global/core/demo/eq.ts',
         code: 'export const isMissing = (v: unknown) => v === null || v === undefined;\n'
+      },
+      {
+        name: 'separate runtime value (with inline type) and type imports from the same module',
+        filePath: 'packages/global/core/demo/sepTypeValue.ts',
+        code: "import type { Bar } from './x';\nimport { foo, type Baz } from './x';\nexport const fn = (bar: Bar, baz: Baz) => foo(bar, baz);\n"
+      },
+      {
+        name: 'separate default type import and named type import from the same module (TS1363)',
+        filePath: 'packages/global/core/demo/sepDefaultType.ts',
+        code: "import type Foo from './x';\nimport type { Bar } from './x';\nexport type T = Foo & Bar;\n"
       },
       {
         name: 'type alias declaration',

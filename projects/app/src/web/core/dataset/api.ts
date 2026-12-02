@@ -4,13 +4,8 @@ import type {
   ParentTreePathItemType
 } from '@fastgpt/global/common/parentFolder/type';
 import type { DatasetItemType, DatasetSimpleItemType } from '@fastgpt/global/core/dataset/type';
-import type { PostDatasetSyncParams } from '@fastgpt/global/openapi/core/dataset/api';
 import type {
-  BatchResourceActionResponse,
-  BatchResourceDeleteBody,
-  BatchResourceMoveBody
-} from '@fastgpt/global/openapi/common/batch/api';
-import type {
+  PostDatasetSyncParams,
   CreateDatasetBody,
   CreateDatasetWithFilesBody,
   CreateDatasetWithFilesResponse,
@@ -27,6 +22,11 @@ import type {
   DisableCollectionPermissionBody,
   DisableCollectionPermissionResponse
 } from '@fastgpt/global/openapi/core/dataset/api';
+import type {
+  BatchResourceActionResponse,
+  BatchResourceDeleteBody,
+  BatchResourceMoveBody
+} from '@fastgpt/global/openapi/common/batch/api';
 
 import type {
   SearchDatasetBody,

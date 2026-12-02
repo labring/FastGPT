@@ -1,4 +1,7 @@
-import { getSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
+import {
+  getSystemInstanceConfig,
+  publishSystemInstanceConfigSnapshot
+} from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
@@ -20,7 +23,6 @@ import {
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { publishSystemInstanceConfigSnapshot } from '@fastgpt/service/common/system/systemInstanceConfig/runtime';
 import { getFakeUsers, getRootUser, getUser } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';

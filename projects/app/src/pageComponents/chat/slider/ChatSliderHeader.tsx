@@ -1,6 +1,6 @@
 import React from 'react';
 import { ChatPageContext } from '@/web/core/chat/context/chatPageContext';
-import { ChatSidebarPaneEnum } from '@/pageComponents/chat/constants';
+import { ChatSidebarPaneEnum, DEFAULT_LOGO_BANNER_URL } from '@/pageComponents/chat/constants';
 import { useContextSelector } from 'use-context-selector';
 import { ChatContext } from '@/web/core/chat/context/chatContext';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
@@ -11,7 +11,6 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useSystem } from '@fastgpt/web/hooks/useSystem';
 import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
-import { DEFAULT_LOGO_BANNER_URL } from '@/pageComponents/chat/constants';
 import ChatSliderRecentAppList from '@/pageComponents/chat/slider/ChatSliderQuickAppList';
 
 type Props = {

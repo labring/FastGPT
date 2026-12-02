@@ -5,7 +5,12 @@ import { performance } from 'node:perf_hooks';
 import { writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import type {} from '../../../../test/globalSetup';
-import { connectionMongo, connectionLogMongo, type Model } from '@fastgpt/service/common/mongo';
+import {
+  connectionMongo,
+  connectionLogMongo,
+  type Model,
+  Types
+} from '@fastgpt/service/common/mongo';
 import { connectMongo } from '@fastgpt/service/common/mongo/init';
 import { configureRedisRuntime, closeRedisRuntime } from '@fastgpt/dal/redis/runtime';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -37,7 +42,6 @@ import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { Types } from '@fastgpt/service/common/mongo';
 import {
   PerResourceTypeEnum,
   OwnerRoleVal,

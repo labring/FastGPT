@@ -1,4 +1,4 @@
-import type { ChatCompletionMessageParam } from '@fastgpt/global/core/ai/llm/type';
+import type { ChatCompletionMessageParam, ReasoningEffort } from '@fastgpt/global/core/ai/llm/type';
 import type { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { ModuleDispatchProps } from '../../../types/runtime';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
@@ -6,7 +6,6 @@ import type { ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import type { JSONSchemaInputType } from '@fastgpt/global/core/app/jsonschema';
-import type { ReasoningEffort } from '@fastgpt/global/core/ai/llm/type';
 import type { AgentLoopChildrenInteractiveParams } from '../../../../ai/llm/agentLoop/interface';
 import type { SandboxClient } from '../../../../ai/sandbox/application/runtime/client';
 import type { AgentLoopCoreInputFile } from '../agentLoopCore/interface';

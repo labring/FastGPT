@@ -1,11 +1,10 @@
-import { CommonPerKeyEnum, CommonRolePerMap } from '../constant';
+import { CommonPerKeyEnum, CommonRolePerMap, CommonRoleList, CommonPerList } from '../constant';
 import type {
   PermissionListType,
   PermissionValueType,
   RoleListType,
   RolePerMapType
 } from '../type';
-import { CommonRoleList, CommonPerList } from '../constant';
 import { i18nT } from '../../../common/i18n/utils';
 import { sumPer } from '../utils';
 

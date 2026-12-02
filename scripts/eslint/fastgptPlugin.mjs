@@ -503,6 +503,189 @@ const disableReasonGuardProcessor = {
     })
 };
 
+/**
+ * 判断导入声明是否仅包含类型导入（`import type ...` 或全部具名导入均为 `import { type X }`）。
+ *
+ * @param {any} node
+ * @returns {boolean}
+ */
+const isTypeOnlyImportDeclaration = (node) =>
+  node.importKind === 'type' ||
+  (node.specifiers.length > 0 &&
+    node.specifiers.every((spec) => spec.type === 'ImportSpecifier' && spec.importKind === 'type'));
+
+/**
+ * 为导入声明计算去重分组键：
+ * - 区分值导入、命名空间导入、默认类型导入、具名类型导入与纯副作用导入，
+ *   避免误将运行期值合并进 `import type`（TS1361）或把默认+具名类型拼成非法 `import type A, { B }`（TS1363）。
+ *
+ * @param {any} node
+ * @returns {string | null}
+ */
+const getDuplicateImportGroupKey = (node) => {
+  if ((node.attributes?.length ?? 0) > 0 || (node.assertions?.length ?? 0) > 0) {
+    return null;
+  }
+  const source = node.source?.value;
+  if (typeof source !== 'string') return null;
+
+  if (node.specifiers.length === 0) {
+    return `side-effect::${source}`;
+  }
+  if (node.specifiers.some((spec) => spec.type === 'ImportNamespaceSpecifier')) {
+    return `namespace::${source}`;
+  }
+  if (isTypeOnlyImportDeclaration(node)) {
+    const hasDefault = node.specifiers.some((spec) => spec.type === 'ImportDefaultSpecifier');
+    return `${hasDefault ? 'type-default' : 'type-named'}::${source}`;
+  }
+  return `value::${source}`;
+};
+
+/**
+ * 提取具名导入项文本，自动去除冗余内联 `type` 修饰符以适配 `import type { ... }`。
+ *
+ * @param {any} spec
+ * @param {boolean} stripInlineType
+ * @returns {{ key: string; isType: boolean; text: string }}
+ */
+const formatNamedImportSpecifier = (spec, stripInlineType) => {
+  const imported = spec.imported.type === 'Literal' ? spec.imported.raw : spec.imported.name;
+  const local = spec.local.name;
+  const isType = !stripInlineType && spec.importKind === 'type';
+  const binding = imported === local ? local : `${imported} as ${local}`;
+  return {
+    key: `${imported}->${local}`,
+    isType,
+    text: isType ? `type ${binding}` : binding
+  };
+};
+
+/**
+ * 构建安全合并相邻两条同组重复 import 的 ESLint fixer；若存在内部注释或不可合并默认绑定则返回 `undefined`。
+ *
+ * @param {{
+ *   sourceCode: import('eslint').SourceCode;
+ *   first: any;
+ *   second: any;
+ *   groupKind: string;
+ * }} params
+ * @returns {import('eslint').Rule.ReportFixer | undefined}
+ */
+const createMergeDuplicateImportFixer = ({ sourceCode, first, second, groupKind }) => {
+  if (sourceCode.getCommentsInside(second).length > 0) return undefined;
+
+  const removeRangeFor = (node) => {
+    const [start, end] = node.range;
+    const text = sourceCode.text;
+    let removeStart = start;
+    let removeEnd = end;
+    // 若该 import 独占一行，连同尾部换行一并移除，避免留下多余空行。
+    while (removeStart > 0 && (text[removeStart - 1] === ' ' || text[removeStart - 1] === '\t')) {
+      removeStart -= 1;
+    }
+    const atLineStart = removeStart === 0 || text[removeStart - 1] === '\n';
+    if (atLineStart) {
+      if (text[removeEnd] === '\r' && text[removeEnd + 1] === '\n') {
+        removeEnd += 2;
+      } else if (text[removeEnd] === '\n') {
+        removeEnd += 1;
+      }
+    }
+    return /** @type {[number, number]} */ ([removeStart, removeEnd]);
+  };
+
+  if (groupKind === 'side-effect') {
+    return (fixer) => fixer.removeRange(removeRangeFor(second));
+  }
+
+  if (groupKind !== 'value' && groupKind !== 'type-named') {
+    return undefined;
+  }
+
+  const firstDefault = first.specifiers.find((s) => s.type === 'ImportDefaultSpecifier');
+  const secondDefault = second.specifiers.find((s) => s.type === 'ImportDefaultSpecifier');
+  if (firstDefault && secondDefault && firstDefault.local.name !== secondDefault.local.name) {
+    return undefined;
+  }
+
+  const isTypeNamed = groupKind === 'type-named';
+  const mergedDefault = firstDefault?.local.name ?? secondDefault?.local.name;
+  /** @type {Map<string, { isType: boolean; text: string }>} */
+  const namedMap = new Map();
+  for (const decl of [first, second]) {
+    for (const spec of decl.specifiers) {
+      if (spec.type !== 'ImportSpecifier') continue;
+      const formatted = formatNamedImportSpecifier(spec, isTypeNamed);
+      const existing = namedMap.get(formatted.key);
+      // 同一符号若同时出现值导入与内联 type 导入，保留值导入避免丢失运行时绑定。
+      if (!existing || (existing.isType && !formatted.isType)) {
+        namedMap.set(formatted.key, { isType: formatted.isType, text: formatted.text });
+      }
+    }
+  }
+
+  const namedList = [...namedMap.values()].map((item) => item.text);
+  const parts = [];
+  if (mergedDefault) parts.push(mergedDefault);
+  if (namedList.length > 0) parts.push(`{ ${namedList.join(', ')} }`);
+  const semi = sourceCode.getText(first).trimEnd().endsWith(';') ? ';' : '';
+  const mergedDecl = `${isTypeNamed ? 'import type' : 'import'} ${parts.join(', ')} from ${first.source.raw}${semi}`;
+
+  return (fixer) => [
+    fixer.replaceText(first, mergedDecl),
+    fixer.removeRange(removeRangeFor(second))
+  ];
+};
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noDuplicateImportsRule = {
+  meta: {
+    type: 'problem',
+    fixable: 'code',
+    docs: {
+      description: 'Disallow duplicate imports from the same module with TypeScript-safe autofix'
+    },
+    schema: []
+  },
+  create: (context) => ({
+    Program(programNode) {
+      const sourceCode = context.sourceCode;
+      /** @type {Map<string, any[]>} */
+      const groups = new Map();
+
+      for (const stmt of programNode.body) {
+        if (stmt.type !== 'ImportDeclaration') continue;
+        const key = getDuplicateImportGroupKey(stmt);
+        if (!key) continue;
+        const list = groups.get(key) ?? [];
+        list.push(stmt);
+        groups.set(key, list);
+      }
+
+      for (const [key, decls] of groups.entries()) {
+        if (decls.length <= 1) continue;
+        const groupKind = key.slice(0, key.indexOf('::'));
+        const source = decls[0].source.value;
+        const fix = createMergeDuplicateImportFixer({
+          sourceCode,
+          first: decls[0],
+          second: decls[1],
+          groupKind
+        });
+
+        for (let i = 0; i < decls.length; i += 1) {
+          context.report({
+            node: decls[i],
+            message: `禁止重复导入同一模块 "${source}"，请合并为单条 import 语句。`,
+            ...(i === 0 && fix ? { fix } : {})
+          });
+        }
+      }
+    }
+  })
+};
+
 /** @type {import('eslint').ESLint.Plugin} */
 export const fastgptEslintPlugin = {
   processors: {
@@ -518,6 +701,7 @@ export const fastgptEslintPlugin = {
     'prefer-type-over-interface': preferTypeOverInterfaceRule,
     'no-dynamic-i18n-key': noDynamicI18nKeyRule,
     'no-native-title-tooltip': noNativeTitleTooltipRule,
-    'require-eslint-disable-reason': requireEslintDisableReasonRule
+    'require-eslint-disable-reason': requireEslintDisableReasonRule,
+    'no-duplicate-imports': noDuplicateImportsRule
   }
 };

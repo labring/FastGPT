@@ -1,7 +1,8 @@
 import {
   createTestWorkflowDispatch,
   captureTestWorkflowContext,
-  getCapturedTestWorkflowContext
+  getCapturedTestWorkflowContext,
+  runWithTestWorkflowContext as runWithContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -19,7 +20,6 @@ import {
 import { prepareWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context/file';
 import { getWorkflowFileContext } from '@fastgpt/service/core/workflow/dispatch/context';
 import { WorkflowMemoryContext } from '@fastgpt/service/core/workflow/dispatch/context/memory';
-import { runWithTestWorkflowContext as runWithContext } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 
 const mocks = vi.hoisted(() => ({
   runWorkflow: vi.fn(),

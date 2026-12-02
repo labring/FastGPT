@@ -6,8 +6,10 @@ import { GET, POST } from '@/web/common/api/request';
 import { clientInitData } from '@/web/common/system/staticData';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { ToastHandledError } from '@fastgpt/global/common/error/utils';
-import type { SystemInstanceConfigDomainKey } from '@fastgpt/global/common/system/config/schema';
-import type { SystemInstanceConfigDomainMap } from '@fastgpt/global/common/system/config/schema';
+import type {
+  SystemInstanceConfigDomainKey,
+  SystemInstanceConfigDomainMap
+} from '@fastgpt/global/common/system/config/schema';
 import { deepMergeConfig } from '@fastgpt/global/common/system/config/merge';
 import {
   filterDomainDataByEdition,

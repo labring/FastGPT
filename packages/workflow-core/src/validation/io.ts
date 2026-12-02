@@ -18,7 +18,7 @@ import {
 } from '@fastgpt/global/core/app/formEdit/utils';
 import { getInputAutomationMeta } from '@fastgpt/global/core/workflow/template/automationMeta';
 import type { WorkflowDiagnostic } from '../domain/diagnostic';
-import { valueMatchesType } from '../reference/service';
+import { valueMatchesType, getWorkflowSecretReferences } from '../reference/service';
 import { hasConfiguredValue } from '../template/defaultValue';
 import { getNodeInputValueSchema, valueMatchesSchema } from '../template/valueSchema';
 import { isWorkflowSystemModelInput } from '@fastgpt/global/common/workflow/model';
@@ -33,7 +33,6 @@ import {
   getWorkflowInputValueForValidation,
   isWorkflowInputReferenceForValidation
 } from '../template/inputValue';
-import { getWorkflowSecretReferences } from '../reference/service';
 
 /**
  * 按 Web 的默认值、输入方式及工具生成策略校验必填项；保留 Core 的 IO 唯一性、类型和 Schema 检查。

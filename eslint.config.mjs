@@ -228,6 +228,7 @@ export default defineConfig([
       'fastgpt/no-dynamic-i18n-key': 'error',
       'fastgpt/no-native-title-tooltip': 'error',
       'fastgpt/require-eslint-disable-reason': 'error',
+      'fastgpt/no-duplicate-imports': 'error',
 
       '@next/next/no-html-link-for-pages': 'off',
       'react-hooks/rules-of-hooks': 'off'

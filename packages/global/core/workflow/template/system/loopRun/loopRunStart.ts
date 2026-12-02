@@ -1,7 +1,8 @@
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
-  FlowNodeTypeEnum
+  FlowNodeTypeEnum,
+  LoopRunModeEnum
 } from '../../../node/constant';
 import { type FlowNodeTemplateType } from '../../../type/node';
 import {
@@ -11,7 +12,6 @@ import {
   WorkflowIOValueTypeEnum
 } from '../../../constants';
 import { i18nT } from '../../../../../common/i18n/utils';
-import { LoopRunModeEnum } from '../../../node/constant';
 
 export const LoopRunStartNode: FlowNodeTemplateType = {
   id: FlowNodeTypeEnum.loopRunStart,

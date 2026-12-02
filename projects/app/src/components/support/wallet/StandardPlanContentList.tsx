@@ -1,9 +1,8 @@
 import ShareBrandFeature from './ShareBrandFeature';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import type { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
-import { SubModeEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import { SubModeEnum, standardSubLevelMap } from '@fastgpt/global/support/wallet/sub/constants';
 import React, { useMemo } from 'react';
-import { standardSubLevelMap } from '@fastgpt/global/support/wallet/sub/constants';
 import { Box, Flex, Grid, Text } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';

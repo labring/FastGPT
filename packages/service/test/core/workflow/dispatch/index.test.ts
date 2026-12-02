@@ -9,13 +9,21 @@ import {
   createTestWorkflowDispatch,
   createTestVariableContext
 } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
-import { WorkflowContext } from '@fastgpt/service/core/workflow/dispatch/context';
+import {
+  WorkflowContext,
+  getWorkflowContext,
+  getWorkflowFileContext
+} from '@fastgpt/service/core/workflow/dispatch/context';
 import * as WorkflowNodeResponse from '@fastgpt/service/core/workflow/dispatch/context/nodeResponse';
 import * as Tracing from '@fastgpt/service/common/tracing';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeTypeEnum,
+  FlowNodeInputTypeEnum,
+  FlowNodeOutputTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import {
   dispatchWorkFlow,
   runWorkflow as runWorkflowWithoutContext
@@ -26,7 +34,10 @@ import {
   getWorkflowNodeRunParams
 } from '@fastgpt/service/core/workflow/dispatch/utils/runtime';
 import { createClientAbortTracker } from '@fastgpt/service/core/workflow/dispatch/utils/clientAbort';
-import { getWorkflowResponseWrite } from '@fastgpt/service/core/workflow/dispatch/utils';
+import {
+  getWorkflowResponseWrite,
+  getNodeErrResponse
+} from '@fastgpt/service/core/workflow/dispatch/utils';
 import { createNode, createEdge } from '../utils';
 import {
   NodeInputKeyEnum,
@@ -35,10 +46,6 @@ import {
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
-import {
-  FlowNodeInputTypeEnum,
-  FlowNodeOutputTypeEnum
-} from '@fastgpt/global/core/workflow/node/constant';
 import type { WorkflowVariableStateLike } from '@fastgpt/service/core/workflow/dispatch/context/variables';
 import {
   DispatchNodeResponseKeyEnum,
@@ -51,16 +58,11 @@ import {
   MODERATION_BLOCKED_ERROR_MESSAGE,
   MODERATION_BLOCKED_REPLACE_TEXT
 } from '@fastgpt/global/core/plugin/moderation/constants';
-import { getNodeErrResponse } from '@fastgpt/service/core/workflow/dispatch/utils';
 import { resolveSystemInstanceConfig } from '@fastgpt/global/common/system/config/schema';
 import { getWorkflowMaxRunTimes } from '@fastgpt/service/core/workflow/constants';
 import { getUser } from '@test/datas/users';
 import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import { initWorkflowSseResponse } from '@fastgpt/service/core/workflow/dispatch/context/streamResponse';
-import {
-  getWorkflowContext,
-  getWorkflowFileContext
-} from '@fastgpt/service/core/workflow/dispatch/context';
 
 const runWorkflow = createTestWorkflowDispatch(runWorkflowWithoutContext, { newWorkflow: true });
 

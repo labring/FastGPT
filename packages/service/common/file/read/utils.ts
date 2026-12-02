@@ -20,8 +20,7 @@ import { getPdfEnhancedParseTimeoutMs } from '../parseTimeout';
 import { getSystemInstanceConfig } from '../../system/systemInstanceConfig/runtime';
 import type { ChatNodeUsageType } from '@fastgpt/global/support/wallet/bill/type';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import type { FileSource } from './source';
-import type { FileSourceMetadata } from './source';
+import type { FileSource, FileSourceMetadata } from './source';
 import {
   materializeFileSource,
   resolveFileSourceDeclaredExtension,

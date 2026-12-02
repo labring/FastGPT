@@ -1,12 +1,11 @@
 import { createDefaultInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { getRedisRuntime } from '@fastgpt/dal/redis/runtime';
+import { getRedisRuntime, FASTGPT_REDIS_PREFIX } from '@fastgpt/dal/redis/runtime';
 import { responseWrite } from '@fastgpt/service/common/response';
 import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import * as streamResume from '@fastgpt/service/core/chat/resume';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { FASTGPT_REDIS_PREFIX } from '@fastgpt/dal/redis/runtime';
 import {
   createWorkflowStreamResponseContext,
   isWorkflowSseResponseInitialized,

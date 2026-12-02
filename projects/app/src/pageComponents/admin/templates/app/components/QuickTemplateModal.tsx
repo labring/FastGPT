@@ -1,6 +1,5 @@
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { Button, Checkbox, Flex, Grid, HStack } from '@chakra-ui/react';
-import { Box } from '@chakra-ui/react';
+import { Button, Checkbox, Flex, Grid, HStack, Box } from '@chakra-ui/react';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import React, { useState } from 'react';

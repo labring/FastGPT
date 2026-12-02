@@ -1,11 +1,10 @@
-import { isProVersion } from '@fastgpt/service/common/system/constants';
+import { isProVersion, InitialErrorEnum } from '@fastgpt/service/common/system/constants';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { SandboxCodeTypeEnum } from '@fastgpt/global/core/workflow/template/system/sandbox/constants';
 import { postHealth } from '@fastgpt/service/thirdProvider/fastgptPro/api';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { checkRedisHealth } from '@fastgpt/dal/redis';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
-import { InitialErrorEnum } from '@fastgpt/service/common/system/constants';
 import { loadModelProviders } from '@fastgpt/service/thirdProvider/fastgptPlugin/model';
 import { codeSandbox, isCodeSandboxConfigured } from '@fastgpt/service/thirdProvider/codeSandbox';
 

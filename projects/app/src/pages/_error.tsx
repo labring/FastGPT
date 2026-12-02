@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { webPushTrack } from '@/web/common/middle/tracks/utils';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { errorLogger } from '@/web/common/utils/errorLogger';
@@ -10,7 +10,6 @@ import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useMount } from 'ahooks';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useRouter } from 'next/router';
-import { useEffect } from 'react';
 
 const errorText: I18nStringType = {
   'zh-CN':

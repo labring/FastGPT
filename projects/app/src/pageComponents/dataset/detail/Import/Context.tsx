@@ -6,18 +6,18 @@ import {
   ChunkTriggerConfigTypeEnum,
   DatasetCollectionDataProcessModeEnum,
   ImportDataSourceEnum,
-  ParagraphChunkAIModeEnum
+  ParagraphChunkAIModeEnum,
+  ChunkSettingModeEnum,
+  DataChunkSplitModeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { useMyStep } from '@fastgpt/web/hooks/useStep';
 import { Box, Button, Flex, IconButton } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { TabEnum } from '../NavBar';
-import { ChunkSettingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { type UseFormReturn, useForm } from 'react-hook-form';
 import { type ImportSourceItemType } from '@/web/core/dataset/type';
 import { Prompt_AgentQA } from '@fastgpt/global/core/ai/prompt/agent';
 import { DatasetPageContext } from '@/web/core/dataset/context/datasetPageContext';
-import { DataChunkSplitModeEnum } from '@fastgpt/global/core/dataset/constants';
 import { chunkAutoChunkSize, getAutoIndexSize } from '@fastgpt/global/core/dataset/training/utils';
 import { type CollectionChunkFormType } from '../Form/CollectionChunkForm';
 import { useLocalStorageState } from 'ahooks';
@@ -82,7 +82,7 @@ export const DatasetImportContext = createContext<DatasetImportContextType>({
   },
   chunkSize: 0,
   chunkOverlapRatio: 0,
-  //@ts-ignore
+  // @ts-expect-error -- createContext 默认占位值，运行时由 Provider 注入真实表单实例
   processParamsForm: undefined,
   autoChunkSize: 0
 });

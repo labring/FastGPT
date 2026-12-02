@@ -12,14 +12,14 @@ import type {
 import type {
   TeamTmbItemType,
   TeamMemberItemType,
-  TeamMemberSchema
+  TeamMemberSchema,
+  TeamInvoiceHeaderType
 } from '@fastgpt/global/support/user/team/type';
 import type { TeamSubSchemaType } from '@fastgpt/global/support/wallet/sub/type';
 import type {
   GetTeamPlanStatusResponse,
   GetTeamPlanEntitlementsResponse
 } from '@fastgpt/global/openapi/support/user/team/api';
-import type { TeamInvoiceHeaderType } from '@fastgpt/global/support/user/team/type';
 import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';
 import type {
   CreateInvitationLinkBodyType,

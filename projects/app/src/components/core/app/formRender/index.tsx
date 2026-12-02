@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Box, Switch } from '@chakra-ui/react';
 import { getSecretPlainValue, getSecretCipherValue } from '@fastgpt/global/common/secret/utils';
 import { formatTime2YMDHMS, formatToISOWithTimezone } from '@fastgpt/global/common/string/time';
@@ -11,7 +11,6 @@ import JSONEditor from '@fastgpt/web/components/common/Textarea/JsonEditor';
 import PromptEditor from '@fastgpt/web/components/common/Textarea/PromptEditor';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
-import { useMemo } from 'react';
 import AIModelSelector from '../../../Select/AIModelSelector';
 import FileSelector from '../FileSelector/index';
 import { InputTypeEnum } from './constant';

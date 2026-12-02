@@ -14,10 +14,10 @@ import MyIcon from '@fastgpt/web/components/common/Icon';
 import {
   getNewToolPreviewNode,
   getAppToolTemplates,
-  getAppToolPaths
+  getAppToolPaths,
+  getTeamAppTemplatesV2
 } from '@/web/core/app/api/tool';
 import MyBox from '@fastgpt/web/components/common/MyBox';
-import { getTeamAppTemplatesV2 } from '@/web/core/app/api/tool';
 import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { getAppFolderPath } from '@/web/core/app/api/app';
 import FolderPath from '@/components/common/folder/Path';
@@ -28,8 +28,10 @@ import { AppContext } from '../../../context';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import { useMemoizedFn } from 'ahooks';
 import MyAvatar from '@fastgpt/web/components/common/Avatar';
-import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
-import type { SelectedToolItemType } from '@fastgpt/global/core/app/formEdit/type';
+import type {
+  AppFormEditFormType,
+  SelectedToolItemType
+} from '@fastgpt/global/core/app/formEdit/type';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import CostTooltip from '@/components/core/app/tool/CostTooltip';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -153,7 +155,6 @@ const ToolSelectModal = ({ onClose, ...props }: Props & { onClose: () => void })
       return rawTemplates;
     }
     return rawTemplates.filter((template) => {
-      // @ts-ignore
       return template.tags?.some((tag) => selectedTagIds.includes(tag));
     });
   }, [rawTemplates, selectedTagIds, templateType]);

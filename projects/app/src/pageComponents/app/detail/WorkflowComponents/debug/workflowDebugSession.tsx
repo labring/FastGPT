@@ -4,7 +4,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createContext, useContextSelector } from 'use-context-selector';
 import { useWorkflowCanvasRendererValue } from '../Flow/canvas/workflowCanvasContext';
 import { AppContext } from '@/pageComponents/app/detail/context';
-import { useWorkflowRuntime } from '@/web/core/workflow/editor/session/workflowSession';
+import {
+  useWorkflowRuntime,
+  useWorkflowOverlayActions
+} from '@/web/core/workflow/editor/session/workflowSession';
 import { postWorkflowDebug } from '@/web/core/workflow/api';
 import { formatTime2YMDHMW } from '@fastgpt/global/common/string/time';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -14,7 +17,6 @@ import type { RuntimeEdgeItemType } from '@fastgpt/global/core/workflow/type/edg
 import type { ChatItemMiniType, UserChatItemValueItemType } from '@fastgpt/global/core/chat/type';
 import type { WorkflowDebugResponse } from '@fastgpt/global/openapi/core/workflow/api';
 import type { WorkflowInteractiveResponseType } from '@fastgpt/global/core/workflow/template/system/interactive/type';
-import { useWorkflowOverlayActions } from '@/web/core/workflow/editor/session/workflowSession';
 import {
   failDebugStep,
   getDebugStepNodeStatus,

@@ -1,5 +1,4 @@
-import { DevApiTagsMap } from '../../../tag';
-import { SystemOpenApiTagMap } from '../../../tag';
+import { DevApiTagsMap, SystemOpenApiTagMap } from '../../../tag';
 import type { OpenAPIPath } from '../../../type';
 import {
   CreateApiCollectionBodySchema,

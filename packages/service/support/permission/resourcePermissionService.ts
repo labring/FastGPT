@@ -2,7 +2,7 @@ import { DbConfigurationError } from '@fastgpt/dal/db/errors';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { OwnerRoleVal, PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
-import type { MongoDeleteResult } from '../../common/mongo';
+import type { MongoDeleteResult, ClientSession, Model } from '../../common/mongo';
 import type {
   CollaboratorIdType,
   CollaboratorItemType
@@ -12,7 +12,6 @@ import {
   bridgeDbSessionToClientSession,
   mongoSessionRun
 } from '../../common/mongo/sessionRun';
-import type { ClientSession, Model } from '../../common/mongo';
 import type { SyncChildrenPermissionResourceType } from './inheritPermission';
 import {
   resourcePermissionRepo,

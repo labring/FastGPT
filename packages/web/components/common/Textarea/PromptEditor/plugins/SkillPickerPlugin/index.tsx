@@ -13,9 +13,8 @@ import {
   KEY_SPACE_COMMAND,
   KEY_ENTER_COMMAND
 } from 'lexical';
-import React, { useState } from 'react';
+import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import ReactDOM from 'react-dom';
-import { useCallback, useEffect, useRef, useMemo } from 'react';
 import { Box, Flex } from '@chakra-ui/react';
 import { useBasicTypeaheadTriggerMatch } from '../../utils';
 import Avatar from '../../../../Avatar';

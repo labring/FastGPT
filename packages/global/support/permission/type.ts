@@ -1,7 +1,6 @@
 import type { UserModelSchema } from '../user/type';
 import type { TeamMemberSchema } from '../user/team/type';
-import type { CommonRoleKeyEnum } from './constant';
-import { type CommonPerKeyEnum, type PerResourceTypeEnum } from './constant';
+import type { CommonRoleKeyEnum, CommonPerKeyEnum, PerResourceTypeEnum } from './constant';
 import type { CollaboratorIdType } from './collaborator';
 
 // PermissionValueType, the type of permission's value is a number, which is a bit field actually.

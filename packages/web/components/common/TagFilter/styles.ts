@@ -1,6 +1,5 @@
 import type { WheelEvent } from 'react';
-import type { SystemStyleObject } from '@chakra-ui/react';
-import type { PlacementWithLogical } from '@chakra-ui/react';
+import type { SystemStyleObject, PlacementWithLogical } from '@chakra-ui/react';
 
 export const FILTER_LIST_HEIGHTS = {
   sm: '168px',

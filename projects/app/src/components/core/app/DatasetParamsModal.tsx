@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { getModelDefault } from '@/web/core/ai/model/modelData';
 import {
   Box,
@@ -26,7 +26,6 @@ import type { ReferenceItemValueType } from '@fastgpt/global/core/workflow/type/
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import NodeInputSelect from '@fastgpt/web/components/core/workflow/NodeInputSelect';
 import { useTranslation } from 'next-i18next';
-import { useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 
 import MyTextarea from '@/components/common/Textarea/MyTextarea';

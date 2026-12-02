@@ -13,9 +13,9 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import {
   FlowNodeInputMap,
   FlowNodeInputTypeEnum,
-  FlowNodeOutputTypeEnum
+  FlowNodeOutputTypeEnum,
+  FlowValueTypeMap
 } from '@fastgpt/global/core/workflow/node/constant';
-import { FlowValueTypeMap } from '@fastgpt/global/core/workflow/node/constant';
 import VariableTable from './VariableTable';
 import IOTitle from '../../components/IOTitle';
 import dynamic from 'next/dynamic';

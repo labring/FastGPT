@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 
-import React, { useEffect, useLayoutEffect, useRef } from 'react';
-import { act } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PaginationProps, PaginationResponse } from '@fastgpt/global/openapi/api';

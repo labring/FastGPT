@@ -7,7 +7,9 @@ import {
   Input,
   InputGroup,
   InputLeftElement,
-  useDisclosure
+  useDisclosure,
+  Box,
+  Wrap
 } from '@chakra-ui/react';
 import MySelect from '@fastgpt/web/components/common/MySelect';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -20,11 +22,12 @@ import { AddIcon } from '@chakra-ui/icons';
 import { deleteFavouriteApp, getFavouriteApps, updateFavouriteAppOrder } from '@/web/core/chat/api';
 import DndDrag, { Draggable } from '@fastgpt/web/components/common/DndDrag';
 import Avatar from '@fastgpt/web/components/common/Avatar';
-import { Box, Wrap } from '@chakra-ui/react';
-import type { ChatFavouriteAppType } from '@fastgpt/global/core/chat/favouriteApp/type';
+import type {
+  ChatFavouriteAppType,
+  ChatFavouriteTagType
+} from '@fastgpt/global/core/chat/favouriteApp/type';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyPopover from '@fastgpt/web/components/common/MyPopover';
-import type { ChatFavouriteTagType } from '@fastgpt/global/core/chat/favouriteApp/type';
 import dynamic from 'next/dynamic';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import PopoverConfirm from '@fastgpt/web/components/common/MyPopover/PopoverConfirm';

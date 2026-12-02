@@ -1,4 +1,8 @@
-import { createTestWorkflowDispatch } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
+import {
+  createTestWorkflowDispatch,
+  createTestWorkflowFileContext,
+  runWithTestWorkflowContext as runWithContext
+} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatchTool as dispatchToolWithoutContext } from '@fastgpt/service/core/workflow/dispatch/ai/agent/sub/tool';
 import { getSystemToolRunTimeNodeFromSystemToolset } from '@fastgpt/service/core/workflow/utils';
@@ -10,10 +14,6 @@ import { PluginPermissionEnum } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
-import {
-  createTestWorkflowFileContext,
-  runWithTestWorkflowContext as runWithContext
-} from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
 
 const {
   authAppByTmbIdMock,

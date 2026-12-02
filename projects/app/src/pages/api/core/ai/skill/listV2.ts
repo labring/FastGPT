@@ -4,7 +4,10 @@ import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
 import { normalizeParentId } from '@fastgpt/global/common/parentFolder/depth';
-import { getAgentSkillFolderAccess } from '@fastgpt/service/core/ai/skill/manage';
+import {
+  getAgentSkillFolderAccess,
+  listReadableAgentSkills
+} from '@fastgpt/service/core/ai/skill/manage';
 import {
   ListSkillsResponseSchema,
   ListSkillsV2QuerySchema,
@@ -12,7 +15,6 @@ import {
   type ListSkillsV2Query
 } from '@fastgpt/global/openapi/core/ai/skill/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { listReadableAgentSkills } from '@fastgpt/service/core/ai/skill/manage';
 
 /** 分页或按 ID 列出可读技能；解析时优先保留 ID 查询字段，并约束 ID 数量。 */
 async function handler(req: ApiRequestProps<ListSkillsV2Query>): Promise<ListSkillsResponse> {

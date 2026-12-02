@@ -7,7 +7,7 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
-import type { AppResourceType } from '@fastgpt/global/core/app/type';
+import type { AppResourceType, AppSchemaType } from '@fastgpt/global/core/app/type';
 import type { WorkflowResourceContext } from '@fastgpt/global/core/workflow/runtime/type';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import mongoose, { Types } from '../../../common/mongo';
@@ -22,7 +22,6 @@ import { MongoAgentSkills } from '../../ai/skill/model/schema';
 import { MongoApp } from '../../app/schema';
 import { getAppVersionById } from '../../app/version/controller';
 import { MongoDataset } from '../../dataset/schema';
-import type { AppSchemaType } from '@fastgpt/global/core/app/type';
 import { getWorkflowResourceContext } from '../dispatch/context';
 import { hasWorkflowResource, createWorkflowResourceContext } from '../dispatch/context/resource';
 
