@@ -1,8 +1,7 @@
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
-import { createRoot, type Root } from 'react-dom/client';
-import { Simulate } from 'react-dom/test-utils';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Root } from 'react-dom/client';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key })
@@ -59,10 +58,48 @@ vi.mock('@fastgpt/web/components/common/MyLoading', () => ({
   default: () => null
 }));
 
-import { DatasetImportContext } from '@/pageComponents/dataset/detail/Import/Context';
-import ExternalFileCollection, {
-  extractFilenameFromExternalUrl
-} from '@/pageComponents/dataset/detail/Import/diffSource/ExternalFile';
+let dom: JSDOM;
+let createRootFn: typeof import('react-dom/client').createRoot;
+let simulate: typeof import('react-dom/test-utils').Simulate;
+let useContextFn: typeof import('use-context-selector').useContext;
+let DatasetImportContext: typeof import('@/pageComponents/dataset/detail/Import/Context').DatasetImportContext;
+let ExternalFileCollection: typeof import('@/pageComponents/dataset/detail/Import/diffSource/ExternalFile').default;
+let extractFilenameFromExternalUrl: typeof import('@/pageComponents/dataset/detail/Import/diffSource/ExternalFile').extractFilenameFromExternalUrl;
+
+beforeAll(async () => {
+  // 在加载 react-dom 与依赖 use-context-selector 的组件前初始化 JSDOM，
+  // 避免 React DOM 特性探测误判为旧版 IE 并触发 attachEvent/detachEvent 异常。
+  dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: 'http://localhost/'
+  });
+  vi.stubGlobal('window', dom.window);
+  vi.stubGlobal('document', dom.window.document);
+  vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+  vi.stubGlobal('HTMLInputElement', dom.window.HTMLInputElement);
+  vi.stubGlobal('FileList', dom.window.FileList);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+  const [reactDomClient, reactDomTestUtils, contextSelector, importContextMod, externalFileMod] =
+    await Promise.all([
+      import('react-dom/client'),
+      import('react-dom/test-utils'),
+      import('use-context-selector'),
+      import('@/pageComponents/dataset/detail/Import/Context'),
+      import('@/pageComponents/dataset/detail/Import/diffSource/ExternalFile')
+    ]);
+
+  createRootFn = reactDomClient.createRoot;
+  simulate = reactDomTestUtils.Simulate;
+  useContextFn = contextSelector.useContext;
+  DatasetImportContext = importContextMod.DatasetImportContext;
+  ExternalFileCollection = externalFileMod.default;
+  extractFilenameFromExternalUrl = externalFileMod.extractFilenameFromExternalUrl;
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+  dom.window.close();
+});
 
 describe('extractFilenameFromExternalUrl', () => {
   it('extracts decoded filename from standard and signed URLs', () => {
@@ -85,48 +122,45 @@ describe('extractFilenameFromExternalUrl', () => {
 });
 
 describe('ExternalFileCollection form interaction', () => {
-  let dom: JSDOM;
   let container: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
-    dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
-    vi.stubGlobal('window', dom.window);
-    vi.stubGlobal('document', dom.window.document);
-    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
-    vi.stubGlobal('HTMLInputElement', dom.window.HTMLInputElement);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    container = dom.window.document.getElementById('root') as HTMLDivElement;
-    root = createRoot(container);
+    container = dom.window.document.createElement('div');
+    dom.window.document.body.appendChild(container);
+    root = createRootFn(container);
   });
 
   afterEach(async () => {
     await act(async () => {
       root.unmount();
     });
-    vi.unstubAllGlobals();
-    dom.window.close();
+    container.remove();
   });
 
   it('preserves manual filename and externalFileId on URL blur and enables Next for extensionless URLs', async () => {
     const setSources = vi.fn();
     const goToNext = vi.fn();
 
-    await act(async () => {
-      root.render(
-        React.createElement(
-          DatasetImportContext.Provider,
-          {
-            value: {
-              activeStep: 0,
-              sources: [],
-              setSources,
-              goToNext
-            } as any
-          },
-          React.createElement(ExternalFileCollection)
-        )
+    const Harness = () => {
+      const defaultImportContext = useContextFn(DatasetImportContext);
+      return React.createElement(
+        DatasetImportContext.Provider,
+        {
+          value: {
+            ...defaultImportContext,
+            activeStep: 0,
+            sources: [],
+            setSources,
+            goToNext
+          }
+        },
+        React.createElement(ExternalFileCollection)
       );
+    };
+
+    await act(async () => {
+      root.render(React.createElement(Harness));
     });
 
     const getRowInputs = (rowIndex: number) =>
@@ -142,14 +176,14 @@ describe('ExternalFileCollection form interaction', () => {
     const [url0, id0, name0] = getRowInputs(0);
     await act(async () => {
       id0.value = 'ext-001';
-      Simulate.change(id0);
+      simulate.change(id0);
       name0.value = 'manual.txt';
-      Simulate.change(name0);
+      simulate.change(name0);
     });
     await act(async () => {
       url0.value = 'https://example.invalid/api/doc/123';
-      Simulate.change(url0);
-      Simulate.blur(url0);
+      simulate.change(url0);
+      simulate.blur(url0);
     });
 
     // 无扩展名 URL 也应实时启用“下一步”，且保留手填的 sourceName 与 externalFileId
@@ -161,14 +195,14 @@ describe('ExternalFileCollection form interaction', () => {
     const [url1] = getRowInputs(1);
     await act(async () => {
       url1.value = 'https://example.invalid/docs/auto_fill.pdf?token=secret#p=1';
-      Simulate.change(url1);
-      Simulate.blur(url1);
+      simulate.change(url1);
+      simulate.blur(url1);
     });
     expect(getRowInputs(1)[2].value).toBe('auto_fill.pdf');
 
     // 点击“下一步”，断言提交给 setSources 的三字段完整准确
     await act(async () => {
-      Simulate.click(nextBtn());
+      simulate.click(nextBtn());
     });
     await act(async () => {
       await Promise.resolve();

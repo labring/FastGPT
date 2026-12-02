@@ -6,9 +6,32 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdminFbkType } from '@fastgpt/global/core/chat/type';
 
 const getDatasetDataItemByIdMock = vi.hoisted(() => vi.fn());
+const toastMock = vi.hoisted(() => vi.fn());
 
 vi.mock('next-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key })
+}));
+
+vi.mock('@fastgpt/web/hooks/useToast', () => ({
+  useToast: () => ({ toast: toastMock })
+}));
+
+vi.mock('@fastgpt/web/components/common/MyModal', () => ({
+  default: ({
+    title,
+    children
+  }: {
+    title?: React.ReactNode;
+    children?: React.ReactNode;
+    isOpen?: boolean;
+    onClose?: () => void;
+  }) =>
+    React.createElement(
+      'div',
+      { 'data-testid': 'legacy-resolve-error-modal' },
+      React.createElement('div', { 'data-testid': 'modal-title' }, title),
+      children
+    )
 }));
 
 vi.mock('@chakra-ui/react', () => ({
@@ -20,7 +43,12 @@ vi.mock('@chakra-ui/react', () => ({
     React.createElement('div', { onClick }, children),
   Flex: ({ children }: { children?: React.ReactNode }) =>
     React.createElement('div', null, children),
-  Grid: ({ children }: { children?: React.ReactNode }) => React.createElement('div', null, children)
+  Grid: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('div', null, children),
+  ModalBody: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('div', { 'data-testid': 'modal-body' }, children),
+  ModalFooter: ({ children }: { children?: React.ReactNode }) =>
+    React.createElement('div', { 'data-testid': 'modal-footer' }, children)
 }));
 
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({ default: () => null }));
@@ -193,5 +221,89 @@ describe('SelectMarkCollection', () => {
         a: 'legacy a'
       }
     ]);
+  });
+
+  it('preserves feedbackDataId and blocks create flow when legacy detail lookup rejects, supporting retry and close', async () => {
+    const datasetId = '68ad85a7463006c963799a01';
+    const collectionAId = '68ad85a7463006c963799b01';
+    const feedbackDataId = '68ad85a7463006c963799c01';
+
+    getDatasetDataItemByIdMock
+      .mockRejectedValueOnce(new Error('504 Gateway Timeout'))
+      .mockResolvedValueOnce({
+        id: feedbackDataId,
+        datasetId,
+        collectionId: collectionAId,
+        q: 'legacy q',
+        a: 'legacy a'
+      });
+
+    const latestMarkRef: { current?: AdminMarkType } = {};
+    const onClose = vi.fn();
+
+    const Harness = () => {
+      const [markData, setMarkData] = useState<AdminMarkType>({
+        datasetId,
+        collectionId: '',
+        feedbackDataId,
+        q: 'legacy q',
+        a: 'legacy a'
+      });
+      latestMarkRef.current = markData;
+      return React.createElement(SelectMarkCollection, {
+        adminMarkData: markData,
+        setAdminMarkData: setMarkData,
+        onSuccess: vi.fn(),
+        onClose
+      });
+    };
+
+    await act(async () => {
+      root.render(React.createElement(Harness));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 请求失败后不得清空 feedbackDataId，也不得退回选择集合或新建流程
+    expect(latestMarkRef.current?.feedbackDataId).toBe(feedbackDataId);
+    expect(container.querySelector('[data-testid="select-collection-b"]')).toBeNull();
+    expect(container.querySelector('[data-testid="input-data-modal"]')).toBeNull();
+    expect(container.querySelector('[data-testid="legacy-resolve-error-modal"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="modal-body"]')?.textContent).toContain(
+      '504 Gateway Timeout'
+    );
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'error', title: '504 Gateway Timeout' })
+    );
+
+    // 点击关闭可直接退出
+    const closeBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'common:Close'
+    )!;
+    await act(async () => {
+      Simulate.click(closeBtn);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // 点击重试仍携带原 feedbackDataId，成功后打开原集合编辑弹窗
+    const retryBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'common:password_verification_retry'
+    )!;
+    await act(async () => {
+      Simulate.click(retryBtn);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(getDatasetDataItemByIdMock).toHaveBeenCalledTimes(2);
+    expect(getDatasetDataItemByIdMock).toHaveBeenNthCalledWith(2, feedbackDataId);
+    expect(latestMarkRef.current?.feedbackDataId).toBe(feedbackDataId);
+    expect(
+      container
+        .querySelector('[data-testid="input-data-modal"]')
+        ?.getAttribute('data-collection-id')
+    ).toBe(collectionAId);
   });
 });

@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { useTheme, Button, Box, Card, Flex, Grid } from '@chakra-ui/react';
+import React, { useRef } from 'react';
+import { useTheme, Button, Box, Card, Flex, Grid, ModalBody, ModalFooter } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -10,7 +10,10 @@ import { type AdminFbkType } from '@fastgpt/global/core/chat/type';
 import SelectCollections from '@/web/core/dataset/components/SelectCollections';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import MyModal from '@fastgpt/web/components/common/MyModal';
 import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { useRequest } from '@fastgpt/web/hooks/useRequest';
+import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getDatasetDataItemById } from '@/web/core/dataset/api/data';
 
 const InputDataModal = dynamic(
@@ -53,46 +56,65 @@ const SelectMarkCollection = ({
     adminMarkData.feedbackDataId && !adminMarkData.collectionId
   );
 
-  // 历史标注记录只存了 feedbackDataId 而缺少 collectionId：编辑时先按条目 ID 查出真实归属集合，
-  // 避免让用户误选另一个集合导致数据更新在旧集合 A、标注却记成新集合 B。
-  useEffect(() => {
-    const legacyFeedbackDataId = adminMarkData.feedbackDataId;
-    if (!legacyFeedbackDataId || adminMarkData.collectionId) return;
-
-    let cancelled = false;
-
-    void getDatasetDataItemById(legacyFeedbackDataId)
-      .then((detail) => {
-        if (cancelled) return;
-        if (detail?.collectionId) {
-          setAdminMarkData({
-            ...adminMarkData,
-            datasetId: detail.datasetId || adminMarkData.datasetId,
-            collectionId: detail.collectionId
-          });
-        } else {
-          // 找不到原集合信息时清除旧条目引用，退回新建标注流程避免错配集合。
-          setAdminMarkData({
-            ...adminMarkData,
-            feedbackDataId: undefined
-          });
-        }
-      })
-      .catch(() => {
-        if (cancelled) return;
+  // 历史标注记录只存了 feedbackDataId 而缺少 collectionId：编辑时先按条目 ID 查出真实归属集合。
+  // 请求失败时保留原 feedbackDataId、提示失败并允许重试或退出，避免清空 ID 后误走新建流程产生重复条目。
+  const {
+    loading: isResolvingLegacyCollection,
+    error: legacyResolveError,
+    run: retryResolveLegacyCollection
+  } = useRequest(
+    async () => {
+      if (!adminMarkData.feedbackDataId) return;
+      const detail = await getDatasetDataItemById(adminMarkData.feedbackDataId);
+      if (!detail?.collectionId) {
+        throw new Error(t('common:load_failed'));
+      }
+      return detail;
+    },
+    {
+      manual: false,
+      ready: needsLegacyCollectionResolve,
+      refreshDeps: [adminMarkData.feedbackDataId],
+      errorToast: t('common:load_failed'),
+      onSuccess: (detail) => {
+        if (!detail?.collectionId) return;
         setAdminMarkData({
           ...adminMarkData,
-          feedbackDataId: undefined
+          datasetId: detail.datasetId || adminMarkData.datasetId,
+          collectionId: detail.collectionId
         });
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [adminMarkData, setAdminMarkData]);
+      }
+    }
+  );
 
   if (needsLegacyCollectionResolve) {
-    return null;
+    if (!legacyResolveError) {
+      return null;
+    }
+
+    const errorText = t(getErrText(legacyResolveError, t('common:load_failed')) as any);
+    return (
+      <MyModal
+        isOpen
+        isCentered
+        onClose={onClose}
+        title={t('common:load_failed')}
+        isLoading={isResolvingLegacyCollection}
+      >
+        <ModalBody>{errorText}</ModalBody>
+        <ModalFooter gap={2}>
+          <Button variant={'whiteBase'} onClick={onClose}>
+            {t('common:Close')}
+          </Button>
+          <Button
+            isLoading={isResolvingLegacyCollection}
+            onClick={() => retryResolveLegacyCollection()}
+          >
+            {t('common:password_verification_retry')}
+          </Button>
+        </ModalFooter>
+      </MyModal>
+    );
   }
 
   return (
