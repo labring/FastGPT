@@ -593,8 +593,10 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       usageId: 'usage-1',
       toolId: 'systemTool-kbSearch',
       isRoot: true,
+      hasVerifiedMember: true,
       authorizedDatasetIds: ['507f1f77bcf86cd799439011']
     });
+    expect(session.isAnonymousVisitor).toBeUndefined();
 
     const withoutAppId = prepareSystemToolInvoke({
       chatId: 'chat-1',
@@ -608,6 +610,26 @@ describe('prepareSystemToolInvoke & InvokeProcessor dataset:read', () => {
       rawToolInput: { datasetIds: ['507f1f77bcf86cd799439011'] }
     });
     expect(withoutAppId.invokeToken).toBeUndefined();
+  });
+
+  it('prepareSystemToolInvoke 为匿名分享访客写入 isAnonymousVisitor 而不写入 hasVerifiedMember', () => {
+    const prepared = prepareSystemToolInvoke({
+      appId: 'app-1',
+      chatId: 'chat-1',
+      uId: 'share-visitor-1',
+      teamId: 'team-1',
+      tmbId: 'publisher-member-1',
+      isAnonymousVisitor: true,
+      permissions: [PluginPermissionEnum['dataset:read']],
+      inputSchema: datasetToolSchema,
+      rawToolInput: { query: 'hello' }
+    });
+
+    const anonymousSession = InvokeProcessor.getInstanceFromToken(
+      prepared.invokeToken
+    ).getDatasetReadSession();
+    expect(anonymousSession.isAnonymousVisitor).toBe(true);
+    expect(anonymousSession.hasVerifiedMember).toBeUndefined();
   });
 
   it('isDebugInvokeToolId 识别调试前缀并忽略普通工具或空值', () => {

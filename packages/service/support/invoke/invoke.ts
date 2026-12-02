@@ -320,7 +320,7 @@ export const prepareSystemToolInvoke = ({
         tmbId,
         usageId,
         toolId,
-        ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : {}),
+        ...(isAnonymousVisitor ? { isAnonymousVisitor: true } : { hasVerifiedMember: true }),
         ...(resourceContext?.isRoot ? { isRoot: true } : {}),
         ...(authorizedModelIds.length > 0 ? { authorizedModelIds } : {}),
         ...(authorizedDatasetIds.length > 0 ? { authorizedDatasetIds } : {})

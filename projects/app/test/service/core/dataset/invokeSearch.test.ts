@@ -253,6 +253,7 @@ describe('createInvokeDatasetSearchRuntime', () => {
     const runtime = createInvokeDatasetSearchRuntime({
       authorizedDatasetIds: [DATASET_SNAPSHOT_ID],
       authorizedModelIds: [LLM_MODEL_ID],
+      hasVerifiedMember: true,
       modelHandle: createTestModelHandle(),
       datasetRepo: {
         findActiveSearchTargetById: mocks.findActiveSearchTargetById
@@ -351,12 +352,128 @@ describe('createInvokeDatasetSearchRuntime', () => {
       })
     ).rejects.toBe('unAuthModel');
 
-    // Default rerank (modelId omitted) + pre-authorized extension model succeeds without publisher member ACL lookup
-    const models = await runtime.resolveModels({
+    // Default rerank (modelId omitted) is rejected when default model is not in authorizedModelIds
+    await expect(
+      runtime.resolveModels({
+        actor,
+        datasets: [snapshotDataset],
+        rerank: { enabled: true },
+        queryExtension: { enabled: false }
+      })
+    ).rejects.toBe('unAuthModel');
+
+    // Default queryExtension (modelId omitted) is rejected when default model is not in authorizedModelIds
+    const rerankOnlyRuntime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID],
+      authorizedModelIds: [RERANK_MODEL_ID],
+      isAnonymousVisitor: true,
+      modelHandle: createTestModelHandle(),
+      datasetRepo: {
+        findActiveSearchTargetById: mocks.findActiveSearchTargetById
+      },
+      datasetCollectionRepo: {
+        findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
+      }
+    });
+    await expect(
+      rerankOnlyRuntime.resolveModels({
+        actor,
+        datasets: [snapshotDataset],
+        rerank: { enabled: true },
+        queryExtension: { enabled: true }
+      })
+    ).rejects.toBe('unAuthModel');
+
+    // Default rerank (modelId omitted) + pre-authorized extension model succeeds when both are in authorizedModelIds
+    const fullAuthorizedRuntime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID],
+      authorizedModelIds: [LLM_MODEL_ID, RERANK_MODEL_ID],
+      isAnonymousVisitor: true,
+      modelHandle: createTestModelHandle(),
+      datasetRepo: {
+        findActiveSearchTargetById: mocks.findActiveSearchTargetById
+      },
+      datasetCollectionRepo: {
+        findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
+      }
+    });
+    const models = await fullAuthorizedRuntime.resolveModels({
       actor,
       datasets: [snapshotDataset],
       rerank: { enabled: true },
       queryExtension: { enabled: true, modelId: LLM_MODEL_ID }
+    });
+    expect(models.embeddings).toEqual([embeddingSnapshotModel]);
+    expect(models.rerank).toEqual(rerankModel);
+    expect(models.queryExtension).toEqual(extensionLLMModel);
+    expect(mocks.getAuthorizedModelIds).not.toHaveBeenCalled();
+    expect(mocks.assertAuthModels).not.toHaveBeenCalled();
+  });
+
+  it('blocks member ACL fallback and unauthorized default models for legacy sessions lacking hasVerifiedMember', async () => {
+    const snapshotDataset = {
+      _id: DATASET_SNAPSHOT_ID,
+      teamId: 'team-1',
+      name: 'Published KB',
+      type: DatasetTypeEnum.dataset,
+      vectorModelId: EMBEDDING_SNAPSHOT_MODEL_ID
+    };
+    mocks.findActiveSearchTargetById.mockResolvedValue(snapshotDataset);
+
+    const legacyRuntime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID],
+      authorizedModelIds: [LLM_MODEL_ID],
+      modelHandle: createTestModelHandle(),
+      datasetRepo: {
+        findActiveSearchTargetById: mocks.findActiveSearchTargetById
+      },
+      datasetCollectionRepo: {
+        findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
+      }
+    });
+
+    await expect(
+      legacyRuntime.permissions.loadReadableDataset({ actor, datasetId: DATASET_SNAPSHOT_ID })
+    ).resolves.toEqual(snapshotDataset);
+
+    await expect(
+      legacyRuntime.permissions.loadReadableDataset({ actor, datasetId: DATASET_UNCHECKED_ID })
+    ).rejects.toBe(DatasetErrEnum.unAuthDataset);
+    expect(mocks.authDatasetByTmbId).not.toHaveBeenCalled();
+
+    await expect(
+      legacyRuntime.permissions.resolveReadableCollectionIds({
+        actor,
+        datasetIds: [DATASET_SNAPSHOT_ID, DATASET_UNCHECKED_ID]
+      })
+    ).rejects.toBe(DatasetErrEnum.unAuthDataset);
+    expect(mocks.resolveReadableCollectionIds).not.toHaveBeenCalled();
+
+    await expect(
+      legacyRuntime.resolveModels({
+        actor,
+        datasets: [snapshotDataset],
+        rerank: { enabled: true },
+        queryExtension: { enabled: false }
+      })
+    ).rejects.toBe('unAuthModel');
+
+    const snapshotModelRuntime = createInvokeDatasetSearchRuntime({
+      authorizedDatasetIds: [DATASET_SNAPSHOT_ID],
+      authorizedModelIds: [LLM_MODEL_ID, RERANK_MODEL_ID],
+      modelHandle: createTestModelHandle(),
+      datasetRepo: {
+        findActiveSearchTargetById: mocks.findActiveSearchTargetById
+      },
+      datasetCollectionRepo: {
+        findNonFolderIdsByDatasetIds: mocks.findNonFolderIdsByDatasetIds
+      }
+    });
+    const models = await snapshotModelRuntime.resolveModels({
+      actor,
+      datasets: [snapshotDataset],
+      rerank: { enabled: true },
+      queryExtension: { enabled: true }
     });
     expect(models.embeddings).toEqual([embeddingSnapshotModel]);
     expect(models.rerank).toEqual(rerankModel);

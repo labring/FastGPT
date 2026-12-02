@@ -47,6 +47,7 @@ const defaultDatasetCollectionRepo = injectRepo(DatasetCollectionSearchRepoToken
 export const createInvokeDatasetSearchRuntime = ({
   authorizedDatasetIds = [],
   authorizedModelIds = [],
+  hasVerifiedMember = false,
   isAnonymousVisitor = false,
   modelHandle,
   datasetRepo = defaultDatasetRepo,
@@ -54,11 +55,13 @@ export const createInvokeDatasetSearchRuntime = ({
 }: {
   authorizedDatasetIds?: string[];
   authorizedModelIds?: string[];
+  hasVerifiedMember?: boolean;
   isAnonymousVisitor?: boolean;
   modelHandle?: ModelHandle;
   datasetRepo?: DatasetSearchRepository;
   datasetCollectionRepo?: DatasetCollectionSearchRepository;
 }): DatasetSearchRuntime => {
+  const allowMemberAclFallback = hasVerifiedMember && !isAnonymousVisitor;
   const authorizedDatasetIdSet = new Set(
     authorizedDatasetIds.map((id) => normalizeEntityId(id.trim()))
   );
@@ -82,8 +85,7 @@ export const createInvokeDatasetSearchRuntime = ({
           }
           return dataset;
         }
-
-        if (isAnonymousVisitor) {
+        if (!allowMemberAclFallback) {
           throw DatasetErrEnum.unAuthDataset;
         }
 
@@ -96,7 +98,7 @@ export const createInvokeDatasetSearchRuntime = ({
         if (uncheckedIds.length === 0) {
           return undefined;
         }
-        if (isAnonymousVisitor) {
+        if (!allowMemberAclFallback) {
           throw DatasetErrEnum.unAuthDataset;
         }
 
@@ -134,7 +136,7 @@ export const createInvokeDatasetSearchRuntime = ({
         queryExtension.modelId &&
         authorizedModelIdSet.has(normalizeEntityId(queryExtension.modelId.trim()))
       );
-      if (isAnonymousVisitor) {
+      if (!allowMemberAclFallback) {
         if (hasUncheckedDataset) {
           throw DatasetErrEnum.unAuthDataset;
         }
@@ -146,7 +148,7 @@ export const createInvokeDatasetSearchRuntime = ({
         }
       }
       const needMemberModelAuth =
-        !isAnonymousVisitor &&
+        allowMemberAclFallback &&
         (hasUncheckedDataset ||
           (rerank.enabled && !isPreAuthorizedRerankModel) ||
           (queryExtension.enabled && !isPreAuthorizedExtensionModel));
@@ -193,6 +195,17 @@ export const createInvokeDatasetSearchRuntime = ({
               }
             )
         : undefined;
+
+      if (!allowMemberAclFallback) {
+        const hasUnauthorizedResolvedModel =
+          (rerankModel &&
+            !authorizedModelIdSet.has(normalizeEntityId(rerankModel.modelId.trim()))) ||
+          (extensionModel &&
+            !authorizedModelIdSet.has(normalizeEntityId(extensionModel.modelId.trim())));
+        if (hasUnauthorizedResolvedModel) {
+          throw ModelErrEnum.unAuthModel;
+        }
+      }
 
       const modelIdsToAuth = [
         isPreAuthorizedRerankModel ? undefined : rerankModel?.modelId,
@@ -249,6 +262,7 @@ export const searchDatasetForInvoke = ({
       ...createInvokeDatasetSearchRuntime({
         authorizedDatasetIds: session.authorizedDatasetIds,
         authorizedModelIds: session.authorizedModelIds,
+        hasVerifiedMember: session.hasVerifiedMember,
         isAnonymousVisitor: session.isAnonymousVisitor,
         modelHandle
       }),
