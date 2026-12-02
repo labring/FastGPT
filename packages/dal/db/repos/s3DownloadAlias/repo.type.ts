@@ -50,6 +50,8 @@ export type S3DownloadAliasLookupBatchResult = {
   serverTime: Date;
 };
 
+export const DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT = 500;
+
 export type S3DownloadAliasRepository = {
   /** 按 `aliasId` 查询未过期下载别名（单次查询内基于数据库服务端时钟判定 `purgeAt > dbNow`）。 */
   findByAliasId: (params: {
@@ -81,6 +83,12 @@ export type S3DownloadAliasRepository = {
   deleteByObjects: (params: {
     bucketName: string;
     objectKeys: string[];
+    tx?: DbSession;
+  }) => Promise<number>;
+  /** 按 `purgeAt <= before` 有界分批清理已过期下载别名（缺省 `before` 取数据库服务端时间，提前对齐无 TTL 引擎清理契约）。 */
+  deleteExpiredBefore: (params?: {
+    before?: Date;
+    limit?: number;
     tx?: DbSession;
   }) => Promise<number>;
 };

@@ -16,7 +16,12 @@ import { createPool } from 'mysql2';
 import z from 'zod';
 import { DbConfigurationError } from './errors';
 import { readMongoServerTime } from './mongo/base';
-import type { MongoCollectionDefinition } from './mongo/collection';
+import type { MongoCollectionDefinition, MongoCollectionIndexDef } from './mongo/collection';
+import {
+  syncMongoCollectionIndexes,
+  type LiveMongoIndexSpec,
+  type MongoIndexSyncReport
+} from './mongo/indexSync';
 import { createMongoRuntimeDeps } from './mongo/runtime';
 import { createOceanBaseRuntimeDeps } from './oceanbase/runtime';
 import {
@@ -26,7 +31,8 @@ import {
   getDbRuntime,
   type DbRuntime
 } from './runtime';
-import type { DbDatasource, DbDialect, DbLogMode, DbTransactionRunner } from './types';
+import { createManagedDbSession, runInTransaction } from './transaction';
+import type { DbDatasource, DbDialect, DbLogMode, DbSession, DbTransactionRunner } from './types';
 
 export type MongoTestHarness = {
   client: Mongoose;
@@ -337,11 +343,13 @@ export const createOceanBaseTestHarness = async ({
   uri,
   tables,
   ddls = [],
+  logDdls = [],
   logMode = 'shared'
 }: {
   uri: string;
   tables: readonly string[];
   ddls?: readonly string[];
+  logDdls?: readonly string[];
   logMode?: DbLogMode;
 }): Promise<OceanBaseTestHarness> => {
   await closeDbRuntime();
@@ -379,6 +387,9 @@ export const createOceanBaseTestHarness = async ({
 
     for (const ddl of ddls) {
       await sql.raw(ddl).execute(mainDb);
+    }
+    for (const ddl of logDdls) {
+      await sql.raw(ddl).execute(logDb);
     }
 
     const clearTables = async (targetDb: Kysely<any>) => {
@@ -709,14 +720,17 @@ export type InspectedMongoExplain = {
  * 消除各契约测试重复解包 `stages[0].$cursor`、校验 `MongoExplainStatsSchema` 与扫描阶段遍历逻辑。
  */
 export const inspectMongoExplainResult = (rawExplain: unknown): InspectedMongoExplain => {
-  const firstStage: unknown =
-    isPlainRecord(rawExplain) && Array.isArray(rawExplain.stages)
-      ? rawExplain.stages[0]
-      : undefined;
+  const rawStages =
+    isPlainRecord(rawExplain) && Array.isArray(rawExplain.stages) ? rawExplain.stages : undefined;
+  const firstStage: unknown = rawStages?.[0];
   const cursorExplain: unknown =
     isPlainRecord(firstStage) && '$cursor' in firstStage ? firstStage.$cursor : rawExplain;
   const explain = MongoExplainStatsSchema.parse(cursorExplain);
   const stages = collectMongoWinningPlanStages(explain);
+  // 聚合管道 stages[0].$cursor 之后的顶层 `$sort` 阶段不在 winningPlan 树内，必须一并检测。
+  const hasPipelineSort =
+    rawStages !== undefined &&
+    rawStages.slice(1).some((stage) => isPlainRecord(stage) && '$sort' in stage);
 
   return {
     explain,
@@ -724,8 +738,248 @@ export const inspectMongoExplainResult = (rawExplain: unknown): InspectedMongoEx
     hasStage: (stageName) => stages.some((stage) => stage.stage === stageName),
     usesIndex: (indexName) => stages.some((stage) => isMongoIndexScanStage(stage, indexName)),
     hasCollscan: stages.some((stage) => stage.stage === 'COLLSCAN'),
-    hasSort: stages.some((stage) => stage.stage === 'SORT')
+    hasSort: stages.some((stage) => stage.stage === 'SORT') || hasPipelineSort
   };
+};
+
+export type CapturableMongoModelMethod =
+  | 'find'
+  | 'findOne'
+  | 'updateOne'
+  | 'updateMany'
+  | 'deleteOne'
+  | 'deleteMany'
+  | 'findOneAndUpdate';
+
+/**
+ * 拦截真实发出的 Mongoose 查询/更新命令，提取真实 `filter`（及可选 `sort`）并执行 `explain('executionStats')`，
+ * 防止手抄伪造 filter 导致索引测试失真。
+ */
+export const captureAndExplainMongoQuery = async <TDoc>({
+  model,
+  method,
+  run
+}: {
+  model: Model<TDoc>;
+  method: CapturableMongoModelMethod;
+  run: () => Promise<unknown>;
+}): Promise<{
+  filter: Record<string, unknown>;
+  sort?: Record<string, unknown>;
+  explain: InspectedMongoExplain;
+}> => {
+  let capturedFilter: Record<string, unknown> | undefined;
+  let capturedSort: Record<string, unknown> | undefined;
+
+  const original = model[method] as (...args: unknown[]) => unknown;
+  const patched = function (this: unknown, ...args: unknown[]) {
+    if (capturedFilter === undefined) {
+      capturedFilter = isPlainRecord(args[0]) ? { ...args[0] } : {};
+      const optionsArg = method === 'find' || method === 'findOne' ? args[2] : args[1];
+      if (isPlainRecord(optionsArg) && isPlainRecord(optionsArg.sort)) {
+        capturedSort = { ...optionsArg.sort };
+      }
+    }
+    const result = original.apply(this, args);
+    if (
+      (method === 'find' || method === 'findOne') &&
+      isPlainRecord(result) &&
+      typeof result.sort === 'function'
+    ) {
+      const originalSort = result.sort as (...sortArgs: unknown[]) => unknown;
+      result.sort = function (this: unknown, ...sortArgs: unknown[]) {
+        if (capturedSort === undefined && isPlainRecord(sortArgs[0])) {
+          capturedSort = { ...sortArgs[0] };
+        }
+        return originalSort.apply(this, sortArgs);
+      };
+    }
+    return result;
+  };
+
+  Object.defineProperty(model, method, {
+    value: patched,
+    configurable: true,
+    writable: true
+  });
+
+  try {
+    await run();
+  } finally {
+    Object.defineProperty(model, method, {
+      value: original,
+      configurable: true,
+      writable: true
+    });
+  }
+
+  if (capturedFilter === undefined) {
+    throw new Error(`captureAndExplainMongoQuery: expected model.${method}() to be invoked`);
+  }
+
+  const rawExplain = await model
+    .find(capturedFilter, { _id: 1 }, capturedSort !== undefined ? { sort: capturedSort } : {})
+    .explain('executionStats');
+
+  return {
+    filter: capturedFilter,
+    ...(capturedSort !== undefined ? { sort: capturedSort } : {}),
+    explain: inspectMongoExplainResult(rawExplain)
+  };
+};
+
+/**
+ * 在真实 Mongo 集合上验证存量旧索引原地升级兼容性：
+ * 清空非 `_id_` 索引 → 写入历史存量索引 → 执行 `syncMongoCollectionIndexes` →
+ * 校验零错误/零漂移告警、全部存量索引名原样保留、且新增托管索引已就绪。
+ */
+export const assertLegacyMongoIndexUpgradeInPlace = async ({
+  client,
+  collection,
+  legacyIndexes,
+  expectedCreatedIndexNames = []
+}: {
+  client: Mongoose;
+  collection: MongoCollectionDefinition<any>;
+  legacyIndexes: readonly MongoCollectionIndexDef[];
+  expectedCreatedIndexNames?: readonly string[];
+}): Promise<{
+  report: MongoIndexSyncReport;
+  liveIndexes: LiveMongoIndexSpec[];
+}> => {
+  const db = client.connection.db;
+  if (db === undefined) {
+    throw new DbConfigurationError('MongoDB connection is not established');
+  }
+
+  const mongoCol = db.collection(collection.name);
+  await mongoCol.dropIndexes().catch((error: unknown) => {
+    const code = isPlainRecord(error) ? error.code : undefined;
+    if (code !== 26) {
+      throw error;
+    }
+  });
+
+  const legacyNames: string[] = [];
+  for (const def of legacyIndexes) {
+    const createdName = await mongoCol.createIndex(
+      def.key as Record<string, 1 | -1>,
+      def.options as Record<string, unknown> | undefined
+    );
+    legacyNames.push(createdName);
+  }
+
+  const report = await syncMongoCollectionIndexes({
+    client,
+    collections: [collection],
+    datasource: collection.datasource
+  });
+
+  if (report.errors.length > 0) {
+    throw new Error(
+      `Expected zero index sync errors on "${collection.name}", got: ${JSON.stringify(report.errors)}`
+    );
+  }
+  if (report.optionDriftWarnings.length > 0) {
+    throw new Error(
+      `Expected zero index option drift warnings on "${collection.name}", got: ${JSON.stringify(report.optionDriftWarnings)}`
+    );
+  }
+
+  const liveIndexes = (await mongoCol.indexes()) as LiveMongoIndexSpec[];
+  const liveNames = new Set(liveIndexes.map((idx) => idx.name));
+
+  for (const legacyName of legacyNames) {
+    if (!liveNames.has(legacyName)) {
+      throw new Error(
+        `Expected legacy index "${legacyName}" on "${collection.name}" to be preserved in-place`
+      );
+    }
+  }
+  for (const createdName of expectedCreatedIndexNames) {
+    if (!liveNames.has(createdName)) {
+      throw new Error(
+        `Expected managed index "${createdName}" on "${collection.name}" to be created`
+      );
+    }
+  }
+
+  return { report, liveIndexes };
+};
+
+/**
+ * 统一验证 Phase 1A Mongo-only 仓储在混合模式（主 `oceanbase` + 伴生 `fallbackMongo`）下的会话安全边界：
+ * 1. 拒绝 OceanBase 主方言事务会话（`DbConfigurationError`）；
+ * 2. 拒绝跨数据源 Mongo 会话（`main` 拒 `log`，`log` 拒 `main`）。
+ */
+export const assertPhase1AHybridSessionGuards = async ({
+  collections,
+  logCollections = [],
+  datasource = 'main',
+  invocations
+}: {
+  collections: readonly MongoCollectionDefinition<any>[];
+  logCollections?: readonly MongoCollectionDefinition<any>[];
+  datasource?: DbDatasource;
+  invocations: readonly ((tx: DbSession) => Promise<unknown>)[];
+}): Promise<void> => {
+  const harness = await createHybridOceanBaseMongoTestHarness({
+    collections,
+    logCollections,
+    logMode: 'separate',
+    oceanBaseTransactionRunner: async ({ execute }) => execute({ fakeOceanBaseTx: true })
+  });
+
+  const wrongDatasource: DbDatasource = datasource === 'main' ? 'log' : 'main';
+  const wrongClient = wrongDatasource === 'log' ? harness.logClient : harness.client;
+  const wrongNativeSession =
+    wrongClient !== undefined ? await wrongClient.startSession() : undefined;
+  const wrongManaged =
+    wrongNativeSession !== undefined
+      ? createManagedDbSession({
+          dialect: 'mongo',
+          datasource: wrongDatasource,
+          nativeTx: wrongNativeSession
+        })
+      : undefined;
+
+  try {
+    await runInTransaction(async (obTx) => {
+      for (const [index, invoke] of invocations.entries()) {
+        let caught: unknown;
+        try {
+          await invoke(obTx);
+        } catch (error) {
+          caught = error;
+        }
+        if (!(caught instanceof DbConfigurationError)) {
+          throw new Error(
+            `Expected invocation #${index} to reject OceanBase DbSession with DbConfigurationError, got: ${String(caught)}`
+          );
+        }
+      }
+    });
+
+    if (wrongManaged !== undefined) {
+      for (const [index, invoke] of invocations.entries()) {
+        let caught: unknown;
+        try {
+          await invoke(wrongManaged.session);
+        } catch (error) {
+          caught = error;
+        }
+        if (!(caught instanceof DbConfigurationError)) {
+          throw new Error(
+            `Expected invocation #${index} to reject cross-datasource "${wrongDatasource}" DbSession with DbConfigurationError, got: ${String(caught)}`
+          );
+        }
+      }
+    }
+  } finally {
+    wrongManaged?.dispose('aborted');
+    await wrongNativeSession?.endSession().catch(() => undefined);
+    await harness.close();
+  }
 };
 
 /**

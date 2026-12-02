@@ -98,7 +98,7 @@ export class MongoFullTextMigrationLogRepository
     data: CreateFullTextMigrationLogWriteInput;
     tx?: DbSession;
   }): Promise<FullTextMigrationLogDomainDTO> {
-    const txOpts = this.txOpts(tx);
+    this.txOpts(tx);
     const parsed = CreateFullTextMigrationLogWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const now = new Date();
@@ -106,29 +106,23 @@ export class MongoFullTextMigrationLogRepository
     const updatedAt = parsed.updatedAt ?? now;
 
     // 主键、migrationId_1 或 partial 唯一索引 newEngine_1_status_running 冲突均统一映射为 DbUniqueConflictError。
-    const [created] = await this.withUniqueConflict(() =>
-      this.model.create(
-        [
-          {
-            _id: this.oid(id),
-            migrationId: parsed.migrationId,
-            newEngine: parsed.newEngine,
-            status: parsed.status,
-            cursor: parsed.cursor,
-            totalCount: parsed.totalCount,
-            processedCount: parsed.processedCount,
-            skippedCount: parsed.skippedCount,
-            failedCount: parsed.failedCount,
-            ...(parsed.error !== undefined ? { error: parsed.error } : {}),
-            updatedAt,
-            createdAt
-          }
-        ],
-        txOpts
-      )
-    );
-
-    return this.parseRow(created.toObject());
+    return this.createOne({
+      doc: {
+        _id: this.oid(id),
+        migrationId: parsed.migrationId,
+        newEngine: parsed.newEngine,
+        status: parsed.status,
+        cursor: parsed.cursor,
+        totalCount: parsed.totalCount,
+        processedCount: parsed.processedCount,
+        skippedCount: parsed.skippedCount,
+        failedCount: parsed.failedCount,
+        ...(parsed.error !== undefined ? { error: parsed.error } : {}),
+        updatedAt,
+        createdAt
+      },
+      tx
+    });
   }
 
   async updateByMigrationId({

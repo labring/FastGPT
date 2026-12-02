@@ -8,14 +8,14 @@ const { mockGetConfigById, mockAuthDataset, mockGetDatasetSynonymMappings } = vi
 
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
 vi.mock('@fastgpt/service/core/dataset/synonym/service', () => ({
-  datasetSynonymService: { getConfigById: mockGetConfigById }
+  assertDatasetSynonymEnabled: vi.fn(),
+  datasetSynonymService: {
+    getConfigById: mockGetConfigById,
+    getMappings: mockGetDatasetSynonymMappings
+  }
 }));
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
   authDataset: mockAuthDataset
-}));
-vi.mock('@fastgpt/service/core/dataset/synonym/entity', () => ({
-  assertDatasetSynonymEnabled: vi.fn(),
-  getDatasetSynonymMappings: mockGetDatasetSynonymMappings
 }));
 
 import downloadHandler from '@/pages/api/core/dataset/synonym/download';

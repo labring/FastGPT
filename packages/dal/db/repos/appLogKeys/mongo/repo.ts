@@ -1,4 +1,4 @@
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -43,15 +43,17 @@ export class MongoAppLogKeysRepository
     useReadReplica?: boolean;
   }): Promise<AppLogKeysRecordDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    if (!isValidEntityId(teamId) || !isValidEntityId(appId)) {
+    const teamOid = this.tryOid(teamId);
+    const appOid = this.tryOid(appId);
+    if (teamOid === null || appOid === null) {
       return null;
     }
 
     const doc = await this.model
       .findOne(
         {
-          teamId: this.oid(teamId),
-          appId: this.oid(appId)
+          teamId: teamOid,
+          appId: appOid
         },
         APP_LOG_KEYS_PROJECTION,
         readOpts
@@ -92,16 +94,11 @@ export class MongoAppLogKeysRepository
 
   async deleteByAppId({ appId, tx }: { appId: string; tx?: DbSession }): Promise<number> {
     const txOpts = this.txOpts(tx);
-    if (!isValidEntityId(appId)) {
+    const appOid = this.tryOid(appId);
+    if (appOid === null) {
       return 0;
     }
 
-    const res = await this.model.deleteMany(
-      {
-        appId: this.oid(appId)
-      },
-      txOpts
-    );
-    return res.deletedCount ?? 0;
+    return this.deleteManyCount({ appId: appOid }, txOpts);
   }
 }

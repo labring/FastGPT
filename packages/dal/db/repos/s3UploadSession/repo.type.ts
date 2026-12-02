@@ -1,6 +1,7 @@
 import z from 'zod';
 import { MAX_MULTIPART_PART_COUNT } from '@fastgpt/global/common/file/constants';
 import {
+  S3MultipartUploadStatusSchema,
   S3UploadExtensionRuleBaseSchema,
   S3UploadExtensionRuleSourceSchema,
   S3UploadExtensionRuleVerificationSchema,
@@ -13,11 +14,9 @@ import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
-const PositiveSafeIntegerSchema = z
-  .number()
-  .int()
-  .positive()
-  .refine(Number.isSafeInteger, 'Must be a safe integer');
+// Zod 4 的 z.number().int() 已内置 Number.isSafeInteger 约束。
+const PositiveSafeIntegerSchema = z.number().int().positive();
+const NonNegativeSafeIntegerSchema = z.number().int().nonnegative();
 
 export const S3UploadExtensionRuleReadSchema = S3UploadExtensionRuleBaseSchema.extend({
   source: optionalNullToUndefined(S3UploadExtensionRuleSourceSchema),
@@ -44,14 +43,6 @@ export const S3UploadFileHintReadSchema = UploadFileHintSchema.extend({
   size: optionalNullToUndefined(z.number().finite().nonnegative())
 });
 export type S3UploadFileHintDTO = z.infer<typeof S3UploadFileHintReadSchema>;
-
-export const S3MultipartUploadStatusSchema = z.enum([
-  'active',
-  'completing',
-  'completed',
-  'aborted'
-]);
-export type S3MultipartUploadStatus = z.infer<typeof S3MultipartUploadStatusSchema>;
 
 export const S3MultipartUploadSessionReadSchema = z.object({
   uploadId: z.string().min(1),
@@ -146,7 +137,8 @@ export type MarkS3UploadSessionUsedWriteInput = z.input<typeof MarkS3UploadSessi
 export const MarkMultipartCompletingWriteSchema = z.object({
   tokenHash: z.string().min(1),
   completionAttemptId: z.string().min(1),
-  leaseMs: PositiveSafeIntegerSchema.optional()
+  // 允许 leaseMs === 0 表示立即抢占（对齐 SDK 内存 store 与 reclaimBefore >= completingAt 语义）。
+  leaseMs: NonNegativeSafeIntegerSchema.optional()
 });
 export type MarkMultipartCompletingWriteInput = z.input<typeof MarkMultipartCompletingWriteSchema>;
 
@@ -177,6 +169,8 @@ export const RevokeS3UploadSessionWriteSchema = z.object({
   revokedAt: PersistedDateSchema
 });
 export type RevokeS3UploadSessionWriteInput = z.input<typeof RevokeS3UploadSessionWriteSchema>;
+
+export const DEFAULT_S3_UPLOAD_SESSION_DELETE_BATCH_LIMIT = 500;
 
 export type S3UploadSessionRepository = {
   /** 创建上传会话；`tokenHash` 或 `_id` 唯一冲突统一映射为 `DbUniqueConflictError`。 */
@@ -210,4 +204,10 @@ export type S3UploadSessionRepository = {
   ) => Promise<boolean>;
   /** 吊销指定 `tokenHash` 的上传会话。 */
   revoke: (params: RevokeS3UploadSessionWriteInput & { tx?: DbSession }) => Promise<boolean>;
+  /** 按 `expiresAt <= before` 有界分批清理已过期上传会话（缺省 `before` 取数据库服务端时间，提前对齐无 TTL 引擎清理契约）。 */
+  deleteExpiredBefore: (params?: {
+    before?: Date;
+    limit?: number;
+    tx?: DbSession;
+  }) => Promise<number>;
 };

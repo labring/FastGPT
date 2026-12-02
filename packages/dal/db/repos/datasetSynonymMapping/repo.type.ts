@@ -3,6 +3,9 @@ import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/str
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
+export const DEFAULT_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT = 20;
+export const MAX_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT = 100;
+
 /**
  * DatasetSynonymMapping 读路径归一化基准 Schema（严格使用 `EntityIdSchema` 与 `PersistedDateSchema`，
  * 并对历史可能缺失或为 `null` 的数组字段做宽出归一）。
@@ -80,7 +83,7 @@ export type DatasetSynonymMappingRepository = {
   createMany: (params: {
     items: readonly CreateDatasetSynonymMappingWriteInput[];
     tx?: DbSession;
-  }) => Promise<DatasetSynonymMappingDomainDTO[]>;
+  }) => Promise<number>;
   deleteBelowVersion: (params: {
     teamId: string;
     datasetId: string;

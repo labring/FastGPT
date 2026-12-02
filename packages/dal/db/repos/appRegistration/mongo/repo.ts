@@ -132,27 +132,21 @@ export class MongoAppRegistrationRepository
     data: CreateAppRegistrationWriteInput;
     tx?: DbSession;
   }): Promise<AppRegistrationDomainDTO> {
-    const txOpts = this.txOpts(tx);
+    this.txOpts(tx);
     const parsed = CreateAppRegistrationWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const createdAt = parsed.createdAt ?? new Date();
 
-    const [created] = await this.withUniqueConflict(() =>
-      this.model.create(
-        [
-          {
-            _id: this.oid(id),
-            teamId: this.oid(parsed.teamId),
-            tmbId: this.oid(parsed.tmbId),
-            appId: this.oid(parsed.appId),
-            createdAt
-          }
-        ],
-        txOpts
-      )
-    );
-
-    return this.parseRow(created.toObject());
+    return this.createOne({
+      doc: {
+        _id: this.oid(id),
+        teamId: this.oid(parsed.teamId),
+        tmbId: this.oid(parsed.tmbId),
+        appId: this.oid(parsed.appId),
+        createdAt
+      },
+      tx
+    });
   }
 
   async deleteByApp({

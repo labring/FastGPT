@@ -45,6 +45,20 @@ export const UploadFileHintSchema = z.object({
 });
 export type UploadFileHint = z.infer<typeof UploadFileHintSchema>;
 
+/** 读路径兼容 Schema：容忍历史持久化记录中的浮点 `size`，避免代理读取触发 500。 */
+export const UploadFileHintReadSchema = UploadFileHintSchema.extend({
+  size: z.number().finite().nonnegative().optional()
+});
+export type UploadFileHintRead = z.infer<typeof UploadFileHintReadSchema>;
+
+export const S3MultipartUploadStatusSchema = z.enum([
+  'active',
+  'completing',
+  'completed',
+  'aborted'
+]);
+export type S3MultipartUploadStatus = z.infer<typeof S3MultipartUploadStatusSchema>;
+
 export const PresignFileUploadParamsSchema = z.object({
   filename: z.string().min(1),
   size: IntSchema.optional()

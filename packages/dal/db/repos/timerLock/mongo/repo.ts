@@ -7,7 +7,6 @@ import {
   isDbUniqueConflictError
 } from '../../../errors';
 import { isMongoUniqueConflictOnFields, MongoRepositoryBase } from '../../../mongo/base';
-import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -47,13 +46,13 @@ export class MongoTimerLockRepository
   }
 
   async findById({ id, tx }: { id: string; tx?: DbSession }): Promise<TimerLockDomainDTO | null> {
-    const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx });
     const idOid = this.tryOid(id);
     if (idOid === null) {
       return null;
     }
 
-    const doc = await this.model.findOne({ _id: idOid }, TIMER_LOCK_PROJECTION, txOpts).lean();
+    const doc = await this.model.findOne({ _id: idOid }, TIMER_LOCK_PROJECTION, readOpts).lean();
 
     return this.parseNullable(doc);
   }
@@ -65,12 +64,12 @@ export class MongoTimerLockRepository
     timerId: string;
     tx?: DbSession;
   }): Promise<TimerLockDomainDTO | null> {
-    const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx });
     if (timerId.length === 0) {
       return null;
     }
 
-    const doc = await this.model.findOne({ timerId }, TIMER_LOCK_PROJECTION, txOpts).lean();
+    const doc = await this.model.findOne({ timerId }, TIMER_LOCK_PROJECTION, readOpts).lean();
 
     return this.parseNullable(doc);
   }
@@ -87,7 +86,7 @@ export class MongoTimerLockRepository
     const id = parsed._id ?? createEntityId();
     const ownerToken = parsed.ownerToken ?? randomUUID();
     // 只有已开启活跃事务的会话才会受 E11000 中止事务语义影响；普通 startSession() 走单次原子 upsert 并透传 session。
-    const inActiveTransaction = txOpts.session?.inTransaction() === true;
+    const inActiveTransaction = this.isInActiveTransaction(txOpts);
 
     // 统一按数据库服务端 $$NOW 判定过期与计算新期限，避免多实例宿主机时钟偏差。
     // 使用 $add 而非 $dateAdd 以兼容 MongoDB 4.4+；注意 MongoDB 禁止在 upsert 查询条件中使用 $expr，
@@ -231,39 +230,12 @@ export class MongoTimerLockRepository
     limit?: number;
     tx?: DbSession;
   } = {}): Promise<number> {
-    const txOpts = this.txOpts(tx);
-    if (!Number.isInteger(limit) || limit <= 0) {
-      return 0;
-    }
-
-    const cutoff =
-      before !== undefined ? PersistedDateSchema.parse(before) : await this.getServerTime();
-    // 沿 expiredTime_1 索引有序投影 _id，避免全表扫描与内存 SORT。
-    const expiredDocs = await this.model
-      .find(
-        { expiredTime: { $lte: cutoff } },
-        { _id: 1 },
-        {
-          ...txOpts,
-          sort: { expiredTime: 1 },
-          limit
-        }
-      )
-      .lean();
-
-    if (expiredDocs.length === 0) {
-      return 0;
-    }
-
-    // 二次附带 expiredTime <= cutoff 守卫，防止在读批与删除间隙被原地抢占延期的锁遭误删。
-    const res = await this.model.deleteMany(
-      {
-        _id: { $in: expiredDocs.map((doc) => doc._id) },
-        expiredTime: { $lte: cutoff }
-      },
-      txOpts
-    );
-
-    return res.deletedCount ?? 0;
+    return this.deleteExpiredBatch({
+      dateField: 'expiredTime',
+      before,
+      limit,
+      defaultLimit: DEFAULT_TIMER_LOCK_DELETE_BATCH_LIMIT,
+      tx
+    });
   }
 }

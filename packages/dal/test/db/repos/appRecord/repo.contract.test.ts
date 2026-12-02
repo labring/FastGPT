@@ -888,6 +888,15 @@ describe('AppRecordRepository MongoDB legacy upgrade indexes, query plans & Ocea
       await expect(
         repo.deleteByTeamAndAppIds({ teamId, appIds: [], tx: logSession })
       ).rejects.toThrow(/datasource mismatch/i);
+
+      // 4. 关闭态 DbRuntime 上已缓存仓储的 upsertUsage 必须 fail-closed（不得绕过 assertRuntimeOpen）
+      const cachedRepo = AppRecordRepoToken.resolveFactory('mongo')(getDbRuntime('mongo'));
+      await harness.close();
+      await expect(
+        cachedRepo.upsertUsage({
+          data: { tmbId, teamId, appId: committedAppId }
+        })
+      ).rejects.toThrow(DbConfigurationError);
     } finally {
       await harness.close();
     }

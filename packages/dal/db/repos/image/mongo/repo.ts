@@ -92,29 +92,24 @@ export class MongoImageRepository
     data: CreateImageWriteInput;
     tx?: DbSession;
   }): Promise<ImageDomainDTO> {
-    const txOpts = this.txOpts(tx);
+    this.txOpts(tx);
     const parsed = CreateImageWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const createTime = parsed.createTime ?? new Date();
     const sanitizedMetadata = sanitizeMetadataForWrite(parsed.metadata);
 
-    const [created] = await this.withUniqueConflict(() =>
-      this.model.create(
-        [
-          {
-            _id: this.oid(id),
-            teamId: this.oid(parsed.teamId),
-            binary: parsed.binary,
-            createTime,
-            ...(parsed.expiredTime !== undefined ? { expiredTime: parsed.expiredTime } : {}),
-            ...(sanitizedMetadata !== undefined ? { metadata: sanitizedMetadata } : {})
-          }
-        ],
-        txOpts
-      )
-    );
-
-    return this.parseRow(normalizeMongoBinaryField(created.toObject(), 'binary'));
+    return this.createOne({
+      doc: {
+        _id: this.oid(id),
+        teamId: this.oid(parsed.teamId),
+        binary: parsed.binary,
+        createTime,
+        ...(parsed.expiredTime !== undefined ? { expiredTime: parsed.expiredTime } : {}),
+        ...(sanitizedMetadata !== undefined ? { metadata: sanitizedMetadata } : {})
+      },
+      transformRaw: (raw) => normalizeMongoBinaryField(raw, 'binary'),
+      tx
+    });
   }
 
   async deleteById({ id, tx }: { id: string; tx?: DbSession }): Promise<number> {
@@ -147,13 +142,14 @@ export class MongoImageRepository
       return 0;
     }
 
-    return this.deleteManyCount(
-      {
+    return this.deleteManyByInChunks({
+      values: uniqueRelatedIds,
+      txOpts,
+      buildFilter: (relatedIdFilter) => ({
         teamId: teamOid,
-        'metadata.relatedId': { $in: uniqueRelatedIds }
-      },
-      txOpts
-    );
+        'metadata.relatedId': relatedIdFilter
+      })
+    });
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {

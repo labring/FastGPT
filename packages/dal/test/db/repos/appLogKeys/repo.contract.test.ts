@@ -549,14 +549,16 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
 
       const beforeIndexes = await collection.indexes();
 
-      // 2. 执行只增同步与检查：零错误、零漂移、零新建、非唯一索引原样冻结不变
+      // 2. 执行只增同步与检查：原样保留存量非唯一索引 teamId_1_appId_1，并增量创建托管索引 fg_app_log_keys_app_id
       const syncReport = await syncMongoCollectionIndexes({
         client: harness.client,
         collections: [appLogKeysMongoCollection]
       });
       expect(syncReport.errors).toEqual([]);
       expect(syncReport.optionDriftWarnings).toEqual([]);
-      expect(syncReport.created).toEqual([]);
+      expect(syncReport.created).toEqual([
+        { collection: AppLogKeysCollectionName, indexName: 'fg_app_log_keys_app_id' }
+      ]);
       expect(syncReport.skippedExisting.map((item) => item.matchedLiveName)).toEqual([
         'teamId_1_appId_1'
       ]);
@@ -570,9 +572,11 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
       expect(inspect.extraManagedIndexes).toEqual([]);
 
       const afterIndexes = await collection.indexes();
-      expect(afterIndexes).toEqual(beforeIndexes);
+      expect(afterIndexes.length).toBe(beforeIndexes.length + 1);
       const teamAppIndex = afterIndexes.find((index) => index.name === 'teamId_1_appId_1');
       expect(teamAppIndex?.unique).toBeUndefined();
+      const appIdIndex = afterIndexes.find((index) => index.name === 'fg_app_log_keys_app_id');
+      expect(appIdIndex?.key).toEqual({ appId: 1 });
 
       const repo = injectRepo(AppLogKeysRepoToken);
       expect(await repo.findByTeamAndApp({ teamId: legacyTeamId, appId: legacyAppId })).toEqual({
@@ -640,7 +644,18 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
         true
       );
 
-      // 3b. deleteByAppId 跨团队清理同 appId 存量文档且不误删其他应用或破坏冻结索引
+      // 3b. deleteByAppId 命中托管索引 fg_app_log_keys_app_id（零 COLLSCAN）并跨团队清理同 appId 文档
+      const deleteExplain = MongoExplainStatsSchema.parse(
+        await collection
+          .find({ appId: new Types.ObjectId(targetAppId) }, { projection: { _id: 1 } })
+          .explain('executionStats')
+      );
+      const deleteStages = collectMongoWinningPlanStages(deleteExplain);
+      expect(deleteStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(
+        deleteStages.some((stage) => isMongoIndexScanStage(stage, 'fg_app_log_keys_app_id'))
+      ).toBe(true);
+
       const crossTeamId = createEntityId();
       await collection.insertOne({
         _id: new Types.ObjectId(),
@@ -655,7 +670,7 @@ describe('AppLogKeysRepository MongoDB legacy upgrade indexes, query plans & Oce
       expect(
         await repo.findByTeamAndApp({ teamId: legacyTeamId, appId: legacyAppId })
       ).not.toBeNull();
-      expect(await collection.indexes()).toEqual(beforeIndexes);
+      expect(await collection.indexes()).toEqual(afterIndexes);
     } finally {
       await harness.close();
     }

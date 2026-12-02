@@ -37,6 +37,8 @@ export const appLogKeysMongoCollection = defineMongoCollection<AppLogKeysMongoDo
   schema: AppLogKeysMongoSchema,
   indexes: [
     // 原样保留存量现行非唯一索引，零漂移兼容既有 Mongo 集群（Phase 1A 严禁追加 unique: true）
-    { key: { teamId: 1, appId: 1 } }
+    { key: { teamId: 1, appId: 1 } },
+    // 消除 deleteByAppId（需跨团队清理 root 管理写入记录）的 COLLSCAN
+    { key: { appId: 1 }, options: { name: 'fg_app_log_keys_app_id' } }
   ]
 });

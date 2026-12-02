@@ -11,8 +11,7 @@ import { deleteDatasetDataVector } from '../../common/vectorDB/controller';
 import { getFullTextStore } from './data/textStore';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { UserError } from '@fastgpt/global/common/error/utils';
-import { datasetSynonymService } from './synonym/service';
-import { invalidateDatasetSynonymMatcherCache } from './synonym/entity';
+import { datasetSynonymService, invalidateDatasetSynonymMatcherCache } from './synonym/service';
 import {
   s3FileDeleteMQService,
   type S3MQJobData
@@ -203,9 +202,18 @@ export async function delDatasetRelevantData(
   const collectionIds = collections.map((item) => String(item._id));
   await deleteCollectionPermissions({ teamId, collectionIds, session });
 
-  for (const datasetId of datasetIds) {
-    // keepSynonyms 时配置与映射原地保留，matcher 缓存仍然有效，无需失效。
-    if (!keepSynonyms) invalidateDatasetSynonymMatcherCache({ teamId, datasetId });
+  // keepSynonyms 时配置与映射原地保留，matcher 缓存仍然有效，无需失效；删除时延后至事务提交后失效，避免回滚污染缓存。
+  if (!keepSynonyms) {
+    const invalidateCaches = () => {
+      for (const datasetId of normalizedDatasetIds) {
+        invalidateDatasetSynonymMatcherCache({ teamId: normalizedTeamId, datasetId });
+      }
+    };
+    if (tx) {
+      tx.afterCommit(invalidateCaches);
+    } else {
+      invalidateCaches();
+    }
   }
   return cleanupJobs;
 }

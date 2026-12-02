@@ -8,8 +8,11 @@ import {
 import { normalizePagination } from '../../../common/api/pagination';
 import { MongoDatasetData } from '../data/schema';
 import { hasDatasetTrainingTask } from '../training/orchestration';
-import { assertDatasetSynonymEnabled, invalidateDatasetSynonymMatcherCache } from './entity';
-import { datasetSynonymService } from './service';
+import {
+  assertDatasetSynonymEnabled,
+  datasetSynonymService,
+  invalidateDatasetSynonymMatcherCache
+} from './service';
 import { serviceEnv } from '../../../env';
 
 /** 所有数据追上当前词表后才回收历史版本；失败或在途数据仍需要旧快照重试。 */
@@ -17,9 +20,7 @@ export const cleanupUnusedDatasetSynonymMappings = async (
   { teamId, datasetId, tx }: { teamId: string; datasetId: string; tx?: DbSession },
   session?: ClientSession
 ) => {
-  if (!serviceEnv.DATASET_SYNONYM_ENABLED) return;
-
-  // 统一归一化双会话入口：禁止同时传入不同底层会话的 session 与 tx，避免半边脱出事务。
+  // 无论同义词开关是否开启，入口契约校验必须先行：禁止同时传入不同底层会话的 session 与 tx。
   const bridgedClientSession = bridgeDbSessionToClientSession(tx, 'main');
   if (
     session !== undefined &&
@@ -30,6 +31,9 @@ export const cleanupUnusedDatasetSynonymMappings = async (
       'cleanupUnusedDatasetSynonymMappings received mismatched ClientSession and DbSession'
     );
   }
+
+  if (!serviceEnv.DATASET_SYNONYM_ENABLED) return;
+
   const effectiveSession = session ?? bridgedClientSession;
   const effectiveTx = tx ?? bridgeClientSessionToDbSession(session, 'main');
 
@@ -52,7 +56,13 @@ export const cleanupUnusedDatasetSynonymMappings = async (
     beforeVersion: config.version,
     tx: effectiveTx
   });
-  if (deletedCount) invalidateDatasetSynonymMatcherCache({ teamId, datasetId });
+  if (deletedCount) {
+    if (effectiveTx) {
+      effectiveTx.afterCommit(() => invalidateDatasetSynonymMatcherCache({ teamId, datasetId }));
+    } else {
+      invalidateDatasetSynonymMatcherCache({ teamId, datasetId });
+    }
+  }
 
   // 数据都已追上当前版本，更早的空词表版本不会再被引用，顺手回收。
   // 写入带读取时版本条件、且只 $pull 旧标记：清理与删除词表事务并发交错时

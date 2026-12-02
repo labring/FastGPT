@@ -35,7 +35,7 @@ import { datasetDataTrainingStatusMatch, getRunnableDatasetIndexMatch } from '..
 import { MongoDatasetData } from '../data/schema';
 import { getDatasetModelReference } from '../model';
 import { MongoDataset } from '../schema';
-import { getDatasetSynonymTransformContext } from '../synonym/entity';
+import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { getDatasetTrainingResumeUpdate } from './mongo/progress';
 import { datasetQaTrainingService } from './qaService';
 import { enqueueDatasetTrainingBatch } from './runtime';

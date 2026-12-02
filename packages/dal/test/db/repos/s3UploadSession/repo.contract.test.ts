@@ -14,6 +14,7 @@ import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   assertPhase1APureOceanBaseFailClosed,
+  captureAndExplainMongoQuery,
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
@@ -1245,36 +1246,57 @@ describe('S3UploadSessionRepository MongoDB legacy upgrade indexes & query plans
       expect(findByTokenPlan.explain.executionStats.nReturned).toBe(1);
       expect(findByTokenPlan.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
 
-      const casPlan = inspectMongoExplainResult(
-        await collection
-          .find(
-            {
-              tokenHash: targetHash,
-              $expr: {
-                $or: [
-                  { $eq: ['$multipart.status', 'active'] },
-                  {
-                    $and: [
-                      { $eq: ['$multipart.status', 'completing'] },
-                      {
-                        $or: [
-                          { $ne: [{ $type: '$multipart.completingAt' }, 'date'] },
-                          { $lte: ['$multipart.completingAt', { $subtract: ['$$NOW', 300_000] }] }
-                        ]
-                      }
-                    ]
-                  }
-                ]
-              }
-            },
-            { projection: { _id: 1 } }
-          )
-          .explain('executionStats')
-      );
+      const { explain: casPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'updateOne',
+        run: () =>
+          repo.markMultipartCompleting({
+            tokenHash: targetHash,
+            completionAttemptId: 'attempt-explain-1',
+            leaseMs: 300_000
+          })
+      });
       expect(casPlan.hasCollscan).toBe(false);
       expect(casPlan.hasSort).toBe(false);
       expect(casPlan.usesIndex('tokenHash_1')).toBe(true);
       expect(casPlan.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
+
+      // 验证 deleteExpiredBefore 沿 expiresAt_1 索引有序清理且零 COLLSCAN / SORT
+      const expiredCutoff = new Date(expiresAt.getTime() - 10_000);
+      await collection.insertMany([
+        {
+          _id: new Types.ObjectId(),
+          tokenHash: makeTokenHash('exp-1-'),
+          bucketName: 'fastgpt-private',
+          objectKey: 'plan/exp-1.bin',
+          maxSize: 1024,
+          uploadPolicy: { defaultContentType: 'application/octet-stream' },
+          createTime: now,
+          expiresAt: new Date(expiredCutoff.getTime() - 2_000)
+        },
+        {
+          _id: new Types.ObjectId(),
+          tokenHash: makeTokenHash('exp-2-'),
+          bucketName: 'fastgpt-private',
+          objectKey: 'plan/exp-2.bin',
+          maxSize: 1024,
+          uploadPolicy: { defaultContentType: 'application/octet-stream' },
+          createTime: now,
+          expiresAt: expiredCutoff
+        }
+      ]);
+      const { explain: cleanupPlan } = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: async () => {
+          expect(await repo.deleteExpiredBefore({ before: expiredCutoff, limit: 1 })).toBe(1);
+        }
+      });
+      expect(cleanupPlan.hasCollscan).toBe(false);
+      expect(cleanupPlan.hasSort).toBe(false);
+      expect(cleanupPlan.usesIndex('expiresAt_1')).toBe(true);
+      expect(await repo.deleteExpiredBefore({ before: expiredCutoff })).toBe(1);
+      expect(await repo.deleteExpiredBefore({ before: expiredCutoff })).toBe(0);
 
       const objectIdxPlan = inspectMongoExplainResult(
         await collection

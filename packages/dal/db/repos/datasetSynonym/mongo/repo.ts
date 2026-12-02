@@ -53,18 +53,15 @@ export class MongoDatasetSynonymRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<DatasetSynonymDomainDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
+    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: true });
     const idOid = this.tryOid(id);
     if (idOid === null) {
       return null;
     }
 
-    const query = this.model.findOne({ _id: idOid }, DATASET_SYNONYM_PROJECTION, readOpts);
-    if (readOpts.session === undefined && !useReadReplica) {
-      query.read('primary');
-    }
-
-    const doc = await query.lean();
+    const doc = await this.model
+      .findOne({ _id: idOid }, DATASET_SYNONYM_PROJECTION, readOpts)
+      .lean();
     return this.parseNullable(doc);
   }
 
@@ -79,26 +76,23 @@ export class MongoDatasetSynonymRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<DatasetSynonymDomainDTO | null> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
+    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: true });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
     if (teamOid === null || datasetOid === null) {
       return null;
     }
 
-    const query = this.model.findOne(
-      {
-        teamId: teamOid,
-        datasetId: datasetOid
-      },
-      DATASET_SYNONYM_PROJECTION,
-      readOpts
-    );
-    if (readOpts.session === undefined && !useReadReplica) {
-      query.read('primary');
-    }
-
-    const doc = await query.lean();
+    const doc = await this.model
+      .findOne(
+        {
+          teamId: teamOid,
+          datasetId: datasetOid
+        },
+        DATASET_SYNONYM_PROJECTION,
+        readOpts
+      )
+      .lean();
     return this.parseNullable(doc);
   }
 
@@ -109,32 +103,26 @@ export class MongoDatasetSynonymRepository
     data: CreateDatasetSynonymWriteInput;
     tx?: DbSession;
   }): Promise<DatasetSynonymDomainDTO> {
-    const txOpts = this.txOpts(tx);
+    this.txOpts(tx);
     const parsed = CreateDatasetSynonymWriteSchema.parse(data);
 
-    const [created] = await this.withUniqueConflict(() =>
-      this.model.create(
-        [
-          {
-            _id: this.oid(parsed._id ?? createEntityId()),
-            teamId: this.oid(parsed.teamId),
-            datasetId: this.oid(parsed.datasetId),
-            ...(parsed.fileName !== undefined && { fileName: parsed.fileName }),
-            ...(parsed.size !== undefined && { size: parsed.size }),
-            ...(parsed.uploadTime !== undefined && { uploadTime: parsed.uploadTime }),
-            ...(parsed.uploaderId !== undefined && { uploaderId: this.oid(parsed.uploaderId) }),
-            version: parsed.version,
-            enabled: parsed.enabled,
-            emptyVersions: parsed.emptyVersions,
-            schemaVersion: parsed.schemaVersion,
-            updateTime: parsed.updateTime ?? new Date()
-          }
-        ],
-        txOpts
-      )
-    );
-
-    return this.parseRow(created.toObject());
+    return this.createOne({
+      doc: {
+        _id: this.oid(parsed._id ?? createEntityId()),
+        teamId: this.oid(parsed.teamId),
+        datasetId: this.oid(parsed.datasetId),
+        ...(parsed.fileName !== undefined && { fileName: parsed.fileName }),
+        ...(parsed.size !== undefined && { size: parsed.size }),
+        ...(parsed.uploadTime !== undefined && { uploadTime: parsed.uploadTime }),
+        ...(parsed.uploaderId !== undefined && { uploaderId: this.oid(parsed.uploaderId) }),
+        version: parsed.version,
+        enabled: parsed.enabled,
+        emptyVersions: parsed.emptyVersions,
+        schemaVersion: parsed.schemaVersion,
+        updateTime: parsed.updateTime ?? new Date()
+      },
+      tx
+    });
   }
 
   async activateVersion({
@@ -254,7 +242,9 @@ export class MongoDatasetSynonymRepository
         _id: idOid,
         teamId: teamOid,
         datasetId: datasetOid,
-        version: expectedVersion
+        version: expectedVersion,
+        // 兼容历史 emptyVersions: null 记录，避免对非数组字段执行 $pull 触发 Mongo BadValue。
+        emptyVersions: { $type: 'array' }
       },
       {
         $pull: {

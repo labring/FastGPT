@@ -1221,6 +1221,37 @@ describe('S3DownloadAliasRepository MongoDB indexes & query plans', () => {
       expect(preemptExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
       expect(preemptExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
       expect(preemptExplain.executionStats.nReturned).toBe(0);
+
+      // 5. deleteExpiredBefore 沿 purgeAt_1 索引有界分批清理过期别名且保留活跃记录
+      const repo = injectRepo(S3DownloadAliasRepoToken);
+      const cleanupCutoff = new Date(now.getTime() + 5_000);
+      await collection.insertMany([
+        {
+          _id: new Types.ObjectId(),
+          aliasId: 'cleanup-exp-1',
+          aliasKey: makeAliasKey('cleanup-exp-1-'),
+          bucketName: 'fastgpt-private',
+          objectKey: 'plan/cleanup-1',
+          createTime: now,
+          updateTime: now,
+          lastIssuedAt: now,
+          purgeAt: new Date(cleanupCutoff.getTime() - 1_000)
+        },
+        {
+          _id: new Types.ObjectId(),
+          aliasId: 'cleanup-exp-2',
+          aliasKey: makeAliasKey('cleanup-exp-2-'),
+          bucketName: 'fastgpt-private',
+          objectKey: 'plan/cleanup-2',
+          createTime: now,
+          updateTime: now,
+          lastIssuedAt: now,
+          purgeAt: cleanupCutoff
+        }
+      ]);
+      expect(await repo.deleteExpiredBefore({ before: cleanupCutoff, limit: 1 })).toBe(1);
+      expect(await repo.deleteExpiredBefore({ before: cleanupCutoff })).toBe(1);
+      expect(await repo.deleteExpiredBefore({ before: cleanupCutoff })).toBe(0);
     } finally {
       await harness.close();
     }

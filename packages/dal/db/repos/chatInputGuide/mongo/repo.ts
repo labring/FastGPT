@@ -1,13 +1,16 @@
 import type { FilterQuery, Types } from 'mongoose';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { DbTransactionConflictError, DbUniqueConflictError } from '../../../errors';
 import {
   buildEqOrInFilter,
   DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+  extractMongoBulkInsertedCount,
   isPureMongoDuplicateKeyBulkError,
+  isPureMongoDuplicateKeyBulkErrorOnFields,
   MongoRepositoryBase
 } from '../../../mongo/base';
-import { clampQueryLimit, clampQueryOffset } from '../../../parse';
+import { clampQueryLimit } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -42,48 +45,6 @@ const buildAppSearchFilter = ({
     ? { text: { $regex: replaceRegChars(searchKey), $options: 'i' } }
     : {})
 });
-
-const extractBulkInsertedCount = ({
-  error,
-  attemptedCount
-}: {
-  error: unknown;
-  attemptedCount: number;
-}): number => {
-  if (error !== null && error !== undefined && typeof error === 'object') {
-    if (
-      'result' in error &&
-      error.result !== null &&
-      error.result !== undefined &&
-      typeof error.result === 'object' &&
-      'insertedCount' in error.result &&
-      typeof error.result.insertedCount === 'number' &&
-      Number.isInteger(error.result.insertedCount) &&
-      error.result.insertedCount >= 0
-    ) {
-      return error.result.insertedCount;
-    }
-    if (
-      'insertedCount' in error &&
-      typeof error.insertedCount === 'number' &&
-      Number.isInteger(error.insertedCount) &&
-      error.insertedCount >= 0
-    ) {
-      return error.insertedCount;
-    }
-    if ('insertedDocs' in error && Array.isArray(error.insertedDocs)) {
-      return error.insertedDocs.length;
-    }
-    if (
-      'writeErrors' in error &&
-      Array.isArray(error.writeErrors) &&
-      error.writeErrors.length > 0
-    ) {
-      return Math.max(0, attemptedCount - error.writeErrors.length);
-    }
-  }
-  return 0;
-};
 
 /** ChatInputGuide 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoChatInputGuideRepository
@@ -131,37 +92,23 @@ export class MongoChatInputGuideRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<{ list: ChatInputGuideDTO[]; total: number }> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
+    this.readOpts({ tx, useReadReplica });
     const appOid = this.tryOid(appId);
     if (appOid === null) {
       return { list: [], total: 0 };
     }
 
-    const normalizedOffset = clampQueryOffset(offset);
-    const normalizedLimit = clampQueryLimit(limit, {
+    return this.findOffsetPage({
+      filter: buildAppSearchFilter({ appOid, searchKey }),
+      projection: CHAT_INPUT_GUIDE_PROJECTION,
+      sort: { _id: -1 },
+      offset,
+      limit,
       defaultLimit: DEFAULT_CHAT_INPUT_GUIDE_PAGE_LIMIT,
-      maxLimit: MAX_CHAT_INPUT_GUIDE_PAGE_LIMIT
-    });
-    const filter = buildAppSearchFilter({ appOid, searchKey });
-
-    const [total, docs] = await this.runReadPair({
+      maxLimit: MAX_CHAT_INPUT_GUIDE_PAGE_LIMIT,
       tx,
-      runFirst: () => this.model.countDocuments(filter, readOpts),
-      runSecond: () =>
-        this.model
-          .find(filter, CHAT_INPUT_GUIDE_PROJECTION, {
-            ...readOpts,
-            sort: { _id: -1 },
-            skip: normalizedOffset,
-            limit: normalizedLimit
-          })
-          .lean()
+      useReadReplica
     });
-
-    return {
-      list: this.parseList(docs),
-      total
-    };
   }
 
   async findRecentByAppId({
@@ -254,13 +201,25 @@ export class MongoChatInputGuideRepository
         const chunkDocs = toInsertDocs(
           textsToInsert.slice(offset, offset + DEFAULT_MONGO_INSERT_CHUNK_SIZE)
         );
-        const inserted = await this.withUniqueConflict(() =>
-          this.model.insertMany(chunkDocs, {
+        try {
+          const inserted = await this.model.insertMany(chunkDocs, {
             ...txOpts,
             ordered: true
-          })
-        );
-        insertedCount += inserted.length;
+          });
+          insertedCount += inserted.length;
+        } catch (error) {
+          // 并发事务在快照后插入同 `(appId, text)` 导致服务端中止事务，转抛可重试的 DbTransactionConflictError。
+          if (isPureMongoDuplicateKeyBulkErrorOnFields({ error, fields: ['appId', 'text'] })) {
+            throw new DbTransactionConflictError(
+              error,
+              'ChatInputGuide concurrent duplicate insert conflict inside transaction'
+            );
+          }
+          if (isPureMongoDuplicateKeyBulkError(error)) {
+            throw new DbUniqueConflictError({ table: this.tableName, cause: error });
+          }
+          throw error;
+        }
       }
       return insertedCount;
     }
@@ -273,14 +232,15 @@ export class MongoChatInputGuideRepository
       try {
         const inserted = await this.model.insertMany(chunkDocs, {
           ...txOpts,
-          ordered: false
+          ordered: false,
+          throwOnValidationError: true
         });
         insertedCount += inserted.length;
       } catch (error) {
         if (!isPureMongoDuplicateKeyBulkError(error)) {
           throw error;
         }
-        insertedCount += extractBulkInsertedCount({
+        insertedCount += extractMongoBulkInsertedCount({
           error,
           attemptedCount: chunkDocs.length
         });
@@ -350,13 +310,14 @@ export class MongoChatInputGuideRepository
       return 0;
     }
 
-    return this.deleteManyCount(
-      {
-        _id: buildEqOrInFilter(oids),
+    return this.deleteManyByInChunks({
+      values: oids,
+      txOpts,
+      buildFilter: (idFilter) => ({
+        _id: idFilter,
         appId: appOid
-      },
-      txOpts
-    );
+      })
+    });
   }
 
   async deleteByAppId({ appId, tx }: { appId: string; tx?: DbSession }): Promise<number> {

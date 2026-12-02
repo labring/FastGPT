@@ -11,6 +11,8 @@ import {
 } from '@fastgpt/global/core/dataset/type';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 
+export const MAX_DATASET_TRAINING_ERROR_PAGE_LIMIT = 500;
+
 /** 训练异常列表的集合来源字段（DAL 专属 ReadSchema，统一使用 `EntityIdSchema` 并兼容存量 null）。 */
 export const DatasetTrainingErrorCollectionReadSchema = z.object({
   _id: EntityIdSchema,

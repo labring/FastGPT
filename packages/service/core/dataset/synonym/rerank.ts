@@ -1,4 +1,4 @@
-import { getDatasetSynonymRuntimeConfig } from './entity';
+import { getDatasetSynonymRuntimeConfig } from './service';
 import { reRankRecall } from '../../ai/rerank';
 import type { RerankModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { serviceEnv } from '../../../env';

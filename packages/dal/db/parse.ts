@@ -1,4 +1,5 @@
 import z from 'zod';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbRecordCorruptedError } from './errors';
 import { getDbLogger } from './runtime';
 import type { DbLogger } from './types';
@@ -76,6 +77,77 @@ export const clampQueryOffset = (offset: number | undefined): number => {
     return 0;
   }
   return Math.trunc(offset);
+};
+
+/** 过滤空字符串并保序去重（供跨引擎字符串键 `IN` / `$in` 查询统一复用）。 */
+export const dedupeNonEmptyStrings = (values: readonly string[]): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const value of values) {
+    if (value.length > 0 && !seen.has(value)) {
+      seen.add(value);
+      result.push(value);
+    }
+  }
+  return result;
+};
+
+/** 过滤合法 24-hex 实体 ID 并按小写保序去重（供 Mongo / OceanBase 双引擎共享）。 */
+export const validUniqueEntityIds = (ids: readonly string[]): string[] => {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const id of ids) {
+    if (!isValidEntityId(id)) {
+      continue;
+    }
+    const normalized = normalizeEntityId(id);
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+};
+
+/**
+ * 方言无关的单 ID 与 ID 列表作用域归约（同时传入时求交集，避免互相覆盖）：
+ * - 均未传入返回 `undefined`（调用方按需忽略该过滤维度或按空作用域早退）；
+ * - 任一输入非法或交集为空返回 `null`（调用方短路返回空结果 / `0`）；
+ * - 否则返回去重且小写规范化后的非空 ID 数组。
+ */
+export const resolveEntityIdScope = ({
+  singleId,
+  multiIds
+}: {
+  singleId?: string;
+  multiIds?: readonly string[];
+}): string[] | undefined | null => {
+  let normalizedSingle: string | undefined;
+  if (singleId !== undefined) {
+    if (!isValidEntityId(singleId)) {
+      return null;
+    }
+    normalizedSingle = normalizeEntityId(singleId);
+  }
+
+  let validMulti: string[] | undefined;
+  if (multiIds !== undefined) {
+    validMulti = validUniqueEntityIds(multiIds);
+    if (validMulti.length === 0) {
+      return null;
+    }
+  }
+
+  if (normalizedSingle !== undefined && validMulti !== undefined) {
+    return validMulti.includes(normalizedSingle) ? [normalizedSingle] : null;
+  }
+  if (normalizedSingle !== undefined) {
+    return [normalizedSingle];
+  }
+  if (validMulti !== undefined) {
+    return validMulti;
+  }
+  return undefined;
 };
 
 const extractRecordId = (rawRow: unknown): string => {

@@ -3,6 +3,7 @@ import type z from 'zod';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { RepositoryBase } from '../base';
 import { DbConfigurationError } from '../errors';
+import { resolveEntityIdScope, validUniqueEntityIds } from '../parse';
 import { getDbRuntime, type DbRuntime } from '../runtime';
 import { unwrapNativeDbSession } from '../transaction';
 import type { DbDatasource, DbSession } from '../types';
@@ -107,5 +108,18 @@ export abstract class OceanBaseRepositoryBase<
   /** 安全规范化合法 24-hex 实体 ID，非法输入返回 `null`。 */
   protected tryNormalizeId(id: string): string | null {
     return isValidEntityId(id) ? normalizeEntityId(id) : null;
+  }
+
+  /** 过滤合法 24-hex ID 并按小写保序去重（与 `MongoRepositoryBase.validUniqueOids` 对称）。 */
+  protected validUniqueIds(ids: readonly string[]): string[] {
+    return validUniqueEntityIds(ids);
+  }
+
+  /** 计算单 ID 与 ID 列表的作用域交集（与 `MongoRepositoryBase.buildEntityScopeFilter` 语义对齐）。 */
+  protected resolveEntityIdScope(params: {
+    singleId?: string;
+    multiIds?: readonly string[];
+  }): string[] | undefined | null {
+    return resolveEntityIdScope(params);
   }
 }

@@ -4,6 +4,7 @@ import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbConfigurationError,
+  DbTransactionConflictError,
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '@fastgpt/dal/db/errors';
@@ -216,7 +217,7 @@ describe('FullTextMigrationFailedRepository live contract (Phase 1A MongoDB)', (
         ).toEqual(['10']);
       });
 
-      it('validates all write items atomically before bulkWrite and maps bulkWrite unique conflicts to DbUniqueConflictError', async () => {
+      it('validates all write items atomically before bulkWrite and handles concurrent upsert races vs active-tx conflict vs secondary key conflict', async () => {
         const model = getDbRuntime().bindMongoModel<
           FullTextMigrationFailedMongoDoc,
           Model<FullTextMigrationFailedMongoDoc>
@@ -233,7 +234,7 @@ describe('FullTextMigrationFailedRepository live contract (Phase 1A MongoDB)', (
         ).rejects.toThrow();
         expect(await repo.listByMigrationId({ migrationId: 'mig-atomic' })).toEqual([]);
 
-        // 触发真实 MongoDB E11000 并验证 bulkWrite 唯一冲突映射为 DbUniqueConflictError
+        // 1. 触发真实 MongoDB (migrationId, dataId) E11000：非事务路径收敛重试并成功落库
         await repo.upsertMany({
           items: [{ migrationId: 'mig-dup', dataId: '1', error: 'seed' }]
         });
@@ -253,16 +254,66 @@ describe('FullTextMigrationFailedRepository live contract (Phase 1A MongoDB)', (
         }
         expect(isDbUniqueConflictError(realDupError)).toBe(true);
 
-        const bulkSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realDupError);
+        const retrySpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(realDupError);
+        try {
+          await repo.upsertMany({
+            items: [{ migrationId: 'mig-dup', dataId: '2', error: 'recovered-after-race' }]
+          });
+          expect(retrySpy).toHaveBeenCalledTimes(2);
+        } finally {
+          retrySpy.mockRestore();
+        }
+        expect(
+          (await repo.listByMigrationId({ migrationId: 'mig-dup' })).map((item) => item.dataId)
+        ).toEqual(['1', '2']);
+
+        // 2. 活跃事务内目标唯一键 (migrationId, dataId) E11000 转抛可重试 DbTransactionConflictError
+        const txSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValue(realDupError);
+        try {
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                await repo.upsertMany({
+                  items: [{ migrationId: 'mig-dup', dataId: '3', error: 'tx-conflict' }],
+                  tx
+                });
+              },
+              { maxConflictRetries: 0 }
+            )
+          ).rejects.toBeInstanceOf(DbTransactionConflictError);
+        } finally {
+          txSpy.mockRestore();
+        }
+
+        // 3. 非目标唯一索引（如 _id）冲突映射为 DbUniqueConflictError
+        const idDupError = {
+          code: 11000,
+          writeErrors: [{ err: { code: 11000, keyPattern: { _id: 1 } } }]
+        };
+        const idSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValueOnce(idDupError);
         try {
           await expect(
             repo.upsertMany({
-              items: [{ migrationId: 'mig-dup', dataId: '2', error: 'conflict' }]
+              items: [{ migrationId: 'mig-dup', dataId: '4', error: 'id-conflict' }]
             })
           ).rejects.toBeInstanceOf(DbUniqueConflictError);
         } finally {
-          bulkSpy.mockRestore();
+          idSpy.mockRestore();
         }
+
+        // 4. >500 条 deleteByDataIds 自动分片删除
+        const manyDataIds = Array.from({ length: 520 }, (_, i) => `chunk-del-${i}`);
+        await repo.upsertMany({
+          items: manyDataIds.map((dataId) => ({
+            migrationId: 'mig-chunk-del',
+            dataId,
+            error: 'err'
+          }))
+        });
+        expect(
+          await repo.deleteByDataIds({ migrationId: 'mig-chunk-del', dataIds: manyDataIds })
+        ).toBe(520);
+        expect(await repo.listByMigrationId({ migrationId: 'mig-chunk-del' })).toEqual([]);
       });
 
       it('normalizes legacy nullish rows and warns-and-skips corrupted rows in listByMigrationId', async () => {

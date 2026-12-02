@@ -1,6 +1,6 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase, normalizeMongoBinaryField } from '../../../mongo/base';
-import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
+import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -14,8 +14,6 @@ import {
   type TTSBufferRepository
 } from '../repo.type';
 import { ttsBufferMongoCollection, type TTSBufferMongoDoc } from './schema';
-
-const MAX_DELETE_BATCH_LIMIT = 10_000;
 
 const TTS_BUFFER_DOMAIN_PROJECTION = {
   _id: 1,
@@ -108,27 +106,22 @@ export class MongoTTSBufferRepository
     data: CreateTTSBufferWriteInput;
     tx?: DbSession;
   }): Promise<TTSBufferDomainDTO> {
-    const txOpts = this.txOpts(tx);
+    this.txOpts(tx);
     const parsed = CreateTTSBufferWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const createTime = parsed.createTime ?? new Date();
 
-    const [created] = await this.withUniqueConflict(() =>
-      this.model.create(
-        [
-          {
-            _id: this.oid(id),
-            bufferId: parsed.bufferId,
-            text: parsed.text,
-            buffer: parsed.buffer,
-            createTime
-          }
-        ],
-        txOpts
-      )
-    );
-
-    return this.parseRow(normalizeMongoBinaryField(created.toObject(), 'buffer'));
+    return this.createOne({
+      doc: {
+        _id: this.oid(id),
+        bufferId: parsed.bufferId,
+        text: parsed.text,
+        buffer: parsed.buffer,
+        createTime
+      },
+      transformRaw: (raw) => normalizeMongoBinaryField(raw, 'buffer'),
+      tx
+    });
   }
 
   async deleteExpiredBefore({
@@ -140,32 +133,13 @@ export class MongoTTSBufferRepository
     limit?: number;
     tx?: DbSession;
   }): Promise<number> {
-    const txOpts = this.txOpts(tx);
-    const validBefore = PersistedDateSchema.parse(before);
-    if (!Number.isInteger(limit) || limit <= 0) {
-      return 0;
-    }
-    const safeLimit = clampQueryLimit(limit, {
+    return this.deleteExpiredBatch({
+      dateField: 'createTime',
+      before,
+      limit,
       defaultLimit: DEFAULT_TTS_BUFFER_DELETE_BATCH_LIMIT,
-      maxLimit: MAX_DELETE_BATCH_LIMIT
+      recheckDateOnDelete: false,
+      tx
     });
-
-    // 统一走有界分批删除：仅投影 _id 并沿 createTime_1 索引排序取批，避免全表扫描与音频大字段载入内存。
-    const expiredDocs = await this.model
-      .find(
-        { createTime: { $lte: validBefore } },
-        { _id: 1 },
-        {
-          ...txOpts,
-          sort: { createTime: 1 },
-          limit: safeLimit
-        }
-      )
-      .lean();
-    if (expiredDocs.length === 0) {
-      return 0;
-    }
-
-    return this.deleteManyCount({ _id: { $in: expiredDocs.map((doc) => doc._id) } }, txOpts);
   }
 }

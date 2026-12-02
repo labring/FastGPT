@@ -9,9 +9,11 @@ import { DatasetSynonymMutationTypeEnum } from '@fastgpt/global/core/dataset/syn
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
-import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
+import {
+  assertDatasetSynonymEnabled,
+  datasetSynonymService
+} from '@fastgpt/service/core/dataset/synonym/service';
 import { createDatasetSynonymMutation } from '@/service/core/dataset/synonym/mutation';
-import { assertDatasetSynonymEnabled } from '@fastgpt/service/core/dataset/synonym/entity';
 
 async function handler(req: ApiRequestProps): Promise<DeleteDatasetSynonymResponse> {
   assertDatasetSynonymEnabled();
@@ -23,7 +25,7 @@ async function handler(req: ApiRequestProps): Promise<DeleteDatasetSynonymRespon
   const config = await datasetSynonymService.getConfigById({ id });
   if (!config) throw new Error('同义词配置不存在');
   const datasetId = config.datasetId;
-  const { teamId } = await authDataset({
+  const { teamId, tmbId } = await authDataset({
     req,
     authToken: true,
     authApiKey: true,
@@ -39,7 +41,9 @@ async function handler(req: ApiRequestProps): Promise<DeleteDatasetSynonymRespon
     size: 0,
     expectedSynonymId: id,
     expectedFileVersion: oldFileVersion,
-    type: DatasetSynonymMutationTypeEnum.delete
+    type: DatasetSynonymMutationTypeEnum.delete,
+    auth: { teamId, tmbId },
+    current: config
   });
   return DeleteDatasetSynonymResponseSchema.parse(result);
 }

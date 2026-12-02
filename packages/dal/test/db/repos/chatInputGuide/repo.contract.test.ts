@@ -4,7 +4,11 @@ import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbRecordCorruptedError,
+  DbTransactionConflictError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/base';
 import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { parseRepoRow } from '@fastgpt/dal/db/parse';
@@ -319,6 +323,22 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
               data: { appId, textList: ['write-concern-err'] }
             })
           ).rejects.toMatchObject({ code: 11000 });
+
+          // 活跃事务内并发命中 (appId, text) 唯一冲突须转为可重试 DbTransactionConflictError（不抛不可重试的 DbUniqueConflictError）
+          insertManySpy.mockRejectedValueOnce({
+            code: 11000,
+            writeErrors: [{ err: { code: 11000, keyPattern: { appId: 1, text: 1 } } }]
+          });
+          await expect(
+            runInTransaction(
+              async (tx) =>
+                repo.createManyIgnoreDuplicates({
+                  data: { appId, textList: ['concurrent-tx-race'] },
+                  tx
+                }),
+              { maxConflictRetries: 0 }
+            )
+          ).rejects.toBeInstanceOf(DbTransactionConflictError);
         } finally {
           insertManySpy.mockRestore();
         }
@@ -569,14 +589,16 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
 
       const beforeIndexes = await collection.indexes();
 
-      // 2. 只增同步与巡检：零错误、零漂移、零新建，原索引名与 unique: true 100% 保留
+      // 2. 只增同步与巡检：原样保留存量唯一索引 appId_1_text_1，并增量创建托管排序索引 fg_chat_input_guide_app_id
       const syncReport = await syncMongoCollectionIndexes({
         client: harness.client,
         collections: [chatInputGuideMongoCollection]
       });
       expect(syncReport.errors).toEqual([]);
       expect(syncReport.optionDriftWarnings).toEqual([]);
-      expect(syncReport.created).toEqual([]);
+      expect(syncReport.created).toEqual([
+        { collection: ChatInputGuideCollectionName, indexName: 'fg_chat_input_guide_app_id' }
+      ]);
       expect(syncReport.skippedExisting.map((item) => item.matchedLiveName)).toEqual([
         'appId_1_text_1'
       ]);
@@ -590,10 +612,12 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
       expect(inspect.extraManagedIndexes).toEqual([]);
 
       const afterIndexes = await collection.indexes();
-      expect(afterIndexes).toEqual(beforeIndexes);
+      expect(afterIndexes.length).toBe(beforeIndexes.length + 1);
       const uniqueIndex = afterIndexes.find((idx) => idx.name === 'appId_1_text_1');
       expect(uniqueIndex?.key).toEqual({ appId: 1, text: 1 });
       expect(uniqueIndex?.unique).toBe(true);
+      const sortIndex = afterIndexes.find((idx) => idx.name === 'fg_chat_input_guide_app_id');
+      expect(sortIndex?.key).toEqual({ appId: 1, _id: -1 });
 
       const repo = injectRepo(ChatInputGuideRepoToken);
       expect(await repo.findPage({ appId: legacyAppId })).toEqual({
@@ -654,13 +678,15 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
         await capturedPageFindQuery!.clone().explain('executionStats')
       );
       expect(pagePlan.hasCollscan).toBe(false);
-      expect(pagePlan.usesIndex('appId_1_text_1')).toBe(true);
+      expect(pagePlan.hasSort).toBe(false);
+      expect(pagePlan.usesIndex('fg_chat_input_guide_app_id')).toBe(true);
 
       const recentPlan = inspectMongoExplainResult(
         await capturedRecentFindQuery!.clone().explain('executionStats')
       );
       expect(recentPlan.hasCollscan).toBe(false);
-      expect(recentPlan.usesIndex('appId_1_text_1')).toBe(true);
+      expect(recentPlan.hasSort).toBe(false);
+      expect(recentPlan.usesIndex('fg_chat_input_guide_app_id')).toBe(true);
     } finally {
       await harness.close();
     }

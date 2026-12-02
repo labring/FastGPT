@@ -1,6 +1,6 @@
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
-import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
-import { MongoRepositoryBase } from '../../../mongo/base';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -45,9 +45,9 @@ export class MongoLLMRequestRecordRepository
     const txOpts = this.txOpts(tx);
     const parsed = CreateLLMRequestRecordWriteSchema.parse(data);
 
-    try {
-      // 显式省略 createdAt，防止旧版 createdAt_1 TTL 索引提前删除新记录。
-      await this.model.create(
+    // 显式省略 createdAt，防止旧版 createdAt_1 TTL 索引提前删除新记录。
+    await this.withUniqueConflict(() =>
+      this.model.create(
         [
           {
             _id: this.oid(createEntityId()),
@@ -59,13 +59,8 @@ export class MongoLLMRequestRecordRepository
           }
         ],
         txOpts
-      );
-    } catch (error) {
-      if (isDbUniqueConflictError(error)) {
-        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-      }
-      throw error;
-    }
+      )
+    );
   }
 
   async findByTeamAndRequestId({
@@ -80,14 +75,15 @@ export class MongoLLMRequestRecordRepository
     useReadReplica?: boolean;
   }): Promise<LLMRequestRecordDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    if (!isValidEntityId(teamId) || requestId.length === 0) {
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null || requestId.length === 0) {
       return null;
     }
 
     const doc = await this.model
       .findOne(
         {
-          teamId: this.oid(teamId),
+          teamId: teamOid,
           requestId
         },
         LLM_REQUEST_RECORD_PROJECTION,
@@ -110,11 +106,12 @@ export class MongoLLMRequestRecordRepository
     useReadReplica?: boolean;
   }): Promise<LLMRequestRecordDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    if (!isValidEntityId(teamId)) {
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
       return [];
     }
 
-    const uniqueRequestIds = Array.from(new Set(requestIds.filter((id) => id.length > 0)));
+    const uniqueRequestIds = dedupeNonEmptyStrings(requestIds);
     if (uniqueRequestIds.length === 0) {
       return [];
     }
@@ -122,8 +119,8 @@ export class MongoLLMRequestRecordRepository
     const docs = await this.model
       .find(
         {
-          teamId: this.oid(teamId),
-          requestId: { $in: uniqueRequestIds }
+          teamId: teamOid,
+          requestId: buildEqOrInFilter(uniqueRequestIds)
         },
         LLM_REQUEST_RECORD_PROJECTION,
         {

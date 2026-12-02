@@ -912,6 +912,24 @@ describe('S3 access link SDK core', () => {
         reclaimBefore: new Date(retryAt60s.getTime() + 1)
       })
     ).resolves.toBe('direct-reclaimed-by-legacy-cutoff');
+
+    // 非法 leaseMs（负数/小数/NaN）在 SDK 边界快速失败；leaseMs: 0 允许立即接管
+    for (const invalidLeaseMs of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        service.markMultipartCompleting({
+          token,
+          completingAt: retryAt60s,
+          leaseMs: invalidLeaseMs
+        })
+      ).rejects.toThrow(RangeError);
+    }
+    await expect(
+      service.markMultipartCompleting({
+        token,
+        completingAt: new Date(retryAt60s.getTime() + 10_000),
+        leaseMs: 0
+      })
+    ).resolves.toEqual(expect.any(String));
   });
 
   it('fences stale completion updates after a lease is reclaimed', async () => {
