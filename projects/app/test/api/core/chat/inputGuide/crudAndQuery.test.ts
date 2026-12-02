@@ -176,6 +176,7 @@ describe('ChatInputGuide CRUD & query API regression', () => {
     });
     const guide1 = listed.data.list.find((item: { text: string }) => item.text === 'guide-1');
     const guide2 = listed.data.list.find((item: { text: string }) => item.text === 'guide-2');
+    const guide3 = listed.data.list.find((item: { text: string }) => item.text === 'guide-3');
     const otherListed = await Call(listHandler, {
       auth: owner,
       body: { appId: otherAppId, pageNum: 1, pageSize: 10 }
@@ -221,20 +222,28 @@ describe('ChatInputGuide CRUD & query API regression', () => {
     expect(afterDel.data.list.map((item: { _id: string }) => item._id)).not.toContain(guide1._id);
     expect(afterDel.data.list.map((item: { _id: string }) => item._id)).toContain(guide2._id);
 
-    // 批量删除包含非法 ID 时在 API 边界整批拒绝，不执行部分删除
+    // 批量删除包含非法 ID 或嵌套单元素数组时均在 API 边界整批拒绝，不执行任何删除
     const invalidDelRes = await Call(deleteHandler, {
       auth: owner,
       body: { appId, dataIdList: [guide2._id, 'invalid-id'] }
     });
     expect(invalidDelRes.code).not.toBe(200);
     expect(getZodParseErrorInputSource(invalidDelRes.error)).toEqual({ inputSource: 'body' });
+
+    const nestedArrayDelRes = await Call(deleteHandler, {
+      auth: owner,
+      body: { appId, dataIdList: [guide2._id, [guide3._id]] }
+    });
+    expect(nestedArrayDelRes.code).not.toBe(200);
+    expect(getZodParseErrorInputSource(nestedArrayDelRes.error)).toEqual({ inputSource: 'body' });
+
     const afterInvalidDel = await Call(listHandler, {
       auth: owner,
       body: { appId, pageNum: 1, pageSize: 10 }
     });
     expect(afterInvalidDel.data.total).toBe(2);
-    expect(afterInvalidDel.data.list.map((item: { _id: string }) => item._id)).toContain(
-      guide2._id
+    expect(afterInvalidDel.data.list.map((item: { _id: string }) => item._id)).toEqual(
+      expect.arrayContaining([guide2._id, guide3._id])
     );
 
     // 清空本应用引导词不误删他应用
