@@ -1,12 +1,15 @@
 import path from 'node:path';
 
 export const PRIVATE_DAL_REPO_ALIAS_RE =
-  /^(?:@fastgpt|@)\/dal\/db\/repos\/.+\/(?:mongo|oceanbase)(?:\/|[?#]|$)/;
+  /^(?:@fastgpt|@)\/dal\/db\/repos\/(?:_catalog(?:\/|[?#]|$)|.+\/(?:mongo|oceanbase)(?:\/|[?#]|$))/;
 
 const NORMALIZED_PRIVATE_DAL_REPO_ALIAS_RE =
-  /^(?:@fastgpt|@)\/dal\/db\/repos\/.+\/(?:mongo|oceanbase)(?:\/|$)/;
+  /^(?:@fastgpt|@)\/dal\/db\/repos\/(?:_catalog(?:\/|$)|.+\/(?:mongo|oceanbase)(?:\/|$))/;
 const RESOLVED_PRIVATE_DAL_REPO_PATH_RE =
-  /(?:^|\/)(packages\/dal|pro\/admin\/src\/dal)\/db\/repos\/(.+?)\/(?:mongo|oceanbase)(?:\/|$)/;
+  /(?:^|\/)(packages\/dal|pro\/admin\/src\/dal)\/db\/repos\/(?:(_catalog)(?:\/|$)|(.+?)\/(?:mongo|oceanbase)(?:\/|$))/;
+const DAL_KERNEL_BACKEND_ALIAS_RE = /^@fastgpt\/dal\/db\/(?:mongo|oceanbase)(?:\/|$)/;
+const AUTHORIZED_DAL_KERNEL_IMPORTER_RE =
+  /(?:^|\/)(?:packages\/dal\/|pro\/admin\/(?:src\/dal\/|test\/)|packages\/service\/common\/(?:db|mongo)\/|projects\/app\/src\/migration\/|test\/|[^/]+\.test\.tsx?$)/;
 const DAL_REPO_IMPORTER_RE = /(?:^|\/)(packages\/dal|pro\/admin\/src\/dal)\/db\/repos\/(.+)$/;
 const CORE_CONTRACT_TEST_RE = /(?:^|\/)packages\/dal\/test\/db\/repos\//;
 const PRO_CONTRACT_TEST_RE = /(?:^|\/)pro\/admin\/test\/dal\/db\/repos\//;
@@ -62,7 +65,7 @@ const isAuthorizedPrivateDalRepoImporter = ({ cleanImporter, targetScope, target
     return false;
   }
 
-  if (importerSubpath === 'registry.ts') {
+  if (importerSubpath === 'registry.ts' || targetDomain === '_catalog') {
     return true;
   }
 
@@ -80,17 +83,28 @@ const isAuthorizedPrivateDalRepoImporter = ({ cleanImporter, targetScope, target
 export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
   const cleanSource = stripQueryAndHash(source);
 
-  // 1. `@fastgpt/*` 与 `@/*` 别名路径一律不允许访问私有 `mongo`/`oceanbase` 实现（含路径回溯逃逸）。
+  // 1. `@fastgpt/*` 与 `@/*` 别名路径一律不允许访问私有 `mongo`/`oceanbase`/`_catalog` 实现（含路径回溯逃逸），
+  //    且禁止业务层直接导入 `@fastgpt/dal/db/{mongo,oceanbase}/*` 内核引擎子路径。
+  const cleanImporter = importer !== undefined ? stripQueryAndHash(importer) : undefined;
   if (cleanSource.startsWith('@fastgpt/') || cleanSource.startsWith('@/')) {
     const normalizedAlias = path.posix.normalize(cleanSource);
     if (normalizedAlias.startsWith('@fastgpt/') || normalizedAlias.startsWith('@/')) {
-      return NORMALIZED_PRIVATE_DAL_REPO_ALIAS_RE.test(normalizedAlias);
+      if (NORMALIZED_PRIVATE_DAL_REPO_ALIAS_RE.test(normalizedAlias)) {
+        return true;
+      }
+      if (
+        DAL_KERNEL_BACKEND_ALIAS_RE.test(normalizedAlias) &&
+        cleanImporter !== undefined &&
+        !AUTHORIZED_DAL_KERNEL_IMPORTER_RE.test(cleanImporter)
+      ) {
+        return true;
+      }
+      return false;
     }
     return RESOLVED_PRIVATE_DAL_REPO_PATH_RE.test(normalizedAlias);
   }
 
   // 2. 相对路径与绝对路径按调用方文件归一化到真实路径后再校验同域根与作用域隔离。
-  const cleanImporter = importer !== undefined ? stripQueryAndHash(importer) : undefined;
   const resolvedTarget = (() => {
     if (cleanSource.startsWith('./') || cleanSource.startsWith('../')) {
       if (cleanImporter === undefined) {
@@ -114,7 +128,7 @@ export const isBlockedPrivateDalRepoImport = ({ source, importer }) => {
   }
 
   const targetScope = targetMatch[1];
-  const targetDomain = targetMatch[2];
+  const targetDomain = targetMatch[2] ?? targetMatch[3];
   return !isAuthorizedPrivateDalRepoImporter({
     cleanImporter,
     targetScope,

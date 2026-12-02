@@ -7,14 +7,14 @@ import {
   type PermissionSubjectResolverDeps
 } from '@fastgpt/service/core/dataset/apiDataset/permission/resolver';
 
-const findUsernamesByUserIds = vi.fn();
+const findUserIdMapByUsernames = vi.fn();
 const findActiveTeamMemberIdsByUserIds = vi.fn();
 const findActiveTeamMemberIds = vi.fn();
 const findTeamMemberGroupIds = vi.fn();
 const findTeamOrgIds = vi.fn();
 
 const deps: PermissionSubjectResolverDeps = {
-  findUsernamesByUserIds,
+  findUserIdMapByUsernames,
   findActiveTeamMemberIdsByUserIds,
   findActiveTeamMemberIds,
   findTeamMemberGroupIds,
@@ -23,7 +23,7 @@ const deps: PermissionSubjectResolverDeps = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  findUsernamesByUserIds.mockResolvedValue(new Map());
+  findUserIdMapByUsernames.mockResolvedValue(new Map());
   findActiveTeamMemberIdsByUserIds.mockResolvedValue(new Map());
   findActiveTeamMemberIds.mockResolvedValue(new Set());
   findTeamMemberGroupIds.mockResolvedValue(new Set());
@@ -88,7 +88,7 @@ describe('ensureOwnerAccess', () => {
 
 describe('resolveApiDatasetPermissionItems', () => {
   it('resolves usernames through user → teamMember within the team', async () => {
-    findUsernamesByUserIds.mockResolvedValue(new Map([['user-1', 'alice']]));
+    findUserIdMapByUsernames.mockResolvedValue(new Map([['user-1', 'alice']]));
     findActiveTeamMemberIdsByUserIds.mockResolvedValue(new Map([['user-1', 'tmb-1']]));
 
     const result = await resolveApiDatasetPermissionItems({
@@ -108,7 +108,7 @@ describe('resolveApiDatasetPermissionItems', () => {
   it('excludes non-active (leave/forbidden) members for both username and tmbId queries', async () => {
     const activeTmbId = '64b7f4c2f1a2b3c4d5e6f7a1';
     const leftTmbId = '64b7f4c2f1a2b3c4d5e6f7a2';
-    findUsernamesByUserIds.mockResolvedValue(
+    findUserIdMapByUsernames.mockResolvedValue(
       new Map([
         ['user-active', 'alice'],
         ['user-left', 'bob']
@@ -145,7 +145,7 @@ describe('resolveApiDatasetPermissionItems', () => {
   });
 
   it('drops unknown usernames and unknown subjects instead of failing the round', async () => {
-    findUsernamesByUserIds.mockResolvedValue(new Map([['user-1', 'alice']]));
+    findUserIdMapByUsernames.mockResolvedValue(new Map([['user-1', 'alice']]));
 
     const result = await resolveApiDatasetPermissionItems({
       teamId: 'team-1',

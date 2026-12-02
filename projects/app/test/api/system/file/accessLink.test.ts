@@ -5,6 +5,8 @@ import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import { parseS3UploadError } from '@fastgpt/global/common/error/s3';
+import { clearTestDalMongoModels } from '@fastgpt/dal/db/testing';
+import { connectionLogMongo, connectionMongo } from '@fastgpt/service/common/mongo';
 import { jsonRes } from '@fastgpt/service/common/response';
 import downloadAccessHandler from '@/pages/api/system/file/d/[signedAlias]';
 import uploadAccessHandler from '@/pages/api/system/file/u/[token]';
@@ -334,6 +336,7 @@ describe('s3 short access link api', () => {
 
   it('redirects a valid short download alias to a short-lived presigned S3 URL in short-redirect mode', async () => {
     vi.resetModules();
+    clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
     setupDynamicResponseMock();
 
     try {
@@ -405,11 +408,13 @@ describe('s3 short access link api', () => {
       expect(generatePresignedGetUrl).toHaveBeenCalledTimes(1);
     } finally {
       vi.resetModules();
+      clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
     }
   });
 
   it('does not generate presigned URLs when a short-redirect alias is invalid or revoked', async () => {
     vi.resetModules();
+    clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
     setupDynamicResponseMock();
 
     try {
@@ -473,6 +478,7 @@ describe('s3 short access link api', () => {
       expect(generatePresignedGetUrl).not.toHaveBeenCalled();
     } finally {
       vi.resetModules();
+      clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
     }
   });
 

@@ -1,6 +1,5 @@
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
-import { DbUniqueConflictError, isDbUniqueConflictError } from '../../../errors';
-import { extractMongoBsonBinary, MongoRepositoryBase } from '../../../mongo/base';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { MongoRepositoryBase, normalizeMongoBinaryField } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -21,17 +20,6 @@ const IMAGE_DOMAIN_PROJECTION = {
   expiredTime: 1,
   metadata: 1
 } as const;
-
-const normalizeMongoDoc = (doc: unknown): unknown => {
-  if (doc === null || doc === undefined || typeof doc !== 'object' || !('binary' in doc)) {
-    return doc;
-  }
-  const normalizedBinary = extractMongoBsonBinary(doc.binary);
-  if (normalizedBinary === doc.binary) {
-    return doc;
-  }
-  return { ...doc, binary: normalizedBinary };
-};
 
 /** 剔除 Mixed `metadata` 顶层显式 `undefined` 键，防止 Mongoose 将其持久化为 `null`。 */
 const sanitizeMetadataForWrite = (
@@ -74,25 +62,27 @@ export class MongoImageRepository
     useReadReplica?: boolean;
   }): Promise<ImageDomainDTO | null> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    if (!isValidEntityId(id)) {
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
       return null;
     }
-    if (teamId !== undefined && !isValidEntityId(teamId)) {
+    const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
+    if (teamOid === null) {
       return null;
     }
 
     const doc = await this.model
       .findOne(
         {
-          _id: this.oid(id),
-          ...(teamId !== undefined ? { teamId: this.oid(teamId) } : {})
+          _id: idOid,
+          ...(teamOid !== undefined ? { teamId: teamOid } : {})
         },
         IMAGE_DOMAIN_PROJECTION,
         readOpts
       )
       .lean();
 
-    return this.parseNullable(normalizeMongoDoc(doc));
+    return this.parseNullable(normalizeMongoBinaryField(doc, 'binary'));
   }
 
   async create({
@@ -108,8 +98,8 @@ export class MongoImageRepository
     const createTime = parsed.createTime ?? new Date();
     const sanitizedMetadata = sanitizeMetadataForWrite(parsed.metadata);
 
-    try {
-      const [created] = await this.model.create(
+    const [created] = await this.withUniqueConflict(() =>
+      this.model.create(
         [
           {
             _id: this.oid(id),
@@ -120,29 +110,21 @@ export class MongoImageRepository
             ...(sanitizedMetadata !== undefined ? { metadata: sanitizedMetadata } : {})
           }
         ],
-        {
-          ...txOpts,
-          ordered: true
-        }
-      );
+        txOpts
+      )
+    );
 
-      return this.parseRow(normalizeMongoDoc(created.toObject()));
-    } catch (error) {
-      if (isDbUniqueConflictError(error)) {
-        throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-      }
-      throw error;
-    }
+    return this.parseRow(normalizeMongoBinaryField(created.toObject(), 'binary'));
   }
 
   async deleteById({ id, tx }: { id: string; tx?: DbSession }): Promise<number> {
     const txOpts = this.txOpts(tx);
-    if (!isValidEntityId(id)) {
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
       return 0;
     }
 
-    const res = await this.model.deleteOne({ _id: this.oid(id) }, txOpts);
-    return res.deletedCount ?? 0;
+    return this.deleteOneCount({ _id: idOid }, txOpts);
   }
 
   async deleteByRelatedIds({
@@ -155,7 +137,8 @@ export class MongoImageRepository
     tx?: DbSession;
   }): Promise<number> {
     const txOpts = this.txOpts(tx);
-    if (!isValidEntityId(teamId)) {
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
       return 0;
     }
 
@@ -164,23 +147,22 @@ export class MongoImageRepository
       return 0;
     }
 
-    const res = await this.model.deleteMany(
+    return this.deleteManyCount(
       {
-        teamId: this.oid(teamId),
+        teamId: teamOid,
         'metadata.relatedId': { $in: uniqueRelatedIds }
       },
       txOpts
     );
-    return res.deletedCount ?? 0;
   }
 
   async deleteByTeam({ teamId, tx }: { teamId: string; tx?: DbSession }): Promise<number> {
     const txOpts = this.txOpts(tx);
-    if (!isValidEntityId(teamId)) {
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
       return 0;
     }
 
-    const res = await this.model.deleteMany({ teamId: this.oid(teamId) }, txOpts);
-    return res.deletedCount ?? 0;
+    return this.deleteManyCount({ teamId: teamOid }, txOpts);
   }
 }

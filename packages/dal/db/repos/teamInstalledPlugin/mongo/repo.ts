@@ -1,4 +1,4 @@
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { TeamPluginPolicyStatusEnum } from '@fastgpt/global/core/plugin/schema/type';
 import {
   DbTransactionConflictError,
@@ -100,16 +100,15 @@ export class MongoTeamInstalledPluginRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<TeamInstalledPluginDomainDTO | null> {
-    if (!isValidEntityId(id) || !isValidEntityId(teamId)) {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const idOid = this.tryOid(id);
+    const teamOid = this.tryOid(teamId);
+    if (idOid === null || teamOid === null) {
       return null;
     }
 
     const doc = await this.model
-      .findOne(
-        { _id: this.oid(id), teamId: this.oid(teamId) },
-        TEAM_INSTALLED_PLUGIN_PROJECTION,
-        this.readOpts({ tx, useReadReplica })
-      )
+      .findOne({ _id: idOid, teamId: teamOid }, TEAM_INSTALLED_PLUGIN_PROJECTION, readOpts)
       .lean();
 
     return this.parseNullable(doc);
@@ -126,16 +125,14 @@ export class MongoTeamInstalledPluginRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<TeamInstalledPluginDomainDTO | null> {
-    if (!isValidEntityId(teamId) || pluginId.length === 0) {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null || pluginId.length === 0) {
       return null;
     }
 
     const doc = await this.model
-      .findOne(
-        { teamId: this.oid(teamId), pluginId },
-        TEAM_INSTALLED_PLUGIN_PROJECTION,
-        this.readOpts({ tx, useReadReplica })
-      )
+      .findOne({ teamId: teamOid, pluginId }, TEAM_INSTALLED_PLUGIN_PROJECTION, readOpts)
       .lean();
 
     return this.parseNullable(doc);
@@ -150,14 +147,16 @@ export class MongoTeamInstalledPluginRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<TeamInstalledPluginDomainDTO[]> {
-    if (!isValidEntityId(teamId)) {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
       return [];
     }
 
     // 沿存量唯一索引 teamId_1_pluginId_1 按 pluginId 确定性排序返回全量记录（含仅写 installed 布尔值的历史文档），避免内存 SORT。
     const docs = await this.model
-      .find({ teamId: this.oid(teamId) }, TEAM_INSTALLED_PLUGIN_PROJECTION, {
-        ...this.readOpts({ tx, useReadReplica }),
+      .find({ teamId: teamOid }, TEAM_INSTALLED_PLUGIN_PROJECTION, {
+        ...readOpts,
         sort: { pluginId: 1 }
       })
       .lean();
@@ -172,11 +171,11 @@ export class MongoTeamInstalledPluginRepository
     data: UpsertTeamInstalledPluginWriteInput;
     tx?: DbSession;
   }): Promise<TeamInstalledPluginDomainDTO> {
+    const txOpts = this.txOpts(tx);
     const parsed = UpsertTeamInstalledPluginWriteSchema.parse(data);
     const id = parsed._id ?? createEntityId();
     const now = parsed.now ?? new Date();
     const cleanPackageSource = normalizePackageSourceInput(parsed.packageSource);
-    const txOpts = this.txOpts(tx);
 
     const setFields: Record<string, unknown> = {
       pluginType: 'tool',
@@ -282,6 +281,7 @@ export class MongoTeamInstalledPluginRepository
     data: MarkTeamInstalledPluginDeletedWriteInput;
     tx?: DbSession;
   }): Promise<TeamInstalledPluginDomainDTO | null> {
+    const txOpts = this.txOpts(tx);
     const parsed = MarkTeamInstalledPluginDeletedWriteSchema.parse(data);
     const now = parsed.now ?? new Date();
 
@@ -303,7 +303,7 @@ export class MongoTeamInstalledPluginRepository
           }
         },
         {
-          ...this.txOpts(tx),
+          ...txOpts,
           returnDocument: 'after',
           projection: TEAM_INSTALLED_PLUGIN_PROJECTION
         }

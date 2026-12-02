@@ -3,18 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RedisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { LeaseCache, RedisLeaseLostError } from '@fastgpt/dal/redis/caches/lease';
 
-const { leaseLogger, concurrencyLogger } = vi.hoisted(() => ({
-  leaseLogger: { warn: vi.fn(), info: vi.fn() },
-  concurrencyLogger: { warn: vi.fn(), info: vi.fn() }
-}));
-vi.mock('@fastgpt-sdk/otel/logger', () => ({
-  getLogger: (categories: string[]) => {
-    const category = categories.join('.');
-    if (category === 'redis.lease') return leaseLogger;
-    if (category === 'redis.lease.concurrency') return concurrencyLogger;
-    throw new Error(`Unexpected logger category: ${category}`);
-  }
-}));
+const leaseLogger = { warn: vi.fn(), info: vi.fn() };
+const concurrencyLogger = { warn: vi.fn(), info: vi.fn() };
 
 const redisUrl = process.env.REDIS_INTEGRATION_URL;
 const describeWithRedis = redisUrl ? describe : describe.skip;
@@ -42,7 +32,10 @@ describeWithRedis('LeaseCache concurrency Redis integration', () => {
   it('atomically limits concurrent instances and prunes expired tokens', async () => {
     const key = keys[0];
     await client.zadd(physicalKey(key), 1, 'expired-token');
-    const caches = [new LeaseCache({ redis: adapter }), new LeaseCache({ redis: adapter })];
+    const caches = [
+      new LeaseCache({ redis: adapter, logger: leaseLogger, concurrencyLogger }),
+      new LeaseCache({ redis: adapter, logger: leaseLogger, concurrencyLogger })
+    ];
     let active = 0;
     let peak = 0;
     await Promise.all(
@@ -69,7 +62,10 @@ describeWithRedis('LeaseCache concurrency Redis integration', () => {
   it('logs shared queue counts once per waiter and removes cancelled or expired entries', async () => {
     const key = keys[3];
     concurrencyLogger.info.mockClear();
-    const caches = [new LeaseCache({ redis: adapter }), new LeaseCache({ redis: adapter })];
+    const caches = [
+      new LeaseCache({ redis: adapter, logger: leaseLogger, concurrencyLogger }),
+      new LeaseCache({ redis: adapter, logger: leaseLogger, concurrencyLogger })
+    ];
     let finish!: () => void;
     let started!: () => void;
     const ready = new Promise<void>((resolve) => {
@@ -118,7 +114,7 @@ describeWithRedis('LeaseCache concurrency Redis integration', () => {
 
   it('keeps a long holder alive when a shorter holder acquires and renews', async () => {
     const key = keys[1];
-    const cache = new LeaseCache({ redis: adapter });
+    const cache = new LeaseCache({ redis: adapter, logger: leaseLogger, concurrencyLogger });
     let finish!: () => void;
     let started!: () => void;
     const ready = new Promise<void>((resolve) => {
@@ -158,7 +154,7 @@ describeWithRedis('LeaseCache concurrency Redis integration', () => {
 
   it('never releases a replacement holder when an old lease loses its token', async () => {
     const key = keys[2];
-    const cache = new LeaseCache({ redis: adapter });
+    const cache = new LeaseCache({ redis: adapter, logger: leaseLogger, concurrencyLogger });
     let started!: () => void;
     const ready = new Promise<void>((resolve) => {
       started = resolve;

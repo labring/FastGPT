@@ -23,6 +23,7 @@
     "./redis/types": "./redis/types.ts",
     "./redis/runtime": "./redis/runtime/index.ts",
     "./db/types": "./db/types.ts",
+    "./db/base": "./db/base.ts",
     "./db/errors": "./db/errors.ts",
     "./db/runtime": "./db/runtime.ts",
     "./db/parse": "./db/parse.ts",
@@ -52,6 +53,8 @@
     "./db/repos/datasetCollectionTag/repo.type": "./db/repos/datasetCollectionTag/repo.type.ts",
     "./db/repos/datasetQaTraining/repo": "./db/repos/datasetQaTraining/repo.ts",
     "./db/repos/datasetQaTraining/repo.type": "./db/repos/datasetQaTraining/repo.type.ts",
+    "./db/repos/datasetTrainingError/repo": "./db/repos/datasetTrainingError/repo.ts",
+    "./db/repos/datasetTrainingError/repo.type": "./db/repos/datasetTrainingError/repo.type.ts",
     "./db/repos/user/repo": "./db/repos/user/repo.ts",
     "./db/repos/user/repo.type": "./db/repos/user/repo.type.ts",
     "./db/repos/teamMember/repo": "./db/repos/teamMember/repo.ts",
@@ -77,9 +80,7 @@
     "./db/repos/ttsBuffer/repo": "./db/repos/ttsBuffer/repo.ts",
     "./db/repos/ttsBuffer/repo.type": "./db/repos/ttsBuffer/repo.type.ts",
     "./db/repos/teamInstalledPlugin/repo": "./db/repos/teamInstalledPlugin/repo.ts",
-    "./db/repos/teamInstalledPlugin/repo.type": "./db/repos/teamInstalledPlugin/repo.type.ts",
-    "./db/repos/*/mongo/*": null,
-    "./db/repos/*/oceanbase/*": null
+    "./db/repos/teamInstalledPlugin/repo.type": "./db/repos/teamInstalledPlugin/repo.type.ts"
   },
   "scripts": {
     "test": "vitest run -c vitest.config.ts",
@@ -92,7 +93,6 @@
     "pnpm": "10.x"
   },
   "dependencies": {
-    "@fastgpt-sdk/otel": "workspace:*",
     "@fastgpt/global": "workspace:*",
     "bullmq": "5.52.2",
     "ioredis": "^5.11.1",

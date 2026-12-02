@@ -15,6 +15,10 @@ import {
   type DatasetCollectionApiSyncMongoDoc
 } from './schema';
 
+const DATASET_ID_PROJECTION = { _id: 0, datasetId: 1 } as const;
+const TREE_NODE_PROJECTION = { _id: 1, parentId: 1, inheritPermission: 1 } as const;
+const LEGACY_SENTINEL_PROJECTION = { _id: 1, teamId: 1, inheritPermission: 1 } as const;
+
 /**
  * dataset_collections 的 MongoDB 仓储实现（API 同步范围、权限物化与历史哨兵清理）。
  * 统一收口裸 Model 访问、`ObjectId` 转换与 `DbSession` 解包，出口经窄 Read Schema 归一化为 DTO。
@@ -46,12 +50,16 @@ export class MongoDatasetCollectionApiSyncRepository
     collectionIds: string[];
     tx?: DbSession;
   }): Promise<void> {
-    if (collectionIds.length === 0) return;
+    const txOpts = this.txOpts(tx);
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    const collectionOids = this.validUniqueOids(collectionIds);
+    if (teamOid === null || datasetOid === null || collectionOids.length === 0) return;
 
     await this.model.updateMany(
-      { teamId, datasetId, _id: { $in: collectionIds } },
+      { teamId: teamOid, datasetId: datasetOid, _id: { $in: collectionOids } },
       { $set: { inheritPermission: false } },
-      this.txOpts(tx)
+      txOpts
     );
   }
 
@@ -65,8 +73,13 @@ export class MongoDatasetCollectionApiSyncRepository
     collectionId: string;
     tx?: DbSession;
   }): Promise<string | undefined> {
+    const readOpts = this.readOpts({ tx });
+    const teamOid = this.tryOid(teamId);
+    const collectionOid = this.tryOid(collectionId);
+    if (teamOid === null || collectionOid === null) return undefined;
+
     const row = await this.model
-      .findOne({ _id: collectionId, teamId }, 'datasetId', this.txOpts(tx))
+      .findOne({ _id: collectionOid, teamId: teamOid }, DATASET_ID_PROJECTION, readOpts)
       .lean();
     return this.parseNullable(row, DatasetCollectionDatasetIdReadSchema)?.datasetId;
   }
@@ -83,17 +96,21 @@ export class MongoDatasetCollectionApiSyncRepository
     parentIds: string[];
     tx?: DbSession;
   }): Promise<DatasetCollectionTreeNodeDTO[]> {
-    if (parentIds.length === 0) return [];
+    const readOpts = this.readOpts({ tx });
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = datasetId !== undefined ? this.tryOid(datasetId) : undefined;
+    const parentOids = this.validUniqueOids(parentIds);
+    if (teamOid === null || datasetOid === null || parentOids.length === 0) return [];
 
     const rows = await this.model
       .find(
         {
-          teamId,
-          ...(datasetId ? { datasetId } : {}),
-          parentId: { $in: parentIds }
+          teamId: teamOid,
+          ...(datasetOid !== undefined ? { datasetId: datasetOid } : {}),
+          parentId: { $in: parentOids }
         },
-        '_id parentId inheritPermission',
-        this.txOpts(tx)
+        TREE_NODE_PROJECTION,
+        readOpts
       )
       .lean();
 
@@ -112,17 +129,21 @@ export class MongoDatasetCollectionApiSyncRepository
     folderIds: string[];
     tx?: DbSession;
   }): Promise<void> {
-    if (folderIds.length === 0) return;
+    const txOpts = this.txOpts(tx);
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    const folderOids = this.validUniqueOids(folderIds);
+    if (teamOid === null || datasetOid === null || folderOids.length === 0) return;
 
     await this.model.updateMany(
       {
-        _id: { $in: folderIds },
-        teamId,
-        datasetId,
+        _id: { $in: folderOids },
+        teamId: teamOid,
+        datasetId: datasetOid,
         type: DatasetCollectionTypeEnum.folder
       },
       { $set: { syncChildren: true } },
-      this.txOpts(tx)
+      txOpts
     );
   }
 
@@ -136,16 +157,21 @@ export class MongoDatasetCollectionApiSyncRepository
     datasetId: string;
     tx?: DbSession;
   }): Promise<void> {
+    const txOpts = this.txOpts(tx);
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    if (teamOid === null || datasetOid === null) return;
+
     await this.model.updateMany(
       {
-        teamId,
-        datasetId,
+        teamId: teamOid,
+        datasetId: datasetOid,
         type: DatasetCollectionTypeEnum.folder,
         apiFileId: { $exists: true, $ne: null },
         syncChildren: false
       },
       { $set: { syncChildren: true } },
-      this.txOpts(tx)
+      txOpts
     );
   }
 
@@ -159,14 +185,18 @@ export class MongoDatasetCollectionApiSyncRepository
     apiFileId: string;
     tx?: DbSession;
   }): Promise<DatasetCollectionLegacySentinelDTO[]> {
+    const readOpts = this.readOpts({ tx });
+    const datasetOid = this.tryOid(datasetId);
+    if (datasetOid === null) return [];
+
     const rows = await this.model
       .find(
         {
-          datasetId: this.oid(datasetId),
+          datasetId: datasetOid,
           apiFileId
         },
-        '_id teamId inheritPermission',
-        this.txOpts(tx)
+        LEGACY_SENTINEL_PROJECTION,
+        readOpts
       )
       .lean();
 
@@ -187,25 +217,27 @@ export class MongoDatasetCollectionApiSyncRepository
     preserveIndependentSnapshot: boolean;
     tx?: DbSession;
   }): Promise<number> {
-    if (sentinelIds.length === 0) return 0;
-
-    const datasetObjectId = this.oid(datasetId);
-    const sentinelObjectIds = this.oids(sentinelIds);
     const writeOpts = this.txOpts(tx);
+    const datasetObjectId = this.tryOid(datasetId);
+    const sentinelObjectIds = this.validUniqueOids(sentinelIds);
+    if (datasetObjectId === null || sentinelObjectIds.length === 0) return 0;
+
     let reparented = 0;
 
     if (preserveIndependentSnapshot && independentSentinelIds.length > 0) {
-      const independentObjectIds = this.oids(independentSentinelIds);
-      const res = await this.model.updateMany(
-        {
-          datasetId: datasetObjectId,
-          parentId: { $in: independentObjectIds },
-          inheritPermission: { $ne: false }
-        },
-        { $set: { parentId: null, inheritPermission: false } },
-        writeOpts
-      );
-      reparented += res.modifiedCount;
+      const independentObjectIds = this.validUniqueOids(independentSentinelIds);
+      if (independentObjectIds.length > 0) {
+        const res = await this.model.updateMany(
+          {
+            datasetId: datasetObjectId,
+            parentId: { $in: independentObjectIds },
+            inheritPermission: { $ne: false }
+          },
+          { $set: { parentId: null, inheritPermission: false } },
+          writeOpts
+        );
+        reparented += res.modifiedCount;
+      }
     }
 
     const restRes = await this.model.updateMany(
@@ -229,9 +261,11 @@ export class MongoDatasetCollectionApiSyncRepository
     collectionIds: string[];
     tx?: DbSession;
   }): Promise<void> {
-    if (collectionIds.length === 0) return;
+    const txOpts = this.txOpts(tx);
+    const collectionOids = this.validUniqueOids(collectionIds);
+    if (collectionOids.length === 0) return;
 
-    await this.model.deleteMany({ _id: { $in: this.oids(collectionIds) } }, this.txOpts(tx));
+    await this.model.deleteMany({ _id: { $in: collectionOids } }, txOpts);
   }
 
   /** 清除集合上残留的历史 SYSTEM_ROOT apiFileParentId 引用。 */
@@ -244,13 +278,17 @@ export class MongoDatasetCollectionApiSyncRepository
     apiFileParentId: string;
     tx?: DbSession;
   }): Promise<void> {
+    const txOpts = this.txOpts(tx);
+    const datasetOid = this.tryOid(datasetId);
+    if (datasetOid === null) return;
+
     await this.model.updateMany(
       {
-        datasetId: this.oid(datasetId),
+        datasetId: datasetOid,
         apiFileParentId
       },
       { $unset: { apiFileParentId: '' } },
-      this.txOpts(tx)
+      txOpts
     );
   }
 }

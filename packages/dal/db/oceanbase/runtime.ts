@@ -136,7 +136,7 @@ export const extractOceanBaseQueryMeta = (
  */
 export const createOceanBaseKyselyLogger = ({
   datasource,
-  getRuntime = getConfiguredDbRuntime
+  getRuntime = () => getConfiguredDbRuntime('oceanbase')
 }: {
   datasource: DbDatasource;
   getRuntime?: () => DbRuntime | undefined;

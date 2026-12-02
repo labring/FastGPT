@@ -937,6 +937,32 @@ describe('legacy deprecated index explicit option signature protection', () => {
       }
     );
 
+    // 替代索引 { teamId: 1, status: 1 } 尚未创建前，带 requiredIndexes 的淘汰索引必须先返回 skipped_prerequisite_not_ready
+    const blockedBeforePrereq = await runLegacyDeprecatedMongoIndexCleanup({
+      entries: sandboxEntries,
+      collectionOverrides: { agent_sandbox_instances_v2: model.collection.collectionName },
+      apply: true
+    });
+    expect(blockedBeforePrereq).toEqual([
+      expect.objectContaining({
+        indexName: 'sourceType_1_status_1_provider_1',
+        status: 'skipped_prerequisite_not_ready'
+      }),
+      expect.objectContaining({
+        indexName: 'status_1_metadata.operation.heartbeatAt_1',
+        status: 'skipped_mismatch'
+      })
+    ]);
+    expect(Array.from(await getIndexNames(model))).toEqual(
+      expect.arrayContaining([
+        'sourceType_1_status_1_provider_1',
+        'status_1_metadata.operation.heartbeatAt_1'
+      ])
+    );
+
+    // 补齐替代索引 { teamId: 1, status: 1 } 后，预览与实际执行按预期清理 sourceType_1_status_1_provider_1
+    await model.collection.createIndex({ teamId: 1, status: 1 }, { name: 'teamId_1_status_1' });
+
     const preview = await runLegacyDeprecatedMongoIndexCleanup({
       entries: sandboxEntries,
       collectionOverrides: { agent_sandbox_instances_v2: model.collection.collectionName },

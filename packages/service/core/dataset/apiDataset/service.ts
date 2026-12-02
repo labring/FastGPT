@@ -11,6 +11,7 @@ import {
   type BulkMoveCollectionParentItem,
   type DatasetModelAuthContext
 } from '../collection/controller';
+import { runTransactionalReadPair } from '@fastgpt/dal/db/base';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetApiSyncRepoToken } from '@fastgpt/dal/db/repos/dataset/repo';
 import { DatasetCollectionApiSyncRepoToken } from '@fastgpt/dal/db/repos/datasetCollection/repo';
@@ -22,9 +23,6 @@ import { MongoDatasetCollection } from '../collection/schema';
 import { resourcePermissionRepo } from '../../../support/permission/repository/resourcePermissionRepo';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
 import { getApiDatasetRequest } from './index';
-
-const datasetRepo = injectRepo(DatasetApiSyncRepoToken);
-const datasetCollectionRepo = injectRepo(DatasetCollectionApiSyncRepoToken);
 import {
   buildApiFileRecords,
   buildApiFileTree,
@@ -56,6 +54,8 @@ import type { DatasetPermission } from '@fastgpt/global/support/permission/datas
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 
 const logger = getLogger(LogCategories.MODULE.DATASET);
+const datasetRepo = injectRepo(DatasetApiSyncRepoToken);
+const datasetCollectionRepo = injectRepo(DatasetCollectionApiSyncRepoToken);
 
 export type CleanDatasetLegacySystemRootResult = {
   sentinels: number;
@@ -82,17 +82,21 @@ export const cleanDatasetLegacySystemRootInSession = async ({
   tx?: DbSession;
   backfillSyncAll?: boolean;
 }): Promise<CleanDatasetLegacySystemRootResult> => {
-  const [sentinels, dataset] = await Promise.all([
-    datasetCollectionRepo.findLegacySystemRootSentinels({
-      datasetId,
-      apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
-      tx
-    }),
-    datasetRepo.findLegacySystemRootMetaById({
-      datasetId,
-      tx
-    })
-  ]);
+  // 活跃事务内强制串行读取，防止 MongoDB Driver v6+ 同一 ClientSession 并发命令竞态与 OceanBase 单连接冲突。
+  const [sentinels, dataset] = await runTransactionalReadPair({
+    tx,
+    runFirst: () =>
+      datasetCollectionRepo.findLegacySystemRootSentinels({
+        datasetId,
+        apiFileId: LEGACY_SYSTEM_ROOT_API_FILE_ID,
+        tx
+      }),
+    runSecond: () =>
+      datasetRepo.findLegacySystemRootMetaById({
+        datasetId,
+        tx
+      })
+  });
 
   const sentinelIds = sentinels.map((s) => s._id);
   let reparented = 0;

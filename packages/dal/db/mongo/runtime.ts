@@ -46,13 +46,14 @@ export const getSharedMongoLogConnection = (): Mongoose => {
 };
 
 const instrumentedSchemas = new WeakSet<Schema>();
-const modelTimingStorage = new AsyncLocalStorage<number>();
+const modelTimingStorage = new AsyncLocalStorage<{ startedAt: number; operation: string }>();
+const DAL_MANAGED_MONGO_MODEL_SYMBOL = Symbol.for('fastgpt.dal.mongo.managedModel');
 
 const TIMED_MONGO_OPERATIONS = [
   /^find/,
   'save',
-  'create',
   /^update/,
+  'replaceOne',
   /^delete/,
   'aggregate',
   'count',
@@ -62,9 +63,12 @@ const TIMED_MONGO_OPERATIONS = [
   'insertMany'
 ] as const;
 
-const resolveMongoOpName = (context: any): string => {
+const resolveMongoOpName = (context: any, fallbackOp?: string): string => {
   if (typeof context?.op === 'string') {
     return context.op;
+  }
+  if (fallbackOp !== undefined) {
+    return fallbackOp;
   }
   if (context?._pipeline !== undefined) {
     return 'aggregate';
@@ -78,8 +82,8 @@ const resolveMongoOpName = (context: any): string => {
 /**
  * 为 DAL Mongo Schema 安装统一操作计时与慢查询上报中间件（每 Schema 幂等安装一次）。
  *
- * 上报直通 `DbRuntime.recordOperation()`，与 SQL 层共享同一套慢查询告警与 Profiling 指标通道，
- * 避免依赖上层 `@fastgpt/service`。
+ * 上报直通 Mongo `DbRuntime.recordOperation()`（混合模式下亦严格归属 `'mongo'` 而非主 OB 方言），
+ * 与 SQL 层共享同一套慢查询告警与 Profiling 指标通道，避免依赖上层 `@fastgpt/service`。
  */
 const installDalMongoObservabilityMiddleware = (
   schema: Schema,
@@ -89,24 +93,30 @@ const installDalMongoObservabilityMiddleware = (
     return;
   }
 
-  const getStartTime = (context: any): number | undefined =>
-    typeof context === 'function' ? modelTimingStorage.getStore() : context?._dalStartTime;
+  const getTiming = (context: any): { startedAt: number; operation?: string } | undefined => {
+    if (typeof context === 'function') {
+      return modelTimingStorage.getStore();
+    }
+    return typeof context?._dalStartTime === 'number'
+      ? { startedAt: context._dalStartTime }
+      : undefined;
+  };
 
   const finishOperation = (context: any, success: boolean): void => {
-    const startedAt = getStartTime(context);
+    const timing = getTiming(context);
     if (context !== null && typeof context === 'object') {
       delete context._dalStartTime;
     }
-    if (startedAt === undefined) {
+    if (timing === undefined) {
       return;
     }
 
-    const runtime = getConfiguredDbRuntime();
+    const runtime = getConfiguredDbRuntime('mongo');
     runtime?.recordOperation({
       datasource,
       table,
-      operation: resolveMongoOpName(context),
-      durationMs: Date.now() - startedAt,
+      operation: resolveMongoOpName(context, timing.operation),
+      durationMs: Date.now() - timing.startedAt,
       success
     });
   };
@@ -115,7 +125,10 @@ const installDalMongoObservabilityMiddleware = (
   for (const op of TIMED_MONGO_OPERATIONS) {
     rawSchema.pre(op, function (this: any, next: () => void) {
       if (typeof this === 'function') {
-        modelTimingStorage.run(Date.now(), next);
+        modelTimingStorage.run(
+          { startedAt: Date.now(), operation: typeof op === 'string' ? op : 'modelOp' },
+          next
+        );
         return;
       }
       this._dalStartTime = Date.now();
@@ -182,7 +195,12 @@ export const createMongoRuntimeDeps = ({
 
     const existing = client.models[modelKey];
     if (existing !== undefined) {
-      return existing as unknown as TModel;
+      if (existing.schema === def.schema && existing.collection.name === def.name) {
+        return existing as unknown as TModel;
+      }
+      throw new DbConfigurationError(
+        `Mongo model key "${modelKey}" is already registered with a different schema or collection ("${existing.collection.name}" vs "${def.name}")`
+      );
     }
 
     installDalMongoObservabilityMiddleware(def.schema, {
@@ -192,6 +210,7 @@ export const createMongoRuntimeDeps = ({
 
     // 显式传入第三参数 collectionName，禁止 Mongoose 自动复数化或改写物理集合名
     const compiled = client.model(modelKey, def.schema, def.name);
+    Reflect.set(compiled, DAL_MANAGED_MONGO_MODEL_SYMBOL, true);
     return compiled as unknown as TModel;
   };
 

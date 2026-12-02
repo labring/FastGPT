@@ -239,7 +239,7 @@ export const syncCollectionPermissions = async ({
     teamId,
     itemsByFileId: okPermissionsByFileId,
     deps: {
-      findUsernamesByUserIds: (params) => userRepo.findUsernamesByUserIds(params),
+      findUserIdMapByUsernames: (params) => userRepo.findUserIdMapByUsernames(params),
       findActiveTeamMemberIdsByUserIds: (params) =>
         teamMemberRepo.findActiveTeamMemberIdsByUserIds(params),
       findActiveTeamMemberIds: (params) => teamMemberRepo.findActiveTeamMemberIds(params),

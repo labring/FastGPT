@@ -10,16 +10,12 @@ import type {
 } from '@fastgpt/dal/db/repos/datasetQaTraining/repo.type';
 import type { DbSession } from '@fastgpt/dal/db/types';
 
-/** 知识库 QA 训练领域服务（通过构造函数注入 DAL 仓储）。 */
+/** 知识库 QA 训练领域服务（通过构造函数一次性注入惰性 DAL 仓储代理，避免每次调用新建 Proxy）。 */
 export class DatasetQaTrainingService {
-  private readonly repoOverride?: DatasetQaTrainingRepository;
+  private readonly repo: DatasetQaTrainingRepository;
 
   constructor({ repo }: { repo?: DatasetQaTrainingRepository } = {}) {
-    this.repoOverride = repo;
-  }
-
-  private get repo(): DatasetQaTrainingRepository {
-    return this.repoOverride ?? injectRepo(DatasetQaTrainingRepoToken);
+    this.repo = repo ?? injectRepo(DatasetQaTrainingRepoToken);
   }
 
   findById(params: { id: string; scope?: Partial<DatasetQaTrainingScope>; tx?: DbSession }) {

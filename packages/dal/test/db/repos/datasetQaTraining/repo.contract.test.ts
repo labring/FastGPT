@@ -1,16 +1,22 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { Types } from 'mongoose';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError } from '@fastgpt/dal/db/errors';
-import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import { closeDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
+  assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
-  createMockOceanBaseKysely,
+  createHybridOceanBaseMongoTestHarness,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { DatasetQaTrainingRepoToken } from '@fastgpt/dal/db/repos/datasetQaTraining/repo';
-import { datasetQaTrainingMongoCollection } from '../../../../db/repos/datasetQaTraining/mongo/schema';
+import { DatasetQaTrainingDomainReadSchema } from '@fastgpt/dal/db/repos/datasetQaTraining/repo.type';
+import {
+  DatasetQaTrainingCollectionName,
+  datasetQaTrainingMongoCollection
+} from '../../../../db/repos/datasetQaTraining/mongo/schema';
 
 describe('DatasetQaTrainingRepository Phase 1A OceanBase fail-closed guardrail', () => {
   afterEach(async () => {
@@ -18,15 +24,65 @@ describe('DatasetQaTrainingRepository Phase 1A OceanBase fail-closed guardrail',
   });
 
   it('throws DbConfigurationError when pure OceanBase runtime has no fallbackMongo', async () => {
-    const { db } = createMockOceanBaseKysely(() => ({ rows: [] }));
-    configureDbRuntime({
-      dialect: 'oceanbase',
-      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
-      oceanBaseExecutorResolver: () => db
-    });
-
     const repo = injectRepo(DatasetQaTrainingRepoToken);
-    expect(() => repo.exists({ id: createEntityId() })).toThrow(DbConfigurationError);
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () => repo.exists({ id: createEntityId() }),
+        () => repo.findById({ id: createEntityId() }),
+        () => repo.list({ teamId: createEntityId() }),
+        () => repo.count({ teamId: createEntityId() })
+      ],
+      expectedMessagePattern: /DatasetQaTrainingRepository/
+    });
+  });
+
+  it('rejects non-Date persisted timestamps in read schema while normalizing legacy null to undefined (no z.coerce.date)', () => {
+    const id = createEntityId();
+    const nullDateParsed = DatasetQaTrainingDomainReadSchema.parse({
+      _id: id,
+      teamId: id,
+      tmbId: id,
+      datasetId: id,
+      collectionId: id,
+      q: 'hello',
+      createTime: null,
+      updateTime: null
+    });
+    expect(nullDateParsed.createTime).toBeUndefined();
+    expect(nullDateParsed.updateTime).toBeUndefined();
+
+    for (const invalidDate of [
+      '',
+      '2026-12-01T00:00:00.000Z',
+      0,
+      1700000000000,
+      new Date(Number.NaN)
+    ]) {
+      expect(
+        DatasetQaTrainingDomainReadSchema.safeParse({
+          _id: id,
+          teamId: id,
+          tmbId: id,
+          datasetId: id,
+          collectionId: id,
+          q: 'hello',
+          createTime: invalidDate,
+          updateTime: new Date()
+        }).success
+      ).toBe(false);
+      expect(
+        DatasetQaTrainingDomainReadSchema.safeParse({
+          _id: id,
+          teamId: id,
+          tmbId: id,
+          datasetId: id,
+          collectionId: id,
+          q: 'hello',
+          createTime: new Date(),
+          updateTime: invalidDate
+        }).success
+      ).toBe(false);
+    }
   });
 
   it('declares document-stage index with chunk ordering and no TTL expiry', () => {
@@ -36,6 +92,47 @@ describe('DatasetQaTrainingRepository Phase 1A OceanBase fail-closed guardrail',
         options: { name: 'fg_dataset_qa_training_scope_stage_order' }
       }
     ]);
+  });
+
+  it('routes to fallbackMongo in hybrid OceanBase mode and rejects OceanBase tx even on empty/invalid inputs', async () => {
+    const obTxRunner = vi.fn(async ({ execute }) => execute({ engine: 'oceanbase-mock' }));
+    const harness = await createHybridOceanBaseMongoTestHarness({
+      collections: [datasetQaTrainingMongoCollection],
+      oceanBaseTransactionRunner: obTxRunner
+    });
+
+    try {
+      const repo = injectRepo(DatasetQaTrainingRepoToken);
+      const teamId = createEntityId();
+      const tmbId = createEntityId();
+      const datasetId = createEntityId();
+      const collectionId = createEntityId();
+
+      const created = await runInTransaction(
+        async (mongoTx) =>
+          repo.createMany({
+            items: [{ teamId, tmbId, datasetId, collectionId, q: 'hybrid-qa' }],
+            tx: mongoTx
+          }),
+        { repos: [DatasetQaTrainingRepoToken] }
+      );
+      expect(created).toHaveLength(1);
+      expect(obTxRunner).not.toHaveBeenCalled();
+
+      await runInTransaction(async (obTx) => {
+        await expect(repo.createMany({ items: [], tx: obTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(repo.findById({ id: 'invalid-id', tx: obTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(
+          repo.countByCollections({ teamId, datasetId, collectionIds: [], tx: obTx })
+        ).rejects.toThrow(DbConfigurationError);
+      });
+    } finally {
+      await harness.close();
+    }
   });
 });
 
@@ -181,5 +278,79 @@ describe.each(backends)('DatasetQaTrainingRepository contract ($name)', (backend
       });
     });
     expect(await repo.count({ teamId, datasetId, collectionId })).toBe(1);
+  });
+
+  it('maps duplicate _id in createMany to DbUniqueConflictError, intersects singular/plural filters, and normalizes legacy nulls', async () => {
+    const repo = injectRepo(DatasetQaTrainingRepoToken);
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    const datasetA = createEntityId();
+    const datasetB = createEntityId();
+    const collectionId = createEntityId();
+    const fixedId = createEntityId();
+
+    await repo.createMany({
+      items: [{ _id: fixedId, teamId, tmbId, datasetId: datasetA, collectionId, q: 'first' }]
+    });
+    await expect(
+      repo.createMany({
+        items: [{ _id: fixedId, teamId, tmbId, datasetId: datasetA, collectionId, q: 'dup' }]
+      })
+    ).rejects.toThrow(DbUniqueConflictError);
+
+    // 单复数 datasetId + datasetIds 与 collectionId + collectionIds 必须取交集，绝不互相静默覆盖
+    expect(
+      await repo.exists({
+        teamId,
+        datasetId: datasetA,
+        collectionId,
+        collectionIds: [createEntityId()]
+      })
+    ).toBe(false);
+    expect(
+      await repo.exists({
+        teamId,
+        datasetId: datasetA,
+        collectionId,
+        collectionIds: [collectionId, createEntityId()]
+      })
+    ).toBe(true);
+    expect(
+      await repo.deleteMany({
+        teamId,
+        datasetId: datasetA,
+        datasetIds: [datasetB]
+      })
+    ).toBe(0);
+    expect(await repo.count({ teamId, datasetId: datasetA })).toBe(1);
+
+    // 历史 null 字段经 nullishToDefault 安全归一
+    const legacyId = createEntityId();
+    const now = new Date();
+    await ctx.insertRawRow({
+      table: DatasetQaTrainingCollectionName,
+      row: {
+        _id: new Types.ObjectId(legacyId),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetA),
+        collectionId: new Types.ObjectId(collectionId),
+        q: 'legacy-q',
+        chunkIndex: null,
+        status: null,
+        retryCount: null,
+        errorMsg: null,
+        createTime: now,
+        updateTime: now
+      }
+    });
+    const loaded = await repo.findById({ id: legacyId });
+    expect(loaded).toMatchObject({
+      _id: legacyId,
+      q: 'legacy-q',
+      chunkIndex: 0,
+      status: 'active',
+      errorMsg: undefined
+    });
   });
 });

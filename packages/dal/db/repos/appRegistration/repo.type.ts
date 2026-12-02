@@ -30,14 +30,24 @@ export type AppRegistrationRepository = {
     id: string;
     teamId: string;
     tx?: DbSession;
+    useReadReplica?: boolean;
   }) => Promise<AppRegistrationDomainDTO | null>;
   findByTeamAndApp: (params: {
     teamId: string;
     appId: string;
     tx?: DbSession;
+    useReadReplica?: boolean;
   }) => Promise<AppRegistrationDomainDTO | null>;
-  listByTeam: (params: { teamId: string; tx?: DbSession }) => Promise<AppRegistrationDomainDTO[]>;
-  countByTeam: (params: { teamId: string; tx?: DbSession }) => Promise<number>;
+  listByTeam: (params: {
+    teamId: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<AppRegistrationDomainDTO[]>;
+  countByTeam: (params: {
+    teamId: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }) => Promise<number>;
   create: (params: {
     data: CreateAppRegistrationWriteInput;
     tx?: DbSession;

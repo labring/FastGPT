@@ -1,21 +1,22 @@
 import { Schema } from 'mongoose';
 import { defineMongoCollection } from '../../../mongo/collection';
-import { DatasetQaTrainingCollectionName } from '../../../mongo/datasetQaTrainingCollectionName';
+import { DAL_MONGO_COLLECTION_NAMES } from '../../_catalog/mongoCollectionNames';
 import { DatasetQaTrainingStatusSchema } from '../repo.type';
 
+export const DatasetQaTrainingCollectionName = DAL_MONGO_COLLECTION_NAMES.datasetQaTrainings;
+
 export type DatasetQaTrainingMongoDoc = {
-  _id: unknown;
   teamId: unknown;
   tmbId: unknown;
   datasetId: unknown;
   collectionId: unknown;
-  q?: string;
-  chunkIndex?: number;
-  dataMetadata?: Record<string, any>;
+  q?: string | null;
+  chunkIndex?: number | null;
+  dataMetadata?: Record<string, unknown> | null;
   status: 'active' | 'error';
-  errorMsg?: string;
-  createTime?: Date;
-  updateTime?: Date;
+  errorMsg?: string | null;
+  createTime?: Date | null;
+  updateTime?: Date | null;
 };
 
 const DatasetQaTrainingMongoSchema = new Schema(
@@ -26,7 +27,7 @@ const DatasetQaTrainingMongoSchema = new Schema(
     collectionId: { type: Schema.Types.ObjectId, required: true },
     q: { type: String, default: '' },
     chunkIndex: { type: Number, default: 0 },
-    dataMetadata: Object,
+    dataMetadata: Schema.Types.Mixed,
     status: {
       type: String,
       enum: DatasetQaTrainingStatusSchema.options,
@@ -35,7 +36,11 @@ const DatasetQaTrainingMongoSchema = new Schema(
     },
     errorMsg: String
   },
-  { timestamps: { createdAt: 'createTime', updatedAt: 'updateTime' } }
+  {
+    minimize: false,
+    versionKey: false,
+    timestamps: { createdAt: 'createTime', updatedAt: 'updateTime' }
+  }
 );
 
 /** DatasetQaTraining MongoDB 纯声明式集合定义（零导入副作用，由 MongoRepositoryBase 构造期自动绑定 Model）。 */

@@ -1,5 +1,12 @@
+import { clearTestDalMongoModels } from '@fastgpt/dal/db/testing';
+import { connectionLogMongo, connectionMongo } from '@fastgpt/service/common/mongo';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const resetS3TestModules = () => {
+  vi.resetModules();
+  clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
+};
 
 const strongFileTokenKey = '1234567890abcdef1234567890abcdef';
 const originalEnv = {
@@ -19,7 +26,7 @@ const loadAccessLinkModules = async (
     nextPublicBaseUrl?: string;
   } = {}
 ) => {
-  vi.resetModules();
+  resetS3TestModules();
   vi.stubEnv('FILE_TOKEN_KEY', strongFileTokenKey);
   getTestInstanceConfig().storage.fileDomain = env.fileDomain ?? 'https://files.example.com/';
   vi.stubEnv('FILE_DOWNLOAD_PUBLIC_URL_PREFIX', env.fileDownloadPublicUrlPrefix);
@@ -49,7 +56,7 @@ const extractLastPathSegment = (url: string) => url.split('/').pop() || '';
 
 describe('s3 access link', () => {
   beforeEach(() => {
-    vi.resetModules();
+    resetS3TestModules();
   });
 
   afterEach(() => {

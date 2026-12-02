@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import {
   ModerationActionEnum,
@@ -187,6 +188,36 @@ describe('ModerationRecordService (DI unit tests)', () => {
         pluginId: 'aliyun-moderation'
       }
     );
+
+    // 事务内写入失败（tx !== undefined）与事务提交结果未知异常绝不能静默吞掉
+    const txError = new Error('transient tx abort');
+    mocks.create.mockRejectedValueOnce(txError);
+    await expect(
+      service.recordEventSilently({
+        data: {
+          stage: ModerationStageEnum.entry,
+          content: 'tx write',
+          verdict: 'pass',
+          actionTaken: ModerationActionEnum.pass
+        },
+        tx: fakeTx
+      })
+    ).rejects.toThrow(txError);
+
+    const outcomeUnknown = new DbTransactionOutcomeUnknownError(
+      new Error('network drop on commit')
+    );
+    mocks.create.mockRejectedValueOnce(outcomeUnknown);
+    await expect(
+      service.recordEventSilently({
+        data: {
+          stage: ModerationStageEnum.output,
+          content: 'commit unknown',
+          verdict: 'pass',
+          actionTaken: ModerationActionEnum.pass
+        }
+      })
+    ).rejects.toThrow(DbTransactionOutcomeUnknownError);
   });
 
   it('forwards filters, pagination, tx, and useReadReplica to findPage', async () => {
