@@ -19,6 +19,7 @@ import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import type { IconNameType } from '@fastgpt/web/components/common/Icon/type';
 import MyMenu from '@fastgpt/web/components/common/MyMenu';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
@@ -310,14 +311,11 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
             <VStack w={'180px'} alignItems={'start'}>
               <HStack gap={'6px'}>
                 <Avatar src={currentOrg.avatar} w={'1rem'} h={'1rem'} rounded={'xs'} />
-                <Box
-                  title={currentOrg.name}
-                  fontWeight={500}
-                  color={'myGray.900'}
-                  className="textEllipsis3"
-                >
-                  {currentOrg.name}
-                </Box>
+                <MyTooltip label={currentOrg.name} showOnlyWhenOverflow>
+                  <Box fontWeight={500} color={'myGray.900'} className="textEllipsis3">
+                    {currentOrg.name}
+                  </Box>
+                </MyTooltip>
                 {currentOrg?.path !== '' && (
                   <IconButton name="edit" onClick={() => setEditOrg(currentOrg)} />
                 )}

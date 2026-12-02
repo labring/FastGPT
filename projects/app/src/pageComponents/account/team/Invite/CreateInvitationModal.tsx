@@ -1,9 +1,6 @@
 import { postCreateInvitationLink } from '@/web/support/user/team/api';
 import { Box, Button, Grid, Radio, RadioGroup, Input, HStack } from '@chakra-ui/react';
-import {
-  type InvitationLinkCreateType,
-  type InvitationLinkExpiresType
-} from '@fastgpt/service/support/user/team/invitationLink/type';
+import type { CreateInvitationLinkBodyType } from '@fastgpt/global/openapi/support/user/team/invitationLink/api';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import MyModal from '@fastgpt/web/components/v2/common/MyModal';
 import MySelect from '@fastgpt/web/components/common/MySelect';
@@ -19,13 +16,13 @@ function CreateInvitationModal({
   onClose: () => void;
 }) {
   const { t } = useSafeTranslation();
-  const expiresOptions: Array<{ label: string; value: InvitationLinkExpiresType }> = [
+  const expiresOptions: Array<{ label: string; value: CreateInvitationLinkBodyType['expires'] }> = [
     { label: t('account_team:30mins'), value: '30m' }, // 30 mins
     { label: t('account_team:7days'), value: '7d' }, // 7 days
     { label: t('account_team:1year'), value: '1y' } // 1 year
   ];
 
-  const { register, handleSubmit, watch, setValue } = useForm<InvitationLinkCreateType>({
+  const { register, handleSubmit, watch, setValue } = useForm<CreateInvitationLinkBodyType>({
     defaultValues: {
       description: '',
       expires: expiresOptions[1].value,

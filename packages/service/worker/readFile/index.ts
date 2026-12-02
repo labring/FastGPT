@@ -16,6 +16,7 @@ import {
   createWorkerUploadFileHandlerWithListener,
   isWorkerUploadFileResponse
 } from '../utils/uploadFile';
+import { runWithWorkerLogger } from '../utils/logger';
 
 type IncomingMessage = {
   id: string;
@@ -138,38 +139,40 @@ parentPort?.on('message', async (props: IncomingMessage) => {
     imageKeyOptions
   } = props;
 
-  try {
-    const loadedFile =
-      transferredBuffer || sharedBuffer ? undefined : await requestMaterializedFile({ id });
-    const rawBuffer = transferredBuffer ?? sharedBuffer ?? loadedFile?.buffer;
-    if (!rawBuffer) throw new Error('Read file worker missing buffer');
-
-    // 优先使用 transfer 进来的 ArrayBuffer；兼容旧的 SharedArrayBuffer 零拷贝路径。
-    const buffer = Buffer.from(rawBuffer, 0, loadedFile?.bufferSize ?? bufferSize);
-    const finalExtension = loadedFile?.metadata?.extension ?? extension;
-    const finalEncoding = loadedFile?.metadata?.encoding ?? encoding;
-
-    const uploadFileHandler = createWorkerUploadFileHandlerWithListener({
-      taskId: id,
-      parentPort,
-      enabled: Boolean(imageKeyOptions?.prefix)
-    });
-
+  await runWithWorkerLogger({ taskId: id, parentPort }, async () => {
     try {
-      const data = await read(
-        { extension: finalExtension, encoding: finalEncoding, buffer },
-        { uploadFile: uploadFileHandler.uploadFile }
-      );
+      const loadedFile =
+        transferredBuffer || sharedBuffer ? undefined : await requestMaterializedFile({ id });
+      const rawBuffer = transferredBuffer ?? sharedBuffer ?? loadedFile?.buffer;
+      if (!rawBuffer) throw new Error('Read file worker missing buffer');
 
-      parentPort?.postMessage({
-        id,
-        type: 'success',
-        data: loadedFile?.metadata ? { ...data, sourceMetadata: loadedFile.metadata } : data
+      // 优先使用 transfer 进来的 ArrayBuffer；兼容旧的 SharedArrayBuffer 零拷贝路径。
+      const buffer = Buffer.from(rawBuffer, 0, loadedFile?.bufferSize ?? bufferSize);
+      const finalExtension = loadedFile?.metadata?.extension ?? extension;
+      const finalEncoding = loadedFile?.metadata?.encoding ?? encoding;
+
+      const uploadFileHandler = createWorkerUploadFileHandlerWithListener({
+        taskId: id,
+        parentPort,
+        enabled: Boolean(imageKeyOptions?.prefix)
       });
-    } finally {
-      uploadFileHandler.cleanup();
+
+      try {
+        const data = await read(
+          { extension: finalExtension, encoding: finalEncoding, buffer },
+          { uploadFile: uploadFileHandler.uploadFile }
+        );
+
+        parentPort?.postMessage({
+          id,
+          type: 'success',
+          data: loadedFile?.metadata ? { ...data, sourceMetadata: loadedFile.metadata } : data
+        });
+      } finally {
+        uploadFileHandler.cleanup();
+      }
+    } catch (error) {
+      parentPort?.postMessage({ id, type: 'error', data: error });
     }
-  } catch (error) {
-    parentPort?.postMessage({ id, type: 'error', data: error });
-  }
+  });
 });

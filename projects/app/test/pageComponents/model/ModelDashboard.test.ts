@@ -375,6 +375,9 @@ describe('model dashboard LLM TPS', () => {
     const dom = new JSDOM('<!doctype html><html><body></body></html>');
     vi.stubGlobal('window', dom.window);
     vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('Node', dom.window.Node);
+    vi.stubGlobal('Element', dom.window.Element);
+    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
     vi.stubGlobal('getComputedStyle', dom.window.getComputedStyle.bind(dom.window));
     vi.stubGlobal('Image', dom.window.Image);
     vi.stubGlobal(
@@ -385,10 +388,15 @@ describe('model dashboard LLM TPS', () => {
         disconnect() {}
       }
     );
-    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    const raf = (cb: FrameRequestCallback) => {
       cb(0);
       return 0;
-    });
+    };
+    const cancelRaf = () => {};
+    dom.window.requestAnimationFrame = raf;
+    dom.window.cancelAnimationFrame = cancelRaf;
+    vi.stubGlobal('requestAnimationFrame', raf);
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     // 在 jsdom 全局就绪后重载模块，使 Chakra/Emotion 以浏览器模式正确转发 FixedTableLayout 的 ref。
     vi.resetModules();

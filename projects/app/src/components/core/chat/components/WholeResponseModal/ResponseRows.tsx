@@ -220,41 +220,41 @@ const LlmRequestIdsRow = ({
       rawDom={
         <Grid templateColumns={'repeat(2, minmax(0, 1fr))'} gap={2}>
           {requestIds.map((requestId, index) => (
-            <Flex
-              key={index}
-              role={'group'}
-              alignItems={'center'}
-              gap={2}
-              bg={'myGray.100'}
-              borderRadius={'6px'}
-              px={3}
-              py={2}
-              cursor={'pointer'}
-              color={'myGray.900'}
-              _hover={{ color: 'primary.600' }}
-              onClick={() => onOpenRequestIdDetail(requestId)}
-              title={t('chat:response.click_to_expand')}
-            >
-              <Box
-                flex={'1 0 0'}
-                w={0}
-                fontSize={'12px'}
-                lineHeight={'16px'}
-                letterSpacing={'0.4px'}
-                textOverflow={'ellipsis'}
-                overflow={'hidden'}
-                whiteSpace={'nowrap'}
+            <MyTooltip key={index} label={t('chat:response.click_to_expand')}>
+              <Flex
+                role={'group'}
+                alignItems={'center'}
+                gap={2}
+                bg={'myGray.100'}
+                borderRadius={'6px'}
+                px={3}
+                py={2}
+                cursor={'pointer'}
+                color={'myGray.900'}
+                _hover={{ color: 'primary.600' }}
+                onClick={() => onOpenRequestIdDetail(requestId)}
               >
-                {requestId}
-              </Box>
-              <MyIcon
-                name={'common/upperRight'}
-                w={'16px'}
-                h={'16px'}
-                color={'myGray.500'}
-                _groupHover={{ color: 'primary.600' }}
-              />
-            </Flex>
+                <Box
+                  flex={'1 0 0'}
+                  w={0}
+                  fontSize={'12px'}
+                  lineHeight={'16px'}
+                  letterSpacing={'0.4px'}
+                  textOverflow={'ellipsis'}
+                  overflow={'hidden'}
+                  whiteSpace={'nowrap'}
+                >
+                  {requestId}
+                </Box>
+                <MyIcon
+                  name={'common/upperRight'}
+                  w={'16px'}
+                  h={'16px'}
+                  color={'myGray.500'}
+                  _groupHover={{ color: 'primary.600' }}
+                />
+              </Flex>
+            </MyTooltip>
           ))}
         </Grid>
       }

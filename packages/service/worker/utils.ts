@@ -5,6 +5,7 @@ import path from 'path';
 import { getLogger, LogCategories } from '../common/logger';
 import { getSystemInstanceConfig } from '../common/system/systemInstanceConfig/runtime';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { parseWorkerLogPayload } from './utils/logger';
 
 type WorkerTaskOutcome =
   | 'success'
@@ -866,6 +867,11 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
         return;
       }
 
+      if (type === 'log') {
+        this.handleLogMessage({ item, data });
+        return;
+      }
+
       if (type === 'success') {
         this.completeTask(item, { type: 'success', data });
       } else if (type === 'error') {
@@ -996,6 +1002,20 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
       }
     }, this.idleWorkerTimeoutMs);
     item.idleTimeoutId.unref();
+  }
+
+  /** 接收 worker 线程转发的单向日志，统一经由主线程已初始化的 OTel logger 输出。 */
+  private handleLogMessage({ item, data }: { item: WorkerQueueItem<Props>; data: unknown }) {
+    const payload = parseWorkerLogPayload(data);
+    if (!payload) return;
+
+    this.logger[payload.level](payload.message, {
+      ...payload.meta,
+      workerName: this.name,
+      workerId: item.id,
+      taskId: item.currentTask?.taskId,
+      taskType: item.currentTask?.taskType
+    });
   }
 
   private handleUploadFileMessage({

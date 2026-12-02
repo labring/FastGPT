@@ -20,6 +20,7 @@ on:
       - 'vitest.config.mts'
       - 'scripts/test/**'
       - 'eslint.config.mjs'
+      - 'scripts/eslint/**'
       - 'turbo.json'
       - '.npmrc'
       - '.gitmodules'

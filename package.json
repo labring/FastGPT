@@ -12,6 +12,8 @@
     "initIcon": "node ./scripts/icon/init.js && prettier --config \"./.prettierrc.js\" --write \"packages/web/components/common/Icon/constants.ts\"",
     "previewIcon": "node ./scripts/icon/index.js",
     "lint": "turbo run lint",
+    "lint:diff": "node ./scripts/eslint/diff.mjs",
+    "test:eslint": "vitest run --config vitest.eslint.config.mts",
     "create:i18n": "node ./scripts/i18n/index.js",
     "clean:unused:pro": "node --experimental-strip-types ./pro/scripts/cleanup-unused.ts",
     "clean:unused:pro:write": "node --experimental-strip-types ./pro/scripts/cleanup-unused.ts --write",

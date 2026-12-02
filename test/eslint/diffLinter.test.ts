@@ -1,0 +1,389 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { ESLint } from 'eslint';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  filterLintResultsByChangedLines,
+  parseCliArgs,
+  parseUnifiedDiffAddedLines,
+  runDiffLint
+} from '../../scripts/eslint/diff.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+const ROOT_ESLINT_CONFIG = path.join(REPO_ROOT, 'eslint.config.mjs');
+
+const runGit = (args: string[], cwd: string) =>
+  execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com'
+    }
+  }).trim();
+
+const writeRepoFile = (repoDir: string, relPath: string, content: string) => {
+  const fullPath = path.join(repoDir, relPath);
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+  fs.writeFileSync(fullPath, content, 'utf8');
+};
+
+describe('scripts/eslint/diff', () => {
+  const tempDirs: string[] = [];
+
+  const createTempGitRepo = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-eslint-diff-'));
+    tempDirs.push(dir);
+    runGit(['init', '-q'], dir);
+    runGit(['config', 'user.name', 'Test'], dir);
+    runGit(['config', 'user.email', 'test@example.com'], dir);
+    runGit(['config', 'commit.gpgSign', 'false'], dir);
+    return dir;
+  };
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('parses added/modified line numbers across hunks and keeps pure-deletion files with empty sets', () => {
+    const diffText = [
+      'diff --git a/packages/global/a.ts b/packages/global/a.ts',
+      '--- a/packages/global/a.ts',
+      '+++ b/packages/global/a.ts',
+      '@@ -3,0 +4 @@',
+      '+export const a = 1;',
+      '@@ -10,2 +11,3 @@',
+      '+export const b = 2;',
+      '+export const c = 3;',
+      '+export const d = 4;',
+      '@@ -20,2 +22,0 @@',
+      'diff --git a/packages/global/deletedLinesOnly.ts b/packages/global/deletedLinesOnly.ts',
+      '--- a/packages/global/deletedLinesOnly.ts',
+      '+++ b/packages/global/deletedLinesOnly.ts',
+      '@@ -5,1 +4,0 @@',
+      '-};',
+      'diff --git a/packages/global/removed.ts b/packages/global/removed.ts',
+      '--- a/packages/global/removed.ts',
+      '+++ /dev/null',
+      '@@ -1,5 +0,0 @@'
+    ].join('\n');
+
+    const map = parseUnifiedDiffAddedLines(diffText);
+    expect([...map.keys()]).toEqual([
+      'packages/global/a.ts',
+      'packages/global/deletedLinesOnly.ts'
+    ]);
+    expect([...(map.get('packages/global/a.ts') ?? [])]).toEqual([4, 11, 12, 13]);
+    expect([...(map.get('packages/global/deletedLinesOnly.ts') ?? [])]).toEqual([]);
+  });
+
+  it('filters ESLint messages to changed lines while retaining fatal and file-level errors', () => {
+    const repoRoot = '/repo';
+    const changedLinesByFile = new Map([['packages/global/a.ts', new Set([10, 12])]]);
+    const rawResults: ESLint.LintResult[] = [
+      {
+        filePath: path.join(repoRoot, 'packages/global/a.ts'),
+        messages: [
+          {
+            ruleId: 'no-console',
+            severity: 2,
+            message: 'legacy error',
+            line: 3,
+            column: 1
+          },
+          {
+            ruleId: 'no-console',
+            severity: 2,
+            message: 'new error',
+            line: 10,
+            column: 1
+          },
+          {
+            ruleId: '@typescript-eslint/no-unused-vars',
+            severity: 1,
+            message: 'new warn',
+            line: 12,
+            column: 1
+          },
+          {
+            ruleId: null,
+            fatal: true,
+            severity: 2,
+            message: 'Parsing error',
+            line: 99,
+            column: 1
+          },
+          {
+            ruleId: 'custom/file-level',
+            severity: 2,
+            message: 'file-level',
+            line: 0,
+            column: 0
+          }
+        ],
+        suppressedMessages: [],
+        errorCount: 4,
+        fatalErrorCount: 1,
+        warningCount: 1,
+        fixableErrorCount: 0,
+        fixableWarningCount: 0,
+        usedDeprecatedRules: []
+      }
+    ];
+
+    const filtered = filterLintResultsByChangedLines({
+      results: rawResults,
+      changedLinesByFile,
+      repoRoot
+    });
+
+    expect(filtered[0]?.messages.map((m) => m.message)).toEqual([
+      'new error',
+      'new warn',
+      'Parsing error',
+      'file-level'
+    ]);
+    expect(filtered[0]?.errorCount).toBe(3);
+    expect(filtered[0]?.fatalErrorCount).toBe(1);
+    expect(filtered[0]?.warningCount).toBe(1);
+  });
+
+  it('parses CLI flags cleanly and rejects invalid combinations', () => {
+    expect(parseCliArgs(['--base', 'origin/main', '--head=HEAD'])).toEqual({
+      base: 'origin/main',
+      head: 'HEAD',
+      staged: false,
+      workingTree: false,
+      includeUntracked: true
+    });
+    expect(parseCliArgs(['--staged', '--no-untracked'])).toEqual({
+      base: undefined,
+      head: undefined,
+      staged: true,
+      workingTree: false,
+      includeUntracked: false
+    });
+    expect(() => parseCliArgs(['--bogus'])).toThrow(/Unknown argument/);
+    expect(() => parseCliArgs(['--staged', '--base', 'main'])).toThrow(
+      /--staged cannot be combined/
+    );
+    expect(() => parseCliArgs(['--head', 'HEAD'])).toThrow(/--head requires --base/);
+    expect(() => parseCliArgs(['--base', 'main', '--working-tree', '--head', 'HEAD'])).toThrow(
+      /--working-tree cannot be combined/
+    );
+    expect(() => parseCliArgs(['--base'])).toThrow(/Missing value for --base/);
+  });
+
+  it('catches multi-line $lookup conflict regardless of whether pipeline or localField is added in diff', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/lookup.ts';
+
+    // 顺序 1：已有 localField/foreignField，增量仅新增 pipeline 行
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'export const stage = {',
+        '  $lookup: {',
+        "    from: 'users',",
+        "    localField: 'uid',",
+        "    foreignField: '_id',",
+        "    as: 'u'",
+        '  }',
+        '};',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init lookup with localField'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'export const stage = {',
+        '  $lookup: {',
+        "    from: 'users',",
+        "    localField: 'uid',",
+        "    foreignField: '_id',",
+        '    pipeline: [],',
+        "    as: 'u'",
+        '  }',
+        '};',
+        ''
+      ].join('\n')
+    );
+
+    const addPipelineResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(addPipelineResult.errorCount).toBe(1);
+    expect(addPipelineResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-mongo-lookup-mixed',
+        line: 6
+      })
+    ]);
+
+    // 顺序 2：已有 pipeline，增量仅新增 localField 行
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'export const stage = {',
+        '  $lookup: {',
+        "    from: 'users',",
+        '    pipeline: [],',
+        "    as: 'u'",
+        '  }',
+        '};',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init lookup with pipeline'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'export const stage = {',
+        '  $lookup: {',
+        "    from: 'users',",
+        "    localField: 'uid',",
+        '    pipeline: [],',
+        "    as: 'u'",
+        '  }',
+        '};',
+        ''
+      ].join('\n')
+    );
+
+    const addLocalFieldResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(addLocalFieldResult.errorCount).toBe(1);
+    expect(addLocalFieldResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-mongo-lookup-mixed',
+        line: 4
+      })
+    ]);
+  });
+
+  it('still parses pure-deletion files to catch fatal syntax errors while ignoring untouched legacy warnings', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/global/core/demo/sample.ts';
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      ['export var legacyVar = 1;', 'export const ok = () => {', '  return 42;', '};', ''].join(
+        '\n'
+      )
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init'], repoDir);
+
+    // 纯删除末尾闭合行，制造致命 Parsing error
+    writeRepoFile(
+      repoDir,
+      relPath,
+      ['export var legacyVar = 1;', 'export const ok = () => {', '  return 42;', ''].join('\n')
+    );
+
+    const brokenResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(brokenResult.checkedFiles).toHaveLength(1);
+    expect(brokenResult.errorCount).toBe(1);
+    expect(brokenResult.filteredResults[0]?.messages[0]?.fatal).toBe(true);
+
+    // 纯删除有效行后语法仍合法：未改动的 legacyVar 不应阻塞
+    writeRepoFile(
+      repoDir,
+      relPath,
+      ['export var legacyVar = 1;', 'export const ok = () => {', '};', ''].join('\n')
+    );
+
+    const validDeletionResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(validDeletionResult.checkedFiles).toHaveLength(1);
+    expect(validDeletionResult.errorCount).toBe(0);
+  });
+
+  it('lints staged index blobs for --staged and target commit blobs for explicit --head', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/global/core/demo/probe.ts';
+
+    writeRepoFile(repoDir, relPath, 'export const probe = 1;\n');
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'base clean'], repoDir);
+    const baseSha = runGit(['rev-parse', 'HEAD'], repoDir);
+
+    // 部分暂存：索引里暂存违规 var，但工作区改回合法 const
+    writeRepoFile(repoDir, relPath, 'export var stagedProbe = 42;\n');
+    runGit(['add', relPath], repoDir);
+    writeRepoFile(repoDir, relPath, 'export const stagedProbe = 42;\n');
+
+    const stagedViolation = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG,
+      staged: true
+    });
+    expect(stagedViolation.errorCount).toBe(1);
+    expect(stagedViolation.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'no-var',
+        line: 1
+      })
+    ]);
+
+    // 反向场景：索引合法、工作区违规，--staged 必须只看索引并通过
+    runGit(['add', relPath], repoDir);
+    writeRepoFile(repoDir, relPath, 'export var dirtyWorkingTree = 99;\n');
+
+    const stagedClean = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG,
+      staged: true
+    });
+    expect(stagedClean.errorCount).toBe(0);
+
+    // 显式 --base + --head：提交 B 有违规，随后提交 C 修复且工作区干净，检查 base..B 必须检出 B 的违规
+    writeRepoFile(repoDir, relPath, 'export var revProbe = 7;\n');
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'bad commit B'], repoDir);
+    const badHeadSha = runGit(['rev-parse', 'HEAD'], repoDir);
+
+    writeRepoFile(repoDir, relPath, 'export const revProbe = 7;\n');
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'fixed commit C'], repoDir);
+
+    const revisionResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG,
+      base: baseSha,
+      head: badHeadSha
+    });
+    expect(revisionResult.errorCount).toBe(1);
+    expect(revisionResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'no-var',
+        line: 1
+      })
+    ]);
+  });
+});

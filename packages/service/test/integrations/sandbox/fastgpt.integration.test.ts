@@ -20,6 +20,7 @@ import { RedisLeaseWaitTimeoutError } from '@fastgpt/dal/redis/caches/lease';
 import { OPEN_SANDBOX_CONTAINER_RUNTIME_DIR } from '@fastgpt/global/core/ai/sandbox/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import {
   prepareSandboxToolRuntime,
@@ -400,7 +401,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
       ]);
     }
     global.sandboxBucket = originalSandboxBucket;
-    console.info('[FastGPT Sandbox Integration Timings]', JSON.stringify(timingRecords, null, 2));
+    getLogger(LogCategories.SYSTEM).info('[FastGPT Sandbox Integration Timings]', {
+      timingRecords
+    });
   });
 
   describe.sequential('Agent tool command timings', () => {

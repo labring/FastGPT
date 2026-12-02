@@ -39,7 +39,7 @@ export const instrumentationCheck = async () => {
     await loadModelProviders();
   } catch (error) {
     const message = `[${InitialErrorEnum.PLUGIN_ERROR}]: ${getErrText(error)}`;
-    console.error(message);
+    logger.error(message);
     return Promise.reject(message);
   }
 
@@ -52,7 +52,8 @@ export const instrumentationCheck = async () => {
       }
     } catch (error) {
       const message = `[${InitialErrorEnum.PRO_ERROR}]: ${getErrText(error)}`;
-      console.error(message, { error });
+      // 仅记录脱敏后的文本，避免无响应时 AxiosError.config.headers 中的 PRO_TOKEN 被 OTel 导出。
+      logger.error(message);
       return Promise.reject(message);
     }
   }

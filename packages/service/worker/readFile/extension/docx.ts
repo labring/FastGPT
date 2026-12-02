@@ -1,7 +1,7 @@
 import mammoth, { images } from 'mammoth';
 import { type ReadRawTextByBuffer, type ReadFileResponse, type UploadFileHandler } from '../type';
 import { html2md } from '../../htmlStr2Md/utils';
-import { getLogger, LogCategories } from '../../../common/logger';
+import { getWorkerLogger } from '../../utils/logger';
 import { resolveMimeExtension } from '../../../common/s3/utils/mime';
 
 /**
@@ -13,7 +13,7 @@ export const readDocsFile = async (
     uploadFile?: UploadFileHandler;
   } = {}
 ): Promise<ReadFileResponse> => {
-  const logger = getLogger(LogCategories.INFRA.WORKER);
+  const logger = getWorkerLogger();
   try {
     const { value: html } = await mammoth.convertToHtml(
       {

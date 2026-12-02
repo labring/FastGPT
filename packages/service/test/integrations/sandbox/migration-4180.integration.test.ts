@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Types, connectionMongo } from '@fastgpt/service/common/mongo';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { buffer } from 'node:stream/consumers';
 import zlib from 'node:zlib';
@@ -644,10 +645,9 @@ describe
 
       const migCtx = createRealMigrationContext('20261117_migrate_sandbox_to_opensandbox');
       const migResult = await migrateSandboxToOpenSandbox(migCtx.context);
-      console.info(
-        '[migration-4180] migrateSandboxToOpenSandbox result:',
-        JSON.stringify(migResult)
-      );
+      getLogger(LogCategories.SYSTEM).info('[migration-4180] migrateSandboxToOpenSandbox result', {
+        migResult
+      });
 
       // 校验 runningDevbox 静默冻结/打包流程与数据库转换结果
       const runState = devboxes.get(runningSandboxId)!;

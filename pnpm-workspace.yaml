@@ -124,7 +124,7 @@ catalogMode: prefer
 
 catalogs:
   lint:
-    eslint: ^9
+    eslint: ^10
     eslint-config-next: 16.4.6
     lint-staged: ^16.4.0
     prettier: 3.8.3

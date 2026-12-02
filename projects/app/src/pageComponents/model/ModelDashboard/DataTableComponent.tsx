@@ -5,6 +5,7 @@ import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import MyIcon from '@fastgpt/web/components/common/Icon';
+import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import type { ChannelDashboardSummary } from '@fastgpt/global/openapi/core/ai/model/channel/api';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
@@ -397,9 +398,9 @@ const DataTableComponent = ({
                             borderRadius={'50%'}
                             flexShrink={0}
                           />
-                          <Box noOfLines={1} title={displayName}>
-                            {displayName}
-                          </Box>
+                          <MyTooltip label={displayName} showOnlyWhenOverflow>
+                            <Box noOfLines={1}>{displayName}</Box>
+                          </MyTooltip>
                         </HStack>
                       </Td>
                       {showChannelColumn && <Td>{item.channelName}</Td>}

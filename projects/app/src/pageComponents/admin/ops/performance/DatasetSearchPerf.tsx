@@ -492,29 +492,26 @@ export default function DatasetSearchPerf(): JSX.Element {
                     </Text>
                     {card.tip && <QuestionTip label={card.tip} w={'14px'} flexShrink={0} />}
                   </Flex>
-                  <Text
-                    fontSize={'xl'}
-                    fontWeight={'bold'}
-                    color={card.color}
-                    mt={1.5}
-                    lineHeight={1.25}
-                    fontFamily={'mono'}
-                    whiteSpace={'nowrap'}
-                    isTruncated
-                    title={card.value}
-                  >
-                    {card.value}
-                  </Text>
-                  {card.sub && (
+                  <MyTooltip label={card.value} showOnlyWhenOverflow>
                     <Text
-                      fontSize={'xs'}
-                      color={'myGray.500'}
-                      mt={1}
-                      noOfLines={1}
-                      title={card.sub}
+                      fontSize={'xl'}
+                      fontWeight={'bold'}
+                      color={card.color}
+                      mt={1.5}
+                      lineHeight={1.25}
+                      fontFamily={'mono'}
+                      whiteSpace={'nowrap'}
+                      isTruncated
                     >
-                      {card.sub}
+                      {card.value}
                     </Text>
+                  </MyTooltip>
+                  {card.sub && (
+                    <MyTooltip label={card.sub} showOnlyWhenOverflow>
+                      <Text fontSize={'xs'} color={'myGray.500'} mt={1} noOfLines={1}>
+                        {card.sub}
+                      </Text>
+                    </MyTooltip>
                   )}
                 </Box>
               </Skeleton>

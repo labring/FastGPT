@@ -5,6 +5,7 @@ import {
   handleWorkerUploadFileResponse,
   isWorkerUploadFileResponse
 } from '../utils/uploadFile';
+import { runWithWorkerLogger } from '../utils/logger';
 
 type IncomingMessage = {
   id: string;
@@ -28,20 +29,22 @@ parentPort?.on('message', async (params: IncomingMessage) => {
     return;
   }
 
-  const uploadFileHandler = createWorkerUploadFileHandler({
-    taskId: id,
-    parentPort
-  });
-
-  try {
-    const md = await html2md(html || '', {
-      uploadFile: params.uploadImages ? uploadFileHandler.uploadFile : undefined
+  await runWithWorkerLogger({ taskId: id, parentPort }, async () => {
+    const uploadFileHandler = createWorkerUploadFileHandler({
+      taskId: id,
+      parentPort
     });
 
-    parentPort?.postMessage({ id, type: 'success', data: md });
-  } catch (error) {
-    parentPort?.postMessage({ id, type: 'error', data: error });
-  } finally {
-    uploadFileHandler.cleanup();
-  }
+    try {
+      const md = await html2md(html || '', {
+        uploadFile: params.uploadImages ? uploadFileHandler.uploadFile : undefined
+      });
+
+      parentPort?.postMessage({ id, type: 'success', data: md });
+    } catch (error) {
+      parentPort?.postMessage({ id, type: 'error', data: error });
+    } finally {
+      uploadFileHandler.cleanup();
+    }
+  });
 });

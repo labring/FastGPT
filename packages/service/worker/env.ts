@@ -1,7 +1,5 @@
 import { createEnv } from '@t3-oss/env-core';
-import z from 'zod';
-
-const IntSchema = z.coerce.number<number>().int().nonnegative();
+import { IntSchema } from '@fastgpt/global/common/zod';
 
 export const workerEnv = createEnv({
   server: {

@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import { NumSchema } from '@fastgpt/global/common/zod';
 
 const schema = z.object({
-  PORT: z.coerce.number().default(3000),
+  PORT: NumSchema.default(3000),
   VM_AUTH_TOKEN: z.string().min(1),
   VM_RUNTIME: z.enum(['docker', 'kubernetes']).default('kubernetes'),
   VM_DOCKER_SOCKET: z.string().default('/var/run/docker.sock'),

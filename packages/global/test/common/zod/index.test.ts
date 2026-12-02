@@ -147,7 +147,7 @@ describe('optionalEmptyToUndefined', () => {
 });
 
 describe('queryArrayParam', () => {
-  const schema = queryArrayParam(z.array(z.coerce.number()).min(1));
+  const schema = queryArrayParam(z.array(NumSchema).min(1));
 
   it('normalizes single string to array', () => {
     expect(schema.parse('3')).toEqual([3]);
@@ -163,7 +163,7 @@ describe('queryArrayParam', () => {
   });
 
   it('normalizes empty and undefined values', () => {
-    const optionalSchema = queryArrayParam(z.array(z.coerce.number()).optional());
+    const optionalSchema = queryArrayParam(z.array(NumSchema).optional());
     expect(optionalSchema.parse(undefined)).toBeUndefined();
     expect(optionalSchema.parse(null)).toBeUndefined();
     expect(optionalSchema.parse('')).toBeUndefined();

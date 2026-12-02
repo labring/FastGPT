@@ -142,7 +142,10 @@ const InviteModal = ({ onClose }: { onClose: () => void }) => {
                                 _hover={{ bg: 'myGray.100' }}
                                 p="1.5"
                               >
-                                <AvatarGroup max={3} avatars={item.members.map((i) => i.avatar)} />
+                                <AvatarGroup
+                                  max={3}
+                                  avatars={item.members.map((i) => i.avatar || '')}
+                                />
                               </Box>
                             }
                             trigger="click"
@@ -175,7 +178,10 @@ const InviteModal = ({ onClose }: { onClose: () => void }) => {
                                 >
                                   {item.members.map((member) => (
                                     <Box key={member.tmbId} justifySelf="start">
-                                      <MemberTag name={member.name} avatar={member.avatar} />
+                                      <MemberTag
+                                        name={member.name}
+                                        avatar={member.avatar || undefined}
+                                      />
                                     </Box>
                                   ))}
                                 </Grid>

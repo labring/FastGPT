@@ -5,6 +5,7 @@ import {
   isTrustedProxyIp,
   normalizeClientIp
 } from '@fastgpt/service/common/security/clientIp';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { serviceEnv } from '@fastgpt/service/env';
 
 const originalTrustedProxyIps = serviceEnv.TRUSTED_PROXY_IPS;
@@ -126,14 +127,19 @@ describe('clientIp', () => {
 
     it('should warn once when TRUSTED_PROXY_IPS contains invalid entries outside test env', () => {
       setNodeEnv('production');
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const warnSpy = vi
+        .spyOn(getLogger(LogCategories.SYSTEM), 'warn')
+        .mockImplementation(() => {});
       try {
         setTrustedProxyIps('not-an-ip, 10.0.0.10');
         // Trigger lazy compile of the trust function
         expect(isTrustedProxyIp('10.0.0.10')).toBe(true);
 
         expect(warnSpy).toHaveBeenCalledTimes(1);
-        expect(warnSpy.mock.calls[0]?.[0]).toContain('not-an-ip');
+        expect(warnSpy).toHaveBeenCalledWith(
+          'Ignored invalid TRUSTED_PROXY_IPS entries',
+          expect.objectContaining({ invalidAddresses: ['not-an-ip'] })
+        );
       } finally {
         warnSpy.mockRestore();
       }

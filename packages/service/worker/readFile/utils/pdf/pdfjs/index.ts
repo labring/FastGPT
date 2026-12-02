@@ -1,8 +1,11 @@
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 // @ts-ignore
 import('pdfjs-dist/legacy/build/pdf.worker.min.mjs');
+import { getWorkerLogger } from '../../../../utils/logger';
 import { type ParsedPage, type ReadFileResponse, type ReadRawTextByBuffer } from '../../../type';
 import { postprocessPdfPages } from '../pdfTextPostprocess';
+
+const logger = getWorkerLogger();
 
 type PdfJsTextToken = {
   str: string;
@@ -110,7 +113,7 @@ export const readPdfByPdfJs = async ({
         textItems
       };
     } catch (error) {
-      console.error('Failed to read pdf page', { pageNo, error });
+      logger.error('Failed to read pdf page', { pageNo, error });
       return {
         pageNum: pageNo,
         width: 0,
