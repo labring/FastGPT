@@ -889,8 +889,96 @@ describe('scripts/eslint/diff', () => {
     expect(result.filteredResults[0]?.messages).toEqual([
       expect.objectContaining({
         ruleId: 'fastgpt/no-unsafe-type-assertion',
-        line: 3,
+        line: 4,
         endLine: 4
+      })
+    ]);
+  });
+
+  it('attributes multi-line unsafe casts by discrete trigger lines without false positives on middle args or false negatives on callee edits', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/discreteTrigger.ts';
+
+    // 方向 ①：(<unknown>\n  JSON.parse(\n    raw\n  )\n) as Payload 仅改中间实参行 -> 0 error
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'export const parsePayload = (raw: string) =>',
+        '  (<unknown>',
+        '    JSON.parse(',
+        '      raw',
+        '    )',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init multiline angle+as double cast'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'export const parsePayload = (raw: string) =>',
+        '  (<unknown>',
+        '    JSON.parse(',
+        '      raw.trim()',
+        '    )',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+
+    const middleArgEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(middleArgEditResult.errorCount).toBe(0);
+
+    // 方向 ②：decode(\n  raw\n) as Payload 仅把第 1 行 decode( 改成 JSON.parse( -> 精确命中 1 次报错
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'declare function decode(input: string): unknown;',
+        'export const parsePayload = (raw: string) =>',
+        '  decode(',
+        '    raw',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init valid decode cast'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'declare function decode(input: string): unknown;',
+        'export const parsePayload = (raw: string) =>',
+        '  JSON.parse(',
+        '    raw',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+
+    const calleeSwapResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(calleeSwapResult.errorCount).toBe(1);
+    expect(calleeSwapResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-unsafe-type-assertion',
+        line: 6,
+        endLine: 6
       })
     ]);
   });

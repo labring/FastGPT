@@ -15,10 +15,7 @@ import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/consta
 import Container from '../../components/Container';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { SmallAddIcon } from '@chakra-ui/icons';
-import type {
-  ReferenceItemValueType,
-  ReferenceValueType
-} from '@fastgpt/global/core/workflow/type/io';
+import type { ReferenceItemValueType } from '@fastgpt/global/core/workflow/type/io';
 import { getRefData } from '@/web/core/workflow/utils';
 import { AppContext } from '@/pageComponents/app/detail/context';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
@@ -41,8 +38,6 @@ import { useField } from '@/web/core/workflow/editor/react/useField';
 import { useNodeActions } from '@/web/core/workflow/editor/react/useNode';
 import { WorkflowFieldScope } from '@/web/core/workflow/editor/WorkflowFieldScope';
 
-const toManualUpdateValue = (val: unknown): ReferenceValueType => ['', val] as ReferenceValueType;
-
 /** 切换目标变量时按新类型初始化操作。布尔默认值和手动输入模式必须一起写入。 */
 const getDefaultsForValueType = (valueType?: WorkflowIOValueTypeEnum): Partial<TUpdateListItem> => {
   const isArray = typeof valueType === 'string' && valueType.startsWith('array');
@@ -53,7 +48,7 @@ const getDefaultsForValueType = (valueType?: WorkflowIOValueTypeEnum): Partial<T
     numberOperator: valueType === WorkflowIOValueTypeEnum.number ? '=' : undefined,
     booleanMode: isBoolean ? 'true' : undefined,
     arrayMode: isArray ? 'equal' : undefined,
-    value: isBoolean ? toManualUpdateValue(true) : ['', '']
+    value: isBoolean ? ['', true] : ['', '']
   };
 };
 

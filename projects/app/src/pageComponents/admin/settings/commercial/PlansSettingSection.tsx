@@ -10,7 +10,7 @@ import React, {
 import { Box, Button, Flex, HStack, Input, Switch, Text, Textarea } from '@chakra-ui/react';
 import dayjs from 'dayjs';
 import dynamic from 'next/dynamic';
-import { FormProvider, useForm, useFormState, type FieldPath } from 'react-hook-form';
+import { FormProvider, useForm, useFormState } from 'react-hook-form';
 import { getConfigFormErrors } from '@/web/common/system/configFormErrors';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -225,7 +225,11 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
       runAsync: loadConfig
     } = useRequest(getInitFormData, {
       manual: true,
-      onSuccess: (data: GetConfigResponse) => {
+      onSuccess: (data?: GetConfigResponse) => {
+        if (!data) {
+          setSubPlansRevision(undefined);
+          return;
+        }
         const loadedPlans = formatSubPlansStore2FormSchema(data.fastgpt?.subPlans);
 
         // 套餐等级补齐默认字段；积分包为空时落回常用档位
@@ -295,30 +299,15 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
         getSubPlansData,
         reload: loadPlans,
         applySaveErrors: (error) => {
-          const values = form.getValues();
           const errors = getConfigFormErrors({
             error,
-            values,
+            values: form.getValues(),
             aliases: {
               'subPlans.extraDatasetSize.price': 'subPlans.extraDatasetSizePrice',
               'subPlans.extraPoints.packages': 'subPlans.extraPointsPackages'
             }
           });
-          const isFieldPath = (path: string): path is FieldPath<PlansFormType> => {
-            let current: unknown = values;
-            for (const segment of path.split('.')) {
-              if (!current || typeof current !== 'object' || !(segment in current)) {
-                return false;
-              }
-              current = Reflect.get(current, segment);
-            }
-            return true;
-          };
-          errors.forEach(({ name, message }) => {
-            if (isFieldPath(name)) {
-              form.setError(name, { type: 'server', message });
-            }
-          });
+          errors.forEach(({ name, message }) => form.setError(name, { type: 'server', message }));
         }
       }),
       [getSubPlansData, loadPlans, form]

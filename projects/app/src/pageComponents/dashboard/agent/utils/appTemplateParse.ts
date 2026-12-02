@@ -1,11 +1,14 @@
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getAppType, getDefaultAppForm } from '@fastgpt/global/core/app/utils';
-import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import {
+  AppFormEditFormV1TypeSchema,
+  type AppFormEditFormType
+} from '@fastgpt/global/core/app/formEdit/type';
 import { parseAiChatQuoteRole } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { WorkflowReferenceSnapshot } from '@fastgpt/global/core/workflow/type/io';
-import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
+import type { AppChatConfigType, AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
 import { form2AppWorkflow } from '@/pageComponents/app/detail/Edit/SimpleApp/utils';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
@@ -78,6 +81,31 @@ export const isDashboardImportAppTypeAllowed = ({
   appType: SupportedImportAppType;
   scene: JsonImportModalScene;
 }) => dashboardImportAppTypesByScene[scene].includes(appType);
+
+/**
+ * 解析模板市场详情中的工作流：简单应用模板必须通过 `AppFormEditFormV1TypeSchema` 校验并转换为完整工作流，
+ * 校验失败时直接抛错终止创建，避免跳过转换后向 `postCreateApp` 传入空节点列表。
+ */
+export const resolveTemplateCreateWorkflow = ({
+  type,
+  workflow,
+  t
+}: {
+  type: AppTypeEnum | string;
+  workflow: AppTemplateSchemaType['workflow'];
+  t: any;
+}): AppTemplateSchemaType['workflow'] => {
+  if (type !== AppTypeEnum.simple) {
+    return workflow;
+  }
+
+  const parsed = AppFormEditFormV1TypeSchema.safeParse(workflow);
+  if (!parsed.success) {
+    throw new Error(t('common:create_failed'));
+  }
+
+  return form2AppWorkflow(parsed.data, t);
+};
 
 /**
  * 归一化 simple 应用表单配置。

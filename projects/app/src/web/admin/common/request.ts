@@ -25,6 +25,23 @@ type ApiErrorShape = {
 const isApiErrorShape = (value: unknown): value is ApiErrorShape =>
   typeof value === 'object' && value !== null;
 
+/** pro 服务未配置或不可达时的统一空分页降级结构 */
+export type AdminProUnavailableFallback = {
+  total: 0;
+  list: never[];
+};
+
+export const isAdminProUnavailableFallback = (
+  value: unknown
+): value is AdminProUnavailableFallback =>
+  typeof value === 'object' &&
+  value !== null &&
+  'total' in value &&
+  'list' in value &&
+  value.total === 0 &&
+  Array.isArray(value.list) &&
+  value.list.length === 0;
+
 /**
  * 识别 /proApi 请求的降级条件：
  * - 代理未配置商业版服务：错误体为 `{ code: 500, message: '未配置商业版链接: ...' }`；该文案仅由 app 的
@@ -32,7 +49,7 @@ const isApiErrorShape = (value: unknown): value is ApiErrorShape =>
  * - 商业版服务未启动：ECONNREFUSED，按请求地址确认是 /proApi，避免吞掉其它服务的连接错误
  * - 接口在商业版中不存在：404
  */
-const silentDegrade404 = <T>(error: unknown): T => {
+const silentDegrade404 = (error: unknown): AdminProUnavailableFallback => {
   const detail = isApiErrorShape(error) ? error : undefined;
   const text = [
     typeof error === 'string' ? error : undefined,
@@ -52,21 +69,23 @@ const silentDegrade404 = <T>(error: unknown): T => {
 
   if (status === 404 || error === 'Not Found' || proUnavailable) {
     console.warn('[admin] pro 服务未配置或接口不可达，静默降级为空数据');
-    // 返回对 usePagination（{ total, list }）与统计接口（字段 undefined 可接受）都安全的结构
-    const fallback: unknown = { total: 0, list: [] };
-    return fallback as T;
+    return { total: 0, list: [] };
   }
   throw error;
 };
 
-export const GET = <T = undefined>(params: Parameters<typeof appGET>[0]): Promise<T> =>
-  appGET<T>(params).catch(silentDegrade404<T>);
+export const GET = <T = undefined>(
+  params: Parameters<typeof appGET>[0]
+): Promise<T | AdminProUnavailableFallback> => appGET<T>(params).catch(silentDegrade404);
 
-export const POST = <T = undefined>(params: Parameters<typeof appPOST>[0]): Promise<T> =>
-  appPOST<T>(params).catch(silentDegrade404<T>);
+export const POST = <T = undefined>(
+  params: Parameters<typeof appPOST>[0]
+): Promise<T | AdminProUnavailableFallback> => appPOST<T>(params).catch(silentDegrade404);
 
-export const PUT = <T = undefined>(params: Parameters<typeof appPUT>[0]): Promise<T> =>
-  appPUT<T>(params).catch(silentDegrade404<T>);
+export const PUT = <T = undefined>(
+  params: Parameters<typeof appPUT>[0]
+): Promise<T | AdminProUnavailableFallback> => appPUT<T>(params).catch(silentDegrade404);
 
-export const DELETE = <T = undefined>(params: Parameters<typeof appDELETE>[0]): Promise<T> =>
-  appDELETE<T>(params).catch(silentDegrade404<T>);
+export const DELETE = <T = undefined>(
+  params: Parameters<typeof appDELETE>[0]
+): Promise<T | AdminProUnavailableFallback> => appDELETE<T>(params).catch(silentDegrade404);

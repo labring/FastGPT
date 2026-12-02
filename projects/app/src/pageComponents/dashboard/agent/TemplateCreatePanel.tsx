@@ -1,7 +1,4 @@
-import {
-  getTemplateMarketItemList,
-  getTemplateMarketItemDetail
-} from '@/web/core/app/api/template';
+import { getTemplateMarketItemList } from '@/web/core/app/api/template';
 import {
   Box,
   Flex,
@@ -11,37 +8,24 @@ import {
   SkeletonCircle,
   useBreakpointValue
 } from '@chakra-ui/react';
-import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useTranslation } from 'next-i18next';
 import { useRouter } from 'next/router';
-import { postCreateApp } from '@/web/core/app/api';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useLocalStorageState } from 'ahooks';
 import { useState } from 'react';
 import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
-import { form2AppWorkflow } from '@/pageComponents/app/detail/Edit/SimpleApp/utils';
-import { webPushTrack } from '@/web/common/middle/tracks/utils';
 import { appTypeTagMap } from '../constant';
-import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import { createAppFromTemplate } from './utils/createAppFromTemplate';
 import {
   getAppDetailRoute,
   getSafeExperienceUrl,
   isWorkflowAppType,
   openExperienceUrl
 } from '@/web/core/app/utils';
-
-const isAppFormEditForm = (value: unknown): value is AppFormEditFormType =>
-  typeof value === 'object' &&
-  value !== null &&
-  'aiSettings' in value &&
-  typeof value.aiSettings === 'object' &&
-  value.aiSettings !== null &&
-  'dataset' in value &&
-  typeof value.dataset === 'object' &&
-  value.dataset !== null;
 
 const TemplateCreatePanel = ({ type }: { type: AppTypeEnum | 'all' }) => {
   const { t } = useTranslation();
@@ -88,34 +72,7 @@ const TemplateCreatePanel = ({ type }: { type: AppTypeEnum | 'all' }) => {
   const { runAsync: handleCreateFromTemplate } = useRequest(
     async (templateId: string) => {
       setCreatingTemplateId(templateId);
-      const templateDetail = await getTemplateMarketItemDetail(templateId);
-
-      if (
-        templateDetail.type === AppTypeEnum.simple &&
-        isAppFormEditForm(templateDetail.workflow)
-      ) {
-        const completeWorkflow = form2AppWorkflow(templateDetail.workflow, t);
-        templateDetail.workflow = completeWorkflow;
-      }
-
-      const appType = templateDetail.type as AppTypeEnum;
-      const appId = await postCreateApp({
-        avatar: templateDetail.avatar,
-        name: templateDetail.name,
-        type: appType,
-        nodes: templateDetail.workflow.nodes || [],
-        edges: templateDetail.workflow.edges || [],
-        chatConfig: templateDetail.workflow.chatConfig || {},
-        referenceSnapshots: templateDetail.workflow.referenceSnapshots,
-        templateId: templateDetail.templateId
-      });
-
-      webPushTrack.useAppTemplate({
-        id: appId,
-        name: templateDetail.name
-      });
-
-      return { appId, appType };
+      return createAppFromTemplate({ templateId, t });
     },
     {
       onSuccess: ({ appId, appType }) => {

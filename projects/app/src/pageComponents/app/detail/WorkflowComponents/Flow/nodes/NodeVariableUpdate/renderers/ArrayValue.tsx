@@ -5,10 +5,7 @@ import InputRender from '@/components/core/app/formRender';
 import { InputTypeEnum } from '@/components/core/app/formRender/constant';
 import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
 import type { TUpdateListItem } from '@fastgpt/global/core/workflow/template/system/variableUpdate/type';
-import type {
-  ReferenceValueType,
-  EditorVariablePickerType
-} from '@fastgpt/global/core/workflow/type/io';
+import type { EditorVariablePickerType } from '@fastgpt/global/core/workflow/type/io';
 import type { EditorVariableLabelPickerType } from '@fastgpt/web/components/common/Textarea/PromptEditor/type';
 
 type Mode = NonNullable<TUpdateListItem['arrayMode']>;
@@ -35,7 +32,7 @@ const isInlineElementType = (valueType?: WorkflowIOValueTypeEnum) =>
 type Props = {
   valueType?: WorkflowIOValueTypeEnum;
   arrayMode?: TUpdateListItem['arrayMode'];
-  value?: ReferenceValueType;
+  value?: TUpdateListItem['value'];
   variables: EditorVariablePickerType[];
   variableLabels: EditorVariableLabelPickerType[];
   onChange: (patch: Partial<TUpdateListItem>) => void;
@@ -59,7 +56,7 @@ const ArrayValue = ({
   ];
 
   const onInputChange = (v: unknown) => {
-    onChange({ value: ['', v] as ReferenceValueType });
+    onChange({ value: ['', v] });
   };
 
   const modeSelect = (
@@ -81,7 +78,7 @@ const ArrayValue = ({
         { value: 'true', label: 'True' },
         { value: 'false', label: 'False' }
       ];
-      const current: BoolStr = (value?.[1] as unknown) === false ? 'false' : 'true';
+      const current: BoolStr = value?.[1] === false ? 'false' : 'true';
       return (
         <Flex gap={2} alignItems={'center'}>
           {modeSelect}
