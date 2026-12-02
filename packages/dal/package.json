@@ -91,6 +91,8 @@
     "./db/repos/teamMember/repo.type": "./db/repos/teamMember/repo.type.ts",
     "./db/repos/timerLock/repo": "./db/repos/timerLock/repo.ts",
     "./db/repos/timerLock/repo.type": "./db/repos/timerLock/repo.type.ts",
+    "./db/repos/tmpData/repo": "./db/repos/tmpData/repo.ts",
+    "./db/repos/tmpData/repo.type": "./db/repos/tmpData/repo.type.ts",
     "./db/repos/ttsBuffer/repo": "./db/repos/ttsBuffer/repo.ts",
     "./db/repos/ttsBuffer/repo.type": "./db/repos/ttsBuffer/repo.type.ts",
     "./db/repos/user/repo": "./db/repos/user/repo.ts",

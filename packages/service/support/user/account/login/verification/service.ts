@@ -5,7 +5,6 @@ import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { FastGPTSemType } from '@fastgpt/global/support/marketing/type';
 import {
   AccountContactUsernameSchema,
-  VerificationTtlSeconds,
   type AccountContactChannel,
   type VerificationMaterial
 } from '@fastgpt/global/support/user/account/verification/type';
@@ -111,9 +110,6 @@ export const createLoginChallenge = async ({
   for (let attempt = 0; attempt < MAX_CHALLENGE_CREATION_ATTEMPTS; attempt += 1) {
     const challenge = randomBytes(32).toString('base64url');
     const challengeHash = hashStr(challenge);
-    const expiredAt = new Date(
-      Date.now() + VerificationTtlSeconds[LOGIN_CHALLENGE_TTL_PRESET] * 1000
-    );
     const created = await verification.createIfInactive({
       scene: 'login',
       type: 'loginChallenge',
@@ -139,7 +135,7 @@ export const createLoginChallenge = async ({
         channel,
         // 脱敏值由主服务基于 Challenge 材料里的 target 现算，只用于前端展示，不能作为验证依据
         maskedTarget: maskAccount(target),
-        expiredAt: expiredAt.toISOString()
+        expiredAt: created.expireAt.toISOString()
       };
     }
   }

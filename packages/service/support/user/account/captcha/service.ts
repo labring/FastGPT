@@ -6,10 +6,7 @@ import type {
   PuzzleCaptchaSubmission,
   PuzzleCaptchaResult
 } from '@fastgpt/global/support/user/account/captcha/type';
-import {
-  VerificationTtlSeconds,
-  type CaptchaVerificationPurpose
-} from '@fastgpt/global/support/user/account/verification/type';
+import type { CaptchaVerificationPurpose } from '@fastgpt/global/support/user/account/verification/type';
 import { CAPTCHA_MAX_ATTEMPTS } from '@fastgpt/global/support/user/account/captcha/constants';
 import { verification } from '../../../tmpData/verification';
 import {
@@ -160,7 +157,7 @@ export class PuzzleCaptchaService {
     return {
       ...image,
       challengeId,
-      expiresAt: new Date(createdAt + VerificationTtlSeconds.medium * 1000).toISOString()
+      expiresAt: created.expireAt.toISOString()
     };
   }
 

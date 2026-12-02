@@ -21,6 +21,7 @@ import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
+import { tmpDataMongoCollection } from './tmpData/mongo/schema';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
@@ -46,6 +47,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   s3UploadSessionMongoCollection,
   teamInstalledPluginMongoCollection,
   timerLockMongoCollection,
+  tmpDataMongoCollection,
   ttsBufferMongoCollection
 ];
 
