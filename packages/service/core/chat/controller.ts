@@ -4,6 +4,7 @@ import {
   isAgentAskInteractive
 } from '@fastgpt/global/core/workflow/runtime/utils';
 import { AdminFbkSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
+import z from 'zod';
 import { AgentLoopAskSchema, AgentPlanReadSchema } from '@fastgpt/global/core/ai/agent/type';
 import { MongoChatItem } from './chatItemSchema';
 import { MongoChat } from './chatSchema';
@@ -20,6 +21,17 @@ import { UserChatSelectSchema } from '@fastgpt/global/core/chat/input/type';
 const logger = getLogger(LogCategories.MODULE.CHAT.HISTORY);
 // 仅持久化历史允许无效交互回复降级为未识别，新请求仍使用严格的 UserChatSelectSchema。
 const persistedUserChatSelectSchema = UserChatSelectSchema.optional().catch(undefined);
+// 仅在读边界收窄历史管理员标注结构（兼容旧 dataId/kbId/content 与缺失 collectionId）。
+const persistedAdminFeedbackRawSchema = z.object({
+  feedbackDataId: z.string().optional(),
+  dataId: z.string().optional(),
+  datasetId: z.string().optional(),
+  kbId: z.string().optional(),
+  collectionId: z.string().nullish(),
+  q: z.string().optional(),
+  content: z.string().optional(),
+  a: z.string().nullish()
+});
 
 export type ChatItemNodeResponseMode = 'none' | 'preview' | 'full';
 type ChatItemResponsePreviewProjection = Record<string, 1>;
@@ -92,12 +104,18 @@ export async function getChatItems({
    * 避免存量记录阻断整页会话读取。
    */
   const normalizePersistedAdminFeedback = (raw: unknown) => {
-    if (!raw || typeof raw !== 'object') return undefined;
-    const feedback = raw as Record<string, unknown>;
+    const rawParsed = persistedAdminFeedbackRawSchema.safeParse(raw);
+    if (!rawParsed.success) {
+      logger.warn('Failed to parse persisted admin feedback', {
+        issues: rawParsed.error.issues
+      });
+      return undefined;
+    }
+    const feedback = rawParsed.data;
     const normalized = {
       feedbackDataId: feedback.feedbackDataId ?? feedback.dataId,
       datasetId: feedback.datasetId ?? feedback.kbId,
-      collectionId: typeof feedback.collectionId === 'string' ? feedback.collectionId : '',
+      collectionId: feedback.collectionId ?? '',
       q: feedback.q ?? feedback.content,
       ...(typeof feedback.a === 'string' ? { a: feedback.a } : {})
     };

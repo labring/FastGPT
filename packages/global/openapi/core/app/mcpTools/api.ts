@@ -4,21 +4,13 @@ import { ObjectIdSchema } from '../../../../common/type/mongo';
 import { StoreSecretValueTypeApiInputSchema } from '../../../../common/secret/utils';
 import { CreateAppBodyBaseSchema } from '../common/api';
 import { McpToolConfigSchema } from '../../../../core/app/tool/mcpTool/type';
-
-const isValidMcpHttpUrl = (url: string) => {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-};
+import { isValidHttpUrl } from '../../../../common/string/url';
 
 export const McpServerUrlSchema = z
   .string()
   .trim()
   .min(1, 'MCP server URL is required')
-  .refine(isValidMcpHttpUrl, 'MCP server URL must be a valid http or https URL')
+  .refine(isValidHttpUrl, 'MCP server URL must be a valid http or https URL')
   .meta({
     example: 'https://example.com/mcp',
     description: 'MCP 服务地址'

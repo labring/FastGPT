@@ -18,6 +18,8 @@ import {
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
+import { Types } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
@@ -80,9 +82,9 @@ describe('adminUpdate api test', () => {
   });
 
   it('should update admin feedback and remain readable by record endpoints', async () => {
-    const datasetId = getNanoid();
-    const collectionId = getNanoid();
-    const feedbackDataId = getNanoid();
+    const datasetId = new Types.ObjectId().toString();
+    const collectionId = new Types.ObjectId().toString();
+    const feedbackDataId = new Types.ObjectId().toString();
     const q = 'What is AI?';
     const a = 'AI stands for Artificial Intelligence';
 
@@ -195,6 +197,27 @@ describe('adminUpdate api test', () => {
         a: 'legacy answer'
       }
     });
+  });
+
+  it('rejects invalid collectionId when provided', async () => {
+    const res = await Call<
+      AdminUpdateFeedbackBodyType,
+      EmptyQuery,
+      AdminUpdateFeedbackResponseType
+    >(handler, {
+      auth: testUser,
+      body: {
+        appId,
+        chatId,
+        dataId,
+        datasetId: new Types.ObjectId().toString(),
+        collectionId: 'collection123',
+        feedbackDataId: new Types.ObjectId().toString(),
+        q: 'invalid collection test'
+      }
+    });
+
+    expect(getZodParseErrorInputSource(res.error)).toEqual({ inputSource: 'body' });
   });
 
   it('should fail when user does not have permission', async () => {

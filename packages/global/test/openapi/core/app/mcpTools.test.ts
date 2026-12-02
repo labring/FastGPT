@@ -15,32 +15,37 @@ describe('MCP tools URL validation schemas', () => {
     );
   });
 
-  it.each(['', '   ', 'not-a-url', 'ftp://example.com/mcp', 'file:///etc/passwd'])(
-    'rejects invalid MCP server URL: %j',
-    (url) => {
-      expect(McpServerUrlSchema.safeParse(url).success).toBe(false);
-      expect(GetMcpToolsBodySchema.safeParse({ url, headerSecret: {} }).success).toBe(false);
-      expect(
-        CreateMcpToolsBodySchema.safeParse({
-          name: 'MCP Tool',
-          url,
-          toolList: []
-        }).success
-      ).toBe(false);
-      expect(
-        UpdateMcpToolsBodySchema.safeParse({
-          appId: '68ad85a7463006c963799a05',
-          url,
-          toolList: []
-        }).success
-      ).toBe(false);
-      expect(
-        RunMcpToolBodySchema.safeParse({
-          url,
-          toolName: 'search',
-          params: {}
-        }).success
-      ).toBe(false);
-    }
-  );
+  it.each([
+    '',
+    '   ',
+    'not-a-url',
+    'https://',
+    'https:example.com/mcp',
+    'ftp://example.com/mcp',
+    'file:///etc/passwd'
+  ])('rejects invalid MCP server URL: %j', (url) => {
+    expect(McpServerUrlSchema.safeParse(url).success).toBe(false);
+    expect(GetMcpToolsBodySchema.safeParse({ url, headerSecret: {} }).success).toBe(false);
+    expect(
+      CreateMcpToolsBodySchema.safeParse({
+        name: 'MCP Tool',
+        url,
+        toolList: []
+      }).success
+    ).toBe(false);
+    expect(
+      UpdateMcpToolsBodySchema.safeParse({
+        appId: '68ad85a7463006c963799a05',
+        url,
+        toolList: []
+      }).success
+    ).toBe(false);
+    expect(
+      RunMcpToolBodySchema.safeParse({
+        url,
+        toolName: 'search',
+        params: {}
+      }).success
+    ).toBe(false);
+  });
 });

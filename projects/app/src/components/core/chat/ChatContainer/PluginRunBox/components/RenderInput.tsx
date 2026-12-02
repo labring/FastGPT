@@ -46,6 +46,7 @@ const RenderInput = () => {
   const isChatting = useContextSelector(PluginRunContext, (v) => v.isChatting);
   const isReady = useContextSelector(PluginRunContext, (v) => v.isReady ?? true);
   const instruction = useContextSelector(PluginRunContext, (v) => v.instruction);
+  const initialVariables = useContextSelector(PluginRunContext, (v) => v.initialVariables);
   const outLinkAuthData = useContextSelector(WorkflowRuntimeContext, (v) => v.outLinkAuthData);
 
   const { control, handleSubmit, reset } = inputForm;
@@ -102,13 +103,15 @@ const RenderInput = () => {
     resetFormVariables({
       variables: formatPluginInputs.reduce(
         (acc, input) => {
-          acc[input.key] = input.defaultValue;
+          const preset = initialVariables?.[input.key];
+          // 分享链接带非空预设参数时作为表单初值，空值仍回退插件配置的 defaultValue。
+          acc[input.key] = preset !== undefined && preset !== '' ? preset : input.defaultValue;
           return acc;
         },
         {} as Record<string, any>
       )
     });
-  }, [formatPluginInputs, resetFormVariables]);
+  }, [formatPluginInputs, initialVariables, resetFormVariables]);
 
   // Reset input value
   useDeepCompareEffect(() => {
@@ -132,7 +135,7 @@ const RenderInput = () => {
     resetFormVariables({
       variables: historyVariables
     });
-  }, [hasHistory, historyInputSnapshot, formatPluginInputs]);
+  }, [hasHistory, historyInputSnapshot, formatPluginInputs, initialVariables]);
 
   const formFileUploading = useContextSelector(WorkflowRuntimeContext, (v) => v.fileUploading);
 

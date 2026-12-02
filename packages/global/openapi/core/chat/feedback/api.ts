@@ -1,4 +1,5 @@
 import { ChatIdSchema } from '../../../../core/chat/schema';
+import { EntityIdSchema } from '../../../../common/string/entityId';
 import z from 'zod';
 import { createOutLinkChatTargetInputSchema, transformChatAuthTargetInput } from '../api';
 
@@ -48,8 +49,8 @@ export const AdminUpdateFeedbackBodyRawSchema = createOutLinkChatTargetInputSche
     example: 'dataset123',
     description: '数据集 ID'
   }),
-  collectionId: z.string().min(1).optional().meta({
-    example: 'collection123',
+  collectionId: EntityIdSchema.optional().meta({
+    example: '68ad85a7463006c963799a05',
     description: '集合 ID'
   }),
   feedbackDataId: z.string().min(1).meta({

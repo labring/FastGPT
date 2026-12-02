@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useTheme, Button, Box, Card, Flex, Grid } from '@chakra-ui/react';
 import { useTranslation } from 'next-i18next';
 import Avatar from '@fastgpt/web/components/common/Avatar';
@@ -11,6 +11,7 @@ import SelectCollections from '@/web/core/dataset/components/SelectCollections';
 import EmptyTip from '@fastgpt/web/components/common/EmptyTip';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useVirtualGridList } from '@fastgpt/web/hooks/useVirtualGridList';
+import { getDatasetDataItemById } from '@/web/core/dataset/api/data';
 
 const InputDataModal = dynamic(
   () => import('@/pageComponents/dataset/detail/components/InputDataModal')
@@ -47,6 +48,52 @@ const SelectMarkCollection = ({
     estimatedRowHeight: 80,
     estimatedRowGap: 12
   });
+
+  const needsLegacyCollectionResolve = Boolean(
+    adminMarkData.feedbackDataId && !adminMarkData.collectionId
+  );
+
+  // 历史标注记录只存了 feedbackDataId 而缺少 collectionId：编辑时先按条目 ID 查出真实归属集合，
+  // 避免让用户误选另一个集合导致数据更新在旧集合 A、标注却记成新集合 B。
+  useEffect(() => {
+    const legacyFeedbackDataId = adminMarkData.feedbackDataId;
+    if (!legacyFeedbackDataId || adminMarkData.collectionId) return;
+
+    let cancelled = false;
+
+    void getDatasetDataItemById(legacyFeedbackDataId)
+      .then((detail) => {
+        if (cancelled) return;
+        if (detail?.collectionId) {
+          setAdminMarkData({
+            ...adminMarkData,
+            datasetId: detail.datasetId || adminMarkData.datasetId,
+            collectionId: detail.collectionId
+          });
+        } else {
+          // 找不到原集合信息时清除旧条目引用，退回新建标注流程避免错配集合。
+          setAdminMarkData({
+            ...adminMarkData,
+            feedbackDataId: undefined
+          });
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setAdminMarkData({
+          ...adminMarkData,
+          feedbackDataId: undefined
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [adminMarkData, setAdminMarkData]);
+
+  if (needsLegacyCollectionResolve) {
+    return null;
+  }
 
   return (
     <>
@@ -111,7 +158,7 @@ const SelectMarkCollection = ({
       )}
 
       {/* select collection */}
-      {adminMarkData.datasetId && (
+      {adminMarkData.datasetId && !adminMarkData.feedbackDataId && (
         <SelectCollections
           datasetId={adminMarkData.datasetId}
           type={'collection'}
@@ -144,6 +191,11 @@ const SelectMarkCollection = ({
       {adminMarkData.datasetId && adminMarkData.collectionId && (
         <InputDataModal
           onClose={() => {
+            // 编辑已有标注时条目归属集合固定，关闭编辑器直接退出，避免退回集合选择导致死循环或错配集合。
+            if (adminMarkData.feedbackDataId) {
+              onClose();
+              return;
+            }
             setAdminMarkData({
               ...adminMarkData,
               collectionId: undefined

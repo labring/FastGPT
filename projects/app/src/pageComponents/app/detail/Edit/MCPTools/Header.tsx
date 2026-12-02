@@ -50,7 +50,7 @@ const Header = ({
     [router, lastAppListRouteType]
   );
 
-  const { runAsync: saveMCPTools, loading: isSavingMCPTools } = useRequest(
+  const { run: saveMCPTools, loading: isSavingMCPTools } = useRequest(
     async (trimmedUrl: string) => {
       return await postUpdateMCPTools({ appId, url: trimmedUrl, toolList, headerSecret });
     },
@@ -62,7 +62,7 @@ const Header = ({
   const onClickSave = () => {
     const trimmedUrl = url.trim();
     if (!trimmedUrl) return;
-    void saveMCPTools(trimmedUrl);
+    saveMCPTools(trimmedUrl);
   };
 
   return (

@@ -184,7 +184,7 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
     }
   }, [onOpenUpdateContact, shouldPromptContact]);
 
-  const { runAsync: onClickSave } = useRequest(
+  const { run: onClickSave } = useRequest(
     async (data: UserType) => {
       await updateUserInfo({
         avatar: data.avatar ?? undefined,
@@ -204,7 +204,7 @@ const MyInfo = ({ onOpenContact }: { onOpenContact: () => void }) => {
   const afterUploadAvatar = useCallback(
     (avatar: string) => {
       if (!userInfo) return;
-      void onClickSave({ ...userInfo, avatar });
+      onClickSave({ ...userInfo, avatar });
     },
     [onClickSave, userInfo]
   );

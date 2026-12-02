@@ -23,7 +23,11 @@ import type {
   getAppChatLogsBody,
   getAppChatLogsResponseType
 } from '@fastgpt/global/openapi/core/app/log/api';
-import { ChatRoleEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  ChatRoleEnum,
+  ChatSourceEnum,
+  ChatSourceTypeEnum
+} from '@fastgpt/global/core/chat/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 
@@ -1530,5 +1534,95 @@ describe('logs list API - errorFilter', () => {
     expect(exportedEn.raw).toMatch(/\nip-public,"Singapore, ?Singapore: 139\.162\.20\.230",/);
     expect(exportedEn.raw).toContain('\nip-private,Other: 192.168.1.1,');
     expect(exportedEn.raw).toContain("\nip-missing,'-,");
+  });
+
+  it('exportLogs preserves feedback.dataId for both legacy and new adminFeedback records', async () => {
+    const legacyChatId = `legacy-mark-chat-${Date.now()}`;
+    const newChatId = `new-mark-chat-${Date.now()}`;
+    const datasetId = new Types.ObjectId().toString();
+    const collectionId = new Types.ObjectId().toString();
+    const legacyFeedbackId = new Types.ObjectId().toString();
+    const newFeedbackId = new Types.ObjectId().toString();
+
+    await MongoChat.insertMany([
+      {
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId: testAppId,
+        chatId: legacyChatId,
+        source: ChatSourceEnum.online,
+        title: 'Legacy Mark Chat',
+        updateTime: new Date()
+      },
+      {
+        teamId: testTeamId,
+        tmbId: testTmbId,
+        sourceType: ChatSourceTypeEnum.app,
+        appId: testAppId,
+        chatId: newChatId,
+        source: ChatSourceEnum.online,
+        title: 'New Mark Chat',
+        updateTime: new Date()
+      }
+    ]);
+
+    await MongoChatItem.collection.insertMany([
+      {
+        teamId: new Types.ObjectId(testTeamId),
+        tmbId: new Types.ObjectId(testTmbId),
+        userId: new Types.ObjectId(testUserId),
+        sourceType: ChatSourceTypeEnum.app,
+        appId: new Types.ObjectId(testAppId),
+        chatId: legacyChatId,
+        dataId: 'legacy-item-1',
+        obj: ChatRoleEnum.AI,
+        value: [{ text: { content: 'legacy reply' } }],
+        adminFeedback: {
+          datasetId,
+          dataId: legacyFeedbackId,
+          q: 'legacy q',
+          a: 'legacy a'
+        },
+        time: new Date()
+      },
+      {
+        teamId: new Types.ObjectId(testTeamId),
+        tmbId: new Types.ObjectId(testTmbId),
+        userId: new Types.ObjectId(testUserId),
+        sourceType: ChatSourceTypeEnum.app,
+        appId: new Types.ObjectId(testAppId),
+        chatId: newChatId,
+        dataId: 'new-item-1',
+        obj: ChatRoleEnum.AI,
+        value: [{ text: { content: 'new reply' } }],
+        adminFeedback: {
+          datasetId,
+          collectionId,
+          feedbackDataId: newFeedbackId,
+          q: 'new q',
+          a: 'new a'
+        },
+        time: new Date()
+      }
+    ]);
+
+    const exported = await StreamCall(exportLogs, {
+      auth: authUser,
+      body: {
+        appId: testAppId,
+        dateStart: '2020-01-01',
+        dateEnd: '2099-01-01',
+        title: 'Session,Annotated',
+        sourcesMap: {},
+        logKeys: [AppLogKeysEnum.SESSION_ID, AppLogKeysEnum.ANNOTATED_COUNT]
+      }
+    });
+
+    expect(exported.code).toBe(200);
+    expect(exported.raw).toContain(`""""dataId"""":""""${legacyFeedbackId}""""`);
+    expect(exported.raw).toContain(`""""dataId"""":""""${newFeedbackId}""""`);
+    expect(exported.raw).toContain(`""""feedbackDataId"""":""""${newFeedbackId}""""`);
+    expect(exported.raw).toContain(`""""collectionId"""":""""${collectionId}""""`);
   });
 });

@@ -119,7 +119,7 @@ const CreateAppsPage = () => {
       }
     });
 
-  const { runAsync: runGetMCPTools, loading: isGettingMCPTools } = useRequest(
+  const { run: runGetMCPTools, loading: isGettingMCPTools } = useRequest(
     (data: { url: string; headerSecret: StoreSecretValueType }) => getMCPTools(data),
     {
       onSuccess: (res: McpToolConfigType[]) => {

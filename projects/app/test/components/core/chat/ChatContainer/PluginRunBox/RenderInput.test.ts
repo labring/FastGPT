@@ -738,4 +738,151 @@ describe('PluginRunBox RenderInput clear input', () => {
       container.querySelector<HTMLInputElement>('[data-testid="variables.prompt"]')?.value
     ).toBe('');
   });
+
+  it('applies non-empty share initialVariables to plugin form defaults including hidden custom variables while keeping user edits', async () => {
+    const regionInput: FlowNodeInputItemType = {
+      key: 'region',
+      label: 'Region',
+      renderTypeList: [FlowNodeInputTypeEnum.input],
+      valueType: WorkflowIOValueTypeEnum.string,
+      defaultValue: 'cn',
+      required: false
+    };
+    const emptyDefaultInput: FlowNodeInputItemType = {
+      key: 'emptyVar',
+      label: 'EmptyVar',
+      renderTypeList: [FlowNodeInputTypeEnum.input],
+      valueType: WorkflowIOValueTypeEnum.string,
+      defaultValue: 'keep-default',
+      required: false
+    };
+    const hiddenCustomInput: FlowNodeInputItemType = {
+      key: 'tenantToken',
+      label: 'TenantToken',
+      renderTypeList: [FlowNodeInputTypeEnum.customVariable],
+      valueType: WorkflowIOValueTypeEnum.string,
+      defaultValue: 'default-token',
+      required: false
+    };
+
+    const submittedVariables: Array<Record<string, any>> = [];
+    const setPluginRunTab = vi.fn();
+
+    const Harness = () => {
+      const variablesForm = useForm<ChatBoxInputFormType>();
+      const [chatRecords, setChatRecords] = useState<ChatSiteItemType[]>([]);
+
+      return React.createElement(
+        ChatItemContext.Provider,
+        {
+          value: {
+            chatBoxData: {
+              appId: 'app-share-plugin',
+              app: {
+                name: 'ShareTool',
+                avatar: '',
+                type: 'plugin',
+                pluginInputs: [regionInput, emptyDefaultInput, hiddenCustomInput],
+                chatConfig: {}
+              }
+            },
+            variablesForm,
+            resetVariables: vi.fn(),
+            setPluginRunTab
+          } as any
+        },
+        React.createElement(
+          ChatRecordContext.Provider,
+          {
+            value: {
+              chatRecords,
+              setChatRecords
+            } as any
+          },
+          React.createElement(
+            PluginRunContextProvider,
+            {
+              appId: 'app-share-plugin',
+              chatId: 'chat-share-plugin',
+              outLinkAuthData: { shareId: 'share-1', outLinkUid: 'uid-1' },
+              initialVariables: {
+                region: 'us',
+                emptyVar: '',
+                tenantToken: 'url-token'
+              },
+              onNewChat: () => setChatRecords([]),
+              onStartChat: async ({ variables, generatingMessage }) => {
+                submittedVariables.push(variables ?? {});
+                generatingMessage({ event: SseResponseEventEnum.answer, text: 'ok' });
+                return { responseText: 'ok' };
+              }
+            },
+            React.createElement(RenderInput)
+          )
+        )
+      );
+    };
+
+    await act(async () => {
+      root.render(React.createElement(Harness));
+    });
+
+    const regionEl = container.querySelector<HTMLInputElement>('[data-testid="variables.region"]')!;
+    const emptyEl = container.querySelector<HTMLInputElement>(
+      '[data-testid="variables.emptyVar"]'
+    )!;
+    expect(regionEl.value).toBe('us');
+    expect(emptyEl.value).toBe('keep-default');
+    // 分享页中 customVariable 隐藏不渲染输入框，但表单仍应携带非空 URL 初值
+    expect(container.querySelector('[data-testid="variables.tenantToken"]')).toBeNull();
+
+    // 直接运行：带入 URL 预设值（含隐藏 customVariable），空值回退 defaultValue
+    const runBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'common:Run'
+    )!;
+    await act(async () => {
+      Simulate.click(runBtn);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(submittedVariables[0]).toMatchObject({
+      region: 'us',
+      emptyVar: 'keep-default',
+      tenantToken: 'url-token'
+    });
+
+    // 重启后用户手动修改 region，提交以用户编辑值为准
+    const restartBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'common:Restart'
+    )!;
+    await act(async () => {
+      Simulate.click(restartBtn);
+    });
+
+    const editedRegionEl = container.querySelector<HTMLInputElement>(
+      '[data-testid="variables.region"]'
+    )!;
+    await act(async () => {
+      editedRegionEl.value = 'jp';
+      Simulate.change(editedRegionEl);
+    });
+
+    const runAgainBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'common:Run'
+    )!;
+    await act(async () => {
+      Simulate.click(runAgainBtn);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(submittedVariables[1]).toMatchObject({
+      region: 'jp',
+      emptyVar: 'keep-default',
+      tenantToken: 'url-token'
+    });
+  });
 });

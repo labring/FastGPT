@@ -547,6 +547,7 @@ const OutLink = (props: Props & BrandingPageProps) => {
                       appId={appId}
                       chatId={chatId}
                       outLinkAuthData={outLinkAuthData}
+                      initialVariables={formatedCustomVariables}
                       onNewChat={() => {
                         clearChatRecords();
                         onChangeChatId(getNanoid());

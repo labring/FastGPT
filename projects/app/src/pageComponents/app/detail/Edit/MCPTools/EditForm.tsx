@@ -40,7 +40,7 @@ const EditForm = ({
 
   const [toolDetail, setToolDetail] = useState<McpToolConfigType | null>(null);
 
-  const { runAsync: runGetMCPTools, loading: isGettingTools } = useRequest(
+  const { run: runGetMCPTools, loading: isGettingTools } = useRequest(
     async (data: GetMcpToolsBodyType) => await getMCPTools(data),
     {
       onSuccess: (res) => {

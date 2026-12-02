@@ -41,7 +41,9 @@ describe('S3AvatarSource', () => {
 
   it('旧头像为默认静态路径时 refreshAvatar 仅移除新头像 TTL，不触发空/脏 key 删除', async () => {
     const { source, removeObject } = createAvatarSource();
-    const deleteTtl = vi.spyOn(MongoS3TTL, 'deleteOne').mockResolvedValue({} as never);
+    const deleteTtl = vi
+      .spyOn(MongoS3TTL, 'deleteOne')
+      .mockResolvedValue({ acknowledged: true, deletedCount: 1 });
 
     await source.refreshAvatar('/api/system/img/avatar/team-1/new.png', '/icon/logo.svg');
     await source.refreshAvatar(
@@ -65,7 +67,9 @@ describe('S3AvatarSource', () => {
 
   it('旧头像为 S3 托管对象时 refreshAvatar 删除新头像 TTL 并清理旧对象', async () => {
     const { source, removeObject } = createAvatarSource();
-    const deleteTtl = vi.spyOn(MongoS3TTL, 'deleteOne').mockResolvedValue({} as never);
+    const deleteTtl = vi
+      .spyOn(MongoS3TTL, 'deleteOne')
+      .mockResolvedValue({ acknowledged: true, deletedCount: 1 });
 
     await source.refreshAvatar(
       '/api/system/img/avatar/team-1/new.png',
@@ -85,7 +89,13 @@ describe('S3AvatarSource', () => {
 
   it('非托管路径调用 scheduleAvatarDeletion 和 copyForSiteReference 时按边界处理', async () => {
     const { source, isObjectExists } = createAvatarSource();
-    const updateTtl = vi.spyOn(MongoS3TTL, 'updateOne').mockResolvedValue({} as never);
+    const updateTtl = vi.spyOn(MongoS3TTL, 'updateOne').mockResolvedValue({
+      acknowledged: true,
+      matchedCount: 0,
+      modifiedCount: 0,
+      upsertedCount: 0,
+      upsertedId: null
+    });
 
     await source.scheduleAvatarDeletion({ avatar: '/icon/logo.svg' });
     expect(updateTtl).not.toHaveBeenCalled();
