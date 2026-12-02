@@ -133,7 +133,11 @@ describe('team model reference routes', () => {
     { mode: 'invalid', replacements: {} },
     {
       mode: 'invalid',
-      replacements: { llmModelId: ' ' }
+      replacements: { llmModelId: 'new-llm', rerankModelId: 'new-rerank' }
+    },
+    {
+      mode: 'invalid',
+      replacements: { ...replaceBody.replacements, llmModelId: ' ' }
     },
     { mode: 'specific', replacements: [] },
     { mode: 'specific', replacements: [{ sourceModelId: 'model-a', targetModelId: ' model-a ' }] },
@@ -180,7 +184,7 @@ describe('team model reference routes', () => {
         replacements: [{ sourceModelId: 'model-a', targetModelId: 'model-b' }],
         disableSourceModels: true
       };
-      const result = { completed: false, error: 'Some model references could not be replaced' };
+      const result = { completed: false, error: 'config_model:replace_references_failed' };
       vi.mocked(replaceTeamModelReferences).mockResolvedValue({
         ...result,
         ...{ failedSamples: ['internal'] }
@@ -195,9 +199,10 @@ describe('team model reference routes', () => {
     }
   );
 
-  it('accepts a single target category for invalid references', async () => {
+  it('accepts the three fixed targets without an embedding target for invalid references', async () => {
     const auth = await getRootUser();
-    const body = { mode: 'invalid', replacements: { llmModelId: 'new-llm' } };
+    const { embeddingModelId: _embeddingModelId, ...replacements } = replaceBody.replacements;
+    const body = { mode: 'invalid', replacements };
     const result = await Call(replace, { auth, method: 'POST', body });
     expect(result.data).toEqual({ completed: true });
     expect(replaceTeamModelReferences).toHaveBeenCalledWith(

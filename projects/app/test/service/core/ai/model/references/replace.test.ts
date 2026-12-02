@@ -347,42 +347,31 @@ describe('replace team model references', () => {
     expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
   });
 
-  it('requires an embedding target when an invalid index reference has appeared', async () => {
-    const { activeLlm, activeEmbedding } = createModels();
+  it('leaves an invalid index untouched unless an embedding target is supplied', async () => {
+    const { activeLlm, activeEmbedding, invalidTargets } = createModels();
     const dataset = await MongoDataset.create({
       ...actor,
-      name: '新出现失效索引引用',
+      name: '失效索引知识库',
       agentModelId: 'removed-llm',
-      vectorModelId: activeEmbedding.modelId
+      vectorModelId: 'removed-embedding'
     });
+    const { embeddingModelId: _embeddingModelId, ...replacements } = invalidTargets;
     const body: ReplaceModelReferencesBody = {
       mode: 'invalid',
-      replacements: { llmModelId: activeLlm.modelId }
+      replacements
     };
 
     await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({ completed: true });
     await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
       agentModelId: activeLlm.modelId,
-      vectorModelId: activeEmbedding.modelId
-    });
-
-    await MongoDataset.updateOne(
-      { _id: dataset._id },
-      { $set: { agentModelId: 'removed-llm', vectorModelId: 'removed-embedding' } }
-    );
-    await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({
-      completed: false,
-      error: i18nT('config_model:replace_conditions_changed')
-    });
-    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
-      agentModelId: 'removed-llm',
       vectorModelId: 'removed-embedding'
     });
+    expect(datasetTrainingMQService.enqueue).not.toHaveBeenCalled();
 
     await expect(
       replaceTeamModelReferences(actor, {
         mode: 'invalid',
-        replacements: { ...body.replacements, embeddingModelId: activeEmbedding.modelId }
+        replacements: invalidTargets
       })
     ).resolves.toEqual({ completed: true });
     await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
@@ -458,7 +447,10 @@ describe('replace team model references', () => {
         replacements: [{ sourceModelId: teamModel.modelId, targetModelId: textLlm.modelId }],
         disableSourceModels: true
       })
-    ).resolves.toEqual({ completed: false, error: 'Some model references could not be replaced' });
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_references_failed')
+    });
     expect(conflict).toHaveBeenCalledTimes(4);
     expect(disable).not.toHaveBeenCalled();
     expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
@@ -503,7 +495,10 @@ describe('replace team model references', () => {
           { sourceModelId: disabledEmbedding.modelId, targetModelId: activeEmbedding.modelId }
         ]
       })
-    ).resolves.toEqual({ completed: false, error: 'Some model references could not be replaced' });
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_references_failed')
+    });
     await expect(MongoDataset.findById(ready.dataset._id).lean()).resolves.toMatchObject({
       agentModelId: activeLlm.modelId,
       vlmModelId: activeLlm.modelId,
@@ -774,10 +769,57 @@ describe('replace team model references', () => {
           mode: 'invalid',
           replacements: invalidTargets
         })
-      ).resolves.toEqual({ completed: false, error: 'Replacement conditions changed' });
+      ).resolves.toEqual({
+        completed: false,
+        error: i18nT('config_model:replace_conditions_changed')
+      });
       expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
     }
   );
+
+  it('stops publication when the target is disabled after the app snapshot is prepared', async () => {
+    const { disabledLlm, activeLlm } = createModels();
+    const teamTarget = {
+      ...activeLlm,
+      ...modelFields('team-app-target'),
+      scope: ModelScopeEnum.team,
+      teamId: actor.teamId,
+      tmbId: actor.tmbId
+    };
+    await MongoAIModel.create({ ...teamTarget, _id: teamTarget.modelId });
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('original', disabledLlm.modelId)],
+      modelIds: [disabledLlm.modelId]
+    });
+    const extractResources = appResourceService.extractAppResourcesWithToolModels;
+    vi.spyOn(appResourceService, 'extractAppResourcesWithToolModels').mockImplementationOnce(
+      async (input) => {
+        const resources = await extractResources(input);
+        await modelService.updateModelStatus({
+          teamId: actor.teamId,
+          allTeamMembers: true,
+          modelIds: [teamTarget.modelId],
+          isActive: false
+        });
+        return resources;
+      }
+    );
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: teamTarget.modelId }]
+      })
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_conditions_changed')
+    });
+    await expect(MongoAIModel.findById(teamTarget.modelId).lean()).resolves.toMatchObject({
+      isActive: false
+    });
+    expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
+  });
 
   it('keeps committed dataset writes and stops before publishing when the owner loses access', async () => {
     const { teamId, tmbId, isRoot } = await getUser('replacement-revoked-owner');
@@ -804,7 +846,10 @@ describe('replace team model references', () => {
         mode: 'specific',
         replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
       })
-    ).resolves.toEqual({ completed: false, error: 'Replacement conditions changed' });
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_conditions_changed')
+    });
     await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
       agentModelId: activeLlm.modelId
     });
@@ -837,7 +882,10 @@ describe('replace team model references', () => {
           { sourceModelId: disabledEmbedding.modelId, targetModelId: activeEmbedding.modelId }
         ]
       })
-    ).resolves.toEqual({ completed: false, error: 'Replacement conditions changed' });
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_conditions_changed')
+    });
     await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
       agentModelId: activeLlm.modelId,
       vectorModelId: disabledEmbedding.modelId
@@ -878,7 +926,10 @@ describe('replace team model references', () => {
         mode: 'specific',
         replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
       })
-    ).resolves.toEqual({ completed: false, error: 'Replacement conditions changed' });
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_conditions_changed')
+    });
     await expect(
       MongoDataset.countDocuments({ teamId, agentModelId: activeLlm.modelId })
     ).resolves.toBe(10);
@@ -887,7 +938,7 @@ describe('replace team model references', () => {
     ).resolves.toBe(1);
   });
 
-  it('records one replacement audit alongside resource events and revalidates ACL once per batch', async () => {
+  it('records one replacement audit alongside resource events and revalidates ACL before publishing', async () => {
     const { disabledLlm, activeLlm } = createModels();
     await MongoDataset.create([
       {
@@ -918,8 +969,8 @@ describe('replace team model references', () => {
     };
     await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({ completed: true });
 
-    // 初始化 1 次 + dataset 批次 1 次 + app 批次 1 次，而不是按 4 条资源逐条重查。
-    expect(authSpy).toHaveBeenCalledTimes(3);
+    // 初始化和两个批次各检查一次，两次应用发布前还要分别复验。
+    expect(authSpy).toHaveBeenCalledTimes(5);
     await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({ completed: true });
     const summaries = await MongoTeamAudit.find({
       teamId: actor.teamId,
@@ -983,7 +1034,7 @@ describe('replace team model references', () => {
       })
     ).resolves.toEqual({
       completed: false,
-      error: 'Some model replacement outcomes could not be confirmed'
+      error: i18nT('config_model:replace_outcomes_unconfirmed')
     });
     expect(disableSpy).not.toHaveBeenCalled();
 
@@ -1007,7 +1058,7 @@ describe('replace team model references', () => {
       })
     ).resolves.toEqual({
       completed: false,
-      error: 'Some model replacement outcomes could not be confirmed'
+      error: i18nT('config_model:replace_outcomes_unconfirmed')
     });
     expect(disableSpy).not.toHaveBeenCalled();
     await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({

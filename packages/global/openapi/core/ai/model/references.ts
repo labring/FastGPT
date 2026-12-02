@@ -72,22 +72,15 @@ export type ModelReferenceSourcesResponse = z.infer<typeof ModelReferenceSources
 /* POST /api/core/ai/model/references/replace
  * 当前团队 owner/root 按类型替换失效引用，或按指定的模型映射替换。Tag: 模型管理。
  */
-const InvalidModelReplacementsSchema = z
-  .object({
-    llmModelId: ModelIdSchema.optional().meta({ example: 'llm-id', description: '目标语言模型' }),
-    embeddingModelId: ModelIdSchema.optional().meta({
-      example: 'embedding-id',
-      description: '目标索引模型，存在失效索引引用时必填'
-    }),
-    ttsModelId: ModelIdSchema.optional().meta({ example: 'tts-id', description: '目标语音模型' }),
-    rerankModelId: ModelIdSchema.optional().meta({
-      example: 'rerank-id',
-      description: '目标重排模型'
-    })
-  })
-  .refine((replacements) => Object.values(replacements).some(Boolean), {
-    message: 'At least one replacement model is required'
-  });
+const InvalidModelReplacementsSchema = z.object({
+  llmModelId: ModelIdSchema.meta({ example: 'llm-id', description: '目标语言模型' }),
+  embeddingModelId: ModelIdSchema.optional().meta({
+    example: 'embedding-id',
+    description: '可选索引目标，省略时跳过索引替换'
+  }),
+  ttsModelId: ModelIdSchema.meta({ example: 'tts-id', description: '目标语音合成模型' }),
+  rerankModelId: ModelIdSchema.meta({ example: 'rerank-id', description: '目标重排模型' })
+});
 
 /** 禁止同一模型既是源又是目标，避免重放继续改写已完成的引用。 */
 const hasOverlappingModelReplacements = (
@@ -127,7 +120,9 @@ const SpecificModelReplacementsSchema = z
 export const ReplaceModelReferencesBodySchema = z.discriminatedUnion('mode', [
   z.object({
     mode: z.literal('invalid').meta({ description: '按类别替换失效模型' }),
-    replacements: InvalidModelReplacementsSchema.meta({ description: '指定所选类别的目标模型' })
+    replacements: InvalidModelReplacementsSchema.meta({
+      description: '语言、语音合成和重排目标必填，索引目标可选'
+    })
   }),
   z.object({
     mode: z.enum(['specific', 'disabled', 'upcoming']).meta({
@@ -145,10 +140,10 @@ export const ReplaceModelReferencesBodySchema = z.discriminatedUnion('mode', [
 export type ReplaceModelReferencesBody = z.infer<typeof ReplaceModelReferencesBodySchema>;
 
 export const ReplaceModelReferencesResponseSchema = z.object({
-  completed: z.boolean().meta({ example: true, description: '本次替换是否全部完成' }),
-  error: z
-    .string()
-    .optional()
-    .meta({ example: 'Some replacements failed', description: '失败摘要' })
+  completed: z.boolean().meta({ example: true, description: '本次请求的替换是否全部完成' }),
+  error: z.string().optional().meta({
+    example: 'config_model:replace_conditions_changed',
+    description: '失败摘要的 i18n 文案键'
+  })
 });
 export type ReplaceModelReferencesResponse = z.infer<typeof ReplaceModelReferencesResponseSchema>;

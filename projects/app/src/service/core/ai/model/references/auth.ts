@@ -123,7 +123,6 @@ export const prepareTeamModelReplacement = async (
     assertCanContinue,
     resolveTarget,
     findModel: lookup.find,
-    isMissingModelId: lookup.isMissingModelId,
     isKnownModelId: (id: string) => lookup.byId.has(normalizeEntityId(id)),
     matchesAppModelId: (id: string) => {
       if (body.mode === 'invalid') return lookup.isMissingModelId(id);

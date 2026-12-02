@@ -338,7 +338,7 @@ describe('ReplaceModelsModal', () => {
       );
       vi.mocked(postReplaceModelReferences).mockResolvedValue({
         completed,
-        ...(completed ? {} : { error: 'Conditions changed' })
+        ...(completed ? {} : { error: 'config_model:replace_conditions_changed' })
       });
 
       await click('config_model:replace_action');
@@ -361,7 +361,7 @@ describe('ReplaceModelsModal', () => {
       expect(callbacks.close).toHaveBeenCalledTimes(Number(closes));
       if (!completed) {
         expect(callbacks.toast).toHaveBeenCalledWith(
-          expect.objectContaining({ description: 'Conditions changed' })
+          expect.objectContaining({ description: 'config_model:replace_conditions_changed' })
         );
       }
     }
@@ -382,7 +382,7 @@ describe('ReplaceModelsModal', () => {
   });
 
   it.each([0, 1])(
-    'requires an embedding target and confirmation only for affected indexes (%s)',
+    'requires every visible target and confirms rebuild only for affected indexes (%s)',
     async (count) => {
       vi.mocked(getInvalidModelImpactExists).mockResolvedValue({ exists: true });
       vi.mocked(getInvalidModelImpactSummary).mockResolvedValue(
@@ -391,6 +391,10 @@ describe('ReplaceModelsModal', () => {
       vi.mocked(postReplaceModelReferences).mockResolvedValue({ completed: false });
       await render();
       await select('llm', 'target-llm');
+      expect(findButton('config_model:replace_action')?.disabled).toBe(true);
+      await select('tts', 'target-tts');
+      expect(findButton('config_model:replace_action')?.disabled).toBe(true);
+      await select('rerank', 'target-rerank');
 
       if (count > 0) {
         expect(findButton('config_model:replace_action')?.disabled).toBe(true);
@@ -402,6 +406,7 @@ describe('ReplaceModelsModal', () => {
         await act(async () => confirm());
       } else {
         expect(getSelector('embedding')).toBeNull();
+        expect(findButton('config_model:replace_action')?.disabled).toBe(false);
         await click('config_model:replace_action');
         expect(callbacks.confirm).not.toHaveBeenCalled();
       }
@@ -409,6 +414,8 @@ describe('ReplaceModelsModal', () => {
         mode: 'invalid',
         replacements: {
           llmModelId: 'target-llm',
+          ttsModelId: 'target-tts',
+          rerankModelId: 'target-rerank',
           ...(count > 0 && { embeddingModelId: 'target-embedding' })
         }
       });

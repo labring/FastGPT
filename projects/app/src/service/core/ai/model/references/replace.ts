@@ -88,17 +88,8 @@ export const replaceTeamModelReferences = async (
   const { teamId } = actor;
   const plan = await prepareTeamModelReplacement(actor, body);
 
-  const requiresEmbeddingCheck = body.mode === 'invalid' && !body.replacements.embeddingModelId;
-
-  // 页面查询后可能新增失效的索引引用，缺少目标时先返回让操作者重新确认。
-  if (requiresEmbeddingCheck || plan.needsVisionPreflight) {
+  if (plan.needsVisionPreflight) {
     for await (const dataset of iterateDatasetModelReferences({ teamId })) {
-      if (requiresEmbeddingCheck) {
-        const embeddingId = getDatasetReferenceId(dataset.vectorModelId);
-        if (embeddingId && plan.isMissingModelId(embeddingId)) {
-          return { completed: false, error: i18nT('config_model:replace_conditions_changed') };
-        }
-      }
       const target = getDatasetTarget({ row: dataset, slot: 'vlm', plan });
       if (target?.type === ModelTypeEnum.llm && !target.config.vision) {
         throw new UserConfigError(visionErrorMessage);
@@ -144,9 +135,10 @@ export const replaceTeamModelReferences = async (
     try {
       await plan.assertCanContinue();
     } catch (cause) {
-      stopped ??= new ReplacementConditionsChangedError('Replacement conditions changed', {
-        cause
-      });
+      stopped ??= new ReplacementConditionsChangedError(
+        i18nT('config_model:replace_conditions_changed'),
+        { cause }
+      );
     }
     if (stopped) throw stopped;
   };
@@ -295,9 +287,9 @@ export const replaceTeamModelReferences = async (
     }
 
     if (counts.unknownOutcomes > 0) {
-      error = 'Some model replacement outcomes could not be confirmed';
+      error = i18nT('config_model:replace_outcomes_unconfirmed');
     } else if (counts.failed > 0) {
-      error = 'Some model references could not be replaced';
+      error = i18nT('config_model:replace_references_failed');
     } else if (plan.disableModelIds.length > 0) {
       await assertWritable();
       await updateModelStatus({
@@ -310,7 +302,7 @@ export const replaceTeamModelReferences = async (
     }
   } catch (cause) {
     logger.error('Team model replacement interrupted', { teamId, mode: body.mode, error: cause });
-    error = stopped?.message ?? 'Model reference replacement could not be completed';
+    error = stopped?.message ?? i18nT('config_model:replace_incomplete');
   }
 
   const completed = error === undefined;
@@ -565,7 +557,7 @@ const retryDatasetWrite = async <T>({
 
 const replacePublishedApp = async ({
   candidate: { appId, publishedVersionId: initialVersionId },
-  context: { actor, plan, recordReplacement },
+  context: { actor, plan, assertWritable, recordReplacement },
   toolModelKeyCache
 }: {
   candidate: PublishedModelReplacementCandidate;
@@ -618,8 +610,10 @@ const replacePublishedApp = async ({
     });
     try {
       const publishedApp = await runInTransaction(
-        (tx) =>
-          createPublishedAppVersionIfCurrent({
+        async (tx) => {
+          // 工作流准备期间目录可能变化，发布事务及其重试均在写入前复验。
+          await assertWritable();
+          return createPublishedAppVersionIfCurrent({
             appId,
             teamId: actor.teamId,
             expectedVersionId: publishedVersionId,
@@ -633,7 +627,8 @@ const replacePublishedApp = async ({
               versionName: i18nT('config_model:replace_modal_title')
             },
             tx
-          }),
+          });
+        },
         { dialect: 'mongo' }
       );
       next.replacements.forEach(recordReplacement);
