@@ -25,7 +25,7 @@ import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemRespon
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
-import { MongoChatInputGuide } from '@fastgpt/service/core/chat/inputGuide/schema';
+import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { MongoChatFavouriteApp } from '@fastgpt/service/core/chat/favouriteApp/schema';
 import { MongoChatSetting } from '@fastgpt/service/core/chat/setting/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
@@ -744,11 +744,9 @@ describe('App Delete Data Cleanup Verification', () => {
     });
 
     // 7. 创建聊天输入引导
-    await MongoChatInputGuide.create({
-      appId: appId,
-      text: 'Test input guide',
-      userKey: 'test_user',
-      createTime: timestamp
+    await chatInputGuideService.createMany({
+      appId: String(appId),
+      textList: ['Test input guide']
     });
 
     // 8. 创建精选应用记录
@@ -795,7 +793,7 @@ describe('App Delete Data Cleanup Verification', () => {
     expect(await MongoOutLink.countDocuments({ appId })).toBeGreaterThan(0);
     expect(await MongoOpenApi.countDocuments({ appId })).toBeGreaterThan(0);
     expect(await MongoAppVersion.countDocuments({ appId })).toBeGreaterThan(0);
-    expect(await MongoChatInputGuide.countDocuments({ appId })).toBeGreaterThan(0);
+    expect(await chatInputGuideService.countTotal({ appId: String(appId) })).toBeGreaterThan(0);
     expect(await MongoChatFavouriteApp.countDocuments({ teamId, appId })).toBeGreaterThan(0);
 
     const chatSettings = await MongoChatSetting.findOne({ teamId });
@@ -828,7 +826,7 @@ describe('App Delete Data Cleanup Verification', () => {
     expect(await MongoOutLink.countDocuments({ appId })).toBe(0);
     expect(await MongoOpenApi.countDocuments({ appId })).toBe(0);
     expect(await MongoAppVersion.countDocuments({ appId })).toBe(0);
-    expect(await MongoChatInputGuide.countDocuments({ appId })).toBe(0);
+    expect(await chatInputGuideService.countTotal({ appId: String(appId) })).toBe(0);
 
     // 验证用户相关数据被删除
     expect(await MongoChatFavouriteApp.countDocuments({ teamId, appId })).toBe(0);
@@ -864,7 +862,10 @@ describe('App Delete Data Cleanup Verification', () => {
       await MongoOutLink.deleteMany({ appId }, { session });
       await MongoOpenApi.deleteMany({ appId }, { session });
       await MongoAppVersion.deleteMany({ appId }, { session });
-      await MongoChatInputGuide.deleteMany({ appId }, { session });
+      await chatInputGuideService.deleteByAppId({
+        appId: String(appId),
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
       await MongoChatFavouriteApp.deleteMany({ teamId, appId }, { session });
       await MongoResourcePermission.deleteMany(
         {

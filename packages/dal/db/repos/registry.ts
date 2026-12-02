@@ -3,6 +3,7 @@ import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
 import { appRecordMongoCollection } from './appRecord/mongo/schema';
 import { appRegistrationMongoCollection } from './appRegistration/mongo/schema';
 import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/table';
+import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
@@ -21,6 +22,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<any>[] = [
   appLogKeysMongoCollection,
   appRecordMongoCollection,
   appRegistrationMongoCollection,
+  chatInputGuideMongoCollection,
   countLimitMongoCollection,
   datasetCollectionTagMongoCollection,
   datasetQaTrainingMongoCollection,

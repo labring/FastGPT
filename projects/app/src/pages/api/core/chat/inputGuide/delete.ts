@@ -1,7 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
-import { MongoChatInputGuide } from '@fastgpt/service/core/chat/inputGuide/schema';
+import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
   DeleteChatInputGuideBodySchema,
@@ -17,9 +17,9 @@ async function handler(req: ApiRequestProps): Promise<DeleteChatInputGuideRespon
   }).body;
   await authApp({ req, appId, authToken: true, per: WritePermissionVal });
 
-  await MongoChatInputGuide.deleteMany({
-    _id: { $in: dataIdList },
-    appId
+  await chatInputGuideService.deleteByIds({
+    appId,
+    ids: dataIdList
   });
 
   return DeleteChatInputGuideResponseSchema.parse(undefined);

@@ -18,7 +18,7 @@ import { MongoOpenApi } from '../../support/openapi/schema';
 import { getOpenApiTypeFilter, getOpenApiAppIdFilter } from '../../support/openapi/utils';
 import { ApiKeyTypeEnum } from '@fastgpt/global/support/openapi/constants';
 import { MongoAppVersion } from './version/schema';
-import { MongoChatInputGuide } from '../chat/inputGuide/schema';
+import { chatInputGuideService } from '../chat/inputGuide/service';
 import { MongoChatFavouriteApp } from '../chat/favouriteApp/schema';
 import { MongoChatSetting } from '../chat/setting/schema';
 import { resourcePermissionRepo } from '../../support/permission/repository/resourcePermissionRepo';
@@ -320,7 +320,7 @@ export const deleteAppDataProcessor = async ({
     // 删除应用版本
     await MongoAppVersion.deleteMany({ appId });
     // 删除聊天输入引导
-    await MongoChatInputGuide.deleteMany({ appId });
+    await chatInputGuideService.deleteByAppId({ appId });
     // 删除权限记录
     await resourcePermissionRepo.deleteByResource({
       resourceType: PerResourceTypeEnum.app,
