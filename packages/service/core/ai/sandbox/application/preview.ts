@@ -60,10 +60,7 @@ export class SandboxPreviewSessionLimitError extends Error {
 }
 
 export class SandboxPreviewSessionInvalidError extends Error {
-  constructor(message = 'Invalid or expired sandbox preview session') {
-    super(message);
-    this.name = 'SandboxPreviewSessionInvalidError';
-  }
+  override name = 'SandboxPreviewSessionInvalidError';
 }
 
 /**
@@ -119,41 +116,38 @@ export async function createSandboxPreviewSession(context: SandboxPreviewSession
 export async function resolveSandboxPreviewSession(
   credential: string
 ): Promise<SandboxPreviewSession> {
-  let sessionKey: ReturnType<typeof getPreviewSessionKey>;
-  let legacySandboxId: string | undefined;
-  try {
-    const parsed = credential.includes(':')
-      ? parseLegacySandboxPreviewCredential({
-          credential,
-          keyPrefix: SANDBOX_PREVIEW_SESSION_KEY_PREFIX,
-          sessionIdSchema: SandboxPreviewSessionIdSchema
-        })
-      : {
-          sessionKey: getPreviewSessionKey(SandboxPreviewSessionIdSchema.parse(credential)),
-          legacySandboxId: undefined
-        };
-    sessionKey = parsed.sessionKey;
-    legacySandboxId = parsed.legacySandboxId;
-  } catch {
-    throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
-  }
+  const { sessionKey, legacySandboxId } = (() => {
+    try {
+      return credential.includes(':')
+        ? parseLegacySandboxPreviewCredential({
+            credential,
+            keyPrefix: SANDBOX_PREVIEW_SESSION_KEY_PREFIX,
+            sessionIdSchema: SandboxPreviewSessionIdSchema
+          })
+        : {
+            sessionKey: getPreviewSessionKey(SandboxPreviewSessionIdSchema.parse(credential)),
+            legacySandboxId: undefined
+          };
+    } catch {
+      throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
+    }
+  })();
 
   // Redis 读取异常保持原样上抛，不与“会话不存在/已过期”混淆。
   const serializedContext = await redisCacheAdapter.get(sessionKey);
-
   if (!serializedContext) {
     throw new SandboxPreviewSessionInvalidError('Invalid or expired sandbox preview session');
   }
-  let context: SandboxPreviewSession;
+
   try {
-    context = SandboxPreviewSessionSchema.parse(JSON.parse(serializedContext));
+    const context = SandboxPreviewSessionSchema.parse(JSON.parse(serializedContext));
+    if (legacySandboxId && context.sandboxId !== legacySandboxId) {
+      throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
+    }
+    return context;
   } catch {
     throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
   }
-  if (legacySandboxId && context.sandboxId !== legacySandboxId) {
-    throw new SandboxPreviewSessionInvalidError('Invalid sandbox preview session');
-  }
-  return context;
 }
 
 /**

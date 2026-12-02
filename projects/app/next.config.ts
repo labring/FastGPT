@@ -3,7 +3,11 @@ import path from 'path';
 
 import { webEnv } from '@fastgpt/web/env';
 
-const baseSecurityHeaders = [
+const securityHeaders = [
+  {
+    key: 'X-Frame-Options',
+    value: 'DENY'
+  },
   {
     key: 'X-Content-Type-Options',
     value: 'nosniff'
@@ -20,14 +24,6 @@ const baseSecurityHeaders = [
     key: 'Permissions-Policy',
     value: 'geolocation=(self), microphone=(self), camera=(self)'
   }
-];
-
-const securityHeaders = [
-  {
-    key: 'X-Frame-Options',
-    value: 'DENY'
-  },
-  ...baseSecurityHeaders
 ];
 
 const noIndexHeaders = [
@@ -65,13 +61,12 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
-        source: '/((?!chat/share$|error/link/?$).*)',
+        source: '/((?!chat/share$).*)',
         headers: securityHeaders
       },
       {
-        // /error/link 为无交互静态提示页，需允许在 iframe 内跟随 302 渲染，保留其余安全头与 noindex。
         source: '/error/link',
-        headers: [...baseSecurityHeaders, ...noIndexHeaders]
+        headers: noIndexHeaders
       },
       {
         source: '/apidoc/:path*',

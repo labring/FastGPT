@@ -159,7 +159,7 @@ describe('sandbox verifyTicket API', () => {
     expect(mocks.getEndpoint).toHaveBeenCalledWith(1319);
   });
 
-  it('attaches ASCII-serialized x-preview-error-url only when preview session is invalid/expired, not on backend failures', async () => {
+  it('attaches ASCII-serialized x-preview-error-url only when preview session is invalid/expired', async () => {
     const prevPublicUrl = getTestInstanceConfig().site.publicUrl;
     getTestInstanceConfig().site.publicUrl = 'https://示例.test/站点/';
     const setHeader = vi.fn();
@@ -169,27 +169,19 @@ describe('sandbox verifyTicket API', () => {
         new SandboxPreviewSessionInvalidError('Invalid or expired sandbox preview session')
       );
       await expect(handler(createPreviewReq(), { setHeader })).rejects.toThrow(
-        'Invalid or expired sandbox preview session'
+        'Invalid or expired'
       );
       const expectedUrl = 'https://xn--fsq092h.test/%E7%AB%99%E7%82%B9/error/link';
       expect(() => validateHeaderValue('x-preview-error-url', expectedUrl)).not.toThrow();
       expect(setHeader).toHaveBeenCalledWith('x-preview-error-url', expectedUrl);
       expect(mocks.getSandboxClient).not.toHaveBeenCalled();
 
-      // Redis/会话读取基础设施故障：不附加过期跳转头
+      // Redis 故障与有效会话端点故障均不附加过期跳转头
       setHeader.mockClear();
-      mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(new Error('Redis connection lost'));
-      await expect(handler(createPreviewReq(), { setHeader })).rejects.toThrow(
-        'Redis connection lost'
-      );
-      expect(setHeader).not.toHaveBeenCalled();
-
-      // 有效会话遇到沙盒客户端或端点恢复故障：不附加过期跳转头
-      setHeader.mockClear();
-      mocks.getEndpoint.mockRejectedValueOnce(new Error('IDE Agent endpoint unavailable'));
-      await expect(handler(createPreviewReq(), { setHeader })).rejects.toThrow(
-        'IDE Agent endpoint unavailable'
-      );
+      mocks.resolveSandboxPreviewSession.mockRejectedValueOnce(new Error('Redis down'));
+      await expect(handler(createPreviewReq(), { setHeader })).rejects.toThrow('Redis down');
+      mocks.getEndpoint.mockRejectedValueOnce(new Error('IDE Agent unavailable'));
+      await expect(handler(createPreviewReq(), { setHeader })).rejects.toThrow('IDE Agent');
       expect(setHeader).not.toHaveBeenCalled();
     } finally {
       getTestInstanceConfig().site.publicUrl = prevPublicUrl;

@@ -171,4 +171,14 @@ describe('AppShell startup boundaries', () => {
       );
     }
   });
+
+  it('renders /error/link without mounting Layout or injecting default metadata', async () => {
+    mocks.router.isReady = true;
+    mocks.router.pathname = '/error/link';
+    await render(true);
+
+    expect(mocks.initializeLayout).not.toHaveBeenCalled();
+    expect(document.querySelector('meta[name="description"]')).toBeNull();
+    expect(container.textContent).toBe('business-page');
+  });
 });

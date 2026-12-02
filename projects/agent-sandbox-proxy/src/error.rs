@@ -95,11 +95,8 @@ pub enum PreviewError {
     #[error("Invalid preview session id: {0}")]
     InvalidSessionId(&'static str),
 
-    #[error("Preview session resolution failed: {detail}")]
-    ResolutionFailed {
-        detail: String,
-        redirect_url: Option<String>,
-    },
+    #[error("Preview session resolution failed: {}", .0.detail)]
+    ResolutionFailed(crate::auth::VerifyTicketError),
 
     #[error("Missing upstream endpoint: {0}")]
     MissingEndpoint(&'static str),
@@ -115,55 +112,41 @@ pub enum PreviewError {
 }
 
 fn is_browser_navigation(method: &Method, headers: &HeaderMap) -> bool {
-    if method != Method::GET {
-        return false;
-    }
-
-    if let Some(dest) = headers
-        .get("sec-fetch-dest")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        && !matches!(
-            dest.to_ascii_lowercase().as_str(),
-            "document" | "iframe" | "frame"
-        )
-    {
-        return false;
-    }
-
-    headers
-        .get(ACCEPT)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|accept| accept.to_ascii_lowercase().contains("text/html"))
+    method == Method::GET
+        && headers
+            .get("sec-fetch-dest")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .is_none_or(|dest| dest.eq_ignore_ascii_case("document"))
+        && headers
+            .get(ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|accept| accept.to_ascii_lowercase().contains("text/html"))
 }
 
 impl PreviewError {
     /**
-     * 浏览器导航且主站回传了公网错误页地址时返回 302 跳转至主站统一错误页；
+     * 浏览器顶层文档导航且主站回传了公网错误页地址时返回 302 跳转至主站统一错误页；
      * 其余场景维持恒定纯文本安全响应，代理侧不维护任何 HTML 模板。
      */
     pub fn into_preview_response(self, method: &Method, headers: &HeaderMap) -> Response<Body> {
-        if let PreviewError::ResolutionFailed {
-            ref redirect_url, ..
-        } = self
-            && let Some(url) = redirect_url.as_deref()
+        if let PreviewError::ResolutionFailed(ref err) = self
+            && let Some(url) = err.redirect_url.as_deref()
             && is_browser_navigation(method, headers)
             && let Ok(location) = HeaderValue::from_str(url)
         {
             warn!(error = %self, "[Preview] Redirecting browser preview error");
-            let mut response = Response::new(Body::empty());
-            *response.status_mut() = StatusCode::FOUND;
-            response.headers_mut().insert(LOCATION, location);
-            response
-                .headers_mut()
-                .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
-            response
-                .headers_mut()
-                .insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-            return response;
+            return (
+                StatusCode::FOUND,
+                [
+                    (LOCATION, location),
+                    (CACHE_CONTROL, HeaderValue::from_static("private, no-store")),
+                    (REFERRER_POLICY, HeaderValue::from_static("no-referrer")),
+                ],
+            )
+                .into_response();
         }
-
         self.into_response()
     }
 }
@@ -176,7 +159,7 @@ impl IntoResponse for PreviewError {
             PreviewError::InvalidSessionId(_) => {
                 safe_error_response(StatusCode::UNAUTHORIZED, "Unauthorized preview session")
             }
-            PreviewError::ResolutionFailed { .. } => {
+            PreviewError::ResolutionFailed(_) => {
                 safe_error_response(StatusCode::FORBIDDEN, "Preview session resolution failed")
             }
             PreviewError::InvalidRequest(_) => {
@@ -198,51 +181,52 @@ mod tests {
 
     #[test]
     fn redirects_browser_navigation_and_falls_back_for_non_navigation_requests() {
-        let mk_err = |redirect_url: Option<&str>| PreviewError::ResolutionFailed {
-            detail: "expired".to_string(),
-            redirect_url: redirect_url.map(str::to_string),
+        let mk_err = |redirect_url: Option<&str>| {
+            PreviewError::ResolutionFailed(crate::auth::VerifyTicketError {
+                detail: "expired".into(),
+                redirect_url: redirect_url.map(str::to_string),
+            })
         };
-        let mut headers = HeaderMap::new();
-        headers.insert(ACCEPT, HeaderValue::from_static("text/html,*/*;q=0.8"));
-        headers.insert(
-            HeaderName::from_static("sec-fetch-dest"),
-            HeaderValue::from_static("document"),
-        );
+        let mk_headers = |dest: &str| {
+            HeaderMap::from_iter([
+                (ACCEPT, HeaderValue::from_static("text/html,*/*;q=0.8")),
+                (
+                    HeaderName::from_static("sec-fetch-dest"),
+                    HeaderValue::from_str(dest).unwrap(),
+                ),
+            ])
+        };
 
-        let redirected = mk_err(Some("https://app.example.com/error/link"))
-            .into_preview_response(&Method::GET, &headers);
-        assert_eq!(redirected.status(), StatusCode::FOUND);
+        let doc = mk_headers("document");
+        let res = mk_err(Some("https://app.example.com/error/link"))
+            .into_preview_response(&Method::GET, &doc);
+        assert_eq!(res.status(), StatusCode::FOUND);
         assert_eq!(
-            redirected.headers().get(LOCATION).unwrap(),
+            res.headers()[LOCATION],
             "https://app.example.com/error/link"
         );
-        assert_eq!(
-            redirected.headers().get(CACHE_CONTROL).unwrap(),
-            "private, no-store"
-        );
+        assert_eq!(res.headers()[CACHE_CONTROL], "private, no-store");
+        assert_eq!(res.headers()[REFERRER_POLICY], "no-referrer");
 
         assert_eq!(
             mk_err(None)
-                .into_preview_response(&Method::GET, &headers)
+                .into_preview_response(&Method::GET, &doc)
                 .status(),
             StatusCode::FORBIDDEN
         );
         assert_eq!(
             mk_err(Some("https://app.example.com/error/link"))
-                .into_preview_response(&Method::HEAD, &headers)
+                .into_preview_response(&Method::HEAD, &doc)
                 .status(),
             StatusCode::FORBIDDEN
         );
-
-        headers.insert(
-            HeaderName::from_static("sec-fetch-dest"),
-            HeaderValue::from_static("image"),
-        );
-        assert_eq!(
-            mk_err(Some("https://app.example.com/error/link"))
-                .into_preview_response(&Method::GET, &headers)
-                .status(),
-            StatusCode::FORBIDDEN
-        );
+        for dest in ["image", "iframe", "frame"] {
+            assert_eq!(
+                mk_err(Some("https://app.example.com/error/link"))
+                    .into_preview_response(&Method::GET, &mk_headers(dest))
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+        }
     }
 }
