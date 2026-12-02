@@ -33,13 +33,14 @@ import { unwrapNativeDbSession } from '../transaction';
 import type { DbDatasource, DbSession, DbTransactionRunner } from '../types';
 import type { MongoCollectionDefinition } from './collection';
 import {
-  isMongoUniqueConflictOnFields,
-  isPureMongoDuplicateKeyBulkError,
-  isPureMongoDuplicateKeyBulkErrorOnFields,
+  collectMongoErrorChain,
+  getMongoBulkWriteErrors,
+  getMongoWriteErrorCode,
+  hasNodeMongooseValidationError,
+  hasNodeWriteConcernError,
+  matchesUniqueConflictTarget,
   resolveUniqueIndexNamesForFields
 } from './errors';
-
-export { isMongoUniqueConflictOnFields, isPureMongoDuplicateKeyBulkError };
 
 export const DEFAULT_MONGO_INSERT_CHUNK_SIZE = 500;
 export const MAX_MONGO_INSERT_CHUNK_SIZE = 1000;
@@ -190,6 +191,60 @@ export type MongoReadOpts = {
 
 export type MongoSessionStarter = {
   startSession: () => Promise<ClientSession>;
+};
+
+/**
+ * 判断单文档 MongoDB 唯一索引冲突的 `keyPattern` 是否与目标唯一键精确匹配
+ * （用于区分唯一键竞争与 `_id_` 等其他唯一索引冲突）。缺失索引元信息时保守返回 `true`。
+ */
+export const isMongoUniqueConflictOnFields = ({
+  error,
+  fields
+}: {
+  error: unknown;
+  fields: readonly string[];
+}): boolean => {
+  if (fields.length === 0 || !isDbUniqueConflictError(error)) {
+    return false;
+  }
+  return matchesUniqueConflictTarget({
+    error,
+    fields,
+    fallbackWhenUnknown: true
+  });
+};
+
+/**
+ * 仅当批量写入异常完全由 MongoDB 唯一索引冲突（11000）引起，且因果链中不含写关注错误、
+ * Mongoose 预校验错误（`mongoose.validationErrors` / `results`）或非 11000 错误时返回 `true`。
+ */
+export const isPureMongoDuplicateKeyBulkError = (error: unknown): boolean => {
+  const chain = collectMongoErrorChain(error);
+  if (chain.length === 0) {
+    return false;
+  }
+
+  let hasMongoDuplicateKey = false;
+  for (const node of chain) {
+    if (hasNodeWriteConcernError(node) || hasNodeMongooseValidationError(node)) {
+      return false;
+    }
+    if ('code' in node && node.code !== undefined && node.code !== 11000) {
+      return false;
+    }
+    const writeErrors = getMongoBulkWriteErrors(node);
+    if (writeErrors !== undefined) {
+      if (!writeErrors.every((entry) => getMongoWriteErrorCode(entry) === 11000)) {
+        return false;
+      }
+      hasMongoDuplicateKey = true;
+    }
+    if ('code' in node && node.code === 11000) {
+      hasMongoDuplicateKey = true;
+    }
+  }
+
+  return hasMongoDuplicateKey;
 };
 
 /** 从查询投影（`__dbNow`）中提取 MongoDB 服务端 `$$NOW` 时间戳，缺失或类型异常时 fail-fast。 */
@@ -417,7 +472,7 @@ export abstract class MongoRepositoryBase<
     return txOpts.session?.inTransaction() === true;
   }
 
-  /** 按声明的唯一索引名精确判断批量 E11000 是否全部命中目标唯一键。 */
+  /** 按声明的唯一索引名精确判断批量 E11000 是否全部命中目标唯一键（严格 fail-closed）。 */
   protected isPureBulkUniqueConflictOnFields({
     error,
     fields
@@ -425,10 +480,40 @@ export abstract class MongoRepositoryBase<
     error: unknown;
     fields: readonly string[];
   }): boolean {
-    return isPureMongoDuplicateKeyBulkErrorOnFields({
+    if (fields.length === 0 || !isPureMongoDuplicateKeyBulkError(error)) {
+      return false;
+    }
+
+    const indexNames = resolveUniqueIndexNamesForFields(this.collection, fields);
+    const chain = collectMongoErrorChain(error);
+    let sawWriteErrors = false;
+    for (const node of chain) {
+      const writeErrors = getMongoBulkWriteErrors(node);
+      if (writeErrors !== undefined) {
+        sawWriteErrors = true;
+        const allMatch = writeErrors.every((entry) =>
+          matchesUniqueConflictTarget({
+            error: entry,
+            fields,
+            indexNames,
+            fallbackWhenUnknown: false
+          })
+        );
+        if (!allMatch) {
+          return false;
+        }
+      }
+    }
+
+    if (sawWriteErrors) {
+      return true;
+    }
+
+    return matchesUniqueConflictTarget({
       error,
       fields,
-      indexNames: resolveUniqueIndexNamesForFields(this.collection, fields)
+      indexNames,
+      fallbackWhenUnknown: false
     });
   }
 
@@ -521,7 +606,7 @@ export abstract class MongoRepositoryBase<
     return this.parseRow(transformRaw !== undefined ? transformRaw(raw) : raw);
   }
 
-  /** 偏移量分页查询（`countDocuments` + `find`）：携带 session 时串行防竞态，无 session 时并发，统一钳制分页并 `parseList`。 */
+  /** 偏移量分页查询（`countDocuments` + `find`）：复用 `runReadPair` 事务感知调度，统一钳制分页并 `parseList`。 */
   protected async findOffsetPage<TSchema extends z.ZodTypeAny = TReadSchema>({
     filter,
     projection,
@@ -531,6 +616,7 @@ export abstract class MongoRepositoryBase<
     defaultLimit,
     maxLimit,
     readSchema,
+    tx,
     readOpts
   }: {
     filter: FilterQuery<TDoc>;
@@ -541,29 +627,25 @@ export abstract class MongoRepositoryBase<
     defaultLimit: number;
     maxLimit: number;
     readSchema?: TSchema;
+    tx?: DbSession;
     readOpts: MongoReadOpts;
   }): Promise<{ total: number; list: z.output<TSchema>[] }> {
     const safeOffset = clampQueryOffset(offset);
     const safeLimit = clampQueryLimit(limit, { defaultLimit, maxLimit });
-    const runCount = () => this.model.countDocuments(filter, readOpts);
-    const runFind = () =>
-      this.model
-        .find(filter, projection, {
-          ...readOpts,
-          sort,
-          skip: safeOffset,
-          limit: safeLimit
-        })
-        .lean();
 
-    let total: number;
-    let docs: unknown[];
-    if (readOpts.session !== undefined) {
-      total = await runCount();
-      docs = await runFind();
-    } else {
-      [total, docs] = await Promise.all([runCount(), runFind()]);
-    }
+    const [total, docs] = await this.runReadPair({
+      tx,
+      runFirst: () => this.model.countDocuments(filter, readOpts),
+      runSecond: () =>
+        this.model
+          .find(filter, projection, {
+            ...readOpts,
+            sort,
+            skip: safeOffset,
+            limit: safeLimit
+          })
+          .lean()
+    });
 
     return {
       total,

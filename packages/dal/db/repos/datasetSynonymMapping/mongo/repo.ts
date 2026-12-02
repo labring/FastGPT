@@ -137,6 +137,7 @@ export class MongoDatasetSynonymMappingRepository
       limit,
       defaultLimit: DEFAULT_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
       maxLimit: MAX_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
+      tx,
       readOpts
     });
   }

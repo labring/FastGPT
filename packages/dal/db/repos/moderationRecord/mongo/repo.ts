@@ -155,6 +155,7 @@ export class MongoModerationRecordRepository
       limit,
       defaultLimit: DEFAULT_MODERATION_RECORD_PAGE_LIMIT,
       maxLimit: MAX_MODERATION_RECORD_PAGE_LIMIT,
+      tx,
       readOpts
     });
   }

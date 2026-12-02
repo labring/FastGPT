@@ -140,6 +140,7 @@ export class MongoChatInputGuideRepository
       limit,
       defaultLimit: DEFAULT_CHAT_INPUT_GUIDE_PAGE_LIMIT,
       maxLimit: MAX_CHAT_INPUT_GUIDE_PAGE_LIMIT,
+      tx,
       readOpts
     });
   }

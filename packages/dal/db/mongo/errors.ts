@@ -1,11 +1,30 @@
-import { isDbUniqueConflictError } from '../errors';
 import { deriveMongoIndexName, type MongoCollectionDefinition } from './collection';
 
-const isNonNullObject = (value: unknown): value is object =>
+export const isNonNullObject = (value: unknown): value is object =>
   typeof value === 'object' && value !== null;
 
 const getErrorResult = (node: object): object | undefined =>
   'result' in node && isNonNullObject(node.result) ? node.result : undefined;
+
+/** 沿标准 `Error.cause` 链收集至多 `maxDepth` 层错误对象（含循环引用防护）。 */
+export const collectMongoErrorChain = (error: unknown, maxDepth = 3): object[] => {
+  const chain: object[] = [];
+  const visited = new Set<object>();
+  let current: unknown = error;
+  for (let depth = 0; depth <= maxDepth; depth += 1) {
+    if (!isNonNullObject(current) || visited.has(current)) {
+      break;
+    }
+    visited.add(current);
+    chain.push(current);
+    if ('cause' in current && current.cause !== undefined && current.cause !== current) {
+      current = current.cause;
+    } else {
+      break;
+    }
+  }
+  return chain;
+};
 
 const findInErrorWrapper = <T>(
   error: unknown,
@@ -75,7 +94,8 @@ const extractMongoDuplicateIndexName = (error: unknown): string | undefined =>
     return undefined;
   });
 
-const matchesUniqueConflictTarget = ({
+/** 精确比对 MongoDB 唯一索引冲突的 `keyPattern` 或服务端索引名是否命中目标唯一键。 */
+export const matchesUniqueConflictTarget = ({
   error,
   fields,
   indexNames,
@@ -109,7 +129,7 @@ const matchesUniqueConflictTarget = ({
   return fallbackWhenUnknown;
 };
 
-const getMongoWriteErrorCode = (entry: unknown): unknown => {
+export const getMongoWriteErrorCode = (entry: unknown): unknown => {
   if (!isNonNullObject(entry)) {
     return undefined;
   }
@@ -130,7 +150,7 @@ const hasWriteConcernFields = (obj: object): boolean =>
     Array.isArray(obj.writeConcernErrors) &&
     obj.writeConcernErrors.length > 0);
 
-const hasNodeWriteConcernError = (node: object): boolean => {
+export const hasNodeWriteConcernError = (node: object): boolean => {
   if (hasWriteConcernFields(node)) {
     return true;
   }
@@ -155,8 +175,22 @@ const hasNodeWriteConcernError = (node: object): boolean => {
   return false;
 };
 
-const hasNodeMongooseValidationError = (node: object): boolean => {
+/**
+ * 识别 Mongoose 批量写入（`insertMany` 与 `bulkWrite` 无序模式）混入的预校验/类型转换错误：
+ * - `insertMany({ ordered: false })` 在顶层挂载 `error.results`；
+ * - `bulkWrite({ ordered: false })` 在 `error.mongoose.validationErrors` 挂载校验错误（顶层无 `results`）。
+ */
+export const hasNodeMongooseValidationError = (node: object): boolean => {
   if ('name' in node && (node.name === 'ValidationError' || node.name === 'CastError')) {
+    return true;
+  }
+  if (
+    'mongoose' in node &&
+    isNonNullObject(node.mongoose) &&
+    'validationErrors' in node.mongoose &&
+    Array.isArray(node.mongoose.validationErrors) &&
+    node.mongoose.validationErrors.length > 0
+  ) {
     return true;
   }
   if ('results' in node && Array.isArray(node.results)) {
@@ -236,103 +270,4 @@ export const resolveUniqueIndexNamesForFields = <TDoc>(
     }
   }
   return indexNames;
-};
-
-/**
- * 判断单文档 MongoDB 唯一索引冲突的 `keyPattern` 是否与目标唯一键精确匹配
- * （用于区分唯一键竞争与 `_id_` 等其他唯一索引冲突）。缺失索引元信息时保守返回 `true`。
- */
-export const isMongoUniqueConflictOnFields = ({
-  error,
-  fields
-}: {
-  error: unknown;
-  fields: readonly string[];
-}): boolean => {
-  if (fields.length === 0 || !isDbUniqueConflictError(error)) {
-    return false;
-  }
-  return matchesUniqueConflictTarget({
-    error,
-    fields,
-    fallbackWhenUnknown: true
-  });
-};
-
-/**
- * 仅当批量写入异常完全由 MongoDB 唯一索引冲突（11000）引起，且不含写关注错误、
- * Mongoose 预校验错误（`ValidationError`/`CastError`/`results`）或非 11000 错误时返回 `true`。
- */
-export const isPureMongoDuplicateKeyBulkError = (error: unknown): boolean => {
-  if (!isNonNullObject(error)) {
-    return false;
-  }
-  const nodes: object[] = [error];
-  if ('cause' in error && isNonNullObject(error.cause) && error.cause !== error) {
-    nodes.push(error.cause);
-  }
-
-  let hasMongoDuplicateKey = false;
-  for (const node of nodes) {
-    if (hasNodeWriteConcernError(node) || hasNodeMongooseValidationError(node)) {
-      return false;
-    }
-    if ('code' in node && node.code !== undefined && node.code !== 11000) {
-      return false;
-    }
-    const writeErrors = getMongoBulkWriteErrors(node);
-    if (writeErrors !== undefined) {
-      if (!writeErrors.every((entry) => getMongoWriteErrorCode(entry) === 11000)) {
-        return false;
-      }
-      hasMongoDuplicateKey = true;
-    }
-    if ('code' in node && node.code === 11000) {
-      hasMongoDuplicateKey = true;
-    }
-  }
-
-  return hasMongoDuplicateKey;
-};
-
-/**
- * 判断纯 MongoDB 批量唯一键冲突（11000）的所有冲突项是否均明确命中目标唯一索引（严格 fail-closed）。
- * 优先比对 `keyPattern`，缺失时按服务端报告的 `index: <name> dup key:` 匹配 `indexNames`。
- */
-export const isPureMongoDuplicateKeyBulkErrorOnFields = ({
-  error,
-  fields,
-  indexNames
-}: {
-  error: unknown;
-  fields: readonly string[];
-  indexNames?: readonly string[];
-}): boolean => {
-  if (fields.length === 0 || !isPureMongoDuplicateKeyBulkError(error) || !isNonNullObject(error)) {
-    return false;
-  }
-
-  const writeErrors =
-    getMongoBulkWriteErrors(error) ??
-    ('cause' in error && isNonNullObject(error.cause)
-      ? getMongoBulkWriteErrors(error.cause)
-      : undefined);
-
-  if (writeErrors !== undefined) {
-    return writeErrors.every((entry) =>
-      matchesUniqueConflictTarget({
-        error: entry,
-        fields,
-        indexNames,
-        fallbackWhenUnknown: false
-      })
-    );
-  }
-
-  return matchesUniqueConflictTarget({
-    error,
-    fields,
-    indexNames,
-    fallbackWhenUnknown: false
-  });
 };
