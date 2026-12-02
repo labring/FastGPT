@@ -6,7 +6,7 @@ import {
   OpsPerfEventReasonValues,
   OpsPerfEventStatusValues,
   OpsPerfGranularityValues,
-  VectorEngineMetricValues
+  SearchEngineMetricValues
 } from './constants';
 
 export const OpsPerfHistogramSchema = z.record(z.string(), z.number().nonnegative());
@@ -71,10 +71,10 @@ export const DatasetSearchDimsSchema = z.object({
     .meta({ description: '覆盖知识库总索引行数分桶', example: 'l_500k' }),
   usingReRank: z.boolean().meta({ description: '本次检索是否启用了结果重排', example: true }),
   usingExtension: z.boolean().meta({ description: '本次检索是否启用了问题优化', example: false }),
-  vectorEngine: z
-    .enum(VectorEngineMetricValues)
+  searchEngine: z
+    .enum(SearchEngineMetricValues)
     .catch('unknown')
-    .meta({ description: '执行检索时的向量库引擎类型', example: 'pg' })
+    .meta({ description: '执行检索时的检索引擎类型', example: 'pg' })
 });
 export type DatasetSearchDims = z.infer<typeof DatasetSearchDimsSchema>;
 

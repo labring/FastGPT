@@ -30,10 +30,11 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
 import LineChartComponent from '@fastgpt/web/components/common/charts/LineChartComponent';
-import type {
-  DatasetIndexScale,
-  DatasetSearchModeMetricValue,
-  OpsPerfEventReason
+import {
+  OPS_PERF_EVENT_RETENTION_DAYS,
+  type DatasetIndexScale,
+  type DatasetSearchModeMetricValue,
+  type OpsPerfEventReason
 } from '@fastgpt/global/common/opsPerf/constants';
 import type { DatasetSearchPerfEventItem } from '@fastgpt/global/openapi/admin/ops/performance';
 import { getDatasetSearchPerfEvents, getDatasetSearchPerfOverview } from '@/web/admin/ops/api';
@@ -413,15 +414,10 @@ export default function DatasetSearchPerf(): JSX.Element {
         gap={3}
       >
         <HStack spacing={2} flexWrap={'wrap'} fontSize={'xs'}>
-          {overview?.meta && (
-            <>
-              <MyTag type={'borderFill'} colorSchema={'blue'}>
-                {t('admin:ops_perf_vector_engine')}: {overview.meta.vectorEngine.toUpperCase()}
-              </MyTag>
-              <MyTag type={'borderFill'} colorSchema={'purple'}>
-                {t('admin:ops_perf_fulltext_engine')}: {overview.meta.fullTextEngine.toUpperCase()}
-              </MyTag>
-            </>
+          {overview?.meta?.searchEngine && (
+            <MyTag type={'borderFill'} colorSchema={'blue'}>
+              {t('admin:ops_perf_search_engine')}: {overview.meta.searchEngine.toUpperCase()}
+            </MyTag>
           )}
         </HStack>
 
@@ -1198,7 +1194,9 @@ export default function DatasetSearchPerf(): JSX.Element {
                   )}
                 </HStack>
                 <Text fontSize={'xs'} color={'myGray.500'}>
-                  {t('admin:ops_perf_events_sub')}
+                  {t('admin:ops_perf_events_sub', {
+                    days: overview?.meta.eventRetentionDays ?? OPS_PERF_EVENT_RETENTION_DAYS
+                  })}
                 </Text>
               </Box>
               <HStack spacing={2} flexWrap={'wrap'}>
