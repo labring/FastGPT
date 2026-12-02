@@ -1,5 +1,6 @@
 import type { ToolDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
+import type { GetMarketplaceToolDetailQueryType } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 import { getDownloadCounts } from '../downloadCount';
 import { compareVersions, pluginRepo } from '../plugin/repo';
 import type { MarketplaceToolManifestSchemaType } from '../mongo/models/tool';
@@ -151,6 +152,31 @@ export const getToolList = async ({
     global.toolListData = [];
   }
   return global.toolListData;
+};
+
+/** 读取匹配的详情，并从同一批记录中选择对应版本的父插件包。 */
+export const getToolDetails = async ({
+  toolId,
+  version,
+  type
+}: GetMarketplaceToolDetailQueryType) => {
+  const parentToolId = toolId.split('/')[0];
+  const toolList = await getToolList({ type, toolId: parentToolId, version });
+  const tools = toolList.filter(
+    (tool) =>
+      (tool.toolId === toolId || tool.toolId.startsWith(toolId + '/')) &&
+      (!version || tool.version === version)
+  );
+  const selectedVersion = tools.reduce<string | undefined>(
+    (latest, tool) =>
+      !latest || compareVersions(tool.version, latest) > 0 ? tool.version : latest,
+    undefined
+  );
+  const packageTool = toolList.find(
+    (tool) => tool.toolId === parentToolId && tool.version === selectedVersion
+  );
+
+  return { tools, packageTool, parentToolId };
 };
 
 export const refreshToolList = async () => {

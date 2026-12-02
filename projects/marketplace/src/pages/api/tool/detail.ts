@@ -1,4 +1,4 @@
-import { getToolList } from '@/service/tool/data';
+import { getToolDetails } from '@/service/tool/data';
 import { type ToolDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import { getPkgdownloadURL, getReadmeURL } from '@/service/s3';
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
@@ -36,13 +36,7 @@ async function handler(
     querySchema: GetMarketplaceToolDetailQuerySchema
   });
 
-  const parentToolId = toolId.split('/')[0];
-  const toolList = await getToolList({ type, toolId: parentToolId, version });
-  const tools = toolList.filter((item) => {
-    const isMatchedTool = item.toolId.startsWith(toolId + '/') || item.toolId === toolId;
-    const isMatchedVersion = !version || item.version === version;
-    return isMatchedTool && isMatchedVersion;
-  });
+  const { tools, packageTool, parentToolId } = await getToolDetails({ toolId, version, type });
 
   if (tools.length < 1) {
     res.status(404);
@@ -54,8 +48,8 @@ async function handler(
       ...tool,
       readme: tool.readme || tool.readmeUrl || getReadmeURL(toolId)
     })),
-    downloadCount: tools.find((tool) => !tool.parentId)?.downloadCount ?? 0,
-    downloadUrl: tools.find((tool) => !tool.parentId)?.downloadUrl || getPkgdownloadURL(toolId)
+    downloadCount: packageTool?.downloadCount ?? 0,
+    downloadUrl: packageTool?.downloadUrl || getPkgdownloadURL(parentToolId)
   };
 }
 
