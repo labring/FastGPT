@@ -1008,15 +1008,12 @@ export const delCollectionRelatedSource = async ({
     .map((item) => item?.metadata?.relatedImgId || '')
     .filter(Boolean);
 
-  // Delete files and images in parallel
-  await Promise.all([
-    // Delete images
-    delImgByRelatedId({
-      teamId,
-      relateIds: relatedImageIds,
-      session
-    })
-  ]);
+  // 删除关联旧解析图像（同一 session 串行执行）
+  await delImgByRelatedId({
+    teamId,
+    relateIds: relatedImageIds,
+    session
+  });
 };
 /**
  * 删除集合及关联数据：Mongo 分块、任务、全文和 ACL 必须随调用方事务一起提交或回滚。

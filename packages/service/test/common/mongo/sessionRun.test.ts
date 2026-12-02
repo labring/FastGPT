@@ -12,6 +12,7 @@ import {
   MongoTransactionConflictError,
   mongoSessionRun
 } from '@fastgpt/service/common/mongo/sessionRun';
+import { runMongoSessionTasks } from '@fastgpt/service/common/mongo/sessionTasks';
 import { afterMongoCommit } from '@fastgpt/service/common/mongo/sessionCommitHook';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -569,6 +570,91 @@ describe('mongoSessionRun', () => {
     } finally {
       process.off('unhandledRejection', onUnhandledRejection);
       await unmanagedSession.endSession();
+      await col.drop().catch(() => undefined);
+    }
+  });
+
+  it('runMongoSessionTasks runs serially when session is provided and concurrently when absent', async () => {
+    const session = createSession();
+    const serialOrder: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const serialPromise = runMongoSessionTasks(session, [
+      async () => {
+        serialOrder.push('start-1');
+        await firstGate;
+        serialOrder.push('end-1');
+        return 42 as const;
+      },
+      async () => {
+        serialOrder.push('start-2');
+        return 'ok';
+      },
+      () => true
+    ]);
+
+    await Promise.resolve();
+    expect(serialOrder).toEqual(['start-1']);
+    releaseFirst();
+    const [num, str, flag] = await serialPromise;
+    expect([num, str, flag]).toEqual([42, 'ok', true]);
+    expect(serialOrder).toEqual(['start-1', 'end-1', 'start-2']);
+
+    // 串行模式下前置任务失败时，不启动后续任务
+    const skippedTask = vi.fn(async () => 'never');
+    await expect(
+      runMongoSessionTasks(session, [
+        async () => {
+          throw new Error('first-failed');
+        },
+        skippedTask
+      ])
+    ).rejects.toThrow('first-failed');
+    expect(skippedTask).not.toHaveBeenCalled();
+
+    // 无 session（undefined / null）时并发启动全部任务
+    for (const emptySession of [undefined, null]) {
+      const parallelOrder: string[] = [];
+      let releaseParallel!: () => void;
+      const parallelGate = new Promise<void>((resolve) => {
+        releaseParallel = resolve;
+      });
+      const parallelPromise = runMongoSessionTasks(emptySession, [
+        async () => {
+          parallelOrder.push('p-start-1');
+          await parallelGate;
+          parallelOrder.push('p-end-1');
+          return 'a';
+        },
+        async () => {
+          parallelOrder.push('p-start-2');
+          return 2;
+        }
+      ]);
+      await Promise.resolve();
+      expect(parallelOrder).toEqual(['p-start-1', 'p-start-2']);
+      releaseParallel();
+      await expect(parallelPromise).resolves.toEqual(['a', 2]);
+    }
+
+    // 真实 MongoDB 8 事务内通过 runMongoSessionTasks 顺序读己之写，无 NoSuchTransaction 竞态
+    const colName = `fg_session_tasks_live_${Date.now()}`;
+    const col = connectionMongo.connection.db!.collection(colName);
+    await col.insertOne({ seed: true });
+    try {
+      const [found, count] = await mongoSessionRun(async (liveSession) => {
+        await col.insertOne({ tag: 'in-tx-item' }, { session: liveSession });
+        return runMongoSessionTasks(liveSession, [
+          () => col.findOne({ tag: 'in-tx-item' }, { session: liveSession }),
+          () => col.countDocuments({ tag: 'in-tx-item' }, { session: liveSession })
+        ]);
+      });
+      expect(found?.tag).toBe('in-tx-item');
+      expect(count).toBe(1);
+    } finally {
       await col.drop().catch(() => undefined);
     }
   });

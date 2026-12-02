@@ -702,6 +702,48 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         ruleId: 'no-restricted-syntax'
       },
       {
+        name: 'mongo/repo.ts running Promise.all with local readOpts({ tx }) alias',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: 'export class Demo {\n  readOpts!: (o: object) => object;\n  model!: { find: (f: object, p: object, o: object) => Promise<unknown>; countDocuments: (f: object, o: object) => Promise<number> };\n  run(tx?: unknown) {\n    const readOpts = this.readOpts({ tx });\n    return Promise.all([this.model.find({}, {}, readOpts), this.model.countDocuments({}, readOpts)]);\n  }\n}\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'oceanbase/repo.ts running Promise.all writes with local executor = this.db(tx)',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/oceanbase/repo.ts'),
+        code: 'export class Demo {\n  db!: (tx?: unknown) => { insertInto: (t: string) => Promise<void>; updateTable: (t: string) => Promise<void> };\n  run(tx?: unknown) {\n    const executor = this.db(tx);\n    return Promise.all([executor.insertInto("a"), executor.updateTable("b")]);\n  }\n}\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service running Promise.all with ctx wrapping session',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const op: (ctx: { teamId: string; session?: unknown }) => Promise<unknown>;\nexport const run = (teamId: string, session?: unknown) => {\n  const ctx = { teamId, session };\n  return Promise.all([op(ctx), op(ctx)]);\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service overlapping un-awaited tx reads/writes (start two before awaiting)',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const writeA: (o: { session?: unknown }) => Promise<void>;\ndeclare const readB: (o: { session?: unknown }) => Promise<number>;\nexport const run = async (session?: unknown) => {\n  const p1 = writeA({ session });\n  const p2 = readB({ session });\n  await p1;\n  return await p2;\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service running batchRun / map / closure inside mongoSessionRun(async (s) => ...)',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const mongoSessionRun: <T>(fn: (s: unknown) => Promise<T>) => Promise<T>;\ndeclare const batchRun: <T>(items: T[], fn: (item: T) => Promise<void>) => Promise<void>;\ndeclare const updateOne: (id: string, s: unknown) => Promise<void>;\nexport const run = (ids: string[]) => mongoSessionRun(async (s) => {\n  await batchRun(ids, async (id) => { await updateOne(id, s); });\n});\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'app service running Promise.all with deferred query.session(session) and tx closure',
+        filePath: path.join(REPO_ROOT, 'projects/app/src/service/core/demo/move.ts'),
+        code: 'declare const model: { findOne: () => { session: (s: unknown) => void; lean: () => Promise<unknown> } };\nexport const run = async (session?: unknown) => {\n  const findChild = async () => {\n    const q = model.findOne();\n    if (session) q.session(session);\n    return q.lean();\n  };\n  const rootQuery = model.findOne();\n  if (session) rootQuery.session(session);\n  return Promise.all([rootQuery.lean(), findChild()]);\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service fire-and-forget un-awaited tx write statement',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const updateOne: (o: { session?: unknown }) => Promise<void>;\nexport const run = async (session?: unknown) => {\n  updateOne({ session });\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
         name: 'test swallowing createIndexes() error',
         filePath: path.join(REPO_ROOT, 'packages/dal/test/db/demo.test.ts'),
         code: 'declare const model: { createIndexes: () => Promise<void> };\nexport const run = () => model.createIndexes().catch(() => undefined);\n',
@@ -731,6 +773,16 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'mongo/schema.ts with fields named type/text/index and explicit defineMongoCollection indexes unique/sparse',
         filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/schema.ts'),
         code: "import { Schema } from 'mongoose';\nimport { defineMongoCollection } from '../../../mongo/collection';\nconst DemoSchema = new Schema({ type: String, text: { type: String, required: true }, index: { type: Number }, expires: { type: Date } }, { versionKey: false });\nexport const demoCol = defineMongoCollection({ name: 'demo', schema: DemoSchema, indexes: [{ key: { text: 1 }, options: { name: 'fg_demo_text', unique: true, sparse: true } }] });\n"
+      },
+      {
+        name: 'service using runMongoSessionTasks, sequential query.session, non-tx readOpts, and independent parallel mongoSessionRun',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const runMongoSessionTasks: <T>(s: unknown, tasks: readonly (() => Promise<T>)[]) => Promise<T[]>;\ndeclare const mongoSessionRun: <T>(fn: (s: unknown) => Promise<T>) => Promise<T>;\ndeclare const model: { findOne: () => { session: (s: unknown) => void; lean: () => Promise<number> } };\ndeclare const query: (o: { session?: unknown }) => Promise<number>;\ndeclare const fetchExternal: () => Promise<string>;\nexport const run = async (session?: unknown) => {\n  const q = model.findOne();\n  if (session) q.session(session);\n  await q.lean();\n  await runMongoSessionTasks(session, [() => query({ session }), () => query({ session })]);\n  await Promise.all([mongoSessionRun((s1) => query({ session: s1 })), mongoSessionRun((s2) => query({ session: s2 }))]);\n  return Promise.all([fetchExternal(), fetchExternal()]);\n};\n'
+      },
+      {
+        name: 'mongo/repo.ts running Promise.all with non-tx this.readOpts({ useReadReplica })',
+        filePath: path.join(REPO_ROOT, 'packages/dal/db/repos/demo/mongo/repo.ts'),
+        code: 'export class Demo {\n  readOpts!: (o: object) => object;\n  model!: { find: (f: object, p: object, o: object) => Promise<unknown>; countDocuments: (f: object, o: object) => Promise<number> };\n  run(useReadReplica?: boolean) {\n    const readOpts = this.readOpts({ useReadReplica });\n    return Promise.all([this.model.find({}, { _id: 1 }, readOpts), this.model.countDocuments({}, readOpts)]);\n  }\n}\n'
       }
     ];
 

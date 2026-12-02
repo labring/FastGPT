@@ -5,6 +5,7 @@ import nextVitals from 'eslint-config-next/core-web-vitals';
 import nextTs from 'eslint-config-next/typescript';
 import ts from 'typescript';
 import { findBlockedPrivateDalImportsInSource } from './packages/dal/privateBoundary.mjs';
+import { createNoParallelTxSessionRule } from './scripts/eslint/noParallelTxSession.mjs';
 
 const DAL_PRIVATE_BOUNDARY_MESSAGE =
   '禁止越界导入 DAL 私有实现（repos/*/mongo|oceanbase|_catalog 或业务层直连 db/mongo|oceanbase），请改用公开的 .../repo 或 .../repo.type。';
@@ -39,6 +40,13 @@ const noPrivateDalRepoImportsRule = {
       }
     }
   })
+};
+
+const fastgptPlugin = {
+  rules: {
+    'no-private-dal-repo-imports': noPrivateDalRepoImportsRule,
+    'no-parallel-tx-session': createNoParallelTxSessionRule(ts)
+  }
 };
 
 // 枚举分组规则集中在来源分类模块；业务代码只消费语义化判断。
@@ -261,6 +269,24 @@ export default defineConfig([
     }
   },
   {
+    name: 'fastgpt/no-parallel-tx-session',
+    files: [
+      'packages/dal/db/**/*.{ts,tsx}',
+      'packages/service/**/*.{ts,tsx}',
+      'projects/app/src/pages/api/**/*.{ts,tsx}',
+      'projects/app/src/service/**/*.{ts,tsx}',
+      'projects/app/src/migration/**/*.{ts,tsx}',
+      'pro/admin/src/dal/db/**/*.{ts,tsx}'
+    ],
+    ignores: ['**/test/**', '**/tests/**', '**/*.test.ts', '**/*.spec.ts'],
+    plugins: {
+      fastgpt: fastgptPlugin
+    },
+    rules: {
+      'fastgpt/no-parallel-tx-session': 'error'
+    }
+  },
+  {
     name: 'fastgpt/mongo-schema-no-implicit-indexes',
     files: [
       'packages/service/**/*schema*.ts',
@@ -312,11 +338,7 @@ export default defineConfig([
       'test/**/*.{ts,tsx}'
     ],
     plugins: {
-      fastgpt: {
-        rules: {
-          'no-private-dal-repo-imports': noPrivateDalRepoImportsRule
-        }
-      }
+      fastgpt: fastgptPlugin
     },
     rules: {
       'fastgpt/no-private-dal-repo-imports': 'error'
