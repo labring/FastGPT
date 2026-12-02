@@ -4,7 +4,10 @@ import { AppListSortEnum } from '@fastgpt/global/core/app/constants';
 import { findAppsForList, findAppsPage } from '@fastgpt/service/core/app/entity';
 
 const mocks = vi.hoisted(() => ({ find: vi.fn(), countDocuments: vi.fn(), aggregate: vi.fn() }));
-vi.mock('@fastgpt/service/core/app/schema', () => ({ MongoApp: mocks }));
+vi.mock('@fastgpt/service/core/app/schema', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/core/app/schema')>();
+  return { ...actual, MongoApp: mocks };
+});
 
 const castModel = model(
   'AppListQueryCasting',
