@@ -654,4 +654,38 @@ describe('scripts/eslint/diff', () => {
     });
     expect(bodyEditResult.errorCount).toBe(0);
   });
+
+  it('catches retargeting a local exported alias from a 2-param fn to a 3-param fn in diff', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/exportedMaxParamsRetargetAlias.ts';
+
+    const baseLines = [
+      'const pair = (a: string, b: number) => `${a}-${b}`;',
+      'const format = (a: string, b: number, c: boolean) => `${a}-${b}-${String(c)}`;',
+      'const normalize = pair;',
+      'export const useFormat = () => format("x", 1, true);',
+      'export { normalize };',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init exported alias pointing to 2-param fn'], repoDir);
+
+    // 仅将 `const normalize = pair;` 改为 `const normalize = format;`，函数定义行与 `export { normalize };` 均未改
+    const retargetedLines = [...baseLines];
+    retargetedLines[2] = 'const normalize = format;';
+    writeRepoFile(repoDir, relPath, retargetedLines.join('\n'));
+
+    const result = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(result.errorCount).toBe(1);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 3
+      })
+    ]);
+  });
 });

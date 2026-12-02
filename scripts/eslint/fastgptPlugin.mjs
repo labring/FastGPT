@@ -986,7 +986,7 @@ const exportedMaxParamsRule = {
         const overloadedFnNames = new Set();
         /** @type {Map<string, any[]>} */
         const topLevelFnsByName = new Map();
-        /** @type {Map<string, string>} */
+        /** @type {Map<string, { targetName: string; decl: any }>} */
         const topLevelAliasesByName = new Map();
 
         const registerTopLevelFn = (name, fnNode) => {
@@ -1006,7 +1006,7 @@ const exportedMaxParamsRule = {
             }
             const unwrappedInit = unwrapTsExpression(decl.init);
             if (unwrappedInit?.type === 'Identifier' && unwrappedInit.name !== decl.id.name) {
-              topLevelAliasesByName.set(decl.id.name, unwrappedInit.name);
+              topLevelAliasesByName.set(decl.id.name, { targetName: unwrappedInit.name, decl });
             }
           }
         };
@@ -1014,14 +1014,19 @@ const exportedMaxParamsRule = {
         const resolveLocalFnBinding = (localName) => {
           /** @type {Set<string>} */
           const visited = new Set();
+          /** @type {any[]} */
+          const aliasDecls = [];
           let current = localName;
           while (current && !visited.has(current)) {
             visited.add(current);
             const candidates = topLevelFnsByName.get(current);
             if (candidates && candidates.length > 0) {
-              return { targetName: current, candidates };
+              return { targetName: current, candidates, aliasDecls };
             }
-            current = topLevelAliasesByName.get(current);
+            const aliasEntry = topLevelAliasesByName.get(current);
+            if (!aliasEntry) break;
+            aliasDecls.push(aliasEntry.decl);
+            current = aliasEntry.targetName;
           }
           return null;
         };
@@ -1058,6 +1063,8 @@ const exportedMaxParamsRule = {
 
         /** @type {Set<any>} */
         const reportedFnNodes = new Set();
+        /** @type {Set<any>} */
+        const reportedAliasDecls = new Set();
 
         const formatMessage = (count) =>
           `导出函数独立参数数量为 ${count}（超过 ${EXPORTED_MAX_PARAMS} 个），请改用对象参数传递以方便扩展且避免依赖位置顺序。`;
@@ -1104,13 +1111,19 @@ const exportedMaxParamsRule = {
 
         /**
          * 校验间接导出（`export { fn }` / `export default fn`）与变量别名导出（`export const alias = fn`）。
-         * 同步在导出位置与原函数签名处报错，确保仅新增导出/别名行将存量内部多参函数对外暴露时命中 `lint:diff`。
+         * 同步在导出位置、中间别名绑定位置与原函数签名处报错，确保仅新增导出/别名行或修改本地别名指向时均命中 `lint:diff`。
          *
          * @param {string} localName
          * @param {any} exportLoc
          * @param {any} [separateExportTokenLoc]
+         * @param {any} [currentExportDecl]
          */
-        const checkIndirectExportedName = (localName, exportLoc, separateExportTokenLoc) => {
+        const checkIndirectExportedName = (
+          localName,
+          exportLoc,
+          separateExportTokenLoc,
+          currentExportDecl
+        ) => {
           const resolved = resolveLocalFnBinding(localName);
           if (!resolved) return;
 
@@ -1125,6 +1138,9 @@ const exportedMaxParamsRule = {
           }
 
           if (maxViolationCount > 0) {
+            if (currentExportDecl) {
+              reportedAliasDecls.add(currentExportDecl);
+            }
             context.report({
               loc: exportLoc,
               message: formatMessage(maxViolationCount)
@@ -1135,6 +1151,15 @@ const exportedMaxParamsRule = {
             ) {
               context.report({
                 loc: separateExportTokenLoc,
+                message: formatMessage(maxViolationCount)
+              });
+            }
+            // 上报解析链上每个中间本地别名声明位置，避免仅把 `const normalize = pair` 改为 `format` 时 lint:diff 漏报。
+            for (const aliasDecl of resolved.aliasDecls) {
+              if (reportedAliasDecls.has(aliasDecl)) continue;
+              reportedAliasDecls.add(aliasDecl);
+              context.report({
+                loc: aliasDecl.loc,
                 message: formatMessage(maxViolationCount)
               });
             }
@@ -1180,7 +1205,8 @@ const exportedMaxParamsRule = {
                     checkIndirectExportedName(
                       aliasInit.name,
                       aliasLoc,
-                      isMultiDeclarator ? exportTokenLoc : undefined
+                      isMultiDeclarator ? exportTokenLoc : undefined,
+                      varDecl
                     );
                   }
                 }
