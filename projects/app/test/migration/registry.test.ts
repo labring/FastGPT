@@ -28,7 +28,8 @@ describe('validateSystemMigrationRegistry', () => {
       '20261120_clean_api_dataset_system_root',
       '20261127_cleanup_agent_engine_config',
       '20261127_backfill_name_sort_key',
-      '20261125_migrate_dataset_document_training'
+      '20261125_migrate_dataset_document_training',
+      '20261110_migrate_sql_fulltext'
     ]);
     const tasks: readonly SystemMigration[] = systemMigrations;
     expect(tasks.filter((task) => task.blockStartup).map(({ id }) => id)).toEqual([
@@ -40,7 +41,8 @@ describe('validateSystemMigrationRegistry', () => {
       '20261117_cleanup_legacy_sandbox_resources',
       '20261125_backfill_model_reasoning_effort_list',
       '20261120_clean_api_dataset_system_root',
-      '20261125_migrate_dataset_document_training'
+      '20261125_migrate_dataset_document_training',
+      '20261110_migrate_sql_fulltext'
     ]);
 
     const configMigration = tasks.find(({ id }) => id === '20261116_migrate_system_configs');
@@ -72,7 +74,8 @@ describe('validateSystemMigrationRegistry', () => {
       '20261120_clean_api_dataset_system_root',
       '20261127_cleanup_agent_engine_config',
       '20261127_backfill_name_sort_key',
-      '20261125_migrate_dataset_document_training'
+      '20261125_migrate_dataset_document_training',
+      '20261110_migrate_sql_fulltext'
     ]);
     expect(() => validateSystemMigrationRegistry(systemMigrations)).not.toThrow();
   });
@@ -224,8 +227,10 @@ describe('validateSystemMigrationRegistry', () => {
     expect(task).not.toHaveProperty('delay');
   });
 
-  it('appends document training migration as a manual task with its four progress stages', () => {
-    const task = systemMigrations.at(-1);
+  it('registers document training migration as a manual task with its four progress stages', () => {
+    const task = systemMigrations.find(
+      ({ id }) => id === '20261125_migrate_dataset_document_training'
+    );
     expect(task).toMatchObject({
       id: '20261125_migrate_dataset_document_training',
       version: '4.18.0',
@@ -251,6 +256,20 @@ describe('validateSystemMigrationRegistry', () => {
       '20261127_cleanup_agent_engine_config',
       '20261127_backfill_name_sort_key'
     ]);
+  });
+
+  it('appends SQL full-text migration as a manual task gated on cluster upgrade completion', () => {
+    const task = systemMigrations.at(-1);
+    expect(task).toMatchObject({
+      id: '20261110_migrate_sql_fulltext',
+      version: '4.18.0',
+      manual: true
+    });
+    expect(task).not.toHaveProperty('dependsOn');
+    expect(task).not.toHaveProperty('blockStartup');
+    expect(task).not.toHaveProperty('independent');
+    expect(task).not.toHaveProperty('delay');
+    expect(task?.progressSteps.map(({ key }) => key)).toEqual(['prepare', 'scan', 'validation']);
   });
 
   it('rejects delayed manual execution', () => {

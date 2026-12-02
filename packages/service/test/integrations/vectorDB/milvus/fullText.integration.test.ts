@@ -6,10 +6,8 @@ vi.unmock('@fastgpt/service/common/vectorDB/milvus');
 vi.unmock('@fastgpt/service/common/vectorDB/constants');
 
 import { MilvusCtrl } from '@fastgpt/service/common/vectorDB/milvus';
-import {
-  assertFullTextCapability,
-  getMilvusFullTextStore
-} from '@fastgpt/service/common/vectorDB/milvus/fullText';
+import { assertFullTextCapability } from '@fastgpt/service/common/vectorDB/milvus/fullText';
+import { searchVectorFullTextDocs } from '@fastgpt/service/core/dataset/fullText/store';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { TEST_VECTORS } from '../testData';
 
@@ -19,7 +17,6 @@ const isEnabled = Boolean(process.env.MILVUS_ADDRESS);
 
 describe.skipIf(!isEnabled)('Milvus FullText Integration', () => {
   const ctrl = new MilvusCtrl();
-  const store = getMilvusFullTextStore();
 
   const FULLTEXT_TERM = 'integration';
 
@@ -69,7 +66,7 @@ describe.skipIf(!isEnabled)('Milvus FullText Integration', () => {
     const ctx = await insertFullTextRow();
     await waitVisible();
 
-    const results = await store.search({
+    const results = await searchVectorFullTextDocs({
       teamId: ctx.teamId,
       datasetIds: [ctx.datasetId],
       query: FULLTEXT_TERM,
@@ -92,7 +89,7 @@ describe.skipIf(!isEnabled)('Milvus FullText Integration', () => {
     const rowB = await insertFullTextRow({ teamId, datasetId });
     await waitVisible();
 
-    const results = await store.search({
+    const results = await searchVectorFullTextDocs({
       teamId,
       datasetIds: [datasetId],
       query: FULLTEXT_TERM,
@@ -111,7 +108,7 @@ describe.skipIf(!isEnabled)('Milvus FullText Integration', () => {
     const ctx = await insertFullTextRow();
     await waitVisible();
 
-    const results = await store.search({
+    const results = await searchVectorFullTextDocs({
       teamId: ctx.teamId,
       datasetIds: [ctx.datasetId],
       query: 'zzz_nonexistent_term_qqq',

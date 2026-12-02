@@ -22,6 +22,7 @@ import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { MongoUsageItem } from '@fastgpt/service/support/wallet/usage/usageItemSchema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { createMockVectorsResponse, mockGetVectors } from '@test/mocks/core/ai/embedding';
+import { mockVectorInsert } from '@test/mocks/common/vector';
 import { getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
 import { expect, it, vi } from 'vitest';
@@ -255,8 +256,16 @@ it.skipIf(!redisUrl)(
             )
           ).toEqual(['Unique custom index']);
           expect(
+            mockVectorInsert.mock.calls.filter(
+              ([call]) =>
+                call.collectionId === scope.collectionId &&
+                Array.isArray(call.texts) &&
+                call.texts.length > 0
+            )
+          ).toHaveLength(3);
+          expect(
             await MongoDatasetDataText.countDocuments({ collectionId: scope.collectionId })
-          ).toBe(3);
+          ).toBe(0);
           const collection = await MongoDatasetCollection.findById(scope.collectionId).lean();
           expect(collection?.training).toBeUndefined();
           expect(

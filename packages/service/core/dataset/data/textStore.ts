@@ -1,17 +1,16 @@
 import { Types, type ClientSession } from '../../../common/mongo';
 import { readFromSecondary } from '../../../common/mongo/utils';
 import { jiebaSplit } from '../../../common/string/jieba/index';
-import { getVectorType, FULL_TEXT_WRITE_BATCH_SIZE } from '../../../common/vectorDB/constants';
+import { FULL_TEXT_WRITE_BATCH_SIZE } from '../../../common/vectorDB/constants';
 import type {
   FullTextStore,
   FullTextSearchProps,
   FullTextSearchItem,
   FullTextWriteProps
 } from '../../../common/vectorDB/type';
-import { getMilvusFullTextStore } from '../../../common/vectorDB/milvus/fullText';
 import { MongoDatasetDataText } from './dataTextSchema';
+import { shouldWriteMongoFullText } from '../../../common/vectorDB/fullText/config';
 
-// re-export 共享类型(定义在 vectorDB/type.ts)
 export type {
   FullTextStore,
   FullTextSearchProps,
@@ -19,9 +18,9 @@ export type {
 } from '../../../common/vectorDB/type';
 
 /**
- * Mongo 全文实现。
- * 检索走 $text + jieba(基于现有 MongoDatasetDataText);写/删方法接收可选 session,
- * data 层事务内与主数据一并提交,批删/批量写同样透传 session 保持原子性。
+ * 旧 Mongo 全文集合（MongoDatasetDataText）兼容存储。
+ * 仅在非 Milvus 且开启 TMP_MIGRATE_FULL_TEXT 兼容窗口时执行写删，并供 fullTextRecall 兼容读取；
+ * 原生全文检索统一走 searchVectorFullTextDocs -> recallFullTextFromVectorStore，不经过本类。
  */
 export class MongoFullTextStore implements FullTextStore {
   async search({
@@ -80,10 +79,11 @@ export class MongoFullTextStore implements FullTextStore {
   }
 
   /**
-   * 批量写入全文 token,按 dataId bulkWrite upsert(幂等,重复写安全)。
-   * 支持事务内传 session,与主数据一并提交。
+   * 批量写入全文 token，按 dataId bulkWrite upsert（幂等，重复写安全）。
+   * 仅兼容模式开启时写入，支持事务内传 session 与主数据一并提交。
    */
   async write(props: FullTextWriteProps[], session?: ClientSession): Promise<void> {
+    if (!shouldWriteMongoFullText()) return;
     const tokenized = await Promise.all(
       props.map(async (item) => ({
         teamId: item.teamId,
@@ -110,6 +110,7 @@ export class MongoFullTextStore implements FullTextStore {
   }
 
   async deleteByDataId(dataId: string, session?: ClientSession): Promise<void> {
+    if (!shouldWriteMongoFullText()) return;
     await MongoDatasetDataText.deleteMany({ dataId }, { session });
   }
 
@@ -117,7 +118,7 @@ export class MongoFullTextStore implements FullTextStore {
     { teamId, datasetIds }: { teamId: string; datasetIds: string[] },
     session?: ClientSession
   ): Promise<void> {
-    // 逐 datasetId 删除,控制单查询规模并设置超时(与 delDatasetRelevantData 一致)
+    if (!shouldWriteMongoFullText()) return;
     for (const datasetId of datasetIds) {
       await MongoDatasetDataText.deleteMany({ teamId, datasetId }, { session }).maxTimeMS(300000);
     }
@@ -131,6 +132,7 @@ export class MongoFullTextStore implements FullTextStore {
     }: { teamId: string; datasetIds: string[]; collectionIds: string[] },
     session?: ClientSession
   ): Promise<void> {
+    if (!shouldWriteMongoFullText()) return;
     await MongoDatasetDataText.deleteMany(
       {
         teamId,
@@ -144,10 +146,8 @@ export class MongoFullTextStore implements FullTextStore {
 
 let fullTextStore: FullTextStore | undefined;
 
-/** 全文检索实现跟随实际向量库 provider:milvus → BM25;其他向量库 → Mongo $text */
+/** 旧 Mongo 全文兼容 Store 单例：关闭兼容开关或使用 Milvus 时写删自动空操作。 */
 export const getFullTextStore = (): FullTextStore => {
-  if (fullTextStore) return fullTextStore;
-  fullTextStore =
-    getVectorType() === 'milvus' ? getMilvusFullTextStore() : new MongoFullTextStore();
+  if (!fullTextStore) fullTextStore = new MongoFullTextStore();
   return fullTextStore;
 };
