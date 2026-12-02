@@ -234,15 +234,16 @@ describe('FullTextMigrationFailedRepository live contract (Phase 1A MongoDB)', (
         ).rejects.toThrow();
         expect(await repo.listByMigrationId({ migrationId: 'mig-atomic' })).toEqual([]);
 
-        // 1. 触发真实 MongoDB bulkWrite (migrationId, dataId) E11000（writeErrors[].err 无 keyPattern，仅带 errmsg）：
+        // 1. 触发真实 MongoDB bulkWrite (migrationId, dataId) E11000（含未转义双引号，writeErrors[].err 无 keyPattern，仅带索引名）：
         //    非事务路径收敛重试并成功落库，活跃事务内转抛可重试 DbTransactionConflictError
         const seededId = new Types.ObjectId();
+        const quotedDataId = 'data-"12"-inch';
         await ctx.insertRawRow({
           table: FullTextMigrationFailedCollectionName,
           row: {
             _id: seededId,
             migrationId: 'mig-dup',
-            dataId: '1',
+            dataId: quotedDataId,
             error: 'seed'
           }
         });
@@ -255,7 +256,7 @@ describe('FullTextMigrationFailedRepository live contract (Phase 1A MongoDB)', (
                   document: {
                     _id: new Types.ObjectId(),
                     migrationId: 'mig-dup',
-                    dataId: '1',
+                    dataId: quotedDataId,
                     error: 'dup'
                   }
                 }
@@ -281,7 +282,7 @@ describe('FullTextMigrationFailedRepository live contract (Phase 1A MongoDB)', (
         }
         expect(
           (await repo.listByMigrationId({ migrationId: 'mig-dup' })).map((item) => item.dataId)
-        ).toEqual(['1', '2']);
+        ).toEqual(['2', quotedDataId]);
 
         const txSpy = vi.spyOn(model, 'bulkWrite').mockRejectedValue(realBusinessBulkDupError);
         try {

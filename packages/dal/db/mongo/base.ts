@@ -31,7 +31,7 @@ import {
 import { getDbRuntime, type DbRuntime } from '../runtime';
 import { unwrapNativeDbSession } from '../transaction';
 import type { DbDatasource, DbSession, DbTransactionRunner } from '../types';
-import type { MongoCollectionDefinition } from './collection';
+import { deriveMongoIndexName, type MongoCollectionDefinition } from './collection';
 
 export const DEFAULT_MONGO_INSERT_CHUNK_SIZE = 500;
 export const MAX_MONGO_INSERT_CHUNK_SIZE = 1000;
@@ -236,171 +236,121 @@ const extractMongoKeyPattern = (error: unknown, depth = 0): object | undefined =
   return undefined;
 };
 
-const extractDupKeyFieldsFromMessage = (message: string): string[] | undefined => {
-  const dupKeyIdx = message.indexOf('dup key:');
-  if (dupKeyIdx < 0) {
+const extractMongoDuplicateIndexNameFromMessage = (message: string): string | undefined => {
+  // MongoDB E11000 固定格式：`... collection: <ns> index: <indexName> dup key: <value>`。
+  // 严格截取首个 ` dup key:` 之前的服务端元数据前缀，彻底隔离用户键值文本中的引号、花括号或伪造片段。
+  const dupKeyIdx = message.indexOf(' dup key:');
+  const prefix = dupKeyIdx >= 0 ? message.slice(0, dupKeyIdx) : message;
+  const marker = ' index: ';
+  const markerIdx = prefix.indexOf(marker);
+  if (markerIdx < 0) {
     return undefined;
   }
-  const openBraceIdx = message.indexOf('{', dupKeyIdx + 'dup key:'.length);
-  if (openBraceIdx < 0) {
+  const tail = prefix.slice(markerIdx + marker.length).trim();
+  if (tail.length === 0) {
     return undefined;
   }
-
-  const fields: string[] = [];
-  let depth = 0;
-  let quote: '"' | "'" | null = null;
-  let escaped = false;
-  let readingKey = false;
-  let keyStart = -1;
-
-  for (let i = openBraceIdx; i < message.length; i += 1) {
-    const ch = message[i]!;
-    if (quote !== null) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-
-    if (ch === '{' || ch === '[' || ch === '(') {
-      depth += 1;
-      if (depth === 1 && ch === '{') {
-        readingKey = true;
-        keyStart = i + 1;
-      }
-      continue;
-    }
-
-    if (ch === '}' || ch === ']' || ch === ')') {
-      depth -= 1;
-      if (depth === 0) {
-        return fields.length > 0 ? fields : undefined;
-      }
-      if (depth < 0) {
-        return undefined;
-      }
-      continue;
-    }
-
-    if (depth === 1) {
-      if (readingKey && ch === ':') {
-        const rawKey = message.slice(keyStart, i).trim();
-        const unquotedKey =
-          rawKey.length >= 2 &&
-          ((rawKey.startsWith('"') && rawKey.endsWith('"')) ||
-            (rawKey.startsWith("'") && rawKey.endsWith("'")))
-            ? rawKey.slice(1, -1)
-            : rawKey;
-        if (unquotedKey.length === 0) {
-          return undefined;
-        }
-        fields.push(unquotedKey);
-        readingKey = false;
-      } else if (!readingKey && ch === ',') {
-        readingKey = true;
-        keyStart = i + 1;
-      }
-    }
-  }
-
-  return undefined;
+  const spaceIdx = tail.search(/\s/);
+  const indexName = spaceIdx >= 0 ? tail.slice(0, spaceIdx) : tail;
+  return indexName.length > 0 ? indexName : undefined;
 };
 
-const extractMongoDupKeyFields = (error: unknown, depth = 0): string[] | undefined => {
+const extractMongoDuplicateIndexName = (error: unknown, depth = 0): string | undefined => {
   if (depth > 3 || !isNonNullObject(error)) {
     return undefined;
   }
 
   if ('errmsg' in error && typeof error.errmsg === 'string') {
-    const parsed = extractDupKeyFieldsFromMessage(error.errmsg);
+    const parsed = extractMongoDuplicateIndexNameFromMessage(error.errmsg);
     if (parsed !== undefined) {
       return parsed;
     }
   }
 
   if ('message' in error && typeof error.message === 'string') {
-    const parsed = extractDupKeyFieldsFromMessage(error.message);
+    const parsed = extractMongoDuplicateIndexNameFromMessage(error.message);
     if (parsed !== undefined) {
       return parsed;
     }
   }
 
   if ('err' in error && isNonNullObject(error.err)) {
-    const nested = extractMongoDupKeyFields(error.err, depth + 1);
+    const nested = extractMongoDuplicateIndexName(error.err, depth + 1);
     if (nested !== undefined) {
       return nested;
     }
   }
 
   if ('errorResponse' in error && isNonNullObject(error.errorResponse)) {
-    const nested = extractMongoDupKeyFields(error.errorResponse, depth + 1);
+    const nested = extractMongoDuplicateIndexName(error.errorResponse, depth + 1);
     if (nested !== undefined) {
       return nested;
     }
   }
 
   if ('cause' in error && error.cause !== undefined && error.cause !== error) {
-    return extractMongoDupKeyFields(error.cause, depth + 1);
+    return extractMongoDuplicateIndexName(error.cause, depth + 1);
   }
 
   return undefined;
 };
 
-const extractMongoConflictFields = (error: unknown): string[] | undefined => {
-  const keyPattern = extractMongoKeyPattern(error);
-  if (keyPattern !== undefined) {
-    const keys = Object.keys(keyPattern);
-    return keys.length > 0 ? keys : undefined;
-  }
-  return extractMongoDupKeyFields(error);
-};
-
-const matchesConflictFields = ({
-  extractedFields,
-  fields,
-  fallbackWhenUnknown
-}: {
-  extractedFields: readonly string[] | undefined;
-  fields: readonly string[];
-  fallbackWhenUnknown: boolean;
-}): boolean => {
-  if (extractedFields === undefined) {
-    return fallbackWhenUnknown;
-  }
-  const targetFields = new Set(fields);
-  const conflictFields = new Set(extractedFields);
-  return (
-    conflictFields.size === targetFields.size &&
-    Array.from(conflictFields).every((field) => targetFields.has(field))
-  );
-};
-
-/**
- * 判断 MongoDB 唯一索引冲突的 `keyPattern` 或 `errmsg` 中 `dup key` 字段集合是否与目标唯一键精确匹配
- * （用于区分唯一键竞争与非目标唯一索引冲突）。若单文档驱动异常缺失字段元信息，保持保守兼容返回 `true`。
- */
-export const isMongoUniqueConflictOnFields = ({
+const matchesUniqueConflictTarget = ({
   error,
-  fields
+  fields,
+  indexNames,
+  fallbackWhenUnknown
 }: {
   error: unknown;
   fields: readonly string[];
+  indexNames?: readonly string[];
+  fallbackWhenUnknown: boolean;
+}): boolean => {
+  // 1. 优先使用驱动提供的结构化 keyPattern 做精确字段集合比对。
+  const keyPattern = extractMongoKeyPattern(error);
+  if (keyPattern !== undefined) {
+    const targetFields = new Set(fields);
+    const patternFields = Object.keys(keyPattern);
+    return (
+      patternFields.length === targetFields.size &&
+      patternFields.every((field) => targetFields.has(field))
+    );
+  }
+
+  // 2. 缺失 keyPattern（如真实 bulkWrite / insertMany 的 writeErrors[]）时，精确匹配服务端报告的目标索引名。
+  const conflictIndexName = extractMongoDuplicateIndexName(error);
+  if (conflictIndexName !== undefined) {
+    if (indexNames !== undefined && indexNames.length > 0) {
+      return indexNames.includes(conflictIndexName);
+    }
+    if (conflictIndexName === '_id_') {
+      return fields.length === 1 && fields[0] === '_id';
+    }
+  }
+
+  return fallbackWhenUnknown;
+};
+
+/**
+ * 判断 MongoDB 唯一索引冲突的 `keyPattern` 或服务端报告的目标索引名是否与目标唯一键精确匹配
+ * （用于区分唯一键竞争与非目标唯一索引冲突）。若单文档驱动异常缺失索引元信息，保持保守兼容返回 `true`。
+ */
+export const isMongoUniqueConflictOnFields = ({
+  error,
+  fields,
+  indexNames
+}: {
+  error: unknown;
+  fields: readonly string[];
+  indexNames?: readonly string[];
 }): boolean => {
   if (fields.length === 0 || !isDbUniqueConflictError(error)) {
     return false;
   }
-  return matchesConflictFields({
-    extractedFields: extractMongoConflictFields(error),
+  return matchesUniqueConflictTarget({
+    error,
     fields,
+    indexNames,
     fallbackWhenUnknown: true
   });
 };
@@ -568,16 +518,18 @@ export const isPureMongoDuplicateKeyBulkError = (error: unknown): boolean => {
 };
 
 /**
- * 判断纯 MongoDB 批量唯一键冲突（11000）的所有冲突项是否均明确命中目标唯一键字段集合。
- * 严格 fail-closed：仅当每条冲突项均可通过 `keyPattern` 或 `errmsg` 的 `dup key` 确认为目标索引时返回 `true`，
- * 防止真实 `bulkWrite` 的 `_id_` 重复键（无 `keyPattern`）被误判为业务键竞争。
+ * 判断纯 MongoDB 批量唯一键冲突（11000）的所有冲突项是否均明确命中目标唯一索引。
+ * 严格 fail-closed：优先比对结构化 `keyPattern`，缺失时按服务端报告的精确索引名匹配 `indexNames`，
+ * 绝不解析用户键值文本，防止真实 `bulkWrite`/`insertMany` 的 `_id_` 冲突或特殊字符值导致误判。
  */
 export const isPureMongoDuplicateKeyBulkErrorOnFields = ({
   error,
-  fields
+  fields,
+  indexNames
 }: {
   error: unknown;
   fields: readonly string[];
+  indexNames?: readonly string[];
 }): boolean => {
   if (fields.length === 0 || !isPureMongoDuplicateKeyBulkError(error)) {
     return false;
@@ -590,9 +542,10 @@ export const isPureMongoDuplicateKeyBulkErrorOnFields = ({
     if (writeErrors !== undefined) {
       sawWriteErrors = true;
       const allMatch = writeErrors.every((entry) =>
-        matchesConflictFields({
-          extractedFields: extractMongoConflictFields(entry),
+        matchesUniqueConflictTarget({
+          error: entry,
           fields,
+          indexNames,
           fallbackWhenUnknown: false
         })
       );
@@ -606,9 +559,10 @@ export const isPureMongoDuplicateKeyBulkErrorOnFields = ({
     return true;
   }
 
-  return matchesConflictFields({
-    extractedFields: extractMongoConflictFields(error),
+  return matchesUniqueConflictTarget({
+    error,
     fields,
+    indexNames,
     fallbackWhenUnknown: false
   });
 };
@@ -779,6 +733,7 @@ export abstract class MongoRepositoryBase<
   TDoc = Record<string, unknown>,
   TReadSchema extends z.ZodTypeAny = z.ZodTypeAny
 > extends RepositoryBase<TReadSchema> {
+  protected readonly collection: MongoCollectionDefinition<TDoc>;
   protected readonly model: Model<TDoc>;
 
   constructor({
@@ -797,7 +752,52 @@ export abstract class MongoRepositoryBase<
       readSchema,
       datasource: collection.datasource
     });
+    this.collection = collection;
     this.model = activeRuntime.bindMongoModel<TDoc, Model<TDoc>>(collection);
+  }
+
+  /** 根据集合显式声明的唯一索引推导与 `fields` 精确匹配的 MongoDB 索引名集合（复用 `deriveMongoIndexName`）。 */
+  protected resolveUniqueIndexNamesForFields(fields: readonly string[]): string[] {
+    const targetFields = new Set(fields);
+    if (targetFields.size === 0) {
+      return [];
+    }
+    const indexNames: string[] = [];
+    if (targetFields.size === 1 && targetFields.has('_id')) {
+      indexNames.push('_id_');
+    }
+    const declaredIndexes = [
+      ...this.collection.indexes,
+      ...(this.collection.resolveDynamicIndexes?.() ?? [])
+    ];
+    for (const idx of declaredIndexes) {
+      if (idx.options?.unique !== true) {
+        continue;
+      }
+      const idxFields = Object.keys(idx.key as Record<string, unknown>);
+      if (
+        idxFields.length === targetFields.size &&
+        idxFields.every((field) => targetFields.has(field))
+      ) {
+        indexNames.push(deriveMongoIndexName(idx));
+      }
+    }
+    return indexNames;
+  }
+
+  /** 判断批量唯一键冲突（11000）的所有写错误是否均命中当前集合与 `fields` 对应的目标唯一索引。 */
+  protected isPureBulkUniqueConflictOnFields({
+    error,
+    fields
+  }: {
+    error: unknown;
+    fields: readonly string[];
+  }): boolean {
+    return isPureMongoDuplicateKeyBulkErrorOnFields({
+      error,
+      fields,
+      indexNames: this.resolveUniqueIndexNamesForFields(fields)
+    });
   }
 
   protected oid(id: string): Types.ObjectId {
@@ -1186,7 +1186,7 @@ export abstract class MongoRepositoryBase<
           });
           break;
         } catch (error) {
-          if (isPureMongoDuplicateKeyBulkErrorOnFields({ error, fields: uniqueKeyFields })) {
+          if (this.isPureBulkUniqueConflictOnFields({ error, fields: uniqueKeyFields })) {
             if (inActiveTransaction) {
               throw new DbTransactionConflictError(
                 error,
@@ -1365,7 +1365,13 @@ export abstract class MongoRepositoryBase<
 
         return this.parseRow(doc, readSchema);
       } catch (error) {
-        if (isMongoUniqueConflictOnFields({ error, fields: uniqueKeyFields })) {
+        if (
+          isMongoUniqueConflictOnFields({
+            error,
+            fields: uniqueKeyFields,
+            indexNames: this.resolveUniqueIndexNamesForFields(uniqueKeyFields)
+          })
+        ) {
           if (inActiveTransaction) {
             throw new DbTransactionConflictError(
               error,

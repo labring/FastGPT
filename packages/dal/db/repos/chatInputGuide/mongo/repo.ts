@@ -7,7 +7,6 @@ import {
   DEFAULT_MONGO_INSERT_CHUNK_SIZE,
   extractMongoBulkInsertedCount,
   isPureMongoDuplicateKeyBulkError,
-  isPureMongoDuplicateKeyBulkErrorOnFields,
   MongoRepositoryBase
 } from '../../../mongo/base';
 import { clampQueryLimit } from '../../../parse';
@@ -208,8 +207,8 @@ export class MongoChatInputGuideRepository
           });
           insertedCount += inserted.length;
         } catch (error) {
-          // 并发事务在快照后插入同 `(appId, text)` 导致服务端中止事务，转抛可重试的 DbTransactionConflictError。
-          if (isPureMongoDuplicateKeyBulkErrorOnFields({ error, fields: ['appId', 'text'] })) {
+          // 并发事务在快照后插入同 `(appId, text)` 导致服务端中止事务，按集合声明的唯一索引名精确识别后转抛可重试的 DbTransactionConflictError。
+          if (this.isPureBulkUniqueConflictOnFields({ error, fields: ['appId', 'text'] })) {
             throw new DbTransactionConflictError(
               error,
               'ChatInputGuide concurrent duplicate insert conflict inside transaction'

@@ -1559,7 +1559,7 @@ describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain
     expect(isPureMongoDuplicateKeyBulkError(null)).toBe(false);
     expect(isPureMongoDuplicateKeyBulkError(undefined)).toBe(false);
 
-    // isPureMongoDuplicateKeyBulkErrorOnFields（含无 keyPattern 的真实 bulkWrite errmsg 解析与 fail-closed）
+    // isPureMongoDuplicateKeyBulkErrorOnFields（优先 keyPattern，缺失时仅匹配服务端索引名，不解析用户键值文本且 fail-closed）
     expect(
       isPureMongoDuplicateKeyBulkErrorOnFields({
         error: {
@@ -1578,7 +1578,7 @@ describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain
         fields: ['appId', 'text']
       })
     ).toBe(false);
-    // 真实 MongoBulkWriteError 的 writeErrors[].err 不带 keyPattern，必须从 errmsg 解析 dup key 字段并精准排除 _id_
+    // 真实 MongoBulkWriteError 的 writeErrors[].err 不带 keyPattern：含未转义引号的用户文本仍凭索引名精准命中目标键
     expect(
       isPureMongoDuplicateKeyBulkErrorOnFields({
         error: {
@@ -1588,14 +1588,16 @@ describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain
               err: {
                 code: 11000,
                 errmsg:
-                  "E11000 duplicate key error collection: db.full_text_migration_failed index: _id_ dup key: { _id: ObjectId('674b00000000000000000001') }"
+                  'E11000 duplicate key error collection: db.chat_input_guides index: appId_1_text_1 dup key: { appId: ObjectId(\'507f1f77bcf86cd799439011\'), text: "How many cm in 12"?" }'
               }
             }
           ]
         },
-        fields: ['migrationId', 'dataId']
+        fields: ['appId', 'text'],
+        indexNames: ['appId_1_text_1']
       })
-    ).toBe(false);
+    ).toBe(true);
+    // 真实 `_id_` 重复键（即便用户文本内含伪造的 `index: appId_1_text_1 dup key:`）仍精准排除
     expect(
       isPureMongoDuplicateKeyBulkErrorOnFields({
         error: {
@@ -1605,22 +1607,41 @@ describe('Mongo bulk error classifiers, dialect-agnostic parse helpers & explain
               err: {
                 code: 11000,
                 errmsg:
-                  'E11000 duplicate key error collection: db.chat_input_guides index: appId_1_text_1 dup key: { appId: ObjectId(\'507f1f77bcf86cd799439011\'), text: "a, b: \\"c\\", { d: 1 }" }'
+                  'E11000 duplicate key error collection: db.chat_input_guides index: _id_ dup key: { _id: ObjectId(\'674b00000000000000000001\'), note: "index: appId_1_text_1 dup key: {}" }'
+              }
+            }
+          ]
+        },
+        fields: ['appId', 'text'],
+        indexNames: ['appId_1_text_1']
+      })
+    ).toBe(false);
+    // 缺失 keyPattern 且未提供目标 indexNames 或错误消息不含索引名时 fail-closed 返回 false
+    expect(
+      isPureMongoDuplicateKeyBulkErrorOnFields({
+        error: {
+          code: 11000,
+          writeErrors: [
+            {
+              err: {
+                code: 11000,
+                errmsg:
+                  'E11000 duplicate key error collection: db.chat_input_guides index: appId_1_text_1 dup key: { appId: ObjectId(\'507f1f77bcf86cd799439011\'), text: "hello" }'
               }
             }
           ]
         },
         fields: ['appId', 'text']
       })
-    ).toBe(true);
-    // 既无 keyPattern 也无 dup key 元信息时 fail-closed 返回 false，绝不误判为目标业务键竞争
+    ).toBe(false);
     expect(
       isPureMongoDuplicateKeyBulkErrorOnFields({
         error: {
           code: 11000,
           writeErrors: [{ err: { code: 11000, errmsg: 'E11000 duplicate key error' } }]
         },
-        fields: ['migrationId', 'dataId']
+        fields: ['migrationId', 'dataId'],
+        indexNames: ['migrationId_1_dataId_1']
       })
     ).toBe(false);
     expect(

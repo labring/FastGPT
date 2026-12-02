@@ -555,6 +555,77 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
 
         expect(abortedHook).not.toHaveBeenCalled();
         expect(await repo.countByAppId({ appId })).toBe(4);
+
+        // 4. 真实 MongoDB insertMany E11000 回放至活跃事务分支：
+        //    - 普通文本与含未转义双引号文本（How many cm in 12"?）命中 appId_1_text_1 -> 均转 DbTransactionConflictError；
+        //    - 主键 `_id_` 重复键 -> 保持 DbUniqueConflictError（不可误判为业务键竞争）。
+        const quoteText = 'How many cm in 12"?';
+        const seededId = new Types.ObjectId();
+        await ctx.insertRawRow({
+          table: ChatInputGuideCollectionName,
+          row: { _id: seededId, appId: new Types.ObjectId(appId), text: quoteText }
+        });
+
+        for (const dupText of ['existing-before-tx', quoteText]) {
+          let realInsertManyBusinessErr: unknown;
+          try {
+            await model.insertMany([{ appId: new Types.ObjectId(appId), text: dupText }], {
+              ordered: true
+            });
+          } catch (err) {
+            realInsertManyBusinessErr = err;
+          }
+          expect(realInsertManyBusinessErr).toBeDefined();
+
+          const insertSpy = vi
+            .spyOn(model, 'insertMany')
+            .mockRejectedValueOnce(realInsertManyBusinessErr);
+          try {
+            await expect(
+              runInTransaction(
+                async (tx) => {
+                  await repo.createManyIgnoreDuplicates({
+                    data: { appId, textList: [`race-${dupText}`] },
+                    tx
+                  });
+                },
+                { maxConflictRetries: 0 }
+              )
+            ).rejects.toBeInstanceOf(DbTransactionConflictError);
+          } finally {
+            insertSpy.mockRestore();
+          }
+        }
+
+        let realInsertManyIdErr: unknown;
+        try {
+          await model.insertMany(
+            [{ _id: seededId, appId: new Types.ObjectId(appId), text: 'different-text-for-pk' }],
+            { ordered: true }
+          );
+        } catch (err) {
+          realInsertManyIdErr = err;
+        }
+        expect(realInsertManyIdErr).toBeDefined();
+
+        const idInsertSpy = vi
+          .spyOn(model, 'insertMany')
+          .mockRejectedValueOnce(realInsertManyIdErr);
+        try {
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                await repo.createManyIgnoreDuplicates({
+                  data: { appId, textList: ['race-pk-conflict'] },
+                  tx
+                });
+              },
+              { maxConflictRetries: 0 }
+            )
+          ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        } finally {
+          idInsertSpy.mockRestore();
+        }
       });
     });
   }
