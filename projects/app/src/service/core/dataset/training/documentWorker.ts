@@ -59,12 +59,12 @@ import {
   lockDatasetTrainingRun,
   markDatasetTrainingItemRunning,
   markDatasetTrainingRebuildBatchRunning,
-  pauseTeamDatasetTrainingRuns,
   type DatasetTrainingIndexWorkItem,
   type DatasetTrainingRun
 } from '@fastgpt/service/core/dataset/training/mongo/progress';
 import {
   enqueueDatasetTrainingBatch,
+  pauseTeamDatasetTrainingRuns,
   settleDatasetTrainingRoundAfterWrite
 } from '@fastgpt/service/core/dataset/training/runtime';
 import {
@@ -785,14 +785,10 @@ async function runItem<T>(
         }
         // 提交故障触发 Job 退避重试，业务调用重试耗尽才标记该条分块错误。
         if (error instanceof DocumentTrainingCommitError) throw error.cause;
-        const quotaError = getDatasetParseQuotaErrorCode(error);
-        if (quotaError === TeamErrEnum.aiPointsNotEnough) {
-          await pauseTeamDatasetTrainingRuns({ teamId, run: ownership, status: 'paused_unpaid' });
-          return;
-        }
+        if (await pauseOnQuotaError({ ownership, teamId, error })) return;
         if (
           attempt < 2 &&
-          !quotaError &&
+          !getDatasetParseQuotaErrorCode(error) &&
           !isModelConfigError(error) &&
           (!isEmbeddingRequestError(error) || error.retryable)
         ) {
@@ -818,6 +814,32 @@ async function runItem<T>(
   }
 }
 
+/** 命中积分不足或解析入口容量满时，在单事务内原子暂停当前集合及同团队其余可执行集合。 */
+async function pauseOnQuotaError({
+  ownership,
+  teamId,
+  error,
+  checkDatasetCapacity = false
+}: Pick<DocumentTrainingContext, 'ownership' | 'teamId'> & {
+  error: unknown;
+  checkDatasetCapacity?: boolean;
+}): Promise<boolean> {
+  const quotaError = getDatasetParseQuotaErrorCode(error);
+  if (quotaError === TeamErrEnum.aiPointsNotEnough) {
+    await pauseTeamDatasetTrainingRuns({ teamId, run: ownership, status: 'paused_unpaid' });
+    return true;
+  }
+  if (checkDatasetCapacity && quotaError === TeamErrEnum.datasetSizeNotEnough) {
+    logger.info('Dataset training paused because team dataset capacity is full', {
+      teamId,
+      collectionId: ownership.collectionId
+    });
+    await pauseTeamDatasetTrainingRuns({ teamId, run: ownership, status: 'paused_capacity' });
+    return true;
+  }
+  return false;
+}
+
 async function canStartWork(
   { ownership, teamId }: DocumentTrainingContext,
   { checkDatasetCapacity = false }: { checkDatasetCapacity?: boolean } = {}
@@ -830,17 +852,7 @@ async function canStartWork(
       await checkTeamAIPoints(teamId);
     }
   } catch (error) {
-    const quotaError = getDatasetParseQuotaErrorCode(error);
-    if (quotaError === TeamErrEnum.aiPointsNotEnough) {
-      await pauseTeamDatasetTrainingRuns({ teamId, run: ownership, status: 'paused_unpaid' });
-      return false;
-    }
-    if (checkDatasetCapacity && quotaError === TeamErrEnum.datasetSizeNotEnough) {
-      logger.info('Dataset training paused because team dataset capacity is full', {
-        teamId,
-        collectionId: ownership.collectionId
-      });
-      await pauseTeamDatasetTrainingRuns({ teamId, run: ownership, status: 'paused_capacity' });
+    if (await pauseOnQuotaError({ ownership, teamId, error, checkDatasetCapacity })) {
       return false;
     }
     throw error;

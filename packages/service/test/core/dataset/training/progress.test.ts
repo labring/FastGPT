@@ -4,7 +4,7 @@ import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/con
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
-import { pauseTeamDatasetTrainingRuns } from '@fastgpt/service/core/dataset/training/mongo/progress';
+import { pauseTeamDatasetTrainingRuns } from '@fastgpt/service/core/dataset/training/runtime';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 
 const teamA = new Types.ObjectId('65f000000000000000000201');

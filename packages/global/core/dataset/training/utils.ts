@@ -5,14 +5,18 @@ import {
   DatasetCollectionDataProcessModeEnum,
   ParagraphChunkAIModeEnum
 } from '../constants';
-import type { ChunkSettingsType, DatasetCollectionTrainingPausedStatus } from '../type';
+import {
+  datasetTrainingPausedStatuses,
+  type ChunkSettingsType,
+  type DatasetCollectionTrainingPausedStatus
+} from '../type';
 import { cloneDeep } from 'lodash-es';
 
 /** 判断集合训练状态是否处于团队额度暂停态。 */
 export const isDatasetTrainingPausedStatus = (
   status: unknown
 ): status is DatasetCollectionTrainingPausedStatus =>
-  status === 'paused_unpaid' || status === 'paused_capacity';
+  (datasetTrainingPausedStatuses as readonly unknown[]).includes(status);
 
 /** 提取集合的暂停状态；非暂停态返回 undefined。 */
 export const getDatasetTrainingPausedStatus = (

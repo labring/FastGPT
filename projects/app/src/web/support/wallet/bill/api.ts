@@ -1,4 +1,5 @@
 import { GET, POST, PUT } from '@/web/common/api/request';
+import { unlockSystemTask } from '@/web/common/system/api';
 import type {
   CreateBillPropsType,
   CreateBillResponseType,
@@ -19,11 +20,6 @@ export const postCreatePayBill = (data: CreateBillPropsType) =>
   POST<CreateBillResponseType>(`/proApi/support/wallet/bill/create`, data, {
     deduplicate: true
   });
-
-/** 额度变动后触发服务端解锁暂停中的训练任务，后台失败不影响主流程结果。 */
-export const unlockSystemTask = () => {
-  void GET('/common/system/unlockTask').catch(() => {});
-};
 
 export const checkBalancePayResult = (payId: string): Promise<CheckPayResultResponseType> =>
   GET<CheckPayResultResponseType>(`/proApi/support/wallet/bill/pay/checkPayResult`, { payId }).then(

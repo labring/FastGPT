@@ -5,7 +5,7 @@ import {
   trainingModeRankMap
 } from '@fastgpt/global/core/dataset/constants';
 import {
-  DatasetCollectionTrainingPausedStatusSchema,
+  datasetTrainingPausedStatuses,
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
 import { DatasetDataIndexStatusEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -48,12 +48,14 @@ const DATASET_TRAINING_ERROR_COLLECTION_PROJECTION = {
 const MAX_PAGE_LIMIT = 500;
 const EPOCH = new Date(0);
 const BLOCKED_LOCK_TIME = new Date('2050-01-01');
-const PAUSED_TRAINING_STATUSES = [...DatasetCollectionTrainingPausedStatusSchema.options];
+const PAUSED_TRAINING_STATUSES = [...datasetTrainingPausedStatuses];
 
-type PausedCollections = {
+type PausedCollectionGroups = {
   unpaidIds: Types.ObjectId[];
   capacityIds: Types.ObjectId[];
-  allIds: Types.ObjectId[];
+};
+
+type PausedCollections = PausedCollectionGroups & {
   statusById: Map<string, DatasetCollectionTrainingPausedStatus>;
 };
 
@@ -168,15 +170,13 @@ export class MongoDatasetTrainingErrorRepository
     );
     const unpaidIds: Types.ObjectId[] = [];
     const capacityIds: Types.ObjectId[] = [];
-    const allIds: Types.ObjectId[] = [];
     const statusById = new Map<string, DatasetCollectionTrainingPausedStatus>();
     for (const { _id, status } of pausedCollections) {
-      allIds.push(_id);
       statusById.set(_id.toHexString(), status);
       if (status === 'paused_unpaid') unpaidIds.push(_id);
       else if (status === 'paused_capacity') capacityIds.push(_id);
     }
-    return { unpaidIds, capacityIds, allIds, statusById };
+    return { unpaidIds, capacityIds, statusById };
   }
 
   /** 检查授权范围内是否有最终失败或额度暂停阻塞的工作项。 */
@@ -321,14 +321,10 @@ export class MongoDatasetTrainingErrorRepository
       Promise.all(
         stats.map(({ _id: colOid }) => {
           const status = paused.statusById.get(colOid.toHexString());
-          const colPaused: PausedCollections = status
-            ? {
-                unpaidIds: status === 'paused_unpaid' ? [colOid] : [],
-                capacityIds: status === 'paused_capacity' ? [colOid] : [],
-                allIds: [colOid],
-                statusById: new Map([[colOid.toHexString(), status]])
-              }
-            : { unpaidIds: [], capacityIds: [], allIds: [], statusById: new Map() };
+          const colPaused: PausedCollectionGroups = {
+            unpaidIds: status === 'paused_unpaid' ? [colOid] : [],
+            capacityIds: status === 'paused_capacity' ? [colOid] : []
+          };
           return this.listTrainingErrors({
             teamOid: resolved.teamOid,
             datasetOid: resolved.datasetOid,
@@ -370,7 +366,7 @@ export class MongoDatasetTrainingErrorRepository
     teamOid: Types.ObjectId;
     datasetOid: Types.ObjectId;
     collectionMatch?: Record<string, unknown>;
-    paused: PausedCollections;
+    paused: PausedCollectionGroups;
     limit: number;
     itemIds?: Types.ObjectId[];
     readOpts: MongoReadOpts & { readConcern?: { level: 'local' } };
@@ -403,7 +399,7 @@ export class MongoDatasetTrainingErrorRepository
     teamOid: Types.ObjectId;
     datasetOid: Types.ObjectId;
     collectionMatch?: Record<string, unknown>;
-    paused: PausedCollections;
+    paused: PausedCollectionGroups;
     summaryOnly?: boolean;
     itemIds?: Types.ObjectId[];
   }): PipelineStage[] {
@@ -420,7 +416,8 @@ export class MongoDatasetTrainingErrorRepository
       ...datasetScope,
       ...(collectionMatch !== undefined ? { _id: collectionMatch } : {})
     };
-    const isPausedCollection = { $in: ['$collectionId', paused.allIds] };
+    const allPausedIds = [...paused.unpaidIds, ...paused.capacityIds];
+    const isPausedCollection = { $in: ['$collectionId', allPausedIds] };
     const collectionPausedStatusExpr = {
       $cond: [
         { $in: ['$collectionId', paused.unpaidIds] },
@@ -536,7 +533,7 @@ export class MongoDatasetTrainingErrorRepository
                 ...scope,
                 $or: [
                   { status: 'error' },
-                  { collectionId: { $in: paused.allIds }, status: 'active' }
+                  { collectionId: { $in: allPausedIds }, status: 'active' }
                 ]
               }
             },
@@ -574,7 +571,7 @@ export class MongoDatasetTrainingErrorRepository
                 $or: [
                   { indexError: true },
                   { indexStatus: { $in: datasetDataRebuildFailedStatuses } },
-                  { collectionId: { $in: paused.allIds } }
+                  { collectionId: { $in: allPausedIds } }
                 ]
               }
             },

@@ -226,9 +226,10 @@ export const DatasetCollectionTrainingPausedStatusSchema = z.enum([
 export type DatasetCollectionTrainingPausedStatus = z.infer<
   typeof DatasetCollectionTrainingPausedStatusSchema
 >;
+export const datasetTrainingPausedStatuses = DatasetCollectionTrainingPausedStatusSchema.options;
 export const DatasetCollectionTrainingStatusSchema = z.enum([
   'active',
-  ...DatasetCollectionTrainingPausedStatusSchema.options
+  ...datasetTrainingPausedStatuses
 ]);
 export type DatasetCollectionTrainingStatus = z.infer<typeof DatasetCollectionTrainingStatusSchema>;
 

@@ -29,6 +29,11 @@ export const getTrainingStageText = (mode?: TrainingModeEnum) => {
   return mode ? textMap[mode] : i18nT('dataset:process.Waiting');
 };
 
+const pausedStatusTextMap: Record<DatasetCollectionTrainingPausedStatus, string> = {
+  paused_capacity: i18nT('dataset:training.status_paused_capacity'),
+  paused_unpaid: i18nT('dataset:training.status_paused_unpaid')
+};
+
 /**
  * 根据集合中最慢的训练任务和状态，获取整体训练状态文本
  * @param params.slowestTrainingMode - 最慢任务的训练模式
@@ -46,13 +51,9 @@ export const getCollectionTrainingStatusText = ({
   pausedStatus?: DatasetCollectionTrainingPausedStatus;
 }) => {
   if (slowestTrainingStatus === CollectionTrainingStatusEnum.error) {
-    if (pausedStatus === 'paused_capacity') {
-      return i18nT('dataset:training.status_paused_capacity');
-    }
-    if (pausedStatus === 'paused_unpaid') {
-      return i18nT('dataset:training.status_paused_unpaid');
-    }
-    return i18nT('dataset:training.status_error');
+    return pausedStatus
+      ? pausedStatusTextMap[pausedStatus]
+      : i18nT('dataset:training.status_error');
   }
 
   if (slowestTrainingStatus === CollectionTrainingStatusEnum.running && slowestTrainingMode) {

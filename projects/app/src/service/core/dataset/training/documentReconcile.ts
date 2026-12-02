@@ -1,4 +1,4 @@
-import { DatasetCollectionTrainingPausedStatusSchema } from '@fastgpt/global/core/dataset/type';
+import { datasetTrainingPausedStatuses } from '@fastgpt/global/core/dataset/type';
 import {
   bridgeClientSessionToDbSession,
   mongoSessionRun
@@ -51,7 +51,7 @@ export const reconcileDatasetTrainingDocuments = async () => {
 /** 每个暂停团队查一次主库额度，扩容、删数据或充值回调中断可由下一次对账恢复。 */
 async function reconcilePausedDocuments(assertValid: () => void) {
   const cutoff = new Date(Date.now() - unpaidQaRetentionMs);
-  const pausedStatuses = [...DatasetCollectionTrainingPausedStatusSchema.options];
+  const pausedStatuses = [...datasetTrainingPausedStatuses];
   const teams = await MongoDatasetCollection.distinct('teamId', {
     'training.status': { $in: pausedStatuses }
   }).read('primary');

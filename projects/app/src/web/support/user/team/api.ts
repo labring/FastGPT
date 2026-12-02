@@ -1,5 +1,5 @@
 import { GET, POST, PUT, DELETE } from '@/web/common/api/request';
-import { unlockSystemTask } from '@/web/support/wallet/bill/api';
+import { unlockSystemTask } from '@/web/common/system/api';
 import type {
   CollaboratorListType,
   DeletePermissionQuery,

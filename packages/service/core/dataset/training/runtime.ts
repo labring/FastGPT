@@ -4,16 +4,23 @@ import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { datasetDataDocumentWorkStatuses } from '@fastgpt/global/core/dataset/data/utils';
 import { isDatasetTrainingPausedStatus } from '@fastgpt/global/core/dataset/training/utils';
 import {
-  DatasetCollectionTrainingPausedStatusSchema,
+  datasetTrainingPausedStatuses,
   type DatasetCollectionTrainingPausedStatus
 } from '@fastgpt/global/core/dataset/type';
+import { Types } from '../../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
+import { serviceEnv } from '../../../env';
 import { checkDatasetIndexLimit, checkTeamAIPoints } from '../../../support/permission/teamLimit';
 import { MongoDatasetCollection } from '../collection/schema';
-import { datasetDataTrainingStatusMatch } from '../data/query';
+import { datasetDataTrainingStatusMatch, getRunnableDatasetIndexMatch } from '../data/query';
 import { MongoDatasetData } from '../data/schema';
 import { datasetQaTrainingService } from './qaService';
-import { getDatasetTrainingResumeUpdate } from './mongo/progress';
+import {
+  getDatasetTrainingPauseUpdate,
+  getDatasetTrainingResumeUpdate,
+  getMongoTrainingRunMatch,
+  type DatasetTrainingRun
+} from './mongo/progress';
 import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { teamPoint } from '../../../support/wallet/sub/utils';
@@ -111,6 +118,119 @@ export const settleDatasetTrainingRoundAfterWrite = async (
   return result.modifiedCount > 0;
 };
 
+const pauseTeamBatchSize = 1000;
+
+/** 团队额度不足时在同一事务内先校验当前执行权，再仅暂停同团队仍有可执行工作的活跃集合。 */
+export const pauseTeamDatasetTrainingRuns = async (
+  {
+    teamId,
+    run,
+    status = 'paused_unpaid'
+  }: {
+    teamId: string;
+    run: DatasetTrainingRun;
+    status?: DatasetCollectionTrainingPausedStatus;
+  },
+  tx?: DbSession
+): Promise<boolean> => {
+  if (!tx) {
+    return runInTransaction(
+      (sessionTx) => pauseTeamDatasetTrainingRuns({ teamId, run, status }, sessionTx),
+      { dialect: 'mongo' }
+    );
+  }
+  const pauseUpdate = getDatasetTrainingPauseUpdate({ status, pausedAt: new Date() });
+  const session = bridgeDbSessionToClientSession(tx);
+  // 先校验当前 runId，避免已失权或刚恢复的旧 Worker 误暂停团队新轮次；与全队更新在同一事务提交。
+  const { matchedCount } = await MongoDatasetCollection.updateOne(
+    { ...getMongoTrainingRunMatch(run), teamId },
+    pauseUpdate,
+    { session }
+  );
+  if (!matchedCount) return false;
+
+  const siblings = await MongoDatasetCollection.find(
+    { teamId, 'training.status': 'active' },
+    { _id: 1, datasetId: 1, 'training.parse.status': 1 }
+  )
+    .session(session ?? null)
+    .lean();
+  if (siblings.length === 0) return true;
+
+  const pausableIds: Types.ObjectId[] = [];
+  const candidatesByDataset = new Map<string, Types.ObjectId[]>();
+  for (const sibling of siblings) {
+    const siblingOid = new Types.ObjectId(String(sibling._id));
+    if (sibling.training?.parse?.status === 'active') {
+      pausableIds.push(siblingOid);
+      continue;
+    }
+    const datasetId = String(sibling.datasetId);
+    const list = candidatesByDataset.get(datasetId);
+    if (list) {
+      list.push(siblingOid);
+    } else {
+      candidatesByDataset.set(datasetId, [siblingOid]);
+    }
+  }
+
+  const teamOid = new Types.ObjectId(teamId);
+  const runnableIndexMatch = getRunnableDatasetIndexMatch(serviceEnv.DATASET_SYNONYM_ENABLED);
+  // 同一 Mongo ClientSession 事务内必须串行查询；只暂停仍有可执行 QA 或分块的集合，避免误停纯失败集合。
+  for (const [datasetId, candidateOids] of candidatesByDataset) {
+    const datasetOid = new Types.ObjectId(datasetId);
+    for (let offset = 0; offset < candidateOids.length; offset += pauseTeamBatchSize) {
+      const batchOids = candidateOids.slice(offset, offset + pauseTeamBatchSize);
+      const qaCounts = await datasetQaTrainingService.countByCollections({
+        teamId,
+        datasetId,
+        collectionIds: batchOids.map((id) => String(id)),
+        tx
+      });
+      const qaRunnableIds = new Set(
+        qaCounts.filter(({ activeCount }) => activeCount > 0).map(({ _id }) => String(_id))
+      );
+      const remainingOids: Types.ObjectId[] = [];
+      for (const oid of batchOids) {
+        if (qaRunnableIds.has(String(oid))) {
+          pausableIds.push(oid);
+        } else {
+          remainingOids.push(oid);
+        }
+      }
+      if (remainingOids.length === 0) continue;
+
+      const runnableDataCols = await MongoDatasetData.aggregate<{ _id: Types.ObjectId }>([
+        {
+          $match: {
+            teamId: teamOid,
+            datasetId: datasetOid,
+            collectionId: { $in: remainingOids },
+            ...runnableIndexMatch
+          }
+        },
+        { $group: { _id: '$collectionId' } }
+      ]).session(session ?? null);
+      for (const { _id } of runnableDataCols) {
+        pausableIds.push(_id);
+      }
+    }
+  }
+
+  for (let offset = 0; offset < pausableIds.length; offset += pauseTeamBatchSize) {
+    await MongoDatasetCollection.updateMany(
+      {
+        teamId,
+        _id: { $in: pausableIds.slice(offset, offset + pauseTeamBatchSize) },
+        'training.status': 'active'
+      },
+      pauseUpdate,
+      { session }
+    );
+  }
+  return true;
+};
+
 /** 额度恢复后唤醒本团队暂停的工作；若仍有状态被额度阻塞，返回对应暂停状态列表。保持导出名与返回契约以兼容 Pro 支付回调。 */
 export const resumeUnpaidDatasetTraining = async ({
   teamId,
@@ -126,7 +246,7 @@ export const resumeUnpaidDatasetTraining = async ({
   refreshBalance?: boolean;
 }): Promise<void | DatasetCollectionTrainingPausedStatus[]> => {
   if (collectionIds !== undefined && collectionIds.length === 0) return;
-  const pausedStatuses = [...DatasetCollectionTrainingPausedStatusSchema.options];
+  const pausedStatuses = [...datasetTrainingPausedStatuses];
   const baseMatch = {
     teamId,
     ...(datasetId && { datasetId }),
@@ -152,32 +272,7 @@ export const resumeUnpaidDatasetTraining = async ({
   const resumableStatuses: DatasetCollectionTrainingPausedStatus[] = [];
   const blockedStatuses: DatasetCollectionTrainingPausedStatus[] = [];
 
-  if (hasCapacity) {
-    try {
-      await checkDatasetIndexLimit({ teamId, insertLen: 1 });
-      resumableStatuses.push(...existingStatuses);
-    } catch (error) {
-      if (error === TeamErrEnum.aiPointsNotEnough) {
-        blockedStatuses.push(...existingStatuses);
-      } else if (error === TeamErrEnum.datasetSizeNotEnough) {
-        blockedStatuses.push('paused_capacity');
-        if (hasUnpaid) {
-          try {
-            await checkTeamAIPoints(teamId, { refreshBalance });
-            resumableStatuses.push('paused_unpaid');
-          } catch (pointsError) {
-            if (pointsError === TeamErrEnum.aiPointsNotEnough) {
-              blockedStatuses.push('paused_unpaid');
-            } else {
-              throw pointsError;
-            }
-          }
-        }
-      } else {
-        throw error;
-      }
-    }
-  } else if (hasUnpaid) {
+  const checkUnpaid = async () => {
     try {
       await checkTeamAIPoints(teamId, { refreshBalance });
       resumableStatuses.push('paused_unpaid');
@@ -188,6 +283,24 @@ export const resumeUnpaidDatasetTraining = async ({
         throw error;
       }
     }
+  };
+
+  if (hasCapacity) {
+    try {
+      await checkDatasetIndexLimit({ teamId, insertLen: 1 });
+      resumableStatuses.push(...existingStatuses);
+    } catch (error) {
+      if (error === TeamErrEnum.aiPointsNotEnough) {
+        blockedStatuses.push(...existingStatuses);
+      } else if (error === TeamErrEnum.datasetSizeNotEnough) {
+        blockedStatuses.push('paused_capacity');
+        if (hasUnpaid) await checkUnpaid();
+      } else {
+        throw error;
+      }
+    }
+  } else if (hasUnpaid) {
+    await checkUnpaid();
   }
 
   if (resumableStatuses.length === 0) return blockedStatuses;
