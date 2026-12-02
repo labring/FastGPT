@@ -10,30 +10,40 @@ type MongoSessionCommitHookRegistries = {
   managedMongoSessions: WeakSet<ClientSession>;
   pendingMongoAfterCommit: WeakMap<ClientSession, AfterCommitCallback[]>;
   bridgedMongoSessions: WeakMap<ClientSession, DbSession>;
+  bridgedWrapperSessions: WeakSet<DbSession>;
 };
 
 const MONGO_SESSION_COMMIT_HOOKS_SYMBOL = Symbol.for('@fastgpt/service/mongo-session-commit-hooks');
 
 const getMongoSessionCommitHookRegistries = (): MongoSessionCommitHookRegistries => {
   const existing = Reflect.get(globalThis, MONGO_SESSION_COMMIT_HOOKS_SYMBOL) as
-    | MongoSessionCommitHookRegistries
+    | Partial<MongoSessionCommitHookRegistries>
     | undefined;
   if (existing !== undefined) {
-    return existing;
+    existing.managedMongoSessions ??= new WeakSet<ClientSession>();
+    existing.pendingMongoAfterCommit ??= new WeakMap<ClientSession, AfterCommitCallback[]>();
+    existing.bridgedMongoSessions ??= new WeakMap<ClientSession, DbSession>();
+    existing.bridgedWrapperSessions ??= new WeakSet<DbSession>();
+    return existing as MongoSessionCommitHookRegistries;
   }
   const registries: MongoSessionCommitHookRegistries = {
     managedMongoSessions: new WeakSet<ClientSession>(),
     pendingMongoAfterCommit: new WeakMap<ClientSession, AfterCommitCallback[]>(),
-    bridgedMongoSessions: new WeakMap<ClientSession, DbSession>()
+    bridgedMongoSessions: new WeakMap<ClientSession, DbSession>(),
+    bridgedWrapperSessions: new WeakSet<DbSession>()
   };
   Reflect.set(globalThis, MONGO_SESSION_COMMIT_HOOKS_SYMBOL, registries);
   return registries;
 };
 
 const getMongoLogger = () => getLogger(LogCategories?.INFRA?.MONGO ?? LogCategories?.SYSTEM);
-// 挂载至 globalThis Symbol，避免 Next.js 多服务端 chunk 重复加载时丢失托管会话与 afterCommit 映射
-const { managedMongoSessions, pendingMongoAfterCommit, bridgedMongoSessions } =
-  getMongoSessionCommitHookRegistries();
+// 挂载至 globalThis Symbol，避免 Next.js 多服务端 chunk 重复加载时丢失托管会话、包装代理身份与 afterCommit 映射
+const {
+  managedMongoSessions,
+  pendingMongoAfterCommit,
+  bridgedMongoSessions,
+  bridgedWrapperSessions
+} = getMongoSessionCommitHookRegistries();
 
 const runSafeCallback = async (callback: AfterCommitCallback): Promise<void> => {
   try {
@@ -42,6 +52,14 @@ const runSafeCallback = async (callback: AfterCommitCallback): Promise<void> => 
     getMongoLogger()?.error?.('Mongo afterCommit callback failed', { error });
   }
 };
+
+/** 标记由 `bridgeClientSessionToDbSession` 包装出的代理会话，跨 chunk 与反向映射共享同一生命周期。 */
+export const registerBridgedWrapperSession = (tx: DbSession): void => {
+  bridgedWrapperSessions.add(tx);
+};
+
+/** 判断 `DbSession` 是否为 `bridgeClientSessionToDbSession` 包装出的代理会话。 */
+export const isBridgedWrapperSession = (tx: DbSession): boolean => bridgedWrapperSessions.has(tx);
 
 /** 标记由 `mongoSessionRun` 托管生命周期的 MongoDB ClientSession。 */
 export const registerManagedMongoSession = (session: ClientSession): void => {
@@ -55,10 +73,10 @@ export const registerManagedMongoSession = (session: ClientSession): void => {
  * 同步注册 `onDbSessionDispose`：当外层 `runInTransaction` 因驱动内部瞬态重试或事务结束销毁该 `DbSession`
  * 时，立即摘除映射，防止后续重试误将 `afterCommit` 写入已废弃会话导致静默丢失。
  *
- * 已由 `mongoSessionRun` 托管的会话忽略绑定，避免双向桥接往返形成递归。
+ * 已由 `mongoSessionRun` 托管的会话及由正向桥接包装出的代理会话均忽略绑定，避免跨模块往返桥接形成递归。
  */
 export const registerBridgedMongoSession = (session: ClientSession, tx: DbSession): void => {
-  if (managedMongoSessions.has(session)) {
+  if (managedMongoSessions.has(session) || bridgedWrapperSessions.has(tx)) {
     return;
   }
   if (bridgedMongoSessions.get(session) === tx) {

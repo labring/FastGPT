@@ -682,4 +682,38 @@ describe('mongoSessionRun', () => {
       await col.drop().catch(() => undefined);
     }
   });
+
+  it('prevents self-reentrant afterCommit on cross-chunk round-trip bridging of unmanaged sessions', async () => {
+    vi.resetModules();
+    const chunkA = await import('@fastgpt/service/common/mongo/sessionRun');
+    const chunkAErrors = await import('@fastgpt/dal/db/errors');
+    vi.resetModules();
+    const chunkB = await import('@fastgpt/service/common/mongo/sessionRun');
+    expect(chunkA).not.toBe(chunkB);
+
+    // 1) 未托管非事务会话：chunk A 正向包装、chunk B 反向解包后，afterCommit 只执行一次且不重入自身
+    const idleSession = await connectionMongo.startSession();
+    const activeUnmanagedSession = await connectionMongo.startSession();
+    try {
+      const idleWrapper = chunkA.bridgeClientSessionToDbSession(idleSession, 'main')!;
+      expect(chunkB.bridgeDbSessionToClientSession(idleWrapper, 'main')).toBe(idleSession);
+      const idleCb = vi.fn();
+      idleWrapper.afterCommit(idleCb);
+      expect(idleCb).toHaveBeenCalledTimes(1);
+
+      // 2) 未托管活跃事务会话：chunk A 正向包装、chunk B 反向解包后，afterCommit 同步抛 DbConfigurationError 且不重入自身
+      activeUnmanagedSession.startTransaction();
+      const activeWrapper = chunkA.bridgeClientSessionToDbSession(activeUnmanagedSession, 'main')!;
+      expect(chunkB.bridgeDbSessionToClientSession(activeWrapper, 'main')).toBe(
+        activeUnmanagedSession
+      );
+      expect(() => activeWrapper.afterCommit(() => undefined)).toThrow(
+        chunkAErrors.DbConfigurationError
+      );
+      await activeUnmanagedSession.abortTransaction();
+    } finally {
+      await idleSession.endSession();
+      await activeUnmanagedSession.endSession();
+    }
+  });
 });

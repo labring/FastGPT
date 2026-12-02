@@ -100,6 +100,8 @@ const NON_IO_TX_HELPERS = new Set([
   'onDbSessionDispose',
   'registerManagedMongoSession',
   'registerBridgedMongoSession',
+  'registerBridgedWrapperSession',
+  'isBridgedWrapperSession',
   'scheduleMongoAfterCommitSync',
   'clearPendingMongoAfterCommit',
   'mongoSessionRun',
@@ -839,9 +841,94 @@ const getPromiseCombinatorInFlightOrigins = (call, scope, ts) => {
 };
 
 /**
+ * 提取 `Promise.race` / `Promise.any` 中**尚未由具名 pending 变量跟踪**的在途事务来源：
+ * - 若分支是已登记在 `scope.pendingTxOps` 中的具名标识符（如 `const op = write({ session }); await Promise.race([op, delay(10)])`），
+ *   它已由 `op` 自身跟踪（跳过 `await op` 时仍报错，显式 `await op` 后则正确解除挂起）；
+ * - 仅对匿名内联事务分支（如 `Promise.race([writeA({ session }), delay(100)])`）或动态参数收集无法被后续单独 `await` 清除的来源。
+ *
+ * @param {import('typescript').CallExpression} call
+ * @param {Scope} scope
+ * @param {import('typescript')} ts
+ * @returns {Set<string>}
+ */
+const getUntrackedCombinatorInFlightOrigins = (call, scope, ts) => {
+  const firstArg = call.arguments[0];
+  if (!firstArg) return new Set();
+  const unwrapped = unwrapTransparentExpr(firstArg, ts);
+
+  if (ts.isArrayLiteralExpression(unwrapped)) {
+    /** @type {Set<string>} */
+    const untracked = new Set();
+    for (const element of unwrapped.elements) {
+      if (ts.isSpreadElement(element)) {
+        addAll(
+          untracked,
+          collectTxOrigins(element.expression, scope, ts, {
+            enterCallbacks: true,
+            ignoreNewTxCallbacks: true,
+            includeClosureRefs: true
+          })
+        );
+        continue;
+      }
+      const elUnwrapped = unwrapTransparentExpr(element, ts);
+      if (isFunctionLikeNode(elUnwrapped, ts)) continue;
+      if (ts.isIdentifier(elUnwrapped) && scope.pendingTxOps.has(elUnwrapped.text)) {
+        continue;
+      }
+      addAll(
+        untracked,
+        collectTxOrigins(elUnwrapped, scope, ts, {
+          enterCallbacks: true,
+          ignoreNewTxCallbacks: true,
+          includeClosureRefs: true
+        })
+      );
+    }
+    return untracked;
+  }
+
+  return collectTxOrigins(unwrapped, scope, ts, {
+    enterCallbacks: true,
+    ignoreNewTxCallbacks: true,
+    includeClosureRefs: true
+  });
+};
+
+/**
+ * 判断表达式是否为一个会因 `await` 或 `async` 函数返回而触发 `.then()` 执行的惰性 Mongoose Query thenable
+ * （排除惰性 thunk 工厂 `() => ...` 与普通配置对象字面量 `{ ... }`）。
+ *
+ * @param {import('typescript').Expression} expr
+ * @param {Scope} scope
+ * @param {import('typescript')} ts
+ * @returns {Set<string>}
+ */
+const getThenableQueryExecutionOrigins = (expr, scope, ts) => {
+  const unwrapped = unwrapTransparentExpr(expr, ts);
+  if (isFunctionLikeNode(unwrapped, ts) || ts.isObjectLiteralExpression(unwrapped)) {
+    return new Set();
+  }
+  if (ts.isIdentifier(unwrapped) && isLazyQueryBuilder(scope, unwrapped.text)) {
+    return new Set(getTxCarrierOrigins(scope, unwrapped.text) ?? []);
+  }
+  if (
+    ts.isCallExpression(unwrapped) &&
+    (isProvablyLazyQueryBuilderInit(unwrapped, scope, ts) ||
+      isLazyQueryMutatorCall(unwrapped, scope, ts) ||
+      startsFromQueryConstructor(unwrapped, ts))
+  ) {
+    return collectTxOrigins(unwrapped, scope, ts, { enterCallbacks: false, skipAwaited: true });
+  }
+  return new Set();
+};
+
+/**
  * 统一检查函数（内联回调或命名闭包）的**直接执行体**是否会立即发起使用外层事务会话的数据库 I/O。
  * 不深入嵌套返回函数（如 `const makeTask = (id) => () => write({ id, session })` 只构造惰性 thunk，
- * 不启动任何数据库写入，因此返回空集合；内联与命名回调保持 100% 一致）。
+ * 不启动任何数据库写入，因此返回空集合；内联与命名回调保持 100% 一致）；
+ * 但若函数内直接 `await` 或由 `async` 函数返回 Mongoose Query thenable（如 `async id => Model.findById(id).session(session)`），
+ * 运行时会立即触发 `Query.then()` 执行查询，因此计入直接事务 I/O。
  *
  * @param {import('typescript').FunctionLikeDeclaration} fn
  * @param {Scope} outerScope
@@ -853,6 +940,7 @@ const collectDirectFnTxIoOrigins = (fn, outerScope, ts) => {
   const ioOrigins = new Set();
   if (!fn.body) return ioOrigins;
 
+  const fnIsAsync = isAsyncFunction(fn, ts);
   const paramNames = collectParamNames(fn, ts);
   // 若函数显式声明了自己的 session/tx 参数，则是否携带外层事务由调用实参决定，不无条件视为外层闭包
   for (const p of paramNames) {
@@ -870,6 +958,14 @@ const collectDirectFnTxIoOrigins = (fn, outerScope, ts) => {
     if (!node || ts.isTypeNode(node)) return;
     // 关键：不跨入嵌套返回函数/内部 thunk，避免把 `id => () => write({ id, session })` 误判为直接执行写入
     if (isFunctionLikeNode(node, ts) && node !== fn) return;
+
+    if (ts.isAwaitExpression(node)) {
+      addAll(ioOrigins, getThenableQueryExecutionOrigins(node.expression, cbScope, ts));
+    }
+
+    if (fnIsAsync && ts.isReturnStatement(node) && node.expression) {
+      addAll(ioOrigins, getThenableQueryExecutionOrigins(node.expression, cbScope, ts));
+    }
 
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
       const varName = node.name.text;
@@ -921,6 +1017,10 @@ const collectDirectFnTxIoOrigins = (fn, outerScope, ts) => {
   };
 
   walk(fn.body);
+  // 简写异步箭头函数（如 `async id => Model.findById(id).session(session)`）隐式返回表达式并立刻触发 Query.then()
+  if (fnIsAsync && !ts.isBlock(fn.body)) {
+    addAll(ioOrigins, getThenableQueryExecutionOrigins(fn.body, cbScope, ts));
+  }
   return ioOrigins;
 };
 
@@ -1124,7 +1224,9 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
           }
         }
         // `await Promise.race([writeA({ session }), delay(100)])` / `Promise.any(...)` 返回后，
-        // 落败分支的事务操作可能仍在后台运行，必须登记为未收敛的在途来源以拦截后续同会话操作。
+        // 仅对无法通过后续具名 `await op` 确认结束的匿名在途事务分支登记不可清除的挂起标记；
+        // 若事务分支是已登记的具名 `op`（如 `await Promise.race([op, delay(10)])`），由 `op` 自身继续保持 pending，
+        // 跳过 `await op` 时仍报错，显式 `await op` 后即可恢复串行写入。
         const inner = unwrapTransparentExpr(node.expression, ts);
         if (ts.isCallExpression(inner)) {
           const kind = getPromiseCombinatorKind(inner, ts);
@@ -1133,10 +1235,10 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
             const hasMultipleBranches =
               !arg0 || !ts.isArrayLiteralExpression(arg0) || arg0.elements.length >= 2;
             if (hasMultipleBranches) {
-              const inFlight = getPromiseCombinatorInFlightOrigins(inner, scope, ts);
-              if (inFlight.size > 0) {
+              const untrackedInFlight = getUntrackedCombinatorInFlightOrigins(inner, scope, ts);
+              if (untrackedInFlight.size > 0) {
                 const key = `__non_settling_${inner.pos}`;
-                scope.pendingTxOps.set(key, inFlight);
+                scope.pendingTxOps.set(key, untrackedInFlight);
                 scope.nonSettlingPendingVars.add(key);
               }
             }
@@ -1348,16 +1450,20 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
               }
             }
 
-            // 未 await 的 Promise 组合器（如 `const p = Promise.all([writeA({ session }), fetchMeta()])`）
-            // 内部即使只有一支事务写，在 `await p` 完成前仍处于在途状态，必须登记到 pendingTxOps。
+            // 未 await 的 Promise 组合器：
+            // - `all`/`allSettled`：保留全部在途来源直至 `await varName`；
+            // - `race`/`any`：仅对匿名未跟踪分支标记不可清除，已登记的具名 `op` 由 `op` 自身控制解除。
             if (ts.isCallExpression(unwrapped)) {
               const combinatorKind = getPromiseCombinatorKind(unwrapped, ts);
               if (combinatorKind) {
-                const inFlight = getPromiseCombinatorInFlightOrigins(unwrapped, scope, ts);
+                const isNonSettling = NON_SETTLING_COMBINATOR_METHODS.has(combinatorKind);
+                const inFlight = isNonSettling
+                  ? getUntrackedCombinatorInFlightOrigins(unwrapped, scope, ts)
+                  : getPromiseCombinatorInFlightOrigins(unwrapped, scope, ts);
                 if (inFlight.size > 0) {
                   scope.pendingTxOps.set(varName, new Set(inFlight));
                   scope.txCarriers.set(varName, new Set(inFlight));
-                  if (NON_SETTLING_COMBINATOR_METHODS.has(combinatorKind)) {
+                  if (isNonSettling) {
                     scope.nonSettlingPendingVars.add(varName);
                   }
                 }
@@ -1434,11 +1540,14 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
           if (ts.isCallExpression(rhs)) {
             const combinatorKind = getPromiseCombinatorKind(rhs, ts);
             if (combinatorKind) {
-              const inFlight = getPromiseCombinatorInFlightOrigins(rhs, scope, ts);
+              const isNonSettling = NON_SETTLING_COMBINATOR_METHODS.has(combinatorKind);
+              const inFlight = isNonSettling
+                ? getUntrackedCombinatorInFlightOrigins(rhs, scope, ts)
+                : getPromiseCombinatorInFlightOrigins(rhs, scope, ts);
               if (inFlight.size > 0) {
                 scope.pendingTxOps.set(expr.left.text, new Set(inFlight));
                 scope.txCarriers.set(expr.left.text, new Set(inFlight));
-                if (NON_SETTLING_COMBINATOR_METHODS.has(combinatorKind)) {
+                if (isNonSettling) {
                   scope.nonSettlingPendingVars.add(expr.left.text);
                 }
               }
