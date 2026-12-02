@@ -20,14 +20,17 @@ export const postCreatePayBill = (data: CreateBillPropsType) =>
     deduplicate: true
   });
 
+/** 额度变动后触发服务端解锁暂停中的训练任务，后台失败不影响主流程结果。 */
+export const unlockSystemTask = () => {
+  void GET('/common/system/unlockTask').catch(() => {});
+};
+
 export const checkBalancePayResult = (payId: string): Promise<CheckPayResultResponseType> =>
   GET<CheckPayResultResponseType>(`/proApi/support/wallet/bill/pay/checkPayResult`, { payId }).then(
     (data) => {
-      try {
-        if (data.status === BillStatusEnum.SUCCESS) {
-          GET('/common/system/unlockTask');
-        }
-      } catch (error) {}
+      if (data.status === BillStatusEnum.SUCCESS) {
+        unlockSystemTask();
+      }
       return data;
     }
   );
@@ -35,7 +38,10 @@ export const checkBalancePayResult = (payId: string): Promise<CheckPayResultResp
 export const putUpdatePayment = (data: UpdatePaymentPropsType) =>
   PUT<UpdateBillResponseType>(`/proApi/support/wallet/bill/pay/updatePayment`, data);
 
-export const balanceConversion = () => GET<void>(`/proApi/support/wallet/bill/balanceConversion`);
+export const balanceConversion = () =>
+  GET<void>(`/proApi/support/wallet/bill/balanceConversion`).then(() => {
+    unlockSystemTask();
+  });
 
 export const cancelBill = (data: CancelBillPropsType) =>
   POST(`/proApi/support/wallet/bill/cancel`, data);
