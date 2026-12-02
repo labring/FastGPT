@@ -1,12 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { createVitestStorageMock } from '@fastgpt-sdk/storage';
+import { getMongoServerTime } from '@fastgpt/dal/db/testing';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
-import { MongoS3UploadSession } from '@fastgpt/service/common/s3/accessLink/uploadSession/schema';
+import { hashS3UploadToken } from '@fastgpt/service/common/s3/accessLink/utils';
+import { s3UploadSessionService } from '@fastgpt/service/common/s3/accessLink/uploadSession/sessionService';
 import { S3_MULTIPART_COMPLETING_LEASE_MS } from '@fastgpt/service/common/s3/config/constants';
 import { MULTIPART_OBJECT_MARKER_METADATA_KEY } from '@fastgpt/global/common/file/constants';
 import { isFileNotFoundError } from '@fastgpt/service/common/s3/utils/assert';
 import type { UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type';
+
+const getUploadSessionByToken = (token: string) =>
+  s3UploadSessionService.findByTokenHash({ tokenHash: hashS3UploadToken(token) });
 
 const { S3BaseBucket } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/buckets/base')
@@ -208,7 +214,7 @@ describe('S3BaseBucket Multipart helpers', () => {
     ).rejects.toMatchObject({ Code: 'NoSuchUpload' });
 
     expect(storage.abortMultipartUpload).toHaveBeenCalledTimes(1);
-    expect((await MongoS3UploadSession.findOne({ objectKey: fileKey }))?.multipart).toMatchObject({
+    expect((await getUploadSessionByToken(token))?.multipart).toMatchObject({
       status: 'aborted'
     });
     expect(
@@ -243,7 +249,7 @@ describe('S3BaseBucket Multipart helpers', () => {
       })
     ).rejects.toThrow('complete gateway timeout');
 
-    expect((await MongoS3UploadSession.findOne({ objectKey: fileKey }))?.multipart).toMatchObject({
+    expect((await getUploadSessionByToken(token))?.multipart).toMatchObject({
       status: 'completing'
     });
     expect(
@@ -280,12 +286,19 @@ describe('S3BaseBucket Multipart helpers', () => {
       contentLength: 4
     });
 
-    await MongoS3UploadSession.updateOne(
-      { objectKey: fileKey },
+    const uploadSessionsCol = connectionMongo.connection.db?.collection('s3_upload_sessions');
+    if (!uploadSessionsCol) {
+      throw new Error('MongoDB test connection is not ready');
+    }
+    const serverNow = await getMongoServerTime(connectionMongo);
+    await uploadSessionsCol.updateOne(
+      { tokenHash: hashS3UploadToken(token) },
       {
         $set: {
           'multipart.status': 'completing',
-          'multipart.completingAt': new Date(Date.now() - S3_MULTIPART_COMPLETING_LEASE_MS - 1)
+          'multipart.completingAt': new Date(
+            serverNow.getTime() - S3_MULTIPART_COMPLETING_LEASE_MS - 1_000
+          )
         }
       }
     );
@@ -298,9 +311,123 @@ describe('S3BaseBucket Multipart helpers', () => {
     ).resolves.toMatchObject({ key: fileKey });
 
     expect(storage.__multipartUploads.size).toBe(0);
-    expect((await MongoS3UploadSession.findOne({ objectKey: fileKey }))?.multipart).toMatchObject({
+    expect((await getUploadSessionByToken(token))?.multipart).toMatchObject({
       status: 'completed'
     });
+  });
+
+  it('prevents premature lease theft under fast local clock skew and still reclaims expired leases under slow local clock skew', async () => {
+    const { storage, bucket } = createBucket();
+    const result = await bucket.createMultipartUploadAccessUrl(
+      {
+        rawKey: fileKey,
+        filename: 'clock-skew-file.bin',
+        size: 4
+      },
+      {
+        partSize: 4,
+        uploadPolicy: multipartUploadPolicy
+      }
+    );
+    const token = result.url.split('/').at(-1) || '';
+    const part = await bucket.uploadMultipartPart({
+      token,
+      partNumber: 1,
+      body: Buffer.alloc(4),
+      contentLength: 4
+    });
+
+    const uploadSessionsCol = connectionMongo.connection.db?.collection('s3_upload_sessions');
+    if (!uploadSessionsCol) {
+      throw new Error('MongoDB test connection is not ready');
+    }
+
+    const { markS3MultipartUploadCompleting, markS3MultipartUploadCompleted } =
+      await import('@fastgpt/service/common/s3/accessLink/uploadSession/service');
+    const initialAttemptId = await markS3MultipartUploadCompleting(token);
+    expect(initialAttemptId).toEqual(expect.any(String));
+
+    // 1. 距 5 分钟租约到期还有 5 秒时，本地时钟快 10 秒的重试实例不得抢占完成权
+    const mongoNowMs = (await getMongoServerTime(connectionMongo)).getTime();
+    await uploadSessionsCol.updateOne(
+      { tokenHash: hashS3UploadToken(token) },
+      {
+        $set: {
+          'multipart.completingAt': new Date(
+            mongoNowMs - (S3_MULTIPART_COMPLETING_LEASE_MS - 5_000)
+          )
+        }
+      }
+    );
+
+    const realNow = Date.now;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + 10_000);
+    try {
+      await expect(
+        bucket.completeMultipartUpload({
+          token,
+          parts: [{ partNumber: 1, etag: part.etag }]
+        })
+      ).rejects.toThrow('Multipart upload session is completing');
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+
+    // 原持有者仍可凭原 completionAttemptId 正常完成
+    await expect(markS3MultipartUploadCompleted(token, initialAttemptId!)).resolves.toBe(true);
+    expect((await getUploadSessionByToken(token))?.multipart).toMatchObject({
+      status: 'completed',
+      completionAttemptId: initialAttemptId
+    });
+
+    // 2. 服务端租约确已过期时，本地时钟慢 30 秒的重试实例依然可以回收租约并完成上传
+    const expiredRes = await bucket.createMultipartUploadAccessUrl(
+      {
+        rawKey: fileKey,
+        filename: 'clock-skew-expired.bin',
+        size: 4
+      },
+      {
+        partSize: 4,
+        uploadPolicy: multipartUploadPolicy
+      }
+    );
+    const expiredToken = expiredRes.url.split('/').at(-1) || '';
+    const expiredPart = await bucket.uploadMultipartPart({
+      token: expiredToken,
+      partNumber: 1,
+      body: Buffer.alloc(4),
+      contentLength: 4
+    });
+    const staleAttemptId = await markS3MultipartUploadCompleting(expiredToken);
+    const afterExpiryNow = await getMongoServerTime(connectionMongo);
+    await uploadSessionsCol.updateOne(
+      { tokenHash: hashS3UploadToken(expiredToken) },
+      {
+        $set: {
+          'multipart.completingAt': new Date(
+            afterExpiryNow.getTime() - (S3_MULTIPART_COMPLETING_LEASE_MS + 5_000)
+          )
+        }
+      }
+    );
+
+    const slowClockSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() - 30_000);
+    try {
+      await expect(
+        bucket.completeMultipartUpload({
+          token: expiredToken,
+          parts: [{ partNumber: 1, etag: expiredPart.etag }]
+        })
+      ).resolves.toMatchObject({ key: fileKey });
+    } finally {
+      slowClockSpy.mockRestore();
+    }
+
+    expect(storage.__multipartUploads.size).toBe(1);
+    const completedAfterReclaim = (await getUploadSessionByToken(expiredToken))?.multipart;
+    expect(completedAfterReclaim?.status).toBe('completed');
+    expect(completedAfterReclaim?.completionAttemptId).not.toBe(staleAttemptId);
   });
 
   it('does not abort the provider upload while complete owns the session', async () => {
@@ -428,7 +555,7 @@ describe('S3BaseBucket Multipart helpers', () => {
       .mockRejectedValueOnce(new Error('storage offline'));
 
     await expect(bucket.abortMultipartUpload({ token })).rejects.toThrow('storage offline');
-    expect((await MongoS3UploadSession.findOne({ objectKey: fileKey }))?.multipart).toMatchObject({
+    expect((await getUploadSessionByToken(token))?.multipart).toMatchObject({
       status: 'aborted'
     });
     expect(
@@ -532,9 +659,7 @@ describe('S3BaseBucket Multipart helpers', () => {
 
     expect(storage.getObjectMetadata).toHaveBeenCalledWith({ key: fileKey });
     expect(storage.abortMultipartUpload).not.toHaveBeenCalled();
-    expect((await MongoS3UploadSession.findOne({ objectKey: fileKey }))?.multipart?.status).toBe(
-      'completed'
-    );
+    expect((await getUploadSessionByToken(token))?.multipart?.status).toBe('completed');
     expect(
       (await MongoS3TTL.findOne({ bucketName: 'fastgpt-private', minioKey: fileKey }))?.multipart
     ).toBeUndefined();
@@ -570,7 +695,7 @@ describe('S3BaseBucket Multipart helpers', () => {
     ).rejects.toMatchObject({ Code: 'NoSuchUpload' });
 
     expect(storage.abortMultipartUpload).toHaveBeenCalledTimes(1);
-    expect((await MongoS3UploadSession.findOne({ objectKey: fileKey }))?.multipart).toMatchObject({
+    expect((await getUploadSessionByToken(token))?.multipart).toMatchObject({
       status: 'aborted'
     });
     expect(
@@ -641,7 +766,7 @@ describe('S3BaseBucket Multipart helpers', () => {
   it('aborts the provider upload when the upload session cannot be created', async () => {
     const { storage, bucket } = createBucket();
     const createSessionSpy = vi
-      .spyOn(MongoS3UploadSession, 'create')
+      .spyOn(s3UploadSessionService, 'create')
       .mockRejectedValueOnce(new Error('session create failed'));
 
     try {
@@ -672,7 +797,7 @@ describe('S3BaseBucket Multipart helpers', () => {
   it('keeps the TTL cleanup credential when session creation fails to abort', async () => {
     const { storage, bucket } = createBucket();
     const createSessionSpy = vi
-      .spyOn(MongoS3UploadSession, 'create')
+      .spyOn(s3UploadSessionService, 'create')
       .mockRejectedValueOnce(new Error('session create failed'));
     vi.spyOn(storage, 'abortMultipartUpload').mockRejectedValueOnce(new Error('storage offline'));
 
@@ -710,7 +835,7 @@ describe('S3BaseBucket Multipart helpers', () => {
   it('removes the TTL when initialization cleanup returns NoSuchUpload', async () => {
     const { storage, bucket } = createBucket();
     const createSessionSpy = vi
-      .spyOn(MongoS3UploadSession, 'create')
+      .spyOn(s3UploadSessionService, 'create')
       .mockRejectedValueOnce(new Error('session create failed'));
     vi.spyOn(storage, 'abortMultipartUpload').mockRejectedValueOnce({ Code: 'NoSuchUpload' });
 

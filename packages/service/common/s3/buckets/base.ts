@@ -716,12 +716,10 @@ export class S3BaseBucket {
       }
 
       if (currentStatus === 'completing') {
-        const reclaimBefore = new Date(Date.now() - S3_MULTIPART_COMPLETING_LEASE_MS);
-        const completingAt = currentMultipart.completingAt;
-        const leaseExpired = !completingAt || completingAt <= reclaimBefore;
-        if (leaseExpired) {
-          completionAttemptId = await retryS3MultipartUploadCompleting(params.token, reclaimBefore);
-        }
+        completionAttemptId = await retryS3MultipartUploadCompleting(
+          params.token,
+          S3_MULTIPART_COMPLETING_LEASE_MS
+        );
       }
 
       if (!completionAttemptId) {

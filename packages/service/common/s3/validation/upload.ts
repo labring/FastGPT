@@ -1,6 +1,7 @@
 import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
+import type { UploadFileHint } from '@fastgpt/global/common/file/s3/type';
 import type { UploadConstraints, UploadConstraintsInput } from '../contracts/type';
-import type { UploadFileHint, UploadPolicy } from '../uploadPolicy/type';
+import type { UploadPolicy } from '../uploadPolicy/type';
 import { decodeS3Filename } from '../filename';
 import {
   createUploadPolicy,

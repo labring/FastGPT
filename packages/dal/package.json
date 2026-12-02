@@ -83,6 +83,8 @@
     "./db/repos/openApiTag/repo.type": "./db/repos/openApiTag/repo.type.ts",
     "./db/repos/s3DownloadAlias/repo": "./db/repos/s3DownloadAlias/repo.ts",
     "./db/repos/s3DownloadAlias/repo.type": "./db/repos/s3DownloadAlias/repo.type.ts",
+    "./db/repos/s3UploadSession/repo": "./db/repos/s3UploadSession/repo.ts",
+    "./db/repos/s3UploadSession/repo.type": "./db/repos/s3UploadSession/repo.type.ts",
     "./db/repos/timerLock/repo": "./db/repos/timerLock/repo.ts",
     "./db/repos/timerLock/repo.type": "./db/repos/timerLock/repo.type.ts",
     "./db/repos/ttsBuffer/repo": "./db/repos/ttsBuffer/repo.ts",

@@ -1,4 +1,4 @@
-import { clearTestDalMongoModels } from '@fastgpt/dal/db/testing';
+import { clearTestDalMongoModels, getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { connectionLogMongo, connectionMongo } from '@fastgpt/service/common/mongo';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const resetS3TestModules = () => {
   vi.resetModules();
   clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
+};
+
+const getMongoTestCollection = (name: string) => {
+  const database = connectionMongo.connection.db;
+  if (!database) {
+    throw new Error('MongoDB test connection is not ready');
+  }
+  return database.collection(name);
 };
 
 const strongFileTokenKey = '1234567890abcdef1234567890abcdef';
@@ -34,19 +42,32 @@ const loadAccessLinkModules = async (
   vi.stubEnv('FE_DOMAIN', 'https://ignored-legacy.test');
   vi.stubEnv('NEXT_PUBLIC_BASE_URL', env.nextPublicBaseUrl ?? '/fastgpt');
 
-  const [accessLink, downloadAliasServiceMod, downloadAliasStoreMod, uploadSessionSchema] =
-    await Promise.all([
-      import('@fastgpt/service/common/s3/accessLink'),
-      import('@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService'),
-      import('@fastgpt/service/common/s3/accessLink/downloadAlias/store'),
-      import('@fastgpt/service/common/s3/accessLink/uploadSession/schema')
-    ]);
+  const [
+    accessLink,
+    accessLinkServiceMod,
+    accessLinkUtils,
+    downloadAliasServiceMod,
+    downloadAliasStoreMod,
+    uploadSessionServiceMod,
+    uploadSessionStoreMod
+  ] = await Promise.all([
+    import('@fastgpt/service/common/s3/accessLink'),
+    import('@fastgpt/service/common/s3/accessLink/accessLinkService'),
+    import('@fastgpt/service/common/s3/accessLink/utils'),
+    import('@fastgpt/service/common/s3/accessLink/downloadAlias/aliasService'),
+    import('@fastgpt/service/common/s3/accessLink/downloadAlias/store'),
+    import('@fastgpt/service/common/s3/accessLink/uploadSession/sessionService'),
+    import('@fastgpt/service/common/s3/accessLink/uploadSession/store')
+  ]);
 
   return {
     ...accessLink,
+    s3AccessLinkService: accessLinkServiceMod.s3AccessLinkService,
+    hashS3UploadToken: accessLinkUtils.hashS3UploadToken,
     s3DownloadAliasService: downloadAliasServiceMod.s3DownloadAliasService,
     s3DownloadAliasStore: downloadAliasStoreMod.s3DownloadAliasStore,
-    MongoS3UploadSession: uploadSessionSchema.MongoS3UploadSession
+    s3UploadSessionService: uploadSessionServiceMod.s3UploadSessionService,
+    s3UploadSessionStore: uploadSessionStoreMod.s3UploadSessionStore
   };
 };
 
@@ -102,10 +123,9 @@ describe('s3 access link', () => {
       parseSignedS3DownloadAlias,
       verifyS3DownloadAccess,
       revokeS3DownloadAlias,
-      s3DownloadAliasService,
-      MongoS3UploadSession
+      s3DownloadAliasService
     } = await loadAccessLinkModules();
-    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
+    const aliasesCol = getMongoTestCollection('s3_download_aliases');
     const params = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/file.png',
@@ -154,9 +174,8 @@ describe('s3 access link', () => {
   });
 
   it('uses one batch lookup and insert on s3DownloadAliasStore for unique download aliases', async () => {
-    const { createS3DownloadAccessUrls, s3DownloadAliasStore, MongoS3UploadSession } =
-      await loadAccessLinkModules();
-    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
+    const { createS3DownloadAccessUrls, s3DownloadAliasStore } = await loadAccessLinkModules();
+    const aliasesCol = getMongoTestCollection('s3_download_aliases');
     const findByAliasKeysWithNowSpy = vi.spyOn(s3DownloadAliasStore, 'findByAliasKeysWithNow');
     const createManySpy = vi.spyOn(s3DownloadAliasStore, 'createMany');
     const firstParams = {
@@ -217,16 +236,12 @@ describe('s3 access link', () => {
   });
 
   it('uses public download URL prefix without changing upload URLs', async () => {
-    const {
-      createS3DownloadAccessUrl,
-      createS3UploadAccessUrl,
-      verifyS3DownloadAccess,
-      MongoS3UploadSession
-    } = await loadAccessLinkModules({
-      fileDomain: 'https://app.example.com/',
-      fileDownloadPublicUrlPrefix: 'https://files.example.com/'
-    });
-    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
+    const { createS3DownloadAccessUrl, createS3UploadAccessUrl, verifyS3DownloadAccess } =
+      await loadAccessLinkModules({
+        fileDomain: 'https://app.example.com/',
+        fileDownloadPublicUrlPrefix: 'https://files.example.com/'
+      });
+    const aliasesCol = getMongoTestCollection('s3_download_aliases');
     const downloadParams = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/public-prefix.png',
@@ -287,13 +302,9 @@ describe('s3 access link', () => {
   });
 
   it('extends download alias purgeAt without creating another alias document', async () => {
-    const {
-      createS3DownloadAccessUrl,
-      parseSignedS3DownloadAlias,
-      s3DownloadAliasService,
-      MongoS3UploadSession
-    } = await loadAccessLinkModules();
-    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
+    const { createS3DownloadAccessUrl, parseSignedS3DownloadAlias, s3DownloadAliasService } =
+      await loadAccessLinkModules();
+    const aliasesCol = getMongoTestCollection('s3_download_aliases');
     const params = {
       bucketName: 'fastgpt-private',
       objectKey: 'dataset/team-1/long-lived.png',
@@ -665,7 +676,8 @@ describe('s3 access link', () => {
       createS3UploadAccessUrl,
       verifyS3UploadSessionToken,
       parseSignedS3DownloadAlias,
-      MongoS3UploadSession
+      hashS3UploadToken,
+      s3UploadSessionService
     } = await loadAccessLinkModules();
 
     const url = await createS3UploadAccessUrl({
@@ -695,14 +707,17 @@ describe('s3 access link', () => {
       }
     });
     const token = extractLastPathSegment(url);
+    const expectedTokenHash = hashS3UploadToken(token);
 
     expect(url).toMatch(
       /^https:\/\/files\.example\.com\/fastgpt\/api\/system\/file\/u\/[A-Za-z0-9_-]{22}$/
     );
     expect(() => parseSignedS3DownloadAlias(token)).toThrow('InvalidSignedAlias');
 
-    const sessions = await MongoS3UploadSession.find({}).lean();
+    const uploadSessionsCol = getMongoTestCollection('s3_upload_sessions');
+    const sessions = await uploadSessionsCol.find({}).toArray();
     expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.tokenHash).toBe(expectedTokenHash);
     expect(sessions[0]?.tokenHash).toMatch(/^[a-f0-9]{64}$/);
     expect(sessions[0]?.tokenHash).not.toBe(token);
     expect(sessions[0]).not.toHaveProperty('uploadConstraints');
@@ -725,12 +740,15 @@ describe('s3 access link', () => {
         filename: 'file',
         declaredExtension: '.txt',
         source: 'remote-url'
+      },
+      metadata: {
+        originFilename: 'file.txt'
       }
     });
 
-    const usedSession = await MongoS3UploadSession.findOne({
-      tokenHash: sessions[0]?.tokenHash
-    }).lean();
+    const usedSession = await s3UploadSessionService.findByTokenHash({
+      tokenHash: expectedTokenHash
+    });
     expect(usedSession?.usedAt).toBeInstanceOf(Date);
   });
 
@@ -741,7 +759,8 @@ describe('s3 access link', () => {
       markS3MultipartUploadCompleting,
       markS3MultipartUploadCompleted,
       markS3MultipartUploadAborted,
-      MongoS3UploadSession
+      hashS3UploadToken,
+      s3UploadSessionService
     } = await loadAccessLinkModules();
     const url = await createS3UploadAccessUrl({
       bucketName: 'fastgpt-private',
@@ -776,7 +795,9 @@ describe('s3 access link', () => {
     );
     expect(await markS3MultipartUploadAborted(token)).toBe(false);
 
-    const session = await MongoS3UploadSession.findOne({}).lean();
+    const session = await s3UploadSessionService.findByTokenHash({
+      tokenHash: hashS3UploadToken(token)
+    });
     expect(session?.multipart).toMatchObject({
       uploadId: 'upload-1',
       status: 'completed',
@@ -844,7 +865,8 @@ describe('s3 access link', () => {
       createS3UploadAccessUrl,
       markS3MultipartUploadCompleted,
       markS3MultipartUploadAborted,
-      MongoS3UploadSession
+      hashS3UploadToken,
+      s3UploadSessionService
     } = await loadAccessLinkModules();
     const url = await createS3UploadAccessUrl({
       bucketName: 'fastgpt-private',
@@ -867,9 +889,99 @@ describe('s3 access link', () => {
     expect(await markS3MultipartUploadAborted(token)).toBe(false);
     expect(await markS3MultipartUploadCompleted(token, 'stale-attempt')).toBe(false);
 
-    const session = await MongoS3UploadSession.findOne({}).lean();
+    const session = await s3UploadSessionService.findByTokenHash({
+      tokenHash: hashS3UploadToken(token)
+    });
     expect(session?.multipart?.status).toBe('aborted');
     expect(session?.multipart?.abortedAt).toBeInstanceOf(Date);
+  });
+
+  it('enforces leaseMs precedence over reclaimBefore consistently on real MongoDB store and SDK dispatch', async () => {
+    const {
+      createS3UploadAccessUrl,
+      markS3MultipartUploadCompleting,
+      s3AccessLinkService,
+      s3UploadSessionStore,
+      hashS3UploadToken,
+      s3UploadSessionService
+    } = await loadAccessLinkModules();
+    const url = await createS3UploadAccessUrl({
+      bucketName: 'fastgpt-private',
+      objectKey: `dataset/team-1/dual-lease-mongo-${Date.now()}.pdf`,
+      expiredTime: getFutureDate(30),
+      maxSize: 100 * 1024 * 1024,
+      uploadPolicy: {
+        defaultContentType: 'application/pdf'
+      },
+      multipart: {
+        uploadId: 'upload-dual-mongo',
+        partSize: 8 * 1024 * 1024,
+        totalSize: 50 * 1024 * 1024,
+        status: 'active'
+      }
+    });
+    const token = extractLastPathSegment(url);
+    const tokenHash = hashS3UploadToken(token);
+    const firstAttemptId = await markS3MultipartUploadCompleting(token);
+    expect(firstAttemptId).toEqual(expect.any(String));
+
+    const uploadSessionsCol = getMongoTestCollection('s3_upload_sessions');
+    const mongoNow = await getMongoServerTime(connectionMongo);
+    await uploadSessionsCol.updateOne(
+      { tokenHash },
+      {
+        $set: {
+          'multipart.completingAt': new Date(mongoNow.getTime() - 60_000)
+        }
+      }
+    );
+
+    // 占用 60s 后同时传 5 分钟 leaseMs 与 30s 前 reclaimBefore：与内存 store 一致拒绝接管
+    await expect(
+      s3AccessLinkService.markMultipartCompleting({
+        token,
+        leaseMs: 5 * 60_000,
+        reclaimBefore: new Date(mongoNow.getTime() - 30_000)
+      })
+    ).resolves.toBeNull();
+    await expect(
+      s3UploadSessionStore.markMultipartCompleting({
+        tokenHash,
+        completionAttemptId: 'direct-store-rejected',
+        completingAt: new Date(),
+        leaseMs: 5 * 60_000,
+        reclaimBefore: new Date(mongoNow.getTime() - 30_000)
+      })
+    ).resolves.toBeNull();
+
+    // 反向双参数：leaseMs 已到期但 reclaimBefore 未到期 -> 仍按 leaseMs 接管
+    const leaseReclaimedAttemptId = await s3AccessLinkService.markMultipartCompleting({
+      token,
+      leaseMs: 30_000,
+      reclaimBefore: new Date(mongoNow.getTime() - 120_000)
+    });
+    expect(leaseReclaimedAttemptId).toEqual(expect.any(String));
+    expect(leaseReclaimedAttemptId).not.toBe(firstAttemptId);
+
+    // 仅传旧参数 reclaimBefore 时仍支持按截止点折算接管
+    const secondMongoNow = await getMongoServerTime(connectionMongo);
+    await uploadSessionsCol.updateOne(
+      { tokenHash },
+      {
+        $set: {
+          'multipart.completingAt': new Date(secondMongoNow.getTime() - 60_000)
+        }
+      }
+    );
+    const legacyReclaimedAttemptId = await s3AccessLinkService.markMultipartCompleting({
+      token,
+      reclaimBefore: new Date(secondMongoNow.getTime() - 30_000)
+    });
+    expect(legacyReclaimedAttemptId).toEqual(expect.any(String));
+    expect(legacyReclaimedAttemptId).not.toBe(leaseReclaimedAttemptId);
+
+    const updated = await s3UploadSessionService.findByTokenHash({ tokenHash });
+    expect(updated?.multipart?.completionAttemptId).toBe(legacyReclaimedAttemptId);
   });
 
   it('rejects expired and revoked upload sessions', async () => {
@@ -912,10 +1024,9 @@ describe('s3 access link', () => {
       createS3DownloadAccessUrls,
       parseSignedS3DownloadAlias,
       verifyS3DownloadAccess,
-      s3DownloadAliasService,
-      MongoS3UploadSession
+      s3DownloadAliasService
     } = await loadAccessLinkModules();
-    const aliasesCol = MongoS3UploadSession.db.collection('s3_download_aliases');
+    const aliasesCol = getMongoTestCollection('s3_download_aliases');
 
     const runOrderScenario = async (order: 'active-first' | 'expired-first') => {
       const suffix = `${order}-${Date.now()}`;
@@ -1057,10 +1168,9 @@ describe('s3 access link', () => {
       createS3DownloadAccessUrl,
       parseSignedS3DownloadAlias,
       verifyS3DownloadAccess,
-      s3DownloadAliasService,
-      MongoS3UploadSession
+      s3DownloadAliasService
     } = await loadAccessLinkModules();
-    const database = MongoS3UploadSession.db.db;
+    const database = connectionMongo.connection.db;
     expect(database).toBeDefined();
     if (!database) return;
 

@@ -3,7 +3,8 @@ import z from 'zod';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { UploadFileByBodySchema } from '../../contracts/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
-import { UploadExtensionRuleSchema, UploadFileHintSchema } from '../../uploadPolicy/type';
+import { UploadFileHintSchema } from '@fastgpt/global/common/file/s3/type';
+import { UploadExtensionRuleSchema } from '../../uploadPolicy/type';
 
 export const ChatS3SourceTypeSchema = z.enum(ChatSourceTypeEnum);
 export type ChatS3SourceType = z.infer<typeof ChatS3SourceTypeSchema>;

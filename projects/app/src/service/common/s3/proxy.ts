@@ -18,7 +18,8 @@ import type {
   S3ProxyUploadPayload
 } from '@fastgpt/service/common/s3/accessLink';
 import { verifyS3MultipartUploadSessionToken } from '@fastgpt/service/common/s3/accessLink';
-import type { UploadFileHint, UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type';
+import type { UploadFileHint } from '@fastgpt/global/common/file/s3/type';
+import type { UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type';
 import {
   DEFAULT_CONTENT_TYPE,
   ensureTextContentTypeCharset

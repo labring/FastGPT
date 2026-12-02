@@ -3,7 +3,7 @@ import { serviceEnv } from '../../../env';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { S3_DOWNLOAD_ALIAS_ID_LENGTH, S3_UPLOAD_TOKEN_LENGTH } from './constants';
 import { s3DownloadAliasStore } from './downloadAlias/store';
-import { mongoS3UploadSessionStore } from './uploadSession/store';
+import { s3UploadSessionStore } from './uploadSession/store';
 import { buildS3AccessLinkDownloadUrl, buildS3AccessLinkUploadUrl } from './url';
 import { getLogger, LogCategories } from '../../logger';
 
@@ -18,7 +18,7 @@ export const s3AccessLinkService = createS3AccessLinkService({
   },
   stores: {
     downloadAlias: s3DownloadAliasStore,
-    uploadSession: mongoS3UploadSessionStore
+    uploadSession: s3UploadSessionStore
   },
   idGenerator: {
     aliasId: () => getNanoid(S3_DOWNLOAD_ALIAS_ID_LENGTH),

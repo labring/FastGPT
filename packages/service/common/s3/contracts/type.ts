@@ -1,10 +1,7 @@
 import z from 'zod';
 import { Readable } from 'node:stream';
-import {
-  UploadExtensionRuleSchema,
-  UploadFileHintSchema,
-  UploadPolicySchema
-} from '../uploadPolicy/type';
+import { UploadFileHintSchema } from '@fastgpt/global/common/file/s3/type';
+import { UploadExtensionRuleSchema, UploadPolicySchema } from '../uploadPolicy/type';
 import {
   assertStorageObjectKey,
   InvalidStorageObjectKeyError,
