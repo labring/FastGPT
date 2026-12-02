@@ -293,6 +293,8 @@
   "yuque_dataset_config": "設定 Yuque 知識庫",
   "yuque_dataset_desc": "可透過設定 Yuque 文件權限，使用 Yuque 文件建構知識庫，文件不會進行二次儲存",
   "training.status_error": "訓練異常",
+  "training.status_paused_capacity": "容量不足",
+  "training.status_paused_unpaid": "點數不足",
   "training_error_list": "異常列表",
   "training_error_empty": "暫無訓練異常",
   "filtered_no_delete_permission_tip": "已過濾無刪除權限的知識庫",

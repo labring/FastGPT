@@ -209,12 +209,13 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
     );
   });
 
-  it('queries DatasetTrainingErrorRepository across parse, QA, and chunk errors including structured isPausedUnpaid', async () => {
+  it('queries DatasetTrainingErrorRepository across parse, QA, and chunk errors including structured pausedStatus', async () => {
     const repo = injectRepo(DatasetTrainingErrorRepoToken);
     const teamId = createEntityId();
     const tmbId = createEntityId();
     const datasetId = createEntityId();
     const colPaused = createEntityId();
+    const colPausedCapacity = createEntityId();
     const colQaErr = createEntityId();
     const colChunkErr = createEntityId();
     const now = new Date('2026-12-01T10:00:00.000Z');
@@ -230,6 +231,20 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
         name: 'Paused Doc.pdf',
         type: DatasetCollectionTypeEnum.file,
         training: { status: 'paused_unpaid', parse: { status: 'active' } }
+      }
+    });
+
+    // 1b. 容量不足暂停集合（training.status === 'paused_capacity' 且 parse 处于 active）
+    await harness.insertRawRow({
+      collection: DAL_MONGO_COLLECTION_NAMES.datasetCollections,
+      doc: {
+        _id: new Types.ObjectId(colPausedCapacity),
+        teamId: new Types.ObjectId(teamId),
+        tmbId: new Types.ObjectId(tmbId),
+        datasetId: new Types.ObjectId(datasetId),
+        name: 'Capacity Paused Doc.pdf',
+        type: DatasetCollectionTypeEnum.file,
+        training: { status: 'paused_capacity', parse: { status: 'active' } }
       }
     });
 
@@ -300,25 +315,31 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
       offset: 0,
       limit: 10
     });
-    expect(itemPage.total).toBe(3);
+    expect(itemPage.total).toBe(4);
 
     const pausedItem = itemPage.items.find((item) => item.collectionId === colPaused);
-    expect(pausedItem?.isPausedUnpaid).toBe(true);
+    expect(pausedItem?.pausedStatus).toBe('paused_unpaid');
     expect(pausedItem?.errorMsg).toBeUndefined();
+
+    const capacityPausedItem = itemPage.items.find(
+      (item) => item.collectionId === colPausedCapacity
+    );
+    expect(capacityPausedItem?.pausedStatus).toBe('paused_capacity');
+    expect(capacityPausedItem?.errorMsg).toBeUndefined();
 
     const qaItem = itemPage.items.find((item) => item.collectionId === colQaErr);
     expect(qaItem).toMatchObject({
       mode: TrainingModeEnum.qa,
-      errorMsg: 'qa model timeout',
-      isPausedUnpaid: false
+      errorMsg: 'qa model timeout'
     });
+    expect(qaItem?.pausedStatus).toBeUndefined();
 
     const chunkItem = itemPage.items.find((item) => item.collectionId === colChunkErr);
     expect(chunkItem).toMatchObject({
       mode: TrainingModeEnum.index,
-      errorMsg: 'vector dim mismatch',
-      isPausedUnpaid: false
+      errorMsg: 'vector dim mismatch'
     });
+    expect(chunkItem?.pausedStatus).toBeUndefined();
 
     const colPage = await repo.getCollectionPage({
       scope: { teamId, datasetId },
@@ -326,9 +347,9 @@ describe('Frozen transitional partial repos & CQRS DatasetTrainingErrorRepositor
       limit: 10,
       itemLimit: 5
     });
-    expect(colPage.total).toBe(3);
+    expect(colPage.total).toBe(4);
     expect(colPage.list.map((entry) => entry.collection._id).sort()).toEqual(
-      [colPaused, colQaErr, colChunkErr].sort()
+      [colPaused, colPausedCapacity, colQaErr, colChunkErr].sort()
     );
 
     // 显式直连主库读取路径同样工作

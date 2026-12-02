@@ -5,8 +5,24 @@ import {
   DatasetCollectionDataProcessModeEnum,
   ParagraphChunkAIModeEnum
 } from '../constants';
-import type { ChunkSettingsType } from '../type';
+import {
+  datasetTrainingPausedStatuses,
+  type ChunkSettingsType,
+  type DatasetCollectionTrainingPausedStatus
+} from '../type';
 import { cloneDeep } from 'lodash-es';
+
+/** 判断集合训练状态是否处于团队额度暂停态。 */
+export const isDatasetTrainingPausedStatus = (
+  status: unknown
+): status is DatasetCollectionTrainingPausedStatus =>
+  (datasetTrainingPausedStatuses as readonly unknown[]).includes(status);
+
+/** 提取集合的暂停状态；非暂停态返回 undefined。 */
+export const getDatasetTrainingPausedStatus = (
+  status: unknown
+): DatasetCollectionTrainingPausedStatus | undefined =>
+  isDatasetTrainingPausedStatus(status) ? status : undefined;
 
 export const minChunkSize = 64; // min index and chunk size
 export const maxPreviewChunkCount = 50_000;

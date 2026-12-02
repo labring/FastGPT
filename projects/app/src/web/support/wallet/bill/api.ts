@@ -10,7 +10,6 @@ import type {
   CancelBillPropsType,
   UpdateBillResponseType
 } from '@fastgpt/global/openapi/support/wallet/bill/api';
-import { BillStatusEnum } from '@fastgpt/global/support/wallet/bill/constants';
 
 export const getBills = (data: GetBillListQueryType) =>
   POST<GetBillListResponseType>(`/proApi/support/wallet/bill/list`, data);
@@ -21,16 +20,7 @@ export const postCreatePayBill = (data: CreateBillPropsType) =>
   });
 
 export const checkBalancePayResult = (payId: string): Promise<CheckPayResultResponseType> =>
-  GET<CheckPayResultResponseType>(`/proApi/support/wallet/bill/pay/checkPayResult`, { payId }).then(
-    (data) => {
-      try {
-        if (data.status === BillStatusEnum.SUCCESS) {
-          GET('/common/system/unlockTask');
-        }
-      } catch (error) {}
-      return data;
-    }
-  );
+  GET<CheckPayResultResponseType>(`/proApi/support/wallet/bill/pay/checkPayResult`, { payId });
 
 export const putUpdatePayment = (data: UpdatePaymentPropsType) =>
   PUT<UpdateBillResponseType>(`/proApi/support/wallet/bill/pay/updatePayment`, data);

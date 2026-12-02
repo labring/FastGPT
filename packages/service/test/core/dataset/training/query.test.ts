@@ -7,6 +7,7 @@ import {
   compareTrainingModeBySlowest,
   getSlowestTrainingStatus,
   getCollectionTrainingStatusByMode,
+  getCollectionTrainingStatusFromCounts,
   getTrainingModeRank
 } from '@fastgpt/service/core/dataset/training/query';
 
@@ -96,5 +97,31 @@ describe('getCollectionTrainingStatusByMode', () => {
       slowestTrainingStatus: CollectionTrainingStatusEnum.error
     });
     expect(modeCounts.rebuildIndex.activeCount).toBe(2);
+  });
+
+  it('exposes pausedStatus only when paused collection has pending work', () => {
+    expect(
+      getCollectionTrainingStatusFromCounts({
+        parseStatus: 'active',
+        pausedStatus: 'paused_capacity'
+      })
+    ).toMatchObject({
+      activeTrainingAmount: 0,
+      finalErrorAmount: 1,
+      slowestTrainingMode: TrainingModeEnum.parse,
+      slowestTrainingStatus: CollectionTrainingStatusEnum.error,
+      pausedStatus: 'paused_capacity'
+    });
+
+    const explicitErrorOnly = getCollectionTrainingStatusFromCounts({
+      parseStatus: 'error',
+      pausedStatus: 'paused_capacity'
+    });
+    expect(explicitErrorOnly).toMatchObject({
+      activeTrainingAmount: 0,
+      finalErrorAmount: 1,
+      slowestTrainingStatus: CollectionTrainingStatusEnum.error
+    });
+    expect(explicitErrorOnly.pausedStatus).toBeUndefined();
   });
 });
