@@ -2,6 +2,13 @@ name: 'Test FastGPT'
 on:
   pull_request:
     paths:
+      - '**/*.ts'
+      - '**/*.tsx'
+      - '**/*.mts'
+      - '**/*.cts'
+      - '!deploy/**'
+      - '!document/**'
+      - '!projects/marketplace/**'
       - 'packages/dal/**'
       - 'packages/global/**'
       - 'packages/service/**'
@@ -50,6 +57,7 @@ jobs:
       run_workflow_core: ${{ steps.scope.outputs.run_workflow_core }}
       run_cli: ${{ steps.scope.outputs.run_cli }}
       run_lint_diff: ${{ steps.scope.outputs.run_lint_diff }}
+      should_report_coverage: ${{ steps.scope.outputs.should_report_coverage }}
       should_report: ${{ steps.scope.outputs.should_report }}
 
     steps:
@@ -59,7 +67,8 @@ jobs:
         with:
           script: |
             const setOutputs = ({ global, dal, service, web, app, workflowCore, cli, lintDiff }) => {
-              const shouldReport = global || dal || service || web || app || workflowCore || cli;
+              const shouldReportCoverage = global || dal || service || web || app || workflowCore || cli;
+              const shouldReport = shouldReportCoverage || lintDiff;
               core.setOutput('run_global', global ? 'true' : 'false');
               core.setOutput('run_dal', dal ? 'true' : 'false');
               core.setOutput('run_service', service ? 'true' : 'false');
@@ -68,9 +77,10 @@ jobs:
               core.setOutput('run_workflow_core', workflowCore ? 'true' : 'false');
               core.setOutput('run_cli', cli ? 'true' : 'false');
               core.setOutput('run_lint_diff', lintDiff ? 'true' : 'false');
+              core.setOutput('should_report_coverage', shouldReportCoverage ? 'true' : 'false');
               core.setOutput('should_report', shouldReport ? 'true' : 'false');
               core.info(
-                `Test scopes selected: global=${global}, dal=${dal}, service=${service}, web=${web}, app=${app}, workflowCore=${workflowCore}, cli=${cli}, lintDiff=${lintDiff}`
+                `Test scopes selected: global=${global}, dal=${dal}, service=${service}, web=${web}, app=${app}, workflowCore=${workflowCore}, cli=${cli}, lintDiff=${lintDiff}, reportCoverage=${shouldReportCoverage}`
               );
             };
 
@@ -126,9 +136,12 @@ jobs:
               'packages/workflow-core',
               'cli'
             ]);
-            const runLintDiff =
-              affectsAll ||
-              fileNames.some((fileName) => /\.(?:ts|tsx|mts|cts)$/.test(fileName));
+            const isLintableTsFile = (fileName) =>
+              /\.(?:ts|tsx|mts|cts)$/i.test(fileName) &&
+              !fileName.startsWith('deploy/') &&
+              !fileName.startsWith('document/') &&
+              !fileName.startsWith('projects/marketplace/');
+            const runLintDiff = affectsAll || fileNames.some(isLintableTsFile);
 
             setOutputs({
               global: runGlobal,
@@ -469,13 +482,14 @@ jobs:
       pull-requests: write
     steps:
       - name: 'Download Coverage Artifacts'
+        if: ${{ needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: actions/download-artifact@v4
         with:
           path: coverage-artifacts
           pattern: coverage-*
 
       - name: 'Report Coverage'
-        if: github.event_name == 'pull_request'
+        if: ${{ github.event_name == 'pull_request' && needs.detect-changes.outputs.should_report_coverage == 'true' }}
         uses: actions/github-script@v7
         with:
           script: |

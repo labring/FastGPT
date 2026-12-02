@@ -1,9 +1,7 @@
-import { getLogger, LogCategories } from '../../../common/logger';
+import { type WorkerLogger } from '../../utils/logger';
 import { type ReadRawTextByBuffer, type ReadFileResponse } from '../type';
 import { readPdfByLiteParse } from '../utils/LiteParse';
 import { readPdfByPdfJs } from '../utils/pdf/pdfjs';
-
-const logger = getLogger(LogCategories.INFRA.WORKER);
 
 type PdfReader = (params: ReadRawTextByBuffer) => Promise<ReadFileResponse>;
 
@@ -62,10 +60,16 @@ export const readPdfFileWithFallback = async (
  * 使用生产解析器读取 PDF。
  *
  * 默认使用 LiteParse WASM；只有 WASM 包加载失败时才注入 PDF.js 兼容路径。
+ * 日志回调由外部（worker 入口经由主线程 logger 转发）注入，不在 worker 模块内直接初始化 OTel logger。
  */
-export const readPdfFile = async (params: ReadRawTextByBuffer): Promise<ReadFileResponse> =>
+export const readPdfFile = async (
+  params: ReadRawTextByBuffer,
+  options: {
+    logger?: Pick<WorkerLogger, 'warn' | 'error'>;
+  } = {}
+): Promise<ReadFileResponse> =>
   readPdfFileWithFallback(params, {
     readByLiteParse: readPdfByLiteParse,
-    readByPdfJs: readPdfByPdfJs,
-    warn: (message, error) => logger.warn(message, { error })
+    readByPdfJs: (pdfParams) => readPdfByPdfJs(pdfParams, { logger: options.logger }),
+    warn: options.logger ? (message, error) => options.logger?.warn(message, { error }) : undefined
   });

@@ -103,7 +103,8 @@ const MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES = [
   },
   {
     selector: 'Property[key.name="deprecated"][value.value=true]',
-    message: '严禁在 Schema 中新增 deprecated: true 索引墓碑，淘汰索引走两版本 Expand-Contract 迁移任务。'
+    message:
+      '严禁在 Schema 中新增 deprecated: true 索引墓碑，淘汰索引走两版本 Expand-Contract 迁移任务。'
   }
 ];
 
@@ -111,8 +112,7 @@ const DAL_DB_REPO_SYNTAX_REDLINES = [
   groupedChatSourceComparisonRule,
   ...MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES,
   {
-    selector:
-      'CallExpression[callee.property.name="date"][callee.object.property.name="coerce"]',
+    selector: 'CallExpression[callee.property.name="date"][callee.object.property.name="coerce"]',
     message:
       '持久化日期禁止使用 z.coerce.date()（会静默把 null/0/字符串转成日期），请复用 @fastgpt/dal/db/parse 的 PersistedDateSchema。'
   },
@@ -127,16 +127,19 @@ const DAL_DB_REPO_SYNTAX_REDLINES = [
   {
     selector:
       'CallExpression[callee.property.name=/^(findOneAndUpdate|findByIdAndUpdate)$/] Property[key.name="new"][value.value=true]',
-    message: 'Mongoose findOneAndUpdate 禁止使用 { new: true }，请统一使用 { returnDocument: "after" }。'
+    message:
+      'Mongoose findOneAndUpdate 禁止使用 { new: true }，请统一使用 { returnDocument: "after" }。'
   },
   {
     selector:
       'CallExpression[callee.object.property.name="model"][callee.property.name=/^(find|findOne|findById)$/][arguments.1.type="Literal"][arguments.1.raw=/^[\'"`]/]',
-    message: 'DAL 仓储禁止向 Mongoose 查询传字符串投影，请使用显式对象投影（如 { _id: 1, name: 1 }）。'
+    message:
+      'DAL 仓储禁止向 Mongoose 查询传字符串投影，请使用显式对象投影（如 { _id: 1, name: 1 }）。'
   },
   {
     selector: 'TSAsExpression > TSTypeReference[typeName.name="Record"]',
-    message: 'DAL 仓储禁止使用 as Record<...> 宽化类型，请使用最小类型守卫（typeof + in）或 Zod Schema。'
+    message:
+      'DAL 仓储禁止使用 as Record<...> 宽化类型，请使用最小类型守卫（typeof + in）或 Zod Schema。'
   }
 ];
 
@@ -149,7 +152,8 @@ const DAL_TESTING_SYNTAX_REDLINES = [
   {
     selector:
       'TSAsExpression[expression.type="ObjectExpression"] > TSTypeReference[typeName.name="ClientSession"]',
-    message: '禁止使用 {} as ClientSession 伪造会话，请使用真实 MongoDB 副本集会话或 createManagedDbSession。'
+    message:
+      '禁止使用 {} as ClientSession 伪造会话，请使用真实 MongoDB 副本集会话或 createManagedDbSession。'
   }
 ];
 
@@ -172,7 +176,7 @@ export default defineConfig([
   },
   {
     name: 'fastgpt/rules',
-    files: ['**/*.{ts,tsx}'],
+    files: ['**/*.{ts,tsx,mts,cts}'],
     plugins: {
       fastgpt: fastgptEslintPlugin
     },
@@ -248,7 +252,7 @@ export default defineConfig([
   },
   {
     name: 'fastgpt/dal-package-purity',
-    files: ['packages/dal/**/*.{ts,tsx}', 'pro/admin/src/dal/**/*.{ts,tsx}'],
+    files: ['packages/dal/**/*.{ts,tsx,mts,cts}', 'pro/admin/src/dal/**/*.{ts,tsx,mts,cts}'],
     rules: {
       'no-console': 'error',
       'no-restricted-imports': ['error', { patterns: DAL_FORBIDDEN_UPSTREAM_IMPORT_PATTERNS }]
@@ -256,10 +260,7 @@ export default defineConfig([
   },
   {
     name: 'fastgpt/dal-repo-type-purity',
-    files: [
-      'packages/dal/db/repos/**/repo.type.ts',
-      'pro/admin/src/dal/db/repos/**/repo.type.ts'
-    ],
+    files: ['packages/dal/db/repos/**/repo.type.ts', 'pro/admin/src/dal/db/repos/**/repo.type.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -312,7 +313,10 @@ export default defineConfig([
   },
   {
     name: 'fastgpt/dal-db-repo-redlines',
-    files: ['packages/dal/db/repos/**/*.{ts,tsx}', 'pro/admin/src/dal/db/repos/**/*.{ts,tsx}'],
+    files: [
+      'packages/dal/db/repos/**/*.{ts,tsx,mts,cts}',
+      'pro/admin/src/dal/db/repos/**/*.{ts,tsx,mts,cts}'
+    ],
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
       'fastgpt/no-dal-root-zod-unknown': 'error',
@@ -323,8 +327,8 @@ export default defineConfig([
     name: 'fastgpt/dal-testing-redlines',
     files: [
       'packages/dal/db/testing.ts',
-      'packages/dal/test/**/*.{ts,tsx}',
-      'pro/admin/test/dal/**/*.{ts,tsx}'
+      'packages/dal/test/**/*.{ts,tsx,mts,cts}',
+      'pro/admin/test/dal/**/*.{ts,tsx,mts,cts}'
     ],
     rules: {
       'no-restricted-syntax': ['error', ...DAL_TESTING_SYNTAX_REDLINES]
@@ -333,10 +337,10 @@ export default defineConfig([
   {
     name: 'fastgpt/dal-private-boundary',
     files: [
-      'packages/**/*.{ts,tsx}',
-      'projects/**/*.{ts,tsx}',
-      'pro/**/*.{ts,tsx}',
-      'test/**/*.{ts,tsx}'
+      'packages/**/*.{ts,tsx,mts,cts}',
+      'projects/**/*.{ts,tsx,mts,cts}',
+      'pro/**/*.{ts,tsx,mts,cts}',
+      'test/**/*.{ts,tsx,mts,cts}'
     ],
     rules: {
       'fastgpt/no-private-dal-repo-imports': 'error'
@@ -367,7 +371,7 @@ export default defineConfig([
   },
   {
     name: 'fastgpt/global-layer-boundary',
-    files: ['packages/global/**/*.{ts,tsx}'],
+    files: ['packages/global/**/*.{ts,tsx,mts,cts}'],
     rules: {
       '@typescript-eslint/no-restricted-imports': [
         'error',
@@ -411,10 +415,10 @@ export default defineConfig([
   {
     name: 'fastgpt/frontend-no-server-imports',
     files: [
-      'packages/web/**/*.{ts,tsx}',
-      'projects/app/src/pageComponents/**/*.{ts,tsx}',
-      'projects/app/src/components/**/*.{ts,tsx}',
-      'projects/app/src/web/**/*.{ts,tsx}'
+      'packages/web/**/*.{ts,tsx,mts,cts}',
+      'projects/app/src/pageComponents/**/*.{ts,tsx,mts,cts}',
+      'projects/app/src/components/**/*.{ts,tsx,mts,cts}',
+      'projects/app/src/web/**/*.{ts,tsx,mts,cts}'
     ],
     rules: {
       '@typescript-eslint/no-restricted-imports': [
@@ -433,11 +437,19 @@ export default defineConfig([
   },
   {
     name: 'fastgpt/server-no-console',
-    files: ['packages/service/**/*.{ts,tsx}', 'projects/app/src/pages/api/**/*.{ts,tsx}'],
+    files: [
+      'packages/service/**/*.{ts,tsx,mts,cts}',
+      'projects/app/src/pages/api/**/*.{ts,tsx,mts,cts}',
+      'projects/app/src/service/**/*.{ts,tsx,mts,cts}',
+      'projects/app/src/migration/**/*.{ts,tsx,mts,cts}',
+      'projects/app/src/dal/**/*.{ts,tsx,mts,cts}',
+      'projects/app/src/instrumentation*.ts'
+    ],
     ignores: [
-      // 进程启动阶段运行于 configureLogger 之前，必须保留 console 兜底输出
+      // 进程启动阶段运行于 configureLogger 之前，或在 logger 初始化失败时兜底输出
       'packages/service/common/proxy/index.ts',
       'packages/service/common/system/initError.ts',
+      'projects/app/src/instrumentation-node.ts',
       // 独立命令行压测脚本输出汇总表格
       '**/*.benchmark.ts'
     ],

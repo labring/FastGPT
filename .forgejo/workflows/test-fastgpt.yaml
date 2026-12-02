@@ -2,6 +2,13 @@ name: 'Test FastGPT'
 on:
   pull_request:
     paths:
+      - '**/*.ts'
+      - '**/*.tsx'
+      - '**/*.mts'
+      - '**/*.cts'
+      - '!deploy/**'
+      - '!document/**'
+      - '!projects/marketplace/**'
       - 'packages/dal/**'
       - 'packages/global/**'
       - 'packages/service/**'

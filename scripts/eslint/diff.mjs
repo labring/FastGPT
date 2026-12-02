@@ -23,7 +23,8 @@ const toRepoRelativePosix = (filePath, repoRoot) => {
 };
 
 /**
- * 解析 `git diff --unified=0 --no-renames` 输出，提取每个目标文件的新增/修改行号集合（1-based）。
+ * 解析 `git diff --unified=0 --no-renames` 输出，提取每个仍存在目标文件的新增/修改行号集合（1-based）。
+ * 纯删除改动的既有文件也会保留空集合，以便仍对其执行语法解析并捕获 fatal Parsing error。
  *
  * @param {string} diffText
  * @returns {Map<string, Set<number>>}
@@ -35,7 +36,7 @@ export const parseUnifiedDiffAddedLines = (diffText) => {
 
   for (const rawLine of diffText.split(/\r?\n/)) {
     if (rawLine.startsWith('+++ ')) {
-      const target = rawLine.slice(4).trim();
+      const target = rawLine.slice(4).replace(/\t$/, '').trim();
       if (target === '/dev/null') {
         currentFile = undefined;
         continue;
@@ -113,7 +114,7 @@ export const filterLintResultsByChangedLines = ({ results, changedLinesByFile, r
   });
 
 /**
- * 解析命令行参数。
+ * 解析命令行参数并校验互斥组合。
  *
  * @param {string[]} argv
  */
@@ -133,18 +134,44 @@ export const parseCliArgs = (argv) => {
     } else if (arg === '--no-untracked') {
       includeUntracked = false;
     } else if (arg === '--base') {
-      base = argv[i + 1];
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) {
+        throw new Error('Missing value for --base');
+      }
+      base = value;
       i += 1;
     } else if (arg.startsWith('--base=')) {
-      base = arg.slice('--base='.length);
+      const value = arg.slice('--base='.length);
+      if (!value) {
+        throw new Error('Missing value for --base');
+      }
+      base = value;
     } else if (arg === '--head') {
-      head = argv[i + 1];
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) {
+        throw new Error('Missing value for --head');
+      }
+      head = value;
       i += 1;
     } else if (arg.startsWith('--head=')) {
-      head = arg.slice('--head='.length);
+      const value = arg.slice('--head='.length);
+      if (!value) {
+        throw new Error('Missing value for --head');
+      }
+      head = value;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
+  }
+
+  if (staged && (base !== undefined || head !== undefined || workingTree)) {
+    throw new Error('--staged cannot be combined with --base, --head, or --working-tree');
+  }
+  if (head !== undefined && base === undefined) {
+    throw new Error('--head requires --base');
+  }
+  if (workingTree && head !== undefined) {
+    throw new Error('--working-tree cannot be combined with --head');
   }
 
   return { base, head, staged, workingTree, includeUntracked };
@@ -160,6 +187,51 @@ const runGit = (gitArgs, cwd) =>
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024
   });
+
+/**
+ * 确定与 diff 右侧行号一致的文件内容来源，避免部分暂存或显式 `--head` 时误读工作区文件。
+ *
+ * @param {{
+ *   base?: string;
+ *   head?: string;
+ *   staged?: boolean;
+ *   workingTree?: boolean;
+ * }} options
+ * @returns {{ kind: 'index' } | { kind: 'revision'; ref: string } | { kind: 'working-tree' }}
+ */
+const resolveContentSource = ({ base, head, staged = false, workingTree = false }) => {
+  if (staged) {
+    return { kind: 'index' };
+  }
+  if (base !== undefined && !workingTree) {
+    return { kind: 'revision', ref: head ?? 'HEAD' };
+  }
+  return { kind: 'working-tree' };
+};
+
+/**
+ * 按与 diff 右侧一致的内容源读取目标文件文本。
+ *
+ * @param {{
+ *   relPath: string;
+ *   absPath: string;
+ *   repoRoot: string;
+ *   contentSource: ReturnType<typeof resolveContentSource>;
+ * }} params
+ * @returns {string | undefined}
+ */
+const readTargetFileContent = ({ relPath, absPath, repoRoot, contentSource }) => {
+  if (contentSource.kind === 'index') {
+    return runGit(['show', `:${relPath}`], repoRoot);
+  }
+  if (contentSource.kind === 'revision') {
+    return runGit(['show', `${contentSource.ref}:${relPath}`], repoRoot);
+  }
+  if (!existsSync(absPath)) {
+    return undefined;
+  }
+  return readFileSync(absPath, 'utf8');
+};
 
 /**
  * 收集目标 diff 的新增/修改行号表。
@@ -196,7 +268,7 @@ const collectChangedLines = ({
 
   const changedLinesByFile = parseUnifiedDiffAddedLines(diffText);
 
-  if (!staged && !base && includeUntracked) {
+  if (!staged && (!base || workingTree) && includeUntracked) {
     const untrackedOut = runGit(['ls-files', '--others', '--exclude-standard'], repoRoot);
     for (const rawFile of untrackedOut.split(/\r?\n/)) {
       const relFile = rawFile.trim();
@@ -215,6 +287,85 @@ const collectChangedLines = ({
   return changedLinesByFile;
 };
 
+/**
+ * 执行 Diff 行级 ESLint 校验并返回结构化结果。
+ *
+ * @param {{
+ *   repoRoot: string;
+ *   eslintCwd?: string;
+ *   overrideConfigFile?: string;
+ *   base?: string;
+ *   head?: string;
+ *   staged?: boolean;
+ *   workingTree?: boolean;
+ *   includeUntracked?: boolean;
+ * }} options
+ */
+export const runDiffLint = async ({
+  repoRoot,
+  eslintCwd = repoRoot,
+  overrideConfigFile,
+  base,
+  head,
+  staged = false,
+  workingTree = false,
+  includeUntracked = true
+}) => {
+  const changedLinesByFile = collectChangedLines({
+    repoRoot,
+    base,
+    head,
+    staged,
+    workingTree,
+    includeUntracked
+  });
+  const contentSource = resolveContentSource({ base, head, staged, workingTree });
+  const eslint = new ESLint({
+    cwd: eslintCwd,
+    ...(overrideConfigFile ? { overrideConfigFile } : {})
+  });
+
+  /** @type {string[]} */
+  const checkedFiles = [];
+  /** @type {import('eslint').ESLint.LintResult[]} */
+  const rawResults = [];
+
+  for (const relPath of changedLinesByFile.keys()) {
+    if (!LINTABLE_EXT_RE.test(relPath)) continue;
+    const absPath = path.join(repoRoot, relPath);
+    if (await eslint.isPathIgnored(absPath)) continue;
+
+    const code = readTargetFileContent({ relPath, absPath, repoRoot, contentSource });
+    if (code === undefined) continue;
+
+    checkedFiles.push(absPath);
+    const [result] = await eslint.lintText(code, {
+      filePath: absPath,
+      warnIgnored: false
+    });
+    if (result) {
+      rawResults.push(result);
+    }
+  }
+
+  const filteredResults = filterLintResultsByChangedLines({
+    results: rawResults,
+    changedLinesByFile,
+    repoRoot
+  });
+
+  const errorCount = filteredResults.reduce((sum, result) => sum + result.errorCount, 0);
+  const warningCount = filteredResults.reduce((sum, result) => sum + result.warningCount, 0);
+
+  return {
+    eslint,
+    checkedFiles,
+    filteredResults,
+    errorCount,
+    warningCount
+  };
+};
+
 const main = async () => {
   const repoRoot = process.cwd();
   const options = parseCliArgs(process.argv.slice(2));
@@ -226,34 +377,15 @@ const main = async () => {
     }
   }
 
-  const changedLinesByFile = collectChangedLines({ repoRoot, ...options });
-  const eslint = new ESLint({ cwd: repoRoot });
+  const { eslint, checkedFiles, filteredResults, errorCount, warningCount } = await runDiffLint({
+    repoRoot,
+    ...options
+  });
 
-  /** @type {string[]} */
-  const filesToLint = [];
-  for (const [relPath, lines] of changedLinesByFile.entries()) {
-    if (lines.size === 0) continue;
-    if (!LINTABLE_EXT_RE.test(relPath)) continue;
-    const absPath = path.join(repoRoot, relPath);
-    if (!existsSync(absPath)) continue;
-    if (await eslint.isPathIgnored(absPath)) continue;
-    filesToLint.push(absPath);
-  }
-
-  if (filesToLint.length === 0) {
+  if (checkedFiles.length === 0) {
     process.stdout.write('[lint:diff] No changed TypeScript files to lint.\n');
     return;
   }
-
-  const rawResults = await eslint.lintFiles(filesToLint);
-  const filteredResults = filterLintResultsByChangedLines({
-    results: rawResults,
-    changedLinesByFile,
-    repoRoot
-  });
-
-  const errorCount = filteredResults.reduce((sum, result) => sum + result.errorCount, 0);
-  const warningCount = filteredResults.reduce((sum, result) => sum + result.warningCount, 0);
 
   if (errorCount > 0 || warningCount > 0) {
     const formatter = await eslint.loadFormatter('stylish');
@@ -264,7 +396,7 @@ const main = async () => {
   }
 
   process.stdout.write(
-    `[lint:diff] Checked ${filesToLint.length} changed file(s): ${errorCount} error(s), ${warningCount} warning(s) on changed lines.\n`
+    `[lint:diff] Checked ${checkedFiles.length} changed file(s): ${errorCount} error(s), ${warningCount} warning(s) on changed lines.\n`
   );
 
   if (errorCount > 0) {

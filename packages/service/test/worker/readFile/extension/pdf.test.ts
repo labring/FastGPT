@@ -4,6 +4,7 @@ import {
   isLiteParseWasmLoadError,
   readPdfFileWithFallback
 } from '@fastgpt/service/worker/readFile/extension/pdf';
+import { createWorkerLogger } from '@fastgpt/service/worker/utils/logger';
 
 describe('readPdfFile', () => {
   const mockReadPdfByLiteParse = vi.fn();
@@ -98,5 +99,43 @@ describe('isLiteParseWasmLoadError', () => {
 
   it('不把普通 PDF 解析错误识别为 WASM 加载错误', () => {
     expect(isLiteParseWasmLoadError(new Error('Invalid PDF structure'))).toBe(false);
+  });
+});
+
+describe('createWorkerLogger', () => {
+  it('通过 parentPort 转发结构化日志，并在不可克隆载荷时降级为安全快照', () => {
+    const postMessage = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error('DataCloneError');
+      })
+      .mockImplementationOnce(() => undefined);
+    const workerLogger = createWorkerLogger({
+      taskId: 'worker-1',
+      parentPort: { postMessage } as any
+    });
+    const err = new Error('wasm load failed');
+
+    workerLogger.warn('LiteParse WASM dependency failed, fallback to PDF.js', {
+      error: err,
+      uncloneable: () => {}
+    });
+
+    expect(postMessage).toHaveBeenCalledTimes(2);
+    expect(postMessage).toHaveBeenNthCalledWith(2, {
+      id: 'worker-1',
+      type: 'log',
+      data: {
+        level: 'warn',
+        message: 'LiteParse WASM dependency failed, fallback to PDF.js',
+        meta: {
+          error: expect.objectContaining({
+            name: 'Error',
+            message: 'wasm load failed'
+          }),
+          uncloneable: expect.any(String)
+        }
+      }
+    });
   });
 });

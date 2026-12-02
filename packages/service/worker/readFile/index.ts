@@ -16,6 +16,7 @@ import {
   createWorkerUploadFileHandlerWithListener,
   isWorkerUploadFileResponse
 } from '../utils/uploadFile';
+import { createWorkerLogger, type WorkerLogger } from '../utils/logger';
 
 type IncomingMessage = {
   id: string;
@@ -82,7 +83,7 @@ const requestMaterializedFile = ({ id }: { id: string }) =>
 
 const read = async (
   params: ReadRawTextByBuffer,
-  options: { uploadFile?: UploadFileHandler } = {}
+  options: { uploadFile?: UploadFileHandler; logger?: WorkerLogger } = {}
 ) => {
   switch (params.extension) {
     case 'txt':
@@ -95,7 +96,9 @@ const read = async (
         uploadFile: options.uploadFile
       });
     case 'pdf':
-      return readPdfFile(params);
+      return readPdfFile(params, {
+        logger: options.logger
+      });
     case 'docx':
       return readDocsFile(params, {
         uploadFile: options.uploadFile
@@ -154,11 +157,15 @@ parentPort?.on('message', async (props: IncomingMessage) => {
       parentPort,
       enabled: Boolean(imageKeyOptions?.prefix)
     });
+    const workerLogger = createWorkerLogger({
+      taskId: id,
+      parentPort
+    });
 
     try {
       const data = await read(
         { extension: finalExtension, encoding: finalEncoding, buffer },
-        { uploadFile: uploadFileHandler.uploadFile }
+        { uploadFile: uploadFileHandler.uploadFile, logger: workerLogger }
       );
 
       parentPort?.postMessage({

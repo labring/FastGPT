@@ -59,6 +59,17 @@ parentPort.on('message', (message) => {
       parentPort.postMessage({ id, type: 'unknown', data: null });
       return;
     }
+    if (message.emitLog) {
+      parentPort.postMessage({
+        id,
+        type: 'log',
+        data: {
+          level: 'warn',
+          message: 'LiteParse WASM dependency failed, fallback to PDF.js',
+          meta: { reason: 'missing_wasm' }
+        }
+      });
+    }
     setTimeout(() => {
       parentPort.postMessage({
         id,
@@ -204,6 +215,29 @@ describe('worker/utils WorkerPool', () => {
     await expect(task).resolves.toEqual({ payload: undefined });
 
     expect(pool.workerQueue).toHaveLength(0);
+  });
+
+  it('处理 worker 单向 log 中间事件并经由主线程 logger 输出，不提前结束任务', async () => {
+    const logger = createLogger();
+    const pool = createPool<{ simple: true; emitLog: true; payload: string }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      getTaskType: () => 'pdf',
+      logger
+    });
+
+    await expect(pool.run({ simple: true, emitLog: true, payload: 'ok' })).resolves.toEqual({
+      payload: 'ok'
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      'LiteParse WASM dependency failed, fallback to PDF.js',
+      expect.objectContaining({
+        reason: 'missing_wasm',
+        workerName: WorkerNameEnum.readFile,
+        taskType: 'pdf'
+      })
+    );
+    expect(pool.workerQueue[0]?.status).toBe('idle');
   });
 
   it('处理 worker 通用 uploadFile 中间事件，不提前结束任务', async () => {

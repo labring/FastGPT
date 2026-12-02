@@ -39,7 +39,7 @@ export const instrumentationCheck = async () => {
     await loadModelProviders();
   } catch (error) {
     const message = `[${InitialErrorEnum.PLUGIN_ERROR}]: ${getErrText(error)}`;
-    console.error(message);
+    logger.error(message);
     return Promise.reject(message);
   }
 
@@ -52,7 +52,7 @@ export const instrumentationCheck = async () => {
       }
     } catch (error) {
       const message = `[${InitialErrorEnum.PRO_ERROR}]: ${getErrText(error)}`;
-      console.error(message, { error });
+      logger.error(message, { error });
       return Promise.reject(message);
     }
   }

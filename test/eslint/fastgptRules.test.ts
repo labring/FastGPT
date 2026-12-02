@@ -118,6 +118,36 @@ describe('FastGPT root ESLint governance rules', () => {
         ruleId: 'no-console'
       },
       {
+        name: 'app service calling console.log',
+        filePath: 'projects/app/src/service/common/system/demo.ts',
+        code: "export const run = () => { console.log('boom'); };\n",
+        ruleId: 'no-console'
+      },
+      {
+        name: 'app migration calling console.warn',
+        filePath: 'projects/app/src/migration/tasks/demo/run.ts',
+        code: "export const run = () => { console.warn('boom'); };\n",
+        ruleId: 'no-console'
+      },
+      {
+        name: 'app dal calling console.error',
+        filePath: 'projects/app/src/dal/redis/demo.ts',
+        code: "export const run = () => { console.error('boom'); };\n",
+        ruleId: 'no-console'
+      },
+      {
+        name: 'z.coerce.number() in .mts file',
+        filePath: 'packages/next/demo.mts',
+        code: "import z from 'zod';\nexport const s = z.coerce.number();\n",
+        ruleId: 'fastgpt/no-zod-coerce-number'
+      },
+      {
+        name: 'z.coerce.number() in mcp_server .ts file',
+        filePath: 'projects/mcp_server/src/env.ts',
+        code: "import z from 'zod';\nexport const s = z.coerce.number();\n",
+        ruleId: 'fastgpt/no-zod-coerce-number'
+      },
+      {
         name: 'var declaration',
         filePath: 'packages/global/core/demo/var.ts',
         code: 'export const run = () => { var x = 1; return x; };\n',
@@ -147,6 +177,28 @@ describe('FastGPT root ESLint governance rules', () => {
         `Expected rule ${testCase.ruleId} to reject: ${testCase.name}`
       ).toBeGreaterThan(0);
     }
+  });
+
+  it('reports multi-line $lookup conflicts on each conflicting property line', async () => {
+    const messages = await lintSnippet({
+      filePath: 'packages/service/core/demo/lookup.ts',
+      code: [
+        'export const stage = {',
+        '  $lookup: {',
+        "    from: 'users',",
+        "    localField: 'uid',",
+        "    foreignField: '_id',",
+        '    pipeline: [],',
+        "    as: 'u'",
+        '  }',
+        '};',
+        ''
+      ].join('\n')
+    });
+    const hits = messages.filter(
+      (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-mongo-lookup-mixed'
+    );
+    expect(hits.map((message) => message.line)).toEqual([4, 5, 6]);
   });
 
   it('reports unused eslint-disable directives as errors', async () => {
@@ -191,6 +243,11 @@ describe('FastGPT root ESLint governance rules', () => {
         name: 'pre-logger bootstrap file proxy/index.ts may use console',
         filePath: 'packages/service/common/proxy/index.ts',
         code: "console.info('HTTP_PROXY', process.env.HTTP_PROXY);\n"
+      },
+      {
+        name: 'pre-logger bootstrap file instrumentation-node.ts may use console',
+        filePath: 'projects/app/src/instrumentation-node.ts',
+        code: "console.error('System initialization failed');\n"
       },
       {
         name: 'benchmark script may use console',

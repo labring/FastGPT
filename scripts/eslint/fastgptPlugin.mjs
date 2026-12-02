@@ -203,21 +203,26 @@ const noMongoLookupMixedRule = {
       if (getStaticPropertyName(node) !== '$lookup') return;
       if (node.value?.type !== 'ObjectExpression') return;
 
-      let hasPipeline = false;
-      let hasLocalOrForeign = false;
+      /** @type {any[]} */
+      const pipelineProps = [];
+      /** @type {any[]} */
+      const localOrForeignProps = [];
 
       for (const prop of node.value.properties) {
         const key = getStaticPropertyName(prop);
-        if (key === 'pipeline') hasPipeline = true;
-        if (key === 'localField' || key === 'foreignField') hasLocalOrForeign = true;
+        if (key === 'pipeline') pipelineProps.push(prop);
+        if (key === 'localField' || key === 'foreignField') localOrForeignProps.push(prop);
       }
 
-      if (hasPipeline && hasLocalOrForeign) {
-        context.report({
-          node: node.value,
-          message:
-            'MongoDB 4.4 / FCV=4.4 禁止在同一个 $lookup 中混用 localField/foreignField 与 pipeline，请改用 let + pipeline + $match($expr)。'
-        });
+      if (pipelineProps.length > 0 && localOrForeignProps.length > 0) {
+        // 报告在参与冲突的每个属性节点上，确保多行 $lookup 按任意顺序增量新增冲突字段时均命中 diff 行级门禁。
+        for (const conflictProp of [...localOrForeignProps, ...pipelineProps]) {
+          context.report({
+            node: conflictProp,
+            message:
+              'MongoDB 4.4 / FCV=4.4 禁止在同一个 $lookup 中混用 localField/foreignField 与 pipeline，请改用 let + pipeline + $match($expr)。'
+          });
+        }
       }
     }
   })
