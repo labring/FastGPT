@@ -45,6 +45,7 @@ import {
   isValidSandboxPathSegment,
   type SandboxMoveOperation
 } from './utils';
+import { createSandboxReconnectController, subscribeNetworkChangeOnce } from './reconnect';
 
 const SYSTEM_FILE_NAMES = ['.DS_Store'];
 const INITIAL_TREE_MAX_DEPTH = 20;
@@ -456,7 +457,10 @@ export const useSandboxFileStore = ({
   const [loadingRoot, setLoadingRoot] = useState(false);
   const [downloadingFile, setDownloadingFile] = useState(false);
   const [isWsConnected, setIsWsConnected] = useState(false);
-  const reconnectAttemptsRef = useRef(0);
+  const [connectError, setConnectError] = useState<{
+    title: string;
+    description?: string;
+  } | null>(null);
 
   // 多标签页状态与选中节点路径状态
   const [openedFiles, setOpenedFiles] = useState<OpenedFile[]>([]);
@@ -484,6 +488,7 @@ export const useSandboxFileStore = ({
   const resolveConnectRef = useRef<(() => void) | null>(null);
   const rejectConnectRef = useRef<((error: Error) => void) | null>(null);
   const stoppedConnectErrorRef = useRef<Error | null>(null);
+  const retryConnectRef = useRef<(() => void) | null>(null);
   const ideSessionRootRef = useRef('.');
 
   const resetConnectPromise = useCallback(() => {
@@ -496,29 +501,23 @@ export const useSandboxFileStore = ({
   }, []);
 
   const stopConnectWithError = useMemoizedFn((errMsg: string, description?: string) => {
-    if (!onError) {
-      toast({
-        title: errMsg,
-        ...(description ? { description } : {}),
-        status: 'error',
-        duration: 5000,
-        isClosable: true
-      });
-    }
     setIsWsConnected(false);
+    setConnectError({ title: errMsg, description });
     const error = new Error(errMsg);
     stoppedConnectErrorRef.current = error;
     rejectConnectRef.current?.(error);
     onError?.(error);
   });
 
-  // 连接生命周期只响应连接参数；提示文案和错误回调始终读取最新 render 值。
-  const handleConnectAttemptsExhausted = useMemoizedFn(() => {
-    stopConnectWithError(
-      t('chat:sandbox_connect_failed_max_attempts'),
-      t('chat:sandbox_refresh_page_to_retry')
-    );
-  });
+  // 连接生命周期只响应连接参数；提示文案始终读取最新 render 值。
+  const getExhaustedConnectError = useMemoizedFn(() => ({
+    title: t('chat:sandbox_connect_failed_max_attempts'),
+    description: t('chat:sandbox_reconnect_retry_tip')
+  }));
+
+  const retryConnect = useCallback(() => {
+    retryConnectRef.current?.();
+  }, []);
 
   const getWsCloseMessage = useMemoizedFn(
     (event: CloseEvent) =>
@@ -807,14 +806,15 @@ export const useSandboxFileStore = ({
   useEffect(() => {
     if (!sandboxTargetId || !chatId) return;
 
-    reconnectAttemptsRef.current = 0;
     stoppedConnectErrorRef.current = null;
 
     if (isPreparing) {
       lifecycleVersionRef.current += 1;
       loadingFilePathsRef.current.clear();
+      retryConnectRef.current = null;
       Promise.resolve().then(() => {
         setIsWsConnected(false);
+        setConnectError(null);
         stoppedConnectErrorRef.current = null;
       });
       rejectConnectRef.current?.(new Error('Sandbox is preparing'));
@@ -827,18 +827,90 @@ export const useSandboxFileStore = ({
     }
 
     let isDestroyed = false;
+    let connectGeneration = 0;
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribeNetworkChange: (() => void) | null = null;
+    const reconnectController = createSandboxReconnectController();
     const pendingRpcRequests = pendingRpcRequestsRef.current;
     const loadingFilePaths = loadingFilePathsRef.current;
 
-    const connect = async () => {
-      if (reconnectAttemptsRef.current >= 5) {
-        handleConnectAttemptsExhausted();
+    const clearReconnectTimer = () => {
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const clearNetworkChangeListener = () => {
+      if (unsubscribeNetworkChange) {
+        unsubscribeNetworkChange();
+        unsubscribeNetworkChange = null;
+      }
+    };
+
+    const scheduleReconnectOrStop = (generation: number) => {
+      if (isDestroyed || generation !== connectGeneration || reconnectTimer !== null) return;
+
+      const delay = reconnectController.nextDelay();
+      if (delay === null) {
+        // 5 分钟指数退避耗尽：停止重试等待手动点击重试，仅在已结束重试状态下监听网络变化自动重启。
+        const exhaustedError = getExhaustedConnectError();
+        setIsWsConnected(false);
+        setConnectError(exhaustedError);
+        stoppedConnectErrorRef.current = new Error(exhaustedError.title);
+        clearNetworkChangeListener();
+        unsubscribeNetworkChange = subscribeNetworkChangeOnce({
+          onNetworkChange: () => {
+            unsubscribeNetworkChange = null;
+            restartConnect();
+          }
+        });
         return;
       }
 
-      reconnectAttemptsRef.current++;
+      resetConnectPromise();
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        void connect(generation);
+      }, delay);
+    };
+
+    const restartConnect = () => {
+      if (isDestroyed) return;
+
+      clearReconnectTimer();
+      clearNetworkChangeListener();
+      reconnectController.reset();
+
+      connectGeneration += 1;
+      const generation = connectGeneration;
+
+      if (ws) {
+        const prevWs = ws;
+        ws = null;
+        if (wsRef.current === prevWs) {
+          wsRef.current = null;
+        }
+        prevWs.close();
+      }
+      if (pendingRpcRequests.size > 0) {
+        const restartError = new Error('WebSocket connection restarted');
+        pendingRpcRequests.forEach((req) => {
+          req.reject(restartError);
+        });
+        pendingRpcRequests.clear();
+      }
+
+      stoppedConnectErrorRef.current = null;
+      setConnectError(null);
+      setIsWsConnected(false);
+      resetConnectPromise();
+      void connect(generation);
+    };
+
+    const connect = async (generation: number) => {
+      if (isDestroyed || generation !== connectGeneration) return;
 
       if (!connectPromiseRef.current) {
         resetConnectPromise();
@@ -851,7 +923,7 @@ export const useSandboxFileStore = ({
           channel: 'fs',
           permission: canWrite ? 'write' : 'read'
         });
-        if (isDestroyed) return;
+        if (isDestroyed || generation !== connectGeneration) return;
         setMaxFileBytes(res.maxFileBytes);
         setSessionWorkDirectory(res.sessionWorkDirectory);
 
@@ -860,25 +932,37 @@ export const useSandboxFileStore = ({
           res.sessionWorkDirectory
         );
 
-        ws = new WebSocket(res.wsUrl);
-        wsRef.current = ws;
+        const nextWs = new WebSocket(res.wsUrl);
+        ws = nextWs;
+        wsRef.current = nextWs;
 
-        ws.onopen = () => {
-          if (isDestroyed) {
-            ws?.close();
+        nextWs.onopen = () => {
+          if (isDestroyed || generation !== connectGeneration || wsRef.current !== nextWs) {
+            nextWs.close();
             return;
           }
+          // 不在 onopen 清零退避计数：代理可能先回 101 再因 IDE Agent 不可达以 1011 关闭，
+          // 留待收到首个合法 JSON-RPC 消息后再重置，确保退避与 5 分钟预算生效。
           stoppedConnectErrorRef.current = null;
+          setConnectError(null);
           setIsWsConnected(true);
           resolveConnectRef.current?.();
           refreshWorkspaceRef.current?.();
         };
 
-        ws.onmessage = (event) => {
+        nextWs.onmessage = (event) => {
+          if (isDestroyed || generation !== connectGeneration || wsRef.current !== nextWs) return;
           try {
             const data = JSON.parse(event.data);
-            reconnectAttemptsRef.current = 0;
-            if (data.jsonrpc === '2.0' && data.id !== undefined) {
+            if (
+              data &&
+              typeof data === 'object' &&
+              data.jsonrpc === '2.0' &&
+              (data.id !== undefined || typeof data.method === 'string')
+            ) {
+              reconnectController.reset();
+            }
+            if (data?.jsonrpc === '2.0' && data.id !== undefined) {
               const rpcId = Number(data.id);
               const pending = pendingRpcRequests.get(rpcId);
               if (pending) {
@@ -893,7 +977,7 @@ export const useSandboxFileStore = ({
                   pending.resolve(data.result);
                 }
               }
-            } else if (data.jsonrpc === '2.0' && data.method === 'fs/did_change') {
+            } else if (data?.jsonrpc === '2.0' && data.method === 'fs/did_change') {
               void refreshWorkspaceRef.current?.({ preserveExpandedDirs: true });
             }
           } catch (e) {
@@ -901,17 +985,17 @@ export const useSandboxFileStore = ({
           }
         };
 
-        ws.onclose = (e) => {
-          if (wsRef.current !== ws) return;
+        nextWs.onclose = (e) => {
+          if (isDestroyed || generation !== connectGeneration || wsRef.current !== nextWs) return;
 
           const closeMessage = getWsCloseMessage(e);
 
+          ws = null;
           wsRef.current = null;
           setIsWsConnected(false);
           stoppedConnectErrorRef.current = null;
           const closeError = new Error(closeMessage);
           rejectConnectRef.current?.(closeError);
-          resetConnectPromise();
 
           // 拒绝并清空当前所有积压的 pending RPC 请求，防止网络瞬断或代理重启时前端 Promise 永久 Pending 卡死
           pendingRpcRequests.forEach((req) => {
@@ -919,18 +1003,17 @@ export const useSandboxFileStore = ({
           });
           pendingRpcRequests.clear();
 
-          if (!isDestroyed) {
-            reconnectTimer = setTimeout(connect, 3000);
-          }
+          scheduleReconnectOrStop(generation);
         };
 
-        ws.onerror = (err) => {
+        nextWs.onerror = (err) => {
+          if (isDestroyed || generation !== connectGeneration || wsRef.current !== nextWs) return;
           console.error('[SandboxWS] WebSocket error:', err);
-          ws?.close();
+          nextWs.close();
         };
       } catch (error) {
-        if (isDestroyed) return;
-        // 卷空间已满属于确定性业务错误，无需重复轮询 getTicket，直接反馈给用户。
+        if (isDestroyed || generation !== connectGeneration) return;
+        // 卷空间已满属于确定性业务错误，无需退避重试也不监听网络变化，直接反馈给用户。
         if (isDiskQuotaExceededApiError(error)) {
           stopConnectWithError(
             getErrText(
@@ -940,30 +1023,34 @@ export const useSandboxFileStore = ({
           );
           return;
         }
-        console.error('[SandboxWS] Handshake failed, retrying in 5s:', error);
+        console.error('[SandboxWS] Handshake failed, scheduling backoff retry:', error);
         setIsWsConnected(false);
         stoppedConnectErrorRef.current = null;
         rejectConnectRef.current?.(error instanceof Error ? error : new Error(getErrText(error)));
-        resetConnectPromise();
-        reconnectTimer = setTimeout(connect, 5000);
+        scheduleReconnectOrStop(generation);
       }
     };
 
-    connect();
+    retryConnectRef.current = restartConnect;
+    void connect(connectGeneration);
 
     return () => {
       isDestroyed = true;
       lifecycleVersionRef.current += 1;
       loadingFilePaths.clear();
+      if (retryConnectRef.current === restartConnect) {
+        retryConnectRef.current = null;
+      }
+      clearReconnectTimer();
+      clearNetworkChangeListener();
       if (ws) {
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
         ws.close();
       }
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-      }
+      setIsWsConnected(false);
+      setConnectError(null);
       pendingRpcRequests.forEach((req) => {
         req.reject(new Error('WebSocket connection closed'));
       });
@@ -1779,7 +1866,9 @@ export const useSandboxFileStore = ({
   return {
     fileTree,
     setFileTree,
-    isWsConnected,
+    isWsConnected: isWsConnected && !isPreparing,
+    connectError: isPreparing ? null : connectError,
+    retryConnect,
     openedFiles,
     setOpenedFiles,
     openedFilesRef,

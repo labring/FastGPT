@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Flex } from '@chakra-ui/react';
+import { Box, Button, Flex } from '@chakra-ui/react';
+import { useTranslation } from 'next-i18next';
 import { SkillDetailContext } from '../../dashboard/skill/detail/context';
 import { useContextSelector } from 'use-context-selector';
 import MyBox from '@fastgpt/web/components/common/MyBox';
+import MyIcon from '@fastgpt/web/components/common/Icon';
 import type { OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
 
 import FileTree from './components/FileTree';
@@ -54,6 +56,7 @@ const SandboxEditor = ({
   headerRight,
   bg
 }: Props) => {
+  const { t } = useTranslation();
   const saveAllRef = useContextSelector(SkillDetailContext, (v) => v.saveAllRef);
   const editorRef = useRef<SandboxEditorInstance>();
   const editorLayoutRef = useRef<HTMLDivElement>(null);
@@ -80,6 +83,8 @@ const SandboxEditor = ({
     fileTree,
     setFileTree,
     isWsConnected,
+    connectError,
+    retryConnect,
     openedFiles,
     setOpenedFiles,
     activeFilePath,
@@ -185,6 +190,33 @@ const SandboxEditor = ({
   );
 
   const renderContent = () => {
+    if (connectError && fileTree.length === 0) {
+      return (
+        <Flex
+          flex={1}
+          h="100%"
+          w="100%"
+          alignItems="center"
+          justifyContent="center"
+          flexDirection="column"
+          px={6}
+        >
+          <MyIcon name="common/errorFill" w="48px" h="48px" color="red.500" />
+          <Box mt="16px" fontSize="md" fontWeight="bold" color="myGray.900" textAlign="center">
+            {connectError.title}
+          </Box>
+          {connectError.description && (
+            <Box mt="8px" fontSize="sm" color="myGray.500" maxW="400px" textAlign="center">
+              {connectError.description}
+            </Box>
+          )}
+          <Button mt="20px" variant="primary" size="sm" onClick={retryConnect}>
+            {t('chat:sandbox_retry')}
+          </Button>
+        </Flex>
+      );
+    }
+
     const isInitialLoading =
       isPreparing || ((!isWsConnected || loadingRoot) && fileTree.length === 0);
 
@@ -285,37 +317,72 @@ const SandboxEditor = ({
     );
 
     return (
-      <Flex w="100%" h="100%" position="relative">
-        {/* 左侧：文件配置卡片 */}
-        <Box
-          w={`${fileTreeWidth}px`}
-          flexShrink={0}
-          h="100%"
-          bg="white"
-          border="1px solid"
-          borderColor="myGray.200"
-          borderRadius="lg"
-          overflow="hidden"
-          display="flex"
-          flexDirection="column"
-          p={3}
-          mr={'8px'}
-        >
-          {fileTreeComponent}
-        </Box>
+      <>
+        {connectError && (
+          <Flex
+            flexShrink={0}
+            alignItems="center"
+            justifyContent="space-between"
+            gap={3}
+            px={3}
+            py={2}
+            mb={2}
+            bg="red.50"
+            border="1px solid"
+            borderColor="red.200"
+            borderRadius="md"
+          >
+            <Flex alignItems="center" gap={2} minW={0}>
+              <MyIcon name="common/errorFill" w="16px" h="16px" color="red.500" flexShrink={0} />
+              <Box fontSize="sm" color="myGray.900" noOfLines={1}>
+                {connectError.title}
+                {connectError.description ? ` ${connectError.description}` : ''}
+              </Box>
+            </Flex>
+            <Button size="xs" variant="primary" flexShrink={0} onClick={retryConnect}>
+              {t('chat:sandbox_retry')}
+            </Button>
+          </Flex>
+        )}
+        <Flex flex={1} minH={0} w="100%" position="relative">
+          {/* 左侧：文件配置卡片 */}
+          <Box
+            w={`${fileTreeWidth}px`}
+            flexShrink={0}
+            h="100%"
+            bg="white"
+            border="1px solid"
+            borderColor="myGray.200"
+            borderRadius="lg"
+            overflow="hidden"
+            display="flex"
+            flexDirection="column"
+            p={3}
+            mr={'8px'}
+          >
+            {fileTreeComponent}
+          </Box>
 
-        {resizeSeparatorComponent}
+          {resizeSeparatorComponent}
 
-        {/* 右侧：工作区卡片及上方页签行 */}
-        <Box flex={1} w={0} h="100%" display="flex" flexDirection="column">
-          {workspaceComponent}
-        </Box>
-      </Flex>
+          {/* 右侧：工作区卡片及上方页签行 */}
+          <Box flex={1} w={0} h="100%" display="flex" flexDirection="column">
+            {workspaceComponent}
+          </Box>
+        </Flex>
+      </>
     );
   };
 
   return (
-    <MyBox ref={editorLayoutRef} display={'flex'} h="full" w="full" bg={bg ?? 'myGray.25'}>
+    <MyBox
+      ref={editorLayoutRef}
+      display={'flex'}
+      flexDirection={'column'}
+      h="full"
+      w="full"
+      bg={bg ?? 'myGray.25'}
+    >
       {renderContent()}
     </MyBox>
   );
