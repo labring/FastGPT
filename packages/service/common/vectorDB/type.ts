@@ -117,7 +117,7 @@ export type VectorStoreHooks = {
 };
 
 // ==================== Vector Controller Interface ====================
-export interface VectorControllerType {
+export type VectorControllerType = {
   /**
    * Initialize vector database (create tables, indexes, etc.).
    * Returning `false` signals a degraded initialization failure so callers skip follow-up index preparation.
@@ -157,7 +157,7 @@ export interface VectorControllerType {
    * Get vector count by filters
    */
   getVectorCount(props: GetVectorCountPropsType): Promise<number>;
-}
+};
 
 // ==================== 全文检索共享类型 ====================
 export type FullTextSearchProps = {
@@ -190,7 +190,7 @@ export type FullTextWriteProps = {
  * 仅在非 Milvus 且开启 TMP_MIGRATE_FULL_TEXT 兼容窗口时执行写删，并供 fullTextRecall 兼容读取；
  * 原生全文检索统一经 VectorControllerType.fullTextRecall -> searchVectorFullTextDocs 执行，不经过本接口。
  */
-export interface FullTextStore {
+export type FullTextStore = {
   search(props: FullTextSearchProps): Promise<FullTextSearchItem[]>;
   write(props: FullTextWriteProps[], session?: ClientSession): Promise<void>;
   deleteByDataId(dataId: string, session?: ClientSession): Promise<void>;
@@ -202,4 +202,4 @@ export interface FullTextStore {
     props: { teamId: string; datasetIds: string[]; collectionIds: string[] },
     session?: ClientSession
   ): Promise<void>;
-}
+};

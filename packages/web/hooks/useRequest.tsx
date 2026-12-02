@@ -1,15 +1,8 @@
 import { useToast } from './useToast';
-import { useMutation } from '@tanstack/react-query';
-import type { UseMutationOptions } from '@tanstack/react-query';
 import { getErrText, ToastHandledError } from '@fastgpt/global/common/error/utils';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
 import { useTranslation } from 'next-i18next';
 import { useRequest as ahooksUseRequest } from 'ahooks';
-
-interface Props extends UseMutationOptions<any, any, any, any> {
-  successToast?: string | null;
-  errorToast?: string | null;
-}
 
 type UseRequestFunProps<TData, TParams extends any[]> = Parameters<
   typeof ahooksUseRequest<TData, TParams>

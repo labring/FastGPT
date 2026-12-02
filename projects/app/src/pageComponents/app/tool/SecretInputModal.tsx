@@ -330,7 +330,7 @@ export const SecretInputForm = ({
             name={isSystemCostOpen ? 'core/chat/chevronUp' : 'core/chat/chevronDown'}
             w={'16px'}
             color={'myGray.500'}
-            aria-label={t(isSystemCostOpen ? 'workflow:Fold' : 'workflow:Unfold')}
+            aria-label={isSystemCostOpen ? t('workflow:Fold') : t('workflow:Unfold')}
             onClick={(e) => {
               e.stopPropagation();
               onToggleSystemCost();

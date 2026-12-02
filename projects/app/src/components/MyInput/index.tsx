@@ -1,10 +1,10 @@
 import React, { forwardRef } from 'react';
 import { Flex, Input, type InputProps } from '@chakra-ui/react';
 
-interface Props extends InputProps {
+type Props = InputProps & {
   leftIcon?: React.ReactNode;
   rightIcon?: React.ReactNode;
-}
+};
 
 const MyInput = forwardRef<HTMLInputElement, Props>(({ leftIcon, rightIcon, ...props }, ref) => {
   return (

@@ -23,7 +23,7 @@ const readFilterStorage = (key: string): unknown => {
   if (!isFilterStorageKeyReady(key) || typeof window === 'undefined') return undefined;
   try {
     const raw = window.localStorage.getItem(key);
-    return raw == null ? undefined : JSON.parse(raw);
+    return raw === null || raw === undefined ? undefined : JSON.parse(raw);
   } catch {
     return undefined;
   }

@@ -37,7 +37,7 @@ type SingleDateTimePickerProps = {
 
 /** 将时间戳或 Date 转为有效 Date；空值或非法日期返回 undefined。 */
 const toValidDate = (value?: Date | number) => {
-  if (value == null) return undefined;
+  if (value === null || value === undefined) return undefined;
   const date = typeof value === 'number' ? new Date(value) : value;
   return isValid(date) ? date : undefined;
 };

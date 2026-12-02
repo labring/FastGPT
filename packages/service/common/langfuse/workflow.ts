@@ -121,8 +121,8 @@ export const onWorkflowNodeEnd = ({
     const outputTokens =
       response?.outputTokens ?? (usage?.outputTokens ? usage.outputTokens : undefined);
     const usageDetails: Record<string, number> = {};
-    if (inputTokens != null) usageDetails.input = inputTokens;
-    if (outputTokens != null) usageDetails.output = outputTokens;
+    if (inputTokens !== null && inputTokens !== undefined) usageDetails.input = inputTokens;
+    if (outputTokens !== null && outputTokens !== undefined) usageDetails.output = outputTokens;
     if (Object.keys(usageDetails).length) {
       attributes['langfuse.observation.usage_details'] = JSON.stringify(usageDetails);
     }

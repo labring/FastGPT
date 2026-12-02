@@ -17,12 +17,12 @@ const defaultTooltipProps = {
   boxShadow: '1px 1px 10px rgba(0,0,0,0.2)'
 } satisfies Omit<TooltipProps, 'children'>;
 
-interface Props extends TooltipProps {
+type Props = TooltipProps & {
   /**
    * 仅当触发元素横向内容溢出时展示 Tooltip，用于替代外部按字数估算的判断。
    */
   showOnlyWhenOverflow?: boolean;
-}
+};
 
 /**
  * 为“仅溢出时展示”模式注入测量 ref，并保留原子元素上的 ref 与 hover/focus 事件。

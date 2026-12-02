@@ -6,16 +6,16 @@ import { assertRelativePath } from '../security/network';
 
 const logger = getLogger(LogCategories.HTTP.ERROR);
 
-interface ConfigType {
+type ConfigType = {
   headers?: { [key: string]: string };
   hold?: boolean;
   timeout?: number;
-}
-interface ResponseDataType {
+};
+type ResponseDataType = {
   code: number;
   message: string;
   data: any;
-}
+};
 
 /**
  * 请求开始

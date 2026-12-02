@@ -586,7 +586,11 @@ const ModelConfigForm = ({
       data.name = data.name?.trim() || data.model;
       if (data.type === ModelTypeEnum.llm) {
         // 数字输入留空会产生 NaN；仅未填写时按上下文计算，保留显式填写的 0。
-        if (data.config.quoteMaxToken == null || Number.isNaN(data.config.quoteMaxToken)) {
+        if (
+          data.config.quoteMaxToken === null ||
+          data.config.quoteMaxToken === undefined ||
+          Number.isNaN(data.config.quoteMaxToken)
+        ) {
           data.config.quoteMaxToken = Math.floor(data.config.maxContext * 0.8);
         }
 

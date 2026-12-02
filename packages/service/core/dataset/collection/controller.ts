@@ -225,10 +225,14 @@ export const bulkUpdateCollectionsParent = async ({
             // 模型类型侧 parentId 是 string（global DatasetCollectionSchemaType.ParentIdSchema），mongoose schema 侧是 Schema.Types.ObjectId，传 hex 串由驱动转回 ObjectId
             $set: {
               parentId: item.parentId ? String(item.parentId) : null,
-              ...(item.apiFileParentId != null ? { apiFileParentId: item.apiFileParentId } : {})
+              ...(item.apiFileParentId !== null && item.apiFileParentId !== undefined
+                ? { apiFileParentId: item.apiFileParentId }
+                : {})
             },
             // 远端根节点没有父级；清除旧字段，避免存入接口 schema 不接受的 null。
-            ...(item.apiFileParentId == null ? { $unset: { apiFileParentId: 1 } } : {})
+            ...(item.apiFileParentId === null || item.apiFileParentId === undefined
+              ? { $unset: { apiFileParentId: 1 } }
+              : {})
           }
         }
       })),

@@ -89,7 +89,9 @@ type FindResourceKeysByCollaboratorsPermissionProps = {
 const withSession = (session?: ClientSession) => (session ? { session } : undefined);
 const resourceIdFilter = (resourceId?: string) =>
   // 历史团队 ACL 既可能存储 null，也可能没有 resourceId 字段。
-  resourceId == null || resourceId === '' ? { resourceId: null } : { resourceId };
+  resourceId === null || resourceId === undefined || resourceId === ''
+    ? { resourceId: null }
+    : { resourceId };
 
 /** 批量插入快照行；新建资源无需先删除 ACL，重复资源 ID 按最后一份快照归一。 */
 const insertResourcePermissionSnapshots = async ({

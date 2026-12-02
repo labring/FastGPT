@@ -31,7 +31,7 @@ async function handler(
 
   return recentRecords
     .map((record) => appMap.get(String(record.appId)))
-    .filter((app) => app != null)
+    .filter((app) => app !== null && app !== undefined)
     .map((app) => ({
       appId: String(app._id),
       name: app.name,

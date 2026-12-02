@@ -55,7 +55,8 @@ export async function getSystemToolRunTimeNodeFromSystemToolset({
   teamId?: string;
 }): Promise<RuntimeNodeItemType[]> {
   const metadataLocale = toolSetNode.metadataLocale ?? 'en';
-  const systemToolId = toolSetNode.toolConfig?.systemToolSet?.toolId!;
+  const systemToolId = toolSetNode.toolConfig?.systemToolSet?.toolId;
+  if (!systemToolId) return [];
   const toolConfigSource = (() => {
     const toolConfigSource = toolSetNode.toolConfig?.systemToolSet?.source;
     if (isDebugToolSource(toolConfigSource)) return toolConfigSource;

@@ -13,7 +13,7 @@ export const formatHttpError = (error: any) => {
 
   /** 响应体只用于补充错误摘要；重复、空白或无法序列化时保留原摘要。 */
   const getErrorData = (): string => {
-    if (data == null) return '';
+    if (data === null || data === undefined) return '';
 
     try {
       const text = (() => {

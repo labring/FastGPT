@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState } from 'react';
 import { Box, Flex } from '@chakra-ui/react';
 import type { BoxProps } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 
-interface Props extends BoxProps {
-  externalTrigger?: Boolean;
-}
+type Props = BoxProps & {
+  externalTrigger?: boolean;
+};
 
 const SideBar = (e?: Props) => {
   const {
@@ -15,21 +15,22 @@ const SideBar = (e?: Props) => {
     ...props
   } = e || {};
 
-  const [isFolded, setIsFolded] = useState(false);
+  const normalizedTrigger = Boolean(externalTrigger);
+  const [foldState, setFoldState] = useState({
+    prevTrigger: normalizedTrigger,
+    preFolded: false,
+    isFolded: normalizedTrigger
+  });
 
-  // 保存上一次折叠状态
-  const preFoledStatus = useRef<Boolean>(false);
+  if (foldState.prevTrigger !== normalizedTrigger) {
+    setFoldState({
+      prevTrigger: normalizedTrigger,
+      preFolded: normalizedTrigger ? foldState.isFolded : foldState.preFolded,
+      isFolded: normalizedTrigger ? true : foldState.preFolded
+    });
+  }
 
-  useEffect(() => {
-    if (externalTrigger) {
-      setIsFolded(true);
-      preFoledStatus.current = isFolded;
-    } else {
-      // @ts-ignore
-      setIsFolded(preFoledStatus.current);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [externalTrigger]);
+  const isFolded = foldState.isFolded;
 
   return (
     <Box
@@ -66,7 +67,7 @@ const SideBar = (e?: Props) => {
               visibility: 'hidden',
               opacity: 0
             })}
-        onClick={() => setIsFolded(!isFolded)}
+        onClick={() => setFoldState((prev) => ({ ...prev, isFolded: !prev.isFolded }))}
       >
         <MyIcon
           name={'common/backLight'}

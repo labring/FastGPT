@@ -228,12 +228,151 @@ const noMongoLookupMixedRule = {
   })
 };
 
+/**
+ * 剥离 TypeScript 类型断言 / satisfies / 非空断言包装，还原底层运行时表达式。
+ *
+ * @param {any} node
+ * @returns {any}
+ */
+const unwrapTsExpression = (node) => {
+  let current = node;
+  while (
+    current &&
+    (current.type === 'TSAsExpression' ||
+      current.type === 'TSTypeAssertion' ||
+      current.type === 'TSSatisfiesExpression' ||
+      current.type === 'TSNonNullExpression')
+  ) {
+    current = current.expression;
+  }
+  return current;
+};
+
+/**
+ * 判断 AST 节点是否为静态字符串字面量（普通字符串或无插值模板字符串）。
+ *
+ * @param {any} node
+ * @returns {boolean}
+ */
+const isStaticStringExpr = (node) =>
+  (node?.type === 'Literal' && typeof node.value === 'string') ||
+  (node?.type === 'TemplateLiteral' && node.expressions.length === 0);
+
+/**
+ * 判断类型断言节点是否为 `as const` / `<const>`。
+ *
+ * @param {any} node
+ * @returns {boolean}
+ */
+const isConstAssertion = (node) =>
+  node?.typeAnnotation?.type === 'TSTypeReference' &&
+  node.typeAnnotation.typeName?.type === 'Identifier' &&
+  node.typeAnnotation.typeName.name === 'const';
+
+/**
+ * 判断文件是否为环境声明文件（`.d.ts` / `.d.mts` / `.d.cts`）。
+ *
+ * @param {string} filename
+ * @returns {boolean}
+ */
+const isAmbientDeclarationFile = (filename) => /\.d\.[cm]?ts$/i.test(filename);
+
+/**
+ * 判断接口声明是否位于必须通过 `interface` 实现声明合并的 `declare global` / `declare module` / `declare namespace` 块内。
+ *
+ * @param {any} node
+ * @returns {boolean}
+ */
+const isInsideDeclarationMergingBlock = (node) => {
+  let parent = node.parent;
+  while (parent) {
+    if (
+      parent.type === 'TSModuleDeclaration' &&
+      (parent.kind === 'global' || parent.global === true || parent.declare === true)
+    ) {
+      return true;
+    }
+    parent = parent.parent;
+  }
+  return false;
+};
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noDynamicImportAsStringRule = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description: 'Disallow widening static dynamic import specifiers via type casts'
+    },
+    schema: []
+  },
+  create: (context) => ({
+    ImportExpression(node) {
+      let current = node.source;
+      let hasWideningCast = false;
+
+      while (
+        current &&
+        (current.type === 'TSAsExpression' ||
+          current.type === 'TSTypeAssertion' ||
+          current.type === 'TSSatisfiesExpression' ||
+          current.type === 'TSNonNullExpression')
+      ) {
+        if (
+          (current.type === 'TSAsExpression' || current.type === 'TSTypeAssertion') &&
+          !isConstAssertion(current)
+        ) {
+          hasWideningCast = true;
+        }
+        current = current.expression;
+      }
+
+      if (hasWideningCast && isStaticStringExpr(current)) {
+        context.report({
+          node: node.source,
+          message:
+            '禁止通过 import("pkg" as string) 等类型强转绕过模块类型检查，请直接引入目标模块并保留完整类型契约。'
+        });
+      }
+    }
+  })
+};
+
+/** @type {import('eslint').Rule.RuleModule} */
+const preferTypeOverInterfaceRule = {
+  meta: {
+    type: 'suggestion',
+    docs: {
+      description: 'Prefer `type` aliases over `interface` outside TypeScript declaration merging'
+    },
+    schema: []
+  },
+  create: (context) => {
+    if (isAmbientDeclarationFile(context.filename)) {
+      return {};
+    }
+
+    return {
+      TSInterfaceDeclaration(node) {
+        if (isInsideDeclarationMergingBlock(node)) return;
+
+        context.report({
+          node: node.id ?? node,
+          message:
+            '统一使用 type 替代 interface 声明类型（仅 declare global / declare module / .d.ts 声明合并场景除外）。'
+        });
+      }
+    };
+  }
+};
+
 /** @type {import('eslint').Rule.RuleModule} */
 const noDynamicI18nKeyRule = {
   meta: {
     type: 'problem',
     docs: {
-      description: 'Disallow template interpolation or string concatenation in i18n keys'
+      description:
+        'Disallow template interpolation, string concatenation, or ternary expressions in i18n keys'
     },
     schema: []
   },
@@ -251,16 +390,17 @@ const noDynamicI18nKeyRule = {
 
       if (!isTranslateCall || node.arguments.length === 0) return;
 
-      const firstArg = node.arguments[0];
+      const firstArg = unwrapTsExpression(node.arguments[0]);
       const isInterpolatedTemplate =
-        firstArg.type === 'TemplateLiteral' && firstArg.expressions.length > 0;
-      const isStringConcat = firstArg.type === 'BinaryExpression' && firstArg.operator === '+';
+        firstArg?.type === 'TemplateLiteral' && firstArg.expressions.length > 0;
+      const isStringConcat = firstArg?.type === 'BinaryExpression' && firstArg.operator === '+';
+      const isConditional = firstArg?.type === 'ConditionalExpression';
 
-      if (isInterpolatedTemplate || isStringConcat) {
+      if (isInterpolatedTemplate || isStringConcat || isConditional) {
         context.report({
           node: firstArg,
           message:
-            'i18n key 必须以完整静态字面量注册，禁止使用模板插值或字符串拼接构造 key（避免清理脚本误删或界面裸显 key）。'
+            'i18n key 必须以完整静态字面量注册，禁止使用模板插值、字符串拼接或三元表达式构造 key（三元场景请改写为 cond ? t("a") : t("b")）。'
         });
       }
     }
@@ -301,6 +441,8 @@ export const fastgptEslintPlugin = {
     'no-zod-coerce-number': noZodCoerceNumberRule,
     'no-dal-root-zod-unknown': noDalRootZodUnknownRule,
     'no-mongo-lookup-mixed': noMongoLookupMixedRule,
+    'no-dynamic-import-as-string': noDynamicImportAsStringRule,
+    'prefer-type-over-interface': preferTypeOverInterfaceRule,
     'no-dynamic-i18n-key': noDynamicI18nKeyRule,
     'no-native-title-tooltip': noNativeTitleTooltipRule
   }

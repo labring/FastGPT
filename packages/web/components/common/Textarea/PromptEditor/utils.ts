@@ -144,7 +144,7 @@ export function registerLexicalTextEntity<
       replacementNode.setFormat(nodeToReplace.getFormat());
       nodeToReplace.replace(replacementNode);
 
-      if (currentNode == null) {
+      if (currentNode === null || currentNode === undefined) {
         return;
       }
     }

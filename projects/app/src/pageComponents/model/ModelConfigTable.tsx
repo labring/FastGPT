@@ -332,12 +332,9 @@ const ModelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType: C
       clearSelection();
       toast({
         status: 'success',
-        title: t(
-          data.isActive
-            ? 'config_model:model.batch_status_enabled'
-            : 'config_model:model.batch_status_disabled',
-          { count: data.modelIds.length }
-        )
+        title: data.isActive
+          ? t('config_model:model.batch_status_enabled', { count: data.modelIds.length })
+          : t('config_model:model.batch_status_disabled', { count: data.modelIds.length })
       });
       void refreshModels().catch(() => {});
     }

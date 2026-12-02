@@ -26,14 +26,14 @@ import { translateApiMessage } from '../i18n/request';
 
 const logger = getLogger(LogCategories.HTTP.ERROR);
 
-export interface ResponseType<T = any> {
+export type ResponseType<T = any> = {
   code: number;
   message: string;
   data: T;
   errorType?: string;
-}
+};
 
-export interface ProcessedError {
+export type ProcessedError = {
   code: number;
   statusText: string;
   message: string;
@@ -41,7 +41,7 @@ export interface ProcessedError {
   httpStatus: number;
   data?: any;
   zodError?: any;
-}
+};
 
 /**
  * 业务 JSON `code` 与 HTTP 状态码解耦：多数业务码为 5xxxxx，不能当作 HTTP status。
