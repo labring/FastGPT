@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mongo } from 'mongoose';
 import type z from 'zod';
 import type { SystemMigrationFailedRecord } from '@fastgpt/global/migration/schema';
 import { SystemMigrationProgressInputSchema } from '@fastgpt/global/migration/schema';
@@ -152,7 +153,7 @@ describe('文档级训练存量迁移', () => {
         reason: { message: trainingMigrationError('preparedTargetMismatch', String(id(2))) }
       }
     ]);
-    expect(await context.getCheckpoint(CheckpointSchema)).not.toHaveProperty('verifiedResult');
+    expect(await context.getCheckpoint(CheckpointSchema)).not.toHaveProperty('verification');
     expect(await collections.countDocuments({ training: { $exists: true } })).toBe(0);
     expect(await db.collection('usages').countDocuments()).toBe(0);
     expect(balance.check).not.toHaveBeenCalled();
@@ -164,9 +165,50 @@ describe('文档级训练存量迁移', () => {
     });
     expect(await context.getFailedRecords()).toEqual([]);
     expect(await context.getCheckpoint(CheckpointSchema)).toMatchObject({
-      verifiedResult: { qa: 2, legacyTasks: 2, documents: 2 }
+      verification: { result: { qa: 2, legacyTasks: 2, documents: 2 } }
     });
     expect(await collections.countDocuments({ 'training.status': 'active' })).toBe(2);
+  });
+
+  it('首次发布中断后重试会再次核对待发布数据', async () => {
+    await seedDocument();
+    const db = getDb();
+    const qa = db.collection('dataset_qa_trainings');
+    await db.collection('dataset_trainings').insertOne({
+      _id: id(1),
+      ...scope,
+      mode: 'qa',
+      q: 'prepared text',
+      retryCount: 3
+    });
+    const context = createContext();
+    balance.check.mockRejectedValueOnce(new Error('balance lookup interrupted'));
+    await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
+      'balance lookup interrupted'
+    );
+    expect(await db.collection('usages').countDocuments()).toBe(0);
+
+    await qa.updateOne({ _id: id(1) }, { $set: { q: 'changed before the first publication' } });
+    await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
+      trainingMigrationError('unresolvedSourceRecords')
+    );
+    expect(await context.getFailedRecords()).toEqual([
+      {
+        stageKey: 'verifyPrepared',
+        data: { sourceStage: 'legacyTasks', id: String(id(1)) },
+        reason: { message: trainingMigrationError('preparedTargetMismatch', String(id(1))) }
+      }
+    ]);
+    expect(
+      await db.collection('dataset_collections').findOne({ _id: scope.collectionId })
+    ).not.toHaveProperty('training');
+    expect(await db.collection('usages').countDocuments()).toBe(0);
+
+    await qa.updateOne({ _id: id(1) }, { $set: { q: 'prepared text' } });
+    await expect(migrateDatasetDocumentTraining(context)).resolves.toMatchObject({
+      qa: 1,
+      documents: 1
+    });
   });
 
   it.each(['receipt', 'source', 'digest'] as const)(
@@ -250,7 +292,7 @@ describe('文档级训练存量迁移', () => {
     expect(await db.collection('usages').countDocuments()).toBe(0);
   });
 
-  it.each(['extra', 'parse', 'runnable'] as const)(
+  it.each(['extra', 'parse', 'parseExtra', 'runnable'] as const)(
     '待发布轮次异常 %s 时阻止发布，修正后可以重试',
     async (mismatch) => {
       await seedDocument();
@@ -264,6 +306,11 @@ describe('文档级训练存量迁移', () => {
       const snapshot = db.collection<{ _id: string }>('migration_20261125_dataset_training_tasks');
       const collectionId = mismatch === 'extra' ? id(65) : scope.collectionId;
       const roundId = `round:${collectionId}`;
+      const changes = {
+        parse: { 'parse.status': 'error' },
+        parseExtra: { 'parse.unexpectedPayload': 'unexpected' },
+        runnable: { runnable: false }
+      };
       let changed = false;
       const context = createContext();
       context.reportProgress.mockImplementation(async (progress) => {
@@ -272,10 +319,7 @@ describe('文档级训练存量迁移', () => {
         if (mismatch === 'extra') {
           await snapshot.insertOne({ _id: roundId, ...scope, collectionId, runnable: true });
         } else {
-          await snapshot.updateOne(
-            { _id: roundId },
-            { $set: mismatch === 'parse' ? { 'parse.status': 'error' } : { runnable: false } }
-          );
+          await snapshot.updateOne({ _id: roundId }, { $set: changes[mismatch] });
         }
         changed = true;
       });
@@ -734,12 +778,93 @@ describe('文档级训练存量迁移', () => {
       }
     });
 
-    expect(await migrateDatasetDocumentTraining(context)).toMatchObject({
-      candidateData: 1,
-      indexed: 1,
-      documents: 0
-    });
+    const find = vi.spyOn(mongo.Collection.prototype, 'find');
+    try {
+      expect(await migrateDatasetDocumentTraining(context)).toMatchObject({
+        candidateData: 1,
+        indexed: 1,
+        documents: 0
+      });
+      expect(find).toHaveBeenCalledWith(
+        { _id: { $in: [id(1)] } },
+        {
+          projection: {
+            teamId: 1,
+            datasetId: 1,
+            collectionId: 1,
+            indexStatus: 1,
+            rebuilding: 1,
+            indexes: 1
+          }
+        }
+      );
+    } finally {
+      find.mockRestore();
+    }
     expect(await data.findOne({ _id: id(1) })).toMatchObject({ indexStatus: 'indexed', indexes });
+  });
+
+  it('索引残留任务的分块重新需要训练时必须有封存回执承接', async () => {
+    await seedDocument();
+    const db = getDb();
+    const data = db.collection('dataset_datas');
+    const dataId = id(10);
+    await data.insertOne({
+      _id: dataId,
+      ...scope,
+      indexStatus: 'indexed',
+      indexes: [{ dataId: 'existing-vector', text: 'indexed text' }]
+    });
+    await db.collection('dataset_trainings').insertMany([
+      { _id: id(1), ...scope, mode: 'index', dataId, retryCount: 3 },
+      { _id: id(2), ...scope, mode: 'parse', retryCount: 3 }
+    ]);
+    const context = createContext();
+    context.reportProgress.mockImplementation(async (progress) => {
+      SystemMigrationProgressInputSchema.parse(progress);
+      if (progress.key === 'verifyPrepared' && progress.current === 0) {
+        await data.updateOne({ _id: dataId }, { $set: { indexStatus: 'rebuildIndexRunning' } });
+      }
+    });
+
+    await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
+      trainingMigrationError('unresolvedSourceRecords')
+    );
+    expect(await context.getFailedRecords()).toEqual([
+      {
+        stageKey: 'verifyPrepared',
+        data: { sourceStage: 'legacyTasks', id: String(id(1)) },
+        reason: { message: trainingMigrationError('preparedSkipUnverified', 'indexed') }
+      }
+    ]);
+    expect(await db.collection('usages').countDocuments()).toBe(0);
+  });
+
+  it('同一封存范围内的重建回执可承接已完成索引的残留任务', async () => {
+    await seedDocument();
+    const db = getDb();
+    const data = db.collection('dataset_datas');
+    const dataId = id(10);
+    await data.insertOne({
+      _id: dataId,
+      ...scope,
+      indexStatus: 'indexed',
+      indexes: [{ dataId: 'existing-vector', text: 'indexed text' }]
+    });
+    await db.collection('dataset_trainings').insertMany([
+      { _id: id(1), ...scope, mode: 'index', dataId, retryCount: 3 },
+      { _id: id(2), ...scope, mode: 'rebuildIndex', dataId, retryCount: 3 }
+    ]);
+
+    await expect(migrateDatasetDocumentTraining(createContext())).resolves.toMatchObject({
+      indexed: 1,
+      data: 1,
+      documents: 1
+    });
+    expect(await data.findOne({ _id: dataId })).toHaveProperty(
+      'indexStatus',
+      'rebuildIndexPending'
+    );
   });
 
   it('只存在新版重建轮次时跳过', async () => {
@@ -1119,7 +1244,7 @@ describe('文档级训练存量迁移', () => {
     expect(await context.getFailedRecords()).toEqual([]);
   });
 
-  it('部分发布后只重试失败文档，已发布的训练可以继续', async () => {
+  it('部分发布后重试仅放行原核验集合，保留 Worker 已消费的数据', async () => {
     await seedDocument();
     const otherCollectionId = id(65);
     const collections = getDb().collection('dataset_collections');
@@ -1135,7 +1260,8 @@ describe('文档级训练存量迁移', () => {
       .collection('dataset_trainings')
       .insertMany([
         { _id: id(1), ...scope, mode: 'parse', retryCount: 3 },
-        { _id: id(2), ...scope, collectionId: otherCollectionId, mode: 'parse', retryCount: 3 }
+        { _id: id(2), ...scope, collectionId: otherCollectionId, mode: 'parse', retryCount: 3 },
+        { _id: id(3), ...scope, mode: 'qa', q: 'already consumed by worker', retryCount: 3 }
       ]);
     const usages = getDb().collection('usages');
     const usageId = getMigrationUsageId(migrationId, otherCollectionId);
@@ -1159,8 +1285,61 @@ describe('文档级训练存量迁移', () => {
     ]);
 
     await collections.updateOne({ _id: scope.collectionId }, { $unset: { training: '' } });
+    await getDb()
+      .collection('dataset_qa_trainings')
+      .deleteOne({ _id: id(3) });
     await usages.deleteOne({ _id: usageId });
-    expect(await migrateDatasetDocumentTraining(context)).toMatchObject({ documents: 2, parse: 2 });
+
+    const extraCollectionId = id(66);
+    await collections.insertOne({
+      _id: extraCollectionId,
+      teamId: scope.teamId,
+      tmbId: scope.tmbId,
+      datasetId: scope.datasetId,
+      type: 'file',
+      name: 'document outside verified set'
+    });
+    const rounds = getDb().collection<{ _id: string }>('migration_20261125_dataset_training_tasks');
+    const extraRoundId = `round:${extraCollectionId}`;
+    await rounds.insertOne({
+      _id: extraRoundId,
+      ...scope,
+      collectionId: extraCollectionId,
+      runnable: true,
+      parse: { status: 'active' }
+    });
+    await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
+      trainingMigrationError('unresolvedSourceRecords')
+    );
+    expect(await collections.findOne({ _id: extraCollectionId })).not.toHaveProperty('training');
+    expect(await collections.findOne({ _id: otherCollectionId })).not.toHaveProperty('training');
+    expect(await usages.countDocuments()).toBe(1);
+
+    // 两个轮次的总量相同，替换待发布文档仍然会与原核验结果不符。
+    const originalRound = await rounds.findOneAndDelete({ _id: `round:${otherCollectionId}` });
+    if (!originalRound) throw new Error('Original prepared round unavailable');
+    const sources = getDb().collection('migration_20261125_dataset_training_tasks');
+    await sources.updateOne(
+      { _id: id(2) },
+      { $set: { 'source.collectionId': extraCollectionId, 'receipt.targetId': extraCollectionId } }
+    );
+    await expect(migrateDatasetDocumentTraining(context)).rejects.toThrow(
+      trainingMigrationError('preparedRoundMismatch')
+    );
+    expect(await collections.findOne({ _id: extraCollectionId })).not.toHaveProperty('training');
+    expect(await usages.countDocuments()).toBe(1);
+
+    await sources.updateOne(
+      { _id: id(2) },
+      { $set: { 'source.collectionId': otherCollectionId, 'receipt.targetId': otherCollectionId } }
+    );
+    await rounds.deleteOne({ _id: extraRoundId });
+    await rounds.insertOne(originalRound);
+    expect(await migrateDatasetDocumentTraining(context)).toMatchObject({
+      documents: 2,
+      parse: 2,
+      qa: 1
+    });
     expect(await context.getFailedRecords()).toEqual([]);
     expect(await collections.findOne({ _id: scope.collectionId })).not.toHaveProperty('training');
     expect(await collections.findOne({ _id: otherCollectionId })).toHaveProperty(

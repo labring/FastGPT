@@ -3,6 +3,7 @@ import type { mongo } from 'mongoose';
 import { ObjectIdSchema } from '@fastgpt/global/common/type/mongo';
 import { SystemMigrationResultDataSchema } from '@fastgpt/global/migration/schema';
 import { DatasetDataIndexStatusEnum as Status } from '@fastgpt/global/core/dataset/data/constants';
+import type { DatasetCollectionSchemaType } from '@fastgpt/global/core/dataset/type';
 import { Types, connectionMongo, type ClientSession } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { DatasetColCollectionName } from '@fastgpt/service/core/dataset/collection/schema';
@@ -17,9 +18,10 @@ const unmigratedLegacyTask = { documentTrainingMigrationId: { $exists: false } }
 
 export const sourceStages = ['legacyTasks', 'remainingData'] as const;
 export type SourceStage = (typeof sourceStages)[number];
-export const roundFilter = { _id: { $gte: 'round:', $lt: 'round;' } };
+const roundFilter = { _id: { $gte: 'round:', $lt: 'round;' } };
 
 const CursorSchema = ObjectIdSchema.nullable();
+const DigestSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const BoundsSchema = z.object({
   endId: CursorSchema,
   total: z.int().nonnegative()
@@ -40,9 +42,14 @@ export const CheckpointSchema = z
       rebuilding: CopyCheckpointSchema
     }),
     prepared: z.literal(true).optional(),
-    verifiedResult: SystemMigrationResultDataSchema.optional()
+    verification: z
+      .object({
+        result: SystemMigrationResultDataSchema,
+        roundsDigest: DigestSchema
+      })
+      .optional()
   })
-  .refine(({ prepared, verifiedResult }) => !verifiedResult || prepared === true);
+  .refine(({ prepared, verification }) => !verification || prepared === true);
 export type Checkpoint = z.infer<typeof CheckpointSchema>;
 type CopyCheckpoint = z.infer<typeof CopyCheckpointSchema>;
 type DataSource = 'indexStatus' | 'rebuilding';
@@ -52,8 +59,8 @@ const WorkReceiptSchema = z.object({
   kind: z.enum(workKinds),
   targetId: MongoIdSchema,
   runnable: z.boolean(),
-  fields: z.array(z.string().min(1)).min(1),
-  digest: z.string().regex(/^[0-9a-f]{64}$/)
+  fields: z.array(z.string().regex(/^[a-zA-Z][a-zA-Z0-9]*$/)).min(1),
+  digest: DigestSchema
 });
 export const ReceiptSchema = z.discriminatedUnion('kind', [
   WorkReceiptSchema,
@@ -241,13 +248,20 @@ export const streamSnapshot = (stage: SourceStage, endId: string) =>
     .sort({ _id: 1 })
     .batchSize(systemMigrationBatchSize);
 
-type PreparedRound = {
+export type Round = Scope & {
+  _id: string;
+  runnable: boolean;
+  parse?: NonNullable<NonNullable<DatasetCollectionSchemaType['training']>['parse']>;
+  published?: boolean;
+};
+
+export type PreparedRound = {
   _id: Types.ObjectId;
   minScope: Pick<Scope, 'teamId' | 'datasetId'> | null;
   maxScope: Pick<Scope, 'teamId' | 'datasetId'> | null;
   runnable: boolean | null;
   parse: z.infer<typeof WorkReceiptSchema> | null;
-  round: mongo.Document | null;
+  round: Round | null;
   roundCount: number;
 };
 
@@ -293,7 +307,8 @@ export const streamPreparedRounds = (checkpoint: Checkpoint) => {
             round: { $max: '$round' },
             roundCount: { $sum: { $cond: ['$round', 1, 0] } }
           }
-        }
+        },
+        { $sort: { 'minScope.teamId': 1, _id: 1 } }
       ],
       { allowDiskUse: true }
     )

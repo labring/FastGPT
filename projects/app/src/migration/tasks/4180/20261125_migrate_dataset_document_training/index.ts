@@ -100,13 +100,16 @@ export const migrateDatasetDocumentTraining = async (context: SystemMigrationCon
 
   await context.reportProgress({ key: 'validation', status: Status.running });
   let reportedRoundFailures = failures.size;
-  const documents = await publishRounds(execution, async (_id, action) => {
-    await tryRecord({ run, key: 'validation', stage: 'round', row: { _id } }, action);
-    if (failures.size > reportedRoundFailures) {
-      await context.reportFailedRecords([...failures.values()]);
-      reportedRoundFailures = failures.size;
+  const documents = await publishRounds(
+    { checkpoint: progress, execution },
+    async (_id, action) => {
+      await tryRecord({ run, key: 'validation', stage: 'round', row: { _id } }, action);
+      if (failures.size > reportedRoundFailures) {
+        await context.reportFailedRecords([...failures.values()]);
+        reportedRoundFailures = failures.size;
+      }
     }
-  });
+  );
   await failIfUnresolved(run, 'validation');
   if (documents !== verifiedResult.documents) {
     await context.fail({ message: errorMessage('preparedRoundMismatch') });
@@ -204,79 +207,82 @@ const prepareMigration = async (run: Run, execution: Execution) => {
   }
 };
 
-/** 首次发布前重新扫描全部封存来源和待发布轮次，全部通过后才保存校验结果。 */
+/** 每次进入发布前核对封存范围、未发布的目标和所有轮次。 */
 const verifyPreparedMigration = async (run: Run) => {
   const { context, progress, failures, assertActive } = run;
   const key = 'verifyPrepared';
   const total = progress.legacyTasks.total + progress.remainingData.total;
-  if (!progress.verifiedResult) {
-    await context.reportProgress({ key, status: Status.running, current: 0, total });
-    // 校验失败后整阶段重扫，按当前记录重建错误明细，包含被移除的多余轮次。
-    for (const [id, record] of failures) {
-      if (record.stageKey === key) failures.delete(id);
-    }
-
-    const result = {
-      ...emptyResult(),
-      legacyTasks: progress.legacyTasks.total,
-      candidateData: progress.remainingData.total
-    };
-    let checked = 0;
-    let reportedFailures = failures.size;
-    const reportFailures = async () => {
-      if (failures.size === reportedFailures) return;
-      await context.reportFailedRecords([...failures.values()]);
-      reportedFailures = failures.size;
-    };
-    for (const stage of sourceStages) {
-      const { endId, total: expected } = progress[stage];
-      let processedThrough: string | null = null;
-      let scanned = 0;
-      while (true) {
-        await assertActive();
-        const rows = await readSnapshotBatch(stage, { endId, processedThrough });
-        const last = rows.at(-1);
-        if (!last) break;
-        await verifyPreparedSourceBatch({ stage, rows }, (row, verify) =>
-          tryRecord({ run, key, stage, row }, async () => {
-            const kind = await verify();
-            result[kind]++;
-          })
-        );
-
-        await reportFailures();
-        processedThrough = String(last._id);
-        scanned += rows.length;
-        checked += rows.length;
-        if (scanned > expected) break;
-        await context.reportProgress({ key, status: Status.running, current: checked, total });
-      }
-      if (scanned !== expected) {
-        await context.fail({
-          message: errorMessage('incompleteSnapshot', stage),
-          failedRecords: [...failures.values()]
-        });
-      }
-    }
-    await failIfUnresolved(run, key);
-
-    await verifyPreparedRounds(progress, async (_id, action) => {
-      await assertActive();
-      await tryRecord({ run, key, stage: 'round', row: { _id } }, async () => {
-        await action();
-        result.documents++;
-      });
-      await reportFailures();
-    });
-    await failIfUnresolved(run, key);
-    await assertActive();
-    await context.reportFailedRecords([...failures.values()]);
-    // 发布后 Worker 可能立即推进目标状态，后续重试使用已核对的断点。
-    progress.verifiedResult = result;
-    await context.saveCheckpoint(progress);
+  await context.reportProgress({ key, status: Status.running, current: 0, total });
+  // 每次从封存范围重扫，当前错误明细也随定位结果重建。
+  for (const [id, record] of failures) {
+    if (record.stageKey === key) failures.delete(id);
   }
+
+  const result = {
+    ...emptyResult(),
+    legacyTasks: progress.legacyTasks.total,
+    candidateData: progress.remainingData.total
+  };
+  let checked = 0;
+  let reportedFailures = failures.size;
+  const reportFailures = async () => {
+    if (failures.size === reportedFailures) return;
+    await context.reportFailedRecords([...failures.values()]);
+    reportedFailures = failures.size;
+  };
+  for (const stage of sourceStages) {
+    const { endId, total: expected } = progress[stage];
+    let processedThrough: string | null = null;
+    let scanned = 0;
+    while (true) {
+      await assertActive();
+      const rows = await readSnapshotBatch(stage, { endId, processedThrough });
+      const last = rows.at(-1);
+      if (!last) break;
+      await verifyPreparedSourceBatch({ stage, rows, checkpoint: progress }, (row, verify) =>
+        tryRecord({ run, key, stage, row }, async () => {
+          const kind = await verify();
+          result[kind]++;
+        })
+      );
+
+      await reportFailures();
+      processedThrough = String(last._id);
+      scanned += rows.length;
+      checked += rows.length;
+      if (scanned > expected) break;
+      await context.reportProgress({ key, status: Status.running, current: checked, total });
+    }
+    if (scanned !== expected) {
+      await context.fail({
+        message: errorMessage('incompleteSnapshot', stage),
+        failedRecords: [...failures.values()]
+      });
+    }
+  }
+  await failIfUnresolved(run, key);
+
+  const roundsDigest = await verifyPreparedRounds(progress, async (_id, action) => {
+    await assertActive();
+    await tryRecord({ run, key, stage: 'round', row: { _id } }, async () => {
+      await action();
+      result.documents++;
+    });
+    await reportFailures();
+  });
+  await failIfUnresolved(run, key);
+  if (progress.verification && roundsDigest !== progress.verification.roundsDigest) {
+    await context.fail({
+      message: errorMessage('preparedRoundMismatch'),
+      failedRecords: [...failures.values()]
+    });
+  }
+  await assertActive();
+  await context.reportFailedRecords([...failures.values()]);
+  progress.verification = { result, roundsDigest };
+  await context.saveCheckpoint(progress);
   await context.reportProgress({ key, status: Status.succeeded, current: total, total });
-  return progress.verifiedResult;
+  return result;
 };
 
 const sealSnapshots = async ({ context, progress, assertActive }: Run) => {
