@@ -413,9 +413,9 @@ export default function DatasetSearchPerf(): JSX.Element {
         gap={3}
       >
         <HStack spacing={2} flexWrap={'wrap'} fontSize={'xs'}>
-          {overview?.meta && (
+          {overview?.meta?.searchEngine && (
             <MyTag type={'borderFill'} colorSchema={'blue'}>
-              {t('admin:ops_perf_search_engine')}: {overview.meta.vectorEngine.toUpperCase()}
+              {t('admin:ops_perf_search_engine')}: {overview.meta.searchEngine.toUpperCase()}
             </MyTag>
           )}
         </HStack>

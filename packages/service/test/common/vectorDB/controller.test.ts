@@ -366,7 +366,7 @@ describe('VectorDB Controller', () => {
         indexScale: 's_10k' as const,
         usingReRank: false,
         usingExtension: false,
-        vectorEngine: 'pg' as const
+        searchEngine: 'pg' as const
       };
 
       // 1. Wait timeout before entering provider -> vectorLeaseWait failed + VECTOR_LEASE_TIMEOUT
@@ -441,7 +441,7 @@ describe('VectorDB Controller', () => {
         indexScale: 's_10k' as const,
         usingReRank: false,
         usingExtension: false,
-        vectorEngine: 'pg' as const
+        searchEngine: 'pg' as const
       };
 
       // Case A: vector lease acquire fails BEFORE withPerfContext settles, while fullTextRecall's error is what

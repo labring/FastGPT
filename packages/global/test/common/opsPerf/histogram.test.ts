@@ -92,7 +92,7 @@ describe('opsPerf histogram and scale utilities', () => {
         indexScale: 'legacyScale',
         usingReRank: true,
         usingExtension: false,
-        vectorEngine: 'legacyEngine'
+        searchEngine: 'legacyEngine'
       },
       total: {
         count: 1,
@@ -109,7 +109,7 @@ describe('opsPerf histogram and scale utilities', () => {
     if (bucket.domain === 'dataset.search') {
       expect(bucket.dims.searchMode).toBe('unknown');
       expect(bucket.dims.indexScale).toBe('unknown');
-      expect(bucket.dims.vectorEngine).toBe('unknown');
+      expect(bucket.dims.searchEngine).toBe('unknown');
     }
 
     const embeddingBucket = OpsPerfBucketSchema.parse({
@@ -133,7 +133,7 @@ describe('opsPerf histogram and scale utilities', () => {
 
     const legacyOverview = GetDatasetSearchPerfResponseSchema.parse({
       meta: {
-        vectorEngine: 'pg',
+        searchEngine: 'pg',
         fullTextEngine: 'mongo',
         bucketGranularity: 'hour'
       },

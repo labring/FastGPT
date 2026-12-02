@@ -63,7 +63,7 @@ export const DatasetSearchModeFilterValues = [
 
 export type DatasetSearchModeMetricValue = (typeof DatasetSearchModeFilterValues)[number];
 
-export const VectorEngineMetricValues = [
+export const SearchEngineMetricValues = [
   'pg',
   'milvus',
   'mongo',
@@ -73,7 +73,7 @@ export const VectorEngineMetricValues = [
   'unknown'
 ] as const;
 
-export type VectorEngineMetricValue = (typeof VectorEngineMetricValues)[number];
+export type SearchEngineMetricValue = (typeof SearchEngineMetricValues)[number];
 
 /**
  * 固定对数直方图上界（单位 ms）。

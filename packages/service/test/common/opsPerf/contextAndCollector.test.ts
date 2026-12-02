@@ -40,7 +40,7 @@ describe('opsPerf context and collector', () => {
           indexScale: 'm_100k',
           usingReRank: true,
           usingExtension: false,
-          vectorEngine: 'pg'
+          searchEngine: 'pg'
         }
       },
       async () => {
@@ -97,7 +97,7 @@ describe('opsPerf context and collector', () => {
       indexScale: 's_10k' as const,
       usingReRank: false,
       usingExtension: false,
-      vectorEngine: 'pg' as const
+      searchEngine: 'pg' as const
     };
 
     // Normal request not sampled (random >= 0.02)
@@ -151,7 +151,7 @@ describe('opsPerf context and collector', () => {
       indexScale: 'l_500k' as const,
       usingReRank: true,
       usingExtension: true,
-      vectorEngine: 'pg' as const
+      searchEngine: 'pg' as const
     };
 
     enqueueOpsPerfRecord({
@@ -220,7 +220,7 @@ describe('opsPerf context and collector', () => {
             indexScale: 's_10k',
             usingReRank: false,
             usingExtension: false,
-            vectorEngine: 'pg'
+            searchEngine: 'pg'
           }
         },
         async () => {
@@ -249,7 +249,7 @@ describe('opsPerf context and collector', () => {
           indexScale: 's_10k',
           usingReRank: false,
           usingExtension: true,
-          vectorEngine: 'pg'
+          searchEngine: 'pg'
         }
       },
       async () => {
@@ -284,7 +284,7 @@ describe('opsPerf context and collector', () => {
           indexScale: 'm_100k',
           usingReRank: false,
           usingExtension: false,
-          vectorEngine: 'pg'
+          searchEngine: 'pg'
         }
       },
       async () => {
@@ -326,7 +326,7 @@ describe('opsPerf context and collector', () => {
             indexScale: 's_10k',
             usingReRank: false,
             usingExtension: true,
-            vectorEngine: 'pg'
+            searchEngine: 'pg'
           }
         },
         async () => {
@@ -368,7 +368,7 @@ describe('opsPerf context and collector', () => {
             indexScale: 's_10k',
             usingReRank: false,
             usingExtension: true,
-            vectorEngine: 'pg'
+            searchEngine: 'pg'
           }
         },
         async () => {
@@ -416,7 +416,7 @@ describe('opsPerf context and collector', () => {
             indexScale: 'm_100k',
             usingReRank: false,
             usingExtension: false,
-            vectorEngine: 'pg'
+            searchEngine: 'pg'
           }
         },
         async () => {
@@ -453,7 +453,7 @@ describe('opsPerf context and collector', () => {
       indexScale: 's_10k' as const,
       usingReRank: false,
       usingExtension: false,
-      vectorEngine: 'pg' as const
+      searchEngine: 'pg' as const
     };
 
     for (let i = 0; i < 501; i++) {
@@ -482,7 +482,7 @@ describe('opsPerf context and collector', () => {
       indexScale: 's_10k' as const,
       usingReRank: false,
       usingExtension: false,
-      vectorEngine: 'pg' as const
+      searchEngine: 'pg' as const
     };
 
     let releaseFirstInsert!: () => void;
@@ -577,7 +577,7 @@ describe('opsPerf context and collector', () => {
           indexScale: 's_10k',
           usingReRank: false,
           usingExtension: true,
-          vectorEngine: 'pg'
+          searchEngine: 'pg'
         },
         recordEvent: false
       },
@@ -626,7 +626,7 @@ describe('opsPerf context and collector', () => {
           indexScale: 's_10k',
           usingReRank: false,
           usingExtension: false,
-          vectorEngine: 'pg'
+          searchEngine: 'pg'
         }
       }),
       async () => {
@@ -651,7 +651,7 @@ describe('opsPerf context and collector', () => {
         indexScale: 's_10k' as const,
         usingReRank: false,
         usingExtension: false,
-        vectorEngine: 'pg' as const
+        searchEngine: 'pg' as const
       }
     }));
 

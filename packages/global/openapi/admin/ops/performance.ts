@@ -7,7 +7,7 @@ import {
   OpsPerfErrorCodeValues,
   OpsPerfEventReasonValues,
   OpsPerfEventStatusValues,
-  VectorEngineMetricValues
+  SearchEngineMetricValues
 } from '../../../common/opsPerf/constants';
 import {
   DatasetSearchDimsSchema,
@@ -129,8 +129,8 @@ export type RetrievalEnginePerfSummary = z.infer<typeof RetrievalEnginePerfSumma
 
 export const GetDatasetSearchPerfResponseSchema = z.object({
   meta: z.object({
-    vectorEngine: z
-      .enum(VectorEngineMetricValues)
+    searchEngine: z
+      .enum(SearchEngineMetricValues)
       .meta({ description: '当前实例检索引擎（向量与全文统一）' }),
     bucketGranularity: z.enum(['hour', 'day']).meta({ description: '趋势图展示聚合粒度' }),
     eventRetentionDays: z.number().int().positive().default(OPS_PERF_EVENT_RETENTION_DAYS).meta({
