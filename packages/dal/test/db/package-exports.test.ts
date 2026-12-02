@@ -750,9 +750,33 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         ruleId: 'fastgpt/no-parallel-tx-session'
       },
       {
-        name: 'service passing named tx closure identifier to batchRun',
+        name: 'service passing named tx closure identifier to batchRun and map',
         filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
         code: 'declare const batchRun: <T>(items: T[], fn: (item: T) => Promise<void>) => Promise<void>;\ndeclare const write: (o: { id: string; session?: unknown }) => Promise<void>;\nexport const run = async (ids: string[], session?: unknown) => {\n  const update = async (id: string) => write({ id, session });\n  await batchRun(ids, update);\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service typed ClientSession alias sharing origin in Promise.all',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'type ClientSession = object;\ndeclare const write: (o: { session?: ClientSession }) => Promise<void>;\nexport const run = async (session: ClientSession) => {\n  const alias: ClientSession = session;\n  await Promise.all([write({ session }), write({ session: alias })]);\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service overlapping un-awaited Promise.all([txWrite, external]) with subsequent txWrite',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const writeA: (o: { session?: unknown }) => Promise<void>;\ndeclare const writeB: (o: { session?: unknown }) => Promise<void>;\ndeclare const fetchMetadata: () => Promise<string>;\nexport const run = async (session?: unknown) => {\n  const p = Promise.all([writeA({ session }), fetchMetadata()]);\n  await writeB({ session });\n  await p;\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service overlapping subsequent txWrite after Promise.race with losing tx branch',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const writeA: (o: { session?: unknown }) => Promise<void>;\ndeclare const writeB: (o: { session?: unknown }) => Promise<void>;\ndeclare const delay: (ms: number) => Promise<void>;\nexport const run = async (session?: unknown) => {\n  await Promise.race([writeA({ session }), delay(100)]);\n  await writeB({ session });\n};\n',
+        ruleId: 'fastgpt/no-parallel-tx-session'
+      },
+      {
+        name: 'service passing named eager tx closure to array.map',
+        filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
+        code: 'declare const write: (o: { id: string; session?: unknown }) => Promise<void>;\nexport const run = async (ids: string[], session?: unknown) => {\n  const update = async (id: string) => write({ id, session });\n  return Promise.all(ids.map(update));\n};\n',
         ruleId: 'fastgpt/no-parallel-tx-session'
       },
       {
@@ -803,9 +827,9 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         code: 'export class Demo {\n  readOpts!: (o: object) => object;\n  model!: { find: (f: object, p: object, o: object) => Promise<unknown>; countDocuments: (f: object, o: object) => Promise<number> };\n  run(useReadReplica?: boolean) {\n    const readOpts = this.readOpts({ useReadReplica });\n    return Promise.all([this.model.find({}, { _id: 1 }, readOpts), this.model.countDocuments({}, readOpts)]);\n  }\n}\n'
       },
       {
-        name: 'service combining single tx write with external fetch, chained Model.findOne().session() without tainting Model, and lazy Mongoose Query',
+        name: 'service combining single tx write with external fetch, chained Model.findOne().session() without tainting Model, lazy Mongoose Query, named thunk factory in map, and distinct typed sessions',
         filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
-        code: 'declare const Model: { findOne: (f?: object) => { session: (s: unknown) => { lean: () => Promise<unknown> }; lean: () => Promise<unknown> } };\ndeclare const write: (o: { session?: unknown }) => Promise<void>;\ndeclare const fetchMetadata: () => Promise<string>;\nexport const run = async (flag: boolean, session?: unknown) => {\n  await Model.findOne().session(session).lean();\n  await Promise.all([Model.findOne({ a: 1 }).lean(), Model.findOne({ b: 2 }).lean()]);\n  await Promise.all([write({ session }), fetchMetadata()]);\n  const lazyQuery = Model.findOne({ c: 3 }).session(session);\n  await write({ session });\n  await lazyQuery.lean();\n  const p = write({ session });\n  if (flag) {\n    await p;\n  } else {\n    await p;\n  }\n  await write({ session });\n};\n'
+        code: 'type ClientSession = object;\ndeclare const getOtherSession: () => ClientSession;\ndeclare const runMongoSessionTasks: <T>(s: ClientSession | undefined, tasks: readonly (() => Promise<T>)[]) => Promise<T[]>;\ndeclare const Model: { findOne: (f?: object) => { session: (s: unknown) => { lean: () => Promise<unknown> }; lean: () => Promise<unknown> } };\ndeclare const write: (o: { id?: string; session?: ClientSession }) => Promise<void>;\ndeclare const fetchMetadata: () => Promise<string>;\nexport const run = async (flag: boolean, ids: string[], session?: ClientSession) => {\n  await Model.findOne().session(session).lean();\n  await Promise.all([Model.findOne({ a: 1 }).lean(), Model.findOne({ b: 2 }).lean()]);\n  const combo = Promise.all([write({ session }), fetchMetadata()]);\n  await combo;\n  await write({ session });\n  const otherSession: ClientSession = getOtherSession();\n  await Promise.all([write({ session }), write({ session: otherSession })]);\n  const makeTask = (id: string) => () => write({ id, session });\n  const namedTasks = ids.map(makeTask);\n  const inlineTasks = ids.map((id) => () => write({ id, session }));\n  await runMongoSessionTasks(session, namedTasks);\n  await runMongoSessionTasks(session, inlineTasks);\n  const lazyQuery = Model.findOne({ c: 3 }).session(session);\n  await write({ session });\n  await lazyQuery.lean();\n  const p = write({ session });\n  if (flag) {\n    await p;\n  } else {\n    await p;\n  }\n  await write({ session });\n};\n'
       }
     ];
 

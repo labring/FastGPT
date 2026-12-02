@@ -4,15 +4,17 @@
  * 静态拦截同一数据库事务会话（MongoDB `ClientSession` / DAL `DbSession` / Kysely `Transaction`）
  * 内的并发读写操作，基于「事务会话来源（origin）+ 函数内控制流挂起集合」模型：
  * 1. 并发组合器：
- *    - `Promise.all` / `allSettled` / `race` / `any`：对数组字面量逐分支解析事务 origin，仅当同一事务
- *      origin 在两个及以上分支并发（或展开/动态数组携带事务操作）时报错，放行「单笔事务 + 外部非事务请求」
- *      及不同独立事务会话并发；
- *    - `batchRun` / `batchRunSettled`、`arr.forEach(...)`：同时支持内联回调与命名闭包标识符（如 `batchRun(ids, update)`）；
- * 2. 集合构建器：`.map` / `.flatMap`（内联或命名闭包）与 `.push` / `.unshift` 急切收集事务 Promise；
+ *    - `Promise.all` / `allSettled` / `race` / `any`：分别建模「内部能否并发」（逐分支比对共享 origin，
+ *      放行单笔事务+外部请求及不同事务会话）与「返回后仍在途的事务操作」（未 `await` 的 `Promise.all`
+ *      与非全量收敛的 `Promise.race` / `any` 均保留在途来源以拦截后续同会话操作）；
+ *    - `batchRun` / `batchRunSettled`、`arr.forEach(...)` 与 `.map` / `.flatMap`：对内联回调与命名回调
+ *      复用同一直接执行体检查，拦截立即执行事务 I/O 的闭包，放行仅构造惰性 thunk 的工厂函数；
+ * 2. 集合构建器：`.push` / `.unshift` 急切收集事务 Promise；
  * 3. 控制流可达的先发后等重叠并发与未 `await` 裸调用：
- *    - 在 `if` / `else` / `try` / `catch` / `finally` / `switch` / 循环间按可达路径传播挂起中的事务 Promise；
- *    - 仅对可确认为 Mongoose 惰性 `Query` 的构造/延迟 `.session()` 绑定免于立即登记为挂起操作，原生 `Collection.findOne(..., { session })`
- *      等直接携带事务参数的调用均按已启动操作登记。
+ *    - 显式类型标注的别名（如 `const alias: ClientSession = session`）优先继承初始化表达式来源；
+ *    - 在 `if` / `else` / `try` / `catch` / `finally` / `switch` / 循环间按可达路径传播挂起操作；
+ *    - 仅对可确认为 Mongoose 惰性 `Query` 的构造/延迟 `.session()` 绑定免于立即登记为挂起操作，
+ *      原生 `Collection.findOne(..., { session })` 等直接携带事务参数的调用均按已启动操作登记。
  */
 
 export const NO_PARALLEL_TX_SESSION_MESSAGE =
@@ -28,6 +30,7 @@ const NON_DB_SESSION_TYPE_RE =
   /\b(Sandbox|Auth|Chat|Login|User|OAuth|Stripe|AgentSandbox|SessionData|SessionInfo|SessionRecord|SessionState|SessionConfig)\w*\b/i;
 
 const PROMISE_COMBINATOR_METHODS = new Set(['all', 'allSettled', 'race', 'any']);
+const NON_SETTLING_COMBINATOR_METHODS = new Set(['race', 'any']);
 const BATCH_COMBINATOR_NAMES = new Set(['batchRun', 'batchRunSettled']);
 const TX_WRAPPER_NAMES = new Set(['mongoSessionRun', 'runInTransaction', 'withTransaction']);
 const DAL_TX_FACTORY_METHODS = new Set(['txOpts', 'readOpts', 'db', 'readDb']);
@@ -159,6 +162,23 @@ const isAsyncFunction = (node, ts) =>
 const getCalleeName = (expr, ts) => {
   if (ts.isIdentifier(expr)) return expr.text;
   if (ts.isPropertyAccessExpression(expr)) return expr.name.text;
+  return null;
+};
+
+/**
+ * @param {import('typescript').CallExpression} call
+ * @param {import('typescript')} ts
+ * @returns {'all' | 'allSettled' | 'race' | 'any' | null}
+ */
+const getPromiseCombinatorKind = (call, ts) => {
+  if (
+    ts.isPropertyAccessExpression(call.expression) &&
+    ts.isIdentifier(call.expression.expression) &&
+    call.expression.expression.text === 'Promise' &&
+    PROMISE_COMBINATOR_METHODS.has(call.expression.name.text)
+  ) {
+    return /** @type {'all' | 'allSettled' | 'race' | 'any'} */ (call.expression.name.text);
+  }
   return null;
 };
 
@@ -324,17 +344,22 @@ const unionPendingMaps = (a, b) => {
  *   isFunctionBoundary: boolean;
  *   declaredLocals: Set<string>;
  *   txCarriers: Map<string, Set<string>>;
- *   txClosures: Map<string, Set<string>>;
+ *   txIoClosures: Map<string, Set<string>>;
  *   lazyQueryBuilders: Set<string>;
  *   excludedNonDbSessions: Set<string>;
  *   pendingTxOps: Map<string, Set<string>>;
+ *   nonSettlingPendingVars: Set<string>;
  *   reportedNodes: Set<import('typescript').Node>;
  * }} Scope
  */
 
 /**
  * @param {Scope | null} parent
- * @param {{ isFunctionBoundary?: boolean; pendingTxOps?: Map<string, Set<string>> }} [opts]
+ * @param {{
+ *   isFunctionBoundary?: boolean;
+ *   pendingTxOps?: Map<string, Set<string>>;
+ *   nonSettlingPendingVars?: Set<string>;
+ * }} [opts]
  * @returns {Scope}
  */
 const createScope = (parent, opts = {}) => ({
@@ -342,7 +367,7 @@ const createScope = (parent, opts = {}) => ({
   isFunctionBoundary: Boolean(opts.isFunctionBoundary),
   declaredLocals: new Set(),
   txCarriers: new Map(),
-  txClosures: new Map(),
+  txIoClosures: new Map(),
   lazyQueryBuilders: new Set(),
   excludedNonDbSessions: new Set(),
   pendingTxOps: opts.pendingTxOps
@@ -350,6 +375,11 @@ const createScope = (parent, opts = {}) => ({
     : opts.isFunctionBoundary || !parent
       ? new Map()
       : clonePendingMap(parent.pendingTxOps),
+  nonSettlingPendingVars: opts.nonSettlingPendingVars
+    ? new Set(opts.nonSettlingPendingVars)
+    : opts.isFunctionBoundary || !parent
+      ? new Set()
+      : new Set(parent.nonSettlingPendingVars),
   reportedNodes: parent ? parent.reportedNodes : new Set()
 });
 
@@ -362,7 +392,7 @@ const isExcludedNonDbSession = (scope, name) => {
   let cur = scope;
   while (cur) {
     if (cur.excludedNonDbSessions.has(name)) return true;
-    if (cur.txCarriers.has(name) || cur.txClosures.has(name)) return false;
+    if (cur.txCarriers.has(name) || cur.txIoClosures.has(name)) return false;
     cur = cur.parent;
   }
   return false;
@@ -394,12 +424,12 @@ const getTxCarrierOrigins = (scope, name, shadowedNames) => {
  * @param {Set<string>} [shadowedNames]
  * @returns {Set<string> | null}
  */
-const getTxClosureOrigins = (scope, name, shadowedNames) => {
+const getTxIoClosureOrigins = (scope, name, shadowedNames) => {
   if (shadowedNames?.has(name)) return null;
   /** @type {Scope | null} */
   let cur = scope;
   while (cur) {
-    const origins = cur.txClosures.get(name);
+    const origins = cur.txIoClosures.get(name);
     if (origins) return origins;
     if (cur.excludedNonDbSessions.has(name)) return null;
     cur = cur.parent;
@@ -489,8 +519,6 @@ const collectParamNames = (fn, ts) => {
 
 /**
  * 收集表达式引用的全部事务会话来源（origin 集合）。
- * 例如 `session` -> `{'session'}`、`const tx = bridge(session)` -> `{'session'}`、
- * `const opts = this.readOpts({ tx })` -> `{'tx'}`、`const find = async () => ...session...` -> `{'session'}`。
  *
  * @param {import('typescript').Node} root
  * @param {Scope} scope
@@ -535,9 +563,9 @@ const collectTxOrigins = (root, scope, ts, opts) => {
         return;
       }
 
-      // 调用捕获了外层事务会话的局部闭包（如 `find(skillId)`）
+      // 调用会直接执行外层事务 I/O 的局部闭包（如 `find(skillId)`、`update(id)`）
       if (ts.isIdentifier(node.expression)) {
-        const closureOrigins = getTxClosureOrigins(scope, node.expression.text, shadowed);
+        const closureOrigins = getTxIoClosureOrigins(scope, node.expression.text, shadowed);
         if (closureOrigins) addAll(origins, closureOrigins);
       }
 
@@ -560,7 +588,6 @@ const collectTxOrigins = (root, scope, ts, opts) => {
           } else {
             origins.add(ts.isIdentifier(arg) ? arg.text : ANONYMOUS_TX_ORIGIN);
           }
-          // 仍需遍历 receiver 的其他链式调用（如有）
           visit(node.expression.expression, shadowed);
           return;
         }
@@ -637,7 +664,7 @@ const collectTxOrigins = (root, scope, ts, opts) => {
         return;
       }
       if (opts.includeClosureRefs) {
-        const closureOrigins = getTxClosureOrigins(scope, name, shadowed);
+        const closureOrigins = getTxIoClosureOrigins(scope, name, shadowed);
         if (closureOrigins) {
           addAll(origins, closureOrigins);
           return;
@@ -680,9 +707,8 @@ const isOutermostChainedCall = (call, ts) => {
 
 /**
  * 判断调用链是否为可确认的 Mongoose/Kysely 惰性查询构建器构造（不立即发送 I/O）：
- * - 构造阶段尚未携带事务会话（如 `const q = MongoUser.findOne(filter)`，后续通过 `q.session(session)` 延迟绑定）；
- * - 或链尾显式调用 `.session(s)`（原生 MongoDB `Collection.findOne` 返回 Promise，无 `.session()` 方法；
- *   因此 `.session()` 链式构造必为 Mongoose 惰性 `Query`/`Aggregate`，且未以 `.exec()`/`.lean()` 启动）。
+ * - 构造阶段尚未携带事务会话（如 `const q = MongoUser.findOne(filter)`）；
+ * - 或链尾显式调用 `.session(s)`（原生 MongoDB `Collection.findOne` 返回 Promise 无 `.session()` 方法）。
  *
  * 原生 `col.findOne(filter, { session })` / `col.countDocuments(..., { session })` 不满足此条件，
  * 会按已启动的事务操作登记到 `pendingTxOps`。
@@ -693,11 +719,9 @@ const isOutermostChainedCall = (call, ts) => {
  */
 const isProvablyLazyQueryBuilderInit = (call, scope, ts) => {
   const calleeName = getCalleeName(call.expression, ts);
-  // 链尾 `.session(s)` 属于 Mongoose Query 延迟绑定（非 `.exec()`）
   if (ts.isPropertyAccessExpression(call.expression) && calleeName === 'session') {
     return true;
   }
-  // 尚未绑定事务会话的构造器调用（如 `const q = MongoUser.findOne(...)`）
   if (calleeName && LAZY_QUERY_BUILDER_CONSTRUCTORS.has(calleeName)) {
     const origins = collectTxOrigins(call, scope, ts, {
       enterCallbacks: false,
@@ -709,8 +733,6 @@ const isProvablyLazyQueryBuilderInit = (call, scope, ts) => {
 };
 
 /**
- * 判断调用是否为对已声明的惰性查询构建器变量做配置 mutator（如 `query.limit(10)` / `query.read('primary')`）。
- *
  * @param {import('typescript').CallExpression} call
  * @param {Scope} scope
  * @param {import('typescript')} ts
@@ -725,10 +747,6 @@ const isLazyQueryMutatorCall = (call, scope, ts) => {
 };
 
 /**
- * 判断调用链是否包含构造器起头（用于识别 `const query = this.model.find(..., readOpts).sort(...)`
- * 以便放行其自身的 `query.limit(...)` / `query.read(...)` 配置语句，同时仍将其登记到 `pendingTxOps`
- * 拦截任何与其他事务操作的重叠）。
- *
  * @param {import('typescript').CallExpression} call
  * @param {import('typescript')} ts
  */
@@ -749,6 +767,7 @@ const startsFromQueryConstructor = (call, ts) => {
 
 /**
  * 获取事务 I/O 调用的事务来源集合；若非事务 I/O 调用则返回空集合。
+ * 注意：Promise 组合器由独立的「内部并发」与「在途来源」逻辑分别建模，不在此返回。
  *
  * @param {import('typescript').CallExpression} call
  * @param {Scope} scope
@@ -761,14 +780,7 @@ const getTxIoOperationOrigins = (call, scope, ts) => {
   const calleeName = getCalleeName(call.expression, ts);
   if (calleeName && NON_IO_TX_HELPERS.has(calleeName)) return new Set();
 
-  if (
-    ts.isPropertyAccessExpression(call.expression) &&
-    ts.isIdentifier(call.expression.expression) &&
-    call.expression.expression.text === 'Promise' &&
-    PROMISE_COMBINATOR_METHODS.has(call.expression.name.text)
-  ) {
-    return new Set();
-  }
+  if (getPromiseCombinatorKind(call, ts)) return new Set();
 
   // `session.<lifecycle>()` 属于会话控制方法
   if (
@@ -785,64 +797,135 @@ const getTxIoOperationOrigins = (call, scope, ts) => {
 };
 
 /**
- * 收集函数体内捕获的外层事务会话来源集合（仅当函数自身未显式声明同名 session/tx 参数）。
+ * 提取 `Promise.all` / `allSettled` / `race` / `any` 启动后仍在途的事务来源集合（不关心内部有几支并发）。
+ * 例如 `Promise.all([writeA({ session }), fetchMetadata()])` 内部合法，但未 `await` 前（或 `Promise.race` 返回后）
+ * 仍有一笔关于 `session` 的在途写操作。
+ *
+ * @param {import('typescript').CallExpression} call
+ * @param {Scope} scope
+ * @param {import('typescript')} ts
+ * @returns {Set<string>}
+ */
+const getPromiseCombinatorInFlightOrigins = (call, scope, ts) => {
+  const firstArg = call.arguments[0];
+  if (!firstArg) return new Set();
+  const unwrapped = unwrapTransparentExpr(firstArg, ts);
+
+  if (ts.isArrayLiteralExpression(unwrapped)) {
+    /** @type {Set<string>} */
+    const inFlight = new Set();
+    for (const element of unwrapped.elements) {
+      const target = ts.isSpreadElement(element) ? element.expression : element;
+      const elUnwrapped = unwrapTransparentExpr(target, ts);
+      // 传入惰性函数字面量本身不会启动执行
+      if (isFunctionLikeNode(elUnwrapped, ts)) continue;
+      addAll(
+        inFlight,
+        collectTxOrigins(elUnwrapped, scope, ts, {
+          enterCallbacks: true,
+          ignoreNewTxCallbacks: true,
+          includeClosureRefs: true
+        })
+      );
+    }
+    return inFlight;
+  }
+
+  return collectTxOrigins(unwrapped, scope, ts, {
+    enterCallbacks: true,
+    ignoreNewTxCallbacks: true,
+    includeClosureRefs: true
+  });
+};
+
+/**
+ * 统一检查函数（内联回调或命名闭包）的**直接执行体**是否会立即发起使用外层事务会话的数据库 I/O。
+ * 不深入嵌套返回函数（如 `const makeTask = (id) => () => write({ id, session })` 只构造惰性 thunk，
+ * 不启动任何数据库写入，因此返回空集合；内联与命名回调保持 100% 一致）。
  *
  * @param {import('typescript').FunctionLikeDeclaration} fn
  * @param {Scope} outerScope
  * @param {import('typescript')} ts
  * @returns {Set<string>}
  */
-const collectClosureOuterTxOrigins = (fn, outerScope, ts) => {
+const collectDirectFnTxIoOrigins = (fn, outerScope, ts) => {
   /** @type {Set<string>} */
-  const captured = new Set();
-  if (!fn.body) return captured;
+  const ioOrigins = new Set();
+  if (!fn.body) return ioOrigins;
+
   const paramNames = collectParamNames(fn, ts);
+  // 若函数显式声明了自己的 session/tx 参数，则是否携带外层事务由调用实参决定，不无条件视为外层闭包
   for (const p of paramNames) {
-    if (TX_PROP_KEY_RE.test(p)) return captured;
+    if (TX_PROP_KEY_RE.test(p)) return ioOrigins;
   }
 
-  /**
-   * @param {import('typescript').Node} node
-   * @param {Set<string>} shadowed
-   */
-  const walk = (node, shadowed) => {
+  const cbScope = createScope(outerScope, { isFunctionBoundary: true });
+  for (const p of paramNames) {
+    cbScope.declaredLocals.add(p);
+    if (!STRICT_TX_IDENT_RE.test(p)) cbScope.excludedNonDbSessions.add(p);
+  }
+
+  /** @param {import('typescript').Node} node */
+  const walk = (node) => {
     if (!node || ts.isTypeNode(node)) return;
-    if (isFunctionLikeNode(node, ts) && node !== fn) {
-      const inner = /** @type {import('typescript').FunctionLikeDeclaration} */ (node);
-      const nextShadowed = new Set(shadowed);
-      for (const p of collectParamNames(inner, ts)) nextShadowed.add(p);
-      if (inner.body) walk(inner.body, nextShadowed);
+    // 关键：不跨入嵌套返回函数/内部 thunk，避免把 `id => () => write({ id, session })` 误判为直接执行写入
+    if (isFunctionLikeNode(node, ts) && node !== fn) return;
+
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      const varName = node.name.text;
+      cbScope.declaredLocals.add(varName);
+      if (node.initializer) {
+        walk(node.initializer);
+        const unwrapped = unwrapTransparentExpr(node.initializer, ts);
+        if (!ts.isAwaitExpression(unwrapped) && !isFunctionLikeNode(unwrapped, ts)) {
+          if (ts.isCallExpression(unwrapped) && isProvablyLazyQueryBuilderInit(unwrapped, cbScope, ts)) {
+            cbScope.lazyQueryBuilders.add(varName);
+          }
+          const origins = collectTxOrigins(unwrapped, cbScope, ts, {
+            enterCallbacks: false,
+            skipAwaited: true
+          });
+          if (origins.size > 0) cbScope.txCarriers.set(varName, origins);
+        }
+      }
       return;
     }
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === 'session'
-    ) {
-      const arg = node.arguments[0];
-      if (arg && ts.isIdentifier(arg)) {
-        const origins = getTxCarrierOrigins(outerScope, arg.text, shadowed);
-        if (origins) addAll(captured, origins);
+
+    if (ts.isCallExpression(node)) {
+      // 跟踪直接体内的 `query.session(session)` 延迟绑定（如 `folder.ts` 中的 `find`）
+      if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === 'session'
+      ) {
+        const arg = node.arguments[0];
+        const receiver = unwrapTransparentExpr(node.expression.expression, ts);
+        if (arg && !isNullOrUndefinedExpr(arg, ts) && ts.isIdentifier(receiver)) {
+          const argOrigins = collectTxOrigins(arg, cbScope, ts, {
+            enterCallbacks: false,
+            skipAwaited: true
+          });
+          if (argOrigins.size > 0) {
+            markLocalQueryCarrier(cbScope, receiver.text, argOrigins);
+          }
+        }
+      }
+
+      if (getPromiseCombinatorKind(node, ts)) {
+        addAll(ioOrigins, getPromiseCombinatorInFlightOrigins(node, cbScope, ts));
+      } else {
+        addAll(ioOrigins, getTxIoOperationOrigins(node, cbScope, ts));
       }
     }
-    if (ts.isIdentifier(node) && isStandaloneOrSessionValueUse(node, ts)) {
-      const carrierOrigins = getTxCarrierOrigins(outerScope, node.text, shadowed);
-      if (carrierOrigins) addAll(captured, carrierOrigins);
-      const closureOrigins = getTxClosureOrigins(outerScope, node.text, shadowed);
-      if (closureOrigins) addAll(captured, closureOrigins);
-    }
-    ts.forEachChild(node, (child) => walk(child, shadowed));
+
+    ts.forEachChild(node, walk);
   };
-  walk(fn.body, paramNames);
-  return captured;
+
+  walk(fn.body);
+  return ioOrigins;
 };
 
 /**
- * 检查 `Promise.all` / `allSettled` / `race` / `any` 是否在同一事务会话上并发了多个分支。
- * - 数组字面量 `[e1, e2, ...]`：逐分支收集 tx origins；仅当存在同一 origin 跨越 >= 2 个分支，
- *   或存在携带 tx origin 的展开元素 `...tasks` 时判为违规（放行 `[write({ session }), fetchExternal()]`
- *   及 `[write({ session: s1 }), write({ session: s2 })]`）。
- * - 非数组字面量（如 `Promise.all(tasks)`、`Promise.all(ids.map(...))`）：只要携带任意 tx origin 即违规。
+ * 检查 `Promise.all` / `allSettled` / `race` / `any` 内部是否在同一事务会话上并发了多个分支。
  *
  * @param {import('typescript').CallExpression} call
  * @param {Scope} scope
@@ -867,7 +950,9 @@ const isPromiseCombinatorConcurrentOnSameTx = (call, scope, ts) => {
         if (spreadOrigins.size > 0) return true;
         continue;
       }
-      const branchOrigins = collectTxOrigins(element, scope, ts, {
+      const elUnwrapped = unwrapTransparentExpr(element, ts);
+      if (isFunctionLikeNode(elUnwrapped, ts)) continue;
+      const branchOrigins = collectTxOrigins(elUnwrapped, scope, ts, {
         enterCallbacks: true,
         ignoreNewTxCallbacks: true,
         includeClosureRefs: true
@@ -973,35 +1058,7 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
   };
 
   /**
-   * @param {import('typescript').FunctionLikeDeclaration} cb
-   * @param {Scope} outerScope
-   */
-  const callbackStartsTxIoOperation = (cb, outerScope) => {
-    if (!cb.body) return false;
-    const cbScope = createScope(outerScope, { isFunctionBoundary: true });
-    for (const p of collectParamNames(cb, ts)) {
-      if (!STRICT_TX_IDENT_RE.test(p)) cbScope.excludedNonDbSessions.add(p);
-    }
-    let hit = false;
-    /** @param {import('typescript').Node} n */
-    const walk = (n) => {
-      if (hit || !n || ts.isTypeNode(n)) return;
-      if (isFunctionLikeNode(n, ts) && n !== cb) return;
-      if (ts.isCallExpression(n) && getTxIoOperationOrigins(n, cbScope, ts).size > 0) {
-        hit = true;
-        return;
-      }
-      ts.forEachChild(n, walk);
-    };
-    walk(cb.body);
-    return hit;
-  };
-
-  /**
-   * 识别被 `await` 消费的挂起变量集合：
-   * - `await p`、`await query.lean()` / `await query.exec()`；
-   * - `await Promise.all([p, fetchMeta()])` / `await Promise.allSettled([p, fetchMeta()])`（`race`/`any`
-   *   在返回时其他分支可能仍在后台运行，因此不解除 pending）。
+   * 识别被 `await` 消费的挂起变量集合（`race`/`any` 或来自 `race`/`any` 的变量不会在 `await` 后解除 pending）。
    *
    * @param {import('typescript').AwaitExpression} awaitExpr
    * @param {Scope} scope
@@ -1016,12 +1073,8 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
       return consumed;
     }
     if (ts.isCallExpression(inner)) {
-      if (
-        ts.isPropertyAccessExpression(inner.expression) &&
-        ts.isIdentifier(inner.expression.expression) &&
-        inner.expression.expression.text === 'Promise' &&
-        (inner.expression.name.text === 'all' || inner.expression.name.text === 'allSettled')
-      ) {
+      const kind = getPromiseCombinatorKind(inner, ts);
+      if (kind === 'all' || kind === 'allSettled') {
         const arg0 = inner.arguments[0] ? unwrapTransparentExpr(inner.arguments[0], ts) : null;
         if (arg0 && ts.isArrayLiteralExpression(arg0)) {
           for (const el of arg0.elements) {
@@ -1033,9 +1086,11 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
         }
         return consumed;
       }
-      const rootName = getRootIdentifierName(inner.expression, ts);
-      if (rootName && scope.pendingTxOps.has(rootName)) {
-        consumed.add(rootName);
+      if (!kind) {
+        const rootName = getRootIdentifierName(inner.expression, ts);
+        if (rootName && scope.pendingTxOps.has(rootName)) {
+          consumed.add(rootName);
+        }
       }
     }
     return consumed;
@@ -1063,7 +1118,29 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
         const consumedNames = getAwaitedPendingVarNames(node, scope);
         visit(node.expression, consumedNames.size > 0 ? consumedNames : null);
         for (const name of consumedNames) {
-          scope.pendingTxOps.delete(name);
+          // `const p = Promise.race([...]); await p;` 即使返回，落败的事务分支仍可能在途，不可解除 pending
+          if (!scope.nonSettlingPendingVars.has(name)) {
+            scope.pendingTxOps.delete(name);
+          }
+        }
+        // `await Promise.race([writeA({ session }), delay(100)])` / `Promise.any(...)` 返回后，
+        // 落败分支的事务操作可能仍在后台运行，必须登记为未收敛的在途来源以拦截后续同会话操作。
+        const inner = unwrapTransparentExpr(node.expression, ts);
+        if (ts.isCallExpression(inner)) {
+          const kind = getPromiseCombinatorKind(inner, ts);
+          if (kind && NON_SETTLING_COMBINATOR_METHODS.has(kind)) {
+            const arg0 = inner.arguments[0] ? unwrapTransparentExpr(inner.arguments[0], ts) : null;
+            const hasMultipleBranches =
+              !arg0 || !ts.isArrayLiteralExpression(arg0) || arg0.elements.length >= 2;
+            if (hasMultipleBranches) {
+              const inFlight = getPromiseCombinatorInFlightOrigins(inner, scope, ts);
+              if (inFlight.size > 0) {
+                const key = `__non_settling_${inner.pos}`;
+                scope.pendingTxOps.set(key, inFlight);
+                scope.nonSettlingPendingVars.add(key);
+              }
+            }
+          }
         }
         return;
       }
@@ -1071,8 +1148,7 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
       if (ts.isCallExpression(node)) {
         const calleeName = getCalleeName(node.expression, ts);
 
-        // 仅当 receiver 是直接局部变量标识符（如 `query.session(session)`）时才标记该局部查询对象，
-        // 避免链式 `Model.findOne().session(session)` 误把 `Model` 本身染毒。
+        // 仅当 receiver 是直接局部变量标识符（如 `query.session(session)`）时才标记该局部查询对象
         if (
           ts.isPropertyAccessExpression(node.expression) &&
           node.expression.name.text === 'session'
@@ -1092,13 +1168,8 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
           }
         }
 
-        // 1) Promise.all / allSettled / race / any（按分支共享 origin 精准判定）
-        if (
-          ts.isPropertyAccessExpression(node.expression) &&
-          ts.isIdentifier(node.expression.expression) &&
-          node.expression.expression.text === 'Promise' &&
-          PROMISE_COMBINATOR_METHODS.has(node.expression.name.text)
-        ) {
+        // 1) Promise.all / allSettled / race / any（按分支共享 origin 精准判定内部并发）
+        if (getPromiseCombinatorKind(node, ts)) {
           if (isPromiseCombinatorConcurrentOnSameTx(node, scope, ts)) {
             report(node, scope);
           }
@@ -1120,7 +1191,7 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
           }
         }
 
-        // 3) arr.forEach(async (...) => ...tx...) 或 arr.forEach(txClosure)
+        // 3) arr.forEach(async (...) => ...tx...) 或 arr.forEach(txIoClosure)
         if (
           ts.isPropertyAccessExpression(node.expression) &&
           node.expression.name.text === 'forEach' &&
@@ -1129,19 +1200,19 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
           const cbArg = unwrapTransparentExpr(node.arguments[0], ts);
           const isInlineAsyncTx =
             isAsyncFunction(cbArg, ts) &&
-            collectTxOrigins(cbArg, scope, ts, {
-              enterCallbacks: true,
-              ignoreNewTxCallbacks: true,
-              includeClosureRefs: true
-            }).size > 0;
+            collectDirectFnTxIoOrigins(
+              /** @type {import('typescript').FunctionLikeDeclaration} */ (cbArg),
+              scope,
+              ts
+            ).size > 0;
           const isNamedTxClosure =
-            ts.isIdentifier(cbArg) && Boolean(getTxClosureOrigins(scope, cbArg.text));
+            ts.isIdentifier(cbArg) && Boolean(getTxIoClosureOrigins(scope, cbArg.text));
           if (isInlineAsyncTx || isNamedTxClosure) {
             report(node, scope);
           }
         }
 
-        // 4) arr.map / flatMap 急切发起事务读写（支持内联回调与命名闭包 `ids.map(update)`）
+        // 4) arr.map / flatMap 急切发起事务读写（内联回调与命名闭包复用同一直接执行体检查，放行 thunk 工厂）
         if (
           ts.isPropertyAccessExpression(node.expression) &&
           (node.expression.name.text === 'map' || node.expression.name.text === 'flatMap') &&
@@ -1150,10 +1221,10 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
           const cbArg = unwrapTransparentExpr(node.arguments[0], ts);
           if (isFunctionLikeNode(cbArg, ts)) {
             const cb = /** @type {import('typescript').FunctionLikeDeclaration} */ (cbArg);
-            if (!isNewTransactionCallback(cb, ts) && callbackStartsTxIoOperation(cb, scope)) {
+            if (!isNewTransactionCallback(cb, ts) && collectDirectFnTxIoOrigins(cb, scope, ts).size > 0) {
               report(node, scope);
             }
-          } else if (ts.isIdentifier(cbArg) && getTxClosureOrigins(scope, cbArg.text)) {
+          } else if (ts.isIdentifier(cbArg) && getTxIoClosureOrigins(scope, cbArg.text)) {
             report(node, scope);
           }
         }
@@ -1165,12 +1236,14 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
         ) {
           for (const arg of node.arguments) {
             const unwrappedArg = unwrapTransparentExpr(arg, ts);
-            if (
-              ts.isCallExpression(unwrappedArg) &&
-              getTxIoOperationOrigins(unwrappedArg, scope, ts).size > 0
-            ) {
-              report(node, scope);
-              break;
+            if (ts.isCallExpression(unwrappedArg)) {
+              const hasTx = getPromiseCombinatorKind(unwrappedArg, ts)
+                ? getPromiseCombinatorInFlightOrigins(unwrappedArg, scope, ts).size > 0
+                : getTxIoOperationOrigins(unwrappedArg, scope, ts).size > 0;
+              if (hasTx) {
+                report(node, scope);
+                break;
+              }
             }
           }
         }
@@ -1201,9 +1274,9 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
     for (const stmt of statements) {
       if (ts.isFunctionDeclaration(stmt) && stmt.name) {
         scope.declaredLocals.add(stmt.name.text);
-        const captured = collectClosureOuterTxOrigins(stmt, scope, ts);
-        if (captured.size > 0) {
-          scope.txClosures.set(stmt.name.text, captured);
+        const ioOrigins = collectDirectFnTxIoOrigins(stmt, scope, ts);
+        if (ioOrigins.size > 0) {
+          scope.txIoClosures.set(stmt.name.text, ioOrigins);
         }
       }
     }
@@ -1227,9 +1300,9 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
 
           if (ts.isIdentifier(decl.name) && isFunctionLikeNode(unwrapped, ts)) {
             const fn = /** @type {import('typescript').FunctionLikeDeclaration} */ (unwrapped);
-            const captured = collectClosureOuterTxOrigins(fn, scope, ts);
-            if (captured.size > 0) {
-              scope.txClosures.set(decl.name.text, captured);
+            const ioOrigins = collectDirectFnTxIoOrigins(fn, scope, ts);
+            if (ioOrigins.size > 0) {
+              scope.txIoClosures.set(decl.name.text, ioOrigins);
             }
             analyzeFunction(fn, scope);
             continue;
@@ -1243,8 +1316,14 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
               scope.excludedNonDbSessions.add(varName);
               continue;
             }
+            // 显式事务类型标注优先继承初始化表达式来源（如 `const alias: ClientSession = session` 保留 `'session'`），
+            // 仅在初始化表达式无可追踪来源时才以自身变量名建立新来源。
             if (isDirectDbTxType(declTypeText)) {
-              scope.txCarriers.set(varName, new Set([varName]));
+              const inherited = collectTxOrigins(unwrapped, scope, ts, {
+                enterCallbacks: false,
+                skipAwaited: true
+              });
+              scope.txCarriers.set(varName, inherited.size > 0 ? inherited : new Set([varName]));
               continue;
             }
             if (ts.isAwaitExpression(unwrapped)) {
@@ -1262,9 +1341,26 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
 
             // 闭包别名 `const fn = update`
             if (ts.isIdentifier(unwrapped)) {
-              const aliasedClosure = getTxClosureOrigins(scope, unwrapped.text);
+              const aliasedClosure = getTxIoClosureOrigins(scope, unwrapped.text);
               if (aliasedClosure) {
-                scope.txClosures.set(varName, new Set(aliasedClosure));
+                scope.txIoClosures.set(varName, new Set(aliasedClosure));
+                continue;
+              }
+            }
+
+            // 未 await 的 Promise 组合器（如 `const p = Promise.all([writeA({ session }), fetchMeta()])`）
+            // 内部即使只有一支事务写，在 `await p` 完成前仍处于在途状态，必须登记到 pendingTxOps。
+            if (ts.isCallExpression(unwrapped)) {
+              const combinatorKind = getPromiseCombinatorKind(unwrapped, ts);
+              if (combinatorKind) {
+                const inFlight = getPromiseCombinatorInFlightOrigins(unwrapped, scope, ts);
+                if (inFlight.size > 0) {
+                  scope.pendingTxOps.set(varName, new Set(inFlight));
+                  scope.txCarriers.set(varName, new Set(inFlight));
+                  if (NON_SETTLING_COMBINATOR_METHODS.has(combinatorKind)) {
+                    scope.nonSettlingPendingVars.add(varName);
+                  }
+                }
                 continue;
               }
             }
@@ -1282,7 +1378,7 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
               continue;
             }
 
-            // 未 await 的事务 I/O 调用（包含原生 `col.findOne(filter, { session })` 与 `this.model.find(..., readOpts)`）
+            // 未 await 的事务 I/O 调用
             if (ts.isCallExpression(unwrapped)) {
               const ioOrigins = getTxIoOperationOrigins(unwrapped, scope, ts);
               if (ioOrigins.size > 0) {
@@ -1295,8 +1391,7 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
               }
             }
 
-            // 同步构造的 tx 载体（`const opts = this.readOpts({ tx })`、`const executor = this.db(tx)`、
-            // `const ctx = { teamId, session }`、`const tx = bridge...(session)`）
+            // 同步构造的 tx 载体（`const opts = this.readOpts({ tx })`、`const executor = this.db(tx)` 等）
             const carrierOrigins = collectTxOrigins(unwrapped, scope, ts, {
               enterCallbacks: false,
               skipAwaited: true
@@ -1330,29 +1425,56 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
       if (ts.isExpressionStatement(stmt)) {
         const expr = unwrapTransparentExpr(stmt.expression, ts);
         scanExpression(stmt.expression, scope, { checkOverlap: true });
-        // 支持 `let p; p = writeA({ session });` 赋值语句登记 pendingTxOps
         if (
           ts.isBinaryExpression(expr) &&
           expr.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
           ts.isIdentifier(expr.left)
         ) {
           const rhs = unwrapTransparentExpr(expr.right, ts);
-          if (ts.isCallExpression(rhs) && !isProvablyLazyQueryBuilderInit(rhs, scope, ts)) {
-            const ioOrigins = getTxIoOperationOrigins(rhs, scope, ts);
-            if (ioOrigins.size > 0) {
-              scope.pendingTxOps.set(expr.left.text, new Set(ioOrigins));
-              scope.txCarriers.set(expr.left.text, new Set(ioOrigins));
+          if (ts.isCallExpression(rhs)) {
+            const combinatorKind = getPromiseCombinatorKind(rhs, ts);
+            if (combinatorKind) {
+              const inFlight = getPromiseCombinatorInFlightOrigins(rhs, scope, ts);
+              if (inFlight.size > 0) {
+                scope.pendingTxOps.set(expr.left.text, new Set(inFlight));
+                scope.txCarriers.set(expr.left.text, new Set(inFlight));
+                if (NON_SETTLING_COMBINATOR_METHODS.has(combinatorKind)) {
+                  scope.nonSettlingPendingVars.add(expr.left.text);
+                }
+              }
+              continue;
+            }
+            if (!isProvablyLazyQueryBuilderInit(rhs, scope, ts)) {
+              const ioOrigins = getTxIoOperationOrigins(rhs, scope, ts);
+              if (ioOrigins.size > 0) {
+                scope.pendingTxOps.set(expr.left.text, new Set(ioOrigins));
+                scope.txCarriers.set(expr.left.text, new Set(ioOrigins));
+              }
+            }
+          } else {
+            const rhsOrigins = collectTxOrigins(rhs, scope, ts, {
+              enterCallbacks: false,
+              skipAwaited: true
+            });
+            if (rhsOrigins.size > 0) {
+              scope.txCarriers.set(expr.left.text, rhsOrigins);
             }
           }
           continue;
         }
-        // 裸执行未 `await` 的急切事务读写调用
-        if (
-          ts.isCallExpression(expr) &&
-          !isProvablyLazyQueryBuilderInit(expr, scope, ts) &&
-          getTxIoOperationOrigins(expr, scope, ts).size > 0
-        ) {
-          report(expr, scope);
+        // 裸执行未 `await` 的急切事务读写或含事务在途操作的 Promise 组合器
+        if (ts.isCallExpression(expr)) {
+          const combinatorKind = getPromiseCombinatorKind(expr, ts);
+          if (combinatorKind) {
+            if (getPromiseCombinatorInFlightOrigins(expr, scope, ts).size > 0) {
+              report(expr, scope);
+            }
+          } else if (
+            !isProvablyLazyQueryBuilderInit(expr, scope, ts) &&
+            getTxIoOperationOrigins(expr, scope, ts).size > 0
+          ) {
+            report(expr, scope);
+          }
         }
         continue;
       }
@@ -1379,6 +1501,7 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
         const blockScope = createScope(scope);
         const res = analyzeStatements(stmt.statements, blockScope);
         scope.pendingTxOps = blockScope.pendingTxOps;
+        scope.nonSettlingPendingVars = blockScope.nonSettlingPendingVars;
         if (res.terminated) terminated = true;
         continue;
       }
@@ -1386,24 +1509,31 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
       if (ts.isIfStatement(stmt)) {
         scanExpression(stmt.expression, scope, { checkOverlap: true });
         const beforePending = clonePendingMap(scope.pendingTxOps);
-        const thenRes = analyzeBranch(stmt.thenStatement, scope, beforePending);
+        const beforeNonSettling = new Set(scope.nonSettlingPendingVars);
+        const thenRes = analyzeBranch(stmt.thenStatement, scope, beforePending, beforeNonSettling);
         if (stmt.elseStatement) {
-          const elseRes = analyzeBranch(stmt.elseStatement, scope, beforePending);
+          const elseRes = analyzeBranch(stmt.elseStatement, scope, beforePending, beforeNonSettling);
           if (thenRes.terminated && elseRes.terminated) {
             scope.pendingTxOps = new Map();
+            scope.nonSettlingPendingVars = new Set();
             terminated = true;
           } else if (thenRes.terminated) {
             scope.pendingTxOps = elseRes.pending;
+            scope.nonSettlingPendingVars = elseRes.nonSettling;
           } else if (elseRes.terminated) {
             scope.pendingTxOps = thenRes.pending;
+            scope.nonSettlingPendingVars = thenRes.nonSettling;
           } else {
             scope.pendingTxOps = unionPendingMaps(thenRes.pending, elseRes.pending);
+            scope.nonSettlingPendingVars = new Set([...thenRes.nonSettling, ...elseRes.nonSettling]);
           }
         } else {
-          // 无 else 时，跳过 if 的路径仍保留 beforePending
           scope.pendingTxOps = thenRes.terminated
             ? beforePending
             : unionPendingMaps(beforePending, thenRes.pending);
+          scope.nonSettlingPendingVars = thenRes.terminated
+            ? beforeNonSettling
+            : new Set([...beforeNonSettling, ...thenRes.nonSettling]);
         }
         continue;
       }
@@ -1425,8 +1555,8 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
           scanExpression(stmt.expression, scope, { checkOverlap: true });
         }
         const beforePending = clonePendingMap(scope.pendingTxOps);
-        const bodyRes = analyzeBranch(stmt.statement, scope, beforePending);
-        // 若循环体末尾仍留有循环内新启动的未 await 事务操作，下一轮迭代将与其重叠并发
+        const beforeNonSettling = new Set(scope.nonSettlingPendingVars);
+        const bodyRes = analyzeBranch(stmt.statement, scope, beforePending, beforeNonSettling);
         if (!bodyRes.terminated) {
           for (const [k] of bodyRes.pending) {
             if (!beforePending.has(k)) {
@@ -1435,24 +1565,39 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
             }
           }
           scope.pendingTxOps = unionPendingMaps(beforePending, bodyRes.pending);
+          scope.nonSettlingPendingVars = new Set([...beforeNonSettling, ...bodyRes.nonSettling]);
         }
         continue;
       }
 
       if (ts.isTryStatement(stmt)) {
         const beforePending = clonePendingMap(scope.pendingTxOps);
-        const tryScope = createScope(scope, { pendingTxOps: beforePending });
+        const beforeNonSettling = new Set(scope.nonSettlingPendingVars);
+        const tryScope = createScope(scope, {
+          pendingTxOps: beforePending,
+          nonSettlingPendingVars: beforeNonSettling
+        });
         const tryRes = analyzeStatements(stmt.tryBlock.statements, tryScope);
         let mergedPending = tryRes.terminated ? new Map() : tryScope.pendingTxOps;
+        let mergedNonSettling = tryRes.terminated
+          ? new Set()
+          : new Set(tryScope.nonSettlingPendingVars);
         let allTerminated = tryRes.terminated;
 
         if (stmt.catchClause) {
-          // try 块可能在任意点抛出，因此 catch 入口保守继承 beforePending ∪ try 末尾挂起项
           const catchEntryPending = unionPendingMaps(beforePending, tryScope.pendingTxOps);
-          const catchScope = createScope(scope, { pendingTxOps: catchEntryPending });
+          const catchEntryNonSettling = new Set([
+            ...beforeNonSettling,
+            ...tryScope.nonSettlingPendingVars
+          ]);
+          const catchScope = createScope(scope, {
+            pendingTxOps: catchEntryPending,
+            nonSettlingPendingVars: catchEntryNonSettling
+          });
           const catchRes = analyzeStatements(stmt.catchClause.block.statements, catchScope);
           if (!catchRes.terminated) {
             mergedPending = unionPendingMaps(mergedPending, catchScope.pendingTxOps);
+            addAll(mergedNonSettling, catchScope.nonSettlingPendingVars);
             allTerminated = false;
           }
         } else {
@@ -1464,12 +1609,22 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
             mergedPending,
             unionPendingMaps(beforePending, tryScope.pendingTxOps)
           );
-          const finallyScope = createScope(scope, { pendingTxOps: finallyEntry });
+          const finallyNonSettling = new Set([
+            ...mergedNonSettling,
+            ...beforeNonSettling,
+            ...tryScope.nonSettlingPendingVars
+          ]);
+          const finallyScope = createScope(scope, {
+            pendingTxOps: finallyEntry,
+            nonSettlingPendingVars: finallyNonSettling
+          });
           const finallyRes = analyzeStatements(stmt.finallyBlock.statements, finallyScope);
           scope.pendingTxOps = finallyScope.pendingTxOps;
+          scope.nonSettlingPendingVars = finallyScope.nonSettlingPendingVars;
           if (finallyRes.terminated) terminated = true;
         } else {
           scope.pendingTxOps = mergedPending;
+          scope.nonSettlingPendingVars = mergedNonSettling;
           if (allTerminated) terminated = true;
         }
         continue;
@@ -1478,18 +1633,28 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
       if (ts.isSwitchStatement(stmt)) {
         scanExpression(stmt.expression, scope, { checkOverlap: true });
         const beforePending = clonePendingMap(scope.pendingTxOps);
+        const beforeNonSettling = new Set(scope.nonSettlingPendingVars);
         let hasDefault = false;
         /** @type {Map<string, Set<string>>} */
         let outPending = new Map();
+        /** @type {Set<string>} */
+        const outNonSettling = new Set();
         for (const clause of stmt.caseBlock.clauses) {
           if (ts.isDefaultClause(clause)) hasDefault = true;
-          const clauseScope = createScope(scope, { pendingTxOps: beforePending });
+          const clauseScope = createScope(scope, {
+            pendingTxOps: beforePending,
+            nonSettlingPendingVars: beforeNonSettling
+          });
           const clauseRes = analyzeStatements(clause.statements, clauseScope);
           if (!clauseRes.terminated) {
             outPending = unionPendingMaps(outPending, clauseScope.pendingTxOps);
+            addAll(outNonSettling, clauseScope.nonSettlingPendingVars);
           }
         }
         scope.pendingTxOps = hasDefault ? outPending : unionPendingMaps(beforePending, outPending);
+        scope.nonSettlingPendingVars = hasDefault
+          ? outNonSettling
+          : new Set([...beforeNonSettling, ...outNonSettling]);
         continue;
       }
 
@@ -1508,14 +1673,22 @@ export const findParallelTxSessionViolations = ({ filePath, content, ts }) => {
    * @param {import('typescript').Statement} stmt
    * @param {Scope} parentScope
    * @param {Map<string, Set<string>>} entryPending
-   * @returns {{ pending: Map<string, Set<string>>; terminated: boolean }}
+   * @param {Set<string>} entryNonSettling
+   * @returns {{ pending: Map<string, Set<string>>; nonSettling: Set<string>; terminated: boolean }}
    */
-  const analyzeBranch = (stmt, parentScope, entryPending) => {
-    const branchScope = createScope(parentScope, { pendingTxOps: entryPending });
+  const analyzeBranch = (stmt, parentScope, entryPending, entryNonSettling) => {
+    const branchScope = createScope(parentScope, {
+      pendingTxOps: entryPending,
+      nonSettlingPendingVars: entryNonSettling
+    });
     const res = ts.isBlock(stmt)
       ? analyzeStatements(stmt.statements, branchScope)
       : analyzeStatements(ts.factory.createNodeArray([stmt]), branchScope);
-    return { pending: branchScope.pendingTxOps, terminated: res.terminated };
+    return {
+      pending: branchScope.pendingTxOps,
+      nonSettling: branchScope.nonSettlingPendingVars,
+      terminated: res.terminated
+    };
   };
 
   /**

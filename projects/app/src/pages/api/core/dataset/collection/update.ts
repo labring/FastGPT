@@ -49,33 +49,41 @@ const updateFolderChildrenForbid = async ({
   forbid: boolean;
   session: ClientSession;
 }) => {
-  // 从 collection 作为 parent 进行递归查找，找到它所有 forbid 与它相同的 child
-  const find = async (parentId: string): Promise<string[]> => {
+  // 同一事务 session 内按层批量查询后代节点，既避免同会话并发又避免叶子文件 N+1 空查
+  const allChildrenIdList: string[] = [];
+  const visited = new Set<string>([String(collection._id)]);
+  let pendingParentIds: string[] = [String(collection._id)];
+
+  while (pendingParentIds.length > 0) {
     const children = await MongoDatasetCollection.find(
       {
         teamId: collection.teamId,
         datasetId: collection.datasetId,
-        parentId
+        parentId: { $in: pendingParentIds }
       },
-      '_id',
+      '_id type',
       { session }
-    );
+    ).lean();
 
-    const idList = children.map((item) => String(item._id));
-
-    // 同一事务 session 内必须串行递归查询子节点，避免同会话并发触发驱动状态机竞态
-    const idChildren: string[] = [];
-    for (const id of idList) {
-      idChildren.push(...(await find(id)));
+    const nextParentIds: string[] = [];
+    for (const child of children) {
+      const id = String(child._id);
+      if (visited.has(id)) continue;
+      visited.add(id);
+      allChildrenIdList.push(id);
+      if (child.type === DatasetCollectionTypeEnum.folder) {
+        nextParentIds.push(id);
+      }
     }
+    pendingParentIds = nextParentIds;
+  }
 
-    return [...idList, ...idChildren];
-  };
-
-  const allChildrenIdList = await find(collection._id);
+  if (allChildrenIdList.length === 0) return;
 
   await MongoDatasetCollection.updateMany(
     {
+      teamId: collection.teamId,
+      datasetId: collection.datasetId,
       _id: { $in: allChildrenIdList }
     },
     {
