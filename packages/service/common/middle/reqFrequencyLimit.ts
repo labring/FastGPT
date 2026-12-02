@@ -1,3 +1,5 @@
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { jsonRes } from '../response';
 import { getClientIpFromRequest } from '../security/clientIp';
 import type { NodeApiResponse, NodeHttpRequest } from '../../types/http';
@@ -29,7 +31,10 @@ export function useIPFrequencyLimit({
     if (!allowed) {
       return jsonRes(res, {
         code: 429,
-        error: `Too many request, request ${limit} times every ${seconds} seconds`
+        error: new UserError(
+          ERROR_ENUM.tooManyRequest,
+          `Too many request, request ${limit} times every ${seconds} seconds`
+        )
       });
     }
   };

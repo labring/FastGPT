@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { UserError } from '@fastgpt/global/common/error/utils';
 import { useIPFrequencyLimit } from '@fastgpt/service/common/middle/reqFrequencyLimit';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { serviceEnv } from '@fastgpt/service/env';
@@ -220,9 +222,15 @@ describe('useIPFrequencyLimit', () => {
     expect(jsonRes).toHaveBeenCalledWith(
       secondRes,
       expect.objectContaining({
-        code: 429
+        code: 429,
+        error: expect.any(UserError)
       })
     );
+    const [, jsonResProps] = vi.mocked(jsonRes).mock.calls[0];
+    expect(jsonResProps?.error).toMatchObject({
+      message: ERROR_ENUM.tooManyRequest,
+      displayMessage: 'Too many request, request 1 times every 60 seconds'
+    });
   });
 
   it('should allow requests when Redis is unavailable', async () => {

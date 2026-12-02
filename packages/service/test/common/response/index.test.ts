@@ -530,6 +530,36 @@ describe('jsonRes HTTP status mapping', () => {
     expect(res.status).toHaveBeenCalledWith(500);
   });
 
+  it('logs IP rate-limit 429 UserError at info level instead of System unexpected error', () => {
+    logger.info.mockClear();
+    logger.error.mockClear();
+
+    const res = createResponse();
+    const message = 'Too many request, request 10 times every 60 seconds';
+    const error = new UserError(ERROR_ENUM.tooManyRequest, message);
+
+    jsonRes(res, { code: 429, error });
+
+    expect(logger.info).toHaveBeenCalledWith('API response error', {
+      url: undefined,
+      code: 429,
+      message,
+      statusText: ERROR_ENUM.tooManyRequest,
+      data: null
+    });
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(429);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 429,
+        statusText: ERROR_ENUM.tooManyRequest,
+        message,
+        data: null,
+        errorType: 'UserError'
+      })
+    );
+  });
+
   it.each(['httpStatus', 'statusCode'] as const)(
     'does not trust a third-party %s field',
     (statusField) => {
