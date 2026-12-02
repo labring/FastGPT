@@ -168,18 +168,54 @@ export const getDatasetTrainingResumeUpdate = () => ({
   $inc: { 'training.revision': 1 }
 });
 
-/** 欠费暂停时释放执行权及进度，后续恢复会重新领取。 */
-export const pauseDatasetTrainingRun = async (
-  run: DatasetTrainingRun,
+/** 欠费暂停时先用当前执行权原子暂停本集合，再同步暂停同团队其余活跃集合。 */
+export const pauseTeamDatasetTrainingRuns = async (
+  { teamId, run }: { teamId: string; run: DatasetTrainingRun },
   tx?: DbSession
-): Promise<void> => {
-  await MongoDatasetCollection.updateOne(
-    getMongoTrainingRunMatch(run),
-    {
-      $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': new Date() },
-      $unset: { 'training.runId': '', 'training.runningItems': '' },
-      $inc: { 'training.revision': 1 }
-    },
-    { session: bridgeDbSessionToClientSession(tx) }
+): Promise<boolean> => {
+  const pausedAt = new Date();
+  const pauseUpdate = {
+    $set: { 'training.status': 'paused_unpaid' as const, 'training.pausedAt': pausedAt },
+    $unset: { 'training.runId': '', 'training.runningItems': '' },
+    $inc: { 'training.revision': 1 }
+  };
+  const session = bridgeDbSessionToClientSession(tx);
+  // 先校验当前 runId，避免已失权或刚恢复的旧 Worker 误暂停团队新轮次。
+  const { matchedCount } = await MongoDatasetCollection.updateOne(
+    { ...getMongoTrainingRunMatch(run), teamId },
+    pauseUpdate,
+    { session }
   );
+  if (!matchedCount) return false;
+
+  await MongoDatasetCollection.updateMany({ teamId, 'training.status': 'active' }, pauseUpdate, {
+    session
+  });
+  return true;
+};
+
+/** 容量不足时先用当前解析执行权原子标记本集合失败，再同步收敛同团队其余待解析集合。 */
+export const failTeamDatasetTrainingParses = async (
+  { teamId, run, errorMsg }: { teamId: string; run: DatasetTrainingRun; errorMsg: string },
+  tx?: DbSession
+): Promise<boolean> => {
+  const session = bridgeDbSessionToClientSession(tx);
+  const failUpdate = {
+    $set: { 'training.parse': { status: 'error' as const, errorMsg } },
+    $inc: { 'training.revision': 1 }
+  };
+  // 先校验当前 runId 与待解析态，避免已失权或已重试的旧 Worker 误写团队新解析任务。
+  const { matchedCount } = await MongoDatasetCollection.updateOne(
+    { ...getMongoTrainingRunMatch(run), teamId, 'training.parse.status': 'active' },
+    failUpdate,
+    { session }
+  );
+  if (!matchedCount) return false;
+
+  await MongoDatasetCollection.updateMany(
+    { teamId, 'training.status': 'active', 'training.parse.status': 'active' },
+    failUpdate,
+    { session }
+  );
+  return true;
 };

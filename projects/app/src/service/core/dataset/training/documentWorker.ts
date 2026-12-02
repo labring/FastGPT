@@ -54,12 +54,13 @@ import {
   claimDatasetTrainingRun,
   clearDatasetTrainingProgress,
   datasetTrainingIndexWorkProjection,
+  failTeamDatasetTrainingParses,
   getMongoTrainingRunMatch,
   hasActiveDatasetTrainingParse,
   lockDatasetTrainingRun,
   markDatasetTrainingItemRunning,
   markDatasetTrainingRebuildBatchRunning,
-  pauseDatasetTrainingRun,
+  pauseTeamDatasetTrainingRuns,
   type DatasetTrainingIndexWorkItem,
   type DatasetTrainingRun
 } from '@fastgpt/service/core/dataset/training/mongo/progress';
@@ -72,7 +73,10 @@ import {
   prepareDatasetIndexTrainingChunks
 } from '@fastgpt/service/core/dataset/training/utils';
 import { serviceEnv } from '@fastgpt/service/env';
-import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
+import {
+  checkDatasetIndexLimit,
+  checkTeamAIPoints
+} from '@fastgpt/service/support/permission/teamLimit';
 import { pushLLMTrainingUsage } from '@fastgpt/service/support/wallet/usage/controller';
 import { postDatasetTrainingEnhance } from '@fastgpt/service/thirdProvider/fastgptPro/api';
 import {
@@ -284,7 +288,8 @@ async function processDatasetTraining(collectionId: string) {
 /** 解析文件并写入下游待办，解析失败后仍可继续处理独立追加的分块。 */
 async function processParse(context: DocumentTrainingContext) {
   const { collection, dataset, scope, ownership, teamId, usageId } = context;
-  if (!(await canStartWork(context))) return false;
+  // 解析前置同时校验知识库容量与 AI 积分，额度耗尽时先收敛整队待解析任务，避免批量文件继续读 S3/分块。
+  if (!(await canStartWork(context, { checkDatasetCapacity: true }))) return false;
   const tmbId = String(collection.tmbId);
   const parseMatch = { ...getMongoTrainingRunMatch(ownership), 'training.parse.status': 'active' };
   const prepared = await runItem(context, {
@@ -726,7 +731,7 @@ async function clearBatchProgress({ ownership, pendingProgressCleanup }: Documen
 
 /** 处理单项业务重试、失败标记与欠费暂停。 */
 async function runItem<T>(
-  { ownership, pendingProgressCleanup }: DocumentTrainingContext,
+  { ownership, teamId, pendingProgressCleanup }: DocumentTrainingContext,
   {
     stage,
     itemId,
@@ -783,7 +788,7 @@ async function runItem<T>(
         if (error instanceof DocumentTrainingCommitError) throw error.cause;
         const quotaError = getDatasetParseQuotaErrorCode(error);
         if (quotaError === TeamErrEnum.aiPointsNotEnough) {
-          await pauseDatasetTrainingRun(ownership);
+          await pauseTeamDatasetTrainingRuns({ teamId, run: ownership });
           return;
         }
         if (
@@ -814,14 +819,36 @@ async function runItem<T>(
   }
 }
 
-async function canStartWork({ ownership, teamId }: DocumentTrainingContext) {
+async function canStartWork(
+  { ownership, teamId }: DocumentTrainingContext,
+  { checkDatasetCapacity = false }: { checkDatasetCapacity?: boolean } = {}
+) {
   if (!(await stillOwnsRun(ownership))) return false;
   try {
-    await checkTeamAIPoints(teamId);
+    if (checkDatasetCapacity) {
+      await checkDatasetIndexLimit({ teamId, insertLen: 1 });
+    } else {
+      await checkTeamAIPoints(teamId);
+    }
   } catch (error) {
-    if (error !== TeamErrEnum.aiPointsNotEnough) throw error;
-    await pauseDatasetTrainingRun(ownership);
-    return false;
+    const quotaError = getDatasetParseQuotaErrorCode(error);
+    if (quotaError === TeamErrEnum.aiPointsNotEnough) {
+      await pauseTeamDatasetTrainingRuns({ teamId, run: ownership });
+      return false;
+    }
+    if (checkDatasetCapacity && quotaError === TeamErrEnum.datasetSizeNotEnough) {
+      logger.info('Dataset parse stopped because team dataset capacity is full', {
+        teamId,
+        collectionId: ownership.collectionId
+      });
+      await failTeamDatasetTrainingParses({
+        teamId,
+        run: ownership,
+        errorMsg: getErrText(TeamErrEnum.datasetSizeNotEnough)
+      });
+      return false;
+    }
+    throw error;
   }
   return !(await datasetTrainingMQService.getQueue().isPaused());
 }
