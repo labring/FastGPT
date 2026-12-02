@@ -337,6 +337,11 @@ export const IMPLICIT_DEPENDENCY_RULES = [
     id: 'pro-admin-workflow-builder-preview-tool',
     tests: ['pro/admin/test/core/ai/workflowBuilder/previewTool.test.ts'],
     match: (file) => file === 'pro/admin/src/service/core/ai/workflowBuilder/previewTool.ts'
+  },
+  {
+    id: 'pro-admin-crawler-fixtures',
+    tests: ['pro/admin/test/service/common/crawler/index.proxy.test.ts'],
+    match: (file) => matchesPrefix(file, 'pro/admin/test/service/common/crawler/fixtures')
   }
 ];
 
@@ -364,6 +369,9 @@ export const KNOWN_SAFE_FS_TESTS = new Set([
   'packages/service/test/core/ai/model/test.test.ts',
   'packages/service/test/core/ai/sandbox/application/toolCall/shell.tool.test.ts',
   'packages/service/test/worker/utils.test.ts',
+  'pro/admin/test/core/ai/workflowBuilder/handler.test.ts',
+  'pro/admin/test/core/ai/workflowBuilder/plan.test.ts',
+  'pro/admin/test/core/ai/workflowBuilder/task/storage.test.ts',
   'projects/app/test/api/core/plugin/admin/pkg/upload.test.ts',
   'projects/app/test/integration/resourceHierarchy.local.integration.test.ts',
   'projects/app/test/migration/tasks/4180/20261110_migrate_sql_fulltext/quality.integration.test.ts',
@@ -380,6 +388,100 @@ export const KNOWN_SAFE_FS_TESTS = new Set([
 export const KNOWN_SAFE_FS_TEST_PATTERNS = [
   /^packages\/dal\/test\/db\/repos\/.+\/repo\.contract\.test\.ts$/
 ];
+
+const MAIN_FS_GUARD_SCAN_ROOTS = [
+  'packages/global/test',
+  'packages/dal/test',
+  'packages/service/test',
+  'packages/web/test',
+  'packages/workflow-core/test',
+  'projects/app/test',
+  'cli/test',
+  'test'
+];
+
+const PRO_FS_GUARD_SCAN_ROOTS = ['pro/admin/test'];
+
+/**
+ * 扫描测试目录中引入 `fs` 且读取文件/目录但尚未登记在 `IMPLICIT_DEPENDENCY_RULES`
+ * 或 `KNOWN_SAFE_FS_TESTS` 的单测文件，防止差量规划静默漏测。
+ *
+ * @param {{
+ *   repoRoot: string;
+ *   includePro?: boolean;
+ *   requirePro?: boolean;
+ *   scanRoots?: string[];
+ * }} params
+ * @returns {string[]}
+ */
+export const findUnregisteredFsTests = ({
+  repoRoot,
+  includePro = false,
+  requirePro = false,
+  scanRoots
+}) => {
+  const registeredTests = new Set();
+  /** @type {string[]} */
+  const registeredPrefixes = [];
+
+  for (const rule of IMPLICIT_DEPENDENCY_RULES) {
+    for (const testFile of rule.tests ?? []) registeredTests.add(testFile);
+    for (const prefix of rule.testPrefixes ?? []) registeredPrefixes.push(prefix);
+  }
+
+  const effectiveRoots = scanRoots ?? [
+    ...MAIN_FS_GUARD_SCAN_ROOTS,
+    ...(includePro || requirePro ? PRO_FS_GUARD_SCAN_ROOTS : [])
+  ];
+
+  if (requirePro) {
+    for (const proRoot of PRO_FS_GUARD_SCAN_ROOTS) {
+      if (!existsSync(path.join(repoRoot, proRoot))) {
+        throw new Error(`Required Pro test directory not found: ${proRoot}`);
+      }
+    }
+  }
+
+  /** @type {string[]} */
+  const unregistered = [];
+  const walk = (absDir) => {
+    if (!existsSync(absDir)) return;
+    for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'fixtures') continue;
+      const full = path.join(absDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!TEST_FILE_RE.test(entry.name)) continue;
+
+      const rel = toPosixPath(path.relative(repoRoot, full));
+      if (
+        KNOWN_SAFE_FS_TESTS.has(rel) ||
+        KNOWN_SAFE_FS_TEST_PATTERNS.some((pattern) => pattern.test(rel)) ||
+        registeredTests.has(rel) ||
+        registeredPrefixes.some((prefix) => matchesPrefix(rel, prefix))
+      ) {
+        continue;
+      }
+
+      const content = readFileSync(full, 'utf8');
+      const importsFs =
+        /from\s+['"](?:node:)?fs(?:\/promises)?['"]|require\(\s*['"](?:node:)?fs/.test(content);
+      const readsFiles = /\b(?:readFileSync|readFile|readdirSync|readdir)\s*\(/.test(content);
+
+      if (importsFs && readsFiles) {
+        unregistered.push(rel);
+      }
+    }
+  };
+
+  for (const rootRel of effectiveRoots) {
+    walk(path.join(repoRoot, rootRel));
+  }
+
+  return unregistered.sort();
+};
 
 const LINT_DIFF_CONFIG_PREFIXES = [
   'eslint.config.mjs',
@@ -1738,6 +1840,8 @@ const parseCliArgs = (argv) => {
     repoRoot: undefined,
     scopes: MAIN_CI_SCOPES,
     includePro: false,
+    requirePro: false,
+    checkFsGuard: false,
     redactProPaths: false,
     forceFull: false,
     forceFullReason: undefined,
@@ -1770,6 +1874,12 @@ const parseCliArgs = (argv) => {
         break;
       case '--include-pro':
         args.includePro = true;
+        break;
+      case '--require-pro':
+        args.requirePro = true;
+        break;
+      case '--check-fs-guard':
+        args.checkFsGuard = true;
         break;
       case '--redact-pro-paths':
         args.redactProPaths = true;
@@ -1833,6 +1943,25 @@ const runCli = () => {
   const repoRoot = cli.repoRoot
     ? path.resolve(process.cwd(), cli.repoRoot)
     : path.resolve(import.meta.dirname, '../..');
+
+  if (cli.checkFsGuard) {
+    const unregistered = findUnregisteredFsTests({
+      repoRoot,
+      includePro: cli.includePro,
+      requirePro: cli.requirePro
+    });
+    if (unregistered.length > 0) {
+      throw new Error(
+        `Unregistered fs-reading test files found (register in IMPLICIT_DEPENDENCY_RULES or KNOWN_SAFE_FS_TESTS in scripts/test/affected.mjs):\n${unregistered
+          .map((file) => `- ${file}`)
+          .join('\n')}`
+      );
+    }
+    process.stdout.write(
+      `[affected-fs-guard] OK (includePro=${cli.includePro || cli.requirePro})\n`
+    );
+    return;
+  }
 
   const envFullProbability = process.env.FASTGPT_TEST_FULL_PROBABILITY
     ? Number(process.env.FASTGPT_TEST_FULL_PROBABILITY)

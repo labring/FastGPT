@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -6,10 +6,8 @@ import {
   buildRepoDependencyIndex,
   computeAffectedTestPlan,
   extractModuleSpecifiers,
+  findUnregisteredFsTests,
   formatActionOutputs,
-  IMPLICIT_DEPENDENCY_RULES,
-  KNOWN_SAFE_FS_TEST_PATTERNS,
-  KNOWN_SAFE_FS_TESTS,
   parseGitNameStatus,
   resolveModuleSpecifier,
   shouldRunRandomFull
@@ -359,65 +357,38 @@ describe('affected test planner', () => {
     }
   });
 
-  it('guards against unregistered filesystem-scanning tests to prevent silent incremental gaps', () => {
-    const registeredTests = new Set<string>();
-    const registeredPrefixes: string[] = [];
-
-    for (const rule of IMPLICIT_DEPENDENCY_RULES) {
-      for (const testFile of rule.tests ?? []) registeredTests.add(testFile);
-      for (const prefix of rule.testPrefixes ?? []) registeredPrefixes.push(prefix);
-    }
-
-    const scanRoots = [
-      'packages/global/test',
-      'packages/dal/test',
-      'packages/service/test',
-      'packages/web/test',
-      'packages/workflow-core/test',
-      'projects/app/test',
-      'cli/test',
-      'test'
-    ];
-
-    const unregistered: string[] = [];
-    const walk = (absDir: string) => {
-      for (const entry of readdirSync(absDir, { withFileTypes: true })) {
-        if (entry.name === 'node_modules' || entry.name === 'fixtures') continue;
-        const full = path.join(absDir, entry.name);
-        if (entry.isDirectory()) {
-          walk(full);
-          continue;
-        }
-        if (!/\.test\.tsx?$/.test(entry.name)) continue;
-
-        const rel = path.relative(REPO_ROOT, full).replaceAll('\\', '/');
-        if (
-          KNOWN_SAFE_FS_TESTS.has(rel) ||
-          KNOWN_SAFE_FS_TEST_PATTERNS.some((pattern) => pattern.test(rel)) ||
-          registeredTests.has(rel) ||
-          registeredPrefixes.some((prefix) => rel === prefix || rel.startsWith(`${prefix}/`))
-        ) {
-          continue;
-        }
-
-        const content = readFileSync(full, 'utf8');
-        const importsFs =
-          /from\s+['"](?:node:)?fs(?:\/promises)?['"]|require\(\s*['"](?:node:)?fs/.test(content);
-        const readsFiles = /\b(?:readFileSync|readFile|readdirSync|readdir)\s*\(/.test(content);
-
-        if (importsFs && readsFiles) {
-          unregistered.push(rel);
-        }
-      }
-    };
-
-    for (const rootRel of scanRoots) {
-      walk(path.join(REPO_ROOT, rootRel));
-    }
+  it('guards against unregistered filesystem-scanning tests across main and pro (when present)', () => {
+    const hasProAdminTest = existsSync(path.join(REPO_ROOT, 'pro/admin/test'));
+    const unregistered = findUnregisteredFsTests({
+      repoRoot: REPO_ROOT,
+      includePro: hasProAdminTest
+    });
 
     expect(
       unregistered,
       'New fs-reading test files must be registered in IMPLICIT_DEPENDENCY_RULES or KNOWN_SAFE_FS_TESTS in scripts/test/affected.mjs'
     ).toEqual([]);
+  });
+
+  it('detects unregistered fs-reading tests in pro/admin/test and enforces requirePro', () => {
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'fastgpt-fs-guard-test-'));
+    try {
+      expect(() =>
+        findUnregisteredFsTests({ repoRoot: tempRoot, includePro: true, requirePro: true })
+      ).toThrow('Required Pro test directory not found: pro/admin/test');
+
+      mkdirSync(path.join(tempRoot, 'pro/admin/test/custom'), { recursive: true });
+      writeFileSync(
+        path.join(tempRoot, 'pro/admin/test/custom/unregisteredGuard.test.ts'),
+        "import { readFileSync } from 'node:fs';\nexport const content = readFileSync('a.ts', 'utf8');\n"
+      );
+
+      expect(findUnregisteredFsTests({ repoRoot: tempRoot, includePro: false })).toEqual([]);
+      expect(
+        findUnregisteredFsTests({ repoRoot: tempRoot, includePro: true, requirePro: true })
+      ).toEqual(['pro/admin/test/custom/unregisteredGuard.test.ts']);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });

@@ -11,13 +11,17 @@ on:
       - 'packages/web/**'
       - 'packages/workflow-core/**'
       - 'cli/**'
+      - 'projects/app/src/**'
+      - 'projects/app/vitest.config.ts'
       - 'sdk/otel/**'
       - 'sdk/storage/**'
+      - 'test/**'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
       - 'tsconfig.json'
       - 'vitest.config.mts'
+      - 'vitest.*.config.mts'
       - 'scripts/test/**'
       - 'eslint.config.mjs'
       - 'scripts/eslint/**'
@@ -57,6 +61,11 @@ jobs:
       run_admin: ${{ steps.plan.outputs.run_admin }}
       mode_admin: ${{ steps.plan.outputs.mode_admin }}
       checks_admin: ${{ steps.plan.outputs.checks_admin }}
+      selected_admin: ${{ steps.plan.outputs.selected_admin }}
+      total_admin: ${{ steps.plan.outputs.total_admin }}
+      reason_admin: ${{ steps.plan.outputs.reason_admin }}
+      global_full: ${{ steps.plan.outputs.global_full }}
+      global_full_reason: ${{ steps.plan.outputs.global_full_reason }}
       base_sha: ${{ steps.base.outputs.base_sha }}
 
     steps:
@@ -168,6 +177,8 @@ jobs:
               EXTRA_ARGS+=(--force-full --force-full-reason "pr-label:run-full-tests")
             elif [ -n "${RESOLVED_BASE}" ]; then
               EXTRA_ARGS+=(--base "${RESOLVED_BASE}")
+            else
+              EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed")
             fi
           fi
 
@@ -202,10 +213,10 @@ jobs:
           persist-credentials: false
 
       - name: Checkout trusted base planner & fetch diff base
-        if: ${{ needs.detect-changes.outputs.mode_admin == 'incremental' }}
         env:
           BASE_REPO: ${{ github.repository }}
           TRUSTED_WORKFLOW_SHA: ${{ github.sha }}
+          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
           RESOLVED_BASE: ${{ needs.detect-changes.outputs.base_sha }}
         run: |
           set -euo pipefail
@@ -218,7 +229,7 @@ jobs:
             "https://github.com/${BASE_REPO}.git" "${TRUSTED_WORKFLOW_SHA}"
           git -C "${PLANNER_DIR}" checkout -q FETCH_HEAD
 
-          if [ -n "${RESOLVED_BASE}" ] && ! git rev-parse --verify "${RESOLVED_BASE}^{commit}" >/dev/null 2>&1; then
+          if [ "${MODE_ADMIN}" = "incremental" ] && [ -n "${RESOLVED_BASE}" ] && ! git rev-parse --verify "${RESOLVED_BASE}^{commit}" >/dev/null 2>&1; then
             git fetch --no-tags --filter=blob:none --depth=50 "https://github.com/${BASE_REPO}.git" "${RESOLVED_BASE}" || true
           fi
 
@@ -283,6 +294,20 @@ jobs:
             --plan-out "${RUNNER_TEMP}/test-plan-pro.json" \
             "${EXTRA_ARGS[@]}"
 
+      - name: Verify Incremental Planner & Pro FS Guard
+        run: |
+          set -euo pipefail
+          # 优先执行 PR 自身脚本（允许同 PR 新增 Pro 单测并同步登记规则）；尚未同步 main 的旧 PR 回退使用目标分支守卫脚本。
+          if [ -f scripts/test/affected.mjs ] && grep -q 'check-fs-guard' scripts/test/affected.mjs; then
+            node ./scripts/test/affected.mjs --check-fs-guard --include-pro --require-pro
+          else
+            node "${RUNNER_TEMP}/base-planner/scripts/test/affected.mjs" \
+              --repo-root "${GITHUB_WORKSPACE}" \
+              --check-fs-guard \
+              --include-pro \
+              --require-pro
+          fi
+
       - name: Install Deps
         run: pnpm install --frozen-lockfile
 
@@ -293,6 +318,7 @@ jobs:
         run: node ./scripts/test/withMongo.mjs pnpm --filter @fastgpt/dal exec vitest run --no-coverage test/db/schema-drift-guard.test.ts test/db/package-exports.test.ts
 
       - name: Test
+        id: run_test
         if: ${{ needs.detect-changes.outputs.mode_admin != 'skip' }}
         env:
           INVOKE_TOKEN_SECRET: fastgpt_test_invoke_token_secret_32
@@ -303,17 +329,67 @@ jobs:
           # 兼容尚未同步 main 的旧 PR：若 PR head 的 scripts/test/run.mjs 尚未支持 FASTGPT_TEST_PLAN_FILE，沿用全量入口。
           if [ "${MODE_ADMIN}" = "incremental" ] && [ -f "${RUNNER_TEMP}/test-plan-pro.json" ] && grep -q 'FASTGPT_TEST_PLAN_FILE' scripts/test/run.mjs; then
             export FASTGPT_TEST_PLAN_FILE="${RUNNER_TEMP}/test-plan-pro.json"
+            echo "effective_mode=incremental" >> "${GITHUB_OUTPUT}"
+          else
+            echo "effective_mode=full" >> "${GITHUB_OUTPUT}"
           fi
           pnpm test
 
-      - name: Upload Coverage
-        if: always() && hashFiles('pro/admin/coverage/coverage-summary.json') != ''
+      - name: Extract sanitized coverage totals
+        if: always()
+        env:
+          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+          EFFECTIVE_MODE: ${{ steps.run_test.outputs.effective_mode }}
+        run: |
+          # 在 Pro runner 内仅提取汇总百分比，绝不上传含私有文件路径的 coverage-summary.json / coverage-final.json。
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          const runnerTemp = process.env.RUNNER_TEMP;
+          const planPath = path.join(runnerTemp, "test-plan-pro.json");
+          const rawSummaryPath = path.join(process.cwd(), "pro/admin/coverage/coverage-summary.json");
+          const allowedModes = new Set(["full", "incremental", "skip"]);
+          let effectiveMode = allowedModes.has(process.env.EFFECTIVE_MODE)
+            ? process.env.EFFECTIVE_MODE
+            : (allowedModes.has(process.env.MODE_ADMIN) ? process.env.MODE_ADMIN : "skip");
+          if (effectiveMode === "incremental" && fs.existsSync(planPath)) {
+            const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
+            const plannedMode = plan && plan.scopes && plan.scopes.admin && plan.scopes.admin.mode;
+            if (allowedModes.has(plannedMode)) {
+              effectiveMode = plannedMode;
+            }
+          }
+          const pickPct = (metric) =>
+            metric && typeof metric.pct === "number" && Number.isFinite(metric.pct) ? metric.pct : null;
+          let hasSummary = false;
+          let total = null;
+          if (fs.existsSync(rawSummaryPath)) {
+            const raw = JSON.parse(fs.readFileSync(rawSummaryPath, "utf8"));
+            const t = raw && raw.total ? raw.total : null;
+            if (t) {
+              hasSummary = true;
+              total = {
+                statements: pickPct(t.statements),
+                branches: pickPct(t.branches),
+                functions: pickPct(t.functions),
+                lines: pickPct(t.lines)
+              };
+            }
+          }
+          fs.writeFileSync(
+            path.join(runnerTemp, "coverage-summary-pro.json"),
+            JSON.stringify({ effectiveMode, hasSummary, total }, null, 2) + "\n",
+            "utf8"
+          );
+          '
+
+      - name: Upload Sanitized Coverage Summary
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-fastgpt-pro
-          path: |
-            pro/admin/coverage/coverage-final.json
-            pro/admin/coverage/coverage-summary.json
+          name: coverage-summary-pro
+          path: ${{ runner.temp }}/coverage-summary-pro.json
+          if-no-files-found: ignore
           retention-days: 1
 
   report-coverage:
@@ -325,19 +401,134 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - name: Download Coverage
+      - name: Download Sanitized Coverage Summary
         uses: actions/download-artifact@v4
         with:
-          name: coverage-fastgpt-pro
-          path: pro/admin/coverage
+          name: coverage-summary-pro
+          path: ${{ runner.temp }}/coverage-summary-pro
         continue-on-error: true
 
       - name: Report Coverage
-        if: hashFiles('pro/admin/coverage/coverage-summary.json') != ''
-        uses: davelosert/vitest-coverage-report-action@v2
+        uses: actions/github-script@v7
+        env:
+          SUMMARY_PATH: ${{ runner.temp }}/coverage-summary-pro/coverage-summary-pro.json
+          MODE_ADMIN: ${{ needs.detect-changes.outputs.mode_admin }}
+          CHECKS_ADMIN: ${{ needs.detect-changes.outputs.checks_admin }}
+          SELECTED_ADMIN: ${{ needs.detect-changes.outputs.selected_admin }}
+          TOTAL_ADMIN: ${{ needs.detect-changes.outputs.total_admin }}
+          REASON_ADMIN: ${{ needs.detect-changes.outputs.reason_admin }}
+          GLOBAL_FULL: ${{ needs.detect-changes.outputs.global_full }}
+          GLOBAL_FULL_REASON: ${{ needs.detect-changes.outputs.global_full_reason }}
         with:
-          json-final-path: pro/admin/coverage/coverage-final.json
-          json-summary-path: pro/admin/coverage/coverage-summary.json
+          script: |
+            const fs = require('fs');
+
+            const marker = '<!-- fastgpt-pro-coverage-report -->';
+            const summaryPath = process.env.SUMMARY_PATH;
+            const summary =
+              summaryPath && fs.existsSync(summaryPath)
+                ? JSON.parse(fs.readFileSync(summaryPath, 'utf8'))
+                : null;
+
+            const allowedModes = new Set(['full', 'incremental', 'skip']);
+            const plannedMode = allowedModes.has(process.env.MODE_ADMIN)
+              ? process.env.MODE_ADMIN
+              : 'full';
+            const effectiveMode = allowedModes.has(summary?.effectiveMode)
+              ? summary.effectiveMode
+              : plannedMode;
+            const hasSummary = Boolean(summary?.hasSummary && summary?.total);
+            const checksAdmin = process.env.CHECKS_ADMIN === 'true';
+            const selectedAdmin = process.env.SELECTED_ADMIN || '0';
+            const totalAdmin = process.env.TOTAL_ADMIN || '0';
+
+            const formatPct = (value) => {
+              if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+              return `${value.toFixed(2)}%`;
+            };
+
+            const modeLabel = (() => {
+              if (effectiveMode === 'full') return 'Full';
+              if (effectiveMode === 'skip') return checksAdmin ? 'Checks only' : 'Skipped';
+              return hasSummary ? 'Incremental (Diff)' : 'Incremental (No pkg diff)';
+            })();
+
+            const testsLabel = (() => {
+              if (!totalAdmin || totalAdmin === '0') return '—';
+              if (effectiveMode === 'full') return `${totalAdmin}/${totalAdmin}`;
+              if (effectiveMode === 'skip') return `0/${totalAdmin}`;
+              return `${selectedAdmin}/${totalAdmin}`;
+            })();
+
+            const total = hasSummary ? summary.total : null;
+            const row = hasSummary
+              ? [
+                  '| Admin (Pro)',
+                  modeLabel,
+                  testsLabel,
+                  formatPct(total.statements),
+                  formatPct(total.branches),
+                  formatPct(total.functions),
+                  `${formatPct(total.lines)} |`
+                ].join(' | ')
+              : `| Admin (Pro) | ${modeLabel} | ${testsLabel} | — | — | — | — |`;
+
+            const modeSubtitle =
+              process.env.GLOBAL_FULL === 'true'
+                ? `> Mode: **Full** (${process.env.GLOBAL_FULL_REASON || 'full'})`
+                : effectiveMode === 'full'
+                  ? `> Mode: **Full** (${plannedMode === 'full' ? process.env.REASON_ADMIN || 'full' : 'fallback-full'})`
+                  : '> Mode: **Incremental** (5% random full regression · Diff coverage for changed files)';
+
+            const body = [
+              marker,
+              '## Pro Coverage Report',
+              '',
+              modeSubtitle,
+              '',
+              '| Package | Mode | Tests | Statements | Branches | Functions | Lines |',
+              '| --- | --- | ---: | ---: | ---: | ---: | ---: |',
+              row
+            ].join('\n');
+
+            await core.summary.addRaw(body).write();
+
+            if (
+              context.eventName === 'pull_request_target' &&
+              context.payload.pull_request?.number
+            ) {
+              const { owner, repo } = context.repo;
+              const issue_number = context.payload.pull_request.number;
+              try {
+                const comments = await github.rest.issues.listComments({
+                  owner,
+                  repo,
+                  issue_number,
+                  per_page: 100
+                });
+                const existing = comments.data.find((comment) =>
+                  comment.body?.includes(marker)
+                );
+
+                if (existing) {
+                  await github.rest.issues.updateComment({
+                    owner,
+                    repo,
+                    comment_id: existing.id,
+                    body
+                  });
+                } else {
+                  await github.rest.issues.createComment({
+                    owner,
+                    repo,
+                    issue_number,
+                    body
+                  });
+                }
+              } catch (error) {
+                core.warning(`Failed to publish Pro coverage comment: ${error.message}`);
+              }
+            }
 
       - name: Check Test Results
         run: |

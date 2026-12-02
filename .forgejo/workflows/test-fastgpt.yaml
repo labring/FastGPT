@@ -98,12 +98,8 @@ jobs:
           fetch-depth: 50
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Compute affected test plan
-        id: plan
+      - name: Resolve diff base
+        id: base
         env:
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_MODE: ${{ github.event.inputs.mode }}
@@ -113,8 +109,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          EXTRA_ARGS=()
 
+          # 凭据仅作用于此 git fetch 步骤（不执行任何 PR 代码），向下游规划步骤只输出解析出的提交 SHA。
           fetch_ref() {
             local target="$1"
             if [ -n "${GITHUB_TOKEN:-}" ]; then
@@ -128,15 +124,44 @@ jobs:
             fi
           }
 
+          RESOLVED_BASE=""
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
+            BASE_REF="${DISPATCH_BASE_REF:-main}"
+            fetch_ref "${BASE_REF}"
+            RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD 2>/dev/null || true)"
+          elif [ "${EVENT_NAME}" = "pull_request" ] && [ "${HAS_FULL_LABEL}" != "true" ] && [ -n "${PR_BASE_SHA}" ]; then
+            if ! git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+              fetch_ref "${PR_BASE_SHA}"
+            fi
+            if git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
+              RESOLVED_BASE="$(git rev-parse --verify "${PR_BASE_SHA}^{commit}")"
+            fi
+          fi
+
+          echo "base_sha=${RESOLVED_BASE}" >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Compute affected test plan
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_MODE: ${{ github.event.inputs.mode }}
+          DISPATCH_BASE_REF: ${{ github.event.inputs.base_ref }}
+          RESOLVED_BASE: ${{ steps.base.outputs.base_sha }}
+          HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-full-tests') }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "${DISPATCH_MODE:-full}" = "incremental" ]; then
-              BASE_REF="${DISPATCH_BASE_REF:-main}"
-              fetch_ref "${BASE_REF}"
-              RESOLVED_BASE="$(git rev-parse --verify FETCH_HEAD 2>/dev/null || true)"
               if [ -n "${RESOLVED_BASE}" ]; then
                 EXTRA_ARGS+=(--base "${RESOLVED_BASE}" --full-probability 0)
               else
-                EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed:${BASE_REF}")
+                EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed:${DISPATCH_BASE_REF:-main}")
               fi
             else
               EXTRA_ARGS+=(--force-full --force-full-reason "workflow-dispatch-full")
@@ -146,11 +171,10 @@ jobs:
           else
             if [ "${HAS_FULL_LABEL}" = "true" ]; then
               EXTRA_ARGS+=(--force-full --force-full-reason "pr-label:run-full-tests")
-            elif [ -n "${PR_BASE_SHA}" ]; then
-              if ! git rev-parse --verify "${PR_BASE_SHA}^{commit}" >/dev/null 2>&1; then
-                fetch_ref "${PR_BASE_SHA}"
-              fi
-              EXTRA_ARGS+=(--base "${PR_BASE_SHA}")
+            elif [ -n "${RESOLVED_BASE}" ]; then
+              EXTRA_ARGS+=(--base "${RESOLVED_BASE}")
+            else
+              EXTRA_ARGS+=(--force-full --force-full-reason "base-ref-fetch-failed")
             fi
           fi
 
