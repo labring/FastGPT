@@ -55,7 +55,7 @@
 ### 欠费和账单
 
 - 旧 `BLOCKED_LOCK_TIME` 同时用于积分不足和知识库容量不足。按原错误原因区分，积分不足导致的失败恢复为相应待训练阶段，容量不足和其他最终失败保留原业务错误。
-- 发布时按团队读取当前余额。有可执行工作且余额不足时，文档发布为 `paused_unpaid`，QA 自迁移快照时刻起保留 30 天。余额满足检查的文档发布为 `active`。[充值恢复](../../../../packages/service/core/dataset/training/runtime.ts#L80) · [暂停超期处理](../../../../projects/app/src/service/core/dataset/training/documentReconcile.ts#L21)
+- 发布时按团队读取当前余额。有可执行工作且余额不足时，文档发布为 `paused_unpaid`（待处理 QA 随集合/知识库清理，不单独按 30 天过期）。余额满足检查的文档发布为 `active`。[充值恢复](../../../../packages/service/core/dataset/training/runtime.ts#L211) · [暂停对账恢复](../../../../projects/app/src/service/core/dataset/training/documentReconcile.ts#L12)
 - 每篇待续跑或待处理异常的文档在发布时新建训练账单，按 `(migrationId, collectionId)` 派生确定性 `ObjectId` 并绑定到 `collection.training.usageId`。历史账单保留原用量，新账单从零开始承接后续工作。
 
 ## 已有索引如何处理

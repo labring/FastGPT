@@ -295,7 +295,7 @@ export const resumeUnpaidDatasetTraining = async ({
     .cursor();
   const wake: string[] = [];
   for await (const document of paused) {
-    // 和 QA 清理使用同一集合写入，恢复只能命中本次读取到的暂停。
+    // 校验本次读取到的暂停状态与 pausedAt，避免并发重暂停后被陈旧恢复误唤醒。
     const resumed = await MongoDatasetCollection.findOneAndUpdate(
       {
         ...baseMatch,
