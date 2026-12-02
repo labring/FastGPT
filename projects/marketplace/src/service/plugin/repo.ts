@@ -310,7 +310,8 @@ export class PluginRepo {
     }
   }
 
-  private async getToolManifest(index: MarketplaceToolIndexSchemaType) {
+  /** 按索引读取并按 etag 缓存单个插件的完整 manifest。 */
+  async getToolManifest(index: MarketplaceToolIndexSchemaType) {
     const cacheKey = getCacheKey(index);
     const cached = getManifestCache().get(cacheKey);
     if (cached) return cached;
