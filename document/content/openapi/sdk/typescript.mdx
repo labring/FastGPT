@@ -25,14 +25,19 @@ import { Alert } from '@/components/docs/Alert';
 - 包名与版本：`@fastgpt/sdk`（当前对齐 System OpenAPI 的版本为 `0.1.0-beta.2`）
 
 ```bash
-npm install @fastgpt/sdk
+# 在已安装依赖的 FastGPT 仓库根目录构建并打包 0.1.0-beta.2
+pnpm --filter @fastgpt/sdk build
+npm pack ./sdk/client --pack-destination /tmp
+
+# 在你的业务项目中安装生成的本地 tarball
+npm install /tmp/fastgpt-sdk-0.1.0-beta.2.tgz
 # 或使用 pnpm
-pnpm add @fastgpt/sdk
+pnpm add /tmp/fastgpt-sdk-0.1.0-beta.2.tgz
 ```
 
 <Alert context="info">
 
-本文档说明的是对齐全量 System OpenAPI 的 **`0.1.0-beta.2`** 接口面（包含 47 个标准接口及 `./errors`、`./sse`、`./options`、`./interactive`、`./pagination`、`./types` 子路径导出）。当前 npm 上默认标签暂为早期预览版 `0.1.0-beta.1`（仅导出 `.`、`./errors`、`./server`）；在 `0.1.0-beta.2` 正式推送至 npm 前，可直接从 FastGPT 仓库 `sdk/client` 目录构建使用（`pnpm --filter @fastgpt/sdk build`），待 `0.1.0-beta.2` 发布至 npm 后安装 `@fastgpt/sdk@0.1.0-beta.2`（或 `@fastgpt/sdk`）即可。
+本文档说明的是对齐全量 System OpenAPI 的 **`0.1.0-beta.2`** 接口面（包含 47 个标准接口及 `./errors`、`./sse`、`./options`、`./interactive`、`./pagination`、`./types` 子路径导出）。当前 npm 上默认标签暂为早期预览版 `0.1.0-beta.1`（仅导出 `.`、`./errors`、`./server`，不包含 `./options`、`./types` 等子路径）；因此当前请先按上方命令从源码打包并在业务项目安装 `.tgz` 包，待 `0.1.0-beta.2` 正式推送至 npm 后即可直接执行 `npm install @fastgpt/sdk@0.1.0-beta.2`（或 `pnpm add @fastgpt/sdk@0.1.0-beta.2`）。
 
 </Alert>
 
@@ -72,7 +77,7 @@ const client = new FastGPT({
 });
 
 const completion = await client.chat.completionsV2({
-  chatId: 'chat_001',
+  chatId: 'chat_quickstart_001',
   messages: [{ role: 'user', content: '请总结今天的发布说明。' }]
 });
 
@@ -144,7 +149,7 @@ const appBClient = client.withOptions({
 
 ### 单次请求覆盖（`RequestOptions`）
 
-所有接口方法均接收第二个可选参数 `options?: RequestOptions`，用于按单次请求覆盖鉴权、身份、超时、重试、请求头与取消信号：
+带业务入参的接口方法均接收第二个可选参数 `options?: RequestOptions`；无业务入参的接口（当前为 `client.models.list(options?)`）则直接把 `RequestOptions` 作为第一个参数传入（切勿误传在第二位，否则 TypeScript 会报错且 JavaScript 运行时会静默忽略）。同一 `chatId` 会由服务端校验历史归属，不同 `customUid` 或默认身份需使用独立会话 ID：
 
 ```ts
 // 在不依赖身份上下文的接口（如 datasets.detail）上按请求覆盖个人 Key 与超时
@@ -160,11 +165,18 @@ const detail = await client.datasets.detail(
 );
 console.log(detail.name);
 
-// 在支持身份的对话接口中单次覆盖 customUid；使用个人 Key 时也可在首参中切换 appId
+// 无业务入参的接口（如 models.list）直接将 RequestOptions 作为第一参传入
+const publicModels = await client.models.list({
+  signal: AbortSignal.timeout(5_000),
+  headers: { 'x-trace-id': 'req_002' }
+});
+console.log(publicModels.models.length);
+
+// 在支持身份的对话接口中单次覆盖 customUid（使用独立会话 ID）；个人 Key 也可在首参中切换 appId
 const reply = await client.chat.completionsV2(
   {
     appId: '68ad85a7463006c963799a01', // 仅个人 API Key 可切换应用；应用 Key 请省略
-    chatId: 'chat_001',
+    chatId: 'chat_override_001',
     messages: [{ role: 'user', content: 'Hello' }]
   },
   {
@@ -199,7 +211,7 @@ TypeScript SDK 直接基于原生对象序列化区分“未传字段（`undefin
 
 ```ts
 const stream = await userClient.chat.completionsV2Stream({
-  chatId: 'chat_001',
+  chatId: 'chat_stream_001',
   messages: [{ role: 'user', content: '请总结今天的工作流运行状态。' }],
   detail: true
 });
@@ -235,8 +247,10 @@ console.log('\n标题:', summary.chatTitle, '引用数:', summary.quotes.length)
 当工作流运行至交互节点（如 `userSelect` 选项确认或 `userInput` 表单填写）并暂停时，可通过 `client.chat.interactive` 统一检测并恢复执行（同时兼容非流式 `completionsV2` 结果与流式 `stream.finalResult()`）：
 
 ```ts
+const interactiveChatId = 'chat_interactive_001';
+
 const reply = await userClient.chat.completionsV2({
-  chatId: 'chat_001',
+  chatId: interactiveChatId,
   messages: [{ role: 'user', content: '申请临时发布权限' }],
   detail: true
 });
@@ -250,14 +264,14 @@ if (rawInteractive !== null) {
     const selected = prompt.params.userSelectOptions[0]?.value;
     if (selected !== undefined) {
       const next = await userClient.chat.interactive.replyUserSelect({
-        chatId: 'chat_001',
+        chatId: interactiveChatId,
         value: selected
       });
       console.log('选择已提交，后续输出:', next.choices[0]?.message.content);
     }
   } else if (prompt.type === 'userInput') {
     const nextStream = await userClient.chat.interactive.replyUserFormStream({
-      chatId: 'chat_001',
+      chatId: interactiveChatId,
       values: { env: 'staging', reason: '预发布回归验证' }
     });
     console.log('表单提交结果:', await nextStream.finalText());
