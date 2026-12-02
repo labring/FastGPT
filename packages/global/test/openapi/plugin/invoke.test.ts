@@ -113,5 +113,18 @@ describe('reverse invoke OpenAPI contracts', () => {
         usingReRank: false
       }
     });
+
+    expect(
+      DatasetSearchResultSchema.parse({
+        list: [],
+        meta: {
+          durationMs: 12,
+          searchMode: 'embedding',
+          similarity: 0,
+          usingSimilarityFilter: true,
+          usingReRank: false
+        }
+      }).meta.maxTokens
+    ).toBeUndefined();
   });
 });

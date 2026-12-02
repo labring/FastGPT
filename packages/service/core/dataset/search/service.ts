@@ -189,7 +189,7 @@ export const search = async ({
     meta: {
       durationMs: Date.now() - start,
       searchMode: input.retrieval.mode,
-      maxTokens: result.limit,
+      maxTokens: Number.isFinite(result.limit) ? result.limit : undefined,
       similarity: result.similarity,
       usingSimilarityFilter: result.usingSimilarityFilter,
       usingReRank: result.usingReRank,
