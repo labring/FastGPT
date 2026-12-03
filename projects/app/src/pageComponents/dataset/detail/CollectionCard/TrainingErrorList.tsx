@@ -20,7 +20,7 @@ import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useScrollPagination } from '@fastgpt/web/hooks/useScrollPagination';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useMemoizedFn, useScroll, useThrottleEffect } from 'ahooks';
 import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
 import RawSourceBox from '@/components/core/dataset/RawSourceBox';
@@ -47,8 +47,8 @@ type TrainingErrorRequestParams =
 const datasetGroupItemPageSize = 5;
 
 const ErrorMessage = ({ errorMsg }: { errorMsg?: string }) => {
-  const { t } = useTranslation();
-  const text = errorMsg ? t(errorMsg as any) : '-';
+  const { t } = useSafeTranslation();
+  const text = errorMsg ? t(errorMsg) : '-';
 
   return (
     <MyTooltip shouldWrapChildren={false} placement={'bottom-start'} offset={[0, 10]} label={text}>
@@ -68,7 +68,7 @@ const ErrorMessage = ({ errorMsg }: { errorMsg?: string }) => {
 };
 
 const TrainingStageText = ({ item }: { item: TrainingErrorItemType }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const text = formatTrainingStageText(item.mode, t);
 
   return (
@@ -102,7 +102,7 @@ const ActionButtons = ({
   onEdit: (item: TrainingErrorItemType) => void;
   onDelete: (item: TrainingErrorItemType) => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
 
   return (
     <Flex alignItems={'center'} justifyContent={'center'} w={'100px'} gap={1}>
@@ -162,7 +162,7 @@ const TrainingErrorList = ({
   onClose?: () => void;
   showFooter?: boolean;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { toast } = useToast();
   const { openConfirm: openRebuildDeleteConfirm, ConfirmModal: RebuildDeleteConfirmModal } =
     useConfirm({

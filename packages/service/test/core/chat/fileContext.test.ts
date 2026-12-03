@@ -141,8 +141,8 @@ describe('normalizeReadableFileUrl', () => {
 
   it('非字符串 url 返回空串', async () => {
     expect(await normalizeReadableFileUrl({ url: undefined })).toBe('');
-    expect(await normalizeReadableFileUrl({ url: null as unknown as string })).toBe('');
-    expect(await normalizeReadableFileUrl({ url: 123 as unknown as string })).toBe('');
+    expect(await Reflect.apply(normalizeReadableFileUrl, undefined, [{ url: null }])).toBe('');
+    expect(await Reflect.apply(normalizeReadableFileUrl, undefined, [{ url: 123 }])).toBe('');
   });
 
   it('保留绝对 URL', async () => {

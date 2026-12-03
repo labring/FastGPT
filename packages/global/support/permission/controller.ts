@@ -26,6 +26,35 @@ export type PerConstructPros = {
 };
 
 /**
+ * 将角色位掩码按角色权限映射展开为有效能力位掩码。
+ * 鉴权与权限合并共用同一展开规则，未知角色位不产生有效能力。
+ */
+export const calculatePermissionByRole = ({
+  role,
+  rolePerMap = CommonRolePerMap
+}: {
+  role: RoleValueType;
+  rolePerMap?: RolePerMapType;
+}): PermissionValueType => {
+  if (role === OwnerRoleVal) {
+    return OwnerPermissionVal;
+  }
+  if (role <= 0) {
+    return 0;
+  }
+
+  let remaining = role >>> 0;
+  let permission = 0;
+  while (remaining > 0) {
+    // Binary Magic
+    const bit = (remaining & -remaining) >>> 0;
+    permission = (permission | (rolePerMap.get(bit) ?? 0)) >>> 0;
+    remaining = (remaining & (remaining - 1)) >>> 0;
+  }
+  return permission;
+};
+
+/**
  * the Permission helper class
  */
 export class Permission {
@@ -108,18 +137,10 @@ export class Permission {
   }
 
   private calculatePer() {
-    if (this.role === OwnerRoleVal) {
-      this.permission = OwnerPermissionVal;
-      return;
-    }
-
-    let role = this.role;
-    this.permission = 0;
-    while (role > 0) {
-      // Binary Magic
-      this.permission |= this.rolePerMap.get(role & -role) ?? 0;
-      role &= role - 1;
-    }
+    this.permission = calculatePermissionByRole({
+      role: this.role,
+      rolePerMap: this.rolePerMap
+    });
   }
 
   private updatePermissions() {
@@ -137,8 +158,20 @@ export class Permission {
   }
 }
 
+type SerializedPermissionFields = Pick<
+  Permission,
+  | 'role'
+  | 'isOwner'
+  | 'hasManagePer'
+  | 'hasWritePer'
+  | 'hasReadPer'
+  | 'hasManageRole'
+  | 'hasWriteRole'
+  | 'hasReadRole'
+>;
+
 // HTTP 响应会把 Permission 类实例序列化为普通对象，OpenAPI 需要声明前端实际依赖的 JSON 字段。
-export const PermissionSchema = z
+const PermissionBaseSchema: z.ZodType<SerializedPermissionFields> = z
   .object({
     role: z.number().int().meta({ description: '权限角色值' }),
     isOwner: z.boolean().meta({ description: '是否为所有者' }),
@@ -150,4 +183,6 @@ export const PermissionSchema = z
     hasReadRole: z.boolean().meta({ description: '是否包含读角色' })
   })
   .passthrough()
-  .meta({ description: '权限对象序列化后的 JSON 结构' }) as unknown as z.ZodType<Permission>;
+  .meta({ description: '权限对象序列化后的 JSON 结构' });
+
+export const PermissionSchema = PermissionBaseSchema as z.ZodType<Permission>;

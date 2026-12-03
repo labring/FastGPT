@@ -121,11 +121,15 @@ export const initAgentLoopCoreWorkflowToolEdges = (
   });
 };
 
-export const initAgentLoopCoreWorkflowToolNodes = (
-  nodes: RuntimeNodeItemType[],
-  entryNodeIds: string[],
-  startParams?: Record<string, any>
-) => {
+export const initAgentLoopCoreWorkflowToolNodes = ({
+  nodes,
+  entryNodeIds,
+  startParams
+}: {
+  nodes: RuntimeNodeItemType[];
+  entryNodeIds: string[];
+  startParams?: Record<string, any>;
+}) => {
   nodes.forEach((node) => {
     if (entryNodeIds.includes(node.nodeId)) {
       node.isEntry = true;
@@ -289,10 +293,14 @@ export const createAgentLoopCoreWorkflowSystemToolExecutor = <TChildrenResponse 
         // 每个知识库使用隔离的 workflow 状态，避免入口标记和边状态互相污染。
         const isolatedRuntimeNodes = cloneDeep(runtimeNodes);
         const isolatedRuntimeEdges = cloneDeep(runtimeEdges);
-        initAgentLoopCoreWorkflowToolNodes(isolatedRuntimeNodes, [entryNodeId], {
-          ...params,
-          [NodeInputKeyEnum.datasetSearchInput]: query,
-          [NodeInputKeyEnum.userChatInput]: ''
+        initAgentLoopCoreWorkflowToolNodes({
+          nodes: isolatedRuntimeNodes,
+          entryNodeIds: [entryNodeId],
+          startParams: {
+            ...params,
+            [NodeInputKeyEnum.datasetSearchInput]: query,
+            [NodeInputKeyEnum.userChatInput]: ''
+          }
         });
         const datasetNode = isolatedRuntimeNodes.find((node) => node.nodeId === entryNodeId);
         if (datasetNode) {
@@ -398,7 +406,7 @@ export const createAgentLoopCoreWorkflowToolRunner = <TChildrenResponse = unknow
         isolatedRuntimeEdges.splice(0, isolatedRuntimeEdges.length, ...cloneDeep(restoredEdges));
       }
     }
-    initAgentLoopCoreWorkflowToolNodes(isolatedRuntimeNodes, entryNodeIds, startParams);
+    initAgentLoopCoreWorkflowToolNodes({ nodes: isolatedRuntimeNodes, entryNodeIds, startParams });
     initAgentLoopCoreWorkflowToolEdges(isolatedRuntimeEdges, entryNodeIds);
 
     try {

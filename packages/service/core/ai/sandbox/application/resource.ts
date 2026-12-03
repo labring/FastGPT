@@ -307,11 +307,11 @@ export async function deleteSandboxResource(
 
 /** 删除一批 Sandbox 资源；全部任务收敛后统一记录失败资源并阻止后续清理阶段。 */
 const deleteSandboxResourceBatch = async (instances: SandboxResourceRef[]) => {
-  const results = await batchRunSettled(
-    instances,
-    (instance) => deleteSandboxResource(instance),
-    SOURCE_DELETE_CONCURRENCY
-  );
+  const results = await batchRunSettled({
+    arr: instances,
+    fn: (instance) => deleteSandboxResource(instance),
+    batchSize: SOURCE_DELETE_CONCURRENCY
+  });
   const failures: SandboxBatchDeleteFailure[] = results.flatMap((result, index) => {
     if (result.success) return [];
     const instance = instances[index];
@@ -350,20 +350,23 @@ export const deleteSkillEditSandboxes = async (skillIds: string[]) => {
 
 /** cron 批量 stop（非阻塞让路前台）；单条失败会记录并允许同批其他资源继续。 */
 export async function stopSandboxResources(resources: SandboxResourceRef[]): Promise<void> {
-  await batchRun(resources, async (resource) => {
-    await stopSandboxResource(resource, { waitTimeoutMs: 0 }).catch((error) => {
-      if (error instanceof SandboxLifecycleStateError) {
-        logger.debug('Skipped stopping sandbox in transitional state', {
+  await batchRun({
+    arr: resources,
+    fn: async (resource) => {
+      await stopSandboxResource(resource, { waitTimeoutMs: 0 }).catch((error) => {
+        if (error instanceof SandboxLifecycleStateError) {
+          logger.debug('Skipped stopping sandbox in transitional state', {
+            sandboxId: resource.sandboxId,
+            reason: error.message
+          });
+          return;
+        }
+        logger.error('Failed to stop sandbox', {
           sandboxId: resource.sandboxId,
-          reason: error.message
+          error
         });
-        return;
-      }
-      logger.error('Failed to stop sandbox', {
-        sandboxId: resource.sandboxId,
-        error
       });
-    });
+    }
   });
 }
 
@@ -388,9 +391,9 @@ export async function retryStaleDeletingSandboxes(now = new Date()): Promise<voi
     now,
     heartbeatBefore: new Date(now.getTime() - SANDBOX_STALE_OPERATION_TIMEOUT_MS)
   });
-  await batchRun(
-    stale.filter((resource) => canResumeSandboxOperation(resource, now)),
-    async (resource) => {
+  await batchRun({
+    arr: stale.filter((resource) => canResumeSandboxOperation(resource, now)),
+    fn: async (resource) => {
       await deleteSandboxResource(resource, { waitTimeoutMs: 0 }).catch((error) => {
         if (error instanceof SandboxLifecycleStateError) {
           logger.debug('Skipped retrying stale deleting sandbox', {
@@ -405,7 +408,7 @@ export async function retryStaleDeletingSandboxes(now = new Date()): Promise<voi
         });
       });
     }
-  );
+  });
 }
 
 /** 判断带 `operationId` 标签的容器是否已被当前 Mongo 记录状态或新代次操作取代。 */
@@ -505,9 +508,9 @@ async function reconcileOrphanSandboxContainers({
   });
   if (candidates.length === 0) return;
 
-  await batchRun(
-    candidates,
-    async (item) => {
+  await batchRun({
+    arr: candidates,
+    fn: async (item) => {
       const targetSessionId = item.sessionId;
       if (!targetSessionId) {
         try {
@@ -561,8 +564,8 @@ async function reconcileOrphanSandboxContainers({
         });
       }
     },
-    5
-  );
+    batchSize: 5
+  });
 }
 
 /**
@@ -645,9 +648,9 @@ export async function reconcileOrphanSandboxVolumes({
       .filter((id): id is string => Boolean(id))
   );
 
-  await batchRun(
-    unreferencedVolumes,
-    async ({ claimName, candidateSandboxId }) => {
+  await batchRun({
+    arr: unreferencedVolumes,
+    fn: async ({ claimName, candidateSandboxId }) => {
       const markerKey = getOrphanVolumeMarkerKey(claimName);
       const normalizedSandboxId = candidateSandboxId.toLowerCase();
       const mongoActiveClaims = activeClaimNamesBySandboxId.get(normalizedSandboxId);
@@ -704,8 +707,8 @@ export async function reconcileOrphanSandboxVolumes({
         });
       }
     },
-    5
-  );
+    batchSize: 5
+  });
 }
 
 /** 执行本部署容器与持久卷的双向孤儿资源对账清理，子任务互不影响；可传入 `scope` 收窄处理范围。 */

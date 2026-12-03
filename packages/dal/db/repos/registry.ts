@@ -13,13 +13,16 @@ import { fullTextMigrationFailedMongoCollection } from './fullTextMigrationFaile
 import { fullTextMigrationLogMongoCollection } from './fullTextMigrationLog/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
 import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema';
+import { mcpKeyMongoCollection } from './mcpKey/mongo/schema';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
+import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
+import { tmpDataMongoCollection } from './tmpData/mongo/schema';
 import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
@@ -37,13 +40,16 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   fullTextMigrationLogMongoCollection,
   imageMongoCollection,
   llmRequestRecordMongoCollection,
+  mcpKeyMongoCollection,
   modelStatusProbeRecordMongoCollection,
   moderationRecordMongoCollection,
   openApiTagMongoCollection,
   s3DownloadAliasMongoCollection,
+  s3TtlMongoCollection,
   s3UploadSessionMongoCollection,
   teamInstalledPluginMongoCollection,
   timerLockMongoCollection,
+  tmpDataMongoCollection,
   ttsBufferMongoCollection
 ];
 

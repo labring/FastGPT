@@ -262,6 +262,8 @@
   "code_error.team_error.owner_team_over_size": "用户拥有的团队数量已达上限",
   "code_error.team_error.only_multi_team": "仅多团队模式支持转让所有权",
   "code_error.team_error.owner_transfer_conflict": "团队所有权发生变化，请重试",
+  "code_error.team_error.member_status_changed": "成员状态已变化，请刷新后重试",
+  "code_error.team_error.operation_in_progress": "当前团队正在执行成员变更操作，请稍后重试",
   "code_error.team_error.plugin_amount_not_enough": "插件数量已达上限~",
   "code_error.team_error.team_plugin_install_disabled": "团队插件安装能力未开启",
   "code_error.team_error.re_rank_not_enough": "免费版无法使用检索重排~",

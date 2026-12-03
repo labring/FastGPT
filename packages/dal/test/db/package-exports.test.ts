@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { findBlockedPrivateDalImportsInSource } from '../../privateBoundary.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
@@ -140,9 +141,9 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
   it('enforces package.json exports in Node resolution for both self-references and workspace consumers', () => {
     const dalPkgPath = path.join(REPO_ROOT, 'packages/dal/package.json');
     const servicePkgPath = path.join(REPO_ROOT, 'packages/service/package.json');
-    const dalPkg = JSON.parse(fs.readFileSync(dalPkgPath, 'utf8')) as {
-      exports: Record<string, string | null>;
-    };
+    const dalPkg = z
+      .object({ exports: z.record(z.string(), z.string().nullable()) })
+      .parse(JSON.parse(fs.readFileSync(dalPkgPath, 'utf8')) as unknown);
 
     expect(DISCOVERED_DAL_REPO_DOMAINS.length).toBeGreaterThanOrEqual(20);
     expect(dalPkg.exports['./db/repos/*/repo']).toBeUndefined();
@@ -853,7 +854,7 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
       {
         name: 'service combining single tx write with external fetch, chained Model.findOne().session() without tainting Model, lazy Mongoose Query, named thunk factory in map, distinct typed sessions, and race followed by explicit await op',
         filePath: path.join(REPO_ROOT, 'packages/service/core/demo/controller.ts'),
-        code: 'type ClientSession = object;\ndeclare const getOtherSession: () => ClientSession;\ndeclare const delay: (ms: number) => Promise<void>;\ndeclare const runMongoSessionTasks: <T>(s: ClientSession | undefined, tasks: readonly (() => Promise<T>)[]) => Promise<T[]>;\ndeclare const Model: { findOne: (f?: object) => { session: (s: unknown) => { lean: () => Promise<unknown> }; lean: () => Promise<unknown> } };\ndeclare const write: (o: { id?: string; session?: ClientSession }) => Promise<void>;\ndeclare const fetchMetadata: () => Promise<string>;\nexport const run = async (flag: boolean, ids: string[], session?: ClientSession) => {\n  await Model.findOne().session(session).lean();\n  await Promise.all([Model.findOne({ a: 1 }).lean(), Model.findOne({ b: 2 }).lean()]);\n  const combo = Promise.all([write({ session }), fetchMetadata()]);\n  await combo;\n  await write({ session });\n  const racedOp = write({ session });\n  const racedSeparate = Promise.race([racedOp, delay(10)]);\n  await racedSeparate;\n  await racedOp;\n  await write({ session });\n  const otherSession: ClientSession = getOtherSession();\n  await Promise.all([write({ session }), write({ session: otherSession })]);\n  const makeTask = (id: string) => (id ? () => write({ id, session }) : () => Promise.resolve());\n  const namedTasks = ids.map(makeTask);\n  const inlineTasks = ids.map((id) => () => write({ id, session }));\n  await runMongoSessionTasks(session, namedTasks);\n  await runMongoSessionTasks(session, inlineTasks);\n  const lazyQuery = Model.findOne({ c: 3 }).session(session);\n  await write({ session });\n  await lazyQuery.lean();\n  const p = write({ session });\n  if (flag) {\n    await p;\n  } else {\n    await p;\n  }\n  await write({ session });\n};\n'
+        code: 'type ClientSession = object;\ndeclare const getOtherSession: () => ClientSession;\ndeclare const delay: (ms: number) => Promise<void>;\ndeclare const runMongoSessionTasks: <T>(s: ClientSession | undefined, tasks: readonly (() => Promise<T>)[]) => Promise<T[]>;\ndeclare const Model: { findOne: (f?: object) => { session: (s: unknown) => { lean: () => Promise<unknown> }; lean: () => Promise<unknown> } };\ndeclare const write: (o: { id?: string; session?: ClientSession }) => Promise<void>;\ndeclare const fetchMetadata: () => Promise<string>;\nexport const run = async ({ flag, ids, session }: { flag: boolean; ids: string[]; session?: ClientSession }) => {\n  await Model.findOne().session(session).lean();\n  await Promise.all([Model.findOne({ a: 1 }).lean(), Model.findOne({ b: 2 }).lean()]);\n  const combo = Promise.all([write({ session }), fetchMetadata()]);\n  await combo;\n  await write({ session });\n  const racedOp = write({ session });\n  const racedSeparate = Promise.race([racedOp, delay(10)]);\n  await racedSeparate;\n  await racedOp;\n  await write({ session });\n  const otherSession: ClientSession = getOtherSession();\n  await Promise.all([write({ session }), write({ session: otherSession })]);\n  const makeTask = (id: string) => (id ? () => write({ id, session }) : () => Promise.resolve());\n  const namedTasks = ids.map(makeTask);\n  const inlineTasks = ids.map((id) => () => write({ id, session }));\n  await runMongoSessionTasks(session, namedTasks);\n  await runMongoSessionTasks(session, inlineTasks);\n  const lazyQuery = Model.findOne({ c: 3 }).session(session);\n  await write({ session });\n  await lazyQuery.lean();\n  const p = write({ session });\n  if (flag) {\n    await p;\n  } else {\n    await p;\n  }\n  await write({ session });\n};\n'
       }
     ];
 

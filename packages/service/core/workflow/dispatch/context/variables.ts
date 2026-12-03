@@ -130,12 +130,16 @@ const getVariableInputValue = ({
 };
 
 /** 从已知文件字段的运行值中提取文件输入。 */
-export const getWorkflowFileInputsFromValue = (
-  value: unknown,
-  moduleMaxFileAmount?: number,
+export const getWorkflowFileInputsFromValue = ({
+  value,
+  moduleMaxFileAmount,
   userMaxFileAmount = getWorkflowFileContext()?.limits.maxFileAmount ??
     DEFAULT_VARIABLE_FILE_INPUT_MAX_FILES
-) =>
+}: {
+  value: unknown;
+  moduleMaxFileAmount?: number;
+  userMaxFileAmount?: number;
+}) =>
   Array.isArray(value)
     ? assertChatFileRuntimeValue(value as ChatFileRuntimeValueItem[]).slice(
         0,
@@ -160,7 +164,11 @@ export const getWorkflowFileVariableInputs = ({
   variablesConfig.flatMap((item) => {
     if (item.type !== VariableInputEnum.file) return [];
     const value = getVariableInputValue({ variables: inputVariables, item, checkpointVariables });
-    return getWorkflowFileInputsFromValue(value, item.maxFiles, maxFileAmount);
+    return getWorkflowFileInputsFromValue({
+      value,
+      moduleMaxFileAmount: item.maxFiles,
+      userMaxFileAmount: maxFileAmount
+    });
   });
 
 /** 将文件存储值转换为运行时 URL，并记录 URL 到 store metadata 的映射。 */
@@ -384,11 +392,11 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
       return value;
     }
 
-    const runtimeValue = valueTypeFormat(
+    const runtimeValue = valueTypeFormat({
       value,
-      config?.valueType,
-      config?.type === VariableInputEnum.password
-    );
+      valueType: config?.valueType,
+      isSecretInput: config?.type === VariableInputEnum.password
+    });
     this.state.set(key, {
       key,
       config,
@@ -453,7 +461,7 @@ export class WorkflowVariableState implements WorkflowVariableStateLike {
       return { storeValue, runtimeValue };
     }
 
-    const runtimeValue = valueTypeFormat(value, config.valueType);
+    const runtimeValue = valueTypeFormat({ value, valueType: config.valueType });
     return { storeValue: runtimeValue, runtimeValue };
   }
 

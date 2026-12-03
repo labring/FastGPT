@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetSearchModeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetSearchInput } from '@fastgpt/global/core/dataset/search/type';
-import { DatasetSearchParamsSchema } from '@fastgpt/global/core/dataset/search/type';
+import {
+  DatasetSearchParamsSchema,
+  DatasetSearchResultSchema
+} from '@fastgpt/global/core/dataset/search/type';
 import type { DatasetSearchProps } from '../../../../core/dataset/search/type';
 import { search } from '../../../../core/dataset/search/service';
 
@@ -173,9 +176,10 @@ describe('member knowledge search orchestration', () => {
     expect(deps.onSearched).toHaveBeenCalledTimes(1);
     expect(result.meta).toMatchObject({
       searchMode: 'embedding',
-      maxTokens: Infinity,
+      maxTokens: undefined,
       usingSimilarityFilter: true
     });
+    expect(DatasetSearchResultSchema.parse(result).meta.maxTokens).toBeUndefined();
   });
 
   it('does not execute or bill when any requested dataset is inaccessible', async () => {

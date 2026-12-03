@@ -5,7 +5,7 @@ import RawSourceBox from '@/components/core/dataset/RawSourceBox';
 import type { SearchDataResponseQuoteItemType } from '@fastgpt/global/core/dataset/type';
 import NextLink from 'next/link';
 import MyIcon from '@fastgpt/web/components/common/Icon';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import dynamic from 'next/dynamic';
 import MyBox from '@fastgpt/web/components/common/MyBox';
@@ -99,7 +99,7 @@ const QuoteItem = ({
   canEditData?: boolean;
   canEditDataset?: boolean;
 } & Omit<ReadCollectionSourceBodyType, 'collectionId' | 'customUid' | 'authProxy'>) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const [editInputData, setEditInputData] = useState<{ dataId: string; collectionId: string }>();
 
   const score = useMemo(() => {
@@ -121,7 +121,7 @@ const QuoteItem = ({
       >
         <Flex alignItems={'center'} mb={3} flexWrap={'wrap'} gap={3}>
           {score?.primaryScore && (
-            <MyTooltip label={t(SearchScoreTypeMap[score.primaryScore.type]?.desc as any)}>
+            <MyTooltip label={t(SearchScoreTypeMap[score.primaryScore.type]?.desc)}>
               <Flex
                 px={'12px'}
                 py={'5px'}
@@ -136,7 +136,7 @@ const QuoteItem = ({
                 <Box>#{score.primaryScore.index + 1}</Box>
                 <Box borderRightColor={'primary.700'} borderRightWidth={'1px'} h={'14px'} mx={2} />
                 <Box>
-                  {t(SearchScoreTypeMap[score.primaryScore.type]?.label as any)}
+                  {t(SearchScoreTypeMap[score.primaryScore.type]?.label)}
                   {SearchScoreTypeMap[score.primaryScore.type]?.showScore
                     ? ` ${score.primaryScore.value?.toFixed(4)}`
                     : ''}
@@ -148,7 +148,7 @@ const QuoteItem = ({
             const theme = scoreTheme[i];
 
             return (
-              <MyTooltip key={item.type} label={t(SearchScoreTypeMap[item.type]?.desc as any)}>
+              <MyTooltip key={item.type} label={t(SearchScoreTypeMap[item.type]?.desc)}>
                 <Box fontSize={'xs'}>
                   <Flex alignItems={'flex-start'} lineHeight={1.2} mb={1}>
                     <Box
@@ -165,7 +165,7 @@ const QuoteItem = ({
                       <Box transform={'scale(0.9)'}>#{item.index + 1}</Box>
                     </Box>
                     <Box transform={'scale(0.9)'}>
-                      {t(SearchScoreTypeMap[item.type]?.label as any)}: {item.value.toFixed(4)}
+                      {t(SearchScoreTypeMap[item.type]?.label)}: {item.value.toFixed(4)}
                     </Box>
                   </Flex>
                   <Box h={'4px'}>

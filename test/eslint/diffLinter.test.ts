@@ -510,4 +510,479 @@ describe('scripts/eslint/diff', () => {
       })
     ]);
   });
+
+  it('catches adding export on first line of a cross-line >2-param function while ignoring body-only edits to legacy multi-param exports', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/exportedMaxParams.ts';
+
+    const baseLines = [
+      'export function legacyMultiParam(',
+      '  a: string,',
+      '  b: number,',
+      '  c: boolean',
+      ') {',
+      '  const prefix = `${a}:${b}`;',
+      '  return c ? prefix : a;',
+      '}',
+      'const format =',
+      '  (a: string, b: number, c: boolean) => {',
+      '    return `${a}-${b}-${String(c)}`;',
+      '  };',
+      'export const useFormat = () => format("x", 1, true);',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init legacy multi-param functions'], repoDir);
+
+    // 1. 仅修改存量多参导出函数内部实现行，不应被未改动的旧签名阻塞
+    const bodyOnlyLines = [...baseLines];
+    bodyOnlyLines[5] = '  const prefix = `${a}-${b}`;';
+    writeRepoFile(repoDir, relPath, bodyOnlyLines.join('\n'));
+
+    const bodyEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(bodyEditResult.errorCount).toBe(0);
+
+    // 2. 仅给跨行 `const format =\n  (a, b, c) => ...` 第一行加 `export`，必须命中 lint:diff
+    const exportedCrossLine = [...bodyOnlyLines];
+    exportedCrossLine[8] = 'export const format =';
+    writeRepoFile(repoDir, relPath, exportedCrossLine.join('\n'));
+
+    const crossLineResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(crossLineResult.errorCount).toBe(1);
+    expect(crossLineResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 9,
+        endLine: 10
+      })
+    ]);
+  });
+
+  it('catches indirect export { fn } of a legacy 3-param internal function in diff', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/exportedMaxParamsIndirect.ts';
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'function internalHelper(a: number, b: number, c: number) {',
+        '  return a + b + c;',
+        '}',
+        'export const useHelper = () => internalHelper(1, 2, 3);',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init internal helper'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'function internalHelper(a: number, b: number, c: number) {',
+        '  return a + b + c;',
+        '}',
+        'export const useHelper = () => internalHelper(1, 2, 3);',
+        'export { internalHelper };',
+        ''
+      ].join('\n')
+    );
+
+    const result = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(result.errorCount).toBe(1);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 5
+      })
+    ]);
+  });
+
+  it('catches adding variable alias export (export const normalize = format) in diff while ignoring body-only edits', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/exportedMaxParamsAlias.ts';
+
+    const baseLines = [
+      'const format = (a: string, b: number, c: boolean) => {',
+      '  const sep = "-";',
+      '  return `${a}${sep}${b}${sep}${String(c)}`;',
+      '};',
+      'export const useFormat = () => format("x", 1, true);',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init internal multi-param arrow'], repoDir);
+
+    // 1. 仅新增别名导出行 `export const normalize = format;`，必须命中 lint:diff
+    const withAliasLines = [...baseLines.slice(0, -1), 'export const normalize = format;', ''];
+    writeRepoFile(repoDir, relPath, withAliasLines.join('\n'));
+
+    const addAliasResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(addAliasResult.errorCount).toBe(1);
+    expect(addAliasResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 6
+      })
+    ]);
+
+    // 2. 将别名导出纳入基线后，仅修改原函数体内部行，不应误报
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'add alias export'], repoDir);
+    const bodyEditedLines = [...withAliasLines];
+    bodyEditedLines[1] = '  const sep = ":";';
+    writeRepoFile(repoDir, relPath, bodyEditedLines.join('\n'));
+
+    const bodyEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(bodyEditResult.errorCount).toBe(0);
+  });
+
+  it('catches retargeting a local exported alias from a 2-param fn to a 3-param fn in diff', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/exportedMaxParamsRetargetAlias.ts';
+
+    const baseLines = [
+      'const pair = (a: string, b: number) => `${a}-${b}`;',
+      'const format = (a: string, b: number, c: boolean) => `${a}-${b}-${String(c)}`;',
+      'const normalize = pair;',
+      'export const useFormat = () => format("x", 1, true);',
+      'export { normalize };',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init exported alias pointing to 2-param fn'], repoDir);
+
+    // 仅将 `const normalize = pair;` 改为 `const normalize = format;`，函数定义行与 `export { normalize };` 均未改
+    const retargetedLines = [...baseLines];
+    retargetedLines[2] = 'const normalize = format;';
+    writeRepoFile(repoDir, relPath, retargetedLines.join('\n'));
+
+    const result = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(result.errorCount).toBe(1);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 3
+      })
+    ]);
+  });
+
+  it('decouples multi-line t(getKey(arg) as any) from inner arg edits while catching newly added or modified cast lines', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'projects/app/src/pageComponents/demo/i18nCast.tsx';
+
+    const baseLines = [
+      'export const renderLabel = (',
+      '  t: (k: string) => string,',
+      '  getKey: (v: string) => string,',
+      '  arg: string',
+      ') =>',
+      '  t(',
+      '    getKey(',
+      '      arg',
+      '    ) as any',
+      '  );',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init legacy multiline t as any'], repoDir);
+
+    // 仅修改 getKey 内部参数行（第 8 行），未触碰第 9 行 `as any`，不应被误报
+    const innerArgEditedLines = [...baseLines];
+    innerArgEditedLines[7] = '      arg.trim()';
+    writeRepoFile(repoDir, relPath, innerArgEditedLines.join('\n'));
+
+    const innerEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(innerEditResult.errorCount).toBe(0);
+
+    // 修改 `as any` 所在行（第 9 行）或新增一行带 `as any` 的调用，必须精准命中
+    const castLineEditedLines = [...innerArgEditedLines];
+    castLineEditedLines[8] = '    ) as ParseKeys';
+    writeRepoFile(repoDir, relPath, castLineEditedLines.join('\n'));
+
+    const castEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(castEditResult.errorCount).toBe(1);
+    expect(castEditResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-t-as-any',
+        line: 9,
+        endLine: 9
+      })
+    ]);
+  });
+
+  it('catches newly added inner as any on a multi-line chained cast even when outer <ParseKeys> is untouched', async () => {
+    const repoDir = createTempGitRepo();
+    const chainedRelPath = 'packages/web/components/demo/chainedI18nCast.ts';
+    writeRepoFile(
+      repoDir,
+      chainedRelPath,
+      [
+        'export const renderChained = (t: (k: ParseKeys) => string, key: string) =>',
+        '  t(<ParseKeys>(',
+        '    key',
+        '  ));',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', chainedRelPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init legacy multiline angle cast'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      chainedRelPath,
+      [
+        'export const renderChained = (t: (k: ParseKeys) => string, key: string) =>',
+        '  t(<ParseKeys>(',
+        '    key as any',
+        '  ));',
+        ''
+      ].join('\n')
+    );
+
+    const chainedDiffResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    const noTAsAnyMessages =
+      chainedDiffResult.filteredResults[0]?.messages.filter(
+        (message) => message.ruleId === 'fastgpt/no-t-as-any'
+      ) ?? [];
+    expect(noTAsAnyMessages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-t-as-any',
+        line: 3,
+        endLine: 3
+      })
+    ]);
+  });
+
+  it('narrows JSON.parse(...) as T location to the assertion span so editing inner argument lines does not trigger legacy casts', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/jsonParseSpan.ts';
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'export const parsePayload = (raw: string) =>',
+        '  JSON.parse(',
+        '    raw.trim()',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init legacy multiline JSON.parse cast'], repoDir);
+
+    // 仅修改多行 JSON.parse 内部入参行，不触碰 as Payload 行 -> 0 error
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'export const parsePayload = (raw: string) =>',
+        '  JSON.parse(',
+        '    raw',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+
+    const innerArgEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(innerArgEditResult.errorCount).toBe(0);
+
+    // 新增或修改 `as T` 所在行 -> 精确命中报错
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'type NextPayload = { id: string; name?: string };',
+        'export const parsePayload = (raw: string) =>',
+        '  JSON.parse(',
+        '    raw',
+        '  ) as NextPayload;',
+        ''
+      ].join('\n')
+    );
+
+    const castLineEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(castLineEditResult.errorCount).toBe(1);
+    expect(castLineEditResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-unsafe-type-assertion',
+        line: 6,
+        endLine: 6
+      })
+    ]);
+  });
+
+  it('catches newly inserted intermediate as unknown cast in multi-line double cast diff', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/doubleCastSpan.ts';
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'export const castValue = (v: string | number) =>',
+        '  (',
+        '    v',
+        '  ) as number;',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init valid single cast'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'export const castValue = (v: string | number) =>',
+        '  (',
+        '    v as unknown',
+        '  ) as number;',
+        ''
+      ].join('\n')
+    );
+
+    const result = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(result.errorCount).toBe(1);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-unsafe-type-assertion',
+        line: 4,
+        endLine: 4
+      })
+    ]);
+  });
+
+  it('attributes multi-line unsafe casts by discrete trigger lines without false positives on middle args or false negatives on callee edits', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/discreteTrigger.ts';
+
+    // 方向 ①：(<unknown>\n  JSON.parse(\n    raw\n  )\n) as Payload 仅改中间实参行 -> 0 error
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'export const parsePayload = (raw: string) =>',
+        '  (<unknown>',
+        '    JSON.parse(',
+        '      raw',
+        '    )',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init multiline angle+as double cast'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'export const parsePayload = (raw: string) =>',
+        '  (<unknown>',
+        '    JSON.parse(',
+        '      raw.trim()',
+        '    )',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+
+    const middleArgEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(middleArgEditResult.errorCount).toBe(0);
+
+    // 方向 ②：decode(\n  raw\n) as Payload 仅把第 1 行 decode( 改成 JSON.parse( -> 精确命中 1 次报错
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'declare function decode(input: string): unknown;',
+        'export const parsePayload = (raw: string) =>',
+        '  decode(',
+        '    raw',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init valid decode cast'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'type Payload = { id: string };',
+        'declare function decode(input: string): unknown;',
+        'export const parsePayload = (raw: string) =>',
+        '  JSON.parse(',
+        '    raw',
+        '  ) as Payload;',
+        ''
+      ].join('\n')
+    );
+
+    const calleeSwapResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(calleeSwapResult.errorCount).toBe(1);
+    expect(calleeSwapResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-unsafe-type-assertion',
+        line: 6,
+        endLine: 6
+      })
+    ]);
+  });
 });

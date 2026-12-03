@@ -33,18 +33,18 @@ export const loadWorkflowBuilderVersion = async (
   data: WorkflowBuilderVersionLoadBody
 ): Promise<WorkflowBuilderVersionLoadResponse> =>
   WorkflowBuilderVersionLoadResponseSchema.parse(
-    await POST(
-      '/proApi/core/workflow/builder/version/load',
-      WorkflowBuilderVersionLoadBodySchema.parse(data)
-    )
+    await POST({
+      url: '/proApi/core/workflow/builder/version/load',
+      data: WorkflowBuilderVersionLoadBodySchema.parse(data)
+    })
   );
 
 export const commitWorkflowBuilderVersion = async (
   data: WorkflowBuilderVersionCommitBody
 ): Promise<WorkflowBuilderVersionCommitResponse> =>
   WorkflowBuilderVersionCommitResponseSchema.parse(
-    await POST(
-      '/proApi/core/workflow/builder/version/commit',
-      WorkflowBuilderVersionCommitBodySchema.parse(data)
-    )
+    await POST({
+      url: '/proApi/core/workflow/builder/version/commit',
+      data: WorkflowBuilderVersionCommitBodySchema.parse(data)
+    })
   );

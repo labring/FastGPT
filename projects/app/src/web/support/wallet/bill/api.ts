@@ -12,23 +12,31 @@ import type {
 } from '@fastgpt/global/openapi/support/wallet/bill/api';
 
 export const getBills = (data: GetBillListQueryType) =>
-  POST<GetBillListResponseType>(`/proApi/support/wallet/bill/list`, data);
+  POST<GetBillListResponseType>({ url: `/proApi/support/wallet/bill/list`, data });
 
 export const postCreatePayBill = (data: CreateBillPropsType) =>
-  POST<CreateBillResponseType>(`/proApi/support/wallet/bill/create`, data, {
-    deduplicate: true
+  POST<CreateBillResponseType>({
+    url: `/proApi/support/wallet/bill/create`,
+    data,
+    config: {
+      deduplicate: true
+    }
   });
 
 export const checkBalancePayResult = (payId: string): Promise<CheckPayResultResponseType> =>
-  GET<CheckPayResultResponseType>(`/proApi/support/wallet/bill/pay/checkPayResult`, { payId });
+  GET<CheckPayResultResponseType>({
+    url: `/proApi/support/wallet/bill/pay/checkPayResult`,
+    params: { payId }
+  });
 
 export const putUpdatePayment = (data: UpdatePaymentPropsType) =>
-  PUT<UpdateBillResponseType>(`/proApi/support/wallet/bill/pay/updatePayment`, data);
+  PUT<UpdateBillResponseType>({ url: `/proApi/support/wallet/bill/pay/updatePayment`, data });
 
-export const balanceConversion = () => GET<void>(`/proApi/support/wallet/bill/balanceConversion`);
+export const balanceConversion = () =>
+  GET<void>({ url: `/proApi/support/wallet/bill/balanceConversion` });
 
 export const cancelBill = (data: CancelBillPropsType) =>
-  POST(`/proApi/support/wallet/bill/cancel`, data);
+  POST({ url: `/proApi/support/wallet/bill/cancel`, data });
 
 export const getBillDetail = (billId: string) =>
-  GET<BillDetailResponseType>(`/proApi/support/wallet/bill/detail`, { billId });
+  GET<BillDetailResponseType>({ url: `/proApi/support/wallet/bill/detail`, params: { billId } });

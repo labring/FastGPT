@@ -285,7 +285,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
         teamId: app.teamId,
         tmbId: app.tmbId
       },
-      runningUserInfo: await getRunningUserInfoByTmbId(tmbId),
+      runningUserInfo: {
+        ...(await getRunningUserInfoByTmbId(tmbId)),
+        hasVerifiedMember: true
+      },
 
       chatId: runningChatId,
       responseChatItemId,

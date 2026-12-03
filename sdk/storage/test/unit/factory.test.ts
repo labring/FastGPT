@@ -59,13 +59,13 @@ describe('createStorage', () => {
   });
 
   it('rejects an unsupported runtime vendor', () => {
-    expect(() => createStorage({ vendor: 'unknown' } as never)).toThrow(
+    expect(() => Reflect.apply(createStorage, undefined, [{ vendor: 'unknown' }])).toThrow(
       'Unsupported storage vendor: unknown'
     );
   });
 
   it('rejects the reserved BOS vendor until an adapter is implemented', () => {
-    expect(() => createStorage({ vendor: 'bos' } as never)).toThrow(
+    expect(() => Reflect.apply(createStorage, undefined, [{ vendor: 'bos' }])).toThrow(
       'Unsupported storage vendor: bos'
     );
   });

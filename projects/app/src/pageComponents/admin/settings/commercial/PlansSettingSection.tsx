@@ -129,6 +129,12 @@ export type PlansSettingSectionHandle = {
   reload: () => Promise<unknown>;
 };
 
+type PlansFormType = {
+  subPlans: Omit<ConfigFormType['paySettings']['subPlans'], 'activityExpirationTime'> & {
+    activityExpirationTime?: Date | string;
+  };
+};
+
 type PlansSettingSectionProps = {
   className?: string;
   onDirtyChange?: (isDirty: boolean) => void;
@@ -181,7 +187,7 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
 
     const [openPlan, setOpenPlan] = useState(false);
 
-    const form = useForm<ConfigFormType['paySettings']>();
+    const form = useForm<PlansFormType>();
     const {
       setValue,
       reset,
@@ -219,7 +225,11 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
       runAsync: loadConfig
     } = useRequest(getInitFormData, {
       manual: true,
-      onSuccess: (data: GetConfigResponse) => {
+      onSuccess: (data?: GetConfigResponse) => {
+        if (!data) {
+          setSubPlansRevision(undefined);
+          return;
+        }
         const loadedPlans = formatSubPlansStore2FormSchema(data.fastgpt?.subPlans);
 
         // 套餐等级补齐默认字段；积分包为空时落回常用档位
@@ -269,7 +279,7 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
 
       // 服务端错误包含 watch 控件，重试前清理旧错误后重新验证当前草稿。
       form.clearErrors();
-      const formData = await new Promise<ConfigFormType['paySettings'] | undefined>((resolve) => {
+      const formData = await new Promise<PlansFormType | undefined>((resolve) => {
         void handleSubmit(
           (data) => resolve(data),
           () => resolve(undefined)
@@ -297,9 +307,7 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
               'subPlans.extraPoints.packages': 'subPlans.extraPointsPackages'
             }
           });
-          errors.forEach(({ name, message }) =>
-            form.setError(name as never, { type: 'server', message })
-          );
+          errors.forEach(({ name, message }) => form.setError(name, { type: 'server', message }));
         }
       }),
       [getSubPlansData, loadPlans, form]
@@ -481,7 +489,7 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
                     )}
                     value={watch('subPlans.activityExpirationTime')}
                     onChange={(val) =>
-                      setValue('subPlans.activityExpirationTime', val as never, {
+                      setValue('subPlans.activityExpirationTime', val, {
                         shouldDirty: true
                       })
                     }
@@ -490,7 +498,7 @@ const PlansSettingSection = forwardRef<PlansSettingSectionHandle, PlansSettingSe
                     size={'sm'}
                     variant={'whiteBase'}
                     onClick={() =>
-                      setValue('subPlans.activityExpirationTime', undefined as never, {
+                      setValue('subPlans.activityExpirationTime', undefined, {
                         shouldDirty: true
                       })
                     }

@@ -4,7 +4,8 @@ import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSou
 import { Types } from '../../../common/mongo';
 import { MongoOpenApi } from '../../../support/openapi/schema';
 import { MongoOutLink } from '../../../support/outLink/schema';
-import { MongoMcpKey } from '../../../support/mcp/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 
 /** 按本页实际渠道集合批量取名；只投影名称与归属，绝不读取密钥或渠道凭证配置。 */
 export const getChatPublishSourceNames = async ({
@@ -33,7 +34,7 @@ export const getChatPublishSourceNames = async ({
   const [apiKeys, mcpKeys, outLinks] = await Promise.all([
     apiIds.length ? MongoOpenApi.find({ teamId, _id: { $in: apiIds } }, '_id name').lean() : [],
     mcpIds.length
-      ? MongoMcpKey.find({ teamId, _id: { $in: mcpIds }, 'apps.appId': appId }, '_id name').lean()
+      ? injectRepo(McpKeyRepoToken).findNamesByTeamAppAndIds({ teamId, appId, ids: mcpIds })
       : [],
     outLinkIds.length
       ? MongoOutLink.find({ teamId, appId, _id: { $in: outLinkIds } }, '_id name type').lean()

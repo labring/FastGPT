@@ -274,6 +274,7 @@ export const getExecuteTool = ({
                   toolConfig: tool.toolConfig
                 },
                 params: requestParams,
+                fixedInputBindings: tool.params,
                 runningUserInfo,
                 runningAppInfo,
                 chatId,

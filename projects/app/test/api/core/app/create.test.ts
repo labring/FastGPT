@@ -301,6 +301,14 @@ describe('create api', () => {
 
   it('migrates historical workflow before creating app and initial version', async () => {
     const [user] = (await getFakeUsers(1)).members;
+    const legacyInput: AppVersionSchemaType['nodes'][number]['inputs'][number] = {
+      key: 'query',
+      label: 'Query',
+      renderTypeList: [FlowNodeInputTypeEnum.input, FlowNodeInputTypeEnum.reference],
+      value: ['deleted-node', 'output']
+    };
+    Reflect.set(legacyInput, 'selectedTypeIndex', 1);
+
     const appId = await createapi.onCreateApp({
       name: 'historical workflow',
       type: AppTypeEnum.workflow,
@@ -309,20 +317,12 @@ describe('create api', () => {
       nodes: [
         {
           nodeId: 'start-1',
-          flowNodeType: 'workflowStart',
+          flowNodeType: FlowNodeTypeEnum.workflowStart,
           name: 'Start',
-          inputs: [
-            {
-              key: 'query',
-              label: 'Query',
-              renderTypeList: [FlowNodeInputTypeEnum.input, FlowNodeInputTypeEnum.reference],
-              selectedTypeIndex: 1,
-              value: ['deleted-node', 'output']
-            }
-          ],
+          inputs: [legacyInput],
           outputs: []
         }
-      ] as unknown as AppVersionSchemaType['nodes'],
+      ],
       referenceSnapshots: [
         {
           reference: ['deleted-node', 'output'],
@@ -457,7 +457,7 @@ describe('create api', () => {
           ],
           outputs: []
         }
-      ] as unknown as AppVersionSchemaType['nodes']
+      ]
     });
 
     const version = await MongoAppVersion.findOne({ appId }).lean();

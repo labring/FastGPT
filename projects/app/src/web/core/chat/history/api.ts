@@ -14,7 +14,7 @@ import type {
 } from '@fastgpt/global/openapi/core/chat/history/api';
 
 export const getChatHistories = (data: GetHistoriesBodyType) =>
-  POST<GetHistoriesResponseType>('/core/chat/history/getHistories', data);
+  POST<GetHistoriesResponseType>({ url: '/core/chat/history/getHistories', data });
 
 /**
  * 批量刷新会话 lease 状态。滚动加载的列表可能超过接口上限，去重后分批请求并合并结果。
@@ -26,9 +26,12 @@ export const getChatHistoryStatus = async (
   const chatIds = [...new Set(data.chatIds)];
   const list: GetHistoryStatusResponseType['list'] = [];
   for (let offset = 0; offset < chatIds.length; offset += CHAT_GENERATION_STATUS_BATCH_SIZE) {
-    const result = await POST<GetHistoryStatusResponseType>('/core/chat/history/getHistoryStatus', {
-      ...data,
-      chatIds: chatIds.slice(offset, offset + CHAT_GENERATION_STATUS_BATCH_SIZE)
+    const result = await POST<GetHistoryStatusResponseType>({
+      url: '/core/chat/history/getHistoryStatus',
+      data: {
+        ...data,
+        chatIds: chatIds.slice(offset, offset + CHAT_GENERATION_STATUS_BATCH_SIZE)
+      }
     });
     list.push(...result.list);
   }
@@ -36,20 +39,20 @@ export const getChatHistoryStatus = async (
 };
 
 export const postMarkChatRead = (data: MarkChatReadBodyType) =>
-  POST<void>('/core/chat/history/markRead', data);
+  POST<void>({ url: '/core/chat/history/markRead', data });
 
 // 修改历史记录: 标题/置顶
 export const putChatHistory = (data: UpdateHistoryBodyType) =>
-  PUT('/core/chat/history/updateHistory', data);
+  PUT({ url: '/core/chat/history/updateHistory', data });
 
 // delete one history (soft delete)
 export const delChatHistoryById = (data: DelChatHistoryType) =>
-  DELETE(`/core/chat/history/delHistory`, toChatAuthQueryInput(data));
+  DELETE({ url: `/core/chat/history/delHistory`, data: toChatAuthQueryInput(data) });
 
 // clear all histories by chat target
 export const delClearChatHistories = (data: ClearChatHistoriesType) =>
-  DELETE(`/core/chat/history/clearHistories`, toChatAuthQueryInput(data));
+  DELETE({ url: `/core/chat/history/clearHistories`, data: toChatAuthQueryInput(data) });
 
 // Log manger
 export const batchDeleteChatHistories = (data: ChatBatchDeleteBodyType) =>
-  POST<void>(`/core/chat/history/batchDelete`, data);
+  POST<void>({ url: `/core/chat/history/batchDelete`, data });

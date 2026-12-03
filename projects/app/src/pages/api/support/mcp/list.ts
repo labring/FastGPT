@@ -1,7 +1,8 @@
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import {
   McpListResponseSchema,
   type McpListResponseType
@@ -17,12 +18,10 @@ async function handler(
     authApiKey: true
   });
 
-  const list = await MongoMcpKey.find({
+  const list = await injectRepo(McpKeyRepoToken).listByScope({
     teamId,
     ...(isRoot ? {} : { tmbId })
-  })
-    .lean()
-    .sort({ _id: -1 });
+  });
 
   return McpListResponseSchema.parse(list);
 }

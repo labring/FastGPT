@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { SandboxApiException } from '@alibaba-group/opensandbox';
 import type { SandboxClient } from '@fastgpt/service/core/ai/sandbox/application/runtime/client';
 import {
@@ -9,6 +10,8 @@ import type { OpenSandboxClient } from '@fastgpt/service/core/ai/sandbox/infrast
 import { sandboxEditFileTool } from '@fastgpt/service/core/ai/sandbox/application/toolCall/editFile.tool';
 import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/common/system/abort';
 import { createToolRunner } from '@fastgpt/service/core/ai/sandbox/application/toolCall/type';
+import * as diskCheckModule from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
+import * as pvcResizeService from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
 import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
@@ -21,6 +24,8 @@ const createSandboxInstance = () =>
     runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
     resolveRuntimePath: vi.fn((path: string) => path),
     opensandbox: {
+      sandboxId: 'sbx-edit-1',
+      workspaceClaimName: 'claim-edit-1',
       replaceContent: vi.fn(async (entries: { path: string }[]) =>
         entries.map((entry) => ({ path: entry.path, status: 'replaced', replacedCount: 1 }))
       )
@@ -28,7 +33,16 @@ const createSandboxInstance = () =>
   }) as any;
 
 describe('sandboxEditFileTool', () => {
+  let enqueueSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    enqueueSpy = vi
+      .spyOn(diskCheckModule, 'enqueueSandboxDiskCheck')
+      .mockImplementation(() => undefined);
+  });
+
   afterEach(() => {
+    vi.restoreAllMocks();
     global.systemInstanceConfig = createDefaultInstanceConfig();
   });
 
@@ -139,7 +153,7 @@ describe('sandboxEditFileTool', () => {
     ).rejects.toBe(error);
   });
 
-  it('heals without replay on SandboxOutcomeUnknownError (single/multi-batch & 2nd attempt), replays batch-0 404, and retries Docker disk probe', async () => {
+  it('heals without replay on SandboxOutcomeUnknownError (single/multi-batch & 2nd attempt), replays batch-0 404, and blocks from Docker Redis cache with 0 WAN RTT', async () => {
     const edit = { path: '/home/sandbox/workspace/a.txt', oldContent: 'old', newContent: 'new' };
     const run = (s: SandboxClient, entries = [edit]) =>
       createToolRunner(sandboxEditFileTool)({ sandboxInstance: s, input: { entries } });
@@ -200,30 +214,62 @@ describe('sandboxEditFileTool', () => {
     });
     expect(p3.rReplace).toHaveBeenCalledExactlyOnceWith([edit]);
 
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response(JSON.stringify({ usedBytes: 1024 }), { status: 200 }));
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const redClaim = 'claim-edit-redis-exceeded';
+    const redKey = asRedisLogicalKey(`agent-sandbox:docker-disk-exceeded:${redClaim}`);
     try {
       const d = makePair('docker');
-      const readFiles: OpenSandboxClient['readFiles'] = async (ps) =>
-        ps.map((path) => ({ path, content: Buffer.from('tok'), error: null }));
-      vi.spyOn(d.initial.client, 'readFiles').mockImplementation(readFiles);
-      vi.spyOn(d.recovered.client, 'readFiles').mockImplementation(readFiles);
-      vi.spyOn(d.initial.client, 'getEndpoint').mockRejectedValueOnce(
-        new Error('Redirect chain timed out (overallTimeoutMs=30000)')
-      );
-      vi.spyOn(d.recovered.client, 'getEndpoint').mockResolvedValueOnce({
-        url: '127.0.0.1:1319',
-        protocol: 'http',
-        headers: {}
+      vi.spyOn(d.initial.client, 'workspaceClaimName', 'get').mockReturnValue(redClaim);
+      await redisCacheAdapter.set({
+        key: redKey,
+        value: JSON.stringify({ usedBytes: 2048, limitBytes: 1024 }),
+        ttlMs: 60_000
       });
+      enqueueSpy.mockClear();
       expect(await run(d.sandboxClient)).toMatchObject({
-        success: true,
-        response: `Files edited successfully: ${edit.path}`
+        success: false,
+        error: expect.stringContaining('RLIMIT_FSIZE=0')
       });
-      expect([d.bReplace.mock.calls.length, d.rReplace.mock.calls.length]).toEqual([0, 1]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(d.bReplace).not.toHaveBeenCalled();
+      expect(enqueueSpy).not.toHaveBeenCalled();
     } finally {
+      await redisCacheAdapter.delete(redKey);
       fetchSpy.mockRestore();
     }
+  });
+
+  it('expands PVC without replaying edit_file on K8s ENOSPC and prompts agent to verify file state', async () => {
+    Object.assign(getTestInstanceConfig().subservice.agentSandbox.opensandbox, {
+      runtime: 'kubernetes',
+      enableDynamicPvcResize: true
+    });
+    const expandSpy = vi
+      .spyOn(pvcResizeService, 'expandSandboxPvcOnDiskFull')
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const sandbox = createSandboxInstance();
+    sandbox.opensandbox.replaceContent.mockRejectedValue(
+      Object.assign(new Error('write failed'), { code: 'ENOSPC' })
+    );
+    const run = () =>
+      createToolRunner(sandboxEditFileTool)({
+        sandboxInstance: sandbox,
+        input: { entries: [{ path: '/workspace/a.txt', oldContent: 'old', newContent: 'new' }] }
+      });
+
+    expect(await run()).toMatchObject({
+      success: false,
+      error: expect.stringContaining('automatically expanded')
+    });
+    expect(sandbox.opensandbox.replaceContent).toHaveBeenCalledTimes(1);
+    expect(expandSpy).toHaveBeenCalledTimes(1);
+
+    expect(await run()).toMatchObject({
+      success: false,
+      error: expect.stringContaining('Sandbox disk space is full')
+    });
+    expect(sandbox.opensandbox.replaceContent).toHaveBeenCalledTimes(2);
+    expect(enqueueSpy).toHaveBeenCalledTimes(2);
   });
 });

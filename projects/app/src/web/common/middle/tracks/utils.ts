@@ -9,9 +9,12 @@ import { useSystemStore } from '../../system/useSystemStore';
 const createTrack = ({ event, data }: PushClientTrackBodyType) => {
   if (!useSystemStore.getState()?.feConfigs?.isPlus) return;
 
-  return POST('/common/tracks/push', {
-    event,
-    data
+  return POST({
+    url: '/common/tracks/push',
+    data: {
+      event,
+      data
+    }
   });
 };
 

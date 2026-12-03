@@ -105,10 +105,10 @@ async function handler(req: ApiRequestProps): Promise<GetRecordsV2ResponseType> 
   });
 
   // Presign file urls
-  result.histories = await addPreviewUrlToChatItems(
-    result.histories,
-    isPlugin ? 'workflowTool' : 'chatFlow'
-  );
+  result.histories = await addPreviewUrlToChatItems({
+    histories: result.histories,
+    type: isPlugin ? 'workflowTool' : 'chatFlow'
+  });
 
   // Remove important information
   if (isOutLink && app?.type !== AppTypeEnum.workflowTool) {

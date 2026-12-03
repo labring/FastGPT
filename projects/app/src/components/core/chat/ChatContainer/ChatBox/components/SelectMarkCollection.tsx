@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import { useTheme, Button, Box, Card, Flex, Grid, ModalBody, ModalFooter } from '@chakra-ui/react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
@@ -39,7 +39,7 @@ const SelectMarkCollection = ({
   onClose: () => void;
   onSuccess: (adminFeedback: AdminFbkType) => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const theme = useTheme();
   const { paths, setParentId, datasets, isFetching, ScrollData, parentId } = useDatasetSelect();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -92,7 +92,7 @@ const SelectMarkCollection = ({
       return null;
     }
 
-    const errorText = t(getErrText(legacyResolveError, t('common:load_failed')) as any);
+    const errorText = t(getErrText(legacyResolveError, t('common:load_failed')));
     return (
       <MyModal
         isOpen

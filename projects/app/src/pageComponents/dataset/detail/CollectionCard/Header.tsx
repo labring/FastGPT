@@ -1,7 +1,7 @@
 import React from 'react';
 import { Box, Flex, Button, Link, useDisclosure, HStack } from '@chakra-ui/react';
 import { postDatasetCollection, putDatasetCollectionById } from '@/web/core/dataset/api/collection';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyInput from '@/components/MyInput';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
@@ -62,7 +62,7 @@ const Header = ({
   hasTrainingError: boolean;
   onOpenTrainingErrorModal: () => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { toast } = useToast();
   const { feConfigs } = useSystemStore();
   const { isPc } = useSystem();
@@ -176,7 +176,7 @@ const Header = ({
               >
                 <Flex align={'center'}>
                   {!isWebSite && <MyIcon name="common/list" mr={2} w={'20px'} color={'black'} />}
-                  {t(DatasetTypeMap[datasetDetail?.type]?.collectionLabel as any)}({total})
+                  {t(DatasetTypeMap[datasetDetail?.type]?.collectionLabel)}({total})
                 </Flex>
                 {/* Website sync */}
                 {datasetDetail?.websiteConfig?.url && (

@@ -466,7 +466,7 @@ MONGODB_URI 环境变量
 - `packages/service/worker/env.ts`：文件解析 Worker 配置；
 - `projects/code-sandbox/src/env.ts`：独立 Code Sandbox 进程配置；
 - `projects/mcp_server/src/env.ts`：独立 MCP Server 进程配置；
-- `projects/agent-sandbox-proxy` 和 `projects/fastgpt-ide-agent`：Rust 独立子服务直接读取的环境变量。
+- `pro/agent-sandbox-proxy` 和 `pro/fastgpt-ide-agent`：Rust 独立子服务直接读取的环境变量。
 
 变量分为四类：
 

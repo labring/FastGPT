@@ -12,7 +12,8 @@ import { resourcePermissionRepo } from '../../../permission/repository/resourceP
 import { delUserAllSession } from '../../session';
 import { MongoTeamMember } from '../teamMemberSchema';
 import { MongoTeam } from '../teamSchema';
-import { MongoMcpKey } from '../../../mcp/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MongoChatSetting } from '../../../../core/chat/setting/schema';
 import { MongoChatFavouriteApp } from '../../../../core/chat/favouriteApp/schema';
 import { MongoDiscountCoupon } from '../../../wallet/discountCoupon/schema';
@@ -80,9 +81,7 @@ export const teamDeleteProcessor: Processor<TeamDeleteJobData> = async (job) =>
         teamId
       });
       // 删除 MCP
-      await MongoMcpKey.deleteMany({
-        teamId
-      });
+      await injectRepo(McpKeyRepoToken).deleteByTeam({ teamId });
       // 审计日志
       await MongoTeamAudit.deleteMany({
         teamId

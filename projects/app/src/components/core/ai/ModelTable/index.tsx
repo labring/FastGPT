@@ -2,7 +2,6 @@ import { getPublicModelCatalog, getUserModelCatalog } from '@/web/core/ai/model/
 import { useModelQuery } from '@/web/core/ai/model/useModelQuery';
 import { useUserStore } from '@/web/support/user/useUserStore';
 import {
-  Button,
   Flex,
   HStack,
   ModalBody,
@@ -50,12 +49,12 @@ const ModelTable = ({
   permissionConfig = false,
   contentPx,
   Tab,
-  onReplaceInvalidModels
+  actions
 }: {
   permissionConfig?: boolean;
   contentPx?: FlexProps['px'];
   Tab?: React.ReactNode;
-  onReplaceInvalidModels?: () => void;
+  actions?: React.ReactNode;
 }) => {
   const { t, i18n } = useSafeTranslation();
   // 可用模型页独立读取展示目录；复用身份生命周期，切换团队时立即隐藏旧结果并忽略过期响应。
@@ -148,18 +147,7 @@ const ModelTable = ({
         onModelTypeChange={setModelType}
         search={search}
         onSearchChange={setSearch}
-        actions={
-          onReplaceInvalidModels && (
-            <Button
-              variant="whiteBase"
-              h="36px"
-              whiteSpace="nowrap"
-              onClick={onReplaceInvalidModels}
-            >
-              {t('config_model:replace_invalid_title')}
-            </Button>
-          )
-        }
+        actions={actions}
       />
       <FixedTableLayout
         scrollMode="virtual"

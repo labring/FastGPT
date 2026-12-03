@@ -61,9 +61,9 @@ vi.mock('@fastgpt/service/common/zod/requestParseError', () => ({
 // Import the unified handler after vi.mock so its dependencies use the test doubles.
 const { default: handler } = await import('@/pages/api/core/app/referencedApps');
 
-const invoke = (resourceType: 'agent' | 'tool' | 'dataset' | 'skill') => {
+const invoke = async (resourceType: 'agent' | 'tool' | 'dataset' | 'skill'): Promise<unknown> => {
   mocks.query = { resourceType, resourceId: `${resourceType}-target` };
-  return handler({} as never);
+  return Reflect.apply(handler, undefined, [{}]);
 };
 
 describe('referenced app visibility', () => {

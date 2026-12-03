@@ -1550,13 +1550,15 @@ describe('getMCPChildren', () => {
   it('should query MongoApp for legacy MCP format when parent has no inline toolSet', async () => {
     const parentId = '65f000000000000000000081';
     const teamId = '65f000000000000000000082';
-    const app = {
-      _id: parentId,
-      avatar: '/legacy-icon.png',
-      teamId,
-      type: AppTypeEnum.mcpToolSet,
-      modules: [{ inputs: [], outputs: [] }]
-    } as unknown as AppSchemaType;
+    const app = Object.assign(
+      {
+        _id: parentId,
+        avatar: '/legacy-icon.png',
+        teamId,
+        type: AppTypeEnum.mcpToolSet
+      } as AppSchemaType,
+      { modules: [{ inputs: [], outputs: [] }] }
+    );
 
     const childApps = [
       {
@@ -1673,13 +1675,15 @@ describe('getMCPChildren', () => {
   it('should return empty array for legacy MCP with no children in MongoApp', async () => {
     const parentId = '65f000000000000000000083';
     const teamId = '65f000000000000000000084';
-    const app = {
-      _id: parentId,
-      avatar: '/icon.png',
-      teamId,
-      type: AppTypeEnum.mcpToolSet,
-      modules: [{ inputs: [], outputs: [] }]
-    } as unknown as AppSchemaType;
+    const app = Object.assign(
+      {
+        _id: parentId,
+        avatar: '/icon.png',
+        teamId,
+        type: AppTypeEnum.mcpToolSet
+      } as AppSchemaType,
+      { modules: [{ inputs: [], outputs: [] }] }
+    );
 
     vi.spyOn(MongoApp, 'find').mockReturnValue({
       lean: () => Promise.resolve([])

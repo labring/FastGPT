@@ -1,4 +1,5 @@
 // adapter handle 行为测试：节点句柄的 updateNode 提交语义与失败路径。
+import type { TFunction } from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 import { NodeInputKeyEnum, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import {
@@ -10,7 +11,7 @@ import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/i
 import { hydrateRuntime } from '@/web/core/workflow/editor/codec';
 import { createWorkflowEditorAdapter } from '@/web/core/workflow/editor/react/workflowEditorAdapter';
 
-const t = ((key: string) => key) as never;
+const t = ((key: string) => key) as TFunction;
 
 const createStoreWorkflow = () => ({
   nodes: [
@@ -43,7 +44,11 @@ const createStoreWorkflow = () => ({
     {
       source: 'start',
       target: 'answer',
-      sourceHandle: getHandleId('start', 'source', NodeOutputKeyEnum.userChatInput),
+      sourceHandle: getHandleId({
+        nodeId: 'start',
+        type: 'source',
+        key: NodeOutputKeyEnum.userChatInput
+      }),
       targetHandle: 'answer-target-left'
     }
   ],

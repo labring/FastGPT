@@ -57,15 +57,21 @@ describe('system tool config', () => {
   });
 
   it('normalizes legacy null customConfig.avatar to undefined for tool list schemas', () => {
-    const dto = SystemToolCodec.fromDBTypeToListItemType({
-      pluginId: 'commercial-legacy-tool',
-      customConfig: {
-        name: 'Legacy Tool',
-        avatar: null as unknown as string,
-        version: 'v1',
-        associatedPluginId: '507f1f77bcf86cd799439011'
-      }
-    });
+    const dto: ReturnType<typeof SystemToolCodec.fromDBTypeToListItemType> = Reflect.apply(
+      SystemToolCodec.fromDBTypeToListItemType,
+      SystemToolCodec,
+      [
+        {
+          pluginId: 'commercial-legacy-tool',
+          customConfig: {
+            name: 'Legacy Tool',
+            avatar: null,
+            version: 'v1',
+            associatedPluginId: '507f1f77bcf86cd799439011'
+          }
+        }
+      ]
+    );
 
     expect(dto.avatar).toBeUndefined();
     expect(SystemToolListItemSchema.parse(dto).avatar).toBeUndefined();

@@ -67,11 +67,11 @@ type PollResult = 'messages' | 'idle' | 'stopped';
 // 任务结束后由 worker 事件按结果续链。硬超时避免固定 jobId 被卡住，绑定和游标比较保护迟到的写入。
 function processWechatPollJob(job: Job<WechatPollJobData>): Promise<PollResult> {
   const controller = new AbortController();
-  return withTimeout(
-    pollImpl(job, controller.signal),
-    POLL_HARD_TIMEOUT_MS,
-    `Poll job hard timeout after ${POLL_HARD_TIMEOUT_MS}ms`
-  ).finally(() => controller.abort());
+  return withTimeout({
+    promise: pollImpl(job, controller.signal),
+    timeoutMs: POLL_HARD_TIMEOUT_MS,
+    timeoutMessage: `Poll job hard timeout after ${POLL_HARD_TIMEOUT_MS}ms`
+  }).finally(() => controller.abort());
 }
 
 async function pollImpl(job: Job<WechatPollJobData>, signal: AbortSignal): Promise<PollResult> {
@@ -327,30 +327,33 @@ export async function resumeAllWechatPolling(): Promise<void> {
 
   logger.debug('Reconciling wechat polling', { count: onlineChannels.length });
 
-  await batchRun(
-    onlineChannels,
-    async (ch) => {
+  await batchRun({
+    arr: onlineChannels,
+    fn: async (ch) => {
       await scheduleNextPoll(ch.shareId);
     },
-    100
-  );
+    batchSize: 100
+  });
 }
 
 /**
  * 每 10 分钟巡检在线微信渠道，通过分布式锁避免多实例重复扫描。
  */
 export const wechatPollingReconcileCron = () => {
-  setCron('*/10 * * * *', async () => {
-    const locked = await checkTimerLock({
-      timerId: TimerIdEnum.wechatPollingReconcile,
-      // MongoDB TTL 清理间隔约 60 秒，8 分钟锁既阻止同轮多副本竞争，又确保下轮巡检前释放。
-      lockMinuted: 8
-    });
-    if (!locked) return;
+  setCron({
+    time: '*/10 * * * *',
+    cb: async () => {
+      const locked = await checkTimerLock({
+        timerId: TimerIdEnum.wechatPollingReconcile,
+        // MongoDB TTL 清理间隔约 60 秒，8 分钟锁既阻止同轮多副本竞争，又确保下轮巡检前释放。
+        lockMinuted: 8
+      });
+      if (!locked) return;
 
-    await resumeAllWechatPolling().catch((error) => {
-      logger.error('Wechat polling reconcile cron failed', { error: String(error) });
-    });
+      await resumeAllWechatPolling().catch((error) => {
+        logger.error('Wechat polling reconcile cron failed', { error: String(error) });
+      });
+    }
   });
 };
 

@@ -3,6 +3,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
+import type { TFunction } from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -45,7 +46,7 @@ vi.mock('@/web/core/ai/model/modelData', () => ({
   peekModelCatalog: vi.fn(() => undefined)
 }));
 
-const t = ((key: string) => key) as never;
+const t = ((key: string) => key) as TFunction;
 
 const textInput = (value: string) => ({
   key: 'text',
@@ -67,8 +68,8 @@ const chainNode = (nodeId: string, name: string) => ({
 const edge = (source: string, target: string) => ({
   source,
   target,
-  sourceHandle: getHandleId(source, 'source', 'right'),
-  targetHandle: getHandleId(target, 'target', 'left')
+  sourceHandle: getHandleId({ nodeId: source, type: 'source', key: 'right' }),
+  targetHandle: getHandleId({ nodeId: target, type: 'target', key: 'left' })
 });
 
 /** start -> A -> B，外加一个不连线的 C：用来验证「无关节点写入」不带动任何人。 */
@@ -98,8 +99,8 @@ const createStoreWorkflow = () => ({
     {
       source: 'start',
       target: 'A',
-      sourceHandle: getHandleId('start', 'source', 'right'),
-      targetHandle: getHandleId('A', 'target', 'left')
+      sourceHandle: getHandleId({ nodeId: 'start', type: 'source', key: 'right' }),
+      targetHandle: getHandleId({ nodeId: 'A', type: 'target', key: 'left' })
     },
     edge('A', 'B'),
     edge('B', 'answer')
@@ -232,7 +233,7 @@ describe('useNodeWorkflowDocument upstream revision', () => {
   it('结构与 chatConfig 变化一律刷新', async () => {
     const beforeA = observed.A;
     const beforeC = observed.C;
-    await dispatch({ type: 'connectEdge', edge: edge('C', 'A') as never });
+    await dispatch({ type: 'connectEdge', edge: edge('C', 'A') });
     // 连线是结构变更：来源闭包本身可能已经不同，所有派生列表一律失效。
     expect(observed.A).not.toBe(beforeA);
     expect(observed.C).not.toBe(beforeC);
@@ -240,7 +241,7 @@ describe('useNodeWorkflowDocument upstream revision', () => {
     const beforeB = observed.B;
     await dispatch({
       type: 'updateChatConfig',
-      chatConfig: { variables: [] } as never
+      chatConfig: { variables: [] }
     });
     expect(observed.B).not.toBe(beforeB);
   });

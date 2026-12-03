@@ -1,6 +1,7 @@
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { ApiDatasetServerSchema } from '@fastgpt/global/core/dataset/apiDataset/type';
+import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import z from 'zod';
 import type { DbSession } from '../../types';
 
@@ -56,4 +57,27 @@ export type DatasetApiSyncRepository = {
     tx?: DbSession;
   }) => Promise<DatasetLegacySystemRootMetaDTO | null>;
   markSyncAllEnabled: (params: { datasetId: string; tx?: DbSession }) => Promise<void>;
+};
+
+/** 知识库检索目标窄 Read Schema（覆盖快照鉴权与模型解析所需字段）。 */
+export const DatasetSearchTargetReadSchema = z.object({
+  _id: EntityIdSchema,
+  teamId: EntityIdSchema,
+  name: z.string(),
+  type: z.enum(DatasetTypeEnum),
+  vectorModelId: optionalNullToUndefined(z.string()),
+  vectorModel: optionalNullToUndefined(z.string()),
+  vlmModelId: optionalNullToUndefined(z.string()),
+  vlmModel: optionalNullToUndefined(z.string())
+});
+/** 知识库检索目标窄 DTO。 */
+export type DatasetSearchTargetDTO = z.infer<typeof DatasetSearchTargetReadSchema>;
+
+/** 知识库检索链路所需的 Dataset 只读仓储契约。 */
+export type DatasetSearchRepository = {
+  findActiveSearchTargetById: (params: {
+    datasetId: string;
+    teamId: string;
+    tx?: DbSession;
+  }) => Promise<DatasetSearchTargetDTO | null>;
 };

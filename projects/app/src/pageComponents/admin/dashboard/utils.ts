@@ -68,14 +68,13 @@ export const formatList2ChartsData = <T extends { date: string }>(
       if (granularity === 'quarter') return `${date.year()} Q${Math.floor(date.month() / 3) + 1}`;
       return date.format('YYYY/MM/DD');
     })();
-    // SAFETY: 图表组件约定行数据统一带 date/x/xLabel；T 是含 date 的行类型，补全后与调用方的图表数据契约一致
     return {
       ...defaultValues,
       ...sourceMap.get(key),
       date: label,
       x: label,
       xLabel: label
-    } as unknown as T;
+    };
   });
 };
 

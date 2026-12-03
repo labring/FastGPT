@@ -53,7 +53,9 @@ const getDynamicResourceTeamId = async ({
   tmbId?: string;
 }) =>
   context?.teamId ??
-  (context?.isRoot && tmbId ? (await getTmbInfoByTmbId({ tmbId })).teamId : undefined);
+  (context?.isRoot && tmbId
+    ? (await getTmbInfoByTmbId({ tmbId, allowPendingLeave: true })).teamId
+    : undefined);
 
 export type WorkflowResourceUserInfo = {
   teamId: string;

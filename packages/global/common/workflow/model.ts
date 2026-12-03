@@ -288,17 +288,30 @@ export const walkWorkflowModelReferences = ({
   chatConfig,
   referenceNodes,
   getSelectedToolModelKeys,
+  includeCustomSelectors = false,
+  onSkippedReference,
   onReference
 }: {
   nodes?: unknown;
   chatConfig?: unknown;
   referenceNodes?: StoreNodeItemType[];
   getSelectedToolModelKeys?: SelectedToolModelKeysResolver;
+  /** 为 true 时额外遍历非系统模型槽位的 selectLLMModel 自定义选择器输入。 */
+  includeCustomSelectors?: boolean;
+  /** 遇到变量引用输入而跳过时通知调用方。 */
+  onSkippedReference?: () => void;
   onReference: (params: {
-    source: 'systemInput' | 'legacyConfig' | 'datasetConfig' | 'chatConfig' | 'agentToolConfig';
+    source:
+      | 'systemInput'
+      | 'customSelector'
+      | 'legacyConfig'
+      | 'datasetConfig'
+      | 'chatConfig'
+      | 'agentToolConfig';
     reference: { modelId?: unknown; model?: unknown };
     type: ModelTypeEnum;
     input?: FlowNodeInputItemType;
+    referenceInput?: FlowNodeInputItemType;
     node?: StoreNodeItemType;
     config?: Record<string, unknown>;
     slot?: (typeof workflowSystemModelSlots)[number];
@@ -366,16 +379,19 @@ export const walkWorkflowModelReferences = ({
     const referenceNode = node.nodeId
       ? referenceNodeById.get(node.nodeId)
       : referenceNodes?.[nodeIndex];
+    const getReferenceInput = (input: FlowNodeInputItemType) =>
+      referenceNode?.inputs.find((referenceInput) => referenceInput.key === input.key) ?? input;
     const isReferenceInput = (input: FlowNodeInputItemType) =>
-      nodeInputIsReference(
-        referenceNode?.inputs.find((referenceInput) => referenceInput.key === input.key) ?? input
-      );
+      nodeInputIsReference(getReferenceInput(input));
 
     for (const slot of workflowSystemModelSlots) {
       const { modelIdInputs, legacyInputs } = getWorkflowNodeModelInputs({ node, slot });
       const effectiveInputs = modelIdInputs.length > 0 ? modelIdInputs : legacyInputs;
       for (const input of effectiveInputs) {
-        if (isReferenceInput(input)) continue;
+        if (isReferenceInput(input)) {
+          onSkippedReference?.();
+          continue;
+        }
         if (
           onReference({
             source: 'systemInput',
@@ -388,6 +404,35 @@ export const walkWorkflowModelReferences = ({
             node,
             slot,
             legacyInputs,
+            isReferenceInput
+          })
+        ) {
+          return;
+        }
+      }
+    }
+
+    if (includeCustomSelectors) {
+      for (const input of node.inputs) {
+        const referenceInput = getReferenceInput(input);
+        if (isWorkflowSystemModelInput({ node: referenceNode ?? node, input: referenceInput })) {
+          continue;
+        }
+        if (getSelectedInputRenderType(referenceInput) !== FlowNodeInputTypeEnum.selectLLMModel) {
+          continue;
+        }
+        if (isReferenceInput(input)) {
+          onSkippedReference?.();
+          continue;
+        }
+        if (
+          onReference({
+            source: 'customSelector',
+            reference: { modelId: referenceInput.value ?? referenceInput.defaultValue },
+            type: ModelTypeEnum.llm,
+            input,
+            referenceInput,
+            node,
             isReferenceInput
           })
         ) {

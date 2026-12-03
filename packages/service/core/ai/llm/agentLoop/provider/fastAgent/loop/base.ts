@@ -951,14 +951,14 @@ export const runAgentLoop = async <TChildrenResponse = unknown>({
             toolIndex++;
           }
 
-          const toolRunResults = await batchRun(
-            batchTools,
-            async (tool) =>
+          const toolRunResults = await batchRun({
+            arr: batchTools,
+            fn: async (tool) =>
               runTool({
                 tool
               }),
-            safeBatchToolSize
-          );
+            batchSize: safeBatchToolSize
+          });
           await appendToolRunResults(toolRunResults);
 
           // 同一并发批次已经启动的工具无法撤回，但后续批次不应在暂停信号后继续调度。

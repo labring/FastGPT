@@ -1,32 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type {
-  ChatCompletionChunk,
   ChatCompletionTool,
   CompletionFinishReason,
-  CompletionUsage,
-  StreamResponseType
+  CompletionUsage
 } from '@fastgpt/global/core/ai/llm/type';
 import { SseResponseEventEnum } from '@fastgpt/global/core/workflow/runtime/constants';
-import { createStreamResponse } from '@fastgpt/service/core/ai/llm/request/response/stream';
+import {
+  createStreamResponse,
+  type LLMStreamChunk,
+  type LLMStreamResponse
+} from '@fastgpt/service/core/ai/llm/request/response/stream';
 import { createAgentLoopCoreEventStream } from '@fastgpt/service/core/workflow/dispatch/ai/agentLoopCore/adapter/eventStream/createEventStream';
 
 type StreamParams = Parameters<typeof createStreamResponse>[0];
-type SDKDelta = ChatCompletionChunk['choices'][number]['delta'];
-type ToolDelta = Omit<NonNullable<SDKDelta['tool_calls']>[number], 'index' | 'id'> & {
-  index?: number | null;
-  id?: string | null;
-};
-type Delta = Omit<SDKDelta, 'tool_calls'> & {
-  reasoning_content?: string;
-  tool_calls?: ToolDelta[];
-};
-// 兼容供应商可能省略 choices、delta、index 的传输边界，不放宽生产类型。
-type Chunk = {
-  choices?: { delta?: Delta; finish_reason?: CompletionFinishReason }[];
-  usage?: CompletionUsage;
-  error?: unknown;
-};
+type Delta = NonNullable<NonNullable<LLMStreamChunk['choices']>[number]['delta']>;
+type Chunk = LLMStreamChunk;
 
 const usage: CompletionUsage = { prompt_tokens: 5, completion_tokens: 3, total_tokens: 8 };
 const tool = (name: string): ChatCompletionTool => ({
@@ -56,16 +45,16 @@ const createStream = (
   chunks: Chunk[],
   { error, withController = true }: { error?: unknown; withController?: boolean } = {}
 ) => {
-  const abort = vi.fn();
-  async function* generate() {
+  const controller = new AbortController();
+  const abort = vi.spyOn(controller, 'abort');
+  async function* generate(): AsyncGenerator<LLMStreamChunk, void, unknown> {
     for (const part of chunks) yield part;
     if (error !== undefined) throw error;
   }
-  // SDK Stream 还带 HTTP 专用方法，测试只实现本函数实际消费的异步迭代和 controller。
-  const response = Object.assign(
+  const response: LLMStreamResponse = Object.assign(
     generate(),
-    withController ? { controller: { abort } } : {}
-  ) as unknown as StreamResponseType;
+    withController ? { controller } : {}
+  );
   return { response, abort };
 };
 const createCallbacks = () => ({

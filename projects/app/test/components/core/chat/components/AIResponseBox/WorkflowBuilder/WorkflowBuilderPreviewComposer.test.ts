@@ -66,13 +66,11 @@ describe('WorkflowBuilderPreviewComposer', () => {
   it.each([undefined, null, {}, { arguments: 'not JSON' }])(
     'does not offer confirmation for incomplete preview params: %j',
     async (params) => {
-      await act(async () =>
-        root.render(
-          React.createElement(WorkflowBuilderPreviewComposer, {
-            interactive: { ...interactive, params } as unknown as WorkflowBuilderPreviewInteractive
-          })
-        )
-      );
+      const element: React.ReactElement = Reflect.apply(React.createElement, React, [
+        WorkflowBuilderPreviewComposer,
+        { interactive: { ...interactive, params } }
+      ]);
+      await act(async () => root.render(element));
       expect(mocks.composer).not.toHaveBeenCalled();
       expect(mocks.continueInteractive).not.toHaveBeenCalled();
     }

@@ -15,6 +15,8 @@ export type GroupTab<ValueType = string> = {
   children?: GroupTab<ValueType>[];
   /** 在该菜单项下方渲染分隔线（列表末项自动忽略） */
   dividerAfter?: boolean;
+  /** 在该菜单项右侧渲染红点提示 */
+  showDot?: boolean;
 };
 
 export type Props<ValueType = string> = Omit<GridProps, 'onChange'> & {
@@ -67,7 +69,12 @@ const SideTabsGroup = <ValueType = string,>({
 
     try {
       const stored = window.localStorage.getItem(storageKey);
-      const values = stored ? (JSON.parse(stored) as ValueType[]) : [];
+      const parsed: unknown = stored ? JSON.parse(stored) : [];
+      const values: ValueType[] = Array.isArray(parsed)
+        ? parsed.filter(
+            (item): item is ValueType => typeof item === 'string' || typeof item === 'number'
+          )
+        : [];
       return Array.from(new Set([...values, ...defaultExpand]));
     } catch {
       return defaultExpand;
@@ -166,7 +173,17 @@ const SideTabsGroup = <ValueType = string,>({
                 }}
               >
                 {item.icon && <MyIcon mr={2} name={item.icon as IconNameType} w={'20px'} />}
-                {item.label}
+                <Box flex={1}>{item.label}</Box>
+                {item.showDot && (
+                  <Box
+                    w={'8px'}
+                    h={'8px'}
+                    borderRadius={'full'}
+                    bg={'red.600'}
+                    flexShrink={0}
+                    data-testid={`side-tab-dot-${String(item.value)}`}
+                  />
+                )}
               </Flex>
               {showDividerAfter && <Divider my={2.5} borderColor={'myGray.200'} opacity={1} />}
             </React.Fragment>

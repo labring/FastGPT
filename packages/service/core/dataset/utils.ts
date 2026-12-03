@@ -25,7 +25,7 @@ export const filterDatasetsByTmbId = async ({
   const context = getWorkflowResourceContext();
   let tmbInfo: Awaited<ReturnType<typeof getTmbInfoByTmbId>> | undefined;
   try {
-    tmbInfo = await getTmbInfoByTmbId({ tmbId });
+    tmbInfo = await getTmbInfoByTmbId({ tmbId, allowPendingLeave: true });
   } catch (error) {
     logger.warn('Dataset access denied for member', { tmbId, error });
     return [];

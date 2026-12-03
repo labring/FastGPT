@@ -60,7 +60,7 @@ const UsageTable = () => {
   const sourceOptions = useMemo(
     () =>
       Object.entries(UsageSourceMap).map(([key, value]) => ({
-        label: t(value.label as any),
+        label: t(value.label),
         value: key as UsageSourceEnum
       })),
     [t]

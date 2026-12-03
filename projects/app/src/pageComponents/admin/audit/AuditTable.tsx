@@ -159,7 +159,7 @@ const AuditTable = () => {
                   </Td>
                   <Td>{formatTime2YMDHMS(log.timestamp)}</Td>
                   <Td>{t(i18nData.typeLabel)}</Td>
-                  <Td>{t(i18nData.content as any, metadata)}</Td>
+                  <Td>{t(i18nData.content, metadata)}</Td>
                 </Tr>
               ) : null;
             })}
@@ -224,7 +224,7 @@ function AuditDetailModal({ log, onClose }: { log: AdminAuditListItemType; onClo
             maxH={'300px'}
             overflowY={'auto'}
           >
-            {i18nData ? t(i18nData.content as any, metadata) : JSON.stringify(log.metadata)}
+            {i18nData ? t(i18nData.content, metadata) : JSON.stringify(log.metadata)}
           </Box>
         </Box>
 

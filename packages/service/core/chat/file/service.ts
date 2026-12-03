@@ -115,9 +115,9 @@ export const prepareChatFiles = async ({
   const accepted = selected.filter(({ url }) =>
     validateChatFileInput({ url, fileContext, allowDataUrl })
   );
-  const parsed = await batchRun(
-    accepted,
-    async (file) => {
+  const parsed = await batchRun({
+    arr: accepted,
+    fn: async (file) => {
       const result = await parseUrlToChatFileType({ ...file, fileContext });
       if (!result) return;
       if (
@@ -142,7 +142,7 @@ export const prepareChatFiles = async ({
         ...(result.filename ? { filename: result.filename } : {})
       };
     },
-    5
-  );
+    batchSize: 5
+  });
   return parsed.filter((file): file is PreparedChatFile => file !== undefined);
 };

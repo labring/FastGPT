@@ -62,7 +62,7 @@ import * as moderationService from '@fastgpt/service/core/plugin/moderation/serv
 import { moderationRecordService } from '@fastgpt/service/core/plugin/moderation/record/service';
 
 const makeReq = <B, Q>({ body = {} as B, query = {} as Q }: { body?: B; query?: Q }) =>
-  ({ body, query }) as unknown as ApiRequestProps<B, Q>;
+  ({ body, query }) as ApiRequestProps<B, Q>;
 
 const res = {} as ApiResponseType<unknown>;
 

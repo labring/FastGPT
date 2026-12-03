@@ -1,9 +1,24 @@
 import { describe, it, expect } from 'vitest';
 import { extractLocationData, type City } from '@fastgpt/service/common/geo/utils';
 
+const createMockCity = (overrides: {
+  city?: City['city'];
+  country?: Pick<NonNullable<City['country']>, 'geonameId' | 'names'>;
+  subdivisions?: Array<Pick<NonNullable<City['subdivisions']>[number], 'geonameId' | 'names'>>;
+}): City => {
+  const partial: Partial<City> = {
+    city: overrides.city,
+    country: overrides.country
+      ? { isInEuropeanUnion: false, isoCode: '', ...overrides.country }
+      : undefined,
+    subdivisions: overrides.subdivisions?.map((item) => ({ isoCode: '', ...item }))
+  };
+  return partial as City;
+};
+
 describe('extractLocationData', () => {
   it('should extract full location data from a complete City response', () => {
-    const response = {
+    const response = createMockCity({
       city: {
         geonameId: 1001,
         names: { en: 'Beijing', 'zh-CN': '北京' }
@@ -18,7 +33,7 @@ describe('extractLocationData', () => {
           names: { en: 'Beijing', 'zh-CN': '北京市' }
         }
       ]
-    } as unknown as City;
+    });
 
     const result = extractLocationData(response);
 
@@ -30,7 +45,7 @@ describe('extractLocationData', () => {
   });
 
   it('should handle missing city data', () => {
-    const response = {
+    const response = createMockCity({
       city: undefined,
       country: {
         geonameId: 2001,
@@ -42,7 +57,7 @@ describe('extractLocationData', () => {
           names: { en: 'Guangdong', 'zh-CN': '广东省' }
         }
       ]
-    } as unknown as City;
+    });
 
     const result = extractLocationData(response);
 
@@ -52,14 +67,14 @@ describe('extractLocationData', () => {
   });
 
   it('should handle missing country and subdivisions', () => {
-    const response = {
+    const response = createMockCity({
       city: {
         geonameId: 1001,
         names: { en: 'SomeCity', 'zh-CN': '某城市' }
       },
       country: undefined,
       subdivisions: undefined
-    } as unknown as City;
+    });
 
     const result = extractLocationData(response);
 
@@ -69,7 +84,7 @@ describe('extractLocationData', () => {
   });
 
   it('should handle empty subdivisions array', () => {
-    const response = {
+    const response = createMockCity({
       city: {
         geonameId: 1001,
         names: { en: 'Tokyo', 'zh-CN': '东京' }
@@ -79,7 +94,7 @@ describe('extractLocationData', () => {
         names: { en: 'Japan', 'zh-CN': '日本' }
       },
       subdivisions: []
-    } as unknown as City;
+    });
 
     const result = extractLocationData(response);
 
@@ -87,11 +102,11 @@ describe('extractLocationData', () => {
   });
 
   it('should handle all fields undefined', () => {
-    const response = {
+    const response = createMockCity({
       city: undefined,
       country: undefined,
       subdivisions: undefined
-    } as unknown as City;
+    });
 
     const result = extractLocationData(response);
 

@@ -17,38 +17,38 @@ import type {
 } from '@fastgpt/global/openapi/core/dataset/data/api';
 
 export const getDatasetDataList = (data: GetDatasetDataListProps) =>
-  POST<GetDatasetDataListRes>(`/core/dataset/data/v2/list`, data);
+  POST<GetDatasetDataListRes>({ url: `/core/dataset/data/v2/list`, data });
 
 export const getDatasetDataItemById = (id: string) =>
-  GET<DatasetDataItemType>(`/core/dataset/data/detail`, { id });
+  GET<DatasetDataItemType>({ url: `/core/dataset/data/detail`, params: { id } });
 
 /**
  * insert one data to dataset (immediately insert)
  */
 export const postInsertData2Dataset = (data: InsertDataBody) =>
-  POST<InsertDataResponse>(`/core/dataset/data/insertData`, data);
+  POST<InsertDataResponse>({ url: `/core/dataset/data/insertData`, data });
 
 /**
  * update one datasetData by id
  */
 export const putDatasetDataById = (data: UpdateDatasetDataBody) =>
-  PUT<UpdateDatasetDataResponse>('/core/dataset/data/update', data);
+  PUT<UpdateDatasetDataResponse>({ url: '/core/dataset/data/update', data });
 
 export const createDatasetDataIndex = (data: CreateDatasetDataIndexBody) =>
-  POST<DatasetDataIndexResponse>('/core/dataset/data/index/create', data);
+  POST<DatasetDataIndexResponse>({ url: '/core/dataset/data/index/create', data });
 
 export const updateDatasetDataIndex = (data: UpdateDatasetDataIndexBody) =>
-  POST<DatasetDataIndexResponse>('/core/dataset/data/index/update', data);
+  POST<DatasetDataIndexResponse>({ url: '/core/dataset/data/index/update', data });
 
 /**
  * 删除一条知识库数据
  */
 export const delOneDatasetDataById = (id: string) =>
-  DELETE<string>(`/core/dataset/data/delete`, { id });
+  DELETE<string>({ url: `/core/dataset/data/delete`, data: { id } });
 
 export const deleteDatasetDataIndex = (data: DeleteDatasetDataIndexBody) =>
-  POST<DeleteDatasetDataIndexResponse>('/core/dataset/data/index/delete', data);
+  POST<DeleteDatasetDataIndexResponse>({ url: '/core/dataset/data/index/delete', data });
 
 // Get quote data
 export const getQuoteData = (data: GetQuoteDataProps) =>
-  POST<GetQuoteDataResponse>(`/core/dataset/data/getQuoteData`, data);
+  POST<GetQuoteDataResponse>({ url: `/core/dataset/data/getQuoteData`, data });

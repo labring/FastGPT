@@ -1,5 +1,7 @@
 import crypto from 'crypto';
+import z from 'zod';
 import { delay } from '@fastgpt/global/common/system/utils';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { fetchWechat, getWechatBaseUrl, WechatRequestPolicyError } from './request';
 
 const CHANNEL_VERSION = '1.0.0';
@@ -113,26 +115,102 @@ export type GetUpdatesResponse = {
   get_updates_buf?: string;
 };
 
-export type QRCodeResponse = {
-  qrcode: string;
-  qrcode_img_content: string;
-};
+const optStringOrNumber = optionalNullToUndefined(
+  z.union([z.string(), z.number()]).transform((val) => String(val))
+);
 
-export type QRStatusResponse = {
-  status:
-    | 'wait'
-    | 'scaned'
-    | 'confirmed'
-    | 'expired'
-    | 'scaned_but_redirect'
-    | 'need_verifycode'
-    | 'verify_code_blocked'
-    | 'binded_redirect';
-  bot_token?: string;
-  ilink_bot_id?: string;
-  baseurl?: string;
-  ilink_user_id?: string;
-};
+const CDNMediaSchema = z.object({
+  encrypt_query_param: optionalNullToUndefined(z.string()),
+  aes_key: optionalNullToUndefined(z.string()),
+  encrypt_type: optionalNullToUndefined(z.number()),
+  full_url: optionalNullToUndefined(z.string())
+});
+
+const ImageItemSchema = z.object({
+  media: optionalNullToUndefined(CDNMediaSchema),
+  thumb_media: optionalNullToUndefined(CDNMediaSchema),
+  aeskey: optionalNullToUndefined(z.string()),
+  url: optionalNullToUndefined(z.string())
+});
+
+const FileItemSchema = z.object({
+  media: optionalNullToUndefined(CDNMediaSchema),
+  file_name: optionalNullToUndefined(z.string()),
+  md5: optionalNullToUndefined(z.string()),
+  len: optStringOrNumber
+});
+
+const VideoItemSchema = z.object({
+  media: optionalNullToUndefined(CDNMediaSchema),
+  file_name: optionalNullToUndefined(z.string())
+});
+
+const RefMessageSchema: z.ZodType<RefMessage> = z.object({
+  title: optionalNullToUndefined(z.string()),
+  message_item: optionalNullToUndefined(z.lazy(() => MessageItemSchema))
+});
+
+const MessageItemSchema: z.ZodType<MessageItem> = z.object({
+  type: optionalNullToUndefined(z.number()),
+  msg_id: optStringOrNumber,
+  text_item: optionalNullToUndefined(z.object({ text: optionalNullToUndefined(z.string()) })),
+  voice_item: optionalNullToUndefined(
+    z.object({
+      text: optionalNullToUndefined(z.string()),
+      media: optionalNullToUndefined(CDNMediaSchema)
+    })
+  ),
+  image_item: optionalNullToUndefined(ImageItemSchema),
+  file_item: optionalNullToUndefined(FileItemSchema),
+  video_item: optionalNullToUndefined(VideoItemSchema),
+  ref_msg: optionalNullToUndefined(z.lazy(() => RefMessageSchema))
+});
+
+const WeixinMessageSchema = z.object({
+  message_id: optStringOrNumber,
+  from_user_id: optionalNullToUndefined(z.string()),
+  to_user_id: optionalNullToUndefined(z.string()),
+  message_type: optionalNullToUndefined(z.number()),
+  message_state: optionalNullToUndefined(z.number()),
+  item_list: optionalNullToUndefined(z.array(MessageItemSchema)),
+  context_token: optionalNullToUndefined(z.string()),
+  create_time_ms: optionalNullToUndefined(z.number())
+});
+
+const GetUpdatesResponseSchema = z.object({
+  ret: optionalNullToUndefined(z.number()),
+  errcode: optionalNullToUndefined(z.number()),
+  errmsg: optionalNullToUndefined(z.string()),
+  msgs: optionalNullToUndefined(z.array(WeixinMessageSchema)),
+  get_updates_buf: optionalNullToUndefined(z.string())
+});
+
+const QRCodeResponseSchema = z.object({
+  qrcode: optionalNullToUndefined(z.string()),
+  qrcode_img_content: optionalNullToUndefined(z.string()),
+  ret: optionalNullToUndefined(z.number()),
+  errcode: optionalNullToUndefined(z.number()),
+  errmsg: optionalNullToUndefined(z.string())
+});
+export type QRCodeResponse = z.infer<typeof QRCodeResponseSchema>;
+
+const QRStatusResponseSchema = z.object({
+  status: optionalNullToUndefined(z.string()),
+  ret: optionalNullToUndefined(z.number()),
+  errcode: optionalNullToUndefined(z.number()),
+  errmsg: optionalNullToUndefined(z.string()),
+  bot_token: optionalNullToUndefined(z.string()),
+  ilink_bot_id: optionalNullToUndefined(z.string()),
+  baseurl: optionalNullToUndefined(z.string()),
+  ilink_user_id: optionalNullToUndefined(z.string())
+});
+export type QRStatusResponse = z.infer<typeof QRStatusResponseSchema>;
+
+const SendMessageResponseSchema = z.object({
+  ret: optionalNullToUndefined(z.number()),
+  errcode: optionalNullToUndefined(z.number()),
+  errmsg: optionalNullToUndefined(z.string())
+});
 
 export class ILinkClient {
   private baseUrl: string;
@@ -224,27 +302,23 @@ export class ILinkClient {
   private parseJson<T>(
     operation: string,
     raw: string,
+    schema: z.ZodType<T>,
     reviver?: (key: string, value: unknown, context: { source: string }) => unknown
   ): T {
+    let rawParsed: unknown;
     try {
-      const parsed = reviver
-        ? (
-            JSON.parse as (
-              text: string,
-              reviver: (key: string, value: unknown, context: { source: string }) => unknown
-            ) => T
-          )(raw, reviver)
-        : (JSON.parse(raw) as T);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error(`iLink ${operation} returned unexpected JSON payload`);
-      }
-      return parsed;
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith(`iLink ${operation} returned`)) {
-        throw error;
-      }
+      rawParsed = reviver ? Reflect.apply(JSON.parse, JSON, [raw, reviver]) : JSON.parse(raw);
+    } catch {
       throw new Error(`iLink ${operation} returned invalid JSON`);
     }
+    if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+      throw new Error(`iLink ${operation} returned unexpected JSON payload`);
+    }
+    const parsed = schema.safeParse(rawParsed);
+    if (!parsed.success) {
+      throw new Error(`iLink ${operation} returned unexpected JSON payload`);
+    }
+    return parsed.data;
   }
 
   async getQRCode(): Promise<QRCodeResponse> {
@@ -253,7 +327,7 @@ export class ILinkClient {
       JSON.stringify({ local_token_list: [] }),
       SEND_TIMEOUT_MS
     );
-    return this.parseJson<QRCodeResponse>('get_bot_qrcode', raw);
+    return this.parseJson('get_bot_qrcode', raw, QRCodeResponseSchema);
   }
 
   async getQRCodeStatus(qrcode: string): Promise<QRStatusResponse> {
@@ -265,7 +339,7 @@ export class ILinkClient {
           timeoutMs: LONG_POLL_TIMEOUT_MS
         }
       );
-      return this.parseJson<QRStatusResponse>('get_qrcode_status', raw);
+      return this.parseJson('get_qrcode_status', raw, QRStatusResponseSchema);
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') return { status: 'wait' };
       throw err;
@@ -281,8 +355,8 @@ export class ILinkClient {
     try {
       const raw = await this.post('ilink/bot/getupdates', body, LONG_POLL_TIMEOUT_MS);
       // ! JSON.parse reviver context.source requires Node.js >=22.
-      return this.parseJson<GetUpdatesResponse>('getupdates', raw, (key, value, context) => {
-        if (key !== 'message_id' || typeof value !== 'number') return value;
+      return this.parseJson('getupdates', raw, GetUpdatesResponseSchema, (key, value, context) => {
+        if ((key !== 'message_id' && key !== 'msg_id') || typeof value !== 'number') return value;
         return context.source;
       });
     } catch (err) {
@@ -315,7 +389,7 @@ export class ILinkClient {
     });
     const send = async () => {
       const raw = await this.post('ilink/bot/sendmessage', body, SEND_TIMEOUT_MS);
-      const resp = this.parseJson<Pick<GetUpdatesResponse, 'ret' | 'errmsg'>>('sendmessage', raw);
+      const resp = this.parseJson('sendmessage', raw, SendMessageResponseSchema);
       if (resp.ret && resp.ret !== 0) {
         throw new Error(`sendMessage ret=${resp.ret} errmsg=${resp.errmsg ?? '(none)'}`);
       }

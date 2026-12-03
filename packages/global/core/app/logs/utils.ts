@@ -51,12 +51,17 @@ export const formatDateByTimespan = (timestamp: number, timespan: AppLogTimespan
   }
 };
 
-export const calculateOffsetDates = (
-  start: Date,
-  end: Date,
-  offset: number,
-  timespan: AppLogTimespanEnum
-) => {
+export const calculateOffsetDates = ({
+  start,
+  end,
+  offset,
+  timespan
+}: {
+  start: Date;
+  end: Date;
+  offset: number;
+  timespan: AppLogTimespanEnum;
+}) => {
   const offsetStart = new Date(start);
   const offsetEnd = new Date(end);
 

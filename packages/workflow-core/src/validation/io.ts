@@ -157,7 +157,7 @@ export const validateNodeIO = ({
       input: normalizedInput,
       value:
         selectedType === FlowNodeInputTypeEnum.JSONEditor && !isDynamicJson
-          ? valueTypeFormat(storedValue, input.valueType)
+          ? valueTypeFormat({ value: storedValue, valueType: input.valueType })
           : storedValue
     });
     // 兼容历史密码结构后再校验当前格式；引用密钥也视为已配置。

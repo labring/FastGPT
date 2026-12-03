@@ -1,3 +1,5 @@
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { dispatchClassifyQuestion as dispatchClassifyQuestionWithoutContext } from '@fastgpt/service/core/workflow/dispatch/ai/classifyQuestion';
@@ -75,15 +77,43 @@ describe('dispatchClassifyQuestion branch routing', () => {
       usage: { inputTokens: 11, outputTokens: 3, usedUserOpenAIKey: false }
     });
     const result = await dispatchClassifyQuestion({
-      runningAppInfo: { id: 'app' },
-      runningUserInfo: { teamId: 'team' },
-      node: { nodeId: 'classify', name: 'classify' },
+      timezone: 'Asia/Shanghai',
+      runningAppInfo: {
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: 'app',
+        teamId: 'team',
+        tmbId: 'tmb',
+        name: 'app'
+      },
+      runningUserInfo: {
+        username: 'tester',
+        teamName: 'team',
+        memberName: 'member',
+        contact: '',
+        teamId: 'team',
+        tmbId: 'tmb'
+      },
+      uid: 'uid',
+      chatId: 'chat-id',
+      responseChatItemId: 'response-id',
+      query: [],
+      stream: false,
+      runtimeNodes: [],
+      runtimeNodesMap: new Map(),
+      runtimeEdges: [],
+      node: {
+        nodeId: 'classify',
+        name: 'classify',
+        flowNodeType: FlowNodeTypeEnum.classifyQuestion,
+        inputs: [],
+        outputs: []
+      },
       histories: [],
       externalProvider: {},
       params: { userChatInput: 'question', agents },
       nodeSummary: createNodeSummary(),
       usagePush: vi.fn()
-    } as unknown as Parameters<typeof dispatchClassifyQuestion>[0]);
+    });
 
     const selected = agents.find((agent) => agent.key === selectedKey)!;
     expect(result.data?.[NodeOutputKeyEnum.cqResult]).toBe(selected.value);

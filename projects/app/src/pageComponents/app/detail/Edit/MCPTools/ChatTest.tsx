@@ -1,5 +1,5 @@
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useContextSelector } from 'use-context-selector';
 import { AppContext } from '../../context';
 import ChatItemContextProvider from '@/web/core/chat/context/chatItemContext';
@@ -34,12 +34,7 @@ const ChatTest = ({
   const [output, setOutput] = useState<string>('');
 
   const form = useForm();
-  const { handleSubmit, reset } = form;
-
-  useEffect(() => {
-    reset({});
-    setOutput('');
-  }, [currentTool, reset]);
+  const { handleSubmit } = form;
 
   const { runAsync: runTool, loading: isRunning } = useRequest(
     async (data: Record<string, any>) => {
@@ -53,7 +48,7 @@ const ChatTest = ({
             arrayItems: paramInfo.items
           });
           if (data[paramName] !== undefined) {
-            data[paramName] = valueTypeFormat(data[paramName], valueType);
+            data[paramName] = valueTypeFormat({ value: data[paramName], valueType });
           }
         }
       );
@@ -180,6 +175,15 @@ const Render = ({
     [appDetail._id, chatId]
   );
 
+  // 每次切换或重新解析工具都递增选择序号以重建 ChatTest，确保表单、输出结果和在途请求状态同步清空（含 A -> B -> A 切回复用同一工具引用的场景）
+  const [toolSelection, setToolSelection] = useState<{
+    tool?: McpToolConfigType;
+    seq: number;
+  }>({ tool: currentTool, seq: 0 });
+  if (toolSelection.tool !== currentTool) {
+    setToolSelection({ tool: currentTool, seq: toolSelection.seq + 1 });
+  }
+
   return (
     <ChatItemContextProvider
       showRouteToDatasetDetail={true}
@@ -191,7 +195,12 @@ const Render = ({
       showWholeResponse={true}
     >
       <ChatRecordContextProvider params={chatRecordProviderParams}>
-        <ChatTest currentTool={currentTool} url={url} headerSecret={headerSecret} />
+        <ChatTest
+          key={toolSelection.seq}
+          currentTool={currentTool}
+          url={url}
+          headerSecret={headerSecret}
+        />
       </ChatRecordContextProvider>
     </ChatItemContextProvider>
   );

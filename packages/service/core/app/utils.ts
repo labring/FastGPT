@@ -1,11 +1,21 @@
 import { getDatasetModelReference } from '../dataset/model';
 import { MongoDataset } from '../dataset/schema';
 import { DatasetTypeEnum, DatasetTypeMap } from '@fastgpt/global/core/dataset/constants';
-import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
-import { projectExternalVariableInput } from '@fastgpt/global/common/workflow/input';
+import {
+  getSelectedInputRenderType,
+  nodeInputIsReference
+} from '@fastgpt/global/common/workflow/reference';
+import {
+  parseSelectedDatasetSnapshots,
+  projectExternalVariableInput,
+  type SelectedDatasetSnapshot
+} from '@fastgpt/global/common/workflow/input';
 import { stripLegacySystemToolInputCanEdit } from '@fastgpt/global/common/workflow/migration';
 import {
   initAgentToolInputType,
@@ -77,8 +87,6 @@ export async function rewriteAppWorkflowToDetail({
   const snapshotResourceKeys = new Set(resources.map(getAppResourceKey));
   const hasSnapshotResource = (type: 'agent' | 'tool' | 'dataset' | 'skill', id: string) =>
     snapshotResourceKeys.has(getAppResourceKey({ type, id }));
-  type SelectedDatasetSnapshot = Pick<SelectedDatasetType, 'datasetId'> &
-    Partial<SelectedDatasetType>;
   const defaultDeletedDatasetAvatar = DatasetTypeMap[DatasetTypeEnum.dataset].avatar;
 
   /**
@@ -176,7 +184,7 @@ export async function rewriteAppWorkflowToDetail({
         error:
           error === PluginErrEnum.unExist || error === AppErrEnum.unExist
             ? 'tool_missing'
-            : getErrText(error, '', lang)
+            : getErrText(error, { lang })
       };
     }
   };
@@ -307,6 +315,21 @@ export async function rewriteAppWorkflowToDetail({
       ...normalizedInput,
       value: hasSavedValue ? savedInput.value : normalizedInput.value
     });
+  };
+  const hydrateToolSelectDatasetInputs = async (inputs: FlowNodeInputItemType[]) => {
+    await Promise.all(
+      inputs.map(async (input) => {
+        if (nodeInputIsReference(input)) return;
+        if (getSelectedInputRenderType(input) !== FlowNodeInputTypeEnum.selectDataset) return;
+        if (input.value === undefined || input.value === null) return;
+        const datasets = await formatSelectedDatasetValue(
+          parseSelectedDatasetSnapshots(input.value)
+        );
+        if (datasets) {
+          input.value = datasets;
+        }
+      })
+    );
   };
   const formatSelectedDatasetValue = async (
     value?: SelectedDatasetSnapshot[] | SelectedDatasetSnapshot
@@ -546,6 +569,8 @@ export async function rewriteAppWorkflowToDetail({
                   };
                 });
 
+                await hydrateToolSelectDatasetInputs(mergedInputs);
+
                 formatToolInputSecrets({ inputs: mergedInputs, flowNodeType: data.flowNodeType });
                 // 旧工具用英文重建缺失文案，但不把回退语言写成历史 metadataLocale。
                 const { metadataLocale: previewLocale, ...toolData } = data;
@@ -639,6 +664,9 @@ export async function rewriteAppWorkflowToDetail({
             }
           })
         );
+      }
+      if (node.flowNodeType === FlowNodeTypeEnum.tool) {
+        await hydrateToolSelectDatasetInputs(node.inputs);
       }
     })
   );

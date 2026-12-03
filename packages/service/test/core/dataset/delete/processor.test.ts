@@ -24,7 +24,6 @@ import { mockVectorDelete } from '@test/mocks/common/vector';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
 import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
@@ -48,6 +47,11 @@ const { executeS3DeleteJob } = await vi.importActual<
 >('@fastgpt/service/common/s3/queue/delete');
 
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
+
+const createDeleteJob = (
+  data: Parameters<typeof datasetDeleteProcessor>[0]['data']
+): Parameters<typeof datasetDeleteProcessor>[0] =>
+  ({ data }) as Parameters<typeof datasetDeleteProcessor>[0];
 
 describe('datasetDeleteProcessor', () => {
   beforeEach(() => {
@@ -105,12 +109,12 @@ describe('datasetDeleteProcessor', () => {
         release = resolve;
       })
     );
-    const deleting = datasetDeleteProcessor({
-      data: {
+    const deleting = datasetDeleteProcessor(
+      createDeleteJob({
         teamId: user.teamId,
         datasetId: String(dataset._id)
-      }
-    } as never);
+      })
+    );
     try {
       await vi.waitFor(() => expect(mocks.removeIndexes).toHaveBeenCalledOnce());
       expect(await MongoDataset.findById(dataset._id).lean()).not.toBeNull();
@@ -145,7 +149,7 @@ describe('datasetDeleteProcessor', () => {
       tag: 'keep-until-index-removed',
       tagType: 'string'
     });
-    const job = { data: { teamId: user.teamId, datasetId: String(root._id) } } as never;
+    const job = createDeleteJob({ teamId: user.teamId, datasetId: String(root._id) });
     mocks.removeIndexes.mockRejectedValueOnce(new Error('DROP connection lost'));
     await expect(datasetDeleteProcessor(job)).rejects.toThrow('DROP connection lost');
     expect(await MongoDataset.countDocuments({ _id: { $in: [root._id, child._id] } })).toBe(2);
@@ -165,12 +169,12 @@ describe('datasetDeleteProcessor', () => {
       type: DatasetTypeEnum.dataset
     });
     await expect(
-      datasetDeleteProcessor({
-        data: {
+      datasetDeleteProcessor(
+        createDeleteJob({
           teamId: user.teamId,
           datasetId: String(dataset._id)
-        }
-      } as never)
+        })
+      )
     ).rejects.toThrow('marked for deletion');
     expect(mocks.removeIndexes).not.toHaveBeenCalled();
     expect(await MongoDataset.findById(dataset._id).lean()).not.toBeNull();
@@ -205,7 +209,7 @@ describe('datasetDeleteProcessor', () => {
     expect(
       await MongoDataset.countDocuments({ teamId: user.teamId, deleteTime: { $ne: null } })
     ).toBe(3);
-    for (const data of jobs) await datasetDeleteProcessor({ data } as never);
+    for (const data of jobs) await datasetDeleteProcessor(createDeleteJob(data));
     expect(
       mocks.removeIndexes.mock.calls.flatMap(([scope]) => scope.datasetIds.map(String)).sort()
     ).toEqual([root, child, standalone].map((dataset) => String(dataset._id)).sort());
@@ -371,12 +375,12 @@ describe('datasetDeleteProcessor', () => {
       }
     ]);
 
-    await datasetDeleteProcessor({
-      data: {
+    await datasetDeleteProcessor(
+      createDeleteJob({
         teamId: user.teamId,
         datasetId: String(rootDataset._id)
-      }
-    } as never);
+      })
+    );
 
     expect(
       await MongoResourcePermission.countDocuments({
@@ -530,7 +534,7 @@ describe('deleteTeamAllDatasets', () => {
       expect(
         await MongoDataset.countDocuments({ teamId: user.teamId, deleteTime: { $ne: null } })
       ).toBe(3);
-      expect(await MongoS3TTL.countDocuments()).toBe(0);
+      expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
 
       // 账号/团队元数据被删除后，Dataset 和 S3 worker 仍须仅依靠任务范围继续执行。
       await MongoTeam.deleteOne({ _id: user.teamId });
@@ -541,7 +545,7 @@ describe('deleteTeamAllDatasets', () => {
       // 未确认目录入队前保留软删除的库文档；无需在 TTL 中登记业务清理记录。
       expect(await MongoDataset.countDocuments({ teamId: user.teamId })).toBe(3);
       expect(await MongoDatasetCollection.countDocuments({ teamId: user.teamId })).toBe(0);
-      expect(await MongoS3TTL.countDocuments()).toBe(0);
+      expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
       enqueue.mockClear().mockResolvedValue(undefined);
       for (const data of jobs)
         await datasetDeleteProcessor({ data } as Parameters<typeof datasetDeleteProcessor>[0]);
@@ -556,7 +560,7 @@ describe('deleteTeamAllDatasets', () => {
         await expect(bucket.client.getObjectMetadata({ key })).rejects.toThrow();
         await expect(bucket.client.getObjectMetadata({ key: legacyKey })).rejects.toThrow();
       }
-      expect(await MongoS3TTL.countDocuments()).toBe(0);
+      expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
     } finally {
       global.s3BucketMap = originalBuckets;
       enqueue.mockRestore();

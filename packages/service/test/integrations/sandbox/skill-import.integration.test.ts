@@ -4,6 +4,8 @@ import { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
+import { S3SandboxSource } from '@fastgpt/service/common/s3/sources/sandbox';
+import { S3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import { importSkill } from '@fastgpt/service/core/ai/skill/manage';
@@ -54,9 +56,13 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
         agentSandbox: { ...snapshot.subservice.agentSandbox, enabled: true }
       }
     };
-    global.sandboxBucket = {
+    const sandboxBucketStub: Pick<S3SandboxSource, 'deleteSandboxArchives'> = {
       deleteSandboxArchives: cleanupArchive
-    } as unknown as typeof global.sandboxBucket;
+    };
+    global.sandboxBucket = Object.assign(
+      Object.create(S3SandboxSource.prototype),
+      sandboxBucketStub
+    );
 
     const teamId = new Types.ObjectId().toString();
     const tmbId = new Types.ObjectId().toString();
@@ -72,7 +78,15 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
       }
       return Buffer.concat(chunks);
     };
-    global.skillBucket = {
+    const skillBucketStub: Pick<
+      S3SkillSource,
+      'uploadPackage' | 'uploadPackageStream' | 'removePackageTTL'
+    > & {
+      client: Pick<
+        S3SkillSource['client'],
+        'getObjectMetadata' | 'downloadObject' | 'deleteObject'
+      >;
+    } = {
       uploadPackage: vi.fn(
         async ({
           teamId: uploadTeamId,
@@ -114,7 +128,7 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
           };
         }
       ),
-      removePackageTTL: vi.fn(async () => undefined),
+      removePackageTTL: vi.fn(() => undefined),
       client: {
         getObjectMetadata: vi.fn(async ({ key }: { key: string }) => ({
           bucket: 'test-bucket',
@@ -122,16 +136,24 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
           metadata: {},
           contentLength: storedPackage?.length ?? 0
         })),
-        downloadObject: vi.fn(async ({ range }: { range?: { start: number; end: number } }) => ({
-          body: Readable.from([
-            storedPackage && range
-              ? storedPackage.subarray(range.start, range.end + 1)
-              : storedPackage
-          ])
-        })),
-        deleteObject: vi.fn(async () => undefined)
+        downloadObject: vi.fn(
+          async ({ key, range }: { key: string; range?: { start: number; end: number } }) => ({
+            bucket: 'test-bucket',
+            key,
+            body: Readable.from([
+              storedPackage && range
+                ? storedPackage.subarray(range.start, range.end + 1)
+                : storedPackage
+            ])
+          })
+        ),
+        deleteObject: vi.fn(async ({ key }: { key: string }) => ({
+          bucket: 'test-bucket',
+          key
+        }))
       }
-    } as unknown as typeof global.skillBucket;
+    };
+    global.skillBucket = Object.assign(Object.create(S3SkillSource.prototype), skillBucketStub);
 
     const skillId = await importSkill({
       skill: {

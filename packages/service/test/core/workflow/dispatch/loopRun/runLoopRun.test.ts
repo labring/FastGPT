@@ -295,7 +295,14 @@ describe('runLoopRun (integration with mocked runWorkflow)', () => {
       props.runtimeNodes.push(source);
       props.runtimeNodesMap.set(source.nodeId, source);
       props.runtimeNodesMap.set(node.nodeId, node);
-      props.runtimeEdges = [createEdge('source', node.nodeId, 'active', `source-source-${branch}`)];
+      props.runtimeEdges = [
+        createEdge({
+          source: 'source',
+          target: node.nodeId,
+          status: 'active',
+          sourceHandle: `source-source-${branch}`
+        })
+      ];
       props.lastInteractive = {
         type: 'loopRunInteractive',
         params: { iteration: 1, loopHistory: [] }

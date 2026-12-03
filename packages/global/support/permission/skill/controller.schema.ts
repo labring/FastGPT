@@ -17,5 +17,19 @@ const SkillPermissionObjectSchema = z
   .passthrough()
   .meta({ description: '技能权限对象序列化后的 JSON 结构' });
 
-export const SkillPermissionSchema =
-  SkillPermissionObjectSchema as unknown as z.ZodType<SkillPermission>;
+type SerializedSkillPermissionFields = Pick<
+  SkillPermission,
+  | 'role'
+  | 'isOwner'
+  | 'hasManagePer'
+  | 'hasWritePer'
+  | 'hasReadPer'
+  | 'hasManageRole'
+  | 'hasWriteRole'
+  | 'hasReadRole'
+>;
+
+const SkillPermissionBaseSchema: z.ZodType<SerializedSkillPermissionFields> =
+  SkillPermissionObjectSchema;
+
+export const SkillPermissionSchema = SkillPermissionBaseSchema as z.ZodType<SkillPermission>;

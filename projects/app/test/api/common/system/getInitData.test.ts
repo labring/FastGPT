@@ -12,6 +12,10 @@ import { serviceEnv } from '@fastgpt/service/env';
 import { postHealth } from '@fastgpt/service/thirdProvider/fastgptPro/api';
 import { appEnv } from '@/env';
 
+const mocks = vi.hoisted(() => ({
+  postHealth: vi.fn()
+}));
+
 vi.mock('@fastgpt/service/common/system/systemInstanceConfig/service', () => ({
   systemInstanceConfig: {
     get: () => getSystemInstanceConfig(),
@@ -21,7 +25,7 @@ vi.mock('@fastgpt/service/common/system/systemInstanceConfig/service', () => ({
 
 vi.mock('@fastgpt/service/thirdProvider/fastgptPro/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@fastgpt/service/thirdProvider/fastgptPro/api')>()),
-  postHealth: vi.fn()
+  postHealth: mocks.postHealth
 }));
 
 const originalShowRunDetail = serviceEnv.AUXILIARY_GENERATION_SHOW_RUN_DETAIL;
@@ -309,7 +313,7 @@ describe('getInitData anonymous configuration filtering', () => {
       showWecomConfig: true
     });
     if (failure) vi.mocked(postHealth).mockRejectedValueOnce(failure);
-    else vi.mocked(postHealth).mockResolvedValueOnce(response as never);
+    else mocks.postHealth.mockResolvedValueOnce(response);
 
     const result = await Call(handler, { auth, headers: {} });
     expect(result.code).toBe(200);
@@ -617,7 +621,7 @@ describe('getInitData anonymous configuration filtering', () => {
   it.each(['title', 'limit'] as const)(
     'omits an invalid public %s projection without blocking the repair UI or changing stored values',
     async (field) => {
-      if (field === 'title') global.feConfigs.systemTitle = 123 as never;
+      if (field === 'title') Reflect.set(global.feConfigs, 'systemTitle', 123);
       else global.feConfigs.limit.uploadFileMaxSize = Number.NaN;
       const original = structuredClone(global.feConfigs);
       const result = await Call(handler, { auth, headers: {} });
@@ -648,7 +652,7 @@ describe('getInitData anonymous configuration filtering', () => {
 
   it('still reports response invariants outside configuration as internal errors', async () => {
     const previous = global.systemVersion;
-    global.systemVersion = 123 as never;
+    Reflect.set(global, 'systemVersion', 123);
     try {
       const response = await Call(handler, { auth, headers: {} });
       expect(response.code).toBe(500);

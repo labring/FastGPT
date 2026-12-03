@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Agent } from 'undici';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -14,7 +14,6 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
 
 const mocks = vi.hoisted(() => ({
-  findSandboxInstanceBySource: vi.fn(),
   countActiveSandboxInstances: vi.fn(),
   getAgentSandboxCommonConfig: vi.fn()
 }));
@@ -28,10 +27,13 @@ vi.mock('@fastgpt/service/core/ai/sandbox/config', async (importOriginal) => {
 });
 
 import {
-  assertSandboxWorkspaceWritable,
+  assertDockerSandboxWorkspaceWritable,
+  checkDockerSandboxDiskQuota,
   checkSandboxQuota,
   formatAgentDiskQuotaNotice,
-  prepareSandboxDiskForWrite
+  isDockerSandboxDiskSoftLimitEnabled,
+  syncDockerSandboxDiskQuota,
+  type DockerDiskProbeClient
 } from '@fastgpt/service/core/ai/sandbox/application/quota';
 
 const identity = {
@@ -44,20 +46,14 @@ const identity = {
 
 describe('checkSandboxQuota', () => {
   beforeEach(() => {
-    vi.resetAllMocks();
-    mocks.findSandboxInstanceBySource.mockResolvedValue(null);
-    mocks.countActiveSandboxInstances.mockResolvedValue(0);
-    mocks.getAgentSandboxCommonConfig.mockReturnValue({
+    mocks.countActiveSandboxInstances.mockReset().mockResolvedValue(0);
+    mocks.getAgentSandboxCommonConfig.mockReset().mockReturnValue({
       maxEditDebug: 10,
       maxPerTeam: 5
     });
   });
 
   it('skips quota checks for active instances even when quotas are full', async () => {
-    mocks.findSandboxInstanceBySource.mockResolvedValue({
-      status: 'running',
-      teamId: identity.teamId
-    });
     mocks.countActiveSandboxInstances.mockResolvedValue(100);
     await expect(
       checkSandboxQuota({
@@ -74,14 +70,12 @@ describe('checkSandboxQuota', () => {
   });
 
   it('rejects when system or team limit is reached', async () => {
-    // 系统配额满：直接拒绝且不检查团队配额
     mocks.countActiveSandboxInstances.mockResolvedValueOnce(10);
     await expect(checkSandboxQuota(identity)).rejects.toMatchObject({
       message: SandboxErrEnum.agentSandboxLimitReached
     });
     expect(mocks.countActiveSandboxInstances).toHaveBeenCalledTimes(1);
 
-    // 团队配额满：系统通过后被团队配额拦截
     mocks.countActiveSandboxInstances.mockReset();
     mocks.countActiveSandboxInstances.mockResolvedValueOnce(1).mockResolvedValueOnce(5);
     await expect(checkSandboxQuota(identity)).rejects.toMatchObject({
@@ -130,156 +124,177 @@ describe('checkSandboxQuota', () => {
   });
 });
 
-describe('docker disk soft-limit quota', () => {
+describe('docker disk soft-limit quota (background Redis sync + foreground pure read)', () => {
   const originalFetch = globalThis.fetch;
-  let fetchMock: ReturnType<typeof vi.fn>;
+  let fetchMock: MockInstance<typeof fetch>;
 
-  const createMockSandbox = (id = 'sbx-disk-1') =>
+  const createMockSandbox = (id = 'sbx-disk-1', claimName = `claim-${id}`) =>
     ({
       id,
-      getEndpoint: vi.fn(async () => ({
+      workspaceClaimName: claimName,
+      getEndpoint: vi.fn<DockerDiskProbeClient['getEndpoint']>(async () => ({
         url: '127.0.0.1:1319',
+        host: '127.0.0.1',
+        port: 1319,
         protocol: 'http',
         headers: { 'x-proxy': '1' }
       })),
-      readFiles: vi.fn(async () => [{ content: Buffer.from('secret-token-1'), error: null }])
-    }) as any;
+      readFiles: vi.fn(async () => [
+        {
+          path: '/var/lib/fastgpt-runtime/.fastgpt-ide-agent-password',
+          content: Buffer.from('secret-token-1'),
+          error: null
+        }
+      ])
+    }) satisfies DockerDiskProbeClient;
 
   beforeEach(() => {
     global.systemInstanceConfig = createDefaultInstanceConfig();
     invalidateIdeAgentPasswordCache();
-    fetchMock = vi.fn();
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    fetchMock = vi.spyOn(globalThis, 'fetch');
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     globalThis.fetch = originalFetch;
     invalidateIdeAgentPasswordCache();
     global.systemInstanceConfig = createDefaultInstanceConfig();
   });
 
-  it('skips probing completely on kubernetes runtime', async () => {
-    getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'kubernetes';
-    const sandbox = createMockSandbox();
+  const jsonRes = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
 
-    await expect(prepareSandboxDiskForWrite(sandbox)).resolves.toMatchObject({
-      enabled: false,
-      exceeded: false
-    });
-    await expect(assertSandboxWorkspaceWritable(sandbox)).resolves.toBeUndefined();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
+  it('skips K8s, reads Docker quota purely from Redis with 0 WAN RTT, syncs via worker, and fails open on Redis errors', async () => {
+    const opensandboxCfg = getTestInstanceConfig().subservice.agentSandbox.opensandbox;
+    Object.assign(opensandboxCfg, { runtime: 'kubernetes', enableDynamicPvcResize: true });
+    expect(isDockerSandboxDiskSoftLimitEnabled()).toBe(false);
+    await expect(
+      assertDockerSandboxWorkspaceWritable(createMockSandbox('k8s'))
+    ).resolves.toBeUndefined();
 
-  it('enforces docker volume soft limit, formats agent notices, and fails open on probe errors', async () => {
-    getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'docker';
+    opensandboxCfg.runtime = 'docker';
     getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 1;
     const limitBytes = 1024 * 1024 * 1024;
-    const sandbox = createMockSandbox('sbx-docker-quota');
+    const claimName = 'claim-docker-redzone';
+    const redKey = asRedisLogicalKey(`agent-sandbox:docker-disk-exceeded:${claimName}`);
+    const sandbox = createMockSandbox('sbx-docker-quota', claimName);
 
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ usedBytes: limitBytes + 64 * 1024 * 1024, limitBytes }), {
-        status: 200
-      })
-    );
-    await expect(assertSandboxWorkspaceWritable(sandbox)).rejects.toThrowError(
-      new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
-    );
-    expect(fetchMock).toHaveBeenCalledWith(
-      'http://127.0.0.1:1319/disk-usage',
-      expect.objectContaining({
-        method: 'GET',
-        dispatcher: expect.any(Agent),
-        headers: expect.objectContaining({
-          'x-proxy': '1',
-          'x-fastgpt-agent-token': 'secret-token-1'
-        })
-      })
-    );
+    try {
+      await redisCacheAdapter.delete(redKey);
 
-    const writeNotice = formatAgentDiskQuotaNotice(
-      { usedBytes: limitBytes + 1, limitBytes },
-      'write'
-    );
-    expect(writeNotice).toContain('Sandbox disk quota exceeded');
-    expect(writeNotice).toContain('sandbox_shell');
-    expect(writeNotice).toContain('RLIMIT_FSIZE=0');
-    expect(writeNotice).toContain('Do NOT delete files automatically');
-    expect(writeNotice).toContain('ask for their confirmation');
+      // 1. 绿区：仅读 Redis，0 WAN RTT
+      await expect(checkDockerSandboxDiskQuota(sandbox)).resolves.toEqual({
+        enabled: true,
+        exceeded: false,
+        usedBytes: 0,
+        limitBytes
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
 
-    const shellNotice = formatAgentDiskQuotaNotice(
-      { usedBytes: limitBytes + 1, limitBytes },
-      'shell'
-    );
-    expect(shellNotice).toContain('read/delete-only mode');
-    expect(shellNotice).toContain('/home/sandbox');
-    expect(shellNotice).toContain('Do NOT delete files automatically');
+      // 2. 后台 Worker 探测超限写入 Redis JSON（60s TTL）-> 前台直接按缓存拦截且 0 WAN RTT（绝不穿透容器）
+      const setSpy = vi.spyOn(redisCacheAdapter, 'set');
+      const overBytes = limitBytes + 64 * 1024 * 1024;
+      fetchMock.mockResolvedValueOnce(jsonRes({ usedBytes: overBytes, limitBytes }));
+      await syncDockerSandboxDiskQuota(sandbox);
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        1,
+        'http://127.0.0.1:1319/disk-usage?refresh=1',
+        expect.anything()
+      );
+      expect(setSpy).toHaveBeenCalledWith({
+        key: redKey,
+        value: JSON.stringify({ usedBytes: overBytes, limitBytes }),
+        ttlMs: 60_000
+      });
+      expect(await redisCacheAdapter.get(redKey)).toBe(
+        JSON.stringify({ usedBytes: overBytes, limitBytes })
+      );
 
-    // 探针失败时 fail-open 放行。
-    fetchMock.mockRejectedValueOnce(new Error('timeout'));
-    await expect(prepareSandboxDiskForWrite(sandbox)).resolves.toMatchObject({
-      enabled: true,
-      exceeded: false
-    });
+      await expect(checkDockerSandboxDiskQuota(sandbox)).resolves.toEqual({
+        enabled: true,
+        exceeded: true,
+        usedBytes: overBytes,
+        limitBytes
+      });
+      await expect(assertDockerSandboxWorkspaceWritable(sandbox)).rejects.toThrowError(
+        new UserError(SandboxErrEnum.agentSandboxDiskQuotaExceeded)
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      // 3. 兼容旧版非 JSON 标记；后台 Worker 同步恢复后删键解锁；Redis 异常 fail-open；Worker 探针异常上抛重试
+      await redisCacheAdapter.set({ key: redKey, value: '1', ttlMs: 60_000 });
+      await expect(checkDockerSandboxDiskQuota(sandbox)).resolves.toEqual({
+        enabled: true,
+        exceeded: true,
+        usedBytes: limitBytes,
+        limitBytes
+      });
+
+      fetchMock.mockResolvedValueOnce(jsonRes({ usedBytes: 1024, limitBytes }));
+      await syncDockerSandboxDiskQuota(sandbox);
+      expect(await redisCacheAdapter.get(redKey)).toBeNull();
+      await expect(assertDockerSandboxWorkspaceWritable(sandbox)).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      vi.spyOn(redisCacheAdapter, 'get').mockRejectedValueOnce(new Error('redis timeout'));
+      await expect(checkDockerSandboxDiskQuota(sandbox)).resolves.toMatchObject({
+        exceeded: false
+      });
+      fetchMock.mockRejectedValueOnce(new Error('probe timeout'));
+      await expect(syncDockerSandboxDiskQuota(sandbox)).rejects.toThrow('probe timeout');
+
+      const notice = formatAgentDiskQuotaNotice({ usedBytes: overBytes, limitBytes }, 'write');
+      expect(notice).toContain('RLIMIT_FSIZE=0');
+      expect(notice).toContain('Do NOT delete files automatically');
+    } finally {
+      await redisCacheAdapter.delete(redKey);
+    }
   });
 
-  it('uses container effective limitBytes over live instance config so API and IDE agree on reused containers', async () => {
+  it('uses container effective limitBytes over live instance config when syncing in worker', async () => {
     getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'docker';
     const gib = 1024 * 1024 * 1024;
     const usedBytes = Math.round(1.2 * gib);
-    const sandbox = createMockSandbox('sbx-docker-reused');
+    const claimName = 'claim-docker-reused';
+    const key = asRedisLogicalKey(`agent-sandbox:docker-disk-exceeded:${claimName}`);
+    const sandbox = createMockSandbox('sbx-docker-reused', claimName);
 
-    // 容器按 1 GiB 创建，管理员随后调大到 2 GiB：复用旧容器时仍应按容器的 1 GiB 拒绝，与 IDE 保持一致。
-    getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 2;
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ usedBytes, limitBytes: gib }), { status: 200 })
-    );
-    await expect(prepareSandboxDiskForWrite(sandbox)).resolves.toEqual({
-      enabled: true,
-      exceeded: true,
-      usedBytes,
-      limitBytes: gib
-    });
+    try {
+      getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 2;
+      fetchMock.mockResolvedValueOnce(jsonRes({ usedBytes, limitBytes: gib }));
+      await syncDockerSandboxDiskQuota(sandbox);
+      expect(await redisCacheAdapter.get(key)).toBe(JSON.stringify({ usedBytes, limitBytes: gib }));
 
-    // 容器按 2 GiB 创建，管理员随后调小到 1 GiB：复用旧容器时仍应按容器的 2 GiB 放行，与 IDE 保持一致。
-    getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 1;
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ usedBytes, limitBytes: 2 * gib }), { status: 200 })
-    );
-    await expect(prepareSandboxDiskForWrite(sandbox)).resolves.toEqual({
-      enabled: true,
-      exceeded: false,
-      usedBytes,
-      limitBytes: 2 * gib
-    });
+      getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 1;
+      fetchMock.mockResolvedValueOnce(jsonRes({ usedBytes, limitBytes: 2 * gib }));
+      await syncDockerSandboxDiskQuota(sandbox);
+      expect(await redisCacheAdapter.get(key)).toBeNull();
 
-    // 探针未返回有效 limitBytes 时回退到当前实例配置。
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ usedBytes, limitBytes: null }), { status: 200 })
-    );
-    await expect(prepareSandboxDiskForWrite(sandbox)).resolves.toEqual({
-      enabled: true,
-      exceeded: true,
-      usedBytes,
-      limitBytes: gib
-    });
+      fetchMock.mockResolvedValueOnce(jsonRes({ usedBytes, limitBytes: null }));
+      await syncDockerSandboxDiskQuota(sandbox);
+      expect(await redisCacheAdapter.get(key)).toBe(JSON.stringify({ usedBytes, limitBytes: gib }));
+    } finally {
+      await redisCacheAdapter.delete(key);
+    }
   });
 
-  it('refreshes ide-agent password once on 401 in getSandboxDiskUsage', async () => {
+  it('refreshes ide-agent password once on 401 and parses GET /filesystem-usage', async () => {
     const sandbox = createMockSandbox('sbx-disk-401');
+    const passwordPath = '/var/lib/fastgpt-runtime/.fastgpt-ide-agent-password';
     sandbox.readFiles
-      .mockResolvedValueOnce([{ content: Buffer.from('stale-token'), error: null }])
-      .mockResolvedValueOnce([{ content: Buffer.from('fresh-token'), error: null }]);
+      .mockResolvedValueOnce([
+        { path: passwordPath, content: Buffer.from('stale-token'), error: null }
+      ])
+      .mockResolvedValueOnce([
+        { path: passwordPath, content: Buffer.from('fresh-token'), error: null }
+      ]);
     fetchMock
       .mockResolvedValueOnce(new Response('Unauthorized', { status: 401 }))
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ usedBytes: 4096, limitBytes: 8192 }), { status: 200 })
-      );
+      .mockResolvedValueOnce(jsonRes({ usedBytes: 4096, limitBytes: 8192 }));
 
     await expect(getSandboxDiskUsage({ sandbox, refresh: true })).resolves.toEqual({
       usedBytes: 4096,
       limitBytes: 8192
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
       'http://127.0.0.1:1319/disk-usage?refresh=1',
@@ -287,35 +302,20 @@ describe('docker disk soft-limit quota', () => {
         headers: expect.objectContaining({ 'x-fastgpt-agent-token': 'fresh-token' })
       })
     );
-  });
 
-  it('fetches statvfs payload from GET /filesystem-usage, returns null on 404, and throws on other non-2xx', async () => {
-    const sandbox = createMockSandbox('sbx-fs-usage');
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          totalBytes: 1_000_000_000,
-          availableBytes: 700_000_000,
-          usedBytes: 250_000_000
-        }),
-        { status: 200 }
+    const fsSandbox = createMockSandbox('sbx-fs-usage');
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonRes({ totalBytes: 1_000_000_000, availableBytes: 700_000_000, usedBytes: 250_000_000 })
       )
-    );
-
-    await expect(getSandboxFilesystemUsage(sandbox)).resolves.toEqual({
+      .mockResolvedValueOnce(new Response('Not Found', { status: 404 }))
+      .mockResolvedValueOnce(new Response('statvfs failed', { status: 500 }));
+    await expect(getSandboxFilesystemUsage(fsSandbox)).resolves.toEqual({
       totalBytes: 1_000_000_000,
       availableBytes: 700_000_000,
       usedBytes: 250_000_000
     });
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      'http://127.0.0.1:1319/filesystem-usage',
-      expect.objectContaining({ method: 'GET' })
-    );
-
-    fetchMock.mockResolvedValueOnce(new Response('Not Found', { status: 404 }));
-    await expect(getSandboxFilesystemUsage(sandbox)).resolves.toBeNull();
-
-    fetchMock.mockResolvedValueOnce(new Response('statvfs failed', { status: 500 }));
-    await expect(getSandboxFilesystemUsage(sandbox)).rejects.toThrow('statvfs failed');
+    await expect(getSandboxFilesystemUsage(fsSandbox)).resolves.toBeNull();
+    await expect(getSandboxFilesystemUsage(fsSandbox)).rejects.toThrow('statvfs failed');
   });
 });

@@ -78,7 +78,9 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
       }
     });
     mockMongoDatasetDataCount.mockResolvedValue(1);
-    mockReplaceS3KeysToPreviewUrls.mockImplementation((texts: string[]) => texts);
+    mockReplaceS3KeysToPreviewUrls.mockImplementation(
+      ({ documentQuoteTexts }: { documentQuoteTexts: string[] }) => documentQuoteTexts
+    );
     mockCreateS3DownloadAccessUrl.mockResolvedValue('https://example.com/signed-url');
     mockGetFileMetadata.mockResolvedValue({ contentLength: 1024 });
   });
@@ -102,18 +104,18 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
         pageSize: 10
       },
       query: {}
-    } as unknown as ApiRequestProps)) as { list: Array<{ imagePreviewUrl?: string }> };
+    } as ApiRequestProps)) as { list: Array<{ imagePreviewUrl?: string }> };
 
     // 1. replaceS3KeysToPreviewUrls 应接收针对本 datasetId 的 filter
-    expect(mockReplaceS3KeysToPreviewUrls).toHaveBeenCalledWith(
-      ['question', 'answer'],
-      { ttlMs: 60 * 60 * 1000 },
-      expect.objectContaining({
+    expect(mockReplaceS3KeysToPreviewUrls).toHaveBeenCalledWith({
+      documentQuoteTexts: ['question', 'answer'],
+      expiry: { ttlMs: 60 * 60 * 1000 },
+      options: expect.objectContaining({
         filter: expect.any(Function)
       })
-    );
+    });
 
-    const filter = mockReplaceS3KeysToPreviewUrls.mock.calls[0]?.[2]?.filter;
+    const filter = mockReplaceS3KeysToPreviewUrls.mock.calls[0]?.[0]?.options?.filter;
     expect(filter(`dataset/${datasetId}/valid.png`)).toBe(true);
     expect(filter('dataset/foreign-dataset/secret.png')).toBe(false);
     expect(filter('chat/app/user/chat/image.png')).toBe(false);
@@ -144,7 +146,7 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
         pageSize: 10
       },
       query: {}
-    } as unknown as ApiRequestProps)) as { list: Array<{ imagePreviewUrl?: string }> };
+    } as ApiRequestProps)) as { list: Array<{ imagePreviewUrl?: string }> };
 
     expect(mockGetFileMetadata).toHaveBeenCalledWith(ownImageId);
     expect(mockCreateS3DownloadAccessUrl).toHaveBeenCalledWith(

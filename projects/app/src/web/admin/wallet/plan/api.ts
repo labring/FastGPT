@@ -54,11 +54,16 @@ export type AdminUpdatePlanData = Partial<AdminPlanType> & {
 };
 
 export const getPlans = (data: GetPlansBodyType) =>
-  POST<PaginationResponse<AdminPlanType>>('/proApi/admin/wallet/plan/getPlans', data, {
-    maxQuantity: 1
+  POST<PaginationResponse<AdminPlanType>>({
+    url: '/proApi/admin/wallet/plan/getPlans',
+    data,
+    config: {
+      maxQuantity: 1
+    }
   });
 
-export const addPlan = (data: AdminAddPlanData) => POST('/proApi/admin/wallet/plan/addPlans', data);
+export const addPlan = (data: AdminAddPlanData) =>
+  POST({ url: '/proApi/admin/wallet/plan/addPlans', data });
 
 export const updatePlan = (data: AdminUpdatePlanData) =>
-  POST('/proApi/admin/wallet/plan/updatePlan', data);
+  POST({ url: '/proApi/admin/wallet/plan/updatePlan', data });

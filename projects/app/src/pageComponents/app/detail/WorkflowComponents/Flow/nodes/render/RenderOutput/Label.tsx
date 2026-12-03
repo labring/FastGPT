@@ -43,9 +43,9 @@ const OutputLabel = ({ nodeId, output }: { nodeId: string; output: FlowNodeOutpu
           mr={1}
           ml={output.type === FlowNodeOutputTypeEnum.source ? 1 : 0}
         >
-          {t(label as any)}
+          {t(label)}
         </Box>
-        {description && <QuestionTip className="nodrag" ml={1} label={t(description as any)} />}
+        {description && <QuestionTip className="nodrag" ml={1} label={t(description)} />}
         <ValueTypeLabel className="nodrag" valueType={valueType} valueDesc={valueDesc} />
 
         {output.deprecated && (
@@ -90,7 +90,7 @@ const OutputLabel = ({ nodeId, output }: { nodeId: string; output: FlowNodeOutpu
       {output.type === FlowNodeOutputTypeEnum.source && (
         <MySourceHandle
           nodeId={nodeId}
-          handleId={getHandleId(nodeId, 'source', output.key)}
+          handleId={getHandleId({ nodeId, type: 'source', key: output.key })}
           translate={sourceTranslate}
           position={Position.Right}
           nodeAnchored

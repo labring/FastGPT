@@ -285,7 +285,7 @@ export type AppsLogsSearchRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
     } | null;
     /** 按 tmbId 解析的鉴权成员信息，仅用于展示 */
     authMember?: {
@@ -294,7 +294,7 @@ export type AppsLogsSearchRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
     } | null;
     /** 版本名称 */
     versionName?: string | null;
@@ -8323,7 +8323,7 @@ export type DatasetsListRes = {
       /** 成员头像 */
       avatar?: string | null;
       /** 成员状态 */
-      status: 'active' | 'leave' | 'forbidden';
+      status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
     };
   }>;
 };
@@ -8729,7 +8729,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8798,7 +8798,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8846,7 +8846,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8888,7 +8888,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
           };
           /** 模型图标 */
           avatar?: string;
@@ -8933,7 +8933,7 @@ export type ModelsCatalogRes = {
             /** 成员头像 */
             avatar?: string | null;
             /** 成员状态 */
-            status: 'active' | 'leave' | 'forbidden';
+            status: 'active' | 'pendingLeave' | 'leave' | 'forbidden';
           };
           /** 模型图标 */
           avatar?: string;

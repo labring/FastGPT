@@ -23,7 +23,7 @@ import {
   writeSandboxRuntimeState
 } from '../state';
 import { extractToSandboxDirectory } from '../../ideAgent';
-import { runWithSandboxPvcMaxCapacityRetry } from '../../pvcResize/service';
+import { runWithSandboxPvcDiskFullRetry } from '../../pvcResize/service';
 import { openSkillPackageTarZstStream } from '../../../../skill/package/storage';
 
 const logger = getLogger(LogCategories.MODULE.AI.AGENT);
@@ -246,8 +246,9 @@ export const injectAgentSkillFilesToSandbox = async ({
 
     try {
       // 逐包流式解压并在首次 ENOSPC 时清理临时目录、在线扩容至上限后重试一次，避免并发写盘与目录清理争用。
-      await runWithSandboxPvcMaxCapacityRetry({
+      await runWithSandboxPvcDiskFullRetry({
         sandbox,
+        strategy: 'max',
         signal,
         beforeRetry: cleanupTempDirs,
         run: async () => {

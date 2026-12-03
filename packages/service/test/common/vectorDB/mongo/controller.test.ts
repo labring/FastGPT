@@ -171,7 +171,13 @@ describe('Mongo embedding initialization', () => {
     const sync = vi
       .spyOn(MongoIndexManager, 'syncModelIndexes')
       .mockRejectedValueOnce(new Error('index error'))
-      .mockResolvedValue({} as never);
+      .mockResolvedValue({
+        modelName: 'dataset_data_embeddings',
+        collectionName: 'dataset_data_embeddings',
+        toDrop: [],
+        toCreate: [],
+        cleanupReport: { apply: false, items: [] }
+      });
     await expect(initEmbeddingMongo()).rejects.toThrow('index error');
     await Promise.all([initEmbeddingMongo(), initEmbeddingMongo()]);
     await initEmbeddingMongo();

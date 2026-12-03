@@ -1,5 +1,6 @@
 import type { Readable } from 'node:stream';
-import { MongoS3TTL } from '../../models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { getFileS3Key } from '../../utils';
 import { S3PrivateBucket } from '../../buckets/private';
 import { createS3FileSource } from '../../../file/read/source';
@@ -60,7 +61,7 @@ export class S3TempFileSource extends S3PrivateBucket {
       throw error;
     }
 
-    await MongoS3TTL.deleteOne({ minioKey: key, bucketName: this.bucketName });
+    await injectRepo(S3TtlRepoToken).deleteByKey({ minioKey: key, bucketName: this.bucketName });
   }
 }
 

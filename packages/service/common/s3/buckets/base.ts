@@ -42,7 +42,8 @@ import {
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { getAbortError, throwIfAborted } from '@fastgpt/global/common/system/utils';
-import { MongoS3TTL } from '../models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { addHours, addMinutes, differenceInHours, differenceInSeconds } from 'date-fns';
 import { getLogger, LogCategories } from '../../logger';
 import { addS3DelJob } from '../queue/delete';
@@ -158,7 +159,7 @@ export class S3BaseBucket {
     assertStorageObjectKey(to, 'targetKey');
     const targetKey = to;
     if (options?.temporary) {
-      await MongoS3TTL.create({
+      await injectRepo(S3TtlRepoToken).create({
         minioKey: targetKey,
         bucketName: this.bucketName,
         expiredTime: addHours(new Date(), 24)
@@ -247,39 +248,20 @@ export class S3BaseBucket {
 
   /** 将已完成的 Multipart TTL 转为普通对象 TTL；失败必须向上抛出以便后续重试。 */
   private async finalizeMultipartTtl({ key, uploadId }: { key: string; uploadId: string }) {
-    const result = await MongoS3TTL.updateOne(
-      {
-        minioKey: key,
-        bucketName: this.bucketName,
-        'multipart.uploadId': uploadId
-      },
-      {
-        $unset: {
-          multipart: 1
-        }
-      }
-    );
-
-    if (result.matchedCount === 1) return;
+    const status = await injectRepo(S3TtlRepoToken).finalizeMultipartUpload({
+      minioKey: key,
+      bucketName: this.bucketName,
+      uploadId
+    });
 
     // completion 可以重复调用；如果 TTL 已经被成功转换，直接视为幂等成功。
-    const pendingMultipartTtl = await MongoS3TTL.exists({
-      minioKey: key,
-      bucketName: this.bucketName,
-      'multipart.uploadId': uploadId
-    });
-    if (pendingMultipartTtl) {
+    if (status === 'finalized' || status === 'already_finalized') {
+      return;
+    }
+    if (status === 'pending_multipart') {
       throw new Error('Multipart TTL finalization did not remove the Multipart marker');
     }
-
-    const finalizedTtl = await MongoS3TTL.exists({
-      minioKey: key,
-      bucketName: this.bucketName,
-      multipart: { $exists: false }
-    });
-    if (!finalizedTtl) {
-      throw new Error('Multipart TTL record not found during finalization');
-    }
+    throw new Error('Multipart TTL record not found during finalization');
   }
 
   async isObjectExists(key: string) {
@@ -358,7 +340,7 @@ export class S3BaseBucket {
       };
 
       if (expiredHours) {
-        await MongoS3TTL.create({
+        await injectRepo(S3TtlRepoToken).create({
           minioKey: parsedParams.rawKey,
           bucketName: this.bucketName,
           expiredTime: addHours(new Date(), expiredHours)
@@ -489,7 +471,7 @@ export class S3BaseBucket {
       });
 
       // 先保存 uploadId，再创建 session。若进程在 session 创建前退出，cron 仍能凭 TTL Abort 分片。
-      await MongoS3TTL.create({
+      await injectRepo(S3TtlRepoToken).create({
         minioKey: parsedParams.rawKey,
         bucketName: this.bucketName,
         expiredTime: addHours(new Date(), expiredHours),
@@ -556,16 +538,18 @@ export class S3BaseBucket {
         }
 
         if (multipartTtlCreated && providerAbortConfirmed) {
-          await MongoS3TTL.deleteOne({
-            minioKey: multipartUpload.key,
-            bucketName: this.bucketName,
-            'multipart.uploadId': multipartUpload.uploadId
-          }).catch((ttlError) => {
-            logger.error('Failed to remove Multipart TTL after initialization cleanup', {
-              key: multipartUpload?.key,
-              error: ttlError
+          await injectRepo(S3TtlRepoToken)
+            .deleteMultipartUpload({
+              minioKey: multipartUpload.key,
+              bucketName: this.bucketName,
+              uploadId: multipartUpload.uploadId
+            })
+            .catch((ttlError) => {
+              logger.error('Failed to remove Multipart TTL after initialization cleanup', {
+                key: multipartUpload?.key,
+                error: ttlError
+              });
             });
-          });
         }
       }
 
@@ -674,10 +658,10 @@ export class S3BaseBucket {
         throw new Error('Multipart completion attempt is missing');
       }
 
-      const markedCompleted = await markS3MultipartUploadCompleted(
-        params.token,
+      const markedCompleted = await markS3MultipartUploadCompleted({
+        token: params.token,
         completionAttemptId
-      );
+      });
       if (!markedCompleted) {
         throw new Error('Multipart upload session state changed during complete');
       }
@@ -801,10 +785,10 @@ export class S3BaseBucket {
 
       // 先用 attempt CAS 结束当前 completion 权，再执行 provider Abort。
       // 如果 worker 已被 reclaim，CAS 失败时必须直接退出，禁止 stale worker Abort 共享 uploadId。
-      const markedAborted = await markS3MultipartUploadCompleteFailed(
-        params.token,
-        activeCompletionAttemptId
-      );
+      const markedAborted = await markS3MultipartUploadCompleteFailed({
+        token: params.token,
+        completionAttemptId: activeCompletionAttemptId
+      });
       if (!markedAborted) {
         logger.warn('Multipart completion lease lost before abort', {
           key: payload.objectKey,
@@ -846,10 +830,10 @@ export class S3BaseBucket {
             totalSize: multipart.totalSize
           });
         }
-        await MongoS3TTL.deleteOne({
+        await injectRepo(S3TtlRepoToken).deleteMultipartUpload({
           minioKey: payload.objectKey,
           bucketName: payload.bucketName,
-          'multipart.uploadId': multipart.uploadId
+          uploadId: multipart.uploadId
         });
       }
       throw error;
@@ -910,10 +894,10 @@ export class S3BaseBucket {
     } catch (error) {
       if (!isNoSuchMultipartUploadError(error)) throw error;
     }
-    await MongoS3TTL.deleteOne({
+    await injectRepo(S3TtlRepoToken).deleteMultipartUpload({
       minioKey: payload.objectKey,
       bucketName: payload.bucketName,
-      'multipart.uploadId': multipart.uploadId
+      uploadId: multipart.uploadId
     });
 
     return {
@@ -1023,7 +1007,7 @@ export class S3BaseBucket {
     assertStorageObjectKey(params.key);
     throwIfAborted(params.signal);
 
-    await MongoS3TTL.create({
+    await injectRepo(S3TtlRepoToken).create({
       minioKey: params.key,
       bucketName: this.bucketName,
       expiredTime: params.expiredTime
@@ -1124,7 +1108,7 @@ export class S3BaseBucket {
    * 未知总长流的自适应分片上传：
    * - 总大小 `<= 5 MiB` 走单次 `uploadObject`；
    * - `> 5 MiB` 自动走多厂商统一的 S3 Multipart Upload，按分片实时推流并在失败/中断时主动 abort；
-   * - 若提供 `expiredTime`，会先登记 `MongoS3TTL` 以便失败或未提交的孤立对象由清理任务自动回收。
+   * - 若提供 `expiredTime`，会先登记 S3 TTL 以便失败或未提交的孤立对象由清理任务自动回收。
    */
   protected async uploadStreamWithMultipart(params: {
     key: string;
@@ -1134,7 +1118,7 @@ export class S3BaseBucket {
     expiredTime?: Date;
     signal?: AbortSignal;
   }): Promise<{ sizeBytes: number }> {
-    // 1. 在任何校验或异步数据库写入（如 MongoS3TTL.create）之前立即接管上游流错误与中断信号，避免前置窗口泄漏流或抛出 uncaughtException。
+    // 1. 在任何校验或异步数据库写入（如 injectRepo(S3TtlRepoToken).create）之前立即接管上游流错误与中断信号，避免前置窗口泄漏流或抛出 uncaughtException。
     let bodyError: Error | undefined;
     const onBodyError = (error: unknown) => {
       if (!bodyError) {
@@ -1151,17 +1135,19 @@ export class S3BaseBucket {
     params.signal?.addEventListener('abort', onAbort, { once: true });
 
     let uploadId: string | undefined;
-    let ttlRecordId: unknown;
+    let ttlRecordId: string | undefined;
     let hasTemporaryMultipartTtl = false;
 
     const clearMultipartTtlMarker = async () => {
       if (!ttlRecordId) return;
       if (hasTemporaryMultipartTtl) {
-        await MongoS3TTL.deleteOne({ _id: ttlRecordId }).catch(() => undefined);
+        await injectRepo(S3TtlRepoToken)
+          .deleteById({ id: ttlRecordId })
+          .catch(() => undefined);
       } else {
-        await MongoS3TTL.updateOne({ _id: ttlRecordId }, { $unset: { multipart: '' } }).catch(
-          () => undefined
-        );
+        await injectRepo(S3TtlRepoToken)
+          .clearMultipartMarkerById({ id: ttlRecordId })
+          .catch(() => undefined);
       }
     };
 
@@ -1171,7 +1157,7 @@ export class S3BaseBucket {
 
       const partSizeBytes = S3_STREAM_MULTIPART_PART_SIZE_BYTES;
       if (params.expiredTime) {
-        const ttlDoc = await MongoS3TTL.create({
+        const ttlDoc = await injectRepo(S3TtlRepoToken).create({
           minioKey: params.key,
           bucketName: this.bucketName,
           expiredTime: params.expiredTime
@@ -1248,19 +1234,21 @@ export class S3BaseBucket {
             uploadId = initiated.uploadId;
 
             if (ttlRecordId) {
-              await MongoS3TTL.updateOne(
-                { _id: ttlRecordId },
-                { $set: { multipart: { uploadId } } }
-              ).catch((ttlError) => {
-                logger.warn('Failed to attach multipart uploadId to S3 TTL record', {
-                  key: params.key,
-                  uploadId,
-                  error: ttlError
+              await injectRepo(S3TtlRepoToken)
+                .markMultipartUploadById({
+                  id: ttlRecordId,
+                  uploadId
+                })
+                .catch((ttlError) => {
+                  logger.warn('Failed to attach multipart uploadId to S3 TTL record', {
+                    key: params.key,
+                    uploadId,
+                    error: ttlError
+                  });
                 });
-              });
             } else {
               try {
-                const tempTtlDoc = await MongoS3TTL.create({
+                const tempTtlDoc = await injectRepo(S3TtlRepoToken).create({
                   minioKey: params.key,
                   bucketName: this.bucketName,
                   expiredTime: addHours(new Date(), S3_MULTIPART_SESSION_EXPIRE_HOURS),

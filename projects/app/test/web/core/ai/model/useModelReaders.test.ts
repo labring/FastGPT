@@ -19,7 +19,7 @@ vi.mock('react', async (importOriginal) => ({
     return [
       mocks.states[index],
       (value: unknown) => {
-        mocks.states[index] = value;
+        mocks.states[index] = typeof value === 'function' ? value(mocks.states[index]) : value;
       }
     ];
   },

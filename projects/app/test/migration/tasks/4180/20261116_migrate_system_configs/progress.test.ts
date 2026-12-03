@@ -368,13 +368,15 @@ describe('system configuration migration with the real runner', () => {
       type: SystemConfigsTypeEnum.modelStatusProbe,
       value: { enabled: false, webhookToken: token }
     });
-    const damaged = await MongoSystemInstanceConfig.collection.insertOne({
+    const damagedDoc = {
       domain: 'security',
       schemaVersion: 1,
       revision: 7,
       explicitDefaultPaths: ['useIpLimit'],
-      overrides: null as unknown as Record<string, unknown>
-    });
+      overrides: {}
+    };
+    Reflect.set(damagedDoc, 'overrides', null);
+    const damaged = await MongoSystemInstanceConfig.collection.insertOne(damagedDoc);
 
     const runner = createRunner('system-config-damaged-security');
     const state = getSystemConfigRuntimeState();
@@ -434,7 +436,7 @@ describe('system configuration migration with the real runner', () => {
         })
       ).resolves.toEqual({ code: expect.any(String) });
       const setHeader = vi.fn();
-      setCookie({ setHeader } as unknown as Parameters<typeof setCookie>[0], 'test-session');
+      Reflect.apply(setCookie, undefined, [{ setHeader }, 'test-session']);
       expect(setHeader).toHaveBeenCalledWith('Set-Cookie', expect.stringContaining('HttpOnly'));
 
       const view = await systemInstanceConfig.readForEdit('security', 'pro');

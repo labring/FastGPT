@@ -10,6 +10,7 @@ import {
 } from '@/web/core/workflow/editor/canvas/projectWorkflowCanvas';
 import * as coreConnections from '@fastgpt/workflow-core/edge/validation';
 import type { Edge, Node, NodePositionChange, XYPosition } from '@xyflow/react';
+import type { TFunction } from 'i18next';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 
 const controllerState = vi.hoisted(() => ({
@@ -484,7 +485,7 @@ describe('canvas connection submission', () => {
         edges: [],
         chatConfig: {}
       },
-      t: ((key: string) => key) as never
+      t: ((key: string) => key) as TFunction
     });
     controllerState.connectEdge.mockImplementation((edge) =>
       controllerState.runtime!.dispatch({ type: 'connectEdge', edge })

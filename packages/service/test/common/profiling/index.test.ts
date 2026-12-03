@@ -1,25 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-type ProfilePayload = {
-  kind: string;
-  toolName?: string;
-  ok: boolean;
-  error?: string;
-  totalMs: number;
-  stages: Record<string, { n: number; ms: number; params?: Record<string, unknown>[] }>;
-  mongo: { ops: number; ms: number; top: Record<string, number> };
-  inflight: number;
-  cpuMs: number;
-  elu: number;
-  meta?: Record<string, unknown>;
-};
+import type { RequestProfilePayload } from '@fastgpt/service/common/profiling';
 
 type ProfilingModule = typeof import('@fastgpt/service/common/profiling');
 let loggerMocks: { info: ReturnType<typeof vi.fn>; warn: ReturnType<typeof vi.fn> };
 let recordMetric: ReturnType<typeof vi.fn>;
 let profiling: ProfilingModule;
 
-const getLastPayload = (): ProfilePayload => {
+const getLastPayload = (): RequestProfilePayload => {
   const lastCall = loggerMocks.info.mock.calls.at(-1);
   expect(lastCall).toBeDefined();
 
@@ -29,7 +16,8 @@ const getLastPayload = (): ProfilePayload => {
     .replaceAll('{{', '{')
     .replaceAll('}}', '}');
 
-  return JSON.parse(json) as ProfilePayload;
+  const parsed: unknown = JSON.parse(json);
+  return profiling.RequestProfilePayloadSchema.parse(parsed);
 };
 
 // profiler 会被 common/mongo 在 setup 阶段提前加载，必须先重置模块注册表再注入 mock。

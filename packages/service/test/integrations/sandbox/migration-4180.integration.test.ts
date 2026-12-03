@@ -258,8 +258,8 @@ describe
       await MongoSandboxInstance.deleteMany({});
       await getLegacySandboxInstanceCollection().deleteMany({});
       await MongoSandboxInstance.db
-        .collection(systemMigrationStateCollectionName)
-        .deleteMany({ _id: sandboxMigrationId as never });
+        .collection<{ _id: string }>(systemMigrationStateCollectionName)
+        .deleteMany({ _id: sandboxMigrationId });
       await MongoAgentSkills.deleteMany({});
       await MongoAgentSkillsVersion.deleteMany({});
       await MongoApp.deleteMany({});

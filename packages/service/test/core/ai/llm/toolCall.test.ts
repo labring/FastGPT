@@ -751,10 +751,13 @@ describe('promptToolCallMessageRewrite function tests', () => {
     });
 
     it('should handle tool message with null content without throwing', () => {
-      const messages: ChatCompletionMessageParam[] = [
-        { role: 'user', content: 'Test' },
-        { role: 'tool', tool_call_id: 'call_123', content: null as unknown as string }
-      ];
+      const toolMsg: ChatCompletionMessageParam = {
+        role: 'tool',
+        tool_call_id: 'call_123',
+        content: ''
+      };
+      Reflect.set(toolMsg, 'content', null);
+      const messages: ChatCompletionMessageParam[] = [{ role: 'user', content: 'Test' }, toolMsg];
       const tools: ChatCompletionTool[] = [];
 
       const result = promptToolCallMessageRewrite(messages, tools);

@@ -1,7 +1,8 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React from 'react';
 import { Box, Flex, type FlexProps } from '@chakra-ui/react';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
+import { useOverflowCount } from '@fastgpt/web/hooks/useOverflowCount';
 import dayjs from 'dayjs';
 import { formatTime2YMDHM } from '@fastgpt/global/common/string/time';
 import {
@@ -17,46 +18,6 @@ export type CollectionTagDisplayItem = string | { tag: string; value?: string | 
 
 export const OVERFLOW_CHIP_GAP_PX = 8;
 
-/**
- * 根据测量宽度计算可见 chip 数量。
- * 若多选且连第 1 个 chip 都无法完整放下，返回 0（仅渲染 +n）；只选 1 个时仍保留该项供截断省略。
- */
-const countVisibleOverflowChips = ({
-  chipWidths,
-  overflowWidth,
-  containerWidth,
-  gapPx = OVERFLOW_CHIP_GAP_PX
-}: {
-  chipWidths: number[];
-  overflowWidth: number;
-  containerWidth: number;
-  gapPx?: number;
-}): number => {
-  if (chipWidths.length === 0) return 0;
-
-  let usedWidth = 0;
-  let visibleCount = chipWidths.length;
-
-  for (let i = 0; i < chipWidths.length; i++) {
-    const isLast = i === chipWidths.length - 1;
-    const gap = isLast ? 0 : gapPx;
-    const reserved = isLast ? 0 : overflowWidth;
-
-    if (usedWidth + chipWidths[i] + gap + reserved <= containerWidth) {
-      usedWidth += chipWidths[i] + gap;
-      continue;
-    }
-
-    visibleCount = i;
-    break;
-  }
-
-  if (visibleCount === 0) {
-    return chipWidths.length > 1 ? 0 : 1;
-  }
-  return visibleCount;
-};
-
 /** 列表/选项输入共用的 chip 溢出测量。itemKey 变化时重新量。 */
 export const useOverflowChipCount = ({
   itemKey,
@@ -66,40 +27,14 @@ export const useOverflowChipCount = ({
   itemKey: unknown;
   itemCount: number;
   gapPx?: number;
-}) => {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const measureRef = useRef<HTMLDivElement>(null);
-  const [visibleCount, setVisibleCount] = useState(itemCount);
-
-  useLayoutEffect(() => {
-    const container = containerRef.current;
-    const measure = measureRef.current;
-    if (!container || !measure) {
-      setVisibleCount(itemCount);
-      return;
-    }
-
-    const calculate = () => {
-      const chipEls = Array.from(measure.querySelectorAll('[data-tag-chip]')) as HTMLElement[];
-      const overflowEl = measure.querySelector('[data-overflow-chip]') as HTMLElement | null;
-      setVisibleCount(
-        countVisibleOverflowChips({
-          chipWidths: chipEls.map((el) => el.offsetWidth),
-          overflowWidth: overflowEl?.offsetWidth ?? 0,
-          containerWidth: container.offsetWidth,
-          gapPx
-        })
-      );
-    };
-
-    calculate();
-    const observer = new ResizeObserver(calculate);
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [gapPx, itemCount, itemKey]);
-
-  return { containerRef, measureRef, visibleCount };
-};
+}) =>
+  useOverflowCount({
+    itemKey,
+    itemCount,
+    gapPx,
+    itemSelector: '[data-tag-chip]',
+    badgeSelector: '[data-overflow-chip]'
+  });
 
 export const formatCollectionTagValueText = (
   value: string | number | string[] | undefined,

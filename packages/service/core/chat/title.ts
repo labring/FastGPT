@@ -371,11 +371,11 @@ export const createGeneratedChatTitleSender = ({
       return titleResultPromise;
     }
 
-    return withTimeout(
-      titleResultPromise,
+    return withTimeout({
+      promise: titleResultPromise,
       timeoutMs,
-      `Send chat title timed out after ${timeoutMs}ms`
-    ).catch(() => undefined);
+      timeoutMessage: `Send chat title timed out after ${timeoutMs}ms`
+    }).catch(() => undefined);
   };
 
   const sendTitle = (timeoutMs?: number) => {

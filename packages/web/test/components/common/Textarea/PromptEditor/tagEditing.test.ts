@@ -132,13 +132,17 @@ describe('PromptEditor 变量标签', () => {
     };
 
     const unregister = mergeRegister(
-      ...registerLexicalTextEntity(editor, getMatch, VariableLabelNode, (textNode) =>
-        $createVariableLabelNode({
-          variableKey: textNode.getTextContent(),
-          variableLabel: 'node.key',
-          nodeAvatar: ''
-        })
-      )
+      ...registerLexicalTextEntity({
+        editor,
+        getMatch,
+        targetNode: VariableLabelNode,
+        createNode: (textNode) =>
+          $createVariableLabelNode({
+            variableKey: textNode.getTextContent(),
+            variableLabel: 'node.key',
+            nodeAvatar: ''
+          })
+      })
     );
 
     try {

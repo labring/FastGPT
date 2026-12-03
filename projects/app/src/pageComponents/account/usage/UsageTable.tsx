@@ -113,10 +113,10 @@ const UsageTableList = ({
                 <Td>
                   <UsageMember member={item.sourceMember} />
                 </Td>
-                <Td>{t(UsageSourceMap[item.source]?.label as any) || '-'}</Td>
+                <Td>{t(UsageSourceMap[item.source]?.label) || '-'}</Td>
                 <Td maxW={'400px'}>
-                  <MyTooltip label={t(item.appName as any)} showOnlyWhenOverflow>
-                    <Box className="textEllipsis">{t(item.appName as any) || '-'}</Box>
+                  <MyTooltip label={t(item.appName)} showOnlyWhenOverflow>
+                    <Box className="textEllipsis">{t(item.appName) || '-'}</Box>
                   </MyTooltip>
                 </Td>
                 <Td>{formatNumber(item.totalPoints) || 0}</Td>

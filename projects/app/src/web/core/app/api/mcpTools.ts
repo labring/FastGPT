@@ -30,18 +30,22 @@ const requestMcp = <T>(request: () => Promise<T>) => request().catch(normalizeMc
 
 /* ============ mcp tools ============== */
 export const postCreateMCPTools = (data: CreateMcpToolsBodyType) =>
-  POST<CreateAppResponseType>('/core/app/mcpTools/create', data);
+  POST<CreateAppResponseType>({ url: '/core/app/mcpTools/create', data });
 
 export const postUpdateMCPTools = (data: UpdateMcpToolsBodyType) =>
-  PUT<UpdateMcpToolsResponseType>('/core/app/mcpTools/update', data);
+  PUT<UpdateMcpToolsResponseType>({ url: '/core/app/mcpTools/update', data });
 
 export const getMCPTools = (data: GetMcpToolsBodyType) =>
-  requestMcp(() => POST<GetMcpToolsResponseType>('/core/app/mcpTools/getTools', data));
+  requestMcp(() => POST<GetMcpToolsResponseType>({ url: '/core/app/mcpTools/getTools', data }));
 
 export const postRunMCPTool = (data: RunMcpToolBodyType) =>
   requestMcp(() =>
-    POST<RunMcpToolResponseType>('/core/app/mcpTools/runTool', data, { timeout: 600000 })
+    POST<RunMcpToolResponseType>({
+      url: '/core/app/mcpTools/runTool',
+      data,
+      config: { timeout: 600000 }
+    })
   );
 
 export const getMcpChildren = (data: GetMcpChildrenQueryType) =>
-  GET<GetMcpChildrenResponseType>('/core/app/mcpTools/getChildren', data);
+  GET<GetMcpChildrenResponseType>({ url: '/core/app/mcpTools/getChildren', params: data });

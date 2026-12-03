@@ -55,6 +55,10 @@ const TeamMemberSchema = new Schema({
     type: String,
     enum: Object.keys(TeamMemberStatusMap)
   },
+  /** 进入 pendingLeave 前是否已处于管理员手动停用状态（forbidden），用于在待交接期间持续阻断已停用凭证并在同步复出时保留停用决定。 */
+  forbiddenBeforePendingLeave: {
+    type: Boolean
+  },
   createTime: {
     type: Date,
     default: () => new Date()

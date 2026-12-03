@@ -140,25 +140,25 @@ const BillDetailModal = ({ billId, onClose }: BillDetailModalProps) => {
       {bill?.type && (
         <Flex alignItems={'center'} pb={4}>
           <FormLabel flex={'0 0 120px'}>{t('account:order_type')}:</FormLabel>
-          <Box>{t(billTypeMap[bill.type]?.label as any)}</Box>
+          <Box>{t(billTypeMap[bill.type]?.label)}</Box>
         </Flex>
       )}
       {bill?.status && (
         <Flex alignItems={'center'} pb={4}>
           <FormLabel flex={'0 0 120px'}>{t('account:status')}:</FormLabel>
-          <Box>{t(billStatusMap[bill.status]?.label as any)}</Box>
+          <Box>{t(billStatusMap[bill.status]?.label)}</Box>
         </Flex>
       )}
       {!!bill?.discountCouponName && (
         <Flex alignItems={'center'} pb={4}>
           <FormLabel flex={'0 0 120px'}>{t('discount_coupon:discount_coupon')}:</FormLabel>
-          <Box>{t(bill?.discountCouponName as any)}</Box>
+          <Box>{t(bill.discountCouponName)}</Box>
         </Flex>
       )}
       {!!bill?.metadata?.payWay && (
         <Flex alignItems={'center'} pb={4}>
           <FormLabel flex={'0 0 120px'}>{t('account:payment_method')}:</FormLabel>
-          <Box>{t(billPayWayMap[bill?.metadata.payWay]?.label as any)}</Box>
+          <Box>{t(billPayWayMap[bill.metadata.payWay]?.label)}</Box>
         </Flex>
       )}
       {!!bill?.price && (
@@ -180,13 +180,13 @@ const BillDetailModal = ({ billId, onClose }: BillDetailModalProps) => {
       {!!bill?.metadata?.subMode && (
         <Flex alignItems={'center'} pb={4}>
           <FormLabel flex={'0 0 120px'}>{t('account:subscription_period')}:</FormLabel>
-          <Box>{t(subModeMap[bill.metadata.subMode]?.label as any)}</Box>
+          <Box>{t(subModeMap[bill.metadata.subMode]?.label)}</Box>
         </Flex>
       )}
       {!!bill?.metadata?.standSubLevel && (
         <Flex alignItems={'center'} pb={4}>
           <FormLabel flex={'0 0 120px'}>{t('account:subscription_package')}:</FormLabel>
-          <Box>{t(standardSubLevelMap[bill.metadata.standSubLevel]?.label as any)}</Box>
+          <Box>{t(standardSubLevelMap[bill.metadata.standSubLevel]?.label)}</Box>
         </Flex>
       )}
       {bill?.metadata?.month !== undefined && (
@@ -213,7 +213,7 @@ const BillDetailModal = ({ billId, onClose }: BillDetailModalProps) => {
           <Box flex={1} fontSize="sm" color="gray.600">
             {customConfigItems.map((item, idx) => (
               <Box key={idx} pb={0.5}>
-                {t(item.key as any)}: {item.value}
+                {t(item.key)}: {item.value}
                 {item.unit &&
                   (item.unit === 'day'
                     ? t('account:day')

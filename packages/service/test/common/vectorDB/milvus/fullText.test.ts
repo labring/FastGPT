@@ -1,9 +1,45 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { FunctionType } from '@zilliz/milvus2-sdk-node';
 import type { FullTextSearchProps } from '@fastgpt/service/common/vectorDB/type';
 import { assertFullTextCapability } from '@fastgpt/service/common/vectorDB/milvus/fullText';
 
+type FullTextCapabilityClient = Parameters<typeof assertFullTextCapability>[0];
+type DescribeCollectionRes = Awaited<ReturnType<FullTextCapabilityClient['describeCollection']>>;
+type DescribeIndexRes = Awaited<ReturnType<FullTextCapabilityClient['describeIndex']>>;
+type MockFieldSchema = Partial<NonNullable<DescribeCollectionRes['schema']>['fields'][number]>;
+type MockFunctionSchema = Partial<
+  NonNullable<NonNullable<DescribeCollectionRes['schema']>['functions']>[number]
+>;
+type MockIndexDescription = Partial<DescribeIndexRes['index_descriptions'][number]>;
+
+const buildDescribeCollectionRes = (schema: {
+  fields: MockFieldSchema[];
+  functions?: MockFunctionSchema[];
+}): DescribeCollectionRes => {
+  const partial: Partial<DescribeCollectionRes> = {
+    schema: {
+      fields: schema.fields as NonNullable<DescribeCollectionRes['schema']>['fields'],
+      ...(schema.functions
+        ? {
+            functions: schema.functions as NonNullable<
+              NonNullable<DescribeCollectionRes['schema']>['functions']
+            >
+          }
+        : {})
+    } as DescribeCollectionRes['schema']
+  };
+  return partial as DescribeCollectionRes;
+};
+
+const buildDescribeIndexRes = (indexDescriptions: MockIndexDescription[]): DescribeIndexRes => {
+  const partial: Partial<DescribeIndexRes> = {
+    index_descriptions: indexDescriptions as DescribeIndexRes['index_descriptions']
+  };
+  return partial as DescribeIndexRes;
+};
+
 const mockSearch = vi.fn();
-const mockDescribeCollection = vi.fn();
+const mockDescribeCollection = vi.fn<FullTextCapabilityClient['describeCollection']>();
 
 // 覆盖 constants:stub MILVUS_ADDRESS,避免 getClient() 因未配置而 reject
 vi.mock('@fastgpt/service/common/vectorDB/constants', async (importOriginal) => {
@@ -104,15 +140,19 @@ describe('MilvusCtrl.fullTextRecall', () => {
 
 describe('assertFullTextCapability', () => {
   it('TC-6.5 throws when sparse/text missing', async () => {
-    mockDescribeCollection.mockResolvedValue({ schema: { fields: [{ name: 'id' }] } });
-    await expect(
-      assertFullTextCapability({ describeCollection: mockDescribeCollection } as never)
-    ).rejects.toThrow(/full-text unsupported/);
+    mockDescribeCollection.mockResolvedValue(
+      buildDescribeCollectionRes({ fields: [{ name: 'id' }] })
+    );
+    const client: FullTextCapabilityClient = {
+      describeCollection: mockDescribeCollection,
+      describeIndex: vi.fn<FullTextCapabilityClient['describeIndex']>()
+    };
+    await expect(assertFullTextCapability(client)).rejects.toThrow(/full-text unsupported/);
   });
 
   const validClient = () => ({
-    describeCollection: vi.fn().mockResolvedValue({
-      schema: {
+    describeCollection: vi.fn<FullTextCapabilityClient['describeCollection']>().mockResolvedValue(
+      buildDescribeCollectionRes({
         fields: [
           { name: 'id' },
           {
@@ -124,23 +164,25 @@ describe('assertFullTextCapability', () => {
         functions: [
           {
             name: 'text_bm25_emb',
-            type: 'BM25',
+            type: FunctionType.BM25,
             input_field_names: ['text'],
             output_field_names: ['sparse']
           }
         ]
-      }
-    }),
-    describeIndex: vi.fn().mockResolvedValue({
-      index_descriptions: [
-        { field_name: 'sparse', params: [{ key: 'metric_type', value: 'BM25' }] }
-      ]
-    })
+      })
+    ),
+    describeIndex: vi
+      .fn<FullTextCapabilityClient['describeIndex']>()
+      .mockResolvedValue(
+        buildDescribeIndexRes([
+          { field_name: 'sparse', params: [{ key: 'metric_type', value: 'BM25' }] }
+        ])
+      )
   });
 
   it('TC-6.5e passes when function, analyzer and BM25 index present', async () => {
     const client = validClient();
-    await expect(assertFullTextCapability(client as never)).resolves.toBeUndefined();
+    await expect(assertFullTextCapability(client)).resolves.toBeUndefined();
     expect(client.describeIndex).toHaveBeenCalledWith(
       expect.objectContaining({ index_name: 'sparse_BM25' })
     );
@@ -148,56 +190,52 @@ describe('assertFullTextCapability', () => {
 
   it('TC-6.5b throws when BM25 function missing', async () => {
     const client = validClient();
-    client.describeCollection.mockResolvedValue({
-      schema: {
+    client.describeCollection.mockResolvedValue(
+      buildDescribeCollectionRes({
         fields: [
           { name: 'id' },
           { name: 'text', type_params: [{ key: 'analyzer_params', value: '{}' }] },
           { name: 'sparse' }
         ],
         functions: []
-      }
-    });
-    await expect(assertFullTextCapability(client as never)).rejects.toThrow(
-      /full-text unsupported/
+      })
     );
+    await expect(assertFullTextCapability(client)).rejects.toThrow(/full-text unsupported/);
     expect(client.describeIndex).not.toHaveBeenCalled();
   });
 
   it('TC-6.5f throws when text has no analyzer', async () => {
     const client = validClient();
-    client.describeCollection.mockResolvedValue({
-      schema: {
+    client.describeCollection.mockResolvedValue(
+      buildDescribeCollectionRes({
         fields: [{ name: 'id' }, { name: 'text' }, { name: 'sparse' }],
         functions: [
           {
             name: 'text_bm25_emb',
-            type: 'BM25',
+            type: FunctionType.BM25,
             input_field_names: ['text'],
             output_field_names: ['sparse']
           }
         ]
-      }
-    });
-    await expect(assertFullTextCapability(client as never)).rejects.toThrow(
-      /full-text unsupported/
+      })
     );
+    await expect(assertFullTextCapability(client)).rejects.toThrow(/full-text unsupported/);
   });
 
   it('TC-6.5c throws when sparse index metric is not BM25', async () => {
     const client = validClient();
-    client.describeIndex.mockResolvedValue({
-      index_descriptions: [
+    client.describeIndex.mockResolvedValue(
+      buildDescribeIndexRes([
         { field_name: 'sparse', params: [{ key: 'metric_type', value: 'IVF_FLAT' }] }
-      ]
-    });
-    await expect(assertFullTextCapability(client as never)).rejects.toThrow(/metric is not BM25/);
+      ])
+    );
+    await expect(assertFullTextCapability(client)).rejects.toThrow(/metric is not BM25/);
   });
 
   it('TC-6.5d throws when sparse index missing', async () => {
     const client = validClient();
-    client.describeIndex.mockResolvedValue({ index_descriptions: [] });
-    await expect(assertFullTextCapability(client as never)).rejects.toThrow(
+    client.describeIndex.mockResolvedValue(buildDescribeIndexRes([]));
+    await expect(assertFullTextCapability(client)).rejects.toThrow(
       /sparse index missing or metric is not BM25/
     );
   });

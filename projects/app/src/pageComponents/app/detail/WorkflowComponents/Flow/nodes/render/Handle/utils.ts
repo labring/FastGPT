@@ -65,7 +65,7 @@ export const getFoldedSourceHandleIds = (node: FoldableSourceHandleNode) => {
       .map((output) => output.key)
   );
 
-  const ids = keys.map((key) => getHandleId(nodeId, 'source', key));
-  if (node.catchError) ids.push(getHandleId(nodeId, 'source_catch', Position.Right));
+  const ids = keys.map((key) => getHandleId({ nodeId, type: 'source', key }));
+  if (node.catchError) ids.push(getHandleId({ nodeId, type: 'source_catch', key: Position.Right }));
   return [...new Set(ids)];
 };

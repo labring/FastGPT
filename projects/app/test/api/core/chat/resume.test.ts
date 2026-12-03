@@ -267,7 +267,7 @@ describe('stream resume api', () => {
       showCite: true
     } as any);
     vi.mocked(MongoApp.findById).mockReturnValue(createFindOneResult({ type: AppTypeEnum.simple }));
-    vi.mocked(addPreviewUrlToChatItems).mockImplementation(async (histories) => histories);
+    vi.mocked(addPreviewUrlToChatItems).mockImplementation(async ({ histories }) => histories);
   });
 
   it('should replay history in batches and then continue with live stream until done', async () => {
@@ -645,7 +645,7 @@ describe('stream resume api', () => {
     );
     expect(chunks[1]).toBe('event: done\ndata: [DONE]\n\n');
 
-    const payload = JSON.parse(chunks[0].replace(/^event: [^\n]+\ndata: /, '').trim()) as any;
+    const payload: unknown = JSON.parse(chunks[0].replace(/^event: [^\n]+\ndata: /, '').trim());
     expect(payload).toEqual({
       hasBeenRead: true,
       chatGenerateStatus: ChatGenerateStatusEnum.done,
@@ -772,7 +772,7 @@ describe('stream resume api', () => {
       );
       expect(chunks[4]).toBe('event: done\ndata: [DONE]\n\n');
 
-      const payload = JSON.parse(chunks[3].replace(/^event: [^\n]+\ndata: /, '').trim()) as any;
+      const payload: unknown = JSON.parse(chunks[3].replace(/^event: [^\n]+\ndata: /, '').trim());
       expect(payload).toEqual({
         hasBeenRead: true,
         chatGenerateStatus: ChatGenerateStatusEnum.done,
@@ -954,7 +954,9 @@ describe('stream resume api', () => {
       async () =>
         ({ histories: buildHistories(), total: 2, hasMorePrev: false, hasMoreNext: false }) as any
     );
-    vi.mocked(addPreviewUrlToChatItems).mockImplementation(async (items) => items as any);
+    vi.mocked(addPreviewUrlToChatItems).mockImplementation(
+      async ({ histories }) => histories as any
+    );
 
     vi.mocked(authChatTargetCrud).mockResolvedValueOnce({
       teamId,
@@ -1039,7 +1041,10 @@ describe('stream resume api', () => {
         nodeResponseMode: 'full'
       })
     );
-    expect(addPreviewUrlToChatItems).toHaveBeenCalledWith(expect.any(Array), 'workflowTool');
+    expect(addPreviewUrlToChatItems).toHaveBeenCalledWith({
+      histories: expect.any(Array),
+      type: 'workflowTool'
+    });
     expect((res.data as any).records.list[0]?.responseData).toEqual([
       expect.objectContaining({
         moduleType: FlowNodeTypeEnum.pluginOutput,

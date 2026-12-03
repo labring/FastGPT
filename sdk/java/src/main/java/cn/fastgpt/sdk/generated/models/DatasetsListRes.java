@@ -509,7 +509,7 @@ public final class DatasetsListRes {
 
     /**
      * 成员状态
-     * Allowed values: "active", "leave", "forbidden".
+     * Allowed values: "active", "pendingLeave", "leave", "forbidden".
      */
     @JsonProperty("status")
     public String status() {

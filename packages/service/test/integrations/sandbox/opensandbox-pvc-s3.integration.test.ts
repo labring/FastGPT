@@ -15,7 +15,8 @@ import {
 import { createTarZstStream, parseTarZstStream } from '@fastgpt/service/common/file/tarZst';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import {
   LEGACY_SANDBOX_ARCHIVE_PREFIX,
   S3SandboxSource
@@ -604,9 +605,10 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     const v2ProtectedClaim = `${vmConfig.volumeNamePrefix.toLowerCase()}-${v2ProtectedPvcCase.query.sandboxId}-0`;
     const legacyArchiveKey = `${LEGACY_SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(v2ProtectedPvcCase.query.sandboxId)}/package.zip`;
     const legacyCollection = getLegacySandboxInstanceCollection();
-    const migrationStateCollection = MongoSandboxInstance.db.collection(
-      systemMigrationStateCollectionName
-    );
+    const migrationStateCollection = MongoSandboxInstance.db.collection<{
+      _id: string;
+      status: SystemMigrationStatusEnum;
+    }>(systemMigrationStateCollectionName);
 
     cleanupTasks.push(
       () => cleanupAppSandbox(devboxCase.query, s3Sandbox),
@@ -622,7 +624,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
             ]
           }
         });
-        await migrationStateCollection.deleteMany({ _id: sandboxMigrationId as never });
+        await migrationStateCollection.deleteMany({ _id: sandboxMigrationId });
         await redisCacheAdapter.delete(getOrphanVolumeMarkerKey(v2ProtectedClaim)).catch(() => {});
         await deleteSessionVolume(v2ProtectedClaim, { allowLegacyUnlabeled: true }).catch(() => {});
         await s3Sandbox.removeObject(legacyArchiveKey).catch(() => {});
@@ -687,7 +689,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
 
     // 3. 迁移任务 succeeded 后放行重建 v3，且运行期物理删除 v3 不得篡改 v2 也不得删除 sandbox/archive/ 旧归档
     await migrationStateCollection.insertOne({
-      _id: sandboxMigrationId as never,
+      _id: sandboxMigrationId,
       status: SystemMigrationStatusEnum.succeeded
     });
     await s3Sandbox.client.uploadObject({
@@ -745,7 +747,9 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
       const versions = await MongoAgentSkillsVersion.find({ skillId }).lean();
       for (const v of versions) {
         await s3Skill.removeObject(v.storageKey).catch(() => undefined);
-        await MongoS3TTL.deleteMany({ minioKey: v.storageKey }).catch(() => undefined);
+        await injectRepo(S3TtlRepoToken)
+          .deleteByKeys({ bucketName: s3Skill.bucketName, minioKeys: [v.storageKey] })
+          .catch(() => undefined);
       }
       await MongoAgentSkillsVersion.deleteMany({ skillId }).catch(() => undefined);
       await MongoAgentSkills.deleteOne({ _id: skillId }).catch(() => undefined);
@@ -805,7 +809,12 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     expect(deployRes.storageKey).toMatch(/\.tar\.zst$/);
     expect(await s3Skill.isObjectExists(deployRes.storageKey)).toBe(true);
     // Mongo 事务应已清理该版本包的临时 TTL
-    expect(await MongoS3TTL.exists({ minioKey: deployRes.storageKey })).toBeNull();
+    expect(
+      await injectRepo(S3TtlRepoToken).findPendingKeys({
+        bucketName: s3Skill.bucketName,
+        keys: [deployRes.storageKey]
+      })
+    ).toEqual([]);
 
     // 下载 RustFS 上的 v2 .tar.zst 校验内容与 .gitignore 排除规则
     const dlStream = await s3Skill.getFileStream(deployRes.storageKey);

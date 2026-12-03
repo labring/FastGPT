@@ -2,6 +2,7 @@
 import { MongoApp } from '../../../core/app/schema';
 import { type AppWithPermissionType } from '@fastgpt/global/core/app/type';
 import {
+  AuthUserTypeEnum,
   PerResourceTypeEnum,
   ReadPermissionVal,
   ReadRoleVal
@@ -55,17 +56,20 @@ export const authAppByTmbId = async ({
   appId,
   per,
   isRoot,
-  tmbInfo
+  tmbInfo,
+  allowPendingLeave = true
 }: {
   tmbId: string;
   appId: string;
   per: PermissionValueType;
   isRoot?: boolean;
   tmbInfo?: Pick<TeamTmbItemType, 'teamId' | 'permission'>;
+  allowPendingLeave?: boolean;
 }): Promise<{
   app: AppWithPermissionType;
 }> => {
-  const { teamId, permission: tmbPer } = tmbInfo ?? (await getTmbInfoByTmbId({ tmbId }));
+  const { teamId, permission: tmbPer } =
+    tmbInfo ?? (await getTmbInfoByTmbId({ tmbId, allowPendingLeave }));
 
   const app = await (async () => {
     const app = await MongoApp.findOne({ _id: appId, deleteTime: null }).lean();
@@ -181,7 +185,15 @@ export const authApp = async ({
       return { ...app, permission: new AppPermission({ role: ReadRoleVal }) };
     }
     if (!appId) throw AppErrEnum.unExist;
-    return (await authAppByTmbId({ tmbId, appId, per, isRoot: result.isRoot })).app;
+    return (
+      await authAppByTmbId({
+        tmbId,
+        appId,
+        per,
+        isRoot: result.isRoot,
+        allowPendingLeave: result.authType === AuthUserTypeEnum.apikey
+      })
+    ).app;
   })();
 
   return {

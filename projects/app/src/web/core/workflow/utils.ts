@@ -1,3 +1,4 @@
+import { cloneDeep } from 'lodash-es';
 import { getSecretReferenceValue } from '@fastgpt/global/common/secret/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { stripAgentPromptRefs } from '@fastgpt/global/core/workflow/node/agent/promptRef/protocol';
@@ -479,7 +480,7 @@ export const filterSensitiveChatConfig = (chatConfig: AppChatConfigType): AppCha
 
 export const filterSensitiveNodesData = (nodes: StoreNodeItemType[]) => {
   // 只清理已确认的凭据容器，避免误删普通业务字段中的 value/defaultValue。
-  const cloneNodes = JSON.parse(JSON.stringify(nodes)) as StoreNodeItemType[];
+  const cloneNodes = cloneDeep(nodes);
   const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
   const keepSecretRef = (value: unknown) => isRecord(value) && 'ref' in value;
@@ -744,7 +745,7 @@ export const getOutputDisconnectCommands = ({
   nodeId: string;
   outputKey: string;
 }): { index: number }[] => {
-  const handle = getHandleId(nodeId, 'source', outputKey);
+  const handle = getHandleId({ nodeId, type: 'source', key: outputKey });
   const indexes: number[] = [];
   edges.forEach((edge, index) => {
     if (edge.source === nodeId && edge.sourceHandle === handle) indexes.push(index);

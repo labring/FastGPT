@@ -236,7 +236,7 @@ export async function canShortCircuitCollectionPermission({
 }): Promise<boolean> {
   if (datasetIds.length === 0) return true;
 
-  const info = tmbInfo ?? (await getTmbInfoByTmbId({ tmbId }));
+  const info = tmbInfo ?? (await getTmbInfoByTmbId({ tmbId, allowPendingLeave: true }));
   if (String(info.teamId) !== String(teamId)) return false;
   if (!ignoreTeamOwner && info.permission.isOwner) return true;
 

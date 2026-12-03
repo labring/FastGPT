@@ -7,7 +7,13 @@ import type {
 } from '@fastgpt/global/openapi/core/ai/skill/api';
 
 export const getSkillCollaboratorList = (skillId: GetSkillCollaboratorListQuery['skillId']) =>
-  GET<GetSkillCollaboratorListResponse>('/proApi/core/ai/skill/collaborator/list', { skillId });
+  GET<GetSkillCollaboratorListResponse>({
+    url: '/proApi/core/ai/skill/collaborator/list',
+    params: { skillId }
+  });
 
 export const postUpdateSkillCollaborators = (body: UpdateSkillCollaboratorBody) =>
-  POST<UpdateSkillCollaboratorResponse>('/proApi/core/ai/skill/collaborator/update', body);
+  POST<UpdateSkillCollaboratorResponse>({
+    url: '/proApi/core/ai/skill/collaborator/update',
+    data: body
+  });

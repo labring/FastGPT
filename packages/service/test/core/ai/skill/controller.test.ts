@@ -185,7 +185,7 @@ describe('AgentSkill Controller', () => {
 
       const skillId = await createSkill(skillData);
 
-      await updateSkill(skillId, { name: 'Updated Name' });
+      await updateSkill({ skillId, data: { name: 'Updated Name' } });
 
       const updatedSkill = await MongoAgentSkills.findById(skillId);
       expect(updatedSkill?.name).toBe('Updated Name');
@@ -203,8 +203,11 @@ describe('AgentSkill Controller', () => {
 
       const skillId = await createSkill(skillData);
 
-      await updateSkill(skillId, {
-        description: 'Updated description'
+      await updateSkill({
+        skillId,
+        data: {
+          description: 'Updated description'
+        }
       });
 
       const updatedSkill = await MongoAgentSkills.findById(skillId);
@@ -227,7 +230,7 @@ describe('AgentSkill Controller', () => {
       // Wait a bit to ensure time difference
       await new Promise((resolve) => setTimeout(resolve, 100));
 
-      await updateSkill(skillId, { name: 'Time Updated' });
+      await updateSkill({ skillId, data: { name: 'Time Updated' } });
 
       const updatedSkill = await MongoAgentSkills.findById(skillId);
       expect(updatedSkill?.updateTime?.getTime()).toBeGreaterThan(

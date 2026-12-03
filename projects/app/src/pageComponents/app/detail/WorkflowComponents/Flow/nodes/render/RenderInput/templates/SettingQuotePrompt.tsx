@@ -111,7 +111,7 @@ const EditModal = ({ onClose, ...props }: RenderInputProps & { onClose: () => vo
 
     return globalVariables.map((item) => ({
       ...item,
-      label: t(item.label as any)
+      label: t(item.label)
     }));
   }, [t, workflow]);
 

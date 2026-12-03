@@ -171,6 +171,10 @@ export const adminAuditLogMap = {
 };
 
 export const auditLogMap = {
+  [AuditEventEnum.REPLACE_MODEL_REFERENCES]: {
+    typeLabel: i18nT('account_team:replace_model_references'),
+    params: {} as AuditEventParamsType[AuditEventEnum.REPLACE_MODEL_REFERENCES]
+  },
   [AuditEventEnum.EXPORT_AUDIT_LOGS]: {
     content: i18nT('account_team:log_export_audit_logs'),
     typeLabel: i18nT('account_team:export_audit_logs'),
@@ -202,10 +206,35 @@ export const auditLogMap = {
     typeLabel: i18nT('account_team:kick_out_team'),
     params: {} as AuditEventParamsType[AuditEventEnum.KICK_OUT_TEAM]
   },
+  [AuditEventEnum.FORBID_TEAM_MEMBER]: {
+    content: i18nT('account_team:log_forbid_team_member'),
+    typeLabel: i18nT('account_team:forbid_team_member'),
+    params: {} as AuditEventParamsType[AuditEventEnum.FORBID_TEAM_MEMBER]
+  },
+  [AuditEventEnum.CONFIRM_LEAVE_TEAM]: {
+    content: i18nT('account_team:log_confirm_leave_team'),
+    typeLabel: i18nT('account_team:confirm_leave'),
+    params: {} as AuditEventParamsType[AuditEventEnum.CONFIRM_LEAVE_TEAM]
+  },
+  [AuditEventEnum.LEAVE_TEAM]: {
+    content: i18nT('account_team:log_leave_team'),
+    typeLabel: i18nT('account_team:user_team_leave_team'),
+    params: {} as AuditEventParamsType[AuditEventEnum.LEAVE_TEAM]
+  },
   [AuditEventEnum.RECOVER_TEAM_MEMBER]: {
     content: i18nT('account_team:log_recover_team_member'),
     typeLabel: i18nT('account_team:recover_team_member'),
     params: {} as AuditEventParamsType[AuditEventEnum.RECOVER_TEAM_MEMBER]
+  },
+  [AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER]: {
+    content: i18nT('account_team:log_sync_pending_leave_team_member'),
+    typeLabel: i18nT('account_team:sync_pending_leave_team_member'),
+    params: {} as AuditEventParamsType[AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER]
+  },
+  [AuditEventEnum.SYNC_RECOVER_TEAM_MEMBER]: {
+    content: i18nT('account_team:log_sync_recover_team_member'),
+    typeLabel: i18nT('account_team:sync_recover_team_member'),
+    params: {} as AuditEventParamsType[AuditEventEnum.SYNC_RECOVER_TEAM_MEMBER]
   },
   [AuditEventEnum.CREATE_DEPARTMENT]: {
     content: i18nT('account_team:log_create_department'),

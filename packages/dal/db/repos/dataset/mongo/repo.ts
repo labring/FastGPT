@@ -5,10 +5,13 @@ import {
   DatasetLegacySystemRootMetaReadSchema,
   DatasetPermissionLockReadSchema,
   DatasetPermissionSyncContextReadSchema,
+  DatasetSearchTargetReadSchema,
   type DatasetApiSyncRepository,
   type DatasetLegacySystemRootMetaDTO,
   type DatasetPermissionLockDTO,
-  type DatasetPermissionSyncContextDTO
+  type DatasetPermissionSyncContextDTO,
+  type DatasetSearchRepository,
+  type DatasetSearchTargetDTO
 } from '../repo.type';
 import { datasetApiSyncMongoCollection, type DatasetApiSyncMongoDoc } from './schema';
 
@@ -172,5 +175,64 @@ export class MongoDatasetApiSyncRepository
     }
 
     await this.model.updateOne({ _id: datasetOid }, { $set: { syncAll: true } }, txOpts);
+  }
+}
+
+const SEARCH_TARGET_PROJECTION = {
+  _id: 1,
+  teamId: 1,
+  name: 1,
+  type: 1,
+  vectorModelId: 1,
+  vectorModel: 1,
+  vlmModelId: 1,
+  vlmModel: 1
+} as const;
+
+/**
+ * datasets 的 MongoDB 检索目标只读仓储实现（复用既有 `datasetApiSyncMongoCollection` 物理集合声明）。
+ * 在仓储边界先校验会话再拦截非法 ObjectId，经 `DatasetSearchTargetReadSchema` 归一化出口。
+ */
+export class MongoDatasetSearchRepository
+  extends MongoRepositoryBase<DatasetApiSyncMongoDoc, typeof DatasetSearchTargetReadSchema>
+  implements DatasetSearchRepository
+{
+  constructor(runtime?: DbRuntime) {
+    super({
+      collection: datasetApiSyncMongoCollection,
+      readSchema: DatasetSearchTargetReadSchema,
+      runtime
+    });
+  }
+
+  /** 按团队与 ID 查询未删除的知识库检索目标；非法 ID 统一返回 null。 */
+  async findActiveSearchTargetById({
+    datasetId,
+    teamId,
+    tx
+  }: {
+    datasetId: string;
+    teamId: string;
+    tx?: DbSession;
+  }): Promise<DatasetSearchTargetDTO | null> {
+    const readOpts = this.readOpts({ tx });
+    const datasetOid = this.tryOid(datasetId);
+    const teamOid = this.tryOid(teamId);
+    if (datasetOid === null || teamOid === null) {
+      return null;
+    }
+
+    const doc = await this.model
+      .findOne(
+        {
+          _id: datasetOid,
+          teamId: teamOid,
+          deleteTime: null
+        },
+        SEARCH_TARGET_PROJECTION,
+        readOpts
+      )
+      .lean();
+    return this.parseNullable(doc);
   }
 }

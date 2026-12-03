@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { ServerResponse, type IncomingMessage } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { createSseStreamContext } from '@fastgpt/service/common/response/sse';
@@ -23,13 +24,13 @@ describe('SSE stream resume cleanup', () => {
     const errorLog = vi
       .spyOn(getLogger(LogCategories.HTTP.RESPONSE), 'error')
       .mockImplementation(() => undefined);
+    const res = new ServerResponse({} as IncomingMessage);
+    Object.defineProperty(res, 'headersSent', { value: true, configurable: true });
+    vi.spyOn(res, 'once').mockReturnThis();
+    vi.spyOn(res, 'on').mockReturnThis();
     const context = createSseStreamContext({
       stream,
-      res: {
-        headersSent: true,
-        once: vi.fn(),
-        on: vi.fn()
-      } as unknown as NonNullable<Parameters<typeof createSseStreamContext>[0]['res']>,
+      res,
       streamResumeMirror: mirror
     });
 

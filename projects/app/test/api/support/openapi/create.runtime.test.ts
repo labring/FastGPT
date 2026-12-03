@@ -11,8 +11,12 @@ const fixture = vi.hoisted(() => ({
   touched: [] as string[]
 }));
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
-vi.mock('@fastgpt/service/support/user/lock', () => ({ withTeamLock: vi.fn() }));
-vi.mock('@fastgpt/service/support/permission/auth/common', () => ({ parseHeaderCert: vi.fn() }));
+vi.mock('@fastgpt/service/support/user/lock', () => ({
+  withTeamLock: vi.fn(async (_teamId: string, fn: () => unknown) => fn())
+}));
+vi.mock('@fastgpt/service/support/permission/auth/common', () => ({
+  parseHeaderCert: vi.fn(async () => ({ teamId: 'team-owned', tmbId: 'member-owned' }))
+}));
 vi.mock('@fastgpt/service/support/permission/user/auth', () => ({
   authUserPer: async () => {
     if (!fixture.authorized) throw ERROR_ENUM.unAuthorization;
@@ -37,8 +41,12 @@ vi.mock('@fastgpt/service/support/openapi/schema', () => ({
   }
 }));
 vi.mock('@fastgpt/service/core/app/schema', () => ({ MongoApp: {} }));
-vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({ MongoTeam: {} }));
-vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({ MongoTeamMember: {} }));
+vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
+  MongoTeam: { exists: vi.fn(async () => ({ _id: 'team-owned' })) }
+}));
+vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
+  MongoTeamMember: { exists: vi.fn(async () => ({ _id: 'member-owned' })) }
+}));
 vi.mock('@fastgpt/service/support/user/audit/util', () => ({ addAuditLog: vi.fn() }));
 vi.mock('@fastgpt/service/support/openapi/tag/service', () => ({
   openApiTagService: { validateTags: vi.fn() }
@@ -64,7 +72,7 @@ describe('API key prefix runtime consumer', () => {
         body: { name: 'owned runtime key' },
         headers: {},
         query: {}
-      } as never);
+      } as Parameters<typeof handler>[0]);
       expect(key.startsWith(`${prefix.trim() || 'fastgpt'}-`)).toBe(true);
       expect(fixture.records.at(-1)?.apiKey === key).toBe(true);
       keys.push(key);
@@ -86,7 +94,11 @@ describe('API key prefix runtime consumer', () => {
   it('does not create a credential when the real create handler is denied by its permission boundary', async () => {
     fixture.authorized = false;
     await expect(
-      handler({ body: { name: 'denied key' }, headers: {}, query: {} } as never)
+      handler({
+        body: { name: 'denied key' },
+        headers: {},
+        query: {}
+      } as Parameters<typeof handler>[0])
     ).rejects.toBe(ERROR_ENUM.unAuthorization);
     expect(fixture.records).toHaveLength(0);
   });

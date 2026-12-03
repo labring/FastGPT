@@ -117,11 +117,16 @@ export type VerificationMaterialByType = {
 
 export type VerificationMaterial<T extends VerificationType> = VerificationMaterialByType[T];
 
-/** Mongo match values may be a stored value or a small existence predicate. */
+/** DB-agnostic predicate checking whether a verification material field exists. */
+export type VerificationFieldExistsPredicate = {
+  exists: boolean;
+};
+
+/** Match values may be a stored value or a DB-agnostic field existence predicate. */
 export type VerificationMaterialMatch<T extends VerificationType> = Partial<{
   [K in keyof NonNullable<VerificationMaterial<T>>]:
     | NonNullable<VerificationMaterial<T>>[K]
-    | { $exists: boolean };
+    | VerificationFieldExistsPredicate;
 }>;
 
 export const VERIFICATION_CODE_TYPES = [

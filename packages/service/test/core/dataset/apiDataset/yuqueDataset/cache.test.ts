@@ -2,9 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useYuqueDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset/yuqueDataset/api';
 import { getApiDatasetRequest } from '@fastgpt/service/core/dataset/apiDataset';
 import { createDatasetCache } from '@fastgpt/service/support/tmpData/datasetCache';
-import { MongoTmpData } from '@fastgpt/service/support/tmpData/schema';
 import { serviceEnv } from '@fastgpt/service/env';
 import type { AsyncCache } from '@fastgpt/service/common/cache/type';
+import {
+  clearTmpDataCollection,
+  expireTmpDataByFilter,
+  getTmpDataCollection
+} from '@test/utils/tmpDataFixture';
 
 const { request } = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock('@fastgpt/service/common/api/axios', async (importOriginal) => ({
@@ -41,7 +45,7 @@ const provider = (
 
 beforeEach(async () => {
   request.mockReset();
-  await MongoTmpData.deleteMany({});
+  await clearTmpDataCollection();
 });
 
 describe('语雀浏览快照缓存', () => {
@@ -52,7 +56,7 @@ describe('语雀浏览快照缓存', () => {
     expect((await provider().getFileDetail({ apiFileId: '100-11-child' })).success).toBe(true);
     await provider().listFiles({});
     expect(request).toHaveBeenCalledTimes(1);
-    expect(await MongoTmpData.countDocuments({})).toBe(1);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(1);
   });
 
   it('同缓存对象的跨实例并发只发一次来源请求', async () => {
@@ -73,10 +77,10 @@ describe('语雀浏览快照缓存', () => {
   it('过期后获取新快照，读取命中不延长有效期', async () => {
     request.mockResolvedValueOnce(ok(toc)).mockResolvedValueOnce(ok([{ ...node, title: 'New' }]));
     await provider().listFiles({});
-    const original = await MongoTmpData.findOne({}).lean();
+    const original = await getTmpDataCollection().findOne({});
     await provider().listFiles({});
-    expect((await MongoTmpData.findOne({}).lean())!.expireAt).toEqual(original!.expireAt);
-    await MongoTmpData.updateOne({}, { $set: { expireAt: new Date(Date.now() - 1) } });
+    expect((await getTmpDataCollection().findOne({}))!.expireAt).toEqual(original!.expireAt);
+    await expireTmpDataByFilter();
     expect((await provider().listFiles({}))[0].name).toBe('New');
     expect(request).toHaveBeenCalledTimes(2);
   });
@@ -95,7 +99,7 @@ describe('语雀浏览快照缓存', () => {
       serviceEnv.YUQUE_DATASET_BASE_URL = oldBaseUrl;
     }
     expect(request).toHaveBeenCalledTimes(5);
-    expect(await MongoTmpData.countDocuments({})).toBe(5);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(5);
   });
 
   it('不注入缓存的正式处理获取新 TOC，不消费浏览快照', async () => {
@@ -116,7 +120,7 @@ describe('语雀浏览快照缓存', () => {
       expect(await provider({ basePath: '' }).listFiles({})).toHaveLength(repos.length);
       await provider().listFiles({});
       expect(request).toHaveBeenCalledTimes(2);
-      expect(await MongoTmpData.countDocuments({})).toBe(2);
+      expect(await getTmpDataCollection().countDocuments({})).toBe(2);
     }
   );
 
@@ -130,7 +134,7 @@ describe('语雀浏览快照缓存', () => {
       .mockRejectedValueOnce(new Error('second page failed'));
     const api = provider({ basePath: '' });
     await expect(api.listFiles({})).rejects.toThrow('second page failed');
-    expect(await MongoTmpData.countDocuments({})).toBe(0);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(0);
     request
       .mockResolvedValueOnce(ok(firstPage))
       .mockResolvedValueOnce(ok([{ id: 101, name: 'Last' }]));
@@ -138,7 +142,7 @@ describe('语雀浏览快照缓存', () => {
     expect((await api.getFileDetail({ apiFileId: '101' })).success).toBe(true);
     expect((await provider({ basePath: '' }).getFileDetail({ apiFileId: '1' })).success).toBe(true);
     expect(request).toHaveBeenCalledTimes(4);
-    expect(await MongoTmpData.countDocuments({})).toBe(1);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(1);
   });
 
   it.each(['toc', 'repos'])('%s 加载失败不缓存，后续请求仍可重试', async (kind) => {
@@ -148,7 +152,7 @@ describe('语雀浏览快照缓存', () => {
       .mockResolvedValueOnce(ok(data));
     const api = provider({ basePath: kind === 'toc' ? '100' : '' });
     await expect(api.listFiles({})).rejects.toMatchObject({ message: 'quota exhausted' });
-    expect(await MongoTmpData.countDocuments({})).toBe(0);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(0);
     await api.listFiles({});
     expect(request).toHaveBeenCalledTimes(2);
   });
@@ -159,7 +163,7 @@ describe('语雀浏览快照缓存', () => {
       message: 'token required'
     });
     expect(request).toHaveBeenCalledTimes(1);
-    expect(await MongoTmpData.countDocuments({})).toBe(0);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(0);
   });
 
   it.each(['get', 'set'] as const)('缓存 %s 失败不阻断来源请求', async (method) => {
@@ -189,9 +193,9 @@ describe('语雀浏览快照缓存', () => {
   it('来源返回缺失标识的记录不会写入共享缓存', async () => {
     request.mockResolvedValueOnce(ok([{ ...node, id: undefined }]));
     await provider().listFiles({});
-    expect(await MongoTmpData.countDocuments({})).toBe(0);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(0);
     request.mockResolvedValueOnce(ok([{ id: '', name: 'Repo' }]));
     await expect(provider({ basePath: '' }).listFiles({})).rejects.toBe('Invalid file data format');
-    expect(await MongoTmpData.countDocuments({})).toBe(0);
+    expect(await getTmpDataCollection().countDocuments({})).toBe(0);
   });
 });

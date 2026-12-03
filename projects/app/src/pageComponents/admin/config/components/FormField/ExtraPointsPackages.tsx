@@ -47,7 +47,7 @@ const AddPackageModal = ({
     const parsed = SubPlanInputSchema.safeParse({ extraPoints: { packages: [data] } });
     if (!parsed.success) {
       getConfigFormErrors({ error: parsed.error, values: form.getValues() }).forEach(
-        ({ name, message }) => form.setError(name as never, { type: 'validate', message })
+        ({ name, message }) => form.setError(name, { type: 'validate', message })
       );
       return;
     }

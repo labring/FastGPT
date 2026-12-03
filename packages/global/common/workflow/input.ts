@@ -7,9 +7,58 @@ import {
 import {
   StoredSelectedDatasetSchema,
   type InputConfigType,
-  type FlowNodeInputItemType
+  type FlowNodeInputItemType,
+  type SelectedDatasetType
 } from '../../core/workflow/type/io';
 import type { VariableItemType } from '../../core/app/variable/type';
+
+/** 手动知识库选择项的持久化/展示快照结构。 */
+export type SelectedDatasetSnapshot = Pick<SelectedDatasetType, 'datasetId'> &
+  Partial<SelectedDatasetType>;
+
+/**
+ * 解析手动知识库选择值为快照列表，兼容 `string[]`、`SelectedDatasetType[]` 及历史单值。
+ * 自动过滤空白 ID 与非法项，并保留持久化快照中的展示字段和 `error` 标记。
+ */
+export const parseSelectedDatasetSnapshots = (value: unknown): SelectedDatasetSnapshot[] => {
+  if (value === undefined || value === null) return [];
+  const rawItems = Array.isArray(value) ? value : [value];
+  const snapshots: SelectedDatasetSnapshot[] = [];
+
+  for (const item of rawItems) {
+    if (typeof item === 'string') {
+      const datasetId = item.trim();
+      if (datasetId) {
+        snapshots.push({ datasetId });
+      }
+      continue;
+    }
+    const parsed = StoredSelectedDatasetSchema.safeParse(item);
+    if (!parsed.success) continue;
+    const datasetId = parsed.data.datasetId.trim();
+    if (!datasetId) continue;
+    const error =
+      typeof item === 'object' && item !== null && 'error' in item && typeof item.error === 'string'
+        ? item.error
+        : undefined;
+    snapshots.push({
+      datasetId,
+      ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+      ...(parsed.data.avatar !== undefined ? { avatar: parsed.data.avatar } : {}),
+      ...(parsed.data.vectorModel?.model !== undefined
+        ? {
+            vectorModel: {
+              modelId: parsed.data.vectorModel.modelId,
+              model: parsed.data.vectorModel.model
+            }
+          }
+        : {}),
+      ...(error !== undefined ? { error } : {})
+    });
+  }
+
+  return snapshots;
+};
 
 /**
  * 归一手动知识库选择值，兼容历史单对象，并过滤引用元组、嵌套数组和缺少有效 ID 的项。
@@ -24,6 +73,39 @@ export const normalizeDatasetSelectValue = (value: unknown) => {
     return parsed.success && parsed.data.datasetId.trim().length > 0 ? [parsed.data] : [];
   });
 };
+
+const extractDatasetIdFromObject = (item: unknown): string | undefined =>
+  typeof item === 'object' &&
+  item !== null &&
+  !Array.isArray(item) &&
+  'datasetId' in item &&
+  typeof item.datasetId === 'string'
+    ? item.datasetId
+    : undefined;
+
+/**
+ * 提取去重后的知识库 ID 字符串列表，兼容 `SelectedDatasetType[]`、`string[]` 及历史单值。
+ * 仅供已完成引用解析的运行边界或显式手动配置校验使用；未解析的工作流引用元组请先由调用方跳过。
+ */
+export const normalizeDatasetIdList = (value: unknown): string[] => {
+  const items = Array.isArray(value) ? value : [value];
+  const ids = new Set<string>();
+
+  for (const item of items) {
+    const rawId = typeof item === 'string' ? item : extractDatasetIdFromObject(item);
+    const id = rawId?.trim();
+    if (id) ids.add(id);
+  }
+
+  return Array.from(ids);
+};
+
+/**
+ * 将数组中的 `SelectedDatasetType` 展示对象投影为 `datasetId` 字符串，
+ * 保留非对象项与非法项以便下游严格 Schema 校验继续报错。
+ */
+export const mapSelectedDatasetsToIds = (items: unknown[]): unknown[] =>
+  items.map((item) => extractDatasetIdFromObject(item) ?? item);
 
 /**
  * 根据节点类型和系统 key 确认凭据容器，迁移与保存共用，禁止仅凭同名业务字段推断。

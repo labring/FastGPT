@@ -12,11 +12,29 @@ import {
   type SandboxExtractZipBody,
   type SandboxExtractZipResponse
 } from '@fastgpt/global/openapi/core/ai/sandbox/api';
-import { prepareSandboxDiskForWrite } from '@fastgpt/service/core/ai/sandbox/application/quota';
+import { checkDockerSandboxDiskQuota } from '@fastgpt/service/core/ai/sandbox/application/quota';
+import { enqueueSandboxDiskCheck } from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
+import { runWithSandboxPvcDiskFullRetry } from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
 import { createAgentSandboxDiskQuotaExceededError } from '@fastgpt/service/core/ai/sandbox/error';
 import { SandboxOutcomeUnknownError } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/errors';
 
 const EXTRACT_ZIP_TIMEOUT_MS = 30_000;
+
+/**
+ * 仅认 Info-ZIP 退出码 50（PK_DISK）及 mkdir 冒号后缀或 Info-ZIP 独立行中的 OS 磁盘满诊断，避免文件名误判。
+ */
+const isExtractZipPvcDiskFullResult = (result: {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+}): boolean => {
+  if (result.exitCode === 0) return false;
+  const output = [result.stderr, result.stdout].filter(Boolean).join('\n');
+  return (
+    result.exitCode === 50 ||
+    /(?:^|:)\s*(?:no space left on device|disk quota exceeded)\s*$/im.test(output)
+  );
+};
 
 /**
  * 在当前 Chat 会话目录下通过 OpenSandbox `execd` 解压 `.zip` 到不冲突的同名目录。
@@ -46,11 +64,11 @@ async function handler(
     per: WritePermissionVal
   });
   const { sessionWorkDirectory } = sandbox.getRuntimePaths();
-  // 在 runWithRecovery 内探测配额并按需启用 prlimit --fsize，避免陈旧句柄触发虚假放行及 zip bomb 写爆卷。
+
+  // Docker 在 runWithRecovery 内检查软限并启用 prlimit --fsize（非 Docker 零开销返回 enabled:false）；
+  // K8s 遇 exitCode 50 / ENOSPC（脚本失败已 rm -rf "$target_dir"）同步扩容并透明重试 1 次。
   const resultPromise = sandbox.runWithRecovery(async () => {
-    const quota = await prepareSandboxDiskForWrite(sandbox.opensandbox, {
-      rethrowRecoverable: true
-    });
+    const quota = await checkDockerSandboxDiskQuota(sandbox.opensandbox);
     if (quota.exceeded) {
       throw createAgentSandboxDiskQuotaExceededError();
     }
@@ -84,10 +102,19 @@ async function handler(
       'printf "%s\\n" "${target_dir#./}"'
     ].join('\n');
 
-    return sandbox.opensandbox.execute(script, {
-      workingDirectory: sessionWorkDirectory,
-      timeoutMs: EXTRACT_ZIP_TIMEOUT_MS
-    });
+    try {
+      return await runWithSandboxPvcDiskFullRetry({
+        sandbox: sandbox.opensandbox,
+        isResultDiskFull: isExtractZipPvcDiskFullResult,
+        run: () =>
+          sandbox.opensandbox.execute(script, {
+            workingDirectory: sessionWorkDirectory,
+            timeoutMs: EXTRACT_ZIP_TIMEOUT_MS
+          })
+      });
+    } finally {
+      enqueueSandboxDiskCheck(sandbox.opensandbox);
+    }
   });
   const result = await resultPromise.catch((error) => {
     if (error instanceof SandboxOutcomeUnknownError) {
@@ -101,13 +128,8 @@ async function handler(
 
   if (result.exitCode !== 0) {
     const detail = result.stderr.trim() || result.stdout.trim();
-    const output = [result.stderr, result.stdout].filter(Boolean).join('\n');
-    // 仅认 Info-ZIP 退出码 50（PK_DISK）、prlimit SIGXFSZ 153，以及 mkdir 冒号后缀或 Info-ZIP 独立行中的 OS 磁盘满诊断，避免文件名误判。
-    if (
-      result.exitCode === 50 ||
-      result.exitCode === 153 ||
-      /(?:^|:)\s*(?:no space left on device|disk quota exceeded)\s*$/im.test(output)
-    ) {
+    // 同步识别 K8s ENOSPC / Info-ZIP 50 与 Docker prlimit SIGXFSZ 153。
+    if (isExtractZipPvcDiskFullResult(result) || result.exitCode === 153) {
       throw createAgentSandboxDiskQuotaExceededError();
     }
     throw new UserError(SkillErrEnum.archiveExtractionFailed, detail || undefined);

@@ -1,3 +1,4 @@
+import { ServerResponse } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { generatedLoaders } from '@fastgpt/web/i18n/resourceLoaders.generated';
 import { ERROR_ENUM, ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
@@ -18,13 +19,14 @@ const key = ERROR_RESPONSE[ERROR_ENUM.unAuthorization].message;
 /** 构造只承载请求语言和响应结果的 HTTP 边界，不依赖业务鉴权或数据库。 */
 const httpObjects = (headers: Record<string, string> = {}) => {
   const req = { headers } as NodeApiRequest;
-  const res = {
-    status: vi.fn().mockReturnThis(),
-    json: vi.fn(),
-    write: vi.fn(),
-    setHeader: vi.fn(),
-    getHeader: vi.fn()
-  } as unknown as NodeApiResponse;
+  const baseRes = new ServerResponse(req);
+  vi.spyOn(baseRes, 'write').mockReturnValue(true);
+  vi.spyOn(baseRes, 'setHeader').mockReturnThis();
+  vi.spyOn(baseRes, 'getHeader').mockReturnValue(undefined);
+  const res: NodeApiResponse = Object.assign(baseRes, {
+    status: vi.fn<NodeApiResponse['status']>().mockReturnThis(),
+    json: vi.fn<NodeApiResponse['json']>()
+  });
   return { req, res };
 };
 

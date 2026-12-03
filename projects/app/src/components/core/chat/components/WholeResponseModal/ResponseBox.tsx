@@ -191,7 +191,7 @@ export const ResponseBox = React.memo(function ResponseBox({
                   alignItems={'center'}
                   color={activeModule.error || activeModule.errorText ? 'red.500' : 'myGray.900'}
                 >
-                  {t(activeModule.moduleName as any, activeModule.moduleNameArgs)}
+                  {t(activeModule.moduleName, activeModule.moduleNameArgs)}
                 </Box>
               </Flex>
               <Box ref={contentPanelRef} flex={'1 1 0'} minH={0} overflowY={'auto'}>

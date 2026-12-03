@@ -23,16 +23,19 @@ const createInput = (
     renderTypeList?: FlowNodeInputTypeEnum[];
     selectedType?: FlowNodeInputTypeEnum;
   } = {}
-) => ({
-  key,
-  label: key,
-  value,
-  ...(options.defaultValue !== undefined ? { defaultValue: options.defaultValue } : {}),
-  renderTypeList:
-    options.renderTypeList ??
-    (reference ? [FlowNodeInputTypeEnum.reference] : [FlowNodeInputTypeEnum.input]),
-  ...(options.selectedType ? { selectedType: options.selectedType } : {})
-});
+): StoreNodeItemType['inputs'][number] => {
+  const partial: Partial<StoreNodeItemType['inputs'][number]> = {
+    key,
+    label: key,
+    value,
+    ...(options.defaultValue !== undefined ? { defaultValue: options.defaultValue } : {}),
+    renderTypeList:
+      options.renderTypeList ??
+      (reference ? [FlowNodeInputTypeEnum.reference] : [FlowNodeInputTypeEnum.input]),
+    ...(options.selectedType ? { selectedType: options.selectedType } : {})
+  };
+  return partial as StoreNodeItemType['inputs'][number];
+};
 
 const createNode = ({
   flowNodeType = FlowNodeTypeEnum.workflowStart,
@@ -41,16 +44,18 @@ const createNode = ({
 }: {
   flowNodeType?: FlowNodeTypeEnum;
   pluginId?: string;
-  inputs?: ReturnType<typeof createInput>[];
-}) =>
-  ({
+  inputs?: StoreNodeItemType['inputs'];
+}): StoreNodeItemType => {
+  const partial: Partial<StoreNodeItemType> = {
     nodeId: `${flowNodeType}-node`,
     name: 'node',
     flowNodeType,
     pluginId,
     inputs,
     outputs: []
-  }) as unknown as StoreNodeItemType;
+  };
+  return partial as StoreNodeItemType;
+};
 
 describe('extractAppResources', () => {
   it.each([NodeInputKeyEnum.aiModel, NodeInputKeyEnum.aiModelId])(
@@ -375,6 +380,35 @@ describe('extractAppResources', () => {
     });
 
     expect(resources).toEqual([{ type: 'dataset', id: 'dataset-1' }]);
+  });
+
+  it('extracts explicit workflow selectDataset bindings without falling back to schema defaultValue', () => {
+    const resources = extractAppResources({
+      nodes: [
+        createNode({
+          flowNodeType: FlowNodeTypeEnum.tool,
+          inputs: [
+            createInput('explicitDatasets', [{ datasetId: 'dataset-explicit' }], false, {
+              renderTypeList: [
+                FlowNodeInputTypeEnum.selectDataset,
+                FlowNodeInputTypeEnum.reference
+              ],
+              selectedType: FlowNodeInputTypeEnum.selectDataset
+            }),
+            createInput('defaultOnlyDatasets', undefined, false, {
+              renderTypeList: [
+                FlowNodeInputTypeEnum.selectDataset,
+                FlowNodeInputTypeEnum.reference
+              ],
+              selectedType: FlowNodeInputTypeEnum.selectDataset,
+              defaultValue: ['dataset-static-default']
+            })
+          ]
+        })
+      ]
+    });
+
+    expect(resources).toEqual([{ type: 'dataset', id: 'dataset-explicit' }]);
   });
 });
 

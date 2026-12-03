@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import MyModal from '@fastgpt/web/components/common/MyModal';
 import { Box, Button, Flex, Grid, useTheme, ModalBody, ModalFooter } from '@chakra-ui/react';
 import { type PromptTemplateItem } from '@fastgpt/global/core/ai/llm/type';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 const PromptTemplate = ({
   title,
   templates,
@@ -16,7 +16,7 @@ const PromptTemplate = ({
 }) => {
   const theme = useTheme();
   const [selectTemplateTitle, setSelectTemplateTitle] = useState<PromptTemplateItem>();
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   return (
     <MyModal isOpen title={title} onClose={onClose} iconSrc="/imgs/modal/prompt.svg">
       <ModalBody h="100%" w={'600px'} maxW={'90vw'} overflowY={'auto'}>
@@ -36,10 +36,10 @@ const PromptTemplate = ({
                 : {})}
               onClick={() => setSelectTemplateTitle(item)}
             >
-              <Box color={'myGray.900'}>{t(item.title as any)}</Box>
+              <Box color={'myGray.900'}>{t(item.title)}</Box>
 
               <Box color={'myGray.500'} fontSize={'xs'} whiteSpace={'pre-wrap'}>
-                {t(item.desc as any)}
+                {t(item.desc)}
               </Box>
             </Box>
           ))}

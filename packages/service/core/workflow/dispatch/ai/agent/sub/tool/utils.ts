@@ -113,7 +113,7 @@ export const getAgentRuntimeTools = async ({
   let teamIdPromise: Promise<string> | undefined;
   const getCurrentTeamId = async () => {
     if (!teamIdPromise) {
-      teamIdPromise = getTmbInfoByTmbId({ tmbId }).then((team) => {
+      teamIdPromise = getTmbInfoByTmbId({ tmbId, allowPendingLeave: true }).then((team) => {
         return team.teamId;
       });
     }

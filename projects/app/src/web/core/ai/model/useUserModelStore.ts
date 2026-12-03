@@ -57,7 +57,8 @@ const getCacheKey = (identity: string) => `${MODEL_CATALOG_CACHE_PREFIX}${identi
 const readCache = (identity: string): CatalogCache | undefined => {
   if (typeof window === 'undefined') return;
   try {
-    const raw = JSON.parse(localStorage.getItem(getCacheKey(identity)) || '') as CatalogCache;
+    const raw: unknown = JSON.parse(localStorage.getItem(getCacheKey(identity)) || '');
+    if (typeof raw !== 'object' || raw === null || !('version' in raw)) return;
     const parsed = GetModelCatalogResponseSchema.safeParse({
       version: raw.version,
       data: raw

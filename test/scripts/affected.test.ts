@@ -273,16 +273,16 @@ describe('affected test planner', () => {
     expect(outputs.mode_cli).toBe('skip');
     expect(outputs.run_service).toBe('false');
 
-    // 4b. 仅改动 projects/volume-manager TS 文件 → 仅触发 lint-diff，不触发单测与覆盖率评论
-    const volumeManagerChange = computeAffectedTestPlan({
+    // 4b. 仅改动非 scope TS 文件（projects/mcp_server）→ 仅触发 lint-diff，不触发单测与覆盖率评论
+    const mcpServerChange = computeAffectedTestPlan({
       repoRoot: REPO_ROOT,
       repoIndex,
-      changedFiles: ['projects/volume-manager/src/index.ts']
+      changedFiles: ['projects/mcp_server/src/index.ts']
     });
-    const vmOutputs = formatActionOutputs(volumeManagerChange);
-    expect(vmOutputs.run_lint_diff).toBe('true');
-    expect(vmOutputs.should_report).toBe('true');
-    expect(vmOutputs.should_report_coverage).toBe('false');
+    const mcpOutputs = formatActionOutputs(mcpServerChange);
+    expect(mcpOutputs.run_lint_diff).toBe('true');
+    expect(mcpOutputs.should_report).toBe('true');
+    expect(mcpOutputs.should_report_coverage).toBe('false');
 
     // 4c. redactProPaths 模式隐藏私有 pro 路径且保持计数与脱敏 reason
     const redacted = computeAffectedTestPlan({

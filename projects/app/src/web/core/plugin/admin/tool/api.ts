@@ -25,48 +25,57 @@ import type {
 } from '@fastgpt/global/openapi/core/plugin/admin/tool/tag/api';
 
 export const getAdminSystemTools = (data: GetAdminSystemToolsQueryType) =>
-  GET<GetAdminSystemToolsResponseType>('/core/plugin/admin/tool/list', data);
+  GET<GetAdminSystemToolsResponseType>({ url: '/core/plugin/admin/tool/list', params: data });
 
 export const getAdminSystemToolDetail = (data: GetAdminSystemToolDetailQueryType) =>
-  GET<GetAdminSystemToolDetailResponseType>('/core/plugin/admin/tool/detail', data);
+  GET<GetAdminSystemToolDetailResponseType>({
+    url: '/core/plugin/admin/tool/detail',
+    params: data
+  });
 
 export const getAdminSystemToolVersions = (data: GetAdminSystemToolVersionsQueryType) =>
-  GET<GetAdminSystemToolVersionsResponseType>('/core/plugin/admin/tool/versions', data);
+  GET<GetAdminSystemToolVersionsResponseType>({
+    url: '/core/plugin/admin/tool/versions',
+    params: data
+  });
 
 export const putAdminUpdateSystemTool = (data: UpdateSystemToolBodyType) =>
-  PUT('/core/plugin/admin/tool/update', data);
+  PUT({ url: '/core/plugin/admin/tool/update', data });
 
 export const putAdminUpdateWorkflowTool = (data: UpdateWorkflowToolBodyType) =>
-  PUT('/core/plugin/admin/tool/app/update', data);
+  PUT({ url: '/core/plugin/admin/tool/app/update', data });
 
 export const putAdminUpdateToolOrder = (data: UpdateToolOrderBodyType) =>
-  PUT('/core/plugin/admin/tool/updateOrder', data);
+  PUT({ url: '/core/plugin/admin/tool/updateOrder', data });
 
 export const putAdminUpdateToolRuntimeConfig = (data: UpdateToolRuntimeConfigBodyType) =>
-  PUT('/core/plugin/admin/tool/runtimeConfig/update', data);
+  PUT({ url: '/core/plugin/admin/tool/runtimeConfig/update', data });
 
 export const getAdminToolRuntimeConfig = (data: GetToolRuntimeConfigQueryType) =>
-  GET<GetToolRuntimeConfigResponseType>('/core/plugin/admin/tool/runtimeConfig/detail', data);
+  GET<GetToolRuntimeConfigResponseType>({
+    url: '/core/plugin/admin/tool/runtimeConfig/detail',
+    params: data
+  });
 
 export const postAdminResetToolRuntimeConfig = (data: ResetToolRuntimeConfigBodyType) =>
-  POST('/core/plugin/admin/tool/runtimeConfig/reset', data);
+  POST({ url: '/core/plugin/admin/tool/runtimeConfig/reset', data });
 
 /* ===== App type tool ===== */
 export const getAdminAllSystemAppTool = (data: GetAllSystemAppsBodyType) =>
-  POST<GetAllSystemAppTypeToolsResponse>('/core/plugin/admin/tool/app/systemApps', data);
+  POST<GetAllSystemAppTypeToolsResponse>({ url: '/core/plugin/admin/tool/app/systemApps', data });
 
 export const postAdminCreateAppTypeTool = (data: CreateAppToolBodyType) =>
-  POST('/core/plugin/admin/tool/app/create', data);
+  POST({ url: '/core/plugin/admin/tool/app/create', data });
 
 /* ===== Tool tag ===== */
 export const createPluginToolTag = (data: CreatePluginToolTagBody) =>
-  POST<NonNullable<unknown>>(`/core/plugin/admin/tool/tag/create`, data);
+  POST<NonNullable<unknown>>({ url: `/core/plugin/admin/tool/tag/create`, data });
 
 export const updatePluginToolTag = (data: UpdatePluginToolTagBody) =>
-  PUT<NonNullable<unknown>>(`/core/plugin/admin/tool/tag/update`, data);
+  PUT<NonNullable<unknown>>({ url: `/core/plugin/admin/tool/tag/update`, data });
 
 export const deletePluginToolTag = (data: DeletePluginToolTagQuery) =>
-  DELETE<NonNullable<unknown>>(`/core/plugin/admin/tool/tag/delete`, data);
+  DELETE<NonNullable<unknown>>({ url: `/core/plugin/admin/tool/tag/delete`, data });
 
 export const updatePluginToolTagOrder = (data: UpdatePluginToolTagOrderBody) =>
-  PUT<NonNullable<unknown>>(`/core/plugin/admin/tool/tag/updateOrder`, data);
+  PUT<NonNullable<unknown>>({ url: `/core/plugin/admin/tool/tag/updateOrder`, data });

@@ -142,7 +142,7 @@ const ChannelTable = ({ Tab, channelType }: { Tab: React.ReactNode; channelType:
     }) => {
       updatingChannelIdsDispatch.add(channelId);
       try {
-        await putChannelStatus(channelId, status, channelType);
+        await putChannelStatus({ id: channelId, status, channelType });
         toast({
           status: 'success',
           title:

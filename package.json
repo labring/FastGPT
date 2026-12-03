@@ -43,6 +43,7 @@
     "@chakra-ui/cli": "^2.4.1",
     "@playwright/test": "catalog:",
     "@types/node": "catalog:",
+    "@typescript-eslint/types": "8.59.2",
     "@vitest/coverage-v8": "catalog:",
     "eslint": "catalog:lint",
     "eslint-config-next": "catalog:lint",

@@ -132,12 +132,17 @@ export function createYesOption(description = 'Confirm destructive deletion'): C
 /**
  * 按「显式 CLI 选项 > JSON 文件载荷」优先级提取字符串字段。
  */
-export function resolveStringOption(
-  options: Record<string, unknown>,
-  filePayload: Record<string, unknown> | undefined,
-  optionKey: string,
-  payloadKey: string = optionKey
-): string | undefined {
+export function resolveStringOption({
+  options,
+  filePayload,
+  optionKey,
+  payloadKey = optionKey
+}: {
+  options: Record<string, unknown>;
+  filePayload: Record<string, unknown> | undefined;
+  optionKey: string;
+  payloadKey?: string;
+}): string | undefined {
   if (typeof options[optionKey] === 'string') return options[optionKey];
   if (typeof filePayload?.[payloadKey] === 'string') return filePayload[payloadKey];
   return undefined;
@@ -156,9 +161,9 @@ export function resolveCommonAppMetadata(
   parentId?: string | null;
 } {
   return {
-    name: resolveStringOption(options, filePayload, 'name'),
-    intro: resolveStringOption(options, filePayload, 'intro'),
-    avatar: resolveStringOption(options, filePayload, 'avatar'),
+    name: resolveStringOption({ options, filePayload, optionKey: 'name' }),
+    intro: resolveStringOption({ options, filePayload, optionKey: 'intro' }),
+    avatar: resolveStringOption({ options, filePayload, optionKey: 'avatar' }),
     parentId:
       options.parentId !== undefined
         ? parseParentIdOption(options.parentId)

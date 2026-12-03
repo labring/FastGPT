@@ -118,11 +118,11 @@ const UserFilter = ({
 
   const displayOptions = useMemo(
     () =>
-      mergeRememberedFilterOptions(
+      mergeRememberedFilterOptions({
         options,
-        value.mode === 'selected' ? value.values : [],
-        nextRememberedOptions
-      ),
+        selectedValues: value.mode === 'selected' ? value.values : [],
+        remembered: nextRememberedOptions
+      }),
     [options, value, nextRememberedOptions]
   );
 

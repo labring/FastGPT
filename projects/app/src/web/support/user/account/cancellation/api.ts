@@ -21,23 +21,26 @@ export const getAccountCancellationStatus = () => {
     });
   }
 
-  return GET<AccountCancellationStatusResponse>(
-    '/proApi/support/user/account/cancellation/status',
-    {},
-    { maxQuantity: 1 }
-  );
+  return GET<AccountCancellationStatusResponse>({
+    url: '/proApi/support/user/account/cancellation/status',
+    params: {},
+    config: { maxQuantity: 1 }
+  });
 };
 
 export const createAccountCancellationVerification = (
   body: CreateAccountCancellationVerificationBody
 ) =>
-  POST<CreateAccountCancellationVerificationResponse>(
-    '/proApi/support/user/account/cancellation/verification/create',
-    body
-  );
+  POST<CreateAccountCancellationVerificationResponse>({
+    url: '/proApi/support/user/account/cancellation/verification/create',
+    data: body
+  });
 
 export const submitAccountCancellation = (body: SubmitAccountCancellationBody) =>
-  POST<SubmitAccountCancellationResponse>('/proApi/support/user/account/cancellation/submit', body);
+  POST<SubmitAccountCancellationResponse>({
+    url: '/proApi/support/user/account/cancellation/submit',
+    data: body
+  });
 
 export const cancelAccountCancellation = () =>
-  DELETE('/proApi/support/user/account/cancellation/cancel');
+  DELETE({ url: '/proApi/support/user/account/cancellation/cancel' });

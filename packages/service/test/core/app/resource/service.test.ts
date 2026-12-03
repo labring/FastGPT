@@ -2,7 +2,7 @@ import { assertAppDatasetIndexModelsAvailable } from '@fastgpt/service/core/data
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import {
   extractAppResourcesWithToolModels,
-  extractSelectedToolModelResources,
+  extractSelectedToolResources,
   getAppDraftResourceBaseline,
   inspectAppResourcesWithToolModels,
   prepareAppWorkflowResources,
@@ -302,12 +302,13 @@ describe('App dataset references require an available index model', () => {
 
   it('skips model lookup when no knowledge base is referenced', async () => {
     const getModelData = vi.fn();
+    const modelHandle: Partial<ModelHandle> = { getModelData };
 
     await expect(
       assertAppDatasetIndexModelsAvailable({
         resources: [],
         teamId,
-        modelHandle: { getModelData } as unknown as ModelHandle,
+        modelHandle: modelHandle as ModelHandle,
         authorizedIds: new Set<string>()
       })
     ).resolves.toEqual(new Map());
@@ -762,7 +763,7 @@ describe('prepareAppWorkflowResources', () => {
 
       const modelHandle = (await mocks.getTeamModelHandle()) as ModelHandle;
 
-      const extractedOnlyToolModels = await extractSelectedToolModelResources({
+      const extractedOnlyToolModels = await extractSelectedToolResources({
         nodes: agentNodes as any,
         teamId,
         modelHandle
@@ -1012,7 +1013,7 @@ describe('prepareAppWorkflowResources', () => {
 
       // 2) Publish / debug strict mode (onToolDetailError='throw') rejects so publish keeps the previous valid version.
       await expect(
-        extractSelectedToolModelResources({
+        extractSelectedToolResources({
           nodes: nodesWithUnavailableTools as any,
           teamId,
           onToolDetailError: 'throw'
@@ -1056,7 +1057,7 @@ describe('prepareAppWorkflowResources', () => {
         }
       ];
       await expect(
-        extractSelectedToolModelResources({
+        extractSelectedToolResources({
           nodes: ordinaryToolNodes as any,
           teamId,
           onToolDetailError: 'throw'
@@ -1348,6 +1349,184 @@ describe('prepareAppWorkflowResources', () => {
       ).rejects.toBe(ERROR_ENUM.unAuthModel);
     } finally {
       getSystemToolDetailSpy.mockRestore();
+    }
+  });
+
+  it('preserves unchanged verified tool dataset bindings across degraded draft saves', async () => {
+    const verifiedDataset = await MongoDataset.create({
+      teamId,
+      tmbId: '65f000000000000000000099',
+      name: 'Verified Tool Dataset'
+    });
+    const unverifiedDataset = await MongoDataset.create({
+      teamId,
+      tmbId: '65f000000000000000000099',
+      name: 'Unverified Tool Dataset'
+    });
+
+    const buildDatasetToolNodes = (datasetIds: string[]) => [
+      {
+        nodeId: 'agent-ds-1',
+        name: 'Agent',
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.selectedTools,
+            renderTypeList: [FlowNodeInputTypeEnum.selectTool],
+            value: [
+              {
+                id: 'systemTool-datasetInvokeTest',
+                source: 'system',
+                version: '1.0.0',
+                inputs: [{ key: 'datasets', mode: AgentToolInputModeEnum.manual }],
+                config: {
+                  datasets: datasetIds.map((datasetId) => ({ datasetId }))
+                }
+              }
+            ]
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    const appId = 'app-degraded-dataset-recovery';
+    const initialNodes = buildDatasetToolNodes([String(verifiedDataset._id)]);
+    const initialDraftVersion = {
+      appId,
+      nodes: initialNodes as any,
+      resources: [{ type: 'dataset' as const, id: String(verifiedDataset._id) }]
+    };
+
+    const getSystemToolDetailSpy = vi
+      .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')
+      .mockRejectedValue(new Error('Plugin service temporarily unavailable'));
+
+    try {
+      // Unchanged verified dataset binding is preserved on degraded draft save.
+      const degradedExtraction = await inspectAppResourcesWithToolModels({
+        nodes: initialNodes as any,
+        teamId,
+        onToolDetailError: 'ignore'
+      });
+      expect(degradedExtraction.resources).toEqual([]);
+      expect(degradedExtraction.unresolvedToolCandidates).toHaveLength(1);
+
+      const savedDraftResources = await resolveAppResourcesByPermission({
+        appId,
+        extracted: degradedExtraction.resources,
+        unresolvedToolCandidates: degradedExtraction.unresolvedToolCandidates,
+        tmbId,
+        teamId,
+        blockOnUnauthorized: false,
+        draftVersion: initialDraftVersion
+      });
+      expect(savedDraftResources).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+
+      // Adding a new dataset ID (even if in baseline) is not preserved unless it was already bound on the same key.
+      const addedNodes = buildDatasetToolNodes([
+        String(verifiedDataset._id),
+        String(unverifiedDataset._id)
+      ]);
+      const addedExtraction = await inspectAppResourcesWithToolModels({
+        nodes: addedNodes as any,
+        teamId,
+        onToolDetailError: 'ignore'
+      });
+      const addedDraftResources = await resolveAppResourcesByPermission({
+        appId,
+        extracted: addedExtraction.resources,
+        unresolvedToolCandidates: addedExtraction.unresolvedToolCandidates,
+        tmbId,
+        teamId,
+        blockOnUnauthorized: false,
+        draftVersion: {
+          ...initialDraftVersion,
+          resources: [
+            { type: 'dataset' as const, id: String(verifiedDataset._id) },
+            { type: 'dataset' as const, id: String(unverifiedDataset._id) }
+          ]
+        }
+      });
+      expect(addedDraftResources).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+
+      // Uppercase hex dataset IDs still match lowercase baseline while workflow expressions are ignored.
+      const mixedNodes = buildDatasetToolNodes([
+        String(verifiedDataset._id).toUpperCase(),
+        '{{$node.out$}}'
+      ]);
+      const mixedExtraction = await inspectAppResourcesWithToolModels({
+        nodes: mixedNodes as any,
+        teamId,
+        onToolDetailError: 'ignore'
+      });
+      const mixedDraftResources = await resolveAppResourcesByPermission({
+        appId,
+        extracted: mixedExtraction.resources,
+        unresolvedToolCandidates: mixedExtraction.unresolvedToolCandidates,
+        tmbId,
+        teamId,
+        blockOnUnauthorized: false,
+        draftVersion: initialDraftVersion
+      });
+      expect(mixedDraftResources).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+    } finally {
+      getSystemToolDetailSpy.mockRestore();
+    }
+
+    // Normal schema-based extraction also filters workflow expressions and normalizes hex case.
+    const schemaDetailSpy = vi
+      .spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail')
+      .mockResolvedValue({
+        inputSchema: {
+          type: 'object',
+          properties: {
+            datasets: {
+              type: 'array',
+              items: { type: 'string' },
+              format: 'datasetIds'
+            }
+          }
+        }
+      } as any);
+    try {
+      const extracted = await extractSelectedToolResources({
+        nodes: buildDatasetToolNodes([
+          String(verifiedDataset._id).toUpperCase(),
+          '{{$node.out$}}'
+        ]) as any,
+        teamId
+      });
+      expect(extracted).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+
+      // Single-string dataset binding in Agent tool config must also be extracted.
+      const singleStringNodes = [
+        {
+          nodeId: 'agent-ds-single',
+          flowNodeType: FlowNodeTypeEnum.agent,
+          inputs: [
+            {
+              key: NodeInputKeyEnum.selectedTools,
+              value: [
+                {
+                  id: 'systemTool-kbSearch',
+                  name: 'KB Search',
+                  config: {
+                    datasets: String(verifiedDataset._id).toUpperCase()
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ];
+      const extractedSingle = await extractSelectedToolResources({
+        nodes: singleStringNodes as any,
+        teamId
+      });
+      expect(extractedSingle).toEqual([{ type: 'dataset', id: String(verifiedDataset._id) }]);
+    } finally {
+      schemaDetailSpy.mockRestore();
     }
   });
 });

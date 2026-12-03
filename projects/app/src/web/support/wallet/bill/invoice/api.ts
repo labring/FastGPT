@@ -10,10 +10,13 @@ import type {
 export type invoiceBillDataType = UnInvoiceListItemType;
 
 export const getInvoiceBillsList = () =>
-  GET<UnInvoiceListResponseType>(`/proApi/support/wallet/bill/invoice/unInvoiceList`);
+  GET<UnInvoiceListResponseType>({ url: `/proApi/support/wallet/bill/invoice/unInvoiceList` });
 
 export const submitInvoice = (data: InvoiceType) =>
-  POST(`/proApi/support/wallet/bill/invoice/submit`, data);
+  POST({ url: `/proApi/support/wallet/bill/invoice/submit`, data });
 
 export const getInvoiceRecords = (data: PaginationProps) =>
-  POST<PaginationResponse<InvoiceSchemaType>>(`/proApi/support/wallet/bill/invoice/records`, data);
+  POST<PaginationResponse<InvoiceSchemaType>>({
+    url: `/proApi/support/wallet/bill/invoice/records`,
+    data
+  });

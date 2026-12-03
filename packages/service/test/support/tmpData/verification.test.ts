@@ -1,18 +1,36 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
+import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { VerificationTtlSeconds } from '@fastgpt/global/support/user/account/verification/type';
-import { MongoTmpData } from '@fastgpt/service/support/tmpData/schema';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import {
   getCodeVerificationKey,
   getDataId,
   verification,
   VerificationMaterialError
 } from '@fastgpt/service/support/tmpData/verification';
+import {
+  clearTmpDataCollection,
+  expireTmpDataByFilter,
+  getTmpDataCollection,
+  withTmpDataRepoOverride
+} from '@test/utils/tmpDataFixture';
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const { createTmpDataContainerMock } = await import('@test/utils/tmpDataFixture');
+  return createTmpDataContainerMock(
+    await importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  );
+});
 
 describe('tmp data verification wrapper', () => {
   beforeEach(async () => {
-    await MongoTmpData.deleteMany({});
+    await clearTmpDataCollection();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('builds a scene and type scoped data id', () => {
@@ -48,7 +66,7 @@ describe('tmp data verification wrapper', () => {
   });
 
   it('upserts the complete material and refreshes its expiration', async () => {
-    const firstStartedAt = Date.now();
+    const firstServerNow = await getMongoServerTime(connectionMongo);
 
     await verification.upsert({
       scene: 'register',
@@ -57,7 +75,7 @@ describe('tmp data verification wrapper', () => {
       data: { code: '111111' },
       ttlPreset: 'short'
     });
-    const secondStartedAt = Date.now();
+    const secondServerNow = await getMongoServerTime(connectionMongo);
     await verification.upsert({
       scene: 'register',
       type: 'code',
@@ -65,19 +83,40 @@ describe('tmp data verification wrapper', () => {
       data: { code: '222222' },
       ttlPreset: 'medium'
     });
+    const afterServerNow = await getMongoServerTime(connectionMongo);
 
-    const record = await MongoTmpData.findOne({}).lean();
+    const record = await getTmpDataCollection().findOne({});
     expect(record).toMatchObject({
       dataId: 'verification:v1:register:code:user@example.com',
       data: { code: '222222' }
     });
     expect(record?.expireAt.getTime()).toBeGreaterThanOrEqual(
-      secondStartedAt + VerificationTtlSeconds.medium * 1000
+      secondServerNow.getTime() + VerificationTtlSeconds.medium * 1000
     );
     expect(record?.expireAt.getTime()).toBeLessThanOrEqual(
-      Date.now() + VerificationTtlSeconds.medium * 1000
+      afterServerNow.getTime() + VerificationTtlSeconds.medium * 1000
     );
-    expect(record?.expireAt.getTime()).toBeGreaterThan(firstStartedAt + 30_000);
+    expect(record?.expireAt.getTime()).toBeGreaterThan(firstServerNow.getTime() + 30_000);
+  });
+
+  it('keeps newly upserted short-TTL material active when application clock lags 40s behind MongoDB', async () => {
+    const serverNow = await getMongoServerTime(connectionMongo);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(serverNow.getTime() - 40_000);
+
+    const key = 'clock-skew-short';
+    const upserted = await verification.upsert({
+      scene: 'login',
+      type: 'captcha',
+      key,
+      data: { code: 'd'.repeat(64) },
+      ttlPreset: 'short'
+    });
+
+    expect(upserted.expireAt.getTime()).toBeGreaterThanOrEqual(serverNow.getTime() + 25_000);
+    await expect(verification.hasActive({ scene: 'login', type: 'captcha', key })).resolves.toBe(
+      true
+    );
   });
 
   it('keeps independently issued account codes active and consumes only the matched code', async () => {
@@ -95,7 +134,7 @@ describe('tmp data verification wrapper', () => {
         data: { code: firstCode, issueId: 'issue-1' },
         ttlPreset: 'medium'
       })
-    ).resolves.toBe(true);
+    ).resolves.toMatchObject({ data: { code: firstCode, issueId: 'issue-1' } });
     await expect(
       verification.createIfInactive({
         scene: 'register',
@@ -104,7 +143,7 @@ describe('tmp data verification wrapper', () => {
         data: { code: firstCode, issueId: 'collision' },
         ttlPreset: 'medium'
       })
-    ).resolves.toBe(false);
+    ).resolves.toBeNull();
     await expect(
       verification.createIfInactive({
         scene: 'register',
@@ -113,9 +152,9 @@ describe('tmp data verification wrapper', () => {
         data: { code: secondCode, issueId: 'issue-2' },
         ttlPreset: 'medium'
       })
-    ).resolves.toBe(true);
+    ).resolves.toMatchObject({ data: { code: secondCode, issueId: 'issue-2' } });
 
-    await expect(MongoTmpData.countDocuments({})).resolves.toBe(2);
+    await expect(getTmpDataCollection().countDocuments({})).resolves.toBe(2);
     await verification.consumeInTransaction(
       {
         scene: 'register',
@@ -141,10 +180,10 @@ describe('tmp data verification wrapper', () => {
     const key = getCodeVerificationKey({ account, code });
     const dataId = getDataId({ scene: 'register', type: 'code', key });
 
-    await MongoTmpData.create({
+    await getTmpDataCollection().insertOne({
       dataId,
       data: { code, issueId: 'expired-issue' },
-      expireAt: new Date(Date.now() - 1000)
+      expireAt: new Date(Date.now() - 10_000)
     });
 
     await expect(
@@ -155,8 +194,8 @@ describe('tmp data verification wrapper', () => {
         data: { code, issueId: 'new-issue' },
         ttlPreset: 'medium'
       })
-    ).resolves.toBe(true);
-    await expect(MongoTmpData.findOne({ dataId }).lean()).resolves.toMatchObject({
+    ).resolves.toMatchObject({ data: { code, issueId: 'new-issue' } });
+    await expect(getTmpDataCollection().findOne({ dataId })).resolves.toMatchObject({
       data: { code, issueId: 'new-issue' },
       expireAt: expect.any(Date)
     });
@@ -176,10 +215,9 @@ describe('tmp data verification wrapper', () => {
       true
     );
 
-    await MongoTmpData.updateOne(
-      { dataId: getDataId({ scene: 'login', type: 'wechat', key }) },
-      { $set: { expireAt: new Date(Date.now() - 1000) } }
-    );
+    await expireTmpDataByFilter({
+      filter: { dataId: getDataId({ scene: 'login', type: 'wechat', key }) }
+    });
 
     await expect(verification.hasActive({ scene: 'login', type: 'wechat', key })).resolves.toBe(
       false
@@ -199,7 +237,7 @@ describe('tmp data verification wrapper', () => {
       data: null,
       ttlPreset: 'long'
     });
-    const updateStartedAt = Date.now();
+    const updateStartedAt = await getMongoServerTime(connectionMongo);
     await verification.updateIfActive({
       scene: 'login',
       type: 'wechat',
@@ -208,13 +246,13 @@ describe('tmp data verification wrapper', () => {
       ttlPreset: 'medium'
     });
 
-    const record = await MongoTmpData.findOne({}).lean();
+    const record = await getTmpDataCollection().findOne({});
     expect(record).toMatchObject({
       dataId: getDataId({ scene: 'login', type: 'wechat', key }),
       data: { openId: 'openid-1' }
     });
     expect(record?.expireAt.getTime()).toBeGreaterThanOrEqual(
-      updateStartedAt + VerificationTtlSeconds.medium * 1000
+      updateStartedAt.getTime() + VerificationTtlSeconds.medium * 1000
     );
   });
 
@@ -229,7 +267,7 @@ describe('tmp data verification wrapper', () => {
       ttlPreset: 'medium'
     });
     await expect(
-      MongoTmpData.countDocuments({
+      getTmpDataCollection().countDocuments({
         dataId: getDataId({ scene: 'login', type: 'wechat', key })
       })
     ).resolves.toBe(0);
@@ -241,11 +279,9 @@ describe('tmp data verification wrapper', () => {
       data: null,
       ttlPreset: 'short'
     });
-    const expiredAt = new Date(Date.now() - 1000);
-    await MongoTmpData.updateOne(
-      { dataId: getDataId({ scene: 'login', type: 'wechat', key }) },
-      { $set: { expireAt: expiredAt } }
-    );
+    const expiredAt = await expireTmpDataByFilter({
+      filter: { dataId: getDataId({ scene: 'login', type: 'wechat', key }) }
+    });
     await verification.updateIfActive({
       scene: 'login',
       type: 'wechat',
@@ -255,9 +291,9 @@ describe('tmp data verification wrapper', () => {
     });
 
     await expect(
-      MongoTmpData.findOne({
+      getTmpDataCollection().findOne({
         dataId: getDataId({ scene: 'login', type: 'wechat', key })
-      }).lean()
+      })
     ).resolves.toMatchObject({
       data: null,
       expireAt: expiredAt
@@ -292,9 +328,9 @@ describe('tmp data verification wrapper', () => {
     ).resolves.toBe('completed');
 
     await expect(
-      MongoTmpData.findOne({
+      getTmpDataCollection().findOne({
         dataId: getDataId({ scene: 'login', type: 'oauth', key })
-      }).lean()
+      })
     ).resolves.toBeNull();
   });
 
@@ -345,7 +381,7 @@ describe('tmp data verification wrapper', () => {
     ).resolves.toBe('completed');
 
     expect(handler).toHaveBeenCalledTimes(1);
-    await expect(MongoTmpData.countDocuments({})).resolves.toBe(0);
+    await expect(getTmpDataCollection().countDocuments({})).resolves.toBe(0);
   });
 
   it('keeps every material when one bound material is invalid', async () => {
@@ -391,41 +427,32 @@ describe('tmp data verification wrapper', () => {
     ).rejects.toBeInstanceOf(VerificationMaterialError);
 
     expect(handler).not.toHaveBeenCalled();
-    await expect(MongoTmpData.countDocuments({})).resolves.toBe(2);
+    await expect(getTmpDataCollection().countDocuments({})).resolves.toBe(2);
   });
 
   it('rolls back when the storage layer returns material bound to another data id', async () => {
     // dataId 逐位比对是批量消费对存储层的信任边界：返回的记录若不属于请求的 scene/type/key，
     // 就不能按位置把材料交给回调，否则回调会拿到类型错位的材料。
-    type FakeTmpDataQuery = {
-      session: () => FakeTmpDataQuery;
-      lean: () => Promise<{ dataId: string; data: unknown }>;
-    };
-
     const handler = vi.fn();
     const foreignDataId = getDataId({ scene: 'login', type: 'code', key: 'another-key' });
-    const findOneSpy = vi.spyOn(MongoTmpData, 'findOne').mockImplementation(() => {
-      // mongoose 的 query.session() 返回自身，这里保持同样的链式调用语义
-      const query: FakeTmpDataQuery = {
-        session: () => query,
-        lean: async () => ({ dataId: foreignDataId, data: { code: '123456' } })
-      };
-
-      return query as never;
+    await withTmpDataRepoOverride({
+      method: 'findActiveByDataId',
+      override: async () => ({
+        _id: '507f1f77bcf86cd799439011',
+        dataId: foreignDataId,
+        data: { code: '123456' },
+        expireAt: new Date(Date.now() + 60_000)
+      }),
+      run: () =>
+        expect(
+          verification.consumeManyInTransaction(
+            [{ scene: 'login', type: 'loginChallenge', key: 'challenge-key' }],
+            handler
+          )
+        ).rejects.toBeInstanceOf(VerificationMaterialError)
     });
 
-    try {
-      await expect(
-        verification.consumeManyInTransaction(
-          [{ scene: 'login', type: 'loginChallenge', key: 'challenge-key' }],
-          handler
-        )
-      ).rejects.toBeInstanceOf(VerificationMaterialError);
-
-      expect(handler).not.toHaveBeenCalled();
-    } finally {
-      findOneSpy.mockRestore();
-    }
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('rejects expired material that is still waiting for TTL cleanup', async () => {
@@ -440,7 +467,7 @@ describe('tmp data verification wrapper', () => {
       data: { provider: 'github', state: 'expired-state' },
       ttlPreset: 'medium'
     });
-    await MongoTmpData.updateOne({ dataId }, { $set: { expireAt: new Date(Date.now() - 1000) } });
+    await expireTmpDataByFilter({ filter: { dataId } });
 
     await expect(
       verification.consumeInTransaction(
@@ -454,7 +481,7 @@ describe('tmp data verification wrapper', () => {
       )
     ).rejects.toBeInstanceOf(VerificationMaterialError);
     expect(handler).not.toHaveBeenCalled();
-    await expect(MongoTmpData.countDocuments({ dataId })).resolves.toBe(1);
+    await expect(getTmpDataCollection().countDocuments({ dataId })).resolves.toBe(1);
   });
 
   it('rolls back both business writes and material consumption when the callback fails', async () => {
@@ -478,7 +505,7 @@ describe('tmp data verification wrapper', () => {
     });
 
     const handler = vi.fn(async ({ session }: { session: any }) => {
-      await MongoTmpData.updateOne(
+      await getTmpDataCollection().updateOne(
         { dataId: getDataId({ scene: 'login', type: 'oauth', key: businessKey }) },
         { $set: { 'data.provider': 'changed' } },
         { session }
@@ -499,16 +526,16 @@ describe('tmp data verification wrapper', () => {
     expect(handler).toHaveBeenCalledTimes(1);
 
     await expect(
-      MongoTmpData.findOne({
+      getTmpDataCollection().findOne({
         dataId: getDataId({ scene: 'login', type: 'oauth', key: materialKey })
-      }).lean()
+      })
     ).resolves.toMatchObject({
       data: { provider: 'github', state: 'state-value' }
     });
     await expect(
-      MongoTmpData.findOne({
+      getTmpDataCollection().findOne({
         dataId: getDataId({ scene: 'login', type: 'oauth', key: businessKey })
-      }).lean()
+      })
     ).resolves.toMatchObject({ data: { provider: 'initial' } });
   });
 
@@ -529,10 +556,9 @@ describe('tmp data verification wrapper', () => {
       data: null,
       ttlPreset: 'short'
     });
-    await MongoTmpData.updateOne(
-      { dataId: getDataId({ scene: 'login', type: 'wechat', key }) },
-      { $set: { expireAt: new Date(Date.now() - 1) } }
-    );
+    await expireTmpDataByFilter({
+      filter: { dataId: getDataId({ scene: 'login', type: 'wechat', key }) }
+    });
 
     const candidateDataIds = [
       getDataId({ scene: 'register', type: 'wechat', key }),
@@ -591,7 +617,7 @@ describe('tmp data verification wrapper', () => {
       match: { code: '222222' }
     });
     await expect(
-      MongoTmpData.countDocuments({
+      getTmpDataCollection().countDocuments({
         dataId: getDataId({ scene: 'register', type: 'code', key: 'user@example.com' })
       })
     ).resolves.toBe(1);
@@ -603,7 +629,7 @@ describe('tmp data verification wrapper', () => {
       match: { code: '111111' }
     });
     await expect(
-      MongoTmpData.countDocuments({
+      getTmpDataCollection().countDocuments({
         dataId: getDataId({ scene: 'register', type: 'code', key: 'user@example.com' })
       })
     ).resolves.toBe(0);

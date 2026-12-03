@@ -89,11 +89,11 @@ export const parseLLMStreamResponse = () => {
     retainDatasetCite = true
   }: {
     part: {
-      error?: any;
-      choices: {
-        delta: {
+      error?: unknown;
+      choices?: {
+        delta?: {
           content?: string | null;
-          reasoning_content?: string;
+          reasoning_content?: string | null;
         };
         finish_reason?: CompletionFinishReason;
       }[];
@@ -115,7 +115,6 @@ export const parseLLMStreamResponse = () => {
       buffer_finishReason = finishReason || buffer_finishReason;
 
       const content = part.choices?.[0]?.delta?.content || '';
-      // @ts-ignore
       const reasoningContent = part.choices?.[0]?.delta?.reasoning_content || '';
       const isStreamEnd = !!buffer_finishReason;
 

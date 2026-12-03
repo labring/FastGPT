@@ -191,7 +191,7 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
 
       return formatHttpProps(requestHeaders).reduce((acc: Record<string, string>, item) => {
         const { key, value } = item;
-        acc[key] = valueTypeFormat(value, WorkflowIOValueTypeEnum.string);
+        acc[key] = valueTypeFormat({ value, valueType: WorkflowIOValueTypeEnum.string });
         return acc;
       }, {});
     } catch (error) {
@@ -213,7 +213,7 @@ export const dispatchHttp468Request = async (props: HttpRequestProps): Promise<H
 
   const params = formatHttpProps(httpParams).reduce((acc: Record<string, string>, item) => {
     const { key, value } = item;
-    acc[key] = valueTypeFormat(value, WorkflowIOValueTypeEnum.string);
+    acc[key] = valueTypeFormat({ value, valueType: WorkflowIOValueTypeEnum.string });
     return acc;
   }, {});
 

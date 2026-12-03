@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ComponentProps, ReactElement } from 'react';
 import { Box } from '@chakra-ui/react';
 import Avatar from '../../../components/common/Avatar';
 import MyIcon from '../../../components/common/Icon';
@@ -7,8 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 type AvatarView = ReactElement<Record<string, unknown>>;
 
-const renderAvatar = (props: Record<string, unknown>) =>
-  (Avatar as unknown as { type: (props: Record<string, unknown>) => AvatarView }).type(props);
+const renderAvatar = (props: ComponentProps<typeof Avatar>): AvatarView => Avatar.type(props);
 
 describe('Avatar', () => {
   it('recognizes built-in icons with a leading slash', () => {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { AuditFilterSchema } from '@fastgpt/global/openapi/support/user/team/audit/api';
+import { auditLogMap } from '@fastgpt/web/support/user/audit/constants';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import { AuditResourceTypeEnum } from '@fastgpt/global/support/user/audit/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -21,6 +23,27 @@ const t = (key: string, options?: Record<string, any>) => {
     .join('|');
   return `${key}(${pairs})`;
 };
+
+it('exposes replacement audit in the event filter and displays the committed mappings', () => {
+  const event = AuditEventEnum.REPLACE_MODEL_REFERENCES;
+  expect(auditLogMap[event].typeLabel).toBe('account_team:replace_model_references');
+  expect(
+    AuditFilterSchema.parse({
+      dateStart: '2026-01-01T00:00:00+08:00',
+      dateEnd: '2026-01-02T00:00:00+08:00',
+      tmbIds: ['68ad85a7463006c963799a05'],
+      events: [event]
+    })
+  ).toHaveProperty('events', [event]);
+
+  const replacements = [
+    'Old LLM (old-llm) → New LLM (new-llm)',
+    'deleted-index → Index (new-index)'
+  ];
+  expect(formatAuditSummary({ event, metadata: { replacements, result: 'partial' }, t })).toBe(
+    ['account_team:audit_model_replacement_partial', ...replacements].join('\n')
+  );
+});
 
 describe('audit presenter resources', () => {
   const id = '68ad85a7463006c963799a05';
@@ -182,6 +205,9 @@ describe('audit presenter summary', () => {
       AuditEventEnum.START_ENTERPRISE_AUTH,
       AuditEventEnum.CREATE_DEPARTMENT,
       AuditEventEnum.KICK_OUT_TEAM,
+      AuditEventEnum.FORBID_TEAM_MEMBER,
+      AuditEventEnum.CONFIRM_LEAVE_TEAM,
+      AuditEventEnum.LEAVE_TEAM,
       AuditEventEnum.CHANGE_PASSWORD
     ]) {
       expect(
@@ -192,6 +218,35 @@ describe('audit presenter summary', () => {
         })
       ).toBe('-');
     }
+  });
+
+  it('formats transfer recipient summary for kick, confirmLeave, and leave events', () => {
+    for (const event of [
+      AuditEventEnum.KICK_OUT_TEAM,
+      AuditEventEnum.CONFIRM_LEAVE_TEAM,
+      AuditEventEnum.LEAVE_TEAM
+    ]) {
+      expect(
+        formatAuditSummary({
+          event,
+          metadata: { memberName: 'Zhang', transferTargetName: 'Li' },
+          t
+        })
+      ).toBe('account_team:audit_detail_transfer_recipient(targetName=Li)');
+    }
+
+    expect(
+      resolveAuditResources({
+        event: AuditEventEnum.CONFIRM_LEAVE_TEAM,
+        metadata: { memberName: 'Zhang' }
+      })[0]
+    ).toMatchObject({ type: AuditResourceTypeEnum.member, name: 'Zhang' });
+    expect(
+      resolveAuditResources({
+        event: AuditEventEnum.FORBID_TEAM_MEMBER,
+        metadata: { memberName: 'Zhou' }
+      })[0]
+    ).toMatchObject({ type: AuditResourceTypeEnum.member, name: 'Zhou' });
   });
 
   it('formats deleted resource name and id line by line for resource deletion events', () => {

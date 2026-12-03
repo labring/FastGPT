@@ -177,11 +177,15 @@ export async function createSkillFolder(
 /**
  * 查询 Skill 面包屑，返回根到目标的顺序；遇到环、断链或遍历上限时截断展示路径。
  */
-export async function getSkillFolderPath(
-  skillId: string | null,
-  type: 'current' | 'parent',
-  teamId: string
-): Promise<{ parentId: string | null; parentName: string }[]> {
+export async function getSkillFolderPath({
+  skillId,
+  type,
+  teamId
+}: {
+  skillId: string | null;
+  type: 'current' | 'parent';
+  teamId: string;
+}): Promise<{ parentId: string | null; parentName: string }[]> {
   if (!skillId) {
     return [];
   }

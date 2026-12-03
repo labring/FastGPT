@@ -8,6 +8,7 @@ export enum QueueNames {
   datasetVectorIndex = 'datasetVectorIndex',
   datasetTraining = 'datasetTraining',
   agentSkillCreate = 'agentSkillCreate',
+  sandboxDiskCheck = 'sandboxDiskCheck',
 
   // Delete Queue
   datasetDelete = 'datasetDelete',

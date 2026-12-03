@@ -18,9 +18,9 @@ const createAdapter = () =>
 
 describe('AwsS3StorageAdapter.constructor', () => {
   it('rejects a non AWS-compatible vendor with the supported vendor list', () => {
-    expect(
-      () =>
-        new AwsS3StorageAdapter({
+    expect(() =>
+      Reflect.construct(AwsS3StorageAdapter, [
+        {
           vendor: 'oss',
           bucket: 'fastgpt-private',
           endpoint: 'http://localhost:9000',
@@ -29,7 +29,8 @@ describe('AwsS3StorageAdapter.constructor', () => {
             accessKeyId: 'access-key',
             secretAccessKey: 'secret-key'
           }
-        } as never)
+        }
+      ])
     ).toThrow('Invalid storage vendor: expected aws-s3,minio,r2');
   });
 });
@@ -335,11 +336,13 @@ describe('AwsS3StorageAdapter.multipartUpload', () => {
       })
     ).rejects.toThrow('Multipart part etag is required');
     await expect(
-      adapter.completeMultipartUpload({
-        key: 'file.txt',
-        uploadId: 'upload-1',
-        parts: [null]
-      } as never)
+      Reflect.apply(adapter.completeMultipartUpload, adapter, [
+        {
+          key: 'file.txt',
+          uploadId: 'upload-1',
+          parts: [null]
+        }
+      ])
     ).rejects.toThrow('Multipart part is invalid');
     expect(send).not.toHaveBeenCalled();
   });

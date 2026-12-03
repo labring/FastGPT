@@ -172,17 +172,25 @@ describe('system migration service', () => {
     });
 
     await expect(
-      getSystemMigrationFailedRecords(migrations[0].id, 'migrating', migrations)
+      getSystemMigrationFailedRecords({
+        migrationId: migrations[0].id,
+        stageKey: 'migrating',
+        migrations
+      })
     ).resolves.toEqual({
       migrationId: migrations[0].id,
       stageKey: 'migrating',
       failedRecords
     });
     await expect(
-      getSystemMigrationFailedRecords('unknown', 'migrating', migrations)
+      getSystemMigrationFailedRecords({ migrationId: 'unknown', stageKey: 'migrating', migrations })
     ).rejects.toThrow('System migration not found');
     await expect(
-      getSystemMigrationFailedRecords(migrations[0].id, 'unknown', migrations)
+      getSystemMigrationFailedRecords({
+        migrationId: migrations[0].id,
+        stageKey: 'unknown',
+        migrations
+      })
     ).rejects.toThrow('System migration stage not found');
   });
 

@@ -9,7 +9,7 @@ import {
   Flex,
   Button
 } from '@chakra-ui/react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import {
   getDatasetCollectionById,
@@ -45,7 +45,7 @@ const safeDecodeURIComponent = (value: string) => {
 };
 
 const MetaDataCard = ({ datasetId }: { datasetId: string }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const router = useRouter();
   const isPermissionSyncManaged = useContextSelector(
     DatasetPageContext,
@@ -88,7 +88,7 @@ const MetaDataCard = ({ datasetId }: { datasetId: string }) => {
       },
       {
         label: t('common:core.dataset.collection.metadata.source'),
-        value: t(DatasetCollectionTypeMap[collection.type]?.name as any)
+        value: t(DatasetCollectionTypeMap[collection.type]?.name)
       },
       {
         label: t('dataset:collection_name'),
@@ -132,7 +132,7 @@ const MetaDataCard = ({ datasetId }: { datasetId: string }) => {
         ? [
             {
               label: t('dataset:collection.training_type'),
-              value: t(trainingTypeConfig.label as any)
+              value: t(trainingTypeConfig.label)
             }
           ]
         : []),

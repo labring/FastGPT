@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { normalizeDatasetDataImages } from '@fastgpt/service/core/dataset/data/inlineImages/service';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import * as s3Utils from '@fastgpt/service/common/s3/utils';
 
 const png =
@@ -47,7 +50,14 @@ describe('normalizeDatasetDataImages', () => {
       { ...data[1], q: `![again](${key})` }
     ]);
     expect(s3Utils.uploadImage2S3Bucket).toHaveBeenCalledTimes(1);
-    expect(await MongoS3TTL.findOne({ minioKey: key }).lean()).toMatchObject({
+    expect(
+      (
+        await connectionMongo.connection
+          .db!.collection('s3_ttls')
+          .find({ bucketName: S3Buckets.private, minioKey: key })
+          .toArray()
+      )[0]
+    ).toMatchObject({
       minioKey: key
     });
     expect(
@@ -85,21 +95,26 @@ describe('normalizeDatasetDataImages', () => {
       normalizeDatasetDataImages({ ...scope, data: [{ q: `![bad](${invalid})` }] })
     ).rejects.toThrow();
     expect(s3Utils.uploadImage2S3Bucket).not.toHaveBeenCalled();
-    expect(await MongoS3TTL.countDocuments()).toBe(0);
+    expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
   });
 
   it('registers cleanup before uploading and propagates storage failure', async () => {
     const { scope } = await createDatasetCollectionFixture();
     vi.mocked(s3Utils.uploadImage2S3Bucket).mockImplementationOnce(
       async (_bucket, { uploadKey }) => {
-        expect(await MongoS3TTL.exists({ minioKey: uploadKey })).toBeTruthy();
+        expect(
+          await injectRepo(S3TtlRepoToken).findPendingKeys({
+            bucketName: S3Buckets.private,
+            keys: [uploadKey]
+          })
+        ).toEqual([uploadKey]);
         throw new Error('storage unavailable');
       }
     );
     await expect(
       normalizeDatasetDataImages({ ...scope, data: [{ q: `![image](${url})` }] })
     ).rejects.toThrow('storage unavailable');
-    expect(await MongoS3TTL.countDocuments()).toBe(1);
+    expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(1);
   });
 
   it('concurrent first uploads acquire the same stable directory', async () => {
@@ -200,7 +215,7 @@ describe('normalizeDatasetDataImages', () => {
       })
     ).rejects.toThrow();
     expect(s3Utils.uploadImage2S3Bucket).not.toHaveBeenCalled();
-    expect(await MongoS3TTL.countDocuments()).toBe(0);
+    expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
     expect(
       (await MongoDatasetCollection.findById(scope.collectionId).lean())?.chunkImagePrefixId
     ).toBeUndefined();

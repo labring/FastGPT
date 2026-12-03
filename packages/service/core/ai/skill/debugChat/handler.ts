@@ -211,11 +211,11 @@ export async function runSkillDebugChat({
       return;
     }
 
-    const { runtimeNodes, runtimeEdges } = buildDebugRuntimeNodes(
+    const { runtimeNodes, runtimeEdges } = buildDebugRuntimeNodes({
       skillId,
-      modelData.modelId,
+      modelId: modelData.modelId,
       systemPrompt
-    );
+    });
 
     streamResponseContext = await options.createStreamResponseContext({
       teamId,
@@ -252,7 +252,10 @@ export async function runSkillDebugChat({
         teamId,
         tmbId
       },
-      runningUserInfo: await getRunningUserInfoByTmbId(tmbId),
+      runningUserInfo: {
+        ...(await getRunningUserInfoByTmbId(tmbId)),
+        hasVerifiedMember: true
+      },
       chatId: runningChatId,
       responseChatItemId: finalResponseChatItemId,
       runtimeNodes,
@@ -390,14 +393,19 @@ export async function runSkillDebugChat({
  * 保留既有接口行为，并把 Node 响应相关的限流 header、SSE 初始化和结束动作
  * 注入通用 runner，保留现有路由签名、限流策略和响应格式。
  */
-export async function handleSkillDebugChat(
-  req: NodeApiRequest,
-  res: NodeApiResponse,
-  body: SkillDebugChatBody,
-  options: {
+export async function handleSkillDebugChat({
+  req,
+  res,
+  body,
+  options = {}
+}: {
+  req: NodeApiRequest;
+  res: NodeApiResponse;
+  body: SkillDebugChatBody;
+  options?: {
     agentSandboxPrepareActions?: AgentSandboxPrepareAction[];
-  } = {}
-): Promise<ChatWorkflowSseResponseType> {
+  };
+}): Promise<ChatWorkflowSseResponseType> {
   try {
     await runSkillDebugChat({
       req,

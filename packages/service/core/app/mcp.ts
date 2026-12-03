@@ -22,9 +22,19 @@ import { isUserConfigError, UserError, UserConfigError } from '@fastgpt/global/c
 import { ZodError } from 'zod';
 import $RefParser from '@apidevtools/json-schema-ref-parser';
 import { getLogger, LogCategories } from '../../common/logger';
+import { Blob as NodeBlob } from 'node:buffer';
 import dns from 'dns/promises';
 import { isIP, type LookupFunction } from 'net';
-import { Agent, ProxyAgent, fetch as undiciFetch, type Dispatcher } from 'undici';
+import {
+  Agent,
+  FormData as UndiciFormData,
+  ProxyAgent,
+  fetch as undiciFetch,
+  type BodyInit as UndiciBodyInit,
+  type Dispatcher,
+  type RequestInit as UndiciRequestInit,
+  type Response as UndiciResponse
+} from 'undici';
 import { getProxyForUrl } from 'proxy-from-env';
 import { createUndiciOutboundProxyAgent } from '../../common/proxy/utils';
 import {
@@ -303,6 +313,105 @@ const getMcpRedirectRequestInit = ({
   };
 };
 
+const toUndiciHeaders = (headers?: HeadersInit): UndiciRequestInit['headers'] => {
+  if (!headers) return undefined;
+  if (Array.isArray(headers)) {
+    return headers.map(([key, value]): [string, string] => [key, value]);
+  }
+  return headersInitToRecord(headers);
+};
+
+const toUndiciBody = async (
+  body: BodyInit | null | undefined
+): Promise<UndiciBodyInit | undefined> => {
+  if (body === undefined) return undefined;
+  if (
+    body === null ||
+    typeof body === 'string' ||
+    body instanceof ArrayBuffer ||
+    body instanceof URLSearchParams
+  ) {
+    return body;
+  }
+  if (ArrayBuffer.isView(body)) {
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (body instanceof Blob) {
+    return body.arrayBuffer();
+  }
+  if (body instanceof FormData) {
+    const formData = new UndiciFormData();
+    for (const [key, value] of body.entries()) {
+      if (typeof value === 'string') {
+        formData.append(key, value);
+      } else {
+        formData.append(
+          key,
+          new NodeBlob([await value.arrayBuffer()], { type: value.type }),
+          value.name
+        );
+      }
+    }
+    return formData;
+  }
+  if (body instanceof ReadableStream) {
+    const reader = body.getReader();
+    return (async function* () {
+      let completed = false;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            completed = true;
+            return;
+          }
+          if (value instanceof Uint8Array) {
+            yield value;
+          }
+        }
+      } finally {
+        if (!completed) {
+          await reader.cancel().catch(() => {});
+        }
+        reader.releaseLock();
+      }
+    })();
+  }
+  return undefined;
+};
+
+/**
+ * 桥接 `undici` 包与 DOM `fetch` 契约：
+ * - 运行时必须配对同一 `undici` 包的 `fetch` 与 `Agent`/`ProxyAgent`，确保 pinned lookup 与代理 dispatcher 生效；
+ * - TypeScript 侧 `undici` 声明的 `SpecIterableIterator` 缺少 `lib.dom` 新增的 `[Symbol.dispose]`，
+ *   Node 22+ 迭代器原型运行时已实现该协议，此处通过显式参数适配与重载收敛边界。
+ */
+async function callUndiciFetch(url: string | URL, init?: McpRequestInit): Promise<Response>;
+async function callUndiciFetch(
+  url: string | URL,
+  init?: McpRequestInit
+): Promise<Response | UndiciResponse> {
+  if (!init) return undiciFetch(url);
+  const body = await toUndiciBody(init.body);
+  const undiciInit: UndiciRequestInit = {
+    body,
+    cache: init.cache,
+    credentials: init.credentials,
+    dispatcher: init.dispatcher,
+    headers: toUndiciHeaders(init.headers),
+    integrity: init.integrity,
+    keepalive: init.keepalive,
+    method: init.method,
+    mode: init.mode,
+    redirect: init.redirect,
+    referrer: init.referrer,
+    referrerPolicy: init.referrerPolicy,
+    signal: init.signal,
+    ...(init.body instanceof ReadableStream ? { duplex: 'half' as const } : {})
+  };
+  return undiciFetch(url, undiciInit);
+}
+
 /**
  * 为 MCP SDK transport 注入安全 fetch。
  *
@@ -316,7 +425,7 @@ const getMcpRedirectRequestInit = ({
  */
 export const createMcpSafeFetch = ({
   maxRedirects = MCP_SAFE_FETCH_MAX_REDIRECTS,
-  fetchImpl = undiciFetch as unknown as McpFetch
+  fetchImpl = callUndiciFetch
 }: {
   maxRedirects?: number;
   fetchImpl?: McpFetch;
@@ -804,24 +913,46 @@ export class MCPClient {
             }
           })();
 
+          const inputSchema: McpToolConfigType['inputSchema'] = (() => {
+            if (!processedSchema) {
+              return {
+                type: 'object',
+                properties: {}
+              };
+            }
+            const {
+              properties: rawProperties,
+              required: rawRequired,
+              ...restSchema
+            } = processedSchema;
+            const properties: NonNullable<McpToolConfigType['inputSchema']>['properties'] = {};
+            if (rawProperties && typeof rawProperties === 'object') {
+              for (const [key, propSchema] of Object.entries(rawProperties)) {
+                if (propSchema && typeof propSchema === 'object') {
+                  properties[key] = propSchema;
+                }
+              }
+            }
+            return {
+              type: 'object',
+              ...restSchema,
+              properties,
+              ...(Array.isArray(rawRequired)
+                ? {
+                    required: rawRequired.filter((item): item is string => typeof item === 'string')
+                  }
+                : {})
+            };
+          })();
+
           return {
             name: tool.name,
             description: tool.description || '',
-            inputSchema: processedSchema
-              ? {
-                  type: 'object',
-                  ...processedSchema,
-                  properties: processedSchema.properties || {}
-                }
-              : {
-                  type: 'object',
-                  properties: {}
-                }
+            inputSchema
           };
         })
       );
 
-      // @ts-ignore
       return tools;
     } catch (error) {
       const normalizedError = normalizeMcpClientError(error);

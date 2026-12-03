@@ -1,5 +1,9 @@
 import { Readable } from 'node:stream';
-import { delayWithSignal, throwIfAborted } from '@fastgpt/global/common/system/utils';
+import {
+  delayWithSignal,
+  isPlainRecord,
+  throwIfAborted
+} from '@fastgpt/global/common/system/utils';
 
 const GET_INFO_RETRY_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 1_000;
@@ -39,6 +43,9 @@ export type SealosMigrationClient = {
   ) => Promise<Readable>;
   deleteDevbox: (name: string, signal?: AbortSignal) => Promise<boolean>;
 };
+
+const isSealosDevboxInfo = (value: unknown): value is SealosDevboxInfo =>
+  isPlainRecord(value) && isPlainRecord(value.state) && typeof value.state.phase === 'string';
 
 class SealosRequestError extends Error {
   constructor(
@@ -141,7 +148,7 @@ export const createSealosMigrationClient = (
     return url.toString();
   };
 
-  const requestEnvelope = async <T>(
+  const requestEnvelope = async (
     path: string,
     options: {
       method: 'GET' | 'POST' | 'DELETE';
@@ -150,7 +157,7 @@ export const createSealosMigrationClient = (
       signal?: AbortSignal;
       retryTransientMs?: number;
     }
-  ): Promise<{ notFound: true } | { notFound: false; data: T }> => {
+  ): Promise<{ notFound: true } | { notFound: false; data: unknown }> => {
     const deadline = Date.now() + (options.retryTransientMs ?? 0);
 
     while (true) {
@@ -171,11 +178,10 @@ export const createSealosMigrationClient = (
         });
 
         const rawBody = await res.text();
-        let parsed: { code?: number; message?: string; data?: T } | null = null;
+        let parsed: Record<string, unknown> = {};
         try {
-          parsed = rawBody
-            ? (JSON.parse(rawBody) as { code?: number; message?: string; data?: T })
-            : {};
+          const raw: unknown = rawBody ? JSON.parse(rawBody) : {};
+          parsed = isPlainRecord(raw) ? raw : {};
         } catch {
           throw new SealosRequestError(
             `Sealos API returned non-JSON response (HTTP ${res.status})`,
@@ -183,11 +189,11 @@ export const createSealosMigrationClient = (
           );
         }
 
-        const effectiveCode = typeof parsed?.code === 'number' ? parsed.code : res.status;
+        const effectiveCode = typeof parsed.code === 'number' ? parsed.code : res.status;
         const apiMessage =
-          typeof parsed?.message === 'string' ? parsed.message : res.statusText || '';
+          typeof parsed.message === 'string' ? parsed.message : res.statusText || '';
 
-        if ((res.status === 404 || parsed?.code === 404) && !isTransientErrorMessage(apiMessage)) {
+        if ((res.status === 404 || parsed.code === 404) && !isTransientErrorMessage(apiMessage)) {
           return { notFound: true };
         }
 
@@ -203,7 +209,7 @@ export const createSealosMigrationClient = (
           );
         }
 
-        return { notFound: false, data: parsed?.data as T };
+        return { notFound: false, data: parsed.data };
       } catch (error) {
         throwIfAborted(options.signal);
         const isTransient =
@@ -229,13 +235,13 @@ export const createSealosMigrationClient = (
     name: string,
     signal?: AbortSignal
   ): Promise<SealosDevboxInfo | null> => {
-    const res = await requestEnvelope<SealosDevboxInfo>(devboxPath(name), {
+    const res = await requestEnvelope(devboxPath(name), {
       method: 'GET',
       signal,
       retryTransientMs: GET_INFO_RETRY_TIMEOUT_MS
     });
     if (res.notFound) return null;
-    if (!res.data || typeof res.data.state?.phase !== 'string') {
+    if (!isSealosDevboxInfo(res.data)) {
       throw new Error(`Invalid Sealos Devbox payload for ${name}`);
     }
     return res.data;
@@ -277,7 +283,7 @@ export const createSealosMigrationClient = (
     options: { command: string[]; timeoutSeconds?: number; signal?: AbortSignal }
   ): Promise<SealosExecResult> => {
     const timeoutSeconds = options.timeoutSeconds ?? 300;
-    const res = await requestEnvelope<SealosExecResult>(devboxPath(name, '/exec'), {
+    const res = await requestEnvelope(devboxPath(name, '/exec'), {
       method: 'POST',
       body: { command: options.command, timeoutSeconds },
       timeoutMs: Math.max(REQUEST_TIMEOUT_MS, (timeoutSeconds + 15) * 1000),
@@ -286,10 +292,11 @@ export const createSealosMigrationClient = (
     if (res.notFound) {
       throw new Error(`Sealos Devbox ${name} not found during exec`);
     }
+    const execData = isPlainRecord(res.data) ? res.data : undefined;
     return {
-      exitCode: Number(res.data?.exitCode ?? -1),
-      stdout: typeof res.data?.stdout === 'string' ? res.data.stdout : '',
-      stderr: typeof res.data?.stderr === 'string' ? res.data.stderr : ''
+      exitCode: Number(execData?.exitCode ?? -1),
+      stdout: typeof execData?.stdout === 'string' ? execData.stdout : '',
+      stderr: typeof execData?.stderr === 'string' ? execData.stderr : ''
     };
   };
 
@@ -391,7 +398,27 @@ export const createSealosMigrationClient = (
         `Sealos Devbox file download failed (HTTP ${res.status}): ${bodyText.slice(0, 200)}`
       );
     }
-    return Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream);
+    const reader = res.body.getReader();
+    return Readable.from(
+      (async function* () {
+        let finished = false;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+              finished = true;
+              return;
+            }
+            if (value) yield value;
+          }
+        } finally {
+          if (!finished) {
+            await reader.cancel().catch(() => undefined);
+          }
+          reader.releaseLock();
+        }
+      })()
+    );
   };
 
   const deleteDevbox = async (name: string, signal?: AbortSignal): Promise<boolean> => {

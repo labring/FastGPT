@@ -795,9 +795,13 @@ export async function getServerSideProps(context: any) {
       authToken: authToken ?? '',
       customUid,
       // 分享页同样挂载全局 Layout，预加载强制成员名弹窗所需的 namespace。
-      ...(await serviceSideProps(context, ['file', 'app', 'chat', 'workflow', 'account_team'], {
-        langCookieKey: SHARE_LANG_KEY,
-        fallbackLangCookieKey: LANG_KEY
+      ...(await serviceSideProps({
+        content: context,
+        ns: ['file', 'app', 'chat', 'workflow', 'account_team'],
+        options: {
+          langCookieKey: SHARE_LANG_KEY,
+          fallbackLangCookieKey: LANG_KEY
+        }
       }))
     }
   };

@@ -10,6 +10,8 @@ import {
 } from '@fastgpt/global/core/workflow/constants';
 import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
+import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 
 /** 图查询夹具节点：只带判定需要的字段，其余由 runtime 入站边界补齐。 */
 const node = ({
@@ -21,16 +23,15 @@ const node = ({
   nodeId: string;
   flowNodeType: FlowNodeTypeEnum;
   parentNodeId?: string;
-  inputs?: unknown[];
-}) =>
-  ({
-    nodeId,
-    flowNodeType,
-    name: nodeId,
-    inputs,
-    outputs: [],
-    ...(parentNodeId ? { parentNodeId } : {})
-  }) as never;
+  inputs?: FlowNodeInputItemType[];
+}): StoreNodeItemType => ({
+  nodeId,
+  flowNodeType,
+  name: nodeId,
+  inputs,
+  outputs: [],
+  ...(parentNodeId ? { parentNodeId } : {})
+});
 
 /** start -> answer 的普通流程连线。 */
 const flowEdge = {
@@ -84,7 +85,7 @@ const createGraphRuntime = (): WorkflowRuntimePort =>
     ],
     edges: [flowEdge, toolEdge, { ...flowEdge, source: 'tool1', targetHandle: 'answer-target' }],
     chatConfig: {}
-  } as never);
+  });
 
 describe('workflow runtime graph queries', () => {
   it('isMountedTool 只认 selectedTools 入边', () => {
@@ -314,7 +315,7 @@ describe('workflow runtime graph queries', () => {
           edges: document.edges.filter(
             (item) => item.targetHandle !== NodeOutputKeyEnum.selectedTools
           )
-        } as never
+        }
       }).ok
     ).toBe(true);
     expect(queries.getChildNodeIds('loop')).toEqual(['loopStart']);

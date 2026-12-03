@@ -43,16 +43,19 @@ export const getHandleIndex = (
       | undefined;
     if (Array.isArray(ifElseList)) {
       const idx = ifElseList.findIndex((item) => {
-        const itemHandleId = getHandleId(
-          sourceNode.data.nodeId,
-          'source',
-          getIfElseBranchHandleKey(item)
-        );
+        const itemHandleId = getHandleId({
+          nodeId: sourceNode.data.nodeId,
+          type: 'source',
+          key: getIfElseBranchHandleKey(item)
+        });
         return itemHandleId === handleId;
       });
       if (idx >= 0) return idx;
     }
-    if (handleId === getHandleId(sourceNode.data.nodeId, 'source', IfElseResultEnum.ELSE)) {
+    if (
+      handleId ===
+      getHandleId({ nodeId: sourceNode.data.nodeId, type: 'source', key: IfElseResultEnum.ELSE })
+    ) {
       return 999;
     }
     return 998;

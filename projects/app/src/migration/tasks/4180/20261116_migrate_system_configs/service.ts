@@ -430,9 +430,8 @@ export const buildLegacyDomainOverrides = ({
 
   // ---------- subservice ----------
   const codeSandboxBaseUrl = optionalText(legacyEnv.CODE_SANDBOX_URL);
-  const rawEnv = legacyEnv as unknown as Record<string, unknown>;
-  const readExtraLegacyEnv = (key: string) =>
-    Object.hasOwn(rawEnv, key) ? rawEnv[key] : process.env[key];
+  const readExtraLegacyEnv = (key: string): unknown =>
+    Object.hasOwn(legacyEnv, key) ? Reflect.get(legacyEnv, key) : process.env[key];
   const rawSandboxProvider = readExtraLegacyEnv('AGENT_SANDBOX_PROVIDER');
   const normalizedSandboxProvider =
     typeof rawSandboxProvider === 'string' ? rawSandboxProvider.trim().toLowerCase() : undefined;

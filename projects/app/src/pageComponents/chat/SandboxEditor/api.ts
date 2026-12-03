@@ -71,25 +71,34 @@ export const readSandboxFile = async (data: SandboxDownloadClientBody) => {
  * 检查沙盒是否存在
  */
 export const checkSandboxExist = async (data: SandboxCheckExistClientBody) =>
-  POST<SandboxCheckExistResponse>('/core/ai/sandbox/checkExist', normalizeSandboxRequest(data));
+  POST<SandboxCheckExistResponse>({
+    url: '/core/ai/sandbox/checkExist',
+    data: normalizeSandboxRequest(data)
+  });
 
 /**
  * 获取 HTML 预览链接（agent-proxy 直连 sandbox workspace）
  */
 export const getHtmlPreviewLink = (data: SandboxGetHtmlPreviewLinkClientBody) =>
-  POST<SandboxGetHtmlPreviewLinkResponse>(
-    '/core/ai/sandbox/getHtmlPreviewLink',
-    normalizeSandboxRequest(data)
-  );
+  POST<SandboxGetHtmlPreviewLinkResponse>({
+    url: '/core/ai/sandbox/getHtmlPreviewLink',
+    data: normalizeSandboxRequest(data)
+  });
 
 export const getSandboxTicket = async (data: SandboxGetTicketClientBody) =>
-  POST<SandboxGetTicketResponse>('/core/ai/sandbox/getTicket', normalizeSandboxRequest(data));
+  POST<SandboxGetTicketResponse>({
+    url: '/core/ai/sandbox/getTicket',
+    data: normalizeSandboxRequest(data)
+  });
 
 /**
  * 解压沙盒会话工作区内的 .zip 文件到不冲突的同名目录
  */
 export const extractSandboxZip = async (data: SandboxExtractZipClientBody) =>
-  POST<SandboxExtractZipResponse>('/core/ai/sandbox/extractZip', normalizeSandboxRequest(data));
+  POST<SandboxExtractZipResponse>({
+    url: '/core/ai/sandbox/extractZip',
+    data: normalizeSandboxRequest(data)
+  });
 
 /**
  * 将文件作为原始请求体流式写入 sandbox，避免 WebSocket base64 和主站临时文件。

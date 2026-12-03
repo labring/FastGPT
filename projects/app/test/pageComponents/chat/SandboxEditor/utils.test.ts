@@ -30,16 +30,28 @@ describe('SandboxEditor session RPC paths', () => {
 
   it('scopes filesystem RPC parameters to the Chat session', () => {
     expect(
-      scopeSandboxIdeRpcParams('fs/read_file', { path: 'src/index.ts' }, 'sessions/chat-1')
+      scopeSandboxIdeRpcParams({
+        method: 'fs/read_file',
+        params: { path: 'src/index.ts' },
+        sessionRoot: 'sessions/chat-1'
+      })
     ).toEqual({ path: 'sessions/chat-1/src/index.ts' });
     expect(
-      scopeSandboxIdeRpcParams('fs/move', { from: 'src/a.ts', to: 'src/b.ts' }, 'sessions/chat-1')
+      scopeSandboxIdeRpcParams({
+        method: 'fs/move',
+        params: { from: 'src/a.ts', to: 'src/b.ts' },
+        sessionRoot: 'sessions/chat-1'
+      })
     ).toEqual({
       from: 'sessions/chat-1/src/a.ts',
       to: 'sessions/chat-1/src/b.ts'
     });
     expect(
-      scopeSandboxIdeRpcParams('fs/read_dir_recursive', { path: '.' }, 'sessions/chat-1')
+      scopeSandboxIdeRpcParams({
+        method: 'fs/read_dir_recursive',
+        params: { path: '.' },
+        sessionRoot: 'sessions/chat-1'
+      })
     ).toEqual({ path: 'sessions/chat-1' });
   });
 

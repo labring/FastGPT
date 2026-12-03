@@ -10,7 +10,7 @@ describe('getChatHistoryStatus', () => {
   it('deduplicates and splits a long sidebar into bounded requests while preserving auth', async () => {
     const chatIds = Array.from({ length: 201 }, (_, index) => `chat-${index}`);
     vi.mocked(POST).mockImplementation(
-      async <T>(_url: string, data?: any) =>
+      async <T>({ data }: { url: string; data?: any }) =>
         ({
           list: data.chatIds.map((chatId: string) => ({ chatId }))
         }) as T
@@ -21,13 +21,19 @@ describe('getChatHistoryStatus', () => {
       outLinkAuthData
     });
     expect(POST).toHaveBeenCalledTimes(2);
-    expect(POST).toHaveBeenNthCalledWith(1, '/core/chat/history/getHistoryStatus', {
-      chatIds: chatIds.slice(0, 200),
-      outLinkAuthData
+    expect(POST).toHaveBeenNthCalledWith(1, {
+      url: '/core/chat/history/getHistoryStatus',
+      data: {
+        chatIds: chatIds.slice(0, 200),
+        outLinkAuthData
+      }
     });
-    expect(POST).toHaveBeenNthCalledWith(2, '/core/chat/history/getHistoryStatus', {
-      chatIds: ['chat-200'],
-      outLinkAuthData
+    expect(POST).toHaveBeenNthCalledWith(2, {
+      url: '/core/chat/history/getHistoryStatus',
+      data: {
+        chatIds: ['chat-200'],
+        outLinkAuthData
+      }
     });
     expect(result.list.map((item) => item.chatId)).toEqual(chatIds);
   });

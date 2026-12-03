@@ -58,9 +58,9 @@ describe('runWorkflow runtimeControl', () => {
     start.isEntry = true;
     const props = createProps([start, slow, fast, next]);
     props.runtimeEdges = [
-      createEdge('start', 'slow'),
-      createEdge('start', 'fast'),
-      createEdge('fast', 'next')
+      createEdge({ source: 'start', target: 'slow' }),
+      createEdge({ source: 'start', target: 'fast' }),
+      createEdge({ source: 'fast', target: 'next' })
     ];
     let startSlow!: () => void;
     let releaseSlow!: () => void;
@@ -116,7 +116,7 @@ describe('runWorkflow runtimeControl', () => {
     const parentNext = createNode('parent-next', FlowNodeTypeEnum.textEditor);
     parent.isEntry = true;
     const props = createProps([parent, parentNext]);
-    props.runtimeEdges = [createEdge('parent', 'parent-next')];
+    props.runtimeEdges = [createEdge({ source: 'parent', target: 'parent-next' })];
     const calls: string[] = [];
     const controls: WorkflowRuntimeControl[] = [];
     const nodeKeys: string[][] = [];
@@ -133,7 +133,7 @@ describe('runWorkflow runtimeControl', () => {
           const last = createNode('child-last', FlowNodeTypeEnum.textEditor);
           first.isEntry = true;
           const childProps = createProps([first, last]);
-          childProps.runtimeEdges = [createEdge('child-first', 'child-last')];
+          childProps.runtimeEdges = [createEdge({ source: 'child-first', target: 'child-last' })];
           const childContext = context.getChildContext({
             nodeResponseSink: context.nodeResponseSink.getChildContext({
               workflowRuntimeSummary: createWorkflowRuntimeSummary()

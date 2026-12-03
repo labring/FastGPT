@@ -590,7 +590,7 @@ const Standard = ({
                 >
                   {isWecomTeam && item.level === StandardSubLevelEnum.free
                     ? t('common:support.wallet.subscription.standardSubLevel.trial')
-                    : t(item.label as any)}
+                    : t(item.label)}
                 </Box>
                 <Flex alignItems={'center'}>
                   {item.level === StandardSubLevelEnum.custom ? (
@@ -659,7 +659,7 @@ const Standard = ({
                 <Box color={'myGray.500'} minH={'40px'} fontSize={'xs'}>
                   {isWecomTeam && item.level === StandardSubLevelEnum.free
                     ? t('price:support.wallet.subscription.standardSubLevel.trial_desc')
-                    : t(item.desc as any, {
+                    : t(item.desc, {
                         title: feConfigs?.systemTitle,
                         systemName: feConfigs?.systemTitle || 'FastGPT'
                       })}

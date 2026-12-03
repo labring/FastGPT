@@ -4,12 +4,14 @@
  * 本文件收口 chat source 到 sandbox runtime 的寻址转换；ticket 签发和 API 鉴权仍
  * 保留在 App API 边界，后续再逐步迁移。
  */
+import { enqueueSandboxDiskCheck } from '../application/diskCheck';
 import { assertSandboxSourceActive } from '../application/sourceGuard';
 import type { SandboxClientQuery } from '../application/runtime/type';
 import {
   existsSandboxInstanceBySandboxId,
   touchRunningSandboxInstance
 } from '../infrastructure/instance/repository';
+import { getSessionVolumeClaimName } from '../infrastructure/volume/service';
 
 /**
  * 检查指定 runtime sandbox 记录是否存在。
@@ -21,19 +23,26 @@ export async function checkSandboxSessionExist(query: SandboxClientQuery): Promi
 }
 
 /**
- * 保持指定 runtime sandbox 可用（纯 Mongo 保活）。
+ * 保持指定 runtime sandbox 可用（纯 Mongo 保活 + 异步触发 10s 延迟去重磁盘检查）。
  *
- * Proxy 保活场景不恢复 archived/stopped sandbox，也不发起多余的远端容器连接。
+ * Proxy 保活场景不恢复 archived/stopped sandbox，也不在热路径发起远端容器连接。
  */
 export async function keepaliveSandboxSession(query: SandboxClientQuery): Promise<void> {
   await assertSandboxSourceActive({
     sourceType: query.sourceType,
     sourceId: query.sourceId
   });
-  await touchRunningSandboxInstance({
+  const touched = await touchRunningSandboxInstance({
     sandboxId: query.sandboxId,
     sourceType: query.sourceType,
     sourceId: query.sourceId,
     userId: query.userId
   });
+  if (touched) {
+    enqueueSandboxDiskCheck({
+      sandboxId: touched.sandboxId,
+      workspaceClaimName: getSessionVolumeClaimName(touched.storage),
+      sourceType: touched.sourceType
+    });
+  }
 }

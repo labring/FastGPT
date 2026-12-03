@@ -5,24 +5,34 @@ import {
   getMcpServerTools,
   callMcpServerTool
 } from '@/service/support/mcp/utils';
+import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
+import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
 import { finalizeChatRound } from '@fastgpt/service/core/chat/saveChat';
 
-vi.mock('@fastgpt/service/support/mcp/schema', () => ({
-  MongoMcpKey: {
-    findOne: vi.fn().mockReturnValue({
-      lean: vi.fn()
-    })
-  }
+const { mockMcpKeyFindByKey } = vi.hoisted(() => ({
+  mockMcpKeyFindByKey: vi.fn<McpKeyRepository['findByKey']>()
 }));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  return {
+    ...actual,
+    injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) =>
+      token.name === 'McpKeyRepository'
+        ? { findByKey: mockMcpKeyFindByKey }
+        : actual.injectRepo(token)
+  };
+});
 
 vi.mock('@fastgpt/service/core/app/schema', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/service/core/app/schema')>();
@@ -49,6 +59,14 @@ vi.mock('@fastgpt/service/support/user/team/utils', () => ({
   getUserChatInfo: vi.fn(),
   getRunningUserInfoByTmbId: vi.fn(),
   getUserIdByTmbId: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
+  MongoTeam: { exists: vi.fn() }
+}));
+
+vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
+  MongoTeamMember: { findOne: vi.fn() }
 }));
 
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({
@@ -85,6 +103,10 @@ vi.mock('@fastgpt/service/common/profiling', async (importOriginal) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(MongoTeam.exists).mockResolvedValue({ _id: 'test-team' } as any);
+  vi.mocked(MongoTeamMember.findOne).mockReturnValue({
+    lean: vi.fn().mockResolvedValue({ userId: '507f1f77bcf86cd799439011' })
+  } as any);
 });
 
 describe('pluginNodes2InputSchema', () => {
@@ -185,7 +207,12 @@ describe('workflow2InputSchema', () => {
 describe('getMcpServerTools', () => {
   it('should return tools list', async () => {
     const mockMcp = {
+      _id: 'test-mcp-id',
+      name: 'test-mcp',
+      key: 'test-key',
+      teamId: 'test-team',
       tmbId: 'test-tmb',
+      authProxy: false,
       apps: [
         {
           appId: 'test-app',
@@ -195,9 +222,7 @@ describe('getMcpServerTools', () => {
       ]
     };
 
-    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-      lean: () => mockMcp
-    });
+    mockMcpKeyFindByKey.mockResolvedValue(mockMcp);
 
     vi.mocked(MongoApp.find).mockReturnValue({
       lean: () => [
@@ -230,7 +255,12 @@ describe('getMcpServerTools', () => {
 
   it('should use MCP key bindings as runtime tool snapshot', async () => {
     const mockMcp = {
+      _id: 'test-mcp-id',
+      name: 'test-mcp',
+      key: 'test-key',
+      teamId: 'test-team',
       tmbId: 'test-tmb',
+      authProxy: false,
       apps: [
         {
           appId: 'test-app',
@@ -240,9 +270,7 @@ describe('getMcpServerTools', () => {
       ]
     };
 
-    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-      lean: () => mockMcp
-    });
+    mockMcpKeyFindByKey.mockResolvedValue(mockMcp);
 
     vi.mocked(MongoApp.find).mockReturnValue({
       lean: () => [
@@ -275,9 +303,7 @@ describe('getMcpServerTools', () => {
   });
 
   it('should reject if key not found', async () => {
-    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-      lean: () => null
-    });
+    mockMcpKeyFindByKey.mockResolvedValue(null);
 
     await expect(getMcpServerTools('invalid-key')).rejects.toBe(CommonErrEnum.invalidResource);
   });
@@ -285,13 +311,14 @@ describe('getMcpServerTools', () => {
 
 describe('callMcpServerTool profiling', () => {
   const setupToolCall = (workflowRuntimeSummary: Record<string, unknown>) => {
-    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
-      lean: () => ({
-        teamId: 'test-team',
-        tmbId: 'test-tmb',
-        authProxy: false,
-        apps: [{ appId: 'test-app', toolName: 'test-tool', description: 'desc' }]
-      })
+    mockMcpKeyFindByKey.mockResolvedValue({
+      _id: 'test-mcp-id',
+      name: 'test-mcp',
+      key: 'test-key',
+      teamId: 'test-team',
+      tmbId: 'test-tmb',
+      authProxy: false,
+      apps: [{ appId: 'test-app', toolName: 'test-tool', description: 'desc' }]
     });
 
     vi.mocked(MongoApp.find).mockReturnValue({
@@ -360,5 +387,43 @@ describe('callMcpServerTool profiling', () => {
     } as any);
 
     expect(profilingMocks.markProfileError).not.toHaveBeenCalled();
+  });
+
+  it('rejects tools/list and authProxy tools/call when the MCP publisher is not active', async () => {
+    mockMcpKeyFindByKey.mockResolvedValue({
+      _id: 'test-mcp-id',
+      name: 'test-mcp',
+      key: 'test-key',
+      teamId: 'test-team',
+      tmbId: 'inactive-tmb',
+      authProxy: true,
+      apps: [{ appId: 'test-app', toolName: 'test-tool', description: 'desc' }]
+    });
+    vi.mocked(MongoTeamMember.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null)
+    } as any);
+
+    await expect(getMcpServerTools('test-key')).rejects.toBe(ERROR_ENUM.unAuthorization);
+    await expect(
+      callMcpServerTool({
+        key: 'test-key',
+        toolName: 'test-tool',
+        inputs: { question: 'hi' },
+        authProxy: { tmbId: 'active-proxy-tmb' }
+      } as any)
+    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+    expect(MongoTeamMember.findOne).toHaveBeenCalledWith(
+      {
+        _id: 'inactive-tmb',
+        teamId: 'test-team',
+        $or: [
+          { status: 'active' },
+          { status: 'pendingLeave', forbiddenBeforePendingLeave: { $ne: true } }
+        ]
+      },
+      'userId'
+    );
+    expect(MongoApp.find).not.toHaveBeenCalled();
+    expect(dispatchWorkFlow).not.toHaveBeenCalled();
   });
 });

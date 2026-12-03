@@ -108,9 +108,8 @@ const MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES = [
   }
 ];
 
-const DAL_DB_REPO_SYNTAX_REDLINES = [
+const DAL_DB_SHARED_SYNTAX_REDLINES = [
   groupedChatSourceComparisonRule,
-  ...MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES,
   {
     selector: 'CallExpression[callee.property.name="date"][callee.object.property.name="coerce"]',
     message:
@@ -118,11 +117,15 @@ const DAL_DB_REPO_SYNTAX_REDLINES = [
   },
   {
     selector: 'ExportAllDeclaration',
-    message: 'DAL 仓储禁止使用 export * from 重导出，请直接从源模块导入。'
+    message: 'DAL 禁止使用 export * from 重导出，请直接从源模块导入。'
   },
   {
     selector: 'ExportNamedDeclaration[source!=null]',
-    message: 'DAL 仓储禁止使用 export { ... } from 重导出，请直接从源模块导入。'
+    message: 'DAL 禁止使用 export { ... } from 重导出，请直接从源模块导入。'
+  },
+  {
+    selector: 'ExportNamedDeclaration[declaration=null][source=null]',
+    message: 'DAL 禁止使用 export { ... } 间接导出或重导出已导入符号，请在声明处直接 export。'
   },
   {
     selector:
@@ -136,6 +139,23 @@ const DAL_DB_REPO_SYNTAX_REDLINES = [
     message:
       'DAL 仓储禁止向 Mongoose 查询传字符串投影，请使用显式对象投影（如 { _id: 1, name: 1 }）。'
   },
+  {
+    selector:
+      'CallExpression[callee.property.name="insertMany"]:not([callee.object.property.name="collection"]) > ObjectExpression.arguments:has(> Property[key.name="ordered"][value.type="Literal"][value.value=false]):not(:has(> Property[key.name="throwOnValidationError"][value.type="Literal"][value.value=true]))',
+    message:
+      'Mongoose insertMany({ ordered: false }) 必须显式传入 throwOnValidationError: true，避免预校验失败被静默跳过。'
+  },
+  {
+    selector:
+      'ExpressionStatement > CallExpression[callee.object.type="ThisExpression"][callee.property.name=/^(txOpts|readOpts|db|readDb)$/], ExpressionStatement > UnaryExpression[operator="void"] > CallExpression[callee.object.type="ThisExpression"][callee.property.name=/^(txOpts|readOpts|db|readDb)$/]',
+    message:
+      '禁止丢弃 this.txOpts / this.readOpts / this.db / this.readDb 的返回值，请用局部变量接收并在当前方法透传给底层调用。'
+  }
+];
+
+const DAL_DB_REPO_SYNTAX_REDLINES = [
+  ...DAL_DB_SHARED_SYNTAX_REDLINES,
+  ...MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES,
   {
     selector: 'TSAsExpression > TSTypeReference[typeName.name="Record"]',
     message:
@@ -229,6 +249,9 @@ export default defineConfig([
       'fastgpt/no-native-title-tooltip': 'error',
       'fastgpt/require-eslint-disable-reason': 'error',
       'fastgpt/no-duplicate-imports': 'error',
+      'fastgpt/exported-max-params': 'error',
+      'fastgpt/no-t-as-any': 'error',
+      'fastgpt/no-unsafe-type-assertion': 'error',
 
       '@next/next/no-html-link-for-pages': 'off',
       'react-hooks/rules-of-hooks': 'off'
@@ -315,6 +338,19 @@ export default defineConfig([
         groupedChatSourceComparisonRule,
         ...MONGO_SCHEMA_IMPLICIT_INDEX_REDLINES
       ]
+    }
+  },
+  {
+    name: 'fastgpt/dal-db-kernel-redlines',
+    files: [
+      'packages/dal/db/*.{ts,tsx,mts,cts}',
+      'packages/dal/db/mongo/**/*.{ts,tsx,mts,cts}',
+      'packages/dal/db/oceanbase/**/*.{ts,tsx,mts,cts}',
+      'pro/admin/src/dal/db/*.{ts,tsx,mts,cts}'
+    ],
+    ignores: ['packages/dal/db/testing.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', ...DAL_DB_SHARED_SYNTAX_REDLINES]
     }
   },
   {

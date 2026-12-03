@@ -51,24 +51,44 @@ describe('1: 医疗记录工作流 - 非对称分支汇聚 + 中间节点循环'
   ];
 
   const edges = [
-    createEdge('start', 'ifElse1'),
+    createEdge({ source: 'start', target: 'ifElse1' }),
     // IF 分支（长链路）
-    createEdge('ifElse1', 'code', 'waiting', 'ifElse1-source-IF'),
-    createEdge('code', 'newArr'),
-    createEdge('newArr', 'getFirst'),
-    createEdge('getFirst', 'updateArr'),
-    createEdge('updateArr', 'updateCur1'),
-    createEdge('updateCur1', 'AI'),
+    createEdge({
+      source: 'ifElse1',
+      target: 'code',
+      status: 'waiting',
+      sourceHandle: 'ifElse1-source-IF'
+    }),
+    createEdge({ source: 'code', target: 'newArr' }),
+    createEdge({ source: 'newArr', target: 'getFirst' }),
+    createEdge({ source: 'getFirst', target: 'updateArr' }),
+    createEdge({ source: 'updateArr', target: 'updateCur1' }),
+    createEdge({ source: 'updateCur1', target: 'AI' }),
     // ELSE 分支（短链路）
-    createEdge('ifElse1', 'updateCur2', 'waiting', 'ifElse1-source-ELSE'),
-    createEdge('updateCur2', 'AI'),
+    createEdge({
+      source: 'ifElse1',
+      target: 'updateCur2',
+      status: 'waiting',
+      sourceHandle: 'ifElse1-source-ELSE'
+    }),
+    createEdge({ source: 'updateCur2', target: 'AI' }),
     // AI 后续
-    createEdge('AI', 'ifElse2'),
+    createEdge({ source: 'AI', target: 'ifElse2' }),
     // 循环路径（IF 分支）：更新历史后回到 getFirst
-    createEdge('ifElse2', 'updateHistory', 'waiting', 'ifElse2-source-IF'),
-    createEdge('updateHistory', 'getFirst'),
+    createEdge({
+      source: 'ifElse2',
+      target: 'updateHistory',
+      status: 'waiting',
+      sourceHandle: 'ifElse2-source-IF'
+    }),
+    createEdge({ source: 'updateHistory', target: 'getFirst' }),
     // 退出路径（ELSE 分支）
-    createEdge('ifElse2', 'reply', 'waiting', 'ifElse2-source-ELSE')
+    createEdge({
+      source: 'ifElse2',
+      target: 'reply',
+      status: 'waiting',
+      sourceHandle: 'ifElse2-source-ELSE'
+    })
   ];
 
   const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
@@ -88,8 +108,8 @@ describe('1: 医疗记录工作流 - 非对称分支汇聚 + 中间节点循环'
   });
 
   it('场景24.1: IF 分支首次执行，newArr→getFirst active，getFirst 应该运行', () => {
-    setEdgeStatus(edges, 'newArr', 'getFirst', 'active');
-    setEdgeStatus(edges, 'updateHistory', 'getFirst', 'waiting');
+    setEdgeStatus({ edges, source: 'newArr', target: 'getFirst', status: 'active' });
+    setEdgeStatus({ edges, source: 'updateHistory', target: 'getFirst', status: 'waiting' });
 
     const status = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'getFirst')!,
@@ -100,8 +120,8 @@ describe('1: 医疗记录工作流 - 非对称分支汇聚 + 中间节点循环'
   });
 
   it('场景24.2: IF 分支首次执行，updateCur1→AI active，updateCur2→AI skipped，AI 应该运行', () => {
-    setEdgeStatus(edges, 'updateCur1', 'AI', 'active');
-    setEdgeStatus(edges, 'updateCur2', 'AI', 'skipped');
+    setEdgeStatus({ edges, source: 'updateCur1', target: 'AI', status: 'active' });
+    setEdgeStatus({ edges, source: 'updateCur2', target: 'AI', status: 'skipped' });
 
     const status = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'AI')!,
@@ -112,8 +132,8 @@ describe('1: 医疗记录工作流 - 非对称分支汇聚 + 中间节点循环'
   });
 
   it('场景24.3: ELSE 分支执行，updateCur2→AI active，updateCur1→AI skipped，AI 应该运行', () => {
-    setEdgeStatus(edges, 'updateCur2', 'AI', 'active');
-    setEdgeStatus(edges, 'updateCur1', 'AI', 'skipped');
+    setEdgeStatus({ edges, source: 'updateCur2', target: 'AI', status: 'active' });
+    setEdgeStatus({ edges, source: 'updateCur1', target: 'AI', status: 'skipped' });
 
     const status = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'AI')!,
@@ -127,8 +147,8 @@ describe('1: 医疗记录工作流 - 非对称分支汇聚 + 中间节点循环'
     // ELSE 路径：ifElse1 走 ELSE → updateCur2 → AI → ifElse2 走 ELSE → reply
     // IF 链路（code/newArr/getFirst/updateArr/updateCur1）全部被 skipped
     // ifElse2 走 ELSE 分支，updateHistory 也被 skipped，所以 updateHistory→getFirst 也为 skipped
-    setEdgeStatus(edges, 'newArr', 'getFirst', 'skipped');
-    setEdgeStatus(edges, 'updateHistory', 'getFirst', 'skipped');
+    setEdgeStatus({ edges, source: 'newArr', target: 'getFirst', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'updateHistory', target: 'getFirst', status: 'skipped' });
 
     const status = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'getFirst')!,
@@ -141,8 +161,8 @@ describe('1: 医疗记录工作流 - 非对称分支汇聚 + 中间节点循环'
   });
 
   it('场景24.5: 循环迭代，updateHistory→getFirst active，newArr→getFirst skipped，getFirst 应该运行', () => {
-    setEdgeStatus(edges, 'updateHistory', 'getFirst', 'active');
-    setEdgeStatus(edges, 'newArr', 'getFirst', 'skipped');
+    setEdgeStatus({ edges, source: 'updateHistory', target: 'getFirst', status: 'active' });
+    setEdgeStatus({ edges, source: 'newArr', target: 'getFirst', status: 'skipped' });
 
     const status = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'getFirst')!,
@@ -153,8 +173,8 @@ describe('1: 医疗记录工作流 - 非对称分支汇聚 + 中间节点循环'
   });
 
   it('场景24.6: 循环迭代，updateCur1→AI active，updateCur2→AI skipped，AI 应该继续运行', () => {
-    setEdgeStatus(edges, 'updateCur1', 'AI', 'active');
-    setEdgeStatus(edges, 'updateCur2', 'AI', 'skipped');
+    setEdgeStatus({ edges, source: 'updateCur1', target: 'AI', status: 'active' });
+    setEdgeStatus({ edges, source: 'updateCur2', target: 'AI', status: 'skipped' });
 
     const status = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'AI')!,
@@ -165,7 +185,7 @@ describe('1: 医疗记录工作流 - 非对称分支汇聚 + 中间节点循环'
   });
 
   it('场景24.7: 退出路径，ifElse2→reply active，reply 应该运行', () => {
-    setEdgeStatus(edges, 'ifElse2', 'reply', 'active');
+    setEdgeStatus({ edges, source: 'ifElse2', target: 'reply', status: 'active' });
 
     const status = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'reply')!,
@@ -176,8 +196,8 @@ describe('1: 医疗记录工作流 - 非对称分支汇聚 + 中间节点循环'
   });
 
   it('场景24.8: AI 两条边都 waiting，AI 应该等待', () => {
-    setEdgeStatus(edges, 'updateCur1', 'AI', 'waiting');
-    setEdgeStatus(edges, 'updateCur2', 'AI', 'waiting');
+    setEdgeStatus({ edges, source: 'updateCur1', target: 'AI', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'updateCur2', target: 'AI', status: 'waiting' });
 
     const status = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'AI')!,

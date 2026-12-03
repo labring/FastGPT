@@ -36,7 +36,7 @@ import MySelect from '@fastgpt/web/components/common/MySelect';
 import MultipleSelect from '@fastgpt/web/components/common/MySelect/MultipleSelect';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import JsonEditor from '@fastgpt/web/components/common/Textarea/JsonEditor';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useFieldArray, type UseFormReturn } from 'react-hook-form';
 import { DatasetSelectModal } from '@/components/core/app/DatasetSelectModal';
 import AIModelSelector from '@/components/Select/AIModelSelector';
@@ -74,7 +74,7 @@ const DynamicOptionReferenceSelector = ({
   value: ReferenceArrayValueType;
   onSelect: (value?: ReferenceArrayValueType) => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { referenceList } = useReference({
     nodeId: nodeId ?? '',
     valueType: WorkflowIOValueTypeEnum.any,
@@ -122,7 +122,7 @@ const InputTypeConfig = ({
   onSubmitSuccess: (data: any, action: 'confirm' | 'continue') => void;
   onSubmitError: (e: object) => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { maxUploadFileCount } = useFileUploadLimits();
   const appId = useContextSelector(AppContext, (v) => v.appId);
 
@@ -253,7 +253,7 @@ const InputTypeConfig = ({
   const valueTypeSelectList = Object.values(FlowValueTypeMap)
     .filter((item) => !item.abandon)
     .map((item) => ({
-      label: t(item.label as any),
+      label: t(item.label),
       value: item.value
     }));
 
@@ -497,7 +497,7 @@ const InputTypeConfig = ({
               </Box>
             ) : (
               <Box fontSize={'14px'}>
-                {defaultValueType ? t(FlowValueTypeMap[defaultValueType]?.label as any) : ''}
+                {defaultValueType ? t(FlowValueTypeMap[defaultValueType]?.label) : ''}
               </Box>
             )}
           </Grid>

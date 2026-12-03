@@ -41,10 +41,7 @@ const UsageExportButton = ({
             [i18nT('common:core.module.template.ai_chat')]: t('common:core.module.template.ai_chat')
           },
           sourcesMap: Object.fromEntries(
-            Object.entries(UsageSourceMap).map(([key, config]) => [
-              key,
-              { label: t(config.label as any) }
-            ])
+            Object.entries(UsageSourceMap).map(([key, config]) => [key, { label: t(config.label) }])
           ),
           title: t('account_usage:export_title')
         })

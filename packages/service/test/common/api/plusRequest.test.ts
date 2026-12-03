@@ -63,16 +63,16 @@ describe('plusRequest', () => {
 
     const { POST } = await importPlusRequest();
 
-    await POST(
-      '/support/test',
-      { value: 1 },
-      {
+    await POST({
+      url: '/support/test',
+      data: { value: 1 },
+      config: {
         headers: {
           'x-custom-header': 'custom',
           [FASTGPT_PRO_TOKEN_HEADER]: 'caller_token'
         }
       }
-    );
+    });
 
     expect(mockRequest).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -122,7 +122,7 @@ describe('plusRequest', () => {
     });
 
     const { POST } = await importPlusRequest();
-    await expect(POST('/support/test-user-error', {})).rejects.toMatchObject({
+    await expect(POST({ url: '/support/test-user-error', data: {} })).rejects.toMatchObject({
       name: 'UserError',
       message: 'API key has expired'
     });
@@ -170,7 +170,7 @@ describe('plusRequest', () => {
       };
       if (transport === 'http-error') mockRequest.mockRejectedValueOnce({ response: { data } });
       else mockRequest.mockResolvedValueOnce({ data });
-      await expect(POST('/support/user-error', {})).rejects.toMatchObject({
+      await expect(POST({ url: '/support/user-error', data: {} })).rejects.toMatchObject({
         name: 'UserError',
         message: 'unAuthorization',
         displayMessage: '凭证错误',

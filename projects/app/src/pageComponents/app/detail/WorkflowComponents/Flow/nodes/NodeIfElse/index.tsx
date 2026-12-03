@@ -28,6 +28,14 @@ import { WorkflowFieldScope } from '@/web/core/workflow/editor/WorkflowFieldScop
 /** ELSE 分支源柄的平移量：模块级常量，避免每次渲染换数组身份打穿 MySourceHandle 的 React.memo。 */
 const elseHandleTranslate = [9, 0] as [number, number];
 
+const isIfElseList = (value: unknown): value is IfElseListItemType[] =>
+  Array.isArray(value) &&
+  value.every(
+    (item) => typeof item === 'object' && item !== null && Array.isArray(Reflect.get(item, 'list'))
+  );
+
+const getIfElseList = (value: unknown): IfElseListItemType[] => (isIfElseList(value) ? value : []);
+
 const NodeIfElse = ({ data, selected }: CanvasNodeProps) => {
   const { nodeId } = data;
   const { onBeforeCapture, onDragEnd, draggingHandle } = useNodeHandleDrag(nodeId);
@@ -60,7 +68,7 @@ const IfElseEditor = ({
     { nodeId, fieldKey: NodeInputKeyEnum.ifElseList, kind: 'input' },
     (field) => field?.data.input
   );
-  const elseHandleId = getHandleId(nodeId, 'source', IfElseResultEnum.ELSE);
+  const elseHandleId = getHandleId({ nodeId, type: 'source', key: IfElseResultEnum.ELSE });
   const ifElseList = (ifElseListInput?.value as IfElseListItemType[] | undefined) ?? [];
 
   // 单分支时 ListItem 不渲染拖拽手柄，必须显式禁用拖拽，否则 rbd 会抛 "Unable to find drag handle"。
@@ -83,7 +91,7 @@ const IfElseEditor = ({
       nodeActions?.updateNode((current) => {
         const input = current.inputs.find((item) => item.key === NodeInputKeyEnum.ifElseList);
         if (!input) return {};
-        const list = (input.value as unknown as IfElseListItemType[]) ?? [];
+        const list = getIfElseList(input.value);
         const nextList = list.map((branch, index) =>
           index === conditionIndex ? update(branch) : branch
         );
@@ -103,20 +111,18 @@ const IfElseEditor = ({
    */
   const onDeleteBranch = useCallback(
     (conditionIndex: number) => {
-      const branch = (
+      const branch = getIfElseList(
         getWorkflow()
           ?.nodes.find((node) => node.nodeId === nodeId)
-          ?.inputs.find((input) => input.key === NodeInputKeyEnum.ifElseList)?.value as unknown as
-          | IfElseListItemType[]
-          | undefined
-      )?.[conditionIndex];
+          ?.inputs.find((input) => input.key === NodeInputKeyEnum.ifElseList)?.value
+      )[conditionIndex];
       if (!branch) return;
 
       nodeActions?.updateNode(
         (current) => {
           const input = current.inputs.find((item) => item.key === NodeInputKeyEnum.ifElseList);
           if (!input) return {};
-          const list = (input.value as unknown as IfElseListItemType[]) ?? [];
+          const list = getIfElseList(input.value);
           return {
             inputs: current.inputs.map((item) =>
               item.key === NodeInputKeyEnum.ifElseList

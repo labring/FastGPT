@@ -1,0 +1,1116 @@
+import { replaceTeamModelReferences } from '@/service/core/ai/model/references/replace';
+import * as rebuildDatasetEmbeddingModule from '@/service/core/dataset/training/rebuildDatasetEmbedding';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { datasetTrainingMQService } from '@fastgpt/dal/redis/bullmq/services/datasetTraining';
+import { ModelErrEnum } from '@fastgpt/global/common/error/code/model';
+import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import {
+  RerankModelDataSchema,
+  STTModelDataSchema,
+  TTSModelDataSchema
+} from '@fastgpt/global/core/ai/model/schema';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
+import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
+import type { ReplaceModelReferencesBody } from '@fastgpt/global/openapi/core/ai/model/references';
+import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
+import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
+import { Types } from '@fastgpt/service/common/mongo';
+import * as modelCatalog from '@fastgpt/service/core/ai/model/catalog/service';
+import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle';
+import * as modelService from '@fastgpt/service/core/ai/model/service';
+import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
+import * as appResourceService from '@fastgpt/service/core/app/resource/service';
+import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
+import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
+import * as datasetEntity from '@fastgpt/service/core/dataset/entity';
+import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import * as modelAuth from '@fastgpt/service/support/permission/model/auth';
+import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
+import { getRootUser, getUser } from '@test/datas/users';
+import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
+vi.unmock('@fastgpt/service/support/user/audit/util');
+vi.mock('@fastgpt/dal/redis/bullmq/services/datasetTraining', () => ({
+  datasetTrainingMQService: {
+    enqueue: vi.fn().mockResolvedValue({ id: 'rebuild' }),
+    enqueueBatch: vi.fn().mockResolvedValue([])
+  }
+}));
+
+type Actor = Pick<Awaited<ReturnType<typeof getRootUser>>, 'teamId' | 'tmbId' | 'isRoot'>;
+let actor: Actor;
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  const { teamId, tmbId, isRoot } = await getRootUser();
+  actor = { teamId, tmbId, isRoot };
+});
+afterEach(() => vi.restoreAllMocks());
+
+const modelFields = (name: string) => ({
+  modelId: String(new Types.ObjectId()),
+  model: name,
+  name
+});
+const createModels = () => {
+  const { llm, embedding } = getModelTestDefaults();
+  if (!llm || !embedding) throw new Error('Expected the default model fixtures');
+  const tts = TTSModelDataSchema.parse({
+    ...llm,
+    type: ModelTypeEnum.tts,
+    config: { voices: [{ label: 'Voice', value: 'old-voice' }] }
+  });
+  const rerank = RerankModelDataSchema.parse({
+    ...llm,
+    type: ModelTypeEnum.rerank,
+    config: { maxToken: 512 }
+  });
+  const models = {
+    disabledLlm: { ...llm, ...modelFields('disabled-llm'), isActive: false },
+    activeLlm: {
+      ...llm,
+      ...modelFields('active-llm'),
+      isActive: true,
+      config: { ...llm.config, vision: true }
+    },
+    textLlm: {
+      ...llm,
+      ...modelFields('text-llm'),
+      isActive: true,
+      config: { ...llm.config, vision: false }
+    },
+    upcomingLlm: {
+      ...llm,
+      ...modelFields('upcoming-llm'),
+      isActive: true,
+      isUpcomingDeprecation: true
+    },
+    activeTts: {
+      ...tts,
+      ...modelFields('active-tts'),
+      isActive: true,
+      config: {
+        ...tts.config,
+        voices: [
+          { label: 'Empty', value: ' ' },
+          { label: 'Voice', value: 'new-voice' }
+        ]
+      }
+    },
+    disabledEmbedding: { ...embedding, ...modelFields('disabled-embedding'), isActive: false },
+    activeEmbedding: {
+      ...embedding,
+      ...modelFields('active-embedding'),
+      isActive: true,
+      config: { ...embedding.config, vision: false }
+    },
+    activeRerank: { ...rerank, ...modelFields('active-rerank'), isActive: true }
+  };
+  Object.values(models).forEach(addModelTestModel);
+  const invalidTargets = {
+    llmModelId: models.activeLlm.modelId,
+    embeddingModelId: models.activeEmbedding.modelId,
+    ttsModelId: models.activeTts.modelId,
+    rerankModelId: models.activeRerank.modelId
+  };
+  return { ...models, invalidTargets };
+};
+
+const chatNode = (nodeId: string, value: unknown): StoreNodeItemType => ({
+  nodeId,
+  name: nodeId,
+  flowNodeType: FlowNodeTypeEnum.chatNode,
+  inputs: [
+    {
+      key: NodeInputKeyEnum.aiModelId,
+      label: 'Model',
+      value,
+      renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel]
+    }
+  ],
+  outputs: []
+});
+
+const createAppVersion = (
+  appId: string,
+  nodes: StoreNodeItemType[],
+  modelIds: string[],
+  options?: { isPublish?: boolean; chatConfig?: AppChatConfigType; name?: string }
+) =>
+  MongoAppVersion.create({
+    appId,
+    tmbId: actor.tmbId,
+    versionName: options?.name ?? '原有版本',
+    isPublish: options?.isPublish ?? true,
+    nodes,
+    edges: [],
+    chatConfig: options?.chatConfig,
+    resources: modelIds.map((id) => ({ type: 'model', id }))
+  });
+
+const createPublishedApp = async (
+  {
+    nodes,
+    modelIds,
+    chatConfig
+  }: { nodes: StoreNodeItemType[]; modelIds: string[]; chatConfig?: AppChatConfigType },
+  teamId = actor.teamId
+) => {
+  const app = await MongoApp.create({
+    teamId,
+    tmbId: actor.tmbId,
+    type: AppTypeEnum.workflow,
+    name: '客服应用'
+  });
+  const appId = String(app._id);
+  const published = await createAppVersion(appId, nodes, modelIds, { chatConfig });
+  await MongoApp.updateOne({ _id: appId }, { $set: { publishedVersionId: published._id } });
+  return { appId, published };
+};
+
+const readPublished = async (appId: string) => {
+  const app = await MongoApp.findById(appId).lean();
+  if (!app?.publishedVersionId) throw new Error('Expected a published version');
+  const version = await MongoAppVersion.findById(app.publishedVersionId).lean();
+  if (!version) throw new Error('Expected the published version document');
+  return { app, version };
+};
+
+describe('replace team model references', () => {
+  it('publishes one new version for invalid references and preserves old versions and other teams', async () => {
+    const { activeLlm, activeTts, disabledLlm, upcomingLlm, invalidTargets } = createModels();
+    const nodes = [
+      chatNode('disabled', disabledLlm.modelId),
+      chatNode('removed', 'removed-llm'),
+      chatNode('upcoming', upcomingLlm.modelId),
+      chatNode('dynamic', '{{modelId}}'),
+      chatNode('variable', ['upstream', 'modelId'])
+    ];
+    const chatConfig: AppChatConfigType = {
+      ttsConfig: { type: 'model', modelId: 'removed-tts', voice: 'old' }
+    };
+    const modelIds = [disabledLlm.modelId, 'removed-llm', upcomingLlm.modelId, 'removed-tts'];
+    const { appId, published } = await createPublishedApp({ nodes, modelIds, chatConfig });
+    const draft = await createAppVersion(appId, nodes, modelIds, { isPublish: false });
+    const external = await createPublishedApp(
+      { nodes, modelIds, chatConfig },
+      String(new Types.ObjectId())
+    );
+    const unrelated = await createPublishedApp({
+      nodes: [chatNode('keep', activeLlm.modelId)],
+      modelIds: [activeLlm.modelId]
+    });
+    const findVersion = vi.spyOn(MongoAppVersion, 'findOne');
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'invalid',
+        replacements: invalidTargets
+      })
+    ).resolves.toEqual({ completed: true });
+
+    const saved = await readPublished(appId);
+    expect(String(saved.version._id)).not.toBe(String(published._id));
+    expect(saved.version).toMatchObject({
+      isPublish: true,
+      tmbId: actor.tmbId,
+      versionName: i18nT('config_model:replace_modal_title'),
+      edges: [],
+      chatConfig: { ttsConfig: { modelId: activeTts.modelId, voice: 'new-voice' } }
+    });
+    expect(String(saved.app.pluginData?.nodeVersion)).toBe(String(saved.version._id));
+    expect(saved.version.nodes.map((node) => node.inputs[0].value)).toEqual([
+      disabledLlm.modelId,
+      activeLlm.modelId,
+      upcomingLlm.modelId,
+      '{{modelId}}',
+      ['upstream', 'modelId']
+    ]);
+    expect(saved.version.resources).toHaveLength(4);
+    expect(saved.version.resources).toEqual(
+      expect.arrayContaining(
+        [disabledLlm.modelId, activeLlm.modelId, activeTts.modelId, upcomingLlm.modelId].map(
+          (id) => ({
+            type: 'model',
+            id
+          })
+        )
+      )
+    );
+    const readWorkflows = findVersion.mock.calls.filter(
+      ([, projection]) =>
+        typeof projection === 'object' && projection !== null && 'nodes' in projection
+    );
+    expect(readWorkflows).toHaveLength(1);
+    expect(String(readWorkflows[0][0]?._id)).toBe(String(published._id));
+    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(3);
+    const originals = await MongoAppVersion.find({
+      _id: { $in: [published._id, draft._id] }
+    }).lean();
+    expect(originals.map((row) => row.nodes[0].inputs[0].value)).toEqual([
+      disabledLlm.modelId,
+      disabledLlm.modelId
+    ]);
+    expect(String((await readPublished(external.appId)).version._id)).toBe(
+      String(external.published._id)
+    );
+    expect(String((await readPublished(unrelated.appId)).version._id)).toBe(
+      String(unrelated.published._id)
+    );
+
+    await replaceTeamModelReferences(actor, {
+      mode: 'invalid',
+      replacements: invalidTargets
+    });
+    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(3);
+  });
+
+  it('publishes once when multiple source models share a target and leaves a repeat unchanged', async () => {
+    const { activeLlm, textLlm, upcomingLlm } = createModels();
+    const { appId } = await createPublishedApp({
+      nodes: [chatNode('A', activeLlm.modelId), chatNode('B', textLlm.modelId)],
+      modelIds: [activeLlm.modelId, textLlm.modelId]
+    });
+    const body = {
+      mode: 'specific',
+      replacements: [
+        { sourceModelId: activeLlm.modelId, targetModelId: upcomingLlm.modelId },
+        { sourceModelId: textLlm.modelId, targetModelId: upcomingLlm.modelId }
+      ]
+    } satisfies ReplaceModelReferencesBody;
+    await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({ completed: true });
+    expect((await readPublished(appId)).version.nodes.map((node) => node.inputs[0].value)).toEqual([
+      upcomingLlm.modelId,
+      upcomingLlm.modelId
+    ]);
+    await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({ completed: true });
+    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(2);
+  });
+
+  it('rejects a deprecated target only in upcoming mode', async () => {
+    const { upcomingLlm, activeLlm } = createModels();
+    const upcomingTarget = {
+      ...upcomingLlm,
+      ...modelFields('other-upcoming-llm')
+    };
+    addModelTestModel(upcomingTarget);
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('original', upcomingLlm.modelId)],
+      modelIds: [upcomingLlm.modelId]
+    });
+    const replacements = [
+      { sourceModelId: upcomingLlm.modelId, targetModelId: upcomingTarget.modelId }
+    ];
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'upcoming', replacements })
+    ).rejects.toThrow(i18nT('config_model:replace_target_upcoming'));
+    expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'specific', replacements })
+    ).resolves.toEqual({ completed: true });
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'upcoming',
+        replacements: [{ sourceModelId: upcomingTarget.modelId, targetModelId: activeLlm.modelId }]
+      })
+    ).resolves.toEqual({ completed: true });
+    expect((await readPublished(appId)).version.nodes[0].inputs[0].value).toBe(activeLlm.modelId);
+  });
+
+  it('rejects a re-enabled source from the disabled tab before writing', async () => {
+    const { activeLlm, textLlm } = createModels();
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('original', activeLlm.modelId)],
+      modelIds: [activeLlm.modelId]
+    });
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'disabled',
+        replacements: [{ sourceModelId: activeLlm.modelId, targetModelId: textLlm.modelId }]
+      })
+    ).rejects.toThrow(i18nT('config_model:replace_conditions_changed'));
+    expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+  });
+
+  it('leaves an invalid index untouched unless an embedding target is supplied', async () => {
+    const { activeLlm, activeEmbedding, invalidTargets } = createModels();
+    const dataset = await MongoDataset.create({
+      ...actor,
+      name: '失效索引知识库',
+      agentModelId: 'removed-llm',
+      vectorModelId: 'removed-embedding'
+    });
+    const { embeddingModelId: _embeddingModelId, ...replacements } = invalidTargets;
+    const body: ReplaceModelReferencesBody = {
+      mode: 'invalid',
+      replacements
+    };
+
+    await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({ completed: true });
+    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+      agentModelId: activeLlm.modelId,
+      vectorModelId: 'removed-embedding'
+    });
+    expect(datasetTrainingMQService.enqueue).not.toHaveBeenCalled();
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'invalid',
+        replacements: invalidTargets
+      })
+    ).resolves.toEqual({ completed: true });
+    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+      agentModelId: activeLlm.modelId,
+      vectorModelId: activeEmbedding.modelId
+    });
+  });
+
+  it('retries against the version published concurrently and aborts an insert on a failed pointer update', async () => {
+    const { disabledLlm, activeLlm } = createModels();
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('original', disabledLlm.modelId)],
+      modelIds: [disabledLlm.modelId]
+    });
+    const concurrent = await createAppVersion(
+      appId,
+      [chatNode('concurrent', disabledLlm.modelId)],
+      [disabledLlm.modelId]
+    );
+    const originalResolver = appResourceService.resolveSelectedToolModelKeysResolver;
+    vi.spyOn(appResourceService, 'resolveSelectedToolModelKeysResolver').mockImplementationOnce(
+      async (input) => {
+        await MongoApp.collection.updateOne(
+          { _id: new Types.ObjectId(appId) },
+          { $set: { publishedVersionId: concurrent._id } }
+        );
+        return originalResolver(input);
+      }
+    );
+    const update = MongoApp.updateOne.bind(MongoApp);
+    const updateOne = vi
+      .spyOn(MongoApp, 'updateOne')
+      .mockImplementationOnce((filter, patch, options) =>
+        update({ ...filter, publishedVersionId: published._id }, patch, options)
+      );
+    const result = await replaceTeamModelReferences(actor, {
+      mode: 'specific',
+      replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
+    });
+    expect(result).toEqual({ completed: true });
+    expect(updateOne).toHaveBeenCalledTimes(2);
+    expect((await readPublished(appId)).version.nodes).toMatchObject([
+      { nodeId: 'concurrent', inputs: [{ value: activeLlm.modelId }] }
+    ]);
+    // 原版本、并发发布版本及成功提交的替换版本。失败的 CAS 插入已回滚。
+    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(3);
+  });
+
+  it('reports an exhausted app CAS conflict and leaves sources enabled', async () => {
+    const { activeLlm, textLlm } = createModels();
+    const teamModel = {
+      ...activeLlm,
+      ...modelFields('team-source'),
+      scope: ModelScopeEnum.team,
+      teamId: actor.teamId,
+      tmbId: actor.tmbId
+    };
+    await MongoAIModel.create({ ...teamModel, _id: teamModel.modelId });
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('source', teamModel.modelId)],
+      modelIds: [teamModel.modelId]
+    });
+    const update = MongoApp.updateOne.bind(MongoApp);
+    const conflict = vi
+      .spyOn(MongoApp, 'updateOne')
+      .mockImplementation((filter, patch, options) =>
+        update({ ...filter, publishedVersionId: new Types.ObjectId() }, patch, options)
+      );
+    const disable = vi.spyOn(modelService, 'updateModelStatus').mockResolvedValue(undefined);
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: teamModel.modelId, targetModelId: textLlm.modelId }],
+        disableSourceModels: true
+      })
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_references_failed')
+    });
+    expect(conflict).toHaveBeenCalledTimes(4);
+    expect(disable).not.toHaveBeenCalled();
+    expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
+  });
+
+  it('updates dataset language slots before rebuild and skips a dataset that is still training', async () => {
+    const { disabledLlm, disabledEmbedding, activeLlm, activeEmbedding } = createModels();
+    const createDataset = async (name: string, isTraining = false) => {
+      const dataset = await MongoDataset.create({
+        ...actor,
+        name,
+        agentModelId: disabledLlm.modelId,
+        vlmModelId: disabledLlm.modelId,
+        vectorModelId: disabledEmbedding.modelId,
+        chunkSettings: { imageIndex: true }
+      });
+      const collection = await MongoDatasetCollection.create({
+        ...actor,
+        datasetId: dataset._id,
+        name,
+        imageIndex: true,
+        type: DatasetCollectionTypeEnum.file
+      });
+      const data = await MongoDatasetData.create({
+        ...actor,
+        datasetId: dataset._id,
+        collectionId: collection._id,
+        q: name,
+        ...(isTraining && { indexStatus: DatasetDataIndexStageEnum.index })
+      });
+      return { dataset, collection, data };
+    };
+    const ready = await createDataset('完成索引');
+    const busy = await createDataset('正在训练', true);
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [
+          { sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId },
+          { sourceModelId: disabledEmbedding.modelId, targetModelId: activeEmbedding.modelId }
+        ]
+      })
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_references_failed')
+    });
+    await expect(MongoDataset.findById(ready.dataset._id).lean()).resolves.toMatchObject({
+      agentModelId: activeLlm.modelId,
+      vlmModelId: activeLlm.modelId,
+      vectorModelId: activeEmbedding.modelId,
+      chunkSettings: { imageIndex: true }
+    });
+    await expect(
+      MongoDatasetCollection.findById(ready.collection._id).lean()
+    ).resolves.toMatchObject({
+      imageIndex: true,
+      training: { status: 'active', usageId: expect.any(String) }
+    });
+    await expect(MongoDatasetData.findById(ready.data._id).lean()).resolves.toMatchObject({
+      indexStatus: DatasetDataIndexStageEnum.rebuildIndexPending
+    });
+    await expect(MongoDataset.findById(busy.dataset._id).lean()).resolves.toMatchObject({
+      agentModelId: activeLlm.modelId,
+      vlmModelId: activeLlm.modelId,
+      vectorModelId: disabledEmbedding.modelId
+    });
+    await expect(MongoDatasetData.findById(busy.data._id).lean()).resolves.toMatchObject({
+      indexStatus: DatasetDataIndexStageEnum.index
+    });
+    expect(datasetTrainingMQService.enqueueBatch).toHaveBeenCalledWith([
+      String(ready.collection._id)
+    ]);
+    await vi.waitFor(async () => {
+      const audit = await MongoTeamAudit.findOne({
+        teamId: actor.teamId,
+        event: 'dataset.index.rebuild'
+      }).lean();
+      expect(audit?.metadata).toMatchObject({
+        datasetName: '完成索引',
+        oldModelId: disabledEmbedding.modelId,
+        newModelId: activeEmbedding.modelId
+      });
+    });
+  });
+
+  it('preflights matching image model IDs, updates historical BSON IDs and ignores names', async () => {
+    const { disabledLlm, activeLlm, textLlm } = createModels();
+    const dataset = await MongoDataset.collection.insertOne({
+      teamId: new Types.ObjectId(actor.teamId),
+      tmbId: new Types.ObjectId(actor.tmbId),
+      name: '视觉知识库',
+      agentModel: disabledLlm.model,
+      vlmModelId: new Types.ObjectId(disabledLlm.modelId)
+    });
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('original', disabledLlm.modelId)],
+      modelIds: [disabledLlm.modelId]
+    });
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: textLlm.modelId }]
+      })
+    ).rejects.toThrow(i18nT('config_model:replace_target_requires_vision'));
+    expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+    expect(
+      (await MongoDataset.collection.findOne({ _id: dataset.insertedId }))?.agentModelId
+    ).toBeUndefined();
+
+    await MongoDataset.collection.updateOne(
+      { _id: dataset.insertedId },
+      { $set: { vlmModelId: activeLlm.modelId } }
+    );
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: textLlm.modelId }]
+      })
+    ).resolves.toEqual({ completed: true });
+    await expect(
+      MongoDataset.collection.findOne({ _id: dataset.insertedId })
+    ).resolves.toMatchObject({
+      agentModel: disabledLlm.model,
+      vlmModelId: activeLlm.modelId
+    });
+    expect(
+      (await MongoDataset.collection.findOne({ _id: dataset.insertedId }))?.agentModelId
+    ).toBeUndefined();
+
+    await MongoDataset.collection.updateOne(
+      { _id: dataset.insertedId },
+      { $set: { vlmModelId: new Types.ObjectId(disabledLlm.modelId) } }
+    );
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
+      })
+    ).resolves.toEqual({ completed: true });
+    await expect(
+      MongoDataset.collection.findOne({ _id: dataset.insertedId })
+    ).resolves.toMatchObject({
+      agentModel: disabledLlm.model,
+      vlmModelId: activeLlm.modelId
+    });
+  });
+
+  it('returns the same vision validation key if an image reference appears after preflight', async () => {
+    const { disabledLlm, textLlm } = createModels();
+    const dataset = await MongoDataset.create({
+      ...actor,
+      name: '并发修改图片理解模型',
+      agentModelId: disabledLlm.modelId
+    });
+    const iterateRows = datasetEntity.iterateDatasetModelReplacementRows;
+    vi.spyOn(datasetEntity, 'iterateDatasetModelReplacementRows').mockImplementationOnce(
+      async function* (teamId) {
+        await MongoDataset.updateOne(
+          { _id: dataset._id },
+          { $set: { vlmModelId: disabledLlm.modelId } }
+        );
+        yield* iterateRows(teamId);
+      }
+    );
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: textLlm.modelId }]
+      })
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_target_requires_vision')
+    });
+    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+      agentModelId: disabledLlm.modelId,
+      vlmModelId: disabledLlm.modelId
+    });
+  });
+
+  it('skips application scans for an embedding-only mapping and switches an empty dataset', async () => {
+    const { disabledEmbedding, activeEmbedding } = createModels();
+    const dataset = await MongoDataset.create({
+      ...actor,
+      name: '空知识库',
+      vectorModelId: disabledEmbedding.modelId,
+      vectorModel: disabledEmbedding.model,
+      vlmModel: 'legacy-vision-model',
+      chunkSettings: { imageIndex: true }
+    });
+    const nameOnly = await MongoDataset.create({
+      ...actor,
+      name: '仅有历史索引名称',
+      vectorModel: disabledEmbedding.model
+    });
+    const appFind = vi.spyOn(MongoApp, 'find');
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [
+          { sourceModelId: disabledEmbedding.modelId, targetModelId: activeEmbedding.modelId }
+        ]
+      })
+    ).resolves.toEqual({ completed: true });
+    expect(appFind).not.toHaveBeenCalled();
+    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+      vectorModelId: activeEmbedding.modelId,
+      vectorModel: disabledEmbedding.model,
+      chunkSettings: { imageIndex: false }
+    });
+    expect((await MongoDataset.findById(nameOnly._id).lean())?.vectorModelId).toBeUndefined();
+    expect(datasetTrainingMQService.enqueueBatch).not.toHaveBeenCalled();
+  });
+
+  it('disables only active source models owned by the current team after success', async () => {
+    const { activeLlm, textLlm } = createModels();
+    const teamModel = {
+      ...activeLlm,
+      ...modelFields('team-source'),
+      scope: ModelScopeEnum.team,
+      teamId: actor.teamId,
+      tmbId: String(new Types.ObjectId())
+    };
+    const inactiveTeamModel = {
+      ...teamModel,
+      ...modelFields('inactive-team-source'),
+      isActive: false
+    };
+    await MongoAIModel.create(
+      [teamModel, inactiveTeamModel].map((model) => ({ ...model, _id: model.modelId }))
+    );
+    const disable = vi.spyOn(modelService, 'updateModelStatus');
+    const result = await replaceTeamModelReferences(actor, {
+      mode: 'specific',
+      replacements: [teamModel, inactiveTeamModel, activeLlm].map(({ modelId }) => ({
+        sourceModelId: modelId,
+        targetModelId: textLlm.modelId
+      })),
+      disableSourceModels: true
+    });
+    expect(result).toEqual({ completed: true });
+    expect(disable).toHaveBeenCalledExactlyOnceWith({
+      allTeamMembers: true,
+      teamId: actor.teamId,
+      modelIds: [teamModel.modelId],
+      isActive: false
+    });
+    await expect(MongoAIModel.findById(teamModel.modelId).lean()).resolves.toMatchObject({
+      isActive: false
+    });
+  });
+
+  it('rejects missing sources, mismatched target types, inactive targets and TTS without a voice before writes', async () => {
+    const { activeLlm, disabledLlm, activeTts, activeRerank, invalidTargets } = createModels();
+    const noVoice = { ...activeTts, ...modelFields('no-voice'), config: { voices: [] } };
+    const sourceStt = STTModelDataSchema.parse({
+      ...activeLlm,
+      ...modelFields('source-stt'),
+      type: ModelTypeEnum.stt,
+      config: {}
+    });
+    const targetStt = STTModelDataSchema.parse({
+      ...activeLlm,
+      ...modelFields('target-stt'),
+      type: ModelTypeEnum.stt,
+      config: {}
+    });
+    addModelTestModel(noVoice);
+    addModelTestModel(sourceStt);
+    addModelTestModel(targetStt);
+    const scan = vi.spyOn(MongoApp, 'find');
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: 'deleted', targetModelId: activeLlm.modelId }]
+      })
+    ).rejects.toHaveProperty('message', ModelErrEnum.unExist);
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: sourceStt.modelId, targetModelId: targetStt.modelId }],
+        disableSourceModels: true
+      })
+    ).rejects.toThrow('does not support reference replacement');
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: activeLlm.modelId, targetModelId: activeRerank.modelId }]
+      })
+    ).rejects.toHaveProperty('displayMessage', `Model type mismatch: ${activeRerank.name}`);
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'invalid',
+        replacements: { ...invalidTargets, llmModelId: disabledLlm.modelId }
+      })
+    ).rejects.toHaveProperty('displayMessage', `Model is disabled: ${disabledLlm.name}`);
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'invalid',
+        replacements: { ...invalidTargets, ttsModelId: noVoice.modelId }
+      })
+    ).rejects.toThrow('available voice');
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('requires realtime use permission for the target even for a team owner or root', async () => {
+    const { activeLlm, disabledLlm } = createModels();
+    const privateTarget = {
+      ...activeLlm,
+      ...modelFields('private-target'),
+      scope: ModelScopeEnum.team,
+      teamId: actor.teamId,
+      tmbId: String(new Types.ObjectId())
+    };
+    await MongoAIModel.create({ ...privateTarget, _id: privateTarget.modelId });
+    const scan = vi.spyOn(MongoApp, 'find');
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: privateTarget.modelId }]
+      })
+    ).rejects.toHaveProperty('message', ModelErrEnum.unAuthModel);
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it.each(['version', 'revision'] as const)(
+    'stops before writing when the catalogue %s changes during replacement',
+    async (changedPart) => {
+      const { invalidTargets } = createModels();
+      const { appId, published } = await createPublishedApp({
+        nodes: [chatNode('original', 'removed-llm')],
+        modelIds: ['removed-llm']
+      });
+      const initial = await modelCatalog.getTeamModelHandle({ teamId: actor.teamId });
+      const changed = createModelHandle({
+        models: [...initial.getAllModels()],
+        configuredDefaultModelIds: {},
+        revision: initial.revision + Number(changedPart === 'revision'),
+        version: changedPart === 'version' ? 'new-catalog-version' : initial.version
+      });
+      vi.spyOn(modelCatalog, 'getTeamModelHandle')
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValueOnce(changed);
+      await expect(
+        replaceTeamModelReferences(actor, {
+          mode: 'invalid',
+          replacements: invalidTargets
+        })
+      ).resolves.toEqual({
+        completed: false,
+        error: i18nT('config_model:replace_conditions_changed')
+      });
+      expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+    }
+  );
+
+  it.each(['after preparing the app', 'during the final ACL read'] as const)(
+    'stops publication when the target is disabled %s',
+    async (stage) => {
+      const { disabledLlm, activeLlm } = createModels();
+      const teamTarget = {
+        ...activeLlm,
+        ...modelFields('team-app-target'),
+        scope: ModelScopeEnum.team,
+        teamId: actor.teamId,
+        tmbId: actor.tmbId
+      };
+      await MongoAIModel.create({ ...teamTarget, _id: teamTarget.modelId });
+      const { appId, published } = await createPublishedApp({
+        nodes: [chatNode('original', disabledLlm.modelId)],
+        modelIds: [disabledLlm.modelId]
+      });
+      const disableTarget = () =>
+        modelService.updateModelStatus({
+          teamId: actor.teamId,
+          allTeamMembers: true,
+          modelIds: [teamTarget.modelId],
+          isActive: false
+        });
+      const extractResources = appResourceService.extractAppResourcesWithToolModels;
+      const getAuthorizedIds = modelAuth.getAuthorizedModelIds;
+      vi.spyOn(appResourceService, 'extractAppResourcesWithToolModels').mockImplementationOnce(
+        async (input) => {
+          const resources = await extractResources(input);
+          if (stage === 'after preparing the app') {
+            await disableTarget();
+          } else {
+            vi.spyOn(modelAuth, 'getAuthorizedModelIds').mockImplementationOnce(async (options) => {
+              const ids = await getAuthorizedIds(options);
+              await disableTarget();
+              return ids;
+            });
+          }
+          return resources;
+        }
+      );
+
+      await expect(
+        replaceTeamModelReferences(actor, {
+          mode: 'specific',
+          replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: teamTarget.modelId }]
+        })
+      ).resolves.toEqual({
+        completed: false,
+        error: i18nT('config_model:replace_conditions_changed')
+      });
+      await expect(MongoAIModel.findById(teamTarget.modelId).lean()).resolves.toMatchObject({
+        isActive: false
+      });
+      expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+      await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
+    }
+  );
+
+  it('keeps committed dataset writes and stops before publishing when the owner loses access', async () => {
+    const { teamId, tmbId, isRoot } = await getUser('replacement-revoked-owner');
+    actor = { teamId, tmbId, isRoot };
+    const { disabledLlm, activeLlm } = createModels();
+    const dataset = await MongoDataset.create({
+      ...actor,
+      name: '已完成替换',
+      agentModelId: disabledLlm.modelId
+    });
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('pending', disabledLlm.modelId)],
+      modelIds: [disabledLlm.modelId]
+    });
+    const update = MongoDataset.collection.updateOne.bind(MongoDataset.collection);
+    vi.spyOn(MongoDataset.collection, 'updateOne').mockImplementationOnce(async (...args) => {
+      const result = await update(...args);
+      await MongoTeamMember.updateOne({ _id: tmbId }, { $unset: { role: '' } });
+      return result;
+    });
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
+      })
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_conditions_changed')
+    });
+    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+      agentModelId: activeLlm.modelId
+    });
+    expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
+  });
+
+  it('stops before embedding rebuild when the owner loses access after the language write', async () => {
+    const { teamId, tmbId, isRoot } = await getUser('replacement-revoked-before-rebuild');
+    actor = { teamId, tmbId, isRoot };
+    const { disabledLlm, disabledEmbedding, activeLlm, activeEmbedding } = createModels();
+    const dataset = await MongoDataset.create({
+      ...actor,
+      name: '语言模型已切换，等待重建',
+      agentModelId: disabledLlm.modelId,
+      vectorModelId: disabledEmbedding.modelId
+    });
+    const update = MongoDataset.collection.updateOne.bind(MongoDataset.collection);
+    vi.spyOn(MongoDataset.collection, 'updateOne').mockImplementationOnce(async (...args) => {
+      const result = await update(...args);
+      await MongoTeamMember.updateOne({ _id: tmbId }, { $unset: { role: '' } });
+      return result;
+    });
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [
+          { sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId },
+          { sourceModelId: disabledEmbedding.modelId, targetModelId: activeEmbedding.modelId }
+        ]
+      })
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_conditions_changed')
+    });
+    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+      agentModelId: activeLlm.modelId,
+      vectorModelId: disabledEmbedding.modelId
+    });
+    expect(datasetTrainingMQService.enqueueBatch).not.toHaveBeenCalled();
+    await expect(
+      MongoTeamAudit.findOne({ teamId, event: AuditEventEnum.REPLACE_MODEL_REFERENCES }).lean()
+    ).resolves.toMatchObject({
+      metadata: {
+        result: 'partial',
+        replacements: [
+          `${disabledLlm.name} (${disabledLlm.modelId}) → ${activeLlm.name} (${activeLlm.modelId})`
+        ]
+      }
+    });
+  });
+
+  it('stops queued dataset writes when the owner loses access during a concurrent group', async () => {
+    const { teamId, tmbId, isRoot } = await getUser('replacement-revoked-with-queued-writes');
+    actor = { teamId, tmbId, isRoot };
+    const { disabledLlm, activeLlm } = createModels();
+    await MongoDataset.create(
+      Array.from({ length: 11 }, (_, index) => ({
+        ...actor,
+        name: `待替换知识库 ${index + 1}`,
+        agentModelId: disabledLlm.modelId
+      }))
+    );
+    const update = MongoDataset.collection.updateOne.bind(MongoDataset.collection);
+    vi.spyOn(MongoDataset.collection, 'updateOne').mockImplementationOnce(async (...args) => {
+      const result = await update(...args);
+      await MongoTeamMember.updateOne({ _id: tmbId }, { $unset: { role: '' } });
+      return result;
+    });
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
+      })
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_conditions_changed')
+    });
+    await expect(
+      MongoDataset.countDocuments({ teamId, agentModelId: activeLlm.modelId })
+    ).resolves.toBe(10);
+    await expect(
+      MongoDataset.countDocuments({ teamId, agentModelId: disabledLlm.modelId })
+    ).resolves.toBe(1);
+  });
+
+  it('records one replacement audit alongside resource events and revalidates ACL before publishing', async () => {
+    const { disabledLlm, activeLlm } = createModels();
+    await MongoDataset.create([
+      {
+        ...actor,
+        name: '审计知识库 A',
+        agentModelId: disabledLlm.modelId,
+        vlmModelId: disabledLlm.modelId
+      },
+      {
+        ...actor,
+        name: '审计知识库 B',
+        agentModelId: disabledLlm.modelId
+      }
+    ]);
+    await createPublishedApp({
+      nodes: [chatNode('app-1', disabledLlm.modelId)],
+      modelIds: [disabledLlm.modelId]
+    });
+    await createPublishedApp({
+      nodes: [chatNode('app-2', disabledLlm.modelId)],
+      modelIds: [disabledLlm.modelId]
+    });
+
+    const authSpy = vi.spyOn(modelAuth, 'getAuthorizedModelIds');
+    const body: ReplaceModelReferencesBody = {
+      mode: 'disabled',
+      replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
+    };
+    await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({ completed: true });
+
+    // 初始化和两个批次各检查一次，两次应用发布前还要分别复验。
+    expect(authSpy).toHaveBeenCalledTimes(5);
+    await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({ completed: true });
+    const summaries = await MongoTeamAudit.find({
+      teamId: actor.teamId,
+      event: AuditEventEnum.REPLACE_MODEL_REFERENCES
+    }).lean();
+    expect(summaries).toHaveLength(1);
+    expect(String(summaries[0].tmbId)).toBe(actor.tmbId);
+    expect(summaries[0].timestamp).toBeInstanceOf(Date);
+    expect(summaries[0].metadata).toEqual({
+      result: 'completed',
+      replacements: [
+        `${disabledLlm.name} (${disabledLlm.modelId}) → ${activeLlm.name} (${activeLlm.modelId})`
+      ]
+    });
+
+    await vi.waitFor(async () => {
+      const appAudits = await MongoTeamAudit.find({
+        teamId: actor.teamId,
+        event: AuditEventEnum.PUBLISH_APP
+      }).lean();
+      expect(appAudits).toHaveLength(2);
+
+      const datasetAudits = await MongoTeamAudit.find({
+        teamId: actor.teamId,
+        event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE
+      }).lean();
+      expect(datasetAudits).toHaveLength(3);
+    });
+  });
+
+  it('preserves unknown rebuild outcomes and keeps the source enabled even after the target ID persists', async () => {
+    const { disabledEmbedding, activeEmbedding } = createModels();
+    const teamEmbedding = {
+      ...disabledEmbedding,
+      ...modelFields('team-embedding-source'),
+      scope: ModelScopeEnum.team,
+      teamId: actor.teamId,
+      tmbId: actor.tmbId,
+      isActive: true
+    };
+    await MongoAIModel.create({ ...teamEmbedding, _id: teamEmbedding.modelId });
+
+    const dataset = await MongoDataset.create({
+      ...actor,
+      name: '未知结果知识库',
+      vectorModelId: teamEmbedding.modelId
+    });
+
+    // 1. 事务应答丢失且未落库：保留未知结果并阻止停用源模型。
+    const disableSpy = vi.spyOn(modelService, 'updateModelStatus');
+    vi.spyOn(rebuildDatasetEmbeddingModule, 'rebuildDatasetEmbedding').mockRejectedValueOnce(
+      new DbTransactionOutcomeUnknownError(new Error('commit ack lost'))
+    );
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [
+          { sourceModelId: teamEmbedding.modelId, targetModelId: activeEmbedding.modelId }
+        ],
+        disableSourceModels: true
+      })
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_outcomes_unconfirmed')
+    });
+    expect(disableSpy).not.toHaveBeenCalled();
+
+    // 2. 目标 ID 已落库时，提交与审计仍待确认，保留未知结果和源模型。
+    vi.spyOn(rebuildDatasetEmbeddingModule, 'rebuildDatasetEmbedding').mockImplementationOnce(
+      async ({ datasetId, vectorModel }) => {
+        await MongoDataset.collection.updateOne(
+          { _id: new Types.ObjectId(datasetId) },
+          { $set: { vectorModelId: vectorModel.modelId } }
+        );
+        throw new DbTransactionOutcomeUnknownError(new Error('commit ack lost after persist'));
+      }
+    );
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [
+          { sourceModelId: teamEmbedding.modelId, targetModelId: activeEmbedding.modelId }
+        ],
+        disableSourceModels: true
+      })
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_outcomes_unconfirmed')
+    });
+    expect(disableSpy).not.toHaveBeenCalled();
+    await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
+      vectorModelId: activeEmbedding.modelId
+    });
+  });
+});

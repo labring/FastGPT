@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import type { UpdatePasswordBody } from '@fastgpt/global/openapi/support/user/account/password/api';
 import { createPasswordChangeSession } from '@fastgpt/service/support/user/account/password/service';
-import { MongoTmpData } from '@fastgpt/service/support/tmpData/schema';
+import { expireTmpDataByFilter } from '@test/utils/tmpDataFixture';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
@@ -164,10 +164,9 @@ describe('password/update API', () => {
 
   it('rejects an expired password change session', async () => {
     const body = await getBody();
-    await MongoTmpData.updateOne(
-      { data: { userId: String(testUser._id), loginSessionId: 'current-session' } },
-      { $set: { expireAt: new Date(Date.now() - 1) } }
-    );
+    await expireTmpDataByFilter({
+      filter: { data: { userId: String(testUser._id), loginSessionId: 'current-session' } }
+    });
 
     const response = await Call<UpdatePasswordBody, Record<string, never>, undefined>(
       updatePasswordApi,

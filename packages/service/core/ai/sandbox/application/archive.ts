@@ -42,7 +42,7 @@ import {
   SANDBOX_PVC_RESIZE_INITIAL_GI,
   SandboxInstanceStatusEnum
 } from '../constants';
-import { runWithSandboxPvcMaxCapacityRetry } from './pvcResize/service';
+import { runWithSandboxPvcDiskFullRetry } from './pvcResize/service';
 import {
   countSandboxArchiveCandidates,
   findSandboxArchiveCandidates,
@@ -201,8 +201,9 @@ async function restoreWorkspaceArchive(params: {
       signal
     });
 
-  await runWithSandboxPvcMaxCapacityRetry({
+  await runWithSandboxPvcDiskFullRetry({
     sandbox,
+    strategy: 'max',
     signal,
     assertValid: params.assertValid,
     run: extractOnce
@@ -457,9 +458,9 @@ async function archiveSandboxCandidates(params: {
     const last = candidates[candidates.length - 1];
     after = { lastActiveAt: last.lastActiveAt, _id: last._id };
 
-    await batchRun(
-      candidates,
-      async (candidate) => {
+    await batchRun({
+      arr: candidates,
+      fn: async (candidate) => {
         sweepLease.assertValid();
         const result = await archiveSingleSandbox({
           sandboxId: candidate.sandboxId,
@@ -474,8 +475,8 @@ async function archiveSandboxCandidates(params: {
         });
         onResult?.(result);
       },
-      SANDBOX_ARCHIVE_CONCURRENCY
-    );
+      batchSize: SANDBOX_ARCHIVE_CONCURRENCY
+    });
 
     if (candidates.length < SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE) {
       return;

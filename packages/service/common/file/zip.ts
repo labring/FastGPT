@@ -254,6 +254,10 @@ const openEntryStream = (zipfile: ZipFile, entry: Entry): Promise<Readable> =>
     });
   });
 
+/** `decodeStrings: false` 时 yauzl 运行时返回 Buffer，而 @types/yauzl 仍将 fileName 声明为 string。 */
+const decodeZipEntryFileName = (fileName: string | Buffer): string =>
+  Buffer.isBuffer(fileName) ? fileName.toString('utf8') : fileName;
+
 /** 读取 ZIP 中以条目内容形式保存的符号链接目标。 */
 const readZipSymlinkTarget = async (zipfile: ZipFile, entry: Entry): Promise<string> => {
   if (entry.uncompressedSize > ZIP_MAX_SYMLINK_TARGET_BYTES) {
@@ -367,7 +371,7 @@ export async function* iterateRemoteZipAsTarEntries({
         throw new Error(`ZIP archive exceeds maximum allowed entry count (${maxEntries})`);
       }
 
-      const rawName = (entry.fileName as unknown as Buffer).toString('utf8');
+      const rawName = decodeZipEntryFileName(entry.fileName);
       const hostOs = entry.versionMadeBy >>> 8;
       const unixMode = hostOs === 3 || hostOs === 19 ? entry.externalFileAttributes >>> 16 : 0;
       const fileType = unixMode & UNIX_FILE_TYPE_MASK;

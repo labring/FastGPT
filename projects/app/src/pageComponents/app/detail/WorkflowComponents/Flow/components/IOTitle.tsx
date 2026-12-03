@@ -40,7 +40,7 @@ const IOTitle = ({
   const handleCatchErrorChange = (checked: boolean) => {
     if (!nodeId || !nodeActions) return;
 
-    const catchHandle = getHandleId(nodeId, 'source_catch', Position.Right);
+    const catchHandle = getHandleId({ nodeId, type: 'source_catch', key: Position.Right });
     nodeActions.updateNode(() => ({ catchError: checked }), {
       disconnectEdges: checked
         ? []

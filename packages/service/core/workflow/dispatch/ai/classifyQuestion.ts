@@ -116,7 +116,7 @@ export const dispatchClassifyQuestion = async (props: Props): Promise<CQResponse
     [DispatchNodeResponseKeyEnum.toolResponse]: result.value,
     [DispatchNodeResponseKeyEnum.skipHandleId]: agents
       .filter((item) => item.key !== result.key)
-      .map((item) => getHandleId(nodeId, 'source', item.key)),
+      .map((item) => getHandleId({ nodeId, type: 'source', key: item.key })),
     [DispatchNodeResponseKeyEnum.memories]: {
       [memoryKey]: result
     },

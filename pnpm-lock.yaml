@@ -351,6 +351,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.13.3
+      '@typescript-eslint/types':
+        specifier: 8.59.2
+        version: 8.59.2
       '@vitest/coverage-v8':
         specifier: 'catalog:'
         version: 4.1.12(vitest@4.1.12)
@@ -1439,6 +1442,43 @@ importers:
         specifier: 'catalog:'
         version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@26.4.0)(@vitest/coverage-v8@4.1.12)(jsdom@26.1.0(bufferutil@4.1.0)(canvas@3.2.3)(utf-8-validate@5.0.10))(vite@6.4.5(@types/node@26.4.0)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.85.1)(terser@5.39.0)(tsx@4.20.6)(yaml@2.8.4))
 
+  pro/volume-manager:
+    dependencies:
+      '@fastgpt-sdk/otel':
+        specifier: workspace:*
+        version: link:../../sdk/otel
+      '@fastgpt/global':
+        specifier: workspace:*
+        version: link:../../packages/global
+      '@hono/node-server':
+        specifier: 'catalog:'
+        version: 2.1.8(hono@4.13.16)
+      hono:
+        specifier: 'catalog:'
+        version: 4.13.16
+      undici:
+        specifier: 'catalog:'
+        version: 7.30.1
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.13.3
+      tsdown:
+        specifier: 'catalog:'
+        version: 0.23.7(tsx@4.20.6)(typescript@6.0.3)(unrun@0.2.39)
+      tsx:
+        specifier: 'catalog:'
+        version: 4.20.6
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@24.13.3)(@vitest/coverage-v8@4.1.12)(jsdom@26.1.0(bufferutil@4.1.0)(canvas@3.2.3)(utf-8-validate@5.0.10))(vite@6.4.5(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.85.1)(terser@5.39.0)(tsx@4.20.6)(yaml@2.8.4))
+
   projects/app:
     dependencies:
       '@alicloud/dysmsapi20170525':
@@ -2024,43 +2064,6 @@ importers:
       '@types/express':
         specifier: ^5.0.1
         version: 5.0.1
-
-  projects/volume-manager:
-    dependencies:
-      '@fastgpt-sdk/otel':
-        specifier: workspace:*
-        version: link:../../sdk/otel
-      '@fastgpt/global':
-        specifier: workspace:*
-        version: link:../../packages/global
-      '@hono/node-server':
-        specifier: 'catalog:'
-        version: 2.1.8(hono@4.13.16)
-      hono:
-        specifier: 'catalog:'
-        version: 4.13.16
-      undici:
-        specifier: 'catalog:'
-        version: 7.30.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.13.3
-      tsdown:
-        specifier: 'catalog:'
-        version: 0.23.7(tsx@4.20.6)(typescript@6.0.3)(unrun@0.2.39)
-      tsx:
-        specifier: 'catalog:'
-        version: 4.20.6
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@24.13.3)(@vitest/coverage-v8@4.1.12)(jsdom@26.1.0(bufferutil@4.1.0)(canvas@3.2.3)(utf-8-validate@5.0.10))(vite@6.4.5(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.85.1)(terser@5.39.0)(tsx@4.20.6)(yaml@2.8.4))
 
   scripts/icon:
     dependencies:
@@ -9647,9 +9650,6 @@ packages:
   hono@4.13.16:
     resolution: {integrity: sha512-AOLOEhvrV+iH92xXCnFr/5+3KjPKcI3xP63XJtX5spAnkznPdHijlIsUTpi7/9EhWqrTCekw5c5zh1K+YsVw7A==}
     engines: {node: '>=16.9.0'}
-
-  hookable@6.1.1:
-    resolution: {integrity: sha512-U9LYDy1CwhMCnprUfeAZWZGByVbhd54hwepegYTK7Pi5NvqEj63ifz5z+xukznehT7i6NIZRu89Ay1AZmRsLEQ==}
 
   hookable@6.1.2:
     resolution: {integrity: sha512-+abwxtiEA52GCVIsQqut3S/uKTbUwYIp4Pe/vv+6py5XiXBCqMZHg6pA6Y5qhgLSEys0/cYuPbO0z1QFj5ZCmg==}
@@ -20279,7 +20279,7 @@ snapshots:
 
   '@unhead/vue@2.1.17(vue@3.5.46(typescript@6.0.3))':
     dependencies:
-      hookable: 6.1.1
+      hookable: 6.1.2
       unhead: 2.1.17
       vue: 3.5.46(typescript@6.0.3)
 
@@ -23849,8 +23849,6 @@ snapshots:
       react-is: 16.13.1
 
   hono@4.13.16: {}
-
-  hookable@6.1.1: {}
 
   hookable@6.1.2: {}
 
@@ -29242,7 +29240,7 @@ snapshots:
 
   unhead@2.1.17:
     dependencies:
-      hookable: 6.1.1
+      hookable: 6.1.2
 
   unicode-canonical-property-names-ecmascript@2.0.1: {}
 

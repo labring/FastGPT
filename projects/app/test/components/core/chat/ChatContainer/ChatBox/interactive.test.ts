@@ -167,8 +167,11 @@ describe('getInteractiveByHistories', () => {
           ...baseInteractive,
           type,
           params
-        } as unknown as WorkflowInteractiveResponseType;
-        const histories = [createAiRecord(interactive)];
+        };
+        const record: ReturnType<typeof createAiRecord> = Reflect.apply(createAiRecord, undefined, [
+          interactive
+        ]);
+        const histories = [record];
         expect(getInteractiveByHistories(histories)).toEqual({
           interactive: undefined,
           canSendQuery: true
@@ -188,8 +191,11 @@ describe('getInteractiveByHistories', () => {
       ...baseInteractive,
       type: 'userInput',
       params: { submitted: true }
-    } as unknown as WorkflowInteractiveResponseType;
-    const histories = [createAiRecord(interactive)];
+    };
+    const record: ReturnType<typeof createAiRecord> = Reflect.apply(createAiRecord, undefined, [
+      interactive
+    ]);
+    const histories = [record];
     expect(
       refreshSubmittedFormInteractiveValues({
         histories,

@@ -233,7 +233,7 @@ const QRCodePayModal = ({
       </Box>
       {discountCouponName && (
         <Box color={'myGray.900'} fontSize={'14px'} fontWeight={'500'} mb={6}>
-          {t('common:discount_coupon_used') + t(discountCouponName as any)}
+          {t('common:discount_coupon_used') + t(discountCouponName)}
         </Box>
       )}
 

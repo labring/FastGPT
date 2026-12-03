@@ -108,7 +108,7 @@ const MigrationProgressStage = ({
     >
       <Flex alignItems={'center'} justifyContent={'space-between'} gap={3}>
         <Box minW={0} fontSize={'sm'} color={'myGray.700'}>
-          {t(progress.labelKey as any, progress.params as any)}
+          {t(progress.labelKey, progress.params)}
         </Box>
         <Flex flexShrink={0} alignItems={'center'} gap={2}>
           {progress.current !== undefined && (
@@ -131,7 +131,7 @@ const MigrationProgressStage = ({
             borderColor={visual.border}
             textTransform={'none'}
           >
-            {t(visual.labelKey as any)}
+            {t(visual.labelKey)}
           </Badge>
         </Flex>
       </Flex>
@@ -194,7 +194,7 @@ const MigrationCard = ({
   const displayStatus = getSystemMigrationDisplayStatus({ migration, serverTime });
   const visual = statusVisual[displayStatus];
   const resultText = migration.result
-    ? t(migration.result.key as any, {
+    ? t(migration.result.key, {
         // 旧版本已成功的迁移结果没有该参数，避免页面直接显示未替换的占位符
         skippedConfigCount: 0,
         ...(migration.result.params as any)
@@ -224,7 +224,7 @@ const MigrationCard = ({
         <Box minW={0}>
           <Flex alignItems={'center'} gap={2} flexWrap={'wrap'}>
             <Box fontWeight={'semibold'} color={'myGray.900'}>
-              {t(migration.nameKey as any)}
+              {t(migration.nameKey)}
             </Box>
             <Badge
               px={2}
@@ -236,7 +236,7 @@ const MigrationCard = ({
               borderColor={visual.border}
               textTransform={'none'}
             >
-              {t(visual.labelKey as any)}
+              {t(visual.labelKey)}
             </Badge>
             {migration.independent && (
               <Badge
@@ -257,7 +257,7 @@ const MigrationCard = ({
             )}
           </Flex>
           <Box mt={2} fontSize={'sm'} color={'myGray.500'} lineHeight={1.7}>
-            {t(migration.descriptionKey as any)}
+            {t(migration.descriptionKey)}
           </Box>
         </Box>
         {migration.status === SystemMigrationStatusEnum.waiting && (
@@ -428,7 +428,7 @@ const FailedRecordsModal = ({
     ['systemMigrationFailedRecords', migration.id, progress.key],
     () => getSystemMigrationFailedRecords({ migrationId: migration.id, stageKey: progress.key })
   );
-  const stageLabel = t(progress.labelKey as any, progress.params as any);
+  const stageLabel = t(progress.labelKey, progress.params);
 
   return (
     <MyModalV2

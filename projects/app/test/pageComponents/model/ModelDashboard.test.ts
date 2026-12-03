@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
 import { JSDOM } from 'jsdom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { PriceType } from '@fastgpt/global/core/ai/model/schema';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { theme } from '@fastgpt/web/styles/theme';
@@ -204,7 +205,9 @@ describe('model dashboard cache pricing', () => {
       const costChart = chart.window.document.querySelector(
         '[data-chart="config_model:aipoint_usage"]'
       )!;
-      const points = JSON.parse(costChart.textContent!) as { totalCost: number }[];
+      const points = z
+        .array(z.object({ totalCost: z.number() }))
+        .parse(JSON.parse(costChart.textContent!) as unknown);
       expect(points.map(({ totalCost }) => totalCost)).toEqual([expected, expected]);
       expect(Number(costChart.getAttribute('data-displayed-total'))).toBe(displayedTotal);
       chart.window.close();

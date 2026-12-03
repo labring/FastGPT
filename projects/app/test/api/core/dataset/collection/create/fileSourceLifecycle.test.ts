@@ -128,6 +128,10 @@ describe('dataset multipart file source lifecycle', () => {
     });
   });
 
+  const invokeHandler = async (
+    handler: typeof templateHandler | typeof backupHandler | typeof localFileHandler
+  ): Promise<unknown> => Reflect.apply(handler, undefined, [{}]);
+
   it.each([
     ['file name.csv', 'file name.csv'],
     ['file%20name.csv', 'file%20name.csv'],
@@ -140,7 +144,7 @@ describe('dataset multipart file source lifecycle', () => {
       getReadStream: vi.fn(() => 'local-upload-stream')
     });
 
-    await templateHandler({} as never);
+    await invokeHandler(templateHandler);
 
     expect(mockResolveFormData).toHaveBeenCalledWith(
       expect.objectContaining({ defParamCharset: 'utf8' })
@@ -159,7 +163,7 @@ describe('dataset multipart file source lifecycle', () => {
   ])(
     'uploads %s files before parsing the S3 source and releases the temp file early',
     async (_, handler) => {
-      await handler({} as never);
+      await invokeHandler(handler);
 
       expect(mockUpload).toHaveBeenCalledWith({
         datasetId,
@@ -198,7 +202,7 @@ describe('dataset multipart file source lifecycle', () => {
     const error = new Error('embedding model is not authorized');
     mockGetDatasetModelAuthContext.mockRejectedValueOnce(error);
 
-    await expect(handler({} as never)).rejects.toBe(error);
+    await expect(invokeHandler(handler)).rejects.toBe(error);
 
     expect(mockUpload).not.toHaveBeenCalled();
     expect(mockGetDatasetFileSource).not.toHaveBeenCalled();
@@ -215,7 +219,7 @@ describe('dataset multipart file source lifecycle', () => {
       mockParseDatasetImportFile.mockRejectedValueOnce(new Error('malformed file'));
       mockCleanupPendingDatasetFile.mockRejectedValueOnce(new Error('cleanup failed'));
 
-      await expect(handler({} as never)).rejects.toBe(error);
+      await expect(invokeHandler(handler)).rejects.toBe(error);
       expect(mockCleanupPendingDatasetFile).toHaveBeenCalledWith(fileId);
       expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
     }
@@ -225,12 +229,12 @@ describe('dataset multipart file source lifecycle', () => {
     const createError = new Error('collection insert failed');
     mockCreateCollectionAndInsertData.mockRejectedValueOnce(createError);
 
-    await expect(templateHandler({} as never)).rejects.toBe(createError);
+    await expect(invokeHandler(templateHandler)).rejects.toBe(createError);
     expect(mockCleanupPendingDatasetFile).toHaveBeenCalledWith(fileId);
   });
 
   it('keeps a successfully promoted local-file upload', async () => {
-    await localFileHandler({} as never);
+    await invokeHandler(localFileHandler);
 
     expect(mockUpload).toHaveBeenCalledOnce();
     expect(mockCreateCollectionAndInsertData).toHaveBeenCalledOnce();
@@ -242,7 +246,7 @@ describe('dataset multipart file source lifecycle', () => {
     const createError = new Error('collection insert failed');
     mockCreateCollectionAndInsertData.mockRejectedValueOnce(createError);
 
-    await expect(localFileHandler({} as never)).rejects.toBe(createError);
+    await expect(invokeHandler(localFileHandler)).rejects.toBe(createError);
     expect(mockCleanupPendingDatasetFile).toHaveBeenCalledWith(fileId);
     expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/source.csv']);
   });
