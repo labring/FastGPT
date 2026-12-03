@@ -269,18 +269,6 @@ const RequiredStoredStatusSchema = z.string().min(1).pipe(StoredStatusSchema);
 
 ## 写法惯例
 
-### 内部函数与类方法多参数用对象传递
-
-模块内部函数与类方法（导出函数已由 ESLint `fastgpt/exported-max-params` 强制校验）独立参数同样建议不超过 2 个，超过时改为对象参数，便于扩展且无需关心顺序。
-
-```typescript
-// ❌ 不好的实践
-function createVersion(skillId: string, teamId: string, tmbId: string, version: number) {}
-
-// ✅ 好的实践
-function createVersion(data: { skillId: string; teamId: string; tmbId: string; version: number }) {}
-```
-
 ### 局部表达惯例
 
 - **可选链调用回调**：用 `onProgress?.({ phase: 'creatingContainer' })` 取代 `if (onProgress) onProgress(...)`。
