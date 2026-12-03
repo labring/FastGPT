@@ -48,7 +48,12 @@ export enum AuditEventEnum {
   JOIN_TEAM = 'JOIN_TEAM',
   CHANGE_MEMBER_NAME = 'CHANGE_MEMBER_NAME',
   KICK_OUT_TEAM = 'KICK_OUT_TEAM',
+  FORBID_TEAM_MEMBER = 'FORBID_TEAM_MEMBER',
+  CONFIRM_LEAVE_TEAM = 'CONFIRM_LEAVE_TEAM',
+  LEAVE_TEAM = 'LEAVE_TEAM',
   RECOVER_TEAM_MEMBER = 'RECOVER_TEAM_MEMBER',
+  SYNC_PENDING_LEAVE_TEAM_MEMBER = 'SYNC_PENDING_LEAVE_TEAM_MEMBER',
+  SYNC_RECOVER_TEAM_MEMBER = 'SYNC_RECOVER_TEAM_MEMBER',
   CREATE_DEPARTMENT = 'CREATE_DEPARTMENT',
   CHANGE_DEPARTMENT = 'CHANGE_DEPARTMENT',
   DELETE_DEPARTMENT = 'DELETE_DEPARTMENT',
@@ -151,8 +156,27 @@ export type AuditEventParamsType = {
   [AuditEventEnum.CREATE_INVITATION_LINK]: { name?: string; link: string };
   [AuditEventEnum.JOIN_TEAM]: { name?: string; link: string };
   [AuditEventEnum.CHANGE_MEMBER_NAME]: { name?: string; memberName: string; newName: string };
-  [AuditEventEnum.KICK_OUT_TEAM]: { name?: string; memberName: string };
+  [AuditEventEnum.KICK_OUT_TEAM]: {
+    name?: string;
+    memberName: string;
+    transferTmbId?: string;
+    transferTargetName?: string;
+  };
+  [AuditEventEnum.FORBID_TEAM_MEMBER]: { name?: string; memberName: string };
+  [AuditEventEnum.CONFIRM_LEAVE_TEAM]: {
+    name?: string;
+    memberName: string;
+    transferTmbId?: string;
+    transferTargetName?: string;
+  };
+  [AuditEventEnum.LEAVE_TEAM]: {
+    name?: string;
+    transferTmbId?: string;
+    transferTargetName?: string;
+  };
   [AuditEventEnum.RECOVER_TEAM_MEMBER]: { name?: string; memberName: string };
+  [AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER]: { name?: string; memberName: string };
+  [AuditEventEnum.SYNC_RECOVER_TEAM_MEMBER]: { name?: string; memberName: string };
   [AuditEventEnum.CREATE_DEPARTMENT]: { name?: string; departmentName: string };
   [AuditEventEnum.CHANGE_DEPARTMENT]: {
     name?: string;
@@ -584,6 +608,12 @@ export type DatasetAuditEventParamsType = {
  * Mongo enum、Zod 校验、共享类型与前端筛选菜单都从这里派生，避免各个消费方
  * 各自维护一份事件列表而错配（曾导致知识库事件能写入、却读不出）。
  */
+/** 团队审计列表/导出可见的 system 作用域事件白名单（如外部成员同步自动触发的状态流转）。 */
+export const TeamSystemAuditEventList = [
+  AuditEventEnum.SYNC_PENDING_LEAVE_TEAM_MEMBER,
+  AuditEventEnum.SYNC_RECOVER_TEAM_MEMBER
+] as const;
+
 export const TeamAuditEventList = [
   ...Object.values(AuditEventEnum),
   ...Object.values(DatasetAuditEventEnum)

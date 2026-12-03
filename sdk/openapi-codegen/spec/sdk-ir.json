@@ -1359,7 +1359,7 @@
                                       "name": "status",
                                       "schema": {
                                         "kind": "enum",
-                                        "values": ["active", "leave", "forbidden"],
+                                        "values": ["active", "pendingLeave", "leave", "forbidden"],
                                         "description": "成员状态"
                                       },
                                       "required": true,
@@ -1419,7 +1419,7 @@
                                       "name": "status",
                                       "schema": {
                                         "kind": "enum",
-                                        "values": ["active", "leave", "forbidden"],
+                                        "values": ["active", "pendingLeave", "leave", "forbidden"],
                                         "description": "成员状态"
                                       },
                                       "required": true,
@@ -30332,7 +30332,7 @@
                               "name": "status",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["active", "leave", "forbidden"],
+                                "values": ["active", "pendingLeave", "leave", "forbidden"],
                                 "description": "成员状态"
                               },
                               "required": true,
@@ -37468,7 +37468,12 @@
                                         "name": "status",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["active", "leave", "forbidden"],
+                                          "values": [
+                                            "active",
+                                            "pendingLeave",
+                                            "leave",
+                                            "forbidden"
+                                          ],
                                           "description": "成员状态"
                                         },
                                         "required": true,
@@ -37883,7 +37888,12 @@
                                         "name": "status",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["active", "leave", "forbidden"],
+                                          "values": [
+                                            "active",
+                                            "pendingLeave",
+                                            "leave",
+                                            "forbidden"
+                                          ],
                                           "description": "成员状态"
                                         },
                                         "required": true,
@@ -38146,7 +38156,12 @@
                                         "name": "status",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["active", "leave", "forbidden"],
+                                          "values": [
+                                            "active",
+                                            "pendingLeave",
+                                            "leave",
+                                            "forbidden"
+                                          ],
                                           "description": "成员状态"
                                         },
                                         "required": true,
@@ -38361,7 +38376,12 @@
                                         "name": "status",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["active", "leave", "forbidden"],
+                                          "values": [
+                                            "active",
+                                            "pendingLeave",
+                                            "leave",
+                                            "forbidden"
+                                          ],
                                           "description": "成员状态"
                                         },
                                         "required": true,
@@ -38597,7 +38617,12 @@
                                         "name": "status",
                                         "schema": {
                                           "kind": "enum",
-                                          "values": ["active", "leave", "forbidden"],
+                                          "values": [
+                                            "active",
+                                            "pendingLeave",
+                                            "leave",
+                                            "forbidden"
+                                          ],
                                           "description": "成员状态"
                                         },
                                         "required": true,
@@ -41047,7 +41072,7 @@
                               "name": "status",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["active", "leave", "forbidden"],
+                                "values": ["active", "pendingLeave", "leave", "forbidden"],
                                 "description": "成员状态"
                               },
                               "required": true,
@@ -41107,7 +41132,7 @@
                               "name": "status",
                               "schema": {
                                 "kind": "enum",
-                                "values": ["active", "leave", "forbidden"],
+                                "values": ["active", "pendingLeave", "leave", "forbidden"],
                                 "description": "成员状态"
                               },
                               "required": true,
@@ -74960,7 +74985,7 @@
                           "name": "status",
                           "schema": {
                             "kind": "enum",
-                            "values": ["active", "leave", "forbidden"],
+                            "values": ["active", "pendingLeave", "leave", "forbidden"],
                             "description": "成员状态"
                           },
                           "required": true,
@@ -76970,7 +76995,7 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "leave", "forbidden"],
+                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -77385,7 +77410,7 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "leave", "forbidden"],
+                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -77648,7 +77673,7 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "leave", "forbidden"],
+                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -77863,7 +77888,7 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "leave", "forbidden"],
+                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
                                       "description": "成员状态"
                                     },
                                     "required": true,
@@ -78099,7 +78124,7 @@
                                     "name": "status",
                                     "schema": {
                                       "kind": "enum",
-                                      "values": ["active", "leave", "forbidden"],
+                                      "values": ["active", "pendingLeave", "leave", "forbidden"],
                                       "description": "成员状态"
                                     },
                                     "required": true,

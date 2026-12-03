@@ -16,6 +16,7 @@ import { getMcpAuthProxyFromHeaders } from '@/service/support/mcp/auth';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { withHttpRequestProfile } from '@fastgpt/service/common/http/requestProfile';
 import { isProfiling, markProfileError } from '@fastgpt/service/common/profiling';
 const logger = getLogger(LogCategories.MODULE.MCP.APP);
@@ -23,7 +24,8 @@ const logger = getLogger(LogCategories.MODULE.MCP.APP);
 const mcpExpectedClientErrors = new Set<string>([
   TeamErrEnum.accountCancellationPending,
   UserErrEnum.accountCancellationPending,
-  CommonErrEnum.invalidResource
+  CommonErrEnum.invalidResource,
+  ERROR_ENUM.unAuthorization
 ]);
 
 /**

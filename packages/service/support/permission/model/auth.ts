@@ -57,7 +57,8 @@ export type ModelActor = MemberModelActor | OutLinkModelActor;
 const getMemberAbility = async (actor: MemberModelActor) => {
   if (actor.isRoot) return { hasManagePer: true, hasModelCreatePer: true };
   const { hasManagePer, hasModelCreatePer } =
-    actor.teamPermission ?? (await getTmbInfoByTmbId({ tmbId: actor.tmbId })).permission;
+    actor.teamPermission ??
+    (await getTmbInfoByTmbId({ tmbId: actor.tmbId, allowPendingLeave: true })).permission;
   return { hasManagePer, hasModelCreatePer };
 };
 

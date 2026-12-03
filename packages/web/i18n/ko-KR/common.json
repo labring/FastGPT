@@ -260,6 +260,8 @@
   "code_error.team_error.owner_team_over_size": "사용자가 소유할 수 있는 팀 수의 최대 한도에 도달했습니다",
   "code_error.team_error.only_multi_team": "다중 팀 모드에서만 소유권을 이전할 수 있습니다",
   "code_error.team_error.owner_transfer_conflict": "팀 소유권이 변경되었습니다. 다시 시도해 주세요",
+  "code_error.team_error.member_status_changed": "멤버 상태가 변경되었습니다. 새로고침 후 다시 시도해 주세요",
+  "code_error.team_error.operation_in_progress": "현재 팀에서 멤버 변경 작업이 진행 중입니다. 잠시 후 다시 시도해 주세요",
   "code_error.team_error.plugin_amount_not_enough": "플러그인 한도 도달",
   "code_error.team_error.team_plugin_install_disabled": "팀 플러그인 설치 기능이 활성화되지 않았습니다",
   "code_error.team_error.re_rank_not_enough": "무료 버전에서는 검색 재정렬을 사용할 수 없습니다~",

@@ -37,6 +37,10 @@ async function handler(
     id: _id
   });
 
+  if (openapi.disabled) {
+    return Promise.reject(OpenApiErrEnum.unAuth);
+  }
+
   const scope = resolveApiKeyScope(openapi);
   if (scope.type === ApiKeyTypeEnum.app && (authProxy !== undefined || tags !== undefined)) {
     throw OpenApiErrEnum.unAuth;

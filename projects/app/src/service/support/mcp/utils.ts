@@ -1,6 +1,10 @@
 import type { ChatPublishSourceType } from '@fastgpt/global/core/chat/publishSource/type';
 import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
+import { buildActiveOrPendingLeaveMemberFilter } from '@fastgpt/service/support/user/team/controller';
+import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { type Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -11,10 +15,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { type FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { type toolCallProps } from './type';
 
-import {
-  getRunningUserInfoByTmbId,
-  getUserIdByTmbId
-} from '@fastgpt/service/support/user/team/utils';
+import { getRunningUserInfoByTmbId } from '@fastgpt/service/support/user/team/utils';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { type AIChatItemType, type UserChatItemType } from '@fastgpt/global/core/chat/type';
 import {
@@ -58,9 +59,26 @@ import {
 
 const assertMcpTeamUsable = async (mcp: { teamId?: string; tmbId?: string }) => {
   if (!mcp.teamId || !mcp.tmbId) return;
+  // 发布者在 active 与非停用转入的 pendingLeave 暂存期间保持 MCP 服务可用；
+  // 手动停用（含停用后转入 pendingLeave）与正式离职（leave，且事务内已删除 MongoMcpKey）期间统一拒绝（含 tools/list 与 authProxy 代理调用）；
+  // 同步投影 userId 供注销检查复用，省去一次查询。
+  const [team, publisher] = await Promise.all([
+    MongoTeam.exists({ _id: mcp.teamId, deleteTime: null }),
+    MongoTeamMember.findOne(
+      {
+        _id: mcp.tmbId,
+        teamId: mcp.teamId,
+        ...buildActiveOrPendingLeaveMemberFilter()
+      },
+      'userId'
+    ).lean()
+  ]);
+  if (!team || !publisher) {
+    return Promise.reject(ERROR_ENUM.unAuthorization);
+  }
   await assertCancellation({
     teamId: mcp.teamId,
-    userId: await getUserIdByTmbId(mcp.tmbId)
+    userId: String(publisher.userId)
   });
 };
 
@@ -95,7 +113,7 @@ export const pluginNodes2InputSchema = (
     };
 
     if (input.required) {
-      schema.required?.push(input.key);
+      (schema.required ??= []).push(input.key);
     }
   });
 
@@ -139,7 +157,7 @@ export const workflow2InputSchema = (chatConfig?: {
     };
 
     if (item.required) {
-      schema.required?.push(item.key);
+      (schema.required ??= []).push(item.key);
     }
   });
 

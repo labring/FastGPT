@@ -1,14 +1,56 @@
-import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  TeamMemberRoleEnum,
+  TeamMemberStatusEnum
+} from '@fastgpt/global/support/user/team/constant';
 import type { TeamMemberSchema } from '@fastgpt/global/support/user/team/type';
 import { Types } from '../../../../common/mongo';
+import { bridgeDbSessionToClientSession } from '../../../../common/mongo/sessionRun';
 import { MongoTeamMember } from '../teamMemberSchema';
+
+/** 校验并解析交接目标成员（显式指定时须为同团队活跃成员，缺省时取当前团队活跃所有者）。 */
+export const findActiveTeamMemberForTransfer = async ({
+  teamId,
+  tmbId,
+  tx
+}: {
+  teamId: string;
+  tmbId?: string;
+  tx?: DbSession;
+}): Promise<{ _id: string; userId: string; role?: string; name?: string } | null> => {
+  if (tmbId !== undefined && !Types.ObjectId.isValid(tmbId)) {
+    return null;
+  }
+  const session = bridgeDbSessionToClientSession(tx);
+  const member = await MongoTeamMember.findOne(
+    {
+      teamId,
+      status: TeamMemberStatusEnum.active,
+      ...(tmbId ? { _id: tmbId } : { role: TeamMemberRoleEnum.owner })
+    },
+    '_id userId role name',
+    session ? { session } : undefined
+  ).lean();
+
+  if (!member?._id) return null;
+  const memberName =
+    typeof member.name === 'string' && member.name.trim() ? member.name.trim() : undefined;
+  return {
+    _id: normalizeEntityId(String(member._id)),
+    userId: normalizeEntityId(String(member.userId)),
+    role: member.role,
+    ...(memberName ? { name: memberName } : {})
+  };
+};
 
 /** 历史兼容状态（已弃用，仍保留等值索引分桶以消除 `$nin` 触发的阻塞 `SORT`）。 */
 export const LEGACY_TEAM_MEMBER_WAITING_STATUS = 'waiting' as const;
 
-/** 全部状态视图下的固定等值分组顺序：活跃 -> 离职 -> 停用 -> 历史待确认。 */
+/** 全部状态视图下的固定等值分组顺序：活跃 -> 待确认离开 -> 离职 -> 停用 -> 历史待确认。 */
 export const ORDERED_TEAM_MEMBER_STATUSES = [
   TeamMemberStatusEnum.active,
+  TeamMemberStatusEnum.pendingLeave,
   TeamMemberStatusEnum.leave,
   TeamMemberStatusEnum.forbidden,
   LEGACY_TEAM_MEMBER_WAITING_STATUS
@@ -33,6 +75,8 @@ type MemberQueryFilter = Record<string, unknown>;
 export type FindTeamMembersPageParams = {
   teamId: string;
   status?: TeamMemberStatusEnum;
+  /** 按多个状态等值分桶筛选；传入时优先于单个 `status`，空数组返回空结果。 */
+  statuses?: TeamMemberStatusEnum[];
   offset: number;
   pageSize: number;
   /** 置顶的当前成员 ID（支持合法的大小写 24 位十六进制 ObjectId）。 */
@@ -104,25 +148,49 @@ const buildMemberIdFilter = ({
   return { empty: false, filter: {} };
 };
 
+const normalizeStatusesFilter = ({
+  status,
+  statuses
+}: {
+  status?: TeamMemberStatusEnum;
+  statuses?: TeamMemberStatusEnum[];
+}): TeamMemberStatusEnum[] | undefined => {
+  if (statuses !== undefined) {
+    const unique = Array.from(new Set(statuses));
+    const orderIndex = new Map<string, number>(
+      ORDERED_TEAM_MEMBER_STATUSES.map((item, index) => [item, index])
+    );
+    return unique.sort((a, b) => (orderIndex.get(a) ?? 99) - (orderIndex.get(b) ?? 99));
+  }
+  return status ? [status] : undefined;
+};
+
 /**
  * 基于复合索引 `fg_team_member_status_sort` 做 O(1) 探测：检查当前查询范围内是否仍有未回填 `nameSortKey` 的存量文档。
  * MongoDB 升序中 missing/null 小于任意字符串，后台迁移尚未完成前暂退回 `_id` 顺序，避免未迁移记录被顶到最前。
  */
 export const hasUnmigratedTeamMemberSortKey = async ({
   teamObjectId,
-  status
+  status,
+  statuses
 }: {
   teamObjectId: Types.ObjectId;
   status?: TeamMemberStatusEnum;
+  statuses?: TeamMemberStatusEnum[];
 }): Promise<boolean> => {
-  if (status) {
-    return Boolean(
-      await MongoTeamMember.exists({
-        teamId: teamObjectId,
-        status,
-        nameSortKey: null
-      })
+  const effectiveStatuses = normalizeStatusesFilter({ status, statuses });
+  if (effectiveStatuses) {
+    if (effectiveStatuses.length === 0) return false;
+    const probes = await Promise.all(
+      effectiveStatuses.map((item) =>
+        MongoTeamMember.exists({
+          teamId: teamObjectId,
+          status: item,
+          nameSortKey: null
+        })
+      )
     );
+    return probes.some(Boolean);
   }
 
   const probes = await Promise.all([
@@ -144,12 +212,13 @@ export const hasUnmigratedTeamMemberSortKey = async ({
 
 /**
  * 基于复合索引 `fg_team_member_status_sort`（teamId, status, nameSortKey, _id）执行团队成员分页查询。
- * - 所有已知业务状态及历史兼容 `waiting` 状态均采用等值分桶，避免 `$nin` 触发阻塞 `SORT`。
+ * - 所有已知业务状态及历史兼容 `waiting` 状态均采用等值分桶，避免 `$nin` / `$in` 触发阻塞 `SORT`。
  * - 计数与取数共用同一排除置顶成员 ID 的谓词，避免置顶成员在读取后并发变更状态导致分桶扣减错位与漏项。
  */
 export const findTeamMembersPage = async ({
   teamId,
   status,
+  statuses,
   offset,
   pageSize,
   pinnedTmbId,
@@ -157,6 +226,11 @@ export const findTeamMembersPage = async ({
   excludeUserId,
   search
 }: FindTeamMembersPageParams): Promise<FindTeamMembersPageResult> => {
+  const effectiveStatuses = normalizeStatusesFilter({ status, statuses });
+  if (effectiveStatuses && effectiveStatuses.length === 0) {
+    return { members: [], total: 0 };
+  }
+
   const normalizedMatchedIds =
     matchedTmbIds !== undefined ? normalizeObjectIdList(matchedTmbIds) : undefined;
   if (normalizedMatchedIds && normalizedMatchedIds.length === 0) {
@@ -190,14 +264,19 @@ export const findTeamMembersPage = async ({
   const canMatchPinned =
     Boolean(normalizedPinnedId) &&
     (!normalizedMatchedIds || normalizedMatchedIds.includes(normalizedPinnedId!));
+  const pinnedStatusFilter: MemberQueryFilter = effectiveStatuses
+    ? effectiveStatuses.length === 1
+      ? { status: effectiveStatuses[0] }
+      : { status: { $in: effectiveStatuses } }
+    : {};
 
   const [unmigrated, pinnedMember] = await Promise.all([
-    hasUnmigratedTeamMemberSortKey({ teamObjectId, status }),
+    hasUnmigratedTeamMemberSortKey({ teamObjectId, statuses: effectiveStatuses }),
     canMatchPinned
       ? MongoTeamMember.findOne(
           {
             ...sharedFilter,
-            ...(status ? { status } : {}),
+            ...pinnedStatusFilter,
             _id: new Types.ObjectId(normalizedPinnedId)
           },
           TEAM_MEMBER_LIST_PROJECTION
@@ -230,8 +309,8 @@ export const findTeamMembersPage = async ({
   };
 
   // 2. 单状态查询直接命中复合索引 (teamId, status, nameSortKey, _id)。
-  if (status) {
-    const match = { ...remainingBase, status };
+  if (effectiveStatuses && effectiveStatuses.length === 1) {
+    const match = { ...remainingBase, status: effectiveStatuses[0] };
     const [remainingTotal, remainingDocs] = await Promise.all([
       MongoTeamMember.countDocuments(match),
       remainingLimit > 0
@@ -248,11 +327,13 @@ export const findTeamMembersPage = async ({
     };
   }
 
-  // 3. 全部状态视图按 active -> leave -> forbidden -> waiting -> 其他 等值分桶计数，仅查询命中的 1~2 个桶。
-  const bucketMatches: MemberQueryFilter[] = [
-    ...ORDERED_TEAM_MEMBER_STATUSES.map((item) => ({ ...remainingBase, status: item })),
-    { ...remainingBase, status: { $nin: [...ORDERED_TEAM_MEMBER_STATUSES] } }
-  ];
+  // 3. 多状态或全部状态视图按固定顺序做等值分桶计数，仅查询命中的 1~2 个桶，保持复合索引有序扫描。
+  const bucketMatches: MemberQueryFilter[] = effectiveStatuses
+    ? effectiveStatuses.map((item) => ({ ...remainingBase, status: item }))
+    : [
+        ...ORDERED_TEAM_MEMBER_STATUSES.map((item) => ({ ...remainingBase, status: item })),
+        { ...remainingBase, status: { $nin: [...ORDERED_TEAM_MEMBER_STATUSES] } }
+      ];
   const bucketCounts = await Promise.all(
     bucketMatches.map((match) => MongoTeamMember.countDocuments(match))
   );

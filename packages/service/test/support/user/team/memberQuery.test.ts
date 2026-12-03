@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { TeamMemberStatusEnum } from '@fastgpt/global/support/user/team/constant';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { buildTeamMemberNameSortKey } from '@fastgpt/service/support/user/team/sortKey';
@@ -178,5 +179,62 @@ describe('team member query & schema update hook', () => {
     } finally {
       countSpy.mockRestore();
     }
+  });
+
+  it('filters multiple statuses via ordered equal-value buckets and returns empty for empty statuses array', async () => {
+    const teamId = new Types.ObjectId();
+    await Promise.all([
+      MongoTeamMember.create({
+        teamId,
+        userId: new Types.ObjectId(),
+        name: 'Active User',
+        status: TeamMemberStatusEnum.active
+      }),
+      MongoTeamMember.create({
+        teamId,
+        userId: new Types.ObjectId(),
+        name: 'Pending User',
+        status: TeamMemberStatusEnum.pendingLeave
+      }),
+      MongoTeamMember.create({
+        teamId,
+        userId: new Types.ObjectId(),
+        name: 'Left User',
+        status: TeamMemberStatusEnum.leave
+      }),
+      MongoTeamMember.create({
+        teamId,
+        userId: new Types.ObjectId(),
+        name: 'Forbidden User',
+        status: TeamMemberStatusEnum.forbidden
+      })
+    ]);
+
+    const leaveGroupRes = await findTeamMembersPage({
+      teamId: String(teamId),
+      statuses: [TeamMemberStatusEnum.leave, TeamMemberStatusEnum.pendingLeave],
+      offset: 0,
+      pageSize: 10
+    });
+    expect(leaveGroupRes.total).toBe(2);
+    // 固定按 ORDERED_TEAM_MEMBER_STATUSES 分桶：pendingLeave 在 leave 之前。
+    expect(leaveGroupRes.members.map((m) => m.name)).toEqual(['Pending User', 'Left User']);
+
+    const pagedSecond = await findTeamMembersPage({
+      teamId: String(teamId),
+      statuses: [TeamMemberStatusEnum.pendingLeave, TeamMemberStatusEnum.leave],
+      offset: 1,
+      pageSize: 1
+    });
+    expect(pagedSecond.total).toBe(2);
+    expect(pagedSecond.members.map((m) => m.name)).toEqual(['Left User']);
+
+    const emptyRes = await findTeamMembersPage({
+      teamId: String(teamId),
+      statuses: [],
+      offset: 0,
+      pageSize: 10
+    });
+    expect(emptyRes).toEqual({ total: 0, members: [] });
   });
 });

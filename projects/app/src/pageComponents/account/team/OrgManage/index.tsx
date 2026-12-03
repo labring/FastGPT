@@ -22,6 +22,7 @@ import MyMenu from '@fastgpt/web/components/common/MyMenu';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
+import { useToast } from '@fastgpt/web/hooks/useToast';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useState } from 'react';
 import MemberTag from '@/components/support/user/team/Info/MemberTag';
@@ -34,14 +35,18 @@ import dynamic from 'next/dynamic';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import Path from '@/components/common/folder/Path';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
-import { delRemoveMember } from '@/web/support/user/team/api';
+import { delRemoveMember, postForbidMember } from '@/web/support/user/team/api';
 import SearchInput from '@fastgpt/web/components/common/Input/SearchInput';
 import useOrg from '@/web/support/user/team/org/hooks/useOrg';
 import { getIsMemberSyncMode } from '@/web/common/system/utils';
+import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import type { MemberTransferTarget } from '../MemberTransferLeaveModal';
 
 const OrgInfoModal = dynamic(() => import('./OrgInfoModal'));
 const OrgMemberManageModal = dynamic(() => import('./OrgMemberManageModal'));
 const OrgMoveModal = dynamic(() => import('./OrgMoveModal'));
+const MemberTransferLeaveModal = dynamic(() => import('../MemberTransferLeaveModal'));
 
 function ActionButton({
   icon,
@@ -74,12 +79,14 @@ function ActionButton({
 
 function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
   const { t } = useSafeTranslation();
+  const { toast } = useToast();
   const { userInfo, isTeamAdmin } = useUserStore();
   const { feConfigs } = useSystemStore();
   const isSyncMember = getIsMemberSyncMode(feConfigs);
   const [editOrg, setEditOrg] = useState<OrgFormType>();
   const [manageMemberOrg, setManageMemberOrg] = useState<OrgListItemType>();
   const [movingOrg, setMovingOrg] = useState<OrgListItemType>();
+  const [removingMember, setRemovingMember] = useState<MemberTransferTarget | null>(null);
   const {
     currentOrg,
     orgs,
@@ -112,9 +119,10 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
       type: 'delete'
     });
 
-  const { ConfirmModal: ConfirmDeleteMemberFromTeam, openConfirm: openDeleteMemberFromTeamModal } =
+  const { ConfirmModal: ConfirmForbidMemberFromTeam, openConfirm: openForbidMemberFromTeamModal } =
     useConfirm({
-      type: 'delete'
+      type: 'delete',
+      title: t('account_team:confirm_forbidden')
     });
 
   const { runAsync: deleteMemberReq } = useRequest(deleteOrgMember, {
@@ -122,7 +130,36 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
   });
 
   const { runAsync: deleteMemberFromTeamReq } = useRequest(delRemoveMember, {
-    onSuccess: refresh
+    onSuccess() {
+      toast({
+        status: 'success',
+        title: t('account_team:remove_member_success')
+      });
+      refresh();
+    },
+    onError(err: any) {
+      if (err?.statusText === TeamErrEnum.memberStatusChanged) {
+        setRemovingMember(null);
+        refresh();
+      }
+    },
+    errorToast: t('common:request_error')
+  });
+
+  const { runAsync: forbidMemberFromTeamReq } = useRequest(postForbidMember, {
+    onSuccess() {
+      toast({
+        status: 'success',
+        title: t('account_team:forbid_success')
+      });
+      refresh();
+    },
+    onError(err: any) {
+      if (err?.statusText === TeamErrEnum.memberStatusChanged) {
+        refresh();
+      }
+    },
+    errorToast: t('common:request_error')
   });
 
   return (
@@ -228,72 +265,84 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
                   ))}
                 {!searchKey &&
                   members.map((member) => {
+                    const canRemoveFromTeam =
+                      member.role !== TeamMemberRoleEnum.owner &&
+                      member.tmbId !== userInfo?.team.tmbId &&
+                      (!member.permission?.hasManagePer ||
+                        Boolean(userInfo?.team.permission.isOwner));
+                    const memberMenuItems = [
+                      ...(canRemoveFromTeam
+                        ? [
+                            {
+                              menuItemStyles: {
+                                _hover: {
+                                  color: 'red.600',
+                                  backgroundColor: 'red.50'
+                                }
+                              },
+                              label: isSyncMember
+                                ? t('account_team:forbidden')
+                                : t('account_team:delete_from_team', {
+                                    username: member.memberName
+                                  }),
+                              onClick: () => {
+                                if (isSyncMember) {
+                                  openForbidMemberFromTeamModal({
+                                    onConfirm: () => forbidMemberFromTeamReq(member.tmbId),
+                                    customContent: t('account_team:forbidden_tip', {
+                                      username: member.memberName
+                                    })
+                                  })();
+                                  return;
+                                }
+                                setRemovingMember({
+                                  tmbId: member.tmbId,
+                                  memberName: member.memberName,
+                                  avatar: member.avatar
+                                });
+                              }
+                            }
+                          ]
+                        : []),
+                      ...(isSyncMember
+                        ? []
+                        : [
+                            {
+                              menuItemStyles: {
+                                _hover: {
+                                  color: 'red.600',
+                                  bgColor: 'red.50'
+                                }
+                              },
+                              label: t('account_team:delete_from_org'),
+                              onClick: () =>
+                                openDeleteMemberFromOrgModal({
+                                  onConfirm: () => {
+                                    if (currentOrg) {
+                                      return deleteMemberReq(currentOrg._id, member.tmbId);
+                                    }
+                                  },
+                                  customContent: t('account_team:confirm_delete_from_org', {
+                                    username: member.memberName
+                                  })
+                                })()
+                            }
+                          ])
+                    ];
+
                     return (
                       <Tr key={member.tmbId}>
                         <Td>
                           <MemberTag name={member.memberName} avatar={member.avatar} />
                         </Td>
                         <Td w={'6rem'}>
-                          {isTeamAdmin && (
+                          {isTeamAdmin && memberMenuItems.length > 0 && (
                             <MyMenu
                               trigger={'hover'}
                               Button={<IconButton name="more" />}
                               menuList={[
                                 {
-                                  children: [
-                                    {
-                                      menuItemStyles: {
-                                        _hover: {
-                                          color: 'red.600',
-                                          backgroundColor: 'red.50'
-                                        }
-                                      },
-                                      label: t('account_team:delete_from_team', {
-                                        username: member.memberName
-                                      }),
-                                      onClick: () => {
-                                        openDeleteMemberFromTeamModal({
-                                          onConfirm: () => deleteMemberFromTeamReq(member.tmbId),
-                                          customContent: t(
-                                            'account_team:confirm_delete_from_team',
-                                            {
-                                              username: member.memberName
-                                            }
-                                          )
-                                        })();
-                                      }
-                                    },
-                                    ...(isSyncMember
-                                      ? []
-                                      : [
-                                          {
-                                            menuItemStyles: {
-                                              _hover: {
-                                                color: 'red.600',
-                                                bgColor: 'red.50'
-                                              }
-                                            },
-                                            label: t('account_team:delete_from_org'),
-                                            onClick: () =>
-                                              openDeleteMemberFromOrgModal({
-                                                onConfirm: () => {
-                                                  if (currentOrg) {
-                                                    return deleteMemberReq(
-                                                      currentOrg._id,
-                                                      member.tmbId
-                                                    );
-                                                  }
-                                                },
-                                                customContent: t(
-                                                  'account_team:confirm_delete_from_org',
-                                                  {
-                                                    username: member.memberName
-                                                  }
-                                                )
-                                              })()
-                                          }
-                                        ])
-                                  ]
+                                  children: memberMenuItems
                                 }
                               ]}
                             />
@@ -391,9 +440,24 @@ function OrgTable({ Tabs }: { Tabs: React.ReactNode }) {
         />
       )}
 
+      {removingMember && (
+        <MemberTransferLeaveModal
+          mode="remove"
+          member={removingMember}
+          onConfirm={(transferTmbId) =>
+            deleteMemberFromTeamReq({
+              tmbId: removingMember.tmbId,
+              transferTmbId,
+              action: 'remove'
+            })
+          }
+          onClose={() => setRemovingMember(null)}
+        />
+      )}
+
       <ConfirmDeleteOrgModal />
       <ConfirmDeleteMemberFromOrg />
-      <ConfirmDeleteMemberFromTeam />
+      <ConfirmForbidMemberFromTeam />
     </>
   );
 }

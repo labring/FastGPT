@@ -3,6 +3,7 @@ import { type ClientSession, Types } from '../../../common/mongo';
 import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum,
+  effectiveTeamMemberStatuses,
   notLeaveStatus
 } from '@fastgpt/global/support/user/team/constant';
 import { MongoTeamMember } from './teamMemberSchema';
@@ -115,12 +116,29 @@ export const getTeamOwner = async (teamId: string) => {
   return tmb;
 };
 
+/**
+ * API Key / MCP 运行时与下游执行态允许 `active` 及非手动停用转入的 `pendingLeave` 成员；
+ * 曾被管理员显式停用（`forbidden`）后进入 `pendingLeave` 的成员继续保持拒绝，防止已停用凭证意外恢复。
+ */
+export const buildActiveOrPendingLeaveMemberFilter = () => ({
+  $or: [
+    { status: TeamMemberStatusEnum.active },
+    {
+      status: TeamMemberStatusEnum.pendingLeave,
+      forbiddenBeforePendingLeave: { $ne: true }
+    }
+  ]
+});
+
 export async function getTmbInfoByTmbId({
   tmbId,
-  session
+  session,
+  allowPendingLeave = false
 }: {
   tmbId: string;
   session?: ClientSession;
+  /** 仅限个人 API Key / MCP 运行时调用链放行暂存态成员，Web 登录态保持默认 false。 */
+  allowPendingLeave?: boolean;
 }) {
   if (!tmbId) {
     return Promise.reject('tmbId or userId is required');
@@ -128,7 +146,7 @@ export async function getTmbInfoByTmbId({
   return getTeamMember(
     {
       _id: new Types.ObjectId(String(tmbId)),
-      status: notLeaveStatus
+      ...(allowPendingLeave ? buildActiveOrPendingLeaveMemberFilter() : { status: notLeaveStatus })
     },
     session
   );
@@ -478,7 +496,7 @@ export async function countEffectiveTeamMembers(teamId: string): Promise<number>
 
   return MongoTeamMember.countDocuments({
     teamId,
-    status: { $ne: TeamMemberStatusEnum.leave },
+    status: { $in: [...effectiveTeamMemberStatuses] },
     ...(shouldExcludeRoot ? { userId: { $ne: rootUser!._id } } : {})
   });
 }

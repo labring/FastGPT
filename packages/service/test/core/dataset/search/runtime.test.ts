@@ -100,7 +100,10 @@ describe('createDatasetSearchRuntime', () => {
       datasetIds: ['dataset'],
       tmbInfo
     });
-    expect(mocks.getTmbInfo).toHaveBeenCalledExactlyOnceWith({ tmbId: actor.tmbId });
+    expect(mocks.getTmbInfo).toHaveBeenCalledExactlyOnceWith({
+      tmbId: actor.tmbId,
+      allowPendingLeave: true
+    });
   });
 
   it('uses one supplied catalog snapshot for model resolution and authorization', async () => {

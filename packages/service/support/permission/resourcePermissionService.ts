@@ -87,46 +87,77 @@ export const grantCollaboratorOnResources = async (props: {
   collaborator: CollaboratorIdType;
   permission: number;
   session?: ClientSession;
+  tx?: DbSession;
 }) => {
-  const fn = (activeSession: ClientSession) =>
-    resourcePermissionRepo.grantCollaboratorOnResources({ ...props, session: activeSession });
-  return props.session ? fn(props.session) : mongoSessionRun(fn);
+  if (props.tx || props.session) {
+    return resourcePermissionRepo.grantCollaboratorOnResources(props);
+  }
+  return mongoSessionRun((activeSession) =>
+    resourcePermissionRepo.grantCollaboratorOnResources({ ...props, session: activeSession })
+  );
 };
+
+/** 按 `_id` 升序稳定游标分页读取协作者在团队内某类资源上实际持有的 ACL 标识。 */
+export const findCollaboratorResourcePage = resourcePermissionRepo.findCollaboratorResourcePage;
 
 /** 删除成员、组织或用户组在团队及资源上的 ACL。 */
 export const deleteCollaboratorPermissions = async ({
   teamId,
   collaborator,
   resourceType,
-  session
+  excludeResourceType,
+  resourceIds,
+  session,
+  tx
 }: {
   teamId?: string;
   collaborator: CollaboratorIdType;
   resourceType?: PerResourceTypeEnum | PerResourceTypeEnum[];
+  excludeResourceType?: PerResourceTypeEnum | PerResourceTypeEnum[];
+  resourceIds?: string[];
   session?: ClientSession;
+  tx?: DbSession;
 }): Promise<MongoDeleteResult> => {
-  const fn = (activeSession: ClientSession) =>
+  if (tx || session) {
+    return resourcePermissionRepo.deleteCollaborator({
+      teamId,
+      collaborator,
+      resourceType,
+      excludeResourceType,
+      resourceIds,
+      session,
+      tx
+    });
+  }
+  return mongoSessionRun((activeSession) =>
     resourcePermissionRepo.deleteCollaborator({
       teamId,
       collaborator,
       resourceType,
+      excludeResourceType,
+      resourceIds,
       session: activeSession
-    });
-  return session ? fn(session) : mongoSessionRun(fn);
+    })
+  );
 };
 
-/** 转移成员 ACL，同一资源已有目标成员时按位合并权限位。 */
+/** 转移成员 ACL，同一资源已有目标成员或继承权限时按位合并且不降级。 */
 export const transferTmbPermissions = async (props: {
   teamId: string;
   oldTmbId: string;
   newTmbId: string;
   resourceType?: PerResourceTypeEnum | PerResourceTypeEnum[];
   resourceIds?: string[];
+  newTmbInheritedCollaborators?: CollaboratorIdType[];
   session?: ClientSession;
+  tx?: DbSession;
 }) => {
-  const fn = (activeSession: ClientSession) =>
-    resourcePermissionRepo.transferTmbPermissions({ ...props, session: activeSession });
-  return props.session ? fn(props.session) : mongoSessionRun(fn);
+  if (props.tx || props.session) {
+    return resourcePermissionRepo.transferTmbPermissions(props);
+  }
+  return mongoSessionRun((activeSession) =>
+    resourcePermissionRepo.transferTmbPermissions({ ...props, session: activeSession })
+  );
 };
 
 /** 根据组织同步结果迁移 ACL，目标组织冲突时按位合并权限位。 */

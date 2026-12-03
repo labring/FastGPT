@@ -798,3 +798,36 @@ export const parseMarkdownBase64Images = async (
     cleanedText
   );
 };
+
+const MARKDOWN_INLINE_ENTITY_MAP: Record<string, string> = {
+  '&': '&#38;',
+  '<': '&#60;',
+  '>': '&#62;',
+  '\\': '&#92;',
+  '*': '&#42;',
+  _: '&#95;',
+  '~': '&#126;',
+  '`': '&#96;',
+  '[': '&#91;',
+  ']': '&#93;',
+  '(': '&#40;',
+  ')': '&#41;',
+  '!': '&#33;',
+  $: '&#36;',
+  '|': '&#124;',
+  ':': '<!-- -->&#58;',
+  '@': '<!-- -->&#64;'
+};
+
+/**
+ * 将动态单行文本转义为 Markdown 纯文本片段（基于十进制 HTML 字符引用）：
+ * - 压缩换行与首尾空白，避免破坏单行模板结构或引入块级语法；
+ * - 使用数值实体而非反斜杠转义，避免触发 FastGPT `mdTextFormat` / `remark-math` 的 `\[...\]`、`\(...\)` 公式解析；
+ * - 在 `:`、`@`、`www.` 处插入会被 `rehype-sanitize` 剥离的 HTML 注释打断相邻文本节点，阻断 `remark-gfm` AST 阶段对解码后字符的裸链接识别。
+ */
+export const escapeMarkdownInlineText = (text: string): string =>
+  text
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .replace(/[&<>\\*_~`[\]()!$|:@]/g, (char) => MARKDOWN_INLINE_ENTITY_MAP[char])
+    .replace(/(^|[^A-Za-z0-9_])(www)\./gi, '$1$2<!-- -->&#46;');

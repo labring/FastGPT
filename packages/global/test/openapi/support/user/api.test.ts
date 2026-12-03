@@ -25,6 +25,9 @@ import {
   UserSyncResponseSchema
 } from '@fastgpt/global/openapi/support/user/team/api';
 import {
+  DeleteTeamMemberQuerySchema,
+  ForbidTeamMemberBodySchema,
+  LeaveTeamQuerySchema,
   ListTeamMembersBodySchema,
   ListTeamMembersResponseSchema,
   RestoreTeamMemberBodySchema,
@@ -111,6 +114,9 @@ describe('support user OpenAPI contracts', () => {
     expect(
       openAPIDocument.paths?.['/proApi/support/user/team/member/delete']?.delete?.tags
     ).toEqual([DevApiTagsMap.teamMember]);
+    expect(openAPIDocument.paths?.['/proApi/support/user/team/member/forbid']?.post?.tags).toEqual([
+      DevApiTagsMap.teamMember
+    ]);
     expect(openAPIDocument.paths?.['/proApi/support/user/team/member/export']?.get?.tags).toEqual([
       DevApiTagsMap.teamMember
     ]);
@@ -641,6 +647,15 @@ describe('support user OpenAPI contracts', () => {
     expect(ListTeamMembersBodySchema.safeParse({ tmbIds: ['not-an-id'] }).success).toBe(false);
   });
 
+  it('accepts statuses multi-status filter on team member list', () => {
+    expect(
+      ListTeamMembersBodySchema.parse({
+        statuses: [TeamMemberStatusEnum.pendingLeave, TeamMemberStatusEnum.leave]
+      }).statuses
+    ).toEqual([TeamMemberStatusEnum.pendingLeave, TeamMemberStatusEnum.leave]);
+    expect(ListTeamMembersBodySchema.safeParse({ statuses: ['invalid'] }).success).toBe(false);
+  });
+
   it('requires a login username in team member responses', () => {
     const member = {
       userId: objectId,
@@ -713,5 +728,42 @@ describe('support user OpenAPI contracts', () => {
       status: 'waiting',
       contact: null
     });
+  });
+
+  it('requires transferTmbId on member delete/leave and parses forbid body contracts', () => {
+    for (const action of ['remove', 'confirmLeave'] as const) {
+      expect(
+        DeleteTeamMemberQuerySchema.parse({
+          tmbId: objectId.toUpperCase(),
+          transferTmbId: secondObjectId.toUpperCase(),
+          action
+        })
+      ).toEqual({ tmbId: objectId, transferTmbId: secondObjectId, action });
+    }
+    for (const bad of [
+      { tmbId: objectId },
+      { tmbId: objectId, transferTmbId: secondObjectId, action: 'forbid' },
+      { tmbId: objectId, transferTmbId: secondObjectId, action: 'invalid' },
+      { tmbId: objectId, transferTmbId: 'invalid' }
+    ]) {
+      expect(DeleteTeamMemberQuerySchema.safeParse(bad).success).toBe(false);
+    }
+
+    expect(ForbidTeamMemberBodySchema.parse({ tmbId: objectId.toUpperCase() })).toEqual({
+      tmbId: objectId
+    });
+    expect(ForbidTeamMemberBodySchema.safeParse({}).success).toBe(false);
+
+    expect(LeaveTeamQuerySchema.parse({ transferTmbId: secondObjectId.toUpperCase() })).toEqual({
+      transferTmbId: secondObjectId
+    });
+    for (const bad of [{}, { transferTmbId: 'invalid' }]) {
+      expect(LeaveTeamQuerySchema.safeParse(bad).success).toBe(false);
+    }
+    expect(
+      openAPIDocument.paths?.['/proApi/support/user/team/member/leave']?.delete?.parameters
+    ).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'transferTmbId', required: true })])
+    );
   });
 });

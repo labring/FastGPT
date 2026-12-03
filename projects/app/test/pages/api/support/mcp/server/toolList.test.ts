@@ -11,6 +11,8 @@ import {
 } from '@fastgpt/global/core/workflow/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
@@ -36,6 +38,18 @@ vi.mock('@fastgpt/service/support/mcp/schema', () => ({
     findOne: vi.fn().mockReturnValue({
       lean: vi.fn()
     })
+  }
+}));
+
+vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
+  MongoTeam: {
+    exists: vi.fn()
+  }
+}));
+
+vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
+  MongoTeamMember: {
+    findOne: vi.fn()
   }
 }));
 
@@ -101,6 +115,10 @@ vi.mock('@fastgpt/service/core/chat/utils/prepare', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(MongoTeam.exists).mockResolvedValue({ _id: 'team-id' } as any);
+  vi.mocked(MongoTeamMember.findOne).mockReturnValue({
+    lean: vi.fn().mockResolvedValue({ userId: 'user-id' })
+  } as any);
   vi.mocked(assertCancellation).mockResolvedValue(undefined);
   vi.mocked(getUserIdByTmbId).mockResolvedValue('user-id');
   vi.mocked(authAppByTmbId).mockResolvedValue({} as any);

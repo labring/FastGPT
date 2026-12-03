@@ -1,7 +1,7 @@
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
-import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum, ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { isCollectionSyncChildrenEnabled } from '@fastgpt/global/core/dataset/collection/utils';
@@ -37,7 +37,7 @@ async function handler(
     querySchema: GetApiDatasetSyncStateQuerySchema
   }).query;
 
-  const { dataset, teamId, tmbId, permission, isRoot } = await authDataset({
+  const { dataset, teamId, tmbId, permission, isRoot, authType } = await authDataset({
     req,
     datasetId,
     per: ReadPermissionVal,
@@ -47,7 +47,10 @@ async function handler(
 
   // 资源范围以 dataset 归属为准：root 可跨团队，用请求侧 teamId 会把集合列表过滤成空。
   const scopeTeamId = String(dataset.teamId);
-  const tmbInfo = await getTmbInfoByTmbId({ tmbId });
+  const tmbInfo = await getTmbInfoByTmbId({
+    tmbId,
+    allowPendingLeave: authType === AuthUserTypeEnum.apikey
+  });
   const shortCircuit =
     isRoot ||
     (await canShortCircuitCollectionPermission({

@@ -10,7 +10,10 @@ import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
+import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getAppLatestVersion } from '@fastgpt/service/core/app/version/controller';
 import { dispatchWorkFlow } from '@fastgpt/service/core/workflow/dispatch';
 import { preChatRound } from '@fastgpt/service/core/chat/utils/prepare';
@@ -51,6 +54,14 @@ vi.mock('@fastgpt/service/support/user/team/utils', () => ({
   getUserIdByTmbId: vi.fn()
 }));
 
+vi.mock('@fastgpt/service/support/user/team/teamSchema', () => ({
+  MongoTeam: { exists: vi.fn() }
+}));
+
+vi.mock('@fastgpt/service/support/user/team/teamMemberSchema', () => ({
+  MongoTeamMember: { findOne: vi.fn() }
+}));
+
 vi.mock('@fastgpt/service/core/workflow/dispatch', () => ({
   dispatchWorkFlow: vi.fn()
 }));
@@ -85,6 +96,10 @@ vi.mock('@fastgpt/service/common/profiling', async (importOriginal) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(MongoTeam.exists).mockResolvedValue({ _id: 'test-team' } as any);
+  vi.mocked(MongoTeamMember.findOne).mockReturnValue({
+    lean: vi.fn().mockResolvedValue({ userId: '507f1f77bcf86cd799439011' })
+  } as any);
 });
 
 describe('pluginNodes2InputSchema', () => {
@@ -360,5 +375,42 @@ describe('callMcpServerTool profiling', () => {
     } as any);
 
     expect(profilingMocks.markProfileError).not.toHaveBeenCalled();
+  });
+
+  it('rejects tools/list and authProxy tools/call when the MCP publisher is not active', async () => {
+    vi.mocked(MongoMcpKey.findOne).mockReturnValue({
+      lean: () => ({
+        teamId: 'test-team',
+        tmbId: 'inactive-tmb',
+        authProxy: true,
+        apps: [{ appId: 'test-app', toolName: 'test-tool', description: 'desc' }]
+      })
+    } as any);
+    vi.mocked(MongoTeamMember.findOne).mockReturnValue({
+      lean: vi.fn().mockResolvedValue(null)
+    } as any);
+
+    await expect(getMcpServerTools('test-key')).rejects.toBe(ERROR_ENUM.unAuthorization);
+    await expect(
+      callMcpServerTool({
+        key: 'test-key',
+        toolName: 'test-tool',
+        inputs: { question: 'hi' },
+        authProxy: { tmbId: 'active-proxy-tmb' }
+      } as any)
+    ).rejects.toBe(ERROR_ENUM.unAuthorization);
+    expect(MongoTeamMember.findOne).toHaveBeenCalledWith(
+      {
+        _id: 'inactive-tmb',
+        teamId: 'test-team',
+        $or: [
+          { status: 'active' },
+          { status: 'pendingLeave', forbiddenBeforePendingLeave: { $ne: true } }
+        ]
+      },
+      'userId'
+    );
+    expect(MongoApp.find).not.toHaveBeenCalled();
+    expect(dispatchWorkFlow).not.toHaveBeenCalled();
   });
 });

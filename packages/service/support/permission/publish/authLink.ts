@@ -6,7 +6,7 @@ import {
 } from '@fastgpt/global/support/outLink/type';
 import { MongoOutLink } from '../../outLink/schema';
 import { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
-import { ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
+import { AuthUserTypeEnum, ManagePermissionVal } from '@fastgpt/global/support/permission/constant';
 import { authAppByTmbId } from '../app/auth';
 import { type AuthModeType, type AuthResponseType } from '../type';
 import { parseHeaderCert } from '../auth/common';
@@ -49,7 +49,8 @@ export async function authOutLinkCrud({
       tmbId,
       appId: outLink.appId,
       per,
-      isRoot: result.isRoot
+      isRoot: result.isRoot,
+      allowPendingLeave: result.authType === AuthUserTypeEnum.apikey
     });
 
     return {
