@@ -162,16 +162,20 @@ export class S3AvatarSource extends S3PublicBucket {
     }
   }
 
+  /**
+   * 同桶拷贝托管头像。
+   * 默认写入 24h 临时 TTL，需在数据库事务内调用 `refreshAvatar` / `removeAvatarTTL` 转正。
+   */
   async copyAvatar({
     key,
     teamId,
     filename,
-    temporary = false
+    temporary = true
   }: {
     key: string;
     teamId: string;
     filename: string;
-    temporary: boolean;
+    temporary?: boolean;
   }) {
     const from = this.extractManagedKey(key);
     if (!from) return key;

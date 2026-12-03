@@ -1273,16 +1273,18 @@ describe('FastGPT root ESLint governance rules', () => {
         ].join('\n')
       },
       {
-        name: 'new S3PrivateBucket().copy inside mongoSessionRun',
+        name: 'new S3PrivateBucket().copy and uploadFileByBody inside mongoSessionRun',
         code: [
           'export const run = async () => {',
           '  const bucket = new S3PrivateBucket();',
           '  await mongoSessionRun(async () => {',
           '    await bucket.copy({ from: "a", to: "b" });',
+          '    await bucket.uploadFileByBody({ key: "dataset/1/a.txt", body: Buffer.from("x") });',
           '  });',
           '};',
           ''
-        ].join('\n')
+        ].join('\n'),
+        expectedCount: 2
       },
       {
         name: 'bucket.client.deleteObject inside runInTransaction',
@@ -1297,19 +1299,21 @@ describe('FastGPT root ESLint governance rules', () => {
         ].join('\n')
       },
       {
-        name: 'standalone copySkillPackage, uploadImage2S3Bucket, copyAvatarImage and addS3DelJob inside withTransaction',
+        name: 'standalone S3 upload/copy/delete helpers inside withTransaction',
         code: [
           'export const run = async (session: { withTransaction: (fn: () => Promise<void>) => Promise<void> }) => {',
           '  await session.withTransaction(async () => {',
           '    await copySkillPackage("a", {});',
+          '    await uploadSkillPackageStream({});',
           '    await uploadImage2S3Bucket("private", {});',
-          '    await copyAvatarImage({ teamId: "t1", imageUrl: "/a.png" });',
+          '    await copyAvatarImage({ teamId: "t1", imageUrl: "/a.png", temporary: true });',
+          '    await prepareS3AvatarCopy({ teamId: "t1", imageUrl: "/a.png" });',
           '    await addS3DelJob({ bucketName: "private", prefix: "dataset/1/" });',
           '  });',
           '};',
           ''
         ].join('\n'),
-        expectedCount: 4
+        expectedCount: 6
       },
       {
         name: 'deleteDatasetFileByKey and deleteDatasetFilesByPrefix inside mongoSessionRun',
@@ -1341,13 +1345,14 @@ describe('FastGPT root ESLint governance rules', () => {
 
     const allowedCases = [
       {
-        name: 'copy before mongoSessionRun and TTL ops inside mongoSessionRun',
+        name: 'copy before mongoSessionRun and TTL / legacy Mongo avatar ops inside mongoSessionRun',
         code: [
           'export const run = async () => {',
-          '  const avatar = await getS3AvatarSource().copyAvatar({ teamId: "t1", imageUrl: "/a.png" });',
+          '  const prepared = await prepareS3AvatarCopy({ teamId: "t1", imageUrl: "/api/system/img/avatar/t1/a.png" });',
           '  await mongoSessionRun(async (session) => {',
+          '    const avatar = await copyLegacyMongoAvatar({ teamId: "t1", imageUrl: prepared, session });',
           '    await getS3AvatarSource().refreshAvatar(avatar, undefined, session);',
-          '    await getS3AvatarSource().deleteAvatar(avatar, session);',
+          '    await getS3AvatarSource().deleteAvatar(avatar ?? "", session);',
           '    await removeS3TTL({ key: "dataset/1/b.txt", bucketName: "private", session });',
           '    await registerS3TTL({ key: "dataset/1/c.txt", bucketName: "private", expiredTime: new Date(), session });',
           '  });',

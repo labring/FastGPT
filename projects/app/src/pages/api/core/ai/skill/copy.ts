@@ -26,7 +26,10 @@ import { createResourcePermissions } from '@fastgpt/service/support/permission/r
 import { addAuditLog, getI18nSkillType } from '@fastgpt/service/support/user/audit/util';
 import { buildSkillAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { copyAvatarImage } from '@fastgpt/service/common/file/image/controller';
+import {
+  copyLegacyMongoAvatar,
+  prepareS3AvatarCopy
+} from '@fastgpt/service/common/file/image/controller';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import {
@@ -84,21 +87,27 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
   const preassignedSkillId = createEntityId();
   const versionId = createEntityId();
 
-  // Copy the ZIP package and avatar before opening the Mongo transaction. If the transaction fails,
+  // Copy the ZIP package and S3 avatar before opening the Mongo transaction. If the transaction fails,
   // temporary S3 TTLs remain and the shared S3 cleanup flow removes the orphan objects.
+  // Legacy Mongo binary avatars are copied inside the transaction so aborts roll them back cleanly.
   const storageInfo = await copySkillPackage(sourceVersion.storageKey, {
     teamId,
     skillId: preassignedSkillId,
     packageObjectId: versionId
   });
-  const avatar = await copyAvatarImage({
+  const preparedAvatar = await prepareS3AvatarCopy({
     teamId,
-    imageUrl: skill.avatar ?? '',
-    temporary: true
+    imageUrl: skill.avatar ?? ''
   });
 
   // 4. Transaction: create skill record → create version → write owner record → remove temporary TTLs
   const newSkillId = await mongoSessionRun(async (session) => {
+    const avatar = await copyLegacyMongoAvatar({
+      teamId,
+      imageUrl: preparedAvatar,
+      session
+    });
+
     // Create the new skill record
     const newId = await createSkill(
       {

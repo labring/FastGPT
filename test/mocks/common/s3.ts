@@ -1,4 +1,6 @@
 import { vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { createVitestStorageMock } from '../../../sdk/storage/src/helper/mock';
 
 const mockStorageByBucket = new Map<string, ReturnType<typeof createVitestStorageMock>>();
@@ -39,13 +41,26 @@ const createMockS3Bucket = (bucketName = 'mock-bucket') => {
         etag: meta.etag ?? 'mock-etag'
       };
     }),
-    move: vi.fn(async ({ from, to }: { from: string; to: string }) => {
-      await client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
-      await client.deleteObject({ key: from });
-    }),
-    copy: vi.fn(async ({ from, to }: { from: string; to: string }) => {
-      await client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
-    }),
+    copy: vi.fn(
+      async ({
+        from,
+        to,
+        options
+      }: {
+        from: string;
+        to: string;
+        options?: { temporary?: boolean };
+      }) => {
+        if (options?.temporary ?? true) {
+          await injectRepo(S3TtlRepoToken).create({
+            minioKey: to,
+            bucketName,
+            expiredTime: new Date(Date.now() + 24 * 60 * 60 * 1000)
+          });
+        }
+        await client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
+      }
+    ),
     addDeleteJob: vi.fn().mockResolvedValue(undefined),
     createPostPresignedUrl: vi.fn().mockResolvedValue({
       url: 'http://localhost:9000/mock-bucket',
@@ -189,7 +204,22 @@ const createMockBucketClass = (defaultName: string) => {
     async statObject() {
       return { size: 0, etag: 'mock-etag' };
     }
-    async copy({ from, to }: { from: string; to: string }) {
+    async copy({
+      from,
+      to,
+      options
+    }: {
+      from: string;
+      to: string;
+      options?: { temporary?: boolean };
+    }) {
+      if (options?.temporary ?? true) {
+        await injectRepo(S3TtlRepoToken).create({
+          minioKey: to,
+          bucketName: this.bucketName,
+          expiredTime: new Date(Date.now() + 24 * 60 * 60 * 1000)
+        });
+      }
       await this.client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
     }
     async addDeleteJob() {}

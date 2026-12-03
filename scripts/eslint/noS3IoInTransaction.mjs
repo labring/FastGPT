@@ -24,7 +24,9 @@ const S3_PHYSICAL_IO_FUNCTIONS = new Set([
   'addS3DelJob',
   'uploadImage2S3Bucket',
   'copyAvatarImage',
+  'prepareS3AvatarCopy',
   'uploadSkillPackage',
+  'uploadSkillPackageStream',
   'copySkillPackage',
   'deleteSkillPackage',
   'deleteSkillAllPackages'
@@ -36,6 +38,12 @@ const S3_BUCKET_PHYSICAL_IO_METHODS = new Set([
   'copyForSiteReference',
   'upload',
   'uploadObject',
+  'uploadFileByBody',
+  'uploadChatFile',
+  'uploadPackage',
+  'uploadPackageStream',
+  'uploadArchiveStream',
+  'addRawTextBuffer',
   'copyObjectInSelfBucket',
   'createUploadAccessUrl',
   'createPresignedPutUrl',
@@ -46,17 +54,23 @@ const S3_BUCKET_PHYSICAL_IO_METHODS = new Set([
   'uploadMultipartPart',
   'completeMultipartUpload',
   'abortMultipartUpload',
+  'abortMultipartUploadByUploadId',
   'removeObject',
   'deleteObject',
   'deleteObjects',
+  'deleteObjectsByPrefix',
   'addDeleteJob',
+  'cleanup',
   'cleanupPendingDatasetFile',
   'deleteDatasetFileByKey',
   'deleteDatasetFilesByKeys',
   'deleteDatasetFilesByPrefix',
   'deleteChatFileByKey',
   'deleteChatFilesByPrefix',
-  'deleteSkillPackagesByPrefix'
+  'deleteSkillPackagesByPrefix',
+  'deleteArchiveObject',
+  'deleteSupersededSandboxArchives',
+  'deleteSandboxArchives'
 ]);
 
 /**

@@ -19,7 +19,7 @@ import {
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { copyAvatarImage } from '@fastgpt/service/common/file/image/controller';
+import { copyLegacyMongoAvatar, prepareS3AvatarCopy } from '@fastgpt/service/common/file/image/controller';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { type ClientSession } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
@@ -290,19 +290,17 @@ export const onCreateApp = async ({
   // 仅当实际选用商业模板头像或调用方显式要求 copyAvatar 时才执行头像复制；
   // 商业模板未配置头像时直接沿用请求入参 avatar，不额外复制。
   const shouldCopyAvatar = Boolean(sourceAvatar && (copyAvatar || templateAvatar));
-  const isS3Avatar = Boolean(sourceAvatar && getS3AvatarSource().extractManagedKey(sourceAvatar));
 
   // S3 头像在配额锁与事务外带 24h TTL 拷贝（失败/回滚由 TTL 回收，不拉长锁与事务）；
   // 旧版 Mongo 图片记录无 TTL，延后到落库事务内拷贝以随应用记录原子提交或回滚。
-  const preCopiedS3Avatar =
-    shouldCopyAvatar && isS3Avatar && sourceAvatar
-      ? await copyAvatarImage({
+  const preparedAvatar =
+    shouldCopyAvatar && sourceAvatar
+      ? await prepareS3AvatarCopy({
           teamId,
           imageUrl: sourceAvatar,
           temporary: true
         })
       : sourceAvatar;
-  const needsTransactionalAvatarCopy = Boolean(shouldCopyAvatar && !isS3Avatar && sourceAvatar);
 
   const { app, resolvedAvatar } = await withTeamResourceQuotaLock(
     { teamId, resource: quotaResource },
@@ -326,14 +324,13 @@ export const onCreateApp = async ({
           : undefined;
 
         const finalAvatar =
-          needsTransactionalAvatarCopy && sourceAvatar
-            ? await copyAvatarImage({
+          shouldCopyAvatar && preparedAvatar
+            ? await copyLegacyMongoAvatar({
                 teamId,
-                imageUrl: sourceAvatar,
-                temporary: true,
+                imageUrl: preparedAvatar,
                 session: txSession
               })
-            : preCopiedS3Avatar;
+            : preparedAvatar;
 
         const [createdApp] = await MongoApp.create(
           [

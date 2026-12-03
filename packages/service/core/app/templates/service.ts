@@ -212,8 +212,10 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
       ).lean();
       updatedName = isCommunity ? undefined : (data.name ?? previous?.name);
       if (!isCommunity && data.avatar !== undefined) {
+        // 模板更新接口以空串表示显式清空头像，转换为 refreshAvatar 的 null 清空语义以回收旧头像；
+        // 省略 avatar（undefined）则保留增量更新语义不触发清理。
         await getS3AvatarSource().refreshAvatar(
-          data.avatar,
+          data.avatar === '' ? null : data.avatar,
           previous?.avatar ?? undefined,
           session
         );

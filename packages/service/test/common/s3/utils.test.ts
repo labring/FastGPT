@@ -68,9 +68,14 @@ describe('uploadImage2S3Bucket', () => {
   it('registers S3 TTL before uploading object and skips upload when TTL registration fails', async () => {
     const order: string[] = [];
 
-    const createTtlSpy = vi.fn<S3TtlRepository['create']>().mockImplementation(async () => {
+    const createTtlSpy = vi.fn<S3TtlRepository['create']>().mockImplementation(async (params) => {
       order.push('ttl');
-      return {} as any;
+      return {
+        _id: '507f1f77bcf86cd799439011',
+        bucketName: params.bucketName,
+        minioKey: params.minioKey,
+        expiredTime: new Date(params.expiredTime)
+      };
     });
     s3TtlRepoOverrides.create = createTtlSpy;
     mockPrivateUploadObject.mockImplementation(async () => {

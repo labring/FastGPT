@@ -369,26 +369,29 @@ S3 与数据库不共享分布式事务，所有跨库一致性统一依托 `s3_
 | **上传** | 先写临时 TTL 再上传（`createUpload*URL` / `upload` / `uploadSkillPackage`） | `removeS3TTL` / `refreshAvatar` / `removePackageTTL` 转永久 | 临时 TTL 到期由 `clearExpiredMinioFiles` 回收 |
 | **复制 / 替代移动** | 事务外 `copy` / `copyAvatar` / `copySkillPackage`（默认带 24h 临时 TTL） | 目标 key 转正；源对象若无原临时 TTL 则写 60s 延迟 TTL | 目标副本靠临时 TTL 回收，源对象保留可重试 |
 | **替换** | 新对象先在事务外上传或拷贝（带临时 TTL） | 同一事务内新对象去 TTL + 旧对象写 60s 延迟 TTL（如 `refreshAvatar(new, old, session)`） | 回滚后新对象自动过期、旧对象完好无损 |
-| **单对象删除** | 无（不在请求链路直接物理删对象） | 同一事务内通过 `registerS3TTL` / `deleteAvatar` / `refreshAvatar(undefined, old, session)` 写 60s 延迟 TTL | 事务回滚则 TTL 写回滚，不误删生产文件 |
+| **单对象删除** | 无（不在请求链路直接物理删对象） | 同一事务内通过 `registerS3TTL` / `deleteAvatar(old, session)` / `refreshAvatar(null, old, session)` 写 60s 延迟 TTL | 事务回滚则 TTL 写回滚，不误删生产文件 |
 | **按前缀 / 批量清理** | 事务提交成功后或 `tx.afterCommit` 派发 `addDeleteJob({ prefix / keys })` | 不向 `s3_ttls` 写目录/前缀任务 | 事务回滚时不派发；提交后由 BullMQ 重试兜底 |
 
 - **写前预占 ID**：需要把业务 ID 编入 S3 key（如 `datasetId`、`skillId`）时，在事务外先 `new Types.ObjectId()` 生成 ID 并完成上传/拷贝，再在事务内携带同一 `_id` 落库并移除 TTL。
-- **不透传无 TTL 的临时副本**：`S3BaseBucket.copy` 与 `copyAvatar` 默认 `temporary: true`；除已明确无事务回滚路径的场景外，禁止显式关闭 `temporary`。
+- **默认值与历史 Mongo 头像区分**：`S3BaseBucket.copy({ from, to, options })` 与 `S3AvatarSource.copyAvatar({ key, teamId, filename, temporary })` 均默认 `temporary = true`（写入 24h 临时 TTL）；除已明确无事务回滚路径的场景外，禁止显式传 `temporary: false`。业务入口复制可能包含历史 Mongo 图片的头像时，统一在事务外调 `prepareS3AvatarCopy({ teamId, imageUrl })` 仅复制 S3 托管头像，在事务内调 `copyLegacyMongoAvatar({ teamId, imageUrl, session })` 复制历史 Mongo 二进制图片，确保两类后端回滚语义一致。
+- **区分省略与显式清空**：`refreshAvatar(undefined | '', old, session)` 视为本次不更新并直接返回；删除或清空旧头像必须显式调用 `deleteAvatar(old, session)` 或 `refreshAvatar(null, old, session)`。
 
 ```typescript
 // ❌ 不好的实践：在事务内拷贝或直接物理删除 S3 对象（回滚会泄漏副本或误删线上旧文件）
 await mongoSessionRun(async (session) => {
   await MongoApp.updateOne({ _id: appId }, { avatar: newAvatar }, { session });
-  const copied = await getS3AvatarSource().copyAvatar({ teamId, imageUrl: sourceAvatar });
+  await getS3AvatarSource().copyAvatar({ key: sourceAvatar, teamId, filename: 'avatar.png' });
   await getS3AvatarSource().removeObject(oldKey);
 });
 
-// ✅ 好的实践：事务外带临时 TTL 拷贝；事务内仅更新 s3_ttls；按前缀批量清理放提交后
-const copiedAvatar = await getS3AvatarSource().copyAvatar({ teamId, imageUrl: sourceAvatar });
+// ✅ 好的实践：事务外带临时 TTL 拷贝 S3 头像；事务内处理历史 Mongo 头像与 s3_ttls；按前缀清理放提交后
+const preparedAvatar = await prepareS3AvatarCopy({ teamId, imageUrl: sourceAvatar });
 await mongoSessionRun(async (session) => {
-  await MongoApp.updateOne({ _id: appId }, { avatar: copiedAvatar }, { session });
-  await getS3AvatarSource().refreshAvatar(copiedAvatar, oldAvatar, session);
+  const avatar = await copyLegacyMongoAvatar({ teamId, imageUrl: preparedAvatar, session });
+  await MongoApp.updateOne({ _id: appId }, { avatar }, { session });
+  await getS3AvatarSource().refreshAvatar(avatar, oldAvatar, session);
 });
+// 仅删除单个旧头像时，在删除业务记录的同一事务内调用 deleteAvatar(oldAvatar, session)
 // 删库/删集合等按前缀批量清理，仅在事务提交成功后（或 tx.afterCommit 中）派发队列
 await getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId });
 ```
