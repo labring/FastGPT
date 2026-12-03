@@ -1,6 +1,7 @@
 import { IncomingMessage } from 'http';
 import { Socket } from 'net';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import {
   AuthUserTypeEnum,
   ManagePermissionVal,
@@ -104,8 +105,8 @@ describe('authEval', () => {
       { _id: { $in: [creatorTmbId, colleagueTmbId] } },
       { $set: { status: TeamMemberStatusEnum.pendingLeave } }
     );
-    await expect(run(creatorTmbId, AuthUserTypeEnum.token)).rejects.toBe('member not exist');
-    await expect(run(colleagueTmbId, AuthUserTypeEnum.token)).rejects.toBe('member not exist');
+    await expect(run(creatorTmbId, AuthUserTypeEnum.token)).rejects.toBe(TeamErrEnum.unAuthTeam);
+    await expect(run(colleagueTmbId, AuthUserTypeEnum.token)).rejects.toBe(TeamErrEnum.unAuthTeam);
     await expect(run(creatorTmbId, AuthUserTypeEnum.apikey)).resolves.toMatchObject({
       tmbId: creatorTmbId
     });
@@ -119,6 +120,6 @@ describe('authEval', () => {
       { _id: creatorTmbId },
       { $set: { forbiddenBeforePendingLeave: true } }
     );
-    await expect(run(creatorTmbId, AuthUserTypeEnum.apikey)).rejects.toBe('member not exist');
+    await expect(run(creatorTmbId, AuthUserTypeEnum.apikey)).rejects.toBe(TeamErrEnum.unAuthTeam);
   });
 });

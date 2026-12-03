@@ -460,7 +460,9 @@ describe('openapi auth', () => {
       tmbId: String(member._id),
       authType: AuthUserTypeEnum.apikey
     });
-    await expect(getTmbInfoByTmbId({ tmbId: String(member._id) })).rejects.toBe('member not exist');
+    await expect(getTmbInfoByTmbId({ tmbId: String(member._id) })).rejects.toBe(
+      TeamErrEnum.unAuthTeam
+    );
     await expect(
       getTmbInfoByTmbId({ tmbId: String(member._id), allowPendingLeave: true })
     ).resolves.toMatchObject({ status: TeamMemberStatusEnum.pendingLeave });
@@ -474,6 +476,6 @@ describe('openapi auth', () => {
     await expect(authBearer(personalKey)).rejects.toBe(ERROR_ENUM.unAuthApiKey);
     await expect(
       getTmbInfoByTmbId({ tmbId: String(member._id), allowPendingLeave: true })
-    ).rejects.toBe('member not exist');
+    ).rejects.toBe(TeamErrEnum.unAuthTeam);
   });
 });
