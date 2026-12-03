@@ -90,6 +90,20 @@ describe('useSafeTranslation', () => {
     expect(safeT(customNode)).toBe(customNode);
     expect(safeT('account:personal_information')).toBe('Personal information');
   });
+
+  it('支持 i18next 候选 key 数组回退返回字符串，未知 namespace 数组返回首项，ReactElement 数组原样透传', () => {
+    const safeT = createSafeTranslation(i18n.t.bind(i18n));
+    const dynamicCandidates: string[] = ['account:missing_key', 'account:personal_information'];
+    const nodeList = [createElement('span', null, 'Custom')];
+
+    expect(safeT(['account:missing_key', 'account:personal_information']).trim()).toBe(
+      'Personal information'
+    );
+    expect(safeT(dynamicCandidates).trim()).toBe('Personal information');
+    expect(safeT(['fallback_a', 'fallback_b']).trim()).toBe('fallback_a');
+    expect(safeT([]).trim()).toBe('');
+    expect(safeT(nodeList)).toBe(nodeList);
+  });
 });
 
 describe('useSafeTranslation with SSR member-name resources', () => {
