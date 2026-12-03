@@ -32,8 +32,8 @@ export const createBinding = ({
   return Object.assign(binding, { logger, getQueueSpy, getWorkerSpy, getLoggerSpy });
 };
 
-/** 取出 getWorker 收到的包装后 processor。 */
-export const getWrappedProcessor = <TJob extends Partial<Job<any, any, any>>>(
+/** 取出 getWorker 收到的包装后 processor；调用方必须显式指定任务夹具类型 `TJob`。 */
+export const getWrappedProcessor = <TJob extends Partial<Job<any, any, any>> = never>(
   binding: ReturnType<typeof createBinding>
 ) => {
   const processor = binding.getWorkerSpy.mock.calls[0]?.[1];

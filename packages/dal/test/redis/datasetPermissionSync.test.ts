@@ -15,7 +15,7 @@ import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
 import { DatasetStatusEnum } from '@fastgpt/global/core/dataset/constants';
 import {
   createBinding as createBullMQBinding,
-  getWrappedProcessor,
+  getWrappedProcessor as getWrappedBullMQProcessor,
   type QueueStub
 } from './bullmqTestHelpers';
 
@@ -28,6 +28,9 @@ type FakeJob = {
   moveToDelayed: Mock<(timestamp: number, token?: string) => Promise<void>>;
   remove: Mock<() => Promise<void>>;
 };
+
+const getWrappedProcessor = (binding: ReturnType<typeof createBinding>) =>
+  getWrappedBullMQProcessor<FakeJob>(binding);
 
 const createJob = (overrides: Partial<FakeJob> = {}): FakeJob => ({
   id: '10',
