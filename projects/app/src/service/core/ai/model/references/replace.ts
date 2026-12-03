@@ -22,7 +22,7 @@ import {
   PublishedAppVersionConflictError
 } from '@fastgpt/service/core/app/entity';
 import {
-  createSystemToolModelKeyCache,
+  createSystemToolResourceKeyCache,
   extractAppResourcesWithToolModels,
   resolveSelectedToolModelKeysResolver
 } from '@fastgpt/service/core/app/resource/service';
@@ -97,7 +97,7 @@ export const replaceTeamModelReferences = async (
     }
   }
 
-  const toolModelKeyCache = createSystemToolModelKeyCache();
+  const toolModelKeyCache = createSystemToolResourceKeyCache();
   const counts = {
     scannedDatasets: 0,
     matchedDatasets: 0,
@@ -562,7 +562,7 @@ const replacePublishedApp = async ({
 }: {
   candidate: PublishedModelReplacementCandidate;
   context: ReplacementContext;
-  toolModelKeyCache: ReturnType<typeof createSystemToolModelKeyCache>;
+  toolModelKeyCache: ReturnType<typeof createSystemToolResourceKeyCache>;
 }) => {
   let publishedVersionId = initialVersionId;
   for (let attempt = 0; ; attempt++) {
