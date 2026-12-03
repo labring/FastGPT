@@ -55,10 +55,16 @@ const dataset = {
   vectorModelId: 'embedding',
   vlmModelId: 'vision'
 };
-const handle = {
+const handle: ModelHandle = {
+  ...createModelHandle({
+    models: [],
+    configuredDefaultModelIds: {},
+    revision: 0,
+    version: 'test'
+  }),
   getModelData: mocks.getModel,
   findModelData: mocks.findModel
-} as unknown as ModelHandle;
+};
 
 beforeEach(() => {
   vi.clearAllMocks();

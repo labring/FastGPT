@@ -28,8 +28,9 @@ describe('getTemplateBundle', () => {
       typeof handler
     >[0];
     const setHeader = vi.fn();
-    const res = { setHeader } as unknown as Parameters<typeof handler>[1];
-    return { result: handler(req, res), req, setHeader };
+    const res = { setHeader };
+    const result = (async (): Promise<unknown> => Reflect.apply(handler, undefined, [req, res]))();
+    return { result, req, setHeader };
   }
 
   beforeEach(() => {

@@ -1,44 +1,43 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { DelayedError } from 'bullmq';
-import type { BullMQBinding } from '@fastgpt/dal/redis/bullmq';
 import {
   DatasetPermissionSyncMQService,
   getDatasetPermissionSyncJobKey,
   type DatasetPermissionSyncJobData
 } from '@fastgpt/dal/redis/bullmq/services/datasetPermissionSync';
 import {
+  LeaseCache,
   RedisLeaseLostError,
   RedisLeaseUnavailableError,
-  type LeaseCache,
-  type RedisLeaseContext
+  type WithLeaseOptions
 } from '@fastgpt/dal/redis/caches';
 import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
 import { DatasetStatusEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  createBinding as createBullMQBinding,
+  getWrappedProcessor as getWrappedBullMQProcessor,
+  type QueueStub
+} from './bullmqTestHelpers';
 
-const createBinding = (queue: Record<string, unknown>) => {
-  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  const binding = {
-    getQueue: vi.fn(() => queue),
-    getWorker: vi.fn(),
-    getLogger: vi.fn(() => logger)
-  } as unknown as BullMQBinding;
-  return Object.assign(binding, { logger });
-};
+const createBinding = (queue: QueueStub) => createBullMQBinding({ queue });
 
 type FakeJob = {
   id: string;
   name: string;
   data: DatasetPermissionSyncJobData;
-  moveToDelayed: ReturnType<typeof vi.fn>;
-  remove: ReturnType<typeof vi.fn>;
+  moveToDelayed: Mock<(timestamp: number, token?: string) => Promise<void>>;
+  remove: Mock<() => Promise<void>>;
 };
+
+const getWrappedProcessor = (binding: ReturnType<typeof createBinding>) =>
+  getWrappedBullMQProcessor<FakeJob>(binding);
 
 const createJob = (overrides: Partial<FakeJob> = {}): FakeJob => ({
   id: '10',
   name: 'dataset-1',
   data: { datasetId: 'dataset-1' },
-  moveToDelayed: vi.fn().mockResolvedValue(true),
-  remove: vi.fn().mockResolvedValue(undefined),
+  moveToDelayed: vi.fn<(timestamp: number, token?: string) => Promise<void>>().mockResolvedValue(),
+  remove: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   ...overrides
 });
 
@@ -54,22 +53,19 @@ const createFailedJob = ({
   id,
   name,
   data: { datasetId },
-  remove: vi.fn().mockResolvedValue(undefined)
+  remove: vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
 });
 
-const createLeaseCache = (withLease: ReturnType<typeof vi.fn>) =>
-  ({ withLease }) as unknown as LeaseCache;
+const createLeaseCache = (withLease: (options: WithLeaseOptions<unknown>) => Promise<unknown>) => {
+  const leaseCache = new LeaseCache();
+  vi.spyOn(leaseCache, 'withLease').mockImplementation(withLease as LeaseCache['withLease']);
+  return leaseCache;
+};
 
 const allowLease = () =>
-  vi.fn(async ({ fn }: { fn: (context: RedisLeaseContext) => Promise<unknown> }) =>
+  vi.fn(async ({ fn }: WithLeaseOptions<unknown>) =>
     fn({ signal: new AbortController().signal, assertValid: vi.fn() })
   );
-
-/** 取出 getWorker 收到的包装后 processor。 */
-const getWrappedProcessor = (binding: BullMQBinding) => {
-  const getWorkerMock = binding.getWorker as unknown as { mock: { calls: unknown[][] } };
-  return getWorkerMock.mock.calls[0][1] as (job: FakeJob, token?: string) => Promise<unknown>;
-};
 
 describe('getDatasetPermissionSyncJobKey', () => {
   it('dedups full sync by dataset id', () => {
@@ -192,9 +188,7 @@ describe('DatasetPermissionSyncMQService', () => {
     const processor = vi.fn();
     new DatasetPermissionSyncMQService(binding).getWorker(processor);
 
-    const [[name, wrappedProcessor, opts]] = (
-      binding.getWorker as unknown as { mock: { calls: unknown[][] } }
-    ).mock.calls as [[string, unknown, Record<string, unknown>]];
+    const [[name, wrappedProcessor, opts]] = binding.getWorkerSpy.mock.calls;
 
     expect(name).toBe(QueueNames.datasetPermissionSync);
     expect(wrappedProcessor).not.toBe(processor);
@@ -210,8 +204,8 @@ describe('DatasetPermissionSyncMQService', () => {
     };
     const binding = createBinding(queue);
     const lease = { signal: new AbortController().signal, assertValid: vi.fn() };
-    const withLease = vi.fn(
-      async ({ fn }: { fn: (context: RedisLeaseContext) => Promise<unknown> }) => fn(lease)
+    const withLease = vi.fn<(options: WithLeaseOptions<unknown>) => Promise<unknown>>(
+      async ({ fn }) => fn(lease)
     );
     const service = new DatasetPermissionSyncMQService(binding, createLeaseCache(withLease));
     const processor = vi.fn().mockResolvedValue('done');
@@ -234,7 +228,7 @@ describe('DatasetPermissionSyncMQService', () => {
   it('delays the job without consuming attempts when the dataset lease is held', async () => {
     const binding = createBinding({});
     const withLease = vi
-      .fn()
+      .fn<(options: WithLeaseOptions<unknown>) => Promise<unknown>>()
       .mockRejectedValue(new RedisLeaseUnavailableError({ key: 'k', label: 'l' }));
     const service = new DatasetPermissionSyncMQService(binding, createLeaseCache(withLease));
     const processor = vi.fn();
@@ -249,7 +243,9 @@ describe('DatasetPermissionSyncMQService', () => {
 
   it('propagates other lease errors without delaying the job', async () => {
     const binding = createBinding({});
-    const withLease = vi.fn().mockRejectedValue(new RedisLeaseLostError({ key: 'k', label: 'l' }));
+    const withLease = vi
+      .fn<(options: WithLeaseOptions<unknown>) => Promise<unknown>>()
+      .mockRejectedValue(new RedisLeaseLostError({ key: 'k', label: 'l' }));
     const service = new DatasetPermissionSyncMQService(binding, createLeaseCache(withLease));
     service.getWorker(vi.fn());
 

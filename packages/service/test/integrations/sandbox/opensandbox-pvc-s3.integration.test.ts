@@ -605,9 +605,10 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     const v2ProtectedClaim = `${vmConfig.volumeNamePrefix.toLowerCase()}-${v2ProtectedPvcCase.query.sandboxId}-0`;
     const legacyArchiveKey = `${LEGACY_SANDBOX_ARCHIVE_PREFIX}/${encodeURIComponent(v2ProtectedPvcCase.query.sandboxId)}/package.zip`;
     const legacyCollection = getLegacySandboxInstanceCollection();
-    const migrationStateCollection = MongoSandboxInstance.db.collection(
-      systemMigrationStateCollectionName
-    );
+    const migrationStateCollection = MongoSandboxInstance.db.collection<{
+      _id: string;
+      status: SystemMigrationStatusEnum;
+    }>(systemMigrationStateCollectionName);
 
     cleanupTasks.push(
       () => cleanupAppSandbox(devboxCase.query, s3Sandbox),
@@ -623,7 +624,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
             ]
           }
         });
-        await migrationStateCollection.deleteMany({ _id: sandboxMigrationId as never });
+        await migrationStateCollection.deleteMany({ _id: sandboxMigrationId });
         await redisCacheAdapter.delete(getOrphanVolumeMarkerKey(v2ProtectedClaim)).catch(() => {});
         await deleteSessionVolume(v2ProtectedClaim, { allowLegacyUnlabeled: true }).catch(() => {});
         await s3Sandbox.removeObject(legacyArchiveKey).catch(() => {});
@@ -688,7 +689,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
 
     // 3. 迁移任务 succeeded 后放行重建 v3，且运行期物理删除 v3 不得篡改 v2 也不得删除 sandbox/archive/ 旧归档
     await migrationStateCollection.insertOne({
-      _id: sandboxMigrationId as never,
+      _id: sandboxMigrationId,
       status: SystemMigrationStatusEnum.succeeded
     });
     await s3Sandbox.client.uploadObject({

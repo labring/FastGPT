@@ -183,7 +183,7 @@ export const runTestWorkflowDispatch = async <Props extends object, Result>(
           })
         : responseContext
     });
-    return runWithContext(childContext, () => dispatch(nodeProps as unknown as Props));
+    return runWithContext(childContext, () => Reflect.apply(dispatch, undefined, [nodeProps]));
   });
 };
 

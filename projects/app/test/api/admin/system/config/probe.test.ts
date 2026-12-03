@@ -1,9 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ApiRequestProps } from '@fastgpt/next/type';
-import type {
-  ProbeConnectionBody,
-  ProbeConnectionResponse
-} from '@fastgpt/global/openapi/admin/system/instanceConfig/probe';
+import type { ProbeConnectionBody } from '@fastgpt/global/openapi/admin/system/instanceConfig/probe';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 
 const mocks = vi.hoisted(() => ({
@@ -29,12 +25,8 @@ vi.mock('@fastgpt/service/common/system/systemInstanceConfig/probe', () => ({
 import handler from '@/pages/api/admin/system/config/probe';
 import { updateDomainConfig } from '@fastgpt/service/common/system/systemInstanceConfig/controller';
 
-const call = (body: Partial<ProbeConnectionBody>) =>
-  (
-    handler as unknown as (
-      request: ApiRequestProps<ProbeConnectionBody>
-    ) => Promise<ProbeConnectionResponse>
-  )({ body } as ApiRequestProps<ProbeConnectionBody>);
+const call = async (body: Partial<ProbeConnectionBody>): Promise<unknown> =>
+  Reflect.apply(handler, undefined, [{ body }]);
 
 describe('admin subservice probe', () => {
   beforeEach(() => {

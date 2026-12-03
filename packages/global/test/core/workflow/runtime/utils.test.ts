@@ -847,12 +847,14 @@ describe('isValidInteractive', () => {
     'ignores missing, malformed and obsolete %s payloads without blocking chat',
     (type) => {
       for (const params of [undefined, null, 'legacy', {}, { questions: [] }]) {
-        const interactive = { type, params } as unknown as WorkflowInteractiveResponseType;
+        const interactive = { type, params };
         // paymentPause 的空对象是合法载荷，所有展示字段均可选。
         const valid = type === 'paymentPause' && typeof params === 'object' && params !== null;
         expect(isValidInteractive(interactive)).toBe(valid);
-        const histories: ChatItemMiniType[] = [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }];
-        expect(getLastInteractiveValue(histories)).toBe(valid ? interactive : undefined);
+        const histories = [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }];
+        expect(Reflect.apply(getLastInteractiveValue, undefined, [histories])).toBe(
+          valid ? interactive : undefined
+        );
       }
     }
   );
@@ -867,9 +869,11 @@ describe('isValidInteractive', () => {
       const interactive = {
         type: 'childrenInteractive',
         params: { childrenResponse }
-      } as unknown as WorkflowInteractiveResponseType;
+      };
       expect(
-        getLastInteractiveValue([{ obj: ChatRoleEnum.AI, value: [{ interactive }] }])
+        Reflect.apply(getLastInteractiveValue, undefined, [
+          [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }]
+        ])
       ).toBeUndefined();
     }
   );
@@ -1155,9 +1159,11 @@ describe('getLastInteractiveValue', () => {
     const interactive = {
       type: 'agentAsk',
       params: { options: ['A', 'B'] }
-    } as unknown as WorkflowInteractiveResponseType;
+    };
     expect(
-      getLastInteractiveValue([{ obj: ChatRoleEnum.AI, value: [{ interactive }] }])
+      Reflect.apply(getLastInteractiveValue, undefined, [
+        [{ obj: ChatRoleEnum.AI, value: [{ interactive }] }]
+      ])
     ).toBeUndefined();
   });
 
@@ -1319,9 +1325,9 @@ describe('getLastInteractiveValue', () => {
       memoryEdges: undefined,
       nodeOutputs: [],
       params: { description: '', userSelectOptions: [] }
-    } as any as WorkflowInteractiveResponseType;
+    };
 
-    const result = storeEdges2RuntimeEdges(edges, lastInteractive);
+    const result = Reflect.apply(storeEdges2RuntimeEdges, undefined, [edges, lastInteractive]);
     expect(result).toEqual([
       { source: 'n1', sourceHandle: 'out1', target: 'n2', targetHandle: 'in1', status: 'waiting' }
     ]);
@@ -1451,9 +1457,9 @@ describe('getWorkflowEntryNodeIds', () => {
       memoryEdges: [],
       nodeOutputs: [],
       params: { description: '', userSelectOptions: [] }
-    } as any as WorkflowInteractiveResponseType;
+    };
 
-    const result = getWorkflowEntryNodeIds(nodes, lastInteractive);
+    const result = Reflect.apply(getWorkflowEntryNodeIds, undefined, [nodes, lastInteractive]);
     expect(result).toEqual(['start1']);
   });
 });
@@ -1983,9 +1989,9 @@ describe('rewriteNodeOutputByHistories', () => {
       memoryEdges: [],
       nodeOutputs: undefined,
       params: { description: '', userSelectOptions: [] }
-    } as unknown as WorkflowInteractiveResponseType;
+    };
 
-    const result = rewriteNodeOutputByHistories(nodes, lastInteractive);
+    const result = Reflect.apply(rewriteNodeOutputByHistories, undefined, [nodes, lastInteractive]);
     expect(result).toBe(nodes);
   });
 

@@ -30,6 +30,9 @@ vi.mock('@fastgpt/service/core/dataset/collection/mq', () => ({
 const { executeS3DeleteJob } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/queue/delete')
 >('@fastgpt/service/common/s3/queue/delete');
+const { S3DatasetSource: ActualS3DatasetSource } = await vi.importActual<
+  typeof import('@fastgpt/service/common/s3/sources/dataset')
+>('@fastgpt/service/common/s3/sources/dataset');
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCVsAAAAASUVORK5CYII=';
 const imageText = `before  ![image](data:image/png;base64,${png})\nafter`;
@@ -64,12 +67,16 @@ describe('direct data image ingestion', () => {
       await storage.uploadObject({ key: params.uploadKey, body: params.buffer! });
       return params.uploadKey;
     });
-    vi.spyOn(datasetSource, 'getS3DatasetSource').mockReturnValue({
-      deleteDatasetFilesByKeys: vi.fn().mockResolvedValue(undefined),
-      createGetDatasetFileURL: vi.fn(
-        async ({ key }: { key: string }) => `https://preview.test/${key}`
-      )
-    } as unknown as ReturnType<typeof datasetSource.getS3DatasetSource>);
+    const mockDatasetSource: datasetSource.S3DatasetSource = Object.create(
+      ActualS3DatasetSource.prototype
+    );
+    vi.spyOn(mockDatasetSource, 'deleteDatasetFilesByKeys').mockResolvedValue(undefined);
+    vi.spyOn(mockDatasetSource, 'createGetDatasetFileURL').mockImplementation(async ({ key }) => ({
+      bucket: S3Buckets.private,
+      key,
+      url: `https://preview.test/${key}`
+    }));
+    vi.spyOn(datasetSource, 'getS3DatasetSource').mockReturnValue(mockDatasetSource);
   });
   afterEach(() => {
     global.s3BucketMap = previousBuckets;

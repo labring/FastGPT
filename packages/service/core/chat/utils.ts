@@ -1,7 +1,7 @@
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType, UserChatItemFileItemType } from '@fastgpt/global/core/chat/type';
 import { createChatFilePreviewUrlGetter } from '../../common/s3/sources/chat';
-import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { VariableItemType } from '@fastgpt/global/core/app/variable/type';
 import { VariableInputEnum } from '@fastgpt/global/core/workflow/constants';
@@ -11,11 +11,18 @@ type ChatFileValueWithPreview = Partial<UserChatItemFileItemType>;
 type ChatFilePreviewUrlGetter = (key: string, filename?: string) => Promise<string | undefined>;
 type RuntimeValue = string | number | boolean | object | null | undefined;
 type RuntimeVariableMap = Record<string, RuntimeValue>;
+type WorkflowToolInputRecord = Record<string, unknown> & {
+  renderTypeList?: unknown[];
+  value?: unknown;
+};
 type InteractiveWithChildrenResponse = WorkflowInteractiveResponseType & {
   params: {
     childrenResponse?: WorkflowInteractiveResponseType;
   };
 };
+
+const isWorkflowToolInputRecord = (item: unknown): item is WorkflowToolInputRecord =>
+  isPlainRecord(item);
 
 const formatFileValueList = (value: RuntimeValue): ChatFileValueWithPreview[] => {
   if (!Array.isArray(value)) return [];
@@ -53,7 +60,7 @@ export const addPreviewUrlToChatItems = async ({
     return;
   }
 
-  async function addPreviewUrlToValue(value: RuntimeValue) {
+  async function addPreviewUrlToValue(value: unknown) {
     if (!Array.isArray(value)) return value;
 
     const files = await Promise.all(
@@ -124,11 +131,20 @@ export const addPreviewUrlToChatItems = async ({
         item.value.map(async (value) => {
           if (!('text' in value)) return { ...value };
           const inputValueString = value.text?.content || '';
-          const parsedInputValue = JSON.parse(inputValueString) as FlowNodeInputItemType[];
+          const parsedInputValue: unknown = JSON.parse(inputValueString);
+          if (!Array.isArray(parsedInputValue)) {
+            throw new TypeError('Workflow tool input content must be a JSON array');
+          }
 
           const nextInputValue = await Promise.all(
-            parsedInputValue.map(async (input) => {
-              if (!input.renderTypeList?.includes(FlowNodeInputTypeEnum.fileSelect)) {
+            parsedInputValue.map(async (input: unknown) => {
+              if (!isWorkflowToolInputRecord(input)) {
+                return input;
+              }
+              const renderTypeList = Array.isArray(input.renderTypeList)
+                ? input.renderTypeList
+                : undefined;
+              if (!renderTypeList?.includes(FlowNodeInputTypeEnum.fileSelect)) {
                 return { ...input };
               }
               return {

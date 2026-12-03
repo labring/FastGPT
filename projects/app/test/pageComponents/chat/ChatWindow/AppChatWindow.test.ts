@@ -7,6 +7,9 @@ import { ChatContext } from '@/web/core/chat/context/chatContext';
 import { ChatItemContext } from '@/web/core/chat/context/chatItemContext';
 import { ChatRecordContext } from '@/web/core/chat/context/chatRecordContext';
 import { ChatPageContext } from '@/web/core/chat/context/chatPageContext';
+import { ChatSidebarPaneEnum, defaultCollapseStatus } from '@/pageComponents/chat/constants';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { PluginRunBoxTabEnum } from '@/components/core/chat/ChatContainer/PluginRunBox/constants';
 import { useChatStore } from '@/web/core/chat/context/useChatStore';
 import { createJSONStorage } from '@fastgpt/web/common/zustand';
 import type { StartChatFnProps } from '@/components/core/chat/ChatContainer/type';
@@ -48,29 +51,92 @@ describe('AppChatWindow recently used refresh timing', () => {
   let root: Root;
 
   const render = async () => {
-    const chat = { forbidLoadChat: { current: false }, histories: [], onChangeChatId: () => {} };
-    const item = {
-      chatBoxData: { appId: 'A', chatId: 'chat', app: { name: 'A' } },
+    type ChatPageValue = React.ComponentProps<typeof ChatPageContext.Provider>['value'];
+    type ChatValue = React.ComponentProps<typeof ChatContext.Provider>['value'];
+    type ChatItemValue = React.ComponentProps<typeof ChatItemContext.Provider>['value'];
+    type ChatRecordValue = React.ComponentProps<typeof ChatRecordContext.Provider>['value'];
+
+    const pageValue: ChatPageValue = {
+      pane: ChatSidebarPaneEnum.HOME,
+      handlePaneChange: () => {},
+      collapse: defaultCollapseStatus,
+      onTriggerCollapse: () => {},
+      chatSettings: undefined,
+      refreshChatSetting: async () => undefined,
+      logos: { wideLogoUrl: '', squareLogoUrl: '' },
+      isInitedUser: true,
+      userInfo: null,
+      myApps: [],
+      refreshRecentlyUsed: mocks.refreshRecent
+    };
+    const chatValue: ChatValue = {
+      onUpdateHistory: () => {},
+      onDelHistory: async () => undefined,
+      onClearHistories: async () => undefined,
+      isOpenSlider: false,
+      onCloseSlider: () => {},
+      onOpenSlider: () => {},
+      syncHistoryStatus: () => {},
+      forbidLoadChat: { current: false },
+      onChangeChatId: () => {},
+      loadHistories: () => {},
+      ScrollData: () => React.createElement('div'),
+      onChangeAppId: () => {},
+      isLoading: false,
+      isInitialLoading: false,
+      histories: [],
+      onUpdateHistoryTitle: () => {}
+    };
+    const itemValue: ChatItemValue = {
+      showRouteToDatasetDetail: false,
+      canDownloadSource: false,
+      isShowCite: false,
+      isShowFullText: false,
+      showRunningStatus: false,
+      showSkillReferences: false,
+      showWholeResponse: false,
+      ChatBoxRef: null,
+      variablesForm: {} as ChatItemValue['variablesForm'],
+      pluginRunTab: PluginRunBoxTabEnum.input,
+      setPluginRunTab: () => {},
+      resetVariables: () => {},
+      clearChatRecords: () => {},
+      chatBoxData: {
+        appId: 'A',
+        chatId: 'chat',
+        app: { name: 'A', type: AppTypeEnum.simple, pluginInputs: [] }
+      },
       setChatBoxData: () => {},
-      resetVariables: () => {}
+      isPlugin: false,
+      setCiteModalData: () => {},
+      isVariableVisible: false,
+      setIsVariableVisible: () => {},
+      resetUIState: () => {}
+    };
+    const recordValue: ChatRecordValue = {
+      isLoadingRecords: false,
+      isInitialLoadingRecords: false,
+      paginationLoading: { prev: false, next: false },
+      chatRecords: [],
+      setChatRecords: () => {},
+      refreshChatRecords: async () => [],
+      truncateChatRecords: async () => [],
+      isChatRecordsLoaded: true,
+      totalRecordsCount: 0,
+      ScrollData: () => React.createElement('div'),
+      itemRefs: { current: new Map() }
     };
     /* eslint-disable react/no-children-prop -- Provider 的 children 为必填，显式传入以满足类型约束。 */
     await act(async () =>
       root.render(
         React.createElement(ChatPageContext.Provider, {
-          value: { refreshRecentlyUsed: mocks.refreshRecent } as unknown as React.ComponentProps<
-            typeof ChatPageContext.Provider
-          >['value'],
+          value: pageValue,
           children: React.createElement(ChatContext.Provider, {
-            value: chat as unknown as React.ComponentProps<typeof ChatContext.Provider>['value'],
+            value: chatValue,
             children: React.createElement(ChatItemContext.Provider, {
-              value: item as unknown as React.ComponentProps<
-                typeof ChatItemContext.Provider
-              >['value'],
+              value: itemValue,
               children: React.createElement(ChatRecordContext.Provider, {
-                value: { chatRecords: [] } as unknown as React.ComponentProps<
-                  typeof ChatRecordContext.Provider
-                >['value'],
+                value: recordValue,
                 children: React.createElement(AppChatWindow)
               })
             })

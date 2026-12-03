@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { findBlockedPrivateDalImportsInSource } from '../../privateBoundary.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../../..');
@@ -140,9 +141,9 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
   it('enforces package.json exports in Node resolution for both self-references and workspace consumers', () => {
     const dalPkgPath = path.join(REPO_ROOT, 'packages/dal/package.json');
     const servicePkgPath = path.join(REPO_ROOT, 'packages/service/package.json');
-    const dalPkg = JSON.parse(fs.readFileSync(dalPkgPath, 'utf8')) as {
-      exports: Record<string, string | null>;
-    };
+    const dalPkg = z
+      .object({ exports: z.record(z.string(), z.string().nullable()) })
+      .parse(JSON.parse(fs.readFileSync(dalPkgPath, 'utf8')) as unknown);
 
     expect(DISCOVERED_DAL_REPO_DOMAINS.length).toBeGreaterThanOrEqual(20);
     expect(dalPkg.exports['./db/repos/*/repo']).toBeUndefined();

@@ -77,9 +77,9 @@ const createAdapter = () =>
 
 describe('MinioStorageAdapter.constructor', () => {
   it('rejects a non-MinIO vendor', () => {
-    expect(
-      () =>
-        new MinioStorageAdapter({
+    expect(() =>
+      Reflect.construct(MinioStorageAdapter, [
+        {
           vendor: 'aws-s3',
           bucket: 'fastgpt-private',
           endpoint: 'http://localhost',
@@ -88,7 +88,8 @@ describe('MinioStorageAdapter.constructor', () => {
             accessKeyId: 'access-key',
             secretAccessKey: 'secret-key'
           }
-        } as never)
+        }
+      ])
     ).toThrow('Invalid storage vendor: expected "minio"');
   });
 

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { OwnerRoleVal, ReadRoleVal } from '@fastgpt/global/support/permission/constant';
+import type { RepoToken } from '@fastgpt/dal/db/container';
 import type { CollaboratorItemType } from '@fastgpt/global/support/permission/collaborator';
 
 const findPermissionSyncContext = vi.fn();
@@ -15,11 +16,11 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
   return {
     ...actual,
-    injectRepo: (token: { name: string }) => {
+    injectRepo: <TRepo extends object>(token: RepoToken<TRepo>) => {
       if (token.name === 'DatasetApiSyncRepository') {
         return { findPermissionSyncContext };
       }
-      return actual.injectRepo(token as never);
+      return actual.injectRepo(token);
     }
   };
 });

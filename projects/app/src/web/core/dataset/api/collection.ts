@@ -117,8 +117,14 @@ export const createBatchDownloadDatasetCollectionsSubmitter = ({
         if (!text) return;
 
         try {
-          const error = JSON.parse(text) as { code?: unknown };
-          if (typeof error?.code === 'number' && (error.code < 200 || error.code >= 400)) {
+          const error: unknown = JSON.parse(text);
+          if (
+            typeof error === 'object' &&
+            error !== null &&
+            'code' in error &&
+            typeof error.code === 'number' &&
+            (error.code < 200 || error.code >= 400)
+          ) {
             reportError(error);
             return;
           }

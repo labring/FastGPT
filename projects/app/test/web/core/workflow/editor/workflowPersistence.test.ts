@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { createInstance } from 'i18next';
+import { createInstance, type TFunction } from 'i18next';
+import { useUserModelStore } from '@/web/core/ai/model/useUserModelStore';
 import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import {
   NodeInputKeyEnum,
@@ -82,7 +83,7 @@ const createGate = (runtime = createRuntime()) => ({
   pendingSaveRevisionRef: { current: undefined as number | undefined },
   toast: vi.fn(),
   focusIssueNode: vi.fn(),
-  t: ((key: string) => key) as never,
+  t: ((key: string) => key) as TFunction,
   appId: 'app-id'
 });
 
@@ -95,7 +96,7 @@ const invalidAnswerReference = {
 
 describe('serializeWorkflowAndCheckData', () => {
   beforeEach(() => {
-    vi.mocked(ensureModelCatalog).mockResolvedValue({} as never);
+    vi.mocked(ensureModelCatalog).mockResolvedValue(useUserModelStore.getState());
     vi.mocked(getWorkflowModelCheckData).mockResolvedValue({ references: [], defaultModelIds: {} });
   });
 
@@ -264,7 +265,7 @@ describe('serializeWorkflowAndCheckData', () => {
           }
         ]
       },
-      t: ((key: string) => key) as never
+      t: ((key: string) => key) as TFunction
     });
     vi.mocked(getWorkflowModelCheckData).mockResolvedValue({
       references: [{ modelId, type: ModelTypeEnum.llm }],

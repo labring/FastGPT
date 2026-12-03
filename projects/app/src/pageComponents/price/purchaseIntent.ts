@@ -146,16 +146,20 @@ export const consumePricePurchaseIntent = (
     storage.removeItem(PRICE_PURCHASE_INTENT_KEY);
     if (!value) return;
 
-    const stored = JSON.parse(value) as Partial<StoredPurchaseIntent>;
+    const parsed: unknown = JSON.parse(value);
     if (
-      typeof stored.expiresAt !== 'number' ||
-      stored.expiresAt <= now ||
-      !isPricePurchaseIntent(stored.intent)
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !('expiresAt' in parsed) ||
+      typeof parsed.expiresAt !== 'number' ||
+      parsed.expiresAt <= now ||
+      !('intent' in parsed) ||
+      !isPricePurchaseIntent(parsed.intent)
     ) {
       return;
     }
 
-    return stored.intent;
+    return parsed.intent;
   } catch {
     return;
   }

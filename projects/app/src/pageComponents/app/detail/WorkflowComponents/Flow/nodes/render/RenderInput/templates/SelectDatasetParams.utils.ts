@@ -102,6 +102,6 @@ export const getDatasetSearchParamInputs = ({
         }
       ];
     }
-    return [{ ...input, value } as unknown as FlowNodeInputItemType];
+    return [{ ...input, value }];
   });
 };

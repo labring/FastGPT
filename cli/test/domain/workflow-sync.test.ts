@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import z from 'zod';
 import { createWorkflowLocalService } from '../../src/domain/workflow/workflow-local-service';
 import { createWorkflowSyncService } from '../../src/domain/workflow/workflow-sync-service';
 import { createNodeFileIoAdapter } from '../../src/infra/fs/file-io';
@@ -20,7 +21,7 @@ import { getWorkflowChecksum } from '@fastgpt/workflow-core/domain/checksum';
 import { decompileStoreWorkflow } from '@fastgpt/workflow-core/store/decompile';
 import {
   WORKFLOW_SYNC_FILE_NAME,
-  type WorkflowSyncState
+  WorkflowSyncStateSchema
 } from '../../src/domain/workflow/workflow-workspace';
 
 const APP_ID = '68ad85a7463006c963799a05';
@@ -536,11 +537,13 @@ describe('WorkflowSyncService', () => {
             : input instanceof Request
               ? await input.clone().text()
               : '{}';
-        const body = JSON.parse(rawBody || '{}') as {
-          nodes: unknown[];
-          edges: unknown[];
-          chatConfig: unknown;
-        };
+        const body = z
+          .object({
+            nodes: z.array(z.unknown()),
+            edges: z.array(z.unknown()),
+            chatConfig: z.unknown()
+          })
+          .parse(JSON.parse(rawBody || '{}'));
         remoteStore = {
           nodes: body.nodes,
           edges: body.edges,
@@ -618,7 +621,9 @@ describe('WorkflowSyncService', () => {
     async (action) => {
       const { dir, local, sync, client, remote } = await createSyncedServices();
       const statePath = join(dir, WORKFLOW_SYNC_FILE_NAME);
-      const legacyState = JSON.parse(await readFile(statePath, 'utf8')) as WorkflowSyncState;
+      const legacyState = WorkflowSyncStateSchema.parse(
+        JSON.parse(await readFile(statePath, 'utf8'))
+      );
       delete legacyState.lastRemoteChecksum;
       await writeFile(statePath, JSON.stringify(legacyState));
       await local.configSet({
@@ -633,7 +638,7 @@ describe('WorkflowSyncService', () => {
       expect(JSON.parse(await readFile(statePath, 'utf8'))).toEqual(legacyState);
 
       await expect(sync[action]({ client, dir })).resolves.toMatchObject({ changed: true });
-      const migrated = JSON.parse(await readFile(statePath, 'utf8')) as WorkflowSyncState;
+      const migrated = WorkflowSyncStateSchema.parse(JSON.parse(await readFile(statePath, 'utf8')));
       expect(migrated.lastRemoteChecksum).toBe(
         await getWorkflowChecksum(decompileStoreWorkflow({ workflow: remote.workflow }))
       );
@@ -647,7 +652,9 @@ describe('WorkflowSyncService', () => {
     async (action) => {
       const { dir, local, sync, client, remote } = await createSyncedServices();
       const statePath = join(dir, WORKFLOW_SYNC_FILE_NAME);
-      const legacyState = JSON.parse(await readFile(statePath, 'utf8')) as WorkflowSyncState;
+      const legacyState = WorkflowSyncStateSchema.parse(
+        JSON.parse(await readFile(statePath, 'utf8'))
+      );
       delete legacyState.lastRemoteChecksum;
       await writeFile(statePath, JSON.stringify(legacyState));
       await local.configSet({
@@ -677,9 +684,9 @@ describe('WorkflowSyncService', () => {
       });
       await sync[action]({ client, dir });
       expect(remote.workflow.chatConfig?.questionGuide?.modelId).toBe('system-llm');
-      const savedState = JSON.parse(
-        await readFile(join(dir, WORKFLOW_SYNC_FILE_NAME), 'utf8')
-      ) as WorkflowSyncState;
+      const savedState = WorkflowSyncStateSchema.parse(
+        JSON.parse(await readFile(join(dir, WORKFLOW_SYNC_FILE_NAME), 'utf8'))
+      );
       expect(savedState.lastRemoteChecksum).toBe(
         await getWorkflowChecksum(decompileStoreWorkflow({ workflow: remote.workflow }))
       );
@@ -744,7 +751,7 @@ describe('WorkflowSyncService', () => {
 
       const statePath = join(dir, WORKFLOW_SYNC_FILE_NAME);
       const savedStateText = await readFile(statePath, 'utf8');
-      const savedState = JSON.parse(savedStateText) as WorkflowSyncState;
+      const savedState = WorkflowSyncStateSchema.parse(JSON.parse(savedStateText));
       expect(savedState.lastRemoteChecksum).not.toBe(
         await getWorkflowChecksum(decompileStoreWorkflow({ workflow: remote.workflow }))
       );
@@ -776,9 +783,9 @@ describe('WorkflowSyncService', () => {
       remote.includeReceipt = includeReceipt;
       remote.overwriteAfterReceipt = true;
       await sync[action]({ client, dir });
-      const savedState = JSON.parse(
-        await readFile(join(dir, WORKFLOW_SYNC_FILE_NAME), 'utf8')
-      ) as WorkflowSyncState;
+      const savedState = WorkflowSyncStateSchema.parse(
+        JSON.parse(await readFile(join(dir, WORKFLOW_SYNC_FILE_NAME), 'utf8'))
+      );
       expect(savedState.lastRemoteChecksum).not.toBe(
         await getWorkflowChecksum(decompileStoreWorkflow({ workflow: remote.workflow }))
       );

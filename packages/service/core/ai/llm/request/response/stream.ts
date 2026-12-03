@@ -1,7 +1,8 @@
 import type {
   ChatCompletionCreateParams,
-  ChatCompletionChunk,
   ChatCompletionMessageToolCall,
+  CompletionFinishReason,
+  CompletionUsage,
   StreamResponseType
 } from '@fastgpt/global/core/ai/llm/type';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
@@ -13,6 +14,36 @@ import { normalizeNativeToolCalls, normalizeToolName } from './normalize';
 import type { AIApiRequestMeta } from '../../../config';
 import { createUserKeyError } from '../createChatCompletion';
 import { isStopRequested } from '../../../../../common/system/abort';
+
+/**
+ * `createStreamResponse` 实际消费的最小流式分片契约：兼容完整 OpenAI `ChatCompletionChunk`
+ * 以及部分供应商省略 `choices`/`delta`/`index` 或附加 `reasoning_content`/`error` 的响应形态。
+ */
+export type LLMStreamChunk = {
+  choices?: {
+    delta?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      tool_calls?: {
+        index?: number | null;
+        id?: string | null;
+        type?: string;
+        function?: {
+          name?: string | null;
+          arguments?: string | null;
+        };
+      }[];
+    };
+    finish_reason?: CompletionFinishReason;
+  }[];
+  usage?: CompletionUsage | null;
+  error?: unknown;
+};
+
+/** `createStreamResponse` 消费的最小流对象契约（`StreamResponseType` 天然满足） */
+export type LLMStreamResponse = AsyncIterable<LLMStreamChunk> & {
+  controller?: Pick<AbortController, 'abort'>;
+};
 
 /**
  * 解析 stream completion 响应。
@@ -33,7 +64,7 @@ export const createStreamResponse = async ({
   onToolCall,
   onToolParam
 }: CompleteParams & {
-  response: StreamResponseType;
+  response: StreamResponseType | LLMStreamResponse;
   requestMeta?: AIApiRequestMeta;
   isAborted?: CreateLLMResponseProps<ChatCompletionCreateParams>['isAborted'];
   signal?: AbortSignal;
@@ -61,7 +92,7 @@ export const createStreamResponse = async ({
 
   /** 统一读取、取消和异常捕获；各模式按原有顺序消费解析后的正文、思考和工具增量。 */
   const consumeStream = async (
-    onPart: (data: ReturnType<typeof parsePart>, part: ChatCompletionChunk) => void | Promise<void>
+    onPart: (data: ReturnType<typeof parsePart>, part: LLMStreamChunk) => void | Promise<void>
   ) => {
     let controllerAborted = false;
     const abortResponseController = () => {

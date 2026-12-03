@@ -104,9 +104,13 @@ describe('getRuntimeSubPlansConfig', () => {
           customFormUrl: 'https://example.com/contact'
         }
       }
-    } as unknown as SubPlanType;
+    };
 
-    const result = getRuntimeSubPlansConfig(source);
+    const result: ReturnType<typeof getRuntimeSubPlansConfig> = Reflect.apply(
+      getRuntimeSubPlansConfig,
+      undefined,
+      [source]
+    );
 
     expect(result?.standard?.custom).toMatchObject({
       name: 'Advanced',

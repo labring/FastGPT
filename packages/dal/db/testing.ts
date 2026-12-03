@@ -1125,6 +1125,11 @@ const wrapCursorForTestReadiness = ({
   return cursor;
 };
 
+const isModelLike = (value: unknown): value is Model<any> =>
+  value !== undefined &&
+  value !== null &&
+  (typeof value === 'function' || typeof value === 'object');
+
 const wrapModelCollectionForTestReadiness = ({
   client,
   state,
@@ -1137,7 +1142,7 @@ const wrapModelCollectionForTestReadiness = ({
   if (model.schema.get('autoIndex') === false) {
     return;
   }
-  const collection = model.collection as unknown as Record<PropertyKey, unknown> | undefined;
+  const collection: unknown = model.collection;
   if (collection === undefined || collection === null || typeof collection !== 'object') {
     return;
   }
@@ -1181,7 +1186,7 @@ const wrapModelCollectionForTestReadiness = ({
   };
 
   for (const methodName of TEST_MONGO_COLLECTION_ASYNC_BARRIER_METHODS) {
-    const original = collection[methodName];
+    const original: unknown = Reflect.get(collection, methodName);
     if (typeof original !== 'function') {
       continue;
     }
@@ -1191,7 +1196,7 @@ const wrapModelCollectionForTestReadiness = ({
       hadOwn,
       descriptor: hadOwn ? Object.getOwnPropertyDescriptor(collection, methodName) : undefined
     });
-    collection[methodName] = function (this: unknown, ...args: unknown[]) {
+    Reflect.set(collection, methodName, function (this: unknown, ...args: unknown[]) {
       if (isFastPathReady()) {
         return (original as (...a: unknown[]) => unknown).apply(this, args);
       }
@@ -1201,11 +1206,11 @@ const wrapModelCollectionForTestReadiness = ({
         args,
         waitReady
       });
-    };
+    });
   }
 
   for (const methodName of TEST_MONGO_COLLECTION_CURSOR_BARRIER_METHODS) {
-    const original = collection[methodName];
+    const original: unknown = Reflect.get(collection, methodName);
     if (typeof original !== 'function') {
       continue;
     }
@@ -1215,7 +1220,7 @@ const wrapModelCollectionForTestReadiness = ({
       hadOwn,
       descriptor: hadOwn ? Object.getOwnPropertyDescriptor(collection, methodName) : undefined
     });
-    collection[methodName] = function (this: unknown, ...args: unknown[]) {
+    Reflect.set(collection, methodName, function (this: unknown, ...args: unknown[]) {
       if (isFastPathReady()) {
         return (original as (...a: unknown[]) => unknown).apply(this, args);
       }
@@ -1236,7 +1241,7 @@ const wrapModelCollectionForTestReadiness = ({
         return waitReady().then(() => result);
       }
       return wrapCursorForTestReadiness({ cursor: result, waitReady });
-    };
+    });
   }
 
   state.wrappedCollections.set(collection, savedDescriptors);
@@ -1249,17 +1254,19 @@ const wrapClientModelForTestReadiness = ({
   client: Mongoose;
   state: TestMongoIndexReadinessState;
 }): void => {
-  const originalModelFn = state.originalModelFn;
-  (client as { model: Mongoose['model'] }).model = function (this: Mongoose, ...args: unknown[]) {
-    const model = (originalModelFn as (...innerArgs: unknown[]) => Model<any>).apply(this, args);
-    if (model !== undefined && model.schema?.get('autoIndex') !== false) {
-      wrapModelCollectionForTestReadiness({ client, state, model });
-      if (client.connection.readyState === 1) {
-        void ensureModelIndexesReady({ client, state, model }).catch(() => undefined);
+  const wrappedModelFn = new Proxy(state.originalModelFn, {
+    apply(target, thisArg, argArray) {
+      const model: unknown = Reflect.apply(target, thisArg, argArray);
+      if (isModelLike(model) && model.schema?.get('autoIndex') !== false) {
+        wrapModelCollectionForTestReadiness({ client, state, model });
+        if (client.connection.readyState === 1) {
+          void ensureModelIndexesReady({ client, state, model }).catch(() => undefined);
+        }
       }
+      return model;
     }
-    return model;
-  } as unknown as Mongoose['model'];
+  });
+  (client as { model: Mongoose['model'] }).model = wrappedModelFn;
 };
 
 /** 为测试客户端显式确保当前已注册模型的索引全部就绪。 */
@@ -1362,8 +1369,8 @@ export const clearTestDalMongoModels = (clients: readonly (Mongoose | undefined)
         continue;
       }
       if (state !== undefined) {
-        const collection = model.collection as unknown as Record<PropertyKey, unknown> | undefined;
-        if (collection !== undefined && collection !== null) {
+        const collection: unknown = model.collection;
+        if (collection !== undefined && collection !== null && typeof collection === 'object') {
           state.collectionModels.get(collection)?.delete(model);
         }
       }

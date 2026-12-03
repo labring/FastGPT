@@ -48,6 +48,11 @@ const { executeS3DeleteJob } = await vi.importActual<
 
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
 
+const createDeleteJob = (
+  data: Parameters<typeof datasetDeleteProcessor>[0]['data']
+): Parameters<typeof datasetDeleteProcessor>[0] =>
+  ({ data }) as Parameters<typeof datasetDeleteProcessor>[0];
+
 describe('datasetDeleteProcessor', () => {
   beforeEach(() => {
     mocks.removeIndexes.mockReset().mockResolvedValue(undefined);
@@ -104,12 +109,12 @@ describe('datasetDeleteProcessor', () => {
         release = resolve;
       })
     );
-    const deleting = datasetDeleteProcessor({
-      data: {
+    const deleting = datasetDeleteProcessor(
+      createDeleteJob({
         teamId: user.teamId,
         datasetId: String(dataset._id)
-      }
-    } as never);
+      })
+    );
     try {
       await vi.waitFor(() => expect(mocks.removeIndexes).toHaveBeenCalledOnce());
       expect(await MongoDataset.findById(dataset._id).lean()).not.toBeNull();
@@ -144,7 +149,7 @@ describe('datasetDeleteProcessor', () => {
       tag: 'keep-until-index-removed',
       tagType: 'string'
     });
-    const job = { data: { teamId: user.teamId, datasetId: String(root._id) } } as never;
+    const job = createDeleteJob({ teamId: user.teamId, datasetId: String(root._id) });
     mocks.removeIndexes.mockRejectedValueOnce(new Error('DROP connection lost'));
     await expect(datasetDeleteProcessor(job)).rejects.toThrow('DROP connection lost');
     expect(await MongoDataset.countDocuments({ _id: { $in: [root._id, child._id] } })).toBe(2);
@@ -164,12 +169,12 @@ describe('datasetDeleteProcessor', () => {
       type: DatasetTypeEnum.dataset
     });
     await expect(
-      datasetDeleteProcessor({
-        data: {
+      datasetDeleteProcessor(
+        createDeleteJob({
           teamId: user.teamId,
           datasetId: String(dataset._id)
-        }
-      } as never)
+        })
+      )
     ).rejects.toThrow('marked for deletion');
     expect(mocks.removeIndexes).not.toHaveBeenCalled();
     expect(await MongoDataset.findById(dataset._id).lean()).not.toBeNull();
@@ -204,7 +209,7 @@ describe('datasetDeleteProcessor', () => {
     expect(
       await MongoDataset.countDocuments({ teamId: user.teamId, deleteTime: { $ne: null } })
     ).toBe(3);
-    for (const data of jobs) await datasetDeleteProcessor({ data } as never);
+    for (const data of jobs) await datasetDeleteProcessor(createDeleteJob(data));
     expect(
       mocks.removeIndexes.mock.calls.flatMap(([scope]) => scope.datasetIds.map(String)).sort()
     ).toEqual([root, child, standalone].map((dataset) => String(dataset._id)).sort());
@@ -370,12 +375,12 @@ describe('datasetDeleteProcessor', () => {
       }
     ]);
 
-    await datasetDeleteProcessor({
-      data: {
+    await datasetDeleteProcessor(
+      createDeleteJob({
         teamId: user.teamId,
         datasetId: String(rootDataset._id)
-      }
-    } as never);
+      })
+    );
 
     expect(
       await MongoResourcePermission.countDocuments({

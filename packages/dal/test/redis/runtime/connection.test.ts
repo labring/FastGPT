@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import type { RedisOptions } from 'ioredis';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('ioredis', () => {
@@ -32,25 +33,35 @@ import {
 } from '@fastgpt/dal/redis/runtime';
 
 class FakeRedisClient extends EventEmitter {
-  status = 'connecting';
-  readonly options: Record<string, unknown>;
+  status: RedisClient['status'] = 'connecting';
+  readonly options: RedisOptions;
   readonly ping = vi.fn(async () => 'PONG');
-  readonly quit = vi.fn(async () => 'OK');
+  readonly quit = vi.fn(async () => 'OK' as const);
   readonly disconnect = vi.fn(() => undefined);
 
-  constructor(options: Record<string, unknown>) {
+  constructor(options: RedisOptions) {
     super();
     this.options = options;
   }
 }
 
+const toRedisClient = (client: FakeRedisClient): RedisClient => {
+  const partialClient: Pick<RedisClient, 'status' | 'options' | 'disconnect'> = client;
+  return partialClient as RedisClient;
+};
+
+const asFakeClient = (client: RedisClient): FakeRedisClient => {
+  if (client instanceof FakeRedisClient) return client;
+  throw new Error('Expected FakeRedisClient instance');
+};
+
 const createClientFactory = () => {
   const clients: FakeRedisClient[] = [];
-  const factory: RedisClientFactory = ((options) => {
-    const client = new FakeRedisClient(options as Record<string, unknown>);
+  const factory: RedisClientFactory = (options) => {
+    const client = new FakeRedisClient(options);
     clients.push(client);
-    return client as unknown as RedisClient;
-  }) as RedisClientFactory;
+    return toRedisClient(client);
+  };
 
   return { clients, factory };
 };
@@ -62,10 +73,7 @@ afterEach(async () => {
 describe('RedisRuntime', () => {
   it('uses the default ioredis client factory when none is supplied', async () => {
     const runtime = new RedisRuntime({ redisUrl: 'redis://localhost' });
-    const client = runtime.getCommandConnection() as unknown as {
-      options: Record<string, unknown>;
-      quit: ReturnType<typeof vi.fn>;
-    };
+    const client = runtime.getCommandConnection();
 
     expect(client.options).toMatchObject({
       connectTimeout: 10_000,
@@ -89,25 +97,25 @@ describe('RedisRuntime', () => {
     const worker = runtime.createWorkerConnection();
 
     expect(clients).toHaveLength(4);
-    expect((command as unknown as FakeRedisClient).options).toMatchObject({
+    expect(asFakeClient(command).options).toMatchObject({
       autoResendUnfulfilledCommands: false,
       commandTimeout: 5_000,
       enableOfflineQueue: true,
       maxRetriesPerRequest: 1
     });
-    expect((command as unknown as FakeRedisClient).options.keyPrefix).toBeUndefined();
-    expect((blocking as unknown as FakeRedisClient).options).toMatchObject({
+    expect(asFakeClient(command).options.keyPrefix).toBeUndefined();
+    expect(asFakeClient(blocking).options).toMatchObject({
       autoResendUnfulfilledCommands: false,
       maxRetriesPerRequest: null
     });
-    expect((blocking as unknown as FakeRedisClient).options.commandTimeout).toBeUndefined();
-    expect((queue as unknown as FakeRedisClient).options).toMatchObject({
+    expect(asFakeClient(blocking).options.commandTimeout).toBeUndefined();
+    expect(asFakeClient(queue).options).toMatchObject({
       maxRetriesPerRequest: 3
     });
-    expect((worker as unknown as FakeRedisClient).options).toMatchObject({
+    expect(asFakeClient(worker).options).toMatchObject({
       maxRetriesPerRequest: null
     });
-    expect((queue as unknown as FakeRedisClient).options.keyPrefix).toBeUndefined();
+    expect(asFakeClient(queue).options.keyPrefix).toBeUndefined();
     expect(runtime.getConnectionSnapshot().map(({ role }) => role)).toEqual([
       'command',
       'blocking',
@@ -119,7 +127,7 @@ describe('RedisRuntime', () => {
   it('tracks connection lifecycle and removes ended clients', () => {
     const { clients, factory } = createClientFactory();
     const runtime = new RedisRuntime({ redisUrl: 'localhost:6379', clientFactory: factory });
-    const client = runtime.getCommandConnection() as unknown as FakeRedisClient;
+    const client = asFakeClient(runtime.getCommandConnection());
 
     client.emit('connect');
     expect(runtime.getConnectionSnapshot()[0]?.state).toBe('connected');
@@ -153,7 +161,7 @@ describe('RedisRuntime', () => {
       clientFactory: factory,
       metrics
     });
-    const client = runtime.getCommandConnection() as unknown as FakeRedisClient;
+    const client = asFakeClient(runtime.getCommandConnection());
 
     client.emit('error', new Error('transient'));
     await runtime.checkHealth();
@@ -215,18 +223,19 @@ describe('RedisRuntime', () => {
   it('releases tracked connections once under concurrent cleanup and ignores unknown clients', async () => {
     const { factory } = createClientFactory();
     const runtime = new RedisRuntime({ redisUrl: 'redis://localhost', clientFactory: factory });
-    const tracked = runtime.createBlockingConnection() as unknown as FakeRedisClient;
-    const unknown = new FakeRedisClient({}) as unknown as RedisClient;
-    let resolveQuit: ((value: string) => void) | undefined;
+    const trackedConn = runtime.createBlockingConnection();
+    const tracked = asFakeClient(trackedConn);
+    const unknown = toRedisClient(new FakeRedisClient({}));
+    let resolveQuit: ((value: 'OK') => void) | undefined;
     tracked.quit.mockImplementationOnce(
       () =>
-        new Promise<string>((resolve) => {
+        new Promise<'OK'>((resolve) => {
           resolveQuit = resolve;
         })
     );
 
-    const firstClose = runtime.releaseConnection(tracked as unknown as RedisClient);
-    const concurrentClose = runtime.releaseConnection(tracked as unknown as RedisClient);
+    const firstClose = runtime.releaseConnection(trackedConn);
+    const concurrentClose = runtime.releaseConnection(trackedConn);
     expect(concurrentClose).toBe(firstClose);
     resolveQuit?.('OK');
     await firstClose;
@@ -240,7 +249,7 @@ describe('RedisRuntime', () => {
   it('falls back to disconnect when graceful close fails and is idempotent', async () => {
     const { factory } = createClientFactory();
     const runtime = new RedisRuntime({ redisUrl: 'redis://localhost', clientFactory: factory });
-    const client = runtime.getCommandConnection() as unknown as FakeRedisClient;
+    const client = asFakeClient(runtime.getCommandConnection());
     client.quit.mockRejectedValueOnce(new Error('close failed'));
 
     await runtime.close();
@@ -263,7 +272,7 @@ describe('RedisRuntime', () => {
       clientFactory: factory,
       logger
     });
-    const client = runtime.getCommandConnection() as unknown as FakeRedisClient;
+    const client = asFakeClient(runtime.getCommandConnection());
     const disconnectError = new Error('socket already closed');
     client.quit.mockRejectedValueOnce(new Error('close failed'));
     client.disconnect.mockImplementationOnce(() => {
@@ -282,10 +291,10 @@ describe('RedisRuntime', () => {
     const { clients, factory } = createClientFactory();
     const runtime = new RedisRuntime({ redisUrl: 'redis://localhost', clientFactory: factory });
     const order: string[] = [];
-    const command = runtime.getCommandConnection() as unknown as FakeRedisClient;
-    const blocking = runtime.createBlockingConnection() as unknown as FakeRedisClient;
-    const queue = runtime.createQueueConnection() as unknown as FakeRedisClient;
-    const worker = runtime.createWorkerConnection() as unknown as FakeRedisClient;
+    const command = asFakeClient(runtime.getCommandConnection());
+    const blocking = asFakeClient(runtime.createBlockingConnection());
+    const queue = asFakeClient(runtime.createQueueConnection());
+    const worker = asFakeClient(runtime.createWorkerConnection());
     command.quit.mockImplementation(async () => {
       order.push('command');
       return 'OK';
@@ -330,7 +339,7 @@ describe('RedisRuntime', () => {
         closeTimeoutMs: 10,
         beforeCloseTimeoutMs: 10
       });
-      const command = runtime.getCommandConnection() as unknown as FakeRedisClient;
+      const command = asFakeClient(runtime.getCommandConnection());
       command.ping.mockImplementationOnce(() => new Promise(() => undefined));
 
       const healthAssertion = expect(runtime.checkHealth()).rejects.toThrow(
@@ -381,19 +390,19 @@ describe('RedisRuntime', () => {
   it('exposes reconnect policy without resending unknown command writes', () => {
     const { factory } = createClientFactory();
     const runtime = new RedisRuntime({ redisUrl: 'redis://localhost', clientFactory: factory });
-    const client = runtime.getCommandConnection() as unknown as FakeRedisClient;
-    const options = client.options as {
-      retryStrategy: (attempt: number) => number;
-      reconnectOnError: (error: Error) => boolean;
-    };
+    const client = asFakeClient(runtime.getCommandConnection());
+    const { retryStrategy, reconnectOnError } = client.options;
+    if (!retryStrategy || !reconnectOnError) {
+      throw new Error('Expected reconnect policy callbacks on Redis client options');
+    }
 
-    expect(options.retryStrategy(1)).toBe(50);
-    expect(options.retryStrategy(30)).toBe(1500);
-    expect(options.retryStrategy(100)).toBe(2000);
-    expect(options.reconnectOnError(new Error('READONLY replica'))).toBe(true);
-    expect(options.reconnectOnError(new Error('WRONGTYPE'))).toBe(false);
-    expect(options.reconnectOnError('ECONNRESET' as unknown as Error)).toBe(true);
-    expect(options.reconnectOnError(null as unknown as Error)).toBe(false);
+    expect(retryStrategy(1)).toBe(50);
+    expect(retryStrategy(30)).toBe(1500);
+    expect(retryStrategy(100)).toBe(2000);
+    expect(reconnectOnError(new Error('READONLY replica'))).toBe(true);
+    expect(reconnectOnError(new Error('WRONGTYPE'))).toBe(false);
+    expect(Reflect.apply(reconnectOnError, undefined, ['ECONNRESET'])).toBe(true);
+    expect(Reflect.apply(reconnectOnError, undefined, [null])).toBe(false);
   });
 
   it('requires explicit configuration before the shared Runtime can be read', () => {

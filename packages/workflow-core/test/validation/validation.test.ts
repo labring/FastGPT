@@ -272,10 +272,12 @@ describe('validateWorkflow', () => {
   });
 
   it('returns schema diagnostics instead of throwing', () => {
-    expect(
-      validateWorkflow({ schemaVersion: 'wrong' } as never, { invalidReferencePolicy: 'error' })[0]
-        ?.code
-    ).toBe(WorkflowDiagnosticCodeEnum.schemaInvalid);
+    const diagnostics: ReturnType<typeof validateWorkflow> = Reflect.apply(
+      validateWorkflow,
+      undefined,
+      [{ schemaVersion: 'wrong' }, { invalidReferencePolicy: 'error' }]
+    );
+    expect(diagnostics[0]?.code).toBe(WorkflowDiagnosticCodeEnum.schemaInvalid);
   });
 
   it('reports duplicate and invalid execution edges', () => {

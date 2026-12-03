@@ -11,11 +11,11 @@ import {
 
 const runningStatus = { status: 'running', message: '', showResult: false };
 
-/** 交互续跑响应：结构只取判定用到的字段，其余按类型断言补齐。 */
-const userSelectResponse = {
+/** 交互续跑响应：按最小合法契约构造 userSelect 交互。 */
+const userSelectResponse: InteractiveNodeResponseType = {
   type: 'userSelect',
-  params: { description: 'pick one', userSelectOptions: ['a'] }
-} as unknown as InteractiveNodeResponseType;
+  params: { description: 'pick one', userSelectOptions: [{ key: 'a', value: 'a' }] }
+};
 
 describe('debugSession open/stop', () => {
   it('open 只清 session 写过的节点，且不动选中态', () => {

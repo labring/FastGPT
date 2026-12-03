@@ -70,15 +70,20 @@ export const parseUnifiedDiffAddedLines = (diffText) => {
 };
 
 /**
- * 判断一条 ESLint 诊断的源码行范围 `[line, endLine]` 是否与本次变更行集合有交集，
- * 确保跨行表达式（如多行可选链末尾新增 `!`）在仅修改非首行时同样被增量门禁捕获。
+ * 判断一条 ESLint 诊断是否触及本次变更行集合：
+ * - 若规则附带离散 `triggerLines`（如跨行双重强转或 `JSON.parse(...) as T` 的调用行 + 断言行），
+ *   则只与这些离散行求交集，避免未改动实参行误报或仅改调用行时漏报；
+ * - 否则按诊断行范围 `[line, endLine]` 与变更行求交集。
  *
- * @param {import('eslint').Linter.LintMessage} message
+ * @param {import('eslint').Linter.LintMessage & { triggerLines?: number[] }} message
  * @param {Set<number> | undefined} changedLines
  * @returns {boolean}
  */
 const messageTouchesChangedLines = (message, changedLines) => {
   if (!changedLines || changedLines.size === 0) return false;
+  if (Array.isArray(message.triggerLines) && message.triggerLines.length > 0) {
+    return message.triggerLines.some((line) => typeof line === 'number' && changedLines.has(line));
+  }
   const startLine = message.line;
   const endLine = Math.max(startLine, message.endLine ?? startLine);
   for (let line = startLine; line <= endLine; line += 1) {

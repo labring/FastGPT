@@ -661,20 +661,20 @@ export async function findLegacySandboxInstancesBySandboxIds(
   sandboxIds: string[]
 ): Promise<SandboxResourceDoc[]> {
   if (sandboxIds.length === 0) return [];
-  const rows = await getLegacySandboxInstanceCollection()
-    .find({ sandboxId: { $in: sandboxIds } })
+  return getLegacySandboxInstanceCollection()
+    .find<SandboxResourceDoc>({ sandboxId: { $in: sandboxIds } })
     .toArray();
-  return rows as unknown as SandboxResourceDoc[];
 }
 
 /** 按逻辑 `sandboxId` 只读查询单条 v2 遗留记录，仅用于孤儿容器反向对账锁内复核。 */
 export async function findLegacySandboxInstanceBySandboxId(params: {
   sandboxId: string;
 }): Promise<SandboxResourceDoc | null> {
-  const row = await getLegacySandboxInstanceCollection().findOne({
-    sandboxId: params.sandboxId
-  });
-  return (row as unknown as SandboxResourceDoc | null) ?? null;
+  return (
+    (await getLegacySandboxInstanceCollection().findOne<SandboxResourceDoc>({
+      sandboxId: params.sandboxId
+    })) ?? null
+  );
 }
 
 /**
@@ -702,10 +702,13 @@ export async function hasPendingLegacySandboxInstance(params: {
   if (!legacyDoc) return false;
 
   const migrationSucceeded = await MongoSandboxInstance.db
-    .collection(systemMigrationStateCollectionName)
+    .collection<{
+      _id: string;
+      status: SystemMigrationStatusEnum;
+    }>(systemMigrationStateCollectionName)
     .findOne(
       {
-        _id: sandboxMigrationId as never,
+        _id: sandboxMigrationId,
         status: SystemMigrationStatusEnum.succeeded
       },
       { projection: { _id: 1 } }

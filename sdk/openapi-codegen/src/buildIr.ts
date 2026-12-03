@@ -105,7 +105,8 @@ const buildResourceTree = (operations: IrOperation[]): IrResourceNode[] => {
  * 从治理后的 SystemOpenAPI 文档构建语言无关、100% 扁平化的 SDK 中间表示（SdkIrDocument）。
  */
 export const buildSdkIrDocument = (): SdkIrDocument => {
-  const rootDoc = apiDocOpenAPIDocument as unknown as Record<string, unknown>;
+  const rawDoc: unknown = apiDocOpenAPIDocument;
+  const rootDoc: RawJsonSchema = isRecord(rawDoc) ? rawDoc : {};
   const pathsObj = isRecord(rootDoc.paths) ? rootDoc.paths : {};
   const operations: IrOperation[] = [];
 

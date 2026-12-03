@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+type CreateApiEntryOptions = {
+  beforeCallback: Array<(req: unknown, res: unknown) => Promise<unknown>>;
+};
+
 const mocks = vi.hoisted(() => ({
-  createApiEntry: vi.fn(() => vi.fn()),
+  createApiEntry: vi.fn<(options: CreateApiEntryOptions) => ReturnType<typeof vi.fn>>(() =>
+    vi.fn()
+  ),
   withNextCors: vi.fn().mockResolvedValue(undefined),
   checkCsrf: vi.fn().mockResolvedValue(undefined),
   getSystemInstanceConfig: vi.fn()
@@ -21,9 +27,7 @@ const securitySnapshot = (security: Record<string, unknown>) =>
   mocks.getSystemInstanceConfig.mockReturnValue({ security });
 
 const runBefore = async (api: unknown, req: unknown = {}, res: unknown = {}) => {
-  const options = mocks.createApiEntry.mock.calls.at(-1)![0] as unknown as {
-    beforeCallback: Array<(r: unknown, s: unknown) => Promise<unknown>>;
-  };
+  const options = mocks.createApiEntry.mock.calls.at(-1)![0];
   await options.beforeCallback[0](req, res);
 };
 
@@ -38,9 +42,7 @@ describe('NextAPI', () => {
   it('only registers CORS/CSRF guard, with no model refresh or request context wrapper', async () => {
     NextAPI(async () => undefined);
 
-    const options = mocks.createApiEntry.mock.calls[0][0] as unknown as {
-      beforeCallback: Array<(req: unknown, res: unknown) => Promise<unknown>>;
-    };
+    const options = mocks.createApiEntry.mock.calls[0][0];
     expect(options.beforeCallback).toHaveLength(1);
     const req = { method: 'OPTIONS', url: '/api/core/ai/model/list' };
     const res = {};

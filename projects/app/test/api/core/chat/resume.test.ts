@@ -645,7 +645,7 @@ describe('stream resume api', () => {
     );
     expect(chunks[1]).toBe('event: done\ndata: [DONE]\n\n');
 
-    const payload = JSON.parse(chunks[0].replace(/^event: [^\n]+\ndata: /, '').trim()) as any;
+    const payload: unknown = JSON.parse(chunks[0].replace(/^event: [^\n]+\ndata: /, '').trim());
     expect(payload).toEqual({
       hasBeenRead: true,
       chatGenerateStatus: ChatGenerateStatusEnum.done,
@@ -772,7 +772,7 @@ describe('stream resume api', () => {
       );
       expect(chunks[4]).toBe('event: done\ndata: [DONE]\n\n');
 
-      const payload = JSON.parse(chunks[3].replace(/^event: [^\n]+\ndata: /, '').trim()) as any;
+      const payload: unknown = JSON.parse(chunks[3].replace(/^event: [^\n]+\ndata: /, '').trim());
       expect(payload).toEqual({
         hasBeenRead: true,
         chatGenerateStatus: ChatGenerateStatusEnum.done,

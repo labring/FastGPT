@@ -98,9 +98,9 @@ describe('hasContextCheckpoint', () => {
     const history = {
       obj: ChatRoleEnum.Human,
       value: [{ contextCheckpoint: '<context_checkpoint>summary</context_checkpoint>' }]
-    } as any as ChatItemMiniType;
+    };
 
-    expect(hasContextCheckpoint(history)).toBe(false);
+    expect(Reflect.apply(hasContextCheckpoint, undefined, [history])).toBe(false);
   });
 
   it('should return false when AI history has no contextCheckpoint', () => {

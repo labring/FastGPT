@@ -157,7 +157,7 @@ if ((Error as any).captureStackTrace) delete (Error as any).captureStackTrace;
 
 const _SafeFunction = function (..._args: any[]) {
   throw new Error('Function constructor is not allowed in sandbox');
-} as unknown as FunctionConstructor;
+};
 const _SafeEval = function (..._args: any[]) {
   throw new Error(EVAL_ERROR_MESSAGE);
 } as typeof eval;

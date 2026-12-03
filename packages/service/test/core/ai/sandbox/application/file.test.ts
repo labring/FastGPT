@@ -64,14 +64,20 @@ const resolveSessionPath = (
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
+type WriteUrlSandbox = Parameters<typeof writeUrlFilesToSandbox>[0]['sandbox'];
+type ArchiveTarget = Parameters<typeof addDirectoryToArchive>[0]['archive'];
+
 function makeSandbox(
   opensandboxOverrides: Partial<SandboxClient['opensandbox']> = {}
 ): SandboxClient {
-  return {
-    opensandbox: opensandboxOverrides,
+  const partial: Partial<SandboxClient> = {
+    opensandbox: opensandboxOverrides as SandboxClient['opensandbox'],
     resolveRuntimePath: vi.fn(resolveSessionPath),
-    runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn())
-  } as unknown as SandboxClient;
+    runWithRecovery: vi.fn(async <T>(fn: () => Promise<T>) =>
+      fn()
+    ) as SandboxClient['runWithRecovery']
+  };
+  return partial as SandboxClient;
 }
 
 function makeDirectoryEntry(
@@ -97,10 +103,10 @@ describe('writeUrlFilesToSandbox', () => {
   });
 
   it('skips entries without a target path', async () => {
-    const sandbox = {
-      createDirectories: vi.fn(),
-      writeFiles: vi.fn()
-    } as unknown as Parameters<typeof writeUrlFilesToSandbox>[0]['sandbox'];
+    const createDirectories = vi.fn<WriteUrlSandbox['createDirectories']>();
+    const writeFiles = vi.fn<WriteUrlSandbox['writeFiles']>();
+    const partialSandbox: Partial<WriteUrlSandbox> = { createDirectories, writeFiles };
+    const sandbox = partialSandbox as WriteUrlSandbox;
 
     await writeUrlFilesToSandbox({
       sandbox,
@@ -108,8 +114,8 @@ describe('writeUrlFilesToSandbox', () => {
     });
 
     expect(axiosMock.get).not.toHaveBeenCalled();
-    expect(sandbox.createDirectories).not.toHaveBeenCalled();
-    expect(sandbox.writeFiles).not.toHaveBeenCalled();
+    expect(createDirectories).not.toHaveBeenCalled();
+    expect(writeFiles).not.toHaveBeenCalled();
   });
 
   it('downloads url files and writes them to sandbox', async () => {
@@ -118,10 +124,10 @@ describe('writeUrlFilesToSandbox', () => {
     axiosMock.get
       .mockResolvedValueOnce({ data: Readable.from([first]), headers: {} })
       .mockResolvedValueOnce({ data: Readable.from([second]), headers: {} });
-    const sandbox = {
-      createDirectories: vi.fn(async () => undefined),
-      writeFiles: vi.fn(async () => [])
-    } as unknown as Parameters<typeof writeUrlFilesToSandbox>[0]['sandbox'];
+    const createDirectories = vi.fn<WriteUrlSandbox['createDirectories']>(async () => undefined);
+    const writeFiles = vi.fn<WriteUrlSandbox['writeFiles']>(async () => []);
+    const partialSandbox: Partial<WriteUrlSandbox> = { createDirectories, writeFiles };
+    const sandbox = partialSandbox as WriteUrlSandbox;
 
     await writeUrlFilesToSandbox({
       sandbox,
@@ -139,13 +145,13 @@ describe('writeUrlFilesToSandbox', () => {
       'https://example.com/b.txt',
       expect.objectContaining({ responseType: 'stream' })
     );
-    expect(sandbox.createDirectories).toHaveBeenCalledWith(['/workspace', '/workspace/reports']);
-    expect(sandbox.writeFiles).toHaveBeenCalledWith([
+    expect(createDirectories).toHaveBeenCalledWith(['/workspace', '/workspace/reports']);
+    expect(writeFiles).toHaveBeenCalledWith([
       { path: '/workspace/a.txt', data: first },
       { path: '/workspace/reports/b.txt', data: second }
     ]);
-    expect(sandbox.createDirectories.mock.invocationCallOrder[0]).toBeLessThan(
-      sandbox.writeFiles.mock.invocationCallOrder[0]
+    expect(createDirectories.mock.invocationCallOrder[0]).toBeLessThan(
+      writeFiles.mock.invocationCallOrder[0]
     );
   });
 
@@ -388,7 +394,7 @@ describe('resolveSandboxDownloadTarget', () => {
   it('在 getFileInfo 遇到可恢复连接异常时通过 SandboxClient 自愈重试', async () => {
     const query = {
       sandboxId: 'sandbox-1',
-      sourceType: ChatSourceTypeEnum.app,
+      sourceType: ChatSourceTypeEnum.app as const,
       sourceId: 'app-1',
       userId: 'user-1',
       chatId: 'chat-1'
@@ -409,24 +415,23 @@ describe('resolveSandboxDownloadTarget', () => {
           makeFileInfoMap('/workspace/sessions/chat-1/file.txt', { isDirectory: false, size: 17 })
         )
     };
-    const initialRuntime = {
-      resource: {
+    const makeMockRuntime = (
+      opensandbox: Partial<PreparedSandboxRuntime['opensandbox']>
+    ): PreparedSandboxRuntime => {
+      const resource: Partial<PreparedSandboxRuntime['resource']> = {
         ...query,
         provider: SANDBOX_PROVIDER,
         status: SandboxInstanceStatusEnum.running,
         teamId: 'team-1'
-      },
-      opensandbox: brokenSandbox
-    } as unknown as PreparedSandboxRuntime;
-    const recoveredRuntime = {
-      resource: {
-        ...query,
-        provider: SANDBOX_PROVIDER,
-        status: SandboxInstanceStatusEnum.running,
-        teamId: 'team-1'
-      },
-      opensandbox: recoveredSandbox
-    } as unknown as PreparedSandboxRuntime;
+      };
+      const partial: Partial<PreparedSandboxRuntime> = {
+        resource: resource as PreparedSandboxRuntime['resource'],
+        opensandbox: opensandbox as PreparedSandboxRuntime['opensandbox']
+      };
+      return partial as PreparedSandboxRuntime;
+    };
+    const initialRuntime = makeMockRuntime(brokenSandbox);
+    const recoveredRuntime = makeMockRuntime(recoveredSandbox);
     let currentRuntime = initialRuntime;
     const prepare = vi.fn(async (_conn, options?: { verifyHealth?: boolean }) => {
       if (options?.verifyHealth) {
@@ -453,8 +458,11 @@ describe('resolveSandboxDownloadTarget', () => {
 // ─── addDirectoryToArchive ─────────────────────────────────────────────────
 
 describe('addDirectoryToArchive', () => {
-  function makeArchive() {
-    return { append: vi.fn() } as unknown as Parameters<typeof addDirectoryToArchive>[0]['archive'];
+  function makeArchive(): ArchiveTarget {
+    const partial: Partial<ArchiveTarget> = {
+      append: vi.fn<ArchiveTarget['append']>().mockReturnThis()
+    };
+    return partial as ArchiveTarget;
   }
 
   it('逐文件把 provider download stream 交给 archive', async () => {

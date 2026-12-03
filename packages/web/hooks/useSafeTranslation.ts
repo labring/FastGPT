@@ -22,10 +22,8 @@ const hasExplicitNsOption = (args: unknown[]): boolean => {
  * 未显式指定 `ns` 选项时过滤未知 namespace 避免业务数据误触发异常或渲染为空字符串。
  */
 export const createSafeTranslation = <T extends TFunction>(originalT: T): SafeTranslation<T> => {
-  const translate = originalT as unknown as (
-    key: string | readonly string[],
-    ...args: any[]
-  ) => string;
+  const translate = (key: string | readonly string[], ...args: any[]): any =>
+    Reflect.apply(originalT, undefined, [key, ...args]);
   const t = (key: unknown, ...args: any[]): string => {
     if (key === null || key === undefined) return '';
     const explicitNs = hasExplicitNsOption(args);

@@ -3,11 +3,18 @@ import { addOrRequeueFailedJob, type Job, type Queue } from '@fastgpt/dal/redis/
 import { RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 
 type TestJobData = { id: string };
+type TestJobState = Awaited<ReturnType<Job<TestJobData>['getState']>>;
+
+const createMockQueue = (overrides: Partial<Queue<TestJobData>>): Queue<TestJobData> =>
+  overrides as Queue<TestJobData>;
+
+const createMockJob = (overrides: Partial<Job<TestJobData>>): Job<TestJobData> =>
+  overrides as Job<TestJobData>;
 
 describe('addOrRequeueFailedJob', () => {
-  const getJob = vi.fn();
-  const add = vi.fn();
-  const queue = { name: 'test-queue', getJob, add } as unknown as Queue<TestJobData>;
+  const getJob = vi.fn<Queue<TestJobData>['getJob']>();
+  const add = vi.fn<Queue<TestJobData>['add']>();
+  const queue = createMockQueue({ name: 'test-queue', getJob, add });
 
   beforeEach(() => {
     getJob.mockReset();
@@ -15,8 +22,8 @@ describe('addOrRequeueFailedJob', () => {
   });
 
   it('adds a new job when the stable job ID does not exist', async () => {
-    const addedJob = { id: 'job-1' } as Job<TestJobData>;
-    getJob.mockResolvedValue(null);
+    const addedJob = createMockJob({ id: 'job-1' });
+    getJob.mockResolvedValue(undefined);
     add.mockResolvedValue(addedJob);
 
     await expect(
@@ -32,11 +39,11 @@ describe('addOrRequeueFailedJob', () => {
   });
 
   it('recreates a job removed between getJob and getState', async () => {
-    const staleJob = {
-      getState: vi.fn().mockResolvedValue('unknown')
-    } as unknown as Job<TestJobData>;
-    const replacementJob = { id: 'job-1' } as Job<TestJobData>;
-    getJob.mockResolvedValueOnce(staleJob).mockResolvedValueOnce(null);
+    const staleJob = createMockJob({
+      getState: vi.fn<Job<TestJobData>['getState']>().mockResolvedValue('unknown')
+    });
+    const replacementJob = createMockJob({ id: 'job-1' });
+    getJob.mockResolvedValueOnce(staleJob).mockResolvedValueOnce(undefined);
     add.mockResolvedValue(replacementJob);
 
     await expect(
@@ -52,9 +59,9 @@ describe('addOrRequeueFailedJob', () => {
   });
 
   it('does not report a retained job with an unconfirmed unknown state as queued', async () => {
-    const unknownJob = {
-      getState: vi.fn().mockResolvedValue('unknown')
-    } as unknown as Job<TestJobData>;
+    const unknownJob = createMockJob({
+      getState: vi.fn<Job<TestJobData>['getState']>().mockResolvedValue('unknown')
+    });
     getJob.mockResolvedValue(unknownJob);
 
     await expect(
@@ -70,13 +77,13 @@ describe('addOrRequeueFailedJob', () => {
   });
 
   it('updates and retries a retained failed job without deleting its recovery point', async () => {
-    const updateData = vi.fn().mockResolvedValue(undefined);
-    const retry = vi.fn().mockResolvedValue(undefined);
-    const failedJob = {
-      getState: vi.fn().mockResolvedValue('failed'),
+    const updateData = vi.fn<Job<TestJobData>['updateData']>().mockResolvedValue(undefined);
+    const retry = vi.fn<Job<TestJobData>['retry']>().mockResolvedValue(undefined);
+    const failedJob = createMockJob({
+      getState: vi.fn<Job<TestJobData>['getState']>().mockResolvedValue('failed'),
       updateData,
       retry
-    } as unknown as Job<TestJobData>;
+    });
     getJob.mockResolvedValue(failedJob);
 
     await expect(
@@ -94,11 +101,11 @@ describe('addOrRequeueFailedJob', () => {
   });
 
   it('keeps an unfinished job without adding a duplicate', async () => {
-    const waitingJob = {
-      getState: vi.fn().mockResolvedValue('waiting'),
-      updateData: vi.fn(),
-      retry: vi.fn()
-    } as unknown as Job<TestJobData>;
+    const waitingJob = createMockJob({
+      getState: vi.fn<Job<TestJobData>['getState']>().mockResolvedValue('waiting'),
+      updateData: vi.fn<Job<TestJobData>['updateData']>(),
+      retry: vi.fn<Job<TestJobData>['retry']>()
+    });
     getJob.mockResolvedValue(waitingJob);
 
     await expect(
@@ -117,11 +124,11 @@ describe('addOrRequeueFailedJob', () => {
 
   it('does not hide an update error while the retained job is still failed', async () => {
     const error = new Error('redis unavailable');
-    const failedJob = {
-      getState: vi.fn().mockResolvedValue('failed'),
-      updateData: vi.fn().mockRejectedValue(error),
-      retry: vi.fn()
-    } as unknown as Job<TestJobData>;
+    const failedJob = createMockJob({
+      getState: vi.fn<Job<TestJobData>['getState']>().mockResolvedValue('failed'),
+      updateData: vi.fn<Job<TestJobData>['updateData']>().mockRejectedValue(error),
+      retry: vi.fn<Job<TestJobData>['retry']>()
+    });
     getJob.mockResolvedValue(failedJob);
 
     await expect(
@@ -139,14 +146,14 @@ describe('addOrRequeueFailedJob', () => {
 
   it('returns the job retried by another producer when retry races', async () => {
     const retryError = new Error('job is not in the failed state');
-    const failedJob = {
-      getState: vi.fn().mockResolvedValue('failed'),
-      updateData: vi.fn().mockResolvedValue(undefined),
-      retry: vi.fn().mockRejectedValue(retryError)
-    } as unknown as Job<TestJobData>;
-    const waitingJob = {
-      getState: vi.fn().mockResolvedValue('waiting')
-    } as unknown as Job<TestJobData>;
+    const failedJob = createMockJob({
+      getState: vi.fn<Job<TestJobData>['getState']>().mockResolvedValue('failed'),
+      updateData: vi.fn<Job<TestJobData>['updateData']>().mockResolvedValue(undefined),
+      retry: vi.fn<Job<TestJobData>['retry']>().mockRejectedValue(retryError)
+    });
+    const waitingJob = createMockJob({
+      getState: vi.fn<Job<TestJobData>['getState']>().mockResolvedValue('waiting')
+    });
     getJob.mockResolvedValueOnce(failedJob).mockResolvedValueOnce(waitingJob);
 
     await expect(
@@ -163,11 +170,11 @@ describe('addOrRequeueFailedJob', () => {
 
   it('keeps and surfaces a failed job when retry itself fails', async () => {
     const retryError = new Error('redis unavailable');
-    const failedJob = {
-      getState: vi.fn().mockResolvedValue('failed'),
-      updateData: vi.fn().mockResolvedValue(undefined),
-      retry: vi.fn().mockRejectedValue(retryError)
-    } as unknown as Job<TestJobData>;
+    const failedJob = createMockJob({
+      getState: vi.fn<Job<TestJobData>['getState']>().mockResolvedValue('failed'),
+      updateData: vi.fn<Job<TestJobData>['updateData']>().mockResolvedValue(undefined),
+      retry: vi.fn<Job<TestJobData>['retry']>().mockRejectedValue(retryError)
+    });
     getJob.mockResolvedValue(failedJob);
 
     await expect(
@@ -184,13 +191,13 @@ describe('addOrRequeueFailedJob', () => {
 
   it('recreates the job if retention cleanup removes it during recovery', async () => {
     const updateError = new Error('job no longer exists');
-    const failedJob = {
-      getState: vi.fn().mockResolvedValue('failed'),
-      updateData: vi.fn().mockRejectedValue(updateError),
-      retry: vi.fn()
-    } as unknown as Job<TestJobData>;
-    const replacementJob = { id: 'job-1' } as Job<TestJobData>;
-    getJob.mockResolvedValueOnce(failedJob).mockResolvedValueOnce(null);
+    const failedJob = createMockJob({
+      getState: vi.fn<Job<TestJobData>['getState']>().mockResolvedValue('failed'),
+      updateData: vi.fn<Job<TestJobData>['updateData']>().mockRejectedValue(updateError),
+      retry: vi.fn<Job<TestJobData>['retry']>()
+    });
+    const replacementJob = createMockJob({ id: 'job-1' });
+    getJob.mockResolvedValueOnce(failedJob).mockResolvedValueOnce(undefined);
     add.mockResolvedValue(replacementJob);
 
     await expect(
@@ -207,7 +214,7 @@ describe('addOrRequeueFailedJob', () => {
   });
 
   it('does not let a concurrent producer overwrite data after another recovery starts', async () => {
-    let state = 'failed';
+    let state: TestJobState = 'failed';
     let releaseUpdate!: () => void;
     const updateStarted = new Promise<void>((resolve) => {
       releaseUpdate = resolve;
@@ -216,18 +223,18 @@ describe('addOrRequeueFailedJob', () => {
     const updateBlocked = new Promise<void>((resolve) => {
       continueUpdate = resolve;
     });
-    const updateData = vi.fn(async () => {
+    const updateData = vi.fn<Job<TestJobData>['updateData']>(async () => {
       releaseUpdate();
       await updateBlocked;
     });
-    const retry = vi.fn(async () => {
+    const retry = vi.fn<Job<TestJobData>['retry']>(async () => {
       state = 'waiting';
     });
-    const failedJob = {
-      getState: vi.fn(async () => state),
+    const failedJob = createMockJob({
+      getState: vi.fn<Job<TestJobData>['getState']>(async () => state),
       updateData,
       retry
-    } as unknown as Job<TestJobData>;
+    });
     getJob.mockResolvedValue(failedJob);
 
     const firstRecovery = addOrRequeueFailedJob({

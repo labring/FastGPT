@@ -10,6 +10,7 @@ import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum
 } from '@fastgpt/global/core/workflow/node/constant';
+import { WorkflowTemplateBasicTypeSchema } from '@fastgpt/global/core/workflow/type';
 import type { WorkflowDocument } from '@fastgpt/global/core/workflow/type/document';
 import type { WorkflowExecutionEdge } from '@fastgpt/global/core/workflow/type/edge';
 import type {
@@ -826,7 +827,10 @@ export function createWorkflowLocalService(deps: WorkflowLocalServiceDeps): Work
           (doc) => doc.app,
           () => ({})
         );
-        const document = decompileStoreWorkflow({ workflow: raw as never, app: currentApp });
+        const document = decompileStoreWorkflow({
+          workflow: WorkflowTemplateBasicTypeSchema.parse(raw),
+          app: currentApp
+        });
         const dependencies = await buildDependencies(locale, dir);
         const systemConfigResult = await ensureSystemConfigNode({
           document,

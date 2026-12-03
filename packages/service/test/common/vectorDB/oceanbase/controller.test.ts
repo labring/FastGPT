@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Pool } from 'mysql2/promise';
+import type { Pool, PoolConnection } from 'mysql2/promise';
 import { ObClass } from '@fastgpt/service/common/vectorDB/oceanbase/controller';
 
 vi.unmock('@fastgpt/service/common/vectorDB/oceanbase/controller');
@@ -10,16 +10,24 @@ vi.mock('@fastgpt/service/common/vectorDB/constants', async (importOriginal) => 
 }));
 const connection = {
   query: vi.fn(),
-  beginTransaction: vi.fn(),
-  commit: vi.fn(),
-  rollback: vi.fn(),
-  release: vi.fn()
+  beginTransaction: vi.fn<PoolConnection['beginTransaction']>(),
+  commit: vi.fn<PoolConnection['commit']>(),
+  rollback: vi.fn<PoolConnection['rollback']>(),
+  release: vi.fn<PoolConnection['release']>()
 };
-const getConnection = vi.fn(async () => connection);
+const poolConnection: Partial<PoolConnection> = {
+  query: connection.query as PoolConnection['query'],
+  beginTransaction: connection.beginTransaction,
+  commit: connection.commit,
+  rollback: connection.rollback,
+  release: connection.release
+};
+const getConnection = vi.fn<Pool['getConnection']>(async () => poolConnection as PoolConnection);
 let previous: typeof global.obClient;
 beforeEach(() => {
   previous = global.obClient;
-  global.obClient = { getConnection } as unknown as Pool;
+  const mockPool: Partial<Pool> = { getConnection };
+  global.obClient = mockPool as Pool;
   for (const fn of Object.values(connection)) fn.mockReset();
   getConnection.mockClear();
   let index = 0;

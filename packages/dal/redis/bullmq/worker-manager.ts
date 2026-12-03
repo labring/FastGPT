@@ -1,11 +1,10 @@
 import { Worker, type Processor, type WorkerOptions } from 'bullmq';
 import type { RedisRuntime } from '../runtime/connection';
 import type { RedisRuntimeLogger } from '../types';
-import { closeWithTimeout, forceDisconnect } from './close';
+import { closeWithTimeout, forceDisconnect, getDisconnectableConnection } from './close';
 import { delay } from './constants';
 import { BullMQLifecycleListeners } from './listeners';
 import type {
-  BullMQDisconnectable,
   BullMQEventListener,
   BullMQRuntimeState,
   BullMQWorkerLifecycleOptions,
@@ -217,8 +216,7 @@ export class BullMQWorkerManager {
       timeoutMs: this.options.closeTimeoutMs
     }).catch((error) => {
       this.options.logger.warn('BullMQ worker close failed', { name, error });
-      const workerConnection = (worker as unknown as { connection?: BullMQDisconnectable })
-        .connection;
+      const workerConnection = getDisconnectableConnection(worker, 'connection');
       forceDisconnect({
         name,
         resource: 'worker connection',
@@ -228,9 +226,7 @@ export class BullMQWorkerManager {
         logger: this.options.logger
       });
 
-      const blockingConnection = (
-        worker as unknown as { blockingConnection?: BullMQDisconnectable }
-      ).blockingConnection;
+      const blockingConnection = getDisconnectableConnection(worker, 'blockingConnection');
       if (blockingConnection) {
         forceDisconnect({
           name,

@@ -281,7 +281,7 @@ function serializeValue(value: unknown, seen = new WeakSet<object>()): unknown {
 
     for (const key of Object.keys(value)) {
       if (!(key in serialized)) {
-        serialized[key] = serializeValue((value as unknown as Record<string, unknown>)[key], seen);
+        serialized[key] = serializeValue(Reflect.get(value, key), seen);
       }
     }
 
