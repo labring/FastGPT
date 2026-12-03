@@ -241,11 +241,12 @@ print(json.dumps({
     }
   });
 
-  it('运行时只读白名单排除宽泛根目录，并严格区分目录前缀与精确单文件匹配', () => {
+  it('运行时只读白名单排除宽泛根目录，区分目录/精确单文件，并允许受信任帧的包根目录元数据探测而不放开内容读取', () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'fastgpt-bootstrap-read-policy-'));
     const taskDir = join(fixtureRoot, 'task');
-    const allowedDir = join(fixtureRoot, 'runtime');
-    const siblingDir = join(fixtureRoot, 'runtime-sibling');
+    const pkgParentDir = join(fixtureRoot, 'python3.13');
+    const allowedDir = join(pkgParentDir, 'dist-packages');
+    const siblingDir = join(pkgParentDir, 'dist-packages-sibling');
     const outsideDir = join(fixtureRoot, 'outside');
     mkdirSync(taskDir, { recursive: true });
     mkdirSync(allowedDir, { recursive: true });
@@ -254,12 +255,17 @@ print(json.dumps({
 
     const allowedAsset = join(allowedDir, 'asset.txt');
     const siblingSecret = join(siblingDir, 'secret.txt');
+    const parentSecret = join(pkgParentDir, 'parent-secret.txt');
+    const missingMarker = join(pkgParentDir, '.matplotlib-repo');
+    const ancestorSiblingSecret = join(fixtureRoot, 'ancestor-secret.txt');
     const exactConfigFile = join(fixtureRoot, 'runtime.conf');
     const prefixSiblingFile = join(fixtureRoot, 'runtime.conf.extra');
     const outsideSecret = join(outsideDir, 'secret.txt');
 
     writeFileSync(allowedAsset, 'asset-ok', 'utf8');
     writeFileSync(siblingSecret, 'sibling-secret', 'utf8');
+    writeFileSync(parentSecret, 'parent-secret', 'utf8');
+    writeFileSync(ancestorSiblingSecret, 'ancestor-secret', 'utf8');
     writeFileSync(exactConfigFile, 'config-ok', 'utf8');
     writeFileSync(prefixSiblingFile, 'extra-secret', 'utf8');
     writeFileSync(outsideSecret, 'outside-secret', 'utf8');
@@ -274,19 +280,26 @@ bootstrap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bootstrap)
 
 collected_dirs, collected_files = bootstrap._collect_allowed_read_targets()
+collected_meta_dirs, collected_ancestors = bootstrap._collect_allowed_metadata_targets(collected_dirs)
 broad_roots = ('/', '/usr', '/usr/local', '/lib', '/etc', '/tmp')
 broad_roots_present = [root for root in broad_roots if root in collected_dirs or os.path.realpath(root) in collected_dirs]
+broad_meta_present = [root for root in ('/', '/usr', '/usr/local', '/usr/lib', '/usr/local/lib', '/lib', '/etc', '/tmp') if root in collected_meta_dirs or os.path.realpath(root) in collected_meta_dirs]
 
 allowed_dir = os.path.realpath(${JSON.stringify(allowedDir)})
+pkg_parent_dir = os.path.realpath(${JSON.stringify(pkgParentDir)})
+fixture_root = os.path.realpath(${JSON.stringify(fixtureRoot)})
 exact_file = os.path.realpath(${JSON.stringify(exactConfigFile)})
 
 bootstrap._init_task_tmpdir(${JSON.stringify(taskDir)})
 bootstrap._allowed_read_dirs = (allowed_dir,)
 bootstrap._allowed_read_files = frozenset({exact_file})
+bootstrap._allowed_metadata_dirs = (pkg_parent_dir,)
+bootstrap._allowed_metadata_ancestors = frozenset({fixture_root})
+bootstrap._install_os_guards()
 bootstrap._install_audit_hook()
 
-# 通过受信任运行时帧验证审计闭包对允许目录、精确单文件及其前缀兄弟路径的边界控制。
-trusted_ns = {}
+# 通过受信任运行时帧验证内容读取与元数据探测边界（覆盖 Python 3.13 Path.exists 对 .matplotlib-repo 的 stat 行为）。
+trusted_ns = {'os': os}
 exec(
     compile(
         """
@@ -294,8 +307,31 @@ def try_read(path):
     try:
         with open(path, 'r', encoding='utf-8') as f:
             return {'ok': True, 'data': f.read()}
-    except RuntimeError:
+    except (PermissionError, RuntimeError):
         return {'ok': False, 'data': None}
+
+def try_listdir(path):
+    try:
+        os.listdir(path)
+        return True
+    except (PermissionError, RuntimeError):
+        return False
+
+def try_stat(path):
+    try:
+        os.stat(path)
+        return 'ok'
+    except FileNotFoundError:
+        return 'enoent'
+    except (PermissionError, RuntimeError):
+        return 'blocked'
+
+def try_lstat(path):
+    try:
+        os.lstat(path)
+        return 'ok'
+    except (PermissionError, RuntimeError):
+        return 'blocked'
 """,
         '<frozen _test_trusted_reader>',
         'exec',
@@ -303,15 +339,47 @@ def try_read(path):
     trusted_ns,
 )
 try_read = trusted_ns['try_read']
+try_listdir = trusted_ns['try_listdir']
+try_stat = trusted_ns['try_stat']
+try_lstat = trusted_ns['try_lstat']
+
+# 用户帧直接调用 os.stat 访问包父目录仍必须阻断。
+user_ns = {'os': os}
+exec(
+    compile(
+        """
+def user_stat(path):
+    try:
+        os.stat(path)
+        return 'ok'
+    except FileNotFoundError:
+        return 'enoent'
+    except (PermissionError, RuntimeError):
+        return 'blocked'
+""",
+        '<sandbox-user>',
+        'exec',
+    ),
+    user_ns,
+)
 
 print(json.dumps({
     'broad_roots_present': broad_roots_present,
+    'broad_meta_present': broad_meta_present,
     'has_exact_files': len(collected_files) > 0,
+    'has_ancestors': len(collected_ancestors) > 0,
     'allowed_asset': try_read(${JSON.stringify(allowedAsset)}),
     'exact_config': try_read(${JSON.stringify(exactConfigFile)}),
     'sibling_dir_file': try_read(${JSON.stringify(siblingSecret)}),
     'prefix_sibling_file': try_read(${JSON.stringify(prefixSiblingFile)}),
     'outside_file': try_read(${JSON.stringify(outsideSecret)}),
+    'parent_secret_read': try_read(${JSON.stringify(parentSecret)}),
+    'parent_listdir': try_listdir(${JSON.stringify(pkgParentDir)}),
+    'missing_marker_stat': try_stat(${JSON.stringify(missingMarker)}),
+    'ancestor_exact_lstat': try_lstat(${JSON.stringify(fixtureRoot)}),
+    'ancestor_sibling_stat': try_stat(${JSON.stringify(ancestorSiblingSecret)}),
+    'outside_stat': try_stat(${JSON.stringify(outsideSecret)}),
+    'user_marker_stat': user_ns['user_stat'](${JSON.stringify(missingMarker)}),
 }))
 `;
 
@@ -326,12 +394,21 @@ print(json.dumps({
       expect(result.status, result.stderr).toBe(0);
       const payload = JSON.parse(result.stdout.trim());
       expect(payload.broad_roots_present).toEqual([]);
+      expect(payload.broad_meta_present).toEqual([]);
       expect(payload.has_exact_files).toBe(true);
+      expect(payload.has_ancestors).toBe(true);
       expect(payload.allowed_asset).toEqual({ ok: true, data: 'asset-ok' });
       expect(payload.exact_config).toEqual({ ok: true, data: 'config-ok' });
       expect(payload.sibling_dir_file).toEqual({ ok: false, data: null });
       expect(payload.prefix_sibling_file).toEqual({ ok: false, data: null });
       expect(payload.outside_file).toEqual({ ok: false, data: null });
+      expect(payload.parent_secret_read).toEqual({ ok: false, data: null });
+      expect(payload.parent_listdir).toBe(false);
+      expect(payload.missing_marker_stat).toBe('enoent');
+      expect(payload.ancestor_exact_lstat).toBe('ok');
+      expect(payload.ancestor_sibling_stat).toBe('blocked');
+      expect(payload.outside_stat).toBe('blocked');
+      expect(payload.user_marker_stat).toBe('blocked');
     } finally {
       rmSync(fixtureRoot, { recursive: true, force: true });
     }

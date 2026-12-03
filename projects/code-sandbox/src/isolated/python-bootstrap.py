@@ -69,6 +69,8 @@ _matplotlib_tmpdir = None
 _stdlib_prefixes = ()
 _allowed_read_dirs = ()
 _allowed_read_files = frozenset()
+_allowed_metadata_dirs = ()
+_allowed_metadata_ancestors = frozenset()
 
 _FORBIDDEN_ATTRS = frozenset({
     '__class__', '__base__', '__bases__', '__mro__', '__subclasses__',
@@ -366,6 +368,58 @@ def _collect_allowed_read_targets():
     return tuple(dict.fromkeys(resolved_dirs)), frozenset(resolved_files)
 
 
+def _collect_allowed_metadata_targets(allowed_read_dirs=None):
+    """收集包安装根目录的只读元数据探测范围（仅限 stat/lstat/access，不放开 open/listdir）。"""
+    dirs = _allowed_read_dirs if allowed_read_dirs is None else allowed_read_dirs
+    broad_metadata_roots = _BROAD_READ_ROOTS | frozenset({'/usr/lib', '/usr/local/lib'})
+    metadata_dir_candidates = []
+    try:
+        paths = _sysconfig.get_paths()
+        for key in ('purelib', 'platlib'):
+            value = paths.get(key)
+            if value:
+                metadata_dir_candidates.append(_os.path.dirname(_os.path.realpath(value)))
+    except Exception:
+        pass
+    for entry in sys.path:
+        if not entry or not isinstance(entry, str):
+            continue
+        try:
+            real_entry = _os.path.realpath(entry)
+        except Exception:
+            continue
+        if _os.path.basename(real_entry) in ('site-packages', 'dist-packages'):
+            metadata_dir_candidates.append(_os.path.dirname(real_entry))
+
+    resolved_metadata_dirs = []
+    for item in metadata_dir_candidates:
+        if not item or not isinstance(item, str):
+            continue
+        try:
+            real = _os.path.realpath(item)
+        except Exception:
+            continue
+        if real in broad_metadata_roots:
+            continue
+        resolved_metadata_dirs.append(real)
+
+    # Path.resolve()/realpath 在解析已授权资产路径时会沿祖先目录执行 lstat，
+    # 仅放行这些精确祖先目录节点本身的元数据探测，不递归放行其子路径。
+    ancestors = set()
+    for directory in dirs:
+        current = directory
+        while current:
+            parent = _os.path.dirname(current)
+            if not parent or parent == current:
+                if parent:
+                    ancestors.add(parent)
+                break
+            ancestors.add(parent)
+            current = parent
+
+    return tuple(dict.fromkeys(resolved_metadata_dirs)), frozenset(ancestors)
+
+
 def _create_builtins_proxy(original):
     """通过闭包封装原始 builtins 并设为只读，避免篡改共享 builtins 状态影响审计钩子。"""
     forbidden_builtins = _FORBIDDEN_BUILTINS
@@ -642,6 +696,46 @@ def _is_direct_user_fs_access():
     return _is_user_code_filename(_first_external_caller_filename())
 
 
+def _is_path_allowed_runtime_metadata(
+    path,
+    allowed_dirs=None,
+    allowed_files=None,
+    metadata_dirs=None,
+    metadata_ancestors=None,
+):
+    global _path_guard
+    dirs = _allowed_read_dirs if allowed_dirs is None else allowed_dirs
+    files = _allowed_read_files if allowed_files is None else allowed_files
+    meta_dirs = _allowed_metadata_dirs if metadata_dirs is None else metadata_dirs
+    ancestors = _allowed_metadata_ancestors if metadata_ancestors is None else metadata_ancestors
+    if not dirs and not files and not meta_dirs and not ancestors:
+        return False
+    try:
+        path_text = _os.fspath(path)
+    except Exception:
+        return False
+    if not isinstance(path_text, str):
+        return False
+    try:
+        _path_guard = True
+        candidate = _os.path.realpath(
+            path_text if _os.path.isabs(path_text) else _os.path.join(_os.getcwd(), path_text)
+        )
+        if candidate in files or candidate in ancestors:
+            return True
+        for directory in dirs:
+            if candidate == directory or candidate.startswith(directory.rstrip(_os.sep) + _os.sep):
+                return True
+        for directory in meta_dirs:
+            if candidate == directory or candidate.startswith(directory.rstrip(_os.sep) + _os.sep):
+                return True
+        return False
+    except Exception:
+        return False
+    finally:
+        _path_guard = False
+
+
 def _guard_fs_read_path(path):
     if _path_guard:
         return
@@ -650,6 +744,17 @@ def _guard_fs_read_path(path):
     if _is_direct_user_fs_access():
         raise PermissionError("File system access is only allowed in the task temporary directory")
     if not isinstance(path, int) and not _is_path_allowed_runtime_read(path):
+        raise PermissionError("File system access is only allowed in the task temporary directory")
+
+
+def _guard_fs_metadata_path(path):
+    if _path_guard:
+        return
+    if _is_path_under_task_tmp(path):
+        return
+    if _is_direct_user_fs_access():
+        raise PermissionError("File system access is only allowed in the task temporary directory")
+    if not isinstance(path, int) and not _is_path_allowed_runtime_metadata(path):
         raise PermissionError("File system access is only allowed in the task temporary directory")
 
 
@@ -672,6 +777,18 @@ def _install_os_guards():
 
         def guarded(path, *args, **kwargs):
             _guard_fs_read_path(path)
+            return original(path, *args, **kwargs)
+
+        setattr(_os, name, guarded)
+
+    def wrap_metadata_path(name):
+        original = getattr(_os, name, None)
+        if original is None:
+            return
+        _original_os_functions[name] = original
+
+        def guarded(path, *args, **kwargs):
+            _guard_fs_metadata_path(path)
             return original(path, *args, **kwargs)
 
         setattr(_os, name, guarded)
@@ -713,8 +830,10 @@ def _install_os_guards():
 
     _os.open = guarded_open
 
-    for name in ('listdir', 'scandir', 'stat', 'lstat', 'access', 'chdir'):
+    for name in ('listdir', 'scandir', 'chdir'):
         wrap_read_path(name)
+    for name in ('stat', 'lstat', 'access'):
+        wrap_metadata_path(name)
     for name in ('mkdir', 'makedirs', 'remove', 'unlink', 'rmdir', 'truncate', 'chmod', 'chown', 'utime'):
         wrap_write_path(name)
     for name in ('rename', 'replace', 'symlink', 'link'):
@@ -828,6 +947,10 @@ def _install_audit_hook():
         (directory, directory.rstrip(os_sep) + os_sep) for directory in _allowed_read_dirs
     )
     allowed_read_files = _allowed_read_files
+    allowed_metadata_dir_prefixes = _tuple(
+        (directory, directory.rstrip(os_sep) + os_sep) for directory in _allowed_metadata_dirs
+    )
+    allowed_metadata_ancestors = _allowed_metadata_ancestors
     thin_fs_wrappers = _THIN_FS_WRAPPER_SUFFIXES
     thin_fs_wrapper_frozen = _THIN_FS_WRAPPER_FROZEN
     path_guard_state = [False]
@@ -871,6 +994,22 @@ def _install_audit_hook():
         if candidate in allowed_read_files:
             return True
         for directory, prefix in allowed_read_dir_prefixes:
+            if candidate == directory or candidate.startswith(prefix):
+                return True
+        return False
+
+    def is_allowed_runtime_metadata(path):
+        if _isinstance(path, _int):
+            return True
+        candidate = resolve_path(path)
+        if candidate is None:
+            return False
+        if candidate in allowed_read_files or candidate in allowed_metadata_ancestors:
+            return True
+        for directory, prefix in allowed_read_dir_prefixes:
+            if candidate == directory or candidate.startswith(prefix):
+                return True
+        for directory, prefix in allowed_metadata_dir_prefixes:
             if candidate == directory or candidate.startswith(prefix):
                 return True
         return False
@@ -948,10 +1087,12 @@ def _install_audit_hook():
     read_events = frozenset({
         'os.listdir',
         'os.scandir',
+        'os.chdir',
+    })
+    metadata_events = frozenset({
         'os.stat',
         'os.lstat',
         'os.access',
-        'os.chdir',
     })
     write_events = frozenset({
         'os.mkdir',
@@ -988,6 +1129,12 @@ def _install_audit_hook():
             path = args[0] if _len(args) > 0 else None
             if not is_path_under_task_tmp(path):
                 if is_direct_user_fs_access() or not is_allowed_runtime_read(path):
+                    raise _runtime_error("File system access is only allowed in the task temporary directory")
+            return
+        if event in metadata_events:
+            path = args[0] if _len(args) > 0 else None
+            if not is_path_under_task_tmp(path):
+                if is_direct_user_fs_access() or not is_allowed_runtime_metadata(path):
                     raise _runtime_error("File system access is only allowed in the task temporary directory")
             return
         if event in write_events:
@@ -1193,7 +1340,7 @@ def _call_main(user_main, variables):
 
 
 def _run_task(msg):
-    global _allowed_modules, _builtins_proxy, _operator_proxy, _stdlib_prefixes, _allowed_read_dirs, _allowed_read_files, _request_count, _logs, _logs_truncated, _timeout_stage
+    global _allowed_modules, _builtins_proxy, _operator_proxy, _stdlib_prefixes, _allowed_read_dirs, _allowed_read_files, _allowed_metadata_dirs, _allowed_metadata_ancestors, _request_count, _logs, _logs_truncated, _timeout_stage
     _allowed_modules = set(msg.get('allowedModules', []))
     _init_request_limits(msg.get('requestLimits'))
     _request_count = 0
@@ -1214,6 +1361,9 @@ def _run_task(msg):
         _init_task_tmpdir(msg.get('taskTmpDir'))
         _stdlib_prefixes = _get_stdlib_prefixes()
         _allowed_read_dirs, _allowed_read_files = _collect_allowed_read_targets()
+        _allowed_metadata_dirs, _allowed_metadata_ancestors = _collect_allowed_metadata_targets(
+            _allowed_read_dirs
+        )
         _install_os_guards()
         _install_matplotlib_tmpdir_patch()
 

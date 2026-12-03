@@ -427,7 +427,7 @@ def main():
     ).rejects.toThrow(/not in the allowlist|Operation not permitted|EPERM/);
   });
 
-  it('真实容器内任务临时目录使用 128-bit 随机路径且禁止枚举 /tmp', async () => {
+  it('真实容器内任务临时目录使用 128-bit 随机路径并仅允许自身目录读写', async () => {
     const result = await runPython(`
 import platform
 
@@ -441,7 +441,7 @@ def main():
     list_blocked = False
     try:
         os_ref.listdir("/tmp")
-    except Exception:
+    except (PermissionError, RuntimeError):
         list_blocked = True
     return {"tmp": task_tmpdir, "data": data, "list_blocked": list_blocked}
 `);

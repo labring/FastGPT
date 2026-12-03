@@ -1,19 +1,12 @@
-import {
-  chmodSync,
-  chownSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync
-} from 'fs';
-import { randomBytes } from 'crypto';
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
 import { describe, expect, it, vi } from 'vitest';
+import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner';
 import {
   PYTHON_SANDBOX_GID,
+  PYTHON_SANDBOX_ROOT,
   PYTHON_SANDBOX_UID,
   shouldEnablePythonNativeIsolation
 } from '../../src/isolated/python-isolation-config';
@@ -133,27 +126,44 @@ print(json.dumps({
     expect(payload.write_error).toBeTypeOf('number');
   });
 
-  it('chroot /tmp 设为 0711 时阻止 sandbox 用户枚举兄弟任务目录，同时保留自身任务目录读写', () => {
-    const sandboxRoot = mkdtempSync(join(tmpdir(), 'fastgpt-python-native-tmp0711-'));
+  it('生产 chroot 目录权限阻止 sandbox 用户枚举 /tmp，同时保留自身任务目录读写', () => {
+    const existedBefore = existsSync(PYTHON_SANDBOX_ROOT);
+    const hostTmpRoot = join(PYTHON_SANDBOX_ROOT, 'tmp');
+    if (existedBefore && existsSync(hostTmpRoot)) {
+      // 若运行在生产镜像中，先从可信侧验证镜像构建期预设的根与 /tmp 权限，防止被 runner 覆盖掩盖回退。
+      const imageRootStat = statSync(PYTHON_SANDBOX_ROOT);
+      const imageTmpStat = statSync(hostTmpRoot);
+      expect(imageRootStat.uid).toBe(0);
+      expect(imageRootStat.mode & 0o777).toBe(0o755);
+      expect(imageTmpStat.uid).toBe(0);
+      expect(imageTmpStat.mode & 0o777).toBe(0o711);
+    }
+
+    const runner = new PythonIsolatedRunner(1);
+    const taskTmp: { hostPath: string; sandboxPath: string } = (runner as any).createTaskTmpDir();
     const probeScript = join(tmpdir(), `fastgpt-native-tmp0711-${Date.now()}.py`);
-    const chrootTmp = join(sandboxRoot, 'tmp');
-    const ownTaskName = `task-${randomBytes(16).toString('hex')}`;
-    const siblingTaskName = `task-${randomBytes(16).toString('hex')}`;
-    const ownTaskHostDir = join(chrootTmp, ownTaskName);
-    const siblingTaskHostDir = join(chrootTmp, siblingTaskName);
 
-    mkdirSync(ownTaskHostDir, { recursive: true, mode: 0o700 });
-    mkdirSync(siblingTaskHostDir, { recursive: true, mode: 0o700 });
-    chownSync(chrootTmp, 0, 0);
-    chmodSync(chrootTmp, 0o711);
-    chownSync(ownTaskHostDir, PYTHON_SANDBOX_UID, PYTHON_SANDBOX_GID);
-    chmodSync(ownTaskHostDir, 0o700);
-    chownSync(siblingTaskHostDir, PYTHON_SANDBOX_UID, PYTHON_SANDBOX_GID);
-    chmodSync(siblingTaskHostDir, 0o700);
+    try {
+      if (!existedBefore) {
+        // 非镜像环境由 createTaskTmpDir 首次创建根时对齐生产 0755，不改写已有生产根目录权限。
+        chmodSync(PYTHON_SANDBOX_ROOT, 0o755);
+      }
 
-    writeFileSync(
-      probeScript,
-      `
+      const rootStat = statSync(PYTHON_SANDBOX_ROOT);
+      const tmpStat = statSync(hostTmpRoot);
+      const taskStat = statSync(taskTmp.hostPath);
+      expect(rootStat.uid).toBe(0);
+      expect(rootStat.mode & 0o777).toBe(0o755);
+      expect(tmpStat.uid).toBe(0);
+      expect(tmpStat.mode & 0o777).toBe(0o711);
+      expect(taskTmp.sandboxPath).toMatch(/^\/tmp\/task-[0-9a-f]{32}$/);
+      expect(taskStat.uid).toBe(PYTHON_SANDBOX_UID);
+      expect(taskStat.gid).toBe(PYTHON_SANDBOX_GID);
+      expect(taskStat.mode & 0o777).toBe(0o700);
+
+      writeFileSync(
+        probeScript,
+        `
 import ctypes
 import errno
 import json
@@ -174,7 +184,7 @@ try:
 except OSError as exc:
     list_errno = exc.errno
 
-own_file = '/tmp/${ownTaskName}/ok.txt'
+own_file = ${JSON.stringify(`${taskTmp.sandboxPath}/ok.txt`)}
 with open(own_file, 'w', encoding='utf-8') as f:
     f.write('task-ok')
 with open(own_file, 'r', encoding='utf-8') as f:
@@ -186,23 +196,28 @@ print(json.dumps({
     "own_data": own_data
 }), flush=True)
 `,
-      'utf8'
-    );
+        'utf8'
+      );
 
-    const result = spawnSync('python3', ['-u', probeScript], {
-      cwd: sandboxRoot,
-      encoding: 'utf8',
-      timeout: 5000
-    });
-    rmSync(probeScript, { force: true });
-    rmSync(sandboxRoot, { recursive: true, force: true });
+      const result = spawnSync('python3', ['-u', probeScript], {
+        cwd: PYTHON_SANDBOX_ROOT,
+        encoding: 'utf8',
+        timeout: 5000
+      });
 
-    expect(result.status, result.stderr).toBe(0);
-    const payload = JSON.parse(result.stdout.trim());
-    expect(payload).toEqual({
-      uid: PYTHON_SANDBOX_UID,
-      list_blocked: true,
-      own_data: 'task-ok'
-    });
+      expect(result.status, result.stderr).toBe(0);
+      const payload = JSON.parse(result.stdout.trim());
+      expect(payload).toEqual({
+        uid: PYTHON_SANDBOX_UID,
+        list_blocked: true,
+        own_data: 'task-ok'
+      });
+    } finally {
+      rmSync(probeScript, { force: true });
+      rmSync(taskTmp.hostPath, { recursive: true, force: true });
+      if (!existedBefore) {
+        rmSync(PYTHON_SANDBOX_ROOT, { recursive: true, force: true });
+      }
+    }
   });
 });
