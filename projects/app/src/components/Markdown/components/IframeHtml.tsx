@@ -253,9 +253,11 @@ const IframeHtmlCodeBlock = ({
       w="100%"
       my={3}
       bg={'white'}
+      border={'1px solid'}
+      borderColor={'myGray.200'}
       borderRadius={'md'}
       overflow={'hidden'}
-      boxShadow={'1.5'}
+      boxShadow={'0px 1px 2px 0px rgba(19, 51, 107, 0.08)'}
     >
       {/* 顶部 Header：与浅色代码块视觉保持统一 */}
       <Flex
