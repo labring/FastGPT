@@ -1148,6 +1148,26 @@ describe('withTeamResourceQuotaLock', () => {
     const teamBCriticalGate = new Promise<void>((resolve) => {
       releaseTeamBCritical = resolve;
     });
+    let markTeamARequestedInstanceLock!: () => void;
+    const teamARequestedInstanceLock = new Promise<void>((resolve) => {
+      markTeamARequestedInstanceLock = resolve;
+    });
+
+    let instanceLockAttempts = 0;
+    const originalWithConcurrency = LeaseCache.prototype.withConcurrency;
+    vi.spyOn(LeaseCache.prototype, 'withConcurrency').mockImplementation(function (
+      this: LeaseCache,
+      options
+    ) {
+      if (options.key === 'quota:instance:app') {
+        instanceLockAttempts += 1;
+        // 第 1 次由 Team B 申请，第 2 次即 Team A 释放团队锁后升级申请实例锁
+        if (instanceLockAttempts === 2) {
+          markTeamARequestedInstanceLock();
+        }
+      }
+      return originalWithConcurrency.call(this, options);
+    });
 
     let teamAPlanCalls = 0;
     vi.spyOn(walletUtils, 'getTeamStandPlan').mockImplementation(async ({ teamId }) => {
@@ -1158,7 +1178,7 @@ describe('withTeamResourceQuotaLock', () => {
           await teamAPlanGate;
         }
       }
-      return { standard: { maxAppAmount: 10 } } as any;
+      return { standard: undefined };
     });
     vi.spyOn(MongoApp, 'countDocuments').mockImplementation(async () => totalApps);
 
@@ -1183,9 +1203,9 @@ describe('withTeamResourceQuotaLock', () => {
     });
     await teamBInCritical;
 
-    // 3. 放行 Team A：未持实例锁时读到新上限必须中止当前尝试并排队等待实例锁，不得与 Team B 同时看到 0
+    // 3. 放行 Team A 并等待其确已触发第二次实例锁申请，再验证尚未出现提前写入
     releaseTeamAPlanRead();
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await teamARequestedInstanceLock;
     expect(totalApps).toBe(0);
 
     // 4. 放行 Team B 提交后，Team A 取得实例锁重算看到 totalApps = 1，被实例上限拒绝
@@ -1201,8 +1221,8 @@ describe('withTeamResourceQuotaLock', () => {
     let totalDatasets = 0;
     let attempts = 0;
     vi.spyOn(walletUtils, 'getTeamStandPlan').mockResolvedValue({
-      standard: { maxDatasetAmount: 10 }
-    } as any);
+      standard: undefined
+    });
     vi.spyOn(MongoDataset, 'countDocuments').mockImplementation(async () => totalDatasets);
 
     const req = withTeamResourceQuotaLock({ teamId: teamA, resource: 'dataset' }, async (lease) => {

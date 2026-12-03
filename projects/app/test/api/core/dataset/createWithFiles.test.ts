@@ -289,9 +289,10 @@ describe('create dataset with files rollback and post-commit lease loss', () => 
     const deleteJobSpy = vi
       .spyOn(S3PrivateBucket.prototype, 'addDeleteJob')
       .mockResolvedValue(undefined);
-    vi.mocked(mongoSessionRun).mockImplementationOnce(async () => {
+    const unknownOutcomeSpy = vi.fn(async () => {
       throw new DbTransactionOutcomeUnknownError(new Error('network error during commit'));
     });
+    vi.mocked(mongoSessionRun).mockImplementationOnce(unknownOutcomeSpy);
 
     try {
       const res = await Call<
@@ -307,6 +308,7 @@ describe('create dataset with files rollback and post-commit lease loss', () => 
       });
 
       expect(res.code).not.toBe(200);
+      expect(unknownOutcomeSpy).toHaveBeenCalledTimes(1);
       expect(deleteJobSpy).not.toHaveBeenCalled();
       expect(await bucket.client.checkObjectExists({ key: sourceKey })).toMatchObject({
         exists: true
