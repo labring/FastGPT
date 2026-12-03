@@ -140,11 +140,10 @@ export class S3BaseBucket {
     }
   }
 
-  async move({ from, to }: { from: string; to: string }): Promise<void> {
-    await this.copy({ from, to, options: { temporary: false } });
-    await this.removeObject(from);
-  }
-
+  /**
+   * 服务端同桶拷贝对象。
+   * 默认写入 24h 临时 TTL，需在数据库事务内通过 `removeS3TTL` 转正，防止事务回滚泄漏孤儿对象。
+   */
   async copy({
     from,
     to,
@@ -158,7 +157,7 @@ export class S3BaseBucket {
   }) {
     assertStorageObjectKey(to, 'targetKey');
     const targetKey = to;
-    if (options?.temporary) {
+    if (options?.temporary ?? true) {
       await injectRepo(S3TtlRepoToken).create({
         minioKey: targetKey,
         bucketName: this.bucketName,

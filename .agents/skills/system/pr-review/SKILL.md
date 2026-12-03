@@ -92,7 +92,7 @@ git -C "$WORKTREE" submodule update --init --recursive -- pro
    - **兼容性与升级**：核对**已发布版本**存量数据兼容（以 `document/content/self-host/upgrading/` 为准：`sidebarTag: 进行中` 且无 `releaseTime` 为未发布开发态，不构成兼容约束）、Zod 枚举（[历史兼容规范](../../../code/syntax.md#zod-枚举变更与历史兼容)）、Mongo 索引（`AGENTS.md`）、自动迁移（`system-migration-development` skill）、对外 API/OpenAPI 契约、配置默认值、旧节点/插件、主仓与 `pro` 及前后端滚动兼容与 `pro` submodule 同步。未声明且无迁移路径的破坏性变更阻断。
    - **FastGPT 专属坑点（按改动触发核对）**：
      - **权限与安全**：追踪 `teamId`/用户/API key 可信来源，批量/子资源/文件分别鉴权，拒绝前不产生写入/扣费/队列副作用；Mongo 查询不透传不可信操作符；`select: false` 不代替脱敏，不把完整对话或用户输入写入日志/遥测。
-     - **查询与数据**：投影过滤 `content`/`vectorData`/`fileContent` 等大字段；高频查询结合复合索引前缀评估，不因缺单列索引断言全表扫描。
+     - **查询与数据**：投影过滤 `content`/`vectorData`/`fileContent` 等大字段；高频查询结合复合索引前缀评估，不因缺单列索引断言全表扫描；S3 读写与删除按[对象存储与事务一致性规范](../../../code/syntax.md#对象存储s3与数据库事务一致性)隔离事务边界。
      - **Mongo / OceanBase 双架构与 DAL 迁移**：凡涉及 `packages/dal/db/**`、`pro/admin/src/dal/db/**`、`packages/dal/package.json` 的 `./db/*` 导出或 DAL 边界规则（`packages/dal/privateBoundary.*` / `vitestBoundary.ts`）、存量 Mongo Schema/Model 迁入领域仓储，或双引擎运行/事务桥接/索引同步改造的 PR，必须读取并执行 [Mongo / OceanBase 双架构与 DAL 仓储迁移专项审查](references/multi-db-dal-review.md)，按实际受影响链路核验 Schema/索引零漂移、原 MongoDB 功能零回归、受影响链路实库与测试环境集成证据、自底向上无交叉引用架构、代码收敛防冗余及双引擎分期边界。
      - **错误与日志**：API/worker 外层已兜底时不要求 service 层层 try-catch；独立异步任务不能仅写 `void promise` 而丢失 rejection；日志按 [Logger 规范](../../../design/common/logger/index.md) 传 Error 对象与上下文并控高频等级。
      - **前端与 i18n**：样式优先 Chakra UI props 与 `styles/theme.ts`；用户可见文案用 `t`、服务端用 `i18nT`，**每个 key 必须以完整静态字面量注册**（禁止模板拼接、变量或三元表达式拼出 key，防清理脚本误删和裸显；从已静态注册的映射中运行时选取完整 key 属允许路径，见[i18n 文案](../../../code/syntax.md#i18n-文案)），核对各语言包齐全。

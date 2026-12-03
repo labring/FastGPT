@@ -189,10 +189,6 @@ const createMockBucketClass = (defaultName: string) => {
     async statObject() {
       return { size: 0, etag: 'mock-etag' };
     }
-    async move({ from, to }: { from: string; to: string }) {
-      await this.client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
-      await this.client.deleteObject({ key: from });
-    }
     async copy({ from, to }: { from: string; to: string }) {
       await this.client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
     }
