@@ -3,12 +3,23 @@ import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import {
   createDefaultInstanceConfig,
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
+import * as diskCheckModule from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
 import { invalidateIdeAgentPasswordCache } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
+import * as pvcResizeService from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
+import * as volumeService from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import { sandboxShellTool } from '@fastgpt/service/core/ai/sandbox/application/toolCall/shell.tool';
+
+const markDockerRedZone = (claimName: string, limitBytes = 1024 * 1024 * 1024) =>
+  redisCacheAdapter.set({
+    key: asRedisLogicalKey(`agent-sandbox:docker-disk-exceeded:${claimName}`),
+    value: JSON.stringify({ usedBytes: limitBytes + 1024, limitBytes }),
+    ttlMs: 60_000
+  });
 
 const createSandboxInstance = (options: { withDiskProbe?: boolean; id?: string } = {}) =>
   ({
@@ -17,6 +28,8 @@ const createSandboxInstance = (options: { withDiskProbe?: boolean; id?: string }
     exec: vi.fn(async () => ({ stdout: 'out', stderr: '', exitCode: 0, truncated: false })),
     opensandbox: {
       id: options.id ?? 'sbx-shell-1',
+      sandboxId: `logical-${options.id ?? 'sbx-shell-1'}`,
+      workspaceClaimName: `claim-${options.id ?? 'sbx-shell-1'}`,
       deleteFiles: vi.fn(async () => []),
       ...(options.withDiskProbe
         ? {
@@ -33,14 +46,19 @@ const createSandboxInstance = (options: { withDiskProbe?: boolean; id?: string }
 
 describe('sandboxShellTool', () => {
   const originalFetch = globalThis.fetch;
+  let enqueueSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     global.systemInstanceConfig = createDefaultInstanceConfig();
     invalidateIdeAgentPasswordCache();
     getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'kubernetes';
+    enqueueSpy = vi
+      .spyOn(diskCheckModule, 'enqueueSandboxDiskCheck')
+      .mockImplementation(() => undefined);
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     globalThis.fetch = originalFetch;
     invalidateIdeAgentPasswordCache();
     global.systemInstanceConfig = createDefaultInstanceConfig();
@@ -83,37 +101,83 @@ describe('sandboxShellTool', () => {
     });
   });
 
-  it('probes filesystem statvfs under kubernetes dynamic PVC resize and still runs direct bash without prlimit', async () => {
-    getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'kubernetes';
-    getTestInstanceConfig().subservice.agentSandbox.opensandbox.enableDynamicPvcResize = true;
+  it('skips pre-write statvfs under K8s dynamic PVC resize, ignores non-PVC disk errors when workspace is healthy, and expands without replaying when workspace is under pressure', async () => {
     const MIB = 1024 * 1024;
-    const fetchMock = vi.fn<typeof fetch>(
-      async () =>
-        new Response(
-          JSON.stringify({
-            totalBytes: 990 * MIB,
-            usedBytes: 100 * MIB,
-            availableBytes: 850 * MIB
-          }),
-          { status: 200 }
-        )
-    );
+    const cfg = getTestInstanceConfig().subservice.agentSandbox;
+    Object.assign(cfg.opensandbox, { runtime: 'kubernetes', enableDynamicPvcResize: true });
+    cfg.common.storageSizeGi = 5;
+    pvcResizeService.resetSandboxPvcResizeStateForTest();
+
+    const fsRes = (usedMiB: number, availableMiB: number, totalMiB = 990) =>
+      new Response(
+        JSON.stringify({
+          totalBytes: totalMiB * MIB,
+          usedBytes: usedMiB * MIB,
+          availableBytes: availableMiB * MIB
+        }),
+        { status: 200 }
+      );
+    const fetchMock = vi.fn<typeof fetch>();
     globalThis.fetch = fetchMock;
+    const claimName = 'fastgpt-session-shell-0';
+    const resizeSpy = vi
+      .spyOn(volumeService, 'resizeSessionVolume')
+      .mockResolvedValue({ claimName, resized: true, capacityBytes: 2048 * MIB });
 
     const sandbox = createSandboxInstance({ withDiskProbe: true, id: 'sbx-k8s-dyn-shell' });
-    sandbox.opensandbox.workspaceClaimName = 'fastgpt-session-shell-0';
+    sandbox.opensandbox.workspaceClaimName = claimName;
 
-    const result = await sandboxShellTool.execute({
+    // 1. 正常执行：写前 0 同步 statvfs RTT，不进入 runWithRecovery
+    const okRes = await sandboxShellTool.execute({
       sandboxInstance: sandbox,
       params: { command: 'echo k8s-dyn' }
     });
+    expect(okRes.response).toBe('out');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sandbox.runWithRecovery).not.toHaveBeenCalled();
 
-    expect(result.response).toBe('out');
-    expect(fetchMock).toHaveBeenCalledWith(
-      'http://127.0.0.1:1319/filesystem-usage',
-      expect.objectContaining({ method: 'GET' })
-    );
-    expect(sandbox.exec).toHaveBeenCalledWith(`exec /bin/bash -c 'echo k8s-dyn' 2>&1`);
+    // 2. `/tmp` 满盘但工作卷仍有充足空间：不 PATCH PVC，也不误报工作卷已扩容
+    sandbox.exec.mockResolvedValueOnce({
+      stdout: '',
+      stderr: 'mktemp: failed in /tmp: No space left on device',
+      exitCode: 1
+    });
+    fetchMock.mockResolvedValueOnce(fsRes(100, 840));
+    const tmpRes = await sandboxShellTool.execute({
+      sandboxInstance: sandbox,
+      params: { command: 'build-using-tmp' }
+    });
+    expect(resizeSpy).not.toHaveBeenCalled();
+    expect(tmpRes.response).not.toContain('automatically expanded');
+    expect(tmpRes.response).toContain('Sandbox disk space is full');
+
+    // 3. 工作卷达到水位：触发 +1Gi 在线扩容、绝不重放命令，并提示核查半成品
+    vi.useFakeTimers();
+    try {
+      sandbox.exec.mockResolvedValueOnce({
+        stdout: '',
+        stderr: "dd: error writing 'big.bin': No space left on device",
+        exitCode: 1
+      });
+      fetchMock.mockResolvedValueOnce(fsRes(900, 40)).mockResolvedValue(fsRes(900, 1050, 1998));
+      const p = sandboxShellTool.execute({
+        sandboxInstance: sandbox,
+        params: { command: 'dd if=/dev/zero of=big.bin bs=1M count=2048' }
+      });
+      await vi.runAllTimersAsync();
+      const enospcRes = await p;
+
+      expect(resizeSpy).toHaveBeenCalledExactlyOnceWith(claimName, {
+        storageSize: '2Gi',
+        signal: expect.any(AbortSignal)
+      });
+      expect(sandbox.exec).toHaveBeenCalledTimes(3);
+      expect(enospcRes.response).toContain('automatically expanded');
+      expect(enospcRes.response).toContain('NOT automatically re-run');
+    } finally {
+      vi.useRealTimers();
+      pvcResizeService.resetSandboxPvcResizeStateForTest();
+    }
   });
 
   it('does not block foreground exit when background child inherits file-backed stdout/stderr and preserves truncation notices', async () => {
@@ -214,123 +278,92 @@ describe('sandboxShellTool', () => {
     expect(upstreamTruncatedRes.response).not.toMatch(/Showing last \d+ of \d+ lines/);
   });
 
-  it('preserves stdout and exit code via PIPESTATUS in exceeded docker mode without tail, mkfifo, or python3', async () => {
-    getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'docker';
-    const limit = 1024 * 1024 * 1024;
-    globalThis.fetch = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ usedBytes: limit + 1024, limitBytes: limit }), {
-          status: 200
-        })
-    ) as unknown as typeof fetch;
-
-    const sandbox = createSandboxInstance({ withDiskProbe: true, id: 'sbx-docker-exceeded-pipe' });
-    sandbox.exec.mockImplementationOnce(async (script: string) => {
-      expect(script).toBe(
-        `prlimit --fsize=0:0 -- /bin/bash -c 'echo ready; exit 7' 2>&1 | cat; exit "\${PIPESTATUS[0]}"`
-      );
-      expect(script).not.toContain('tail');
-      expect(script).not.toContain('mkfifo');
-      expect(script).not.toContain('python3');
-      // 在无 Linux prlimit 的宿主（如 macOS）剥离 prlimit 前缀，真实验证管道 + PIPESTATUS[0] 透传 stdout 与退出码。
-      const runnableScript = script.replaceAll(/prlimit --fsize=\d+:\d+ -- /g, '');
-      const proc = spawnSync('/bin/bash', ['-c', runnableScript], {
-        encoding: 'utf8',
-        timeout: 5_000
-      });
-      return {
-        stdout: proc.stdout,
-        stderr: proc.stderr,
-        exitCode: proc.status ?? 1,
-        truncated: false
-      };
-    });
-
-    const result = await sandboxShellTool.execute({
-      sandboxInstance: sandbox,
-      params: { command: 'echo ready; exit 7' }
-    });
-
-    expect(result.response).toContain('ready');
-    expect(result.response).toContain('Command exited with code 7');
-    expect(result.response).toContain('RLIMIT_FSIZE=0');
-  });
-
-  it('uses container effective limitBytes for prlimit without tail wrapper when instance storageSizeGi changes', async () => {
+  it('skips WAN probe and runWithRecovery in green docker mode, applying static storageSizeGi prlimit directly', async () => {
     getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'docker';
     getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 4;
-    const containerLimit = 1024 * 1024 * 1024;
-    globalThis.fetch = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ usedBytes: 1024, limitBytes: containerLimit }), {
-          status: 200
-        })
-    ) as unknown as typeof fetch;
+    const expectedLimit = 4 * 1024 * 1024 * 1024;
+    const fetchMock = vi.fn<typeof fetch>();
+    globalThis.fetch = fetchMock;
 
-    const sandbox = createSandboxInstance({ withDiskProbe: true, id: 'sbx-docker-limit-sync' });
+    const sandbox = createSandboxInstance({ id: 'sbx-docker-green' });
     await sandboxShellTool.execute({
       sandboxInstance: sandbox,
       params: { command: 'echo hi' }
     });
 
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(sandbox.runWithRecovery).not.toHaveBeenCalled();
     const [executedScript] = sandbox.exec.mock.calls[0]!;
     expect(executedScript).toBe(
-      `prlimit --fsize=${containerLimit}:${containerLimit} -- /bin/bash -c 'echo hi' 2>&1; exit $?`
+      `prlimit --fsize=${expectedLimit}:${expectedLimit} -- /bin/bash -c 'echo hi' 2>&1; exit $?`
     );
   });
 
-  it('degrades to prlimit --fsize=0:0 with agent cleanup guidance when docker disk quota is exceeded', async () => {
+  it('degrades to prlimit --fsize=0:0 purely from Redis cache, preserves stdout/exit via PIPESTATUS, enqueues check, and restores once Redis clears', async () => {
     getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'docker';
     getTestInstanceConfig().subservice.agentSandbox.common.storageSizeGi = 1;
     const limit = 1024 * 1024 * 1024;
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ usedBytes: limit + 10 * 1024 * 1024 }), { status: 200 })
-      )
-      .mockResolvedValueOnce(new Response(JSON.stringify({ usedBytes: 1024 }), { status: 200 }));
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const fetchMock = vi.fn<typeof fetch>();
+    globalThis.fetch = fetchMock;
 
-    const sandbox = createSandboxInstance({ withDiskProbe: true, id: 'sbx-docker-exceeded' });
-    sandbox.exec.mockResolvedValueOnce({
-      stdout: 'removed big.bin',
-      stderr: '',
-      exitCode: 0,
-      truncated: false
-    });
+    const sandbox = createSandboxInstance({ id: 'sbx-docker-exceeded' });
+    const claimName = sandbox.opensandbox.workspaceClaimName;
+    const redKey = asRedisLogicalKey(`agent-sandbox:docker-disk-exceeded:${claimName}`);
+    try {
+      await markDockerRedZone(claimName, limit);
+      sandbox.exec.mockImplementationOnce(async (script: string) => {
+        expect(script).toBe(
+          `prlimit --fsize=0:0 -- /bin/bash -c 'echo ready; exit 7' 2>&1 | cat; exit "\${PIPESTATUS[0]}"`
+        );
+        expect(script).not.toContain('tail');
+        expect(script).not.toContain('mkfifo');
+        expect(script).not.toContain('python3');
+        // 在无 Linux prlimit 的宿主（如 macOS）剥离 prlimit 前缀，真实验证管道 + PIPESTATUS[0] 透传 stdout 与退出码。
+        const runnableScript = script.replaceAll(/prlimit --fsize=\d+:\d+ -- /g, '');
+        const proc = spawnSync('/bin/bash', ['-c', runnableScript], {
+          encoding: 'utf8',
+          timeout: 5_000
+        });
+        return {
+          stdout: proc.stdout,
+          stderr: proc.stderr,
+          exitCode: proc.status ?? 1,
+          truncated: false
+        };
+      });
 
-    const result = await sandboxShellTool.execute({
-      sandboxInstance: sandbox,
-      params: { command: 'rm -f /home/sandbox/workspace/big.bin' }
-    });
+      const result = await sandboxShellTool.execute({
+        sandboxInstance: sandbox,
+        params: { command: 'echo ready; exit 7' }
+      });
 
-    const [firstScript] = sandbox.exec.mock.calls[0]!;
-    expect(firstScript).toBe(
-      `prlimit --fsize=0:0 -- /bin/bash -c 'rm -f /home/sandbox/workspace/big.bin' 2>&1 | cat; exit "\${PIPESTATUS[0]}"`
-    );
-    expect(firstScript).not.toContain('tail');
-    expect(firstScript).not.toContain('mkfifo');
-    expect(firstScript).not.toContain('python3');
-    expect(result.response).toContain('removed big.bin');
-    expect(result.response).toContain('RLIMIT_FSIZE=0');
-    expect(result.response).toContain('/home/sandbox');
+      expect(result.response).toContain('ready');
+      expect(result.response).toContain('Command exited with code 7');
+      expect(result.response).toContain('RLIMIT_FSIZE=0');
+      expect(result.response).toContain('/home/sandbox');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(sandbox.runWithRecovery).not.toHaveBeenCalled();
+      expect(enqueueSpy).toHaveBeenCalledWith(sandbox.opensandbox);
 
-    // 下次执行将向容器实时复核，容量降回上限以下后自动恢复正常单文件配额。
-    await sandboxShellTool.execute({
-      sandboxInstance: sandbox,
-      params: { command: 'echo ok' }
-    });
-    const [secondScript] = sandbox.exec.mock.calls[1]!;
-    expect(secondScript).toBe(
-      `prlimit --fsize=${limit}:${limit} -- /bin/bash -c 'echo ok' 2>&1; exit $?`
-    );
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+      // 后台 10s 延迟 MQ 检查清理 Redis 键后，前台直接恢复正常单文件配额且全程 0 WAN RTT。
+      await redisCacheAdapter.delete(redKey);
+      await sandboxShellTool.execute({
+        sandboxInstance: sandbox,
+        params: { command: 'echo ok' }
+      });
+      const [secondScript] = sandbox.exec.mock.calls[1]!;
+      expect(secondScript).toBe(
+        `prlimit --fsize=${limit}:${limit} -- /bin/bash -c 'echo ok' 2>&1; exit $?`
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      await redisCacheAdapter.delete(redKey);
+    }
   });
 
-  it('appends cleanup guidance on ENOSPC or Docker SIGXFSZ non-zero exit without false positives on exit 0', async () => {
+  it('appends cleanup guidance on ENOSPC or Docker SIGXFSZ non-zero exit and avoids false positives on exit 0', async () => {
     const sandbox = createSandboxInstance();
 
-    // K8s 命令非零退出且输出包含 No space left on device → 追加清理指引（不提 RLIMIT_FSIZE=0）。
     sandbox.exec.mockResolvedValueOnce({
       stdout: '',
       stderr: "dd: error writing 'big.bin': No space left on device",
@@ -346,7 +379,6 @@ describe('sandboxShellTool', () => {
     expect(fullRes.response).toContain('Sandbox disk space is full');
     expect(fullRes.response).not.toContain('RLIMIT_FSIZE=0');
 
-    // exitCode=0 时即便输出含关键词也不误报（如 grep 日志）。
     sandbox.exec.mockResolvedValueOnce({
       stdout: 'app.log:12: No space left on device',
       stderr: '',
@@ -359,14 +391,9 @@ describe('sandboxShellTool', () => {
     });
     expect(grepRes.response).not.toContain('Sandbox disk space is full');
 
-    // Docker 正常态下运行期单文件触发 SIGXFSZ：通过真实外层 bash 回收子进程信号，确保正常退出 153 而非被 execd 报成 -1。
+    // Docker 绿区下运行期单文件触发 SIGXFSZ：返回 153 提示。
     getTestInstanceConfig().subservice.agentSandbox.opensandbox.runtime = 'docker';
-    const limit = 1024 * 1024 * 1024;
-    globalThis.fetch = vi.fn(
-      async () =>
-        new Response(JSON.stringify({ usedBytes: 1024, limitBytes: limit }), { status: 200 })
-    ) as unknown as typeof fetch;
-    const dockerSandbox = createSandboxInstance({ withDiskProbe: true, id: 'sbx-docker-sigxfsz' });
+    const dockerSandbox = createSandboxInstance({ id: 'sbx-docker-sigxfsz' });
     dockerSandbox.exec.mockImplementationOnce(async (script: string) => {
       const runnableScript = script.replaceAll(/prlimit --fsize=\d+:\d+ -- /g, '');
       const proc = spawnSync('/bin/bash', ['-c', runnableScript], {

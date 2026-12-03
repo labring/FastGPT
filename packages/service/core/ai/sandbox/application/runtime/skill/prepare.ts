@@ -9,7 +9,7 @@ import { joinSandboxPath } from '../../../utils';
 import { DEFAULT_GITIGNORE_CONTENT } from '../../../../skill/package/constants';
 import { openSkillPackageTarZstStream } from '../../../../skill/package/storage';
 import { extractToSandboxDirectory } from '../../ideAgent';
-import { runWithSandboxPvcMaxCapacityRetry } from '../../pvcResize/service';
+import { runWithSandboxPvcDiskFullRetry } from '../../pvcResize/service';
 
 /** 从对象存储流式读取 Skill 包（`.tar.zst` 直传、`.zip` 走 HTTP Range 实时转码）并解压至当前工作目录。 */
 export const deploySkillPackage =
@@ -26,8 +26,9 @@ export const deploySkillPackage =
     await context.sandbox.createDirectories([skillsRootPath]);
 
     onProgress?.('downloadingPackage');
-    await runWithSandboxPvcMaxCapacityRetry({
+    await runWithSandboxPvcDiskFullRetry({
       sandbox: context.sandbox,
+      strategy: 'max',
       signal: context.lease?.signal,
       assertValid: context.lease?.assertValid,
       run: () =>

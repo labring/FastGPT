@@ -960,7 +960,7 @@ describe('getAgentSkillInfos recursive scan', () => {
       }
     ]);
   });
-  it('cleans temp dirs and retries sequentially on ENOSPC via runWithSandboxPvcMaxCapacityRetry', async () => {
+  it('cleans temp dirs and retries sequentially on ENOSPC via runWithSandboxPvcDiskFullRetry', async () => {
     const user = await getUser(`runtime-skill-enospc-${getNanoid(6)}`);
     const { teamId, tmbId } = user;
     const versionId = new Types.ObjectId();
@@ -982,8 +982,9 @@ describe('getAgentSkillInfos recursive scan', () => {
     const events: string[] = [];
     const defaultExtractImpl = ideAgentMocks.extractToSandboxDirectory.getMockImplementation();
     const retrySpy = vi
-      .spyOn(pvcResizeService, 'runWithSandboxPvcMaxCapacityRetry')
-      .mockImplementationOnce(async ({ beforeRetry, run }) => {
+      .spyOn(pvcResizeService, 'runWithSandboxPvcDiskFullRetry')
+      .mockImplementationOnce(async ({ strategy, beforeRetry, run }) => {
+        expect(strategy).toBe('max');
         try {
           return await run();
         } catch (error) {
