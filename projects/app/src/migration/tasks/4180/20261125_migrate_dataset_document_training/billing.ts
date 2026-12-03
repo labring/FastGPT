@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
 import type { mongo } from 'mongoose';
 import { Types, type ClientSession } from '@fastgpt/service/common/mongo';
-import { isObjectId } from '@fastgpt/global/common/string/utils';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
-import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
+import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
 import { teamPoint } from '@fastgpt/service/support/wallet/sub/utils';
-import { getTrainingUsageItems } from '@fastgpt/service/support/wallet/usage/controller';
+import {
+  buildTrainingUsageItems,
+  type TrainingUsageModelRef
+} from '@fastgpt/service/support/wallet/usage/controller';
 import {
   UsageCollectionName,
   UsageItemCollectionName
@@ -69,14 +72,16 @@ export const createMigrationBill = async (bill: Bill, session: ClientSession) =>
 const deterministicId = (input: string) =>
   new Types.ObjectId(createHash('sha256').update(input).digest().subarray(0, 12));
 
-type UsageItemModelField = { modelId: string } | { model: string };
-
 const getBillItems = ({ scope, usageId, dataset, time }: Bill) => {
-  const resolveModelField = (id: unknown, name: unknown): UsageItemModelField | undefined => {
-    if (id instanceof Types.ObjectId) return { modelId: String(id) };
+  const resolveModelField = (id: unknown, name: unknown): TrainingUsageModelRef | undefined => {
+    if (id instanceof Types.ObjectId) return { modelId: normalizeEntityId(String(id)) };
     if (typeof id === 'string') {
       const trimmed = id.trim();
-      if (trimmed) return isObjectId(trimmed) ? { modelId: trimmed } : { model: trimmed };
+      if (trimmed) {
+        return isValidEntityId(trimmed)
+          ? { modelId: normalizeEntityId(trimmed) }
+          : { model: trimmed };
+      }
     }
     if (typeof name === 'string') {
       const trimmed = name.trim();
@@ -89,28 +94,15 @@ const getBillItems = ({ scope, usageId, dataset, time }: Bill) => {
   const vlm = resolveModelField(dataset.vlmModelId, dataset.vlmModel);
   if (!embedding) throw new MigrationRecordError(errorMessage('embeddingModelMissing'));
 
-  const modelByItemType: Partial<Record<UsageItemTypeEnum, UsageItemModelField>> = {
-    [UsageItemTypeEnum.training_vector]: embedding,
-    [UsageItemTypeEnum.training_paragraph]: agent,
-    [UsageItemTypeEnum.training_qa]: agent,
-    [UsageItemTypeEnum.training_autoIndex]: agent,
-    [UsageItemTypeEnum.training_imageIndex]: vlm,
-    [UsageItemTypeEnum.training_imageParse]: vlm
-  };
-  const toModelToken = (field?: UsageItemModelField) =>
-    field ? ('modelId' in field ? field.modelId : field.model) : undefined;
-
-  // 与业务建单使用相同的零用量明细，迁移单独提供可重放的 ID 与切换时间。
-  return getTrainingUsageItems({
+  // 复用共享六类训练明细定义；保留来源字段语义，合法 *ModelId 归一化小写写入 modelId，历史 *Model 保留原值写入 model。
+  return buildTrainingUsageItems({
     teamId: String(scope.teamId),
     usageId: String(usageId),
-    vectorModelId: toModelToken(embedding)!,
-    agentModelId: toModelToken(agent),
-    vllmModelId: toModelToken(vlm)
-  }).map(({ modelId: _unused, ...item }) => ({
+    vector: embedding,
+    agent,
+    vlm
+  }).map((item) => ({
     ...item,
-    // 保留来源字段语义：仅合法 *ModelId 写入 modelId，来自 *Model 的历史名称（含形似 ObjectId 的名称）始终写入 model。
-    ...modelByItemType[item.itemType],
     _id: deterministicId(`${usageId}:${item.itemType}`),
     teamId: scope.teamId,
     usageId,

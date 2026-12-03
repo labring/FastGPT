@@ -1358,7 +1358,7 @@ describe('文档级训练存量迁移', () => {
     const modernCollectionId = id(204);
     const legacyDatasetId = id(205);
     const legacyCollectionId = id(206);
-    const hexLikeVectorModel = '0123456789abcdef01234567';
+    const hexLikeVectorModel = '0123456789ABCDEF01234567';
     const hexLikeVlmModel = 'fedcba9876543210fedcba98';
 
     await db.collection('datasets').insertMany([
@@ -1367,7 +1367,7 @@ describe('文档级训练存量迁移', () => {
         teamId: scope.teamId,
         type: 'dataset',
         vectorModelId: vectorObjectId,
-        agentModelId: String(agentObjectId),
+        agentModelId: String(agentObjectId).toUpperCase(),
         vlmModelId: String(vlmObjectId)
       },
       {

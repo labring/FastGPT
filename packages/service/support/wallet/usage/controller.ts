@@ -290,31 +290,39 @@ export const buildUsageItemIncrement = ({
   };
 };
 
-/** 统一业务建单、补齐明细和历史迁移的训练计费项。 */
-export const getTrainingUsageItems = ({
+export type TrainingUsageModelRef = { modelId: string } | { model: string };
+
+/** 统一业务建单、补齐明细与历史迁移的六类训练计费项定义，按调用方传入的模型引用形态保留字段类型。 */
+export const buildTrainingUsageItems = <T extends TrainingUsageModelRef>({
   teamId,
   usageId,
-  vectorModelId,
-  agentModelId,
-  vllmModelId
-}: TrainingUsageModelIds & { teamId: string; usageId: string }) => [
+  vector,
+  agent,
+  vlm
+}: {
+  teamId: string;
+  usageId: string;
+  vector: T;
+  agent?: T;
+  vlm?: T;
+}) => [
   {
     teamId,
     usageId,
     itemType: UsageItemTypeEnum.training_vector,
     name: trainingUsageItemNames[UsageItemTypeEnum.training_vector],
-    modelId: vectorModelId,
+    ...vector,
     amount: 0,
     inputTokens: 0
   },
-  ...(agentModelId
+  ...(agent
     ? [
         {
           teamId,
           usageId,
           itemType: UsageItemTypeEnum.training_paragraph,
           name: trainingUsageItemNames[UsageItemTypeEnum.training_paragraph],
-          modelId: agentModelId,
+          ...agent,
           amount: 0,
           inputTokens: 0,
           outputTokens: 0
@@ -324,7 +332,7 @@ export const getTrainingUsageItems = ({
           usageId,
           itemType: UsageItemTypeEnum.training_qa,
           name: trainingUsageItemNames[UsageItemTypeEnum.training_qa],
-          modelId: agentModelId,
+          ...agent,
           amount: 0,
           inputTokens: 0,
           outputTokens: 0
@@ -334,21 +342,21 @@ export const getTrainingUsageItems = ({
           usageId,
           itemType: UsageItemTypeEnum.training_autoIndex,
           name: trainingUsageItemNames[UsageItemTypeEnum.training_autoIndex],
-          modelId: agentModelId,
+          ...agent,
           amount: 0,
           inputTokens: 0,
           outputTokens: 0
         }
       ]
     : []),
-  ...(vllmModelId
+  ...(vlm
     ? [
         {
           teamId,
           usageId,
           itemType: UsageItemTypeEnum.training_imageIndex,
           name: trainingUsageItemNames[UsageItemTypeEnum.training_imageIndex],
-          modelId: vllmModelId,
+          ...vlm,
           amount: 0,
           inputTokens: 0,
           outputTokens: 0
@@ -358,7 +366,7 @@ export const getTrainingUsageItems = ({
           usageId,
           itemType: UsageItemTypeEnum.training_imageParse,
           name: trainingUsageItemNames[UsageItemTypeEnum.training_imageParse],
-          modelId: vllmModelId,
+          ...vlm,
           amount: 0,
           inputTokens: 0,
           outputTokens: 0
@@ -366,6 +374,22 @@ export const getTrainingUsageItems = ({
       ]
     : [])
 ];
+
+/** 统一业务建单与补齐明细的训练计费项（运行时严格使用模型 ID）。 */
+export const getTrainingUsageItems = ({
+  teamId,
+  usageId,
+  vectorModelId,
+  agentModelId,
+  vllmModelId
+}: TrainingUsageModelIds & { teamId: string; usageId: string }) =>
+  buildTrainingUsageItems({
+    teamId,
+    usageId,
+    vector: { modelId: vectorModelId },
+    ...(agentModelId ? { agent: { modelId: agentModelId } } : {}),
+    ...(vllmModelId ? { vlm: { modelId: vllmModelId } } : {})
+  });
 
 export const createTrainingUsage = async ({
   teamId,
