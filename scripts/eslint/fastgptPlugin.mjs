@@ -652,7 +652,7 @@ const disableReasonGuardProcessor = {
       if (triggerLinesMap) {
         const triggerLines = triggerLinesMap.get(buildMessageTriggerKey(nextMessage));
         if (triggerLines && triggerLines.length > 0) {
-          nextMessage = { ...nextMessage, triggerLines };
+          nextMessage = Object.assign({}, nextMessage, { triggerLines });
         }
       }
       return nextMessage;
@@ -1332,6 +1332,7 @@ const exportedMaxParamsRule = {
  * @typedef {import('@typescript-eslint/types').TSESTree.CallExpression} TsCallExpression
  * @typedef {import('@typescript-eslint/types').TSESTree.MemberExpression} TsMemberExpression
  * @typedef {import('@typescript-eslint/types').TSESTree.TypeNode} TsTypeNode
+ * @typedef {import('@typescript-eslint/types').TSESTree.SourceLocation} TsSourceLocation
  * @typedef {import('@typescript-eslint/types').TSESTree.TSAsExpression | import('@typescript-eslint/types').TSESTree.TSTypeAssertion} TsCastNode
  * @typedef {Parameters<import('eslint').SourceCode['getTokenAfter']>[0]} SourceCodeCursorNode
  */
@@ -1585,9 +1586,9 @@ const noUnsafeTypeAssertionRule = {
 
     /**
      * @param {{
-     *   loc: import('@typescript-eslint/types').TSESTree.SourceLocation;
+     *   loc: TsSourceLocation;
      *   message: string;
-     *   triggerLocs: import('@typescript-eslint/types').TSESTree.SourceLocation[];
+     *   triggerLocs: TsSourceLocation[];
      * }} params
      */
     const reportWithDiscreteTriggers = ({ loc, message, triggerLocs }) => {
@@ -1601,9 +1602,9 @@ const noUnsafeTypeAssertionRule = {
       context.report({ loc, message });
     };
 
-    /** @param {import('estree').Node} estreeNode */
+    /** @param {unknown} estreeNode */
     const checkCast = (estreeNode) => {
-      const node = /** @type {TsCastNode} */ (/** @type {unknown} */ (estreeNode));
+      const node = /** @type {TsCastNode} */ (estreeNode);
       const targetType = node.typeAnnotation;
 
       // 宽化为 unknown（例如 JSON.parse(raw) as unknown）是安全收窄起点，始终放行。
@@ -1620,7 +1621,7 @@ const noUnsafeTypeAssertionRule = {
         }
       }
 
-      /** @type {import('@typescript-eslint/types').TSESTree.SourceLocation[]} */
+      /** @type {TsSourceLocation[]} */
       const bypassCastLocs = [];
       let cursor = unwrapNonCastTsWrappers(node.expression);
       while (isTypeCastNode(cursor) && isAnyOrUnknownType(cursor.typeAnnotation)) {

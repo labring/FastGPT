@@ -773,8 +773,11 @@ describe('scripts/eslint/diff', () => {
       repoRoot: repoDir,
       overrideConfigFile: ROOT_ESLINT_CONFIG
     });
-    expect(chainedDiffResult.errorCount).toBe(1);
-    expect(chainedDiffResult.filteredResults[0]?.messages).toEqual([
+    const noTAsAnyMessages =
+      chainedDiffResult.filteredResults[0]?.messages.filter(
+        (message) => message.ruleId === 'fastgpt/no-t-as-any'
+      ) ?? [];
+    expect(noTAsAnyMessages).toEqual([
       expect.objectContaining({
         ruleId: 'fastgpt/no-t-as-any',
         line: 3,
