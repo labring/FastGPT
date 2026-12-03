@@ -324,8 +324,8 @@
   "sync_root_new_items_tip": "Açıldığında elle veya zamanlanmış eşitlemede uzak veri kümesindeki tüm dosya ve dizinler eşitlenir ve eşitlemesi duraklatılmış alt dizinlerin eşitlemesi otomatik olarak sürdürülür. Kapatıldığında yalnızca şu an içe aktarılan kapsam eşitlenir",
   "sync_root_enabled_next_sync_tip": "Tam eşitleme açıldı, bir sonraki elle veya zamanlanmış eşitlemede tüm içerik eşitlenecek",
   "sync_root_paused_tip": "Tam eşitleme kapatıldı, içe aktarılan dosyalar normal şekilde güncellenmeye devam eder",
-  "sync_new_children": "Yeni eklenenleri eşitle",
-  "sync_new_children_tip": "Açıldığında elle veya zamanlanmış eşitlemede bu dizindeki yeni dosya ve alt dizinler otomatik çekilir. Duraklatılsa bile içe aktarılan dosyalar güncellenmeye devam eder",
-  "sync_children_enabled_next_sync_tip": "Yeni içeriğin otomatik eşitlenmesi açıldı, bir sonraki elle veya zamanlanmış eşitlemede yeni dosyalar çekilecek",
-  "sync_children_paused_tip": "Bu dizindeki yeni içeriğin otomatik eşitlenmesi duraklatıldı, içe aktarılan dosyalar normal şekilde güncellenmeye devam eder"
+  "sync_new_children": "Dizin eşitleme",
+  "sync_new_children_tip": "Açıldığında elle veya zamanlanmış eşitlemede bu dizindeki yeni dosya ve alt dizinler otomatik çekilir. Kapatıldığında bu dizindeki yeni içerikler artık çekilmez, içe aktarılan dosyalar normal şekilde güncellenmeye devam eder",
+  "sync_children_enabled_next_sync_tip": "Dizin eşitleme açıldı, bir sonraki elle veya zamanlanmış eşitlemede bu dizindeki yeni içerikler çekilecek",
+  "sync_children_paused_tip": "Dizin eşitleme kapatıldı, içe aktarılan dosyalar normal şekilde güncellenmeye devam eder"
 }
