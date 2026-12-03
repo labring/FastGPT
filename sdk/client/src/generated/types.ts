@@ -7296,6 +7296,8 @@ export type DatasetsCollectionsDetailRes = {
     | 'imageParse';
   /** 最慢训练阶段状态 */
   slowestTrainingStatus: 'running' | 'error' | 'ready';
+  /** 集合因团队额度不足暂停的原因（积分不足或知识库容量不足） */
+  pausedStatus?: 'paused_unpaid' | 'paused_capacity';
 };
 
 /** 申请知识库集合批量下载凭证 请求参数（POST /core/dataset/collection/getDownloadTicket） */
@@ -7430,6 +7432,8 @@ export type DatasetsCollectionsListRes = {
       | 'imageParse';
     /** 最慢训练阶段状态 */
     slowestTrainingStatus: 'running' | 'error' | 'ready';
+    /** 集合因团队额度不足暂停的原因（积分不足或知识库容量不足） */
+    pausedStatus?: 'paused_unpaid' | 'paused_capacity';
   }>;
 };
 

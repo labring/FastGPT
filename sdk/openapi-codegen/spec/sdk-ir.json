@@ -35282,6 +35282,16 @@
                     },
                     "required": true,
                     "description": "最慢训练阶段状态"
+                  },
+                  {
+                    "name": "pausedStatus",
+                    "schema": {
+                      "kind": "enum",
+                      "values": ["paused_unpaid", "paused_capacity"],
+                      "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
+                    },
+                    "required": false,
+                    "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
                   }
                 ],
                 "additionalProperties": false,
@@ -35966,6 +35976,16 @@
                             },
                             "required": true,
                             "description": "最慢训练阶段状态"
+                          },
+                          {
+                            "name": "pausedStatus",
+                            "schema": {
+                              "kind": "enum",
+                              "values": ["paused_unpaid", "paused_capacity"],
+                              "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
+                            },
+                            "required": false,
+                            "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
                           }
                         ],
                         "additionalProperties": false
@@ -69612,6 +69632,16 @@
             },
             "required": true,
             "description": "最慢训练阶段状态"
+          },
+          {
+            "name": "pausedStatus",
+            "schema": {
+              "kind": "enum",
+              "values": ["paused_unpaid", "paused_capacity"],
+              "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
+            },
+            "required": false,
+            "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
           }
         ],
         "additionalProperties": false,
@@ -70296,6 +70326,16 @@
                     },
                     "required": true,
                     "description": "最慢训练阶段状态"
+                  },
+                  {
+                    "name": "pausedStatus",
+                    "schema": {
+                      "kind": "enum",
+                      "values": ["paused_unpaid", "paused_capacity"],
+                      "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
+                    },
+                    "required": false,
+                    "description": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）"
                   }
                 ],
                 "additionalProperties": false
