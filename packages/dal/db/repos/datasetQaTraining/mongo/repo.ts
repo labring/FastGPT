@@ -291,7 +291,7 @@ export class MongoDatasetQaTrainingRepository
     items: readonly CreateDatasetQaTrainingWriteInput[];
     tx?: DbSession;
   }): Promise<DatasetQaTrainingDomainDTO[]> {
-    this.txOpts(tx);
+    const txOpts = this.txOpts(tx);
 
     const docsToInsert = items.map((item) => {
       const parsed = CreateDatasetQaTrainingWriteSchema.parse(item);
@@ -311,7 +311,7 @@ export class MongoDatasetQaTrainingRepository
 
     return this.insertChunked({
       docs: docsToInsert,
-      tx
+      txOpts
     });
   }
 

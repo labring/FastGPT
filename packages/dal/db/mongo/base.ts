@@ -748,18 +748,20 @@ export abstract class MongoRepositoryBase<
     docs,
     chunkSize = DEFAULT_MONGO_INSERT_CHUNK_SIZE,
     readSchema,
-    tx
+    tx,
+    txOpts
   }: {
     docs: readonly TInsert[];
     chunkSize?: number;
     readSchema?: TSchema;
-    tx?: DbSession;
-  }): Promise<z.output<TSchema>[]> {
-    const txOpts = this.txOpts(tx);
+  } & ({ txOpts: MongoTxOpts; tx?: never } | { tx?: DbSession; txOpts?: never })): Promise<
+    z.output<TSchema>[]
+  > {
+    const resolvedTxOpts = txOpts ?? this.txOpts(tx);
     const parsedDocs: z.output<TSchema>[] = [];
     for (const chunk of this.chunkBatch(docs, chunkSize)) {
       const inserted = await this.withUniqueConflict(() =>
-        this.model.insertMany(chunk, { ...txOpts, ordered: true })
+        this.model.insertMany(chunk, { ...resolvedTxOpts, ordered: true })
       );
       for (const doc of inserted) {
         parsedDocs.push(this.parseRow(doc.toObject(), readSchema));
@@ -852,7 +854,8 @@ export abstract class MongoRepositoryBase<
     projection,
     readSchema,
     maxNonTxAttempts = DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS,
-    tx
+    tx,
+    txOpts
   }: {
     uniqueKey: MongoUpsertUniqueKey;
     set?: Record<string, unknown>;
@@ -862,8 +865,9 @@ export abstract class MongoRepositoryBase<
     projection?: ProjectionType<TDoc>;
     readSchema?: TSchema;
     maxNonTxAttempts?: number;
-    tx?: DbSession;
-  }): Promise<z.output<TSchema>> {
+  } & ({ txOpts: MongoTxOpts; tx?: never } | { tx?: DbSession; txOpts?: never })): Promise<
+    z.output<TSchema>
+  > {
     const parsePrimaryKeyId = (value: unknown): string => {
       if (value instanceof Types.ObjectId) {
         return normalizeEntityId(value.toHexString());
@@ -902,7 +906,7 @@ export abstract class MongoRepositoryBase<
       }
     };
 
-    const txOpts = this.txOpts(tx);
+    const resolvedTxOpts = txOpts ?? this.txOpts(tx);
     const rawUniqueKey: unknown = uniqueKey;
     if (typeof rawUniqueKey !== 'object' || rawUniqueKey === null || Array.isArray(rawUniqueKey)) {
       throw new RangeError('upsertRow uniqueKey must be a plain non-empty object');
@@ -972,7 +976,7 @@ export abstract class MongoRepositoryBase<
     };
 
     return this.runWithUniqueConflictRetry({
-      txOpts,
+      txOpts: resolvedTxOpts,
       maxNonTxAttempts,
       operationName: 'upsert',
       isTargetConflict: (error) =>
@@ -981,7 +985,7 @@ export abstract class MongoRepositoryBase<
       run: async () => {
         const doc = await this.model
           .findOneAndUpdate(filter, updateDoc, {
-            ...txOpts,
+            ...resolvedTxOpts,
             upsert: true,
             returnDocument: 'after',
             ...(projection !== undefined ? { projection } : {})
