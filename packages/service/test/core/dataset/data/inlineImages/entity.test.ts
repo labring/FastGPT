@@ -105,12 +105,12 @@ describe('persistChunkImageReferences', () => {
         .db!.collection('s3_ttls')
         .find({ bucketName: S3Buckets.private, minioKey: key })
         .toArray()
-    ).toEqual([expect.objectContaining({ _id: new Types.ObjectId(record.id) })]);
+    ).toEqual([expect.objectContaining({ _id: new Types.ObjectId(record._id) })]);
   });
 
   it('rejects a new upload whose temporary record is missing', async () => {
     const { scope, key, record } = await setup();
-    await injectRepo(S3TtlRepoToken).deleteById(record.id);
+    await injectRepo(S3TtlRepoToken).deleteById({ id: record._id });
     await expect(
       mongoSessionRun((session) =>
         persistChunkImageReferences({

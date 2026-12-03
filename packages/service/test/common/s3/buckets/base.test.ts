@@ -1225,9 +1225,9 @@ describe('S3BaseBucket historical key compatibility', () => {
       const origCreate = injectRepo(S3TtlRepoToken).create;
       const createSpy = vi
         .fn<S3TtlRepository['create']>()
-        .mockImplementationOnce(async (doc, tx) => {
+        .mockImplementationOnce(async (params) => {
           await ttlGate;
-          return origCreate(doc, tx);
+          return origCreate(params);
         });
       s3TtlRepoOverrides.create = createSpy;
 

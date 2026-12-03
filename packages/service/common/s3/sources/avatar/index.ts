@@ -69,10 +69,11 @@ export class S3AvatarSource extends S3PublicBucket {
     const tx = bridgeClientSessionToDbSession(session, 'main');
     const key = this.extractManagedKey(avatar);
     if (!key) return;
-    await injectRepo(S3TtlRepoToken).deleteByKey(
-      { minioKey: key, bucketName: this.bucketName },
-      tx
-    );
+    await injectRepo(S3TtlRepoToken).deleteByKey({
+      minioKey: key,
+      bucketName: this.bucketName,
+      ...(tx !== undefined ? { tx } : {})
+    });
   }
 
   /**
@@ -92,14 +93,12 @@ export class S3AvatarSource extends S3PublicBucket {
     const tx = bridgeClientSessionToDbSession(session, 'main');
     const key = this.extractManagedKey(avatar);
     if (!key) return;
-    await injectRepo(S3TtlRepoToken).extendExpirationUpsert(
-      {
-        minioKey: key,
-        bucketName: this.bucketName,
-        expiredTime: new Date(Date.now() + delayMs)
-      },
-      tx
-    );
+    await injectRepo(S3TtlRepoToken).extendExpirationUpsert({
+      minioKey: key,
+      bucketName: this.bucketName,
+      expiredTime: new Date(Date.now() + delayMs),
+      ...(tx !== undefined ? { tx } : {})
+    });
   }
 
   /**
@@ -135,10 +134,11 @@ export class S3AvatarSource extends S3PublicBucket {
     const tx = bridgeClientSessionToDbSession(session, 'main');
     const key = this.extractManagedKey(avatar);
     if (!key) return;
-    await injectRepo(S3TtlRepoToken).deleteByKey(
-      { minioKey: key, bucketName: this.bucketName },
-      tx
-    );
+    await injectRepo(S3TtlRepoToken).deleteByKey({
+      minioKey: key,
+      bucketName: this.bucketName,
+      ...(tx !== undefined ? { tx } : {})
+    });
     await this.removeObject(key);
   }
 

@@ -171,17 +171,17 @@ describe('S3 TTL cleanup', () => {
     const record = await createExpiredTtl();
     global.s3BucketMap = { [bucketName]: bucket };
     const enqueue = vi.spyOn(bucket, 'addDeleteJob').mockImplementation(async () => {
-      expect(await findTtlById(record.id)).toBeTruthy();
+      expect(await findTtlById(record._id)).toBeTruthy();
       throw new Error('queue offline');
     });
     await clearExpiredMinioFiles();
-    expect(await findTtlById(record.id)).toBeTruthy();
+    expect(await findTtlById(record._id)).toBeTruthy();
     enqueue.mockImplementation(async () => {
-      expect(await findTtlById(record.id)).toBeTruthy();
+      expect(await findTtlById(record._id)).toBeTruthy();
     });
     await clearExpiredMinioFiles();
     expect(enqueue).toHaveBeenCalledTimes(2);
-    expect(await findTtlById(record.id)).toBeNull();
+    expect(await findTtlById(record._id)).toBeNull();
     expect(storage.deleteObjectsByMultiKeys).not.toHaveBeenCalled();
   });
 
@@ -214,7 +214,7 @@ describe('S3 TTL cleanup', () => {
     await clearExpiredMinioFiles();
 
     expect(addDeleteJob).toHaveBeenCalledWith({ key: fileKey });
-    expect(await findTtlById(validRecord.id)).toBeNull();
+    expect(await findTtlById(validRecord._id)).toBeNull();
     expect(await findTtlById(String(corruptId))).toBeTruthy();
   });
 
@@ -245,6 +245,6 @@ describe('S3 TTL cleanup', () => {
     expect(addDeleteJob).toHaveBeenCalledWith({
       key: 'dataset/team-1/after-corrupt-page.bin'
     });
-    expect(await findTtlById(validAfterCorruptPage.id)).toBeNull();
+    expect(await findTtlById(validAfterCorruptPage._id)).toBeNull();
   });
 });

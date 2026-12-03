@@ -40,7 +40,7 @@ describe('s3 TTL utils wrappers', () => {
   it('delegates registerS3TTL, findPendingS3TTLKeys, and removeS3TTL and rejects conflicting session and tx', async () => {
     const expiredTime = new Date('2026-01-01T00:00:00.000Z');
     const createSpy = vi.fn<S3TtlRepository['create']>().mockResolvedValue({
-      id: '65f000000000000000000001',
+      _id: '65f000000000000000000001',
       bucketName: S3Buckets.private,
       minioKey: 'k1',
       expiredTime
@@ -64,25 +64,32 @@ describe('s3 TTL utils wrappers', () => {
 
     try {
       await registerS3TTL({ key: 'k1', bucketName: 'private', expiredTime, tx: txA });
-      expect(createSpy).toHaveBeenCalledWith(
-        { bucketName: S3Buckets.private, minioKey: 'k1', expiredTime },
-        txA
-      );
+      expect(createSpy).toHaveBeenCalledWith({
+        bucketName: S3Buckets.private,
+        minioKey: 'k1',
+        expiredTime,
+        tx: txA
+      });
 
       await expect(
         findPendingS3TTLKeys({ keys: ['k1'], bucketName: 'private', tx: txA })
       ).resolves.toEqual(['k1']);
-      expect(pendingSpy).toHaveBeenCalledWith({ bucketName: S3Buckets.private, keys: ['k1'] }, txA);
+      expect(pendingSpy).toHaveBeenCalledWith({
+        bucketName: S3Buckets.private,
+        keys: ['k1'],
+        tx: txA
+      });
 
       expect(removeS3TTL({ key: '', bucketName: 'private' })).toBeUndefined();
 
       await expect(
         removeS3TTL({ key: 'k1', bucketName: 'private', session: nativeA, tx: txA })
       ).resolves.toEqual({ deletedCount: 1 });
-      expect(deleteKeySpy).toHaveBeenCalledWith(
-        { bucketName: S3Buckets.private, minioKey: 'k1' },
-        txA
-      );
+      expect(deleteKeySpy).toHaveBeenCalledWith({
+        bucketName: S3Buckets.private,
+        minioKey: 'k1',
+        tx: txA
+      });
 
       await expect(
         removeS3TTL({ key: ['k1', 'k2'], bucketName: 'private', session: nativeA })

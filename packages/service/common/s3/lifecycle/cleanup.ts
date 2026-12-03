@@ -76,7 +76,7 @@ export async function clearExpiredMinioFiles() {
             isSiteAvatarObject(file.bucketName, file.minioKey) &&
             currentAvatarKeys?.has(file.minioKey)
           ) {
-            await injectRepo(S3TtlRepoToken).deleteById(file.id);
+            await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
             logger.info('Kept referenced avatar and removed its TTL', { key: file.minioKey });
             continue;
           }
@@ -96,7 +96,7 @@ export async function clearExpiredMinioFiles() {
             } else {
               await bucket.addDeleteJob({ key: file.minioKey });
             }
-            await injectRepo(S3TtlRepoToken).deleteById(file.id);
+            await injectRepo(S3TtlRepoToken).deleteById({ id: file._id });
 
             success++;
             logger.info('Cleaned expired S3 file', {

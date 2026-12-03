@@ -15,6 +15,7 @@ import { createManagedDbSession, runInTransaction } from '../../../../db/transac
 import { injectRepo } from '../../../../db/container';
 import { DbConfigurationError } from '../../../../db/errors';
 import { inspectMongoIndexes } from '../../../../db/mongo/indexSync';
+import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/base';
 import { getDbRuntime } from '../../../../db/runtime';
 import { S3TtlRepoToken } from '../../../../db/repos/s3Ttl/repo';
 import type {
@@ -61,7 +62,7 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
       minioKey: 'dataset/a/file.txt',
       expiredTime: new Date('2026-01-01T00:00:00.000Z')
     });
-    expect(plain.id).toMatch(/^[a-f0-9]{24}$/);
+    expect(plain._id).toMatch(/^[a-f0-9]{24}$/);
     expect(plain).toMatchObject({
       bucketName: 'fastgpt-private',
       minioKey: 'dataset/a/file.txt',
@@ -139,8 +140,8 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     // deleteByKey matches deleteOne semantics (removes one record of b1/dup, preserving sibling)
     expect(await repo.deleteByKey({ bucketName: 'b1', minioKey: 'dup' })).toBe(1);
     expect(await findS3TtlRowsByKey({ bucketName: 'b1', minioKey: 'dup' })).toHaveLength(1);
-    expect(await repo.deleteById(a1.id)).toBe(0);
-    expect(await repo.deleteById('invalid-id')).toBe(0);
+    expect(await repo.deleteById({ id: a1._id })).toBe(0);
+    expect(await repo.deleteById({ id: 'invalid-id' })).toBe(0);
 
     // Re-add dup and verify deleteByKeys removes all matching keys in batch (deleteMany semantics)
     await repo.create({ bucketName: 'b1', minioKey: 'dup', expiredTime: t1 });
@@ -165,6 +166,69 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     expect(
       await repo.deleteMultipartUpload({ bucketName: 'b1', minioKey: 'mp', uploadId: 'u-1' })
     ).toBe(1);
+  });
+
+  it('chunks large findPendingKeys and deleteByKeys batches cleanly beyond DEFAULT_MONGO_INSERT_CHUNK_SIZE', async () => {
+    const model = getMongoModel();
+    const totalKeys = DEFAULT_MONGO_INSERT_CHUNK_SIZE + 100;
+    const expiredTime = new Date('2026-01-01T00:00:00.000Z');
+    const targetKeys = Array.from({ length: totalKeys }, (_, i) => `chunk/key-${i}`);
+
+    // Seed target keys (including a duplicate TTL row on key-0 and an isolated sibling bucket row)
+    await model.collection.insertMany([
+      ...targetKeys.map((minioKey) => ({
+        _id: new Types.ObjectId(),
+        bucketName: 'b-chunk',
+        minioKey,
+        expiredTime
+      })),
+      {
+        _id: new Types.ObjectId(),
+        bucketName: 'b-chunk',
+        minioKey: targetKeys[0],
+        expiredTime
+      },
+      {
+        _id: new Types.ObjectId(),
+        bucketName: 'b-other',
+        minioKey: targetKeys[0],
+        expiredTime
+      }
+    ]);
+
+    const queryKeys = [...targetKeys, targetKeys[0], '', 'chunk/missing'];
+    const findSpy = vi.spyOn(model, 'find');
+    const pending = await repo.findPendingKeys({
+      bucketName: 'b-chunk',
+      keys: queryKeys
+    });
+    expect(findSpy).toHaveBeenCalledTimes(2);
+    findSpy.mockRestore();
+    expect(pending).toHaveLength(totalKeys);
+    expect(new Set(pending)).toEqual(new Set(targetKeys));
+
+    const deleteManySpy = vi.spyOn(model, 'deleteMany');
+    const deleted = await repo.deleteByKeys({
+      bucketName: 'b-chunk',
+      minioKeys: queryKeys
+    });
+    expect(deleteManySpy).toHaveBeenCalledTimes(2);
+    deleteManySpy.mockRestore();
+    // Includes the extra duplicate row on targetKeys[0]
+    expect(deleted).toBe(totalKeys + 1);
+
+    expect(
+      await repo.findPendingKeys({
+        bucketName: 'b-chunk',
+        keys: targetKeys
+      })
+    ).toEqual([]);
+    expect(
+      await repo.findPendingKeys({
+        bucketName: 'b-other',
+        keys: [targetKeys[0]]
+      })
+    ).toEqual([targetKeys[0]]);
   });
 
   it('extends expiration monotonically with $max upsert semantics', async () => {
@@ -215,7 +279,7 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     });
 
     expect(await repo.markMultipartUploadById({ id: 'bad-id', uploadId: 'u1' })).toBe(false);
-    expect(await repo.markMultipartUploadById({ id: doc.id, uploadId: 'u-stream' })).toBe(true);
+    expect(await repo.markMultipartUploadById({ id: doc._id, uploadId: 'u-stream' })).toBe(true);
     expect(
       (await findS3TtlRowsByKey({ bucketName: 'fastgpt-private', minioKey: 'stream/obj' }))[0]
         ?.multipart
@@ -223,15 +287,15 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
       uploadId: 'u-stream'
     });
 
-    expect(await repo.clearMultipartMarkerById('bad-id')).toBe(false);
-    expect(await repo.clearMultipartMarkerById(doc.id)).toBe(true);
+    expect(await repo.clearMultipartMarkerById({ id: 'bad-id' })).toBe(false);
+    expect(await repo.clearMultipartMarkerById({ id: doc._id })).toBe(true);
     expect(
       (await findS3TtlRowsByKey({ bucketName: 'fastgpt-private', minioKey: 'stream/obj' }))[0]
         ?.multipart
     ).toBeUndefined();
 
     // Re-attach multipart and test finalizeMultipartUpload transitions
-    await repo.markMultipartUploadById({ id: doc.id, uploadId: 'u-final' });
+    await repo.markMultipartUploadById({ id: doc._id, uploadId: 'u-final' });
     expect(
       await repo.finalizeMultipartUpload({
         bucketName: 'fastgpt-private',
@@ -267,7 +331,7 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     ).toBe('not_found');
 
     // pending_multipart when updateOne fails to unset multipart while record still holds uploadId
-    await repo.markMultipartUploadById({ id: doc.id, uploadId: 'u-stuck' });
+    await repo.markMultipartUploadById({ id: doc._id, uploadId: 'u-stuck' });
     const spy = vi.spyOn(getMongoModel(), 'updateOne').mockResolvedValueOnce({
       acknowledged: true,
       matchedCount: 0,
@@ -386,40 +450,51 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
         [wrongDatasourceSession.session, /datasource mismatch/i],
         [foreignDialectSession.session, /dialect mismatch/i]
       ] as const) {
-        await expect(repo.findPendingKeys({ bucketName: 'b', keys: [] }, badTx)).rejects.toThrow(
-          DbConfigurationError
-        );
-        await expect(repo.findPendingKeys({ bucketName: 'b', keys: [] }, badTx)).rejects.toThrow(
-          expectedPattern
-        );
-        await expect(repo.deleteByKeys({ bucketName: 'b', minioKeys: [] }, badTx)).rejects.toThrow(
-          DbConfigurationError
-        );
-        await expect(repo.deleteById('invalid-id', badTx)).rejects.toThrow(DbConfigurationError);
-        await expect(repo.clearMultipartMarkerById('invalid-id', badTx)).rejects.toThrow(
-          DbConfigurationError
-        );
         await expect(
-          repo.markMultipartUploadById({ id: 'invalid-id', uploadId: 'u1' }, badTx)
+          repo.findPendingKeys({ bucketName: 'b', keys: [], tx: badTx })
         ).rejects.toThrow(DbConfigurationError);
         await expect(
-          repo.create({ bucketName: 'b', minioKey: 'k', expiredTime: new Date() }, badTx)
-        ).rejects.toThrow(DbConfigurationError);
+          repo.findPendingKeys({ bucketName: 'b', keys: [], tx: badTx })
+        ).rejects.toThrow(expectedPattern);
         await expect(
-          repo.extendExpirationUpsert(
-            { bucketName: 'b', minioKey: 'k', expiredTime: new Date() },
-            badTx
-          )
+          repo.deleteByKeys({ bucketName: 'b', minioKeys: [], tx: badTx })
         ).rejects.toThrow(DbConfigurationError);
-        await expect(
-          repo.finalizeMultipartUpload({ bucketName: 'b', minioKey: 'k', uploadId: 'u' }, badTx)
-        ).rejects.toThrow(DbConfigurationError);
-        await expect(repo.findExpired({ limit: 1 }, badTx)).rejects.toThrow(DbConfigurationError);
-        await expect(repo.deleteByKey({ bucketName: 'b', minioKey: 'k' }, badTx)).rejects.toThrow(
+        await expect(repo.deleteById({ id: 'invalid-id', tx: badTx })).rejects.toThrow(
           DbConfigurationError
         );
         await expect(
-          repo.deleteMultipartUpload({ bucketName: 'b', minioKey: 'k', uploadId: 'u' }, badTx)
+          repo.clearMultipartMarkerById({ id: 'invalid-id', tx: badTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.markMultipartUploadById({ id: 'invalid-id', uploadId: 'u1', tx: badTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.create({ bucketName: 'b', minioKey: 'k', expiredTime: new Date(), tx: badTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.extendExpirationUpsert({
+            bucketName: 'b',
+            minioKey: 'k',
+            expiredTime: new Date(),
+            tx: badTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.finalizeMultipartUpload({
+            bucketName: 'b',
+            minioKey: 'k',
+            uploadId: 'u',
+            tx: badTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(repo.findExpired({ limit: 1, tx: badTx })).rejects.toThrow(
+          DbConfigurationError
+        );
+        await expect(
+          repo.deleteByKey({ bucketName: 'b', minioKey: 'k', tx: badTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.deleteMultipartUpload({ bucketName: 'b', minioKey: 'k', uploadId: 'u', tx: badTx })
         ).rejects.toThrow(DbConfigurationError);
       }
     } finally {
@@ -432,15 +507,13 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
   it('commits and rolls back atomically inside runInTransaction and works with non-tx ClientSession', async () => {
     const committed = await runInTransaction(
       async (tx) => {
-        const created = await repo.create(
-          {
-            bucketName: 'b',
-            minioKey: 'tx-commit',
-            expiredTime: new Date('2026-03-01T00:00:00.000Z')
-          },
+        const created = await repo.create({
+          bucketName: 'b',
+          minioKey: 'tx-commit',
+          expiredTime: new Date('2026-03-01T00:00:00.000Z'),
           tx
-        );
-        await repo.markMultipartUploadById({ id: created.id, uploadId: 'u-tx' }, tx);
+        });
+        await repo.markMultipartUploadById({ id: created._id, uploadId: 'u-tx', tx });
         return created;
       },
       { datasource: 'main', repos: [S3TtlRepoToken] }
@@ -452,15 +525,13 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     await expect(
       runInTransaction(
         async (tx) => {
-          await repo.deleteByKey({ bucketName: 'b', minioKey: 'tx-commit' }, tx);
-          await repo.extendExpirationUpsert(
-            {
-              bucketName: 'b',
-              minioKey: 'tx-rollback-new',
-              expiredTime: new Date('2026-03-02T00:00:00.000Z')
-            },
+          await repo.deleteByKey({ bucketName: 'b', minioKey: 'tx-commit', tx });
+          await repo.extendExpirationUpsert({
+            bucketName: 'b',
+            minioKey: 'tx-rollback-new',
+            expiredTime: new Date('2026-03-02T00:00:00.000Z'),
             tx
-          );
+          });
           throw new Error('force rollback');
         },
         { datasource: 'main', repos: [S3TtlRepoToken] }
@@ -480,11 +551,11 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
         nativeTx: rawSession
       }).session;
       expect(
-        await repo.findPendingKeys({ bucketName: 'b', keys: ['tx-commit'] }, nonTxSession)
+        await repo.findPendingKeys({ bucketName: 'b', keys: ['tx-commit'], tx: nonTxSession })
       ).toEqual(['tx-commit']);
-      await repo.deleteById(committed.id, nonTxSession);
+      await repo.deleteById({ id: committed._id, tx: nonTxSession });
       expect(
-        await repo.findPendingKeys({ bucketName: 'b', keys: ['tx-commit'] }, nonTxSession)
+        await repo.findPendingKeys({ bucketName: 'b', keys: ['tx-commit'], tx: nonTxSession })
       ).toEqual([]);
     } finally {
       await rawSession.endSession();
@@ -641,13 +712,13 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
         expect(limitedExplain.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(501);
         expect(limitedExplain.explain.executionStats.nReturned).toBe(pageCount === 10 ? 500 : 501);
 
-        seenTieIds.push(...batchResult.items.map((item) => item.id));
+        seenTieIds.push(...batchResult.items.map((item) => item._id));
         if (!batchResult.nextCursor) break;
         expect(Object.keys(batchResult.nextCursor).sort()).toEqual(['expiredTime', 'id']);
         tieCursor = batchResult.nextCursor;
       } else {
         const batchResult = await runBatch();
-        seenTieIds.push(...batchResult.items.map((item) => item.id));
+        seenTieIds.push(...batchResult.items.map((item) => item._id));
         if (!batchResult.nextCursor) break;
         expect(Object.keys(batchResult.nextCursor).sort()).toEqual(['expiredTime', 'id']);
         tieCursor = batchResult.nextCursor;
@@ -685,14 +756,12 @@ describe('S3TtlRepository Phase 1A runtime & legacy index compatibility', () => 
       const repo = injectRepo(S3TtlRepoToken);
       await runInTransaction(
         async (tx) => {
-          await repo.create(
-            {
-              bucketName: 'hybrid-bucket',
-              minioKey: 'hybrid/key',
-              expiredTime: new Date('2026-04-01T00:00:00.000Z')
-            },
+          await repo.create({
+            bucketName: 'hybrid-bucket',
+            minioKey: 'hybrid/key',
+            expiredTime: new Date('2026-04-01T00:00:00.000Z'),
             tx
-          );
+          });
         },
         { datasource: 'main', repos: [S3TtlRepoToken] }
       );
@@ -706,7 +775,7 @@ describe('S3TtlRepository Phase 1A runtime & legacy index compatibility', () => 
         nativeTx: {}
       }).session;
       await expect(
-        repo.findPendingKeys({ bucketName: 'hybrid-bucket', keys: ['hybrid/key'] }, obSession)
+        repo.findPendingKeys({ bucketName: 'hybrid-bucket', keys: ['hybrid/key'], tx: obSession })
       ).rejects.toThrow(DbConfigurationError);
     } finally {
       await hybrid.close();

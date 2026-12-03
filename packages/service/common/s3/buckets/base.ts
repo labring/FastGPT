@@ -1142,11 +1142,11 @@ export class S3BaseBucket {
       if (!ttlRecordId) return;
       if (hasTemporaryMultipartTtl) {
         await injectRepo(S3TtlRepoToken)
-          .deleteById(ttlRecordId)
+          .deleteById({ id: ttlRecordId })
           .catch(() => undefined);
       } else {
         await injectRepo(S3TtlRepoToken)
-          .clearMultipartMarkerById(ttlRecordId)
+          .clearMultipartMarkerById({ id: ttlRecordId })
           .catch(() => undefined);
       }
     };
@@ -1162,7 +1162,7 @@ export class S3BaseBucket {
           bucketName: this.bucketName,
           expiredTime: params.expiredTime
         });
-        ttlRecordId = ttlDoc.id;
+        ttlRecordId = ttlDoc._id;
       }
 
       throwIfAborted(params.signal);
@@ -1254,7 +1254,7 @@ export class S3BaseBucket {
                   expiredTime: addHours(new Date(), S3_MULTIPART_SESSION_EXPIRE_HOURS),
                   multipart: { uploadId }
                 });
-                ttlRecordId = tempTtlDoc.id;
+                ttlRecordId = tempTtlDoc._id;
                 hasTemporaryMultipartTtl = true;
               } catch (ttlError) {
                 logger.warn('Failed to persist temporary multipart TTL record', {

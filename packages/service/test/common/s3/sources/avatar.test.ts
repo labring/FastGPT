@@ -69,16 +69,14 @@ describe('S3AvatarSource', () => {
     );
 
     expect(deleteTtl).toHaveBeenCalledTimes(2);
-    expect(deleteTtl).toHaveBeenNthCalledWith(
-      1,
-      { minioKey: 'avatar/team-1/new.png', bucketName: 'fastgpt-public' },
-      undefined
-    );
-    expect(deleteTtl).toHaveBeenNthCalledWith(
-      2,
-      { minioKey: 'avatar/team-1/new2.png', bucketName: 'fastgpt-public' },
-      undefined
-    );
+    expect(deleteTtl).toHaveBeenNthCalledWith(1, {
+      minioKey: 'avatar/team-1/new.png',
+      bucketName: 'fastgpt-public'
+    });
+    expect(deleteTtl).toHaveBeenNthCalledWith(2, {
+      minioKey: 'avatar/team-1/new2.png',
+      bucketName: 'fastgpt-public'
+    });
     expect(removeObject).not.toHaveBeenCalled();
   });
 
@@ -92,14 +90,14 @@ describe('S3AvatarSource', () => {
       '/api/system/img/avatar/team-1/old.png'
     );
 
-    expect(deleteTtl).toHaveBeenCalledWith(
-      { minioKey: 'avatar/team-1/new.png', bucketName: 'fastgpt-public' },
-      undefined
-    );
-    expect(deleteTtl).toHaveBeenCalledWith(
-      { minioKey: 'avatar/team-1/old.png', bucketName: 'fastgpt-public' },
-      undefined
-    );
+    expect(deleteTtl).toHaveBeenCalledWith({
+      minioKey: 'avatar/team-1/new.png',
+      bucketName: 'fastgpt-public'
+    });
+    expect(deleteTtl).toHaveBeenCalledWith({
+      minioKey: 'avatar/team-1/old.png',
+      bucketName: 'fastgpt-public'
+    });
     expect(removeObject).toHaveBeenCalledWith('avatar/team-1/old.png');
   });
 

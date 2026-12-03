@@ -162,14 +162,12 @@ export async function registerS3TTL({
   expiredTime: Date;
   tx?: DbSession;
 }): Promise<void> {
-  await injectRepo(S3TtlRepoToken).create(
-    {
-      minioKey: key,
-      bucketName: S3Buckets[bucketName],
-      expiredTime
-    },
-    tx
-  );
+  await injectRepo(S3TtlRepoToken).create({
+    minioKey: key,
+    bucketName: S3Buckets[bucketName],
+    expiredTime,
+    ...(tx !== undefined ? { tx } : {})
+  });
 }
 
 /** 查询指定对象键集合中仍处于未提升（TTL 存在）状态的 key 列表。 */
@@ -182,13 +180,11 @@ export async function findPendingS3TTLKeys({
   bucketName: keyof typeof S3Buckets;
   tx?: DbSession;
 }): Promise<string[]> {
-  return injectRepo(S3TtlRepoToken).findPendingKeys(
-    {
-      bucketName: S3Buckets[bucketName],
-      keys
-    },
-    tx
-  );
+  return injectRepo(S3TtlRepoToken).findPendingKeys({
+    bucketName: S3Buckets[bucketName],
+    keys,
+    ...(tx !== undefined ? { tx } : {})
+  });
 }
 
 export function removeS3TTL({
@@ -209,26 +205,22 @@ export function removeS3TTL({
 
   if (Array.isArray(key)) {
     return (async (): Promise<S3TtlDeleteResult> => {
-      const deletedCount = await injectRepo(S3TtlRepoToken).deleteByKeys(
-        {
-          bucketName: targetBucket,
-          minioKeys: key
-        },
-        resolvedTx
-      );
+      const deletedCount = await injectRepo(S3TtlRepoToken).deleteByKeys({
+        bucketName: targetBucket,
+        minioKeys: key,
+        ...(resolvedTx !== undefined ? { tx: resolvedTx } : {})
+      });
       return { deletedCount };
     })();
   }
 
   if (typeof key === 'string') {
     return (async (): Promise<S3TtlDeleteResult> => {
-      const deletedCount = await injectRepo(S3TtlRepoToken).deleteByKey(
-        {
-          bucketName: targetBucket,
-          minioKey: key
-        },
-        resolvedTx
-      );
+      const deletedCount = await injectRepo(S3TtlRepoToken).deleteByKey({
+        bucketName: targetBucket,
+        minioKey: key,
+        ...(resolvedTx !== undefined ? { tx: resolvedTx } : {})
+      });
       return { deletedCount };
     })();
   }

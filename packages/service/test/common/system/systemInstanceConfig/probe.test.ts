@@ -395,9 +395,9 @@ describe('probeUrlConnection', () => {
       releaseTtl = resolve;
     });
     const originalCreate = injectRepo(S3TtlRepoToken).create;
-    const create = vi.fn<S3TtlRepository['create']>().mockImplementationOnce(async (doc, tx) => {
+    const create = vi.fn<S3TtlRepository['create']>().mockImplementationOnce(async (params) => {
       await pendingTtl;
-      return originalCreate(doc, tx);
+      return originalCreate(params);
     });
     s3TtlRepoOverrides.create = create;
     const upload = vi.fn();
