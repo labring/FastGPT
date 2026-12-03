@@ -588,10 +588,18 @@ describe('generic app creation folder depth', () => {
     const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
       '@fastgpt/service/common/mongo/sessionRun'
     );
+    const events: string[] = [];
+    let inQuotaLock = false;
     const sessionRunSpy = vi
       .spyOn(sessionRunModule, 'mongoSessionRun')
-      .mockImplementation(actualSessionRun.mongoSessionRun);
-    const events: string[] = [];
+      .mockImplementation(async (fn, options) => {
+        const startedInLock = inQuotaLock;
+        const result = await actualSessionRun.mongoSessionRun(fn, options);
+        if (startedInLock) {
+          events.push('committed');
+        }
+        return result;
+      });
     const updateParentSpy = vi
       .spyOn(appController, 'updateParentFoldersUpdateTime')
       .mockImplementation(async () => {
@@ -603,6 +611,7 @@ describe('generic app creation folder depth', () => {
     const lockSpy = vi
       .spyOn(teamLimit, 'withTeamResourceQuotaLock')
       .mockImplementationOnce(async (_opts, fn) => {
+        inQuotaLock = true;
         events.push('lock-enter');
         try {
           return await fn({
@@ -612,17 +621,23 @@ describe('generic app creation folder depth', () => {
             }
           });
         } finally {
+          inQuotaLock = false;
           events.push('lock-exit');
         }
       })
-      .mockImplementationOnce(async (_opts, fn) =>
-        fn({
-          signal: new AbortController().signal,
-          assertValid: () => {
-            throw new Error('lease lost before commit');
-          }
-        })
-      );
+      .mockImplementationOnce(async (_opts, fn) => {
+        inQuotaLock = true;
+        try {
+          return await fn({
+            signal: new AbortController().signal,
+            assertValid: () => {
+              throw new Error('lease lost before commit');
+            }
+          });
+        } finally {
+          inQuotaLock = false;
+        }
+      });
 
     try {
       const committedId = await createapi.onCreateApp({
@@ -636,7 +651,8 @@ describe('generic app creation folder depth', () => {
       // 锁必须覆盖完整事务提交；父目录时间更新与审计日志只在锁退出（事务提交）后触发。
       expect(events.indexOf('lock-enter')).toBe(0);
       expect(events.indexOf('assert-valid')).toBeGreaterThan(0);
-      expect(events.indexOf('lock-exit')).toBeGreaterThan(events.indexOf('assert-valid'));
+      expect(events.indexOf('committed')).toBeGreaterThan(events.indexOf('assert-valid'));
+      expect(events.indexOf('lock-exit')).toBeGreaterThan(events.indexOf('committed'));
       expect(events.indexOf('update-parent')).toBeGreaterThan(events.indexOf('lock-exit'));
       expect(events.indexOf('audit-log')).toBeGreaterThan(events.indexOf('lock-exit'));
 

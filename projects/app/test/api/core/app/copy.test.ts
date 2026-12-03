@@ -513,12 +513,14 @@ describe('Copy', () => {
     const sessionRunSpy = vi
       .spyOn(sessionRunModule, 'mongoSessionRun')
       .mockImplementation(actualSessionRun.mongoSessionRun);
+    let leaseAssertCalled = false;
     const leaseLostSpy = vi
       .spyOn(teamLimit, 'withTeamResourceQuotaLock')
       .mockImplementationOnce(async (_opts, fn) =>
         fn({
           signal: new AbortController().signal,
           assertValid: () => {
+            leaseAssertCalled = true;
             throw new Error('lease lost during legacy avatar copy');
           }
         })
@@ -528,7 +530,10 @@ describe('Copy', () => {
         copyapi.default,
         { auth: owner, body: { appId: sourceId } }
       );
+      expect(leaseAssertCalled).toBe(true);
       expect(txFailRes.code).toBe(500);
+      expect(txFailRes.error).toBeInstanceOf(Error);
+      expect((txFailRes.error as Error).message).toBe('lease lost during legacy avatar copy');
       expect(await MongoApp.countDocuments({ teamId: owner.teamId })).toBe(1);
     } finally {
       sessionRunSpy.mockRestore();

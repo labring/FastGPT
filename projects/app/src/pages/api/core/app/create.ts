@@ -188,9 +188,8 @@ const formatAppWorkflowForSave = async ({
 };
 
 /**
- * 新建应用及初始版本、默认协作者。所有新增入口统一校验配额、父链与目录深度，
- * 新建文件夹同时写入祖先路径；
- * 复制、转换新建和工具集创建传入的 session 会继续复用，原地转换不走此入口。
+ * 新建应用及初始版本、默认协作者。所有新增入口（含复制、转换新建与工具集创建）统一由此处
+ * 校验父链/目录深度，并在独立配额锁内拥有完整的 Mongo 事务与提交后副作用生命周期；原地转换不走此入口。
  */
 export const onCreateApp = async ({
   parentId,
@@ -283,13 +282,14 @@ export const onCreateApp = async ({
       })();
 
   const fromCommercialTemplate = Boolean(templateId && !isPluginSystemTemplate(templateId));
-  const sourceAvatar = await (async () => {
-    if (!fromCommercialTemplate) return avatar;
-    const template = await MongoAppTemplate.findOne({ templateId }, 'avatar').lean();
-    return template?.avatar || avatar;
-  })();
+  const templateAvatar = fromCommercialTemplate
+    ? (await MongoAppTemplate.findOne({ templateId }, 'avatar').lean())?.avatar
+    : undefined;
+  const sourceAvatar = templateAvatar || avatar;
 
-  const shouldCopyAvatar = Boolean(sourceAvatar && (copyAvatar || fromCommercialTemplate));
+  // 仅当实际选用商业模板头像或调用方显式要求 copyAvatar 时才执行头像复制；
+  // 商业模板未配置头像时直接沿用请求入参 avatar，不额外复制。
+  const shouldCopyAvatar = Boolean(sourceAvatar && (copyAvatar || templateAvatar));
   const isS3Avatar = Boolean(sourceAvatar && getS3AvatarSource().extractManagedKey(sourceAvatar));
 
   // S3 头像在配额锁与事务外带 24h TTL 拷贝（失败/回滚由 TTL 回收，不拉长锁与事务）；
