@@ -523,9 +523,10 @@ describe('rewriteAppWorkflowToDetail - workflow tool inputs', () => {
       });
     authAppByTmbIdMock.mockResolvedValue({});
 
-    const nodes = [
+    const nodes: StoreNodeItemType[] = [
       {
         nodeId: 'fixed-system-workflow-tool',
+        name: 'Markdown Converter',
         flowNodeType: FlowNodeTypeEnum.pluginModule,
         pluginId: systemToolId,
         version: 'v1.0.0',
@@ -552,9 +553,10 @@ describe('rewriteAppWorkflowToDetail - workflow tool inputs', () => {
           }
         ],
         outputs: []
-      } as StoreNodeItemType,
+      },
       {
         nodeId: 'fixed-personal-dynamic-plugin',
+        name: 'Personal Plugin',
         flowNodeType: FlowNodeTypeEnum.pluginModule,
         pluginId: personalPluginId,
         version: 'v1.0.0',
@@ -577,7 +579,7 @@ describe('rewriteAppWorkflowToDetail - workflow tool inputs', () => {
           }
         ],
         outputs: []
-      } as StoreNodeItemType
+      }
     ];
 
     await rewriteAppWorkflowToDetail({
