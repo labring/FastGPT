@@ -821,6 +821,10 @@
       "zh": "ChatAgentHelper 会话资源类型",
       "en": "Resource type for `chatAgentHelper` sessions"
     },
+    "00bacea26bad50eb214958070170dcdb5b3fe99e67d0641b79f9ccbab05a72f1": {
+      "zh": "错误数量",
+      "en": "Number of errors"
+    },
     "015391a514b850ec01911e3c34d93fa6796cb0db906c856a195d28ea60329be7": {
       "zh": "知识库类型",
       "en": "Dataset type"
@@ -1149,6 +1153,10 @@
       "zh": "当前成员模型目录内容版本",
       "en": "Current model catalog version hash"
     },
+    "151937d904b2a795b712f5786d755acfd057f644b85add3d5c191835dc0afa84": {
+      "zh": "提供的账单无效或不能用于本轮训练",
+      "en": "Provided bill ID is invalid or cannot be used for this training run"
+    },
     "1521d250db56dc255cd22e5313e0a8766309bac5c7ca2c664dfeb788b21a1707": {
       "zh": "该变量是否允许选择视频",
       "en": "Whether videos are allowed for this variable"
@@ -1165,9 +1173,17 @@
       "zh": "成功获取日志用户列表",
       "en": "Successfully retrieved application log users"
     },
+    "1666aa7e84489684426e945113c5a41563139b747f29707abf6221f1a731d0f7": {
+      "zh": "每百万缓存创建 Tokens 的积分单价；缺省沿用输入价，0 表示免费",
+      "en": "Points per million cache-creation tokens; defaults to the input token price, and 0 means free"
+    },
     "16bd8baef4bb42b9a9ff798c777db745438566538a4f3ae742ad158a230db201": {
       "zh": "结果总 token 预算，无业务上限；保留完整数据块，最后一块可能使预算超出",
       "en": "Total token budget across returned chunks (no fixed cap; preserves complete chunks, so the final chunk may exceed the budget)"
+    },
+    "16f66dceff3bf0ab5f63923245bd24ac2128a6e158be3bab8ac1cb1511801b19": {
+      "zh": "集合详情",
+      "en": "Collection details"
     },
     "17559eb47efbb671a01bb3587402027edb169bcebd20cfa822cbcf6ef7ef7fff": {
       "zh": "获取应用图表数据",
@@ -1196,6 +1212,10 @@
     "1820b977ee6157307594a89676910ffd1e181c1ab3310461c4cbd9c658444b8c": {
       "zh": "event: flowNodeStatus\ndata: {\"status\":\"running\",\"name\":\"知识库搜索\"}\n\n",
       "en": "event: flowNodeStatus\ndata: {\"status\":\"running\",\"name\":\"Dataset Search\"}\n\n"
+    },
+    "182d703c48a256ea97f8ce8fb65fd5599c023863384668c75cd85b58d67930e9": {
+      "zh": "更新分块正文；q/a 中新增的 Base64 图片会转存（每条数据 q+a 最多 3 张内联图，单图解码上限 10MB），已有图片地址保持原样",
+      "en": "Updates chunk content; newly added Base64 images in q/a are persisted to storage (up to 3 inline images across q+a per item, 10MB decoded max per image), while existing image URLs remain unchanged"
     },
     "19107d868966ff2c20e4b89232ee96370bd4845bcf881539bbde54084577b55c": {
       "zh": "会话标题",
@@ -1333,6 +1353,10 @@
       "zh": "LLM 阶梯价格，下限从上一档上限推导",
       "en": "LLM pricing tier (lower bound derives from the previous tier upper bound)"
     },
+    "221dbcc9d4f48f4a3d23ad5389cc7c8b9a179253382db476eff86dc24ad36aee": {
+      "zh": "文件长度",
+      "en": "File size in bytes"
+    },
     "2280e4d166df595503878dce067577dbb861870032435e3749b701a6b639876a": {
       "zh": "成功返回集合详情",
       "en": "Successfully returned collection details"
@@ -1345,9 +1369,17 @@
       "zh": "成员头像",
       "en": "Member avatar"
     },
+    "233b2e917966ee2d73a550dc84a50b1605fa0963302ee24b6a60ee93ed6f9675": {
+      "zh": "文本哈希",
+      "en": "Text hash"
+    },
     "23707668017c9249d2679e5e82c3085559554e72ad9e2c6b90f0e868699b5cb8": {
       "zh": "每页条数，默认 20，范围 [1, 30]",
       "en": "Items per page (default 20, range `[1, 30]`)"
+    },
+    "23a0527189020d53eff6dc7d160770a063bb3f5a4967c1772a2db1117df00fa9": {
+      "zh": "AI 模型",
+      "en": "AI model"
     },
     "23ea485633e1dd8c919decd2ed2d8c44686650e97ff50fbe90c92bdc11a5e617": {
       "zh": "获取单条数据集数据的详细信息，包括向量索引",
@@ -1445,6 +1477,10 @@
       "zh": "各轮快照",
       "en": "Per-iteration snapshots"
     },
+    "285700f0cd70032cf05145147eb373d602e1d72f655adee034d2dcc945cbf33c": {
+      "zh": "外部文件权限同步状态；仅在 permissionSync 开启时返回",
+      "en": "External file permission sync status; returned only when permissionSync is enabled"
+    },
     "28958d6fc7aab5319b3c32ffb25b66e81234c044861ba5e1f1352f542cc3d521": {
       "zh": "数据集 ID",
       "en": "Dataset ID"
@@ -1532,6 +1568,10 @@
     "2d358c7b3ff67e35dbd23124ba93f7e02b8b39d9c209a73a343a221b40091114": {
       "zh": "API Key 代理调用的团队成员 ID，优先于 username",
       "en": "Proxied team member ID (`tmbId`), takes precedence over `username`"
+    },
+    "2d69cc684ce9a417718db21c558064f4898eb1ea5306caab9a8dea0c4c362605": {
+      "zh": "最终/阻塞异常训练数量",
+      "en": "Number of terminal or blocking training errors"
     },
     "2d77970e07601141fa2e9308a3456f17695c6f2febccd37d1e5c260d786b0fdf": {
       "zh": "是否已更新",
@@ -1857,6 +1897,10 @@
       "zh": "头像",
       "en": "Avatar"
     },
+    "3f094b217acc34826a31d4b1c35ba57f31b9c9f755aadebb0d209692b0e158e7": {
+      "zh": "文档本轮已有不同的训练账单",
+      "en": "The document already has a different training bill for this run"
+    },
     "3f1a7e0a65d39681b67cc30a6383d74deb5150a99b0f18c46c5a65ae9112545b": {
       "zh": "节点输出值",
       "en": "Node output value"
@@ -1969,6 +2013,10 @@
       "zh": "来源成员",
       "en": "Source member"
     },
+    "43a48b6c1c9e3e9c35d5bafb58c86b14a3682a78cb2afaef32ac67a7eb9a5114": {
+      "zh": "成功插入的数据条数",
+      "en": "Number of data items successfully inserted"
+    },
     "43a9c51ccaa79196dc3b1ca2d4e7a1746bc5efec88496a2abf3d1ba47949f1ca": {
       "zh": "问题/主文本",
       "en": "Primary chunk content / question"
@@ -1996,6 +2044,10 @@
     "444f71379bfa6b037c3ec49de6e95222e5a42d9d3f774f46786059f94d9f60ac": {
       "zh": ": 1. 字符串响应\nevent: toolResponse\ndata: {\"tool\":{\"id\":\"call-search-1\",\"response\":\"导演：新海诚\"},\"responseValueId\":\"call-search-1\"}\n\n: 2. 空响应\nevent: toolResponse\ndata: {\"tool\":{\"id\":\"call-search-1\",\"response\":null},\"responseValueId\":\"call-search-1\"}\n\n",
       "en": ": 1. String response\nevent: toolResponse\ndata: {\"tool\":{\"id\":\"call-search-1\",\"response\":\"Director: Makoto Shinkai\"},\"responseValueId\":\"call-search-1\"}\n\n: 2. Empty response\nevent: toolResponse\ndata: {\"tool\":{\"id\":\"call-search-1\",\"response\":null},\"responseValueId\":\"call-search-1\"}\n\n"
+    },
+    "4493dd337d6303210f5905247b0d6730e794421e5f543a261c43e334eda2d41c": {
+      "zh": "外部文件 URL",
+      "en": "External file URL"
     },
     "45145f3e0fdd769e0e1758046c3eac574afd72cee3290d27e02b3aa8d3412922": {
       "zh": "重排模型",
@@ -2089,6 +2141,10 @@
       "zh": "软删除指定的单个会话，不会物理删除",
       "en": "Soft-deletes a single chat session without immediately removing underlying data."
     },
+    "4a2bf363c1edf9674fe4786c17820c47c7a093c291f2c79cbb3ffb5f88b344f2": {
+      "zh": "索引数量",
+      "en": "Number of indexes"
+    },
     "4a3ce44bfca5612090d8df61823ed933987426bb8b754f54b882a82e83b0603e": {
       "zh": "是否在编辑器中展示默认值配置",
       "en": "Whether to show default value settings in the editor"
@@ -2100,6 +2156,10 @@
     "4aa88118545e9f29368926fd989636bb2c1253118e86f148c30f7eab9856df25": {
       "zh": "旧模型标识",
       "en": "Legacy model identifier"
+    },
+    "4abfe0d48b7f7b94b0576d472bbea23eabeab18b0ce6a8015547cb1f6f3aab8e": {
+      "zh": "输入中缓存读取 token",
+      "en": "Cached input tokens read"
     },
     "4b5785a1882e2328d24ab1592bcda5f9a7c17aea41805324c545fe93778c4caf": {
       "zh": "模型不存在",
@@ -2124,6 +2184,10 @@
     "4bbaac4efe76f6cd695532a45f6d3af5ee1bf87b5aea5de23d67b17276cf6a7e": {
       "zh": "应用简介",
       "en": "Application introduction"
+    },
+    "4bc767c1b8ba9ec87e83632d80103a6b90c928600e2ae52168f54253f0a00ed4": {
+      "zh": "回答/补充文本；内嵌 Base64 图片会转存为所属集合的私有图片对象（每条数据 q+a 最多 3 张，单图解码上限 10MB）",
+      "en": "Answer or supplementary text; inline Base64 images are stored as private objects under the parent collection (up to 3 across q+a per item, 10MB decoded max per image)"
     },
     "4bfd824c34c2673fc21c3e633e4c96bec52873b0722fb8ca4f5d26a3bd3101db": {
       "zh": "是否保留图表转表格结果（同时保留原图片），默认关闭",
@@ -2321,6 +2385,10 @@
       "zh": "内部目录工具上下文，仅供服务端恢复，对外移除详情",
       "en": "Internal catalog tool context for server recovery only; stripped from public responses"
     },
+    "5811eefab2e32e9ce83be2460ca0ac0c2e2c42d40ee24eb322421a0320123cbc": {
+      "zh": "外部文件 ID",
+      "en": "External file ID"
+    },
     "585b6dd529b87b57ec86a53308980ccbdbbbd189a6b7795d2d85478d65a15877": {
       "zh": "重排配置；关闭时不能传模型或权重",
       "en": "Rerank configuration; do not pass model or weight when disabled"
@@ -2332,6 +2400,10 @@
     "58c5d5dd4e079d1719ba5d7a5d76f0ddd9c095c2e8fce464bd274aaa4763604c": {
       "zh": "数值变量小数精度",
       "en": "Decimal precision for numeric variables"
+    },
+    "58f6a2650a7d70b8488c57af04e139e146f843abae89d2597d800b61d82aeba6": {
+      "zh": "问题/主文本；内嵌 Base64 图片会转存为所属集合的私有图片对象（每条数据 q+a 最多 3 张，单图解码上限 10MB）",
+      "en": "Question or primary text; inline Base64 images are stored as private objects under the parent collection (up to 3 across q+a per item, 10MB decoded max per image)"
     },
     "59151a263cd188f5c9affad60b7525c3be09460db4b2795eb5b34c52db969ac2": {
       "zh": "知识库引用列表",
@@ -2348,6 +2420,10 @@
     "5a14da1571278e3332ab2d1d4e1132db17354dbc034480f7deaeea7ce7494dbd": {
       "zh": "批量删除知识库",
       "en": "Batch Delete Datasets"
+    },
+    "5a20a90e80a1181c9ee8283ef7fa93e64b03ffb183aae9880a19609fe1ed3f48": {
+      "zh": "仅文件夹持久化的祖先目录路径，不包含自身",
+      "en": "Persisted ancestor folder path for folders only, excluding itself"
     },
     "5a4536f6f204f4409a5fdd9c2fe89307d8550f679b139330ee6f2205c7da9b81": {
       "zh": "变量在编辑器中的自定义输入配置",
@@ -2368,6 +2444,10 @@
     "5b5271690d73970883d1c62de9f5e2777788bc01120192bffcd2f5d826f3efe5": {
       "zh": "知识库头像",
       "en": "Dataset avatar URL"
+    },
+    "5b710f533ffce59e0b17aaa882f3cc3d7d594effa407b5c89d7e933ec4d9f662": {
+      "zh": "是否自动同步该 API 目录下的新增子级（仅 API 目录生效）",
+      "en": "Whether to automatically sync newly added children under this API folder (effective only for API folders)"
     },
     "5bcda2009d0d8bdf60a69d35c05a47d9539150c5da5b8e15b6e91e1f6833b443": {
       "zh": "按 tmbId 解析的鉴权成员信息，仅用于展示",
@@ -2396,6 +2476,10 @@
     "5c7d9382b45417edb83e3a4c20bed3869fe967fd277f87ff4c7a339746e802b3": {
       "zh": "知识库 Agent 模型 ID；未传不修改，不允许清空",
       "en": "Dataset Agent model ID; omitted leaves unchanged, cannot be cleared"
+    },
+    "5caf7ae7db21cb4462d138257a0fdd5f7a60914c283126681bc7e1a0ab82e099": {
+      "zh": "其他元数据",
+      "en": "Additional metadata"
     },
     "5cfe264beca460b088d27a19070cce1558efb20193d332298d7aeac435b7804e": {
       "zh": "命中片段和实际检索配置",
@@ -2565,6 +2649,10 @@
       "zh": "应用配置",
       "en": "Application configuration"
     },
+    "673c3a0d795ae4ffdac020854100ae3b975870087a027cef899633b1fadb2c39": {
+      "zh": "剩余训练数量",
+      "en": "Remaining training count"
+    },
     "67eedf0dfc44050b756c4b26adb9416d0d7b00235f40a95f5c68854f0833249e": {
       "zh": "标记会话已读",
       "en": "Mark Chat History Read"
@@ -2677,6 +2765,10 @@
       "zh": "按创建者筛选；空数组返回空列表",
       "en": "Filter by creator member IDs; an empty array returns an empty list"
     },
+    "6d7fa1745bc5af6f454a116433ce33bb9171495c64fe6b567b08a4857439da78": {
+      "zh": "实际插入的数据 ID 列表",
+      "en": "List of inserted data IDs"
+    },
     "6dfbc5d0c03e16ec7e0428fe58f02387b6d3565f9921bbba0d73ae3eb15b7d62": {
       "zh": "工作流执行后更新的变量（仅 detail=true 时返回）",
       "en": "Workflow variables updated during execution (returned only when `detail=true`)"
@@ -2692,6 +2784,10 @@
     "6ee9153503c2f4080538019dc2867df47ac8601123432480e2574f02ce86be92": {
       "zh": "每页条数，默认 20，最大 500，超出自动按 500 处理",
       "en": "Items per page. Defaults to 20, capped at 500 (larger values are clamped to 500)."
+    },
+    "6f138aa4675d5dd6a5119c2c35f48099e979efaa4fdcea3421a487853e001563": {
+      "zh": "模型可用的思考等级列表，取值对齐 AI Proxy 思考等级配置",
+      "en": "Available reasoning effort levels for the model, aligned with AI Proxy reasoning effort settings"
     },
     "6f39627db80fbac380fe1ef7b512a5a34f071f672cbaa016dde3c5eeeed82d06": {
       "zh": "报错筛选：all-全部记录，has_error-仅看报错",
@@ -2749,6 +2845,10 @@
       "zh": "当前锚点（如 chunkIndex）",
       "en": "Current anchor position (such as `chunkIndex`)"
     },
+    "719b647bffda52a0f55c793773d1185ada3b9b6071ad4234b55606ea5cf389e6": {
+      "zh": "标签。string 为标签名；新格式为 { tag, value }",
+      "en": "Tags. A string represents a tag name; the new format is { tag, value }"
+    },
     "71a5a11817e52b2077f28f2f1878d7371dfe2f3d6d95bfad4101ad4156321b70": {
       "zh": "删除知识库",
       "en": "Delete Dataset"
@@ -2768,6 +2868,10 @@
     "72505c35f2b3377375fa85fb5df3d2a1ce857a0df1085fc51191ac80aea1a7f0": {
       "zh": "条数和 token 预算二选一；未指定时默认 topk=20，不设置 token 预算",
       "en": "Specify either `topk` or `maxTokens`; defaults to `topk=20` with no token budget"
+    },
+    "72781cc9c709c48b2bd6d18b1621479dc4541a6225cb184554ef63cc8ef92e70": {
+      "zh": "集合类型",
+      "en": "Collection type"
     },
     "727f5a002c95189c76335888588a0c7fc8d60fd8bf208db388e32d47939d5fba": {
       "zh": "获取类型，影响数据过滤规则",
@@ -2961,9 +3065,17 @@
       "zh": "该输入配置是否必填",
       "en": "Whether this input is required"
     },
+    "7fc2860968f10e9e8139e4f5d4dd5fc7f6c716f85eac289e42ee670bf3f52bd3": {
+      "zh": "模型支持的思考等级，取值对齐 AI Proxy 思考等级配置",
+      "en": "Reasoning effort level supported by the model, aligned with AI Proxy reasoning effort settings"
+    },
     "7ff5dab8eaa194034f8daf9cc81f3e1d10b4a78dd2ffe819452f67c8dc47dcc1": {
       "zh": "event: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"params\":{\"description\":\"测试\",\"inputForm\":[{\"type\":\"input\",\"key\":\"测试 1\",\"label\":\"测试 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"测试 2\",\"label\":\"测试 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\nevent: answer\ndata: [DONE]\n\n",
       "en": "event: interactive\ndata: {\"interactive\":{\"type\":\"userInput\",\"params\":{\"description\":\"Test prompt\",\"inputForm\":[{\"type\":\"input\",\"key\":\"Test 1\",\"label\":\"Test 1\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"string\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]},{\"type\":\"numberInput\",\"key\":\"Test 2\",\"label\":\"Test 2\",\"description\":\"\",\"value\":\"\",\"defaultValue\":\"\",\"valueType\":\"number\",\"required\":false,\"list\":[{\"label\":\"\",\"value\":\"\"}]}]}}}\n\nevent: answer\ndata: [DONE]\n\n"
+    },
+    "800e19b42961b71b8a8cc954971f5b3422e42cfdc47f4a7168a512370dbaabb5": {
+      "zh": "文件信息",
+      "en": "File information"
     },
     "8040d2167e96697c1d023fff67d1fb7f22bda66b1e8db250d02885f1bba9e810": {
       "zh": "是否拥有管理权限",
@@ -2992,6 +3104,10 @@
     "8332191904a419090e9e9fefd2576b7088d6064215ce951f9fcd6adff01ef543": {
       "zh": "开场白下方展示的预设问题列表",
       "en": "Suggested starter questions shown below the welcome text"
+    },
+    "838312722ddd69dce06366c3ca886f1fe45ea5987283faa7dc0ee09e201c9cd8": {
+      "zh": "原始文本长度",
+      "en": "Raw text length"
     },
     "83974e4c338de10617e416646d5d4991d88af829a3629316f5d8f929f23a4fc7": {
       "zh": "知识库名称",
@@ -3028,6 +3144,10 @@
     "8501bb8e47c3bd67e7d1151b9d1935c36c276af51c1ef2521ab209124df5b727": {
       "zh": "用户头像",
       "en": "User avatar URL"
+    },
+    "85df9e34c7d61aae6300cba536e6f2b034fb078ca2b086f9f3671974d874c898": {
+      "zh": "文件 ID",
+      "en": "File ID"
     },
     "85fa93c0667ce2954ab07f5ff4bc08514efbd9df0c84a9a52329f34dc95d88b5": {
       "zh": "重排权重",
@@ -3100,6 +3220,10 @@
     "89fe8e3cd50ad214cb86d6e6ac14c4ad34a7009a84c0664ffbcf4f62dcfdc5c8": {
       "zh": "排序字段，支持名称、创建时间和更新时间",
       "en": "Sort field supporting name, creation time, and update time"
+    },
+    "8a5ea04df85ef3fae260259cb31c6a4c549ade33b198393d8960950e5dc40dbd": {
+      "zh": "向量模型",
+      "en": "Embedding model"
     },
     "8a65365cd46035c3f1e70e21af95500a978dbf48e42ea4eaf0dc28bdd38db281": {
       "zh": "数据集数据 ID 列表",
@@ -3185,6 +3309,10 @@
       "zh": ": 1. 普通工具调用\nevent: toolCall\ndata: {\"tool\":{\"id\":\"call-search-1\",\"toolName\":\"知识库搜索\",\"toolAvatar\":\"/imgs/workflow/db.png\",\"functionName\":\"dataset_search\",\"params\":\"{\\\"query\\\":\\\"铃芽之旅导演\\\"}\"},\"responseValueId\":\"call-search-1\"}\n\n: 2. 隐藏工具参数和响应详情\nevent: toolCall\ndata: {\"tool\":{\"id\":\"call-search-1\",\"toolName\":\"知识库搜索\",\"toolAvatar\":\"/imgs/workflow/db.png\",\"functionName\":\"dataset_search\",\"params\":\"\",\"hideDetails\":true},\"responseValueId\":\"call-search-1\"}\n\n",
       "en": ": 1. Standard tool call\nevent: toolCall\ndata: {\"tool\":{\"id\":\"call-search-1\",\"toolName\":\"Dataset Search\",\"toolAvatar\":\"/imgs/workflow/db.png\",\"functionName\":\"dataset_search\",\"params\":\"{\\\"query\\\":\\\"Suzume director\\\"}\"},\"responseValueId\":\"call-search-1\"}\n\n: 2. Tool call hiding params and response details\nevent: toolCall\ndata: {\"tool\":{\"id\":\"call-search-1\",\"toolName\":\"Dataset Search\",\"toolAvatar\":\"/imgs/workflow/db.png\",\"functionName\":\"dataset_search\",\"params\":\"\",\"hideDetails\":true},\"responseValueId\":\"call-search-1\"}\n\n"
     },
+    "8f0c450e925e9cf79dac7820fa924d473f27dec72903f745a2df1147045d3322": {
+      "zh": "外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL",
+      "en": "External file permission sync. Supported only for custom apiServer; when enabled, the external list fully manages collection ACLs"
+    },
     "8f2d2880c9f36fbdff69b9ba29ad48fe8d68235db1c1c9f7114eff55d657e44c": {
       "zh": "代理团队成员",
       "en": "Proxy Team Member (`authProxy`)"
@@ -3200,6 +3328,10 @@
     "8f68a344c234e3c771415f0385028e89cbe18e4531c1c8b6a563f991b4454969": {
       "zh": "外部文件ID，配合 datasetId 使用",
       "en": "External file ID used together with `datasetId`"
+    },
+    "8f9cc1d599e7e850ac6fafbf3f546feccccb58358a88dd929f5f53b51e0fe225": {
+      "zh": "最慢训练阶段状态",
+      "en": "Status of the slowest training stage"
     },
     "8faf3bbff94e506075879aef4cd4dd8b9d80d60887ce82fd5ed60c7f23a823f0": {
       "zh": "代码日志",
@@ -3221,6 +3353,10 @@
       "zh": "event: chatTitle\ndata: {\"title\":\"铃芽之旅导演\"}\n\n",
       "en": "event: chatTitle\ndata: {\"title\":\"Suzume Director\"}\n\n"
     },
+    "917be2d94d2a40b12f78cabaa6ddc4d0e002c0e684fdcd60a322e10aea4118db": {
+      "zh": "每百万缓存读取 Tokens 的积分单价；缺省沿用输入价，0 表示免费",
+      "en": "Points per million cache-read tokens; defaults to the input token price, and 0 means free"
+    },
     "91dfab3d199500fcf4100da15cf44e1bb144ec12bb3f8be9811fecd8ce0f1e1d": {
       "zh": "是否显示技能引用",
       "en": "Whether to include skill references"
@@ -3236,6 +3372,10 @@
     "9257e5ab11e12842eecb7e5a224e8bcc083f9476271f724eebfef2d5c3974d66": {
       "zh": "是否允许在对话中选择图片",
       "en": "Whether images can be uploaded in chat"
+    },
+    "9270637a6518fdd0c58e3b8ce9d62e26bc6e46122cdcb157657854792d666efc": {
+      "zh": "输入中缓存创建 token",
+      "en": "Cached input tokens created"
     },
     "927252c78e2da93c49c45744e094c64c4dda7a1f8b05a75f9198bb395096a48c": {
       "zh": "发起会话 v2",
@@ -3316,6 +3456,10 @@
     "96332b1cde145d60062db862f0984c320ea904e4092ce8c8522744090a39c375": {
       "zh": "更新时间结束",
       "en": "Update time range end"
+    },
+    "966f919d93bc4cfbe26a72372a75797804471446e3458a22cb6d650850555811": {
+      "zh": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）",
+      "en": "Reason the collection is paused due to insufficient team quota (unpaid points or dataset capacity full)"
     },
     "969a2345d300887bb3756980a9418e658f0cf4a6a20d5df9d5350022cf5da08b": {
       "zh": "知识库简介",
@@ -3452,6 +3596,10 @@
     "9d5b1344fcf50ca5880cfc1cf7dff17dca0b5c8c63a6afaaf25233f031dfad74": {
       "zh": "自定义输出",
       "en": "Custom outputs"
+    },
+    "9db53b29f1417fe1098e2e603b6c3e5b42569b925c581a34752eb39028927b4b": {
+      "zh": "新创建的知识库 ID",
+      "en": "ID of the newly created dataset"
     },
     "9e5901ab45330b0738bcceca649e9fc8f9c45c21126725639d6f3fedc0fe20f3": {
       "zh": "分享链接鉴权数据；存在时使用发布链接绑定的成员身份计算模型权限",
@@ -3625,6 +3773,10 @@
       "zh": "变量值的数据类型",
       "en": "Variable value data type"
     },
+    "a6e48adc26d686d7e6cfc9769fe5df36594cc04e3326984a0981acea1d1b8938": {
+      "zh": "文件名",
+      "en": "File name"
+    },
     "a6fd373f56556884c6ff9d358b2d0728d05fbb45cb33026e020422e764caa04f": {
       "zh": "变量选项说明",
       "en": "Option description"
@@ -3729,6 +3881,10 @@
       "zh": "是否开启问题引导",
       "en": "Whether follow-up question suggestions are enabled"
     },
+    "ab7114e42a7abcd4e9c625c40c0ec1cb8504a6b1c067cf0a45ba93e549bcfd86": {
+      "zh": ": 1. 通用错误\nevent: error\ndata: {\"message\":\"模型请求失败，请稍后重试\"}\n\n: 2. 业务错误\nevent: error\ndata: {\"code\":510001,\"statusText\":\"agentSandboxInitializing\",\"message\":\"沙箱正在初始化，请稍后重试\",\"data\":null,\"httpStatus\":409}\n\n",
+      "en": ": 1. General error\nevent: error\ndata: {\"message\":\"Model request failed, please try again later\"}\n\n: 2. Business error\nevent: error\ndata: {\"code\":510001,\"statusText\":\"agentSandboxInitializing\",\"message\":\"Sandbox is initializing, please try again later\",\"data\":null,\"httpStatus\":409}\n\n"
+    },
     "ab750bb659dcd9f45d7984e960ec8b62929e401f2c61d57ec5d405ddf3932e66": {
       "zh": "为正在运行的会话写入停止标记并立即返回。客户端收到成功响应后应中断当前流式请求。\n  工作流会在后续安全检查点停止调度；HTTP 请求等无法主动中断的当前节点仍需等待其自行结束。",
       "en": "Writes a stop flag for an active conversation and returns immediately. Clients should abort the open stream upon receiving success.\n  The workflow halts scheduling at the next safe checkpoint; non-interruptible in-flight nodes such as HTTP requests still wait for their current step to finish."
@@ -3821,6 +3977,10 @@
       "zh": "错误文本",
       "en": "Error message text"
     },
+    "af67193181183dea566cdfffb5d1d8daea0c9f4aec9cc0de85b519d351895b6a": {
+      "zh": "是否开启第三方知识库整库全量同步（仅 API 知识库生效；开启后会同时恢复库内所有已暂停同步的子目录）",
+      "en": "Whether to enable full-dataset sync for third-party datasets (effective only for API datasets; enabling also resumes all paused subdirectories in the dataset)"
+    },
     "afdd093a2874a4e269c04bc83db54eba7350eb7752dfada4be6dd5fa11deae64": {
       "zh": "工具响应",
       "en": "Tool Response"
@@ -3861,6 +4021,10 @@
       "zh": "本轮实际消费的 Human 改写输入，保留技能、时间、文件等上下文，不保存历史快照",
       "en": "Rewritten human input actually consumed in this turn with skill, time, and file context"
     },
+    "b1a4824421247fbec5a2c40c2d0a3a6a194e108e010e3a5388bc4b3f25f8cd98": {
+      "zh": "新创建的集合 ID",
+      "en": "ID of the newly created collection"
+    },
     "b1a581e95962e36ef3b53da55f66d80dc36af24c4554502dc371dd109caf16af": {
       "zh": "自动执行配置",
       "en": "Auto-execute configuration"
@@ -3876,6 +4040,10 @@
     "b266b3e7d572955d9d6cdb92491793fcd734bcd41d8411fe660d0462db22ff58": {
       "zh": "用户统计数据",
       "en": "User statistics"
+    },
+    "b27b77bf6bdb0806fe695cd1a53f4804fc4a7672c266d8138705a46125cdbccb": {
+      "zh": "外部文件权限同步失败信息",
+      "en": "External file permission sync error message"
     },
     "b29ffb830b23e1ffcb04c33686482bf11b0798b95f94e64bd2033c7138083a04": {
       "zh": "是否包含读角色",
@@ -4125,9 +4293,17 @@
       "zh": "成功返回插入条数",
       "en": "Successfully returned inserted item count"
     },
+    "c60243806fb44aab1e5c4af3874058cbfa52959d9c8c048df5b5dbc1baefd1e7": {
+      "zh": "原始链接",
+      "en": "Source link"
+    },
     "c6121c63d667d9b6dadff9dc2cba7b5073f0d13992b8b84a8438d0cf5c7e826b": {
       "zh": "版本 JSON 文件名",
       "en": "Version JSON filename"
+    },
+    "c68fba6bd9d0dd0cbe888494cb62e3543358fc1f4c39551b9bb1ec527c328ce8": {
+      "zh": "成功返回插入条数及数据 ID",
+      "en": "Returns the inserted count and data IDs on success"
     },
     "c6a8c4c78120d3e3b7aeebfed4408771b29913d6f54141e44734ad387df47c48": {
       "zh": "对话会话总数",
@@ -4176,6 +4352,10 @@
     "c8ec292f4048f2143c0c80bd4292d99d9f9a1b02eb393b765b0ec172272f6242": {
       "zh": "查询语句",
       "en": "Query text"
+    },
+    "c906eb486370579d28ce0e2578a5ff296aaaffc070a1058023f5756f997090d7": {
+      "zh": "是否存在最终/阻塞异常",
+      "en": "Whether any terminal or blocking training error exists"
     },
     "c97ddd07a728af018718ad609e4a8fa06aff83ec672e76cc5de9aab1bab322b5": {
       "zh": "创建新的知识库,支持多种类型(普通知识库、文件夹、网站知识库等)",
@@ -4401,6 +4581,10 @@
       "zh": "嵌入权重",
       "en": "Embedding weight"
     },
+    "d6d52a0344297de87f14bd0cba9d132e3e62258fa1f6ee6d6ad89c7b5f726728": {
+      "zh": "直接写入分块正文图片的稳定目录标识，由服务端维护，重训时继承",
+      "en": "Stable directory identifier for inline chunk images, maintained by the server and preserved across retraining"
+    },
     "d70803eb9a7a6b70d96c0e011cd5b705314a69979202b72aac43c6cf54c07e4d": {
       "zh": "成功返回分页数据列表",
       "en": "Successfully returned paginated data items"
@@ -4412,6 +4596,10 @@
     "d72e075b70675a6e308f69c01ef3ac48597263957530972744127fe8514bbe76": {
       "zh": "当前执行是复用最新 AI 消息的交互续跑；恢复前刷新记录，允许复用该 AI",
       "en": "Indicates an interactive resume reusing the latest assistant message; refresh records before resuming"
+    },
+    "d7744c9a03ea560a347190182c76d8cf3044ea6e39d4c84569e5e79ebcf18068": {
+      "zh": "工作流各节点的执行响应详情列表",
+      "en": "Execution response details for each workflow node"
     },
     "d79c9d927685150fc45024a4e52e8c8148e99a4e495f905b0594ae683f04903b": {
       "zh": "数据 ID（alias _id）",
@@ -4553,6 +4741,14 @@
       "zh": "批量删除多个集合及其全部子集合",
       "en": "Batch delete multiple collections and all nested child collections"
     },
+    "e00d85ad2e809043daeb8b276faeca416bf8e5c9f7a466cc02f4be5a03965c24": {
+      "zh": "API 文件父级 ID",
+      "en": "API file parent ID"
+    },
+    "e0455e3e348ee4ad14b896bb925f571c5f11643409c0c83aa968a7ba29e85e6d": {
+      "zh": "数据创建时间；历史数据（无 createTime 字段）按 ObjectId 生成时间返回",
+      "en": "Data creation time; for legacy records without createTime, derived from the ObjectId timestamp"
+    },
     "e0bf94033b7c709ac48e356ed944e42ed9c18bdccb67fce8c808b321213f6023": {
       "zh": "循环详情（递归节点响应）",
       "en": "Loop execution details (recursive node responses)"
@@ -4613,6 +4809,10 @@
       "zh": "数组比较操作符",
       "en": "Array comparison operator"
     },
+    "e3d659cdc3e0616518a984b28fb44374e3a0103da7ae87590b03da8af8e66d28": {
+      "zh": "继承权限：true=快照合并父级，false=独立配置",
+      "en": "Inherit permissions: true merges a snapshot from the parent, false uses independent permissions"
+    },
     "e4569e38b854a1b66cc2cb2e298603a7b2a24359c51fe70117501ab3670ff475": {
       "zh": "应用名称",
       "en": "Application name"
@@ -4620,6 +4820,10 @@
     "e46f0c4f4ba59dd61ed2321a2e5e17a5a41a3753f81d6741e290b2c567e105ff": {
       "zh": "输入值说明，通常用于展示引用值含义",
       "en": "Human-readable description of the input value"
+    },
+    "e47ae982d5f423f7432ccd1c0641c43f5506e48edc5c726834acd5c72b8bf830": {
+      "zh": "最慢训练阶段",
+      "en": "Slowest training stage"
     },
     "e4d81345a7dd78cec69b3cd1b8a50a092d6341e14a7dec21e9c3e3bf726e0396": {
       "zh": "外链鉴权数据，包含 shareId/outLinkUid。优先于 skillId 和 appId，忽略低优先级字段；允许同时携带 token/Cookie，受保护外链仍需校验登录态。",
@@ -4749,6 +4953,10 @@
       "zh": "展示态回答/补充文本，内部 S3 图片会替换为签名访问地址",
       "en": "Display supplementary answer/text with internal S3 image links signed"
     },
+    "ec6096ff3e3734876057f7972f25e370ed7f07cc03f1c41bea45c7677faada14": {
+      "zh": "API 集合是否自动同步新增直属子级；缺省兼容存量视为 true",
+      "en": "Whether an API collection automatically syncs newly added direct children; defaults to true for backward compatibility"
+    },
     "ec7bed2e66d9046ee11ebd1d79b1733100a7a52041e03b967dbc078e0d55515a": {
       "zh": "分块或用户问题中出现的原词到标准词映射",
       "en": "Mapping from original terms appearing in chunks or user questions to canonical terms"
@@ -4785,6 +4993,10 @@
       "zh": "自定义使用者",
       "en": "Custom End-User (`customUid`)"
     },
+    "edc3e700809ed138fc01543ac822f31bae4b7f08ffa58c161afdc4499dc58ecb": {
+      "zh": "数据数量",
+      "en": "Number of data items"
+    },
     "edd2172e0478ab0abff1ee021dbddfe3d67cbe0d4ed4a58dc344e4456d0d386e": {
       "zh": "各来源用户数量",
       "en": "User count by source"
@@ -4820,6 +5032,10 @@
     "ef62ba82f0598731851954ce7480cc4ca05ed4126da90813f55b69ae7c7e513b": {
       "zh": "通过 multipart/form-data 上传文件，自动存储至 S3 后创建集合并触发训练。`file` 字段为二进制文件，`data` 字段为 JSON 序列化的集合参数对象",
       "en": "Upload a local file via `multipart/form-data` (`file` binary part + JSON-serialized `data` part), store it in S3, create the collection, and trigger training."
+    },
+    "efe940ae3b21329291b8b1973cffa658f90c082a70905ea5fb6ab0bc1e848339": {
+      "zh": "数据插入结果",
+      "en": "Data insertion result"
     },
     "f064c34fa9592524ed6bde5886be026584150de0806b159f3d8b2213de247bd6": {
       "zh": "图片 ID",
@@ -4993,6 +5209,10 @@
       "zh": "总对话数",
       "en": "Total chats"
     },
+    "f83b8e541f426b38bc231fc8c4fb3a4d7489d77cc3c7f63bd3db70a71886b72b": {
+      "zh": "仍会继续处理的训练数量",
+      "en": "Number of training tasks that will continue processing"
+    },
     "f8d88bc20e7f0c5d907696c31ae9f8e0ca10f5e3d06a578fc3535ea9e110e4cd": {
       "zh": "成功返回 ZIP 归档文件流",
       "en": "Successfully returned ZIP archive stream"
@@ -5089,6 +5309,10 @@
       "zh": "节点输入",
       "en": "Node inputs"
     },
+    "fde4ad48fdff6096dab88f04ff156677b3449950a57edb38582e1dcdc8d486a7": {
+      "zh": "是否同步第三方知识库根目录下的新增文件与文件夹",
+      "en": "Whether to sync new files and folders under the third-party dataset root directory"
+    },
     "fe2400c4327820d2a77c98ed641357f9569bcce9dd500a016e3697088d2a951b": {
       "zh": "各任务执行摘要（成功/失败状态）",
       "en": "Per-task execution summary (success/failure status)"
@@ -5100,6 +5324,10 @@
     "feba24b8c617046893605a2017ff4bece92e9ebce327432a1d98022c3a0cb42c": {
       "zh": "沙箱状态",
       "en": "Sandbox Status"
+    },
+    "ff0ada69c5eefdaa5e7279c81709f2101987e540bfd67e9362c70a2b1d7ec564": {
+      "zh": "数据列表，最多 200 条；q/a 中内嵌 Base64 图片会转存为私有对象，保留传入分块边界",
+      "en": "List of data items (up to 200); inline Base64 images in q/a are stored as private objects while preserving the provided chunk boundaries"
     },
     "ff0cb4671a088ede8e040ca2af91f7d14c8e5b0090489bb0736f534c4a716ff9": {
       "zh": "总输入 Token 消耗",

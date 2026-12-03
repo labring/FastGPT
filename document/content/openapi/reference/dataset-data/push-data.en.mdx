@@ -23,9 +23,9 @@ Batch insert up to 200 data items into the collection training queue.
 | Field                   | Type            | Required | Default    | Constraints & Description                                                                                                                                                         |
 | ----------------------- | --------------- | -------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `collectionId`          | `string`        | Yes      | -          | Collection ID. pattern: `^[0-9a-fA-F]{24}$`                                                                                                                                       |
-| `data`                  | `object[]`      | Yes      | -          | List of data items (up to 200 per request). maxItems: 200                                                                                                                         |
-| `data[].q`              | `string`        | No       | -          | Primary chunk content / question                                                                                                                                                  |
-| `data[].a`              | `string`        | No       | -          | Supplementary answer / text                                                                                                                                                       |
+| `data`                  | `object[]`      | Yes      | -          | List of data items (up to 200); inline base64 images in q/a are stored as private objects while preserving the provided chunk boundaries. maxItems: 200                           |
+| `data[].q`              | `string`        | No       | -          | Question or primary text; inline base64 images are stored as private objects under the parent collection (up to 3 across q+a per item, 10MB decoded max per image)                |
+| `data[].a`              | `string`        | No       | -          | Answer or supplementary text; inline base64 images are stored as private objects under the parent collection (up to 3 across q+a per item, 10MB decoded max per image)            |
 | `data[].imageId`        | `string`        | No       | -          | Image ID                                                                                                                                                                          |
 | `data[].chunkIndex`     | `number`        | No       | -          | Chunk index                                                                                                                                                                       |
 | `data[].indexes`        | `object[]`      | No       | -          | Additional vector indexes                                                                                                                                                         |
@@ -73,6 +73,23 @@ Successful `/api/*` calls return the standard FastGPT envelope `{ "code": 200, "
 
 ### HTTP 200
 
-Successfully returned inserted item count
+Returns the inserted count and data IDs on success
+
+**Content-Type** : `application/json`
+
+| Field       | Type       | Required | Default | Constraints & Description                  |
+| ----------- | ---------- | -------- | ------- | ------------------------------------------ |
+| `insertLen` | `number`   | Yes      | -       | Number of data items successfully inserted |
+| `dataIds`   | `string[]` | Yes      | -       | List of inserted data IDs                  |
+
+### HTTP 400
+
+Provided bill ID is invalid or cannot be used for this training run
+
+Returns the standard FastGPT success envelope ( `{ "code": 200, "statusText": "", "message": "", "data": ... }` ). The exact `data` payload schema is not declared in this OpenAPI contract; refer to the status description above or inspect runtime responses.
+
+### HTTP 409
+
+The document already has a different training bill for this run
 
 Returns the standard FastGPT success envelope ( `{ "code": 200, "statusText": "", "message": "", "data": ... }` ). The exact `data` payload schema is not declared in this OpenAPI contract; refer to the status description above or inspect runtime responses.

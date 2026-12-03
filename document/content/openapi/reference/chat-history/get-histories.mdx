@@ -192,14 +192,14 @@ curl --fail-with-body -X POST "https://cloud.fastgpt.cn/api/core/chat/history/ge
 
 **Content-Type** : `application/json`
 
-| 字段                        | 类型            | 必填 | 默认值 | 约束与说明                                                                                 |
-| --------------------------- | --------------- | ---- | ------ | ------------------------------------------------------------------------------------------ |
-| `total`                     | `number`        | 是   | `0`    | -                                                                                          |
-| `list`                      | `object[]`      | 是   | `[]`   | -                                                                                          |
-| `list[].chatId`             | `string`        | 是   | -      | 最大长度：1024                                                                             |
-| `list[].updateTime`         | `string`        | 是   | -      | -                                                                                          |
-| `list[].customTitle`        | `string`        | 否   | -      | -                                                                                          |
-| `list[].title`              | `string`        | 是   | -      | -                                                                                          |
-| `list[].top`                | `boolean`       | 否   | -      | -                                                                                          |
-| `list[].chatGenerateStatus` | `number` (enum) | 否   | -      | 由 Redis 生成租约计算的运行状态：0=generating（生成中），1=done（空闲）。可选值：`0` , `1` |
-| `list[].hasBeenRead`        | `boolean`       | 否   | -      | -                                                                                          |
+| 字段    | 类型       | 必填 | 默认值 | 约束与说明 |
+| ------- | ---------- | ---- | ------ | ---------- |
+| `total` | `number`   | 是   | `0`    | -          |
+| `list`  | `object[]` | 是   | `[]`   | -          |
+
+#### 多态字段明细：`list`
+
+- **变体 1** ( `sourceType="workflowBuilder"` ): `appId` , `skillId` , `sourceType` , `chatId` , `updateTime` , `customTitle` , `title` , `top`
+- **变体 2** ( `sourceType="chatAgentHelper"` ): `appId` , `skillId` , `sourceType` , `chatId` , `updateTime` , `customTitle` , `title` , `top`
+- **变体 3** : `appId` , `skillId` , `chatId` , `updateTime` , `customTitle` , `title` , `top` , `chatGenerateStatus`
+- **变体 4** : `appId` , `skillId` , `chatId` , `updateTime` , `customTitle` , `title` , `top` , `chatGenerateStatus`

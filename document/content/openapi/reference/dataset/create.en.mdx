@@ -54,6 +54,7 @@ Create a new dataset or folder supporting standard, site sync, external file, an
 | `apiDatasetServer.dingtalkServer.workspaceId`   | `string`         | No       | -       | -                                                                                                                                                                                                          |
 | `apiDatasetServer.dingtalkServer.rootNodeId`    | `string`         | No       | -       | -                                                                                                                                                                                                          |
 | `apiDatasetServer.dingtalkServer.workspaceName` | `string`         | No       | -       | -                                                                                                                                                                                                          |
+| `apiDatasetServer.permissionSync`               | `boolean`        | No       | -       | External file permission sync. Supported only for custom apiServer; when enabled, the external list fully manages collection ACLs                                                                          |
 | `sangforFileParseConfig`                        | `object`         | No       | -       | External PDF parsing switches (header/footer, appendix, image OCR, chart-to-table); applies only when `customPdfParse` is enabled                                                                          |
 | `sangforFileParseConfig.keep_header_footer`     | `boolean`        | No       | -       | Whether to keep page headers and footers (default `false` , strips headers/footers)                                                                                                                        |
 | `sangforFileParseConfig.keep_appendix`          | `boolean`        | No       | -       | Whether to keep appendix sections (default `true` )                                                                                                                                                        |
@@ -96,4 +97,4 @@ Successful `/api/*` calls return the standard FastGPT envelope `{ "code": 200, "
 
 Successfully returned the newly created dataset ID
 
-Returns the standard FastGPT success envelope ( `{ "code": 200, "statusText": "", "message": "", "data": ... }` ). The exact `data` payload schema is not declared in this OpenAPI contract; refer to the status description above or inspect runtime responses.
+**Content-Type** : `application/json`
