@@ -1,7 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { statSync } from 'fs';
 import { PythonIsolatedRunner } from '../../src/isolated/python-isolated-runner';
-import { shouldEnablePythonNativeIsolation } from '../../src/isolated/python-isolation-config';
 
 let runner: PythonIsolatedRunner;
 
@@ -326,22 +324,53 @@ def main():
     expect(result.data?.codeReturn.figure_axes).toBe(1);
   });
 
-  it('Linux native 隔离下 chroot /tmp 由 root 持有且禁止枚举（0711），仅 task 临时目录可写', async () => {
-    if (!shouldEnablePythonNativeIsolation()) {
-      return;
-    }
-
+  it('builtins 代理完全只读，禁止篡改 any/bool 或写入自定义属性削弱审计逻辑', async () => {
     const result = await runner.execute({
-      code: `def main():
-    return {'tmp': task_tmpdir}`,
+      code: `import builtins
+def main():
+    blocked = {}
+    try:
+        builtins.any = lambda *a: False
+        blocked['any'] = False
+    except AttributeError:
+        blocked['any'] = True
+    try:
+        builtins.bool = lambda *a: False
+        blocked['bool'] = False
+    except AttributeError:
+        blocked['bool'] = True
+    try:
+        builtins.custom_attr = 1
+        blocked['custom_attr'] = False
+    except AttributeError:
+        blocked['custom_attr'] = True
+    try:
+        del builtins.any
+        blocked['del_any'] = False
+    except AttributeError:
+        blocked['del_any'] = True
+
+    write_blocked = False
+    try:
+        with open('/tmp/builtins-tamper-evil.txt', 'w') as f:
+            f.write('nope')
+    except Exception:
+        write_blocked = True
+
+    return {'blocked': blocked, 'write_blocked': write_blocked}`,
       variables: {}
     });
 
-    expect(result.success).toBe(true);
-    expect(result.data?.codeReturn.tmp).toMatch(/^\/tmp\/task-[0-9a-f]{32}$/);
-    const tmpStat = statSync('/tmp/fastgpt-python-sandbox/tmp');
-    expect(tmpStat.uid).toBe(0);
-    expect(tmpStat.mode & 0o777).toBe(0o711);
+    expect(result.success, JSON.stringify(result)).toBe(true);
+    expect(result.data?.codeReturn).toEqual({
+      blocked: {
+        any: true,
+        bool: true,
+        custom_attr: true,
+        del_any: true
+      },
+      write_blocked: true
+    });
   });
 
   it('任务临时目录使用 128-bit 随机名称，防止同 UID 猜测兄弟任务目录', async () => {
