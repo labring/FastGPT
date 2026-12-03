@@ -61,6 +61,7 @@ describe('McpKeyRepository Phase 1A dialect, schema purity & contract guards', (
           }),
         () => repo.updateById({ id, data: { name: 'Updated' } }),
         () => repo.deleteById({ id }),
+        () => repo.deleteByMember({ teamId: id, tmbId: id }),
         () => repo.removeAppsFromTeam({ teamId: id, appIds: [id] }),
         () => repo.deleteByTeam({ teamId: id })
       ],
@@ -159,6 +160,8 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(await repo.deleteById({ id: 'bad-id' })).toBe(0);
         expect(await repo.deleteById({ id: createEntityId(), teamId: 'bad-id' })).toBe(0);
+        expect(await repo.deleteByMember({ teamId: 'bad-id', tmbId: tmbId1 })).toBe(0);
+        expect(await repo.deleteByMember({ teamId: teamId1, tmbId: 'bad-id' })).toBe(0);
         expect(await repo.removeAppsFromTeam({ teamId: 'bad-id', appIds: [appId1] })).toBe(0);
         expect(await repo.removeAppsFromTeam({ teamId: teamId1, appIds: [] })).toBe(0);
         expect(await repo.removeAppsFromTeam({ teamId: teamId1, appIds: ['bad-id'] })).toBe(0);
@@ -387,12 +390,31 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
         expect((await repo.findById({ id: created2._id }))?.apps).toEqual([]);
         expect((await repo.findById({ id: foreignTeamKey._id }))?.apps).toHaveLength(1);
 
-        // 7. deleteById（团队隔离）与 deleteByTeam
+        // 7. deleteById（团队隔离）、deleteByMember（成员与团队隔离）与 deleteByTeam
         expect(await repo.deleteById({ id: created1._id, teamId: teamId2 })).toBe(0);
         expect(
           await repo.deleteById({ id: created1._id.toUpperCase(), teamId: teamId1.toUpperCase() })
         ).toBe(1);
         expect(await repo.findById({ id: created1._id })).toBeNull();
+
+        const extraTeam1Member1 = await repo.create({
+          data: {
+            name: 'Member 1 Remaining Server',
+            teamId: teamId1,
+            tmbId: tmbId1,
+            apps: []
+          }
+        });
+        expect(await repo.deleteByMember({ teamId: teamId2, tmbId: tmbId2 })).toBe(0);
+        expect(
+          await repo.deleteByMember({
+            teamId: teamId1.toUpperCase(),
+            tmbId: tmbId2.toUpperCase()
+          })
+        ).toBe(1);
+        expect(await repo.findById({ id: created2._id })).toBeNull();
+        expect(await repo.findById({ id: extraTeam1Member1._id })).not.toBeNull();
+        expect(await repo.findById({ id: foreignTeamKey._id })).not.toBeNull();
 
         expect(await repo.deleteByTeam({ teamId: teamId1.toUpperCase() })).toBe(1);
         expect(await repo.listByScope({ teamId: teamId1 })).toEqual([]);
@@ -707,11 +729,12 @@ describe('McpKeyRepository live contract (Phase 1A MongoDB)', () => {
         });
         expect(events).toEqual([`committed:${teamId}`]);
 
-        // 活跃事务回滚：保留 removeAppsFromTeam 前状态且不触发 afterCommit
+        // 活跃事务回滚：保留 removeAppsFromTeam / deleteByMember / deleteByTeam 前状态且不触发 afterCommit
         const abortedHook = vi.fn();
         await expect(
           runInTransaction(async (tx) => {
             await repo.removeAppsFromTeam({ teamId, appIds: [appId2], tx });
+            await repo.deleteByMember({ teamId, tmbId, tx });
             await repo.deleteByTeam({ teamId, tx });
             tx.afterCommit(abortedHook);
             throw new Error('simulated mcpKey tx rollback');
@@ -881,7 +904,7 @@ describe('McpKeyRepository MongoDB legacy upgrade indexes, query plans & OceanBa
       expect((await repo.findByKey({ key: 'hybrid-key-1' }))?.apps).toHaveLength(1);
       expect(obTxRunner).not.toHaveBeenCalled();
 
-      // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 10 个仓储方法（含早退分支）均须 fail-closed
+      // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 11 个仓储方法（含早退分支）均须 fail-closed
       const expectRejectsOceanBaseTx = async (
         fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
       ) => {
@@ -905,10 +928,13 @@ describe('McpKeyRepository MongoDB legacy upgrade indexes, query plans & OceanBa
       );
       await expectRejectsOceanBaseTx((obTx) => repo.deleteById({ id: 'bad-id', tx: obTx }));
       await expectRejectsOceanBaseTx((obTx) =>
+        repo.deleteByMember({ teamId: 'bad-id', tmbId, tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) =>
         repo.removeAppsFromTeam({ teamId: 'bad-id', appIds: [], tx: obTx })
       );
       await expectRejectsOceanBaseTx((obTx) => repo.deleteByTeam({ teamId: 'bad-id', tx: obTx }));
-      expect(obTxRunner).toHaveBeenCalledTimes(10);
+      expect(obTxRunner).toHaveBeenCalledTimes(11);
 
       // 3. datasource: 'log' 的 DbSession 传入 main 仓储同样 fail-closed
       const expectRejectsLogTx = async (
@@ -933,6 +959,9 @@ describe('McpKeyRepository MongoDB legacy upgrade indexes, query plans & OceanBa
       );
       await expectRejectsLogTx((logTx) => repo.updateById({ id: 'bad-id', data: {}, tx: logTx }));
       await expectRejectsLogTx((logTx) => repo.deleteById({ id: 'bad-id', tx: logTx }));
+      await expectRejectsLogTx((logTx) =>
+        repo.deleteByMember({ teamId: 'bad-id', tmbId, tx: logTx })
+      );
       await expectRejectsLogTx((logTx) =>
         repo.removeAppsFromTeam({ teamId: 'bad-id', appIds: [], tx: logTx })
       );

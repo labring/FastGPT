@@ -279,6 +279,25 @@ export class MongoMcpKeyRepository
     return this.deleteOneCount(filter, txOpts);
   }
 
+  async deleteByMember({
+    teamId,
+    tmbId,
+    tx
+  }: {
+    teamId: string;
+    tmbId: string;
+    tx?: DbSession;
+  }): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const teamOid = this.tryOid(teamId);
+    const tmbOid = this.tryOid(tmbId);
+    if (teamOid === null || tmbOid === null) {
+      return 0;
+    }
+
+    return this.deleteManyCount({ teamId: teamOid, tmbId: tmbOid }, txOpts);
+  }
+
   async removeAppsFromTeam({
     teamId,
     appIds,

@@ -110,6 +110,7 @@ export type McpKeyRepository = {
     tx?: DbSession;
   }) => Promise<{ matchedCount: number; modifiedCount: number }>;
   deleteById: (params: { id: string; teamId?: string; tx?: DbSession }) => Promise<number>;
+  deleteByMember: (params: { teamId: string; tmbId: string; tx?: DbSession }) => Promise<number>;
   removeAppsFromTeam: (params: {
     teamId: string;
     appIds: readonly string[];

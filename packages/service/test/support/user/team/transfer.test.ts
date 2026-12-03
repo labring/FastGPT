@@ -26,8 +26,9 @@ import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { MongoGroupMemberModel } from '@fastgpt/service/support/permission/memberGroup/groupMemberSchema';
@@ -106,11 +107,14 @@ describe('transferTeamMemberResources', () => {
       seed.app(leaving.tmbId, 'Hidden App', { type: AppTypeEnum.hidden }),
       seed.app(leaving.tmbId, 'Deleted App', { deleteTime: new Date() })
     ]);
-    const mcpKey = await MongoMcpKey.create({
-      teamId,
-      tmbId: leaving.tmbId,
-      name: 'MCP',
-      apps: []
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const mcpKey = await mcpKeyRepo.create({
+      data: {
+        teamId,
+        tmbId: leaving.tmbId,
+        name: 'MCP',
+        apps: []
+      }
     });
     const [ownAppOutLink, otherAppOutLink] = await MongoOutLink.create([
       {
@@ -297,7 +301,7 @@ describe('transferTeamMemberResources', () => {
       expect(String(rows[0].tmbId)).toBe(target.tmbId);
       expect(rows[0].role).toBe(GroupMemberRole.owner);
     }
-    expect(await MongoMcpKey.findById(mcpKey._id).lean()).toBeNull();
+    expect(await mcpKeyRepo.findById({ id: mcpKey._id })).toBeNull();
 
     // 资源与 Key 归属（外部托管集合保持原归属，个人 Key 停用且不转移）。
     for (const app of [ownedApp, workflowApp, pluginApp, hiddenApp, deletedApp]) {
@@ -420,11 +424,14 @@ describe('transferTeamMemberResources', () => {
     );
     const app = await seed.app(leaving.tmbId, 'Protected');
     const personalKey = await seed.key(leaving.tmbId, ApiKeyTypeEnum.personal, 'Protected');
-    const mcpKey = await MongoMcpKey.create({
-      teamId: teamA.owner.teamId,
-      tmbId: leaving.tmbId,
-      name: 'Protected MCP',
-      apps: []
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const mcpKey = await mcpKeyRepo.create({
+      data: {
+        teamId: teamA.owner.teamId,
+        tmbId: leaving.tmbId,
+        name: 'Protected MCP',
+        apps: []
+      }
     });
 
     await expect(
@@ -445,7 +452,7 @@ describe('transferTeamMemberResources', () => {
     }
     expect(await ownerOf(MongoApp, app._id)).toBe(leaving.tmbId);
     expect((await MongoOpenApi.findById(personalKey._id).lean())?.disabled).toBe(false);
-    expect(await MongoMcpKey.findById(mcpKey._id).lean()).not.toBeNull();
+    expect(await mcpKeyRepo.findById({ id: mcpKey._id })).not.toBeNull();
   });
 
   it('serializes collection handover against concurrent permissionSync enablement via collectionPermissionVersion write lock', async () => {
