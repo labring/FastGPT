@@ -1,17 +1,9 @@
 import { spawn, type ChildProcess } from 'child_process';
+import { randomBytes } from 'crypto';
 import { createInterface } from 'readline';
 import { basename, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
-import {
-  chmodSync,
-  chownSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  statSync
-} from 'fs';
+import { chmodSync, chownSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { env, RUNTIME_MEMORY_OVERHEAD_MB } from '../env';
 import type { ExecuteOptions, ExecuteResult } from '../types';
@@ -221,8 +213,13 @@ export class PythonIsolatedRunner {
     if (!existsSync(hostTmpRoot)) {
       mkdirSync(hostTmpRoot, { recursive: true });
     }
+    if (nativeIsolation) {
+      // 仅允许 sandbox 用户遍历已知任务目录名，禁止枚举 /tmp 下其他并发或预热任务目录。
+      chmodSync(hostTmpRoot, 0o711);
+    }
 
-    const hostPath = mkdtempSync(join(hostTmpRoot, 'task-'));
+    // 使用 128-bit 随机目录名配合 0711 父目录，防止同 UID 任务枚举或猜测其他任务目录。
+    const hostPath = join(hostTmpRoot, `task-${randomBytes(16).toString('hex')}`);
     const taskWritableDirs = [
       hostPath,
       join(hostPath, PYTHON_TASK_MATPLOTLIB_DIR),
@@ -231,7 +228,7 @@ export class PythonIsolatedRunner {
       join(hostPath, PYTHON_TASK_MATPLOTLIB_TMP_DIR)
     ];
     for (const dir of taskWritableDirs) {
-      mkdirSync(dir, { recursive: true });
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
 
     if (nativeIsolation) {

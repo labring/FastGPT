@@ -25,16 +25,19 @@ import encodings.idna as _encodings_idna  # noqa: F401
 
 _STDLIB_MODULES = sys.stdlib_module_names if hasattr(sys, 'stdlib_module_names') else frozenset()
 _DANGEROUS_STDLIB = frozenset({
-    'os', 'subprocess', 'shutil', 'pathlib', 'glob', 'tempfile',
-    'multiprocessing', 'threading', 'concurrent',
-    'ctypes', 'importlib', 'runpy', 'code', 'codeop', 'compileall',
-    'socket', 'http', 'urllib', 'ftplib', 'smtplib', 'poplib', 'imaplib',
-    'xmlrpc', 'socketserver', 'ssl', 'asyncio', 'selectors', 'select',
-    'signal', 'resource', 'pty', 'termios', 'tty', 'fcntl',
+    'os', 'posix', 'nt', 'subprocess', '_posixsubprocess', 'shutil', 'pathlib', 'glob', 'tempfile',
+    'multiprocessing', 'threading', '_thread', 'concurrent',
+    'ctypes', '_ctypes', 'importlib', '_imp', 'runpy', 'code', 'codeop', 'compileall',
+    'inspect', 'timeit', 'doctest', 'pdb', 'bdb', 'profile', 'cProfile', 'trace',
+    'faulthandler', 'traceback', 'linecache', 'dis', 'ast', 'tokenize', 'symtable',
+    'pkgutil', 'zipimport', 'sysconfig', 'fileinput',
+    'socket', '_socket', 'http', 'urllib', 'ftplib', 'smtplib', 'poplib', 'imaplib',
+    'xmlrpc', 'socketserver', 'ssl', '_ssl', 'asyncio', 'selectors', 'select',
+    'signal', '_signal', 'resource', 'pty', 'termios', 'tty', 'fcntl',
     'mmap', 'dbm', 'sqlite3', 'shelve',
     'webbrowser', 'turtle', 'tkinter', 'idlelib',
     'venv', 'ensurepip', 'pip', 'site',
-    'gc', 'sys', 'builtins', 'marshal', 'pickle',
+    'gc', 'sys', 'builtins', 'marshal', 'pickle', '_pickle', '_io', '_operator',
 })
 
 _REQUEST_LIMITS = {
@@ -51,6 +54,7 @@ _allowed_modules = set()
 _original_import = _builtins.__import__
 _original_json_dumps = json.dumps
 _builtins_proxy = None
+_operator_proxy = None
 _import_guard = False
 _original_open = open
 _original_os_functions = {}
@@ -65,12 +69,38 @@ _audit_hook_installed = False
 _native_isolation_ready = False
 _task_tmpdir = None
 _matplotlib_tmpdir = None
+_stdlib_prefixes = ()
+_allowed_read_prefixes = ()
 
 _FORBIDDEN_ATTRS = frozenset({
     '__class__', '__base__', '__bases__', '__mro__', '__subclasses__',
     '__globals__', '__code__', '__closure__', '__func__', '__self__',
-    '__dict__', '__getattribute__', '__getattr__', '__setattr__',
+    '__dict__', '__getattribute__', '__getattr__', '__setattr__', '__delattr__',
+    '__builtins__', '__loader__', '__spec__', '__traceback__',
+    'f_back', 'f_globals', 'f_locals', 'f_builtins', 'f_code',
+    'tb_frame', 'tb_next',
+    'gi_frame', 'gi_code', 'cr_frame', 'cr_code', 'ag_frame', 'ag_code',
 })
+
+# 纯 Python 标准库文件打开封装：审计调用栈时穿透这些帧，避免用户代码借壳绕过路径检查。
+_THIN_FS_WRAPPER_SUFFIXES = (
+    '/codecs.py',
+    '/io.py',
+    '/_pyio.py',
+    '/gzip.py',
+    '/bz2.py',
+    '/lzma.py',
+    '/tarfile.py',
+    '/zipfile.py',
+    '/zipfile/__init__.py',
+    '/linecache.py',
+    '/tokenize.py',
+    '/fileinput.py',
+    '/configparser.py',
+    '/pathlib.py',
+    '/pathlib/_local.py',
+    '/pathlib/_abc.py',
+)
 
 _FORBIDDEN_BUILTINS = frozenset({
     'eval', 'exec', 'compile', 'input', 'breakpoint',
@@ -124,39 +154,6 @@ def _init_request_limits(limits):
         _REQUEST_LIMITS['max_output_size'] = limits['maxOutputSize']
 
 
-class _SystemHelper:
-    __slots__ = ()
-
-    @staticmethod
-    def http_request(url, method='GET', headers=None, body=None, timeout=None, timeout_ms=None):
-        if headers is None:
-            headers = {}
-        if body is not None:
-            body_text = body if isinstance(body, str) else _original_json_dumps(body, ensure_ascii=False)
-            if len(body_text.encode('utf-8')) > _REQUEST_LIMITS['max_request_body_size']:
-                raise RuntimeError("Request body too large")
-        else:
-            body_text = None
-
-        if body_text is not None and len(body_text.encode('utf-8')) > _REQUEST_LIMITS['max_request_body_size']:
-            raise RuntimeError("Request body too large")
-
-        return _call_parent_http_proxy({
-            'url': url,
-            'method': method,
-            'headers': headers,
-            'body': body if body_text is None or isinstance(body, str) else body,
-            'timeout': timeout,
-            'timeoutMs': timeout_ms
-        })
-
-    httpRequest = http_request
-
-
-system_helper = _SystemHelper()
-SystemHelper = system_helper
-
-
 def count_token(text):
     if not isinstance(text, str):
         text = str(text)
@@ -181,35 +178,6 @@ def delay(ms):
         raise ValueError("Delay must be <= 10000ms")
     _time.sleep(ms / 1000)
     return None
-
-
-_rpc_seq = 0
-
-
-def _call_parent_http_proxy(payload):
-    global _rpc_seq
-    _rpc_seq += 1
-    req_id = f'http-{_rpc_seq}'
-    sys.stdout.write(_original_json_dumps({
-        'type': 'http_request',
-        'id': req_id,
-        'payload': payload
-    }, ensure_ascii=False, default=str) + '\n')
-    sys.stdout.flush()
-
-    while True:
-        line = sys.stdin.readline()
-        if not line:
-            raise RuntimeError('HTTP proxy response channel closed')
-        try:
-            msg = json.loads(line)
-        except Exception:
-            continue
-        if msg.get('type') != 'http_response' or msg.get('id') != req_id:
-            continue
-        if msg.get('success'):
-            return msg.get('payload')
-        raise RuntimeError(msg.get('message') or 'HTTP request failed')
 
 
 def _init_native_isolation(isolation):
@@ -254,48 +222,187 @@ def _init_native_isolation(isolation):
     raise RuntimeError(err_text or f"Native python sandbox init failed: {ret}")
 
 
-def _is_stdlib_frame(filename: str):
+_THIN_FS_WRAPPER_FROZEN = frozenset({
+    '<frozen codecs>',
+    '<frozen io>',
+    '<frozen _pyio>',
+    '<frozen pathlib>',
+})
+
+
+def _get_stdlib_prefixes():
+    prefixes = []
+    try:
+        paths = _sysconfig.get_paths()
+        for key in ('stdlib', 'platstdlib'):
+            value = paths.get(key) or ''
+            if value:
+                prefixes.append(value)
+                resolved = _os.path.realpath(value)
+                if resolved and resolved != value:
+                    prefixes.append(resolved)
+    except Exception:
+        pass
+    return tuple(dict.fromkeys(prefixes))
+
+
+def _is_stdlib_frame(filename: str, stdlib_prefixes=None):
     if not filename:
         return False
-    try:
-        stdlib = _sysconfig.get_paths().get('stdlib') or ''
-        platstdlib = _sysconfig.get_paths().get('platstdlib') or ''
-        return (stdlib and filename.startswith(stdlib)) or (platstdlib and filename.startswith(platstdlib))
-    except Exception:
-        return False
+    prefixes = stdlib_prefixes if stdlib_prefixes is not None else (_stdlib_prefixes or _get_stdlib_prefixes())
+    return any(prefix and filename.startswith(prefix) for prefix in prefixes)
 
 
 def _is_site_packages_frame(filename: str):
     return 'site-packages' in filename or 'dist-packages' in filename
 
 
-class _BuiltinsProxy(_types.ModuleType):
-    def __init__(self, original):
-        super().__init__('builtins')
-        object.__setattr__(self, '_original', original)
+def _is_trusted_runtime_frame(filename: str, bootstrap_file=__file__, stdlib_prefixes=None):
+    if not filename:
+        return False
+    if filename == bootstrap_file or filename.startswith('<frozen '):
+        return True
+    return _is_stdlib_frame(filename, stdlib_prefixes) or _is_site_packages_frame(filename)
 
-    def __getattr__(self, name):
-        if name == 'open':
-            return _restricted_open
-        if name == 'getattr':
-            return _safe_getattr
-        if name == 'setattr':
-            return _safe_setattr
-        if name == 'delattr':
-            return _safe_delattr
-        if name in _FORBIDDEN_BUILTINS:
-            raise AttributeError(f"builtins.{name} is not available in sandbox")
-        return getattr(object.__getattribute__(self, '_original'), name)
 
-    def __setattr__(self, name, value):
-        if name in _PROTECTED_BUILTINS:
-            raise AttributeError(f"builtins.{name} cannot be modified in sandbox")
-        return setattr(object.__getattribute__(self, '_original'), name, value)
+def _is_thin_fs_wrapper_frame(filename: str):
+    if not filename:
+        return False
+    if filename in _THIN_FS_WRAPPER_FROZEN:
+        return True
+    normalized = filename.replace('\\', '/')
+    return any(normalized.endswith(suffix) for suffix in _THIN_FS_WRAPPER_SUFFIXES)
 
-    def __delattr__(self, name):
-        if name in _PROTECTED_BUILTINS:
-            raise AttributeError(f"builtins.{name} cannot be deleted in sandbox")
-        return delattr(object.__getattribute__(self, '_original'), name)
+
+def _collect_allowed_read_prefixes():
+    """收集 stdlib/三方库只读运行时资产前缀，避免被借助读取宿主机敏感文件或其他任务临时目录。"""
+    candidates = [
+        _os.path.dirname(_os.path.realpath(__file__)),
+        sys.prefix,
+        sys.base_prefix,
+        sys.exec_prefix,
+        sys.base_exec_prefix,
+        '/usr/lib',
+        '/usr/local/lib',
+        '/lib',
+        '/lib64',
+        '/usr/share',
+        '/etc/ssl',
+        '/etc/ca-certificates',
+        '/etc/fonts',
+        '/etc/localtime',
+        '/etc/nsswitch.conf',
+        '/etc/hosts',
+        '/etc/resolv.conf',
+        '/etc/mime.types',
+        '/dev/null',
+        '/dev/zero',
+        '/dev/random',
+        '/dev/urandom',
+        '/System/Library',
+        '/Library/Fonts',
+        '/Library/Frameworks',
+        '/opt/homebrew',
+        '/private/etc/ssl',
+        '/private/var/db/timezone',
+    ]
+    try:
+        candidates.extend(_sysconfig.get_paths().values())
+    except Exception:
+        pass
+    for entry in sys.path:
+        if entry:
+            candidates.append(entry)
+
+    blocked_roots = {'', '/', '/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp'}
+    resolved_prefixes = []
+    for item in candidates:
+        if not item or not isinstance(item, str):
+            continue
+        try:
+            real = _os.path.realpath(item)
+        except Exception:
+            continue
+        if real in blocked_roots:
+            continue
+        resolved_prefixes.append(real)
+    return tuple(dict.fromkeys(resolved_prefixes))
+
+
+def _create_builtins_proxy(original):
+    """通过闭包封装原始 builtins，避免实例属性暴露未加护的原始模块引用。"""
+    class _BuiltinsProxy(_types.ModuleType):
+        def __init__(self):
+            super().__init__('builtins')
+
+        def __getattr__(self, name):
+            if name == 'open':
+                return _restricted_open
+            if name == 'getattr':
+                return _safe_getattr
+            if name == 'setattr':
+                return _safe_setattr
+            if name == 'delattr':
+                return _safe_delattr
+            if name in _FORBIDDEN_BUILTINS:
+                raise AttributeError(f"builtins.{name} is not available in sandbox")
+            return getattr(original, name)
+
+        def __setattr__(self, name, value):
+            if name in _PROTECTED_BUILTINS:
+                raise AttributeError(f"builtins.{name} cannot be modified in sandbox")
+            return setattr(original, name, value)
+
+        def __delattr__(self, name):
+            if name in _PROTECTED_BUILTINS:
+                raise AttributeError(f"builtins.{name} cannot be deleted in sandbox")
+            return delattr(original, name)
+
+    return _BuiltinsProxy()
+
+
+def _create_operator_proxy(original):
+    """拦截 C 层属性反射入口（attrgetter/methodcaller），同时保留 operator 其余正常能力。"""
+    forbidden = _FORBIDDEN_ATTRS
+    orig_attrgetter = original.attrgetter
+    orig_methodcaller = original.methodcaller
+
+    def _safe_attrgetter(*attrs):
+        for attr in attrs:
+            if not isinstance(attr, str):
+                raise TypeError(f"attribute name must be a string, not '{type(attr).__name__}'")
+            for segment in attr.split('.'):
+                if segment in forbidden:
+                    raise AttributeError(f"Access to {segment} is not allowed in sandbox")
+        return orig_attrgetter(*attrs)
+
+    def _safe_methodcaller(name, *args, **kwargs):
+        if not isinstance(name, str):
+            raise TypeError(f"method name must be a string, not '{type(name).__name__}'")
+        if name in forbidden:
+            raise AttributeError(f"Access to {name} is not allowed in sandbox")
+        return orig_methodcaller(name, *args, **kwargs)
+
+    class _OperatorProxy(_types.ModuleType):
+        def __init__(self):
+            super().__init__('operator')
+
+        def __getattr__(self, name):
+            if name == 'attrgetter':
+                return _safe_attrgetter
+            if name == 'methodcaller':
+                return _safe_methodcaller
+            if name in forbidden:
+                raise AttributeError(f"Access to {name} is not allowed in sandbox")
+            return getattr(original, name)
+
+        def __setattr__(self, name, value):
+            raise AttributeError("operator module cannot be modified in sandbox")
+
+        def __delattr__(self, name):
+            raise AttributeError("operator module cannot be modified in sandbox")
+
+    return _OperatorProxy()
 
 
 def _safe_getattr(obj, name, *args):
@@ -313,30 +420,36 @@ def _safe_delattr(obj, name):
 
 
 def _is_direct_user_import_call():
-    global _import_guard
-    _import_guard = True
+    """默认拒绝非受信任运行时帧的危险 import，防止 timeit 等合成文件名绕过。"""
     try:
-        stack = _tb.extract_stack()
-    finally:
-        _import_guard = False
-
-    if len(stack) < 3:
-        return False
-    caller_fn = stack[-3].filename or ''
-    return caller_fn in ('<string>', '<test>', '<module>')
+        frame = sys._getframe(1)
+        while frame:
+            filename = frame.f_code.co_filename or ''
+            if filename == __file__:
+                frame = frame.f_back
+                continue
+            if filename.startswith('<frozen importlib'):
+                return False
+            return not _is_trusted_runtime_frame(filename)
+    except Exception:
+        return True
+    return True
 
 
 def _safe_import(name, *args, **kwargs):
     if _import_guard:
         return _original_import(name, *args, **kwargs)
     top_level = name.split('.')[0]
+    untrusted_caller = _is_direct_user_import_call()
     if top_level == 'builtins' and _builtins_proxy is not None:
         return _builtins_proxy
+    if top_level == 'operator' and untrusted_caller and _operator_proxy is not None:
+        return _operator_proxy
     if top_level in _STDLIB_MODULES and top_level not in _DANGEROUS_STDLIB:
         return _original_import(name, *args, **kwargs)
     if top_level in _allowed_modules:
         return _original_import(name, *args, **kwargs)
-    if _is_direct_user_import_call():
+    if untrusted_caller:
         raise ImportError(f"Module '{name}' is not in the allowlist.")
     return _original_import(name, *args, **kwargs)
 
@@ -367,6 +480,31 @@ def _validate_user_code(code: str):
                     raise RuntimeError(f"Access to {node.args[1].value} is not allowed in sandbox")
 
 
+def _is_path_under_prefixes(path, prefixes):
+    global _path_guard
+    if not prefixes:
+        return False
+    try:
+        path_text = _os.fspath(path)
+    except Exception:
+        return False
+    if not isinstance(path_text, str):
+        return False
+    try:
+        _path_guard = True
+        candidate = _os.path.realpath(
+            path_text if _os.path.isabs(path_text) else _os.path.join(_os.getcwd(), path_text)
+        )
+        for prefix in prefixes:
+            if candidate == prefix or candidate.startswith(prefix.rstrip(_os.sep) + _os.sep):
+                return True
+        return False
+    except Exception:
+        return False
+    finally:
+        _path_guard = False
+
+
 def _restricted_open(*args, **kwargs):
     global _open_guard
     path = args[0] if args else None
@@ -375,27 +513,22 @@ def _restricted_open(*args, **kwargs):
         return _original_open(*args, **kwargs)
     _open_guard = True
     try:
-        stack = _tb.extract_stack()
+        is_user_access = _is_direct_user_fs_access()
     finally:
         _open_guard = False
-    if len(stack) >= 2:
-        caller_fn = stack[-2].filename or ''
-        if _is_user_code_filename(caller_fn) and not _is_path_under_task_tmp(path):
+
+    if not _is_path_under_task_tmp(path):
+        if is_user_access:
             raise PermissionError("File system access is not allowed in sandbox")
-        if (
-            not _is_stdlib_frame(caller_fn)
-            and not _is_site_packages_frame(caller_fn)
-            and caller_fn != __file__
-            and not _is_path_under_task_tmp(path)
-        ):
+        if _is_write_mode(mode):
+            raise PermissionError("File writes are only allowed in the task temporary directory")
+        if not isinstance(path, int) and not _is_path_under_prefixes(path, _allowed_read_prefixes):
             raise PermissionError("File system access is not allowed in sandbox")
-    if _is_write_mode(mode) and not _is_path_under_task_tmp(path):
-        raise PermissionError("File writes are only allowed in the task temporary directory")
     return _original_open(*args, **kwargs)
 
 
 def _is_user_code_filename(filename):
-    return filename in ('<string>', '<test>', '<module>')
+    return not _is_trusted_runtime_frame(filename)
 
 
 def _is_write_mode(mode):
@@ -460,9 +593,10 @@ def _first_external_caller_filename():
         frame = sys._getframe(1)
         while frame:
             filename = frame.f_code.co_filename or ''
-            if filename != __file__:
-                return filename
-            frame = frame.f_back
+            if filename == __file__ or _is_thin_fs_wrapper_frame(filename):
+                frame = frame.f_back
+                continue
+            return filename
     except Exception:
         return ''
     return ''
@@ -475,7 +609,11 @@ def _is_direct_user_fs_access():
 def _guard_fs_read_path(path):
     if _path_guard:
         return
-    if _is_direct_user_fs_access() and not _is_path_under_task_tmp(path):
+    if _is_path_under_task_tmp(path):
+        return
+    if _is_direct_user_fs_access():
+        raise PermissionError("File system access is only allowed in the task temporary directory")
+    if not isinstance(path, int) and not _is_path_under_prefixes(path, _allowed_read_prefixes):
         raise PermissionError("File system access is only allowed in the task temporary directory")
 
 
@@ -607,16 +745,6 @@ def _init_task_tmpdir(path):
         raise RuntimeError(f"Failed to initialize task temporary directory: {e}")
 
 
-def _safe_print(*args, **kwargs):
-    global _log_size, _logs_truncated
-    line = ' '.join(str(a) for a in args)
-    if _log_size + len(line) <= _MAX_LOG_SIZE:
-        _logs.append(line)
-        _log_size += len(line)
-    else:
-        _logs_truncated = True
-
-
 def _timeout_handler(signum, frame):
     global _timeout_stage
     _timeout_stage += 1
@@ -627,52 +755,193 @@ def _timeout_handler(signum, frame):
 
 
 def _install_audit_hook():
+    """在闭包内固化所有审计依赖与路径边界，防止篡改模块全局字典削弱审计钩子。"""
     global _audit_hook_installed
     if _audit_hook_installed:
         return
     _audit_hook_installed = True
 
+    os_fspath = _os.fspath
+    os_isabs = _os.path.isabs
+    os_join = _os.path.join
+    os_getcwd = _os.getcwd
+    os_realpath = _os.path.realpath
+    os_sep = _os.sep
+    write_flag_mask = (
+        _os.O_WRONLY
+        | _os.O_RDWR
+        | _os.O_CREAT
+        | _os.O_APPEND
+        | _os.O_TRUNC
+    )
+    getframe = sys._getframe
+    bootstrap_file = __file__
+    stdlib_prefixes = _stdlib_prefixes or _get_stdlib_prefixes()
+    allowed_read_prefixes = _allowed_read_prefixes
+    thin_fs_wrappers = _THIN_FS_WRAPPER_SUFFIXES
+    thin_fs_wrapper_frozen = _THIN_FS_WRAPPER_FROZEN
+    path_guard_state = [False]
+
+    def resolve_path(path):
+        global _path_guard
+        try:
+            path_text = os_fspath(path)
+        except Exception:
+            return None
+        if not isinstance(path_text, str):
+            return None
+        prev_guard = _path_guard
+        path_guard_state[0] = True
+        _path_guard = True
+        try:
+            return os_realpath(path_text if os_isabs(path_text) else os_join(os_getcwd(), path_text))
+        except Exception:
+            return None
+        finally:
+            path_guard_state[0] = False
+            _path_guard = prev_guard
+
+    task_tmpdir_root = resolve_path(_task_tmpdir) if _task_tmpdir else ''
+    task_tmpdir_prefix = task_tmpdir_root.rstrip(os_sep) + os_sep if task_tmpdir_root else ''
+
+    def is_path_under_task_tmp(path):
+        if not task_tmpdir_root:
+            return False
+        candidate = resolve_path(path)
+        if candidate is None:
+            return False
+        return candidate == task_tmpdir_root or candidate.startswith(task_tmpdir_prefix)
+
+    def is_allowed_runtime_read(path):
+        if isinstance(path, int):
+            return True
+        candidate = resolve_path(path)
+        if candidate is None:
+            return False
+        for prefix in allowed_read_prefixes:
+            if candidate == prefix or candidate.startswith(prefix.rstrip(os_sep) + os_sep):
+                return True
+        return False
+
+    def is_write_mode(mode):
+        mode_text = str(mode or 'r')
+        return any(flag in mode_text for flag in ('w', 'a', 'x', '+'))
+
+    def is_write_flags(flags):
+        try:
+            flags_int = int(flags)
+        except Exception:
+            return False
+        return bool(flags_int & write_flag_mask)
+
+    def is_trusted_frame(filename):
+        if not filename:
+            return False
+        if filename == bootstrap_file or filename.startswith('<frozen '):
+            return True
+        if 'site-packages' in filename or 'dist-packages' in filename:
+            return True
+        return any(prefix and filename.startswith(prefix) for prefix in stdlib_prefixes)
+
+    def is_direct_user_fs_access():
+        try:
+            frame = getframe(1)
+            while frame:
+                filename = frame.f_code.co_filename or ''
+                normalized = filename.replace('\\', '/')
+                if (
+                    filename == bootstrap_file
+                    or filename in thin_fs_wrapper_frozen
+                    or any(normalized.endswith(s) for s in thin_fs_wrappers)
+                ):
+                    frame = frame.f_back
+                    continue
+                return not is_trusted_frame(filename)
+        except Exception:
+            return True
+        return True
+
+    def is_called_from_matplotlib_font_manager():
+        try:
+            frame = getframe(2)
+            while frame:
+                filename = frame.f_code.co_filename or ''
+                if filename.replace('\\', '/').endswith('/matplotlib/font_manager.py'):
+                    return True
+                frame = frame.f_back
+        except Exception:
+            return False
+        return False
+
+    def is_allowed_matplotlib_font_probe(event, args):
+        if event != 'subprocess.Popen':
+            return False
+        if not is_called_from_matplotlib_font_manager():
+            return False
+        command = args[1] if len(args) > 1 else args[0] if args else None
+        if isinstance(command, (list, tuple)):
+            parts = [str(item) for item in command]
+        elif isinstance(command, str):
+            parts = command.split()
+        else:
+            return False
+        if parts[:2] == ['fc-list', '--help']:
+            return True
+        if parts[:2] == ['fc-list', '--format=%{file}\\n']:
+            return True
+        if parts == ['system_profiler', '-xml', 'SPFontsDataType']:
+            return True
+        return False
+
+    read_events = frozenset({
+        'os.listdir',
+        'os.scandir',
+        'os.stat',
+        'os.lstat',
+        'os.access',
+        'os.chdir',
+    })
+    write_events = frozenset({
+        'os.mkdir',
+        'os.makedirs',
+        'os.remove',
+        'os.unlink',
+        'os.rmdir',
+        'os.rename',
+        'os.replace',
+        'os.symlink',
+        'os.link',
+        'os.truncate',
+        'os.chmod',
+        'os.chown',
+        'os.utime',
+        'shutil.rmtree',
+    })
+    pair_write_events = frozenset({'os.rename', 'os.replace', 'os.symlink', 'os.link'})
+
     def _audit(event, args):
+        if path_guard_state[0]:
+            return
         if event == 'open':
             path = args[0] if len(args) > 0 else None
             mode = args[1] if len(args) > 1 else 'r'
             flags = args[2] if len(args) > 2 else 0
-            if not _is_path_under_task_tmp(path) and (_is_write_mode(mode) or _is_write_flags(flags)):
+            if not is_path_under_task_tmp(path) and (is_write_mode(mode) or is_write_flags(flags)):
                 raise RuntimeError("File writes are only allowed in the task temporary directory")
-            if _is_direct_user_fs_access() and not _is_path_under_task_tmp(path):
-                raise RuntimeError("File system access is only allowed in the task temporary directory")
+            if not is_path_under_task_tmp(path):
+                if is_direct_user_fs_access() or not is_allowed_runtime_read(path):
+                    raise RuntimeError("File system access is only allowed in the task temporary directory")
             return
-        if event in (
-            'os.listdir',
-            'os.scandir',
-            'os.stat',
-            'os.lstat',
-            'os.access',
-            'os.chdir',
-        ):
+        if event in read_events:
             path = args[0] if len(args) > 0 else None
-            if _is_direct_user_fs_access() and not _is_path_under_task_tmp(path):
-                raise RuntimeError("File system access is only allowed in the task temporary directory")
+            if not is_path_under_task_tmp(path):
+                if is_direct_user_fs_access() or not is_allowed_runtime_read(path):
+                    raise RuntimeError("File system access is only allowed in the task temporary directory")
             return
-        if event in (
-            'os.mkdir',
-            'os.makedirs',
-            'os.remove',
-            'os.unlink',
-            'os.rmdir',
-            'os.rename',
-            'os.replace',
-            'os.symlink',
-            'os.link',
-            'os.truncate',
-            'os.chmod',
-            'os.chown',
-            'os.utime',
-            'shutil.rmtree'
-        ):
+        if event in write_events:
             path = args[0] if len(args) > 0 else None
-            target = args[1] if event in ('os.rename', 'os.replace', 'os.symlink', 'os.link') and len(args) > 1 else None
-            if not _is_path_under_task_tmp(path) or (target is not None and not _is_path_under_task_tmp(target)):
+            target = args[1] if event in pair_write_events and len(args) > 1 else None
+            if not is_path_under_task_tmp(path) or (target is not None and not is_path_under_task_tmp(target)):
                 raise RuntimeError("File system writes are only allowed in the task temporary directory")
             return
         if (
@@ -685,46 +954,138 @@ def _install_audit_hook():
         ):
             raise RuntimeError(f"Operation {event} is not allowed in sandbox")
         if event.startswith('subprocess.'):
-            if _is_allowed_matplotlib_font_probe(event, args):
+            if is_allowed_matplotlib_font_probe(event, args):
                 return
             raise RuntimeError(f"Operation {event} is not allowed in sandbox")
 
     sys.addaudithook(_audit)
 
 
-def _is_allowed_matplotlib_font_probe(event, args):
-    if event != 'subprocess.Popen':
-        return False
-    if not _is_called_from_matplotlib_font_manager():
-        return False
+def _create_user_helpers():
+    """构建隔离的最小全局字典给用户态辅助函数，避免其 __globals__ 暴露 bootstrap 内部符号。"""
+    clean_count_token = _types.FunctionType(
+        count_token.__code__,
+        {'_math': _math, 'isinstance': isinstance, 'str': str, 'len': len},
+        'count_token',
+        count_token.__defaults__,
+    )
+    clean_str_to_base64 = _types.FunctionType(
+        str_to_base64.__code__,
+        {'_base64': _base64},
+        'str_to_base64',
+        str_to_base64.__defaults__,
+    )
+    clean_create_hmac = _types.FunctionType(
+        create_hmac.__code__,
+        {
+            '_time': _time,
+            '_hmac': _hmac,
+            '_base64': _base64,
+            '_urllib_parse': _urllib_parse,
+            'str': str,
+            'int': int,
+        },
+        'create_hmac',
+        create_hmac.__defaults__,
+    )
+    clean_delay = _types.FunctionType(
+        delay.__code__,
+        {'_time': _time, 'ValueError': ValueError},
+        'delay',
+        delay.__defaults__,
+    )
 
-    command = args[1] if len(args) > 1 else args[0] if args else None
-    if isinstance(command, (list, tuple)):
-        parts = [str(item) for item in command]
-    elif isinstance(command, str):
-        parts = command.split()
-    else:
-        return False
+    logs_ref = _logs
+    log_state = [0, False]
+    max_log_size = _MAX_LOG_SIZE
 
-    if parts[:2] == ['fc-list', '--help']:
-        return True
-    if parts[:2] == ['fc-list', '--format=%{file}\\n']:
-        return True
-    if parts == ['system_profiler', '-xml', 'SPFontsDataType']:
-        return True
-    return False
+    def _isolated_print(*args, **kwargs):
+        line = ' '.join(str(a) for a in args)
+        if log_state[0] + len(line) <= max_log_size:
+            logs_ref.append(line)
+            log_state[0] += len(line)
+        else:
+            log_state[1] = True
 
+    clean_print = _types.FunctionType(
+        _isolated_print.__code__,
+        {'str': str, 'len': len},
+        'print',
+        None,
+        _isolated_print.__closure__,
+    )
 
-def _is_called_from_matplotlib_font_manager():
-    try:
-        for frame in _inspect_mod.stack()[2:]:
-            filename = frame.filename or ''
-            normalized = filename.replace('\\', '/')
-            if normalized.endswith('/matplotlib/font_manager.py'):
-                return True
-    except Exception:
-        return False
-    return False
+    request_limits_snapshot = dict(_REQUEST_LIMITS)
+    json_dumps_fn = _original_json_dumps
+    json_loads_fn = json.loads
+    stdout_write = sys.stdout.write
+    stdout_flush = sys.stdout.flush
+    stdin_readline = sys.stdin.readline
+    rpc_seq = [0]
+
+    def _isolated_http_request(url, method='GET', headers=None, body=None, timeout=None, timeout_ms=None):
+        if headers is None:
+            headers = {}
+        if body is not None:
+            body_text = body if isinstance(body, str) else json_dumps_fn(body, ensure_ascii=False)
+            if len(body_text.encode('utf-8')) > request_limits_snapshot['max_request_body_size']:
+                raise RuntimeError("Request body too large")
+        else:
+            body_text = None
+        rpc_seq[0] += 1
+        req_id = f'http-{rpc_seq[0]}'
+        stdout_write(json_dumps_fn({
+            'type': 'http_request',
+            'id': req_id,
+            'payload': {
+                'url': url,
+                'method': method,
+                'headers': headers,
+                'body': body if body_text is None or isinstance(body, str) else body,
+                'timeout': timeout,
+                'timeoutMs': timeout_ms
+            }
+        }, ensure_ascii=False, default=str) + '\n')
+        stdout_flush()
+
+        while True:
+            line = stdin_readline()
+            if not line:
+                raise RuntimeError('HTTP proxy response channel closed')
+            try:
+                msg = json_loads_fn(line)
+            except Exception:
+                continue
+            if msg.get('type') != 'http_response' or msg.get('id') != req_id:
+                continue
+            if msg.get('success'):
+                return msg.get('payload')
+            raise RuntimeError(msg.get('message') or 'HTTP request failed')
+
+    clean_http_request = _types.FunctionType(
+        _isolated_http_request.__code__,
+        {'isinstance': isinstance, 'str': str, 'len': len, 'RuntimeError': RuntimeError, 'Exception': Exception},
+        'http_request',
+        _isolated_http_request.__defaults__,
+        _isolated_http_request.__closure__,
+    )
+
+    class _IsolatedSystemHelper:
+        __slots__ = ()
+        http_request = staticmethod(clean_http_request)
+        httpRequest = staticmethod(clean_http_request)
+
+    isolated_system_helper = _IsolatedSystemHelper()
+    return {
+        'count_token': clean_count_token,
+        'str_to_base64': clean_str_to_base64,
+        'create_hmac': clean_create_hmac,
+        'delay': clean_delay,
+        'print': clean_print,
+        'http_request': clean_http_request,
+        'system_helper': isolated_system_helper,
+        'log_state': log_state,
+    }
 
 
 _PROTECTED_MODULES = [json, _math, _time, _base64, _hashlib, _hmac, _copy]
@@ -780,7 +1141,7 @@ def _call_main(user_main, variables):
 
 
 def _run_task(msg):
-    global _allowed_modules, _builtins_proxy, _request_count, _logs, _log_size, _logs_truncated, _timeout_stage
+    global _allowed_modules, _builtins_proxy, _operator_proxy, _stdlib_prefixes, _allowed_read_prefixes, _request_count, _logs, _log_size, _logs_truncated, _timeout_stage
     _allowed_modules = set(msg.get('allowedModules', []))
     _init_request_limits(msg.get('requestLimits'))
     _request_count = 0
@@ -794,17 +1155,23 @@ def _run_task(msg):
     timeout_ms = msg.get('timeoutMs', 10000)
     timeout_s = max(1, -(-timeout_ms // 1000))
 
-    _builtins.__import__ = _safe_import
-    _builtins.print = _safe_print
-    _builtins_proxy = _BuiltinsProxy(_builtins)
-
     snapshots = _snapshot_modules()
+    user_helpers = None
 
     try:
         _init_native_isolation(msg.get('isolation') or {})
         _init_task_tmpdir(msg.get('taskTmpDir'))
+        _stdlib_prefixes = _get_stdlib_prefixes()
+        _allowed_read_prefixes = _collect_allowed_read_prefixes()
         _install_os_guards()
         _install_matplotlib_tmpdir_patch()
+
+        _builtins_proxy = _create_builtins_proxy(_builtins)
+        _operator_proxy = _create_operator_proxy(_original_import('operator', {}, {}, [], 0))
+        user_helpers = _create_user_helpers()
+
+        _builtins.__import__ = _safe_import
+        _builtins.print = user_helpers['print']
 
         signal.signal(signal.SIGALRM, _timeout_handler)
         signal.alarm(timeout_s)
@@ -824,6 +1191,7 @@ def _run_task(msg):
         safe_builtins['getattr'] = _safe_getattr
         safe_builtins['setattr'] = _safe_setattr
         safe_builtins['delattr'] = _safe_delattr
+        safe_builtins['print'] = user_helpers['print']
 
         class _SafeObject(object):
             __subclasses__ = None
@@ -832,15 +1200,15 @@ def _run_task(msg):
         exec_globals = {
             '__builtins__': safe_builtins,
             'variables': variables,
-            'SystemHelper': system_helper,
-            'system_helper': system_helper,
+            'SystemHelper': user_helpers['system_helper'],
+            'system_helper': user_helpers['system_helper'],
             'task_tmpdir': _task_tmpdir,
-            'count_token': count_token,
-            'str_to_base64': str_to_base64,
-            'create_hmac': create_hmac,
-            'delay': delay,
-            'http_request': system_helper.http_request,
-            'print': _safe_print,
+            'count_token': user_helpers['count_token'],
+            'str_to_base64': user_helpers['str_to_base64'],
+            'create_hmac': user_helpers['create_hmac'],
+            'delay': user_helpers['delay'],
+            'http_request': user_helpers['http_request'],
+            'print': user_helpers['print'],
             'json': json,
             'math': _math,
             'time': _time,
@@ -863,6 +1231,8 @@ def _run_task(msg):
         _write_result({'success': True, 'data': {'codeReturn': result, 'log': '\n'.join(_logs)}})
     except (Exception, SystemExit) as e:
         signal.alarm(0)
+        if user_helpers is not None:
+            _log_size, _logs_truncated = user_helpers['log_state']
         _write_result({'success': False, 'message': _format_execution_error(e)})
     finally:
         _restore_modules(snapshots)

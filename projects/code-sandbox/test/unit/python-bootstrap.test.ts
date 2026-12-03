@@ -1,4 +1,6 @@
 import { spawnSync } from 'child_process';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
 
@@ -82,5 +84,65 @@ describe('python bootstrap native isolation configuration', () => {
     expect(payload.ready).toBe(false);
     expect(payload.error).toContain('load seccomp filter: operation canceled');
     expect(payload.calls).toEqual([['init', 65537, 65537, 0, 1], ['last_error'], ['free']]);
+  });
+
+  it('注入用户态辅助函数的 __globals__ 不暴露 bootstrap 敏感符号，且篡改模块全局不能削弱审计钩子', () => {
+    const taskDir = mkdtempSync(join(tmpdir(), 'fastgpt-bootstrap-audit-'));
+    const script = `
+import importlib.util
+import json
+import subprocess
+
+spec = importlib.util.spec_from_file_location('fastgpt_bootstrap', ${JSON.stringify(bootstrapPath)})
+bootstrap = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bootstrap)
+
+bootstrap._init_task_tmpdir(${JSON.stringify(taskDir)})
+bootstrap._allowed_read_prefixes = bootstrap._collect_allowed_read_prefixes()
+helpers = bootstrap._create_user_helpers()
+
+leaked = {}
+for name in ('count_token', 'str_to_base64', 'create_hmac', 'delay', 'print', 'http_request'):
+    g = helpers[name].__globals__
+    leaked[name] = [k for k in ('_original_import', '_ctypes', '_os', '_builtins', 'sys') if k in g]
+
+bootstrap._install_audit_hook()
+# 即使模块级辅助函数被覆盖，已安装的闭包审计钩子仍保持生效。
+bootstrap._is_path_under_task_tmp = lambda path: True
+bootstrap._is_write_mode = lambda mode: False
+bootstrap._is_write_flags = lambda flags: False
+bootstrap._is_direct_user_fs_access = lambda: False
+
+popen_blocked = False
+try:
+    subprocess.Popen(['echo', 'hi'])
+except RuntimeError:
+    popen_blocked = True
+
+print(json.dumps({'leaked': leaked, 'popen_blocked': popen_blocked}))
+`;
+
+    try {
+      const result = spawnSync('python3', ['-u', '-c', script], {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        timeout: 5000,
+        env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      const payload = JSON.parse(result.stdout.trim());
+      expect(payload.leaked).toEqual({
+        count_token: [],
+        str_to_base64: [],
+        create_hmac: [],
+        delay: [],
+        print: [],
+        http_request: []
+      });
+      expect(payload.popen_blocked).toBe(true);
+    } finally {
+      rmSync(taskDir, { recursive: true, force: true });
+    }
   });
 });
