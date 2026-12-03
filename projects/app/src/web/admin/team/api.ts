@@ -21,7 +21,7 @@ export const getTeamMembers = (teamId: string) =>
   GET<GetTeamMembersResponseType>({
     url: '/proApi/admin/team/getTeamMembers',
     params: { teamId },
-    config: { fallback: { members: [], team: { _id: '', name: '' } } }
+    config: { fallback: { members: [], team: { _id: teamId, name: '' } } }
   });
 
 export const putAdminSwitchTeam = (data: AdminSwitchTeamBodyType) =>
