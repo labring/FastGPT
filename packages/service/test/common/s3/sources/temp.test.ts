@@ -1,17 +1,35 @@
 import { Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const { s3TtlRepoOverrides } = vi.hoisted(
+  (): {
+    s3TtlRepoOverrides: Partial<Pick<S3TtlRepository, 'deleteByKey'>>;
+  } => ({ s3TtlRepoOverrides: {} })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'S3TtlRepository',
+    overrides: s3TtlRepoOverrides
+  });
+});
 
 vi.resetModules();
 
 const { S3TempFileSource } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/sources/temp')
 >('@fastgpt/service/common/s3/sources/temp');
-const { MongoS3TTL } = await vi.importActual<
-  typeof import('@fastgpt/service/common/s3/models/ttl')
->('@fastgpt/service/common/s3/models/ttl');
 
 describe('S3TempFileSource', () => {
   beforeEach(() => {
+    resetDalRepoOverrides(s3TtlRepoOverrides);
     vi.restoreAllMocks();
   });
 
@@ -70,7 +88,8 @@ describe('S3TempFileSource', () => {
     const removeObject = vi.fn().mockResolvedValue(undefined);
     Object.assign(bucket, { removeObject });
     Object.defineProperty(bucket, 'bucketName', { value: 'fastgpt-private' });
-    const deleteTtl = vi.spyOn(MongoS3TTL, 'deleteOne').mockResolvedValue({} as never);
+    const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
+    s3TtlRepoOverrides.deleteByKey = deleteTtl;
 
     await bucket.cleanup('temp/team-1/file.csv');
 
@@ -92,7 +111,8 @@ describe('S3TempFileSource', () => {
       removeObject: vi.fn().mockRejectedValue(new Error('delete failed'))
     });
     Object.defineProperty(bucket, 'bucketName', { value: 'fastgpt-private' });
-    const deleteTtl = vi.spyOn(MongoS3TTL, 'deleteOne').mockResolvedValue({} as never);
+    const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
+    s3TtlRepoOverrides.deleteByKey = deleteTtl;
 
     await expect(bucket.cleanup('temp/team-1/file.csv')).rejects.toThrow('delete failed');
     expect(deleteTtl).not.toHaveBeenCalled();

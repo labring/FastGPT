@@ -14,7 +14,8 @@ import {
   type UploadParams,
   UploadParamsSchema
 } from './type';
-import { MongoS3TTL } from '../../models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { addHours } from 'date-fns';
 import { getLogger, LogCategories } from '../../../logger';
 import { readFileContentBySource } from '../../../file/read/utils';
@@ -125,7 +126,7 @@ export class S3DatasetSource extends S3PrivateBucket {
       throw error;
     }
 
-    await MongoS3TTL.deleteOne({ minioKey: key, bucketName: this.bucketName });
+    await injectRepo(S3TtlRepoToken).deleteByKey({ minioKey: key, bucketName: this.bucketName });
   }
 
   /**
@@ -249,7 +250,7 @@ export class S3DatasetSource extends S3PrivateBucket {
 
     const { fileKey: key } = getFileS3Key.dataset({ datasetId, filename });
 
-    await MongoS3TTL.create({
+    await injectRepo(S3TtlRepoToken).create({
       minioKey: key,
       bucketName: this.bucketName,
       expiredTime: addHours(new Date(), 3)

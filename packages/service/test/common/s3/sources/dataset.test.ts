@@ -1,5 +1,25 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
+import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const { s3TtlRepoOverrides } = vi.hoisted(
+  (): {
+    s3TtlRepoOverrides: Partial<Pick<S3TtlRepository, 'deleteByKey'>>;
+  } => ({ s3TtlRepoOverrides: {} })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'S3TtlRepository',
+    overrides: s3TtlRepoOverrides
+  });
+});
 
 vi.resetModules();
 
@@ -10,9 +30,6 @@ const { S3_MULTIPART_UPLOAD_THRESHOLD_BYTES } = await vi.importActual<
 const { S3DatasetSource } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/sources/dataset')
 >('@fastgpt/service/common/s3/sources/dataset');
-const { MongoS3TTL } = await vi.importActual<
-  typeof import('@fastgpt/service/common/s3/models/ttl')
->('@fastgpt/service/common/s3/models/ttl');
 
 const datasetId = '507f1f77bcf86cd799439011';
 
@@ -24,6 +41,10 @@ const createSourceWithUploadMocks = () => {
 
   return { source, createUploadAccessUrl };
 };
+
+afterEach(() => {
+  resetDalRepoOverrides(s3TtlRepoOverrides);
+});
 
 describe('S3DatasetSource upload access parameters', () => {
   it('passes the file size and dataset policy to the shared upload selector', async () => {
@@ -201,7 +222,8 @@ describe('S3DatasetSource FileSource lifecycle', () => {
     const removeObject = vi.fn().mockResolvedValue(undefined);
     Object.assign(source, { removeObject });
     Object.defineProperty(source, 'bucketName', { value: 'private' });
-    const deleteTtl = vi.spyOn(MongoS3TTL, 'deleteOne').mockResolvedValue({} as any);
+    const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
+    s3TtlRepoOverrides.deleteByKey = deleteTtl;
 
     await source.cleanupPendingDatasetFile('dataset/id/file.csv');
 
@@ -213,7 +235,6 @@ describe('S3DatasetSource FileSource lifecycle', () => {
     expect(removeObject.mock.invocationCallOrder[0]).toBeLessThan(
       deleteTtl.mock.invocationCallOrder[0]
     );
-    deleteTtl.mockRestore();
   });
 
   it('物理删除失败时保留 TTL', async () => {
@@ -222,12 +243,12 @@ describe('S3DatasetSource FileSource lifecycle', () => {
       removeObject: vi.fn().mockRejectedValue(new Error('delete failed'))
     });
     Object.defineProperty(source, 'bucketName', { value: 'private' });
-    const deleteTtl = vi.spyOn(MongoS3TTL, 'deleteOne').mockResolvedValue({} as any);
+    const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
+    s3TtlRepoOverrides.deleteByKey = deleteTtl;
 
     await expect(source.cleanupPendingDatasetFile('dataset/id/file.csv')).rejects.toThrow(
       'delete failed'
     );
     expect(deleteTtl).not.toHaveBeenCalled();
-    deleteTtl.mockRestore();
   });
 });

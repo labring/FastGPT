@@ -1,22 +1,51 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { createVitestStorageMock } from '@fastgpt-sdk/storage';
-import { getMongoServerTime } from '@fastgpt/dal/db/testing';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
+import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
+import { clearTestDalMongoModels, getMongoServerTime } from '@fastgpt/dal/db/testing';
+import { connectionLogMongo, connectionMongo } from '@fastgpt/service/common/mongo';
 import { hashS3UploadToken } from '@fastgpt/service/common/s3/accessLink/utils';
-import { s3UploadSessionStore } from '@fastgpt/service/common/s3/accessLink/uploadSession/store';
 import { S3_MULTIPART_COMPLETING_LEASE_MS } from '@fastgpt/service/common/s3/config/constants';
 import { MULTIPART_OBJECT_MARKER_METADATA_KEY } from '@fastgpt/global/common/file/constants';
 import { isFileNotFoundError } from '@fastgpt/service/common/s3/utils/assert';
 import type { UploadPolicy } from '@fastgpt/service/common/s3/uploadPolicy/type';
 
+const { s3TtlRepoOverrides } = vi.hoisted(
+  (): {
+    s3TtlRepoOverrides: Partial<Pick<S3TtlRepository, 'finalizeMultipartUpload' | 'create'>>;
+  } => ({ s3TtlRepoOverrides: {} })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'S3TtlRepository',
+    overrides: s3TtlRepoOverrides
+  });
+});
+
+vi.resetModules();
+clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
+
+const [{ injectRepo }, { S3TtlRepoToken }, { s3UploadSessionStore }, { S3BaseBucket }] =
+  await Promise.all([
+    import('@fastgpt/dal/db/container'),
+    import('@fastgpt/dal/db/repos/s3Ttl/repo'),
+    import('@fastgpt/service/common/s3/accessLink/uploadSession/store'),
+    vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
+      '@fastgpt/service/common/s3/buckets/base'
+    )
+  ]);
+
 const getUploadSessionByToken = (token: string) =>
   s3UploadSessionStore.findByTokenHash(hashS3UploadToken(token));
 
-const { S3BaseBucket } = await vi.importActual<
-  typeof import('@fastgpt/service/common/s3/buckets/base')
->('@fastgpt/service/common/s3/buckets/base');
+const findTtlDocs = ({ bucketName, minioKey }: { bucketName: string; minioKey: string }) =>
+  connectionMongo.connection.db!.collection('s3_ttls').find({ bucketName, minioKey }).toArray();
 
 const fileKey = 'dataset/team-1/multipart-file.bin';
 const multipartUploadPolicy: UploadPolicy = {
@@ -94,10 +123,10 @@ describe('S3BaseBucket Multipart helpers', () => {
     expect(storage.__objects.get(fileKey)?.body).toEqual(
       Buffer.concat([Buffer.alloc(4, 1), Buffer.alloc(4, 2), Buffer.alloc(2, 3)])
     );
-    const ttlRecords = await MongoS3TTL.find({
+    const ttlRecords = await findTtlDocs({
       bucketName: 'fastgpt-private',
       minioKey: fileKey
-    }).lean();
+    });
     expect(ttlRecords).toHaveLength(1);
     expect(ttlRecords[0]?.multipart).toBeUndefined();
   });
@@ -149,7 +178,10 @@ describe('S3BaseBucket Multipart helpers', () => {
     expect(storage.__multipartUploads.size).toBe(0);
     expect(storage.__objects.has(fileKey)).toBe(false);
     expect(
-      await MongoS3TTL.find({ bucketName: 'fastgpt-private', minioKey: fileKey })
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
     ).toHaveLength(0);
     await expect(bucket.abortMultipartUpload({ token })).resolves.toMatchObject({ key: fileKey });
     expect(storage.abortMultipartUpload).toHaveBeenCalledTimes(2);
@@ -184,7 +216,10 @@ describe('S3BaseBucket Multipart helpers', () => {
     expect(storage.abortMultipartUpload).toHaveBeenCalledTimes(1);
     expect(storage.__multipartUploads.size).toBe(0);
     expect(
-      await MongoS3TTL.find({ bucketName: 'fastgpt-private', minioKey: fileKey })
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
     ).toHaveLength(0);
   });
 
@@ -218,7 +253,10 @@ describe('S3BaseBucket Multipart helpers', () => {
       status: 'aborted'
     });
     expect(
-      await MongoS3TTL.find({ bucketName: 'fastgpt-private', minioKey: fileKey })
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
     ).toHaveLength(0);
   });
 
@@ -253,7 +291,10 @@ describe('S3BaseBucket Multipart helpers', () => {
       status: 'completing'
     });
     expect(
-      await MongoS3TTL.find({ bucketName: 'fastgpt-private', minioKey: fileKey })
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
     ).toHaveLength(1);
     expect(storage.__multipartUploads.size).toBe(1);
 
@@ -478,11 +519,18 @@ describe('S3BaseBucket Multipart helpers', () => {
     releaseComplete();
     await expect(completePromise).resolves.toMatchObject({ key: fileKey });
     expect(
-      await MongoS3TTL.find({ bucketName: 'fastgpt-private', minioKey: fileKey })
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
     ).toHaveLength(1);
     expect(
-      (await MongoS3TTL.findOne({ bucketName: 'fastgpt-private', minioKey: fileKey }).lean())
-        ?.multipart
+      (
+        await findTtlDocs({
+          bucketName: 'fastgpt-private',
+          minioKey: fileKey
+        })
+      )[0]?.multipart
     ).toBeUndefined();
   });
 
@@ -534,7 +582,10 @@ describe('S3BaseBucket Multipart helpers', () => {
     releaseAbort();
     await expect(abortPromise).resolves.toMatchObject({ key: fileKey });
     expect(
-      await MongoS3TTL.find({ bucketName: 'fastgpt-private', minioKey: fileKey })
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
     ).toHaveLength(0);
   });
 
@@ -561,7 +612,10 @@ describe('S3BaseBucket Multipart helpers', () => {
       status: 'aborted'
     });
     expect(
-      await MongoS3TTL.find({ bucketName: 'fastgpt-private', minioKey: fileKey })
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
     ).toHaveLength(1);
 
     abortProvider.mockResolvedValueOnce({
@@ -572,7 +626,10 @@ describe('S3BaseBucket Multipart helpers', () => {
     await expect(bucket.abortMultipartUpload({ token })).resolves.toMatchObject({ key: fileKey });
     expect(abortProvider).toHaveBeenCalledTimes(2);
     expect(
-      await MongoS3TTL.find({ bucketName: 'fastgpt-private', minioKey: fileKey })
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
     ).toHaveLength(0);
   });
 
@@ -596,23 +653,30 @@ describe('S3BaseBucket Multipart helpers', () => {
       body: Buffer.alloc(4),
       contentLength: 4
     });
-    const ttlUpdateSpy = vi
-      .spyOn(MongoS3TTL, 'updateOne')
+    s3TtlRepoOverrides.finalizeMultipartUpload = vi
+      .fn<S3TtlRepository['finalizeMultipartUpload']>()
       .mockRejectedValueOnce(new Error('ttl update failed'));
 
-    await expect(
-      bucket.completeMultipartUpload({
-        token,
-        parts: [{ partNumber: 1, etag: 'etag-1' }]
-      })
-    ).rejects.toThrow('ttl update failed');
-    ttlUpdateSpy.mockRestore();
+    try {
+      await expect(
+        bucket.completeMultipartUpload({
+          token,
+          parts: [{ partNumber: 1, etag: 'etag-1' }]
+        })
+      ).rejects.toThrow('ttl update failed');
+    } finally {
+      s3TtlRepoOverrides.finalizeMultipartUpload = undefined;
+    }
 
     expect(storage.abortMultipartUpload).not.toHaveBeenCalled();
     expect(storage.__objects.get(fileKey)?.body).toEqual(Buffer.alloc(4));
     expect(
-      (await MongoS3TTL.findOne({ bucketName: 'fastgpt-private', minioKey: fileKey }).lean())
-        ?.multipart
+      (
+        await findTtlDocs({
+          bucketName: 'fastgpt-private',
+          minioKey: fileKey
+        })
+      )[0]?.multipart
     ).toMatchObject({
       uploadId: expect.any(String),
       objectMarker: expect.any(String),
@@ -626,8 +690,12 @@ describe('S3BaseBucket Multipart helpers', () => {
       })
     ).resolves.toMatchObject({ key: fileKey });
     expect(
-      (await MongoS3TTL.findOne({ bucketName: 'fastgpt-private', minioKey: fileKey }).lean())
-        ?.multipart
+      (
+        await findTtlDocs({
+          bucketName: 'fastgpt-private',
+          minioKey: fileKey
+        })
+      )[0]?.multipart
     ).toBeUndefined();
   });
 
@@ -663,7 +731,12 @@ describe('S3BaseBucket Multipart helpers', () => {
     expect(storage.abortMultipartUpload).not.toHaveBeenCalled();
     expect((await getUploadSessionByToken(token))?.multipart?.status).toBe('completed');
     expect(
-      (await MongoS3TTL.findOne({ bucketName: 'fastgpt-private', minioKey: fileKey }))?.multipart
+      (
+        await findTtlDocs({
+          bucketName: 'fastgpt-private',
+          minioKey: fileKey
+        })
+      )[0]?.multipart
     ).toBeUndefined();
   });
 
@@ -701,8 +774,11 @@ describe('S3BaseBucket Multipart helpers', () => {
       status: 'aborted'
     });
     expect(
-      await MongoS3TTL.findOne({ bucketName: 'fastgpt-private', minioKey: fileKey })
-    ).toBeNull();
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
+    ).toEqual([]);
     expect(storage.__objects.get(fileKey)?.metadata).toMatchObject({
       [MULTIPART_OBJECT_MARKER_METADATA_KEY]: 'previous-session-marker'
     });
@@ -761,8 +837,11 @@ describe('S3BaseBucket Multipart helpers', () => {
 
     expect(addDeleteJob).toHaveBeenCalledWith({ key: fileKey });
     expect(
-      await MongoS3TTL.findOne({ bucketName: 'fastgpt-private', minioKey: fileKey })
-    ).toBeNull();
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
+    ).toEqual([]);
   });
 
   it('aborts the provider upload when the upload session cannot be created', async () => {
@@ -792,7 +871,10 @@ describe('S3BaseBucket Multipart helpers', () => {
     expect(storage.abortMultipartUpload).toHaveBeenCalledTimes(1);
     expect(storage.__multipartUploads.size).toBe(0);
     expect(
-      await MongoS3TTL.find({ bucketName: 'fastgpt-private', minioKey: fileKey })
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
     ).toHaveLength(0);
   });
 
@@ -822,11 +904,18 @@ describe('S3BaseBucket Multipart helpers', () => {
     }
 
     expect(
-      await MongoS3TTL.find({ bucketName: 'fastgpt-private', minioKey: fileKey })
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
     ).toHaveLength(1);
     expect(
-      (await MongoS3TTL.findOne({ bucketName: 'fastgpt-private', minioKey: fileKey }).lean())
-        ?.multipart
+      (
+        await findTtlDocs({
+          bucketName: 'fastgpt-private',
+          minioKey: fileKey
+        })
+      )[0]?.multipart
     ).toMatchObject({
       uploadId: expect.any(String),
       objectMarker: expect.any(String),
@@ -860,7 +949,10 @@ describe('S3BaseBucket Multipart helpers', () => {
     }
 
     expect(
-      await MongoS3TTL.find({ bucketName: 'fastgpt-private', minioKey: fileKey })
+      await findTtlDocs({
+        bucketName: 'fastgpt-private',
+        minioKey: fileKey
+      })
     ).toHaveLength(0);
   });
 
@@ -1064,8 +1156,11 @@ describe('S3BaseBucket historical key compatibility', () => {
     ).rejects.toThrow('consecutive slashes');
 
     await expect(
-      MongoS3TTL.findOne({ bucketName: storage.bucketName, minioKey: invalidKey })
-    ).resolves.toBeNull();
+      findTtlDocs({
+        bucketName: storage.bucketName,
+        minioKey: invalidKey
+      })
+    ).resolves.toEqual([]);
     expect(storage.uploadObject).not.toHaveBeenCalled();
   });
 
@@ -1122,18 +1217,19 @@ describe('S3BaseBucket historical key compatibility', () => {
       ).rejects.toThrow('consecutive slashes');
       expect(invalidKeyStream.destroyed).toBe(true);
 
-      // 2. 在 MongoS3TTL.create 异步等待窗口内，上游流提前 destroy(err) 不应触发 uncaughtException。
+      // 2. 在 injectRepo(S3TtlRepoToken).create 异步等待窗口内，上游流提前 destroy(err) 不应触发 uncaughtException。
       let releaseTtlCreate!: () => void;
       const ttlGate = new Promise<void>((resolve) => {
         releaseTtlCreate = resolve;
       });
-      const origCreate = MongoS3TTL.create.bind(MongoS3TTL);
-      const createSpy = vi.spyOn(MongoS3TTL, 'create').mockImplementationOnce((async (
-        doc: Parameters<typeof origCreate>[0]
-      ) => {
-        await ttlGate;
-        return origCreate(doc);
-      }) as typeof MongoS3TTL.create);
+      const origCreate = injectRepo(S3TtlRepoToken).create;
+      const createSpy = vi
+        .fn<S3TtlRepository['create']>()
+        .mockImplementationOnce(async (params) => {
+          await ttlGate;
+          return origCreate(params);
+        });
+      s3TtlRepoOverrides.create = createSpy;
 
       const earlyErrStream = new Readable({ read() {} });
       const uploadPromise = bucket.uploadTestStream({
@@ -1148,8 +1244,9 @@ describe('S3BaseBucket historical key compatibility', () => {
 
       await expect(uploadPromise).rejects.toThrow('upstream-pack-aborted-during-ttl');
       expect(uncaughtErrors).toEqual([]);
-      createSpy.mockRestore();
+      s3TtlRepoOverrides.create = undefined;
     } finally {
+      s3TtlRepoOverrides.create = undefined;
       process.off('uncaughtException', onUncaught);
     }
 
