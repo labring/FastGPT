@@ -5,7 +5,12 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createRequire } from 'node:module';
 import { createInstance } from 'i18next';
-import { createSafeTranslation, useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
+import {
+  createSafeNodeTranslation,
+  createSafeTranslation,
+  useSafeTranslation
+} from '@fastgpt/web/hooks/useSafeTranslation';
+import zhCNCommon from '../../i18n/zh-CN/common.json';
 import enAccountTeam from '../../i18n/en/account_team.json';
 import zhCNAccountTeam from '../../i18n/zh-CN/account_team.json';
 import zhHantAccountTeam from '../../i18n/zh-Hant/account_team.json';
@@ -83,26 +88,49 @@ describe('useSafeTranslation', () => {
     expect(safeT('toString:foo')).toBe('toString:foo');
   });
 
-  it('传入 ReactElement 时原样返回元素引用，传入字符串时正常翻译', () => {
-    const safeT = createSafeTranslation(i18n.t.bind(i18n));
-    const customNode = createElement('span', null, 'Custom');
+  it('t 支持候选 key 数组回退与显式 ns 选项，并始终返回字符串', async () => {
+    const zhI18n = createInstance();
+    await zhI18n.init({
+      lng: 'zh-CN',
+      fallbackLng: false,
+      defaultNS: 'common',
+      ns: ['common'],
+      resources: {
+        'zh-CN': {
+          common: zhCNCommon
+        }
+      },
+      react: { useSuspense: false }
+    });
 
-    expect(safeT(customNode)).toBe(customNode);
-    expect(safeT('account:personal_information')).toBe('Personal information');
-  });
+    const zhT = createSafeTranslation(zhI18n.t.bind(zhI18n));
+    expect(zhT(['common:Error', 'common:Cancel']).trim()).toBe('错误');
+    expect(zhT(['Error', 'Cancel'], { ns: 'common' }).trim()).toBe('错误');
+    expect(zhT('Error', { ns: 'common' })).toBe('错误');
 
-  it('支持 i18next 候选 key 数组回退返回字符串，未知 namespace 数组返回首项，ReactElement 数组原样透传', () => {
     const safeT = createSafeTranslation(i18n.t.bind(i18n));
     const dynamicCandidates: string[] = ['account:missing_key', 'account:personal_information'];
-    const nodeList = [createElement('span', null, 'Custom')];
-
-    expect(safeT(['account:missing_key', 'account:personal_information']).trim()).toBe(
-      'Personal information'
-    );
     expect(safeT(dynamicCandidates).trim()).toBe('Personal information');
     expect(safeT(['fallback_a', 'fallback_b']).trim()).toBe('fallback_a');
     expect(safeT([]).trim()).toBe('');
-    expect(safeT(nodeList)).toBe(nodeList);
+  });
+
+  it('tNode 对字符串安全翻译，对 ReactElement 与文本片段数组原样透传', () => {
+    const safeT = createSafeTranslation(i18n.t.bind(i18n));
+    const safeTNode = createSafeNodeTranslation(safeT);
+    const customNode = createElement('span', null, 'Custom');
+
+    expect(safeTNode(customNode)).toBe(customNode);
+    expect(safeTNode('account:personal_information')).toBe('Personal information');
+
+    function FragmentLabel() {
+      const { tNode } = useSafeTranslation();
+      return createElement('span', null, tNode(['Usage', ' (7)']));
+    }
+
+    expect(
+      renderToStaticMarkup(createElement(I18nextProvider, { i18n }, createElement(FragmentLabel)))
+    ).toBe('<span>Usage (7)</span>');
   });
 });
 

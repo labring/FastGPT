@@ -39,7 +39,7 @@ const LightRowTabs = <ValueType = string,>({
   inlineStyles,
   ...props
 }: Props<ValueType>) => {
-  const { t } = useSafeTranslation();
+  const { tNode } = useSafeTranslation();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const activeTabRef = useRef<HTMLDivElement>(null);
   const hasSavedScrollPosition = scrollPositionKey
@@ -164,7 +164,7 @@ const LightRowTabs = <ValueType = string,>({
                 <Avatar src={item.icon} alt={''} w={'1.25rem'} borderRadius={'sm'} mr={1} />
               </>
             )}
-            <Box>{t(item.label)}</Box>
+            <Box>{tNode(item.label)}</Box>
           </Flex>
         ))}
       </Grid>

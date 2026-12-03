@@ -30,7 +30,7 @@ const MyRadio = ({
   onChange,
   ...props
 }: Props) => {
-  const { t } = useSafeTranslation();
+  const { t, tNode } = useSafeTranslation();
   const theme = useTheme();
   const { toast } = useToast();
 
@@ -79,7 +79,7 @@ const MyRadio = ({
           )}
           <Box pr={hiddenCircle ? 0 : 2} flex={'1 0 0'}>
             <Box fontSize={'sm'} color={'myGray.800'}>
-              {t(item.title)}
+              {tNode(item.title)}
             </Box>
             {!!item.desc && (
               <Box fontSize={'mini'} color={'myGray.500'} lineHeight={1.2}>
