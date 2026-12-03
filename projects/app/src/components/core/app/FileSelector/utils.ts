@@ -1,9 +1,12 @@
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getFileIcon } from '@fastgpt/global/common/file/icon';
-import { normalizeChatFileType } from '@fastgpt/global/core/chat/file/utils';
+import {
+  isChatFileResolvedType,
+  normalizeChatFileType
+} from '@fastgpt/global/core/chat/file/utils';
+import type { InferUrlFileTypeResponse } from '@fastgpt/global/openapi/common/file/api';
+import { iconPaths } from '@fastgpt/web/components/common/Icon/constants';
 import { isEqual } from 'lodash-es';
-import mime from 'mime';
-import { parseContentDispositionFilename } from '@fastgpt/global/common/file/tools';
 import type {
   FileSelectorInputObjectItemType,
   FileSelectorInputItemType,
@@ -119,9 +122,14 @@ export const isFileSelectorPreviewUrlMissing = <
 ): file is T & { key: string; url?: undefined; error?: undefined } =>
   !!file.key && !file.url && !file.error;
 
+/** 仅接受内置 SVG 图标名（与 Avatar 同一白名单），防止任意外部路径落入图片加载。 */
+const isRegisteredLocalIcon = (icon?: string): icon is string =>
+  typeof icon === 'string' && Object.prototype.hasOwnProperty.call(iconPaths, icon);
+
 /**
  * 统一生成预览区图标。
- * 图片优先使用可访问 URL；非图片使用文件名/URL/key 推断出的通用文件图标。
+ * 已上传私有图片（有 key 且已获站内授权预览地址）或本地 data:image/ 缩略图直接预览；
+ * 其余一律只允许内置 SVG 图标名，避免未校验的外部地址在列表渲染期触发网络请求。
  */
 export const getFileSelectorDisplayIcon = (
   file: Pick<FileSelectorRenderItemType, 'type' | 'url' | 'icon' | 'name' | 'key'>
@@ -129,25 +137,21 @@ export const getFileSelectorDisplayIcon = (
   const fallbackIcon = getFileIcon(file.name || file.url || file.key);
 
   if (file.type === ChatFileTypeEnum.image) {
-    return file.url || file.icon || fallbackIcon;
+    if (file.key && file.url) return file.url;
+    if (file.icon?.startsWith('data:image/') || isRegisteredLocalIcon(file.icon)) {
+      return file.icon;
+    }
+    return getFileIcon(file.name || file.url || file.key, 'image');
   }
 
-  return file.icon || fallbackIcon;
+  return isRegisteredLocalIcon(file.icon) ? file.icon : fallbackIcon;
 };
 
 /**
- * 浏览器直接探测无文件名外链的展示文件名；有 filename 参数或带后缀的路径时不请求远端。
- * 只读 HEAD：通过已有 MIME 库推断后缀，或复用 Content-Disposition 的文件名解析。
- * 跨域拒绝、超时及未知元数据返回 undefined；结果仅用于 getFileIcon，不改写文件类型。
+ * 仅从外链自身的 filename 参数或路径后缀推导展示文件名。
+ * 无法本地判断时返回 undefined，由调用方保留通用图标；渲染列表不得访问第三方地址。
  */
-export const probeFileSelectorLinkFilename = async ({
-  url,
-  signal
-}: {
-  url: string;
-  signal: AbortSignal;
-}): Promise<string | undefined> => {
-  if (signal.aborted) return;
+export const inferFileSelectorLinkFilename = (url: string): string | undefined => {
   const parsedUrl = (() => {
     try {
       return new URL(url);
@@ -157,47 +161,64 @@ export const probeFileSelectorLinkFilename = async ({
   })();
   if (!parsedUrl || !['http:', 'https:'].includes(parsedUrl.protocol)) return;
 
+  const queryFilename = parsedUrl.searchParams.get('filename')?.trim();
+  if (queryFilename) return queryFilename;
+
+  const basename = parsedUrl.pathname.split('/').at(-1) ?? '';
   const filename = (() => {
-    const queryFilename = parsedUrl.searchParams.get('filename')?.trim();
-    if (queryFilename) return queryFilename;
-    const basename = parsedUrl.pathname.split('/').at(-1) ?? '';
     try {
       return decodeURIComponent(basename);
     } catch {
       return basename;
     }
   })();
-  if (parsedUrl.searchParams.get('filename')?.trim() || filename.includes('.')) return filename;
+  if (filename.includes('.')) return filename;
+};
 
-  // 联动条目取消和请求超时；清理监听与定时器，不改写调用方的 signal。
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  signal.addEventListener('abort', abort, { once: true });
-  const timeout = setTimeout(abort, 3000);
-  try {
-    const response = await fetch(url, {
-      method: 'HEAD',
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      signal: controller.signal
-    });
-    if (signal.aborted || controller.signal.aborted || !response.ok) return;
-    const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
-    const extension =
-      contentType && contentType !== 'application/octet-stream'
-        ? mime.getExtension(contentType)
-        : undefined;
-    return extension
-      ? `file.${extension}`
-      : parseContentDispositionFilename(response.headers.get('Content-Disposition') ?? undefined) ||
-          undefined;
-  } catch {
-    // 图标探测失败不影响表单和页面，包括 CORS 拒绝与取消请求。
-    return;
-  } finally {
-    clearTimeout(timeout);
-    signal.removeEventListener('abort', abort);
-  }
+/**
+ * 将服务端探测结果回填到对应外链条目，并重新计算展示图标。
+ * 条目已删除、URL 已变化或服务端未识别出明确类型/后缀时返回 undefined，避免无意义重渲染。
+ */
+export const applyFileSelectorLinkInference = ({
+  files,
+  id,
+  url,
+  inferred
+}: {
+  files: FileSelectorRenderItemType[];
+  id: string;
+  url: string;
+  inferred: InferUrlFileTypeResponse;
+}): FileSelectorRenderItemType[] | undefined => {
+  const index = files.findIndex((file) => file.id === id && !file.key && file.url === url);
+  if (index === -1) return;
+
+  const target = files[index];
+  const nextName =
+    inferred.filename && inferred.filename.includes('.') ? inferred.filename : target.name;
+  const nextType = isChatFileResolvedType(inferred.type)
+    ? inferred.type
+    : inferFileSelectorType(nextName);
+
+  if (nextName === target.name && nextType === target.type) return;
+
+  const nextIcon = getFileSelectorDisplayIcon({
+    type: nextType,
+    url: target.url,
+    name: nextName,
+    key: target.key
+  });
+
+  return files.map((file, i) =>
+    i === index
+      ? {
+          ...file,
+          name: nextName,
+          type: nextType,
+          icon: nextIcon
+        }
+      : file
+  );
 };
 
 export const isFileSelectorCleanValueEcho = ({
@@ -209,6 +230,33 @@ export const isFileSelectorCleanValueEcho = ({
   cleanedValue: FileSelectorValueItemType[];
   lastEmittedValue?: FileSelectorValueItemType[];
 }) => isEqual(cleanedValue, lastEmittedValue) && isEqual(value, cleanedValue);
+
+/**
+ * 按当前最新列表的剩余配额合并待上传文件，只接纳不超过上限的条目。
+ * 用于异步 FileReader 完成后二次核对配额，避免并发选图突破 maxCount。
+ */
+export const appendFileSelectorSelectedFiles = ({
+  currentFiles,
+  selectedFiles,
+  maxCount
+}: {
+  currentFiles: FileSelectorRenderItemType[];
+  selectedFiles: FileSelectorRenderItemType[];
+  maxCount: number;
+}): {
+  acceptedFiles: FileSelectorRenderItemType[];
+  nextFiles: FileSelectorRenderItemType[];
+  exceeded: boolean;
+} => {
+  const remaining = Math.max(maxCount - currentFiles.length, 0);
+  const acceptedFiles = selectedFiles.slice(0, remaining);
+
+  return {
+    acceptedFiles,
+    nextFiles: acceptedFiles.length > 0 ? [...acceptedFiles, ...currentFiles] : currentFiles,
+    exceeded: acceptedFiles.length < selectedFiles.length
+  };
+};
 
 /**
  * 将待上传文件从“已选中”推进到“上传中”，并返回这批需要真正上传的文件。
@@ -226,7 +274,22 @@ export const markFileSelectorUploading = (files: FileSelectorRenderItemType[]) =
 };
 
 /**
- * 上传成功后补齐后端 key 和临时预览 URL。默认 emit 只保留 key，临时调试可保留预览 URL。
+ * 按条目 ID 不可变更新上传进度，避免覆盖同列表中其他并发更新（如外链识别回填）。
+ */
+export const markFileSelectorUploadProgress = ({
+  files,
+  id,
+  process
+}: {
+  files: FileSelectorRenderItemType[];
+  id: string;
+  process: number;
+}): FileSelectorRenderItemType[] =>
+  files.map((item) => (item.id === id ? { ...item, process } : item));
+
+/**
+ * 按条目 ID 不可变回填上传成功后的后端 key 与临时预览 URL。
+ * 默认 emit 只保留 key，临时调试可保留预览 URL。
  */
 export const markFileSelectorUploadSuccess = ({
   files,
@@ -238,18 +301,19 @@ export const markFileSelectorUploadSuccess = ({
   id: string;
   key: string;
   url: string;
-}) => {
-  files.forEach((item) => {
-    if (item.id === id) {
-      item.url = url;
-      item.key = key;
-      delete item.process;
-    }
+}): FileSelectorRenderItemType[] =>
+  files.map((item) => {
+    if (item.id !== id) return item;
+    const { process: _process, ...rest } = item;
+    return {
+      ...rest,
+      key,
+      url
+    };
   });
-};
 
 /**
- * 上传失败只保留错误态，不再继续把该文件当作上传中。
+ * 按条目 ID 不可变记录上传失败状态，不再继续把该文件当作上传中。
  */
 export const markFileSelectorUploadError = ({
   files,
@@ -259,11 +323,12 @@ export const markFileSelectorUploadError = ({
   files: FileSelectorRenderItemType[];
   id: string;
   error: string;
-}) => {
-  files.forEach((item) => {
-    if (item.id === id) {
-      item.error = error;
-      delete item.process;
-    }
+}): FileSelectorRenderItemType[] =>
+  files.map((item) => {
+    if (item.id !== id) return item;
+    const { process: _process, ...rest } = item;
+    return {
+      ...rest,
+      error
+    };
   });
-};
