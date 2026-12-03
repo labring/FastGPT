@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { Box, Flex, Text } from '@chakra-ui/react';
 import { useFormState, type Control } from 'react-hook-form';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
@@ -6,7 +7,10 @@ import { getErrorMessage } from '@fastgpt/global/common/error/utils';
 import type { SystemInstanceConfigDomainMap } from '@fastgpt/global/common/system/config/schema';
 import type { TestSandboxPvcResizeResponse } from '@fastgpt/global/openapi/admin/system/instanceConfig/testSandboxPvcResize';
 import { POST } from '@/web/common/api/request';
-import AdminTestActionBar from '@/pageComponents/admin/settings/AdminTestActionBar';
+import {
+  AdminTestActionButton,
+  AdminTestResultBadge
+} from '@/pageComponents/admin/settings/AdminTestActionBar';
 import { hasDirtyFields } from '@/pageComponents/admin/utils';
 
 type SubserviceConfigForm = SystemInstanceConfigDomainMap['subservice'];
@@ -20,7 +24,7 @@ type SandboxPvcResizeTestBarProps = {
 const formatProbeMiB = (bytes?: number) =>
   bytes !== undefined ? `${Math.round(bytes / (1024 * 1024))} MiB` : '';
 
-/** Kubernetes 动态 PVC 扩容端到端实测操作栏（仅测试已保存配置）。 */
+/** Kubernetes 动态 PVC 扩容端到端实测操作栏（置于开关正下方，仅测试已保存配置；结果在按钮下方展示）。 */
 const SandboxPvcResizeTestBar = ({
   control,
   savedSnapshot,
@@ -73,45 +77,51 @@ const SandboxPvcResizeTestBar = ({
   };
 
   return (
-    <AdminTestActionBar
-      mt={2}
-      label={t('admin:sandbox_pvc_resize_test_button')}
-      isLoading={isTesting}
-      loadingTip={t('admin:sandbox_pvc_resize_testing_tip')}
-      isDisabled={!canRunTest}
-      wrapButton={
-        !canRunTest && !isTesting
-          ? (button) => (
-              <MyTooltip label={t('admin:sandbox_pvc_resize_test_disabled_tip')}>
-                {button}
-              </MyTooltip>
-            )
-          : undefined
-      }
-      result={
-        result
-          ? result.supported
-            ? {
-                status: 'success',
-                label: t('admin:sandbox_pvc_resize_test_supported'),
-                detail: [
-                  [formatProbeMiB(result.initialBytes), formatProbeMiB(result.resizedBytes)]
-                    .filter(Boolean)
-                    .join(' → '),
-                  `(${(result.responseTimeMs / 1000).toFixed(1)}s)`
-                ]
-                  .filter(Boolean)
-                  .join(' ')
+    <Box>
+      <Flex justifyContent={'flex-end'}>
+        <MyTooltip
+          label={t('admin:sandbox_pvc_resize_test_disabled_tip')}
+          isDisabled={canRunTest || isTesting}
+        >
+          <AdminTestActionButton
+            label={t('admin:sandbox_pvc_resize_test_button')}
+            isLoading={isTesting}
+            isDisabled={!canRunTest}
+            onClick={handleTest}
+          />
+        </MyTooltip>
+      </Flex>
+      {isTesting ? (
+        <Text fontSize={'xs'} color={'myGray.500'} mt={1.5} textAlign={'right'}>
+          {t('admin:sandbox_pvc_resize_testing_tip')}
+        </Text>
+      ) : (
+        result && (
+          <Flex justifyContent={'flex-end'} mt={1.5}>
+            <AdminTestResultBadge
+              status={result.supported ? 'success' : 'error'}
+              label={
+                result.supported
+                  ? t('admin:sandbox_pvc_resize_test_supported')
+                  : t('admin:sandbox_pvc_resize_test_failed')
               }
-            : {
-                status: 'error',
-                label: t('admin:sandbox_pvc_resize_test_failed'),
-                detail: result.error || t('admin:probe_request_failed')
+              detail={
+                result.supported
+                  ? [
+                      [formatProbeMiB(result.initialBytes), formatProbeMiB(result.resizedBytes)]
+                        .filter(Boolean)
+                        .join(' → '),
+                      `(${(result.responseTimeMs / 1000).toFixed(1)}s)`
+                    ]
+                      .filter(Boolean)
+                      .join(' ')
+                  : result.error || t('admin:probe_request_failed')
               }
-          : undefined
-      }
-      onClick={handleTest}
-    />
+            />
+          </Flex>
+        )
+      )}
+    </Box>
   );
 };
 

@@ -71,7 +71,10 @@ vi.mock('@chakra-ui/react', () => ({
   Text: ({ children }: any) => React.createElement('span', null, children),
   Wrap: ({ children }: any) => React.createElement('div', null, children),
   Tag: ({ children }: any) => React.createElement('span', null, children),
-  SimpleGrid: ({ children }: any) => React.createElement('div', null, children),
+  SimpleGrid: ({ children, columns }: any) =>
+    React.createElement('div', { 'data-columns': String(columns ?? '') }, children),
+  Switch: ({ isChecked, onChange }: any) =>
+    React.createElement('input', { type: 'checkbox', checked: Boolean(isChecked), onChange }),
   NumberInput: ({ variant, children }: any) =>
     React.createElement('div', { 'data-number-input-variant': variant ?? 'outline' }, children),
   NumberInputField: () => null,
@@ -113,7 +116,7 @@ vi.mock('@/pageComponents/admin/settings/AdminSettingSection', () => ({
   default: ({ children, id }: any) => React.createElement('section', { id }, children)
 }));
 vi.mock('@/pageComponents/admin/settings/AdminFormItem', () => ({
-  default: ({ children, label, name }: any) => {
+  default: ({ children, label, labelRight, name }: any) => {
     const form = useFormContext();
     const findNames = (nodes: React.ReactNode): string[] =>
       React.Children.toArray(nodes).flatMap((node) => {
@@ -129,8 +132,9 @@ vi.mock('@/pageComponents/admin/settings/AdminFormItem', () => ({
     );
     return React.createElement(
       'label',
-      null,
+      { 'data-form-item': name || label },
       label,
+      labelRight,
       children,
       !hasInlineError && errorMessage
         ? React.createElement('span', { role: 'alert' }, errorMessage)
@@ -233,18 +237,41 @@ describe('agent sandbox Kubernetes settings', () => {
         visible
       );
       if (visible) {
-        const labels = [...container.querySelectorAll('label')];
-        for (const key of [
+        const connection = container.querySelector('#connection')!;
+        const specLabels = [...container.querySelectorAll('#specs label')];
+        expect(connection.textContent).not.toContain('admin:sandbox_cpu_overcommit_factor');
+        expect(connection.textContent).not.toContain('admin:sandbox_memory_overcommit_factor');
+        expect(specLabels.map((el) => el.textContent)).toEqual([
+          'admin:cpu_cores_core',
+          'admin:memory_mib',
           'admin:sandbox_cpu_overcommit_factor',
-          'admin:sandbox_memory_overcommit_factor'
-        ]) {
-          const item = labels.find((el) => el.textContent?.includes(key));
+          'admin:sandbox_memory_overcommit_factor',
+          'admin:storage_volume_size_gi',
+          'admin:dev_storage_volume_size_gi'
+        ]);
+        for (const item of specLabels.slice(2, 4)) {
           expect(
             item
-              ?.querySelector('[data-number-input-variant]')
+              .querySelector('[data-number-input-variant]')
               ?.getAttribute('data-number-input-variant')
           ).toBe('whiteOutline');
         }
+
+        const volumeManager = connection.querySelector('[data-service="volumeManager"]')!;
+        const volumePrefixItem = connection.querySelector(
+          '[data-form-item="agentSandbox.opensandbox.volumeNamePrefix"]'
+        )!;
+        const dynamicResizeItem = connection.querySelector(
+          '[data-form-item="agentSandbox.opensandbox.enableDynamicPvcResize"]'
+        )!;
+        expect(
+          volumeManager.compareDocumentPosition(volumePrefixItem) &
+            dom.window.Node.DOCUMENT_POSITION_FOLLOWING
+        ).toBeTruthy();
+        expect(volumePrefixItem.parentElement?.getAttribute('data-columns')).toBe('1,2');
+        expect(volumePrefixItem.nextElementSibling).toBe(dynamicResizeItem);
+        expect(dynamicResizeItem.querySelector('input[type="checkbox"]')).not.toBeNull();
+        expect(dynamicResizeItem.textContent).toContain('admin:sandbox_pvc_resize_test_button');
       }
       if (enabled && runtime === 'docker') {
         await act(async () => mocks.changeRuntime!('kubernetes'));
