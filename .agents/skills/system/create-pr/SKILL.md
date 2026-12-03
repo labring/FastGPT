@@ -37,6 +37,7 @@ git submodule status
 2. **核查全部变更范围**：
    - 拉取目标基线后，同时检查未提交改动（`git status` / `git diff`）和已提交范围（`git log --oneline <merge-base>..HEAD`、`git diff --name-status <merge-base>..HEAD`）。
    - **发现额外代码改动或超大混杂范围必须提醒用户**：逐文件核对是否属于本次需求。若存在无关改动、历史清理、临时脚本或未确认的部署 `.yml/.yaml`，列出具体文件路径与改动摘要，请用户确认是剔除、拆分还是纳入本次 PR，不得静默带入，也不得私自 `reset` / `checkout` 丢弃用户现场；若净改动混入多个独立议题，或同时横跨「底层契约/DAL + 核心业务迁移 + 大量 UI/SDK」具备明显可独立合入的拆分边界，主动建议拆分为多个单一职责小 PR。
+   - **规模阈值与拆分**：净改动（不含测试、文档与生成产物）超过 50 个文件时默认拆分，确需合并的在 PR 描述说明原因；纯机械改动（自动修复、批量重命名、类型替换）单独成 PR，不夹带手工重构。多个 PR 修改同一批文件时按依赖顺序串行提审，前一个合入后再 rebase 下一个。
    - 若修改了 `.github/workflows/`，同步检查 `.forgejo/workflows/` 是否已按 `ci-workflow-sync` 规范对齐。
 
 ## 2. Rebase `upstream/main` 与提交前验证
@@ -55,7 +56,8 @@ git rebase upstream/main
 3. **验证范围**：
    - Rebase 完成后，基于最新 `upstream/main..HEAD` 复核净 diff，确认无冲突标记、无多余改动；多轮修复或裁剪需求后，同步清理死代码、未引用 i18n key 与多余契约外壳。
    - 按 `AGENTS.md` 测试范围要求，运行覆盖改动及受影响模块的最小局部测试与 lint；用户验收前不主动运行全量测试。
-   - 每次提交或更新 PR（含处理 review 意见）时，对本轮增量自检 `syntax.md` 高频红线：独立参数不超过 2 个、禁止转导、复用共享 Zod/OpenAPI 契约且不绕过 `unknown` 校验、服务端禁 `console.*`、i18n key 静态注册（见 `syntax.md` 的「i18n 文案」）、索引显式声明与命名、DAL 边界外不直接使用 Model 或数据库驱动。
+   - 每次提交或更新 PR（含处理 review 意见）时，对本轮增量自检 `syntax.md` 高频红线：独立参数不超过 2 个、禁止转导、复用共享 Zod/OpenAPI 契约且不绕过 `unknown` 校验、服务端禁 `console.*`、i18n key 静态注册（见 `syntax.md` 的「i18n 文案」）、索引显式声明与命名、DAL 边界外不直接使用 Model 或数据库驱动；同时确认本轮新增导出均有业务调用方（不含仅被自身测试调用），新增 helper、Schema 或常量映射前已检索仓库同类实现。
+   - 处理 review 意见时按 [根因修复规范 · Review 迭代纪律](../../../code/root-cause-fix.md#review-迭代纪律) 执行：上轮必修项逐条闭环，`pass` 后只处理冲突与 CI。
    - 修改 `packages/*` 导出签名、跨包导入或 `@fastgpt/dal` 引用时，运行受影响应用的 `typecheck`（如 `pnpm --filter @fastgpt/app typecheck`），目标包声明了 `exports` 时核对所用子路径已公开；修改共享契约、运行时字段或 OpenAPI Schema 时，检索 `pro/` 与 `sdk/` 消费方确认已同步。
 
 ## 3. Pro 子模块联动检查与提交
@@ -111,6 +113,7 @@ git rebase upstream/main
 
 ### 明确不考虑（Out of Scope）
 - 逐条明确列出本次**刻意不处理或暂不支持**的场景、历史遗留问题或后续迭代项，并简述原因，便于 Reviewer 判断变更边界。
+- 审查中经确认不修的意见、主动回退的前轮补丁，以及规则型改动的「明确不支持」清单，同步写入此节并注明原因。
 
 ## 验证情况
 - **已执行验证**：列出实际运行的局部单测/集成测试/类型检查/lint/手测场景及结果（如 `单测 12/12 通过`）。
