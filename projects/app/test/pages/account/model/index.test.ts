@@ -18,7 +18,7 @@ vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({
     userInfo: {
       username: state.username,
-      team: { role: state.role, permission: { isOwner: state.isOwner } }
+      team: { teamId: 'current-team', role: state.role, permission: { isOwner: state.isOwner } }
     }
   })
 }));
@@ -27,17 +27,16 @@ vi.mock('@/pageComponents/account/AccountContainer', () => ({
     React.createElement('div', null, children)
 }));
 vi.mock('@/components/core/ai/ModelTable', () => ({
-  default: ({ onReplaceInvalidModels }: { onReplaceInvalidModels?: () => void }) =>
-    onReplaceInvalidModels
-      ? React.createElement(
-          'button',
-          { onClick: onReplaceInvalidModels },
-          'config_model:replace_invalid_title'
-        )
-      : null
+  default: ({ actions }: { actions?: React.ReactNode }) => actions ?? null
+}));
+vi.mock('@/web/core/ai/model/useModelQuery', () => ({
+  useModelQuery: () => ({ data: undefined, loading: false, error: undefined, refresh: vi.fn() })
 }));
 vi.mock('@/pageComponents/model/ModelManagementContainer', () => ({ default: () => null }));
-vi.mock('@/pageComponents/model/ReplaceInvalidModelsModal', () => ({ default: () => null }));
+vi.mock('@/pageComponents/model/ReplaceModelsModal', () => ({
+  default: () => null,
+  loadModelReferenceStatus: vi.fn()
+}));
 
 import ModelProvider from '@/pages/account/model';
 
@@ -51,20 +50,20 @@ describe('model account replacement entry', () => {
     state.username = 'member';
     state.role = TeamMemberRoleEnum.owner;
     state.isOwner = true;
-    expect(render()).toContain('config_model:replace_invalid_title');
+    expect(render()).toContain('config_model:replace_entry');
   });
 
   it('shows the replacement entry to root in a managed foreign team where role is empty', () => {
     state.username = 'root';
     state.role = '';
     state.isOwner = true;
-    expect(render()).toContain('config_model:replace_invalid_title');
+    expect(render()).toContain('config_model:replace_entry');
   });
 
   it('hides the replacement entry from other members', () => {
     state.username = 'member';
     state.role = '';
     state.isOwner = false;
-    expect(render()).not.toContain('config_model:replace_invalid_title');
+    expect(render()).not.toContain('config_model:replace_entry');
   });
 });

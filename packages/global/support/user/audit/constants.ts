@@ -63,6 +63,7 @@ export enum AuditEventEnum {
   ASSIGN_PERMISSION = 'ASSIGN_PERMISSION',
   TRANSFER_TEAM_OWNERSHIP = 'TRANSFER_TEAM_OWNERSHIP',
   EXPORT_AUDIT_LOGS = 'EXPORT_AUDIT_LOGS',
+  REPLACE_MODEL_REFERENCES = 'REPLACE_MODEL_REFERENCES',
   // Resource permission
   RESUME_INHERIT_PERMISSION = 'RESUME_INHERIT_PERMISSION',
   //APP
@@ -153,6 +154,10 @@ export type AuditEventParamsType = {
     total: string;
   };
   [AuditEventEnum.LOGIN]: { name?: string; ip?: string; region?: string };
+  [AuditEventEnum.REPLACE_MODEL_REFERENCES]: {
+    replacements: string[];
+    result: 'completed' | 'partial';
+  };
   [AuditEventEnum.CREATE_INVITATION_LINK]: { name?: string; link: string };
   [AuditEventEnum.JOIN_TEAM]: { name?: string; link: string };
   [AuditEventEnum.CHANGE_MEMBER_NAME]: { name?: string; memberName: string; newName: string };

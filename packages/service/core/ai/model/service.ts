@@ -139,8 +139,18 @@ export const updateModelStatus = async ({
   modelIds,
   isActive,
   ...owner
-}: { modelIds: string[]; isActive: boolean } & ModelMutationOwner) => {
-  const { context, filter } = getMutationScope(owner);
+}: { modelIds: string[]; isActive: boolean } & (
+  | ModelMutationOwner
+  | { teamId: string; allTeamMembers: true }
+)) => {
+  // 只有已完成团队 owner/root 鉴权的引用替换入口使用团队级写入。
+  const { context, filter } =
+    'allTeamMembers' in owner
+      ? {
+          context: { scope: ModelScopeEnum.team, teamId: owner.teamId } satisfies ModelCatalogScope,
+          filter: { scope: ModelScopeEnum.team, teamId: owner.teamId }
+        }
+      : getMutationScope(owner);
   await runModelTransaction(context, async (session) => {
     const result = await MongoAIModel.updateMany(
       { _id: { $in: modelIds }, ...filter },

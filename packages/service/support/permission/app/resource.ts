@@ -25,6 +25,7 @@ import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetErrEnum } from '@fastgpt/global/common/error/code/dataset';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 
 type UnauthorizedAppResource = {
   resource: AppResource;
@@ -44,6 +45,7 @@ const KNOWN_UNAUTHORIZED_ERRORS = new Set<string>([
   ERROR_ENUM.unAuthorization,
   CommonErrEnum.fileNotFound,
   CommonErrEnum.unAuthFile,
+  TeamErrEnum.unAuthTeam,
   'member not exist',
   'tmbId or userId is required',
   'Member not found',

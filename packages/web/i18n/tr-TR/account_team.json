@@ -407,6 +407,8 @@
   "update_dataset_collaborator": "Veri kümesi izinlerini değiştir",
   "save_app": "Uygulamayı kaydet",
   "publish_app": "Uygulamayı yayınla",
+  "replace_model_references": "Toplu model değiştirme",
+  "audit_model_replacement_partial": "Kısmen tamamlandı",
   "update_publish_app": "Uygulamayı güncelle",
   "update_skill": "Yeteneği güncelle",
   "update_skill_collaborator": "Yetenek ortak çalışanlarını güncelle",

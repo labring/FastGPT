@@ -26,11 +26,16 @@ import type {
 
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
 import type {
-  ReplaceInvalidModelReferencesBody,
-  ReplaceInvalidModelReferencesResponse
-} from '@fastgpt/global/openapi/core/ai/model/invalidReferences';
+  ModelImpactExistsResponse,
+  ModelImpactQuery,
+  ModelImpactSummaryResponse,
+  ModelReferenceSourcesResponse,
+  ReplaceModelReferencesBody,
+  ReplaceModelReferencesResponse
+} from '@fastgpt/global/openapi/core/ai/model/references';
 
 const coreModelPath = '/core/ai/model';
+const referencesPath = `${coreModelPath}/references`;
 
 /* ═══ 1. 模型核心生命周期操作 (/core/ai/model/*) ═══ */
 
@@ -114,10 +119,36 @@ export const testModel = (data: TestModelQuery) =>
 export const testDraftModel = (data: TestDraftModelBody) =>
   POST({ url: `${coreModelPath}/test`, data });
 
-/** 团队级同步扫描可能超过通用请求的 60 秒超时，由服务端完成后再返回。 */
-export const postReplaceInvalidModelReferences = (data: ReplaceInvalidModelReferencesBody) =>
-  POST<ReplaceInvalidModelReferencesResponse>({
-    url: `${coreModelPath}/invalidReferences/replace`,
+export const getModelReferenceSources = () =>
+  GET<ModelReferenceSourcesResponse>({ url: `${referencesPath}/sources` });
+
+export const getInvalidModelImpactSummary = () =>
+  GET<ModelImpactSummaryResponse>({ url: `${referencesPath}/impact/summary/invalid` });
+
+// 显式序列化为逗号分隔，避免 Axios 默认写出 modelIds[]。
+export const getModelImpactSummary = ({ modelIds }: ModelImpactQuery) =>
+  GET<ModelImpactSummaryResponse>({
+    url: `${referencesPath}/impact/summary`,
+    params: {
+      modelIds: modelIds.join(',')
+    }
+  });
+
+export const getInvalidModelImpactExists = () =>
+  GET<ModelImpactExistsResponse>({ url: `${referencesPath}/impact/exists/invalid` });
+
+export const getModelImpactExists = ({ modelIds }: ModelImpactQuery) =>
+  GET<ModelImpactExistsResponse>({
+    url: `${referencesPath}/impact/exists`,
+    params: {
+      modelIds: modelIds.join(',')
+    }
+  });
+
+/** 团队级同步替换可能超过通用请求的 60 秒超时。 */
+export const postReplaceModelReferences = (data: ReplaceModelReferencesBody) =>
+  POST<ReplaceModelReferencesResponse>({
+    url: `${referencesPath}/replace`,
     data,
     config: {
       timeout: 0

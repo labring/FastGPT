@@ -407,6 +407,8 @@
   "update_dataset_collaborator": "Change Dataset permissions",
   "save_app": "Save app",
   "publish_app": "Publish app",
+  "replace_model_references": "Batch model replacement",
+  "audit_model_replacement_partial": "Partially completed",
   "update_publish_app": "Update app",
   "update_skill": "Update skill",
   "update_skill_collaborator": "Update skill collaborator",

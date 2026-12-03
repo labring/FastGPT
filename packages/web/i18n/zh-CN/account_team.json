@@ -407,6 +407,8 @@
   "update_dataset_collaborator": "更改知识库权限",
   "save_app": "保存应用",
   "publish_app": "发布应用",
+  "replace_model_references": "批量模型替换",
+  "audit_model_replacement_partial": "部分完成",
   "update_publish_app": "更新应用",
   "update_skill": "更新技能",
   "update_skill_collaborator": "更新技能协作者",
