@@ -43,8 +43,9 @@ import {
   injectAgentSkillFilesToSandbox
 } from '@fastgpt/service/core/ai/sandbox/application/runtime/skill/core';
 import * as pvcResizeService from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import { uploadSkillPackage } from '@fastgpt/service/core/ai/skill/package/storage';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { Types } from '@fastgpt/service/common/mongo';
@@ -152,19 +153,24 @@ describe('runtime skill deploy and scan integration', () => {
       })
     ]);
 
-    await MongoAgentSkillsVersion.create([
-      {
-        _id: skill1VersionId,
-        skillId: skill1._id,
-        tmbId,
-        storageKey: skill1Storage.key
-      },
-      {
-        _id: skill2VersionId,
-        skillId: skill2._id,
-        tmbId,
-        storageKey: skill2Storage.key
-      }
+    const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+    await Promise.all([
+      versionRepo.create({
+        data: {
+          id: String(skill1VersionId),
+          skillId: String(skill1._id),
+          tmbId,
+          storageKey: skill1Storage.key
+        }
+      }),
+      versionRepo.create({
+        data: {
+          id: String(skill2VersionId),
+          skillId: String(skill2._id),
+          tmbId,
+          storageKey: skill2Storage.key
+        }
+      })
     ]);
     await Promise.all([
       MongoAgentSkills.updateOne(
@@ -391,19 +397,24 @@ describe('injectAgentSkillFilesToSandbox', () => {
       })
     ]);
 
-    await MongoAgentSkillsVersion.create([
-      {
-        _id: oldVersionId,
-        skillId: skill._id,
-        tmbId,
-        storageKey: oldStorage.key
-      },
-      {
-        _id: latestVersionId,
-        skillId: skill._id,
-        tmbId,
-        storageKey: latestStorage.key
-      }
+    const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+    await Promise.all([
+      versionRepo.create({
+        data: {
+          id: String(oldVersionId),
+          skillId: String(skill._id),
+          tmbId,
+          storageKey: oldStorage.key
+        }
+      }),
+      versionRepo.create({
+        data: {
+          id: String(latestVersionId),
+          skillId: String(skill._id),
+          tmbId,
+          storageKey: latestStorage.key
+        }
+      })
     ]);
     await MongoAgentSkills.updateOne(
       { _id: skill._id },
@@ -503,11 +514,13 @@ description: Latest current skill
       packageBuffer: skillPackage,
       extension: 'zip'
     });
-    await MongoAgentSkillsVersion.create({
-      _id: versionId,
-      skillId: skill._id,
-      tmbId,
-      storageKey: storage.key
+    await injectRepo(AgentSkillsVersionRepoToken).create({
+      data: {
+        id: String(versionId),
+        skillId: String(skill._id),
+        tmbId,
+        storageKey: storage.key
+      }
     });
     await MongoAgentSkills.updateOne({ _id: skill._id }, { $set: { currentVersionId: versionId } });
 
@@ -565,11 +578,13 @@ description: Latest current skill
       extension: 'zip'
     });
 
-    await MongoAgentSkillsVersion.create({
-      _id: currentVersionId,
-      skillId: skill._id,
-      tmbId,
-      storageKey: storage.key
+    await injectRepo(AgentSkillsVersionRepoToken).create({
+      data: {
+        id: String(currentVersionId),
+        skillId: String(skill._id),
+        tmbId,
+        storageKey: storage.key
+      }
     });
     await MongoAgentSkills.updateOne(
       { _id: skill._id },
@@ -634,11 +649,13 @@ description: Latest current skill
       packageBuffer: await makePackage([{ path: 'SKILL.md', name: 'Rebuilt', description: '' }]),
       extension: 'zip'
     });
-    await MongoAgentSkillsVersion.create({
-      _id: versionId,
-      skillId: skill._id,
-      tmbId,
-      storageKey: storage.key
+    await injectRepo(AgentSkillsVersionRepoToken).create({
+      data: {
+        id: String(versionId),
+        skillId: String(skill._id),
+        tmbId,
+        storageKey: storage.key
+      }
     });
     await MongoAgentSkills.updateOne({ _id: skill._id }, { $set: { currentVersionId: versionId } });
     const skills = await MongoAgentSkills.find({ _id: skill._id }).lean();
@@ -693,11 +710,13 @@ description: Latest current skill
     });
 
     const skillVersionId = new Types.ObjectId();
-    await MongoAgentSkillsVersion.create({
-      _id: skillVersionId,
-      skillId: skill._id,
-      tmbId,
-      storageKey: skillStorage.key
+    await injectRepo(AgentSkillsVersionRepoToken).create({
+      data: {
+        id: String(skillVersionId),
+        skillId: String(skill._id),
+        tmbId,
+        storageKey: skillStorage.key
+      }
     });
     await MongoAgentSkills.updateOne(
       { _id: skill._id },
@@ -972,11 +991,13 @@ describe('getAgentSkillInfos recursive scan', () => {
       source: AgentSkillSourceEnum.personal,
       currentVersionId: versionId
     });
-    await MongoAgentSkillsVersion.create({
-      _id: versionId,
-      skillId: skill._id,
-      tmbId,
-      storageKey: 'skills/large.tar.zst'
+    await injectRepo(AgentSkillsVersionRepoToken).create({
+      data: {
+        id: String(versionId),
+        skillId: String(skill._id),
+        tmbId,
+        storageKey: 'skills/large.tar.zst'
+      }
     });
 
     const events: string[] = [];

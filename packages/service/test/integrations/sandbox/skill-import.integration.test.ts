@@ -3,11 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { Types } from '@fastgpt/service/common/mongo';
 import { S3SandboxSource } from '@fastgpt/service/common/s3/sources/sandbox';
 import { S3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import { importSkill } from '@fastgpt/service/core/ai/skill/manage';
 import { deleteSkillPackage } from '@fastgpt/service/core/ai/skill/package/storage';
 import {
@@ -167,7 +168,8 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
       contentLength: packageBuffer.length
     });
 
-    const skillVersion = await MongoAgentSkillsVersion.findOne({ skillId }).lean();
+    const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+    const [skillVersion] = await versionRepo.listBySkillId({ skillId });
     if (!skillVersion) throw new Error(`Imported skill version not found: ${skillId}`);
 
     const sandboxId = getEditDebugSandboxId(skillId);
@@ -204,7 +206,7 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
         await deleteSandboxResource(sandboxInstance);
       }
       await deleteSkillPackage(skillVersion.storageKey);
-      await MongoAgentSkillsVersion.deleteMany({ skillId });
+      await versionRepo.deleteBySkillIds({ skillIds: [skillId] });
       await MongoAgentSkills.deleteOne({ _id: skillId });
     }
 

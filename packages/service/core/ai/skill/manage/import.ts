@@ -5,11 +5,16 @@ import type {
   RuntimeSkillMetadataType,
   SkillPackageType
 } from '@fastgpt/global/core/ai/skill/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { Types } from '../../../../common/mongo';
-import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '../../../../common/mongo/sessionRun';
 import { removeSkillPackageTTL, uploadSkillPackageStream } from '../package/storage';
 import { MongoAgentSkills } from '../model/schema';
-import { createVersion } from '../version';
 import { updateCurrentVersion } from './update';
 import type { Readable } from 'node:stream';
 import { createResourcePermissions } from '../../../../support/permission/resourcePermissionService';
@@ -50,7 +55,7 @@ export async function importSkill({
   // 预先生成 _id 供 S3 对象 key 使用；文档实例放入事务回调内构造，避免事务重试时因 $isNew=false 触发 DocumentNotFoundError
   const newSkillIdObj = new Types.ObjectId();
   const newSkillId = newSkillIdObj.toString();
-  const versionId = new Types.ObjectId().toString();
+  const versionId = createEntityId();
 
   const storageInfo = await uploadSkillPackageStream({
     teamId,
@@ -97,17 +102,17 @@ export async function importSkill({
       session
     });
 
-    await createVersion(
-      {
-        versionId,
+    await injectRepo(AgentSkillsVersionRepoToken).create({
+      data: {
+        id: versionId,
         skillId: newSkillId,
         tmbId,
         versionName: 'Initial import',
         storageKey: storageInfo.key,
         runtimeSkills
       },
-      session
-    );
+      tx: bridgeClientSessionToDbSession(session, 'main')
+    });
     await removeSkillPackageTTL(storageInfo.key, session);
 
     return newSkillId;

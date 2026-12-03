@@ -16,6 +16,7 @@ import { createTarZstStream, parseTarZstStream } from '@fastgpt/service/common/f
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import {
   LEGACY_SANDBOX_ARCHIVE_PREFIX,
@@ -74,7 +75,6 @@ import {
   getEditDebugSandboxId
 } from '@fastgpt/service/core/ai/skill/edit/config';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { getSandboxIntegrationProvider } from './config';
 import { cleanupAppSandbox } from './fixtures';
@@ -744,18 +744,19 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
     cleanupTasks.push(async () => {
       const sb = await MongoSandboxInstance.findOne({ sandboxId }).lean();
       if (sb) await deleteSandboxResource(sb).catch(() => undefined);
-      const versions = await MongoAgentSkillsVersion.find({ skillId }).lean();
+      const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+      const versions = await versionRepo.listBySkillId({ skillId });
       for (const v of versions) {
         await s3Skill.removeObject(v.storageKey).catch(() => undefined);
         await injectRepo(S3TtlRepoToken)
           .deleteByKeys({ bucketName: s3Skill.bucketName, minioKeys: [v.storageKey] })
           .catch(() => undefined);
       }
-      await MongoAgentSkillsVersion.deleteMany({ skillId }).catch(() => undefined);
+      await versionRepo.deleteBySkillIds({ skillIds: [skillId] }).catch(() => undefined);
       await MongoAgentSkills.deleteOne({ _id: skillId }).catch(() => undefined);
     });
 
-    const v1 = await MongoAgentSkillsVersion.findOne({ skillId }).lean();
+    const [v1] = await injectRepo(AgentSkillsVersionRepoToken).listBySkillId({ skillId });
     expect(v1?.storageKey).toMatch(/\.zip$/);
     expect(await s3Skill.isObjectExists(v1!.storageKey)).toBe(true);
 

@@ -2,6 +2,8 @@ import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { describe, expect, it, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import {
   createSkill,
@@ -12,8 +14,10 @@ import {
   canModifySkill,
   importSkill
 } from '@fastgpt/service/core/ai/skill/manage';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
+import { completePendingSkillCreation } from '@fastgpt/service/core/ai/skill/manage/creation';
+import { agentSkillDeleteProcessor } from '@fastgpt/service/core/ai/skill/delete/processor';
 import {
+  AgentSkillCreationStatusEnum,
   AgentSkillSourceEnum,
   AgentSkillCategoryEnum
 } from '@fastgpt/global/core/ai/skill/constants';
@@ -40,7 +44,9 @@ describe('AgentSkill Controller', () => {
     const skillIds = await MongoAgentSkills.find({ teamId: testTeamId }, { _id: 1 }).lean();
     await Promise.all([
       MongoAgentSkills.deleteMany({ teamId: testTeamId }),
-      MongoAgentSkillsVersion.deleteMany({ skillId: { $in: skillIds.map((skill) => skill._id) } }),
+      injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
+        skillIds: skillIds.map((skill) => String(skill._id))
+      }),
       MongoResourcePermission.deleteMany({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill
@@ -53,7 +59,9 @@ describe('AgentSkill Controller', () => {
     const skillIds = await MongoAgentSkills.find({ teamId: testTeamId }, { _id: 1 }).lean();
     await Promise.all([
       MongoAgentSkills.deleteMany({ teamId: testTeamId }),
-      MongoAgentSkillsVersion.deleteMany({ skillId: { $in: skillIds.map((skill) => skill._id) } }),
+      injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
+        skillIds: skillIds.map((skill) => String(skill._id))
+      }),
       MongoResourcePermission.deleteMany({
         teamId: testTeamId,
         resourceType: PerResourceTypeEnum.agentSkill
@@ -280,26 +288,28 @@ describe('AgentSkill Controller', () => {
         tmbId: testTmbId
       });
 
-      await MongoAgentSkillsVersion.create({
-        skillId: childSkillId,
-        versionName: 'v0',
-        storageKey: 'test-key',
-        tmbId: testTmbId,
-        createdAt: new Date()
+      await injectRepo(AgentSkillsVersionRepoToken).create({
+        data: {
+          skillId: childSkillId,
+          versionName: 'v0',
+          storageKey: 'test-key',
+          tmbId: testTmbId,
+          createdAt: new Date()
+        }
       });
 
       await deleteSkill(folder._id.toString());
 
-      const [deletedFolder, deletedChild, childVersion] = await Promise.all([
+      const [deletedFolder, deletedChild, childVersions] = await Promise.all([
         MongoAgentSkills.findById(folder._id),
         MongoAgentSkills.findById(childSkillId),
-        MongoAgentSkillsVersion.findOne({ skillId: childSkillId })
+        injectRepo(AgentSkillsVersionRepoToken).listBySkillId({ skillId: childSkillId })
       ]);
 
       expect(deletedFolder?.deleteTime).toBeInstanceOf(Date);
       expect(deletedChild?.deleteTime).toBeInstanceOf(Date);
       expect(deletedChild?.deleteTime?.getTime()).toBe(deletedFolder?.deleteTime?.getTime());
-      expect(childVersion).toBeDefined();
+      expect(childVersions).toHaveLength(1);
     });
 
     it('should throw error when deleting non-existent skill', async () => {
@@ -542,6 +552,43 @@ describe('AgentSkill Controller', () => {
       } finally {
         updateSpy.mockRestore();
       }
+    });
+  });
+
+  describe('completePendingSkillCreation & agentSkillDeleteProcessor', () => {
+    it('creates initial blank workspace version and hard-deletes skill versions on deletion job', async () => {
+      const skillId = await createSkill({
+        name: 'Pending Lifecycle Skill',
+        description: 'Lifecycle test',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      await completePendingSkillCreation({
+        skillId,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+      const versionsAfterCreate = await versionRepo.listBySkillId({ skillId });
+      expect(versionsAfterCreate).toHaveLength(1);
+      expect(versionsAfterCreate[0]?.versionName).toBe('Initial blank workspace');
+      expect(versionsAfterCreate[0]?.storageKey).toMatch(/\.tar\.zst$/);
+
+      const readySkill = await MongoAgentSkills.findById(skillId).lean();
+      expect(readySkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+      expect(String(readySkill?.currentVersionId)).toBe(versionsAfterCreate[0]?._id);
+
+      await deleteSkill(skillId);
+      await agentSkillDeleteProcessor({
+        data: { teamId: testTeamId, skillId }
+      } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+
+      expect(await versionRepo.listBySkillId({ skillId })).toEqual([]);
+      expect(await MongoAgentSkills.findById(skillId).lean()).toBeNull();
     });
   });
 });

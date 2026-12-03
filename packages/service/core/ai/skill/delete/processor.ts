@@ -6,11 +6,15 @@ import type { AgentSkillSchemaType } from '@fastgpt/global/core/ai/skill/type';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { resourcePermissionRepo } from '../../../../support/permission/repository/resourcePermissionRepo';
-import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '../../../../common/mongo/sessionRun';
 import { deleteSkillAllPackages } from '../package/storage';
 import { MongoAgentSkills } from '../model/schema';
-import { MongoAgentSkillsVersion } from '../version/schema';
 import { findSkillAndAllChildren } from '../manage/folder';
 import { deleteChatResourcesBySource } from '../../../chat/delete';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -110,7 +114,10 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
     await deleteSkillExternalData({ teamId, skills });
 
     await mongoSessionRun(async (session) => {
-      await MongoAgentSkillsVersion.deleteMany({ skillId: { $in: skillIds } }, { session });
+      await injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
+        skillIds,
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
 
       await resourcePermissionRepo.deleteByResources({
         teamId,

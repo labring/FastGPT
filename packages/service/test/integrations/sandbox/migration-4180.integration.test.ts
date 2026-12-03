@@ -34,9 +34,11 @@ import {
 } from '@fastgpt/service/core/ai/sandbox/infrastructure/instance/schema';
 import { joinSandboxPath } from '@fastgpt/service/core/ai/sandbox/utils';
 import { getRunningSandboxId } from '@fastgpt/service/core/ai/sandbox/utils/id';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { agentSkillsVersionCollectionName } from '@fastgpt/global/core/ai/skill/constants';
 import { importSkill } from '@fastgpt/service/core/ai/skill/manage';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import {
   EDIT_DEBUG_SANDBOX_CHAT_ID,
   getEditDebugSandboxId
@@ -261,7 +263,9 @@ describe
         .collection<{ _id: string }>(systemMigrationStateCollectionName)
         .deleteMany({ _id: sandboxMigrationId });
       await MongoAgentSkills.deleteMany({});
-      await MongoAgentSkillsVersion.deleteMany({});
+      await connectionMongo.connection.db
+        ?.collection(agentSkillsVersionCollectionName)
+        .deleteMany({});
       await MongoApp.deleteMany({});
     });
 
@@ -550,7 +554,7 @@ describe
         packageStream: Readable.from(skillZipBuf),
         contentLength: skillZipBuf.length
       });
-      const v1 = await MongoAgentSkillsVersion.findOne({ skillId }).lean();
+      const [v1] = await injectRepo(AgentSkillsVersionRepoToken).listBySkillId({ skillId });
       expect(v1?.storageKey).toMatch(/\.zip$/);
       const skillZipKey = v1!.storageKey;
       createdS3SkillKeys.push(skillZipKey);
@@ -755,7 +759,10 @@ describe
       expect(nativeDoc?.storage?.archive?.objectKey).toBe(nativeTarKey);
 
       // 校验 Skill 版本包 (.zip) 仍完好保留，迁移后的 Skill Edit 解除 409 门禁并可在真实 OpenSandbox 启动还原
-      const updatedVersion = await MongoAgentSkillsVersion.findById(v1!._id).lean();
+      const updatedVersion = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+        id: v1!._id,
+        skillId
+      });
       expect(updatedVersion?.storageKey).toBe(skillZipKey);
       expect(await s3Skill.isObjectExists(skillZipKey)).toBe(true);
 

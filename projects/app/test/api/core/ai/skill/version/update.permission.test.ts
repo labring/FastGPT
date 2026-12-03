@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import handler from '@/pages/api/core/ai/skill/version/update';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { AgentSkillSourceEnum } from '@fastgpt/global/core/ai/skill/constants';
 import {
@@ -16,6 +18,7 @@ describe('skill/version/update permission', () => {
   let owner: Awaited<ReturnType<typeof getUser>>;
   let writer: Awaited<ReturnType<typeof getUser>>;
   let writableSkillId: string;
+  let writableVersionId: string;
   let protectedSkillId: string;
   let protectedVersionId: string;
 
@@ -48,13 +51,26 @@ describe('skill/version/update permission', () => {
       permission: WritePermissionVal
     });
 
-    const protectedVersion = await MongoAgentSkillsVersion.create({
-      skillId: protectedSkillId,
-      tmbId: owner.tmbId,
-      versionName: 'protected version',
-      storageKey: `agent-skills/${owner.teamId}/${protectedSkillId}/v0.zip`
+    const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+    const writableVersion = await versionRepo.create({
+      data: {
+        skillId: writableSkillId,
+        tmbId: String(owner.tmbId),
+        versionName: 'initial version',
+        storageKey: `agent-skills/${owner.teamId}/${writableSkillId}/v0.zip`
+      }
     });
-    protectedVersionId = String(protectedVersion._id);
+    writableVersionId = writableVersion._id;
+
+    const protectedVersion = await versionRepo.create({
+      data: {
+        skillId: protectedSkillId,
+        tmbId: String(owner.tmbId),
+        versionName: 'protected version',
+        storageKey: `agent-skills/${owner.teamId}/${protectedSkillId}/v0.zip`
+      }
+    });
+    protectedVersionId = protectedVersion._id;
   });
 
   it('不能用有写权限的 skillId 更新另一个 skill 的版本名', async () => {
@@ -68,8 +84,41 @@ describe('skill/version/update permission', () => {
     });
 
     expect(res.code).not.toBe(200);
+    expect(res.error).toBe(SkillErrEnum.invalidSkillId);
 
-    const version = await MongoAgentSkillsVersion.findById(protectedVersionId).lean();
+    const version = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: protectedVersionId,
+      skillId: protectedSkillId
+    });
     expect(version?.versionName).toBe('protected version');
+  });
+
+  it('允许有写权限的协作者更新所属 skill 的版本名并拒绝非法 versionId', async () => {
+    const okRes = await Call(handler, {
+      auth: writer,
+      body: {
+        skillId: writableSkillId,
+        versionId: writableVersionId,
+        versionName: 'renamed version'
+      }
+    });
+    expect(okRes.code).toBe(200);
+
+    const updated = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: writableVersionId,
+      skillId: writableSkillId
+    });
+    expect(updated?.versionName).toBe('renamed version');
+
+    const invalidIdRes = await Call(handler, {
+      auth: writer,
+      body: {
+        skillId: writableSkillId,
+        versionId: 'not-a-valid-version-id',
+        versionName: 'nope'
+      }
+    });
+    expect(invalidIdRes.code).not.toBe(200);
+    expect(invalidIdRes.error).toBe(SkillErrEnum.invalidSkillId);
   });
 });
