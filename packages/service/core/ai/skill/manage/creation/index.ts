@@ -2,8 +2,13 @@ import { type Job, type Worker } from '@fastgpt/dal/redis/bullmq';
 import { skillCreateMQService, type AgentSkillCreateJobData } from '@fastgpt/dal/redis/bullmq';
 
 export type { AgentSkillCreateJobData } from '@fastgpt/dal/redis/bullmq';
-import { Types } from '../../../../../common/mongo';
-import { mongoSessionRun } from '../../../../../common/mongo/sessionRun';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '../../../../../common/mongo/sessionRun';
 import { MongoAgentSkills } from '../../model/schema';
 import { updateCurrentVersion, updateSkillCreationFailed } from '../update';
 import {
@@ -13,7 +18,6 @@ import {
   uploadSkillPackage
 } from '../../package/storage';
 import { createBlankSkillWorkspacePackage } from '../../package/workspace';
-import { createVersion } from '../../version';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { AgentSkillCreationStatusEnum } from '@fastgpt/global/core/ai/skill/constants';
@@ -109,7 +113,7 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
   try {
     const packageBuffer = await createBlankSkillWorkspacePackage();
     const runtimeSkills: [] = [];
-    const versionId = new Types.ObjectId().toString();
+    const versionId = createEntityId();
 
     const storageInfo = await uploadSkillPackage({
       teamId,
@@ -130,17 +134,17 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
       if (!isUpdated) {
         return false;
       }
-      await createVersion(
-        {
-          versionId,
+      await injectRepo(AgentSkillsVersionRepoToken).create({
+        data: {
+          id: versionId,
           skillId,
           tmbId,
           versionName: 'Initial blank workspace',
           storageKey: storageInfo.key,
           runtimeSkills
         },
-        session
-      );
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
       await removeSkillPackageTTL(storageInfo.key, session);
 
       return true;

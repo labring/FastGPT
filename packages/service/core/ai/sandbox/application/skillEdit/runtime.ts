@@ -6,10 +6,12 @@
  */
 import { PassThrough, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
+import type { AgentSkillsVersionDTO } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo.type';
 import type { OpenSandboxClient } from '../../infrastructure/opensandbox/opensandbox';
 import type { SandboxCreateSpec } from '../../infrastructure/opensandbox/type';
 import { MongoAgentSkills } from '../../../skill/model/schema';
-import { MongoAgentSkillsVersion } from '../../../skill/version/schema';
 import { joinSandboxPath } from '../../utils';
 import { DEFAULT_GITIGNORE_CONTENT } from '../../../skill/package/constants';
 import {
@@ -23,10 +25,7 @@ import {
   uploadSkillPackageStream
 } from '../../../skill/package/storage';
 import { findSkillMdEntries } from '../../../skill/utils';
-import type {
-  RuntimeSkillMetadataType,
-  AgentSkillsVersionSchemaType
-} from '@fastgpt/global/core/ai/skill/type';
+import type { RuntimeSkillMetadataType } from '@fastgpt/global/core/ai/skill/type';
 import {
   ArchiveTooLargeError,
   InvalidArchiveEntryPathError,
@@ -77,7 +76,7 @@ export type SkillEditRuntimeContext = {
   teamId: string;
   createConfig: SandboxCreateSpec;
   runtimeImage?: string;
-  currentVersion: AgentSkillsVersionSchemaType;
+  currentVersion: AgentSkillsVersionDTO;
   sessionId: string;
   targetVersionId: string;
   existingInstance: SandboxResourceDoc | null;
@@ -116,8 +115,8 @@ export async function getSkillEditRuntimeContext(params: {
     throw new Error('Skill package not found - no current version available');
   }
 
-  const currentVersion = await MongoAgentSkillsVersion.findOne({
-    _id: skill.currentVersionId,
+  const currentVersion = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+    id: String(skill.currentVersionId),
     skillId
   });
 
@@ -161,9 +160,9 @@ export async function getSkillEditRuntimeContext(params: {
     teamId,
     createConfig,
     runtimeImage,
-    currentVersion: currentVersion as AgentSkillsVersionSchemaType,
+    currentVersion,
     sessionId,
-    targetVersionId: currentVersion._id.toString(),
+    targetVersionId: currentVersion._id,
     existingInstance
   };
 }

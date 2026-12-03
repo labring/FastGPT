@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { Readable } from 'node:stream';
 import JSZip from 'jszip';
 import handler from '@/pages/api/core/ai/skill/import';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoAgentSkillsVersion } from '@fastgpt/service/core/ai/skill/version/schema';
 import { downloadSkillPackageStream } from '@fastgpt/service/core/ai/skill/package/storage';
 import { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import { getSkillPackageMaxBytes } from '@fastgpt/service/core/ai/sandbox/config';
@@ -75,8 +76,12 @@ describe('skill/import stream', () => {
     expect(res).toEqual(expect.objectContaining({ code: 200 }));
     const skill = await MongoAgentSkills.findById(res.data).lean();
     expect(skill?.name).toBe('demo-skill');
+    expect(skill?.currentVersionId).toBeTruthy();
 
-    const version = await MongoAgentSkillsVersion.findOne({ skillId: skill?._id }).lean();
+    const version = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: String(skill!.currentVersionId),
+      skillId: String(skill!._id)
+    });
     expect(version?.storageKey).toMatch(/\.zip$/);
 
     const storedBuffer = await readStoredPackage(version!.storageKey);
@@ -119,8 +124,12 @@ describe('skill/import stream', () => {
     expect(res).toEqual(expect.objectContaining({ code: 200 }));
     const skill = await MongoAgentSkills.findById(res.data).lean();
     expect(skill?.name).toBe('chunked-skill');
+    expect(skill?.currentVersionId).toBeTruthy();
 
-    const version = await MongoAgentSkillsVersion.findOne({ skillId: skill?._id }).lean();
+    const version = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: String(skill!.currentVersionId),
+      skillId: String(skill!._id)
+    });
     expect(version?.storageKey).toMatch(/\.zip$/);
     const storedBuffer = await readStoredPackage(version!.storageKey);
     expect(storedBuffer.equals(content)).toBe(true);
