@@ -4,12 +4,13 @@ import type {
   PasswordVerificationUser
 } from '@fastgpt/service/support/user/account/verification/password/type';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
-import { MongoTmpData } from '@fastgpt/service/support/tmpData/schema';
 import {
   getDataId,
   VerificationMaterialError
 } from '@fastgpt/service/support/tmpData/verification';
-import type { ClientSession } from '@fastgpt/service/common/mongo';
+import { getMongoServerTime } from '@fastgpt/dal/db/testing';
+import { connectionMongo, type ClientSession } from '@fastgpt/service/common/mongo';
+import { getTmpDataCollection } from '@test/utils/tmpDataFixture';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -70,22 +71,22 @@ describe('PasswordVerificationService default adapters', () => {
   it('stores and consumes password material after the business callback succeeds', async () => {
     const username = 'default-adapters@example.com';
     const password = 'hashed-password';
-    const beforeIssue = Date.now();
+    const beforeIssue = await getMongoServerTime(connectionMongo);
     const service = new PasswordVerificationService();
 
     const { code } = await service.issuePreLoginCode({ username, purpose: 'login' });
-    const afterIssue = Date.now();
-    const authMaterial = await MongoTmpData.findOne({
+    const afterIssue = await getMongoServerTime(connectionMongo);
+    const authMaterial = await getTmpDataCollection().findOne({
       dataId: getDataId({ scene: 'login', type: 'password', key: username })
-    }).lean();
+    });
 
     expect(code).toMatch(/^[a-z][a-zA-Z0-9]{5}$/);
     expect(authMaterial).toMatchObject({
       dataId: getDataId({ scene: 'login', type: 'password', key: username }),
       data: { preLoginCode: code }
     });
-    expect(authMaterial?.expireAt.getTime()).toBeGreaterThanOrEqual(beforeIssue + 30_000);
-    expect(authMaterial?.expireAt.getTime()).toBeLessThanOrEqual(afterIssue + 30_000);
+    expect(authMaterial?.expireAt.getTime()).toBeGreaterThanOrEqual(beforeIssue.getTime() + 30_000);
+    expect(authMaterial?.expireAt.getTime()).toBeLessThanOrEqual(afterIssue.getTime() + 30_000);
 
     const storedUser = await MongoUser.create({ username, password });
     const result = await service.withVerifiedCredentials(
@@ -94,7 +95,7 @@ describe('PasswordVerificationService default adapters', () => {
     );
 
     await expect(
-      MongoTmpData.findOne({
+      getTmpDataCollection().findOne({
         dataId: getDataId({ scene: 'login', type: 'password', key: username })
       })
     ).resolves.toBeNull();

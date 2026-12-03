@@ -1,7 +1,12 @@
+import z from 'zod';
 import type { AsyncCache } from '../../common/cache/type';
 import { hashStr } from '@fastgpt/global/common/string/tools';
-import type { TmpDataSchema } from '@fastgpt/global/support/tmpData/type';
-import { MongoTmpData } from './schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+
+const DatasetCacheEntrySchema = z.object({
+  value: z.unknown()
+});
 
 /**
  * 创建知识库 get/set 缓存适配器。namespace 隔离调用场景，key 哈希后落库，读取不续期。
@@ -15,20 +20,23 @@ export const createDatasetCache = ({
   ttlMs: number;
 }): AsyncCache => {
   const dataIdOf = (key: string) => `datasetCache:v1:${hashStr(JSON.stringify([namespace, key]))}`;
+  const tmpDataRepo = injectRepo(TmpDataRepoToken);
   return {
     get: async (key) => {
-      const entry = await MongoTmpData.findOne({
-        dataId: dataIdOf(key),
-        expireAt: { $gt: new Date() }
-      }).lean<TmpDataSchema<{ value: unknown }>>();
-      return entry?.data?.value;
+      const entry = await tmpDataRepo.findActiveByDataId({
+        dataId: dataIdOf(key)
+      });
+      const parsed = DatasetCacheEntrySchema.safeParse(entry?.data);
+      return parsed.success ? parsed.data.value : undefined;
     },
     set: async (key, value) => {
-      await MongoTmpData.updateOne(
-        { dataId: dataIdOf(key) },
-        { $set: { data: { value }, expireAt: new Date(Date.now() + ttlMs) } },
-        { upsert: true }
-      );
+      await tmpDataRepo.upsert({
+        data: {
+          dataId: dataIdOf(key),
+          data: { value },
+          ttlMs
+        }
+      });
     }
   };
 };

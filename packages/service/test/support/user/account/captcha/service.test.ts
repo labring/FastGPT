@@ -1,11 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
+import { getMongoServerTime } from '@fastgpt/dal/db/testing';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { PuzzleCaptchaService } from '@fastgpt/service/support/user/account/captcha/service';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { verification } from '@fastgpt/service/support/tmpData/verification';
+import { getDataId, verification } from '@fastgpt/service/support/tmpData/verification';
 import { UserError } from '@fastgpt/global/common/error/utils';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
+import { expireTmpDataByFilter, getTmpDataCollection } from '@test/utils/tmpDataFixture';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
+
+const createStubPersistedMaterial = () => ({
+  _id: '507f1f77bcf86cd799439011',
+  dataId: 'puzzle',
+  expireAt: new Date(Date.now() + 60_000)
+});
 
 const makeService = (angle = 140) => {
   let now = Date.now();
@@ -177,11 +186,27 @@ describe('PuzzleCaptchaService', () => {
       data: { attempts: 0, angle: 140, scopeKey: 'a@example.com', createdAt: Date.now() },
       ttlPreset: 'short'
     });
-    const { MongoTmpData } = await import('@fastgpt/service/support/tmpData/schema');
-    await MongoTmpData.updateMany({}, { expireAt: new Date(Date.now() - 1) });
+    await expireTmpDataByFilter();
     await expect(
       service.verify({ challengeId: challenge.challengeId, purpose: 'register', angle: 140, track })
     ).resolves.toEqual({ status: 'refreshRequired' });
+  });
+
+  it('returns expiresAt matching the MongoDB server-clock persisted expireAt under skewed app clock', async () => {
+    const serverNow = await getMongoServerTime(connectionMongo);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(serverNow.getTime() - 40_000);
+      const { service } = makeService();
+      const challenge = await service.create({ username: 'skew@example.com', purpose: 'register' });
+      const stored = await getTmpDataCollection().findOne({
+        dataId: getDataId({ scene: 'register', type: 'puzzle', key: challenge.challengeId })
+      });
+      expect(challenge.expiresAt).toBe(stored!.expireAt.toISOString());
+      expect(stored!.expireAt.getTime()).toBeGreaterThanOrEqual(serverNow.getTime() + 120_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('rejects creation before rendering when the account is rate limited', async () => {
@@ -332,7 +357,7 @@ describe('process-wide captcha rendering concurrency', () => {
           running -= 1;
         }
       });
-      const persist = vi.fn(async () => true);
+      const persist = vi.fn(async () => createStubPersistedMaterial());
       const dependencies = {
         render,
         assertCreateFrequency: async () => undefined,
@@ -399,7 +424,7 @@ describe('process-wide captcha rendering concurrency', () => {
     });
     const persist = vi.fn(async () => {
       await writes;
-      return true;
+      return createStubPersistedMaterial();
     });
     const service = new PuzzleCaptchaService({
       render,
@@ -442,7 +467,7 @@ describe('process-wide captcha rendering concurrency', () => {
       if (!draining) await new Promise<void>((resolve) => releases.push(resolve));
       return rendered;
     });
-    const persist = vi.fn(async () => true);
+    const persist = vi.fn(async () => createStubPersistedMaterial());
     const service = new PuzzleCaptchaService({
       render,
       assertCreateFrequency: async () => undefined,

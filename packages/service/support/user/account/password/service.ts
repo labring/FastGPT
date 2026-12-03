@@ -5,9 +5,13 @@ import { UserError } from '@fastgpt/global/common/error/utils';
 import { hashStr } from '@fastgpt/global/common/string/tools';
 import { TmpDataEnum, TmpDataExpireTime } from '@fastgpt/global/support/tmpData/constants';
 import { UserStatusEnum } from '@fastgpt/global/support/user/constant';
-import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '../../../../common/mongo/sessionRun';
 import { type ClientSession } from '../../../../common/mongo';
-import { MongoTmpData } from '../../../tmpData/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { MongoUser } from '../../schema';
 import {
   isPasswordAvailableForUsername,
@@ -71,20 +75,16 @@ export const createPasswordChangeSession = async ({
   session
 }: PasswordChangeSessionData & { session?: ClientSession }): Promise<PasswordChangeSession> => {
   const sessionId = randomBytes(32).toString('base64url');
-  const expiredAt = new Date(Date.now() + TmpDataExpireTime[TmpDataEnum.PasswordChangeSession]);
+  const created = await injectRepo(TmpDataRepoToken).create({
+    data: {
+      dataId: getPasswordChangeSessionDataId(sessionId),
+      data: { userId, loginSessionId },
+      ttlMs: TmpDataExpireTime[TmpDataEnum.PasswordChangeSession]
+    },
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 
-  await MongoTmpData.create(
-    [
-      {
-        dataId: getPasswordChangeSessionDataId(sessionId),
-        data: { userId, loginSessionId },
-        expireAt: expiredAt
-      }
-    ],
-    { session }
-  );
-
-  return { sessionId, expiredAt: expiredAt.toISOString() };
+  return { sessionId, expiredAt: created.expireAt.toISOString() };
 };
 
 /**
@@ -101,15 +101,18 @@ export const updatePassword = async ({
   newPassword: string;
 }) =>
   mongoSessionRun(async (session) => {
+    const tmpDataRepo = injectRepo(TmpDataRepoToken);
     const dataId = getPasswordChangeSessionDataId(sessionId);
-    const record = await MongoTmpData.findOne({
+    const tx = bridgeClientSessionToDbSession(session, 'main');
+    const sessionMatch = {
+      userId: { op: 'eq' as const, value: userId },
+      loginSessionId: { op: 'eq' as const, value: loginSessionId }
+    };
+    const record = await tmpDataRepo.findActiveByDataId({
       dataId,
-      expireAt: { $gt: new Date() },
-      'data.userId': userId,
-      'data.loginSessionId': loginSessionId
-    })
-      .session(session)
-      .lean();
+      match: sessionMatch,
+      tx
+    });
 
     if (!record) throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
 
@@ -127,16 +130,12 @@ export const updatePassword = async ({
     );
     if (updateResult.matchedCount !== 1) throw new Error('Failed to update password');
 
-    const deleted = await MongoTmpData.deleteOne(
-      {
-        dataId,
-        expireAt: { $gt: new Date() },
-        'data.userId': userId,
-        'data.loginSessionId': loginSessionId
-      },
-      { session }
-    );
-    if (deleted.deletedCount !== 1) {
+    const deletedCount = await tmpDataRepo.deleteActiveByDataId({
+      dataId,
+      match: sessionMatch,
+      tx
+    });
+    if (deletedCount !== 1) {
       throw new UserError(UserErrEnum.passwordChangeAuthorizationInvalid);
     }
   });

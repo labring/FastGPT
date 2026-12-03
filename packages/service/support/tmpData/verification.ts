@@ -1,6 +1,8 @@
-import { MongoTmpData } from './schema';
-import type { ClientSession, MongoDeleteResult } from '../../common/mongo';
-import { mongoSessionRun } from '../../common/mongo/sessionRun';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
+import type { TmpDataDataMatch } from '@fastgpt/dal/db/repos/tmpData/repo.type';
+import type { ClientSession } from '../../common/mongo';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
 import {
   VerificationTtlSeconds,
   type AccountVerificationPurpose,
@@ -87,36 +89,51 @@ export const getCodeVerificationKey = ({ account, code }: { account: string; cod
   `${account}:${hashStr(code.toLowerCase())}`;
 
 /** 将材料字段转换为 Mongo 查询字段，字段名受具体材料类型约束。 */
-const getDataMatch = (match: VerificationConsumeMatch) =>
-  Object.fromEntries(Object.entries(match).map(([field, value]) => [`data.${field}`, value]));
+const toTmpDataMatch = (match?: VerificationConsumeMatch): TmpDataDataMatch | undefined => {
+  if (!match) {
+    return undefined;
+  }
 
-const getActiveFilter = <T extends Type>(params: VerificationConsumeParams<T>) => ({
-  dataId: getDataId(params),
-  expireAt: { $gt: new Date() },
-  ...getDataMatch(params.match ?? {})
-});
+  const normalized: TmpDataDataMatch = {};
+  for (const [field, value] of Object.entries(match)) {
+    if (value === undefined) {
+      continue;
+    }
+    if (
+      typeof value === 'object' &&
+      value !== null &&
+      !Array.isArray(value) &&
+      'exists' in value &&
+      typeof value.exists === 'boolean' &&
+      Object.keys(value).length === 1
+    ) {
+      normalized[field] = { op: 'exists', exists: value.exists };
+    } else {
+      normalized[field] = { op: 'eq', value };
+    }
+  }
+
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+};
 
 const findActiveRecord = async <T extends Type>(
   params: VerificationConsumeParams<T>,
   session?: ClientSession
-) => {
-  const query = MongoTmpData.findOne(getActiveFilter(params));
-  if (session) query.session(session);
-  return query.lean();
-};
+) =>
+  injectRepo(TmpDataRepoToken).findActiveByDataId({
+    dataId: getDataId(params),
+    match: toTmpDataMatch(params.match),
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 
 /** 事务内批量读取时用到的最小记录视图，只保留校验材料归属需要的字段。 */
 type VerificationRecord = {
   dataId: string;
-  data: unknown;
+  data?: unknown;
 };
 
-/** 根据统一 TTL 档位计算材料过期时间，避免业务层自行构造 Date。 */
-const getExpireAt = (ttlPreset: VerificationTtlPreset) =>
-  new Date(Date.now() + VerificationTtlSeconds[ttlPreset] * 1000);
-
-const isMongoDuplicateKeyError = (error: unknown) =>
-  !!error && typeof error === 'object' && 'code' in error && error.code === 11000;
+/** 获取统一 TTL 档位对应的毫秒数，交由仓储基于数据库权威时钟计算落库过期时间。 */
+const getTtlMs = (ttlPreset: VerificationTtlPreset) => VerificationTtlSeconds[ttlPreset] * 1000;
 
 /**
  * 把存储层读出的记录收窄为与 params 逐位绑定的材料元组。
@@ -169,9 +186,15 @@ const consumeManyInTransaction = async <Types extends readonly Type[], R>(
       session
     });
 
+    const tx = bridgeClientSessionToDbSession(session, 'main');
+    const tmpDataRepo = injectRepo(TmpDataRepoToken);
     for (const item of params) {
-      const deleted = await MongoTmpData.deleteOne(getActiveFilter(item), { session });
-      if (deleted.deletedCount !== 1) {
+      const deletedCount = await tmpDataRepo.deleteActiveByDataId({
+        dataId: getDataId(item),
+        match: toTmpDataMatch(item.match),
+        tx
+      });
+      if (deletedCount !== 1) {
         throw new VerificationMaterialError();
       }
     }
@@ -191,76 +214,53 @@ export const verification = {
    * 过期记录可能尚未被 TTL 索引清理，因此创建前会精确删除同 ID 的过期记录。
    */
   createIfInactive: async <T extends Type>(params: VerificationCreateParams<T>) => {
-    const dataId = getDataId(params);
-    const sessionOptions = params.session ? { session: params.session } : {};
-
-    await MongoTmpData.deleteOne(
-      {
-        dataId,
-        expireAt: { $lte: new Date() }
+    return injectRepo(TmpDataRepoToken).createIfInactive({
+      data: {
+        dataId: getDataId(params),
+        data: params.data,
+        ttlMs: getTtlMs(params.ttlPreset)
       },
-      sessionOptions
-    );
-
-    try {
-      await MongoTmpData.create(
-        [
-          {
-            dataId,
-            data: params.data,
-            expireAt: getExpireAt(params.ttlPreset)
-          }
-        ],
-        sessionOptions
-      );
-      return true;
-    } catch (error) {
-      if (isMongoDuplicateKeyError(error)) return false;
-      throw error;
-    }
+      tx: bridgeClientSessionToDbSession(params.session, 'main')
+    });
   },
 
   /** 覆盖同一场景、类型和 key 的材料，并刷新过期时间。 */
   upsert: async <T extends Type>(params: VerificationUpsertParams<T>) => {
-    const dataId = getDataId(params);
-
-    return MongoTmpData.updateOne(
-      { dataId },
-      {
-        dataId,
+    return injectRepo(TmpDataRepoToken).upsert({
+      data: {
+        dataId: getDataId(params),
         data: params.data,
-        expireAt: getExpireAt(params.ttlPreset)
+        ttlMs: getTtlMs(params.ttlPreset)
       },
-      { upsert: true, ...(params.session ? { session: params.session } : {}) }
-    );
+      tx: bridgeClientSessionToDbSession(params.session, 'main')
+    });
   },
 
   /** 只更新仍在有效期内的已有材料，避免回调重新创建或刷新过期材料。 */
   updateIfActive: async <T extends Type>(params: VerificationUpdateParams<T>) => {
-    return MongoTmpData.updateOne(
-      {
+    return injectRepo(TmpDataRepoToken).updateIfActive({
+      data: {
         dataId: getDataId(params),
-        expireAt: { $gt: new Date() }
+        data: params.data,
+        ttlMs: getTtlMs(params.ttlPreset)
       },
-      {
-        $set: {
-          data: params.data,
-          expireAt: getExpireAt(params.ttlPreset)
-        }
-      },
-      { ...(params.session ? { session: params.session } : {}) }
-    );
+      tx: bridgeClientSessionToDbSession(params.session, 'main')
+    });
   },
 
   /** 只删除仍有效且匹配当前材料内容的记录，避免清理并发请求新写入的验证码。 */
   deleteIfMatch: async <T extends Type>(
     params: VerificationDeleteParams<T>
-  ): Promise<MongoDeleteResult> => {
+  ): Promise<{ deletedCount: number }> => {
     const { session, ...filterParams } = params;
 
-    return MongoTmpData.deleteOne(getActiveFilter(filterParams), {
-      ...(session ? { session } : {})
+    const deletedCount = await injectRepo(TmpDataRepoToken).deleteActiveByDataId({
+      dataId: getDataId(filterParams),
+      match: toTmpDataMatch(filterParams.match),
+      tx: bridgeClientSessionToDbSession(session, 'main')
     });
+
+    return { deletedCount };
   },
 
   /** 读取仍在有效期内的材料，不主动改变材料生命周期。 */
@@ -283,19 +283,16 @@ export const verification = {
 
   /** 通过精确 dataId 候选查找唯一有效材料；多个候选命中视为数据冲突。 */
   findUniqueActiveDataId: async (dataIds: readonly string[]): Promise<string | null> => {
-    const results = await MongoTmpData.find({
-      dataId: { $in: [...new Set(dataIds)] },
-      expireAt: { $gt: new Date() }
-    })
-      .select({ dataId: 1 })
-      .limit(2)
-      .lean();
+    const results = await injectRepo(TmpDataRepoToken).findActiveDataIds({
+      dataIds: [...dataIds],
+      limit: 2
+    });
 
     if (results.length > 1) {
       throw new Error('Verification material data id conflict');
     }
 
-    return results[0]?.dataId ?? null;
+    return results[0] ?? null;
   },
 
   /** 在同一 Mongo 事务内读取材料、执行业务回调，并在回调成功后消费材料。 */

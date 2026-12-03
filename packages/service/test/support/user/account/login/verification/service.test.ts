@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getMongoServerTime } from '@fastgpt/dal/db/testing';
 import { hashStr } from '@fastgpt/global/common/string/tools';
-import { MongoTmpData } from '@fastgpt/service/support/tmpData/schema';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
+import { clearTmpDataCollection, getTmpDataCollection } from '@test/utils/tmpDataFixture';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
 import {
   getCodeVerificationKey,
@@ -60,10 +62,11 @@ describe('login verification service', () => {
     mocks.getProConfig.mockReset().mockResolvedValue({ enabled: true });
     mocks.postToPro.mockReset();
     await setLegacyLogin2faEnabled(false);
-    await MongoTmpData.deleteMany({});
+    await clearTmpDataCollection();
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await setLegacyLogin2faEnabled();
   });
 
@@ -119,9 +122,9 @@ describe('login verification service', () => {
       language: 'zh-CN'
     });
     const challengeHash = hashStr(result.challenge);
-    const record = await MongoTmpData.findOne({
+    const record = await getTmpDataCollection().findOne({
       dataId: getDataId({ scene: 'login', type: 'loginChallenge', key: challengeHash })
-    }).lean();
+    });
 
     expect(result).toMatchObject({
       status: 'verificationRequired',
@@ -138,6 +141,26 @@ describe('login verification service', () => {
       }
     });
     expect(record?.data).not.toHaveProperty('challenge');
+  });
+
+  it('aligns returned challenge expiredAt with MongoDB server-clock persisted expireAt under skewed app clock', async () => {
+    const serverNow = await getMongoServerTime(connectionMongo);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(serverNow.getTime() - 40_000);
+
+    const result = await createLoginChallenge({
+      userId: 'user-id',
+      username: 'skew@example.com',
+      channel: 'email',
+      target: 'skew@example.com',
+      language: 'zh-CN'
+    });
+    const record = await getTmpDataCollection().findOne({
+      dataId: getDataId({ scene: 'login', type: 'loginChallenge', key: hashStr(result.challenge) })
+    });
+
+    expect(result.expiredAt).toBe(record!.expireAt.toISOString());
+    expect(record!.expireAt.getTime()).toBeGreaterThanOrEqual(serverNow.getTime() + 120_000);
   });
 
   it('consumes the Challenge and matching code together', async () => {
@@ -172,7 +195,7 @@ describe('login verification service', () => {
       account: 'user@example.com',
       scene: 'login'
     });
-    await expect(MongoTmpData.countDocuments({})).resolves.toBe(0);
+    await expect(getTmpDataCollection().countDocuments({})).resolves.toBe(0);
   });
 
   it('does not consume the Challenge when the code is wrong', async () => {
@@ -196,7 +219,7 @@ describe('login verification service', () => {
     await expect(
       consumeLoginVerification({ challenge: challenge.challenge, code: '654321' }, vi.fn())
     ).rejects.toMatchObject({ message: expect.any(String) });
-    await expect(MongoTmpData.countDocuments({})).resolves.toBe(2);
+    await expect(getTmpDataCollection().countDocuments({})).resolves.toBe(2);
   });
 
   it('rejects Challenge verification when the feature is disabled', async () => {
