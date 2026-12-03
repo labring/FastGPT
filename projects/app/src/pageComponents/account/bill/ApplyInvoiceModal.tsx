@@ -246,7 +246,7 @@ const ApplyInvoiceModal = ({
                         isChecked={chosenBillDataList.some((i) => i._id === item._id)}
                       />
                     </Td>
-                    <Td>{t(billTypeMap[item.type]?.label as any)}</Td>
+                    <Td>{t(billTypeMap[item.type]?.label)}</Td>
                     <Td>
                       {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
                     </Td>

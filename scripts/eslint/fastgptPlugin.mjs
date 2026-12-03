@@ -1252,6 +1252,172 @@ const exportedMaxParamsRule = {
   }
 };
 
+/**
+ * @typedef {import('@typescript-eslint/types').TSESTree.Node} TsNode
+ * @typedef {import('@typescript-eslint/types').TSESTree.CallExpression} TsCallExpression
+ * @typedef {import('@typescript-eslint/types').TSESTree.TypeNode} TsTypeNode
+ * @typedef {import('@typescript-eslint/types').TSESTree.TSAsExpression | import('@typescript-eslint/types').TSESTree.TSTypeAssertion} TsCastNode
+ * @typedef {Parameters<import('eslint').SourceCode['getTokenAfter']>[0]} SourceCodeCursorNode
+ */
+
+/**
+ * 仅剥离非类型断言的 TypeScript 包装（`!`、`satisfies`），保留内层 `as` / `<T>` 断言以便检测链式强转。
+ *
+ * @param {TsNode | null | undefined} node
+ * @returns {TsNode | null | undefined}
+ */
+const unwrapNonCastTsWrappers = (node) => {
+  let current = node;
+  while (
+    current &&
+    (current.type === 'TSNonNullExpression' || current.type === 'TSSatisfiesExpression')
+  ) {
+    current = current.expression;
+  }
+  return current;
+};
+
+/**
+ * 提取类型断言关键字与目标类型的源码位置（`as T` 或 `<T>`），
+ * 让多行表达式上新增/修改断言精确命中 diff 行级门禁，同时避免编辑存量多行表达式内部时被无关旧断言阻塞。
+ *
+ * @param {import('eslint').SourceCode} sourceCode
+ * @param {TsCastNode} castNode
+ * @returns {import('@typescript-eslint/types').TSESTree.SourceLocation}
+ */
+const getCastAnnotationLoc = (sourceCode, castNode) => {
+  if (castNode.type === 'TSAsExpression') {
+    const asToken = sourceCode.getTokenAfter(
+      /** @type {SourceCodeCursorNode} */ (/** @type {unknown} */ (castNode.expression)),
+      (token) => token.value === 'as'
+    );
+    return {
+      start: asToken?.loc.start ?? castNode.typeAnnotation.loc.start,
+      end: castNode.typeAnnotation.loc.end
+    };
+  }
+  const closeAngle = sourceCode.getTokenAfter(
+    /** @type {SourceCodeCursorNode} */ (/** @type {unknown} */ (castNode.typeAnnotation)),
+    (token) => token.value === '>'
+  );
+  return {
+    start: castNode.loc.start,
+    end: closeAngle?.loc.end ?? castNode.typeAnnotation.loc.end
+  };
+};
+
+/**
+ * 判断成员表达式的属性名是否静态匹配给定名称（支持 `.prop` 与 `['prop']`）。
+ *
+ * @param {TsNode | null | undefined} memberExpr
+ * @param {string} name
+ * @returns {boolean}
+ */
+const isStaticMemberProperty = (memberExpr, name) => {
+  if (!memberExpr || memberExpr.type !== 'MemberExpression') return false;
+  if (!memberExpr.computed) {
+    return memberExpr.property.type === 'Identifier' && memberExpr.property.name === name;
+  }
+  return memberExpr.property.type === 'Literal' && memberExpr.property.value === name;
+};
+
+/**
+ * 判断类型断言目标是否为禁止用于 i18n key 的逃逸类型（`any`、`never` 或 `ParseKeys` / `*.ParseKeys`）。
+ *
+ * @param {TsTypeNode | null | undefined} typeNode
+ * @returns {boolean}
+ */
+const isForbiddenI18nCastType = (typeNode) => {
+  if (!typeNode) return false;
+  if (typeNode.type === 'TSAnyKeyword' || typeNode.type === 'TSNeverKeyword') {
+    return true;
+  }
+  if (typeNode.type === 'TSTypeReference') {
+    const typeName = typeNode.typeName;
+    if (typeName.type === 'Identifier' && typeName.name === 'ParseKeys') {
+      return true;
+    }
+    if (typeName.type === 'TSQualifiedName' && typeName.right.name === 'ParseKeys') {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
+ * 判断调用目标是否为 i18n 翻译函数（`t(...)`、`i18nT(...)` 或 `*.t(...)` / `*?.t(...)`）。
+ *
+ * @param {TsNode | null | undefined} callee
+ * @returns {boolean}
+ */
+const isTranslateCallee = (callee) => {
+  const unwrapped = unwrapNonCastTsWrappers(callee);
+  const target = unwrapped?.type === 'ChainExpression' ? unwrapped.expression : unwrapped;
+  if (target?.type === 'Identifier') {
+    return target.name === 't' || target.name === 'i18nT';
+  }
+  return isStaticMemberProperty(target, 't');
+};
+
+/**
+ * 收集表达式外层 TypeScript 包装链（`as` / `<T>` / `!` / `satisfies`）上所有违规的 i18n key 类型断言节点。
+ * 不在首个违规处提前返回，确保多行链式强转中任一新增/修改断言行都能命中 `lint:diff`。
+ *
+ * @param {TsNode | null | undefined} node
+ * @returns {TsCastNode[]}
+ */
+const collectForbiddenI18nCasts = (node) => {
+  /** @type {TsCastNode[]} */
+  const forbiddenCasts = [];
+  let current = node;
+  while (
+    current &&
+    (current.type === 'TSAsExpression' ||
+      current.type === 'TSTypeAssertion' ||
+      current.type === 'TSNonNullExpression' ||
+      current.type === 'TSSatisfiesExpression')
+  ) {
+    if (
+      (current.type === 'TSAsExpression' || current.type === 'TSTypeAssertion') &&
+      isForbiddenI18nCastType(current.typeAnnotation)
+    ) {
+      forbiddenCasts.push(current);
+    }
+    current = current.expression;
+  }
+  return forbiddenCasts;
+};
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noTAsAnyRule = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow casting the first argument of t()/i18nT()/*.t() to any, ParseKeys, or never'
+    },
+    schema: []
+  },
+  create: (context) => {
+    const sourceCode = context.sourceCode;
+
+    return {
+      CallExpression(estreeNode) {
+        const node = /** @type {TsCallExpression} */ (/** @type {unknown} */ (estreeNode));
+        if (!isTranslateCallee(node.callee) || node.arguments.length === 0) return;
+
+        for (const castNode of collectForbiddenI18nCasts(node.arguments[0])) {
+          context.report({
+            loc: getCastAnnotationLoc(sourceCode, castNode),
+            message:
+              '禁止在 t()/i18nT() 首参使用 as any / as ParseKeys / as never 强转（会触发全量 i18n key 重载实例化或绕过校验），React 组件/Hook 请改用 useSafeTranslation()，静态映射请保留字面量联合类型（as const）。'
+          });
+        }
+      }
+    };
+  }
+};
+
 /** @type {import('eslint').ESLint.Plugin} */
 export const fastgptEslintPlugin = {
   processors: {
@@ -1269,6 +1435,7 @@ export const fastgptEslintPlugin = {
     'no-native-title-tooltip': noNativeTitleTooltipRule,
     'require-eslint-disable-reason': requireEslintDisableReasonRule,
     'no-duplicate-imports': noDuplicateImportsRule,
-    'exported-max-params': exportedMaxParamsRule
+    'exported-max-params': exportedMaxParamsRule,
+    'no-t-as-any': noTAsAnyRule
   }
 };

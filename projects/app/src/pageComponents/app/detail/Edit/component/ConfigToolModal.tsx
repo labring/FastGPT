@@ -424,7 +424,7 @@ const ToolHeaderCard = ({
                 lineHeight={'20px'}
                 className="textEllipsis"
               >
-                {t(tool.name as any)}
+                {t(tool.name)}
               </Box>
               {!!(tool?.courseUrl || tool?.readmeUrl || tool?.userGuide) && (
                 <UseGuideModal
@@ -457,7 +457,7 @@ const ToolHeaderCard = ({
         </Flex>
         {tool.intro && (
           <Box color={'myGray.500'} fontSize={'14px'} lineHeight={'20px'} className="textEllipsis">
-            {t(tool.intro as any)}
+            {t(tool.intro)}
           </Box>
         )}
       </Flex>
@@ -622,9 +622,9 @@ const ConfigInputRow = ({
       <Flex alignItems={'center'} minH={'32px'} gap={2}>
         <Flex alignItems={'center'} minW={0}>
           <FormLabel required={input.required} color={'myGray.600'}>
-            {t(input.label as any)}
+            {t(input.label)}
           </FormLabel>
-          {input.description && <QuestionTip ml={1} label={t(input.description as any)} />}
+          {input.description && <QuestionTip ml={1} label={t(input.description)} />}
         </Flex>
 
         {selectableRenderTypeList.length > 1 && (
@@ -658,13 +658,13 @@ const ConfigOutputRow = ({ output }: { output: FlowNodeTemplateType['outputs'][n
     <Flex alignItems={'center'} minH={'32px'} gap={2}>
       <Flex alignItems={'center'}>
         <FormLabel required={output.required} color={'myGray.600'}>
-          {t(output.label as any)}
+          {t(output.label)}
         </FormLabel>
-        {output.description && <QuestionTip ml={1} label={t(output.description as any)} />}
+        {output.description && <QuestionTip ml={1} label={t(output.description)} />}
       </Flex>
       {!!valueTypeText && (
         <MyTag colorSchema="gray" type="borderFill">
-          {t(valueTypeText as any)}
+          {t(valueTypeText)}
         </MyTag>
       )}
     </Flex>

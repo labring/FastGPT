@@ -142,7 +142,7 @@ const TemplateTypeModal = ({
                             <MyIcon name="drag" w={'14px'} color={'myGray.400'} />
                           </Flex>
 
-                          <Box>{t(item.typeName as any)}</Box>
+                          <Box>{t(item.typeName)}</Box>
                           <Box flex={'1 0 0'} />
 
                           {!isSystem && (

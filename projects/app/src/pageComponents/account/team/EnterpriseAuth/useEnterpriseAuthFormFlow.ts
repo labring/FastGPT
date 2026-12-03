@@ -128,7 +128,7 @@ export const useEnterpriseAuthFormFlow = ({
         }
 
         toast({
-          title: t(getErrText(error, t('account_team:enterprise_auth_submit_failed')) as any),
+          title: t(getErrText(error, t('account_team:enterprise_auth_submit_failed'))),
           status: 'error'
         });
       });
@@ -209,7 +209,7 @@ export const useEnterpriseAuthFormFlow = ({
         }
 
         toast({
-          title: t(getErrText(error, t('account_team:enterprise_auth_verify_failed')) as any),
+          title: t(getErrText(error, t('account_team:enterprise_auth_verify_failed'))),
           status: 'error'
         });
         onSuccess();

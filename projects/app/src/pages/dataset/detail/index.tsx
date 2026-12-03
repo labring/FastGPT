@@ -73,7 +73,7 @@ const Detail = ({ datasetId, currentTab }: Props) => {
       onError(err: any) {
         router.replace(`/dataset/list`);
         toast({
-          title: t(getErrText(err, t('common:load_failed')) as any),
+          title: t(getErrText(err, t('common:load_failed'))),
           status: 'error'
         });
       },

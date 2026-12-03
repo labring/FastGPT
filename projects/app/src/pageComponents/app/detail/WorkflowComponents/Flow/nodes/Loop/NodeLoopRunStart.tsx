@@ -1,6 +1,6 @@
 import { FixedTableContainer } from '@fastgpt/web/components/common/FixedTable';
 import { type FlowNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import type { CanvasNodeProps } from '@/web/core/workflow/editor/canvas/canvasTypes';
 import NodeCard from '../render/NodeCard';
 import { Box, Flex, Table, Tbody, Td, Th, Thead, Tr } from '@chakra-ui/react';
@@ -12,7 +12,7 @@ import { useNode } from '@/web/core/workflow/editor/react/useNode';
 const emptyOutputs: FlowNodeItemType['outputs'] = [];
 
 const NodeLoopRunStart = ({ data, selected }: CanvasNodeProps) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { nodeId } = data;
   const outputs =
     useNode<FlowNodeItemType['outputs']>(nodeId, (current) => current?.data.outputs) ??
@@ -49,7 +49,7 @@ const NodeLoopRunStart = ({ data, selected }: CanvasNodeProps) => {
                           mr={1}
                           color={'primary.600'}
                         />
-                        {t(output.label as any)}
+                        {t(output.label)}
                       </Flex>
                     </Td>
                     {output.valueType && <Td>{FlowValueTypeMap[output.valueType]?.label}</Td>}

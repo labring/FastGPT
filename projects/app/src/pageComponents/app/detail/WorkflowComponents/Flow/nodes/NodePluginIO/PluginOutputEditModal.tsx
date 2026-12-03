@@ -23,7 +23,7 @@ import MySelect from '@fastgpt/web/components/common/MySelect';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import React, { useCallback, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useMount } from 'ahooks';
 import FormLabel from '@fastgpt/web/components/common/MyBox/FormLabel';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
@@ -41,7 +41,7 @@ const PluginOutputEditModal = ({
   onClose: () => void;
   onSubmit: (e: { data: FlowNodeInputItemType; isChangeKey: boolean }) => void;
 }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { toast } = useToast();
   const isEdit = !!defaultOutput.key;
 
@@ -65,7 +65,7 @@ const PluginOutputEditModal = ({
     if (!customOutputConfig.selectValueTypeList) return [];
 
     const dataTypeSelectList = Object.values(FlowValueTypeMap).map((item) => ({
-      label: t(item.label as any),
+      label: t(item.label),
       value: item.value
     }));
 

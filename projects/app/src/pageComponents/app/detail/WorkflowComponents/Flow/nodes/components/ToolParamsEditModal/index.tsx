@@ -10,7 +10,7 @@ import MySelect from '@fastgpt/web/components/common/MySelect';
 import JsonEditor from '@fastgpt/web/components/common/Textarea/JsonEditor';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { useToast } from '@fastgpt/web/hooks/useToast';
 import { FlowNodeOutputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
@@ -47,7 +47,7 @@ const ToolParamsEditModal = ({
   nodeId,
   onClose
 }: ToolParamsEditModalProps) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { toast } = useToast();
   const nodeActions = useNodeActions(nodeId);
   // 边集合只在提交参数改名的回调里读，走非订阅 getter：点击时取当前值，组件不订阅结构变更。
@@ -97,7 +97,7 @@ const ToolParamsEditModal = ({
     (error: unknown) => {
       const zodMessage = error instanceof z.ZodError ? error.issues[0]?.message : undefined;
       const message = zodMessage
-        ? t(zodMessage as any)
+        ? t(zodMessage)
         : error instanceof Error
           ? error.message
           : t('common:plugin.Invalid Schema');

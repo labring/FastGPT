@@ -3,25 +3,26 @@ import type { TFunction } from 'i18next';
 import { useMemo } from 'react';
 import { I18N_NAMESPACES_MAP } from '../i18n/constants';
 
-export type SafeTranslation<T extends TFunction> = T & ((key: string, ...args: any[]) => string);
+export type SafeTranslation<T extends TFunction> = T &
+  ((key: string | null | undefined, ...args: any[]) => string);
 
 /**
- * 为 i18next 翻译函数增加动态 key 兜底：未知 namespace 或空 key 原样返回，避免业务数据中的
+ * 为 i18next 翻译函数增加动态 key 兜底：空值返回空字符串，未知 namespace 原样返回，避免业务数据中的
  * 未注册翻译 key 触发异常或渲染为空字符串。
  */
 export const createSafeTranslation = <T extends TFunction>(originalT: T): SafeTranslation<T> => {
-  const t = (key: any, ...args: any[]): string => {
+  const translate = originalT as unknown as (key: string, ...args: any[]) => string;
+  const t = (key: unknown, ...args: any[]): string => {
     if (key === null || key === undefined) return '';
     if (typeof key !== 'string') return String(key);
     if (!key) return '';
 
     const ns = key.split(':')[0];
-    if (!I18N_NAMESPACES_MAP[ns as any]) {
+    if (!Object.hasOwn(I18N_NAMESPACES_MAP, ns)) {
       return key;
     }
 
-    // @ts-ignore
-    return originalT(key, ...args);
+    return translate(key, ...args);
   };
 
   return t as SafeTranslation<T>;

@@ -688,4 +688,98 @@ describe('scripts/eslint/diff', () => {
       })
     ]);
   });
+
+  it('decouples multi-line t(getKey(arg) as any) from inner arg edits while catching newly added or modified cast lines', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'projects/app/src/pageComponents/demo/i18nCast.tsx';
+
+    const baseLines = [
+      'export const renderLabel = (',
+      '  t: (k: string) => string,',
+      '  getKey: (v: string) => string,',
+      '  arg: string',
+      ') =>',
+      '  t(',
+      '    getKey(',
+      '      arg',
+      '    ) as any',
+      '  );',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init legacy multiline t as any'], repoDir);
+
+    // 仅修改 getKey 内部参数行（第 8 行），未触碰第 9 行 `as any`，不应被误报
+    const innerArgEditedLines = [...baseLines];
+    innerArgEditedLines[7] = '      arg.trim()';
+    writeRepoFile(repoDir, relPath, innerArgEditedLines.join('\n'));
+
+    const innerEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(innerEditResult.errorCount).toBe(0);
+
+    // 修改 `as any` 所在行（第 9 行）或新增一行带 `as any` 的调用，必须精准命中
+    const castLineEditedLines = [...innerArgEditedLines];
+    castLineEditedLines[8] = '    ) as ParseKeys';
+    writeRepoFile(repoDir, relPath, castLineEditedLines.join('\n'));
+
+    const castEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(castEditResult.errorCount).toBe(1);
+    expect(castEditResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-t-as-any',
+        line: 9,
+        endLine: 9
+      })
+    ]);
+  });
+
+  it('catches newly added inner as any on a multi-line chained cast even when outer <ParseKeys> is untouched', async () => {
+    const repoDir = createTempGitRepo();
+    const chainedRelPath = 'packages/web/components/demo/chainedI18nCast.ts';
+    writeRepoFile(
+      repoDir,
+      chainedRelPath,
+      [
+        'export const renderChained = (t: (k: ParseKeys) => string, key: string) =>',
+        '  t(<ParseKeys>(',
+        '    key',
+        '  ));',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', chainedRelPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init legacy multiline angle cast'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      chainedRelPath,
+      [
+        'export const renderChained = (t: (k: ParseKeys) => string, key: string) =>',
+        '  t(<ParseKeys>(',
+        '    key as any',
+        '  ));',
+        ''
+      ].join('\n')
+    );
+
+    const chainedDiffResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(chainedDiffResult.errorCount).toBe(1);
+    expect(chainedDiffResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/no-t-as-any',
+        line: 3,
+        endLine: 3
+      })
+    ]);
+  });
 });

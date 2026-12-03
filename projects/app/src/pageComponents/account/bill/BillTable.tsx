@@ -89,7 +89,7 @@ const BillTable = ({ billType }: { billType?: GetBillListQueryType['type'] }) =>
         });
       } else {
         toast({
-          title: t(description as any),
+          title: t(description),
           status: 'warning'
         });
       }
@@ -166,12 +166,12 @@ const BillTable = ({ billType }: { billType?: GetBillListQueryType['type'] }) =>
                 {bills.map((item, i) => (
                   <Tr key={item._id}>
                     <Td>{i + 1}</Td>
-                    <Td>{t(billTypeMap[item.type]?.label as any)}</Td>
+                    <Td>{t(billTypeMap[item.type]?.label)}</Td>
                     <Td>
                       {item.createTime ? dayjs(item.createTime).format('YYYY/MM/DD HH:mm:ss') : '-'}
                     </Td>
                     <Td>{t('account_bill:yuan', { amount: formatStorePrice2Read(item.price) })}</Td>
-                    <Td>{t(billStatusMap[item.status]?.label as any)}</Td>
+                    <Td>{t(billStatusMap[item.status]?.label)}</Td>
                     <Td display={'flex'} justifyContent={'end'}>
                       {item.status === 'NOTPAY' && (
                         <>

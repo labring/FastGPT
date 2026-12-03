@@ -177,13 +177,13 @@ export const CommonInfoRows = ({ activeModule }: { activeModule: ChatHistoryItem
     <>
       <Row
         label={t('chat:response.node_name')}
-        value={t(activeModule.moduleName as any, activeModule.moduleNameArgs)}
+        value={t(activeModule.moduleName, activeModule.moduleNameArgs)}
       />
       <Row
         label={t('chat:response.status')}
         value={
           activeModule.agentPlanStatus
-            ? t(agentPlanStatusMap[activeModule.agentPlanStatus] as any)
+            ? t(agentPlanStatusMap[activeModule.agentPlanStatus])
             : undefined
         }
       />
@@ -467,7 +467,7 @@ export const DatasetSearchRows = ({
           rawDomBoxProps={responseRowValueBoxStyles}
           rawDom={
             <Flex>
-              <Box>{t(DatasetSearchModeMap[activeModule.searchMode]?.title as any)}</Box>
+              <Box>{t(DatasetSearchModeMap[activeModule.searchMode]?.title)}</Box>
               {activeModule.embeddingWeight && (
                 <>{`(${t('chat:response.hybrid_weight', {
                   emb: activeModule.embeddingWeight,

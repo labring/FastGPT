@@ -30,7 +30,7 @@ function RoleTags({ permission }: PermissionTagsProp) {
           px={2}
           fontSize={'2xs'}
         >
-          {t(item as any)}
+          {t(item)}
         </Tag>
       ))}
     </Flex>

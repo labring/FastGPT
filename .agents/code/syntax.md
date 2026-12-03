@@ -496,7 +496,7 @@ export const cleanCountLimit = async ({
 
 ### 规避高开销类型实例化热点，不以牺牲契约为代价
 
-- **动态 i18n Key 收窄调用边界**：项目 i18next 联合类型包含数千个 key，禁止对运行期动态字符串直接写 `t(dynamicKey as any)` 或 `t(dynamicKey as ParseKeys)`；应先将 `t` 收窄为 `(key: string, options?: Record<string, unknown>) => string` 或通过统一动态翻译 helper 调用。
+- **动态 i18n Key 收窄调用边界**：项目 i18next 联合类型包含数千个 key，运行期动态字符串在 React 组件/Hook 中统一使用 `useSafeTranslation()`（`@fastgpt/web/hooks/useSafeTranslation`），静态映射保留字面量联合类型（`as const`），避免触发全量重载分发。
 - **表单泛型剔除无关递归字段**：`useForm<T>()` 仅包含表单实际 `register` / `watch` 的字段，用 `Omit<...>` 排除深层递归字段（如 `workflow`），避免 `FieldPath<T>` 递归路径展开爆炸。
 - **严禁破坏公共类型契约的“伪优化”**：不得为压 `.d.ts` 体积将公开 Zod Object 强擦除为 `z.ZodType`（会丢失 `.shape` / `.strict()` / `.safeExtend()`），也不得破坏已发布 SDK 的 `protected` 继承契约。
 
@@ -504,9 +504,9 @@ export const cleanCountLimit = async ({
 // ❌ 不好的实践：触发全量 6,000+ i18n key 重载分发
 const text = t(dynamicLabel as any);
 
-// ✅ 好的实践：在边界收窄动态翻译签名（静态字面量 key 仍直接调用 t('ns:key')）
-const translate = t as (key: string, options?: Record<string, unknown>) => string;
-const text = translate(dynamicLabel);
+// ✅ 好的实践：React 组件/Hook 使用 useSafeTranslation() 直接消费动态 key
+const { t } = useSafeTranslation();
+const text = t(dynamicLabel);
 ```
 
 ### `tsconfig.json` 与 `tsconfig.typecheck.json` 职责分离

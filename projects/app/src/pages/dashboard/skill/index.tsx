@@ -71,7 +71,7 @@ const SkillPageContent = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
     onSuccess() {
       refreshSkills();
     },
-    errorToast: 'Error'
+    errorToast: 'common:Error'
   });
 
   const onNavigate = (targetParentId: ParentIdType) => {

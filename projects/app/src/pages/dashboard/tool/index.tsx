@@ -88,7 +88,7 @@ const MyTools = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
     onSuccess() {
       loadMyApps();
     },
-    errorToast: 'Error'
+    errorToast: 'common:Error'
   });
   const { runAsync: onDeleFolder } = useRequest(delAppById, {
     onSuccess(data) {
@@ -102,7 +102,7 @@ const MyTools = ({ MenuIcon }: { MenuIcon: JSX.Element }) => {
         }
       });
     },
-    errorToast: 'Error'
+    errorToast: 'common:Error'
   });
 
   return (

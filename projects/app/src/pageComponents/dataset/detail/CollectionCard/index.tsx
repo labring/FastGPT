@@ -28,7 +28,7 @@ import {
   createBatchDownloadDatasetCollectionsSubmitter
 } from '@/web/core/dataset/api/collection';
 import { useConfirm } from '@fastgpt/web/hooks/useConfirm';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import {
@@ -91,7 +91,7 @@ const CollectionCard = () => {
   const BoxRef = useRef<HTMLDivElement>(null);
   const router = useRouter();
   const { toast } = useToast();
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { datasetDetail, loadDatasetDetail } = useContextSelector(DatasetPageContext, (v) => v);
   const { feConfigs } = useSystemStore();
 
@@ -245,7 +245,7 @@ const CollectionCard = () => {
       refreshCollections();
       toast({
         status: 'success',
-        title: t(DatasetCollectionSyncResultMap[res]?.label as any)
+        title: t(DatasetCollectionSyncResultMap[res]?.label)
       });
     },
     errorToast: t('common:core.dataset.error.Start Sync Failed')
@@ -595,8 +595,8 @@ const CollectionCard = () => {
                     {!collection.isNavigableFolder &&
                       (collection.trainingType
                         ? t(
-                            (DatasetCollectionDataProcessModeMap[collection.trainingType]?.label ||
-                              '-') as any
+                            DatasetCollectionDataProcessModeMap[collection.trainingType]?.label ||
+                              '-'
                           )
                         : '-')}
                   </Td>
@@ -633,7 +633,7 @@ const CollectionCard = () => {
                         }}
                       >
                         <Flex fontWeight={'medium'} alignItems={'center'} gap={1}>
-                          {t(collection.statusText as any)}
+                          {t(collection.statusText)}
                           {collection.canOpenTrainingStates && (
                             <MyIcon name={'common/maximize'} w={'10px'} h={'10px'} />
                           )}

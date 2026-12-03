@@ -21,7 +21,7 @@ import {
   useCommonFilterLabels
 } from '@fastgpt/web/components/common/TagFilter';
 import React, { useMemo, useState } from 'react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import { getAppChartData, getAppTotalData } from '@/web/core/app/api/log';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -144,7 +144,7 @@ const LogChart = ({
   showSourceSelector = true,
   px = [4, 8]
 }: HeaderControlProps) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
 
   const { feConfigs } = useSystemStore();
 
@@ -516,12 +516,12 @@ const LogChart = ({
                     description={t('app:logs_source_count_description')}
                     lines={Object.entries(ChatSourceMap).map(([key, value]) => ({
                       dataKey: `sourceCountMap.${key}`,
-                      name: t(value.name as any),
+                      name: t(value.name),
                       color: value.color
                     }))}
                     tooltipItems={Object.entries(ChatSourceMap).map(([key, value]) => ({
                       dataKey: `sourceCountMap.${key}`,
-                      label: t(value.name as any),
+                      label: t(value.name),
                       color: value.color,
                       customValue: (data) => data.sourceCountMap[key as ChatSourceEnum]
                     }))}
@@ -850,12 +850,12 @@ const HeaderControl = ({
   showSourceSelector = true,
   px = [4, 8]
 }: HeaderControlProps) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const labels = useCommonFilterLabels();
   const sourceOptions = useMemo(
     () =>
       Object.entries(ChatSourceMap).map(([key, value]) => ({
-        label: t(value.name as any),
+        label: t(value.name),
         value: key as ChatSourceEnum
       })),
     [t]
@@ -883,7 +883,7 @@ const HeaderControl = ({
 };
 
 const TotalData = ({ appId }: { appId: string }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { feConfigs } = useSystemStore();
 
   const {

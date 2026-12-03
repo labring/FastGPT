@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createRequire } from 'node:module';
 import { createInstance } from 'i18next';
-import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
+import { createSafeTranslation, useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import enAccountTeam from '../../i18n/en/account_team.json';
 import zhCNAccountTeam from '../../i18n/zh-CN/account_team.json';
 import zhHantAccountTeam from '../../i18n/zh-Hant/account_team.json';
@@ -69,6 +69,18 @@ describe('useSafeTranslation', () => {
     expect(
       renderToStaticMarkup(createElement(I18nextProvider, { i18n }, createElement(TestComponent)))
     ).toContain('Personal information|09:30');
+  });
+
+  it('在类型与运行时均接受 null 和 undefined 并返回空字符串', () => {
+    const safeT = createSafeTranslation(i18n.t.bind(i18n));
+    const optionalKey: string | undefined = undefined;
+    const nullableKey: string | null = null;
+
+    expect(safeT(undefined)).toBe('');
+    expect(safeT(null)).toBe('');
+    expect(safeT(optionalKey)).toBe('');
+    expect(safeT(nullableKey)).toBe('');
+    expect(safeT('toString:foo')).toBe('toString:foo');
   });
 });
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo } from 'react';
 import { Flex } from '@chakra-ui/react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import {
   MultiSelectFilter,
   syncSelectedFilterValues,
@@ -21,7 +21,7 @@ type Props = {
  * 「全部」是独立项，不会把所有分类勾上。
  */
 const TemplateCategoryFilter = ({ tags, value, onChange }: Props) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { feConfigs } = useSystemStore();
   const labels = useCommonFilterLabels();
 
@@ -39,7 +39,7 @@ const TemplateCategoryFilter = ({ tags, value, onChange }: Props) => {
     () =>
       tags.map((tag) => ({
         value: tag.typeId,
-        label: t(tag.typeName as any)
+        label: t(tag.typeName)
       })),
     [t, tags]
   );
