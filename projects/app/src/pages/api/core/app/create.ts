@@ -40,7 +40,11 @@ import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { filterAuthorizedAppResources } from '@fastgpt/service/support/permission/app/resource';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
-import { checkTeamAppTypeLimit } from '@fastgpt/service/support/permission/teamLimit';
+import {
+  checkTeamAppTypeLimit,
+  getAppQuotaResource,
+  withTeamResourceQuotaLock
+} from '@fastgpt/service/support/permission/teamLimit';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -187,7 +191,7 @@ const formatAppWorkflowForSave = async ({
 /**
  * 新建应用及初始版本、默认协作者。所有新增入口统一校验配额、父链与目录深度，
  * 新建文件夹同时写入祖先路径；
- * 复制、转换新建和工具集创建传入的 session 会继续复用，原地转换不走此入口。
+ * 复制与转换新建传入外层 session 时，应在外层事务之外先获取同资源配额锁，保证事务提交后再释放锁。
  */
 export const onCreateApp = async ({
   parentId,
@@ -231,12 +235,8 @@ export const onCreateApp = async ({
   session?: ClientSession;
 }) => {
   const isFolder = AppFolderTypeList.includes(type);
-
-  // 配额属于新增资源的约束，放在共享入口，避免复制或转换新建绕过路由校验。
-  await checkTeamAppTypeLimit({
-    teamId,
-    appCheckType: isFolder ? 'folder' : ToolTypeList.includes(type) ? 'tool' : 'app'
-  });
+  const appCheckType = isFolder ? 'folder' : ToolTypeList.includes(type) ? 'tool' : 'app';
+  const quotaResource = getAppQuotaResource(type);
 
   // 普通应用与工具分属两棵目录树，父文件夹类型必须是同一棵树内的文件夹。
   await validateParentFolderType({ parentId, childType: type, session });
@@ -285,124 +285,135 @@ export const onCreateApp = async ({
         return { workflow, resources };
       })();
 
-  const create = async (session: ClientSession) => {
-    const _avatar = await (async () => {
-      if (!templateId || isPluginSystemTemplate(templateId)) return avatar;
+  return await withTeamResourceQuotaLock({ teamId, resource: quotaResource }, async (lease) => {
+    // 配额属于新增资源的约束，必须在配额锁内校验并持续持有至事务提交完成。
+    await checkTeamAppTypeLimit({
+      teamId,
+      appCheckType
+    });
+    lease.assertValid();
 
-      const template = await MongoAppTemplate.findOne({ templateId }, 'avatar').lean();
-      if (!template?.avatar) return avatar;
+    const create = async (session: ClientSession) => {
+      const _avatar = await (async () => {
+        if (!templateId || isPluginSystemTemplate(templateId)) return avatar;
 
-      const s3AvatarSource = getS3AvatarSource();
-      if (!isS3ObjectKey(template.avatar?.slice(s3AvatarSource.prefix.length), 'avatar')) {
-        return template.avatar;
-      }
+        const template = await MongoAppTemplate.findOne({ templateId }, 'avatar').lean();
+        if (!template?.avatar) return avatar;
 
-      return await copyAvatarImage({
-        teamId,
-        imageUrl: template.avatar,
-        temporary: true,
-        session
-      });
-    })();
-
-    const ancestorIds = isFolder
-      ? await getFolderAncestorIdsFromParentId({
-          parentId: parentId ? String(parentId) : null,
-          findFolder: (id) =>
-            MongoApp.findOne({ _id: id, teamId, type })
-              .select('_id parentId')
-              .session(session)
-              .lean()
-        })
-      : undefined;
-
-    const [app] = await MongoApp.create(
-      [
-        {
-          ...parseParentIdInMongo(parentId),
-          ...(ancestorIds ? { ancestorIds } : {}),
-          avatar: _avatar,
-          name,
-          intro,
-          teamId,
-          tmbId,
-          type,
-          version: 'v2',
-          pluginData,
-          templateId,
-          inheritPermission: inheritPermission ?? true
+        const s3AvatarSource = getS3AvatarSource();
+        if (!isS3ObjectKey(template.avatar?.slice(s3AvatarSource.prefix.length), 'avatar')) {
+          return template.avatar;
         }
-      ],
-      { session, ordered: true }
-    );
 
-    const appId = String(app._id);
+        return await copyAvatarImage({
+          teamId,
+          imageUrl: template.avatar,
+          temporary: true,
+          session
+        });
+      })();
 
-    if (preparedVersion) {
-      const [version] = await MongoAppVersion.create(
+      const ancestorIds = isFolder
+        ? await getFolderAncestorIdsFromParentId({
+            parentId: parentId ? String(parentId) : null,
+            findFolder: (id) =>
+              MongoApp.findOne({ _id: id, teamId, type })
+                .select('_id parentId')
+                .session(session)
+                .lean()
+          })
+        : undefined;
+
+      lease.assertValid();
+
+      const [app] = await MongoApp.create(
         [
           {
+            ...parseParentIdInMongo(parentId),
+            ...(ancestorIds ? { ancestorIds } : {}),
+            avatar: _avatar,
+            name,
+            intro,
+            teamId,
             tmbId,
-            appId,
-            nodes: storageNodes ?? preparedVersion.workflow.nodes,
-            edges: preparedVersion.workflow.edges,
-            chatConfig: preparedVersion.workflow.chatConfig,
-            referenceSnapshots: preparedVersion.workflow.referenceSnapshots,
-            versionName: name,
-            username,
-            avatar: userAvatar,
-            isPublish: true,
-            resources: preparedVersion.resources
+            type,
+            version: 'v2',
+            pluginData,
+            templateId,
+            inheritPermission: inheritPermission ?? true
           }
         ],
         { session, ordered: true }
       );
-      await MongoApp.updateOne(
-        { _id: appId },
-        {
-          $set: {
-            publishedVersionId: version._id,
-            'pluginData.nodeVersion': version._id
-          }
-        },
-        { session }
-      );
-    }
 
-    await createResourceDefaultCollaborators({
-      resource: app,
-      resourceType: PerResourceTypeEnum.app,
-      tmbId,
-      session
-    });
+      const appId = String(app._id);
 
-    await getS3AvatarSource().refreshAvatar(_avatar, undefined, session);
+      if (preparedVersion) {
+        const [version] = await MongoAppVersion.create(
+          [
+            {
+              tmbId,
+              appId,
+              nodes: storageNodes ?? preparedVersion.workflow.nodes,
+              edges: preparedVersion.workflow.edges,
+              chatConfig: preparedVersion.workflow.chatConfig,
+              referenceSnapshots: preparedVersion.workflow.referenceSnapshots,
+              versionName: name,
+              username,
+              avatar: userAvatar,
+              isPublish: true,
+              resources: preparedVersion.resources
+            }
+          ],
+          { session, ordered: true }
+        );
+        await MongoApp.updateOne(
+          { _id: appId },
+          {
+            $set: {
+              publishedVersionId: version._id,
+              'pluginData.nodeVersion': version._id
+            }
+          },
+          { session }
+        );
+      }
 
-    updateParentFoldersUpdateTime({
-      parentId
-    });
-
-    (async () => {
-      addAuditLog({
+      await createResourceDefaultCollaborators({
+        resource: app,
+        resourceType: PerResourceTypeEnum.app,
         tmbId,
-        teamId,
-        event: AuditEventEnum.CREATE_APP,
-        resources: [buildAppAuditResource({ _id: appId, name, avatar: _avatar, type: app.type })],
-        params: {
-          appName: name!,
-          appType: getI18nAppType(type!)
-        }
+        session
       });
-    })();
 
-    return appId;
-  };
+      await getS3AvatarSource().refreshAvatar(_avatar, undefined, session);
+      lease.assertValid();
 
-  if (session) {
-    return create(session);
-  } else {
+      updateParentFoldersUpdateTime({
+        parentId
+      });
+
+      (async () => {
+        addAuditLog({
+          tmbId,
+          teamId,
+          event: AuditEventEnum.CREATE_APP,
+          resources: [buildAppAuditResource({ _id: appId, name, avatar: _avatar, type: app.type })],
+          params: {
+            appName: name!,
+            appType: getI18nAppType(type!)
+          }
+        });
+      })();
+
+      return appId;
+    };
+
+    if (session) {
+      return create(session);
+    }
     return await mongoSessionRun(create);
-  }
+  });
 };
 
 /**

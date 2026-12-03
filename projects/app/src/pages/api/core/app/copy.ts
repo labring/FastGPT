@@ -25,6 +25,10 @@ import {
   encodeMcpToolSetNodesForStorage
 } from '@fastgpt/service/core/app/jsonSchemaStorage';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
+import {
+  getAppQuotaResource,
+  withTeamResourceQuotaLock
+} from '@fastgpt/service/support/permission/teamLimit';
 
 async function handler(req: ApiRequestProps<CopyAppBodyType>): Promise<CopyAppResponseType> {
   const { appId: sourceAppId } = parseApiInput({
@@ -44,49 +48,55 @@ async function handler(req: ApiRequestProps<CopyAppBodyType>): Promise<CopyAppRe
     ? await authApp({ req, appId: app.parentId, per: WritePermissionVal, authToken: true })
     : await authUserPer({ req, authToken: true, per: TeamAppCreatePermissionVal });
 
-  const { appId } = await mongoSessionRun(async (session) => {
-    const draftWorkflow = await getAppDraftWorkflow(app._id, app);
-    assertWorkflowDocumentStructure(draftWorkflow);
+  const draftWorkflow = await getAppDraftWorkflow(app._id, app);
+  assertWorkflowDocumentStructure(draftWorkflow);
 
-    const avatar = await copyAvatarImage({
-      teamId,
-      imageUrl: app.avatar,
-      temporary: true,
-      session
-    });
+  const storageNodes = (() => {
+    if (app.type === AppTypeEnum.mcpToolSet) {
+      return encodeMcpToolSetNodesForStorage(draftWorkflow.nodes);
+    }
+    if (app.type === AppTypeEnum.httpToolSet) {
+      return encodeHttpToolSetNodesForStorage(draftWorkflow.nodes);
+    }
+    // 普通应用必须写入 onCreateApp 清洗后的 workflow，不能用原始存储数据绕过模型校验。
+    return undefined;
+  })();
 
-    const storageNodes = (() => {
-      if (app.type === AppTypeEnum.mcpToolSet) {
-        return encodeMcpToolSetNodesForStorage(draftWorkflow.nodes);
-      }
-      if (app.type === AppTypeEnum.httpToolSet) {
-        return encodeHttpToolSetNodesForStorage(draftWorkflow.nodes);
-      }
-      // 普通应用必须写入 onCreateApp 清洗后的 workflow，不能用原始存储数据绕过模型校验。
-      return undefined;
-    })();
-    const appId = await onCreateApp({
-      parentId: app.parentId,
-      name: app.name + ' Copy',
-      intro: app.intro,
-      avatar,
-      type: app.type,
-      nodes: draftWorkflow.nodes,
-      storageNodes,
-      edges: draftWorkflow.edges,
-      chatConfig: draftWorkflow.chatConfig,
-      referenceSnapshots: draftWorkflow.referenceSnapshots,
-      teamId,
-      tmbId,
-      isRoot,
-      pluginData: app.pluginData,
-      session
-    });
+  const { appId } = await withTeamResourceQuotaLock(
+    { teamId, resource: getAppQuotaResource(app.type) },
+    (lease) =>
+      mongoSessionRun(async (session) => {
+        const avatar = await copyAvatarImage({
+          teamId,
+          imageUrl: app.avatar,
+          temporary: true,
+          session
+        });
 
-    await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
+        const appId = await onCreateApp({
+          parentId: app.parentId,
+          name: app.name + ' Copy',
+          intro: app.intro,
+          avatar,
+          type: app.type,
+          nodes: draftWorkflow.nodes,
+          storageNodes,
+          edges: draftWorkflow.edges,
+          chatConfig: draftWorkflow.chatConfig,
+          referenceSnapshots: draftWorkflow.referenceSnapshots,
+          teamId,
+          tmbId,
+          isRoot,
+          pluginData: app.pluginData,
+          session
+        });
 
-    return { appId };
-  });
+        await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
+        lease.assertValid();
+
+        return { appId };
+      })
+  );
 
   (async () => {
     addAuditLog({

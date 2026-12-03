@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { LeaseCache, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { getTeamPlanStatus, getTeamStandPlan, teamPoint } from '../../support/wallet/sub/utils';
 import { MongoApp } from '../../core/app/schema';
 import { MongoDataset } from '../../core/dataset/schema';
@@ -5,12 +7,100 @@ import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import type { TeamPlanStatusType } from '@fastgpt/global/support/wallet/sub/type';
-import { AppTypeList, ToolTypeList, AppFolderTypeList } from '@fastgpt/global/core/app/constants';
+import {
+  type AppTypeEnum,
+  AppTypeList,
+  ToolTypeList,
+  AppFolderTypeList
+} from '@fastgpt/global/core/app/constants';
 import { countEffectiveTeamMembers } from '../user/team/controller';
 import { getVectorCountByTeamId } from '../../common/vectorDB/controller';
 import { ReadPreference } from '../../common/mongo';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
 import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog';
+
+const RESOURCE_QUOTA_LOCK_TTL_MS = 30_000;
+const RESOURCE_QUOTA_LOCK_WAIT_TIMEOUT_MS = 15_000;
+const RESOURCE_QUOTA_LOCK_RETRY_INTERVAL_MS = 50;
+
+const resourceQuotaLeaseCache = new LeaseCache();
+const heldResourceQuotaLeases = new AsyncLocalStorage<ReadonlyMap<string, RedisLeaseContext>>();
+
+export type TeamResourceQuotaType = 'app' | 'tool' | 'appFolder' | 'dataset' | 'datasetFolder';
+
+/** 将应用类型映射为配额串行锁对应的资源桶，确保目录、工具与普通应用互不阻塞。 */
+export const getAppQuotaResource = (type: AppTypeEnum): 'app' | 'tool' | 'appFolder' => {
+  if (AppFolderTypeList.includes(type)) return 'appFolder';
+  if (ToolTypeList.includes(type)) return 'tool';
+  return 'app';
+};
+
+/**
+ * 仅当实例配置了全局 License 数量上限时升级为实例级锁，防止跨团队并发突破 License 上限；
+ * 其余情况按「团队 + 资源类型」细粒度串行，避免无关团队或无关资源互相排队。
+ */
+const resolveResourceQuotaLockKey = ({
+  teamId,
+  resource
+}: {
+  teamId: string;
+  resource: TeamResourceQuotaType;
+}): string => {
+  const licenseData = getSystemInstanceConfig().license.data;
+  if (resource === 'app' && typeof licenseData?.maxApps === 'number' && licenseData.maxApps > 0) {
+    return 'quota:instance:app';
+  }
+  if (
+    resource === 'dataset' &&
+    typeof licenseData?.maxDatasets === 'number' &&
+    licenseData.maxDatasets > 0
+  ) {
+    return 'quota:instance:dataset';
+  }
+  return `quota:team:${String(teamId)}:${resource}`;
+};
+
+/**
+ * 串行化「配额计数校验 + 资源落库提交」临界区，防止并发创建绕过团队或 License 数量上限。
+ * 复用带排队重试的 Redis 并发租约（concurrency=1），正常并发请求会短暂排队而非直接失败；
+ * 同异步调用链内支持按锁 key 重入，供外层事务先持锁、内层 `onCreateApp` 复用同一租约。
+ */
+export const withTeamResourceQuotaLock = async <T>(
+  {
+    teamId,
+    resource
+  }: {
+    teamId: string;
+    resource: TeamResourceQuotaType;
+  },
+  fn: (lease: RedisLeaseContext) => Promise<T>
+): Promise<T> => {
+  const key = resolveResourceQuotaLockKey({ teamId, resource });
+  const held = heldResourceQuotaLeases.getStore();
+  const existingLease = held?.get(key);
+  if (existingLease) {
+    existingLease.assertValid();
+    return fn(existingLease);
+  }
+
+  return resourceQuotaLeaseCache.withConcurrency({
+    key,
+    label: `team-resource-quota:${resource}`,
+    concurrency: 1,
+    ttlMs: RESOURCE_QUOTA_LOCK_TTL_MS,
+    waitTimeoutMs: RESOURCE_QUOTA_LOCK_WAIT_TIMEOUT_MS,
+    retryIntervalMs: RESOURCE_QUOTA_LOCK_RETRY_INTERVAL_MS,
+    fn: (lease) => {
+      const nextHeld = new Map(held);
+      nextHeld.set(key, lease);
+      return heldResourceQuotaLeases.run(nextHeld, async () => {
+        const result = await fn(lease);
+        lease.assertValid();
+        return result;
+      });
+    }
+  });
+};
 
 export type TeamAIPointBalance = Pick<TeamPlanStatusType, 'totalPoints' | 'usedPoints'>;
 
@@ -166,7 +256,7 @@ export const checkDatasetIndexLimit = async ({
 
 export const checkTeamDatasetLimit = async (teamId: string) => {
   const [{ standard }, datasetCount] = await Promise.all([
-    getTeamStandPlan({ teamId }),
+    getTeamStandPlan({ teamId, readPreference: ReadPreference.PRIMARY }),
     MongoDataset.countDocuments({
       teamId,
       type: { $ne: DatasetTypeEnum.folder }

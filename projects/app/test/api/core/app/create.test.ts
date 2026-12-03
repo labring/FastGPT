@@ -2,7 +2,10 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 
 import * as createapi from '@/pages/api/core/app/create';
+import * as folderCreateApi from '@/pages/api/core/app/folder/create';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
+import { configureAgentQuota } from './quotaTestUtils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
@@ -635,4 +638,67 @@ describe('generic app creation folder depth', () => {
       expect(await MongoApp.countDocuments({ name: 'invalid-deep-leaf' })).toBe(0);
     }
   );
+
+  it('serializes concurrent app creations at maxAppAmount boundary', async () => {
+    configureAgentQuota();
+    const { owner } = await getFakeUsers(0);
+    await MongoApp.insertMany(
+      Array.from({ length: 9 }, (_, index) => ({
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        name: `existing-${index}`,
+        type: AppTypeEnum.simple
+      }))
+    );
+
+    const results = await Promise.all(
+      Array.from({ length: 4 }, (_, index) =>
+        Call<CreateAppBodyType, EmptyRequestParams, string>(createapi.default, {
+          auth: owner,
+          body: { name: `concurrent-app-${index}`, type: AppTypeEnum.simple, nodes: [] }
+        })
+      )
+    );
+
+    expect(results.filter((res) => res.code === 200)).toHaveLength(1);
+    expect(results.filter((res) => res.error === TeamErrEnum.appAmountNotEnough)).toHaveLength(3);
+    expect(await MongoApp.countDocuments({ teamId: owner.teamId, type: AppTypeEnum.simple })).toBe(
+      10
+    );
+  });
+
+  it('serializes concurrent folder creations across create and folder/create at appFolderMaxAmount', async () => {
+    const { owner } = await getFakeUsers(0);
+    const previousMax = getTestInstanceConfig().resource.appFolderMaxAmount;
+    getTestInstanceConfig().resource.appFolderMaxAmount = 2;
+    try {
+      await MongoApp.create({
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        name: 'existing-folder',
+        type: AppTypeEnum.folder
+      });
+
+      const results = await Promise.all([
+        Call<CreateAppBodyType, EmptyRequestParams, string>(createapi.default, {
+          auth: owner,
+          body: { name: 'via-create', type: AppTypeEnum.folder, nodes: [] }
+        }),
+        Call(folderCreateApi.default, {
+          auth: owner,
+          body: { name: 'via-folder-create', type: AppTypeEnum.folder }
+        })
+      ]);
+
+      expect(results.filter((res) => res.code === 200)).toHaveLength(1);
+      expect(
+        results.filter((res) => res.error === TeamErrEnum.appFolderAmountNotEnough)
+      ).toHaveLength(1);
+      expect(
+        await MongoApp.countDocuments({ teamId: owner.teamId, type: AppTypeEnum.folder })
+      ).toBe(2);
+    } finally {
+      getTestInstanceConfig().resource.appFolderMaxAmount = previousMax;
+    }
+  });
 });

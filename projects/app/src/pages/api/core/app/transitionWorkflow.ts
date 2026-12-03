@@ -16,6 +16,10 @@ import {
 } from '@fastgpt/global/openapi/core/app/common/api';
 import { getAppDraftWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
+import {
+  getAppQuotaResource,
+  withTeamResourceQuotaLock
+} from '@fastgpt/service/support/permission/teamLimit';
 
 async function handler(
   req: ApiRequestProps<TransitionWorkflowBodyType>
@@ -38,35 +42,40 @@ async function handler(
   const draftWorkflow = await getAppDraftWorkflow(app._id, app);
   assertWorkflowDocumentStructure(draftWorkflow);
   if (createNew) {
-    const { appId } = await mongoSessionRun(async (session) => {
-      // Copy avatar
-      const avatar = await copyAvatarImage({
-        teamId,
-        imageUrl: app.avatar,
-        temporary: true,
-        session
-      });
+    const { appId } = await withTeamResourceQuotaLock(
+      { teamId, resource: getAppQuotaResource(AppTypeEnum.workflow) },
+      (lease) =>
+        mongoSessionRun(async (session) => {
+          // Copy avatar
+          const avatar = await copyAvatarImage({
+            teamId,
+            imageUrl: app.avatar,
+            temporary: true,
+            session
+          });
 
-      const appId = await onCreateApp({
-        parentId: app.parentId,
-        name: app.name + ' Copy',
-        avatar,
-        type: AppTypeEnum.workflow,
-        nodes: draftWorkflow.nodes,
-        edges: draftWorkflow.edges,
-        chatConfig: draftWorkflow.chatConfig,
-        referenceSnapshots: draftWorkflow.referenceSnapshots,
-        teamId,
-        tmbId,
-        isRoot,
-        session
-      });
-      await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
+          const appId = await onCreateApp({
+            parentId: app.parentId,
+            name: app.name + ' Copy',
+            avatar,
+            type: AppTypeEnum.workflow,
+            nodes: draftWorkflow.nodes,
+            edges: draftWorkflow.edges,
+            chatConfig: draftWorkflow.chatConfig,
+            referenceSnapshots: draftWorkflow.referenceSnapshots,
+            teamId,
+            tmbId,
+            isRoot,
+            session
+          });
+          await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
+          lease.assertValid();
 
-      return {
-        appId
-      };
-    });
+          return {
+            appId
+          };
+        })
+    );
 
     return TransitionWorkflowResponseSchema.parse({ id: appId });
   }

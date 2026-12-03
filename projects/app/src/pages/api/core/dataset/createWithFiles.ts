@@ -37,7 +37,10 @@ import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { createResourceDefaultCollaborators } from '@fastgpt/service/support/permission/controller';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
-import { checkTeamDatasetLimit } from '@fastgpt/service/support/permission/teamLimit';
+import {
+  checkTeamDatasetLimit,
+  withTeamResourceQuotaLock
+} from '@fastgpt/service/support/permission/teamLimit';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import {
   addAuditLog,
@@ -108,9 +111,6 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
           { type: 'llm', vision: true, optional: true, authorizedIds }
         );
 
-  // check limit
-  await checkTeamDatasetLimit(teamId);
-
   // fileId 由客户端传入，必须先绑定到当前团队，避免把其他团队的临时对象移入本团队。
   for (const file of files) {
     if (!isAuthorizedTempFileS3Key({ key: file.fileId, teamId })) {
@@ -119,92 +119,103 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
   }
 
   try {
-    const { response: result, createdCollections } = await mongoSessionRun(async (session) => {
-      // 1. Create dataset
-      const [dataset] = await MongoDataset.create(
-        [
-          {
-            ...parseParentIdInMongo(parentId),
-            name,
-            teamId,
+    const { response: result, createdCollections } = await withTeamResourceQuotaLock(
+      { teamId, resource: 'dataset' },
+      async (lease) => {
+        await checkTeamDatasetLimit(teamId);
+        lease.assertValid();
+
+        return await mongoSessionRun(async (session) => {
+          lease.assertValid();
+          // 1. Create dataset
+          const [dataset] = await MongoDataset.create(
+            [
+              {
+                ...parseParentIdInMongo(parentId),
+                name,
+                teamId,
+                tmbId,
+                vectorModelId: vectorModelData.modelId,
+                agentModelId: agentModelData.modelId,
+                ...(vlmModelData?.modelId && { vlmModelId: vlmModelData.modelId }),
+                avatar,
+                intro: '',
+                type: DatasetTypeEnum.dataset,
+                ...(sangforFileParseConfig && { sangforFileParseConfig })
+              }
+            ],
+            { session, ordered: true }
+          );
+
+          // 2. Create permission
+          await createResourceDefaultCollaborators({
+            resource: dataset,
+            resourceType: PerResourceTypeEnum.dataset,
             tmbId,
-            vectorModelId: vectorModelData.modelId,
-            agentModelId: agentModelData.modelId,
-            ...(vlmModelData?.modelId && { vlmModelId: vlmModelData.modelId }),
-            avatar,
-            intro: '',
-            type: DatasetTypeEnum.dataset,
-            ...(sangforFileParseConfig && { sangforFileParseConfig })
+            session
+          });
+
+          // 3. Refresh avatar
+          await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
+
+          // 4. Move temp files to dataset directory and create collections
+          const bucket = new S3PrivateBucket();
+          const createdCollections: Array<{ _id: string; name: string }> = [];
+
+          for (const file of files) {
+            const { fileKey: newKey } = getFileS3Key.dataset({
+              datasetId: String(dataset._id),
+              filename: file.name
+            });
+
+            await bucket.move({
+              from: file.fileId,
+              to: newKey
+            });
+
+            const { collectionId } = await createCollectionAndInsertData({
+              dataset,
+              modelAuthContext: { modelHandle, authorizedIds },
+              createCollectionParams: {
+                datasetId: dataset._id,
+                teamId,
+                tmbId,
+                type: DatasetCollectionTypeEnum.file,
+                name: file.name,
+                fileId: newKey,
+                metadata: {
+                  relatedImgId: newKey
+                },
+                trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+                chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
+                chunkTriggerMinSize: 1000,
+                chunkSettingMode: ChunkSettingModeEnum.auto,
+                chunkSplitMode: DataChunkSplitModeEnum.paragraph,
+                chunkSize: 1024,
+                indexSize: 512,
+                customPdfParse: false
+              },
+              session
+            });
+            createdCollections.push({ _id: collectionId, name: file.name });
           }
-        ],
-        { session, ordered: true }
-      );
 
-      // 2. Create permission
-      await createResourceDefaultCollaborators({
-        resource: dataset,
-        resourceType: PerResourceTypeEnum.dataset,
-        tmbId,
-        session
-      });
+          lease.assertValid();
 
-      // 3. Refresh avatar
-      await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
-
-      // 4. Move temp files to dataset directory and create collections
-      const bucket = new S3PrivateBucket();
-      const createdCollections: Array<{ _id: string; name: string }> = [];
-
-      for (const file of files) {
-        const { fileKey: newKey } = getFileS3Key.dataset({
-          datasetId: String(dataset._id),
-          filename: file.name
-        });
-
-        await bucket.move({
-          from: file.fileId,
-          to: newKey
-        });
-
-        const { collectionId } = await createCollectionAndInsertData({
-          dataset,
-          modelAuthContext: { modelHandle, authorizedIds },
-          createCollectionParams: {
-            datasetId: dataset._id,
-            teamId,
-            tmbId,
-            type: DatasetCollectionTypeEnum.file,
-            name: file.name,
-            fileId: newKey,
-            metadata: {
-              relatedImgId: newKey
+          return {
+            response: {
+              datasetId: dataset._id,
+              name: dataset.name,
+              avatar: dataset.avatar,
+              vectorModel: {
+                model: vectorModelData.model
+              }
             },
-            trainingType: DatasetCollectionDataProcessModeEnum.chunk,
-            chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
-            chunkTriggerMinSize: 1000,
-            chunkSettingMode: ChunkSettingModeEnum.auto,
-            chunkSplitMode: DataChunkSplitModeEnum.paragraph,
-            chunkSize: 1024,
-            indexSize: 512,
-            customPdfParse: false
-          },
-          session
+            createdCollections
+          };
         });
-        createdCollections.push({ _id: collectionId, name: file.name });
       }
-
-      return {
-        response: {
-          datasetId: dataset._id,
-          name: dataset.name,
-          avatar: dataset.avatar,
-          vectorModel: {
-            model: vectorModelData.model
-          }
-        },
-        createdCollections
-      };
-    });
+    );
 
     await enqueueDatasetTrainingBatch({
       teamId,

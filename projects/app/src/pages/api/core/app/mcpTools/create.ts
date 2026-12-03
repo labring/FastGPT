@@ -4,7 +4,6 @@ import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/u
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { onCreateApp } from '../create';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getMCPToolSetRuntimeNode } from '@fastgpt/global/core/app/tool/mcpTool/utils';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
@@ -46,28 +45,23 @@ async function handler(
 
   const formatedHeaderAuth = storeSecretValue(headerSecret);
 
-  const mcpToolsId = await mongoSessionRun(async (session) => {
-    const toolSetRuntimeNode = getMCPToolSetRuntimeNode({
-      url,
-      toolList,
-      name,
-      avatar: avatar ?? undefined,
-      headerSecret: formatedHeaderAuth
-    });
-    const mcpToolsId = await onCreateApp({
-      name,
-      avatar: avatar ?? undefined,
-      parentId,
-      teamId,
-      tmbId,
-      type: AppTypeEnum.mcpToolSet,
-      nodes: [toolSetRuntimeNode],
-      storageNodes: encodeMcpToolSetNodesForStorage([toolSetRuntimeNode]),
-      inheritPermission,
-      session
-    });
-
-    return mcpToolsId;
+  const toolSetRuntimeNode = getMCPToolSetRuntimeNode({
+    url,
+    toolList,
+    name,
+    avatar: avatar ?? undefined,
+    headerSecret: formatedHeaderAuth
+  });
+  const mcpToolsId = await onCreateApp({
+    name,
+    avatar: avatar ?? undefined,
+    parentId,
+    teamId,
+    tmbId,
+    type: AppTypeEnum.mcpToolSet,
+    nodes: [toolSetRuntimeNode],
+    storageNodes: encodeMcpToolSetNodesForStorage([toolSetRuntimeNode]),
+    inheritPermission
   });
 
   pushTrack.createApp({

@@ -27,7 +27,8 @@ import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { getAuthorizedModelIds } from '@fastgpt/service/support/permission/model/auth';
 import {
   checkTeamDatasetFolderLimit,
-  checkTeamDatasetLimit
+  checkTeamDatasetLimit,
+  withTeamResourceQuotaLock
 } from '@fastgpt/service/support/permission/teamLimit';
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
 import { addAuditLog, getI18nDatasetType } from '@fastgpt/service/support/user/audit/util';
@@ -105,63 +106,71 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetResponse> {
     return modelHandle.getDefaultModelData('datasetImageLLM', { authorizedIds });
   })();
 
-  // 目录和知识库分别计入不同配额，通用入口应与专用目录入口保持一致。
-  if (type === DatasetTypeEnum.folder) {
-    await checkTeamDatasetFolderLimit({ teamId });
-  } else {
-    await checkTeamDatasetLimit(teamId);
-  }
+  const isFolder = type === DatasetTypeEnum.folder;
+  const datasetId = await withTeamResourceQuotaLock(
+    { teamId, resource: isFolder ? 'datasetFolder' : 'dataset' },
+    async (lease) => {
+      // 目录和知识库分别计入不同配额，在配额锁内校验并持续持有至事务提交完成。
+      if (isFolder) {
+        await checkTeamDatasetFolderLimit({ teamId });
+      } else {
+        await checkTeamDatasetLimit(teamId);
+      }
+      lease.assertValid();
 
-  const datasetId = await mongoSessionRun(async (session) => {
-    const ancestorIds =
-      type === DatasetTypeEnum.folder
-        ? await getFolderAncestorIdsFromParentId({
-            parentId: parentId ? String(parentId) : null,
-            findFolder: (id) =>
-              MongoDataset.findOne({ _id: id, teamId, type: DatasetTypeEnum.folder })
-                .select('_id parentId')
-                .session(session)
-                .lean()
-          })
-        : undefined;
-    const [dataset] = await MongoDataset.create(
-      [
-        {
-          ...parseParentIdInMongo(parentId),
-          ...(ancestorIds ? { ancestorIds } : {}),
-          name,
-          intro,
-          teamId,
+      return await mongoSessionRun(async (session) => {
+        const ancestorIds = isFolder
+          ? await getFolderAncestorIdsFromParentId({
+              parentId: parentId ? String(parentId) : null,
+              findFolder: (id) =>
+                MongoDataset.findOne({ _id: id, teamId, type: DatasetTypeEnum.folder })
+                  .select('_id parentId')
+                  .session(session)
+                  .lean()
+            })
+          : undefined;
+        lease.assertValid();
+        const [dataset] = await MongoDataset.create(
+          [
+            {
+              ...parseParentIdInMongo(parentId),
+              ...(ancestorIds ? { ancestorIds } : {}),
+              name,
+              intro,
+              teamId,
+              tmbId,
+              vectorModelId: vectorModelStore.modelId,
+              agentModelId: agentModelStore.modelId,
+              ...(vlmModelStore?.modelId && { vlmModelId: vlmModelStore.modelId }),
+              avatar,
+              type,
+              apiDatasetServer,
+              // 创建即开启同步时，collection 权限同步置位，避免「同步已开但读路径未启用」；
+              // folder 类型 dataset 只承载子知识库，不开启 collection 权限。
+              ...(apiDatasetServer?.permissionSync === true &&
+                !isFolder && { collectionPermissionEnabled: true }),
+              ...(sangforFileParseConfig && { sangforFileParseConfig }),
+              // folder 与普通知识库均支持独立态创建；未传时 schema 已按继承态解析。
+              inheritPermission
+            }
+          ],
+          { session, ordered: true }
+        );
+
+        await createResourceDefaultCollaborators({
+          resource: dataset,
+          resourceType: PerResourceTypeEnum.dataset,
           tmbId,
-          vectorModelId: vectorModelStore.modelId,
-          agentModelId: agentModelStore.modelId,
-          ...(vlmModelStore?.modelId && { vlmModelId: vlmModelStore.modelId }),
-          avatar,
-          type,
-          apiDatasetServer,
-          // 创建即开启同步时，collection 权限同步置位，避免「同步已开但读路径未启用」；
-          // folder 类型 dataset 只承载子知识库，不开启 collection 权限。
-          ...(apiDatasetServer?.permissionSync === true &&
-            type !== DatasetTypeEnum.folder && { collectionPermissionEnabled: true }),
-          ...(sangforFileParseConfig && { sangforFileParseConfig }),
-          // folder 与普通知识库均支持独立态创建；未传时 schema 已按继承态解析。
-          inheritPermission
-        }
-      ],
-      { session, ordered: true }
-    );
+          session
+        });
 
-    await createResourceDefaultCollaborators({
-      resource: dataset,
-      resourceType: PerResourceTypeEnum.dataset,
-      tmbId,
-      session
-    });
+        await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
+        lease.assertValid();
 
-    await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
-
-    return dataset._id;
-  });
+        return dataset._id;
+      });
+    }
+  );
 
   pushTrack.createDataset({
     type,

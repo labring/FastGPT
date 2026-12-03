@@ -11,8 +11,11 @@ import {
   checkDatasetIndexLimit,
   checkTeamDatasetLimit,
   checkTeamDatasetSyncPermission,
-  checkTeamSandboxPermission
+  checkTeamSandboxPermission,
+  getAppQuotaResource,
+  withTeamResourceQuotaLock
 } from '@fastgpt/service/support/permission/teamLimit';
+import { LeaseCache } from '@fastgpt/dal/redis/caches';
 import * as walletUtils from '@fastgpt/service/support/wallet/sub/utils';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
@@ -20,7 +23,7 @@ import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSc
 import * as vectorController from '@fastgpt/service/common/vectorDB/controller';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
-import { AppTypeList } from '@fastgpt/global/core/app/constants';
+import { AppTypeEnum, AppTypeList } from '@fastgpt/global/core/app/constants';
 import { effectiveTeamMemberStatuses } from '@fastgpt/global/support/user/team/constant';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
@@ -960,5 +963,116 @@ describe('checkTeamSandboxPermission', () => {
     vi.spyOn(walletUtils, 'getTeamStandPlan').mockResolvedValue(mockStandard as any);
 
     await expect(checkTeamSandboxPermission(mockTeamId)).resolves.toBeUndefined();
+  });
+});
+
+describe('withTeamResourceQuotaLock', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    getTestInstanceConfig().license.data = undefined;
+  });
+
+  it('将应用类型正确映射到配额资源桶', () => {
+    expect(getAppQuotaResource(AppTypeEnum.simple)).toBe('app');
+    expect(getAppQuotaResource(AppTypeEnum.workflow)).toBe('app');
+    expect(getAppQuotaResource(AppTypeEnum.chatAgent)).toBe('app');
+    expect(getAppQuotaResource(AppTypeEnum.workflowTool)).toBe('tool');
+    expect(getAppQuotaResource(AppTypeEnum.mcpToolSet)).toBe('tool');
+    expect(getAppQuotaResource(AppTypeEnum.httpToolSet)).toBe('tool');
+    expect(getAppQuotaResource(AppTypeEnum.folder)).toBe('appFolder');
+    expect(getAppQuotaResource(AppTypeEnum.toolFolder)).toBe('appFolder');
+  });
+
+  it('无实例 License 上限时按团队与资源类型串行化并发请求并排队执行', async () => {
+    const withConcurrencySpy = vi.spyOn(LeaseCache.prototype, 'withConcurrency');
+    const order: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    const firstEntered = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let allowFirstExit: (() => void) | undefined;
+    const firstHold = new Promise<void>((resolve) => {
+      allowFirstExit = resolve;
+    });
+
+    const first = withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async () => {
+      order.push('first:start');
+      releaseFirst?.();
+      await firstHold;
+      order.push('first:end');
+      return 'first';
+    });
+
+    await firstEntered;
+
+    const second = withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async () => {
+      order.push('second:start');
+      order.push('second:end');
+      return 'second';
+    });
+
+    const otherResource = withTeamResourceQuotaLock(
+      { teamId: mockTeamId, resource: 'dataset' },
+      async () => {
+        order.push('dataset:run');
+        return 'dataset';
+      }
+    );
+
+    await expect(otherResource).resolves.toBe('dataset');
+    expect(order).toEqual(['first:start', 'dataset:run']);
+
+    allowFirstExit?.();
+    await expect(Promise.all([first, second])).resolves.toEqual(['first', 'second']);
+    expect(order).toEqual([
+      'first:start',
+      'dataset:run',
+      'first:end',
+      'second:start',
+      'second:end'
+    ]);
+    expect(withConcurrencySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: `quota:team:${mockTeamId}:app`,
+        concurrency: 1
+      })
+    );
+  });
+
+  it('配置实例 License 上限时升级为实例级锁，跨团队串行', async () => {
+    const withConcurrencySpy = vi.spyOn(LeaseCache.prototype, 'withConcurrency');
+    getTestInstanceConfig().license.data = { maxApps: 10, maxDatasets: 5 };
+
+    await withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async () => 'ok');
+    await withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'dataset' }, async () => 'ok');
+
+    expect(withConcurrencySpy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ key: 'quota:instance:app', concurrency: 1 })
+    );
+    expect(withConcurrencySpy).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ key: 'quota:instance:dataset', concurrency: 1 })
+    );
+  });
+
+  it('同异步调用链内支持同 key 重入且复用外层租约不死锁', async () => {
+    const withConcurrencySpy = vi.spyOn(LeaseCache.prototype, 'withConcurrency');
+
+    const result = await withTeamResourceQuotaLock(
+      { teamId: mockTeamId, resource: 'app' },
+      async (outerLease) => {
+        return await withTeamResourceQuotaLock(
+          { teamId: mockTeamId, resource: 'app' },
+          async (innerLease) => {
+            expect(innerLease).toBe(outerLease);
+            return 'reentrant';
+          }
+        );
+      }
+    );
+
+    expect(result).toBe('reentrant');
+    expect(withConcurrencySpy).toHaveBeenCalledTimes(1);
   });
 });

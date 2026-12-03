@@ -479,4 +479,39 @@ describe('Copy', () => {
       );
     }
   );
+
+  it('serializes concurrent app copies at maxAppAmount boundary', async () => {
+    configureAgentQuota();
+    const { owner } = await getFakeUsers(0);
+    const sourceId = await createapi.onCreateApp({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      name: 'source-agent',
+      type: AppTypeEnum.simple,
+      nodes: []
+    });
+    await MongoApp.insertMany(
+      Array.from({ length: 8 }, (_, index) => ({
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        name: `existing-${index}`,
+        type: AppTypeEnum.simple
+      }))
+    );
+
+    const results = await Promise.all(
+      Array.from({ length: 3 }, () =>
+        Call<CopyAppBodyType, Record<string, never>, CopyAppResponseType>(copyapi.default, {
+          auth: owner,
+          body: { appId: sourceId }
+        })
+      )
+    );
+
+    expect(results.filter((res) => res.code === 200)).toHaveLength(1);
+    expect(results.filter((res) => res.error === TeamErrEnum.appAmountNotEnough)).toHaveLength(2);
+    expect(await MongoApp.countDocuments({ teamId: owner.teamId, type: AppTypeEnum.simple })).toBe(
+      10
+    );
+  });
 });

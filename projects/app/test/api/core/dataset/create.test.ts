@@ -9,6 +9,7 @@ import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import createHandler from '@/pages/api/core/dataset/create';
+import createWithFilesHandler from '@/pages/api/core/dataset/createWithFiles';
 import folderCreateHandler from '@/pages/api/core/dataset/folder/create';
 import {
   CreateDatasetBodySchema,
@@ -523,4 +524,69 @@ describe('generic dataset creation parent checks', () => {
       expect(await MongoDataset.countDocuments({ parentId: parent._id })).toBe(0);
     }
   );
+
+  it('serializes concurrent dataset creations across create and createWithFiles under instance license cap', async () => {
+    const teamA = await getUser('license-team-a');
+    const teamB = await getUser('license-team-b');
+    const baseline = await MongoDataset.countDocuments({ type: { $ne: DatasetTypeEnum.folder } });
+    const previousLicenseData = getSystemInstanceConfig().license.data;
+    getSystemInstanceConfig().license.data = { maxDatasets: baseline + 1 };
+    try {
+      const results = await Promise.all([
+        Call<CreateDatasetBody, Record<string, never>, CreateDatasetResponse>(createHandler, {
+          auth: teamA,
+          body: { name: 'team-a-dataset', intro: '', avatar: '', type: DatasetTypeEnum.dataset }
+        }),
+        Call(createWithFilesHandler, {
+          auth: teamB,
+          body: { datasetParams: { name: 'team-b-dataset', avatar: '' }, files: [] }
+        })
+      ]);
+
+      expect(results.filter((res) => res.code === 200)).toHaveLength(1);
+      expect(
+        results.filter((res) => res.error === SystemErrEnum.licenseDatasetAmountLimit)
+      ).toHaveLength(1);
+      expect(await MongoDataset.countDocuments({ type: { $ne: DatasetTypeEnum.folder } })).toBe(
+        baseline + 1
+      );
+    } finally {
+      getSystemInstanceConfig().license.data = previousLicenseData;
+    }
+  });
+
+  it('serializes concurrent dataset folder creations across create and folder/create at datasetFolderMaxAmount', async () => {
+    const { owner } = await getFakeUsers(0);
+    const previousMax = getTestInstanceConfig().resource.datasetFolderMaxAmount;
+    getTestInstanceConfig().resource.datasetFolderMaxAmount = 2;
+    try {
+      await MongoDataset.create({
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        name: 'existing-dataset-folder',
+        type: DatasetTypeEnum.folder
+      });
+
+      const results = await Promise.all([
+        Call<CreateDatasetBody, Record<string, never>, CreateDatasetResponse>(createHandler, {
+          auth: owner,
+          body: { name: 'via-create', intro: '', avatar: '', type: DatasetTypeEnum.folder }
+        }),
+        Call(folderCreateHandler, {
+          auth: owner,
+          body: { name: 'via-folder-create', intro: '' }
+        })
+      ]);
+
+      expect(results.filter((res) => res.code === 200)).toHaveLength(1);
+      expect(
+        results.filter((res) => res.error === TeamErrEnum.datasetFolderAmountNotEnough)
+      ).toHaveLength(1);
+      expect(
+        await MongoDataset.countDocuments({ teamId: owner.teamId, type: DatasetTypeEnum.folder })
+      ).toBe(2);
+    } finally {
+      getTestInstanceConfig().resource.datasetFolderMaxAmount = previousMax;
+    }
+  });
 });
