@@ -19,7 +19,10 @@ type AdminFallbackConfig<TFallback> = ConfigType & {
   fallback: TFallback;
 };
 
-type WithFallbackConfig<TArgs extends { config?: ConfigType }, TFallback> = Omit<TArgs, 'config'> & {
+type WithFallbackConfig<TArgs extends { config?: ConfigType }, TFallback> = Omit<
+  TArgs,
+  'config'
+> & {
   config: AdminFallbackConfig<TFallback>;
 };
 
@@ -30,10 +33,10 @@ type AdminRequestFn<TArgs extends { config?: ConfigType }> = {
   <T = undefined>(args: TArgs): Promise<T | AdminProUnavailableFallback>;
 };
 
-const hasFallbackConfig = <TFallback>(
-  config: ConfigType | AdminFallbackConfig<TFallback> | undefined
-): config is AdminFallbackConfig<TFallback> =>
-  typeof config === 'object' && config !== null && 'fallback' in config;
+const hasFallbackArgs = <TArgs extends { config?: ConfigType }, TFallback>(
+  args: TArgs | WithFallbackConfig<TArgs, TFallback>
+): args is WithFallbackConfig<TArgs, TFallback> =>
+  typeof args.config === 'object' && args.config !== null && 'fallback' in args.config;
 
 const createEmptyPaginationFallback = (): AdminProUnavailableFallback => ({ total: 0, list: [] });
 
@@ -103,7 +106,7 @@ const createAdminRequestMethod = <TArgs extends { config?: ConfigType }>(
   function adminRequest<T = undefined, TFallback = AdminProUnavailableFallback>(
     args: TArgs | WithFallbackConfig<TArgs, TFallback>
   ): Promise<T | TFallback | AdminProUnavailableFallback> {
-    if (hasFallbackConfig(args.config)) {
+    if (hasFallbackArgs(args)) {
       const { fallback, ...requestConfig } = args.config;
       return method<T>({ ...args, config: requestConfig } as TArgs).catch((error) =>
         degradeProUnavailable(error, fallback)
