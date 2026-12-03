@@ -1,11 +1,15 @@
 import { createHash } from 'node:crypto';
 import type { mongo } from 'mongoose';
 import { Types, type ClientSession } from '@fastgpt/service/common/mongo';
+import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
 import { teamPoint } from '@fastgpt/service/support/wallet/sub/utils';
-import { getTrainingUsageItems } from '@fastgpt/service/support/wallet/usage/controller';
+import {
+  buildTrainingUsageItems,
+  type TrainingUsageModelRef
+} from '@fastgpt/service/support/wallet/usage/controller';
 import {
   UsageCollectionName,
   UsageItemCollectionName
@@ -69,23 +73,34 @@ const deterministicId = (input: string) =>
   new Types.ObjectId(createHash('sha256').update(input).digest().subarray(0, 12));
 
 const getBillItems = ({ scope, usageId, dataset, time }: Bill) => {
-  const model = (id: unknown, name: unknown) => {
-    if (typeof id === 'string' && id.trim()) return id;
-    if (id instanceof Types.ObjectId) return String(id);
-    return typeof name === 'string' && name.trim() ? name : undefined;
+  const resolveModelField = (id: unknown, name: unknown): TrainingUsageModelRef | undefined => {
+    if (id instanceof Types.ObjectId) return { modelId: normalizeEntityId(String(id)) };
+    if (typeof id === 'string') {
+      const trimmed = id.trim();
+      if (trimmed) {
+        return isValidEntityId(trimmed)
+          ? { modelId: normalizeEntityId(trimmed) }
+          : { model: trimmed };
+      }
+    }
+    if (typeof name === 'string') {
+      const trimmed = name.trim();
+      if (trimmed) return { model: trimmed };
+    }
+    return undefined;
   };
-  const embedding = model(dataset.vectorModelId, dataset.vectorModel);
-  const agent = model(dataset.agentModelId, dataset.agentModel);
-  const vlm = model(dataset.vlmModelId, dataset.vlmModel);
+  const embedding = resolveModelField(dataset.vectorModelId, dataset.vectorModel);
+  const agent = resolveModelField(dataset.agentModelId, dataset.agentModel);
+  const vlm = resolveModelField(dataset.vlmModelId, dataset.vlmModel);
   if (!embedding) throw new MigrationRecordError(errorMessage('embeddingModelMissing'));
 
-  // 与业务建单使用相同的零用量明细，迁移单独提供可重放的 ID 与切换时间。
-  return getTrainingUsageItems({
+  // 复用共享六类训练明细定义；保留来源字段语义，合法 *ModelId 归一化小写写入 modelId，历史 *Model 保留原值写入 model。
+  return buildTrainingUsageItems({
     teamId: String(scope.teamId),
     usageId: String(usageId),
-    vectorModelId: embedding,
-    agentModelId: agent,
-    vllmModelId: vlm
+    vector: embedding,
+    agent,
+    vlm
   }).map((item) => ({
     ...item,
     _id: deterministicId(`${usageId}:${item.itemType}`),
