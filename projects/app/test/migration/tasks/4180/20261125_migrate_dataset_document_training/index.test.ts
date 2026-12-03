@@ -1348,4 +1348,105 @@ describe('文档级训练存量迁移', () => {
     );
     expect(await usages.countDocuments()).toBe(2);
   });
+
+  it('迁移账单按合法 ObjectId 与历史模型名分别写入 modelId 和 model', async () => {
+    const db = getDb();
+    const vectorObjectId = id(201);
+    const agentObjectId = id(202);
+    const modernDatasetId = id(203);
+    const modernCollectionId = id(204);
+    const legacyDatasetId = id(205);
+    const legacyCollectionId = id(206);
+
+    await db.collection('datasets').insertMany([
+      {
+        _id: modernDatasetId,
+        teamId: scope.teamId,
+        type: 'dataset',
+        vectorModelId: vectorObjectId,
+        agentModelId: String(agentObjectId)
+      },
+      {
+        _id: legacyDatasetId,
+        teamId: scope.teamId,
+        type: 'dataset',
+        vectorModel: 'text-embedding-3-small',
+        agentModel: 'qwen3.6-flash'
+      }
+    ]);
+    await db.collection('dataset_collections').insertMany([
+      {
+        _id: modernCollectionId,
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        datasetId: modernDatasetId,
+        type: 'file',
+        name: 'modern.txt'
+      },
+      {
+        _id: legacyCollectionId,
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        datasetId: legacyDatasetId,
+        type: 'file',
+        name: 'legacy.txt'
+      }
+    ]);
+    await db.collection('dataset_trainings').insertMany([
+      {
+        _id: id(207),
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        datasetId: modernDatasetId,
+        collectionId: modernCollectionId,
+        mode: 'parse',
+        retryCount: 3
+      },
+      {
+        _id: id(208),
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        datasetId: legacyDatasetId,
+        collectionId: legacyCollectionId,
+        mode: 'parse',
+        retryCount: 3
+      }
+    ]);
+
+    expect(await migrateDatasetDocumentTraining(createContext())).toMatchObject({
+      documents: 2,
+      parse: 2
+    });
+
+    const modernUsage = await db
+      .collection('usages')
+      .findOne({ trainingCollectionId: modernCollectionId });
+    const legacyUsage = await db
+      .collection('usages')
+      .findOne({ trainingCollectionId: legacyCollectionId });
+    expect(modernUsage).toBeTruthy();
+    expect(legacyUsage).toBeTruthy();
+
+    const modernItems = await db
+      .collection('usage_items')
+      .find({ usageId: modernUsage!._id })
+      .sort({ itemType: 1 })
+      .toArray();
+    expect(modernItems).toHaveLength(4);
+    expect(modernItems[0]).toMatchObject({ modelId: String(vectorObjectId) });
+    expect(modernItems[0]).not.toHaveProperty('model');
+    expect(modernItems.slice(1).every((item) => item.modelId === String(agentObjectId))).toBe(true);
+    expect(modernItems.every((item) => item.model === undefined)).toBe(true);
+
+    const legacyItems = await db
+      .collection('usage_items')
+      .find({ usageId: legacyUsage!._id })
+      .sort({ itemType: 1 })
+      .toArray();
+    expect(legacyItems).toHaveLength(4);
+    expect(legacyItems[0]).toMatchObject({ model: 'text-embedding-3-small' });
+    expect(legacyItems[0]).not.toHaveProperty('modelId');
+    expect(legacyItems.slice(1).every((item) => item.model === 'qwen3.6-flash')).toBe(true);
+    expect(legacyItems.every((item) => item.modelId === undefined)).toBe(true);
+  });
 });

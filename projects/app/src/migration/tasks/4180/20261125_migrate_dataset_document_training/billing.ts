@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { mongo } from 'mongoose';
 import { Types, type ClientSession } from '@fastgpt/service/common/mongo';
+import { isObjectId } from '@fastgpt/global/common/string/utils';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
@@ -70,9 +71,9 @@ const deterministicId = (input: string) =>
 
 const getBillItems = ({ scope, usageId, dataset, time }: Bill) => {
   const model = (id: unknown, name: unknown) => {
-    if (typeof id === 'string' && id.trim()) return id;
+    if (typeof id === 'string' && id.trim()) return id.trim();
     if (id instanceof Types.ObjectId) return String(id);
-    return typeof name === 'string' && name.trim() ? name : undefined;
+    return typeof name === 'string' && name.trim() ? name.trim() : undefined;
   };
   const embedding = model(dataset.vectorModelId, dataset.vectorModel);
   const agent = model(dataset.agentModelId, dataset.agentModel);
@@ -86,8 +87,10 @@ const getBillItems = ({ scope, usageId, dataset, time }: Bill) => {
     vectorModelId: embedding,
     agentModelId: agent,
     vllmModelId: vlm
-  }).map((item) => ({
+  }).map(({ modelId, ...item }) => ({
     ...item,
+    // 仅将合法 ObjectId 写入 modelId；旧知识库回退到模型名时写入历史兼容字段 model，避免账单按 _id 强转报错。
+    ...(modelId && isObjectId(modelId) ? { modelId } : { model: modelId }),
     _id: deterministicId(`${usageId}:${item.itemType}`),
     teamId: scope.teamId,
     usageId,
