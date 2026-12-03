@@ -180,7 +180,7 @@ export const ModerationPolicy = () => {
       cancelled = true;
       operationQueueRef.current = Promise.resolve();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在首次挂载时拉取策略与插件列表
   }, []);
 
   // 当前生效服务对象
@@ -451,6 +451,10 @@ export const ModerationPolicy = () => {
   }, [policy.enabled, showTestSection, t]);
 
   const isUnsaved = Boolean(persistedPolicy && !isEqual(policy, persistedPolicy));
+  const canToggleList = plugins.length > 0;
+  const handleToggleList = () => {
+    setIsListCollapsed((prev) => !prev);
+  };
 
   return (
     <>
@@ -480,7 +484,33 @@ export const ModerationPolicy = () => {
           {policy.enabled && (
             <>
               {/* 当前生效服务 & 全部收起/展开 */}
-              <Flex alignItems={'center'} justifyContent={'space-between'} mt={4} minH={'32px'}>
+              <Flex
+                alignItems={'center'}
+                justifyContent={'space-between'}
+                mt={4}
+                minH={'32px'}
+                px={2}
+                mx={-2}
+                borderRadius={'md'}
+                transition={'background-color 0.2s'}
+                cursor={canToggleList ? 'pointer' : undefined}
+                userSelect={canToggleList ? 'none' : undefined}
+                _hover={canToggleList ? { bg: 'myGray.50' } : undefined}
+                role={canToggleList ? 'button' : undefined}
+                tabIndex={canToggleList ? 0 : undefined}
+                aria-expanded={canToggleList ? !isListCollapsed : undefined}
+                onClick={canToggleList ? handleToggleList : undefined}
+                onKeyDown={
+                  canToggleList
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleToggleList();
+                        }
+                      }
+                    : undefined
+                }
+              >
                 <Flex alignItems={'center'} gap={2}>
                   <Text fontSize={'sm'} fontWeight={'medium'} color={'myGray.900'}>
                     {t('admin:moderation.active_service')}
@@ -492,17 +522,9 @@ export const ModerationPolicy = () => {
                   </Text>
                 </Flex>
 
-                {/* 收起/展开列表按钮 */}
-                {plugins.length > 0 && (
-                  <Flex
-                    alignItems={'center'}
-                    gap={1}
-                    cursor={'pointer'}
-                    color={'myGray.600'}
-                    fontSize={'xs'}
-                    userSelect={'none'}
-                    onClick={() => setIsListCollapsed((prev) => !prev)}
-                  >
+                {/* 收起/展开列表图标 */}
+                {canToggleList && (
+                  <Flex alignItems={'center'} gap={1} color={'myGray.600'} fontSize={'xs'}>
                     <MyIcon
                       name="core/chat/chevronDown"
                       w={'24px'}
