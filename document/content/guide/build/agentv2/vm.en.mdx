@@ -1,7 +1,9 @@
 ---
 title: 'Virtual Machine Sandbox Environment'
-description: Master Agent virtual machine execution environments, session directory isolation, persistent volume mounts, startup scripts, and troubleshooting.
+description: Learn how to enable and use the Agent virtual machine, install startup dependencies, preview artifacts, and manage session files.
 ---
+
+import { Alert } from '@/components/docs/Alert';
 
 {/* Preserve incoming bookmarks for reorganized sections. */}
 
@@ -9,9 +11,6 @@ description: Master Agent virtual machine execution environments, session direct
 <span id="virtual-machine-design" />
 <span id="using-the-virtual-machine" />
 <span id="virtual-machine-debugging" />
-
-{/* Preserve incoming bookmarks for reorganized sections. */}
-
 <span id="1-session-level-isolation-and-lifecycle-management" />
 <span id="2-session-persistence" />
 <span id="3-security-constraints--escape-prevention" />
@@ -28,74 +27,116 @@ description: Master Agent virtual machine execution environments, session direct
 <span id="status-deduplication" />
 <span id="using-virtual-machines" />
 
-The Virtual Machine (VM) provides Chat Agent V2 with an isolated code execution sandbox, persistent file I/O, and runtime dependency management.
+The **Virtual Machine** (**Computer**) gives your Agent an isolated cloud environment where it can write and run Python or Node.js scripts, work with files, draw charts, and generate interactive web reports.
 
-## What is a Virtual Machine
+## What Is the Virtual Machine
 
-When analyzing complex spreadsheets, performing mathematical computations, rendering dynamic charts, or executing Skills, agents require a genuine operational runtime. The virtual machine provides an isolated containerized environment (specific Python, Node.js, and system package versions depend on the configured sandbox image), allowing agents to write and run scripts, handle errors, and generate downloadable file assets.
+When plain text responses are not enough for exact calculations, large file transformations, or rich outputs, the virtual machine lets your Agent work inside a real operating environment:
 
-Virtual machine execution relies on backend sandbox services (such as OpenSandbox or Sealos Devbox). Self-hosted operators must configure sandboxes according to the [Deployment Guide](/en/self-host).
+- **Spreadsheet and data analysis**: Read Excel or CSV files, clean and aggregate records, run statistical calculations, and export charts (such as PNG plots).
+- **Document and batch file processing**: Convert formats, split or merge files, and produce downloadable tables, documents, or archives.
+- **Interactive web reports**: Generate multi-file HTML pages with charts and scripts and preview them directly in the browser.
+- **Custom Skills and scripts**: Run published Skills and preinstalled dependencies reliably for specialized workflows.
+
+Cloud users on eligible plans can use it immediately. Self-hosted deployments (both Community and Commercial editions) require administrators to set up [OpenSandbox Configuration](/en/self-host/config/sandbox/opensandbox) first.
 
 ---
 
-## Architecture and Directory Layout
+## Getting Started and Everyday Use
 
-The platform isolates virtual machine files by tenant, application, and session identifiers:
+### 1. Enable the Virtual Machine
 
-```
-<workspaceRoot>/
-  ├── sessions/
-  │     └── <chatId>/             # Session-specific directory isolating uploaded and generated files
-  └── projects/
-        └── <versionId>/          # Shared directory mounting published Skill version bundles
-```
+- **Chat Agent V2**: Find the **Computer** row in the left configuration panel, open **Virtual machine configuration**, and turn on **Enable virtual machine** (attaching any published Skill or enabling the Sandbox system tool also activates it automatically).
+- **Workflow**: Turn on the **Computer** (virtual machine) toggle on the **Agent** node.
 
-- **Session-Level Isolation**: Each conversation uses a dedicated workspace path `sessions/<chatId>`, where user-uploaded files mount automatically.
-- **Automatic Dialog File Injection**: Files uploaded in the chat input box are automatically synchronized into the session workspace's `user_files/` directory before execution begins, allowing the Agent to read and process them via local paths.
-- **State Persistence and Reset**: The same `chatId` reuses its session directory. Sandbox instances are scoped by source, application, and user. Restarting a chat changes its context and directory; sandbox lifecycle policies govern instance recycling and volume retention.
-- **Security Isolation and Command Encoding**: Containers enforce CPU, memory, disk I/O, and network boundaries, and all executed commands are Base64-encoded before decoding inside the container to prevent shell injection.
+### 2. Upload Files and Inspect Outputs
+
+- **Automatic file sync**: Files uploaded in a conversation automatically sync into the `user_files/` folder of the active conversation's workspace (duplicates are deduplicated automatically) so the Agent can access them right away.
+- **Live readiness indicator**: The preview and chat drawer shows live status (**Preparing virtual machine**, **Upgrading virtual machine**, or **Virtual machine ready**).
+- **Virtual Machine File Manager**: Click the **Computer** icon in the upper-right corner of the debug drawer (or in chat actions) to open the file manager, browse conversation files, preview generated images (such as `revenue.png`) and HTML pages online, or download output files (such as `channel_summary.csv`).
+  - **Where each action lives**: In regular Chat and Agent debug views, upload conversation files from the **chat input box**—the VM dialog is for browsing, previewing, and downloading artifacts. In-tree file uploads, `.zip` extraction, and the interactive terminal are available in the [Skill Editing Workspace](/en/guide/build/skill/development).
+
+![Virtual machine file manager displaying generated CSV and chart files](/imgs/optimized/current/vm-files.png.webp)
+
+<Alert icon="💡" context="info">
+
+**HTML Preview Paths and Link Scope**
+
+- **Use relative asset paths**: Multi-file HTML pages generated inside the virtual machine must reference styles, scripts, and images with relative paths (such as `./assets/app.js`) instead of root `/assets/...` paths so assets load properly in preview.
+- **2-hour preview links**: Generated preview URLs are temporary read-only links valid for **2 hours**. Anyone holding the link can view relative assets inside the same workspace while it remains active—avoid sharing preview links with unauthorized users.
+
+</Alert>
 
 ---
 
 <span id="virtual-machine-lifecycle" />
 
-## Virtual Machine Lifecycle
+## Startup Scripts and Dependencies
 
-During environment initialization and execution, the platform manages the sandbox through discrete phases:
+### Built-In Runtime
 
-![Agent sandbox initialization](/imgs/diagrams/sandbox-initialization.en.light.svg)
+The official default image runs **Debian 13** with `Python 3`, `Node.js`, `Bun`, `Bash`, `Git`, `curl`, archive utilities, and CJK fonts preinstalled (exact package versions depend on the image configured by your administrator).
 
-### Startup Scripts and Dependency Management
+### Configure a Startup Script
 
-The application "Startup Script" runs after runtime acquisition, the initialization lock, and configuration and file preparation. It can install Python packages (e.g., `pip install matplotlib pandas`) or system binaries:
+If your App needs extra third-party libraries (such as data analysis, Excel, or plotting packages), enter shell commands in **Virtual machine configuration → Startup script (sh)** (up to `16 KiB`), for example:
 
-- **Preparation Order and Atomic Deployment**: Preparation runs in this order: Skill package injection → file injection → application startup script → Skill entrypoint scripts.
-  1. **Skill Package Injection**: When published Skills are attached, each Skill bundle extracts into a temporary staging directory (`.tmp-<versionId>-<random>`) and atomically swaps into `projects/<versionId>` upon completion.
-  2. **File Injection**: Files uploaded in the current conversation are written into the virtual machine.
-  3. **Application Startup Script**: Runs inside the virtual machine workspace directory (such as `/home/sandbox/workspace`) using the shell commands configured in the application panel.
-  4. **Skill Entrypoint Script**: Each Skill's initialization script (such as `entrypoint.sh`) executes inside that Skill's directory.
-- **Dual-Key State Deduplication (`/var/lib/fastgpt-runtime/state.json`)**:
-  - **Application Startup Script (SHA-256 Hash Deduplication)**: The runtime computes the SHA-256 hash of the startup script text and compares it against `/var/lib/fastgpt-runtime/state.json`. Subsequent warm turns skip execution when the hash matches, and re-run automatically when the script text changes or the sandbox is rebuilt.
-  - **Skill Entrypoint Script (Version ID Deduplication)**: Skill entrypoints deduplicate by immutable **Skill Version ID**, ensuring each published Skill version initializes once per sandbox instance lifecycle.
+```bash
+pip install pandas openpyxl matplotlib
+```
 
 <span id="execution-constraints--fault-tolerance" />
 
-### Execution Constraints and Fault Tolerance
+**Execution Order and Rules**
 
-- **Preparation Failures**: Runtime acquisition or initialization lock failures return an error for the current preparation. Skill editor debugging uses a separate preparation branch.
-- **Startup Timeout Protection**: Script execution timeout is fixed at 60 seconds.
-- **Non-blocking Resilience**: Non-zero exit codes or timeouts during script execution log warnings without crashing the conversational flow, allowing builders to inspect missing dependencies in debug panels.
-- **Buffer Output Limits**: Script output retains the last 8 KiB and background service logs retain up to 4,000 characters; write large results to files and inspect the generated artifacts.
+- **Preparation order**: Whenever a turn needs the virtual machine, the platform runs setup in order: sync uploaded files → load associated published Skills → run App/node startup script → run each Skill's `entrypoint.sh`.
+- **Smart deduplication**: When the startup script has not changed, subsequent turns in the same running container skip redundant reinstallation for fast warm starts. Updating the script, restoring from an archive, or upgrading the underlying image automatically re-runs it.
+- **Timeout and non-blocking safety**: Startup script execution is fixed at a **60-second** timeout. Errors or timeouts do not block the conversation; the trailing 8 KiB of output (and up to 4,000 characters in service logs) is kept for inspection.
+
+<details>
+<summary>View details: initialization flow and directory structure</summary>
+
+![Agent sandbox initialization](/imgs/diagrams/sandbox-initialization.en.light.svg)
+
+Virtual machine workspaces live on a persistent volume mounted at `/home/sandbox/workspace/` (with a `/workspace` compatibility symlink):
+
+```text
+/home/sandbox/workspace/
+  ├── sessions/    # Isolated per-chat folders containing user_files/ uploads and outputs
+  └── projects/    # Read-only directories for deployed published Skill bundles
+```
+
+</details>
 
 ---
 
-## Sandbox Debugging and File Manager
+## FAQ
 
-1. **Real-Time Status Tracking**: In the preview drawer, the interface shows the virtual machine status: **Preparing virtual machine**, **Upgrading virtual machine**, or **Virtual machine ready**.
-2. **Virtual Machine File Manager**: Click the **Virtual Machine** icon button in the upper-right corner of the debug drawer to open the sandbox file and terminal manager, browse files, preview images (such as `revenue.png`), or download generated tables (such as `channel_summary.csv`).
-3. **Diagnostics**: When scripts fail with missing module errors, inspect the startup script logs and return codes to verify that dependencies installed successfully.
+### Do different conversations mix up files?
 
-![Virtual machine file manager displaying generated CSV and chart files](/imgs/optimized/current/vm-files.png.webp)
+No. Conversations for the same user in the same App share installed dependencies, while each conversation stays isolated in its own session folder. Continuing an existing conversation keeps all files created earlier in that conversation.
+
+### What happens if I delete a chat vs. delete an App or Skill?
+
+- **Clearing or deleting a single chat**: Does **not** delete the virtual machine or its shared installed dependencies.
+- **Deleting the entire App or Skill**: Cleans up its associated virtual machine instances, persistent storage, and archives.
+
+### Will my workspace be lost after long inactivity?
+
+No. Idle virtual machines pause automatically to save compute and archive automatically after extended inactivity; reopening the chat restores your workspace transparently. When an administrator updates the underlying sandbox image, existing virtual machines also upgrade cleanly in place while keeping workspace files intact.
+
+### What happens if I stop generation or a command times out?
+
+Stopping an Agent run or hitting a timeout actively aborts running sandbox commands so they do not keep consuming resources. Very long command outputs are automatically trimmed to the most recent lines—save large outputs to files when you want to preview or download them cleanly.
+
+### What should I do when disk space is full?
+
+When a workspace reaches capacity, new writes are blocked cleanly and **the Agent will never delete your files without confirmation**. Depending on where you are working:
+
+1. **Chat / Agent Debug**: Ask the Agent to inspect large files or caches (e.g., `du -sh ~/*`) and remove unneeded files after your confirmation, or ask an administrator to increase the storage limit in **Admin → Subservices → Agent Sandbox** (or clean up the instance in **Admin → Ops Dashboard → Agent Sandbox**).
+2. **Skill Editing Workspace**: Open the bottom **Terminal** (in Docker deployments, an over-quota terminal switches to read-only recovery mode), run `du -sh ~/*` and `rm` to free space, and then **open a new terminal tab** to restore writes.
+
+---
 
 ## Next Steps
 

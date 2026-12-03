@@ -1,9 +1,10 @@
 ---
-title: "Chat Agent V2 Dedicated Configuration"
+title: 'Chat Agent V2 Dedicated Configuration'
 description: Master authoring system prompts, attaching toolsets, configuring virtual machine sandboxes, and mounting skills in Chat Agent V2.
 ---
 
 {/* Preserve incoming bookmarks for reorganized sections. */}
+
 <span id="ai-configuration--virtual-machine" />
 <span id="associate-skill--tools" />
 <span id="dataset--file-uploads" />
@@ -15,6 +16,7 @@ Chat Agent V2 is an autonomous agent application equipped with dynamic planning 
 ## 1. Structured System Prompts
 
 System prompts provide the operational blueprint guiding the agent's goal decomposition and decision loops:
+
 - **Role and Boundaries**: Define the agent's domain expertise, tone, and service scope explicitly.
 - **Decision Workflow**: Instruct the model to execute tasks following the ReAct sequence: "Reason → Select Tool → Observe Output → Conclude".
 - **Formatting Standards**: Establish structured presentation criteria (such as enumerated bullet points, preserved quantitative data, and markdown tables).
@@ -27,6 +29,7 @@ Click the settings button next to the model selector to open the model configura
 ## 2. Tools and Datasets Configuration
 
 In the left configuration panel, Tools and Datasets are configured in dedicated sections:
+
 - **Attaching Tools**: In the **Tools** section, click **+ Choose**, then click **Add** on tools in the **System Tools**, **Tools** (Workflow Tools, HTTP Tools, and MCP Tools), and **Agent** tabs of the modal.
 - **Associating Datasets**: In the separate **Dataset** section below, click **+ Choose** to link team Datasets and click **Parameters** to configure search mode, citation limits, and relevance thresholds.
 
@@ -35,8 +38,9 @@ In the left configuration panel, Tools and Datasets are configured in dedicated 
 ## 3. Virtual Machine Execution Sandbox
 
 Enabling the Virtual Machine (VM) grants the agent programmatic code execution, persistent file I/O, and container isolation:
-- **Prerequisites**: A connected backend sandbox service (such as OpenSandbox or Sealos Devbox) and active virtual machine quotas in your workspace.
-- **Execution Characteristics**: The platform allocates a dedicated session directory `sessions/<chatId>` per conversation. Files uploaded by users mount directly into the sandbox for Python/Node analysis.
+
+- **Prerequisites**: OpenSandbox is configured and connected (see [OpenSandbox Configuration](/en/self-host/config/sandbox/opensandbox)) and your Team has virtual machine permissions and quotas.
+- **Execution Characteristics**: The platform allocates a dedicated session workspace directory per conversation. Files uploaded by users sync directly into the sandbox for Python/Node analysis.
 - For detailed lifecycle and startup script setup, review the [Virtual Machine Sandbox Guide](/en/guide/build/agentv2/vm).
 
 ---
@@ -44,6 +48,7 @@ Enabling the Virtual Machine (VM) grants the agent programmatic code execution, 
 ## 4. Skill Extension Packages
 
 Skills are versioned bundles combining expert instructions, reference templates, and executable scripts:
+
 - **Attaching Published Skills**: In the **Skills** section, click **+ Choose**, then click **Add** next to a published skill in your team.
 - **Environment Automation**: Attaching a skill activates the virtual machine sandbox automatically and injects the corresponding skill package.
 - To author, debug, and publish custom skills, consult [Skill Development and Debugging](/en/guide/build/skill/development).
