@@ -72,14 +72,24 @@ vi.mock('@chakra-ui/react', () => ({
     type,
     children,
     onClick,
+    onKeyDown,
+    role,
+    tabIndex,
     'aria-expanded': ariaExpanded
   }: React.PropsWithChildren<{
     as?: 'button';
     type?: 'button' | 'submit' | 'reset';
     onClick?: () => void;
+    onKeyDown?: React.KeyboardEventHandler<HTMLElement>;
+    role?: string;
+    tabIndex?: number;
     'aria-expanded'?: boolean;
   }>) =>
-    React.createElement(as || 'div', { type, onClick, 'aria-expanded': ariaExpanded }, children),
+    React.createElement(
+      as || 'div',
+      { type, onClick, onKeyDown, role, tabIndex, 'aria-expanded': ariaExpanded },
+      children
+    ),
   HStack: ({ children }: React.PropsWithChildren) => React.createElement('div', null, children),
   SimpleGrid: ({ children }: React.PropsWithChildren) => React.createElement('div', null, children),
   Text: ({ children }: React.PropsWithChildren) => React.createElement('span', null, children),
