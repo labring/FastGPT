@@ -1,8 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sandboxWriteFileTool } from '@fastgpt/service/core/ai/sandbox/application/toolCall/writeFile.tool';
 import { createToolRunner } from '@fastgpt/service/core/ai/sandbox/application/toolCall/type';
+import * as diskCheckModule from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
+import * as pvcResizeService from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
 import { STOPPED_TOOL_RESPONSE_TEXT } from '@fastgpt/service/common/system/abort';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import {
+  createDefaultInstanceConfig,
+  getTestInstanceConfig
+} from '@test/utils/instanceConfigSnapshot';
 
 const createSandboxInstance = () =>
   ({
@@ -10,6 +16,9 @@ const createSandboxInstance = () =>
     runWithRecovery: vi.fn(async (fn: () => Promise<unknown>) => fn()),
     resolveRuntimePath: vi.fn((path: string) => path),
     opensandbox: {
+      sandboxId: 'sbx-write-1',
+      workspaceClaimName: 'claim-write-1',
+      sourceType: ChatSourceTypeEnum.app,
       writeFiles: vi.fn(async (files: { path: string; data: string }[]) =>
         files.map((file) => ({
           path: file.path,
@@ -21,6 +30,19 @@ const createSandboxInstance = () =>
   }) as any;
 
 describe('sandboxWriteFileTool', () => {
+  let enqueueSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    enqueueSpy = vi
+      .spyOn(diskCheckModule, 'enqueueSandboxDiskCheck')
+      .mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    global.systemInstanceConfig = createDefaultInstanceConfig();
+  });
+
   it('writes files through createToolRunner inside runWithRecovery', async () => {
     const sandbox = createSandboxInstance();
 
@@ -40,6 +62,7 @@ describe('sandboxWriteFileTool', () => {
     expect(sandbox.opensandbox.writeFiles).toHaveBeenCalledWith([
       { path: '/workspace/a.txt', data: 'hello' }
     ]);
+    expect(enqueueSpy).toHaveBeenCalledWith(sandbox.opensandbox);
   });
 
   it('throws when the provider reports a write failure', async () => {
@@ -101,5 +124,39 @@ describe('sandboxWriteFileTool', () => {
 
     await expect(runPromise).rejects.toThrow(STOPPED_TOOL_RESPONSE_TEXT);
     expect(sandbox.opensandbox.writeFiles).not.toHaveBeenCalled();
+  });
+
+  it('expands PVC without replaying write_file on K8s ENOSPC so the agent decides whether to retry', async () => {
+    Object.assign(getTestInstanceConfig().subservice.agentSandbox.opensandbox, {
+      runtime: 'kubernetes',
+      enableDynamicPvcResize: true
+    });
+    const expandSpy = vi
+      .spyOn(pvcResizeService, 'expandSandboxPvcOnDiskFull')
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const sandbox = createSandboxInstance();
+    sandbox.opensandbox.writeFiles.mockResolvedValue([
+      { path: '/workspace/big.txt', bytesWritten: 0, error: new Error('no space left on device') }
+    ]);
+    const run = () =>
+      createToolRunner(sandboxWriteFileTool)({
+        sandboxInstance: sandbox,
+        input: { path: '/workspace/big.txt', content: 'hello world' }
+      });
+
+    await expect(run()).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining('automatically expanded')
+    });
+    expect(expandSpy).toHaveBeenCalledTimes(1);
+    expect(sandbox.opensandbox.writeFiles).toHaveBeenCalledTimes(1);
+
+    await expect(run()).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining('Sandbox disk space is full')
+    });
+    expect(sandbox.opensandbox.writeFiles).toHaveBeenCalledTimes(2);
+    expect(enqueueSpy).toHaveBeenCalledTimes(2);
   });
 });

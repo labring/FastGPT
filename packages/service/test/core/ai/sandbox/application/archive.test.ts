@@ -919,8 +919,9 @@ describe('sandbox archive lifecycle', () => {
     );
     mocks.completeSandboxOperation.mockResolvedValueOnce(createResource('running'));
     const retrySpy = vi
-      .spyOn(pvcResizeService, 'runWithSandboxPvcMaxCapacityRetry')
-      .mockImplementationOnce(async ({ sandbox, signal, assertValid, run }) => {
+      .spyOn(pvcResizeService, 'runWithSandboxPvcDiskFullRetry')
+      .mockImplementationOnce(async ({ sandbox, strategy, signal, assertValid, run }) => {
+        expect(strategy).toBe('max');
         try {
           return await run();
         } catch (error) {

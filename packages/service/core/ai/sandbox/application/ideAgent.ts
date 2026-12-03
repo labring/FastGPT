@@ -29,7 +29,7 @@ const IDE_AGENT_TOKEN_HEADER = 'x-fastgpt-agent-token';
 const IDE_AGENT_PASSWORD_FILE_PATH = `${OPEN_SANDBOX_CONTAINER_RUNTIME_DIR}/.fastgpt-ide-agent-password`;
 
 const IDE_AGENT_PASSWORD_CACHE_MAX_SIZE = 512;
-const IDE_AGENT_PASSWORD_CACHE_TTL_MS = 30_000;
+const IDE_AGENT_PASSWORD_CACHE_TTL_MS = 15 * 60 * 1000;
 const IDE_AGENT_PASSWORD_READ_MAX_ATTEMPTS = 5;
 const IDE_AGENT_PASSWORD_READ_RETRY_DELAY_MS = 200;
 
@@ -38,7 +38,7 @@ type IdeAgentPasswordClient = Pick<OpenSandboxClient, 'id' | 'readFiles'>;
 export type IdeAgentEndpointClient = IdeAgentPasswordClient &
   Pick<OpenSandboxClient, 'getEndpoint'>;
 
-// 以 OpenSandbox 远端容器实例 id 为键缓存密码并设短 TTL；即使同容器内进程重启轮换了密码也能及时失效。
+// 以 OpenSandbox 远端容器实例 id 为键缓存密码（15min TTL + 401 主动刷新）。
 const passwordCache = new Map<string, { password: string; expiresAt: number }>();
 
 /**
@@ -175,10 +175,12 @@ type IdeAgentHttpRoute =
 
 type RequestInitWithDuplex = RequestInit & { duplex?: 'half'; dispatcher?: Agent };
 
-// Node fetch 默认 headersTimeout 为 300s；大模型工作区与 Skill 包流式打包/解压需要覆盖整个归档命令超时窗口。
+// Node fetch 默认 headersTimeout 为 300s、keepAliveTimeout 为 4s；
+// 延长超时以覆盖归档流式传输，并保持 60s 长连接复用减少非内网握手开销。
 const ideAgentHttpDispatcher = new Agent({
   headersTimeout: SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS + 30_000,
-  bodyTimeout: SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS
+  bodyTimeout: SANDBOX_ARCHIVE_COMMAND_TIMEOUT_MS,
+  keepAliveTimeout: 60_000
 });
 
 /** 判断 HTTP 状态码是否属于网关或容器刚拉起时的瞬时状态，用于 IDE Agent 连接建立阶段的退避重试。 */

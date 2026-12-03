@@ -3,6 +3,7 @@ import { Readable } from 'node:stream';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { UserError } from '@fastgpt/global/common/error/utils';
+import { GIB_BYTES, MIB_BYTES } from '@fastgpt/global/core/ai/sandbox/constants';
 import { SandboxInstanceStatusEnum } from '@fastgpt/service/core/ai/sandbox/constants';
 import {
   addDirectoryToArchive,
@@ -10,7 +11,11 @@ import {
   resolveSandboxDownloadTarget,
   writeUrlFilesToSandbox
 } from '@fastgpt/service/core/ai/sandbox/application/file';
+import * as diskCheckModule from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
+import * as ideAgentModule from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
 import * as quotaModule from '@fastgpt/service/core/ai/sandbox/application/quota';
+import * as pvcResizeModule from '@fastgpt/service/core/ai/sandbox/application/pvcResize/service';
+import * as volumeServiceModule from '@fastgpt/service/core/ai/sandbox/infrastructure/volume/service';
 import { OpenSandboxClient } from '@fastgpt/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { resolveSandboxRuntimePath } from '@fastgpt/service/core/ai/sandbox/utils';
@@ -198,32 +203,94 @@ describe('writeUrlFilesToSandbox', () => {
     expect(axiosMock.get).not.toHaveBeenCalled();
   });
 
-  it('passes post-download incomingBytes under K8s dynamic resize and keeps Docker pre-check', async () => {
+  it('keeps Docker pre-check before download, skips K8s pre-write probe, and retries only failed attachments using remaining bytes', async () => {
     const order: string[] = [];
-    const chunk = Buffer.allocUnsafe(30 * 1024 * 1024);
-    const cfg = getTestInstanceConfig().subservice.agentSandbox.opensandbox;
-    const spy = vi.spyOn(quotaModule, 'assertSandboxWorkspaceWritable');
-    spy.mockImplementation(async (_s, opts) => void order.push(`w:${opts?.incomingBytes ?? 0}`));
-    const read = async () => {
-      order.push('r');
-      return chunk;
-    };
-    const sbx = new OpenSandboxClient({
-      baseUrl: 'http://127.0.0.1:8080',
-      apiKey: 'test-key',
-      sessionId: 'sbx-file-test'
-    });
+    const sizedBuf = (bytes: number) =>
+      Object.defineProperty(Buffer.alloc(0), 'byteLength', { value: bytes });
+    const cfg = getTestInstanceConfig().subservice.agentSandbox;
+    const dockerSpy = vi
+      .spyOn(quotaModule, 'assertDockerSandboxWorkspaceWritable')
+      .mockImplementation(async () => void order.push('docker-precheck'));
+    const enqueueSpy = vi
+      .spyOn(diskCheckModule, 'enqueueSandboxDiskCheck')
+      .mockImplementation(() => undefined);
+    const sbx = new OpenSandboxClient(
+      { baseUrl: 'http://127.0.0.1:8080', apiKey: 'test-key', sessionId: 'sbx-file-test' },
+      {
+        volumes: [
+          {
+            name: 'workspace',
+            pvc: { claimName: 'claim-file-partial' },
+            mountPath: '/home/sandbox'
+          }
+        ]
+      }
+    );
     vi.spyOn(sbx, 'createDirectories').mockResolvedValue(undefined);
-    vi.spyOn(sbx, 'writeFiles').mockResolvedValue([]);
-    const files = Array.from({ length: 8 }, (_, i) => ({ path: `/w/${i}`, url: `https://a/${i}` }));
+    const writeSpy = vi.spyOn(sbx, 'writeFiles').mockResolvedValue([]);
+    const files = [
+      { path: '/w/0', url: 'https://a/0' },
+      { path: '/w/1', url: 'https://a/1' }
+    ];
     try {
-      await writeUrlFilesToSandbox({ sandbox: sbx, files: [files[0]], readInputFile: read });
-      Object.assign(cfg, { runtime: 'kubernetes', enableDynamicPvcResize: true });
-      await writeUrlFilesToSandbox({ sandbox: sbx, files, readInputFile: read });
-      expect(order).toEqual(['w:0', 'r', ...Array(8).fill('r'), `w:${8 * chunk.byteLength}`]);
+      await writeUrlFilesToSandbox({
+        sandbox: sbx,
+        files: [files[0]],
+        readInputFile: async () => (order.push('read'), Buffer.alloc(16))
+      });
+      expect(order).toEqual(['docker-precheck', 'read']);
+      expect(enqueueSpy).toHaveBeenLastCalledWith(sbx);
+
+      // 2 GiB 上限下：700 MiB 成功 + 900 MiB ENOSPC -> 扩容后仅 1230 MiB 可用（< 1600 MiB），须按 900 MiB 生效并仅重试 /w/1。
+      dockerSpy.mockRestore();
+      vi.useFakeTimers();
+      pvcResizeModule.resetSandboxPvcResizeStateForTest();
+      Object.assign(cfg.opensandbox, { runtime: 'kubernetes', enableDynamicPvcResize: true });
+      cfg.common.storageSizeGi = 2;
+      const fs = (totalMiB: number, availableMiB: number) => ({
+        totalBytes: totalMiB * MIB_BYTES,
+        usedBytes: 750 * MIB_BYTES,
+        availableBytes: availableMiB * MIB_BYTES
+      });
+      const fsSpy = vi
+        .spyOn(ideAgentModule, 'getSandboxFilesystemUsage')
+        .mockResolvedValueOnce(fs(990, 200))
+        .mockResolvedValue(fs(1998, 1230));
+      const resizeSpy = vi.spyOn(volumeServiceModule, 'resizeSessionVolume').mockResolvedValue({
+        claimName: 'claim-file-partial',
+        resized: true,
+        capacityBytes: 2 * GIB_BYTES
+      });
+
+      const [buf700, buf900] = [sizedBuf(700 * MIB_BYTES), sizedBuf(900 * MIB_BYTES)];
+      writeSpy
+        .mockResolvedValueOnce([
+          { path: '/w/0', bytesWritten: 700 * MIB_BYTES, error: null },
+          { path: '/w/1', bytesWritten: 0, error: new Error('no space left on device') }
+        ])
+        .mockResolvedValueOnce([{ path: '/w/1', bytesWritten: 900 * MIB_BYTES, error: null }]);
+
+      const promise = writeUrlFilesToSandbox({
+        sandbox: sbx,
+        files,
+        readInputFile: async (url) => (url.endsWith('/0') ? buf700 : buf900)
+      });
+      await vi.runAllTimersAsync();
+      await promise;
+
+      expect(resizeSpy).toHaveBeenCalledWith('claim-file-partial', {
+        storageSize: '2Gi',
+        signal: expect.any(AbortSignal)
+      });
+      expect(fsSpy).toHaveBeenCalledTimes(2);
+      expect(writeSpy).toHaveBeenLastCalledWith([{ path: '/w/1', data: buf900 }]);
+      expect(enqueueSpy).toHaveBeenCalledTimes(2);
     } finally {
-      spy.mockRestore();
-      Object.assign(cfg, { runtime: 'docker', enableDynamicPvcResize: false });
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      pvcResizeModule.resetSandboxPvcResizeStateForTest();
+      Object.assign(cfg.opensandbox, { runtime: 'docker', enableDynamicPvcResize: false });
+      cfg.common.storageSizeGi = 1;
     }
   });
 });

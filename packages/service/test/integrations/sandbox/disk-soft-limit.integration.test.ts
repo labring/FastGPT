@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'undici';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { asRedisLogicalKey, redisCacheAdapter } from '@fastgpt/dal/redis/adapter';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -18,12 +19,13 @@ import {
 } from '@fastgpt/global/core/ai/sandbox/tools';
 import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
+import { processSandboxDiskCheckJob } from '@fastgpt/service/core/ai/sandbox/application/diskCheck';
 import {
   getAuthenticatedIdeAgentEndpoint,
   getSandboxDiskUsage,
   invalidateIdeAgentPasswordCache
 } from '@fastgpt/service/core/ai/sandbox/application/ideAgent';
-import { assertSandboxWorkspaceWritable } from '@fastgpt/service/core/ai/sandbox/application/quota';
+import { assertDockerSandboxWorkspaceWritable } from '@fastgpt/service/core/ai/sandbox/application/quota';
 import { deleteSandboxResource } from '@fastgpt/service/core/ai/sandbox/application/resource';
 import {
   getSandboxClient,
@@ -166,11 +168,23 @@ describe.skipIf(!integrationProvider)(
             )
           ).exitCode
         ).toBe(0);
-        const over = await getSandboxDiskUsage({ sandbox: sandbox.opensandbox, refresh: true });
-        expect(over.usedBytes).toBeGreaterThanOrEqual(limitBytes);
 
-        // 4. 用户态写守卫抛业务错误码；Agent write/edit 工具被拦截并返回明确清理指引。
-        await expect(assertSandboxWorkspaceWritable(sandbox.opensandbox)).rejects.toMatchObject({
+        // 3. 模拟 10s 延迟 MQ Worker 强制刷新探测（绕过上一步刚缓存的 15s 绿区快照）并写入 Redis 超限状态，验证后续纯读 Redis 拦截。
+        const claimName = sandbox.opensandbox.workspaceClaimName!;
+        const redZoneKey = asRedisLogicalKey(`agent-sandbox:docker-disk-exceeded:${claimName}`);
+        await processSandboxDiskCheckJob({
+          sandboxId,
+          claimName,
+          sourceType: ChatSourceTypeEnum.app
+        });
+        const cachedQuota = JSON.parse((await redisCacheAdapter.get(redZoneKey)) ?? 'null');
+        expect(cachedQuota).toMatchObject({ limitBytes });
+        expect(cachedQuota.usedBytes).toBeGreaterThanOrEqual(limitBytes);
+
+        // 4. 命中红区后用户态写守卫抛业务错误码；Agent write/edit 工具被拦截并返回明确清理指引。
+        await expect(
+          assertDockerSandboxWorkspaceWritable(sandbox.opensandbox)
+        ).rejects.toMatchObject({
           message: SandboxErrEnum.agentSandboxDiskQuotaExceeded
         });
         for (const [toolName, args] of [
@@ -192,7 +206,9 @@ describe.skipIf(!integrationProvider)(
 
         // 5. Kubernetes 运行时即使当前已超限也会零开销跳过软限制检查；验证后恢复 docker 运行时验证拦截面。
         config.opensandbox.runtime = 'kubernetes';
-        await expect(assertSandboxWorkspaceWritable(sandbox.opensandbox)).resolves.toBeUndefined();
+        await expect(
+          assertDockerSandboxWorkspaceWritable(sandbox.opensandbox)
+        ).resolves.toBeUndefined();
         config.opensandbox.runtime = 'docker';
 
         // 6. IDE WS /fs 拒绝 write_file/mkdir（-32005）并放行 read_dir；/terminal 下发超限提示并启用 RLIMIT_FSIZE=0。
@@ -260,7 +276,7 @@ describe.skipIf(!integrationProvider)(
           restrictedTermWs.close();
         }
 
-        // 6. sandbox_shell 超限降级 prlimit --fsize=0:0：ulimit 无法提权绕过且写文件被内核杀掉（153），du/rm 正常自救。
+        // 7. sandbox_shell 超限降级 prlimit --fsize=0:0：ulimit 无法提权绕过且写文件被内核杀掉（153），du/rm 正常自救。
         const shellBlocked = await runSandboxTools({
           toolName: SANDBOX_SHELL_TOOL_NAME,
           args: JSON.stringify({
@@ -282,8 +298,16 @@ describe.skipIf(!integrationProvider)(
         expect(shellClean.success).toBe(true);
         expect(shellClean.response).not.toContain('Command exited with code');
 
-        // 7. 无需任何主站缓存失效：容器超限态自动重扫，主站工具、IDE WS 写与异步 PTY 终端立即全部解锁。
-        await expect(assertSandboxWorkspaceWritable(sandbox.opensandbox)).resolves.toBeUndefined();
+        // 8. 由 shell 触发的 10s 延迟 MQ Worker 强制刷新探测（绕过 1s 超限防抖并同步刷新容器缓存）删去 Redis 键，主站工具、IDE WS 写与异步 PTY 终端全部解锁。
+        await processSandboxDiskCheckJob({
+          sandboxId,
+          claimName,
+          sourceType: ChatSourceTypeEnum.app
+        });
+        await expect(
+          assertDockerSandboxWorkspaceWritable(sandbox.opensandbox)
+        ).resolves.toBeUndefined();
+        expect(await redisCacheAdapter.get(redZoneKey)).toBeNull();
         const unlocked = await runSandboxTools({
           toolName: SANDBOX_WRITE_FILE_TOOL_NAME,
           args: JSON.stringify({ path: 'after-cleanup.txt', content: 'recovered' }),

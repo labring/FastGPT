@@ -42,7 +42,7 @@ import {
   SANDBOX_PVC_RESIZE_INITIAL_GI,
   SandboxInstanceStatusEnum
 } from '../constants';
-import { runWithSandboxPvcMaxCapacityRetry } from './pvcResize/service';
+import { runWithSandboxPvcDiskFullRetry } from './pvcResize/service';
 import {
   countSandboxArchiveCandidates,
   findSandboxArchiveCandidates,
@@ -201,8 +201,9 @@ async function restoreWorkspaceArchive(params: {
       signal
     });
 
-  await runWithSandboxPvcMaxCapacityRetry({
+  await runWithSandboxPvcDiskFullRetry({
     sandbox,
+    strategy: 'max',
     signal,
     assertValid: params.assertValid,
     run: extractOnce
