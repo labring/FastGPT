@@ -814,6 +814,7 @@ test('middleware resolves section landings, language roots, and historical paths
     ['/zh-CN/docs/introduction/FAQ/docker', '/zh-CN/self-host/troubleshooting/faq'],
     ['/zh-CN/self-host/config/json', '/zh-CN/self-host/config/env'],
     ['/zh-CN/self-host/config/sandbox/common', '/zh-CN/self-host/config/sandbox/opensandbox'],
+    ['/zh-CN/self-host/config/sandbox/sealosdevbox', '/zh-CN/self-host/config/sandbox/opensandbox'],
     ['/zh-CN/docs/introduction/development/configuration', '/zh-CN/self-host/config/env'],
     ['/zh-CN/docs/introduction/development/signoz', '/zh-CN/self-host/config/signoz'],
     [

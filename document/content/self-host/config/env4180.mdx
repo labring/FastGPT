@@ -3,6 +3,8 @@ title: 环境变量说明（V4.18.0+）
 description: FastGPT V4.18.0 及后续版本的 App、Pro、Code Sandbox、Volume Manager 和 Agent Sandbox Proxy 环境变量说明
 ---
 
+import { Alert } from '@/components/docs/Alert';
+
 V4.18.0 起，环境变量已简化，业务配置集中到管理员页面维护。本页仅列出仍保留的环境变量。请在对应服务中设置，修改后重启该服务。
 
 登录 Cookie 的 Secure 属性在管理员「安全设置」中配置，共享 HTTP 客户端响应体上限在「资源限制」中配置（默认 20 MiB，0 仅允许空响应）。旧 `AUTH_COOKIE_SECURE`、`SERVICE_AXIOS_MAX_CONTENT_LENGTH` 仅从 App 进程 ENV 在升级迁移时导入，Pro 同名 ENV 不参与迁移，已有表单值优先；升级后修改这些 ENV 不再生效。Cookie 属性在重新签发时应用，HTTP 上限作用于后续请求。
@@ -47,6 +49,12 @@ V4.18.0 起，环境变量已简化，业务配置集中到管理员页面维护
 | 变量                          | 默认值  | 说明                                  |
 | ----------------------------- | ------- | ------------------------------------- |
 | `AGENT_SANDBOX_SHOW_FREE_TIP` | `false` | 前端是否展示 Agent Sandbox 免费提示。 |
+
+<Alert icon="💡" context="info">
+
+自 V4.18.0 起，OpenSandbox、Volume Manager、Proxy、资源规格、生命周期、软件包镜像源与出网代理等 Agent Sandbox 配置均在 **管理员 → 子服务 → Agent 沙盒** 中统一维护，详见 [OpenSandbox 配置](/zh-CN/self-host/config/sandbox/opensandbox)。旧版 `AGENT_SANDBOX_*` 环境变量仅在升级迁移时一次性导入数据库，后续修改不再读取。若从 V4.17.x 迁移并清理存量 Sealos Devbox 实例，请在完成迁移与清理任务前临时保留 `AGENT_SANDBOX_SEALOS_BASEURL` 与 `AGENT_SANDBOX_SEALOS_TOKEN`。
+
+</Alert>
 
 ### 数据库、缓存与向量库
 
@@ -215,17 +223,19 @@ V4.18.0 起，环境变量已简化，业务配置集中到管理员页面维护
 
 ## Volume Manager 环境变量
 
-| 变量                       | 默认值                 | 说明                                                                        |
-| -------------------------- | ---------------------- | --------------------------------------------------------------------------- |
-| `PORT`                     | `3000`                 | Volume Manager 服务监听端口。                                               |
-| `VM_AUTH_TOKEN`            | 无，**必填**           | Volume Manager API 鉴权 Token。                                             |
-| `VM_RUNTIME`               | `kubernetes`           | 运行时类型，可选 `docker` 或 `kubernetes`。                                 |
-| `VM_DOCKER_SOCKET`         | `/var/run/docker.sock` | Docker socket 路径，仅 `docker` 模式需要。                                  |
-| `VM_DOCKER_API_VERSION`    | `v1.44`                | Docker API 版本，仅 `docker` 模式需要。                                     |
-| `VM_K8S_NAMESPACE`         | `opensandbox`          | Kubernetes 命名空间，仅 `kubernetes` 模式需要。                             |
-| `VM_K8S_PVC_STORAGE_CLASS` | 未设置                 | Kubernetes PVC StorageClass；留空使用集群默认值，仅 `kubernetes` 模式需要。 |
+| 变量                    | 默认值                                      | 说明                                                                                                    |
+| ----------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `PORT`                  | `3000`                                      | Volume Manager 服务监听端口。                                                                           |
+| `VM_AUTH_TOKEN`         | 无，**必填**                                | Volume Manager API 鉴权 Token。                                                                         |
+| `VM_RUNTIME`            | 非 `docker`（Docker 部署**必填** `docker`） | 运行时类型。Docker 部署必须显式设为 `docker`，省略将使用非 Docker 默认驱动（官方 Compose 模板已预置）。 |
+| `VM_DOCKER_SOCKET`      | `/var/run/docker.sock`                      | Docker socket 路径。                                                                                    |
+| `VM_DOCKER_API_VERSION` | `v1.44`                                     | Docker API 版本。                                                                                       |
 
-> Volume Manager 日志配置统一使用通用 `LOG_*` 变量（`LOG_ENABLE_CONSOLE`、`LOG_CONSOLE_LEVEL`、`LOG_ENABLE_OTEL`、`LOG_OTEL_*`；默认 `LOG_CONSOLE_LEVEL=info`、`LOG_OTEL_SERVICE_NAME=fastgpt-volume-manager`）。
+<Alert icon="💡" context="info">
+
+Volume Manager 日志配置统一使用通用 `LOG_*` 变量（`LOG_ENABLE_CONSOLE`、`LOG_CONSOLE_LEVEL`、`LOG_ENABLE_OTEL`、`LOG_OTEL_*`；默认 `LOG_CONSOLE_LEVEL=info`、`LOG_OTEL_SERVICE_NAME=fastgpt-volume-manager`）。
+
+</Alert>
 
 ## Agent Sandbox Proxy 环境变量
 
@@ -233,7 +243,7 @@ V4.18.0 起，环境变量已简化，业务配置集中到管理员页面维护
 | -------------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `PORT`                                       | `1006`                                   | WebSocket（及默认 HTTP 预览）服务监听端口。                                                                                 |
 | `PREVIEW_PORT`                               | 同 `PORT`                                | HTTP 预览独立监听端口；未配置时与 `PORT` 共用端口。                                                                         |
-| `AGENT_SANDBOX_PROXY_SECRET`                 | 无，**必填**                             | 与 FastGPT 主站共用的 JWT 验签及回源认证密钥，至少 32 字节，需与后台「子服务 → Agent Sandbox」配置的代理共享密钥一致。      |
+| `AGENT_SANDBOX_PROXY_SECRET`                 | 无，**必填**                             | 与 FastGPT 主站共用的 JWT 验签及回源认证密钥，至少 32 字节，需与后台「子服务 → Agent 沙盒」配置的代理共享密钥一致。         |
 | `FASTGPT_APP_URL`                            | `http://localhost:3000`                  | FastGPT 主站内网基准地址，用于回源校验 ticket 与预览会话；官方 Compose 模板设为 `http://fastgpt-app:3000`。                 |
 | `FASTGPT_APP_REQUEST_TIMEOUT_SECS`           | `10`                                     | Proxy 回源请求 FastGPT 主站的超时时间，单位秒；官方 Compose 模板设为 `60`。                                                 |
 | `AGENT_SANDBOX_PROXY_ADDRESS_CACHE_TTL_SECS` | `30`                                     | Preview 文件资源的沙盒端点解析缓存时长，单位秒。                                                                            |

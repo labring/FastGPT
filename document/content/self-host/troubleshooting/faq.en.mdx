@@ -140,7 +140,7 @@ What to do: before upgrading, follow [Milvus BM25 Full-Text Search Configuration
 
 ### Deploying with docker-compose reports AGENT_SANDBOX_OPENSANDBOX_IMAGE is not configured or AGENT_SANDBOX_PREVIEW_PROXY_URL is wrong
 
-Applies to: 4.16.0 and later. Since 4.16.0 the sandbox image is set only by `AGENT_SANDBOX_OPENSANDBOX_IMAGE`, and `AGENT_SANDBOX_PREVIEW_PROXY_URL` must be configured. Using a 4.15 or earlier docker-compose template with a newer image causes both errors.
+Applies to: 4.16.0–4.17.x (starting in 4.18.0, these settings live in **Admin → Subservices → Agent Sandbox**). In 4.16.0–4.17.x, the sandbox image is set only by `AGENT_SANDBOX_OPENSANDBOX_IMAGE`, and `AGENT_SANDBOX_PREVIEW_PROXY_URL` must be configured. Using a 4.15 or earlier docker-compose template with a newer image causes both errors.
 
 What to do: follow [Deploy with Docker Compose](/en/self-host/deploy/docker) and use the one-click script, or manually download the template that matches the image version (use `main` for 4.17.x and `v4.16` for 4.16.x).
 
@@ -235,11 +235,15 @@ The Loop Node added in 4.15.0 keeps only the value of the last iteration in its 
 
 ### The sandbox fails to start with "Sandbox work directory is not writable: /workspace", even though volume permissions are correct
 
-When using OpenSandbox in 4.15.2 and later, the sandbox checks whether `/workspace` is writable at startup and exits with this error when the check fails. If the owner and permissions of `/workspace` in the volume are already valid, the host Docker daemon's default seccomp profile may be blocking the sandbox container.
+When using OpenSandbox in 4.15.2 and later, the sandbox checks whether its working directory is writable at startup (`/home/sandbox/workspace` with the volume mounted at `/home/sandbox` in V4.18.0+, or `/workspace` in V4.17.x and earlier) and exits with this error when the check fails. If the owner and permissions inside the volume are already valid, the host Docker daemon's default seccomp profile may be blocking the sandbox container.
 
-Run the command below with the sandbox image (`<volume-name>` is the volume mounted at `/workspace`, visible via `docker inspect <sandbox-container-name>`). Outputting `fail` followed by `ok` confirms seccomp as the cause:
+Run the command below with the sandbox image (`<volume-name>` is the persistent volume attached to the container, visible via `docker inspect <sandbox-container-name>`). Outputting `fail` followed by `ok` confirms seccomp as the cause:
 
 ```bash
+# V4.18.0+ (persistent volume mounted at /home/sandbox)
+for o in "" "--security-opt seccomp=unconfined"; do docker run --rm $o -v <volume-name>:/home/sandbox --entrypoint bash <sandbox-image> -c '[ -w /home/sandbox/workspace ] && echo ok || echo fail'; done
+
+# V4.17.x and earlier (persistent volume mounted at /workspace)
 for o in "" "--security-opt seccomp=unconfined"; do docker run --rm $o -v <volume-name>:/workspace --entrypoint bash <sandbox-image> -c '[ -w /workspace ] && echo ok || echo fail'; done
 ```
 

@@ -3,6 +3,8 @@ title: Environment variables (V4.18.0+)
 description: Environment variables for FastGPT App, Pro, Code Sandbox, Volume Manager, and Agent Sandbox Proxy in V4.18.0 and later.
 ---
 
+import { Alert } from '@/components/docs/Alert';
+
 Starting with V4.18.0, environment configuration is simpler, with business settings managed in Admin. This page lists the remaining environment variables. Set them in the relevant service and restart that service after changes.
 
 Configure the Secure attribute for login cookies under Admin → Security, and the shared HTTP client response size limit under Admin → Resource limits (default: 20 MiB; 0 allows only empty responses). Legacy `AUTH_COOKIE_SECURE` and `SERVICE_AXIOS_MAX_CONTENT_LENGTH` values are imported only from the App process environment during the upgrade migration; matching Pro values are not imported. Existing form values take precedence. Changing these environment variables after upgrading has no effect. Cookie attributes apply when cookies are reissued; HTTP limits apply to subsequent requests.
@@ -47,6 +49,12 @@ Configure the Secure attribute for login cookies under Admin → Security, and t
 | Variable                      | Default | Description                                                 |
 | ----------------------------- | ------- | ----------------------------------------------------------- |
 | `AGENT_SANDBOX_SHOW_FREE_TIP` | `false` | Whether the frontend shows the Agent Sandbox free-use hint. |
+
+<Alert icon="💡" context="info">
+
+Starting in V4.18.0, all other Agent Sandbox settings—OpenSandbox, Volume Manager, Proxy, resource limits, lifecycle thresholds, package mirrors, and outbound proxy—are configured under **Admin → Subservices → Agent Sandbox** (see [OpenSandbox Configuration](/en/self-host/config/sandbox/opensandbox)). Legacy `AGENT_SANDBOX_*` environment variables are imported once during the upgrade migration and are no longer read at runtime. Keep `AGENT_SANDBOX_SEALOS_BASEURL` and `AGENT_SANDBOX_SEALOS_TOKEN` temporarily only while migrating and cleaning up legacy Sealos Devbox instances.
+
+</Alert>
 
 ### Databases, cache, and vector stores
 
@@ -215,17 +223,19 @@ The following variables are read only by the Commercial Edition `fastgpt-pro` se
 
 ## Volume Manager environment variables
 
-| Variable                   | Default                | Description                                                                                             |
-| -------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------- |
-| `PORT`                     | `3000`                 | Volume Manager listening port.                                                                          |
-| `VM_AUTH_TOKEN`            | None, **required**     | API authentication token for Volume Manager.                                                            |
-| `VM_RUNTIME`               | `kubernetes`           | Runtime type, either `docker` or `kubernetes`.                                                          |
-| `VM_DOCKER_SOCKET`         | `/var/run/docker.sock` | Docker socket path. Required only in `docker` mode.                                                     |
-| `VM_DOCKER_API_VERSION`    | `v1.44`                | Docker API version. Required only in `docker` mode.                                                     |
-| `VM_K8S_NAMESPACE`         | `opensandbox`          | Kubernetes namespace. Required only in `kubernetes` mode.                                               |
-| `VM_K8S_PVC_STORAGE_CLASS` | Unset                  | Kubernetes PVC StorageClass. Leave empty to use the cluster default. Applies only to `kubernetes` mode. |
+| Variable                | Default                             | Description                                                                                                                                                        |
+| ----------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PORT`                  | `3000`                              | Volume Manager listening port.                                                                                                                                     |
+| `VM_AUTH_TOKEN`         | None, **required**                  | API authentication token for Volume Manager.                                                                                                                       |
+| `VM_RUNTIME`            | Non-Docker (**required**: `docker`) | Runtime driver. Must be explicitly set to `docker` for Docker deployments; omitting it selects a non-Docker default (preconfigured in official Compose templates). |
+| `VM_DOCKER_SOCKET`      | `/var/run/docker.sock`              | Docker socket path.                                                                                                                                                |
+| `VM_DOCKER_API_VERSION` | `v1.44`                             | Docker API version.                                                                                                                                                |
 
-> Volume Manager logging uses the shared `LOG_*` variables (`LOG_ENABLE_CONSOLE`, `LOG_CONSOLE_LEVEL`, `LOG_ENABLE_OTEL`, and `LOG_OTEL_*`; defaults to `LOG_CONSOLE_LEVEL=info` and `LOG_OTEL_SERVICE_NAME=fastgpt-volume-manager`).
+<Alert icon="💡" context="info">
+
+Volume Manager logging uses the shared `LOG_*` variables (`LOG_ENABLE_CONSOLE`, `LOG_CONSOLE_LEVEL`, `LOG_ENABLE_OTEL`, and `LOG_OTEL_*`; defaults to `LOG_CONSOLE_LEVEL=info` and `LOG_OTEL_SERVICE_NAME=fastgpt-volume-manager`).
+
+</Alert>
 
 ## Agent Sandbox Proxy environment variables
 

@@ -237,16 +237,16 @@ FASTGPT_LOCAL_COMPOSE_PATH=./docker-compose.source.yml bash install.sh
 FASTGPT_LOCAL_COMPOSE_PATH=./docker-compose.yml bash install.sh
 ```
 
-如果启用 Agent/Skill 沙盒，还需要同步替换 Compose 文件中的沙盒相关镜像，以及 `AGENT_SANDBOX_SEALOS_IMAGE` 或 `AGENT_SANDBOX_OPENSANDBOX_IMAGE`，确保沙盒 provider 可以拉取对应镜像。具体配置见 [OpenSandbox 配置](/zh-CN/self-host/config/sandbox/opensandbox)。
+如果启用 Agent/Skill 沙盒，还需要同步替换 Compose 文件中的沙盒相关镜像，并在 **管理员 → 子服务 → Agent 沙盒** 中更新「默认容器镜像」（V4.17.x 及更早版本对应 Compose 中的 `AGENT_SANDBOX_OPENSANDBOX_IMAGE`），确保 OpenSandbox 可以拉取对应镜像。具体配置见 [OpenSandbox 配置](/zh-CN/self-host/config/sandbox/opensandbox)。
 
 ### 2. 修改环境变量
 
 必须填写 `fastgpt-app` 中的 `FE_DOMAIN`，设置为用户实际访问 FastGPT 的完整公网或局域网地址，例如 `https://fastgpt.example.com`。该地址必须由客户端浏览器直接访问，由协议、主机和可选端口组成。
 
-启用 Agent/Skill 沙盒时还必须配置：
+启用 Agent/Skill 沙盒时还需要配置代理地址与共享密钥（须由反向代理转发到 Sandbox Proxy 宿主机端口，默认 `3006`）：
 
-- `AGENT_SANDBOX_PROXY_URL`：浏览器访问 Sandbox Proxy 的 WebSocket 地址，使用 `ws://` 或 `wss://`，例如 `wss://sandbox-proxy.example.com`，需要由反向代理转发到 Sandbox Proxy 的宿主机端口（默认 `3006`）。
-- 4.16 及以上版本额外配置 `AGENT_SANDBOX_PREVIEW_PROXY_URL`：浏览器访问沙盒文件预览的 HTTP(S) 地址，例如 `https://sandbox-proxy.example.com`，同样需要转发到该宿主机端口。
+- **V4.18.0 及以上版本**：在 **管理员 → 子服务 → Agent 沙盒 → 代理连接配置** 中填写「WebSocket 代理地址」（`ws://` 或 `wss://`，如 `wss://sandbox-proxy.example.com`）、「文件预览代理地址」（`http://` 或 `https://`，如 `https://sandbox-proxy.example.com`）和「代理共享密钥」（至少 32 位），并确保与 `fastgpt-agent-sandbox-proxy` 服务的 `AGENT_SANDBOX_PROXY_SECRET` 一致（Compose 中的 `AGENT_SANDBOX_PROXY_URL` / `AGENT_SANDBOX_PREVIEW_PROXY_URL` 仅在首次初始化或升级迁移时回填一次）。
+- **V4.16.x–V4.17.x 版本**：在 Compose 中填写 `AGENT_SANDBOX_PROXY_URL` 与 `AGENT_SANDBOX_PREVIEW_PROXY_URL`。
 
 使用交互式安装脚本时，脚本会在确认部署前询问这些地址。
 
