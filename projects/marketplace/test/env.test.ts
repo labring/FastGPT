@@ -180,6 +180,11 @@ describe('marketplace env', () => {
     vi.stubEnv('FILE_TOKEN_KEY', undefined);
     vi.stubEnv('AES256_SECRET_KEY', undefined);
     vi.stubEnv('INVOKE_TOKEN_SECRET', undefined);
+    // 避免导入 @fastgpt/service/common/proxy 时把宿主机可能带认证信息的代理 URL 打印到测试日志。
+    vi.stubEnv('HTTP_PROXY', undefined);
+    vi.stubEnv('HTTPS_PROXY', undefined);
+    vi.stubEnv('NO_PROXY', undefined);
+    vi.stubEnv('ALL_PROXY', undefined);
     vi.resetModules();
 
     const [listRoute, uploadRoute, instrumentation] = await Promise.all([
