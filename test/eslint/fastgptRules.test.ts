@@ -1297,28 +1297,32 @@ describe('FastGPT root ESLint governance rules', () => {
         ].join('\n')
       },
       {
-        name: 'standalone copySkillPackage and addS3DelJob inside withTransaction',
+        name: 'standalone copySkillPackage, uploadImage2S3Bucket, copyAvatarImage and addS3DelJob inside withTransaction',
         code: [
           'export const run = async (session: { withTransaction: (fn: () => Promise<void>) => Promise<void> }) => {',
           '  await session.withTransaction(async () => {',
           '    await copySkillPackage("a", {});',
+          '    await uploadImage2S3Bucket("private", {});',
+          '    await copyAvatarImage({ teamId: "t1", imageUrl: "/a.png" });',
           '    await addS3DelJob({ bucketName: "private", prefix: "dataset/1/" });',
           '  });',
           '};',
           ''
         ].join('\n'),
-        expectedCount: 2
+        expectedCount: 4
       },
       {
-        name: 'deleteDatasetFilesByPrefix inside nested callback within mongoSessionRun',
+        name: 'deleteDatasetFileByKey and deleteDatasetFilesByPrefix inside mongoSessionRun',
         code: [
           'export const run = async (ids: string[]) => {',
           '  await mongoSessionRun(async () => {',
+          '    await getS3DatasetSource().deleteDatasetFileByKey("dataset/1/a.txt");',
           '    await Promise.all(ids.map((id) => getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: id })));',
           '  });',
           '};',
           ''
-        ].join('\n')
+        ].join('\n'),
+        expectedCount: 2
       }
     ];
 
@@ -1343,10 +1347,9 @@ describe('FastGPT root ESLint governance rules', () => {
           '  const avatar = await getS3AvatarSource().copyAvatar({ teamId: "t1", imageUrl: "/a.png" });',
           '  await mongoSessionRun(async (session) => {',
           '    await getS3AvatarSource().refreshAvatar(avatar, undefined, session);',
-          '    await getS3AvatarSource().removeAvatar(avatar, session);',
-          '    await getS3DatasetSource().deleteDatasetFileByKey("dataset/1/a.txt", session);',
+          '    await getS3AvatarSource().deleteAvatar(avatar, session);',
           '    await removeS3TTL({ key: "dataset/1/b.txt", bucketName: "private", session });',
-          '    await scheduleS3TTL({ key: "dataset/1/c.txt", bucketName: "private", session });',
+          '    await registerS3TTL({ key: "dataset/1/c.txt", bucketName: "private", expiredTime: new Date(), session });',
           '  });',
           '  await getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: "1" });',
           '};',

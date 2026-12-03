@@ -369,7 +369,7 @@ S3 与数据库不共享分布式事务，所有跨库一致性统一依托 `s3_
 | **上传** | 先写临时 TTL 再上传（`createUpload*URL` / `upload` / `uploadSkillPackage`） | `removeS3TTL` / `refreshAvatar` / `removePackageTTL` 转永久 | 临时 TTL 到期由 `clearExpiredMinioFiles` 回收 |
 | **复制 / 替代移动** | 事务外 `copy` / `copyAvatar` / `copySkillPackage`（默认带 24h 临时 TTL） | 目标 key 转正；源对象若无原临时 TTL 则写 60s 延迟 TTL | 目标副本靠临时 TTL 回收，源对象保留可重试 |
 | **替换** | 新对象先在事务外上传或拷贝（带临时 TTL） | 同一事务内新对象去 TTL + 旧对象写 60s 延迟 TTL（如 `refreshAvatar(new, old, session)`） | 回滚后新对象自动过期、旧对象完好无损 |
-| **单对象删除** | 无（不在请求链路直接物理删对象） | 同一事务内通过 `scheduleS3TTL` / `removeAvatar` / `deleteDatasetFileByKey` 写 60s 延迟 TTL | 事务回滚则 TTL 写回滚，不误删生产文件 |
+| **单对象删除** | 无（不在请求链路直接物理删对象） | 同一事务内通过 `registerS3TTL` / `deleteAvatar` / `refreshAvatar(undefined, old, session)` 写 60s 延迟 TTL | 事务回滚则 TTL 写回滚，不误删生产文件 |
 | **按前缀 / 批量清理** | 事务提交成功后或 `tx.afterCommit` 派发 `addDeleteJob({ prefix / keys })` | 不向 `s3_ttls` 写目录/前缀任务 | 事务回滚时不派发；提交后由 BullMQ 重试兜底 |
 
 - **写前预占 ID**：需要把业务 ID 编入 S3 key（如 `datasetId`、`skillId`）时，在事务外先 `new Types.ObjectId()` 生成 ID 并完成上传/拷贝，再在事务内携带同一 `_id` 落库并移除 TTL。
