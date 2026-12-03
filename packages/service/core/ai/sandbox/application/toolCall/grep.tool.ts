@@ -22,6 +22,17 @@ const SandboxGrepToolSchema = z.object({
   limit: z.number().int().positive().max(1000).optional()
 });
 
+const RipgrepEventSchema = z.object({
+  type: z.enum(['match', 'context']),
+  data: z
+    .object({
+      path: z.object({ text: z.string().optional() }).optional(),
+      lines: z.object({ text: z.string().optional() }).optional(),
+      line_number: z.number().optional()
+    })
+    .optional()
+});
+
 const truncateMatchLine = (line: string) => {
   const chars = Array.from(line);
   return chars.length > MAX_GREP_LINE_CHARS
@@ -65,15 +76,9 @@ export const sandboxGrepTool = defineTool({
     for (const line of result.stdout.split('\n')) {
       if (!line.trim()) continue;
       try {
-        const event = JSON.parse(line) as {
-          type?: string;
-          data?: {
-            path?: { text?: string };
-            lines?: { text?: string };
-            line_number?: number;
-          };
-        };
-        if (event.type !== 'match' && event.type !== 'context') continue;
+        const parsed = RipgrepEventSchema.safeParse(JSON.parse(line) as unknown);
+        if (!parsed.success) continue;
+        const event = parsed.data;
         if (event.type === 'match') matchCount += 1;
         const filePath = event.data?.path?.text ?? '';
         const lineNumber = event.data?.line_number ?? 0;

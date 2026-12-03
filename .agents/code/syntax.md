@@ -183,7 +183,7 @@ export type MessageParam = z.infer<typeof MessageParamSchema>;
 
 ### 类型守卫与 `unknown` 收窄
 
-- **边界值先校验再收窄**：外部输入、JSON/文件载荷、上游 HTTP 2xx 业务载荷与 `catch` 捕获的 `unknown`，统一通过 Zod Schema 或 `is` 类型守卫收窄，**禁止用 `as T`、`as Record<string, unknown>`、`as never`、`as unknown as` 绕过运行时校验**（测试同理：用真实工厂或窄契约替身，不将残缺对象强转为完整上下文）。实体 ID 同样在边界校验并规范化：外部入参用 `createEntityIdSchema` / `EntityIdStringSchema` 校验并统一为小写 hex；`normalizeEntityId` 不做校验（非法值原样返回），只用于已确认合法的 ID。后续的比较、去重、`Map` key、置顶与排除都使用规范化后的值，与数据库等值语义保持一致。
+- **边界值先校验再收窄**：外部输入、JSON/文件载荷、上游 HTTP 2xx 业务载荷与 `catch` 捕获的 `unknown`，统一通过 Zod Schema 或 `is` 类型守卫收窄，**禁止用类型断言绕过运行时校验**（测试同理：用真实工厂或窄契约替身，不将残缺对象强转为完整上下文）。实体 ID 同样在边界校验并规范化：外部入参用 `createEntityIdSchema` / `EntityIdStringSchema` 校验并统一为小写 hex；`normalizeEntityId` 不做校验（非法值原样返回），只用于已确认合法的 ID。后续的比较、去重、`Map` key、置顶与排除都使用规范化后的值，与数据库等值语义保持一致。
 - **读取 `unknown` 对象属性用 `in` 检查存在性**：对象判非空后以 `'code' in err` 或 `Object.hasOwn` 判定，不靠 `as { code?: string }` 扩充形状，避免 `null` 或非对象抛出新异常。
 - **禁止半截类型守卫**：守卫声明的目标类型所依赖的所有字段都须经过验证，不能仅查单个判别字段（如 `role`）即断言为完整复杂类型。
 

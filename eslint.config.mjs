@@ -251,6 +251,7 @@ export default defineConfig([
       'fastgpt/no-duplicate-imports': 'error',
       'fastgpt/exported-max-params': 'error',
       'fastgpt/no-t-as-any': 'error',
+      'fastgpt/no-unsafe-type-assertion': 'error',
 
       '@next/next/no-html-link-for-pages': 'off',
       'react-hooks/rules-of-hooks': 'off'

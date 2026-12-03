@@ -1475,7 +1475,7 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
     // 1. 真实无序 bulkWrite 同时命中 E11000 与非法 ObjectId 转换失败（error.mongoose.validationErrors 非空且顶层无 results）
     let mixedBulkError: unknown;
     try {
-      await model.bulkWrite(
+      await Reflect.apply(model.bulkWrite, model, [
         [
           {
             insertOne: {
@@ -1492,7 +1492,7 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
             insertOne: {
               document: {
                 _id: new Types.ObjectId(createEntityId()),
-                teamId: 'not-a-valid-objectid' as unknown as Types.ObjectId,
+                teamId: 'not-a-valid-objectid',
                 code: 'bad-oid',
                 label: 'bad-cast',
                 createTime: now
@@ -1501,7 +1501,7 @@ describe('MongoRepositoryBase insertChunked, upsertRow & applyKeysetCursor live 
           }
         ],
         { ordered: false }
-      );
+      ]);
     } catch (error) {
       mixedBulkError = error;
     }

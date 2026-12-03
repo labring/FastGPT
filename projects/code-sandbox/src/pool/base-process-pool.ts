@@ -22,6 +22,23 @@ import {
 const serverLogger = getLogger(LogCategories.MODULE.SANDBOX.SERVER);
 const execFileAsync = promisify(execFile);
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isWorkerHttpRequestMessage = (
+  value: unknown
+): value is { type: 'http_request'; id: string; payload: SandboxHttpRequestPayload } =>
+  isRecord(value) &&
+  value.type === 'http_request' &&
+  typeof value.id === 'string' &&
+  value.id.length > 0 &&
+  isRecord(value.payload);
+
+const isWorkerExecuteResultMessage = (
+  value: unknown
+): value is ExecuteResult & { workerRecycle?: string } =>
+  isRecord(value) && typeof value.success === 'boolean';
+
 /** RSS 轮询间隔（毫秒） */
 const RSS_POLL_INTERVAL = 500;
 const PROCESS_GROUP_SUPPORTED = platform() !== 'win32';
@@ -364,30 +381,29 @@ export abstract class BaseProcessPool {
 
       const onLine = (line: string) => {
         try {
-          const result = JSON.parse(line) as ExecuteResult & {
-            type?: string;
-            id?: string;
-            payload?: SandboxHttpRequestPayload;
-            workerRecycle?: string;
-          };
-          if (result.type === 'http_request' && result.id && result.payload) {
+          const parsed: unknown = JSON.parse(line);
+          if (isWorkerHttpRequestMessage(parsed)) {
             void this.handleHttpRequestMessage(
               worker,
-              result.id,
-              result.payload,
+              parsed.id,
+              parsed.payload,
               httpState,
               httpAbortController.signal
             );
             return;
           }
-          const recycleReason = result.workerRecycle;
-          delete result.workerRecycle;
+          if (!isWorkerExecuteResultMessage(parsed)) {
+            throw new Error('Malformed worker execute result payload');
+          }
+          const recycleReason =
+            typeof parsed.workerRecycle === 'string' ? parsed.workerRecycle : undefined;
+          delete parsed.workerRecycle;
           if (recycleReason) {
             serverLogger.warn(
               `${this.tag}: recycling worker ${worker.id} after task result: ${recycleReason}`
             );
           }
-          settle(result, { recycleWorker: Boolean(recycleReason) });
+          settle(parsed, { recycleWorker: Boolean(recycleReason) });
         } catch (error) {
           // 此处也会捕获解析后的同步处理异常；保留完整堆栈和 cause，不额外记录用户响应正文。
           serverLogger.error(`${this.tag}: failed to parse or handle worker response`, {

@@ -16,7 +16,8 @@ import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoAppChatLog } from '@fastgpt/service/core/app/logs/chatLogsSchema';
 import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import {
   ChatSourceEnum,
@@ -971,7 +972,7 @@ describe('pushChatRecords', () => {
         { appId: testAppId, teamId: testTeamId, tmbId: testTmbId }
       );
 
-      await MongoS3TTL.create({
+      await injectRepo(S3TtlRepoToken).create({
         bucketName: S3Buckets.private,
         minioKey: fileKey,
         expiredTime: new Date(Date.now() + 60 * 60 * 1000)
@@ -1010,11 +1011,12 @@ describe('pushChatRecords', () => {
 
       await finalizeChatRound(props);
 
-      const ttl = await MongoS3TTL.findOne({
-        bucketName: S3Buckets.private,
-        minioKey: fileKey
-      }).lean();
-      expect(ttl).toBeNull();
+      expect(
+        await injectRepo(S3TtlRepoToken).findPendingKeys({
+          bucketName: S3Buckets.private,
+          keys: [fileKey]
+        })
+      ).toEqual([]);
 
       const humanItem = await MongoChatItem.findOne({
         sourceType: ChatSourceTypeEnum.skillEdit,

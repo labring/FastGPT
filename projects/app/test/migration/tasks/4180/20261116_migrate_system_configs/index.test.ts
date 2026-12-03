@@ -70,15 +70,25 @@ vi.mock('@/migration/tasks/4180/20261116_migrate_system_configs/secrets', () => 
 import { migrateSystemConfigs } from '@/migration/tasks/4180/20261116_migrate_system_configs';
 
 const createContext = () => {
-  const reportProgress = vi.fn(async (input) => {
+  const reportProgress = vi.fn<SystemMigrationContext['reportProgress']>(async (input) => {
     // Runner 在持久化进度前也执行此校验，避免测试忽略 current > total。
     SystemMigrationProgressInputSchema.parse(input);
   });
   return {
+    migrationId: '20261116_migrate_system_configs',
+    runId: 'test-run',
+    signal: new AbortController().signal,
+    getCheckpoint: async () => undefined,
+    getFailedRecords: async () => [],
+    reportFailedRecords: async () => {},
+    saveCheckpoint: async () => {},
     reportProgress,
     assertActive: vi.fn(async () => {}),
+    fail: async (error) => {
+      throw new Error(error.message);
+    },
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
-  };
+  } satisfies SystemMigrationContext;
 };
 
 const inspection = {
@@ -114,7 +124,7 @@ describe('migrateSystemConfigs', () => {
 
   it('executes cleanup and all backfills even when legacy domains are already complete', async () => {
     const context = createContext();
-    await migrateSystemConfigs(context as unknown as SystemMigrationContext);
+    await migrateSystemConfigs(context);
 
     expect(mocks.apply).not.toHaveBeenCalled();
     for (const backfill of [
@@ -193,9 +203,7 @@ describe('migrateSystemConfigs', () => {
   ])('does not report $stage as successful when it fails', async ({ stage, fail }) => {
     fail();
     const context = createContext();
-    await expect(
-      migrateSystemConfigs(context as unknown as SystemMigrationContext)
-    ).rejects.toThrow(`${stage} failed`);
+    await expect(migrateSystemConfigs(context)).rejects.toThrow(`${stage} failed`);
     expect(context.reportProgress).toHaveBeenCalledWith(
       expect.objectContaining({ key: stage, status: SystemMigrationStatusEnum.running })
     );
@@ -213,9 +221,7 @@ describe('migrateSystemConfigs', () => {
         pendingBackfillPaths: ['site.name']
       });
     const context = createContext();
-    await expect(
-      migrateSystemConfigs(context as unknown as SystemMigrationContext)
-    ).rejects.toThrow(/site\.name failed to migrate/);
+    await expect(migrateSystemConfigs(context)).rejects.toThrow(/site\.name failed to migrate/);
     expect(context.reportProgress).not.toHaveBeenCalledWith(
       expect.objectContaining({ key: 'validate', status: SystemMigrationStatusEnum.succeeded })
     );

@@ -29,7 +29,11 @@ import { getWebReqUrl } from '@fastgpt/web/common/system/utils';
 import type { OnOptimizePromptProps } from '@/components/common/PromptEditor/OptimizerPopover';
 import type { OnOptimizeCodeProps } from '@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/NodeCode/Copilot';
 import { AuxiliaryGenerationEventEnum } from '@fastgpt/global/core/ai/auxiliaryGeneration/constants';
-import type { StreamNoNeedToBeResumeType } from '@fastgpt/global/openapi/core/ai/api';
+import {
+  StreamNoNeedToBeResumeSchema,
+  type StreamNoNeedToBeResumeType
+} from '@fastgpt/global/openapi/core/ai/api';
+import { z } from 'zod';
 import {
   FASTGPT_WEB_REQUEST_HEADER,
   FASTGPT_WEB_REQUEST_VALUE
@@ -98,6 +102,10 @@ export const createStreamFetchError = ({
       : {})
   };
 };
+
+const ResumeUnavailableSchema = z.object({
+  reason: z.enum(StreamResumeUnavailableReasonEnum)
+});
 
 export type ResumeUnavailableType = {
   reason: `${StreamResumeUnavailableReasonEnum}`;
@@ -639,7 +647,7 @@ function $resumefetch({
 
           if (event === StreamResumeCompletedEvent) {
             try {
-              completedChat = JSON.parse(data) as StreamNoNeedToBeResumeType;
+              completedChat = StreamNoNeedToBeResumeSchema.parse(JSON.parse(data));
             } catch (parseErr) {
               error = getErrText(parseErr, i18nT('common:resume_completed_data_parse_failed'));
             }
@@ -648,7 +656,12 @@ function $resumefetch({
 
           if (event === StreamResumeUnavailableEvent) {
             try {
-              resumeUnavailable = JSON.parse(data) as ResumeUnavailableType;
+              const parsed = ResumeUnavailableSchema.safeParse(JSON.parse(data));
+              resumeUnavailable = parsed.success
+                ? parsed.data
+                : {
+                    reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable
+                  };
             } catch {
               resumeUnavailable = {
                 reason: StreamResumeUnavailableReasonEnum.mirrorUnavailable

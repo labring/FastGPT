@@ -31,9 +31,13 @@ describe('BaseProcessPool worker response logging', () => {
   afterEach(() => vi.clearAllMocks());
 
   it.each([
-    ['debug: task started', 'SyntaxError'],
-    ['null', 'TypeError']
-  ])('记录响应 %s 的完整异常并返回具体原因', async (line, errorName) => {
+    ['debug: task started', 'SyntaxError', /^Invalid worker response: SyntaxError: .+/],
+    [
+      'null',
+      'Error: Malformed worker execute result payload',
+      /^Invalid worker response: Error: Malformed worker execute result payload \| workerId: 7 \| responseLength: 4$/
+    ]
+  ])('记录响应 %s 的完整异常并返回具体原因', async (line, expectedLogError, expectedMessage) => {
     const proc = new ChildProcess();
     proc.stdin = new PassThrough();
     const stdout = new PassThrough();
@@ -48,7 +52,7 @@ describe('BaseProcessPool worker response logging', () => {
 
       await expect(result).resolves.toEqual({
         success: false,
-        message: expect.stringMatching(new RegExp(`^Invalid worker response: ${errorName}: .+`))
+        message: expect.stringMatching(expectedMessage)
       });
       expect(logError).toHaveBeenCalledOnce();
       expect(logError).toHaveBeenCalledWith(
@@ -56,7 +60,7 @@ describe('BaseProcessPool worker response logging', () => {
         {
           workerId: 7,
           responseLength: line.length,
-          error: expect.stringContaining(errorName)
+          error: expect.stringContaining(expectedLogError)
         }
       );
       expect(logError.mock.calls[0][1].error).toContain('at ');

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVitestStorageMock } from '@fastgpt-sdk/storage';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
@@ -16,12 +18,18 @@ const bucketName = 'fastgpt-private';
 const fileKey = 'dataset/team-1/expired-file.bin';
 
 const createExpiredTtl = async (multipart?: { uploadId: string }) =>
-  MongoS3TTL.create({
+  injectRepo(S3TtlRepoToken).create({
     bucketName,
     minioKey: fileKey,
     expiredTime: new Date(Date.now() - 1000),
     ...(multipart ? { multipart } : {})
   });
+
+const findTtlById = (id: string) =>
+  connectionMongo.connection.db!.collection('s3_ttls').findOne({ _id: new Types.ObjectId(id) });
+
+const findTtlByKey = ({ bucketName, minioKey }: { bucketName: string; minioKey: string }) =>
+  connectionMongo.connection.db!.collection('s3_ttls').find({ bucketName, minioKey }).toArray();
 
 describe('S3 TTL cleanup', () => {
   let originalS3BucketMap: typeof global.s3BucketMap;
@@ -59,7 +67,7 @@ describe('S3 TTL cleanup', () => {
     });
     expect(storage.__multipartUploads.size).toBe(0);
     expect(addDeleteJob).not.toHaveBeenCalled();
-    expect(await MongoS3TTL.find({ minioKey: fileKey, bucketName })).toHaveLength(0);
+    expect(await findTtlByKey({ minioKey: fileKey, bucketName })).toHaveLength(0);
   });
 
   it('removes an expired Multipart TTL after provider-side cleanup already ran', async () => {
@@ -78,7 +86,7 @@ describe('S3 TTL cleanup', () => {
       uploadId
     });
     expect(addDeleteJob).not.toHaveBeenCalled();
-    expect(await MongoS3TTL.find({ minioKey: fileKey, bucketName })).toHaveLength(0);
+    expect(await findTtlByKey({ minioKey: fileKey, bucketName })).toHaveLength(0);
   });
 
   it.each([true, false])(
@@ -89,7 +97,7 @@ describe('S3 TTL cleanup', () => {
 
       await clearExpiredMinioFiles();
 
-      expect(await MongoS3TTL.find({ minioKey: fileKey, bucketName })).toHaveLength(1);
+      expect(await findTtlByKey({ minioKey: fileKey, bucketName })).toHaveLength(1);
     }
   );
 
@@ -103,7 +111,7 @@ describe('S3 TTL cleanup', () => {
     await clearExpiredMinioFiles();
 
     expect(addDeleteJob).toHaveBeenCalledWith({ key: fileKey });
-    expect(await MongoS3TTL.find({ minioKey: fileKey, bucketName })).toHaveLength(0);
+    expect(await findTtlByKey({ minioKey: fileKey, bucketName })).toHaveLength(0);
   });
 
   it('keeps an expired avatar TTL when the latest site config references it', async () => {
@@ -118,7 +126,7 @@ describe('S3 TTL cleanup', () => {
     const storage = createVitestStorageMock({ vi, bucketName: S3Buckets.public });
     const bucket = new S3BaseBucket(storage, undefined);
     const addDeleteJob = vi.spyOn(bucket, 'addDeleteJob').mockResolvedValue(undefined);
-    await MongoS3TTL.create({
+    await injectRepo(S3TtlRepoToken).create({
       bucketName: S3Buckets.public,
       minioKey: avatarKey,
       expiredTime: new Date(Date.now() - 1000)
@@ -128,9 +136,9 @@ describe('S3 TTL cleanup', () => {
     await clearExpiredMinioFiles();
 
     expect(addDeleteJob).not.toHaveBeenCalled();
-    expect(
-      await MongoS3TTL.find({ minioKey: avatarKey, bucketName: S3Buckets.public })
-    ).toHaveLength(0);
+    expect(await findTtlByKey({ minioKey: avatarKey, bucketName: S3Buckets.public })).toHaveLength(
+      0
+    );
   });
 
   it('submits an expired avatar when the latest site config no longer references it', async () => {
@@ -145,7 +153,7 @@ describe('S3 TTL cleanup', () => {
     const storage = createVitestStorageMock({ vi, bucketName: S3Buckets.public });
     const bucket = new S3BaseBucket(storage, undefined);
     const addDeleteJob = vi.spyOn(bucket, 'addDeleteJob').mockResolvedValue(undefined);
-    await MongoS3TTL.create({
+    await injectRepo(S3TtlRepoToken).create({
       bucketName: S3Buckets.public,
       minioKey: avatarKey,
       expiredTime: new Date(Date.now() - 1000)
@@ -163,28 +171,80 @@ describe('S3 TTL cleanup', () => {
     const record = await createExpiredTtl();
     global.s3BucketMap = { [bucketName]: bucket };
     const enqueue = vi.spyOn(bucket, 'addDeleteJob').mockImplementation(async () => {
-      expect(await MongoS3TTL.findById(record._id)).toBeTruthy();
+      expect(await findTtlById(record._id)).toBeTruthy();
       throw new Error('queue offline');
     });
     await clearExpiredMinioFiles();
-    expect(await MongoS3TTL.findById(record._id)).toBeTruthy();
+    expect(await findTtlById(record._id)).toBeTruthy();
     enqueue.mockImplementation(async () => {
-      expect(await MongoS3TTL.findById(record._id)).toBeTruthy();
+      expect(await findTtlById(record._id)).toBeTruthy();
     });
     await clearExpiredMinioFiles();
     expect(enqueue).toHaveBeenCalledTimes(2);
-    expect(await MongoS3TTL.findById(record._id)).toBeNull();
+    expect(await findTtlById(record._id)).toBeNull();
     expect(storage.deleteObjectsByMultiKeys).not.toHaveBeenCalled();
   });
 
-  it('rejects a Multipart TTL without an uploadId', async () => {
+  it('rejects a Multipart TTL without an uploadId on write, and retains corrupt legacy rows on cleanup failure', async () => {
     await expect(
-      MongoS3TTL.create({
+      injectRepo(S3TtlRepoToken).create({
         bucketName,
         minioKey: fileKey,
         expiredTime: new Date(Date.now() - 1000),
-        multipart: {}
+        multipart: { uploadId: '   ' }
       })
     ).rejects.toThrow();
+
+    // 模拟历史存量缺失 uploadId 的异常 multipart 记录：读取不被静默丢弃，清理显式报错保留等待人工排查，且不阻断同批正常记录清理
+    const storage = createVitestStorageMock({ vi, bucketName });
+    const bucket = new S3BaseBucket(storage, undefined);
+    const addDeleteJob = vi.spyOn(bucket, 'addDeleteJob').mockResolvedValue(undefined);
+    global.s3BucketMap = { [bucketName]: bucket };
+
+    const corruptId = new Types.ObjectId();
+    await connectionMongo.connection.db!.collection('s3_ttls').insertOne({
+      _id: corruptId,
+      bucketName,
+      minioKey: 'dataset/team-1/corrupt-multipart.bin',
+      expiredTime: new Date(Date.now() - 2000),
+      multipart: { uploadId: '   ' }
+    });
+    const validRecord = await createExpiredTtl();
+
+    await clearExpiredMinioFiles();
+
+    expect(addDeleteJob).toHaveBeenCalledWith({ key: fileKey });
+    expect(await findTtlById(validRecord._id)).toBeNull();
+    expect(await findTtlById(String(corruptId))).toBeTruthy();
+  });
+
+  it('continues past a full page of unparseable rows via nextCursor to clean valid expired rows behind them', async () => {
+    const storage = createVitestStorageMock({ vi, bucketName });
+    const bucket = new S3BaseBucket(storage, undefined);
+    const addDeleteJob = vi.spyOn(bucket, 'addDeleteJob').mockResolvedValue(undefined);
+    global.s3BucketMap = { [bucketName]: bucket };
+
+    const col = connectionMongo.connection.db!.collection('s3_ttls');
+    const baseMs = Date.now() - 120_000;
+    // 500 条缺 minioKey 的坏行占满首轮 defaultLimit=500，紧随其后的正常过期记录应仍被续页清理。
+    await col.insertMany(
+      Array.from({ length: 500 }, (_, i) => ({
+        _id: new Types.ObjectId(),
+        bucketName,
+        expiredTime: new Date(baseMs + i)
+      }))
+    );
+    const validAfterCorruptPage = await injectRepo(S3TtlRepoToken).create({
+      bucketName,
+      minioKey: 'dataset/team-1/after-corrupt-page.bin',
+      expiredTime: new Date(baseMs + 10_000)
+    });
+
+    await clearExpiredMinioFiles();
+
+    expect(addDeleteJob).toHaveBeenCalledWith({
+      key: 'dataset/team-1/after-corrupt-page.bin'
+    });
+    expect(await findTtlById(validAfterCorruptPage._id)).toBeNull();
   });
 });

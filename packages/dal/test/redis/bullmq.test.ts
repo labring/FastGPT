@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import type { RedisOptions } from 'ioredis';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getConfiguredRedisBullMQRuntime,
@@ -6,11 +7,31 @@ import {
   RedisBullMQRuntime,
   type RedisBullMQRuntimeOptions
 } from '../../redis/bullmq';
+import { BullMQWorkerManager } from '../../redis/bullmq/worker-manager';
 import { RedisRuntime, type RedisClient } from '../../redis/runtime';
 
+type MockQueueRecord = EventEmitter & {
+  readonly name: string;
+  readonly options: Record<string, unknown>;
+  readonly close: ReturnType<typeof vi.fn>;
+  readonly disconnect: ReturnType<typeof vi.fn>;
+  readonly connection: { disconnect: ReturnType<typeof vi.fn> };
+};
+
+type MockWorkerRecord = EventEmitter & {
+  readonly name: string;
+  readonly processor: unknown;
+  readonly options: Record<string, unknown>;
+  readonly close: ReturnType<typeof vi.fn>;
+  readonly resume: ReturnType<typeof vi.fn>;
+  readonly disconnect: ReturnType<typeof vi.fn>;
+  readonly connection: { disconnect: ReturnType<typeof vi.fn> };
+  readonly blockingConnection: { disconnect: ReturnType<typeof vi.fn> };
+};
+
 const bullMQMocks = vi.hoisted(() => ({
-  queues: [] as Array<{ name: string; options: Record<string, unknown> }>,
-  workers: [] as Array<{ name: string; options: Record<string, unknown> }>,
+  queues: [] as MockQueueRecord[],
+  workers: [] as MockWorkerRecord[],
   closeOrder: [] as string[],
   queueConstructorFailures: 0,
   workerConstructorFailures: 0,
@@ -78,13 +99,15 @@ vi.mock('bullmq', async () => {
   };
 });
 
-const createRedisRuntimeMock = () =>
-  ({
-    registerBeforeCloseHook: vi.fn(() => vi.fn()),
-    createQueueConnection: vi.fn(() => ({})),
-    createWorkerConnection: vi.fn(() => ({})),
-    releaseConnection: vi.fn(async () => undefined)
-  }) as unknown as RedisRuntime;
+const createRedisRuntimeMock = () => {
+  const runtime = new RedisRuntime({ redisUrl: 'redis://localhost' });
+  const stubClient: Pick<RedisClient, never> = {};
+  vi.spyOn(runtime, 'registerBeforeCloseHook').mockReturnValue(vi.fn());
+  vi.spyOn(runtime, 'createQueueConnection').mockReturnValue(stubClient as RedisClient);
+  vi.spyOn(runtime, 'createWorkerConnection').mockReturnValue(stubClient as RedisClient);
+  vi.spyOn(runtime, 'releaseConnection').mockResolvedValue(undefined);
+  return runtime;
+};
 
 const createBullMQRuntime = (options?: Partial<RedisBullMQRuntimeOptions>) => {
   const redisRuntime = options?.redisRuntime ?? createRedisRuntimeMock();
@@ -162,16 +185,16 @@ describe('RedisBullMQRuntime', () => {
     const clients: Array<RuntimeRedisClient> = [];
 
     class RuntimeRedisClient extends EventEmitter {
-      status = 'ready';
-      readonly options: object;
+      status: RedisClient['status'] = 'ready';
+      readonly options: RedisOptions;
       readonly quit = vi.fn(async () => {
         bullMQMocks.closeOrder.push(`redis:${this.role}`);
-        return 'OK';
+        return 'OK' as const;
       });
       readonly disconnect = vi.fn(() => undefined);
       readonly role: string;
 
-      constructor(options: object, role: string) {
+      constructor(options: RedisOptions, role: string) {
         super();
         this.options = options;
         this.role = role;
@@ -183,7 +206,8 @@ describe('RedisBullMQRuntime', () => {
       clientFactory: (options) => {
         const client = new RuntimeRedisClient(options, clients.length === 0 ? 'queue' : 'worker');
         clients.push(client);
-        return client as unknown as RedisClient;
+        const partialClient: Pick<RedisClient, 'status' | 'options' | 'disconnect'> = client;
+        return partialClient as RedisClient;
       }
     });
     const bullMQRuntime = new RedisBullMQRuntime({ redisRuntime });
@@ -224,9 +248,7 @@ describe('RedisBullMQRuntime', () => {
     const { runtime } = createBullMQRuntime();
     runtime.getQueue('worker-close-error');
     const workerError = new Error('worker manager close failed');
-    const workerManager = (runtime as unknown as { workerManager: { close: () => Promise<void> } })
-      .workerManager;
-    vi.spyOn(workerManager, 'close').mockRejectedValue(workerError);
+    vi.spyOn(BullMQWorkerManager.prototype, 'close').mockRejectedValueOnce(workerError);
 
     await expect(runtime.close()).rejects.toBe(workerError);
 
@@ -274,7 +296,7 @@ describe('RedisBullMQRuntime', () => {
       worker.emit('closed');
       await vi.advanceTimersByTimeAsync(1_000);
 
-      const replacement = bullMQMocks.workers[1] as unknown as EventEmitter;
+      const replacement = bullMQMocks.workers[1];
       expect(worker.listenerCount('closed')).toBe(0);
       expect(replacement.listenerCount('completed')).toBe(1);
       expect(replacement.listenerCount('failed')).toBe(1);
@@ -300,9 +322,7 @@ describe('RedisBullMQRuntime', () => {
     await Promise.resolve();
     expect(bullMQMocks.workers).toHaveLength(2);
 
-    const replacement = bullMQMocks.workers[1] as unknown as {
-      emit: (event: string) => void;
-    };
+    const replacement = bullMQMocks.workers[1];
     const closePromise = runtime.close();
     replacement?.emit('closed');
     await closePromise;
@@ -334,17 +354,10 @@ describe('RedisBullMQRuntime', () => {
     vi.useFakeTimers();
     try {
       const { runtime } = createBullMQRuntime({ closeTimeoutMs: 5_000 });
-      const worker = runtime.getWorker('timeout', vi.fn()) as unknown as {
-        close: ReturnType<typeof vi.fn>;
-        disconnect: ReturnType<typeof vi.fn>;
-        connection: { disconnect: ReturnType<typeof vi.fn> };
-        blockingConnection: { disconnect: ReturnType<typeof vi.fn> };
-      };
-      const queue = runtime.getQueue('timeout') as unknown as {
-        close: ReturnType<typeof vi.fn>;
-        disconnect: ReturnType<typeof vi.fn>;
-        connection: { disconnect: ReturnType<typeof vi.fn> };
-      };
+      runtime.getWorker('timeout', vi.fn());
+      runtime.getQueue('timeout');
+      const worker = bullMQMocks.workers[0];
+      const queue = bullMQMocks.queues[0];
       worker.close.mockImplementationOnce(() => new Promise(() => undefined));
       queue.close.mockRejectedValueOnce(new Error('queue close failed'));
 
@@ -368,9 +381,8 @@ describe('RedisBullMQRuntime', () => {
       error: vi.fn()
     };
     const { runtime } = createBullMQRuntime({ logger });
-    const worker = runtime.getWorker('sync-close-failure', vi.fn()) as unknown as {
-      close: ReturnType<typeof vi.fn>;
-    };
+    runtime.getWorker('sync-close-failure', vi.fn());
+    const worker = bullMQMocks.workers[0];
     const closeError = new Error('worker close failed synchronously');
     worker.close.mockImplementationOnce(() => {
       throw closeError;

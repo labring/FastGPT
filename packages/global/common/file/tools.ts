@@ -150,7 +150,7 @@ export const getDetectSample = (buffer: Buffer) => {
   const middle = buffer.subarray(middleStart, middleStart + DETECT_SAMPLE_SIZE);
   const tail = buffer.subarray(buffer.length - DETECT_SAMPLE_SIZE);
 
-  return Buffer.concat([head, middle, tail] as unknown as Uint8Array[]);
+  return Buffer.concat([head, middle, tail]);
 };
 // 大文件仅校验头部样本，并在 UTF-8 序列边界切分，避免把多字节字符截断导致误判
 export const getUtf8ValidateEnd = (buffer: Buffer) => {

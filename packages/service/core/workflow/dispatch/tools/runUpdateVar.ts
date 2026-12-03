@@ -11,6 +11,7 @@ import { workflowSseEvent } from '@fastgpt/global/core/workflow/runtime/sse';
 import { valueTypeFormat } from '@fastgpt/global/core/workflow/runtime/utils';
 import { getReferenceVariableValue } from '@fastgpt/global/common/workflow/runtime';
 import { type TUpdateListItem } from '@fastgpt/global/core/workflow/template/system/variableUpdate/type';
+import { ReferenceValueTypeSchema } from '@fastgpt/global/core/workflow/type/io';
 import type { DispatchNodeResultType, ModuleDispatchProps } from '../../types/runtime';
 import { isValidReferenceValue } from '@fastgpt/global/common/workflow/reference';
 
@@ -123,8 +124,10 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
       }
 
       // reference
+      const parsedRef = ReferenceValueTypeSchema.safeParse(item.value);
+      if (!parsedRef.success) return item.value;
       return getReferenceVariableValue({
-        value: item.value!,
+        value: parsedRef.data,
         variables: runtimeVariables,
         nodesMap: runtimeNodesMap
       });

@@ -5,16 +5,12 @@ import { useRouter } from 'next/router';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { type ParentIdType } from '@fastgpt/global/common/parentFolder/type';
-import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { type TemplateTypeSchemaType } from '@fastgpt/global/core/app/type';
-import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import type { AppTemplateListItemType } from '@fastgpt/global/openapi/core/app/template/api';
-import { form2AppWorkflow } from '@/pageComponents/app/detail/Edit/SimpleApp/utils';
+import { createAppFromTemplate } from '@/pageComponents/dashboard/agent/utils/createAppFromTemplate';
 import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
-import { getTemplateMarketItemDetail } from '@/web/core/app/api/template';
-import { postCreateApp } from '@/web/core/app/api';
-import { webPushTrack } from '@/web/common/middle/tracks/utils';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 
 import dynamic from 'next/dynamic';
@@ -92,38 +88,15 @@ const TemplateMarket = ({
   }, [categoryFilter, selectableTags, templateList]);
 
   const { runAsync: onUseTemplate, loading: isCreating } = useRequest(
-    async (template: AppTemplateListItemType) => {
-      const templateDetail = await getTemplateMarketItemDetail(template.templateId);
-
-      if (template.type === AppTypeEnum.simple) {
-        // TODO: 特殊类型
-        const completeWorkflow = form2AppWorkflow(
-          templateDetail.workflow as unknown as AppFormEditFormType,
-          t
-        );
-        templateDetail.workflow = completeWorkflow;
-      }
-
-      const appType = template.type as AppTypeEnum;
-      const appId = await postCreateApp({
+    async (template: AppTemplateListItemType) =>
+      createAppFromTemplate({
+        templateId: template.templateId,
         parentId,
         avatar: template.avatar,
         name: template.name,
-        type: appType,
-        nodes: templateDetail.workflow.nodes || [],
-        edges: templateDetail.workflow.edges || [],
-        chatConfig: templateDetail.workflow.chatConfig,
-        referenceSnapshots: templateDetail.workflow.referenceSnapshots,
-        templateId: templateDetail.templateId
-      });
-
-      webPushTrack.useAppTemplate({
-        id: appId,
-        name: template.name
-      });
-
-      return { appId, appType };
-    },
+        type: template.type as AppTypeEnum,
+        t
+      }),
     {
       onSuccess({ appId, appType }) {
         router.push(

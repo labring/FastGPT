@@ -65,7 +65,7 @@ export type CustomStandardSubPlanItemType = Partial<TeamStandardSubPlanItemType>
 export type StandSubPlanLevelMapType = Partial<
   Record<StandardSubLevelEnum, TeamStandardSubPlanItemType>
 >;
-export const StandSubPlanLevelMapSchema = z.object({
+const StandSubPlanLevelMapObjectSchema = z.object({
   [StandardSubLevelEnum.free]: TeamStandardSubPlanItemSchema.optional(),
   [StandardSubLevelEnum.basic]: TeamStandardSubPlanItemSchema.optional(),
   [StandardSubLevelEnum.advanced]: TeamStandardSubPlanItemSchema.optional(),
@@ -73,7 +73,9 @@ export const StandSubPlanLevelMapSchema = z.object({
   [StandardSubLevelEnum.experience]: TeamStandardSubPlanItemSchema.optional(),
   [StandardSubLevelEnum.team]: TeamStandardSubPlanItemSchema.optional(),
   [StandardSubLevelEnum.enterprise]: TeamStandardSubPlanItemSchema.optional()
-}) as unknown as z.ZodType<StandSubPlanLevelMapType>;
+});
+export const StandSubPlanLevelMapSchema =
+  StandSubPlanLevelMapObjectSchema as z.ZodType<StandSubPlanLevelMapType>;
 
 export const PointsPackageItemSchema = z.object({
   points: SubscriptionGrantPointsSchema,

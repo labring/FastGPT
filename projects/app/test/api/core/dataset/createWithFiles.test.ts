@@ -28,6 +28,12 @@ const grantDatasetCreatePermission = (user: parseHeaderCertRet) =>
 /** mock 存储对象的直接写入方法（绕过 uploadObject）。 */
 type PutMockObject = (key: string, obj: { body: Buffer } & Record<string, unknown>) => void;
 
+const isMockStorageClient = (value: unknown): value is { __putObject: PutMockObject } =>
+  typeof value === 'object' &&
+  value !== null &&
+  '__putObject' in value &&
+  typeof Reflect.get(value, '__putObject') === 'function';
+
 describe('create dataset with files VLM selection', () => {
   it.each([undefined, null, ''])(
     'preserves explicit opt-out instead of restoring the default (%s)',
@@ -99,8 +105,10 @@ describe('create dataset with files temp key ownership', () => {
     await grantDatasetCreatePermission(owner);
 
     const fileId = `temp/${owner.teamId}/allowed.pdf`;
-    const storage = (new S3PrivateBucket() as unknown as { client: { __putObject: PutMockObject } })
-      .client;
+    const storage: unknown = Reflect.get(new S3PrivateBucket(), 'client');
+    if (!isMockStorageClient(storage)) {
+      throw new Error('Expected mock S3 client with __putObject');
+    }
     storage.__putObject(fileId, {
       body: Buffer.from('hello'),
       metadata: { originFilename: encodeURIComponent('allowed.pdf') },

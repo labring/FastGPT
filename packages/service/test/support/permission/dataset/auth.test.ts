@@ -1,3 +1,5 @@
+import { IncomingMessage } from 'node:http';
+import { Socket } from 'node:net';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,7 +88,7 @@ import { authCollectionFile } from '@fastgpt/service/support/permission/auth/fil
 import type { NodeHttpRequest } from '@fastgpt/service/types/http';
 
 /** parseHeaderCert 已被 mock，请求对象仅作占位；测试关注的是鉴权分支而非请求内容。 */
-const mockReq = {} as unknown as NodeHttpRequest;
+const mockReq: NodeHttpRequest = new IncomingMessage(new Socket());
 
 const datasetId = '507f1f77bcf86cd799439011';
 const collectionId = '507f1f77bcf86cd799439012';

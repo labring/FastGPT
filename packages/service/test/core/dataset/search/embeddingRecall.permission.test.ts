@@ -1,3 +1,4 @@
+import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
@@ -109,7 +110,16 @@ describe.sequential('embeddingRecall collection permission re-check', () => {
     const result = await embeddingRecall({
       teamId,
       datasetIds: [datasetId],
-      model: { model: 'embedding' } as never,
+      model: {
+        modelId: 'embedding',
+        model: 'embedding',
+        name: 'Embedding',
+        provider: 'test',
+        scope: ModelScopeEnum.system,
+        type: ModelTypeEnum.embedding,
+        isActive: true,
+        config: { defaultToken: 512, maxToken: 8192, weight: 1 }
+      },
       imageQueries: [],
       textQueries: ['question'],
       imageCaptionQueries: [],

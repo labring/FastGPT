@@ -1,6 +1,7 @@
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
+import { z } from 'zod';
 import {
   SANDBOX_EDIT_FILE_TOOL_NAME,
   SANDBOX_FIND_TOOL_NAME,
@@ -66,7 +67,10 @@ import { getSandboxIntegrationProvider, getSandboxIntegrationTimingBudgets } fro
 import { keepaliveSandboxSession } from '@fastgpt/service/core/ai/sandbox/interface/session';
 
 import { archiveSandboxResource } from '@fastgpt/service/core/ai/sandbox/application/archive';
-import { SANDBOX_ARCHIVE_PREFIX } from '@fastgpt/service/common/s3/sources/sandbox';
+import {
+  SANDBOX_ARCHIVE_PREFIX,
+  S3SandboxSource
+} from '@fastgpt/service/common/s3/sources/sandbox';
 const { Types } = connectionMongo;
 const integrationProvider = getSandboxIntegrationProvider();
 const timingBudgets = getSandboxIntegrationTimingBudgets();
@@ -336,7 +340,14 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
   let toolFixture: SandboxFixture;
 
   beforeAll(async () => {
-    global.sandboxBucket = {
+    const sandboxBucketStub: Pick<
+      S3SandboxSource,
+      | 'deleteSandboxArchives'
+      | 'deleteArchiveObject'
+      | 'deleteSupersededSandboxArchives'
+      | 'uploadArchiveStream'
+      | 'downloadArchiveStream'
+    > = {
       deleteSandboxArchives: deleteWorkspaceArchiveNow,
       deleteArchiveObject: async ({ key }: { key: string }) => {
         workspaceArchives.delete(key);
@@ -366,7 +377,11 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         return { sizeBytes: archivedBuffer.length };
       },
       downloadArchiveStream: downloadWorkspaceArchive
-    } as unknown as typeof global.sandboxBucket;
+    };
+    global.sandboxBucket = Object.assign(
+      Object.create(S3SandboxSource.prototype),
+      sandboxBucketStub
+    );
 
     toolFixture = await createSandboxFixture(provider, 'tool-runtime', resourceLimits);
     await toolFixture.sandbox.opensandbox.close();
@@ -504,10 +519,9 @@ describe.skipIf(!integrationProvider).sequential('FastGPT Sandbox Integration', 
         input: { paths: ['docs/sample.txt'] },
         sandbox: toolFixture.sandbox
       });
-      const [file] = JSON.parse(assertToolSuccess(result).response) as {
-        fileUrl: string;
-        filename: string;
-      }[];
+      const [file] = z
+        .array(z.object({ fileUrl: z.string(), filename: z.string() }))
+        .parse(JSON.parse(assertToolSuccess(result).response) as unknown);
       expect(file.filename).toBe('sample.txt');
       const match = new URL(file.fileUrl).pathname.match(/\/preview\/([a-z][a-zA-Z0-9]{23})\//);
       expect(match).not.toBeNull();

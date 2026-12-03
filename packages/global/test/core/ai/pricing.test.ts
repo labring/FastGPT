@@ -41,11 +41,13 @@ describe('sanitizeModelPriceTiers', () => {
   it('keeps increasing finite bounds, ends at an open or blank row and caps the tier count', () => {
     expect(sanitizeModelPriceTiers()).toEqual([]);
     expect(
-      sanitizeModelPriceTiers([
-        { maxInputTokensK: -1, inputPrice: NaN, outputPrice: Infinity },
-        { maxInputTokensK: 4, inputPrice: 1, outputPrice: 2 },
-        { maxInputTokensK: 4, inputPrice: 5, outputPrice: 5 },
-        { inputPrice: undefined, outputPrice: undefined } as never
+      Reflect.apply(sanitizeModelPriceTiers, undefined, [
+        [
+          { maxInputTokensK: -1, inputPrice: NaN, outputPrice: Infinity },
+          { maxInputTokensK: 4, inputPrice: 1, outputPrice: 2 },
+          { maxInputTokensK: 4, inputPrice: 5, outputPrice: 5 },
+          { inputPrice: undefined, outputPrice: undefined }
+        ]
       ])
     ).toEqual([
       { maxInputTokensK: 0, inputPrice: 0, outputPrice: 0 },
@@ -67,8 +69,8 @@ describe('sanitizeModelPriceTiers', () => {
       )
     ).toHaveLength(MAX_MODEL_PRICE_TIERS);
     expect(
-      sanitizeModelPriceTiers([
-        { maxInputTokensK: 1, inputPrice: undefined, outputPrice: 2 } as never
+      Reflect.apply(sanitizeModelPriceTiers, undefined, [
+        [{ maxInputTokensK: 1, inputPrice: undefined, outputPrice: 2 }]
       ])
     ).toEqual([{ maxInputTokensK: 1, inputPrice: 0, outputPrice: 2 }]);
   });

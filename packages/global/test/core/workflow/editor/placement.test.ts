@@ -4,6 +4,7 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { createWorkflowEditor } from '@fastgpt/global/common/workflow/editor/runtime/runtime';
 import type { WorkflowRuntimePort } from '@fastgpt/global/core/workflow/editor/types';
+import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 
 /** placement 夹具：容器与根级节点齐备，初始文档不过 placement 校验，可以直接摆出目标形状。 */
 const node = ({
@@ -14,15 +15,14 @@ const node = ({
   nodeId: string;
   flowNodeType: FlowNodeTypeEnum;
   parentNodeId?: string;
-}) =>
-  ({
-    nodeId,
-    flowNodeType,
-    name: nodeId,
-    inputs: [],
-    outputs: [],
-    ...(parentNodeId !== undefined ? { parentNodeId } : {})
-  }) as never;
+}): StoreNodeItemType => ({
+  nodeId,
+  flowNodeType,
+  name: nodeId,
+  inputs: [],
+  outputs: [],
+  ...(parentNodeId !== undefined ? { parentNodeId } : {})
+});
 
 const edge = ({
   source,
@@ -55,7 +55,7 @@ const createScopeRuntime = (): WorkflowRuntimePort =>
     ],
     edges: [],
     chatConfig: {}
-  } as never);
+  });
 
 /** 工具子流程：toolCall 经 selectedTools 挂 n1，再经普通连线到 n2、n3。 */
 const createToolChainRuntime = (): WorkflowRuntimePort =>
@@ -73,7 +73,7 @@ const createToolChainRuntime = (): WorkflowRuntimePort =>
       edge({ source: 'n2', target: 'n3' })
     ],
     chatConfig: {}
-  } as never);
+  });
 
 const createStagedToolPlacementRuntime = (): WorkflowRuntimePort =>
   createWorkflowEditor({
@@ -84,7 +84,7 @@ const createStagedToolPlacementRuntime = (): WorkflowRuntimePort =>
     ],
     edges: [],
     chatConfig: {}
-  } as never);
+  });
 
 describe('placement context', () => {
   it('无来源节点且非侧边栏时不产出 context', () => {
@@ -182,7 +182,7 @@ describe('placement context', () => {
         edge({ source: 'n1', target: 'n2' })
       ],
       chatConfig: {}
-    } as never);
+    });
 
     expect(
       editor.dispatch({ type: 'connectEdge', edge: edge({ source: 'outside', target: 'n2' }) })

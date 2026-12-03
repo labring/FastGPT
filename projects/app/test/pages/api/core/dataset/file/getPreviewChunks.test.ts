@@ -4,6 +4,7 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  handler: undefined as ((req: ApiRequestProps) => Promise<unknown>) | undefined,
   authDatasetFileKey: vi.fn(),
   authDataset: vi.fn(),
   readDatasetSourceRawText: vi.fn(),
@@ -14,7 +15,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: (handler: unknown) => handler
+  NextAPI: (handler: (req: ApiRequestProps) => Promise<unknown>) => {
+    mocks.handler = handler;
+    return handler;
+  }
 }));
 
 vi.mock('@fastgpt/service/support/permission/auth/file', () => ({
@@ -65,15 +69,16 @@ vi.mock('@fastgpt/service/common/s3/utils/preview', () => ({
   replaceS3KeysToPreviewUrls: mocks.replaceS3KeysToPreviewUrls
 }));
 
-import handler from '@/pages/api/core/dataset/file/getPreviewChunks';
+import '@/pages/api/core/dataset/file/getPreviewChunks';
 
 const datasetId = '507f1f77bcf86cd799439011';
-const previewHandler = handler as unknown as (req: ApiRequestProps) => Promise<unknown>;
 
-const callHandler = (body: Record<string, unknown>) =>
-  previewHandler({
+const callHandler = (body: Record<string, unknown>) => {
+  if (!mocks.handler) throw new Error('API handler not registered');
+  return mocks.handler({
     body
   } as ApiRequestProps);
+};
 
 describe('getPreviewChunks', () => {
   beforeEach(() => {

@@ -2,6 +2,7 @@ import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 
 const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
@@ -23,7 +24,12 @@ vi.mock('@/web/core/chat/context/chatRecordContext', () => ({
 
 import { useSandboxFileStore } from '@/pageComponents/chat/SandboxEditor/hook';
 
-type RpcRequest = { id: number; method: string; params?: Record<string, unknown> };
+const RpcRequestSchema = z.object({
+  id: z.number(),
+  method: z.string(),
+  params: z.record(z.string(), z.unknown()).optional()
+});
+type RpcRequest = z.infer<typeof RpcRequestSchema>;
 type RpcReply = { result?: unknown; error?: { code?: number; message: string } } | null;
 
 class FakeWebSocket {
@@ -44,7 +50,7 @@ class FakeWebSocket {
   }
 
   send(raw: string) {
-    const req = JSON.parse(raw) as RpcRequest;
+    const req = RpcRequestSchema.parse(JSON.parse(raw) as unknown);
     const reply = FakeWebSocket.responder(req);
     if (!reply) return;
     queueMicrotask(() => {

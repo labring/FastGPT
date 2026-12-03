@@ -1,11 +1,15 @@
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getAppType, getDefaultAppForm } from '@fastgpt/global/core/app/utils';
-import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import {
+  AppFormEditFormV1TypeSchema,
+  type AppFormEditFormType
+} from '@fastgpt/global/core/app/formEdit/type';
 import { parseAiChatQuoteRole } from '@fastgpt/global/core/workflow/template/system/aiChat/type';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { StoreEdgeItemType } from '@fastgpt/global/core/workflow/type/edge';
 import type { WorkflowReferenceSnapshot } from '@fastgpt/global/core/workflow/type/io';
-import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
+import type { AppChatConfigType, AppTemplateSchemaType } from '@fastgpt/global/core/app/type';
 import { form2AppWorkflow } from '@/pageComponents/app/detail/Edit/SimpleApp/utils';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
@@ -78,6 +82,70 @@ export const isDashboardImportAppTypeAllowed = ({
   appType: SupportedImportAppType;
   scene: JsonImportModalScene;
 }) => dashboardImportAppTypesByScene[scene].includes(appType);
+
+const omitNullishEntries = (record: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(record).filter(([, value]) => value !== null && value !== undefined)
+  );
+
+/**
+ * 解析模板市场详情中的工作流：简单应用模板先核验核心结构（`aiSettings` 对象与含数组 `datasets` 的 `dataset` 对象），
+ * 再用 `getDefaultAppForm()` 补齐历史/社区模板可安全缺省的默认值并将 `null` 归一化为 `undefined`，
+ * 最后经 `AppFormEditFormV1TypeSchema` 校验并转换为完整工作流；校验失败直接抛错终止创建，避免写入空节点。
+ */
+export const resolveTemplateCreateWorkflow = ({
+  type,
+  workflow,
+  t
+}: {
+  type: AppTypeEnum | string;
+  workflow: AppTemplateSchemaType['workflow'];
+  t: any;
+}): AppTemplateSchemaType['workflow'] => {
+  if (type !== AppTypeEnum.simple) {
+    return workflow;
+  }
+
+  const rawWorkflow: unknown = workflow;
+  if (
+    !isPlainRecord(rawWorkflow) ||
+    !isPlainRecord(rawWorkflow.aiSettings) ||
+    !isPlainRecord(rawWorkflow.dataset) ||
+    !Array.isArray(rawWorkflow.dataset.datasets)
+  ) {
+    throw new Error(t('common:create_failed'));
+  }
+
+  const defaultForm = getDefaultAppForm();
+  const rawChatConfig = rawWorkflow.chatConfig;
+  const normalizedChatConfig =
+    rawChatConfig === undefined || rawChatConfig === null
+      ? defaultForm.chatConfig
+      : isPlainRecord(rawChatConfig)
+        ? { ...defaultForm.chatConfig, ...omitNullishEntries(rawChatConfig) }
+        : rawChatConfig;
+
+  const normalizedWorkflow = {
+    aiSettings: {
+      ...defaultForm.aiSettings,
+      ...omitNullishEntries(rawWorkflow.aiSettings)
+    },
+    dataset: {
+      ...defaultForm.dataset,
+      ...omitNullishEntries(rawWorkflow.dataset)
+    },
+    selectedTools: rawWorkflow.selectedTools ?? defaultForm.selectedTools,
+    selectedAgentSkills: rawWorkflow.selectedAgentSkills ?? defaultForm.selectedAgentSkills,
+    chatConfig: normalizedChatConfig
+  };
+
+  const parsed = AppFormEditFormV1TypeSchema.safeParse(normalizedWorkflow);
+  if (!parsed.success) {
+    throw new Error(t('common:create_failed'));
+  }
+
+  return form2AppWorkflow(parsed.data, t);
+};
 
 /**
  * 归一化 simple 应用表单配置。

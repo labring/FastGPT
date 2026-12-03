@@ -2,6 +2,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { JSDOM } from 'jsdom';
+import type { TFunction } from 'i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useContextSelector } from 'use-context-selector';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
@@ -66,12 +67,21 @@ vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({ userInfo: { team: { tmbId: 'team-member' } } })
 }));
 
-const saveData = {
+const saveData: PostPublishAppProps = {
   nodes: [{ nodeId: 'node-1', inputs: [] }],
-  edges: [{ source: 'node-1', target: 'node-1' }],
+  edges: [
+    {
+      source: 'node-1',
+      target: 'node-1',
+      sourceHandle: 'node-1-source-right',
+      targetHandle: 'node-1-target-left'
+    }
+  ],
   chatConfig: { welcomeText: 'hello' },
-  referenceSnapshots: [{ nodeId: 'node-1', name: 'Node 1' }]
-} as unknown as PostPublishAppProps;
+  referenceSnapshots: [
+    { reference: ['node-1', 'output'], sourceLabel: 'Node 1', outputLabel: 'Output' }
+  ]
+};
 
 const createDeferred = <T>() => {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -289,7 +299,7 @@ describe('AppContext save result', () => {
         edges: [],
         chatConfig: {}
       },
-      t: ((key: string) => key) as never
+      t: ((key: string) => key) as TFunction
     });
     const saved = serializeWorkflowData({
       runtimeRef: { current: runtime },
@@ -456,17 +466,35 @@ describe('AppContext save result', () => {
         hasWritePer: true
       });
       let contentRevision = 1;
-      const request = {
-        runtime: {
-          isDisposed: () => false,
-          getSavepoint: () => ({ contentRevision })
-        },
+      const runtimeData = {
+        nodes: [
+          {
+            nodeId: 'node-1',
+            name: 'Node 1',
+            flowNodeType: FlowNodeTypeEnum.answerNode,
+            inputs: [],
+            outputs: []
+          }
+        ],
+        edges: [],
+        chatConfig: { welcomeText: 'hello' }
+      };
+      const runtime = hydrateRuntime({
+        input: runtimeData,
+        t: ((key: string) => key) as TFunction
+      });
+      vi.spyOn(runtime, 'getSavepoint').mockImplementation(() => ({
+        contentRevision,
+        isDirty: false
+      }));
+      const request: WorkflowSaveRequest = {
+        runtime,
         sessionId: 'session-1',
         appId: 'app-1',
         contentRevision: 1,
         requestToken: 1,
-        data: saveData
-      } as unknown as WorkflowSaveRequest;
+        data: runtimeData
+      };
 
       const save = getSaveApp()(saveData, request);
       await act(async () => {
@@ -487,6 +515,7 @@ describe('AppContext save result', () => {
       });
 
       expect(getAppDetail().chatConfig.welcomeText).toBe('newer edit');
+      runtime.dispose();
       act(() => root.unmount());
     }
   );

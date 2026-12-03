@@ -1,6 +1,8 @@
 import { createTestWorkflowDispatch } from '@fastgpt/service/test/core/workflow/dispatch/context/fixtures';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { VARIABLE_NODE_ID, NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { DispatchNodeResponseKeyEnum } from '@fastgpt/global/core/workflow/runtime/constants';
 import {
   IfElseResultEnum,
@@ -9,6 +11,7 @@ import {
 import type { IfElseListItemType } from '@fastgpt/global/core/workflow/template/system/ifElse/type';
 import { getHandleId } from '@fastgpt/global/common/workflow/reference';
 import { dispatchIfElse as dispatchIfElseWithoutContext } from '@fastgpt/service/core/workflow/dispatch/tools/runIfElse';
+import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 const dispatchIfElse = createTestWorkflowDispatch(dispatchIfElseWithoutContext);
 
 type DispatchProps = Parameters<typeof dispatchIfElse>[0];
@@ -39,14 +42,45 @@ const buildProps = ({
   value: unknown;
   sourceHandles: string[];
   variables?: Record<string, unknown>;
-}) =>
-  ({
-    params: { ifElseList },
-    node: { nodeId: 'ifElse' },
-    runtimeEdges: sourceHandles.map(edge),
-    runtimeNodesMap: new Map(),
-    variableContext: variableState({ ...variables, input: value })
-  }) as unknown as DispatchProps;
+}): DispatchProps => ({
+  timezone: 'Asia/Shanghai',
+  externalProvider: {},
+  runningAppInfo: {
+    sourceType: ChatSourceTypeEnum.app,
+    sourceId: 'app-id',
+    teamId: 'team-id',
+    tmbId: 'tmb-id',
+    name: 'Test App'
+  },
+  runningUserInfo: {
+    username: 'tester',
+    teamName: 'team',
+    memberName: 'member',
+    contact: '',
+    teamId: 'team-id',
+    tmbId: 'tmb-id'
+  },
+  uid: 'uid',
+  chatId: 'chat-id',
+  responseChatItemId: 'response-id',
+  histories: [],
+  query: [],
+  stream: false,
+  params: { condition: 'AND', ifElseList },
+  node: {
+    nodeId: 'ifElse',
+    name: 'ifElse',
+    flowNodeType: FlowNodeTypeEnum.ifElseNode,
+    inputs: [],
+    outputs: []
+  },
+  runtimeNodes: [],
+  runtimeEdges: sourceHandles.map(edge),
+  runtimeNodesMap: new Map(),
+  nodeSummary: createNodeSummary(),
+  usagePush: vi.fn(),
+  variableContext: variableState({ ...variables, input: value })
+});
 
 describe('dispatchIfElse branch handles', () => {
   it('should use legacy labels for old branches and skip stale source handles', async () => {

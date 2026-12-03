@@ -65,7 +65,10 @@ export const postTerminateModelDeprecationInform = (
 
 // 系统公告
 export const getSystemMsgModal = () =>
-  GET<SystemMsgModalValueType>({ url: '/proApi/support/user/inform/getSystemMsgModal' });
+  GET<SystemMsgModalValueType, undefined>({
+    url: '/proApi/support/user/inform/getSystemMsgModal',
+    config: { fallback: undefined }
+  });
 export const postUpdateSystemMsgModal = (data: UpdateSystemModalBodyType) =>
   POST({ url: '/proApi/admin/system/inform/updateSystemModal', data });
 
@@ -73,10 +76,16 @@ export const postUpdateSystemMsgModal = (data: UpdateSystemModalBodyType) =>
 export const postUpdateOperationalAd = (data: UpdateOperationalAdBodyType) =>
   POST({ url: '/proApi/admin/system/inform/updateOperationalAd', data });
 export const getOperationalAd = () =>
-  GET<OperationalAdResponseType>({ url: '/proApi/support/user/inform/getOperationalAd' });
+  GET<OperationalAdResponseType, undefined>({
+    url: '/proApi/support/user/inform/getOperationalAd',
+    config: { fallback: undefined }
+  });
 
 // 底部广告
 export const postUpdateActivityAd = (data: UpdateActivityAdBodyType) =>
   POST({ url: '/proApi/admin/system/inform/updateActivityAd', data });
 export const getActivityAd = () =>
-  GET<ActivityAdResponseType>({ url: '/proApi/support/user/inform/getActivityAd' });
+  GET<ActivityAdResponseType, undefined>({
+    url: '/proApi/support/user/inform/getActivityAd',
+    config: { fallback: undefined }
+  });

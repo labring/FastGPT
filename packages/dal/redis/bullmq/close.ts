@@ -1,5 +1,21 @@
 import { runWithTimeout } from '../runtime/timeout';
 import type { RedisRuntimeLogger } from '../types';
+import type { BullMQDisconnectable } from './types';
+
+const isBullMQDisconnectable = (value: unknown): value is BullMQDisconnectable =>
+  typeof value === 'object' &&
+  value !== null &&
+  'disconnect' in value &&
+  typeof value.disconnect === 'function';
+
+/** 从 BullMQ Queue / Worker 实例读取可强制断开的底层连接属性。 */
+export const getDisconnectableConnection = (
+  target: object,
+  key: 'connection' | 'blockingConnection' = 'connection'
+): BullMQDisconnectable | undefined => {
+  const conn: unknown = Reflect.get(target, key);
+  return isBullMQDisconnectable(conn) ? conn : undefined;
+};
 
 export const closeWithTimeout = ({
   operation,

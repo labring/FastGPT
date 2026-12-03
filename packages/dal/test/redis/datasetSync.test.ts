@@ -1,33 +1,32 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BullMQBinding } from '@fastgpt/dal/redis/bullmq';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import {
   DatasetSyncMQService,
   type DatasetSyncJobData
 } from '@fastgpt/dal/redis/bullmq/services/datasetSync';
 import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
+import {
+  createBinding as createBullMQBinding,
+  getWrappedProcessor as getWrappedBullMQProcessor,
+  type QueueStub
+} from './bullmqTestHelpers';
 
-const createBinding = (queue: Record<string, unknown>) => {
-  const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  const binding = {
-    getQueue: vi.fn(() => queue),
-    getWorker: vi.fn(),
-    getLogger: vi.fn(() => logger)
-  } as unknown as BullMQBinding;
-  return Object.assign(binding, { logger });
-};
+const createBinding = (queue: QueueStub) => createBullMQBinding({ queue });
 
 type FakeJob = {
   id: string;
   name: string;
   data: DatasetSyncJobData;
-  remove: ReturnType<typeof vi.fn>;
+  remove: Mock<() => Promise<void>>;
 };
+
+const getWrappedProcessor = (binding: ReturnType<typeof createBinding>) =>
+  getWrappedBullMQProcessor<FakeJob>(binding);
 
 const createJob = (overrides: Partial<FakeJob> = {}): FakeJob => ({
   id: '10',
   name: 'dataset-1',
   data: { datasetId: 'dataset-1' },
-  remove: vi.fn().mockResolvedValue(undefined),
+  remove: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   ...overrides
 });
 
@@ -43,14 +42,8 @@ const createFailedJob = ({
   id,
   name,
   data: { datasetId },
-  remove: vi.fn().mockResolvedValue(undefined)
+  remove: vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
 });
-
-/** 取出 getWorker 收到的包装后 processor。 */
-const getWrappedProcessor = (binding: BullMQBinding) => {
-  const getWorkerMock = binding.getWorker as unknown as { mock: { calls: unknown[][] } };
-  return getWorkerMock.mock.calls[0][1] as (job: FakeJob, token?: string) => Promise<unknown>;
-};
 
 describe('DatasetSyncMQService', () => {
   beforeEach(() => {
@@ -62,9 +55,7 @@ describe('DatasetSyncMQService', () => {
     const processor = vi.fn();
     new DatasetSyncMQService(binding).getWorker(processor);
 
-    const [[name, wrappedProcessor, opts]] = (
-      binding.getWorker as unknown as { mock: { calls: unknown[][] } }
-    ).mock.calls as [[string, unknown, Record<string, unknown>]];
+    const [[name, wrappedProcessor, opts]] = binding.getWorkerSpy.mock.calls;
 
     expect(name).toBe(QueueNames.datasetSync);
     expect(wrappedProcessor).not.toBe(processor);

@@ -4,7 +4,10 @@ import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
 import * as auditUtils from '@fastgpt/service/support/user/audit/util';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
-import type { UpdateDomainConfigResponse } from '@fastgpt/global/openapi/admin/system/instanceConfig/api';
+import {
+  UpdateDomainConfigResponseSchema,
+  type UpdateDomainConfigResponse
+} from '@fastgpt/global/openapi/admin/system/instanceConfig/api';
 
 vi.hoisted(() => vi.resetModules());
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
@@ -44,9 +47,16 @@ vi.mock(
 import handler from '@/pages/api/admin/system/config/update';
 import { getDomainConfigForAdmin } from '@fastgpt/service/common/system/systemInstanceConfig/controller';
 
-const callUpdate = handler as unknown as (request: {
-  body: unknown;
-}) => Promise<UpdateDomainConfigResponse>;
+const isUpdateDomainConfigResponse = (value: unknown): value is UpdateDomainConfigResponse =>
+  UpdateDomainConfigResponseSchema.safeParse(value).success;
+
+const callUpdate = async (request: { body: unknown }): Promise<UpdateDomainConfigResponse> => {
+  const result: unknown = await Reflect.apply(handler, undefined, [request]);
+  if (!isUpdateDomainConfigResponse(result)) {
+    throw new Error('Unexpected updateDomainConfig response');
+  }
+  return result;
+};
 
 describe('instance config update API', () => {
   beforeEach(() => {

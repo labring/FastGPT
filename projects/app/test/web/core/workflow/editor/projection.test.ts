@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 import {
   NodeInputKeyEnum,
@@ -24,7 +25,7 @@ import {
 } from '@/web/core/workflow/editor/canvas/projectWorkflowCanvas';
 import { splitNodeOutputs } from '@/web/core/workflow/utils';
 
-const t = ((key: string) => key) as never;
+const t = ((key: string) => key) as TFunction;
 
 const createWorkflow = () => ({
   nodes: [

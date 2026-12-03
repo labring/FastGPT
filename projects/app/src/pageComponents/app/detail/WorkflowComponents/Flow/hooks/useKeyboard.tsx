@@ -1,4 +1,5 @@
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   isNestedParentNodeType,
   type FlowNodeTypeEnum
@@ -28,6 +29,17 @@ import {
   useWorkflowHistory,
   useWorkflowRuntime
 } from '@/web/core/workflow/editor/session/workflowSession';
+
+const isCopiedWorkflowNode = (
+  value: unknown
+): value is Node<FlowNodeItemType, FlowNodeTypeEnum> & { type: FlowNodeTypeEnum } =>
+  isPlainRecord(value) &&
+  typeof value.type === 'string' &&
+  value.type.length > 0 &&
+  isPlainRecord(value.data) &&
+  isPlainRecord(value.position) &&
+  typeof value.position.x === 'number' &&
+  typeof value.position.y === 'number';
 
 export const useKeyboard = () => {
   const { t } = useTranslation();
@@ -91,13 +103,13 @@ export const useKeyboard = () => {
 
     const copyResult = await navigator.clipboard.readText();
     try {
-      const parseData = JSON.parse(copyResult) as Node<FlowNodeItemType, FlowNodeTypeEnum>[];
+      const parsed: unknown = JSON.parse(copyResult);
       // check is array
-      if (!Array.isArray(parseData)) return;
+      if (!Array.isArray(parsed)) return;
       // filter workflow data
-      const filteredData = parseData.filter(
-        (item) => !!item.type && item.data?.unique !== true && !isNestedParentNodeType(item.type)
-      );
+      const filteredData = parsed
+        .filter(isCopiedWorkflowNode)
+        .filter((item) => item.data.unique !== true && !isNestedParentNodeType(item.type));
 
       if (filteredData.length === 0) return;
 

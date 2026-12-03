@@ -512,7 +512,10 @@ const NodeCard = (props: Props) => {
             >
               {!isFolded ? (
                 <>
-                  {inputConfig && !inputConfig?.value ? (
+                  {inputConfig &&
+                  !inputConfig?.value &&
+                  typeof inputConfig.key === 'string' &&
+                  Array.isArray(inputConfig.renderTypeList) ? (
                     <NodeSecret
                       nodeId={nodeId}
                       isFolder={node?.isFolder}
@@ -522,7 +525,7 @@ const NodeCard = (props: Props) => {
                       pluginId={node?.pluginId}
                       source={node?.source}
                       systemKeyCost={node?.systemKeyCost}
-                      inputConfig={inputConfig as unknown as FlowNodeInputItemType}
+                      inputConfig={inputConfig as FlowNodeInputItemType}
                     />
                   ) : (
                     children

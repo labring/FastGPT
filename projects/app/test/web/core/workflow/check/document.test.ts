@@ -105,18 +105,24 @@ describe('createWorkflowCheckDocument', () => {
   });
 
   it('turns malformed handle errors into concrete diagnostics and continues projecting', () => {
-    const { diagnostics, document } = createWorkflowCheckDocument({
-      nodes: makeNodes(),
-      edges: [
+    const { diagnostics, document }: ReturnType<typeof createWorkflowCheckDocument> = Reflect.apply(
+      createWorkflowCheckDocument,
+      undefined,
+      [
         {
-          id: 'malformed',
-          source: 'start',
-          target: 'target',
-          sourceHandle: 42 as unknown as string
-        },
-        { id: 'valid', source: 'start', target: 'other' }
+          nodes: makeNodes(),
+          edges: [
+            {
+              id: 'malformed',
+              source: 'start',
+              target: 'target',
+              sourceHandle: 42
+            },
+            { id: 'valid', source: 'start', target: 'other' }
+          ]
+        }
       ]
-    });
+    );
     expect(diagnostics).toEqual([
       expect.objectContaining({
         code: WorkflowDiagnosticCodeEnum.edgeInvalid,

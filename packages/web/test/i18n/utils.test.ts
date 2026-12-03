@@ -45,7 +45,7 @@ const installCookieDocument = () => {
       if (maxAge?.split('=')[1] === '0') values.delete(key);
       else values.set(key, cookieValue);
     }
-  } as unknown as Document;
+  };
   vi.stubGlobal('document', cookieDocument);
   return cookieDocument;
 };
@@ -58,7 +58,7 @@ const installBlockedCookieDocument = () => {
     set cookie(_value: string) {
       // Simulate browser policy silently rejecting cookie writes.
     }
-  } as unknown as Document);
+  });
 };
 
 beforeEach(() => {

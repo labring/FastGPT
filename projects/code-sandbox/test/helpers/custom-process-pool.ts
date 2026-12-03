@@ -43,6 +43,11 @@ export async function waitForPidExit(pid: number, timeoutMs = 5000): Promise<boo
 }
 
 export function getWorkerPid(pool: BaseProcessPool): number | undefined {
-  return (pool as unknown as { workers?: Array<{ proc?: { pid?: number } }> }).workers?.[0]?.proc
-    ?.pid;
+  const workers: unknown = Reflect.get(pool, 'workers');
+  if (!Array.isArray(workers) || workers.length === 0) return undefined;
+  const first: unknown = workers[0];
+  if (typeof first !== 'object' || first === null || !('proc' in first)) return undefined;
+  const proc = first.proc;
+  if (typeof proc !== 'object' || proc === null || !('pid' in proc)) return undefined;
+  return typeof proc.pid === 'number' ? proc.pid : undefined;
 }

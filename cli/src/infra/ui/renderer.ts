@@ -85,7 +85,7 @@ export function createJsonRenderer(): OutputRenderer {
       const envelope = createSuccessEnvelope(command, result);
       if (pick) {
         const picked = pickDotPath({
-          envelope: envelope as unknown as Record<string, unknown>,
+          envelope,
           path: pick
         });
         if (raw) {
@@ -167,7 +167,7 @@ export function createTextRenderer({ color }: { color: boolean }): OutputRendere
       if (pick) {
         const envelope = createSuccessEnvelope(command, result);
         const picked = pickDotPath({
-          envelope: envelope as unknown as Record<string, unknown>,
+          envelope,
           path: pick
         });
         if (raw || typeof picked !== 'object' || picked === null) {

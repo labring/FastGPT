@@ -427,12 +427,77 @@ const noNativeTitleTooltipRule = {
 };
 
 const REQUIRE_DISABLE_REASON_RULE_ID = 'fastgpt/require-eslint-disable-reason';
+const NO_UNSAFE_TYPE_ASSERTION_RULE_ID = 'fastgpt/no-unsafe-type-assertion';
 const MIN_DISABLE_REASON_LENGTH = 3;
 const VALID_ESLINT_RULE_ID_RE = /^(?:@?[a-z0-9_.-]+\/)*[a-z0-9_.-]+$/i;
 const INLINE_ESLINT_CONFIG_RE = /\/\*\s*eslint(?=\s)/;
 
 /** @type {Map<string, string>} */
 const pendingInlineConfigSourceByFile = new Map();
+
+/**
+ * 为多段离散触发的诊断（如跨行 `<unknown> JSON.parse(...) as Payload` 或 `JSON.parse(...) as T`）
+ * 记录仅包含构成违规 token 所在行的离散行号集合，供 `lint:diff` 与变更行精确求交集，
+ * 避免中间未改动实参行误报，也避免仅修改调用行/内层断言行时漏报。
+ *
+ * @type {Map<string, Map<string, number[]>>}
+ */
+const pendingTriggerLinesByFile = new Map();
+
+/**
+ * @param {{
+ *   ruleId: string | null | undefined;
+ *   line: number;
+ *   column: number;
+ *   endLine?: number;
+ *   endColumn?: number;
+ *   message: string;
+ * }} info
+ */
+const buildMessageTriggerKey = ({ ruleId, line, column, endLine, endColumn, message }) =>
+  `${ruleId ?? ''}:${line}:${column}:${endLine ?? ''}:${endColumn ?? ''}:${message}`;
+
+/**
+ * @param {{ start: { line: number; column: number }; end: { line: number; column: number } }[]} locs
+ * @returns {number[]}
+ */
+const collectDiscreteLines = (locs) => {
+  /** @type {Set<number>} */
+  const lines = new Set();
+  for (const loc of locs) {
+    if (!loc?.start || !loc?.end) continue;
+    for (let line = loc.start.line; line <= loc.end.line; line += 1) {
+      lines.add(line);
+    }
+  }
+  return [...lines].sort((a, b) => a - b);
+};
+
+/**
+ * @param {string} filename
+ * @param {{
+ *   ruleId: string;
+ *   loc: { start: { line: number; column: number }; end: { line: number; column: number } };
+ *   message: string;
+ *   triggerLines: number[];
+ * }} entry
+ */
+const recordMessageTriggerLines = (filename, { ruleId, loc, message, triggerLines }) => {
+  let fileMap = pendingTriggerLinesByFile.get(filename);
+  if (!fileMap) {
+    fileMap = new Map();
+    pendingTriggerLinesByFile.set(filename, fileMap);
+  }
+  const key = buildMessageTriggerKey({
+    ruleId,
+    line: loc.start.line,
+    column: loc.start.column + 1,
+    endLine: loc.end.line,
+    endColumn: loc.end.column + 1,
+    message
+  });
+  fileMap.set(key, triggerLines);
+};
 
 /**
  * 复用 ESLint `ConfigCommentParser.parseListConfig` 语义校验单条禁用指令，返回违规提示或 `null`。
@@ -560,6 +625,7 @@ const disableReasonGuardProcessor = {
   },
   supportsAutofix: true,
   preprocess: (text, filename) => {
+    pendingTriggerLinesByFile.delete(filename);
     if (INLINE_ESLINT_CONFIG_RE.test(text)) {
       pendingInlineConfigSourceByFile.set(filename, text);
     } else {
@@ -570,17 +636,26 @@ const disableReasonGuardProcessor = {
   postprocess: (messageLists, filename) => {
     const sourceText = pendingInlineConfigSourceByFile.get(filename);
     pendingInlineConfigSourceByFile.delete(filename);
+    const triggerLinesMap = pendingTriggerLinesByFile.get(filename);
+    pendingTriggerLinesByFile.delete(filename);
 
     const messages = (messageLists[0] ?? []).map((message) => {
+      let nextMessage = message;
       if (
-        message.ruleId === REQUIRE_DISABLE_REASON_RULE_ID &&
-        Array.isArray(message.suppressions) &&
-        message.suppressions.length > 0
+        nextMessage.ruleId === REQUIRE_DISABLE_REASON_RULE_ID &&
+        Array.isArray(nextMessage.suppressions) &&
+        nextMessage.suppressions.length > 0
       ) {
-        const { suppressions: _suppressions, ...unsuppressed } = message;
-        return unsuppressed;
+        const { suppressions: _suppressions, ...unsuppressed } = nextMessage;
+        nextMessage = unsuppressed;
       }
-      return message;
+      if (triggerLinesMap) {
+        const triggerLines = triggerLinesMap.get(buildMessageTriggerKey(nextMessage));
+        if (triggerLines && triggerLines.length > 0) {
+          nextMessage = Object.assign({}, nextMessage, { triggerLines });
+        }
+      }
+      return nextMessage;
     });
 
     if (!sourceText) return messages;
@@ -1255,10 +1330,30 @@ const exportedMaxParamsRule = {
 /**
  * @typedef {import('@typescript-eslint/types').TSESTree.Node} TsNode
  * @typedef {import('@typescript-eslint/types').TSESTree.CallExpression} TsCallExpression
+ * @typedef {import('@typescript-eslint/types').TSESTree.MemberExpression} TsMemberExpression
  * @typedef {import('@typescript-eslint/types').TSESTree.TypeNode} TsTypeNode
+ * @typedef {import('@typescript-eslint/types').TSESTree.SourceLocation} TsSourceLocation
  * @typedef {import('@typescript-eslint/types').TSESTree.TSAsExpression | import('@typescript-eslint/types').TSESTree.TSTypeAssertion} TsCastNode
  * @typedef {Parameters<import('eslint').SourceCode['getTokenAfter']>[0]} SourceCodeCursorNode
  */
+
+/**
+ * 判断 AST 节点是否为 TypeScript 类型断言（`as T` 或 `<T>expr`）。
+ *
+ * @param {TsNode | null | undefined} node
+ * @returns {node is TsCastNode}
+ */
+const isTypeCastNode = (node) =>
+  Boolean(node && (node.type === 'TSAsExpression' || node.type === 'TSTypeAssertion'));
+
+/**
+ * 判断类型注解节点是否为 `any` 或 `unknown`。
+ *
+ * @param {TsTypeNode | null | undefined} typeNode
+ * @returns {boolean}
+ */
+const isAnyOrUnknownType = (typeNode) =>
+  typeNode?.type === 'TSUnknownKeyword' || typeNode?.type === 'TSAnyKeyword';
 
 /**
  * 仅剥离非类型断言的 TypeScript 包装（`!`、`satisfies`），保留内层 `as` / `<T>` 断言以便检测链式强转。
@@ -1275,6 +1370,28 @@ const unwrapNonCastTsWrappers = (node) => {
     current = current.expression;
   }
   return current;
+};
+
+/**
+ * 沿父链剥离非类型断言包装，查找直接包裹当前节点的上层类型断言节点。
+ *
+ * @param {TsNode} node
+ * @returns {TsCastNode | null}
+ */
+const getEnclosingCastNode = (node) => {
+  /** @type {TsNode} */
+  let current = node;
+  /** @type {TsNode | undefined} */
+  let parent = node.parent;
+  while (
+    parent &&
+    ((parent.type === 'TSNonNullExpression' && parent.expression === current) ||
+      (parent.type === 'TSSatisfiesExpression' && parent.expression === current))
+  ) {
+    current = parent;
+    parent = parent.parent;
+  }
+  return isTypeCastNode(parent) && parent.expression === current ? parent : null;
 };
 
 /**
@@ -1311,7 +1428,7 @@ const getCastAnnotationLoc = (sourceCode, castNode) => {
  *
  * @param {TsNode | null | undefined} memberExpr
  * @param {string} name
- * @returns {boolean}
+ * @returns {memberExpr is TsMemberExpression}
  */
 const isStaticMemberProperty = (memberExpr, name) => {
   if (!memberExpr || memberExpr.type !== 'MemberExpression') return false;
@@ -1418,6 +1535,141 @@ const noTAsAnyRule = {
   }
 };
 
+const GLOBAL_OBJECT_NAMES = new Set(['globalThis', 'window', 'self']);
+
+/**
+ * 若表达式为 `JSON.parse(...)` 调用（含可选链及 `globalThis`/`window`/`self` 前缀与非空断言包装），
+ * 返回其 `callee` 节点（用于精确提取调用 token 行号，不包含实参行）；否则返回 `null`。
+ *
+ * @param {TsNode | null | undefined} node
+ * @returns {TsMemberExpression | null}
+ */
+const getJsonParseCallee = (node) => {
+  let current = unwrapNonCastTsWrappers(node);
+  if (current?.type === 'ChainExpression') {
+    current = current.expression;
+  }
+  if (current?.type !== 'CallExpression') return null;
+
+  let callee = unwrapNonCastTsWrappers(current.callee);
+  if (callee?.type === 'ChainExpression') {
+    callee = callee.expression;
+  }
+  if (!isStaticMemberProperty(callee, 'parse')) return null;
+
+  const targetObj = unwrapNonCastTsWrappers(callee.object);
+  if (targetObj?.type === 'Identifier' && targetObj.name === 'JSON') {
+    return callee;
+  }
+  if (
+    isStaticMemberProperty(targetObj, 'JSON') &&
+    targetObj.object.type === 'Identifier' &&
+    GLOBAL_OBJECT_NAMES.has(targetObj.object.name)
+  ) {
+    return callee;
+  }
+  return null;
+};
+
+/** @type {import('eslint').Rule.RuleModule} */
+const noUnsafeTypeAssertionRule = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow high-risk TypeScript type assertions (as never, double casts via unknown/any, and direct JSON.parse casts)'
+    },
+    schema: []
+  },
+  create: (context) => {
+    const sourceCode = context.sourceCode;
+
+    /**
+     * @param {{
+     *   loc: TsSourceLocation;
+     *   message: string;
+     *   triggerLocs: TsSourceLocation[];
+     * }} params
+     */
+    const reportWithDiscreteTriggers = ({ loc, message, triggerLocs }) => {
+      const triggerLines = collectDiscreteLines(triggerLocs);
+      recordMessageTriggerLines(context.filename, {
+        ruleId: NO_UNSAFE_TYPE_ASSERTION_RULE_ID,
+        loc,
+        message,
+        triggerLines
+      });
+      context.report({ loc, message });
+    };
+
+    /** @param {unknown} estreeNode */
+    const checkCast = (estreeNode) => {
+      const node = /** @type {TsCastNode} */ (estreeNode);
+      const targetType = node.typeAnnotation;
+
+      // 宽化为 unknown（例如 JSON.parse(raw) as unknown）是安全收窄起点，始终放行。
+      if (targetType.type === 'TSUnknownKeyword') {
+        return;
+      }
+
+      // 若当前节点是链式强转中的中间 `as any`（例如 `JSON.parse(raw) as any as Item`），
+      // 且外层仍存在非 unknown 类型断言，则交由外层断言一次性合并上报，避免同条强转链重复报错。
+      if (targetType.type === 'TSAnyKeyword') {
+        const enclosingCast = getEnclosingCastNode(node);
+        if (enclosingCast && enclosingCast.typeAnnotation.type !== 'TSUnknownKeyword') {
+          return;
+        }
+      }
+
+      /** @type {TsSourceLocation[]} */
+      const bypassCastLocs = [];
+      let cursor = unwrapNonCastTsWrappers(node.expression);
+      while (isTypeCastNode(cursor) && isAnyOrUnknownType(cursor.typeAnnotation)) {
+        bypassCastLocs.push(getCastAnnotationLoc(sourceCode, cursor));
+        cursor = unwrapNonCastTsWrappers(cursor.expression);
+      }
+
+      const outerLoc = getCastAnnotationLoc(sourceCode, node);
+      const jsonParseCallee = getJsonParseCallee(cursor);
+      const jsonParseLocs = jsonParseCallee?.loc ? [jsonParseCallee.loc] : [];
+
+      if (targetType.type === 'TSNeverKeyword') {
+        reportWithDiscreteTriggers({
+          loc: outerLoc,
+          triggerLocs: [...bypassCastLocs, outerLoc, ...jsonParseLocs],
+          message:
+            '禁止使用 as never / <never> 强转绕过类型检查，请补齐真实类型约束、使用类型守卫或收窄测试替身契约。'
+        });
+        return;
+      }
+
+      if (bypassCastLocs.length > 0) {
+        reportWithDiscreteTriggers({
+          loc: outerLoc,
+          triggerLocs: [...bypassCastLocs, outerLoc, ...jsonParseLocs],
+          message:
+            '禁止使用 as unknown as T / as any as T 双重强转绕过类型检查，请通过 Zod Schema、类型守卫或收窄接口契约处理。'
+        });
+        return;
+      }
+
+      if (jsonParseCallee) {
+        reportWithDiscreteTriggers({
+          loc: outerLoc,
+          triggerLocs: [...jsonParseLocs, outerLoc],
+          message:
+            '禁止直接对 JSON.parse(...) 使用类型断言，请先收窄为 unknown（JSON.parse(...) as unknown）再经 Zod Schema 或类型守卫校验。'
+        });
+      }
+    };
+
+    return {
+      TSAsExpression: checkCast,
+      TSTypeAssertion: checkCast
+    };
+  }
+};
+
 /** @type {import('eslint').ESLint.Plugin} */
 export const fastgptEslintPlugin = {
   processors: {
@@ -1436,6 +1688,7 @@ export const fastgptEslintPlugin = {
     'require-eslint-disable-reason': requireEslintDisableReasonRule,
     'no-duplicate-imports': noDuplicateImportsRule,
     'exported-max-params': exportedMaxParamsRule,
-    'no-t-as-any': noTAsAnyRule
+    'no-t-as-any': noTAsAnyRule,
+    'no-unsafe-type-assertion': noUnsafeTypeAssertionRule
   }
 };

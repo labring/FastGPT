@@ -195,7 +195,7 @@ describe('createDatasetSynonymMutation', () => {
       }))
     );
     const result = await createDatasetSynonymMutation({
-      req: {} as never,
+      req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
       datasetId: String(datasetId),
       mappings: [createMapping()],
       fileName: 'all.csv',
@@ -241,7 +241,7 @@ describe('createDatasetSynonymMutation', () => {
     });
 
     const result = await createDatasetSynonymMutation({
-      req: {} as never,
+      req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
       datasetId: String(datasetId),
       mappings: [createMapping()],
       fileName: '../synonyms.csv',
@@ -353,7 +353,7 @@ describe('createDatasetSynonymMutation', () => {
       }
 
       const result = await createDatasetSynonymMutation({
-        req: {} as never,
+        req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
         datasetId: String(datasetId),
         mappings: [createMapping('新标准词', '新同义词')],
         fileName: 'new.csv',
@@ -443,7 +443,7 @@ describe('createDatasetSynonymMutation', () => {
     });
 
     await createDatasetSynonymMutation({
-      req: {} as never,
+      req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
       datasetId: String(datasetId),
       mappings: [],
       fileName: '',
@@ -497,7 +497,7 @@ describe('createDatasetSynonymMutation', () => {
 
     await expect(
       createDatasetSynonymMutation({
-        req: {} as never,
+        req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
         datasetId: String(datasetId),
         mappings: [],
         fileName: '',
@@ -523,7 +523,7 @@ describe('createDatasetSynonymMutation', () => {
 
     await expect(
       createDatasetSynonymMutation({
-        req: {} as never,
+        req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
         datasetId: String(datasetId),
         mappings: duplicateMappings,
         fileName: 'synonyms.csv',
@@ -556,7 +556,7 @@ describe('createDatasetSynonymMutation', () => {
 
     await expect(
       createDatasetSynonymMutation({
-        req: {} as never,
+        req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
         datasetId: String(datasetId),
         mappings: [createMapping()],
         fileName: 'synonyms.csv',
@@ -586,7 +586,7 @@ describe('createDatasetSynonymMutation', () => {
     async ({ terms }) => {
       const createMutation = (term: string) =>
         createDatasetSynonymMutation({
-          req: {} as never,
+          req: createNextHttpContext({ url: '/api/core/dataset/synonym/upload' }).req,
           datasetId: String(datasetId),
           mappings: [createMapping(term, `${term}-alias`)],
           fileName: 'synonyms.csv',

@@ -60,7 +60,7 @@ describe('getSsoConfigured', () => {
 
     mocks.get.mockResolvedValueOnce({ enabled: 'true' });
     await expect(getSsoConfigured()).rejects.toThrow('SSO configuration is unavailable');
-    global.getSsoConfiguredHandler = () => 'true' as unknown as boolean;
+    Reflect.set(global, 'getSsoConfiguredHandler', () => 'true');
     await expect(getSsoConfigured()).rejects.toThrow('SSO configuration is unavailable');
   });
 });

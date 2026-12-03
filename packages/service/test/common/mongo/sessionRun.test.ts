@@ -27,12 +27,14 @@ const isErrorWithLabels = (error: unknown): error is { errorLabels: readonly unk
 const hasErrorLabel = (error: unknown, label: string): boolean =>
   isErrorWithLabels(error) && error.errorLabels.includes(label);
 
-const createSession = () =>
-  ({
+const createSession = (): ClientSession => {
+  const partial: Partial<ClientSession> = {
     withTransaction: vi.fn(),
-    endSession: vi.fn(async () => undefined),
-    commitTransaction: vi.fn()
-  }) as unknown as ClientSession;
+    endSession: vi.fn<ClientSession['endSession']>(async () => undefined),
+    commitTransaction: vi.fn<ClientSession['commitTransaction']>()
+  };
+  return partial as ClientSession;
+};
 
 describe('mongoSessionRun', () => {
   afterEach(async () => {
@@ -404,13 +406,15 @@ describe('mongoSessionRun', () => {
     expect(bridgeDbSessionToClientSession(mongoLogManaged.session, 'log')).toBeDefined();
 
     // 未注册伪造对象必须 fail-closed。
-    const fakeSession = {
+    const fakeSession: Partial<DbSession> = {
       id: 'fake',
       dialect: 'mongo',
       datasource: 'main',
       afterCommit: vi.fn()
-    } as unknown as DbSession;
-    expect(() => bridgeDbSessionToClientSession(fakeSession)).toThrow(DbConfigurationError);
+    };
+    expect(() => bridgeDbSessionToClientSession(fakeSession as DbSession)).toThrow(
+      DbConfigurationError
+    );
 
     // 测试空壳 runner 传入 nativeTx: undefined / null 时安全返回 undefined，不触碰 WeakMap。
     const undefinedNativeTx = createManagedDbSession({

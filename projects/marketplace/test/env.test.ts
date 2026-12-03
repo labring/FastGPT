@@ -139,7 +139,8 @@ describe('marketplace env', () => {
     expect(marketplaceEnv.COMMUNITY_AUTH_TOKEN).toBe('community-token');
   });
 
-  it('never transitively imports main-app serviceEnv or @fastgpt/dal from marketplace runtime code', () => {
+  // 仅扫描顶层静态 import/export 语句；函数内动态 import（如 instrumentation.ts）由下方真实模块加载用例覆盖。
+  it('never statically imports main-app serviceEnv or @fastgpt/dal from marketplace runtime code', () => {
     const violations: string[] = [];
     const forbiddenServiceEnv = path.resolve(repoRoot, 'packages/service/env.ts');
 
@@ -175,20 +176,21 @@ describe('marketplace env', () => {
     expect(violations).toEqual([]);
   });
 
-  it('loads shared pagination and multerCore helpers without main-app secret env vars', async () => {
+  it('loads real list/upload routes and shared proxy without main-app secret env vars', async () => {
     vi.stubEnv('FILE_TOKEN_KEY', undefined);
     vi.stubEnv('AES256_SECRET_KEY', undefined);
     vi.stubEnv('INVOKE_TOKEN_SECRET', undefined);
     vi.resetModules();
 
-    const [{ parsePaginationRequest }, { createMulter }] = await Promise.all([
-      import('@fastgpt/service/common/api/pagination'),
-      import('@fastgpt/service/common/file/multerCore')
+    const [listRoute, uploadRoute, instrumentation] = await Promise.all([
+      import('../src/pages/api/tool/list'),
+      import('../src/pages/api/admin/pkg/upload'),
+      import('../src/instrumentation')
     ]);
+    await import('@fastgpt/service/common/proxy');
 
-    expect(
-      parsePaginationRequest({ body: { pageNum: 2, pageSize: 10 }, query: {} } as any)
-    ).toEqual({ pageSize: 10, offset: 10 });
-    expect(typeof createMulter().singleStore).toBe('function');
+    expect(typeof listRoute.default).toBe('function');
+    expect(typeof uploadRoute.default).toBe('function');
+    expect(typeof instrumentation.register).toBe('function');
   });
 });

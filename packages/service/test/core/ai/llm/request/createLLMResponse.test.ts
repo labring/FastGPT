@@ -189,12 +189,17 @@ async function* createAsyncGenerator<T>(items: T[]): AsyncGenerator<T, void, unk
 }
 
 // Helper to create mock stream response
-const createMockStreamResponse = (chunks: any[]): StreamResponseType => {
-  const generator = createAsyncGenerator(chunks);
-  return Object.assign(generator, {
-    controller: { abort: vi.fn() }
-  }) as unknown as StreamResponseType;
+const wrapMockStreamResponse = (
+  generator: AsyncGenerator<any, void, unknown>
+): StreamResponseType => {
+  const controller = new AbortController();
+  vi.spyOn(controller, 'abort');
+  const partial: Partial<StreamResponseType> = Object.assign(generator, { controller });
+  return partial as StreamResponseType;
 };
+
+const createMockStreamResponse = (chunks: any[]): StreamResponseType =>
+  wrapMockStreamResponse(createAsyncGenerator(chunks));
 
 describe('createLLMResponse', () => {
   beforeEach(() => {
@@ -1947,9 +1952,7 @@ describe('createLLMResponse', () => {
         throw new Error('Stream interrupted');
       })();
 
-      const mockStreamResponse = Object.assign(generator, {
-        controller: { abort: vi.fn() }
-      }) as unknown as StreamResponseType;
+      const mockStreamResponse = wrapMockStreamResponse(generator);
 
       const mockAI = {
         chat: {
