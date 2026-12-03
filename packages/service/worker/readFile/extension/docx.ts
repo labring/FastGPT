@@ -75,6 +75,16 @@ const joinZipPath = (parts: string[]) => {
 
 const stripLeadingSlash = (value: string) => (value.startsWith('/') ? value.slice(1) : value);
 
+/** OPC 的 XML 部件使用 UTF-8 或带 BOM 的 UTF-16（ECMA-376 Part 2 M1.17），按各自 BOM 解码。 */
+const decodeXmlBuffer = (data: Buffer) => {
+  const encoding = (() => {
+    if (data[0] === 0xff && data[1] === 0xfe) return 'utf-16le';
+    if (data[0] === 0xfe && data[1] === 0xff) return 'utf-16be';
+    return 'utf-8';
+  })();
+  return new TextDecoder(encoding, { fatal: true }).decode(data);
+};
+
 /**
  * 收集 `.rels` 任意嵌套层级下（含 mc:AlternateContent/mc:Fallback）指向 XML 部件的全部 Target。
  * 取所有匹配关系目标的超集纳入 XML 预算，避免复制下游标记兼容展开与回退选择逻辑。
@@ -177,7 +187,7 @@ export const preflightDocx = async ({
       const countedDynamicXmlPaths = new Set<string>();
       for (const [relsPath, relsBuf] of relsBuffers) {
         const ownerDir = getRelsOwnerDir(relsPath);
-        const targets = extractXmlPartRelationshipTargets(new TextDecoder('utf-8').decode(relsBuf));
+        const targets = extractXmlPartRelationshipTargets(decodeXmlBuffer(relsBuf));
 
         for (const target of targets) {
           const partPath = stripLeadingSlash(joinZipPath([ownerDir, target]));

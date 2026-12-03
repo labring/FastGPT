@@ -470,4 +470,89 @@ describe('readDocsFile', () => {
       })
     ).resolves.toMatchObject({ regularFileCount: 3 });
   });
+
+  it('按 BOM 解码 UTF-8/UTF-16LE/UTF-16BE 关系文件并保持按原始字节累计 XML 预算', async () => {
+    const encodeUtf16Le = (xml: string) =>
+      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, 'utf16le')]);
+    const encodeUtf16Be = (xml: string) => {
+      const le = Buffer.from(xml, 'utf16le');
+      const be = Buffer.alloc(le.length + 2);
+      be[0] = 0xfe;
+      be[1] = 0xff;
+      for (let i = 0; i < le.length; i += 2) {
+        be[i + 2] = le[i + 1];
+        be[i + 3] = le[i];
+      }
+      return be;
+    };
+
+    const auxRelsXml = (encoding: string) =>
+      `<?xml version="1.0" encoding="${encoding}"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps" Target="itemProps1.xml"/>
+</Relationships>`;
+
+    const variants = [
+      Buffer.from(auxRelsXml('UTF-8'), 'utf8'),
+      Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(auxRelsXml('UTF-8'), 'utf8')]),
+      encodeUtf16Le(auxRelsXml('UTF-16')),
+      encodeUtf16Be(auxRelsXml('UTF-16'))
+    ];
+
+    for (const relsContent of variants) {
+      const docxBuf = await createDocxBuffer([
+        { path: 'word/document.xml', content: '<w:document><w:body/></w:document>' },
+        { path: 'customXml/_rels/item1.xml.rels', content: relsContent }
+      ]);
+
+      await expect(
+        preflightDocx({
+          buffer: docxBuf,
+          limits: {
+            maxEntries: 100,
+            maxUncompressedBytes: 1024 * 1024,
+            maxXmlBytes: 4096
+          }
+        })
+      ).resolves.toMatchObject({ regularFileCount: 2 });
+    }
+
+    // UTF-16LE/BE 编码的关系文件指向非 .xml 部件时，同样提取目标并按原始解压字节核算 XML 预算。
+    const stylesRelsXml = `<?xml version="1.0" encoding="UTF-16"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.dat"/>
+</Relationships>`;
+    for (const encodedRels of [encodeUtf16Le(stylesRelsXml), encodeUtf16Be(stylesRelsXml)]) {
+      const utf16RelsMappedZip = await createDocxBuffer([
+        { path: 'word/document.xml', content: '<w:document/>' },
+        { path: 'word/_rels/document.xml.rels', content: encodedRels },
+        { path: 'word/styles.dat', content: `<w:styles>${'s'.repeat(1024)}</w:styles>` }
+      ]);
+
+      await expect(
+        preflightDocx({
+          buffer: utf16RelsMappedZip,
+          limits: {
+            maxEntries: 100,
+            maxUncompressedBytes: 1024 * 1024,
+            maxXmlBytes: 1024
+          }
+        })
+      ).rejects.toMatchObject({
+        name: 'UserError',
+        message: CommonErrEnum.officeConversionFailed
+      });
+
+      await expect(
+        preflightDocx({
+          buffer: utf16RelsMappedZip,
+          limits: {
+            maxEntries: 100,
+            maxUncompressedBytes: 1024 * 1024,
+            maxXmlBytes: 4096
+          }
+        })
+      ).resolves.toMatchObject({ regularFileCount: 3 });
+    }
+  });
 });
