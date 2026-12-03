@@ -79,26 +79,6 @@ export const copyLegacyMongoAvatar = async ({
   return imageUrl;
 };
 
-export const copyAvatarImage = async ({
-  teamId,
-  imageUrl,
-  temporary,
-  session
-}: {
-  teamId: string;
-  imageUrl: string;
-  temporary: boolean;
-  session?: ClientSession;
-}) => {
-  if (!imageUrl) return;
-
-  if (getS3AvatarSource().extractManagedKey(imageUrl)) {
-    return prepareS3AvatarCopy({ teamId, imageUrl, temporary });
-  }
-
-  return copyLegacyMongoAvatar({ teamId, imageUrl, session });
-};
-
 export const removeImageByPath = (imagePath?: string, session?: ClientSession) => {
   if (!imagePath) return;
 

@@ -23,7 +23,6 @@ const AFTER_COMMIT_NAMES = new Set(['afterCommit', 'afterMongoCommit']);
 const S3_PHYSICAL_IO_FUNCTIONS = new Set([
   'addS3DelJob',
   'uploadImage2S3Bucket',
-  'copyAvatarImage',
   'prepareS3AvatarCopy',
   'uploadSkillPackage',
   'uploadSkillPackageStream',

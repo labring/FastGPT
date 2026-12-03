@@ -1306,14 +1306,13 @@ describe('FastGPT root ESLint governance rules', () => {
           '    await copySkillPackage("a", {});',
           '    await uploadSkillPackageStream({});',
           '    await uploadImage2S3Bucket("private", {});',
-          '    await copyAvatarImage({ teamId: "t1", imageUrl: "/a.png", temporary: true });',
           '    await prepareS3AvatarCopy({ teamId: "t1", imageUrl: "/a.png" });',
           '    await addS3DelJob({ bucketName: "private", prefix: "dataset/1/" });',
           '  });',
           '};',
           ''
         ].join('\n'),
-        expectedCount: 6
+        expectedCount: 5
       },
       {
         name: 'deleteDatasetFileByKey and deleteDatasetFilesByPrefix inside mongoSessionRun',
