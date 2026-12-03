@@ -49,7 +49,7 @@ const nextConfig: NextConfig = {
   },
   i18n: {
     defaultLocale: 'en',
-    locales: ['en', 'zh-CN', 'zh-Hant', 'ko-KR', 'tr-TR'],
+    locales: ['en', 'zh-CN', 'zh-Hant', 'ko-KR', 'tr-TR', 'ar'],
     localeDetection: false
   },
   output: 'standalone',
