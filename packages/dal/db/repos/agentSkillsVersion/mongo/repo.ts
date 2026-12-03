@@ -181,33 +181,6 @@ export class MongoAgentSkillsVersionRepository
     });
   }
 
-  async listBySkillId({
-    skillId,
-    sort = 'desc',
-    tx,
-    useReadReplica
-  }: {
-    skillId: string;
-    sort?: 'asc' | 'desc';
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }): Promise<AgentSkillsVersionDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
-    const skillOid = this.tryOid(skillId);
-    if (skillOid === null) {
-      return [];
-    }
-
-    const sortOrder = sort === 'asc' ? 1 : -1;
-    const docs = await this.model
-      .find({ skillId: skillOid }, AGENT_SKILLS_VERSION_PROJECTION, {
-        ...readOpts,
-        sort: { createdAt: sortOrder, _id: sortOrder }
-      })
-      .lean();
-    return this.parseList(docs);
-  }
-
   async updateVersionNameByIdAndSkillId({
     id,
     skillId,

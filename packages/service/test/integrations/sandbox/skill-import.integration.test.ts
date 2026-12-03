@@ -169,7 +169,13 @@ describe.skipIf(!integrationProvider).sequential('Skill import Sandbox Integrati
     });
 
     const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
-    const [skillVersion] = await versionRepo.listBySkillId({ skillId });
+    const importedSkill = await MongoAgentSkills.findById(skillId).lean();
+    const skillVersion = importedSkill?.currentVersionId
+      ? await versionRepo.findByIdAndSkillId({
+          id: String(importedSkill.currentVersionId),
+          skillId
+        })
+      : null;
     if (!skillVersion) throw new Error(`Imported skill version not found: ${skillId}`);
 
     const sandboxId = getEditDebugSandboxId(skillId);

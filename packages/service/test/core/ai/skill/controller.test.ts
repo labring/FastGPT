@@ -300,16 +300,16 @@ describe('AgentSkill Controller', () => {
 
       await deleteSkill(folder._id.toString());
 
-      const [deletedFolder, deletedChild, childVersions] = await Promise.all([
+      const [deletedFolder, deletedChild, childVersionsPage] = await Promise.all([
         MongoAgentSkills.findById(folder._id),
         MongoAgentSkills.findById(childSkillId),
-        injectRepo(AgentSkillsVersionRepoToken).listBySkillId({ skillId: childSkillId })
+        injectRepo(AgentSkillsVersionRepoToken).findPageBySkillId({ skillId: childSkillId })
       ]);
 
       expect(deletedFolder?.deleteTime).toBeInstanceOf(Date);
       expect(deletedChild?.deleteTime).toBeInstanceOf(Date);
       expect(deletedChild?.deleteTime?.getTime()).toBe(deletedFolder?.deleteTime?.getTime());
-      expect(childVersions).toHaveLength(1);
+      expect(childVersionsPage.total).toBe(1);
     });
 
     it('should throw error when deleting non-existent skill', async () => {
@@ -573,21 +573,25 @@ describe('AgentSkill Controller', () => {
       });
 
       const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
-      const versionsAfterCreate = await versionRepo.listBySkillId({ skillId });
-      expect(versionsAfterCreate).toHaveLength(1);
-      expect(versionsAfterCreate[0]?.versionName).toBe('Initial blank workspace');
-      expect(versionsAfterCreate[0]?.storageKey).toMatch(/\.tar\.zst$/);
-
       const readySkill = await MongoAgentSkills.findById(skillId).lean();
       expect(readySkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
-      expect(String(readySkill?.currentVersionId)).toBe(versionsAfterCreate[0]?._id);
+      expect(readySkill?.currentVersionId).toBeTruthy();
+
+      const versionsAfterCreate = await versionRepo.findPageBySkillId({ skillId });
+      expect(versionsAfterCreate.total).toBe(1);
+      const createdVersion = await versionRepo.findByIdAndSkillId({
+        id: String(readySkill!.currentVersionId),
+        skillId
+      });
+      expect(createdVersion?.versionName).toBe('Initial blank workspace');
+      expect(createdVersion?.storageKey).toMatch(/\.tar\.zst$/);
 
       await deleteSkill(skillId);
       await agentSkillDeleteProcessor({
         data: { teamId: testTeamId, skillId }
       } as Parameters<typeof agentSkillDeleteProcessor>[0]);
 
-      expect(await versionRepo.listBySkillId({ skillId })).toEqual([]);
+      expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(0);
       expect(await MongoAgentSkills.findById(skillId).lean()).toBeNull();
     });
   });

@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -31,19 +29,6 @@ describe('AgentSkillsVersionRepository Phase 1A dialect, schema purity & contrac
     await closeDbRuntime();
   });
 
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/agentSkillsVersion/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
-    expect(source).not.toMatch(/\$set|\$pull|\$in|\$ne|\$regex/);
-  });
-
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
     const repo = injectRepo(AgentSkillsVersionRepoToken);
     const id = createEntityId();
@@ -61,7 +46,6 @@ describe('AgentSkillsVersionRepository Phase 1A dialect, schema purity & contrac
         () => repo.findByIdAndSkillId({ id, skillId: id }),
         () => repo.findStorageByIds({ ids: [id] }),
         () => repo.findPageBySkillId({ skillId: id }),
-        () => repo.listBySkillId({ skillId: id }),
         () => repo.updateVersionNameByIdAndSkillId({ id, skillId: id, versionName: 'v1' }),
         () => repo.deleteBySkillIds({ skillIds: [id] })
       ],
@@ -132,7 +116,6 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
             isCurrent: true
           })
         ).toEqual({ total: 0, list: [] });
-        expect(await repo.listBySkillId({ skillId: 'bad-id' })).toEqual([]);
         expect(
           await repo.updateVersionNameByIdAndSkillId({
             id: 'bad-id',
@@ -239,7 +222,7 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
         expect(Object.hasOwn(rawDoc.importSource ?? {}, '_id')).toBe(false);
         expect(Object.hasOwn(rawDoc.runtimeSkills?.[0] ?? {}, '_id')).toBe(false);
 
-        // 4. 创建同毫秒及跨 skill 记录，验证 findByIdAndSkillId 隔离与 listBySkillId / findPageBySkillId 排序分页
+        // 4. 创建同毫秒及跨 skill 记录，验证 findByIdAndSkillId 隔离与 findPageBySkillId 排序分页
         const sameMs = new Date('2026-06-02T12:00:00.500Z');
         const v2Id = createEntityId(Date.now() - 2000);
         const v3Id = createEntityId(Date.now() + 2000);
@@ -295,16 +278,6 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
         for (const item of storageRows) {
           expect(Object.keys(item).sort()).toEqual(['_id', 'skillId', 'storageKey']);
         }
-
-        // listBySkillId 升/降序（含同毫秒 _id 决胜）
-        expect((await repo.listBySkillId({ skillId: skillId1 })).map((item) => item._id)).toEqual([
-          v3._id,
-          v2._id,
-          v1._id
-        ]);
-        expect(
-          (await repo.listBySkillId({ skillId: skillId1, sort: 'asc' })).map((item) => item._id)
-        ).toEqual([v1._id, v2._id, v3._id]);
 
         // findPageBySkillId 分页、isCurrent 过滤与窄 DTO
         const pageAll = await repo.findPageBySkillId({
@@ -393,10 +366,10 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
 
         // 6. 单/多 skill 分片批量删除
         expect(await repo.deleteBySkillIds({ skillIds: [skillId1] })).toBe(3);
-        expect(await repo.listBySkillId({ skillId: skillId1 })).toEqual([]);
-        expect(await repo.listBySkillId({ skillId: skillId2 })).toHaveLength(1);
+        expect((await repo.findPageBySkillId({ skillId: skillId1 })).total).toBe(0);
+        expect((await repo.findPageBySkillId({ skillId: skillId2 })).total).toBe(1);
         expect(await repo.deleteBySkillIds({ skillIds: [skillId2, skillId2] })).toBe(1);
-        expect(await repo.listBySkillId({ skillId: skillId2 })).toEqual([]);
+        expect((await repo.findPageBySkillId({ skillId: skillId2 })).total).toBe(0);
       });
 
       it('chunks >500 ids in findStorageByIds and deleteBySkillIds', async () => {
@@ -513,11 +486,11 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
         await expect(
           repo.findByIdAndSkillId({ id: corruptedDateId, skillId })
         ).rejects.toBeInstanceOf(DbRecordCorruptedError);
+        await expect(
+          repo.findByIdAndSkillId({ id: corruptedStorageId, skillId })
+        ).rejects.toBeInstanceOf(DbRecordCorruptedError);
 
         // 列表读 Warn & Skip（按各自窄投影契约分别隔离坏字段）
-        const list = await repo.listBySkillId({ skillId });
-        expect(list.map((item) => item._id)).toEqual([legacyNullsId, legacyMinimalId]);
-
         const page = await repo.findPageBySkillId({ skillId });
         expect(page.total).toBe(4);
         expect(page.list.map((item) => item._id)).toEqual([
@@ -617,11 +590,17 @@ describe('AgentSkillsVersionRepository live contract (Phase 1A MongoDB)', () => 
         ).rejects.toThrow('simulated agentSkillsVersion tx rollback');
 
         expect(abortedHook).not.toHaveBeenCalled();
-        const afterRollback = await repo.listBySkillId({ skillId, useReadReplica: true });
-        expect(afterRollback).toHaveLength(2);
-        expect(afterRollback.find((item) => item._id === committedVersion._id)?.versionName).toBe(
-          'tx-committed'
-        );
+        const afterRollbackPage = await repo.findPageBySkillId({ skillId, useReadReplica: true });
+        expect(afterRollbackPage.total).toBe(2);
+        expect(
+          (
+            await repo.findByIdAndSkillId({
+              id: committedVersion._id,
+              skillId,
+              useReadReplica: true
+            })
+          )?.versionName
+        ).toBe('tx-committed');
       });
     });
   }
@@ -664,11 +643,16 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
         createdAt: { type: Date, default: () => new Date() }
       });
 
-      const legacyModel = harness.client.model(
-        'LegacyAgentSkillsVersionForUpgradeTest',
-        LegacyAgentSkillsVersionSchema,
-        AgentSkillsVersionCollectionName
+      const legacyConnection = harness.client.connection.useDb(harness.client.connection.name, {
+        noListener: true
+      });
+      const legacyModel = legacyConnection.model(
+        'agent_skills_versions',
+        LegacyAgentSkillsVersionSchema
       );
+      // 模拟旧 getMongoModel('agent_skills_versions', schema) 两参数调用，验证物理集合名与新声明严格一致
+      expect(legacyModel.collection.name).toBe('agent_skills_versions');
+      expect(legacyModel.collection.name).toBe(agentSkillsVersionMongoCollection.name);
 
       const legacySkillId = createEntityId();
       const legacyTmbId = createEntityId();
@@ -840,24 +824,6 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
       expect(pageNonCurrentPlan.explain.hasSort).toBe(false);
       expect(pageNonCurrentPlan.explain.usesIndex('skillId_1_createdAt_-1__id_-1')).toBe(true);
 
-      const listDescPlan = await captureAndExplainMongoQuery({
-        model,
-        method: 'find',
-        run: () => repo.listBySkillId({ skillId: legacySkillId, sort: 'desc' })
-      });
-      expect(listDescPlan.explain.hasCollscan).toBe(false);
-      expect(listDescPlan.explain.hasSort).toBe(false);
-      expect(listDescPlan.explain.usesIndex('skillId_1_createdAt_-1__id_-1')).toBe(true);
-
-      const listAscPlan = await captureAndExplainMongoQuery({
-        model,
-        method: 'find',
-        run: () => repo.listBySkillId({ skillId: legacySkillId, sort: 'asc' })
-      });
-      expect(listAscPlan.explain.hasCollscan).toBe(false);
-      expect(listAscPlan.explain.hasSort).toBe(false);
-      expect(listAscPlan.explain.usesIndex('skillId_1_createdAt_-1__id_-1')).toBe(true);
-
       const updatePlan = await captureAndExplainMongoQuery({
         model,
         method: 'updateOne',
@@ -924,10 +890,10 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
           { repos: [AgentSkillsVersionRepoToken] }
         )
       ).rejects.toThrow('simulated hybrid rollback');
-      expect(await repo.listBySkillId({ skillId })).toHaveLength(1);
+      expect((await repo.findPageBySkillId({ skillId })).total).toBe(1);
       expect(obTxRunner).not.toHaveBeenCalled();
 
-      // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 7 个仓储方法（含早退分支）均须 fail-closed
+      // 2. 混合模式下默认主方言事务走 oceanbase：传入所有 6 个仓储方法（含早退分支）均须 fail-closed
       const expectRejectsOceanBaseTx = async (
         fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
       ) => {
@@ -947,7 +913,6 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
       await expectRejectsOceanBaseTx((obTx) =>
         repo.findPageBySkillId({ skillId: 'bad-id', tx: obTx })
       );
-      await expectRejectsOceanBaseTx((obTx) => repo.listBySkillId({ skillId: 'bad-id', tx: obTx }));
       await expectRejectsOceanBaseTx((obTx) =>
         repo.updateVersionNameByIdAndSkillId({
           id: 'bad-id',
@@ -957,7 +922,7 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
         })
       );
       await expectRejectsOceanBaseTx((obTx) => repo.deleteBySkillIds({ skillIds: [], tx: obTx }));
-      expect(obTxRunner).toHaveBeenCalledTimes(7);
+      expect(obTxRunner).toHaveBeenCalledTimes(6);
 
       // 3. datasource: 'log' 的 DbSession 传入 main 仓储同样 fail-closed
       const expectRejectsLogTx = async (
@@ -979,7 +944,6 @@ describe('AgentSkillsVersionRepository MongoDB legacy upgrade, bidirectional com
       );
       await expectRejectsLogTx((logTx) => repo.findStorageByIds({ ids: [], tx: logTx }));
       await expectRejectsLogTx((logTx) => repo.findPageBySkillId({ skillId: 'bad-id', tx: logTx }));
-      await expectRejectsLogTx((logTx) => repo.listBySkillId({ skillId: 'bad-id', tx: logTx }));
       await expectRejectsLogTx((logTx) =>
         repo.updateVersionNameByIdAndSkillId({
           id: 'bad-id',

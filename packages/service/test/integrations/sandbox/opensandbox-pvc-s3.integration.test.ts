@@ -740,23 +740,31 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
       contentLength: pkgBuffer.length
     });
     const sandboxId = getEditDebugSandboxId(skillId);
+    const createdSkillStorageKeys = new Set<string>();
 
     cleanupTasks.push(async () => {
       const sb = await MongoSandboxInstance.findOne({ sandboxId }).lean();
       if (sb) await deleteSandboxResource(sb).catch(() => undefined);
       const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
-      const versions = await versionRepo.listBySkillId({ skillId });
-      for (const v of versions) {
-        await s3Skill.removeObject(v.storageKey).catch(() => undefined);
+      for (const storageKey of createdSkillStorageKeys) {
+        await s3Skill.removeObject(storageKey).catch(() => undefined);
         await injectRepo(S3TtlRepoToken)
-          .deleteByKeys({ bucketName: s3Skill.bucketName, minioKeys: [v.storageKey] })
+          .deleteByKeys({ bucketName: s3Skill.bucketName, minioKeys: [storageKey] })
           .catch(() => undefined);
       }
       await versionRepo.deleteBySkillIds({ skillIds: [skillId] }).catch(() => undefined);
       await MongoAgentSkills.deleteOne({ _id: skillId }).catch(() => undefined);
     });
 
-    const [v1] = await injectRepo(AgentSkillsVersionRepoToken).listBySkillId({ skillId });
+    const importedSkill = await MongoAgentSkills.findById(skillId).lean();
+    expect(importedSkill?.currentVersionId).toBeTruthy();
+    const v1 = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: String(importedSkill!.currentVersionId),
+      skillId
+    });
+    if (v1?.storageKey) {
+      createdSkillStorageKeys.add(v1.storageKey);
+    }
     expect(v1?.storageKey).toMatch(/\.zip$/);
     expect(await s3Skill.isObjectExists(v1!.storageKey)).toBe(true);
 
@@ -807,6 +815,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
       tmbId,
       versionName: 'v2-integration'
     });
+    createdSkillStorageKeys.add(deployRes.storageKey);
     expect(deployRes.storageKey).toMatch(/\.tar\.zst$/);
     expect(await s3Skill.isObjectExists(deployRes.storageKey)).toBe(true);
     // Mongo 事务应已清理该版本包的临时 TTL
@@ -842,6 +851,7 @@ describe.skipIf(!integrationProvider).sequential('OpenSandbox PVC & S3 Edge Inte
       tmbId,
       versionName: 'v-symlink'
     });
+    createdSkillStorageKeys.add(symlinkDeploy.storageKey);
     const symlinkEntries: Array<{ path: string; linkname?: string }> = [];
     await parseTarZstStream({
       stream: (await s3Skill.getFileStream(symlinkDeploy.storageKey))!,

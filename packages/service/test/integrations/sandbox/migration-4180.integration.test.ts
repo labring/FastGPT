@@ -554,7 +554,12 @@ describe
         packageStream: Readable.from(skillZipBuf),
         contentLength: skillZipBuf.length
       });
-      const [v1] = await injectRepo(AgentSkillsVersionRepoToken).listBySkillId({ skillId });
+      const importedSkill = await MongoAgentSkills.findById(skillId).lean();
+      expect(importedSkill?.currentVersionId).toBeTruthy();
+      const v1 = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+        id: String(importedSkill!.currentVersionId),
+        skillId
+      });
       expect(v1?.storageKey).toMatch(/\.zip$/);
       const skillZipKey = v1!.storageKey;
       createdS3SkillKeys.push(skillZipKey);

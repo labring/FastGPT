@@ -76,9 +76,11 @@ describe('skill/import stream', () => {
     expect(res).toEqual(expect.objectContaining({ code: 200 }));
     const skill = await MongoAgentSkills.findById(res.data).lean();
     expect(skill?.name).toBe('demo-skill');
+    expect(skill?.currentVersionId).toBeTruthy();
 
-    const [version] = await injectRepo(AgentSkillsVersionRepoToken).listBySkillId({
-      skillId: String(skill?._id)
+    const version = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: String(skill!.currentVersionId),
+      skillId: String(skill!._id)
     });
     expect(version?.storageKey).toMatch(/\.zip$/);
 
@@ -122,9 +124,11 @@ describe('skill/import stream', () => {
     expect(res).toEqual(expect.objectContaining({ code: 200 }));
     const skill = await MongoAgentSkills.findById(res.data).lean();
     expect(skill?.name).toBe('chunked-skill');
+    expect(skill?.currentVersionId).toBeTruthy();
 
-    const [version] = await injectRepo(AgentSkillsVersionRepoToken).listBySkillId({
-      skillId: String(skill?._id)
+    const version = await injectRepo(AgentSkillsVersionRepoToken).findByIdAndSkillId({
+      id: String(skill!.currentVersionId),
+      skillId: String(skill!._id)
     });
     expect(version?.storageKey).toMatch(/\.zip$/);
     const storedBuffer = await readStoredPackage(version!.storageKey);

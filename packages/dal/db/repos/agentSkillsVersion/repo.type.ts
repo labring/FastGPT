@@ -112,12 +112,6 @@ export type AgentSkillsVersionRepository = {
     tx?: DbSession;
     useReadReplica?: boolean;
   }) => Promise<{ total: number; list: AgentSkillsVersionListItemDTO[] }>;
-  listBySkillId: (params: {
-    skillId: string;
-    sort?: 'asc' | 'desc';
-    tx?: DbSession;
-    useReadReplica?: boolean;
-  }) => Promise<AgentSkillsVersionDTO[]>;
   updateVersionNameByIdAndSkillId: (params: {
     id: string;
     skillId: string;

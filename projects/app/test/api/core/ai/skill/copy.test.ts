@@ -64,17 +64,24 @@ describe('skill/copy', () => {
     const copiedSkill = await MongoAgentSkills.findById(copiedSkillId).lean();
     expect(copiedSkill?.name).toBe('Source Skill Copy');
     expect(copiedSkill?.currentRuntimeSkills).toEqual(runtimeSkills);
+    expect(copiedSkill?.currentVersionId).toBeTruthy();
 
-    const copiedVersions = await versionRepo.listBySkillId({ skillId: copiedSkillId });
-    expect(copiedVersions).toHaveLength(1);
-    expect(copiedVersions[0]?._id).toBe(String(copiedSkill?.currentVersionId));
-    expect(copiedVersions[0]?.versionName).toBe('Copied from Source Skill');
-    expect(copiedVersions[0]?.runtimeSkills).toEqual(runtimeSkills);
-    expect(copiedVersions[0]?.storageKey).toMatch(/\.tar\.zst$/);
+    const copiedPage = await versionRepo.findPageBySkillId({ skillId: copiedSkillId });
+    expect(copiedPage.total).toBe(1);
+
+    const copiedVersion = await versionRepo.findByIdAndSkillId({
+      id: String(copiedSkill!.currentVersionId),
+      skillId: copiedSkillId
+    });
+    expect(copiedVersion).not.toBeNull();
+    expect(copiedVersion?._id).toBe(String(copiedSkill?.currentVersionId));
+    expect(copiedVersion?.versionName).toBe('Copied from Source Skill');
+    expect(copiedVersion?.runtimeSkills).toEqual(runtimeSkills);
+    expect(copiedVersion?.storageKey).toMatch(/\.tar\.zst$/);
 
     const pendingTtls = await injectRepo(S3TtlRepoToken).findPendingKeys({
       bucketName: getS3SkillSource().bucketName,
-      keys: [copiedVersions[0]!.storageKey]
+      keys: [copiedVersion!.storageKey]
     });
     expect(pendingTtls).toEqual([]);
   });
