@@ -2,8 +2,6 @@ import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getFileIcon } from '@fastgpt/global/common/file/icon';
 import { normalizeChatFileType } from '@fastgpt/global/core/chat/file/utils';
 import { isEqual } from 'lodash-es';
-import mime from 'mime';
-import { parseContentDispositionFilename } from '@fastgpt/global/common/file/tools';
 import type {
   FileSelectorInputObjectItemType,
   FileSelectorInputItemType,
@@ -136,18 +134,10 @@ export const getFileSelectorDisplayIcon = (
 };
 
 /**
- * 浏览器直接探测无文件名外链的展示文件名；有 filename 参数或带后缀的路径时不请求远端。
- * 只读 HEAD：通过已有 MIME 库推断后缀，或复用 Content-Disposition 的文件名解析。
- * 跨域拒绝、超时及未知元数据返回 undefined；结果仅用于 getFileIcon，不改写文件类型。
+ * 仅从外链自身的 filename 参数或路径后缀推导展示文件名。
+ * 无法本地判断时返回 undefined，由调用方保留通用图标；渲染列表不得访问第三方地址。
  */
-export const probeFileSelectorLinkFilename = async ({
-  url,
-  signal
-}: {
-  url: string;
-  signal: AbortSignal;
-}): Promise<string | undefined> => {
-  if (signal.aborted) return;
+export const inferFileSelectorLinkFilename = (url: string): string | undefined => {
   const parsedUrl = (() => {
     try {
       return new URL(url);
@@ -157,47 +147,18 @@ export const probeFileSelectorLinkFilename = async ({
   })();
   if (!parsedUrl || !['http:', 'https:'].includes(parsedUrl.protocol)) return;
 
+  const queryFilename = parsedUrl.searchParams.get('filename')?.trim();
+  if (queryFilename) return queryFilename;
+
+  const basename = parsedUrl.pathname.split('/').at(-1) ?? '';
   const filename = (() => {
-    const queryFilename = parsedUrl.searchParams.get('filename')?.trim();
-    if (queryFilename) return queryFilename;
-    const basename = parsedUrl.pathname.split('/').at(-1) ?? '';
     try {
       return decodeURIComponent(basename);
     } catch {
       return basename;
     }
   })();
-  if (parsedUrl.searchParams.get('filename')?.trim() || filename.includes('.')) return filename;
-
-  // 联动条目取消和请求超时；清理监听与定时器，不改写调用方的 signal。
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  signal.addEventListener('abort', abort, { once: true });
-  const timeout = setTimeout(abort, 3000);
-  try {
-    const response = await fetch(url, {
-      method: 'HEAD',
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      signal: controller.signal
-    });
-    if (signal.aborted || controller.signal.aborted || !response.ok) return;
-    const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
-    const extension =
-      contentType && contentType !== 'application/octet-stream'
-        ? mime.getExtension(contentType)
-        : undefined;
-    return extension
-      ? `file.${extension}`
-      : parseContentDispositionFilename(response.headers.get('Content-Disposition') ?? undefined) ||
-          undefined;
-  } catch {
-    // 图标探测失败不影响表单和页面，包括 CORS 拒绝与取消请求。
-    return;
-  } finally {
-    clearTimeout(timeout);
-    signal.removeEventListener('abort', abort);
-  }
+  if (filename.includes('.')) return filename;
 };
 
 export const isFileSelectorCleanValueEcho = ({
