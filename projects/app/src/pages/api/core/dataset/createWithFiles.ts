@@ -19,6 +19,8 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
+import { Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
 
@@ -49,6 +51,8 @@ import {
 } from '@fastgpt/service/support/user/audit/util';
 import { buildDatasetAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { formatCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
+
+const logger = getLogger(LogCategories.MODULE.DATASET.FILE);
 
 async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResponse> {
   const { datasetParams, files } = parseApiInput({
@@ -118,8 +122,46 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
     }
   }
 
+  // 预生成 datasetId 并将 S3 复制移出配额锁与 Mongo 事务：
+  // 1. 避免大批量文件复制占满实例级锁 15s 等待预算，锁内仅保留纯 DB 校验与提交；
+  // 2. 目标对象带 temporary:true（由 createOneCollection 在事务内原子去 TTL 转永久），源文件保留至确认提交后再清理，
+  //    任意回滚或失租后原 fileId 仍可安全重试，已复制目标副本由删除队列及 TTL 兜底回收。
+  const datasetId = new Types.ObjectId();
+  const preparedFiles: Array<{ fileId: string; name: string; newKey: string }> = [];
+  let bucket: S3PrivateBucket | undefined;
+
+  if (files.length > 0) {
+    // 锁外乐观预检：已达上限时快速拒绝，避免先执行无效的 S3 复制。
+    await checkTeamDatasetLimit(teamId);
+    bucket = new S3PrivateBucket();
+  }
+
+  let result: CreateDatasetWithFilesResponse;
+  let createdCollections: Array<{ _id: string; name: string }>;
+
   try {
-    const { response: result, createdCollections } = await withTeamResourceQuotaLock(
+    if (bucket) {
+      for (const file of files) {
+        const { fileKey: newKey } = getFileS3Key.dataset({
+          datasetId: String(datasetId),
+          filename: file.name
+        });
+
+        await bucket.copy({
+          from: file.fileId,
+          to: newKey,
+          options: { temporary: true }
+        });
+
+        preparedFiles.push({
+          fileId: file.fileId,
+          name: file.name,
+          newKey
+        });
+      }
+    }
+
+    const committed = await withTeamResourceQuotaLock(
       { teamId, resource: 'dataset' },
       async (lease) => {
         await checkTeamDatasetLimit(teamId);
@@ -131,6 +173,7 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
           const [dataset] = await MongoDataset.create(
             [
               {
+                _id: datasetId,
                 ...parseParentIdInMongo(parentId),
                 name,
                 teamId,
@@ -158,21 +201,10 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
           // 3. Refresh avatar
           await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
 
-          // 4. Move temp files to dataset directory and create collections
-          const bucket = new S3PrivateBucket();
-          const createdCollections: Array<{ _id: string; name: string }> = [];
+          // 4. Create collections referencing the pre-copied dataset files
+          const collections: Array<{ _id: string; name: string }> = [];
 
-          for (const file of files) {
-            const { fileKey: newKey } = getFileS3Key.dataset({
-              datasetId: String(dataset._id),
-              filename: file.name
-            });
-
-            await bucket.move({
-              from: file.fileId,
-              to: newKey
-            });
-
+          for (const file of preparedFiles) {
             const { collectionId } = await createCollectionAndInsertData({
               dataset,
               modelAuthContext: { modelHandle, authorizedIds },
@@ -182,9 +214,9 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
                 tmbId,
                 type: DatasetCollectionTypeEnum.file,
                 name: file.name,
-                fileId: newKey,
+                fileId: file.newKey,
                 metadata: {
-                  relatedImgId: newKey
+                  relatedImgId: file.newKey
                 },
                 trainingType: DatasetCollectionDataProcessModeEnum.chunk,
                 chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
@@ -197,82 +229,110 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
               },
               session
             });
-            createdCollections.push({ _id: collectionId, name: file.name });
+            collections.push({ _id: collectionId, name: file.name });
           }
 
           lease.assertValid();
 
           return {
             response: {
-              datasetId: dataset._id,
+              datasetId: String(dataset._id),
               name: dataset.name,
               avatar: dataset.avatar,
               vectorModel: {
                 model: vectorModelData.model
               }
             },
-            createdCollections
+            createdCollections: collections
           };
         });
       }
     );
 
-    await enqueueDatasetTrainingBatch({
-      teamId,
-      collectionIds: createdCollections.map(({ _id }) => _id)
-    });
-
-    // Track and audit log
-    pushTrack.createDataset({
-      type: DatasetTypeEnum.dataset,
-      teamId,
-      tmbId
-    });
-
-    (async () => {
-      addAuditLog({
-        tmbId,
-        teamId,
-        event: AuditEventEnum.CREATE_DATASET,
-        resources: [
-          buildDatasetAuditResource({
-            _id: result.datasetId,
-            name,
-            avatar,
-            type: DatasetTypeEnum.dataset
-          })
-        ],
-        params: {
-          datasetName: name,
-          datasetType: getI18nDatasetType(DatasetTypeEnum.dataset)
-        }
-      });
-    })();
-
-    // 新知识库下每个文件都是一条集合，按「一个文件一条日志」逐条记录
-    if (createdCollections.length > 0) {
-      void addAuditLogs(
-        createdCollections.map((file) =>
-          formatCollectionCreateAuditLog({
-            teamId,
-            tmbId,
-            datasetId: result.datasetId,
-            collection: {
-              _id: file._id,
-              name: file.name,
-              type: DatasetCollectionTypeEnum.file
-            },
-            // 新建知识库的集合都落在根目录，没有父级路径需要展开
-            location: name
-          })
-        )
-      );
-    }
-
-    return CreateDatasetWithFilesResponseSchema.parse(result);
+    result = committed.response;
+    createdCollections = committed.createdCollections;
   } catch (error) {
+    if (bucket && preparedFiles.length > 0) {
+      await bucket
+        .addDeleteJob({ keys: preparedFiles.map((file) => file.newKey) })
+        .catch((cleanupError) => {
+          logger.warn('Failed to enqueue rollback S3 cleanup for createWithFiles', {
+            teamId,
+            datasetId: String(datasetId),
+            count: preparedFiles.length,
+            error: cleanupError
+          });
+        });
+    }
     return Promise.reject(error);
   }
+
+  // Mongo 已确认提交后清理源临时对象；失败不阻断成功响应，由临时上传 TTL 兜底。
+  if (bucket && preparedFiles.length > 0) {
+    const sourceKeys = Array.from(new Set(preparedFiles.map((file) => file.fileId)));
+    await bucket.addDeleteJob({ keys: sourceKeys }).catch((cleanupError) => {
+      logger.warn('Failed to enqueue source temp file cleanup after createWithFiles commit', {
+        teamId,
+        datasetId: String(datasetId),
+        count: sourceKeys.length,
+        error: cleanupError
+      });
+    });
+  }
+
+  await enqueueDatasetTrainingBatch({
+    teamId,
+    collectionIds: createdCollections.map(({ _id }) => _id)
+  });
+
+  // Track and audit log
+  pushTrack.createDataset({
+    type: DatasetTypeEnum.dataset,
+    teamId,
+    tmbId
+  });
+
+  (async () => {
+    addAuditLog({
+      tmbId,
+      teamId,
+      event: AuditEventEnum.CREATE_DATASET,
+      resources: [
+        buildDatasetAuditResource({
+          _id: result.datasetId,
+          name,
+          avatar,
+          type: DatasetTypeEnum.dataset
+        })
+      ],
+      params: {
+        datasetName: name,
+        datasetType: getI18nDatasetType(DatasetTypeEnum.dataset)
+      }
+    });
+  })();
+
+  // 新知识库下每个文件都是一条集合，按「一个文件一条日志」逐条记录
+  if (createdCollections.length > 0) {
+    void addAuditLogs(
+      createdCollections.map((file) =>
+        formatCollectionCreateAuditLog({
+          teamId,
+          tmbId,
+          datasetId: result.datasetId,
+          collection: {
+            _id: file._id,
+            name: file.name,
+            type: DatasetCollectionTypeEnum.file
+          },
+          // 新建知识库的集合都落在根目录，没有父级路径需要展开
+          location: name
+        })
+      )
+    );
+  }
+
+  return CreateDatasetWithFilesResponseSchema.parse(result);
 }
 
 export default NextAPI(handler);

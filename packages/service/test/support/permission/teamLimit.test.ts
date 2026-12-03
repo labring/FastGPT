@@ -15,7 +15,7 @@ import {
   getAppQuotaResource,
   withTeamResourceQuotaLock
 } from '@fastgpt/service/support/permission/teamLimit';
-import { LeaseCache } from '@fastgpt/dal/redis/caches';
+import { LeaseCache, RedisLeaseLostError } from '@fastgpt/dal/redis/caches';
 import * as walletUtils from '@fastgpt/service/support/wallet/sub/utils';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
@@ -1039,7 +1039,7 @@ describe('withTeamResourceQuotaLock', () => {
     );
   });
 
-  it('配置实例 License 上限时升级为实例级锁，跨团队串行', async () => {
+  it('配置实例 License 上限时按 instance → team 固定顺序加锁，跨团队与同团队均严格互斥', async () => {
     const withConcurrencySpy = vi.spyOn(LeaseCache.prototype, 'withConcurrency');
     getTestInstanceConfig().license.data = { maxApps: 10, maxDatasets: 5 };
 
@@ -1052,8 +1052,113 @@ describe('withTeamResourceQuotaLock', () => {
     );
     expect(withConcurrencySpy).toHaveBeenNthCalledWith(
       2,
+      expect.objectContaining({ key: `quota:team:${mockTeamId}:app`, concurrency: 1 })
+    );
+    expect(withConcurrencySpy).toHaveBeenNthCalledWith(
+      3,
       expect.objectContaining({ key: 'quota:instance:dataset', concurrency: 1 })
     );
+    expect(withConcurrencySpy).toHaveBeenNthCalledWith(
+      4,
+      expect.objectContaining({ key: `quota:team:${mockTeamId}:dataset`, concurrency: 1 })
+    );
+  });
+
+  it('License 配置热切换期间，同一团队在途请求仍保持严格互斥且等待者自动升级实例锁', async () => {
+    const acquiredKeys: string[] = [];
+    const originalWithConcurrency = LeaseCache.prototype.withConcurrency;
+    vi.spyOn(LeaseCache.prototype, 'withConcurrency').mockImplementation(function (
+      this: LeaseCache,
+      options
+    ) {
+      acquiredKeys.push(options.key);
+      return originalWithConcurrency.call(this, options);
+    });
+
+    const events: string[] = [];
+    let markFirstEntered!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      markFirstEntered = resolve;
+    });
+    let releaseFirst!: () => void;
+    const firstHold = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    // 1. 请求 A 在无 License 快照下进入团队锁
+    const reqA = withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async () => {
+      events.push('A:start');
+      markFirstEntered();
+      await firstHold;
+      events.push('A:end');
+      return 'A';
+    });
+    await firstEntered;
+
+    // 2. 请求 B 在无 License 快照下开始等待团队锁；随后运行期热更新开启 maxApps
+    const reqB = withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async () => {
+      events.push('B:start');
+      events.push('B:end');
+      return 'B';
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    getTestInstanceConfig().license.data = { maxApps: 10 };
+
+    // 3. 请求 C 在新 License 快照下进入（先拿 instance 锁，再等 team 锁），同样不能与 A 并发
+    const reqC = withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async () => {
+      events.push('C:start');
+      events.push('C:end');
+      return 'C';
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events).toEqual(['A:start']);
+
+    releaseFirst();
+    await expect(Promise.all([reqA, reqB, reqC])).resolves.toEqual(['A', 'B', 'C']);
+
+    // 验证 A 完整结束后 B/C 才依次进入，且期间未出现重叠执行
+    expect(events.slice(0, 2)).toEqual(['A:start', 'A:end']);
+    expect(events).toHaveLength(6);
+    expect(events[2].slice(0, 1)).toBe(events[3].slice(0, 1));
+    expect(events[4].slice(0, 1)).toBe(events[5].slice(0, 1));
+    // B 等待期间检测到 License 开启后，应释放团队锁并按 instance → team 顺序重入获取
+    expect(
+      acquiredKeys.filter((key) => key === 'quota:instance:app').length
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('临界区已确认提交后才触发失租时保留已提交结果，提交前失租仍正常抛错', async () => {
+    // 1. 提交后失租（模拟 LeaseCache.runWithLease 在 fn 返回后末次 assertValid 抛 RedisLeaseLostError）
+    const withConcurrencySpy = vi
+      .spyOn(LeaseCache.prototype, 'withConcurrency')
+      .mockImplementationOnce(async ({ fn, key, label }) => {
+        await fn({
+          signal: new AbortController().signal,
+          assertValid: () => {}
+        });
+        throw new RedisLeaseLostError({ key, label });
+      });
+
+    await expect(
+      withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async () => 'committed-id')
+    ).resolves.toBe('committed-id');
+
+    // 2. 提交前失租（事务内 assertValid 抛错导致临界区未完成）必须继续向上抛出
+    withConcurrencySpy.mockImplementationOnce(async ({ fn, key, label }) => {
+      return await fn({
+        signal: new AbortController().signal,
+        assertValid: () => {
+          throw new RedisLeaseLostError({ key, label });
+        }
+      });
+    });
+
+    await expect(
+      withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async (lease) => {
+        lease.assertValid();
+        return 'should-not-commit';
+      })
+    ).rejects.toBeInstanceOf(RedisLeaseLostError);
   });
 
   it('同异步调用链内支持同 key 重入且复用外层租约不死锁', async () => {

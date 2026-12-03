@@ -1,7 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import type { ParentIdType } from '@fastgpt/global/common/parentFolder/type';
 import { parseParentIdInMongo } from '@fastgpt/global/common/parentFolder/utils';
-import { AppFolderTypeList, AppTypeEnum, ToolTypeList } from '@fastgpt/global/core/app/constants';
+import { AppFolderTypeList, AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
@@ -234,9 +234,9 @@ export const onCreateApp = async ({
   isRoot?: boolean;
   session?: ClientSession;
 }) => {
-  const isFolder = AppFolderTypeList.includes(type);
-  const appCheckType = isFolder ? 'folder' : ToolTypeList.includes(type) ? 'tool' : 'app';
   const quotaResource = getAppQuotaResource(type);
+  const isFolder = quotaResource === 'appFolder';
+  const appCheckType = isFolder ? 'folder' : quotaResource;
 
   // 普通应用与工具分属两棵目录树，父文件夹类型必须是同一棵树内的文件夹。
   await validateParentFolderType({ parentId, childType: type, session });

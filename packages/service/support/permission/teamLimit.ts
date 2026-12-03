@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { LeaseCache, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
+import { LeaseCache, RedisLeaseLostError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { getTeamPlanStatus, getTeamStandPlan, teamPoint } from '../../support/wallet/sub/utils';
 import { MongoApp } from '../../core/app/schema';
 import { MongoDataset } from '../../core/dataset/schema';
@@ -18,13 +18,23 @@ import { getVectorCountByTeamId } from '../../common/vectorDB/controller';
 import { ReadPreference } from '../../common/mongo';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
 import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog';
+import { getLogger, LogCategories } from '../../common/logger';
+
+const logger = getLogger(LogCategories.MODULE.PERMISSION);
 
 const RESOURCE_QUOTA_LOCK_TTL_MS = 30_000;
 const RESOURCE_QUOTA_LOCK_WAIT_TIMEOUT_MS = 15_000;
 const RESOURCE_QUOTA_LOCK_RETRY_INTERVAL_MS = 50;
+const MAX_INSTANCE_LOCK_UPGRADE_RETRIES = 2;
 
 const resourceQuotaLeaseCache = new LeaseCache();
 const heldResourceQuotaLeases = new AsyncLocalStorage<ReadonlyMap<string, RedisLeaseContext>>();
+
+class InstanceQuotaLockUpgradeError extends Error {
+  constructor() {
+    super('Instance quota limit enabled while acquiring team quota lock');
+  }
+}
 
 export type TeamResourceQuotaType = 'app' | 'tool' | 'appFolder' | 'dataset' | 'datasetFolder';
 
@@ -35,17 +45,11 @@ export const getAppQuotaResource = (type: AppTypeEnum): 'app' | 'tool' | 'appFol
   return 'app';
 };
 
-/**
- * 仅当实例配置了全局 License 数量上限时升级为实例级锁，防止跨团队并发突破 License 上限；
- * 其余情况按「团队 + 资源类型」细粒度串行，避免无关团队或无关资源互相排队。
- */
-const resolveResourceQuotaLockKey = ({
-  teamId,
-  resource
-}: {
-  teamId: string;
-  resource: TeamResourceQuotaType;
-}): string => {
+const getTeamResourceQuotaLockKey = (teamId: string, resource: TeamResourceQuotaType) =>
+  `quota:team:${String(teamId)}:${resource}`;
+
+/** 返回实例级 License 配额锁 key；未配置实例上限时返回 undefined。 */
+const getInstanceResourceQuotaLockKey = (resource: TeamResourceQuotaType): string | undefined => {
   const licenseData = getSystemInstanceConfig().license.data;
   if (resource === 'app' && typeof licenseData?.maxApps === 'number' && licenseData.maxApps > 0) {
     return 'quota:instance:app';
@@ -57,13 +61,30 @@ const resolveResourceQuotaLockKey = ({
   ) {
     return 'quota:instance:dataset';
   }
-  return `quota:team:${String(teamId)}:${resource}`;
+  return undefined;
 };
+
+const combineLeases = (
+  outerLease: RedisLeaseContext,
+  innerLease: RedisLeaseContext
+): RedisLeaseContext => ({
+  signal: AbortSignal.any([outerLease.signal, innerLease.signal]),
+  assertValid: () => {
+    outerLease.assertValid();
+    innerLease.assertValid();
+  }
+});
 
 /**
  * 串行化「配额计数校验 + 资源落库提交」临界区，防止并发创建绕过团队或 License 数量上限。
- * 复用带排队重试的 Redis 并发租约（concurrency=1），正常并发请求会短暂排队而非直接失败；
- * 同异步调用链内支持按锁 key 重入，供外层事务先持锁、内层 `onCreateApp` 复用同一租约。
+ *
+ * 锁边界与防死锁约定：
+ * 1. 团队锁 `quota:team:<teamId>:<resource>` 始终必持，保证 License 热更新切换期间同一团队仍严格互斥。
+ * 2. 配置实例 License 上限时，按固定全局序先持 `quota:instance:<resource>` 再持团队锁；若等待团队锁期间
+ *    License 刚开启，则先释放团队锁再按序重入获取，避免倒序加锁死锁。
+ * 3. 同异步调用链内支持按团队锁 key 重入，供外层事务先持锁、内层 `onCreateApp` 复用同一租约。
+ * 4. 仅当临界区（含数据库事务提交）已正常返回结果后、在提交应答/收尾阶段失去租约时保留已提交结果，
+ *    避免误报失败引发客户端重试重复创建或跳过提交后任务；提交前失租仍由事务内 `lease.assertValid()` 中止回滚。
  */
 export const withTeamResourceQuotaLock = async <T>(
   {
@@ -75,31 +96,80 @@ export const withTeamResourceQuotaLock = async <T>(
   },
   fn: (lease: RedisLeaseContext) => Promise<T>
 ): Promise<T> => {
-  const key = resolveResourceQuotaLockKey({ teamId, resource });
+  const teamKey = getTeamResourceQuotaLockKey(teamId, resource);
   const held = heldResourceQuotaLeases.getStore();
-  const existingLease = held?.get(key);
+  const existingLease = held?.get(teamKey);
   if (existingLease) {
     existingLease.assertValid();
     return fn(existingLease);
   }
 
-  return resourceQuotaLeaseCache.withConcurrency({
-    key,
-    label: `team-resource-quota:${resource}`,
-    concurrency: 1,
-    ttlMs: RESOURCE_QUOTA_LOCK_TTL_MS,
-    waitTimeoutMs: RESOURCE_QUOTA_LOCK_WAIT_TIMEOUT_MS,
-    retryIntervalMs: RESOURCE_QUOTA_LOCK_RETRY_INTERVAL_MS,
-    fn: (lease) => {
-      const nextHeld = new Map(held);
-      nextHeld.set(key, lease);
-      return heldResourceQuotaLeases.run(nextHeld, async () => {
-        const result = await fn(lease);
-        lease.assertValid();
-        return result;
-      });
+  const acquireLock = <R>(key: string, runner: (lease: RedisLeaseContext) => Promise<R>) =>
+    resourceQuotaLeaseCache.withConcurrency({
+      key,
+      label: `team-resource-quota:${resource}`,
+      concurrency: 1,
+      ttlMs: RESOURCE_QUOTA_LOCK_TTL_MS,
+      waitTimeoutMs: RESOURCE_QUOTA_LOCK_WAIT_TIMEOUT_MS,
+      retryIntervalMs: RESOURCE_QUOTA_LOCK_RETRY_INTERVAL_MS,
+      fn: runner
+    });
+
+  let completed = false;
+  let completedResult!: T;
+
+  const runCriticalSection = (activeLease: RedisLeaseContext) => {
+    const nextHeld = new Map(held);
+    nextHeld.set(teamKey, activeLease);
+    return heldResourceQuotaLeases.run(nextHeld, async () => {
+      completedResult = await fn(activeLease);
+      completed = true;
+      return completedResult;
+    });
+  };
+
+  try {
+    for (let upgradeAttempt = 0; ; upgradeAttempt++) {
+      const instanceKey = getInstanceResourceQuotaLockKey(resource);
+      if (instanceKey) {
+        return await acquireLock(instanceKey, (instanceLease) =>
+          acquireLock(teamKey, (teamLease) => {
+            const compositeLease = combineLeases(instanceLease, teamLease);
+            compositeLease.assertValid();
+            return runCriticalSection(compositeLease);
+          })
+        );
+      }
+
+      try {
+        return await acquireLock(teamKey, (teamLease) => {
+          // 等待团队锁期间若 License 刚开启实例上限，先释放团队锁再按 instance → team 顺序重入获取。
+          if (
+            upgradeAttempt < MAX_INSTANCE_LOCK_UPGRADE_RETRIES &&
+            getInstanceResourceQuotaLockKey(resource)
+          ) {
+            throw new InstanceQuotaLockUpgradeError();
+          }
+          return runCriticalSection(teamLease);
+        });
+      } catch (error) {
+        if (error instanceof InstanceQuotaLockUpgradeError) {
+          continue;
+        }
+        throw error;
+      }
     }
-  });
+  } catch (error) {
+    if (completed && error instanceof RedisLeaseLostError) {
+      logger.warn('Resource quota lease lost after critical section committed', {
+        teamId: String(teamId),
+        resource,
+        error
+      });
+      return completedResult;
+    }
+    throw error;
+  }
 };
 
 export type TeamAIPointBalance = Pick<TeamPlanStatusType, 'totalPoints' | 'usedPoints'>;
