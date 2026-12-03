@@ -108,6 +108,18 @@ export class PluginRepo {
     return indexes.map((index) => MarketplaceToolIndexZodSchema.parse(index));
   }
 
+  /**
+   * 管理端全量索引查询：未指定 type 时返回 tool 与 moderation 两类全部版本索引。
+   */
+  async listAllToolIndexes(filter: { type?: 'tool' | 'moderation'; pluginId?: string } = {}) {
+    const indexes = await MongoMarketplaceTool.find({
+      ...(filter.type ? { type: filter.type } : {}),
+      ...(filter.pluginId ? { pluginId: filter.pluginId } : {})
+    }).lean();
+
+    return indexes.map((index) => MarketplaceToolIndexZodSchema.parse(index));
+  }
+
   async getToolIndex({
     pluginId,
     version,

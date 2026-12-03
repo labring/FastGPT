@@ -342,18 +342,16 @@ describe('PluginRepo', () => {
       })
     );
 
-    modelMocks.findOne
-      .mockReturnValueOnce(mockLean(null))
-      .mockReturnValueOnce(
-        mockLean(
-          createIndex({
-            type: 'moderation',
-            pluginId: 'tool-a',
-            version: '1.0.0',
-            source: 'official'
-          })
-        )
-      );
+    modelMocks.findOne.mockReturnValueOnce(mockLean(null)).mockReturnValueOnce(
+      mockLean(
+        createIndex({
+          type: 'moderation',
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          source: 'official'
+        })
+      )
+    );
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
 
@@ -456,5 +454,23 @@ describe('PluginRepo', () => {
 
     expect(s3Mocks.deleteObjectFromS3).toHaveBeenCalledWith('marketplace/tools/tool-a/1.0.0.json');
     expect(s3Mocks.deleteObjectsByPrefixFromS3).toHaveBeenCalledWith('assets/tool-a/1.0.0/etag-1/');
+  });
+
+  it('lists indexes across both tool and moderation types via listAllToolIndexes', async () => {
+    modelMocks.find.mockReturnValue(
+      mockLean([
+        createIndex({ type: 'tool', pluginId: 'tool-a', version: '1.0.0' }),
+        createIndex({ type: 'moderation', pluginId: 'mod-a', version: '1.0.0' })
+      ])
+    );
+
+    const { PluginRepo } = await import('../../../src/service/plugin/repo');
+    const result = await new PluginRepo().listAllToolIndexes();
+
+    expect(modelMocks.find).toHaveBeenCalledWith({});
+    expect(result.map((item) => `${item.type}:${item.pluginId}`)).toEqual([
+      'tool:tool-a',
+      'moderation:mod-a'
+    ]);
   });
 });

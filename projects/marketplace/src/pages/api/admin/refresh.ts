@@ -1,6 +1,6 @@
 import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
-import { AUTH_TOKEN } from '@/service/auth';
+import { isOfficialToken } from '@/service/auth';
 import { refreshToolList } from '@/service/tool/data';
 
 export type AdminRefreshQuery = {};
@@ -11,9 +11,12 @@ async function handler(
   req: ApiRequestProps<AdminRefreshBody, AdminRefreshQuery>,
   res: ApiResponseType<any>
 ): Promise<AdminRefreshResponse> {
-  if (!!AUTH_TOKEN && req.headers['authorization'] !== AUTH_TOKEN) {
-    res.status(401);
-    return Promise.reject('Unauthorized');
+  if (!isOfficialToken(req.headers['authorization'])) {
+    res.status(401).json({
+      code: 401,
+      message: 'Unauthorized'
+    });
+    return {};
   }
   await refreshToolList();
   return {
