@@ -9,7 +9,6 @@ import { onCreateApp } from './create';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
-import { copyAvatarImage } from '@fastgpt/service/common/file/image/controller';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   CopyAppBodySchema,
@@ -56,18 +55,12 @@ async function handler(req: ApiRequestProps<CopyAppBodyType>): Promise<CopyAppRe
     return undefined;
   })();
 
-  // 头像在配额锁与事务外带 TTL 拷贝，由 onCreateApp 在同一事务内 refreshAvatar 移除 TTL。
-  const avatar = await copyAvatarImage({
-    teamId,
-    imageUrl: app.avatar,
-    temporary: true
-  });
-
   const appId = await onCreateApp({
     parentId: app.parentId,
     name: app.name + ' Copy',
     intro: app.intro,
-    avatar,
+    avatar: app.avatar,
+    copyAvatar: true,
     type: app.type,
     nodes: draftWorkflow.nodes,
     storageNodes,

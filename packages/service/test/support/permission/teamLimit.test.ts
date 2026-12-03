@@ -1,6 +1,7 @@
 import {
   createDefaultInstanceConfig,
-  getTestInstanceConfig
+  getTestInstanceConfig,
+  setTestLicenseActive
 } from '@test/utils/instanceConfigSnapshot';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
@@ -995,28 +996,43 @@ describe('getAppQuotaResource & withTeamResourceQuotaLock', () => {
       expect.any(Function)
     );
 
-    (getTestInstanceConfig().license as any).data = { maxApps: 10, maxDatasets: 5 };
+    setTestLicenseActive(true);
+    try {
+      const licenseData = getTestInstanceConfig().license.data;
+      if (!licenseData) {
+        throw new Error('Expected active test license fixture');
+      }
+      licenseData.limits.maxApps = 10;
+      licenseData.limits.maxDatasets = 5;
+      licenseData.maxApps = 10;
+      licenseData.maxDatasets = 5;
 
-    await withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async () => 'ok');
-    expect(withLockSpy).toHaveBeenLastCalledWith(
-      { scope: 'instance', resource: 'app' },
-      expect.any(Function)
-    );
+      await withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'app' }, async () => 'ok');
+      expect(withLockSpy).toHaveBeenLastCalledWith(
+        { scope: 'instance', resource: 'app' },
+        expect.any(Function)
+      );
 
-    await withTeamResourceQuotaLock({ teamId: mockTeamId, resource: 'dataset' }, async () => 'ok');
-    expect(withLockSpy).toHaveBeenLastCalledWith(
-      { scope: 'instance', resource: 'dataset' },
-      expect.any(Function)
-    );
+      await withTeamResourceQuotaLock(
+        { teamId: mockTeamId, resource: 'dataset' },
+        async () => 'ok'
+      );
+      expect(withLockSpy).toHaveBeenLastCalledWith(
+        { scope: 'instance', resource: 'dataset' },
+        expect.any(Function)
+      );
 
-    // 文件夹与工具不受实例 License 上限影响，始终使用团队锁。
-    await withTeamResourceQuotaLock(
-      { teamId: mockTeamId, resource: 'appFolder' },
-      async () => 'ok'
-    );
-    expect(withLockSpy).toHaveBeenLastCalledWith(
-      { scope: 'team', teamId: mockTeamId, resource: 'appFolder' },
-      expect.any(Function)
-    );
+      // 文件夹与工具不受实例 License 上限影响，始终使用团队锁。
+      await withTeamResourceQuotaLock(
+        { teamId: mockTeamId, resource: 'appFolder' },
+        async () => 'ok'
+      );
+      expect(withLockSpy).toHaveBeenLastCalledWith(
+        { scope: 'team', teamId: mockTeamId, resource: 'appFolder' },
+        expect.any(Function)
+      );
+    } finally {
+      setTestLicenseActive(false);
+    }
   });
 });
