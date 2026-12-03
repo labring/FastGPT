@@ -18,6 +18,7 @@ import MyDivider from '../MyDivider';
 import type { useScrollPagination } from '../../../hooks/useScrollPagination';
 import Avatar from '../Avatar';
 import EmptyTip from '../EmptyTip';
+import MyTooltip from '../MyTooltip';
 import FilterSearchInput, { filterSelectOptionsBySearch } from '../TagFilter/FilterSearchInput';
 import { useMenuListPresence } from './useMenuListPresence';
 import { CanvasMenuList, useCanvasMenuModifiers } from './CanvasMenuList';
@@ -76,6 +77,7 @@ export const menuItemStyles: MenuItemProps = {
 
 type SelectButtonContentProps = {
   isSelecting: boolean;
+  isDisabled?: boolean;
   valueLabel?: string | React.ReactNode;
   selectItem?: SelectProps['list'][number];
   placeholder?: string;
@@ -83,12 +85,37 @@ type SelectButtonContentProps = {
 
 const SelectButtonContent = React.memo(function SelectButtonContent({
   isSelecting,
+  isDisabled,
   valueLabel,
   selectItem,
   placeholder
 }: SelectButtonContentProps) {
+  const displayText = selectItem?.alias || selectItem?.label || placeholder;
+  const textNode = (
+    <Box
+      flex="1 1 auto"
+      minW={0}
+      isTruncated
+      wordBreak="normal"
+      {...(!selectItem
+        ? {
+            color: 'myGray.500'
+          }
+        : {})}
+    >
+      {displayText}
+    </Box>
+  );
+
   return (
-    <Flex alignItems="center" w="100%" minW={0} overflow="hidden">
+    <Flex
+      alignItems="center"
+      w="100%"
+      minW={0}
+      overflow="hidden"
+      // Chakra MenuButton 内部 span 默认设置 pointer-events: none，启用态恢复以允许触发器内溢出 Tooltip 响应悬停。
+      pointerEvents={isDisabled ? undefined : 'auto'}
+    >
       {isSelecting && <MyIcon mr={2} name="common/loading" w="1rem" />}
       {valueLabel ? (
         <>{valueLabel}</>
@@ -97,19 +124,13 @@ const SelectButtonContent = React.memo(function SelectButtonContent({
           {selectItem?.icon && (
             <Avatar mr={2} src={selectItem.icon} w={selectItem.iconSize ?? '1rem'} flexShrink={0} />
           )}
-          <Box
-            flex="1 1 auto"
-            minW={0}
-            isTruncated
-            wordBreak="normal"
-            {...(!selectItem
-              ? {
-                  color: 'myGray.500'
-                }
-              : {})}
-          >
-            {selectItem?.alias || selectItem?.label || placeholder}
-          </Box>
+          {typeof displayText === 'string' && displayText.length > 0 ? (
+            <MyTooltip label={displayText} showOnlyWhenOverflow shouldWrapChildren={false}>
+              {textNode}
+            </MyTooltip>
+          ) : (
+            textNode
+          )}
         </>
       )}
     </Flex>
@@ -389,9 +410,11 @@ const SelectMenu = React.memo(function SelectMenu({
     }
   };
 
+  const isTriggerDisabled = Boolean(isDisabled || props.disabled);
   const buttonContent = (
     <SelectButtonContent
       isSelecting={isSelecting}
+      isDisabled={isTriggerDisabled}
       valueLabel={valueLabel}
       selectItem={selectItem}
       placeholder={placeholder}
