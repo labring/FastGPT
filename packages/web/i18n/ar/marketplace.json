@@ -1,0 +1,13 @@
+{
+  "fastgpt_marketplace": "سوق الملحقات",
+  "plugin_development": "دليل تطوير الملحقات",
+  "plugin_offline_tips": "لا يستطيع النظام الوصول إلى بيانات السوق مباشرةً.\nانسخ الرابط وافتحه يدويًا للعثور على المزيد من الملحقات.",
+  "plugin_offline_url": "الرابط",
+  "tab_moderation": "مراجعة المحتوى",
+  "tab_system_tool": "أدوات النظام",
+  "toolkit_marketplace_search_placeholder": "ابحث عن الملحقات",
+  "toolkit_marketplace_submit_request": "أرسل طلبًا",
+  "toolkit_marketplace_title": "استكشف المزيد من الملحقات",
+  "toolkit_uninstalled_only": "عرض غير المثبّت فقط",
+  "toolkit_updatable": "تحديثات متاحة"
+}

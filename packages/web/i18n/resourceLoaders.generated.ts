@@ -163,6 +163,37 @@ export const generatedLoaders: Record<localeType, Record<I18nNsType[number], Res
     admin: () => import('./tr-TR/admin.json'),
     skill: () => import('./tr-TR/skill.json'),
     price: () => import('./tr-TR/price.json')
+  },
+  ar: {
+    common: () => import('./ar/common.json'),
+    dataset: () => import('./ar/dataset.json'),
+    app: () => import('./ar/app.json'),
+    file: () => import('./ar/file.json'),
+    publish: () => import('./ar/publish.json'),
+    workflow: () => import('./ar/workflow.json'),
+    user: () => import('./ar/user.json'),
+    chat: () => import('./ar/chat.json'),
+    login: () => import('./ar/login.json'),
+    account_info: () => import('./ar/account_info.json'),
+    account_usage: () => import('./ar/account_usage.json'),
+    account_bill: () => import('./ar/account_bill.json'),
+    discount_coupon: () => import('./ar/discount_coupon.json'),
+    apikey: () => import('./ar/apikey.json'),
+    account_setting: () => import('./ar/account_setting.json'),
+    account_inform: () => import('./ar/account_inform.json'),
+    account_thirdParty: () => import('./ar/account_thirdParty.json'),
+    account: () => import('./ar/account.json'),
+    account_team: () => import('./ar/account_team.json'),
+    account_custom_domain: () => import('./ar/account_custom_domain.json'),
+    config: () => import('./ar/config.json'),
+    config_model: () => import('./ar/config_model.json'),
+    system_migration: () => import('./ar/system_migration.json'),
+    marketplace: () => import('./ar/marketplace.json'),
+    dashboard_mcp: () => import('./ar/dashboard_mcp.json'),
+    dashboard_evaluation: () => import('./ar/dashboard_evaluation.json'),
+    admin: () => import('./ar/admin.json'),
+    skill: () => import('./ar/skill.json'),
+    price: () => import('./ar/price.json')
   }
 };
 
@@ -171,5 +202,6 @@ export const generatedLanguageBundles: Record<localeType, BundleLoader> = {
   'zh-CN': () => import(/* webpackChunkName: "i18n-zh-CN" */ './bundles/zh-CN'),
   'zh-Hant': () => import(/* webpackChunkName: "i18n-zh-Hant" */ './bundles/zh-Hant'),
   'ko-KR': () => import(/* webpackChunkName: "i18n-ko-KR" */ './bundles/ko-KR'),
-  'tr-TR': () => import(/* webpackChunkName: "i18n-tr-TR" */ './bundles/tr-TR')
+  'tr-TR': () => import(/* webpackChunkName: "i18n-tr-TR" */ './bundles/tr-TR'),
+  ar: () => import(/* webpackChunkName: "i18n-ar" */ './bundles/ar')
 };
