@@ -84,24 +84,21 @@ async function handler(req: ApiRequestProps<CopySkillBody>): Promise<CopySkillRe
   const preassignedSkillId = createEntityId();
   const versionId = createEntityId();
 
-  // Copy the ZIP package before opening the Mongo transaction. If the transaction fails, the
-  // temporary S3 TTL remains and the shared S3 cleanup flow removes the orphan package.
+  // Copy the ZIP package and avatar before opening the Mongo transaction. If the transaction fails,
+  // temporary S3 TTLs remain and the shared S3 cleanup flow removes the orphan objects.
   const storageInfo = await copySkillPackage(sourceVersion.storageKey, {
     teamId,
     skillId: preassignedSkillId,
     packageObjectId: versionId
   });
+  const avatar = await copyAvatarImage({
+    teamId,
+    imageUrl: skill.avatar ?? '',
+    temporary: true
+  });
 
-  // 4. Transaction: copy avatar → create skill record → create version → write owner record
+  // 4. Transaction: create skill record → create version → write owner record → remove temporary TTLs
   const newSkillId = await mongoSessionRun(async (session) => {
-    // Copy avatar (handles S3 file / MongoDB image record / emoji safely)
-    const avatar = await copyAvatarImage({
-      teamId,
-      imageUrl: skill.avatar ?? '',
-      temporary: true,
-      session
-    });
-
     // Create the new skill record
     const newId = await createSkill(
       {

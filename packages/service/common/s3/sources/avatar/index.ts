@@ -18,6 +18,9 @@ export class SiteAvatarReferenceUnavailableError extends Error {
 /** 站点图片失去引用后的回收宽限期：留出撤销/改回以及旧异步清理完成的时间。 */
 export const SITE_AVATAR_DELETE_DELAY_MS = 24 * 60 * 60 * 1000;
 
+/** 业务头像失去引用后的回收宽限期：随业务事务写入 TTL，提交后由清理任务异步删除，避免回滚断链。 */
+const AVATAR_DELETE_DELAY_MS = 60 * 1000;
+
 export class S3AvatarSource extends S3PublicBucket {
   constructor() {
     super();
@@ -130,22 +133,22 @@ export class S3AvatarSource extends S3PublicBucket {
     return this.prefix.concat(fileKey);
   }
 
+  /**
+   * 标记头像在宽限期后由 S3 TTL 生命周期任务异步删除，不直接调用 S3 物理删除。
+   * 传入 session 时 TTL 写入与业务变更同事务提交/回滚，避免事务回滚后旧头像被提前删除。
+   */
   async deleteAvatar(avatar: string, session?: ClientSession): Promise<void> {
-    const tx = bridgeClientSessionToDbSession(session, 'main');
-    const key = this.extractManagedKey(avatar);
-    if (!key) return;
-    await injectRepo(S3TtlRepoToken).deleteByKey({
-      minioKey: key,
-      bucketName: this.bucketName,
-      tx
+    await this.scheduleAvatarDeletion({
+      avatar,
+      delayMs: AVATAR_DELETE_DELAY_MS,
+      session
     });
-    await this.removeObject(key);
   }
 
   /**
-   * 更新头像的文件生命周期：新图取消临时 TTL，旧图在替换后删除。
+   * 更新头像的文件生命周期：新图取消临时 TTL，旧图在替换后登记 60 秒延迟删除 TTL。
    * undefined/空字符串沿用原调用约定，表示本次不更新；null 明确表示清空头像。
-   * session 只覆盖 Mongo TTL 记录，S3 对象删除不属于 Mongo 事务。
+   * 两步均为纯数据库 TTL 写入，不执行 S3 网络 I/O，随同一 session 原子提交或回滚。
    */
   async refreshAvatar(newAvatar?: string | null, oldAvatar?: string, session?: ClientSession) {
     if (newAvatar === undefined || newAvatar === '' || newAvatar === oldAvatar) return;
@@ -155,9 +158,6 @@ export class S3AvatarSource extends S3PublicBucket {
     }
 
     if (oldAvatar) {
-      // delete the old avatar
-      // 1. delete the TTL record if it exists
-      // 2. delete the avatar in S3
       await this.deleteAvatar(oldAvatar, session);
     }
   }

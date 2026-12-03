@@ -1,19 +1,108 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import {
-  encodeS3ObjectKey,
-  getFormatedFilename,
-  truncateFilename,
-  S3_FILENAME_MAX_LENGTH,
-  isS3ObjectKey,
-  getFileS3Key
-} from '@fastgpt/service/common/s3/utils';
-import * as stringTools from '@fastgpt/global/common/string/tools';
+import { addHours } from 'date-fns';
+import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 import { StorageObjectKeySchema } from '@fastgpt/service/common/s3/contracts/type';
 
+const { s3TtlRepoOverrides, mockPrivateUploadObject } = vi.hoisted(
+  (): {
+    s3TtlRepoOverrides: Partial<Pick<S3TtlRepository, 'create'>>;
+    mockPrivateUploadObject: ReturnType<typeof vi.fn>;
+  } => ({
+    s3TtlRepoOverrides: {},
+    mockPrivateUploadObject: vi.fn()
+  })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'S3TtlRepository',
+    overrides: s3TtlRepoOverrides
+  });
+});
+
+vi.mock('@fastgpt/service/common/s3/buckets/private', () => ({
+  S3PrivateBucket: class {
+    bucketName = 'fastgpt-private';
+    client = {
+      uploadObject: mockPrivateUploadObject
+    };
+  }
+}));
+
+vi.resetModules();
+
+const [
+  stringTools,
+  {
+    encodeS3ObjectKey,
+    getFormatedFilename,
+    truncateFilename,
+    S3_FILENAME_MAX_LENGTH,
+    isS3ObjectKey,
+    getFileS3Key,
+    uploadImage2S3Bucket
+  }
+] = await Promise.all([
+  import('@fastgpt/global/common/string/tools'),
+  import('@fastgpt/service/common/s3/utils')
+]);
+
 describe('uploadImage2S3Bucket', () => {
+  afterEach(() => {
+    resetDalRepoOverrides(s3TtlRepoOverrides);
+    mockPrivateUploadObject.mockReset();
+    vi.restoreAllMocks();
+  });
+
   it('does not transform the upload key schema value', () => {
     const key = 'dataset/team/image #1.png';
     expect(StorageObjectKeySchema.parse(key)).toBe(key);
+  });
+
+  it('registers S3 TTL before uploading object and skips upload when TTL registration fails', async () => {
+    const order: string[] = [];
+
+    const createTtlSpy = vi.fn<S3TtlRepository['create']>().mockImplementation(async () => {
+      order.push('ttl');
+      return {} as any;
+    });
+    s3TtlRepoOverrides.create = createTtlSpy;
+    mockPrivateUploadObject.mockImplementation(async () => {
+      order.push('upload');
+      return { key: 'dataset/ds-1/order.png' };
+    });
+
+    await uploadImage2S3Bucket('private', {
+      buffer: Buffer.from('img-bytes'),
+      uploadKey: 'dataset/ds-1/order.png',
+      mimetype: 'image/png',
+      filename: 'order.png',
+      expiredTime: addHours(new Date(), 1)
+    });
+
+    expect(order).toEqual(['ttl', 'upload']);
+    expect(createTtlSpy).toHaveBeenCalledTimes(1);
+    expect(mockPrivateUploadObject).toHaveBeenCalledTimes(1);
+
+    createTtlSpy.mockRejectedValueOnce(new Error('mongo unavailable'));
+    mockPrivateUploadObject.mockClear();
+
+    await expect(
+      uploadImage2S3Bucket('private', {
+        buffer: Buffer.from('img-bytes'),
+        uploadKey: 'dataset/ds-1/fail-ttl.png',
+        mimetype: 'image/png',
+        filename: 'fail-ttl.png',
+        expiredTime: addHours(new Date(), 1)
+      })
+    ).rejects.toThrow('mongo unavailable');
+    expect(mockPrivateUploadObject).not.toHaveBeenCalled();
   });
 });
 

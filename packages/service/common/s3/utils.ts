@@ -252,6 +252,16 @@ export async function uploadImage2S3Bucket(
     return Buffer.from(base64Data, 'base64');
   })();
 
+  // 先登记 TTL 再上传对象，避免对象已写入 S3 后因进程中断或数据库异常留下无 TTL 永久孤儿。
+  const now = new Date();
+  if (expiredTime && isAfter(expiredTime, now)) {
+    await injectRepo(S3TtlRepoToken).create({
+      bucketName: bucket.bucketName,
+      minioKey: uploadKey,
+      expiredTime
+    });
+  }
+
   await bucket.client.uploadObject({
     key: uploadKey,
     body: buffer,
@@ -263,15 +273,6 @@ export async function uploadImage2S3Bucket(
       originFilename: encodeS3Filename(filename)
     }
   });
-
-  const now = new Date();
-  if (expiredTime && isAfter(expiredTime, now)) {
-    await injectRepo(S3TtlRepoToken).create({
-      bucketName: bucket.bucketName,
-      minioKey: uploadKey,
-      expiredTime
-    });
-  }
 
   return uploadKey;
 }
