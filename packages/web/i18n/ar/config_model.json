@@ -100,7 +100,7 @@
   "start_test": "اختبار {{num}} نماذج بالجملة",
   "status_enabled": "تم تفعيل {{name}}",
   "status_disabled": "تم تعطيل {{name}}",
-  "test_failed": "هناك {{num}} نماذج تُبلغ عن أخطاء",
+  "test_failed": "عدد النماذج التي تُبلغ عن أخطاء: {{num}}",
   "test": "اختبار",
   "timespan_day": "يوم",
   "timespan_hour": "ساعة",
