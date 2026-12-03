@@ -33,11 +33,15 @@ const hasChildrenResponse = (
   !!interactive.params.childrenResponse;
 
 /** 刷新历史消息中的服务端文件 URL，返回新 histories，不修改传入对象。 */
-export const addPreviewUrlToChatItems = async (
-  histories: ChatItemMiniType[],
-  type: 'chatFlow' | 'workflowTool',
-  getPreviewUrl: ChatFilePreviewUrlGetter = createChatFilePreviewUrlGetter()
-) => {
+export const addPreviewUrlToChatItems = async ({
+  histories,
+  type,
+  getPreviewUrl = createChatFilePreviewUrlGetter()
+}: {
+  histories: ChatItemMiniType[];
+  type: 'chatFlow' | 'workflowTool';
+  getPreviewUrl?: ChatFilePreviewUrlGetter;
+}) => {
   async function addPreviewUrlToFileValue(file: ChatFileValueWithPreview) {
     if (!file.key) return { ...file };
 

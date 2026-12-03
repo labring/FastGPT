@@ -65,13 +65,13 @@ async function handler(
 
   const previewChunks = chunks.slice(0, 10);
   const previewTexts = previewChunks.flatMap(({ q, a }) => [q, a]);
-  const previewTextsWithUrls = await replaceS3KeysToPreviewUrls(
-    previewTexts,
-    { ttlMs: 24 * 60 * 60 * 1000 },
-    {
+  const previewTextsWithUrls = await replaceS3KeysToPreviewUrls({
+    documentQuoteTexts: previewTexts,
+    expiry: { ttlMs: 24 * 60 * 60 * 1000 },
+    options: {
       filter: createDatasetFileS3KeyFilter(datasetId)
     }
-  );
+  });
   const chunksWithPreviewUrls = previewChunks.map((chunk, index) => ({
     q: previewTextsWithUrls[index * 2] ?? chunk.q,
     a: previewTextsWithUrls[index * 2 + 1] ?? chunk.a

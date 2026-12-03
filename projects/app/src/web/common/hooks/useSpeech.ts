@@ -443,8 +443,12 @@ export const useSpeech = (props?: {
 
             setIsTransCription(true);
             try {
-              const result = await POST<string>('/v1/audio/transcriptions', formData, {
-                timeout: 60000
+              const result = await POST<string>({
+                url: '/v1/audio/transcriptions',
+                data: formData,
+                config: {
+                  timeout: 60000
+                }
               });
               onFinish(result);
             } catch (error) {

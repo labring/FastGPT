@@ -69,7 +69,8 @@ const NodeCopilot = ({
       edges
         .filter(
           (edge) =>
-            edge.source === nodeId && edge.sourceHandle === getHandleId(nodeId, 'source', outputKey)
+            edge.source === nodeId &&
+            edge.sourceHandle === getHandleId({ nodeId, type: 'source', key: outputKey })
         )
         .map((edge) => `${edge.target}\0${edge.targetHandle ?? ''}`)
         .sort()
@@ -147,8 +148,7 @@ const NodeCopilot = ({
       };
 
       const initialConversationHistory = [configMessage, confirmMessage];
-      // 对话被主动清空后，需要基于最新节点配置重新建立首轮上下文。
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- 对话被主动清空后，需要基于最新节点配置重新建立首轮上下文
       setConversationHistory(initialConversationHistory);
     }
   }, [conversationHistory, codeType, code, dynamicInputs, dynamicOutputs, t]);

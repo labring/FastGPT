@@ -28,9 +28,9 @@ const processBase64Images = async (
   const matches = Array.from(htmlContent.matchAll(htmlBase64SrcRegex));
   if (matches.length === 0) return htmlContent;
 
-  const replacements = await batchRun(
-    matches,
-    async (match) => {
+  const replacements = await batchRun({
+    arr: matches,
+    fn: async (match) => {
       const [, quote, mime, base64Data] = match;
 
       if (!options.uploadFile) {
@@ -49,8 +49,8 @@ const processBase64Images = async (
         return `src=${quote}${quote}`;
       }
     },
-    htmlBase64UploadConcurrency
-  );
+    batchSize: htmlBase64UploadConcurrency
+  });
 
   let result = '';
   let lastIndex = 0;

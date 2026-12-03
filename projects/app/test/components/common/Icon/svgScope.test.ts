@@ -65,7 +65,7 @@ describe('svgScope', () => {
     });
     const svg = new FakeSvgElement({ id: 'root' }, [gradient, title, rect]);
 
-    scopeSvgElementIds(svg as unknown as SVGSVGElement, 'scope-a');
+    scopeSvgElementIds({ svg: svg as unknown as SVGSVGElement, scopeId: 'scope-a' });
 
     expect(svg.getAttribute('id')).toBe('scope-a__root');
     expect(gradient.getAttribute('id')).toBe('scope-a__paint0');
@@ -75,7 +75,7 @@ describe('svgScope', () => {
     expect(rect.getAttribute('href')).toBe('#scope-a__paint0');
     expect(rect.getAttribute('aria-labelledby')).toBe('scope-a__title-id missing');
 
-    scopeSvgElementIds(svg as unknown as SVGSVGElement, 'scope-a');
+    scopeSvgElementIds({ svg: svg as unknown as SVGSVGElement, scopeId: 'scope-a' });
 
     expect(gradient.getAttribute('id')).toBe('scope-a__paint0');
     expect(rect.getAttribute('fill')).toBe('url(#scope-a__paint0)');

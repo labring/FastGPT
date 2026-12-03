@@ -89,11 +89,15 @@ export const getMaxHistoryLimitFromNodes = (nodes: StoreNodeItemType[]): number 
 };
 
 /** 按目标 workflow 类型转换运行时值；只有密码输入会保留合法 secret wrapper。 */
-export const valueTypeFormat = (
-  value: any,
-  valueType?: WorkflowIOValueTypeEnum,
+export const valueTypeFormat = ({
+  value,
+  valueType,
   isSecretInput = false
-) => {
+}: {
+  value: any;
+  valueType?: WorkflowIOValueTypeEnum;
+  isSecretInput?: boolean;
+}) => {
   const isObjectString = (value: any) => {
     if (typeof value === 'string' && value !== 'false' && value !== 'true') {
       const trimmedValue = value.trim();

@@ -482,11 +482,15 @@ export const isValidArrayReferenceValue = (
   return value.every((item) => isValidReferenceValue(item, nodeIds));
 };
 
-export const getHandleId = (
-  nodeId: string,
-  type: 'source' | 'source_catch' | 'target',
-  key: string
-) => {
+export const getHandleId = ({
+  nodeId,
+  type,
+  key
+}: {
+  nodeId: string;
+  type: 'source' | 'source_catch' | 'target';
+  key: string;
+}) => {
   return `${nodeId}-${type}-${key}`;
 };
 
@@ -507,7 +511,7 @@ export const isWorkflowErrorBranchReachable = ({
 }): boolean => {
   if (sourceNodeId === targetNodeId) return false;
 
-  const catchHandle = getHandleId(sourceNodeId, 'source_catch', 'right');
+  const catchHandle = getHandleId({ nodeId: sourceNodeId, type: 'source_catch', key: 'right' });
   const pending = [targetNodeId];
   const ancestors = new Set(pending);
   let parentNodeId = parentByNodeId.get(targetNodeId);
@@ -548,7 +552,7 @@ export const isWorkflowEdgeSourceHandleValid = (
   if (!sourceNode) return false;
 
   const { nodeId, flowNodeType, inputs } = sourceNode;
-  if (sourceHandle === getHandleId(nodeId, 'source_catch', 'right')) {
+  if (sourceHandle === getHandleId({ nodeId, type: 'source_catch', key: 'right' })) {
     return true;
   }
   const branchInputKey = workflowBranchInputKeys.get(flowNodeType);
@@ -558,16 +562,23 @@ export const isWorkflowEdgeSourceHandleValid = (
   const input = inputs?.find((item) => item.key === branchInputKey);
   if (flowNodeType === FlowNodeTypeEnum.userSelect && input) {
     if (nodeInputIsReference(input)) {
-      return sourceHandle === getHandleId(nodeId, 'source', USER_SELECT_REFERENCE_HANDLE_KEY);
+      return (
+        sourceHandle ===
+        getHandleId({ nodeId, type: 'source', key: USER_SELECT_REFERENCE_HANDLE_KEY })
+      );
     }
     // 历史手动选择的通用出口在续跑时仍会激活。
-    if (Array.isArray(input.value) && sourceHandle === getHandleId(nodeId, 'source', 'right')) {
+    if (
+      Array.isArray(input.value) &&
+      sourceHandle === getHandleId({ nodeId, type: 'source', key: 'right' })
+    ) {
       return true;
     }
   }
 
   if (flowNodeType === FlowNodeTypeEnum.ifElseNode) {
-    if (sourceHandle === getHandleId(nodeId, 'source', IfElseResultEnum.ELSE)) return true;
+    if (sourceHandle === getHandleId({ nodeId, type: 'source', key: IfElseResultEnum.ELSE }))
+      return true;
     return (
       Array.isArray(input?.value) &&
       input.value.some((branch: unknown, index: number) => {
@@ -576,7 +587,7 @@ export const isWorkflowEdgeSourceHandleValid = (
         if (branchId !== undefined && branchId !== null && typeof branchId !== 'string')
           return false;
         const key = getIfElseBranchHandleKey({ branchId: branchId ?? undefined }, index);
-        return key !== '' && sourceHandle === getHandleId(nodeId, 'source', key);
+        return key !== '' && sourceHandle === getHandleId({ nodeId, type: 'source', key });
       })
     );
   }
@@ -590,7 +601,7 @@ export const isWorkflowEdgeSourceHandleValid = (
         'key' in branch &&
         typeof branch.key === 'string' &&
         branch.key !== '' &&
-        sourceHandle === getHandleId(nodeId, 'source', branch.key)
+        sourceHandle === getHandleId({ nodeId, type: 'source', key: branch.key })
     )
   );
 };

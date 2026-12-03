@@ -32,11 +32,15 @@ const readFilterStorage = (key: string): unknown => {
 /**
  * 用 schema 解析持久化筛选值。非法数据回默认值，不把脏数据写回去。
  */
-export const resolvePersistedFilterValue = <T>(
-  raw: unknown,
-  schema: PersistedFilterSchema<T>,
-  defaultValue: T
-): T => {
+export const resolvePersistedFilterValue = <T>({
+  raw,
+  schema,
+  defaultValue
+}: {
+  raw: unknown;
+  schema: PersistedFilterSchema<T>;
+  defaultValue: T;
+}): T => {
   if (raw === undefined || raw === null) return defaultValue;
   const parsed = schema.safeParse(raw);
   return parsed.success ? parsed.data : defaultValue;
@@ -111,7 +115,7 @@ export const usePersistedFilters = <T>({
   }, [key]);
 
   const value = useMemo(
-    () => (ready ? resolvePersistedFilterValue(raw, schema, defaultValue) : defaultValue),
+    () => (ready ? resolvePersistedFilterValue({ raw, schema, defaultValue }) : defaultValue),
     [defaultValue, raw, ready, schema]
   );
 

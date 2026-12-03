@@ -27,7 +27,7 @@ export const useNodeHandleDrag = (nodeId: string) => {
       const nodeElement = Array.from(
         domNode?.querySelectorAll<HTMLElement>('.react-flow__node') ?? []
       ).find((element) => element.dataset.id === nodeId);
-      const handleId = getHandleId(nodeId, 'source', draggableId);
+      const handleId = getHandleId({ nodeId, type: 'source', key: draggableId });
       const handle = Array.from(
         nodeElement?.querySelectorAll<HTMLElement>('.react-flow__handle.source') ?? []
       ).find((element) => element.dataset.handleid === handleId);

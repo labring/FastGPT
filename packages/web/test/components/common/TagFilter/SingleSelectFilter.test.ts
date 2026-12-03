@@ -195,10 +195,14 @@ describe('multiSelectFilter helpers', () => {
       { value: 'u2', label: '一二三' }
     ];
 
-    expect(mergeRememberedFilterOptions(current, ['me'], remembered)).toEqual([
+    expect(
+      mergeRememberedFilterOptions({ options: current, selectedValues: ['me'], remembered })
+    ).toEqual([
       { value: 'me', label: '张延' },
       { value: 'u2', label: '一二三' }
     ]);
-    expect(mergeRememberedFilterOptions(current, [], remembered)).toEqual(current);
+    expect(
+      mergeRememberedFilterOptions({ options: current, selectedValues: [], remembered })
+    ).toEqual(current);
   });
 });

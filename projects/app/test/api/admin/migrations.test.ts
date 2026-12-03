@@ -125,10 +125,10 @@ describe('system migration admin APIs', () => {
 
     await expect(failedRecordsHandler(req, unusedResponse)).resolves.toEqual(response);
     expect(mocks.authSystemAdmin).toHaveBeenCalledWith({ req });
-    expect(mocks.getSystemMigrationFailedRecords).toHaveBeenCalledWith(
-      response.migrationId,
-      response.stageKey
-    );
+    expect(mocks.getSystemMigrationFailedRecords).toHaveBeenCalledWith({
+      migrationId: response.migrationId,
+      stageKey: response.stageKey
+    });
   });
 
   it('rejects an invalid retry body before calling the service', async () => {

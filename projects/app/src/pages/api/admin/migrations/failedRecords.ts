@@ -20,7 +20,10 @@ async function handler(
     querySchema: GetSystemMigrationFailedRecordsQuerySchema
   });
   return SystemMigrationFailedRecordsResponseSchema.parse(
-    await getSystemMigrationFailedRecords(query.migrationId, query.stageKey)
+    await getSystemMigrationFailedRecords({
+      migrationId: query.migrationId,
+      stageKey: query.stageKey
+    })
   );
 }
 

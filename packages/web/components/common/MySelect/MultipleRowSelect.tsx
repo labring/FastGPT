@@ -518,7 +518,11 @@ const MultipleRowSelect = React.memo(function MultipleRowSelect({
       )}
     </CanvasMenuList>
   ) : null;
-  useCloseOnFlowNodeDragAreaPointerDown(OutsideClickRef, onClose, isOpen);
+  useCloseOnFlowNodeDragAreaPointerDown({
+    ref: OutsideClickRef,
+    handler: onClose,
+    enabled: isOpen
+  });
 
   return (
     // 保留标签自身的截断宽度，避免长名称撑大控件和后续音色列。
@@ -586,7 +590,7 @@ const MultipleRowArraySelect = React.memo(function MultipleRowArraySelect({
     onOpenFunc?.();
   }, [onOpen, onOpenFunc]);
 
-  useCloseOnFlowNodeDragAreaPointerDown(ref, onClose, isOpen);
+  useCloseOnFlowNodeDragAreaPointerDown({ ref, handler: onClose, enabled: isOpen });
 
   return (
     <Box

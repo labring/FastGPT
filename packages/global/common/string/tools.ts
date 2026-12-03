@@ -150,7 +150,15 @@ export const sliceJsonStr = (str: string) => {
  * 直接按 code unit 切会留下半个字符（孤立代理项），渲染和送模型时都会变成
  * U+FFFD 乱码。切到代理对中间时放弃那半个字符，宁可少留一个也不会产出坏字符。
  */
-export const sliceStrStartEnd = (str: string | null = '', start: number, end: number) => {
+export const sliceStrStartEnd = ({
+  str = '',
+  start,
+  end
+}: {
+  str?: string | null;
+  start: number;
+  end: number;
+}) => {
   if (!str) return '';
 
   const overSize = str.length > start + end;

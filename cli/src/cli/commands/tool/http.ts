@@ -248,8 +248,18 @@ export function createToolHttpCommandSpecs(): CliCommandSpec[] {
           options.toolList !== undefined
             ? parseInlineJsonValue(options.toolList, '--tool-list')
             : filePayload?.toolList;
-        const targetBaseUrl = resolveStringOption(options, filePayload, 'targetUrl', 'baseUrl');
-        const apiSchemaStr = resolveStringOption(options, filePayload, 'apiSchema', 'apiSchemaStr');
+        const targetBaseUrl = resolveStringOption({
+          options,
+          filePayload,
+          optionKey: 'targetUrl',
+          payloadKey: 'baseUrl'
+        });
+        const apiSchemaStr = resolveStringOption({
+          options,
+          filePayload,
+          optionKey: 'apiSchema',
+          payloadKey: 'apiSchemaStr'
+        });
         const customHeaders =
           options.customHeaders !== undefined ? options.customHeaders : filePayload?.customHeaders;
 
@@ -386,8 +396,18 @@ export function createToolHttpCommandSpecs(): CliCommandSpec[] {
           appId,
           metadata: resolveCommonAppMetadata(options, filePayload),
           config: {
-            baseUrl: resolveStringOption(options, filePayload, 'targetUrl', 'baseUrl'),
-            apiSchemaStr: resolveStringOption(options, filePayload, 'apiSchema', 'apiSchemaStr'),
+            baseUrl: resolveStringOption({
+              options,
+              filePayload,
+              optionKey: 'targetUrl',
+              payloadKey: 'baseUrl'
+            }),
+            apiSchemaStr: resolveStringOption({
+              options,
+              filePayload,
+              optionKey: 'apiSchema',
+              payloadKey: 'apiSchemaStr'
+            }),
             toolList:
               options.toolList !== undefined
                 ? parseInlineJsonValue(options.toolList, '--tool-list')
@@ -515,12 +535,27 @@ export function createToolHttpCommandSpecs(): CliCommandSpec[] {
         return container.httpToolService.run({
           client: activeClient,
           input: {
-            appId: resolveStringOption(options, filePayload, 'id', 'appId'),
-            baseUrl: resolveStringOption(options, filePayload, 'targetUrl', 'baseUrl'),
-            toolPath: resolveStringOption(options, filePayload, 'toolPath') ?? '',
-            method: resolveStringOption(options, filePayload, 'method'),
+            appId: resolveStringOption({
+              options,
+              filePayload,
+              optionKey: 'id',
+              payloadKey: 'appId'
+            }),
+            baseUrl: resolveStringOption({
+              options,
+              filePayload,
+              optionKey: 'targetUrl',
+              payloadKey: 'baseUrl'
+            }),
+            toolPath: resolveStringOption({ options, filePayload, optionKey: 'toolPath' }) ?? '',
+            method: resolveStringOption({ options, filePayload, optionKey: 'method' }),
             params: rawParams,
-            apiSchemaStr: resolveStringOption(options, filePayload, 'apiSchema', 'apiSchemaStr'),
+            apiSchemaStr: resolveStringOption({
+              options,
+              filePayload,
+              optionKey: 'apiSchema',
+              payloadKey: 'apiSchemaStr'
+            }),
             customHeaders: rawCustomHeaders as
               | Record<string, string | number | boolean>
               | undefined,

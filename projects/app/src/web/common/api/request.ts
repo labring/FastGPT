@@ -260,12 +260,17 @@ instance.interceptors.request.use(startInterceptors, (err) => Promise.reject(err
 /* 响应拦截 */
 instance.interceptors.response.use(responseSuccess, (err) => Promise.reject(err));
 
-function request(
-  url: string,
-  data: any,
-  { cancelToken, maxQuantity, withCredentials, dataAsBody, deduplicate, ...config }: ConfigType,
-  method: Method
-): any {
+function request({
+  url,
+  data = {},
+  config: { cancelToken, maxQuantity, withCredentials, dataAsBody, deduplicate, ...config } = {},
+  method
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+  method: Method;
+}): any {
   // 只归一化普通参数对象和数组，避免改写 File、Blob 等原始请求体的只读属性。
   const dataPrototype = data && typeof data === 'object' ? Object.getPrototypeOf(data) : undefined;
   if (Array.isArray(data) || dataPrototype === Object.prototype || dataPrototype === null) {
@@ -331,17 +336,29 @@ function request(
 
 /**
  * api请求方式
- * @param {String} url
- * @param {Any} params
- * @param {Object} config
- * @returns
  */
-export function GET<T = undefined>(url: string, params = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, params, config, 'GET');
+export function GET<T = undefined>({
+  url,
+  params = {},
+  config = {}
+}: {
+  url: string;
+  params?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data: params, config, method: 'GET' });
 }
 
-export function POST<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, data, config, 'POST');
+export function POST<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data, config, method: 'POST' });
 }
 
 /** 将 File 作为原始请求体上传，对象类型 query 参数按 JSON 序列化。 */
@@ -363,21 +380,41 @@ export function POSTRawFile<T = undefined>({
     }
   });
 
-  return POST<T>(`${url}?${searchParams.toString()}`, file, {
-    ...config,
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      ...config.headers
+  return POST<T>({
+    url: `${url}?${searchParams.toString()}`,
+    data: file,
+    config: {
+      ...config,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        ...config.headers
+      }
     }
   });
 }
 
-export function PUT<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, data, config, 'PUT');
+export function PUT<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data, config, method: 'PUT' });
 }
 
-export function DELETE<T = undefined>(url: string, data = {}, config: ConfigType = {}): Promise<T> {
-  return request(url, data, config, 'DELETE');
+export function DELETE<T = undefined>({
+  url,
+  data = {},
+  config = {}
+}: {
+  url: string;
+  data?: any;
+  config?: ConfigType;
+}): Promise<T> {
+  return request({ url, data, config, method: 'DELETE' });
 }
 
 export {

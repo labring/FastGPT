@@ -160,7 +160,12 @@ const TeamMemberFilter = ({
     [currentTmbId, selectedMembers?.list, t]
   );
   const options = useMemo(
-    () => mergeRememberedFilterOptions(listOptions, selectedIds, selectedOptions),
+    () =>
+      mergeRememberedFilterOptions({
+        options: listOptions,
+        selectedValues: selectedIds,
+        remembered: selectedOptions
+      }),
     [listOptions, selectedIds, selectedOptions]
   );
 

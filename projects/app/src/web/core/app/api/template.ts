@@ -11,23 +11,23 @@ import type {
 } from '@fastgpt/global/openapi/core/app/template/api';
 
 export const getTemplateMarketItemList = (data: ListAppTemplateQueryType) =>
-  GET<ListAppTemplateResponseType>(`/core/app/template/list`, data);
+  GET<ListAppTemplateResponseType>({ url: `/core/app/template/list`, params: data });
 
 export const getTemplateMarketItemDetail = (
   templateId: GetAppTemplateDetailQueryType['templateId']
 ) =>
-  GET<GetAppTemplateDetailResponseType>(`/core/app/template/detail?templateId=${templateId}`).then(
-    (template): AppTemplateSchemaType => {
-      if (!template) {
-        throw new Error(`Template not found: ${templateId}`);
-      }
-
-      return template;
+  GET<GetAppTemplateDetailResponseType>({
+    url: `/core/app/template/detail?templateId=${templateId}`
+  }).then((template): AppTemplateSchemaType => {
+    if (!template) {
+      throw new Error(`Template not found: ${templateId}`);
     }
-  );
+
+    return template;
+  });
 
 export const getTemplateTagList = () => {
   return useSystemStore.getState()?.feConfigs?.isPlus
-    ? GET<GetTemplateTypesResponseType>('/proApi/core/app/template/getTemplateTypes')
+    ? GET<GetTemplateTypesResponseType>({ url: '/proApi/core/app/template/getTemplateTypes' })
     : Promise.resolve(defaultTemplateTypes);
 };

@@ -213,10 +213,10 @@ export const dispatchPlugin = async (props: Props): Promise<DispatchSubAppRespon
       node.flowNodeType === FlowNodeTypeEnum.pluginInput
         ? node.inputs.flatMap((input) =>
             input.renderTypeList.includes(FlowNodeInputTypeEnum.fileSelect)
-              ? getWorkflowFileInputsFromValue(
-                  workflowToolVariables[input.key] ?? input.value ?? input.defaultValue,
-                  input.maxFiles
-                )
+              ? getWorkflowFileInputsFromValue({
+                  value: workflowToolVariables[input.key] ?? input.value ?? input.defaultValue,
+                  moduleMaxFileAmount: input.maxFiles
+                })
               : []
           )
         : []

@@ -12,8 +12,11 @@ vi.mock('@/web/common/api/request', () => ({
 describe('getTeamPlanEntitlements', () => {
   it('requests lightweight entitlements through the existing plan endpoint', () => {
     getTeamPlanEntitlements();
-    expect(GET).toHaveBeenCalledWith('/support/user/team/plan/getTeamPlanStatus', {
-      scope: 'entitlements'
+    expect(GET).toHaveBeenCalledWith({
+      url: '/support/user/team/plan/getTeamPlanStatus',
+      params: {
+        scope: 'entitlements'
+      }
     });
   });
 });

@@ -744,7 +744,7 @@ export const getOutputDisconnectCommands = ({
   nodeId: string;
   outputKey: string;
 }): { index: number }[] => {
-  const handle = getHandleId(nodeId, 'source', outputKey);
+  const handle = getHandleId({ nodeId, type: 'source', key: outputKey });
   const indexes: number[] = [];
   edges.forEach((edge, index) => {
     if (edge.source === nodeId && edge.sourceHandle === handle) indexes.push(index);

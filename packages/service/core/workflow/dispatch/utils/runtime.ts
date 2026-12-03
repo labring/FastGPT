@@ -317,11 +317,11 @@ export const getWorkflowNodeRunParams = ({
       // 内部变量不从工具参数进入，缺少 runtime value 时使用节点声明的默认值。
       const value = item.value ?? item.defaultValue;
       const isSecretInput = getSelectedInputRenderType(item) === FlowNodeInputTypeEnum.password;
-      acc[item.key] = valueTypeFormat(
-        isSecretInput ? resolveSecretInputReference(value) : value,
-        item.valueType,
+      acc[item.key] = valueTypeFormat({
+        value: isSecretInput ? resolveSecretInputReference(value) : value,
+        valueType: item.valueType,
         isSecretInput
-      );
+      });
       return acc;
     }, {});
   }
@@ -464,9 +464,13 @@ export const getWorkflowNodeRunParams = ({
 
     // Dynamic input is stored in the dynamic key
     if (input.canEdit && dynamicInput && params[dynamicInput.key]) {
-      params[dynamicInput.key][input.key] = valueTypeFormat(value, input.valueType, isSecretInput);
+      params[dynamicInput.key][input.key] = valueTypeFormat({
+        value,
+        valueType: input.valueType,
+        isSecretInput
+      });
     }
-    params[input.key] = valueTypeFormat(value, input.valueType, isSecretInput);
+    params[input.key] = valueTypeFormat({ value, valueType: input.valueType, isSecretInput });
   });
 
   return params;

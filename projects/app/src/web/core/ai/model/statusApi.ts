@@ -10,10 +10,15 @@ import type {
 
 const adminModelPath = '/admin/system/model';
 
-export const getModelStatus = () => GET<GetModelStatusResponse>(adminModelPath + '/status');
+export const getModelStatus = () =>
+  GET<GetModelStatusResponse>({ url: adminModelPath + '/status' });
 export const putModelStatusProbeConfig = (data: UpdateModelStatusProbeConfigBody) =>
-  PUT<ModelStatusProbeConfigResponse>(adminModelPath + '/status/config', data);
+  PUT<ModelStatusProbeConfigResponse>({ url: adminModelPath + '/status/config', data });
 export const postModelStatusProbe = () =>
-  POST<RunModelStatusProbeResponse>(adminModelPath + '/status/probe', {}, { timeout: 600000 });
+  POST<RunModelStatusProbeResponse>({
+    url: adminModelPath + '/status/probe',
+    data: {},
+    config: { timeout: 600000 }
+  });
 export const postTestModelStatusWebhook = (data: TestModelStatusWebhookBody) =>
-  POST<TestModelStatusWebhookResponse>(adminModelPath + '/status/testWebhook', data);
+  POST<TestModelStatusWebhookResponse>({ url: adminModelPath + '/status/testWebhook', data });

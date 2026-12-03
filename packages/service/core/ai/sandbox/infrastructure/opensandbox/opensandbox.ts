@@ -1201,13 +1201,13 @@ export class OpenSandboxClient {
       if (currentWave.length > 0) waves.push(currentWave);
 
       for (const wave of waves) {
-        await batchRun(
-          wave,
-          async (item) => {
+        await batchRun({
+          arr: wave,
+          fn: async (item) => {
             results[item.index] = await writeSingleViaSdk(item);
           },
-          WRITE_FILES_CONCURRENCY
-        );
+          batchSize: WRITE_FILES_CONCURRENCY
+        });
       }
     };
 

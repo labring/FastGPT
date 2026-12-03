@@ -797,7 +797,7 @@ describe('runWorkflow node response persistence', () => {
       const runtimeEdges: RuntimeEdgeItemType[] = [
         {
           ...makeEdge('error_node', 'fallback_node'),
-          sourceHandle: getHandleId('error_node', 'source_catch', 'right')
+          sourceHandle: getHandleId({ nodeId: 'error_node', type: 'source_catch', key: 'right' })
         }
       ];
       const nodeResponseWriter = await createWorkflowNodeResponseWriter({

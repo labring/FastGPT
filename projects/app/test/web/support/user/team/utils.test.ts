@@ -33,14 +33,18 @@ describe('getAllTeamMembers', () => {
     ]);
     expect(vi.mocked(POST).mock.calls).toEqual([
       [
-        '/proApi/support/user/team/member/list',
-        { groupId: 'group', pageSize: 500, offset: 0 },
-        { cancelToken: controller }
+        {
+          url: '/proApi/support/user/team/member/list',
+          data: { groupId: 'group', pageSize: 500, offset: 0 },
+          config: { cancelToken: controller }
+        }
       ],
       [
-        '/proApi/support/user/team/member/list',
-        { groupId: 'group', pageSize: 500, offset: 2 },
-        { cancelToken: controller }
+        {
+          url: '/proApi/support/user/team/member/list',
+          data: { groupId: 'group', pageSize: 500, offset: 2 },
+          config: { cancelToken: controller }
+        }
       ]
     ]);
   });
@@ -53,8 +57,8 @@ describe('getAllTeamMembers', () => {
       { orgId: 'org', withOrgs: false, withPermission: false },
       new AbortController()
     );
-    for (const [, params] of vi.mocked(POST).mock.calls) {
-      expect(params).toMatchObject({ orgId: 'org', withOrgs: false, withPermission: false });
+    for (const [arg] of vi.mocked(POST).mock.calls) {
+      expect(arg.data).toMatchObject({ orgId: 'org', withOrgs: false, withPermission: false });
     }
   });
 

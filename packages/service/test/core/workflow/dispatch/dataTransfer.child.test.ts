@@ -346,11 +346,11 @@ describe('child workflow data transfer without mocking runWorkflow', () => {
       expect(warn).not.toHaveBeenCalledWith('Workflow node returned error', expect.anything());
 
       const pluginIndex = stepObservation.mock.calls.findIndex(
-        ([attributes]) => attributes.nodeType === FlowNodeTypeEnum.pluginModule
+        ([{ attributes }]) => attributes.nodeType === FlowNodeTypeEnum.pluginModule
       );
       const observedResult = await stepObservation.mock.results[pluginIndex].value;
       expect(observedResult.result.responseData).toBeUndefined();
-      expect(stepObservation.mock.calls[pluginIndex][2]?.getStatus?.(observedResult)).toBe(
+      expect(stepObservation.mock.calls[pluginIndex][0]?.options?.getStatus?.(observedResult)).toBe(
         failed ? 'error' : 'ok'
       );
     }
@@ -425,10 +425,12 @@ describe('child workflow data transfer without mocking runWorkflow', () => {
     ]);
     expect(Object.hasOwn(result, 'rawError')).toBe(false);
     const index = stepObservation.mock.calls.findIndex(
-      ([attributes]) => attributes.nodeType === FlowNodeTypeEnum.loopRun
+      ([{ attributes }]) => attributes.nodeType === FlowNodeTypeEnum.loopRun
     );
     const observedResult = await stepObservation.mock.results[index].value;
-    expect(stepObservation.mock.calls[index][2]?.getStatus?.(observedResult)).toBe('error');
+    expect(stepObservation.mock.calls[index][0]?.options?.getStatus?.(observedResult)).toBe(
+      'error'
+    );
   });
 
   it.each([FlowNodeTypeEnum.appModule, FlowNodeTypeEnum.pluginModule])(

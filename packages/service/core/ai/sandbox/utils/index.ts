@@ -76,8 +76,8 @@ export const trimSandboxPathRight = (value: string) =>
   value === '/' ? '' : value.replace(/\/+$/, '');
 
 /** 用 sandbox 语义拼接一段或多段路径，避免不同 provider 工作目录末尾斜杠导致双斜杠。 */
-export const joinSandboxPath = (basePath: string, path: string, ...paths: string[]) =>
-  [path, ...paths].reduce(
+export const joinSandboxPath = (basePath: string, ...paths: string[]) =>
+  paths.reduce(
     (currentPath, nextPath) => `${trimSandboxPathRight(currentPath)}/${nextPath}`,
     basePath
   );
@@ -144,11 +144,15 @@ export const getSandboxRuntimePaths = ({
  *
  * 相对路径始终以 sessionWorkDirectory 为基准；只读内置 Skill 等受控入口需显式传入 `allowOutsideWorkspace: true`。
  */
-export const resolveSandboxRuntimePath = (
-  path: string | undefined,
-  runtimePaths: Pick<SandboxRuntimePaths, 'workspaceRoot' | 'sessionWorkDirectory'>,
-  options: ResolveSandboxRuntimePathOptions = {}
-) => {
+export const resolveSandboxRuntimePath = ({
+  path,
+  runtimePaths,
+  options = {}
+}: {
+  path: string | undefined;
+  runtimePaths: Pick<SandboxRuntimePaths, 'workspaceRoot' | 'sessionWorkDirectory'>;
+  options?: ResolveSandboxRuntimePathOptions;
+}) => {
   const rawPath = path || '.';
   const allowOutsideWorkspace = options.allowOutsideWorkspace ?? false;
   const sessionWorkDirectory = trimSandboxPathRight(runtimePaths.sessionWorkDirectory);

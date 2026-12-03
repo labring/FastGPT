@@ -47,7 +47,7 @@ describe('useNodeHandleDrag', () => {
   let internalNode: ReturnType<typeof reactFlow.useInternalNode>;
   let drag: ReturnType<typeof useNodeHandleDrag>;
   let frames: FrameRequestCallback[];
-  const handleId = getHandleId('node', 'source', 'branch');
+  const handleId = getHandleId({ nodeId: 'node', type: 'source', key: 'branch' });
 
   type ShellProps = ComponentProps<typeof NodeShellSourceHandles>;
   const Harness = ({ cloned = false, shell }: { cloned?: boolean; shell?: ShellProps }) => {
@@ -196,7 +196,9 @@ describe('useNodeHandleDrag', () => {
   });
 
   it('keeps every folded branch in the actual React Flow handle bounds', async () => {
-    const ids = ['if', 'elseif', 'ELSE'].map((branchId) => getHandleId('node', 'source', branchId));
+    const ids = ['if', 'elseif', 'ELSE'].map((branchId) =>
+      getHandleId({ nodeId: 'node', type: 'source', key: branchId })
+    );
     const props = {
       nodeId: 'node',
       model: getNodeShellHandleModel({

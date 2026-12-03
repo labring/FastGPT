@@ -70,11 +70,11 @@ const ListItem = ({
 }) => {
   const { t } = useTranslation();
   const { getZoom } = useReactFlow();
-  const handleId = getHandleId(
+  const handleId = getHandleId({
     nodeId,
-    'source',
-    getIfElseBranchHandleKey(conditionItem, conditionIndex)
-  );
+    type: 'source',
+    key: getIfElseBranchHandleKey(conditionItem, conditionIndex)
+  });
 
   const Render = useMemo(() => {
     const conditions = getIfElseBranchConditions(conditionItem);

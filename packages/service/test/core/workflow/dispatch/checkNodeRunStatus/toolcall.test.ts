@@ -29,10 +29,22 @@ describe('场景15: 工具调用 - 单工具场景', () => {
   ];
 
   const edges = [
-    createEdge('start', 'Agent'),
-    createEdge('Agent', 'Tool1', 'waiting', 'Agent-source-selectedTools', 'Tool1-target-left'),
-    createEdge('Agent', 'End', 'waiting', 'Agent-source-right', 'End-target-left'),
-    createEdge('Tool1', 'End')
+    createEdge({ source: 'start', target: 'Agent' }),
+    createEdge({
+      source: 'Agent',
+      target: 'Tool1',
+      status: 'waiting',
+      sourceHandle: 'Agent-source-selectedTools',
+      targetHandle: 'Tool1-target-left'
+    }),
+    createEdge({
+      source: 'Agent',
+      target: 'End',
+      status: 'waiting',
+      sourceHandle: 'Agent-source-right',
+      targetHandle: 'End-target-left'
+    }),
+    createEdge({ source: 'Tool1', target: 'End' })
   ];
 
   const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
@@ -43,9 +55,9 @@ describe('场景15: 工具调用 - 单工具场景', () => {
 
   it('Agent调用Tool1: Tool1应该运行', () => {
     // Agent决定调用Tool1
-    setEdgeStatus(edges, 'Agent', 'Tool1', 'active');
-    setEdgeStatus(edges, 'Agent', 'End', 'waiting');
-    setEdgeStatus(edges, 'Tool1', 'End', 'waiting');
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'End', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'Tool1', target: 'End', status: 'waiting' });
 
     // 验证Tool1节点状态
     const statusTool1 = WorkflowQueue.getNodeRunStatus({
@@ -64,9 +76,9 @@ describe('场景15: 工具调用 - 单工具场景', () => {
 
   it('Agent不调用工具: End应该运行', () => {
     // Agent决定不调用工具
-    setEdgeStatus(edges, 'Agent', 'Tool1', 'skipped');
-    setEdgeStatus(edges, 'Agent', 'End', 'active');
-    setEdgeStatus(edges, 'Tool1', 'End', 'skipped');
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool1', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool1', target: 'End', status: 'skipped' });
 
     // 验证Tool1节点状态（被跳过）
     const statusTool1 = WorkflowQueue.getNodeRunStatus({
@@ -85,9 +97,9 @@ describe('场景15: 工具调用 - 单工具场景', () => {
 
   it('Tool1执行完成: End应该运行', () => {
     // Agent调用Tool1，Tool1执行完成
-    setEdgeStatus(edges, 'Agent', 'Tool1', 'active');
-    setEdgeStatus(edges, 'Agent', 'End', 'active');
-    setEdgeStatus(edges, 'Tool1', 'End', 'active');
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool1', target: 'End', status: 'active' });
 
     // 验证End节点状态
     const statusEnd = WorkflowQueue.getNodeRunStatus({
@@ -130,14 +142,38 @@ describe('场景16: 工具调用 - 多工具并行场景', () => {
   ];
 
   const edges = [
-    createEdge('start', 'Agent'),
-    createEdge('Agent', 'Tool1', 'waiting', 'Agent-source-selectedTools', 'Tool1-target-left'),
-    createEdge('Agent', 'Tool2', 'waiting', 'Agent-source-selectedTools', 'Tool2-target-left'),
-    createEdge('Agent', 'Tool3', 'waiting', 'Agent-source-selectedTools', 'Tool3-target-left'),
-    createEdge('Agent', 'End', 'waiting', 'Agent-source-right', 'End-target-left'),
-    createEdge('Tool1', 'End'),
-    createEdge('Tool2', 'End'),
-    createEdge('Tool3', 'End')
+    createEdge({ source: 'start', target: 'Agent' }),
+    createEdge({
+      source: 'Agent',
+      target: 'Tool1',
+      status: 'waiting',
+      sourceHandle: 'Agent-source-selectedTools',
+      targetHandle: 'Tool1-target-left'
+    }),
+    createEdge({
+      source: 'Agent',
+      target: 'Tool2',
+      status: 'waiting',
+      sourceHandle: 'Agent-source-selectedTools',
+      targetHandle: 'Tool2-target-left'
+    }),
+    createEdge({
+      source: 'Agent',
+      target: 'Tool3',
+      status: 'waiting',
+      sourceHandle: 'Agent-source-selectedTools',
+      targetHandle: 'Tool3-target-left'
+    }),
+    createEdge({
+      source: 'Agent',
+      target: 'End',
+      status: 'waiting',
+      sourceHandle: 'Agent-source-right',
+      targetHandle: 'End-target-left'
+    }),
+    createEdge({ source: 'Tool1', target: 'End' }),
+    createEdge({ source: 'Tool2', target: 'End' }),
+    createEdge({ source: 'Tool3', target: 'End' })
   ];
 
   const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
@@ -148,10 +184,10 @@ describe('场景16: 工具调用 - 多工具并行场景', () => {
 
   it('Agent调用所有工具: 所有Tool都应该运行', () => {
     // Agent决定调用所有工具
-    setEdgeStatus(edges, 'Agent', 'Tool1', 'active');
-    setEdgeStatus(edges, 'Agent', 'Tool2', 'active');
-    setEdgeStatus(edges, 'Agent', 'Tool3', 'active');
-    setEdgeStatus(edges, 'Agent', 'End', 'waiting');
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool2', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool3', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'End', status: 'waiting' });
 
     // 验证所有Tool节点状态
     expect(
@@ -184,11 +220,11 @@ describe('场景16: 工具调用 - 多工具并行场景', () => {
 
   it('Agent只调用Tool1和Tool3: Tool1和Tool3运行，Tool2跳过', () => {
     // Agent只调用Tool1和Tool3
-    setEdgeStatus(edges, 'Agent', 'Tool1', 'active');
-    setEdgeStatus(edges, 'Agent', 'Tool2', 'skipped');
-    setEdgeStatus(edges, 'Agent', 'Tool3', 'active');
-    setEdgeStatus(edges, 'Agent', 'End', 'waiting');
-    setEdgeStatus(edges, 'Tool2', 'End', 'skipped');
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool2', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool3', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'End', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'Tool2', target: 'End', status: 'skipped' });
 
     // 验证Tool节点状态
     expect(
@@ -213,13 +249,13 @@ describe('场景16: 工具调用 - 多工具并行场景', () => {
 
   it('所有工具执行完成: End应该运行', () => {
     // 所有工具执行完成
-    setEdgeStatus(edges, 'Agent', 'Tool1', 'active');
-    setEdgeStatus(edges, 'Agent', 'Tool2', 'active');
-    setEdgeStatus(edges, 'Agent', 'Tool3', 'active');
-    setEdgeStatus(edges, 'Agent', 'End', 'active');
-    setEdgeStatus(edges, 'Tool1', 'End', 'active');
-    setEdgeStatus(edges, 'Tool2', 'End', 'active');
-    setEdgeStatus(edges, 'Tool3', 'End', 'active');
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool2', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool3', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool1', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool2', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool3', target: 'End', status: 'active' });
 
     // 验证End节点状态
     expect(
@@ -261,18 +297,36 @@ describe('场景17: 工具调用 - 嵌套工具调用场景', () => {
   ];
 
   const edges = [
-    createEdge('start', 'Agent1'),
-    createEdge('Agent1', 'Agent2', 'waiting', 'Agent1-source-selectedTools', 'Agent2-target-left'),
-    createEdge('Agent1', 'End', 'waiting', 'Agent1-source-right', 'End-target-left'),
-    createEdge(
-      'Agent2',
-      'SubTool1',
-      'waiting',
-      'Agent2-source-selectedTools',
-      'SubTool1-target-left'
-    ),
-    createEdge('Agent2', 'End', 'waiting', 'Agent2-source-right', 'End-target-left'),
-    createEdge('SubTool1', 'End')
+    createEdge({ source: 'start', target: 'Agent1' }),
+    createEdge({
+      source: 'Agent1',
+      target: 'Agent2',
+      status: 'waiting',
+      sourceHandle: 'Agent1-source-selectedTools',
+      targetHandle: 'Agent2-target-left'
+    }),
+    createEdge({
+      source: 'Agent1',
+      target: 'End',
+      status: 'waiting',
+      sourceHandle: 'Agent1-source-right',
+      targetHandle: 'End-target-left'
+    }),
+    createEdge({
+      source: 'Agent2',
+      target: 'SubTool1',
+      status: 'waiting',
+      sourceHandle: 'Agent2-source-selectedTools',
+      targetHandle: 'SubTool1-target-left'
+    }),
+    createEdge({
+      source: 'Agent2',
+      target: 'End',
+      status: 'waiting',
+      sourceHandle: 'Agent2-source-right',
+      targetHandle: 'End-target-left'
+    }),
+    createEdge({ source: 'SubTool1', target: 'End' })
   ];
 
   const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
@@ -283,8 +337,8 @@ describe('场景17: 工具调用 - 嵌套工具调用场景', () => {
 
   it('Agent1调用Agent2: Agent2应该运行', () => {
     // Agent1调用Agent2
-    setEdgeStatus(edges, 'Agent1', 'Agent2', 'active');
-    setEdgeStatus(edges, 'Agent1', 'End', 'waiting');
+    setEdgeStatus({ edges, source: 'Agent1', target: 'Agent2', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent1', target: 'End', status: 'waiting' });
 
     // 验证Agent2节点状态
     expect(
@@ -297,10 +351,10 @@ describe('场景17: 工具调用 - 嵌套工具调用场景', () => {
 
   it('Agent2调用SubTool1: SubTool1应该运行', () => {
     // Agent1调用Agent2，Agent2调用SubTool1
-    setEdgeStatus(edges, 'Agent1', 'Agent2', 'active');
-    setEdgeStatus(edges, 'Agent1', 'End', 'waiting');
-    setEdgeStatus(edges, 'Agent2', 'SubTool1', 'active');
-    setEdgeStatus(edges, 'Agent2', 'End', 'waiting');
+    setEdgeStatus({ edges, source: 'Agent1', target: 'Agent2', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent1', target: 'End', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'SubTool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'End', status: 'waiting' });
 
     // 验证SubTool1节点状态
     expect(
@@ -313,11 +367,11 @@ describe('场景17: 工具调用 - 嵌套工具调用场景', () => {
 
   it('Agent2不调用SubTool1: End应该运行', () => {
     // Agent1调用Agent2，Agent2不调用SubTool1
-    setEdgeStatus(edges, 'Agent1', 'Agent2', 'active');
-    setEdgeStatus(edges, 'Agent1', 'End', 'active');
-    setEdgeStatus(edges, 'Agent2', 'SubTool1', 'skipped');
-    setEdgeStatus(edges, 'Agent2', 'End', 'active');
-    setEdgeStatus(edges, 'SubTool1', 'End', 'skipped');
+    setEdgeStatus({ edges, source: 'Agent1', target: 'Agent2', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent1', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'SubTool1', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'SubTool1', target: 'End', status: 'skipped' });
 
     // 验证End节点状态
     expect(
@@ -330,11 +384,11 @@ describe('场景17: 工具调用 - 嵌套工具调用场景', () => {
 
   it('所有工具执行完成: End应该运行', () => {
     // 所有工具执行完成
-    setEdgeStatus(edges, 'Agent1', 'Agent2', 'active');
-    setEdgeStatus(edges, 'Agent1', 'End', 'active');
-    setEdgeStatus(edges, 'Agent2', 'SubTool1', 'active');
-    setEdgeStatus(edges, 'Agent2', 'End', 'active');
-    setEdgeStatus(edges, 'SubTool1', 'End', 'active');
+    setEdgeStatus({ edges, source: 'Agent1', target: 'Agent2', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent1', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'SubTool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'SubTool1', target: 'End', status: 'active' });
 
     // 验证End节点状态
     expect(
@@ -376,12 +430,36 @@ describe('场景18: 工具调用 - 工具与分支结合场景', () => {
   ];
 
   const edges = [
-    createEdge('start', 'Agent'),
-    createEdge('Agent', 'Tool1', 'waiting', 'Agent-source-selectedTools', 'Tool1-target-left'),
-    createEdge('Agent', 'IfElse', 'waiting', 'Agent-source-right', 'IfElse-target-left'),
-    createEdge('Tool1', 'IfElse'),
-    createEdge('IfElse', 'End1', 'waiting', 'IfElse-source-if', 'End1-target-left'),
-    createEdge('IfElse', 'End2', 'waiting', 'IfElse-source-else', 'End2-target-left')
+    createEdge({ source: 'start', target: 'Agent' }),
+    createEdge({
+      source: 'Agent',
+      target: 'Tool1',
+      status: 'waiting',
+      sourceHandle: 'Agent-source-selectedTools',
+      targetHandle: 'Tool1-target-left'
+    }),
+    createEdge({
+      source: 'Agent',
+      target: 'IfElse',
+      status: 'waiting',
+      sourceHandle: 'Agent-source-right',
+      targetHandle: 'IfElse-target-left'
+    }),
+    createEdge({ source: 'Tool1', target: 'IfElse' }),
+    createEdge({
+      source: 'IfElse',
+      target: 'End1',
+      status: 'waiting',
+      sourceHandle: 'IfElse-source-if',
+      targetHandle: 'End1-target-left'
+    }),
+    createEdge({
+      source: 'IfElse',
+      target: 'End2',
+      status: 'waiting',
+      sourceHandle: 'IfElse-source-else',
+      targetHandle: 'End2-target-left'
+    })
   ];
 
   const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
@@ -392,13 +470,13 @@ describe('场景18: 工具调用 - 工具与分支结合场景', () => {
 
   it('Agent调用Tool1，IfElse走if分支: End1应该运行', () => {
     // Agent调用Tool1，Tool1执行完成
-    setEdgeStatus(edges, 'Agent', 'Tool1', 'active');
-    setEdgeStatus(edges, 'Agent', 'IfElse', 'active');
-    setEdgeStatus(edges, 'Tool1', 'IfElse', 'active');
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'IfElse', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool1', target: 'IfElse', status: 'active' });
 
     // IfElse走if分支
-    setEdgeStatus(edges, 'IfElse', 'End1', 'active');
-    setEdgeStatus(edges, 'IfElse', 'End2', 'skipped');
+    setEdgeStatus({ edges, source: 'IfElse', target: 'End1', status: 'active' });
+    setEdgeStatus({ edges, source: 'IfElse', target: 'End2', status: 'skipped' });
 
     // 验证End1节点状态
     expect(
@@ -419,13 +497,13 @@ describe('场景18: 工具调用 - 工具与分支结合场景', () => {
 
   it('Agent不调用Tool1，IfElse走else分支: End2应该运行', () => {
     // Agent不调用Tool1
-    setEdgeStatus(edges, 'Agent', 'Tool1', 'skipped');
-    setEdgeStatus(edges, 'Agent', 'IfElse', 'active');
-    setEdgeStatus(edges, 'Tool1', 'IfElse', 'skipped');
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool1', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'IfElse', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool1', target: 'IfElse', status: 'skipped' });
 
     // IfElse走else分支
-    setEdgeStatus(edges, 'IfElse', 'End1', 'skipped');
-    setEdgeStatus(edges, 'IfElse', 'End2', 'active');
+    setEdgeStatus({ edges, source: 'IfElse', target: 'End1', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'IfElse', target: 'End2', status: 'active' });
 
     // 验证End1节点状态
     expect(
@@ -476,12 +554,36 @@ describe('场景19: 工具调用 - 工具调用与循环结合', () => {
   ];
 
   const edges = [
-    createEdge('start', 'Agent'),
-    createEdge('Agent', 'Tool1', 'waiting', 'Agent-source-selectedTools', 'Tool1-target-left'),
-    createEdge('Agent', 'IfElse', 'waiting', 'Agent-source-right', 'IfElse-target-left'),
-    createEdge('Tool1', 'IfElse'),
-    createEdge('IfElse', 'End', 'waiting', 'IfElse-source-if', 'End-target-left'),
-    createEdge('IfElse', 'Agent', 'waiting', 'IfElse-source-else', 'Agent-target-left')
+    createEdge({ source: 'start', target: 'Agent' }),
+    createEdge({
+      source: 'Agent',
+      target: 'Tool1',
+      status: 'waiting',
+      sourceHandle: 'Agent-source-selectedTools',
+      targetHandle: 'Tool1-target-left'
+    }),
+    createEdge({
+      source: 'Agent',
+      target: 'IfElse',
+      status: 'waiting',
+      sourceHandle: 'Agent-source-right',
+      targetHandle: 'IfElse-target-left'
+    }),
+    createEdge({ source: 'Tool1', target: 'IfElse' }),
+    createEdge({
+      source: 'IfElse',
+      target: 'End',
+      status: 'waiting',
+      sourceHandle: 'IfElse-source-if',
+      targetHandle: 'End-target-left'
+    }),
+    createEdge({
+      source: 'IfElse',
+      target: 'Agent',
+      status: 'waiting',
+      sourceHandle: 'IfElse-source-else',
+      targetHandle: 'Agent-target-left'
+    })
   ];
 
   const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
@@ -496,10 +598,10 @@ describe('场景19: 工具调用 - 工具调用与循环结合', () => {
   });
 
   it('第一次执行：Agent 调用 Tool1，Tool1 应该运行', () => {
-    setEdgeStatus(edges, 'start', 'Agent', 'active');
-    setEdgeStatus(edges, 'IfElse', 'Agent', 'waiting');
-    setEdgeStatus(edges, 'Agent', 'Tool1', 'active');
-    setEdgeStatus(edges, 'Agent', 'IfElse', 'waiting');
+    setEdgeStatus({ edges, source: 'start', target: 'Agent', status: 'active' });
+    setEdgeStatus({ edges, source: 'IfElse', target: 'Agent', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'IfElse', status: 'waiting' });
 
     const statusTool1 = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'Tool1')!,
@@ -509,9 +611,9 @@ describe('场景19: 工具调用 - 工具调用与循环结合', () => {
   });
 
   it('循环执行：IfElse 走 else 分支回到 Agent，Agent 应该运行', () => {
-    setEdgeStatus(edges, 'start', 'Agent', 'skipped');
-    setEdgeStatus(edges, 'IfElse', 'Agent', 'active');
-    setEdgeStatus(edges, 'IfElse', 'End', 'skipped');
+    setEdgeStatus({ edges, source: 'start', target: 'Agent', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'IfElse', target: 'Agent', status: 'active' });
+    setEdgeStatus({ edges, source: 'IfElse', target: 'End', status: 'skipped' });
 
     const statusAgent = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'Agent')!,
@@ -521,10 +623,10 @@ describe('场景19: 工具调用 - 工具调用与循环结合', () => {
   });
 
   it('循环中再次调用工具：Tool1 应该运行', () => {
-    setEdgeStatus(edges, 'start', 'Agent', 'skipped');
-    setEdgeStatus(edges, 'IfElse', 'Agent', 'active');
-    setEdgeStatus(edges, 'Agent', 'Tool1', 'active');
-    setEdgeStatus(edges, 'Agent', 'IfElse', 'waiting');
+    setEdgeStatus({ edges, source: 'start', target: 'Agent', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'IfElse', target: 'Agent', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'IfElse', status: 'waiting' });
 
     const statusTool1 = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'Tool1')!,
@@ -534,11 +636,11 @@ describe('场景19: 工具调用 - 工具调用与循环结合', () => {
   });
 
   it('循环中不调用工具：IfElse 应该运行', () => {
-    setEdgeStatus(edges, 'start', 'Agent', 'skipped');
-    setEdgeStatus(edges, 'IfElse', 'Agent', 'active');
-    setEdgeStatus(edges, 'Agent', 'Tool1', 'skipped');
-    setEdgeStatus(edges, 'Agent', 'IfElse', 'active');
-    setEdgeStatus(edges, 'Tool1', 'IfElse', 'skipped');
+    setEdgeStatus({ edges, source: 'start', target: 'Agent', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'IfElse', target: 'Agent', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'Tool1', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Agent', target: 'IfElse', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool1', target: 'IfElse', status: 'skipped' });
 
     const statusIfElse = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'IfElse')!,
@@ -580,14 +682,38 @@ describe('场景20: 工具调用 - 多 Agent 并行调用工具后汇聚', () =>
   ];
 
   const edges = [
-    createEdge('start', 'Agent1'),
-    createEdge('start', 'Agent2'),
-    createEdge('Agent1', 'Tool1', 'waiting', 'Agent1-source-selectedTools', 'Tool1-target-left'),
-    createEdge('Agent1', 'End', 'waiting', 'Agent1-source-right', 'End-target-left'),
-    createEdge('Agent2', 'Tool2', 'waiting', 'Agent2-source-selectedTools', 'Tool2-target-left'),
-    createEdge('Agent2', 'End', 'waiting', 'Agent2-source-right', 'End-target-left'),
-    createEdge('Tool1', 'End'),
-    createEdge('Tool2', 'End')
+    createEdge({ source: 'start', target: 'Agent1' }),
+    createEdge({ source: 'start', target: 'Agent2' }),
+    createEdge({
+      source: 'Agent1',
+      target: 'Tool1',
+      status: 'waiting',
+      sourceHandle: 'Agent1-source-selectedTools',
+      targetHandle: 'Tool1-target-left'
+    }),
+    createEdge({
+      source: 'Agent1',
+      target: 'End',
+      status: 'waiting',
+      sourceHandle: 'Agent1-source-right',
+      targetHandle: 'End-target-left'
+    }),
+    createEdge({
+      source: 'Agent2',
+      target: 'Tool2',
+      status: 'waiting',
+      sourceHandle: 'Agent2-source-selectedTools',
+      targetHandle: 'Tool2-target-left'
+    }),
+    createEdge({
+      source: 'Agent2',
+      target: 'End',
+      status: 'waiting',
+      sourceHandle: 'Agent2-source-right',
+      targetHandle: 'End-target-left'
+    }),
+    createEdge({ source: 'Tool1', target: 'End' }),
+    createEdge({ source: 'Tool2', target: 'End' })
   ];
 
   const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
@@ -602,12 +728,12 @@ describe('场景20: 工具调用 - 多 Agent 并行调用工具后汇聚', () =>
   });
 
   it('两个 Agent 都调用工具：End 应该等待', () => {
-    setEdgeStatus(edges, 'Agent1', 'Tool1', 'active');
-    setEdgeStatus(edges, 'Agent1', 'End', 'waiting');
-    setEdgeStatus(edges, 'Agent2', 'Tool2', 'active');
-    setEdgeStatus(edges, 'Agent2', 'End', 'waiting');
-    setEdgeStatus(edges, 'Tool1', 'End', 'waiting');
-    setEdgeStatus(edges, 'Tool2', 'End', 'waiting');
+    setEdgeStatus({ edges, source: 'Agent1', target: 'Tool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent1', target: 'End', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'Tool2', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'End', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'Tool1', target: 'End', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'Tool2', target: 'End', status: 'waiting' });
 
     const statusEnd = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'End')!,
@@ -617,12 +743,12 @@ describe('场景20: 工具调用 - 多 Agent 并行调用工具后汇聚', () =>
   });
 
   it('Agent1 调用工具，Agent2 不调用：End 应该等待 Tool1', () => {
-    setEdgeStatus(edges, 'Agent1', 'Tool1', 'active');
-    setEdgeStatus(edges, 'Agent1', 'End', 'waiting');
-    setEdgeStatus(edges, 'Agent2', 'Tool2', 'skipped');
-    setEdgeStatus(edges, 'Agent2', 'End', 'active');
-    setEdgeStatus(edges, 'Tool1', 'End', 'waiting');
-    setEdgeStatus(edges, 'Tool2', 'End', 'skipped');
+    setEdgeStatus({ edges, source: 'Agent1', target: 'Tool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent1', target: 'End', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'Tool2', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool1', target: 'End', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'Tool2', target: 'End', status: 'skipped' });
 
     const statusEnd = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'End')!,
@@ -632,12 +758,12 @@ describe('场景20: 工具调用 - 多 Agent 并行调用工具后汇聚', () =>
   });
 
   it('都不调用工具：End 应该运行', () => {
-    setEdgeStatus(edges, 'Agent1', 'Tool1', 'skipped');
-    setEdgeStatus(edges, 'Agent1', 'End', 'active');
-    setEdgeStatus(edges, 'Agent2', 'Tool2', 'skipped');
-    setEdgeStatus(edges, 'Agent2', 'End', 'active');
-    setEdgeStatus(edges, 'Tool1', 'End', 'skipped');
-    setEdgeStatus(edges, 'Tool2', 'End', 'skipped');
+    setEdgeStatus({ edges, source: 'Agent1', target: 'Tool1', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Agent1', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'Tool2', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool1', target: 'End', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Tool2', target: 'End', status: 'skipped' });
 
     const statusEnd = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'End')!,
@@ -647,12 +773,12 @@ describe('场景20: 工具调用 - 多 Agent 并行调用工具后汇聚', () =>
   });
 
   it('所有工具执行完成：End 应该运行', () => {
-    setEdgeStatus(edges, 'Agent1', 'Tool1', 'active');
-    setEdgeStatus(edges, 'Agent1', 'End', 'active');
-    setEdgeStatus(edges, 'Agent2', 'Tool2', 'active');
-    setEdgeStatus(edges, 'Agent2', 'End', 'active');
-    setEdgeStatus(edges, 'Tool1', 'End', 'active');
-    setEdgeStatus(edges, 'Tool2', 'End', 'active');
+    setEdgeStatus({ edges, source: 'Agent1', target: 'Tool1', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent1', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'Tool2', status: 'active' });
+    setEdgeStatus({ edges, source: 'Agent2', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool1', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'Tool2', target: 'End', status: 'active' });
 
     const statusEnd = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'End')!,

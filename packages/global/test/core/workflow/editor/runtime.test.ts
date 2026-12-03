@@ -289,8 +289,8 @@ describe('workflow start auto-fill runtime', () => {
   }) => ({
     source,
     target,
-    sourceHandle: getHandleId(source, 'source', sourceKey),
-    targetHandle: getHandleId(target, 'target', targetKey)
+    sourceHandle: getHandleId({ nodeId: source, type: 'source', key: sourceKey }),
+    targetHandle: getHandleId({ nodeId: target, type: 'target', key: targetKey })
   });
 
   it('keeps auto-filled input while another start path remains, then clears it on final disconnect', () => {
@@ -1144,7 +1144,11 @@ describe('workflow editor runtime modules', () => {
         {
           source: 'select',
           target: 'answer',
-          sourceHandle: getHandleId('select', 'source', USER_SELECT_REFERENCE_HANDLE_KEY),
+          sourceHandle: getHandleId({
+            nodeId: 'select',
+            type: 'source',
+            key: USER_SELECT_REFERENCE_HANDLE_KEY
+          }),
           targetHandle: 'target'
         }
       ],
@@ -1377,7 +1381,7 @@ describe('workflow editor runtime modules', () => {
           {
             source: 'branch',
             target: 'answer',
-            sourceHandle: getHandleId('branch', 'source', 'option1'),
+            sourceHandle: getHandleId({ nodeId: 'branch', type: 'source', key: 'option1' }),
             targetHandle: 'target'
           }
         ],
@@ -2530,8 +2534,16 @@ describe('workflow editor runtime modules', () => {
     const staleEdge = {
       source: 'loopStart',
       target: 'answer',
-      sourceHandle: getHandleId('loopStart', 'source', NodeOutputKeyEnum.currentIteration),
-      targetHandle: getHandleId('answer', 'target', NodeInputKeyEnum.userChatInput)
+      sourceHandle: getHandleId({
+        nodeId: 'loopStart',
+        type: 'source',
+        key: NodeOutputKeyEnum.currentIteration
+      }),
+      targetHandle: getHandleId({
+        nodeId: 'answer',
+        type: 'target',
+        key: NodeInputKeyEnum.userChatInput
+      })
     };
     const editor = createWorkflowEditor({
       nodes: [

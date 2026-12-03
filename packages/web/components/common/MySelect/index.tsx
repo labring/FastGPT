@@ -281,7 +281,7 @@ const SelectMenu = React.memo(function SelectMenu({
     [handleClose, isOpen, isSearch]
   );
 
-  useCloseOnFlowNodeDragAreaPointerDown(MenuRef, handleClose, isOpen);
+  useCloseOnFlowNodeDragAreaPointerDown({ ref: MenuRef, handler: handleClose, enabled: isOpen });
 
   const filterList = useMemo(() => {
     // 传入 onSearchChange 时由远程分页/搜索接口作为唯一过滤源，避免前端二次过滤抢数据。
@@ -310,7 +310,7 @@ const SelectMenu = React.memo(function SelectMenu({
     }
 
     if (!isOpen && isSearch) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- 关闭搜索下拉时重置搜索关键字，保证下次打开展示全量选项
       setSearch('');
     }
   }, [ScrollData, isOpen, isSearch]);

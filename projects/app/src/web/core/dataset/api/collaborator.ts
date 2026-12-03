@@ -5,7 +5,10 @@ import type {
 } from '@fastgpt/global/openapi/core/dataset/api';
 
 export const getCollaboratorList = (datasetId: string) =>
-  GET<GetDatasetCollaboratorListResponse>('/proApi/core/dataset/collaborator/list', { datasetId });
+  GET<GetDatasetCollaboratorListResponse>({
+    url: '/proApi/core/dataset/collaborator/list',
+    params: { datasetId }
+  });
 
 export const postUpdateDatasetCollaborators = (body: UpdateDatasetCollaboratorBody) =>
-  POST('/proApi/core/dataset/collaborator/update', body);
+  POST({ url: '/proApi/core/dataset/collaborator/update', data: body });

@@ -47,7 +47,7 @@ describe('IOTitle catch port deletion', () => {
   });
 
   it('deletes all attached catch edges only when explicitly disabling the port', () => {
-    const sourceHandle = getHandleId('node', 'source_catch', 'right');
+    const sourceHandle = getHandleId({ nodeId: 'node', type: 'source_catch', key: 'right' });
     const attachedEdges = [
       {
         source: 'node',

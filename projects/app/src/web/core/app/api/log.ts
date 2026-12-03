@@ -15,19 +15,19 @@ import type {
 } from '@fastgpt/global/openapi/core/app/log/api';
 
 export const updateLogKeys = (data: updateLogKeysBody) =>
-  PUT<updateLogKeysResponseType>('/core/app/logs/updateLogKeys', data);
+  PUT<updateLogKeysResponseType>({ url: '/core/app/logs/updateLogKeys', data });
 
 export const getLogKeys = (data: getLogKeysQuery) =>
-  GET<getLogKeysResponseType>('/core/app/logs/getLogKeys', data);
+  GET<getLogKeysResponseType>({ url: '/core/app/logs/getLogKeys', params: data });
 
 export const searchAppChatLogs = (data: SearchAppChatLogsBody, cancelToken?: AbortController) =>
-  POST<SearchAppChatLogsResponse>('/core/app/logs/search', data, { cancelToken });
+  POST<SearchAppChatLogsResponse>({ url: '/core/app/logs/search', data, config: { cancelToken } });
 
 export const getAppTotalData = (data: getTotalDataQuery) =>
-  GET<getTotalDataResponse>('/proApi/core/app/logs/getTotalData', data);
+  GET<getTotalDataResponse>({ url: '/proApi/core/app/logs/getTotalData', params: data });
 
 export const getAppChartData = (data: getChartDataBody) =>
-  POST<getChartDataResponse>('/proApi/core/app/logs/getChartData', data);
+  POST<getChartDataResponse>({ url: '/proApi/core/app/logs/getChartData', data });
 
 export const getLogUsers = (data: GetLogUsersBody) =>
-  POST<GetLogUsersResponse>('/core/app/logs/getUsers', data, { maxQuantity: 1 });
+  POST<GetLogUsersResponse>({ url: '/core/app/logs/getUsers', data, config: { maxQuantity: 1 } });

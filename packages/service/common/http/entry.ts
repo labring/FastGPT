@@ -194,7 +194,7 @@ export const createApiEntry = <
                 // 响应一旦开始就不能改成 JSON 错误；保留已发送内容并结束失效连接。
                 if (res.headersSent || isResponseClosed()) {
                   span.setAttribute('http.response.status_code', res.statusCode);
-                  setSpanError(span, error);
+                  setSpanError({ span, error });
                   getLogger(LogCategories.HTTP.ERROR).error('API response stream failed', {
                     url: logUrl,
                     error
@@ -217,7 +217,7 @@ export const createApiEntry = <
                 if (error instanceof ZodError || requestInputErrorContext) {
                   if (!requestInputErrorContext) {
                     span.setAttribute('http.response.status_code', 500);
-                    setSpanError(span, error);
+                    setSpanError({ span, error });
 
                     return jsonRes(res, {
                       code: 500,
@@ -242,7 +242,7 @@ export const createApiEntry = <
                 });
                 span.setAttribute('http.response.status_code', res.statusCode);
                 if (res.statusCode >= 500) {
-                  setSpanError(span, error);
+                  setSpanError({ span, error });
                 }
 
                 return response;

@@ -12,18 +12,18 @@ import type {
 const baseUrl = '/proApi/support/user/team/enterpriseAuth';
 
 export const getEnterpriseAuthStatus = () =>
-  GET<GetEnterpriseAuthStatusResponseType>(`${baseUrl}/status`);
+  GET<GetEnterpriseAuthStatusResponseType>({ url: `${baseUrl}/status` });
 
 export const getEnterpriseAuthCurrentTaskDetail = () =>
-  GET<GetEnterpriseAuthCurrentTaskDetailResponseType>(`${baseUrl}/currentTaskDetail`);
+  GET<GetEnterpriseAuthCurrentTaskDetailResponseType>({ url: `${baseUrl}/currentTaskDetail` });
 
 export const getEnterpriseAuthBanks = () =>
-  GET<GetEnterpriseAuthBanksResponseType>(`${baseUrl}/banks`);
+  GET<GetEnterpriseAuthBanksResponseType>({ url: `${baseUrl}/banks` });
 
 export const startEnterpriseAuth = (data: StartEnterpriseAuthBodyType) =>
-  POST<StartEnterpriseAuthResponseType>(`${baseUrl}/start`, data);
+  POST<StartEnterpriseAuthResponseType>({ url: `${baseUrl}/start`, data });
 
 export const verifyEnterpriseAuthAmount = (data: VerifyEnterpriseAuthAmountBodyType) =>
-  POST<VerifyEnterpriseAuthAmountResponseType>(`${baseUrl}/verifyAmount`, data);
+  POST<VerifyEnterpriseAuthAmountResponseType>({ url: `${baseUrl}/verifyAmount`, data });
 
-export const resetEnterpriseAuthTask = () => POST(`${baseUrl}/reset`);
+export const resetEnterpriseAuthTask = () => POST({ url: `${baseUrl}/reset` });

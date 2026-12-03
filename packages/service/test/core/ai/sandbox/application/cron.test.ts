@@ -84,10 +84,13 @@ describe('sandbox cron application', () => {
     cronMocks.findInactiveRunningSandboxResources.mockResolvedValueOnce(resources);
 
     await cronJob();
-    const callback = cronMocks.setCron.mock.calls[0]?.[1];
+    const callback = cronMocks.setCron.mock.calls[0]?.[0]?.cb;
     await callback();
 
-    expect(cronMocks.setCron).toHaveBeenCalledWith('*/10 * * * *', expect.any(Function));
+    expect(cronMocks.setCron).toHaveBeenCalledWith({
+      time: '*/10 * * * *',
+      cb: expect.any(Function)
+    });
     expect(cronMocks.checkTimerLock).toHaveBeenCalledWith({
       timerId: 'stopInactiveSandboxes',
       lockMinuted: 9
@@ -110,7 +113,7 @@ describe('sandbox cron application', () => {
     cronMocks.checkTimerLock.mockResolvedValueOnce(false);
 
     await cronJob();
-    const callback = cronMocks.setCron.mock.calls[0]?.[1];
+    const callback = cronMocks.setCron.mock.calls[0]?.[0]?.cb;
     await callback();
 
     expect(cronMocks.findInactiveRunningSandboxResources).not.toHaveBeenCalled();
@@ -119,10 +122,13 @@ describe('sandbox cron application', () => {
 
   it('runs archive cron under timer lock', async () => {
     await cronJob();
-    const callback = cronMocks.setCron.mock.calls[1]?.[1];
+    const callback = cronMocks.setCron.mock.calls[1]?.[0]?.cb;
     await callback();
 
-    expect(cronMocks.setCron).toHaveBeenCalledWith('0 */1 * * *', expect.any(Function));
+    expect(cronMocks.setCron).toHaveBeenCalledWith({
+      time: '0 */1 * * *',
+      cb: expect.any(Function)
+    });
     expect(cronMocks.checkTimerLock).toHaveBeenCalledWith({
       timerId: 'archiveInactiveSandboxes',
       lockMinuted: 55
@@ -136,10 +142,13 @@ describe('sandbox cron application', () => {
 
   it('runs stale archiving cleanup cron under timer lock', async () => {
     await cronJob();
-    const callback = cronMocks.setCron.mock.calls[2]?.[1];
+    const callback = cronMocks.setCron.mock.calls[2]?.[0]?.cb;
     await callback();
 
-    expect(cronMocks.setCron).toHaveBeenCalledWith('*/10 * * * *', expect.any(Function));
+    expect(cronMocks.setCron).toHaveBeenCalledWith({
+      time: '*/10 * * * *',
+      cb: expect.any(Function)
+    });
     expect(cronMocks.checkTimerLock).toHaveBeenCalledWith({
       timerId: 'recoverStaleSandboxOperations',
       lockMinuted: 9
@@ -152,10 +161,13 @@ describe('sandbox cron application', () => {
 
   it('runs orphan sandbox reconciliation cron under timer lock', async () => {
     await cronJob();
-    const callback = cronMocks.setCron.mock.calls[3]?.[1];
+    const callback = cronMocks.setCron.mock.calls[3]?.[0]?.cb;
     await callback();
 
-    expect(cronMocks.setCron).toHaveBeenCalledWith('*/30 * * * *', expect.any(Function));
+    expect(cronMocks.setCron).toHaveBeenCalledWith({
+      time: '*/30 * * * *',
+      cb: expect.any(Function)
+    });
     expect(cronMocks.checkTimerLock).toHaveBeenCalledWith({
       timerId: 'reconcileOrphanSandboxResources',
       lockMinuted: 25
@@ -169,7 +181,7 @@ describe('sandbox cron application', () => {
     getTestInstanceConfig().subservice.agentSandbox.opensandbox.apiKey = '';
 
     await cronJob();
-    const callbacks = cronMocks.setCron.mock.calls.map((call) => call[1]);
+    const callbacks = cronMocks.setCron.mock.calls.map((call) => call[0]?.cb);
     expect(callbacks).toHaveLength(4);
 
     for (const callback of callbacks) {

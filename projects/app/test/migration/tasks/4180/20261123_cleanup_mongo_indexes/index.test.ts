@@ -850,11 +850,11 @@ describe('20261123_cleanup_mongo_indexes', () => {
       ).lean();
       expect(deferredState?.status).toBe(SystemMigrationStatusEnum.failed);
 
-      const deferredRecords = await getSystemMigrationFailedRecords(
-        '20261123_cleanup_mongo_indexes',
-        'cleanup',
-        e2eRegistry
-      );
+      const deferredRecords = await getSystemMigrationFailedRecords({
+        migrationId: '20261123_cleanup_mongo_indexes',
+        stageKey: 'cleanup',
+        migrations: e2eRegistry
+      });
       expect(deferredRecords.failedRecords).toHaveLength(7);
       expect(await listIndexNames('chats')).toContain('appId_1_updateTime_-1');
       expect(await listIndexNames('systemConfigs')).toContain('runtime_scope_type_unique');

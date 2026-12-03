@@ -26,7 +26,11 @@ export const getSsoConfigured = async (): Promise<boolean> => {
       return false;
     }
 
-    const result = await GET('/common/system/sso/config', {}, { timeout: 1500 });
+    const result = await GET({
+      url: '/common/system/sso/config',
+      params: {},
+      config: { timeout: 1500 }
+    });
     return ProSsoConfigResponseSchema.parse(result).enabled;
   } catch {
     throw new SsoConfigurationUnavailableError();

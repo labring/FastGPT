@@ -19,17 +19,17 @@ export async function handler(req: ApiRequestProps<BatchResourceDeleteBody>) {
     bodySchema: BatchResourceDeleteBodySchema
   });
 
-  const results = await batchRunSettled(
-    body.ids,
-    async (skillId) => {
+  const results = await batchRunSettled({
+    arr: body.ids,
+    fn: async (skillId) => {
       const deletedIds = await deleteSkill({ req, skillId });
       return {
         id: skillId,
         affectedIds: [skillId, ...deletedIds]
       };
     },
-    BATCH_RESOURCE_ACTION_CONCURRENCY
-  );
+    batchSize: BATCH_RESOURCE_ACTION_CONCURRENCY
+  });
 
   const successIds: string[] = [];
   const failedIds: string[] = [];

@@ -119,11 +119,15 @@ export function isAbsoluteHttpUrl(raw: string): boolean {
 /**
  * 校验并规范化 HTTP/HTTPS 端点地址；`allowSchemeLess` 用于兼容服务端历史无协议基址（如 `api.example.com:8443/v1`）。
  */
-export function parseHttpUrl(
-  rawUrl: string,
-  label: string,
-  options?: { allowSchemeLess?: boolean }
-): string {
+export function parseHttpUrl({
+  rawUrl,
+  label,
+  options
+}: {
+  rawUrl: string;
+  label: string;
+  options?: { allowSchemeLess?: boolean };
+}): string {
   const trimmed = rawUrl.trim();
   const candidate =
     options?.allowSchemeLess && trimmed && !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
@@ -179,10 +183,14 @@ export function resolveHttpOutboundUrl(baseUrl: string, toolPath: string): strin
   const trimmedPath = toolPath.trim();
   const trimmedBase = baseUrl.trim();
   if (!trimmedBase || isAbsoluteHttpUrl(trimmedPath)) {
-    return new URL(parseHttpUrl(trimmedPath, 'HTTP tool URL')).toString();
+    return new URL(parseHttpUrl({ rawUrl: trimmedPath, label: 'HTTP tool URL' })).toString();
   }
-  const cleanBase = parseHttpUrl(trimmedBase, 'HTTP target URL', {
-    allowSchemeLess: true
+  const cleanBase = parseHttpUrl({
+    rawUrl: trimmedBase,
+    label: 'HTTP target URL',
+    options: {
+      allowSchemeLess: true
+    }
   }).replace(/\/+$/, '');
   const cleanRelative = trimmedPath.replace(/^\/+/, '');
   const combined = cleanRelative ? `${cleanBase}/${cleanRelative}` : cleanBase;
@@ -196,7 +204,11 @@ export function isUrlWithinBasePrefix(targetUrl: string, authorizedBaseUrl: stri
   try {
     const target = new URL(targetUrl.trim());
     const base = new URL(
-      parseHttpUrl(authorizedBaseUrl, 'HTTP target URL', { allowSchemeLess: true })
+      parseHttpUrl({
+        rawUrl: authorizedBaseUrl,
+        label: 'HTTP target URL',
+        options: { allowSchemeLess: true }
+      })
     );
     if (target.origin !== base.origin) return false;
     const basePrefix = base.pathname.replace(/\/+$/, '') || '/';
@@ -214,8 +226,12 @@ export function isUrlWithinBasePrefix(targetUrl: string, authorizedBaseUrl: stri
  */
 export function isSameToolEndpoint(urlA: string, urlB: string): boolean {
   try {
-    const a = new URL(parseHttpUrl(urlA, 'URL', { allowSchemeLess: true }));
-    const b = new URL(parseHttpUrl(urlB, 'URL', { allowSchemeLess: true }));
+    const a = new URL(
+      parseHttpUrl({ rawUrl: urlA, label: 'URL', options: { allowSchemeLess: true } })
+    );
+    const b = new URL(
+      parseHttpUrl({ rawUrl: urlB, label: 'URL', options: { allowSchemeLess: true } })
+    );
     const normPathA = a.pathname.replace(/\/+$/, '') || '/';
     const normPathB = b.pathname.replace(/\/+$/, '') || '/';
     return a.origin === b.origin && normPathA === normPathB && a.search === b.search;

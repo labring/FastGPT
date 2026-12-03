@@ -7,11 +7,15 @@ type ServiceSidePropsOptions = {
   fallbackLangCookieKey?: string;
 };
 
-export const serviceSideProps = async (
-  content: any,
-  ns: I18nNsType = [],
-  options: ServiceSidePropsOptions = {}
-) => {
+export const serviceSideProps = async ({
+  content,
+  ns = [],
+  options = {}
+}: {
+  content: any;
+  ns?: I18nNsType;
+  options?: ServiceSidePropsOptions;
+}) => {
   const langCookieKey = options.langCookieKey || LANG_KEY;
   const lang = getLangMapping(
     content.req?.cookies?.[langCookieKey] ||

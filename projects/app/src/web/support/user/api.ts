@@ -36,58 +36,78 @@ export type UserVerificationPurpose = CaptchaVerificationPurpose;
 
 /* ===== Auth code ===== */
 export const sendAuthCode = (data: SendAuthCodeBodyType) =>
-  POST<SendAuthCodeResponseType>('/proApi/support/user/inform/sendAuthCode', data);
+  POST<SendAuthCodeResponseType>({ url: '/proApi/support/user/inform/sendAuthCode', data });
 /** 为服务端最长 60 秒排队及生成/传输留出余量，保留接口返回的具体超时原因。 */
 export const getCaptchaPic = (username: string, purpose: UserVerificationPurpose) =>
-  GET<GetImgCaptchaResponse>(
-    '/support/user/account/captcha/getImgCaptcha',
-    { username, purpose },
-    { timeout: 90_000 }
-  );
+  GET<GetImgCaptchaResponse>({
+    url: '/support/user/account/captcha/getImgCaptcha',
+    params: { username, purpose },
+    config: { timeout: 90_000 }
+  });
 export const verifyPuzzleCaptcha = (data: VerifyPuzzleCaptchaBody) =>
-  POST<VerifyPuzzleCaptchaResponse>('/support/user/account/captcha/verify', data);
+  POST<VerifyPuzzleCaptchaResponse>({ url: '/support/user/account/captcha/verify', data });
 
 /* ===== login ===== */
 export const getPreLogin = (username: string) =>
-  GET<PreLoginResponseType>('/support/user/account/preLogin', { username });
+  GET<PreLoginResponseType>({ url: '/support/user/account/preLogin', params: { username } });
 
 export const getTokenLogin = () =>
-  GET<UserType>('/support/user/account/tokenLogin', {}, { maxQuantity: 1 });
+  GET<UserType>({
+    url: '/support/user/account/tokenLogin',
+    params: {},
+    config: { maxQuantity: 1 }
+  });
 export const oauthLogin = (params: OauthLoginBodyType) =>
-  POST<LoginSuccessResponseType>('/proApi/support/user/account/login/oauth', params);
+  POST<LoginSuccessResponseType>({ url: '/proApi/support/user/account/login/oauth', data: params });
 export const getSsoAuthURL = (params: SsoGetAuthorizationURLBodyType) =>
-  POST<string>('/proApi/support/user/account/login/getAuthURL', params);
+  POST<string>({ url: '/proApi/support/user/account/login/getAuthURL', data: params });
 export const getWecomRedirectURL = (params: WecomGetRedirectURLBodyType) =>
-  POST<string>('/proApi/support/user/account/login/wecom/getRedirectUrl', params);
+  POST<string>({ url: '/proApi/support/user/account/login/wecom/getRedirectUrl', data: params });
 export const postFastLogin = (params: FastLoginBodyType) =>
-  POST<LoginSuccessResponseType>('/proApi/support/user/account/login/fastLogin', params);
+  POST<LoginSuccessResponseType>({
+    url: '/proApi/support/user/account/login/fastLogin',
+    data: params
+  });
 export const postLogin = ({ password, ...props }: LoginByPasswordBodyType) =>
-  POST<LoginByPasswordResponseType>('/support/user/account/loginByPassword', {
-    ...props,
-    password: hashStr(password)
+  POST<LoginByPasswordResponseType>({
+    url: '/support/user/account/loginByPassword',
+    data: {
+      ...props,
+      password: hashStr(password)
+    }
   });
 export const postLoginByCode = (params: LoginByCodeRequestBodyType) =>
-  POST<LoginSuccessResponseType>('/proApi/support/user/account/login/code', params);
+  POST<LoginSuccessResponseType>({ url: '/proApi/support/user/account/login/code', data: params });
 export const getLoginVerificationCaptcha = (challenge: string) =>
-  POST<LoginVerificationCaptchaResponseType>('/support/user/account/login/verification/captcha', {
-    challenge
+  POST<LoginVerificationCaptchaResponseType>({
+    url: '/support/user/account/login/verification/captcha',
+    data: {
+      challenge
+    }
   });
 export const sendLoginVerificationCode = (params: { challenge: string; captcha: string }) =>
-  POST<LoginVerificationSendCodeResponseType>(
-    '/support/user/account/login/verification/sendCode',
-    params
-  );
+  POST<LoginVerificationSendCodeResponseType>({
+    url: '/support/user/account/login/verification/sendCode',
+    data: params
+  });
 export const verifyLoginVerificationCode = (params: { challenge: string; code: string }) =>
-  POST<LoginSuccessResponseType>('/support/user/account/login/verification/verify', params);
+  POST<LoginSuccessResponseType>({
+    url: '/support/user/account/login/verification/verify',
+    data: params
+  });
 // wx login
 export const getWXLoginQR = () =>
-  GET<GetWXLoginQRResponseType>('/proApi/support/user/account/login/wx/getQR');
+  GET<GetWXLoginQRResponseType>({ url: '/proApi/support/user/account/login/wx/getQR' });
 
 export const getWXLoginResult = (params: WxLoginBodyType) =>
-  POST<WxLoginResultResponseType>(`/proApi/support/user/account/login/wx/getResult`, params, {
-    maxQuantity: 1
+  POST<WxLoginResultResponseType>({
+    url: `/proApi/support/user/account/login/wx/getResult`,
+    data: params,
+    config: {
+      maxQuantity: 1
+    }
   });
-export const loginOut = () => GET('/support/user/account/loginout');
+export const loginOut = () => GET({ url: '/support/user/account/loginout' });
 
 /* =====  password ===== */
 export const postFindPassword = ({
@@ -96,27 +116,31 @@ export const postFindPassword = ({
   password,
   ...props
 }: UpdatePasswordByCodeBodyType) =>
-  POST<LoginSuccessResponseType>(`/proApi/support/user/account/password/updateByCode`, {
-    username,
-    code,
-    ...props,
-    password: hashStr(password)
+  POST<LoginSuccessResponseType>({
+    url: `/proApi/support/user/account/password/updateByCode`,
+    data: {
+      username,
+      code,
+      ...props,
+      password: hashStr(password)
+    }
   });
 // Check the whether password has expired
 export const getCheckPswExpired = () =>
-  GET<boolean>('/support/user/account/password/checkPswExpired');
+  GET<boolean>({ url: '/support/user/account/password/checkPswExpired' });
 
 /* ===== notification account ===== */
 export const updateNotificationAccount = (data: { account: string; verifyCode: string }) =>
-  PUT('/proApi/support/user/team/updateNotificationAccount', data);
+  PUT({ url: '/proApi/support/user/team/updateNotificationAccount', data });
 export const updateContact = (data: UpdateContactBodyType) => {
-  return PUT('/proApi/support/user/account/updateContact', data);
+  return PUT({ url: '/proApi/support/user/account/updateContact', data });
 };
 
 /* ===== user info ===== */
-export const putUserInfo = (data: UserUpdateParams) => PUT('/support/user/account/update', data);
+export const putUserInfo = (data: UserUpdateParams) =>
+  PUT({ url: '/support/user/account/update', data });
 
-export const postSyncMembers = () => POST('/proApi/support/user/team/sync');
+export const postSyncMembers = () => POST({ url: '/proApi/support/user/team/sync' });
 
 export const getSearchMembersOrgsGroups = (
   searchKey: string,
@@ -126,10 +150,11 @@ export const getSearchMembersOrgsGroups = (
     groups?: boolean;
   }
 ) =>
-  GET<SearchMembersOrgsGroupsResponseType>(
-    '/proApi/support/user/team/searchMembersOrgsGroups',
-    { searchKey, ...options },
-    { maxQuantity: 1 }
-  );
+  GET<SearchMembersOrgsGroupsResponseType>({
+    url: '/proApi/support/user/team/searchMembersOrgsGroups',
+    params: { searchKey, ...options },
+    config: { maxQuantity: 1 }
+  });
 
-export const ExportMembers = () => GET<{ csv: string }>('/proApi/support/user/team/member/export');
+export const ExportMembers = () =>
+  GET<{ csv: string }>({ url: '/proApi/support/user/team/member/export' });

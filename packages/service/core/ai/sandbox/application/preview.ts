@@ -165,17 +165,17 @@ export function resolveSandboxPreviewPath(filePath: string): {
   }
 
   const workDirectory = trimSandboxPathRight(getSandboxStaticRuntimePaths().workDirectory);
-  const providerPath = resolveSandboxRuntimePath(
-    filePath,
-    {
+  const providerPath = resolveSandboxRuntimePath({
+    path: filePath,
+    runtimePaths: {
       workspaceRoot: workDirectory,
       sessionWorkDirectory: workDirectory
     },
-    {
+    options: {
       allowAbsolutePath: true,
       allowOutsideWorkspace: false
     }
-  );
+  });
   const relativePath = providerPath.slice(workDirectory.length).replace(/^\/+/, '');
   const segments = relativePath.split('/');
   if (

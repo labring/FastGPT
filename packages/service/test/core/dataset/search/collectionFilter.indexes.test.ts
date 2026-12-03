@@ -42,7 +42,12 @@ const expectedIds = ({ docs, and, or }: { docs: any[]; and: any[]; or: any[] }) 
     const tag = definitions.get(name)!;
     const entry = doc.tags.find((item: any) => item.tagId === String(tag._id));
     return entry
-      ? checkValue(op as any, condition[name][op], entry.value, tag.tagType)
+      ? checkValue({
+          op: op as any,
+          target: condition[name][op],
+          storedVal: entry.value,
+          tagType: tag.tagType
+        })
       : isAbsentAllowedOp(op);
   };
   return docs

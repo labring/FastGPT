@@ -107,11 +107,15 @@ const isPricePurchaseIntent = (value: unknown): value is PricePurchaseIntent => 
 };
 
 /** 保存短期、当前标签页独享的购买意图，供登录回跳后恢复。 */
-export const savePricePurchaseIntent = (
-  intent: PricePurchaseIntent,
+export const savePricePurchaseIntent = ({
+  intent,
   storage = getSessionStorage(),
   now = Date.now()
-) => {
+}: {
+  intent: PricePurchaseIntent;
+  storage?: ReturnType<typeof getSessionStorage>;
+  now?: number;
+}) => {
   if (!storage) return false;
 
   try {

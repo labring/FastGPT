@@ -129,13 +129,16 @@ function ConnectivityTestInput(
     setProbeState({ inputs: probeInputs, status: 'testing' });
 
     try {
-      const res = await POST<ProbeConnectionResponse>('/admin/system/config/probe', {
-        url: targetUrl,
-        timeoutMs,
-        ...(service ? { service } : {}),
-        ...(isCredentialProbeService(service)
-          ? { ...(token !== undefined ? { token } : {}), useStoredToken }
-          : {})
+      const res = await POST<ProbeConnectionResponse>({
+        url: '/admin/system/config/probe',
+        data: {
+          url: targetUrl,
+          timeoutMs,
+          ...(service ? { service } : {}),
+          ...(isCredentialProbeService(service)
+            ? { ...(token !== undefined ? { token } : {}), useStoredToken }
+            : {})
+        }
       });
       if (probeRequestIdRef.current !== requestId) return;
       setProbeState({ inputs: probeInputs, status: 'complete', result: res });

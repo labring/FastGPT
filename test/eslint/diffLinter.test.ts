@@ -510,4 +510,182 @@ describe('scripts/eslint/diff', () => {
       })
     ]);
   });
+
+  it('catches adding export on first line of a cross-line >2-param function while ignoring body-only edits to legacy multi-param exports', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/exportedMaxParams.ts';
+
+    const baseLines = [
+      'export function legacyMultiParam(',
+      '  a: string,',
+      '  b: number,',
+      '  c: boolean',
+      ') {',
+      '  const prefix = `${a}:${b}`;',
+      '  return c ? prefix : a;',
+      '}',
+      'const format =',
+      '  (a: string, b: number, c: boolean) => {',
+      '    return `${a}-${b}-${String(c)}`;',
+      '  };',
+      'export const useFormat = () => format("x", 1, true);',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init legacy multi-param functions'], repoDir);
+
+    // 1. 仅修改存量多参导出函数内部实现行，不应被未改动的旧签名阻塞
+    const bodyOnlyLines = [...baseLines];
+    bodyOnlyLines[5] = '  const prefix = `${a}-${b}`;';
+    writeRepoFile(repoDir, relPath, bodyOnlyLines.join('\n'));
+
+    const bodyEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(bodyEditResult.errorCount).toBe(0);
+
+    // 2. 仅给跨行 `const format =\n  (a, b, c) => ...` 第一行加 `export`，必须命中 lint:diff
+    const exportedCrossLine = [...bodyOnlyLines];
+    exportedCrossLine[8] = 'export const format =';
+    writeRepoFile(repoDir, relPath, exportedCrossLine.join('\n'));
+
+    const crossLineResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(crossLineResult.errorCount).toBe(1);
+    expect(crossLineResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 9,
+        endLine: 10
+      })
+    ]);
+  });
+
+  it('catches indirect export { fn } of a legacy 3-param internal function in diff', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/exportedMaxParamsIndirect.ts';
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'function internalHelper(a: number, b: number, c: number) {',
+        '  return a + b + c;',
+        '}',
+        'export const useHelper = () => internalHelper(1, 2, 3);',
+        ''
+      ].join('\n')
+    );
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init internal helper'], repoDir);
+
+    writeRepoFile(
+      repoDir,
+      relPath,
+      [
+        'function internalHelper(a: number, b: number, c: number) {',
+        '  return a + b + c;',
+        '}',
+        'export const useHelper = () => internalHelper(1, 2, 3);',
+        'export { internalHelper };',
+        ''
+      ].join('\n')
+    );
+
+    const result = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(result.errorCount).toBe(1);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 5
+      })
+    ]);
+  });
+
+  it('catches adding variable alias export (export const normalize = format) in diff while ignoring body-only edits', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/exportedMaxParamsAlias.ts';
+
+    const baseLines = [
+      'const format = (a: string, b: number, c: boolean) => {',
+      '  const sep = "-";',
+      '  return `${a}${sep}${b}${sep}${String(c)}`;',
+      '};',
+      'export const useFormat = () => format("x", 1, true);',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init internal multi-param arrow'], repoDir);
+
+    // 1. 仅新增别名导出行 `export const normalize = format;`，必须命中 lint:diff
+    const withAliasLines = [...baseLines.slice(0, -1), 'export const normalize = format;', ''];
+    writeRepoFile(repoDir, relPath, withAliasLines.join('\n'));
+
+    const addAliasResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(addAliasResult.errorCount).toBe(1);
+    expect(addAliasResult.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 6
+      })
+    ]);
+
+    // 2. 将别名导出纳入基线后，仅修改原函数体内部行，不应误报
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'add alias export'], repoDir);
+    const bodyEditedLines = [...withAliasLines];
+    bodyEditedLines[1] = '  const sep = ":";';
+    writeRepoFile(repoDir, relPath, bodyEditedLines.join('\n'));
+
+    const bodyEditResult = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(bodyEditResult.errorCount).toBe(0);
+  });
+
+  it('catches retargeting a local exported alias from a 2-param fn to a 3-param fn in diff', async () => {
+    const repoDir = createTempGitRepo();
+    const relPath = 'packages/service/core/demo/exportedMaxParamsRetargetAlias.ts';
+
+    const baseLines = [
+      'const pair = (a: string, b: number) => `${a}-${b}`;',
+      'const format = (a: string, b: number, c: boolean) => `${a}-${b}-${String(c)}`;',
+      'const normalize = pair;',
+      'export const useFormat = () => format("x", 1, true);',
+      'export { normalize };',
+      ''
+    ];
+    writeRepoFile(repoDir, relPath, baseLines.join('\n'));
+    runGit(['add', relPath], repoDir);
+    runGit(['commit', '-q', '-m', 'init exported alias pointing to 2-param fn'], repoDir);
+
+    // 仅将 `const normalize = pair;` 改为 `const normalize = format;`，函数定义行与 `export { normalize };` 均未改
+    const retargetedLines = [...baseLines];
+    retargetedLines[2] = 'const normalize = format;';
+    writeRepoFile(repoDir, relPath, retargetedLines.join('\n'));
+
+    const result = await runDiffLint({
+      repoRoot: repoDir,
+      overrideConfigFile: ROOT_ESLINT_CONFIG
+    });
+    expect(result.errorCount).toBe(1);
+    expect(result.filteredResults[0]?.messages).toEqual([
+      expect.objectContaining({
+        ruleId: 'fastgpt/exported-max-params',
+        line: 3
+      })
+    ]);
+  });
 });

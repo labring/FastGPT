@@ -48,7 +48,15 @@ export const scopeSpaceSeparatedSvgReferenceValue = (value: string, idMap: Map<s
  * 为单个内联 SVG 实例生成独立 id 作用域，避免多个相同系统 icon 同屏渲染时
  * `url(#id)`、`href="#id"` 等 DOM 级引用串到其他 SVG 实例。
  */
-export const scopeSvgElementIds = (svg: SVGSVGElement, scopeId: string, scopeKey = scopeId) => {
+export const scopeSvgElementIds = ({
+  svg,
+  scopeId,
+  scopeKey = scopeId
+}: {
+  svg: SVGSVGElement;
+  scopeId: string;
+  scopeKey?: string;
+}) => {
   if (svg.dataset.fastgptIconScoped === scopeKey) return;
 
   const elements = [svg, ...Array.from(svg.querySelectorAll('*'))];

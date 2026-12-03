@@ -23,7 +23,7 @@ export const normalizeWorkflowSourceHandle = (
     outputs: readonly Pick<StoreNodeItemType['outputs'][number], 'key' | 'type'>[];
   }
 ) => {
-  const prefix = getHandleId(node.nodeId, 'source', '');
+  const prefix = getHandleId({ nodeId: node.nodeId, type: 'source', key: '' });
   if (!handle.startsWith(prefix)) return handle;
 
   const key = handle.slice(prefix.length);
@@ -36,14 +36,14 @@ export const normalizeWorkflowSourceHandle = (
   ) {
     return handle;
   }
-  return getHandleId(node.nodeId, 'source', 'right');
+  return getHandleId({ nodeId: node.nodeId, type: 'source', key: 'right' });
 };
 
 /** 历史普通入口统一到左侧，工具入口保持原值。 */
 export const normalizeWorkflowTargetHandle = (handle: string, nodeId: string) => {
-  const prefix = getHandleId(nodeId, 'target', '');
+  const prefix = getHandleId({ nodeId, type: 'target', key: '' });
   return handle.startsWith(prefix) && legacyTargetDirections.includes(handle.slice(prefix.length))
-    ? getHandleId(nodeId, 'target', 'left')
+    ? getHandleId({ nodeId, type: 'target', key: 'left' })
     : handle;
 };
 

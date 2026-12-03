@@ -78,7 +78,15 @@ function report() {
 
 export const workflowDemoTrack = { init, onDemoChange, report };
 
-export function useWorkflowDemoTrack(appId: string, nodeAmount: number, presentationMode: boolean) {
+export function useWorkflowDemoTrack({
+  appId,
+  nodeAmount,
+  presentationMode
+}: {
+  appId: string;
+  nodeAmount: number;
+  presentationMode: boolean;
+}) {
   const nodeAmountRef = useRef(nodeAmount);
   useEffect(() => {
     nodeAmountRef.current = nodeAmount;

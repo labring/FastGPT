@@ -11,13 +11,13 @@ import type {
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
 
 export const getMarketplaceTools = (data: GetMarketplaceToolsBodyType) =>
-  POST<MarketplaceToolsResponseType>('/marketplace/api/tool/list', data);
+  POST<MarketplaceToolsResponseType>({ url: '/marketplace/api/tool/list', data });
 
 export const getMarketplaceToolDetail = (data: GetMarketplaceToolDetailQueryType) =>
-  GET<GetMarketplaceToolDetailResponseType>('/marketplace/api/tool/detail', data);
+  GET<GetMarketplaceToolDetailResponseType>({ url: '/marketplace/api/tool/detail', params: data });
 
 export const getMarketPlaceToolTags = () =>
-  GET<GetMarketplaceToolTagsResponseType>('/marketplace/api/tool/tags');
+  GET<GetMarketplaceToolTagsResponseType>({ url: '/marketplace/api/tool/tags' });
 
 export const getMarketplaceDownloadURL = ({
   toolId,
@@ -28,19 +28,28 @@ export const getMarketplaceDownloadURL = ({
   version?: string;
   type?: 'tool' | 'moderation';
 }) =>
-  GET<GetMarketplaceDownloadUrlResponseType>('/marketplace/api/tool/getDownloadUrl', {
-    toolId,
-    ...(version ? { version } : {}),
-    ...(type ? { type } : {})
+  GET<GetMarketplaceDownloadUrlResponseType>({
+    url: '/marketplace/api/tool/getDownloadUrl',
+    params: {
+      toolId,
+      ...(version ? { version } : {}),
+      ...(type ? { type } : {})
+    }
   });
 
 export const getMarketplaceDownloadURLs = (toolIds: string[]) =>
-  POST<GetMarketplaceDownloadUrlsResponseType>('/marketplace/api/tool/getDownloadUrl', {
-    toolIds
+  POST<GetMarketplaceDownloadUrlsResponseType>({
+    url: '/marketplace/api/tool/getDownloadUrl',
+    data: {
+      toolIds
+    }
   });
 
 export const getMarketplaceToolVersions = (toolId?: string, type?: 'tool' | 'moderation') =>
-  GET<GetMarketplaceToolVersionsResponseType>('/marketplace/api/tool/versions', {
-    ...(toolId ? { toolId } : {}),
-    ...(type ? { type } : {})
+  GET<GetMarketplaceToolVersionsResponseType>({
+    url: '/marketplace/api/tool/versions',
+    params: {
+      ...(toolId ? { toolId } : {}),
+      ...(type ? { type } : {})
+    }
   });
