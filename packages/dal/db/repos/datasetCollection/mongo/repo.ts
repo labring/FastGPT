@@ -1,13 +1,16 @@
+import type { Types } from 'mongoose';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   DatasetCollectionDatasetIdReadSchema,
+  DatasetCollectionIdReadSchema,
   DatasetCollectionLegacySentinelReadSchema,
   DatasetCollectionTreeNodeReadSchema,
   type DatasetCollectionApiSyncRepository,
   type DatasetCollectionLegacySentinelDTO,
+  type DatasetCollectionSearchRepository,
   type DatasetCollectionTreeNodeDTO
 } from '../repo.type';
 import {
@@ -290,5 +293,57 @@ export class MongoDatasetCollectionApiSyncRepository
       { $unset: { apiFileParentId: '' } },
       txOpts
     );
+  }
+}
+
+/**
+ * dataset_collections 的 MongoDB 检索只读仓储实现。
+ */
+export class MongoDatasetCollectionSearchRepository
+  extends MongoRepositoryBase<
+    DatasetCollectionApiSyncMongoDoc,
+    typeof DatasetCollectionIdReadSchema
+  >
+  implements DatasetCollectionSearchRepository
+{
+  constructor(runtime?: DbRuntime) {
+    super({
+      collection: datasetCollectionApiSyncMongoCollection,
+      readSchema: DatasetCollectionIdReadSchema,
+      runtime
+    });
+  }
+
+  /** 查询指定知识库集合下的全部非目录集合 ID 列表。 */
+  async findNonFolderIdsByDatasetIds({
+    teamId,
+    datasetIds,
+    tx
+  }: {
+    teamId: string;
+    datasetIds: string[];
+    tx?: DbSession;
+  }): Promise<string[]> {
+    const readOpts = this.readOpts({ tx });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) return [];
+    const validDatasetOids = datasetIds
+      .map((id) => this.tryOid(id))
+      .filter((oid): oid is Types.ObjectId => oid !== null);
+    if (validDatasetOids.length === 0) return [];
+
+    const rows = await this.model
+      .find(
+        {
+          teamId: teamOid,
+          datasetId: { $in: validDatasetOids },
+          type: { $ne: DatasetCollectionTypeEnum.folder }
+        },
+        { _id: 1 },
+        readOpts
+      )
+      .lean();
+
+    return this.parseList(rows).map((row) => row._id);
   }
 }

@@ -4,7 +4,10 @@ import type { FlowNodeInputItemType } from '../../workflow/type/io';
 import type { FlowNodeTemplateType } from '../../workflow/type/node';
 import type { CanonicalFlowNodeInputItem } from '../../workflow/migration';
 import { getSelectedInputRenderType } from '../../../common/workflow/reference';
-import { normalizeDatasetSelectValue } from '../../../common/workflow/input';
+import {
+  normalizeDatasetIdList,
+  normalizeDatasetSelectValue
+} from '../../../common/workflow/input';
 import type { SelectedToolItemType } from './type';
 import { AgentToolInputModeEnum } from '../tool/constants';
 import { isSecretValueConfigured } from '../../../common/secret/utils';
@@ -23,6 +26,7 @@ const formRenderTypesMap: Record<string, boolean> = {
   [FlowNodeInputTypeEnum.multipleSelect]: true,
   [FlowNodeInputTypeEnum.JSONEditor]: true,
   [FlowNodeInputTypeEnum.selectLLMModel]: true,
+  [FlowNodeInputTypeEnum.selectDataset]: true,
   [FlowNodeInputTypeEnum.fileSelect]: true,
   [FlowNodeInputTypeEnum.timePointSelect]: true,
   [FlowNodeInputTypeEnum.timeRangeSelect]: true
@@ -47,10 +51,9 @@ const agentGeneratedDenyRenderTypes = new Set<FlowNodeInputTypeEnum>([
   FlowNodeInputTypeEnum.off
 ]);
 
-// 工具配置不能处理依赖文件、知识库、带参数弹窗的模型配置或外部动态上下文的输入。
+// 工具配置不能处理依赖文件、知识库高级参数弹窗、带参数弹窗的模型配置或外部动态上下文的输入。
 const unsupportedToolInputRenderTypes = new Set<FlowNodeInputTypeEnum>([
   FlowNodeInputTypeEnum.fileSelect,
-  FlowNodeInputTypeEnum.selectDataset,
   FlowNodeInputTypeEnum.selectDatasetParamsModal,
   FlowNodeInputTypeEnum.settingDatasetQuotePrompt,
   FlowNodeInputTypeEnum.settingLLMModel,
@@ -88,6 +91,7 @@ const manualInputRenderTypes = new Set<FlowNodeInputTypeEnum>([
   FlowNodeInputTypeEnum.multipleSelect,
   FlowNodeInputTypeEnum.JSONEditor,
   FlowNodeInputTypeEnum.selectLLMModel,
+  FlowNodeInputTypeEnum.selectDataset,
   FlowNodeInputTypeEnum.fileSelect,
   FlowNodeInputTypeEnum.timePointSelect,
   FlowNodeInputTypeEnum.timeRangeSelect,
@@ -605,6 +609,9 @@ export const isToolInputValueConfigured = ({
       normalizeToolInputValue({ value: configuredValue, inputType: 'secret' })
     );
   }
+  if (getSelectedInputRenderType(input) === FlowNodeInputTypeEnum.selectDataset) {
+    return normalizeDatasetIdList(configuredValue).length > 0;
+  }
   if (configuredValue === undefined || configuredValue === null || configuredValue === '') {
     return false;
   }
@@ -622,7 +629,7 @@ export const isToolInputValueConfigured = ({
 
 /**
  * 校验工具是否能够加入应用级工具列表。
- * 应用级工具支持基础表单与 LLM 模型下拉选择，但无法渲染知识库、完整模型参数弹窗等特殊输入。
+ * 应用级工具支持基础表单、LLM 模型选择与知识库选择，但无法渲染知识库参数弹窗、完整模型参数弹窗等特殊输入。
  */
 export const validateToolConfiguration = ({
   toolTemplate,

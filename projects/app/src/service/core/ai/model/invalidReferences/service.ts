@@ -36,7 +36,7 @@ import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { decodeToolSetNodesFromStorage } from '@fastgpt/service/core/app/jsonSchemaStorage';
 import {
-  createSystemToolModelKeyCache,
+  createSystemToolResourceKeyCache,
   resolveSelectedToolModelKeysResolver
 } from '@fastgpt/service/core/app/resource/service';
 import { getAppResourceKey } from '@fastgpt/service/core/app/resource/utils';
@@ -450,7 +450,7 @@ export const replaceInvalidModelReferences = async ({
   assertCanContinue: () => Promise<void>;
 }): Promise<ReplaceInvalidModelReferencesResult> => {
   const replacer = createInvalidReferenceReplacer({ handle, replacement });
-  const toolModelKeyCache = createSystemToolModelKeyCache();
+  const toolResourceKeyCache = createSystemToolResourceKeyCache();
   const counts = newCounts();
   const failedSamples: ReplaceInvalidModelReferencesResult['failedSamples'] = [];
   const teamObjectId = new Types.ObjectId(teamId);
@@ -719,7 +719,7 @@ export const replaceInvalidModelReferences = async ({
             const toolModelKeys = await resolveSelectedToolModelKeysResolver({
               nodes: current.modules,
               teamId,
-              cache: toolModelKeyCache,
+              cache: toolResourceKeyCache,
               onToolDetailError: 'ignore'
             });
             unresolvedToolIds = toolModelKeys.unresolvedToolIds;
@@ -825,7 +825,7 @@ export const replaceInvalidModelReferences = async ({
                 const toolModelKeys = await resolveSelectedToolModelKeysResolver({
                   nodes: current.nodes,
                   teamId,
-                  cache: toolModelKeyCache,
+                  cache: toolResourceKeyCache,
                   onToolDetailError: 'ignore'
                 });
                 unresolvedToolIds = toolModelKeys.unresolvedToolIds;

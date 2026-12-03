@@ -376,6 +376,35 @@ describe('extractAppResources', () => {
 
     expect(resources).toEqual([{ type: 'dataset', id: 'dataset-1' }]);
   });
+
+  it('extracts explicit workflow selectDataset bindings without falling back to schema defaultValue', () => {
+    const resources = extractAppResources({
+      nodes: [
+        createNode({
+          flowNodeType: FlowNodeTypeEnum.tool,
+          inputs: [
+            createInput('explicitDatasets', [{ datasetId: 'dataset-explicit' }], false, {
+              renderTypeList: [
+                FlowNodeInputTypeEnum.selectDataset,
+                FlowNodeInputTypeEnum.reference
+              ],
+              selectedType: FlowNodeInputTypeEnum.selectDataset
+            }),
+            createInput('defaultOnlyDatasets', undefined, false, {
+              renderTypeList: [
+                FlowNodeInputTypeEnum.selectDataset,
+                FlowNodeInputTypeEnum.reference
+              ],
+              selectedType: FlowNodeInputTypeEnum.selectDataset,
+              defaultValue: ['dataset-static-default']
+            })
+          ]
+        })
+      ]
+    });
+
+    expect(resources).toEqual([{ type: 'dataset', id: 'dataset-explicit' }]);
+  });
 });
 
 describe('mergeAppResources', () => {

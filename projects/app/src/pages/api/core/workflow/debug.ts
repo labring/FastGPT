@@ -101,7 +101,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse): Promise<Workf
       teamId: app.teamId,
       tmbId: app.tmbId
     },
-    runningUserInfo: await getRunningUserInfoByTmbId(tmbId),
+    runningUserInfo: {
+      ...(await getRunningUserInfoByTmbId(tmbId)),
+      hasVerifiedMember: true
+    },
     chatId: debugChatId ?? getNanoid(),
     responseChatItemId,
     runtimeNodes: nodes,

@@ -12,6 +12,7 @@ import {
   useForm,
   useWatch
 } from 'react-hook-form';
+import { mapSelectedDatasetsToIds } from '@fastgpt/global/common/workflow/input';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeOutputTypeEnum,
@@ -81,13 +82,22 @@ export const parseConfigInputValue = ({
       ? { success: true as const, value: undefined }
       : parseJsonEditorValue(value);
   }
-
   if (
     inputType === FlowNodeInputTypeEnum.numberInput &&
     typeof value === 'string' &&
     value.trim() === ''
   ) {
     return { success: true as const, value: undefined };
+  }
+
+  if (inputType === FlowNodeInputTypeEnum.selectDataset && Array.isArray(value)) {
+    if (value.length === 0) {
+      return { success: true as const, value: undefined };
+    }
+    return {
+      success: true as const,
+      value: mapSelectedDatasetsToIds(value)
+    };
   }
 
   return { success: true as const, value };

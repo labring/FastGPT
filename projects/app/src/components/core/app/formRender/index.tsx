@@ -1,9 +1,12 @@
 import React, { useMemo } from 'react';
-import { Box, Switch } from '@chakra-ui/react';
+import { Box, Button, Grid, Switch, useDisclosure } from '@chakra-ui/react';
+import dynamic from 'next/dynamic';
 import { getSecretPlainValue, getSecretCipherValue } from '@fastgpt/global/common/secret/utils';
 import { formatTime2YMDHMS, formatToISOWithTimezone } from '@fastgpt/global/common/string/time';
+import { parseSelectedDatasetSnapshots } from '@fastgpt/global/common/workflow/input';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { SelectedDatasetType } from '@fastgpt/global/core/workflow/type/io';
+import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyNumberInput from '@fastgpt/web/components/common/Input/NumberInput';
 import MySelect from '@fastgpt/web/components/common/MySelect';
 import MultipleSelect from '@fastgpt/web/components/common/MySelect/MultipleSelect';
@@ -12,12 +15,75 @@ import PromptEditor from '@fastgpt/web/components/common/Textarea/PromptEditor';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import AIModelSelector from '../../../Select/AIModelSelector';
+import DatasetCard from '../DatasetCard';
 import FileSelector from '../FileSelector/index';
 import { InputTypeEnum } from './constant';
 import TimeInput from './TimeInput';
 import SecretValueInput from '@/components/common/secret/SecretValueInput';
 import type { InputRenderProps } from './type';
 import { getFileSelectRenderProps } from './utils';
+
+const DatasetSelectModal = dynamic(() => import('@/components/core/app/DatasetSelectModal'));
+
+const DatasetPickerInput = ({
+  value,
+  onChange,
+  isDisabled
+}: {
+  value: unknown;
+  onChange?: (val: SelectedDatasetType[]) => void;
+  isDisabled?: boolean;
+}) => {
+  const { t } = useSafeTranslation();
+  const { isOpen, onOpen, onClose } = useDisclosure();
+
+  const selectedDatasets = useMemo<SelectedDatasetType[]>(() => {
+    if (!Array.isArray(value)) return [];
+    return parseSelectedDatasetSnapshots(value).map((snapshot) => ({
+      datasetId: snapshot.datasetId,
+      name: snapshot.name ?? snapshot.datasetId,
+      avatar: snapshot.avatar ?? '',
+      vectorModel: {
+        modelId: snapshot.vectorModel?.modelId,
+        model: snapshot.vectorModel?.model ?? ''
+      },
+      ...(snapshot.error !== undefined ? { error: snapshot.error } : {})
+    }));
+  }, [value]);
+
+  const onDelete = (datasetId: string) => {
+    onChange?.(selectedDatasets.filter((dataset) => dataset.datasetId !== datasetId));
+  };
+
+  return (
+    <>
+      <Grid gridTemplateColumns={'repeat(2, minmax(0, 1fr))'} gridGap={3} w={'100%'}>
+        <Button
+          h={10}
+          leftIcon={<MyIcon name={'common/selectLight'} w={'14px'} />}
+          isDisabled={isDisabled}
+          onClick={onOpen}
+        >
+          {t('common:Choose')}
+        </Button>
+        {selectedDatasets.map((dataset) => (
+          <DatasetCard
+            key={dataset.datasetId}
+            dataset={dataset}
+            onDelete={isDisabled ? undefined : onDelete}
+          />
+        ))}
+      </Grid>
+      {isOpen && (
+        <DatasetSelectModal
+          defaultSelectedDatasets={selectedDatasets}
+          onChange={(nextDatasets) => onChange?.(nextDatasets)}
+          onClose={onClose}
+        />
+      )}
+    </>
+  );
+};
 
 const InputRender = (props: InputRenderProps) => {
   const {
@@ -196,6 +262,10 @@ const InputRender = (props: InputRenderProps) => {
   }
 
   if (inputType === InputTypeEnum.selectDataset) {
+    if (props.datasetOptions === undefined) {
+      return <DatasetPickerInput value={value} onChange={onChange} isDisabled={isDisabled} />;
+    }
+
     const list = props.datasetOptions?.map((item: SelectedDatasetType) => ({
       label: item.name,
       value: item.datasetId,

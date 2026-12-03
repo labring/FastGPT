@@ -24,7 +24,6 @@ import type {
 import { getLLMSupportParams } from '@fastgpt/global/core/ai/llm/utils';
 import type { LLMModelDataType } from '@fastgpt/global/core/ai/model/schema';
 import { isTeamModel } from '@fastgpt/global/core/ai/model/utils';
-import { isDebugToolSource } from '@fastgpt/global/core/app/tool/utils';
 import {
   InvokeChatCompletionsBodySchema,
   InvokeUpstreamChatCompletionChunkSchema,
@@ -44,7 +43,11 @@ import { createChatCompletion } from '@fastgpt/service/core/ai/llm/request/creat
 import { llmCompletionsBodyFormat } from '@fastgpt/service/core/ai/llm/request/requestBody';
 import { normalizeLLMCacheUsage } from '@fastgpt/service/core/ai/llm/request/response/normalize';
 import { getTeamModelHandle } from '@fastgpt/service/core/ai/model/catalog/service';
-import { InvokeProcessor } from '@fastgpt/service/support/invoke/invoke';
+import {
+  extractBearerToken,
+  InvokeProcessor,
+  isDebugInvokeToolId
+} from '@fastgpt/service/support/invoke/invoke';
 import type { InvokeSessionType } from '@fastgpt/service/support/invoke/type';
 import { assertAuthModels } from '@fastgpt/service/support/permission/model/auth';
 import { checkTeamAIPoints } from '@fastgpt/service/support/permission/teamLimit';
@@ -84,22 +87,6 @@ export type InvokeChatCompletionUsageContext = {
   usedUserOpenAIKey: boolean;
   aborted: boolean;
   lang?: string;
-};
-
-/**
- * 判断 session.toolId 是否来自本地调试通道（如 `debug:tmbId:...` 或 `debug-...`）。
- * 无 usageId 的纯调试调用不创建兜底 Usage 账单。
- */
-const isDebugInvokeToolId = (toolId?: string): boolean => {
-  const trimmedToolId = toolId?.trim() ?? '';
-  if (trimmedToolId === '') {
-    return false;
-  }
-  return (
-    trimmedToolId.startsWith('debug:') ||
-    trimmedToolId.startsWith('debug-') ||
-    isDebugToolSource(trimmedToolId)
-  );
 };
 
 /**
@@ -279,19 +266,6 @@ const sendOpenAIError = (res: NextApiResponse, payload: OpenAIErrorPayload) => {
     }
   };
   res.status(payload.status).json(body);
-};
-
-/**
- * 从请求头提取标准 Bearer Token；非 Bearer 方案或空凭证统一返回空字符串。
- */
-const extractBearerToken = (authorization?: string | string[]): string => {
-  const rawHeader = Array.isArray(authorization) ? authorization[0] : authorization;
-  if (rawHeader === undefined || rawHeader === '') {
-    return '';
-  }
-
-  const match = rawHeader.trim().match(/^Bearer\s+(.+)$/i);
-  return match?.[1]?.trim() ?? '';
 };
 
 /**

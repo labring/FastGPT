@@ -1685,7 +1685,8 @@ describe('nodeInputs2JsonSchema', () => {
       FlowNodeInputTypeEnum.timePointSelect,
       FlowNodeInputTypeEnum.timeRangeSelect,
       FlowNodeInputTypeEnum.customVariable,
-      FlowNodeInputTypeEnum.selectLLMModel
+      FlowNodeInputTypeEnum.selectLLMModel,
+      FlowNodeInputTypeEnum.selectDataset
     ];
     const supportedValueTypes = [
       WorkflowIOValueTypeEnum.string,
@@ -1698,11 +1699,11 @@ describe('nodeInputs2JsonSchema', () => {
       WorkflowIOValueTypeEnum.string,
       WorkflowIOValueTypeEnum.arrayString,
       WorkflowIOValueTypeEnum.string,
-      WorkflowIOValueTypeEnum.string
+      WorkflowIOValueTypeEnum.string,
+      WorkflowIOValueTypeEnum.arrayString
     ];
     const ignoredRenderTypes = [
       FlowNodeInputTypeEnum.fileSelect,
-      FlowNodeInputTypeEnum.selectDataset,
       FlowNodeInputTypeEnum.addInputParam
     ];
     const inputs = [
@@ -1823,6 +1824,95 @@ describe('nodeInputs2JsonSchema', () => {
       renderTypeList: [FlowNodeInputTypeEnum.off]
     });
   });
+
+  it('should map format: datasetIds array schemas to selectDataset node inputs and strip static defaults', () => {
+    const inputs = jsonSchema2NodeInput({
+      jsonSchema: {
+        type: 'object',
+        properties: {
+          datasetIds: {
+            type: 'array',
+            items: { type: 'string' },
+            format: 'datasetIds',
+            title: 'Knowledge Bases',
+            description: 'Target datasets',
+            default: ['507f1f77bcf86cd799439011'],
+            'x-fastgpt-node-input': {
+              defaultValue: ['507f1f77bcf86cd799439012']
+            }
+          },
+          nullableDatasetIds: {
+            anyOf: [
+              {
+                type: 'array',
+                items: { type: 'string' },
+                format: 'datasetIds'
+              },
+              { type: 'null' }
+            ]
+          },
+          nonStringItems: {
+            type: 'array',
+            items: { type: 'number' },
+            format: 'datasetIds'
+          }
+        },
+        required: ['datasetIds']
+      },
+      schemaType: 'systemTool'
+    });
+
+    const datasetIdsInput = inputs.find((item) => item.key === 'datasetIds');
+    expect(datasetIdsInput).toMatchObject({
+      key: 'datasetIds',
+      valueType: WorkflowIOValueTypeEnum.selectDataset,
+      renderTypeList: [FlowNodeInputTypeEnum.selectDataset, FlowNodeInputTypeEnum.reference],
+      selectedType: FlowNodeInputTypeEnum.selectDataset,
+      canAgentGenerated: false,
+      defaultToAgentGenerated: false,
+      required: true
+    });
+    expect(datasetIdsInput?.defaultValue).toBeUndefined();
+    expect(inputs.find((item) => item.key === 'nullableDatasetIds')).toMatchObject({
+      key: 'nullableDatasetIds',
+      valueType: WorkflowIOValueTypeEnum.selectDataset,
+      renderTypeList: [FlowNodeInputTypeEnum.selectDataset, FlowNodeInputTypeEnum.reference],
+      selectedType: FlowNodeInputTypeEnum.selectDataset
+    });
+    expect(inputs.find((item) => item.key === 'nonStringItems')).toMatchObject({
+      key: 'nonStringItems',
+      valueType: WorkflowIOValueTypeEnum.arrayNumber,
+      renderTypeList: [FlowNodeInputTypeEnum.JSONEditor, FlowNodeInputTypeEnum.reference]
+    });
+  });
+
+  it.each(['mcp', 'http'] as const)(
+    'should not map format: datasetIds to selectDataset for %s tools',
+    (schemaType) => {
+      const inputs = jsonSchema2NodeInput({
+        jsonSchema: {
+          type: 'object',
+          properties: {
+            datasetIds: {
+              type: 'array',
+              items: { type: 'string' },
+              format: 'datasetIds',
+              default: ['507f1f77bcf86cd799439011']
+            }
+          }
+        },
+        schemaType
+      });
+
+      expect(inputs[0]).toMatchObject({
+        key: 'datasetIds',
+        valueType: WorkflowIOValueTypeEnum.arrayString,
+        renderTypeList: [FlowNodeInputTypeEnum.JSONEditor, FlowNodeInputTypeEnum.reference]
+      });
+      expect(inputs[0].renderTypeList).not.toContain(FlowNodeInputTypeEnum.selectDataset);
+      expect(inputs[0].canAgentGenerated).not.toBe(false);
+    }
+  );
 });
 
 describe('nodeOutputs2JsonSchema', () => {

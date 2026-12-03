@@ -149,6 +149,7 @@ export const authChatCompletionHeaderRequest = async ({
     canReadModerationRecords: permission.hasWritePer,
     responseAllData: true,
     showCite: true,
-    showSkillReferences
+    showSkillReferences,
+    hasVerifiedMember: apiKeyType !== ApiKeyTypeEnum.app
   };
 };

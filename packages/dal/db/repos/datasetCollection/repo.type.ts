@@ -83,3 +83,17 @@ export type DatasetCollectionApiSyncRepository = {
     tx?: DbSession;
   }) => Promise<void>;
 };
+
+/** 集合 ID 列表查询窄 Read Schema。 */
+export const DatasetCollectionIdReadSchema = z.object({
+  _id: EntityIdSchema
+});
+
+/** 知识库检索链路所需的 DatasetCollection 只读仓储契约。 */
+export type DatasetCollectionSearchRepository = {
+  findNonFolderIdsByDatasetIds: (params: {
+    teamId: string;
+    datasetIds: string[];
+    tx?: DbSession;
+  }) => Promise<string[]>;
+};
