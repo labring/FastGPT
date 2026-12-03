@@ -15,15 +15,14 @@ const PACKAGE_RELATIONSHIPS_PATH = '_rels/.rels';
 const MAMMOTH_STYLE_MAP_PATH = 'mammoth/style-map';
 const PACKAGE_RELATIONSHIPS_NAMESPACE =
   'http://schemas.openxmlformats.org/package/2006/relationships';
-const OFFICE_DOCUMENT_RELATIONSHIP_PREFIX =
-  'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
-const RELATED_XML_PART_NAMES = [
-  'comments',
-  'endnotes',
-  'footnotes',
-  'numbering',
-  'styles'
-] as const;
+const XML_PART_RELATIONSHIP_TYPES = new Set(
+  ['officeDocument', 'comments', 'endnotes', 'footnotes', 'numbering', 'styles'].flatMap(
+    (partName) => [
+      `http://schemas.openxmlformats.org/officeDocument/2006/relationships/${partName}`,
+      `http://purl.oclc.org/ooxml/officeDocument/relationships/${partName}`
+    ]
+  )
+);
 
 export type DocxPreflightLimits = {
   maxEntries: number;
@@ -53,15 +52,10 @@ const isStaticDocxXmlPath = (fileName: string) =>
 const isDocxRelationshipsPath = (fileName: string) =>
   fileName === PACKAGE_RELATIONSHIPS_PATH || /(?:^|\/)_rels\/[^/]+\.rels$/.test(fileName);
 
-const splitZipPath = (filePath: string) => {
-  const lastIndex = filePath.lastIndexOf('/');
-  if (lastIndex === -1) {
-    return { dirname: '', basename: filePath };
-  }
-  return {
-    dirname: filePath.slice(0, lastIndex),
-    basename: filePath.slice(lastIndex + 1)
-  };
+const getRelsOwnerDir = (relsPath: string) => {
+  const marker = '/_rels/';
+  const index = relsPath.lastIndexOf(marker);
+  return index === -1 ? '' : relsPath.slice(0, index);
 };
 
 // 与 mammoth/lib/zipfile.js 保持一致的路径拼接语义，确保预检定位到的部件路径与下游读取完全一致。
@@ -81,16 +75,11 @@ const joinZipPath = (parts: string[]) => {
 
 const stripLeadingSlash = (value: string) => (value.startsWith('/') ? value.slice(1) : value);
 
-const getRelationshipsFilename = (filePath: string) => {
-  const { dirname, basename } = splitZipPath(filePath);
-  return joinZipPath([dirname, '_rels', `${basename}.rels`]);
-};
-
-const isElementNode = (node: Node): node is Element =>
-  node.nodeType === 1 && 'getAttribute' in node;
-
-/** 解析 OOXML `.rels` 文件，按 Relationship Type 收集 Target 列表。 */
-const parseRelationshipsTargetsByType = (xmlText: string) => {
+/**
+ * 收集 `.rels` 任意嵌套层级下（含 mc:AlternateContent/mc:Fallback）指向 XML 部件的全部 Target。
+ * 取所有匹配关系目标的超集纳入 XML 预算，避免复制下游标记兼容展开与回退选择逻辑。
+ */
+const extractXmlPartRelationshipTargets = (xmlText: string) => {
   const parser = new DOMParser({
     errorHandler: {
       warning: () => {},
@@ -108,56 +97,23 @@ const parseRelationshipsTargetsByType = (xmlText: string) => {
     throw new Error('Invalid DOCX relationships XML');
   }
 
-  const targetsByType = new Map<string, string[]>();
-  for (const child of Array.from(root.childNodes)) {
-    if (!isElementNode(child)) continue;
-    if (
-      child.localName !== 'Relationship' ||
-      child.namespaceURI !== PACKAGE_RELATIONSHIPS_NAMESPACE
-    ) {
-      continue;
-    }
-    const type = child.getAttribute('Type');
-    const target = child.getAttribute('Target');
-    if (!type || !target) continue;
-
-    const existing = targetsByType.get(type);
-    if (existing) {
-      existing.push(target);
-    } else {
-      targetsByType.set(type, [target]);
-    }
+  const targets: string[] = [];
+  const relationships = Array.from(
+    doc.getElementsByTagNameNS(PACKAGE_RELATIONSHIPS_NAMESPACE, 'Relationship')
+  );
+  for (const relationship of relationships) {
+    const type = relationship.getAttribute('Type');
+    const target = relationship.getAttribute('Target');
+    if (!type || !target || !XML_PART_RELATIONSHIP_TYPES.has(type)) continue;
+    targets.push(target);
   }
 
-  return targetsByType;
-};
-
-const resolveDocxPartPath = ({
-  targetsByType,
-  relationshipType,
-  basePath,
-  fallbackPath,
-  hasEntry
-}: {
-  targetsByType: Map<string, string[]>;
-  relationshipType: string;
-  basePath: string;
-  fallbackPath: string;
-  hasEntry: (path: string) => boolean;
-}) => {
-  const targets = targetsByType.get(relationshipType) ?? [];
-  for (const target of targets) {
-    const normalized = stripLeadingSlash(joinZipPath([basePath, target]));
-    if (hasEntry(normalized)) {
-      return normalized;
-    }
-  }
-  return fallbackPath;
+  return targets;
 };
 
 /**
  * 在 mammoth 整包解压与构建 xmldom 之前，通过流式扫描校验 DOCX 的条目数、总解压字节与 XML 总量。
- * 拒绝非普通 ZIP 条目，并按 Mammoth 的 OOXML 关系解析逻辑把非 `.xml` 后缀的主文档及关联部件一并纳入 XML 预算。
+ * 拒绝非普通 ZIP 条目，并将所有 `.rels`（含标记兼容层）引用到的非 `.xml` 后缀 XML 部件纳入 XML 预算。
  */
 export const preflightDocx = async ({
   buffer,
@@ -218,44 +174,24 @@ export const preflightDocx = async ({
         throw new Error('DOCX archive does not contain any files');
       }
 
-      const decodeRels = (relsPath: string) => {
-        const relsBuf = relsBuffers.get(relsPath);
-        if (!relsBuf) return new Map<string, string[]>();
-        return parseRelationshipsTargetsByType(new TextDecoder('utf-8').decode(relsBuf));
-      };
+      const countedDynamicXmlPaths = new Set<string>();
+      for (const [relsPath, relsBuf] of relsBuffers) {
+        const ownerDir = getRelsOwnerDir(relsPath);
+        const targets = extractXmlPartRelationshipTargets(new TextDecoder('utf-8').decode(relsBuf));
 
-      const hasEntry = (filePath: string) => entryByteSizes.has(filePath);
-      const packageRels = decodeRels(PACKAGE_RELATIONSHIPS_PATH);
-      const mainDocumentPath = resolveDocxPartPath({
-        targetsByType: packageRels,
-        relationshipType: `${OFFICE_DOCUMENT_RELATIONSHIP_PREFIX}officeDocument`,
-        basePath: '',
-        fallbackPath: 'word/document.xml',
-        hasEntry
-      });
-      const mainDocumentDir = splitZipPath(mainDocumentPath).dirname;
-      const mainDocumentRels = decodeRels(getRelationshipsFilename(mainDocumentPath));
+        for (const target of targets) {
+          const partPath = stripLeadingSlash(joinZipPath([ownerDir, target]));
+          if (isStaticDocxXmlPath(partPath) || countedDynamicXmlPaths.has(partPath)) continue;
 
-      const resolvedPartPaths = new Set<string>([
-        mainDocumentPath,
-        ...RELATED_XML_PART_NAMES.map((partName) =>
-          resolveDocxPartPath({
-            targetsByType: mainDocumentRels,
-            relationshipType: `${OFFICE_DOCUMENT_RELATIONSHIP_PREFIX}${partName}`,
-            basePath: mainDocumentDir,
-            fallbackPath: `word/${partName}.xml`,
-            hasEntry
-          })
-        )
-      ]);
+          const partBytes = entryByteSizes.get(partPath);
+          if (partBytes === undefined) continue;
 
-      for (const partPath of resolvedPartPaths) {
-        if (isStaticDocxXmlPath(partPath)) continue;
-        const partBytes = entryByteSizes.get(partPath) ?? 0;
-        if (partBytes > limits.maxXmlBytes - xmlBytes) {
-          throw new UserError(CommonErrEnum.officeConversionFailed);
+          countedDynamicXmlPaths.add(partPath);
+          if (partBytes > limits.maxXmlBytes - xmlBytes) {
+            throw new UserError(CommonErrEnum.officeConversionFailed);
+          }
+          xmlBytes += partBytes;
         }
-        xmlBytes += partBytes;
       }
     }
   });

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { crc32, deflateRawSync } from 'node:zlib';
 import JSZip from 'jszip';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { UserError } from '@fastgpt/global/common/error/utils';
@@ -39,6 +40,52 @@ const createDocxBuffer = async (
     compression: 'DEFLATE',
     compressionOptions: { level: 9 }
   });
+};
+
+const buildRawZip = (entries: Array<{ name: string; data: Buffer; method: 0 | 8 }>) => {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const compressed = entry.method === 8 ? deflateRawSync(entry.data) : entry.data;
+    const checksum = crc32(entry.data) >>> 0;
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(entry.method, 8);
+    local.writeUInt32LE(checksum, 14);
+    local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(entry.data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(entry.method, 10);
+    central.writeUInt32LE(checksum, 16);
+    central.writeUInt32LE(compressed.length, 20);
+    central.writeUInt32LE(entry.data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+
+    localParts.push(local, nameBuf, compressed);
+    centralParts.push(central, nameBuf);
+    offset += local.length + nameBuf.length + compressed.length;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, centralBuf, eocd]);
 };
 
 describe('readDocsFile', () => {
@@ -228,25 +275,46 @@ describe('readDocsFile', () => {
     expect(mockConvertToHtml).not.toHaveBeenCalled();
   });
 
-  it('允许正常的 0 字节目录条目，并拒绝 JSZip 可读的非普通 UNIX 条目', async () => {
-    const validZip = new JSZip();
-    validZip.folder('word');
-    validZip.file('word/document.xml', '<w:document/>');
-    const validWithDir = await validZip.generateAsync({
-      type: 'nodebuffer',
-      compression: 'DEFLATE'
-    });
+  it('兼容 STORE 与 DEFLATE 空目录条目，并拒绝携数据目录及 JSZip 可读的非普通 UNIX 条目', async () => {
+    const storeEmptyDirZip = buildRawZip([
+      { name: 'word/', data: Buffer.alloc(0), method: 0 },
+      { name: 'word/document.xml', data: Buffer.from('<w:document/>'), method: 8 }
+    ]);
+    const deflateEmptyDirZip = buildRawZip([
+      { name: 'word/', data: Buffer.alloc(0), method: 8 },
+      { name: 'word/document.xml', data: Buffer.from('<w:document/>'), method: 8 }
+    ]);
+    const nonEmptyDirZip = buildRawZip([
+      { name: 'word/', data: Buffer.from('hidden-payload'), method: 8 },
+      { name: 'word/document.xml', data: Buffer.from('<w:document/>'), method: 8 }
+    ]);
+
+    for (const validBuf of [storeEmptyDirZip, deflateEmptyDirZip]) {
+      await expect(
+        preflightDocx({
+          buffer: validBuf,
+          limits: {
+            maxEntries: 100,
+            maxUncompressedBytes: 1024 * 1024,
+            maxXmlBytes: 1024 * 1024
+          }
+        })
+      ).resolves.toMatchObject({ regularFileCount: 1 });
+    }
 
     await expect(
       preflightDocx({
-        buffer: validWithDir,
+        buffer: nonEmptyDirZip,
         limits: {
           maxEntries: 100,
           maxUncompressedBytes: 1024 * 1024,
           maxXmlBytes: 1024 * 1024
         }
       })
-    ).resolves.toMatchObject({ regularFileCount: 1 });
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.officeConversionFailed
+    });
 
     // 构造 UNIX 符号链接条目（0xA000）：JSZip 仍按普通文件读取，预检必须直接拒绝而非跳过计费。
     const baseZip = await createDocxBuffer([
@@ -359,5 +427,47 @@ describe('readDocsFile', () => {
       name: 'UserError',
       message: CommonErrEnum.officeConversionFailed
     });
+
+    // mc:AlternateContent/mc:Fallback 包裹的关系目标同样计入 XML 预算。
+    const alternateContentRels = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"
+               xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+  <mc:AlternateContent>
+    <mc:Choice Requires="w14">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/tiny.bin"/>
+    </mc:Choice>
+    <mc:Fallback>
+      <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/fallback.bin"/>
+    </mc:Fallback>
+  </mc:AlternateContent>
+</Relationships>`;
+    const alternateContentZip = await createDocxBuffer([
+      { path: '_rels/.rels', content: alternateContentRels },
+      { path: 'word/tiny.bin', content: '<w:document/>' },
+      { path: 'word/fallback.bin', content: `<w:document>${'f'.repeat(1024)}</w:document>` }
+    ]);
+    await expect(
+      preflightDocx({
+        buffer: alternateContentZip,
+        limits: {
+          maxEntries: 100,
+          maxUncompressedBytes: 1024 * 1024,
+          maxXmlBytes: 1024
+        }
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.officeConversionFailed
+    });
+    await expect(
+      preflightDocx({
+        buffer: alternateContentZip,
+        limits: {
+          maxEntries: 100,
+          maxUncompressedBytes: 1024 * 1024,
+          maxXmlBytes: 4096
+        }
+      })
+    ).resolves.toMatchObject({ regularFileCount: 3 });
   });
 });

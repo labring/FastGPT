@@ -43,21 +43,18 @@ const openZip = (buffer: Buffer) =>
     );
   });
 
-const isEmptyDirectoryEntry = (entry: Entry) =>
-  entry.fileName.endsWith('/') && entry.uncompressedSize === 0 && entry.compressedSize === 0;
-
 const isRegularZipFile = (entry: Entry) => {
   const createdOnUnix = entry.versionMadeBy >>> 8 === 3;
   const unixMode = entry.externalFileAttributes >>> 16;
   const unixFileType = unixMode & 0xf000;
-  const hasDosDirectoryBit = (entry.externalFileAttributes & 0x0010) !== 0;
 
   return (
     !entry.fileName.endsWith('/') &&
-    !hasDosDirectoryBit &&
     (!createdOnUnix || unixFileType === 0 || unixFileType === 0x8000)
   );
 };
+
+const hasDosDirectoryBit = (entry: Entry) => (entry.externalFileAttributes & 0x0010) !== 0;
 
 const defaultEntryError = (kind: ZipPreflightLimitKind, limit: number) => {
   if (kind === 'entries') {
@@ -141,6 +138,33 @@ export const preflightZipArchive = async ({
       });
     };
 
+    const verifyEmptyDirectoryEntry = (entry: Entry) => {
+      if (entry.uncompressedSize > 0) {
+        fail(createEntryError('nonRegularEntry', 0));
+        return;
+      }
+
+      // 空目录使用 DEFLATE 编码时 compressedSize 可为 2 字节；必须按真实解压流验证是否为空。
+      zip.openReadStream(entry, (error, stream) => {
+        if (error) {
+          fail(error);
+          return;
+        }
+
+        stream.on('data', (chunk: Buffer) => {
+          if (settled) return;
+          if (chunk.length > 0) {
+            stream.destroy(createEntryError('nonRegularEntry', 0));
+          }
+        });
+        stream.once('error', fail);
+        stream.once('end', () => {
+          if (settled) return;
+          zip.readEntry();
+        });
+      });
+    };
+
     zip.once('error', fail);
     zip.on('entry', (entry: Entry) => {
       if (settled) return;
@@ -151,13 +175,17 @@ export const preflightZipArchive = async ({
         return;
       }
 
-      if (!isRegularZipFile(entry)) {
-        // reject 模式仅放行 0 字节目录条目；非普通文件（如符号链接、携带数据的目录项或 DOS 目录位异常项）
-        // 可能被下游整包解压器（如 JSZip）按普通文件读取，必须直接拒绝以免绕过预算统计。
-        if (nonRegularEntryPolicy === 'reject' && !isEmptyDirectoryEntry(entry)) {
+      if (nonRegularEntryPolicy === 'reject') {
+        if (entry.fileName.endsWith('/')) {
+          verifyEmptyDirectoryEntry(entry);
+          return;
+        }
+        // 严格模式（DOCX）：拒绝 UNIX 特殊文件与无尾部 '/' 的 DOS 目录位项，确保 JSZip 可读条目全部纳入预算。
+        if (!isRegularZipFile(entry) || hasDosDirectoryBit(entry)) {
           fail(createEntryError('nonRegularEntry', 0));
           return;
         }
+      } else if (!isRegularZipFile(entry)) {
         zip.readEntry();
         return;
       }
