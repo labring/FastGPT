@@ -381,6 +381,66 @@ describe('FastGPT root ESLint governance rules', () => {
         filePath: 'packages/global/core/demo/dupInlineType.ts',
         code: "import { type A } from './x';\nimport { type B } from './x';\nexport type T = A & B;\n",
         ruleId: 'fastgpt/no-duplicate-imports'
+      },
+      {
+        name: 'indirect local re-export in DAL mongo kernel',
+        filePath: 'packages/dal/db/mongo/demo.ts',
+        code: "import { foo } from './errors';\nexport { foo };\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'indirect type re-export in DAL repo',
+        filePath: 'packages/dal/db/repos/demo/repo.type.ts',
+        code: "import type { Foo } from './other';\nexport type { Foo };\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 're-export from in DAL oceanbase kernel',
+        filePath: 'packages/dal/db/oceanbase/demo.ts',
+        code: "export { foo } from './base';\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'z.coerce.date() in DAL mongo kernel',
+        filePath: 'packages/dal/db/mongo/demo.ts',
+        code: "import z from 'zod';\nexport const s = z.coerce.date();\n",
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'unordered Mongoose insertMany without throwOnValidationError in DAL repo',
+        filePath: 'packages/dal/db/repos/demo/mongo/repo.ts',
+        code: 'export class R { model = { insertMany: async (_docs: unknown[], _opts: unknown) => [] }; async run(txOpts: Record<string, unknown>) { return this.model.insertMany([], { ...txOpts, ordered: false }); } }\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'unordered Mongoose insertMany with throwOnValidationError false in DAL kernel',
+        filePath: 'packages/dal/db/mongo/demo.ts',
+        code: 'export class R { model = { insertMany: async (_docs: unknown[], _opts: unknown) => [] }; async run() { return this.model.insertMany([], { ordered: false, throwOnValidationError: false }); } }\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'dangling this.txOpts(tx) statement in DAL repo',
+        filePath: 'packages/dal/db/repos/demo/mongo/repo.ts',
+        code: 'export class R { txOpts(_tx?: unknown) { return {}; } run(tx?: unknown) { this.txOpts(tx); return 1; } }\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'void-discarded this.readOpts(...) statement in DAL repo',
+        filePath: 'packages/dal/db/repos/demo/mongo/repo.ts',
+        code: 'export class R { readOpts(_opts?: unknown) { return {}; } run(tx?: unknown) { void this.readOpts({ tx }); return 1; } }\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'dangling this.db(tx) statement in OceanBase DAL repo',
+        filePath: 'packages/dal/db/repos/demo/oceanbase/repo.ts',
+        code: 'export class R { db(_tx?: unknown) { return {}; } run(tx?: unknown) { this.db(tx); return 1; } }\n',
+        ruleId: 'no-restricted-syntax'
+      },
+      {
+        name: 'dangling this.readDb(...) statement in OceanBase DAL repo',
+        filePath: 'packages/dal/db/repos/demo/oceanbase/repo.ts',
+        code: 'export class R { readDb(_opts?: unknown) { return {}; } run(tx?: unknown) { this.readDb({ tx }); return 1; } }\n',
+        ruleId: 'no-restricted-syntax'
       }
     ];
 
@@ -731,6 +791,31 @@ describe('FastGPT root ESLint governance rules', () => {
         name: 'benchmark script may use console',
         filePath: 'packages/service/test/core/demo/perf.benchmark.ts',
         code: "console.log('benchmark summary');\n"
+      },
+      {
+        name: 'unordered Mongoose insertMany with throwOnValidationError true is allowed in DAL repo',
+        filePath: 'packages/dal/db/repos/demo/mongo/repo.ts',
+        code: 'export class R { model = { insertMany: async (_docs: unknown[], _opts: unknown) => [] }; async run(txOpts: Record<string, unknown>) { return this.model.insertMany([], { ...txOpts, ordered: false, throwOnValidationError: true }); } }\n'
+      },
+      {
+        name: 'ordered Mongoose insertMany is allowed without throwOnValidationError in DAL repo',
+        filePath: 'packages/dal/db/repos/demo/mongo/repo.ts',
+        code: 'export class R { model = { insertMany: async (_docs: unknown[], _opts: unknown) => [] }; async run(txOpts: Record<string, unknown>) { return this.model.insertMany([], { ...txOpts, ordered: true }); } }\n'
+      },
+      {
+        name: 'native driver collection.insertMany with ordered false is allowed in DAL kernel',
+        filePath: 'packages/dal/db/mongo/demo.ts',
+        code: 'export class R { model = { collection: { insertMany: async (_docs: unknown[], _opts: unknown) => ({ insertedCount: 0 }) } }; async run() { return this.model.collection.insertMany([], { ordered: false }); } }\n'
+      },
+      {
+        name: 'capturing and forwarding this.txOpts / this.readOpts / this.db / this.readDb is allowed',
+        filePath: 'packages/dal/db/repos/demo/mongo/repo.ts',
+        code: 'export class R { txOpts(_tx?: unknown) { return {}; } readOpts(_opts?: unknown) { return {}; } run(tx?: unknown) { const txOpts = this.txOpts(tx); const readOpts = this.readOpts({ tx }); return { txOpts, readOpts }; } }\n'
+      },
+      {
+        name: 'direct named export in DAL kernel is allowed',
+        filePath: 'packages/dal/db/mongo/demo.ts',
+        code: 'export const helper = (x: number) => x + 1;\n'
       }
     ];
 
