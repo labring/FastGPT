@@ -139,7 +139,7 @@ $release-version v4.17.6
    gh run list --repo labring/FastGPT --branch "${tag_name}" --limit 5 \
      --json workflowName,status,conclusion,url
    ```
-   确认 **`Release FastGPT`**（`build-fastgpt.yml`）与 **`Release FastGPT-pro`**（`build-admin.yml`）两个工作流均已触发运行，并记录各自链接。若任一工作流未触发，立即排查并向用户报告。
+   确认 **`Release FastGPT`**（`build-fastgpt.yml`，保持固定 `vX.Y.Z` tag）与 **`Release FastGPT-pro`**（`build-admin.yml`，自动附加随机后缀 `vX.Y.Z-<random>`）两个工作流均已触发运行，并记录各自链接。若任一工作流未触发，立即排查并向用户报告。
 
 ## 5. 向 `main` 提交发布文档与部署模板 PR
 
@@ -183,7 +183,7 @@ $release-version v4.17.6
 
 ### 6.1 镜像更新格式规范
 
-由于国内与海外部署使用的镜像仓库域名不同，**禁止**在镜像更新条目中写死 `ghcr.io/...` 完整地址，统一采用与历史版本一致的 `镜像 tag` 格式：
+由于国内与海外部署使用的镜像仓库域名不同，**禁止**在镜像更新条目中写死 `ghcr.io/...` 完整地址，统一采用与历史版本一致的 `镜像 tag` 格式；同时**不要在发布文档与 GitHub Release 中列出 `fastgpt-pro`（商业版）镜像**（商业版镜像 tag 会附带随机后缀发布）。
 
 - **中文（GitHub Release 与 `<XYZ>.mdx` 通用）**：
 
@@ -191,7 +191,6 @@ $release-version v4.17.6
 ### 镜像更新
 
 - 更新 fastgpt-app（FastGPT 主服务）镜像 tag: vX.Y.Z
-- 更新 fastgpt-pro（FastGPT 商业版）镜像 tag: vX.Y.Z
 ```
 
 （若同步升级其他伴生镜像，按同格式追加，如 `- 更新 fastgpt-plugin 镜像 tag: vA.B.C`、`- 更新 AI Proxy 镜像 tag: vD.E.F`。）
@@ -202,7 +201,6 @@ $release-version v4.17.6
 ### Image updates
 
 - Update the fastgpt-app (FastGPT main service) image tag to vX.Y.Z.
-- Update the fastgpt-pro (FastGPT Pro) image tag to vX.Y.Z.
 ```
 
 ### 6.2 GitHub Release 正文模板
@@ -215,7 +213,6 @@ $release-version v4.17.6
 ### 镜像更新
 
 - 更新 fastgpt-app（FastGPT 主服务）镜像 tag: vX.Y.Z
-- 更新 fastgpt-pro（FastGPT 商业版）镜像 tag: vX.Y.Z
 
 ### 配置说明
 
