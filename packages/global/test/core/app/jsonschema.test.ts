@@ -98,6 +98,29 @@ describe('parseToolParamJsonSchema', () => {
 });
 
 describe('jsonSchema2NodeInput', () => {
+  it('keeps required workflow-tool fields configurable for previously published schemas', () => {
+    const [input] = jsonSchema2NodeInput({
+      schemaType: 'systemTool',
+      jsonSchema: {
+        type: 'object',
+        properties: {
+          markdown: {
+            type: 'string',
+            'x-fastgpt-node-input': { canEdit: true, placeholder: 'Enter Markdown' }
+          }
+        },
+        required: ['markdown']
+      }
+    });
+
+    expect(input).toMatchObject({
+      key: 'markdown',
+      placeholder: 'Enter Markdown',
+      required: true
+    });
+    expect(input).not.toHaveProperty('canEdit');
+  });
+
   it.each(['mcp', 'http', 'systemTool'] as const)(
     'applies the %s input default without overriding explicit flags',
     (schemaType) => {
@@ -1614,7 +1637,7 @@ describe('nodeInputs2JsonSchema', () => {
       min: 1,
       max: 10,
       precision: 2,
-      canEdit: false
+      canEdit: true
     } satisfies FlowNodeInputItemType;
 
     const jsonSchema = nodeInputs2JsonSchema({
@@ -1646,10 +1669,10 @@ describe('nodeInputs2JsonSchema', () => {
         precision: 2,
         description: 'UI description',
         toolDescription: 'Tool description',
-        canEdit: false,
         defaultValue: 2
       }
     });
+    expect(jsonSchema.properties?.count?.['x-fastgpt-node-input']).not.toHaveProperty('canEdit');
     expect(jsonSchema.properties?.count).not.toHaveProperty('defaultToAgentGenerated');
     expect(jsonSchema.properties?.count?.['x-fastgpt-node-input']).not.toHaveProperty('value');
     expect(restored[0]).toMatchObject({
@@ -1668,8 +1691,7 @@ describe('nodeInputs2JsonSchema', () => {
       valueDesc: 'Generated count',
       min: 1,
       max: 10,
-      precision: 2,
-      canEdit: false
+      precision: 2
     });
   });
 

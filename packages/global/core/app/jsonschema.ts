@@ -70,7 +70,6 @@ const nodeInputJsonSchemaMetadataKeys = [
   'description',
   'toolDescription',
   'enum',
-  'canEdit',
   'isPro',
   'isToolOutput',
   'deprecated'
@@ -86,7 +85,7 @@ const nodeOutputJsonSchemaMetadataKeys = [
 ] as const satisfies readonly (keyof FlowNodeOutputItemType)[];
 
 type JsonSchemaNodeInputMetadataType = Partial<
-  Pick<FlowNodeInputItemType, (typeof nodeInputJsonSchemaMetadataKeys)[number]>
+  Pick<FlowNodeInputItemType, (typeof nodeInputJsonSchemaMetadataKeys)[number] | 'canEdit'>
 >;
 
 type JsonSchemaNodeOutputMetadataType = Partial<
@@ -580,6 +579,8 @@ export const jsonSchema2NodeInput = ({
       schemaType === 'systemTool' ? value[JsonSchemaNodeInputMetadataKey] : undefined;
     const {
       isToolParam: _legacyIsToolParam,
+      // 已发布的工具可能带有编辑器标记，配置调用参数时忽略。
+      canEdit: _legacyCanEdit,
       defaultValue: metadataDefaultValue,
       ...nodeMetadata
     } = rawNodeMetadata ?? {};
