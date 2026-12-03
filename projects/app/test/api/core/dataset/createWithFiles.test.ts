@@ -1,16 +1,18 @@
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import handler from '@/pages/api/core/dataset/createWithFiles';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
+import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import type {
   CreateDatasetWithFilesBody,
   CreateDatasetWithFilesResponse
 } from '@fastgpt/global/openapi/core/dataset/api';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
+import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -25,14 +27,19 @@ const grantDatasetCreatePermission = (user: parseHeaderCertRet) =>
     permission: TeamDatasetCreatePermissionVal
   });
 
-/** mock 存储对象的直接写入方法（绕过 uploadObject）。 */
-type PutMockObject = (key: string, obj: { body: Buffer } & Record<string, unknown>) => void;
+/** mock 存储对象的直接写入与存在性检查方法。 */
+type MockStorageClient = {
+  __putObject: (key: string, obj: { body: Buffer } & Record<string, unknown>) => void;
+  checkObjectExists: (params: { key: string }) => Promise<{ exists: boolean }>;
+};
 
-const isMockStorageClient = (value: unknown): value is { __putObject: PutMockObject } =>
+const isMockStorageClient = (value: unknown): value is MockStorageClient =>
   typeof value === 'object' &&
   value !== null &&
   '__putObject' in value &&
-  typeof Reflect.get(value, '__putObject') === 'function';
+  typeof Reflect.get(value, '__putObject') === 'function' &&
+  'checkObjectExists' in value &&
+  typeof Reflect.get(value, 'checkObjectExists') === 'function';
 
 describe('create dataset with files VLM selection', () => {
   it.each([undefined, null, ''])(
@@ -99,7 +106,7 @@ describe('create dataset with files temp key ownership', () => {
     await expect(MongoDataset.countDocuments({ teamId: owner.teamId })).resolves.toBe(0);
   });
 
-  it('moves a temp key owned by the caller team into the new dataset', async () => {
+  it('copies a temp key with temporary TTL before acquiring quota lock and preserves source file', async () => {
     const users = await getFakeUsers(1);
     const owner = users.members[0];
     await grantDatasetCreatePermission(owner);
@@ -115,21 +122,90 @@ describe('create dataset with files temp key ownership', () => {
       contentType: 'application/pdf'
     });
 
-    const result = await Call<
-      CreateDatasetWithFilesBody,
-      Record<string, never>,
-      CreateDatasetWithFilesResponse
-    >(handler, {
-      auth: owner,
-      body: {
-        datasetParams: { name: 'accept-own-temp', avatar: '' },
-        files: [{ fileId, name: 'allowed.pdf' }]
-      }
+    const events: string[] = [];
+    const originalCopy = S3PrivateBucket.prototype.copy;
+    const copySpy = vi.spyOn(S3PrivateBucket.prototype, 'copy').mockImplementation(async function (
+      this: S3PrivateBucket,
+      params
+    ) {
+      events.push(`copy:${String(params.options?.temporary)}`);
+      return await originalCopy.call(this, params);
+    });
+    const moveSpy = vi.spyOn(S3PrivateBucket.prototype, 'move');
+    const lockSpy = vi
+      .spyOn(teamLimit, 'withTeamResourceQuotaLock')
+      .mockImplementation(async (_params, fn) => {
+        events.push('lock');
+        return fn({ signal: new AbortController().signal, assertValid: () => undefined });
+      });
+
+    try {
+      const result = await Call<
+        CreateDatasetWithFilesBody,
+        Record<string, never>,
+        CreateDatasetWithFilesResponse
+      >(handler, {
+        auth: owner,
+        body: {
+          datasetParams: { name: 'accept-own-temp', avatar: '' },
+          files: [{ fileId, name: 'allowed.pdf' }]
+        }
+      });
+
+      expect(result.code).toBe(200);
+      expect(moveSpy).not.toHaveBeenCalled();
+      expect(events).toEqual(['copy:true', 'lock']);
+      expect((await storage.checkObjectExists({ key: fileId })).exists).toBe(true);
+      const dataset = await MongoDataset.findById(result.data.datasetId).lean();
+      expect(dataset).toBeTruthy();
+    } finally {
+      copySpy.mockRestore();
+      moveSpy.mockRestore();
+      lockSpy.mockRestore();
+    }
+  });
+
+  it('keeps the source temp file intact when quota check fails inside the lock', async () => {
+    const users = await getFakeUsers(1);
+    const owner = users.members[0];
+    await grantDatasetCreatePermission(owner);
+
+    const fileId = `temp/${owner.teamId}/retryable.pdf`;
+    const storage: unknown = Reflect.get(new S3PrivateBucket(), 'client');
+    if (!isMockStorageClient(storage)) {
+      throw new Error('Expected mock S3 client with __putObject');
+    }
+    storage.__putObject(fileId, {
+      body: Buffer.from('retry'),
+      metadata: { originFilename: encodeURIComponent('retryable.pdf') },
+      contentType: 'application/pdf'
     });
 
-    expect(result.code).toBe(200);
-    const dataset = await MongoDataset.findById(result.data.datasetId).lean();
-    expect(dataset).toBeTruthy();
+    const limitSpy = vi
+      .spyOn(teamLimit, 'checkTeamDatasetLimit')
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(TeamErrEnum.datasetAmountNotEnough);
+
+    try {
+      const result = await Call<
+        CreateDatasetWithFilesBody,
+        Record<string, never>,
+        CreateDatasetWithFilesResponse
+      >(handler, {
+        auth: owner,
+        body: {
+          datasetParams: { name: 'quota-exceeded', avatar: '' },
+          files: [{ fileId, name: 'retryable.pdf' }]
+        }
+      });
+
+      expect(result.code).toBe(500);
+      expect(result.error).toBe(TeamErrEnum.datasetAmountNotEnough);
+      expect(await MongoDataset.countDocuments({ teamId: owner.teamId })).toBe(0);
+      expect((await storage.checkObjectExists({ key: fileId })).exists).toBe(true);
+    } finally {
+      limitSpy.mockRestore();
+    }
   });
 });
 

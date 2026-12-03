@@ -27,6 +27,10 @@ import { MongoAppTemplate } from '@fastgpt/service/core/app/templates/templateSc
 import { migrateAppTemplateWorkflowToCurrent } from '@fastgpt/service/core/app/templates/utils';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
+import * as teamLimit from '@fastgpt/service/support/permission/teamLimit';
+import * as appController from '@fastgpt/service/core/app/controller';
+import * as auditUtil from '@fastgpt/service/support/user/audit/util';
 import { getFakeUsers } from '@test/datas/users';
 import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
@@ -565,17 +569,111 @@ describe('app creation inheritPermission', () => {
 });
 
 describe('generic app creation folder depth', () => {
-  it('validates a parent created in the same transaction', async () => {
+  it('validates a parent created sequentially and records ancestorIds', async () => {
     const { owner } = await getFakeUsers(1);
-    const { mongoSessionRun } = await vi.importActual<
-      typeof import('@fastgpt/service/common/mongo/sessionRun')
-    >('@fastgpt/service/common/mongo/sessionRun');
     const props = { teamId: owner.teamId, tmbId: owner.tmbId, type: AppTypeEnum.folder };
-    const childId = await mongoSessionRun(async (session) => {
-      const parentId = await createapi.onCreateApp({ ...props, name: 'parent', session });
-      return createapi.onCreateApp({ ...props, name: 'child', parentId, session });
+    const parentId = await createapi.onCreateApp({ ...props, name: 'parent' });
+    const childId = await createapi.onCreateApp({ ...props, name: 'child', parentId });
+    expect((await MongoApp.findById(childId).lean())?.ancestorIds.map(String)).toEqual([parentId]);
+  });
+
+  it('holds the quota lock through transaction commit and skips post-commit side effects when lease is lost', async () => {
+    const { owner } = await getFakeUsers(1);
+    const parentId = await createapi.onCreateApp({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      name: 'parent-folder',
+      type: AppTypeEnum.folder
     });
-    expect((await MongoApp.findById(childId).lean())?.ancestorIds).toHaveLength(1);
+    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
+      '@fastgpt/service/common/mongo/sessionRun'
+    );
+    const events: string[] = [];
+    let inQuotaLock = false;
+    const sessionRunSpy = vi
+      .spyOn(sessionRunModule, 'mongoSessionRun')
+      .mockImplementation(async (fn, options) => {
+        const startedInLock = inQuotaLock;
+        const result = await actualSessionRun.mongoSessionRun(fn, options);
+        if (startedInLock) {
+          events.push('committed');
+        }
+        return result;
+      });
+    const updateParentSpy = vi
+      .spyOn(appController, 'updateParentFoldersUpdateTime')
+      .mockImplementation(async () => {
+        events.push('update-parent');
+      });
+    const auditSpy = vi.spyOn(auditUtil, 'addAuditLog').mockImplementation(async () => {
+      events.push('audit-log');
+    });
+    const lockSpy = vi
+      .spyOn(teamLimit, 'withTeamResourceQuotaLock')
+      .mockImplementationOnce(async (_opts, fn) => {
+        inQuotaLock = true;
+        events.push('lock-enter');
+        try {
+          return await fn({
+            signal: new AbortController().signal,
+            assertValid: () => {
+              events.push('assert-valid');
+            }
+          });
+        } finally {
+          inQuotaLock = false;
+          events.push('lock-exit');
+        }
+      })
+      .mockImplementationOnce(async (_opts, fn) => {
+        inQuotaLock = true;
+        try {
+          return await fn({
+            signal: new AbortController().signal,
+            assertValid: () => {
+              throw new Error('lease lost before commit');
+            }
+          });
+        } finally {
+          inQuotaLock = false;
+        }
+      });
+
+    try {
+      const committedId = await createapi.onCreateApp({
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        parentId,
+        name: 'committed-app',
+        type: AppTypeEnum.simple
+      });
+      expect(await MongoApp.findById(committedId).lean()).not.toBeNull();
+      // 锁必须覆盖完整事务提交；父目录时间更新与审计日志只在锁退出（事务提交）后触发。
+      expect(events.indexOf('lock-enter')).toBe(0);
+      expect(events.indexOf('assert-valid')).toBeGreaterThan(0);
+      expect(events.indexOf('committed')).toBeGreaterThan(events.indexOf('assert-valid'));
+      expect(events.indexOf('lock-exit')).toBeGreaterThan(events.indexOf('committed'));
+      expect(events.indexOf('update-parent')).toBeGreaterThan(events.indexOf('lock-exit'));
+      expect(events.indexOf('audit-log')).toBeGreaterThan(events.indexOf('lock-exit'));
+
+      events.length = 0;
+      await expect(
+        createapi.onCreateApp({
+          teamId: owner.teamId,
+          tmbId: owner.tmbId,
+          parentId,
+          name: 'aborted-on-lease-loss',
+          type: AppTypeEnum.simple
+        })
+      ).rejects.toThrow('lease lost before commit');
+      expect(await MongoApp.countDocuments({ name: 'aborted-on-lease-loss' })).toBe(0);
+      expect(events).toEqual([]);
+    } finally {
+      sessionRunSpy.mockRestore();
+      lockSpy.mockRestore();
+      updateParentSpy.mockRestore();
+      auditSpy.mockRestore();
+    }
   });
 
   it.each([AppTypeEnum.folder, AppTypeEnum.toolFolder])(

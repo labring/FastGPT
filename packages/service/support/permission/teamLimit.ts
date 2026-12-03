@@ -1,3 +1,5 @@
+import { quotaLock, type QuotaLockResource } from '@fastgpt/dal/redis/lease/quotaLock';
+import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { getTeamPlanStatus, getTeamStandPlan, teamPoint } from '../../support/wallet/sub/utils';
 import { MongoApp } from '../../core/app/schema';
 import { MongoDataset } from '../../core/dataset/schema';
@@ -5,12 +7,45 @@ import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
 import type { TeamPlanStatusType } from '@fastgpt/global/support/wallet/sub/type';
-import { AppTypeList, ToolTypeList, AppFolderTypeList } from '@fastgpt/global/core/app/constants';
+import {
+  type AppTypeEnum,
+  AppTypeList,
+  ToolTypeList,
+  AppFolderTypeList
+} from '@fastgpt/global/core/app/constants';
 import { countEffectiveTeamMembers } from '../user/team/controller';
 import { getVectorCountByTeamId } from '../../common/vectorDB/controller';
 import { ReadPreference } from '../../common/mongo';
 import { getSystemInstanceConfig } from '../../common/system/systemInstanceConfig/runtime';
 import { logInstanceConfigRead } from '../../common/system/migrationCoverageLog';
+
+/** 将应用类型映射为配额锁对应的资源域，确保普通应用、工具与文件夹互不阻塞。 */
+export const getAppQuotaResource = (type: AppTypeEnum): 'app' | 'tool' | 'appFolder' => {
+  if (AppFolderTypeList.includes(type)) return 'appFolder';
+  if (ToolTypeList.includes(type)) return 'tool';
+  return 'app';
+};
+
+/**
+ * 串行化「配额计数校验 + 资源创建提交」临界区，防止并发绕过团队或 License 数量上限。
+ * 启用实例级 License 上限时直接持单把实例锁（天然覆盖同团队互斥），否则持团队锁。
+ */
+export const withTeamResourceQuotaLock = <T>(
+  { teamId, resource }: { teamId: string; resource: QuotaLockResource },
+  fn: (lease: RedisLeaseContext) => Promise<T>
+): Promise<T> => {
+  const licenseData = getSystemInstanceConfig().license.data;
+  const isInstanceWide =
+    (resource === 'app' && typeof licenseData?.maxApps === 'number' && licenseData.maxApps > 0) ||
+    (resource === 'dataset' &&
+      typeof licenseData?.maxDatasets === 'number' &&
+      licenseData.maxDatasets > 0);
+
+  return quotaLock.withLock(
+    isInstanceWide ? { scope: 'instance', resource } : { scope: 'team', teamId, resource },
+    fn
+  );
+};
 
 export type TeamAIPointBalance = Pick<TeamPlanStatusType, 'totalPoints' | 'usedPoints'>;
 
@@ -166,7 +201,7 @@ export const checkDatasetIndexLimit = async ({
 
 export const checkTeamDatasetLimit = async (teamId: string) => {
   const [{ standard }, datasetCount] = await Promise.all([
-    getTeamStandPlan({ teamId }),
+    getTeamStandPlan({ teamId, readPreference: ReadPreference.PRIMARY }),
     MongoDataset.countDocuments({
       teamId,
       type: { $ne: DatasetTypeEnum.folder }

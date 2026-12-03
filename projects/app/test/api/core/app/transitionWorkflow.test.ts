@@ -17,6 +17,9 @@ import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { AgentSkillSourceEnum, AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { ImageRepoToken } from '@fastgpt/dal/db/repos/image/repo';
+import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
@@ -155,13 +158,23 @@ describe('Transition workflow', () => {
     );
   });
 
-  it('rejects a new workflow at the Agent limit but allows conversion in place', async () => {
+  it('rejects a new workflow at the Agent limit without leaking legacy Mongo avatar copies and allows conversion in place', async () => {
     configureAgentQuota();
     const { owner } = await getFakeUsers(0);
+    const imageRepo = injectRepo(ImageRepoToken);
+    const sourceImage = await imageRepo.create({
+      data: {
+        teamId: owner.teamId,
+        binary: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+        metadata: { mime: 'image/png' }
+      }
+    });
+    const legacyAvatarUrl = `${imageBaseUrl}${sourceImage._id}.png`;
     const sourceId = await createapi.onCreateApp({
       teamId: owner.teamId,
       tmbId: owner.tmbId,
       name: 'source',
+      avatar: legacyAvatarUrl,
       type: AppTypeEnum.simple,
       nodes: []
     });
@@ -180,6 +193,7 @@ describe('Transition workflow', () => {
     });
     expect(denied.error).toBe(TeamErrEnum.appAmountNotEnough);
     expect(await MongoAppVersion.countDocuments()).toBe(1);
+    expect(await imageRepo.deleteByTeam({ teamId: owner.teamId })).toBe(1);
 
     const converted = await Call<TransitionWorkflowBodyType>(transitionapi.default, {
       auth: owner,
