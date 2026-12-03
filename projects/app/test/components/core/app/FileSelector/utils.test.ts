@@ -11,6 +11,7 @@ import {
   isFileSelectorUploading,
   markFileSelectorUploadError,
   markFileSelectorUploading,
+  markFileSelectorUploadProgress,
   markFileSelectorUploadSuccess,
   mergeFileSelectorExternalValue,
   sanitizeFileSelectValue
@@ -224,7 +225,7 @@ describe('applyFileSelectorLinkInference', () => {
     ]);
   });
 
-  it('识别为图片时预览图标回退为原图片 URL', () => {
+  it('识别为图片时保留名称与类型，列表使用本地图片图标而非第三方 URL', () => {
     const next = applyFileSelectorLinkInference({
       files: [baseFile],
       id: 'link-1',
@@ -235,7 +236,7 @@ describe('applyFileSelectorLinkInference', () => {
     expect(next?.[0]).toMatchObject({
       name: 'photo.png',
       type: ChatFileTypeEnum.image,
-      icon: baseFile.url
+      icon: 'image'
     });
   });
 
@@ -382,7 +383,7 @@ describe('FileSelector upload state', () => {
     ).toBe(false);
   });
 
-  it('上传成功或失败后清理 process，避免完成文件继续显示 loading', () => {
+  it('上传成功或失败后按条目 ID 不可变更新并清理 process，避免完成文件继续显示 loading', () => {
     const files: FileSelectorRenderItemType[] = [
       {
         id: 'file-id',
@@ -393,30 +394,84 @@ describe('FileSelector upload state', () => {
       }
     ];
 
-    markFileSelectorUploadSuccess({
+    const uploaded = markFileSelectorUploadSuccess({
       files,
       id: 'file-id',
       key: 'apps/app/chat/file.png',
       url: 'https://signed-url.example.com/file.png'
     });
 
-    expect(files[0]).toMatchObject({
+    expect(uploaded[0]).toMatchObject({
       key: 'apps/app/chat/file.png',
       url: 'https://signed-url.example.com/file.png'
     });
-    expect(files[0].process).toBeUndefined();
-    expect(isFileSelectorUploading(files[0])).toBe(false);
+    expect(uploaded[0].process).toBeUndefined();
+    expect(isFileSelectorUploading(uploaded[0])).toBe(false);
 
-    files[0].process = 60;
-    markFileSelectorUploadError({
-      files,
+    const errored = markFileSelectorUploadError({
+      files: markFileSelectorUploadProgress({ files: uploaded, id: 'file-id', process: 60 }),
       id: 'file-id',
       error: 'upload failed'
     });
 
-    expect(files[0].error).toBe('upload failed');
-    expect(files[0].process).toBeUndefined();
-    expect(isFileSelectorUploading(files[0])).toBe(false);
+    expect(errored[0].error).toBe('upload failed');
+    expect(errored[0].process).toBeUndefined();
+    expect(isFileSelectorUploading(errored[0])).toBe(false);
+  });
+
+  it('外链识别先返回、并发上传进度和完成后，不会覆盖已回填的外链名称和类型', () => {
+    const initialFiles: FileSelectorRenderItemType[] = [
+      {
+        id: 'upload-1',
+        name: 'local.txt',
+        type: ChatFileTypeEnum.document,
+        status: 1,
+        process: 0
+      },
+      {
+        id: 'link-1',
+        name: 'https://example.com/download?token=abc',
+        url: 'https://example.com/download?token=abc',
+        type: ChatFileTypeEnum.unknown,
+        status: 1,
+        icon: 'file/fill/file'
+      }
+    ];
+
+    // 1. 外链识别先返回，生成新列表
+    const afterInfer = applyFileSelectorLinkInference({
+      files: initialFiles,
+      id: 'link-1',
+      url: 'https://example.com/download?token=abc',
+      inferred: { type: ChatFileTypeEnum.document, filename: 'report.pdf' }
+    });
+    expect(afterInfer).toBeDefined();
+
+    // 2. 上传进度与成功基于最新列表按 ID 更新，不能退回旧数组中的裸外链
+    const afterProgress = markFileSelectorUploadProgress({
+      files: afterInfer!,
+      id: 'upload-1',
+      process: 50
+    });
+    const afterUpload = markFileSelectorUploadSuccess({
+      files: afterProgress,
+      id: 'upload-1',
+      key: 'apps/app/chat/local.txt',
+      url: 'https://signed-url.example.com/local.txt'
+    });
+
+    expect(sanitizeFileSelectValue(afterUpload)).toEqual([
+      {
+        key: 'apps/app/chat/local.txt',
+        name: 'local.txt',
+        type: ChatFileTypeEnum.document
+      },
+      {
+        url: 'https://example.com/download?token=abc',
+        name: 'report.pdf',
+        type: ChatFileTypeEnum.document
+      }
+    ]);
   });
 
   it('刚选择的本地文件即使还没有 process，也应视为上传中', () => {
@@ -438,6 +493,34 @@ describe('FileSelector display icon', () => {
         key: 'chat/files/image.png'
       })
     ).toBe('image');
+  });
+
+  it('已保存的外部图片链接使用本地图标，避免渲染列表时向第三方发 GET 请求', () => {
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.image,
+        name: 'photo.png',
+        url: 'https://example.com/opaque?token=1'
+      })
+    ).toBe('image');
+
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.image,
+        name: 'https://example.com/opaque?token=1',
+        url: 'https://example.com/opaque?token=1'
+      })
+    ).toBe('image');
+
+    // 私有已上传图片（带 key）保留预览图
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.image,
+        name: 'image.png',
+        key: 'chat/files/image.png',
+        url: 'https://signed-url.example.com/image.png'
+      })
+    ).toBe('https://signed-url.example.com/image.png');
   });
 
   it('非图片 URL 文件缺少名称时，使用 URL 推断文件图标', () => {

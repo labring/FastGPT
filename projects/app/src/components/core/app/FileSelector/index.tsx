@@ -51,6 +51,7 @@ import {
   isFileSelectorUploading,
   markFileSelectorUploadError,
   markFileSelectorUploading,
+  markFileSelectorUploadProgress,
   markFileSelectorUploadSuccess,
   mergeFileSelectorExternalValue,
   sanitizeFileSelectValue
@@ -452,33 +453,37 @@ const FileSelector = ({
               onProgress: (loaded, total) => {
                 if (!total) return;
                 const percent = Math.round((loaded / total) * 100);
-                files.forEach((item) => {
-                  if (item.id === file.id) {
-                    item.process = percent;
-                  }
-                });
-                handleChangeFiles(files, false);
+                handleChangeFiles(
+                  markFileSelectorUploadProgress({
+                    files: fileListRef.current,
+                    id: file.id,
+                    process: percent
+                  }),
+                  false
+                );
               },
               t,
               maxSize
             });
             await uploader.upload();
 
-            // Update file url and key
-            markFileSelectorUploadSuccess({
-              files,
-              id: file.id,
-              key,
-              url: previewUrl
-            });
-            handleChangeFiles(files);
+            // Update file url and key on the latest list to avoid clobbering concurrent updates
+            handleChangeFiles(
+              markFileSelectorUploadSuccess({
+                files: fileListRef.current,
+                id: file.id,
+                key,
+                url: previewUrl
+              })
+            );
           } catch (error) {
-            markFileSelectorUploadError({
-              files,
-              id: file.id,
-              error: getErrText(error)
-            });
-            handleChangeFiles(files);
+            handleChangeFiles(
+              markFileSelectorUploadError({
+                files: fileListRef.current,
+                id: file.id,
+                error: getErrText(error)
+              })
+            );
           } finally {
             setFileUploadingCount((state) => Math.max(0, state - 1));
           }
@@ -558,11 +563,11 @@ const FileSelector = ({
             })
         )
       );
-      const newFiles = [...loadFiles, ...fileList];
+      const newFiles = [...loadFiles, ...fileListRef.current];
       handleChangeFiles(newFiles, false);
       uploadFiles(newFiles);
     },
-    [maxSelectFiles, fileList, handleChangeFiles, uploadFiles, toast, t, maxSize]
+    [maxSelectFiles, fileList.length, handleChangeFiles, uploadFiles, toast, t, maxSize]
   );
   const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -683,14 +688,11 @@ const FileSelector = ({
             type,
             url: trimmedUrl,
             name: trimmedUrl,
-            icon:
-              type === ChatFileTypeEnum.image
-                ? trimmedUrl
-                : getFileSelectorDisplayIcon({
-                    type,
-                    url: trimmedUrl,
-                    name: trimmedUrl
-                  })
+            icon: getFileSelectorDisplayIcon({
+              type,
+              url: trimmedUrl,
+              name: trimmedUrl
+            })
           }
         ]);
 

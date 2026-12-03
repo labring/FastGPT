@@ -1,6 +1,10 @@
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { getFileIcon } from '@fastgpt/global/common/file/icon';
-import { normalizeChatFileType } from '@fastgpt/global/core/chat/file/utils';
+import {
+  isChatFileResolvedType,
+  normalizeChatFileType
+} from '@fastgpt/global/core/chat/file/utils';
+import type { InferUrlFileTypeResponse } from '@fastgpt/global/openapi/common/file/api';
 import { isEqual } from 'lodash-es';
 import type {
   FileSelectorInputObjectItemType,
@@ -119,18 +123,20 @@ export const isFileSelectorPreviewUrlMissing = <
 
 /**
  * 统一生成预览区图标。
- * 图片优先使用可访问 URL；非图片使用文件名/URL/key 推断出的通用文件图标。
+ * 已上传私有图片（有 key）或本地 data URL 展示图片缩略图；外部链接仅使用本地图标，避免列表渲染期触发第三方 GET。
  */
 export const getFileSelectorDisplayIcon = (
   file: Pick<FileSelectorRenderItemType, 'type' | 'url' | 'icon' | 'name' | 'key'>
 ) => {
   const fallbackIcon = getFileIcon(file.name || file.url || file.key);
+  const localIcon = file.icon && !/^https?:\/\//i.test(file.icon) ? file.icon : undefined;
 
   if (file.type === ChatFileTypeEnum.image) {
-    return file.url || file.icon || fallbackIcon;
+    if (file.key && file.url) return file.url;
+    return localIcon || getFileIcon(file.name || file.url || file.key, 'image');
   }
 
-  return file.icon || fallbackIcon;
+  return localIcon || fallbackIcon;
 };
 
 /**
@@ -174,7 +180,7 @@ export const applyFileSelectorLinkInference = ({
   files: FileSelectorRenderItemType[];
   id: string;
   url: string;
-  inferred: { type: ChatFileTypeEnum; filename?: string };
+  inferred: InferUrlFileTypeResponse;
 }): FileSelectorRenderItemType[] | undefined => {
   const index = files.findIndex((file) => file.id === id && !file.key && file.url === url);
   if (index === -1) return;
@@ -182,10 +188,9 @@ export const applyFileSelectorLinkInference = ({
   const target = files[index];
   const nextName =
     inferred.filename && inferred.filename.includes('.') ? inferred.filename : target.name;
-  const nextType =
-    inferred.type !== ChatFileTypeEnum.unknown && inferred.type !== ChatFileTypeEnum.file
-      ? inferred.type
-      : inferFileSelectorType(nextName);
+  const nextType = isChatFileResolvedType(inferred.type)
+    ? inferred.type
+    : inferFileSelectorType(nextName);
 
   if (nextName === target.name && nextType === target.type) return;
 
@@ -234,7 +239,22 @@ export const markFileSelectorUploading = (files: FileSelectorRenderItemType[]) =
 };
 
 /**
- * 上传成功后补齐后端 key 和临时预览 URL。默认 emit 只保留 key，临时调试可保留预览 URL。
+ * 按条目 ID 不可变更新上传进度，避免覆盖同列表中其他并发更新（如外链识别回填）。
+ */
+export const markFileSelectorUploadProgress = ({
+  files,
+  id,
+  process
+}: {
+  files: FileSelectorRenderItemType[];
+  id: string;
+  process: number;
+}): FileSelectorRenderItemType[] =>
+  files.map((item) => (item.id === id ? { ...item, process } : item));
+
+/**
+ * 按条目 ID 不可变回填上传成功后的后端 key 与临时预览 URL。
+ * 默认 emit 只保留 key，临时调试可保留预览 URL。
  */
 export const markFileSelectorUploadSuccess = ({
   files,
@@ -246,18 +266,19 @@ export const markFileSelectorUploadSuccess = ({
   id: string;
   key: string;
   url: string;
-}) => {
-  files.forEach((item) => {
-    if (item.id === id) {
-      item.url = url;
-      item.key = key;
-      delete item.process;
-    }
+}): FileSelectorRenderItemType[] =>
+  files.map((item) => {
+    if (item.id !== id) return item;
+    const { process: _process, ...rest } = item;
+    return {
+      ...rest,
+      key,
+      url
+    };
   });
-};
 
 /**
- * 上传失败只保留错误态，不再继续把该文件当作上传中。
+ * 按条目 ID 不可变记录上传失败状态，不再继续把该文件当作上传中。
  */
 export const markFileSelectorUploadError = ({
   files,
@@ -267,11 +288,12 @@ export const markFileSelectorUploadError = ({
   files: FileSelectorRenderItemType[];
   id: string;
   error: string;
-}) => {
-  files.forEach((item) => {
-    if (item.id === id) {
-      item.error = error;
-      delete item.process;
-    }
+}): FileSelectorRenderItemType[] =>
+  files.map((item) => {
+    if (item.id !== id) return item;
+    const { process: _process, ...rest } = item;
+    return {
+      ...rest,
+      error
+    };
   });
-};

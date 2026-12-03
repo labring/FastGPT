@@ -13,7 +13,7 @@ import {
   assertFileUrlInferRateLimit,
   type FileUrlInferRateLimitParams
 } from '@fastgpt/service/common/rateLimit/interface/file';
-import { getClientIpFromRequest } from '@fastgpt/service/common/security/clientIp';
+import { getTrustedClientIpFromRequest } from '@fastgpt/service/common/security/clientIp';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { authOutLink } from '@fastgpt/service/support/permission/publish/authChat';
@@ -44,7 +44,7 @@ async function handler(
       return {
         type: 'outLink',
         outLinkId: String(outLinkConfig._id),
-        ip: getClientIpFromRequest(req) ?? 'unknown'
+        ip: getTrustedClientIpFromRequest(req) ?? 'unknown'
       };
     }
 
