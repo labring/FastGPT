@@ -1,6 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { BullMQBinding, type Queue, type Worker } from '@fastgpt/dal/redis/bullmq';
-import type { RedisRuntimeLogger } from '@fastgpt/dal/redis/runtime';
 import {
   AppDeleteMQService,
   appDeleteMQService
@@ -13,31 +11,7 @@ import {
 import { CollectionUpdateMQService } from '@fastgpt/dal/redis/bullmq/services/collectionUpdate';
 import { S3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq/services/s3FileDelete';
 import { SkillDeleteMQService } from '@fastgpt/dal/redis/bullmq/services/skillDelete';
-
-type QueueStub = Partial<Pick<Queue, 'add' | 'getJob'>>;
-type WorkerStub = Partial<Pick<Worker, 'name'>>;
-
-const createLogger = () => ({
-  info: vi.fn<RedisRuntimeLogger['info']>(),
-  warn: vi.fn<RedisRuntimeLogger['warn']>(),
-  error: vi.fn<RedisRuntimeLogger['error']>()
-});
-
-const createBinding = ({
-  queue,
-  worker,
-  logger = createLogger()
-}: {
-  queue?: QueueStub;
-  worker?: WorkerStub;
-  logger?: RedisRuntimeLogger;
-} = {}) => {
-  const binding = new BullMQBinding();
-  vi.spyOn(binding, 'getQueue').mockReturnValue((queue ?? {}) as Queue);
-  vi.spyOn(binding, 'getWorker').mockReturnValue((worker ?? {}) as Worker);
-  vi.spyOn(binding, 'getLogger').mockReturnValue(logger);
-  return binding;
-};
+import { createBinding, createLogger } from './bullmqTestHelpers';
 
 describe('BullMQ business services', () => {
   beforeEach(() => {

@@ -1,3 +1,7 @@
+/** 判断值是否为非 null、非数组的普通对象记录，供边界解析收窄为 Record<string, unknown>。 */
+export const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 export const delay = (ms: number) =>
   new Promise((resolve) => {
     setTimeout(() => {

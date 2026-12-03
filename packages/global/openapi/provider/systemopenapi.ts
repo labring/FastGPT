@@ -3,7 +3,11 @@ import { openApiDocumentOptions } from '../generation';
 import { setRequiredRequestExamples } from '../requiredExamples';
 import { SystemOpenApiTagMap } from '../tag';
 import { openAPIPaths } from '../path';
-import type { OpenAPIPath } from '../type';
+import {
+  HTTP_METHOD_KEYS,
+  type DefinedOpenAPIPath,
+  type DefinedOpenAPIPathItem
+} from './constants';
 
 const ApiKeyTagNameMap: Record<string, string> = {
   [SystemOpenApiTagMap.appLog]: '应用日志',
@@ -50,21 +54,6 @@ export const tagGroups = [
       ApiKeyTagNameMap[SystemOpenApiTagMap.datasetSearch]
     ]
   }
-];
-
-type DefinedOpenAPIPath = NonNullable<OpenAPIPath>;
-type DefinedOpenAPIPathItem = NonNullable<DefinedOpenAPIPath[string]>;
-type HttpMethodKey = 'get' | 'put' | 'post' | 'delete' | 'options' | 'head' | 'patch' | 'trace';
-
-const HTTP_METHOD_KEYS: readonly HttpMethodKey[] = [
-  'get',
-  'put',
-  'post',
-  'delete',
-  'options',
-  'head',
-  'patch',
-  'trace'
 ];
 
 /**

@@ -3,22 +3,11 @@ import { openApiDocumentOptions } from '../generation';
 import { setRequiredRequestExamples } from '../requiredExamples';
 import { openAPIPaths, openAPITagGroups } from '../path';
 import { SystemOpenApiTagMap } from '../tag';
-import type { OpenAPIPath } from '../type';
-
-type DefinedOpenAPIPath = NonNullable<OpenAPIPath>;
-type DefinedOpenAPIPathItem = NonNullable<DefinedOpenAPIPath[string]>;
-type HttpMethodKey = 'get' | 'put' | 'post' | 'delete' | 'options' | 'head' | 'patch' | 'trace';
-
-const HTTP_METHOD_KEYS: readonly HttpMethodKey[] = [
-  'get',
-  'put',
-  'post',
-  'delete',
-  'options',
-  'head',
-  'patch',
-  'trace'
-];
+import {
+  HTTP_METHOD_KEYS,
+  type DefinedOpenAPIPath,
+  type DefinedOpenAPIPathItem
+} from './constants';
 
 /**
  * Dev API 是完整开发者文档，SystemOpenAPI 标签只作为 systemopenapi 的筛选标记。

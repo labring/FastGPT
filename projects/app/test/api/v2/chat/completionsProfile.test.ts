@@ -1,5 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { z } from 'zod';
+import type {
+  RequestProfilePayload,
+  RequestProfilePayloadSchema as RequestProfilePayloadSchemaType
+} from '@fastgpt/service/common/profiling';
 
 vi.unmock('@fastgpt/service/common/http/entry');
 
@@ -68,15 +71,10 @@ vi.mock('@/service/support/permission/auth/chatCompletion', () => ({
   authChatCompletionHeaderRequest: mocks.authChatCompletionHeaderRequest
 }));
 
-const ProfilePayloadSchema = z.object({
-  ok: z.boolean(),
-  error: z.string().optional()
-});
-type ProfilePayload = z.infer<typeof ProfilePayloadSchema>;
-
 let handler: (req: any, res: any) => Promise<unknown>;
+let requestProfilePayloadSchema: typeof RequestProfilePayloadSchemaType;
 
-const getLastProfile = (): ProfilePayload => {
+const getLastProfile = (): RequestProfilePayload => {
   const profileCall = mocks.logger.info.mock.calls
     .map(([message]) => String(message))
     .findLast((message) => message.startsWith('Request profile '));
@@ -89,7 +87,7 @@ const getLastProfile = (): ProfilePayload => {
       .replaceAll('{{', '{')
       .replaceAll('}}', '}')
   );
-  return ProfilePayloadSchema.parse(parsed);
+  return requestProfilePayloadSchema.parse(parsed);
 };
 
 const createRes = () => {
@@ -126,6 +124,8 @@ const createReq = (profile = true) => ({
 describe('v2 chat completion profile status', () => {
   beforeAll(async () => {
     vi.resetModules();
+    ({ RequestProfilePayloadSchema: requestProfilePayloadSchema } =
+      await import('@fastgpt/service/common/profiling'));
     handler = (await import('@/pages/api/v2/chat/completions')).default;
   });
 

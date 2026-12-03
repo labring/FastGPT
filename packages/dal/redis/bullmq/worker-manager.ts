@@ -1,30 +1,15 @@
 import { Worker, type Processor, type WorkerOptions } from 'bullmq';
 import type { RedisRuntime } from '../runtime/connection';
 import type { RedisRuntimeLogger } from '../types';
-import { closeWithTimeout, forceDisconnect } from './close';
+import { closeWithTimeout, forceDisconnect, getDisconnectableConnection } from './close';
 import { delay } from './constants';
 import { BullMQLifecycleListeners } from './listeners';
 import type {
-  BullMQDisconnectable,
   BullMQEventListener,
   BullMQRuntimeState,
   BullMQWorkerLifecycleOptions,
   WorkerListenerSnapshot
 } from './types';
-
-const isBullMQDisconnectable = (value: unknown): value is BullMQDisconnectable =>
-  typeof value === 'object' &&
-  value !== null &&
-  'disconnect' in value &&
-  typeof value.disconnect === 'function';
-
-const getDisconnectableConnection = (
-  target: object,
-  key: 'connection' | 'blockingConnection'
-): BullMQDisconnectable | undefined => {
-  const conn: unknown = Reflect.get(target, key);
-  return isBullMQDisconnectable(conn) ? conn : undefined;
-};
 
 /** 管理 Worker 的创建、异常恢复、业务 listener 迁移和有序关闭。 */
 export class BullMQWorkerManager {

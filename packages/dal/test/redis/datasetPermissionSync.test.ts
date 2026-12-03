@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { DelayedError } from 'bullmq';
-import { BullMQBinding, type Job, type Queue, type Worker } from '@fastgpt/dal/redis/bullmq';
 import {
   DatasetPermissionSyncMQService,
   getDatasetPermissionSyncJobKey,
@@ -13,26 +12,14 @@ import {
   type WithLeaseOptions
 } from '@fastgpt/dal/redis/caches';
 import { QueueNames } from '@fastgpt/dal/redis/bullmq/names';
-import type { RedisRuntimeLogger } from '@fastgpt/dal/redis/runtime';
 import { DatasetStatusEnum } from '@fastgpt/global/core/dataset/constants';
+import {
+  createBinding as createBullMQBinding,
+  getWrappedProcessor,
+  type QueueStub
+} from './bullmqTestHelpers';
 
-type QueueStub = Partial<
-  Pick<Queue, 'add' | 'getActive' | 'getWaiting' | 'getDelayed' | 'getFailed' | 'getFailedCount'>
->;
-
-const createBinding = (queue: QueueStub) => {
-  const logger = {
-    info: vi.fn<RedisRuntimeLogger['info']>(),
-    warn: vi.fn<RedisRuntimeLogger['warn']>(),
-    error: vi.fn<RedisRuntimeLogger['error']>()
-  };
-  const binding = new BullMQBinding();
-  const getQueueSpy = vi.spyOn(binding, 'getQueue').mockReturnValue(queue as Queue);
-  const workerStub: Pick<Worker, never> = {};
-  const getWorkerSpy = vi.spyOn(binding, 'getWorker').mockReturnValue(workerStub as Worker);
-  const getLoggerSpy = vi.spyOn(binding, 'getLogger').mockReturnValue(logger);
-  return Object.assign(binding, { logger, getQueueSpy, getWorkerSpy, getLoggerSpy });
-};
+const createBinding = (queue: QueueStub) => createBullMQBinding({ queue });
 
 type FakeJob = {
   id: string;
@@ -76,21 +63,6 @@ const allowLease = () =>
   vi.fn(async ({ fn }: WithLeaseOptions<unknown>) =>
     fn({ signal: new AbortController().signal, assertValid: vi.fn() })
   );
-
-/** 取出 getWorker 收到的包装后 processor。 */
-const getWrappedProcessor = (binding: ReturnType<typeof createBinding>) => {
-  const processor = binding.getWorkerSpy.mock.calls[0]?.[1];
-  if (typeof processor !== 'function') {
-    throw new Error('Expected getWorker to be called with a processor function');
-  }
-  return (job: FakeJob, token?: string) => {
-    const partialJob: Pick<
-      Job<DatasetPermissionSyncJobData>,
-      'id' | 'name' | 'data' | 'moveToDelayed' | 'remove'
-    > = job;
-    return processor(partialJob as Job, token);
-  };
-};
 
 describe('getDatasetPermissionSyncJobKey', () => {
   it('dedups full sync by dataset id', () => {

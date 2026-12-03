@@ -1,3 +1,4 @@
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { ChatRoleEnum } from '@fastgpt/global/core/chat/constants';
 import type { ChatItemMiniType, UserChatItemFileItemType } from '@fastgpt/global/core/chat/type';
 import { createChatFilePreviewUrlGetter } from '../../common/s3/sources/chat';
@@ -21,7 +22,7 @@ type InteractiveWithChildrenResponse = WorkflowInteractiveResponseType & {
 };
 
 const isWorkflowToolInputRecord = (item: unknown): item is WorkflowToolInputRecord =>
-  typeof item === 'object' && item !== null && !Array.isArray(item);
+  isPlainRecord(item);
 
 const formatFileValueList = (value: RuntimeValue): ChatFileValueWithPreview[] => {
   if (!Array.isArray(value)) return [];

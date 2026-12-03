@@ -1,20 +1,8 @@
 import { Queue, type QueueOptions } from 'bullmq';
 import type { RedisRuntime } from '../runtime/connection';
 import type { RedisRuntimeLogger } from '../types';
-import { closeWithTimeout, forceDisconnect } from './close';
-import type { BullMQDisconnectable } from './types';
+import { closeWithTimeout, forceDisconnect, getDisconnectableConnection } from './close';
 import { BullMQLifecycleListeners } from './listeners';
-
-const isBullMQDisconnectable = (value: unknown): value is BullMQDisconnectable =>
-  typeof value === 'object' &&
-  value !== null &&
-  'disconnect' in value &&
-  typeof value.disconnect === 'function';
-
-const getDisconnectableConnection = (target: object): BullMQDisconnectable | undefined => {
-  const conn: unknown = Reflect.get(target, 'connection');
-  return isBullMQDisconnectable(conn) ? conn : undefined;
-};
 
 /** 管理 Queue 的创建、复用、错误 listener 和有序关闭。 */
 export class BullMQQueueManager {

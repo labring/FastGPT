@@ -3,14 +3,7 @@ import { FastGptError } from '../src/core/errors';
 import { isUserInputInteractive, isUserSelectInteractive } from '../src/helpers/interactive';
 import { createCursorPaginator, createPageNumPaginator } from '../src/helpers/pagination';
 import { FastGPT } from '../src/index';
-
-const parseJsonRecord = (raw: unknown): Record<string, unknown> => {
-  const parsed: unknown = JSON.parse(String(raw));
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error('Expected JSON object body');
-  }
-  return parsed as Record<string, unknown>;
-};
+import { parseJsonRecord } from './testUtils';
 
 const parseOffsetPageBody = (raw: unknown): { offset: number; pageSize: number } => {
   const body = parseJsonRecord(raw);

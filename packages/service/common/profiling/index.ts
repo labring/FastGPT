@@ -1,11 +1,40 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
 import type { Histogram } from '@opentelemetry/api';
+import z from 'zod';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '../logger';
 
 /** 稳定的入口标识，使用规范化 HTTP 路由或 RPC 入口区分请求来源。 */
 export type RequestProfileKind = string;
+
+/** 单次请求 profile 汇总日志的权威结构契约。 */
+export const RequestProfilePayloadSchema = z.object({
+  kind: z.string(),
+  toolName: z.string().optional(),
+  ok: z.boolean(),
+  error: z.string().optional(),
+  totalMs: z.number(),
+  stages: z.record(
+    z.string(),
+    z.object({
+      n: z.number(),
+      ms: z.number(),
+      params: z.array(z.record(z.string(), z.unknown())).optional()
+    })
+  ),
+  mongo: z.object({
+    ops: z.number(),
+    ms: z.number(),
+    top: z.record(z.string(), z.number())
+  }),
+  inflight: z.number(),
+  cpuMs: z.number(),
+  elu: z.number(),
+  meta: z.record(z.string(), z.unknown()).optional()
+});
+
+export type RequestProfilePayload = z.infer<typeof RequestProfilePayloadSchema>;
 
 type StageStat = {
   n: number;
@@ -201,7 +230,7 @@ const emit = async (state: ProfileState) => {
     ])
   );
 
-  const payload = {
+  const payload: RequestProfilePayload = {
     kind: state.kind,
     ...(state.toolName === undefined ? {} : { toolName: state.toolName }),
     ok: state.ok,

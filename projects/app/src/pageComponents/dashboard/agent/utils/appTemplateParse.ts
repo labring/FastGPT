@@ -1,3 +1,4 @@
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { getAppType, getDefaultAppForm } from '@fastgpt/global/core/app/utils';
 import {
@@ -81,9 +82,6 @@ export const isDashboardImportAppTypeAllowed = ({
   appType: SupportedImportAppType;
   scene: JsonImportModalScene;
 }) => dashboardImportAppTypesByScene[scene].includes(appType);
-
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const omitNullishEntries = (record: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(

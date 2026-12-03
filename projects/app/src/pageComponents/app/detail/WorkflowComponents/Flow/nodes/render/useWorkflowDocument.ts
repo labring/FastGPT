@@ -41,7 +41,8 @@ export const useGraphQueries = (): WorkflowGraphQueries | undefined => {
  * 非订阅读取，读到的永远是当前值；只读快照与纯函数入参只差 readonly 修饰，
  * 桥接统一在这里做一次，纯函数签名不动。
  */
-const isFlowNodeSnapshot = (
+/** 判断只读节点快照具备 FlowNodeItemType 所需的 nodeId 与 inputs/outputs 数组结构。 */
+export const isFlowNodeSnapshot = (
   node: WorkflowNodeSnapshot | undefined
 ): node is WorkflowNodeSnapshot & FlowNodeItemType =>
   Boolean(

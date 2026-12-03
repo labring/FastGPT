@@ -522,7 +522,8 @@ export const areNodeRectsIntersecting = (left: NodeRect, right: NodeRect) =>
 let nextFallbackFrameHandle = 1;
 const fallbackFrameTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
-const defaultScheduler: DimensionFrameScheduler = {
+/** 默认帧调度器：浏览器走 requestAnimationFrame，Node/Vitest 无 RAF 时降级为 setTimeout 0。 */
+export const defaultDimensionFrameScheduler: DimensionFrameScheduler = {
   schedule: (callback) => {
     if (typeof requestAnimationFrame === 'function') return requestAnimationFrame(callback);
     const id = nextFallbackFrameHandle++;
@@ -578,7 +579,7 @@ const normalizeDimension = (dimension: NodeDimensions) => {
  */
 export const createDimensionBatcher = ({
   onFlush,
-  scheduler = defaultScheduler
+  scheduler = defaultDimensionFrameScheduler
 }: {
   onFlush: (updates: DimensionMeasurement[]) => void;
   scheduler?: DimensionFrameScheduler;

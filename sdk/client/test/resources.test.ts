@@ -1,13 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FastGPT } from '../src/index';
-
-const parseJsonRecord = (raw: unknown): Record<string, unknown> => {
-  const parsed: unknown = JSON.parse(String(raw));
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error('Expected JSON object body');
-  }
-  return parsed as Record<string, unknown>;
-};
+import { parseJsonRecord } from './testUtils';
 
 describe('Generated Domain Resources End-to-End Transport Coverage', () => {
   it('handles rawJson completionsV2 vs SSE completionsV2Stream dual-mode methods', async () => {

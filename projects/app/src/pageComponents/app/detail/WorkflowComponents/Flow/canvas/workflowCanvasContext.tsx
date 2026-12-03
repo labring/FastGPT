@@ -33,6 +33,7 @@ import {
   classifyRenderableGraph,
   createMeasurementQueue,
   createDimensionBatcher,
+  defaultDimensionFrameScheduler,
   getUnmeasuredViewportFitNodeIds,
   getViewportFitNodeIds,
   getViewportFocusNodeIds,
@@ -176,31 +177,7 @@ const defaultViewport: CanvasViewport = {
   height: 0
 };
 
-let nextFallbackFrameHandle = 1;
-const fallbackFrameTimers = new Map<number, ReturnType<typeof setTimeout>>();
-
-const scheduleFrame = (callback: () => void): number => {
-  if (typeof requestAnimationFrame === 'function') return requestAnimationFrame(callback);
-  const id = nextFallbackFrameHandle++;
-  const timer = setTimeout(() => {
-    fallbackFrameTimers.delete(id);
-    callback();
-  }, 0);
-  fallbackFrameTimers.set(id, timer);
-  return id;
-};
-
-const cancelFrame = (handle: number) => {
-  if (typeof cancelAnimationFrame === 'function') {
-    cancelAnimationFrame(handle);
-    return;
-  }
-  const timer = fallbackFrameTimers.get(handle);
-  if (timer !== undefined) {
-    clearTimeout(timer);
-    fallbackFrameTimers.delete(handle);
-  }
-};
+const { schedule: scheduleFrame, cancel: cancelFrame } = defaultDimensionFrameScheduler;
 
 const areSourceHandleCentersEqual = (
   previous: ReadonlyMap<string, { x: number; y: number }> | undefined,

@@ -1,4 +1,5 @@
 import { getNanoid } from '@fastgpt/global/common/string/tools';
+import { isPlainRecord } from '@fastgpt/global/common/system/utils';
 import {
   isNestedParentNodeType,
   type FlowNodeTypeEnum
@@ -29,17 +30,14 @@ import {
   useWorkflowRuntime
 } from '@/web/core/workflow/editor/session/workflowSession';
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 const isCopiedWorkflowNode = (
   value: unknown
 ): value is Node<FlowNodeItemType, FlowNodeTypeEnum> & { type: FlowNodeTypeEnum } =>
-  isRecord(value) &&
+  isPlainRecord(value) &&
   typeof value.type === 'string' &&
   value.type.length > 0 &&
-  isRecord(value.data) &&
-  isRecord(value.position) &&
+  isPlainRecord(value.data) &&
+  isPlainRecord(value.position) &&
   typeof value.position.x === 'number' &&
   typeof value.position.y === 'number';
 

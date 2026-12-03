@@ -1,5 +1,9 @@
 import { Readable } from 'node:stream';
-import { delayWithSignal, throwIfAborted } from '@fastgpt/global/common/system/utils';
+import {
+  delayWithSignal,
+  isPlainRecord,
+  throwIfAborted
+} from '@fastgpt/global/common/system/utils';
 
 const GET_INFO_RETRY_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 1_000;
@@ -40,11 +44,8 @@ export type SealosMigrationClient = {
   deleteDevbox: (name: string, signal?: AbortSignal) => Promise<boolean>;
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 const isSealosDevboxInfo = (value: unknown): value is SealosDevboxInfo =>
-  isRecord(value) && isRecord(value.state) && typeof value.state.phase === 'string';
+  isPlainRecord(value) && isPlainRecord(value.state) && typeof value.state.phase === 'string';
 
 class SealosRequestError extends Error {
   constructor(
@@ -180,7 +181,7 @@ export const createSealosMigrationClient = (
         let parsed: Record<string, unknown> = {};
         try {
           const raw: unknown = rawBody ? JSON.parse(rawBody) : {};
-          parsed = isRecord(raw) ? raw : {};
+          parsed = isPlainRecord(raw) ? raw : {};
         } catch {
           throw new SealosRequestError(
             `Sealos API returned non-JSON response (HTTP ${res.status})`,
@@ -291,7 +292,7 @@ export const createSealosMigrationClient = (
     if (res.notFound) {
       throw new Error(`Sealos Devbox ${name} not found during exec`);
     }
-    const execData = isRecord(res.data) ? res.data : undefined;
+    const execData = isPlainRecord(res.data) ? res.data : undefined;
     return {
       exitCode: Number(execData?.exitCode ?? -1),
       stdout: typeof execData?.stdout === 'string' ? execData.stdout : '',

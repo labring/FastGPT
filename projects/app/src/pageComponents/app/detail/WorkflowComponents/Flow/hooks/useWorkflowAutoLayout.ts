@@ -4,10 +4,7 @@ import { cloneDeep } from 'lodash-es';
 import dagre from '@dagrejs/dagre';
 import type { Node } from '@xyflow/react';
 import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
-import type {
-  WorkflowNodeSnapshot,
-  WorkflowSnapshot
-} from '@fastgpt/global/core/workflow/editor/types';
+import type { WorkflowSnapshot } from '@fastgpt/global/core/workflow/editor/types';
 import type { FlowNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { useWorkflowActions } from '@/web/core/workflow/editor/react/useWorkflow';
 import { useWorkflowRuntime } from '@/web/core/workflow/editor/session/workflowSession';
@@ -16,6 +13,7 @@ import {
   useWorkflowCanvasRendererValue,
   useWorkflowCanvasValue
 } from '../canvas/workflowCanvasContext';
+import { isFlowNodeSnapshot } from '../nodes/render/useWorkflowDocument';
 import { getParentNodeSizeAndPosition } from '../utils/layout';
 import { getHandleIndex } from '../utils/edge';
 import type { DimensionReader } from '../canvas/nodeDimensions';
@@ -170,13 +168,9 @@ export const useWorkflowAutoLayout = () => {
       const workflowNodesById = new Map(
         layoutSnapshot.nodes.map((node) => [node.nodeId, node] as const)
       );
-      const isFlowNodeData = (
-        node: WorkflowNodeSnapshot | undefined
-      ): node is WorkflowNodeSnapshot & FlowNodeItemType =>
-        Boolean(node && typeof node.nodeId === 'string' && Array.isArray(node.inputs));
       const getRuntimeNode = (node?: CanvasNode): Node<FlowNodeItemType> | undefined => {
         const data = node ? workflowNodesById.get(node.data.nodeId) : undefined;
-        return node && isFlowNodeData(data) ? { ...node, data } : undefined;
+        return node && isFlowNodeSnapshot(data) ? { ...node, data } : undefined;
       };
       const updateNodesPosition = ({
         startNode,

@@ -12,14 +12,7 @@ import {
   FastGptTimeoutError
 } from '../src/core/errors';
 import { FastGPT } from '../src/index';
-
-const parseJsonRecord = (raw: string): Record<string, unknown> => {
-  const parsed: unknown = JSON.parse(raw);
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error('Expected JSON object');
-  }
-  return parsed as Record<string, unknown>;
-};
+import { parseJsonRecord } from './testUtils';
 
 const createJsonResponse = ({
   body,
