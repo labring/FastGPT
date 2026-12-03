@@ -124,8 +124,9 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
 
   // 预生成 datasetId 并将 S3 复制移出配额锁与 Mongo 事务：
   // 1. 避免大批量文件复制占满实例级锁 15s 等待预算，锁内仅保留纯 DB 校验与提交；
-  // 2. 目标对象带 temporary:true（由 createOneCollection 在事务内原子去 TTL 转永久），源文件保留至确认提交后再清理，
-  //    任意回滚或失租后原 fileId 仍可安全重试，已复制目标副本由删除队列及 TTL 兜底回收。
+  // 2. 目标对象带 temporary:true（由 createOneCollection 在事务内原子去 TTL 转永久），源文件保留至确认提交后再清理；
+  //    异常分支不按 key 主动删除目标对象，避免 Mongo 提交结果未知（DbTransactionOutcomeUnknownError）但实际已提交时误删集合引用文件；
+  //    确认回滚或提交前失败的副本由 24h TTL 生命周期自动回收，原 fileId 保持可读可重试。
   const datasetId = new Types.ObjectId();
   const preparedFiles: Array<{ fileId: string; name: string; newKey: string }> = [];
   let bucket: S3PrivateBucket | undefined;
@@ -136,136 +137,114 @@ async function handler(req: ApiRequestProps): Promise<CreateDatasetWithFilesResp
     bucket = new S3PrivateBucket();
   }
 
-  let result: CreateDatasetWithFilesResponse;
-  let createdCollections: Array<{ _id: string; name: string }>;
+  if (bucket) {
+    for (const file of files) {
+      const { fileKey: newKey } = getFileS3Key.dataset({
+        datasetId: String(datasetId),
+        filename: file.name
+      });
 
-  try {
-    if (bucket) {
-      for (const file of files) {
-        const { fileKey: newKey } = getFileS3Key.dataset({
-          datasetId: String(datasetId),
-          filename: file.name
-        });
+      await bucket.copy({
+        from: file.fileId,
+        to: newKey,
+        options: { temporary: true }
+      });
 
-        await bucket.copy({
-          from: file.fileId,
-          to: newKey,
-          options: { temporary: true }
-        });
-
-        preparedFiles.push({
-          fileId: file.fileId,
-          name: file.name,
-          newKey
-        });
-      }
+      preparedFiles.push({
+        fileId: file.fileId,
+        name: file.name,
+        newKey
+      });
     }
+  }
 
-    const committed = await withTeamResourceQuotaLock(
-      { teamId, resource: 'dataset' },
-      async (lease) => {
-        await checkTeamDatasetLimit(teamId);
+  const { response: result, createdCollections } = await withTeamResourceQuotaLock(
+    { teamId, resource: 'dataset' },
+    async (lease) => {
+      await checkTeamDatasetLimit(teamId);
+      lease.assertValid();
+
+      return await mongoSessionRun(async (session) => {
         lease.assertValid();
+        // 1. Create dataset
+        const [dataset] = await MongoDataset.create(
+          [
+            {
+              _id: datasetId,
+              ...parseParentIdInMongo(parentId),
+              name,
+              teamId,
+              tmbId,
+              vectorModelId: vectorModelData.modelId,
+              agentModelId: agentModelData.modelId,
+              ...(vlmModelData?.modelId && { vlmModelId: vlmModelData.modelId }),
+              avatar,
+              intro: '',
+              type: DatasetTypeEnum.dataset,
+              ...(sangforFileParseConfig && { sangforFileParseConfig })
+            }
+          ],
+          { session, ordered: true }
+        );
 
-        return await mongoSessionRun(async (session) => {
-          lease.assertValid();
-          // 1. Create dataset
-          const [dataset] = await MongoDataset.create(
-            [
-              {
-                _id: datasetId,
-                ...parseParentIdInMongo(parentId),
-                name,
-                teamId,
-                tmbId,
-                vectorModelId: vectorModelData.modelId,
-                agentModelId: agentModelData.modelId,
-                ...(vlmModelData?.modelId && { vlmModelId: vlmModelData.modelId }),
-                avatar,
-                intro: '',
-                type: DatasetTypeEnum.dataset,
-                ...(sangforFileParseConfig && { sangforFileParseConfig })
-              }
-            ],
-            { session, ordered: true }
-          );
+        // 2. Create permission
+        await createResourceDefaultCollaborators({
+          resource: dataset,
+          resourceType: PerResourceTypeEnum.dataset,
+          tmbId,
+          session
+        });
 
-          // 2. Create permission
-          await createResourceDefaultCollaborators({
-            resource: dataset,
-            resourceType: PerResourceTypeEnum.dataset,
-            tmbId,
+        // 3. Refresh avatar
+        await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
+
+        // 4. Create collections referencing the pre-copied dataset files
+        const collections: Array<{ _id: string; name: string }> = [];
+
+        for (const file of preparedFiles) {
+          const { collectionId } = await createCollectionAndInsertData({
+            dataset,
+            modelAuthContext: { modelHandle, authorizedIds },
+            createCollectionParams: {
+              datasetId: dataset._id,
+              teamId,
+              tmbId,
+              type: DatasetCollectionTypeEnum.file,
+              name: file.name,
+              fileId: file.newKey,
+              metadata: {
+                relatedImgId: file.newKey
+              },
+              trainingType: DatasetCollectionDataProcessModeEnum.chunk,
+              chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
+              chunkTriggerMinSize: 1000,
+              chunkSettingMode: ChunkSettingModeEnum.auto,
+              chunkSplitMode: DataChunkSplitModeEnum.paragraph,
+              chunkSize: 1024,
+              indexSize: 512,
+              customPdfParse: false
+            },
             session
           });
+          collections.push({ _id: collectionId, name: file.name });
+        }
 
-          // 3. Refresh avatar
-          await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
+        lease.assertValid();
 
-          // 4. Create collections referencing the pre-copied dataset files
-          const collections: Array<{ _id: string; name: string }> = [];
-
-          for (const file of preparedFiles) {
-            const { collectionId } = await createCollectionAndInsertData({
-              dataset,
-              modelAuthContext: { modelHandle, authorizedIds },
-              createCollectionParams: {
-                datasetId: dataset._id,
-                teamId,
-                tmbId,
-                type: DatasetCollectionTypeEnum.file,
-                name: file.name,
-                fileId: file.newKey,
-                metadata: {
-                  relatedImgId: file.newKey
-                },
-                trainingType: DatasetCollectionDataProcessModeEnum.chunk,
-                chunkTriggerType: ChunkTriggerConfigTypeEnum.minSize,
-                chunkTriggerMinSize: 1000,
-                chunkSettingMode: ChunkSettingModeEnum.auto,
-                chunkSplitMode: DataChunkSplitModeEnum.paragraph,
-                chunkSize: 1024,
-                indexSize: 512,
-                customPdfParse: false
-              },
-              session
-            });
-            collections.push({ _id: collectionId, name: file.name });
-          }
-
-          lease.assertValid();
-
-          return {
-            response: {
-              datasetId: String(dataset._id),
-              name: dataset.name,
-              avatar: dataset.avatar,
-              vectorModel: {
-                model: vectorModelData.model
-              }
-            },
-            createdCollections: collections
-          };
-        });
-      }
-    );
-
-    result = committed.response;
-    createdCollections = committed.createdCollections;
-  } catch (error) {
-    if (bucket && preparedFiles.length > 0) {
-      await bucket
-        .addDeleteJob({ keys: preparedFiles.map((file) => file.newKey) })
-        .catch((cleanupError) => {
-          logger.warn('Failed to enqueue rollback S3 cleanup for createWithFiles', {
-            teamId,
-            datasetId: String(datasetId),
-            count: preparedFiles.length,
-            error: cleanupError
-          });
-        });
+        return {
+          response: {
+            datasetId: String(dataset._id),
+            name: dataset.name,
+            avatar: dataset.avatar,
+            vectorModel: {
+              model: vectorModelData.model
+            }
+          },
+          createdCollections: collections
+        };
+      });
     }
-    return Promise.reject(error);
-  }
+  );
 
   // Mongo 已确认提交后清理源临时对象；失败不阻断成功响应，由临时上传 TTL 兜底。
   if (bucket && preparedFiles.length > 0) {

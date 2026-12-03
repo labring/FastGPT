@@ -76,12 +76,26 @@ const combineLeases = (
 });
 
 /**
+ * 若当前异步调用链已处于配额锁内、未持有实例锁且实例 License 上限刚热更新开启，
+ * 立即中断当前尝试以释放团队锁并按 `instance → team` 固定顺序重入，避免与另一团队持实例锁的创建并发计数。
+ */
+const assertInstanceQuotaLockSynced = (resource: TeamResourceQuotaType) => {
+  const instanceKey = getInstanceResourceQuotaLockKey(resource);
+  if (!instanceKey) return;
+  const held = heldResourceQuotaLeases.getStore();
+  if (held && !held.has(instanceKey)) {
+    throw new InstanceQuotaLockUpgradeError();
+  }
+};
+
+/**
  * 串行化「配额计数校验 + 资源落库提交」临界区，防止并发创建绕过团队或 License 数量上限。
  *
  * 锁边界与防死锁约定：
  * 1. 团队锁 `quota:team:<teamId>:<resource>` 始终必持，保证 License 热更新切换期间同一团队仍严格互斥。
- * 2. 配置实例 License 上限时，按固定全局序先持 `quota:instance:<resource>` 再持团队锁；若等待团队锁期间
- *    License 刚开启，则先释放团队锁再按序重入获取，避免倒序加锁死锁。
+ * 2. 配置实例 License 上限时，按固定全局序先持 `quota:instance:<resource>` 再持团队锁；若等待团队锁期间、
+ *    配额计数阶段或事务提交前 `lease.assertValid()` 检测到 License 刚开启实例上限，则中止未提交事务、
+ *    释放团队锁并按 `instance → team` 固定顺序重入获取，避免倒序加锁死锁与跨团队漏互斥。
  * 3. 同异步调用链内支持按团队锁 key 重入，供外层事务先持锁、内层 `onCreateApp` 复用同一租约。
  * 4. 仅当临界区（含数据库事务提交）已正常返回结果后、在提交应答/收尾阶段失去租约时保留已提交结果，
  *    避免误报失败引发客户端重试重复创建或跳过提交后任务；提交前失租仍由事务内 `lease.assertValid()` 中止回滚。
@@ -118,9 +132,12 @@ export const withTeamResourceQuotaLock = async <T>(
   let completed = false;
   let completedResult!: T;
 
-  const runCriticalSection = (activeLease: RedisLeaseContext) => {
+  const runCriticalSection = (activeLease: RedisLeaseContext, instanceKey?: string) => {
     const nextHeld = new Map(held);
     nextHeld.set(teamKey, activeLease);
+    if (instanceKey) {
+      nextHeld.set(instanceKey, activeLease);
+    }
     return heldResourceQuotaLeases.run(nextHeld, async () => {
       completedResult = await fn(activeLease);
       completed = true;
@@ -136,7 +153,7 @@ export const withTeamResourceQuotaLock = async <T>(
           acquireLock(teamKey, (teamLease) => {
             const compositeLease = combineLeases(instanceLease, teamLease);
             compositeLease.assertValid();
-            return runCriticalSection(compositeLease);
+            return runCriticalSection(compositeLease, instanceKey);
           })
         );
       }
@@ -144,16 +161,23 @@ export const withTeamResourceQuotaLock = async <T>(
       try {
         return await acquireLock(teamKey, (teamLease) => {
           // 等待团队锁期间若 License 刚开启实例上限，先释放团队锁再按 instance → team 顺序重入获取。
-          if (
-            upgradeAttempt < MAX_INSTANCE_LOCK_UPGRADE_RETRIES &&
-            getInstanceResourceQuotaLockKey(resource)
-          ) {
+          if (getInstanceResourceQuotaLockKey(resource)) {
             throw new InstanceQuotaLockUpgradeError();
           }
-          return runCriticalSection(teamLease);
+          const guardedTeamLease: RedisLeaseContext = {
+            signal: teamLease.signal,
+            assertValid: () => {
+              teamLease.assertValid();
+              assertInstanceQuotaLockSynced(resource);
+            }
+          };
+          return runCriticalSection(guardedTeamLease);
         });
       } catch (error) {
-        if (error instanceof InstanceQuotaLockUpgradeError) {
+        if (
+          error instanceof InstanceQuotaLockUpgradeError &&
+          upgradeAttempt < MAX_INSTANCE_LOCK_UPGRADE_RETRIES
+        ) {
           continue;
         }
         throw error;
@@ -259,9 +283,11 @@ export const checkTeamAppTypeLimit = async ({
       return Promise.reject(TeamErrEnum.appAmountNotEnough);
     }
 
-    // 同一次校验使用同一份授权快照，避免查询期间配置更新导致上限前后不一致。
+    // 同一次校验使用同一份授权快照，避免查询期间配置更新导致上限前后不一致；
+    // 若在进入团队锁后才热更新启用实例上限，须先退出当前尝试并按 instance → team 顺序重入获取实例锁。
     const maxApps = getSystemInstanceConfig().license.data?.maxApps;
     if (maxApps && typeof maxApps === 'number') {
+      assertInstanceQuotaLockSynced('app');
       const totalApps = await MongoApp.countDocuments({
         type: {
           $in: AppTypeList
@@ -338,9 +364,11 @@ export const checkTeamDatasetLimit = async (teamId: string) => {
     return Promise.reject(TeamErrEnum.datasetAmountNotEnough);
   }
 
-  // 同一次校验使用同一份授权快照，避免查询期间配置更新导致上限前后不一致。
+  // 同一次校验使用同一份授权快照，避免查询期间配置更新导致上限前后不一致；
+  // 若在进入团队锁后才热更新启用实例上限，须先退出当前尝试并按 instance → team 顺序重入获取实例锁。
   const maxDatasets = getSystemInstanceConfig().license.data?.maxDatasets;
   if (maxDatasets && typeof maxDatasets === 'number') {
+    assertInstanceQuotaLockSynced('dataset');
     const totalDatasets = await MongoDataset.countDocuments({
       type: { $ne: DatasetTypeEnum.folder }
     });

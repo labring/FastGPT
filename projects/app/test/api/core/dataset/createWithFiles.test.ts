@@ -2,6 +2,7 @@ import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import { describe, expect, it, vi } from 'vitest';
 import handler from '@/pages/api/core/dataset/createWithFiles';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { LeaseCache, RedisLeaseLostError } from '@fastgpt/dal/redis/caches';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
@@ -157,7 +158,7 @@ it('rejects a non-folder parent before creating a dataset with files', async () 
 });
 
 describe('create dataset with files rollback and post-commit lease loss', () => {
-  it('copies files outside quota lock, keeps source temp file readable for retry on rollback, and cleans orphaned target copies', async () => {
+  it('copies temporary targets outside quota lock, keeps source temp file readable on rollback, and deletes source only after commit', async () => {
     const owner = await getUser('create-with-files-rollback');
     const defaultSessionRun = vi.mocked(mongoSessionRun).getMockImplementation();
     const { mongoSessionRun: actualMongoSessionRun } = await vi.importActual<
@@ -178,7 +179,6 @@ describe('create dataset with files rollback and post-commit lease loss', () => 
     });
 
     const callOrder: string[] = [];
-    const copiedTargetKeys: string[] = [];
     const deletedBatches: string[][] = [];
     const originalCopy = S3PrivateBucket.prototype.copy;
     const copySpy = vi.spyOn(S3PrivateBucket.prototype, 'copy').mockImplementation(function (
@@ -186,7 +186,6 @@ describe('create dataset with files rollback and post-commit lease loss', () => 
       params
     ) {
       callOrder.push(`s3:copy:${params.options?.temporary ? 'temp' : 'perm'}`);
-      copiedTargetKeys.push(params.to);
       return originalCopy.call(this, params);
     });
     const moveSpy = vi.spyOn(S3PrivateBucket.prototype, 'move');
@@ -237,12 +236,11 @@ describe('create dataset with files rollback and post-commit lease loss', () => 
       expect(await MongoDatasetCollection.countDocuments({ teamId: owner.teamId })).toBe(0);
       expect(moveSpy).not.toHaveBeenCalled();
       expect(callOrder).toEqual(['s3:copy:temp', 'lock:acquire']);
-      // 回滚后源临时文件仍可读，且目标副本已被安排清理
+      // 回滚后源临时文件仍可读；目标副本依赖 temporary:true 的 TTL 回收，不在异常分支主动按 key 删除
       expect(await bucket.client.checkObjectExists({ key: sourceKey })).toMatchObject({
         exists: true
       });
-      expect(deletedBatches).toHaveLength(1);
-      expect(deletedBatches[0]).toEqual([copiedTargetKeys[0]]);
+      expect(deletedBatches).toHaveLength(0);
 
       // 使用原 fileId 重试必须成功，且确认提交后再安排清理源临时文件
       const retryAttempt = await Call<
@@ -260,8 +258,8 @@ describe('create dataset with files rollback and post-commit lease loss', () => 
       expect(retryAttempt.code).toBe(200);
       expect(await MongoDataset.countDocuments({ teamId: owner.teamId })).toBe(1);
       expect(await MongoDatasetCollection.countDocuments({ teamId: owner.teamId })).toBe(1);
-      expect(deletedBatches).toHaveLength(2);
-      expect(deletedBatches[1]).toEqual([sourceKey]);
+      expect(deletedBatches).toHaveLength(1);
+      expect(deletedBatches[0]).toEqual([sourceKey]);
     } finally {
       if (defaultSessionRun) {
         vi.mocked(mongoSessionRun).mockImplementation(defaultSessionRun);
@@ -270,6 +268,54 @@ describe('create dataset with files rollback and post-commit lease loss', () => 
       moveSpy.mockRestore();
       deleteJobSpy.mockRestore();
       leaseSpy.mockRestore();
+    }
+  });
+
+  it('does not enqueue target or source S3 deletion when transaction commit outcome is unknown', async () => {
+    const owner = await getUser('create-with-files-unknown-outcome');
+    const sourceKey = `temp/${owner.teamId}/unknown-outcome.txt`;
+    const bucket = new S3PrivateBucket();
+    const storage: unknown = Reflect.get(bucket, 'client');
+    if (!isMockStorageClient(storage)) {
+      throw new Error('Expected mock S3 client with __putObject');
+    }
+    storage.__putObject(sourceKey, {
+      body: Buffer.from('unknown-outcome-content'),
+      metadata: { originFilename: encodeURIComponent('unknown-outcome.txt') },
+      contentType: 'text/plain'
+    });
+
+    const defaultSessionRun = vi.mocked(mongoSessionRun).getMockImplementation();
+    const deleteJobSpy = vi
+      .spyOn(S3PrivateBucket.prototype, 'addDeleteJob')
+      .mockResolvedValue(undefined);
+    vi.mocked(mongoSessionRun).mockImplementationOnce(async () => {
+      throw new DbTransactionOutcomeUnknownError(new Error('network error during commit'));
+    });
+
+    try {
+      const res = await Call<
+        CreateDatasetWithFilesBody,
+        Record<string, never>,
+        CreateDatasetWithFilesResponse
+      >(handler, {
+        auth: owner,
+        body: {
+          datasetParams: { name: 'unknown-outcome-ds', avatar: '' },
+          files: [{ fileId: sourceKey, name: 'unknown-outcome.txt' }]
+        }
+      });
+
+      expect(res.code).not.toBe(200);
+      expect(deleteJobSpy).not.toHaveBeenCalled();
+      expect(await bucket.client.checkObjectExists({ key: sourceKey })).toMatchObject({
+        exists: true
+      });
+    } finally {
+      if (defaultSessionRun) {
+        vi.mocked(mongoSessionRun).mockImplementation(defaultSessionRun);
+      }
+      deleteJobSpy.mockRestore();
     }
   });
 

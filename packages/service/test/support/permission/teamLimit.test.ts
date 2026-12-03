@@ -1127,6 +1127,102 @@ describe('withTeamResourceQuotaLock', () => {
     ).toBeGreaterThanOrEqual(2);
   });
 
+  it('请求已进入团队锁回调后才开启实例上限时，不同团队并发仍通过重入实例锁严格互斥', async () => {
+    const teamA = '507f1f77bcf86cd799439011';
+    const teamB = '507f1f77bcf86cd799439022';
+    let totalApps = 0;
+
+    let markTeamAInPlanRead!: () => void;
+    const teamAInPlanRead = new Promise<void>((resolve) => {
+      markTeamAInPlanRead = resolve;
+    });
+    let releaseTeamAPlanRead!: () => void;
+    const teamAPlanGate = new Promise<void>((resolve) => {
+      releaseTeamAPlanRead = resolve;
+    });
+    let markTeamBInCritical!: () => void;
+    const teamBInCritical = new Promise<void>((resolve) => {
+      markTeamBInCritical = resolve;
+    });
+    let releaseTeamBCritical!: () => void;
+    const teamBCriticalGate = new Promise<void>((resolve) => {
+      releaseTeamBCritical = resolve;
+    });
+
+    let teamAPlanCalls = 0;
+    vi.spyOn(walletUtils, 'getTeamStandPlan').mockImplementation(async ({ teamId }) => {
+      if (teamId === teamA) {
+        teamAPlanCalls += 1;
+        if (teamAPlanCalls === 1) {
+          markTeamAInPlanRead();
+          await teamAPlanGate;
+        }
+      }
+      return { standard: { maxAppAmount: 10 } } as any;
+    });
+    vi.spyOn(MongoApp, 'countDocuments').mockImplementation(async () => totalApps);
+
+    // 1. 无 License 时 Team A 已进入团队锁临界区，并在异步读取套餐时挂起
+    const reqA = withTeamResourceQuotaLock({ teamId: teamA, resource: 'app' }, async (lease) => {
+      await checkTeamAppTypeLimit({ teamId: teamA, appCheckType: 'app' });
+      lease.assertValid();
+      totalApps += 1;
+      return 'teamA-created';
+    });
+    await teamAInPlanRead;
+
+    // 2. Team A 已在临界区内时热更新开启实例上限 maxApps = 1，随后 Team B 并发创建并持有实例锁
+    getTestInstanceConfig().license.data = { maxApps: 1 };
+    const reqB = withTeamResourceQuotaLock({ teamId: teamB, resource: 'app' }, async (lease) => {
+      await checkTeamAppTypeLimit({ teamId: teamB, appCheckType: 'app' });
+      markTeamBInCritical();
+      await teamBCriticalGate;
+      lease.assertValid();
+      totalApps += 1;
+      return 'teamB-created';
+    });
+    await teamBInCritical;
+
+    // 3. 放行 Team A：未持实例锁时读到新上限必须中止当前尝试并排队等待实例锁，不得与 Team B 同时看到 0
+    releaseTeamAPlanRead();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(totalApps).toBe(0);
+
+    // 4. 放行 Team B 提交后，Team A 取得实例锁重算看到 totalApps = 1，被实例上限拒绝
+    releaseTeamBCritical();
+    await expect(reqB).resolves.toBe('teamB-created');
+    await expect(reqA).rejects.toBe(SystemErrEnum.licenseAppAmountLimit);
+    expect(totalApps).toBe(1);
+    expect(teamAPlanCalls).toBe(2);
+  });
+
+  it('已过配额校验但尚未提交时热更新开启实例上限，提交前 assertValid 中止并升级重入实例锁', async () => {
+    const teamA = '507f1f77bcf86cd799439011';
+    let totalDatasets = 0;
+    let attempts = 0;
+    vi.spyOn(walletUtils, 'getTeamStandPlan').mockResolvedValue({
+      standard: { maxDatasetAmount: 10 }
+    } as any);
+    vi.spyOn(MongoDataset, 'countDocuments').mockImplementation(async () => totalDatasets);
+
+    const req = withTeamResourceQuotaLock({ teamId: teamA, resource: 'dataset' }, async (lease) => {
+      attempts += 1;
+      await checkTeamDatasetLimit(teamA);
+      if (attempts === 1) {
+        // 模拟校验后、提交前其他团队已占满新开启的 License 上限
+        getTestInstanceConfig().license.data = { maxDatasets: 1 };
+        totalDatasets = 1;
+      }
+      lease.assertValid();
+      totalDatasets += 1;
+      return 'created';
+    });
+
+    await expect(req).rejects.toBe(SystemErrEnum.licenseDatasetAmountLimit);
+    expect(attempts).toBe(2);
+    expect(totalDatasets).toBe(1);
+  });
+
   it('临界区已确认提交后才触发失租时保留已提交结果，提交前失租仍正常抛错', async () => {
     // 1. 提交后失租（模拟 LeaseCache.runWithLease 在 fn 返回后末次 assertValid 抛 RedisLeaseLostError）
     const withConcurrencySpy = vi
