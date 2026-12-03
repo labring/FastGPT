@@ -33,7 +33,7 @@ import { Alert } from '@/components/docs/Alert';
 - **集合删除接口**：定位参数统一为请求体中的 `id`、`collectionIds` 或 `datasetId + apiFileIds`，三种方式不可混用。旧版 `query.id` 继续兼容但已弃用，新接入应使用请求体。
 - **知识库数据推送 `billId`**：`POST /api/core/dataset/data/pushData` 显式传入 `billId` 时，仅允许提供同团队可认领的新账单，或当前文档本轮训练已绑定的账单；跨文档、跨轮次复用或复用不符合认领条件的账单会返回 `400` 或 `409`。建议普通调用省略 `billId`，由系统自动创建或复用本轮账单。
 - **Sealos Devbox 下线与沙盒路径变更**：4.18.0 起不再支持 `sealosdevbox` 运行时并移除对应管理台配置，存量部署需先通过手动升级脚本「迁移存量沙盒到 OpenSandbox (.tar.zst)」完成迁移、切换至 OpenSandbox 并验证冷恢复稳定，确认无需回滚后再手动执行「清理历史沙盒遗留资源」不可逆清理。沙盒工作区路径统一由 `/workspace` 调整为 `/home/sandbox/workspace`，初始化去重状态路径调整为 `/var/lib/fastgpt-runtime/state.json`，依赖旧路径的自定义启动脚本或派生镜像需同步适配。
-- **成员离开与待确认离开状态**：成员主动离开或被移出团队时必须指定活跃接收人转交名下资源与权限，离开或完成交接后其个人 API Key 与创建的 MCP 服务立即失效。商业版在非自有团队账号注销及外部成员同步离职场景会将成员置为 `pendingLeave`（自有团队在账号注销时直接删除个人 Key 并进入团队删除流程）；仅原处于 `active` 状态的成员在 `pendingLeave` 期间保留原有个人 API Key 与 MCP 服务可用，进入该状态前已被管理员停用的成员仍保持拒绝访问，直至管理员指定接收人确认离开或通过外部同步恢复。旧版 `fastgpt-pro` 不支持读取 `pendingLeave` 及新增停用标记，升级时须先全量升级全部 App 后端并暂停同步与注销任务，摘除全部旧版 Pro 读流量并下线旧节点后再切至新版 Pro，最后放量新版前端；回滚前须先完成 `pendingLeave` 成员处理并清理已停用的个人 API Key。
+- **成员离开与待确认离开状态**：成员主动离开或被移出团队时必须指定活跃接收人转交名下资源与权限，离开或完成交接后其个人 API Key 与创建的 MCP 服务立即失效。商业版在非自有团队账号注销及外部成员同步离职场景会将成员置为 `pendingLeave`（自有团队在账号注销时直接删除个人 Key 并进入团队删除流程）；仅原处于 `active` 状态的成员在 `pendingLeave` 期间保留原有个人 API Key 与 MCP 服务可用，直至管理员指定接收人确认离开（完成后立即失效）或外部同步恢复为 `active`；此前被手动停用的成员在 `pendingLeave` 期间及在外部同步中重新出现后均保持 `forbidden` 停用状态且凭证仍不可用，须由管理员执行「恢复成员」后方可重新启用。旧版 `fastgpt-pro` 不支持读取 `pendingLeave` 及新增停用标记，升级时须先全量升级全部 App 后端并暂停同步与注销任务，摘除全部旧版 Pro 读流量并下线旧节点后再切至新版 Pro，最后放量新版前端；回滚前须先完成 `pendingLeave` 成员处理并清理已停用的个人 API Key。
 
 ### 部署模板变更
 
