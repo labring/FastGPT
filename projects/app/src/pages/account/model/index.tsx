@@ -106,19 +106,21 @@ const ModelProvider = () => {
   return (
     <AccountContainer>
       <Flex {...accountPageRootStyles} flexDirection={'column'}>
-        <Flex
-          display={['none', 'flex']}
-          h={'64px'}
-          flexShrink={0}
-          px={6}
-          alignItems={'center'}
-          borderBottom={'1px solid'}
-          borderColor={'myGray.200'}
-        >
-          <Box as={'h1'} {...accountTitleTextStyles}>
-            {t('common:model.provider_title')}
-          </Box>
-        </Flex>
+        {!feConfigs.enable_team_model && (
+          <Flex
+            display={['none', 'flex']}
+            h={'64px'}
+            flexShrink={0}
+            px={6}
+            alignItems={'center'}
+            borderBottom={'1px solid'}
+            borderColor={'myGray.200'}
+          >
+            <Box as={'h1'} {...accountTitleTextStyles}>
+              {t('common:model.provider_title')}
+            </Box>
+          </Flex>
+        )}
         <Flex
           flex={'1 0 0'}
           minH={['calc(100dvh - 78px)', 0]}

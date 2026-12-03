@@ -1,10 +1,15 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ChakraProvider } from '@chakra-ui/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamMemberRoleEnum } from '@fastgpt/global/support/user/team/constant';
 
-const state = vi.hoisted(() => ({ username: 'member', role: '', isOwner: false }));
+const state = vi.hoisted(() => ({
+  username: 'member',
+  role: '',
+  isOwner: false,
+  enableTeamModel: false
+}));
 vi.stubGlobal('React', React);
 vi.mock('next/router', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
@@ -12,7 +17,10 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock('@/web/common/system/useSystemStore', () => ({
-  useSystemStore: () => ({ initd: true, feConfigs: { isPlus: true, enable_team_model: false } })
+  useSystemStore: () => ({
+    initd: true,
+    feConfigs: { isPlus: true, enable_team_model: state.enableTeamModel }
+  })
 }));
 vi.mock('@/web/support/user/useUserStore', () => ({
   useUserStore: () => ({
@@ -41,6 +49,13 @@ vi.mock('@/pageComponents/model/ReplaceModelsModal', () => ({
 import ModelProvider from '@/pages/account/model';
 
 describe('model account replacement entry', () => {
+  beforeEach(() => {
+    state.username = 'member';
+    state.role = '';
+    state.isOwner = false;
+    state.enableTeamModel = false;
+  });
+
   const render = () =>
     renderToStaticMarkup(
       React.createElement(ChakraProvider, null, React.createElement(ModelProvider))
@@ -64,6 +79,19 @@ describe('model account replacement entry', () => {
     state.username = 'member';
     state.role = '';
     state.isOwner = false;
+    state.enableTeamModel = false;
     expect(render()).not.toContain('config_model:replace_entry');
+  });
+
+  it('keeps the page title when team model is disabled and hides it when enabled', () => {
+    state.username = 'member';
+    state.role = '';
+    state.isOwner = false;
+
+    state.enableTeamModel = false;
+    expect(render()).toContain('common:model.provider_title');
+
+    state.enableTeamModel = true;
+    expect(render()).not.toContain('common:model.provider_title');
   });
 });
