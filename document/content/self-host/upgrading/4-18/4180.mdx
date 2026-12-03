@@ -16,7 +16,7 @@ import { Alert } from '@/components/docs/Alert';
 - 沙盒仅支持 `OpenSandbox`，其余沙盒不再支持。
 - 下线 `piAgent` 引擎、`AGENT_ENGINE` 环境变量及管理后台 Agent 执行引擎切换项，统一使用内置 `fastAgent` 引擎。
 - 商业版下线旧版手机号与邮箱独立注册入口及接口（`/api/proApi/support/user/account/register/emailAndPhone`），统一改为验证码登录并在首次登录时自动创建空密码账号。
-- 商业版下线 `TRANSFER_RESOURCE_ON_MEMBER_LEAVE` 环境变量，外部成员同步离职与账号注销改为统一进入「待确认离开」（`pendingLeave`）状态等待管理员指定接收人交接。
+- 商业版下线 `TRANSFER_RESOURCE_ON_MEMBER_LEAVE` 环境变量；外部成员同步离职及账号注销在非自有团队中改为统一进入「待确认离开」（`pendingLeave`）状态等待管理员指定接收人交接（账号注销时，本人拥有的团队会直接删除个人 API Key 并进入团队删除流程）。
 
 ### 兼容说明
 
@@ -33,7 +33,7 @@ import { Alert } from '@/components/docs/Alert';
 - **集合删除接口**：定位参数统一为请求体中的 `id`、`collectionIds` 或 `datasetId + apiFileIds`，三种方式不可混用。旧版 `query.id` 继续兼容但已弃用，新接入应使用请求体。
 - **知识库数据推送 `billId`**：`POST /api/core/dataset/data/pushData` 显式传入 `billId` 时，仅允许提供同团队可认领的新账单，或当前文档本轮训练已绑定的账单；跨文档、跨轮次复用或复用不符合认领条件的账单会返回 `400` 或 `409`。建议普通调用省略 `billId`，由系统自动创建或复用本轮账单。
 - **Sealos Devbox 下线与沙盒路径变更**：4.18.0 起不再支持 `sealosdevbox` 运行时并移除对应管理台配置，存量部署需先通过手动升级脚本「迁移存量沙盒到 OpenSandbox (.tar.zst)」完成迁移、切换至 OpenSandbox 并验证冷恢复稳定，确认无需回滚后再手动执行「清理历史沙盒遗留资源」不可逆清理。沙盒工作区路径统一由 `/workspace` 调整为 `/home/sandbox/workspace`，初始化去重状态路径调整为 `/var/lib/fastgpt-runtime/state.json`，依赖旧路径的自定义启动脚本或派生镜像需同步适配。
-- **成员离开与待确认离开状态**：成员主动离开或被移出团队时必须指定活跃接收人转交名下资源与权限，离开或完成交接后其个人 API Key 与创建的 MCP 服务立即失效。商业版在账号注销及外部成员同步离职场景会将成员置为 `pendingLeave`（不支持旧版 `fastgpt-pro` 读取该状态，升级时须先摘除旧版 Pro 读流量并下线旧节点再启用新版写入）；`pendingLeave` 期间原有个人 API Key 与 MCP 服务保持可用，直至管理员指定接收人确认离开或通过外部同步恢复。
+- **成员离开与待确认离开状态**：成员主动离开或被移出团队时必须指定活跃接收人转交名下资源与权限，离开或完成交接后其个人 API Key 与创建的 MCP 服务立即失效。商业版在非自有团队账号注销及外部成员同步离职场景会将成员置为 `pendingLeave`（自有团队在账号注销时直接删除个人 Key 并进入团队删除流程）；仅原处于 `active` 状态的成员在 `pendingLeave` 期间保留原有个人 API Key 与 MCP 服务可用，进入该状态前已被管理员停用的成员仍保持拒绝访问，直至管理员指定接收人确认离开或通过外部同步恢复。旧版 `fastgpt-pro` 不支持读取 `pendingLeave` 及新增停用标记，升级时须先全量升级全部 App 后端并暂停同步与注销任务，摘除全部旧版 Pro 读流量并下线旧节点后再切至新版 Pro，最后放量新版前端；回滚前须先完成 `pendingLeave` 成员处理并清理已停用的个人 API Key。
 
 ### 部署模板变更
 
@@ -220,7 +220,7 @@ import { Alert } from '@/components/docs/Alert';
 9. 对话记录最近一次运行的调用渠道，日志区分展示渠道类型和渠道名称，支持查看渠道 ID；相关筛选、CSV 导出与商业版统计同步采用新渠道分类。
 10. 商业版管理后台的用户、应用、知识库、团队、套餐、支付及发票列表支持切换搜索字段，按对应的用户名、名称或 ID 定位记录；名称类搜索支持模糊匹配，输入无效 ID 时直接提示。
 11. 应用模板支持在管理后台配置并校验在线体验地址，前台模板市场与创建页同步展示「在线预览」入口。
-12. 新增团队成员离开资源交接与「待确认离开」（`pendingLeave`）生命周期：主动离开或移出成员时须指定活跃接收人转交资源与权限并发送站内交接通知，完成后立即失效其个人 API Key 与创建的 MCP 服务；商业版账号注销及外部成员同步离职统一进入 `pendingLeave` 暂存态，管理员指定接收人确认离开前保留原凭证可用性，同步模式支持单独「停用成员」（保留资源与凭证）并记录系统级成员变更审计日志。
+12. 新增团队成员离开资源交接与「待确认离开」（`pendingLeave`）生命周期：主动离开或移出成员时须指定活跃接收人转交资源与权限并发送站内交接通知，完成后立即失效其个人 API Key 与创建的 MCP 服务；商业版非自有团队的账号注销及外部成员同步离职统一进入 `pendingLeave` 暂存态，管理员指定接收人确认离开前仅原活跃成员保留既有个人 Key 与 MCP 可用（已停用成员仍拒绝），同步模式支持单独「停用成员」（保留资源与凭证）并记录系统级成员变更审计日志。
 
 ## ⚙️ 优化
 
@@ -359,12 +359,12 @@ import { Alert } from '@/components/docs/Alert';
 4. 优化按 Tokens 切分文本的处理效率，在单次切分内复用重复文本的令牌计数，减少重复编码开销。
 5. 优化 FastAgent 的附件处理提示，引导支持相应能力的模型直接使用随消息传入的图片、音频和视频。内置 `read_files` 用于读取尚未进入对话的文档文本。
 6. 优化 HTTP 工具 OpenAPI Schema 导入与解析报错：将无效 URL、拉取失败及非法 OpenAPI 文档归类为明确的用户配置错误（`UserConfigError`），支持路径扩展字段与编码 `$ref`，并对代理 URL 凭据脱敏。
-7. 为 Node.js Worker 线程池设置原生 `resourceLimits` 内存上限（封顶 `1024 MB` 并适配小内存容器，同时移除主应用 Dockerfile 硬编码堆上限），并将轻量转换 Worker 池并发上限由 `5` 提升至 `8`。
+7. 移除主应用 Dockerfile 硬编码堆上限并为 Node.js Worker 线程池设置原生 `resourceLimits`：轻量转换池与 Token 池的单线程 V8 老生代上限固定封顶 `1024 MB`（小内存容器自动退让至一半内存），`readFile` 文件解析池的单线程老生代上限默认按容器可用内存的一半计算（如 `8 GiB` 配额下为 `4096 MiB`），同时将轻量转换 Worker 池并发上限由 `5` 提升至 `8`。
 
 ### 基础设施与安全升级
 
 1. 更新 npm 和 Rust 依赖以修复安全问题，主应用的 Next.js 升至 `16.4.6`，共享 HTTP 客户端的 Axios 升至 `1.21.1`，文档站使用 Next.js `15.5.29` 和 Mermaid `10.9.8`。Mongoose 升至 `8.24.8`，插件 SDK 升至 `1.2.0-beta.4` 并适配插件流式响应类型。主应用还将 `i18next` 升至 `26.3.4`，并按既有浏览器目标转译。
-2. Agent Sandbox 统一升级至 OpenSandbox（服务端 `1.2.1`、SDK `1.3.0`），持久卷挂载至 `/home/sandbox`（工作区 `/home/sandbox/workspace`），默认容器系统更新为 Debian 13 并内置 `fastgpt-ide-agent`，冷归档与技能包格式升级为 `.tar.zst`（兼容读取旧 `.zip` 技能包），非活跃沙盒冷归档定时巡检改为每小时串行执行。同持久卷支持静默换镜像，不再需要单独检查和触发技能运行态升级；Docker 运行时基于纯 Redis 配额实现零额外往返的写入拦截，超限时在终端进入只读自救模式便于清理空间，并与 Kubernetes 动态扩容共用写入及保活触发的 10 秒延迟去重磁盘巡检队列。
+2. Agent Sandbox 统一升级至 OpenSandbox（服务端 `1.2.1`、SDK `1.3.0`），持久卷挂载至 `/home/sandbox`（工作区 `/home/sandbox/workspace`），默认容器系统更新为 Debian 13 并内置 `fastgpt-ide-agent`，冷归档与技能包格式升级为 `.tar.zst`（兼容读取旧 `.zip` 技能包），非活跃沙盒冷归档定时巡检改为每小时串行执行。同持久卷支持静默换镜像，不再需要单独检查和触发技能运行态升级；Docker 运行时通过在受检写前读取一次 Redis 软限制状态实现写入拦截（省去对沙盒容器的同步探测），超限时在终端进入只读自救模式便于清理空间，并与 Kubernetes 动态扩容共用写入及保活触发的 10 秒延迟去重磁盘巡检队列。
 3. MCP 客户端、代码沙箱 HTTP 请求（JS / Python）与商业版网站爬虫支持通过出站代理（`HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`，含 HTTP、HTTPS 及 SOCKS5 协议）连接，经代理出网时的域名解析与内网访问控制由代理层负责，`NO_PROXY` 匹配或直连的目标保留本地地址固定与逐跳 SSRF 校验；Agent Sandbox 亦可在管理后台子服务配置虚拟机出网代理与 Docker 模式 OpenSandbox Egress 上游代理（对新建或重启沙盒生效）。
 
 ### 工程构建、文档与研发工具
