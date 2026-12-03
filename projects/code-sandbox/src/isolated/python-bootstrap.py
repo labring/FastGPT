@@ -947,10 +947,6 @@ def _install_audit_hook():
         (directory, directory.rstrip(os_sep) + os_sep) for directory in _allowed_read_dirs
     )
     allowed_read_files = _allowed_read_files
-    allowed_metadata_dir_prefixes = _tuple(
-        (directory, directory.rstrip(os_sep) + os_sep) for directory in _allowed_metadata_dirs
-    )
-    allowed_metadata_ancestors = _allowed_metadata_ancestors
     thin_fs_wrappers = _THIN_FS_WRAPPER_SUFFIXES
     thin_fs_wrapper_frozen = _THIN_FS_WRAPPER_FROZEN
     path_guard_state = [False]
@@ -994,22 +990,6 @@ def _install_audit_hook():
         if candidate in allowed_read_files:
             return True
         for directory, prefix in allowed_read_dir_prefixes:
-            if candidate == directory or candidate.startswith(prefix):
-                return True
-        return False
-
-    def is_allowed_runtime_metadata(path):
-        if _isinstance(path, _int):
-            return True
-        candidate = resolve_path(path)
-        if candidate is None:
-            return False
-        if candidate in allowed_read_files or candidate in allowed_metadata_ancestors:
-            return True
-        for directory, prefix in allowed_read_dir_prefixes:
-            if candidate == directory or candidate.startswith(prefix):
-                return True
-        for directory, prefix in allowed_metadata_dir_prefixes:
             if candidate == directory or candidate.startswith(prefix):
                 return True
         return False
@@ -1089,11 +1069,6 @@ def _install_audit_hook():
         'os.scandir',
         'os.chdir',
     })
-    metadata_events = frozenset({
-        'os.stat',
-        'os.lstat',
-        'os.access',
-    })
     write_events = frozenset({
         'os.mkdir',
         'os.makedirs',
@@ -1129,12 +1104,6 @@ def _install_audit_hook():
             path = args[0] if _len(args) > 0 else None
             if not is_path_under_task_tmp(path):
                 if is_direct_user_fs_access() or not is_allowed_runtime_read(path):
-                    raise _runtime_error("File system access is only allowed in the task temporary directory")
-            return
-        if event in metadata_events:
-            path = args[0] if _len(args) > 0 else None
-            if not is_path_under_task_tmp(path):
-                if is_direct_user_fs_access() or not is_allowed_runtime_metadata(path):
                     raise _runtime_error("File system access is only allowed in the task temporary directory")
             return
         if event in write_events:
