@@ -3,8 +3,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatFileTypeEnum } from '@fastgpt/global/core/chat/constants';
+import { getUploadChatFilePresignedUrl } from '@/web/common/file/api';
 
 const avatarSrcCalls: string[] = [];
+let latestOnSelectFiles: ((files: File[]) => Promise<void> | void) | undefined;
 
 vi.mock('@fastgpt/web/components/common/Avatar', () => ({
   default: ({ src }: { src?: string }) => {
@@ -42,7 +44,13 @@ vi.mock('@/web/common/file/hooks/useFileUploadLimits', () => ({
 }));
 
 vi.mock('@/web/common/file/hooks/useSelectFile', () => ({
-  useSelectFile: () => ({ File: () => null, onOpen: vi.fn() })
+  useSelectFile: () => ({
+    File: ({ onSelect }: { onSelect: (files: File[]) => Promise<void> | void }) => {
+      latestOnSelectFiles = onSelect;
+      return null;
+    },
+    onOpen: vi.fn()
+  })
 }));
 
 vi.mock('@/web/common/file/api', () => ({
@@ -54,7 +62,7 @@ vi.mock('@/web/common/file/api', () => ({
 
 import FileSelector from '@/components/core/app/FileSelector';
 
-describe('FileSelector saved external link rendering', () => {
+describe('FileSelector rendering and concurrent selection', () => {
   const fetchMock = vi.fn<typeof fetch>();
   let dom: JSDOM;
   let container: HTMLDivElement;
@@ -62,7 +70,9 @@ describe('FileSelector saved external link rendering', () => {
 
   beforeEach(() => {
     avatarSrcCalls.length = 0;
+    latestOnSelectFiles = undefined;
     fetchMock.mockReset();
+    vi.mocked(getUploadChatFilePresignedUrl).mockReset();
     vi.stubGlobal('fetch', fetchMock);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     dom = new JSDOM('<!doctype html><html><body></body></html>');
@@ -81,8 +91,9 @@ describe('FileSelector saved external link rendering', () => {
     vi.unstubAllGlobals();
   });
 
-  it('挂载已保存的外部图片外链表单时，列表图标不向第三方发起图片 GET 或 fetch 请求', async () => {
-    const externalImageUrl = 'https://third-party.example.test/download?token=secret';
+  it('挂载已保存的无 key 与带 key 图片预设表单时，均不将外部 URL 直接渲染为图片源', async () => {
+    const externalUrl = 'https://third-party.example.test/download?token=secret';
+    const presetKeyUrl = 'https://third-party.example.test/preset?token=leak';
 
     await act(async () => {
       root.render(
@@ -90,7 +101,13 @@ describe('FileSelector saved external link rendering', () => {
           value: [
             {
               name: 'photo.png',
-              url: externalImageUrl,
+              url: externalUrl,
+              type: ChatFileTypeEnum.image
+            },
+            {
+              key: 'apps/demo/preset.png',
+              name: 'preset.png',
+              url: presetKeyUrl,
               type: ChatFileTypeEnum.image
             }
           ],
@@ -100,12 +117,84 @@ describe('FileSelector saved external link rendering', () => {
     });
 
     expect(container.textContent).toContain('photo.png');
-    expect(avatarSrcCalls).toEqual(['image']);
+    expect(container.textContent).toContain('preset.png');
+    expect(avatarSrcCalls).toEqual(['image', 'image']);
     const renderedImgSrcs = Array.from(container.querySelectorAll('img')).map((img) =>
       img.getAttribute('src')
     );
-    expect(renderedImgSrcs).toEqual(['image']);
+    expect(renderedImgSrcs).toEqual(['image', 'image']);
     expect(renderedImgSrcs.some((src) => src?.includes('third-party.example.test'))).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('两批图片在 FileReader 异步读取期间并发选中时，按最新剩余额度裁剪且仅上传接纳条目', async () => {
+    const readers: Array<{
+      result: string | null;
+      onload: (() => void) | null;
+      complete: (dataUrl: string) => void;
+    }> = [];
+
+    class ControlledFileReader {
+      result: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      error: Error | null = null;
+
+      readAsDataURL() {
+        readers.push({
+          result: null,
+          onload: () => this.onload?.(),
+          complete: (dataUrl: string) => {
+            this.result = dataUrl;
+            this.onload?.();
+          }
+        });
+      }
+    }
+
+    vi.stubGlobal('FileReader', ControlledFileReader);
+    vi.mocked(getUploadChatFilePresignedUrl).mockImplementation(() => new Promise(() => {}));
+
+    await act(async () => {
+      root.render(
+        createElement(FileSelector, {
+          value: [],
+          maxFiles: 1,
+          canLocalUpload: true,
+          canSelectImg: true
+        })
+      );
+    });
+
+    expect(latestOnSelectFiles).toBeTypeOf('function');
+
+    const firstFile = new File(['a'], 'first.png', { type: 'image/png' });
+    const secondFile = new File(['b'], 'second.png', { type: 'image/png' });
+
+    // 连续触发两批选择，此时两批都在 FileReader 异步读取中
+    let batch1: Promise<void> | void;
+    let batch2: Promise<void> | void;
+    await act(async () => {
+      batch1 = latestOnSelectFiles?.([firstFile]);
+      batch2 = latestOnSelectFiles?.([secondFile]);
+    });
+    expect(readers).toHaveLength(2);
+
+    // 两批依次完成读取
+    await act(async () => {
+      readers[0].complete('data:image/png;base64,Zmlyc3Q=');
+      await batch1;
+    });
+    await act(async () => {
+      readers[1].complete('data:image/png;base64,c2Vjb25k');
+      await batch2;
+    });
+
+    expect(container.textContent).toContain('first.png');
+    expect(container.textContent).not.toContain('second.png');
+    expect(getUploadChatFilePresignedUrl).toHaveBeenCalledTimes(1);
+    expect(getUploadChatFilePresignedUrl).toHaveBeenCalledWith(
+      expect.objectContaining({ filename: 'first.png' })
+    );
   });
 });

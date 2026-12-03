@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FileSelectorRenderItemType } from '@/components/core/app/FileSelector/type';
 import {
+  appendFileSelectorSelectedFiles,
   applyFileSelectorLinkInference,
   getFileSelectorDisplayIcon,
   hasFileSelectorError,
@@ -481,6 +482,34 @@ describe('FileSelector upload state', () => {
         rawFile: new File(['file'], 'image.png')
       })
     ).toBe(true);
+  });
+
+  it('按当前最新列表剩余额度裁剪待上传文件，防止并发选图突破上限', () => {
+    const existing: FileSelectorRenderItemType = {
+      id: 'existing-1',
+      name: 'first.png',
+      type: ChatFileTypeEnum.image,
+      status: 1,
+      process: 0
+    };
+    const second: FileSelectorRenderItemType = {
+      id: 'incoming-2',
+      name: 'second.png',
+      type: ChatFileTypeEnum.image,
+      status: 0
+    };
+
+    expect(
+      appendFileSelectorSelectedFiles({
+        currentFiles: [existing],
+        selectedFiles: [second],
+        maxCount: 1
+      })
+    ).toEqual({
+      acceptedFiles: [],
+      nextFiles: [existing],
+      exceeded: true
+    });
   });
 });
 

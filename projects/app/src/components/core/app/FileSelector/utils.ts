@@ -224,6 +224,33 @@ export const isFileSelectorCleanValueEcho = ({
 }) => isEqual(cleanedValue, lastEmittedValue) && isEqual(value, cleanedValue);
 
 /**
+ * 按当前最新列表的剩余配额合并待上传文件，只接纳不超过上限的条目。
+ * 用于异步 FileReader 完成后二次核对配额，避免并发选图突破 maxCount。
+ */
+export const appendFileSelectorSelectedFiles = ({
+  currentFiles,
+  selectedFiles,
+  maxCount
+}: {
+  currentFiles: FileSelectorRenderItemType[];
+  selectedFiles: FileSelectorRenderItemType[];
+  maxCount: number;
+}): {
+  acceptedFiles: FileSelectorRenderItemType[];
+  nextFiles: FileSelectorRenderItemType[];
+  exceeded: boolean;
+} => {
+  const remaining = Math.max(maxCount - currentFiles.length, 0);
+  const acceptedFiles = selectedFiles.slice(0, remaining);
+
+  return {
+    acceptedFiles,
+    nextFiles: acceptedFiles.length > 0 ? [...acceptedFiles, ...currentFiles] : currentFiles,
+    exceeded: acceptedFiles.length < selectedFiles.length
+  };
+};
+
+/**
  * 将待上传文件从“已选中”推进到“上传中”，并返回这批需要真正上传的文件。
  */
 export const markFileSelectorUploading = (files: FileSelectorRenderItemType[]) => {

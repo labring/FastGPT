@@ -41,6 +41,7 @@ import { WorkflowRuntimeContext } from '@/components/core/chat/ChatContainer/con
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { S3FileUploader } from '@fastgpt/web/common/file/uploader';
 import {
+  appendFileSelectorSelectedFiles,
   applyFileSelectorLinkInference,
   getFileSelectorDisplayIcon,
   hasFileSelectorError,
@@ -128,10 +129,9 @@ const formatFileSelectorInternalValue = (
       if (!valueFile && !rawFile) return;
 
       const existingFile = findExistingRenderFile(valueFile, existingFiles);
-      const inputUrl = inputFile?.url;
-      const previewUrl =
-        (inputUrl && !inputUrl.startsWith('data:') ? inputUrl : valueFile?.url) ||
-        existingFile?.url;
+      // 带 key 的文件忽略外部表单直接传入的 url（可能来自未校验的分享预设值），
+      // 仅复用组件内部上传或站内预签名接口取得的 existingFile.url。
+      const previewUrl = valueFile?.key ? existingFile?.url : valueFile?.url || existingFile?.url;
       const fileName =
         valueFile?.name ||
         inputFile?.name ||
@@ -298,7 +298,7 @@ const FileSelector = ({
   // 后端存储值只保留 key；组件渲染时再为 key-only 文件补临时预览 URL。
   // 这里不会触发 onChange，避免把预览 URL 写回全局变量或表单存储值。
   useEffect(() => {
-    if (!hasChatTargetInput(chatTarget)) return;
+    if (!hasChatTargetInput(chatTarget) || !chatId) return;
 
     const filesNeedPreviewUrl = fileList.filter(
       (file): file is FileSelectorRenderItemType & { key: string; url?: undefined } =>
@@ -332,19 +332,21 @@ const FileSelector = ({
 
         const previewUrlMap = new Map<string, string>();
         results.forEach((result) => {
-          if (result.status === 'fulfilled') {
+          if (result.status === 'fulfilled' && result.value.url) {
             previewUrlMap.set(result.value.key, result.value.url);
           }
         });
         if (previewUrlMap.size === 0) return;
 
-        setFileList((currentFiles) =>
-          currentFiles.map((file) => {
+        setFileList((currentFiles) => {
+          let changed = false;
+          const nextFiles = currentFiles.map((file) => {
             if (!file.key || file.url) return file;
 
             const previewUrl = previewUrlMap.get(file.key);
             if (!previewUrl) return file;
 
+            changed = true;
             return {
               ...file,
               url: previewUrl,
@@ -353,8 +355,9 @@ const FileSelector = ({
                 url: previewUrl
               })
             };
-          })
-        );
+          });
+          return changed ? nextFiles : currentFiles;
+        });
       })
       .finally(() => {
         filesNeedPreviewUrl.forEach((file) => {
@@ -417,15 +420,11 @@ const FileSelector = ({
   const isMaxSelected = canSelectFileAmount <= 0;
 
   const uploadFiles = useCallback(
-    async (files: FileSelectorRenderItemType[]) => {
-      const filterFiles = markFileSelectorUploading(files);
-      if (filterFiles.length === 0) return;
-
-      // 上传完成前只更新组件内部渲染态，不能把尚无 key/url 的文件清洗成空数组回写表单。
-      handleChangeFiles(files, false);
+    async (uploadingFiles: FileSelectorRenderItemType[]) => {
+      if (uploadingFiles.length === 0) return;
 
       await Promise.allSettled(
-        filterFiles.map(async (file) => {
+        uploadingFiles.map(async (file) => {
           if (!file.rawFile) return;
           setFileUploadingCount((state) => state + 1);
 
@@ -506,7 +505,8 @@ const FileSelector = ({
   const [isDragging, setIsDragging] = useState(false);
   const onSelectFile = useCallback(
     async (files: File[]) => {
-      const remainingFileAmount = Math.max(maxSelectFiles - fileList.length, 0);
+      const remainingFileAmount = Math.max(maxSelectFiles - fileListRef.current.length, 0);
+      let hasNotifiedCountLimit = false;
       if (remainingFileAmount === 0) {
         toast({
           status: 'warning',
@@ -516,6 +516,7 @@ const FileSelector = ({
       }
       if (files.length > remainingFileAmount) {
         files = files.slice(0, remainingFileAmount);
+        hasNotifiedCountLimit = true;
         toast({
           status: 'warning',
           title: t('file:some_file_count_exceeds_limit', { maxCount: maxSelectFiles })
@@ -563,11 +564,26 @@ const FileSelector = ({
             })
         )
       );
-      const newFiles = [...loadFiles, ...fileListRef.current];
-      handleChangeFiles(newFiles, false);
-      uploadFiles(newFiles);
+      // 异步读取完成后按最新列表再次核对剩余配额，防止并发拖入/选图突破数量上限。
+      const { acceptedFiles, nextFiles, exceeded } = appendFileSelectorSelectedFiles({
+        currentFiles: fileListRef.current,
+        selectedFiles: loadFiles,
+        maxCount: maxSelectFiles
+      });
+      if (exceeded && !hasNotifiedCountLimit) {
+        toast({
+          status: 'warning',
+          title: t('file:some_file_count_exceeds_limit', { maxCount: maxSelectFiles })
+        });
+      }
+      if (acceptedFiles.length === 0) return;
+
+      const uploadingFiles = markFileSelectorUploading(acceptedFiles);
+      // 上传完成前只更新组件内部渲染态，不能把尚无 key/url 的文件清洗成空数组回写表单。
+      handleChangeFiles(nextFiles, false);
+      void uploadFiles(uploadingFiles);
     },
-    [maxSelectFiles, fileList.length, handleChangeFiles, uploadFiles, toast, t, maxSize]
+    [maxSelectFiles, handleChangeFiles, uploadFiles, toast, t, maxSize]
   );
   const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
