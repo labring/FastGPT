@@ -115,117 +115,122 @@ export type GetUpdatesResponse = {
 };
 
 export type QRCodeResponse = {
-  qrcode: string;
-  qrcode_img_content: string;
+  qrcode?: string;
+  qrcode_img_content?: string;
+  ret?: number;
+  errcode?: number;
+  errmsg?: string;
 };
 
 export type QRStatusResponse = {
-  status:
-    | 'wait'
-    | 'scaned'
-    | 'confirmed'
-    | 'expired'
-    | 'scaned_but_redirect'
-    | 'need_verifycode'
-    | 'verify_code_blocked'
-    | 'binded_redirect';
+  status?: string;
+  ret?: number;
+  errcode?: number;
+  errmsg?: string;
   bot_token?: string;
   ilink_bot_id?: string;
   baseurl?: string;
   ilink_user_id?: string;
 };
 
+/** 外部 iLink 响应常显式返回 null，统一归一化为 undefined 保持 TS 契约并避免误拒。 */
+const opt = <T extends z.ZodTypeAny>(schema: T) =>
+  schema.nullish().transform((val) => (val === null ? undefined : val));
+
+const optStringOrNumber = z
+  .union([z.string(), z.number()])
+  .nullish()
+  .transform((val) => (val === null || val === undefined ? undefined : String(val)));
+
 const CDNMediaSchema = z.object({
-  encrypt_query_param: z.string().optional(),
-  aes_key: z.string().optional(),
-  encrypt_type: z.number().optional(),
-  full_url: z.string().optional()
+  encrypt_query_param: opt(z.string()),
+  aes_key: opt(z.string()),
+  encrypt_type: opt(z.number()),
+  full_url: opt(z.string())
 });
 
 const ImageItemSchema = z.object({
-  media: CDNMediaSchema.optional(),
-  thumb_media: CDNMediaSchema.optional(),
-  aeskey: z.string().optional(),
-  url: z.string().optional()
+  media: opt(CDNMediaSchema),
+  thumb_media: opt(CDNMediaSchema),
+  aeskey: opt(z.string()),
+  url: opt(z.string())
 });
 
 const FileItemSchema = z.object({
-  media: CDNMediaSchema.optional(),
-  file_name: z.string().optional(),
-  md5: z.string().optional(),
-  len: z.string().optional()
+  media: opt(CDNMediaSchema),
+  file_name: opt(z.string()),
+  md5: opt(z.string()),
+  len: optStringOrNumber
 });
 
 const VideoItemSchema = z.object({
-  media: CDNMediaSchema.optional(),
-  file_name: z.string().optional()
+  media: opt(CDNMediaSchema),
+  file_name: opt(z.string())
 });
 
 const RefMessageSchema: z.ZodType<RefMessage> = z.object({
-  title: z.string().optional(),
-  message_item: z.lazy(() => MessageItemSchema).optional()
+  title: opt(z.string()),
+  message_item: opt(z.lazy(() => MessageItemSchema))
 });
 
 const MessageItemSchema: z.ZodType<MessageItem> = z.object({
-  type: z.number().optional(),
-  msg_id: z.string().optional(),
-  text_item: z.object({ text: z.string().optional() }).optional(),
-  voice_item: z
-    .object({
-      text: z.string().optional(),
-      media: CDNMediaSchema.optional()
+  type: opt(z.number()),
+  msg_id: optStringOrNumber,
+  text_item: opt(z.object({ text: opt(z.string()) })),
+  voice_item: opt(
+    z.object({
+      text: opt(z.string()),
+      media: opt(CDNMediaSchema)
     })
-    .optional(),
-  image_item: ImageItemSchema.optional(),
-  file_item: FileItemSchema.optional(),
-  video_item: VideoItemSchema.optional(),
-  ref_msg: z.lazy(() => RefMessageSchema).optional()
+  ),
+  image_item: opt(ImageItemSchema),
+  file_item: opt(FileItemSchema),
+  video_item: opt(VideoItemSchema),
+  ref_msg: opt(z.lazy(() => RefMessageSchema))
 });
 
 const WeixinMessageSchema = z.object({
-  message_id: z.string().optional(),
-  from_user_id: z.string().optional(),
-  to_user_id: z.string().optional(),
-  message_type: z.number().optional(),
-  message_state: z.number().optional(),
-  item_list: z.array(MessageItemSchema).optional(),
-  context_token: z.string().optional(),
-  create_time_ms: z.number().optional()
+  message_id: optStringOrNumber,
+  from_user_id: opt(z.string()),
+  to_user_id: opt(z.string()),
+  message_type: opt(z.number()),
+  message_state: opt(z.number()),
+  item_list: opt(z.array(MessageItemSchema)),
+  context_token: opt(z.string()),
+  create_time_ms: opt(z.number())
 });
 
 const GetUpdatesResponseSchema = z.object({
-  ret: z.number().optional(),
-  errcode: z.number().optional(),
-  errmsg: z.string().optional(),
-  msgs: z.array(WeixinMessageSchema).optional(),
-  get_updates_buf: z.string().optional()
+  ret: opt(z.number()),
+  errcode: opt(z.number()),
+  errmsg: opt(z.string()),
+  msgs: opt(z.array(WeixinMessageSchema)),
+  get_updates_buf: opt(z.string())
 });
 
 const QRCodeResponseSchema = z.object({
-  qrcode: z.string(),
-  qrcode_img_content: z.string()
+  qrcode: opt(z.string()),
+  qrcode_img_content: opt(z.string()),
+  ret: opt(z.number()),
+  errcode: opt(z.number()),
+  errmsg: opt(z.string())
 });
 
 const QRStatusResponseSchema = z.object({
-  status: z.enum([
-    'wait',
-    'scaned',
-    'confirmed',
-    'expired',
-    'scaned_but_redirect',
-    'need_verifycode',
-    'verify_code_blocked',
-    'binded_redirect'
-  ]),
-  bot_token: z.string().optional(),
-  ilink_bot_id: z.string().optional(),
-  baseurl: z.string().optional(),
-  ilink_user_id: z.string().optional()
+  status: opt(z.string()),
+  ret: opt(z.number()),
+  errcode: opt(z.number()),
+  errmsg: opt(z.string()),
+  bot_token: opt(z.string()),
+  ilink_bot_id: opt(z.string()),
+  baseurl: opt(z.string()),
+  ilink_user_id: opt(z.string())
 });
 
 const SendMessageResponseSchema = z.object({
-  ret: z.number().optional(),
-  errmsg: z.string().optional()
+  ret: opt(z.number()),
+  errcode: opt(z.number()),
+  errmsg: opt(z.string())
 });
 
 export class ILinkClient {
@@ -372,7 +377,7 @@ export class ILinkClient {
       const raw = await this.post('ilink/bot/getupdates', body, LONG_POLL_TIMEOUT_MS);
       // ! JSON.parse reviver context.source requires Node.js >=22.
       return this.parseJson('getupdates', raw, GetUpdatesResponseSchema, (key, value, context) => {
-        if (key !== 'message_id' || typeof value !== 'number') return value;
+        if ((key !== 'message_id' && key !== 'msg_id') || typeof value !== 'number') return value;
         return context.source;
       });
     } catch (err) {

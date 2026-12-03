@@ -105,4 +105,35 @@ describe('createAppFromTemplate', () => {
       name: 'Test Template'
     });
   });
+
+  it('normalizes legacy/community simple templates missing defaults or with null optional fields', async () => {
+    getTemplateMarketItemDetailMock.mockResolvedValue(
+      makeTemplateDetail({
+        type: AppTypeEnum.simple,
+        workflow: {
+          aiSettings: {
+            model: 'gpt-4o',
+            systemPrompt: 'You are a helpful assistant',
+            temperature: null,
+            maxToken: null,
+            aiChatTopP: null
+          },
+          dataset: {
+            datasets: []
+          }
+        }
+      })
+    );
+
+    const res = await createAppFromTemplate({
+      templateId: 'tpl-legacy-simple',
+      t
+    });
+
+    expect(res).toEqual({ appId: 'app-created-1', appType: AppTypeEnum.simple });
+    expect(postCreateAppMock).toHaveBeenCalledOnce();
+    const payload = postCreateAppMock.mock.calls[0][0];
+    expect(payload.nodes.length).toBeGreaterThan(0);
+    expect(payload.chatConfig).toEqual({});
+  });
 });
