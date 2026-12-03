@@ -33,13 +33,33 @@ export const S3TtlDomainSchema = z.object({
 });
 export type S3TtlDomainDTO = z.infer<typeof S3TtlDomainSchema>;
 
-export const CreateS3TtlInputSchema = z.object({
+export const S3TtlKeyInputSchema = z.object({
   bucketName: z.string().min(1),
-  minioKey: z.string().min(1),
+  minioKey: z.string().min(1)
+});
+export type S3TtlKeyInput = z.input<typeof S3TtlKeyInputSchema>;
+
+export const CreateS3TtlInputSchema = S3TtlKeyInputSchema.extend({
   expiredTime: PersistedDateSchema,
   multipart: S3MultipartTtlWriteSchema.optional()
 });
 export type CreateS3TtlInput = z.input<typeof CreateS3TtlInputSchema>;
+
+export const ExtendS3TtlExpirationInputSchema = S3TtlKeyInputSchema.extend({
+  expiredTime: PersistedDateSchema
+});
+export type ExtendS3TtlExpirationInput = z.input<typeof ExtendS3TtlExpirationInputSchema>;
+
+export const MarkS3TtlMultipartInputSchema = z.object({
+  id: z.string().min(1),
+  uploadId: S3MultipartTtlWriteSchema.shape.uploadId
+});
+export type MarkS3TtlMultipartInput = z.input<typeof MarkS3TtlMultipartInputSchema>;
+
+export const S3MultipartUploadKeyInputSchema = S3TtlKeyInputSchema.extend({
+  uploadId: S3MultipartTtlWriteSchema.shape.uploadId
+});
+export type S3MultipartUploadKeyInput = z.input<typeof S3MultipartUploadKeyInputSchema>;
 
 export type S3MultipartFinalizeStatus =
   | 'finalized'
@@ -53,58 +73,50 @@ export const S3TtlExpiredCursorSchema = z.object({
 });
 export type S3TtlExpiredCursor = z.infer<typeof S3TtlExpiredCursorSchema>;
 
+export const FindExpiredS3TtlInputSchema = z.object({
+  before: PersistedDateSchema.optional(),
+  cursor: S3TtlExpiredCursorSchema.optional(),
+  limit: z.number().int().positive().optional()
+});
+export type FindExpiredS3TtlInput = z.input<typeof FindExpiredS3TtlInputSchema>;
+
 export type S3TtlExpiredBatchResult = {
   items: S3TtlDomainDTO[];
   serverTime: Date;
   nextCursor?: S3TtlExpiredCursor;
 };
 
+export const FindPendingS3TtlKeysInputSchema = z.object({
+  bucketName: S3TtlKeyInputSchema.shape.bucketName,
+  keys: z.array(z.string()).readonly()
+});
+export type FindPendingS3TtlKeysInput = z.input<typeof FindPendingS3TtlKeysInputSchema>;
+
+export const DeleteS3TtlByKeysInputSchema = z.object({
+  bucketName: S3TtlKeyInputSchema.shape.bucketName,
+  minioKeys: z.array(z.string()).readonly()
+});
+export type DeleteS3TtlByKeysInput = z.input<typeof DeleteS3TtlByKeysInputSchema>;
+
+export type S3TtlIdParams = {
+  id: string;
+  tx?: DbSession;
+};
+
+type WithTx<T> = T & { tx?: DbSession };
+
 export type S3TtlRepository = {
-  create: (params: CreateS3TtlInput & { tx?: DbSession }) => Promise<S3TtlDomainDTO>;
-  extendExpirationUpsert: (params: {
-    bucketName: string;
-    minioKey: string;
-    expiredTime: Date;
-    tx?: DbSession;
-  }) => Promise<void>;
-  markMultipartUploadById: (params: {
-    id: string;
-    uploadId: string;
-    tx?: DbSession;
-  }) => Promise<boolean>;
-  clearMultipartMarkerById: (params: { id: string; tx?: DbSession }) => Promise<boolean>;
-  finalizeMultipartUpload: (params: {
-    bucketName: string;
-    minioKey: string;
-    uploadId: string;
-    tx?: DbSession;
-  }) => Promise<S3MultipartFinalizeStatus>;
-  findExpired: (params?: {
-    before?: Date;
-    cursor?: S3TtlExpiredCursor;
-    limit?: number;
-    tx?: DbSession;
-  }) => Promise<S3TtlExpiredBatchResult>;
-  findPendingKeys: (params: {
-    bucketName: string;
-    keys: readonly string[];
-    tx?: DbSession;
-  }) => Promise<string[]>;
-  deleteById: (params: { id: string; tx?: DbSession }) => Promise<number>;
-  deleteByKey: (params: {
-    bucketName: string;
-    minioKey: string;
-    tx?: DbSession;
-  }) => Promise<number>;
-  deleteByKeys: (params: {
-    bucketName: string;
-    minioKeys: readonly string[];
-    tx?: DbSession;
-  }) => Promise<number>;
-  deleteMultipartUpload: (params: {
-    bucketName: string;
-    minioKey: string;
-    uploadId: string;
-    tx?: DbSession;
-  }) => Promise<number>;
+  create: (params: WithTx<CreateS3TtlInput>) => Promise<S3TtlDomainDTO>;
+  extendExpirationUpsert: (params: WithTx<ExtendS3TtlExpirationInput>) => Promise<void>;
+  markMultipartUploadById: (params: WithTx<MarkS3TtlMultipartInput>) => Promise<boolean>;
+  clearMultipartMarkerById: (params: S3TtlIdParams) => Promise<boolean>;
+  finalizeMultipartUpload: (
+    params: WithTx<S3MultipartUploadKeyInput>
+  ) => Promise<S3MultipartFinalizeStatus>;
+  findExpired: (params?: WithTx<FindExpiredS3TtlInput>) => Promise<S3TtlExpiredBatchResult>;
+  findPendingKeys: (params: WithTx<FindPendingS3TtlKeysInput>) => Promise<string[]>;
+  deleteById: (params: S3TtlIdParams) => Promise<number>;
+  deleteByKey: (params: WithTx<S3TtlKeyInput>) => Promise<number>;
+  deleteByKeys: (params: WithTx<DeleteS3TtlByKeysInput>) => Promise<number>;
+  deleteMultipartUpload: (params: WithTx<S3MultipartUploadKeyInput>) => Promise<number>;
 };

@@ -1,18 +1,31 @@
 import type { Types } from 'mongoose';
-import z from 'zod';
 import { MongoRepositoryBase, applyKeysetCursor, buildEqOrInFilter } from '../../../mongo/base';
-import { PersistedDateSchema, clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
+import { clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateS3TtlInputSchema,
+  DeleteS3TtlByKeysInputSchema,
+  ExtendS3TtlExpirationInputSchema,
+  FindExpiredS3TtlInputSchema,
+  FindPendingS3TtlKeysInputSchema,
+  MarkS3TtlMultipartInputSchema,
+  S3MultipartUploadKeyInputSchema,
   S3TtlDomainSchema,
-  S3TtlExpiredCursorSchema,
+  S3TtlKeyInputSchema,
   type CreateS3TtlInput,
+  type DeleteS3TtlByKeysInput,
+  type ExtendS3TtlExpirationInput,
+  type FindExpiredS3TtlInput,
+  type FindPendingS3TtlKeysInput,
+  type MarkS3TtlMultipartInput,
   type S3MultipartFinalizeStatus,
+  type S3MultipartUploadKeyInput,
   type S3TtlDomainDTO,
   type S3TtlExpiredBatchResult,
   type S3TtlExpiredCursor,
+  type S3TtlIdParams,
+  type S3TtlKeyInput,
   type S3TtlRepository
 } from '../repo.type';
 import { s3TtlMongoCollection, type S3TtlMongoDoc } from './schema';
@@ -24,44 +37,6 @@ const S3_TTL_PROJECTION = {
   expiredTime: 1,
   multipart: 1
 } as const;
-
-const ExtendS3TtlExpirationSchema = z.object({
-  bucketName: z.string().min(1),
-  minioKey: z.string().min(1),
-  expiredTime: PersistedDateSchema
-});
-
-const MarkS3TtlMultipartSchema = z.object({
-  id: z.string().min(1),
-  uploadId: z.string().trim().min(1)
-});
-
-const S3MultipartUploadKeySchema = z.object({
-  bucketName: z.string().min(1),
-  minioKey: z.string().min(1),
-  uploadId: z.string().trim().min(1)
-});
-
-const FindExpiredS3TtlSchema = z.object({
-  before: PersistedDateSchema.optional(),
-  cursor: S3TtlExpiredCursorSchema.optional(),
-  limit: z.number().int().positive().optional()
-});
-
-const FindPendingS3TtlKeysSchema = z.object({
-  bucketName: z.string().min(1),
-  keys: z.array(z.string())
-});
-
-const DeleteS3TtlByKeySchema = z.object({
-  bucketName: z.string().min(1),
-  minioKey: z.string().min(1)
-});
-
-const DeleteS3TtlByKeysSchema = z.object({
-  bucketName: z.string().min(1),
-  minioKeys: z.array(z.string())
-});
 
 type S3TtlLeanRow = S3TtlMongoDoc & {
   _id: Types.ObjectId;
@@ -96,14 +71,9 @@ export class MongoS3TtlRepository
   async extendExpirationUpsert({
     tx,
     ...input
-  }: {
-    bucketName: string;
-    minioKey: string;
-    expiredTime: Date;
-    tx?: DbSession;
-  }): Promise<void> {
+  }: ExtendS3TtlExpirationInput & { tx?: DbSession }): Promise<void> {
     const txOpts = this.txOpts(tx);
-    const parsed = ExtendS3TtlExpirationSchema.parse(input);
+    const parsed = ExtendS3TtlExpirationInputSchema.parse(input);
     await this.model.updateOne(
       {
         bucketName: parsed.bucketName,
@@ -122,13 +92,9 @@ export class MongoS3TtlRepository
   async markMultipartUploadById({
     tx,
     ...input
-  }: {
-    id: string;
-    uploadId: string;
-    tx?: DbSession;
-  }): Promise<boolean> {
+  }: MarkS3TtlMultipartInput & { tx?: DbSession }): Promise<boolean> {
     const txOpts = this.txOpts(tx);
-    const parsed = MarkS3TtlMultipartSchema.parse(input);
+    const parsed = MarkS3TtlMultipartInputSchema.parse(input);
     const oid = this.tryOid(parsed.id);
     if (!oid) {
       return false;
@@ -141,7 +107,7 @@ export class MongoS3TtlRepository
     return result.matchedCount > 0;
   }
 
-  async clearMultipartMarkerById({ id, tx }: { id: string; tx?: DbSession }): Promise<boolean> {
+  async clearMultipartMarkerById({ id, tx }: S3TtlIdParams): Promise<boolean> {
     const txOpts = this.txOpts(tx);
     const oid = this.tryOid(id);
     if (!oid) {
@@ -154,14 +120,9 @@ export class MongoS3TtlRepository
   async finalizeMultipartUpload({
     tx,
     ...input
-  }: {
-    bucketName: string;
-    minioKey: string;
-    uploadId: string;
-    tx?: DbSession;
-  }): Promise<S3MultipartFinalizeStatus> {
+  }: S3MultipartUploadKeyInput & { tx?: DbSession }): Promise<S3MultipartFinalizeStatus> {
     const txOpts = this.txOpts(tx);
-    const parsed = S3MultipartUploadKeySchema.parse(input);
+    const parsed = S3MultipartUploadKeyInputSchema.parse(input);
 
     const unsetResult = await this.model.updateOne(
       {
@@ -215,14 +176,9 @@ export class MongoS3TtlRepository
   async findExpired({
     tx,
     ...input
-  }: {
-    before?: Date;
-    cursor?: S3TtlExpiredCursor;
-    limit?: number;
-    tx?: DbSession;
-  } = {}): Promise<S3TtlExpiredBatchResult> {
+  }: FindExpiredS3TtlInput & { tx?: DbSession } = {}): Promise<S3TtlExpiredBatchResult> {
     const readOpts = this.readOpts({ tx });
-    const parsed = FindExpiredS3TtlSchema.parse(input);
+    const parsed = FindExpiredS3TtlInputSchema.parse(input);
     const safeLimit = clampQueryLimit(parsed.limit, { defaultLimit: 500, maxLimit: 1000 });
     const serverTime = parsed.before ?? (await this.getServerTime());
 
@@ -269,13 +225,9 @@ export class MongoS3TtlRepository
   async findPendingKeys({
     tx,
     ...input
-  }: {
-    bucketName: string;
-    keys: readonly string[];
-    tx?: DbSession;
-  }): Promise<string[]> {
+  }: FindPendingS3TtlKeysInput & { tx?: DbSession }): Promise<string[]> {
     const readOpts = this.readOpts({ tx });
-    const parsed = FindPendingS3TtlKeysSchema.parse(input);
+    const parsed = FindPendingS3TtlKeysInputSchema.parse(input);
     const keys = dedupeNonEmptyStrings(parsed.keys);
     if (keys.length === 0) {
       return [];
@@ -302,7 +254,7 @@ export class MongoS3TtlRepository
     return dedupeNonEmptyStrings(pendingKeys);
   }
 
-  async deleteById({ id, tx }: { id: string; tx?: DbSession }): Promise<number> {
+  async deleteById({ id, tx }: S3TtlIdParams): Promise<number> {
     const txOpts = this.txOpts(tx);
     const oid = this.tryOid(id);
     if (!oid) {
@@ -311,16 +263,9 @@ export class MongoS3TtlRepository
     return this.deleteOneCount({ _id: oid }, txOpts);
   }
 
-  async deleteByKey({
-    tx,
-    ...input
-  }: {
-    bucketName: string;
-    minioKey: string;
-    tx?: DbSession;
-  }): Promise<number> {
+  async deleteByKey({ tx, ...input }: S3TtlKeyInput & { tx?: DbSession }): Promise<number> {
     const txOpts = this.txOpts(tx);
-    const parsed = DeleteS3TtlByKeySchema.parse(input);
+    const parsed = S3TtlKeyInputSchema.parse(input);
     return this.deleteOneCount(
       {
         bucketName: parsed.bucketName,
@@ -333,13 +278,9 @@ export class MongoS3TtlRepository
   async deleteByKeys({
     tx,
     ...input
-  }: {
-    bucketName: string;
-    minioKeys: readonly string[];
-    tx?: DbSession;
-  }): Promise<number> {
+  }: DeleteS3TtlByKeysInput & { tx?: DbSession }): Promise<number> {
     const txOpts = this.txOpts(tx);
-    const parsed = DeleteS3TtlByKeysSchema.parse(input);
+    const parsed = DeleteS3TtlByKeysInputSchema.parse(input);
     const keys = dedupeNonEmptyStrings(parsed.minioKeys);
     if (keys.length === 0) {
       return 0;
@@ -357,14 +298,9 @@ export class MongoS3TtlRepository
   async deleteMultipartUpload({
     tx,
     ...input
-  }: {
-    bucketName: string;
-    minioKey: string;
-    uploadId: string;
-    tx?: DbSession;
-  }): Promise<number> {
+  }: S3MultipartUploadKeyInput & { tx?: DbSession }): Promise<number> {
     const txOpts = this.txOpts(tx);
-    const parsed = S3MultipartUploadKeySchema.parse(input);
+    const parsed = S3MultipartUploadKeyInputSchema.parse(input);
     return this.deleteOneCount(
       {
         bucketName: parsed.bucketName,

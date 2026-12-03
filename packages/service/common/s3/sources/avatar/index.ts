@@ -72,7 +72,7 @@ export class S3AvatarSource extends S3PublicBucket {
     await injectRepo(S3TtlRepoToken).deleteByKey({
       minioKey: key,
       bucketName: this.bucketName,
-      ...(tx !== undefined ? { tx } : {})
+      tx
     });
   }
 
@@ -97,7 +97,7 @@ export class S3AvatarSource extends S3PublicBucket {
       minioKey: key,
       bucketName: this.bucketName,
       expiredTime: new Date(Date.now() + delayMs),
-      ...(tx !== undefined ? { tx } : {})
+      tx
     });
   }
 
@@ -137,7 +137,7 @@ export class S3AvatarSource extends S3PublicBucket {
     await injectRepo(S3TtlRepoToken).deleteByKey({
       minioKey: key,
       bucketName: this.bucketName,
-      ...(tx !== undefined ? { tx } : {})
+      tx
     });
     await this.removeObject(key);
   }

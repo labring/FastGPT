@@ -580,52 +580,50 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
       }))
     ]);
 
-    const cutoff = new Date(baseExpiredMs + 6_000_000);
-    let page1Cursor: S3TtlExpiredCursor | undefined;
-    const page1Captured = await captureAndExplainMongoQuery({
-      model,
-      method: 'find',
-      run: async () => {
-        const res = await repo.findExpired({ before: cutoff });
-        page1Cursor = res.nextCursor;
+    const explainActualFindQuery = async <T>(run: () => Promise<T>) => {
+      let capturedQuery: ReturnType<typeof model.find> | undefined;
+      const originalFind = model.find.bind(model);
+      const findSpy = vi.spyOn(model, 'find').mockImplementation(((...args: unknown[]) => {
+        const query = originalFind(...(args as Parameters<typeof model.find>));
+        capturedQuery ??= query;
+        return query;
+      }) as typeof model.find);
+      let result!: T;
+      try {
+        result = await run();
+      } finally {
+        findSpy.mockRestore();
       }
-    });
+      expect(capturedQuery).toBeDefined();
+      const explained = inspectMongoExplainResult(
+        await capturedQuery!.clone().explain('executionStats')
+      );
+      return { result, explained };
+    };
+
+    const cutoff = new Date(baseExpiredMs + 6_000_000);
+    const { result: page1Result, explained: page1Explained } = await explainActualFindQuery(() =>
+      repo.findExpired({ before: cutoff })
+    );
+    const page1Cursor = page1Result.nextCursor;
     expect(page1Cursor).toBeDefined();
     expect(Object.keys(page1Cursor!).sort()).toEqual(['expiredTime', 'id']);
-    expect(page1Captured.explain.hasCollscan).toBe(false);
-    expect(page1Captured.explain.hasSort).toBe(false);
-    expect(page1Captured.explain.usesIndex('fg_s3_ttls_expired_time_id')).toBe(true);
+    expect(page1Explained.hasCollscan).toBe(false);
+    expect(page1Explained.hasSort).toBe(false);
+    expect(page1Explained.usesIndex('fg_s3_ttls_expired_time_id')).toBe(true);
+    expect(page1Explained.explain.executionStats.nReturned).toBe(501);
+    expect(page1Explained.explain.executionStats.totalKeysExamined).toBeLessThanOrEqual(501);
+    expect(page1Explained.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(501);
 
-    const page1Limited = inspectMongoExplainResult(
-      await model
-        .find(page1Captured.filter, { _id: 1 }, { sort: page1Captured.sort, limit: 501 })
-        .explain('executionStats')
+    const { explained: page2Explained } = await explainActualFindQuery(() =>
+      repo.findExpired({ before: cutoff, cursor: page1Cursor })
     );
-    expect(page1Limited.hasCollscan).toBe(false);
-    expect(page1Limited.hasSort).toBe(false);
-    expect(page1Limited.usesIndex('fg_s3_ttls_expired_time_id')).toBe(true);
-    expect(page1Limited.explain.executionStats.nReturned).toBe(501);
-    expect(page1Limited.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(501);
-
-    const page2Captured = await captureAndExplainMongoQuery({
-      model,
-      method: 'find',
-      run: () => repo.findExpired({ before: cutoff, cursor: page1Cursor })
-    });
-    expect(page2Captured.explain.hasCollscan).toBe(false);
-    expect(page2Captured.explain.hasSort).toBe(false);
-    expect(page2Captured.explain.usesIndex('fg_s3_ttls_expired_time_id')).toBe(true);
-
-    const page2Limited = inspectMongoExplainResult(
-      await model
-        .find(page2Captured.filter, { _id: 1 }, { sort: page2Captured.sort, limit: 501 })
-        .explain('executionStats')
-    );
-    expect(page2Limited.hasCollscan).toBe(false);
-    expect(page2Limited.hasSort).toBe(false);
-    expect(page2Limited.usesIndex('fg_s3_ttls_expired_time_id')).toBe(true);
-    expect(page2Limited.explain.executionStats.nReturned).toBe(501);
-    expect(page2Limited.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(502);
+    expect(page2Explained.hasCollscan).toBe(false);
+    expect(page2Explained.hasSort).toBe(false);
+    expect(page2Explained.usesIndex('fg_s3_ttls_expired_time_id')).toBe(true);
+    expect(page2Explained.explain.executionStats.nReturned).toBe(501);
+    expect(page2Explained.explain.executionStats.totalKeysExamined).toBeLessThanOrEqual(502);
+    expect(page2Explained.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(502);
 
     const { explain: pendingSummary } = await captureAndExplainMongoQuery({
       model,
@@ -656,7 +654,7 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     expect(deleteKeySummary.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
 
     // 验证 5,000 条同一毫秒到期记录全程保留且按默认 500 分页（共 10 页）时：
-    // 1) 首/中/末页均走 fg_s3_ttls_expired_time_id IXSCAN、零内存 SORT 且 totalDocsExamined 有界（<= 501）；
+    // 1) 首/中/末页均按真实投影与 limit 走 fg_s3_ttls_expired_time_id IXSCAN、零内存 SORT，且 totalKeysExamined 与 totalDocsExamined 均有界（<= 501）；
     // 2) 游标大小固定为 { expiredTime, id } 且全量 5,000 条无重不漏。
     await model.deleteMany({});
     const tieTime = new Date(baseExpiredMs + 7_000_000);
@@ -686,31 +684,16 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
       const runBatch = () => repo.findExpired({ before: tieCutoff, cursor: tieCursor });
 
       if (explainPages.has(pageCount)) {
-        let batchResult!: Awaited<ReturnType<typeof repo.findExpired>>;
-        const captured = await captureAndExplainMongoQuery({
-          model,
-          method: 'find',
-          run: async () => {
-            batchResult = await runBatch();
-          }
-        });
-        expect(captured.explain.hasCollscan, `page ${pageCount} hit COLLSCAN`).toBe(false);
-        expect(captured.explain.hasSort, `page ${pageCount} hit SORT`).toBe(false);
+        const { result: batchResult, explained } = await explainActualFindQuery(runBatch);
+        expect(explained.hasCollscan, `page ${pageCount} hit COLLSCAN`).toBe(false);
+        expect(explained.hasSort, `page ${pageCount} hit SORT`).toBe(false);
         expect(
-          captured.explain.usesIndex('fg_s3_ttls_expired_time_id'),
+          explained.usesIndex('fg_s3_ttls_expired_time_id'),
           `page ${pageCount} did not use fg_s3_ttls_expired_time_id`
         ).toBe(true);
-
-        const limitedExplain = inspectMongoExplainResult(
-          await model
-            .find(captured.filter, { _id: 1 }, { sort: captured.sort, limit: 501 })
-            .explain('executionStats')
-        );
-        expect(limitedExplain.hasCollscan).toBe(false);
-        expect(limitedExplain.hasSort).toBe(false);
-        expect(limitedExplain.usesIndex('fg_s3_ttls_expired_time_id')).toBe(true);
-        expect(limitedExplain.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(501);
-        expect(limitedExplain.explain.executionStats.nReturned).toBe(pageCount === 10 ? 500 : 501);
+        expect(explained.explain.executionStats.totalKeysExamined).toBeLessThanOrEqual(501);
+        expect(explained.explain.executionStats.totalDocsExamined).toBeLessThanOrEqual(501);
+        expect(explained.explain.executionStats.nReturned).toBe(pageCount === 10 ? 500 : 501);
 
         seenTieIds.push(...batchResult.items.map((item) => item._id));
         if (!batchResult.nextCursor) break;

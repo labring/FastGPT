@@ -166,7 +166,7 @@ export async function registerS3TTL({
     minioKey: key,
     bucketName: S3Buckets[bucketName],
     expiredTime,
-    ...(tx !== undefined ? { tx } : {})
+    tx
   });
 }
 
@@ -183,7 +183,7 @@ export async function findPendingS3TTLKeys({
   return injectRepo(S3TtlRepoToken).findPendingKeys({
     bucketName: S3Buckets[bucketName],
     keys,
-    ...(tx !== undefined ? { tx } : {})
+    tx
   });
 }
 
@@ -208,7 +208,7 @@ export function removeS3TTL({
       const deletedCount = await injectRepo(S3TtlRepoToken).deleteByKeys({
         bucketName: targetBucket,
         minioKeys: key,
-        ...(resolvedTx !== undefined ? { tx: resolvedTx } : {})
+        tx: resolvedTx
       });
       return { deletedCount };
     })();
@@ -219,7 +219,7 @@ export function removeS3TTL({
       const deletedCount = await injectRepo(S3TtlRepoToken).deleteByKey({
         bucketName: targetBucket,
         minioKey: key,
-        ...(resolvedTx !== undefined ? { tx: resolvedTx } : {})
+        tx: resolvedTx
       });
       return { deletedCount };
     })();
