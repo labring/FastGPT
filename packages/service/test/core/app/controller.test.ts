@@ -11,10 +11,16 @@ import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
+import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
+  cleanupAppDirectRefs,
   deleteAppDataProcessor,
   getAppNameAndDeletedMap
 } from '@fastgpt/service/core/app/controller';
+
+vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 const mocks = vi.hoisted(() => ({
   deleteAppSandboxes: vi.fn(),
@@ -243,5 +249,55 @@ describe('getAppNameAndDeletedMap', () => {
         [deletedId, { name: 'Soft Deleted App', deleted: true }]
       ])
     );
+  });
+});
+
+describe('cleanupAppDirectRefs (MCP key tx bridge)', () => {
+  it('removes deleted apps from mcp_keys inside mongoSessionRun and rolls back on tx error', async () => {
+    const localTeamId = new Types.ObjectId().toHexString();
+    const localTmbId = new Types.ObjectId().toHexString();
+    const targetAppId = new Types.ObjectId().toHexString();
+    const retainedAppId = new Types.ObjectId().toHexString();
+
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const mcp = await mcpKeyRepo.create({
+      data: {
+        name: 'Tx Bridge Key',
+        teamId: localTeamId,
+        tmbId: localTmbId,
+        apps: [
+          { appId: targetAppId, toolName: 'target_tool', description: 'target' },
+          { appId: retainedAppId, toolName: 'retained_tool', description: 'retained' }
+        ]
+      }
+    });
+
+    await expect(
+      mongoSessionRun(async (session) => {
+        await cleanupAppDirectRefs({
+          teamId: localTeamId,
+          appIds: [targetAppId],
+          session
+        });
+        throw new Error('force rollback');
+      })
+    ).rejects.toThrow('force rollback');
+
+    expect((await mcpKeyRepo.findById({ id: mcp._id }))?.apps.map((a) => a.appId)).toEqual([
+      targetAppId,
+      retainedAppId
+    ]);
+
+    await mongoSessionRun(async (session) => {
+      await cleanupAppDirectRefs({
+        teamId: localTeamId,
+        appIds: [targetAppId],
+        session
+      });
+    });
+
+    expect((await mcpKeyRepo.findById({ id: mcp._id }))?.apps.map((a) => a.appId)).toEqual([
+      retainedAppId
+    ]);
   });
 });

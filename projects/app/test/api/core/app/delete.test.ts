@@ -33,7 +33,7 @@ import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant
 import { appLogKeysService } from '@fastgpt/service/core/app/logs/logKeysService';
 import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { MongoSystemTool } from '@fastgpt/service/core/plugin/tool/systemToolSchema';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from '@fastgpt/service/core/app/record/service';
 
 // Mock dependencies for queue functionality
@@ -203,22 +203,25 @@ describe('App Delete API Integration', () => {
     expect(settingBefore?.quickAppIds).toContain(String(testApp._id));
 
     // Add to MCP key apps
-    const mcpKey = await MongoMcpKey.create({
-      name: 'Test MCP Key',
-      teamId: rootUser.teamId,
-      tmbId: rootUser.tmbId,
-      apps: [
-        {
-          appId: testApp._id,
-          appName: 'Test App',
-          toolName: 'testTool',
-          description: 'Test Tool'
-        }
-      ]
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+    const mcpKey = await mcpKeyRepo.create({
+      data: {
+        name: 'Test MCP Key',
+        teamId: rootUser.teamId,
+        tmbId: rootUser.tmbId,
+        apps: [
+          {
+            appId: String(testApp._id),
+            appName: 'Test App',
+            toolName: 'testTool',
+            description: 'Test Tool'
+          }
+        ]
+      }
     });
-    expect(
-      await MongoMcpKey.countDocuments({ teamId: rootUser.teamId, 'apps.appId': testApp._id })
-    ).toBe(1);
+    expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)).toContain(
+      String(testApp._id)
+    );
 
     // Record app usage so delete API verifies app_records cleanup end-to-end
     await appRecordService.recordUsage({
@@ -259,9 +262,9 @@ describe('App Delete API Integration', () => {
     ).toBe(0);
     const settingAfter = await MongoChatSetting.findOne({ teamId: rootUser.teamId });
     expect(settingAfter?.quickAppIds).not.toContain(String(testApp._id));
-    expect(
-      await MongoMcpKey.countDocuments({ teamId: rootUser.teamId, 'apps.appId': testApp._id })
-    ).toBe(0);
+    expect((await mcpKeyRepo.findById({ id: mcpKey._id }))?.apps.map((a) => a.appId)).not.toContain(
+      String(testApp._id)
+    );
 
     // Verify queue job was added
     expect(mockQueue.add).toHaveBeenCalledWith(
@@ -278,7 +281,7 @@ describe('App Delete API Integration', () => {
 
     // Cleanup
     await MongoApp.deleteOne({ _id: testApp._id });
-    await MongoMcpKey.deleteOne({ _id: mcpKey._id });
+    await mcpKeyRepo.deleteById({ id: mcpKey._id });
   });
 
   it('should handle folder deletion correctly', async () => {

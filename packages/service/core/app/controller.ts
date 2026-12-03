@@ -30,7 +30,8 @@ import { removeImageByPath } from '../../common/file/image/controller';
 import { appLogKeysService } from './logs/logKeysService';
 import { MongoAppChatLog } from './logs/chatLogsSchema';
 import { appRegistrationService } from '../../support/appRegistration/service';
-import { MongoMcpKey } from '../../support/mcp/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from './record/service';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
 import { type ClientSession } from '../../common/mongo';
@@ -407,11 +408,11 @@ export const cleanupAppDirectRefs = async ({
     { session }
   );
   // 从 MCP key apps 数组中移除对应应用
-  await MongoMcpKey.updateMany(
-    { teamId, 'apps.appId': { $in: appIds } },
-    { $pull: { apps: { appId: { $in: appIds } } } },
-    { session }
-  );
+  await injectRepo(McpKeyRepoToken).removeAppsFromTeam({
+    teamId,
+    appIds,
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
 };
 
 /**

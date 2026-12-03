@@ -13,6 +13,7 @@ import { fullTextMigrationFailedMongoCollection } from './fullTextMigrationFaile
 import { fullTextMigrationLogMongoCollection } from './fullTextMigrationLog/mongo/schema';
 import { imageMongoCollection } from './image/mongo/schema';
 import { llmRequestRecordMongoCollection } from './llmRequestRecord/mongo/schema';
+import { mcpKeyMongoCollection } from './mcpKey/mongo/schema';
 import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/mongo/schema';
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
@@ -37,6 +38,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   fullTextMigrationLogMongoCollection,
   imageMongoCollection,
   llmRequestRecordMongoCollection,
+  mcpKeyMongoCollection,
   modelStatusProbeRecordMongoCollection,
   moderationRecordMongoCollection,
   openApiTagMongoCollection,

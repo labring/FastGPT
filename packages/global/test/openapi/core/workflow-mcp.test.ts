@@ -9,8 +9,11 @@ import type { ChatHistoryItemResType } from '../../../core/chat/type';
 import type { RuntimeNodeItemType } from '../../../core/workflow/runtime/type';
 import type { InteractiveNodeResponseType } from '../../../core/workflow/template/system/interactive/type';
 import {
+  McpCreateBodySchema,
+  McpListResponseSchema,
   McpServerToolCallBodySchema,
-  McpServerToolListResponseSchema
+  McpServerToolListResponseSchema,
+  McpUpdateBodySchema
 } from '../../../openapi/support/mcpServer/api';
 import { openAPIDocument } from '../../../openapi/provider/devapi';
 import { openAPITagGroups } from '../../../openapi/path';
@@ -197,5 +200,46 @@ describe('Workflow debug and MCP runtime OpenAPI contracts', () => {
     ]);
 
     expect(tools[0].inputSchema.additionalProperties).toBe(false);
+  });
+
+  it('keeps MCP write bounds strict while allowing legacy list entries without description', () => {
+    const id = '68ad85a7463006c963799a05';
+    expect(
+      McpListResponseSchema.parse([
+        {
+          _id: id,
+          name: 'Legacy MCP',
+          key: 'legacy-key',
+          teamId: id,
+          tmbId: id,
+          apps: [{ appId: id, toolName: 'legacy_tool' }]
+        }
+      ])[0]?.apps[0]
+    ).toEqual({
+      appId: id,
+      toolName: 'legacy_tool',
+      description: ''
+    });
+
+    expect(
+      McpCreateBodySchema.safeParse({
+        name: 'Strict MCP',
+        apps: [{ appId: id, toolName: 't'.repeat(101), description: 'ok' }]
+      }).success
+    ).toBe(false);
+    expect(
+      McpCreateBodySchema.safeParse({
+        name: 'Strict MCP',
+        apps: [{ appId: id, toolName: 'ok', description: '' }]
+      }).success
+    ).toBe(false);
+    expect(
+      McpUpdateBodySchema.safeParse({
+        id,
+        apps: [
+          { appId: id, appName: 'a'.repeat(201), toolName: 'ok', description: 'd'.repeat(2001) }
+        ]
+      }).success
+    ).toBe(false);
   });
 });
