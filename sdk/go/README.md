@@ -23,6 +23,11 @@ go get github.com/fastgpt-apps/fastgpt-go
 
 Supports both **Personal API Keys** (full System OpenAPI access) and **App API Keys** (bound to a single app; `appId` is optional):
 
+> [!NOTE]
+> Base URL resolution order: explicit `WithBaseURL` option → `FASTGPT_BASE_URL` env var → **`https://cloud.fastgpt.cn` (official cloud)**.
+> The cloud fallback is applied silently, mirroring the TypeScript SDK's `baseUrl ?? 'https://cloud.fastgpt.cn'` default.
+> **Self-hosted deployments must set `WithBaseURL` or `FASTGPT_BASE_URL` explicitly** — otherwise requests and auth headers are sent to the official cloud.
+
 ```go
 package main
 
