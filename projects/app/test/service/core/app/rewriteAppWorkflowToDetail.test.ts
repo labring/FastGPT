@@ -482,6 +482,136 @@ describe('rewriteAppWorkflowToDetail - workflow tool inputs', () => {
     });
   });
 
+  it('strips legacy canEdit from saved fixed-version system/commercial workflow tools while preserving version, values, and personal dynamic inputs', async () => {
+    const systemToolId = 'systemTool-workflow-markdown';
+    const personalPluginId = '507f1f77bcf86cd799439011';
+    getClientToolPreviewNodeMock
+      .mockResolvedValueOnce({
+        id: systemToolId,
+        pluginId: systemToolId,
+        flowNodeType: FlowNodeTypeEnum.pluginModule,
+        name: 'Markdown Converter',
+        avatar: '',
+        intro: '',
+        inputs: [
+          {
+            key: 'markdown',
+            label: 'Markdown',
+            valueType: WorkflowIOValueTypeEnum.string,
+            required: true,
+            renderTypeList: [FlowNodeInputTypeEnum.input, FlowNodeInputTypeEnum.reference],
+            selectedType: FlowNodeInputTypeEnum.input
+          }
+        ],
+        outputs: [],
+        version: 'v1.0.0',
+        versionLabel: 'v1.0.0',
+        isLatestVersion: true
+      })
+      .mockResolvedValueOnce({
+        id: personalPluginId,
+        pluginId: personalPluginId,
+        flowNodeType: FlowNodeTypeEnum.pluginModule,
+        name: 'Personal Plugin',
+        avatar: '',
+        intro: '',
+        inputs: [],
+        outputs: [],
+        version: 'v1.0.0',
+        versionLabel: 'v1.0.0',
+        isLatestVersion: true
+      });
+    authAppByTmbIdMock.mockResolvedValue({});
+
+    const nodes: StoreNodeItemType[] = [
+      {
+        nodeId: 'fixed-system-workflow-tool',
+        name: 'Markdown Converter',
+        flowNodeType: FlowNodeTypeEnum.pluginModule,
+        pluginId: systemToolId,
+        version: 'v1.0.0',
+        inputs: [
+          {
+            key: 'markdown',
+            label: 'Markdown',
+            valueType: WorkflowIOValueTypeEnum.string,
+            required: true,
+            canEdit: true,
+            value: '',
+            selectedType: FlowNodeInputTypeEnum.input,
+            renderTypeList: [FlowNodeInputTypeEnum.input, FlowNodeInputTypeEnum.reference]
+          },
+          {
+            key: 'format',
+            label: 'Format',
+            valueType: WorkflowIOValueTypeEnum.string,
+            required: true,
+            canEdit: true,
+            value: 'pdf',
+            selectedType: FlowNodeInputTypeEnum.select,
+            renderTypeList: [FlowNodeInputTypeEnum.select, FlowNodeInputTypeEnum.reference]
+          }
+        ],
+        outputs: []
+      },
+      {
+        nodeId: 'fixed-personal-dynamic-plugin',
+        name: 'Personal Plugin',
+        flowNodeType: FlowNodeTypeEnum.pluginModule,
+        pluginId: personalPluginId,
+        version: 'v1.0.0',
+        inputs: [
+          {
+            key: NodeInputKeyEnum.addInputParam,
+            label: 'Custom Inputs',
+            valueType: WorkflowIOValueTypeEnum.object,
+            canEdit: false,
+            renderTypeList: [FlowNodeInputTypeEnum.addInputParam]
+          },
+          {
+            key: 'dynamicVar',
+            label: 'dynamicVar',
+            valueType: WorkflowIOValueTypeEnum.string,
+            canEdit: true,
+            value: ['start', 'userChatInput'],
+            selectedType: FlowNodeInputTypeEnum.reference,
+            renderTypeList: [FlowNodeInputTypeEnum.reference]
+          }
+        ],
+        outputs: []
+      }
+    ];
+
+    await rewriteAppWorkflowToDetail({
+      nodes,
+      teamId: 'team-1',
+      ownerTmbId: 'tmb-1',
+      isRoot: false
+    });
+
+    expect(nodes[0].version).toBe('v1.0.0');
+    expect(nodes[0].inputs[0]).toMatchObject({
+      key: 'markdown',
+      required: true,
+      selectedType: FlowNodeInputTypeEnum.input,
+      value: ''
+    });
+    expect(nodes[0].inputs[0]).not.toHaveProperty('canEdit');
+    expect(nodes[0].inputs[1]).toMatchObject({
+      key: 'format',
+      required: true,
+      selectedType: FlowNodeInputTypeEnum.select,
+      value: 'pdf'
+    });
+    expect(nodes[0].inputs[1]).not.toHaveProperty('canEdit');
+
+    expect(nodes[1].inputs[1]).toMatchObject({
+      key: 'dynamicVar',
+      canEdit: true,
+      value: ['start', 'userChatInput']
+    });
+  });
+
   it('将已有节点保存的外部变量类型投影为父工作流可配置输入', async () => {
     const toolAppId = '507f1f77bcf86cd799439011';
     getClientToolPreviewNodeMock.mockResolvedValue({

@@ -16,6 +16,7 @@ import {
   projectExternalVariableInput,
   type SelectedDatasetSnapshot
 } from '@fastgpt/global/common/workflow/input';
+import { stripLegacySystemToolInputCanEdit } from '@fastgpt/global/common/workflow/migration';
 import {
   initAgentToolInputType,
   normalizeFlowNodeInputType
@@ -499,6 +500,9 @@ export async function rewriteAppWorkflowToDetail({
           };
         }
       }
+      // 固定版本的系统/商业工具快照可能残留旧版编辑器标记，在读取边界移除以保持入参可配置。
+      node.inputs = stripLegacySystemToolInputCanEdit(node);
+
       // 只有子应用节点消费外部变量；当前工作流入口和其他节点保留原始输入定义。
       if (
         node.flowNodeType === FlowNodeTypeEnum.appModule ||

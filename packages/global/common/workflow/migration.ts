@@ -5,6 +5,7 @@ import {
   CanonicalWorkflowDataSchema
 } from '../../core/workflow/migration/schema';
 import { SelectedToolItemTypeSchema } from '../../core/app/formEdit/type';
+import { isSystemOrCommercialToolId } from '../../core/app/tool/utils';
 import type { LegacyWorkflowDataInput } from '../../core/workflow/migration/legacy/schema';
 import { normalizeAgentToolInputs } from '../../core/workflow/migration/agentToolInput';
 import { migrateLegacyWorkflowStructureToCurrent } from '../../core/workflow/migration/legacy/workflow';
@@ -49,6 +50,38 @@ export const stripCanvasSizeInputs = ({
   return inputs.some(isLegacySizeInput)
     ? inputs.filter((input) => !isLegacySizeInput(input))
     : inputs;
+};
+
+/**
+ * 系统/商业工具调用节点不支持动态输入（addInputParam），历史快照可能残留工作流工具
+ * 编辑器透传的 canEdit 标记；在迁移与读取边界移除该标记，保留固定版本、已保存的值与输入方式。
+ */
+export const stripLegacySystemToolInputCanEdit = ({
+  flowNodeType,
+  pluginId,
+  toolConfig,
+  inputs
+}: Pick<
+  StoreNodeItemType,
+  'flowNodeType' | 'pluginId' | 'toolConfig' | 'inputs'
+>): FlowNodeInputItemType[] => {
+  const toolId = pluginId ?? toolConfig?.systemTool?.toolId;
+  if (
+    (flowNodeType !== FlowNodeTypeEnum.pluginModule && flowNodeType !== FlowNodeTypeEnum.tool) ||
+    !isSystemOrCommercialToolId(toolId)
+  ) {
+    return inputs;
+  }
+
+  if (!inputs.some((input) => input.canEdit !== undefined)) {
+    return inputs;
+  }
+
+  return inputs.map((input) => {
+    if (input.canEdit === undefined) return input;
+    const { canEdit: _legacyCanEdit, ...rest } = input;
+    return rest;
+  });
 };
 
 /** 判断节点列表是否包含带 moduleId 但缺少有效 nodeId 的 V1 历史节点。 */
@@ -133,9 +166,13 @@ const migrateWorkflow = (
   );
 
   const nodes = workflow.nodes.map((rawNode) => {
+    const normalizedInputs = stripLegacySystemToolInputCanEdit({
+      ...rawNode,
+      inputs: stripCanvasSizeInputs(rawNode)
+    });
     const nodeWithPasswordReference = {
       ...rawNode,
-      inputs: stripCanvasSizeInputs(rawNode).map((input) => {
+      inputs: normalizedInputs.map((input) => {
         if (
           !input.renderTypeList.includes(FlowNodeInputTypeEnum.password) ||
           input.renderTypeList.includes(FlowNodeInputTypeEnum.reference)
