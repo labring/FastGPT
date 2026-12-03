@@ -227,4 +227,137 @@ describe('readDocsFile', () => {
     ).rejects.toBe('Can not read doc file, please convert to PDF');
     expect(mockConvertToHtml).not.toHaveBeenCalled();
   });
+
+  it('允许正常的 0 字节目录条目，并拒绝 JSZip 可读的非普通 UNIX 条目', async () => {
+    const validZip = new JSZip();
+    validZip.folder('word');
+    validZip.file('word/document.xml', '<w:document/>');
+    const validWithDir = await validZip.generateAsync({
+      type: 'nodebuffer',
+      compression: 'DEFLATE'
+    });
+
+    await expect(
+      preflightDocx({
+        buffer: validWithDir,
+        limits: {
+          maxEntries: 100,
+          maxUncompressedBytes: 1024 * 1024,
+          maxXmlBytes: 1024 * 1024
+        }
+      })
+    ).resolves.toMatchObject({ regularFileCount: 1 });
+
+    // 构造 UNIX 符号链接条目（0xA000）：JSZip 仍按普通文件读取，预检必须直接拒绝而非跳过计费。
+    const baseZip = await createDocxBuffer([
+      { path: 'word/document.xml', content: `<w:document>${'a'.repeat(2048)}</w:document>` }
+    ]);
+    const symlinkZip = Buffer.from(baseZip);
+    const cdSig = Buffer.allocUnsafe(4);
+    cdSig.writeUInt32LE(0x02014b50);
+    const cdOffset = symlinkZip.lastIndexOf(cdSig);
+    expect(cdOffset).toBeGreaterThanOrEqual(0);
+    symlinkZip.writeUInt16LE((3 << 8) | 20, cdOffset + 4);
+    symlinkZip.writeUInt32LE((0o120777 << 16) >>> 0, cdOffset + 38);
+
+    // 确认锁定版本 JSZip 确实能直接读取该条目，验证负例前置条件真实存在。
+    const loadedByJsZip = await JSZip.loadAsync(symlinkZip);
+    expect(loadedByJsZip.file('word/document.xml')).not.toBeNull();
+
+    await expect(
+      preflightDocx({
+        buffer: symlinkZip,
+        limits: {
+          maxEntries: 100,
+          maxUncompressedBytes: 1024 * 1024,
+          maxXmlBytes: 1024 * 1024
+        }
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.officeConversionFailed
+    });
+  });
+
+  it('按 OOXML 关系解析非 .xml 后缀的主文档与关联部件并计入 XML 预算', async () => {
+    const packageRels = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="/word/document.bin"/>
+</Relationships>`;
+    const docRels = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.dat"/>
+</Relationships>`;
+
+    // 主文档是非 .xml 后缀但超过 XML 预算（总预算足够大）-> 必须按 XML 预算拒绝。
+    const mainDocBomb = await createDocxBuffer([
+      { path: '_rels/.rels', content: packageRels },
+      { path: 'word/document.bin', content: `<w:document>${'a'.repeat(1024)}</w:document>` }
+    ]);
+    await expect(
+      preflightDocx({
+        buffer: mainDocBomb,
+        limits: {
+          maxEntries: 100,
+          maxUncompressedBytes: 1024 * 1024,
+          maxXmlBytes: 768
+        }
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.officeConversionFailed
+    });
+
+    // 关联的 styles 部件是非 .xml 后缀且超过 XML 预算 -> 必须拒绝；放宽 XML 预算后放行。
+    const stylesMappedZip = await createDocxBuffer([
+      { path: '_rels/.rels', content: packageRels },
+      { path: 'word/_rels/document.bin.rels', content: docRels },
+      { path: 'word/document.bin', content: '<w:document/>' },
+      { path: 'word/styles.dat', content: `<w:styles>${'s'.repeat(1024)}</w:styles>` },
+      { path: 'word/media/image1.bin', content: Buffer.alloc(2048, 0) }
+    ]);
+    await expect(
+      preflightDocx({
+        buffer: stylesMappedZip,
+        limits: {
+          maxEntries: 100,
+          maxUncompressedBytes: 1024 * 1024,
+          maxXmlBytes: 1024
+        }
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.officeConversionFailed
+    });
+
+    await expect(
+      preflightDocx({
+        buffer: stylesMappedZip,
+        limits: {
+          maxEntries: 100,
+          maxUncompressedBytes: 1024 * 1024,
+          maxXmlBytes: 4096
+        }
+      })
+    ).resolves.toMatchObject({ regularFileCount: 5 });
+
+    // mammoth/style-map 也由 Mammoth 按文本读取，超过 XML 预算时必须拒绝。
+    const styleMapBomb = await createDocxBuffer([
+      { path: 'word/document.xml', content: '<w:document/>' },
+      { path: 'mammoth/style-map', content: 'p => p\n'.repeat(200) }
+    ]);
+    await expect(
+      preflightDocx({
+        buffer: styleMapBomb,
+        limits: {
+          maxEntries: 100,
+          maxUncompressedBytes: 1024 * 1024,
+          maxXmlBytes: 512
+        }
+      })
+    ).rejects.toMatchObject({
+      name: 'UserError',
+      message: CommonErrEnum.officeConversionFailed
+    });
+  });
 });

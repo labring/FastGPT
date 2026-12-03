@@ -11,11 +11,14 @@ export type ZipPreflightSummary = {
   uncompressedBytes: number;
 };
 
+export type ZipPreflightLimitKind = 'entries' | 'uncompressedBytes' | 'nonRegularEntry';
+
 export type PreflightZipArchiveProps = {
   buffer: Buffer;
   maxEntries: number;
   maxUncompressedBytes: number;
-  createEntryError?: (kind: 'entries' | 'uncompressedBytes', limit: number) => Error;
+  nonRegularEntryPolicy?: 'skip' | 'reject';
+  createEntryError?: (kind: ZipPreflightLimitKind, limit: number) => Error;
   createEntryInspector?: (entry: Entry) => ZipPreflightEntryInspector | undefined;
   onComplete?: (summary: ZipPreflightSummary) => void;
 };
@@ -40,23 +43,31 @@ const openZip = (buffer: Buffer) =>
     );
   });
 
+const isEmptyDirectoryEntry = (entry: Entry) =>
+  entry.fileName.endsWith('/') && entry.uncompressedSize === 0 && entry.compressedSize === 0;
+
 const isRegularZipFile = (entry: Entry) => {
   const createdOnUnix = entry.versionMadeBy >>> 8 === 3;
   const unixMode = entry.externalFileAttributes >>> 16;
   const unixFileType = unixMode & 0xf000;
+  const hasDosDirectoryBit = (entry.externalFileAttributes & 0x0010) !== 0;
 
   return (
     !entry.fileName.endsWith('/') &&
+    !hasDosDirectoryBit &&
     (!createdOnUnix || unixFileType === 0 || unixFileType === 0x8000)
   );
 };
 
-const defaultEntryError = (kind: 'entries' | 'uncompressedBytes', limit: number) =>
-  new Error(
-    kind === 'entries'
-      ? `ZIP exceeds the maximum entry limit of ${limit}`
-      : `ZIP exceeds the maximum uncompressed data limit of ${limit} bytes`
-  );
+const defaultEntryError = (kind: ZipPreflightLimitKind, limit: number) => {
+  if (kind === 'entries') {
+    return new Error(`ZIP exceeds the maximum entry limit of ${limit}`);
+  }
+  if (kind === 'nonRegularEntry') {
+    return new Error('ZIP contains an unsupported non-regular entry');
+  }
+  return new Error(`ZIP exceeds the maximum uncompressed data limit of ${limit} bytes`);
+};
 
 /**
  * 流式扫描 ZIP 归档的条目数与真实解压字节预算，在把压缩包交给整包解压器前阻断解压炸弹。
@@ -66,6 +77,7 @@ export const preflightZipArchive = async ({
   buffer,
   maxEntries,
   maxUncompressedBytes,
+  nonRegularEntryPolicy = 'skip',
   createEntryError = defaultEntryError,
   createEntryInspector,
   onComplete
@@ -140,6 +152,12 @@ export const preflightZipArchive = async ({
       }
 
       if (!isRegularZipFile(entry)) {
+        // reject 模式仅放行 0 字节目录条目；非普通文件（如符号链接、携带数据的目录项或 DOS 目录位异常项）
+        // 可能被下游整包解压器（如 JSZip）按普通文件读取，必须直接拒绝以免绕过预算统计。
+        if (nonRegularEntryPolicy === 'reject' && !isEmptyDirectoryEntry(entry)) {
+          fail(createEntryError('nonRegularEntry', 0));
+          return;
+        }
         zip.readEntry();
         return;
       }
