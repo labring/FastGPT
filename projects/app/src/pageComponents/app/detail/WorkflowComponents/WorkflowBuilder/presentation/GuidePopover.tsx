@@ -109,6 +109,10 @@ const WorkflowBuilderGuidePopover = ({
       hasArrow={false}
       closeOnBlur={false}
       flip={false}
+      // 仅高于画布工具栏与工作流生成面板 (zIndex: 320)，低于全屏调试与 Modal 层 (1300/1400)，
+      // 避免继承 Chakra 默认 popover popper 层级 (1500) 盖在设置或协作者等弹窗上方并拦截点击。
+      rootProps={{ zIndex: 350 }}
+      zIndex={350}
       w={`${popoverWidth}px`}
       maxW={`${popoverWidth}px`}
       h={`${popoverHeight}px`}
