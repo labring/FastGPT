@@ -5,6 +5,7 @@ import {
   normalizeChatFileType
 } from '@fastgpt/global/core/chat/file/utils';
 import type { InferUrlFileTypeResponse } from '@fastgpt/global/openapi/common/file/api';
+import { iconPaths } from '@fastgpt/web/components/common/Icon/constants';
 import { isEqual } from 'lodash-es';
 import type {
   FileSelectorInputObjectItemType,
@@ -121,22 +122,29 @@ export const isFileSelectorPreviewUrlMissing = <
 ): file is T & { key: string; url?: undefined; error?: undefined } =>
   !!file.key && !file.url && !file.error;
 
+/** 仅接受内置 SVG 图标名（与 Avatar 同一白名单），防止任意外部路径落入图片加载。 */
+const isRegisteredLocalIcon = (icon?: string): icon is string =>
+  typeof icon === 'string' && Object.prototype.hasOwnProperty.call(iconPaths, icon);
+
 /**
  * 统一生成预览区图标。
- * 已上传私有图片（有 key）或本地 data URL 展示图片缩略图；外部链接仅使用本地图标，避免列表渲染期触发第三方 GET。
+ * 已上传私有图片（有 key 且已获站内授权预览地址）或本地 data:image/ 缩略图直接预览；
+ * 其余一律只允许内置 SVG 图标名，避免未校验的外部地址在列表渲染期触发网络请求。
  */
 export const getFileSelectorDisplayIcon = (
   file: Pick<FileSelectorRenderItemType, 'type' | 'url' | 'icon' | 'name' | 'key'>
 ) => {
   const fallbackIcon = getFileIcon(file.name || file.url || file.key);
-  const localIcon = file.icon && !/^https?:\/\//i.test(file.icon) ? file.icon : undefined;
 
   if (file.type === ChatFileTypeEnum.image) {
     if (file.key && file.url) return file.url;
-    return localIcon || getFileIcon(file.name || file.url || file.key, 'image');
+    if (file.icon?.startsWith('data:image/') || isRegisteredLocalIcon(file.icon)) {
+      return file.icon;
+    }
+    return getFileIcon(file.name || file.url || file.key, 'image');
   }
 
-  return localIcon || fallbackIcon;
+  return isRegisteredLocalIcon(file.icon) ? file.icon : fallbackIcon;
 };
 
 /**

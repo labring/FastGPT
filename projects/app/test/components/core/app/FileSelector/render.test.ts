@@ -91,9 +91,10 @@ describe('FileSelector rendering and concurrent selection', () => {
     vi.unstubAllGlobals();
   });
 
-  it('挂载已保存的无 key 与带 key 图片预设表单时，均不将外部 URL 直接渲染为图片源', async () => {
+  it('挂载已保存的无 key 与带 key 图片预设表单时，舍弃外部 url 与 icon，不向第三方发请求', async () => {
     const externalUrl = 'https://third-party.example.test/download?token=secret';
     const presetKeyUrl = 'https://third-party.example.test/preset?token=leak';
+    const spoofedIcon = '//third-party.example.test/pixel.png';
 
     await act(async () => {
       root.render(
@@ -102,13 +103,21 @@ describe('FileSelector rendering and concurrent selection', () => {
             {
               name: 'photo.png',
               url: externalUrl,
+              icon: spoofedIcon,
               type: ChatFileTypeEnum.image
             },
             {
               key: 'apps/demo/preset.png',
               name: 'preset.png',
               url: presetKeyUrl,
+              icon: spoofedIcon,
               type: ChatFileTypeEnum.image
+            },
+            {
+              name: 'report.pdf',
+              url: 'https://third-party.example.test/report.pdf',
+              icon: spoofedIcon,
+              type: ChatFileTypeEnum.document
             }
           ],
           canUrlUpload: true
@@ -118,11 +127,12 @@ describe('FileSelector rendering and concurrent selection', () => {
 
     expect(container.textContent).toContain('photo.png');
     expect(container.textContent).toContain('preset.png');
-    expect(avatarSrcCalls).toEqual(['image', 'image']);
+    expect(container.textContent).toContain('report.pdf');
+    expect(avatarSrcCalls).toEqual(['image', 'image', 'file/fill/pdf']);
     const renderedImgSrcs = Array.from(container.querySelectorAll('img')).map((img) =>
       img.getAttribute('src')
     );
-    expect(renderedImgSrcs).toEqual(['image', 'image']);
+    expect(renderedImgSrcs).toEqual(['image', 'image', 'file/fill/pdf']);
     expect(renderedImgSrcs.some((src) => src?.includes('third-party.example.test'))).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
   });

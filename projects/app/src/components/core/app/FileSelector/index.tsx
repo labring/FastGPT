@@ -141,7 +141,8 @@ const formatFileSelectorInternalValue = (
         previewUrl ||
         '';
       const renderType = valueFile?.type || inputFile?.type || inferFileSelectorType(fileName);
-      const fileIcon = inputFile?.icon || existingFile?.icon;
+      // 外部表单传入的 icon 不可信，仅复用组件内部已生成的本地缩略图或内置图标。
+      const fileIcon = existingFile?.icon;
 
       return {
         ...valueFile,

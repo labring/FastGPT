@@ -550,6 +550,31 @@ describe('FileSelector display icon', () => {
         url: 'https://signed-url.example.com/image.png'
       })
     ).toBe('https://signed-url.example.com/image.png');
+
+    // 本地 data:image/ 缩略图保留，但协议相对或任意非内置 icon 必须被拒绝
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.image,
+        name: 'local.png',
+        icon: 'data:image/png;base64,abc'
+      })
+    ).toBe('data:image/png;base64,abc');
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.image,
+        name: 'photo.png',
+        icon: '//third-party.example.test/pixel.png',
+        url: 'https://example.com/opaque?token=1'
+      })
+    ).toBe('image');
+    expect(
+      getFileSelectorDisplayIcon({
+        type: ChatFileTypeEnum.document,
+        name: 'report.pdf',
+        icon: '//third-party.example.test/pixel.png',
+        url: 'https://example.com/report.pdf'
+      })
+    ).toBe('file/fill/pdf');
   });
 
   it('非图片 URL 文件缺少名称时，使用 URL 推断文件图标', () => {
