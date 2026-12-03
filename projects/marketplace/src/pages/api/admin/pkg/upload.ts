@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { multer } from '@fastgpt/service/common/file/multer';
+import { createMulter } from '@fastgpt/service/common/file/multerCore';
 import { authenticateSubmitToken } from '@/service/auth';
 import { uploadMarketplacePkg } from '@/service/tool/upload';
 import {
@@ -7,6 +7,8 @@ import {
   UploadMarketplacePkgResponseSchema,
   type UploadMarketplacePkgResponseType
 } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+
+const multer = createMulter();
 
 /* ============================================================================
  * API: 上传 marketplace pkg

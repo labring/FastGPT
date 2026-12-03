@@ -1,7 +1,119 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const originalCommunityAuthToken = process.env.COMMUNITY_AUTH_TOKEN;
-const originalSyncIndex = process.env.SYNC_INDEX;
+const repoRoot = path.resolve(__dirname, '../../..');
+const marketplaceSrcDir = path.resolve(__dirname, '../src');
+
+const resolveWorkspaceImport = (fromFile: string, specifier: string) => {
+  let basePath: string;
+  if (specifier.startsWith('.')) {
+    basePath = path.resolve(path.dirname(fromFile), specifier);
+  } else if (specifier.startsWith('@/')) {
+    basePath = path.resolve(marketplaceSrcDir, specifier.slice(2));
+  } else if (specifier.startsWith('@fastgpt/service/')) {
+    basePath = path.resolve(
+      repoRoot,
+      'packages/service',
+      specifier.slice('@fastgpt/service/'.length)
+    );
+  } else if (specifier.startsWith('@fastgpt/global/')) {
+    basePath = path.resolve(
+      repoRoot,
+      'packages/global',
+      specifier.slice('@fastgpt/global/'.length)
+    );
+  } else if (specifier.startsWith('@fastgpt/web/')) {
+    basePath = path.resolve(repoRoot, 'packages/web', specifier.slice('@fastgpt/web/'.length));
+  } else if (specifier.startsWith('@fastgpt/next/')) {
+    basePath = path.resolve(repoRoot, 'packages/next', specifier.slice('@fastgpt/next/'.length));
+  } else if (specifier === '@fastgpt/dal' || specifier.startsWith('@fastgpt/dal/')) {
+    return { forbiddenTarget: specifier };
+  } else {
+    return null;
+  }
+
+  const candidates = [
+    basePath,
+    `${basePath}.ts`,
+    `${basePath}.tsx`,
+    `${basePath}.js`,
+    path.join(basePath, 'index.ts'),
+    path.join(basePath, 'index.tsx'),
+    path.join(basePath, 'index.js')
+  ];
+  const resolvedFile = candidates.find((candidate) => {
+    try {
+      return fs.statSync(candidate).isFile();
+    } catch {
+      return false;
+    }
+  });
+
+  return resolvedFile ? { filePath: resolvedFile } : null;
+};
+
+const getRuntimeImportSpecifiers = (filePath: string) => {
+  const sourceText = fs.readFileSync(filePath, 'utf8');
+  const scriptKind = filePath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(
+    filePath,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    false,
+    scriptKind
+  );
+  const specifiers: string[] = [];
+
+  for (const statement of sourceFile.statements) {
+    if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+      const clause = statement.importClause;
+      if (clause?.isTypeOnly) continue;
+      if (
+        clause &&
+        !clause.name &&
+        clause.namedBindings &&
+        ts.isNamedImports(clause.namedBindings) &&
+        clause.namedBindings.elements.length > 0 &&
+        clause.namedBindings.elements.every((el) => el.isTypeOnly)
+      ) {
+        continue;
+      }
+      specifiers.push(statement.moduleSpecifier.text);
+    } else if (
+      ts.isExportDeclaration(statement) &&
+      statement.moduleSpecifier &&
+      ts.isStringLiteral(statement.moduleSpecifier)
+    ) {
+      if (statement.isTypeOnly) continue;
+      if (
+        statement.exportClause &&
+        ts.isNamedExports(statement.exportClause) &&
+        statement.exportClause.elements.length > 0 &&
+        statement.exportClause.elements.every((el) => el.isTypeOnly)
+      ) {
+        continue;
+      }
+      specifiers.push(statement.moduleSpecifier.text);
+    }
+  }
+
+  return specifiers;
+};
+
+const collectSourceFiles = (dir: string): string[] => {
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectSourceFiles(fullPath));
+    } else if (/\.(ts|tsx)$/.test(entry.name)) {
+      files.push(fullPath);
+    }
+  }
+  return files;
+};
 
 const importEnv = async () => {
   vi.resetModules();
@@ -10,8 +122,7 @@ const importEnv = async () => {
 
 describe('marketplace env', () => {
   afterEach(() => {
-    vi.stubEnv('COMMUNITY_AUTH_TOKEN', originalCommunityAuthToken);
-    vi.stubEnv('SYNC_INDEX', originalSyncIndex);
+    vi.unstubAllEnvs();
   });
 
   it.each([undefined, 'false', 'invalid'])('ignores retired SYNC_INDEX=%s', async (value) => {
@@ -26,5 +137,58 @@ describe('marketplace env', () => {
     const { marketplaceEnv } = await importEnv();
 
     expect(marketplaceEnv.COMMUNITY_AUTH_TOKEN).toBe('community-token');
+  });
+
+  it('never transitively imports main-app serviceEnv or @fastgpt/dal from marketplace runtime code', () => {
+    const violations: string[] = [];
+    const forbiddenServiceEnv = path.resolve(repoRoot, 'packages/service/env.ts');
+
+    const inspectFile = (entryFile: string) => {
+      const visited = new Set<string>();
+      const walk = (currentFile: string, chain: string[]) => {
+        if (currentFile === forbiddenServiceEnv) {
+          violations.push([...chain, path.relative(repoRoot, currentFile)].join(' -> '));
+          return;
+        }
+        if (visited.has(currentFile)) return;
+        visited.add(currentFile);
+
+        const nextChain = [...chain, path.relative(repoRoot, currentFile)];
+        for (const specifier of getRuntimeImportSpecifiers(currentFile)) {
+          const resolved = resolveWorkspaceImport(currentFile, specifier);
+          if (!resolved) continue;
+          if ('forbiddenTarget' in resolved) {
+            violations.push([...nextChain, resolved.forbiddenTarget].join(' -> '));
+            continue;
+          }
+          walk(resolved.filePath, nextChain);
+        }
+      };
+
+      walk(entryFile, []);
+    };
+
+    for (const file of collectSourceFiles(marketplaceSrcDir)) {
+      inspectFile(file);
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('loads shared pagination and multerCore helpers without main-app secret env vars', async () => {
+    vi.stubEnv('FILE_TOKEN_KEY', undefined);
+    vi.stubEnv('AES256_SECRET_KEY', undefined);
+    vi.stubEnv('INVOKE_TOKEN_SECRET', undefined);
+    vi.resetModules();
+
+    const [{ parsePaginationRequest }, { createMulter }] = await Promise.all([
+      import('@fastgpt/service/common/api/pagination'),
+      import('@fastgpt/service/common/file/multerCore')
+    ]);
+
+    expect(
+      parsePaginationRequest({ body: { pageNum: 2, pageSize: 10 }, query: {} } as any)
+    ).toEqual({ pageSize: 10, offset: 10 });
+    expect(typeof createMulter().singleStore).toBe('function');
   });
 });
