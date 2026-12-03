@@ -5,7 +5,11 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 
 const mocks = vi.hoisted(() => ({
   listWorkflows: vi.fn(),
-  findTemplates: vi.fn()
+  findTemplates: vi.fn(),
+  findOneAndUpdate: vi.fn(),
+  findOneAndDelete: vi.fn(),
+  refreshAvatar: vi.fn(),
+  deleteAvatar: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin', () => ({
@@ -16,8 +20,17 @@ vi.mock('@fastgpt/service/thirdProvider/fastgptPlugin', () => ({
 
 vi.mock('@fastgpt/service/core/app/templates/templateSchema', () => ({
   MongoAppTemplate: {
-    find: mocks.findTemplates
+    find: mocks.findTemplates,
+    findOneAndUpdate: mocks.findOneAndUpdate,
+    findOneAndDelete: mocks.findOneAndDelete
   }
+}));
+
+vi.mock('@fastgpt/service/common/s3/sources/avatar', () => ({
+  getS3AvatarSource: () => ({
+    refreshAvatar: mocks.refreshAvatar,
+    deleteAvatar: mocks.deleteAvatar
+  })
 }));
 
 import {
@@ -315,5 +328,57 @@ describe('pickPluginSystemTemplateDbConfig', () => {
         experienceUrl: 'https://demo.example.com'
       })
     ).toEqual({ experienceUrl: 'https://demo.example.com' });
+  });
+});
+
+describe('appTemplateData avatar lifecycle', () => {
+  it('passes previous avatar to refreshAvatar on commercial template update and preserves name fallback', async () => {
+    const fakeSession = { id: 'tx-update' } as any;
+    const oldAvatar = '/api/system/img/avatar/team-1/old.png';
+    const newAvatar = '/api/system/img/avatar/team-1/new.png';
+    mocks.findOneAndUpdate.mockReturnValue({
+      lean: vi.fn().mockResolvedValue({
+        name: 'Existing Template',
+        avatar: oldAvatar
+      })
+    });
+    mocks.refreshAvatar.mockResolvedValue(undefined);
+
+    const result = await getAppTemplateData().update(
+      {
+        templateId: `${AppToolSourceEnum.commercial}-tpl-1`,
+        avatar: newAvatar
+      },
+      fakeSession
+    );
+
+    expect(result).toEqual({ name: 'Existing Template' });
+    expect(mocks.refreshAvatar).toHaveBeenCalledTimes(1);
+    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, oldAvatar, fakeSession);
+  });
+
+  it('schedules avatar deletion via deleteAvatar in the same session when deleting a commercial template', async () => {
+    const fakeSession = { id: 'tx-delete' } as any;
+    const oldAvatar = '/api/system/img/avatar/team-1/drop.png';
+    mocks.findOneAndDelete.mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ avatar: oldAvatar })
+    });
+    mocks.deleteAvatar.mockResolvedValue(undefined);
+
+    await getAppTemplateData().delete(`${AppToolSourceEnum.commercial}-tpl-1`, fakeSession);
+
+    expect(mocks.deleteAvatar).toHaveBeenCalledTimes(1);
+    expect(mocks.deleteAvatar).toHaveBeenCalledWith(oldAvatar, fakeSession);
+  });
+
+  it('skips avatar deletion when deleting a community template', async () => {
+    const fakeSession = { id: 'tx-delete-community' } as any;
+    mocks.findOneAndDelete.mockReturnValue({
+      lean: vi.fn().mockResolvedValue({ avatar: '/api/system/img/avatar/team-1/shared.png' })
+    });
+
+    await getAppTemplateData().delete(`${AppToolSourceEnum.community}-tpl-1`, fakeSession);
+
+    expect(mocks.deleteAvatar).not.toHaveBeenCalled();
   });
 });

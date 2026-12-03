@@ -200,7 +200,7 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
     let updatedName: string | undefined;
     await this.mutate(async (session) => {
       const isCommunity = isPluginSystemTemplate(templateId);
-      const updated = await MongoAppTemplate.findOneAndUpdate(
+      const previous = await MongoAppTemplate.findOneAndUpdate(
         { templateId },
         isCommunity
           ? {
@@ -208,20 +208,30 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
               $unset: pluginSystemTemplateDbUnsetFields
             }
           : { $set: data },
-        { upsert: true, new: true, projection: { name: 1 }, session }
+        { upsert: true, new: false, projection: { name: 1, avatar: 1 }, session }
       ).lean();
-      updatedName = isCommunity ? undefined : updated?.name;
-      if (!isCommunity && data.avatar) {
-        await getS3AvatarSource().refreshAvatar(data.avatar, undefined, session);
+      updatedName = isCommunity ? undefined : (data.name ?? previous?.name);
+      if (!isCommunity && data.avatar !== undefined) {
+        await getS3AvatarSource().refreshAvatar(
+          data.avatar,
+          previous?.avatar ?? undefined,
+          session
+        );
       }
     }, session);
     return { name: updatedName };
   }
 
-  /** 删除模板，提交后使所有进程的模板快照失效。 */
+  /** 删除模板并在同一事务中预约清理其托管头像，提交后使所有进程的模板快照失效。 */
   async delete(templateId: string, session?: ClientSession) {
     await this.mutate(async (session) => {
-      await MongoAppTemplate.deleteOne({ templateId }, { session });
+      const deleted = await MongoAppTemplate.findOneAndDelete(
+        { templateId },
+        { projection: { avatar: 1 }, session }
+      ).lean();
+      if (!isPluginSystemTemplate(templateId) && deleted?.avatar) {
+        await getS3AvatarSource().deleteAvatar(deleted.avatar, session);
+      }
     }, session);
   }
 
