@@ -1,5 +1,9 @@
 import { POST } from '@/web/common/api/request';
 import type {
+  InferUrlFileTypeBody,
+  InferUrlFileTypeResponse
+} from '@fastgpt/global/openapi/common/file/api';
+import type {
   PresignChatFileGetUrlParams,
   PresignChatFilePostUrlParams,
   PresignDraftChatFilePostUrlParams
@@ -52,6 +56,17 @@ export const getUploadTempFilePresignedUrl = (
 ) => {
   return POST<CreatePostPresignedUrlResponseType>({
     url: '/common/file/presignTempFilePostUrl',
+    data: params,
+    config
+  });
+};
+
+export const inferUrlFileType = (
+  params: InferUrlFileTypeBody,
+  config?: Parameters<typeof POST>[0]['config']
+) => {
+  return POST<InferUrlFileTypeResponse>({
+    url: '/common/file/inferUrlFileType',
     data: params,
     config
   });

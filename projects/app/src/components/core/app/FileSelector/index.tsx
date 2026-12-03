@@ -31,7 +31,8 @@ import z from 'zod';
 import {
   getPresignedChatFileGetUrl,
   getUploadChatFilePresignedUrl,
-  getUploadDraftChatFilePresignedUrl
+  getUploadDraftChatFilePresignedUrl,
+  inferUrlFileType
 } from '@/web/common/file/api';
 import { useContextSelector } from 'use-context-selector';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -40,8 +41,10 @@ import { WorkflowRuntimeContext } from '@/components/core/chat/ChatContainer/con
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { S3FileUploader } from '@fastgpt/web/common/file/uploader';
 import {
+  applyFileSelectorLinkInference,
   getFileSelectorDisplayIcon,
   hasFileSelectorError,
+  inferFileSelectorLinkFilename,
   inferFileSelectorType,
   isFileSelectorCleanValueEcho,
   isFileSelectorPreviewUrlMissing,
@@ -211,10 +214,24 @@ const FileSelector = ({
   const onChangeRef = useRef(onChange);
   const onFileErrorChangeRef = useRef(onFileErrorChange);
   const fetchingPreviewUrlKeys = useRef(new Set<string>());
+  const inferControllersRef = useRef(new Map<string, AbortController>());
   const [fileList, setFileList] = useState<FileSelectorRenderItemType[]>(() =>
     formatFileSelectorInternalValue(value)
   );
+  const fileListRef = useRef(fileList);
   const linkIcons = useFileSelectorLinkIcons(fileList);
+
+  useEffect(() => {
+    fileListRef.current = fileList;
+  }, [fileList]);
+
+  useEffect(() => {
+    const controllers = inferControllersRef.current;
+    return () => {
+      controllers.forEach((controller) => controller.abort());
+      controllers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -263,10 +280,12 @@ const FileSelector = ({
 
   const handleChangeFiles = useCallback(
     (files: FileSelectorRenderItemType[], emitChange = true) => {
-      setFileList([...files]);
+      const nextFiles = [...files];
+      fileListRef.current = nextFiles;
+      setFileList(nextFiles);
 
       if (emitChange) {
-        const cleanedFiles = sanitizeFileSelectValue(files, retainPreviewUrl);
+        const cleanedFiles = sanitizeFileSelectValue(nextFiles, retainPreviewUrl);
         lastEmittedValue.current = cleanedFiles;
         skipNextCleanEcho.current = true;
         onChangeRef.current?.(cleanedFiles);
@@ -654,11 +673,12 @@ const FileSelector = ({
 
       const trimmedUrl = url.trim();
       if (trimmedUrl) {
+        const id = getNanoid(6);
         const type = inferFileSelectorType(trimmedUrl);
         handleChangeFiles([
-          ...fileList,
+          ...fileListRef.current,
           {
-            id: getNanoid(6),
+            id,
             status: 1,
             type,
             url: trimmedUrl,
@@ -673,18 +693,59 @@ const FileSelector = ({
                   })
           }
         ]);
+
+        // 仅在用户主动添加无后缀 HTTP(S) 外链时调用后端安全探测，并将识别结果写回表单值。
+        if (/^https?:\/\//i.test(trimmedUrl) && !inferFileSelectorLinkFilename(trimmedUrl)) {
+          const controller = new AbortController();
+          inferControllersRef.current.set(id, controller);
+          void inferUrlFileType(
+            {
+              url: trimmedUrl,
+              ...(outLinkAuthData ? { outLinkAuthData } : {})
+            },
+            {
+              cancelToken: controller,
+              timeout: 5000
+            }
+          )
+            .then((inferred) => {
+              if (controller.signal.aborted) return;
+              const nextFiles = applyFileSelectorLinkInference({
+                files: fileListRef.current,
+                id,
+                url: trimmedUrl,
+                inferred
+              });
+              if (nextFiles) {
+                handleChangeFiles(nextFiles);
+              }
+            })
+            .catch(() => {
+              // 探测失败、超时或触发限流时保留通用图标，不阻塞外链添加流程。
+            })
+            .finally(() => {
+              if (inferControllersRef.current.get(id) === controller) {
+                inferControllersRef.current.delete(id);
+              }
+            });
+        }
       }
 
       setUrlInput('');
     },
-    [t, toast, handleChangeFiles, fileList]
+    [t, toast, handleChangeFiles, outLinkAuthData]
   );
 
   const handleDeleteFile = useCallback(
     (id: string) => {
-      handleChangeFiles(fileList.filter((file) => file.id !== id));
+      const controller = inferControllersRef.current.get(id);
+      if (controller) {
+        controller.abort();
+        inferControllersRef.current.delete(id);
+      }
+      handleChangeFiles(fileListRef.current.filter((file) => file.id !== id));
     },
-    [handleChangeFiles, fileList]
+    [handleChangeFiles]
   );
 
   const isUploading = fileList.some(isFileSelectorUploading);
