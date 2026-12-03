@@ -5,7 +5,8 @@ import { ChatSourceEnum, ChatSourceTypeEnum } from '@fastgpt/global/core/chat/co
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { MongoChat } from '@fastgpt/service/core/chat/chatSchema';
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import {
   extendChatPublishSources,
@@ -275,11 +276,13 @@ describe('extendChatPublishSources', () => {
       apiKey: 'foreign-credential',
       name: '不可泄漏'
     });
-    const mcp = await MongoMcpKey.create({
-      teamId: scope.teamId,
-      tmbId: scope.tmbId,
-      name: '工具',
-      apps: [{ appId: scope.sourceId, toolName: 'probe', description: 'probe' }]
+    const mcp = await injectRepo(McpKeyRepoToken).create({
+      data: {
+        teamId: scope.teamId,
+        tmbId: scope.tmbId,
+        name: '工具',
+        apps: [{ appId: scope.sourceId, toolName: 'probe', description: 'probe' }]
+      }
     });
     const share = await MongoOutLink.create({
       teamId: scope.teamId,

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { McpKeyRepository } from '@fastgpt/dal/db/repos/mcpKey/repo.type';
 
 const mocks = vi.hoisted(() => ({
   withTeamLock: vi.fn(),
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   deleteEvaluations: vi.fn(),
   deleteTeamImages: vi.fn(),
   deleteMany: vi.fn(),
+  deleteMcpByTeam: vi.fn<McpKeyRepository['deleteByTeam']>(),
   countApps: vi.fn(),
   countDatasets: vi.fn(),
   loggerInfo: vi.fn(),
@@ -71,9 +73,16 @@ vi.mock('@fastgpt/service/support/wallet/sub/schema', () => ({
   MongoTeamSub: { deleteMany: mocks.deleteMany }
 }));
 
-vi.mock('@fastgpt/service/support/mcp/schema', () => ({
-  MongoMcpKey: { deleteMany: mocks.deleteMany }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  return {
+    ...actual,
+    injectRepo: (token: Parameters<typeof actual.injectRepo>[0]) =>
+      token.name === 'McpKeyRepository'
+        ? { deleteByTeam: mocks.deleteMcpByTeam }
+        : actual.injectRepo(token)
+  };
+});
 
 vi.mock('@fastgpt/service/support/outLink/schema', () => ({
   MongoOutLink: { deleteMany: mocks.deleteMany }
@@ -107,6 +116,7 @@ describe('teamDeleteProcessor failure logging', () => {
     mocks.deleteEvaluations.mockResolvedValue(undefined);
     mocks.deleteTeamImages.mockResolvedValue(0);
     mocks.deleteMany.mockResolvedValue(undefined);
+    mocks.deleteMcpByTeam.mockResolvedValue(0);
     mocks.countApps.mockResolvedValue(1);
     mocks.countDatasets.mockResolvedValue(0);
   });
@@ -119,6 +129,7 @@ describe('teamDeleteProcessor failure logging', () => {
     );
 
     expect(mocks.deleteTeamImages).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(mocks.deleteMcpByTeam).toHaveBeenCalledWith({ teamId: 'team-1' });
     expect(mocks.loggerInfo).toHaveBeenCalledWith('Team delete started', { teamId: 'team-1' });
     expect(mocks.loggerWarn).not.toHaveBeenCalled();
     expect(mocks.loggerError).not.toHaveBeenCalled();

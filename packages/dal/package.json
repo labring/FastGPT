@@ -69,6 +69,8 @@
     "./db/repos/image/repo.type": "./db/repos/image/repo.type.ts",
     "./db/repos/llmRequestRecord/repo": "./db/repos/llmRequestRecord/repo.ts",
     "./db/repos/llmRequestRecord/repo.type": "./db/repos/llmRequestRecord/repo.type.ts",
+    "./db/repos/mcpKey/repo": "./db/repos/mcpKey/repo.ts",
+    "./db/repos/mcpKey/repo.type": "./db/repos/mcpKey/repo.type.ts",
     "./db/repos/memberGroup/repo": "./db/repos/memberGroup/repo.ts",
     "./db/repos/memberGroup/repo.type": "./db/repos/memberGroup/repo.type.ts",
     "./db/repos/modelStatusProbeRecord/repo": "./db/repos/modelStatusProbeRecord/repo.ts",

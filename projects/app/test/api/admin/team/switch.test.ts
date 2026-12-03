@@ -16,7 +16,8 @@ import {
 } from '@fastgpt/global/support/user/team/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { MongoOutLink } from '@fastgpt/service/support/outLink/schema';
 import { PublishChannelEnum } from '@fastgpt/global/support/outLink/constant';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -181,12 +182,14 @@ describe('PUT /api/admin/team/switch', () => {
       name: 'Tenant Share Link',
       type: PublishChannelEnum.share
     });
-    const tenantMcp = await MongoMcpKey.create({
-      teamId: tenantTeam._id,
-      tmbId: tenantOwnerTmb._id,
-      name: 'Tenant MCP Server',
-      key: 'mcp-key-1',
-      apps: []
+    const tenantMcp = await injectRepo(McpKeyRepoToken).create({
+      data: {
+        teamId: String(tenantTeam._id),
+        tmbId: String(tenantOwnerTmb._id),
+        name: 'Tenant MCP Server',
+        key: 'mcp-key-1',
+        apps: []
+      }
     });
 
     const switchedRootAuth = {

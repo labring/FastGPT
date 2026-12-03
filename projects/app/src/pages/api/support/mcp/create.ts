@@ -7,7 +7,8 @@ import { ERROR_ENUM } from '@fastgpt/global/common/error/errorCode';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { authAppByTmbId } from '@fastgpt/service/support/permission/app/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
-import { MongoMcpKey } from '@fastgpt/service/support/mcp/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   McpCreateBodySchema,
@@ -47,8 +48,10 @@ async function handler(req: ApiRequestProps): Promise<McpCreateResponseType> {
       return Promise.reject(TeamErrEnum.unPermission);
     }
 
+    const mcpKeyRepo = injectRepo(McpKeyRepoToken);
+
     // Count mcp length
-    const totalMcp = await MongoMcpKey.countDocuments({ teamId: lockedTeamId, tmbId });
+    const totalMcp = await mcpKeyRepo.countByMember({ teamId: lockedTeamId, tmbId });
     if (totalMcp >= 100) {
       return Promise.reject('暂时只支持100个MCP服务');
     }
@@ -74,12 +77,14 @@ async function handler(req: ApiRequestProps): Promise<McpCreateResponseType> {
       )
     );
 
-    await MongoMcpKey.create({
-      teamId: lockedTeamId,
-      tmbId,
-      name,
-      authProxy,
-      apps: uniqueApps
+    await mcpKeyRepo.create({
+      data: {
+        teamId: lockedTeamId,
+        tmbId,
+        name,
+        authProxy,
+        apps: uniqueApps
+      }
     });
 
     return McpCreateResponseSchema.parse(undefined);

@@ -1,3 +1,5 @@
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import type { DbSession } from '@fastgpt/dal/db/types';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -19,7 +21,6 @@ import {
   lockDatasetCollectionPermissionMeta,
   transferMemberDatasets
 } from '../../../core/dataset/mongo/datasetTransfer';
-import { deleteMemberMcpKeys } from '../../mcp/mongo/mcpTransfer';
 import { disablePersonalApiKeys } from '../../openapi/mongo/apiKeyTransfer';
 import { transferAppApiKeys } from '../../openapi/service';
 import { transferMemberOutLinks } from '../../outLink/mongo/outLinkTransfer';
@@ -213,7 +214,7 @@ export async function transferTeamMemberResources({
       tmbIds: [sourceTmbId],
       tx: activeTx
     });
-    const deletedMcpKeyCount = await deleteMemberMcpKeys({
+    const deletedMcpKeyCount = await injectRepo(McpKeyRepoToken).deleteByMember({
       teamId: normalizedTeamId,
       tmbId: sourceTmbId,
       tx: activeTx
