@@ -660,6 +660,29 @@ describe('S3 access link SDK core', () => {
     expect(stores.uploadSessions.get(tokenHash!)?.usedAt).toEqual(baseNow);
   });
 
+  it('preserves allowAnyFileType in uploadPolicy across upload session round-trips', async () => {
+    const { service } = createDeterministicService();
+    const url = await service.createUploadUrl({
+      bucketName: 'private',
+      objectKey: 'chat/skillEdit/skill-1/Dockerfile',
+      expiredTime: getFutureDate(10),
+      maxSize: 1024,
+      uploadPolicy: {
+        defaultContentType: 'application/octet-stream',
+        allowMissingExtension: true,
+        allowAnyFileType: true
+      }
+    });
+
+    const payload = await service.verifyUploadToken(extractLastPathSegment(url));
+
+    expect(payload.uploadPolicy).toEqual({
+      defaultContentType: 'application/octet-stream',
+      allowMissingExtension: true,
+      allowAnyFileType: true
+    });
+  });
+
   it('rejects invalid Multipart create state, size, and part count', async () => {
     const createParams = {
       bucketName: 'private',
@@ -889,6 +912,58 @@ describe('S3 access link SDK core', () => {
         reclaimBefore: new Date(retryAt60s.getTime() + 1)
       })
     ).resolves.toBe('direct-reclaimed-by-legacy-cutoff');
+
+    // 非法 leaseMs（负数/小数/NaN）在 SDK 边界快速失败；leaseMs: 0 允许立即接管
+    for (const invalidLeaseMs of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        service.markMultipartCompleting({
+          token,
+          completingAt: retryAt60s,
+          leaseMs: invalidLeaseMs
+        })
+      ).rejects.toThrow(RangeError);
+    }
+    await expect(
+      service.markMultipartCompleting({
+        token,
+        completingAt: new Date(retryAt60s.getTime() + 10_000),
+        leaseMs: 0
+      })
+    ).resolves.toEqual(expect.any(String));
+  });
+
+  it('rejects float maxSize on createUploadUrl while accepting persisted legacy float maxSize on verifyUploadToken', async () => {
+    const { service, stores } = createDeterministicService();
+
+    await expect(
+      service.createUploadUrl({
+        bucketName: 'private',
+        objectKey: 'dataset/team-1/float-create.txt',
+        expiredTime: getFutureDate(10),
+        maxSize: 12.5,
+        uploadPolicy: { defaultContentType: 'text/plain' }
+      })
+    ).rejects.toMatchObject({ code: S3AccessLinkErrCode.uploadSessionNotFound });
+
+    const url = await service.createUploadUrl({
+      bucketName: 'private',
+      objectKey: 'dataset/team-1/legacy-float-read.txt',
+      expiredTime: getFutureDate(10),
+      maxSize: 1024,
+      uploadPolicy: { defaultContentType: 'text/plain' },
+      fileHint: { filename: 'legacy-float-read.txt', size: 12.5 }
+    });
+    const token = extractLastPathSegment(url);
+    const stored = Array.from(stores.uploadSessions.values())[0];
+    expect(stored).toBeDefined();
+    stored!.maxSize = 12.5;
+
+    await expect(service.verifyUploadToken(token)).resolves.toMatchObject({
+      bucketName: 'private',
+      objectKey: 'dataset/team-1/legacy-float-read.txt',
+      maxSize: 12.5,
+      fileHint: { filename: 'legacy-float-read.txt', size: 12.5 }
+    });
   });
 
   it('fences stale completion updates after a lease is reclaimed', async () => {

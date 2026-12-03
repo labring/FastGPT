@@ -183,7 +183,7 @@ export async function rewriteAppWorkflowToDetail({
         error:
           error === PluginErrEnum.unExist || error === AppErrEnum.unExist
             ? 'tool_missing'
-            : getErrText(error, '', lang)
+            : getErrText(error, { lang })
       };
     }
   };

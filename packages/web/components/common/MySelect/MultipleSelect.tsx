@@ -525,7 +525,11 @@ const MultipleSelect = <T = any,>({
     onOpenFunc?.();
   }, [originalOnOpen, onOpenFunc]);
 
-  useCloseOnFlowNodeDragAreaPointerDown(outsideClickRef, onClose, isOpen && !isDisabled);
+  useCloseOnFlowNodeDragAreaPointerDown({
+    ref: outsideClickRef,
+    handler: onClose,
+    enabled: isOpen && !isDisabled
+  });
 
   const canSearch = isSearch || setInputValue !== undefined;
   const searchValue = inputValue ?? innerInputValue;

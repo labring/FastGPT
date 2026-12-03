@@ -76,11 +76,15 @@ export function findSCCs(runtimeNodes: RuntimeNodeItemType[], edgeIndex: EdgeInd
 /**
  * 判断节点是否在循环中
  */
-export function isNodeInCycle(
-  nodeId: string,
-  nodeToSCC: Map<string, number>,
-  sccSizes: Map<number, number>
-): boolean {
+export function isNodeInCycle({
+  nodeId,
+  nodeToSCC,
+  sccSizes
+}: {
+  nodeId: string;
+  nodeToSCC: Map<string, number>;
+  sccSizes: Map<number, number>;
+}): boolean {
   const sccId = nodeToSCC.get(nodeId);
   if (sccId === undefined) return false;
 

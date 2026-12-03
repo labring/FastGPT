@@ -309,7 +309,7 @@ describe('handleSkillDebugChat', () => {
     const { agentSandboxPrepareActions } = createTransport();
 
     await expect(
-      handleSkillDebugChat(req, res, body, { agentSandboxPrepareActions })
+      handleSkillDebugChat({ req, res, body, options: { agentSandboxPrepareActions } })
     ).resolves.toBe('');
 
     expect(mocks.teamFrequencyLimit).toHaveBeenCalledWith({
@@ -342,7 +342,7 @@ describe('handleSkillDebugChat', () => {
       return false;
     });
 
-    await expect(handleSkillDebugChat(req, res, body)).resolves.toBe('');
+    await expect(handleSkillDebugChat({ req, res, body })).resolves.toBe('');
 
     expect(mocks.createWorkflowStreamResponseContext).not.toHaveBeenCalled();
     expect(res.end).toHaveBeenCalledOnce();
@@ -353,7 +353,7 @@ describe('handleSkillDebugChat', () => {
     const error = new Error('Permission denied');
     mocks.authSkill.mockRejectedValueOnce(error);
 
-    await expect(handleSkillDebugChat(req, res, body)).resolves.toBe('');
+    await expect(handleSkillDebugChat({ req, res, body })).resolves.toBe('');
 
     expect(sseErrRes).toHaveBeenCalledWith(res, error);
     expect(res.end).toHaveBeenCalledOnce();
@@ -365,7 +365,7 @@ describe('handleSkillDebugChat', () => {
     const error = new Error('Failure persistence failed');
     mocks.failChatRound.mockRejectedValueOnce(error);
 
-    await expect(handleSkillDebugChat(req, res, body)).resolves.toBe('');
+    await expect(handleSkillDebugChat({ req, res, body })).resolves.toBe('');
 
     expect(sseErrRes).toHaveBeenCalledWith(res, error);
     expect(streamContext.flushResume).toHaveBeenCalledOnce();

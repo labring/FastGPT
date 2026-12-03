@@ -32,7 +32,7 @@ export const ConnectionSourceHandle = ({
   return (
     <MySourceHandle
       nodeId={nodeId}
-      handleId={getHandleId(nodeId, sourceType, Position.Right)}
+      handleId={getHandleId({ nodeId, type: sourceType, key: Position.Right })}
       position={Position.Right}
       translate={sourceTranslate}
     />
@@ -82,7 +82,7 @@ export const ConnectionTargetHandle = React.memo(function ConnectionTargetHandle
   const connectingNodeId = connectingEdge?.nodeId ?? nodeId;
   const targetNode = useNode(nodeId, (node) => node?.data);
   const sourceNode = useNode(connectingNodeId, (node) => node?.data);
-  const handleId = getHandleId(nodeId, 'target', Position.Left);
+  const handleId = getHandleId({ nodeId, type: 'target', key: Position.Left });
   const allowed = useMemo(() => {
     if (!connectingEdge) return true;
     if (!runtime || !connectingEdge.nodeId || !connectingEdge.handleId) return false;

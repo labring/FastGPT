@@ -87,56 +87,62 @@ describe('training error list test', () => {
     expect(res.data.list[0]._id).toBe(String(collection._id));
   });
 
-  it('reports unfinished parse, QA and index work as blocked while the collection is unpaid', async () => {
-    const { root, collection, scope } = await createDatasetCollectionFixture();
-    await collection.updateOne({
-      $set: {
-        training: {
-          status: 'paused_unpaid',
-          pausedAt: new Date(),
-          usageId: String(new Types.ObjectId()),
-          revision: 1,
-          parse: { status: 'active' }
-        }
-      }
-    });
-    const [[qa], data] = await Promise.all([
-      datasetQaTrainingService.createMany({
-        items: [
-          {
-            teamId: String(scope.teamId),
-            tmbId: String(scope.tmbId),
-            datasetId: String(scope.datasetId),
-            collectionId: String(scope.collectionId),
-            q: 'QA source',
-            status: 'active'
+  it.each([
+    ['paused_unpaid', i18nT('common:code_error.team_error.ai_points_not_enough')],
+    ['paused_capacity', i18nT('common:code_error.team_error.dataset_size_not_enough')]
+  ] as const)(
+    'reports unfinished parse, QA and index work as blocked while the collection is %s',
+    async (status, expectedErrorMsg) => {
+      const { root, collection, scope } = await createDatasetCollectionFixture();
+      await collection.updateOne({
+        $set: {
+          training: {
+            status,
+            pausedAt: new Date(),
+            usageId: String(new Types.ObjectId()),
+            revision: 1,
+            parse: { status: 'active' }
           }
-        ]
-      }),
-      MongoDatasetData.create({
-        ...scope,
-        q: 'Pending data',
-        indexStatus: DatasetDataIndexStageEnum.index
-      })
-    ]);
+        }
+      });
+      const [[qa], data] = await Promise.all([
+        datasetQaTrainingService.createMany({
+          items: [
+            {
+              teamId: String(scope.teamId),
+              tmbId: String(scope.tmbId),
+              datasetId: String(scope.datasetId),
+              collectionId: String(scope.collectionId),
+              q: 'QA source',
+              status: 'active'
+            }
+          ]
+        }),
+        MongoDatasetData.create({
+          ...scope,
+          q: 'Pending data',
+          indexStatus: DatasetDataIndexStageEnum.index
+        })
+      ]);
 
-    const res = await Call<getTrainingErrorBody, EmptyQuery, getTrainingErrorResponse>(handler, {
-      auth: root,
-      body: { collectionId: scope.collectionId, pageSize: 10, offset: 0 }
-    });
+      const res = await Call<getTrainingErrorBody, EmptyQuery, getTrainingErrorResponse>(handler, {
+        auth: root,
+        body: { collectionId: scope.collectionId, pageSize: 10, offset: 0 }
+      });
 
-    expect(res.code).toBe(200);
-    expect(res.data.total).toBe(3);
-    expect(res.data.list).toMatchObject([
-      { _id: scope.collectionId, mode: TrainingModeEnum.parse },
-      { _id: String(qa._id), mode: TrainingModeEnum.qa },
-      { _id: String(data._id), mode: TrainingModeEnum.index }
-    ]);
-    for (const item of res.data.list) {
-      expect(new Date(item.lockTime).toISOString()).toBe('2050-01-01T00:00:00.000Z');
-      expect(item.errorMsg).toBe(i18nT('common:code_error.team_error.ai_points_not_enough'));
+      expect(res.code).toBe(200);
+      expect(res.data.total).toBe(3);
+      expect(res.data.list).toMatchObject([
+        { _id: scope.collectionId, mode: TrainingModeEnum.parse },
+        { _id: String(qa._id), mode: TrainingModeEnum.qa },
+        { _id: String(data._id), mode: TrainingModeEnum.index }
+      ]);
+      for (const item of res.data.list) {
+        expect(new Date(item.lockTime).toISOString()).toBe('2050-01-01T00:00:00.000Z');
+        expect(item.errorMsg).toBe(expectedErrorMsg);
+      }
     }
-  });
+  );
 
   it('should reject dataset scope request', async () => {
     const root = await getRootUser();

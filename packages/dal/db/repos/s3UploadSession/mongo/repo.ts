@@ -4,6 +4,7 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateS3UploadSessionWriteSchema,
+  DEFAULT_S3_UPLOAD_SESSION_DELETE_BATCH_LIMIT,
   MarkMultipartAbortedWriteSchema,
   MarkMultipartCompletedWriteSchema,
   MarkMultipartCompleteFailedWriteSchema,
@@ -111,30 +112,24 @@ export class MongoS3UploadSessionRepository
     const id = parsed._id ?? createEntityId();
     const createTime = parsed.createTime ?? new Date();
 
-    const [created] = await this.withUniqueConflict(() =>
-      this.model.create(
-        [
-          {
-            _id: this.oid(id),
-            tokenHash: parsed.tokenHash,
-            bucketName: parsed.bucketName,
-            objectKey: parsed.objectKey,
-            maxSize: parsed.maxSize,
-            uploadPolicy: parsed.uploadPolicy,
-            ...(parsed.fileHint !== undefined ? { fileHint: parsed.fileHint } : {}),
-            ...(parsed.metadata !== undefined ? { metadata: parsed.metadata } : {}),
-            createTime,
-            expiresAt: parsed.expiresAt,
-            ...(parsed.usedAt !== undefined ? { usedAt: parsed.usedAt } : {}),
-            ...(parsed.revokedAt !== undefined ? { revokedAt: parsed.revokedAt } : {}),
-            ...(parsed.multipart !== undefined ? { multipart: parsed.multipart } : {})
-          }
-        ],
-        txOpts
-      )
-    );
-
-    return this.parseRow(created.toObject());
+    return this.createOne({
+      doc: {
+        _id: this.oid(id),
+        tokenHash: parsed.tokenHash,
+        bucketName: parsed.bucketName,
+        objectKey: parsed.objectKey,
+        maxSize: parsed.maxSize,
+        uploadPolicy: parsed.uploadPolicy,
+        ...(parsed.fileHint !== undefined ? { fileHint: parsed.fileHint } : {}),
+        ...(parsed.metadata !== undefined ? { metadata: parsed.metadata } : {}),
+        createTime,
+        expiresAt: parsed.expiresAt,
+        ...(parsed.usedAt !== undefined ? { usedAt: parsed.usedAt } : {}),
+        ...(parsed.revokedAt !== undefined ? { revokedAt: parsed.revokedAt } : {}),
+        ...(parsed.multipart !== undefined ? { multipart: parsed.multipart } : {})
+      },
+      txOpts
+    });
   }
 
   async findByTokenHash({
@@ -310,6 +305,24 @@ export class MongoS3UploadSessionRepository
       field: 'revokedAt',
       at: parsed.revokedAt,
       txOpts
+    });
+  }
+
+  async deleteExpiredBefore({
+    before,
+    limit = DEFAULT_S3_UPLOAD_SESSION_DELETE_BATCH_LIMIT,
+    tx
+  }: {
+    before?: Date;
+    limit?: number;
+    tx?: DbSession;
+  } = {}): Promise<number> {
+    return this.deleteExpiredBatch({
+      dateField: 'expiresAt',
+      before,
+      limit,
+      defaultLimit: DEFAULT_S3_UPLOAD_SESSION_DELETE_BATCH_LIMIT,
+      txOpts: this.txOpts(tx)
     });
   }
 }

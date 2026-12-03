@@ -43,7 +43,11 @@ const createStoreWorkflow = () => ({
     {
       source: 'start',
       target: 'answer',
-      sourceHandle: getHandleId('start', 'source', NodeOutputKeyEnum.userChatInput),
+      sourceHandle: getHandleId({
+        nodeId: 'start',
+        type: 'source',
+        key: NodeOutputKeyEnum.userChatInput
+      }),
       targetHandle: 'answer-target-left'
     }
   ],

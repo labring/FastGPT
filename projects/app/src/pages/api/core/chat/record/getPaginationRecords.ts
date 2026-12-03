@@ -98,7 +98,10 @@ export async function handler(req: ApiRequestProps): Promise<GetPaginationRecord
 
   // Presign file urls
   const histories = (
-    await addPreviewUrlToChatItems(sourceHistories, isPlugin ? 'workflowTool' : 'chatFlow')
+    await addPreviewUrlToChatItems({
+      histories: sourceHistories,
+      type: isPlugin ? 'workflowTool' : 'chatFlow'
+    })
   ).map((rawItem) => {
     let item = rawItem;
     // Remove important information

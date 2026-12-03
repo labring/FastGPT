@@ -7,7 +7,7 @@ import { getDynamicOutputDisconnectCommands } from '@/pageComponents/app/detail/
 const edges = [
   {
     source: 'node-1',
-    sourceHandle: getHandleId('node-1', 'source', 'output-a'),
+    sourceHandle: getHandleId({ nodeId: 'node-1', type: 'source', key: 'output-a' }),
     target: 'node-2',
     targetHandle: 'input-a'
   }

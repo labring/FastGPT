@@ -11,7 +11,7 @@ import {
   isMongoUniqueConflictOnFields,
   MongoRepositoryBase
 } from '../../../mongo/base';
-import { clampQueryLimit, PersistedDateSchema } from '../../../parse';
+import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -75,13 +75,13 @@ export class MongoCountLimitRepository
   }
 
   async findById({ id, tx }: { id: string; tx?: DbSession }): Promise<CountLimitDomainDTO | null> {
-    const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx });
     const idOid = this.tryOid(id);
     if (idOid === null) {
       return null;
     }
 
-    const doc = await this.model.findOne({ _id: idOid }, COUNT_LIMIT_PROJECTION, txOpts).lean();
+    const doc = await this.model.findOne({ _id: idOid }, COUNT_LIMIT_PROJECTION, readOpts).lean();
 
     return this.parseNullable(doc);
   }
@@ -97,7 +97,7 @@ export class MongoCountLimitRepository
     ttlMs?: number;
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO | null> {
-    const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx });
     if (type.length === 0 || key.length === 0) {
       return null;
     }
@@ -106,7 +106,7 @@ export class MongoCountLimitRepository
     const projection =
       validTtlMs !== undefined ? COUNT_LIMIT_PROJECTION_WITH_NOW : COUNT_LIMIT_PROJECTION;
 
-    const doc = await this.model.findOne({ type, key }, projection, txOpts).lean();
+    const doc = await this.model.findOne({ type, key }, projection, readOpts).lean();
 
     const parsed = this.parseNullable(doc);
     if (
@@ -128,7 +128,7 @@ export class MongoCountLimitRepository
     ttlMs?: number;
     tx?: DbSession;
   }): Promise<CountLimitDomainDTO[]> {
-    const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx });
     if (key.length === 0) {
       return [];
     }
@@ -151,7 +151,7 @@ export class MongoCountLimitRepository
         },
         COUNT_LIMIT_PROJECTION,
         {
-          ...txOpts,
+          ...readOpts,
           sort: { type: 1, _id: 1 }
         }
       )
@@ -425,45 +425,26 @@ export class MongoCountLimitRepository
     tx?: DbSession;
   } = {}): Promise<number> {
     const txOpts = this.txOpts(tx);
+    const validBefore = before !== undefined ? PersistedDateSchema.parse(before) : undefined;
+    const validTtlMs =
+      validBefore === undefined
+        ? ttlMs !== undefined
+          ? PositiveTtlMsSchema.parse(ttlMs)
+          : COUNT_LIMIT_TTL_MS
+        : undefined;
     if (!Number.isInteger(limit) || limit <= 0) {
       return 0;
     }
-    const safeLimit = clampQueryLimit(limit, {
-      defaultLimit: DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT,
-      maxLimit: 10_000
-    });
 
     const cutoff =
-      before !== undefined
-        ? PersistedDateSchema.parse(before)
-        : new Date(
-            (await this.getServerTime()).getTime() -
-              (ttlMs !== undefined ? PositiveTtlMsSchema.parse(ttlMs) : COUNT_LIMIT_TTL_MS)
-          );
-    // 沿 createTime_1 索引有序投影 _id，避免全表扫描与内存 SORT。
-    const expiredDocs = await this.model
-      .find(
-        { createTime: { $lte: cutoff } },
-        { _id: 1 },
-        {
-          ...txOpts,
-          sort: { createTime: 1 },
-          limit: safeLimit
-        }
-      )
-      .lean();
-
-    if (expiredDocs.length === 0) {
-      return 0;
-    }
-
-    // 二次附带 createTime <= cutoff 守卫，防止在读批与删除间隙被内联过期重置续期的记录遭误删。
-    return this.deleteManyCount(
-      {
-        _id: { $in: expiredDocs.map((doc) => doc._id) },
-        createTime: { $lte: cutoff }
-      },
+      validBefore ??
+      new Date((await this.getServerTime()).getTime() - (validTtlMs ?? COUNT_LIMIT_TTL_MS));
+    return this.deleteExpiredBatch({
+      dateField: 'createTime',
+      before: cutoff,
+      limit,
+      defaultLimit: DEFAULT_COUNT_LIMIT_DELETE_BATCH_LIMIT,
       txOpts
-    );
+    });
   }
 }

@@ -9,14 +9,18 @@ import type {
 } from '@fastgpt/global/openapi/core/plugin/debug/api';
 
 export const enablePluginDebugChannel = (data: EnablePluginDebugChannelBodyType = {}) =>
-  POST<EnablePluginDebugChannelResponseType>('/plugin/debug-channel/enable', data);
+  POST<EnablePluginDebugChannelResponseType>({ url: '/plugin/debug-channel/enable', data });
 
 export const refreshPluginDebugConnectionKey = (
   data: RefreshPluginDebugConnectionKeyBodyType = {}
-) => POST<RefreshPluginDebugConnectionKeyResponseType>('/plugin/debug-channel/key/refresh', data);
+) =>
+  POST<RefreshPluginDebugConnectionKeyResponseType>({
+    url: '/plugin/debug-channel/key/refresh',
+    data
+  });
 
 export const getPluginDebugChannel = () =>
-  GET<GetPluginDebugChannelResponseType>('/plugin/debug-channel', {});
+  GET<GetPluginDebugChannelResponseType>({ url: '/plugin/debug-channel', params: {} });
 
 export const revokePluginDebugChannel = () =>
-  POST<RevokePluginDebugChannelResponseType>('/plugin/debug-channel/revoke', {});
+  POST<RevokePluginDebugChannelResponseType>({ url: '/plugin/debug-channel/revoke', data: {} });

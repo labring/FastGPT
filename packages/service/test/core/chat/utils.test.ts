@@ -202,9 +202,9 @@ describe('addPreviewUrlToChatItems', () => {
       }
     ];
 
-    await expect(addPreviewUrlToChatItems(histories as any, 'chatFlow')).resolves.toEqual(
-      histories
-    );
+    await expect(
+      addPreviewUrlToChatItems({ histories: histories as any, type: 'chatFlow' })
+    ).resolves.toEqual(histories);
     expect(mockCreateGetChatFileURL).not.toHaveBeenCalled();
   });
 
@@ -242,7 +242,10 @@ describe('addPreviewUrlToChatItems', () => {
     ];
 
     const originalHistories = structuredClone(histories);
-    const result = await addPreviewUrlToChatItems(histories as any, 'chatFlow');
+    const result = await addPreviewUrlToChatItems({
+      histories: histories as any,
+      type: 'chatFlow'
+    });
 
     expect(result[0].value[0].interactive.params.inputForm[0].value).toEqual([
       {
@@ -291,11 +294,11 @@ describe('addPreviewUrlToChatItems', () => {
     ];
 
     const originalHistories = structuredClone(histories);
-    const result = await addPreviewUrlToChatItems(
-      histories as any,
-      'chatFlow',
-      async () => undefined
-    );
+    const result = await addPreviewUrlToChatItems({
+      histories: histories as any,
+      type: 'chatFlow',
+      getPreviewUrl: async () => undefined
+    });
 
     expect(result[0].value[0].interactive.params.inputForm[0].value).toEqual([]);
     expect(histories).toEqual(originalHistories);
@@ -331,7 +334,10 @@ describe('addPreviewUrlToChatItems', () => {
     ];
 
     const originalHistories = structuredClone(histories);
-    const result = await addPreviewUrlToChatItems(histories as any, 'workflowTool');
+    const result = await addPreviewUrlToChatItems({
+      histories: histories as any,
+      type: 'workflowTool'
+    });
 
     expect(JSON.parse(result[0].value[0].text.content)).toEqual([
       {
@@ -381,11 +387,11 @@ describe('addPreviewUrlToChatItems', () => {
     ];
 
     const originalHistories = structuredClone(histories);
-    const result = await addPreviewUrlToChatItems(
-      histories as any,
-      'workflowTool',
-      async () => undefined
-    );
+    const result = await addPreviewUrlToChatItems({
+      histories: histories as any,
+      type: 'workflowTool',
+      getPreviewUrl: async () => undefined
+    });
 
     expect(JSON.parse(result[0].value[0].text.content)).toEqual([
       {
@@ -417,8 +423,12 @@ describe('addPreviewUrlToChatItems', () => {
     const systemError = new Error('S3 signer unavailable');
 
     await expect(
-      addPreviewUrlToChatItems(histories as any, 'workflowTool', async () => {
-        throw systemError;
+      addPreviewUrlToChatItems({
+        histories: histories as any,
+        type: 'workflowTool',
+        getPreviewUrl: async () => {
+          throw systemError;
+        }
       })
     ).rejects.toBe(systemError);
   });

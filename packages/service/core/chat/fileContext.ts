@@ -558,8 +558,11 @@ export const getFileContentByUrl = async ({
 
   throwIfAborted(signal);
 
-  const replacedText = await replaceS3KeyToPreviewUrl(rawText, {
-    ttlMs: getStorageFileUrlTtlMs()
+  const replacedText = await replaceS3KeyToPreviewUrl({
+    documentQuoteText: rawText,
+    expiry: {
+      ttlMs: getStorageFileUrlTtlMs()
+    }
   });
   const resolvedFilename = sourceMetadata?.filename || filename;
 
@@ -607,9 +610,9 @@ export const parseFileContentFromUrls = async ({
     getIdentity: (url) => fileContext?.getIdentity(url.trim()) ?? getFileUrlIdentity(url.trim())
   });
 
-  const readPromise = batchRun(
-    candidateUrls,
-    async (inputUrl) => {
+  const readPromise = batchRun({
+    arr: candidateUrls,
+    fn: async (inputUrl) => {
       if (signal?.aborted) return;
       try {
         const url = await normalizeReadableFileUrl({ url: inputUrl, fileContext });
@@ -635,8 +638,8 @@ export const parseFileContentFromUrls = async ({
         };
       }
     },
-    5
-  );
+    batchSize: 5
+  });
   const raceResult = await raceWithAbortSignal(readPromise, signal);
   if (raceResult.aborted) {
     return [];

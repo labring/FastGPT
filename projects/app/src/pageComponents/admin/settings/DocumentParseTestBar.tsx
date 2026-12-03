@@ -37,11 +37,11 @@ const DocumentParseTestBar = ({ payload, isDisabled = false }: DocumentParseTest
     setTestState({ key: payloadKey, status: 'testing' });
 
     try {
-      const res = await POST<TestDocumentParseResponse>(
-        '/admin/system/config/testDocumentParse',
-        payload,
-        { timeout: 70_000 }
-      );
+      const res = await POST<TestDocumentParseResponse>({
+        url: '/admin/system/config/testDocumentParse',
+        data: payload,
+        config: { timeout: 70_000 }
+      });
       if (requestIdRef.current !== requestId) return;
       setTestState({ key: payloadKey, status: 'complete', result: res });
     } catch (err: any) {

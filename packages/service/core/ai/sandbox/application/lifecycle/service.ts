@@ -321,26 +321,29 @@ export async function retryStaleSandboxActivations(now = new Date()): Promise<vo
     heartbeatBefore: new Date(now.getTime() - SANDBOX_STALE_OPERATION_TIMEOUT_MS),
     retryPhases: SANDBOX_ACTIVATION_ROLLBACK_PHASES
   });
-  await batchRun(stale, async (resource) => {
-    if (!isSandboxActivationRecoverable(resource, now)) return;
-    try {
-      await recoverSandboxActivation({
-        sandboxId: resource.sandboxId,
-        now,
-        waitTimeoutMs: 0
-      });
-    } catch (error) {
-      if (error instanceof SandboxLifecycleStateError) {
-        logger.debug('Skipped stale sandbox activation recovery', {
+  await batchRun({
+    arr: stale,
+    fn: async (resource) => {
+      if (!isSandboxActivationRecoverable(resource, now)) return;
+      try {
+        await recoverSandboxActivation({
           sandboxId: resource.sandboxId,
-          reason: error.message
+          now,
+          waitTimeoutMs: 0
         });
-        return;
+      } catch (error) {
+        if (error instanceof SandboxLifecycleStateError) {
+          logger.debug('Skipped stale sandbox activation recovery', {
+            sandboxId: resource.sandboxId,
+            reason: error.message
+          });
+          return;
+        }
+        logger.error('Failed to recover sandbox activation', {
+          sandboxId: resource.sandboxId,
+          error
+        });
       }
-      logger.error('Failed to recover sandbox activation', {
-        sandboxId: resource.sandboxId,
-        error
-      });
     }
   });
 }
@@ -356,9 +359,9 @@ export async function retryStaleArchivingSandboxes(now = new Date()): Promise<vo
     retryPhases: [...ARCHIVING_ROLLBACK_RESUME_PHASES]
   });
 
-  await batchRun(
-    stale.filter((resource) => isArchivingOperationRecoverable(resource, now)),
-    async (resource) => {
+  await batchRun({
+    arr: stale.filter((resource) => isArchivingOperationRecoverable(resource, now)),
+    fn: async (resource) => {
       try {
         await withSandboxLease({
           sandboxId: resource.sandboxId,
@@ -389,6 +392,6 @@ export async function retryStaleArchivingSandboxes(now = new Date()): Promise<vo
         });
       }
     },
-    SANDBOX_ARCHIVE_CONCURRENCY
-  );
+    batchSize: SANDBOX_ARCHIVE_CONCURRENCY
+  });
 }

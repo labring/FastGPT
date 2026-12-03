@@ -76,8 +76,8 @@ export const trimSandboxPathRight = (value: string) =>
   value === '/' ? '' : value.replace(/\/+$/, '');
 
 /** 用 sandbox 语义拼接一段或多段路径，避免不同 provider 工作目录末尾斜杠导致双斜杠。 */
-export const joinSandboxPath = (basePath: string, path: string, ...paths: string[]) =>
-  [path, ...paths].reduce(
+export const joinSandboxPath = (basePath: string, ...paths: string[]) =>
+  paths.reduce(
     (currentPath, nextPath) => `${trimSandboxPathRight(currentPath)}/${nextPath}`,
     basePath
   );
@@ -144,11 +144,15 @@ export const getSandboxRuntimePaths = ({
  *
  * 相对路径始终以 sessionWorkDirectory 为基准；只读内置 Skill 等受控入口需显式传入 `allowOutsideWorkspace: true`。
  */
-export const resolveSandboxRuntimePath = (
-  path: string | undefined,
-  runtimePaths: Pick<SandboxRuntimePaths, 'workspaceRoot' | 'sessionWorkDirectory'>,
-  options: ResolveSandboxRuntimePathOptions = {}
-) => {
+export const resolveSandboxRuntimePath = ({
+  path,
+  runtimePaths,
+  options = {}
+}: {
+  path: string | undefined;
+  runtimePaths: Pick<SandboxRuntimePaths, 'workspaceRoot' | 'sessionWorkDirectory'>;
+  options?: ResolveSandboxRuntimePathOptions;
+}) => {
   const rawPath = path || '.';
   const allowOutsideWorkspace = options.allowOutsideWorkspace ?? false;
   const sessionWorkDirectory = trimSandboxPathRight(runtimePaths.sessionWorkDirectory);
@@ -280,7 +284,8 @@ export const getSafeSandboxInputFilename = ({
   usedNames,
   url,
   allocation,
-  batchUsedFilenames
+  batchUsedFilenames,
+  existingFilenames
 }: {
   filename: string;
   index: number;
@@ -288,6 +293,7 @@ export const getSafeSandboxInputFilename = ({
   url?: string;
   allocation?: SandboxInputFileNameAllocation;
   batchUsedFilenames?: Set<string>;
+  existingFilenames?: ReadonlySet<string>;
 }) => {
   const fallbackName = `file-${index}`;
   const normalized = filename.replace(/\\/g, '/').split('/').pop()?.trim() || fallbackName;
@@ -314,6 +320,7 @@ export const getSafeSandboxInputFilename = ({
   let candidate = count === 0 ? baseName : `${stem}-${count}${extension}`;
   while (
     batchUsedFilenames?.has(candidate) ||
+    existingFilenames?.has(candidate) ||
     (allocation &&
       allocation.urlByFilename.has(candidate) &&
       allocation.urlByFilename.get(candidate) !== normalizedUrl)
@@ -337,6 +344,7 @@ export const allocateSandboxInputFiles = <T extends { url?: string }>(params: {
   items: readonly T[];
   getFilename: (item: T) => string;
   allocation?: SandboxInputFileNameAllocation;
+  existingFilenames?: ReadonlySet<string>;
 }): Array<{ item: T; filename: string }> => {
   const usedNames = new Map<string, number>();
   const batchUsedFilenames = new Set<string>();
@@ -348,7 +356,8 @@ export const allocateSandboxInputFiles = <T extends { url?: string }>(params: {
       usedNames,
       url: item.url,
       allocation: params.allocation,
-      batchUsedFilenames
+      batchUsedFilenames,
+      existingFilenames: params.existingFilenames
     })
   }));
 };

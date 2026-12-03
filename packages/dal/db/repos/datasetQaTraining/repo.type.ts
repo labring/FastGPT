@@ -4,6 +4,8 @@ import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
 
+export const MAX_DATASET_QA_TRAINING_LIST_LIMIT = 10_000;
+
 export const DatasetQaTrainingStatusSchema = z.enum(['active', 'error']);
 export type DatasetQaTrainingStatus = z.infer<typeof DatasetQaTrainingStatusSchema>;
 

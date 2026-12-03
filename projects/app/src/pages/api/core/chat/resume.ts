@@ -173,10 +173,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       nodeResponsePreviewProjection: chatItemResponsePreviewProjection
     });
 
-    const previewHistories = await addPreviewUrlToChatItems(
-      result.histories,
-      isPlugin ? 'workflowTool' : 'chatFlow'
-    );
+    const previewHistories = await addPreviewUrlToChatItems({
+      histories: result.histories,
+      type: isPlugin ? 'workflowTool' : 'chatFlow'
+    });
     const histories =
       isOutLink && !isPlugin
         ? previewHistories.map((item) => sanitizeOutLinkChatHistoryItem(item, showCite))

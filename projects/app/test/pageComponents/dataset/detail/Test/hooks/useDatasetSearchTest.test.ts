@@ -90,16 +90,19 @@ describe('useDatasetSearchTest unified search migration', () => {
     mocks.form!.inputText = '  question  ';
     await hook.onSubmit();
 
-    expect(mocks.post).toHaveBeenCalledExactlyOnceWith('/core/dataset/search', {
-      usageScene: 'searchTest',
-      scope: { datasetIds: [datasetId] },
-      query: { text: 'question', imageKeys: [] },
-      retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
-      rerank: { enabled: false },
-      queryExtension: { enabled: false },
-      result: { maxTokens: 5000, similarity: 0 }
+    expect(mocks.post).toHaveBeenCalledExactlyOnceWith({
+      url: '/core/dataset/search',
+      data: {
+        usageScene: 'searchTest',
+        scope: { datasetIds: [datasetId] },
+        query: { text: 'question', imageKeys: [] },
+        retrieval: { mode: 'embedding', embeddingWeight: 0.5 },
+        rerank: { enabled: false },
+        queryExtension: { enabled: false },
+        result: { maxTokens: 5000, similarity: 0 }
+      }
     });
-    expect(SearchDatasetBodySchema.safeParse(mocks.post.mock.calls[0][1]).success).toBe(true);
+    expect(SearchDatasetBodySchema.safeParse(mocks.post.mock.calls[0][0].data).success).toBe(true);
     expect(mocks.pushHistory).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         datasetId,
@@ -145,7 +148,7 @@ describe('useDatasetSearchTest unified search migration', () => {
       }
     });
     await hook.onSubmit();
-    const body = mocks.post.mock.calls[0][1];
+    const body = mocks.post.mock.calls[0][0].data;
     expect(SearchDatasetBodySchema.safeParse(body).success).toBe(true);
     expect(body).toMatchObject({
       query: { text: 'question', imageKeys: [images[0].key] },
@@ -180,7 +183,7 @@ describe('useDatasetSearchTest unified search migration', () => {
       datasetSearchExtensionModelId: '  '
     });
     await hook.onSubmit();
-    expect(SearchDatasetBodySchema.parse(mocks.post.mock.calls[0][1])).toMatchObject({
+    expect(SearchDatasetBodySchema.parse(mocks.post.mock.calls[0][0].data)).toMatchObject({
       query: { text: '', imageKeys: ['temp/team/image.png'] },
       rerank: { enabled: true, modelId: undefined },
       queryExtension: { enabled: true, modelId: undefined }
@@ -192,11 +195,11 @@ describe('useDatasetSearchTest unified search migration', () => {
       datasetSearchExtensionModelId: 'stale-extension'
     });
     await hook.onSubmit();
-    expect(mocks.post.mock.calls[1][1]).toMatchObject({
+    expect(mocks.post.mock.calls[1][0].data).toMatchObject({
       rerank: { enabled: false },
       queryExtension: { enabled: false }
     });
-    expect(SearchDatasetBodySchema.safeParse(mocks.post.mock.calls[1][1]).success).toBe(true);
+    expect(SearchDatasetBodySchema.safeParse(mocks.post.mock.calls[1][0].data).success).toBe(true);
   });
 
   it('warns without persisting empty results and leaves failed requests out of history', async () => {

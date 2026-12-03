@@ -11,6 +11,7 @@ import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateS3DownloadAliasWriteSchema,
+  DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
   S3DownloadAliasDomainReadSchema,
   TouchS3DownloadAliasLeaseSchema,
   type CreateS3DownloadAliasWriteInput,
@@ -147,7 +148,7 @@ export class MongoS3DownloadAliasRepository
   }): Promise<S3DownloadAliasDomainDTO | null> {
     // 按唯一键读取后先做 ReadSchema 校验再按同次查询投影的 $$NOW 判活，确保日期损坏行不会因条件过滤被误判为不存在。
     const doc = await this.model
-      .findOne({ aliasId }, S3_DOWNLOAD_ALIAS_PROJECTION_WITH_NOW, this.txOpts(tx))
+      .findOne({ aliasId }, S3_DOWNLOAD_ALIAS_PROJECTION_WITH_NOW, this.readOpts({ tx }))
       .lean();
     const parsed = this.parseNullable(doc);
     if (parsed !== null && parsed.purgeAt <= extractMongoProjectedNow(doc)) {
@@ -163,7 +164,7 @@ export class MongoS3DownloadAliasRepository
     aliasKeys: string[];
     tx?: DbSession;
   }): Promise<S3DownloadAliasLookupBatchResult> {
-    const txOpts = this.txOpts(tx);
+    const readOpts = this.readOpts({ tx });
     const uniqueKeys = Array.from(new Set(aliasKeys));
     if (uniqueKeys.length === 0) {
       return {
@@ -193,7 +194,7 @@ export class MongoS3DownloadAliasRepository
           }
         }
       ],
-      txOpts
+      readOpts
     );
 
     return {
@@ -320,10 +321,10 @@ export class MongoS3DownloadAliasRepository
 
     const prepared = this.prepareCreateItems(items);
     // 只有已开启活跃事务的会话才会受 E11000 中止事务影响；普通 ClientSession 走 unordered insertMany + 过期抢占并透传 session。
-    const inActiveTransaction = txOpts.session?.inTransaction() === true;
+    const inActiveTransaction = this.isInActiveTransaction(txOpts);
 
     // 1. 活跃事务内禁止先 insert 再捕获 E11000（MongoDB 事务遇唯一索引冲突会直接中止当前会话）：
-    //    先原子尝试覆盖已过期 aliasKey，再批量插入剩余未抢占记录。
+    //    先原子尝试覆盖已过期 aliasKey，再分片有序插入剩余未抢占记录。
     if (inActiveTransaction) {
       const resultsByIndex = new Array<unknown>(prepared.length);
       const pendingInsertIndices: number[] = [];
@@ -340,8 +341,8 @@ export class MongoS3DownloadAliasRepository
         }
       }
 
-      if (pendingInsertIndices.length > 0) {
-        const docsToInsert = pendingInsertIndices.map((index) =>
+      for (const chunkIndices of this.chunkBatch(pendingInsertIndices)) {
+        const docsToInsert = chunkIndices.map((index) =>
           buildInsertDoc({ entry: prepared[index]!, oid: (id) => this.oid(id) })
         );
         try {
@@ -349,8 +350,8 @@ export class MongoS3DownloadAliasRepository
             ...txOpts,
             ordered: true
           });
-          for (let j = 0; j < pendingInsertIndices.length; j += 1) {
-            resultsByIndex[pendingInsertIndices[j]!] = toPlainDoc(inserted[j]);
+          for (let j = 0; j < chunkIndices.length; j += 1) {
+            resultsByIndex[chunkIndices[j]!] = toPlainDoc(inserted[j]);
           }
         } catch (error) {
           if (isPureMongoDuplicateKeyBulkError(error)) {
@@ -363,69 +364,76 @@ export class MongoS3DownloadAliasRepository
       return resultsByIndex.map((doc) => this.parseRow(doc));
     }
 
-    // 2. 非事务路径保持单次 unordered insertMany 热路径，遇到唯一索引冲突时先完成整批剩余过期项抢占后再汇总抛出冲突。
-    const docsToInsert = prepared.map((entry) =>
-      buildInsertDoc({ entry, oid: (id) => this.oid(id) })
-    );
-    try {
-      const inserted = await this.model.insertMany(docsToInsert, {
-        ...txOpts,
-        ordered: false
-      });
-      return inserted.map((doc) => this.parseRow(toPlainDoc(doc)));
-    } catch (error) {
-      if (!isPureMongoDuplicateKeyBulkError(error)) {
-        throw error;
-      }
-
-      const insertedById = new Map<string, unknown>();
-      for (const insertedDoc of extractInsertedDocs(error)) {
-        const plain = toPlainDoc(insertedDoc);
-        const docId = getDocIdString(plain);
-        if (docId !== undefined) {
-          insertedById.set(docId, plain);
+    // 2. 非事务路径按分片执行 unordered insertMany，遇到唯一索引冲突时完成整批剩余过期项抢占后再汇总抛出冲突。
+    const resultsByIndex = new Array<unknown>(prepared.length);
+    let firstConflictError: DbUniqueConflictError | undefined;
+    let offset = 0;
+    for (const chunkPrepared of this.chunkBatch(prepared)) {
+      const docsToInsert = chunkPrepared.map((entry) =>
+        buildInsertDoc({ entry, oid: (id) => this.oid(id) })
+      );
+      try {
+        const inserted = await this.model.insertMany(docsToInsert, {
+          ...txOpts,
+          ordered: false,
+          throwOnValidationError: true
+        });
+        for (let j = 0; j < chunkPrepared.length; j += 1) {
+          resultsByIndex[offset + j] = toPlainDoc(inserted[j]);
         }
-      }
-
-      const resultsByIndex = new Array<unknown>(prepared.length);
-      let firstConflictError: DbUniqueConflictError | undefined;
-      for (let i = 0; i < prepared.length; i += 1) {
-        const entry = prepared[i]!;
-        const alreadyInserted = insertedById.get(entry.id);
-        if (alreadyInserted !== undefined) {
-          resultsByIndex[i] = alreadyInserted;
-          continue;
+      } catch (error) {
+        if (!isPureMongoDuplicateKeyBulkError(error)) {
+          throw error;
         }
 
-        try {
-          const preempted = await this.preemptExpiredRow({
-            entry,
-            txOpts
-          });
-          if (preempted === null) {
-            firstConflictError ??= new DbUniqueConflictError({
-              table: this.tableName,
-              cause: error
-            });
-          } else {
-            resultsByIndex[i] = preempted;
+        const insertedById = new Map<string, unknown>();
+        for (const insertedDoc of extractInsertedDocs(error)) {
+          const plain = toPlainDoc(insertedDoc);
+          const docId = getDocIdString(plain);
+          if (docId !== undefined) {
+            insertedById.set(docId, plain);
           }
-        } catch (preemptError) {
-          if (preemptError instanceof DbUniqueConflictError) {
-            firstConflictError ??= preemptError;
+        }
+
+        for (let j = 0; j < chunkPrepared.length; j += 1) {
+          const entry = chunkPrepared[j]!;
+          const alreadyInserted = insertedById.get(entry.id);
+          if (alreadyInserted !== undefined) {
+            resultsByIndex[offset + j] = alreadyInserted;
             continue;
           }
-          // 仅延后领域唯一键冲突以便完成剩余过期行抢占；连接中断/超时等非冲突系统异常立即原样抛出，避免被前序冲突掩盖。
-          throw preemptError;
+
+          try {
+            const preempted = await this.preemptExpiredRow({
+              entry,
+              txOpts
+            });
+            if (preempted === null) {
+              firstConflictError ??= new DbUniqueConflictError({
+                table: this.tableName,
+                cause: error
+              });
+            } else {
+              resultsByIndex[offset + j] = preempted;
+            }
+          } catch (preemptError) {
+            if (preemptError instanceof DbUniqueConflictError) {
+              firstConflictError ??= preemptError;
+              continue;
+            }
+            // 仅延后领域唯一键冲突以便完成剩余过期行抢占；连接中断/超时等非冲突系统异常立即原样抛出，避免被前序冲突掩盖。
+            throw preemptError;
+          }
         }
       }
-
-      if (firstConflictError !== undefined) {
-        throw firstConflictError;
-      }
-
-      return resultsByIndex.map((doc) => this.parseRow(doc));
+      offset += chunkPrepared.length;
     }
+
+    if (firstConflictError !== undefined) {
+      throw firstConflictError;
+    }
+
+    return resultsByIndex.map((doc) => this.parseRow(doc));
   }
 
   async touchLeases({
@@ -441,26 +449,29 @@ export class MongoS3DownloadAliasRepository
     }
 
     const parsedItems = items.map((item) => TouchS3DownloadAliasLeaseSchema.parse(item));
-    await this.model.bulkWrite(
-      parsedItems.map((item) => ({
-        updateOne: {
-          filter: { aliasId: item.aliasId },
-          update: {
-            $set: {
-              updateTime: item.lastIssuedAt,
-              lastIssuedAt: item.lastIssuedAt
-            },
-            $max: {
-              purgeAt: item.purgeAt
+    const ordered = this.isInActiveTransaction(txOpts);
+    for (const chunk of this.chunkBatch(parsedItems)) {
+      await this.model.bulkWrite(
+        chunk.map((item) => ({
+          updateOne: {
+            filter: { aliasId: item.aliasId },
+            update: {
+              $set: {
+                updateTime: item.lastIssuedAt,
+                lastIssuedAt: item.lastIssuedAt
+              },
+              $max: {
+                purgeAt: item.purgeAt
+              }
             }
           }
+        })),
+        {
+          ...txOpts,
+          ordered
         }
-      })),
-      {
-        ...txOpts,
-        ordered: false
-      }
-    );
+      );
+    }
   }
 
   async disableByAliasId({
@@ -502,12 +513,31 @@ export class MongoS3DownloadAliasRepository
       return 0;
     }
 
-    return this.deleteManyCount(
-      {
+    return this.deleteManyByInChunks({
+      values: uniqueObjectKeys,
+      txOpts,
+      buildFilter: (objectKeyFilter) => ({
         bucketName,
-        objectKey: { $in: uniqueObjectKeys }
-      },
-      txOpts
-    );
+        objectKey: objectKeyFilter
+      })
+    });
+  }
+
+  async deleteExpiredBefore({
+    before,
+    limit = DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
+    tx
+  }: {
+    before?: Date;
+    limit?: number;
+    tx?: DbSession;
+  } = {}): Promise<number> {
+    return this.deleteExpiredBatch({
+      dateField: 'purgeAt',
+      before,
+      limit,
+      defaultLimit: DEFAULT_S3_DOWNLOAD_ALIAS_DELETE_BATCH_LIMIT,
+      txOpts: this.txOpts(tx)
+    });
   }
 }

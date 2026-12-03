@@ -1,11 +1,13 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
-import { MongoRepositoryBase } from '../../../mongo/base';
-import { clampQueryLimit, clampQueryOffset } from '../../../parse';
+import { replaceRegChars } from '@fastgpt/global/common/string/tools';
+import { MAX_MONGO_INSERT_CHUNK_SIZE, MongoRepositoryBase } from '../../../mongo/base';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
   CreateDatasetSynonymMappingWriteSchema,
   DatasetSynonymMappingDomainReadSchema,
+  DEFAULT_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
+  MAX_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
   type CreateDatasetSynonymMappingWriteInput,
   type DatasetSynonymMappingDeleteScope,
   type DatasetSynonymMappingDomainDTO,
@@ -29,9 +31,6 @@ const DATASET_SYNONYM_MAPPING_PROJECTION = {
   createTime: 1,
   updateTime: 1
 } as const;
-
-const DEFAULT_SEARCH_PAGE_LIMIT = 20;
-const MAX_SEARCH_PAGE_LIMIT = 100;
 
 /** DatasetSynonymMapping 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
 export class MongoDatasetSynonymMappingRepository
@@ -62,7 +61,7 @@ export class MongoDatasetSynonymMappingRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<DatasetSynonymMappingDomainDTO[]> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
+    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: true });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
     if (
@@ -74,23 +73,20 @@ export class MongoDatasetSynonymMappingRepository
       return [];
     }
 
-    const query = this.model.find(
-      {
-        teamId: teamOid,
-        datasetId: datasetOid,
-        fileVersion
-      },
-      DATASET_SYNONYM_MAPPING_PROJECTION,
-      {
-        ...readOpts,
-        sort: { normalizedStandardizedTerm: 1 }
-      }
-    );
-    if (readOpts.session === undefined && !useReadReplica) {
-      query.read('primary');
-    }
-
-    const docs = await query.lean();
+    const docs = await this.model
+      .find(
+        {
+          teamId: teamOid,
+          datasetId: datasetOid,
+          fileVersion
+        },
+        DATASET_SYNONYM_MAPPING_PROJECTION,
+        {
+          ...readOpts,
+          sort: { normalizedStandardizedTerm: 1 }
+        }
+      )
+      .lean();
     return this.parseList(docs);
   }
 
@@ -113,7 +109,7 @@ export class MongoDatasetSynonymMappingRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<{ total: number; list: DatasetSynonymMappingDomainDTO[] }> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
+    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: true });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
     if (
@@ -125,12 +121,7 @@ export class MongoDatasetSynonymMappingRepository
       return { total: 0, list: [] };
     }
 
-    const safeOffset = clampQueryOffset(offset);
-    const safeLimit = clampQueryLimit(limit, {
-      defaultLimit: DEFAULT_SEARCH_PAGE_LIMIT,
-      maxLimit: MAX_SEARCH_PAGE_LIMIT
-    });
-    const escapedSearch = search?.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedSearch = search ? replaceRegChars(search) : undefined;
     const filter = {
       teamId: teamOid,
       datasetId: datasetOid,
@@ -138,28 +129,17 @@ export class MongoDatasetSynonymMappingRepository
       ...(escapedSearch ? { allTerms: { $regex: escapedSearch, $options: 'i' } } : {})
     };
 
-    const queryReadOpts =
-      readOpts.session === undefined && !useReadReplica
-        ? { ...readOpts, readPreference: 'primary' as const }
-        : readOpts;
-    const [total, docs] = await this.runReadPair({
+    return this.findOffsetPage({
+      filter,
+      projection: DATASET_SYNONYM_MAPPING_PROJECTION,
+      sort: { normalizedStandardizedTerm: 1 },
+      offset,
+      limit,
+      defaultLimit: DEFAULT_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
+      maxLimit: MAX_DATASET_SYNONYM_MAPPING_SEARCH_PAGE_LIMIT,
       tx,
-      runFirst: () => this.model.countDocuments(filter, queryReadOpts),
-      runSecond: () =>
-        this.model
-          .find(filter, DATASET_SYNONYM_MAPPING_PROJECTION, {
-            ...queryReadOpts,
-            sort: { normalizedStandardizedTerm: 1 },
-            skip: safeOffset,
-            limit: safeLimit
-          })
-          .lean()
+      readOpts
     });
-
-    return {
-      total,
-      list: this.parseList(docs)
-    };
   }
 
   async count({
@@ -175,7 +155,7 @@ export class MongoDatasetSynonymMappingRepository
     tx?: DbSession;
     useReadReplica?: boolean;
   }): Promise<number> {
-    const readOpts = this.readOpts({ tx, useReadReplica });
+    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary: true });
     const teamOid = this.tryOid(teamId);
     const datasetOid = this.tryOid(datasetId);
     if (
@@ -186,7 +166,7 @@ export class MongoDatasetSynonymMappingRepository
       return 0;
     }
 
-    const query = this.model.countDocuments(
+    return this.model.countDocuments(
       {
         teamId: teamOid,
         datasetId: datasetOid,
@@ -194,10 +174,6 @@ export class MongoDatasetSynonymMappingRepository
       },
       readOpts
     );
-    if (readOpts.session === undefined && !useReadReplica) {
-      query.read('primary');
-    }
-    return query;
   }
 
   async createMany({
@@ -206,8 +182,8 @@ export class MongoDatasetSynonymMappingRepository
   }: {
     items: readonly CreateDatasetSynonymMappingWriteInput[];
     tx?: DbSession;
-  }): Promise<DatasetSynonymMappingDomainDTO[]> {
-    this.txOpts(tx);
+  }): Promise<number> {
+    const txOpts = this.txOpts(tx);
 
     const now = new Date();
     const docsToInsert = items.map((item) => {
@@ -230,9 +206,11 @@ export class MongoDatasetSynonymMappingRepository
       };
     });
 
-    return this.insertChunked({
+    // 同义词上传单次可达 10,000 行且调用方不消费返回 DTO，走无水合分片直写消除事务内水合/解析开销。
+    return this.insertChunkedCount({
       docs: docsToInsert,
-      tx
+      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
+      txOpts
     });
   }
 

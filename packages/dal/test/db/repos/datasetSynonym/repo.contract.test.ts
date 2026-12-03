@@ -432,6 +432,33 @@ describe.each(contractBackends)('DatasetSynonymRepository contract ($name)', (ba
       })
     ).resolves.toBe(false);
 
+    // 历史 emptyVersions: null 记录执行 pullEmptyVersions 不得触发 Mongo BadValue 崩溃，安全返回 false
+    const legacyNullId = createEntityId();
+    const legacyNullDatasetId = createEntityId();
+    await ctx.insertRawRow({
+      table: DatasetSynonymCollectionName,
+      row: {
+        _id: new Types.ObjectId(legacyNullId),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(legacyNullDatasetId),
+        version: 2,
+        enabled: true,
+        emptyVersions: null,
+        schemaVersion: 2,
+        updateTime: t2
+      }
+    });
+    await expect(
+      repo.pullEmptyVersions({
+        id: legacyNullId,
+        teamId,
+        datasetId: legacyNullDatasetId,
+        expectedVersion: 2,
+        versions: [1]
+      })
+    ).resolves.toBe(false);
+    await repo.deleteByDatasets({ teamId, datasetId: legacyNullDatasetId });
+
     // disableVersion 原子清空文件字段并将 enabled 置为 false
     await expect(
       repo.disableVersion({

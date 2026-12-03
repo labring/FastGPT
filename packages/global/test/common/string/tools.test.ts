@@ -154,9 +154,9 @@ describe('string tools', () => {
   });
 
   it('should slice string with start and end', () => {
-    expect(sliceStrStartEnd('abc', 2, 2)).toBe('abc');
-    expect(sliceStrStartEnd(null, 2, 2)).toBe('');
-    expect(sliceStrStartEnd('abcdefghijklmnopqrstuvwxyz', 5, 4)).toBe(
+    expect(sliceStrStartEnd({ str: 'abc', start: 2, end: 2 })).toBe('abc');
+    expect(sliceStrStartEnd({ str: null, start: 2, end: 2 })).toBe('');
+    expect(sliceStrStartEnd({ str: 'abcdefghijklmnopqrstuvwxyz', start: 5, end: 4 })).toBe(
       'abcde\n\n...[hide 17 chars]...\n\nwxyz'
     );
   });
@@ -171,12 +171,14 @@ describe('string tools', () => {
     expect(text.length).toBe(7);
 
     // start=2 / end=2 正好切在两组代理对中间，两侧都只能放弃半个字符
-    expect(sliceStrStartEnd(text, 2, 2)).toBe('a\n\n...[hide 3 chars]...\n\nc');
-    expect(hasLoneSurrogate(sliceStrStartEnd(text, 2, 2))).toBe(false);
+    expect(sliceStrStartEnd({ str: text, start: 2, end: 2 })).toBe(
+      'a\n\n...[hide 3 chars]...\n\nc'
+    );
+    expect(hasLoneSurrogate(sliceStrStartEnd({ str: text, start: 2, end: 2 }))).toBe(false);
 
     // readFiles 预览用 start=end=1000：第 1000 个 code unit 是代理对的前半部分
     const longText = `${'a'.repeat(999)}😀${'b'.repeat(1000)}`;
-    const preview = sliceStrStartEnd(longText, 1000, 1000);
+    const preview = sliceStrStartEnd({ str: longText, start: 1000, end: 1000 });
     expect(hasLoneSurrogate(preview)).toBe(false);
     expect(preview).toBe(`${'a'.repeat(999)}\n\n...[hide 1 chars]...\n\n${'b'.repeat(1000)}`);
   });

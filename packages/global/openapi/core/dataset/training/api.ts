@@ -179,7 +179,7 @@ export const TrainingErrorItemSchema = DatasetTrainingSchema.omit({ billId: true
   }),
   lockTime: DatasetTrainingSchema.shape.lockTime.meta({
     description:
-      '旧队列兼容字段。文档因欠费暂停时返回 2050-01-01T00:00:00.000Z，其余返回 1970-01-01T00:00:00.000Z',
+      '旧队列兼容字段。文档因额度不足暂停时返回 2050-01-01T00:00:00.000Z，其余返回 1970-01-01T00:00:00.000Z',
     deprecated: true
   }),
   weight: DatasetTrainingSchema.shape.weight.meta({

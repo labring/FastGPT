@@ -43,7 +43,11 @@ describe('getSsoConfigured', () => {
     async (enabled) => {
       mocks.get.mockResolvedValueOnce({ enabled });
       await expect(getSsoConfigured()).resolves.toBe(enabled);
-      expect(mocks.get).toHaveBeenCalledWith('/common/system/sso/config', {}, { timeout: 1500 });
+      expect(mocks.get).toHaveBeenCalledWith({
+        url: '/common/system/sso/config',
+        params: {},
+        config: { timeout: 1500 }
+      });
     }
   );
 

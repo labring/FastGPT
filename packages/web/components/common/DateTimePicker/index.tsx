@@ -111,7 +111,11 @@ const DateTimePicker = (rawProps: DateTimePickerProps) => {
     setShowSelected(false);
   }, []);
 
-  useCloseOnFlowNodeDragAreaPointerDown(containerRef, handleClick, showSelected);
+  useCloseOnFlowNodeDragAreaPointerDown({
+    ref: containerRef,
+    handler: handleClick,
+    enabled: showSelected
+  });
 
   useEffect(() => {
     if (!showSelected) return;

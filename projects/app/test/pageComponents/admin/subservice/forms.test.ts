@@ -301,11 +301,11 @@ describe('agent sandbox Kubernetes settings', () => {
 
     expect(testBtn()?.disabled).toBe(false);
     await act(async () => testBtn()?.click());
-    expect(mocks.post).toHaveBeenLastCalledWith(
-      '/admin/system/config/testSandboxPvcResize',
-      {},
-      { timeout: 180_000 }
-    );
+    expect(mocks.post).toHaveBeenLastCalledWith({
+      url: '/admin/system/config/testSandboxPvcResize',
+      data: {},
+      config: { timeout: 180_000 }
+    });
     expect(container.textContent).toContain('admin:sandbox_pvc_resize_test_supported');
 
     await act(async () => testBtn()?.click());

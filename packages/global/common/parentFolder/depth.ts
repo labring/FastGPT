@@ -55,11 +55,15 @@ export const canCreateFolderAtDepth = (currentFolderLevel: number, maxFolderLeve
  * 结合 parentId 与 paths 判断是否可新建子文件夹（前端列表页使用）。
  * paths 未与 parentId 对齐时返回 true，避免 stale paths 误隐藏按钮；后端仍会兜底校验。
  */
-export const canCreateSubFolder = (
-  parentId: string | null | undefined,
-  pathsOrLength: ReadonlyArray<Pick<ParentTreePathItemType, 'parentId'>> | number,
-  maxFolderLevel?: number
-) => {
+export const canCreateSubFolder = ({
+  parentId,
+  pathsOrLength,
+  maxFolderLevel
+}: {
+  parentId: string | null | undefined;
+  pathsOrLength: ReadonlyArray<Pick<ParentTreePathItemType, 'parentId'>> | number;
+  maxFolderLevel?: number;
+}) => {
   const normalizedParentId = normalizeParentId(parentId);
 
   if (typeof pathsOrLength === 'number') {

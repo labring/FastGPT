@@ -8,7 +8,9 @@ const mocks = vi.hoisted(() => ({
   authDataset: vi.fn(),
   readDatasetSourceRawText: vi.fn(),
   rawText2Chunks: vi.fn(),
-  replaceS3KeysToPreviewUrls: vi.fn((values: string[]) => values)
+  replaceS3KeysToPreviewUrls: vi.fn(
+    ({ documentQuoteTexts }: { documentQuoteTexts: string[] }) => documentQuoteTexts
+  )
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
@@ -138,11 +140,11 @@ describe('getPreviewChunks', () => {
         sourceId: `dataset/${datasetId}/demo.pdf`
       })
     );
-    expect(mocks.replaceS3KeysToPreviewUrls).toHaveBeenCalledWith(
-      ['hello', ''],
-      { ttlMs: 24 * 60 * 60 * 1000 },
-      expect.objectContaining({ filter: expect.any(Function) })
-    );
+    expect(mocks.replaceS3KeysToPreviewUrls).toHaveBeenCalledWith({
+      documentQuoteTexts: ['hello', ''],
+      expiry: { ttlMs: 24 * 60 * 60 * 1000 },
+      options: expect.objectContaining({ filter: expect.any(Function) })
+    });
   });
 
   // 预览必须和导入走同一条分块路径，否则智能分块的预览结果与实际入库结果不一致。

@@ -158,7 +158,7 @@ describe('DatasetSynonymMappingRepository Phase 1A dialect, schema purity & inde
           })
         ]
       });
-      expect(inserted).toHaveLength(1);
+      expect(inserted).toBe(1);
 
       const pageInMongoTx = await runInTransaction(
         async (mongoTx) =>
@@ -489,12 +489,10 @@ describe.each(contractBackends)('DatasetSynonymMappingRepository contract ($name
         })
       ]
     });
-    expect(inserted).toHaveLength(4);
-    expect(inserted[1].logicalMappingId).toBe(logicalA.toLowerCase());
-    expect(inserted[2].logicalMappingId).toMatch(/^[a-f0-9]{24}$/);
+    expect(inserted).toBe(4);
 
-    // 空列表写入安全返回 []
-    await expect(repo.createMany({ items: [] })).resolves.toEqual([]);
+    // 空列表写入安全返回 0
+    await expect(repo.createMany({ items: [] })).resolves.toBe(0);
 
     // listByVersion 按 normalizedStandardizedTerm 升序返回
     const listV2 = await repo.listByVersion({
@@ -506,6 +504,8 @@ describe.each(contractBackends)('DatasetSynonymMappingRepository contract ($name
       'c++(special).[1]',
       'zebra'
     ]);
+    expect(listV2[0].logicalMappingId).toMatch(/^[a-f0-9]{24}$/);
+    expect(listV2[1].logicalMappingId).toBe(logicalA.toLowerCase());
 
     // 正则特殊字符安全转义且忽略大小写
     const escapedSearch = await repo.searchPage({
@@ -588,7 +588,7 @@ describe.each(contractBackends)('DatasetSynonymMappingRepository contract ($name
       })
     );
     const insertedNonTx = await repo.createMany({ items: nonTxItems });
-    expect(insertedNonTx).toHaveLength(620);
+    expect(insertedNonTx).toBe(620);
     await expect(repo.count({ teamId, datasetId, fileVersion: 1 })).resolves.toBe(620);
 
     const txItems = Array.from({ length: 550 }, (_, idx) =>
@@ -601,7 +601,7 @@ describe.each(contractBackends)('DatasetSynonymMappingRepository contract ($name
       })
     );
     const insertedInTx = await runInTransaction(async (tx) => {
-      const rows = await repo.createMany({ items: txItems, tx });
+      const count = await repo.createMany({ items: txItems, tx });
       const page = await repo.searchPage({
         teamId,
         datasetId,
@@ -612,10 +612,10 @@ describe.each(contractBackends)('DatasetSynonymMappingRepository contract ($name
       });
       expect(page.total).toBe(550);
       expect(page.list).toHaveLength(50);
-      return rows;
+      return count;
     });
 
-    expect(insertedInTx).toHaveLength(550);
+    expect(insertedInTx).toBe(550);
     await expect(repo.count({ teamId, datasetId, fileVersion: 2 })).resolves.toBe(550);
   });
 
@@ -677,7 +677,7 @@ describe.each(contractBackends)('DatasetSynonymMappingRepository contract ($name
     ).rejects.toThrow(DbUniqueConflictError);
 
     // 跨 fileVersion 复用同一 standardizedTerm 与 logicalMappingId 允许写入
-    const v2Rows = await repo.createMany({
+    const v2Count = await repo.createMany({
       items: [
         makeMappingItem({
           teamId,
@@ -690,7 +690,7 @@ describe.each(contractBackends)('DatasetSynonymMappingRepository contract ($name
         })
       ]
     });
-    expect(v2Rows).toHaveLength(1);
+    expect(v2Count).toBe(1);
   });
 
   it('warns and skips corrupted list rows while normalizing legacy nullable array fields', async () => {

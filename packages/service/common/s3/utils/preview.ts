@@ -107,11 +107,15 @@ export type ReplaceS3KeysOptions = {
  * 默认支持通用预览场景；知识库 data 必须通过 `options.filter` 收敛为当前 dataset 的
  * `dataset/*` key。没有可预览 key 时返回输入副本，避免再次扫描文本和创建短链映射。
  */
-export const replaceS3KeysToPreviewUrls = async (
-  documentQuoteTexts: string[],
-  expiry: S3PreviewUrlExpiry,
-  options?: ReplaceS3KeysOptions
-) => {
+export const replaceS3KeysToPreviewUrls = async ({
+  documentQuoteTexts,
+  expiry,
+  options
+}: {
+  documentQuoteTexts: string[];
+  expiry: S3PreviewUrlExpiry;
+  options?: ReplaceS3KeysOptions;
+}) => {
   const allObjectKeys = getS3ObjectKeysFromTexts(documentQuoteTexts);
   const objectKeys = options?.filter ? allObjectKeys.filter(options.filter) : allObjectKeys;
   if (objectKeys.length === 0) return documentQuoteTexts.slice();
@@ -135,15 +139,23 @@ export const replaceS3KeysToPreviewUrls = async (
 /**
  * 替换数据集引用文本中的 S3 对象键为短访问 URL。
  *
- * @param documentQuoteText 数据集引用文本
- * @param expiry 相对有效期 `{ ttlMs }`（推荐，按数据库服务端时钟计算）或显式绝对过期时间 `Date`
+ * @param params.documentQuoteText 数据集引用文本
+ * @param params.expiry 相对有效期 `{ ttlMs }`（推荐，按数据库服务端时钟计算）或显式绝对过期时间 `Date`
  * @returns 替换后的文本
  */
-export async function replaceS3KeyToPreviewUrl(
-  documentQuoteText: string,
-  expiry: S3PreviewUrlExpiry,
-  options?: ReplaceS3KeysOptions
-) {
-  const [content] = await replaceS3KeysToPreviewUrls([documentQuoteText], expiry, options);
+export async function replaceS3KeyToPreviewUrl({
+  documentQuoteText,
+  expiry,
+  options
+}: {
+  documentQuoteText: string;
+  expiry: S3PreviewUrlExpiry;
+  options?: ReplaceS3KeysOptions;
+}) {
+  const [content] = await replaceS3KeysToPreviewUrls({
+    documentQuoteTexts: [documentQuoteText],
+    expiry,
+    options
+  });
   return content!;
 }

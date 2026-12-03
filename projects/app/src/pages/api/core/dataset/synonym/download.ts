@@ -3,13 +3,12 @@ import type { NextApiResponse } from 'next';
 import { NextAPI } from '@/service/middleware/entry';
 import { DownloadDatasetSynonymQuerySchema } from '@fastgpt/global/openapi/core/dataset/synonym/api';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { datasetSynonymService } from '@fastgpt/service/core/dataset/synonym/service';
-import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
-import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
   assertDatasetSynonymEnabled,
-  getDatasetSynonymMappings
-} from '@fastgpt/service/core/dataset/synonym/entity';
+  datasetSynonymService
+} from '@fastgpt/service/core/dataset/synonym/service';
+import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
+import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { serializeSynonymMappingsToFile } from '@fastgpt/service/core/dataset/synonym/utils';
 
 async function handler(req: ApiRequestProps, res: NextApiResponse) {
@@ -27,7 +26,7 @@ async function handler(req: ApiRequestProps, res: NextApiResponse) {
   });
   if (config.teamId !== teamId) throw new Error('无权下载该同义词文件');
 
-  const mappings = await getDatasetSynonymMappings({
+  const mappings = await datasetSynonymService.getMappings({
     teamId,
     datasetId: config.datasetId,
     fileVersion: config.version

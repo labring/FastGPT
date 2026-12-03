@@ -30,7 +30,7 @@ import type {
 export const getDomainConfigApi = (
   domain: SystemInstanceConfigDomainKey
 ): Promise<GetDomainConfigResponse> => {
-  return GET<GetDomainConfigResponse>('/admin/system/config/get', { domain });
+  return GET<GetDomainConfigResponse>({ url: '/admin/system/config/get', params: { domain } });
 };
 
 const INIT_DATA_REFRESH_DELAY_MS = 2000;
@@ -68,7 +68,7 @@ const scheduleClientInitDataRefresh = (includeSubPlans: boolean) => {
 export const updateDomainConfigApi = async (
   data: UpdateDomainConfigBody
 ): Promise<UpdateDomainConfigResponse> => {
-  const res = await POST<UpdateDomainConfigResponse>('/admin/system/config/update', data);
+  const res = await POST<UpdateDomainConfigResponse>({ url: '/admin/system/config/update', data });
   const includeSubPlans =
     data.subPlans !== undefined || Boolean(useSystemStore.getState?.()?.subPlans);
   // 延迟刷新客户端静态缓存（feConfigs / subPlans）；刷新失败不影响已提交保存。

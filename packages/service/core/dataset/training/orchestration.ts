@@ -10,7 +10,10 @@ import {
   datasetDataDocumentWorkStatuses,
   rebuildableDatasetDataMatch
 } from '@fastgpt/global/core/dataset/data/utils';
-import { getLLMMaxChunkSize } from '@fastgpt/global/core/dataset/training/utils';
+import {
+  getLLMMaxChunkSize,
+  isDatasetTrainingPausedStatus
+} from '@fastgpt/global/core/dataset/training/utils';
 import type { DatasetTrainingAppendResultType } from '@fastgpt/global/core/dataset/type';
 import { UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { ApiHttpError } from '../../../common/http/apiError';
@@ -32,7 +35,7 @@ import { datasetDataTrainingStatusMatch, getRunnableDatasetIndexMatch } from '..
 import { MongoDatasetData } from '../data/schema';
 import { getDatasetModelReference } from '../model';
 import { MongoDataset } from '../schema';
-import { getDatasetSynonymTransformContext } from '../synonym/entity';
+import { getDatasetSynonymTransformContext } from '../synonym/service';
 import { getDatasetTrainingResumeUpdate } from './mongo/progress';
 import { datasetQaTrainingService } from './qaService';
 import { enqueueDatasetTrainingBatch } from './runtime';
@@ -202,6 +205,7 @@ type DocumentTrainingAdmission = {
   agentModelId?: string;
   vlmModelId?: string;
   teamPoints?: TeamAIPointBalance;
+  hasDatasetCapacity?: boolean;
 };
 
 /** 在写入工作项的事务内绑定账单并更新集合版本，和 Worker 关账互斥。 */
@@ -224,6 +228,7 @@ export const ensureDatasetCollectionTraining = async (
     agentModelId,
     vlmModelId,
     teamPoints,
+    hasDatasetCapacity = false,
     hasWork = true,
     parse = false
   } = input;
@@ -251,11 +256,13 @@ export const ensureDatasetCollectionTraining = async (
   const usageItems = { teamId, vectorModelId, agentModelId, vllmModelId: vlmModelId };
   // 关账和追加都写同一个集合文档，并发发生写冲突时由 MongoDB 事务重试。
   if (collection.training) {
-    // 使用入口已读取的余额，恢复和追加一起提交。
-    const resume =
-      collection.training.status === 'paused_unpaid' && teamPoints && hasTeamAIPoints(teamPoints)
-        ? getDatasetTrainingResumeUpdate()
-        : undefined;
+    // 使用入口已读取的配额，恢复和追加一起提交；容量暂停需调用方已校验容量才恢复。
+    const canResumePaused =
+      (collection.training.status === 'paused_unpaid' ||
+        (collection.training.status === 'paused_capacity' && hasDatasetCapacity)) &&
+      teamPoints &&
+      hasTeamAIPoints(teamPoints);
+    const resume = canResumePaused ? getDatasetTrainingResumeUpdate() : undefined;
     await MongoDatasetCollection.updateOne(
       collectionMatch,
       {
@@ -509,10 +516,9 @@ export const markDatasetDocumentRebuild = async (
           return {
             updateOne: {
               filter,
-              update:
-                training.status === 'paused_unpaid'
-                  ? getDatasetTrainingResumeUpdate()
-                  : { $inc: { 'training.revision': 1 } }
+              update: isDatasetTrainingPausedStatus(training.status)
+                ? getDatasetTrainingResumeUpdate()
+                : { $inc: { 'training.revision': 1 } }
             }
           };
         }

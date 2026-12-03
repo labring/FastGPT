@@ -11,6 +11,7 @@ import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, configureDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
   MongoExplainStatsSchema,
+  assertLegacyMongoIndexUpgradeInPlace,
   collectMongoWinningPlanStages,
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
@@ -1168,8 +1169,25 @@ describe('CountLimitRepository live contract (Phase 1A MongoDB)', () => {
 
 describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & hybrid mode', () => {
   it('preserves legacy indexes, hits IXSCAN without SORT, and enforces bounded deleteExpiredBefore with secondary guard', async () => {
-    const harness = await createMongoTestHarness({ collections: [countLimitMongoCollection] });
+    const harness = await createMongoTestHarness({ collections: [] });
     try {
+      const { report: syncReport, liveIndexes } = await assertLegacyMongoIndexUpgradeInPlace({
+        client: harness.client,
+        collection: countLimitMongoCollection,
+        legacyIndexes: [
+          { key: { type: 1, key: 1 }, options: { unique: true } },
+          { key: { createTime: 1 }, options: { expireAfterSeconds: 60 * 60 * 24 * 30 } }
+        ],
+        expectedCreatedIndexNames: ['fg_count_limit_key_type']
+      });
+      expect(syncReport.created).toEqual([
+        { collection: CountLimitCollectionName, indexName: 'fg_count_limit_key_type' }
+      ]);
+      expect(syncReport.skippedExisting.map((item) => item.matchedLiveName).sort()).toEqual([
+        'createTime_1',
+        'type_1_key_1'
+      ]);
+
       const inspect = await inspectMongoIndexes({
         client: harness.client,
         collections: [countLimitMongoCollection]
@@ -1185,14 +1203,15 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
       }
 
       const collection = db.collection(CountLimitCollectionName);
-      const liveIndexes = await collection.indexes();
       const typeKeyIdx = liveIndexes.find((idx) => idx.name === 'type_1_key_1');
       const ttlIdx = liveIndexes.find((idx) => idx.name === 'createTime_1');
+      const keyTypeIdx = liveIndexes.find((idx) => idx.name === 'fg_count_limit_key_type');
 
       expect(typeKeyIdx?.key).toEqual({ type: 1, key: 1 });
       expect(typeKeyIdx?.unique).toBe(true);
       expect(ttlIdx?.key).toEqual({ createTime: 1 });
       expect(ttlIdx?.expireAfterSeconds).toBe(60 * 60 * 24 * 30);
+      expect(keyTypeIdx?.key).toEqual({ key: 1, type: 1, _id: 1 });
 
       const repo = injectRepo(CountLimitRepoToken);
       const logicalBase = createLogicalBaseTime();
@@ -1274,7 +1293,20 @@ describe('CountLimitRepository MongoDB indexes, query plans, bounded cleanup & h
       expect(atomicUpdateExplain.executionStats.totalKeysExamined).toBeLessThanOrEqual(1);
       expect(atomicUpdateExplain.executionStats.totalDocsExamined).toBeLessThanOrEqual(1);
 
-      // 2. 验证 deleteExpiredBefore 读批走 createTime_1 索引排序且无内存 SORT
+      // 2. 验证 findByKey 走 fg_count_limit_key_type（零 COLLSCAN / SORT）且 deleteExpiredBefore 读批走 createTime_1 索引排序
+      const byKeyExplain = MongoExplainStatsSchema.parse(
+        await collection
+          .find({ key: 'expired-key-0' })
+          .sort({ type: 1, _id: 1 })
+          .explain('executionStats')
+      );
+      const byKeyStages = collectMongoWinningPlanStages(byKeyExplain);
+      expect(byKeyStages.some((stage) => stage.stage === 'SORT')).toBe(false);
+      expect(byKeyStages.some((stage) => stage.stage === 'COLLSCAN')).toBe(false);
+      expect(
+        byKeyStages.some((stage) => isMongoIndexScanStage(stage, 'fg_count_limit_key_type'))
+      ).toBe(true);
+
       const cleanupExplain = MongoExplainStatsSchema.parse(
         await collection
           .find({ createTime: { $lte: cutoff } }, { projection: { _id: 1 } })

@@ -31,12 +31,12 @@ describe('场景21: 混合边状态 - 部分 active、部分 waiting、部分 sk
   ];
 
   const edges = [
-    createEdge('start', 'A'),
-    createEdge('start', 'B'),
-    createEdge('start', 'C'),
-    createEdge('A', 'D'),
-    createEdge('B', 'D'),
-    createEdge('C', 'D')
+    createEdge({ source: 'start', target: 'A' }),
+    createEdge({ source: 'start', target: 'B' }),
+    createEdge({ source: 'start', target: 'C' }),
+    createEdge({ source: 'A', target: 'D' }),
+    createEdge({ source: 'B', target: 'D' }),
+    createEdge({ source: 'C', target: 'D' })
   ];
 
   const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
@@ -51,9 +51,9 @@ describe('场景21: 混合边状态 - 部分 active、部分 waiting、部分 sk
   });
 
   it('A active, B waiting, C skipped → D 应该等待', () => {
-    setEdgeStatus(edges, 'A', 'D', 'active');
-    setEdgeStatus(edges, 'B', 'D', 'waiting');
-    setEdgeStatus(edges, 'C', 'D', 'skipped');
+    setEdgeStatus({ edges, source: 'A', target: 'D', status: 'active' });
+    setEdgeStatus({ edges, source: 'B', target: 'D', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'C', target: 'D', status: 'skipped' });
 
     const statusD = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'D')!,
@@ -63,9 +63,9 @@ describe('场景21: 混合边状态 - 部分 active、部分 waiting、部分 sk
   });
 
   it('A active, B active, C skipped → D 应该运行', () => {
-    setEdgeStatus(edges, 'A', 'D', 'active');
-    setEdgeStatus(edges, 'B', 'D', 'active');
-    setEdgeStatus(edges, 'C', 'D', 'skipped');
+    setEdgeStatus({ edges, source: 'A', target: 'D', status: 'active' });
+    setEdgeStatus({ edges, source: 'B', target: 'D', status: 'active' });
+    setEdgeStatus({ edges, source: 'C', target: 'D', status: 'skipped' });
 
     const statusD = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'D')!,
@@ -75,9 +75,9 @@ describe('场景21: 混合边状态 - 部分 active、部分 waiting、部分 sk
   });
 
   it('A skipped, B skipped, C skipped → D 应该跳过', () => {
-    setEdgeStatus(edges, 'A', 'D', 'skipped');
-    setEdgeStatus(edges, 'B', 'D', 'skipped');
-    setEdgeStatus(edges, 'C', 'D', 'skipped');
+    setEdgeStatus({ edges, source: 'A', target: 'D', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'B', target: 'D', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'C', target: 'D', status: 'skipped' });
 
     const statusD = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'D')!,
@@ -87,9 +87,9 @@ describe('场景21: 混合边状态 - 部分 active、部分 waiting、部分 sk
   });
 
   it('A waiting, B waiting, C waiting → D 应该等待', () => {
-    setEdgeStatus(edges, 'A', 'D', 'waiting');
-    setEdgeStatus(edges, 'B', 'D', 'waiting');
-    setEdgeStatus(edges, 'C', 'D', 'waiting');
+    setEdgeStatus({ edges, source: 'A', target: 'D', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'B', target: 'D', status: 'waiting' });
+    setEdgeStatus({ edges, source: 'C', target: 'D', status: 'waiting' });
 
     const statusD = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'D')!,
@@ -119,7 +119,10 @@ describe('场景22: 孤立节点和终止节点', () => {
     createNode('C', FlowNodeTypeEnum.chatNode)
   ];
 
-  const edges = [createEdge('start', 'A'), createEdge('A', 'B')];
+  const edges = [
+    createEdge({ source: 'start', target: 'A' }),
+    createEdge({ source: 'A', target: 'B' })
+  ];
 
   const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
   const edgeGroupsMap = WorkflowQueue.buildNodeEdgeGroupsMap({
@@ -128,7 +131,7 @@ describe('场景22: 孤立节点和终止节点', () => {
   });
 
   it('B 节点（终止节点）应该能正常运行', () => {
-    setEdgeStatus(edges, 'A', 'B', 'active');
+    setEdgeStatus({ edges, source: 'A', target: 'B', status: 'active' });
 
     const statusB = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'B')!,
@@ -180,13 +183,31 @@ describe('场景23: userSelect 节点的多选项分支', () => {
   ];
 
   const edges = [
-    createEdge('start', 'Select'),
-    createEdge('Select', 'A', 'waiting', 'Select-source-option1', 'A-target-left'),
-    createEdge('Select', 'B', 'waiting', 'Select-source-option2', 'B-target-left'),
-    createEdge('Select', 'C', 'waiting', 'Select-source-option3', 'C-target-left'),
-    createEdge('A', 'End'),
-    createEdge('B', 'End'),
-    createEdge('C', 'End')
+    createEdge({ source: 'start', target: 'Select' }),
+    createEdge({
+      source: 'Select',
+      target: 'A',
+      status: 'waiting',
+      sourceHandle: 'Select-source-option1',
+      targetHandle: 'A-target-left'
+    }),
+    createEdge({
+      source: 'Select',
+      target: 'B',
+      status: 'waiting',
+      sourceHandle: 'Select-source-option2',
+      targetHandle: 'B-target-left'
+    }),
+    createEdge({
+      source: 'Select',
+      target: 'C',
+      status: 'waiting',
+      sourceHandle: 'Select-source-option3',
+      targetHandle: 'C-target-left'
+    }),
+    createEdge({ source: 'A', target: 'End' }),
+    createEdge({ source: 'B', target: 'End' }),
+    createEdge({ source: 'C', target: 'End' })
   ];
 
   const edgeIndex = WorkflowQueue.buildEdgeIndex({ runtimeEdges: edges });
@@ -201,9 +222,9 @@ describe('场景23: userSelect 节点的多选项分支', () => {
   });
 
   it('选择 option1：A 应该运行，B 和 C 应该跳过', () => {
-    setEdgeStatus(edges, 'Select', 'A', 'active');
-    setEdgeStatus(edges, 'Select', 'B', 'skipped');
-    setEdgeStatus(edges, 'Select', 'C', 'skipped');
+    setEdgeStatus({ edges, source: 'Select', target: 'A', status: 'active' });
+    setEdgeStatus({ edges, source: 'Select', target: 'B', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Select', target: 'C', status: 'skipped' });
 
     expect(
       WorkflowQueue.getNodeRunStatus({
@@ -226,9 +247,9 @@ describe('场景23: userSelect 节点的多选项分支', () => {
   });
 
   it('选择 option2：B 应该运行，A 和 C 应该跳过', () => {
-    setEdgeStatus(edges, 'Select', 'A', 'skipped');
-    setEdgeStatus(edges, 'Select', 'B', 'active');
-    setEdgeStatus(edges, 'Select', 'C', 'skipped');
+    setEdgeStatus({ edges, source: 'Select', target: 'A', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Select', target: 'B', status: 'active' });
+    setEdgeStatus({ edges, source: 'Select', target: 'C', status: 'skipped' });
 
     expect(
       WorkflowQueue.getNodeRunStatus({
@@ -251,12 +272,12 @@ describe('场景23: userSelect 节点的多选项分支', () => {
   });
 
   it('A 执行完成后，End 应该运行', () => {
-    setEdgeStatus(edges, 'Select', 'A', 'active');
-    setEdgeStatus(edges, 'Select', 'B', 'skipped');
-    setEdgeStatus(edges, 'Select', 'C', 'skipped');
-    setEdgeStatus(edges, 'A', 'End', 'active');
-    setEdgeStatus(edges, 'B', 'End', 'skipped');
-    setEdgeStatus(edges, 'C', 'End', 'skipped');
+    setEdgeStatus({ edges, source: 'Select', target: 'A', status: 'active' });
+    setEdgeStatus({ edges, source: 'Select', target: 'B', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'Select', target: 'C', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'A', target: 'End', status: 'active' });
+    setEdgeStatus({ edges, source: 'B', target: 'End', status: 'skipped' });
+    setEdgeStatus({ edges, source: 'C', target: 'End', status: 'skipped' });
 
     const statusEnd = WorkflowQueue.getNodeRunStatus({
       node: nodes.find((n) => n.nodeId === 'End')!,

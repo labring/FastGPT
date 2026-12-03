@@ -4,8 +4,10 @@ import type { TrainingModeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import type {
   DatasetCollectionSchemaType,
+  DatasetCollectionTrainingPausedStatus,
   DatasetDataSchemaType
 } from '@fastgpt/global/core/dataset/type';
+import { Types } from '../../../../common/mongo';
 import { bridgeDbSessionToClientSession } from '../../../../common/mongo/sessionRun';
 import { serviceEnv } from '../../../../env';
 import { MongoDatasetCollection } from '../../collection/schema';
@@ -168,18 +170,145 @@ export const getDatasetTrainingResumeUpdate = () => ({
   $inc: { 'training.revision': 1 }
 });
 
-/** 欠费暂停时释放执行权及进度，后续恢复会重新领取。 */
-export const pauseDatasetTrainingRun = async (
-  run: DatasetTrainingRun,
+/** 额度暂停时释放执行权及进度，并记录暂停原因与暂停时间。 */
+export const getDatasetTrainingPauseUpdate = ({
+  status,
+  pausedAt
+}: {
+  status: DatasetCollectionTrainingPausedStatus;
+  pausedAt: Date;
+}) => ({
+  $set: { 'training.status': status, 'training.pausedAt': pausedAt },
+  $unset: { 'training.runId': '', 'training.runningItems': '' } as const,
+  $inc: { 'training.revision': 1 }
+});
+
+/** 校验当前执行权并原子暂停触发集合，避免已失权或刚恢复的旧 Worker 误暂停团队新轮次。 */
+export const pauseOwnedDatasetTrainingRun = async (
+  {
+    teamId,
+    run,
+    status,
+    pausedAt
+  }: {
+    teamId: string;
+    run: DatasetTrainingRun;
+    status: DatasetCollectionTrainingPausedStatus;
+    pausedAt: Date;
+  },
   tx?: DbSession
-): Promise<void> => {
-  await MongoDatasetCollection.updateOne(
-    getMongoTrainingRunMatch(run),
+): Promise<boolean> =>
+  (
+    await MongoDatasetCollection.updateOne(
+      { ...getMongoTrainingRunMatch(run), teamId },
+      getDatasetTrainingPauseUpdate({ status, pausedAt }),
+      { session: bridgeDbSessionToClientSession(tx) }
+    )
+  ).matchedCount > 0;
+
+/** 按条件直接原地暂停团队内全部待解析集合，避免将大批量积压集合读入 Worker 内存。 */
+export const pauseTeamActiveParseTrainingRuns = async (
+  {
+    teamId,
+    status,
+    pausedAt
+  }: {
+    teamId: string;
+    status: DatasetCollectionTrainingPausedStatus;
+    pausedAt: Date;
+  },
+  tx?: DbSession
+): Promise<number> =>
+  (
+    await MongoDatasetCollection.updateMany(
+      { teamId, 'training.status': 'active', 'training.parse.status': 'active' },
+      getDatasetTrainingPauseUpdate({ status, pausedAt }),
+      { session: bridgeDbSessionToClientSession(tx) }
+    )
+  ).modifiedCount;
+
+/** 按稳定 _id 游标分页读取团队内仍处于 active 轮次的集合，供有界筛选可执行工作。 */
+export const listActiveTeamTrainingCollectionsPage = async (
+  {
+    teamId,
+    afterId,
+    limit
+  }: {
+    teamId: string;
+    afterId?: string;
+    limit: number;
+  },
+  tx?: DbSession
+): Promise<Array<{ collectionId: string; datasetId: string }>> => {
+  const docs = await MongoDatasetCollection.find(
     {
-      $set: { 'training.status': 'paused_unpaid', 'training.pausedAt': new Date() },
-      $unset: { 'training.runId': '', 'training.runningItems': '' },
-      $inc: { 'training.revision': 1 }
+      teamId,
+      'training.status': 'active',
+      ...(afterId !== undefined && { _id: { $gt: new Types.ObjectId(afterId) } })
     },
-    { session: bridgeDbSessionToClientSession(tx) }
-  );
+    { _id: 1, datasetId: 1 }
+  )
+    .sort({ _id: 1 })
+    .limit(limit)
+    .session(bridgeDbSessionToClientSession(tx) ?? null)
+    .lean();
+
+  return docs.map(({ _id, datasetId }) => ({
+    collectionId: String(_id),
+    datasetId: String(datasetId)
+  }));
+};
+
+/** 查询指定候选集合中仍存在可执行索引/重建分块的集合 ID。 */
+export const findCollectionIdsWithRunnableDatasetIndex = async (
+  {
+    teamId,
+    datasetId,
+    collectionIds
+  }: {
+    teamId: string;
+    datasetId: string;
+    collectionIds: string[];
+  },
+  tx?: DbSession
+): Promise<string[]> => {
+  if (collectionIds.length === 0) return [];
+  const rows = await MongoDatasetData.aggregate<{ _id: Types.ObjectId }>([
+    {
+      $match: {
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        collectionId: { $in: collectionIds.map((id) => new Types.ObjectId(id)) },
+        ...getRunnableDatasetIndexMatch(serviceEnv.DATASET_SYNONYM_ENABLED)
+      }
+    },
+    { $group: { _id: '$collectionId' } }
+  ]).session(bridgeDbSessionToClientSession(tx) ?? null);
+
+  return rows.map(({ _id }) => String(_id));
+};
+
+/** 在当前事务内按集合 ID 批量暂停团队活跃轮次。 */
+export const pauseTeamDatasetTrainingCollections = async (
+  {
+    teamId,
+    collectionIds,
+    status,
+    pausedAt
+  }: {
+    teamId: string;
+    collectionIds: string[];
+    status: DatasetCollectionTrainingPausedStatus;
+    pausedAt: Date;
+  },
+  tx?: DbSession
+): Promise<number> => {
+  if (collectionIds.length === 0) return 0;
+  return (
+    await MongoDatasetCollection.updateMany(
+      { teamId, _id: { $in: collectionIds }, 'training.status': 'active' },
+      getDatasetTrainingPauseUpdate({ status, pausedAt }),
+      { session: bridgeDbSessionToClientSession(tx) }
+    )
+  ).modifiedCount;
 };

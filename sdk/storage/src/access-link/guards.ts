@@ -195,6 +195,9 @@ const assertUploadPolicy = (value: unknown, code: S3AccessLinkErrorCode): S3Uplo
     ...(value.allowMissingExtension !== undefined
       ? { allowMissingExtension: value.allowMissingExtension === true }
       : {}),
+    ...(value.allowAnyFileType !== undefined
+      ? { allowAnyFileType: value.allowAnyFileType === true }
+      : {}),
     ...(value.textFallbackExtension !== undefined
       ? { textFallbackExtension: assertNonEmptyString(value.textFallbackExtension, code) }
       : {})
@@ -350,7 +353,8 @@ export const assertUploadTokenFormat = (token: string) => {
 export const assertUploadPayload = (payload: S3ProxyUploadPayload): S3ProxyUploadPayload => {
   if (!isRecord(payload)) throw new S3AccessLinkError(S3AccessLinkErrCode.uploadSessionNotFound);
 
-  const maxSize = assertPositiveInteger(payload.maxSize, S3AccessLinkErrCode.uploadSessionNotFound);
+  // 读路径（verifyUploadToken）需兼容历史持久化会话中的浮点 maxSize，创建路径仍由 assertCreateUploadParams 强约束安全整数。
+  const maxSize = assertPositiveNumber(payload.maxSize, S3AccessLinkErrCode.uploadSessionNotFound);
   const multipart =
     payload.multipart === undefined
       ? undefined

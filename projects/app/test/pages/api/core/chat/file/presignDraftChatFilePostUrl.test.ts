@@ -1,7 +1,12 @@
 import { ChatErrEnum } from '@fastgpt/global/common/error/code/chat';
 import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
+import { skillDebugFileSelectConfig } from '@fastgpt/global/core/ai/skill/constants';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import { WritePermissionVal } from '@fastgpt/global/support/permission/constant';
+import {
+  getAllowedExtensionsFromFileSelectConfig,
+  getUploadExtensionRulesFromFileSelectConfig
+} from '@fastgpt/service/common/s3/utils/uploadConstraints';
 import type { ApiRequestProps } from '@fastgpt/service/type/next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -159,6 +164,69 @@ describe('presignDraftChatFilePostUrl', () => {
       })
     );
     expect(mocks.authChatTargetCrud).toHaveBeenCalledOnce();
+  });
+
+  it('uses server-authoritative skillDebugFileSelectConfig and allowAnyFileType only for Skill Edit', async () => {
+    const skillId = '507f1f77bcf86cd799439012';
+    const expectedSkillExtensions = getAllowedExtensionsFromFileSelectConfig(
+      skillDebugFileSelectConfig
+    );
+    const expectedSkillRules = getUploadExtensionRulesFromFileSelectConfig(
+      skillDebugFileSelectConfig
+    );
+
+    // 即使客户端传收窄或空配置，skillEdit 仍强制使用服务端权威配置，防止绕过内置格式内容校验。
+    for (const clientConfig of [{ canSelectFile: true }, {}]) {
+      mocks.authChatTargetCrud.mockResolvedValueOnce({
+        sourceType: ChatSourceTypeEnum.skillEdit,
+        sourceId: skillId,
+        teamId: 'team-id',
+        uid: 'user-id'
+      });
+
+      await expect(
+        callHandler({
+          filename: 'assets.zip',
+          skillId,
+          chatId,
+          fileSelectConfig: clientConfig
+        })
+      ).resolves.toMatchObject({
+        url: 'https://example.com/upload-token'
+      });
+
+      expect(mocks.createUploadChatFileURL).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sourceType: ChatSourceTypeEnum.skillEdit,
+          sourceId: skillId,
+          filename: 'assets.zip',
+          allowedExtensions: expectedSkillExtensions,
+          extensionRules: expectedSkillRules,
+          allowAnyFileType: true
+        })
+      );
+    }
+
+    // 普通 App 编辑态草稿沿用客户端草稿配置，且不开启 allowAnyFileType。
+    await expect(
+      callHandler({
+        filename: 'assets.zip',
+        appId,
+        chatId,
+        fileSelectConfig: { canSelectFile: true }
+      })
+    ).resolves.toMatchObject({
+      url: 'https://example.com/upload-token'
+    });
+    expect(mocks.createUploadChatFileURL).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sourceType: ChatSourceTypeEnum.app,
+        sourceId: appId,
+        allowedExtensions: getAllowedExtensionsFromFileSelectConfig({ canSelectFile: true }),
+        extensionRules: getUploadExtensionRulesFromFileSelectConfig({ canSelectFile: true }),
+        allowAnyFileType: false
+      })
+    );
   });
 
   it('rejects ChatAgentHelper targets from the draft endpoint', async () => {

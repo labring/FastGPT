@@ -1,6 +1,6 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { MongoRepositoryBase } from '../../../mongo/base';
-import { clampQueryLimit, clampQueryOffset, PersistedDateSchema } from '../../../parse';
+import { PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -120,20 +120,14 @@ export class MongoModerationRecordRepository
     const createTime = parsed.createTime ?? new Date();
     const { _id: _ignoredId, ...fields } = parsed;
 
-    const [created] = await this.withUniqueConflict(() =>
-      this.model.create(
-        [
-          {
-            ...fields,
-            _id: this.oid(id),
-            createTime
-          }
-        ],
-        txOpts
-      )
-    );
-
-    return this.parseRow(created.toObject());
+    return this.createOne({
+      doc: {
+        ...fields,
+        _id: this.oid(id),
+        createTime
+      },
+      txOpts
+    });
   }
 
   async findPage({
@@ -150,31 +144,19 @@ export class MongoModerationRecordRepository
     useReadReplica?: boolean;
   }): Promise<{ total: number; list: ModerationRecordDomainDTO[] }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
-    const normalizedOffset = clampQueryOffset(offset);
-    const normalizedLimit = clampQueryLimit(limit, {
-      defaultLimit: DEFAULT_MODERATION_RECORD_PAGE_LIMIT,
-      maxLimit: MAX_MODERATION_RECORD_PAGE_LIMIT
-    });
-
     const match = buildMatchFilter(filter);
-    const [total, docs] = await this.runReadPair({
-      tx,
-      runFirst: () => this.model.countDocuments(match, readOpts),
-      runSecond: () =>
-        this.model
-          .find(match, MODERATION_RECORD_PROJECTION, {
-            ...readOpts,
-            // 统一附带 `_id: -1` 唯一副键与托管复合索引对齐，确保同毫秒分页严格确定且无内存 SORT。
-            sort: { createTime: -1, _id: -1 },
-            skip: normalizedOffset,
-            limit: normalizedLimit
-          })
-          .lean()
-    });
 
-    return {
-      total,
-      list: this.parseList(docs)
-    };
+    return this.findOffsetPage({
+      filter: match,
+      projection: MODERATION_RECORD_PROJECTION,
+      // 统一附带 `_id: -1` 唯一副键与托管复合索引对齐，确保同毫秒分页严格确定且无内存 SORT。
+      sort: { createTime: -1, _id: -1 },
+      offset,
+      limit,
+      defaultLimit: DEFAULT_MODERATION_RECORD_PAGE_LIMIT,
+      maxLimit: MAX_MODERATION_RECORD_PAGE_LIMIT,
+      tx,
+      readOpts
+    });
   }
 }

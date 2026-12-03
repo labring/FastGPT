@@ -36,3 +36,8 @@ export const requiresExplicitChatSourceType = (
   sourceType: unknown
 ): sourceType is Exclude<ChatSourceTypeEnum, ChatSourceTypeEnum.app> =>
   isAuxiliaryGenerationSourceType(sourceType) || sourceType === ChatSourceTypeEnum.skillEdit;
+
+/** 聊天对话框放开任意文件类型上传的来源；当前仅对需要写权限的 Skill 编辑调试对话生效。 */
+export const isUnrestrictedChatFileUploadSourceType = (
+  sourceType: unknown
+): sourceType is ChatSourceTypeEnum.skillEdit => sourceType === ChatSourceTypeEnum.skillEdit;

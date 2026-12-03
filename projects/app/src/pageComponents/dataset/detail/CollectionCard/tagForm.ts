@@ -67,11 +67,15 @@ export const isTagRowComplete = (
 };
 
 /** 当前行可选的标签：排除其它行已选中的 tagId。 */
-export const unusedTagSelectOptions = (
-  tags: DatasetTagType[],
-  rows: Array<{ id: string; tagId: string }>,
-  currentRowId: string
-) => {
+export const unusedTagSelectOptions = ({
+  tags,
+  rows,
+  currentRowId
+}: {
+  tags: DatasetTagType[];
+  rows: Array<{ id: string; tagId: string }>;
+  currentRowId: string;
+}) => {
   const otherSelectedTagIds = new Set(
     rows.filter((row) => row.id !== currentRowId && Boolean(row.tagId)).map((row) => row.tagId)
   );

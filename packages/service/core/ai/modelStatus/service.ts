@@ -569,9 +569,9 @@ const executeModelStatusProbe = async ({
     teamId ? Promise.resolve(teamId) : getRootTeamId()
   ]);
   const models = modelHandle.getActiveModels();
-  const records = await batchRun(
-    models,
-    async (model) => {
+  const records = await batchRun({
+    arr: models,
+    fn: async (model) => {
       signal?.throwIfAborted();
       assertLeaseValid?.();
       const record = await probeModelStatus({ model, teamId: resolvedTeamId, signal });
@@ -579,8 +579,8 @@ const executeModelStatusProbe = async ({
       assertLeaseValid?.();
       return saveProbeRecord({ config, record });
     },
-    MODEL_STATUS_CONCURRENCY
-  );
+    batchSize: MODEL_STATUS_CONCURRENCY
+  });
 
   return {
     skipped: false,

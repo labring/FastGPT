@@ -1,11 +1,7 @@
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type z from 'zod';
-import {
-  buildEqOrInFilter,
-  dedupeNonEmptyStrings,
-  DEFAULT_MONGO_INSERT_CHUNK_SIZE,
-  MongoRepositoryBase
-} from '../../../mongo/base';
+import { MongoRepositoryBase } from '../../../mongo/base';
+import { dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
@@ -109,37 +105,27 @@ export class MongoFullTextMigrationFailedRepository
     const uniqueItems = dedupeUpsertItems(parsedItems);
     const now = new Date();
 
-    for (let offset = 0; offset < uniqueItems.length; offset += DEFAULT_MONGO_INSERT_CHUNK_SIZE) {
-      const chunk = uniqueItems.slice(offset, offset + DEFAULT_MONGO_INSERT_CHUNK_SIZE);
-      await this.withUniqueConflict(() =>
-        this.model.bulkWrite(
-          chunk.map((item) => ({
-            updateOne: {
-              filter: {
-                migrationId: item.migrationId,
-                dataId: item.dataId
-              },
-              update: {
-                $set: {
-                  error: item.error,
-                  createdAt: item.createdAt ?? now
-                },
-                $setOnInsert: {
-                  _id: this.oid(createEntityId()),
-                  migrationId: item.migrationId,
-                  dataId: item.dataId
-                }
-              },
-              upsert: true
-            }
-          })),
-          {
-            ...txOpts,
-            ordered: false
+    await this.bulkUpsertChunked({
+      uniqueKeyFields: ['migrationId', 'dataId'],
+      operations: uniqueItems.map((item) => ({
+        filter: {
+          migrationId: item.migrationId,
+          dataId: item.dataId
+        },
+        update: {
+          $set: {
+            error: item.error,
+            createdAt: item.createdAt ?? now
+          },
+          $setOnInsert: {
+            _id: this.oid(createEntityId()),
+            migrationId: item.migrationId,
+            dataId: item.dataId
           }
-        )
-      );
-    }
+        }
+      })),
+      txOpts
+    });
   }
 
   async deleteByDataIds({
@@ -161,12 +147,13 @@ export class MongoFullTextMigrationFailedRepository
       return 0;
     }
 
-    return this.deleteManyCount(
-      {
+    return this.deleteManyByInChunks({
+      values: uniqueDataIds,
+      txOpts,
+      buildFilter: (dataIdFilter) => ({
         migrationId,
-        dataId: buildEqOrInFilter(uniqueDataIds)
-      },
-      txOpts
-    );
+        dataId: dataIdFilter
+      })
+    });
   }
 }

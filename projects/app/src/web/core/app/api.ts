@@ -36,14 +36,22 @@ import type {
  * @deprecated 使用 getMyAppsV2，并按分页协议获取列表。
  */
 export const getMyApps = (data?: ListAppBodyType) =>
-  POST<ListAppResponseType>('/core/app/list', data, {
-    maxQuantity: 1
+  POST<ListAppResponseType>({
+    url: '/core/app/list',
+    data,
+    config: {
+      maxQuantity: 1
+    }
   });
 
 export const getMyAppsV2 = (data?: ListAppV2BodyType, cancelToken?: AbortController) =>
-  POST<ListAppV2ResponseType>('/core/app/listV2', data, {
-    maxQuantity: 1,
-    cancelToken
+  POST<ListAppV2ResponseType>({
+    url: '/core/app/listV2',
+    data,
+    config: {
+      maxQuantity: 1,
+      cancelToken
+    }
   });
 
 /**
@@ -56,45 +64,45 @@ export const getAllApps = (data?: ListAppBodyType) => getMyApps(data);
  * 创建一个应用
  */
 export const postCreateApp = (data: CreateAppBodyType) =>
-  POST<CreateAppResponseType>('/core/app/create', data);
+  POST<CreateAppResponseType>({ url: '/core/app/create', data });
 
 /**
  * 根据 ID 删除应用
  */
 export const delAppById = (id: DeleteAppQueryType['appId']) =>
-  DELETE<DeleteAppResponseType>(`/core/app/del?appId=${id}`);
+  DELETE<DeleteAppResponseType>({ url: `/core/app/del?appId=${id}` });
 
 /**
  * 根据 ID 获取应用
  */
 export const getAppDetailById = (id: GetAppDetailQueryType['appId']) =>
-  GET<GetAppDetailResponseType>(`/core/app/detail?appId=${id}`);
+  GET<GetAppDetailResponseType>({ url: `/core/app/detail?appId=${id}` });
 
 /**
  * 根据 ID 更新应用
  */
 export const putAppById = (id: UpdateAppQueryType['appId'], data: UpdateAppBodyType) =>
-  PUT<UpdateAppResponseType>(`/core/app/update?appId=${id}`, data);
+  PUT<UpdateAppResponseType>({ url: `/core/app/update?appId=${id}`, data });
 
 export const batchMoveApps = (data: BatchResourceMoveBody) =>
-  POST<BatchResourceActionResponse>('/core/app/batch/move', data);
+  POST<BatchResourceActionResponse>({ url: '/core/app/batch/move', data });
 
 export const batchDeleteApps = (data: BatchResourceDeleteBody) =>
-  POST<BatchResourceActionResponse>('/core/app/batch/delete', data);
+  POST<BatchResourceActionResponse>({ url: '/core/app/batch/delete', data });
 
 export const getAppPermission = (appId: GetAppPermissionQueryType['appId']) =>
-  GET<AppPermissionCheckType>(`/core/app/getPermission?appId=${appId}`);
+  GET<AppPermissionCheckType>({ url: `/core/app/getPermission?appId=${appId}` });
 
 /**
  * Get app basic info by ids
  */
 export const getAppBasicInfoByIds = (ids: GetAppBasicInfoBodyType['ids']) =>
-  POST<GetAppBasicInfoResponseType>(`/core/app/getBasicInfo`, { ids });
+  POST<GetAppBasicInfoResponseType>({ url: `/core/app/getBasicInfo`, data: { ids } });
 
 export const resumeInheritPer = (appId: ResumeInheritPermissionQueryType['appId']) =>
-  PUT<ResumeInheritPermissionResponseType>(`/core/app/resumeInheritPermission?appId=${appId}`).then(
-    () => undefined
-  );
+  PUT<ResumeInheritPermissionResponseType>({
+    url: `/core/app/resumeInheritPermission?appId=${appId}`
+  }).then(() => undefined);
 
 export const changeOwner = (data: ChangeAppOwnerBodyType) =>
-  POST<ChangeAppOwnerResponseType>(`/proApi/core/app/changeOwner`, data);
+  POST<ChangeAppOwnerResponseType>({ url: `/proApi/core/app/changeOwner`, data });

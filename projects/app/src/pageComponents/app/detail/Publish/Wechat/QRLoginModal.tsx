@@ -39,7 +39,7 @@ export const resolveWechatQrErrorMessage = ({
     ERROR_RESPONSE[err.statusText]?.code === err.code;
 
   if (!isUserError && !isRegisteredBusinessError) return fallback;
-  return translate(getErrText(error, fallback, lang));
+  return translate(getErrText(error, { def: fallback, lang }));
 };
 
 const QRLoginModal = ({
@@ -84,11 +84,11 @@ const QRLoginModal = ({
           // 确认已落库但轮询入队失败时，可用同一会话安全重试。
           const data = await retryFn(() => {
             session.signal.throwIfAborted();
-            return GET<WechatQrcodeStatusResponseType>(
-              '/support/outLink/wechat/qrcode/status',
-              { outLinkId, attemptId },
-              { cancelToken: session }
-            );
+            return GET<WechatQrcodeStatusResponseType>({
+              url: '/support/outLink/wechat/qrcode/status',
+              params: { outLinkId, attemptId },
+              config: { cancelToken: session }
+            });
           }, 1);
           if (session.signal.aborted) return;
 
@@ -152,11 +152,11 @@ const QRLoginModal = ({
       setStatus('loading');
       setErrMsg('');
 
-      const data = await POST<WechatQrcodeGenerateResponseType>(
-        '/support/outLink/wechat/qrcode/generate',
-        { outLinkId },
-        { cancelToken: session }
-      );
+      const data = await POST<WechatQrcodeGenerateResponseType>({
+        url: '/support/outLink/wechat/qrcode/generate',
+        data: { outLinkId },
+        config: { cancelToken: session }
+      });
 
       if (session.signal.aborted) return;
 

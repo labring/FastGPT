@@ -9,7 +9,7 @@ import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { searchDatasetSynonymMappings } from '@fastgpt/service/core/dataset/synonym/controller';
-import { assertDatasetSynonymEnabled } from '@fastgpt/service/core/dataset/synonym/entity';
+import { assertDatasetSynonymEnabled } from '@fastgpt/service/core/dataset/synonym/service';
 
 async function handler(req: ApiRequestProps): Promise<SearchDatasetSynonymMappingsResponse> {
   assertDatasetSynonymEnabled();

@@ -30,7 +30,7 @@ const ChineseRedirectModal = () => {
 
     const checkIpInChina = async () => {
       try {
-        const res = await GET<any>(ipDetectURL);
+        const res = await GET<any>({ url: ipDetectURL });
         const country = res?.country;
         const isChina =
           country === '中国' &&

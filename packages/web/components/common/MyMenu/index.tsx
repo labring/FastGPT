@@ -233,7 +233,7 @@ const MyMenu = ({
     setIsOpen(false);
   }, []);
 
-  useCloseOnFlowNodeDragAreaPointerDown(ref, closeOnOutsideClick, isOpen);
+  useCloseOnFlowNodeDragAreaPointerDown({ ref, handler: closeOnOutsideClick, enabled: isOpen });
   useOutsideClick({
     ref: ref,
     handler: closeOnOutsideClick

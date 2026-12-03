@@ -230,17 +230,17 @@ const getCachedVectorCount = async (
     const onDatasetCounted = hooks?.onDatasetCounted;
     if (notifyDatasetCounted && datasetId && onDatasetCounted) {
       // 通知失败不改变统计结果；下一次真实统计仍会再通知，缓存命中不重复投递。
-      void withTimeout(
-        Promise.resolve().then(() =>
+      void withTimeout({
+        promise: Promise.resolve().then(() =>
           onDatasetCounted({
             teamId: scope.teamId,
             datasetId,
             rows: count
           })
         ),
-        3000,
-        'Dataset vector count notification timed out'
-      ).catch((error) =>
+        timeoutMs: 3000,
+        timeoutMessage: 'Dataset vector count notification timed out'
+      }).catch((error) =>
         getLogger(LogCategories.INFRA.QUEUE).warn('Dataset vector count notification failed', {
           ...scope,
           error

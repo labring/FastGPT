@@ -116,14 +116,17 @@ export async function clearExpiredMinioFiles() {
 export function clearExpiredS3FilesCron() {
   setTimeout(clearExpiredMinioFiles, 3000);
 
-  setCron('0 */1 * * *', async () => {
-    if (
-      await checkTimerLock({
-        timerId: TimerIdEnum.clearExpiredMinioFiles,
-        lockMinuted: 59
-      })
-    ) {
-      await clearExpiredMinioFiles();
+  setCron({
+    time: '0 */1 * * *',
+    cb: async () => {
+      if (
+        await checkTimerLock({
+          timerId: TimerIdEnum.clearExpiredMinioFiles,
+          lockMinuted: 59
+        })
+      ) {
+        await clearExpiredMinioFiles();
+      }
     }
   });
 }

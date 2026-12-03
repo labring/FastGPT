@@ -14,31 +14,39 @@ import type {
 
 export const getUploadDatasetFilePresignedUrl = (
   params: PresignDatasetFilePostUrlBody,
-  config?: Parameters<typeof POST>[2]
+  config?: Parameters<typeof POST>[0]['config']
 ) =>
-  POST<PresignDatasetFilePostUrlResponse>(
-    '/core/dataset/file/presignDatasetFilePostUrl',
-    params,
+  POST<PresignDatasetFilePostUrlResponse>({
+    url: '/core/dataset/file/presignDatasetFilePostUrl',
+    data: params,
     config
-  );
+  });
 
 export const getPreviewChunks = (data: GetPreviewChunksBody) =>
-  POST<GetPreviewChunksResponse>('/core/dataset/file/getPreviewChunks', data, {
-    maxQuantity: 1,
-    timeout: 600000
+  POST<GetPreviewChunksResponse>({
+    url: '/core/dataset/file/getPreviewChunks',
+    data,
+    config: {
+      maxQuantity: 1,
+      timeout: 600000
+    }
   });
 
 export const getRawTextPreviewChunks = (data: GetRawTextPreviewChunksBody) =>
-  POST<GetRawTextPreviewChunksResponse>('/core/dataset/file/getRawTextPreviewChunks', data, {
-    maxQuantity: 1,
-    timeout: 600000
+  POST<GetRawTextPreviewChunksResponse>({
+    url: '/core/dataset/file/getRawTextPreviewChunks',
+    data,
+    config: {
+      maxQuantity: 1,
+      timeout: 600000
+    }
   });
 
 export const getUploadSearchTestImagePresignedUrl = (data: PresignSearchTestImageBody) =>
-  POST<PresignSearchTestImageResponse>('/core/dataset/file/presignSearchTestImage', data);
+  POST<PresignSearchTestImageResponse>({ url: '/core/dataset/file/presignSearchTestImage', data });
 
 export const postGetSearchTestImagePreviewUrls = (data: GetSearchTestImagePreviewUrlsBody) =>
-  POST<GetSearchTestImagePreviewUrlsResponse>(
-    '/core/dataset/file/getSearchTestImagePreviewUrls',
+  POST<GetSearchTestImagePreviewUrlsResponse>({
+    url: '/core/dataset/file/getSearchTestImagePreviewUrls',
     data
-  );
+  });

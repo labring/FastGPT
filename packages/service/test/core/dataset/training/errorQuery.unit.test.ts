@@ -11,7 +11,7 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { DatasetTrainingErrorService } from '@fastgpt/service/core/dataset/training/errorQuery';
 
-it('maps collection sources, paused-unpaid i18n message, and reports when more errors can be loaded', async () => {
+it('maps collection sources, paused i18n messages, and reports when more errors can be loaded', async () => {
   const repo = {
     hasErrors: vi.fn<DatasetTrainingErrorRepository['hasErrors']>(),
     getItemPage: vi.fn<DatasetTrainingErrorRepository['getItemPage']>(),
@@ -40,10 +40,9 @@ it('maps collection sources, paused-unpaid i18n message, and reports when more e
     retryCount: 0,
     weight: 0,
     indexes: [],
-    errorMsg: 'QA failed',
-    isPausedUnpaid: false
+    errorMsg: 'QA failed'
   });
-  const pausedItem = DatasetTrainingErrorItemReadSchema.parse({
+  const unpaidItem = DatasetTrainingErrorItemReadSchema.parse({
     _id: createEntityId(),
     teamId: scope.teamId,
     tmbId: createEntityId(),
@@ -58,10 +57,28 @@ it('maps collection sources, paused-unpaid i18n message, and reports when more e
     retryCount: 0,
     weight: 0,
     indexes: [],
-    isPausedUnpaid: true
+    pausedStatus: 'paused_unpaid'
   });
-  const { isPausedUnpaid: _omit1, ...expectedItem } = item;
-  const { isPausedUnpaid: _omit2, ...expectedPausedBase } = pausedItem;
+  const capacityItem = DatasetTrainingErrorItemReadSchema.parse({
+    _id: createEntityId(),
+    teamId: scope.teamId,
+    tmbId: createEntityId(),
+    datasetId: scope.datasetId,
+    collectionId,
+    mode: TrainingModeEnum.parse,
+    q: '',
+    a: '',
+    chunkIndex: 0,
+    expireAt: new Date(0),
+    lockTime: new Date('2050-01-01'),
+    retryCount: 0,
+    weight: 0,
+    indexes: [],
+    pausedStatus: 'paused_capacity'
+  });
+  const { pausedStatus: _omit1, ...expectedItem } = item;
+  const { pausedStatus: _omit2, ...expectedUnpaidBase } = unpaidItem;
+  const { pausedStatus: _omit3, ...expectedCapacityBase } = capacityItem;
   const rawLink = 'https://example.com/source';
   repo.getCollectionPage.mockResolvedValue({
     total: 2,
@@ -73,8 +90,8 @@ it('maps collection sources, paused-unpaid i18n message, and reports when more e
           type: DatasetCollectionTypeEnum.link,
           rawLink
         },
-        items: [item, pausedItem],
-        errorCount: 3
+        items: [item, unpaidItem, capacityItem],
+        errorCount: 4
       }
     ]
   });
@@ -94,11 +111,15 @@ it('maps collection sources, paused-unpaid i18n message, and reports when more e
         items: [
           expectedItem,
           {
-            ...expectedPausedBase,
+            ...expectedUnpaidBase,
             errorMsg: i18nT('common:code_error.team_error.ai_points_not_enough')
+          },
+          {
+            ...expectedCapacityBase,
+            errorMsg: i18nT('common:code_error.team_error.dataset_size_not_enough')
           }
         ],
-        errorCount: 3,
+        errorCount: 4,
         hasMoreItems: true
       }
     ]

@@ -168,7 +168,9 @@ describe('useDomainConfig', () => {
     await act(async () => {
       await expect(save()).rejects.toThrow('Revision conflict');
     });
-    expect(mocks.post.mock.calls.map(([, body]) => body.items[0].expectedRevision)).toEqual([3, 3]);
+    expect(mocks.post.mock.calls.map(([arg]) => arg.data.items[0].expectedRevision)).toEqual([
+      3, 3
+    ]);
   });
 
   it('loads the new revision only after an explicit refresh and refreshes after a successful save', async () => {
@@ -190,7 +192,7 @@ describe('useDomainConfig', () => {
     await act(async () => {
       await save();
     });
-    expect(mocks.post.mock.calls[0][1].items[0]).toMatchObject({
+    expect(mocks.post.mock.calls[0][0].data.items[0]).toMatchObject({
       expectedRevision: 4,
       overrides: { name: 'Reviewed changes' }
     });
@@ -231,7 +233,7 @@ describe('useDomainConfig', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(mocks.post.mock.calls[0][1].items[0]).toMatchObject({
+    expect(mocks.post.mock.calls[0][0].data.items[0]).toMatchObject({
       domain: 'providers',
       expectedRevision: 3,
       overrides: { documentParse: { customPdf: { key: 'synthetic-secret' } } }
@@ -266,7 +268,7 @@ describe('useDomainConfig', () => {
     await act(async () => {
       await providerConfig.patchConfig({ documentParse: { customPdf: { price: 2 } } });
     });
-    expect(mocks.post.mock.calls[0][1].items[0]).toEqual({
+    expect(mocks.post.mock.calls[0][0].data.items[0]).toEqual({
       domain: 'providers',
       expectedRevision: 3,
       overrides: {
@@ -282,7 +284,7 @@ describe('useDomainConfig', () => {
         documentParse: { customPdf: { key: 'synthetic-replacement' } }
       });
     });
-    expect(mocks.post.mock.calls[1][1].items[0]).toEqual({
+    expect(mocks.post.mock.calls[1][0].data.items[0]).toEqual({
       domain: 'providers',
       expectedRevision: 4,
       overrides: {
@@ -297,7 +299,7 @@ describe('useDomainConfig', () => {
     await act(async () => {
       await providerConfig.patchConfig({ documentParse: { customPdf: { key: '' } } });
     });
-    expect(mocks.post.mock.calls[2][1].items[0]).toEqual({
+    expect(mocks.post.mock.calls[2][0].data.items[0]).toEqual({
       domain: 'providers',
       expectedRevision: 5,
       overrides: {

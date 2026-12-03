@@ -134,14 +134,14 @@ const ModelTest = ({
         prev.map((item) => ({ ...item, status: 'waiting', message: '', loading: true }))
       );
 
-      await batchRun(
-        listToRun,
-        async (testItem) => {
+      await batchRun({
+        arr: listToRun,
+        fn: async (testItem) => {
           const ok = await executeSingleModelTest(testItem.modelId);
           if (!ok) errorNum++;
         },
-        5
-      );
+        batchSize: 5
+      });
 
       if (mountedRef.current && errorNum > 0) {
         toast({

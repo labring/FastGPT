@@ -72,6 +72,36 @@ describe('getUploadChatFileType', () => {
       ChatFileTypeEnum.unknown
     );
   });
+
+  it('matches media MIME types strictly by prefix so disk images are not treated as images', () => {
+    expect(
+      getUploadChatFileType({
+        name: 'installer.dmg',
+        type: 'application/x-apple-diskimage'
+      })
+    ).toBe(ChatFileTypeEnum.unknown);
+    expect(
+      getUploadChatFileType({
+        name: 'ubuntu.iso',
+        type: 'application/x-iso9660-image'
+      })
+    ).toBe(ChatFileTypeEnum.unknown);
+    expect(
+      getUploadChatFileType({
+        name: 'disk.img',
+        type: 'application/x-raw-disk-image'
+      })
+    ).toBe(ChatFileTypeEnum.unknown);
+    expect(
+      getUploadChatFileType({
+        name: 'tool.AppImage',
+        type: 'application/x-iso9660-appimage'
+      })
+    ).toBe(ChatFileTypeEnum.unknown);
+    expect(getUploadChatFileType({ name: 'photo.bin', type: ' IMAGE/PNG ' })).toBe(
+      ChatFileTypeEnum.image
+    );
+  });
 });
 
 describe('isChatFileAllowedBySelectConfig', () => {
@@ -162,6 +192,38 @@ describe('isChatFileAllowedBySelectConfig', () => {
       isChatFileAllowedBySelectConfig({
         file: { name: 'unknown', type: 'application/octet-stream' },
         fileSelectConfig: { canSelectFile: true }
+      })
+    ).toBe(false);
+  });
+
+  it('allows arbitrary file types only for Skill Edit when upload is enabled', () => {
+    for (const file of [
+      { name: 'bundle.zip', type: 'application/zip' },
+      { name: 'archive.tar.gz', type: 'application/gzip' },
+      { name: 'script.ts', type: '' },
+      { name: 'Dockerfile', type: 'application/octet-stream' }
+    ]) {
+      expect(
+        isChatFileAllowedBySelectConfig({
+          file,
+          fileSelectConfig: { canSelectFile: true },
+          sourceType: ChatSourceTypeEnum.skillEdit
+        })
+      ).toBe(true);
+      expect(
+        isChatFileAllowedBySelectConfig({
+          file,
+          fileSelectConfig: { canSelectFile: true },
+          sourceType: ChatSourceTypeEnum.app
+        })
+      ).toBe(false);
+    }
+
+    expect(
+      isChatFileAllowedBySelectConfig({
+        file: { name: 'bundle.zip', type: 'application/zip' },
+        fileSelectConfig: {},
+        sourceType: ChatSourceTypeEnum.skillEdit
       })
     ).toBe(false);
   });

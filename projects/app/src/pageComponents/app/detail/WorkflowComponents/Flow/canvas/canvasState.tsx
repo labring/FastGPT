@@ -188,7 +188,7 @@ export const WorkflowUIProvider: React.FC<PropsWithChildren> = ({ children }) =>
   // 快照换身份只是让 Provider 函数体空跑一次——children 元素身份不变、contextValue 有 memo，
   // 子树不会跟着重渲染，所以这里换成结构通道没有实际收益。
   const nodeAmount = useWorkflowSnapshot()?.nodes.length ?? 0;
-  useWorkflowDemoTrack(appId, nodeAmount, presentationMode);
+  useWorkflowDemoTrack({ appId, nodeAmount, presentationMode });
 
   // 右键菜单
   const [menu, setMenu] = useState<ContextMenuPosition | null>(null);

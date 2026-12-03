@@ -13,7 +13,7 @@ const CustomDomainSettingPage = () => (
 /** 加载自定义域名管理页需要的管理员文案。 */
 export const getServerSideProps: GetServerSideProps = async (content) => ({
   props: {
-    ...(await serviceSideProps(content, ['admin']))
+    ...(await serviceSideProps({ content, ns: ['admin'] }))
   }
 });
 

@@ -110,7 +110,7 @@ const NodeUserSelect = ({ data, selected }: CanvasNodeProps) => {
                 !snapshot.isDragging && (
                   <MySourceHandle
                     nodeId={nodeId}
-                    handleId={getHandleId(nodeId, 'source', item.key)}
+                    handleId={getHandleId({ nodeId, type: 'source', key: item.key })}
                     position={Position.Right}
                     translate={optionHandleTranslate}
                     nodeAnchored

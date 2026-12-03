@@ -1,20 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { DbUniqueConflictError } from '@fastgpt/dal/db/errors';
-import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
 import type {
   S3UploadSessionDomainDTO,
   S3UploadSessionRepository
 } from '@fastgpt/dal/db/repos/s3UploadSession/repo.type';
-import { S3UploadSessionService } from '@fastgpt/service/common/s3/accessLink/uploadSession/sessionService';
+import {
+  CreateS3UploadAccessUrlParamsSchema,
+  S3ProxyUploadPayloadSchema
+} from '@fastgpt/service/common/s3/accessLink/type';
 import { createS3UploadSessionStore } from '@fastgpt/service/common/s3/accessLink/uploadSession/store';
-
-const createTestDbSession = () =>
-  createManagedDbSession({
-    dialect: 'mongo',
-    datasource: 'main',
-    nativeTx: {}
-  }).session;
 
 const createSampleDTO = (
   overrides: Partial<S3UploadSessionDomainDTO> = {}
@@ -86,6 +81,9 @@ const createMockRepo = () => {
     async () => true
   );
   const revoke = vi.fn<S3UploadSessionRepository['revoke']>(async () => true);
+  const deleteExpiredBefore = vi.fn<S3UploadSessionRepository['deleteExpiredBefore']>(
+    async () => 0
+  );
 
   const repo: S3UploadSessionRepository = {
     create,
@@ -95,7 +93,8 @@ const createMockRepo = () => {
     markMultipartCompleted,
     markMultipartCompleteFailed,
     markMultipartAborted,
-    revoke
+    revoke,
+    deleteExpiredBefore
   };
 
   return {
@@ -107,140 +106,15 @@ const createMockRepo = () => {
     markMultipartCompleted,
     markMultipartCompleteFailed,
     markMultipartAborted,
-    revoke
+    revoke,
+    deleteExpiredBefore
   };
 };
 
-describe('S3UploadSessionService (DI unit tests)', () => {
-  it('delegates create, reads, CAS state transitions, and tx forwarding to repository', async () => {
+describe('createS3UploadSessionStore & S3 upload schemas (DI unit tests)', () => {
+  it('adapts repository DTOs to SDK S3UploadSessionStore without leaking _id and aligns reclaimBefore / leaseMs boundaries', async () => {
     const mocks = createMockRepo();
-    const service = new S3UploadSessionService({ s3UploadSessionRepo: mocks.repo });
-    const fakeTx = createTestDbSession();
-    const fixedNow = new Date('2026-12-01T12:00:00.000Z');
-    const leaseMs = 300_000;
-    const expiresAt = new Date('2026-12-01T13:00:00.000Z');
-
-    const created = await service.create({
-      data: {
-        tokenHash: 'b'.repeat(64),
-        bucketName: 'fastgpt-private',
-        objectKey: 'dataset/team-1/large.bin',
-        maxSize: 10 * 1024 * 1024,
-        uploadPolicy: { defaultContentType: 'application/octet-stream' },
-        metadata: { fastgptMultipartMarker: 'marker-1', extraKey: 'keep-me' },
-        expiresAt,
-        multipart: {
-          uploadId: 'upload-1',
-          partSize: 5 * 1024 * 1024,
-          totalSize: 8 * 1024 * 1024,
-          status: 'active'
-        }
-      },
-      tx: fakeTx
-    });
-    expect(created.tokenHash).toBe('b'.repeat(64));
-    expect(created.metadata).toEqual({ fastgptMultipartMarker: 'marker-1', extraKey: 'keep-me' });
-    expect(mocks.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ tokenHash: 'b'.repeat(64) }),
-      tx: fakeTx
-    });
-
-    mocks.findByTokenHash.mockResolvedValueOnce(created);
-    expect(
-      await service.findByTokenHash({
-        tokenHash: 'b'.repeat(64),
-        tx: fakeTx,
-        useReadReplica: true
-      })
-    ).toBe(created);
-    expect(mocks.findByTokenHash).toHaveBeenCalledWith({
-      tokenHash: 'b'.repeat(64),
-      tx: fakeTx,
-      useReadReplica: true
-    });
-
-    expect(
-      await service.markUsed({ tokenHash: 'b'.repeat(64), usedAt: fixedNow, tx: fakeTx })
-    ).toBe(true);
-    expect(mocks.markUsed).toHaveBeenCalledWith({
-      tokenHash: 'b'.repeat(64),
-      usedAt: fixedNow,
-      tx: fakeTx
-    });
-
-    expect(
-      await service.markMultipartCompleting({
-        tokenHash: 'b'.repeat(64),
-        completionAttemptId: 'attempt-1',
-        leaseMs,
-        tx: fakeTx
-      })
-    ).toBe('attempt-1');
-    expect(mocks.markMultipartCompleting).toHaveBeenCalledWith({
-      tokenHash: 'b'.repeat(64),
-      completionAttemptId: 'attempt-1',
-      leaseMs,
-      tx: fakeTx
-    });
-
-    expect(
-      await service.markMultipartCompleted({
-        tokenHash: 'b'.repeat(64),
-        completionAttemptId: 'attempt-1',
-        completedAt: fixedNow,
-        tx: fakeTx
-      })
-    ).toBe(true);
-    expect(mocks.markMultipartCompleted).toHaveBeenCalledWith({
-      tokenHash: 'b'.repeat(64),
-      completionAttemptId: 'attempt-1',
-      completedAt: fixedNow,
-      tx: fakeTx
-    });
-
-    mocks.markMultipartCompleteFailed.mockResolvedValueOnce(false);
-    expect(
-      await service.markMultipartCompleteFailed({
-        tokenHash: 'b'.repeat(64),
-        completionAttemptId: 'stale-attempt',
-        abortedAt: fixedNow,
-        tx: fakeTx
-      })
-    ).toBe(false);
-    expect(mocks.markMultipartCompleteFailed).toHaveBeenCalledWith({
-      tokenHash: 'b'.repeat(64),
-      completionAttemptId: 'stale-attempt',
-      abortedAt: fixedNow,
-      tx: fakeTx
-    });
-
-    expect(
-      await service.markMultipartAborted({
-        tokenHash: 'b'.repeat(64),
-        abortedAt: fixedNow,
-        tx: fakeTx
-      })
-    ).toBe(true);
-    expect(mocks.markMultipartAborted).toHaveBeenCalledWith({
-      tokenHash: 'b'.repeat(64),
-      abortedAt: fixedNow,
-      tx: fakeTx
-    });
-
-    expect(
-      await service.revoke({ tokenHash: 'b'.repeat(64), revokedAt: fixedNow, tx: fakeTx })
-    ).toBe(true);
-    expect(mocks.revoke).toHaveBeenCalledWith({
-      tokenHash: 'b'.repeat(64),
-      revokedAt: fixedNow,
-      tx: fakeTx
-    });
-  });
-
-  it('adapts service DTOs to SDK S3UploadSessionStore without leaking _id and propagates repository errors', async () => {
-    const mocks = createMockRepo();
-    const service = new S3UploadSessionService({ s3UploadSessionRepo: mocks.repo });
-    const store = createS3UploadSessionStore(service);
+    const store = createS3UploadSessionStore(mocks.repo);
 
     const fixedNow = new Date('2026-12-01T12:00:00.000Z');
     const expiresAt = new Date('2026-12-01T13:00:00.000Z');
@@ -344,6 +218,33 @@ describe('S3UploadSessionService (DI unit tests)', () => {
       leaseMs: 120_000
     });
 
+    // reclaimBefore >= completingAt 折算为 0ms（允许立即抢占），而非错误钳制为 1ms
+    await expect(
+      store.markMultipartCompleting({
+        tokenHash: minimalDto.tokenHash,
+        completionAttemptId: 'attempt-immediate',
+        completingAt: fixedNow,
+        reclaimBefore: new Date(fixedNow.getTime() + 5_000)
+      })
+    ).resolves.toBe('attempt-immediate');
+    expect(mocks.markMultipartCompleting).toHaveBeenLastCalledWith({
+      tokenHash: minimalDto.tokenHash,
+      completionAttemptId: 'attempt-immediate',
+      leaseMs: 0
+    });
+
+    // 非法 leaseMs（负数 / 浮点 / NaN）在边界立即抛 RangeError，不穿透到 DAL 抛未映射 ZodError
+    for (const invalidLeaseMs of [-1, 1.5, Number.NaN]) {
+      await expect(
+        store.markMultipartCompleting({
+          tokenHash: minimalDto.tokenHash,
+          completionAttemptId: 'attempt-invalid',
+          completingAt: fixedNow,
+          leaseMs: invalidLeaseMs
+        })
+      ).rejects.toBeInstanceOf(RangeError);
+    }
+
     await expect(
       store.markMultipartCompleting({
         tokenHash: minimalDto.tokenHash,
@@ -398,5 +299,39 @@ describe('S3UploadSessionService (DI unit tests)', () => {
         expiresAt
       })
     ).rejects.toBe(conflictErr);
+  });
+
+  it('tolerates legacy float maxSize/fileHint.size on S3ProxyUploadPayloadSchema while rejecting completionAttemptId on create', () => {
+    // 历史记录中若存在浮点 maxSize / fileHint.size，读路径代理载荷必须无损解析不报 500
+    const parsedProxy = S3ProxyUploadPayloadSchema.parse({
+      bucketName: 'fastgpt-private',
+      objectKey: 'dataset/team-1/legacy.txt',
+      maxSize: 1024.5,
+      uploadPolicy: { defaultContentType: 'text/plain' },
+      fileHint: {
+        filename: 'legacy.txt',
+        size: 128.5
+      }
+    });
+    expect(parsedProxy.maxSize).toBe(1024.5);
+    expect(parsedProxy.fileHint?.size).toBe(128.5);
+
+    // 写路径创建契约必须拒绝伪造的 completionAttemptId
+    expect(
+      CreateS3UploadAccessUrlParamsSchema.safeParse({
+        bucketName: 'fastgpt-private',
+        objectKey: 'dataset/team-1/file.bin',
+        expiredTime: new Date('2026-12-01T13:00:00.000Z'),
+        maxSize: 1024 * 1024,
+        uploadPolicy: { defaultContentType: 'application/octet-stream' },
+        multipart: {
+          uploadId: 'u-1',
+          partSize: 1024,
+          totalSize: 2048,
+          status: 'active',
+          completionAttemptId: 'forged-attempt'
+        }
+      }).success
+    ).toBe(false);
   });
 });

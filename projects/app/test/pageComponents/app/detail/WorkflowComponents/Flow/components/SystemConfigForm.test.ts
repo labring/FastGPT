@@ -110,8 +110,8 @@ it.each([false, true])(
       ].map(({ source, target }) => ({
         source,
         target,
-        sourceHandle: getHandleId(source, 'source', 'right'),
-        targetHandle: getHandleId(target, 'target', 'left')
+        sourceHandle: getHandleId({ nodeId: source, type: 'source', key: 'right' }),
+        targetHandle: getHandleId({ nodeId: target, type: 'target', key: 'left' })
       })),
       chatConfig: {}
     });

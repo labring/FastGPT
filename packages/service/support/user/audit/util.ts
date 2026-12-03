@@ -56,11 +56,15 @@ export function getI18nAppType(type: AppTypeEnum): string {
   return i18nT('common:UnKnow');
 }
 
-export function getI18nCollaboratorItemType(
-  tmbId: string | undefined,
-  groupId: string | undefined,
-  orgId: string | undefined
-): string {
+export function getI18nCollaboratorItemType({
+  tmbId,
+  groupId,
+  orgId
+}: {
+  tmbId?: string;
+  groupId?: string;
+  orgId?: string;
+}): string {
   if (tmbId) return i18nT('account_team:member');
   if (groupId) return i18nT('account_team:group');
   if (orgId) return i18nT('account_team:department');

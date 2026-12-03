@@ -6,11 +6,14 @@ import type {
 import type { ModelCollaboratorBatchListResponse } from '@fastgpt/global/support/permission/model/controller.schema';
 
 export const getModelCollaborators = (modelId: string) =>
-  GET<CollaboratorListType>('/proApi/system/model/collaborator/list', { modelId });
+  GET<CollaboratorListType>({ url: '/proApi/system/model/collaborator/list', params: { modelId } });
 export const getBatchModelCollaborators = (modelIds: string[]) =>
-  POST<ModelCollaboratorBatchListResponse>('/proApi/system/model/collaborator/batchList', {
-    modelIds
+  POST<ModelCollaboratorBatchListResponse>({
+    url: '/proApi/system/model/collaborator/batchList',
+    data: {
+      modelIds
+    }
   });
 export const updateModelCollaborators = (
   props: UpdateClbPermissionProps & { modelIds: string[] }
-) => POST('/proApi/system/model/collaborator/update', props);
+) => POST({ url: '/proApi/system/model/collaborator/update', data: props });

@@ -293,6 +293,8 @@
   "yuque_dataset_config": "Configure Yuque Dataset",
   "yuque_dataset_desc": "Build a Dataset from Yuque documents by configuring access permissions, without storing a second copy",
   "training.status_error": "Indexing error",
+  "training.status_paused_capacity": "Insufficient capacity",
+  "training.status_paused_unpaid": "Insufficient points",
   "training_error_list": "Error list",
   "training_error_empty": "No indexing errors",
   "filtered_no_delete_permission_tip": "Knowledge bases without delete permission have been filtered",

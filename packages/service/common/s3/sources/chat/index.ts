@@ -144,12 +144,16 @@ export class S3ChatSource extends S3PrivateBucket {
             })
           : '');
 
-      return await this.createExternalUrl({
+      const externalUrl = await this.createExternalUrl({
         key,
         expiredHours,
         filename: resolvedFilename,
         ...(fallbackExtension ? { fallbackExtension } : {})
       });
+      return {
+        ...externalUrl,
+        ...(resolvedFilename ? { filename: resolvedFilename } : {})
+      };
     }
     return await this.createPreviewUrl({ key, expiredHours });
   }
@@ -168,7 +172,8 @@ export class S3ChatSource extends S3PrivateBucket {
       expiredTime,
       maxFileSize,
       allowedExtensions,
-      extensionRules
+      extensionRules,
+      allowAnyFileType
     } = ChatFileUploadSchema.parse(params);
     const { fileKey } = getChatFileS3Key({ sourceType, sourceId, chatId, uId, filename });
     const uploadPolicy = createUploadConstraints({
@@ -179,7 +184,8 @@ export class S3ChatSource extends S3PrivateBucket {
       ...(size !== undefined ? { size } : {}),
       uploadConstraints: {
         allowedExtensions,
-        extensionRules
+        extensionRules,
+        ...(allowAnyFileType ? { allowAnyFileType } : {})
       }
     });
     return await this.createUploadAccessUrl(
@@ -268,16 +274,29 @@ export function getS3ChatSource() {
   return global.chatBucket;
 }
 
-export const createChatFilePreviewUrlGetter = (options?: { expiredHours?: number }) => {
-  const s3ChatSource = getS3ChatSource();
+export type S3ChatFilePreviewUrlGetter = ((key: string, filename?: string) => Promise<string>) & {
+  getResolvedFilename?: (key: string) => string | undefined;
+};
 
-  return async (key: string, filename?: string) => {
-    const { url } = await s3ChatSource.createGetChatFileURL({
+export const createChatFilePreviewUrlGetter = (options?: {
+  expiredHours?: number;
+}): S3ChatFilePreviewUrlGetter => {
+  const s3ChatSource = getS3ChatSource();
+  const resolvedFilenames = new Map<string, string>();
+
+  const getter: S3ChatFilePreviewUrlGetter = async (key: string, filename?: string) => {
+    const res = await s3ChatSource.createGetChatFileURL({
       key,
       external: true,
       ...(filename ? { filename } : {}),
       ...options
     });
-    return url;
+    if ('filename' in res && typeof res.filename === 'string' && res.filename) {
+      resolvedFilenames.set(key, res.filename);
+    }
+    return res.url;
   };
+  getter.getResolvedFilename = (key: string) => resolvedFilenames.get(key);
+
+  return getter;
 };

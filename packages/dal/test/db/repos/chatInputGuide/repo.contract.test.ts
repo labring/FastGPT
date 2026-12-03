@@ -4,12 +4,17 @@ import { Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbRecordCorruptedError,
+  DbTransactionConflictError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '@fastgpt/dal/db/mongo/base';
-import { inspectMongoIndexes, syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { parseRepoRow } from '@fastgpt/dal/db/parse';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
+  assertLegacyMongoIndexUpgradeInPlace,
   assertPhase1APureOceanBaseFailClosed,
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
@@ -319,6 +324,22 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
               data: { appId, textList: ['write-concern-err'] }
             })
           ).rejects.toMatchObject({ code: 11000 });
+
+          // 活跃事务内并发命中 (appId, text) 唯一冲突须转为可重试 DbTransactionConflictError（不抛不可重试的 DbUniqueConflictError）
+          insertManySpy.mockRejectedValueOnce({
+            code: 11000,
+            writeErrors: [{ err: { code: 11000, keyPattern: { appId: 1, text: 1 } } }]
+          });
+          await expect(
+            runInTransaction(
+              async (tx) =>
+                repo.createManyIgnoreDuplicates({
+                  data: { appId, textList: ['concurrent-tx-race'] },
+                  tx
+                }),
+              { maxConflictRetries: 0 }
+            )
+          ).rejects.toBeInstanceOf(DbTransactionConflictError);
         } finally {
           insertManySpy.mockRestore();
         }
@@ -534,6 +555,77 @@ describe('ChatInputGuideRepository live contract (Phase 1A MongoDB)', () => {
 
         expect(abortedHook).not.toHaveBeenCalled();
         expect(await repo.countByAppId({ appId })).toBe(4);
+
+        // 4. 真实 MongoDB insertMany E11000 回放至活跃事务分支：
+        //    - 普通文本与含未转义双引号文本（How many cm in 12"?）命中 appId_1_text_1 -> 均转 DbTransactionConflictError；
+        //    - 主键 `_id_` 重复键 -> 保持 DbUniqueConflictError（不可误判为业务键竞争）。
+        const quoteText = 'How many cm in 12"?';
+        const seededId = new Types.ObjectId();
+        await ctx.insertRawRow({
+          table: ChatInputGuideCollectionName,
+          row: { _id: seededId, appId: new Types.ObjectId(appId), text: quoteText }
+        });
+
+        for (const dupText of ['existing-before-tx', quoteText]) {
+          let realInsertManyBusinessErr: unknown;
+          try {
+            await model.insertMany([{ appId: new Types.ObjectId(appId), text: dupText }], {
+              ordered: true
+            });
+          } catch (err) {
+            realInsertManyBusinessErr = err;
+          }
+          expect(realInsertManyBusinessErr).toBeDefined();
+
+          const insertSpy = vi
+            .spyOn(model, 'insertMany')
+            .mockRejectedValueOnce(realInsertManyBusinessErr);
+          try {
+            await expect(
+              runInTransaction(
+                async (tx) => {
+                  await repo.createManyIgnoreDuplicates({
+                    data: { appId, textList: [`race-${dupText}`] },
+                    tx
+                  });
+                },
+                { maxConflictRetries: 0 }
+              )
+            ).rejects.toBeInstanceOf(DbTransactionConflictError);
+          } finally {
+            insertSpy.mockRestore();
+          }
+        }
+
+        let realInsertManyIdErr: unknown;
+        try {
+          await model.insertMany(
+            [{ _id: seededId, appId: new Types.ObjectId(appId), text: 'different-text-for-pk' }],
+            { ordered: true }
+          );
+        } catch (err) {
+          realInsertManyIdErr = err;
+        }
+        expect(realInsertManyIdErr).toBeDefined();
+
+        const idInsertSpy = vi
+          .spyOn(model, 'insertMany')
+          .mockRejectedValueOnce(realInsertManyIdErr);
+        try {
+          await expect(
+            runInTransaction(
+              async (tx) => {
+                await repo.createManyIgnoreDuplicates({
+                  data: { appId, textList: ['race-pk-conflict'] },
+                  tx
+                });
+              },
+              { maxConflictRetries: 0 }
+            )
+          ).rejects.toBeInstanceOf(DbUniqueConflictError);
+        } finally {
+          idInsertSpy.mockRestore();
+        }
       });
     });
   }
@@ -554,10 +646,8 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
         return;
       }
 
-      // 1. 模拟旧版 inputGuide/schema.ts 预建唯一索引与存量文档（含 __v: 0）
+      // 1. 模拟旧版 inputGuide/schema.ts 预置存量文档（含 __v: 0）并验证存量唯一索引原地只增升级
       const collection = db.collection(ChatInputGuideCollectionName);
-      await collection.createIndex({ appId: 1, text: 1 }, { unique: true });
-
       const legacyAppId = createEntityId();
       const legacyDocId = createEntityId();
       await collection.insertOne({
@@ -567,16 +657,16 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
         __v: 0
       });
 
-      const beforeIndexes = await collection.indexes();
-
-      // 2. 只增同步与巡检：零错误、零漂移、零新建，原索引名与 unique: true 100% 保留
-      const syncReport = await syncMongoCollectionIndexes({
-        client: harness.client,
-        collections: [chatInputGuideMongoCollection]
-      });
-      expect(syncReport.errors).toEqual([]);
-      expect(syncReport.optionDriftWarnings).toEqual([]);
-      expect(syncReport.created).toEqual([]);
+      const { report: syncReport, liveIndexes: afterIndexes } =
+        await assertLegacyMongoIndexUpgradeInPlace({
+          client: harness.client,
+          collection: chatInputGuideMongoCollection,
+          legacyIndexes: [{ key: { appId: 1, text: 1 }, options: { unique: true } }],
+          expectedCreatedIndexNames: ['fg_chat_input_guide_app_id']
+        });
+      expect(syncReport.created).toEqual([
+        { collection: ChatInputGuideCollectionName, indexName: 'fg_chat_input_guide_app_id' }
+      ]);
       expect(syncReport.skippedExisting.map((item) => item.matchedLiveName)).toEqual([
         'appId_1_text_1'
       ]);
@@ -589,11 +679,12 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
       expect(inspect.optionMismatches).toEqual([]);
       expect(inspect.extraManagedIndexes).toEqual([]);
 
-      const afterIndexes = await collection.indexes();
-      expect(afterIndexes).toEqual(beforeIndexes);
+      expect(afterIndexes.length).toBe(3);
       const uniqueIndex = afterIndexes.find((idx) => idx.name === 'appId_1_text_1');
       expect(uniqueIndex?.key).toEqual({ appId: 1, text: 1 });
       expect(uniqueIndex?.unique).toBe(true);
+      const sortIndex = afterIndexes.find((idx) => idx.name === 'fg_chat_input_guide_app_id');
+      expect(sortIndex?.key).toEqual({ appId: 1, _id: -1 });
 
       const repo = injectRepo(ChatInputGuideRepoToken);
       expect(await repo.findPage({ appId: legacyAppId })).toEqual({
@@ -654,13 +745,15 @@ describe('ChatInputGuideRepository MongoDB legacy upgrade indexes, query plans &
         await capturedPageFindQuery!.clone().explain('executionStats')
       );
       expect(pagePlan.hasCollscan).toBe(false);
-      expect(pagePlan.usesIndex('appId_1_text_1')).toBe(true);
+      expect(pagePlan.hasSort).toBe(false);
+      expect(pagePlan.usesIndex('fg_chat_input_guide_app_id')).toBe(true);
 
       const recentPlan = inspectMongoExplainResult(
         await capturedRecentFindQuery!.clone().explain('executionStats')
       );
       expect(recentPlan.hasCollscan).toBe(false);
-      expect(recentPlan.usesIndex('appId_1_text_1')).toBe(true);
+      expect(recentPlan.hasSort).toBe(false);
+      expect(recentPlan.usesIndex('fg_chat_input_guide_app_id')).toBe(true);
     } finally {
       await harness.close();
     }

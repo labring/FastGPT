@@ -166,7 +166,7 @@ const runAtomicLanguageChange = async ({
     }
 
     // Persist：只有 i18next 状态验证成功后，才提交权威语言偏好。
-    persistLanguagePreference(language, storageKey, storageKind);
+    persistLanguagePreference({ value: language, key: storageKey, kind: storageKind });
   } catch (error) {
     i18n.off('failedLoading', onFailedLoading);
     await restoreLanguage(i18n, previousLanguage);

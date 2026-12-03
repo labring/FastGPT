@@ -119,7 +119,7 @@ export const dispatchUpdateVariable = async (props: Props): Promise<Response> =>
 
         // append 分支：用元素类型格式化单个输入值，避免被当成整个数组
         const formatType = isArrayAppend ? arrayElementType(item.valueType) : item.valueType;
-        return valueTypeFormat(val, formatType);
+        return valueTypeFormat({ value: val, valueType: formatType });
       }
 
       // reference

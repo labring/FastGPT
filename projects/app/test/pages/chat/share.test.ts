@@ -108,11 +108,11 @@ describe('getServerSideProps', () => {
       showSkillReferences: true,
       ...context.query
     });
-    expect(serviceSideProps).toHaveBeenCalledWith(
-      context,
-      ['file', 'app', 'chat', 'workflow', 'account_team'],
-      expect.any(Object)
-    );
+    expect(serviceSideProps).toHaveBeenCalledWith({
+      content: context,
+      ns: ['file', 'app', 'chat', 'workflow', 'account_team'],
+      options: expect.any(Object)
+    });
   });
 
   it.each(['missing-share', ''])(

@@ -15,21 +15,21 @@ import type {
 
 /* folder */
 export const postCreateAppFolder = (data: CreateAppFolderBodyType) =>
-  POST<void>('/core/app/folder/create', data);
+  POST<void>({ url: '/core/app/folder/create', data });
 
 export const getAppFolderPath = (data: GetAppFolderPathQueryType) => {
   if (!data.sourceId) return Promise.resolve<GetAppFolderPathResponseType>([]);
 
-  return GET<GetAppFolderPathResponseType>(`/core/app/folder/path`, data);
+  return GET<GetAppFolderPathResponseType>({ url: `/core/app/folder/path`, params: data });
 };
 
 /* detail */
 export const postTransition2Workflow = (data: TransitionWorkflowBodyType) =>
-  POST<TransitionWorkflowResponseType>('/core/app/transitionWorkflow', data);
+  POST<TransitionWorkflowResponseType>({ url: '/core/app/transitionWorkflow', data });
 
 export const postCopyApp = (data: CopyAppBodyType) =>
-  POST<CopyAppResponseType>('/core/app/copy', data);
+  POST<CopyAppResponseType>({ url: '/core/app/copy', data });
 
 /* referenced apps */
 export const getReferencedApps = (params: GetReferencedAppsQuery) =>
-  GET<ReferencedAppsResponse>('/core/app/referencedApps', params);
+  GET<ReferencedAppsResponse>({ url: '/core/app/referencedApps', params });

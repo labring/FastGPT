@@ -179,7 +179,12 @@ function SkillLabelPlugin({
     };
 
     const unregister = mergeRegister(
-      ...registerLexicalTextEntity(editor, getSkillMatch, SkillNode, createSkillPlugin)
+      ...registerLexicalTextEntity({
+        editor,
+        getMatch: getSkillMatch,
+        targetNode: SkillNode,
+        createNode: createSkillPlugin
+      })
     );
     return unregister;
   }, [editor, getSkillMatch, handleSkillClick, resolveSkillDisplay]);

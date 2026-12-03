@@ -27,12 +27,12 @@ export default function VariableLabelPlugin() {
     if (!editor.hasNodes([VariableLabelNode]))
       throw new Error('VariableLabelPlugin: VariableLabelPlugin not registered on editor');
     return mergeRegister(
-      ...registerLexicalTextEntity(
+      ...registerLexicalTextEntity({
         editor,
-        getVariableMatch,
-        VariableLabelNode,
-        createVariableLabelNode
-      )
+        getMatch: getVariableMatch,
+        targetNode: VariableLabelNode,
+        createNode: createVariableLabelNode
+      })
     );
   }, [editor]);
 

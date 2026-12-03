@@ -36,8 +36,12 @@ describe('delChatRecordById', () => {
     const body = { ...target, chatId, contentIds: ['question', 'answer'] };
     await delChatRecordById(body);
 
-    expect(DELETE).toHaveBeenCalledWith('/core/chat/record/delete', body, { dataAsBody: true });
-    const sentBody = vi.mocked(DELETE).mock.calls[0][1];
+    expect(DELETE).toHaveBeenCalledWith({
+      url: '/core/chat/record/delete',
+      data: body,
+      config: { dataAsBody: true }
+    });
+    const sentBody = vi.mocked(DELETE).mock.calls[0][0].data;
     expect(DeleteChatRecordBodySchema.safeParse(sentBody).success).toBe(true);
   });
 });
@@ -46,12 +50,15 @@ describe('getChatResData', () => {
   it('serializes outlink auth only for Query and parses it back to an object', async () => {
     await getChatResData({ chatId, dataId: 'answer', outLinkAuthData });
 
-    expect(GET).toHaveBeenCalledWith('/core/chat/record/getResData', {
-      chatId,
-      dataId: 'answer',
-      outLinkAuthData: JSON.stringify(outLinkAuthData)
+    expect(GET).toHaveBeenCalledWith({
+      url: '/core/chat/record/getResData',
+      params: {
+        chatId,
+        dataId: 'answer',
+        outLinkAuthData: JSON.stringify(outLinkAuthData)
+      }
     });
-    const sentQuery = vi.mocked(GET).mock.calls[0][1];
+    const sentQuery = vi.mocked(GET).mock.calls[0][0].params;
     expect(GetResDataQuerySchema.parse(sentQuery).outLinkAuthData).toEqual(outLinkAuthData);
   });
 });
@@ -61,8 +68,10 @@ describe('getChatRecords', () => {
     const body = { chatId, outLinkAuthData };
     await getChatRecords(body);
 
-    expect(POST).toHaveBeenCalledWith('/core/chat/record/getRecords_v2', body);
-    expect(GetRecordsV2BodySchema.safeParse(vi.mocked(POST).mock.calls[0][1]).success).toBe(true);
+    expect(POST).toHaveBeenCalledWith({ url: '/core/chat/record/getRecords_v2', data: body });
+    expect(GetRecordsV2BodySchema.safeParse(vi.mocked(POST).mock.calls[0][0].data).success).toBe(
+      true
+    );
   });
 });
 
@@ -77,8 +86,8 @@ describe('getQuoteDataList', () => {
     };
     await getQuoteDataList(body);
 
-    expect(POST).toHaveBeenCalledWith('/core/chat/record/getQuote', body);
-    expect(GetQuoteBodySchema.safeParse(vi.mocked(POST).mock.calls[0][1]).success).toBe(true);
+    expect(POST).toHaveBeenCalledWith({ url: '/core/chat/record/getQuote', data: body });
+    expect(GetQuoteBodySchema.safeParse(vi.mocked(POST).mock.calls[0][0].data).success).toBe(true);
   });
 });
 
@@ -93,9 +102,9 @@ describe('getCollectionQuote', () => {
     };
     await getCollectionQuote(body);
 
-    expect(POST).toHaveBeenCalledWith('/core/chat/record/getCollectionQuote', body);
-    expect(GetCollectionQuoteBodySchema.safeParse(vi.mocked(POST).mock.calls[0][1]).success).toBe(
-      true
-    );
+    expect(POST).toHaveBeenCalledWith({ url: '/core/chat/record/getCollectionQuote', data: body });
+    expect(
+      GetCollectionQuoteBodySchema.safeParse(vi.mocked(POST).mock.calls[0][0].data).success
+    ).toBe(true);
   });
 });

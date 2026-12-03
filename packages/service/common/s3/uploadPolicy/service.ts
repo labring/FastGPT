@@ -148,9 +148,38 @@ export const createUploadPolicy = ({
   const declaredExtension = resolveDeclaredExtension(normalizedHint);
   const explicitExtension = filenameExtension || declaredExtension;
   const allowedExtensions = normalizeAllowedExtensions(uploadConstraints?.allowedExtensions);
+  const allowAnyFileType = uploadConstraints?.allowAnyFileType === true;
 
   if (isOfficeLockFilename(filename) || isOfficeLockFilename(normalizedHint.declaredFilename)) {
     throw new Error(S3ErrEnum.invalidUploadFileType);
+  }
+
+  if (allowAnyFileType) {
+    // 放开任意文件类型时，无后缀文件不依赖浏览器 MIME/魔数推断后缀，统一走原始文件名与 octet-stream；
+    // 白名单外的显式后缀生成单条精简 opaque 规则，避免膨胀 session 策略与误触发 64KB Office 检查窗口。
+    if (!explicitExtension) {
+      return {
+        defaultContentType: DEFAULT_CONTENT_TYPE,
+        allowMissingExtension: true,
+        allowAnyFileType: true
+      };
+    }
+
+    if (!allowedExtensions.includes(explicitExtension)) {
+      return {
+        defaultContentType: DEFAULT_CONTENT_TYPE,
+        allowedExtensions: [explicitExtension],
+        extensionRules: [
+          {
+            extension: explicitExtension,
+            source: 'custom',
+            verification: 'opaque'
+          }
+        ],
+        fallbackExtension: explicitExtension,
+        ...(!filenameExtension ? { allowMissingExtension: true } : {})
+      };
+    }
   }
 
   if (
@@ -339,6 +368,18 @@ export const resolveUploadFile = ({
 
   if (isOfficeLockFilename(filename) || isOfficeLockFilename(normalizedHint.declaredFilename)) {
     throw new Error(S3ErrEnum.invalidUploadFileType);
+  }
+
+  // allowAnyFileType 下的无后缀文件（含 .env / Dockerfile 等）不按浏览器 MIME hint 或魔数/BOM
+  // 改名或拒绝，保证 single PUT 与 multipart 的最终元数据完全一致。
+  if (policy.allowAnyFileType && !explicitExtension) {
+    return {
+      filename,
+      contentType: DEFAULT_CONTENT_TYPE,
+      extension: '',
+      detectionSource: 'fallback',
+      correctedFilename: false
+    };
   }
 
   if (

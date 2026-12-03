@@ -902,13 +902,15 @@ const realWorldFixture: Fixture = {
       source: 'if',
       target: 'http',
       index: 3,
-      handles: { sourceHandle: getHandleId('if', 'source', ifBranchKey) }
+      handles: { sourceHandle: getHandleId({ nodeId: 'if', type: 'source', key: ifBranchKey }) }
     }),
     edge({
       source: 'if',
       target: 'loop',
       index: 4,
-      handles: { sourceHandle: getHandleId('if', 'source', IfElseResultEnum.ELSE) }
+      handles: {
+        sourceHandle: getHandleId({ nodeId: 'if', type: 'source', key: IfElseResultEnum.ELSE })
+      }
     }),
     edge({ source: 'loop', target: 'update', index: 5 }),
     edge({ source: 'update', target: 'answer', index: 6 })

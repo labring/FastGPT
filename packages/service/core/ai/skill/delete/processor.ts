@@ -27,29 +27,29 @@ const deleteSkillExternalData = async ({
 }) => {
   const nonFolderSkills = skills.filter((skill) => skill.type !== AgentSkillTypeEnum.folder);
 
-  await batchRun(
-    nonFolderSkills,
-    async (skill) => {
+  await batchRun({
+    arr: nonFolderSkills,
+    fn: async (skill) => {
       const skillId = String(skill._id);
       await deleteSkillAllPackages(teamId, skillId);
       await removeImageByPath(skill.avatar);
     },
-    3
-  );
+    batchSize: 3
+  });
 
   const nonFolderSkillIds = nonFolderSkills.map((skill) => String(skill._id));
   if (nonFolderSkillIds.length > 0) {
     await deleteSkillEditSandboxes(nonFolderSkillIds);
-    await batchRun(
-      nonFolderSkillIds,
-      async (skillId) => {
+    await batchRun({
+      arr: nonFolderSkillIds,
+      fn: async (skillId) => {
         await deleteChatResourcesBySource({
           sourceType: ChatSourceTypeEnum.skillEdit,
           sourceId: skillId
         });
       },
-      3
-    );
+      batchSize: 3
+    });
   }
 };
 

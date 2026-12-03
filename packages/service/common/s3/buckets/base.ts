@@ -674,10 +674,10 @@ export class S3BaseBucket {
         throw new Error('Multipart completion attempt is missing');
       }
 
-      const markedCompleted = await markS3MultipartUploadCompleted(
-        params.token,
+      const markedCompleted = await markS3MultipartUploadCompleted({
+        token: params.token,
         completionAttemptId
-      );
+      });
       if (!markedCompleted) {
         throw new Error('Multipart upload session state changed during complete');
       }
@@ -801,10 +801,10 @@ export class S3BaseBucket {
 
       // 先用 attempt CAS 结束当前 completion 权，再执行 provider Abort。
       // 如果 worker 已被 reclaim，CAS 失败时必须直接退出，禁止 stale worker Abort 共享 uploadId。
-      const markedAborted = await markS3MultipartUploadCompleteFailed(
-        params.token,
-        activeCompletionAttemptId
-      );
+      const markedAborted = await markS3MultipartUploadCompleteFailed({
+        token: params.token,
+        completionAttemptId: activeCompletionAttemptId
+      });
       if (!markedAborted) {
         logger.warn('Multipart completion lease lost before abort', {
           key: payload.objectKey,

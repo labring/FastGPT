@@ -64,7 +64,7 @@ vi.mock('@/web/common/api/request', async (importOriginal) => {
         effectiveConfig: markDomainSecrets('commercial', resolveSystemInstanceConfig({}).commercial)
       };
     },
-    POST: (_url: string, data: any) => {
+    POST: ({ data }: { url: string; data: any }) => {
       mocks.posts.push(data);
       mocks.pendingSave = batchUpdateDomainConfigs({
         items: data.items,

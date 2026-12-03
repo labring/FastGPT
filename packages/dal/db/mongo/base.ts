@@ -1,5 +1,6 @@
 import {
   Types,
+  type AnyBulkWriteOperation,
   type ClientSession,
   type Connection,
   type FilterQuery,
@@ -11,7 +12,8 @@ import type z from 'zod';
 import {
   createEntityId,
   isValidEntityId,
-  normalizeEntityId
+  normalizeEntityId,
+  toUniqueEntityIds
 } from '@fastgpt/global/common/string/entityId';
 import { RepositoryBase } from '../base';
 import {
@@ -20,14 +22,38 @@ import {
   DbUniqueConflictError,
   isDbUniqueConflictError
 } from '../errors';
+import {
+  clampQueryLimit,
+  clampQueryOffset,
+  PersistedDateSchema,
+  resolveEntityIdScope
+} from '../parse';
 import { getDbRuntime, type DbRuntime } from '../runtime';
 import { unwrapNativeDbSession } from '../transaction';
 import type { DbDatasource, DbSession, DbTransactionRunner } from '../types';
 import type { MongoCollectionDefinition } from './collection';
+import {
+  collectMongoErrorChain,
+  getMongoBulkWriteErrors,
+  getMongoWriteErrorCode,
+  hasNodeMongooseValidationError,
+  hasNodeWriteConcernError,
+  matchesUniqueConflictTarget,
+  resolveUniqueIndexNamesForFields
+} from './errors';
 
 export const DEFAULT_MONGO_INSERT_CHUNK_SIZE = 500;
 export const MAX_MONGO_INSERT_CHUNK_SIZE = 1000;
 export const DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS = 3;
+export const MAX_MONGO_DELETE_BATCH_LIMIT = 10_000;
+
+const assertValidMongoChunkSize = (chunkSize: number): void => {
+  if (!Number.isInteger(chunkSize) || chunkSize < 1 || chunkSize > MAX_MONGO_INSERT_CHUNK_SIZE) {
+    throw new RangeError(
+      `chunkSize must be an integer between 1 and ${MAX_MONGO_INSERT_CHUNK_SIZE}, got ${chunkSize}`
+    );
+  }
+};
 
 export type MongoKeysetDirection = 'asc' | 'desc';
 
@@ -160,43 +186,16 @@ export const applyKeysetCursor = <
 export type MongoTxOpts = { session?: ClientSession };
 export type MongoReadOpts = {
   session?: ClientSession;
-  readPreference?: 'secondaryPreferred';
+  readPreference?: 'primary' | 'secondaryPreferred';
 };
 
 export type MongoSessionStarter = {
   startSession: () => Promise<ClientSession>;
 };
 
-const extractMongoKeyPattern = (error: unknown, depth = 0): object | undefined => {
-  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') {
-    return undefined;
-  }
-
-  if ('keyPattern' in error && typeof error.keyPattern === 'object' && error.keyPattern !== null) {
-    return error.keyPattern;
-  }
-
-  if (
-    'errorResponse' in error &&
-    typeof error.errorResponse === 'object' &&
-    error.errorResponse !== null
-  ) {
-    const nested = extractMongoKeyPattern(error.errorResponse, depth + 1);
-    if (nested !== undefined) {
-      return nested;
-    }
-  }
-
-  if ('cause' in error && error.cause !== undefined && error.cause !== error) {
-    return extractMongoKeyPattern(error.cause, depth + 1);
-  }
-
-  return undefined;
-};
-
 /**
- * 判断 MongoDB 唯一索引冲突的 `keyPattern` 是否与目标唯一键字段集合精确匹配（用于区分唯一键竞争与非目标唯一索引冲突）。
- * 若底层驱动异常未携带 `keyPattern`，保持保守兼容返回 `true`。
+ * 判断单文档 MongoDB 唯一索引冲突的 `keyPattern` 是否与目标唯一键精确匹配
+ * （用于区分唯一键竞争与 `_id_` 等其他唯一索引冲突）。缺失索引元信息时保守返回 `true`。
  */
 export const isMongoUniqueConflictOnFields = ({
   error,
@@ -208,127 +207,44 @@ export const isMongoUniqueConflictOnFields = ({
   if (fields.length === 0 || !isDbUniqueConflictError(error)) {
     return false;
   }
-  const keyPattern = extractMongoKeyPattern(error);
-  if (keyPattern === undefined) {
-    return true;
-  }
-  const targetFields = new Set(fields);
-  const patternFields = Object.keys(keyPattern);
-  return (
-    patternFields.length === targetFields.size &&
-    patternFields.every((field) => targetFields.has(field))
-  );
-};
-
-const getMongoWriteErrorCode = (entry: unknown): unknown => {
-  if (entry === null || entry === undefined || typeof entry !== 'object') {
-    return undefined;
-  }
-  if ('code' in entry && entry.code !== undefined) {
-    return entry.code;
-  }
-  if (
-    'err' in entry &&
-    entry.err !== null &&
-    entry.err !== undefined &&
-    typeof entry.err === 'object' &&
-    'code' in entry.err
-  ) {
-    return entry.err.code;
-  }
-  return undefined;
-};
-
-const hasWriteConcernFields = (obj: object): boolean => {
-  if (
-    'writeConcernError' in obj &&
-    obj.writeConcernError !== null &&
-    obj.writeConcernError !== undefined
-  ) {
-    return true;
-  }
-  if (
-    'writeConcernErrors' in obj &&
-    Array.isArray(obj.writeConcernErrors) &&
-    obj.writeConcernErrors.length > 0
-  ) {
-    return true;
-  }
-  return false;
-};
-
-const hasMongoWriteConcernError = (error: unknown): boolean => {
-  if (error === null || error === undefined || typeof error !== 'object') {
-    return false;
-  }
-  if (hasWriteConcernFields(error)) {
-    return true;
-  }
-  if (
-    'result' in error &&
-    error.result !== null &&
-    error.result !== undefined &&
-    typeof error.result === 'object'
-  ) {
-    if (hasWriteConcernFields(error.result)) {
-      return true;
-    }
-    if (
-      'getWriteConcernError' in error.result &&
-      typeof error.result.getWriteConcernError === 'function'
-    ) {
-      const writeConcernError: unknown = error.result.getWriteConcernError();
-      if (writeConcernError !== null && writeConcernError !== undefined) {
-        return true;
-      }
-    }
-  }
-  return false;
-};
-
-const getMongoBulkWriteErrors = (error: unknown): unknown[] | undefined => {
-  if (error === null || error === undefined || typeof error !== 'object') {
-    return undefined;
-  }
-  if ('writeErrors' in error && Array.isArray(error.writeErrors) && error.writeErrors.length > 0) {
-    return error.writeErrors;
-  }
-  if (
-    'result' in error &&
-    error.result !== null &&
-    error.result !== undefined &&
-    typeof error.result === 'object'
-  ) {
-    if (
-      'writeErrors' in error.result &&
-      Array.isArray(error.result.writeErrors) &&
-      error.result.writeErrors.length > 0
-    ) {
-      return error.result.writeErrors;
-    }
-    if ('getWriteErrors' in error.result && typeof error.result.getWriteErrors === 'function') {
-      const resultWriteErrors: unknown = error.result.getWriteErrors();
-      if (Array.isArray(resultWriteErrors) && resultWriteErrors.length > 0) {
-        return resultWriteErrors;
-      }
-    }
-  }
-  return undefined;
+  return matchesUniqueConflictTarget({
+    error,
+    fields,
+    fallbackWhenUnknown: true
+  });
 };
 
 /**
- * 仅当批量写入异常完全由 MongoDB 唯一索引冲突（11000）引起且不含写关注或非重复键错误时返回 `true`，
- * 供 `insertMany(..., { ordered: false })` 等批量容忍重复路径统一复用，防止误吞校验、写关注或网络故障。
+ * 仅当批量写入异常完全由 MongoDB 唯一索引冲突（11000）引起，且因果链中不含写关注错误、
+ * Mongoose 预校验错误（`mongoose.validationErrors` / `results`）或非 11000 错误时返回 `true`。
  */
 export const isPureMongoDuplicateKeyBulkError = (error: unknown): boolean => {
-  if (!isDbUniqueConflictError(error) || hasMongoWriteConcernError(error)) {
+  const chain = collectMongoErrorChain(error);
+  if (chain.length === 0) {
     return false;
   }
-  const writeErrors = getMongoBulkWriteErrors(error);
-  if (writeErrors !== undefined) {
-    return writeErrors.every((entry) => getMongoWriteErrorCode(entry) === 11000);
+
+  let hasMongoDuplicateKey = false;
+  for (const node of chain) {
+    if (hasNodeWriteConcernError(node) || hasNodeMongooseValidationError(node)) {
+      return false;
+    }
+    if ('code' in node && node.code !== undefined && node.code !== 11000) {
+      return false;
+    }
+    const writeErrors = getMongoBulkWriteErrors(node);
+    if (writeErrors !== undefined) {
+      if (!writeErrors.every((entry) => getMongoWriteErrorCode(entry) === 11000)) {
+        return false;
+      }
+      hasMongoDuplicateKey = true;
+    }
+    if ('code' in node && node.code === 11000) {
+      hasMongoDuplicateKey = true;
+    }
   }
-  return true;
+
+  return hasMongoDuplicateKey;
 };
 
 /** 从查询投影（`__dbNow`）中提取 MongoDB 服务端 `$$NOW` 时间戳，缺失或类型异常时 fail-fast。 */
@@ -384,19 +300,6 @@ export const normalizeMongoBinaryField = (doc: unknown, field: string): unknown 
   };
 };
 
-/** 过滤空字符串并保序去重（供非 ObjectId 字符串键 `$in` 查询统一复用）。 */
-export const dedupeNonEmptyStrings = (values: readonly string[]): string[] => {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const value of values) {
-    if (value.length > 0 && !seen.has(value)) {
-      seen.add(value);
-      result.push(value);
-    }
-  }
-  return result;
-};
-
 /** 对非空去重数组生成等值或 `$in` 过滤条件（单元素退化为等值以简化索引扫描计划）。 */
 export const buildEqOrInFilter = <T>(values: readonly T[]): T | { $in: T[] } =>
   values.length === 1 ? values[0] : { $in: [...values] };
@@ -426,9 +329,7 @@ export const unwrapMongoSession = (
     ...(datasource !== undefined ? { datasource } : {})
   });
 
-/**
- * 构建基于 Mongoose 连接的 `DbTransactionRunner`，供应用启动入口注入 `configureDbRuntime`。
- */
+/** 构建基于 Mongoose 连接的 `DbTransactionRunner`，供应用启动入口注入 `configureDbRuntime`。 */
 export const createMongoTransactionRunner = ({
   getMainClient,
   getLogClient
@@ -459,15 +360,18 @@ export const createMongoTransactionRunner = ({
 };
 
 /**
- * MongoDB 领域仓储模板方法抽象基类。
+ * MongoDB 领域仓储抽象基类。
  *
- * 在 `constructor` 内绑定当前 `DbRuntime` 并幂等构出 `readonly model`，统一封装 `ObjectId` 转换、
- * 事务会话解包、只读副本路由选项（`readOpts`）与出口 Zod 归一化解析。
+ * 负责绑定当前 `DbRuntime` 与 Mongoose `Model`，统一封装：
+ * 1. 会话与类型适配（`txOpts` / `readOpts` / `ObjectId` 转换 / 服务端时钟）；
+ * 2. 分片与并发重试执行原语（`chunkBatch`、唯一键并发冲突收敛重试）；
+ * 3. 高频标准操作（`createOne`、`findOffsetPage`、`delete*`、`deleteExpiredBatch`、`insertChunked*`、`bulkUpsertChunked`、`upsertRow`）。
  */
 export abstract class MongoRepositoryBase<
   TDoc = Record<string, unknown>,
   TReadSchema extends z.ZodTypeAny = z.ZodTypeAny
 > extends RepositoryBase<TReadSchema> {
+  protected readonly collection: MongoCollectionDefinition<TDoc>;
   protected readonly model: Model<TDoc>;
 
   constructor({
@@ -486,15 +390,16 @@ export abstract class MongoRepositoryBase<
       readSchema,
       datasource: collection.datasource
     });
+    this.collection = collection;
     this.model = activeRuntime.bindMongoModel<TDoc, Model<TDoc>>(collection);
   }
 
+  // ---------------------------------------------------------------------------
+  // 1. ID、会话路由与错误归类适配
+  // ---------------------------------------------------------------------------
+
   protected oid(id: string): Types.ObjectId {
     return new Types.ObjectId(id);
-  }
-
-  protected oids(ids: readonly string[]): Types.ObjectId[] {
-    return ids.map((id) => new Types.ObjectId(id));
   }
 
   /** 安全转换合法 24-hex 实体 ID 为 `ObjectId`，非法输入返回 `null` 而不抛出底层 `BSONError`。 */
@@ -504,25 +409,12 @@ export abstract class MongoRepositoryBase<
 
   /** 过滤合法 24-hex ID、按小写保序去重并转换为 `ObjectId[]`（统一 `$in` 查询防重防畸形输入）。 */
   protected validUniqueOids(ids: readonly string[]): Types.ObjectId[] {
-    const seen = new Set<string>();
-    const result: Types.ObjectId[] = [];
-    for (const id of ids) {
-      if (!isValidEntityId(id)) {
-        continue;
-      }
-      const normalized = normalizeEntityId(id);
-      if (!seen.has(normalized)) {
-        seen.add(normalized);
-        result.push(new Types.ObjectId(normalized));
-      }
-    }
-    return result;
+    return toUniqueEntityIds(ids).map((id) => new Types.ObjectId(id));
   }
 
   /**
    * 计算单 ID 与 ID 列表的作用域过滤条件（同时传入时求交集，避免互相覆盖）：
-   * - 均未传入返回 `undefined`（调用方按需忽略该字段或按空作用域早退）；
-   * - 任一输入非法或交集为空返回 `null`（调用方短路返回空结果 / `0`）。
+   * - 均未传入返回 `undefined`；任一输入非法或交集为空返回 `null`。
    */
   protected buildEntityScopeFilter({
     singleId,
@@ -531,38 +423,16 @@ export abstract class MongoRepositoryBase<
     singleId?: string;
     multiIds?: readonly string[];
   }): Types.ObjectId | { $in: Types.ObjectId[] } | undefined | null {
-    let singleOid: Types.ObjectId | undefined;
-    if (singleId !== undefined) {
-      const parsed = this.tryOid(singleId);
-      if (parsed === null) {
-        return null;
-      }
-      singleOid = parsed;
+    const scopeIds = resolveEntityIdScope({ singleId, multiIds });
+    if (scopeIds === undefined || scopeIds === null) {
+      return scopeIds;
     }
-
-    let validMulti: Types.ObjectId[] | undefined;
-    if (multiIds !== undefined) {
-      validMulti = this.validUniqueOids(multiIds);
-      if (validMulti.length === 0) {
-        return null;
-      }
-    }
-
-    if (singleOid !== undefined && validMulti !== undefined) {
-      const singleHex = singleOid.toHexString();
-      return validMulti.some((item) => item.toHexString() === singleHex) ? singleOid : null;
-    }
-    if (singleOid !== undefined) {
-      return singleOid;
-    }
-    if (validMulti !== undefined) {
-      return buildEqOrInFilter(validMulti);
-    }
-    return undefined;
+    return buildEqOrInFilter(scopeIds.map((id) => this.oid(id)));
   }
 
   /** 通过 `hello: 1` 读取当前连接所在 MongoDB 服务端权威时钟（`localTime`）。 */
   protected getServerTime(): Promise<Date> {
+    this.assertRuntimeOpen(`read server time on Mongo collection "${this.tableName}"`);
     return readMongoServerTime(this.model.db);
   }
 
@@ -574,26 +444,213 @@ export abstract class MongoRepositoryBase<
 
   /**
    * 构造只读查询选项：
-   * - 活跃事务内强制透传 `session` 且忽略 `useReadReplica`，保证读己之写；
-   * - 非事务且开启 `useReadReplica` 时附带 `readPreference: 'secondaryPreferred'`。
+   * - 活跃事务内强制透传 `session` 并忽略读写分离，保证读己之写；
+   * - 非事务且开启 `useReadReplica` 时附带 `readPreference: 'secondaryPreferred'`；
+   * - 非事务未开从库且要求 `forcePrimary` 时附带 `readPreference: 'primary'`。
    */
   protected readOpts({
     tx,
-    useReadReplica = false
+    useReadReplica = false,
+    forcePrimary = false
   }: {
     tx?: DbSession;
     useReadReplica?: boolean;
+    forcePrimary?: boolean;
   } = {}): MongoReadOpts {
     this.assertRuntimeOpen(`execute read on Mongo collection "${this.tableName}"`);
     const session = unwrapMongoSession(tx, this.datasource);
     if (session !== undefined) {
       return { session };
     }
-    return useReadReplica ? { readPreference: 'secondaryPreferred' } : {};
+    if (useReadReplica) {
+      return { readPreference: 'secondaryPreferred' };
+    }
+    return forcePrimary ? { readPreference: 'primary' } : {};
   }
 
   protected isInActiveTransaction(txOpts: MongoTxOpts): boolean {
     return txOpts.session?.inTransaction() === true;
+  }
+
+  /** 按声明的唯一索引名精确判断批量 E11000 是否全部命中目标唯一键（严格 fail-closed）。 */
+  protected isPureBulkUniqueConflictOnFields({
+    error,
+    fields
+  }: {
+    error: unknown;
+    fields: readonly string[];
+  }): boolean {
+    if (fields.length === 0 || !isPureMongoDuplicateKeyBulkError(error)) {
+      return false;
+    }
+
+    const indexNames = resolveUniqueIndexNamesForFields(this.collection, fields);
+    const chain = collectMongoErrorChain(error);
+    let sawWriteErrors = false;
+    for (const node of chain) {
+      const writeErrors = getMongoBulkWriteErrors(node);
+      if (writeErrors !== undefined) {
+        sawWriteErrors = true;
+        const allMatch = writeErrors.every((entry) =>
+          matchesUniqueConflictTarget({
+            error: entry,
+            fields,
+            indexNames,
+            fallbackWhenUnknown: false
+          })
+        );
+        if (!allMatch) {
+          return false;
+        }
+      }
+    }
+
+    if (sawWriteErrors) {
+      return true;
+    }
+
+    return matchesUniqueConflictTarget({
+      error,
+      fields,
+      indexNames,
+      fallbackWhenUnknown: false
+    });
+  }
+
+  /** 按安全分片大小切分数组，统一驱动所有批量读写/删除分片循环。 */
+  protected chunkBatch<T>(items: readonly T[], chunkSize = DEFAULT_MONGO_INSERT_CHUNK_SIZE): T[][] {
+    assertValidMongoChunkSize(chunkSize);
+    const chunks: T[][] = [];
+    for (let offset = 0; offset < items.length; offset += chunkSize) {
+      chunks.push(items.slice(offset, offset + chunkSize));
+    }
+    return chunks;
+  }
+
+  /**
+   * 统一单条/批量 upsert 的唯一键并发冲突处理：
+   * - 活跃事务内禁止复用已中止会话重试，命中目标键冲突立即转抛 `DbTransactionConflictError`；
+   * - 非事务路径命中目标键冲突时做有限次收敛重试，超限转抛 `DbTransactionConflictError`；
+   * - 命中非目标唯一索引冲突统一映射为 `DbUniqueConflictError`，其余异常原样上抛。
+   */
+  private async runWithUniqueConflictRetry<T>({
+    txOpts,
+    maxNonTxAttempts,
+    operationName,
+    isTargetConflict,
+    isOtherUniqueConflict,
+    run
+  }: {
+    txOpts: MongoTxOpts;
+    maxNonTxAttempts: number;
+    operationName: string;
+    isTargetConflict: (error: unknown) => boolean;
+    isOtherUniqueConflict: (error: unknown) => boolean;
+    run: (inActiveTransaction: boolean) => Promise<T>;
+  }): Promise<T> {
+    if (!Number.isInteger(maxNonTxAttempts) || maxNonTxAttempts < 1) {
+      throw new RangeError(`maxNonTxAttempts must be a positive integer, got ${maxNonTxAttempts}`);
+    }
+
+    const inActiveTransaction = this.isInActiveTransaction(txOpts);
+    const maxAttempts = inActiveTransaction ? 1 : maxNonTxAttempts;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        return await run(inActiveTransaction);
+      } catch (error) {
+        if (isTargetConflict(error)) {
+          if (inActiveTransaction) {
+            throw new DbTransactionConflictError(
+              error,
+              `${this.tableName} concurrent ${operationName} conflict inside transaction`
+            );
+          }
+          if (attempt + 1 < maxAttempts) {
+            continue;
+          }
+          throw new DbTransactionConflictError(
+            error,
+            `${this.tableName} concurrent ${operationName} exceeded retry attempts`
+          );
+        }
+        if (isOtherUniqueConflict(error)) {
+          throw new DbUniqueConflictError({ table: this.tableName, cause: error });
+        }
+        throw error;
+      }
+    }
+
+    throw new DbTransactionConflictError(
+      undefined,
+      `${this.tableName} concurrent ${operationName} exceeded retry attempts`
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // 2. 标准 CRUD、分页与清理原语（统一接收调用方已校验的 txOpts / readOpts）
+  // ---------------------------------------------------------------------------
+
+  /** 单条文档创建：统一 `create([doc], txOpts)` 数组约定、唯一键冲突映射与写后 Fail-Fast `parseRow`。 */
+  protected async createOne<TInsert extends Record<string, unknown>>({
+    doc,
+    txOpts,
+    transformRaw
+  }: {
+    doc: TInsert;
+    txOpts: MongoTxOpts;
+    transformRaw?: (raw: unknown) => unknown;
+  }): Promise<z.output<TReadSchema>> {
+    const [created] = await this.withUniqueConflict(() => this.model.create([doc], txOpts));
+    const raw = created.toObject();
+    return this.parseRow(transformRaw !== undefined ? transformRaw(raw) : raw);
+  }
+
+  /** 偏移量分页查询（`countDocuments` + `find`）：复用 `runReadPair` 事务感知调度，统一钳制分页并 `parseList`。 */
+  protected async findOffsetPage<TSchema extends z.ZodTypeAny = TReadSchema>({
+    filter,
+    projection,
+    sort,
+    offset,
+    limit,
+    defaultLimit,
+    maxLimit,
+    readSchema,
+    tx,
+    readOpts
+  }: {
+    filter: FilterQuery<TDoc>;
+    projection: ProjectionType<TDoc>;
+    sort: Record<string, 1 | -1>;
+    offset?: number;
+    limit?: number;
+    defaultLimit: number;
+    maxLimit: number;
+    readSchema?: TSchema;
+    tx?: DbSession;
+    readOpts: MongoReadOpts;
+  }): Promise<{ total: number; list: z.output<TSchema>[] }> {
+    const safeOffset = clampQueryOffset(offset);
+    const safeLimit = clampQueryLimit(limit, { defaultLimit, maxLimit });
+
+    const [total, docs] = await this.runReadPair({
+      tx,
+      runFirst: () => this.model.countDocuments(filter, readOpts),
+      runSecond: () =>
+        this.model
+          .find(filter, projection, {
+            ...readOpts,
+            sort,
+            skip: safeOffset,
+            limit: safeLimit
+          })
+          .lean()
+    });
+
+    return {
+      total,
+      list: this.parseList(docs, readSchema)
+    };
   }
 
   protected async deleteOneCount(filter: FilterQuery<TDoc>, txOpts: MongoTxOpts): Promise<number> {
@@ -606,10 +663,84 @@ export abstract class MongoRepositoryBase<
     return res.deletedCount ?? 0;
   }
 
+  /** 按分片执行 `$in` 批量删除（单元素自动退化为等值）。 */
+  protected async deleteManyByInChunks<TValue>({
+    values,
+    buildFilter,
+    chunkSize = DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+    txOpts
+  }: {
+    values: readonly TValue[];
+    buildFilter: (chunkFilter: TValue | { $in: TValue[] }) => FilterQuery<TDoc>;
+    chunkSize?: number;
+    txOpts: MongoTxOpts;
+  }): Promise<number> {
+    let deleted = 0;
+    for (const chunk of this.chunkBatch(values, chunkSize)) {
+      deleted += await this.deleteManyCount(buildFilter(buildEqOrInFilter(chunk)), txOpts);
+    }
+    return deleted;
+  }
+
   /**
-   * 按固定分片大小顺序执行 `insertMany({ ordered: true })`，统一映射唯一冲突并通过 `parseList` 归一化返回。
-   * 即使在活跃事务内也严格顺序分片，避免同一 `ClientSession` 并发写入触发驱动异常。
+   * 有界过期记录分批清理：
+   * 沿时间索引有序投影 `_id` 防全表扫描与内存 `SORT`，删除时可选二次校验 `dateField <= cutoff` 防并发续期误删。
    */
+  protected async deleteExpiredBatch({
+    dateField,
+    before,
+    limit,
+    defaultLimit,
+    maxLimit = MAX_MONGO_DELETE_BATCH_LIMIT,
+    recheckDateOnDelete = true,
+    txOpts
+  }: {
+    dateField: keyof TDoc & string;
+    before?: Date;
+    limit?: number;
+    defaultLimit: number;
+    maxLimit?: number;
+    recheckDateOnDelete?: boolean;
+    txOpts: MongoTxOpts;
+  }): Promise<number> {
+    const validBefore = before !== undefined ? PersistedDateSchema.parse(before) : undefined;
+    if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) {
+      return 0;
+    }
+    const safeLimit = clampQueryLimit(limit, { defaultLimit, maxLimit });
+    const cutoff = validBefore ?? (await this.getServerTime());
+
+    const expiredDocs = await this.model
+      .find(
+        { [dateField]: { $lte: cutoff } } as FilterQuery<TDoc>,
+        { _id: 1 },
+        {
+          ...txOpts,
+          sort: { [dateField]: 1 },
+          limit: safeLimit
+        }
+      )
+      .lean();
+    if (expiredDocs.length === 0) {
+      return 0;
+    }
+
+    return this.deleteManyByInChunks({
+      values: expiredDocs.map((doc) => doc._id),
+      chunkSize: MAX_MONGO_INSERT_CHUNK_SIZE,
+      txOpts,
+      buildFilter: (idFilter) =>
+        (recheckDateOnDelete
+          ? { _id: idFilter, [dateField]: { $lte: cutoff } }
+          : { _id: idFilter }) as FilterQuery<TDoc>
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. 批量写入与原子 Upsert 原语
+  // ---------------------------------------------------------------------------
+
+  /** 顺序分片插入并通过 `parseRow` Fail-Fast 归一化返回（事务内顺序执行防会话并发冲突）。 */
   protected async insertChunked<
     TInsert extends Record<string, unknown>,
     TSchema extends z.ZodTypeAny = TReadSchema
@@ -617,43 +748,102 @@ export abstract class MongoRepositoryBase<
     docs,
     chunkSize = DEFAULT_MONGO_INSERT_CHUNK_SIZE,
     readSchema,
-    tx
+    tx,
+    txOpts
   }: {
     docs: readonly TInsert[];
     chunkSize?: number;
     readSchema?: TSchema;
-    tx?: DbSession;
-  }): Promise<z.output<TSchema>[]> {
-    const txOpts = this.txOpts(tx);
-    if (!Number.isInteger(chunkSize) || chunkSize < 1 || chunkSize > MAX_MONGO_INSERT_CHUNK_SIZE) {
-      throw new RangeError(
-        `chunkSize must be an integer between 1 and ${MAX_MONGO_INSERT_CHUNK_SIZE}, got ${chunkSize}`
-      );
-    }
-    if (docs.length === 0) {
-      return [];
-    }
-
-    const plainDocs: unknown[] = [];
-    for (let offset = 0; offset < docs.length; offset += chunkSize) {
-      const chunk = docs.slice(offset, offset + chunkSize);
+  } & ({ txOpts: MongoTxOpts; tx?: never } | { tx?: DbSession; txOpts?: never })): Promise<
+    z.output<TSchema>[]
+  > {
+    const resolvedTxOpts = txOpts ?? this.txOpts(tx);
+    const parsedDocs: z.output<TSchema>[] = [];
+    for (const chunk of this.chunkBatch(docs, chunkSize)) {
       const inserted = await this.withUniqueConflict(() =>
-        this.model.insertMany(chunk, { ...txOpts, ordered: true })
+        this.model.insertMany(chunk, { ...resolvedTxOpts, ordered: true })
       );
       for (const doc of inserted) {
-        plainDocs.push(doc.toObject());
+        parsedDocs.push(this.parseRow(doc.toObject(), readSchema));
       }
     }
+    return parsedDocs;
+  }
 
-    return this.parseList(plainDocs, readSchema);
+  /** 无水合分片批量直写（仅返回插入条数），用于大批量写入且调用方不消费 DTO 的场景。 */
+  protected async insertChunkedCount<TInsert extends Record<string, unknown>>({
+    docs,
+    chunkSize = DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+    txOpts
+  }: {
+    docs: readonly TInsert[];
+    chunkSize?: number;
+    txOpts: MongoTxOpts;
+  }): Promise<number> {
+    let insertedCount = 0;
+    for (const chunk of this.chunkBatch(docs, chunkSize)) {
+      const res = await this.withUniqueConflict(() =>
+        this.model.collection.insertMany(chunk as Record<string, unknown>[], {
+          ...txOpts,
+          ordered: true
+        })
+      );
+      insertedCount += res.insertedCount ?? chunk.length;
+    }
+    return insertedCount;
+  }
+
+  /** 分片批量幂等 upsert（复用统一分片与唯一键并发冲突重试策略）。 */
+  protected async bulkUpsertChunked({
+    operations,
+    uniqueKeyFields,
+    chunkSize = DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+    maxNonTxAttempts = DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS,
+    txOpts
+  }: {
+    operations: readonly {
+      filter: FilterQuery<TDoc>;
+      update: Record<string, unknown> | Record<string, unknown>[];
+    }[];
+    uniqueKeyFields: readonly string[];
+    chunkSize?: number;
+    maxNonTxAttempts?: number;
+    txOpts: MongoTxOpts;
+  }): Promise<void> {
+    if (uniqueKeyFields.length === 0) {
+      throw new RangeError('bulkUpsertChunked uniqueKeyFields must not be empty');
+    }
+
+    for (const chunk of this.chunkBatch(operations, chunkSize)) {
+      const bulkOps: AnyBulkWriteOperation<Record<string, unknown>>[] = chunk.map((operation) => ({
+        updateOne: {
+          filter: operation.filter as Record<string, unknown>,
+          update: operation.update,
+          upsert: true
+        }
+      }));
+
+      await this.runWithUniqueConflictRetry({
+        txOpts,
+        maxNonTxAttempts,
+        operationName: 'bulk upsert',
+        isTargetConflict: (error) =>
+          this.isPureBulkUniqueConflictOnFields({ error, fields: uniqueKeyFields }),
+        isOtherUniqueConflict: isPureMongoDuplicateKeyBulkError,
+        run: (inActiveTransaction) =>
+          this.model
+            .bulkWrite<Record<string, unknown>>(bulkOps, {
+              ...txOpts,
+              ordered: inActiveTransaction
+            })
+            .then(() => undefined)
+      });
+    }
   }
 
   /**
    * 原子 `findOneAndUpdate({ upsert: true, returnDocument: 'after' })` 封装：
-   * - 入口仅接受等值唯一键对象 `uniqueKey`（主键模式 `{ _id }` 或业务唯一键平铺标量对象），单一来源构造查询条件与冲突重试字段集合；需要附加状态/归属条件的更新应保留在领域仓储显式实现；
-   * - 冲突更新禁止覆盖既有 `_id` 或篡改 `uniqueKey` 字段（`set` / `unset` / `setOnInsert` 与之重叠时 fail-fast 拒绝）；
-   * - 区分活跃事务（禁止复用已中止会话重试，目标键精确竞争转抛 `DbTransactionConflictError`）与普通会话（允许有限次收敛重试）；
-   * - 非预期唯一索引或次级唯一键冲突统一映射为 `DbUniqueConflictError`。
+   * 仅接受等值唯一键 `uniqueKey`，防覆写既有 `_id` 或唯一键字段，复用统一唯一键并发冲突重试策略。
    */
   protected async upsertRow<TSchema extends z.ZodTypeAny = TReadSchema>({
     uniqueKey,
@@ -664,7 +854,8 @@ export abstract class MongoRepositoryBase<
     projection,
     readSchema,
     maxNonTxAttempts = DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS,
-    tx
+    tx,
+    txOpts
   }: {
     uniqueKey: MongoUpsertUniqueKey;
     set?: Record<string, unknown>;
@@ -674,8 +865,9 @@ export abstract class MongoRepositoryBase<
     projection?: ProjectionType<TDoc>;
     readSchema?: TSchema;
     maxNonTxAttempts?: number;
-    tx?: DbSession;
-  }): Promise<z.output<TSchema>> {
+  } & ({ txOpts: MongoTxOpts; tx?: never } | { tx?: DbSession; txOpts?: never })): Promise<
+    z.output<TSchema>
+  > {
     const parsePrimaryKeyId = (value: unknown): string => {
       if (value instanceof Types.ObjectId) {
         return normalizeEntityId(value.toHexString());
@@ -714,11 +906,7 @@ export abstract class MongoRepositoryBase<
       }
     };
 
-    const txOpts = this.txOpts(tx);
-    if (!Number.isInteger(maxNonTxAttempts) || maxNonTxAttempts < 1) {
-      throw new RangeError(`maxNonTxAttempts must be a positive integer, got ${maxNonTxAttempts}`);
-    }
-
+    const resolvedTxOpts = txOpts ?? this.txOpts(tx);
     const rawUniqueKey: unknown = uniqueKey;
     if (typeof rawUniqueKey !== 'object' || rawUniqueKey === null || Array.isArray(rawUniqueKey)) {
       throw new RangeError('upsertRow uniqueKey must be a plain non-empty object');
@@ -787,47 +975,24 @@ export abstract class MongoRepositoryBase<
       }
     };
 
-    const inActiveTransaction = this.isInActiveTransaction(txOpts);
-    const maxAttempts = inActiveTransaction ? 1 : maxNonTxAttempts;
-
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      try {
+    return this.runWithUniqueConflictRetry({
+      txOpts: resolvedTxOpts,
+      maxNonTxAttempts,
+      operationName: 'upsert',
+      isTargetConflict: (error) =>
+        isMongoUniqueConflictOnFields({ error, fields: uniqueKeyFields }),
+      isOtherUniqueConflict: isDbUniqueConflictError,
+      run: async () => {
         const doc = await this.model
           .findOneAndUpdate(filter, updateDoc, {
-            ...txOpts,
+            ...resolvedTxOpts,
             upsert: true,
             returnDocument: 'after',
             ...(projection !== undefined ? { projection } : {})
           })
           .lean();
-
         return this.parseRow(doc, readSchema);
-      } catch (error) {
-        if (isMongoUniqueConflictOnFields({ error, fields: uniqueKeyFields })) {
-          if (inActiveTransaction) {
-            throw new DbTransactionConflictError(
-              error,
-              `${this.tableName} concurrent upsert conflict inside transaction`
-            );
-          }
-          if (attempt + 1 < maxAttempts) {
-            continue;
-          }
-          throw new DbTransactionConflictError(
-            error,
-            `${this.tableName} concurrent upsert exceeded retry attempts`
-          );
-        }
-        if (isDbUniqueConflictError(error)) {
-          throw new DbUniqueConflictError({ table: this.tableName, cause: error });
-        }
-        throw error;
       }
-    }
-
-    throw new DbTransactionConflictError(
-      undefined,
-      `${this.tableName} concurrent upsert exceeded retry attempts`
-    );
+    });
   }
 }
