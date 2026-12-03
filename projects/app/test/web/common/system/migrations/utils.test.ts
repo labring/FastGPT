@@ -42,7 +42,7 @@ describe('getSystemMigrationErrorText', () => {
   ])('translates both the task name and instruction in %s', async (language, expected) => {
     const i18n = createInstance();
     await i18n.init({ lng: language, resources, fallbackLng: false });
-    const t = (key: string, options?: { name: string }) => i18n.t(key as any, options);
+    const t = i18n.t.bind(i18n) as (key: string, options?: { name: string }) => string;
 
     expect(getSystemMigrationErrorText(error, t)).toBe(expected);
     expect(getSystemMigrationErrorText(error, t)).not.toContain('20261022');

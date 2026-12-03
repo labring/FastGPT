@@ -160,17 +160,17 @@ const CollaboratorContextProvider = ({
         return [t('common:permission.Owner')];
       }
       if (Per.hasManagePer) {
-        labels.push(t(roleList['manage'].name as any));
+        labels.push(t(roleList['manage'].name));
       } else if (Per.hasWritePer) {
-        labels.push(t(roleList['write'].name as any));
+        labels.push(t(roleList['write'].name));
       } else if (Per.hasReadPer) {
-        labels.push(t(roleList['read'].name as any));
+        labels.push(t(roleList['read'].name));
       }
 
       Object.values(roleList).forEach((item) => {
         if (item.checkBoxType === 'multiple') {
           if (Per.checkRole(item.value)) {
-            labels.push(t(item.name as any));
+            labels.push(t(item.name));
           }
         }
       });

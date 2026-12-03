@@ -1,9 +1,9 @@
 import { useToast } from '@fastgpt/web/hooks/useToast';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useCallback } from 'react';
 
 export const useValidateFieldName = () => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { toast } = useToast();
 
   const validateFieldName = useCallback(
@@ -43,7 +43,7 @@ export const useValidateFieldName = () => {
       // 3. 检查是否与系统变量冲突（如果提供了系统变量列表）
       if (systemVariables.length > 0) {
         const isSystemConflict = systemVariables.some(
-          (item) => item.key === trimmedLabel || t(item.label as any) === trimmedLabel
+          (item) => item.key === trimmedLabel || t(item.label) === trimmedLabel
         );
 
         if (isSystemConflict) {

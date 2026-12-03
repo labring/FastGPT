@@ -101,11 +101,11 @@ const UsageDetail = ({ usage, onClose }: { usage: UsageListItemType; onClose: ()
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <FormLabel flex={'0 0 80px'}>{t('account_usage:app_name')}:</FormLabel>
-        <Box>{t(usage.appName as any) || '-'}</Box>
+        <Box>{t(usage.appName) || '-'}</Box>
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <FormLabel flex={'0 0 80px'}>{t('account_usage:source')}:</FormLabel>
-        <Box>{t(UsageSourceMap[usage.source]?.label as any)}</Box>
+        <Box>{t(UsageSourceMap[usage.source]?.label)}</Box>
       </Flex>
       <Flex alignItems={'center'} pb={4}>
         <FormLabel flex={'0 0 80px'}>{t('account_usage:total_points_consumed')}:</FormLabel>
@@ -140,7 +140,7 @@ const UsageDetail = ({ usage, onClose }: { usage: UsageListItemType; onClose: ()
             <Tbody>
               {filterBillList.map((item, i) => (
                 <Tr key={i}>
-                  <Td>{t(item.moduleName as any)}</Td>
+                  <Td>{t(item.moduleName)}</Td>
                   {hasModel && <Td>{item.model ?? '-'}</Td>}
                   {hasToken && <Td>{item.totalTokens ?? item.tokens ?? '-'}</Td>}
                   {hasInputToken && <Td>{item.inputTokens ?? '-'}</Td>}

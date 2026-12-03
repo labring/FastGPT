@@ -1,6 +1,6 @@
 import React, { useCallback } from 'react';
 import { Box, Flex, Grid, type GridProps, HStack } from '@chakra-ui/react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '../../../hooks/useSafeTranslation';
 import QuestionTip from '../MyTooltip/QuestionTip';
 
 type Props<T> = Omit<GridProps, 'onChange'> & {
@@ -32,7 +32,7 @@ const LeftRadio = <T = any,>({
   isDisabled = false,
   ...props
 }: Props<T>) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
 
   const getBoxStyle = useCallback(
     (isActive: boolean) => {
@@ -132,7 +132,7 @@ const LeftRadio = <T = any,>({
                     lineHeight={1}
                     color={'myGray.900'}
                   >
-                    <Box mb={1}>{t(item.title as any)}</Box>
+                    <Box mb={1}>{t(item.title)}</Box>
                     {!!item.tooltip && <QuestionTip label={item.tooltip} color={'myGray.600'} />}
                   </HStack>
                 ) : (
@@ -141,7 +141,7 @@ const LeftRadio = <T = any,>({
 
                 {!!item.desc && (
                   <Box fontSize={'xs'} mt={1.5} lineHeight={1.2}>
-                    {t(item.desc as any)}
+                    {t(item.desc)}
                   </Box>
                 )}
               </Box>

@@ -24,7 +24,7 @@ export const getTrainingStageText = (mode?: TrainingModeEnum) => {
     [TrainingModeEnum.rebuildIndex]: i18nT('dataset:process.Index_Rebuild'),
     [TrainingModeEnum.rebuildSynonym]: i18nT('dataset:process.Synonym_Rebuild'),
     [TrainingModeEnum.index]: i18nT('dataset:process.Vectorizing')
-  };
+  } as const;
 
   return mode ? textMap[mode] : i18nT('dataset:process.Waiting');
 };
@@ -74,7 +74,7 @@ export const getCollectionTrainingStatusText = ({
  * @returns 国际化后的阶段文本字符串
  */
 export const formatTrainingStageText = (mode: TrainingModeEnum | undefined, t: TFunction) => {
-  return t(getTrainingStageText(mode) as any);
+  return t(getTrainingStageText(mode));
 };
 
 /**

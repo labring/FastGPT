@@ -434,7 +434,7 @@ const CreateAppsPage = () => {
                           </Box>
                         </Box>
 
-                        <Box color={'myGray.900'}>{t(item.name as any)}</Box>
+                        <Box color={'myGray.900'}>{t(item.name)}</Box>
                         <Box position={'relative'} h={'36px'} mt={1}>
                           <Box
                             className="template-intro"
@@ -444,7 +444,7 @@ const CreateAppsPage = () => {
                             lineHeight={'18px'}
                             transition={'opacity 0.15s ease-in-out'}
                           >
-                            {t(item.intro as any)}
+                            {t(item.intro)}
                           </Box>
                           <Flex
                             className="template-actions"

@@ -110,10 +110,10 @@ const DiscountCouponsModal = ({ onClose }: { onClose: () => void }) => {
                           mb={1}
                         >
                           {`${getStatusText(coupon.status as DiscountCouponStatusEnum)}
-                            ${t(coupon.name as any)}`}
+                            ${t(coupon.name)}`}
                         </Box>
                         <Box fontSize={'mini'} color={'myGray.500'}>
-                          {t(coupon.description as any)}
+                          {t(coupon.description)}
                         </Box>
                       </Box>
                     </Flex>

@@ -1,7 +1,7 @@
 import { useToast } from './useToast';
 import { getErrText, ToastHandledError } from '@fastgpt/global/common/error/utils';
 import type { localeType } from '@fastgpt/global/common/i18n/type';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from './useSafeTranslation';
 import { useRequest as ahooksUseRequest } from 'ahooks';
 
 type UseRequestFunProps<TData, TParams extends any[]> = Parameters<
@@ -16,8 +16,8 @@ export const useRequest = <TData, TParams extends any[]>(
     plugin?: UseRequestFunProps<TData, TParams>[2];
   } = {}
 ) => {
-  const { t, i18n } = useTranslation();
-  const { errorToast = 'Error', successToast, plugin, ...rest } = options || {};
+  const { t, i18n } = useSafeTranslation();
+  const { errorToast = 'common:Error', successToast, plugin, ...rest } = options || {};
   const { toast } = useToast();
 
   const res = ahooksUseRequest<TData, TParams>(
@@ -33,7 +33,7 @@ export const useRequest = <TData, TParams extends any[]>(
             getErrText(err, {
               def: errorToast || '',
               lang: i18n?.language as localeType | undefined
-            }) as any
+            })
           );
           if (errText) {
             toast({

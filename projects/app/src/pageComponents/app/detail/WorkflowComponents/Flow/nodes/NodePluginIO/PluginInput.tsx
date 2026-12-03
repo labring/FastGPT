@@ -125,8 +125,8 @@ const NodePluginInput = ({ data, selected }: CanvasNodeProps) => {
               const inputType = input.renderTypeList[0];
               return {
                 icon: FlowNodeInputMap[inputType]?.icon as string,
-                label: t(input.label as any),
-                type: input.valueType ? t(FlowValueTypeMap[input.valueType]?.label as any) : '-',
+                label: t(input.label),
+                type: input.valueType ? t(FlowValueTypeMap[input.valueType]?.label) : '-',
                 key: input.key
               };
             })}

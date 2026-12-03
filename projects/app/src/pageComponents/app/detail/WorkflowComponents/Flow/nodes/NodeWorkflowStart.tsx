@@ -40,7 +40,7 @@ const NodeStart = ({ data, selected }: CanvasNodeProps) => {
         key: item.key,
         required: item.required,
         valueType: item.valueType || WorkflowIOValueTypeEnum.any,
-        label: t(item.label as any),
+        label: t(item.label),
         valueDesc: item.valueDesc
       };
     });
@@ -54,7 +54,7 @@ const NodeStart = ({ data, selected }: CanvasNodeProps) => {
         key: item.key,
         required: item.required,
         valueType: item.valueType || WorkflowIOValueTypeEnum.any,
-        label: t(item.label as any),
+        label: t(item.label),
         valueDesc: item.valueDesc
       })),
     [t]

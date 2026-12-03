@@ -2,10 +2,10 @@ import { type ScoreItemType, scoreTheme } from '@/components/core/dataset/QuoteI
 import { Box, Flex, Progress } from '@chakra-ui/react';
 import { SearchScoreTypeMap } from '@fastgpt/global/core/dataset/constants';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 
 const ScoreTag = (score: { primaryScore?: ScoreItemType; secondaryScore: ScoreItemType[] }) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
 
   return (
     <Flex alignItems={'center'} flexWrap={'wrap'} gap={3}>
@@ -26,7 +26,7 @@ const ScoreTag = (score: { primaryScore?: ScoreItemType; secondaryScore: ScoreIt
                         <Box transform={'scale(0.9)'}>#{item.index + 1}</Box>
                       </Box>
                       <Box transform={'scale(0.9)'}>
-                        {t(SearchScoreTypeMap[item.type]?.label as any)}: {item.value.toFixed(4)}
+                        {t(SearchScoreTypeMap[item.type]?.label)}: {item.value.toFixed(4)}
                       </Box>
                     </Flex>
                     <Box h={'4px'}>
@@ -48,7 +48,7 @@ const ScoreTag = (score: { primaryScore?: ScoreItemType; secondaryScore: ScoreIt
                 ))}
               </Flex>
             ) : (
-              t(SearchScoreTypeMap[score.primaryScore.type]?.desc as any)
+              t(SearchScoreTypeMap[score.primaryScore.type]?.desc)
             )
           }
         >
@@ -62,7 +62,7 @@ const ScoreTag = (score: { primaryScore?: ScoreItemType; secondaryScore: ScoreIt
             fontSize={'11px'}
           >
             <Box>
-              {t(SearchScoreTypeMap[score.primaryScore.type]?.label as any)}
+              {t(SearchScoreTypeMap[score.primaryScore.type]?.label)}
               {SearchScoreTypeMap[score.primaryScore.type]?.showScore
                 ? ` ${score.primaryScore.value.toFixed(4)}`
                 : `: ${score.primaryScore.index + 1}`}

@@ -45,8 +45,8 @@ const InputLabel = ({ nodeId, input, RightComponent, isTool }: Props) => {
   const node = useNode<WorkflowNodeData>(nodeId, (handle) => handle?.data);
   const nodeActions = useNodeActions(nodeId);
 
-  const labelText = t(input.label as any);
-  const descriptionText = input.description ? t(input.description as any) : undefined;
+  const labelText = t(input.label);
+  const descriptionText = input.description ? t(input.description) : undefined;
 
   const { required, renderTypeList, valueType, valueDesc } = input;
   const isUserSelectOptions =

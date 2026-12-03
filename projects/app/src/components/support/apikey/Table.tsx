@@ -315,7 +315,7 @@ const ApiKeyTable = ({
     }
   });
   const { runAsync: copyApiKey } = useRequest(copyOpenApiKey, {
-    errorToast: 'Error'
+    errorToast: 'common:Error'
   });
   const { runAsync: onUpdateApiKeyTags, loading: isUpdatingApiKeyTags } = useRequest(
     ({ apiKeyId, tagIds }: { apiKeyId: string; tagIds: string[] }) =>

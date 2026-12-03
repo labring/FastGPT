@@ -112,7 +112,7 @@ const InputRender = (props: InputRenderProps) => {
       onChange,
       isDisabled,
       isInvalid,
-      placeholder: t(placeholder as any),
+      placeholder: t(placeholder),
       bg
     }),
     [bg, isDisabled, isInvalid, onChange, placeholder, t, value]
@@ -192,9 +192,8 @@ const InputRender = (props: InputRenderProps) => {
       props.list || props.enums?.map((item) => ({ label: item.value, value: item.value })) || [];
     const list = rawList.map((item) => ({
       ...item,
-      label: typeof item.label === 'string' ? t(item.label as any) : item.label,
-      description:
-        typeof item.description === 'string' ? t(item.description as any) : item.description
+      label: t(item.label),
+      description: t(item.description)
     }));
     return (
       <MySelect

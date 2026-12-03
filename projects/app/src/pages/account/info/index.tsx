@@ -647,7 +647,7 @@ const PlanUsage = () => {
               {t('account_info:current_package')}
             </Box>
             <Box fontWeight={'bold'} fontSize="lg">
-              {t(planName as any)}
+              {t(planName)}
             </Box>
           </Box>
           <Button

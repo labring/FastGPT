@@ -249,9 +249,9 @@ function RoleSelect({
               >
                 <Radio isChecked={selectedSingleValue === item.value} />
                 <Box ml={4}>
-                  <Box>{t(item.name as any)}</Box>
+                  <Box>{t(item.name)}</Box>
                   <Box color={'myGray.500'} fontSize={'mini'}>
-                    {t(item.description as any)}
+                    {t(item.description)}
                   </Box>
                 </Box>
               </Flex>
@@ -295,9 +295,9 @@ function RoleSelect({
               >
                 <Checkbox size="sm" isChecked={isChecked} />
                 <Flex ml={4} flexDirection="column" flex={'1 0 0'}>
-                  <Box>{t(item.name as any)}</Box>
+                  <Box>{t(item.name)}</Box>
                   <Box color={'myGray.500'} fontSize={'mini'}>
-                    {t(item.description as any)}
+                    {t(item.description)}
                   </Box>
                 </Flex>
               </Flex>

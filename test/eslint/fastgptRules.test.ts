@@ -507,6 +507,78 @@ describe('FastGPT root ESLint governance rules', () => {
         filePath: 'packages/service/core/demo/handler.ts',
         code: 'export function handleDebug(req: unknown, res: unknown, body: unknown, options?: unknown) { return [req, res, body, options]; }\n',
         ruleId: 'fastgpt/exported-max-params'
+      },
+      {
+        name: 't(key as any) in production file',
+        filePath: 'projects/app/src/pageComponents/demo/Label.tsx',
+        code: 'export const run = (t: (k: string) => string, k: string) => t(k as any);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 'i18n.t(key as any) in test file (unified test rules)',
+        filePath: 'projects/app/test/web/demo/i18n.test.ts',
+        code: 'export const run = (i18n: { t: (k: string) => string }, k: string) => i18n.t(k as any);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(<any>key) angle-bracket cast',
+        filePath: 'packages/web/components/demo/label.ts',
+        code: 'export const run = (t: (k: string) => string, k: string) => t(<any>k);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(key as ParseKeys) and generic ParseKeys',
+        filePath: 'projects/app/src/pageComponents/demo/Label.tsx',
+        code: "type ParseKeys<Ns = string> = Ns;\nexport const run = (t: (k: ParseKeys) => string, k: string) => t(k as ParseKeys<'common'>);\n",
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(<ParseKeys<...>>key) angle-bracket generic cast',
+        filePath: 'packages/web/components/demo/label.ts',
+        code: "type ParseKeys<Ns = string> = Ns;\nexport const run = (t: (k: ParseKeys) => string, k: string) => t(<ParseKeys<'common'>>k);\n",
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(key as i18next.ParseKeys)',
+        filePath: 'projects/app/src/pageComponents/demo/Label.tsx',
+        code: 'export const run = (t: (k: string) => string, k: string) => t(k as i18next.ParseKeys);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(key as unknown as ParseKeys)',
+        filePath: 'projects/app/src/pageComponents/demo/Label.tsx',
+        code: 'type ParseKeys = string;\nexport const run = (t: (k: ParseKeys) => string, k: unknown) => t(k as unknown as ParseKeys);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(key as any as string) inner forbidden cast in chain',
+        filePath: 'projects/app/src/pageComponents/demo/Label.tsx',
+        code: 'export const run = (t: (k: string) => string, k: unknown) => t(k as any as string);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 't(key as never)',
+        filePath: 'projects/app/src/pageComponents/demo/Label.tsx',
+        code: 'export const run = (t: (k: string) => string, k: string) => t(k as never);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 'i18nT(key as any)',
+        filePath: 'packages/global/core/demo/i18n.ts',
+        code: 'export const run = (i18nT: (k: string) => string, k: string) => i18nT(k as any);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 'member translator flow.t?.(key as any)',
+        filePath: 'projects/app/src/pageComponents/demo/FlowLabel.tsx',
+        code: 'export const run = (flow: { t?: (k: string) => string }, k: string) => flow.t?.(k as any);\n',
+        ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 'optional-chained i18n?.t(key as any)',
+        filePath: 'projects/app/src/pageComponents/demo/OptLabel.tsx',
+        code: 'export const run = (i18n: { t: (k: string) => string } | undefined, k: string) => i18n?.t(k as any);\n',
+        ruleId: 'fastgpt/no-t-as-any'
       }
     ];
 
@@ -972,6 +1044,29 @@ describe('FastGPT root ESLint governance rules', () => {
         name: 'ambient .d.ts exported function with >2 params is exempt',
         filePath: 'packages/service/types/thirdParty.d.ts',
         code: 'export function thirdPartyCall(a: string, b: number, c: boolean): void;\n'
+      },
+      {
+        name: 'useSafeTranslation and static as const map keys without casting key as any',
+        filePath: 'projects/app/src/pageComponents/demo/SafeTranslate.tsx',
+        code: [
+          "import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';",
+          "const STAGE_MAP = { ok: 'common:ok', err: 'common:err' } as const;",
+          'export const useLabel = (stage: keyof typeof STAGE_MAP, dynamicKey: string) => {',
+          '  const { t } = useSafeTranslation();',
+          '  return `${t(STAGE_MAP[stage])}:${t(dynamicKey)}`;',
+          '};',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'cast on inner helper argument inside t(...) is not treated as t(key as any)',
+        filePath: 'projects/app/src/pageComponents/demo/NestedCall.tsx',
+        code: "export const run = ({ t, getErr, e }: { t: (k: string) => string; getErr: (err: unknown, d: unknown) => string; e: unknown }) => t(getErr(e, t('common:err') as any));\n"
+      },
+      {
+        name: 'narrowing key to concrete literal union inside t(...) is allowed',
+        filePath: 'projects/app/src/pageComponents/demo/LiteralCast.tsx',
+        code: "export const run = (t: (k: 'common:ok') => string, k: string) => t(k as 'common:ok');\n"
       }
     ];
 
@@ -980,5 +1075,87 @@ describe('FastGPT root ESLint governance rules', () => {
       const errors = messages.filter((message) => message.severity === 2);
       expect(errors, `Unexpected ESLint false positive for: ${testCase.name}`).toEqual([]);
     }
+  });
+
+  it('reports fastgpt/no-t-as-any strictly on the cast annotation span decoupled from multi-line input expressions', async () => {
+    const asAnyMessages = await lintSnippet({
+      filePath: 'projects/app/src/pageComponents/demo/MultiLineAs.tsx',
+      code: [
+        'export const run = (t: (k: string) => string, getKey: (v: string) => string, foo: string) =>',
+        '  t(',
+        '    getKey(',
+        '      foo',
+        '    ) as any',
+        '  );',
+        ''
+      ].join('\n')
+    });
+    const asAnyHits = asAnyMessages.filter(
+      (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-t-as-any'
+    );
+    expect(asAnyHits).toEqual([
+      expect.objectContaining({
+        line: 5,
+        endLine: 5,
+        column: 7,
+        endColumn: 13
+      })
+    ]);
+
+    const angleMessages = await lintSnippet({
+      filePath: 'packages/web/components/demo/multiLineAngle.ts',
+      code: [
+        'type ParseKeys<Ns = string> = Ns;',
+        'export const run = (t: (k: ParseKeys) => string, getKey: (v: string) => string, foo: string) =>',
+        '  t(',
+        "    <ParseKeys<'common'>>getKey(",
+        '      foo',
+        '    )',
+        '  );',
+        ''
+      ].join('\n')
+    });
+    const angleHits = angleMessages.filter(
+      (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-t-as-any'
+    );
+    expect(angleHits).toEqual([
+      expect.objectContaining({
+        line: 4,
+        endLine: 4,
+        column: 5,
+        endColumn: 26
+      })
+    ]);
+
+    const chainedMessages = await lintSnippet({
+      filePath: 'packages/web/components/demo/multiLineChainedCast.ts',
+      code: [
+        'type ParseKeys = string;',
+        'export const run = (t: (k: ParseKeys) => string, key: string) =>',
+        '  t(',
+        '    <ParseKeys>(',
+        '      key as any',
+        '    )',
+        '  );',
+        ''
+      ].join('\n')
+    });
+    const chainedHits = chainedMessages.filter(
+      (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-t-as-any'
+    );
+    expect(chainedHits).toEqual([
+      expect.objectContaining({
+        line: 4,
+        endLine: 4,
+        column: 5,
+        endColumn: 16
+      }),
+      expect.objectContaining({
+        line: 5,
+        endLine: 5,
+        column: 11,
+        endColumn: 17
+      })
+    ]);
   });
 });

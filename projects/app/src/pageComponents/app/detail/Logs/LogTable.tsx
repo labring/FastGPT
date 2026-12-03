@@ -35,7 +35,7 @@ import {
 } from '@fastgpt/web/components/common/TagFilter';
 import SingleSelectFilter from '@fastgpt/web/components/common/TagFilter/SingleSelectFilter';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import { useDebounce, useEventListener, useLocalStorageState } from 'ahooks';
 import { getLogKeys, searchAppChatLogs } from '@/web/core/app/api/log';
 import type { AppLogKeysType } from '@fastgpt/global/core/app/logs/type';
@@ -92,7 +92,7 @@ const LogSearchInput = React.memo(
     searchType: AppChatLogSearchType;
     setSearchType: (value: AppChatLogSearchType) => void;
   }) => {
-    const { t } = useTranslation();
+    const { t } = useSafeTranslation();
     const [value, setValue] = useState('');
     const debouncedValue = useDebounce(value, { wait: 400 });
 
@@ -153,7 +153,7 @@ const LogTable = ({
   showSourceSelector = true,
   px = [4, 8]
 }: LogTableProps) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const labels = useCommonFilterLabels();
   const { feConfigs } = useSystemStore();
 
@@ -170,7 +170,7 @@ const LogTable = ({
   const sourceOptions = useMemo(
     () =>
       Object.entries(ChatSourceMap).map(([key, value]) => ({
-        label: t(value.name as any),
+        label: t(value.name),
         value: key as ChatSourceEnum
       })),
     [t]
@@ -258,7 +258,7 @@ const LogTable = ({
           Object.entries(ChatSourceMap).map(([key, config]) => [
             key,
             {
-              label: t(config.name as any)
+              label: t(config.name)
             }
           ])
         ),

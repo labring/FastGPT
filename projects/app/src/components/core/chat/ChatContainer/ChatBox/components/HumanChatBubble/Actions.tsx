@@ -1,6 +1,6 @@
 import { Box, Flex } from '@chakra-ui/react';
 import dayjs from 'dayjs';
-import { useTranslation } from 'next-i18next';
+import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import { useCopyData } from '@fastgpt/web/hooks/useCopyData';
@@ -21,7 +21,7 @@ const HumanChatBubbleActions = ({
   canEdit = true,
   isAlwaysVisible = false
 }: HumanChatBubbleActionsProps) => {
-  const { t } = useTranslation();
+  const { t } = useSafeTranslation();
   const { copyData } = useCopyData();
 
   return (
@@ -43,9 +43,12 @@ const HumanChatBubbleActions = ({
     >
       {chatTime && (
         <Box>
-          {t(formatTimeToChatItemTime(chatTime) as any, {
-            time: dayjs(chatTime).format('HH:mm')
-          }).replace('#', ':')}
+          {(() => {
+            const formattedTime = formatTimeToChatItemTime(chatTime);
+            return formattedTime === 'common:yesterday_detail_time'
+              ? t('common:yesterday_detail_time', { time: dayjs(chatTime).format('HH:mm') })
+              : formattedTime.replace('#', ':');
+          })()}
         </Box>
       )}
       <Flex alignItems={'center'} gap={1}>

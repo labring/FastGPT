@@ -389,7 +389,7 @@ const TemplateMarket = ({
                         fontWeight={'medium'}
                         fontSize={'14px'}
                       >
-                        {t(item.typeName as any)}
+                        {t(item.typeName)}
                       </Box>
                       <Grid
                         gridTemplateColumns={[
