@@ -164,7 +164,7 @@ const LightRowTabs = <ValueType = string,>({
                 <Avatar src={item.icon} alt={''} w={'1.25rem'} borderRadius={'sm'} mr={1} />
               </>
             )}
-            <Box>{typeof item.label === 'string' ? t(item.label) : item.label}</Box>
+            <Box>{t(item.label)}</Box>
           </Flex>
         ))}
       </Grid>

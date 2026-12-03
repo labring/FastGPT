@@ -79,7 +79,7 @@ const MyRadio = ({
           )}
           <Box pr={hiddenCircle ? 0 : 2} flex={'1 0 0'}>
             <Box fontSize={'sm'} color={'myGray.800'}>
-              {typeof item.title === 'string' ? t(item.title) : item.title}
+              {t(item.title)}
             </Box>
             {!!item.desc && (
               <Box fontSize={'mini'} color={'myGray.500'} lineHeight={1.2}>

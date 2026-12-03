@@ -126,8 +126,8 @@ const InputRender = (props: InputRenderProps) => {
       props.list || props.enums?.map((item) => ({ label: item.value, value: item.value })) || [];
     const list = rawList.map((item) => ({
       ...item,
-      label: typeof item.label === 'string' ? t(item.label) : item.label,
-      description: typeof item.description === 'string' ? t(item.description) : item.description
+      label: t(item.label),
+      description: t(item.description)
     }));
     return (
       <MySelect

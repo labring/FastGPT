@@ -1,20 +1,22 @@
 import { useTranslation as useNextTranslation } from 'next-i18next';
 import type { TFunction } from 'i18next';
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { I18N_NAMESPACES_MAP } from '../i18n/constants';
 
-export type SafeTranslation<T extends TFunction> = T &
-  ((key: string | null | undefined, ...args: any[]) => string);
+export type SafeTranslation<T extends TFunction> = T & {
+  (key: string | null | undefined, ...args: any[]): string;
+  (key: ReactNode, ...args: any[]): ReactNode;
+};
 
 /**
- * 为 i18next 翻译函数增加动态 key 兜底：空值返回空字符串，未知 namespace 原样返回，避免业务数据中的
- * 未注册翻译 key 触发异常或渲染为空字符串。
+ * 为 i18next 翻译函数增加动态 key 与 ReactNode 兜底：空值返回空字符串，非字符串（如 ReactElement）
+ * 原样透传，未知 namespace 原样返回，避免业务数据中的未注册翻译 key 触发异常或渲染为空字符串。
  */
 export const createSafeTranslation = <T extends TFunction>(originalT: T): SafeTranslation<T> => {
   const translate = originalT as unknown as (key: string, ...args: any[]) => string;
-  const t = (key: unknown, ...args: any[]): string => {
+  const t = (key: unknown, ...args: any[]): ReactNode => {
     if (key === null || key === undefined) return '';
-    if (typeof key !== 'string') return String(key);
+    if (typeof key !== 'string') return key as ReactNode;
     if (!key) return '';
 
     const ns = key.split(':')[0];

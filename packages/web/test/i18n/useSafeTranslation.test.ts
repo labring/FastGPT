@@ -82,6 +82,14 @@ describe('useSafeTranslation', () => {
     expect(safeT(nullableKey)).toBe('');
     expect(safeT('toString:foo')).toBe('toString:foo');
   });
+
+  it('传入 ReactElement 时原样返回元素引用，传入字符串时正常翻译', () => {
+    const safeT = createSafeTranslation(i18n.t.bind(i18n));
+    const customNode = createElement('span', null, 'Custom');
+
+    expect(safeT(customNode)).toBe(customNode);
+    expect(safeT('account:personal_information')).toBe('Personal information');
+  });
 });
 
 describe('useSafeTranslation with SSR member-name resources', () => {
