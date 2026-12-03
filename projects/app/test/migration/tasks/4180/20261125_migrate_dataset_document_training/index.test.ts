@@ -1349,14 +1349,17 @@ describe('文档级训练存量迁移', () => {
     expect(await usages.countDocuments()).toBe(2);
   });
 
-  it('迁移账单按合法 ObjectId 与历史模型名分别写入 modelId 和 model', async () => {
+  it('迁移账单按来源字段区分合法 ObjectId 与历史模型名（含形似 ObjectId 的名称）', async () => {
     const db = getDb();
     const vectorObjectId = id(201);
     const agentObjectId = id(202);
+    const vlmObjectId = id(209);
     const modernDatasetId = id(203);
     const modernCollectionId = id(204);
     const legacyDatasetId = id(205);
     const legacyCollectionId = id(206);
+    const hexLikeVectorModel = '0123456789abcdef01234567';
+    const hexLikeVlmModel = 'fedcba9876543210fedcba98';
 
     await db.collection('datasets').insertMany([
       {
@@ -1364,14 +1367,16 @@ describe('文档级训练存量迁移', () => {
         teamId: scope.teamId,
         type: 'dataset',
         vectorModelId: vectorObjectId,
-        agentModelId: String(agentObjectId)
+        agentModelId: String(agentObjectId),
+        vlmModelId: String(vlmObjectId)
       },
       {
         _id: legacyDatasetId,
         teamId: scope.teamId,
         type: 'dataset',
-        vectorModel: 'text-embedding-3-small',
-        agentModel: 'qwen3.6-flash'
+        vectorModel: hexLikeVectorModel,
+        agentModel: 'qwen3.6-flash',
+        vlmModel: hexLikeVlmModel
       }
     ]);
     await db.collection('dataset_collections').insertMany([
@@ -1432,10 +1437,15 @@ describe('文档级训练存量迁移', () => {
       .find({ usageId: modernUsage!._id })
       .sort({ itemType: 1 })
       .toArray();
-    expect(modernItems).toHaveLength(4);
-    expect(modernItems[0]).toMatchObject({ modelId: String(vectorObjectId) });
-    expect(modernItems[0]).not.toHaveProperty('model');
-    expect(modernItems.slice(1).every((item) => item.modelId === String(agentObjectId))).toBe(true);
+    expect(modernItems).toHaveLength(6);
+    expect(modernItems.map((item) => [item.itemType, item.modelId])).toEqual([
+      [1, String(vectorObjectId)],
+      [2, String(agentObjectId)],
+      [3, String(agentObjectId)],
+      [4, String(vlmObjectId)],
+      [5, String(agentObjectId)],
+      [6, String(vlmObjectId)]
+    ]);
     expect(modernItems.every((item) => item.model === undefined)).toBe(true);
 
     const legacyItems = await db
@@ -1443,10 +1453,15 @@ describe('文档级训练存量迁移', () => {
       .find({ usageId: legacyUsage!._id })
       .sort({ itemType: 1 })
       .toArray();
-    expect(legacyItems).toHaveLength(4);
-    expect(legacyItems[0]).toMatchObject({ model: 'text-embedding-3-small' });
-    expect(legacyItems[0]).not.toHaveProperty('modelId');
-    expect(legacyItems.slice(1).every((item) => item.model === 'qwen3.6-flash')).toBe(true);
+    expect(legacyItems).toHaveLength(6);
+    expect(legacyItems.map((item) => [item.itemType, item.model])).toEqual([
+      [1, hexLikeVectorModel],
+      [2, 'qwen3.6-flash'],
+      [3, 'qwen3.6-flash'],
+      [4, hexLikeVlmModel],
+      [5, 'qwen3.6-flash'],
+      [6, hexLikeVlmModel]
+    ]);
     expect(legacyItems.every((item) => item.modelId === undefined)).toBe(true);
   });
 });
