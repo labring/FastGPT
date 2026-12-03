@@ -68,24 +68,18 @@ vi.mock('@chakra-ui/react', () => ({
   Button: ({ children, onClick }: React.PropsWithChildren<{ onClick?: () => void }>) =>
     React.createElement('button', { onClick }, children),
   Flex: ({
+    as,
+    type,
     children,
     onClick,
-    onKeyDown,
-    role,
-    tabIndex,
     'aria-expanded': ariaExpanded
   }: React.PropsWithChildren<{
+    as?: 'button';
+    type?: 'button' | 'submit' | 'reset';
     onClick?: () => void;
-    onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>;
-    role?: string;
-    tabIndex?: number;
     'aria-expanded'?: boolean;
   }>) =>
-    React.createElement(
-      'div',
-      { onClick, onKeyDown, role, tabIndex, 'aria-expanded': ariaExpanded },
-      children
-    ),
+    React.createElement(as || 'div', { type, onClick, 'aria-expanded': ariaExpanded }, children),
   HStack: ({ children }: React.PropsWithChildren) => React.createElement('div', null, children),
   SimpleGrid: ({ children }: React.PropsWithChildren) => React.createElement('div', null, children),
   Text: ({ children }: React.PropsWithChildren) => React.createElement('span', null, children),
@@ -1222,7 +1216,7 @@ describe('ModerationPolicy page', () => {
     });
   });
 
-  it('makes the entire active-service row toggle the plugin list when plugins exist, and keeps chevron single-toggle', async () => {
+  it('renders the active-service row as a native button that toggles the plugin list when plugins exist, and keeps chevron single-toggle', async () => {
     const keywordPlugin: AdminModerationPluginItemType = {
       pluginId: 'keyword',
       source: 'system',
@@ -1256,16 +1250,18 @@ describe('ModerationPolicy page', () => {
     ) as HTMLElement;
     expect(activeServiceLabel).toBeTruthy();
 
-    const row = activeServiceLabel.closest('[role="button"]') as HTMLElement;
-    expect(row).not.toBeNull();
-    expect(row.getAttribute('aria-expanded')).toBe('true');
+    const rowButton = activeServiceLabel.closest('button') as HTMLButtonElement;
+    expect(rowButton).not.toBeNull();
+    expect(rowButton.getAttribute('type')).toBe('button');
+    expect(rowButton.getAttribute('role')).toBeNull();
+    expect(rowButton.getAttribute('aria-expanded')).toBe('true');
 
     // Clicking the left label collapses the list
     await act(async () => {
       activeServiceLabel.click();
     });
     expect(host.querySelector('[data-plugin-row="keyword"]')).toBeNull();
-    expect(row.getAttribute('aria-expanded')).toBe('false');
+    expect(rowButton.getAttribute('aria-expanded')).toBe('false');
 
     // Clicking the chevron icon expands it cleanly (no double toggle)
     const expandIcon = host.querySelector(
@@ -1275,25 +1271,29 @@ describe('ModerationPolicy page', () => {
       expandIcon.click();
     });
     expect(host.querySelector('[data-plugin-row="keyword"]')).not.toBeNull();
-    expect(row.getAttribute('aria-expanded')).toBe('true');
+    expect(rowButton.getAttribute('aria-expanded')).toBe('true');
 
-    // Pressing Enter / Space on the row toggles it via keyboard
+    // Holding Space (repeated keydown) does not fire manual toggle handlers on a native button
     await act(async () => {
-      row.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    });
-    expect(host.querySelector('[data-plugin-row="keyword"]')).toBeNull();
-
-    await act(async () => {
-      row.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+      rowButton.dispatchEvent(
+        new dom.window.KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true })
+      );
     });
     expect(host.querySelector('[data-plugin-row="keyword"]')).not.toBeNull();
+
+    // Activating the native button directly collapses the list
+    await act(async () => {
+      rowButton.click();
+    });
+    expect(host.querySelector('[data-plugin-row="keyword"]')).toBeNull();
+    expect(rowButton.getAttribute('aria-expanded')).toBe('false');
 
     await act(async () => {
       root.unmount();
     });
   });
 
-  it('does not collapse the empty state when clicking the active-service row with no plugins', async () => {
+  it('renders a static row and does not collapse the empty state when no plugins exist', async () => {
     mocks.policyData = {
       ...DefaultSystemModerationPolicy,
       enabled: true,
@@ -1316,6 +1316,7 @@ describe('ModerationPolicy page', () => {
       (el) => el.textContent === 'admin:moderation.active_service'
     ) as HTMLElement;
     expect(activeServiceLabel).toBeTruthy();
+    expect(activeServiceLabel.closest('button')).toBeNull();
     expect(activeServiceLabel.closest('[role="button"]')).toBeNull();
     expect(host.textContent).toContain('admin:moderation.empty_plugins');
 

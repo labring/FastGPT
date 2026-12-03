@@ -455,6 +455,16 @@ export const ModerationPolicy = () => {
   const handleToggleList = () => {
     setIsListCollapsed((prev) => !prev);
   };
+  const activeServiceInfo = (
+    <Flex alignItems={'center'} gap={2}>
+      <Text fontSize={'sm'} fontWeight={'medium'} color={'myGray.900'}>
+        {t('admin:moderation.active_service')}
+      </Text>
+      <Text fontSize={'sm'} color={'myGray.600'}>
+        {activePlugin?.name || policy.activePluginId || t('admin:moderation.please_add_plugin')}
+      </Text>
+    </Flex>
+  );
 
   return (
     <>
@@ -484,61 +494,54 @@ export const ModerationPolicy = () => {
           {policy.enabled && (
             <>
               {/* 当前生效服务 & 全部收起/展开 */}
-              <Flex
-                alignItems={'center'}
-                justifyContent={'space-between'}
-                mt={4}
-                minH={'32px'}
-                px={2}
-                mx={-2}
-                borderRadius={'md'}
-                transition={'background-color 0.2s'}
-                cursor={canToggleList ? 'pointer' : undefined}
-                userSelect={canToggleList ? 'none' : undefined}
-                _hover={canToggleList ? { bg: 'myGray.50' } : undefined}
-                role={canToggleList ? 'button' : undefined}
-                tabIndex={canToggleList ? 0 : undefined}
-                aria-expanded={canToggleList ? !isListCollapsed : undefined}
-                onClick={canToggleList ? handleToggleList : undefined}
-                onKeyDown={
-                  canToggleList
-                    ? (e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          handleToggleList();
-                        }
-                      }
-                    : undefined
-                }
-              >
-                <Flex alignItems={'center'} gap={2}>
-                  <Text fontSize={'sm'} fontWeight={'medium'} color={'myGray.900'}>
-                    {t('admin:moderation.active_service')}
-                  </Text>
-                  <Text fontSize={'sm'} color={'myGray.600'}>
-                    {activePlugin?.name ||
-                      policy.activePluginId ||
-                      t('admin:moderation.please_add_plugin')}
-                  </Text>
-                </Flex>
+              {canToggleList ? (
+                <Box mt={4} mx={-2}>
+                  <Flex
+                    as={'button'}
+                    type={'button'}
+                    w={'full'}
+                    alignItems={'center'}
+                    justifyContent={'space-between'}
+                    textAlign={'left'}
+                    minH={'32px'}
+                    px={2}
+                    borderRadius={'md'}
+                    bg={'transparent'}
+                    transition={'background-color 0.2s'}
+                    cursor={'pointer'}
+                    userSelect={'none'}
+                    _hover={{ bg: 'myGray.50' }}
+                    _focusVisible={{
+                      outline: '2px solid',
+                      outlineColor: 'primary.500',
+                      outlineOffset: '2px'
+                    }}
+                    aria-expanded={!isListCollapsed}
+                    onClick={handleToggleList}
+                  >
+                    {activeServiceInfo}
 
-                {/* 收起/展开列表图标 */}
-                {canToggleList && (
-                  <Flex alignItems={'center'} gap={1} color={'myGray.600'} fontSize={'xs'}>
-                    <MyIcon
-                      name="core/chat/chevronDown"
-                      w={'24px'}
-                      aria-label={
-                        isListCollapsed
-                          ? t('admin:moderation.expand_list')
-                          : t('admin:moderation.collapse_all')
-                      }
-                      transform={isListCollapsed ? 'rotate(-90deg)' : 'rotate(0deg)'}
-                      transition={'transform 0.2s'}
-                    />
+                    {/* 收起/展开列表图标 */}
+                    <Flex alignItems={'center'} gap={1} color={'myGray.600'} fontSize={'xs'}>
+                      <MyIcon
+                        name="core/chat/chevronDown"
+                        w={'24px'}
+                        aria-label={
+                          isListCollapsed
+                            ? t('admin:moderation.expand_list')
+                            : t('admin:moderation.collapse_all')
+                        }
+                        transform={isListCollapsed ? 'rotate(-90deg)' : 'rotate(0deg)'}
+                        transition={'transform 0.2s'}
+                      />
+                    </Flex>
                   </Flex>
-                )}
-              </Flex>
+                </Box>
+              ) : (
+                <Flex alignItems={'center'} justifyContent={'space-between'} mt={4} minH={'32px'}>
+                  {activeServiceInfo}
+                </Flex>
+              )}
 
               {/* 插件管理列表 (受折叠状态控制) */}
               {!isListCollapsed && (
