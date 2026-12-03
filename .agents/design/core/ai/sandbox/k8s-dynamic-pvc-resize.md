@@ -87,12 +87,12 @@ Kubernetes 运行时下，Agent Sandbox 持久卷统一挂载于 `$HOME`（`/hom
 ## 4. 模块实现概览
 
 ### 4.1 `fastgpt-ide-agent`
-- [disk.rs](../../../../../projects/fastgpt-ide-agent/src/disk.rs) & [main.rs](../../../../../projects/fastgpt-ide-agent/src/main.rs)：复用 `Cargo.lock` 既有 `rustix`（零 `unsafe`）提供 `GET /filesystem-usage` 返回 `{ totalBytes, availableBytes, usedBytes }`；启动时先 `TcpListener::bind` 监听 `1318`/`1319` 再落盘 `.fastgpt-ide-agent-password`，消除 `execd_run_as_init = true` 冷启动窗口；`GET /disk-usage` 保持纯净 Docker 目录扫描语义。
-- [archive.rs](../../../../../projects/fastgpt-ide-agent/src/archive.rs)：遍历 `Error::source()` 链透传内层 `io::Error`（如 `No space left on device (os error 28)`），确保冷归档/Skill 解压 `ENOSPC` 自动扩容重试可靠触发。
+- [disk.rs](../../../../../pro/fastgpt-ide-agent/src/disk.rs) & [main.rs](../../../../../pro/fastgpt-ide-agent/src/main.rs)：复用 `Cargo.lock` 既有 `rustix`（零 `unsafe`）提供 `GET /filesystem-usage` 返回 `{ totalBytes, availableBytes, usedBytes }`；启动时先 `TcpListener::bind` 监听 `1318`/`1319` 再落盘 `.fastgpt-ide-agent-password`，消除 `execd_run_as_init = true` 冷启动窗口；`GET /disk-usage` 保持纯净 Docker 目录扫描语义。
+- [archive.rs](../../../../../pro/fastgpt-ide-agent/src/archive.rs)：遍历 `Error::source()` 链透传内层 `io::Error`（如 `No space left on device (os error 28)`），确保冷归档/Skill 解压 `ENOSPC` 自动扩容重试可靠触发。
 
 ### 4.2 共享卷契约、`volume-manager` 与 `OpenSandboxClient`
 - [volume.ts](../../../../../packages/global/core/ai/sandbox/volume.ts)：定义 `SandboxVolumeResizeRequestSchema`、`SandboxVolumeResizeResponseSchema`（`{ claimName, resized, capacityBytes? }`）与 `SandboxVolumeInspectResponseSchema`（`{ claimName, capacityBytes?, fileSystemResizePending? }`，Docker 仅返回 `claimName`）。
-- [K8sVolumeDriver.ts](../../../../../projects/volume-manager/src/drivers/K8sVolumeDriver.ts) & [volumes.ts](../../../../../projects/volume-manager/src/routes/volumes.ts) & [volume/service.ts](../../../../../packages/service/core/ai/sandbox/infrastructure/volume/service.ts)：`IVolumeDriver` 统一提供 `inspect` 与 K8s 专用 `resize`（Docker 返回 `400`）；[volume-manager/README.md](../../../../../projects/volume-manager/README.md) 保持 PVC-only Namespace Role（`persistentvolumeclaims: get/list/create/patch/delete`）。
+- [K8sVolumeDriver.ts](../../../../../pro/volume-manager/src/drivers/K8sVolumeDriver.ts) & [volumes.ts](../../../../../pro/volume-manager/src/routes/volumes.ts) & [volume/service.ts](../../../../../packages/service/core/ai/sandbox/infrastructure/volume/service.ts)：`IVolumeDriver` 统一提供 `inspect` 与 K8s 专用 `resize`（Docker 返回 `400`）；[volume-manager/README.md](../../../../../pro/volume-manager/README.md) 保持 PVC-only Namespace Role（`persistentvolumeclaims: get/list/create/patch/delete`）。
 - [opensandbox.ts](../../../../../packages/service/core/ai/sandbox/infrastructure/opensandbox/opensandbox.ts)：封装 `patchMetadata(patch)` 方法并暴露 `sandboxId` / `workspaceClaimName` / `sourceType`。
 
 ### 4.3 统一 BullMQ 队列 DAL 与 Worker 注册

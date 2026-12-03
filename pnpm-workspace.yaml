@@ -5,11 +5,11 @@ packages:
   - projects/code-sandbox
   - projects/marketplace
   - projects/mcp_server
-  - projects/volume-manager
   - pro/admin
   - pro/sso
   - pro/browser-sandbox
   - pro/license-server
+  - pro/volume-manager
 
   - cli
   - document/

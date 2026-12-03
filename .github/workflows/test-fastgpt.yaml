@@ -16,7 +16,6 @@ on:
       - 'packages/workflow-core/**'
       - 'cli/**'
       - 'projects/app/**'
-      - 'projects/volume-manager/**'
       - 'sdk/**'
       - 'test/**'
       - 'scripts/eslint/**'

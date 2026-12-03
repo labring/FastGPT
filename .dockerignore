@@ -26,7 +26,7 @@ yarn-error.log*
 **/coverage
 projects/app/worker
 pro/admin/worker
-projects/volume-manager/dist
+pro/volume-manager/dist
 
 # Rust build artifacts (忽略 Rust target 编译输出目录)
 **/target
