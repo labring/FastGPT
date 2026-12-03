@@ -10,8 +10,6 @@ import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
 import { copyAvatarImage } from '@fastgpt/service/common/file/image/controller';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   CopyAppBodySchema,
@@ -44,48 +42,42 @@ async function handler(req: ApiRequestProps<CopyAppBodyType>): Promise<CopyAppRe
     ? await authApp({ req, appId: app.parentId, per: WritePermissionVal, authToken: true })
     : await authUserPer({ req, authToken: true, per: TeamAppCreatePermissionVal });
 
-  const { appId } = await mongoSessionRun(async (session) => {
-    const draftWorkflow = await getAppDraftWorkflow(app._id, app);
-    assertWorkflowDocumentStructure(draftWorkflow);
+  const draftWorkflow = await getAppDraftWorkflow(app._id, app);
+  assertWorkflowDocumentStructure(draftWorkflow);
 
-    const avatar = await copyAvatarImage({
-      teamId,
-      imageUrl: app.avatar,
-      temporary: true,
-      session
-    });
+  const storageNodes = (() => {
+    if (app.type === AppTypeEnum.mcpToolSet) {
+      return encodeMcpToolSetNodesForStorage(draftWorkflow.nodes);
+    }
+    if (app.type === AppTypeEnum.httpToolSet) {
+      return encodeHttpToolSetNodesForStorage(draftWorkflow.nodes);
+    }
+    // 普通应用必须写入 onCreateApp 清洗后的 workflow，不能用原始存储数据绕过模型校验。
+    return undefined;
+  })();
 
-    const storageNodes = (() => {
-      if (app.type === AppTypeEnum.mcpToolSet) {
-        return encodeMcpToolSetNodesForStorage(draftWorkflow.nodes);
-      }
-      if (app.type === AppTypeEnum.httpToolSet) {
-        return encodeHttpToolSetNodesForStorage(draftWorkflow.nodes);
-      }
-      // 普通应用必须写入 onCreateApp 清洗后的 workflow，不能用原始存储数据绕过模型校验。
-      return undefined;
-    })();
-    const appId = await onCreateApp({
-      parentId: app.parentId,
-      name: app.name + ' Copy',
-      intro: app.intro,
-      avatar,
-      type: app.type,
-      nodes: draftWorkflow.nodes,
-      storageNodes,
-      edges: draftWorkflow.edges,
-      chatConfig: draftWorkflow.chatConfig,
-      referenceSnapshots: draftWorkflow.referenceSnapshots,
-      teamId,
-      tmbId,
-      isRoot,
-      pluginData: app.pluginData,
-      session
-    });
+  // 头像在配额锁与事务外带 TTL 拷贝，由 onCreateApp 在同一事务内 refreshAvatar 移除 TTL。
+  const avatar = await copyAvatarImage({
+    teamId,
+    imageUrl: app.avatar,
+    temporary: true
+  });
 
-    await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
-
-    return { appId };
+  const appId = await onCreateApp({
+    parentId: app.parentId,
+    name: app.name + ' Copy',
+    intro: app.intro,
+    avatar,
+    type: app.type,
+    nodes: draftWorkflow.nodes,
+    storageNodes,
+    edges: draftWorkflow.edges,
+    chatConfig: draftWorkflow.chatConfig,
+    referenceSnapshots: draftWorkflow.referenceSnapshots,
+    teamId,
+    tmbId,
+    isRoot,
+    pluginData: app.pluginData
   });
 
   (async () => {

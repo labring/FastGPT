@@ -1,5 +1,4 @@
 import { authUserPer } from '@fastgpt/service/support/permission/user/auth';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { NextAPI } from '@/service/middleware/entry';
@@ -36,33 +35,28 @@ async function handler(
     ? await authApp({ req, appId: parentId, per: WritePermissionVal, authToken: true })
     : await authUserPer({ req, authToken: true, per: TeamAppCreatePermissionVal });
 
-  const httpToolsetId = await mongoSessionRun(async (session) => {
-    const toolSetRuntimeNode = getHTTPToolSetRuntimeNode({
-      name,
-      avatar: avatar ?? undefined,
-      toolList: [],
-      ...(createType === HttpToolTypeEnum.batch && {
-        baseUrl: '',
-        apiSchemaStr: '',
-        customHeaders: '{}',
-        headerSecret: {}
-      })
-    });
-    const httpToolsetId = await onCreateApp({
-      parentId,
-      name,
-      avatar: avatar ?? undefined,
-      intro: intro ?? undefined,
-      teamId,
-      tmbId,
-      type: AppTypeEnum.httpToolSet,
-      nodes: [toolSetRuntimeNode],
-      storageNodes: encodeHttpToolSetNodesForStorage([toolSetRuntimeNode]),
-      inheritPermission,
-      session
-    });
-
-    return httpToolsetId;
+  const toolSetRuntimeNode = getHTTPToolSetRuntimeNode({
+    name,
+    avatar: avatar ?? undefined,
+    toolList: [],
+    ...(createType === HttpToolTypeEnum.batch && {
+      baseUrl: '',
+      apiSchemaStr: '',
+      customHeaders: '{}',
+      headerSecret: {}
+    })
+  });
+  const httpToolsetId = await onCreateApp({
+    parentId,
+    name,
+    avatar: avatar ?? undefined,
+    intro: intro ?? undefined,
+    teamId,
+    tmbId,
+    type: AppTypeEnum.httpToolSet,
+    nodes: [toolSetRuntimeNode],
+    storageNodes: encodeHttpToolSetNodesForStorage([toolSetRuntimeNode]),
+    inheritPermission
   });
 
   pushTrack.createApp({

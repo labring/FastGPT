@@ -6,7 +6,6 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { onCreateApp, onUpdateAppWorkflow } from './create';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { copyAvatarImage } from '@fastgpt/service/common/file/image/controller';
-import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 import {
   TransitionWorkflowBodySchema,
@@ -38,37 +37,28 @@ async function handler(
   const draftWorkflow = await getAppDraftWorkflow(app._id, app);
   assertWorkflowDocumentStructure(draftWorkflow);
   if (createNew) {
-    const { appId } = await mongoSessionRun(async (session) => {
-      // Copy avatar
-      const avatar = await copyAvatarImage({
-        teamId,
-        imageUrl: app.avatar,
-        temporary: true,
-        session
-      });
-
-      const appId = await onCreateApp({
-        parentId: app.parentId,
-        name: app.name + ' Copy',
-        avatar,
-        type: AppTypeEnum.workflow,
-        nodes: draftWorkflow.nodes,
-        edges: draftWorkflow.edges,
-        chatConfig: draftWorkflow.chatConfig,
-        referenceSnapshots: draftWorkflow.referenceSnapshots,
-        teamId,
-        tmbId,
-        isRoot,
-        session
-      });
-      await getS3AvatarSource().refreshAvatar(avatar, undefined, session);
-
-      return {
-        appId
-      };
+    // 头像在配额锁与事务外带 TTL 拷贝，由 onCreateApp 在同一事务内 refreshAvatar 移除 TTL。
+    const avatar = await copyAvatarImage({
+      teamId,
+      imageUrl: app.avatar,
+      temporary: true
     });
 
-    return TransitionWorkflowResponseSchema.parse({ id: appId });
+    const newAppId = await onCreateApp({
+      parentId: app.parentId,
+      name: app.name + ' Copy',
+      avatar,
+      type: AppTypeEnum.workflow,
+      nodes: draftWorkflow.nodes,
+      edges: draftWorkflow.edges,
+      chatConfig: draftWorkflow.chatConfig,
+      referenceSnapshots: draftWorkflow.referenceSnapshots,
+      teamId,
+      tmbId,
+      isRoot
+    });
+
+    return TransitionWorkflowResponseSchema.parse({ id: newAppId });
   }
 
   await mongoSessionRun(async (session) => {
