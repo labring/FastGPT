@@ -1,4 +1,4 @@
-import { type Entry, fromBuffer, type ZipFile } from 'yauzl';
+import { preflightZipArchive } from './zipPreflight';
 
 const maxXlsxEntries = 10_000;
 const maxXmlTagBytes = 64 * 1024;
@@ -428,26 +428,6 @@ const createWorksheetInspector = ({
   };
 };
 
-const openZip = (buffer: Buffer) =>
-  new Promise<ZipFile>((resolve, reject) => {
-    fromBuffer(
-      buffer,
-      {
-        lazyEntries: true,
-        decodeStrings: true,
-        validateEntrySizes: true,
-        strictFileNames: true
-      },
-      (error, zip) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        resolve(zip);
-      }
-    );
-  });
-
 /**
  * 在 SheetJS 解析前流式检查 XLSX 归档解压量和真实 worksheet 坐标预算。
  * `dimension` 只参与输出范围计算，实际 cell/merge 坐标始终独立校验。
@@ -459,127 +439,57 @@ export const preflightXlsx = async ({
   buffer: Buffer;
   limits: XlsxPreflightLimits;
 }): Promise<XlsxPreflightResult> => {
-  const zip = await openZip(buffer);
+  let worksheetCount = 0;
+  let workbookCellCount = 0;
+  let workbookCellElementCount = 0;
+  let workbookMergedCellCount = 0;
 
-  return new Promise<XlsxPreflightResult>((resolve, reject) => {
-    let entriesRead = 0;
-    let worksheetCount = 0;
-    let workbookCellCount = 0;
-    let workbookCellElementCount = 0;
-    let workbookMergedCellCount = 0;
-    let uncompressedBytes = 0;
-    let settled = false;
+  const summary = await preflightZipArchive({
+    buffer,
+    maxEntries: maxXlsxEntries,
+    maxUncompressedBytes: limits.maxUncompressedBytes,
+    createEntryError: (kind, limit) =>
+      new Error(
+        kind === 'entries'
+          ? `XLSX exceeds the maximum ZIP entry limit of ${limit}`
+          : `XLSX exceeds the maximum uncompressed data limit of ${limit} bytes`
+      ),
+    createEntryInspector: (entry) => {
+      const inspector = createWorksheetInspector({
+        path: entry.fileName,
+        limits,
+        getRemainingCellElements: () => limits.maxCells - workbookCellElementCount,
+        getRemainingMergedCells: () => limits.maxMergedCells - workbookMergedCellCount
+      });
 
-    const fail = (error: unknown) => {
-      if (settled) return;
-      settled = true;
-      zip.close();
-      reject(error);
-    };
-
-    const readArchiveEntry = (entry: Entry) => {
-      zip.openReadStream(entry, (error, stream) => {
-        if (error) {
-          fail(error);
-          return;
-        }
-
-        const inspector = createWorksheetInspector({
-          path: entry.fileName,
-          limits,
-          getRemainingCellElements: () => limits.maxCells - workbookCellElementCount,
-          getRemainingMergedCells: () => limits.maxMergedCells - workbookMergedCellCount
-        });
-
-        stream.on('data', (chunk: Buffer) => {
-          if (chunk.length > limits.maxUncompressedBytes - uncompressedBytes) {
-            stream.destroy(
-              new Error(
-                `XLSX exceeds the maximum uncompressed data limit of ${limits.maxUncompressedBytes} bytes`
-              )
-            );
-            return;
-          }
-          uncompressedBytes += chunk.length;
-          try {
-            inspector.write(chunk);
-          } catch (error) {
-            stream.destroy(error as Error);
-          }
-        });
-        stream.once('error', fail);
-        stream.once('end', () => {
-          if (settled) return;
-          try {
-            const worksheet = inspector.finish();
-            if (worksheet) {
-              worksheetCount += 1;
-              if (worksheet.cellCount > limits.maxCells - workbookCellCount) {
-                throw new Error(
-                  `XLSX workbook exceeds the maximum cell limit of ${limits.maxCells}`
-                );
-              }
-              workbookCellCount += worksheet.cellCount;
-              workbookCellElementCount += worksheet.cellElementCount;
-              workbookMergedCellCount += worksheet.mergedCellCount;
+      return {
+        write: (chunk) => inspector.write(chunk),
+        finish: () => {
+          const worksheet = inspector.finish();
+          if (worksheet) {
+            worksheetCount += 1;
+            if (worksheet.cellCount > limits.maxCells - workbookCellCount) {
+              throw new Error(`XLSX workbook exceeds the maximum cell limit of ${limits.maxCells}`);
             }
-            zip.readEntry();
-          } catch (error) {
-            fail(error);
+            workbookCellCount += worksheet.cellCount;
+            workbookCellElementCount += worksheet.cellElementCount;
+            workbookMergedCellCount += worksheet.mergedCellCount;
           }
-        });
-      });
-    };
-
-    zip.once('error', fail);
-    zip.on('entry', (entry: Entry) => {
-      entriesRead += 1;
-      if (entriesRead > maxXlsxEntries) {
-        fail(new Error(`XLSX exceeds the maximum ZIP entry limit of ${maxXlsxEntries}`));
-        return;
-      }
-
-      const createdOnUnix = entry.versionMadeBy >>> 8 === 3;
-      const unixMode = entry.externalFileAttributes >>> 16;
-      const unixFileType = unixMode & 0xf000;
-      const isRegularFile =
-        !entry.fileName.endsWith('/') &&
-        (!createdOnUnix || unixFileType === 0 || unixFileType === 0x8000);
-      if (!isRegularFile) {
-        zip.readEntry();
-        return;
-      }
-
-      if (entry.uncompressedSize > limits.maxUncompressedBytes - uncompressedBytes) {
-        fail(
-          new Error(
-            `XLSX exceeds the maximum uncompressed data limit of ${limits.maxUncompressedBytes} bytes`
-          )
-        );
-        return;
-      }
-      readArchiveEntry(entry);
-    });
-    zip.once('end', () => {
-      if (settled) return;
-      settled = true;
+        }
+      };
+    },
+    onComplete: () => {
       if (worksheetCount === 0) {
-        reject(new Error('XLSX does not contain a worksheet'));
-        return;
+        throw new Error('XLSX does not contain a worksheet');
       }
-      resolve({
-        worksheetCount,
-        workbookCellCount,
-        workbookCellElementCount,
-        workbookMergedCellCount,
-        uncompressedBytes
-      });
-    });
-
-    if (zip.entryCount > maxXlsxEntries) {
-      fail(new Error(`XLSX exceeds the maximum ZIP entry limit of ${maxXlsxEntries}`));
-      return;
     }
-    zip.readEntry();
   });
+
+  return {
+    worksheetCount,
+    workbookCellCount,
+    workbookCellElementCount,
+    workbookMergedCellCount,
+    uncompressedBytes: summary.uncompressedBytes
+  };
 };
