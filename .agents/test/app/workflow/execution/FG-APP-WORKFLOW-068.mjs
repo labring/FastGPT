@@ -144,12 +144,20 @@ const handlers = {
       fileURLToPath(new URL('../../../../../projects/app/package.json', import.meta.url))
     );
     const tsx = req('tsx/cjs/api');
-    const runtime = tsx.require(
-      fileURLToPath(
-        new URL('../../../../../packages/global/core/workflow/runtime/utils.ts', import.meta.url)
+    const runtime = {
+      ...tsx.require(
+        fileURLToPath(
+          new URL('../../../../../packages/global/core/workflow/runtime/utils.ts', import.meta.url)
+        ),
+        fileURLToPath(import.meta.url)
       ),
-      fileURLToPath(import.meta.url)
-    );
+      ...tsx.require(
+        fileURLToPath(
+          new URL('../../../../../packages/global/common/workflow/runtime.ts', import.meta.url)
+        ),
+        fileURLToPath(import.meta.url)
+      )
+    };
     let nodes = runtime.storeNodes2RuntimeNodes(
       graph.nodes,
       runtime.getWorkflowEntryNodeIds(graph.nodes)

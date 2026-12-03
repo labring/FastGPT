@@ -85,7 +85,7 @@ export async function withWorkflowApp({
   }
 }
 
-/** 经实际提示按钮关闭可能初次展示的公告和引导，等画布入口可用。 */
+/** 经实际提示按钮关闭可能初次展示的公告和两步引导，等画布入口可用。 */
 export async function openWorkflowApp(page: Page, appId: string) {
   page.setDefaultTimeout(15_000);
   await page.addLocatorHandler(
@@ -100,16 +100,39 @@ export async function openWorkflowApp(page: Page, appId: string) {
       await dialog.getByRole('button', { name: '已读', exact: true }).click();
     }
   );
+  // 引导气泡位于弹窗层级之下，须先让高层弹窗（请绑定联系方式/系统消息）完成关闭，再依次关闭两步顺序引导。
+  const dismissGuideIfUnblocked = async (dialog: ReturnType<Page['locator']>) => {
+    const blockingModal = page
+      .locator('.chakra-modal__content-container')
+      .filter({ visible: true });
+    if ((await blockingModal.count()) > 0) return;
+    await dialog.getByRole('button', { name: '知道了', exact: true }).click();
+  };
   await page.addLocatorHandler(
     page.getByRole('dialog').filter({ hasText: '系统配置移到这里啦~' }),
-    async (dialog) => {
-      await dialog.getByRole('button', { name: '知道了', exact: true }).click();
-    }
+    dismissGuideIfUnblocked
   );
-  await page.goto(`/app/detail?appId=${appId}`);
+  await page.addLocatorHandler(
+    page.getByRole('dialog').filter({ hasText: 'AI 辅助生成' }),
+    dismissGuideIfUnblocked
+  );
+  await page.goto(`/app/detail?appId=${appId}`, { timeout: 45_000 });
   await expect(page.getByRole('button', { name: 'Expand', exact: true })).toBeVisible({
     timeout: 30_000
   });
+  // 主动完成首次进入时的公告和两步引导关闭，避免后续打开弹窗或切换窄屏视口时仍有残留引导。
+  const sysMsg = page.getByRole('dialog', { name: '系统消息', exact: true });
+  if (await sysMsg.isVisible().catch(() => false)) {
+    await sysMsg.getByRole('button', { name: '已读', exact: true }).click();
+    await expect(sysMsg).toBeHidden();
+  }
+  for (const guideText of ['系统配置移到这里啦~', 'AI 辅助生成']) {
+    const guide = page.getByRole('dialog').filter({ hasText: guideText });
+    if (await guide.isVisible().catch(() => false)) {
+      await guide.getByRole('button', { name: '知道了', exact: true }).click();
+      await expect(guide).toBeHidden();
+    }
+  }
 }
 
 /** 在视口内查找真实可命中的空白画布，避开节点、连线和控制器。 */
@@ -155,7 +178,18 @@ export function workflowEditor(page: Page, testInfo: TestInfo) {
     const [download] = await Promise.all([page.waitForEvent('download'), downloadOption.click()]);
     const file = await download.path();
     if (!file) throw new Error('导出 JSON 未产生文件');
-    return JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) as Graph;
+    const parsed: unknown = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      !('nodes' in parsed) ||
+      !Array.isArray(parsed.nodes) ||
+      !('edges' in parsed) ||
+      !Array.isArray(parsed.edges)
+    ) {
+      throw new Error('导出 JSON 缺少有效的 nodes/edges 结构');
+    }
+    return parsed as Graph;
   }
 
   /** 每个独立变体恢复指定图；以节点/视口实际稳定为准，不复用旧端口坐标。 */

@@ -75,12 +75,21 @@ await runNodeCase('FG-APP-WORKFLOW-060', {
     );
     const appId = await c.create('typed-variables', graph);
     const req = createRequire(new URL('../../../../../projects/app/package.json', import.meta.url));
-    const runtime = req('tsx/cjs/api').require(
-      fileURLToPath(
-        new URL('../../../../../packages/global/core/workflow/runtime/utils.ts', import.meta.url)
+    const tsx = req('tsx/cjs/api');
+    const runtime = {
+      ...tsx.require(
+        fileURLToPath(
+          new URL('../../../../../packages/global/core/workflow/runtime/utils.ts', import.meta.url)
+        ),
+        fileURLToPath(import.meta.url)
       ),
-      fileURLToPath(import.meta.url)
-    );
+      ...tsx.require(
+        fileURLToPath(
+          new URL('../../../../../packages/global/common/workflow/runtime.ts', import.meta.url)
+        ),
+        fileURLToPath(import.meta.url)
+      )
+    };
     for (const mode of ['debug', 'published']) {
       const chatId = c.run + '-' + mode;
       const file = await c.upload({ appId, chatId });

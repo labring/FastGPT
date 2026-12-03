@@ -13,7 +13,10 @@ const load = (path) =>
     fileURLToPath(new URL('../../../../../' + path, import.meta.url)),
     fileURLToPath(import.meta.url)
   );
-const runtime = load('packages/global/core/workflow/runtime/utils.ts');
+const runtime = {
+  ...load('packages/global/core/workflow/runtime/utils.ts'),
+  ...load('packages/global/common/workflow/runtime.ts')
+};
 const merge = load('packages/global/core/chat/utils/mergeNode.ts');
 const flatten = (rows) => rows.flatMap((row) => [row, ...flatten(merge.getChildrenResponses(row))]);
 

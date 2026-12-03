@@ -34,10 +34,13 @@ export async function workflowService(context, c) {
   process.chdir(repo + 'projects/app');
   const names = [
     'packages/dal/redis/runtime/connection.ts',
+    'packages/dal/db/runtime.ts',
+    'packages/service/common/db/dalRuntime.ts',
     'packages/service/common/mongo/index.ts',
     'projects/app/src/service/common/system/index.ts',
     'packages/service/common/s3/index.ts',
     'packages/global/core/workflow/runtime/utils.ts',
+    'packages/global/common/workflow/runtime.ts',
     'packages/service/support/user/team/utils.ts',
     'packages/service/core/workflow/dispatch/context/resource.ts',
     'packages/service/core/app/resource/utils.ts',
@@ -99,6 +102,33 @@ export async function workflowService(context, c) {
           args.path === 'axios'
         )
           return;
+        const workspaceDirs = [
+          'projects/app',
+          'packages/service',
+          'packages/dal',
+          'packages/global',
+          'sdk/otel',
+          'sdk/sandbox-adapter'
+        ];
+        const isRootPackage = args.path.split('/').length === (args.path.startsWith('@') ? 2 : 1);
+        // format: 'esm' 产物优先解析双模包的 ESM import 入口（含对象条件 exports['.'].import.default），
+        // 避免把 CJS dist 交给 Node ESM 导致命名导出 SyntaxError（如 pinyin-pro）。
+        if (isRootPackage) {
+          for (const directory of workspaceDirs) {
+            try {
+              const base = repo + directory + '/node_modules/' + args.path;
+              const pkg = JSON.parse(readFileSync(base + '/package.json', 'utf8'));
+              const rawImport = pkg.exports?.['.']?.import ?? pkg.exports?.import;
+              const esmEntry =
+                typeof rawImport === 'string'
+                  ? rawImport
+                  : typeof rawImport?.default === 'string'
+                    ? rawImport.default
+                    : undefined;
+              if (esmEntry) return { path: path.resolve(base, esmEntry), external: true };
+            } catch {}
+          }
+        }
         const importRequires =
           args.importer && path.isAbsolute(args.importer)
             ? [createRequire(args.importer), ...dependencyRequires]
@@ -108,21 +138,13 @@ export async function workflowService(context, c) {
             return { path: externalRequire.resolve(args.path), external: true };
           } catch {}
         }
-        // import-only ESM 包无法由 require.resolve 找到；保留其公开 import 入口，不改写依赖本身。
-        if (args.path.split('/').length === (args.path.startsWith('@') ? 2 : 1)) {
-          for (const directory of [
-            'projects/app',
-            'packages/service',
-            'packages/dal',
-            'packages/global',
-            'sdk/otel',
-            'sdk/sandbox-adapter'
-          ]) {
+        // import-only ESM 包无法由 require.resolve 找到；兜底解析公开 module/main 入口。
+        if (isRootPackage) {
+          for (const directory of workspaceDirs) {
             try {
               const base = repo + directory + '/node_modules/' + args.path;
               const pkg = JSON.parse(readFileSync(base + '/package.json', 'utf8'));
-              const entry =
-                pkg.exports?.['.']?.import ?? pkg.exports?.import ?? pkg.module ?? pkg.main;
+              const entry = pkg.module ?? pkg.main;
               if (typeof entry === 'string')
                 return { path: path.resolve(base, entry), external: true };
             } catch {}
@@ -172,7 +194,10 @@ export async function workflowService(context, c) {
     mongo.connectionLogMongo.set('autoIndex', false);
     mongo.connectionLogMongo.set('autoCreate', false);
   }
+  const dbRuntime = load('packages/dal/db/runtime.ts');
+  const { configureDalRuntime } = load('packages/service/common/db/dalRuntime.ts');
   context.cleanups.unshift(async () => {
+    await dbRuntime.closeDbRuntime();
     await redis.close();
     await mongo.connectionMongo.disconnect();
     await mongo.connectionLogMongo.disconnect();
@@ -181,13 +206,18 @@ export async function workflowService(context, c) {
   await stage('mongo-connected');
   await mongo.connectionLogMongo.connect(env.MONGODB_LOG_URI ?? env.MONGODB_URI);
   await stage('mongo-log-connected');
+  configureDalRuntime({ dialect: 'mongo', mainWriteUrl: env.MONGODB_URI });
+  await stage('dal-runtime-configured');
   const system = load('projects/app/src/service/common/system/index.ts');
   await stage('system-module-loaded');
   system.initGlobalVariables();
   await system.getInitConfig();
   await stage('system-initialized');
   load('packages/service/common/s3/index.ts').initS3Buckets();
-  const runtime = load('packages/global/core/workflow/runtime/utils.ts');
+  const runtime = {
+    ...load('packages/global/core/workflow/runtime/utils.ts'),
+    ...load('packages/global/common/workflow/runtime.ts')
+  };
   const { getRunningUserInfoByTmbId } = load('packages/service/support/user/team/utils.ts');
   const { createWorkflowResourceContext } = load(
     'packages/service/core/workflow/dispatch/context/resource.ts'
