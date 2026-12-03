@@ -13,6 +13,7 @@ import { getMultipleDataToBase64 } from '../../../common/system/constants';
 import { isS3ObjectKey } from '../../../common/s3/utils';
 import { S3Buckets } from '../../../common/s3/config/constants';
 import { createS3DownloadAccessUrl } from '../../../common/s3/accessLink/downloadAlias/service';
+import { resolveS3DownloadAliasFromUrl } from '../../../common/s3/accessLink/url';
 import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
 import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
 import { DatasetDataIndexTypeEnum } from '@fastgpt/global/core/dataset/data/constants';
@@ -173,6 +174,9 @@ export const isValidImageEmbeddingSource = (imageUrl?: string) => {
 /**
  * 按配置开关规范化图片输入。
  * data URL 已经是模型可读内容，始终原样返回；普通图片 URL 只有开关为 true 时才转成 base64。
+ * 本实例签发的文件短链始终由服务端内联：图片理解/图片向量请求不能假设模型供应商能
+ * 访问 FastGPT 的内部 URL（私有短链或未对供应商开放的内网域名），否则会直接报 400
+ * 或丢失图片输入，且该行为不应依赖全局强制 Base64 开关。
  * FastGPT 内部对象 key 的鉴权和临时 URL 生成应在入口层完成，避免通用规范化函数
  * 混入业务权限和存储来源判断。
  * 这里不吞异常，由上层按图片粒度降级，避免一张坏图中断整次检索。
@@ -183,6 +187,11 @@ export const isValidImageEmbeddingSource = (imageUrl?: string) => {
 export const normalizeImageToBase64 = async (imageUrl: string, toBase64?: boolean) => {
   if (imageUrl.startsWith('data:image/')) {
     return imageUrl;
+  }
+
+  if (imageUrl.startsWith('/') || resolveS3DownloadAliasFromUrl(imageUrl)) {
+    const { completeBase64 } = await getImageBase64(imageUrl);
+    return completeBase64;
   }
 
   if (!(toBase64 ?? getMultipleDataToBase64())) {

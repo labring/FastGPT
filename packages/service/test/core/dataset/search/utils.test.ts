@@ -41,6 +41,7 @@ import {
 } from '../../../../core/dataset/search/utils';
 
 const originalMultipleDataToBase64 = getTestInstanceConfig().feature.multipleDataToBase64;
+const originalSitePublicUrl = getTestInstanceConfig().site.publicUrl;
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
 
 beforeEach(() => {
@@ -50,6 +51,7 @@ beforeEach(() => {
 afterEach(() => {
   serviceEnv.DATASET_SYNONYM_ENABLED = originalDatasetSynonymEnabled;
   getTestInstanceConfig().feature.multipleDataToBase64 = originalMultipleDataToBase64;
+  getTestInstanceConfig().site.publicUrl = originalSitePublicUrl;
 });
 
 describe('mergeDatasetSynonymQueryMatches', () => {
@@ -212,6 +214,21 @@ describe('normalizeImageToBase64', () => {
 
     expect(result).toBe('data:image/png;base64,input');
     expect(mockGetImageBase64).not.toHaveBeenCalled();
+  });
+
+  it('should inline this-instance signed image urls without the global base64 switch', async () => {
+    getTestInstanceConfig().feature.multipleDataToBase64 = false;
+    getTestInstanceConfig().site.publicUrl = 'https://testdev.fastgpt.cn';
+    const internalImageUrl =
+      'https://testdev.fastgpt.cn/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
+    mockGetImageBase64.mockResolvedValue({
+      completeBase64: 'data:image/png;base64,converted'
+    });
+
+    const result = await normalizeImageToBase64(internalImageUrl);
+
+    expect(result).toBe('data:image/png;base64,converted');
+    expect(mockGetImageBase64).toHaveBeenCalledWith(internalImageUrl);
   });
 });
 

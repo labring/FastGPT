@@ -29,6 +29,7 @@ import {
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import { getMultipleDataToBase64 } from '../../../common/system/constants';
+import { resolveS3DownloadAliasFromUrl } from '../../../common/s3/accessLink/url';
 import {
   classifyUrlMediaType,
   createFileClassificationContext,
@@ -359,12 +360,17 @@ export const loadRequestMessages = async ({
   /**
    * 判断媒体是否需要在服务端转 base64。
    * 本地路径只有服务端能读取；multipleDataToBase64 用于兼容不支持远程 URL 的模型。
+   * 本实例签发的文件短链同样只有服务端能稳定读取：模型供应商可能无法访问
+   * FastGPT 的公开域名或私有短链（如内网部署的 Ollama），这类内部 URL 必须始终
+   * 由服务端内联，不能依赖管理员打开全局强制开关，否则聊天上传的图片无法被识别。
    * 开关在本次请求入口只取一次：若逐条媒体求值，管理员中途保存配置会触发快照
    * 重载，导致同一次请求部分图片转 base64、部分保留远程 URL 的混合形态。
    */
   const multipleDataToBase64 = getMultipleDataToBase64();
   const shouldLoadMediaAsBase64 = (url: string) => {
-    return url.startsWith('/') || multipleDataToBase64;
+    return (
+      url.startsWith('/') || Boolean(resolveS3DownloadAliasFromUrl(url)) || multipleDataToBase64
+    );
   };
 
   /**
