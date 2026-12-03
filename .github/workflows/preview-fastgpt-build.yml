@@ -82,43 +82,6 @@ jobs:
               });
             }
 
-            if (hasPath(['projects/agent-sandbox', 'projects/fastgpt-ide-agent'])) {
-              addImage({
-                image: 'agent-sandbox',
-                image_name: 'fastgpt-agent-sandbox',
-                dockerfile: 'projects/agent-sandbox/Dockerfile',
-                target: 'nonroot',
-                description: 'fastgpt-agent-sandbox-pr image'
-              });
-              addImage({
-                image: 'agent-sandbox-root',
-                image_name: 'fastgpt-agent-sandbox-root',
-                dockerfile: 'projects/agent-sandbox/Dockerfile',
-                target: 'root',
-                description: 'fastgpt-agent-sandbox-root-pr image'
-              });
-            }
-
-            if (hasPath(['projects/volume-manager', 'packages/global/core/ai/sandbox/volume.ts'])) {
-              addImage({
-                image: 'volume-manager',
-                image_name: 'fastgpt-agent-volume-manager',
-                dockerfile: 'projects/volume-manager/Dockerfile',
-                target: 'runner',
-                description: 'fastgpt-agent-volume-manager-pr image'
-              });
-            }
-
-            if (hasPath(['projects/agent-sandbox-proxy'])) {
-              addImage({
-                image: 'agent-sandbox-proxy',
-                image_name: 'fastgpt-agent-sandbox-proxy',
-                dockerfile: 'projects/agent-sandbox-proxy/Dockerfile',
-                context: 'projects/agent-sandbox-proxy',
-                description: 'fastgpt-agent-sandbox-proxy-pr image'
-              });
-            }
-
             const matrix = images.length > 0
               ? { include: images }
               : { include: [{ image: 'noop', image_name: 'noop', dockerfile: 'noop', context: '.', target: '', description: 'noop' }] };

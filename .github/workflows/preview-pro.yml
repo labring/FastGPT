@@ -1,0 +1,355 @@
+name: Preview Pro Images
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: ['*']
+    paths:
+      - 'pro'
+      - 'pro/**'
+      - 'packages/**'
+      - 'sdk/**'
+      - 'cli/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'tsconfig.json'
+      - '.npmrc'
+      - 'turbo.json'
+      - '.gitmodules'
+      - '.github/workflows/preview-pro.yml'
+
+concurrency:
+  group: 'preview-pro-${{ github.event.pull_request.number || github.run_id }}'
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  detect_changes:
+    if: ${{ contains(fromJSON('["COLLABORATOR", "OWNER"]'), github.event.pull_request.author_association) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      should_build: ${{ steps.preview_matrix.outputs.should_build }}
+      matrix: ${{ steps.preview_matrix.outputs.matrix }}
+
+    steps:
+      - name: Inspect PR files
+        id: pr_files
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pullNumber = context.payload.pull_request.number;
+            const changedFiles = await github.paginate(github.rest.pulls.listFiles, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pullNumber,
+              per_page: 100
+            });
+            const fileNames = changedFiles.map((file) => file.filename);
+            const hasPath = (paths) => fileNames.some((fileName) =>
+              paths.some((targetPath) => fileName === targetPath || fileName.startsWith(`${targetPath}/`))
+            );
+
+            const hasAdminMainChange = hasPath([
+              'packages',
+              'sdk',
+              'cli',
+              'package.json',
+              'pnpm-lock.yaml',
+              'pnpm-workspace.yaml',
+              'tsconfig.json',
+              '.npmrc',
+              'turbo.json',
+              '.gitmodules'
+            ]);
+            const hasVolumeMainChange = hasPath([
+              'packages/global',
+              'sdk/otel',
+              'package.json',
+              'pnpm-lock.yaml',
+              'pnpm-workspace.yaml',
+              'tsconfig.json'
+            ]);
+            const proEntry = changedFiles.find((file) => file.filename === 'pro');
+            const hasProChange = Boolean(proEntry);
+
+            let baseProSha = '';
+            let headProSha = '';
+            if (proEntry?.patch) {
+              const baseMatch = proEntry.patch.match(/^-Subproject commit ([0-9a-f]{40})/m);
+              const headMatch = proEntry.patch.match(/^\+Subproject commit ([0-9a-f]{40})/m);
+              baseProSha = baseMatch ? baseMatch[1] : '';
+              headProSha = headMatch ? headMatch[1] : '';
+            }
+
+            if (hasProChange && !baseProSha) {
+              const { data } = await github.rest.repos.getContent({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                path: 'pro',
+                ref: context.payload.pull_request.base.sha
+              });
+              if (data && !Array.isArray(data) && typeof data.sha === 'string' && /^[0-9a-f]{40}$/.test(data.sha)) {
+                baseProSha = data.sha;
+              }
+            }
+
+            core.setOutput('has_admin_main_change', hasAdminMainChange ? 'true' : 'false');
+            core.setOutput('has_volume_main_change', hasVolumeMainChange ? 'true' : 'false');
+            core.setOutput('has_pro_change', hasProChange ? 'true' : 'false');
+            core.setOutput('base_pro_sha', baseProSha);
+            core.setOutput('head_pro_sha', headProSha);
+
+      - name: Checkout PR code
+        if: steps.pr_files.outputs.has_pro_change == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          allow-unsafe-pr-checkout: true
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Update submodules
+        if: steps.pr_files.outputs.has_pro_change == 'true'
+        env:
+          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+        run: |
+          if [ -f .gitmodules ]; then
+            if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
+              echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
+              exit 1
+            fi
+            git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
+            git submodule update --init --recursive
+          fi
+
+      - name: Diff pro submodule changes
+        if: steps.pr_files.outputs.has_pro_change == 'true'
+        env:
+          BASE_PRO_SHA: ${{ steps.pr_files.outputs.base_pro_sha }}
+          HEAD_PRO_SHA: ${{ steps.pr_files.outputs.head_pro_sha }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="${HEAD_PRO_SHA:-$(git rev-parse HEAD:pro)}"
+          if [[ ! "${BASE_PRO_SHA}" =~ ^[0-9a-f]{40}$ ]] || [[ ! "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid pro submodule SHA(s): base='${BASE_PRO_SHA}', head='${HEAD_SHA}'."
+            exit 1
+          fi
+
+          for sha in "${BASE_PRO_SHA}" "${HEAD_SHA}"; do
+            if ! git -C pro cat-file -e "${sha}^{commit}" 2>/dev/null; then
+              git -C pro fetch origin "${sha}"
+            fi
+          done
+
+          CHANGED_LIST="${RUNNER_TEMP_DIR}/pro-changed-files.txt"
+          git -C pro diff --name-only "${BASE_PRO_SHA}" "${HEAD_SHA}" > "${CHANGED_LIST}"
+
+      - name: Build preview image matrix
+        id: preview_matrix
+        uses: actions/github-script@v7
+        env:
+          HAS_ADMIN_MAIN_CHANGE: ${{ steps.pr_files.outputs.has_admin_main_change }}
+          HAS_VOLUME_MAIN_CHANGE: ${{ steps.pr_files.outputs.has_volume_main_change }}
+          HAS_PRO_CHANGE: ${{ steps.pr_files.outputs.has_pro_change }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            let proChangedFiles = [];
+            if (process.env.HAS_PRO_CHANGE === 'true') {
+              const listPath = path.join(process.env.RUNNER_TEMP_DIR, 'pro-changed-files.txt');
+              if (fs.existsSync(listPath)) {
+                proChangedFiles = fs
+                  .readFileSync(listPath, 'utf8')
+                  .split(/\r?\n/)
+                  .map((line) => line.trim())
+                  .filter(Boolean);
+              }
+            }
+
+            const hasProPath = (paths) => proChangedFiles.some((fileName) =>
+              paths.some((targetPath) => fileName === targetPath || fileName.startsWith(`${targetPath}/`))
+            );
+
+            const images = [];
+            const addImage = (image) => images.push({ context: '.', target: '', ...image });
+
+            if (process.env.HAS_ADMIN_MAIN_CHANGE === 'true' || hasProPath(['admin', 'package.json'])) {
+              addImage({
+                image: 'admin',
+                dockerfile: 'pro/admin/Dockerfile',
+                description: 'fastgpt-pro admin image',
+                marker: '<!-- fastgpt-admin-preview -->'
+              });
+            }
+
+            if (hasProPath(['agent-sandbox', 'fastgpt-ide-agent'])) {
+              addImage({
+                image: 'agent-sandbox-root',
+                dockerfile: 'pro/agent-sandbox/Dockerfile',
+                target: 'root',
+                description: 'fastgpt-agent-sandbox-root-pr image',
+                marker: '<!-- fastgpt-preview-agent-sandbox-root -->'
+              });
+            }
+
+            if (process.env.HAS_VOLUME_MAIN_CHANGE === 'true' || hasProPath(['volume-manager'])) {
+              addImage({
+                image: 'volume-manager',
+                dockerfile: 'pro/volume-manager/Dockerfile',
+                target: 'runner',
+                description: 'fastgpt-agent-volume-manager-pr image',
+                marker: '<!-- fastgpt-preview-volume-manager -->'
+              });
+            }
+
+            if (hasProPath(['agent-sandbox-proxy'])) {
+              addImage({
+                image: 'agent-sandbox-proxy',
+                dockerfile: 'pro/agent-sandbox-proxy/Dockerfile',
+                context: 'pro/agent-sandbox-proxy',
+                description: 'fastgpt-agent-sandbox-proxy-pr image',
+                marker: '<!-- fastgpt-preview-agent-sandbox-proxy -->'
+              });
+            }
+
+            const matrix = images.length > 0
+              ? { include: images }
+              : { include: [{ image: 'noop', dockerfile: 'noop', context: '.', target: '', description: 'noop', marker: 'noop' }] };
+
+            core.info(`Pro preview images selected: ${images.map((image) => image.image).join(', ') || 'none'}`);
+            core.setOutput('should_build', images.length > 0 ? 'true' : 'false');
+            core.setOutput('matrix', JSON.stringify(matrix));
+
+  build:
+    needs: detect_changes
+    if: ${{ needs.detect_changes.outputs.should_build == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: write
+      issues: write
+    strategy:
+      matrix: ${{ fromJSON(needs.detect_changes.outputs.matrix) }}
+      fail-fast: false
+      max-parallel: 4
+
+    steps:
+      - name: Checkout PR code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          allow-unsafe-pr-checkout: true
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Update submodules
+        env:
+          PRO_SUBMODULE_TOKEN: ${{ secrets.PRO_SUBMODULE_TOKEN }}
+        run: |
+          if [ -f .gitmodules ]; then
+            if [ -z "${PRO_SUBMODULE_TOKEN}" ]; then
+              echo "::error::PRO_SUBMODULE_TOKEN is required to clone the private pro submodule. Add it to this repository's Actions secrets, or run this workflow from a repository that has the secret configured."
+              exit 1
+            fi
+            git config --global url."https://x-access-token:${PRO_SUBMODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
+            git submodule update --init --recursive
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.target }}
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/fastgpt-pr:${{ matrix.image }}_${{ github.event.pull_request.head.sha }}
+          provenance: false
+          sbom: false
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository_owner }}/FastGPT
+            org.opencontainers.image.description=${{ matrix.description }}
+            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha }}
+
+      - name: Format preview timestamp
+        id: preview_time
+        run: |
+          echo "value=$(TZ='Asia/Shanghai' date '+%Y-%m-%d %H:%M:%S (UTC+8)')" >> "$GITHUB_OUTPUT"
+
+      - name: Add PR comment on success
+        if: success()
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PREVIEW_IMAGE: ${{ matrix.image }}
+          PREVIEW_MARKER: ${{ matrix.marker }}
+          PREVIEW_SHA: ${{ github.event.pull_request.head.sha }}
+          PREVIEW_TIME: ${{ steps.preview_time.outputs.value }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        with:
+          script: |
+            const prNumber = Number.parseInt(process.env.PR_NUMBER, 10);
+            const previewImage = process.env.PREVIEW_IMAGE;
+            const marker = process.env.PREVIEW_MARKER;
+            const sha = process.env.PREVIEW_SHA;
+            const repoOwner = process.env.REPO_OWNER;
+            const previewTime = process.env.PREVIEW_TIME;
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+            });
+            const existingComment = comments.find((comment) => comment.body?.includes(marker));
+            const title = previewImage === 'admin'
+              ? '✅ **Admin Preview Image Ready!**'
+              : `✅ **Build and publish successful** - Preview ${previewImage} Image:`;
+            const commentBody = [
+              marker,
+              title,
+              '',
+              '```',
+              `ghcr.io/${repoOwner}/fastgpt-pr:${previewImage}_${sha}`,
+              '```',
+              '',
+              `🕒 Time: ${previewTime}`
+            ].join('\n');
+
+            if (existingComment) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existingComment.id,
+                body: commentBody
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                body: commentBody
+              });
+            }
