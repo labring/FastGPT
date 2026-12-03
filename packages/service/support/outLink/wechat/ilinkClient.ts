@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import z from 'zod';
 import { delay } from '@fastgpt/global/common/system/utils';
+import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { fetchWechat, getWechatBaseUrl, WechatRequestPolicyError } from './request';
 
 const CHANNEL_VERSION = '1.0.0';
@@ -114,123 +115,101 @@ export type GetUpdatesResponse = {
   get_updates_buf?: string;
 };
 
-export type QRCodeResponse = {
-  qrcode?: string;
-  qrcode_img_content?: string;
-  ret?: number;
-  errcode?: number;
-  errmsg?: string;
-};
-
-export type QRStatusResponse = {
-  status?: string;
-  ret?: number;
-  errcode?: number;
-  errmsg?: string;
-  bot_token?: string;
-  ilink_bot_id?: string;
-  baseurl?: string;
-  ilink_user_id?: string;
-};
-
-/** 外部 iLink 响应常显式返回 null，统一归一化为 undefined 保持 TS 契约并避免误拒。 */
-const opt = <T extends z.ZodTypeAny>(schema: T) =>
-  schema.nullish().transform((val) => (val === null ? undefined : val));
-
-const optStringOrNumber = z
-  .union([z.string(), z.number()])
-  .nullish()
-  .transform((val) => (val === null || val === undefined ? undefined : String(val)));
+const optStringOrNumber = optionalNullToUndefined(
+  z.union([z.string(), z.number()]).transform((val) => String(val))
+);
 
 const CDNMediaSchema = z.object({
-  encrypt_query_param: opt(z.string()),
-  aes_key: opt(z.string()),
-  encrypt_type: opt(z.number()),
-  full_url: opt(z.string())
+  encrypt_query_param: optionalNullToUndefined(z.string()),
+  aes_key: optionalNullToUndefined(z.string()),
+  encrypt_type: optionalNullToUndefined(z.number()),
+  full_url: optionalNullToUndefined(z.string())
 });
 
 const ImageItemSchema = z.object({
-  media: opt(CDNMediaSchema),
-  thumb_media: opt(CDNMediaSchema),
-  aeskey: opt(z.string()),
-  url: opt(z.string())
+  media: optionalNullToUndefined(CDNMediaSchema),
+  thumb_media: optionalNullToUndefined(CDNMediaSchema),
+  aeskey: optionalNullToUndefined(z.string()),
+  url: optionalNullToUndefined(z.string())
 });
 
 const FileItemSchema = z.object({
-  media: opt(CDNMediaSchema),
-  file_name: opt(z.string()),
-  md5: opt(z.string()),
+  media: optionalNullToUndefined(CDNMediaSchema),
+  file_name: optionalNullToUndefined(z.string()),
+  md5: optionalNullToUndefined(z.string()),
   len: optStringOrNumber
 });
 
 const VideoItemSchema = z.object({
-  media: opt(CDNMediaSchema),
-  file_name: opt(z.string())
+  media: optionalNullToUndefined(CDNMediaSchema),
+  file_name: optionalNullToUndefined(z.string())
 });
 
 const RefMessageSchema: z.ZodType<RefMessage> = z.object({
-  title: opt(z.string()),
-  message_item: opt(z.lazy(() => MessageItemSchema))
+  title: optionalNullToUndefined(z.string()),
+  message_item: optionalNullToUndefined(z.lazy(() => MessageItemSchema))
 });
 
 const MessageItemSchema: z.ZodType<MessageItem> = z.object({
-  type: opt(z.number()),
+  type: optionalNullToUndefined(z.number()),
   msg_id: optStringOrNumber,
-  text_item: opt(z.object({ text: opt(z.string()) })),
-  voice_item: opt(
+  text_item: optionalNullToUndefined(z.object({ text: optionalNullToUndefined(z.string()) })),
+  voice_item: optionalNullToUndefined(
     z.object({
-      text: opt(z.string()),
-      media: opt(CDNMediaSchema)
+      text: optionalNullToUndefined(z.string()),
+      media: optionalNullToUndefined(CDNMediaSchema)
     })
   ),
-  image_item: opt(ImageItemSchema),
-  file_item: opt(FileItemSchema),
-  video_item: opt(VideoItemSchema),
-  ref_msg: opt(z.lazy(() => RefMessageSchema))
+  image_item: optionalNullToUndefined(ImageItemSchema),
+  file_item: optionalNullToUndefined(FileItemSchema),
+  video_item: optionalNullToUndefined(VideoItemSchema),
+  ref_msg: optionalNullToUndefined(z.lazy(() => RefMessageSchema))
 });
 
 const WeixinMessageSchema = z.object({
   message_id: optStringOrNumber,
-  from_user_id: opt(z.string()),
-  to_user_id: opt(z.string()),
-  message_type: opt(z.number()),
-  message_state: opt(z.number()),
-  item_list: opt(z.array(MessageItemSchema)),
-  context_token: opt(z.string()),
-  create_time_ms: opt(z.number())
+  from_user_id: optionalNullToUndefined(z.string()),
+  to_user_id: optionalNullToUndefined(z.string()),
+  message_type: optionalNullToUndefined(z.number()),
+  message_state: optionalNullToUndefined(z.number()),
+  item_list: optionalNullToUndefined(z.array(MessageItemSchema)),
+  context_token: optionalNullToUndefined(z.string()),
+  create_time_ms: optionalNullToUndefined(z.number())
 });
 
 const GetUpdatesResponseSchema = z.object({
-  ret: opt(z.number()),
-  errcode: opt(z.number()),
-  errmsg: opt(z.string()),
-  msgs: opt(z.array(WeixinMessageSchema)),
-  get_updates_buf: opt(z.string())
+  ret: optionalNullToUndefined(z.number()),
+  errcode: optionalNullToUndefined(z.number()),
+  errmsg: optionalNullToUndefined(z.string()),
+  msgs: optionalNullToUndefined(z.array(WeixinMessageSchema)),
+  get_updates_buf: optionalNullToUndefined(z.string())
 });
 
 const QRCodeResponseSchema = z.object({
-  qrcode: opt(z.string()),
-  qrcode_img_content: opt(z.string()),
-  ret: opt(z.number()),
-  errcode: opt(z.number()),
-  errmsg: opt(z.string())
+  qrcode: optionalNullToUndefined(z.string()),
+  qrcode_img_content: optionalNullToUndefined(z.string()),
+  ret: optionalNullToUndefined(z.number()),
+  errcode: optionalNullToUndefined(z.number()),
+  errmsg: optionalNullToUndefined(z.string())
 });
+export type QRCodeResponse = z.infer<typeof QRCodeResponseSchema>;
 
 const QRStatusResponseSchema = z.object({
-  status: opt(z.string()),
-  ret: opt(z.number()),
-  errcode: opt(z.number()),
-  errmsg: opt(z.string()),
-  bot_token: opt(z.string()),
-  ilink_bot_id: opt(z.string()),
-  baseurl: opt(z.string()),
-  ilink_user_id: opt(z.string())
+  status: optionalNullToUndefined(z.string()),
+  ret: optionalNullToUndefined(z.number()),
+  errcode: optionalNullToUndefined(z.number()),
+  errmsg: optionalNullToUndefined(z.string()),
+  bot_token: optionalNullToUndefined(z.string()),
+  ilink_bot_id: optionalNullToUndefined(z.string()),
+  baseurl: optionalNullToUndefined(z.string()),
+  ilink_user_id: optionalNullToUndefined(z.string())
 });
+export type QRStatusResponse = z.infer<typeof QRStatusResponseSchema>;
 
 const SendMessageResponseSchema = z.object({
-  ret: opt(z.number()),
-  errcode: opt(z.number()),
-  errmsg: opt(z.string())
+  ret: optionalNullToUndefined(z.number()),
+  errcode: optionalNullToUndefined(z.number()),
+  errmsg: optionalNullToUndefined(z.string())
 });
 
 export class ILinkClient {

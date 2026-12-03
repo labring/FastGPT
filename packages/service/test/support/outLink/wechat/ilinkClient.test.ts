@@ -170,65 +170,99 @@ describe('ILinkClient', () => {
   });
 
   it('succeeds without retry when sendMessage returns ret=0 with null errmsg', async () => {
-    const client = new ILinkClient();
-    const post = vi.spyOn(client as any, 'post').mockResolvedValue('{"ret":0,"errmsg":null}');
-
-    await expect(
-      client.sendMessage({ to_user_id: 'user-1', text: 'hello', context_token: 'context-1' })
-    ).resolves.toBeUndefined();
-    expect(post).toHaveBeenCalledTimes(1);
+    const fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockResolvedValue('{"ret":0,"errmsg":null}')
+    });
+    vi.stubGlobal('fetch', fetch);
+    try {
+      await expect(
+        new ILinkClient().sendMessage({
+          to_user_id: 'user-1',
+          text: 'hello',
+          context_token: 'context-1'
+        })
+      ).resolves.toBeUndefined();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('parses getUpdates with null subfields and numeric msg_id and file_item.len', async () => {
-    const client = new ILinkClient();
-    vi.spyOn(client as any, 'post').mockResolvedValue(
-      '{"ret":0,"errmsg":null,"get_updates_buf":"buf-1","msgs":[{"message_id":9007199254740993,"from_user_id":"u1","item_list":[{"type":1,"msg_id":9007199254740995,"text_item":{"text":null},"file_item":{"file_name":null,"len":4096},"ref_msg":null}]},{"message_id":"m2","item_list":null}]}'
-    );
-
-    await expect(client.getUpdates('')).resolves.toEqual({
-      ret: 0,
-      errmsg: undefined,
-      get_updates_buf: 'buf-1',
-      msgs: [
-        {
-          message_id: '9007199254740993',
-          from_user_id: 'u1',
-          item_list: [
-            {
-              type: 1,
-              msg_id: '9007199254740995',
-              text_item: { text: undefined },
-              file_item: { file_name: undefined, len: '4096' },
-              ref_msg: undefined
-            }
-          ]
-        },
-        {
-          message_id: 'm2',
-          item_list: undefined
-        }
-      ]
+    const fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: vi
+        .fn()
+        .mockResolvedValue(
+          '{"ret":0,"errmsg":null,"get_updates_buf":"buf-1","msgs":[{"message_id":9007199254740993,"from_user_id":"u1","item_list":[{"type":1,"msg_id":9007199254740995,"text_item":{"text":null},"file_item":{"file_name":null,"len":4096},"ref_msg":null}]},{"message_id":"m2","item_list":null}]}'
+        )
     });
+    vi.stubGlobal('fetch', fetch);
+    try {
+      await expect(new ILinkClient().getUpdates('')).resolves.toEqual({
+        ret: 0,
+        errmsg: undefined,
+        get_updates_buf: 'buf-1',
+        msgs: [
+          {
+            message_id: '9007199254740993',
+            from_user_id: 'u1',
+            item_list: [
+              {
+                type: 1,
+                msg_id: '9007199254740995',
+                text_item: { text: undefined },
+                file_item: { file_name: undefined, len: '4096' },
+                ref_msg: undefined
+              }
+            ]
+          },
+          {
+            message_id: 'm2',
+            item_list: undefined
+          }
+        ]
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('parses QRCode and QRStatus error payloads and unknown future status strings', async () => {
-    const client = new ILinkClient();
-    vi.spyOn(client as any, 'post').mockResolvedValueOnce('{"ret":-1,"errmsg":"rate_limited"}');
-    vi.spyOn(client as any, 'request')
-      .mockResolvedValueOnce('{"ret":-1,"errmsg":"session_invalid"}')
-      .mockResolvedValueOnce('{"status":"future_wechat_status","bot_token":null}');
-
-    await expect(client.getQRCode()).resolves.toEqual({
-      ret: -1,
-      errmsg: 'rate_limited'
+    const mockJsonResponse = (body: string) => ({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockResolvedValue(body)
     });
-    await expect(client.getQRCodeStatus('qr-1')).resolves.toEqual({
-      ret: -1,
-      errmsg: 'session_invalid'
-    });
-    await expect(client.getQRCodeStatus('qr-2')).resolves.toEqual({
-      status: 'future_wechat_status',
-      bot_token: undefined
-    });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(mockJsonResponse('{"ret":-1,"errmsg":"rate_limited"}'))
+      .mockResolvedValueOnce(mockJsonResponse('{"ret":-1,"errmsg":"session_invalid"}'))
+      .mockResolvedValueOnce(
+        mockJsonResponse('{"status":"future_wechat_status","bot_token":null}')
+      );
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const client = new ILinkClient();
+      await expect(client.getQRCode()).resolves.toEqual({
+        ret: -1,
+        errmsg: 'rate_limited'
+      });
+      await expect(client.getQRCodeStatus('qr-1')).resolves.toEqual({
+        ret: -1,
+        errmsg: 'session_invalid'
+      });
+      await expect(client.getQRCodeStatus('qr-2')).resolves.toEqual({
+        status: 'future_wechat_status',
+        bot_token: undefined
+      });
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
