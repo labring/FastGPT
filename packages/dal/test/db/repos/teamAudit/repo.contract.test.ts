@@ -1,5 +1,15 @@
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  expectTypeOf,
+  it,
+  vi
+} from 'vitest';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -11,7 +21,8 @@ import {
 import {
   AuditResourceTypeEnum,
   buildAppAuditResource,
-  buildCollectionAuditResource
+  buildCollectionAuditResource,
+  type AuditResourceType
 } from '@fastgpt/global/support/user/audit/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbRecordCorruptedError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
@@ -34,7 +45,9 @@ import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import {
   CreateTeamAuditWriteSchema,
   MAX_TEAM_AUDIT_IDS_BATCH_LIMIT,
-  type TeamAuditArchiveCursor
+  type TeamAuditArchiveCursor,
+  type TeamAuditArchiveDTO,
+  type TeamAuditDTO
 } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 import {
   TeamAuditCollectionName,
@@ -466,8 +479,9 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         try {
           await repo.insertMany({ items });
           expect(insertSpy).toHaveBeenCalledTimes(2);
-          expect(insertSpy.mock.calls[0]?.[1]).toMatchObject({ ordered: true });
-          expect(insertSpy.mock.calls[1]?.[1]).toMatchObject({ ordered: true });
+          const calls: ReadonlyArray<readonly unknown[]> = insertSpy.mock.calls;
+          expect(calls[0]?.[1]).toMatchObject({ ordered: true });
+          expect(calls[1]?.[1]).toMatchObject({ ordered: true });
         } finally {
           insertSpy.mockRestore();
         }
@@ -822,6 +836,7 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         const ts0 = new Date('2026-04-30T00:00:00.000Z');
         const ts1 = new Date('2026-05-01T00:00:00.000Z');
         const ts2 = new Date('2026-05-02T00:00:00.000Z');
+        const ts3 = new Date('2026-05-02T00:00:01.000Z');
 
         const prefix = new Types.ObjectId().toHexString().slice(0, 8);
         const legacyId = `${prefix}0000000000000000`;
@@ -829,6 +844,7 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         const id2 = `${prefix}0000000000000002`;
         const id3 = `${prefix}0000000000000003`;
         const id4 = `${prefix}0000000000000004`;
+        const nullResourcesId = `${prefix}0000000000000005`;
 
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
@@ -847,6 +863,18 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
             metadata: { legacyNote: 'raw' }
           }
         });
+        await ctx.insertRawRow({
+          table: TeamAuditCollectionName,
+          row: {
+            _id: new Types.ObjectId(nullResourcesId),
+            teamId: new Types.ObjectId(teamA),
+            tmbId: new Types.ObjectId(tmbId),
+            timestamp: ts3,
+            event: AuditEventEnum.LOGIN,
+            resources: null,
+            metadata: { kind: 'explicit-null' }
+          }
+        });
         // 插入 3 条过期记录（含同毫秒 id1/id2 与页尾脏时间戳 id3），加 1 条跨边界 teamB 恰好等于 cutoff
         await repo.insertMany({
           items: [
@@ -856,7 +884,7 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
             { _id: id3, teamId: teamB, tmbId, timestamp: cutoff, event: AuditEventEnum.LOGIN }
           ]
         });
-        // 额外写入一条位于 page1 页尾的脏文档（timestamp 合法，event 非法空串）验证游标仍基于原始文档推进
+        // 额外写入一条位于第 2 页起点的脏文档（timestamp 合法，event 非法空串）验证游标仍基于原始文档推进
         const corruptedTailId = `${prefix}0000000000000009`;
         await ctx.insertRawRow({
           table: TeamAuditCollectionName,
@@ -876,12 +904,12 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         expect(await repo.existsByTeamBefore({ teamId: teamA, cutoffDate: cutoff })).toBe(true);
         expect(await repo.existsByTeamBefore({ teamId: teamB, cutoffDate: cutoff })).toBe(false);
 
-        const archivedItems: Array<{
-          _id: string;
-          event: string;
-          resources?: Array<Record<string, unknown>>;
-          metadata: Record<string, unknown>;
-        }> = [];
+        expectTypeOf<TeamAuditDTO['resources']>().toEqualTypeOf<AuditResourceType[] | undefined>();
+        expectTypeOf<TeamAuditArchiveDTO['resources']>().toEqualTypeOf<
+          Array<Record<string, unknown>> | null | undefined
+        >();
+
+        const archivedItems: TeamAuditArchiveDTO[] = [];
         let cursor: TeamAuditArchiveCursor | undefined;
         let pages = 0;
         while (true) {
@@ -900,7 +928,13 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         }
 
         expect(pages).toBe(2);
-        expect(archivedItems.map((item) => item._id)).toEqual([legacyId, id1, id2, id4]);
+        expect(archivedItems.map((item) => item._id)).toEqual([
+          legacyId,
+          id1,
+          id2,
+          id4,
+          nullResourcesId
+        ]);
         expect(archivedItems[0]).toMatchObject({
           _id: legacyId,
           event: 'LEGACY_EVENT',
@@ -908,6 +942,19 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
           metadata: { legacyNote: 'raw' }
         });
         expect(typeof archivedItems[0]?.resources?.[0]?.appId).toBe('string');
+        expect(Object.hasOwn(archivedItems[1], 'resources')).toBe(false);
+        expect(archivedItems[1]?.resources).toBeUndefined();
+        expect(Object.hasOwn(archivedItems[4], 'resources')).toBe(true);
+        expect(archivedItems[4]?.resources).toBeNull();
+
+        // 列表展示读路径对显式 resources: null 仍保持省略语义
+        const listPageForNull = await repo.findTeamPage({
+          teamId: teamA,
+          dateStart: ts3,
+          dateEnd: ts3
+        });
+        expect(listPageForNull.list).toHaveLength(1);
+        expect(Object.hasOwn(listPageForNull.list[0], 'resources')).toBe(false);
 
         // 越界游标短路返回空页
         expect(
@@ -924,7 +971,7 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
           ids: [legacyId, id1, id2, id3]
         });
         expect(deleted).toBe(3);
-        expect(await repo.deleteByTeam({ teamId: teamA })).toBe(2);
+        expect(await repo.deleteByTeam({ teamId: teamA })).toBe(3);
         expect(await repo.deleteByTeam({ teamId: teamB })).toBe(1);
       });
 

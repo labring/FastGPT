@@ -21,7 +21,7 @@ export type TeamAuditStoredDoc = {
   scope?: 'member' | 'system';
   timestamp: Date;
   event: string;
-  resources?: Array<Record<string, unknown>>;
+  resources?: Array<Record<string, unknown>> | null;
   metadata?: Record<string, unknown>;
 };
 

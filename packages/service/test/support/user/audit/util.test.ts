@@ -197,12 +197,13 @@ describe('addAuditLogs', () => {
     expect(auditRepoMocks.insertMany).not.toHaveBeenCalled();
   });
 
-  it('does not retry when transaction outcome is unknown', async () => {
-    auditRepoMocks.insertMany.mockRejectedValueOnce(
-      new DbTransactionOutcomeUnknownError(new Error('UnknownTransactionCommitResult'))
+  it('rethrows DbTransactionOutcomeUnknownError without retrying', async () => {
+    const outcomeUnknownError = new DbTransactionOutcomeUnknownError(
+      new Error('UnknownTransactionCommitResult')
     );
+    auditRepoMocks.insertMany.mockRejectedValueOnce(outcomeUnknownError);
 
-    await expect(addAuditLogs([input])).resolves.toBeUndefined();
+    await expect(addAuditLogs([input])).rejects.toBe(outcomeUnknownError);
 
     expect(auditRepoMocks.insertMany).toHaveBeenCalledTimes(1);
   });

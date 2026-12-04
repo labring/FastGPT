@@ -40,19 +40,31 @@ const StoredAuditResourcesReadSchema = z
   .nullish()
   .transform((raw): AuditResourceType[] | undefined => normalizeStoredAuditResources(raw));
 
-const omitUndefinedOptionalFields = <
-  TResources,
-  TBase extends Record<string, unknown> & {
-    tmbId?: string;
-    scope?: TeamAuditScope;
-    resources?: TResources;
-  }
->({
+const TeamAuditReadBaseFields = {
+  _id: EntityIdSchema,
+  teamId: EntityIdSchema,
+  tmbId: optionalNullToUndefined(EntityIdSchema),
+  scope: optionalNullToUndefined(TeamAuditScopeSchema),
+  timestamp: PersistedDateSchema,
+  event: z.string().min(1),
+  metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
+};
+
+const omitUndefinedOptionalFields = <TResources extends object | null>({
   tmbId,
   scope,
   resources,
   ...rest
-}: TBase) => ({
+}: {
+  _id: string;
+  teamId: string;
+  tmbId?: string;
+  scope?: TeamAuditScope;
+  timestamp: Date;
+  event: string;
+  resources?: TResources;
+  metadata: Record<string, unknown>;
+}) => ({
   ...rest,
   ...(tmbId !== undefined ? { tmbId } : {}),
   ...(scope !== undefined ? { scope } : {}),
@@ -62,29 +74,18 @@ const omitUndefinedOptionalFields = <
 /** 通用操作日志读路径归一化基准 Schema（兼容历史资源格式、空 metadata、缺失 scope/tmbId 与历史未知事件原文）。 */
 export const TeamAuditReadSchema = z
   .object({
-    _id: EntityIdSchema,
-    teamId: EntityIdSchema,
-    tmbId: optionalNullToUndefined(EntityIdSchema),
-    scope: optionalNullToUndefined(TeamAuditScopeSchema),
-    timestamp: PersistedDateSchema,
-    event: z.string().min(1),
-    resources: StoredAuditResourcesReadSchema,
-    metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
+    ...TeamAuditReadBaseFields,
+    resources: StoredAuditResourcesReadSchema
   })
   .transform(omitUndefinedOptionalFields);
 export type TeamAuditDTO = z.infer<typeof TeamAuditReadSchema>;
 
-/** 过期审计日志冷归档读契约（完整保留历史原始事件名与 resources 原始字段，不做展示层归一改写）。 */
+/** 过期审计日志冷归档读契约（完整保留历史原始事件名与 resources 原始字段，显式 null 原样保留，仅省略缺省字段）。 */
 export const TeamAuditArchiveReadSchema = z
   .object({
-    _id: EntityIdSchema,
-    teamId: EntityIdSchema,
-    tmbId: optionalNullToUndefined(EntityIdSchema),
-    scope: optionalNullToUndefined(TeamAuditScopeSchema),
-    timestamp: PersistedDateSchema,
-    event: z.string().min(1),
-    resources: optionalNullToUndefined(z.array(z.record(z.string(), z.unknown()))),
-    metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
+    ...TeamAuditReadBaseFields,
+    // 冷归档须与旧投影行为一致：显式 `resources: null` 原样保留，仅省略缺省字段。
+    resources: z.array(z.record(z.string(), z.unknown())).nullish()
   })
   .transform(omitUndefinedOptionalFields);
 export type TeamAuditArchiveDTO = z.infer<typeof TeamAuditArchiveReadSchema>;

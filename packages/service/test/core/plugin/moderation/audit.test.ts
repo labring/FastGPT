@@ -1,6 +1,7 @@
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import {
   ModerationExceptionActionEnum,
@@ -10,8 +11,15 @@ import { DefaultSystemModerationPolicy } from '@fastgpt/global/core/plugin/moder
 import {
   clearTeamAuditCollection,
   countTeamAuditDocs,
-  findTeamAuditDocs
+  findTeamAuditDocs,
+  withTeamAuditRepoOverride
 } from '@test/utils/teamAuditFixture';
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createTeamAuditContainerMock } = await import('@test/utils/teamAuditFixture');
+  return createTeamAuditContainerMock(actual);
+});
 import { MongoSystemModerationPlugin } from '@fastgpt/service/core/plugin/moderation/schema';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import * as remoteModeration from '@fastgpt/service/thirdProvider/fastgptPlugin/moderation';
@@ -891,6 +899,66 @@ describe('moderation admin audit helpers', () => {
           pluginIds: ['keyword-moderation']
         })
       ).resolves.toBeUndefined();
+    });
+
+    it('propagates DbTransactionOutcomeUnknownError from awaited moderation audit helpers without retrying', async () => {
+      const outcomeUnknownError = new DbTransactionOutcomeUnknownError(
+        new Error('UnknownTransactionCommitResult')
+      );
+      let policyAttempts = 0;
+
+      await withTeamAuditRepoOverride({
+        method: 'insertMany',
+        override: async () => {
+          policyAttempts += 1;
+          throw outcomeUnknownError;
+        },
+        run: () =>
+          expect(
+            recordModerationPolicyAudit({
+              operator,
+              snapshot: { prevPolicy: DefaultSystemModerationPolicy },
+              nextPolicy: {
+                ...DefaultSystemModerationPolicy,
+                hooks: {
+                  ...DefaultSystemModerationPolicy.hooks,
+                  modelInput: !DefaultSystemModerationPolicy.hooks.modelInput
+                }
+              }
+            })
+          ).rejects.toBe(outcomeUnknownError)
+      });
+      expect(policyAttempts).toBe(1);
+
+      vi.spyOn(remoteModeration, 'listModerationPlugins').mockResolvedValueOnce([
+        {
+          pluginId: 'keyword-moderation',
+          source: 'system',
+          version: '1.0.0',
+          etag: 'etag-1',
+          type: 'moderation',
+          name: { 'zh-CN': '敏感词审核', en: 'Keyword Moderation' },
+          icon: ''
+        }
+      ]);
+      let installAttempts = 0;
+
+      await withTeamAuditRepoOverride({
+        method: 'insertMany',
+        override: async () => {
+          installAttempts += 1;
+          throw outcomeUnknownError;
+        },
+        run: () =>
+          expect(
+            recordInstalledModerationPluginsAudit({
+              operator,
+              pluginIds: ['keyword-moderation'],
+              lang: 'zh-CN'
+            })
+          ).rejects.toBe(outcomeUnknownError)
+      });
+      expect(installAttempts).toBe(1);
     });
   });
 });

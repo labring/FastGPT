@@ -168,8 +168,12 @@ export const addAuditLogs = async (logs: AuditLogInput[]): Promise<void> => {
       );
       return;
     } catch (error) {
-      // 提交结果未知时严禁盲目重试，防止已提交的整批日志重复落库。
-      if (isDbTransactionOutcomeUnknownError(error) || attempt + 1 >= BATCH_AUDIT_MAX_ATTEMPTS) {
+      // 提交结果未知时严禁重试，也不得吞掉或改判失败；单独记录后原样向上传播。
+      if (isDbTransactionOutcomeUnknownError(error)) {
+        logger.error('Batch audit log write outcome is unknown', { error, count: logs.length });
+        throw error;
+      }
+      if (attempt + 1 >= BATCH_AUDIT_MAX_ATTEMPTS) {
         logger.error('Batch audit log write failed', { error, count: logs.length });
         return;
       }
