@@ -60,13 +60,11 @@ export const getScheduleTriggerApp = async () => {
   });
   logger.info('Schedule trigger scan completed', { dueCount: apps.length, startAt });
 
-  /** 绑定扫描时的发布版本、调度配置和到期时间，避免并发重新发布后被旧回写/清理覆盖。 */
+  /** 绑定扫描时的发布版本与到期时间，避免并发重新发布后被旧回写或清理覆盖，同时不受非字符串配置值查询转换影响。 */
   const buildScheduleMatchFilter = (app: (typeof apps)[number]) => ({
     _id: app._id,
     publishedVersionId: app.publishedVersionId ?? null,
-    scheduledTriggerNextTime: app.scheduledTriggerNextTime,
-    'scheduledTriggerConfig.cronString': app.scheduledTriggerConfig?.cronString ?? null,
-    'scheduledTriggerConfig.timezone': app.scheduledTriggerConfig?.timezone ?? null
+    scheduledTriggerNextTime: app.scheduledTriggerNextTime
   });
 
   // 2. Run apps

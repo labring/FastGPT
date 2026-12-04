@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import {
   ChatRoleEnum,
   ChatSourceEnum,
   ChatSourceTypeEnum
 } from '@fastgpt/global/core/chat/constants';
+import { Types } from '@fastgpt/service/common/mongo';
+import { MongoApp } from '@fastgpt/service/core/app/schema';
 
 const mocks = vi.hoisted(() => ({
-  appFindLean: vi.fn(),
-  appUpdateOne: vi.fn(),
   getAppLatestVersion: vi.fn(),
   dispatchWorkFlow: vi.fn(),
   preChatRound: vi.fn(),
@@ -34,15 +35,6 @@ vi.mock('@fastgpt/service/common/logger', () => {
 
 vi.mock('@fastgpt/service/support/wallet/sub/utils', () => ({
   getTeamPlanStatus: vi.fn(async () => ({ standard: { maxUploadFileCount: 20 } }))
-}));
-
-vi.mock('@fastgpt/service/core/app/schema', () => ({
-  MongoApp: {
-    find: vi.fn(() => ({
-      lean: mocks.appFindLean
-    })),
-    updateOne: mocks.appUpdateOne
-  }
 }));
 
 vi.mock('@fastgpt/service/core/app/version/controller', () => ({
@@ -81,26 +73,38 @@ vi.mock('@fastgpt/global/common/workflow/runtime', () => ({
 
 import { getScheduleTriggerApp } from '@/service/core/app/utils';
 
-describe('getScheduleTriggerApp', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
+const createBaseAppDoc = (overrides: Record<string, unknown> = {}) => {
+  const teamId = new Types.ObjectId();
+  const tmbId = new Types.ObjectId();
+  return {
+    _id: new Types.ObjectId(),
+    teamId,
+    tmbId,
+    name: 'Schedule App',
+    type: AppTypeEnum.workflow,
+    version: 'v2',
+    publishedVersionId: new Types.ObjectId(),
+    scheduledTriggerNextTime: new Date('2026-06-07T00:00:00.000Z'),
+    scheduledTriggerConfig: {
+      cronString: '* * * * *',
+      timezone: 'Asia/Shanghai',
+      defaultPrompt: 'run the schedule'
+    },
+    ...overrides
+  };
+};
 
-    mocks.appFindLean.mockResolvedValue([
-      {
-        _id: 'app-id',
-        name: 'Schedule App',
-        teamId: 'team-id',
-        tmbId: 'tmb-id',
-        publishedVersionId: 'pub-v1',
-        scheduledTriggerNextTime: new Date('2026-06-07T00:00:00.000Z'),
-        scheduledTriggerConfig: {
-          cronString: '* * * * *',
-          timezone: 'Asia/Shanghai',
-          defaultPrompt: 'run the schedule'
-        }
-      }
-    ]);
-    mocks.appUpdateOne.mockResolvedValue({});
+describe('getScheduleTriggerApp', () => {
+  let defaultAppId: Types.ObjectId;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await MongoApp.deleteMany({});
+
+    const appDoc = createBaseAppDoc();
+    defaultAppId = appDoc._id;
+    await MongoApp.collection.insertOne(appDoc);
+
     mocks.getAppLatestVersion.mockResolvedValue({
       versionId: 'version-id',
       nodes: [{ nodeId: 'start' }],
@@ -178,6 +182,10 @@ describe('getScheduleTriggerApp', () => {
         llmOutputTokens: 0
       }
     });
+
+    const updatedApp = await MongoApp.findById(defaultAppId).lean();
+    expect(updatedApp?.scheduledTriggerNextTime).toBeInstanceOf(Date);
+    expect(updatedApp!.scheduledTriggerNextTime!.getTime()).toBeGreaterThan(Date.now());
   });
 
   it('marks the prepared scheduled trigger round as failed when workflow dispatch rejects', async () => {
@@ -189,176 +197,176 @@ describe('getScheduleTriggerApp', () => {
     expect(mocks.finalizeChatRound).not.toHaveBeenCalled();
     expect(mocks.failChatRound).toHaveBeenCalledWith({
       sourceType: ChatSourceTypeEnum.app,
-      sourceId: 'app-id',
+      sourceId: String(defaultAppId),
       chatId: 'prepared-chat-id',
       responseChatItemId: 'prepared-response-id',
       error
     });
   });
 
-  it('disables missing-timezone record without aborting sibling valid apps or logging defaultPrompt', async () => {
+  it('unsets invalid non-string/missing-timezone records on first scan without aborting sibling valid apps or logging defaultPrompt', async () => {
+    await MongoApp.deleteMany({});
     const dueTime = new Date('2026-06-07T00:00:00.000Z');
-    mocks.appFindLean.mockResolvedValue([
-      {
-        _id: 'broken-app-id',
-        name: 'Broken App',
-        teamId: 'team-id',
-        tmbId: 'tmb-id',
-        publishedVersionId: undefined,
-        scheduledTriggerNextTime: dueTime,
-        scheduledTriggerConfig: {
-          cronString: '0 0 * * *',
-          defaultPrompt: 'sensitive user prompt'
-        }
-      },
-      {
-        _id: 'valid-app-id',
-        name: 'Valid App',
-        teamId: 'team-id',
-        tmbId: 'tmb-id',
-        publishedVersionId: 'pub-v2',
-        scheduledTriggerNextTime: dueTime,
-        scheduledTriggerConfig: {
-          cronString: '0 */2 * * *',
-          timezone: 'Asia/Shanghai',
-          defaultPrompt: 'run valid'
-        }
+    const numericTimezoneApp = createBaseAppDoc({
+      name: 'Numeric Timezone App',
+      scheduledTriggerNextTime: dueTime,
+      scheduledTriggerConfig: {
+        cronString: '0 0 * * *',
+        timezone: 8,
+        defaultPrompt: 'sensitive numeric prompt'
       }
-    ]);
+    });
+    const missingTimezoneApp = createBaseAppDoc({
+      name: 'Missing Timezone App',
+      publishedVersionId: undefined,
+      scheduledTriggerNextTime: dueTime,
+      scheduledTriggerConfig: {
+        cronString: '0 0 * * *',
+        defaultPrompt: 'sensitive missing prompt'
+      }
+    });
+    const validApp = createBaseAppDoc({
+      name: 'Valid Sibling App',
+      scheduledTriggerNextTime: dueTime,
+      scheduledTriggerConfig: {
+        cronString: '0 */2 * * *',
+        timezone: 'Asia/Shanghai',
+        defaultPrompt: 'run valid'
+      }
+    });
+    await MongoApp.collection.insertMany([numericTimezoneApp, missingTimezoneApp, validApp]);
 
     await getScheduleTriggerApp();
 
     expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
-    expect(mocks.appUpdateOne).toHaveBeenCalledWith(
-      {
-        _id: 'broken-app-id',
-        publishedVersionId: null,
-        scheduledTriggerNextTime: dueTime,
-        'scheduledTriggerConfig.cronString': '0 0 * * *',
-        'scheduledTriggerConfig.timezone': null
-      },
-      { $unset: { scheduledTriggerNextTime: '' } }
-    );
-    expect(mocks.appUpdateOne).toHaveBeenCalledWith(
-      {
-        _id: 'valid-app-id',
-        publishedVersionId: 'pub-v2',
-        scheduledTriggerNextTime: dueTime,
-        'scheduledTriggerConfig.cronString': '0 */2 * * *',
-        'scheduledTriggerConfig.timezone': 'Asia/Shanghai'
-      },
-      { $set: { scheduledTriggerNextTime: expect.any(Date) } }
-    );
+    const [storedNumeric, storedMissing, storedValid] = await Promise.all([
+      MongoApp.collection.findOne({ _id: numericTimezoneApp._id }),
+      MongoApp.collection.findOne({ _id: missingTimezoneApp._id }),
+      MongoApp.collection.findOne({ _id: validApp._id })
+    ]);
+    expect(storedNumeric?.scheduledTriggerNextTime).toBeUndefined();
+    expect(storedMissing?.scheduledTriggerNextTime).toBeUndefined();
+    expect(storedValid?.scheduledTriggerNextTime).toBeInstanceOf(Date);
+    expect(storedValid!.scheduledTriggerNextTime.getTime()).toBeGreaterThan(Date.now());
+
+    expect(mocks.loggerError).toHaveBeenCalledTimes(2);
     expect(mocks.loggerError).toHaveBeenCalledWith(
       'Invalid scheduled trigger config, disabling next run',
       {
-        appId: 'broken-app-id',
-        appName: 'Broken App',
-        teamId: 'team-id',
+        appId: String(numericTimezoneApp._id),
+        appName: 'Numeric Timezone App',
+        teamId: String(numericTimezoneApp.teamId),
         invalidField: 'timezone'
       }
     );
-    expect(JSON.stringify(mocks.loggerError.mock.calls)).not.toContain('sensitive user prompt');
+    expect(JSON.stringify(mocks.loggerError.mock.calls)).not.toContain('sensitive');
+
+    // 第二次扫描不应再命中已被摘除的坏记录。
+    await getScheduleTriggerApp();
+    expect(mocks.loggerError).toHaveBeenCalledTimes(2);
+    expect(mocks.dispatchWorkFlow).toHaveBeenCalledTimes(1);
   });
 
   it('does not overwrite a concurrently republished schedule on cleanup or post-run writeback', async () => {
+    await MongoApp.deleteMany({});
     const staleDueTime = new Date('2026-06-07T00:00:00.000Z');
-    const republishedNextTime = new Date('2026-06-09T00:00:00.000Z');
-    const liveDocs = new Map<
-      string,
-      {
-        _id: string;
-        publishedVersionId: string;
-        scheduledTriggerNextTime?: Date;
-        scheduledTriggerConfig: { cronString: string; timezone: string };
+    const republishedNextTime = new Date('2099-06-09T00:00:00.000Z');
+
+    const invalidApp = createBaseAppDoc({
+      name: 'Republished Invalid App',
+      scheduledTriggerNextTime: staleDueTime,
+      scheduledTriggerConfig: {
+        cronString: '0 */0 * * *',
+        timezone: 'UTC',
+        defaultPrompt: ''
       }
-    >([
-      [
-        'republished-invalid-app',
+    });
+    const validApp = createBaseAppDoc({
+      name: 'Republished Valid App',
+      scheduledTriggerNextTime: staleDueTime,
+      scheduledTriggerConfig: {
+        cronString: '0 */2 * * *',
+        timezone: 'Asia/Shanghai',
+        defaultPrompt: ''
+      }
+    });
+    await MongoApp.collection.insertMany([invalidApp, validApp]);
+
+    const invalidNewVersionId = new Types.ObjectId();
+    const validNewVersionId = new Types.ObjectId();
+    const origUpdateOne = MongoApp.updateOne.bind(MongoApp);
+    const updateSpy = vi.spyOn(MongoApp, 'updateOne').mockImplementation(((
+      filter: Record<string, unknown>,
+      update: Record<string, unknown>
+    ) => {
+      // 在清理旧脏记录落库前模拟并发重新发布合法计划。
+      if (String(filter._id) === String(invalidApp._id) && '$unset' in update) {
+        return origUpdateOne(
+          { _id: invalidApp._id },
+          {
+            $set: {
+              publishedVersionId: invalidNewVersionId,
+              scheduledTriggerConfig: {
+                cronString: '0 8 * * *',
+                timezone: 'Asia/Shanghai',
+                defaultPrompt: ''
+              },
+              scheduledTriggerNextTime: republishedNextTime
+            }
+          }
+        ).then(() => origUpdateOne(filter, update));
+      }
+      return origUpdateOne(filter, update);
+    }) as typeof MongoApp.updateOne);
+
+    mocks.dispatchWorkFlow.mockImplementationOnce(async () => {
+      await origUpdateOne(
+        { _id: validApp._id },
         {
-          _id: 'republished-invalid-app',
-          publishedVersionId: 'pub-v2',
-          scheduledTriggerNextTime: republishedNextTime,
-          scheduledTriggerConfig: { cronString: '0 8 * * *', timezone: 'Asia/Shanghai' }
+          $set: {
+            publishedVersionId: validNewVersionId,
+            scheduledTriggerConfig: {
+              cronString: '0 9 * * *',
+              timezone: 'UTC',
+              defaultPrompt: ''
+            },
+            scheduledTriggerNextTime: republishedNextTime
+          }
         }
-      ],
-      [
-        'republished-valid-app',
-        {
-          _id: 'republished-valid-app',
-          publishedVersionId: 'pub-v3',
-          scheduledTriggerNextTime: republishedNextTime,
-          scheduledTriggerConfig: { cronString: '0 9 * * *', timezone: 'UTC' }
+      );
+      return {
+        assistantResponses: [{ text: { content: 'ok' } }],
+        durationSeconds: 1.2,
+        system_memories: {},
+        customFeedbacks: [],
+        workflowRuntimeSummary: {
+          responseIds: [],
+          finishedNodeIds: [],
+          citeCollectionIds: [],
+          errorCount: 0,
+          totalPoints: 0,
+          hasLoopRunBreak: false,
+          hasToolStop: false,
+          hasNestedEnd: false,
+          llmInputTokens: 0,
+          llmOutputTokens: 0
         }
-      ]
+      };
+    });
+
+    try {
+      await getScheduleTriggerApp();
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    const [afterInvalid, afterValid] = await Promise.all([
+      MongoApp.findById(invalidApp._id).lean(),
+      MongoApp.findById(validApp._id).lean()
     ]);
-
-    mocks.appFindLean.mockResolvedValue([
-      {
-        _id: 'republished-invalid-app',
-        name: 'Republished Invalid App',
-        teamId: 'team-id',
-        tmbId: 'tmb-id',
-        publishedVersionId: 'pub-v1',
-        scheduledTriggerNextTime: staleDueTime,
-        scheduledTriggerConfig: {
-          cronString: '0 */0 * * *',
-          timezone: 'UTC',
-          defaultPrompt: ''
-        }
-      },
-      {
-        _id: 'republished-valid-app',
-        name: 'Republished Valid App',
-        teamId: 'team-id',
-        tmbId: 'tmb-id',
-        publishedVersionId: 'pub-v1',
-        scheduledTriggerNextTime: staleDueTime,
-        scheduledTriggerConfig: {
-          cronString: '0 */2 * * *',
-          timezone: 'Asia/Shanghai',
-          defaultPrompt: ''
-        }
-      }
-    ]);
-
-    mocks.appUpdateOne.mockImplementation(
-      async (
-        filter: Record<string, unknown>,
-        update: {
-          $unset?: { scheduledTriggerNextTime?: string };
-          $set?: { scheduledTriggerNextTime?: Date };
-        }
-      ) => {
-        const doc = liveDocs.get(String(filter._id));
-        if (!doc) return { matchedCount: 0, modifiedCount: 0 };
-        const filterNextTime =
-          filter.scheduledTriggerNextTime instanceof Date
-            ? filter.scheduledTriggerNextTime.getTime()
-            : undefined;
-        const matches =
-          doc.publishedVersionId === filter.publishedVersionId &&
-          doc.scheduledTriggerNextTime?.getTime() === filterNextTime &&
-          doc.scheduledTriggerConfig.cronString === filter['scheduledTriggerConfig.cronString'] &&
-          doc.scheduledTriggerConfig.timezone === filter['scheduledTriggerConfig.timezone'];
-        if (!matches) return { matchedCount: 0, modifiedCount: 0 };
-        if (update.$unset?.scheduledTriggerNextTime !== undefined) {
-          doc.scheduledTriggerNextTime = undefined;
-        }
-        if (update.$set?.scheduledTriggerNextTime) {
-          doc.scheduledTriggerNextTime = update.$set.scheduledTriggerNextTime;
-        }
-        return { matchedCount: 1, modifiedCount: 1 };
-      }
-    );
-
-    await getScheduleTriggerApp();
-
-    expect(liveDocs.get('republished-invalid-app')?.scheduledTriggerNextTime).toEqual(
-      republishedNextTime
-    );
-    expect(liveDocs.get('republished-valid-app')?.scheduledTriggerNextTime).toEqual(
-      republishedNextTime
-    );
+    expect(afterInvalid?.publishedVersionId?.toString()).toBe(invalidNewVersionId.toString());
+    expect(afterInvalid?.scheduledTriggerNextTime).toEqual(republishedNextTime);
+    expect(afterValid?.publishedVersionId?.toString()).toBe(validNewVersionId.toString());
+    expect(afterValid?.scheduledTriggerNextTime).toEqual(republishedNextTime);
   });
 });
