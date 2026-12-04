@@ -85,8 +85,7 @@ vi.mock('@fastgpt/service/common/s3/sources/chat/index', async (importOriginal) 
     ...mod,
     getS3ChatSource: () => ({
       createUploadChatFileURL: vi.fn(),
-      deleteChatFilesByPrefix: vi.fn(),
-      deleteChatFile: vi.fn()
+      scheduleChatFilesDeletionByPrefix: vi.fn()
     })
   };
 });

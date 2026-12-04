@@ -19,6 +19,7 @@ import {
   UploadFileByBodySchema
 } from '../contracts/type';
 import {
+  getStorageFileUrlExpiredDays,
   getSystemMaxFileSize,
   MAX_MULTIPART_PART_COUNT,
   S3_MULTIPART_CONCURRENCY,
@@ -46,7 +47,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { addHours, addMinutes, differenceInHours, differenceInSeconds } from 'date-fns';
 import { getLogger, LogCategories } from '../../logger';
-import { addS3DelJob } from '../queue/delete';
+import { flushS3TtlRecords } from '../lifecycle/cleanup';
 import type {
   CompleteMultipartUploadResult,
   UploadMultipartPartResult,
@@ -206,10 +207,6 @@ export class S3BaseBucket {
       });
   }
 
-  addDeleteJob(params: Omit<Parameters<typeof addS3DelJob>[0], 'bucketName'>) {
-    return addS3DelJob({ ...params, bucketName: this.bucketName });
-  }
-
   /** 通过 session marker 和 Content-Length 判断对象是否属于当前 Multipart session。 */
   private async isOwnedMultipartObject({
     key,
@@ -249,7 +246,12 @@ export class S3BaseBucket {
     }
 
     if (ownedObject) {
-      await this.addDeleteJob({ key });
+      const record = await injectRepo(S3TtlRepoToken).create({
+        minioKey: key,
+        bucketName: this.bucketName,
+        expiredTime: new Date()
+      });
+      await flushS3TtlRecords([record]);
     }
   }
 
@@ -1008,18 +1010,20 @@ export class S3BaseBucket {
     filename: string;
     contentType?: string;
     contentLength?: number;
-    expiredTime: Date;
+    expiredTime?: Date | null;
     signal?: AbortSignal;
   }): Promise<void> {
     assertStorageObjectKey(params.key);
     throwIfAborted(params.signal);
 
-    await injectRepo(S3TtlRepoToken).create({
-      minioKey: params.key,
-      bucketName: this.bucketName,
-      expiredTime: params.expiredTime
-    });
-    throwIfAborted(params.signal);
+    if (params.expiredTime) {
+      await injectRepo(S3TtlRepoToken).create({
+        minioKey: params.key,
+        bucketName: this.bucketName,
+        expiredTime: params.expiredTime
+      });
+      throwIfAborted(params.signal);
+    }
 
     await this.client.uploadObject({
       key: params.key,
@@ -1045,8 +1049,11 @@ export class S3BaseBucket {
       filename,
       contentType,
       contentLength,
-      expiredTime = addHours(new Date(), 1)
+      expiredTime: rawExpiredTime
     } = UploadFileByBodySchema.parse(params);
+
+    // undefined 默认写入 1h TTL；显式传 null 表示不过期（不写 s3_ttls），短链有效期回退系统默认天数。
+    const expiredTime = rawExpiredTime === undefined ? addHours(new Date(), 1) : rawExpiredTime;
 
     await this.uploadObjectWithTTL({
       key,
@@ -1058,12 +1065,15 @@ export class S3BaseBucket {
     });
 
     const fallbackExtension = resolveS3DownloadMimeFallbackExtension(contentType);
+    const expiredHours = expiredTime
+      ? Math.max(1, differenceInHours(expiredTime, new Date()))
+      : Math.max(1, Math.ceil(getStorageFileUrlExpiredDays() * 24));
 
     return {
       key,
       accessUrl: await this.createExternalUrl({
         key,
-        expiredHours: Math.max(1, differenceInHours(expiredTime, new Date())),
+        expiredHours,
         filename,
         ...(fallbackExtension ? { fallbackExtension } : {})
       })

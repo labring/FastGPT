@@ -7,7 +7,7 @@
  * - 使用代次 S3 键实现 Copy-on-Write，提交新代次后再异步清理被取代的旧 S3 归档。
  */
 import { randomUUID } from 'node:crypto';
-import { subDays } from 'date-fns';
+import { addHours, subDays } from 'date-fns';
 import {
   LeaseCache,
   RedisLeaseUnavailableError,
@@ -24,10 +24,13 @@ import type {
 import { extractToSandboxDirectory, packSandboxDirectory } from './ideAgent';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { S3_OBJECT_DELETE_DELAY_MS } from '../../../../common/s3/config/constants';
 import {
   buildSandboxArchiveObjectKey,
-  getS3SandboxSource
+  getS3SandboxSource,
+  SANDBOX_ARCHIVE_UPLOAD_TTL_HOURS
 } from '../../../../common/s3/sources/sandbox';
+import { removeS3TTL, scheduleS3Deletion } from '../../../../common/s3/utils';
 import {
   getAgentSandboxCommonConfig,
   getAgentSandboxLifecycleConcurrency,
@@ -141,8 +144,9 @@ export async function createAndUploadWorkspaceArchive(params: {
   assertValid: () => void;
   signal: AbortSignal;
   excludePatterns?: string[];
+  expiredTime?: Date;
 }): Promise<SandboxArchiveInfoType> {
-  const { signal, sandbox, sandboxId, excludePatterns } = params;
+  const { signal, sandbox, sandboxId, excludePatterns, expiredTime } = params;
   const generation = randomUUID().replaceAll('-', '').slice(0, 12);
   const objectKey = buildSandboxArchiveObjectKey(sandboxId, generation);
   const archiveInfo = (sizeBytes: number): SandboxArchiveInfoType => ({
@@ -165,12 +169,18 @@ export async function createAndUploadWorkspaceArchive(params: {
   const { sizeBytes } = await getS3SandboxSource().uploadArchiveStream({
     key: objectKey,
     body,
-    signal
+    signal,
+    ...(expiredTime ? { expiredTime } : {})
   });
   if (sizeBytes <= 0) {
-    await getS3SandboxSource()
-      .deleteArchiveObject({ key: objectKey })
-      .catch(() => undefined);
+    // 若已写入 Write-Ahead TTL 则交由 TTL 兜底，否则立即登记 0s Outbox 清理空对象，避免直删 S3。
+    if (!expiredTime) {
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        key: objectKey,
+        delayMs: 0
+      }).catch(() => undefined);
+    }
     throw new Error(`Received empty archive stream for sandbox ${sandboxId}`);
   }
   return archiveInfo(sizeBytes);
@@ -281,7 +291,8 @@ export async function archiveSandboxResourceWithinLease(params: {
               sandbox,
               sandboxId: claimed.sandboxId,
               signal: lease.signal,
-              assertValid
+              assertValid,
+              expiredTime: addHours(new Date(), SANDBOX_ARCHIVE_UPLOAD_TTL_HOURS)
             });
             return {
               storage: {
@@ -290,6 +301,25 @@ export async function archiveSandboxResourceWithinLease(params: {
               },
               ...(sandbox.id ? { instanceId: sandbox.id } : {})
             };
+          },
+          onAdvanceTx: async ({ previousResource, advancedResource, tx }) => {
+            const newArchive = advancedResource.storage?.archive;
+            const previousArchiveKey = previousResource.storage?.archive?.objectKey;
+            if (newArchive && newArchive.sizeBytes > 0) {
+              await removeS3TTL({
+                key: newArchive.objectKey,
+                bucketName: 'private',
+                tx
+              });
+            }
+            if (previousArchiveKey && previousArchiveKey !== newArchive?.objectKey) {
+              await scheduleS3Deletion({
+                bucketName: 'private',
+                key: previousArchiveKey,
+                delayMs: S3_OBJECT_DELETE_DELAY_MS,
+                tx
+              });
+            }
           }
         },
         {
@@ -333,20 +363,6 @@ export async function archiveSandboxResourceWithinLease(params: {
       definition,
       claim: { type: 'claim', matchLastActiveAt: Boolean(expected) }
     });
-
-    try {
-      await getS3SandboxSource().deleteSupersededSandboxArchives({
-        sandboxId: completed.sandboxId,
-        keepObjectKey: completed.storage?.archive?.objectKey,
-        signal: lease.signal
-      });
-    } catch (error) {
-      logger.warn('Failed to cleanup superseded sandbox archive objects', {
-        sandboxId: completed.sandboxId,
-        keepObjectKey: completed.storage?.archive?.objectKey,
-        error
-      });
-    }
 
     return { status: 'success', resource: completed };
   } catch (error) {

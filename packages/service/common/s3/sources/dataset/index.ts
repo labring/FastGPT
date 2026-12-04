@@ -1,5 +1,3 @@
-import { S3Sources } from '../../contracts/type';
-import { encodeS3ObjectKey } from '../../keySanitizer';
 import { S3PrivateBucket } from '../../buckets/private';
 import streamConsumer from 'node:stream/consumers';
 import {
@@ -7,8 +5,6 @@ import {
   CreateGetDatasetFileURLParamsSchema,
   type CreateUploadDatasetFileParams,
   CreateUploadDatasetFileParamsSchema,
-  type DeleteDatasetFilesByPrefixParams,
-  DeleteDatasetFilesByPrefixParamsSchema,
   type GetDatasetFileContentParams,
   GetDatasetFileContentParamsSchema,
   type UploadParams,
@@ -99,27 +95,6 @@ export class S3DatasetSource extends S3PrivateBucket {
         uploadPolicy
       }
     );
-  }
-
-  // 单个键删除
-  deleteDatasetFileByKey(key?: string) {
-    return this.addDeleteJob({ key });
-  }
-
-  // 多个键删除
-  deleteDatasetFilesByKeys(keys: string[]) {
-    return this.addDeleteJob({ keys });
-  }
-
-  /**
-   * 可以根据 datasetId 或者 prefix 删除文件
-   * 如果存在 rawPrefix 则优先使用 rawPrefix 去删除文件，否则使用 datasetId 拼接前缀去删除文件
-   * 比如根据被解析的文档前缀去删除解析出来的图片
-   **/
-  deleteDatasetFilesByPrefix(params: DeleteDatasetFilesByPrefixParams) {
-    const { datasetId } = DeleteDatasetFilesByPrefixParamsSchema.parse(params);
-    const prefix = encodeS3ObjectKey([S3Sources.dataset, datasetId].filter(Boolean).join('/'));
-    return this.addDeleteJob({ prefix });
   }
 
   async getDatasetBase64Image(key: string): Promise<string> {

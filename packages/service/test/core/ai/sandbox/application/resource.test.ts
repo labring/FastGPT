@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   getOrphanVolumeMarkerKey: vi.fn(),
   listSessionVolumes: vi.fn(),
   getVolumeManagerEnvConfig: vi.fn(),
-  deleteSandboxArchives: vi.fn(),
+  scheduleS3Deletion: vi.fn(),
   withSandboxLease: vi.fn(),
   findSandboxInstanceBySandboxId: vi.fn(),
   findLegacySandboxInstanceBySandboxId: vi.fn(),
@@ -87,8 +87,17 @@ vi.mock(
 vi.mock('@fastgpt/service/common/s3/sources/sandbox', () => ({
   buildSandboxArchiveObjectKey: (sandboxId: string, generation: string) =>
     `sandbox/${sandboxId}/${generation}.tar.zst`,
-  getS3SandboxSource: () => ({ deleteSandboxArchives: mocks.deleteSandboxArchives })
+  getSandboxArchivePrefix: (sandboxId: string) =>
+    `sandbox/archive-v2/${encodeURIComponent(sandboxId)}/`
 }));
+
+vi.mock('@fastgpt/service/common/s3/utils', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/service/common/s3/utils')>();
+  return {
+    ...actual,
+    scheduleS3Deletion: mocks.scheduleS3Deletion
+  };
+});
 
 vi.mock('@fastgpt/service/core/ai/sandbox/infrastructure/instance/repository', () => ({
   advanceSandboxOperation: mocks.advanceSandboxOperation,
@@ -192,7 +201,7 @@ describe('sandbox resource lifecycle', () => {
       (storage: any) =>
         storage?.volumes?.find((volume: any) => volume.name === 'workspace')?.claimName
     );
-    mocks.deleteSandboxArchives.mockResolvedValue(undefined);
+    mocks.scheduleS3Deletion.mockResolvedValue(undefined);
     mocks.findSandboxResourcesBySource.mockResolvedValue([]);
     mocks.findSkillRelatedSandboxResources.mockResolvedValue([]);
     mocks.findStaleSandboxOperations.mockResolvedValue([]);
@@ -318,37 +327,40 @@ describe('sandbox resource lifecycle', () => {
     expect(mocks.createOpenSandboxResourceClient).toHaveBeenCalledTimes(1);
   });
 
-  it('deletes container, volume and archives before token-guarded record cleanup', async () => {
+  it('deletes container and volume, then atomically deletes record and schedules prefix S3 deletion in tx', async () => {
     await deleteSandboxResource(createResource());
 
     const client = await mocks.createOpenSandboxResourceClient.mock.results[0].value;
     expect(client.delete).toHaveBeenCalledTimes(1);
     expect(mocks.deleteSessionVolume).toHaveBeenCalledWith('fastgpt-session-sandbox-1-current');
-    expect(mocks.deleteSandboxArchives).toHaveBeenCalledWith({
-      sandboxId: 'sandbox-1'
-    });
     expect(mocks.advanceSandboxOperation.mock.calls.map((call) => call[0].phase)).toEqual([
       'providerDeleted',
-      'volumeDeleted',
-      'archiveDeleted'
+      'volumeDeleted'
     ]);
     expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith(
-      expect.objectContaining({ operationId: 'operation-1' })
+      expect.objectContaining({ operationId: 'operation-1', tx: expect.anything() })
+    );
+    expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bucketName: 'private',
+        prefix: 'sandbox/archive-v2/sandbox-1/',
+        delayMs: 0,
+        tx: expect.anything()
+      })
     );
   });
 
-  it('does not delete the record after an archive deletion failure', async () => {
-    mocks.deleteSandboxArchives.mockRejectedValueOnce(new Error('archive delete failed'));
+  it('aborts deletion and marks operation failed when prefix Outbox scheduling fails inside tx', async () => {
+    mocks.scheduleS3Deletion.mockRejectedValueOnce(new Error('outbox tx failed'));
 
-    await expect(deleteSandboxResource(createResource())).rejects.toThrow('archive delete failed');
+    await expect(deleteSandboxResource(createResource())).rejects.toThrow('outbox tx failed');
 
-    expect(mocks.deleteClaimedSandboxRecord).not.toHaveBeenCalled();
     expect(mocks.markSandboxOperationFailed).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'deleting', error: 'archive delete failed' })
+      expect.objectContaining({ status: 'deleting', error: 'outbox tx failed' })
     );
   });
 
-  it('finishes archiveDeleted delete phase without replaying remote side effects', async () => {
+  it('finishes legacy archiveDeleted delete phase without replaying remote side effects', async () => {
     const deleting = createClaimed('deleting', 'delete');
     deleting.operation.phase = 'archiveDeleted';
     deleting.operation.heartbeatAt = new Date(0);
@@ -362,11 +374,21 @@ describe('sandbox resource lifecycle', () => {
 
     expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
     expect(mocks.deleteSessionVolume).not.toHaveBeenCalled();
-    expect(mocks.deleteSandboxArchives).not.toHaveBeenCalled();
-    expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith({
-      resource: reclaimed,
-      operationId: 'resumed-delete'
-    });
+    expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resource: reclaimed,
+        operationId: 'resumed-delete',
+        tx: expect.anything()
+      })
+    );
+    expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bucketName: 'private',
+        prefix: 'sandbox/archive-v2/sandbox-1/',
+        delayMs: 0,
+        tx: expect.anything()
+      })
+    );
   });
 
   it.each([ChatSourceTypeEnum.app, ChatSourceTypeEnum.workflowBuilder])(
@@ -738,11 +760,16 @@ describe('sandbox resource lifecycle', () => {
     });
 
     expect(mocks.createOpenSandboxResourceClient).not.toHaveBeenCalled();
-    expect(mocks.deleteSandboxArchives).toHaveBeenCalledWith({
-      sandboxId: 'sandbox-1'
-    });
+    expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bucketName: 'private',
+        prefix: 'sandbox/archive-v2/sandbox-1/',
+        delayMs: 0,
+        tx: expect.anything()
+      })
+    );
     expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith(
-      expect.objectContaining({ operationId: 'operation-archived-del' })
+      expect.objectContaining({ operationId: 'operation-archived-del', tx: expect.anything() })
     );
   });
 

@@ -82,10 +82,6 @@ describe('create collection parent checks', () => {
       title: 'synced-file',
       rawText: 'updated external body'
     });
-    // 补齐全局 S3 替身尚未实现的批量清理方法，目录与文件重建仍走真实数据库流程。
-    const s3Source = datasetS3.getS3DatasetSource();
-    s3Source.deleteDatasetFilesByKeys = vi.fn().mockResolvedValue(undefined);
-    vi.spyOn(datasetS3, 'getS3DatasetSource').mockReturnValue(s3Source);
     expect(
       await syncCollection({ ...file!, hashRawText: 'old-hash', dataset: dataset.toObject() })
     ).toBe(DatasetCollectionSyncResultEnum.success);

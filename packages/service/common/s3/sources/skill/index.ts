@@ -114,12 +114,6 @@ export class S3SkillSource extends S3PrivateBucket {
     return { key, sizeBytes };
   }
 
-  deleteSkillPackagesByPrefix(params: { teamId: string; skillId: string }) {
-    return this.addDeleteJob({
-      prefix: getSkillPackagePrefix(params)
-    });
-  }
-
   removePackageTTL(key: string, session?: ClientSession): Promise<S3TtlDeleteResult> | undefined {
     // 使用数组键走 deleteMany，确保重试写入的多条同 key TTL 记录一并清除。
     return removeS3TTL({

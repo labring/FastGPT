@@ -1,10 +1,6 @@
 import type { Processor } from '@fastgpt/dal/redis/bullmq';
 import { addDatasetDeleteJob, type DatasetDeleteJobData } from './index';
-import {
-  delDatasetRelevantData,
-  findDatasetAndAllChildren,
-  dispatchDatasetStorageCleanup
-} from '../controller';
+import { delDatasetRelevantData, findDatasetAndAllChildren } from '../controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { datasetCollectionTagService } from '../tag/service';
@@ -78,11 +74,9 @@ const deleteDatasets = async ({
     datasetIds
   });
 
-  const cleanupJobs = await mongoSessionRun((session) =>
+  await mongoSessionRun((session) =>
     delDatasetRelevantData({ datasets, session, deleteDataset: true })
   );
-  // 队列失败时保留已软删除的库文档；重试仍能构造总目录，无需逐对象清理记录。
-  await dispatchDatasetStorageCleanup(cleanupJobs);
 
   await mongoSessionRun(async (session) => {
     // 头像删除（S3 写延迟 TTL / 历史 Mongo 图片删除）随最终硬删事务原子提交。

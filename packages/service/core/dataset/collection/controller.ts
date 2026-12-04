@@ -43,9 +43,8 @@ import type {
   CreateCollectionWithResultResponseType
 } from '@fastgpt/global/openapi/core/dataset/collection/createApi';
 import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
-import { isS3ObjectKey, removeS3TTL } from '../../../common/s3/utils';
-import { getChunkImageCleanupJobs, parseChunkImageKey } from '../data/inlineImages/utils';
-import { S3Buckets } from '../../../common/s3/config/constants';
+import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '../../../common/s3/utils';
+import { getChunkImageCleanupPrefixes, parseChunkImageKey } from '../data/inlineImages/utils';
 import {
   createCollectionPermissionsBatch,
   deleteCollectionPermissions,
@@ -1034,7 +1033,7 @@ export async function delCollection({
   delImg: boolean;
   delFile: boolean;
 }) {
-  if (collections.length === 0) return [];
+  if (collections.length === 0) return;
 
   const teamId = collections[0].teamId;
 
@@ -1091,11 +1090,9 @@ export async function delCollection({
           )
           .map((item) => item.fileId!)
       : [];
-    const cleanupJobs = [
-      ...getChunkImageCleanupJobs(imageScopes),
-      ...(fileKeys.length ? [{ bucketName: S3Buckets.private, keys: fileKeys }] : []),
-      ...(delImg && imageIds.length ? [{ bucketName: S3Buckets.private, keys: imageIds }] : [])
-    ];
+    const chunkImagePrefixes = getChunkImageCleanupPrefixes(imageScopes);
+    const keysToDelete = [...new Set([...fileKeys, ...(delImg ? imageIds : [])])];
+    const tx = bridgeClientSessionToDbSession(session);
     // 同一 session 不并行发起 Mongo 写入；重建失败时旧分块和旧任务必须随集合一起恢复。
     // 先写集合记录，使删除与文档 Worker 的 runId 提交互斥。
     await MongoDatasetCollection.deleteMany({ teamId, _id: { $in: collectionIds } }, { session });
@@ -1103,7 +1100,7 @@ export async function delCollection({
       teamId: String(teamId),
       datasetIds: datasetIds.map(String),
       collectionIds: collectionIds.map(String),
-      tx: bridgeClientSessionToDbSession(session)
+      tx
     });
     await getFullTextStore().deleteByCollectionIds({ teamId, datasetIds, collectionIds }, session);
     await MongoDatasetData.deleteMany(
@@ -1130,7 +1127,23 @@ export async function delCollection({
     // delete collection permission snapshots (same transaction)
     await deleteCollectionPermissions({ teamId, collectionIds, session });
 
-    return cleanupJobs;
+    // 同事务登记 S3 立即删除 Outbox，事务提交后经 afterCommit 精准冲刷。
+    for (const prefix of chunkImagePrefixes) {
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        prefix,
+        delayMs: 0,
+        tx
+      });
+    }
+    if (keysToDelete.length > 0) {
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        keys: keysToDelete,
+        delayMs: 0,
+        tx
+      });
+    }
   };
 
   if (session?.inTransaction()) return remove();

@@ -221,5 +221,34 @@ describe('BullMQ business services', () => {
       { bucketName: 'a', key: 'b-c' },
       expect.objectContaining({ jobId: 's3-key-a|b-c' })
     );
+
+    await service.addJob({
+      bucketName: 'bucket-a',
+      keys: ['k1', 'k2'],
+      dedupeId: '65f000000000000000000001'
+    });
+    await service.addJob({
+      bucketName: 'bucket-a',
+      keys: ['k3']
+    });
+    expect(queue.add).toHaveBeenNthCalledWith(
+      6,
+      'delete-s3-files',
+      {
+        bucketName: 'bucket-a',
+        keys: ['k1', 'k2'],
+        dedupeId: '65f000000000000000000001'
+      },
+      expect.objectContaining({ jobId: 's3-ttl-bucket-a|65f000000000000000000001' })
+    );
+    expect(queue.add).toHaveBeenNthCalledWith(
+      7,
+      'delete-s3-files',
+      {
+        bucketName: 'bucket-a',
+        keys: ['k3']
+      },
+      expect.not.objectContaining({ jobId: expect.any(String) })
+    );
   });
 });

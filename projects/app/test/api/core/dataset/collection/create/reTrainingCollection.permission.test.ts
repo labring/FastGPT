@@ -14,13 +14,10 @@ import type { parseHeaderCertRet } from '@test/mocks/request';
 import { Call } from '@test/utils/request';
 import { describe, expect, it, vi } from 'vitest';
 
-// delCollection 会调用 deleteDatasetFilesByKeys，而全局 s3 mock 未提供该方法；本地补齐。
 vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
   getS3DatasetSource: () => ({
     createGetDatasetFileURL: vi.fn(),
-    createUploadDatasetFileURL: vi.fn(),
-    deleteDatasetFile: vi.fn(),
-    deleteDatasetFilesByKeys: vi.fn()
+    createUploadDatasetFileURL: vi.fn()
   })
 }));
 

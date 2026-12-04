@@ -17,9 +17,6 @@ export class SiteAvatarReferenceUnavailableError extends Error {
   }
 }
 
-/** 站点图片失去引用后的回收宽限期：留出撤销/改回以及旧异步清理完成的时间。 */
-export const SITE_AVATAR_DELETE_DELAY_MS = 24 * 60 * 60 * 1000;
-
 export class S3AvatarSource extends S3PublicBucket {
   constructor() {
     super();
@@ -85,7 +82,7 @@ export class S3AvatarSource extends S3PublicBucket {
    */
   async scheduleAvatarDeletion({
     avatar,
-    delayMs = SITE_AVATAR_DELETE_DELAY_MS,
+    delayMs = S3_OBJECT_DELETE_DELAY_MS,
     session,
     tx
   }: {

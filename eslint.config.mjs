@@ -314,6 +314,35 @@ export default defineConfig([
     }
   },
   {
+    name: 'fastgpt/no-direct-s3-delete',
+    files: [
+      'packages/dal/db/**/*.{ts,tsx}',
+      'packages/service/**/*.{ts,tsx}',
+      'projects/app/src/pages/api/**/*.{ts,tsx}',
+      'projects/app/src/service/**/*.{ts,tsx}',
+      'projects/app/src/migration/**/*.{ts,tsx}',
+      'pro/admin/src/**/*.{ts,tsx}'
+    ],
+    ignores: [
+      // S3 删除单出口（Outbox 调度器、队列 worker 与底层基类/探针）
+      'packages/service/common/s3/lifecycle/cleanup.ts',
+      'packages/service/common/s3/queue/delete.ts',
+      'packages/service/common/s3/buckets/base.ts',
+      // 保留 @deprecated deleteArchiveObject 封装供 4.18.0 迁移脚本调用
+      'packages/service/common/s3/sources/sandbox/index.ts',
+      'packages/service/common/system/systemInstanceConfig/probe.ts',
+      // 历史数据升级迁移任务（如 4.18.0 旧归档清理）
+      'projects/app/src/migration/tasks/**',
+      '**/test/**',
+      '**/tests/**',
+      '**/*.test.ts',
+      '**/*.spec.ts'
+    ],
+    rules: {
+      'fastgpt/no-direct-s3-delete': 'error'
+    }
+  },
+  {
     name: 'fastgpt/mongo-schema-no-implicit-indexes',
     files: [
       'packages/service/**/*schema*.ts',

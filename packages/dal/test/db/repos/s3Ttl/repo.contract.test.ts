@@ -18,10 +18,12 @@ import { inspectMongoIndexes } from '../../../../db/mongo/indexSync';
 import { DEFAULT_MONGO_INSERT_CHUNK_SIZE } from '../../../../db/mongo/query';
 import { getDbRuntime } from '../../../../db/runtime';
 import { S3TtlRepoToken } from '../../../../db/repos/s3Ttl/repo';
-import type {
-  S3TtlDomainDTO,
-  S3TtlExpiredCursor,
-  S3TtlRepository
+import {
+  S3_TTL_BATCH_KEYS_CHUNK_SIZE,
+  S3TtlDomainSchema,
+  type S3TtlDomainDTO,
+  type S3TtlExpiredCursor,
+  type S3TtlRepository
 } from '../../../../db/repos/s3Ttl/repo.type';
 import {
   S3TtlCollectionName,
@@ -116,6 +118,110 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
         multipart: { uploadId: 'u1', totalSize: 0 }
       })
     ).rejects.toThrow();
+  });
+
+  it('creates batch keys and prefix outbox records with chunking, safety validation, and mutual exclusivity', async () => {
+    const expiredTime = new Date('2026-01-01T00:00:00.000Z');
+
+    // Empty keys produce no rows
+    expect(
+      await repo.createBatchKeys({
+        bucketName: 'fastgpt-private',
+        keys: [''],
+        expiredTime
+      })
+    ).toEqual([]);
+
+    // Batch keys deduplicate and auto-chunk at S3_TTL_BATCH_KEYS_CHUNK_SIZE
+    const totalKeys = S3_TTL_BATCH_KEYS_CHUNK_SIZE + 25;
+    const rawKeys = [
+      ...Array.from({ length: totalKeys }, (_, i) => `dataset/ds1/file-${i}.txt`),
+      'dataset/ds1/file-0.txt',
+      ''
+    ];
+    const batchRows = await repo.createBatchKeys({
+      bucketName: 'fastgpt-private',
+      keys: rawKeys,
+      expiredTime
+    });
+    expect(batchRows).toHaveLength(2);
+    expect(batchRows[0].keys).toHaveLength(S3_TTL_BATCH_KEYS_CHUNK_SIZE);
+    expect(batchRows[1].keys).toHaveLength(25);
+    expect(batchRows[0].minioKey).toBeUndefined();
+    expect(batchRows[0].prefixKey).toBeUndefined();
+
+    // Prefix outbox enforces trailing slash and >=2 valid segments
+    const prefixRow = await repo.createPrefix({
+      bucketName: 'fastgpt-private',
+      prefixKey: 'dataset/ds1/',
+      expiredTime
+    });
+    expect(prefixRow).toMatchObject({
+      bucketName: 'fastgpt-private',
+      prefixKey: 'dataset/ds1/',
+      expiredTime
+    });
+    expect(prefixRow.minioKey).toBeUndefined();
+    expect(prefixRow.keys).toBeUndefined();
+
+    for (const invalidPrefix of [
+      '',
+      'dataset/ds1',
+      '/dataset/ds1/',
+      'dataset/',
+      'dataset/../other/',
+      'dataset/./other/',
+      'dataset//ds1/'
+    ]) {
+      await expect(
+        repo.createPrefix({
+          bucketName: 'fastgpt-private',
+          prefixKey: invalidPrefix,
+          expiredTime
+        })
+      ).rejects.toThrow();
+    }
+
+    // findExpired returns mixed minioKey, keys, and prefixKey records cleanly
+    const singleRow = await repo.create({
+      bucketName: 'fastgpt-private',
+      minioKey: 'dataset/ds1/single.txt',
+      expiredTime
+    });
+    const expired = await repo.findExpired({
+      before: new Date('2026-01-02T00:00:00.000Z')
+    });
+    expect(expired.items).toHaveLength(4);
+    expect(expired.items.find((item) => item._id === singleRow._id)?.minioKey).toBe(
+      'dataset/ds1/single.txt'
+    );
+    expect(expired.items.find((item) => item._id === prefixRow._id)?.prefixKey).toBe(
+      'dataset/ds1/'
+    );
+    expect(expired.items.find((item) => item._id === batchRows[0]._id)?.keys).toHaveLength(
+      S3_TTL_BATCH_KEYS_CHUNK_SIZE
+    );
+
+    // Domain schema enforces strict 3-way mutual exclusivity and multipart->minioKey coupling
+    const base = {
+      _id: new Types.ObjectId().toHexString(),
+      bucketName: 'fastgpt-private',
+      expiredTime
+    };
+    expect(S3TtlDomainSchema.safeParse(base).success).toBe(false);
+    expect(
+      S3TtlDomainSchema.safeParse({ ...base, minioKey: 'a/b', prefixKey: 'a/b/' }).success
+    ).toBe(false);
+    expect(S3TtlDomainSchema.safeParse({ ...base, keys: ['a/b'], prefixKey: 'a/b/' }).success).toBe(
+      false
+    );
+    expect(
+      S3TtlDomainSchema.safeParse({
+        ...base,
+        prefixKey: 'a/b/',
+        multipart: { uploadId: 'u1' }
+      }).success
+    ).toBe(false);
   });
 
   it('finds pending keys cleanly and deletes by id/key/keys/multipart', async () => {
@@ -470,6 +576,22 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
         ).rejects.toThrow(DbConfigurationError);
         await expect(
           repo.create({ bucketName: 'b', minioKey: 'k', expiredTime: new Date(), tx: badTx })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.createBatchKeys({
+            bucketName: 'b',
+            keys: [],
+            expiredTime: new Date(),
+            tx: badTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.createPrefix({
+            bucketName: 'b',
+            prefixKey: 'dataset/ds1/',
+            expiredTime: new Date(),
+            tx: badTx
+          })
         ).rejects.toThrow(DbConfigurationError);
         await expect(
           repo.extendExpirationUpsert({

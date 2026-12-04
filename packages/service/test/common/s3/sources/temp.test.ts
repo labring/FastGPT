@@ -5,7 +5,7 @@ import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
 const { s3TtlRepoOverrides } = vi.hoisted(
   (): {
-    s3TtlRepoOverrides: Partial<Pick<S3TtlRepository, 'deleteByKey'>>;
+    s3TtlRepoOverrides: Partial<Pick<S3TtlRepository, 'create' | 'deleteById'>>;
   } => ({ s3TtlRepoOverrides: {} })
 );
 
@@ -26,6 +26,7 @@ vi.resetModules();
 const { S3TempFileSource } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/sources/temp')
 >('@fastgpt/service/common/s3/sources/temp');
+const { s3FileDeleteMQService } = await import('@fastgpt/dal/redis/bullmq');
 
 describe('S3TempFileSource', () => {
   beforeEach(() => {
@@ -81,40 +82,60 @@ describe('S3TempFileSource', () => {
     });
   });
 
-  it('确认对象删除成功后再移除 TTL', async () => {
+  it('cleanup 通过 0s TTL Outbox 即时冲刷删除队列，不直接调用 S3 removeObject', async () => {
     const bucket = Object.create(S3TempFileSource.prototype) as InstanceType<
       typeof S3TempFileSource
     >;
     const removeObject = vi.fn().mockResolvedValue(undefined);
     Object.assign(bucket, { removeObject });
     Object.defineProperty(bucket, 'bucketName', { value: 'fastgpt-private' });
-    const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
-    s3TtlRepoOverrides.deleteByKey = deleteTtl;
+
+    const createdDoc = {
+      _id: 'ttl-temp-1',
+      minioKey: 'temp/team-1/file.csv',
+      bucketName: 'fastgpt-private',
+      expiredTime: new Date()
+    };
+    const createTtl = vi.fn<S3TtlRepository['create']>().mockResolvedValue(createdDoc);
+    const deleteById = vi.fn<S3TtlRepository['deleteById']>().mockResolvedValue(1);
+    const addJobSpy = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
+    s3TtlRepoOverrides.create = createTtl;
+    s3TtlRepoOverrides.deleteById = deleteById;
 
     await bucket.cleanup('temp/team-1/file.csv');
 
-    expect(removeObject).toHaveBeenCalledWith('temp/team-1/file.csv');
-    expect(deleteTtl).toHaveBeenCalledWith({
-      minioKey: 'temp/team-1/file.csv',
-      bucketName: 'fastgpt-private'
-    });
-    expect(removeObject.mock.invocationCallOrder[0]).toBeLessThan(
-      deleteTtl.mock.invocationCallOrder[0]
+    expect(removeObject).not.toHaveBeenCalled();
+    expect(createTtl).toHaveBeenCalledWith(
+      expect.objectContaining({
+        minioKey: 'temp/team-1/file.csv',
+        bucketName: 'fastgpt-private'
+      })
     );
+    expect(addJobSpy).toHaveBeenCalledWith({
+      bucketName: 'fastgpt-private',
+      key: 'temp/team-1/file.csv'
+    });
+    expect(deleteById).toHaveBeenCalledWith({ id: 'ttl-temp-1' });
   });
 
-  it('对象删除失败时保留 TTL', async () => {
+  it('队列入队失败时保留 0s Outbox 记录供 Cron 兜底，不向上抛错', async () => {
     const bucket = Object.create(S3TempFileSource.prototype) as InstanceType<
       typeof S3TempFileSource
     >;
-    Object.assign(bucket, {
-      removeObject: vi.fn().mockRejectedValue(new Error('delete failed'))
-    });
     Object.defineProperty(bucket, 'bucketName', { value: 'fastgpt-private' });
-    const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
-    s3TtlRepoOverrides.deleteByKey = deleteTtl;
 
-    await expect(bucket.cleanup('temp/team-1/file.csv')).rejects.toThrow('delete failed');
-    expect(deleteTtl).not.toHaveBeenCalled();
+    const createdDoc = {
+      _id: 'ttl-temp-2',
+      minioKey: 'temp/team-1/file.csv',
+      bucketName: 'fastgpt-private',
+      expiredTime: new Date()
+    };
+    s3TtlRepoOverrides.create = vi.fn<S3TtlRepository['create']>().mockResolvedValue(createdDoc);
+    const deleteById = vi.fn<S3TtlRepository['deleteById']>().mockResolvedValue(1);
+    s3TtlRepoOverrides.deleteById = deleteById;
+    vi.spyOn(s3FileDeleteMQService, 'addJob').mockRejectedValueOnce(new Error('queue offline'));
+
+    await expect(bucket.cleanup('temp/team-1/file.csv')).resolves.toBeUndefined();
+    expect(deleteById).not.toHaveBeenCalled();
   });
 });
