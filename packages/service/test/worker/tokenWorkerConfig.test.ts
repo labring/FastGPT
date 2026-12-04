@@ -55,13 +55,19 @@ describe('token worker config', () => {
       constrainedMemoryBytes: 8 * GIB,
       availableMemoryBytes: 6 * GIB
     });
-    expect(getTokenWorkerResourceLimits()).toEqual({ maxOldGenerationSizeMb: 1024 });
+    expect(getTokenWorkerResourceLimits()).toEqual({
+      maxOldGenerationSizeMb: 1024,
+      maxYoungGenerationSizeMb: 48
+    });
 
     resourceMock.getSystemMemoryInfo.mockReturnValueOnce({
       totalMemoryBytes: 16 * GIB,
       constrainedMemoryBytes: GIB,
       availableMemoryBytes: GIB
     });
-    expect(getTokenWorkerResourceLimits()).toEqual({ maxOldGenerationSizeMb: 512 });
+    expect(getTokenWorkerResourceLimits()).toEqual({
+      maxOldGenerationSizeMb: 512,
+      maxYoungGenerationSizeMb: 48
+    });
   });
 });

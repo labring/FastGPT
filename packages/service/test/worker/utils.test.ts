@@ -61,8 +61,9 @@ parentPort.on('message', (message) => {
 
   if (message.simple) {
     if (message.oom) {
+      // 使用 64 KiB 小分片平稳逼近堆上限，避免单次大对象分配越过 V8 NearHeapLimit 缓冲直接中止进程。
       const chunks = [];
-      while (true) chunks.push('x'.repeat(1024 * 1024));
+      while (true) chunks.push('x'.repeat(64 * 1024));
     }
     if (message.exit) {
       process.exit(0);
@@ -944,7 +945,34 @@ describe('worker/utils WorkerPool', () => {
 
     expect(second).toBe(first);
     expect(factory).toHaveBeenCalledTimes(1);
-    expect(first.resourceLimits).toEqual({ maxOldGenerationSizeMb: 512 });
+    expect(first.resourceLimits).toEqual({
+      maxOldGenerationSizeMb: 512,
+      maxYoungGenerationSizeMb: 48
+    });
+  });
+
+  it('WorkerPool 自动按比例补全缺失的 maxYoungGenerationSizeMb，并保留显式配置', () => {
+    const autoPool = createPool<{ simple: true }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      resourceLimits: { maxOldGenerationSizeMb: 64 },
+      logger: createLogger()
+    });
+    expect(autoPool.resourceLimits).toEqual({
+      maxOldGenerationSizeMb: 64,
+      maxYoungGenerationSizeMb: 8
+    });
+
+    const explicitPool = createPool<{ simple: true }, { payload: string }>({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 1,
+      resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 16 },
+      logger: createLogger()
+    });
+    expect(explicitPool.resourceLimits).toEqual({
+      maxOldGenerationSizeMb: 256,
+      maxYoungGenerationSizeMb: 16
+    });
   });
 
   it('按真实生产 Dockerfile runner 入口参数启动时，Worker 内实际 V8 heap_size_limit 按 resourceLimits 生效', () => {
@@ -1039,22 +1067,30 @@ describe('worker/utils WorkerPool', () => {
 describe('worker/utils getWorkerResourceLimits', () => {
   const GIB = 1024 * 1024 * 1024;
 
-  it('默认按容器内存一半设置 maxOldGenerationSizeMb，支持固定封顶与小容器退让', () => {
+  it('默认按容器内存一半设置 maxOldGenerationSizeMb，支持固定封顶、小容器退让与新生代收敛', () => {
     expect(getWorkerResourceLimits({ constrainedMemoryBytes: 8 * GIB })).toEqual({
-      maxOldGenerationSizeMb: 4096
+      maxOldGenerationSizeMb: 4096,
+      maxYoungGenerationSizeMb: 48
     });
     expect(
       getWorkerResourceLimits({ constrainedMemoryBytes: 8 * GIB, maxOldGenerationSizeMbCap: 1024 })
     ).toEqual({
-      maxOldGenerationSizeMb: 1024
+      maxOldGenerationSizeMb: 1024,
+      maxYoungGenerationSizeMb: 48
     });
     expect(
       getWorkerResourceLimits({ constrainedMemoryBytes: GIB, maxOldGenerationSizeMbCap: 1024 })
     ).toEqual({
-      maxOldGenerationSizeMb: 512
+      maxOldGenerationSizeMb: 512,
+      maxYoungGenerationSizeMb: 48
+    });
+    expect(getWorkerResourceLimits({ constrainedMemoryBytes: 512 * 1024 * 1024 })).toEqual({
+      maxOldGenerationSizeMb: 256,
+      maxYoungGenerationSizeMb: 32
     });
     expect(getWorkerResourceLimits({ constrainedMemoryBytes: 128 * 1024 * 1024 })).toEqual({
-      maxOldGenerationSizeMb: 128
+      maxOldGenerationSizeMb: 128,
+      maxYoungGenerationSizeMb: 16
     });
   });
 
@@ -1063,11 +1099,18 @@ describe('worker/utils getWorkerResourceLimits', () => {
       .spyOn(process, 'constrainedMemory')
       .mockReturnValue(18_446_744_073_709_552_000);
     const expectedFromTotal = Math.max(128, Math.floor((os.totalmem() / (1024 * 1024)) * 0.5));
+    const expectedYoungFromTotal = Math.min(48, Math.max(8, Math.floor(expectedFromTotal / 8)));
     try {
-      expect(getWorkerResourceLimits()).toEqual({ maxOldGenerationSizeMb: expectedFromTotal });
+      expect(getWorkerResourceLimits()).toEqual({
+        maxOldGenerationSizeMb: expectedFromTotal,
+        maxYoungGenerationSizeMb: expectedYoungFromTotal
+      });
 
       constrainedSpy.mockReturnValue(2 * GIB);
-      expect(getWorkerResourceLimits()).toEqual({ maxOldGenerationSizeMb: 1024 });
+      expect(getWorkerResourceLimits()).toEqual({
+        maxOldGenerationSizeMb: 1024,
+        maxYoungGenerationSizeMb: 48
+      });
     } finally {
       constrainedSpy.mockRestore();
     }
