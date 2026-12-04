@@ -765,8 +765,6 @@ describe('sandbox instance lifecycle repository', () => {
     ) =>
       getSandboxOpsOverviewStats({
         now,
-        suspendMinutes: 30,
-        archiveInactiveDays: 7,
         currentImageForms,
         maxPerTeam: 2,
         topTeamsLimit: 50,
@@ -881,8 +879,6 @@ describe('sandbox instance lifecycle repository', () => {
       transitional: 2,
       totalArchiveSizeBytes: 5120,
       warmVolumeCount: 3,
-      pendingSuspendCount: 1,
-      pendingArchiveCount: 1,
       outdatedImageCount: 2,
       errorCount: 2,
       teamsAtLimitCount: 1
@@ -1001,8 +997,6 @@ describe('sandbox instance lifecycle repository', () => {
       const currentImageForms = getSandboxImageStoredForms(testCase.currentImage);
       const baseline = await getSandboxOpsOverviewStats({
         now,
-        suspendMinutes: 30,
-        archiveInactiveDays: 7,
         currentImageForms,
         maxPerTeam: null
       });
@@ -1035,8 +1029,6 @@ describe('sandbox instance lifecycle repository', () => {
 
       const stats = await getSandboxOpsOverviewStats({
         now,
-        suspendMinutes: 30,
-        archiveInactiveDays: 7,
         currentImageForms,
         maxPerTeam: null
       });
@@ -1175,8 +1167,6 @@ describe('sandbox instance lifecycle repository', () => {
 
     const baseline = await getSandboxOpsOverviewStats({
       now,
-      suspendMinutes: 30,
-      archiveInactiveDays: 7,
       maxPerTeam: null
     });
 
@@ -1220,8 +1210,6 @@ describe('sandbox instance lifecycle repository', () => {
     });
     const stats = await getSandboxOpsOverviewStats({
       now,
-      suspendMinutes: 30,
-      archiveInactiveDays: 7,
       maxPerTeam: null
     });
 

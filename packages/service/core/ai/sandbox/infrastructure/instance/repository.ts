@@ -13,7 +13,6 @@ import type {
   SandboxStableStatusType
 } from '@fastgpt/global/core/ai/sandbox/type';
 import { replaceRegChars } from '@fastgpt/global/common/string/tools';
-import { subDays, subMinutes } from 'date-fns';
 import {
   SANDBOX_CREATE_UNCERTAIN_TIMEOUT_MS,
   SANDBOX_IN_FLIGHT_CREATE_PHASES,
@@ -847,8 +846,6 @@ export type SandboxOpsOverviewStats = {
   errorCount: number;
   totalArchiveSizeBytes: number;
   warmVolumeCount: number;
-  pendingSuspendCount: number;
-  pendingArchiveCount: number;
   outdatedImageCount: number;
   teamsAtLimitCount: number;
   topTeams: Array<{
@@ -890,20 +887,16 @@ function buildSandboxImageMatchExpr(
 
 /**
  * 聚合 Agent 沙盒运维总览统计（纯 Mongo v3 只读从库聚合，不穿透容器或 volume-manager）。
- * 合并为 1 次全量 `$group`（状态、存储、积压、异常、旧镜像）+ 1 次按团队聚合，避免多次全表扫描。
+ * 合并为 1 次全量 `$group`（状态、存储、异常、旧镜像）+ 1 次按团队聚合，避免多次全表扫描。
  */
 export async function getSandboxOpsOverviewStats(params: {
   now: Date;
-  suspendMinutes: number;
-  archiveInactiveDays: number;
   currentImageForms?: readonly SandboxImageStoredForm[];
   maxPerTeam: number | null;
   topTeamsLimit?: number;
 }): Promise<SandboxOpsOverviewStats> {
-  const { now, suspendMinutes, archiveInactiveDays, currentImageForms, maxPerTeam } = params;
+  const { now, currentImageForms, maxPerTeam } = params;
   const topTeamsLimit = params.topTeamsLimit ?? 10;
-  const suspendBefore = subMinutes(now, suspendMinutes);
-  const archiveBefore = subDays(now, archiveInactiveDays);
   const isErrorExpr = {
     $and: [{ $in: ['$status', [...sandboxTransitionalStatusList]] }, buildSandboxOpsErrorExpr(now)]
   };
@@ -1004,38 +997,6 @@ export async function getSandboxOpsOverviewStats(params: {
                 ]
               }
             },
-            pendingSuspendCount: {
-              $sum: {
-                $cond: [
-                  {
-                    $and: [
-                      { $eq: ['$status', SandboxInstanceStatusEnum.running] },
-                      { $eq: [{ $type: '$lastActiveAt' }, 'date'] },
-                      { $lt: ['$lastActiveAt', suspendBefore] },
-                      { $eq: [{ $type: '$operation' }, 'missing'] }
-                    ]
-                  },
-                  1,
-                  0
-                ]
-              }
-            },
-            pendingArchiveCount: {
-              $sum: {
-                $cond: [
-                  {
-                    $and: [
-                      { $eq: ['$status', SandboxInstanceStatusEnum.stopped] },
-                      { $eq: [{ $type: '$lastActiveAt' }, 'date'] },
-                      { $lt: ['$lastActiveAt', archiveBefore] },
-                      { $eq: [{ $type: '$operation' }, 'missing'] }
-                    ]
-                  },
-                  1,
-                  0
-                ]
-              }
-            },
             outdatedImageCount: outdatedImageAccumulator
           }
         }
@@ -1086,8 +1047,6 @@ export async function getSandboxOpsOverviewStats(params: {
       ? Math.max(0, Math.round(summary!.totalArchiveSizeBytes))
       : 0,
     warmVolumeCount: summary?.warmVolumeCount ?? 0,
-    pendingSuspendCount: summary?.pendingSuspendCount ?? 0,
-    pendingArchiveCount: summary?.pendingArchiveCount ?? 0,
     outdatedImageCount: summary?.outdatedImageCount ?? 0,
     teamsAtLimitCount: teamResult.teamsAtLimitCount,
     topTeams: teamResult.topTeams.map((item) => ({

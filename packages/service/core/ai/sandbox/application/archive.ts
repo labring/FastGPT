@@ -30,13 +30,13 @@ import {
 } from '../../../../common/s3/sources/sandbox';
 import {
   getAgentSandboxCommonConfig,
+  getAgentSandboxLifecycleConcurrency,
   getAgentSandboxSecrets,
   getAgentSandboxStorageSizeGi,
   getInitialSandboxVolumeStorageSize,
   isAgentSandboxDynamicPvcResizeEnabled
 } from '../config';
 import {
-  SANDBOX_ARCHIVE_CONCURRENCY,
   SANDBOX_LEASE_RENEW_INTERVAL_MS,
   SANDBOX_LEASE_TTL_MS,
   SANDBOX_PVC_RESIZE_INITIAL_GI,
@@ -430,7 +430,7 @@ export async function archiveSandboxResource(
 }
 
 /**
- * 按 `(lastActiveAt, _id)` 无状态 keyset 分批扫描并冷归档候选，受 `SANDBOX_ARCHIVE_CONCURRENCY` 限制防止风暴；
+ * 按 `(lastActiveAt, _id)` 无状态 keyset 分批扫描并冷归档候选，受 `common.lifecycleConcurrency` 限制防止风暴；
  * 每次翻页与派发前同步校验扫盘租约，失租立即停止，并彻底规避 Mongo 长游标 10 分钟空闲超时。
  */
 async function archiveSandboxCandidates(params: {
@@ -446,12 +446,15 @@ async function archiveSandboxCandidates(params: {
   while (true) {
     // 同步校验截止时间，避免到期定时器尚未触发时仍凭未 abort 的 signal 派发新批次。
     sweepLease.assertValid();
+    // 每批读取最新并发配置，确保后台调整热生效且拉取量不小于并发上限。
+    const concurrency = getAgentSandboxLifecycleConcurrency();
+    const batchLimit = Math.max(SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE, concurrency);
     const candidates = await findSandboxArchiveCandidates({
       statuses,
       inactiveBefore,
       activeAtOrBefore,
       after,
-      limit: SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE
+      limit: batchLimit
     });
     if (candidates.length === 0) return;
 
@@ -475,10 +478,10 @@ async function archiveSandboxCandidates(params: {
         });
         onResult?.(result);
       },
-      batchSize: SANDBOX_ARCHIVE_CONCURRENCY
+      batchSize: concurrency
     });
 
-    if (candidates.length < SANDBOX_ARCHIVE_KEYSET_BATCH_SIZE) {
+    if (candidates.length < batchLimit) {
       return;
     }
   }
@@ -488,7 +491,7 @@ async function archiveSandboxCandidates(params: {
  * 扫描并冷归档超期闲置的 `stopped` 沙盒。
  *
  * 通过可自动续租的分布式扫描租约串行化全局归档轮次：即使某轮积压耗时超过 1 小时、
- * `cron` 整点去重锁到期触发下一轮，也会直接跳过而非叠加第二轮并发扫盘，保证并发上限始终收敛在 `SANDBOX_ARCHIVE_CONCURRENCY`。
+ * `cron` 整点去重锁到期触发下一轮，也会直接跳过而非叠加第二轮并发扫盘，保证并发上限始终收敛在 `common.lifecycleConcurrency`。
  */
 export async function archiveInactiveSandboxes(now = new Date()) {
   let entered = false;

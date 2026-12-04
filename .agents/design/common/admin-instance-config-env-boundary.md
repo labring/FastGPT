@@ -1289,6 +1289,7 @@ Server、Agent Sandbox Proxy 和 IDE Agent 的运行时变量。为了避免“�
 | `subservice.agentSandbox.common.archiveInactiveDays` | 不活跃自动归档 (天) | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
 | `subservice.agentSandbox.common.maxEditDebug` | 系统 Sandbox 活跃实例总上限（`app`/`workflowBuilder`/`skillEdit` 共享池） | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
 | `subservice.agentSandbox.common.maxPerTeam` | 单团队 Sandbox 活跃实例配额 | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
+| `subservice.agentSandbox.common.lifecycleConcurrency` | 后台生命周期任务并发数（1–100，默认 10，热生效） | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
 | `subservice.agentSandbox.common.npmRegistry` | npm Registry 源 | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
 | `subservice.agentSandbox.common.pypiIndexUrl` | PyPI 镜像源地址 | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |
 | `subservice.agentSandbox.common.aptMirror` | APT 镜像源地址 | ✅ | ✅ | — | — | 可编辑：`/admin/subservice/agent-sandbox` |

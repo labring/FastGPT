@@ -6,7 +6,6 @@ import type { GetAgentSandboxOpsOverviewResponse } from '@fastgpt/global/openapi
 import { useSafeTranslation } from '@fastgpt/web/hooks/useSafeTranslation';
 import MyIcon from '@fastgpt/web/components/common/Icon';
 import MyPopover from '@fastgpt/web/components/common/MyPopover';
-import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import { EllipsisText, ErrorBanner, UsageBar } from './components';
 import {
@@ -126,7 +125,6 @@ export default function OverviewSection({
   const quota = overview?.quota;
   const statusCounts = overview?.statusCounts;
   const storage = overview?.storage;
-  const backlog = overview?.backlog;
   const topTeams = overview?.topTeams ?? [];
   const enabled = overview?.config.enabled ?? true;
   const currentImage = overview?.config.currentImage ?? '';
@@ -147,10 +145,7 @@ export default function OverviewSection({
 
   const errorCount = statusCounts?.errorCount ?? 0;
   const outdatedImageCount = overview?.outdatedImageCount ?? 0;
-  const pendingSuspendCount = backlog?.pendingSuspendCount ?? 0;
-  const pendingArchiveCount = backlog?.pendingArchiveCount ?? 0;
-  const backlogTotal = pendingSuspendCount + pendingArchiveCount;
-  const attentionTotal = errorCount + outdatedImageCount + backlogTotal;
+  const attentionTotal = errorCount + outdatedImageCount;
   const attentionValueColor =
     errorCount > 0 ? 'red.600' : attentionTotal > 0 ? 'yellow.600' : 'myGray.900';
 
@@ -213,33 +208,6 @@ export default function OverviewSection({
       onClick: onToggleOnlyOutdatedImage,
       hoverColor: 'primary.600'
     });
-  }
-  if (backlogTotal > 0) {
-    const backlogTip = [
-      pendingSuspendCount > 0 &&
-        t('admin:ops_sandbox_pending_suspend', { count: pendingSuspendCount }),
-      pendingArchiveCount > 0 &&
-        t('admin:ops_sandbox_pending_archive', { count: pendingArchiveCount }),
-      t('admin:ops_sandbox_alert_backlog_tip')
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    attentionSummaryItems.push(
-      <MyTooltip key={'backlog'} label={backlogTip} shouldWrapChildren={false}>
-        <Box
-          as={'span'}
-          tabIndex={0}
-          fontSize={'12px'}
-          color={'myGray.500'}
-          cursor={'help'}
-          borderRadius={'xs'}
-          _focusVisible={FOCUS_VISIBLE_SX}
-          sx={TABULAR_NUMS_SX}
-        >
-          {t('admin:ops_sandbox_kpi_backlog_short', { count: backlogTotal })}
-        </Box>
-      </MyTooltip>
-    );
   }
 
   const disabledActiveCount = quota?.activeCount ?? 0;

@@ -9,7 +9,10 @@ import { getErrText } from '@fastgpt/global/common/error/utils';
 import { batchRun, batchRunSettled } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { getS3SandboxSource } from '../../../../common/s3/sources/sandbox';
-import { isAgentSandboxOpenSandboxConfigured } from '../config';
+import {
+  getAgentSandboxLifecycleConcurrency,
+  isAgentSandboxOpenSandboxConfigured
+} from '../config';
 import {
   findExistingSandboxVolumeClaimNames,
   findLegacySandboxInstanceBySandboxId,
@@ -43,7 +46,6 @@ import {
   ORPHAN_VOLUME_GRACE_PERIOD_MS,
   ORPHAN_VOLUME_OBSERVATION_TTL_SECONDS,
   SANDBOX_STALE_OPERATION_TIMEOUT_MS,
-  SOURCE_DELETE_CONCURRENCY,
   SandboxInstanceStatusEnum,
   expectedOperationByStatus
 } from '../constants';
@@ -310,7 +312,7 @@ const deleteSandboxResourceBatch = async (instances: SandboxResourceRef[]) => {
   const results = await batchRunSettled({
     arr: instances,
     fn: (instance) => deleteSandboxResource(instance),
-    batchSize: SOURCE_DELETE_CONCURRENCY
+    batchSize: getAgentSandboxLifecycleConcurrency()
   });
   const failures: SandboxBatchDeleteFailure[] = results.flatMap((result, index) => {
     if (result.success) return [];
@@ -366,7 +368,8 @@ export async function stopSandboxResources(resources: SandboxResourceRef[]): Pro
           error
         });
       });
-    }
+    },
+    batchSize: getAgentSandboxLifecycleConcurrency()
   });
 }
 
@@ -407,7 +410,8 @@ export async function retryStaleDeletingSandboxes(now = new Date()): Promise<voi
           error
         });
       });
-    }
+    },
+    batchSize: getAgentSandboxLifecycleConcurrency()
   });
 }
 
@@ -564,7 +568,7 @@ async function reconcileOrphanSandboxContainers({
         });
       }
     },
-    batchSize: 5
+    batchSize: getAgentSandboxLifecycleConcurrency()
   });
 }
 
@@ -707,7 +711,7 @@ export async function reconcileOrphanSandboxVolumes({
         });
       }
     },
-    batchSize: 5
+    batchSize: getAgentSandboxLifecycleConcurrency()
   });
 }
 

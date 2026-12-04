@@ -2,7 +2,10 @@
 import { RedisLeaseUnavailableError, type RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import { batchRun } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../../common/logger';
-import { isAgentSandboxOpenSandboxConfigured } from '../../config';
+import {
+  getAgentSandboxLifecycleConcurrency,
+  isAgentSandboxOpenSandboxConfigured
+} from '../../config';
 import {
   findSandboxInstanceBySandboxId,
   findStaleSandboxOperations,
@@ -22,7 +25,6 @@ import { withSandboxLease } from '../lease';
 import { archiveSandboxResourceWithinLease } from '../archive';
 import {
   SANDBOX_ACTIVATION_ROLLBACK_PHASES,
-  SANDBOX_ARCHIVE_CONCURRENCY,
   SANDBOX_ARCHIVING_ROLLBACK_PHASES,
   SANDBOX_RESTORE_FORWARD_PHASES,
   SANDBOX_STALE_OPERATION_TIMEOUT_MS,
@@ -344,7 +346,8 @@ export async function retryStaleSandboxActivations(now = new Date()): Promise<vo
           error
         });
       }
-    }
+    },
+    batchSize: getAgentSandboxLifecycleConcurrency()
   });
 }
 
@@ -392,6 +395,6 @@ export async function retryStaleArchivingSandboxes(now = new Date()): Promise<vo
         });
       }
     },
-    batchSize: SANDBOX_ARCHIVE_CONCURRENCY
+    batchSize: getAgentSandboxLifecycleConcurrency()
   });
 }

@@ -11,7 +11,7 @@ import { authSystemAdmin } from '@fastgpt/service/support/permission/user/auth';
 import { getTeamNameMap } from '@fastgpt/service/support/user/team/utils';
 
 /**
- * Admin Ops API - 获取 Agent 沙盒全局与团队配额水位、状态分布、存储积压及 Top 占用团队总览。
+ * Admin Ops API - 获取 Agent 沙盒全局与团队配额水位、状态分布、存储占用及 Top 占用团队总览。
  * 仅超级管理员 root 可访问，社区版与商业版均开放。
  */
 async function handler(req: ApiRequestProps): Promise<GetAgentSandboxOpsOverviewResponse> {

@@ -512,27 +512,29 @@ describe('sandbox archive lifecycle', () => {
     expect(mocks.withSandboxLease).toHaveBeenCalledTimes(25);
 
     getTestInstanceConfig().subservice.agentSandbox.common.archiveInactiveDays = 3;
+    getTestInstanceConfig().subservice.agentSandbox.common.lifecycleConcurrency = 25;
     mocks.findSandboxArchiveCandidates.mockResolvedValueOnce([]);
     await archiveInactiveSandboxes(new Date('2026-07-10T00:00:00.000Z'));
     expect(mocks.findSandboxArchiveCandidates).toHaveBeenLastCalledWith({
       statuses: ['stopped'],
       inactiveBefore: new Date('2026-07-07T00:00:00.000Z'),
       after: undefined,
-      limit: 20
+      limit: 25
     });
   });
 
-  it('skips overlapping archive sweep while a previous run is active and keeps concurrency bounded to 2', async () => {
-    const candidates = Array.from({ length: 4 }, (_, index) =>
+  it('skips overlapping archive sweep while a previous run is active and respects configured lifecycleConcurrency', async () => {
+    getTestInstanceConfig().subservice.agentSandbox.common.lifecycleConcurrency = 3;
+    const candidates = Array.from({ length: 5 }, (_, index) =>
       createResource('stopped', { _id: `id-${index + 1}`, sandboxId: `sandbox-${index + 1}` })
     );
     mocks.findSandboxArchiveCandidates.mockResolvedValueOnce(candidates).mockResolvedValueOnce([]);
 
     let activeCount = 0;
     let maxConcurrency = 0;
-    let notifyFirstBatchFull!: () => void;
-    const firstBatchFull = new Promise<void>((resolve) => {
-      notifyFirstBatchFull = resolve;
+    let notifyFirstBatchStarted!: () => void;
+    const firstBatchStarted = new Promise<void>((resolve) => {
+      notifyFirstBatchStarted = resolve;
     });
     let releaseFirstBatch!: () => void;
     const firstBatchGate = new Promise<void>((resolve) => {
@@ -542,26 +544,31 @@ describe('sandbox archive lifecycle', () => {
     mocks.withSandboxLease.mockImplementation(async ({ sandboxId }: { sandboxId: string }) => {
       activeCount += 1;
       maxConcurrency = Math.max(maxConcurrency, activeCount);
-      if (activeCount === 2) notifyFirstBatchFull();
-      if (sandboxId === 'sandbox-1' || sandboxId === 'sandbox-2') await firstBatchGate;
+      if (activeCount === 1) notifyFirstBatchStarted();
+      if (sandboxId === 'sandbox-1' || sandboxId === 'sandbox-2' || sandboxId === 'sandbox-3') {
+        await firstBatchGate;
+      }
       activeCount -= 1;
       return { status: 'success' };
     });
 
     const firstRun = archiveInactiveSandboxes(new Date('2026-07-10T00:00:00.000Z'));
-    await firstBatchFull;
+    try {
+      await firstBatchStarted;
+      await new Promise<void>((resolve) => setImmediate(resolve));
 
-    // 模拟上一轮跨整点未结束时下一整点触发归档：应直接跳过，不叠加并发。
-    await expect(
-      archiveInactiveSandboxes(new Date('2026-07-10T01:00:00.000Z'))
-    ).resolves.toBeUndefined();
-    expect(mocks.findSandboxArchiveCandidates).toHaveBeenCalledTimes(1);
-    expect(maxConcurrency).toBe(2);
-
-    releaseFirstBatch();
-    await firstRun;
-    expect(mocks.withSandboxLease).toHaveBeenCalledTimes(4);
-    expect(maxConcurrency).toBe(2);
+      // 模拟上一轮跨整点未结束时下一整点触发归档：应直接跳过，不叠加并发。
+      await expect(
+        archiveInactiveSandboxes(new Date('2026-07-10T01:00:00.000Z'))
+      ).resolves.toBeUndefined();
+      expect(mocks.findSandboxArchiveCandidates).toHaveBeenCalledTimes(1);
+      expect(maxConcurrency).toBe(3);
+    } finally {
+      releaseFirstBatch();
+      await firstRun;
+    }
+    expect(mocks.withSandboxLease).toHaveBeenCalledTimes(5);
+    expect(maxConcurrency).toBe(3);
 
     // 租约释放后下一整点应恢复正常扫描。
     await archiveInactiveSandboxes(new Date('2026-07-10T02:00:00.000Z'));
@@ -569,6 +576,7 @@ describe('sandbox archive lifecycle', () => {
   });
 
   it('halts sweep dispatch via assertValid before signal aborts and propagates lease failures', async () => {
+    getTestInstanceConfig().subservice.agentSandbox.common.lifecycleConcurrency = 2;
     const candidates = Array.from({ length: 4 }, (_, index) =>
       createResource('stopped', { _id: `id-${index + 1}`, sandboxId: `sandbox-${index + 1}` })
     );
