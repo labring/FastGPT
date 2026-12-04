@@ -38,42 +38,34 @@ export const resolveUserInputFormItemValueType = (item: {
 export const normalizeOptionalNumericLimit = <T>(value: T): Exclude<T, '' | null> | undefined =>
   value === '' || value === null ? undefined : (value as Exclude<T, '' | null>);
 
+const OPTIONAL_NUMERIC_LIMIT_KEYS = ['maxLength', 'minLength', 'max', 'min'] as const;
+type OptionalNumericLimitKey = (typeof OPTIONAL_NUMERIC_LIMIT_KEYS)[number];
+type FormItemNumericLimitFields = Partial<Record<OptionalNumericLimitKey, unknown>>;
+
 /** 归一化持久化/运行时表单输入项：补齐合法 valueType，并将空数值限制转为 undefined（保留 0）。 */
 export const normalizeUserInputFormItem = <
-  T extends {
+  T extends FormItemNumericLimitFields & {
     type?: unknown;
     valueType?: unknown;
-    maxLength?: unknown;
-    minLength?: unknown;
-    max?: unknown;
-    min?: unknown;
   }
 >(
   item: T
 ) => {
-  const {
-    valueType: _valueType,
-    maxLength: _maxLength,
-    minLength: _minLength,
-    max: _max,
-    min: _min,
-    ...rest
-  } = item;
+  const normalizedLimits: {
+    [K in OptionalNumericLimitKey]?: Exclude<T[K], '' | null> | undefined;
+  } = {};
+  const assignLimit = <K extends OptionalNumericLimitKey>(key: K) => {
+    if (Object.hasOwn(item, key)) {
+      normalizedLimits[key] = normalizeOptionalNumericLimit(item[key]);
+    }
+  };
+  OPTIONAL_NUMERIC_LIMIT_KEYS.forEach(assignLimit);
+
+  const rest: Omit<T, OptionalNumericLimitKey | 'valueType'> = item;
   return {
     ...rest,
-    valueType: resolveUserInputFormItemValueType(item),
-    ...(Object.hasOwn(item, 'maxLength')
-      ? { maxLength: normalizeOptionalNumericLimit<T['maxLength']>(item.maxLength) }
-      : {}),
-    ...(Object.hasOwn(item, 'minLength')
-      ? { minLength: normalizeOptionalNumericLimit<T['minLength']>(item.minLength) }
-      : {}),
-    ...(Object.hasOwn(item, 'max')
-      ? { max: normalizeOptionalNumericLimit<T['max']>(item.max) }
-      : {}),
-    ...(Object.hasOwn(item, 'min')
-      ? { min: normalizeOptionalNumericLimit<T['min']>(item.min) }
-      : {})
+    ...normalizedLimits,
+    valueType: resolveUserInputFormItemValueType(item)
   };
 };
 
