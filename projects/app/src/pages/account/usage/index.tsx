@@ -163,7 +163,7 @@ const UsageTable = () => {
           py={[3, 6]}
           pt={[4, 6]}
           {...accountContentScrollStyles}
-          overflowX={'hidden'}
+          overflowX={['clip', 'hidden']}
           display={'flex'}
           flexDirection={'column'}
         >

@@ -21,7 +21,11 @@ import { calculateModelPrice } from '@fastgpt/global/core/ai/model/pricing';
 import DataTableComponent from './DataTableComponent';
 import { type ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { ModelPricingType } from '@fastgpt/global/core/ai/model/schema';
-import { accountContentScrollStyles } from '@/pageComponents/account/styles';
+import {
+  accountContentLoadingWrapperStyles,
+  accountContentScrollStyles,
+  accountLoadingIndicatorStyles
+} from '@/pageComponents/account/styles';
 import ModelTabHeader from '@/components/core/ai/ModelTabHeader';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
@@ -407,7 +411,7 @@ const ModelDashboard = ({
   >('totalTokens');
 
   return (
-    <MyBox display={'flex'} flex={'1 0 0'} h={0} minH={0} flexDirection={'column'} gap={4}>
+    <Flex flex={['1 0 auto', '1 0 0']} h={['auto', 0]} minH={0} flexDirection={'column'} gap={4}>
       <ModelTabHeader Tab={Tab} />
 
       <Flex
@@ -478,14 +482,11 @@ const ModelDashboard = ({
       </Flex>
 
       <MyBox
-        flex={'1 0 0'}
-        h={0}
-        minH={0}
-        display={'flex'}
-        flexDirection={'column'}
+        {...accountContentLoadingWrapperStyles}
         isLoading={isLoading}
+        loadingIndicatorProps={accountLoadingIndicatorStyles}
       >
-        <Box {...accountContentScrollStyles} flex={'1 0 0'} h={0} px={6}>
+        <Box {...accountContentScrollStyles} px={6}>
           {viewMode === 'chart' ? (
             dashboardData.length > 0 && (
               <>
@@ -800,7 +801,7 @@ const ModelDashboard = ({
           )}
         </Box>
       </MyBox>
-    </MyBox>
+    </Flex>
   );
 };
 

@@ -3,7 +3,11 @@ import MyBox from '@fastgpt/web/components/common/MyBox';
 import { useRequest } from '@fastgpt/web/hooks/useRequest';
 import React, { useMemo } from 'react';
 import dynamic from 'next/dynamic';
-import { accountContentScrollStyles } from '@/pageComponents/account/styles';
+import {
+  accountContentLoadingWrapperStyles,
+  accountContentScrollStyles,
+  accountLoadingIndicatorStyles
+} from '@/pageComponents/account/styles';
 import type { UsageFilterController } from './useUsageFilterController';
 import UsageExportButton from './UsageExportButton';
 
@@ -50,12 +54,9 @@ const UsageDashboard = ({
         </Flex>
       </Flex>
       <MyBox
-        flex={['0 0 auto', '1 0 0']}
-        h={['auto', 0]}
-        minH={0}
-        display={'flex'}
-        flexDirection={'column'}
+        {...accountContentLoadingWrapperStyles}
         isLoading={totalPointsLoading}
+        loadingIndicatorProps={accountLoadingIndicatorStyles}
       >
         <Box {...accountContentScrollStyles} px={[3, 6]}>
           <DashboardChart totalPoints={totalPoints} totalUsage={totalUsage} />
