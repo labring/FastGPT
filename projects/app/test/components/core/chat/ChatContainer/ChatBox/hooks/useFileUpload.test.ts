@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useFileUpload } from '@/components/core/chat/ChatContainer/ChatBox/hooks/useFileUpload';
 import type { ChatBoxInputFormType } from '@/components/core/chat/ChatContainer/ChatBox/type';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
+import type { FileUploadLimitsType } from '@fastgpt/global/common/file/limit';
 import type { S3FileUploaderParams } from '@fastgpt/web/common/file/uploader/types';
+import { WorkflowRuntimeContextProvider } from '@/components/core/chat/ChatContainer/context/workflowRuntimeContext';
 
 const mocks = vi.hoisted(() => ({
   member: 'member-a',
@@ -84,21 +86,35 @@ describe('useFileUpload', () => {
     chatId = 'A',
     autoUpload = false,
     sourceType = ChatSourceTypeEnum.app,
-    renderFileInput = false
+    renderFileInput = false,
+    fileUploadLimits
   }: {
     chatId?: string;
     autoUpload?: boolean;
     sourceType?: ChatSourceTypeEnum;
     renderFileInput?: boolean;
+    fileUploadLimits?: FileUploadLimitsType;
   } = {}) => {
+    const node = React.createElement(Harness, {
+      chatId,
+      autoUpload,
+      sourceType,
+      renderFileInput
+    });
     await act(async () =>
       root.render(
-        React.createElement(Harness, {
-          chatId,
-          autoUpload,
-          sourceType,
-          renderFileInput
-        })
+        fileUploadLimits
+          ? React.createElement(
+              WorkflowRuntimeContextProvider,
+              {
+                sourceTarget: { sourceType, sourceId: 'app' },
+                chatId,
+                fileUploadMode: 'runtime',
+                fileUploadLimits
+              },
+              node
+            )
+          : node
       )
     );
     mounted = true;
@@ -401,5 +417,21 @@ describe('useFileUpload', () => {
     });
     const skillInput = document.querySelector('input[type="file"]');
     expect(skillInput?.getAttribute('accept')).toBeNull();
+  });
+
+  it('enforces WorkflowRuntimeContext fileUploadLimits over system config and exposes them in tooltip label', async () => {
+    await render({
+      fileUploadLimits: { maxUploadFileSize: 20, maxUploadFileCount: 2 }
+    });
+
+    expect(result.selectFileLabel).toContain('chat:select_file');
+    expect(result.selectFileLabel).toContain('file:upload_file_limit_tip');
+
+    const oversizedForTeam = new dom.window.File(['text'], 'plan.pdf', { type: 'application/pdf' });
+    Object.defineProperty(oversizedForTeam, 'size', { value: 21 * 1024 * 1024 });
+    await act(async () => result.onSelectFile({ files: [oversizedForTeam] }));
+
+    expect(form.getValues('files')).toEqual([]);
+    expect(mocks.toast).toHaveBeenCalledOnce();
   });
 });

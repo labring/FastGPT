@@ -150,7 +150,8 @@ const initResult = (showBrand = true) =>
   ({
     app: { name: 'Shared app', chatConfig: {} },
     variables: {},
-    branding: { enabled: true, showBrand }
+    branding: { enabled: true, showBrand },
+    uploadLimits: { maxUploadFileSize: 50, maxUploadFileCount: 10 }
   }) as InitOutLinkChatResponseType;
 
 describe('share page branding across chat initialization', () => {
@@ -230,6 +231,10 @@ describe('share page branding across chat initialization', () => {
       await render();
       expect(brand()?.getAttribute('data-share-brand')).toBe(isPc ? 'wide' : 'narrow');
       expect(placement()).toBe(isPc ? 'default' : 'external');
+      expect(mocks.box.mock.lastCall![0].fileUploadLimits).toEqual({
+        maxUploadFileSize: 50,
+        maxUploadFileCount: 10
+      });
       expect(mocks.init).toHaveBeenCalledOnce();
 
       // 身份绑定会预分配 chatId；这里模拟尚未持久化会话 ID 的首条消息路径。
@@ -243,6 +248,10 @@ describe('share page branding across chat initialization', () => {
       expect(mocks.init).toHaveBeenCalledTimes(initCalls);
       expect(brand()?.getAttribute('data-share-brand')).toBe(isPc ? 'wide' : 'narrow');
       expect(placement()).toBe(isPc ? 'default' : 'external');
+      expect(mocks.box.mock.lastCall![0].fileUploadLimits).toEqual({
+        maxUploadFileSize: 50,
+        maxUploadFileCount: 10
+      });
       expect(container.querySelector('[data-compliance-tip]') !== null).toBe(!isPc);
 
       await act(async () => (brand() as HTMLButtonElement).click());

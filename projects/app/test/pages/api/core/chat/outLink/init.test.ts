@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   brandingEnabled: true,
   auth: vi.fn(),
   entitlement: vi.fn(),
+  uploadLimits: vi.fn(),
   correction: vi.fn(),
   chat: vi.fn(),
   updateChat: vi.fn(),
@@ -30,7 +31,8 @@ vi.mock('@fastgpt/service/support/permission/publish/authChat', () => ({
   authOutLink: mocks.auth
 }));
 vi.mock('@fastgpt/service/support/wallet/sub/service', () => ({
-  getTeamCanHideShareBrand: mocks.entitlement
+  getTeamCanHideShareBrand: mocks.entitlement,
+  getTeamFileUploadLimits: mocks.uploadLimits
 }));
 vi.mock('@fastgpt/service/support/outLink/schema', () => ({
   MongoOutLink: { updateOne: mocks.correction }
@@ -72,6 +74,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.brandingEnabled = true;
   mocks.entitlement.mockResolvedValue(false);
+  mocks.uploadLimits.mockResolvedValue({ maxUploadFileSize: 50, maxUploadFileCount: 10 });
   mocks.correction.mockResolvedValue({});
   mocks.chat.mockResolvedValue(null);
   mocks.updateChat.mockResolvedValue({});
@@ -86,6 +89,8 @@ describe('outlink initialization branding', () => {
     auth();
     const result = await request();
     expect(result.branding).toEqual({ enabled: true, showBrand: false });
+    expect(result.uploadLimits).toEqual({ maxUploadFileSize: 50, maxUploadFileCount: 10 });
+    expect(mocks.uploadLimits).toHaveBeenCalledWith(id);
     expect(result).not.toHaveProperty('teamId');
     expect(result).not.toHaveProperty('canHideShareBrand');
     expect(mocks.entitlement).not.toHaveBeenCalled();
@@ -110,6 +115,7 @@ describe('outlink initialization branding', () => {
     mocks.auth.mockRejectedValueOnce(new Error('not authorized'));
     await expect(request()).rejects.toThrow('not authorized');
     expect(mocks.entitlement).not.toHaveBeenCalled();
+    expect(mocks.uploadLimits).not.toHaveBeenCalled();
     expect(mocks.correction).not.toHaveBeenCalled();
   });
   it('returns branding and the active Redis lease without marking the chat read', async () => {

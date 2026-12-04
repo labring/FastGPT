@@ -1,6 +1,9 @@
 import { getChatGenerationStatuses } from '@fastgpt/service/core/chat/generationLease';
 import { getOutLinkBranding } from '@fastgpt/service/support/outLink/branding/service';
-import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
+import {
+  getTeamCanHideShareBrand,
+  getTeamFileUploadLimits
+} from '@fastgpt/service/support/wallet/sub/service';
 import type { NextApiRequest } from 'next';
 import { getAppChatConfig } from '@fastgpt/global/common/app/chat';
 import { authOutLink } from '@fastgpt/service/support/permission/publish/authChat';
@@ -85,12 +88,16 @@ export async function handler(req: NextApiRequest): Promise<InitOutLinkChatRespo
     variableConfig: appChatConfig.variables
   });
 
-  const branding = await getOutLinkBranding({
-    outLink: outLinkConfig,
-    getTeamCanHideShareBrand
-  });
+  const [branding, uploadLimits] = await Promise.all([
+    getOutLinkBranding({
+      outLink: outLinkConfig,
+      getTeamCanHideShareBrand
+    }),
+    getTeamFileUploadLimits(String(outLinkConfig.teamId))
+  ]);
   return InitOutLinkChatResponseSchema.parse({
     branding,
+    uploadLimits,
     chatId,
     ...buildChatTargetResponse({
       sourceType: ChatSourceTypeEnum.app,

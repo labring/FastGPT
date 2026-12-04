@@ -68,6 +68,7 @@ type UploadTaskState = {
 export const useFileUpload = (props: UseFileUploadOptions) => {
   const { fileSelectConfig, fileCtrl, getValues, outLinkAuthData, sourceTarget, chatId } = props;
   const fileUploadMode = useContextSelector(WorkflowRuntimeContext, (v) => v.fileUploadMode);
+  const fileUploadLimits = useContextSelector(WorkflowRuntimeContext, (v) => v.fileUploadLimits);
   const chatAuthTarget = useChatAuthApiTarget({ sourceTarget, outLinkAuthData });
   const { userInfo } = useUserStore();
   const uploadOwnerKey = JSON.stringify([
@@ -81,7 +82,7 @@ export const useFileUpload = (props: UseFileUploadOptions) => {
   const uploadMountedRef = useRef(false);
   const { toast } = useToast();
   const { t } = useTranslation();
-  const { maxUploadFileCount, maxUploadFileSize } = useFileUploadLimits();
+  const { maxUploadFileCount, maxUploadFileSize } = useFileUploadLimits(fileUploadLimits);
 
   const {
     update: updateFiles,
@@ -123,11 +124,14 @@ export const useFileUpload = (props: UseFileUploadOptions) => {
     if (canUploadFile) {
       return {
         icon: 'core/chat/fileSelect',
-        label: t('chat:select_file')
+        label: `${t('chat:select_file')}\n${t('file:upload_file_limit_tip', {
+          maxCount: maxSelectFiles,
+          maxSize: formatFileSize(maxSize)
+        })}`
       };
     }
     return {};
-  }, [canUploadFile, t]);
+  }, [canUploadFile, maxSelectFiles, maxSize, t]);
 
   const allowAnyFileType = isUnrestrictedChatFileUploadSourceType(sourceTarget.sourceType);
   const fileType = useMemo(() => {

@@ -290,6 +290,10 @@ const initResponseFixture = InitOutLinkChatResponseSchema.parse({
   branding: {
     enabled: false,
     showBrand: false
+  },
+  uploadLimits: {
+    maxUploadFileSize: 50,
+    maxUploadFileCount: 10
   }
 });
 
