@@ -478,6 +478,29 @@ describe('resolveStoredAppResources', () => {
       })
     ).toEqual([{ type: 'model', id: 'model-1' }]);
   });
+
+  it('ignores whitespace-only model IDs when extracting workflow resources', () => {
+    expect(
+      extractAppResources({
+        nodes: [
+          {
+            nodeId: 'chat',
+            name: 'Chat',
+            flowNodeType: FlowNodeTypeEnum.chatNode,
+            outputs: [],
+            inputs: [
+              {
+                key: NodeInputKeyEnum.aiModelId,
+                label: 'Model',
+                renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+                value: '   '
+              }
+            ]
+          }
+        ]
+      })
+    ).toEqual([]);
+  });
 });
 
 describe('splitExtractedAppResources', () => {

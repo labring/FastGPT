@@ -229,7 +229,7 @@ export const extractAppResources = ({
     model?: unknown;
     type: ModelTypeEnum;
   }) => {
-    const canonicalId = getEntityId(modelId, 'modelId');
+    const canonicalId = getEntityId(modelId, 'modelId')?.trim();
     if (canonicalId) {
       // 表达式尚未解析成真实模型 ID，不能固化为静态授权或在保存边界查目录。
       if (!isWorkflowModelExpression(canonicalId)) {
@@ -238,7 +238,7 @@ export const extractAppResources = ({
       return;
     }
     if (modelId !== undefined) return;
-    const legacyModel = getStringValue(model);
+    const legacyModel = getStringValue(model)?.trim();
     if (!legacyModel || isWorkflowModelExpression(legacyModel)) return;
     const resolvedId = systemHandle?.findModelData({ model: legacyModel }, { type })?.modelId;
     if (resolvedId) {
@@ -247,7 +247,7 @@ export const extractAppResources = ({
   };
 
   const addLLMSelectorReference = (value: unknown) => {
-    const modelId = getEntityId(value, 'modelId');
+    const modelId = getEntityId(value, 'modelId')?.trim();
     if (!modelId || isWorkflowModelExpression(modelId)) return;
     const resolvedId =
       systemHandle?.findModelData({ modelId })?.modelId ??

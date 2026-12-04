@@ -356,7 +356,6 @@
   "replace_inactive": "비활성화됨",
   "replace_add": "교체 항목 추가",
   "replace_remove": "교체 항목 삭제",
-  "replace_disable_sources": "교체한 기존 모델도 비활성화",
   "replace_action": "교체",
   "replace_app_count": "영향을 받는 앱 {{count}}개",
   "replace_dataset_count": "영향을 받는 지식베이스 {{count}}개",

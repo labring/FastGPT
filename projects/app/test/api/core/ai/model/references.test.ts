@@ -150,7 +150,6 @@ describe('team model reference routes', () => {
     },
     {
       mode: 'specific',
-      disableSourceModels: false,
       replacements: [
         { sourceModelId: 'model-a', targetModelId: 'abcdef0123456789abcdef01' },
         { sourceModelId: 'ABCDEF0123456789ABCDEF01', targetModelId: 'model-c' }
@@ -158,16 +157,10 @@ describe('team model reference routes', () => {
     },
     {
       mode: 'specific',
-      disableSourceModels: true,
       replacements: [
         { sourceModelId: 'model-a', targetModelId: 'model-b' },
         { sourceModelId: 'model-b', targetModelId: 'model-a' }
       ]
-    },
-    {
-      mode: 'specific',
-      disableSourceModels: 'false',
-      replacements: [{ sourceModelId: 'a', targetModelId: 'b' }]
     }
   ])('rejects an invalid replacement body %#', async (body) => {
     const result = await Call(replace, { auth: await getRootUser(), method: 'POST', body });
@@ -181,8 +174,7 @@ describe('team model reference routes', () => {
       const auth = await getRootUser();
       const body = {
         mode,
-        replacements: [{ sourceModelId: 'model-a', targetModelId: 'model-b' }],
-        disableSourceModels: true
+        replacements: [{ sourceModelId: 'model-a', targetModelId: 'model-b' }]
       };
       const result = { completed: false, error: 'config_model:replace_references_failed' };
       vi.mocked(replaceTeamModelReferences).mockResolvedValue({

@@ -356,7 +356,6 @@
   "replace_inactive": "已停用",
   "replace_add": "新增替換",
   "replace_remove": "刪除替換列",
-  "replace_disable_sources": "同時停用待替換模型",
   "replace_action": "替換",
   "replace_app_count": "影響 {{count}} 個應用",
   "replace_dataset_count": "影響 {{count}} 個知識庫",

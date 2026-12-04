@@ -285,6 +285,73 @@ describe('walkWorkflowModelReferences', () => {
       { modelId: 'explicit-config-llm', inputKey: 'explicitModel', valueSource: 'config' }
     ]);
   });
+
+  it('matches duplicate input keys by occurrence order and keeps valid inputs beside malformed siblings', () => {
+    const visited: unknown[] = [];
+
+    walkWorkflowModelReferences({
+      nodes: [
+        {
+          nodeId: 'custom',
+          flowNodeType: FlowNodeTypeEnum.pluginInput,
+          inputs: [
+            { key: 'bad', renderTypeList: 1 },
+            {
+              key: 'model',
+              renderTypeList: [
+                FlowNodeInputTypeEnum.reference,
+                FlowNodeInputTypeEnum.selectLLMModel
+              ],
+              value: ['upstream', 'model']
+            },
+            {
+              key: 'model',
+              renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+              value: 'static-second-model'
+            }
+          ]
+        }
+      ],
+      referenceNodes: [
+        {
+          nodeId: 'custom',
+          name: 'Custom',
+          flowNodeType: FlowNodeTypeEnum.pluginInput,
+          outputs: [],
+          inputs: [
+            {
+              key: 'bad',
+              label: 'bad',
+              renderTypeList: [FlowNodeInputTypeEnum.reference]
+            },
+            {
+              key: 'model',
+              label: 'ref',
+              renderTypeList: [
+                FlowNodeInputTypeEnum.reference,
+                FlowNodeInputTypeEnum.selectLLMModel
+              ],
+              selectedType: FlowNodeInputTypeEnum.reference,
+              value: ['upstream', 'model']
+            },
+            {
+              key: 'model',
+              label: 'static',
+              renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+              selectedType: FlowNodeInputTypeEnum.selectLLMModel,
+              value: 'static-second-model'
+            }
+          ]
+        }
+      ],
+      includeCustomSelectors: true,
+      onReference: ({ reference }) => {
+        visited.push(reference.modelId);
+      }
+    });
+
+    expect(visited).toEqual(['static-second-model']);
+  });
 });
 
 describe('isWorkflowModelExpression', () => {

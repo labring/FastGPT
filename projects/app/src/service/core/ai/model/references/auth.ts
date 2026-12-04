@@ -3,7 +3,7 @@ import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
 import {
   ReplaceableModelTypeSchema,
@@ -111,7 +111,7 @@ export const prepareTeamModelReplacement = async (
     )
   );
   const resolveTarget = (reference: ModelReferenceType, type: ModelTypeEnum) => {
-    const source = lookup.find(reference);
+    const source = lookup.find(reference, type);
     if (body.mode === 'invalid') {
       return source ? undefined : targetsByType.get(type);
     }
@@ -134,16 +134,6 @@ export const prepareTeamModelReplacement = async (
       targetsByType.has(ModelTypeEnum.llm) || targetsByType.has(ModelTypeEnum.embedding),
     needsVisionPreflight: targets.some(
       (target) => target.type === ModelTypeEnum.llm && !target.config.vision
-    ),
-    disableModelIds:
-      body.mode !== 'invalid' && body.disableSourceModels
-        ? targetRequests.flatMap(({ source }) =>
-            source?.scope === ModelScopeEnum.team &&
-            String(source.teamId) === teamId &&
-            source.isActive
-              ? [source.modelId]
-              : []
-          )
-        : []
+    )
   };
 };

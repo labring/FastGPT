@@ -160,17 +160,17 @@ export const findAppVersionResources = async ({
   return version?.resources;
 };
 
-/** 读取已命中资源快照的版本工作流，保留存储结构以便局部改写。 */
+/** 读取已命中资源快照的版本工作流及原资源基线，保留存储结构以便局部改写与权限收敛。 */
 export const findAppVersionWorkflow = async ({
   appId,
   versionId
 }: AppVersionLookup): Promise<Pick<
   AppVersionSchemaType,
-  'nodes' | 'edges' | 'chatConfig' | 'referenceSnapshots'
+  'nodes' | 'edges' | 'chatConfig' | 'referenceSnapshots' | 'resources'
 > | null> =>
   MongoAppVersion.findOne(
     { _id: versionId, appId },
-    { nodes: 1, edges: 1, chatConfig: 1, referenceSnapshots: 1 }
+    { nodes: 1, edges: 1, chatConfig: 1, referenceSnapshots: 1, resources: 1 }
   ).lean();
 
 /** Map an App type to the resource kind persisted in published App resources. */

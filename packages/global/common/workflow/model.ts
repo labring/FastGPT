@@ -363,29 +363,52 @@ export const walkWorkflowModelReferences = ({
       !isObject(rawNode) ||
       typeof rawNode.flowNodeType !== 'string' ||
       (rawNode.nodeId !== undefined && typeof rawNode.nodeId !== 'string') ||
-      !Array.isArray(rawNode.inputs) ||
-      !rawNode.inputs.every(
-        (input) =>
-          isObject(input) &&
-          typeof input.key === 'string' &&
-          (input.renderTypeList === undefined ||
-            input.renderTypeList === null ||
-            Array.isArray(input.renderTypeList))
-      )
+      !Array.isArray(rawNode.inputs)
     ) {
       continue;
     }
+    const validInputs = rawNode.inputs.filter(
+      (input): input is FlowNodeInputItemType =>
+        isObject(input) &&
+        typeof input.key === 'string' &&
+        (input.renderTypeList === undefined ||
+          input.renderTypeList === null ||
+          Array.isArray(input.renderTypeList))
+    );
     const node = rawNode as StoreNodeItemType;
-    const referenceNode = node.nodeId
-      ? referenceNodeById.get(node.nodeId)
-      : referenceNodes?.[nodeIndex];
+    const lookupNodeId =
+      node.nodeId ||
+      (typeof rawNode.moduleId === 'string' && rawNode.moduleId
+        ? rawNode.moduleId
+        : `legacy-${nodeIndex}`);
+    const referenceNode = referenceNodeById.get(lookupNodeId) ?? referenceNodes?.[nodeIndex];
+    // 按同名输入出现顺序逐一配对，避免排在前面的变量引用把后续同名静态模型输入误判成引用。
+    const referenceInputByRawInput = new WeakMap<FlowNodeInputItemType, FlowNodeInputItemType>();
+    if (referenceNode) {
+      const refInputsByKey = new Map<string, FlowNodeInputItemType[]>();
+      for (const refInput of referenceNode.inputs) {
+        const list = refInputsByKey.get(refInput.key);
+        if (list) list.push(refInput);
+        else refInputsByKey.set(refInput.key, [refInput]);
+      }
+      const seenCountByKey = new Map<string, number>();
+      for (const rawInput of validInputs) {
+        const count = seenCountByKey.get(rawInput.key) ?? 0;
+        seenCountByKey.set(rawInput.key, count + 1);
+        const matched = refInputsByKey.get(rawInput.key)?.[count];
+        if (matched) referenceInputByRawInput.set(rawInput, matched);
+      }
+    }
     const getReferenceInput = (input: FlowNodeInputItemType) =>
-      referenceNode?.inputs.find((referenceInput) => referenceInput.key === input.key) ?? input;
+      referenceInputByRawInput.get(input) ?? input;
     const isReferenceInput = (input: FlowNodeInputItemType) =>
       nodeInputIsReference(getReferenceInput(input));
 
     for (const slot of workflowSystemModelSlots) {
-      const { modelIdInputs, legacyInputs } = getWorkflowNodeModelInputs({ node, slot });
+      const { modelIdInputs, legacyInputs } = getWorkflowNodeModelInputs({
+        node: { flowNodeType: node.flowNodeType, inputs: validInputs },
+        slot
+      });
       const effectiveInputs = modelIdInputs.length > 0 ? modelIdInputs : legacyInputs;
       for (const input of effectiveInputs) {
         if (isReferenceInput(input)) {
@@ -413,7 +436,7 @@ export const walkWorkflowModelReferences = ({
     }
 
     if (includeCustomSelectors) {
-      for (const input of node.inputs) {
+      for (const input of validInputs) {
         const referenceInput = getReferenceInput(input);
         if (isWorkflowSystemModelInput({ node: referenceNode ?? node, input: referenceInput })) {
           continue;
@@ -446,7 +469,7 @@ export const walkWorkflowModelReferences = ({
         [NodeInputKeyEnum.questionGuide, ModelTypeEnum.llm],
         [NodeInputKeyEnum.tts, ModelTypeEnum.tts]
       ] as const) {
-        const input = node.inputs.find(({ key }) => key === inputKey);
+        const input = validInputs.find(({ key }) => key === inputKey);
         if (!input || isReferenceInput(input) || !isObject(input.value)) continue;
         if (type === ModelTypeEnum.tts && input.value.type !== 'model') continue;
         if (
@@ -465,9 +488,14 @@ export const walkWorkflowModelReferences = ({
       }
     }
 
-    if (node.flowNodeType !== FlowNodeTypeEnum.agent) continue;
-    const paramsInput = node.inputs.find((input) => input.key === NodeInputKeyEnum.datasetParams);
-    if (paramsInput && !isReferenceInput(paramsInput) && isObject(paramsInput.value)) {
+    for (const paramsInput of validInputs) {
+      if (
+        paramsInput.key !== NodeInputKeyEnum.datasetParams ||
+        isReferenceInput(paramsInput) ||
+        !isObject(paramsInput.value)
+      ) {
+        continue;
+      }
       for (const slot of workflowDatasetParamModelSlots) {
         if (
           onReference({
@@ -489,14 +517,16 @@ export const walkWorkflowModelReferences = ({
       }
     }
 
-    const selectedToolsInput = node.inputs.find(
-      (input) => input.key === NodeInputKeyEnum.selectedTools
-    );
-    if (
-      selectedToolsInput &&
-      !isReferenceInput(selectedToolsInput) &&
-      Array.isArray(selectedToolsInput.value)
-    ) {
+    if (node.flowNodeType !== FlowNodeTypeEnum.agent) continue;
+
+    for (const selectedToolsInput of validInputs) {
+      if (
+        selectedToolsInput.key !== NodeInputKeyEnum.selectedTools ||
+        isReferenceInput(selectedToolsInput) ||
+        !Array.isArray(selectedToolsInput.value)
+      ) {
+        continue;
+      }
       const toolModelEntries = collectAgentSelectedToolModelEntries({
         selectedTools: selectedToolsInput.value,
         getSelectedToolModelKeys

@@ -1,4 +1,5 @@
 import { cloneDeep } from 'lodash-es';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
   walkWorkflowModelReferences,
   type SelectedToolModelKeysResolver
@@ -8,7 +9,7 @@ import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
-import { getStaticModelReference } from './reference';
+import { extractStaticModelId, getStaticModelReference } from './reference';
 
 export type ModelReplacement = { source: ModelReferenceType; target: AIModelDataType };
 
@@ -46,11 +47,19 @@ export const rewritePublishedWorkflow = ({
     if (target) replacements.push({ source: reference, target });
     return target;
   };
-  const getSelectorTarget = (value: unknown) =>
-    getTarget(
-      typeof value === 'string' && !isKnownModelId(value) ? { model: value } : { modelId: value },
-      ModelTypeEnum.llm
-    );
+  const getSelectorTarget = (value: unknown) => {
+    const rawId = extractStaticModelId(value);
+    if (!rawId) {
+      skippedReferences++;
+      return;
+    }
+    const reference: ModelReferenceType = isKnownModelId(rawId)
+      ? { modelId: normalizeEntityId(rawId) }
+      : { model: rawId };
+    const target = resolveTarget(reference, ModelTypeEnum.llm);
+    if (target) replacements.push({ source: reference, target });
+    return target;
+  };
 
   const replaceConfigReference = ({
     config,

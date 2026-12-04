@@ -356,7 +356,6 @@
   "replace_inactive": "Devre dışı",
   "replace_add": "Değiştirme ekle",
   "replace_remove": "Değiştirme satırını sil",
-  "replace_disable_sources": "Değiştirilen modelleri de devre dışı bırak",
   "replace_action": "Değiştir",
   "replace_app_count": "Etkilenen uygulamalar ({{count}})",
   "replace_dataset_count": "Etkilenen bilgi tabanları ({{count}})",

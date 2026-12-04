@@ -1,6 +1,6 @@
 import type { FilterQuery, PipelineStage } from 'mongoose';
 import type { DbSession } from '@fastgpt/dal/db/types';
-import type { AppSchemaType } from '@fastgpt/global/core/app/type';
+import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/type';
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { AppListSortEnum, appListSortMongoMap } from '@fastgpt/global/core/app/constants';
 import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
@@ -139,4 +139,37 @@ export const createPublishedAppVersionIfCurrent = async ({
   );
   if (modifiedCount !== 1) throw new PublishedAppVersionConflictError('Published version changed');
   return app;
+};
+
+/** 在调用方事务内校验当前发布指针后，原地刷新该版本资源快照（用于清理脏快照，不新增版本）。 */
+export const updatePublishedAppVersionResourcesIfCurrent = async ({
+  teamId,
+  appId,
+  expectedVersionId,
+  resources,
+  tx
+}: {
+  teamId: string;
+  appId: string;
+  expectedVersionId: string;
+  resources: AppResourcesType;
+  tx: DbSession;
+}): Promise<void> => {
+  const session = bridgeDbSessionToClientSession(tx);
+  if (!session) {
+    throw new Error('Updating published app version resources requires a MongoDB transaction');
+  }
+
+  const expected = { _id: appId, teamId, deleteTime: null, publishedVersionId: expectedVersionId };
+  const app = await MongoApp.findOne(expected, { _id: 1 }).session(session).lean();
+  if (!app) throw new PublishedAppVersionConflictError('Published version changed');
+
+  const { matchedCount } = await MongoAppVersion.updateOne(
+    { _id: expectedVersionId, appId },
+    { $set: { resources } },
+    { session }
+  );
+  if (matchedCount !== 1) {
+    throw new PublishedAppVersionConflictError('Published version was removed');
+  }
 };

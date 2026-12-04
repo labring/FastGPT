@@ -2,8 +2,10 @@ import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType } from '@fastgpt/global/core/ai/model/schema';
+import type { AppResourcesType } from '@fastgpt/global/core/app/type';
 import { DatasetConfigAuditItemEnum } from '@fastgpt/global/core/dataset/audit/constants/config';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import type {
@@ -16,16 +18,17 @@ import {
   buildDatasetAuditResource
 } from '@fastgpt/global/support/user/audit/type';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
-import { updateModelStatus } from '@fastgpt/service/core/ai/model/service';
 import {
   createPublishedAppVersionIfCurrent,
-  PublishedAppVersionConflictError
+  PublishedAppVersionConflictError,
+  updatePublishedAppVersionResourcesIfCurrent
 } from '@fastgpt/service/core/app/entity';
 import {
   createSystemToolResourceKeyCache,
   extractAppResourcesWithToolModels,
   resolveSelectedToolModelKeysResolver
 } from '@fastgpt/service/core/app/resource/service';
+import { mergeAppResources } from '@fastgpt/service/core/app/resource/utils';
 import {
   findAppVersionResources,
   findAppVersionWorkflow,
@@ -73,6 +76,7 @@ type ReplacementContext = {
 
 class ReferenceConflictError extends Error {}
 class ReplacementConditionsChangedError extends Error {}
+class UnreplacedModelReferenceError extends Error {}
 
 const logger = getLogger(LogCategories.MODULE.AI.CONFIG);
 const maxConflictRetries = 3;
@@ -110,8 +114,7 @@ export const replaceTeamModelReferences = async (
     busyDatasets: 0,
     conflicts: 0,
     failed: 0,
-    unknownOutcomes: 0,
-    disabledModels: 0
+    unknownOutcomes: 0
   };
   const failedSamples: Array<{
     resourceType: 'app' | 'dataset';
@@ -190,6 +193,8 @@ export const replaceTeamModelReferences = async (
               reason = error;
             } else if (error instanceof ReferenceConflictError) {
               counts.conflicts++;
+              reason = error.message;
+            } else if (error instanceof UnreplacedModelReferenceError) {
               reason = error.message;
             }
             if (failedSamples.length < 20) {
@@ -290,15 +295,6 @@ export const replaceTeamModelReferences = async (
       error = i18nT('config_model:replace_outcomes_unconfirmed');
     } else if (counts.failed > 0) {
       error = i18nT('config_model:replace_references_failed');
-    } else if (plan.disableModelIds.length > 0) {
-      await assertWritable();
-      await updateModelStatus({
-        allTeamMembers: true,
-        teamId,
-        modelIds: plan.disableModelIds,
-        isActive: false
-      });
-      counts.disabledModels = plan.disableModelIds.length;
     }
   } catch (cause) {
     logger.error('Team model replacement interrupted', { teamId, mode: body.mode, error: cause });
@@ -555,6 +551,35 @@ const retryDatasetWrite = async <T>({
   }
 };
 
+/**
+ * 按旧发布快照基线收敛替换后的资源快照：
+ * 1. 非模型资源原样继承旧快照，模型替换不改动也不提权 dataset/tool/agent/skill；
+ * 2. 模型资源仅保留「旧快照已有 ∪ 本次已鉴权目标」与「改写后实际提取」的交集，既防止未授权模型提权，
+ *    也能自动清除历史脏快照中不再被引用的失效模型 ID。
+ */
+const reconcileReplacedAppResources = ({
+  previousResources,
+  extractedResources,
+  replacements
+}: {
+  previousResources: AppResourcesType | undefined;
+  extractedResources: AppResourcesType;
+  replacements: readonly ModelReplacement[];
+}): AppResourcesType => {
+  const baseline = Array.isArray(previousResources) ? mergeAppResources(previousResources) : [];
+  const preservedNonModels = baseline.filter((resource) => resource.type !== 'model');
+  const allowedModelIds = new Set<string>([
+    ...baseline
+      .filter((resource) => resource.type === 'model')
+      .map((resource) => normalizeEntityId(resource.id)),
+    ...replacements.map(({ target }) => normalizeEntityId(target.modelId))
+  ]);
+  const reconciledModels = extractedResources.filter(
+    (resource) => resource.type === 'model' && allowedModelIds.has(normalizeEntityId(resource.id))
+  );
+  return mergeAppResources([...preservedNonModels, ...reconciledModels]);
+};
+
 const replacePublishedApp = async ({
   candidate: { appId, publishedVersionId: initialVersionId },
   context: { actor, plan, assertWritable, recordReplacement },
@@ -584,31 +609,63 @@ const replacePublishedApp = async ({
       cache: toolModelKeyCache,
       onToolDetailError: 'throw'
     });
+    const normalizedBefore = normalizeAppWorkflow({ ...version, nodes });
     const next = rewritePublishedWorkflow({
       nodes,
       chatConfig: version.chatConfig,
-      referenceNodes: normalizeAppWorkflow({ ...version, nodes }).nodes,
+      referenceNodes: normalizedBefore.nodes,
       resolveTarget: plan.resolveTarget,
       isKnownModelId: plan.isKnownModelId,
       getSelectedToolModelKeys
     });
     const { replacedReferences, skippedReferences } = next;
-    if (replacedReferences === 0) return { replacedReferences, skippedReferences };
 
-    const normalized = normalizeAppWorkflow({
-      ...version,
-      nodes: next.nodes,
-      chatConfig: next.chatConfig
-    });
-    // 与发布入口相同，从修改后的图完整提取 resources，包括 Agent 工具模型。
-    const resources = await extractAppResourcesWithToolModels({
+    const normalized =
+      replacedReferences > 0
+        ? normalizeAppWorkflow({
+            ...version,
+            nodes: next.nodes,
+            chatConfig: next.chatConfig
+          })
+        : normalizedBefore;
+    const extractedResources = await extractAppResourcesWithToolModels({
       nodes: normalized.nodes,
       chatConfig: normalized.chatConfig,
       teamId: actor.teamId,
       modelHandle: plan.handle,
       onToolDetailError: 'throw'
     });
+    const resources = reconcileReplacedAppResources({
+      previousResources: version.resources,
+      extractedResources,
+      replacements: next.replacements
+    });
+    const remainingMatchedIds = getAppResourceModelIds(resources).filter(plan.matchesAppModelId);
+    if (remainingMatchedIds.length > 0) {
+      throw new UnreplacedModelReferenceError(
+        `Unreplaced model references remain: ${remainingMatchedIds.join(', ')}`
+      );
+    }
+
     try {
+      if (replacedReferences === 0) {
+        // 工作流本身无改写，仅原地收敛旧发布版本的脏快照，避免伪造新版本与发布审计。
+        await runInTransaction(
+          async (tx) => {
+            await assertWritable();
+            await updatePublishedAppVersionResourcesIfCurrent({
+              appId,
+              teamId: actor.teamId,
+              expectedVersionId: publishedVersionId,
+              resources,
+              tx
+            });
+          },
+          { dialect: 'mongo' }
+        );
+        return { replacedReferences, skippedReferences };
+      }
+
       const publishedApp = await runInTransaction(
         async (tx) => {
           // 工作流准备期间目录可能变化，发布事务及其重试均在写入前复验。
@@ -646,7 +703,7 @@ const replacePublishedApp = async ({
       return { replacedReferences, skippedReferences };
     } catch (error) {
       if (!(error instanceof PublishedAppVersionConflictError)) throw error;
-      // 指针冲突已回滚新版本，重试时重新按当前发布快照匹配。
+      // 指针冲突已回滚，重试时重新按当前发布快照匹配。
       if (attempt === maxConflictRetries) throw new ReferenceConflictError(error.message);
     }
   }
