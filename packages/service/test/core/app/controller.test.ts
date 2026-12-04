@@ -12,20 +12,26 @@ import { MongoChatItem } from '@fastgpt/service/core/chat/chatItemSchema';
 import { MongoChatItemResponse } from '@fastgpt/service/core/chat/chatItemResponseSchema';
 import { chatInputGuideService } from '@fastgpt/service/core/chat/inputGuide/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '@fastgpt/service/common/mongo/sessionRun';
 import {
   cleanupAppDirectRefs,
   deleteAppDataProcessor,
+  deleteAppsImmediate,
   getAppNameAndDeletedMap
 } from '@fastgpt/service/core/app/controller';
 
 vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 
 const mocks = vi.hoisted(() => ({
-  deleteAppSandboxes: vi.fn(),
-  deleteChatFilesByPrefix: vi.fn(),
-  removeImageByPath: vi.fn()
+  deleteAppSandboxes: vi.fn<() => Promise<void>>(),
+  deleteChatFilesByPrefix: vi.fn<() => Promise<void>>(),
+  removeImageByPath: vi.fn<() => Promise<void>>(),
+  removeEvaluationJob: vi.fn<(evalId: string) => Promise<void>>()
 }));
 
 vi.mock('@fastgpt/service/core/ai/sandbox/interface/resource/sourceCleanup', () => ({
@@ -36,6 +42,10 @@ vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
 }));
 vi.mock('@fastgpt/service/common/file/image/controller', () => ({
   removeImageByPath: mocks.removeImageByPath
+}));
+vi.mock('@fastgpt/service/core/app/evaluation/mq', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@fastgpt/service/core/app/evaluation/mq')>()),
+  removeEvaluationJob: mocks.removeEvaluationJob
 }));
 
 const teamId = '65f000000000000000000001';
@@ -82,6 +92,7 @@ describe('deleteAppDataProcessor', () => {
     mocks.deleteAppSandboxes.mockResolvedValue(undefined);
     mocks.deleteChatFilesByPrefix.mockResolvedValue(undefined);
     mocks.removeImageByPath.mockResolvedValue(undefined);
+    mocks.removeEvaluationJob.mockResolvedValue(undefined);
   });
 
   it.each([AppTypeEnum.workflow, AppTypeEnum.workflowTool])(
@@ -303,5 +314,55 @@ describe('cleanupAppDirectRefs (MCP key tx bridge)', () => {
     expect((await mcpKeyRepo.findById({ id: mcp._id }))?.apps.map((a) => a.appId)).toEqual([
       retainedAppId
     ]);
+  });
+});
+
+describe('deleteAppsImmediate (evaluation job cleanup & tx bridge)', () => {
+  it('removes queued evaluation jobs only for deleted apps using the bridged session', async () => {
+    mocks.removeEvaluationJob.mockReset().mockResolvedValue(undefined);
+    const localTeamId = new Types.ObjectId().toHexString();
+    const localTmbId = new Types.ObjectId().toHexString();
+    const targetAppId = new Types.ObjectId().toHexString();
+    const retainedAppId = new Types.ObjectId().toHexString();
+    const usageId = new Types.ObjectId().toHexString();
+
+    const evaluationRepo = injectRepo(EvaluationRepoToken);
+    const committedEval = await evaluationRepo.create({
+      teamId: localTeamId,
+      tmbId: localTmbId,
+      appId: targetAppId,
+      usageId,
+      name: 'Committed Eval'
+    });
+    const retainedEval = await evaluationRepo.create({
+      teamId: localTeamId,
+      tmbId: localTmbId,
+      appId: retainedAppId,
+      usageId,
+      name: 'Retained Eval'
+    });
+
+    await mongoSessionRun(async (session) => {
+      const tx = bridgeClientSessionToDbSession(session, 'main');
+      const inTxEval = await evaluationRepo.create({
+        teamId: localTeamId,
+        tmbId: localTmbId,
+        appId: targetAppId,
+        usageId,
+        name: 'In-Tx Eval',
+        tx
+      });
+
+      await deleteAppsImmediate({
+        teamId: localTeamId,
+        appIds: [targetAppId],
+        session
+      });
+
+      expect(mocks.removeEvaluationJob).toHaveBeenCalledTimes(2);
+      expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(committedEval._id);
+      expect(mocks.removeEvaluationJob).toHaveBeenCalledWith(inTxEval._id);
+      expect(mocks.removeEvaluationJob).not.toHaveBeenCalledWith(retainedEval._id);
+    });
   });
 });

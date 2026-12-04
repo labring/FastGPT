@@ -7,5 +7,7 @@
 export const DAL_MONGO_COLLECTION_NAMES = {
   datasetCollections: 'dataset_collections',
   datasetDatas: 'dataset_datas',
-  datasetQaTrainings: 'dataset_qa_trainings'
+  datasetQaTrainings: 'dataset_qa_trainings',
+  evals: 'evals',
+  evalItems: 'eval_items'
 } as const;
