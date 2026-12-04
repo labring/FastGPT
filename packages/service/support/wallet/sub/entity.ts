@@ -1,19 +1,20 @@
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { MongoTeamSub } from './schema';
 
-/** 从主库判断团队是否只有一条免费标准套餐记录。 */
-export const hasOnlyFreeStandardPlan = async (teamId: string): Promise<boolean> => {
-  const plans = await MongoTeamSub.find(
-    { teamId },
-    { _id: 0, type: 1, currentSubLevel: 1 },
-    { limit: 2, readPreference: 'primary' }
+/** 从主库判断团队是否存在非免费标准套餐记录（不校验过期时间；0 条或仅免费标准套餐视为免费）。 */
+export const hasPaidTeamSubscription = async (teamId: string): Promise<boolean> => {
+  const plan = await MongoTeamSub.findOne(
+    {
+      teamId,
+      $or: [
+        { type: { $ne: SubTypeEnum.standard } },
+        { type: SubTypeEnum.standard, currentSubLevel: { $ne: StandardSubLevelEnum.free } }
+      ]
+    },
+    { _id: 1 },
+    { readPreference: 'primary' }
   ).lean();
-  const [plan] = plans;
-  return (
-    plans.length === 1 &&
-    plan?.type === SubTypeEnum.standard &&
-    plan.currentSubLevel === StandardSubLevelEnum.free
-  );
+  return Boolean(plan);
 };
 
 /** 从主库读取团队标准订阅列表，避免限额与权益校验受从库复制延迟影响。 */
