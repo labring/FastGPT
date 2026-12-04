@@ -74,8 +74,9 @@ export const getScheduleTriggerApp = async () => {
           teamId: app.teamId,
           scheduledTriggerConfig: app.scheduledTriggerConfig
         });
-        await retryFn(() =>
-          MongoApp.updateOne({ _id: app._id }, { $unset: { scheduledTriggerNextTime: '' } })
+        await MongoApp.updateOne(
+          { _id: app._id },
+          { $unset: { scheduledTriggerNextTime: '' } }
         ).catch((err) => {
           logger.error('Schedule trigger disable invalid next time failed', {
             error: err,
@@ -264,11 +265,13 @@ export const getScheduleTriggerApp = async () => {
         try {
           // update next time
           const nextTime = parseCronNextTime(app.scheduledTriggerConfig);
-          await retryFn(() =>
+          await (
             nextTime
-              ? MongoApp.updateOne(
-                  { _id: app._id },
-                  { $set: { scheduledTriggerNextTime: nextTime } }
+              ? retryFn(() =>
+                  MongoApp.updateOne(
+                    { _id: app._id },
+                    { $set: { scheduledTriggerNextTime: nextTime } }
+                  )
                 )
               : MongoApp.updateOne({ _id: app._id }, { $unset: { scheduledTriggerNextTime: '' } })
           ).catch((err) => {
