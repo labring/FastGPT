@@ -196,7 +196,7 @@ describe('deleteAppDataProcessor', () => {
       mocks.deleteChatFilesByPrefix.mockResolvedValue(undefined);
       await deleteAppDataProcessor({ app: app.toObject(), teamId });
       expect(await MongoApp.exists({ _id: sourceId })).toBeNull();
-      expect(mocks.removeImageByPath).toHaveBeenCalledExactlyOnceWith(avatar, expect.anything());
+      expect(mocks.removeImageByPath).toHaveBeenCalledExactlyOnceWith(avatar);
       expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledTimes(firstAttemptCalls + 3);
       expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(0);
       expect(await MongoChatItem.countDocuments({ appId: sourceId })).toBe(0);

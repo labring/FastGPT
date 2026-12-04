@@ -31,14 +31,9 @@ import { appLogKeysService } from './logs/logKeysService';
 import { MongoAppChatLog } from './logs/chatLogsSchema';
 import { appRegistrationService } from '../../support/appRegistration/service';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { McpKeyRepoToken } from '@fastgpt/dal/db/repos/mcpKey/repo';
 import { appRecordService } from './record/service';
-import {
-  bridgeClientSessionToDbSession,
-  bridgeDbSessionToClientSession,
-  mongoSessionRun
-} from '../../common/mongo/sessionRun';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../common/mongo/sessionRun';
 import { type ClientSession } from '../../common/mongo';
 import { getLogger, LogCategories } from '../../common/logger';
 import { deleteAppSandboxes } from '../ai/sandbox/interface/resource/sourceCleanup';
@@ -364,15 +359,9 @@ export const deleteAppDataProcessor = async ({
     // 删除应用注册记录
     await appRegistrationService.deleteAppRegistrations({ teamId, appId });
 
-    // 删除应用本身并在同一事务内预约清理头像（S3 头像写延迟 TTL，历史 Mongo 头像随事务删除）
-    await runInTransaction(
-      async (tx) => {
-        const session = bridgeDbSessionToClientSession(tx, 'main');
-        await removeImageByPath(app.avatar, session);
-        await MongoApp.deleteOne({ _id: appId }, { session });
-      },
-      { dialect: 'mongo' }
-    );
+    // 预约清理头像（S3 写延迟 TTL / 历史 Mongo 图片删除）后硬删主记录；app 已软删除且两步均幂等，无需额外事务。
+    await removeImageByPath(app.avatar);
+    await MongoApp.deleteOne({ _id: appId });
   }
 };
 
