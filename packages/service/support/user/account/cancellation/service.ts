@@ -3,11 +3,12 @@ import {
   isAccountCancellationMethod,
   deriveAccountCancellationSchedule
 } from '@fastgpt/global/support/user/account/cancellation/utils';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { AccountCancellationCache, RedisLeaseUnavailableError } from '@fastgpt/dal/redis/caches';
 import { getLogger, LogCategories } from '../../../../common/logger';
 import { getActiveAccountCancellationByUserId } from './read';
 import { withTeamLock, withUserLock } from '../../lock';
-import { MongoAccountCancellation } from './schema';
 import { MongoTeam } from '../../team/teamSchema';
 
 const accountCancellationCache = new AccountCancellationCache({
@@ -161,13 +162,12 @@ export const cancelPendingAccountCancellation = async ({
     if (now >= scheduledCancelAt)
       throw new Error('Account cancellation can no longer be cancelled');
 
-    const result = await MongoAccountCancellation.deleteOne({
-      _id: record._id,
-      userId,
-      status: AccountCancellationStatus.pending
+    const cancelled = await injectRepo(AccountCancellationRepoToken).deletePendingByIdAndUser({
+      id: record._id,
+      userId
     });
     return {
-      cancelled: result.deletedCount === 1,
+      cancelled,
       record
     } as const;
   });

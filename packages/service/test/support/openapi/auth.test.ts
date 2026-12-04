@@ -8,7 +8,8 @@ import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/
 import { MongoOpenApi } from '@fastgpt/service/support/openapi/schema';
 import { Types } from 'mongoose';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { MongoAccountCancellation } from '@fastgpt/service/support/user/account/cancellation/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { MongoUser } from '@fastgpt/service/support/user/schema';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
@@ -223,7 +224,9 @@ describe('openapi auth', () => {
         teamId: String(team._id),
         tmbId: String(member._id)
       });
-      await MongoAccountCancellation.create({ userId: user._id, status, requestedAt: new Date() });
+      await injectRepo(AccountCancellationRepoToken).create({
+        data: { userId: String(user._id), status, requestedAt: new Date() }
+      });
 
       await expect(
         parseHeaderCert({
@@ -261,7 +264,9 @@ describe('openapi auth', () => {
         teamId: String(team._id),
         tmbId: String(member._id)
       });
-      await MongoAccountCancellation.create({ userId: owner._id, status, requestedAt: new Date() });
+      await injectRepo(AccountCancellationRepoToken).create({
+        data: { userId: String(owner._id), status, requestedAt: new Date() }
+      });
 
       await expect(
         parseHeaderCert({

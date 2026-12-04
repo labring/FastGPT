@@ -1,11 +1,43 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AccountCancellationRepository } from '@fastgpt/dal/db/repos/accountCancellation/repo.type';
+import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserErrEnum } from '@fastgpt/global/common/error/code/user';
-import { AccountCancellationCache } from '@fastgpt/dal/redis/caches';
-import { Types } from '@fastgpt/service/common/mongo';
-import { assertCancellation } from '@fastgpt/service/support/user/account/cancellation/guard';
-import { MongoAccountCancellation } from '@fastgpt/service/support/user/account/cancellation/schema';
-import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
+import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+
+const { accountCancellationRepoOverrides } = vi.hoisted(
+  (): {
+    accountCancellationRepoOverrides: Partial<
+      Pick<AccountCancellationRepository, 'findActiveByUserId'>
+    >;
+  } => ({ accountCancellationRepoOverrides: {} })
+);
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const [{ createDalRepoContainerMock }, actual] = await Promise.all([
+    import('@fastgpt/service/test/utils/dalRepoMock'),
+    importOriginal<typeof import('@fastgpt/dal/db/container')>()
+  ]);
+  return createDalRepoContainerMock({
+    actual,
+    tokenName: 'AccountCancellationRepository',
+    overrides: accountCancellationRepoOverrides
+  });
+});
+
+vi.resetModules();
+
+const [actualDalContainer, { AccountCancellationCache }, { MongoTeam }, { assertCancellation }] =
+  await Promise.all([
+    vi.importActual<typeof import('@fastgpt/dal/db/container')>('@fastgpt/dal/db/container'),
+    import('@fastgpt/dal/redis/caches'),
+    import('@fastgpt/service/support/user/team/teamSchema'),
+    import('@fastgpt/service/support/user/account/cancellation/guard')
+  ]);
+
+const realAccountCancellationRepo = actualDalContainer.injectRepo(AccountCancellationRepoToken);
 
 describe('assertCancellation Redis cache path', () => {
   let cacheGet: ReturnType<typeof vi.spyOn>;
@@ -13,8 +45,12 @@ describe('assertCancellation Redis cache path', () => {
   let cacheSetIfAbsent: ReturnType<typeof vi.spyOn>;
 
   beforeEach(async () => {
-    await Promise.all([MongoAccountCancellation.deleteMany({}), MongoTeam.deleteMany({})]);
+    await Promise.all([
+      connectionMongo.connection.collection('account_cancellation').deleteMany({}),
+      MongoTeam.deleteMany({})
+    ]);
 
+    resetDalRepoOverrides(accountCancellationRepoOverrides);
     vi.restoreAllMocks();
     cacheGet = vi.spyOn(AccountCancellationCache.prototype, 'get').mockResolvedValue(undefined);
     cacheSet = vi.spyOn(AccountCancellationCache.prototype, 'set').mockResolvedValue(undefined);
@@ -29,10 +65,12 @@ describe('assertCancellation Redis cache path', () => {
       name: 'Active team cache team',
       ownerId
     });
-    await MongoAccountCancellation.create({
-      userId: ownerId,
-      status: 'pending',
-      requestedAt: new Date()
+    await realAccountCancellationRepo.create({
+      data: {
+        userId: String(ownerId),
+        status: AccountCancellationStatus.pending,
+        requestedAt: new Date()
+      }
     });
     cacheGet.mockImplementation(async (scope: 'team' | 'user') => scope === 'team');
     const teamFindById = vi.spyOn(MongoTeam, 'findById');
@@ -68,14 +106,17 @@ describe('assertCancellation Redis cache path', () => {
       ownerId: new Types.ObjectId()
     });
     cacheGet.mockResolvedValue(false);
-    const cancellationFindOne = vi.spyOn(MongoAccountCancellation, 'findOne');
+    const findActiveSpy = vi.fn<AccountCancellationRepository['findActiveByUserId']>((params) =>
+      realAccountCancellationRepo.findActiveByUserId(params)
+    );
+    accountCancellationRepoOverrides.findActiveByUserId = findActiveSpy;
 
     await expect(
       assertCancellation({ teamId: String(team._id), userId: String(userId) })
     ).resolves.toBeUndefined();
 
     expect(cacheGet).toHaveBeenCalledWith('user', String(userId));
-    expect(cancellationFindOne).not.toHaveBeenCalled();
+    expect(findActiveSpy).not.toHaveBeenCalled();
   });
 
   it('falls back to Mongo on an active user cache hit and rejects', async () => {
@@ -84,22 +125,26 @@ describe('assertCancellation Redis cache path', () => {
       name: 'Active user cache team',
       ownerId: new Types.ObjectId()
     });
-    await MongoAccountCancellation.create({
-      userId,
-      status: 'pending',
-      requestedAt: new Date()
+    await realAccountCancellationRepo.create({
+      data: {
+        userId: String(userId),
+        status: AccountCancellationStatus.pending,
+        requestedAt: new Date()
+      }
     });
     cacheGet.mockImplementation(async (scope: 'team' | 'user') => scope === 'user');
-    const cancellationFindOne = vi.spyOn(MongoAccountCancellation, 'findOne');
+    const findActiveSpy = vi.fn<AccountCancellationRepository['findActiveByUserId']>((params) =>
+      realAccountCancellationRepo.findActiveByUserId(params)
+    );
+    accountCancellationRepoOverrides.findActiveByUserId = findActiveSpy;
 
     await expect(
       assertCancellation({ teamId: String(team._id), userId: String(userId) })
     ).rejects.toThrow(UserErrEnum.accountCancellationPending);
 
     expect(cacheGet).toHaveBeenCalledWith('user', String(userId));
-    expect(cancellationFindOne).toHaveBeenCalledWith({
-      userId: String(userId),
-      status: { $in: ['pending', 'finalizing'] }
+    expect(findActiveSpy).toHaveBeenCalledWith({
+      userId: String(userId)
     });
     expect(cacheSet).not.toHaveBeenCalled();
   });
@@ -110,10 +155,12 @@ describe('assertCancellation Redis cache path', () => {
       name: 'Active member cancellation team',
       ownerId: new Types.ObjectId()
     });
-    await MongoAccountCancellation.create({
-      userId,
-      status: 'pending',
-      requestedAt: new Date()
+    await realAccountCancellationRepo.create({
+      data: {
+        userId: String(userId),
+        status: AccountCancellationStatus.pending,
+        requestedAt: new Date()
+      }
     });
 
     await expect(

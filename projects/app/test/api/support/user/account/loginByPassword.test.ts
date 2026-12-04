@@ -10,6 +10,7 @@ import { MongoMemberGroupModel } from '@fastgpt/service/support/permission/membe
 import { MongoOrgModel } from '@fastgpt/service/support/permission/org/orgSchema';
 import { DefaultGroupName } from '@fastgpt/global/support/user/team/group/constant';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import { TmpDataRepoToken } from '@fastgpt/dal/db/repos/tmpData/repo';
 import { getDataId } from '@fastgpt/service/support/tmpData/verification';
 import {
@@ -25,7 +26,6 @@ import type { LoginByPasswordBodyType } from '@fastgpt/global/openapi/support/us
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { Call } from '@test/utils/request';
 import { initTeamFreePlan } from '@fastgpt/service/support/wallet/sub/utils';
-import { MongoAccountCancellation } from '@fastgpt/service/support/user/account/cancellation/schema';
 import { AccountCancellationStatus } from '@fastgpt/global/support/user/account/cancellation/constants';
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
@@ -224,10 +224,12 @@ describe('loginByPassword API', () => {
 
   it('should allow a pending cancellation user to recover a login session', async () => {
     await MongoUser.findByIdAndUpdate(testUser._id, { $unset: { lastLoginTmbId: 1 } });
-    await MongoAccountCancellation.create({
-      userId: testUser._id,
-      status: AccountCancellationStatus.pending,
-      requestedAt: new Date()
+    await injectRepo(AccountCancellationRepoToken).create({
+      data: {
+        userId: String(testUser._id),
+        status: AccountCancellationStatus.pending,
+        requestedAt: new Date()
+      }
     });
 
     const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(loginApi.default, {
@@ -404,10 +406,12 @@ describe('loginByPassword API', () => {
       password: 'testpassword',
       status: UserStatusEnum.active
     });
-    await MongoAccountCancellation.create({
-      userId: loginUser._id,
-      status: AccountCancellationStatus.pending,
-      requestedAt: new Date()
+    await injectRepo(AccountCancellationRepoToken).create({
+      data: {
+        userId: String(loginUser._id),
+        status: AccountCancellationStatus.pending,
+        requestedAt: new Date()
+      }
     });
     await saveLoginCode(loginUser.username);
 
@@ -447,10 +451,12 @@ describe('loginByPassword API', () => {
   });
 
   it('should reject a finalizing user before profile updates and session creation', async () => {
-    await MongoAccountCancellation.create({
-      userId: testUser._id,
-      status: AccountCancellationStatus.finalizing,
-      requestedAt: new Date()
+    await injectRepo(AccountCancellationRepoToken).create({
+      data: {
+        userId: String(testUser._id),
+        status: AccountCancellationStatus.finalizing,
+        requestedAt: new Date()
+      }
     });
 
     const res = await Call<LoginByPasswordBodyType, Record<string, never>, any>(loginApi.default, {
