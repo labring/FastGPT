@@ -3,6 +3,7 @@ import { describe, expect, it, beforeAll, afterAll, beforeEach, vi } from 'vites
 import { Types } from '@fastgpt/service/common/mongo';
 import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
 import * as imageController from '@fastgpt/service/common/file/image/controller';
+import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
@@ -609,6 +610,37 @@ describe('AgentSkill Controller', () => {
       } finally {
         removeAvatarSpy.mockRestore();
         sessionRunSpy.mockRestore();
+      }
+    });
+
+    it('relies on upload TTL instead of deleting S3 objects when version binding fails', async () => {
+      const skillId = await createSkill({
+        name: 'Pending Failure Skill',
+        description: 'Binding failure test',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      const deleteObjectSpy = vi.spyOn(getS3SkillSource().client, 'deleteObject');
+      const sessionRunSpy = vi
+        .spyOn(sessionRunModule, 'mongoSessionRun')
+        .mockRejectedValueOnce(new Error('ambiguous commit timeout'));
+
+      try {
+        await expect(
+          completePendingSkillCreation({
+            skillId,
+            teamId: testTeamId,
+            tmbId: testTmbId
+          })
+        ).rejects.toThrow('ambiguous commit timeout');
+
+        expect(deleteObjectSpy).not.toHaveBeenCalled();
+      } finally {
+        sessionRunSpy.mockRestore();
+        deleteObjectSpy.mockRestore();
       }
     });
   });

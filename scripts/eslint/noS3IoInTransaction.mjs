@@ -60,7 +60,6 @@ const S3_BUCKET_PHYSICAL_IO_METHODS = new Set([
   'deleteObjectsByPrefix',
   'addDeleteJob',
   'cleanup',
-  'cleanupPendingDatasetFile',
   'deleteDatasetFileByKey',
   'deleteDatasetFilesByKeys',
   'deleteDatasetFilesByPrefix',

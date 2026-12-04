@@ -25,8 +25,6 @@ const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
 
 async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResultResponseType> {
   const filepaths: string[] = [];
-  let fileId: string | undefined;
-  let promoted = false;
 
   try {
     const result = await multer.resolveFormData({
@@ -58,7 +56,8 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
     });
 
     const datasetSource = getS3DatasetSource();
-    fileId = await datasetSource.upload({
+    // 上传已写入 3h 兜底 TTL，仅在集合创建事务内移除；解析或持久化失败时不主动删 S3，由 TTL 回收并避免误删已提交文件。
+    const fileId = await datasetSource.upload({
       datasetId: dataset._id,
       stream: result.getReadStream(),
       size: result.fileMetadata.size,
@@ -100,7 +99,6 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
         tags
       }
     });
-    promoted = true;
 
     void addAuditLog(
       await buildCollectionCreateAuditLog({
@@ -118,16 +116,6 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
 
     return collectionResult;
   } catch (error) {
-    if (fileId && !promoted) {
-      await getS3DatasetSource()
-        .cleanupPendingDatasetFile(fileId)
-        .catch((cleanupError) => {
-          logger.warn('Backup pending dataset file cleanup failed', {
-            fileId,
-            error: cleanupError
-          });
-        });
-    }
     logger.error(`Backup dataset collection create error: ${error}`);
     return Promise.reject(error);
   } finally {
