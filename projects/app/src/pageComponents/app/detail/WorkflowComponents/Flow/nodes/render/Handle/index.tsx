@@ -1,4 +1,4 @@
-import React, { useContext, useLayoutEffect, useMemo } from 'react';
+import React, { useContext, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
 import { NodeOutputKeyEnum } from '@fastgpt/global/core/workflow/constants';
@@ -15,6 +15,10 @@ import { useNodeAnchoredHandle } from './useNodeHandleLayout';
 const handleSizeConnected = 24;
 const handleSizeConnecting = 32;
 const handleAddIconSize = 24;
+/** 右侧卡片边缘源端口偏移：与节点卡片右边缘对齐（兼容旧 translate={[9, 0]} 的 9 + 5 = 14px）。 */
+const rightEdgeSourceTransform = 'translate(14px, -50%)';
+/** 左侧卡片边缘目标端口偏移：与节点卡片左边缘对齐（兼容旧 translate={[-9, 0]} 的 -9 - 5 = -14px）。 */
+const leftEdgeTargetTransform = 'translate(-14px, -50%)';
 
 const sourceCommonStyle = {
   backgroundColor: 'white',
@@ -54,28 +58,32 @@ const handleBaseStyle: React.CSSProperties = {
   zIndex: 15
 };
 
-type Props = {
+type SourceHandleProps = {
   nodeId: string;
   handleId: string;
   position: Position;
-  translate?: [number, number];
   showHandle?: boolean;
-  anchor?: { left?: number; top?: number; right?: number };
-  portalTarget?: HTMLElement;
+  /** 离屏展开态 shell 复用的实测端口中心坐标；传入后直接居中定位，不再叠加卡片右边缘偏移。 */
+  anchor?: { left: number; top: number };
   /** 动态业务端口等首帧后挂到卡片右边缘；首帧保留局部内容供测量。 */
   nodeAnchored?: boolean;
 };
 
+type TargetHandleProps = {
+  nodeId: string;
+  handleId: string;
+  position: Position;
+  showHandle: boolean;
+};
+
 export const MySourceHandle = React.memo(function MySourceHandle({
   nodeId,
-  translate,
   handleId,
   position,
   showHandle = true,
   anchor,
-  portalTarget,
   nodeAnchored = false
-}: Props) {
+}: SourceHandleProps) {
   const { t } = useTranslation();
   const updateNodeInternals = useUpdateNodeInternals();
   const renderHandle = useContext(WorkflowHandleRenderContext);
@@ -96,10 +104,6 @@ export const MySourceHandle = React.memo(function MySourceHandle({
   const visible =
     showHandle && (!isConnecting || isConnectingNode) && !isConnectingTool && (active || connected);
 
-  const translateStr = useMemo(() => {
-    if (!translate) return '';
-    if (position === Position.Right) return `${translate[0] + 5}px, -50%`;
-  }, [position, translate]);
   const { rowRef, anchor: nodeAnchor } = useNodeAnchoredHandle(nodeAnchored && renderHandle);
 
   useLayoutEffect(() => {
@@ -108,9 +112,11 @@ export const MySourceHandle = React.memo(function MySourceHandle({
 
   if (!renderHandle) return null;
 
-  const resolvedAnchor =
-    nodeAnchor && nodeAnchored ? { left: nodeAnchor.left, top: nodeAnchor.top } : anchor;
-  const resolvedPortalTarget = nodeAnchored ? nodeAnchor?.node : portalTarget;
+  const resolvedAnchor = nodeAnchored ? nodeAnchor : anchor;
+  const resolvedPortalTarget = nodeAnchored ? nodeAnchor?.node : undefined;
+  const hasMeasuredCenterAnchor = !nodeAnchored && anchor !== undefined;
+  const handleTransform =
+    !hasMeasuredCenterAnchor && position === Position.Right ? rightEdgeSourceTransform : undefined;
   const handle = (
     <MyTooltip
       label={
@@ -128,18 +134,18 @@ export const MySourceHandle = React.memo(function MySourceHandle({
       shouldWrapChildren={false}
     >
       <Box
-        data-workflow-node-anchored={nodeAnchored && resolvedPortalTarget ? 'true' : undefined}
+        data-workflow-node-anchored={resolvedPortalTarget ? 'true' : undefined}
         position="absolute"
-        right={resolvedAnchor?.right ?? (resolvedAnchor?.left === undefined ? 0 : undefined)}
-        left={resolvedAnchor?.left}
-        top={resolvedAnchor?.top === undefined ? '50%' : `${resolvedAnchor.top}px`}
+        right={resolvedAnchor ? undefined : 0}
+        left={resolvedAnchor ? `${resolvedAnchor.left}px` : undefined}
+        top={resolvedAnchor ? `${resolvedAnchor.top}px` : '50%'}
         w="0px"
         h="0px"
       >
         <Handle
           style={{
             ...handleBaseStyle,
-            transform: translateStr ? `translate(${translateStr})` : undefined,
+            transform: handleTransform,
             visibility: visible ? 'visible' : 'hidden'
           }}
           type="source"
@@ -168,18 +174,12 @@ export const MySourceHandle = React.memo(function MySourceHandle({
       </Box>
     </MyTooltip>
   );
-  return resolvedPortalTarget && nodeAnchored ? (
+  if (!nodeAnchored) return handle;
+  return (
     <>
       <span ref={rowRef} style={{ display: 'none' }} />
-      {createPortal(handle, resolvedPortalTarget)}
+      {resolvedPortalTarget ? createPortal(handle, resolvedPortalTarget) : handle}
     </>
-  ) : nodeAnchored ? (
-    <>
-      <span ref={rowRef} style={{ display: 'none' }} />
-      {handle}
-    </>
-  ) : (
-    handle
   );
 });
 
@@ -187,19 +187,13 @@ export const MyTargetHandle = React.memo(function MyTargetHandle({
   nodeId,
   handleId,
   position,
-  translate,
   showHandle
-}: Props & { showHandle: boolean }) {
+}: TargetHandleProps) {
   const renderHandle = useContext(WorkflowHandleRenderContext);
   const connected = useWorkflow((_structure, graph) =>
     graph.isHandleConnected({ nodeId, handleId, direction: 'target' })
   );
   const isConnecting = useWorkflowUIValue((value) => !!value.connectingEdge);
-
-  const translateStr = useMemo(() => {
-    if (!translate) return '';
-    if (position === Position.Left) return `${translate[0] - 5}px, -50%`;
-  }, [position, translate]);
 
   if (!renderHandle) return null;
 
@@ -207,7 +201,7 @@ export const MyTargetHandle = React.memo(function MyTargetHandle({
     <Handle
       style={{
         ...handleBaseStyle,
-        transform: translateStr ? `translate(${translateStr})` : undefined,
+        transform: position === Position.Left ? leftEdgeTargetTransform : undefined,
         visibility: (isConnecting || connected) && showHandle ? 'visible' : 'hidden'
       }}
       isConnectableEnd={showHandle}

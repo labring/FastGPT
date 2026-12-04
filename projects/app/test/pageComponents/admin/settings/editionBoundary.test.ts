@@ -1,6 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
   parseDomainOverrides,
   resolveSystemInstanceConfig
@@ -290,7 +291,8 @@ describe('configuration form edition boundary', () => {
     ]);
     const tocValue = html.match(/data-toc="([^"]+)"/)?.[1].replaceAll('&quot;', '"');
     expect(tocValue).toBeDefined();
-    const toc = JSON.parse(tocValue!) as { id: string; label: string }[];
+    const parsedToc: unknown = JSON.parse(tocValue!);
+    const toc = z.array(z.object({ id: z.string(), label: z.string() })).parse(parsedToc);
     expect(toc.slice(0, 3).map((item) => item.id)).toEqual(sections.slice(0, 3));
     expect(toc[0].label).toBe('admin:password_security');
   });

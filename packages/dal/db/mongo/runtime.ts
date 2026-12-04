@@ -182,13 +182,13 @@ export const createMongoRuntimeDeps = ({
     return getMainClient();
   };
 
-  const mongoModelBinder: MongoModelBinder = <TDoc, TModel = Model<TDoc>>({
+  const bindMongoModel = <TDoc>({
     collection,
     datasource
   }: {
     collection: MongoCollectionDescriptor<TDoc>;
     datasource: DbDatasource;
-  }): TModel => {
+  }): unknown => {
     const def = collection as MongoCollectionDefinition<TDoc>;
     const client = resolveClient(datasource);
     const modelKey = def.modelName ?? def.name;
@@ -207,7 +207,7 @@ export const createMongoRuntimeDeps = ({
           `Mongo model key "${modelKey}" is already registered by a non-DAL model on collection "${existing.collection.name}"`
         );
       }
-      return existing as unknown as TModel;
+      return existing;
     }
 
     installDalMongoObservabilityMiddleware(def.schema, {
@@ -218,8 +218,13 @@ export const createMongoRuntimeDeps = ({
     // 显式传入第三参数 collectionName，禁止 Mongoose 自动复数化或改写物理集合名
     const compiled = client.model(modelKey, def.schema, def.name);
     Reflect.set(compiled, DAL_MANAGED_MONGO_MODEL_SYMBOL, true);
-    return compiled as unknown as TModel;
+    return compiled;
   };
+
+  const mongoModelBinder: MongoModelBinder = <TDoc, TModel = Model<TDoc>>(params: {
+    collection: MongoCollectionDescriptor<TDoc>;
+    datasource: DbDatasource;
+  }): TModel => bindMongoModel(params) as TModel;
 
   return {
     transactionRunner: createMongoTransactionRunner({

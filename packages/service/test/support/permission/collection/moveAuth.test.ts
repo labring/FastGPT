@@ -36,7 +36,7 @@ const fixture = async (enabled = true) => {
   });
   const datasetId = String(dataset._id);
   const grant = async (
-    resourceId: string,
+    resourceId: string | null,
     permission: number,
     resourceType = PerResourceTypeEnum.collection
   ) => {
@@ -122,11 +122,24 @@ describe('authDatasetCollectionMoves', () => {
       }))
     });
     expect(parseHeaderCert).toHaveBeenCalledTimes(1);
-    expect(
-      (finds.mock.calls as unknown as [{ _id: { $in: string[] } }][]).map(
-        ([query]) => query._id.$in.length
-      )
-    ).toEqual([1000, 1000, 1, 2]);
+    const getInBatchSize = (query: unknown): number => {
+      if (typeof query !== 'object' || query === null || !('_id' in query)) {
+        throw new Error('Expected query with _id filter');
+      }
+      const idFilter = query._id;
+      if (
+        typeof idFilter !== 'object' ||
+        idFilter === null ||
+        !('$in' in idFilter) ||
+        !Array.isArray(idFilter.$in)
+      ) {
+        throw new Error('Expected _id.$in array');
+      }
+      return idFilter.$in.length;
+    };
+    expect(finds.mock.calls.map((args) => getInBatchSize((args as readonly unknown[])[0]))).toEqual(
+      [1000, 1000, 1, 2]
+    );
     expect(
       aclReads.mock.calls
         .filter(([query]) => query.resourceType === PerResourceTypeEnum.collection)
@@ -148,9 +161,17 @@ describe('authDatasetCollectionMoves', () => {
     const normalize = (id: unknown) =>
       form === 'object' ? new Types.ObjectId(String(id)) : String(id).toUpperCase();
     const move = { collectionId: normalize(file._id), targetParentId: normalize(target._id) };
-    const batch = await authDatasetCollectionMoves({ ...auth, moves: [move] as never });
+    const batch: Awaited<ReturnType<typeof authDatasetCollectionMoves>> = await Reflect.apply(
+      authDatasetCollectionMoves,
+      undefined,
+      [{ ...auth, moves: [move] }]
+    );
     expect(batch.collections.get(String(file._id))?.name).toBe('file');
-    const single = await authDatasetCollectionMove({ ...auth, ...move } as never);
+    const single: Awaited<ReturnType<typeof authDatasetCollectionMove>> = await Reflect.apply(
+      authDatasetCollectionMove,
+      undefined,
+      [{ ...auth, ...move }]
+    );
     expect(String(single.collection._id)).toBe(String(file._id));
     expect(single.collection.dataset.name).toBe('move-auth');
   });
@@ -309,11 +330,7 @@ describe('authDatasetCollectionMoves', () => {
   it('根级集合移动要求对集合自身具备 manage 权限（开启态）', async () => {
     const { auth, move, file, grant } = await fixture();
     await MongoDatasetCollection.updateOne({ _id: file._id }, { parentId: null });
-    await grant(
-      null as unknown as string,
-      TeamDatasetCreatePermissionVal,
-      PerResourceTypeEnum.team
-    );
+    await grant(null, TeamDatasetCreatePermissionVal, PerResourceTypeEnum.team);
     await expect(authDatasetCollectionMoves({ ...auth, moves: [move] })).rejects.toBe(
       DatasetErrEnum.unAuthDatasetCollection
     );
@@ -328,11 +345,7 @@ describe('authDatasetCollectionMoves', () => {
     const { auth, move, file, target, actor, datasetId, grant } = await fixture(false);
     await MongoDatasetCollection.updateOne({ _id: file._id }, { parentId: null });
     await MongoDatasetCollection.updateOne({ _id: target._id }, { tmbId: actor.tmbId });
-    await grant(
-      null as unknown as string,
-      TeamDatasetCreatePermissionVal,
-      PerResourceTypeEnum.team
-    );
+    await grant(null, TeamDatasetCreatePermissionVal, PerResourceTypeEnum.team);
     await grant(datasetId, ReadRoleVal, PerResourceTypeEnum.dataset);
     await expect(authDatasetCollectionMoves({ ...auth, moves: [move] })).rejects.toBe(
       DatasetErrEnum.unAuthDatasetCollection

@@ -1,4 +1,6 @@
 import { vi } from 'vitest';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { createVitestStorageMock } from '../../../sdk/storage/src/helper/mock';
 
 const mockStorageByBucket = new Map<string, ReturnType<typeof createVitestStorageMock>>();
@@ -12,6 +14,31 @@ const getMockStorage = (bucketName: string) => {
   });
   mockStorageByBucket.set(bucketName, storage);
   return storage;
+};
+
+const MOCK_COPY_TTL_MS = 24 * 60 * 60 * 1000;
+
+type MockCopyParams = { from: string; to: string; options?: { temporary?: boolean } };
+
+/** 对齐 `S3BaseBucket.copy`：默认先为目标对象登记 24h 临时 TTL，再执行同桶拷贝。 */
+const copyWithMockTtl = async ({
+  client,
+  bucketName,
+  from,
+  to,
+  options
+}: MockCopyParams & {
+  client: ReturnType<typeof getMockStorage>;
+  bucketName: string;
+}) => {
+  if (options?.temporary ?? true) {
+    await injectRepo(S3TtlRepoToken).create({
+      minioKey: to,
+      bucketName,
+      expiredTime: new Date(Date.now() + MOCK_COPY_TTL_MS)
+    });
+  }
+  await client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
 };
 
 // Create mock S3 bucket object for global use
@@ -39,13 +66,7 @@ const createMockS3Bucket = (bucketName = 'mock-bucket') => {
         etag: meta.etag ?? 'mock-etag'
       };
     }),
-    move: vi.fn(async ({ from, to }: { from: string; to: string }) => {
-      await client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
-      await client.deleteObject({ key: from });
-    }),
-    copy: vi.fn(async ({ from, to }: { from: string; to: string }) => {
-      await client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
-    }),
+    copy: vi.fn((params: MockCopyParams) => copyWithMockTtl({ client, bucketName, ...params })),
     addDeleteJob: vi.fn().mockResolvedValue(undefined),
     createPostPresignedUrl: vi.fn().mockResolvedValue({
       url: 'http://localhost:9000/mock-bucket',
@@ -189,12 +210,8 @@ const createMockBucketClass = (defaultName: string) => {
     async statObject() {
       return { size: 0, etag: 'mock-etag' };
     }
-    async move({ from, to }: { from: string; to: string }) {
-      await this.client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
-      await this.client.deleteObject({ key: from });
-    }
-    async copy({ from, to }: { from: string; to: string }) {
-      await this.client.copyObjectInSelfBucket({ sourceKey: from, targetKey: to });
+    async copy(params: MockCopyParams) {
+      await copyWithMockTtl({ client: this.client, bucketName: this.bucketName, ...params });
     }
     async addDeleteJob() {}
     async createPostPresignedUrl(params: any, options?: any) {

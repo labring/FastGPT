@@ -1,4 +1,5 @@
 import type { MongoCollectionDefinition } from '../mongo/collection';
+import { agentSkillsVersionMongoCollection } from './agentSkillsVersion/mongo/schema';
 import { appLogKeysMongoCollection } from './appLogKeys/mongo/schema';
 import { appRecordMongoCollection } from './appRecord/mongo/schema';
 import { appRegistrationMongoCollection } from './appRegistration/mongo/schema';
@@ -18,6 +19,7 @@ import { modelStatusProbeRecordMongoCollection } from './modelStatusProbeRecord/
 import { moderationRecordMongoCollection } from './moderationRecord/mongo/schema';
 import { openApiTagMongoCollection } from './openApiTag/mongo/schema';
 import { s3DownloadAliasMongoCollection } from './s3DownloadAlias/mongo/schema';
+import { s3TtlMongoCollection } from './s3Ttl/mongo/schema';
 import { s3UploadSessionMongoCollection } from './s3UploadSession/mongo/schema';
 import { teamInstalledPluginMongoCollection } from './teamInstalledPlugin/mongo/schema';
 import { timerLockMongoCollection } from './timerLock/mongo/schema';
@@ -26,6 +28,7 @@ import { ttsBufferMongoCollection } from './ttsBuffer/mongo/schema';
 
 /** 开源主仓已迁入 `@fastgpt/dal` 的全部 MongoDB 集合声明注册表（供后台异步只增索引同步使用）。 */
 export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[] = [
+  agentSkillsVersionMongoCollection,
   appLogKeysMongoCollection,
   appRecordMongoCollection,
   appRegistrationMongoCollection,
@@ -44,6 +47,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   moderationRecordMongoCollection,
   openApiTagMongoCollection,
   s3DownloadAliasMongoCollection,
+  s3TtlMongoCollection,
   s3UploadSessionMongoCollection,
   teamInstalledPluginMongoCollection,
   timerLockMongoCollection,

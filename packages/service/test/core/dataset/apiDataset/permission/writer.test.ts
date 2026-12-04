@@ -15,7 +15,13 @@ const fakeTx = { id: 'tx-1', dialect: 'mongo', datasource: 'main', afterCommit: 
 const runInTransaction = vi.fn(async (cb: (tx: unknown) => Promise<void>) => cb(fakeTx));
 const bumpCollectionPermissionVersion = vi.fn();
 
-vi.mock('@fastgpt/dal/db/transaction', () => ({ runInTransaction }));
+vi.mock('@fastgpt/dal/db/transaction', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/transaction')>();
+  return {
+    ...actual,
+    runInTransaction
+  };
+});
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
   return {
@@ -198,27 +204,37 @@ describe('applyCollectionPermissionStates', () => {
   });
 
   it('reuses a caller-provided tx instead of opening a new transaction', async () => {
-    const outerTx = { id: 'outer-tx', dialect: 'mongo', datasource: 'main', afterCommit: vi.fn() };
-    const result = await applyCollectionPermissionStates({
-      teamId,
-      datasetId,
-      states: [folderState()],
-      expectedApiDatasetServer: apiDatasetServer,
-      tx: outerTx as never
+    const { createManagedDbSession } = await import('@fastgpt/dal/db/transaction');
+    const managed = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: null
     });
+    const outerTx = managed.session;
+    try {
+      const result = await applyCollectionPermissionStates({
+        teamId,
+        datasetId,
+        states: [folderState()],
+        expectedApiDatasetServer: apiDatasetServer,
+        tx: outerTx
+      });
 
-    expect(result).toEqual({ updated: 1 });
-    expect(runInTransaction).not.toHaveBeenCalled();
-    expect(bumpCollectionPermissionVersion).toHaveBeenCalledWith({
-      datasetId,
-      teamId,
-      tx: outerTx
-    });
-    expect(replaceResources).toHaveBeenCalledWith(expect.objectContaining({ tx: outerTx }));
-    expect(markIndependent).toHaveBeenCalledWith(expect.objectContaining({ tx: outerTx }));
-    expect(syncResourceTreePermissions).toHaveBeenCalledWith(
-      expect.objectContaining({ tx: outerTx })
-    );
+      expect(result).toEqual({ updated: 1 });
+      expect(runInTransaction).not.toHaveBeenCalled();
+      expect(bumpCollectionPermissionVersion).toHaveBeenCalledWith({
+        datasetId,
+        teamId,
+        tx: outerTx
+      });
+      expect(replaceResources).toHaveBeenCalledWith(expect.objectContaining({ tx: outerTx }));
+      expect(markIndependent).toHaveBeenCalledWith(expect.objectContaining({ tx: outerTx }));
+      expect(syncResourceTreePermissions).toHaveBeenCalledWith(
+        expect.objectContaining({ tx: outerTx })
+      );
+    } finally {
+      managed.dispose('committed');
+    }
   });
 
   it('skips materialization when a folder ACL is unchanged', async () => {

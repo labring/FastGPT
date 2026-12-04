@@ -14,6 +14,7 @@ import {
   getWorkflowEntryNodeIds,
   storeEdges2RuntimeEdges
 } from '@fastgpt/global/core/workflow/runtime/utils';
+import { WorkflowTemplateBasicTypeSchema } from '@fastgpt/global/core/workflow/type';
 import type { WorkflowDocument } from '@fastgpt/global/core/workflow/type/document';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { GetAppDetailResponseType } from '@fastgpt/global/openapi/core/app/common/api';
@@ -495,16 +496,18 @@ export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): Workfl
       };
     })();
 
+    const parsedWorkflowPayload = WorkflowTemplateBasicTypeSchema.parse(workflowPayload);
+
     // 版本保存仅写工作流内容，远端基线须排除服务端 app 元数据。
     const remoteContentChecksum = await getRemoteBaselineChecksum(
       decompileStoreWorkflow({
-        workflow: workflowPayload as never,
+        workflow: parsedWorkflowPayload,
         app: {}
       })
     );
 
     const document = decompileStoreWorkflow({
-      workflow: workflowPayload as never,
+      workflow: parsedWorkflowPayload,
       app: {
         appId: detail._id,
         name: detail.name,
@@ -555,12 +558,12 @@ export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): Workfl
     }
     const detail = await fetchAppDetailOrThrow(client, appId);
     const remoteDoc = decompileStoreWorkflow({
-      workflow: {
+      workflow: WorkflowTemplateBasicTypeSchema.parse({
         nodes: detail.nodes ?? [],
         edges: detail.edges ?? [],
         chatConfig: detail.chatConfig ?? {},
         referenceSnapshots: detail.referenceSnapshots
-      } as never,
+      }),
       app: {}
     });
     const remoteContentChecksum = await getRemoteBaselineChecksum(remoteDoc);
@@ -733,12 +736,12 @@ export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): Workfl
         const localDoc = await readWorkflowDocument({ fileIo, dir });
         const detail = await fetchAppDetailOrThrow(client, appId);
         const remoteDoc = decompileStoreWorkflow({
-          workflow: {
+          workflow: WorkflowTemplateBasicTypeSchema.parse({
             nodes: detail.nodes ?? [],
             edges: detail.edges ?? [],
             chatConfig: detail.chatConfig ?? {},
             referenceSnapshots: detail.referenceSnapshots
-          } as never,
+          }),
           app: {
             appId: detail._id,
             name: detail.name,
@@ -806,7 +809,7 @@ export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): Workfl
         const compiled = compileStoreWorkflow(document);
         const localContentChecksum = await getRemoteBaselineChecksum(
           decompileStoreWorkflow({
-            workflow: compiled as never,
+            workflow: WorkflowTemplateBasicTypeSchema.parse(compiled),
             app: {}
           })
         );
@@ -894,7 +897,7 @@ export function createWorkflowSyncService(deps: WorkflowSyncServiceDeps): Workfl
         const compiled = compileStoreWorkflow(document);
         const localContentChecksum = await getRemoteBaselineChecksum(
           decompileStoreWorkflow({
-            workflow: compiled as never,
+            workflow: WorkflowTemplateBasicTypeSchema.parse(compiled),
             app: {}
           })
         );

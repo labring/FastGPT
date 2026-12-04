@@ -4,23 +4,60 @@ import {
   getWorkflowHttpNodeHttpsAgentConfig,
   replaceJsonBodyString
 } from '@fastgpt/service/core/workflow/dispatch/tools/http468';
+import { WorkflowIOValueTypeEnum } from '@fastgpt/global/core/workflow/constants';
+import {
+  FlowNodeOutputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
 
 describe('replaceJsonBodyString', () => {
   // Mock runtime nodes for testing
-  const mockRuntimeNodes = [
+  const mockRuntimeNodes: RuntimeNodeItemType[] = [
     {
       nodeId: 'node1',
+      name: 'node1',
+      flowNodeType: FlowNodeTypeEnum.textEditor,
       outputs: [
-        { id: 'output1', value: 'Hello World', valueType: 'string' },
-        { id: 'output2', value: 42, valueType: 'number' },
-        { id: 'output3', value: true, valueType: 'boolean' },
-        { id: 'output4', value: { nested: 'value' }, valueType: 'object' },
-        { id: 'output5', value: [1, 2, 3], valueType: 'array' }
+        {
+          id: 'output1',
+          key: 'output1',
+          type: FlowNodeOutputTypeEnum.static,
+          value: 'Hello World',
+          valueType: WorkflowIOValueTypeEnum.string
+        },
+        {
+          id: 'output2',
+          key: 'output2',
+          type: FlowNodeOutputTypeEnum.static,
+          value: 42,
+          valueType: WorkflowIOValueTypeEnum.number
+        },
+        {
+          id: 'output3',
+          key: 'output3',
+          type: FlowNodeOutputTypeEnum.static,
+          value: true,
+          valueType: WorkflowIOValueTypeEnum.boolean
+        },
+        {
+          id: 'output4',
+          key: 'output4',
+          type: FlowNodeOutputTypeEnum.static,
+          value: { nested: 'value' },
+          valueType: WorkflowIOValueTypeEnum.object
+        },
+        {
+          id: 'output5',
+          key: 'output5',
+          type: FlowNodeOutputTypeEnum.static,
+          value: [1, 2, 3],
+          valueType: WorkflowIOValueTypeEnum.arrayNumber
+        }
       ],
       inputs: []
     }
-  ] as unknown as RuntimeNodeItemType[];
+  ];
 
   const mockVariables = {
     undefinedVar: undefined,

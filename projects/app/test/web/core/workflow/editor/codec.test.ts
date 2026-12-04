@@ -11,6 +11,7 @@ import { encodeWorkflowNodeReferences } from '@fastgpt/workflow-core/reference/c
 import { getAvailableInputReferences } from '@fastgpt/workflow-core/reference/query';
 import { compileStoreWorkflow } from '@fastgpt/workflow-core/store/compile';
 import { decompileStoreWorkflow } from '@fastgpt/workflow-core/store/decompile';
+import type { TFunction } from 'i18next';
 import { describe, expect, it, vi } from 'vitest';
 import { hydrateWorkflowEditor } from '@fastgpt/global/common/workflow/editor/protocol';
 import {
@@ -41,7 +42,7 @@ import { serializeWorkflowData } from '@/web/core/workflow/editor/session/workfl
 import { checkWorkflowBeforeRunOrPublish } from '@/web/core/workflow/check/check';
 import { workflowRuntimeToWorkflowDocument } from '@/pageComponents/app/detail/WorkflowComponents/adapters/document';
 
-const t = ((key: string) => key) as never;
+const t = ((key: string) => key) as TFunction;
 
 const createStoreWorkflow = () => ({
   nodes: [

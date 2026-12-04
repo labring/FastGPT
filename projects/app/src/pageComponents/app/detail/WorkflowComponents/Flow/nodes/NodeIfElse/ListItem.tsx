@@ -163,12 +163,7 @@ const ListItem = ({
           </Flex>
         </Container>
         {!snapshot.isDragging && (
-          <MySourceHandle
-            nodeId={nodeId}
-            handleId={handleId}
-            position={Position.Right}
-            translate={[9, 0]}
-          />
+          <MySourceHandle nodeId={nodeId} handleId={handleId} position={Position.Right} />
         )}
       </Flex>
     );

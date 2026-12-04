@@ -2,7 +2,10 @@ import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const api = vi.hoisted(() => ({ batch: vi.fn() }));
+const api = vi.hoisted(() => ({
+  batch: vi.fn(),
+  setTmbId: undefined as ((tmbId: string) => void) | undefined
+}));
 vi.mock('@/web/core/ai/model/collaboratorApi', () => ({ getBatchModelCollaborators: api.batch }));
 vi.mock('@/web/common/system/useSystemStore', () => ({
   useSystemStore: (selector: (state: unknown) => unknown) =>
@@ -10,9 +13,10 @@ vi.mock('@/web/common/system/useSystemStore', () => ({
 }));
 vi.mock('@/web/support/user/useUserStore', async () => {
   const { create } = await import('@fastgpt/web/common/zustand');
-  return { useUserStore: create(() => ({ userInfo: { team: { tmbId: 'member-a' } } })) };
+  const useUserStore = create(() => ({ userInfo: { team: { tmbId: 'member-a' } } }));
+  api.setTmbId = (tmbId: string) => useUserStore.setState({ userInfo: { team: { tmbId } } });
+  return { useUserStore };
 });
-import { useUserStore } from '@/web/support/user/useUserStore';
 import {
   clearModelCollaboratorsCache,
   updateModelCollaboratorsCache,
@@ -36,7 +40,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
   api.batch.mockReset().mockResolvedValue({ model: { clbs: [] } });
-  useUserStore.setState({ userInfo: { team: { tmbId: 'member-a' } } } as never);
+  api.setTmbId?.('member-a');
   clearModelCollaboratorsCache();
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -116,7 +120,7 @@ describe('mounted collaborator cells', () => {
     );
     act(() => root.render(React.createElement(Cell, { id: 'model' })));
     await tick();
-    act(() => useUserStore.setState({ userInfo: { team: { tmbId: 'member-b' } } } as never));
+    act(() => api.setTmbId?.('member-b'));
     api.batch.mockResolvedValueOnce({ model: { clbs: [{ name: 'New identity' }] } });
     await tick();
     await act(async () => {

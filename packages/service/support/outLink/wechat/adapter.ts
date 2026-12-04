@@ -31,6 +31,32 @@ const logger = getLogger(LogCategories.MODULE.OUTLINK.WECHAT);
 const WECHAT_CDN_BASE_URL = 'https://novac2c.cdn.weixin.qq.com/c2c';
 const WECHAT_MEDIA_TIMEOUT_MS = 30_000;
 
+const webStreamToNodeReadable = (stream: ReadableStream<Uint8Array>): Readable => {
+  const reader = stream.getReader();
+  return Readable.from(
+    (async function* () {
+      let completed = false;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            completed = true;
+            return;
+          }
+          if (value !== undefined) {
+            yield value;
+          }
+        }
+      } finally {
+        if (!completed) {
+          await reader.cancel().catch(() => {});
+        }
+        reader.releaseLock();
+      }
+    })()
+  );
+};
+
 type CreateWechatOutlinkAdapterProps = {
   client: ILinkClient;
   jobData: WechatReplyJobData;
@@ -94,7 +120,7 @@ export const createWechatOutlinkAdapter = ({
       return {
         buffer: await buffer(
           createOutLinkFileLimitStream({
-            source: Readable.fromWeb(response.body as never),
+            source: webStreamToNodeReadable(response.body),
             maxBytes: allowedBytes
           })
         ),

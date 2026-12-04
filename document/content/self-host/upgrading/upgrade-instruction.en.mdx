@@ -51,7 +51,7 @@ Pin each service to the image tag specified in the target release deployment tem
 
 > **Note**: Database images and volume mount paths in the latest Compose templates are intended for **new deployments** (for example, both the vector database `fastgpt-vector` and `fastgpt-aiproxy-pg` now default to PostgreSQL 18 mounted at `/var/lib/postgresql`, and MongoDB defaults to `8.3.17`). When upgrading an existing FastGPT deployment, keep your existing images and volume mount paths for both PostgreSQL services and MongoDB, and update only the FastGPT application and companion service images. Perform any database version switch as a separate migration step after taking backups.
 
-If your existing Docker Compose file uses the previous Alibaba Cloud registry, update each FastGPT service's full image reference during the upgrade, including the repository and tag. If you use Agent Sandbox, point its pre-pull image and `AGENT_SANDBOX_OPENSANDBOX_IMAGE` at the same updated image.
+If your existing Docker Compose file uses the previous Alibaba Cloud registry, update each FastGPT service's full image reference during the upgrade, including the repository and tag. If you use Agent Sandbox, update both the Compose pre-pull image and **Default Container Image** under **Admin → Subservices → Agent Sandbox** (or `AGENT_SANDBOX_OPENSANDBOX_IMAGE` on V4.17.x and earlier) so they point to the same updated image.
 
 ## Updating Images on Sealos
 

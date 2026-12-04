@@ -1,11 +1,14 @@
 import { readdir, readFile } from 'node:fs/promises';
+import z from 'zod';
 
 export const WORKFLOW_BUILD_SKILL_FILE = 'workflow-build-skill.json';
 
-type WorkflowBuildSkill = {
-  markdown: string;
-  references: Record<string, string>;
-};
+const WorkflowBuildSkillSchema = z.object({
+  markdown: z.string(),
+  references: z.record(z.string(), z.string())
+});
+
+type WorkflowBuildSkill = z.infer<typeof WorkflowBuildSkillSchema>;
 
 // 独立可执行文件没有 dist 目录，由 Bun 在编译时内嵌同一份文档。
 declare const __FASTGPT_WORKFLOW_BUILD_SKILL__: WorkflowBuildSkill | undefined;
@@ -40,5 +43,5 @@ export async function loadWorkflowBuildSkill(): Promise<WorkflowBuildSkill> {
     return readWorkflowBuildSkillSource();
   }
   const json = await readFile(new URL(WORKFLOW_BUILD_SKILL_FILE, import.meta.url), 'utf8');
-  return JSON.parse(json) as WorkflowBuildSkill;
+  return WorkflowBuildSkillSchema.parse(JSON.parse(json));
 }

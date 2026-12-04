@@ -195,7 +195,12 @@ export async function appKeyWorld(context) {
       .collection('openapis')
       .findOne({ apiKey: value }, { projection: { apiKey: 0 } });
     assert.ok(row);
-    const key = { ...row, id: String(row._id), value };
+    const key = {
+      ...row,
+      id: String(row._id),
+      ...(row.appId ? { appId: String(row.appId) } : {}),
+      value
+    };
     keys.push(key);
     return key;
   }

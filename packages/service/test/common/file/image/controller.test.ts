@@ -12,7 +12,8 @@ import {
   readMongoImg,
   removeImageByPath,
   delImgByRelatedId,
-  copyAvatarImage
+  prepareS3AvatarCopy,
+  copyLegacyMongoAvatar
 } from '@fastgpt/service/common/file/image/controller';
 
 const teamId = createEntityId();
@@ -172,7 +173,51 @@ describe('delImgByRelatedId', () => {
   });
 });
 
-describe('copyAvatarImage', () => {
+describe('prepareS3AvatarCopy', () => {
+  it('should return undefined for empty imageUrl', async () => {
+    const result = await prepareS3AvatarCopy({
+      teamId,
+      imageUrl: ''
+    });
+    expect(result).toBeUndefined();
+  });
+
+  it('should delegate managed S3 avatar URLs to S3AvatarSource while passing through non-S3 URLs untouched', async () => {
+    const s3AvatarUrl = `${imageBaseUrl}avatar/${teamId}/demo.png`;
+    const copiedS3Url = await prepareS3AvatarCopy({
+      teamId,
+      imageUrl: s3AvatarUrl,
+      temporary: false
+    });
+    expect(copiedS3Url).toBe('http://localhost:9000/mock-bucket/mock-avatar');
+
+    const builtInAvatarUrl = '/imgs/avatar/user.svg';
+    expect(
+      await prepareS3AvatarCopy({
+        teamId,
+        imageUrl: builtInAvatarUrl
+      })
+    ).toBe(builtInAvatarUrl);
+
+    const externalUrl = 'https://example.com/some-image.png';
+    expect(
+      await prepareS3AvatarCopy({
+        teamId,
+        imageUrl: externalUrl
+      })
+    ).toBe(externalUrl);
+
+    const legacyMongoUrl = `${imageBaseUrl}${createEntityId()}.jpeg`;
+    expect(
+      await prepareS3AvatarCopy({
+        teamId,
+        imageUrl: legacyMongoUrl
+      })
+    ).toBe(legacyMongoUrl);
+  });
+});
+
+describe('copyLegacyMongoAvatar', () => {
   const imageRepo = injectRepo(ImageRepoToken);
 
   beforeEach(async () => {
@@ -180,10 +225,9 @@ describe('copyAvatarImage', () => {
   });
 
   it('should return undefined for empty imageUrl', async () => {
-    const result = await copyAvatarImage({
+    const result = await copyLegacyMongoAvatar({
       teamId,
-      imageUrl: '',
-      temporary: false
+      imageUrl: ''
     });
     expect(result).toBeUndefined();
   });
@@ -199,10 +243,9 @@ describe('copyAvatarImage', () => {
     });
 
     const imageUrl = `${imageBaseUrl}${image._id}.jpeg`;
-    const result = await copyAvatarImage({
+    const result = await copyLegacyMongoAvatar({
       teamId,
-      imageUrl,
-      temporary: false
+      imageUrl
     });
 
     expect(result).toContain(imageBaseUrl);
@@ -225,10 +268,9 @@ describe('copyAvatarImage', () => {
     });
 
     const imageUrl = `${imageBaseUrl}${image._id}.jpeg`;
-    const result = await copyAvatarImage({
+    const result = await copyLegacyMongoAvatar({
       teamId,
-      imageUrl,
-      temporary: false
+      imageUrl
     });
     expect(result).toBe(imageUrl);
     await imageRepo.deleteByTeam({ teamId: otherTeamId });
@@ -238,43 +280,22 @@ describe('copyAvatarImage', () => {
     const fakeId = createEntityId();
     const imageUrl = `${imageBaseUrl}${fakeId}.jpeg`;
 
-    const result = await copyAvatarImage({
+    const result = await copyLegacyMongoAvatar({
       teamId,
-      imageUrl,
-      temporary: false
+      imageUrl
     });
 
     expect(result).toBe(imageUrl);
   });
 
-  it('should return original URL for non-ObjectId URLs', async () => {
-    const imageUrl = 'https://example.com/some-image.png';
-
-    const result = await copyAvatarImage({
-      teamId,
-      imageUrl,
-      temporary: false
-    });
-
-    expect(result).toBe(imageUrl);
-  });
-
-  it('should delegate managed S3 avatar URLs to S3AvatarSource while keeping built-in static avatars untouched', async () => {
-    const s3AvatarUrl = `${imageBaseUrl}avatar/${teamId}/demo.png`;
-    const copiedS3Url = await copyAvatarImage({
-      teamId,
-      imageUrl: s3AvatarUrl,
-      temporary: false
-    });
-    expect(copiedS3Url).toBe('http://localhost:9000/mock-bucket/mock-avatar');
-
-    const builtInAvatarUrl = '/imgs/avatar/user.svg';
-    const unchangedUrl = await copyAvatarImage({
-      teamId,
-      imageUrl: builtInAvatarUrl,
-      temporary: false
-    });
-    expect(unchangedUrl).toBe(builtInAvatarUrl);
+  it('should pass through non-ObjectId, managed S3, and built-in static URLs untouched', async () => {
+    for (const url of [
+      'https://example.com/some-image.png',
+      `${imageBaseUrl}avatar/${teamId}/demo.png`,
+      '/imgs/avatar/user.svg'
+    ]) {
+      expect(await copyLegacyMongoAvatar({ teamId, imageUrl: url })).toBe(url);
+    }
   });
 });
 
@@ -306,10 +327,9 @@ describe('image controller session bridging & transactions', () => {
     expect(loaded.binary.equals(pngBytes)).toBe(true);
 
     const legacyUrl = `${imageBaseUrl}${legacyId.toHexString()}.png`;
-    const copiedUrl = await copyAvatarImage({
+    const copiedUrl = await copyLegacyMongoAvatar({
       teamId,
-      imageUrl: legacyUrl,
-      temporary: false
+      imageUrl: legacyUrl
     });
     expect(copiedUrl).toContain(imageBaseUrl);
     expect(copiedUrl).not.toBe(legacyUrl);
@@ -322,7 +342,7 @@ describe('image controller session bridging & transactions', () => {
     });
   });
 
-  it('commits and rolls back copyAvatarImage, removeImageByPath, and delImgByRelatedId inside real ClientSession transactions', async () => {
+  it('commits and rolls back copyLegacyMongoAvatar, removeImageByPath, and delImgByRelatedId inside real ClientSession transactions', async () => {
     const source = await imageRepo.create({
       data: {
         teamId,
@@ -347,10 +367,9 @@ describe('image controller session bridging & transactions', () => {
       await expect(
         activeSession.withTransaction(async () => {
           expect(activeSession.inTransaction()).toBe(true);
-          const copiedUrl = await copyAvatarImage({
+          const copiedUrl = await copyLegacyMongoAvatar({
             teamId,
             imageUrl: sourceUrl,
-            temporary: false,
             session: activeSession
           });
           expect(copiedUrl).not.toBe(sourceUrl);
@@ -365,10 +384,9 @@ describe('image controller session bridging & transactions', () => {
 
       // 2. 提交分支：拷贝持久化，原图与关联图成功删除
       await activeSession.withTransaction(async () => {
-        committedCopiedUrl = await copyAvatarImage({
+        committedCopiedUrl = await copyLegacyMongoAvatar({
           teamId,
           imageUrl: sourceUrl,
-          temporary: false,
           session: activeSession
         });
         await removeImageByPath(sourceUrl, activeSession);
@@ -396,10 +414,9 @@ describe('image controller session bridging & transactions', () => {
           metadata: { mime: 'image/jpeg', relatedId: 'ordinary-session-rel' }
         }
       });
-      const copiedUrl = await copyAvatarImage({
+      const copiedUrl = await copyLegacyMongoAvatar({
         teamId,
         imageUrl: `${imageBaseUrl}${source._id}.jpeg`,
-        temporary: false,
         session
       });
       expect(copiedUrl).toContain(imageBaseUrl);

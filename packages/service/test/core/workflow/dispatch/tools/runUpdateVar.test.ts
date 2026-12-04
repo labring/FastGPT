@@ -2,13 +2,18 @@ import { createTestWorkflowDispatch } from '@fastgpt/service/test/core/workflow/
 import { describe, it, expect, vi } from 'vitest';
 import { dispatchUpdateVariable as dispatchUpdateVariableWithoutContext } from '@fastgpt/service/core/workflow/dispatch/tools/runUpdateVar';
 const dispatchUpdateVariable = createTestWorkflowDispatch(dispatchUpdateVariableWithoutContext);
+import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
 import {
   VARIABLE_NODE_ID,
   VariableInputEnum,
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
-import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import type { TUpdateListItem } from '@fastgpt/global/core/workflow/template/system/variableUpdate/type';
+import { createNodeSummary } from '@fastgpt/service/core/workflow/dispatch/utils/summary';
 
 type AnyProps = Parameters<typeof dispatchUpdateVariable>[0];
 
@@ -59,6 +64,32 @@ const buildProps = (
 ): AnyProps => {
   const runtimeNodesMap = opts.runtimeNodesMap ?? new Map();
   return {
+    timezone: 'Asia/Shanghai',
+    uid: 'uid',
+    chatId: 'chat-id',
+    responseChatItemId: 'response-id',
+    histories: [],
+    query: [],
+    stream: false,
+    runningUserInfo: {
+      username: 'tester',
+      teamName: 'team',
+      memberName: 'member',
+      contact: '',
+      teamId: 'team-id',
+      tmbId: 'tmb-id'
+    },
+    node: {
+      nodeId: 'updateVar',
+      name: 'updateVar',
+      flowNodeType: FlowNodeTypeEnum.variableUpdate,
+      inputs: [],
+      outputs: []
+    },
+    runtimeNodes: [],
+    runtimeEdges: [],
+    nodeSummary: createNodeSummary(),
+    usagePush: vi.fn(),
     chatConfig: opts.chatConfig ?? {},
     params: { updateList },
     variableContext: createTestVariableState({
@@ -69,8 +100,15 @@ const buildProps = (
     runtimeNodesMap,
     workflowStreamResponse: opts.workflowStreamResponse,
     externalProvider: { externalWorkflowVariables: opts.externalWorkflowVariables ?? {} },
-    runningAppInfo: { isChildApp: opts.isChildApp ?? true }
-  } as unknown as AnyProps;
+    runningAppInfo: {
+      sourceType: ChatSourceTypeEnum.app,
+      sourceId: 'app-id',
+      teamId: 'team-id',
+      tmbId: 'tmb-id',
+      name: 'Test App',
+      isChildApp: opts.isChildApp ?? true
+    }
+  };
 };
 
 const ref = (key: string) => [VARIABLE_NODE_ID, key] as [string, string];

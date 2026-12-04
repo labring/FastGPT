@@ -579,6 +579,54 @@ describe('FastGPT root ESLint governance rules', () => {
         filePath: 'projects/app/src/pageComponents/demo/OptLabel.tsx',
         code: 'export const run = (i18n: { t: (k: string) => string } | undefined, k: string) => i18n?.t(k as any);\n',
         ruleId: 'fastgpt/no-t-as-any'
+      },
+      {
+        name: 'as never cast in production file',
+        filePath: 'packages/service/core/demo/castNever.ts',
+        code: 'export const run = (v: unknown) => v as never;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'angle-bracket never cast in test file',
+        filePath: 'packages/service/test/core/demo/castNever.test.ts',
+        code: 'export const run = (v: unknown) => <never>v;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'as unknown as T double cast',
+        filePath: 'packages/service/core/demo/doubleUnknown.ts',
+        code: 'export const run = (v: string) => v as unknown as number;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'as any as T double cast',
+        filePath: 'packages/service/core/demo/doubleAny.ts',
+        code: 'export const run = (v: string) => v as any as number;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'angle-bracket double cast via unknown',
+        filePath: 'packages/service/core/demo/angleDouble.ts',
+        code: 'export const run = (v: string) => <number><unknown>v;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'direct JSON.parse(...) as T cast',
+        filePath: 'packages/service/core/demo/jsonParseCast.ts',
+        code: 'export const parse = (raw: string) => JSON.parse(raw) as { id: string };\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'globalThis.JSON.parse(...) as T cast',
+        filePath: 'packages/service/core/demo/globalJsonParseCast.ts',
+        code: 'export const parse = (raw: string) => globalThis.JSON.parse(raw) as { id: string };\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
+      },
+      {
+        name: 'JSON.parse(...) as any as unknown bypass',
+        filePath: 'packages/service/core/demo/jsonParseAnyUnknown.ts',
+        code: 'export const parse = (raw: string) => JSON.parse(raw) as any as unknown;\n',
+        ruleId: 'fastgpt/no-unsafe-type-assertion'
       }
     ];
 
@@ -1067,6 +1115,21 @@ describe('FastGPT root ESLint governance rules', () => {
         name: 'narrowing key to concrete literal union inside t(...) is allowed',
         filePath: 'projects/app/src/pageComponents/demo/LiteralCast.tsx',
         code: "export const run = (t: (k: 'common:ok') => string, k: string) => t(k as 'common:ok');\n"
+      },
+      {
+        name: 'JSON.parse(...) as unknown narrowing entry point is allowed',
+        filePath: 'packages/service/core/demo/jsonUnknown.ts',
+        code: 'export const parse = (raw: string) => JSON.parse(raw) as unknown;\n'
+      },
+      {
+        name: 'satisfies never exhaustiveness check is allowed',
+        filePath: 'packages/service/core/demo/satisfiesNever.ts',
+        code: 'export const assertNever = (value: never) => value satisfies never;\n'
+      },
+      {
+        name: 'const raw: unknown = JSON.parse(...) without cast is allowed',
+        filePath: 'packages/service/core/demo/jsonTypedUnknown.ts',
+        code: 'export const parse = (raw: string) => {\n  const parsed: unknown = JSON.parse(raw);\n  return parsed;\n};\n'
       }
     ];
 
@@ -1157,5 +1220,190 @@ describe('FastGPT root ESLint governance rules', () => {
         endColumn: 17
       })
     ]);
+  });
+
+  it('deduplicates chained unsafe casts (e.g. JSON.parse(raw) as any as Item) into a single report', async () => {
+    const dedupeCases = [
+      {
+        name: 'JSON.parse(raw) as any as Item',
+        code: 'type Item = { id: string };\nexport const parse = (raw: string) => JSON.parse(raw) as any as Item;\n'
+      },
+      {
+        name: 'JSON.parse(raw) as unknown as Item',
+        code: 'type Item = { id: string };\nexport const parse = (raw: string) => JSON.parse(raw) as unknown as Item;\n'
+      },
+      {
+        name: 'JSON.parse(raw) as any as never',
+        code: 'export const parse = (raw: string) => JSON.parse(raw) as any as never;\n'
+      },
+      {
+        name: 'chained as any as any as Item',
+        code: 'type Item = { id: string };\nexport const cast = (v: string) => v as any as any as Item;\n'
+      },
+      {
+        name: 'angle-bracket <Item><any>JSON.parse(raw)',
+        code: 'type Item = { id: string };\nexport const parse = (raw: string) => <Item><any>JSON.parse(raw);\n'
+      }
+    ];
+
+    for (const testCase of dedupeCases) {
+      const messages = await lintSnippet({
+        filePath: 'packages/service/core/demo/dedupe.ts',
+        code: testCase.code
+      });
+      const hits = messages.filter(
+        (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-unsafe-type-assertion'
+      );
+      expect(hits, `Expected exactly 1 report for: ${testCase.name}`).toHaveLength(1);
+    }
+  });
+
+  it('enforces fastgpt/no-s3-io-in-transaction for S3 physical I/O inside DB transactions', async () => {
+    const forbiddenCases = [
+      {
+        name: 'getS3AvatarSource().copyAvatar inside mongoSessionRun',
+        code: [
+          'export const run = async () => {',
+          '  await mongoSessionRun(async (session) => {',
+          '    await getS3AvatarSource().copyAvatar({ teamId: "t1", imageUrl: "/a.png" });',
+          '    return session;',
+          '  });',
+          '};',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'new S3PrivateBucket().copy and uploadFileByBody inside mongoSessionRun',
+        code: [
+          'export const run = async () => {',
+          '  const bucket = new S3PrivateBucket();',
+          '  await mongoSessionRun(async () => {',
+          '    await bucket.copy({ from: "a", to: "b" });',
+          '    await bucket.uploadFileByBody({ key: "dataset/1/a.txt", body: Buffer.from("x") });',
+          '  });',
+          '};',
+          ''
+        ].join('\n'),
+        expectedCount: 2
+      },
+      {
+        name: 'bucket.client.deleteObject inside runInTransaction',
+        code: [
+          'export const run = async () => {',
+          '  const bucket = getS3SkillSource();',
+          '  await runInTransaction(async () => {',
+          '    await bucket.client.deleteObject({ key: "skill/1.zip" });',
+          '  });',
+          '};',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'standalone S3 upload/copy/delete helpers inside withTransaction',
+        code: [
+          'export const run = async (session: { withTransaction: (fn: () => Promise<void>) => Promise<void> }) => {',
+          '  await session.withTransaction(async () => {',
+          '    await copySkillPackage("a", {});',
+          '    await uploadSkillPackageStream({});',
+          '    await uploadImage2S3Bucket("private", {});',
+          '    await prepareS3AvatarCopy({ teamId: "t1", imageUrl: "/a.png" });',
+          '    await addS3DelJob({ bucketName: "private", prefix: "dataset/1/" });',
+          '  });',
+          '};',
+          ''
+        ].join('\n'),
+        expectedCount: 5
+      },
+      {
+        name: 'deleteDatasetFileByKey and deleteDatasetFilesByPrefix inside mongoSessionRun',
+        code: [
+          'export const run = async (ids: string[]) => {',
+          '  await mongoSessionRun(async () => {',
+          '    await getS3DatasetSource().deleteDatasetFileByKey("dataset/1/a.txt");',
+          '    await Promise.all(ids.map((id) => getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: id })));',
+          '  });',
+          '};',
+          ''
+        ].join('\n'),
+        expectedCount: 2
+      }
+    ];
+
+    for (const testCase of forbiddenCases) {
+      const messages = await lintSnippet({
+        filePath: 'packages/service/core/demo/s3TxForbidden.ts',
+        code: testCase.code
+      });
+      const hits = messages.filter(
+        (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-s3-io-in-transaction'
+      );
+      expect(hits, `Expected violation for: ${testCase.name}`).toHaveLength(
+        testCase.expectedCount ?? 1
+      );
+    }
+
+    const allowedCases = [
+      {
+        name: 'copy before mongoSessionRun and TTL / legacy Mongo avatar ops inside mongoSessionRun',
+        code: [
+          'export const run = async () => {',
+          '  const prepared = await prepareS3AvatarCopy({ teamId: "t1", imageUrl: "/api/system/img/avatar/t1/a.png" });',
+          '  await mongoSessionRun(async (session) => {',
+          '    const avatar = await copyLegacyMongoAvatar({ teamId: "t1", imageUrl: prepared, session });',
+          '    await getS3AvatarSource().refreshAvatar(avatar, undefined, session);',
+          '    await getS3AvatarSource().deleteAvatar(avatar ?? "", session);',
+          '    await removeS3TTL({ key: "dataset/1/b.txt", bucketName: "private", session });',
+          '    await scheduleS3Deletion({ key: "dataset/1/c.txt", bucketName: "private" });',
+          '  });',
+          '  await getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: "1" });',
+          '};',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'prefix deletion inside tx.afterCommit and afterMongoCommit',
+        code: [
+          'export const run = async () => {',
+          '  await runInTransaction(async (tx) => {',
+          '    tx.afterCommit(async () => {',
+          '      await getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: "1" });',
+          '    });',
+          '  });',
+          '  await mongoSessionRun(async (session) => {',
+          '    afterMongoCommit(session, async () => {',
+          '      await getS3ChatSource().deleteChatFilesByPrefix({ appId: "a1" });',
+          '    });',
+          '  });',
+          '};',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'non-S3 Buffer.copy and shadowed non-S3 variable inside mongoSessionRun',
+        code: [
+          'export const run = async (src: Buffer, dst: Buffer) => {',
+          '  const bucket = new S3PrivateBucket();',
+          '  await mongoSessionRun(async () => {',
+          '    src.copy(dst);',
+          '    const shadow = (bucket: { copy: () => void }) => bucket.copy();',
+          '    shadow({ copy: () => undefined });',
+          '  });',
+          '  return bucket;',
+          '};',
+          ''
+        ].join('\n')
+      }
+    ];
+
+    for (const testCase of allowedCases) {
+      const messages = await lintSnippet({
+        filePath: 'packages/service/core/demo/s3TxAllowed.ts',
+        code: testCase.code
+      });
+      const hits = messages.filter(
+        (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-s3-io-in-transaction'
+      );
+      expect(hits, `Expected no violation for: ${testCase.name}`).toEqual([]);
+    }
   });
 });

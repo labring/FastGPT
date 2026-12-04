@@ -166,8 +166,10 @@ describe('deleteAppDataProcessor', () => {
   ])(
     'retries $failedSource file cleanup after an external deletion failure',
     async ({ failedSource, firstAttemptCalls }) => {
+      const avatar = `/api/system/img/avatar/${teamId}/retry-app.png`;
       const app = await MongoApp.create({
         name: 'target',
+        avatar,
         type: AppTypeEnum.workflow,
         teamId,
         tmbId
@@ -189,10 +191,12 @@ describe('deleteAppDataProcessor', () => {
       );
       expect(await MongoApp.exists({ _id: sourceId })).not.toBeNull();
       expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledTimes(firstAttemptCalls);
+      expect(mocks.removeImageByPath).not.toHaveBeenCalled();
 
       mocks.deleteChatFilesByPrefix.mockResolvedValue(undefined);
       await deleteAppDataProcessor({ app: app.toObject(), teamId });
       expect(await MongoApp.exists({ _id: sourceId })).toBeNull();
+      expect(mocks.removeImageByPath).toHaveBeenCalledExactlyOnceWith(avatar);
       expect(mocks.deleteChatFilesByPrefix).toHaveBeenCalledTimes(firstAttemptCalls + 3);
       expect(await MongoChat.countDocuments({ appId: sourceId })).toBe(0);
       expect(await MongoChatItem.countDocuments({ appId: sourceId })).toBe(0);

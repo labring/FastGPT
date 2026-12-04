@@ -88,4 +88,42 @@ curl --fail-with-body -X POST "https://cloud.fastgpt.cn/api/core/dataset/collect
 
 成功返回集合列表和总数
 
-返回 FastGPT 标准成功响应结构（`{ "code": 200, "statusText": "", "message": "", "data": ... }`）。当前 OpenAPI 契约暂未声明 `data` 的具体字段结构，请结合上方状态描述或实际返回结果处理。
+**Content-Type** : `application/json`
+
+| 字段                              | 类型                 | 必填 | 默认值    | 约束与说明                                                                                                                     |
+| --------------------------------- | -------------------- | ---- | --------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `total`                           | `number`             | 是   | `0`       | -                                                                                                                              |
+| `list`                            | `object[]`           | 是   | `[]`      | -                                                                                                                              |
+| `list[]._id`                      | `string`             | 是   | -         | 集合 ID。正则：`^[0-9a-fA-F]{24}$`                                                                                             |
+| `list[].parentId`                 | `string \| null`     | 否   | -         | 父级 ID                                                                                                                        |
+| `list[].tmbId`                    | `string`             | 是   | -         | 团队成员 ID。正则：`^[0-9a-fA-F]{24}$`                                                                                         |
+| `list[].name`                     | `string`             | 是   | -         | 名称                                                                                                                           |
+| `list[].type`                     | `string` (enum)      | 是   | -         | 集合类型。可选值：`folder` , `virtual` , `file` , `link` , `externalFile` , `apiFile` , `images`                               |
+| `list[].createTime`               | `string`             | 是   | -         | 创建时间                                                                                                                       |
+| `list[].updateTime`               | `string`             | 是   | -         | 更新时间                                                                                                                       |
+| `list[].forbid`                   | `boolean`            | 否   | -         | 是否禁用                                                                                                                       |
+| `list[].trainingType`             | `string` (enum)      | 否   | -         | 训练类型。可选值：`chunk` , `qa` , `imageParse` , `backup` , `template` , `auto`                                               |
+| `list[].tags`                     | `string \| object[]` | 否   | -         | 标签。string 为标签名；新格式为 \{ tag, value \}                                                                               |
+| `list[].externalFileId`           | `string`             | 否   | -         | 外部文件 ID                                                                                                                    |
+| `list[].apiFileId`                | `string`             | 否   | -         | API 文件 ID                                                                                                                    |
+| `list[].syncChildren`             | `boolean`            | 否   | -         | API 集合是否自动同步新增直属子级；缺省兼容存量视为 true                                                                        |
+| `list[].fileId`                   | `string`             | 否   | -         | 文件 ID                                                                                                                        |
+| `list[].rawLink`                  | `string`             | 否   | -         | 原始链接                                                                                                                       |
+| `list[].permission`               | `object`             | 是   | -         | 权限对象序列化后的 JSON 结构                                                                                                   |
+| `list[].permission.role`          | `integer`            | 是   | -         | 权限角色值。最小值：-9007199254740991；最大值：9007199254740991                                                                |
+| `list[].permission.isOwner`       | `boolean`            | 是   | -         | 是否为所有者                                                                                                                   |
+| `list[].permission.hasManagePer`  | `boolean`            | 是   | -         | 是否拥有管理权限                                                                                                               |
+| `list[].permission.hasWritePer`   | `boolean`            | 是   | -         | 是否拥有写权限                                                                                                                 |
+| `list[].permission.hasReadPer`    | `boolean`            | 是   | -         | 是否拥有读权限                                                                                                                 |
+| `list[].permission.hasManageRole` | `boolean`            | 是   | -         | 是否包含管理角色                                                                                                               |
+| `list[].permission.hasWriteRole`  | `boolean`            | 是   | -         | 是否包含写角色                                                                                                                 |
+| `list[].permission.hasReadRole`   | `boolean`            | 是   | -         | 是否包含读角色                                                                                                                 |
+| `list[].dataAmount`               | `number`             | 是   | -         | 数据数量                                                                                                                       |
+| `list[].folderAccessMode`         | `string` (enum)      | 否   | -         | 文件夹访问方式；navigate 仅允许浏览可读后代，不授予真实读取权限。可选值：`read` , `navigate`                                   |
+| `list[].trainingAmount`           | `number`             | 是   | `0`       | 剩余训练数量                                                                                                                   |
+| `list[].activeTrainingAmount`     | `number`             | 是   | `0`       | 仍会继续处理的训练数量                                                                                                         |
+| `list[].finalErrorAmount`         | `number`             | 是   | `0`       | 最终/阻塞异常训练数量                                                                                                          |
+| `list[].hasError`                 | `boolean`            | 是   | `false`   | 是否存在最终/阻塞异常                                                                                                          |
+| `list[].slowestTrainingMode`      | `string` (enum)      | 否   | -         | 最慢训练阶段。可选值：`chunk` , `parse` , `rebuildIndex` , `rebuildSynonym` , `index` , `qa` , `auto` , `image` , `imageParse` |
+| `list[].slowestTrainingStatus`    | `string` (enum)      | 是   | `"ready"` | 最慢训练阶段状态。可选值：`running` , `error` , `ready`                                                                        |
+| `list[].pausedStatus`             | `string` (enum)      | 否   | -         | 集合因团队额度不足暂停的原因（积分不足或知识库容量不足）。可选值：`paused_unpaid` , `paused_capacity`                          |

@@ -42,6 +42,14 @@ type OssUrllib = {
   ) => ClientRequest;
 };
 
+const hasUrllibRequestWithCallback = (
+  value: unknown
+): value is OssUrllib & Required<Pick<OssUrllib, 'requestWithCallback'>> =>
+  typeof value === 'object' &&
+  value !== null &&
+  'requestWithCallback' in value &&
+  typeof value.requestWithCallback === 'function';
+
 export class OssStorageAdapter implements IStorage {
   protected readonly client: OSS;
 
@@ -166,9 +174,10 @@ export class OssStorageAdapter implements IStorage {
      * （含 body 发送完毕后等待响应阶段），又完整保留全局 AgentKeepalive 连接池复用。
      */
     const activeRequests = new Set<ClientRequest>();
-    const baseUrllib = (this.client as unknown as { urllib?: OssUrllib }).urllib;
+    const rawUrllib: unknown = Reflect.get(this.client, 'urllib');
+    const baseUrllib = hasUrllibRequestWithCallback(rawUrllib) ? rawUrllib : undefined;
     const uploadClient =
-      abortSignal && baseUrllib?.requestWithCallback
+      abortSignal && baseUrllib
         ? Object.assign(Object.create(this.client) as OSS, {
             urllib: {
               ...baseUrllib,
@@ -178,7 +187,7 @@ export class OssStorageAdapter implements IStorage {
                     reject(getAbortSignalError(abortSignal));
                     return;
                   }
-                  const req = baseUrllib.requestWithCallback!(url, reqParams, (err, data, res) => {
+                  const req = baseUrllib.requestWithCallback(url, reqParams, (err, data, res) => {
                     if (req) activeRequests.delete(req);
                     if (err) {
                       reject(err);

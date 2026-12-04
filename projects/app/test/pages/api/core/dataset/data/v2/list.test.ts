@@ -104,7 +104,7 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
         pageSize: 10
       },
       query: {}
-    } as unknown as ApiRequestProps)) as { list: Array<{ imagePreviewUrl?: string }> };
+    } as ApiRequestProps)) as { list: Array<{ imagePreviewUrl?: string }> };
 
     // 1. replaceS3KeysToPreviewUrls 应接收针对本 datasetId 的 filter
     expect(mockReplaceS3KeysToPreviewUrls).toHaveBeenCalledWith({
@@ -146,7 +146,7 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
         pageSize: 10
       },
       query: {}
-    } as unknown as ApiRequestProps)) as { list: Array<{ imagePreviewUrl?: string }> };
+    } as ApiRequestProps)) as { list: Array<{ imagePreviewUrl?: string }> };
 
     expect(mockGetFileMetadata).toHaveBeenCalledWith(ownImageId);
     expect(mockCreateS3DownloadAccessUrl).toHaveBeenCalledWith(

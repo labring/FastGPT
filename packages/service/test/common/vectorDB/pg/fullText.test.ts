@@ -66,9 +66,7 @@ const queryResult = <T extends Record<string, unknown>>(rows: T[]) => ({
 });
 
 beforeEach(() => {
-  vi.mocked(PgClient.query)
-    .mockReset()
-    .mockResolvedValue({ rows: [], rowCount: 0 } as never);
+  vi.mocked(PgClient.query).mockReset().mockResolvedValue(queryResult([]));
   client.query.mockReset().mockImplementation(async (sql: string) => {
     if (sql.includes('target_id AS "targetId"')) return { rows: [identity] };
     return { rows: [] };
@@ -92,14 +90,14 @@ describe('PG full-text contracts', () => {
   });
 
   it('validates target identity and analyzer rules', async () => {
-    vi.mocked(PgClient.query).mockResolvedValueOnce({ rows: [identity] } as never);
+    vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult([identity]));
     expect(await getPgFullTextMetadata()).toEqual(identity);
     for (const stale of [
       { ...identity, targetId: 'invalid-uuid' },
       { ...identity, schemaVersion: 2 },
       { ...identity, analyzerVersion: 'future-rule' }
     ]) {
-      vi.mocked(PgClient.query).mockResolvedValueOnce({ rows: [stale] } as never);
+      vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult([stale]));
       await expect(getPgFullTextMetadata()).rejects.toThrow();
     }
   });
@@ -124,14 +122,14 @@ describe('PG full-text contracts', () => {
         'CREATE INDEX fg_modeldata_fulltext ON public.modeldata USING gin (team_id, fulltext_tsv)'
     }
   ])('rejects incompatible or invalid indexes', async (row) => {
-    vi.mocked(PgClient.query).mockResolvedValueOnce({ rows: row ? [row] : [] } as never);
+    vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult(row ? [row] : []));
     await expect(assertPgFullTextCapability()).rejects.toThrow('supported configuration');
   });
 
   it('accepts a valid btree_gin composite GIN index', async () => {
-    vi.mocked(PgClient.query).mockResolvedValueOnce({
-      rows: [{ extversion: '1.3', indisvalid: true, definition }]
-    } as never);
+    vi.mocked(PgClient.query).mockResolvedValueOnce(
+      queryResult([{ extversion: '1.3', indisvalid: true, definition }])
+    );
     await expect(assertPgFullTextCapability()).resolves.toBeUndefined();
   });
 
@@ -377,19 +375,15 @@ describe('PG full-text contracts', () => {
     vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }) => {
       const text = typeof sql === 'string' ? sql : sql.text;
       if (text.includes('FROM pg_stats')) {
-        return {
-          rows: [
-            { attname: 'fulltext_tsv', elems: ['数据库'], freqs: [0.5, 0.01, 0.5, 0] },
-            { attname: 'fulltext_len', hist: [40, 80, 120] }
-          ]
-        } as never;
+        return queryResult([
+          { attname: 'fulltext_tsv', elems: ['数据库'], freqs: [0.5, 0.01, 0.5, 0] },
+          { attname: 'fulltext_len', hist: [40, 80, 120] }
+        ]);
       }
-      return {
-        rows: [
-          { id: '10', collectionId: 'c1', score: 9.5 },
-          { id: '20', collectionId: 'c1', score: 8.2 }
-        ]
-      } as never;
+      return queryResult([
+        { id: '10', collectionId: 'c1', score: 9.5 },
+        { id: '20', collectionId: 'c1', score: 8.2 }
+      ]);
     });
 
     const stage1Only = await searchPgFullText(props);
@@ -416,15 +410,13 @@ describe('PG full-text contracts', () => {
       if (text.includes('FROM pg_stats')) throw new Error('pg_stats unavailable');
       searchStage += 1;
       if (searchStage === 1) {
-        return { rows: [{ id: '20', collectionId: 'c1', score: 5.0 }] } as never;
+        return queryResult([{ id: '20', collectionId: 'c1', score: 5.0 }]);
       }
-      return {
-        rows: [
-          { id: '20', collectionId: 'c1', score: 5.0 },
-          { id: '10', collectionId: 'c1', score: 5.0 },
-          { id: '30', collectionId: 'c1', score: 4.0 }
-        ]
-      } as never;
+      return queryResult([
+        { id: '20', collectionId: 'c1', score: 5.0 },
+        { id: '10', collectionId: 'c1', score: 5.0 },
+        { id: '30', collectionId: 'c1', score: 4.0 }
+      ]);
     });
 
     const merged = await searchPgFullText(props);
@@ -448,27 +440,24 @@ describe('PG full-text contracts', () => {
       limit: 2,
       forbidCollectionIdList: [] as string[]
     };
-    const mockStats = (elems: string[], freqs: number[]) => ({
-      rows: [
+    const mockStats = (elems: string[], freqs: number[]) =>
+      queryResult([
         { attname: 'fulltext_tsv', elems, freqs, hist: null, mcv: null, mcf: null },
         { attname: 'fulltext_len', elems: null, freqs: null, hist: [80, 120], mcv: null, mcf: null }
-      ]
-    });
+      ]);
 
     // 1. OOV 词 (IDF≈10.07) + 正常实词「系统」(IDF≈4.07) + 高频水词「流程」(DF=0.30, IDF≈1.20)：
     //    封顶 3.0 保留「系统」、剪掉「流程」；Stage 2 凑满 limit 后不再触发兜底查询。
     const stageSqls1: string[] = [];
     vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }) => {
       const text = typeof sql === 'string' ? sql : sql.text;
-      if (text.includes('FROM pg_stats')) return mockStats(['流程'], [0.3]) as never;
+      if (text.includes('FROM pg_stats')) return mockStats(['流程'], [0.3]);
       stageSqls1.push(text);
-      if (stageSqls1.length === 1) return { rows: [] } as never;
-      return {
-        rows: [
-          { id: '1', collectionId: 'c1', score: 9.0 },
-          { id: '2', collectionId: 'c1', score: 4.5 }
-        ]
-      } as never;
+      if (stageSqls1.length === 1) return queryResult([]);
+      return queryResult([
+        { id: '1', collectionId: 'c1', score: 9.0 },
+        { id: '2', collectionId: 'c1', score: 4.5 }
+      ]);
     });
     expect(await searchPgFullText(props)).toHaveLength(2);
     expect(stageSqls1).toHaveLength(2);
@@ -484,19 +473,17 @@ describe('PG full-text contracts', () => {
     const stageSqls2: string[] = [];
     vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }) => {
       const text = typeof sql === 'string' ? sql : sql.text;
-      if (text.includes('FROM pg_stats')) return mockStats(['系统', '流程'], [0.15, 0.4]) as never;
+      if (text.includes('FROM pg_stats')) return mockStats(['系统', '流程'], [0.15, 0.4]);
       stageSqls2.push(text);
-      if (stageSqls2.length === 1) return { rows: [] } as never; // t0 && t1 -> 0
-      if (stageSqls2.length === 2) return { rows: [] } as never; // t0 -> 0 (错别字/罕见词)
+      if (stageSqls2.length === 1) return queryResult([]); // t0 && t1 -> 0
+      if (stageSqls2.length === 2) return queryResult([]); // t0 -> 0 (错别字/罕见词)
       if (stageSqls2.length === 3) {
-        return { rows: [{ id: '5', collectionId: 'c1', score: 2.0 }] } as never; // t0 || t1 -> 1 < limit
+        return queryResult([{ id: '5', collectionId: 'c1', score: 2.0 }]); // t0 || t1 -> 1 < limit
       }
-      return {
-        rows: [
-          { id: '5', collectionId: 'c1', score: 2.0 },
-          { id: '6', collectionId: 'c1', score: 1.0 }
-        ]
-      } as never;
+      return queryResult([
+        { id: '5', collectionId: 'c1', score: 2.0 },
+        { id: '6', collectionId: 'c1', score: 1.0 }
+      ]);
     });
     const widened = await searchPgFullText(props);
     expect(widened.map((r) => r.id)).toEqual(['5', '6']);
@@ -518,22 +505,20 @@ describe('PG full-text contracts', () => {
         if (text.includes('FROM pg_stats')) {
           // 90% 行长度为 10，其余 10% 落在 [200, 1000, 1800]（分桶中点均值 1000）：
           // 正确合成 avgdl = 10 * 0.9 + 1000 * 0.1 = 109（而非只看直方图得到的 1000）。
-          return {
-            rows: [
-              {
-                attname: 'fulltext_len',
-                nullFrac: 0,
-                elems: null,
-                freqs: null,
-                hist: [200, 1000, 1800],
-                mcv: [10],
-                mcf: [0.9]
-              }
-            ]
-          } as never;
+          return queryResult([
+            {
+              attname: 'fulltext_len',
+              nullFrac: 0,
+              elems: null,
+              freqs: null,
+              hist: [200, 1000, 1800],
+              mcv: [10],
+              mcf: [0.9]
+            }
+          ]);
         }
         capturedAvgdl.push(Number(values?.[4]));
-        return { rows: [{ id: '1', collectionId: 'c1', score: 3.0 }] } as never;
+        return queryResult([{ id: '1', collectionId: 'c1', score: 3.0 }]);
       }
     );
 
@@ -576,7 +561,7 @@ describe('PG full-text contracts', () => {
           });
         });
       }
-      return { rows: [] } as never;
+      return queryResult([]);
     });
 
     const fillPromise = fillPgFullText(rows);
@@ -605,9 +590,7 @@ describe('PG full-text contracts', () => {
   });
 
   it('writes tsvector and indexed token count, not raw text, in the same insert as the vectors', async () => {
-    vi.mocked(PgClient.query).mockResolvedValueOnce({
-      rows: [{ id: '1' }, { id: '2' }]
-    } as never);
+    vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult([{ id: '1' }, { id: '2' }]));
     const props = {
       teamId: 't',
       datasetId: 'd',

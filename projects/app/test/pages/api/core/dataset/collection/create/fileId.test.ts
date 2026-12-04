@@ -3,6 +3,7 @@ import type { ApiRequestProps } from '@fastgpt/next/type';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  handler: undefined as ((req: ApiRequestProps) => Promise<unknown>) | undefined,
   authDatasetCollectionCreate: vi.fn(),
   checkDatasetIndexLimit: vi.fn(),
   getDatasetModelAuthContext: vi.fn(),
@@ -11,7 +12,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: (handler: unknown) => handler
+  NextAPI: (handler: (req: ApiRequestProps) => Promise<unknown>) => {
+    mocks.handler = handler;
+    return handler;
+  }
 }));
 
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
@@ -36,13 +40,15 @@ vi.mock('@fastgpt/service/core/dataset/collection/controller', () => ({
   createCollectionAndInsertData: mocks.createCollectionAndInsertData
 }));
 
-import handler from '@/pages/api/core/dataset/collection/create/fileId';
+import '@/pages/api/core/dataset/collection/create/fileId';
 
 const datasetId = '507f1f77bcf86cd799439011';
 const otherDatasetId = '507f1f77bcf86cd799439099';
 
-const callHandler = (body: Record<string, unknown>) =>
-  (handler as unknown as (req: ApiRequestProps) => Promise<unknown>)({ body } as ApiRequestProps);
+const callHandler = (body: Record<string, unknown>) => {
+  if (!mocks.handler) throw new Error('API handler not registered');
+  return mocks.handler({ body } as ApiRequestProps);
+};
 
 describe('collection create from fileId key binding', () => {
   beforeEach(() => {

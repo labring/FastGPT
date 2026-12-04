@@ -70,18 +70,30 @@ describe('createSinks', () => {
   });
 
   it('forwards Symbol.dispose and Symbol.asyncDispose through filtered sinks', async () => {
+    const isDisposable = (value: unknown): value is Disposable =>
+      value !== null &&
+      (typeof value === 'object' || typeof value === 'function') &&
+      Symbol.dispose in value &&
+      typeof Reflect.get(value, Symbol.dispose) === 'function';
+    const isAsyncDisposable = (value: unknown): value is AsyncDisposable =>
+      value !== null &&
+      (typeof value === 'object' || typeof value === 'function') &&
+      Symbol.asyncDispose in value &&
+      typeof Reflect.get(value, Symbol.asyncDispose) === 'function';
+
     const { sinks } = await createSinks({
       console: { enabled: true, level: 'info' },
       otel: { serviceName: 'test', level: 'info' }
     });
 
-    const consoleSink = sinks.console as unknown as Partial<Disposable> | undefined;
-    const otelSink = sinks.otel as unknown as Partial<AsyncDisposable> | undefined;
-    expect(typeof consoleSink?.[Symbol.dispose]).toBe('function');
-    expect(typeof otelSink?.[Symbol.asyncDispose]).toBe('function');
+    expect(isDisposable(sinks.console)).toBe(true);
+    expect(isAsyncDisposable(sinks.otel)).toBe(true);
+    if (!isDisposable(sinks.console) || !isAsyncDisposable(sinks.otel)) {
+      throw new Error('Expected disposable sinks');
+    }
 
-    consoleSink?.[Symbol.dispose]?.();
-    await otelSink?.[Symbol.asyncDispose]?.();
+    sinks.console[Symbol.dispose]();
+    await sinks.otel[Symbol.asyncDispose]();
 
     expect(output.console[Symbol.dispose]).toHaveBeenCalledTimes(1);
     expect(output.otel[Symbol.asyncDispose]).toHaveBeenCalledTimes(1);

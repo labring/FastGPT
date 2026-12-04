@@ -1,4 +1,10 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import type { ClientSession } from '@fastgpt/service/common/mongo';
+
+const createMockSession = (): ClientSession =>
+  ({
+    inTransaction: () => false
+  }) as ClientSession;
 
 const mockAggregate = vi.hoisted(() => vi.fn());
 const mockBulkWrite = vi.hoisted(() => vi.fn());
@@ -110,7 +116,7 @@ describe('textStore', () => {
     mockJiebaSplit.mockResolvedValue('token d1');
     const { getFullTextStore } = await loadTextStore('pg');
     const store = getFullTextStore();
-    const session = { sessionId: 's1' } as never;
+    const session = createMockSession();
     await store.write(
       [
         { dataId: 'd1', teamId: 't1', datasetId: 'ds1', collectionId: 'c1', fullText: 'q a' },
@@ -143,7 +149,7 @@ describe('textStore', () => {
   it('TC-7.4 deleteByDataId, deleteByDatasetIds and deleteByCollectionIds forward session in compat mode', async () => {
     const { getFullTextStore } = await loadTextStore('pg');
     const store = getFullTextStore();
-    const session = { sessionId: 's1' } as never;
+    const session = createMockSession();
     await store.deleteByDataId('d1', session);
     expect(mockDeleteMany).toHaveBeenCalledWith({ dataId: 'd1' }, { session });
 

@@ -16,8 +16,7 @@ import {
 } from '@fastgpt/service/common/mongo/sessionRun';
 import { type ClientSession } from '@fastgpt/service/common/mongo';
 import { getFullTextStore } from '@fastgpt/service/core/dataset/data/textStore';
-import { isS3ObjectKey, removeS3TTL } from '@fastgpt/service/common/s3/utils';
-import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
+import { isS3ObjectKey, removeS3TTL, scheduleS3Deletion } from '@fastgpt/service/common/s3/utils';
 import { isAuthorizedDatasetFileS3Key } from '@fastgpt/service/common/s3/sources/dataset/key';
 import {
   isDatasetDataDocumentWorkStatus,
@@ -985,15 +984,19 @@ export class DatasetDataOperation {
         await MongoDatasetData.deleteOne({ _id: data.id }, { session });
         await getFullTextStore().deleteByDataId(data.id, session);
 
-        // 主数据删除后清理图片对象，避免孤儿文件继续占用存储。
-        // 仅删除归属于该数据块 dataset 的 key，避免脏数据里的外库 key 触发跨库物理删除。
+        // 主数据删除同事务内预约 S3 延迟删除，由清理任务异步回收；
+        // 避免事务未提交前直接投递 S3 删除导致回滚后图片 404，且仅处理归属于当前 dataset 的 key。
         if (
           data.imageId &&
           !parseChunkImageKey(data.imageId) &&
           isS3ObjectKey(data.imageId, 'dataset') &&
           isAuthorizedDatasetFileS3Key({ key: data.imageId, datasetId: data.datasetId })
         ) {
-          await getS3DatasetSource().deleteDatasetFileByKey(data.imageId);
+          await scheduleS3Deletion({
+            key: data.imageId,
+            bucketName: 'private',
+            tx
+          });
         }
 
         // data.indexes 中的 dataId 即向量 id，删除数据时需要全部清理。

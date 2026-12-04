@@ -20,12 +20,11 @@ import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/team
 import { parseDatasetImportFile } from '@fastgpt/service/core/dataset/importFile';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
+import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
 
 async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResultResponseType> {
   const filepaths: string[] = [];
-  let fileId: string | undefined;
-  let promoted = false;
 
   try {
     const result = await multer.resolveFormData({
@@ -34,9 +33,10 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
       defParamCharset: 'utf8'
     });
     filepaths.push(result.fileMetadata.path);
-    const { datasetId, parentId, tags, autoIndexes } = CreateTemplateCollectionFormSchema.parse(
-      result.data
-    );
+    const { datasetId, parentId, tags, autoIndexes } = parseApiInput({
+      req: { body: result.data },
+      bodySchema: CreateTemplateCollectionFormSchema
+    }).body;
     const filename = result.fileMetadata.originalname;
 
     const { teamId, tmbId, isRoot, dataset } = await authDatasetCollectionCreate({
@@ -60,7 +60,8 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
     });
 
     const datasetSource = getS3DatasetSource();
-    fileId = await datasetSource.upload({
+    // 上传已写入 3h 兜底 TTL，仅在集合创建事务内移除；解析或持久化失败时不主动删 S3，由 TTL 回收并避免误删已提交文件。
+    const fileId = await datasetSource.upload({
       datasetId: dataset._id,
       stream: result.getReadStream(),
       size: result.fileMetadata.size,
@@ -103,7 +104,6 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
         tags
       }
     });
-    promoted = true;
 
     void addAuditLog(
       await buildCollectionCreateAuditLog({
@@ -121,16 +121,6 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
 
     return collectionResult;
   } catch (error) {
-    if (fileId && !promoted) {
-      await getS3DatasetSource()
-        .cleanupPendingDatasetFile(fileId)
-        .catch((cleanupError) => {
-          logger.warn('Template pending dataset file cleanup failed', {
-            fileId,
-            error: cleanupError
-          });
-        });
-    }
     logger.error(`Template dataset collection create error: ${error}`);
     return Promise.reject(error);
   } finally {

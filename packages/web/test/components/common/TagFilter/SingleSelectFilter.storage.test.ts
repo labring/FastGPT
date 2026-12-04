@@ -63,7 +63,18 @@ describe('SingleSelectFilter persistence', () => {
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    localStorage.clear();
+    // Node 26 内置的 experimental localStorage getter 会阻止 Vitest jsdom 注入 window.localStorage。
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      clear: () => store.clear(),
+      getItem: (key: string) => store.get(key) ?? null,
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+      setItem: (key: string, value: string) => {
+        store.set(key, String(value));
+      }
+    });
     onChange.mockClear();
     container = document.createElement('div');
     document.body.append(container);

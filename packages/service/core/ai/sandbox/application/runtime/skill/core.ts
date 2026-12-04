@@ -5,8 +5,9 @@
  */
 import type { OpenSandboxClient } from '../../../infrastructure/opensandbox/opensandbox';
 import { shellQuote } from '@fastgpt/global/common/string/utils';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { isRedisLeaseError } from '@fastgpt/dal/redis/caches';
-import { MongoAgentSkillsVersion } from '../../../../skill/version/schema';
 import {
   extractSkillMetadataFromMarkdown,
   RUNTIME_SKILL_SCAN_PRUNE_DIRS
@@ -183,17 +184,17 @@ export const injectAgentSkillFilesToSandbox = async ({
   if (skills.length === 0) return [];
 
   const currentVersionIds = skills
-    .map((skill) => skill.currentVersionId)
-    .filter((id): id is NonNullable<typeof id> => !!id);
+    .map((skill) => (skill.currentVersionId ? String(skill.currentVersionId) : undefined))
+    .filter((id): id is string => Boolean(id));
   const currentVersions =
     currentVersionIds.length > 0
-      ? await MongoAgentSkillsVersion.find({
-          _id: { $in: currentVersionIds }
+      ? await injectRepo(AgentSkillsVersionRepoToken).findStorageByIds({
+          ids: currentVersionIds
         })
       : [];
   const versionMap = new Map<string, (typeof currentVersions)[number]>();
   for (const version of currentVersions) {
-    versionMap.set(String(version.skillId), version);
+    versionMap.set(version.skillId, version);
   }
 
   const deployableSkills = skills.flatMap((skill) => {

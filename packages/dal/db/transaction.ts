@@ -57,6 +57,13 @@ export const onDbSessionDispose = (tx: DbSession, listener: () => void): void =>
   record.disposeHooks.push(listener);
 };
 
+type UnbrandedDbSession = Pick<DbSession, 'id' | 'dialect' | 'datasource' | 'afterCommit'>;
+
+const brandDbSession = (raw: UnbrandedDbSession): DbSession => {
+  const branded: unknown = raw;
+  return branded as DbSession;
+};
+
 /**
  * 将底层驱动事务句柄包装为对业务层不透明的 `DbSession`（仅供 DAL 适配层和测试桥接使用）。
  */
@@ -80,7 +87,7 @@ export const createManagedDbSession = ({
   const sessionId = createEntityId();
   let state: ManagedSessionState = 'active';
 
-  const session = {
+  const session = brandDbSession({
     id: sessionId,
     dialect,
     datasource,
@@ -96,7 +103,7 @@ export const createManagedDbSession = ({
       }
       callbacks.push(callback);
     }
-  } as unknown as DbSession;
+  });
 
   const record: InternalSessionRecord = {
     dialect,

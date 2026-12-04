@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
-import { Types } from '@fastgpt/service/common/mongo';
+import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   delDatasetRelevantData,
@@ -18,7 +18,6 @@ import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { getS3ParsedPrefix } from '@fastgpt/service/common/s3/opaqueKey';
@@ -216,7 +215,7 @@ describe('delDatasetRelevantData', () => {
     ).rejects.toThrow('rollback');
     expect(await MongoDatasetCollection.findById(scope.collectionId)).toBeTruthy();
     expect(await MongoDatasetData.findById(data._id)).toBeTruthy();
-    expect(await MongoS3TTL.countDocuments()).toBe(0);
+    expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
   });
 
   it('retries clearing old resources without deleting new resources in the retained dataset', async () => {
@@ -258,7 +257,7 @@ describe('delDatasetRelevantData', () => {
       await expect(dispatchDatasetStorageCleanup(cleanup)).rejects.toThrow('queue offline');
       expect(await MongoDataset.findById(scope.datasetId)).toBeTruthy();
       expect(await MongoDatasetCollection.findById(scope.collectionId)).toBeNull();
-      expect(await MongoS3TTL.countDocuments()).toBe(0);
+      expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
       expect(cleanup).toEqual([
         { bucketName: S3Buckets.private, prefix: oldImagePrefix },
         { bucketName: S3Buckets.private, keys: [oldFile, oldKeys[3]] }
@@ -290,7 +289,7 @@ describe('delDatasetRelevantData', () => {
       for (const key of newKeys)
         expect(await bucket.client.getObjectMetadata({ key })).toBeTruthy();
       expect(await MongoDatasetCollection.findById(next._id)).toBeTruthy();
-      expect(await MongoS3TTL.countDocuments()).toBe(0);
+      expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
     } finally {
       global.s3BucketMap = originalBuckets;
       enqueue.mockRestore();

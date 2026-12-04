@@ -573,13 +573,19 @@ describe('FastAgent ChatItem replay', () => {
         return text({ content: 'Done' });
       }
     ]);
+    type SandboxToolClient = NonNullable<
+      NonNullable<NonNullable<Parameters<typeof runtime>[0]>['systemTools']>['sandbox']
+    >['client'];
+    const sandboxClient: Partial<SandboxToolClient> = {
+      resolveRuntimePath: (path: string) => path
+    };
     const result = await runAgentLoopCore({
       input: { messages: [] },
       runtime: runtime({
         systemTools: {
           sandbox: {
             enabled: true,
-            client: { resolveRuntimePath: (path: string) => path } as never,
+            client: sandboxClient as SandboxToolClient,
             internalReadDirectories: ['/private']
           }
         },

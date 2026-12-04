@@ -74,9 +74,17 @@ describe('system instance configuration secret codec', () => {
       unrelated: { secret: 'plain-non-secret', expiresAt: new Date('2030-01-01T00:00:00Z') }
     };
     const stored = encryptDomainSecrets({ domain: 'providers', data: input });
-    const wrapped = stored.documentParse.customPdf.key as unknown as { secret: string };
+    const wrapped: unknown = stored.documentParse.customPdf.key;
 
     expect(wrapped).toEqual({ secret: expect.any(String) });
+    if (
+      typeof wrapped !== 'object' ||
+      wrapped === null ||
+      !('secret' in wrapped) ||
+      typeof wrapped.secret !== 'string'
+    ) {
+      throw new Error('Expected encrypted secret wrapper');
+    }
     expect(wrapped.secret).not.toContain('pdf-secret');
     expect(stored.documentParse.customPdf.doc2xKey).toBe('');
     expect(stored.unrelated.secret).toBe('plain-non-secret');

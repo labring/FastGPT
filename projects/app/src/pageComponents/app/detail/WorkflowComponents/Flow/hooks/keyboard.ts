@@ -1,19 +1,26 @@
 const formInputSelector = 'input, textarea, select';
 const contentEditableSelector = '[contenteditable]';
 
+const isElement = (value: unknown): value is Element =>
+  typeof value === 'object' &&
+  value !== null &&
+  'nodeType' in value &&
+  value.nodeType === 1 &&
+  'closest' in value &&
+  typeof value.closest === 'function';
+
 const getElementFromNode = (target?: EventTarget | Node | null): Element | null => {
-  if (!target) return null;
+  if (!target || typeof target !== 'object') return null;
 
-  const node = target as Node & {
-    nodeType?: number;
-    parentElement?: Element | null;
-  };
-
-  if (node.nodeType === 1) {
-    return node as unknown as Element;
+  if (isElement(target)) {
+    return target;
   }
 
-  return node.parentElement ?? null;
+  if ('parentElement' in target && isElement(target.parentElement)) {
+    return target.parentElement;
+  }
+
+  return null;
 };
 
 const getClassName = (element: Element) => {

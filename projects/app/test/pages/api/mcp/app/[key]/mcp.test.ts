@@ -86,7 +86,7 @@ const callPostHandler = async (profile = false) => {
     query: { key: 'test-key' },
     body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} },
     headers: profile ? { 'x-fastgpt-profile': '1' } : {}
-  } as unknown as ApiRequestProps;
+  } as ApiRequestProps;
   const res = createRes();
   await handler(req, res as any);
   return res;

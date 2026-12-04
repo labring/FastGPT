@@ -6,11 +6,15 @@ import type { AgentSkillSchemaType } from '@fastgpt/global/core/ai/skill/type';
 import { PerResourceTypeEnum } from '@fastgpt/global/support/permission/constant';
 import { removeImageByPath } from '../../../../common/file/image/controller';
 import { getLogger, LogCategories } from '../../../../common/logger';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { resourcePermissionRepo } from '../../../../support/permission/repository/resourcePermissionRepo';
-import { mongoSessionRun } from '../../../../common/mongo/sessionRun';
+import {
+  bridgeClientSessionToDbSession,
+  mongoSessionRun
+} from '../../../../common/mongo/sessionRun';
 import { deleteSkillAllPackages } from '../package/storage';
 import { MongoAgentSkills } from '../model/schema';
-import { MongoAgentSkillsVersion } from '../version/schema';
 import { findSkillAndAllChildren } from '../manage/folder';
 import { deleteChatResourcesBySource } from '../../../chat/delete';
 import { ChatSourceTypeEnum } from '@fastgpt/global/core/chat/constants';
@@ -32,7 +36,6 @@ const deleteSkillExternalData = async ({
     fn: async (skill) => {
       const skillId = String(skill._id);
       await deleteSkillAllPackages(teamId, skillId);
-      await removeImageByPath(skill.avatar);
     },
     batchSize: 3
   });
@@ -110,7 +113,15 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
     await deleteSkillExternalData({ teamId, skills });
 
     await mongoSessionRun(async (session) => {
-      await MongoAgentSkillsVersion.deleteMany({ skillId: { $in: skillIds } }, { session });
+      // 头像删除（S3 写延迟 TTL / 历史 Mongo 图片删除）随最终硬删事务原子提交。
+      for (const skill of skills) {
+        await removeImageByPath(skill.avatar, session);
+      }
+
+      await injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
+        skillIds,
+        tx: bridgeClientSessionToDbSession(session, 'main')
+      });
 
       await resourcePermissionRepo.deleteByResources({
         teamId,

@@ -4,7 +4,8 @@ import {
   AddRawTextBufferParamsSchema,
   type GetRawTextBufferParams
 } from './type';
-import { MongoS3TTL } from '../../models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { addMinutes } from 'date-fns';
 import { getFileS3Key } from '../../utils';
 import { decodeS3Filename, encodeS3Filename, getS3UploadContentDisposition } from '../../filename';
@@ -33,7 +34,7 @@ export class S3RawTextSource extends S3PrivateBucket {
     const key = getFileS3Key.rawText({ hash, customPdfParse, sangforFileParseConfig });
     const buffer = Buffer.from(text);
 
-    await MongoS3TTL.create({
+    await injectRepo(S3TtlRepoToken).create({
       minioKey: key,
       bucketName: this.bucketName,
       expiredTime: addMinutes(new Date(), 20)

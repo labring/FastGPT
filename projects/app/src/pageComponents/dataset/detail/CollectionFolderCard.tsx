@@ -30,7 +30,7 @@ import {
 import { isCollectionSyncChildrenEnabled } from '@fastgpt/global/core/dataset/collection/utils';
 
 /**
- * 计算目录侧栏「同步新增」开关的生效态，与 Pro 同步引擎优先级保持一致：
+ * 计算目录侧栏「目录同步」开关的生效态，与 Pro 同步引擎优先级保持一致：
  * 当知识库级 `syncAll` 为 true（含后端已兼容的存量 `SYSTEM_ROOT` 哨兵）时，
  * 即使局部导入补建的祖先目录 `syncChildren === false`，同步引擎仍会拉取该目录新增内容。
  */

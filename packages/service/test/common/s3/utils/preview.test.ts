@@ -54,26 +54,32 @@ describe('replaceS3KeyToPreviewUrl', () => {
     });
 
     it('null 应返回 null', async () => {
-      const result = await replaceS3KeyToPreviewUrl({
-        documentQuoteText: null as unknown as string,
-        expiry: expiredTime
-      });
+      const result = await Reflect.apply(replaceS3KeyToPreviewUrl, undefined, [
+        {
+          documentQuoteText: null,
+          expiry: expiredTime
+        }
+      ]);
       expect(result).toBe(null);
     });
 
     it('undefined 应返回 undefined', async () => {
-      const result = await replaceS3KeyToPreviewUrl({
-        documentQuoteText: undefined as unknown as string,
-        expiry: expiredTime
-      });
+      const result = await Reflect.apply(replaceS3KeyToPreviewUrl, undefined, [
+        {
+          documentQuoteText: undefined,
+          expiry: expiredTime
+        }
+      ]);
       expect(result).toBe(undefined);
     });
 
     it('非字符串类型应原样返回', async () => {
-      const result = await replaceS3KeyToPreviewUrl({
-        documentQuoteText: 123 as unknown as string,
-        expiry: expiredTime
-      });
+      const result = await Reflect.apply(replaceS3KeyToPreviewUrl, undefined, [
+        {
+          documentQuoteText: 123,
+          expiry: expiredTime
+        }
+      ]);
       expect(result).toBe(123);
     });
   });

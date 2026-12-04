@@ -9,10 +9,21 @@ import {
   PermissionSyncDeadlineError
 } from '@fastgpt/service/core/dataset/apiDataset/permission/utils';
 
-const createRequest = (results: Record<string, unknown>) =>
-  ({
-    getFileDetail: async ({ apiFileId }: { apiFileId: string }) => results[apiFileId]
-  }) as unknown as Parameters<typeof fetchCustomApiFilePermissions>[0]['request'];
+type CustomApiDatasetRequest = Parameters<typeof fetchCustomApiFilePermissions>[0]['request'];
+type FileDetailResult = Awaited<ReturnType<CustomApiDatasetRequest['getFileDetail']>>;
+
+const createRequestStub = (
+  getFileDetail: (params: { apiFileId: string }) => Promise<unknown>
+): CustomApiDatasetRequest => ({
+  getFileContent: vi.fn(),
+  listFiles: vi.fn(),
+  getFilePreviewUrl: vi.fn(),
+  getFileRawId: (id) => id,
+  getFileDetail: (params) => getFileDetail(params) as Promise<FileDetailResult>
+});
+
+const createRequest = (results: Record<string, unknown>): CustomApiDatasetRequest =>
+  createRequestStub(async ({ apiFileId }) => results[apiFileId]);
 
 const RATE_LIMIT = { success: false, code: 'RATE_LIMIT', message: 'too many requests' };
 const OK_EMPTY = { success: true, data: { id: 'x', permissions: [] } };
@@ -122,9 +133,7 @@ describe('fetchCustomApiFilePermissions', () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
-      const request = {
-        getFileDetail: () => new Promise(() => {})
-      } as unknown as Parameters<typeof fetchCustomApiFilePermissions>[0]['request'];
+      const request = createRequestStub(() => new Promise(() => {}));
 
       // 预算远小于单请求超时上限：本次请求超时即代表整轮截止已到，不能记成节点失败
       const assertion = expect(
@@ -146,10 +155,9 @@ describe('fetchCustomApiFilePermissions', () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
-      const request = {
-        getFileDetail: ({ apiFileId }: { apiFileId: string }) =>
-          apiFileId === 'slow' ? new Promise(() => {}) : Promise.resolve(OK_EMPTY)
-      } as unknown as Parameters<typeof fetchCustomApiFilePermissions>[0]['request'];
+      const request = createRequestStub(({ apiFileId }) =>
+        apiFileId === 'slow' ? new Promise(() => {}) : Promise.resolve(OK_EMPTY)
+      );
 
       const promise = fetchCustomApiFilePermissions({
         request,

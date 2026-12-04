@@ -184,7 +184,7 @@ describe('filterSensitiveNodesData', () => {
       'http-set-secret',
       'http-set-child-secret'
     ];
-    const nodes = [
+    const nodes: StoreNodeItemType[] = [
       {
         nodeId: 'agent-1',
         flowNodeType: FlowNodeTypeEnum.agent,
@@ -253,7 +253,7 @@ describe('filterSensitiveNodesData', () => {
           }
         ],
         outputs: []
-      } as unknown as StoreNodeItemType
+      }
     ];
 
     const exported = filterSensitiveNodesData(nodes);

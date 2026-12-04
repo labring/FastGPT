@@ -41,12 +41,18 @@ describe('getAIChatDisplayGroups', () => {
   it('ignores invalid old Ask payloads without losing surrounding text', () => {
     const legacy = {
       interactive: { type: 'agentAsk', params: { options: ['A', 'B'] } }
-    } as unknown as AIChatItemValueItemType;
-    const result = getAIChatDisplayGroups({
-      chatValue: [before, legacy, after],
-      isLastChild: true,
-      isChatting: false
-    });
+    };
+    const result: ReturnType<typeof getAIChatDisplayGroups> = Reflect.apply(
+      getAIChatDisplayGroups,
+      undefined,
+      [
+        {
+          chatValue: [before, legacy, after],
+          isLastChild: true,
+          isChatting: false
+        }
+      ]
+    );
     expect(result.flatMap((group) => group.values).filter((value) => value.text)).toEqual([
       before,
       after

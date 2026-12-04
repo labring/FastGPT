@@ -26,13 +26,24 @@ const input = {
   params: { teamName: 'Team', oldOwnerName: 'Old owner', newOwnerName: 'New owner' }
 };
 
+const mockAuditDoc = new MongoTeamAudit({
+  teamId: '68ad85a7463006c963799a05',
+  tmbId: '68ad85a7463006c963799a05',
+  event: AuditEventEnum.TRANSFER_TEAM_OWNERSHIP
+});
+
+const createSpy = () =>
+  vi
+    .spyOn(MongoTeamAudit, 'create')
+    .mockResolvedValue([mockAuditDoc] as Awaited<ReturnType<typeof MongoTeamAudit.create>>);
+
 describe('addAuditLog', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
   it('writes audit metadata', async () => {
-    const create = vi.spyOn(MongoTeamAudit, 'create').mockResolvedValue(undefined as never);
+    const create = createSpy();
     await expect(addAuditLog(input)).resolves.toBeUndefined();
     expect(create).toHaveBeenCalledWith({
       teamId: input.teamId,
@@ -43,7 +54,7 @@ describe('addAuditLog', () => {
   });
 
   it('writes structured resources separately from display metadata', async () => {
-    const create = vi.spyOn(MongoTeamAudit, 'create').mockResolvedValue(undefined as never);
+    const create = createSpy();
     const resources = [
       buildAppAuditResource({
         _id: '68ad85a7463006c963799a05',
@@ -65,7 +76,7 @@ describe('addAuditLog', () => {
   });
 
   it('writes a system-scoped audit without a member ID', async () => {
-    const create = vi.spyOn(MongoTeamAudit, 'create').mockResolvedValue(undefined as never);
+    const create = createSpy();
     const params = { name: 'System', datasetName: 'Dataset', datasetType: 'dataset' };
 
     await expect(
@@ -86,10 +97,7 @@ describe('addAuditLog', () => {
   });
 
   it('retries temporary write failures', async () => {
-    const create = vi
-      .spyOn(MongoTeamAudit, 'create')
-      .mockRejectedValueOnce(new Error('temporary failure'))
-      .mockResolvedValue(undefined as never);
+    const create = createSpy().mockRejectedValueOnce(new Error('temporary failure'));
     await expect(addAuditLog(input)).resolves.toBeUndefined();
     expect(create).toHaveBeenCalledTimes(2);
   });
@@ -107,7 +115,9 @@ describe('addAuditLogs', () => {
   });
 
   it('preserves resource associations and accepts entries without resources in one batch', async () => {
-    const insertMany = vi.spyOn(MongoTeamAudit, 'insertMany').mockResolvedValue([] as never);
+    const insertMany = vi
+      .spyOn(MongoTeamAudit, 'insertMany')
+      .mockResolvedValue([] as Awaited<ReturnType<typeof MongoTeamAudit.insertMany>>);
     const resources = [
       buildDatasetAuditResource({
         _id: '68ad85a7463006c963799a05',

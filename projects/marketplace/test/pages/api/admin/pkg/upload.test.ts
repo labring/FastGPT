@@ -10,8 +10,8 @@ const multerMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../../src/service/tool/upload', () => uploadMocks);
-vi.mock('@fastgpt/service/common/file/multer', () => ({
-  multer: multerMocks
+vi.mock('@fastgpt/service/common/file/multerCore', () => ({
+  createMulter: () => multerMocks
 }));
 vi.mock('../../../../../src/service/auth', () => ({
   AUTH_TOKEN: 'marketplace-token',

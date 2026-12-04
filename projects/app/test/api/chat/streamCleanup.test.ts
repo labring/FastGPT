@@ -1,5 +1,5 @@
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import type { NextApiRequest, NextApiResponse } from 'next';
+import type { NextApiRequest } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -115,7 +115,9 @@ describe.each([
 
     return {
       response,
-      result: handler(request, response as unknown as NextApiResponse)
+      result: (async (): Promise<void> => {
+        await Reflect.apply(handler, undefined, [request, response]);
+      })()
     };
   };
 

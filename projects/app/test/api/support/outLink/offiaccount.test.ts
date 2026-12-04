@@ -1,19 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ApiRequestProps, ApiResponseType } from '@fastgpt/next/type';
 import { forwardOffiaccount } from '@fastgpt/service/thirdProvider/fastgptPro/api';
 import handler from '@/pages/api/support/outLink/offiaccount/[token]';
 
-vi.mock('@fastgpt/service/thirdProvider/fastgptPro/api', () => ({
+const mocks = vi.hoisted(() => ({
   forwardOffiaccount: vi.fn()
+}));
+
+vi.mock('@fastgpt/service/thirdProvider/fastgptPro/api', () => ({
+  forwardOffiaccount: mocks.forwardOffiaccount
 }));
 
 describe('Official account outlink proxy', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('forwards an encrypted passive reply exactly once', async () => {
-    vi.mocked(forwardOffiaccount).mockResolvedValue({
+    mocks.forwardOffiaccount.mockResolvedValue({
       data: { data: { message: 'encrypted-response' } }
-    } as any);
+    });
     const req = {
       method: 'POST',
       query: {
@@ -23,10 +26,10 @@ describe('Official account outlink proxy', () => {
         nonce: 'nonce'
       },
       body: '<xml><Encrypt>encrypted-body</Encrypt></xml>'
-    } as any as ApiRequestProps<any, any>;
-    const res = { send: vi.fn() } as any as ApiResponseType<any>;
+    };
+    const res = { send: vi.fn() };
 
-    await handler(req, res);
+    await Reflect.apply(handler, undefined, [req, res]);
 
     expect(forwardOffiaccount).toHaveBeenCalledWith({
       token: 'share-id',

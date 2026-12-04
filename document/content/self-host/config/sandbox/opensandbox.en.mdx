@@ -1,186 +1,313 @@
 ---
 title: OpenSandbox Configuration
-description: Deploy and configure OpenSandbox and Agent Sandbox Proxy for isolated code execution in FastGPT.
+description: Deploy and configure FastGPT V4.18.0+ Agent Sandbox with OpenSandbox, Docker Compose, Nginx reverse proxy, Admin settings, and troubleshooting.
 ---
 
 import { Alert } from '@/components/docs/Alert';
 
-<Alert icon="⚠️" context="warning">
-  OpenSandbox does not provide network isolation by default. Add your own network isolation policy
-  if your environment requires it.
+**OpenSandbox** provides persistent virtual machine sandboxes for FastGPT's **Chat Agent V2**, **Workflow Agent**, **Workflow Assisted Generation**, and **Skill** editing and debugging. It is **fully available in both Community and Commercial editions**, including Admin configuration and the Sandbox Operations Dashboard.
+
+<Alert icon="💡" context="info">
+
+- **Agent Sandbox vs. Code Sandbox**: The Workflow **Code Execution** node uses a separate lightweight, stateless `Code Sandbox`. This page covers the stateful **Agent Sandbox (Virtual Machine)** with persistent workspace files, dependency installation, live HTML preview, and an interactive terminal.
+- **V4.18.0+ Unified Admin Config**: Starting in V4.18.0, `OpenSandbox` is the unified sandbox runtime (`sealosdevbox` has been retired). All settings live in **Admin → Subservices → Agent Sandbox** (shared between `fastgpt-app` and `fastgpt-pro`), and legacy `AGENT_SANDBOX_*` environment variables are no longer read at runtime (except `AGENT_SANDBOX_SHOW_FREE_TIP`). For V4.17.x or earlier, follow your release template and the [legacy environment variables reference](/en/self-host/config/env).
+
 </Alert>
 
-OpenSandbox is designed for self-hosted Agent and Skill sandbox runtimes. FastGPT creates sandboxes through OpenSandbox Server, while Agent Sandbox Proxy provides browser access to files, terminals, and previews.
+## 5-Minute Quick Start (Docker Compose)
 
-## Docker Compose Configuration
+### Step 1: Pull Images and Start Services
 
-The latest Docker Compose file already includes OpenSandbox Server, Volume Manager, Agent Sandbox Proxy, and the sandbox runtime images. You do not need to merge any additional YAML files.
+Official Docker Compose templates include `fastgpt-opensandbox-server`, `fastgpt-volume-manager`, and `fastgpt-agent-sandbox-proxy` (mapped to host port `3006`) out of the box:
 
-[View the latest docker-compose.yml (PgVector, global registries)](/deploy/docker/main/global/docker-compose.pg.yml)
+- [View the latest docker-compose.yml (PgVector, global registries)](/deploy/docker/main/global/docker-compose.pg.yml)
+- See [Deploy with Docker Compose](/en/self-host/deploy/docker) for other vector databases and China Mainland registries.
 
-See [Deploy with Docker Compose](/en/self-host/deploy/docker) for other vector databases and China Mainland registries.
+Run the following commands in your Compose directory to pre-pull runtime images (avoiding slow downloads on your first Agent run) and start the stack:
 
-## Environment Variables
+```bash
+# Pre-pull sandbox runtime, execd, and egress images
+docker compose --profile prepull pull
 
-The Docker Compose YAML files include default values. This section documents each variable. This page tracks the latest configuration; older releases may differ, so check the YAML for the corresponding older release when needed.
-
-### OpenSandbox Service
-
-Review these settings in the Compose file for your environment:
-
-| Setting                       | Description                                                                                                                  |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `x-volume-manager-auth-token` | Volume Manager token. It must match `AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_TOKEN` in FastGPT.                             |
-| `[server].api_key`            | OpenSandbox Server API key. It must match `AGENT_SANDBOX_OPENSANDBOX_API_KEY` in FastGPT.                                    |
-| `[docker].host_ip`            | Host address that sandbox endpoints expose to the proxy. Use the host's internal IP or `host.docker.internal`.               |
-| Docker socket mount           | The Docker runtime requires the host Docker socket. The default is `/var/run/docker.sock`; use the actual path if different. |
-
-If the host uses `HTTP_PROXY` or `HTTPS_PROXY`, explicitly set `NO_PROXY` and `no_proxy` for OpenSandbox Server and Volume Manager. Include at least `localhost,127.0.0.1,127.0.0.0/8,fastgpt-app,fastgpt-opensandbox-server,fastgpt-volume-manager,fastgpt-agent-sandbox-proxy,host.docker.internal` so internal requests do not go through the proxy.
-
-### Agent Sandbox Proxy Service
-
-| Variable                           | Default                                  | Description                                                                                                                                            |
-| ---------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `PORT`                             | `1006`                                   | Proxy container port, mapped to port `3006` on the host by default.                                                                                    |
-| `PREVIEW_PORT`                     | Same as `PORT`                           | Starting in 4.16, sets a separate HTTP preview listener; update the host port mapping and the preview URL on the Agent Sandbox admin page accordingly. |
-| `AGENT_SANDBOX_PROXY_SECRET`       | None                                     | Secret shared with the FastGPT main service. Must be at least 32 characters.                                                                           |
-| `FASTGPT_APP_URL`                  | `http://localhost:3000`                  | Internal FastGPT URL used by the proxy. The official Compose template sets it to `http://fastgpt-app:3000`.                                            |
-| `FASTGPT_APP_REQUEST_TIMEOUT_SECS` | `10`                                     | Timeout for proxy requests to FastGPT, in seconds. The official Compose template sets it to `60`. Increase for slow cold starts.                       |
-| `RUST_LOG`                         | `info,fastgpt_agent_sandbox_proxy=debug` | Proxy service log level.                                                                                                                               |
-
-Starting in 4.16, WebSocket and HTTP preview traffic use the same port by default. If your gateway cannot route both protocols on one port, set `PREVIEW_PORT` to another container port (for example, `1007`), change the Compose mapping to `3007:1007`, and point the preview URL on the Agent Sandbox admin page to port 3007.
-
-### fastgpt-app Service
-
-Configure the proxy WebSocket URL, HTTP preview URL, and shared secret together in **Admin → Subservices → Agent Sandbox**. Legacy proxy ENV values are imported once during upgrade; runtime then uses the saved configuration. The standalone Proxy still requires its own matching `AGENT_SANDBOX_PROXY_SECRET` ENV value.
-
-Configure these variables in the Compose file's `x-agent-sandbox-config` anchor so `fastgpt-app` and `fastgpt-pro` share the OpenSandbox settings:
-
-```dotenv
-AGENT_SANDBOX_PROVIDER=opensandbox
-
-# Internal OpenSandbox Server URL and API key
-AGENT_SANDBOX_OPENSANDBOX_BASEURL=http://fastgpt-opensandbox-server:8090
-AGENT_SANDBOX_OPENSANDBOX_API_KEY=replace_with_opensandbox_api_key
-AGENT_SANDBOX_OPENSANDBOX_RUNTIME=docker
-AGENT_SANDBOX_OPENSANDBOX_IMAGE=ghcr.io/labring/fastgpt-agent-sandbox:v0.4.0
-AGENT_SANDBOX_OPENSANDBOX_USE_SERVER_PROXY=true
-
-# Volume Manager URL, token, and persistent volume name prefix
-AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_URL=http://fastgpt-volume-manager:3000
-AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_TOKEN=replace_with_volume_manager_token
-AGENT_SANDBOX_OPENSANDBOX_VOLUME_NAME_PREFIX=fastgpt-session
-
-# Configure proxy URLs and the shared secret on the Agent Sandbox admin page.
-
-# Per-sandbox resource limits
-AGENT_SANDBOX_CPU_COUNT=1
-AGENT_SANDBOX_MEMORY_MIB=2048
-AGENT_SANDBOX_STORAGE_SIZE_GI=1
+# Start all services
+docker compose up -d
 ```
 
-### Runtime Images and CPU Architectures
+- If the host sets `HTTP_PROXY` / `HTTPS_PROXY`, ensure `NO_PROXY` / `no_proxy` excludes internal services: `localhost,127.0.0.1,::1,fastgpt-app,fastgpt-opensandbox-server,fastgpt-volume-manager,fastgpt-agent-sandbox-proxy,host.docker.internal`.
+- On OrbStack or Rootless Docker hosts, replace `/var/run/docker.sock` in Compose with your actual Docker socket path.
 
-`AGENT_SANDBOX_OPENSANDBOX_IMAGE` is the full runtime image reference used when OpenSandbox creates an Agent Sandbox. The standard `fastgpt-agent-sandbox` image runs as a non-root user and is suitable for the default case. When a sandbox must modify `/etc/apt` or install apt packages, use the `fastgpt-agent-sandbox-root` image and configure `AGENT_SANDBOX_APT_MIRROR` as well.
+### Step 2: Fill Required Settings in Admin
 
-Each official image tag includes both `amd64` and `arm64` variants. Both architectures use the same environment variable configuration, and Docker selects the matching variant based on the architecture of the host running OpenSandbox Server:
+Sign in as `root`, navigate to **Admin → Subservices → Agent Sandbox**, toggle **Enable Agent Sandbox**, and complete the required fields (Docker Compose defaults shown below):
 
-| Use case | Image                                               |
-| -------- | --------------------------------------------------- |
-| Non-root | `ghcr.io/labring/fastgpt-agent-sandbox:v0.4.0`      |
-| Root     | `ghcr.io/labring/fastgpt-agent-sandbox-root:v0.4.0` |
+| Section                       | Setting                          | Docker Compose Reference                                                               | Notes                                                                   |
+| ----------------------------- | -------------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| **Connection & Connectivity** | **OpenSandbox Service URL**      | `http://fastgpt-opensandbox-server:8090`                                               | Internal base URL of OpenSandbox Server                                 |
+| **Connection & Connectivity** | **OpenSandbox API Key**          | `fastgpt-opensandbox-api-key`                                                          | Must match `[server].api_key` in OpenSandbox `config.toml`              |
+| **Connection & Connectivity** | **Container Runtime**            | `Docker`                                                                               | Keep `Docker` as the container runtime                                  |
+| **Connection & Connectivity** | **Use Reverse Proxy Mode**       | On                                                                                     | Keep enabled to tunnel sandbox traffic through OpenSandbox Server Proxy |
+| **Connection & Connectivity** | **Default Container Image**      | `ghcr.io/labring/fastgpt-agent-sandbox:v0.5.0`                                         | Base sandbox image pullable by your OpenSandbox host                    |
+| **Connection & Connectivity** | **Storage Volume Manager URL**   | `http://fastgpt-volume-manager:3000`                                                   | Internal base URL of Volume Manager                                     |
+| **Connection & Connectivity** | **Storage Volume Manager Token** | Match `VM_AUTH_TOKEN`                                                                  | Shared bearer token for volume provisioning, resize, and cleanup        |
+| **Proxy connection**          | **WebSocket proxy URL**          | Local test `ws://<HOST_IP>:3006`<br />Production `wss://sandbox-proxy.example.com`     | Browser-reachable WebSocket URL for the file tree and terminal          |
+| **Proxy connection**          | **File preview proxy URL**       | Local test `http://<HOST_IP>:3006`<br />Production `https://sandbox-proxy.example.com` | Browser-reachable HTTP(S) URL for HTML and file previews                |
+| **Proxy connection**          | **Shared proxy secret**          | >= 32 characters (match `AGENT_SANDBOX_PROXY_SECRET`)                                  | Update and restart `fastgpt-agent-sandbox-proxy` whenever you rotate it |
 
-To use the China Mainland mirror for the FastGPT runtime images above, replace `ghcr.io/labring` with `ghcr.dockerproxy.net/labring`. If you use a private registry, make sure each tag preserves both the `amd64` and `arm64` manifests. If the registry provides only a single-architecture image, set `AGENT_SANDBOX_OPENSANDBOX_IMAGE` to an image matching the architecture of the OpenSandbox Server host.
+### Step 3: Run Connectivity Tests and Verify
 
-`AGENT_SANDBOX_OPENSANDBOX_API_KEY` must match `[server].api_key`, `AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_TOKEN` must match `x-volume-manager-auth-token`, and the shared secret on the Agent Sandbox admin page must match the standalone Proxy service's `AGENT_SANDBOX_PROXY_SECRET`.
+1. Click **Connectivity test** next to **OpenSandbox Service URL**, **Storage Volume Manager URL**, **WebSocket proxy URL**, and **File preview proxy URL**, and confirm every check succeeds.
+2. Click **Save**.
+3. Open any **Chat Agent V2**, enable **Computer** on the left panel, and send a task (such as "Plot a sine wave with Python and generate an HTML report"). You will see live readiness status and open the file manager to browse, preview, or download outputs. To verify the interactive terminal, open any **Skill** editing workspace under **Studio → Skill** and use its bottom terminal.
 
-Configure the WebSocket URL (`ws://` or `wss://`), HTTP preview URL (`http://` or `https://`), and shared secret in **Admin → Subservices → Agent Sandbox**. App and Pro read the same saved configuration. The secret must contain at least 32 characters and match the standalone Proxy service's `AGENT_SANDBOX_PROXY_SECRET`.
+---
+
+## Production Setup: Dedicated Domain & Nginx Reverse Proxy
+
+For production deployments, host `fastgpt-agent-sandbox-proxy` on its own domain (for example, `https://sandbox-proxy.example.com` when FastGPT runs at `https://fastgpt.example.com`).
 
 <Alert icon="⚠️" context="warning">
-  Host the preview proxy on an origin separate from the FastGPT application, using a different
-  scheme, host, or port. Sandbox HTML may contain user-generated scripts. If previews share the
-  application origin, those scripts may be able to access application credentials or APIs.
+
+- **Separate Origin Required**: **File preview proxy URL** must have a different origin (scheme, domain, or port) from your main FastGPT site. User- or AI-generated HTML files may execute JavaScript that would gain access to FastGPT credentials if served on the same origin.
+- **HTTPS / WSS Matching**: When FastGPT runs behind HTTPS, **WebSocket proxy URL** must use `wss://` and **File preview proxy URL** must use `https://`.
+- **Preview Link Scope**: Preview URLs are temporary read-only links valid for 2 hours and grant access to relative paths within that sandbox workspace. Multi-file HTML outputs should reference assets with relative paths (`./assets/app.js`) rather than root `/assets/...` paths.
+
 </Alert>
 
-Preview URLs are temporary, read-only bearer capabilities. Anyone with a URL can change its path to read other files in the same Sandbox Workspace while the URL remains valid. Do not share preview URLs with users who should not have access to that Workspace.
+Copy-ready **Nginx** configuration proxying `sandbox-proxy.example.com` to `127.0.0.1:3006`:
 
-When upgrading from an earlier Volume Manager release, set `AGENT_SANDBOX_OPENSANDBOX_VOLUME_NAME_PREFIX` to the previous `VM_VOLUME_NAME_PREFIX` value so existing persistent volumes can still be cleaned up by their original names.
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name sandbox-proxy.example.com;
 
-## Additional Configuration
+    ssl_certificate     /etc/nginx/ssl/sandbox-proxy.crt;
+    ssl_certificate_key /etc/nginx/ssl/sandbox-proxy.key;
 
-### Custom Package Registries
+    # Match large WebSocket frames and uploads
+    client_max_body_size 64m;
 
-Configure package registries in both `fastgpt-app` and `fastgpt-pro` when sandboxes need to install npm, Python, or apt dependencies:
+    # WebSocket channels: file manager (/fs) and terminal (/terminal)
+    location ~ ^/(fs|terminal)$ {
+        proxy_pass http://127.0.0.1:3006;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
 
-```dotenv
-AGENT_SANDBOX_NPM_REGISTRY=https://registry.npmmirror.com
-AGENT_SANDBOX_PYPI_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-# Ubuntu amd64 example; use ubuntu-ports for Ubuntu arm64 as described below
-AGENT_SANDBOX_APT_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu
+    # HTTP file and HTML preview endpoints
+    location /preview/ {
+        proxy_pass http://127.0.0.1:3006;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+    }
+
+    # Health check
+    location = /health {
+        proxy_pass http://127.0.0.1:3006;
+    }
+}
 ```
 
-`AGENT_SANDBOX_NPM_REGISTRY` and `AGENT_SANDBOX_PYPI_INDEX_URL` apply to all runtime images. `AGENT_SANDBOX_APT_MIRROR` is effective only for root Agent sandboxes and must point directly to the apt repository root.
+- If your ingress or gateway cannot serve WebSocket and HTTP previews on the same port, set `PREVIEW_PORT` (for example `1007`) on `fastgpt-agent-sandbox-proxy` and map **File preview proxy URL** to the separate listener.
 
-The apt mirror URL is not selected automatically based on the runtime image architecture. Select the corresponding Ubuntu repository path:
+---
 
-```dotenv
-# Ubuntu amd64 / x86_64
-AGENT_SANDBOX_APT_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu
+## Optional Configuration
 
-# Ubuntu arm64 / aarch64
-AGENT_SANDBOX_APT_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports
+### 1. Companion Images and Non-Root vs. Root
+
+Recommended V4.18.0 companion image versions (official tags publish dual-architecture `amd64` and `arm64` manifests):
+
+| Component                           | China Mainland Registry                                         | Global Registry                                | Recommended Tag |
+| ----------------------------------- | --------------------------------------------------------------- | ---------------------------------------------- | --------------- |
+| Sandbox Runtime (non-root)          | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox`            | `ghcr.io/labring/fastgpt-agent-sandbox`        | `v0.5.0`        |
+| Sandbox Runtime (root)              | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-root`       | `ghcr.io/labring/fastgpt-agent-sandbox-root`   | `v0.5.0`        |
+| Volume Manager                      | `ghcr.dockerproxy.net/labring/fastgpt-agent-volume-manager`     | `ghcr.io/labring/fastgpt-agent-volume-manager` | `v0.5.0`        |
+| Agent Sandbox Proxy                 | `ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-proxy`      | `ghcr.io/labring/fastgpt-agent-sandbox-proxy`  | `v0.5.0`        |
+| OpenSandbox Server / Execd / Egress | `sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/*` | `opensandbox/*`                                | `release-1.3.0` |
+
+- **Non-root by default**: Use `fastgpt-agent-sandbox` (runs as `uid=10001`). Switch to `fastgpt-agent-sandbox-root` only if sandboxes need `apt-get install` or **APT Mirror URL** support (`root`'s home maps to `/home/sandbox`).
+- **Seamless image upgrades**: Updating **Default Container Image** in Admin automatically recreates existing sandboxes in place with the new image on their next turn while keeping `/home/sandbox` persistent volume mounts intact. Workspace files and user-level data inside `/home/sandbox` are preserved, whereas system-level dependencies installed outside `/home/sandbox` (for example via `apt` or global system packages in the `root` image) are reset on container recreation and should be provided by the new image, App Startup Script, or Skill `entrypoint.sh`.
+
+### 2. Resource Specs, Lifecycle, and Quotas
+
+All options below appear in **Admin → Subservices → Agent Sandbox** with ready-to-use defaults:
+
+| Setting                                  | Default           | Description & Recommended Range                                                                                                        |
+| ---------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **CPU Cores (Core)**                     | `1`               | Per-sandbox CPU limit (`0.5–32`, step `0.5`)                                                                                           |
+| **Memory (MiB)**                         | `2048`            | Per-sandbox RAM limit (`512–65536`, step `512`)                                                                                        |
+| **App Chat Storage Limit (Gi)**          | `1`               | Storage ceiling (`1–200` Gi) for App Chat and Workflow sandboxes                                                                       |
+| **Dev & Debug Storage Limit (Gi)**       | `1`               | Storage ceiling (`1–200` Gi) for Skill editing and Workflow Builder, plus Skill upload/publish/export size limits                      |
+| **Auto-suspend When Idle (Minutes)**     | `60`              | Stops compute containers after idle threshold while keeping persistent volumes (`5–1440` minutes)                                      |
+| **Auto-archive After Inactivity (Days)** | `7`               | Archives suspended workspaces to S3 object storage and releases local volumes after inactivity (`1–365` days)                          |
+| **System Active Sandbox Instances**      | `100`             | Platform-wide active/starting instance pool (`0–500`; paused and archived sandboxes do not count toward quota)                         |
+| **Active Sandbox Instances per Team**    | Unlimited         | Leave empty for unlimited, or specify `1–100000`                                                                                       |
+| **Storage Volume Name Prefix**           | `fastgpt-session` | Prefix for newly created volumes (`a–z`, `0–9`, `-`); keep your existing `AGENT_SANDBOX_OPENSANDBOX_VOLUME_NAME_PREFIX` when upgrading |
+
+### 3. Package Mirror Acceleration
+
+If your servers operate behind regional registries or corporate mirrors, configure mirrors directly in Admin (editing or clearing mirrors safely restores original container files without overwriting user customizations):
+
+- **NPM Registry URL**: For example `https://registry.npmmirror.com` (applies to `npm`, `yarn`, and `bun`).
+- **PyPI Index URL**: For example `https://pypi.tuna.tsinghua.edu.cn/simple` (applies to `pip` and `uv`).
+- **APT Mirror URL (`root` image only)**: Enter the repository root URL (without `dists/`):
+  - **Debian (official `fastgpt-agent-sandbox-root` uses Debian 13 `trixie`)**: Provide the main Debian mirror root (e.g., `https://mirrors.tuna.tsinghua.edu.cn/debian`); security updates derive automatically across both `amd64` and `arm64`.
+  - **Ubuntu (custom derived images)**: Use `.../ubuntu` on `amd64` or `.../ubuntu-ports` on `arm64`.
+
+### 4. Network Isolation & Outbound Proxies
+
+<Alert icon="⚠️" context="warning">
+
+Verify network isolation and proxy settings before going live:
+
+- **Built-in private network isolation**: FastGPT automatically attaches built-in egress rules allowing public destinations while blocking loopback, RFC1918 private networks, `100.64.0.0/10`, cloud metadata (`169.254.0.0/16`), and host aliases. OpenSandbox Server must set `[egress] mode = "dns+nft"`.
+- **Enterprise upstream proxies**: Any upstream HTTP/HTTPS proxy used by sandboxes must itself block loopback, private, and metadata CIDRs.
+
+</Alert>
+
+To route sandbox outbound traffic through an enterprise upstream proxy, turn on **Enable OpenSandbox Egress Proxy** in Admin and add `[egress.upstream_proxy]` to OpenSandbox Server's `config.toml`:
+
+```toml
+[egress]
+mode = "dns+nft"
+
+[egress.upstream_proxy]
+url = "http://proxy.corp.local:3128"
+# Optional: proxy authorization header
+# authorization = "Basic <base64>"
+# Optional: absolute host path to custom CA certificate for the proxy
+# ca_cert_path = "/etc/ssl/certs/proxy-ca.pem"
 ```
 
-Use the [Ubuntu mirror guide](https://mirrors.tuna.tsinghua.edu.cn/help/ubuntu/) and [Ubuntu Ports mirror guide](https://mirrors.tuna.tsinghua.edu.cn/help/ubuntu-ports/) to confirm paths for other Ubuntu releases. With another mirror provider, use its standard Ubuntu or Ubuntu Ports repository path for the target architecture.
+<Alert icon="⚠️" context="warning">
 
-FastGPT reads `/etc/os-release` and generates or overwrites `/etc/apt/sources.list.d/ubuntu.sources` based on the Ubuntu version and codename. The file includes the main repository, updates, backports, and security. Before overwriting an existing sources file, FastGPT creates a `.copy` backup. When the variable is removed, files with a backup are restored and files without a backup are left unchanged. Initialization does not run `apt-get update`.
+Switch both sides in order inside a maintenance window to avoid `HTTP 400` errors on sandbox creation:
 
-### Resource and Lifecycle Settings
+- **When enabling**: Turn on **Enable OpenSandbox Egress Proxy** and save in Admin first → then add `[egress.upstream_proxy]` to OpenSandbox `config.toml` and restart OpenSandbox.
+- **When disabling or rolling back**: Remove `[egress.upstream_proxy]` from `config.toml` and restart OpenSandbox first → then turn off the Admin toggle.
 
-In the Agent Sandbox admin form, select OpenSandbox and the Kubernetes runtime to show the CPU and memory overcommit factors, both defaulting to `1`. They are stored as `subservice.agentSandbox.opensandbox.cpuOvercommitFactor` and `memoryOvercommitFactor`. OpenSandbox Server v0.2.1 or later is required. Factors must be finite numbers of at least `1`. CPU requests are rounded down to millicores with a minimum of `1m`; memory requests are rounded down to MiB with a minimum of `1Mi`. Limits stay unchanged. The legacy `AGENT_SANDBOX_CPU_OVERCOMMIT_FACTOR` and `AGENT_SANDBOX_MEMORY_OVERCOMMIT_FACTOR` variables are read only once during the App upgrade migration, preserving existing form values. After migration, they are no longer runtime configuration sources.
+</Alert>
 
-After you change the factors, running sandboxes keep their existing resource settings. Newly created sandboxes automatically use the current factors, including sandboxes recreated after deletion or archival. Connecting to or resuming an existing sandbox does not reapply the factors.
+### 5. Disk Quota Enforcement & Recovery
 
-| Variable                                                     | Default    | Description                                                                                                                                                                |
-| ------------------------------------------------------------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AGENT_SANDBOX_CPU_COUNT`                                    | `1`        | Maximum CPU count for each Agent Sandbox.                                                                                                                                  |
-| `AGENT_SANDBOX_MEMORY_MIB`                                   | `2048`     | Maximum memory for each Agent Sandbox, in MiB.                                                                                                                             |
-| `AGENT_SANDBOX_STORAGE_SIZE_GI`                              | `1`        | Sandbox storage capacity, in Gi.                                                                                                                                           |
-| `subservice.agentSandbox.opensandbox.cpuOvercommitFactor`    | `1`        | Kubernetes runtime CPU overcommit factor: cpu requests = limits / factor. Values greater than 1 create Burstable QoS pods. Only applies to the opensandbox provider.       |
-| `subservice.agentSandbox.opensandbox.memoryOvercommitFactor` | `1`        | Kubernetes runtime memory overcommit factor: memory requests = limits / factor. Values greater than 1 create Burstable QoS pods. Only applies to the opensandbox provider. |
-| `AGENT_SANDBOX_WS_MAX_MESSAGE_BYTES`                         | `67108864` | Maximum IDE Agent WebSocket message size.                                                                                                                                  |
-| `AGENT_SANDBOX_WS_MAX_FRAME_BYTES`                           | `16777216` | Maximum IDE Agent WebSocket frame size.                                                                                                                                    |
-| `AGENT_SANDBOX_SUSPEND_MINUTES`                              | `60`       | Inactive minutes before a running sandbox is suspended.                                                                                                                    |
-| `AGENT_SANDBOX_ARCHIVE_INACTIVE_DAYS`                        | `7`        | Inactive days before a suspended sandbox is archived.                                                                                                                      |
+- FastGPT continuously tracks `$HOME` disk usage and enforces single-file size limits so containers cannot fill the host disk.
+- When a sandbox hits capacity, uploads, editor saves, and writes are rejected cleanly—**neither FastGPT nor the Agent ever deletes user files automatically**.
+- **Self-service recovery**:
+  - **Skill editing workspace**: Over-quota bottom terminals display a `[Disk Quota Exceeded]` banner in read-only recovery mode so developers can run `du -sh ~/*` and `rm` unneeded files. After freeing space, **open a new terminal tab** and wait a few seconds for writes to unlock.
+  - **Chat / Ops recovery**: Regular Chat and Agent debug modals do not include an interactive terminal—ask the Agent to inspect large files and delete unneeded items after confirmation, or ask an administrator to raise the storage ceiling in **Admin → Subservices → Agent Sandbox** (or clean up instances in **Admin → Ops Dashboard → Agent Sandbox**).
 
-## Configuration and Connection Troubleshooting
+---
 
-### Sandbox provider apiKey is required for opensandbox
+## Operations Dashboard & Routine Maintenance
 
-Check `AGENT_SANDBOX_OPENSANDBOX_API_KEY` and make sure it matches `[server].api_key` in `opensandbox-config`.
+Go to **Admin → Ops Dashboard → Agent Sandbox** (available in both Community and Commercial editions) for platform-wide management:
 
-### AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_URL is required
+- **Overview and alerts**: Track active system/team quota usage, warm persistent volumes, total S3 archive storage, top teams, and alerts for failed, outdated-image, or overdue sandboxes.
+- **Search and live health checks**: Filter by status (`Running`, `Stopped`, `Archived`, or transitional states), source (`Chat`, `Workflow Builder`, `Skill Edit`), issue type, or team, and probe live container and volume health in the detail drawer.
+- **Single and batch archiving**: Stop, archive, or permanently delete individual instances (`sandboxId` confirmation required for deletion), or click **Archive All** before maintenance or image rollouts to batch-archive paused (and optionally running) instances.
 
-Check `AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_URL` and `AGENT_SANDBOX_OPENSANDBOX_VOLUME_MANAGER_TOKEN`, and make sure Volume Manager is running.
+---
+
+## Upgrading from V4.17.x
+
+- **Automatic ENV-to-DB migration**: On upgrading to 4.18.0, legacy `AGENT_SANDBOX_*` environment variables import once into database-backed instance settings (existing Admin form values take precedence; modifying old ENVs afterward has no effect).
+- **Workspace path compatibility**: Default workspaces moved from `/workspace` to `/home/sandbox/workspace`, with a `/workspace` compatibility symlink preserved.
+- **Two-step manual upgrade tasks**: Deployments carrying legacy `sealosdevbox` sandboxes, old `/workspace` volumes, or old skill archives must follow the [V4.18.0 Release Notes](/en/self-host/upgrading/4-18/4180): run `20261117_migrate_sandbox_to_opensandbox` in **Admin → Version Upgrade**, verify file access and restores, and only then run `20261117_cleanup_legacy_sandbox_resources`.
+
+---
+
+## Troubleshooting
+
+### 1. Admin "Connectivity test" fails for OpenSandbox or Volume Manager
+
+- Enter only the base URL (no extra path, credentials, or query string) and confirm the key/token matches `api_key` or `VM_AUTH_TOKEN`.
+- Confirm containers share the same Docker network, can reach each other by service name, and exclude internal service names in `NO_PROXY`.
 
 <span id="agent_sandbox_proxy_url-or-agent_sandbox_preview_proxy_url-is-required" />
 
-### Agent Sandbox proxy configuration is missing
+### 2. "Agent Sandbox proxy configuration is missing"
 
-Configure the WebSocket URL (`ws://` or `wss://`), HTTP preview URL (`http://` or `https://`), and shared secret in **Admin → Subservices → Agent Sandbox**. App and Pro read the same saved configuration. The secret must contain at least 32 characters and match the standalone Proxy service's `AGENT_SANDBOX_PROXY_SECRET`.
+Complete **WebSocket proxy URL** (`ws://` or `wss://`), **File preview proxy URL** (`http://` or `https://`), and **Shared proxy secret** (>= 32 characters) under **Admin → Subservices → Agent Sandbox → Proxy connection**, matching `AGENT_SANDBOX_PROXY_SECRET` on `fastgpt-agent-sandbox-proxy`.
 
-### Browser WebSocket connection fails
+### 3. Browser WebSocket connection fails (file tree or terminal unavailable)
 
-Check that the proxy is reachable from the browser and that your reverse proxy supports WebSocket Upgrade. If FastGPT uses HTTPS, the WebSocket URL on the Agent Sandbox admin page should use `wss://`.
+- Confirm **WebSocket proxy URL** is directly reachable from browsers and uses `wss://` when FastGPT is served over HTTPS.
+- Verify your reverse proxy forwards `Upgrade` and `Connection: upgrade` headers and that port `3006` or your proxy domain is allowed by firewalls.
 
-### Proxy validation fails or returns 401
+### 4. Proxy returns 401 or validation errors
 
-Make sure the shared secret saved on the Agent Sandbox admin page matches the standalone Proxy service's `AGENT_SANDBOX_PROXY_SECRET` and contains at least 32 characters.
+Ensure **Shared proxy secret** in Admin matches `AGENT_SANDBOX_PROXY_SECRET` on `fastgpt-agent-sandbox-proxy` (>= 32 characters), and restart the Proxy container after editing secrets.
 
-### The sandbox is created, but the file tree or terminal does not connect
+### 5. Proxy cannot reach sandbox endpoints
 
-Make sure the WebSocket URL on the Agent Sandbox admin page is a browser-accessible `ws://` or `wss://` URL, and verify that host port `3006` or the corresponding domain is accessible.
+Check `[docker].host_ip` in OpenSandbox Server's `config.toml`. Returning `localhost` or `127.0.0.1` is unreachable from inside the Proxy container; set `host.docker.internal` (with `extra_hosts: ["host.docker.internal:host-gateway"]`) or the host's LAN IP.
 
-### Proxy cannot connect to the sandbox endpoint
+### 6. Disk quota exceeded
 
-Check `[docker].host_ip` in `opensandbox-config`. Sandbox endpoints that use `localhost` or `127.0.0.1` are not reachable from the proxy container. Use the host's internal IP or `host.docker.internal`.
+In a **Skill editing workspace**, open the bottom terminal (which starts in read-only recovery mode), run `du -sh ~/*` and `rm` to remove unneeded files, and open a new terminal tab to restore writes. In regular Chat or Agent debug views, ask the Agent to inspect usage and confirm deletions, or have an administrator raise the storage ceiling in **Admin → Subservices → Agent Sandbox** (or clean up instances in **Admin → Ops Dashboard → Agent Sandbox**).
+
+### 7. Sandbox creation returns HTTP 400 after enabling Docker outbound proxy
+
+This happens when **Enable OpenSandbox Egress Proxy** in Admin and `[egress.upstream_proxy]` in OpenSandbox `config.toml` are out of sync. Follow the step order under "Network Isolation & Outbound Proxies" and restart OpenSandbox Server.
+
+### 8. Actions fail with HTTP 409 (migration in progress)
+
+An unmigrated V4.17.x sandbox record exists for that session, so FastGPT blocks creating an empty volume. Run `20261117_migrate_sandbox_to_opensandbox` in **Admin → Version Upgrade**.
+
+### 9. Sandbox startup reports "work directory is not writable"
+
+If volume permissions look correct, the host Docker seccomp profile is likely blocking the startup check. See [General FAQ](/en/self-host/troubleshooting/faq) for diagnostic commands and the `[docker].seccomp_profile = "unconfined"` setting.
+
+---
+
+<details>
+<summary>View technical reference: components, 3-layer storage, and container env vars</summary>
+
+### Architecture Components & Three-Layer Storage
+
+1. **Cooperating services**: **OpenSandbox Server** (container lifecycle & `execd`), **Volume Manager** (`fastgpt-agent-volume-manager`, manages Docker volumes), **Agent Sandbox Proxy** (`fastgpt-agent-sandbox-proxy`, Rust edge auth relay for WebSocket & HTTP previews), and the Debian 13 **Sandbox Runtime Image** (`fastgpt-agent-sandbox`).
+2. **Three-layer storage**:
+   - **Read-only system layer (`/usr/local/bin/entrypoint.sh`)**: Baked into the image; verifies writable workspace access and launches the IDE Agent daemon.
+   - **Ephemeral container layer (`/var/lib/fastgpt-runtime/`)**: Cleared on container recreation or cold restore; holds per-instance credentials, APT mirror markers, startup script hashes, and Skill initialization records.
+   - **Persistent `$HOME` volume (`/home/sandbox/`)**: Retains packages, caches, npm/PyPI mirror state (`/home/sandbox/.fastgpt/runtime/state.json`), and workspaces (`/home/sandbox/workspace`, with `/workspace` symlink) while paused; streams `.tar.zst` archives to S3 after inactivity and releases the local volume.
+3. **Additional automation**: Fresh installations with empty settings can seed defaults from `/app/defaultConfig.json`; a 30-minute background task reconciles orphaned containers and unreferenced volumes.
+
+### Key Container Environment Variables (Preconfigured in Compose)
+
+Key service environment variables are preconfigured in official Compose templates; see [Environment Variables (V4.18.0+)](/en/self-host/config/env4180) for the full variable dictionary.
+
+**Volume Manager (`fastgpt-volume-manager`)**
+
+| Variable                | Default                             | Description                                                                    |
+| ----------------------- | ----------------------------------- | ------------------------------------------------------------------------------ |
+| `PORT`                  | `3000`                              | HTTP listening port                                                            |
+| `VM_AUTH_TOKEN`         | None, **required**                  | API token matching **Storage Volume Manager Token** in Admin                   |
+| `VM_RUNTIME`            | Non-Docker (**required**: `docker`) | Runtime driver; Docker Compose must explicitly set `docker` and cannot omit it |
+| `VM_DOCKER_SOCKET`      | `/var/run/docker.sock`              | Docker socket path                                                             |
+| `VM_DOCKER_API_VERSION` | `v1.44`                             | Docker Engine API version                                                      |
+
+**Agent Sandbox Proxy (`fastgpt-agent-sandbox-proxy`)**
+
+| Variable                                     | Default                                  | Description                                                                           |
+| -------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------- |
+| `PORT`                                       | `1006`                                   | WebSocket (`/fs`, `/terminal`) & default HTTP preview port (Compose maps host `3006`) |
+| `PREVIEW_PORT`                               | Same as `PORT`                           | Optional separate port for HTTP previews                                              |
+| `AGENT_SANDBOX_PROXY_SECRET`                 | None, **required**                       | >= 32-byte shared secret matching **Shared proxy secret** in Admin                    |
+| `FASTGPT_APP_URL`                            | `http://localhost:3000`                  | Internal FastGPT URL for ticket checks (Compose uses `http://fastgpt-app:3000`)       |
+| `FASTGPT_APP_REQUEST_TIMEOUT_SECS`           | `10`                                     | Request timeout to FastGPT in seconds (Compose uses `60`)                             |
+| `AGENT_SANDBOX_PROXY_ADDRESS_CACHE_TTL_SECS` | `30`                                     | Cache TTL (seconds) for resolved preview endpoints                                    |
+| `AGENT_SANDBOX_PROXY_REWRITE_HOST`           | Unset                                    | Optional loopback rewrite host for local dev (e.g., `host.docker.internal`)           |
+| `RUST_LOG`                                   | `info,fastgpt_agent_sandbox_proxy=debug` | Rust proxy log filter                                                                 |
+
+</details>

@@ -56,7 +56,7 @@ describe('legacy searchTest HTTP boundary', () => {
         similarity: 0
       };
     });
-    await handler(request({ datasetId: id, text: 'q' }), { setHeader } as unknown as Parameters<
+    await handler(request({ datasetId: id, text: 'q' }), { setHeader } as Parameters<
       typeof handler
     >[1]);
     expect(setHeader.mock.calls).toEqual([

@@ -50,13 +50,23 @@ vi.mock('@fastgpt/service/common/profiling', () => profilingMocks);
 const { getSseErrorResponse, jsonRes, processError, responseWrite, sseErrRes } =
   await import('../../../common/response');
 
+type JsonResResponse = Parameters<typeof jsonRes>[0];
+
+const createMockJsonResponse = (): JsonResResponse => {
+  const partial: Partial<JsonResResponse> = {
+    status: vi.fn<JsonResResponse['status']>().mockReturnThis(),
+    json: vi.fn<JsonResResponse['json']>()
+  };
+  return partial as JsonResResponse;
+};
+
 describe('chat generating conflict recovery target', () => {
   it.each([{ responseChatItemId: 'active-A' }, { reusePreviousAi: true as const }])(
     'preserves the recovery target in both JSON and SSE errors: %o',
     (data) => {
       const error = new ChatGeneratingConflictError(data);
-      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
-      jsonRes(res as unknown as Parameters<typeof jsonRes>[0], { code: 409, error });
+      const res = createMockJsonResponse();
+      jsonRes(res, { code: 409, error });
       expect(res.status).toHaveBeenCalledWith(409);
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -86,8 +96,8 @@ describe('chat generating conflict recovery target', () => {
     'marks ChatEntryModerationError with chatEntryModerationBlocked in JSON and SSE while keeping ordinary moderation errors distinct: %s',
     (moderationMessage) => {
       const entryError = new ChatEntryModerationError(moderationMessage);
-      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
-      jsonRes(res as unknown as Parameters<typeof jsonRes>[0], { code: 500, error: entryError });
+      const res = createMockJsonResponse();
+      jsonRes(res, { code: 500, error: entryError });
       expect(res.status).toHaveBeenCalledWith(400);
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -230,9 +240,7 @@ describe('processError HTTP status mapping', () => {
       statusText: ModelErrEnum.unExist,
       message: 'Model is disabled: GPT-5'
     });
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as unknown as Parameters<
-      typeof jsonRes
-    >[0];
+    const res = createMockJsonResponse();
     jsonRes(res, { error });
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -264,9 +272,7 @@ describe('processError HTTP status mapping', () => {
     expect(processed.httpStatus).toBe(400);
     expect(processed.code).toBe(400);
 
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as unknown as Parameters<
-      typeof jsonRes
-    >[0];
+    const res = createMockJsonResponse();
     jsonRes(res, { error, code: 500 });
     expect(res.status).toHaveBeenCalledWith(400);
     expect(res.json).toHaveBeenCalledWith(
@@ -287,8 +293,8 @@ describe('processError HTTP status mapping', () => {
   });
 
   it('returns HTTP 403 with the existing business code for unauthorized files', () => {
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
-    jsonRes(res as unknown as Parameters<typeof jsonRes>[0], {
+    const res = createMockJsonResponse();
+    jsonRes(res, {
       code: 403,
       error: CommonErrEnum.unAuthFile
     });
@@ -301,11 +307,7 @@ describe('processError HTTP status mapping', () => {
 });
 
 describe('jsonRes HTTP status mapping', () => {
-  const createResponse = () =>
-    ({
-      status: vi.fn().mockReturnThis(),
-      json: vi.fn()
-    }) as unknown as Parameters<typeof jsonRes>[0];
+  const createResponse = () => createMockJsonResponse();
 
   it.each([
     [ERROR_ENUM.unAuthApiKey, 401],
@@ -642,9 +644,7 @@ describe('Provider error response messages', () => {
       message: 'Request failed with status code 429',
       response: { status: 429, statusText: 'Too Many Requests', data }
     };
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as unknown as Parameters<
-      typeof jsonRes
-    >[0];
+    const res = createMockJsonResponse();
     jsonRes(res, { code: 500, error });
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith(
@@ -655,9 +655,7 @@ describe('Provider error response messages', () => {
   });
 
   it('上游原因仍经过统一脱敏，不返回请求配置', () => {
-    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() } as unknown as Parameters<
-      typeof jsonRes
-    >[0];
+    const res = createMockJsonResponse();
     jsonRes(res, {
       code: 500,
       error: {

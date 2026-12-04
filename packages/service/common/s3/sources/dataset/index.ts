@@ -14,9 +14,9 @@ import {
   type UploadParams,
   UploadParamsSchema
 } from './type';
-import { MongoS3TTL } from '../../models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { addHours } from 'date-fns';
-import { getLogger, LogCategories } from '../../../logger';
 import { readFileContentBySource } from '../../../file/read/utils';
 import { ensureTextContentTypeCharset, isTextLikeFile, resolveMimeType } from '../../utils/mime';
 import { resolveS3DownloadMimeFallbackExtension } from '../../accessLink/utils';
@@ -28,8 +28,6 @@ import { getS3RawTextSource } from '../rawText';
 import { getS3UploadContentDisposition, encodeS3Filename } from '../../filename';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { createS3FileSource } from '../../../file/read/source';
-
-const logger = getLogger(LogCategories.INFRA.S3);
 
 export class S3DatasetSource extends S3PrivateBucket {
   private rawTextSource: S3RawTextSource;
@@ -111,21 +109,6 @@ export class S3DatasetSource extends S3PrivateBucket {
   // 多个键删除
   deleteDatasetFilesByKeys(keys: string[]) {
     return this.addDeleteJob({ keys });
-  }
-
-  /**
-   * 清理尚未被 Collection 事务提升为永久对象的上传文件。必须先确认对象删除成功，再移除 TTL；
-   * 删除失败时保留 TTL，让生命周期任务继续兜底。
-   */
-  async cleanupPendingDatasetFile(key: string) {
-    try {
-      await this.removeObject(key);
-    } catch (error) {
-      logger.warn('Pending dataset file cleanup failed; keep TTL for retry', { key, error });
-      throw error;
-    }
-
-    await MongoS3TTL.deleteOne({ minioKey: key, bucketName: this.bucketName });
   }
 
   /**
@@ -249,7 +232,7 @@ export class S3DatasetSource extends S3PrivateBucket {
 
     const { fileKey: key } = getFileS3Key.dataset({ datasetId, filename });
 
-    await MongoS3TTL.create({
+    await injectRepo(S3TtlRepoToken).create({
       minioKey: key,
       bucketName: this.bucketName,
       expiredTime: addHours(new Date(), 3)

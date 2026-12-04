@@ -814,6 +814,7 @@ test('middleware resolves section landings, language roots, and historical paths
     ['/zh-CN/docs/introduction/FAQ/docker', '/zh-CN/self-host/troubleshooting/faq'],
     ['/zh-CN/self-host/config/json', '/zh-CN/self-host/config/env'],
     ['/zh-CN/self-host/config/sandbox/common', '/zh-CN/self-host/config/sandbox/opensandbox'],
+    ['/zh-CN/self-host/config/sandbox/sealosdevbox', '/zh-CN/self-host/config/sandbox/opensandbox'],
     ['/zh-CN/docs/introduction/development/configuration', '/zh-CN/self-host/config/env'],
     ['/zh-CN/docs/introduction/development/signoz', '/zh-CN/self-host/config/signoz'],
     [
@@ -1353,7 +1354,7 @@ test('openapi.json and [lang]/openapi.json serve locale-isolated OpenAPI 3.1 spe
     const bodyText = await response.text();
     const parsed = JSON.parse(bodyText);
     assert.equal(parsed.openapi, '3.1.0');
-    assert.equal(Object.keys(parsed.paths).length, 50);
+    assert.equal(Object.keys(parsed.paths).length, 51);
     assert.equal(parsed.servers[0]?.url, expectedServer);
     assert.ok(
       !bodyText.includes(forbiddenServer),

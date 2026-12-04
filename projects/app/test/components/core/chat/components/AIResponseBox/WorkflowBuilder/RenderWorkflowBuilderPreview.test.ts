@@ -85,11 +85,11 @@ describe('RenderWorkflowBuilderPreview', () => {
       sections: [{ title: 'Details', content: 'Legacy preview' }]
     }
   ])('ignores missing or legacy preview params: %j', (params) => {
-    const html = renderToStaticMarkup(
-      React.createElement(RenderWorkflowBuilderPreview, {
-        interactive: { ...preview, params } as unknown as WorkflowBuilderPreviewInteractive
-      })
-    );
+    const element: React.ReactElement = Reflect.apply(React.createElement, React, [
+      RenderWorkflowBuilderPreview,
+      { interactive: { ...preview, params } }
+    ]);
+    const html = renderToStaticMarkup(element);
 
     expect(html).toBe('');
   });

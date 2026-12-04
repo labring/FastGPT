@@ -245,7 +245,7 @@ describe.each(backends)('DatasetQaTrainingRepository contract ($name)', (backend
     expect(await repo.exists({ id: ordered[0]._id })).toBe(false);
     expect(await repo.deleteMany({ datasetIds: [] })).toBe(0);
     expect(await repo.deleteMany({ teamId: 'invalid-id' })).toBe(0);
-    expect(await repo.deleteMany({} as never)).toBe(0);
+    expect(await Reflect.apply(repo.deleteMany, repo, [{}])).toBe(0);
     expect(await repo.count({ teamId, datasetId })).toBe(2);
     expect(await repo.deleteMany({ teamId, datasetId })).toBe(2);
     expect(await repo.count({ teamId, datasetId })).toBe(0);

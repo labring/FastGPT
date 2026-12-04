@@ -1,3 +1,5 @@
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NodeHttpResponse } from '@fastgpt/service/types/http';
 import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
@@ -88,18 +90,19 @@ describe('auth cookie', () => {
     getTestInstanceConfig().security.authCookieSecure = originalAuthCookieSecure;
   });
 
-  const createResponse = () =>
-    ({
-      setHeader: vi.fn()
-    }) as unknown as NodeHttpResponse;
+  const createResponse = () => {
+    const response: NodeHttpResponse = new ServerResponse(new IncomingMessage(new Socket()));
+    const setHeader = vi.spyOn(response, 'setHeader');
+    return { response, setHeader };
+  };
 
   it('默认不添加 Secure 属性以兼容 HTTP 自部署环境', () => {
     getTestInstanceConfig().security.authCookieSecure = false;
-    const response = createResponse();
+    const { response, setHeader } = createResponse();
 
     setCookie(response, 'test-token');
 
-    expect(response.setHeader).toHaveBeenCalledWith(
+    expect(setHeader).toHaveBeenCalledWith(
       'Set-Cookie',
       'fastgpt_token=test-token; Max-Age=604800; Path=/; HttpOnly; SameSite=Strict'
     );
@@ -107,33 +110,33 @@ describe('auth cookie', () => {
 
   it('启用配置后为登录 Cookie 添加 Secure 属性', () => {
     getTestInstanceConfig().security.authCookieSecure = true;
-    const response = createResponse();
+    const { response, setHeader } = createResponse();
 
     setCookie(response, 'test-token');
 
-    expect(response.setHeader).toHaveBeenCalledWith(
+    expect(setHeader).toHaveBeenCalledWith(
       'Set-Cookie',
       'fastgpt_token=test-token; Max-Age=604800; Path=/; HttpOnly; Secure; SameSite=Strict'
     );
   });
 
   it('同一模块按最新配置签发 Cookie，不需要重新加载模块', () => {
-    const response = createResponse();
+    const { response, setHeader } = createResponse();
     for (const secure of [false, true, false]) {
       getTestInstanceConfig().security.authCookieSecure = secure;
       setCookie(response, 'test-token');
-      const value = (response.setHeader as ReturnType<typeof vi.fn>).mock.lastCall?.[1];
+      const value = String(setHeader.mock.lastCall?.[1] ?? '');
       expect(value.includes('; Secure;')).toBe(secure);
     }
   });
 
   it('清理 Cookie 时复用 Secure 配置', () => {
     getTestInstanceConfig().security.authCookieSecure = true;
-    const response = createResponse();
+    const { response, setHeader } = createResponse();
 
     clearCookie(response);
 
-    expect(response.setHeader).toHaveBeenCalledWith(
+    expect(setHeader).toHaveBeenCalledWith(
       'Set-Cookie',
       'fastgpt_token=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict'
     );

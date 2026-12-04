@@ -2,7 +2,11 @@ import { JSDOM } from 'jsdom';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
+
+const RpcRequestIdSchema = z.object({ id: z.number() });
+const parseRpcRequestId = (raw: string) => RpcRequestIdSchema.parse(JSON.parse(raw) as unknown);
 import {
   SANDBOX_WS_INITIAL_RETRY_DELAY_MS,
   SANDBOX_WS_MAX_RETRY_TOTAL_DURATION_MS,
@@ -333,7 +337,7 @@ describe('useSandboxFileStore reconnect lifecycle', () => {
       recoveredWs.open();
     });
     await flush();
-    const request = JSON.parse(recoveredWs.sent[0]) as { id: number };
+    const request = parseRpcRequestId(recoveredWs.sent[0]);
     await act(async () => {
       recoveredWs.message({
         jsonrpc: '2.0',
@@ -397,7 +401,7 @@ describe('useSandboxFileStore reconnect lifecycle', () => {
       firstWs.open();
     });
     await flush();
-    const initialDirReq = JSON.parse(firstWs.sent[0]) as { id: number };
+    const initialDirReq = parseRpcRequestId(firstWs.sent[0]);
     await act(async () => {
       firstWs.message({
         jsonrpc: '2.0',
@@ -446,7 +450,7 @@ describe('useSandboxFileStore reconnect lifecycle', () => {
       secondWs.open();
     });
     await flush();
-    const dirReq = JSON.parse(secondWs.sent[0]) as { id: number };
+    const dirReq = parseRpcRequestId(secondWs.sent[0]);
     await act(async () => {
       secondWs.message({ jsonrpc: '2.0', id: dirReq.id });
       secondWs.message({ jsonrpc: '2.0', id: dirReq.id, error: {} });

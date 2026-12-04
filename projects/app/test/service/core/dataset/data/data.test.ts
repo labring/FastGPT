@@ -39,7 +39,8 @@ import { getTestInstanceConfig } from '@test/utils/instanceConfigSnapshot';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { jiebaSplit } from '@fastgpt/service/common/string/jieba/index';
-import { MongoS3TTL } from '@fastgpt/service/common/s3/models/ttl';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
@@ -623,7 +624,7 @@ describe('Dataset data service', () => {
     it('should create data, full-text tokens, indexes and remove dataset image ttl', async () => {
       const { root, dataset, collection } = await createDatasetContext();
       const imageId = `dataset/${dataset._id}/image.png`;
-      await MongoS3TTL.create({
+      await injectRepo(S3TtlRepoToken).create({
         minioKey: imageId,
         bucketName: S3Buckets.private,
         expiredTime: new Date(Date.now() + 60_000)
@@ -655,7 +656,10 @@ describe('Dataset data service', () => {
 
       const data = await MongoDatasetData.findById(result.insertId).lean();
       const dataText = await MongoDatasetDataText.findOne({ dataId: result.insertId }).lean();
-      const ttl = await MongoS3TTL.findOne({ minioKey: imageId }).lean();
+      const pendingKeys = await injectRepo(S3TtlRepoToken).findPendingKeys({
+        bucketName: S3Buckets.private,
+        keys: [imageId]
+      });
 
       expect(result.tokens).toBeGreaterThan(0);
       expect(data).toEqual(
@@ -686,13 +690,13 @@ describe('Dataset data service', () => {
       );
       expect(dataText?.fullTextToken).toContain('question');
       expect(dataText?.fullTextToken).toContain('answer');
-      expect(ttl).toBeNull();
+      expect(pendingKeys).toEqual([]);
     });
 
     it('should not remove TTL when imageId belongs to another dataset', async () => {
       const { root, dataset, collection } = await createDatasetContext();
       const foreignImageId = 'dataset/507f1f77bcf86cd799439099/foreign.png';
-      await MongoS3TTL.create({
+      await injectRepo(S3TtlRepoToken).create({
         minioKey: foreignImageId,
         bucketName: S3Buckets.private,
         expiredTime: new Date(Date.now() + 60_000)
@@ -711,8 +715,12 @@ describe('Dataset data service', () => {
         })
       );
 
-      const ttl = await MongoS3TTL.findOne({ minioKey: foreignImageId }).lean();
-      expect(ttl).not.toBeNull();
+      expect(
+        await injectRepo(S3TtlRepoToken).findPendingKeys({
+          bucketName: S3Buckets.private,
+          keys: [foreignImageId]
+        })
+      ).toEqual([foreignImageId]);
     });
 
     it('should reject when required fields are missing', async () => {
@@ -1986,7 +1994,11 @@ describe('Dataset data service', () => {
   });
 
   describe('deleteDatasetData', () => {
-    it('should delete data, full-text data, dataset image and vectors', async () => {
+    /** 查询私有桶中仍处于 TTL 待回收状态的对象 key。 */
+    const findPendingPrivateTtlKeys = (key: string) =>
+      injectRepo(S3TtlRepoToken).findPendingKeys({ bucketName: S3Buckets.private, keys: [key] });
+
+    it('should delete data, full-text data, vectors, and schedule 60s S3 TTL in the same transaction', async () => {
       const { data } = await createMongoData({
         indexes: [
           {
@@ -2009,11 +2021,37 @@ describe('Dataset data service', () => {
 
       expect(await MongoDatasetData.findById(data._id).lean()).toBeNull();
       expect(await MongoDatasetDataText.findOne({ dataId: data._id }).lean()).toBeNull();
-      expect(mockDeleteDatasetFileByKey).toHaveBeenCalledWith(data.imageId);
+      expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
+      expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([data.imageId]);
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(data.teamId),
         idList: ['custom_id', 'default_id']
       });
+    });
+
+    it('should roll back S3 TTL registration when the transaction aborts', async () => {
+      const { data } = await createMongoData({
+        indexes: [
+          {
+            type: DatasetDataIndexTypeEnum.default,
+            text: 'default',
+            dataId: 'rollback_vec_id'
+          }
+        ]
+      });
+      data.imageId = `dataset/${data.datasetId}/rollback-image.png`;
+      await data.save();
+
+      await expect(
+        mongoSessionRun(async (session) => {
+          await deleteDatasetData(toDataItem(data), session);
+          throw new Error('tx abort after delete');
+        })
+      ).rejects.toThrow('tx abort after delete');
+
+      expect(await MongoDatasetData.findById(data._id).lean()).not.toBeNull();
+      expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
+      expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
     });
 
     it('should skip image deletion and vector deletion for non-dataset image and empty indexes', async () => {
@@ -2024,6 +2062,7 @@ describe('Dataset data service', () => {
       await deleteDatasetData(toDataItem(data));
 
       expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
+      expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
       expect(mockVectorDelete).not.toHaveBeenCalled();
     });
 
@@ -2035,8 +2074,9 @@ describe('Dataset data service', () => {
 
       await deleteDatasetData(toDataItem(data));
 
-      // 外库 key 不得触发物理删除
+      // 外库 key 不得登记删除 TTL 或触发物理删除
       expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
+      expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
     });
   });
 });

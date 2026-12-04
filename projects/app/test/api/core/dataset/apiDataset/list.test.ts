@@ -4,18 +4,28 @@ import { authDataset } from '@fastgpt/service/support/permission/dataset/auth';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import handler from '@/pages/api/core/dataset/apiDataset/list';
 
+const mocks = vi.hoisted(() => ({
+  getApiDatasetRequest: vi.fn(),
+  authDataset: vi.fn()
+}));
+
 vi.mock('@/service/middleware/entry', () => ({ NextAPI: (handler: unknown) => handler }));
-vi.mock('@fastgpt/service/core/dataset/apiDataset', () => ({ getApiDatasetRequest: vi.fn() }));
-vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({ authDataset: vi.fn() }));
+vi.mock('@fastgpt/service/core/dataset/apiDataset', () => ({
+  getApiDatasetRequest: mocks.getApiDatasetRequest
+}));
+vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
+  authDataset: mocks.authDataset
+}));
 const datasetId = '6acb61a720031dde73883463';
 const apiDatasetServer = { yuqueServer: { userId: 'group', token: 'secret' } };
 const listFiles = vi.fn();
-const invoke = (body: Record<string, unknown>) => handler({ body } as never, {} as never);
+const invoke = async (body: Record<string, unknown>): Promise<unknown> =>
+  Reflect.apply(handler, undefined, [{ body }, {}]);
 
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(authDataset).mockResolvedValue({ dataset: { apiDatasetServer } } as never);
-  vi.mocked(getApiDatasetRequest).mockResolvedValue({ listFiles } as never);
+  mocks.authDataset.mockResolvedValue({ dataset: { apiDatasetServer } });
+  mocks.getApiDatasetRequest.mockResolvedValue({ listFiles });
   listFiles.mockResolvedValue([]);
 });
 

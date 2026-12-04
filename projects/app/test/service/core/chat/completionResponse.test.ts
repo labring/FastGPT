@@ -81,22 +81,24 @@ describe('formatCompletionResponseContent', () => {
   it.each(['toolChildrenInteractive', 'loopRunInteractive'] as const)(
     'redacts malformed runtime wrappers: %s',
     (type) => {
-      const result = formatCompletionResponseContent({
-        responseContent: [
-          {
-            interactive: {
-              type,
-              params: {
-                childrenResponse: null,
-                toolParams: { memoryRequestMessages: ['private-input'] },
-                loopHistory: ['private-history']
+      const result = Reflect.apply(formatCompletionResponseContent, undefined, [
+        {
+          responseContent: [
+            {
+              interactive: {
+                type,
+                params: {
+                  childrenResponse: null,
+                  toolParams: { memoryRequestMessages: ['private-input'] },
+                  loopHistory: ['private-history']
+                }
               }
-            } as unknown as AIChatItemValueItemType['interactive']
-          }
-        ],
-        detail: true,
-        includeLegacyType: false
-      });
+            }
+          ],
+          detail: true,
+          includeLegacyType: false
+        }
+      ]);
       expect(result).toEqual([{ interactive: { type, params: {} } }]);
     }
   );
@@ -229,13 +231,21 @@ describe('formatCompletionResponseContent', () => {
   });
 
   it('returns only public interactive fields and extracts deepest child interactive', () => {
-    const interactive = {
+    const interactive: AIChatItemValueItemType['interactive'] = {
       type: 'childrenInteractive',
       entryNodeIds: ['parent'],
       interactiveId: 'internal-interactive-id',
       nodeResponseId: 'internal-node-response-id',
-      memoryEdges: [{ id: 'edge' }],
-      nodeOutputs: [{ id: 'output' }],
+      memoryEdges: [
+        {
+          source: 'parent',
+          sourceHandle: 'parent-source',
+          target: 'child',
+          targetHandle: 'child-target',
+          status: 'active'
+        }
+      ],
+      nodeOutputs: [{ nodeId: 'parent', key: 'output', value: 'v' }],
       params: {
         childrenResponse: {
           type: 'userInput',
@@ -249,7 +259,7 @@ describe('formatCompletionResponseContent', () => {
           }
         }
       }
-    } as unknown as AIChatItemValueItemType['interactive'];
+    };
 
     const result = formatCompletionResponseContent({
       detail: true,
@@ -281,7 +291,7 @@ describe('formatCompletionResponseContent', () => {
         toolCallId: 'call_ask_silent',
         arguments: '{"reason":"Need choice","blockerType":"user_choice","questions":[]}'
       }
-    } as unknown as AIChatItemValueItemType['interactive'];
+    } as AIChatItemValueItemType['interactive'];
 
     const result = formatCompletionResponseContent({
       detail: true,

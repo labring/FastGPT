@@ -1,6 +1,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { SecondaryNavigationTab } from '@/pageComponents/common/SecondaryNavigationContainer';
 
 const state = vi.hoisted(() => ({
@@ -50,12 +51,17 @@ vi.mock('@/pageComponents/common/SecondaryNavigationContainer', () => ({
 
 import AccountContainer from '@/pageComponents/account/AccountContainer';
 
+const RenderedTabsSchema = z.array(
+  z.object({
+    value: z.string(),
+    dividerAfter: z.boolean()
+  })
+);
+
 const parseRenderedTabs = (html: string) => {
   const match = html.match(/<pre>(.*)<\/pre>/);
-  return JSON.parse(match?.[1].replace(/&quot;/g, '"') ?? '[]') as {
-    value: string;
-    dividerAfter: boolean;
-  }[];
+  const parsed: unknown = JSON.parse(match?.[1].replace(/&quot;/g, '"') ?? '[]');
+  return RenderedTabsSchema.parse(parsed);
 };
 
 describe('AccountContainer', () => {

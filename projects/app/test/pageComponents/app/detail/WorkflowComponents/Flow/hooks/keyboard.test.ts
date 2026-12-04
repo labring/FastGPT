@@ -15,7 +15,7 @@ const createElementMock = ({
   closestMap?: Record<string, unknown>;
   className?: string;
 }) => {
-  const element = {
+  return Object.assign(new EventTarget(), {
     nodeType: 1,
     className,
     closest: vi.fn((selector: string) => closestMap[selector] ?? null),
@@ -23,9 +23,7 @@ const createElementMock = ({
       if (attr !== 'contenteditable') return null;
       return 'true';
     })
-  };
-
-  return element;
+  });
 };
 
 describe('isWorkflowShortcutInputtingTarget', () => {
@@ -40,7 +38,7 @@ describe('isWorkflowShortcutInputtingTarget', () => {
       }
     });
 
-    expect(isWorkflowShortcutInputtingTarget(input as unknown as EventTarget)).toBe(true);
+    expect(isWorkflowShortcutInputtingTarget(input)).toBe(true);
   });
 
   it('should treat Lexical contenteditable selection as inputting', () => {
@@ -84,7 +82,7 @@ describe('isWorkflowShortcutInputtingTarget', () => {
   it('should not treat canvas targets as inputting', () => {
     const canvas = createElementMock({});
 
-    expect(isWorkflowShortcutInputtingTarget(canvas as unknown as EventTarget)).toBe(false);
+    expect(isWorkflowShortcutInputtingTarget(canvas)).toBe(false);
   });
 });
 
@@ -130,7 +128,7 @@ describe('getWorkflowCanvasShortcut', () => {
 
     expect(resolve(equal, false)).toBeUndefined();
     expect(resolve(equal, true)).toBe('zoomIn');
-    expect(resolve({ ...space, target: target as unknown as EventTarget }, true)).toBeUndefined();
+    expect(resolve({ ...space, target }, true)).toBeUndefined();
     expect(resolve(space, true)).toBe('present');
   });
 });
@@ -205,13 +203,13 @@ describe('isExternalHistoryTarget', () => {
       closestMap: { [EXTERNAL_HISTORY_SELECTOR]: {} }
     });
 
-    expect(isExternalHistoryTarget(target as unknown as EventTarget)).toBe(true);
+    expect(isExternalHistoryTarget(target)).toBe(true);
   });
 
   it('ignores editors that keep their own undo stack', () => {
     vi.stubGlobal('document', { activeElement: null });
     const target = createElementMock({});
 
-    expect(isExternalHistoryTarget(target as unknown as EventTarget)).toBe(false);
+    expect(isExternalHistoryTarget(target)).toBe(false);
   });
 });

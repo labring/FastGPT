@@ -120,7 +120,10 @@ describe('PgVectorCtrl.embRecall', () => {
       connection.describe = () => {};
       connection.execute = () => {};
       connection.sync = connection.query;
-      global.pgClient = { query: client.query.bind(client) } as unknown as Pool;
+      const mockPool: Partial<Pool> = {
+        query: client.query.bind(client) as Pool['query']
+      };
+      global.pgClient = mockPool as Pool;
       vi.mocked(PgClient.query).mockImplementation(actualPgClient.query.bind(actualPgClient));
       let settled = false;
       const recall = new PgVectorCtrl()

@@ -385,4 +385,119 @@ describe('getRecords_v2 skill edit target', () => {
       expect(JSON.stringify(res.data)).not.toContain('http-leak');
     }
   });
+
+  it('normalizes legacy interactive inputForm valueType on read', async () => {
+    const legacyApp = await MongoApp.create({
+      teamId: testUser.teamId,
+      tmbId: testUser.tmbId,
+      name: 'Legacy Workflow Tool',
+      type: AppTypeEnum.workflowTool
+    });
+    const legacyChatId = `legacy-zod-${Date.now()}`;
+    const base = {
+      teamId: testUser.teamId,
+      sourceType: ChatSourceTypeEnum.app,
+      appId: String(legacyApp._id),
+      chatId: legacyChatId
+    };
+
+    await MongoChat.create({
+      ...base,
+      tmbId: testUser.tmbId,
+      source: ChatSourceEnum.online
+    });
+
+    await Promise.all([
+      MongoChatItem.create({
+        ...base,
+        tmbId: testUser.tmbId,
+        dataId: 'legacy-q',
+        obj: ChatRoleEnum.Human,
+        value: [{ text: { content: '[]' } }]
+      }),
+      MongoChatItem.create({
+        ...base,
+        tmbId: testUser.tmbId,
+        dataId: 'legacy-a',
+        obj: ChatRoleEnum.AI,
+        value: [
+          {
+            interactive: {
+              entryNodeIds: ['node-1'],
+              memoryEdges: [],
+              nodeOutputs: [],
+              type: 'userInput',
+              params: {
+                description: 'top-level legacy form',
+                inputForm: [
+                  {
+                    type: 'numberInput',
+                    key: 'count',
+                    label: 'Count',
+                    min: '',
+                    max: 0,
+                    required: false
+                  },
+                  {
+                    type: 'input',
+                    key: 'remark',
+                    label: 'Remark',
+                    valueType: 'legacyUnknown',
+                    required: false
+                  }
+                ]
+              }
+            }
+          },
+          {
+            interactive: {
+              entryNodeIds: ['node-2'],
+              memoryEdges: [],
+              nodeOutputs: [],
+              type: 'childrenInteractive',
+              params: {
+                childrenResponse: {
+                  entryNodeIds: ['child-1'],
+                  memoryEdges: [],
+                  nodeOutputs: [],
+                  type: 'userInput',
+                  params: {
+                    description: 'nested legacy form',
+                    inputForm: [
+                      {
+                        type: 'switch',
+                        key: 'flag',
+                        label: 'Flag',
+                        required: false
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        ]
+      })
+    ]);
+
+    const res = await Call<GetRecordsV2BodyType, any, GetRecordsV2ResponseType>(handler, {
+      auth: testUser,
+      body: {
+        appId: String(legacyApp._id),
+        chatId: legacyChatId,
+        pageSize: 10
+      }
+    });
+
+    expect(res.code).toBe(200);
+    const aiItem = res.data.list.find((item) => item.dataId === 'legacy-a');
+    expect(aiItem).toBeDefined();
+    const topForm = (aiItem as any).value[0].interactive.params.inputForm;
+    const nestedForm = (aiItem as any).value[1].interactive.params.childrenResponse.params
+      .inputForm;
+    expect(topForm.map((item: any) => item.valueType)).toEqual(['number', 'string']);
+    expect(topForm[0].min).toBeUndefined();
+    expect(topForm[0].max).toBe(0);
+    expect(nestedForm.map((item: any) => item.valueType)).toEqual(['boolean']);
+  });
 });

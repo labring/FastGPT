@@ -56,7 +56,9 @@ description: '更新知识库名称、简介、图标、Agent/VLM 模型配置�
 | `apiDatasetServer.dingtalkServer.workspaceId`   | `string`         | 否   | -      | -                                                                                                           |
 | `apiDatasetServer.dingtalkServer.rootNodeId`    | `string`         | 否   | -      | -                                                                                                           |
 | `apiDatasetServer.dingtalkServer.workspaceName` | `string`         | 否   | -      | -                                                                                                           |
+| `apiDatasetServer.permissionSync`               | `boolean`        | 否   | -      | 外部文件权限同步。仅 custom apiServer 支持；开启即由外部列表全量接管 collection ACL                         |
 | `autoSync`                                      | `boolean`        | 否   | -      | 是否自动同步                                                                                                |
+| `syncAll`                                       | `boolean`        | 否   | -      | 是否开启第三方知识库整库全量同步（仅 API 知识库生效；开启后会同时恢复库内所有已暂停同步的子目录）           |
 | `chunkSettings`                                 | `object`         | 否   | -      | 分块配置                                                                                                    |
 | `chunkSettings.trainingType`                    | `string` (enum)  | 否   | -      | 训练类型。可选值：`chunk` , `qa` , `imageParse` , `backup` , `template` , `auto`                            |
 | `chunkSettings.chunkTriggerType`                | `string` (enum)  | 否   | -      | 分块触发时机。可选值：`minSize` , `forceChunk` , `maxSize`                                                  |

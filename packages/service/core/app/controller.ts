@@ -42,6 +42,7 @@ import {
   StoredSelectedAgentSkillItemTypeSchema,
   type AppFormEditFormType
 } from '@fastgpt/global/core/app/formEdit/type';
+import { parseApiInput } from '../../common/zod/requestParseError';
 import z from 'zod';
 import {
   getSelectedInputRenderType,
@@ -155,8 +156,11 @@ export const beforeUpdateAppFormat = async ({
       }
 
       // Skills
-      if (input.key === NodeInputKeyEnum.skills) {
-        input.value = z.array(StoredSelectedAgentSkillItemTypeSchema).parse(input.value);
+      if (input.key === NodeInputKeyEnum.skills && input.value !== undefined) {
+        input.value = parseApiInput({
+          req: { body: input.value },
+          bodySchema: z.array(StoredSelectedAgentSkillItemTypeSchema)
+        }).body;
       }
     });
   });
@@ -328,10 +332,7 @@ export const deleteAppDataProcessor = async ({
     await cleanupWorkflowToolSystemToolAssociation([appId]);
   }
 
-  // 1. 删除应用头像
-  await removeImageByPath(app.avatar);
-
-  // 2. 删除聊天记录、S3 文件和 sandbox 资源。App logs 属于应用统计域，单独清理。
+  // 1. 删除聊天记录、S3 文件和 sandbox 资源。App logs 属于应用统计域，单独清理。
   await deleteAppSandboxes(appId);
   // 三类会话都属于应用，但按 sourceType 清理，避免误删独立 Skill 的同 ID 记录。
   for (const sourceType of [
@@ -343,7 +344,7 @@ export const deleteAppDataProcessor = async ({
   }
   await MongoAppChatLog.deleteMany({ teamId, appId });
 
-  // 3. 清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，兼容旧 MQ 或补偿执行）
+  // 2. 清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，兼容旧 MQ 或补偿执行）
   await cleanupAppDirectRefs({ teamId, appIds: [appId] });
 
   {
@@ -362,7 +363,8 @@ export const deleteAppDataProcessor = async ({
     // 删除应用注册记录
     await appRegistrationService.deleteAppRegistrations({ teamId, appId });
 
-    // 删除应用本身
+    // 预约清理头像（S3 写延迟 TTL / 历史 Mongo 图片删除）后硬删主记录；app 已软删除且两步均幂等，无需额外事务。
+    await removeImageByPath(app.avatar);
     await MongoApp.deleteOne({ _id: appId });
   }
 };

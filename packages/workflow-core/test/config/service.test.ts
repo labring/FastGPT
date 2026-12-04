@@ -323,11 +323,14 @@ describe('global variable references', () => {
     });
 
     await expect(
-      apply(updated.document, {
-        type: 'variable.update',
-        key: created!.key,
-        patch: { key: 'renamedKey' } as unknown as { label: string }
-      })
+      Reflect.apply(apply, undefined, [
+        updated.document,
+        {
+          type: 'variable.update',
+          key: created!.key,
+          patch: { key: 'renamedKey' }
+        }
+      ])
     ).rejects.toThrow();
   });
 

@@ -22,13 +22,14 @@ Update collection metadata by collection ID or `datasetId` + `externalFileId` (r
 
 #### Shared Parameters Across Branches
 
-| Field        | Type                 | Required | Default | Constraints & Description                                           |
-| ------------ | -------------------- | -------- | ------- | ------------------------------------------------------------------- |
-| `parentId`   | `string \| null`     | No       | -       | Parent folder ID                                                    |
-| `name`       | `string`             | No       | -       | Collection name                                                     |
-| `tags`       | `string \| object[]` | No       | -       | Tag list (supports legacy string names or `{ tag, value }` objects) |
-| `forbid`     | `boolean`            | No       | -       | Whether the collection is disabled                                  |
-| `createTime` | `string`             | No       | -       | Creation time                                                       |
+| Field          | Type                 | Required | Default | Constraints & Description                                                                                 |
+| -------------- | -------------------- | -------- | ------- | --------------------------------------------------------------------------------------------------------- |
+| `parentId`     | `string \| null`     | No       | -       | Parent folder ID                                                                                          |
+| `name`         | `string`             | No       | -       | Collection name                                                                                           |
+| `tags`         | `string \| object[]` | No       | -       | Tag list (supports legacy string names or `{ tag, value }` objects)                                       |
+| `forbid`       | `boolean`            | No       | -       | Whether the collection is disabled                                                                        |
+| `syncChildren` | `boolean`            | No       | -       | Whether to automatically sync newly added children under this API folder (effective only for API folders) |
+| `createTime`   | `string`             | No       | -       | Creation time                                                                                             |
 
 **Mutually Exclusive Branches ( `anyOf` )**
 

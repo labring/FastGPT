@@ -41,20 +41,19 @@ const mockT: TFunction = ((key: string) => {
   return map[key] || key;
 }) as any;
 
-const createMockTool = (overrides: Partial<SelectedToolItemType> = {}): SelectedToolItemType =>
-  ({
-    id: 'tool-1',
-    pluginId: 'tool-1',
-    name: 'Tool 1',
-    avatar: '',
-    intro: '',
-    flowNodeType: FlowNodeTypeEnum.tool,
-    showStatus: false,
-    inputs: [],
-    outputs: [],
-    templateType: 'personalTool' as any,
-    ...overrides
-  }) as unknown as SelectedToolItemType;
+const createMockTool = (overrides: Partial<SelectedToolItemType> = {}): SelectedToolItemType => ({
+  id: 'tool-1',
+  pluginId: 'tool-1',
+  name: 'Tool 1',
+  avatar: '',
+  intro: '',
+  flowNodeType: FlowNodeTypeEnum.tool,
+  showStatus: false,
+  inputs: [],
+  outputs: [],
+  templateType: 'personalTool',
+  ...overrides
+});
 
 describe('checkAppFormResourceIssues', () => {
   it('should return undefined when all resources are valid', () => {

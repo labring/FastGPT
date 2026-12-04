@@ -75,6 +75,28 @@ vi.mock('@/web/core/workflow/editor/react/useWorkflow', () => ({
 }));
 
 import NodeCQNode from '@/pageComponents/app/detail/WorkflowComponents/Flow/nodes/NodeCQNode';
+import type { CanvasNodeProps } from '@/web/core/workflow/editor/canvas/canvasTypes';
+import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+
+const createNodeProps = (): CanvasNodeProps => ({
+  id: 'node',
+  type: FlowNodeTypeEnum.classifyQuestion,
+  data: {
+    id: 'node',
+    nodeId: 'node',
+    name: 'CQ',
+    flowNodeType: FlowNodeTypeEnum.classifyQuestion
+  },
+  selected: false,
+  dragging: false,
+  zIndex: 0,
+  selectable: true,
+  deletable: true,
+  draggable: true,
+  isConnectable: true,
+  positionAbsoluteX: 0,
+  positionAbsoluteY: 0
+});
 
 const reactGlobals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 
@@ -108,7 +130,7 @@ describe('NodeCQNode current agent updates', () => {
   });
 
   it('preserves intervening agent edits across add, edit and delete callbacks', () => {
-    act(() => root.render(React.createElement(NodeCQNode, { data: { nodeId: 'node' } } as never)));
+    act(() => root.render(React.createElement(NodeCQNode, createNodeProps())));
 
     // Simulate another current-state write after these handlers were rendered.
     mockState.inputs = [
@@ -161,7 +183,7 @@ describe('NodeCQNode current agent updates', () => {
 
     // A document history restore must also replace the textarea's rendered value.
     mockState.sourceInputs = [{ key: 'agents', value: [{ key: 'a', value: 'A restored' }] }];
-    act(() => root.render(React.createElement(NodeCQNode, { data: { nodeId: 'node' } } as never)));
+    act(() => root.render(React.createElement(NodeCQNode, createNodeProps())));
     expect(container.querySelector('textarea')?.value).toBe('A restored');
   });
 });

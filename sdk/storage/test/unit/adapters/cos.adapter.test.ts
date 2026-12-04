@@ -15,9 +15,9 @@ const createAdapter = () =>
 
 describe('CosStorageAdapter.constructor', () => {
   it('rejects a non-COS vendor', () => {
-    expect(
-      () =>
-        new CosStorageAdapter({
+    expect(() =>
+      Reflect.construct(CosStorageAdapter, [
+        {
           vendor: 'oss',
           bucket: 'fastgpt-private',
           region: 'ap-guangzhou',
@@ -25,7 +25,8 @@ describe('CosStorageAdapter.constructor', () => {
             accessKeyId: 'secret-id',
             secretAccessKey: 'secret-key'
           }
-        } as never)
+        }
+      ])
     ).toThrow('Invalid storage vendor: expected "cos"');
   });
 });

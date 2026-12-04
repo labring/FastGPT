@@ -1,17 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import {
+  FlowNodeInputTypeEnum,
+  FlowNodeTypeEnum
+} from '@fastgpt/global/core/workflow/node/constant';
 import { inheritToolInputConfig } from '@/pageComponents/app/detail/Edit/FormComponent/ToolSelector/utils';
 import type { FlowNodeTemplateType } from '@fastgpt/global/core/workflow/type/node';
 
-const createTool = (inputs: FlowNodeTemplateType['inputs']) =>
-  ({
-    id: 'tool',
-    name: 'Tool',
-    flowNodeType: 'tool',
-    templateType: 'test',
-    inputs,
-    outputs: []
-  }) as unknown as FlowNodeTemplateType;
+const createTool = (inputs: FlowNodeTemplateType['inputs']): FlowNodeTemplateType => ({
+  id: 'tool',
+  name: 'Tool',
+  flowNodeType: FlowNodeTypeEnum.tool,
+  templateType: 'test',
+  inputs,
+  outputs: []
+});
 
 describe('ToolSelector utils', () => {
   describe('inheritToolInputConfig', () => {
