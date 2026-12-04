@@ -42,6 +42,7 @@ import {
   StoredSelectedAgentSkillItemTypeSchema,
   type AppFormEditFormType
 } from '@fastgpt/global/core/app/formEdit/type';
+import { parseApiInput } from '../../common/zod/requestParseError';
 import z from 'zod';
 import {
   getSelectedInputRenderType,
@@ -155,8 +156,11 @@ export const beforeUpdateAppFormat = async ({
       }
 
       // Skills
-      if (input.key === NodeInputKeyEnum.skills) {
-        input.value = z.array(StoredSelectedAgentSkillItemTypeSchema).parse(input.value);
+      if (input.key === NodeInputKeyEnum.skills && input.value !== undefined) {
+        input.value = parseApiInput({
+          req: { body: input.value },
+          bodySchema: z.array(StoredSelectedAgentSkillItemTypeSchema)
+        }).body;
       }
     });
   });

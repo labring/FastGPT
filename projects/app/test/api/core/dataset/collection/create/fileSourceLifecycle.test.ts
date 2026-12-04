@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 
 const {
   mockResolveFormData,
@@ -247,6 +248,25 @@ describe('dataset multipart file source lifecycle', () => {
 
     await expect(invokeHandler(localFileHandler)).rejects.toBe(createError);
     expect(mockRemoveObject).not.toHaveBeenCalled();
+    expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/source.csv']);
+  });
+
+  it.each([
+    ['local file', localFileHandler],
+    ['backup', backupHandler],
+    ['template', templateHandler]
+  ])('classifies missing datasetId as a 400 body input error on %s upload', async (_, handler) => {
+    mockResolveFormData.mockResolvedValueOnce({
+      data: {},
+      fileMetadata: {
+        path: '/tmp/source.csv',
+        originalname: 'source.csv',
+        encoding: '7bit'
+      }
+    });
+
+    const error = await invokeHandler(handler).catch((err) => err);
+    expect(getZodParseErrorInputSource(error)).toEqual({ inputSource: 'body' });
     expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/source.csv']);
   });
 });

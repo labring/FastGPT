@@ -4,6 +4,7 @@ import {
   WorkflowIOValueTypeEnum
 } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
+import { getFormInputDefaultValueType } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 
 export type InputTypeConfigItem = {
@@ -37,70 +38,67 @@ export const getVariableInputTypeList = (): InputTypeConfigItem[][] => {
     .filter((group) => group.length > 0);
 };
 export const getFormInputTypeList = (): InputTypeConfigItem[][] => {
+  const withDefaultValueType = (
+    item: Omit<InputTypeConfigItem, 'defaultValueType'>
+  ): InputTypeConfigItem => ({
+    ...item,
+    defaultValueType: getFormInputDefaultValueType(item.value)
+  });
+
   return [
     [
-      {
+      withDefaultValueType({
         icon: 'core/workflow/inputType/input',
         label: i18nT('common:core.workflow.inputType.textInput'),
-        value: FlowNodeInputTypeEnum.input,
-        defaultValueType: WorkflowIOValueTypeEnum.string
-      },
-      {
+        value: FlowNodeInputTypeEnum.input
+      }),
+      withDefaultValueType({
         icon: 'core/workflow/inputType/password',
         label: i18nT('common:core.workflow.inputType.password'),
-        value: FlowNodeInputTypeEnum.password,
-        defaultValueType: WorkflowIOValueTypeEnum.string
-      },
-      {
+        value: FlowNodeInputTypeEnum.password
+      }),
+      withDefaultValueType({
         icon: 'core/workflow/inputType/numberInput',
         label: i18nT('common:core.workflow.inputType.number input'),
-        value: FlowNodeInputTypeEnum.numberInput,
-        defaultValueType: WorkflowIOValueTypeEnum.number
-      },
-      {
+        value: FlowNodeInputTypeEnum.numberInput
+      }),
+      withDefaultValueType({
         icon: 'core/workflow/inputType/option',
         label: i18nT('common:core.workflow.inputType.select'),
-        value: FlowNodeInputTypeEnum.select,
-        defaultValueType: WorkflowIOValueTypeEnum.string
-      },
-      {
+        value: FlowNodeInputTypeEnum.select
+      }),
+      withDefaultValueType({
         icon: 'core/workflow/inputType/multipleSelect',
         label: i18nT('common:core.workflow.inputType.multipleSelect'),
-        value: FlowNodeInputTypeEnum.multipleSelect,
-        defaultValueType: WorkflowIOValueTypeEnum.arrayString
-      },
-      {
+        value: FlowNodeInputTypeEnum.multipleSelect
+      }),
+      withDefaultValueType({
         icon: 'core/workflow/inputType/switch',
         label: i18nT('common:core.workflow.inputType.switch'),
-        value: FlowNodeInputTypeEnum.switch,
-        defaultValueType: WorkflowIOValueTypeEnum.boolean
-      },
-      {
+        value: FlowNodeInputTypeEnum.switch
+      }),
+      withDefaultValueType({
         icon: 'core/workflow/inputType/timePointSelect',
         label: i18nT('common:core.workflow.inputType.timePointSelect'),
-        value: FlowNodeInputTypeEnum.timePointSelect,
-        defaultValueType: WorkflowIOValueTypeEnum.string
-      },
-      {
+        value: FlowNodeInputTypeEnum.timePointSelect
+      }),
+      withDefaultValueType({
         icon: 'core/workflow/inputType/timeRangeSelect',
         label: i18nT('common:core.workflow.inputType.timeRangeSelect'),
-        value: FlowNodeInputTypeEnum.timeRangeSelect,
-        defaultValueType: WorkflowIOValueTypeEnum.arrayString
-      }
+        value: FlowNodeInputTypeEnum.timeRangeSelect
+      })
     ],
     [
-      {
+      withDefaultValueType({
         icon: 'core/workflow/inputType/file',
         label: i18nT('common:core.workflow.inputType.file'),
-        value: FlowNodeInputTypeEnum.fileSelect,
-        defaultValueType: WorkflowIOValueTypeEnum.arrayString
-      },
-      {
+        value: FlowNodeInputTypeEnum.fileSelect
+      }),
+      withDefaultValueType({
         icon: 'core/workflow/inputType/selectLLM',
         label: i18nT('common:core.workflow.inputType.selectLLMModel'),
-        value: FlowNodeInputTypeEnum.selectLLMModel,
-        defaultValueType: WorkflowIOValueTypeEnum.string
-      }
+        value: FlowNodeInputTypeEnum.selectLLMModel
+      })
     ]
   ];
 };
