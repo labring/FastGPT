@@ -135,7 +135,13 @@ const SideTabsGroup = <ValueType = string,>({
   const isActive = (itemValue: ValueType) => value === itemValue;
 
   return (
-    <Box ref={scrollRef} onScroll={handleScroll} fontSize={sizeMap.fontSize} {...props}>
+    <Box
+      ref={scrollRef}
+      onScroll={handleScroll}
+      fontSize={sizeMap.fontSize}
+      userSelect={'none'}
+      {...props}
+    >
       {list.map((item, index) => {
         const hasChildren = !!item.children && item.children.length > 0;
         const isExpanded = expandValues.includes(item.value);

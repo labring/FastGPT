@@ -39,7 +39,7 @@ const SideTabs = <ValueType = string,>({
   }, [size]);
 
   return (
-    <Box fontSize={sizeMap.fontSize} {...props}>
+    <Box fontSize={sizeMap.fontSize} userSelect={'none'} {...props}>
       {list.map((item) => (
         <Flex
           key={item.value as string}
