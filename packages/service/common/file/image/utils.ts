@@ -63,7 +63,8 @@ const BASE64_PREFIX_MAP: Record<string, string> = {
 
 const DEFAULT_IMAGE_TYPE = 'image/jpeg';
 const DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS = 180 * 1000;
-const DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE = 10 * 1024 * 1024;
+/** 图片内联/下载的默认字节预算，媒体归一化等外部调用方共用同一上限。 */
+export const DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE = 10 * 1024 * 1024;
 const DEFAULT_IMAGE_BASE64_MAX_BUFFER_SIZE = DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE;
 
 export class ImageDownloadTooLargeError extends Error {
@@ -344,4 +345,13 @@ export const addEndpointToImageUrl = (text: string) => {
   return text.replace(regex, (match) => {
     return `${baseURL}${match}`;
   });
+};
+
+/** 将图片缓冲按可信 Content-Type 与魔数探测结果包装为 data URI；两者皆缺省时回退 JPEG。 */
+export const toImageDataUri = (buffer: Buffer, contentType?: string) => {
+  const mime =
+    contentType && isValidImageContentType(contentType)
+      ? contentType
+      : detectImageTypeFromBuffer(buffer) || DEFAULT_IMAGE_TYPE;
+  return `data:${mime};base64,${buffer.toString('base64')}`;
 };

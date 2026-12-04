@@ -43,6 +43,10 @@
 
 - `packages/service/test/core/ai/llm/utils.test.ts`：开关关闭 + 配置 `site.publicUrl` 时，
   本实例短链图片必须内联为 data URI（回退修复代码后该用例失败）；
+- `packages/service/test/core/ai/llm/utils.test.ts`：相对短链（未配置公开域名）经
+  验签直读存储内联，不再依赖 HTTP 自取与公开回路；
+- `packages/service/test/core/ai/llm/utils.test.ts`：开关关闭时超出内联预算的绝对短链
+  回退透传、相对短链显式报错（回应 PR #8700 AI Review 的两条必须修复）；
 - `packages/service/test/core/ai/llm/utils.test.ts`：同一判定共用的音频链路补充
   "本实例签名音频短链在开关关闭时也由服务端内联"用例，防止判定只对图片生效；
 - `packages/service/test/core/dataset/search/utils.test.ts`：同语义覆盖
@@ -52,16 +56,14 @@
 
 ## 边界与非目标
 
-- 内部短链的服务端自取受安全 axios SSRF 拦截约束（`packages/service/common/api/axios.ts`
-  与 `packages/global/common/system/network.ts`）：loopback 恒拦截；私网地址仅当管理员
-  开启 `security.checkInternalIp` 时拦截（默认 false）。因此：
-  - `site.publicUrl` 指向 loopback 的部署，内联失败按既有语义显式报 "Cannot load image"，
-    强制 Base64 开关开启时命中同一失败；
-  - `site.publicUrl` 为私网地址且开启 `checkInternalIp` 的部署，若供应商与 FastGPT 同内网
-    且支持远程拉图（如 vLLM/sglang），行为从"透传给供应商回源"变为聊天链路显式报错；
-    知识库两条链路按图片粒度降级，不受影响。该组合属部署配置边缘，后续可复用既有
-    `trustedOrigin` 通道（沙箱预览代理同款模式，`packages/service/common/file/image/utils.ts`）
-    对本实例配置 origin 放行，是否需要由维护者确认。
+- 本实例短链的内联改为"验签（`verifyS3DownloadAccess`）+ 直读存储"（新增
+  `packages/service/common/s3/accessLink/downloadAlias/selfRead.ts`），不再经 HTTP 自取：
+  相对短链（未配置公开域名）与 loopback/私网 `site.publicUrl` 的部署均可正常内联，
+  消除了 SSRF 自取拦截导致的部署边界。
+- 内联预算：图片 10 MiB（`DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE`），音视频取
+  `serviceAxiosMaxContentLength` 共享上限。开关关闭时，超出预算的合法**绝对**短链
+  回退保留原 URL 透传（恢复大附件既有行为）；相对短链超预算无法透传，显式报错；
+  强制开关开启时维持现状（超限即失败）。
 - `normalizeDatasetIndexImageToModelInput`（知识库图片向量索引构建）保持既有设计：
   批量写入时开关关闭仍签发 2 小时下载短链，避免整库图片全量 base64 造成请求体膨胀；
   其 URL 归属与鉴权约束见 `.agents/design/api/s3-object-key-authorization.md`。本次只
