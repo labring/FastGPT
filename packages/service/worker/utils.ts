@@ -52,13 +52,49 @@ export const getSafeEnv = () => {
 const MIB = 1024 * 1024;
 const WORKER_HALF_MEMORY_RATIO = 0.5;
 const MIN_WORKER_OLD_GEN_SIZE_MB = 128;
+// Node 24 在未指定 maxYoungGenerationSizeMb 时会按宿主机物理内存将新生代默认放大至 ~192 MB，
+// 当老生代上限较小（64–512 MB）时，新生代批量晋升会击穿 NearHeapLimit 缓冲并触发主进程 SIGABRT；
+// 按老生代 1/8 并钳位到 [8, 48] MB，兼顾小堆 OOM 隔离与大堆吞吐。
+const WORKER_YOUNG_TO_OLD_GEN_RATIO = 8;
+const MIN_WORKER_YOUNG_GEN_SIZE_MB = 8;
+const MAX_WORKER_YOUNG_GEN_SIZE_MB = 48;
+
+/**
+ * 补全 Worker 线程的新生代堆上限，避免 Node 24 按宿主机内存放大默认新生代导致小堆 OOM 拖垮主进程。
+ * 调用方已显式传入 maxYoungGenerationSizeMb 时保持原值不变。
+ */
+const normalizeWorkerResourceLimits = (
+  resourceLimits?: ResourceLimits
+): ResourceLimits | undefined => {
+  if (!resourceLimits) return undefined;
+  const { maxOldGenerationSizeMb, maxYoungGenerationSizeMb } = resourceLimits;
+  if (
+    maxYoungGenerationSizeMb !== undefined ||
+    maxOldGenerationSizeMb === undefined ||
+    !Number.isFinite(maxOldGenerationSizeMb) ||
+    maxOldGenerationSizeMb <= 0
+  ) {
+    return resourceLimits;
+  }
+
+  return {
+    ...resourceLimits,
+    maxYoungGenerationSizeMb: Math.min(
+      MAX_WORKER_YOUNG_GEN_SIZE_MB,
+      Math.max(
+        MIN_WORKER_YOUNG_GEN_SIZE_MB,
+        Math.floor(maxOldGenerationSizeMb / WORKER_YOUNG_TO_OLD_GEN_RATIO)
+      )
+    )
+  };
+};
 
 /**
  * 计算单个 Worker 线程的 Node 原生 V8 堆内存上限（resourceLimits）。
  *
  * 默认按容器内存上限的一半兜底，避免单任务失控把整个 Pod OOMKill；
  * 传入 `maxOldGenerationSizeMbCap` 时在“一半内存”与固定上限之间取较小值，
- * 兼顾轻量任务固定封顶（如 1024 MB）与小内存容器自动退让。
+ * 兼顾轻量任务固定封顶（如 1024 MB）与小内存容器自动退让；同时按比例收敛新生代上限。
  */
 export const getWorkerResourceLimits = ({
   maxOldGenerationSizeMbCap,
@@ -80,15 +116,16 @@ export const getWorkerResourceLimits = ({
       ? Math.min(halfMemoryMb, Math.floor(maxOldGenerationSizeMbCap))
       : halfMemoryMb;
 
-  return {
+  return normalizeWorkerResourceLimits({
     maxOldGenerationSizeMb: Math.max(MIN_WORKER_OLD_GEN_SIZE_MB, cappedMb)
-  };
+  });
 };
 
 const createNodeWorker = (workerPath: string, resourceLimits?: ResourceLimits) => {
+  const normalizedLimits = normalizeWorkerResourceLimits(resourceLimits);
   return new Worker(workerPath, {
     env: getSafeEnv(),
-    ...(resourceLimits && { resourceLimits })
+    ...(normalizedLimits && { resourceLimits: normalizedLimits })
   });
 };
 
@@ -377,7 +414,7 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     this.maxReservedThreads = maxReservedThreads;
     this.taskTimeoutMs = taskTimeoutMs;
     this.maxTasksPerWorker = maxTasksPerWorker;
-    this.resourceLimits = resourceLimits;
+    this.resourceLimits = normalizeWorkerResourceLimits(resourceLimits);
     this.resourcePolicy = resourcePolicy;
     this.idleWorkerTimeoutMs = idleWorkerTimeoutMs;
     this.minIdleWorkers = minIdleWorkers;
@@ -1315,7 +1352,6 @@ export const getWorkerController = <Props, Response>(
   }
 ) => {
   if (!global.workerPoll) {
-    // @ts-ignore
     global.workerPoll = {};
   }
 
