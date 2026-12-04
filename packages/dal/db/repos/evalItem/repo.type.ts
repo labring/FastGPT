@@ -122,6 +122,7 @@ export type CreateEvalItemWriteInput = z.infer<typeof CreateEvalItemWriteSchema>
 /** 原子抢占下一个可执行评测项的判别结果。 */
 export type ClaimEvalItemResult =
   | { status: 'claimed'; item: EvalItemDTO; claimToken: string }
+  | { status: 'corrupted'; itemId: EntityId; claimToken: string; errorMessage: string }
   | { status: 'leased'; retryAfterMs: number }
   | { status: 'empty' };
 

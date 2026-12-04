@@ -772,6 +772,118 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         ).toBeUndefined();
         expect((await repo.findPageByEvalId({ evalId, useReadReplica: true })).total).toBe(2);
       });
+
+      it('returns corrupted claim result with claimToken on malformed claimed rows without masking findById fail-fast', async () => {
+        const evalId = createEntityId();
+        const baseMs = Math.floor(Date.now() / 1000) * 1000;
+        const corruptedQueueId = createEntityId(baseMs + 1000);
+        const corruptedExpiredId = createEntityId(baseMs + 2000);
+        const validId = createEntityId(baseMs + 3000);
+        const model = getDbRuntime().bindMongoModel<EvalItemMongoDoc, Model<EvalItemMongoDoc>>(
+          evalItemMongoCollection
+        );
+
+        await model.collection.insertMany([
+          {
+            _id: new Types.ObjectId(corruptedQueueId),
+            evalId: new Types.ObjectId(evalId),
+            question: 123,
+            expectedResponse: 'Corrupted queue item',
+            status: EvaluationStatusEnum.queuing,
+            retry: 2
+          },
+          {
+            _id: new Types.ObjectId(corruptedExpiredId),
+            evalId: new Types.ObjectId(evalId),
+            question: 456,
+            expectedResponse: 'Corrupted expired item',
+            status: EvaluationStatusEnum.evaluating,
+            retry: 2,
+            claimExpiredAt: new Date(Date.now() - 10_000),
+            claimToken: 'expired-corrupted-token'
+          },
+          {
+            _id: new Types.ObjectId(validId),
+            evalId: new Types.ObjectId(evalId),
+            question: 'Valid Q',
+            expectedResponse: 'Valid A',
+            status: EvaluationStatusEnum.queuing,
+            retry: 2
+          }
+        ]);
+
+        // findById 对坏记录仍保持 Fail-Fast 语义
+        await expect(repo.findById({ id: corruptedQueueId })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+
+        // 1. 抢占待执行坏记录返回 corrupted + claimToken，并受凭据保护可永久终止
+        const claim1 = await repo.claimNextRunnableItem({ evalId });
+        expect(claim1.status).toBe('corrupted');
+        if (claim1.status !== 'corrupted') {
+          throw new Error('Expected first claim to return corrupted');
+        }
+        expect(claim1.itemId).toBe(corruptedQueueId);
+        expect(claim1.errorMessage).toContain(corruptedQueueId);
+
+        expect(
+          await repo.failItemPermanently({
+            id: claim1.itemId,
+            claimToken: 'wrong-token',
+            errorMessage: 'should reject'
+          })
+        ).toBe(false);
+        expect(
+          await repo.failItemPermanently({
+            id: claim1.itemId,
+            claimToken: claim1.claimToken,
+            errorMessage: claim1.errorMessage
+          })
+        ).toBe(true);
+
+        const rawFailed1 = await model.collection.findOne({
+          _id: new Types.ObjectId(corruptedQueueId)
+        });
+        expect(rawFailed1).toMatchObject({
+          status: EvaluationStatusEnum.completed,
+          retry: 0,
+          errorMessage: claim1.errorMessage
+        });
+        expect(rawFailed1?.finishTime).toBeInstanceOf(Date);
+        expect(Object.hasOwn(rawFailed1 ?? {}, 'claimToken')).toBe(false);
+        expect(Object.hasOwn(rawFailed1 ?? {}, 'claimExpiredAt')).toBe(false);
+
+        // 2. 抢占租约已过期的坏记录同样返回 corrupted，终结后不影响后续正常项领取与归空
+        const claim2 = await repo.claimNextRunnableItem({ evalId });
+        expect(claim2.status).toBe('corrupted');
+        if (claim2.status !== 'corrupted') {
+          throw new Error('Expected second claim to return corrupted');
+        }
+        expect(claim2.itemId).toBe(corruptedExpiredId);
+        expect(
+          await repo.failItemPermanently({
+            id: claim2.itemId,
+            claimToken: claim2.claimToken,
+            errorMessage: claim2.errorMessage
+          })
+        ).toBe(true);
+
+        const claim3 = await repo.claimNextRunnableItem({ evalId });
+        expect(claim3.status).toBe('claimed');
+        if (claim3.status !== 'claimed') {
+          throw new Error('Expected third claim to return valid item');
+        }
+        expect(claim3.item._id).toBe(validId);
+        expect(
+          await repo.completeItem({
+            id: claim3.item._id,
+            claimToken: claim3.claimToken,
+            score: 0.9
+          })
+        ).toBe(true);
+
+        expect(await repo.claimNextRunnableItem({ evalId })).toEqual({ status: 'empty' });
+      });
     });
   }
 });

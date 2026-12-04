@@ -7,6 +7,7 @@ import {
 } from '@fastgpt/global/common/string/entityId';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
 import { applyKeysetCursor, buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { DbRecordCorruptedError } from '../../../errors';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
@@ -430,9 +431,26 @@ export class MongoEvalItemRepository
       )
       .lean();
 
-    const item = this.parseNullable(doc);
-    if (item !== null) {
-      return { status: 'claimed', item, claimToken };
+    if (doc !== null && doc !== undefined) {
+      try {
+        const item = this.parseRow(doc);
+        return { status: 'claimed', item, claimToken };
+      } catch (error) {
+        // 抢占租约已写入，若仅该条持久化文档未通过读契约校验，返回原始 ID 与本次凭据交由调用方按项终结隔离；
+        // 基础设施异常或 _id 自身非法时继续上抛。
+        if (error instanceof DbRecordCorruptedError) {
+          const parsedId = EntityIdSchema.safeParse(doc._id);
+          if (parsedId.success) {
+            return {
+              status: 'corrupted',
+              itemId: parsedId.data,
+              claimToken,
+              errorMessage: error.message
+            };
+          }
+        }
+        throw error;
+      }
     }
 
     // 未抢到项时区分「仍有活跃租约中的可重试项」与「全部处理完毕/耗尽」，防止接替 Worker 误判结项。
