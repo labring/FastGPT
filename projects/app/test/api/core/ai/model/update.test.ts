@@ -329,8 +329,10 @@ describe('admin settings model create/update api', () => {
       expect(
         calculateModelPrice({
           config: formatDbModelToRuntimeModel(stored!, { fallbackProvider: true }),
-          inputTokens: type === ModelTypeEnum.stt ? undefined : multiple,
-          sttUsage: type === ModelTypeEnum.stt ? { type: 'duration', seconds: multiple } : undefined
+          sttUsage:
+            type === ModelTypeEnum.stt ? { type: 'duration', seconds: multiple } : undefined,
+          ttsUsage:
+            type === ModelTypeEnum.tts ? { type: 'characters', charsLength: multiple } : undefined
         }).totalPoints
       ).toBe(1.01);
     }
