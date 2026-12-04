@@ -1,4 +1,9 @@
-import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { randomUUID } from 'node:crypto';
+import {
+  createEntityId,
+  EntityIdSchema,
+  isValidEntityId
+} from '@fastgpt/global/common/string/entityId';
 import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
 import { applyKeysetCursor, buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
 import { clampQueryLimit, clampQueryOffset } from '../../../parse';
@@ -22,6 +27,7 @@ import {
   RecordEvalItemRetryErrorWriteSchema,
   ResetEvalItemForRetryWriteSchema,
   SaveEvalItemResponseWriteSchema,
+  type ClaimEvalItemResult,
   type CompleteEvalItemWriteInput,
   type CreateEvalItemWriteInput,
   type EvalItemDTO,
@@ -266,11 +272,11 @@ export class MongoEvalItemRepository
     const hasMore = docs.length > safeLimit;
     const pageDocs = hasMore ? docs.slice(0, safeLimit) : docs;
     const items = this.parseList(pageDocs, EvalItemExportReadSchema);
-    const lastItem = items.at(-1);
+    const lastRawId = EntityIdSchema.safeParse(pageDocs.at(-1)?._id);
 
     return {
       items,
-      ...(hasMore && lastItem !== undefined ? { nextCursor: lastItem._id } : {})
+      ...(hasMore && lastRawId.success ? { nextCursor: lastRawId.data } : {})
     };
   }
 
@@ -372,18 +378,19 @@ export class MongoEvalItemRepository
     evalId: string;
     leaseMs?: number;
     tx?: DbSession;
-  }): Promise<EvalItemDTO | null> {
+  }): Promise<ClaimEvalItemResult> {
     const txOpts = this.txOpts(tx);
     if (!Number.isInteger(leaseMs) || leaseMs <= 0) {
       throw new RangeError(`leaseMs must be a positive integer, got ${leaseMs}`);
     }
     const evalOid = this.tryOid(evalId);
     if (evalOid === null) {
-      return null;
+      return { status: 'empty' };
     }
 
+    const claimToken = randomUUID();
     // 抢占条件同时覆盖待执行项（queuing）与可恢复/租约过期项（evaluating 且无有效未来租约）：
-    // 利用服务端 $$NOW 写入 claimExpiredAt 防止并发 Worker 重抢同一项，同时无损恢复崩溃或历史无租约任务。
+    // 利用服务端 $$NOW 写入 claimExpiredAt 与本轮持有凭据 claimToken，防止并发重抢与旧 Worker 迟到写回。
     const doc = await this.model
       .findOneAndUpdate(
         {
@@ -406,7 +413,8 @@ export class MongoEvalItemRepository
           {
             $set: {
               status: EvaluationStatusEnum.evaluating,
-              claimExpiredAt: { $add: ['$$NOW', leaseMs] }
+              claimExpiredAt: { $add: ['$$NOW', leaseMs] },
+              claimToken: { $literal: claimToken }
             }
           }
         ],
@@ -419,7 +427,52 @@ export class MongoEvalItemRepository
       )
       .lean();
 
-    return this.parseNullable(doc);
+    const item = this.parseNullable(doc);
+    if (item !== null) {
+      return { status: 'claimed', item, claimToken };
+    }
+
+    // 未抢到项时区分「仍有活跃租约中的可重试项」与「全部处理完毕/耗尽」，防止接替 Worker 误判结项。
+    const [pendingLease] = await this.model.aggregate<{ remainingMs: number }>(
+      [
+        {
+          $match: {
+            evalId: evalOid,
+            retry: { $gt: 0 },
+            status: { $in: [EvaluationStatusEnum.queuing, EvaluationStatusEnum.evaluating] }
+          }
+        },
+        {
+          $project: {
+            _id: 0,
+            remainingMs: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: ['$status', EvaluationStatusEnum.evaluating] },
+                    { $eq: [{ $type: '$claimExpiredAt' }, 'date'] }
+                  ]
+                },
+                { $max: [0, { $subtract: ['$claimExpiredAt', '$$NOW'] }] },
+                0
+              ]
+            }
+          }
+        },
+        { $sort: { remainingMs: 1 } },
+        { $limit: 1 }
+      ],
+      txOpts
+    );
+
+    if (pendingLease === undefined) {
+      return { status: 'empty' };
+    }
+
+    return {
+      status: 'leased',
+      retryAfterMs: Math.max(1000, Math.ceil(pendingLease.remainingMs) + 1000)
+    };
   }
 
   async saveItemResponse({
@@ -430,7 +483,11 @@ export class MongoEvalItemRepository
     const parsed = SaveEvalItemResponseWriteSchema.parse(input);
 
     const res = await this.model.updateOne(
-      { _id: this.oid(parsed.id) },
+      {
+        _id: this.oid(parsed.id),
+        status: EvaluationStatusEnum.evaluating,
+        claimToken: parsed.claimToken
+      },
       {
         $set: {
           response: parsed.response,
@@ -450,7 +507,11 @@ export class MongoEvalItemRepository
     const parsed = CompleteEvalItemWriteSchema.parse(input);
 
     const res = await this.model.updateOne(
-      { _id: this.oid(parsed.id) },
+      {
+        _id: this.oid(parsed.id),
+        status: EvaluationStatusEnum.evaluating,
+        claimToken: parsed.claimToken
+      },
       {
         $set: {
           status: EvaluationStatusEnum.completed,
@@ -462,10 +523,11 @@ export class MongoEvalItemRepository
             ? { semanticAccuracy: parsed.semanticAccuracy }
             : {})
         },
-        // 重试成功后必须通过 $unset 清除此前暂存的错误信息与抢占租约，保证聚合均值与列表排序口径正确。
+        // 重试成功后必须通过 $unset 清除此前暂存的错误信息、抢占租约与持有凭据，保证聚合均值与列表排序口径正确。
         $unset: {
           errorMessage: '',
-          claimExpiredAt: ''
+          claimExpiredAt: '',
+          claimToken: ''
         }
       },
       txOpts
@@ -480,9 +542,13 @@ export class MongoEvalItemRepository
     const txOpts = this.txOpts(tx);
     const parsed = RecordEvalItemRetryErrorWriteSchema.parse(input);
 
-    // 使用管道与 $literal 防止外部错误信息触发 $ 路径注入，同时将 retry 钳制在非负区间并释放租约供下轮立即重试。
+    // 使用管道与 $literal 防止外部错误信息触发 $ 路径注入，同时将 retry 钳制在非负区间并释放租约与凭据供下轮立即重试。
     const res = await this.model.updateOne(
-      { _id: this.oid(parsed.id) },
+      {
+        _id: this.oid(parsed.id),
+        status: EvaluationStatusEnum.evaluating,
+        claimToken: parsed.claimToken
+      },
       [
         {
           $set: {
@@ -490,7 +556,7 @@ export class MongoEvalItemRepository
             errorMessage: { $literal: parsed.errorMessage }
           }
         },
-        { $unset: 'claimExpiredAt' }
+        { $unset: ['claimExpiredAt', 'claimToken'] }
       ],
       txOpts
     );
@@ -505,7 +571,11 @@ export class MongoEvalItemRepository
     const parsed = FailEvalItemPermanentlyWriteSchema.parse(input);
 
     const res = await this.model.updateOne(
-      { _id: this.oid(parsed.id) },
+      {
+        _id: this.oid(parsed.id),
+        status: EvaluationStatusEnum.evaluating,
+        claimToken: parsed.claimToken
+      },
       {
         $set: {
           errorMessage: parsed.errorMessage,
@@ -514,7 +584,8 @@ export class MongoEvalItemRepository
           finishTime: parsed.finishTime ?? new Date()
         },
         $unset: {
-          claimExpiredAt: ''
+          claimExpiredAt: '',
+          claimToken: ''
         }
       },
       txOpts
@@ -543,7 +614,7 @@ export class MongoEvalItemRepository
             ? { globalVariables: parsed.globalVariables }
             : {})
         },
-        // 统一使用 $unset 删除 errorMessage/score 等字段而非写 null，避免破坏 $exists: false 语义并消除历史脏值。
+        // 统一使用 $unset 删除 errorMessage/score/claimToken 等字段而非写 null，使在途旧 Worker 凭据立即失效。
         $unset: {
           errorMessage: '',
           response: '',
@@ -553,7 +624,8 @@ export class MongoEvalItemRepository
           relevance: '',
           semanticAccuracy: '',
           score: '',
-          claimExpiredAt: ''
+          claimExpiredAt: '',
+          claimToken: ''
         }
       },
       txOpts

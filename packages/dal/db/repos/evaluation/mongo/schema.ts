@@ -17,6 +17,7 @@ export type EvaluationMongoDoc = {
   finishTime?: Date | null;
   score?: number | null;
   errorMessage?: string | null;
+  dispatchPending?: boolean | null;
 };
 
 const EvaluationMongoSchema = new Schema(
@@ -58,7 +59,9 @@ const EvaluationMongoSchema = new Schema(
     },
     finishTime: Date,
     score: Number,
-    errorMessage: String
+    errorMessage: String,
+    // 创建事务提交后、入队未确认前的待投递标记；用于 Redis 短暂故障恢复后幂等补投。
+    dispatchPending: Boolean
   },
   {
     versionKey: false

@@ -51,10 +51,10 @@ describe('EvalItemRepository Phase 1A dialect, schema purity & contract guards',
         () => repo.getStatsByEvalIds({ evalIds: [id] }),
         () => repo.getCompletedAverageScore({ evalId: id }),
         () => repo.claimNextRunnableItem({ evalId: id }),
-        () => repo.saveItemResponse({ id, response: 'ok' }),
-        () => repo.completeItem({ id, score: 1 }),
-        () => repo.recordItemRetryError({ id, errorMessage: 'timeout' }),
-        () => repo.failItemPermanently({ id, errorMessage: 'unconfigured' }),
+        () => repo.saveItemResponse({ id, claimToken: 't', response: 'ok' }),
+        () => repo.completeItem({ id, claimToken: 't', score: 1 }),
+        () => repo.recordItemRetryError({ id, claimToken: 't', errorMessage: 'timeout' }),
+        () => repo.failItemPermanently({ id, claimToken: 't', errorMessage: 'unconfigured' }),
         () => repo.resetForRetry({ id }),
         () => repo.deleteByIdAndEvalId({ id, evalId: id }),
         () => repo.deleteByEvalIds({ evalIds: [id] })
@@ -116,7 +116,7 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.getStatsByEvalIds({ evalIds: [] })).toEqual([]);
         expect(await repo.getStatsByEvalIds({ evalIds: ['bad-id'] })).toEqual([]);
         expect(await repo.getCompletedAverageScore({ evalId: 'bad-id' })).toBe(0);
-        expect(await repo.claimNextRunnableItem({ evalId: 'bad-id' })).toBeNull();
+        expect(await repo.claimNextRunnableItem({ evalId: 'bad-id' })).toEqual({ status: 'empty' });
         await expect(
           repo.claimNextRunnableItem({ evalId: evalId1, leaseMs: 0 })
         ).rejects.toBeInstanceOf(RangeError);
@@ -136,13 +136,20 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
             items: [{ evalId: evalId1, question: 'q', expectedResponse: 'a', retry: -1 }]
           })
         ).rejects.toThrow();
-        await expect(repo.saveItemResponse({ id: 'bad-id', response: 'r' })).rejects.toThrow();
-        await expect(repo.completeItem({ id: evalId1, score: Number.NaN })).rejects.toThrow();
         await expect(
-          repo.recordItemRetryError({ id: 'bad-id', errorMessage: 'e' })
+          repo.saveItemResponse({ id: 'bad-id', claimToken: 't', response: 'r' })
         ).rejects.toThrow();
         await expect(
-          repo.failItemPermanently({ id: 'bad-id', errorMessage: 'e' })
+          repo.saveItemResponse({ id: evalId1, claimToken: '', response: 'r' })
+        ).rejects.toThrow();
+        await expect(
+          repo.completeItem({ id: evalId1, claimToken: 't', score: Number.NaN })
+        ).rejects.toThrow();
+        await expect(
+          repo.recordItemRetryError({ id: 'bad-id', claimToken: 't', errorMessage: 'e' })
+        ).rejects.toThrow();
+        await expect(
+          repo.failItemPermanently({ id: 'bad-id', claimToken: 't', errorMessage: 'e' })
         ).rejects.toThrow();
         await expect(repo.resetForRetry({ id: evalId1, retry: 0 })).rejects.toThrow();
 
@@ -313,14 +320,25 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         const concurrentClaims = await Promise.all(
           Array.from({ length: 10 }, () => repo.claimNextRunnableItem({ evalId, leaseMs: 60_000 }))
         );
-        const claimedItems = concurrentClaims.filter((item) => item !== null);
-        expect(claimedItems).toHaveLength(6);
-        expect(concurrentClaims.filter((item) => item === null)).toHaveLength(4);
-        expect(new Set(claimedItems.map((item) => item._id)).size).toBe(6);
-        expect(claimedItems.map((item) => item._id).sort()).toEqual([...queuedIds].sort());
+        const claimedEntries = concurrentClaims.filter(
+          (result): result is Extract<typeof result, { status: 'claimed' }> =>
+            result.status === 'claimed'
+        );
+        expect(claimedEntries).toHaveLength(6);
+        expect(concurrentClaims.filter((result) => result.status === 'leased')).toHaveLength(4);
+        expect(new Set(claimedEntries.map((entry) => entry.item._id)).size).toBe(6);
+        expect(new Set(claimedEntries.map((entry) => entry.claimToken)).size).toBe(6);
+        expect(claimedEntries.map((entry) => entry.item._id).sort()).toEqual([...queuedIds].sort());
+        const claimTokenById = new Map(
+          claimedEntries.map((entry) => [entry.item._id, entry.claimToken])
+        );
 
-        // 活跃租约不可被其他 Worker 抢走
-        expect(await repo.claimNextRunnableItem({ evalId, leaseMs: 60_000 })).toBeNull();
+        // 活跃租约不可被其他 Worker 抢走，且返回 leased + retryAfterMs
+        const activeLeaseClaim = await repo.claimNextRunnableItem({ evalId, leaseMs: 60_000 });
+        expect(activeLeaseClaim.status).toBe('leased');
+        if (activeLeaseClaim.status === 'leased') {
+          expect(activeLeaseClaim.retryAfterMs).toBeGreaterThanOrEqual(1000);
+        }
 
         // 2. 过期租约可接管；无 claimExpiredAt 的遗留/崩溃 evaluating 项可无损恢复；retry=0 不可抢占
         const expiredLeaseId = queuedIds[0]!;
@@ -345,21 +363,41 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
             question: 'Exhausted item',
             expectedResponse: 'Expected',
             status: EvaluationStatusEnum.evaluating,
-            retry: 0
+            retry: 0,
+            claimToken: 'zero-retry-token'
           }
         ]);
 
         const reclaimedExpired = await repo.claimNextRunnableItem({ evalId });
-        expect(reclaimedExpired?._id).toBe(expiredLeaseId);
+        expect(reclaimedExpired.status).toBe('claimed');
+        if (reclaimedExpired.status !== 'claimed') {
+          throw new Error('Expected reclaimedExpired to succeed');
+        }
+        expect(reclaimedExpired.item._id).toBe(expiredLeaseId);
+        expect(reclaimedExpired.claimToken).not.toBe(claimTokenById.get(expiredLeaseId));
+        // 租约易主后，旧 Worker 持有的过期 claimToken 必须被拒绝写回
+        expect(
+          await repo.saveItemResponse({
+            id: expiredLeaseId,
+            claimToken: claimTokenById.get(expiredLeaseId)!,
+            response: 'Stale late response'
+          })
+        ).toBe(false);
+
         const recoveredLegacy = await repo.claimNextRunnableItem({ evalId });
-        expect(recoveredLegacy?._id).toBe(legacyCrashId);
-        expect(await repo.claimNextRunnableItem({ evalId })).toBeNull();
+        expect(recoveredLegacy.status).toBe('claimed');
+        if (recoveredLegacy.status !== 'claimed') {
+          throw new Error('Expected recoveredLegacy to succeed');
+        }
+        expect(recoveredLegacy.item._id).toBe(legacyCrashId);
+        expect((await repo.claimNextRunnableItem({ evalId })).status).toBe('leased');
 
         // 3. saveItemResponse、recordItemRetryError（防 $ 注入与 retry 非负钳制）、completeItem（$unset 清理）
         const responseTime = new Date('2026-05-10T01:00:00.000Z');
         expect(
           await repo.saveItemResponse({
-            id: recoveredLegacy!._id,
+            id: recoveredLegacy.item._id,
+            claimToken: recoveredLegacy.claimToken,
             response: 'Model answer',
             responseTime
           })
@@ -367,20 +405,34 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         const injectionMessage = '$set.score';
         expect(
           await repo.recordItemRetryError({
-            id: recoveredLegacy!._id,
+            id: recoveredLegacy.item._id,
+            claimToken: recoveredLegacy.claimToken,
             errorMessage: injectionMessage
           })
         ).toBe(true);
-        const afterError = await repo.findById({ id: recoveredLegacy!._id });
+        const afterError = await repo.findById({ id: recoveredLegacy.item._id });
         expect(afterError?.retry).toBe(1);
         expect(afterError?.errorMessage).toBe(injectionMessage);
 
-        // release 了 claimExpiredAt，可直接再次抢占并重试成功，completeItem 必须 $unset errorMessage/claimExpiredAt
-        const retriedClaim = await repo.claimNextRunnableItem({ evalId });
-        expect(retriedClaim?._id).toBe(recoveredLegacy!._id);
+        // release 了 claimExpiredAt 与 claimToken，旧 token 失效，可直接再次抢占并重试成功，completeItem 必须 $unset errorMessage/claimExpiredAt/claimToken
         expect(
           await repo.completeItem({
-            id: retriedClaim!._id,
+            id: recoveredLegacy.item._id,
+            claimToken: recoveredLegacy.claimToken,
+            accuracy: 0,
+            score: 0
+          })
+        ).toBe(false);
+        const retriedClaim = await repo.claimNextRunnableItem({ evalId });
+        expect(retriedClaim.status).toBe('claimed');
+        if (retriedClaim.status !== 'claimed') {
+          throw new Error('Expected retriedClaim to succeed');
+        }
+        expect(retriedClaim.item._id).toBe(recoveredLegacy.item._id);
+        expect(
+          await repo.completeItem({
+            id: retriedClaim.item._id,
+            claimToken: retriedClaim.claimToken,
             accuracy: 0,
             score: 0,
             finishTime: new Date('2026-05-10T02:00:00.000Z')
@@ -388,15 +440,17 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         ).toBe(true);
 
         const completedRaw = await model.collection.findOne({
-          _id: new Types.ObjectId(retriedClaim!._id)
+          _id: new Types.ObjectId(retriedClaim.item._id)
         });
         expect(Object.hasOwn(completedRaw ?? {}, 'errorMessage')).toBe(false);
         expect(Object.hasOwn(completedRaw ?? {}, 'claimExpiredAt')).toBe(false);
+        expect(Object.hasOwn(completedRaw ?? {}, 'claimToken')).toBe(false);
 
         // 4. failItemPermanently、历史 errorMessage: null 与 getCompletedAverageScore 口径校验
         expect(
           await repo.failItemPermanently({
             id: queuedIds[1]!,
+            claimToken: claimTokenById.get(queuedIds[1]!)!,
             errorMessage: 'Model unavailable'
           })
         ).toBe(true);
@@ -456,14 +510,19 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
           'relevance',
           'semanticAccuracy',
           'score',
-          'claimExpiredAt'
+          'claimExpiredAt',
+          'claimToken'
         ]) {
           expect(Object.hasOwn(resetRaw ?? {}, clearedField)).toBe(false);
         }
 
         // retry=0 再次调用 recordItemRetryError 时钳制为 0（不可变成负数）
         expect(
-          await repo.recordItemRetryError({ id: zeroRetryId, errorMessage: 'already zero' })
+          await repo.recordItemRetryError({
+            id: zeroRetryId,
+            claimToken: 'zero-retry-token',
+            errorMessage: 'already zero'
+          })
         ).toBe(true);
         expect((await repo.findById({ id: zeroRetryId }))?.retry).toBe(0);
       });
@@ -524,6 +583,43 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
 
         const exported = await repo.findExportBatchByEvalId({ evalId });
         expect(exported.items.map((item) => item._id).sort()).toEqual([minimalId, nullsId].sort());
+
+        // 整页均为损坏记录时仍应基于原始末条 _id 推进 nextCursor，确保后续有效页不会提前中断
+        const pagedEvalId = createEntityId();
+        const pageBaseMs = Math.floor(Date.now() / 1000) * 1000 + 50_000;
+        const badPageId1 = createEntityId(pageBaseMs + 1000);
+        const badPageId2 = createEntityId(pageBaseMs + 2000);
+        const validNextPageId = createEntityId(pageBaseMs + 3000);
+        await model.collection.insertMany([
+          {
+            _id: new Types.ObjectId(badPageId1),
+            evalId: new Types.ObjectId(pagedEvalId),
+            question: 101,
+            expectedResponse: 'Bad 1'
+          },
+          {
+            _id: new Types.ObjectId(badPageId2),
+            evalId: new Types.ObjectId(pagedEvalId),
+            question: 102,
+            expectedResponse: 'Bad 2'
+          },
+          {
+            _id: new Types.ObjectId(validNextPageId),
+            evalId: new Types.ObjectId(pagedEvalId),
+            question: 'Valid Q after corrupted page',
+            expectedResponse: 'Valid A'
+          }
+        ]);
+        const batch1 = await repo.findExportBatchByEvalId({ evalId: pagedEvalId, limit: 2 });
+        expect(batch1.items).toEqual([]);
+        expect(batch1.nextCursor).toBe(badPageId2);
+        const batch2 = await repo.findExportBatchByEvalId({
+          evalId: pagedEvalId,
+          cursor: batch1.nextCursor,
+          limit: 2
+        });
+        expect(batch2.items.map((item) => item._id)).toEqual([validNextPageId]);
+        expect(batch2.nextCursor).toBeUndefined();
       });
 
       it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes', async () => {
@@ -558,7 +654,7 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
             tx
           });
           const claimed = await repo.claimNextRunnableItem({ evalId, tx });
-          expect(claimed).not.toBeNull();
+          expect(claimed.status).toBe('claimed');
           const inTxPage = await repo.findPageByEvalId({
             evalId,
             tx,
@@ -575,7 +671,7 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         const abortedHook = vi.fn<() => void>();
         await expect(
           runInTransaction(async (tx) => {
-            await repo.completeItem({ id: committedId, score: 0.99, tx });
+            await repo.completeItem({ id: committedId, claimToken: 'tx-token', score: 0.99, tx });
             await repo.deleteByEvalIds({ evalIds: [evalId], tx });
             tx.afterCommit(abortedHook);
             throw new Error('simulated evalItem tx rollback');
@@ -835,16 +931,16 @@ describe('EvalItemRepository MongoDB legacy upgrade, bidirectional compat, expla
         repo.claimNextRunnableItem({ evalId: 'bad-id', tx: obTx })
       );
       await expectRejectsOceanBaseTx((obTx) =>
-        repo.saveItemResponse({ id: dummyId, response: 'r', tx: obTx })
+        repo.saveItemResponse({ id: dummyId, claimToken: 't', response: 'r', tx: obTx })
       );
       await expectRejectsOceanBaseTx((obTx) =>
-        repo.completeItem({ id: dummyId, score: 1, tx: obTx })
+        repo.completeItem({ id: dummyId, claimToken: 't', score: 1, tx: obTx })
       );
       await expectRejectsOceanBaseTx((obTx) =>
-        repo.recordItemRetryError({ id: dummyId, errorMessage: 'e', tx: obTx })
+        repo.recordItemRetryError({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: obTx })
       );
       await expectRejectsOceanBaseTx((obTx) =>
-        repo.failItemPermanently({ id: dummyId, errorMessage: 'e', tx: obTx })
+        repo.failItemPermanently({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: obTx })
       );
       await expectRejectsOceanBaseTx((obTx) => repo.resetForRetry({ id: dummyId, tx: obTx }));
       await expectRejectsOceanBaseTx((obTx) =>
@@ -875,14 +971,16 @@ describe('EvalItemRepository MongoDB legacy upgrade, bidirectional compat, expla
         repo.claimNextRunnableItem({ evalId: 'bad-id', tx: logTx })
       );
       await expectRejectsLogTx((logTx) =>
-        repo.saveItemResponse({ id: dummyId, response: 'r', tx: logTx })
-      );
-      await expectRejectsLogTx((logTx) => repo.completeItem({ id: dummyId, score: 1, tx: logTx }));
-      await expectRejectsLogTx((logTx) =>
-        repo.recordItemRetryError({ id: dummyId, errorMessage: 'e', tx: logTx })
+        repo.saveItemResponse({ id: dummyId, claimToken: 't', response: 'r', tx: logTx })
       );
       await expectRejectsLogTx((logTx) =>
-        repo.failItemPermanently({ id: dummyId, errorMessage: 'e', tx: logTx })
+        repo.completeItem({ id: dummyId, claimToken: 't', score: 1, tx: logTx })
+      );
+      await expectRejectsLogTx((logTx) =>
+        repo.recordItemRetryError({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: logTx })
+      );
+      await expectRejectsLogTx((logTx) =>
+        repo.failItemPermanently({ id: dummyId, claimToken: 't', errorMessage: 'e', tx: logTx })
       );
       await expectRejectsLogTx((logTx) => repo.resetForRetry({ id: dummyId, tx: logTx }));
       await expectRejectsLogTx((logTx) =>

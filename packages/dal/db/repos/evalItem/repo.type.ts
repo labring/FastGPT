@@ -119,9 +119,16 @@ export const CreateEvalItemWriteSchema = z.object({
 });
 export type CreateEvalItemWriteInput = z.infer<typeof CreateEvalItemWriteSchema>;
 
+/** 原子抢占下一个可执行评测项的判别结果。 */
+export type ClaimEvalItemResult =
+  | { status: 'claimed'; item: EvalItemDTO; claimToken: string }
+  | { status: 'leased'; retryAfterMs: number }
+  | { status: 'empty' };
+
 /** 保存应用生成回答的写契约。 */
 export const SaveEvalItemResponseWriteSchema = z.object({
   id: EntityIdStringSchema,
+  claimToken: z.string().min(1),
   response: z.string(),
   responseTime: PersistedDateSchema.optional()
 });
@@ -130,6 +137,7 @@ export type SaveEvalItemResponseWriteInput = z.infer<typeof SaveEvalItemResponse
 /** 完成评测项并落盘评分的写契约。 */
 export const CompleteEvalItemWriteSchema = z.object({
   id: EntityIdStringSchema,
+  claimToken: z.string().min(1),
   accuracy: z.number().finite().optional(),
   relevance: z.number().finite().optional(),
   semanticAccuracy: z.number().finite().optional(),
@@ -141,6 +149,7 @@ export type CompleteEvalItemWriteInput = z.infer<typeof CompleteEvalItemWriteSch
 /** 记录可重试异常的写契约。 */
 export const RecordEvalItemRetryErrorWriteSchema = z.object({
   id: EntityIdStringSchema,
+  claimToken: z.string().min(1),
   errorMessage: z.string()
 });
 export type RecordEvalItemRetryErrorWriteInput = z.infer<
@@ -150,6 +159,7 @@ export type RecordEvalItemRetryErrorWriteInput = z.infer<
 /** 模型配置不可用等场景永久终止当前项的写契约。 */
 export const FailEvalItemPermanentlyWriteSchema = z.object({
   id: EntityIdStringSchema,
+  claimToken: z.string().min(1),
   errorMessage: z.string(),
   finishTime: PersistedDateSchema.optional()
 });
@@ -203,7 +213,7 @@ export type EvalItemRepository = {
     evalId: string;
     leaseMs?: number;
     tx?: DbSession;
-  }) => Promise<EvalItemDTO | null>;
+  }) => Promise<ClaimEvalItemResult>;
   saveItemResponse: (
     params: SaveEvalItemResponseWriteInput & { tx?: DbSession }
   ) => Promise<boolean>;

@@ -32,7 +32,8 @@ export const EvaluationReadSchema = z.object({
   createTime: PersistedDateSchema,
   finishTime: optionalNullToUndefined(PersistedDateSchema),
   score: optionalNullToUndefined(z.number()),
-  errorMessage: optionalNullToUndefined(z.string())
+  errorMessage: optionalNullToUndefined(z.string()),
+  dispatchPending: optionalNullToUndefined(z.boolean())
 });
 export type EvaluationDTO = z.infer<typeof EvaluationReadSchema>;
 
@@ -75,7 +76,8 @@ export const CreateEvaluationWriteSchema = z.object({
   evalModelId: z.string().min(1).optional(),
   evalModel: z.string().min(1).optional(),
   name: z.string().min(1),
-  createTime: PersistedDateSchema.optional()
+  createTime: PersistedDateSchema.optional(),
+  dispatchPending: z.boolean().optional()
 });
 export type CreateEvaluationWriteInput = z.infer<typeof CreateEvaluationWriteSchema>;
 
@@ -121,6 +123,11 @@ export type EvaluationRepository = {
     tx?: DbSession;
     useReadReplica?: boolean;
   }) => Promise<boolean>;
+  findPendingDispatchByTeamId: (params: {
+    teamId: string;
+    tx?: DbSession;
+  }) => Promise<EvaluationDTO | null>;
+  markDispatched: (params: { id: string; tx?: DbSession }) => Promise<boolean>;
   findPausedIdsByTeamId: (params: {
     teamId: string;
     errorMessage: string;

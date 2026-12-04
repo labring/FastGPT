@@ -1,6 +1,7 @@
 import type { FilterQuery, Types } from 'mongoose';
 import {
   createEntityId,
+  EntityIdSchema,
   toUniqueEntityIds,
   type EntityId
 } from '@fastgpt/global/common/string/entityId';
@@ -43,7 +44,8 @@ const EVALUATION_PROJECTION = {
   createTime: 1,
   finishTime: 1,
   score: 1,
-  errorMessage: 1
+  errorMessage: 1,
+  dispatchPending: 1
 } as const;
 
 const EVALUATION_AUTH_PROJECTION = {
@@ -100,7 +102,8 @@ export class MongoEvaluationRepository
         ...(parsed.evalModelId !== undefined ? { evalModelId: parsed.evalModelId } : {}),
         ...(parsed.evalModel !== undefined ? { evalModel: parsed.evalModel } : {}),
         name: parsed.name,
-        createTime: parsed.createTime ?? new Date()
+        createTime: parsed.createTime ?? new Date(),
+        ...(parsed.dispatchPending === true ? { dispatchPending: true } : {})
       },
       txOpts
     });
@@ -231,6 +234,51 @@ export class MongoEvaluationRepository
     return doc !== null;
   }
 
+  async findPendingDispatchByTeamId({
+    teamId,
+    tx
+  }: {
+    teamId: string;
+    tx?: DbSession;
+  }): Promise<EvaluationDTO | null> {
+    const readOpts = this.readOpts({ tx });
+    const teamOid = this.tryOid(teamId);
+    if (teamOid === null) {
+      return null;
+    }
+
+    const doc = await this.model
+      .findOne(
+        {
+          teamId: teamOid,
+          dispatchPending: true,
+          $or: [{ finishTime: { $exists: false } }, { finishTime: null }]
+        },
+        EVALUATION_PROJECTION,
+        {
+          ...readOpts,
+          sort: { _id: -1 }
+        }
+      )
+      .lean();
+    return this.parseNullable(doc);
+  }
+
+  async markDispatched({ id, tx }: { id: string; tx?: DbSession }): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return false;
+    }
+
+    const res = await this.model.updateOne(
+      { _id: idOid, dispatchPending: true },
+      { $unset: { dispatchPending: '' } },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
   async findPausedIdsByTeamId({
     teamId,
     errorMessage,
@@ -345,11 +393,11 @@ export class MongoEvaluationRepository
     const hasMore = docs.length > safeLimit;
     const pageDocs = hasMore ? docs.slice(0, safeLimit) : docs;
     const parsed = this.parseList(pageDocs, EvaluationIdReadSchema);
-    const lastId = parsed.at(-1)?._id;
+    const lastRawId = EntityIdSchema.safeParse(pageDocs.at(-1)?._id);
 
     return {
       ids: parsed.map((row) => row._id),
-      ...(hasMore && lastId !== undefined ? { nextCursor: lastId } : {})
+      ...(hasMore && lastRawId.success ? { nextCursor: lastRawId.data } : {})
     };
   }
 
@@ -396,6 +444,9 @@ export class MongoEvaluationRepository
         $set: {
           finishTime: parsed.finishTime ?? new Date(),
           score: parsed.score
+        },
+        $unset: {
+          dispatchPending: ''
         }
       },
       txOpts

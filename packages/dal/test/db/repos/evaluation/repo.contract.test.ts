@@ -47,6 +47,8 @@ describe('EvaluationRepository Phase 1A dialect, schema purity & contract guards
         () => repo.findAuthByIdAndTeamId({ id, teamId: id }),
         () => repo.findPage({ teamId: id }),
         () => repo.hasRunningByTeamId({ teamId: id }),
+        () => repo.findPendingDispatchByTeamId({ teamId: id }),
+        () => repo.markDispatched({ id }),
         () => repo.findPausedIdsByTeamId({ teamId: id, errorMessage: 'Points missing' }),
         () => repo.findIdsByTeamAndAppIds({ teamId: id, appIds: [id] }),
         () => repo.findIdsBatchByTeamId({ teamId: id }),
@@ -117,6 +119,8 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
           list: []
         });
         expect(await repo.hasRunningByTeamId({ teamId: 'bad-id' })).toBe(false);
+        expect(await repo.findPendingDispatchByTeamId({ teamId: 'bad-id' })).toBeNull();
+        expect(await repo.markDispatched({ id: 'bad-id' })).toBe(false);
         expect(await repo.findPausedIdsByTeamId({ teamId: 'bad-id', errorMessage: 'err' })).toEqual(
           []
         );
@@ -346,6 +350,26 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.deleteById({ id: eval2._id })).toBe(0);
         expect(await repo.deleteByTeamId({ teamId: teamId1 })).toBe(2);
         expect(await repo.findPage({ teamId: teamId2 })).toMatchObject({ total: 1 });
+
+        // 8. dispatchPending 标记与清理闭环
+        const pendingEval = await repo.create({
+          teamId: teamId1,
+          tmbId: tmbId1,
+          appId: appId1,
+          usageId,
+          name: 'Pending dispatch eval',
+          dispatchPending: true
+        });
+        expect((await repo.findPendingDispatchByTeamId({ teamId: teamId1 }))?._id).toBe(
+          pendingEval._id
+        );
+        expect(await repo.markDispatched({ id: pendingEval._id })).toBe(true);
+        expect(await repo.markDispatched({ id: pendingEval._id })).toBe(false);
+        expect(await repo.findPendingDispatchByTeamId({ teamId: teamId1 })).toBeNull();
+        const pendingRaw = await model.collection.findOne({
+          _id: new Types.ObjectId(pendingEval._id)
+        });
+        expect(Object.hasOwn(pendingRaw ?? {}, 'dispatchPending')).toBe(false);
       });
 
       it('normalizes legacy null/missing optional fields and skips corrupted rows in list queries', async () => {
@@ -765,6 +789,10 @@ describe('EvaluationRepository MongoDB legacy upgrade, bidirectional compat, exp
         repo.hasRunningByTeamId({ teamId: 'bad-id', tx: obTx })
       );
       await expectRejectsOceanBaseTx((obTx) =>
+        repo.findPendingDispatchByTeamId({ teamId: 'bad-id', tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) => repo.markDispatched({ id: 'bad-id', tx: obTx }));
+      await expectRejectsOceanBaseTx((obTx) =>
         repo.findPausedIdsByTeamId({ teamId: 'bad-id', errorMessage: 'e', tx: obTx })
       );
       await expectRejectsOceanBaseTx((obTx) =>
@@ -780,7 +808,7 @@ describe('EvaluationRepository MongoDB legacy upgrade, bidirectional compat, exp
       await expectRejectsOceanBaseTx((obTx) => repo.complete({ id: dummyId, score: 1, tx: obTx }));
       await expectRejectsOceanBaseTx((obTx) => repo.deleteById({ id: 'bad-id', tx: obTx }));
       await expectRejectsOceanBaseTx((obTx) => repo.deleteByTeamId({ teamId: 'bad-id', tx: obTx }));
-      expect(obTxRunner).toHaveBeenCalledTimes(13);
+      expect(obTxRunner).toHaveBeenCalledTimes(15);
 
       const expectRejectsLogTx = async (
         fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
@@ -799,6 +827,10 @@ describe('EvaluationRepository MongoDB legacy upgrade, bidirectional compat, exp
       );
       await expectRejectsLogTx((logTx) => repo.findPage({ teamId: 'bad-id', tx: logTx }));
       await expectRejectsLogTx((logTx) => repo.hasRunningByTeamId({ teamId: 'bad-id', tx: logTx }));
+      await expectRejectsLogTx((logTx) =>
+        repo.findPendingDispatchByTeamId({ teamId: 'bad-id', tx: logTx })
+      );
+      await expectRejectsLogTx((logTx) => repo.markDispatched({ id: 'bad-id', tx: logTx }));
       await expectRejectsLogTx((logTx) =>
         repo.findPausedIdsByTeamId({ teamId: 'bad-id', errorMessage: 'e', tx: logTx })
       );
