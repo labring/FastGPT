@@ -37,11 +37,7 @@ import {
 } from 'undici';
 import { getProxyForUrl } from 'proxy-from-env';
 import { createUndiciOutboundProxyAgent } from '../../common/proxy/utils';
-import {
-  isInternalAddress,
-  isInternalResolvedIP,
-  PRIVATE_URL_TEXT
-} from '../../common/system/utils';
+import { checkUrlSafety, isInternalResolvedIP, PRIVATE_URL_TEXT } from '../../common/system/utils';
 import { decodeMcpToolSetNodesFromStorage } from './jsonSchemaStorage';
 import { McpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
 import { getAppLatestVersion, type AppPublishedWorkflow } from './version/controller';
@@ -141,7 +137,7 @@ const resolveMcpConnectAddress = async (hostname: string): Promise<ResolvedAddre
 
   if (ipFamily) {
     if (isInternalResolvedIP(normalizedHostname)) {
-      throw new Error(PRIVATE_URL_TEXT);
+      throw new UserConfigError(PRIVATE_URL_TEXT);
     }
 
     return {
@@ -170,7 +166,7 @@ const resolveMcpConnectAddress = async (hostname: string): Promise<ResolvedAddre
 
   // 不能只检查第一条记录，否则 Node 的地址选择可能落到未校验的内网地址。
   if (validatedResolved.some(({ address }) => isInternalResolvedIP(address))) {
-    throw new Error(PRIVATE_URL_TEXT);
+    throw new UserConfigError(PRIVATE_URL_TEXT);
   }
 
   const firstAddress = validatedResolved[0];
@@ -196,10 +192,12 @@ const createPinnedLookup = (resolved: ResolvedAddress): LookupFunction => {
   };
 };
 
+/**
+ * 校验 MCP 服务地址：必须是合法的 http/https URL，且不能指向内部或元数据地址。
+ * 校验失败统一抛出 UserConfigError，归类为用户配置错误。
+ */
 export const assertMCPUrlNotInternal = async (url: string) => {
-  if (await isInternalAddress(url)) {
-    return Promise.reject(PRIVATE_URL_TEXT);
-  }
+  await checkUrlSafety(url, 'MCP URL');
 };
 
 const headersInitToRecord = (headers?: HeadersInit): Record<string, string> => {
@@ -232,10 +230,15 @@ const isMcpRedirectResponse = (response: Response) => {
 };
 
 const resolveMcpRedirectUrl = (location: string, currentUrl: string) => {
-  const redirectUrl = new URL(location, currentUrl);
+  let redirectUrl: URL;
+  try {
+    redirectUrl = new URL(location, currentUrl);
+  } catch {
+    throw new UserConfigError('MCP redirect target must be a valid URL');
+  }
 
   if (redirectUrl.protocol !== 'http:' && redirectUrl.protocol !== 'https:') {
-    throw new Error('MCP redirect target only supports http/https protocol');
+    throw new UserConfigError('MCP redirect target only supports http/https protocol');
   }
 
   return redirectUrl.toString();
@@ -436,7 +439,7 @@ export const createMcpSafeFetch = ({
   const getDispatcher = async (url: string): Promise<Dispatcher> => {
     const parsedUrl = new URL(url);
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      throw new Error('MCP URL only supports http/https protocol');
+      throw new UserConfigError('MCP URL only supports http/https protocol');
     }
 
     // 优先按 proxy-from-env 判断是否走环境代理（已内置 NO_PROXY / no_proxy 匹配）；命中直连返回空串。
@@ -477,15 +480,15 @@ export const createMcpSafeFetch = ({
   };
 
   const safeFetch = (async (url, init) => {
-    let currentUrl = new URL(url.toString()).toString();
+    const rawUrl = url.toString();
+    await assertMCPUrlNotInternal(rawUrl);
+    let currentUrl = new URL(rawUrl).toString();
     let currentInit: McpRequestInit = {
       ...init,
       redirect: 'manual'
     };
 
     for (let redirectCount = 0; redirectCount <= redirectLimit; redirectCount++) {
-      await assertMCPUrlNotInternal(currentUrl);
-
       const dispatcher = await getDispatcher(currentUrl);
       // dispatcher 必须覆盖调用方传入值，避免自定义 dispatcher 绕过安全 lookup。
       let response: Response;
@@ -510,7 +513,7 @@ export const createMcpSafeFetch = ({
       }
 
       if (redirectCount === redirectLimit) {
-        throw new Error(`Maximum MCP redirects exceeded: ${redirectLimit}`);
+        throw new UserConfigError(`Maximum MCP redirects exceeded: ${redirectLimit}`);
       }
 
       const redirectUrl = resolveMcpRedirectUrl(response.headers.get('location')!, currentUrl);
@@ -527,7 +530,7 @@ export const createMcpSafeFetch = ({
       await response.body?.cancel().catch(() => undefined);
     }
 
-    throw new Error(`Maximum MCP redirects exceeded: ${redirectLimit}`);
+    throw new UserConfigError(`Maximum MCP redirects exceeded: ${redirectLimit}`);
   }) as McpSafeFetch;
 
   safeFetch.close = close;
@@ -568,24 +571,59 @@ class McpHttpStatusError extends Error {
   }
 }
 
-/**
- * SSE transport 在 send() 中会把非 2xx POST 转成无状态码的普通 Error。
- * 只在 POST 边界提前转成带 code 的错误；GET 握手保留 Response，让 EventSource
- * 继续通过 SseError.code 传递状态码。
- */
-export const createMcpSseFetch = (fetchImpl: McpFetch): McpFetch => {
-  return async (url, init) => {
-    const response = await fetchImpl(url, init);
-    if (init?.method?.toUpperCase() === 'POST' && !response.ok) {
-      const responseBody = await response
-        .text()
-        .then((text) => text.slice(0, 4096))
-        .catch(() => undefined);
-      throw new McpHttpStatusError(response.status, response.statusText, responseBody);
-    }
+type McpSseFetch = McpFetch & {
+  getLastHandshakeError: () => unknown;
+};
 
-    return response;
-  };
+/**
+ * SSE transport 在 send() 中会把非 2xx POST 转成无状态码的普通 Error，
+ * 且 GET 握手经 EventSource 捕获 fetch 异常后会把错误扁平化为纯文本，丢失原始类型、code 与 cause。
+ * POST 边界提前转成带 code 的错误；GET 握手保留 Response（供 SseError.code 传递状态码），
+ * 并在 fetch 抛错时记录本次握手原始异常，供连接层还原错误分类。
+ */
+export const createMcpSseFetch = (fetchImpl: McpFetch): McpSseFetch => {
+  let lastHandshakeError: unknown;
+
+  return Object.assign(
+    async (url: string | URL, init?: McpRequestInit): Promise<Response> => {
+      const isPost = init?.method?.toUpperCase() === 'POST';
+      if (!isPost) {
+        lastHandshakeError = undefined;
+      }
+
+      try {
+        const response = await fetchImpl(url, init);
+        if (isPost && !response.ok) {
+          const responseBody = await response
+            .text()
+            .then((text) => text.slice(0, 4096))
+            .catch(() => undefined);
+          throw new McpHttpStatusError(response.status, response.statusText, responseBody);
+        }
+
+        return response;
+      } catch (error) {
+        if (!isPost) {
+          lastHandshakeError = error;
+        }
+        throw error;
+      }
+    },
+    {
+      getLastHandshakeError: () => lastHandshakeError
+    }
+  );
+};
+
+/**
+ * EventSource 捕获 GET 握手 fetch 异常时会把错误扁平化为纯文本并构造无 code/cause 的 SseError。
+ * 在收到无状态码的 SseError 时还原本次握手的原始 fetch 异常，避免丢失 UserConfigError 或底层错误码。
+ */
+const resolveSseHandshakeError = (error: unknown, handshakeError: unknown): unknown => {
+  if (error instanceof SseError && error.code === undefined && handshakeError !== undefined) {
+    return handshakeError;
+  }
+  return error;
 };
 
 /**
@@ -768,10 +806,12 @@ export class MCPClient {
   private async doConnect(): Promise<Client> {
     await assertMCPUrlNotInternal(this.url);
 
+    this.client.onerror = undefined;
     // 避免连接重复，强制关闭一次
     await this.client.close().catch(() => {});
     const safeFetch = createMcpSafeFetch();
     this.safeFetch = safeFetch;
+    let activeSseFetch: McpSseFetch | undefined;
 
     logger.debug('Start connect mcp client', { urlHost: getMcpLogHost(this.url) });
     await profileStage({ event: 'mcpClient.connect' }, async () => {
@@ -799,8 +839,9 @@ export class MCPClient {
           throw streamableError;
         }
 
+        const sseFetch = createMcpSseFetch(safeFetch);
+        activeSseFetch = sseFetch;
         try {
-          const sseFetch = createMcpSseFetch(safeFetch);
           await this.client.connect(
             new SSEClientTransport(new URL(this.url), {
               fetch: sseFetch,
@@ -810,22 +851,25 @@ export class MCPClient {
             })
           );
         } catch (sseError: any) {
+          const handshakeError = sseFetch.getLastHandshakeError();
+          await this.client.close().catch(() => {});
           await this.closeSafeFetch();
-          if (isMcpResponseFormatError(sseError)) {
-            throw toMcpProtocolUserError(sseError);
+          const resolvedSseError = resolveSseHandshakeError(sseError, handshakeError);
+          if (isMcpResponseFormatError(resolvedSseError)) {
+            throw toMcpProtocolUserError(resolvedSseError);
           }
 
           const message = `MCP connection failed. Streamable HTTP: ${getErrorMessage(
             streamableError
-          )}; SSE: ${getErrorMessage(sseError)}`;
+          )}; SSE: ${getErrorMessage(resolvedSseError)}`;
           // HTTP 探测未命中只触发协议回退，最终分类仅取决于 SSE 异常，避免探测 4xx 掩盖内部故障。
-          if (isMcpExternalFailure(sseError)) {
-            throw new UserConfigError(message, undefined, { cause: sseError });
+          if (isMcpExternalFailure(resolvedSseError)) {
+            throw new UserConfigError(message, undefined, { cause: resolvedSseError });
           }
 
-          logger.info('SSE error', sseError);
+          logger.info('SSE error', { error: resolvedSseError });
           // 保留最终异常，避免上层重新分类时把正常 HTTP 探测的文案当成失败原因。
-          throw sseError;
+          throw resolvedSseError;
         }
       }
     });
@@ -833,9 +877,13 @@ export class MCPClient {
     this.client.onerror = (error) => {
       // 忽略掉不支持 streamable 的错误
       if (error?.message?.includes('SSE stream: Not Found')) return;
+      const resolvedError = resolveSseHandshakeError(
+        error,
+        activeSseFetch?.getLastHandshakeError()
+      );
       logger.warn('MCP client connection error', {
         urlHost: getMcpLogHost(this.url),
-        error: normalizeMcpClientError(error)
+        error: normalizeMcpClientError(resolvedError)
       });
       this.connectionPromise = null;
       void this.closeSafeFetch();
