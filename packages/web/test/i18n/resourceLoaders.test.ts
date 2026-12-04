@@ -20,6 +20,7 @@ describe('generatedLoaders', () => {
   const s3UploadErrorKeys = [
     'error.s3_upload_auth_failed',
     'error.s3_upload_bucket_not_found',
+    'error.s3_upload_file_size_exceeded',
     'error.s3_upload_file_too_large',
     'error.s3_upload_invalid_file_type',
     'error.s3_upload_network_error',

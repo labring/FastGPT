@@ -74,11 +74,6 @@ function resolveHttpStatusForApiError(
     return processedError.httpStatus;
   }
 
-  const raw = typeof error === 'string' ? error : error?.message;
-  if (raw === 'EntityTooLarge') {
-    return 413;
-  }
-
   if (typeof propsCode === 'number' && propsCode >= 400 && propsCode <= 499) {
     return propsCode;
   }

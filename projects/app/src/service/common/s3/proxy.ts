@@ -8,6 +8,7 @@ import {
 } from '@fastgpt/service/common/s3/preview';
 import { getContentDisposition } from '@fastgpt/global/common/file/tools';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
+import { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import { ERROR_RESPONSE } from '@fastgpt/global/common/error/errorCode';
 import { jsonRes } from '@fastgpt/service/common/response';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
@@ -177,7 +178,7 @@ const createUploadGuardStream = ({ maxSize, uploadPolicy, fileHint }: GuardStrea
     transform(chunk, _, callback) {
       uploadedBytes += chunk.length;
       if (uploadedBytes > maxSize) {
-        const error = new Error('EntityTooLarge');
+        const error = new Error(S3ErrEnum.entityTooLarge);
         settleValidation({ error });
         callback(error);
         return;
@@ -463,7 +464,7 @@ export const handleS3ProxyUpload = async ({
 
   const contentLength = parseS3ProxyContentLength(req.headers['content-length']);
   if (contentLength && contentLength > maxSize) {
-    throw new Error('EntityTooLarge');
+    throw new Error(S3ErrEnum.entityTooLarge);
   }
   const isRequestDisconnectedBeforeEnd =
     Boolean(req.destroyed) && !req.complete && !req.readableEnded;
@@ -771,13 +772,6 @@ export function resolveS3ProxyErrorResponse(error: unknown): {
     };
   }
 
-  if (errorKey === 'EntityTooLarge') {
-    return {
-      httpStatus: 413,
-      publicError: error
-    };
-  }
-
   if (errorKey === 'Multipart upload session is completing') {
     return {
       httpStatus: 409,
@@ -810,7 +804,7 @@ export function resolveS3ProxyErrorResponse(error: unknown): {
     errorResponse.code < 511000
   ) {
     return {
-      httpStatus: 400,
+      httpStatus: errorResponse.httpStatus,
       publicError: error
     };
   }

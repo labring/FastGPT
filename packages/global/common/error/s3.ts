@@ -48,7 +48,7 @@ export function parseS3UploadError({
   ].join(' ');
 
   // S3 may return XML directly, while the proxy returns the same details in JSON fields.
-  if (errorText.includes('EntityTooLarge')) {
+  if (errorText.includes(S3ErrEnum.entityTooLarge)) {
     return t('common:error.s3_upload_file_too_large', { max: maxSizeStr });
   }
   if (errorText.includes(S3ErrEnum.emptyUploadFile)) {
