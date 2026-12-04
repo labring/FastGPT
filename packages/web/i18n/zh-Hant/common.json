@@ -889,6 +889,7 @@
   "error.operation_too_frequently": "操作過於頻繁，請稍後重試",
   "error.s3_upload_auth_failed": "無權上傳文件",
   "error.s3_upload_bucket_not_found": "找不到存儲桶",
+  "error.s3_upload_file_size_exceeded": "文件大小超過上傳限制",
   "error.s3_upload_file_too_large": "文件需小於 {{max}}",
   "error.s3_upload_invalid_file_type": "文件內容不受支援，或副檔名與內容不匹配",
   "error.s3_upload_network_error": "上傳文件時網絡異常",

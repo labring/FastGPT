@@ -171,6 +171,7 @@ const ChatBox = ({
   sourceTarget: _sourceTarget,
   chatId: _chatId,
   outLinkAuthData: _outLinkAuthData,
+  fileUploadLimits: _fileUploadLimits,
   InputLeftComponent: _InputLeftComponent,
   dialogTips: _dialogTips,
   wideLogo: _wideLogo,

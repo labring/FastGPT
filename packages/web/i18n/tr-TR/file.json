@@ -12,6 +12,7 @@
   "select_file_amount_limit": "En fazla {{max}} dosya seçilebilir",
   "some_file_count_exceeds_limit": "{{maxCount}} dosya sınırı aşıldı, fazlası otomatik olarak kesildi",
   "some_file_size_exceeds_limit": "Bazı dosyalar {{maxSize}} sınırını aştığı için elendi",
+  "upload_file_limit_tip": "En fazla {{maxCount}} dosya, her biri en fazla {{maxSize}}",
   "support_file_type": "{{fileType}} türündeki dosyalar desteklenir",
   "template_csv_file_select_tip": "Yalnızca <highlight>şablona tam uyularak</highlight> doldurulmuş {{fileType}} dosyaları desteklenir",
   "upload_error_description": "Tek seferde yalnızca birden fazla dosya veya tek bir klasör yüklenebilir",

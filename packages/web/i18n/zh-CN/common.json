@@ -888,6 +888,7 @@
   "error.missingParams": "参数缺失",
   "error.s3_upload_auth_failed": "无权上传文件",
   "error.s3_upload_bucket_not_found": "找不到存储桶",
+  "error.s3_upload_file_size_exceeded": "文件大小超过上传限制",
   "error.s3_upload_file_too_large": "文件需小于 {{max}}",
   "error.operation_too_frequently": "操作过于频繁，请稍后重试",
   "error.s3_upload_invalid_file_type": "文件内容不受支持，或文件后缀与内容不匹配",

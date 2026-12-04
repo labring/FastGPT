@@ -880,6 +880,7 @@
   "error.missingParams": "파라미터가 부족합니다",
   "error.s3_upload_auth_failed": "파일 업로드 권한이 없습니다",
   "error.s3_upload_bucket_not_found": "스토리지 버킷을 찾을 수 없습니다",
+  "error.s3_upload_file_size_exceeded": "파일 크기가 업로드 제한을 초과했습니다",
   "error.s3_upload_file_too_large": "파일 크기는 {{max}}보다 작아야 합니다",
   "error.s3_upload_invalid_file_type": "지원되지 않는 파일 내용이거나 파일 확장자가 일치하지 않습니다",
   "error.s3_upload_network_error": "파일 업로드 중 네트워크 오류가 발생했습니다",

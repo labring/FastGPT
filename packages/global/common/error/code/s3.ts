@@ -6,7 +6,8 @@ export enum S3ErrEnum {
   invalidUploadFileType = 'InvalidUploadFileType',
   uploadFileTypeMismatch = 'UploadFileTypeMismatch',
   fileUploadDisabled = 'FileUploadDisabled',
-  emptyUploadFile = 'EmptyUploadFile'
+  emptyUploadFile = 'EmptyUploadFile',
+  entityTooLarge = 'EntityTooLarge'
 }
 
 const s3ErrList: Array<{
@@ -33,6 +34,11 @@ const s3ErrList: Array<{
     statusText: S3ErrEnum.emptyUploadFile,
     message: i18nT('common:empty_file'),
     httpStatus: 400
+  },
+  {
+    statusText: S3ErrEnum.entityTooLarge,
+    message: i18nT('common:error.s3_upload_file_size_exceeded'),
+    httpStatus: 413
   }
 ];
 

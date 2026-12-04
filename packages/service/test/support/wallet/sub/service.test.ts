@@ -3,8 +3,14 @@ import {
   getTestInstanceConfig
 } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FileUploadLimitsSchema, getFileUploadLimits } from '@fastgpt/global/common/file/limit';
+import { GetTeamPlanStatusResponseSchema } from '@fastgpt/global/openapi/support/user/team/api';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
-import { getTeamCanHideShareBrand } from '@fastgpt/service/support/wallet/sub/service';
+import {
+  getTeamCanHideShareBrand,
+  getTeamFileUploadLimits
+} from '@fastgpt/service/support/wallet/sub/service';
+import { getTeamPlanStatus } from '@fastgpt/service/support/wallet/sub/utils';
 import { MongoTeamSub } from '@fastgpt/service/support/wallet/sub/schema';
 import { Types } from '@fastgpt/service/common/mongo';
 
@@ -130,5 +136,96 @@ describe('getTeamCanHideShareBrand', () => {
       throw new Error('primary unavailable');
     });
     await expect(getTeamCanHideShareBrand(teamId)).rejects.toThrow('primary unavailable');
+  });
+});
+
+describe('getTeamFileUploadLimits', () => {
+  it('resolves team overrides, standard plan limits, and system fallback without writing', async () => {
+    getTestInstanceConfig().resource.uploadFileMaxSize = 200;
+    getTestInstanceConfig().resource.uploadFileMaxAmount = 20;
+    getTestInstanceConfig().commercial.subPlans!.standard!.free!.maxUploadFileSize = 15;
+    getTestInstanceConfig().commercial.subPlans!.standard!.free!.maxUploadFileCount = 3;
+    getTestInstanceConfig().commercial.subPlans!.standard!.basic!.maxUploadFileSize = 50;
+    getTestInstanceConfig().commercial.subPlans!.standard!.basic!.maxUploadFileCount = 10;
+
+    // 无订阅记录时回退免费套餐，且不触发订阅初始化写入
+    expect(await getTeamFileUploadLimits(teamId)).toEqual({
+      maxUploadFileSize: 15,
+      maxUploadFileCount: 3
+    });
+    expect(await MongoTeamSub.countDocuments({ teamId })).toBe(0);
+
+    // 存在标准套餐与团队覆盖值时，团队覆盖优先于套餐配置
+    await MongoTeamSub.create({
+      teamId,
+      type: SubTypeEnum.standard,
+      currentSubLevel: StandardSubLevelEnum.basic,
+      expiredTime: new Date('2099-01-01'),
+      maxUploadFileSize: 30
+    });
+    expect(await getTeamFileUploadLimits(teamId)).toEqual({
+      maxUploadFileSize: 30,
+      maxUploadFileCount: 10
+    });
+
+    // 存量小数大小/数量覆盖值统一向下取整，分享页与登录套餐状态接口响应契约一致且均可通过校验
+    await MongoTeamSub.updateOne(
+      { teamId },
+      { $set: { maxUploadFileSize: 1.5, maxUploadFileCount: 2.5 } }
+    );
+    const normalizedLimits = await getTeamFileUploadLimits(teamId);
+    expect(normalizedLimits).toEqual({
+      maxUploadFileSize: 1,
+      maxUploadFileCount: 2
+    });
+    expect(FileUploadLimitsSchema.parse(normalizedLimits)).toEqual(normalizedLimits);
+
+    const planStatusWithLegacyDecimals = await getTeamPlanStatus({ teamId });
+    expect(planStatusWithLegacyDecimals.standard).toMatchObject({
+      maxUploadFileSize: 1,
+      maxUploadFileCount: 2
+    });
+    expect(
+      GetTeamPlanStatusResponseSchema.parse({
+        ...planStatusWithLegacyDecimals,
+        usedMember: 1,
+        usedAppAmount: 0,
+        usedDatasetSize: 0,
+        usedDatasetIndexSize: 0,
+        usedRegistrationCount: 0
+      })
+    ).toMatchObject({
+      standard: {
+        maxUploadFileSize: 1,
+        maxUploadFileCount: 2
+      }
+    });
+
+    // 已有订阅对应的套餐等级配置被移除时，与 getTeamPlanStatus 统一回退系统资源上限，避免登录页与预签名分叉
+    await MongoTeamSub.updateOne(
+      { teamId },
+      { $set: { maxUploadFileSize: 30, maxUploadFileCount: 8 } }
+    );
+    delete getTestInstanceConfig().commercial.subPlans!.standard!.basic;
+    const planStatusWhenConfigRemoved = await getTeamPlanStatus({ teamId });
+    expect(planStatusWhenConfigRemoved.standard).toBeUndefined();
+    expect(await getTeamFileUploadLimits(teamId)).toEqual(
+      getFileUploadLimits({
+        teamPlan: planStatusWhenConfigRemoved.standard,
+        systemLimit: getTestInstanceConfig().resource
+      })
+    );
+    expect(await getTeamFileUploadLimits(teamId)).toEqual({
+      maxUploadFileSize: 200,
+      maxUploadFileCount: 20
+    });
+
+    // 开源/无套餐配置时回退系统资源上限
+    await MongoTeamSub.deleteMany({ teamId });
+    getTestInstanceConfig().commercial.subPlans = undefined;
+    expect(await getTeamFileUploadLimits(teamId)).toEqual({
+      maxUploadFileSize: 200,
+      maxUploadFileCount: 20
+    });
   });
 });

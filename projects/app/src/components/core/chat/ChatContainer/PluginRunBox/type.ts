@@ -2,6 +2,7 @@ import { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import { FieldValues, UseFormReturn } from 'react-hook-form';
 import type { PluginRunBoxTabEnum } from './constants';
 import type { OutLinkChatAuthProps } from '@fastgpt/global/support/permission/chat';
+import type { FileUploadLimitsType } from '@fastgpt/global/common/file/limit';
 import React from 'react';
 import type { onStartChatType } from '../type';
 import type { ChatGenerateStatusChangeHandler } from '../ChatBox/type';
@@ -16,6 +17,7 @@ export type PluginRunBoxProps = {
   outLinkAuthData?: OutLinkChatAuthProps;
   initialVariables?: Record<string, any>;
   fileUploadMode?: 'runtime' | 'draft';
+  fileUploadLimits?: FileUploadLimitsType;
 
   onStartChat?: onStartChatType;
   onNewChat?: () => void;

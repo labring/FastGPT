@@ -34,21 +34,59 @@ vi.mock('@fastgpt/web/hooks/useSafeTranslation', () => ({
 }));
 vi.mock('@fastgpt/web/hooks/useToast', () => ({ useToast: () => ({ toast: callbacks.toast }) }));
 vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
-  useConfirm: () => ({
-    openConfirm:
-      ({ onConfirm }: { onConfirm: () => Promise<void> }) =>
-      () =>
-        callbacks.confirm(onConfirm),
-    ConfirmModal: () => null
-  })
+  useConfirm: () => {
+    const [openState, setOpenState] = React.useState<{
+      onConfirm?: () => void | Promise<void>;
+      requesting: boolean;
+    }>({ requesting: false });
+    return {
+      openConfirm:
+        ({ onConfirm }: { onConfirm: () => void | Promise<void> }) =>
+        () => {
+          callbacks.confirm(onConfirm);
+          setOpenState({ onConfirm, requesting: false });
+        },
+      ConfirmModal: ({ isLoading }: { isLoading?: boolean }) =>
+        openState.onConfirm
+          ? React.createElement(
+              'div',
+              { 'data-testid': 'confirm-modal' },
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  'data-testid': 'confirm-modal-ok',
+                  disabled: Boolean(isLoading || openState.requesting),
+                  onClick: async () => {
+                    const cb = openState.onConfirm;
+                    setOpenState((prev) => ({ ...prev, requesting: true }));
+                    await cb?.();
+                    setOpenState({ requesting: false });
+                  }
+                },
+                Boolean(isLoading || openState.requesting)
+                  ? React.createElement('span', { className: 'chakra-spinner' })
+                  : null,
+                'confirm-ok'
+              )
+            )
+          : null
+    };
+  }
 }));
 vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
   default: ({
     children,
     footer,
-    h
-  }: React.PropsWithChildren<{ footer: React.ReactNode; h?: string }>) =>
-    React.createElement('section', { 'data-height': h }, children, footer)
+    h,
+    isLoading
+  }: React.PropsWithChildren<{ footer: React.ReactNode; h?: string; isLoading?: boolean }>) =>
+    React.createElement(
+      'section',
+      { 'data-height': h, 'data-loading': String(Boolean(isLoading)) },
+      children,
+      footer
+    )
 }));
 vi.mock('@/web/core/ai/model/modelData', () => ({
   getModelReadIdentity: () => ({ key: 'owner' })
@@ -62,11 +100,13 @@ vi.mock('@/components/Select/AIModelSelector', () => ({
     list,
     modelType,
     value,
+    isDisabled,
     onChange
   }: {
     list?: { value: string }[];
     modelType: string;
     value?: string;
+    isDisabled?: boolean;
     onChange: (value: string) => void;
   }) =>
     React.createElement(
@@ -74,6 +114,7 @@ vi.mock('@/components/Select/AIModelSelector', () => ({
       {
         'aria-label': modelType,
         value: value ?? '',
+        disabled: Boolean(isDisabled),
         onChange: (e: React.ChangeEvent<HTMLSelectElement>) => onChange(e.target.value)
       },
       ['', ...(list?.map(({ value }) => value) ?? [`target-${modelType}`])].map((id) =>
@@ -84,15 +125,18 @@ vi.mock('@/components/Select/AIModelSelector', () => ({
 vi.mock('@fastgpt/web/components/common/MySelect/MultipleRowSelect', () => ({
   default: ({
     list,
+    ButtonProps,
     onSelect
   }: {
     list: { value: string; children: { value: string }[] }[];
+    ButtonProps?: { isDisabled?: boolean };
     onSelect: (values: string[]) => void;
   }) =>
     React.createElement(
       'select',
       {
         'aria-label': 'source',
+        disabled: Boolean(ButtonProps?.isDisabled),
         onChange: (e: React.ChangeEvent<HTMLSelectElement>) => {
           const group = list.find(({ children }) =>
             children.some(({ value }) => value === e.target.value)
@@ -347,6 +391,14 @@ describe('ReplaceModelsModal', () => {
 
       await click('config_model:replace_action');
       expect(container.querySelector('section')?.getAttribute('data-height')).toBe('600px');
+      // 确认替换及后续刷新阶段：外层弹窗和页签内容不显示遮罩 loading，仅底部「替换」按钮处于 loading 态。
+      expect(container.querySelector('section')?.getAttribute('data-loading')).toBe('false');
+      expect(container.querySelectorAll('.chakra-spinner')).toHaveLength(1);
+      const loadingReplaceButton = Array.from(container.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes('config_model:replace_action')
+      );
+      expect(loadingReplaceButton?.querySelector('.chakra-spinner')).not.toBeNull();
+      expect(loadingReplaceButton?.disabled).toBe(true);
       expect(container.querySelector('input[type="checkbox"]')).toBeNull();
       expect(postReplaceModelReferences).toHaveBeenCalledWith({
         mode: 'upcoming',
@@ -406,11 +458,32 @@ describe('ReplaceModelsModal', () => {
       if (count > 0) {
         expect(findButton('config_model:replace_action')?.disabled).toBe(true);
         await select('embedding', 'target-embedding');
+        let resolveReplace!: (value: { completed: boolean }) => void;
+        vi.mocked(postReplaceModelReferences).mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveReplace = resolve;
+            })
+        );
         await click('config_model:replace_action');
         expect(postReplaceModelReferences).not.toHaveBeenCalled();
-        const confirm = callbacks.confirm.mock.calls[0]?.[0];
-        if (typeof confirm !== 'function') throw new Error('Missing index rebuild confirmation');
-        await act(async () => confirm());
+        expect(container.querySelector('[data-testid="confirm-modal"]')).not.toBeNull();
+        const okBtn = container.querySelector<HTMLButtonElement>(
+          '[data-testid="confirm-modal-ok"]'
+        );
+        if (!okBtn) throw new Error('Missing confirm modal ok button');
+        await act(async () => {
+          okBtn.click();
+        });
+        // 二次确认后应立即关闭确认弹窗，由主弹窗「替换」按钮独占唯一 spinner。
+        expect(container.querySelector('[data-testid="confirm-modal"]')).toBeNull();
+        expect(container.querySelector('section')?.getAttribute('data-loading')).toBe('false');
+        expect(container.querySelectorAll('.chakra-spinner')).toHaveLength(1);
+        const loadingReplaceButton = Array.from(container.querySelectorAll('button')).find(
+          (button) => button.textContent?.includes('config_model:replace_action')
+        );
+        expect(loadingReplaceButton?.querySelector('.chakra-spinner')).not.toBeNull();
+        await act(async () => resolveReplace({ completed: false }));
       } else {
         expect(getSelector('embedding')).toBeNull();
         expect(findButton('config_model:replace_action')?.disabled).toBe(false);
@@ -428,4 +501,48 @@ describe('ReplaceModelsModal', () => {
       });
     }
   );
+
+  it('disables editable row actions and tabs via keyboard and pointer while submitting', async () => {
+    await render();
+    await click('config_model:replace_all_tab');
+    await select('source', 'upcoming-1');
+    await select('llm', 'active-llm');
+
+    let resolveReplace!: (value: { completed: boolean }) => void;
+    vi.mocked(postReplaceModelReferences).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveReplace = resolve;
+        })
+    );
+
+    await click('config_model:replace_action');
+
+    expect(postReplaceModelReferences).toHaveBeenCalledTimes(1);
+    const tabsEl = container.querySelector('.chakra-tabs');
+    expect(tabsEl?.closest('[inert]')).not.toBeNull();
+    const deleteBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="config_model:replace_remove"]'
+    );
+    const addBtn = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('config_model:replace_add')
+    );
+    const upcomingTab = findButton('config_model:replace_upcoming_tab');
+    expect(deleteBtn?.disabled).toBe(true);
+    expect(addBtn?.disabled).toBe(true);
+    expect(upcomingTab?.disabled).toBe(true);
+    expect(getSelector('source')?.disabled).toBe(true);
+    expect(getSelector('llm')?.disabled).toBe(true);
+
+    // 提交期间即使通过键盘/编程方式触发按钮，也不得删除或新增替换行。
+    await act(async () => {
+      deleteBtn?.click();
+      addBtn?.click();
+    });
+    expect(
+      container.querySelectorAll('button[aria-label="config_model:replace_remove"]')
+    ).toHaveLength(1);
+
+    await act(async () => resolveReplace({ completed: false }));
+  });
 });

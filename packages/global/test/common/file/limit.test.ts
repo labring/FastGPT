@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { getFileUploadLimits } from '../../../common/file/limit';
+import { FileUploadLimitsSchema, getFileUploadLimits } from '../../../common/file/limit';
+import { UpdatePlanBodySchema } from '../../../openapi/admin/wallet/plan/api';
+import { StandardSubLevelEnum, SubTypeEnum } from '../../../support/wallet/sub/constants';
 
 describe('getFileUploadLimits', () => {
   const systemLimit = { uploadFileMaxSize: 1000, uploadFileMaxAmount: 1000 };
@@ -35,10 +37,69 @@ describe('getFileUploadLimits', () => {
     ).toEqual({ maxUploadFileSize: 1000, maxUploadFileCount: 1000 });
   });
 
+  it('floors legacy fractional sizes and counts and falls back when below 1', () => {
+    const resolved = getFileUploadLimits({
+      teamPlan: { maxUploadFileSize: 1.5, maxUploadFileCount: 2.5 },
+      plan,
+      systemLimit
+    });
+    expect(resolved).toEqual({ maxUploadFileSize: 1, maxUploadFileCount: 2 });
+    expect(FileUploadLimitsSchema.parse(resolved)).toEqual(resolved);
+
+    expect(
+      getFileUploadLimits({
+        teamPlan: { maxUploadFileSize: 0.5, maxUploadFileCount: 0.5 },
+        plan,
+        systemLimit
+      })
+    ).toEqual({ maxUploadFileSize: 50, maxUploadFileCount: 10 });
+  });
+
   it('uses default limits when all configuration is missing or zero', () => {
     expect(getFileUploadLimits({})).toEqual({ maxUploadFileSize: 1000, maxUploadFileCount: 1000 });
     expect(
       getFileUploadLimits({ systemLimit: { uploadFileMaxSize: 0, uploadFileMaxAmount: 0 } })
     ).toEqual({ maxUploadFileSize: 1000, maxUploadFileCount: 1000 });
   });
+});
+
+describe('UpdatePlanBodySchema upload limits', () => {
+  const baseBody = {
+    id: 'plan-1',
+    type: SubTypeEnum.standard,
+    level: StandardSubLevelEnum.basic,
+    startTime: '2026-01-01T00:00:00.000Z',
+    expiredTime: '2026-12-31T00:00:00.000Z',
+    price: 99
+  };
+
+  it('accepts integer upload limits and clears empty values', () => {
+    expect(
+      UpdatePlanBodySchema.parse({
+        ...baseBody,
+        maxUploadFileSize: 50,
+        maxUploadFileCount: 5
+      })
+    ).toMatchObject({ maxUploadFileSize: 50, maxUploadFileCount: 5 });
+
+    expect(
+      UpdatePlanBodySchema.parse({
+        ...baseBody,
+        maxUploadFileSize: '',
+        maxUploadFileCount: ''
+      })
+    ).toMatchObject({ maxUploadFileSize: undefined, maxUploadFileCount: undefined });
+  });
+
+  it.each([{ maxUploadFileSize: 1.5 }, { maxUploadFileCount: 2.5 }])(
+    'rejects fractional upload limit %o on admin write',
+    (override) => {
+      expect(
+        UpdatePlanBodySchema.safeParse({
+          ...baseBody,
+          ...override
+        }).success
+      ).toBe(false);
+    }
+  );
 });
