@@ -1319,7 +1319,7 @@
   "ops_perf_fallback_short": "폴백",
   "ops_perf_fail_short": "실패",
   "ops_perf_error_rate": "오류율",
-  "ops_perf_trend_title": "검색 총 지연 시간 (ms)",
+  "ops_perf_trend_title": "검색 총 지연 시간",
   "ops_perf_trend_sub_hour": "시간별 히스토그램 기반 P50 / P95 / P99 및 평균",
   "ops_perf_trend_sub_day": "일별 통합 히스토그램 기반 P50 / P95 / P99 및 평균",
   "ops_perf_unit_calls": "회 검색",

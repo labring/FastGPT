@@ -1319,7 +1319,7 @@
   "ops_perf_fallback_short": "Fallback",
   "ops_perf_fail_short": "Fail",
   "ops_perf_error_rate": "Error Rate",
-  "ops_perf_trend_title": "Total Search Latency (ms)",
+  "ops_perf_trend_title": "Total Search Latency",
   "ops_perf_trend_sub_hour": "Hourly histogram-estimated P50 / P95 / P99 and average",
   "ops_perf_trend_sub_day": "Daily rolled-up P50 / P95 / P99 and average from hourly histograms",
   "ops_perf_unit_calls": "searches",

@@ -1324,7 +1324,7 @@
   "ops_perf_fallback_short": "Geri dön.",
   "ops_perf_fail_short": "Hata",
   "ops_perf_error_rate": "Hata oranı",
-  "ops_perf_trend_title": "Toplam arama süresi (ms)",
+  "ops_perf_trend_title": "Toplam arama süresi",
   "ops_perf_trend_sub_hour": "Saatlik histogramdan tahmin edilen P50 / P95 / P99 ve ortalama",
   "ops_perf_trend_sub_day": "Saatlik histogramların günlük birleştirilmesiyle tahmin edilen P50 / P95 / P99 ve ortalama",
   "ops_perf_unit_calls": "arama",

@@ -1319,7 +1319,7 @@
   "ops_perf_fallback_short": "降级",
   "ops_perf_fail_short": "失败",
   "ops_perf_error_rate": "失败率",
-  "ops_perf_trend_title": "检索总耗时（ms）",
+  "ops_perf_trend_title": "检索总耗时",
   "ops_perf_trend_sub_hour": "按小时聚合直方图估算 P50 / P95 / P99 与均值",
   "ops_perf_trend_sub_day": "按天合并小时直方图估算 P50 / P95 / P99 与均值",
   "ops_perf_unit_calls": "次检索",
