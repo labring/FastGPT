@@ -1354,7 +1354,7 @@ test('openapi.json and [lang]/openapi.json serve locale-isolated OpenAPI 3.1 spe
     const bodyText = await response.text();
     const parsed = JSON.parse(bodyText);
     assert.equal(parsed.openapi, '3.1.0');
-    assert.equal(Object.keys(parsed.paths).length, 50);
+    assert.equal(Object.keys(parsed.paths).length, 51);
     assert.equal(parsed.servers[0]?.url, expectedServer);
     assert.ok(
       !bodyText.includes(forbiddenServer),

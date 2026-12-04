@@ -81,4 +81,10 @@ Successful `/api/*` calls return the standard FastGPT envelope `{ "code": 200, "
 
 Successfully returned collection ID and chunk insertion results
 
-Returns the standard FastGPT success envelope ( `{ "code": 200, "statusText": "", "message": "", "data": ... }` ). The exact `data` payload schema is not declared in this OpenAPI contract; refer to the status description above or inspect runtime responses.
+**Content-Type** : `application/json`
+
+| Field               | Type     | Required | Default | Constraints & Description                                        |
+| ------------------- | -------- | -------- | ------- | ---------------------------------------------------------------- |
+| `collectionId`      | `string` | Yes      | -       | ID of the newly created collection. pattern: `^[0-9a-fA-F]{24}$` |
+| `results`           | `object` | Yes      | -       | Data insertion result                                            |
+| `results.insertLen` | `number` | Yes      | -       | Number of data items successfully inserted                       |

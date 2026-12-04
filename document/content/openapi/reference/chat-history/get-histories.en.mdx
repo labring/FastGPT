@@ -192,14 +192,14 @@ Successfully retrieved chat history list
 
 **Content-Type** : `application/json`
 
-| Field                       | Type            | Required | Default | Constraints & Description                                                                                      |
-| --------------------------- | --------------- | -------- | ------- | -------------------------------------------------------------------------------------------------------------- |
-| `total`                     | `number`        | Yes      | `0`     | -                                                                                                              |
-| `list`                      | `object[]`      | Yes      | `[]`    | -                                                                                                              |
-| `list[].chatId`             | `string`        | Yes      | -       | maxLength: 1024                                                                                                |
-| `list[].updateTime`         | `string`        | Yes      | -       | -                                                                                                              |
-| `list[].customTitle`        | `string`        | No       | -       | -                                                                                                              |
-| `list[].title`              | `string`        | Yes      | -       | -                                                                                                              |
-| `list[].top`                | `boolean`       | No       | -       | -                                                                                                              |
-| `list[].chatGenerateStatus` | `number` (enum) | No       | -       | Live generation status from Redis lease: `0` ( `generating` ), `1` ( `done` / idle). Allowed values: `0` , `1` |
-| `list[].hasBeenRead`        | `boolean`       | No       | -       | -                                                                                                              |
+| Field   | Type       | Required | Default | Constraints & Description |
+| ------- | ---------- | -------- | ------- | ------------------------- |
+| `total` | `number`   | Yes      | `0`     | -                         |
+| `list`  | `object[]` | Yes      | `[]`    | -                         |
+
+#### Polymorphic Field: `list`
+
+- **Variant 1** ( `sourceType="workflowBuilder"` ): `appId` , `skillId` , `sourceType` , `chatId` , `updateTime` , `customTitle` , `title` , `top`
+- **Variant 2** ( `sourceType="chatAgentHelper"` ): `appId` , `skillId` , `sourceType` , `chatId` , `updateTime` , `customTitle` , `title` , `top`
+- **Variant 3** : `appId` , `skillId` , `chatId` , `updateTime` , `customTitle` , `title` , `top` , `chatGenerateStatus`
+- **Variant 4** : `appId` , `skillId` , `chatId` , `updateTime` , `customTitle` , `title` , `top` , `chatGenerateStatus`
