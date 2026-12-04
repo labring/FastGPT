@@ -107,7 +107,7 @@ describe('TeamAuditRepository Phase 1A dialect, schema purity & contract backend
   it('preserves frozen physical collection name operationlogs, log datasource, schema options, and 4 legacy indexes', () => {
     expect(TeamAuditCollectionName).toBe('operationlogs');
     expect(teamAuditMongoCollection.datasource).toBe('log');
-    expect(teamAuditMongoCollection.schema.get('minimize')).toBe(false);
+    expect(teamAuditMongoCollection.schema.get('minimize')).toBe(true);
     expect(teamAuditMongoCollection.schema.get('timestamps')).toBe(false);
     expect(teamAuditMongoCollection.schema.get('versionKey')).toBe(false);
     expect(
@@ -290,6 +290,157 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
           }
         ]) {
           expect(CreateTeamAuditWriteSchema.safeParse(badInput).success).toBe(false);
+        }
+      });
+
+      it('matches legacy Mongoose minimize semantics for omitted, explicit empty, and non-empty metadata on single and batch writes', async () => {
+        const teamId = createEntityId();
+        const tmbId = createEntityId();
+        const ts = new Date('2026-05-01T12:00:00.000Z');
+        const model = getDbRuntime().bindMongoModel<TeamAuditMongoDoc, Model<TeamAuditMongoDoc>>(
+          teamAuditMongoCollection
+        );
+        const legacyModel =
+          model.db.models['operationLogs_legacy_parity'] ??
+          model.db.model('operationLogs_legacy_parity', buildLegacyTeamAuditSchema());
+        await legacyModel.deleteMany({});
+
+        const omittedId = createEntityId();
+        const explicitEmptyId = createEntityId();
+        const nonEmptyId = createEntityId();
+        const batchOmittedId = createEntityId();
+        const batchExplicitEmptyId = createEntityId();
+        const batchNonEmptyId = createEntityId();
+
+        const legacyOmittedId = new Types.ObjectId();
+        const legacyExplicitEmptyId = new Types.ObjectId();
+        const legacyNonEmptyId = new Types.ObjectId();
+        const legacyBatchOmittedId = new Types.ObjectId();
+        const legacyBatchExplicitEmptyId = new Types.ObjectId();
+        const legacyBatchNonEmptyId = new Types.ObjectId();
+
+        try {
+          await legacyModel.create([
+            { _id: legacyOmittedId, teamId, tmbId, timestamp: ts, event: AuditEventEnum.LOGIN },
+            {
+              _id: legacyExplicitEmptyId,
+              teamId,
+              tmbId,
+              timestamp: ts,
+              event: AuditEventEnum.LOGIN,
+              metadata: {}
+            },
+            {
+              _id: legacyNonEmptyId,
+              teamId,
+              tmbId,
+              timestamp: ts,
+              event: AuditEventEnum.LOGIN,
+              metadata: { action: 'change_password' }
+            }
+          ]);
+          await legacyModel.insertMany([
+            {
+              _id: legacyBatchOmittedId,
+              teamId,
+              tmbId,
+              timestamp: ts,
+              event: AuditEventEnum.LOGIN
+            },
+            {
+              _id: legacyBatchExplicitEmptyId,
+              teamId,
+              tmbId,
+              timestamp: ts,
+              event: AuditEventEnum.LOGIN,
+              metadata: {}
+            },
+            {
+              _id: legacyBatchNonEmptyId,
+              teamId,
+              tmbId,
+              timestamp: ts,
+              event: AuditEventEnum.LOGIN,
+              metadata: { action: 'batch_action' }
+            }
+          ]);
+
+          const createdOmitted = await repo.create({
+            data: { _id: omittedId, teamId, tmbId, timestamp: ts, event: AuditEventEnum.LOGIN }
+          });
+          const createdEmpty = await repo.create({
+            data: {
+              _id: explicitEmptyId,
+              teamId,
+              tmbId,
+              timestamp: ts,
+              event: AuditEventEnum.LOGIN,
+              metadata: {}
+            }
+          });
+          const createdNonEmpty = await repo.create({
+            data: {
+              _id: nonEmptyId,
+              teamId,
+              tmbId,
+              timestamp: ts,
+              event: AuditEventEnum.LOGIN,
+              metadata: { action: 'change_password' }
+            }
+          });
+
+          await repo.insertMany({
+            items: [
+              {
+                _id: batchOmittedId,
+                teamId,
+                tmbId,
+                timestamp: ts,
+                event: AuditEventEnum.LOGIN
+              },
+              {
+                _id: batchExplicitEmptyId,
+                teamId,
+                tmbId,
+                timestamp: ts,
+                event: AuditEventEnum.LOGIN,
+                metadata: {}
+              },
+              {
+                _id: batchNonEmptyId,
+                teamId,
+                tmbId,
+                timestamp: ts,
+                event: AuditEventEnum.LOGIN,
+                metadata: { action: 'batch_action' }
+              }
+            ]
+          });
+
+          const rawPairs: Array<[string, Types.ObjectId, Record<string, unknown> | undefined]> = [
+            [omittedId, legacyOmittedId, undefined],
+            [explicitEmptyId, legacyExplicitEmptyId, undefined],
+            [nonEmptyId, legacyNonEmptyId, { action: 'change_password' }],
+            [batchOmittedId, legacyBatchOmittedId, undefined],
+            [batchExplicitEmptyId, legacyBatchExplicitEmptyId, undefined],
+            [batchNonEmptyId, legacyBatchNonEmptyId, { action: 'batch_action' }]
+          ];
+
+          for (const [newId, oldOid, expectedMetadata] of rawPairs) {
+            const newRaw = await model.collection.findOne({ _id: new Types.ObjectId(newId) });
+            const oldRaw = await legacyModel.collection.findOne({ _id: oldOid });
+            expect(newRaw).not.toBeNull();
+            expect(oldRaw).not.toBeNull();
+            expect(Object.hasOwn(newRaw!, 'metadata')).toBe(Object.hasOwn(oldRaw!, 'metadata'));
+            expect(newRaw?.metadata).toEqual(expectedMetadata);
+            expect(oldRaw?.metadata).toEqual(expectedMetadata);
+          }
+
+          expect(createdOmitted.metadata).toEqual({});
+          expect(createdEmpty.metadata).toEqual({});
+          expect(createdNonEmpty.metadata).toEqual({ action: 'change_password' });
+        } finally {
+          await legacyModel.deleteMany({});
         }
       });
 
@@ -608,10 +759,15 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
           teamId,
           tmbId,
           timestamp: new Date(t0.getTime() + 1000),
-          event: 'unknown',
+          event: 'FUTURE_AUDIT_EVENT_FROM_NEW_VERSION',
           metadata: {}
         });
         expect(page.list[0]).not.toHaveProperty('resources');
+        const byIds = await repo.findTeamLogsByIds({
+          teamId,
+          ids: [unknownEventId.toHexString()]
+        });
+        expect(byIds[0]?.event).toBe('FUTURE_AUDIT_EVENT_FROM_NEW_VERSION');
         expect(page.list[1]).toEqual({
           _id: legacyId.toHexString(),
           teamId,
@@ -661,16 +817,36 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         const teamA = createEntityId();
         const teamB = createEntityId();
         const tmbId = createEntityId();
+        const legacyAppId = createEntityId();
         const cutoff = new Date('2026-05-10T00:00:00.000Z');
+        const ts0 = new Date('2026-04-30T00:00:00.000Z');
         const ts1 = new Date('2026-05-01T00:00:00.000Z');
         const ts2 = new Date('2026-05-02T00:00:00.000Z');
 
         const prefix = new Types.ObjectId().toHexString().slice(0, 8);
+        const legacyId = `${prefix}0000000000000000`;
         const id1 = `${prefix}0000000000000001`;
         const id2 = `${prefix}0000000000000002`;
         const id3 = `${prefix}0000000000000003`;
         const id4 = `${prefix}0000000000000004`;
 
+        await ctx.insertRawRow({
+          table: TeamAuditCollectionName,
+          row: {
+            _id: new Types.ObjectId(legacyId),
+            teamId: new Types.ObjectId(teamA),
+            tmbId: new Types.ObjectId(tmbId),
+            timestamp: ts0,
+            event: 'LEGACY_EVENT',
+            resources: [
+              {
+                appId: new Types.ObjectId(legacyAppId),
+                appType: AppTypeEnum.workflowTool
+              }
+            ],
+            metadata: { legacyNote: 'raw' }
+          }
+        });
         // 插入 3 条过期记录（含同毫秒 id1/id2 与页尾脏时间戳 id3），加 1 条跨边界 teamB 恰好等于 cutoff
         await repo.insertMany({
           items: [
@@ -700,7 +876,12 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         expect(await repo.existsByTeamBefore({ teamId: teamA, cutoffDate: cutoff })).toBe(true);
         expect(await repo.existsByTeamBefore({ teamId: teamB, cutoffDate: cutoff })).toBe(false);
 
-        const archivedIds: string[] = [];
+        const archivedItems: Array<{
+          _id: string;
+          event: string;
+          resources?: Array<Record<string, unknown>>;
+          metadata: Record<string, unknown>;
+        }> = [];
         let cursor: TeamAuditArchiveCursor | undefined;
         let pages = 0;
         while (true) {
@@ -711,7 +892,7 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
             limit: 3
           });
           pages += 1;
-          archivedIds.push(...page.items.map((item) => item._id));
+          archivedItems.push(...page.items);
           if (page.nextCursor === undefined) {
             break;
           }
@@ -719,7 +900,14 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         }
 
         expect(pages).toBe(2);
-        expect(archivedIds).toEqual([id1, id2, id4]);
+        expect(archivedItems.map((item) => item._id)).toEqual([legacyId, id1, id2, id4]);
+        expect(archivedItems[0]).toMatchObject({
+          _id: legacyId,
+          event: 'LEGACY_EVENT',
+          resources: [{ appId: legacyAppId, appType: AppTypeEnum.workflowTool }],
+          metadata: { legacyNote: 'raw' }
+        });
+        expect(typeof archivedItems[0]?.resources?.[0]?.appId).toBe('string');
 
         // 越界游标短路返回空页
         expect(
@@ -733,9 +921,9 @@ describe('TeamAuditRepository live contract (Phase 1A MongoDB shared mode)', () 
         // deleteByTeamAndIds 隔离他租户 ID；deleteByTeam 仅清目标租户
         const deleted = await repo.deleteByTeamAndIds({
           teamId: teamA,
-          ids: [id1, id2, id3]
+          ids: [legacyId, id1, id2, id3]
         });
-        expect(deleted).toBe(2);
+        expect(deleted).toBe(3);
         expect(await repo.deleteByTeam({ teamId: teamA })).toBe(2);
         expect(await repo.deleteByTeam({ teamId: teamB })).toBe(1);
       });

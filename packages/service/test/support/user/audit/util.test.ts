@@ -1,8 +1,18 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import type { TeamAuditDTO, TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 import { CreateTeamAuditWriteSchema } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { createTeamAuditContainerMock } from '@test/utils/teamAuditFixture';
+import { connectionLogMongo } from '@fastgpt/service/common/mongo';
+import {
+  clearTeamAuditCollection,
+  findTeamAuditDocs,
+  TEAM_AUDIT_COLLECTION_NAME,
+  withTeamAuditRepoOverride
+} from '@test/utils/teamAuditFixture';
 import {
   AuditResourceSchema,
   AuditResourceTypeEnum,
@@ -25,6 +35,7 @@ const auditRepoMocks = vi.hoisted(() => ({
 
 vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const { createTeamAuditContainerMock } = await import('@test/utils/teamAuditFixture');
   return createTeamAuditContainerMock(actual, auditRepoMocks);
 });
 
@@ -172,7 +183,11 @@ describe('addAuditLogs', () => {
           event: input.event,
           metadata: input.params
         }
-      ]
+      ],
+      tx: expect.objectContaining({
+        dialect: 'mongo',
+        datasource: 'log'
+      })
     });
   });
 
@@ -180,6 +195,60 @@ describe('addAuditLogs', () => {
     await expect(addAuditLogs([])).resolves.toBeUndefined();
 
     expect(auditRepoMocks.insertMany).not.toHaveBeenCalled();
+  });
+
+  it('does not retry when transaction outcome is unknown', async () => {
+    auditRepoMocks.insertMany.mockRejectedValueOnce(
+      new DbTransactionOutcomeUnknownError(new Error('UnknownTransactionCommitResult'))
+    );
+
+    await expect(addAuditLogs([input])).resolves.toBeUndefined();
+
+    expect(auditRepoMocks.insertMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back chunk 1 in the log transaction when chunk 2 fails before retrying 505 items', async () => {
+    await clearTeamAuditCollection();
+    const teamId = createEntityId();
+    const tmbId = createEntityId();
+    await injectRepo(TeamAuditRepoToken).existsByTeamBefore({
+      teamId,
+      cutoffDate: new Date()
+    });
+    const auditModel = connectionLogMongo.models[TEAM_AUDIT_COLLECTION_NAME];
+    expect(auditModel).toBeDefined();
+
+    const originalInsertMany = auditModel.insertMany.bind(auditModel);
+    const insertSpy = vi
+      .spyOn(auditModel, 'insertMany')
+      .mockImplementationOnce(originalInsertMany)
+      .mockRejectedValueOnce(new Error('simulated chunk 2 transient failure'));
+
+    const logs = Array.from({ length: 505 }, (_, seq) => ({
+      teamId,
+      tmbId,
+      event: AuditEventEnum.LOGIN,
+      params: { seq }
+    }));
+
+    try {
+      await withTeamAuditRepoOverride({
+        method: 'insertMany',
+        override: (params, original) => original(params),
+        run: () => addAuditLogs(logs)
+      });
+
+      expect(insertSpy).toHaveBeenCalledTimes(4);
+      const persisted = await findTeamAuditDocs({ teamId });
+      expect(persisted).toHaveLength(505);
+      const seqs = persisted
+        .map((doc) => Number(doc.metadata?.seq))
+        .sort((left, right) => left - right);
+      expect(seqs).toEqual(Array.from({ length: 505 }, (_, index) => index));
+    } finally {
+      insertSpy.mockRestore();
+      await clearTeamAuditCollection();
+    }
   });
 });
 

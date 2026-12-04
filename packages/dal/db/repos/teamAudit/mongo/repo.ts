@@ -1,4 +1,4 @@
-import type { FilterQuery } from 'mongoose';
+import { Types, type FilterQuery } from 'mongoose';
 import type z from 'zod';
 import {
   createEntityId,
@@ -37,16 +37,16 @@ import {
   MAX_TEAM_AUDIT_IDS_BATCH_LIMIT,
   MAX_TEAM_AUDIT_PAGE_LIMIT,
   TeamAuditArchiveCursorSchema,
+  TeamAuditArchiveReadSchema,
   TeamAuditReadSchema,
-  TeamScopedAuditReadSchema,
   type AdminAuditLogDTO,
   type CreateTeamAuditWriteInput,
   type TeamAuditArchiveCursor,
+  type TeamAuditArchiveDTO,
   type TeamAuditDTO,
   type TeamAuditFilterParams,
   type TeamAuditRepository,
-  type TeamAuditScope,
-  type TeamScopedAuditDTO
+  type TeamAuditScope
 } from '../repo.type';
 import {
   teamAuditMongoCollection,
@@ -78,6 +78,42 @@ const ADMIN_AUDIT_PROJECTION = {
 const ADMIN_AUDIT_EVENT_VALUES: readonly AdminAuditEventEnum[] = Object.values(AdminAuditEventEnum);
 const ADMIN_AUDIT_EVENT_SET = new Set<string>(ADMIN_AUDIT_EVENT_VALUES);
 const TEAM_SYSTEM_AUDIT_EVENT_SET = new Set<string>(TeamSystemAuditEventList);
+
+const isBsonObjectId = (value: unknown): value is { toHexString: () => string } =>
+  value instanceof Types.ObjectId ||
+  (typeof value === 'object' &&
+    value !== null &&
+    '_bsontype' in value &&
+    value._bsontype === 'ObjectId' &&
+    'toHexString' in value &&
+    typeof value.toHexString === 'function');
+
+const isPlainObject = (value: unknown): value is object => {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+/** 归档导出前将嵌套 BSON ObjectId 归一化为 24 位小写 hex 字符串，保留历史原始键名与字段值且不泄露驱动类型。 */
+const normalizeMongoArchiveValue = (value: unknown): unknown => {
+  if (isBsonObjectId(value)) {
+    return value.toHexString();
+  }
+  if (Array.isArray(value)) {
+    return value.map(normalizeMongoArchiveValue);
+  }
+  if (isPlainObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entryValue]) => [
+        key,
+        normalizeMongoArchiveValue(entryValue)
+      ])
+    );
+  }
+  return value;
+};
 
 type ValidatedCreateTeamAuditInput = z.output<typeof CreateTeamAuditWriteSchema>;
 
@@ -322,7 +358,7 @@ export class MongoTeamAuditRepository
     limit?: number;
     tx?: DbSession;
     useReadReplica?: boolean;
-  }): Promise<{ total: number; list: TeamScopedAuditDTO[] }> {
+  }): Promise<{ total: number; list: TeamAuditDTO[] }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const filter = this.buildTeamFilter({ teamId, dateStart, dateEnd, tmbIds, events });
     if (filter === null) {
@@ -352,7 +388,7 @@ export class MongoTeamAuditRepository
 
     return {
       total,
-      list: this.parseList(docs, TeamScopedAuditReadSchema)
+      list: this.parseList(docs)
     };
   }
 
@@ -420,7 +456,7 @@ export class MongoTeamAuditRepository
     ids: readonly string[];
     tx?: DbSession;
     useReadReplica?: boolean;
-  }): Promise<TeamScopedAuditDTO[]> {
+  }): Promise<TeamAuditDTO[]> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     if (ids.length > MAX_TEAM_AUDIT_IDS_BATCH_LIMIT) {
       throw new RangeError(
@@ -446,9 +482,9 @@ export class MongoTeamAuditRepository
       )
       .lean();
 
-    const parsed = this.parseList(docs, TeamScopedAuditReadSchema);
+    const parsed = this.parseList(docs);
     const byId = new Map(parsed.map((item) => [item._id, item]));
-    const ordered: TeamScopedAuditDTO[] = [];
+    const ordered: TeamAuditDTO[] = [];
     for (const id of uniqueIds) {
       const item = byId.get(id);
       if (item !== undefined) {
@@ -474,7 +510,14 @@ export class MongoTeamAuditRepository
     const rows = await this.model
       .aggregate<{
         _id: unknown;
-      }>([{ $match: { timestamp: { $lte: validCutoff } } }, { $project: { _id: 0, teamId: 1 } }, { $group: { _id: '$teamId' } }], readOpts)
+      }>(
+        [
+          { $match: { timestamp: { $lte: validCutoff } } },
+          { $project: { _id: 0, teamId: 1 } },
+          { $group: { _id: '$teamId' } }
+        ],
+        readOpts
+      )
       .exec();
 
     return toUniqueEntityIds(
@@ -520,7 +563,7 @@ export class MongoTeamAuditRepository
     limit?: number;
     tx?: DbSession;
     useReadReplica?: boolean;
-  }): Promise<{ items: TeamAuditDTO[]; nextCursor?: TeamAuditArchiveCursor }> {
+  }): Promise<{ items: TeamAuditArchiveDTO[]; nextCursor?: TeamAuditArchiveCursor }> {
     const readOpts = this.readOpts({ tx, useReadReplica });
     const validCutoff = PersistedDateSchema.parse(cutoffDate);
     const validCursor =
@@ -582,8 +625,16 @@ export class MongoTeamAuditRepository
       }
     }
 
+    const normalizedArchiveDocs = pageRawDocs.map((doc) => ({
+      ...doc,
+      ...(doc.resources !== undefined
+        ? { resources: normalizeMongoArchiveValue(doc.resources) }
+        : {}),
+      ...(doc.metadata !== undefined ? { metadata: normalizeMongoArchiveValue(doc.metadata) } : {})
+    }));
+
     return {
-      items: this.parseList(pageRawDocs),
+      items: this.parseList(normalizedArchiveDocs, TeamAuditArchiveReadSchema),
       ...(nextCursor !== undefined ? { nextCursor } : {})
     };
   }

@@ -35,26 +35,17 @@ const TeamAuditEventSchema = z.enum(TeamAuditEventList);
 const AdminAuditEventSchema = z.enum(AdminAuditEventEnum);
 const AllAuditEventSchema = z.union([TeamAuditEventSchema, AdminAuditEventSchema]);
 
-const StoredTeamAuditEventReadSchema = z
-  .string()
-  .min(1)
-  .pipe(z.union([TeamAuditEventSchema, z.literal('unknown')]).catch('unknown'));
-
-const StoredAllAuditEventReadSchema = z
-  .string()
-  .min(1)
-  .pipe(z.union([AllAuditEventSchema, z.literal('unknown')]).catch('unknown'));
-
 const StoredAuditResourcesReadSchema = z
   .array(z.record(z.string(), z.unknown()))
   .nullish()
   .transform((raw): AuditResourceType[] | undefined => normalizeStoredAuditResources(raw));
 
 const omitUndefinedOptionalFields = <
+  TResources,
   TBase extends Record<string, unknown> & {
     tmbId?: string;
     scope?: TeamAuditScope;
-    resources?: AuditResourceType[];
+    resources?: TResources;
   }
 >({
   tmbId,
@@ -68,7 +59,7 @@ const omitUndefinedOptionalFields = <
   ...(resources !== undefined ? { resources } : {})
 });
 
-/** 通用操作日志读路径归一化基准 Schema（兼容历史资源格式、空 metadata、缺失 scope/tmbId 与未知旧事件）。 */
+/** 通用操作日志读路径归一化基准 Schema（兼容历史资源格式、空 metadata、缺失 scope/tmbId 与历史未知事件原文）。 */
 export const TeamAuditReadSchema = z
   .object({
     _id: EntityIdSchema,
@@ -76,27 +67,27 @@ export const TeamAuditReadSchema = z
     tmbId: optionalNullToUndefined(EntityIdSchema),
     scope: optionalNullToUndefined(TeamAuditScopeSchema),
     timestamp: PersistedDateSchema,
-    event: StoredAllAuditEventReadSchema,
+    event: z.string().min(1),
     resources: StoredAuditResourcesReadSchema,
     metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
   })
   .transform(omitUndefinedOptionalFields);
 export type TeamAuditDTO = z.infer<typeof TeamAuditReadSchema>;
 
-/** 团队作用域操作日志读契约（排除管理员后台事件，用于团队日志分页与 CSV 导出）。 */
-export const TeamScopedAuditReadSchema = z
+/** 过期审计日志冷归档读契约（完整保留历史原始事件名与 resources 原始字段，不做展示层归一改写）。 */
+export const TeamAuditArchiveReadSchema = z
   .object({
     _id: EntityIdSchema,
     teamId: EntityIdSchema,
     tmbId: optionalNullToUndefined(EntityIdSchema),
     scope: optionalNullToUndefined(TeamAuditScopeSchema),
     timestamp: PersistedDateSchema,
-    event: StoredTeamAuditEventReadSchema,
-    resources: StoredAuditResourcesReadSchema,
+    event: z.string().min(1),
+    resources: optionalNullToUndefined(z.array(z.record(z.string(), z.unknown()))),
     metadata: nullishToDefault(z.record(z.string(), z.unknown()), () => ({}))
   })
   .transform(omitUndefinedOptionalFields);
-export type TeamScopedAuditDTO = z.infer<typeof TeamScopedAuditReadSchema>;
+export type TeamAuditArchiveDTO = z.infer<typeof TeamAuditArchiveReadSchema>;
 
 /** 系统管理员操作日志读契约（强约束存在操作人成员 ID 与管理员事件枚举，投影不含 resources）。 */
 export const AdminAuditLogReadSchema = z
@@ -177,7 +168,7 @@ export type TeamAuditRepository = {
       tx?: DbSession;
       useReadReplica?: boolean;
     }
-  ) => Promise<{ total: number; list: TeamScopedAuditDTO[] }>;
+  ) => Promise<{ total: number; list: TeamAuditDTO[] }>;
   countTeamLogs: (
     params: TeamAuditFilterParams & {
       tx?: DbSession;
@@ -196,7 +187,7 @@ export type TeamAuditRepository = {
     ids: readonly string[];
     tx?: DbSession;
     useReadReplica?: boolean;
-  }) => Promise<TeamScopedAuditDTO[]>;
+  }) => Promise<TeamAuditDTO[]>;
   findDistinctTeamIdsAtOrBefore: (params: {
     cutoffDate: Date;
     tx?: DbSession;
@@ -215,7 +206,7 @@ export type TeamAuditRepository = {
     limit?: number;
     tx?: DbSession;
     useReadReplica?: boolean;
-  }) => Promise<{ items: TeamAuditDTO[]; nextCursor?: TeamAuditArchiveCursor }>;
+  }) => Promise<{ items: TeamAuditArchiveDTO[]; nextCursor?: TeamAuditArchiveCursor }>;
   deleteByTeamAndIds: (params: {
     teamId: string;
     ids: readonly string[];

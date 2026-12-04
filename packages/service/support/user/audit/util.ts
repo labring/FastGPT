@@ -3,7 +3,9 @@ import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
 import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type {
   AdminAuditEventEnum,
@@ -15,7 +17,7 @@ import type {
   TeamAuditEvent
 } from '@fastgpt/global/support/user/audit/constants';
 import type { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
-import { retryFn } from '@fastgpt/global/common/system/utils';
+import { delay, retryFn } from '@fastgpt/global/common/system/utils';
 import type { AuditResourceType } from '@fastgpt/global/support/user/audit/type';
 
 const logger = getLogger(LogCategories.INFRA.MONGO);
@@ -141,23 +143,37 @@ export function addAuditLog<T extends AuditEventEnum | AdminAuditEventEnum | Dat
   });
 }
 
-/** 批量写入审计日志，保留每个变更对象一条日志的展示粒度。 */
+const BATCH_AUDIT_MAX_ATTEMPTS = 4;
+const BATCH_AUDIT_RETRY_DELAY_MS = 500;
+
+/** 批量写入审计日志；经日志库事务对齐提交与重试边界，避免多分片写入中途失败重试导致前序分片重复落库。 */
 export const addAuditLogs = async (logs: AuditLogInput[]): Promise<void> => {
   if (logs.length === 0) return;
 
-  try {
-    await retryFn(async () => {
-      await injectRepo(TeamAuditRepoToken).insertMany({
-        items: logs.map(({ tmbId, teamId, event, resources, params }) => ({
-          tmbId,
-          teamId,
-          event,
-          ...(resources ? { resources } : {}),
-          metadata: params
-        }))
-      });
-    });
-  } catch (error) {
-    logger.error('Batch audit log write failed', { error, count: logs.length });
+  const items = logs.map(({ tmbId, teamId, event, resources, params }) => ({
+    tmbId,
+    teamId,
+    event,
+    ...(resources ? { resources } : {}),
+    metadata: params
+  }));
+
+  for (let attempt = 0; attempt < BATCH_AUDIT_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      await runInTransaction(
+        async (tx) => {
+          await injectRepo(TeamAuditRepoToken).insertMany({ items, tx });
+        },
+        { repos: [TeamAuditRepoToken], datasource: 'log' }
+      );
+      return;
+    } catch (error) {
+      // 提交结果未知时严禁盲目重试，防止已提交的整批日志重复落库。
+      if (isDbTransactionOutcomeUnknownError(error) || attempt + 1 >= BATCH_AUDIT_MAX_ATTEMPTS) {
+        logger.error('Batch audit log write failed', { error, count: logs.length });
+        return;
+      }
+      await delay(BATCH_AUDIT_RETRY_DELAY_MS);
+    }
   }
 };

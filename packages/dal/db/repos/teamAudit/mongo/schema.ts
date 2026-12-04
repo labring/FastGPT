@@ -115,11 +115,11 @@ const TeamAuditMongoSchema = new Schema(
     },
     metadata: {
       type: Object,
-      default: undefined
+      default: {}
     }
   },
   {
-    minimize: false,
+    minimize: true,
     timestamps: false,
     versionKey: false
   }
