@@ -147,13 +147,15 @@ const MyTooltip = ({
   const finalChildren = showOnlyWhenOverflow ? triggerChildren : children;
   const finalShouldWrapChildren = showOnlyWhenOverflow ? false : shouldWrapChildren;
   const finalIsDisabled = isDisabled || (showOnlyWhenOverflow && !isOverflow);
+  const finalIsOpen = finalIsDisabled ? false : props.isOpen;
 
   return (
     <Tooltip
       {...defaultTooltipProps}
       shouldWrapChildren={finalShouldWrapChildren}
-      isDisabled={finalIsDisabled}
       {...props}
+      isDisabled={finalIsDisabled}
+      isOpen={finalIsOpen}
     >
       {finalChildren}
     </Tooltip>

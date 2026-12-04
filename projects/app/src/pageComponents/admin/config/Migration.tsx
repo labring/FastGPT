@@ -35,6 +35,7 @@ import {
   getSystemMigrationErrorText,
   getSystemMigrationDisplayStatus,
   getSystemMigrationProgressPercent,
+  sortSystemMigrationsForDisplay,
   type SystemMigrationDisplayStatus
 } from '@/web/common/system/migrations/utils';
 
@@ -527,8 +528,17 @@ const SystemMigrationsPage = () => {
       migrations.filter((item) => item.status === SystemMigrationStatusEnum.failed).length
     ];
   }, [data?.migrations]);
-  // 直接按注册表顺序展示，保证首位启动迁移与后续后台迁移的阅读顺序一致。
-  const displayMigrations = data?.migrations ?? [];
+  // 按「异常 → 待执行 → 执行中 → 等待中 → 已完成」排序，同状态保留注册表默认顺序。
+  const displayMigrations = useMemo(
+    () =>
+      data
+        ? sortSystemMigrationsForDisplay({
+            migrations: data.migrations,
+            serverTime: data.serverTime
+          })
+        : [],
+    [data]
+  );
 
   return (
     <>

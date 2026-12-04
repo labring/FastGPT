@@ -30,6 +30,7 @@ import MyTooltip from '@fastgpt/web/components/common/MyTooltip';
 import QuestionTip from '@fastgpt/web/components/common/MyTooltip/QuestionTip';
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
 import LineChartComponent from '@fastgpt/web/components/common/charts/LineChartComponent';
+import { createLatencyYAxisFormatter } from '@fastgpt/web/components/common/charts/yAxisWidth';
 import {
   OPS_PERF_EVENT_RETENTION_DAYS,
   type DatasetIndexScale,
@@ -54,7 +55,6 @@ const ModelPerfTableColWidths = ['36%', '14%', '16%', '20%', '14%'] as const;
 
 const formatPct = (ratio: number) => `${(ratio * 100).toFixed(ratio > 0 && ratio < 0.01 ? 2 : 1)}%`;
 const formatMs = (ms: number) => `${Math.round(ms).toLocaleString()} ms`;
-const formatLatencyAxisTick = (ms: number) => `${ms.toLocaleString()}ms`;
 
 /** 运维看板 → 性能分析 → 知识库搜索性能主视图。 */
 export default function DatasetSearchPerf(): JSX.Element {
@@ -220,6 +220,15 @@ export default function DatasetSearchPerf(): JSX.Element {
       }
     ],
     [t]
+  );
+
+  const trendYAxisFormatter = useMemo(
+    () =>
+      createLatencyYAxisFormatter({
+        data: trendChartData,
+        dataKeys: trendLines.map((line) => line.dataKey)
+      }),
+    [trendChartData, trendLines]
   );
 
   const trendTooltipItems = useMemo(
@@ -558,7 +567,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                 }
                 lines={trendLines}
                 tooltipItems={trendTooltipItems}
-                yAxisFormatter={formatLatencyAxisTick}
+                yAxisFormatter={trendYAxisFormatter}
               />
             </MyBox>
 
@@ -800,7 +809,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {Math.round(row.p50Ms).toLocaleString()} /{' '}
-                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'orange.600' : 'primary.600'}>
+                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'red.600' : 'primary.600'}>
                           {Math.round(row.p95Ms).toLocaleString()} ms
                         </Text>
                       </Td>
@@ -889,7 +898,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {Math.round(row.p50Ms)} /{' '}
-                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'orange.600' : 'primary.600'}>
+                        <Text as={'span'} color={row.p95Ms >= 1000 ? 'red.600' : 'primary.600'}>
                           {Math.round(row.p95Ms)} ms
                         </Text>
                       </Td>
@@ -962,7 +971,7 @@ export default function DatasetSearchPerf(): JSX.Element {
                       </Td>
                       <Td isNumeric fontFamily={'mono'}>
                         {Math.round(row.p50Ms)} /{' '}
-                        <Text as={'span'} color={row.p95Ms >= 2000 ? 'red.600' : 'primary.600'}>
+                        <Text as={'span'} color={row.p95Ms >= 5000 ? 'red.600' : 'primary.600'}>
                           {Math.round(row.p95Ms)} ms
                         </Text>
                       </Td>

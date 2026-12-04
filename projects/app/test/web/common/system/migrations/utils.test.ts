@@ -9,7 +9,8 @@ import type { SystemMigrationListItem } from '@fastgpt/global/migration/schema';
 import {
   getSystemMigrationDisplayStatus,
   getSystemMigrationErrorText,
-  getSystemMigrationProgressPercent
+  getSystemMigrationProgressPercent,
+  sortSystemMigrationsForDisplay
 } from '@/web/common/system/migrations/utils';
 
 describe('getSystemMigrationErrorText', () => {
@@ -159,4 +160,58 @@ describe('system migration UI state', () => {
       expect(getSystemMigrationProgressPercent({ ...progress, total: 0 })).toBeUndefined();
     }
   );
+
+  it('sorts migrations by status priority while preserving default order within the same status', () => {
+    const serverTime = new Date('2026-12-04T05:00:00.000Z');
+    const validLease = new Date('2026-12-04T05:05:00.000Z');
+    const expiredLease = new Date('2026-12-04T04:55:00.000Z');
+
+    const input = [
+      createMigration({ id: 'succeeded-1', order: 1, status: SystemMigrationStatusEnum.succeeded }),
+      createMigration({ id: 'pending-1', order: 2, status: SystemMigrationStatusEnum.pending }),
+      createMigration({
+        id: 'running-1',
+        order: 3,
+        status: SystemMigrationStatusEnum.running,
+        leaseExpireAt: validLease
+      }),
+      createMigration({ id: 'waiting-1', order: 4, status: SystemMigrationStatusEnum.waiting }),
+      createMigration({ id: 'succeeded-2', order: 5, status: SystemMigrationStatusEnum.succeeded }),
+      createMigration({
+        id: 'reclaiming-1',
+        order: 6,
+        status: SystemMigrationStatusEnum.running,
+        leaseExpireAt: expiredLease
+      }),
+      createMigration({ id: 'failed-1', order: 7, status: SystemMigrationStatusEnum.failed }),
+      createMigration({ id: 'waiting-2', order: 8, status: SystemMigrationStatusEnum.waiting }),
+      createMigration({ id: 'pending-2', order: 9, status: SystemMigrationStatusEnum.pending }),
+      createMigration({
+        id: 'running-2',
+        order: 10,
+        status: SystemMigrationStatusEnum.running,
+        leaseExpireAt: validLease
+      }),
+      createMigration({ id: 'failed-2', order: 11, status: SystemMigrationStatusEnum.failed })
+    ];
+    const originalIds = input.map((item) => item.id);
+
+    const sorted = sortSystemMigrationsForDisplay({ migrations: input, serverTime });
+
+    expect(sorted.map((item) => item.id)).toEqual([
+      'failed-1',
+      'failed-2',
+      'reclaiming-1',
+      'waiting-1',
+      'waiting-2',
+      'running-1',
+      'running-2',
+      'pending-1',
+      'pending-2',
+      'succeeded-1',
+      'succeeded-2'
+    ]);
+    // 不修改入参数组
+    expect(input.map((item) => item.id)).toEqual(originalIds);
+  });
 });

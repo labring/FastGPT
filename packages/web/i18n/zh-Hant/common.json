@@ -2,7 +2,7 @@
   "not_set": "不設定",
   "share_brand": "{{systemName}}浮水印",
   "share_brand_control": "控制是否顯示免登入品牌標識",
-  "share_brand_tip": "預設在聊天頁面中顯示「{{systemName}}」標識。",
+  "share_brand_tip": "控制是否在免登入聊天頁面中顯示「{{systemName}}」標識。",
   "share_brand_requires_plan": "目前方案未開啟關閉系統浮水印的權益",
   "share_brand_plan_load_failed": "取得方案內容失敗",
   "share_brand_visit": "前往 {{systemName}}",

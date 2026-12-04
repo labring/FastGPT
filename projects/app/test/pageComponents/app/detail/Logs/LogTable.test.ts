@@ -405,7 +405,8 @@ describe('LogTable identity columns UI', () => {
     );
     expect(searchAppChatLogs).toHaveBeenCalledTimes(2);
     expect(vi.mocked(searchAppChatLogs).mock.calls[1][0].cursor).toBeUndefined();
-    expect(container.textContent).toContain('common:request_end');
+    expect(container.textContent).not.toContain('common:request_end');
+    expect(container.textContent).toContain('app:logs_empty');
   });
   it('uses the export confirmation without total in search mode', async () => {
     await render();
@@ -421,6 +422,7 @@ describe('LogTable identity columns UI', () => {
       expect.any(AbortController)
     );
     expect(container.querySelector('tbody')?.textContent).toContain('customer-42');
+    expect(container.textContent).toContain('common:request_end');
   });
   it('restores the selected ID mode and exports with the same filter', async () => {
     localStorage.setItem('app_log_search_type_app-1', JSON.stringify('chatId'));

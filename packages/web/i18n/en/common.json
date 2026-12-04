@@ -2,7 +2,7 @@
   "not_set": "Not set",
   "share_brand": "{{systemName}} watermark",
   "share_brand_control": "Control branding display on public share links",
-  "share_brand_tip": "{{systemName}} branding is displayed on the chat page by default.",
+  "share_brand_tip": "Control whether {{systemName}} branding is displayed on the chat page.",
   "share_brand_requires_plan": "Your current plan does not include hiding the system watermark",
   "share_brand_plan_load_failed": "Failed to load plan details",
   "share_brand_visit": "Go to {{systemName}}",

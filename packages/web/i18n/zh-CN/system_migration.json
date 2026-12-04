@@ -127,7 +127,7 @@
   "migrations.20261127_backfill_name_sort_key.validation": "校验排序键回填结果",
   "migrations.20261127_backfill_name_sort_key.result": "已扫描 {{memberScannedCount}} 条团队成员（回填 {{memberBackfilledCount}} 条）及 {{collectionScannedCount}} 条知识库集合（回填 {{collectionBackfilledCount}} 条）。",
   "migrations.20261125_migrate_dataset_document_training.name": "迁移存量知识库训练",
-  "migrations.20261125_migrate_dataset_document_training.description": "请先停止旧版 App 和 Pro（如适用），并暂停待迁知识库的训练写入。迁移会准备旧任务和分块，最后发布文档训练状态。其他文档的训练可以继续。",
+  "migrations.20261125_migrate_dataset_document_training.description": "请先确保所有 App 和 Pro（如适用）节点均已升级，并暂停待迁知识库的训练写入。迁移会准备旧任务和分块，最后发布文档训练状态。其他文档的训练可以继续。",
   "migrations.20261125_migrate_dataset_document_training.result": "已检查 {{legacyTasks}} 条旧任务和 {{candidateData}} 条分块，恢复 {{documents}} 个文档轮次，跳过 {{duplicateParse}} 条重复解析。",
   "migrations.20261125_migrate_dataset_document_training.preflight": "检查切换条件并保存源快照",
   "migrations.20261125_migrate_dataset_document_training.legacyTasks": "迁移旧训练任务",

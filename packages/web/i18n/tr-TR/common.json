@@ -2,7 +2,7 @@
   "not_set": "Ayarlanmasın",
   "share_brand": "{{systemName}} filigranını göster",
   "share_brand_control": "Herkese açık paylaşım bağlantılarında marka logosunun gösterilip gösterilmeyeceğini belirle",
-  "share_brand_tip": "Varsayılan olarak sohbet sayfasında \"{{systemName}}\" marka logosu gösterilir.",
+  "share_brand_tip": "Sohbet sayfasında \"{{systemName}}\" marka logosunun gösterilip gösterilmeyeceğini kontrol eder.",
   "share_brand_requires_plan": "Mevcut planın sistem filigranını kapatma hakkını içermiyor",
   "share_brand_plan_load_failed": "Plan bilgileri alınamadı",
   "share_brand_visit": "{{systemName}} sayfasına git",

@@ -127,7 +127,7 @@
   "migrations.20261127_backfill_name_sort_key.validation": "Validate sort key backfill",
   "migrations.20261127_backfill_name_sort_key.result": "Scanned {{memberScannedCount}} team members (backfilled {{memberBackfilledCount}}) and {{collectionScannedCount}} dataset collections (backfilled {{collectionBackfilledCount}}).",
   "migrations.20261125_migrate_dataset_document_training.name": "Migrate existing knowledge base training",
-  "migrations.20261125_migrate_dataset_document_training.description": "Stop the old App and, if applicable, the old Pro processes. Pause processing writes to the knowledge bases being migrated. Other documents continue processing while the migration prepares the work and publishes each migrated document’s processing state.",
+  "migrations.20261125_migrate_dataset_document_training.description": "Ensure all App and, if applicable, Pro nodes are upgraded, and pause processing writes to the Datasets being migrated. Other documents continue processing while the migration prepares the work and publishes each migrated document’s processing state.",
   "migrations.20261125_migrate_dataset_document_training.result": "Checked {{legacyTasks}} legacy tasks and {{candidateData}} chunks, restored training for {{documents}} documents, and skipped {{duplicateParse}} duplicate parse tasks.",
   "migrations.20261125_migrate_dataset_document_training.preflight": "Check cutover conditions and snapshot sources",
   "migrations.20261125_migrate_dataset_document_training.legacyTasks": "Migrate legacy training tasks",
