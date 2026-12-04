@@ -17,6 +17,7 @@ import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/team
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
+import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 
 async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResultResponseType> {
   const filepaths: string[] = [];
@@ -29,7 +30,10 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
     });
     filepaths.push(formData.fileMetadata.path);
 
-    const collectionData = CreateCollectionByLocalFileBodySchema.parse(formData.data);
+    const { body: collectionData } = parseApiInput({
+      req: { body: formData.data },
+      bodySchema: CreateCollectionByLocalFileBodySchema
+    });
     const { teamId, tmbId, isRoot, dataset } = await authDatasetCollectionCreate({
       req,
       authToken: true,

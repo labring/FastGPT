@@ -28,6 +28,7 @@ import {
   FlowNodeInputTypeEnum,
   FlowValueTypeMap
 } from '@fastgpt/global/core/workflow/node/constant';
+import { normalizeOptionalNumericLimit } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import Avatar from '@fastgpt/web/components/common/Avatar';
 import DndDrag, { Draggable } from '@fastgpt/web/components/common/DndDrag';
 import MyIcon from '@fastgpt/web/components/common/Icon';
@@ -354,11 +355,11 @@ const InputTypeConfig = ({
       switch (inputType) {
         case FlowNodeInputTypeEnum.input:
         case FlowNodeInputTypeEnum.textarea:
-          commonData.maxLength = data.maxLength;
+          commonData.maxLength = normalizeOptionalNumericLimit(data.maxLength);
           break;
         case FlowNodeInputTypeEnum.numberInput:
-          commonData.max = data.max;
-          commonData.min = data.min;
+          commonData.max = normalizeOptionalNumericLimit(data.max);
+          commonData.min = normalizeOptionalNumericLimit(data.min);
           break;
         case FlowNodeInputTypeEnum.addInputParam:
           commonData.customInputConfig = data.customInputConfig;
@@ -381,7 +382,7 @@ const InputTypeConfig = ({
           commonData.timeRangeEnd = data.timeRangeEnd;
           break;
         case FlowNodeInputTypeEnum.password:
-          commonData.minLength = data.minLength;
+          commonData.minLength = normalizeOptionalNumericLimit(data.minLength);
           break;
       }
 

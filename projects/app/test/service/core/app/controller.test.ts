@@ -24,6 +24,7 @@ import { getSecretValue } from '@fastgpt/service/common/secret/utils';
 import { getCachedSystemModelHandle } from '@fastgpt/service/core/ai/model/catalog/cache';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
 import { beforeUpdateAppFormat } from '@fastgpt/service/core/app/controller';
+import { getZodParseErrorInputSource } from '@fastgpt/service/common/zod/requestParseError';
 import { extractAppResources } from '@fastgpt/service/core/app/resource/utils';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
@@ -669,6 +670,24 @@ describe('beforeUpdateAppFormat', () => {
         description: ''
       }
     ]);
+  });
+
+  it('保存前校验非法 skill source 时抛出 400 入参校验错误', async () => {
+    const invalidNodes = [
+      {
+        flowNodeType: FlowNodeTypeEnum.agent,
+        inputs: [
+          {
+            key: NodeInputKeyEnum.skills,
+            renderTypeList: [FlowNodeInputTypeEnum.selectSkill],
+            selectedType: FlowNodeInputTypeEnum.selectSkill,
+            value: [{ skillId: 'skill-bad', source: 'invalid-source' }]
+          }
+        ]
+      } as StoreNodeItemType
+    ];
+    const error = await beforeUpdateAppFormat({ nodes: invalidNodes }).catch((err) => err);
+    expect(getZodParseErrorInputSource(error)).toEqual({ inputSource: 'body' });
   });
 });
 

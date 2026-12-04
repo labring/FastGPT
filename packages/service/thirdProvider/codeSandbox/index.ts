@@ -99,7 +99,7 @@ export class CodeSandbox {
     })();
 
     const { data } = await this.getClient().post<{
-      codeReturn: Record<string, any>;
+      codeReturn: unknown;
       log: string;
     }>(url, { code, variables, queueId }, { signal });
 

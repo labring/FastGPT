@@ -7,6 +7,7 @@ import {
   extractDeepestInteractive,
   isAgentAskInteractive
 } from '@fastgpt/global/core/workflow/runtime/utils';
+import { normalizeUserInputFormItem } from '@fastgpt/global/core/workflow/template/system/interactive/constants';
 import { AdminFbkSchema, type ChatItemMiniType } from '@fastgpt/global/core/chat/type';
 import z from 'zod';
 import { MongoChatItem } from './chatItemSchema';
@@ -183,8 +184,19 @@ export async function getChatItems({
           if (
             isAgentAskInteractive(interactive) &&
             !AgentAskInteractiveSchema.safeParse(interactive).success
-          )
+          ) {
             value.interactive = undefined;
+          } else if (
+            interactive?.type === 'userInput' &&
+            Array.isArray(interactive.params?.inputForm)
+          ) {
+            // 读边界补齐历史 userInput 表单项缺失或非法的 valueType 与空数值限制（含嵌套 childrenResponse），不写回数据库。
+            interactive.params.inputForm = interactive.params.inputForm.map((formItem: any) =>
+              formItem && typeof formItem === 'object'
+                ? normalizeUserInputFormItem(formItem)
+                : formItem
+            );
+          }
         }
         if (!value.plan) return;
 

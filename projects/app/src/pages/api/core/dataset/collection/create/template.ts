@@ -20,6 +20,7 @@ import { checkDatasetIndexLimit } from '@fastgpt/service/support/permission/team
 import { parseDatasetImportFile } from '@fastgpt/service/core/dataset/importFile';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
+import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
 
 async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResultResponseType> {
@@ -32,9 +33,10 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
       defParamCharset: 'utf8'
     });
     filepaths.push(result.fileMetadata.path);
-    const { datasetId, parentId, tags, autoIndexes } = CreateTemplateCollectionFormSchema.parse(
-      result.data
-    );
+    const { datasetId, parentId, tags, autoIndexes } = parseApiInput({
+      req: { body: result.data },
+      bodySchema: CreateTemplateCollectionFormSchema
+    }).body;
     const filename = result.fileMetadata.originalname;
 
     const { teamId, tmbId, isRoot, dataset } = await authDatasetCollectionCreate({

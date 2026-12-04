@@ -21,6 +21,7 @@ import { parseDatasetImportFile } from '@fastgpt/service/core/dataset/importFile
 import { decodeMultipartFilename } from '@fastgpt/service/common/s3/filename';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { buildCollectionCreateAuditLog } from '@fastgpt/service/core/dataset/audit/collection';
+import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
 const logger = getLogger(LogCategories.MODULE.DATASET.COLLECTION);
 
 async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResultResponseType> {
@@ -33,7 +34,10 @@ async function handler(req: ApiRequestProps): Promise<CreateCollectionWithResult
     });
     filepaths.push(result.fileMetadata.path);
     const filename = decodeMultipartFilename(result.fileMetadata.originalname);
-    const { datasetId, parentId, tags } = CreateBackupCollectionFormSchema.parse(result.data);
+    const { datasetId, parentId, tags } = parseApiInput({
+      req: { body: result.data },
+      bodySchema: CreateBackupCollectionFormSchema
+    }).body;
 
     const { teamId, tmbId, isRoot, dataset } = await authDatasetCollectionCreate({
       req,
