@@ -100,13 +100,15 @@ describe('getAdminMenuList', () => {
 
     const menuLabels = menus.map((item) => item.label);
 
-    // 商业版必须包含商业化、内容审核与子服务
+    // 商业版必须包含商业化、内容审核与子服务，系统概览位于最后一项
     expect(menuLabels).toContain('商业化');
     expect(menuLabels).toContain('内容审核');
     expect(menuLabels).toContain('子服务');
     expect(menuLabels).toContain('数据面板');
     expect(menuLabels).toContain('运维看板');
     expect(menuLabels).toContain('系统配置');
+    expect(menus.at(-1)?.value).toBe('/admin/license');
+    expect(menuLabels.at(-1)).toBe('系统概览');
 
     const opsMenu = menus.find((item) => item.label === '运维看板');
     expect(opsMenu?.children?.map((c) => c.value)).toEqual([
@@ -168,6 +170,7 @@ describe('getAdminMenuList', () => {
 
     const menuLabels = menus.map((item) => item.label);
     expect(menuLabels).toContain('系统概览');
+    expect(menus.at(-1)?.value).toBe('/admin/license');
     expect(menuLabels).toContain('系统资源');
     expect(menuLabels).toContain('系统配置');
     expect(menuLabels).toContain('版本升级');

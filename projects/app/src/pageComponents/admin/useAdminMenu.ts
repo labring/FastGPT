@@ -117,6 +117,12 @@ export const getAdminMenuList = (params: GetAdminMenuListParams): AdminMenuItem[
     hasExternalProviderWorkflowVariables: params.hasExternalProviderWorkflowVariables ?? false
   };
 
+  const overviewMenuItem: AdminMenuItem = {
+    icon: 'common/overviewLight',
+    label: lbl('menu_overview', '系统概览'),
+    value: '/admin/license'
+  };
+
   const rawMenuTree: AdminMenuItem[] = [
     {
       icon: 'common/dashboardLight',
@@ -139,12 +145,7 @@ export const getAdminMenuList = (params: GetAdminMenuListParams): AdminMenuItem[
         }
       ]
     },
-
-    {
-      icon: 'common/overviewLight',
-      label: lbl('menu_overview', '系统概览'),
-      value: '/admin/license'
-    },
+    ...(!options.isProService ? [overviewMenuItem] : []),
 
     {
       icon: 'common/operationLight',
@@ -309,7 +310,8 @@ export const getAdminMenuList = (params: GetAdminMenuListParams): AdminMenuItem[
       icon: 'common/audit',
       label: lbl('menu_audit_log', '审计日志'),
       value: '/admin/audit'
-    }
+    },
+    ...(options.isProService ? [overviewMenuItem] : [])
   ];
 
   return rawMenuTree
