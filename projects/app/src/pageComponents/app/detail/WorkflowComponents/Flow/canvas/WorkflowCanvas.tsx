@@ -142,10 +142,7 @@ const MeasuredNode = React.memo(
     const wrapperRef = useRef<HTMLDivElement>(null);
     const nodeId = props.id;
     const measurementIdentity = props.data;
-    const expectedDynamicHandleIds = useMemo(
-      () => handleModel.sourceHandles.map((handle) => handle.handleId),
-      [handleModel]
-    );
+    const expectedDynamicHandleIds = handleModel.sourceHandleIds;
 
     useEffect(() => {
       const wrapper = wrapperRef.current;

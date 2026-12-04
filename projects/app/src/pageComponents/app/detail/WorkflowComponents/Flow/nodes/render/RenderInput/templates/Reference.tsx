@@ -247,7 +247,6 @@ const Reference = ({ item, nodeId }: RenderInputProps) => {
               key: USER_SELECT_REFERENCE_HANDLE_KEY
             })}
             position={Position.Right}
-            translate={[34, 0]}
             nodeAnchored
           />
         )}
