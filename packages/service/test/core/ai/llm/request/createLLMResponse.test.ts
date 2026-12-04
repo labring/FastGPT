@@ -28,15 +28,6 @@ vi.mock('@fastgpt/service/common/string/tiktoken/index', () => ({
   countGptMessagesTokens: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/common/system/log', () => ({
-  addLog: {
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn()
-  }
-}));
-
 vi.mock('@fastgpt/service/core/ai/llm/promptCall', () => ({
   parsePromptToolCall: vi.fn((content: string) => ({
     answer: content,

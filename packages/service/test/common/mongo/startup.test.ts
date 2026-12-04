@@ -82,13 +82,28 @@ describe.each(['getMongoModel', 'getMongoLogModel'] as const)('%s index startup'
     expect(mocks.sync).toHaveBeenCalledExactlyOnceWith({ model, logger: mocks.logger });
   });
 
-  it.each(['test', 'build', 'missing database'])('skips maintenance during %s', async (reason) => {
-    if (reason === 'test') vi.stubEnv('NODE_ENV', 'test');
-    if (reason === 'build') vi.stubEnv('NEXT_PHASE', 'phase-production-build');
-    if (reason === 'missing database') mocks.env.MONGODB_URI = '';
+  it.each(['test', 'build', 'missing database', 'pure oceanbase'])(
+    'skips maintenance during %s',
+    async (reason) => {
+      if (reason === 'test') vi.stubEnv('NODE_ENV', 'test');
+      if (reason === 'build') vi.stubEnv('NEXT_PHASE', 'phase-production-build');
+      if (reason === 'missing database') mocks.env.MONGODB_URI = '';
+      if (reason === 'pure oceanbase') {
+        mocks.env.DB_DIALECT = 'oceanbase';
+        vi.stubEnv('MONGODB_URI', '');
+      }
 
-    await loadModel();
-    expect(mocks.sync).not.toHaveBeenCalled();
+      await loadModel();
+      expect(mocks.sync).not.toHaveBeenCalled();
+    }
+  );
+
+  it('maintains companion indexes in OceanBase mode when MONGODB_URI is explicitly configured', async () => {
+    mocks.env.DB_DIALECT = 'oceanbase';
+    vi.stubEnv('MONGODB_URI', 'mongodb://127.0.0.1:27017/companion');
+
+    const model = await loadModel();
+    expect(mocks.sync).toHaveBeenCalledExactlyOnceWith({ model, logger: mocks.logger });
   });
 
   it('reports maintenance failures with the affected collection', async () => {

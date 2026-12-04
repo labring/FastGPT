@@ -2,9 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SYSTEM_INSTANCE_CONFIG_DOMAINS } from '@fastgpt/global/common/system/config/schema';
 
 const mocks = vi.hoisted(() => ({
-  instanceFindLean: vi.fn(),
-  fastgptFindOneLean: vi.fn(),
-  proFindOneLean: vi.fn()
+  instanceFindLean: vi.fn<() => Promise<unknown[]>>(),
+  fastgptFindOneLean: vi.fn<() => Promise<unknown>>(),
+  proFindOneLean: vi.fn<() => Promise<unknown>>(),
+  hasLegacyMongoSource: vi.fn<() => boolean>()
+}));
+
+vi.mock('@fastgpt/service/common/db/dialect', () => ({
+  hasLegacyMongoSource: mocks.hasLegacyMongoSource
 }));
 
 vi.mock('@fastgpt/service/common/system/systemInstanceConfig/schema', () => ({
@@ -28,6 +33,7 @@ import { inspectInstanceConfigMigration } from '@/migration/tasks/4180/20261116_
 describe('inspectInstanceConfigMigration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.hasLegacyMongoSource.mockReturnValue(true);
     mocks.fastgptFindOneLean.mockResolvedValue({
       value: { feConfigs: {}, systemEnv: {} }
     });
@@ -50,5 +56,17 @@ describe('inspectInstanceConfigMigration', () => {
 
     expect(result.existingDomainCount).toBe(10);
     expect(result.missingDomainCount).toBe(1);
+  });
+
+  it('skips legacy MongoSystemConfigs queries only when no legacy Mongo source exists', async () => {
+    mocks.hasLegacyMongoSource.mockReturnValue(false);
+    mocks.instanceFindLean.mockResolvedValue([]);
+
+    const result = await inspectInstanceConfigMigration();
+
+    expect(mocks.fastgptFindOneLean).not.toHaveBeenCalled();
+    expect(mocks.proFindOneLean).not.toHaveBeenCalled();
+    expect(result.existingDomainCount).toBe(0);
+    expect(result.missingDomainCount).toBe(SYSTEM_INSTANCE_CONFIG_DOMAINS.length);
   });
 });

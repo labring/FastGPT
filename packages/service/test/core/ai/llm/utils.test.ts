@@ -36,13 +36,6 @@ vi.mock('@fastgpt/service/common/file/image/utils', () => ({
   getImageBase64: vi.fn()
 }));
 
-vi.mock('@fastgpt/service/common/system/log', () => ({
-  addLog: {
-    info: vi.fn(),
-    warn: vi.fn()
-  }
-}));
-
 vi.mock('@fastgpt/service/common/api/axios', () => ({
   axios: {
     head: vi.fn(),

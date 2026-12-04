@@ -1,5 +1,7 @@
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import { decryptDomainSecrets } from '@fastgpt/service/common/system/systemInstanceConfig/secrets';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
@@ -30,7 +32,15 @@ describe('restoreCustomDomainConfig', () => {
       value: { systemEnv: { customDomain: legacy } }
     });
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await closeDbRuntime();
+    configureDalRuntime({
+      dialect: 'mongo',
+      mainWriteUrl: process.env.MONGODB_URI!,
+      logWriteUrl: process.env.MONGODB_LOG_URI
+    });
+  });
 
   it('restores all nine historical form fields and reruns without rewriting', async () => {
     expect(
@@ -172,5 +182,33 @@ describe('restoreCustomDomainConfig', () => {
     expect((await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean())?.overrides).toEqual(
       {}
     );
+  });
+
+  it('restores legacy customDomain fields in hybrid OceanBase mode with fallbackMongo', async () => {
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      fallbackMongo: { mainWriteUrl: process.env.MONGODB_URI! }
+    });
+    await expect(restoreCustomDomainConfig({ assertActive })).resolves.toEqual({
+      updatedFields: 9
+    });
+    await expect(verifyCustomDomainConfig()).resolves.toBeUndefined();
+    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    expect(decryptDomainSecrets('site', doc?.overrides)?.customDomain).toEqual(legacy);
+  });
+
+  it('skips legacy MongoSystemConfigs reads in pure OceanBase mode without fallbackMongo', async () => {
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
+    const findOneSpy = vi.spyOn(MongoSystemConfigs, 'findOne');
+    await restoreCustomDomainConfig({ assertActive });
+    expect(findOneSpy).not.toHaveBeenCalled();
+    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    expect(doc?.explicitDefaultPaths).toHaveLength(9);
   });
 });

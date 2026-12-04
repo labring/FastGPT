@@ -12,6 +12,7 @@ import {
 } from '@fastgpt/service/common/system/systemInstanceConfig/secrets';
 import { hasOverridePath } from '@fastgpt/global/common/system/config/merge';
 import { SystemConfigsTypeEnum } from '@fastgpt/global/common/system/config/constants';
+import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
 import { StorageConfigSchema } from '@fastgpt/global/common/system/config/schemas/storage';
 import { IntSchema } from '@fastgpt/global/common/zod';
@@ -113,8 +114,14 @@ const hasExplicitSmsDefault = (paths: unknown): boolean => {
   return paths.includes(templatePath);
 };
 
-/** 获取旧中文模板；仅当中文缺失时沿用旧迁移的英文回退规则。 */
+/** 获取旧中文模板；仅当中文缺失时沿用旧迁移的英文回退规则。无历史 Mongo 来源时跳过旧集合读取。 */
 const readLegacyTemplate = async (): Promise<string | undefined> => {
+  if (!hasLegacyMongoSource()) {
+    logger.info(
+      'Skipping legacy Mongo systemConfigs SMS template read without legacy Mongo source'
+    );
+    return undefined;
+  }
   const legacy = await MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgptPro })
     .sort({ type: 1, _id: -1 })
     .lean();
@@ -435,10 +442,18 @@ export const restoreCustomDomainConfig = async ({
 }: {
   assertActive: () => Promise<void>;
 }) => {
-  const legacy = await MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgpt })
-    .sort({ type: 1, _id: -1 })
-    .read('primary')
-    .lean();
+  const skipLegacySystemConfigs = !hasLegacyMongoSource();
+  if (skipLegacySystemConfigs) {
+    logger.info(
+      'Skipping legacy Mongo systemConfigs customDomain read without legacy Mongo source'
+    );
+  }
+  const legacy = skipLegacySystemConfigs
+    ? null
+    : await MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgpt })
+        .sort({ type: 1, _id: -1 })
+        .read('primary')
+        .lean();
   const source = legacy?.value?.systemEnv?.customDomain ?? {};
 
   for (let attempt = 0; attempt < 5; attempt += 1) {

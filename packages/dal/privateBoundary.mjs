@@ -9,7 +9,7 @@ const RESOLVED_PRIVATE_DAL_REPO_PATH_RE =
   /(?:^|\/)(packages\/dal|pro\/admin\/src\/dal)\/db\/repos\/(?:(_catalog)(?:\/|$)|(.+?)\/(?:mongo|oceanbase)(?:\/|$))/;
 const DAL_KERNEL_BACKEND_ALIAS_RE = /^@fastgpt\/dal\/db\/(?:mongo|oceanbase)(?:\/|$)/;
 const AUTHORIZED_DAL_KERNEL_IMPORTER_RE =
-  /(?:^|\/)(?:packages\/dal\/|pro\/admin\/(?:src\/dal\/|test\/)|packages\/service\/common\/(?:db|mongo)\/|projects\/app\/src\/migration\/|test\/|[^/]+\.test\.tsx?$)/;
+  /(?:^|\/)(?:packages\/dal\/|pro\/admin\/(?:src\/dal\/|test\/)|packages\/service\/common\/(?:db|mongo|vectorDB\/mongo)\/|projects\/app\/src\/migration\/|test\/|[^/]+\.test\.tsx?$)/;
 const DAL_REPO_IMPORTER_RE = /(?:^|\/)(packages\/dal|pro\/admin\/src\/dal)\/db\/repos\/(.+)$/;
 const CORE_CONTRACT_TEST_RE = /(?:^|\/)packages\/dal\/test\/db\/repos\//;
 const PRO_CONTRACT_TEST_RE = /(?:^|\/)pro\/admin\/test\/dal\/db\/repos\//;

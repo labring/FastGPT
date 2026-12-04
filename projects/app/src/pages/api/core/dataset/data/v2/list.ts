@@ -7,6 +7,7 @@ import { NextAPI } from '@/service/middleware/entry';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import type { ApiRequestProps } from '@fastgpt/next/type';
 import { parsePaginationRequest } from '@fastgpt/service/common/api/pagination';
+import { isOceanBasePrimaryDialect } from '@fastgpt/service/common/db/dialect';
 import { MongoDatasetImageSchema } from '@fastgpt/service/core/dataset/image/schema';
 import { readFromSecondary } from '@fastgpt/service/common/mongo/utils';
 import { getS3DatasetSource } from '@fastgpt/service/common/s3/sources/dataset';
@@ -87,17 +88,20 @@ async function handler(req: ApiRequestProps): Promise<GetDatasetDataListResponse
   const imageSizeMap = new Map<string, number>();
 
   if (imageIds.length > 0) {
-    const imageInfos = await MongoDatasetImageSchema.find(
-      { _id: { $in: imageIds.filter((id) => !isS3ObjectKey(id, 'dataset')) } },
-      '_id length',
-      {
-        ...readFromSecondary
-      }
-    ).lean();
+    // OceanBase 模式未建 GridFS `dataset_image.files` 集合，仅跳过旧版 Mongo 图片体积查询，S3 图片元信息照常回填。
+    if (!isOceanBasePrimaryDialect()) {
+      const imageInfos = await MongoDatasetImageSchema.find(
+        { _id: { $in: imageIds.filter((id) => !isS3ObjectKey(id, 'dataset')) } },
+        '_id length',
+        {
+          ...readFromSecondary
+        }
+      ).lean();
 
-    imageInfos.forEach((item) => {
-      imageSizeMap.set(String(item._id), item.length);
-    });
+      imageInfos.forEach((item) => {
+        imageSizeMap.set(String(item._id), item.length);
+      });
+    }
 
     const s3ImageIds = imageIds.filter(
       (id) =>

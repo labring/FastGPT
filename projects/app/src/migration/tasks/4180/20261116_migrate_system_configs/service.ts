@@ -22,6 +22,8 @@ import {
   hasOverridePath,
   pruneDefaultOverrides
 } from '@fastgpt/global/common/system/config/merge';
+import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import {
@@ -35,6 +37,8 @@ import {
   readDefaultInstanceConfig,
   type DefaultConfigInitialization
 } from './defaultConfig';
+
+const upgradeLogger = getLogger(LogCategories.SYSTEM.UPGRADE);
 
 type LegacyFeConfigs = Record<string, any>;
 type LegacySystemEnv = Record<string, any>;
@@ -997,17 +1001,27 @@ const deriveImplicitLegacyDisabledPaths = (
  *   因为环境变量只在这条迁移链路上进入实例配置。
  */
 export const inspectInstanceConfigMigration = async () => {
+  const skipLegacySystemConfigs = !hasLegacyMongoSource();
+  if (skipLegacySystemConfigs) {
+    upgradeLogger.info(
+      'Skipping legacy Mongo systemConfigs inspection without legacy Mongo source'
+    );
+  }
   const [existingDocs, legacyFastgpt, legacyPro] = await Promise.all([
     MongoSystemInstanceConfig.find(
       { domain: { $in: SYSTEM_INSTANCE_CONFIG_DOMAINS } },
       { _id: 1, domain: 1, overrides: 1, explicitDefaultPaths: 1 }
     ).lean(),
-    MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgpt })
-      .sort({ type: 1, _id: -1 })
-      .lean(),
-    MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgptPro })
-      .sort({ type: 1, _id: -1 })
-      .lean()
+    skipLegacySystemConfigs
+      ? Promise.resolve(null)
+      : MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgpt })
+          .sort({ type: 1, _id: -1 })
+          .lean(),
+    skipLegacySystemConfigs
+      ? Promise.resolve(null)
+      : MongoSystemConfigs.findOne({ type: SystemConfigsTypeEnum.fastgptPro })
+          .sort({ type: 1, _id: -1 })
+          .lean()
   ]);
 
   const feConfigs = (legacyFastgpt?.value?.feConfigs ?? {}) as LegacyFeConfigs;

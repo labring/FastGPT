@@ -1,4 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
@@ -18,6 +20,15 @@ import {
 } from '@/migration/tasks/4180/20261116_migrate_system_configs/secrets';
 
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
+
+afterEach(async () => {
+  await closeDbRuntime();
+  configureDalRuntime({
+    dialect: 'mongo',
+    mainWriteUrl: process.env.MONGODB_URI!,
+    logWriteUrl: process.env.MONGODB_LOG_URI
+  });
+});
 
 const objectId = (value: number) => new Types.ObjectId(value.toString(16).padStart(24, '0'));
 const scopeValues = {
@@ -662,4 +673,49 @@ describe('verifyLegacyConfigScopes', () => {
       }
     }
   );
+
+  it('migrates and verifies legacy MongoSystemConfigs in hybrid OceanBase mode with fallbackMongo', async () => {
+    await MongoSystemConfigs.create({
+      type: 'license',
+      value: scopeValues.license
+    });
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      fallbackMongo: { mainWriteUrl: process.env.MONGODB_URI! }
+    });
+
+    // Hybrid deployment must NOT pass verification while target license domain is still missing.
+    await expect(verifyLegacyConfigScopes()).rejects.toThrow('license');
+
+    await expect(migrateLegacyConfigScopes()).resolves.toBeUndefined();
+    await expect(verifyLegacyConfigScopes()).resolves.toBeUndefined();
+    expect(
+      (await MongoSystemInstanceConfig.findOne({ domain: 'license' }).lean())?.overrides
+    ).toMatchObject({
+      license: scopeValues.license.license
+    });
+  });
+
+  it('skips legacy MongoSystemConfigs queries in pure OceanBase mode without fallbackMongo', async () => {
+    await MongoSystemConfigs.create({
+      type: 'license',
+      value: scopeValues.license
+    });
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
+    const findOneSpy = vi.spyOn(MongoSystemConfigs, 'findOne');
+    try {
+      await expect(migrateLegacyConfigScopes()).resolves.toBeUndefined();
+      await expect(verifyLegacyConfigScopes()).resolves.toBeUndefined();
+      expect(findOneSpy).not.toHaveBeenCalled();
+      expect(await MongoSystemInstanceConfig.findOne({ domain: 'license' }).lean()).toBeNull();
+    } finally {
+      findOneSpy.mockRestore();
+    }
+  });
 });
