@@ -91,16 +91,10 @@ describe('InvokeProcessor.handleFileUpload', () => {
       filename: 'image.png',
       body,
       contentType: 'image/png',
-      expiredTime: addDays(
-        new Date('2026-01-01T00:00:00.000Z'),
-        getTestInstanceConfig().storage.fileUrlExpiredDays
-      )
+      expiredTime: null
     });
     expect(mockCreateUploadChatFileURL).not.toHaveBeenCalled();
-    expect(mockRemoveS3TTL).toHaveBeenCalledWith({
-      key: 'chat/app-1/user-1/chat-1/image.png',
-      bucketName: 'private'
-    });
+    expect(mockRemoveS3TTL).not.toHaveBeenCalled();
     expect(result).toEqual({
       url: 'https://example.com/api/system/file/download/token?filename=image.png',
       key: 'chat/app-1/user-1/chat-1/image.png',

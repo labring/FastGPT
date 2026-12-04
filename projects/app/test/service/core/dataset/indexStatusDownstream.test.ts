@@ -17,15 +17,12 @@ import { MongoUsage } from '@fastgpt/service/support/wallet/usage/schema';
 import { createDatasetCollectionFixture } from '@test/datas/dataset';
 import { Call } from '@test/utils/request';
 
-// 全局 S3 mock 未覆盖集合删除用到的批量删除接口，这里补齐。
 vi.mock('@fastgpt/service/common/s3/sources/dataset', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('@fastgpt/service/common/s3/sources/dataset')>();
   return {
     ...actual,
     getS3DatasetSource: () => ({
-      deleteDatasetFilesByKeys: vi.fn().mockResolvedValue(undefined),
-      deleteDatasetFileByKey: vi.fn().mockResolvedValue(undefined),
       getFileMetadata: vi.fn().mockResolvedValue(undefined)
     })
   };

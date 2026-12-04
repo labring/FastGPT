@@ -73,7 +73,7 @@ vi.mock('@fastgpt/dal/redis/bullmq', () => {
 // Mock S3 and image removal functions
 vi.mock('@fastgpt/service/common/s3/sources/chat', () => ({
   getS3ChatSource: () => ({
-    deleteChatFilesByPrefix: vi.fn().mockResolvedValue(undefined)
+    scheduleChatFilesDeletionByPrefix: vi.fn().mockResolvedValue([])
   })
 }));
 

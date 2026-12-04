@@ -27,8 +27,6 @@ import type {
   InvokeUserInfoResponseType
 } from '@fastgpt/global/openapi/plugin/invoke';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
-import { removeS3TTL } from '../../common/s3/utils';
-import { getStorageFileUrlExpiredTime } from '../../common/s3/config/constants';
 import { SystemToolRepo } from '../../core/app/tool/systemTool/systemTool.repo';
 import { serviceEnv } from '../../env';
 import { getGroupsByTmbId } from '../permission/memberGroup/controllers';
@@ -422,10 +420,9 @@ export class InvokeProcessor {
       filename,
       body,
       contentType,
-      expiredTime: getStorageFileUrlExpiredTime()
+      // 插件上传到当前 Chat 前缀目录，随 Chat/App 删除按前缀回收，无需临时 TTL。
+      expiredTime: null
     });
-
-    await removeS3TTL({ key: result.key, bucketName: 'private' });
 
     const type = (() => {
       if (contentType?.startsWith('image/')) return ChatFileTypeEnum.image;

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import ts from 'typescript';
 import { findBlockedPrivateDalImportsInSource } from '../../packages/dal/privateBoundary.mjs';
 import { createNoParallelTxSessionRule } from './noParallelTxSession.mjs';
+import { noDirectS3DeleteRule } from './noDirectS3Delete.mjs';
 import { noS3IoInTransactionRule } from './noS3IoInTransaction.mjs';
 
 const repoRequire = createRequire(import.meta.url);
@@ -1679,6 +1680,7 @@ export const fastgptEslintPlugin = {
   rules: {
     'no-private-dal-repo-imports': noPrivateDalRepoImportsRule,
     'no-parallel-tx-session': createNoParallelTxSessionRule(ts),
+    'no-direct-s3-delete': noDirectS3DeleteRule,
     'no-s3-io-in-transaction': noS3IoInTransactionRule,
     'no-zod-coerce-number': noZodCoerceNumberRule,
     'no-dal-root-zod-unknown': noDalRootZodUnknownRule,

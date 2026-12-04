@@ -3,7 +3,9 @@
  *
  * Repository 只负责 v3 记录查询和 `status + operation.id` CAS，以及只读查询 v2/迁移状态用于门禁与对账保护，不执行任何远端副作用。
  */
+import type { DbSession } from '@fastgpt/dal/db/types';
 import type { MongoDeleteResult } from '../../../../../common/mongo';
+import { bridgeDbSessionToClientSession } from '../../../../../common/mongo/sessionRun';
 import { readFromSecondary } from '../../../../../common/mongo/utils';
 import { sandboxStableStatusList } from '@fastgpt/global/core/ai/sandbox/constants';
 import type {
@@ -254,14 +256,16 @@ export async function claimSandboxOperation(params: ClaimSandboxOperationParams)
   ).lean<SandboxResourceDoc | null>();
 }
 
-/** 按 operation token 持久化一个幂等阶段，旧执行者无法推进新 operation。 */
+/** 按 operation token 持久化一个幂等阶段，旧执行者无法推进新 operation；支持通过可选 `tx` 加入事务。 */
 export async function advanceSandboxOperation(params: {
   resource: SandboxResourceRef;
   operationId: string;
   status: Exclude<SandboxInstanceStatusType, SandboxStableStatusType>;
   phase: string;
   set?: Record<string, unknown>;
+  tx?: DbSession;
 }) {
+  const session = bridgeDbSessionToClientSession(params.tx, 'main');
   return MongoSandboxInstance.findOneAndUpdate(
     {
       ...buildSandboxResourceRecordFilter(params.resource),
@@ -280,7 +284,7 @@ export async function advanceSandboxOperation(params: {
         'operation.error': ''
       }
     },
-    { new: true }
+    { new: true, ...(session ? { session } : {}) }
   ).lean<SandboxResourceDoc | null>();
 }
 
@@ -362,17 +366,22 @@ export async function completeSandboxOperation(params: {
   ).lean<SandboxResourceDoc | null>();
 }
 
-/** 仅在当前 operation 仍持有 token 时删除记录（默认 deleting，也支持撤回尚未产生副作用的 provisioning 占位）。 */
+/** 仅在当前 operation 仍持有 token 时删除记录（默认 deleting，也支持撤回尚未产生副作用的 provisioning 占位）；支持通过可选 `tx` 加入事务。 */
 export async function deleteClaimedSandboxRecord(params: {
   resource: SandboxResourceRef;
   operationId: string;
   status?: Exclude<SandboxInstanceStatusType, SandboxStableStatusType>;
+  tx?: DbSession;
 }): Promise<MongoDeleteResult> {
-  return MongoSandboxInstance.deleteOne({
-    ...buildSandboxResourceRecordFilter(params.resource),
-    status: params.status ?? SandboxInstanceStatusEnum.deleting,
-    'operation.id': params.operationId
-  });
+  const session = bridgeDbSessionToClientSession(params.tx, 'main');
+  return MongoSandboxInstance.deleteOne(
+    {
+      ...buildSandboxResourceRecordFilter(params.resource),
+      status: params.status ?? SandboxInstanceStatusEnum.deleting,
+      'operation.id': params.operationId
+    },
+    session ? { session } : undefined
+  );
 }
 
 /** 创建带团队归属的首次 provisioning 占位；唯一键冲突时返回已经存在的逻辑记录。 */

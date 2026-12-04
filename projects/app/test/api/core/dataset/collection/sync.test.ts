@@ -145,10 +145,6 @@ describe('sync collection audit', () => {
       vi.mocked(webFetch.urlsFetch).mockResolvedValue([
         { url: rawLink, title: 'Updated collection', content, selector: 'main' }
       ]);
-      // 补齐全局 S3 替身的批量清理接口；集合重建和审计仍使用真实 Mongo 事务及存储。
-      const source = datasetS3.getS3DatasetSource();
-      source.deleteDatasetFilesByKeys = vi.fn().mockResolvedValue(undefined);
-      vi.spyOn(datasetS3, 'getS3DatasetSource').mockReturnValue(source);
       const enqueue = vi
         .spyOn(trainingRuntime, 'enqueueDatasetTrainingBatch')
         .mockResolvedValue(undefined);

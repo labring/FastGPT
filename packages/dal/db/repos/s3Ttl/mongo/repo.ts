@@ -4,16 +4,21 @@ import { clampQueryLimit, dedupeNonEmptyStrings } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
 import type { DbSession } from '../../../types';
 import {
+  CreateS3TtlBatchKeysInputSchema,
   CreateS3TtlInputSchema,
+  CreateS3TtlPrefixInputSchema,
   DeleteS3TtlByKeysInputSchema,
   ExtendS3TtlExpirationInputSchema,
   FindExpiredS3TtlInputSchema,
   FindPendingS3TtlKeysInputSchema,
   MarkS3TtlMultipartInputSchema,
+  S3_TTL_BATCH_KEYS_CHUNK_SIZE,
   S3MultipartUploadKeyInputSchema,
   S3TtlDomainSchema,
   S3TtlKeyInputSchema,
+  type CreateS3TtlBatchKeysInput,
   type CreateS3TtlInput,
+  type CreateS3TtlPrefixInput,
   type DeleteS3TtlByKeysInput,
   type ExtendS3TtlExpirationInput,
   type FindExpiredS3TtlInput,
@@ -34,6 +39,8 @@ const S3_TTL_PROJECTION = {
   _id: 1,
   bucketName: 1,
   minioKey: 1,
+  keys: 1,
+  prefixKey: 1,
   expiredTime: 1,
   multipart: 1
 } as const;
@@ -63,6 +70,49 @@ export class MongoS3TtlRepository
         minioKey: parsed.minioKey,
         expiredTime: parsed.expiredTime,
         ...(parsed.multipart !== undefined ? { multipart: parsed.multipart } : {})
+      },
+      txOpts
+    });
+  }
+
+  async createBatchKeys({
+    tx,
+    ...input
+  }: CreateS3TtlBatchKeysInput & { tx?: DbSession }): Promise<S3TtlDomainDTO[]> {
+    const txOpts = this.txOpts(tx);
+    const parsed = CreateS3TtlBatchKeysInputSchema.parse(input);
+    const keys = dedupeNonEmptyStrings(parsed.keys);
+    if (keys.length === 0) {
+      return [];
+    }
+
+    const docs: Array<{ bucketName: string; keys: string[]; expiredTime: Date }> = [];
+    for (let i = 0; i < keys.length; i += S3_TTL_BATCH_KEYS_CHUNK_SIZE) {
+      docs.push({
+        bucketName: parsed.bucketName,
+        keys: keys.slice(i, i + S3_TTL_BATCH_KEYS_CHUNK_SIZE),
+        expiredTime: parsed.expiredTime
+      });
+    }
+
+    const inserted = await this.model.insertMany(docs, {
+      ...txOpts,
+      ordered: true
+    });
+    return this.parseList(inserted.map((row) => row.toObject()));
+  }
+
+  async createPrefix({
+    tx,
+    ...input
+  }: CreateS3TtlPrefixInput & { tx?: DbSession }): Promise<S3TtlDomainDTO> {
+    const txOpts = this.txOpts(tx);
+    const parsed = CreateS3TtlPrefixInputSchema.parse(input);
+    return this.createOne({
+      doc: {
+        bucketName: parsed.bucketName,
+        prefixKey: parsed.prefixKey,
+        expiredTime: parsed.expiredTime
       },
       txOpts
     });

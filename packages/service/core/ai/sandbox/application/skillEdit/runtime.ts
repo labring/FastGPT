@@ -19,11 +19,7 @@ import {
   MAX_SKILL_MD_ENTRY_BYTES,
   type SkillMdFileInput
 } from '../../../skill/package/runtimeMetadata';
-import {
-  deleteSkillPackage,
-  type SkillStorageInfo,
-  uploadSkillPackageStream
-} from '../../../skill/package/storage';
+import { type SkillStorageInfo, uploadSkillPackageStream } from '../../../skill/package/storage';
 import { findSkillMdEntries } from '../../../skill/utils';
 import type { RuntimeSkillMetadataType } from '@fastgpt/global/core/ai/skill/type';
 import {
@@ -530,9 +526,7 @@ export async function packageAndUploadSkillTarZstInSandbox(params: {
     if (uploadResult.status === 'fulfilled' && inspectResult.status === 'fulfilled') {
       return { storageInfo: uploadResult.value, runtimeSkills: inspectResult.value };
     }
-    if (uploadResult.status === 'fulfilled') {
-      await deleteSkillPackage(uploadResult.value.key).catch(() => undefined);
-    }
+    // uploadSkillPackageStream 上传前已写入 1h 兜底 TTL，校验失败时不物理删 S3，由 TTL 自动回收。
     throw primaryError;
   } catch (error) {
     const mapped = mapSkillArchiveError(error);

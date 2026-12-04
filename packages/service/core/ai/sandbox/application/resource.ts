@@ -8,7 +8,8 @@ import { RedisLeaseUnavailableError, type RedisLeaseContext } from '@fastgpt/dal
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import { batchRun, batchRunSettled } from '@fastgpt/global/common/system/utils';
 import { getLogger, LogCategories } from '../../../../common/logger';
-import { getS3SandboxSource } from '../../../../common/s3/sources/sandbox';
+import { getSandboxArchivePrefix } from '../../../../common/s3/sources/sandbox';
+import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import { isAgentSandboxOpenSandboxConfigured } from '../config';
 import {
   findExistingSandboxVolumeClaimNames,
@@ -254,15 +255,6 @@ export async function deleteSandboxResourceWithinLease({
           await deleteSessionVolume(claimName);
         }
       }
-    },
-    {
-      fromPhase: 'volumeDeleted',
-      toPhase: 'archiveDeleted',
-      run: async ({ resource: claimed }) => {
-        await getS3SandboxSource().deleteSandboxArchives({
-          sandboxId: claimed.sandboxId
-        });
-      }
     }
   ];
 
@@ -272,7 +264,19 @@ export async function deleteSandboxResourceWithinLease({
     definition: {
       status: SandboxInstanceStatusEnum.deleting,
       steps,
-      finish: { type: 'delete' }
+      // 滚动升级兼容：允许续跑升级前已推进到 `archiveDeleted` 阶段的删除记录，避免重放前置容器/卷删除。
+      legacyTerminalPhases: ['archiveDeleted'],
+      finish: {
+        type: 'delete',
+        onDeleteTx: async ({ resource, tx }) => {
+          await scheduleS3Deletion({
+            bucketName: 'private',
+            prefix: getSandboxArchivePrefix(resource.sandboxId),
+            delayMs: 0,
+            tx
+          });
+        }
+      }
     }
   });
 }

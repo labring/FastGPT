@@ -3,10 +3,8 @@ import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constant
 import { DatasetDataIndexStageEnum } from '@fastgpt/global/core/dataset/data/constants';
 import { connectionMongo, Types } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
-import {
-  delDatasetRelevantData,
-  dispatchDatasetStorageCleanup
-} from '@fastgpt/service/core/dataset/controller';
+import { delDatasetRelevantData } from '@fastgpt/service/core/dataset/controller';
+import { clearExpiredMinioFiles } from '@fastgpt/service/common/s3/lifecycle/cleanup';
 import { datasetQaTrainingService } from '@fastgpt/service/core/dataset/training/qaService';
 import {
   datasetSynonymService,
@@ -248,19 +246,24 @@ describe('delDatasetRelevantData', () => {
       expect(
         (await MongoDatasetData.findOne({ collectionId: scope.collectionId }).lean())?.imageId
       ).toBe(oldKeys[3]);
-      const cleanup = await mongoSessionRun((session) =>
+      await mongoSessionRun((session) =>
         delDatasetRelevantData({
           datasets: [{ _id: scope.datasetId, teamId: scope.teamId }],
           session
         })
       );
-      await expect(dispatchDatasetStorageCleanup(cleanup)).rejects.toThrow('queue offline');
+      // 事务提交后即时冲刷遇队列离线：业务提交成功，两条 Outbox 记录（oldImagePrefix + old keys）保留在 s3_ttls 等待 Cron 重试。
       expect(await MongoDataset.findById(scope.datasetId)).toBeTruthy();
       expect(await MongoDatasetCollection.findById(scope.collectionId)).toBeNull();
-      expect(await connectionMongo.connection.db!.collection('s3_ttls').countDocuments()).toBe(0);
-      expect(cleanup).toEqual([
-        { bucketName: S3Buckets.private, prefix: oldImagePrefix },
-        { bucketName: S3Buckets.private, keys: [oldFile, oldKeys[3]] }
+      const pendingOutbox = await connectionMongo.connection
+        .db!.collection('s3_ttls')
+        .find({})
+        .toArray();
+      expect(pendingOutbox).toHaveLength(2);
+      expect(pendingOutbox.find((doc) => doc.prefixKey === oldImagePrefix)).toBeTruthy();
+      expect(pendingOutbox.find((doc) => Array.isArray(doc.keys))?.keys).toEqual([
+        oldFile,
+        oldKeys[3]
       ]);
 
       // 同库新集合可能在补投发生前已经写入。清空的删除范围不能扩大为整个 dataset/ 目录。
@@ -279,11 +282,15 @@ describe('delDatasetRelevantData', () => {
       ];
       for (const key of newKeys)
         await bucket.client.uploadObject({ key, body: Buffer.from('new') });
-      enqueue.mockClear().mockResolvedValue(undefined);
-      // 本次调用方保留旧范围进行重试，不从已删除集合重新计算，也不使用 TTL 意图。
-      await dispatchDatasetStorageCleanup(cleanup);
+
+      const dispatchedJobs: Parameters<typeof executeS3DeleteJob>[0][] = [];
+      enqueue.mockClear().mockImplementation(async (job) => {
+        dispatchedJobs.push(job);
+      });
+      // 队列恢复后，Cron 从 s3_ttls 捞起保留的旧范围记录并投递删除，不会误删新导入文件。
+      await clearExpiredMinioFiles();
       expect(enqueue).toHaveBeenCalledTimes(2);
-      for (const job of cleanup) await executeS3DeleteJob(job);
+      for (const job of dispatchedJobs) await executeS3DeleteJob(job);
       for (const key of oldKeys)
         await expect(bucket.client.getObjectMetadata({ key })).rejects.toThrow();
       for (const key of newKeys)

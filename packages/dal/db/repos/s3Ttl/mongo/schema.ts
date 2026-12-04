@@ -30,9 +30,19 @@ export const S3TtlMongoSchema = new Schema(
       type: String,
       required: true
     },
+    // minioKey / keys / prefixKey 三选一互斥；存量记录全部为 minioKey。
     minioKey: {
       type: String,
-      required: true
+      required: false
+    },
+    keys: {
+      type: [String],
+      required: false,
+      default: undefined
+    },
+    prefixKey: {
+      type: String,
+      required: false
     },
     expiredTime: {
       type: Date,

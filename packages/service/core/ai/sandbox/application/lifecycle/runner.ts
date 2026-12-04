@@ -1,4 +1,6 @@
 /** 持久化生命周期执行器：统一 claim、运行期持久化心跳、checkpoint、失败记录和终态 CAS，不决定业务方向。 */
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getErrText } from '@fastgpt/global/common/error/utils';
 import type { RedisLeaseContext } from '@fastgpt/dal/redis/caches';
 import {
@@ -40,11 +42,25 @@ export type SandboxLifecycleStep = {
   toPhase: string;
   /** 返回值与阶段原子提交；后续 step 从 context.resource 读取持久化结果。 */
   run: (context: SandboxLifecycleStepContext) => Promise<void | SandboxCheckpoint>;
+  /**
+   * 可选事务内原子钩子：与 `advanceSandboxOperation` 处于同一个数据库事务中执行，
+   * 仅允许纯数据库/Outbox 写入（严禁在事务内执行远端 I/O）。
+   */
+  onAdvanceTx?: (params: {
+    previousResource: SandboxResourceDoc;
+    advancedResource: SandboxResourceDoc;
+    tx: DbSession;
+  }) => Promise<void>;
 };
 
 type SandboxLifecycleSteps = {
   status: Exclude<SandboxInstanceStatusType, SandboxStableStatusType>;
   steps: readonly SandboxLifecycleStep[];
+  /**
+   * 滚动升级兼容：允许识别已废弃的历史阶段（例如曾持久化的 `archiveDeleted`），
+   * 直接衔接到终态提交而不重放前置步骤。
+   */
+  legacyTerminalPhases?: readonly string[];
 };
 export type SandboxLifecycleDefinition = SandboxLifecycleSteps & {
   finish: {
@@ -57,7 +73,14 @@ export type SandboxLifecycleDefinition = SandboxLifecycleSteps & {
   };
 };
 type SandboxLifecycleDeleteDefinition = SandboxLifecycleSteps & {
-  finish: { type: 'delete' };
+  finish: {
+    type: 'delete';
+    /**
+     * 可选事务内原子钩子：与 `deleteClaimedSandboxRecord` 处于同一个数据库事务中执行，
+     * 仅允许纯数据库/Outbox 写入（严禁在事务内执行远端 I/O）。
+     */
+    onDeleteTx?: (params: { resource: SandboxResourceDoc; tx: DbSession }) => Promise<void>;
+  };
 };
 
 type LifecycleClaim =
@@ -137,6 +160,9 @@ async function executeSandboxLifecycle<T>(
       ...definition.steps.map((step) => step.toPhase)
     ];
     let phaseIndex = phases.indexOf(operation.phase);
+    if (phaseIndex < 0 && definition.legacyTerminalPhases?.includes(operation.phase)) {
+      phaseIndex = definition.steps.length;
+    }
     if (phaseIndex < 0) throw new Error(`Unsupported ${operationType} phase: ${operation.phase}`);
     for (const [stepIndex, step] of definition.steps.entries()) {
       if (phaseIndex > stepIndex) continue;
@@ -148,13 +174,36 @@ async function executeSandboxLifecycle<T>(
       context.assertValid();
       const set = await step.run(context);
       context.assertValid();
-      const advanced = await advanceSandboxOperation({
-        resource: claimed,
-        operationId: operation.id,
-        status: definition.status,
-        phase: step.toPhase,
-        set: set ?? undefined
-      });
+      const previousResource = context.resource;
+      const onAdvanceTx = step.onAdvanceTx;
+      const advanced = onAdvanceTx
+        ? await runInTransaction(
+            async (tx) => {
+              const next = await advanceSandboxOperation({
+                resource: claimed,
+                operationId: operation.id,
+                status: definition.status,
+                phase: step.toPhase,
+                set: set ?? undefined,
+                tx
+              });
+              if (!next) {
+                throw new Error(
+                  `Sandbox ${operationType} operation lost ownership after ${step.toPhase}`
+                );
+              }
+              await onAdvanceTx({ previousResource, advancedResource: next, tx });
+              return next;
+            },
+            { dialect: 'mongo' }
+          )
+        : await advanceSandboxOperation({
+            resource: claimed,
+            operationId: operation.id,
+            status: definition.status,
+            phase: step.toPhase,
+            set: set ?? undefined
+          });
       if (!advanced)
         throw new Error(`Sandbox ${operationType} operation lost ownership after ${step.toPhase}`);
       context.resource = advanced;
@@ -211,7 +260,22 @@ export async function runSandboxLifecycleDeletion(
     definition: SandboxLifecycleDeleteDefinition;
   }
 ): Promise<void> {
+  const onDeleteTx = params.definition.finish.onDeleteTx;
   await executeSandboxLifecycle(params, async ({ resource, operationId }) => {
+    if (onDeleteTx) {
+      await runInTransaction(
+        async (tx) => {
+          const deleted = await deleteClaimedSandboxRecord({ resource, operationId, tx });
+          if (deleted.deletedCount !== 1) {
+            throw new Error('Sandbox delete operation lost ownership before record cleanup');
+          }
+          await onDeleteTx({ resource, tx });
+        },
+        { dialect: 'mongo' }
+      );
+      return;
+    }
+
     const deleted = await deleteClaimedSandboxRecord({ resource, operationId });
     if (deleted.deletedCount !== 1)
       throw new Error('Sandbox delete operation lost ownership before record cleanup');

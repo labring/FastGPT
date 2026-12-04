@@ -13,8 +13,7 @@ const { mockGetFileMetadata } = vi.hoisted(() => ({
 
 vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
   getS3DatasetSource: () => ({
-    getFileMetadata: mockGetFileMetadata,
-    deleteDatasetFilesByKeys: vi.fn()
+    getFileMetadata: mockGetFileMetadata
   })
 }));
 
