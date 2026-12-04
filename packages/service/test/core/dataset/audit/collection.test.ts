@@ -1,10 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DatasetCollectionTagV2Repository } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo.type';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
-import {
-  DatasetCollectionTagTypeEnum,
-  DatasetCollectionTypeEnum
-} from '@fastgpt/global/core/dataset/constants';
+import { DatasetCollectionTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AuditResourceTypeEnum } from '@fastgpt/global/support/user/audit/type';
 
 const { mockGetDatasetCollectionPaths, mockFindTagNamesByDatasetAndIds } = vi.hoisted(() => ({

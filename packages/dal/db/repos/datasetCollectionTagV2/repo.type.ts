@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { EntityIdSchema, EntityIdStringSchema } from '@fastgpt/global/common/string/entityId';
-import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import type { DbSession } from '../../types';
 import { nullishToDefault } from '../../parse';
