@@ -1,4 +1,5 @@
 import { addDays } from 'date-fns';
+import type z from 'zod';
 import {
   isSafeOpsPerfPathKey,
   OPS_PERF_BUCKET_RETENTION_DAYS,
@@ -12,17 +13,23 @@ import {
 } from '@fastgpt/global/common/opsPerf/constants';
 import {
   addHistogramValue,
-  computeIntervalUnionMs,
-  type OpsPerfHistogram
+  computeIntervalUnionMs
 } from '@fastgpt/global/common/opsPerf/histogram';
 import type {
+  DatasetEmbeddingMetrics,
+  DatasetQueryExtensionMetrics,
+  DatasetRerankMetrics,
+  DatasetSearchBucketStages,
+  DatasetSearchMetrics,
   OpsPerfDomainPayloadMap,
   OpsPerfEventStageTiming
 } from '@fastgpt/global/common/opsPerf/type';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { OpsPerfBucketRepoToken } from '@fastgpt/dal/db/repos/opsPerfBucket/repo';
+import { MergeOpsPerfBucketItemWriteSchema } from '@fastgpt/dal/db/repos/opsPerfBucket/repo.type';
 import { OpsPerfEventRepoToken } from '@fastgpt/dal/db/repos/opsPerfEvent/repo';
+import { CreateOpsPerfEventWriteSchema } from '@fastgpt/dal/db/repos/opsPerfEvent/repo.type';
 import { getLogger, LogCategories } from '../logger';
 import { isProVersion } from '../system/constants';
 
@@ -37,48 +44,61 @@ const NORMAL_EVENT_SAMPLE_RATE = 0.02;
 const MAX_NORMAL_SAMPLE_EVENTS_PER_WINDOW = 200;
 const ALLOWED_ERROR_CODES = new Set<string>(OpsPerfErrorCodeValues);
 
-type BufferedStageAccum = {
-  count: number;
-  errorCount: number;
-  sumMs: number;
-  maxMs: number;
-  hist: OpsPerfHistogram;
+const DATASET_SEARCH_BUCKET_STAGE_KEYS: Readonly<Record<keyof DatasetSearchBucketStages, true>> = {
+  queryExtension: true,
+  imageCaption: true,
+  filter: true,
+  embeddingApi: true,
+  vectorRoute: true,
+  vectorLeaseWait: true,
+  vectorRecall: true,
+  vectorHydrate: true,
+  fullTextRecall: true,
+  fullTextHydrate: true,
+  rerank: true,
+  postProcess: true,
+  vectorPipeline: true,
+  fullTextPipeline: true,
+  dbPipeline: true
 };
 
-type BufferedBucketEntry = {
-  schemaVersion: 1;
-  domain: OpsPerfDomain;
-  granularity: '1h';
-  bucketTime: Date;
-  expireAt: Date;
-  dimKey: string;
-  dims: Record<string, string | number | boolean>;
-  total: {
-    count: number;
-    errorCount: number;
-    sumMs: number;
-    maxMs: number;
-    hist: OpsPerfHistogram;
-  };
-  stages: Record<string, BufferedStageAccum>;
-  metrics: Record<string, number>;
+const DATASET_SEARCH_METRIC_KEYS: Readonly<Record<keyof DatasetSearchMetrics, true>> = {
+  rerankFallbackCount: true,
+  pgHnswCount: true,
+  pgExactCount: true,
+  totalDatasetCount: true,
+  totalResultCount: true,
+  totalEmbeddingTokens: true,
+  totalRerankTokens: true,
+  droppedEventCount: true
 };
 
-type BufferedEventEntry = {
-  schemaVersion: 1;
-  domain: OpsPerfDomain;
-  createTime: Date;
-  expireAt: Date;
-  reason: OpsPerfEventReason;
-  status: OpsPerfEventStatus;
-  errorCode?: OpsPerfErrorCode;
-  teamId?: string;
-  resourceIds: string[];
-  totalMs: number;
-  dims: Record<string, unknown>;
-  stages: Record<string, OpsPerfEventStageTiming>;
-  detail: Record<string, unknown>;
+const DATASET_EMBEDDING_METRIC_KEYS: Readonly<Record<keyof DatasetEmbeddingMetrics, true>> = {
+  totalInputs: true,
+  totalTokens: true
 };
+
+const DATASET_RERANK_METRIC_KEYS: Readonly<Record<keyof DatasetRerankMetrics, true>> = {
+  fallbackCount: true,
+  totalCandidates: true,
+  totalInputTokens: true
+};
+
+const DATASET_QUERY_EXT_METRIC_KEYS: Readonly<Record<keyof DatasetQueryExtensionMetrics, true>> = {
+  invalidJsonCount: true,
+  totalInputTokens: true,
+  totalOutputTokens: true,
+  totalEmbeddingTokens: true,
+  totalGeneratedQueries: true
+};
+
+const hasAllowedKey = <K extends string>(
+  allowed: Readonly<Record<K, true>>,
+  key: string
+): key is K => Object.hasOwn(allowed, key);
+
+export type BufferedBucketEntry = z.output<typeof MergeOpsPerfBucketItemWriteSchema>;
+export type BufferedEventEntry = z.output<typeof CreateOpsPerfEventWriteSchema>;
 
 type OpsPerfBufferState = {
   buckets: Map<string, BufferedBucketEntry>;
@@ -98,10 +118,19 @@ type OpsPerfBufferState = {
 // Next.js instrumentation 与 API route 可能打包在独立模块副本中，通过 globalThis Symbol 共享同一缓冲。
 const BUFFER_SYMBOL = Symbol.for('fastgpt.opsPerf.buffer');
 
-const getBufferState = (): OpsPerfBufferState => {
-  const existing = Reflect.get(globalThis, BUFFER_SYMBOL) as OpsPerfBufferState | undefined;
-  if (existing) return existing;
+const isOpsPerfBufferState = (value: unknown): value is OpsPerfBufferState =>
+  typeof value === 'object' &&
+  value !== null &&
+  'buckets' in value &&
+  value.buckets instanceof Map &&
+  'events' in value &&
+  Array.isArray(value.events);
 
+const getBufferState = (): OpsPerfBufferState => {
+  const existing: unknown = Reflect.get(globalThis, BUFFER_SYMBOL);
+  if (isOpsPerfBufferState(existing)) {
+    return existing;
+  }
   const state: OpsPerfBufferState = {
     buckets: new Map(),
     events: [],
@@ -117,7 +146,7 @@ const getBufferState = (): OpsPerfBufferState => {
   return state;
 };
 
-const isTestRuntime = () => Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+const isTestRuntime = () => process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
 
 const shouldAutoFlushOnHighWatermark = (state: OpsPerfBufferState) =>
   state.autoFlushOnHighWatermark ?? !isTestRuntime();
@@ -169,11 +198,11 @@ export const alignToUtcHour = (date: Date): Date => {
 };
 
 /** 按 key 字典序生成确定性维度键，避免对象属性顺序差异产生重复桶。 */
-export const buildOpsPerfDimKey = (dims: Record<string, unknown>): string => {
+export const buildOpsPerfDimKey = (dims: object): string => {
   const keys = Object.keys(dims).sort();
   return keys
     .map((key) => {
-      const value = dims[key];
+      const value = Reflect.get(dims, key);
       const normalized =
         value === undefined || value === null ? 'unknown' : String(value).slice(0, 128);
       return `${key}=${normalized}`;
@@ -184,6 +213,59 @@ export const buildOpsPerfDimKey = (dims: Record<string, unknown>): string => {
 const normalizeDurationMs = (ms: number): number => {
   if (!Number.isFinite(ms) || ms < 0) return 0;
   return Math.round(ms * 100) / 100;
+};
+
+const createBufferedBucketEntry = (params: {
+  domain: OpsPerfDomain;
+  bucketTime: Date;
+  dimKey: string;
+  dims: object;
+  totalMs: number;
+}): BufferedBucketEntry | undefined => {
+  const parsed = MergeOpsPerfBucketItemWriteSchema.safeParse({
+    schemaVersion: 1,
+    domain: params.domain,
+    granularity: '1h',
+    bucketTime: params.bucketTime,
+    expireAt: addDays(params.bucketTime, OPS_PERF_BUCKET_RETENTION_DAYS),
+    dimKey: params.dimKey,
+    dims: { ...params.dims },
+    total: {
+      count: 0,
+      errorCount: 0,
+      sumMs: 0,
+      maxMs: params.totalMs,
+      hist: {}
+    },
+    stages: {},
+    metrics: {}
+  });
+  if (!parsed.success) {
+    logger.warn('Skipped invalid ops perf bucket dims', {
+      domain: params.domain,
+      issues: parsed.error.issues
+    });
+    return undefined;
+  }
+  return parsed.data;
+};
+
+const accumulateAllowedMetrics = <K extends string>(
+  target: Partial<Record<K, number>>,
+  allowedKeys: Readonly<Record<K, true>>,
+  rawMetrics: Partial<Record<string, number>>
+) => {
+  for (const [metricKey, delta] of Object.entries(rawMetrics)) {
+    if (
+      !hasAllowedKey(allowedKeys, metricKey) ||
+      typeof delta !== 'number' ||
+      !Number.isFinite(delta) ||
+      delta <= 0
+    ) {
+      continue;
+    }
+    target[metricKey] = (target[metricKey] ?? 0) + delta;
+  }
 };
 
 export type RecordOpsPerfInput<D extends OpsPerfDomain> = {
@@ -232,8 +314,7 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
     const isError = input.status === 'error';
     const isDegraded = input.status === 'degraded';
 
-    const dimsRecord = input.dims as Record<string, string | number | boolean>;
-    const dimKey = buildOpsPerfDimKey(dimsRecord);
+    const dimKey = buildOpsPerfDimKey(input.dims);
     const mapKey = `${input.domain}|1h|${bucketTime.getTime()}|${dimKey}`;
 
     // 1. 合入小时聚合桶
@@ -244,24 +325,14 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
         state.droppedBuckets += 1;
         return undefined;
       }
-      const created: BufferedBucketEntry = {
-        schemaVersion: 1,
+      const created = createBufferedBucketEntry({
         domain: input.domain,
-        granularity: '1h',
         bucketTime,
-        expireAt: addDays(bucketTime, OPS_PERF_BUCKET_RETENTION_DAYS),
         dimKey,
-        dims: { ...dimsRecord },
-        total: {
-          count: 0,
-          errorCount: 0,
-          sumMs: 0,
-          maxMs: totalMs,
-          hist: {}
-        },
-        stages: {},
-        metrics: {}
-      };
+        dims: input.dims,
+        totalMs
+      });
+      if (!created) return undefined;
       state.buckets.set(mapKey, created);
       return created;
     })();
@@ -273,7 +344,8 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
       if (totalMs > bucket.total.maxMs) bucket.total.maxMs = totalMs;
       addHistogramValue({ hist: bucket.total.hist, durationMs: totalMs });
 
-      if (input.stages) {
+      if (bucket.domain === 'dataset.search' && input.stages) {
+        const searchBucketStages = bucket.stages;
         const accumulateBucketStage = ({
           stageKey,
           stageMs,
@@ -283,9 +355,10 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
           stageMs: number;
           stageErrors: number;
         }) => {
+          if (!hasAllowedKey(DATASET_SEARCH_BUCKET_STAGE_KEYS, stageKey)) return;
           const stageAccum =
-            bucket.stages[stageKey] ??
-            (bucket.stages[stageKey] = {
+            searchBucketStages[stageKey] ??
+            (searchBucketStages[stageKey] = {
               count: 0,
               errorCount: 0,
               sumMs: 0,
@@ -300,9 +373,7 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
           addHistogramValue({ hist: stageAccum.hist, durationMs: stageMs });
         };
 
-        const stagesRecord = input.stages as Record<string, OpsPerfEventStageTiming | undefined>;
-
-        for (const [stageKey, timing] of Object.entries(stagesRecord)) {
+        for (const [stageKey, timing] of Object.entries(input.stages)) {
           if (!timing || !isSafeOpsPerfPathKey(stageKey)) continue;
           accumulateBucketStage({
             stageKey,
@@ -318,7 +389,7 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
             let hasAny = false;
             let combinedErrors = 0;
             for (const key of members) {
-              const timing = stagesRecord[key];
+              const timing = input.stages[key];
               const rawSpans = input.stageSpans?.[key];
               if (!timing && (!rawSpans || rawSpans.length === 0)) continue;
               hasAny = true;
@@ -348,16 +419,19 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
       }
 
       if (input.metrics) {
-        for (const [metricKey, delta] of Object.entries(input.metrics)) {
-          if (
-            !isSafeOpsPerfPathKey(metricKey) ||
-            typeof delta !== 'number' ||
-            !Number.isFinite(delta) ||
-            delta === 0
-          ) {
-            continue;
-          }
-          bucket.metrics[metricKey] = (bucket.metrics[metricKey] ?? 0) + delta;
+        switch (bucket.domain) {
+          case 'dataset.search':
+            accumulateAllowedMetrics(bucket.metrics, DATASET_SEARCH_METRIC_KEYS, input.metrics);
+            break;
+          case 'dataset.embedding':
+            accumulateAllowedMetrics(bucket.metrics, DATASET_EMBEDDING_METRIC_KEYS, input.metrics);
+            break;
+          case 'dataset.rerank':
+            accumulateAllowedMetrics(bucket.metrics, DATASET_RERANK_METRIC_KEYS, input.metrics);
+            break;
+          case 'dataset.queryExtension':
+            accumulateAllowedMetrics(bucket.metrics, DATASET_QUERY_EXT_METRIC_KEYS, input.metrics);
+            break;
         }
       }
     }
@@ -395,7 +469,7 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
         state.events.splice(sampleIdx, 1);
       } else {
         state.droppedEvents += 1;
-        if (bucket) {
+        if (bucket && bucket.domain === 'dataset.search') {
           bucket.metrics.droppedEventCount = (bucket.metrics.droppedEventCount ?? 0) + 1;
         }
         requestHighWatermarkFlush(state);
@@ -417,7 +491,9 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
           ...(timing.endOffsetMs !== undefined
             ? { endOffsetMs: normalizeDurationMs(timing.endOffsetMs) }
             : {}),
-          ...(timing.callCount !== undefined ? { callCount: timing.callCount } : {}),
+          ...(timing.callCount !== undefined && timing.callCount > 0
+            ? { callCount: timing.callCount }
+            : {}),
           ...(timing.errorCount !== undefined && timing.errorCount > 0
             ? { errorCount: timing.errorCount }
             : {})
@@ -437,7 +513,7 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
     const safeErrorCode =
       input.errorCode && ALLOWED_ERROR_CODES.has(input.errorCode) ? input.errorCode : undefined;
 
-    state.events.push({
+    const parsedEvent = CreateOpsPerfEventWriteSchema.safeParse({
       schemaVersion: 1,
       domain: input.domain,
       createTime,
@@ -448,10 +524,19 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
       ...(validTeamId ? { teamId: validTeamId } : {}),
       resourceIds,
       totalMs,
-      dims: { ...dimsRecord },
+      dims: { ...input.dims },
       stages: cleanStages,
       detail: cleanDetail
     });
+    if (!parsedEvent.success) {
+      logger.warn('Skipped invalid ops perf event payload', {
+        domain: input.domain,
+        issues: parsedEvent.error.issues
+      });
+      return;
+    }
+
+    state.events.push(parsedEvent.data);
 
     // 达到单点缓冲高水位时，于所有同步写缓冲完成后请求异步提前刷盘（若正在刷盘则保留待续刷标志）
     if (state.events.length >= MAX_EVENT_BUFFER_SIZE) {

@@ -60,6 +60,7 @@ const buildBucketBulkOp = (
   }
 
   for (const [stageKey, st] of Object.entries(entry.stages)) {
+    if (st === undefined) continue;
     inc[`stages.${stageKey}.count`] = st.count;
     inc[`stages.${stageKey}.errorCount`] = st.errorCount;
     inc[`stages.${stageKey}.sumMs`] = st.sumMs;
@@ -70,7 +71,7 @@ const buildBucketBulkOp = (
   }
 
   for (const [metricKey, delta] of Object.entries(entry.metrics)) {
-    if (delta !== 0) inc[`metrics.${metricKey}`] = delta;
+    if (delta !== undefined && delta !== 0) inc[`metrics.${metricKey}`] = delta;
   }
 
   return {
@@ -102,7 +103,7 @@ const buildBucketBulkOp = (
 const collectCollidingBulkOps = (
   error: unknown,
   currentOps: readonly AnyBulkWriteOperation<OpsPerfBucketMongoDoc>[]
-): AnyBulkWriteOperation<OpsPerfBucketMongoDoc>[] => {
+): AnyBulkWriteOperation<OpsPerfBucketMongoDoc>[] | null => {
   const indices = new Set<number>();
   for (const node of collectMongoErrorChain(error)) {
     const writeErrors = getMongoBulkWriteErrors(node);
@@ -111,21 +112,22 @@ const collectCollidingBulkOps = (
     }
     for (const entry of writeErrors) {
       if (
-        typeof entry === 'object' &&
-        entry !== null &&
-        'index' in entry &&
-        typeof entry.index === 'number' &&
-        Number.isInteger(entry.index) &&
-        entry.index >= 0 &&
-        entry.index < currentOps.length
+        typeof entry !== 'object' ||
+        entry === null ||
+        !('index' in entry) ||
+        typeof entry.index !== 'number' ||
+        !Number.isInteger(entry.index) ||
+        entry.index < 0 ||
+        entry.index >= currentOps.length
       ) {
-        indices.add(entry.index);
+        return null;
       }
+      indices.add(entry.index);
     }
   }
 
   if (indices.size === 0) {
-    return [...currentOps];
+    return null;
   }
   return Array.from(indices, (idx) => currentOps[idx]!);
 };
@@ -192,9 +194,13 @@ export class MongoOpsPerfBucketRepository
           break;
         } catch (error) {
           if (this.isPureBulkUniqueConflictOnFields({ error, fields: BUCKET_UNIQUE_KEY_FIELDS })) {
-            // 整点首条文档并发 upsert 碰撞：仅对冲突下标重试即可转入已有文档原子 $inc / $max。
+            const retryOps = collectCollidingBulkOps(error, pendingOps);
+            if (retryOps === null) {
+              throw new DbUniqueConflictError({ table: this.tableName, cause: error });
+            }
+            // 整点首条文档并发 upsert 碰撞：仅对明确归属的冲突下标重试即可转入已有文档原子 $inc / $max。
             if (attempt + 1 < DEFAULT_MONGO_UPSERT_MAX_ATTEMPTS) {
-              pendingOps = collectCollidingBulkOps(error, pendingOps);
+              pendingOps = retryOps;
               continue;
             }
             throw new DbTransactionConflictError(

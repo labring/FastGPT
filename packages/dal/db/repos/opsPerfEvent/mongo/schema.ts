@@ -118,6 +118,19 @@ export const opsPerfEventMongoCollection = defineMongoCollection<OpsPerfEventMon
     {
       key: { expireAt: 1 },
       options: { expireAfterSeconds: 0 }
+    },
+    // 分页稳定排序（createTime: -1, _id: -1）配套复合索引（与存量索引共存，避免同毫秒顺序漂移与内存 SORT）
+    {
+      key: { domain: 1, createTime: -1, _id: -1 },
+      options: { name: 'fg_ops_perf_evt_dom_ct_id' }
+    },
+    {
+      key: { domain: 1, reason: 1, createTime: -1, _id: -1 },
+      options: { name: 'fg_ops_perf_evt_dom_rsn_ct_id' }
+    },
+    {
+      key: { domain: 1, resourceIds: 1, createTime: -1, _id: -1 },
+      options: { name: 'fg_ops_perf_evt_dom_res_ct_id' }
     }
   ]
 });

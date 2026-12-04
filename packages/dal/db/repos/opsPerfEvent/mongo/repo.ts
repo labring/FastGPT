@@ -141,9 +141,9 @@ export class MongoOpsPerfEventRepository
     const { total, list } = await this.findOffsetPage({
       filter,
       projection: OPS_PERF_EVENT_PROJECTION,
-      // 与存量复合索引 { domain: 1, createTime: -1 } / { domain: 1, reason: 1, createTime: -1 } /
-      // { domain: 1, resourceIds: 1, createTime: -1 } 严格对齐，避免附加 _id 触发阻塞内存 SORT。
-      sort: { createTime: -1 },
+      // 与 fg_ops_perf_evt_dom_ct_id / fg_ops_perf_evt_dom_rsn_ct_id / fg_ops_perf_evt_dom_res_ct_id
+      // 复合索引顺序严格对齐，消除同毫秒翻页顺序漂移与阻塞内存 SORT。
+      sort: { createTime: -1, _id: -1 },
       offset,
       limit: safeLimit,
       defaultLimit: DEFAULT_OPS_PERF_EVENT_PAGE_LIMIT,

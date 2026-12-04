@@ -1,63 +1,39 @@
 import z from 'zod';
 import {
-  DatasetIndexScaleValues,
-  DatasetSearchModeFilterValues,
-  isSafeOpsPerfPathKey,
-  OpsPerfDomainValues,
   OpsPerfGranularityValues,
-  SearchEngineMetricValues,
   type DatasetIndexScale,
   type DatasetSearchModeMetricValue,
   type OpsPerfDomain,
   type OpsPerfGranularity
 } from '@fastgpt/global/common/opsPerf/constants';
-import { OpsPerfHistogramSchema } from '@fastgpt/global/common/opsPerf/type';
+import {
+  DatasetEmbeddingMetricsSchema,
+  DatasetQueryExtensionMetricsSchema,
+  DatasetRerankMetricsSchema,
+  DatasetSearchBucketStagesSchema,
+  DatasetSearchMetricsSchema,
+  OpsPerfHistogramSchema
+} from '@fastgpt/global/common/opsPerf/type';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
 import { nullishToDefault, PersistedDateSchema } from '../../parse';
 import type { DbSession } from '../../types';
-
-const nullishEmptyObject = <TSchema extends z.ZodObject<z.ZodRawShape>>(schema: TSchema) =>
-  schema.nullish().transform((value): z.output<TSchema> => value ?? schema.parse({}));
-
-const SafePathKeySchema = z.string().refine(isSafeOpsPerfPathKey, {
-  message: 'Ops perf path key must match /^[a-zA-Z0-9_]+$/ and exclude prototype keys'
-});
-
-/**
- * Zod v4 的 `z.record` 会静默丢弃 JSON 解析产生的自有 `__proto__` 属性而非拒绝；
- * 这里先校验普通对象自身键集合，阻断 `__proto__` 与点路径/原型污染注入。
- */
-const hasSafeOwnKeys = (val: unknown): boolean => {
-  if (typeof val !== 'object' || val === null || Array.isArray(val)) return false;
-  const proto = Object.getPrototypeOf(val);
-  if (proto !== Object.prototype && proto !== null) return false;
-  return Object.getOwnPropertyNames(val).every(isSafeOpsPerfPathKey);
-};
-
-const createSafePathRecordSchema = <TOut, TIn = TOut>(
-  valueSchema: z.ZodType<TOut, TIn>
-): z.ZodType<Record<string, TOut>, Record<string, TIn>> => {
-  const recordSchema = z.record(SafePathKeySchema, valueSchema);
-  return z
-    .custom<Record<string, TIn>>(hasSafeOwnKeys, {
-      message: 'Ops perf path key must match /^[a-zA-Z0-9_]+$/ and exclude prototype keys'
-    })
-    .transform((val, ctx): Record<string, TOut> => {
-      const parsed = recordSchema.safeParse(val);
-      if (!parsed.success) {
-        for (const issue of parsed.error.issues) {
-          ctx.addIssue({
-            code: 'custom',
-            path: issue.path,
-            message: issue.message
-          });
-        }
-        return z.NEVER;
-      }
-      return parsed.data;
-    });
-};
+import {
+  createSafePathRecordSchema,
+  DatasetEmbeddingDimsReadSchema,
+  DatasetEmbeddingDimsWriteSchema,
+  DatasetQueryExtensionDimsReadSchema,
+  DatasetQueryExtensionDimsWriteSchema,
+  DatasetRerankDimsReadSchema,
+  DatasetRerankDimsWriteSchema,
+  DatasetSearchDimsReadSchema,
+  DatasetSearchDimsWriteSchema,
+  EmptyObjectReadSchema,
+  EmptyObjectWriteSchema,
+  toNullishOptionalObjectReadSchema,
+  withSafeOwnKeys,
+  withStrictSafeWriteObject
+} from '../_shared/opsPerf';
 
 const OpsPerfStageBucketStatsReadSchema = z.object({
   count: nullishToDefault(z.number().nonnegative(), 0),
@@ -87,76 +63,23 @@ const OpsPerfTotalStatsReadSchema = z
       }
   );
 
-const DatasetSearchDimsReadSchema = z.object({
-  searchMode: z.enum(DatasetSearchModeFilterValues).catch('unknown'),
-  indexScale: z.enum(DatasetIndexScaleValues).catch('unknown'),
-  usingReRank: nullishToDefault(z.boolean(), false),
-  usingExtension: nullishToDefault(z.boolean(), false),
-  searchEngine: z.enum(SearchEngineMetricValues).catch('unknown')
-});
+const DatasetSearchBucketStagesReadSchema = toNullishOptionalObjectReadSchema(
+  DatasetSearchBucketStagesSchema,
+  OpsPerfStageBucketStatsReadSchema
+);
 
-const DatasetSearchBucketStagesReadSchema = z.object({
-  queryExtension: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  imageCaption: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  filter: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  embeddingApi: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  vectorRoute: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  vectorLeaseWait: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  vectorRecall: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  vectorHydrate: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  fullTextRecall: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  fullTextHydrate: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  rerank: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  postProcess: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  vectorPipeline: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  fullTextPipeline: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema),
-  dbPipeline: optionalNullToUndefined(OpsPerfStageBucketStatsReadSchema)
-});
-
-const DatasetSearchMetricsReadSchema = z.object({
-  rerankFallbackCount: optionalNullToUndefined(z.number().nonnegative()),
-  pgHnswCount: optionalNullToUndefined(z.number().nonnegative()),
-  pgExactCount: optionalNullToUndefined(z.number().nonnegative()),
-  totalDatasetCount: optionalNullToUndefined(z.number().nonnegative()),
-  totalResultCount: optionalNullToUndefined(z.number().nonnegative()),
-  totalEmbeddingTokens: optionalNullToUndefined(z.number().nonnegative()),
-  totalRerankTokens: optionalNullToUndefined(z.number().nonnegative()),
-  droppedEventCount: optionalNullToUndefined(z.number().nonnegative())
-});
-
-const DatasetEmbeddingDimsReadSchema = z.object({
-  model: nullishToDefault(z.string(), 'unknown')
-});
-
-const DatasetEmbeddingMetricsReadSchema = z.object({
-  totalInputs: optionalNullToUndefined(z.number().nonnegative()),
-  totalTokens: optionalNullToUndefined(z.number().nonnegative())
-});
-
-const DatasetRerankDimsReadSchema = z.object({
-  model: nullishToDefault(z.string(), 'unknown'),
-  hasSynonym: nullishToDefault(z.boolean(), false)
-});
-
-const DatasetRerankMetricsReadSchema = z.object({
-  fallbackCount: optionalNullToUndefined(z.number().nonnegative()),
-  totalCandidates: optionalNullToUndefined(z.number().nonnegative()),
-  totalInputTokens: optionalNullToUndefined(z.number().nonnegative())
-});
-
-const DatasetQueryExtensionDimsReadSchema = z.object({
-  model: nullishToDefault(z.string(), 'unknown')
-});
-
-const DatasetQueryExtensionMetricsReadSchema = z.object({
-  invalidJsonCount: optionalNullToUndefined(z.number().nonnegative()),
-  totalInputTokens: optionalNullToUndefined(z.number().nonnegative()),
-  totalOutputTokens: optionalNullToUndefined(z.number().nonnegative()),
-  totalEmbeddingTokens: optionalNullToUndefined(z.number().nonnegative()),
-  totalGeneratedQueries: optionalNullToUndefined(z.number().nonnegative())
-});
-
-const EmptyStagesReadSchema = z.object({});
+const DatasetSearchMetricsReadSchema = toNullishOptionalObjectReadSchema(
+  DatasetSearchMetricsSchema
+);
+const DatasetEmbeddingMetricsReadSchema = toNullishOptionalObjectReadSchema(
+  DatasetEmbeddingMetricsSchema
+);
+const DatasetRerankMetricsReadSchema = toNullishOptionalObjectReadSchema(
+  DatasetRerankMetricsSchema
+);
+const DatasetQueryExtensionMetricsReadSchema = toNullishOptionalObjectReadSchema(
+  DatasetQueryExtensionMetricsSchema
+);
 
 const OpsPerfBucketBaseReadSchema = z.object({
   _id: EntityIdSchema,
@@ -169,62 +92,118 @@ const OpsPerfBucketBaseReadSchema = z.object({
 });
 
 /**
- * OpsPerfBucket 读路径归一化基准 Schema（按 domain 判别联合，宽出兼容历史缺失与持久化 null 字段；
+ * OpsPerfBucket 读路径归一化基准 Schema（按 domain 判别联合，从 `@fastgpt/global` 派生并宽出兼容历史 null/缺省字段；
  * 日期统一走 `PersistedDateSchema` 拒绝字符串/数值/`Invalid Date`）。
  */
 export const OpsPerfBucketDomainReadSchema = z.discriminatedUnion('domain', [
   OpsPerfBucketBaseReadSchema.extend({
     domain: z.literal('dataset.search'),
-    dims: nullishEmptyObject(DatasetSearchDimsReadSchema),
-    stages: nullishEmptyObject(DatasetSearchBucketStagesReadSchema),
-    metrics: nullishEmptyObject(DatasetSearchMetricsReadSchema)
+    dims: DatasetSearchDimsReadSchema,
+    stages: DatasetSearchBucketStagesReadSchema,
+    metrics: DatasetSearchMetricsReadSchema
   }),
   OpsPerfBucketBaseReadSchema.extend({
     domain: z.literal('dataset.embedding'),
-    dims: nullishEmptyObject(DatasetEmbeddingDimsReadSchema),
-    stages: nullishEmptyObject(EmptyStagesReadSchema),
-    metrics: nullishEmptyObject(DatasetEmbeddingMetricsReadSchema)
+    dims: DatasetEmbeddingDimsReadSchema,
+    stages: EmptyObjectReadSchema,
+    metrics: DatasetEmbeddingMetricsReadSchema
   }),
   OpsPerfBucketBaseReadSchema.extend({
     domain: z.literal('dataset.rerank'),
-    dims: nullishEmptyObject(DatasetRerankDimsReadSchema),
-    stages: nullishEmptyObject(EmptyStagesReadSchema),
-    metrics: nullishEmptyObject(DatasetRerankMetricsReadSchema)
+    dims: DatasetRerankDimsReadSchema,
+    stages: EmptyObjectReadSchema,
+    metrics: DatasetRerankMetricsReadSchema
   }),
   OpsPerfBucketBaseReadSchema.extend({
     domain: z.literal('dataset.queryExtension'),
-    dims: nullishEmptyObject(DatasetQueryExtensionDimsReadSchema),
-    stages: nullishEmptyObject(EmptyStagesReadSchema),
-    metrics: nullishEmptyObject(DatasetQueryExtensionMetricsReadSchema)
+    dims: DatasetQueryExtensionDimsReadSchema,
+    stages: EmptyObjectReadSchema,
+    metrics: DatasetQueryExtensionMetricsReadSchema
   })
 ]);
 export type OpsPerfBucketDomainDTO = z.infer<typeof OpsPerfBucketDomainReadSchema>;
 
-const OpsPerfBucketStageWriteSchema = z.object({
-  count: z.number().nonnegative().finite(),
-  errorCount: z.number().nonnegative().finite(),
-  sumMs: z.number().nonnegative().finite(),
-  maxMs: z.number().nonnegative().finite(),
-  hist: createSafePathRecordSchema(z.number().nonnegative().finite()).default({})
-});
+const OpsPerfBucketStageWriteSchema = withSafeOwnKeys(
+  z
+    .object({
+      count: z.number().nonnegative().finite(),
+      errorCount: z.number().nonnegative().finite(),
+      sumMs: z.number().nonnegative().finite(),
+      maxMs: z.number().nonnegative().finite(),
+      hist: createSafePathRecordSchema(z.number().nonnegative().finite()).default(() => ({}))
+    })
+    .strict()
+);
 
-/**
- * 小时聚合桶增量合入写契约：
- * - 强制要求合法时间字段（`PersistedDateSchema`）；
- * - 阶段键、直方图桶键与指标键全部校验安全路径字符，阻断路径分隔符与原型污染注入。
- */
-export const MergeOpsPerfBucketItemWriteSchema = z.object({
+const DatasetSearchBucketStagesWriteSchema = withSafeOwnKeys(
+  z
+    .object({
+      queryExtension: OpsPerfBucketStageWriteSchema.optional(),
+      imageCaption: OpsPerfBucketStageWriteSchema.optional(),
+      filter: OpsPerfBucketStageWriteSchema.optional(),
+      embeddingApi: OpsPerfBucketStageWriteSchema.optional(),
+      vectorRoute: OpsPerfBucketStageWriteSchema.optional(),
+      vectorLeaseWait: OpsPerfBucketStageWriteSchema.optional(),
+      vectorRecall: OpsPerfBucketStageWriteSchema.optional(),
+      vectorHydrate: OpsPerfBucketStageWriteSchema.optional(),
+      fullTextRecall: OpsPerfBucketStageWriteSchema.optional(),
+      fullTextHydrate: OpsPerfBucketStageWriteSchema.optional(),
+      rerank: OpsPerfBucketStageWriteSchema.optional(),
+      postProcess: OpsPerfBucketStageWriteSchema.optional(),
+      vectorPipeline: OpsPerfBucketStageWriteSchema.optional(),
+      fullTextPipeline: OpsPerfBucketStageWriteSchema.optional(),
+      dbPipeline: OpsPerfBucketStageWriteSchema.optional()
+    })
+    .strict()
+);
+
+const DatasetSearchMetricsWriteSchema = withStrictSafeWriteObject(DatasetSearchMetricsSchema);
+const DatasetEmbeddingMetricsWriteSchema = withStrictSafeWriteObject(DatasetEmbeddingMetricsSchema);
+const DatasetRerankMetricsWriteSchema = withStrictSafeWriteObject(DatasetRerankMetricsSchema);
+const DatasetQueryExtensionMetricsWriteSchema = withStrictSafeWriteObject(
+  DatasetQueryExtensionMetricsSchema
+);
+
+const MergeOpsPerfBucketBaseWriteSchema = z.object({
   schemaVersion: z.number().int().default(1),
-  domain: z.enum(OpsPerfDomainValues),
   granularity: z.enum(OpsPerfGranularityValues).default('1h'),
   bucketTime: PersistedDateSchema,
   expireAt: PersistedDateSchema,
   dimKey: z.string(),
-  dims: z.record(z.string(), z.union([z.string(), z.number().finite(), z.boolean()])),
-  total: OpsPerfBucketStageWriteSchema,
-  stages: createSafePathRecordSchema(OpsPerfBucketStageWriteSchema).default({}),
-  metrics: createSafePathRecordSchema(z.number().finite()).default({})
+  total: OpsPerfBucketStageWriteSchema
 });
+
+/**
+ * 小时聚合桶增量合入写契约（按 `domain` 强分派联合）：
+ * - `dims` / `stages` / `metrics` 严格按所属域收窄，禁止跨域串写、未定义字段及原型污染/点路径注入；
+ * - 强制要求合法时间字段（`PersistedDateSchema`），直方图桶键校验安全路径字符。
+ */
+export const MergeOpsPerfBucketItemWriteSchema = z.discriminatedUnion('domain', [
+  MergeOpsPerfBucketBaseWriteSchema.extend({
+    domain: z.literal('dataset.search'),
+    dims: DatasetSearchDimsWriteSchema,
+    stages: DatasetSearchBucketStagesWriteSchema.default(() => ({})),
+    metrics: DatasetSearchMetricsWriteSchema.default(() => ({}))
+  }),
+  MergeOpsPerfBucketBaseWriteSchema.extend({
+    domain: z.literal('dataset.embedding'),
+    dims: DatasetEmbeddingDimsWriteSchema,
+    stages: EmptyObjectWriteSchema.default(() => ({})),
+    metrics: DatasetEmbeddingMetricsWriteSchema.default(() => ({}))
+  }),
+  MergeOpsPerfBucketBaseWriteSchema.extend({
+    domain: z.literal('dataset.rerank'),
+    dims: DatasetRerankDimsWriteSchema,
+    stages: EmptyObjectWriteSchema.default(() => ({})),
+    metrics: DatasetRerankMetricsWriteSchema.default(() => ({}))
+  }),
+  MergeOpsPerfBucketBaseWriteSchema.extend({
+    domain: z.literal('dataset.queryExtension'),
+    dims: DatasetQueryExtensionDimsWriteSchema,
+    stages: EmptyObjectWriteSchema.default(() => ({})),
+    metrics: DatasetQueryExtensionMetricsWriteSchema.default(() => ({}))
+  })
+]);
 export type MergeOpsPerfBucketItemWriteInput = z.input<typeof MergeOpsPerfBucketItemWriteSchema>;
 
 export type FindOpsPerfBucketsSinceParams<D extends OpsPerfDomain = OpsPerfDomain> = {

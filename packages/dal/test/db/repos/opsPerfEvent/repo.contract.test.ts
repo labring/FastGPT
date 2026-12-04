@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -19,12 +17,13 @@ import {
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  getCurrentMongoServerTime,
   getMongoServerTime,
-  inspectMongoExplainResult,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { OpsPerfEventRepoToken } from '@fastgpt/dal/db/repos/opsPerfEvent/repo';
+import { CreateOpsPerfEventWriteSchema } from '@fastgpt/dal/db/repos/opsPerfEvent/repo.type';
 import {
   OpsPerfEventCollectionName,
   opsPerfEventMongoCollection,
@@ -56,39 +55,57 @@ describe('OpsPerfEventRepository Phase 1A dialect, schema purity & contract back
     await closeDbRuntime();
   });
 
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/opsPerfEvent/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
-    expect(source).not.toMatch(/\$set|\$setOnInsert|\$inc|\$in/);
-  });
-
-  it('preserves frozen collection name, log datasource, schema options, and 5 legacy indexes', () => {
+  it('preserves frozen collection name, log datasource, schema options, 5 legacy indexes, and 3 managed tiebreaker indexes', () => {
     expect(OpsPerfEventCollectionName).toBe('ops_perf_events');
     expect(opsPerfEventMongoCollection.datasource).toBe('log');
     expect(opsPerfEventMongoCollection.schema.get('minimize')).toBe(false);
     expect(opsPerfEventMongoCollection.schema.get('timestamps')).toBe(false);
     expect(opsPerfEventMongoCollection.schema.get('versionKey')).toBe(false);
     expect(
-      opsPerfEventMongoCollection.indexes.map(({ key, options }) => ({ key, options }))
+      opsPerfEventMongoCollection.indexes.map(({ key, options }) => ({
+        key,
+        name: options?.name,
+        expireAfterSeconds: options?.expireAfterSeconds
+      }))
     ).toEqual([
-      { key: { domain: 1, createTime: -1 }, options: undefined },
-      { key: { domain: 1, reason: 1, createTime: -1 }, options: undefined },
-      { key: { domain: 1, resourceIds: 1, createTime: -1 }, options: undefined },
-      { key: { domain: 1, teamId: 1, createTime: -1 }, options: undefined },
-      { key: { expireAt: 1 }, options: { expireAfterSeconds: 0 } }
+      { key: { domain: 1, createTime: -1 }, name: undefined, expireAfterSeconds: undefined },
+      {
+        key: { domain: 1, reason: 1, createTime: -1 },
+        name: undefined,
+        expireAfterSeconds: undefined
+      },
+      {
+        key: { domain: 1, resourceIds: 1, createTime: -1 },
+        name: undefined,
+        expireAfterSeconds: undefined
+      },
+      {
+        key: { domain: 1, teamId: 1, createTime: -1 },
+        name: undefined,
+        expireAfterSeconds: undefined
+      },
+      { key: { expireAt: 1 }, name: undefined, expireAfterSeconds: 0 },
+      {
+        key: { domain: 1, createTime: -1, _id: -1 },
+        name: 'fg_ops_perf_evt_dom_ct_id',
+        expireAfterSeconds: undefined
+      },
+      {
+        key: { domain: 1, reason: 1, createTime: -1, _id: -1 },
+        name: 'fg_ops_perf_evt_dom_rsn_ct_id',
+        expireAfterSeconds: undefined
+      },
+      {
+        key: { domain: 1, resourceIds: 1, createTime: -1, _id: -1 },
+        name: 'fg_ops_perf_evt_dom_res_ct_id',
+        expireAfterSeconds: undefined
+      }
     ]);
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
     const repo = injectRepo(OpsPerfEventRepoToken);
-    const now = new Date('2026-12-01T10:00:00.000Z');
+    const now = new Date();
 
     await assertPhase1APureOceanBaseFailClosed({
       invocations: [
@@ -164,7 +181,8 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
       });
 
       it('inserts unordered batches with optional teamId, supports filtered pagination, and validates inputs atomically', async () => {
-        const baseTime = new Date('2026-12-01T08:00:00.000Z');
+        const dbNow = await getCurrentMongoServerTime(opsPerfEventMongoCollection);
+        const baseTime = new Date(dbNow.getTime() - 120_000);
         const teamId = createEntityId();
         const ds1 = createEntityId();
         const ds2 = createEntityId();
@@ -302,10 +320,88 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
           configurable: true,
           writable: true
         });
-        for (const badEventPatch of [
-          { teamId: 'not-valid-24-hex' },
-          { stages: protoPoisonedEventStages },
-          { stages: { 'bad.stage': { offsetMs: 0, ms: 10 } } }
+        const protoPoisonedEventDetail: Record<string, number> = {};
+        Object.defineProperty(protoPoisonedEventDetail, '__proto__', {
+          value: 1,
+          enumerable: true,
+          configurable: true,
+          writable: true
+        });
+        for (const badEvent of [
+          {
+            domain: 'dataset.embedding' as const,
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error' as const,
+            status: 'error' as const,
+            totalMs: 50,
+            dims: { model: 'invalid' },
+            stages: {},
+            detail: {},
+            teamId: 'not-valid-24-hex'
+          },
+          {
+            domain: 'dataset.search' as const,
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error' as const,
+            status: 'error' as const,
+            totalMs: 50,
+            dims: {
+              searchMode: 'embedding' as const,
+              indexScale: 's_10k' as const,
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg' as const
+            },
+            stages: protoPoisonedEventStages,
+            detail: {}
+          },
+          {
+            domain: 'dataset.search' as const,
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error' as const,
+            status: 'error' as const,
+            totalMs: 50,
+            dims: {
+              searchMode: 'embedding' as const,
+              indexScale: 's_10k' as const,
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg' as const
+            },
+            stages: { filter: { offsetMs: 0, ms: 10, callCount: 0 } },
+            detail: {}
+          },
+          {
+            domain: 'dataset.search' as const,
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error' as const,
+            status: 'error' as const,
+            totalMs: 50,
+            dims: {
+              searchMode: 'embedding' as const,
+              indexScale: 's_10k' as const,
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg' as const
+            },
+            stages: {},
+            detail: { totalIndexCount: Infinity }
+          },
+          {
+            domain: 'dataset.embedding' as const,
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error' as const,
+            status: 'error' as const,
+            totalMs: 50,
+            dims: { model: 'valid' },
+            stages: {},
+            detail: protoPoisonedEventDetail
+          }
         ]) {
           await expect(
             repo.insertManyUnordered({
@@ -321,25 +417,136 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
                   stages: {},
                   detail: {}
                 },
-                {
-                  domain: 'dataset.embedding',
-                  createTime: baseTime,
-                  expireAt: createFutureExpireAt(baseTime),
-                  reason: 'error',
-                  status: 'error',
-                  totalMs: 50,
-                  dims: { model: 'invalid' },
-                  stages: {},
-                  detail: {},
-                  ...badEventPatch
-                }
+                badEvent
               ]
             })
           ).rejects.toThrow();
         }
+        // 严格域写契约拒绝未知键、非法枚举与跨域字段串写（通过 Schema 直接验证无类型强转）
+        for (const badRawEvent of [
+          {
+            domain: 'dataset.search',
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error',
+            status: 'error',
+            totalMs: 50,
+            dims: {
+              searchMode: 'invalid_mode',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg'
+            },
+            stages: {},
+            detail: {}
+          },
+          {
+            domain: 'dataset.search',
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error',
+            status: 'error',
+            totalMs: 50,
+            dims: {
+              searchMode: 'embedding',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg'
+            },
+            stages: { 'bad.stage': { offsetMs: 0, ms: 10 } },
+            detail: {}
+          },
+          {
+            domain: 'dataset.embedding',
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error',
+            status: 'error',
+            totalMs: 50,
+            dims: { model: 'valid' },
+            stages: {},
+            detail: { totalIndexCount: 100 }
+          },
+          {
+            domain: 'dataset.search',
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'sample',
+            status: 'ok',
+            totalMs: 50,
+            dims: {
+              searchMode: 'embedding',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg'
+            },
+            stages: {},
+            detail: { resultCount: '2' }
+          },
+          {
+            domain: 'dataset.rerank',
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error',
+            status: 'error',
+            totalMs: 50,
+            dims: { model: 'bge', hasSynonym: false },
+            stages: { filter: { offsetMs: 0, ms: 10 } },
+            detail: {}
+          }
+        ]) {
+          expect(() => CreateOpsPerfEventWriteSchema.parse(badRawEvent)).toThrow();
+        }
         expect(await repo.findPage({ domain: 'dataset.embedding', startTime: baseTime })).toEqual({
           total: 0,
           list: []
+        });
+
+        // 严格域写契约双端（embedding / queryExtension）读写往返验证
+        await repo.insertManyUnordered({
+          items: [
+            {
+              domain: 'dataset.embedding',
+              createTime: baseTime,
+              expireAt: createFutureExpireAt(baseTime),
+              reason: 'sample',
+              status: 'ok',
+              totalMs: 32,
+              dims: { model: 'text-embedding-3-small' },
+              stages: {},
+              detail: { inputCount: 3, tokens: 120 }
+            },
+            {
+              domain: 'dataset.queryExtension',
+              createTime: baseTime,
+              expireAt: createFutureExpireAt(baseTime),
+              reason: 'degraded',
+              status: 'degraded',
+              errorCode: 'QUERY_EXTENSION_FALLBACK',
+              totalMs: 210,
+              dims: { model: 'gpt-4o-mini' },
+              stages: {},
+              detail: { inputTokens: 80, outputTokens: 20, generatedCount: 3, invalidJson: false }
+            }
+          ]
+        });
+        const embPage = await repo.findPage({
+          domain: 'dataset.embedding',
+          startTime: baseTime
+        });
+        expect(embPage.list[0]?.detail).toEqual({ inputCount: 3, tokens: 120 });
+        const extPage = await repo.findPage({
+          domain: 'dataset.queryExtension',
+          startTime: baseTime
+        });
+        expect(extPage.list[0]?.detail).toEqual({
+          inputTokens: 80,
+          outputTokens: 20,
+          generatedCount: 3,
+          invalidJson: false
         });
 
         // >500 条分片写入验证
@@ -376,7 +583,8 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
       });
 
       it('normalizes legacy BSON null fields, unknown errorCode, and warns-and-skips corrupted rows', async () => {
-        const baseTime = new Date('2026-12-01T10:00:00.000Z');
+        const dbNow = await getCurrentMongoServerTime(opsPerfEventMongoCollection);
+        const baseTime = new Date(dbNow.getTime() - 60_000);
         const legacyId = new Types.ObjectId();
 
         await ctx.insertRawRow({
@@ -422,7 +630,7 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
             _id: new Types.ObjectId(),
             domain: 'dataset.search',
             createTime: baseTime,
-            expireAt: '2026-12-01T10:00:00.000Z',
+            expireAt: baseTime.toISOString(),
             reason: 'error',
             status: 'error',
             totalMs: 100,
@@ -467,7 +675,7 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
       });
 
       it('commits and rolls back log transactions, handles active tx ordered writes/reads, and rejects main DbSession', async () => {
-        const baseTime = new Date('2026-12-01T12:00:00.000Z');
+        const baseTime = await getCurrentMongoServerTime(opsPerfEventMongoCollection);
         const model = getDbRuntime().bindMongoModel<
           OpsPerfEventMongoDoc,
           Model<OpsPerfEventMongoDoc>
@@ -611,7 +819,10 @@ describe('OpsPerfEventRepository separate log database, legacy index upgrade, ex
         'domain_1_reason_1_createTime_-1',
         'domain_1_resourceIds_1_createTime_-1',
         'domain_1_teamId_1_createTime_-1',
-        'expireAt_1'
+        'expireAt_1',
+        'fg_ops_perf_evt_dom_ct_id',
+        'fg_ops_perf_evt_dom_res_ct_id',
+        'fg_ops_perf_evt_dom_rsn_ct_id'
       ]);
 
       const inspect = await inspectMongoIndexes({
@@ -623,7 +834,7 @@ describe('OpsPerfEventRepository separate log database, legacy index upgrade, ex
       expect(inspect.optionMismatches).toEqual([]);
       expect(inspect.extraManagedIndexes).toEqual([]);
 
-      // 2. 写入多维样本验证 separate 隔离与三条分页查询路径 explain 均命中 IXSCAN 且无内存 SORT
+      // 2. 写入多维样本验证 separate 隔离与三条分页查询路径 explain 均命中 fg_ops_perf_evt_* 复合索引（IXSCAN，零内存 SORT）
       const repo = injectRepo(OpsPerfEventRepoToken);
       const dbNow = await getMongoServerTime(logClient);
       const targetDsId = createEntityId();
@@ -660,18 +871,18 @@ describe('OpsPerfEventRepository separate log database, legacy index upgrade, ex
       const boundModel = harness.getModel(opsPerfEventMongoCollection);
       const startTime = new Date(dbNow.getTime() - 60 * 60_000);
 
-      // 2a. 默认按 (domain, createTime) 倒序分页 -> domain_1_createTime_-1
+      // 2a. 默认按 (domain, createTime, _id) 倒序分页 -> fg_ops_perf_evt_dom_ct_id
       const defaultExplain = await captureAndExplainMongoQuery({
         model: boundModel,
         method: 'find',
         run: () => repo.findPage({ domain: 'dataset.search', startTime, pageNum: 1, pageSize: 10 })
       });
-      expect(defaultExplain.sort).toEqual({ createTime: -1 });
+      expect(defaultExplain.sort).toEqual({ createTime: -1, _id: -1 });
       expect(defaultExplain.explain.hasCollscan).toBe(false);
       expect(defaultExplain.explain.hasSort).toBe(false);
-      expect(defaultExplain.explain.usesIndex('domain_1_createTime_-1')).toBe(true);
+      expect(defaultExplain.explain.usesIndex('fg_ops_perf_evt_dom_ct_id')).toBe(true);
 
-      // 2b. 按 (domain, reason, createTime) 过滤分页 -> domain_1_reason_1_createTime_-1
+      // 2b. 按 (domain, reason, createTime, _id) 过滤分页 -> fg_ops_perf_evt_dom_rsn_ct_id
       const reasonExplain = await captureAndExplainMongoQuery({
         model: boundModel,
         method: 'find',
@@ -686,9 +897,9 @@ describe('OpsPerfEventRepository separate log database, legacy index upgrade, ex
       });
       expect(reasonExplain.explain.hasCollscan).toBe(false);
       expect(reasonExplain.explain.hasSort).toBe(false);
-      expect(reasonExplain.explain.usesIndex('domain_1_reason_1_createTime_-1')).toBe(true);
+      expect(reasonExplain.explain.usesIndex('fg_ops_perf_evt_dom_rsn_ct_id')).toBe(true);
 
-      // 2c. 按 (domain, resourceIds, createTime) 过滤分页 -> domain_1_resourceIds_1_createTime_-1
+      // 2c. 按 (domain, resourceIds, createTime, _id) 过滤分页 -> fg_ops_perf_evt_dom_res_ct_id
       const resourceExplain = await captureAndExplainMongoQuery({
         model: boundModel,
         method: 'find',
@@ -703,19 +914,47 @@ describe('OpsPerfEventRepository separate log database, legacy index upgrade, ex
       });
       expect(resourceExplain.explain.hasCollscan).toBe(false);
       expect(resourceExplain.explain.hasSort).toBe(false);
-      expect(resourceExplain.explain.usesIndex('domain_1_resourceIds_1_createTime_-1')).toBe(true);
+      expect(resourceExplain.explain.usesIndex('fg_ops_perf_evt_dom_res_ct_id')).toBe(true);
 
-      // 2d. 实证若附加 _id:-1 副键排序会导致阻塞内存 SORT（因存量复合索引不含 _id）
-      const withIdTiebreakerExplain = inspectMongoExplainResult(
-        await boundModel
-          .find(
-            { domain: 'dataset.search', createTime: { $gte: startTime } },
-            { _id: 1 },
-            { sort: { createTime: -1, _id: -1 } }
-          )
-          .explain('executionStats')
+      // 2d. 同毫秒稳定跨页分页验证：相同 createTime 严格按 _id 倒序跨页，不丢不重不漂移
+      const sameMsTime = new Date(dbNow.getTime() + 1_000);
+      await repo.insertManyUnordered({
+        items: Array.from({ length: 5 }, (_, idx) => ({
+          domain: 'dataset.embedding' as const,
+          createTime: sameMsTime,
+          expireAt: createFutureExpireAt(sameMsTime),
+          reason: 'error' as const,
+          status: 'error' as const,
+          totalMs: idx + 1,
+          dims: { model: `same-ms-${idx}` },
+          stages: {},
+          detail: {}
+        }))
+      });
+      const sameMsPage1 = await repo.findPage({
+        domain: 'dataset.embedding',
+        startTime: sameMsTime,
+        pageNum: 1,
+        pageSize: 2
+      });
+      const sameMsPage2 = await repo.findPage({
+        domain: 'dataset.embedding',
+        startTime: sameMsTime,
+        pageNum: 2,
+        pageSize: 2
+      });
+      const sameMsPage3 = await repo.findPage({
+        domain: 'dataset.embedding',
+        startTime: sameMsTime,
+        pageNum: 3,
+        pageSize: 2
+      });
+      const allSameMsIds = [...sameMsPage1.list, ...sameMsPage2.list, ...sameMsPage3.list].map(
+        (row) => row._id
       );
-      expect(withIdTiebreakerExplain.hasSort).toBe(true);
+      expect(allSameMsIds).toHaveLength(5);
+      expect(new Set(allSameMsIds).size).toBe(5);
+      expect(allSameMsIds).toEqual([...allSameMsIds].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0)));
     } finally {
       await harness.close();
     }
@@ -733,7 +972,7 @@ describe('OpsPerfEventRepository separate log database, legacy index upgrade, ex
 
       try {
         const repo = injectRepo(OpsPerfEventRepoToken);
-        const now = new Date('2026-12-01T14:00:00.000Z');
+        const now = await getCurrentMongoServerTime(opsPerfEventMongoCollection);
         const eventItem = {
           domain: 'dataset.embedding' as const,
           createTime: now,

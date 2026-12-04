@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Mongoose, Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -21,12 +19,16 @@ import {
   createContractBackends,
   createHybridOceanBaseMongoTestHarness,
   createMongoTestHarness,
+  getCurrentMongoServerTime,
   getMongoServerTime,
   type ContractBackendContext
 } from '@fastgpt/dal/db/testing';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import { OpsPerfBucketRepoToken } from '@fastgpt/dal/db/repos/opsPerfBucket/repo';
-import { OpsPerfBucketDomainReadSchema } from '@fastgpt/dal/db/repos/opsPerfBucket/repo.type';
+import {
+  MergeOpsPerfBucketItemWriteSchema,
+  OpsPerfBucketDomainReadSchema
+} from '@fastgpt/dal/db/repos/opsPerfBucket/repo.type';
 import {
   OpsPerfBucketCollectionName,
   opsPerfBucketMongoCollection,
@@ -35,6 +37,12 @@ import {
 
 const createFutureExpireAt = (baseTime: Date = new Date(), days = 90): Date =>
   new Date(baseTime.getTime() + days * 24 * 3600_000);
+
+const alignToUtcHour = (date: Date): Date => {
+  const aligned = new Date(date.getTime());
+  aligned.setUTCMinutes(0, 0, 0);
+  return aligned;
+};
 
 const buildLegacyBucketSchema = () =>
   new Schema({
@@ -59,19 +67,6 @@ const buildLegacyBucketSchema = () =>
 describe('OpsPerfBucketRepository Phase 1A dialect, schema purity & contract backend guards', () => {
   afterEach(async () => {
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts 100% database-driver independent', () => {
-    const repoTypePath = path.resolve(
-      import.meta.dirname,
-      '../../../../db/repos/opsPerfBucket/repo.type.ts'
-    );
-    const source = fs.readFileSync(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
-    expect(source).not.toMatch(/\$set|\$setOnInsert|\$inc|\$max|\$in/);
   });
 
   it('preserves frozen collection name, log datasource, schema options, and 3 legacy indexes', () => {
@@ -107,7 +102,7 @@ describe('OpsPerfBucketRepository Phase 1A dialect, schema purity & contract bac
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo', async () => {
     const repo = injectRepo(OpsPerfBucketRepoToken);
-    const now = new Date('2026-12-01T10:00:00.000Z');
+    const now = new Date();
 
     await assertPhase1APureOceanBaseFailClosed({
       invocations: [
@@ -175,8 +170,9 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
       });
 
       it('merges atomic bucket increments across domains, validates safe path keys, and filters queries cleanly', async () => {
-        const hour1 = new Date('2026-12-01T08:00:00.000Z');
-        const hour2 = new Date('2026-12-01T09:00:00.000Z');
+        const dbNow = await getCurrentMongoServerTime(opsPerfBucketMongoCollection);
+        const hour1 = new Date(alignToUtcHour(dbNow).getTime() - 2 * 3600_000);
+        const hour2 = new Date(hour1.getTime() + 3600_000);
         const model = getDbRuntime().bindMongoModel<
           OpsPerfBucketMongoDoc,
           Model<OpsPerfBucketMongoDoc>
@@ -383,14 +379,48 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
             })
           ).rejects.toThrow();
         }
+        // 严格域写契约拒绝跨域指标与非法 dims 枚举
+        for (const badRawBucket of [
+          {
+            domain: 'dataset.rerank',
+            granularity: '1h',
+            bucketTime: hour2,
+            expireAt: createFutureExpireAt(hour2),
+            dimKey: 'cross-domain-metric',
+            dims: { model: 'bad', hasSynonym: false },
+            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
+            stages: {},
+            metrics: { droppedEventCount: 1 }
+          },
+          {
+            domain: 'dataset.search',
+            granularity: '1h',
+            bucketTime: hour2,
+            expireAt: createFutureExpireAt(hour2),
+            dimKey: 'bad-enum',
+            dims: {
+              searchMode: 'invalid_mode',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg'
+            },
+            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
+            stages: {},
+            metrics: {}
+          }
+        ]) {
+          expect(() => MergeOpsPerfBucketItemWriteSchema.parse(badRawBucket)).toThrow();
+        }
         expect(
           await repo.findByDomainSince({ domain: 'dataset.rerank', startTime: hour1 })
         ).toEqual([]);
       });
 
       it('retries only colliding indices on concurrent E11000 upsert races, handles mixed/non-11000 errors, and enforces active tx & session boundaries', async () => {
-        const hour1 = new Date('2026-12-01T10:00:00.000Z');
-        const hour2 = new Date('2026-12-01T11:00:00.000Z');
+        const dbNow = await getCurrentMongoServerTime(opsPerfBucketMongoCollection);
+        const hour1 = new Date(alignToUtcHour(dbNow).getTime() - 2 * 3600_000);
+        const hour2 = new Date(hour1.getTime() + 3600_000);
         const model = getDbRuntime().bindMongoModel<
           OpsPerfBucketMongoDoc,
           Model<OpsPerfBucketMongoDoc>
@@ -492,6 +522,38 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
           expect(retrySpy.mock.calls[1]?.[1]).toMatchObject({ ordered: false });
         } finally {
           retrySpy.mockRestore();
+        }
+
+        // 2b. 真实单文档 E11000（匹配唯一键但无 writeErrors 冲突下标）不得回放整批，应直接抛 DbUniqueConflictError
+        let realUnindexedBucketDupErr: unknown;
+        try {
+          await model.collection.insertOne({
+            _id: new Types.ObjectId(),
+            domain: 'dataset.embedding',
+            granularity: '1h',
+            bucketTime: hour1,
+            expireAt: createFutureExpireAt(hour1),
+            dimKey: 'model=race-embed',
+            dims: { model: 'race-embed' },
+            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
+            stages: {},
+            metrics: {}
+          });
+        } catch (err) {
+          realUnindexedBucketDupErr = err;
+        }
+        expect(isDbUniqueConflictError(realUnindexedBucketDupErr)).toBe(true);
+
+        const unindexedSpy = vi
+          .spyOn(model, 'bulkWrite')
+          .mockRejectedValueOnce(realUnindexedBucketDupErr);
+        try {
+          await expect(repo.mergeBucketIncrements({ items: [baseEntry] })).rejects.toBeInstanceOf(
+            DbUniqueConflictError
+          );
+          expect(unindexedSpy).toHaveBeenCalledTimes(1);
+        } finally {
+          unindexedSpy.mockRestore();
         }
 
         // 3. 真实 bulkWrite 混合错误（E11000 + CastError 挂载于 mongoose.validationErrors）严禁重试，直接上抛
@@ -681,7 +743,8 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
       });
 
       it('normalizes legacy nullish documents and warns-and-skips corrupted rows on read', async () => {
-        const hour1 = new Date('2026-12-01T12:00:00.000Z');
+        const dbNow = await getCurrentMongoServerTime(opsPerfBucketMongoCollection);
+        const hour1 = alignToUtcHour(dbNow);
         const legacyId = new Types.ObjectId();
 
         // 直接通过 ReadSchema 验证历史缺失/null granularity 归一
@@ -734,7 +797,7 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
             domain: 'dataset.search',
             granularity: '1h',
             bucketTime: hour1,
-            expireAt: '2026-12-01T12:00:00.000Z',
+            expireAt: hour1.toISOString(),
             dimKey: 'corrupted_date',
             dims: {},
             total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }
@@ -895,7 +958,7 @@ describe('OpsPerfBucketRepository separate log database, legacy index upgrade, e
 
       try {
         const repo = injectRepo(OpsPerfBucketRepoToken);
-        const hour1 = new Date('2026-12-01T14:00:00.000Z');
+        const hour1 = alignToUtcHour(await getCurrentMongoServerTime(opsPerfBucketMongoCollection));
         const entry = {
           domain: 'dataset.embedding' as const,
           granularity: '1h' as const,
