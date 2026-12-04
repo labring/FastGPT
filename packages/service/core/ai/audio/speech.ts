@@ -228,18 +228,12 @@ export async function text2Speech({
       try {
         rawEvent = JSON.parse(payload);
       } catch {
-        if (frame.event === 'error') {
-          throw new Error(payload);
-        }
-        throw new Error('Invalid TTS SSE event payload');
+        throw new Error(frame.event === 'error' ? payload : 'Invalid TTS SSE event payload');
       }
 
       const parsed = TTSSSEEventSchema.safeParse(rawEvent);
       if (!parsed.success) {
-        if (frame.event === 'error') {
-          throw new Error(payload);
-        }
-        throw new Error('Invalid TTS SSE event schema');
+        throw new Error(frame.event === 'error' ? payload : 'Invalid TTS SSE event schema');
       }
       const event = parsed.data;
       const eventType = event.type ?? (frame.event || undefined);

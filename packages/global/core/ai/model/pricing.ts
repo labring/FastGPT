@@ -167,6 +167,17 @@ export const calculateModelPrice = ({
   outputTokens = safeCount(outputTokens);
   cacheReadTokens = Math.min(inputTokens, safeCount(cacheReadTokens));
   cacheCreationTokens = Math.min(inputTokens - cacheReadTokens, safeCount(cacheCreationTokens));
+  const safeNonNegativeInt = (value: number) =>
+    Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  /** 两个计量项分别校验和定价；缺少的一侧不能从 totalTokens 或另一侧推导。 */
+  const calcSplitTokensPoints = (
+    usage: { inputTokens: number; outputTokens: number },
+    pricing: { inputPrice?: number; outputPrice?: number },
+    unit: number
+  ) =>
+    (safeNonNegativeInt(usage.inputTokens) * (pricing.inputPrice ?? 0) +
+      safeNonNegativeInt(usage.outputTokens) * (pricing.outputPrice ?? 0)) /
+    unit;
   const tiers = getRuntimeResolvedPriceTiers(config);
   const multiple = 1000000;
   if (config?.type === ModelTypeEnum.stt) {
@@ -177,56 +188,23 @@ export const calculateModelPrice = ({
         return Number.isFinite(sttUsage.seconds) && sttUsage.seconds >= 0
           ? (sttUsage.seconds / STT_PRICE_UNITS.duration) * (pricing.unitPrice ?? 0)
           : 0;
-      if (pricing.type !== 'tokens' || sttUsage.type !== 'tokens') return 0;
-      // 两个计量项分别校验和定价；缺少的一侧不能从 totalTokens 或另一侧推导。
-      const input =
-        Number.isSafeInteger(sttUsage.inputTokens) && sttUsage.inputTokens >= 0
-          ? sttUsage.inputTokens
-          : 0;
-      const output =
-        Number.isSafeInteger(sttUsage.outputTokens) && sttUsage.outputTokens >= 0
-          ? sttUsage.outputTokens
-          : 0;
-      return (
-        (input * (pricing.inputPrice ?? 0) + output * (pricing.outputPrice ?? 0)) /
-        STT_PRICE_UNITS.tokens
-      );
+      if (pricing.type === 'tokens' && sttUsage.type === 'tokens')
+        return calcSplitTokensPoints(sttUsage, pricing, STT_PRICE_UNITS.tokens);
+      return 0;
     })();
     return { totalPoints, tiers, matchedTier: undefined };
   }
   if (config?.type === ModelTypeEnum.tts) {
     const pricing = resolveTTSPricing(config.pricing);
     const totalPoints = (() => {
-      if (config.scope !== ModelScopeEnum.system) return 0;
-      if (ttsUsage) {
-        if (ttsUsage.type !== pricing.type) return 0;
-        if (pricing.type === 'characters' && ttsUsage.type === 'characters') {
-          const chars =
-            Number.isSafeInteger(ttsUsage.charsLength) && ttsUsage.charsLength >= 0
-              ? ttsUsage.charsLength
-              : 0;
-          return (chars / TTS_PRICE_UNITS.characters) * (pricing.unitPrice ?? 0);
-        }
-        if (pricing.type !== 'tokens' || ttsUsage.type !== 'tokens') return 0;
-        // 两个计量项分别校验和定价；缺少的一侧不能从 totalTokens 或另一侧推导。
-        const input =
-          Number.isSafeInteger(ttsUsage.inputTokens) && ttsUsage.inputTokens >= 0
-            ? ttsUsage.inputTokens
-            : 0;
-        const output =
-          Number.isSafeInteger(ttsUsage.outputTokens) && ttsUsage.outputTokens >= 0
-            ? ttsUsage.outputTokens
-            : 0;
+      if (config.scope !== ModelScopeEnum.system || ttsUsage?.type !== pricing.type) return 0;
+      if (pricing.type === 'characters' && ttsUsage.type === 'characters')
         return (
-          (input * (pricing.inputPrice ?? 0) + output * (pricing.outputPrice ?? 0)) /
-          TTS_PRICE_UNITS.tokens
+          (safeNonNegativeInt(ttsUsage.charsLength) / TTS_PRICE_UNITS.characters) *
+          (pricing.unitPrice ?? 0)
         );
-      }
-      if (pricing.type === 'characters') {
-        return (
-          ((inputTokens + outputTokens) / TTS_PRICE_UNITS.characters) * (pricing.unitPrice ?? 0)
-        );
-      }
+      if (pricing.type === 'tokens' && ttsUsage.type === 'tokens')
+        return calcSplitTokensPoints(ttsUsage, pricing, TTS_PRICE_UNITS.tokens);
       return 0;
     })();
     return { totalPoints, tiers, matchedTier: undefined };

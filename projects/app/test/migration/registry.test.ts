@@ -130,7 +130,7 @@ describe('validateSystemMigrationRegistry', () => {
       id: '20261120_migrate_model_pricing',
       version: '4.18.0',
       independent: true,
-      progressSteps: [{ key: 'stt' }, { key: 'llmTiers' }, { key: 'validation' }]
+      progressSteps: [{ key: 'stt' }, { key: 'tts' }, { key: 'llmTiers' }, { key: 'validation' }]
     });
     expect(task).not.toHaveProperty('blockStartup', true);
   });

@@ -10,148 +10,199 @@ import { systemMigrationBatchSize } from '@/migration/constants';
 import type { SystemMigrationContext } from '@/migration/registry';
 import {
   backfillSTTPricingTypeRecord,
+  backfillTTSPricingTypeRecord,
   migrateTierMaxInputTokensInTransaction,
   validateBackfilledSTTPricingTypes,
+  validateBackfilledTTSPricingTypes,
   validateMigratedTierMaxInputTokens
 } from './service';
 
+const AudioCursorSchema = z.object({
+  endId: ObjectIdSchema.nullable(),
+  lastId: ObjectIdSchema.nullable(),
+  scanned: IntSchema
+});
+
 const CheckpointSchema = z.object({
-  stt: z
-    .object({
-      endId: ObjectIdSchema.nullable(),
-      lastId: ObjectIdSchema.nullable(),
-      scanned: IntSchema
-    })
-    .optional(),
+  stt: AudioCursorSchema.optional(),
   sttCompleted: z.boolean().optional(),
+  tts: AudioCursorSchema.optional(),
+  ttsCompleted: z.boolean().optional(),
   llmMigrated: IntSchema.optional()
 });
 
 type ModelPricingCheckpoint = z.infer<typeof CheckpointSchema>;
 
 /**
- * 独立后台模型价格迁移（三阶段）：
+ * 独立后台模型价格迁移（四阶段）：
  * 1. `stt`：分批断点回填缺少计价类型的 STT 模型为 `duration`；
- * 2. `llmTiers`：单事务回填系统 LLM 的 K Tokens 阶梯上限，已有 K 上限的档位跳过；
- * 3. `validation`：联合校验全库 STT 计价类型与系统 LLM 阶梯上限。
+ * 2. `tts`：分批断点回填缺少计价类型的 TTS 模型为 `characters`；
+ * 3. `llmTiers`：单事务回填系统 LLM 的 K Tokens 阶梯上限，已有 K 上限的档位跳过；
+ * 4. `validation`：联合校验全库 STT/TTS 计价类型与系统 LLM 阶梯上限。
  */
 export const migrateModelPricing = async (context: SystemMigrationContext) => {
   const collection = MongoAIModel.collection;
   let checkpoint: ModelPricingCheckpoint = (await context.getCheckpoint(CheckpointSchema)) ?? {};
 
-  // ==================== 阶段 1：STT 计价类型回填 ====================
-  await context.reportProgress({ key: 'stt', status: SystemMigrationStatusEnum.running });
-
-  if (!checkpoint.stt) {
-    const last = await collection.findOne(
-      { type: ModelTypeEnum.stt },
-      { projection: { _id: 1 }, sort: { _id: -1 } }
-    );
-    checkpoint = {
-      ...checkpoint,
-      stt: { endId: last ? String(last._id) : null, lastId: null, scanned: 0 }
-    };
-    await context.saveCheckpoint(checkpoint);
-  }
-
+  const initialFailures = await context.getFailedRecords();
   const sttFailures = new Map<string, SystemMigrationFailedRecord>();
-  for (const failure of await context.getFailedRecords()) {
+  const ttsFailures = new Map<string, SystemMigrationFailedRecord>();
+  for (const failure of initialFailures) {
     if (
       failure.stageKey === 'stt' ||
       (failure.stageKey === 'validation' && failure.data.modelType === ModelTypeEnum.stt)
     ) {
       sttFailures.set(String(failure.data.id), failure);
+    } else if (
+      failure.stageKey === 'tts' ||
+      (failure.stageKey === 'validation' && failure.data.modelType === ModelTypeEnum.tts)
+    ) {
+      ttsFailures.set(String(failure.data.id), failure);
     }
   }
 
-  /** 错误只记录 ID 和固定原因，不把凭证或原记录写入管理员错误明细。 */
-  const processSttRecord = async (id: string) => {
-    await context.assertActive();
-    try {
-      await backfillSTTPricingTypeRecord(id);
-      sttFailures.delete(id);
-    } catch {
-      context.signal.throwIfAborted();
-      sttFailures.set(id, {
-        stageKey: 'stt',
-        data: { id },
-        reason: {
-          message: 'Invalid or concurrently modified STT pricing; repair before retrying'
+  /** 分批断点回填 STT / TTS 计价类型，维持跨阶段完整的未解决错误快照。 */
+  const runAudioStage = async ({
+    stageKey,
+    completedKey,
+    modelType,
+    failures,
+    otherFailures,
+    backfillRecord
+  }: {
+    stageKey: 'stt' | 'tts';
+    completedKey: 'sttCompleted' | 'ttsCompleted';
+    modelType: ModelTypeEnum.stt | ModelTypeEnum.tts;
+    failures: Map<string, SystemMigrationFailedRecord>;
+    otherFailures: Map<string, SystemMigrationFailedRecord>;
+    backfillRecord: (id: string) => Promise<void>;
+  }) => {
+    const label = modelType.toUpperCase();
+    const allFailures = () => [...failures.values(), ...otherFailures.values()];
+
+    await context.reportProgress({ key: stageKey, status: SystemMigrationStatusEnum.running });
+
+    if (!checkpoint[stageKey]) {
+      const last = await collection.findOne(
+        { type: modelType },
+        { projection: { _id: 1 }, sort: { _id: -1 } }
+      );
+      checkpoint = {
+        ...checkpoint,
+        [stageKey]: { endId: last ? String(last._id) : null, lastId: null, scanned: 0 }
+      };
+      await context.saveCheckpoint(checkpoint);
+    }
+
+    /** 错误只记录 ID 和固定原因，不把凭证或原记录写入管理员错误明细。 */
+    const processRecord = async (id: string) => {
+      await context.assertActive();
+      try {
+        await backfillRecord(id);
+        failures.delete(id);
+      } catch {
+        context.signal.throwIfAborted();
+        failures.set(id, {
+          stageKey,
+          data: { id },
+          reason: {
+            message: `Invalid or concurrently modified ${label} pricing; repair before retrying`
+          }
+        });
+      }
+    };
+
+    for (const id of [...failures.keys()]) await processRecord(id);
+    await context.reportFailedRecords(allFailures());
+
+    if (!checkpoint[completedKey]) {
+      let cursor = checkpoint[stageKey]!;
+      while (cursor.endId) {
+        context.signal.throwIfAborted();
+        await context.assertActive();
+        const records = await collection
+          .find(
+            {
+              type: modelType,
+              _id: {
+                $lte: new Types.ObjectId(cursor.endId),
+                ...(cursor.lastId ? { $gt: new Types.ObjectId(cursor.lastId) } : {})
+              }
+            },
+            { projection: { _id: 1 } }
+          )
+          .sort({ _id: 1 })
+          .limit(systemMigrationBatchSize)
+          .toArray();
+        if (!records.length) break;
+        for (const record of records) {
+          await processRecord(String(record._id));
+          if (failures.size >= systemMigrationBatchSize * 10) {
+            await context.fail({
+              message: `Too many invalid ${label} pricing records`,
+              failedRecords: allFailures()
+            });
+          }
         }
+        await context.reportFailedRecords(allFailures());
+        cursor = {
+          ...cursor,
+          lastId: String(records.at(-1)!._id),
+          scanned: cursor.scanned + records.length
+        };
+        checkpoint = { ...checkpoint, [stageKey]: cursor };
+        await context.saveCheckpoint(checkpoint);
+        await context.reportProgress({
+          key: stageKey,
+          status: SystemMigrationStatusEnum.running,
+          current: cursor.scanned
+        });
+      }
+
+      if (failures.size) {
+        await context.fail({
+          message: `Some ${label} pricing records require repair`,
+          failedRecords: allFailures()
+        });
+      }
+
+      checkpoint = { ...checkpoint, [stageKey]: cursor, [completedKey]: true };
+      await context.saveCheckpoint(checkpoint);
+    } else if (failures.size) {
+      await context.fail({
+        message: `Some ${label} pricing records require repair`,
+        failedRecords: allFailures()
       });
     }
+
+    await context.reportProgress({
+      key: stageKey,
+      status: SystemMigrationStatusEnum.succeeded,
+      current: checkpoint[stageKey]?.scanned ?? 0
+    });
   };
 
-  for (const id of [...sttFailures.keys()]) await processSttRecord(id);
-  await context.reportFailedRecords([...sttFailures.values()]);
-
-  if (!checkpoint.sttCompleted) {
-    let sttCursor = checkpoint.stt!;
-    while (sttCursor.endId) {
-      context.signal.throwIfAborted();
-      await context.assertActive();
-      const records = await collection
-        .find(
-          {
-            type: ModelTypeEnum.stt,
-            _id: {
-              $lte: new Types.ObjectId(sttCursor.endId),
-              ...(sttCursor.lastId ? { $gt: new Types.ObjectId(sttCursor.lastId) } : {})
-            }
-          },
-          { projection: { _id: 1 } }
-        )
-        .sort({ _id: 1 })
-        .limit(systemMigrationBatchSize)
-        .toArray();
-      if (!records.length) break;
-      for (const record of records) {
-        await processSttRecord(String(record._id));
-        if (sttFailures.size >= systemMigrationBatchSize * 10) {
-          await context.fail({
-            message: 'Too many invalid STT pricing records',
-            failedRecords: [...sttFailures.values()]
-          });
-        }
-      }
-      await context.reportFailedRecords([...sttFailures.values()]);
-      sttCursor = {
-        ...sttCursor,
-        lastId: String(records.at(-1)!._id),
-        scanned: sttCursor.scanned + records.length
-      };
-      checkpoint = { ...checkpoint, stt: sttCursor };
-      await context.saveCheckpoint(checkpoint);
-      await context.reportProgress({
-        key: 'stt',
-        status: SystemMigrationStatusEnum.running,
-        current: sttCursor.scanned
-      });
-    }
-
-    if (sttFailures.size) {
-      await context.fail({
-        message: 'Some STT pricing records require repair',
-        failedRecords: [...sttFailures.values()]
-      });
-    }
-
-    checkpoint = { ...checkpoint, stt: sttCursor, sttCompleted: true };
-    await context.saveCheckpoint(checkpoint);
-  } else if (sttFailures.size) {
-    await context.fail({
-      message: 'Some STT pricing records require repair',
-      failedRecords: [...sttFailures.values()]
-    });
-  }
-
-  await context.reportProgress({
-    key: 'stt',
-    status: SystemMigrationStatusEnum.succeeded,
-    current: checkpoint.stt?.scanned ?? 0
+  // ==================== 阶段 1：STT 计价类型回填 ====================
+  await runAudioStage({
+    stageKey: 'stt',
+    completedKey: 'sttCompleted',
+    modelType: ModelTypeEnum.stt,
+    failures: sttFailures,
+    otherFailures: ttsFailures,
+    backfillRecord: backfillSTTPricingTypeRecord
   });
 
-  // ==================== 阶段 2：回填 LLM 阶梯 K Tokens 上限 ====================
+  // ==================== 阶段 2：TTS 计价类型回填 ====================
+  await runAudioStage({
+    stageKey: 'tts',
+    completedKey: 'ttsCompleted',
+    modelType: ModelTypeEnum.tts,
+    failures: ttsFailures,
+    otherFailures: sttFailures,
+    backfillRecord: backfillTTSPricingTypeRecord
+  });
+
+  // ==================== 阶段 3：回填 LLM 阶梯 K Tokens 上限 ====================
   await context.reportProgress({ key: 'llmTiers', status: SystemMigrationStatusEnum.running });
   await context.assertActive();
 
@@ -180,15 +231,20 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
     total: llmResult.scannedCount
   });
 
-  // ==================== 阶段 3：联合校验 ====================
+  // ==================== 阶段 4：联合校验 ====================
   await context.reportProgress({ key: 'validation', status: SystemMigrationStatusEnum.running });
   await context.assertActive();
 
-  const [sttValidationFailures, llmValidationFailures] = await Promise.all([
+  const [sttValidationFailures, ttsValidationFailures, llmValidationFailures] = await Promise.all([
     validateBackfilledSTTPricingTypes(),
+    validateBackfilledTTSPricingTypes(),
     validateMigratedTierMaxInputTokens()
   ]);
-  const validationFailures = [...sttValidationFailures, ...llmValidationFailures];
+  const validationFailures = [
+    ...sttValidationFailures,
+    ...ttsValidationFailures,
+    ...llmValidationFailures
+  ];
 
   if (validationFailures.length > 0) {
     await context.fail({
@@ -200,6 +256,7 @@ export const migrateModelPricing = async (context: SystemMigrationContext) => {
   await context.reportProgress({ key: 'validation', status: SystemMigrationStatusEnum.succeeded });
   return {
     sttModels: checkpoint.stt?.scanned ?? 0,
+    ttsModels: checkpoint.tts?.scanned ?? 0,
     llmModels: checkpoint.llmMigrated ?? 0
   };
 };

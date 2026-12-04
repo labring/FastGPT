@@ -237,21 +237,30 @@ describe('calculateModelPrice', () => {
     (type) => {
       const inputTokens = type === ModelTypeEnum.stt ? 60 : 1000000;
       const pricing =
-        type === ModelTypeEnum.stt ? { type: 'duration' as const, unitPrice: 2 } : { unitPrice: 2 };
+        type === ModelTypeEnum.stt
+          ? { type: 'duration' as const, unitPrice: 2 }
+          : type === ModelTypeEnum.tts
+            ? { type: 'characters' as const, unitPrice: 2 }
+            : { unitPrice: 2 };
       const config = { type, scope: ModelScopeEnum.system, pricing };
       expect(
         calculateModelPrice({
           config,
           inputTokens,
           sttUsage:
-            type === ModelTypeEnum.stt ? { type: 'duration', seconds: inputTokens } : undefined
+            type === ModelTypeEnum.stt ? { type: 'duration', seconds: inputTokens } : undefined,
+          ttsUsage:
+            type === ModelTypeEnum.tts
+              ? { type: 'characters', charsLength: inputTokens }
+              : undefined
         }).totalPoints
       ).toBe(2);
       expect(
         calculateModelPrice({
           config,
           inputTokens: 1,
-          sttUsage: type === ModelTypeEnum.stt ? { type: 'duration', seconds: 1 } : undefined
+          sttUsage: type === ModelTypeEnum.stt ? { type: 'duration', seconds: 1 } : undefined,
+          ttsUsage: type === ModelTypeEnum.tts ? { type: 'characters', charsLength: 1 } : undefined
         }).totalPoints
       ).toBe(2 / inputTokens);
       expect(

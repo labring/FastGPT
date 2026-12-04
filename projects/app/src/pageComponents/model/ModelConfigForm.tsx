@@ -561,6 +561,7 @@ const ModelConfigForm = ({
   const isTTSModel = modelData?.type === ModelTypeEnum.tts;
   const isSTTModel = modelData?.type === ModelTypeEnum.stt;
   const isRerankModel = modelData?.type === ModelTypeEnum.rerank;
+  const isTokenSplitAudioModel = (isSTTModel || isTTSModel) && watchedPriceType === 'tokens';
 
   const providerList = useMemo(
     () =>
@@ -928,14 +929,7 @@ const ModelConfigForm = ({
           ) : (
             <Grid templateColumns={['1fr', 'repeat(2, minmax(0, 1fr))']} gap={4}>
               {(isSTTModel || isTTSModel) && (
-                <GridItem
-                  colSpan={
-                    (isSTTModel && sttPriceType === 'tokens') ||
-                    (isTTSModel && ttsPriceType === 'tokens')
-                      ? [1, 2]
-                      : 1
-                  }
-                >
+                <GridItem colSpan={isTokenSplitAudioModel ? [1, 2] : 1}>
                   <Field label={t('config_model:model.stt_billing_type')}>
                     <MySelect
                       value={isSTTModel ? sttPriceType : ttsPriceType}
@@ -975,8 +969,7 @@ const ModelConfigForm = ({
                   </Field>
                 </GridItem>
               )}
-              {((isSTTModel && sttPriceType === 'tokens') ||
-              (isTTSModel && ttsPriceType === 'tokens')
+              {(isTokenSplitAudioModel
                 ? [
                     {
                       priceKey: 'pricing.inputPrice' as const,
