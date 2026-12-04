@@ -84,7 +84,7 @@ catalog:
   mime-types: 3.0.2
   minio: 8.0.7
   mongodb-memory-server: ^11.3.0
-  mongoose: ^8.24.7
+  mongoose: ^8.24.10
   nanoid: ^5.1.16
   next: 16.4.6
   next-i18next: 15.4.2

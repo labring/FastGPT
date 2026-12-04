@@ -956,6 +956,7 @@ randomize_compose_credentials() {
 # BEGIN GENERATED DEPLOY VERSIONS
 DEPLOY_VERSIONS=(
     "main"
+    "v4.17"
     "v4.16"
 )
 # END GENERATED DEPLOY VERSIONS
