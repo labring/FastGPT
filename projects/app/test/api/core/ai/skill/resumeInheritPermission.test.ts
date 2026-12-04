@@ -6,7 +6,7 @@ import {
   ReadRoleVal
 } from '@fastgpt/global/support/permission/constant';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import { findOneTeamAuditDoc } from '@test/utils/teamAuditFixture';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { getFakeUsers } from '@test/datas/users';
@@ -38,10 +38,10 @@ describe('resume agent skill inherit permission api', () => {
     });
 
     await vi.waitFor(async () => {
-      const audit = await MongoTeamAudit.findOne({
+      const audit = await findOneTeamAuditDoc({
         teamId: users.owner.teamId,
         event: AuditEventEnum.RESUME_INHERIT_PERMISSION
-      }).lean();
+      });
       expect(audit?.metadata).toEqual({ targetResource: 'resume-skill' });
     });
   });
@@ -134,10 +134,10 @@ describe('resume agent skill inherit permission api', () => {
 
     await vi.waitFor(
       async () => {
-        const audit = await MongoTeamAudit.findOne({
+        const audit = await findOneTeamAuditDoc({
           teamId: users.owner.teamId,
           event: AuditEventEnum.RESUME_INHERIT_PERMISSION
-        }).lean();
+        });
         expect(audit?.resources).toEqual([
           expect.objectContaining({
             type: 'skill',

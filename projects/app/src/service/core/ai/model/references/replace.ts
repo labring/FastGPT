@@ -419,22 +419,25 @@ const addDatasetLanguageModelAuditLogs = ({
     avatar: dataset.avatar,
     type: dataset.type
   });
-  void addAuditLogs(
-    changes.map(({ changeItem, oldValue, newValue, oldValueSource, newValueSource }) => ({
-      tmbId: actor.tmbId,
-      teamId: actor.teamId,
-      event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE,
-      resources: [resource],
-      params: {
-        datasetName,
-        changeItem,
-        ...(oldValue !== undefined && { oldValue }),
-        ...(newValue !== undefined && { newValue }),
-        ...(oldValueSource !== undefined && { oldValueSource }),
-        ...(newValueSource !== undefined && { newValueSource })
-      }
-    }))
-  );
+  // `addAuditLogs` 内部已记录结构化错误日志；此处吸收因 DbTransactionOutcomeUnknownError 重抛的拒绝状态，防止 fire-and-forget 路径触发未捕获拒绝。
+  void Promise.resolve(
+    addAuditLogs(
+      changes.map(({ changeItem, oldValue, newValue, oldValueSource, newValueSource }) => ({
+        tmbId: actor.tmbId,
+        teamId: actor.teamId,
+        event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE,
+        resources: [resource],
+        params: {
+          datasetName,
+          changeItem,
+          ...(oldValue !== undefined && { oldValue }),
+          ...(newValue !== undefined && { newValue }),
+          ...(oldValueSource !== undefined && { oldValueSource }),
+          ...(newValueSource !== undefined && { newValueSource })
+        }
+      }))
+    )
+  ).catch(() => undefined);
 };
 
 const replaceDatasetLanguageModels = async ({

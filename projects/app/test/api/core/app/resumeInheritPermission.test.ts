@@ -7,7 +7,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import { findOneTeamAuditDoc } from '@test/utils/teamAuditFixture';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -37,10 +37,10 @@ describe('resume app inherit permission api', () => {
     });
 
     await vi.waitFor(async () => {
-      const audit = await MongoTeamAudit.findOne({
+      const audit = await findOneTeamAuditDoc({
         teamId: users.owner.teamId,
         event: AuditEventEnum.RESUME_INHERIT_PERMISSION
-      }).lean();
+      });
       expect(audit?.metadata).toEqual({ targetResource: 'resume-app' });
     });
   });
@@ -130,10 +130,10 @@ describe('resume app inherit permission api', () => {
 
     await vi.waitFor(
       async () => {
-        const audit = await MongoTeamAudit.findOne({
+        const audit = await findOneTeamAuditDoc({
           teamId: users.owner.teamId,
           event: AuditEventEnum.RESUME_INHERIT_PERMISSION
-        }).lean();
+        });
         expect(audit?.resources).toEqual([
           expect.objectContaining({
             type: 'app',

@@ -2,7 +2,10 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { MongoTeamAudit } from './schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { isDbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
+import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type {
   AdminAuditEventEnum,
@@ -14,7 +17,7 @@ import type {
   TeamAuditEvent
 } from '@fastgpt/global/support/user/audit/constants';
 import type { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
-import { retryFn } from '@fastgpt/global/common/system/utils';
+import { delay, retryFn } from '@fastgpt/global/common/system/utils';
 import type { AuditResourceType } from '@fastgpt/global/support/user/audit/type';
 
 const logger = getLogger(LogCategories.INFRA.MONGO);
@@ -116,36 +119,65 @@ export function addAuditLog<T extends AuditEventEnum | AdminAuditEventEnum | Dat
   const { teamId, tmbId, scope, event, resources, params } = input;
 
   return retryFn(async () => {
-    await MongoTeamAudit.create({
-      ...(scope === 'system' ? { scope } : { ...(scope ? { scope } : {}), tmbId }),
-      teamId,
-      event,
-      ...(resources ? { resources } : {}),
-      metadata: params
+    await injectRepo(TeamAuditRepoToken).create({
+      data:
+        input.scope === 'system'
+          ? {
+              teamId,
+              scope: 'system',
+              event,
+              ...(resources ? { resources } : {}),
+              metadata: params
+            }
+          : {
+              teamId,
+              tmbId: input.tmbId,
+              ...(input.scope ? { scope: input.scope } : {}),
+              event,
+              ...(resources ? { resources } : {}),
+              metadata: params
+            }
     });
   }).catch((error) => {
     logger.error('Audit log write failed', { error, teamId, tmbId, scope, event });
   });
 }
 
-/** 批量写入审计日志，保留每个变更对象一条日志的展示粒度。 */
+const BATCH_AUDIT_MAX_ATTEMPTS = 4;
+const BATCH_AUDIT_RETRY_DELAY_MS = 500;
+
+/** 批量写入审计日志；经日志库事务对齐提交与重试边界，避免多分片写入中途失败重试导致前序分片重复落库。 */
 export const addAuditLogs = async (logs: AuditLogInput[]): Promise<void> => {
   if (logs.length === 0) return;
 
-  try {
-    await retryFn(async () => {
-      await MongoTeamAudit.insertMany(
-        logs.map(({ tmbId, teamId, event, resources, params }) => ({
-          tmbId,
-          teamId,
-          event,
-          ...(resources ? { resources } : {}),
-          metadata: params
-        })),
-        { ordered: true }
+  const items = logs.map(({ tmbId, teamId, event, resources, params }) => ({
+    tmbId,
+    teamId,
+    event,
+    ...(resources ? { resources } : {}),
+    metadata: params
+  }));
+
+  for (let attempt = 0; attempt < BATCH_AUDIT_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      await runInTransaction(
+        async (tx) => {
+          await injectRepo(TeamAuditRepoToken).insertMany({ items, tx });
+        },
+        { repos: [TeamAuditRepoToken], datasource: 'log' }
       );
-    });
-  } catch (error) {
-    logger.error('Batch audit log write failed', { error, count: logs.length });
+      return;
+    } catch (error) {
+      // 提交结果未知时严禁重试，也不得吞掉或改判失败；单独记录后原样向上传播。
+      if (isDbTransactionOutcomeUnknownError(error)) {
+        logger.error('Batch audit log write outcome is unknown', { error, count: logs.length });
+        throw error;
+      }
+      if (attempt + 1 >= BATCH_AUDIT_MAX_ATTEMPTS) {
+        logger.error('Batch audit log write failed', { error, count: logs.length });
+        return;
+      }
+      await delay(BATCH_AUDIT_RETRY_DELAY_MS);
+    }
   }
 };

@@ -340,7 +340,8 @@ async function handler(req: ApiRequestProps) {
   if (auditLogs.length === 0) return;
 
   // 每个属性变更一条日志，标签按集合分别记录实际新增和移除的部分。
-  void addAuditLogs(auditLogs);
+  // `addAuditLogs` 内部已记录结构化错误日志；此处吸收因 DbTransactionOutcomeUnknownError 重抛的拒绝状态，防止 fire-and-forget 路径触发未捕获拒绝。
+  void Promise.resolve(addAuditLogs(auditLogs)).catch(() => undefined);
 }
 
 export default NextAPI(handler);
