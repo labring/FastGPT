@@ -8,6 +8,11 @@ const modelMocks = vi.hoisted(() => ({
   deleteOne: vi.fn()
 }));
 
+const lockModelMocks = vi.hoisted(() => ({
+  findOneAndUpdate: vi.fn(),
+  deleteOne: vi.fn()
+}));
+
 const s3Mocks = vi.hoisted(() => ({
   deleteObjectFromS3: vi.fn(),
   deleteObjectsByPrefixFromS3: vi.fn(),
@@ -57,6 +62,10 @@ vi.mock('../../../src/service/mongo/models/tool', () => ({
     })
   },
   MongoMarketplaceTool: modelMocks
+}));
+
+vi.mock('../../../src/service/mongo/models/versionLock', () => ({
+  MongoMarketplaceVersionLock: lockModelMocks
 }));
 
 vi.mock('../../../src/service/s3', () => s3Mocks);
@@ -120,6 +129,107 @@ const createManifest = (index = createIndex()) => ({
 
 const mockLean = (value: unknown) => ({ lean: vi.fn().mockResolvedValue(value) });
 
+const setupInMemoryVersionLockStore = () => {
+  const lockDocs = new Map<string, { _id: string; ownerToken: string; expiredTime: Date }>();
+
+  const evalSet = (pipeline: unknown, nowMs: number) => {
+    const out: Record<string, unknown> = {};
+    if (!Array.isArray(pipeline) || pipeline.length === 0) return out;
+    const first = pipeline[0];
+    if (typeof first !== 'object' || first === null || !('$set' in first)) return out;
+    const setStage: unknown = Reflect.get(first, '$set');
+    if (typeof setStage !== 'object' || setStage === null) return out;
+    for (const [k, v] of Object.entries(setStage as Record<string, unknown>)) {
+      if (typeof v === 'object' && v !== null) {
+        if ('$literal' in v) {
+          out[k] = Reflect.get(v, '$literal');
+          continue;
+        }
+        if ('$add' in v) {
+          const operands: unknown = Reflect.get(v, '$add');
+          if (
+            Array.isArray(operands) &&
+            operands[0] === '$$NOW' &&
+            typeof operands[1] === 'number'
+          ) {
+            out[k] = new Date(nowMs + operands[1]);
+            continue;
+          }
+        }
+      }
+      out[k] = v;
+    }
+    return out;
+  };
+
+  lockModelMocks.findOneAndUpdate.mockImplementation(
+    (filter: Record<string, unknown>, pipeline: unknown, options?: { upsert?: boolean }) => ({
+      lean: async () => {
+        const nowMs = Date.now();
+        const lockKey = typeof filter._id === 'string' ? filter._id : '';
+        const existing = lockDocs.get(lockKey);
+        const setValues = evalSet(pipeline, nowMs);
+
+        if (typeof filter.ownerToken === 'string') {
+          if (!existing || existing.ownerToken !== filter.ownerToken) return null;
+          if (existing.expiredTime.getTime() <= nowMs) return null;
+          const next = {
+            ...existing,
+            expiredTime:
+              setValues.expiredTime instanceof Date ? setValues.expiredTime : existing.expiredTime
+          };
+          lockDocs.set(lockKey, next);
+          return { ...next };
+        }
+
+        if ('$expr' in filter && !options?.upsert) {
+          if (!existing || existing.expiredTime.getTime() > nowMs) return null;
+          const next = {
+            _id: lockKey,
+            ownerToken: String(setValues.ownerToken ?? ''),
+            expiredTime:
+              setValues.expiredTime instanceof Date ? setValues.expiredTime : new Date(nowMs)
+          };
+          lockDocs.set(lockKey, next);
+          return { ...next };
+        }
+
+        if (options?.upsert) {
+          if (existing) {
+            throw Object.assign(new Error('E11000 duplicate key error'), {
+              code: 11000,
+              codeName: 'DuplicateKey'
+            });
+          }
+          const next = {
+            _id: lockKey,
+            ownerToken: String(setValues.ownerToken ?? ''),
+            expiredTime:
+              setValues.expiredTime instanceof Date ? setValues.expiredTime : new Date(nowMs)
+          };
+          lockDocs.set(lockKey, next);
+          return { ...next };
+        }
+
+        return null;
+      }
+    })
+  );
+
+  lockModelMocks.deleteOne.mockImplementation(
+    async (filter: { _id: string; ownerToken: string }) => {
+      const existing = lockDocs.get(filter._id);
+      if (existing && existing.ownerToken === filter.ownerToken) {
+        lockDocs.delete(filter._id);
+        return { deletedCount: 1 };
+      }
+      return { deletedCount: 0 };
+    }
+  );
+
+  return lockDocs;
+};
+
 describe('PluginRepo', () => {
   beforeEach(() => {
     modelMocks.find.mockReset();
@@ -127,6 +237,9 @@ describe('PluginRepo', () => {
     modelMocks.findOneAndDelete.mockReset();
     modelMocks.updateOne.mockReset();
     modelMocks.deleteOne.mockReset();
+    lockModelMocks.findOneAndUpdate.mockReset();
+    lockModelMocks.deleteOne.mockReset();
+    setupInMemoryVersionLockStore();
     Object.values(s3Mocks).forEach((mock) => {
       if (typeof mock === 'function' && 'mockClear' in mock) {
         mock.mockClear();
@@ -613,7 +726,7 @@ describe('PluginRepo', () => {
       return { mongoDocs, s3Objects };
     };
 
-    it('serializes same-ETag re-upload and overlapping delete (upload first) without dangling index', async () => {
+    it('serializes same-ETag re-upload and overlapping delete across two independent module instances (upload first)', async () => {
       const initial = createIndex({
         pluginId: 'tool-a',
         version: '1.0.0',
@@ -641,24 +754,30 @@ describe('PluginRepo', () => {
         }
       );
 
-      const { PluginRepo } = await import('../../../src/service/plugin/repo');
-      const repoA = new PluginRepo();
-      const repoB = new PluginRepo();
+      // 通过 vi.resetModules() 构造两个无任何进程内共享状态的独立写入者，仅通过共享 Mongo 锁集合互斥。
+      vi.resetModules();
+      const { PluginRepo: PluginRepoA } = await import('../../../src/service/plugin/repo');
+      vi.resetModules();
+      const { PluginRepo: PluginRepoB } = await import('../../../src/service/plugin/repo');
+      expect(PluginRepoA).not.toBe(PluginRepoB);
 
-      // 模拟 uploadMarketplacePkg 在锁内写包/资源并重入 publishToolManifest，停在提交索引之前。
-      const uploadPromise = repoA.runWithVersionLock(
-        { pluginId: 'tool-a', version: '1.0.0' },
-        async () => {
+      const writerA = new PluginRepoA();
+      const writerB = new PluginRepoB();
+
+      const uploadPromise = writerA.publishToolVersion({
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        uploadObjects: async () => {
           s3Objects.set(pkgKey, 'reuploaded-pkg');
           s3Objects.set(assetKey, 'reuploaded-readme');
-          await repoA.publishToolManifest(manifest);
-        }
-      );
+        },
+        createRecord: () => manifest
+      });
 
       await manifestWritten.promise;
 
       let deleteFinished = false;
-      const deletePromise = repoB
+      const deletePromise = writerB
         .deleteToolVersion({
           pluginId: 'tool-a',
           version: '1.0.0',
@@ -670,7 +789,7 @@ describe('PluginRepo', () => {
           return res;
         });
 
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 80));
       expect(deleteFinished).toBe(false);
       // 删除必须等待发布完成，不能在发布提交索引前就删掉刚写入的 Manifest。
       expect(s3Objects.has(manifestKey)).toBe(true);
@@ -686,7 +805,7 @@ describe('PluginRepo', () => {
       expect(s3Objects.has(assetKey)).toBe(false);
     });
 
-    it('serializes delete and overlapping same-ETag re-upload (delete first) so published objects survive', async () => {
+    it('serializes delete and overlapping same-ETag re-upload across two independent module instances (delete first)', async () => {
       const initial = createIndex({
         pluginId: 'tool-a',
         version: '1.0.0',
@@ -712,11 +831,16 @@ describe('PluginRepo', () => {
         s3Objects.delete(objectKey);
       });
 
-      const { PluginRepo } = await import('../../../src/service/plugin/repo');
-      const repoA = new PluginRepo();
-      const repoB = new PluginRepo();
+      vi.resetModules();
+      const { PluginRepo: PluginRepoA } = await import('../../../src/service/plugin/repo');
+      vi.resetModules();
+      const { PluginRepo: PluginRepoB } = await import('../../../src/service/plugin/repo');
+      expect(PluginRepoA).not.toBe(PluginRepoB);
 
-      const deletePromise = repoA.deleteToolVersion({
+      const writerA = new PluginRepoA();
+      const writerB = new PluginRepoB();
+
+      const deletePromise = writerA.deleteToolVersion({
         pluginId: 'tool-a',
         version: '1.0.0',
         source: 'official',
@@ -725,16 +849,26 @@ describe('PluginRepo', () => {
 
       await deleteInProgress.promise;
 
-      const uploadPromise = repoB.runWithVersionLock(
-        { pluginId: 'tool-a', version: '1.0.0' },
-        async () => {
+      let uploadStarted = false;
+      const uploadPromise = writerB.publishToolVersion({
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        uploadObjects: async () => {
+          uploadStarted = true;
           s3Objects.set(pkgKey, 'reuploaded-pkg');
           s3Objects.set(assetKey, 'reuploaded-readme');
-          await repoB.publishToolManifest(manifest);
-        }
-      );
+        },
+        createRecord: () => manifest
+      });
 
-      releaseDelete.resolve();
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        // 锁尚未释放，重传不得在删除清理完成前提前写包。
+        expect(uploadStarted).toBe(false);
+        expect(s3Objects.get(pkgKey)).not.toBe('reuploaded-pkg');
+      } finally {
+        releaseDelete.resolve();
+      }
       await Promise.all([deletePromise, uploadPromise]);
 
       // 删除先完成清理，随后重传写入对象并提交索引：最终索引与全部 S3 对象均完整存在。
@@ -783,14 +917,15 @@ describe('PluginRepo', () => {
         await import('../../../src/service/plugin/repo');
       const repo = new PluginRepo();
 
-      const publishPromise = repo.runWithVersionLock(
-        { pluginId: 'tool-a', version: '1.0.0' },
-        async () => {
+      const publishPromise = repo.publishToolVersion({
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        uploadObjects: async () => {
           s3Objects.set(newPkgKey, 'new-pkg');
           s3Objects.set(newAssetKey, 'new-readme');
-          await repo.publishToolManifest(updatedManifest);
-        }
-      );
+        },
+        createRecord: () => updatedManifest
+      });
 
       await manifestWritten.promise;
 

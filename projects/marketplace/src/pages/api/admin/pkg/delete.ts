@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { isOfficialToken } from '@/service/auth';
 import { MarketplaceDeleteConflictError } from '@/service/plugin/repo';
+import { MarketplaceVersionLockError } from '@/service/plugin/versionLock';
 import { deleteMarketplacePkg } from '@/service/tool/delete';
 import {
   DeleteMarketplacePkgBodySchema,
@@ -68,6 +69,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     }
     if (error instanceof MarketplaceDeleteConflictError) {
       return sendJson(res, 409, null, error.message);
+    }
+    if (error instanceof MarketplaceVersionLockError) {
+      return sendJson(res, error.status, null, error.message);
     }
 
     return sendJson(

@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { parsePkg, type ToolDetailType } from '@fastgpt/global/sdk/fastgpt-plugin';
 import {
   MarketplaceToolIndexZodSchema,
@@ -22,6 +21,7 @@ import {
 } from '../s3';
 import { getLogger, LogCategories } from '../logger';
 import { MarketplaceOfficialSource } from '@fastgpt/global/openapi/core/plugin/marketplace/api';
+import { withMarketplaceVersionLock } from './versionLock';
 
 const logger = getLogger(LogCategories.MODULE.API);
 
@@ -58,7 +58,6 @@ const getSourceFilter = (source: string) => {
 };
 
 declare global {
-  // eslint-disable-next-line no-var
   var marketplacePluginManifestCache: Map<string, MarketplaceToolManifestSchemaType> | undefined;
 }
 
@@ -76,33 +75,6 @@ const getCacheKey = (
 
 const getIndexSource = (index: Pick<MarketplaceToolIndexSchemaType, 'source'>) =>
   index.source ?? MarketplaceOfficialSource;
-
-const VERSION_LOCK_MAP_SYMBOL = Symbol.for('fastgpt.marketplace.pluginVersionLockMap');
-const VERSION_LOCK_CONTEXT_SYMBOL = Symbol.for('fastgpt.marketplace.pluginVersionLockContext');
-
-// 使用 Symbol 挂载在 globalThis 上，确保 Next.js 多 chunk 与多 PluginRepo 实例共享同一版本互斥队列。
-const getVersionLockMap = (): Map<string, Promise<void>> => {
-  const existing: unknown = Reflect.get(globalThis, VERSION_LOCK_MAP_SYMBOL);
-  if (existing instanceof Map) {
-    return existing;
-  }
-  const map = new Map<string, Promise<void>>();
-  Reflect.set(globalThis, VERSION_LOCK_MAP_SYMBOL, map);
-  return map;
-};
-
-const getVersionLockContext = (): AsyncLocalStorage<Set<string>> => {
-  const existing: unknown = Reflect.get(globalThis, VERSION_LOCK_CONTEXT_SYMBOL);
-  if (existing instanceof AsyncLocalStorage) {
-    return existing;
-  }
-  const context = new AsyncLocalStorage<Set<string>>();
-  Reflect.set(globalThis, VERSION_LOCK_CONTEXT_SYMBOL, context);
-  return context;
-};
-
-const getVersionLockKey = ({ pluginId, version }: { pluginId: string; version: string }) =>
-  JSON.stringify([pluginId, version]);
 
 export const compareVersions = (a: string, b: string) => {
   const aParts = a.split(/[.-]/).map((item) => Number(item));
@@ -138,51 +110,6 @@ const getLatestToolIndexes = (indexes: MarketplaceToolIndexSchemaType[]) => {
 };
 
 export class PluginRepo {
-  /**
-   * 按 (pluginId, version) 串行化发布与删除全流程（对象存储写入/清理与索引提交），
-   * 防止同版本发布与删除并发重叠导致索引指向已删除对象；同一异步调用链内支持可重入。
-   */
-  async runWithVersionLock<T>(
-    {
-      pluginId,
-      version
-    }: {
-      pluginId: string;
-      version: string;
-    },
-    fn: () => Promise<T>
-  ): Promise<T> {
-    const lockKey = getVersionLockKey({ pluginId, version });
-    const lockContext = getVersionLockContext();
-    const activeKeys = lockContext.getStore();
-    if (activeKeys?.has(lockKey)) {
-      return fn();
-    }
-
-    const lockMap = getVersionLockMap();
-    const previous = lockMap.get(lockKey) ?? Promise.resolve();
-    let release: () => void = () => {};
-    const current = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = previous.then(() => current);
-    lockMap.set(lockKey, tail);
-
-    await previous;
-
-    const nextKeys = new Set(activeKeys);
-    nextKeys.add(lockKey);
-
-    try {
-      return await lockContext.run(nextKeys, fn);
-    } finally {
-      release();
-      if (lockMap.get(lockKey) === tail) {
-        lockMap.delete(lockKey);
-      }
-    }
-  }
-
   async listToolIndexes(filter: ToolIndexFilter = {}) {
     const indexes = await MongoMarketplaceTool.find({
       type: filter.type || 'tool',
@@ -236,7 +163,9 @@ export class PluginRepo {
     type?: 'tool' | 'moderation';
     etag?: string;
   }) {
-    return this.runWithVersionLock({ pluginId, version }, async () => {
+    return withMarketplaceVersionLock({ pluginId, version }, async ({ assertLeaseValid }) => {
+      assertLeaseValid();
+
       const baseFilter = {
         type,
         pluginId,
@@ -261,6 +190,8 @@ export class PluginRepo {
         }
         throw new Error(`Marketplace tool not found: ${pluginId}@${version}`);
       }
+
+      assertLeaseValid();
 
       const parsedIndex = MarketplaceToolIndexZodSchema.parse(deleted);
       const manifestObjectKey = getToolManifestObjectKey(parsedIndex);
@@ -337,76 +268,119 @@ export class PluginRepo {
     return Promise.all(displayIndexes.map((index) => this.getToolManifest(index)));
   }
 
-  async publishToolManifest(record: MarketplaceToolManifestSchemaType) {
-    return this.runWithVersionLock(
-      { pluginId: record.pluginId, version: record.version },
-      async () => {
-        const existingRaw = await MongoMarketplaceTool.findOne({
-          pluginId: record.pluginId,
-          version: record.version
-        }).lean();
-        const existing = existingRaw ? MarketplaceToolIndexZodSchema.parse(existingRaw) : null;
-        if (existing && existing.type !== record.type) {
-          throw new Error(`Marketplace plugin type cannot be changed: ${record.pluginId}`);
-        }
-        const recordToPublish = existing ? { ...record, createTime: existing.createTime } : record;
-        const manifestObjectKey = getToolManifestObjectKey(record);
+  /**
+   * 在单次跨进程版本锁内完成包/附件上传、Manifest 写入与 Mongo 索引提交，
+   * 避免上传入口与 publishToolManifest 两层重复加锁。
+   */
+  async publishToolVersion({
+    pluginId,
+    version,
+    uploadObjects,
+    createRecord
+  }: {
+    pluginId: string;
+    version: string;
+    uploadObjects: () => Promise<void>;
+    createRecord: () => MarketplaceToolManifestSchemaType;
+  }): Promise<MarketplaceToolManifestSchemaType> {
+    return withMarketplaceVersionLock({ pluginId, version }, async ({ assertLeaseValid }) => {
+      assertLeaseValid();
+      await uploadObjects();
+      assertLeaseValid();
 
-        await this.ensureNonOfficialToolIdAvailable(record);
-
-        await uploadJsonToS3({
-          objectKey: manifestObjectKey,
-          data: recordToPublish
-        });
-
-        await MongoMarketplaceTool.updateOne(
-          {
-            pluginId: record.pluginId,
-            version: record.version
-          },
-          {
-            $set: {
-              type: record.type,
-              pluginId: record.pluginId,
-              version: record.version,
-              etag: record.etag,
-              source: record.source,
-              filename: record.filename,
-              updateTime: record.updateTime
-            },
-            $setOnInsert: {
-              createTime: recordToPublish.createTime
-            },
-            $unset: {
-              tool: '',
-              downloadObjectKey: '',
-              downloadUrl: '',
-              readmeUrl: '',
-              readmeUrls: '',
-              size: ''
-            }
-          },
-          {
-            strict: false,
-            upsert: true
-          }
+      const record = createRecord();
+      if (record.pluginId !== pluginId || record.version !== version) {
+        throw new Error(
+          `Marketplace publish record mismatch: expected ${pluginId}@${version}, got ${record.pluginId}@${record.version}`
         );
+      }
 
-        this.invalidateToolCache({
-          pluginId: record.pluginId,
-          version: record.version
-        });
+      await this.publishToolManifestUnlocked(record, assertLeaseValid);
+      return record;
+    });
+  }
 
-        if (existing && existing.etag !== record.etag) {
-          await this.deleteToolAssets({
-            source: existing.source,
-            pluginId: record.pluginId,
-            version: record.version,
-            etag: existing.etag
-          });
-        }
+  async publishToolManifest(record: MarketplaceToolManifestSchemaType) {
+    return withMarketplaceVersionLock(
+      { pluginId: record.pluginId, version: record.version },
+      async ({ assertLeaseValid }) => {
+        await this.publishToolManifestUnlocked(record, assertLeaseValid);
       }
     );
+  }
+
+  private async publishToolManifestUnlocked(
+    record: MarketplaceToolManifestSchemaType,
+    assertLeaseValid: () => void
+  ) {
+    assertLeaseValid();
+
+    const existingRaw = await MongoMarketplaceTool.findOne({
+      pluginId: record.pluginId,
+      version: record.version
+    }).lean();
+    const existing = existingRaw ? MarketplaceToolIndexZodSchema.parse(existingRaw) : null;
+    if (existing && existing.type !== record.type) {
+      throw new Error(`Marketplace plugin type cannot be changed: ${record.pluginId}`);
+    }
+    const recordToPublish = existing ? { ...record, createTime: existing.createTime } : record;
+    const manifestObjectKey = getToolManifestObjectKey(record);
+
+    await this.ensureNonOfficialToolIdAvailable(record);
+
+    assertLeaseValid();
+    await uploadJsonToS3({
+      objectKey: manifestObjectKey,
+      data: recordToPublish
+    });
+
+    assertLeaseValid();
+    await MongoMarketplaceTool.updateOne(
+      {
+        pluginId: record.pluginId,
+        version: record.version
+      },
+      {
+        $set: {
+          type: record.type,
+          pluginId: record.pluginId,
+          version: record.version,
+          etag: record.etag,
+          source: record.source,
+          filename: record.filename,
+          updateTime: record.updateTime
+        },
+        $setOnInsert: {
+          createTime: recordToPublish.createTime
+        },
+        $unset: {
+          tool: '',
+          downloadObjectKey: '',
+          downloadUrl: '',
+          readmeUrl: '',
+          readmeUrls: '',
+          size: ''
+        }
+      },
+      {
+        strict: false,
+        upsert: true
+      }
+    );
+
+    this.invalidateToolCache({
+      pluginId: record.pluginId,
+      version: record.version
+    });
+
+    if (existing && existing.etag !== record.etag) {
+      await this.deleteToolAssets({
+        source: existing.source,
+        pluginId: record.pluginId,
+        version: record.version,
+        etag: existing.etag
+      });
+    }
   }
 
   invalidateToolCache(filter?: { pluginId?: string; version?: string }) {

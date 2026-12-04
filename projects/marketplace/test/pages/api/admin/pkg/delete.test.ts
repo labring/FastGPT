@@ -109,6 +109,34 @@ describe('/api/admin/pkg/delete', () => {
     });
   });
 
+  it('returns 503 when delete fails due to version lock timeout', async () => {
+    const { MarketplaceVersionLockTimeoutError } =
+      await import('../../../../../src/service/plugin/versionLock');
+    deleteMocks.deleteMarketplacePkg.mockRejectedValue(
+      new MarketplaceVersionLockTimeoutError('Marketplace version lock busy for tool-a@1.0.0')
+    );
+
+    const { default: handler } = await import('../../../../../src/pages/api/admin/pkg/delete');
+    const res = createResponse();
+    await handler(
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer marketplace-token' },
+        body: {
+          pluginId: 'tool-a',
+          version: '1.0.0'
+        }
+      } as any,
+      res as any
+    );
+
+    expect(res.statusCode).toBe(503);
+    expect(res.body).toEqual({
+      code: 503,
+      message: 'Marketplace version lock busy for tool-a@1.0.0'
+    });
+  });
+
   it('uses official source by default', async () => {
     deleteMocks.deleteMarketplacePkg.mockResolvedValue({
       pluginId: 'tool-a',

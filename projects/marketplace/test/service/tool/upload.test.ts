@@ -6,9 +6,19 @@ const sdkMocks = vi.hoisted(() => ({
 }));
 
 const repoMocks = vi.hoisted(() => ({
-  publishToolManifest: vi.fn(),
-  runWithVersionLock: vi.fn(
-    async (_target: { pluginId: string; version: string }, fn: () => Promise<unknown>) => fn()
+  publishToolVersion: vi.fn(
+    async ({
+      uploadObjects,
+      createRecord
+    }: {
+      pluginId: string;
+      version: string;
+      uploadObjects: () => Promise<void>;
+      createRecord: () => unknown;
+    }) => {
+      await uploadObjects();
+      return createRecord();
+    }
   )
 }));
 
@@ -70,10 +80,20 @@ const createToolInfo = () => ({
 describe('uploadMarketplacePkg', () => {
   beforeEach(() => {
     sdkMocks.parsePkg.mockReset();
-    repoMocks.publishToolManifest.mockReset();
-    repoMocks.runWithVersionLock.mockReset();
-    repoMocks.runWithVersionLock.mockImplementation(
-      async (_target: { pluginId: string; version: string }, fn: () => Promise<unknown>) => fn()
+    repoMocks.publishToolVersion.mockReset();
+    repoMocks.publishToolVersion.mockImplementation(
+      async ({
+        uploadObjects,
+        createRecord
+      }: {
+        pluginId: string;
+        version: string;
+        uploadObjects: () => Promise<void>;
+        createRecord: () => unknown;
+      }) => {
+        await uploadObjects();
+        return createRecord();
+      }
     );
     Object.values(s3Mocks).forEach((mock) => {
       if (typeof mock === 'function' && 'mockClear' in mock) {
@@ -102,8 +122,14 @@ describe('uploadMarketplacePkg', () => {
     ]);
     s3Mocks.uploadPkgToS3.mockResolvedValue(undefined);
     s3Mocks.uploadBufferToS3.mockResolvedValue(undefined);
-    repoMocks.publishToolManifest.mockResolvedValue(undefined);
     dataMocks.refreshToolList.mockResolvedValue(undefined);
+
+    let publishedRecord: unknown;
+    repoMocks.publishToolVersion.mockImplementationOnce(async ({ uploadObjects, createRecord }) => {
+      await uploadObjects();
+      publishedRecord = createRecord();
+      return publishedRecord;
+    });
 
     const { uploadMarketplacePkg } = await import('../../../src/service/tool/upload');
     const result = await uploadMarketplacePkg({
@@ -139,11 +165,13 @@ describe('uploadMarketplacePkg', () => {
       filename: 'README.zh-CN.md',
       contentType: 'text/plain'
     });
-    expect(repoMocks.runWithVersionLock).toHaveBeenCalledWith(
-      { pluginId: 'tool-a', version: '1.2.3' },
-      expect.any(Function)
-    );
-    expect(repoMocks.publishToolManifest).toHaveBeenCalledWith(
+    expect(repoMocks.publishToolVersion).toHaveBeenCalledWith({
+      pluginId: 'tool-a',
+      version: '1.2.3',
+      uploadObjects: expect.any(Function),
+      createRecord: expect.any(Function)
+    });
+    expect(publishedRecord).toEqual(
       expect.objectContaining({
         type: 'tool',
         pluginId: 'tool-a',
@@ -172,6 +200,99 @@ describe('uploadMarketplacePkg', () => {
     });
   });
 
+  it('waits for late-finishing pkg upload to settle before failing and releasing the version lock when an asset upload fails', async () => {
+    const tool = createToolInfo();
+    sdkMocks.parsePkg.mockResolvedValue([
+      {
+        info: tool,
+        files: {
+          readme: createFile('README.md', '# readme')
+        }
+      },
+      null
+    ]);
+
+    const s3Objects = new Map<string, string>();
+    let resolvePkgUpload!: () => void;
+    const pkgUploadDeferred = new Promise<void>((resolve) => {
+      resolvePkgUpload = resolve;
+    });
+    const events: string[] = [];
+
+    s3Mocks.uploadPkgToS3.mockImplementationOnce(async ({ objectKey }: { objectKey: string }) => {
+      events.push('pkg:start');
+      await pkgUploadDeferred;
+      s3Objects.set(objectKey, 'late-pkg');
+      events.push('pkg:written');
+    });
+    s3Mocks.uploadBufferToS3.mockImplementationOnce(async () => {
+      events.push('asset:fail');
+      throw new Error('Asset upload failed');
+    });
+
+    let lockReleased = false;
+    let createRecordCalled = false;
+    repoMocks.publishToolVersion.mockImplementationOnce(async ({ uploadObjects, createRecord }) => {
+      events.push('lock:acquired');
+      try {
+        await uploadObjects();
+        createRecordCalled = true;
+        return createRecord();
+      } finally {
+        lockReleased = true;
+        events.push('lock:released');
+      }
+    });
+
+    const { uploadMarketplacePkg } = await import('../../../src/service/tool/upload');
+
+    let uploadSettled = false;
+    const uploadPromise = uploadMarketplacePkg({
+      buffer: Buffer.from('pkg'),
+      source: 'official'
+    }).then(
+      () => {
+        uploadSettled = true;
+        return { status: 'resolved' as const };
+      },
+      (error: unknown) => {
+        uploadSettled = true;
+        return { status: 'rejected' as const, error };
+      }
+    );
+
+    // 附件已立即失败，但在途的 pkg 写入尚未结束，锁与上传调用都不得提前退出。
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(events).toEqual(['lock:acquired', 'pkg:start', 'asset:fail']);
+    expect(lockReleased).toBe(false);
+    expect(uploadSettled).toBe(false);
+
+    // 让在途的 pkg 写入完成，随后锁才释放并抛出附件失败；后续删除即可彻底清空不再复活。
+    resolvePkgUpload();
+    const outcome = await uploadPromise;
+
+    expect(outcome.status).toBe('rejected');
+    if (outcome.status === 'rejected') {
+      expect(outcome.error).toBeInstanceOf(Error);
+      expect((outcome.error as Error).message).toBe('Asset upload failed');
+    }
+    expect(lockReleased).toBe(true);
+    expect(createRecordCalled).toBe(false);
+    expect(dataMocks.refreshToolList).not.toHaveBeenCalled();
+    expect(events).toEqual([
+      'lock:acquired',
+      'pkg:start',
+      'asset:fail',
+      'pkg:written',
+      'lock:released'
+    ]);
+
+    // 模拟锁释放后紧接着的删除清理：由于所有在途写入已结束，清理后对象不会再次出现。
+    s3Objects.delete('pkgs/official/tool-a@1.2.3@etag-123.pkg');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(s3Objects.size).toBe(0);
+  });
+
   it('formats parser reason when pkg parsing fails', async () => {
     sdkMocks.parsePkg.mockResolvedValue([null, { reason: 'Invalid manifest' }]);
 
@@ -181,7 +302,7 @@ describe('uploadMarketplacePkg', () => {
       'Invalid manifest'
     );
     expect(s3Mocks.uploadPkgToS3).not.toHaveBeenCalled();
-    expect(repoMocks.publishToolManifest).not.toHaveBeenCalled();
+    expect(repoMocks.publishToolVersion).not.toHaveBeenCalled();
   });
 
   it('rejects unsupported pkg types', async () => {

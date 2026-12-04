@@ -116,11 +116,14 @@ export const uploadMarketplacePkg = async ({
   });
   const downloadUrl = getPkgDownloadURLByKey(pkgObjectKey);
 
-  // 在同版本互斥锁内串行执行对象上传与索引发布，防止与并发删除重叠导致已发布索引指向缺失对象。
-  const record = await pluginRepo.runWithVersionLock(
-    { pluginId: tool.pluginId, version: tool.version },
-    async () => {
-      await Promise.all([
+  // 通过单一仓储入口在跨进程版本锁内完成对象上传与索引发布；
+  // 并发上传使用 Promise.allSettled，确保即使部分附件失败也会等所有在途写入结束后再释放锁，
+  // 防止晚完成的包写入在后续删除成功后恢复对象。
+  const record = await pluginRepo.publishToolVersion({
+    pluginId: tool.pluginId,
+    version: tool.version,
+    uploadObjects: async () => {
+      const uploadTasks: Array<Promise<void>> = [
         uploadPkgToS3({
           objectKey: pkgObjectKey,
           buffer,
@@ -164,10 +167,19 @@ export const uploadMarketplacePkg = async ({
             etag: tool.etag
           })
         )
-      ]);
+      ];
 
+      const uploadResults = await Promise.allSettled(uploadTasks);
+      const failedUpload = uploadResults.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected'
+      );
+      if (failedUpload) {
+        throw failedUpload.reason;
+      }
+    },
+    createRecord: () => {
       const now = new Date();
-      const nextRecord = MarketplaceToolManifestZodSchema.parse({
+      return MarketplaceToolManifestZodSchema.parse({
         type: parsedPkg.info.type,
         pluginId: tool.pluginId,
         version: tool.version,
@@ -183,11 +195,8 @@ export const uploadMarketplacePkg = async ({
         createTime: now,
         updateTime: now
       });
-
-      await pluginRepo.publishToolManifest(nextRecord);
-      return nextRecord;
     }
-  );
+  });
 
   await refreshToolList();
 
