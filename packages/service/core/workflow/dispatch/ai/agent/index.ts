@@ -76,7 +76,6 @@ export type DispatchAgentModuleProps = ModuleDispatchProps<{
   [NodeInputKeyEnum.aiChatReasoningEffort]?: ReasoningEffort;
   [NodeInputKeyEnum.fileUrlList]?: string[];
   [NodeInputKeyEnum.aiModelId]?: string;
-  [NodeInputKeyEnum.aiModel]?: string;
   [NodeInputKeyEnum.aiSystemPrompt]: string;
 
   [NodeInputKeyEnum.selectedTools]?: AgentToolType[];
@@ -91,14 +90,10 @@ export type DispatchAgentModuleProps = ModuleDispatchProps<{
   [NodeInputKeyEnum.datasetSearchEmbeddingWeight]?: number;
   [NodeInputKeyEnum.datasetSearchUsingReRank]?: boolean;
   [NodeInputKeyEnum.datasetSearchRerankModelId]?: string;
-  /** @deprecated */
-  [NodeInputKeyEnum.datasetSearchRerankModel]?: string;
   [NodeInputKeyEnum.datasetSearchRerankWeight]?: number;
   [NodeInputKeyEnum.datasetSearchRerankCandidateNum]?: number;
   [NodeInputKeyEnum.datasetSearchUsingExtensionQuery]?: boolean;
   [NodeInputKeyEnum.datasetSearchExtensionModelId]?: string;
-  /** @deprecated */
-  [NodeInputKeyEnum.datasetSearchExtensionModel]?: string;
   [NodeInputKeyEnum.datasetSearchExtensionBg]?: string;
   [NodeInputKeyEnum.collectionFilterMatch]?: string;
   [NodeInputKeyEnum.authTmbId]?: boolean;
@@ -138,7 +133,6 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
       useAgentSandbox = false,
       sandboxEntrypoint,
       modelId,
-      model,
       isResponseAnswerText = true,
       aiChatReasoning
     }
@@ -168,11 +162,8 @@ export const dispatchRunAgent = async (props: DispatchAgentModuleProps): Promise
   const agentModel = await loadWorkflowModelResource({
     appTeamId: runningAppInfo.teamId,
     userInfo: runningUserInfo,
-    modelId,
-    model
+    modelId
   });
-  // 旧 params.model 仅保留给兼容读取；Agent 请求链使用规范化 modelData。
-  props.params.model = agentModel.model;
   props.params.aiChatVision = !!(props.params.aiChatVision && agentModel.config.vision);
   props.params.aiChatAudio = !!(props.params.aiChatAudio && agentModel.config.audio);
   props.params.aiChatVideo = !!(props.params.aiChatVideo && agentModel.config.video);

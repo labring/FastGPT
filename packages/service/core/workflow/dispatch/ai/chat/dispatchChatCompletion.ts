@@ -39,7 +39,6 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
     usageId,
     params: {
       modelId,
-      model,
       temperature,
       maxToken,
       history = 6,
@@ -74,8 +73,7 @@ export const dispatchChatCompletion = async (props: ChatProps): Promise<ChatResp
   const modelConstantsData = await loadWorkflowModelResource({
     appTeamId: runningAppInfo.teamId,
     userInfo: runningUserInfo,
-    modelId,
-    model
+    modelId
   });
 
   try {

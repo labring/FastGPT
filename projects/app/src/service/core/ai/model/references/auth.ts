@@ -111,7 +111,7 @@ export const prepareTeamModelReplacement = async (
     )
   );
   const resolveTarget = (reference: ModelReferenceType, type: ModelTypeEnum) => {
-    const source = lookup.find(reference, type);
+    const source = lookup.find(reference);
     if (body.mode === 'invalid') {
       return source ? undefined : targetsByType.get(type);
     }
@@ -123,7 +123,6 @@ export const prepareTeamModelReplacement = async (
     assertCanContinue,
     resolveTarget,
     findModel: lookup.find,
-    isKnownModelId: (id: string) => lookup.byId.has(normalizeEntityId(id)),
     matchesAppModelId: (id: string) => {
       if (body.mode === 'invalid') return lookup.isMissingModelId(id);
       const target = targetsBySource.get(id);

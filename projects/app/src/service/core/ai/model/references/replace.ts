@@ -619,7 +619,6 @@ const replacePublishedApp = async ({
       chatConfig: version.chatConfig,
       referenceNodes: normalizedBefore.nodes,
       resolveTarget: plan.resolveTarget,
-      isKnownModelId: plan.isKnownModelId,
       getSelectedToolModelKeys
     });
     const { replacedReferences, skippedReferences } = next;

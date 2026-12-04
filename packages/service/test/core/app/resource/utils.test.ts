@@ -312,7 +312,7 @@ describe('extractAppResources', () => {
     ]);
   });
 
-  it('maps legacy model fields via system catalog when canonical modelId is absent and ignores unknown legacy names', () => {
+  it('ignores legacy model-name-only fields when canonical modelId is absent', () => {
     const resources = extractAppResources({
       nodes: [
         createNode({
@@ -335,9 +335,7 @@ describe('extractAppResources', () => {
       } as any
     });
 
-    expect(resources.filter((resource) => resource.type === 'model')).toEqual([
-      { type: 'model', id: '68ad85a7463006c963799a68' }
-    ]);
+    expect(resources.filter((resource) => resource.type === 'model')).toEqual([]);
   });
 
   it('records selected workflow apps as tool resources', () => {
@@ -482,7 +480,6 @@ describe('resolveStoredAppResources', () => {
 
   it('extracts BSON ObjectId model references and ignores whitespace-only model IDs', () => {
     const canonicalId = new Types.ObjectId('65f000000000000000000111');
-    const legacyId = new Types.ObjectId('65f000000000000000000222');
     const selectorId = new Types.ObjectId('65f000000000000000000333');
     expect(
       extractAppResources({
@@ -516,20 +513,6 @@ describe('resolveStoredAppResources', () => {
             ]
           },
           {
-            nodeId: 'chat-legacy-bson',
-            name: 'Chat Legacy BSON',
-            flowNodeType: FlowNodeTypeEnum.chatNode,
-            outputs: [],
-            inputs: [
-              {
-                key: NodeInputKeyEnum.aiModel,
-                label: 'Model',
-                renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
-                value: legacyId
-              }
-            ]
-          },
-          {
             nodeId: 'custom-bson-selector',
             name: 'Custom BSON',
             flowNodeType: FlowNodeTypeEnum.pluginInput,
@@ -547,7 +530,6 @@ describe('resolveStoredAppResources', () => {
       })
     ).toEqual([
       { type: 'model', id: canonicalId.toHexString() },
-      { type: 'model', id: legacyId.toHexString() },
       { type: 'model', id: selectorId.toHexString() }
     ]);
   });

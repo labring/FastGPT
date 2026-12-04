@@ -200,16 +200,6 @@ describe('workflow resource context', () => {
       ).resolves.toMatchObject({ modelId: 'model-1' });
       expect(mocks.assertAuthModels).not.toHaveBeenCalled();
 
-      // legacy model 命中快照时直接放行
-      await expect(
-        loadWorkflowModelResource({
-          model: 'legacy-hit',
-          appTeamId: 'team-1',
-          userInfo: { teamId: 'team-1', tmbId: 'tmb-1' }
-        })
-      ).resolves.toMatchObject({ modelId: 'model-1' });
-      expect(mocks.assertAuthModels).not.toHaveBeenCalled();
-
       await expect(
         loadWorkflowModelResource({
           modelId: 'missing-model',
@@ -334,27 +324,6 @@ describe('workflow resource context', () => {
           : expect(loaded).rejects.toBe(AppErrEnum.unAuthApp);
       });
     }
-  });
-
-  it('authorizes legacy model references against member permissions when snapshot misses', async () => {
-    const context = createWorkflowResourceContext({ resources: [] });
-
-    await runWithResourceContext(context, async () => {
-      await expect(
-        loadWorkflowModelResource({
-          model: 'legacy-llm',
-          appTeamId: 'team-1',
-          userInfo: { teamId: 'team-1', tmbId: 'tmb-1' }
-        })
-      ).resolves.toMatchObject({ modelId: 'model-1' });
-    });
-
-    expect(mocks.assertAuthModels).toHaveBeenCalledExactlyOnceWith({
-      actor: { teamId: 'team-1', tmbId: 'tmb-1', isRoot: false },
-      modelIds: ['model-1'],
-      action: 'use',
-      handle: expect.anything()
-    });
   });
 
   it('authorizes snapshot-missed models against runner userInfo.teamId instead of appTeamId in cross-team calls', async () => {

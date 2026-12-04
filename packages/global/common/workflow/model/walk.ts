@@ -27,14 +27,13 @@ type WorkflowModelReferenceSource =
 
 type WorkflowModelReferenceCallback = (params: {
   source: WorkflowModelReferenceSource;
-  reference: { modelId?: unknown; model?: unknown };
+  reference: { modelId?: unknown };
   type: ModelTypeEnum;
   input?: FlowNodeInputItemType;
   referenceInput?: FlowNodeInputItemType;
   node?: StoreNodeItemType;
   config?: Record<string, unknown>;
   slot?: (typeof workflowSystemModelSlots)[number];
-  legacyInputs?: FlowNodeInputItemType[];
   agentTool?: AgentSelectedToolModelEntry;
   isReferenceInput: (input: FlowNodeInputItemType) => boolean;
 }) => boolean | void;
@@ -100,7 +99,7 @@ const walkChatConfigReferences = ({
     if (
       onReference({
         source: 'chatConfig',
-        reference: chatConfig.questionGuide,
+        reference: { modelId: chatConfig.questionGuide.modelId },
         type: ModelTypeEnum.llm,
         config: chatConfig.questionGuide,
         isReferenceInput: () => false
@@ -114,7 +113,7 @@ const walkChatConfigReferences = ({
     return Boolean(
       onReference({
         source: 'chatConfig',
-        reference: chatConfig.ttsConfig,
+        reference: { modelId: chatConfig.ttsConfig.modelId },
         type: ModelTypeEnum.tts,
         config: chatConfig.ttsConfig,
         isReferenceInput: () => false
@@ -185,12 +184,11 @@ export const walkWorkflowModelReferences = ({
       nodeInputIsReference(getReferenceInput(input));
 
     for (const slot of workflowSystemModelSlots) {
-      const { modelIdInputs, legacyInputs } = getWorkflowNodeModelInputs({
+      const { modelIdInputs } = getWorkflowNodeModelInputs({
         node: { flowNodeType: node.flowNodeType, inputs: validInputs },
         slot
       });
-      const effectiveInputs = modelIdInputs.length > 0 ? modelIdInputs : legacyInputs;
-      for (const input of effectiveInputs) {
+      for (const input of modelIdInputs) {
         if (isReferenceInput(input)) {
           onSkippedReference?.();
           continue;
@@ -198,15 +196,11 @@ export const walkWorkflowModelReferences = ({
         if (
           onReference({
             source: 'systemInput',
-            reference: {
-              modelId: input.key === slot.modelIdKey ? input.value : undefined,
-              model: input.key === slot.legacyKey ? input.value : legacyInputs[0]?.value
-            },
+            reference: { modelId: input.value },
             type: slot.type,
             input,
             node,
             slot,
-            legacyInputs,
             isReferenceInput
           })
         ) {
@@ -255,7 +249,7 @@ export const walkWorkflowModelReferences = ({
         if (
           onReference({
             source: 'legacyConfig',
-            reference: input.value,
+            reference: { modelId: input.value.modelId },
             type,
             input,
             node,
@@ -280,10 +274,7 @@ export const walkWorkflowModelReferences = ({
         if (
           onReference({
             source: 'datasetConfig',
-            reference: {
-              modelId: paramsInput.value[slot.modelIdKey],
-              model: paramsInput.value[slot.legacyKey]
-            },
+            reference: { modelId: paramsInput.value[slot.modelIdKey] },
             type: slot.type,
             input: paramsInput,
             node,
@@ -315,10 +306,7 @@ export const walkWorkflowModelReferences = ({
         if (
           onReference({
             source: 'agentToolConfig',
-            reference: {
-              modelId: entry.value,
-              model: undefined
-            },
+            reference: { modelId: entry.value },
             type: ModelTypeEnum.llm,
             input: selectedToolsInput,
             node,

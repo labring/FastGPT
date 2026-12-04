@@ -45,7 +45,7 @@ export const isWorkflowModelExpression = (value: unknown) =>
   typeof value === 'string' && /^\{\{.*\}\}$/.test(value);
 
 /** 识别 BSON ObjectId 类对象并返回小写 24 位十六进制 ID，无数据库驱动依赖。 */
-export const readBsonObjectId = (value: unknown): string | undefined => {
+const readBsonObjectId = (value: unknown): string | undefined => {
   if (!isPlainRecord(value)) return undefined;
   const bsonType = '_bsontype' in value ? value._bsontype : undefined;
   if (bsonType !== 'ObjectId' && bsonType !== 'ObjectID') return undefined;

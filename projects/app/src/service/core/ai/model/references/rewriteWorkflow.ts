@@ -1,13 +1,7 @@
 import { cloneDeep } from 'lodash-es';
-import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { SelectedToolModelKeysResolver } from '@fastgpt/global/common/workflow/model/agentTool';
-import {
-  extractStaticModelId,
-  readBsonObjectId
-} from '@fastgpt/global/common/workflow/model/parse';
 import { walkWorkflowModelReferences } from '@fastgpt/global/common/workflow/model/walk';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
@@ -21,7 +15,6 @@ export const rewritePublishedWorkflow = ({
   chatConfig: sourceChatConfig,
   referenceNodes,
   resolveTarget,
-  isKnownModelId,
   getSelectedToolModelKeys
 }: {
   nodes: StoreNodeItemType[];
@@ -31,7 +24,6 @@ export const rewritePublishedWorkflow = ({
     reference: ModelReferenceType,
     type: ModelTypeEnum
   ) => AIModelDataType | undefined;
-  isKnownModelId: (id: string) => boolean;
   getSelectedToolModelKeys: SelectedToolModelKeysResolver;
 }) => {
   const nodes = cloneDeep(sourceNodes);
@@ -39,7 +31,7 @@ export const rewritePublishedWorkflow = ({
   let skippedReferences = 0;
   const replacements: ModelReplacement[] = [];
 
-  const getTarget = (value: { modelId?: unknown; model?: unknown }, type: ModelTypeEnum) => {
+  const getTarget = (value: { modelId?: unknown }, type: ModelTypeEnum) => {
     const reference = getStaticModelReference(value);
     if (!reference) {
       skippedReferences++;
@@ -49,43 +41,19 @@ export const rewritePublishedWorkflow = ({
     if (target) replacements.push({ source: reference, target });
     return target;
   };
-  const getSelectorTarget = (value: unknown) => {
-    const objectId = readBsonObjectId(value);
-    if (objectId) {
-      const reference: ModelReferenceType = { modelId: objectId };
-      const target = resolveTarget(reference, ModelTypeEnum.llm);
-      if (target) replacements.push({ source: reference, target });
-      return target;
-    }
-    const rawId = extractStaticModelId(value);
-    if (!rawId) {
-      skippedReferences++;
-      return;
-    }
-    const normalizedId = normalizeEntityId(rawId);
-    const reference: ModelReferenceType = isKnownModelId(normalizedId)
-      ? { modelId: normalizedId }
-      : { model: rawId };
-    const target = resolveTarget(reference, ModelTypeEnum.llm);
-    if (target) replacements.push({ source: reference, target });
-    return target;
-  };
 
   const replaceConfigReference = ({
     config,
     modelIdKey,
-    legacyKey,
     type
   }: {
     config: Record<string, unknown>;
     modelIdKey: string;
-    legacyKey: string;
     type: ModelTypeEnum;
   }) => {
-    const target = getTarget({ modelId: config[modelIdKey], model: config[legacyKey] }, type);
+    const target = getTarget({ modelId: config[modelIdKey] }, type);
     if (!target) return;
     config[modelIdKey] = target.modelId;
-    if (!isEmptyModelValue(config[legacyKey])) config[legacyKey] = target.model;
     if (target.type === ModelTypeEnum.tts) {
       config.voice = target.config.voices.find(({ value }) => value.trim())?.value;
     }
@@ -100,35 +68,16 @@ export const rewritePublishedWorkflow = ({
     onSkippedReference: () => {
       skippedReferences++;
     },
-    onReference: ({
-      source,
-      reference,
-      type,
-      input,
-      node,
-      config,
-      slot,
-      legacyInputs,
-      agentTool,
-      isReferenceInput
-    }) => {
-      if (source === 'systemInput' && input && node && slot) {
+    onReference: ({ source, reference, type, input, config, slot, agentTool }) => {
+      if (source === 'systemInput' && input) {
         const target = getTarget(reference, type);
         if (!target) return;
-        if (input.key === slot.modelIdKey) {
-          input.value = target.modelId;
-          legacyInputs?.forEach((legacy) => {
-            if (!isReferenceInput(legacy)) legacy.value = target.model;
-          });
-        } else {
-          input.value = target.model;
-          node.inputs.push({ ...input, key: slot.modelIdKey, value: target.modelId });
-        }
+        input.value = target.modelId;
         return;
       }
 
       if (source === 'customSelector' && input) {
-        const target = getSelectorTarget(reference.modelId);
+        const target = getTarget(reference, ModelTypeEnum.llm);
         if (!target) return;
         if (
           (input.value === undefined || input.value === null) &&
@@ -144,7 +93,7 @@ export const rewritePublishedWorkflow = ({
 
       if (source === 'legacyConfig' || source === 'chatConfig') {
         if (!config) return;
-        replaceConfigReference({ config, modelIdKey: 'modelId', legacyKey: 'model', type });
+        replaceConfigReference({ config, modelIdKey: 'modelId', type });
         return;
       }
 
@@ -152,14 +101,13 @@ export const rewritePublishedWorkflow = ({
         replaceConfigReference({
           config,
           modelIdKey: slot.modelIdKey,
-          legacyKey: slot.legacyKey,
           type
         });
         return;
       }
 
       if (source === 'agentToolConfig' && agentTool) {
-        const target = getSelectorTarget(agentTool.value);
+        const target = getTarget({ modelId: agentTool.value }, ModelTypeEnum.llm);
         if (!target) return;
         if (agentTool.valueSource === 'config') {
           if (config) config[agentTool.inputKey] = target.modelId;

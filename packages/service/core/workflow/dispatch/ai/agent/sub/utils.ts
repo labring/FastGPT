@@ -161,12 +161,10 @@ export const getAgentDatasetParams = (
     embeddingWeight: params[NodeInputKeyEnum.datasetSearchEmbeddingWeight],
     usingReRank: params[NodeInputKeyEnum.datasetSearchUsingReRank],
     rerankModelId: params[NodeInputKeyEnum.datasetSearchRerankModelId],
-    rerankModel: params[NodeInputKeyEnum.datasetSearchRerankModel],
     rerankWeight: params[NodeInputKeyEnum.datasetSearchRerankWeight],
     rerankCandidateNum: params[NodeInputKeyEnum.datasetSearchRerankCandidateNum],
     datasetSearchUsingExtensionQuery: params[NodeInputKeyEnum.datasetSearchUsingExtensionQuery],
     datasetSearchExtensionModelId: params[NodeInputKeyEnum.datasetSearchExtensionModelId],
-    datasetSearchExtensionModel: params[NodeInputKeyEnum.datasetSearchExtensionModel],
     datasetSearchExtensionBg: params[NodeInputKeyEnum.datasetSearchExtensionBg],
     collectionFilterMatch: params[NodeInputKeyEnum.collectionFilterMatch],
     [NodeInputKeyEnum.authTmbId]: params[NodeInputKeyEnum.authTmbId]

@@ -1139,28 +1139,15 @@ describe('replace team model references', () => {
     expect(saved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
   });
 
-  it('preserves valid BSON ObjectId models during stale snapshot healing and legacy-field replacement', async () => {
+  it('preserves valid BSON ObjectId models during stale snapshot healing and sibling replacement', async () => {
     const { activeLlm, textLlm, invalidTargets } = createModels();
     const { appId: healAppId, published: healPublished } = await createPublishedApp({
       nodes: [chatNode('bson-valid', new Types.ObjectId(activeLlm.modelId))],
       modelIds: [activeLlm.modelId, 'stale-removed-llm']
     });
-    const { appId: legacyAppId } = await createPublishedApp({
+    const { appId: mixedAppId } = await createPublishedApp({
       nodes: [
-        {
-          nodeId: 'legacy-bson-valid',
-          name: 'Legacy BSON',
-          flowNodeType: FlowNodeTypeEnum.chatNode,
-          outputs: [],
-          inputs: [
-            {
-              key: NodeInputKeyEnum.aiModel,
-              label: 'Model',
-              renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
-              value: new Types.ObjectId(textLlm.modelId)
-            }
-          ]
-        },
+        chatNode('bson-valid-sibling', new Types.ObjectId(textLlm.modelId)),
         chatNode('expired-sibling', 'removed-llm')
       ],
       modelIds: [textLlm.modelId, 'removed-llm']
@@ -1175,7 +1162,7 @@ describe('replace team model references', () => {
     expect(String(healed.version._id)).toBe(String(healPublished._id));
     expect(healed.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
 
-    const replaced = await readPublished(legacyAppId);
+    const replaced = await readPublished(mixedAppId);
     expect(String(replaced.version.nodes[0].inputs[0].value)).toBe(textLlm.modelId);
     expect(replaced.version.nodes[1].inputs[0].value).toBe(activeLlm.modelId);
     expect(replaced.version.resources).toEqual(
