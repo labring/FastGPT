@@ -143,14 +143,16 @@ describe('admin system model API schemas', () => {
       }).modelData.pricing
     ).toEqual({ type: 'characters', unitPrice: 15 });
 
-    // 历史系统模型 JSON 导入兼容 4.17.6 未带 type 的纯 unitPrice 配置，并归一化为 characters。
-    expect(
-      ImportedSystemModelSchema.parse({
-        ...baseModel,
-        modelId,
-        pricing: { unitPrice: 15 }
-      }).pricing
-    ).toEqual({ type: 'characters', unitPrice: 15 });
+    // 历史系统模型 JSON 导入兼容 4.17.6 未带 type 的纯 unitPrice 配置，剥离无关扩展字段并归一化为 characters。
+    for (const legacyPricing of [{ unitPrice: 15 }, { unitPrice: 15, extraLegacyField: 'drop' }]) {
+      expect(
+        ImportedSystemModelSchema.parse({
+          ...baseModel,
+          modelId,
+          pricing: legacyPricing
+        }).pricing
+      ).toEqual({ type: 'characters', unitPrice: 15 });
+    }
     expect(
       ImportedSystemModelSchema.parse({
         ...baseModel,
@@ -170,7 +172,6 @@ describe('admin system model API schemas', () => {
       { inputPrice: 10 },
       { outputPrice: 20 },
       { unitPrice: 15, inputPrice: 10 },
-      { unitPrice: 15, extraLegacyField: 'drop' },
       { tiers: [{ inputPrice: 1, outputPrice: 2 }] },
       { type: 'duration', unitPrice: 15 }
     ]) {
