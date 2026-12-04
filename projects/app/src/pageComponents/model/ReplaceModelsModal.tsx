@@ -43,6 +43,7 @@ import {
 import {
   ReplaceModelReferencesBodySchema,
   type ModelImpactItem,
+  type ModelImpactSummaryResponse,
   type ModelReferenceSourcesResponse,
   type ReplaceModelReferencesBody
 } from '@fastgpt/global/openapi/core/ai/model/references';
@@ -101,7 +102,13 @@ export const loadModelReferenceStatus = async () => {
 export type ModelReferenceStatus = Awaited<ReturnType<typeof loadModelReferenceStatus>>;
 type Submission =
   | { status: 'submitting' }
-  | { status: 'refreshing'; completed: boolean; previousStatus: ModelReferenceStatus }
+  | {
+      status: 'refreshing';
+      completed: boolean;
+      previousStatus: ModelReferenceStatus;
+      previousSpecificData?: ModelImpactSummaryResponse;
+      previousInvalidData?: ModelImpactSummaryResponse;
+    }
   | { status: 'closing' };
 
 const invalidFields = [
@@ -217,12 +224,27 @@ export default function ReplaceModelsModal({
     read: getInvalidModelImpactSummary
   });
   const impactQuery = activeTab === 'invalid' ? invalidQuery : specificQuery;
-  const impactById = new Map(specificQuery.data?.items.map((item) => [item.modelId, item]));
-  const invalidNeedsEmbedding = (invalidQuery.data?.embeddingDatasetCount ?? 0) > 0;
+  const displaySpecificData =
+    specificQuery.data ??
+    (submission?.status === 'refreshing' ? submission.previousSpecificData : undefined);
+  const displayInvalidData =
+    invalidQuery.data ??
+    (submission?.status === 'refreshing' ? submission.previousInvalidData : undefined);
+  const impactById = new Map(displaySpecificData?.items.map((item) => [item.modelId, item]));
+  const invalidNeedsEmbedding = (displayInvalidData?.embeddingDatasetCount ?? 0) > 0;
+  const displaySpecificIds =
+    specificIds ??
+    (submitting
+      ? activeTab === 'disabled'
+        ? visibleStatus?.disabledIds
+        : activeTab === 'upcoming'
+          ? visibleStatus?.upcomingIds
+          : undefined
+      : undefined);
 
   const fixedRows: ReplacementRow[] =
     activeTab === 'disabled' || activeTab === 'upcoming'
-      ? (specificIds ?? []).flatMap((modelId) => {
+      ? (displaySpecificIds ?? []).flatMap((modelId) => {
           const expectedStatus = activeTab === 'disabled' ? 'disabled' : 'upcoming_deprecation';
           if (impactById.get(modelId)?.status !== expectedStatus) return [];
           const targetModelId =
@@ -309,7 +331,13 @@ export default function ReplaceModelsModal({
       title: completed ? t('config_model:replace_success') : t('config_model:replace_failed'),
       description: typeof description === 'string' ? description : undefined
     });
-    setSubmission({ status: 'refreshing', completed, previousStatus: status });
+    setSubmission({
+      status: 'refreshing',
+      completed,
+      previousStatus: status,
+      previousSpecificData: specificQuery.data,
+      previousInvalidData: invalidQuery.data
+    });
     onSubmitted();
   };
 
@@ -504,13 +532,16 @@ export default function ReplaceModelsModal({
                       )
                     }
                   />
-                  {sourceModelId && specificQuery.loading && <Skeleton h={4} w="155px" mt={1} />}
-                  {sourceModelId && specificQuery.loaded && (
-                    <ImpactCounts
-                      appCount={impactById.get(sourceModelId)?.appCount ?? 0}
-                      datasetCount={impactById.get(sourceModelId)?.datasetCount ?? 0}
-                    />
+                  {sourceModelId && !submitting && specificQuery.loading && (
+                    <Skeleton h={4} w="155px" mt={1} />
                   )}
+                  {sourceModelId &&
+                    (specificQuery.loaded || (submitting && !!displaySpecificData)) && (
+                      <ImpactCounts
+                        appCount={impactById.get(sourceModelId)?.appCount ?? 0}
+                        datasetCount={impactById.get(sourceModelId)?.datasetCount ?? 0}
+                      />
+                    )}
                 </Box>
                 <Flex minW={0} align="center" gap={2}>
                   <Box minW={0} flex={1}>
@@ -588,13 +619,13 @@ export default function ReplaceModelsModal({
 
   const invalidPanel = sources && (
     <>
-      {statusLoading || invalidQuery.loading ? (
+      {!submitting && (statusLoading || invalidQuery.loading) ? (
         <MyBox isLoading h="100%" minH="160px" />
-      ) : invalidQuery.error ? (
+      ) : !submitting && invalidQuery.error ? (
         <Button variant="link" onClick={invalidQuery.refresh}>
           {t('config_model:replace_impact_retry')}
         </Button>
-      ) : !invalidQuery.data?.items.length ? (
+      ) : !displayInvalidData?.items.length ? (
         <EmptyTip
           mt={0}
           h="100%"
@@ -608,8 +639,8 @@ export default function ReplaceModelsModal({
         <>
           <Box mb={2}>
             <ImpactCounts
-              appCount={invalidQuery.data.appCount}
-              datasetCount={invalidQuery.data.datasetCount}
+              appCount={displayInvalidData.appCount}
+              datasetCount={displayInvalidData.datasetCount}
             />
           </Box>
           <TableHeading
@@ -658,7 +689,8 @@ export default function ReplaceModelsModal({
         borderRadius="10px"
         title={title}
         aria-label={title}
-        isLoading={statusLoading || submitting}
+        // 仅首次无数据时展示弹窗级 loading；确认提交与提交后刷新仅在底部按钮展示 loading。
+        isLoading={statusLoading && !sources}
         closeOnEsc={!submitting}
         closeOnOverlayClick={!submitting}
         showCloseButton={!submitting}
@@ -679,7 +711,7 @@ export default function ReplaceModelsModal({
             <Button
               minW="64px"
               size="sm"
-              isDisabled={!sources || !body}
+              isDisabled={!submitting && (!sources || !body)}
               isLoading={submitting}
               onClick={onReplace}
             >
@@ -707,6 +739,7 @@ export default function ReplaceModelsModal({
             flexDirection="column"
             flex="1 1 0"
             minH={0}
+            pointerEvents={submitting ? 'none' : undefined}
             colorScheme="primary"
             isFitted
             isLazy
@@ -746,8 +779,8 @@ export default function ReplaceModelsModal({
                   renderFixedRowsPanel({
                     rows: fixedRows,
                     impactById,
-                    loading: statusLoading || specificQuery.loading,
-                    error: specificQuery.error,
+                    loading: !submitting && (statusLoading || specificQuery.loading),
+                    error: submitting ? undefined : specificQuery.error,
                     onRetry: specificQuery.refresh,
                     emptyText: t('config_model:replace_no_disabled_models'),
                     tag: 'disabled',
@@ -763,8 +796,8 @@ export default function ReplaceModelsModal({
                   renderFixedRowsPanel({
                     rows: fixedRows,
                     impactById,
-                    loading: statusLoading || specificQuery.loading,
-                    error: specificQuery.error,
+                    loading: !submitting && (statusLoading || specificQuery.loading),
+                    error: submitting ? undefined : specificQuery.error,
                     onRetry: specificQuery.refresh,
                     emptyText: t('config_model:replace_no_upcoming_models'),
                     tag: 'upcoming',

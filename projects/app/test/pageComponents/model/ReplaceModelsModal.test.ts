@@ -46,9 +46,15 @@ vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
   default: ({
     children,
     footer,
-    h
-  }: React.PropsWithChildren<{ footer: React.ReactNode; h?: string }>) =>
-    React.createElement('section', { 'data-height': h }, children, footer)
+    h,
+    isLoading
+  }: React.PropsWithChildren<{ footer: React.ReactNode; h?: string; isLoading?: boolean }>) =>
+    React.createElement(
+      'section',
+      { 'data-height': h, 'data-loading': String(Boolean(isLoading)) },
+      children,
+      footer
+    )
 }));
 vi.mock('@/web/core/ai/model/modelData', () => ({
   getModelReadIdentity: () => ({ key: 'owner' })
@@ -347,6 +353,14 @@ describe('ReplaceModelsModal', () => {
 
       await click('config_model:replace_action');
       expect(container.querySelector('section')?.getAttribute('data-height')).toBe('600px');
+      // 确认替换及后续刷新阶段：外层弹窗和页签内容不显示遮罩 loading，仅底部「替换」按钮处于 loading 态。
+      expect(container.querySelector('section')?.getAttribute('data-loading')).toBe('false');
+      expect(container.querySelectorAll('.chakra-spinner')).toHaveLength(1);
+      const loadingReplaceButton = Array.from(container.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes('config_model:replace_action')
+      );
+      expect(loadingReplaceButton?.querySelector('.chakra-spinner')).not.toBeNull();
+      expect(loadingReplaceButton?.disabled).toBe(true);
       expect(container.querySelector('input[type="checkbox"]')).toBeNull();
       expect(postReplaceModelReferences).toHaveBeenCalledWith({
         mode: 'upcoming',
