@@ -1,0 +1,77 @@
+{
+  "tags": {
+    "fastgpt": "v4.17.6",
+    "fastgpt-plugin": "v1.2.0",
+    "fastgpt-code-sandbox": "v5.0.0",
+
+    "volume-manager": "v0.4.0",
+    "agent-sandbox-image": "v0.4.0",
+    "agent-sandbox-proxy": "v0.4.0",
+    "opensandbox-server": "release-1.2.0",
+    "opensandbox-execd": "release-1.2.0",
+    "opensandbox-egress": "release-1.2.0",
+
+    "aiproxy": "v0.7.7",
+    "aiproxy-pg": "18.7",
+
+    "mongo": "8.3.17",
+    "redis": "7.2-alpine",
+    "rustfs": "1.0.4",
+    "pg": "0.8.7-pg18",
+    "milvus-minio": "RELEASE.2023-03-20T20-16-18Z",
+    "milvus-etcd": "v3.5.5",
+    "milvus-standalone": "v2.6.22",
+    "oceanbase": "4.3.5-lts",
+    "seekdb": "1.0.1.0-100000392025122619"
+  },
+  "images": {
+    "cn": {
+      "fastgpt": "ghcr.dockerproxy.net/labring/fastgpt",
+      "fastgpt-plugin": "ghcr.dockerproxy.net/labring/fastgpt-plugin",
+      "fastgpt-code-sandbox": "ghcr.dockerproxy.net/labring/fastgpt-code-sandbox",
+      "volume-manager": "ghcr.dockerproxy.net/labring/fastgpt-agent-volume-manager",
+      "agent-sandbox-image": "ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox",
+      "agent-sandbox-proxy": "ghcr.dockerproxy.net/labring/fastgpt-agent-sandbox-proxy",
+      "opensandbox-server": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server",
+      "opensandbox-execd": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/execd",
+      "opensandbox-egress": "sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/egress",
+      "aiproxy": "registry.cn-hangzhou.aliyuncs.com/labring/aiproxy",
+      "aiproxy-pg": "docker.m.daocloud.io/library/postgres",
+      "mongo": "docker.m.daocloud.io/library/mongo",
+      "redis": "registry.cn-hangzhou.aliyuncs.com/fastgpt/redis",
+      "rustfs": "docker.m.daocloud.io/rustfs/rustfs",
+      "pg": "docker.m.daocloud.io/pgvector/pgvector",
+      "milvus-minio": "minio/minio",
+      "milvus-etcd": "quay.io/coreos/etcd",
+      "milvus-standalone": "milvusdb/milvus",
+      "oceanbase": "oceanbase/oceanbase-ce",
+      "seekdb": "oceanbase/seekdb"
+    },
+    "global": {
+      "fastgpt": "ghcr.io/labring/fastgpt",
+      "fastgpt-plugin": "ghcr.io/labring/fastgpt-plugin",
+      "fastgpt-code-sandbox": "ghcr.io/labring/fastgpt-code-sandbox",
+      "volume-manager": "ghcr.io/labring/fastgpt-agent-volume-manager",
+      "agent-sandbox-image": "ghcr.io/labring/fastgpt-agent-sandbox",
+      "agent-sandbox-proxy": "ghcr.io/labring/fastgpt-agent-sandbox-proxy",
+      "opensandbox-server": "opensandbox/server",
+      "opensandbox-execd": "opensandbox/execd",
+      "opensandbox-egress": "opensandbox/egress",
+      "aiproxy": "ghcr.io/labring/aiproxy",
+      "aiproxy-pg": "postgres",
+      "mongo": "mongo",
+      "redis": "redis",
+      "rustfs": "rustfs/rustfs",
+      "pg": "pgvector/pgvector",
+      "milvus-minio": "minio/minio",
+      "milvus-etcd": "quay.io/coreos/etcd",
+      "milvus-standalone": "milvusdb/milvus",
+      "oceanbase": "oceanbase/oceanbase-ce",
+      "seekdb": "oceanbase/seekdb"
+    }
+  },
+  "dataDirs": {
+    "aiproxy-pg": "/var/lib/postgresql",
+    "pg": "/var/lib/postgresql"
+  }
+}
