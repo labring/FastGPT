@@ -14,26 +14,32 @@ describe('marketplace auth service', () => {
     vi.stubEnv('COMMUNITY_AUTH_TOKEN', originalCommunityAuthToken);
   });
 
-  it('fails closed when AUTH_TOKEN and COMMUNITY_AUTH_TOKEN are unset', async () => {
-    vi.stubEnv('AUTH_TOKEN', undefined);
-    vi.stubEnv('COMMUNITY_AUTH_TOKEN', undefined);
+  it.each([undefined, '', '   '])(
+    'fails closed when AUTH_TOKEN and COMMUNITY_AUTH_TOKEN are unset or whitespace (%j)',
+    async (value) => {
+      vi.stubEnv('AUTH_TOKEN', value);
+      vi.stubEnv('COMMUNITY_AUTH_TOKEN', value);
 
-    const { AUTH_TOKEN, authenticateSubmitToken, isOfficialToken } = await importAuth();
+      const { AUTH_TOKEN, authenticateSubmitToken, isOfficialToken } = await importAuth();
 
-    expect(AUTH_TOKEN).toBeUndefined();
-    expect(isOfficialToken(undefined)).toBe(false);
-    expect(isOfficialToken('')).toBe(false);
-    expect(isOfficialToken('Bearer marketplace-token')).toBe(false);
-    expect(authenticateSubmitToken('Bearer marketplace-token')).toBeNull();
-  });
+      expect(AUTH_TOKEN).toBeUndefined();
+      expect(isOfficialToken(undefined)).toBe(false);
+      expect(isOfficialToken('')).toBe(false);
+      expect(isOfficialToken('Bearer    ')).toBe(false);
+      expect(isOfficialToken('Bearer marketplace-token')).toBe(false);
+      expect(authenticateSubmitToken('Bearer marketplace-token')).toBeNull();
+    }
+  );
 
-  it('validates official token with Bearer or bare header and rejects mismatched tokens', async () => {
+  it('validates official token with case-insensitive Bearer or bare header and rejects mismatched tokens', async () => {
     vi.stubEnv('AUTH_TOKEN', 'super-secret-official-token');
     vi.stubEnv('COMMUNITY_AUTH_TOKEN', 'community-secret');
 
     const { authenticateSubmitToken, isOfficialToken } = await importAuth();
 
     expect(isOfficialToken('Bearer super-secret-official-token')).toBe(true);
+    expect(isOfficialToken('bearer super-secret-official-token')).toBe(true);
+    expect(isOfficialToken('BEARER super-secret-official-token')).toBe(true);
     expect(isOfficialToken('super-secret-official-token')).toBe(true);
     expect(isOfficialToken(['Bearer super-secret-official-token', 'Bearer other'])).toBe(true);
 

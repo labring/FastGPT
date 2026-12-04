@@ -155,8 +155,13 @@ const DownloadChart = ({
             return (
               <g
                 key={point.date}
+                tabIndex={0}
+                role={'button'}
+                aria-label={`${point.date}：${formatNumber(point.count)} 次下载`}
                 onMouseEnter={() => setActiveIndex(index)}
-                style={{ cursor: 'pointer' }}
+                onFocus={() => setActiveIndex(index)}
+                onBlur={() => setActiveIndex((prev) => (prev === index ? null : prev))}
+                style={{ cursor: 'pointer', outline: 'none' }}
               >
                 <rect
                   x={index * slotWidth}

@@ -69,7 +69,8 @@ describe('admin web helpers', () => {
       properties: {
         query: { type: 'string', description: 'Search query' },
         tags: { type: 'array', items: { type: 'string' }, default: [] },
-        mode: { type: 'string', enum: ['fast', 'deep'] }
+        mode: { type: 'string', enum: ['fast', 'deep'] },
+        emptyMeta: { type: [], enum: [] }
       }
     });
 
@@ -97,6 +98,14 @@ describe('admin web helpers', () => {
         description: undefined,
         defaultValue: undefined,
         enumValues: ['fast', 'deep']
+      },
+      {
+        key: 'emptyMeta',
+        type: 'unknown',
+        required: false,
+        description: undefined,
+        defaultValue: undefined,
+        enumValues: undefined
       }
     ]);
 

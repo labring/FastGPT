@@ -57,8 +57,8 @@ describe('downloadCount admin stats helpers', () => {
         { _id: '2026-05-03', count: 8 }
       ]);
 
-    const { getAdminDownloadStats, getPluginDownloadStatKey } =
-      await import('../../../src/service/downloadCount');
+    const { getAdminDownloadStats } = await import('../../../src/service/downloadCount');
+    const { getPluginDownloadStatKey } = await import('../../../src/global/admin/utils');
     const now = new Date('2026-05-03T10:00:00.000Z');
     const result = await getAdminDownloadStats({
       days: 3,

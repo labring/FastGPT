@@ -151,7 +151,12 @@ const MarketplaceAdminPage = () => {
 
   const listAbortRef = useRef<AbortController | null>(null);
   const detailAbortRef = useRef<AbortController | null>(null);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const deleteAbortRef = useRef<AbortController | null>(null);
+  const loginAbortRef = useRef<AbortController | null>(null);
   const selectedPluginRef = useRef<SelectedPluginState | null>(null);
+  const sessionEpochRef = useRef(0);
+  const isAuthenticatingRef = useRef(false);
 
   const updateSelectedPlugin = useCallback((next: SelectedPluginState | null) => {
     selectedPluginRef.current = next;
@@ -160,11 +165,19 @@ const MarketplaceAdminPage = () => {
 
   const clearSession = useCallback(
     (message?: string) => {
+      // 递增会话代际并取消全部在途请求，防止登出后旧异步响应写回列表或弹出误导提示。
+      sessionEpochRef.current += 1;
       listAbortRef.current?.abort();
       detailAbortRef.current?.abort();
+      refreshAbortRef.current?.abort();
+      deleteAbortRef.current?.abort();
       removeSessionStorage(ADMIN_TOKEN_STORAGE_KEY);
       setToken('');
       setPluginsData(null);
+      setIsLoadingList(false);
+      setIsRefreshingCache(false);
+      setIsLoadingDetail(false);
+      setIsDeleting(false);
       updateSelectedPlugin(null);
       setPluginDetail(null);
       setDetailError(null);
@@ -187,6 +200,7 @@ const MarketplaceAdminPage = () => {
 
   const loadPlugins = useCallback(
     async (activeToken: string) => {
+      const epoch = sessionEpochRef.current;
       listAbortRef.current?.abort();
       const controller = new AbortController();
       listAbortRef.current = controller;
@@ -198,12 +212,12 @@ const MarketplaceAdminPage = () => {
           basePath,
           signal: controller.signal
         });
-        if (controller.signal.aborted) return null;
+        if (controller.signal.aborted || sessionEpochRef.current !== epoch) return null;
         setPluginsData(result);
         setAuthError(null);
         return result;
       } catch (error) {
-        if (controller.signal.aborted) return null;
+        if (controller.signal.aborted || sessionEpochRef.current !== epoch) return null;
         if (handleUnauthorizedError(error, 'Token 无效或已失效，请重新输入服务端 AUTH_TOKEN。')) {
           return null;
         }
@@ -224,8 +238,9 @@ const MarketplaceAdminPage = () => {
   // 页面初始化：尝试从 sessionStorage 恢复 token，并拉取标签字典
   useEffect(() => {
     let active = true;
+    const tagsController = new AbortController();
 
-    fetchAdminToolTags({ basePath })
+    fetchAdminToolTags({ basePath, signal: tagsController.signal })
       .then((tags) => {
         if (active) setToolTags(tags);
       })
@@ -243,28 +258,48 @@ const MarketplaceAdminPage = () => {
       } finally {
         if (active) setIsCheckingSession(false);
       }
-    })();
+    })().catch(() => {
+      if (active) setIsCheckingSession(false);
+    });
 
     return () => {
       active = false;
+      sessionEpochRef.current += 1;
+      tagsController.abort();
       listAbortRef.current?.abort();
       detailAbortRef.current?.abort();
+      refreshAbortRef.current?.abort();
+      deleteAbortRef.current?.abort();
+      loginAbortRef.current?.abort();
     };
   }, [basePath, loadPlugins]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isAuthenticatingRef.current) return;
+
     const trimmed = tokenInput.trim();
     if (!trimmed) {
       setAuthError('请输入 AUTH_TOKEN');
       return;
     }
 
+    isAuthenticatingRef.current = true;
     setIsAuthenticating(true);
     setAuthError(null);
 
+    loginAbortRef.current?.abort();
+    const controller = new AbortController();
+    loginAbortRef.current = controller;
+
     try {
-      const result = await fetchAdminPlugins({ token: trimmed, basePath });
+      const result = await fetchAdminPlugins({
+        token: trimmed,
+        basePath,
+        signal: controller.signal
+      });
+      if (controller.signal.aborted) return;
+      sessionEpochRef.current += 1;
       writeSessionStorage(ADMIN_TOKEN_STORAGE_KEY, trimmed);
       setToken(trimmed);
       setPluginsData(result);
@@ -274,13 +309,17 @@ const MarketplaceAdminPage = () => {
         title: `已连接管理后台，共 ${result.summary.totalPlugins} 个插件`
       });
     } catch (error) {
+      if (controller.signal.aborted) return;
       if (error instanceof AdminApiError && error.status === 401) {
         setAuthError('AUTH_TOKEN 校验失败（401 Unauthorized），请核对服务端配置。');
       } else {
         setAuthError(error instanceof Error ? error.message : '连接管理后台失败');
       }
     } finally {
-      setIsAuthenticating(false);
+      isAuthenticatingRef.current = false;
+      if (loginAbortRef.current === controller) {
+        setIsAuthenticating(false);
+      }
     }
   };
 
@@ -296,6 +335,7 @@ const MarketplaceAdminPage = () => {
       type: AdminPluginType;
       version?: string;
     }) => {
+      const epoch = sessionEpochRef.current;
       detailAbortRef.current?.abort();
       const controller = new AbortController();
       detailAbortRef.current = controller;
@@ -312,10 +352,10 @@ const MarketplaceAdminPage = () => {
           version,
           signal: controller.signal
         });
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
         setPluginDetail(detail);
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
         if (handleUnauthorizedError(error)) return;
         setDetailError(error instanceof Error ? error.message : '加载插件详情失败');
       } finally {
@@ -375,11 +415,19 @@ const MarketplaceAdminPage = () => {
   }, [updateSelectedPlugin]);
 
   const handleRefreshCache = async () => {
-    if (!token) return;
+    if (!token || isRefreshingCache) return;
+    const epoch = sessionEpochRef.current;
+    refreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
     setIsRefreshingCache(true);
+
     try {
-      await refreshAdminCache({ token, basePath });
+      await refreshAdminCache({ token, basePath, signal: controller.signal });
+      if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
+
       const refreshed = await loadPlugins(token);
+      if (sessionEpochRef.current !== epoch) return;
       if (refreshed) {
         toast({
           status: 'success',
@@ -387,18 +435,25 @@ const MarketplaceAdminPage = () => {
         });
       }
     } catch (error) {
+      if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
       if (handleUnauthorizedError(error)) return;
       toast({
         status: 'error',
         title: error instanceof Error ? error.message : '刷新缓存失败'
       });
     } finally {
-      setIsRefreshingCache(false);
+      if (refreshAbortRef.current === controller) {
+        setIsRefreshingCache(false);
+      }
     }
   };
 
   const handleConfirmDelete = async (target: DeleteVersionTarget) => {
-    if (!token) return;
+    if (!token || isDeleting) return;
+    const epoch = sessionEpochRef.current;
+    deleteAbortRef.current?.abort();
+    const controller = new AbortController();
+    deleteAbortRef.current = controller;
     setIsDeleting(true);
 
     try {
@@ -408,8 +463,10 @@ const MarketplaceAdminPage = () => {
         pluginId: target.pluginId,
         version: target.version,
         source: target.source,
-        type: target.type
+        type: target.type,
+        signal: controller.signal
       });
+      if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
 
       toast({
         status: 'success',
@@ -418,15 +475,24 @@ const MarketplaceAdminPage = () => {
       setDeleteTarget(null);
 
       const refreshed = await loadPlugins(token);
-      if (!refreshed) return;
+      if (sessionEpochRef.current !== epoch) return;
 
       // 从 ref 读取最新选中的插件，避免异步刷新期间用户关闭或切换抽屉导致状态竞态。
       const currentSelected = selectedPluginRef.current;
-      if (
+      const isViewingDeletedPlugin =
         currentSelected &&
         currentSelected.pluginId === target.pluginId &&
-        currentSelected.type === target.type
-      ) {
+        currentSelected.type === target.type;
+
+      if (!refreshed) {
+        // 列表刷新被中止或瞬时失败时，若抽屉仍停留在被删插件上则安全关闭，避免用户对已删版本重复发起删除。
+        if (isViewingDeletedPlugin) {
+          handleCloseDetail();
+        }
+        return;
+      }
+
+      if (isViewingDeletedPlugin) {
         const remaining = refreshed.list.find(
           (item) => item.pluginId === target.pluginId && item.type === target.type
         );
@@ -452,13 +518,16 @@ const MarketplaceAdminPage = () => {
         }
       }
     } catch (error) {
+      if (controller.signal.aborted || sessionEpochRef.current !== epoch) return;
       if (handleUnauthorizedError(error)) return;
       toast({
         status: 'error',
         title: error instanceof Error ? error.message : '删除插件版本失败'
       });
     } finally {
-      setIsDeleting(false);
+      if (deleteAbortRef.current === controller) {
+        setIsDeleting(false);
+      }
     }
   };
 
@@ -638,6 +707,7 @@ const MarketplaceAdminPage = () => {
                       placeholder={'请输入环境变量 AUTH_TOKEN'}
                       value={tokenInput}
                       onChange={(e) => setTokenInput(e.target.value)}
+                      isDisabled={isAuthenticating}
                       autoFocus
                       fontFamily={'mono'}
                       fontSize={'sm'}

@@ -223,6 +223,37 @@ describe('admin plugin data service', () => {
     expect(loggerMocks.warning).toHaveBeenCalledTimes(1);
   });
 
+  it('falls back to empty downloadUrl when fallback S3 URL construction throws during manifest degradation', async () => {
+    const brokenPlugin = createIndex({
+      type: 'tool',
+      pluginId: 's3-init-failed',
+      version: '1.0.0',
+      source: 'official'
+    });
+    repoMocks.listAllToolIndexes.mockResolvedValue([brokenPlugin]);
+    repoMocks.getToolManifest.mockRejectedValue(new Error('S3 client init failed'));
+    s3Mocks.getPkgDownloadURLByKey.mockImplementationOnce(() => {
+      throw new Error('Invalid S3 endpoint');
+    });
+    downloadMocks.getAdminDownloadStats.mockResolvedValue({
+      byPlugin: new Map(),
+      totalDownloads: 0,
+      downloads7d: 0,
+      downloads30d: 0,
+      dailyDownloads: []
+    });
+
+    const { getAdminPluginList } = await import('../../../src/service/admin/data');
+    const result = await getAdminPluginList();
+
+    expect(result.list).toHaveLength(1);
+    expect(result.list[0]).toMatchObject({
+      pluginId: 's3-init-failed',
+      downloadUrl: '',
+      manifestLoadError: 'S3 client init failed'
+    });
+  });
+
   it('loads specific version detail with full manifest and download trends', async () => {
     const v1 = createIndex({ pluginId: 'tool-a', version: '1.0.0' });
     const v2 = createIndex({ pluginId: 'tool-a', version: '2.0.0' });

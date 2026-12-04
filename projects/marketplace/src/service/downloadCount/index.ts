@@ -1,12 +1,12 @@
 import { MongoDownloadCount } from '../mongo/models/download';
 import type { pluginTypeEnum } from '../mongo/models/download';
 import type z from 'zod';
-import {
-  getPluginDownloadStatKey,
-  type AdminDownloadDailyPoint,
-  type AdminPluginDownloadsDetail,
-  type AdminPluginType
+import type {
+  AdminDownloadDailyPoint,
+  AdminPluginDownloadsDetail,
+  AdminPluginType
 } from '@/global/admin/type';
+import { getPluginDownloadStatKey } from '@/global/admin/utils';
 import { getLogger, LogCategories } from '../logger';
 
 const logger = getLogger(LogCategories.MODULE.DOWNLOAD);
@@ -231,8 +231,6 @@ export type AdminDownloadStatsResult = {
   downloads30d: number;
   dailyDownloads: AdminDownloadDailyPoint[];
 };
-
-export { getPluginDownloadStatKey };
 
 /**
  * 将按日聚合的稀疏下载计数补齐为连续 N 天的 UTC 日期序列（缺省补 0）。

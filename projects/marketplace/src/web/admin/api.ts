@@ -16,7 +16,7 @@ import {
 import z from 'zod';
 
 const ApiEnvelopeSchema = z.object({
-  code: z.number().optional(),
+  code: z.number(),
   data: z.unknown().optional(),
   message: z.string().optional()
 });
@@ -70,16 +70,31 @@ const requestAdminJson = async <T>({
   const rawJson: unknown = await response.json().catch(() => null);
   const envelope = ApiEnvelopeSchema.safeParse(rawJson);
 
-  if (!response.ok || (envelope.success && envelope.data.code && envelope.data.code >= 400)) {
-    const status = envelope.success && envelope.data.code ? envelope.data.code : response.status;
+  if (!response.ok || (envelope.success && envelope.data.code >= 400)) {
+    const status = envelope.success ? envelope.data.code : response.status;
     const message =
       (envelope.success && envelope.data.message) ||
       (status === 401 ? 'Unauthorized' : `Request failed (${status})`);
     throw new AdminApiError({ status, message });
   }
 
+  if (rawJson === null) {
+    throw new AdminApiError({
+      status: response.status,
+      message: '服务端返回了非 JSON 响应，请检查接口路径或服务状态'
+    });
+  }
+
   const data = envelope.success ? envelope.data.data : rawJson;
-  return schema.parse(data);
+  const parsed = schema.safeParse(data);
+  if (!parsed.success) {
+    throw new AdminApiError({
+      status: response.status,
+      message: '接口响应数据格式异常，请稍后重试'
+    });
+  }
+
+  return parsed.data;
 };
 
 export const fetchAdminPlugins = async ({
@@ -132,7 +147,8 @@ export const deleteAdminPluginVersion = async ({
   pluginId,
   version,
   source,
-  type
+  type,
+  signal
 }: {
   token: string;
   basePath?: string;
@@ -140,6 +156,7 @@ export const deleteAdminPluginVersion = async ({
   version: string;
   source: string;
   type: AdminPluginType;
+  signal?: AbortSignal;
 }): Promise<DeleteMarketplacePkgResponseType> =>
   requestAdminJson({
     url: buildAdminApiUrl({ basePath, path: '/api/admin/pkg/delete' }),
@@ -151,29 +168,36 @@ export const deleteAdminPluginVersion = async ({
       source,
       type
     },
+    signal,
     schema: DeleteMarketplacePkgResponseSchema
   });
 
 export const refreshAdminCache = async ({
   token,
-  basePath
+  basePath,
+  signal
 }: {
   token: string;
   basePath?: string;
+  signal?: AbortSignal;
 }): Promise<AdminRefreshResponse> =>
   requestAdminJson({
     url: buildAdminApiUrl({ basePath, path: '/api/admin/refresh' }),
     token,
     method: 'POST',
+    signal,
     schema: AdminRefreshResponseSchema
   });
 
 export const fetchAdminToolTags = async ({
-  basePath
+  basePath,
+  signal
 }: {
   basePath?: string;
+  signal?: AbortSignal;
 } = {}): Promise<SystemPluginToolTagType[]> =>
   requestAdminJson({
     url: buildAdminApiUrl({ basePath, path: '/api/tool/tags' }),
+    signal,
     schema: GetMarketplaceToolTagsResponseSchema
   });

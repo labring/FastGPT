@@ -1,5 +1,7 @@
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import type { NextApiRequest, NextApiResponse } from 'next';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const adminDataMocks = vi.hoisted(() => ({
   getAdminPluginList: vi.fn(),
@@ -32,65 +34,69 @@ vi.mock('../../../../src/service/auth', () => ({
   )
 }));
 
-type MockRequestOptions = {
+/**
+ * 构造真实 Node HTTP 载体上的 NextApiRequest / NextApiResponse 夹具，避免对象强转。
+ */
+const createNextHttpContext = ({
+  method,
+  url = '/api/admin/test',
+  headers = {},
+  query = {},
+  body
+}: {
   method: string;
   url?: string;
   headers?: NextApiRequest['headers'];
   query?: NextApiRequest['query'];
-};
-
-const createRequest = ({
-  method,
-  url = '/api/admin/test',
-  headers = {},
-  query = {}
-}: MockRequestOptions): NextApiRequest =>
-  ({
+  body?: unknown;
+}) => {
+  const socket = new Socket();
+  const req: NextApiRequest = Object.assign(new IncomingMessage(socket), {
     method,
     url,
     headers,
-    query
-  }) as unknown as NextApiRequest;
+    cookies: {},
+    env: {},
+    query,
+    body
+  });
 
-type MockResponseState = {
-  statusCode: number;
-  body: unknown;
-  headers: Record<string, string | string[]>;
-  writableFinished: boolean;
-  setHeader: ReturnType<typeof vi.fn>;
-  status: ReturnType<typeof vi.fn>;
-  json: ReturnType<typeof vi.fn>;
-  end: ReturnType<typeof vi.fn>;
-  asNextResponse: () => NextApiResponse;
-};
+  let responseBody: unknown;
 
-const createResponse = (): MockResponseState => {
-  const res: MockResponseState = {
-    statusCode: 200,
-    body: undefined,
-    headers: {},
-    writableFinished: false,
-    setHeader: vi.fn((name: string, value: string | string[]) => {
-      res.headers[name.toLowerCase()] = value;
-      return res;
-    }),
-    status: vi.fn((code: number) => {
-      res.statusCode = code;
-      return res;
+  function redirect(targetUrl: string): NextApiResponse;
+  function redirect(status: number, targetUrl: string): NextApiResponse;
+  function redirect(): NextApiResponse {
+    return res;
+  }
+
+  const res: NextApiResponse = Object.assign(new ServerResponse(req), {
+    send: vi.fn((payload: unknown) => {
+      responseBody = payload;
     }),
     json: vi.fn((payload: unknown) => {
-      res.body = payload;
-      res.writableFinished = true;
-      return res;
+      responseBody = payload;
     }),
-    end: vi.fn(() => {
-      res.writableFinished = true;
+    status(statusCode: number) {
+      res.statusCode = statusCode;
       return res;
-    }),
-    asNextResponse: () => res as unknown as NextApiResponse
-  };
+    },
+    redirect,
+    setDraftMode: () => res,
+    setPreviewData: () => res,
+    clearPreviewData: () => res,
+    revalidate: async () => undefined
+  });
 
-  return res;
+  onTestFinished(() => {
+    res.destroy();
+    socket.destroy();
+  });
+
+  return {
+    req,
+    res,
+    getBody: () => responseBody
+  };
 };
 
 describe('admin marketplace endpoints', () => {
@@ -123,119 +129,96 @@ describe('admin marketplace endpoints', () => {
     adminDataMocks.getAdminPluginList.mockResolvedValue(mockPayload);
 
     const { default: handler } = await import('../../../../src/pages/api/admin/plugins');
-    const res = createResponse();
-    await handler(
-      createRequest({
-        method: 'GET',
-        url: '/api/admin/plugins',
-        headers: { authorization: 'Bearer official-token' }
-      }),
-      res.asNextResponse()
-    );
+    const { req, res, getBody } = createNextHttpContext({
+      method: 'GET',
+      url: '/api/admin/plugins',
+      headers: { authorization: 'Bearer official-token' }
+    });
+    await handler(req, res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.body).toEqual({ code: 200, data: mockPayload });
-    expect(res.headers['cache-control']).toBe('no-store');
-    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    expect(getBody()).toEqual({ code: 200, data: mockPayload });
+    expect(res.getHeader('cache-control')).toBe('no-store');
+    expect(res.getHeader('access-control-allow-origin')).toBeUndefined();
   });
 
-  it('GET /api/admin/plugins rejects unauthorized, non-GET, and logs structured 500 errors', async () => {
+  it('GET /api/admin/plugins rejects unauthorized, sets Allow on 405, and sanitizes 500 errors', async () => {
     const { default: handler } = await import('../../../../src/pages/api/admin/plugins');
 
-    const unauthRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'GET',
-        headers: { authorization: 'Bearer wrong' }
-      }),
-      unauthRes.asNextResponse()
-    );
-    expect(unauthRes.statusCode).toBe(401);
+    const unauthCtx = createNextHttpContext({
+      method: 'GET',
+      headers: { authorization: 'Bearer wrong' }
+    });
+    await handler(unauthCtx.req, unauthCtx.res);
+    expect(unauthCtx.res.statusCode).toBe(401);
     expect(adminDataMocks.getAdminPluginList).not.toHaveBeenCalled();
 
-    const methodRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'POST',
-        headers: { authorization: 'Bearer official-token' }
-      }),
-      methodRes.asNextResponse()
-    );
-    expect(methodRes.statusCode).toBe(405);
+    const methodCtx = createNextHttpContext({
+      method: 'POST',
+      headers: { authorization: 'Bearer official-token' }
+    });
+    await handler(methodCtx.req, methodCtx.res);
+    expect(methodCtx.res.statusCode).toBe(405);
+    expect(methodCtx.res.getHeader('allow')).toBe('GET');
 
-    adminDataMocks.getAdminPluginList.mockRejectedValue(new Error('mongo connection failed'));
-    const errorRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'GET',
-        url: '/api/admin/plugins',
-        headers: { authorization: 'Bearer official-token' }
-      }),
-      errorRes.asNextResponse()
+    adminDataMocks.getAdminPluginList.mockRejectedValue(
+      new Error('mongodb://internal:27017 connection failed')
     );
-    expect(errorRes.statusCode).toBe(500);
-    expect(errorRes.body).toEqual({ code: 500, message: 'mongo connection failed' });
+    const errorCtx = createNextHttpContext({
+      method: 'GET',
+      url: '/api/admin/plugins',
+      headers: { authorization: 'Bearer official-token' }
+    });
+    await handler(errorCtx.req, errorCtx.res);
+    expect(errorCtx.res.statusCode).toBe(500);
+    expect(errorCtx.getBody()).toEqual({ code: 500, message: 'Internal Server Error' });
     expect(loggerMocks.error).toHaveBeenCalledTimes(1);
   });
 
-  it('GET /api/admin/plugin/detail validates auth/method/query, handles 404/500, and returns normal or degraded detail', async () => {
+  it('GET /api/admin/plugin/detail validates auth/method/query, handles 404/500, and returns degraded detail', async () => {
     const { default: handler } = await import('../../../../src/pages/api/admin/plugin/detail');
 
-    const unauthRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'GET',
-        headers: { authorization: 'Bearer wrong' },
-        query: { pluginId: 'tool-a' }
-      }),
-      unauthRes.asNextResponse()
-    );
-    expect(unauthRes.statusCode).toBe(401);
+    const unauthCtx = createNextHttpContext({
+      method: 'GET',
+      headers: { authorization: 'Bearer wrong' },
+      query: { pluginId: 'tool-a' }
+    });
+    await handler(unauthCtx.req, unauthCtx.res);
+    expect(unauthCtx.res.statusCode).toBe(401);
 
-    const methodRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'POST',
-        headers: { authorization: 'Bearer official-token' },
-        query: { pluginId: 'tool-a' }
-      }),
-      methodRes.asNextResponse()
-    );
-    expect(methodRes.statusCode).toBe(405);
+    const methodCtx = createNextHttpContext({
+      method: 'POST',
+      headers: { authorization: 'Bearer official-token' },
+      query: { pluginId: 'tool-a' }
+    });
+    await handler(methodCtx.req, methodCtx.res);
+    expect(methodCtx.res.statusCode).toBe(405);
+    expect(methodCtx.res.getHeader('allow')).toBe('GET');
 
-    const missingIdRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'GET',
-        headers: { authorization: 'Bearer official-token' },
-        query: {}
-      }),
-      missingIdRes.asNextResponse()
-    );
-    expect(missingIdRes.statusCode).toBe(400);
+    const missingIdCtx = createNextHttpContext({
+      method: 'GET',
+      headers: { authorization: 'Bearer official-token' },
+      query: {}
+    });
+    await handler(missingIdCtx.req, missingIdCtx.res);
+    expect(missingIdCtx.res.statusCode).toBe(400);
 
-    const invalidTypeRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'GET',
-        headers: { authorization: 'Bearer official-token' },
-        query: { pluginId: 'tool-a', type: 'invalid-type' }
-      }),
-      invalidTypeRes.asNextResponse()
-    );
-    expect(invalidTypeRes.statusCode).toBe(400);
+    const invalidTypeCtx = createNextHttpContext({
+      method: 'GET',
+      headers: { authorization: 'Bearer official-token' },
+      query: { pluginId: 'tool-a', type: 'invalid-type' }
+    });
+    await handler(invalidTypeCtx.req, invalidTypeCtx.res);
+    expect(invalidTypeCtx.res.statusCode).toBe(400);
 
     adminDataMocks.getAdminPluginDetail.mockResolvedValue(null);
-    const missingRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'GET',
-        headers: { authorization: 'Bearer official-token' },
-        query: { pluginId: 'unknown', type: 'moderation' }
-      }),
-      missingRes.asNextResponse()
-    );
-    expect(missingRes.statusCode).toBe(404);
+    const missingCtx = createNextHttpContext({
+      method: 'GET',
+      headers: { authorization: 'Bearer official-token' },
+      query: { pluginId: 'unknown', type: 'moderation' }
+    });
+    await handler(missingCtx.req, missingCtx.res);
+    expect(missingCtx.res.statusCode).toBe(404);
     expect(adminDataMocks.getAdminPluginDetail).toHaveBeenCalledWith({
       pluginId: 'unknown',
       type: 'moderation'
@@ -266,87 +249,71 @@ describe('admin marketplace endpoints', () => {
     };
     adminDataMocks.getAdminPluginDetail.mockResolvedValue(mockDetail);
 
-    const okRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'GET',
-        url: '/api/admin/plugin/detail?pluginId=tool-a&version=1.0.0',
-        headers: { authorization: 'Bearer official-token' },
-        query: { pluginId: 'tool-a', version: '1.0.0' }
-      }),
-      okRes.asNextResponse()
-    );
-    expect(okRes.statusCode).toBe(200);
-    expect(okRes.body).toEqual({ code: 200, data: mockDetail });
-    expect(okRes.headers['cache-control']).toBe('no-store');
-    expect(okRes.headers['access-control-allow-origin']).toBeUndefined();
+    const okCtx = createNextHttpContext({
+      method: 'GET',
+      url: '/api/admin/plugin/detail?pluginId=tool-a&version=1.0.0',
+      headers: { authorization: 'Bearer official-token' },
+      query: { pluginId: 'tool-a', version: '1.0.0' }
+    });
+    await handler(okCtx.req, okCtx.res);
+    expect(okCtx.res.statusCode).toBe(200);
+    expect(okCtx.getBody()).toEqual({ code: 200, data: mockDetail });
+    expect(okCtx.res.getHeader('cache-control')).toBe('no-store');
+    expect(okCtx.res.getHeader('access-control-allow-origin')).toBeUndefined();
 
-    adminDataMocks.getAdminPluginDetail.mockRejectedValue(new Error('unexpected failure'));
-    const errorRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'GET',
-        headers: { authorization: 'Bearer official-token' },
-        query: { pluginId: 'tool-a' }
-      }),
-      errorRes.asNextResponse()
-    );
-    expect(errorRes.statusCode).toBe(500);
+    adminDataMocks.getAdminPluginDetail.mockRejectedValue(new Error('secret s3 error'));
+    const errorCtx = createNextHttpContext({
+      method: 'GET',
+      headers: { authorization: 'Bearer official-token' },
+      query: { pluginId: 'tool-a' }
+    });
+    await handler(errorCtx.req, errorCtx.res);
+    expect(errorCtx.res.statusCode).toBe(500);
+    expect(errorCtx.getBody()).toEqual({ code: 500, message: 'Internal Server Error' });
     expect(loggerMocks.error).toHaveBeenCalledTimes(1);
   });
 
-  it('POST /api/admin/refresh enforces POST, auth, no-store, no wildcard CORS, and logs 500 errors', async () => {
+  it('POST /api/admin/refresh enforces POST with Allow, auth, no-store, no wildcard CORS, and sanitized 500', async () => {
     const { default: handler } = await import('../../../../src/pages/api/admin/refresh');
 
-    const getRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'GET',
-        headers: { authorization: 'Bearer official-token' }
-      }),
-      getRes.asNextResponse()
-    );
-    expect(getRes.statusCode).toBe(405);
+    const getCtx = createNextHttpContext({
+      method: 'GET',
+      headers: { authorization: 'Bearer official-token' }
+    });
+    await handler(getCtx.req, getCtx.res);
+    expect(getCtx.res.statusCode).toBe(405);
+    expect(getCtx.res.getHeader('allow')).toBe('POST');
 
-    const unauthRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'POST',
-        headers: { authorization: 'Bearer wrong' }
-      }),
-      unauthRes.asNextResponse()
-    );
-    expect(unauthRes.statusCode).toBe(401);
+    const unauthCtx = createNextHttpContext({
+      method: 'POST',
+      headers: { authorization: 'Bearer wrong' }
+    });
+    await handler(unauthCtx.req, unauthCtx.res);
+    expect(unauthCtx.res.statusCode).toBe(401);
     expect(toolDataMocks.refreshToolList).not.toHaveBeenCalled();
 
     toolDataMocks.refreshToolList.mockResolvedValue(undefined);
-    const okRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'POST',
-        url: '/api/admin/refresh',
-        headers: { authorization: 'Bearer official-token' }
-      }),
-      okRes.asNextResponse()
-    );
-    expect(okRes.statusCode).toBe(200);
-    expect(okRes.body).toEqual({ code: 200, data: { message: 'ok' } });
-    expect(okRes.headers['cache-control']).toBe('no-store');
-    expect(okRes.headers['access-control-allow-origin']).toBeUndefined();
+    const okCtx = createNextHttpContext({
+      method: 'POST',
+      url: '/api/admin/refresh',
+      headers: { authorization: 'Bearer official-token' }
+    });
+    await handler(okCtx.req, okCtx.res);
+    expect(okCtx.res.statusCode).toBe(200);
+    expect(okCtx.getBody()).toEqual({ code: 200, data: { message: 'ok' } });
+    expect(okCtx.res.getHeader('cache-control')).toBe('no-store');
+    expect(okCtx.res.getHeader('access-control-allow-origin')).toBeUndefined();
     expect(toolDataMocks.refreshToolList).toHaveBeenCalledTimes(1);
 
-    toolDataMocks.refreshToolList.mockRejectedValue(new Error('cache refresh failed'));
-    const errorRes = createResponse();
-    await handler(
-      createRequest({
-        method: 'POST',
-        url: '/api/admin/refresh',
-        headers: { authorization: 'Bearer official-token' }
-      }),
-      errorRes.asNextResponse()
-    );
-    expect(errorRes.statusCode).toBe(500);
-    expect(errorRes.body).toEqual({ code: 500, message: 'cache refresh failed' });
+    toolDataMocks.refreshToolList.mockRejectedValue(new Error('redis cluster down'));
+    const errorCtx = createNextHttpContext({
+      method: 'POST',
+      url: '/api/admin/refresh',
+      headers: { authorization: 'Bearer official-token' }
+    });
+    await handler(errorCtx.req, errorCtx.res);
+    expect(errorCtx.res.statusCode).toBe(500);
+    expect(errorCtx.getBody()).toEqual({ code: 500, message: 'Internal Server Error' });
     expect(loggerMocks.error).toHaveBeenCalledTimes(1);
   });
 });

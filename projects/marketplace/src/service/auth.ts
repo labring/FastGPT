@@ -14,9 +14,9 @@ export type MarketplaceTokenIdentity = {
 
 const getAuthorizationToken = (authorization: string | string[] | undefined) => {
   const rawAuthorization = Array.isArray(authorization) ? authorization[0] : authorization;
-  return rawAuthorization?.startsWith('Bearer ')
-    ? rawAuthorization.slice('Bearer '.length)
-    : rawAuthorization;
+  if (!rawAuthorization) return undefined;
+  // 按 RFC 9110 鉴权方案大小写不敏感地剥离 Bearer 前缀。
+  return /^bearer /i.test(rawAuthorization) ? rawAuthorization.slice(7) : rawAuthorization;
 };
 
 /**

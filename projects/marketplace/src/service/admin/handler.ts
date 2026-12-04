@@ -49,6 +49,7 @@ export const createAdminApiHandler = ({
       res.setHeader('Cache-Control', 'no-store');
 
       if (req.method !== method) {
+        res.setHeader('Allow', method);
         return sendJson(res, 405, null, 'Method not allowed');
       }
 
@@ -75,12 +76,8 @@ export const createAdminApiHandler = ({
         error
       });
 
-      return sendJson(
-        res,
-        500,
-        null,
-        error instanceof Error ? error.message : 'Internal Server Error'
-      );
+      // 详细错误已写入服务端日志，响应体统一返回通用提示，避免向调用方泄露数据库或对象存储内部细节。
+      return sendJson(res, 500, null, 'Internal Server Error');
     }
   };
 };

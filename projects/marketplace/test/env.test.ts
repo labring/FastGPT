@@ -22,14 +22,16 @@ describe('marketplace env', () => {
     expect('SYNC_INDEX' in marketplaceEnv).toBe(false);
   });
 
-  it.each([undefined, ''])(
-    'leaves AUTH_TOKEN undefined when unset or empty (%s)',
+  it.each([undefined, '', '   ', '\t\n'])(
+    'leaves AUTH_TOKEN and COMMUNITY_AUTH_TOKEN undefined when unset or whitespace (%j)',
     async (value) => {
       vi.stubEnv('AUTH_TOKEN', value);
+      vi.stubEnv('COMMUNITY_AUTH_TOKEN', value);
 
       const { marketplaceEnv } = await importEnv();
 
       expect(marketplaceEnv.AUTH_TOKEN).toBeUndefined();
+      expect(marketplaceEnv.COMMUNITY_AUTH_TOKEN).toBeUndefined();
     }
   );
 

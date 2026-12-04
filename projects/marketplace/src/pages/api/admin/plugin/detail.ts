@@ -1,5 +1,5 @@
 import { parseApiInput } from '@fastgpt/service/common/zod/requestParseError';
-import { AdminPluginDetailQuerySchema, AdminPluginDetailResponseSchema } from '@/global/admin/type';
+import { AdminPluginDetailQuerySchema } from '@/global/admin/type';
 import { getAdminPluginDetail } from '@/service/admin/data';
 import { AdminHttpError, createAdminApiHandler } from '@/service/admin/handler';
 
@@ -8,6 +8,7 @@ import { AdminHttpError, createAdminApiHandler } from '@/service/admin/handler';
  * Route: GET /api/admin/plugin/detail
  * Method: GET
  * Description: 需 official AUTH_TOKEN 鉴权，返回指定插件版本的完整 manifest 与下载趋势
+ * Tags: ['Plugin', 'Marketplace', 'Admin']
  * ============================================================================ */
 
 export default createAdminApiHandler({
@@ -24,6 +25,6 @@ export default createAdminApiHandler({
       throw new AdminHttpError(404, 'Plugin not found');
     }
 
-    return AdminPluginDetailResponseSchema.parse(detail);
+    return detail;
   }
 });

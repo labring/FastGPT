@@ -45,6 +45,7 @@ import type {
   AdminPluginType,
   AdminPluginVersionSummary
 } from '@/global/admin/type';
+import { isPlainRecord, parseStringArray } from '@/global/admin/utils';
 import type { DeleteVersionTarget } from './DeleteVersionModal';
 import DownloadChart from './DownloadChart';
 import SchemaInspector from './SchemaInspector';
@@ -55,9 +56,7 @@ import {
   formatBytes,
   formatDateTime,
   formatNumber,
-  getSafeHttpUrl,
-  isPlainRecord,
-  parseStringArray
+  getSafeHttpUrl
 } from './utils';
 
 type PluginDetailDrawerProps = {
@@ -115,25 +114,32 @@ const MetaTile = ({
   </Box>
 );
 
+const getTrimmedString = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+};
+
 const SafeExternalLink = ({ url, label }: { url?: string; label?: string }) => {
-  if (!url) {
+  const trimmedUrl = getTrimmedString(url);
+  if (!trimmedUrl) {
     return <Text color={'myGray.400'}>-</Text>;
   }
 
-  const safeHref = getSafeHttpUrl(url);
+  const safeHref = getSafeHttpUrl(trimmedUrl);
   if (!safeHref) {
     return (
-      <MyTooltip label={`已拦截非 HTTP(S) 链接：${url}`} showOnlyWhenOverflow>
+      <MyTooltip label={`已拦截非 HTTP(S) 链接：${trimmedUrl}`}>
         <Text color={'red.500'} fontFamily={'mono'} isTruncated maxW={'260px'}>
-          {url}
+          {trimmedUrl}
         </Text>
       </MyTooltip>
     );
   }
 
-  const displayLabel = label || url;
+  const displayLabel = getTrimmedString(label) ?? trimmedUrl;
   return (
-    <MyTooltip label={url} showOnlyWhenOverflow>
+    <MyTooltip label={trimmedUrl} showOnlyWhenOverflow={displayLabel === trimmedUrl}>
       <Link href={safeHref} isExternal color={'primary.600'} isTruncated maxW={'260px'}>
         {displayLabel}
       </Link>
@@ -396,10 +402,8 @@ const PluginDetailDrawer = ({
   const tags = useMemo(() => parseStringArray(tool.tags), [tool.tags]);
 
   const moderationMeta = useMemo(() => (isPlainRecord(tool.meta) ? tool.meta : undefined), [tool]);
-  const moderationProvider =
-    typeof moderationMeta?.provider === 'string' ? moderationMeta.provider : undefined;
-  const moderationDocUrl =
-    typeof moderationMeta?.docUrl === 'string' ? moderationMeta.docUrl : undefined;
+  const moderationProvider = getTrimmedString(moderationMeta?.provider);
+  const moderationDocUrl = getTrimmedString(moderationMeta?.docUrl);
   const extraModerationMeta = useMemo(() => {
     if (!moderationMeta) return undefined;
     const entries = Object.entries(moderationMeta).filter(
@@ -437,10 +441,10 @@ const PluginDetailDrawer = ({
     [effectiveDetail?.downloads.daily]
   );
 
-  const repoUrl = typeof tool.repoUrl === 'string' ? tool.repoUrl : undefined;
-  const tutorialUrl = typeof tool.tutorialUrl === 'string' ? tool.tutorialUrl : undefined;
-  const author = typeof tool.author === 'string' ? tool.author : summaryItem?.author;
-  const courseUrl = typeof tool.courseUrl === 'string' ? tool.courseUrl : undefined;
+  const repoUrl = getTrimmedString(tool.repoUrl);
+  const tutorialUrl = getTrimmedString(tool.tutorialUrl);
+  const author = getTrimmedString(tool.author) ?? summaryItem?.author;
+  const courseUrl = getTrimmedString(tool.courseUrl);
 
   return (
     <Drawer isOpen={isOpen} placement={'right'} onClose={onClose} size={'xl'}>
@@ -1177,7 +1181,7 @@ const PluginDetailDrawer = ({
                                               <Text
                                                 fontSize={'xs'}
                                                 color={'myGray.600'}
-                                                noOfLines={1}
+                                                isTruncated
                                                 mt={0.5}
                                               >
                                                 {childDesc}

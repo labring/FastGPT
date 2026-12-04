@@ -6,9 +6,6 @@ import {
 import {
   AdminPluginDetailResponseSchema,
   AdminPluginsListResponseSchema,
-  getPluginDownloadStatKey,
-  isPlainRecord,
-  parseStringArray,
   type AdminPluginDetailResponse,
   type AdminPluginListItem,
   type AdminPluginManifestDetail,
@@ -16,6 +13,7 @@ import {
   type AdminPluginVersionSummary,
   type AdminPluginsListResponse
 } from '@/global/admin/type';
+import { getPluginDownloadStatKey, isPlainRecord, parseStringArray } from '@/global/admin/utils';
 import { getAdminDownloadStats, getPluginDownloadStats } from '../downloadCount';
 import { getLogger, LogCategories } from '../logger';
 import type { MarketplaceToolIndexSchemaType } from '../mongo/models/tool';
@@ -35,6 +33,14 @@ const hasSecretProperties = (secretSchema: unknown) => {
   if (!isPlainRecord(secretSchema)) return false;
   const properties = secretSchema.properties;
   return isPlainRecord(properties) && Object.keys(properties).length > 0;
+};
+
+const getSafeFallbackDownloadUrl = (index: MarketplaceToolIndexSchemaType): string => {
+  try {
+    return getPkgDownloadURLByKey(getPkgObjectKey(index));
+  } catch {
+    return '';
+  }
 };
 
 const toVersionSummary = (index: MarketplaceToolIndexSchemaType): AdminPluginVersionSummary => ({
@@ -180,7 +186,7 @@ export const getAdminPluginList = async (): Promise<AdminPluginsListResponse> =>
           downloadCount: stat.total,
           downloads7d: stat.last7d,
           downloads30d: stat.last30d,
-          downloadUrl: getPkgDownloadURLByKey(getPkgObjectKey(latestIndex)),
+          downloadUrl: getSafeFallbackDownloadUrl(latestIndex),
           createTime: earliestCreateTime.toISOString(),
           updateTime: latestUpdateTime.toISOString(),
           manifestLoadError: error instanceof Error ? error.message : 'Failed to load manifest'

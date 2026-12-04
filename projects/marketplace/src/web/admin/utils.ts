@@ -1,6 +1,4 @@
-import { isPlainRecord, parseStringArray } from '@/global/admin/type';
-
-export { isPlainRecord, parseStringArray };
+import { isPlainRecord, parseStringArray } from '@/global/admin/utils';
 
 export type SortOption = 'downloads' | 'downloads7d' | 'updated' | 'versions' | 'pluginId';
 
@@ -153,7 +151,8 @@ const formatSchemaType = (schema: Record<string, unknown>): string => {
     return schema.type;
   }
   if (Array.isArray(schema.type)) {
-    return parseStringArray(schema.type).join(' | ');
+    const types = parseStringArray(schema.type);
+    return types.length > 0 ? types.join(' | ') : 'unknown';
   }
   if (Array.isArray(schema.anyOf)) return 'anyOf';
   if (Array.isArray(schema.oneOf)) return 'oneOf';
@@ -180,9 +179,10 @@ export const extractJsonSchemaFields = (schema: unknown): JsonSchemaFieldSummary
         : extractLocalizedText({ value: rawProp.description }) || undefined;
     const defaultValue =
       rawProp.default !== undefined ? JSON.stringify(rawProp.default) : undefined;
-    const enumValues = Array.isArray(rawProp.enum)
-      ? rawProp.enum.map((item) => String(item))
-      : undefined;
+    const enumValues =
+      Array.isArray(rawProp.enum) && rawProp.enum.length > 0
+        ? rawProp.enum.map((item) => String(item))
+        : undefined;
 
     return {
       key,

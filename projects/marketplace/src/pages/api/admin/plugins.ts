@@ -1,4 +1,3 @@
-import { AdminPluginsListResponseSchema } from '@/global/admin/type';
 import { getAdminPluginList } from '@/service/admin/data';
 import { createAdminApiHandler } from '@/service/admin/handler';
 
@@ -7,12 +6,10 @@ import { createAdminApiHandler } from '@/service/admin/handler';
  * Route: GET /api/admin/plugins
  * Method: GET
  * Description: 需 official AUTH_TOKEN 鉴权，返回全类型插件、版本列表与下载统计
+ * Tags: ['Plugin', 'Marketplace', 'Admin']
  * ============================================================================ */
 
 export default createAdminApiHandler({
   method: 'GET',
-  handler: async () => {
-    const result = await getAdminPluginList();
-    return AdminPluginsListResponseSchema.parse(result);
-  }
+  handler: async () => getAdminPluginList()
 });

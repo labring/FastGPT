@@ -157,7 +157,9 @@ const SchemaInspector = ({
                           <Text
                             fontSize={'xs'}
                             color={'myGray.700'}
-                            mb={field.enumValues || field.defaultValue ? 1 : 0}
+                            mb={
+                              field.enumValues?.length || field.defaultValue !== undefined ? 1 : 0
+                            }
                           >
                             {field.description}
                           </Text>
@@ -173,7 +175,7 @@ const SchemaInspector = ({
                           </Text>
                         )}
                         {!field.description &&
-                          !field.enumValues &&
+                          !field.enumValues?.length &&
                           field.defaultValue === undefined && (
                             <Text fontSize={'xs'} color={'myGray.400'}>
                               -
