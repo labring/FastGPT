@@ -73,6 +73,14 @@ import { decodeS3Filename, encodeS3Filename, getS3UploadContentDisposition } fro
 
 const logger = getLogger(LogCategories.INFRA.S3);
 
+/** 预期的上传前置业务拒绝错误：按 info 记录并原样向上抛出，不归类为系统异常。 */
+const expectedS3UploadRejectionSet = new Set<string>([
+  S3ErrEnum.invalidUploadFileType,
+  S3ErrEnum.uploadFileTypeMismatch,
+  S3ErrEnum.emptyUploadFile,
+  S3ErrEnum.entityTooLarge
+]);
+
 /** Decode an encoded key basename for download links when the caller has no original filename. */
 const S3_STREAM_MULTIPART_PART_SIZE_BYTES = 5 * 1024 * 1024;
 const getDownloadFilenameFromKey = (key: string) => {
@@ -312,6 +320,9 @@ export class S3BaseBucket {
       } = CreatePostPresignedUrlOptionsSchema.parse(options);
       const parsedParams = CreatePostPresignedUrlParamsSchema.parse(params);
       const formatMaxFileSize = maxFileSize * 1024 * 1024;
+      if (parsedParams.size !== undefined && parsedParams.size > formatMaxFileSize) {
+        throw new Error(S3ErrEnum.entityTooLarge);
+      }
       const filename = parsedParams.filename;
       const resolvedFilename = parsedParams.declaredFilename || filename;
       const fileHint = {
@@ -373,11 +384,7 @@ export class S3BaseBucket {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
 
-      if (
-        message === S3ErrEnum.invalidUploadFileType ||
-        message === S3ErrEnum.uploadFileTypeMismatch ||
-        message === S3ErrEnum.emptyUploadFile
-      ) {
+      if (expectedS3UploadRejectionSet.has(message)) {
         logger.info('Rejected S3 upload request', {
           key: params.rawKey,
           filename: params.filename,
@@ -429,7 +436,7 @@ export class S3BaseBucket {
       const formatMaxFileSize = maxFileSize * 1024 * 1024;
 
       if (parsedParams.size > formatMaxFileSize) {
-        throw new Error('EntityTooLarge');
+        throw new Error(S3ErrEnum.entityTooLarge);
       }
 
       if (Math.ceil(parsedParams.size / partSize) > MAX_MULTIPART_PART_COUNT) {
@@ -553,11 +560,12 @@ export class S3BaseBucket {
       }
 
       const message = error instanceof Error ? error.message : String(error);
-      if (
-        message === S3ErrEnum.invalidUploadFileType ||
-        message === S3ErrEnum.uploadFileTypeMismatch ||
-        message === S3ErrEnum.emptyUploadFile
-      ) {
+      if (expectedS3UploadRejectionSet.has(message)) {
+        logger.info('Rejected S3 multipart upload request', {
+          key: params.rawKey,
+          filename: params.filename,
+          message
+        });
         return Promise.reject(error);
       }
 

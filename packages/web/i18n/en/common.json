@@ -889,6 +889,7 @@
   "error.operation_too_frequently": "Too many operations. Please try again later.",
   "error.s3_upload_auth_failed": "No permission to upload file",
   "error.s3_upload_bucket_not_found": "Storage bucket not found",
+  "error.s3_upload_file_size_exceeded": "File size exceeds the upload limit",
   "error.s3_upload_file_too_large": "File must be smaller than {{max}}",
   "error.s3_upload_invalid_file_type": "Unsupported file content or file extension does not match",
   "error.s3_upload_network_error": "Network error while uploading file",

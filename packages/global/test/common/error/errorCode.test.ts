@@ -13,7 +13,7 @@ import modelErr, { ModelErrEnum } from '@fastgpt/global/common/error/code/model'
 import openapiErr, { OpenApiErrEnum } from '@fastgpt/global/common/error/code/openapi';
 import outLinkErr, { OutLinkErrEnum } from '@fastgpt/global/common/error/code/outLink';
 import pluginErr, { PluginErrEnum } from '@fastgpt/global/common/error/code/plugin';
-import s3Err from '@fastgpt/global/common/error/code/s3';
+import s3Err, { S3ErrEnum } from '@fastgpt/global/common/error/code/s3';
 import sandboxErr, { SandboxErrEnum } from '@fastgpt/global/common/error/code/sandbox';
 import skillErr, { SkillErrEnum } from '@fastgpt/global/common/error/code/skill';
 import systemErr, { SystemErrEnum } from '@fastgpt/global/common/error/code/system';
@@ -120,6 +120,7 @@ describe('ERROR_RESPONSE HTTP status contract', () => {
     [CouponErrEnum.invalid, 512000, 400],
     [CommonErrEnum.invalidParams, 507000, 400],
     [CommonErrEnum.pdfEncrypted, 507009, 422],
+    [S3ErrEnum.entityTooLarge, 510004, 413],
     [SkillErrEnum.noStorage, 509007, 422],
     [TeamErrEnum.tooManyInvitations, 500029, 429],
     [SandboxErrEnum.agentSandboxPermissionDenied, 510000, 403],

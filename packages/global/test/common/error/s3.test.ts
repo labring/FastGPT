@@ -53,6 +53,26 @@ describe('parseS3UploadError', () => {
     expect(t).toHaveBeenCalledWith('common:error.s3_upload_file_too_large', { max: '2 MB' });
   });
 
+  it('should handle localized business json response with EntityTooLarge statusText', () => {
+    const t = createTranslator();
+    const result = parseS3UploadError({
+      t,
+      error: {
+        response: {
+          data: {
+            code: 510004,
+            statusText: 'EntityTooLarge',
+            message: 'File size exceeds the upload limit'
+          }
+        }
+      },
+      maxSize: 50 * 1024 * 1024
+    });
+
+    expect(result).toBe('common:error.s3_upload_file_too_large:{"max":"50 MB"}');
+    expect(t).toHaveBeenCalledWith('common:error.s3_upload_file_too_large', { max: '50 MB' });
+  });
+
   it('should handle invalid upload file type errors', () => {
     const t = createTranslator();
     const result = parseS3UploadError({

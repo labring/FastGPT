@@ -888,6 +888,7 @@
   "error.missingParams": "Parametre eksik",
   "error.s3_upload_auth_failed": "Dosya yükleme iznin yok",
   "error.s3_upload_bucket_not_found": "Depolama kovası bulunamadı",
+  "error.s3_upload_file_size_exceeded": "Dosya boyutu yükleme sınırını aşıyor",
   "error.s3_upload_file_too_large": "Dosya {{max}} boyutundan küçük olmalı",
   "error.operation_too_frequently": "İşlemler çok sık, lütfen daha sonra tekrar dene",
   "error.s3_upload_invalid_file_type": "Dosya içeriği desteklenmiyor veya dosya uzantısı içerikle uyuşmuyor",

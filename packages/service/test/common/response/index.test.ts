@@ -348,19 +348,44 @@ describe('jsonRes HTTP status mapping', () => {
   });
 
   it.each([
-    [S3ErrEnum.invalidUploadFileType, 510000],
-    [S3ErrEnum.uploadFileTypeMismatch, 510001],
-    [S3ErrEnum.fileUploadDisabled, 510002],
-    [S3ErrEnum.emptyUploadFile, 510003]
-  ] as const)('returns HTTP 400 for registered upload validation error %s', (errorKey, code) => {
-    const res = createResponse();
+    [S3ErrEnum.invalidUploadFileType, 510000, 400],
+    [S3ErrEnum.uploadFileTypeMismatch, 510001, 400],
+    [S3ErrEnum.fileUploadDisabled, 510002, 400],
+    [S3ErrEnum.emptyUploadFile, 510003, 400],
+    [S3ErrEnum.entityTooLarge, 510004, 413]
+  ] as const)(
+    'returns configured business status and info log for registered upload validation error %s',
+    (errorKey, code, httpStatus) => {
+      logger.info.mockClear();
+      logger.error.mockClear();
+      const res = createResponse();
 
-    // 上传代理已经将这些错误分类为 400，JSON 包装不能再覆盖成默认 500。
-    jsonRes(res, { code: 400, error: new Error(errorKey) });
+      jsonRes(res, {
+        code: 500,
+        error: new Error(errorKey),
+        url: '/api/core/chat/file/presignChatFilePostUrl'
+      });
 
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code, statusText: errorKey }));
-  });
+      expect(res.status).toHaveBeenCalledWith(httpStatus);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code,
+          statusText: errorKey,
+          message: ERROR_RESPONSE[errorKey].message
+        })
+      );
+      expect(logger.info).toHaveBeenCalledWith(
+        'API response error',
+        expect.objectContaining({
+          url: '/api/core/chat/file/presignChatFilePostUrl',
+          code,
+          statusText: errorKey,
+          message: ERROR_RESPONSE[errorKey].message
+        })
+      );
+      expect(logger.error).not.toHaveBeenCalled();
+    }
+  );
 
   it('keeps an explicitly configured server status for an S3 business error', () => {
     const entry = ERROR_RESPONSE[S3ErrEnum.uploadFileTypeMismatch];
