@@ -87,11 +87,13 @@ export const initEmbeddingMongo = async (): Promise<void> => {
         collections: [datasetDataEmbeddingMongoCollection],
         logger: getLogger(LogCategories.INFRA.VECTOR)
       });
-      if (indexSyncReport.errors.length > 0) {
+      if (indexSyncReport.errors.length > 0 || indexSyncReport.optionDriftWarnings.length > 0) {
+        const failures = [
+          ...indexSyncReport.errors.map((item) => `${item.indexName}: ${item.error}`),
+          ...indexSyncReport.optionDriftWarnings.map((item) => `${item.indexName}: ${item.reason}`)
+        ];
         throw new Error(
-          `Failed to sync ${DatasetEmbeddingCollectionName} indexes: ${indexSyncReport.errors
-            .map((item) => item.error)
-            .join('; ')}`
+          `Failed to sync ${DatasetEmbeddingCollectionName} indexes: ${failures.join('; ')}`
         );
       }
       await ensureMongoEmbeddingSearchIndex();

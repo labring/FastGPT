@@ -22,7 +22,7 @@ import {
   hasOverridePath,
   pruneDefaultOverrides
 } from '@fastgpt/global/common/system/config/merge';
-import { isOceanBasePrimaryDialect } from '@fastgpt/service/common/db/dialect';
+import { hasLegacyMongoSource } from '@fastgpt/service/common/db/dialect';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
@@ -1001,9 +1001,11 @@ const deriveImplicitLegacyDisabledPaths = (
  *   因为环境变量只在这条迁移链路上进入实例配置。
  */
 export const inspectInstanceConfigMigration = async () => {
-  const skipLegacySystemConfigs = isOceanBasePrimaryDialect();
+  const skipLegacySystemConfigs = !hasLegacyMongoSource();
   if (skipLegacySystemConfigs) {
-    upgradeLogger.info('Skipping legacy Mongo systemConfigs inspection in OceanBase dialect');
+    upgradeLogger.info(
+      'Skipping legacy Mongo systemConfigs inspection without legacy Mongo source'
+    );
   }
   const [existingDocs, legacyFastgpt, legacyPro] = await Promise.all([
     MongoSystemInstanceConfig.find(

@@ -190,14 +190,33 @@ describe('Mongo embedding initialization', () => {
       .mockRejectedValueOnce(new Error('index error'))
       .mockResolvedValueOnce({
         ...emptySyncReport(),
-        errors: [{ collection: 'dataset_data_embeddings', error: 'createIndex failed' }]
+        errors: [
+          {
+            collection: 'dataset_data_embeddings',
+            indexName: 'teamId_1_datasetId_1_collectionId_1',
+            error: 'createIndex failed'
+          }
+        ]
+      })
+      .mockResolvedValueOnce({
+        ...emptySyncReport(),
+        optionDriftWarnings: [
+          {
+            collection: 'dataset_data_embeddings',
+            indexName: 'teamId_1_datasetId_1_collectionId_1',
+            reason: 'Index options conflict'
+          }
+        ]
       })
       .mockResolvedValue(emptySyncReport());
     await expect(initEmbeddingMongo()).rejects.toThrow('index error');
     await expect(initEmbeddingMongo()).rejects.toThrow('createIndex failed');
+    await expect(initEmbeddingMongo()).rejects.toThrow('Index options conflict');
+    expect(mocks.list).not.toHaveBeenCalled();
     await Promise.all([initEmbeddingMongo(), initEmbeddingMongo()]);
     await initEmbeddingMongo();
-    expect(mocks.syncIndexes).toHaveBeenCalledTimes(3);
+    expect(mocks.syncIndexes).toHaveBeenCalledTimes(4);
+    expect(mocks.list).toHaveBeenCalledTimes(1);
     expect(mocks.syncIndexes).toHaveBeenLastCalledWith(
       expect.objectContaining({
         client: expect.any(Object),

@@ -5,11 +5,11 @@ const mocks = vi.hoisted(() => ({
   instanceFindLean: vi.fn<() => Promise<unknown[]>>(),
   fastgptFindOneLean: vi.fn<() => Promise<unknown>>(),
   proFindOneLean: vi.fn<() => Promise<unknown>>(),
-  isOceanBasePrimaryDialect: vi.fn<() => boolean>()
+  hasLegacyMongoSource: vi.fn<() => boolean>()
 }));
 
 vi.mock('@fastgpt/service/common/db/dialect', () => ({
-  isOceanBasePrimaryDialect: mocks.isOceanBasePrimaryDialect
+  hasLegacyMongoSource: mocks.hasLegacyMongoSource
 }));
 
 vi.mock('@fastgpt/service/common/system/systemInstanceConfig/schema', () => ({
@@ -33,7 +33,7 @@ import { inspectInstanceConfigMigration } from '@/migration/tasks/4180/20261116_
 describe('inspectInstanceConfigMigration', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.isOceanBasePrimaryDialect.mockReturnValue(false);
+    mocks.hasLegacyMongoSource.mockReturnValue(true);
     mocks.fastgptFindOneLean.mockResolvedValue({
       value: { feConfigs: {}, systemEnv: {} }
     });
@@ -58,8 +58,8 @@ describe('inspectInstanceConfigMigration', () => {
     expect(result.missingDomainCount).toBe(1);
   });
 
-  it('skips legacy MongoSystemConfigs queries in OceanBase dialect', async () => {
-    mocks.isOceanBasePrimaryDialect.mockReturnValue(true);
+  it('skips legacy MongoSystemConfigs queries only when no legacy Mongo source exists', async () => {
+    mocks.hasLegacyMongoSource.mockReturnValue(false);
     mocks.instanceFindLean.mockResolvedValue([]);
 
     const result = await inspectInstanceConfigMigration();

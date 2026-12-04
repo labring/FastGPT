@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ApiRequestProps } from '@fastgpt/next/type';
+import {
+  GetDatasetDataListResponseSchema,
+  type GetDatasetDataListBody,
+  type GetDatasetDataListResponse
+} from '@fastgpt/global/openapi/core/dataset/data/api';
+import { Call } from '@test/utils/request';
 
 const {
   mockAuthDatasetCollection,
@@ -22,10 +27,6 @@ const {
   mockMongoDatasetImageFind:
     vi.fn<() => { lean: () => Promise<Array<{ _id: string; length: number }>> }>(),
   mockIsOceanBasePrimaryDialect: vi.fn<() => boolean>()
-}));
-
-vi.mock('@/service/middleware/entry', () => ({
-  NextAPI: (handler: unknown) => handler
 }));
 
 vi.mock('@fastgpt/service/support/permission/dataset/auth', () => ({
@@ -112,13 +113,19 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
       }
     ]);
 
-    const result = (await handler({
+    const res = await Call<
+      Pick<GetDatasetDataListBody, 'collectionId' | 'pageSize'>,
+      Record<string, never>,
+      GetDatasetDataListResponse
+    >(handler, {
       body: {
         collectionId,
         pageSize: 10
       },
       query: {}
-    } as ApiRequestProps)) as { list: Array<{ imagePreviewUrl?: string }> };
+    });
+    expect(res.code).toBe(200);
+    const result = GetDatasetDataListResponseSchema.parse(res.data);
 
     // 1. replaceS3KeysToPreviewUrls 应接收针对本 datasetId 的 filter
     expect(mockReplaceS3KeysToPreviewUrls).toHaveBeenCalledWith({
@@ -154,13 +161,19 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
       }
     ]);
 
-    const result = (await handler({
+    const res = await Call<
+      Pick<GetDatasetDataListBody, 'collectionId' | 'pageSize'>,
+      Record<string, never>,
+      GetDatasetDataListResponse
+    >(handler, {
       body: {
         collectionId,
         pageSize: 10
       },
       query: {}
-    } as ApiRequestProps)) as { list: Array<{ imagePreviewUrl?: string }> };
+    });
+    expect(res.code).toBe(200);
+    const result = GetDatasetDataListResponseSchema.parse(res.data);
 
     expect(mockGetFileMetadata).toHaveBeenCalledWith(ownImageId);
     expect(mockCreateS3DownloadAccessUrl).toHaveBeenCalledWith(
@@ -186,13 +199,19 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
       }
     ]);
 
-    const result = (await handler({
+    const res = await Call<
+      Pick<GetDatasetDataListBody, 'collectionId' | 'pageSize'>,
+      Record<string, never>,
+      GetDatasetDataListResponse
+    >(handler, {
       body: {
         collectionId,
         pageSize: 10
       },
       query: {}
-    } as ApiRequestProps)) as { list: Array<{ imageSize?: number; imagePreviewUrl?: string }> };
+    });
+    expect(res.code).toBe(200);
+    const result = GetDatasetDataListResponseSchema.parse(res.data);
 
     expect(mockMongoDatasetImageFind).toHaveBeenCalledTimes(1);
     expect(result.list[0].imageSize).toBe(2048);
@@ -224,13 +243,19 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
       }
     ]);
 
-    const result = (await handler({
+    const res = await Call<
+      Pick<GetDatasetDataListBody, 'collectionId' | 'pageSize'>,
+      Record<string, never>,
+      GetDatasetDataListResponse
+    >(handler, {
       body: {
         collectionId,
         pageSize: 10
       },
       query: {}
-    } as ApiRequestProps)) as { list: Array<{ imageSize?: number; imagePreviewUrl?: string }> };
+    });
+    expect(res.code).toBe(200);
+    const result = GetDatasetDataListResponseSchema.parse(res.data);
 
     expect(mockMongoDatasetImageFind).not.toHaveBeenCalled();
     expect(result.list[0].imageSize).toBeUndefined();

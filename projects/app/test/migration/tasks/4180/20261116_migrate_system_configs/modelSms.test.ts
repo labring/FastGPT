@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { closeDbRuntime, configureDbRuntime } from '@fastgpt/dal/db/runtime';
+import { configureDalRuntime } from '@fastgpt/service/common/db/dalRuntime';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import { buildLegacyProOverrides } from '@/migration/tasks/4180/20261116_migrate_system_configs/service';
@@ -6,14 +8,6 @@ import {
   backfillModelDeprecationSms,
   verifyModelDeprecationSms
 } from '@/migration/tasks/4180/20261116_migrate_system_configs/backfill';
-
-const dialectMocks = vi.hoisted(() => ({
-  isOceanBasePrimaryDialect: vi.fn<() => boolean>()
-}));
-
-vi.mock('@fastgpt/service/common/db/dialect', () => ({
-  isOceanBasePrimaryDialect: dialectMocks.isOceanBasePrimaryDialect
-}));
 
 const collection = MongoSystemInstanceConfig.collection;
 const assertActive = vi.fn().mockResolvedValue(undefined);
@@ -23,13 +17,21 @@ const seedLegacy = (sms: Record<string, unknown>) =>
   MongoSystemConfigs.create({ type: 'fastgptPro', value: { auth: { sms } } });
 
 beforeEach(async () => {
-  dialectMocks.isOceanBasePrimaryDialect.mockReset().mockReturnValue(false);
   assertActive.mockReset().mockResolvedValue(undefined);
   await collection.insertOne({
     domain: 'auth',
     revision: 4,
     overrides: { loginProviders: { sms: { login: { zh: 'LOGIN_ID' } } } },
     explicitDefaultPaths: []
+  });
+});
+
+afterEach(async () => {
+  await closeDbRuntime();
+  configureDalRuntime({
+    dialect: 'mongo',
+    mainWriteUrl: process.env.MONGODB_URI!,
+    logWriteUrl: process.env.MONGODB_LOG_URI
   });
 });
 
@@ -113,9 +115,26 @@ describe('backfillModelDeprecationSms', () => {
     expect(await read()).toEqual(before);
   });
 
-  it('skips legacy MongoSystemConfigs template reads and becomes a no-op in OceanBase dialect', async () => {
+  it('backfills legacy SMS templates in hybrid OceanBase mode with fallbackMongo', async () => {
+    await seedLegacy({ MODEL_DEPRECATION: 'HYBRID_ZH_ID' });
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt',
+      fallbackMongo: { mainWriteUrl: process.env.MONGODB_URI! }
+    });
+    expect(await run()).toEqual({ updatedDocuments: 1 });
+    expect((await read())?.overrides.loginProviders.sms.modelDeprecation.zh).toBe('HYBRID_ZH_ID');
+    await verifyModelDeprecationSms();
+  });
+
+  it('skips legacy MongoSystemConfigs template reads in pure OceanBase mode without fallbackMongo', async () => {
     await seedLegacy({ MODEL_DEPRECATION: 'LEGACY_SHOULD_SKIP' });
-    dialectMocks.isOceanBasePrimaryDialect.mockReturnValue(true);
+    await closeDbRuntime();
+    configureDbRuntime({
+      dialect: 'oceanbase',
+      mainWriteUrl: 'mysql://root@127.0.0.1:2881/fastgpt'
+    });
     const findOneSpy = vi.spyOn(MongoSystemConfigs, 'findOne');
     try {
       expect(await run()).toEqual({ updatedDocuments: 0 });
