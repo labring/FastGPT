@@ -197,7 +197,7 @@ const AdminCompositeSearch = <TField extends string>({
           _hover={{
             borderColor: isOpen ? 'primary.600' : 'primary.300',
             color: 'myGray.900',
-            zIndex: 1
+            zIndex: isOpen ? 2 : 1
           }}
           _active={{ transform: 'none' }}
           iconSpacing={1.5}
@@ -256,7 +256,13 @@ const AdminCompositeSearch = <TField extends string>({
         isOpen={isInvalid && isFocused ? true : undefined}
         shouldWrapChildren={false}
       >
-        <InputGroup flex={1} h={'full'} ml={'-1px'}>
+        <InputGroup
+          flex={1}
+          h={'full'}
+          ml={'-1px'}
+          zIndex={isFocused ? 2 : isInvalid ? 1 : 0}
+          _hover={{ zIndex: isFocused ? 2 : 1 }}
+        >
           <InputLeftElement w={'36px'} h={'full'} pointerEvents={'none'}>
             <MyIcon name="common/searchLight" w={4} color={'myGray.500'} />
           </InputLeftElement>
@@ -279,16 +285,13 @@ const AdminCompositeSearch = <TField extends string>({
             _placeholder={{ color: 'myGray.500', fontSize: 'sm' }}
             isInvalid={isInvalid}
             borderColor={isInvalid ? 'red.500' : 'myGray.200'}
-            zIndex={isInvalid ? 1 : 0}
             _hover={{
-              borderColor: isInvalid ? 'red.400' : 'primary.300',
-              zIndex: 1
+              borderColor: isInvalid ? 'red.400' : 'primary.300'
             }}
             _focus={{
               borderColor: isInvalid ? 'red.500' : 'primary.600',
               boxShadow: isInvalid ? '0px 0px 0px 2.4px rgba(240, 68, 56, 0.15)' : 'focus',
-              bg: 'white',
-              zIndex: 2
+              bg: 'white'
             }}
             onFocus={() => setIsFocused(true)}
             onBlur={() => setIsFocused(false)}
