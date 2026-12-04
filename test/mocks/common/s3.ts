@@ -301,7 +301,7 @@ vi.mock('@fastgpt/service/common/s3/sources/chat/index', () => ({
     createGetChatFileURL: vi.fn(async ({ key }: { key: string }) => ({
       url: `http://localhost:9000/mock-bucket/${key}`
     })),
-    deleteChatFilesByPrefix: vi.fn().mockResolvedValue(undefined),
+    scheduleChatFilesDeletionByPrefix: vi.fn().mockResolvedValue([]),
     deleteChatFile: vi.fn().mockResolvedValue(undefined)
   })),
   createChatFilePreviewUrlGetter: vi.fn(
@@ -319,10 +319,4 @@ vi.mock('@fastgpt/service/common/s3', () => ({
     } as any;
   }),
   initS3MQWorker: vi.fn().mockResolvedValue(undefined)
-}));
-
-// Mock S3 MQ (Message Queue) operations
-vi.mock('@fastgpt/service/common/s3/queue/delete', () => ({
-  prefixDel: vi.fn().mockResolvedValue(undefined),
-  addDeleteJob: vi.fn().mockResolvedValue(undefined)
 }));

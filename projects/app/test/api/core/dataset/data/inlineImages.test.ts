@@ -70,7 +70,6 @@ describe('direct data image ingestion', () => {
     const mockDatasetSource: datasetSource.S3DatasetSource = Object.create(
       ActualS3DatasetSource.prototype
     );
-    vi.spyOn(mockDatasetSource, 'deleteDatasetFilesByKeys').mockResolvedValue(undefined);
     vi.spyOn(mockDatasetSource, 'createGetDatasetFileURL').mockImplementation(async ({ key }) => ({
       bucket: S3Buckets.private,
       key,

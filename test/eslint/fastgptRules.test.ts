@@ -1315,12 +1315,12 @@ describe('FastGPT root ESLint governance rules', () => {
         expectedCount: 5
       },
       {
-        name: 'deleteDatasetFileByKey and deleteDatasetFilesByPrefix inside mongoSessionRun',
+        name: 'removeObject and deleteObjectsByPrefix inside mongoSessionRun',
         code: [
           'export const run = async (ids: string[]) => {',
           '  await mongoSessionRun(async () => {',
-          '    await getS3DatasetSource().deleteDatasetFileByKey("dataset/1/a.txt");',
-          '    await Promise.all(ids.map((id) => getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: id })));',
+          '    await getS3DatasetSource().removeObject("dataset/1/a.txt");',
+          '    await Promise.all(ids.map((id) => getS3DatasetSource().client.deleteObjectsByPrefix({ prefix: `dataset/${id}/` })));',
           '  });',
           '};',
           ''
@@ -1344,7 +1344,7 @@ describe('FastGPT root ESLint governance rules', () => {
 
     const allowedCases = [
       {
-        name: 'copy before mongoSessionRun and TTL / legacy Mongo avatar ops inside mongoSessionRun',
+        name: 'copy before mongoSessionRun and TTL Outbox / legacy Mongo avatar ops inside mongoSessionRun',
         code: [
           'export const run = async () => {',
           '  const prepared = await prepareS3AvatarCopy({ teamId: "t1", imageUrl: "/api/system/img/avatar/t1/a.png" });',
@@ -1354,24 +1354,25 @@ describe('FastGPT root ESLint governance rules', () => {
           '    await getS3AvatarSource().deleteAvatar(avatar ?? "", session);',
           '    await removeS3TTL({ key: "dataset/1/b.txt", bucketName: "private", session });',
           '    await scheduleS3Deletion({ key: "dataset/1/c.txt", bucketName: "private" });',
+          '    await scheduleS3Deletion({ prefix: "dataset/1/", bucketName: "private", delayMs: 0 });',
+          '    await getS3ChatSource().scheduleChatFilesDeletionByPrefix({ appId: "a1" });',
           '  });',
-          '  await getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: "1" });',
           '};',
           ''
         ].join('\n')
       },
       {
-        name: 'prefix deletion inside tx.afterCommit and afterMongoCommit',
+        name: 'S3 upload inside tx.afterCommit and afterMongoCommit',
         code: [
           'export const run = async () => {',
           '  await runInTransaction(async (tx) => {',
           '    tx.afterCommit(async () => {',
-          '      await getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: "1" });',
+          '      await getS3DatasetSource().uploadFileByBody({ key: "dataset/1/a.txt", body: Buffer.from("x") });',
           '    });',
           '  });',
           '  await mongoSessionRun(async (session) => {',
           '    afterMongoCommit(session, async () => {',
-          '      await getS3ChatSource().deleteChatFilesByPrefix({ appId: "a1" });',
+          '      await uploadImage2S3Bucket("private", {});',
           '    });',
           '  });',
           '};',
@@ -1404,6 +1405,136 @@ describe('FastGPT root ESLint governance rules', () => {
         (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-s3-io-in-transaction'
       );
       expect(hits, `Expected no violation for: ${testCase.name}`).toEqual([]);
+    }
+  });
+
+  it('enforces fastgpt/no-direct-s3-delete in business code while exempting outbox dispatcher/worker and migrations', async () => {
+    const forbiddenCases = [
+      {
+        name: 'direct addS3DelJob and s3FileDeleteMQService.addJob calls',
+        code: [
+          'export const run = async () => {',
+          '  await addS3DelJob({ bucketName: "fastgpt-private", key: "dataset/1/a.txt" });',
+          '  await s3FileDeleteMQService.addJob({ bucketName: "fastgpt-private", prefix: "dataset/1/" });',
+          '};',
+          ''
+        ].join('\n'),
+        expectedCount: 2
+      },
+      {
+        name: 'direct S3 source/bucket physical delete methods and client delete methods',
+        code: [
+          'export const run = async (bucket: S3PrivateBucket) => {',
+          '  const ds = getS3DatasetSource();',
+          '  await ds.removeObject("dataset/1/a.txt");',
+          '  await bucket.client.deleteObject({ key: "dataset/1/b.txt" });',
+          '  await new S3PrivateBucket().client.deleteObjects({ keys: ["dataset/1/c.txt"] });',
+          '  await ds.client.deleteObjectsByMultiKeys({ keys: ["dataset/1/d.txt"] });',
+          '  await ds.client.deleteObjectsByRawKeys({ keys: ["dataset/1/e.txt"] });',
+          '  await ds.client.deleteObjectsByPrefix({ prefix: "dataset/1/" });',
+          '  await getS3SandboxSource().deleteArchiveObject({ key: "sandbox/archive-v2/sb/g.tar.zst" });',
+          '};',
+          ''
+        ].join('\n'),
+        expectedCount: 7
+      },
+      {
+        name: 'this.removeObject and this.client.deleteObject inside S3 source subclass',
+        code: [
+          'export class S3DemoSource extends S3PrivateBucket {',
+          '  async drop(key: string) {',
+          '    await this.removeObject(key);',
+          '    await this.client.deleteObject({ key });',
+          '  }',
+          '}',
+          ''
+        ].join('\n'),
+        expectedCount: 2
+      },
+      {
+        name: 'createStorage imported from @fastgpt-sdk/storage (direct, aliased, and namespace)',
+        code: [
+          'import { createStorage, createStorage as makeStorage } from "@fastgpt-sdk/storage";',
+          'import * as storageSdk from "@fastgpt-sdk/storage";',
+          'export const run = async (options: any) => {',
+          '  const s1 = createStorage(options);',
+          '  const s2 = makeStorage(options);',
+          '  const s3 = storageSdk.createStorage(options);',
+          '  await s1.deleteObject({ key: "a" });',
+          '  await s2.deleteObjects({ keys: ["b"] });',
+          '  await s3.deleteObject({ key: "c" });',
+          '};',
+          ''
+        ].join('\n'),
+        expectedCount: 3
+      }
+    ];
+
+    for (const testCase of forbiddenCases) {
+      const messages = await lintSnippet({
+        filePath: 'packages/service/core/demo/directDeleteForbidden.ts',
+        code: testCase.code
+      });
+      const hits = messages.filter(
+        (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-direct-s3-delete'
+      );
+      expect(hits, `Expected violation for: ${testCase.name}`).toHaveLength(
+        testCase.expectedCount ?? 1
+      );
+    }
+
+    const allowedBusinessCode = [
+      'const createStorage = () => ({ deleteObject: (_k: string) => undefined });',
+      'export const run = async (cache: { removeObject: (k: string) => void; deleteObject: (k: string) => void }, queue: { addJob: (d: unknown) => void }) => {',
+      '  await scheduleS3Deletion({ bucketName: "private", key: "dataset/1/a.txt", delayMs: 60_000 });',
+      '  await scheduleS3Deletion({ bucketName: "private", keys: ["dataset/1/b.txt"], delayMs: 0 });',
+      '  await scheduleS3Deletion({ bucketName: "private", prefix: "dataset/1/", delayMs: 0 });',
+      '  await getS3AvatarSource().deleteAvatar("/api/system/img/avatar/t1/a.png");',
+      '  await getS3ChatSource().scheduleChatFilesDeletionByPrefix({ appId: "a1" });',
+      '  const localStorage = createStorage();',
+      '  localStorage.deleteObject("local-k");',
+      '  cache.removeObject("k");',
+      '  cache.deleteObject("k");',
+      '  queue.addJob({ id: 1 });',
+      '};',
+      ''
+    ].join('\n');
+
+    const businessMessages = await lintSnippet({
+      filePath: 'packages/service/core/demo/directDeleteAllowed.ts',
+      code: allowedBusinessCode
+    });
+    expect(
+      businessMessages.filter(
+        (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-direct-s3-delete'
+      )
+    ).toEqual([]);
+
+    const exemptedFiles = [
+      'packages/service/common/s3/lifecycle/dispatcher.ts',
+      'packages/service/common/s3/queue/delete.ts',
+      'packages/service/common/s3/buckets/base.ts',
+      'packages/service/common/s3/sources/sandbox/index.ts',
+      'packages/service/common/system/systemInstanceConfig/probe.ts',
+      'projects/app/src/migration/tasks/4180/demo/index.ts'
+    ];
+    for (const filePath of exemptedFiles) {
+      const messages = await lintSnippet({
+        filePath,
+        code: [
+          'export const run = async () => {',
+          '  await addS3DelJob({ bucketName: "fastgpt-private", key: "a" });',
+          '  await getS3SandboxSource().deleteArchiveObject({ key: "b" });',
+          '};',
+          ''
+        ].join('\n')
+      });
+      expect(
+        messages.filter(
+          (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-direct-s3-delete'
+        ),
+        `Expected exemption for ${filePath}`
+      ).toEqual([]);
     }
   });
 });

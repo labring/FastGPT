@@ -23,14 +23,52 @@ export const S3MultipartTtlWriteSchema = z.object({
 });
 export type S3MultipartTtlWriteInput = z.input<typeof S3MultipartTtlWriteSchema>;
 
-/** S3 临时对象过期回收记录的领域 DTO。 */
-export const S3TtlDomainSchema = z.object({
-  _id: EntityIdSchema,
-  bucketName: z.string(),
-  minioKey: z.string(),
-  expiredTime: PersistedDateSchema,
-  multipart: optionalNullToUndefined(S3MultipartTtlReadSchema)
-});
+/** 单条批量删除 TTL 记录承载的最大 key 数量（远低于 BSON 16MB 与 S3 DeleteObjects 1000 上限）。 */
+export const S3_TTL_BATCH_KEYS_CHUNK_SIZE = 500;
+
+/** 前缀删除键校验：禁止空串、前导斜杠、路径穿越或顶层单段前缀，强制末尾 `/` 防止误删相邻 ID。 */
+export const S3TtlPrefixKeySchema = z
+  .string()
+  .min(1)
+  .refine((value) => value.endsWith('/'), 'prefixKey must end with "/"')
+  .refine((value) => !value.startsWith('/'), 'prefixKey must not start with "/"')
+  .refine((value) => {
+    const segments = value.slice(0, -1).split('/');
+    return (
+      segments.length >= 2 &&
+      segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+    );
+  }, 'prefixKey must contain at least 2 valid path segments');
+
+/** S3 临时对象与事务性删除意图（Outbox）的领域 DTO。 */
+export const S3TtlDomainSchema = z
+  .object({
+    _id: EntityIdSchema,
+    bucketName: z.string(),
+    minioKey: optionalNullToUndefined(z.string()),
+    keys: optionalNullToUndefined(z.array(z.string())),
+    prefixKey: optionalNullToUndefined(z.string()),
+    expiredTime: PersistedDateSchema,
+    multipart: optionalNullToUndefined(S3MultipartTtlReadSchema)
+  })
+  .superRefine((doc, ctx) => {
+    const hasMinioKey = typeof doc.minioKey === 'string' && doc.minioKey.length > 0;
+    const hasKeys = Array.isArray(doc.keys) && doc.keys.length > 0;
+    const hasPrefixKey = typeof doc.prefixKey === 'string' && doc.prefixKey.length > 0;
+    const targetCount = Number(hasMinioKey) + Number(hasKeys) + Number(hasPrefixKey);
+    if (targetCount !== 1) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'S3 TTL record must have exactly one of minioKey, keys, or prefixKey'
+      });
+    }
+    if (doc.multipart !== undefined && !hasMinioKey) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'S3 multipart TTL record requires minioKey'
+      });
+    }
+  });
 export type S3TtlDomainDTO = z.infer<typeof S3TtlDomainSchema>;
 
 export const S3TtlKeyInputSchema = z.object({
@@ -45,16 +83,24 @@ export const CreateS3TtlInputSchema = S3TtlKeyInputSchema.extend({
 });
 export type CreateS3TtlInput = z.input<typeof CreateS3TtlInputSchema>;
 
+export const CreateS3TtlBatchKeysInputSchema = z.object({
+  bucketName: z.string().min(1),
+  keys: z.array(z.string()).readonly(),
+  expiredTime: PersistedDateSchema
+});
+export type CreateS3TtlBatchKeysInput = z.input<typeof CreateS3TtlBatchKeysInputSchema>;
+
+export const CreateS3TtlPrefixInputSchema = z.object({
+  bucketName: z.string().min(1),
+  prefixKey: S3TtlPrefixKeySchema,
+  expiredTime: PersistedDateSchema
+});
+export type CreateS3TtlPrefixInput = z.input<typeof CreateS3TtlPrefixInputSchema>;
+
 export const ExtendS3TtlExpirationInputSchema = S3TtlKeyInputSchema.extend({
   expiredTime: PersistedDateSchema
 });
 export type ExtendS3TtlExpirationInput = z.input<typeof ExtendS3TtlExpirationInputSchema>;
-
-export const MarkS3TtlMultipartInputSchema = z.object({
-  id: z.string().min(1),
-  uploadId: S3MultipartTtlWriteSchema.shape.uploadId
-});
-export type MarkS3TtlMultipartInput = z.input<typeof MarkS3TtlMultipartInputSchema>;
 
 export const S3MultipartUploadKeyInputSchema = S3TtlKeyInputSchema.extend({
   uploadId: S3MultipartTtlWriteSchema.shape.uploadId
@@ -107,9 +153,10 @@ type WithTx<T> = T & { tx?: DbSession };
 
 export type S3TtlRepository = {
   create: (params: WithTx<CreateS3TtlInput>) => Promise<S3TtlDomainDTO>;
+  createBatchKeys: (params: WithTx<CreateS3TtlBatchKeysInput>) => Promise<S3TtlDomainDTO[]>;
+  createPrefix: (params: WithTx<CreateS3TtlPrefixInput>) => Promise<S3TtlDomainDTO>;
   extendExpirationUpsert: (params: WithTx<ExtendS3TtlExpirationInput>) => Promise<void>;
-  markMultipartUploadById: (params: WithTx<MarkS3TtlMultipartInput>) => Promise<boolean>;
-  clearMultipartMarkerById: (params: S3TtlIdParams) => Promise<boolean>;
+  expireNowUpsert: (params: WithTx<ExtendS3TtlExpirationInput>) => Promise<S3TtlDomainDTO>;
   finalizeMultipartUpload: (
     params: WithTx<S3MultipartUploadKeyInput>
   ) => Promise<S3MultipartFinalizeStatus>;

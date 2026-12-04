@@ -1,3 +1,5 @@
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { getS3ChatSource } from '../../common/s3/sources/chat';
 import { MongoChatItemResponse } from './chatItemResponseSchema';
 import { MongoChatItem } from './chatItemSchema';
@@ -5,6 +7,7 @@ import { MongoChat } from './chatSchema';
 import { buildChatSourceQuery, type ChatSourceParams } from './source';
 import { assertChatAccess, type ChatAccessScope } from './auth';
 import type { ClientSession } from '../../common/mongo';
+import { bridgeDbSessionToClientSession } from '../../common/mongo/sessionRun';
 /** 软删除指定消息；交互状态由剩余消息推导，删除和重试均不回写原问题。 */
 export const softDeleteChatItems = async (
   {
@@ -41,20 +44,23 @@ const getChatResourceUid = (chat: ChatResourceRecord) => {
   return uid ? String(uid) : undefined;
 };
 
-const deleteChatFilesBySourcePrefix = async ({
+const scheduleChatFilesDeletionBySourcePrefix = async ({
   sourceType,
   sourceId,
   chatId,
-  uId
+  uId,
+  tx
 }: Pick<DeleteChatResourcesBySourceParams, 'sourceType' | 'sourceId'> & {
   chatId?: string;
   uId?: string;
+  tx?: DbSession;
 }) => {
-  await getS3ChatSource().deleteChatFilesByPrefix({
+  await getS3ChatSource().scheduleChatFilesDeletionByPrefix({
     sourceType,
     sourceId,
     chatId,
-    uId
+    uId,
+    tx
   });
 };
 
@@ -111,31 +117,47 @@ export async function deleteChatResourcesBySource({
       return chat ? [chat] : [];
     });
   })();
-  await MongoChatItemResponse.deleteMany(chatQuery);
-
-  await MongoChatItem.deleteMany(chatQuery);
-  // 子表不统一存储成员字段，使用已校验的 chatId 集合清理；主表写入仍约束授权范围。
-  await MongoChat.deleteMany({ ...chatQuery, ...scope });
-
   if (!chatIds?.length && !scope) {
-    await deleteChatFilesBySourcePrefix({
-      sourceType,
-      sourceId
-    });
+    // 整源清理（如删 App / Skill）可能含海量历史子表记录：先删子表避免单事务超限，
+    // 再在删除主表会话的同一事务内登记整源 prefixKey（0s）并在提交后立即冲刷。
+    await MongoChatItemResponse.deleteMany(chatQuery);
+    await MongoChatItem.deleteMany(chatQuery);
+    await runInTransaction(
+      async (tx) => {
+        const session = bridgeDbSessionToClientSession(tx, 'main');
+        await MongoChat.deleteMany(chatQuery, { session });
+        await scheduleChatFilesDeletionBySourcePrefix({
+          sourceType,
+          sourceId,
+          tx
+        });
+      },
+      { dialect: 'mongo' }
+    );
     return;
   }
 
-  await Promise.all(
-    chatList.map((chat) => {
-      const uId = getChatResourceUid(chat);
-      if (!uId) return Promise.resolve();
+  await runInTransaction(
+    async (tx) => {
+      const session = bridgeDbSessionToClientSession(tx, 'main');
+      await MongoChatItemResponse.deleteMany(chatQuery, { session });
+      await MongoChatItem.deleteMany(chatQuery, { session });
+      // 子表不统一存储成员字段，使用已校验的 chatId 集合清理；主表写入仍约束授权范围。
+      await MongoChat.deleteMany({ ...chatQuery, ...scope }, { session });
 
-      return deleteChatFilesBySourcePrefix({
-        sourceType,
-        sourceId,
-        chatId: chat.chatId,
-        uId
-      });
-    })
+      for (const chat of chatList) {
+        const uId = getChatResourceUid(chat);
+        if (!uId) continue;
+
+        await scheduleChatFilesDeletionBySourcePrefix({
+          sourceType,
+          sourceId,
+          chatId: chat.chatId,
+          uId,
+          tx
+        });
+      }
+    },
+    { dialect: 'mongo' }
   );
 }

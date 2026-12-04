@@ -167,10 +167,13 @@ describe('delete collection permission', () => {
       expect(response.code, JSON.stringify(response)).toBe(200);
       if (managed) expect(s3FileDeleteMQService.addJob).not.toHaveBeenCalled();
       else
-        expect(s3FileDeleteMQService.addJob).toHaveBeenCalledWith({
-          bucketName: S3Buckets.private,
-          keys: [ownFileId]
-        });
+        expect(s3FileDeleteMQService.addJob).toHaveBeenCalledWith(
+          expect.objectContaining({
+            bucketName: S3Buckets.private,
+            keys: [ownFileId],
+            dedupeId: expect.any(String)
+          })
+        );
     }
   );
 
@@ -223,10 +226,13 @@ describe('delete collection permission', () => {
 
     expect(response.code, JSON.stringify(response)).toBe(200);
     // 仅删除自有 dataset 的 imageId，排除外库 key
-    expect(s3FileDeleteMQService.addJob).toHaveBeenCalledWith({
-      bucketName: S3Buckets.private,
-      keys: [ownImageId]
-    });
+    expect(s3FileDeleteMQService.addJob).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bucketName: S3Buckets.private,
+        keys: [ownImageId],
+        dedupeId: expect.any(String)
+      })
+    );
   });
 
   it('deletes the collection when the caller is the collection owner (permission enabled)', async () => {

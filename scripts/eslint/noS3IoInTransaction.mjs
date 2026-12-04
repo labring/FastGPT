@@ -4,14 +4,13 @@
  * 静态拦截数据库事务回调（`mongoSessionRun` / `runInTransaction` / `withTransaction`）
  * 词法作用域内的 S3 物理 I/O（上传、拷贝、预签名写、物理删除、异步删除队列派发）：
  * - 写入/拷贝须前置到事务外并携带临时 TTL，事务内仅执行 `removeS3TTL` 转正；
- * - 单对象删除须在事务内通过 `scheduleS3Deletion` / `refreshAvatar` / `deleteAvatar` 写入延迟 TTL；
- * - 按前缀/批量异步删除须放在 `tx.afterCommit(...)` / `afterMongoCommit(...)` 或事务提交成功后执行。
+ * - 删除（单 key / 批量 keys / 前缀 prefix）须在事务内通过 `scheduleS3Deletion` / `refreshAvatar` / `deleteAvatar` / `scheduleChatFilesDeletionByPrefix` 写入 TTL Outbox。
  *
  * 声明边界：单文件词法分析不追踪跨文件/跨独立顶层函数调用链，复杂编排由代码规范与审查兜底。
  */
 
 export const NO_S3_IO_IN_TRANSACTION_MESSAGE =
-  '禁止在数据库事务回调内直接执行 S3 物理 I/O（上传/拷贝/删除/派发删除队列）。写入与拷贝请前置到事务外并携带临时 TTL（事务内仅 removeS3TTL 转正）；单对象删除请在事务内通过 scheduleS3Deletion / refreshAvatar / deleteAvatar 写入延迟 TTL；按前缀批量删除请放在 tx.afterCommit / afterMongoCommit 或事务提交之后。';
+  '禁止在数据库事务回调内直接执行 S3 物理 I/O（上传/拷贝/删除/派发删除队列）。写入与拷贝请前置到事务外并携带临时 TTL（事务内仅 removeS3TTL 转正）；删除（单 key / 批量 keys / 前缀 prefix）请在事务内通过 scheduleS3Deletion / refreshAvatar / deleteAvatar / scheduleChatFilesDeletionByPrefix 写入 TTL Outbox。';
 
 const FAST_PATH_RE = /(mongoSessionRun|runInTransaction|withTransaction)/;
 const S3_SOURCE_FACTORY_RE = /^getS3[A-Z]\w*Source$/;
@@ -26,9 +25,7 @@ const S3_PHYSICAL_IO_FUNCTIONS = new Set([
   'prepareS3AvatarCopy',
   'uploadSkillPackage',
   'uploadSkillPackageStream',
-  'copySkillPackage',
-  'deleteSkillPackage',
-  'deleteSkillAllPackages'
+  'copySkillPackage'
 ]);
 
 const S3_BUCKET_PHYSICAL_IO_METHODS = new Set([
@@ -57,18 +54,11 @@ const S3_BUCKET_PHYSICAL_IO_METHODS = new Set([
   'removeObject',
   'deleteObject',
   'deleteObjects',
+  'deleteObjectsByMultiKeys',
+  'deleteObjectsByRawKeys',
   'deleteObjectsByPrefix',
-  'addDeleteJob',
   'cleanup',
-  'deleteDatasetFileByKey',
-  'deleteDatasetFilesByKeys',
-  'deleteDatasetFilesByPrefix',
-  'deleteChatFileByKey',
-  'deleteChatFilesByPrefix',
-  'deleteSkillPackagesByPrefix',
-  'deleteArchiveObject',
-  'deleteSupersededSandboxArchives',
-  'deleteSandboxArchives'
+  'deleteArchiveObject'
 ]);
 
 /**
@@ -167,6 +157,10 @@ export const noS3IoInTransactionRule = {
     const functionKindStack = [];
     /** @type {Array<Map<string, boolean>>} */
     const s3BindingScopes = [new Map()];
+    /** @type {Set<string>} */
+    const storageFactoryNames = new Set();
+    /** @type {Set<string>} */
+    const storageNamespaceNames = new Set();
 
     const pushScope = () => {
       s3BindingScopes.push(new Map());
@@ -211,7 +205,20 @@ export const noS3IoInTransactionRule = {
 
       if (expr.type === 'CallExpression') {
         const callee = unwrapExpr(expr.callee);
-        if (callee?.type === 'Identifier' && S3_SOURCE_FACTORY_RE.test(callee.name)) {
+        if (
+          callee?.type === 'Identifier' &&
+          (S3_SOURCE_FACTORY_RE.test(callee.name) || storageFactoryNames.has(callee.name))
+        ) {
+          return true;
+        }
+        if (
+          callee?.type === 'MemberExpression' &&
+          !callee.computed &&
+          callee.property?.type === 'Identifier' &&
+          callee.property.name === 'createStorage' &&
+          callee.object?.type === 'Identifier' &&
+          storageNamespaceNames.has(callee.object.name)
+        ) {
           return true;
         }
       }
@@ -283,6 +290,21 @@ export const noS3IoInTransactionRule = {
     };
 
     return {
+      ImportDeclaration: (node) => {
+        if (node.source?.value !== '@fastgpt-sdk/storage') return;
+        for (const spec of node.specifiers ?? []) {
+          if (
+            spec.type === 'ImportSpecifier' &&
+            spec.imported?.type === 'Identifier' &&
+            spec.imported.name === 'createStorage' &&
+            spec.local?.type === 'Identifier'
+          ) {
+            storageFactoryNames.add(spec.local.name);
+          } else if (spec.type === 'ImportNamespaceSpecifier' && spec.local?.type === 'Identifier') {
+            storageNamespaceNames.add(spec.local.name);
+          }
+        }
+      },
       BlockStatement: pushScope,
       'BlockStatement:exit': popScope,
       FunctionDeclaration: enterFunction,

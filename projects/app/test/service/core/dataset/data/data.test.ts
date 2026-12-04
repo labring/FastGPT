@@ -79,17 +79,14 @@ vi.unmock(import('@fastgpt/service/common/mongo/sessionRun'));
 const originalDatasetSynonymEnabled = serviceEnv.DATASET_SYNONYM_ENABLED;
 const originalMultipleDataToBase64 = getTestInstanceConfig().feature.multipleDataToBase64;
 
-const {
-  mockDeleteDatasetFileByKey,
-  mockGetDatasetBase64Image,
-  mockCountPromptTokens,
-  mockPushCollectionUpdateJob
-} = vi.hoisted(() => ({
-  mockDeleteDatasetFileByKey: vi.fn(),
-  mockGetDatasetBase64Image: vi.fn(async (imageUrl: string) => `data:image/png;base64,${imageUrl}`),
-  mockCountPromptTokens: vi.fn(async (text: string) => text.length),
-  mockPushCollectionUpdateJob: vi.fn().mockResolvedValue(undefined)
-}));
+const { mockGetDatasetBase64Image, mockCountPromptTokens, mockPushCollectionUpdateJob } =
+  vi.hoisted(() => ({
+    mockGetDatasetBase64Image: vi.fn(
+      async (imageUrl: string) => `data:image/png;base64,${imageUrl}`
+    ),
+    mockCountPromptTokens: vi.fn(async (text: string) => text.length),
+    mockPushCollectionUpdateJob: vi.fn().mockResolvedValue(undefined)
+  }));
 
 vi.mock('@fastgpt/service/core/dataset/collection/mq', async (importOriginal) => {
   const actual =
@@ -102,7 +99,6 @@ vi.mock('@fastgpt/service/core/dataset/collection/mq', async (importOriginal) =>
 
 vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
   getS3DatasetSource: vi.fn(() => ({
-    deleteDatasetFileByKey: mockDeleteDatasetFileByKey,
     getDatasetBase64Image: mockGetDatasetBase64Image
   }))
 }));
@@ -228,7 +224,6 @@ describe('Dataset data service', () => {
     serviceEnv.DATASET_SYNONYM_ENABLED = true;
     resetVectorMocks();
     mockGetVectors.mockClear();
-    mockDeleteDatasetFileByKey.mockReset();
     mockGetDatasetBase64Image.mockClear();
     mockCountPromptTokens.mockClear();
     mockPushCollectionUpdateJob.mockClear();
@@ -2021,7 +2016,6 @@ describe('Dataset data service', () => {
 
       expect(await MongoDatasetData.findById(data._id).lean()).toBeNull();
       expect(await MongoDatasetDataText.findOne({ dataId: data._id }).lean()).toBeNull();
-      expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
       expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([data.imageId]);
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(data.teamId),
@@ -2050,7 +2044,6 @@ describe('Dataset data service', () => {
       ).rejects.toThrow('tx abort after delete');
 
       expect(await MongoDatasetData.findById(data._id).lean()).not.toBeNull();
-      expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
       expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
     });
 
@@ -2061,7 +2054,6 @@ describe('Dataset data service', () => {
 
       await deleteDatasetData(toDataItem(data));
 
-      expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
       expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
       expect(mockVectorDelete).not.toHaveBeenCalled();
     });
@@ -2075,7 +2067,6 @@ describe('Dataset data service', () => {
       await deleteDatasetData(toDataItem(data));
 
       // 外库 key 不得登记删除 TTL 或触发物理删除
-      expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
       expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
     });
   });

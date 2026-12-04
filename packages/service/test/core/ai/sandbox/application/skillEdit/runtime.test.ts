@@ -24,7 +24,6 @@ const mocks = vi.hoisted(() => ({
   mongoSkillFindOne: vi.fn(),
   packSandboxDirectory: vi.fn(),
   uploadSkillPackageStream: vi.fn(),
-  deleteSkillPackage: vi.fn(),
   connectToOpenSandbox: vi.fn(),
   disconnectSandbox: vi.fn(),
   getSandboxClient: vi.fn(),
@@ -66,8 +65,7 @@ vi.mock('@fastgpt/service/core/ai/skill/package/storage', async (importOriginal)
     await importOriginal<typeof import('@fastgpt/service/core/ai/skill/package/storage')>();
   return {
     ...actual,
-    uploadSkillPackageStream: mocks.uploadSkillPackageStream,
-    deleteSkillPackage: mocks.deleteSkillPackage
+    uploadSkillPackageStream: mocks.uploadSkillPackageStream
   };
 });
 
@@ -205,7 +203,6 @@ describe('skillEdit streaming packaging', () => {
     vi.clearAllMocks();
     (global as any).systemInstanceConfig = createDefaultInstanceConfig();
     mocks.disconnectSandbox.mockResolvedValue(undefined);
-    mocks.deleteSkillPackage.mockResolvedValue(undefined);
     mocks.withSandboxLease.mockImplementation(async ({ fn }) =>
       fn({ signal: new AbortController().signal, assertValid: vi.fn() })
     );
@@ -274,11 +271,10 @@ describe('skillEdit streaming packaging', () => {
         }
       ]
     });
-    expect(mocks.deleteSkillPackage).not.toHaveBeenCalled();
     expect(mocks.disconnectSandbox).toHaveBeenCalledWith(sandbox);
   });
 
-  it('cleans up uploaded uncommitted S3 object when no SKILL.md exists at any depth', async () => {
+  it('relies on upload TTL instead of deleting S3 object when no SKILL.md exists at any depth', async () => {
     const sandbox = createPackageSandbox();
     mocks.connectToOpenSandbox.mockResolvedValueOnce(sandbox);
 
@@ -310,9 +306,6 @@ describe('skillEdit streaming packaging', () => {
     expect(err).toBeInstanceOf(UserError);
     expect(err.message).toBe(SkillErrEnum.missingSkillMd);
     expect(mocks.logger.error).not.toHaveBeenCalled();
-    expect(mocks.deleteSkillPackage).toHaveBeenCalledWith(
-      'agent-skills/team-1/skill-1/orphan-v.tar.zst'
-    );
     expect(mocks.disconnectSandbox).toHaveBeenCalledWith(sandbox);
   });
 
@@ -364,9 +357,6 @@ describe('skillEdit streaming packaging', () => {
     }).catch((error) => error);
     expect(err).toBeInstanceOf(UserError);
     expect(err.message).toBe(SkillErrEnum.archiveSymlinkNotAllowed);
-    expect(mocks.deleteSkillPackage).toHaveBeenCalledWith(
-      'agent-skills/team-1/skill-1/orphan-symlink.tar.zst'
-    );
   });
 
   it('exports full workspace without gitignore rules, without requiring SKILL.md, and skips symlinks', async () => {

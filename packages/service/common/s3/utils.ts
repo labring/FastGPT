@@ -11,7 +11,9 @@ import { buffer as consumeStreamToBuffer } from 'node:stream/consumers';
 import type { Readable } from 'node:stream';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import type { S3TtlDomainDTO } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { S3Buckets, S3_OBJECT_DELETE_DELAY_MS } from './config/constants';
+import { flushS3TtlRecords } from './lifecycle/dispatcher';
 import { S3PrivateBucket } from './buckets/private';
 import {
   S3Sources,
@@ -170,27 +172,86 @@ export async function registerS3TTL({
   });
 }
 
+export type S3DeletionTarget =
+  | { key: string; keys?: never; prefix?: never }
+  | { keys: readonly string[]; key?: never; prefix?: never }
+  | { prefix: string; key?: never; keys?: never };
+
 /**
- * 预约在宽限期后异步删除单个已失去引用的 S3 对象，不执行 S3 网络 I/O。
- * 以 upsert 写入并只延长不缩短过期时间，可幂等重复调用；传入业务事务 `tx` 时随事务提交或回滚。
+ * 声明式预约删除 S3 对象（三选一目标：`key` / `keys` / `prefix` × 二选一时机：`delayMs > 0` / `delayMs = 0`）：
+ * - 不执行 S3 网络 I/O，随 `tx` 与业务写入原子提交或回滚；
+ * - `delayMs > 0`：仅写延迟 TTL，等 Cron 到期回收（单 `key` 走 `$max` upsert 防缩短上传期 TTL）；
+ * - `delayMs === 0`：写立即到期 TTL，并在 `tx.afterCommit`（无 `tx` 则当下）仅针对本次记录即时冲刷，失败由 Cron 兜底。
  */
 export async function scheduleS3Deletion({
-  key,
   bucketName,
   delayMs = S3_OBJECT_DELETE_DELAY_MS,
-  tx
-}: {
-  key: string;
+  tx,
+  ...target
+}: S3DeletionTarget & {
   bucketName: keyof typeof S3Buckets;
   delayMs?: number;
   tx?: DbSession;
 }): Promise<void> {
-  await injectRepo(S3TtlRepoToken).extendExpirationUpsert({
-    minioKey: key,
-    bucketName: S3Buckets[bucketName],
-    expiredTime: new Date(Date.now() + delayMs),
-    tx
-  });
+  if (!Number.isFinite(delayMs) || delayMs < 0) {
+    throw new Error(`Invalid delayMs for scheduleS3Deletion: ${delayMs}`);
+  }
+
+  const repo = injectRepo(S3TtlRepoToken);
+  const targetBucket = S3Buckets[bucketName];
+  const expiredTime = new Date(Date.now() + delayMs);
+  let immediateRecords: S3TtlDomainDTO[] = [];
+
+  if ('key' in target && target.key !== undefined) {
+    if (!target.key) return;
+    if (delayMs > 0) {
+      await repo.extendExpirationUpsert({
+        minioKey: target.key,
+        bucketName: targetBucket,
+        expiredTime,
+        tx
+      });
+      return;
+    }
+    immediateRecords = [
+      await repo.expireNowUpsert({
+        minioKey: target.key,
+        bucketName: targetBucket,
+        expiredTime,
+        tx
+      })
+    ];
+  } else if ('keys' in target && target.keys !== undefined) {
+    const created = await repo.createBatchKeys({
+      keys: target.keys,
+      bucketName: targetBucket,
+      expiredTime,
+      tx
+    });
+    if (delayMs === 0) {
+      immediateRecords = created;
+    }
+  } else if ('prefix' in target && target.prefix !== undefined) {
+    const created = await repo.createPrefix({
+      prefixKey: target.prefix,
+      bucketName: targetBucket,
+      expiredTime,
+      tx
+    });
+    if (delayMs === 0) {
+      immediateRecords = [created];
+    }
+  } else {
+    throw new Error('scheduleS3Deletion requires exactly one of key, keys, or prefix');
+  }
+
+  if (immediateRecords.length > 0) {
+    if (tx) {
+      tx.afterCommit(() => flushS3TtlRecords(immediateRecords));
+    } else {
+      await flushS3TtlRecords(immediateRecords);
+    }
+  }
 }
 
 /** 查询指定对象键集合中仍处于未提升（TTL 存在）状态的 key 列表。 */

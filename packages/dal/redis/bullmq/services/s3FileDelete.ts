@@ -9,6 +9,8 @@ export type S3MQJobData = {
   keys?: string[];
   prefix?: string;
   bucketName: string;
+  /** 可选幂等去重键（如 s3_ttls._id），让批量 keys 任务在 afterCommit 与 Cron 并发命中时去重。 */
+  dedupeId?: string;
 };
 
 const s3DeleteJobOptions = defaultJobOptions;
@@ -40,7 +42,11 @@ export class S3FileDeleteMQService {
       if (data.key) {
         return `s3-key-${encodeJobIdPart(data.bucketName)}|${encodeJobIdPart(data.key)}`;
       }
-      if (data.keys) return undefined;
+      if (data.keys) {
+        return data.dedupeId
+          ? `s3-ttl-${encodeJobIdPart(data.bucketName)}|${encodeJobIdPart(data.dedupeId)}`
+          : undefined;
+      }
       if (data.prefix) {
         return `s3-prefix-${encodeJobIdPart(data.bucketName)}|${encodeJobIdPart(data.prefix)}`;
       }

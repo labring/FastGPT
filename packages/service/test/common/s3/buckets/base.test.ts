@@ -31,15 +31,21 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
 vi.resetModules();
 clearTestDalMongoModels([connectionMongo, connectionLogMongo]);
 
-const [{ injectRepo }, { S3TtlRepoToken }, { s3UploadSessionStore }, { S3BaseBucket }] =
-  await Promise.all([
-    import('@fastgpt/dal/db/container'),
-    import('@fastgpt/dal/db/repos/s3Ttl/repo'),
-    import('@fastgpt/service/common/s3/accessLink/uploadSession/store'),
-    vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
-      '@fastgpt/service/common/s3/buckets/base'
-    )
-  ]);
+const [
+  { injectRepo },
+  { S3TtlRepoToken },
+  { s3FileDeleteMQService },
+  { s3UploadSessionStore },
+  { S3BaseBucket }
+] = await Promise.all([
+  import('@fastgpt/dal/db/container'),
+  import('@fastgpt/dal/db/repos/s3Ttl/repo'),
+  import('@fastgpt/dal/redis/bullmq'),
+  import('@fastgpt/service/common/s3/accessLink/uploadSession/store'),
+  vi.importActual<typeof import('@fastgpt/service/common/s3/buckets/base')>(
+    '@fastgpt/service/common/s3/buckets/base'
+  )
+]);
 
 const getUploadSessionByToken = (token: string) =>
   s3UploadSessionStore.findByTokenHash(hashS3UploadToken(token));
@@ -826,22 +832,31 @@ describe('S3BaseBucket Multipart helpers', () => {
       });
       throw { Code: 'NoSuchUpload' };
     });
-    const addDeleteJob = vi.spyOn(bucket, 'addDeleteJob').mockResolvedValue(undefined);
+    const originalBucketMap = global.s3BucketMap;
+    global.s3BucketMap = { ...originalBucketMap, 'fastgpt-private': bucket };
+    const addDeleteJob = vi.spyOn(s3FileDeleteMQService, 'addJob').mockResolvedValue(undefined);
 
-    await expect(
-      bucket.completeMultipartUpload({
-        token,
-        parts: [{ partNumber: 1, etag: 'etag-1' }]
-      })
-    ).rejects.toMatchObject({ Code: 'NoSuchUpload' });
+    try {
+      await expect(
+        bucket.completeMultipartUpload({
+          token,
+          parts: [{ partNumber: 1, etag: 'etag-1' }]
+        })
+      ).rejects.toMatchObject({ Code: 'NoSuchUpload' });
 
-    expect(addDeleteJob).toHaveBeenCalledWith({ key: fileKey });
-    expect(
-      await findTtlDocs({
+      expect(addDeleteJob).toHaveBeenCalledWith({
         bucketName: 'fastgpt-private',
-        minioKey: fileKey
-      })
-    ).toEqual([]);
+        key: fileKey
+      });
+      expect(
+        await findTtlDocs({
+          bucketName: 'fastgpt-private',
+          minioKey: fileKey
+        })
+      ).toEqual([]);
+    } finally {
+      global.s3BucketMap = originalBucketMap;
+    }
   });
 
   it('aborts the provider upload when the upload session cannot be created', async () => {
@@ -1292,6 +1307,35 @@ describe('S3BaseBucket historical key compatibility', () => {
     });
     expect(
       await findTtlDocs({ bucketName: storage.bucketName, minioKey: permanentTargetKey })
+    ).toHaveLength(0);
+  });
+
+  it('skips TTL registration when uploadFileByBody receives expiredTime: null while preserving default TTL for undefined', async () => {
+    const { storage, bucket } = createBucket();
+    const defaultKey = 'chat/app/a1/u1/c1/default-ttl.txt';
+    const permanentKey = 'chat/app/a1/u1/c1/no-ttl.txt';
+
+    await bucket.uploadFileByBody({
+      key: defaultKey,
+      body: Buffer.from('hello'),
+      filename: 'default-ttl.txt',
+      contentType: 'text/plain'
+    });
+    expect(
+      await findTtlDocs({ bucketName: storage.bucketName, minioKey: defaultKey })
+    ).toHaveLength(1);
+
+    const permanentResult = await bucket.uploadFileByBody({
+      key: permanentKey,
+      body: Buffer.from('hello'),
+      filename: 'no-ttl.txt',
+      contentType: 'text/plain',
+      expiredTime: null
+    });
+    expect(permanentResult.key).toBe(permanentKey);
+    expect(permanentResult.accessUrl.url).toBeTruthy();
+    expect(
+      await findTtlDocs({ bucketName: storage.bucketName, minioKey: permanentKey })
     ).toHaveLength(0);
   });
 });

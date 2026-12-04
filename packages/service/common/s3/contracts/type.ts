@@ -190,6 +190,7 @@ export const UploadFileByBodySchema = z.object({
   contentLength: z.number().int().nonnegative().optional(),
   key: StorageObjectKeySchema,
   filename: z.string().nonempty(),
-  expiredTime: z.coerce.date().optional()
+  // undefined 默认写 1h TTL；Date 按值写 TTL；显式传 null 表示对象不过期（不写 s3_ttls）。
+  expiredTime: z.union([z.null(), z.coerce.date()]).optional()
 });
 export type UploadFileByBodyParams = z.infer<typeof UploadFileByBodySchema>;

@@ -362,38 +362,48 @@ async createAppAndInitVersion({ data, tx }: { data: CreateAppWriteInput; tx?: Db
 
 ### 对象存储（S3）与数据库事务一致性
 
-S3 与数据库不共享分布式事务，所有跨库一致性统一依托 `s3_ttls` 生命周期表（写前挂 TTL → 事务内原子改/删 TTL → 定时清理任务物理执行）保证：**数据库事务内严禁执行任何 S3 物理 I/O**（事务回调内的直接调用已由 `fastgpt/no-s3-io-in-transaction` 静态拦截，跨函数调用链须同等遵守），且严禁引入或使用「拷贝后立即删源对象」的 `move` 语义。
+S3 与数据库不共享分布式事务，所有跨库一致性统一依托 `s3_ttls` 生命周期发件箱（写前挂 TTL → 事务内原子改/删/写 Outbox → 提交后即时冲刷或定时兜底 → 删除队列单出口物理执行）保证：
+- **数据库事务内严禁执行任何 S3 物理 I/O**（`fastgpt/no-s3-io-in-transaction` 静态拦截，跨函数调用链须同等遵守）；
+- **业务代码严禁直接物理删除 S3 或直投删除队列**（`fastgpt/no-direct-s3-delete` 静态拦截；`addS3DelJob` 唯一调用出口为 `common/s3/lifecycle/dispatcher.ts`，业务物理删除唯一出口为 `common/s3/queue/delete.ts`），且严禁引入「拷贝后立即删源对象」的 `move` 语义。
 
-| 操作类型 | 事务外（S3 物理操作） | 事务内（仅操作 `s3_ttls`） | 失败/回滚兜底 |
+| 操作类型 | 事务外（S3 物理操作） | 事务内（仅操作 `s3_ttls` Outbox） | 失败 / 回滚兜底 |
 | --- | --- | --- | --- |
-| **上传** | 先写临时 TTL 再上传（`createUpload*URL` / `upload` / `uploadSkillPackage`） | `removeS3TTL` / `refreshAvatar` / `removePackageTTL` 转永久 | 临时 TTL 到期由 `clearExpiredMinioFiles` 回收 |
-| **复制 / 替代移动** | 事务外 `copy` / `copyAvatar` / `copySkillPackage`（默认带 24h 临时 TTL） | 目标 key 转正；源对象若无原临时 TTL 则写 60s 延迟 TTL | 目标副本靠临时 TTL 回收，源对象保留可重试 |
-| **替换** | 新对象先在事务外上传或拷贝（带临时 TTL） | 同一事务内新对象去 TTL + 旧对象写 60s 延迟 TTL（如 `refreshAvatar(new, old, session)`） | 回滚后新对象自动过期、旧对象完好无损 |
-| **单对象删除** | 无（不在请求链路直接物理删对象） | 同一事务内通过 `scheduleS3Deletion` / `deleteAvatar(old, session)` / `refreshAvatar(null, old, session)` 写入 `S3_OBJECT_DELETE_DELAY_MS`（60s）延迟 TTL | 事务回滚则 TTL 写回滚，不误删生产文件 |
-| **按前缀 / 批量清理** | 事务提交成功后或 `tx.afterCommit` 派发 `addDeleteJob({ prefix / keys })` | 不向 `s3_ttls` 写目录/前缀任务 | 事务回滚时不派发；提交后由 BullMQ 重试兜底 |
+| **上传** | 先写 Write-Ahead 临时 TTL 再上传（`createUpload*URL` / `uploadFileByBody` 默认 1h TTL / `uploadSkillPackage` / 运行期 `uploadArchiveStream` 传 2h TTL） | `removeS3TTL` / `refreshAvatar` / `removePackageTTL` 转永久 | 未转正对象到期由 10 分钟 Cron（`clearExpiredMinioFiles`）回收 |
+| **复制 / 替代移动** | 事务外 `copy` / `copyAvatar` / `copySkillPackage`（默认带 24h 临时 TTL） | 目标 key 转正；源对象写 60s 延迟 TTL | 目标副本靠临时 TTL 回收，源对象保留可重试 |
+| **替换** | 新对象先在事务外上传或拷贝（带临时 TTL） | 同一事务内新对象去 TTL + 旧对象写 60s 延迟 TTL（如 `refreshAvatar(new, old, session)`、沙盒旧归档） | 回滚后新对象自动过期、旧对象完好无损 |
+| **延迟删除（`delayMs > 0`）** | 无 | 同一事务内 `scheduleS3Deletion({ key \| keys \| prefix, delayMs: 60_000, tx })` / `deleteAvatar` / `scheduleAvatarDeletion` 写入延迟 TTL（所有头像统一 60s） | 事务回滚则 TTL 写回滚，不误删线上文件；提交后到期由 Cron 清理 |
+| **即时删除（`delayMs = 0`）** | 无（提交后由 `tx.afterCommit` 仅冲刷当次记录，不扫表） | 同一事务内 `scheduleS3Deletion({ key \| keys \| prefix, delayMs: 0, tx })` 或 `scheduleChatFilesDeletionByPrefix({ ..., tx })` 写入 0s Outbox 记录（单 key 走原子 `expireNowUpsert` 复用既有 TTL，批量 keys 自动 500 分片并带 `dedupeId`） | 事务回滚则 Outbox 回滚不入队；提交后若 Redis 故障或进程中断，由 10 分钟 Cron 补发 |
 
 - **写前预占 ID**：需要把业务 ID 编入 S3 key（如 `datasetId`、`skillId`）时，在事务外先 `new Types.ObjectId()` 生成 ID 并完成上传/拷贝，再在事务内携带同一 `_id` 落库并移除 TTL。
+- **`uploadFileByBody` 的 `expiredTime: null` 适用条件**：`expiredTime` 默认写入 1h 临时 TTL；仅当对象天然归属父资源前缀统一清理、且不依赖独立业务事务转正时（例如 `invoke.ts` 产出的会话附件归属会话前缀随 Chat/App 删除统一清理），才允许显式传 `expiredTime: null` 跳过写 TTL。
+- **前缀删除禁止用于可复用 ID**：仅当业务前缀对应不可复用 ID（如 ObjectId 型的 `dataset/<datasetId>/`、`chat/app/<appId>/`、`skill/<skillId>/`）时才可使用 `prefix`；若资源删除后会以同一 ID 重建（如沙盒 `sandboxId`、微信/外部固定 `chatId`），新设计必须绑定到不可复用的唯一代次 `objectKey`，防止延迟执行的旧删除任务误删重建后的新对象。
 - **默认值与历史 Mongo 头像区分**：`S3BaseBucket.copy({ from, to, options })` 与 `S3AvatarSource.copyAvatar({ key, teamId, filename, temporary })` 均默认 `temporary = true`（写入 24h 临时 TTL）；除已明确无事务回滚路径的场景外，禁止显式传 `temporary: false`。业务入口复制可能包含历史 Mongo 图片的头像时，统一在事务外调 `prepareS3AvatarCopy({ teamId, imageUrl })` 仅复制 S3 托管头像，在事务内调 `copyLegacyMongoAvatar({ teamId, imageUrl, session })` 复制历史 Mongo 二进制图片，确保两类后端回滚语义一致。
 - **区分省略与显式清空**：`refreshAvatar(undefined | '', old, session)` 视为本次不更新并直接返回；删除或清空旧头像必须显式调用 `deleteAvatar(old, session)` 或 `refreshAvatar(null, old, session)`。
 
 ```typescript
-// ❌ 不好的实践：在事务内拷贝或直接物理删除 S3 对象（回滚会泄漏副本或误删线上旧文件）
+// ❌ 不好的实践：在事务内拷贝、直接物理删除 S3 对象，或在事务外直投删除队列
 await mongoSessionRun(async (session) => {
   await MongoApp.updateOne({ _id: appId }, { avatar: newAvatar }, { session });
   await getS3AvatarSource().copyAvatar({ key: sourceAvatar, teamId, filename: 'avatar.png' });
   await getS3AvatarSource().removeObject(oldKey);
 });
 
-// ✅ 好的实践：事务外带临时 TTL 拷贝 S3 头像；事务内处理历史 Mongo 头像与 s3_ttls；按前缀清理放提交后
+// ✅ 好的实践：事务外带临时 TTL 拷贝；事务内操作 s3_ttls Outbox（延迟 60s 或即时 0s）
 const preparedAvatar = await prepareS3AvatarCopy({ teamId, imageUrl: sourceAvatar });
 await mongoSessionRun(async (session) => {
   const avatar = await copyLegacyMongoAvatar({ teamId, imageUrl: preparedAvatar, session });
   await MongoApp.updateOne({ _id: appId }, { avatar }, { session });
   await getS3AvatarSource().refreshAvatar(avatar, oldAvatar, session);
 });
-// 仅删除单个旧头像时，在删除业务记录的同一事务内调用 deleteAvatar(oldAvatar, session)
-// 删库/删集合等按前缀批量清理，仅在事务提交成功后（或 tx.afterCommit 中）派发队列
-await getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId });
+// 删库 / 删集合 / 删会话等批量或前缀清理：在业务删除的同一事务内写 0s Outbox，提交后自动即时冲刷
+await runInTransaction(async (tx) => {
+  await scheduleS3Deletion({
+    bucketName: 'private',
+    prefix: `dataset/${datasetId}/`,
+    delayMs: 0,
+    tx
+  });
+});
 ```
 
 ### 显式投影与大字段过滤

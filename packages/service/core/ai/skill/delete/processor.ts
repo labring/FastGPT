@@ -13,7 +13,8 @@ import {
   bridgeClientSessionToDbSession,
   mongoSessionRun
 } from '../../../../common/mongo/sessionRun';
-import { deleteSkillAllPackages } from '../package/storage';
+import { getSkillPackagePrefix } from '../../../../common/s3/sources/skill';
+import { scheduleS3Deletion } from '../../../../common/s3/utils';
 import { MongoAgentSkills } from '../model/schema';
 import { findSkillAndAllChildren } from '../manage/folder';
 import { deleteChatResourcesBySource } from '../../../chat/delete';
@@ -22,25 +23,11 @@ import { deleteSkillEditSandboxes } from '../../sandbox/interface/resource/sourc
 
 const logger = getLogger(LogCategories.MODULE.AGENT_SKILLS.CREATION);
 
-const deleteSkillExternalData = async ({
-  teamId,
-  skills
-}: {
-  teamId: string;
-  skills: AgentSkillSchemaType[];
-}) => {
-  const nonFolderSkills = skills.filter((skill) => skill.type !== AgentSkillTypeEnum.folder);
+const deleteSkillExternalData = async ({ skills }: { skills: AgentSkillSchemaType[] }) => {
+  const nonFolderSkillIds = skills
+    .filter((skill) => skill.type !== AgentSkillTypeEnum.folder)
+    .map((skill) => String(skill._id));
 
-  await batchRun({
-    arr: nonFolderSkills,
-    fn: async (skill) => {
-      const skillId = String(skill._id);
-      await deleteSkillAllPackages(teamId, skillId);
-    },
-    batchSize: 3
-  });
-
-  const nonFolderSkillIds = nonFolderSkills.map((skill) => String(skill._id));
   if (nonFolderSkillIds.length > 0) {
     await deleteSkillEditSandboxes(nonFolderSkillIds);
     await batchRun({
@@ -110,17 +97,26 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
       throw new Error('Agent skill delete safety check mismatch');
     }
 
-    await deleteSkillExternalData({ teamId, skills });
+    await deleteSkillExternalData({ skills });
 
     await mongoSessionRun(async (session) => {
-      // 头像删除（S3 写延迟 TTL / 历史 Mongo 图片删除）随最终硬删事务原子提交。
+      const tx = bridgeClientSessionToDbSession(session, 'main');
+      // 头像删除（S3 写延迟 TTL / 历史 Mongo 图片删除）与 Skill 包前缀立即删除 Outbox 随最终硬删事务原子提交。
       for (const skill of skills) {
         await removeImageByPath(skill.avatar, session);
+        if (skill.type !== AgentSkillTypeEnum.folder) {
+          await scheduleS3Deletion({
+            bucketName: 'private',
+            prefix: getSkillPackagePrefix({ teamId, skillId: String(skill._id) }),
+            delayMs: 0,
+            tx
+          });
+        }
       }
 
       await injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
         skillIds,
-        tx: bridgeClientSessionToDbSession(session, 'main')
+        tx
       });
 
       await resourcePermissionRepo.deleteByResources({

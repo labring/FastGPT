@@ -27,8 +27,7 @@ vi.mock('@fastgpt/service/support/user/audit/util', () => ({ addAuditLog }));
 
 vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
   getS3DatasetSource: () => ({
-    createGetDatasetFileURL: mockCreateGetDatasetFileURL,
-    deleteDatasetFilesByKeys: vi.fn()
+    createGetDatasetFileURL: mockCreateGetDatasetFileURL
   })
 }));
 

@@ -9,7 +9,10 @@ import {
   type UploadFileParams
 } from './type';
 import { differenceInHours } from 'date-fns';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { S3TtlPrefixKeySchema } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { S3Buckets } from '../../config/constants';
+import { scheduleS3Deletion } from '../../utils';
 import path from 'path';
 import { createOpaqueS3FileKey, getS3ParsedPrefix, isOpaqueS3FileKey } from '../../opaqueKey';
 import type { ChatS3SourceType } from './type';
@@ -205,16 +208,19 @@ export class S3ChatSource extends S3PrivateBucket {
     );
   }
 
-  async deleteChatFilesByPrefix(params: DelChatFileByPrefixParams) {
+  /**
+   * 构造指定 Chat 作用域待清理的全部 S3 前缀（规范末尾 `/` 并去重，同时兼容历史未编码与旧 app 路径）。
+   */
+  getChatDeletePrefixes(params: DelChatFileByPrefixParams): string[] {
     const { sourceType, sourceId, chatId, uId } = DelChatFileByPrefixSchema.parse(params);
+    const toSafePrefix = (raw: string) => {
+      const normalized = raw.endsWith('/') ? raw : `${raw}/`;
+      return S3TtlPrefixKeySchema.safeParse(normalized).success ? normalized : undefined;
+    };
 
     const rawPrefix = [S3Sources.chat, sourceType, sourceId, uId, chatId].filter(Boolean).join('/');
-    const prefix = getChatFilePrefix({ sourceType, sourceId, chatId, uId });
-    const publicBucket = global.s3BucketMap[S3Buckets.public];
-
-    const prefixes = [...new Set([prefix, rawPrefix])];
-    await Promise.all(prefixes.map((item) => this.addDeleteJob({ prefix: item })));
-    await Promise.all(prefixes.map((item) => publicBucket.addDeleteJob({ prefix: item })));
+    const encodedPrefix = getChatFilePrefix({ sourceType, sourceId, chatId, uId });
+    const candidates = [encodedPrefix, rawPrefix];
 
     if (sourceType === ChatSourceTypeEnum.app) {
       const rawLegacyPrefix = [S3Sources.chat, sourceId, uId, chatId].filter(Boolean).join('/');
@@ -222,17 +228,43 @@ export class S3ChatSource extends S3PrivateBucket {
         .filter((segment): segment is string => Boolean(segment))
         .map(encodeS3ObjectKeySegment)
         .join('/');
-      const legacyPrefixes = [...new Set([legacyPrefix, rawLegacyPrefix])];
-      await Promise.all(legacyPrefixes.map((item) => this.addDeleteJob({ prefix: item })));
-      await Promise.all(legacyPrefixes.map((item) => publicBucket.addDeleteJob({ prefix: item })));
+      candidates.push(legacyPrefix, rawLegacyPrefix);
     }
 
-    return prefix;
+    return [
+      ...new Set(
+        candidates
+          .map(toSafePrefix)
+          .filter((item): item is string => typeof item === 'string' && item.length > 0)
+      )
+    ];
   }
 
-  deleteChatFileByKey(key: string) {
-    this.addDeleteJob({ key });
-    return key;
+  /**
+   * 在当前事务内登记 Chat 前缀的立即删除 Outbox（private + public 双桶），
+   * 事务提交后通过 `afterCommit` 精准冲刷，不直接投递队列。
+   */
+  async scheduleChatFilesDeletionByPrefix(
+    params: DelChatFileByPrefixParams & { tx?: DbSession }
+  ): Promise<string[]> {
+    const { tx, ...prefixParams } = params;
+    const prefixes = this.getChatDeletePrefixes(prefixParams);
+    // 同一 MongoDB 事务会话下禁止并发写操作，按序写入 private / public 两条 Outbox。
+    for (const prefix of prefixes) {
+      await scheduleS3Deletion({
+        bucketName: 'private',
+        prefix,
+        delayMs: 0,
+        tx
+      });
+      await scheduleS3Deletion({
+        bucketName: 'public',
+        prefix,
+        delayMs: 0,
+        tx
+      });
+    }
+    return prefixes;
   }
 
   async uploadChatFile(params: UploadFileParams) {
