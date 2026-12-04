@@ -158,6 +158,15 @@ const AdminCompositeSearch = <TField extends string>({
   const { t } = useSafeTranslation();
   const { isOpen, onOpen, onClose } = useDisclosure();
   const [isFocused, setIsFocused] = useState(false);
+  const [isTriggerFocused, setIsTriggerFocused] = useState(false);
+
+  const isFocusVisible = (element: HTMLElement) => {
+    try {
+      return element.matches(':focus-visible');
+    } catch {
+      return true;
+    }
+  };
 
   const resolvedInvalidTip = invalidTip ?? t('admin:composite_search.invalid_object_id');
 
@@ -204,10 +213,34 @@ const AdminCompositeSearch = <TField extends string>({
           rightIcon={
             <MyIcon name={'core/chat/chevronDown'} w={4} flexShrink={0} color={'myGray.500'} />
           }
+          onFocus={(event) => setIsTriggerFocused(isFocusVisible(event.currentTarget))}
+          onBlur={() => setIsTriggerFocused(false)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              setIsTriggerFocused(false);
+            }
+          }}
         >
-          <Box overflow={'hidden'} textOverflow={'ellipsis'} whiteSpace={'nowrap'}>
-            {activeOption?.label}
-          </Box>
+          <Flex
+            alignItems={'center'}
+            w={'100%'}
+            minW={0}
+            overflow={'hidden'}
+            // Chakra MenuButton 内部 span 默认设置 pointer-events: none，恢复以允许截断标签响应悬停提示。
+            pointerEvents={'auto'}
+          >
+            <MyTooltip
+              label={activeOption?.label}
+              showOnlyWhenOverflow
+              shouldWrapChildren={false}
+              isDisabled={isOpen}
+              isOpen={isTriggerFocused && !isOpen ? true : undefined}
+            >
+              <Box overflow={'hidden'} textOverflow={'ellipsis'} whiteSpace={'nowrap'}>
+                {activeOption?.label}
+              </Box>
+            </MyTooltip>
+          </Flex>
         </MenuButton>
         <MenuList
           minW={triggerW}

@@ -49,10 +49,20 @@ vi.mock('@chakra-ui/react', async () => {
 
   const Menu = ({ children }: { children?: React.ReactNode }) =>
     React.createElement('div', { 'data-testid': 'menu' }, children);
-  const MenuButton = ({ children }: { children?: React.ReactNode }) =>
+  const MenuButton = ({
+    children,
+    onFocus,
+    onBlur,
+    onKeyDown
+  }: {
+    children?: React.ReactNode;
+    onFocus?: React.FocusEventHandler<HTMLButtonElement>;
+    onBlur?: React.FocusEventHandler<HTMLButtonElement>;
+    onKeyDown?: React.KeyboardEventHandler<HTMLButtonElement>;
+  }) =>
     React.createElement(
       'button',
-      { type: 'button', 'data-testid': 'search-field-trigger' },
+      { type: 'button', 'data-testid': 'search-field-trigger', onFocus, onBlur, onKeyDown },
       children
     );
   const MenuList = ({ children }: { children?: React.ReactNode }) =>
@@ -90,7 +100,11 @@ vi.mock('@chakra-ui/react', async () => {
           )
         : React.createElement('div', null, children),
     Button,
-    Flex: Div,
+    Flex: React.forwardRef<HTMLDivElement, { children?: React.ReactNode; pointerEvents?: string }>(
+      function MockFlex({ children, pointerEvents }, ref) {
+        return React.createElement('div', { ref, 'data-pointer-events': pointerEvents }, children);
+      }
+    ),
     Input,
     InputGroup: Div,
     InputLeftElement: Div,
@@ -111,15 +125,24 @@ vi.mock('@fastgpt/web/components/common/MyTooltip', () => ({
   default: ({
     children,
     label,
-    isDisabled
+    isDisabled,
+    isOpen,
+    showOnlyWhenOverflow
   }: {
     children?: React.ReactNode;
     label?: string;
     isDisabled?: boolean;
+    isOpen?: boolean;
+    showOnlyWhenOverflow?: boolean;
   }) =>
     React.createElement(
       'div',
-      { 'data-testid': 'tooltip-wrapper', 'data-tooltip': isDisabled ? '' : label },
+      {
+        'data-testid': 'tooltip-wrapper',
+        'data-tooltip': isDisabled ? '' : label,
+        'data-overflow-only': showOnlyWhenOverflow ? 'true' : 'false',
+        'data-open': isOpen === undefined ? 'undefined' : String(isOpen)
+      },
       children
     )
 }));
@@ -275,7 +298,7 @@ describe('AdminCompositeSearch and useAdminCompositeSearch', () => {
     });
     expect(getInput().getAttribute('data-invalid')).toBe('true');
     expect(
-      container.querySelector('[data-testid="tooltip-wrapper"]')?.getAttribute('data-tooltip')
+      getInput().closest('[data-testid="tooltip-wrapper"]')?.getAttribute('data-tooltip')
     ).toBe('admin:composite_search.invalid_object_id');
     expect(committedParams).toEqual([{}, { username: 'alice' }, {}]);
 
@@ -297,5 +320,58 @@ describe('AdminCompositeSearch and useAdminCompositeSearch', () => {
       vi.advanceTimersByTime(400);
     });
     expect(committedParams).toEqual([{}, { username: 'alice' }, {}, { teamId: validId }, {}]);
+  });
+
+  it('wires overflow-only tooltip with hover pointerEvents and keyboard focus on the trigger label', async () => {
+    const longOptions: readonly AdminSearchOption<'datasetId'>[] = [
+      { value: 'datasetId', label: 'Veri kümesi kimliği', placeholder: 'Search' }
+    ];
+
+    await act(async () =>
+      root.render(
+        React.createElement(AdminCompositeSearch, {
+          options: longOptions,
+          field: 'datasetId',
+          value: '',
+          triggerW: '112px',
+          onFieldChange: () => {},
+          onValueChange: () => {}
+        })
+      )
+    );
+
+    const trigger = container.querySelector(
+      '[data-testid="search-field-trigger"]'
+    ) as HTMLButtonElement;
+    const triggerTooltip = trigger.querySelector('[data-testid="tooltip-wrapper"]')!;
+    const hoverWrapper = triggerTooltip.parentElement!;
+
+    expect(hoverWrapper.getAttribute('data-pointer-events')).toBe('auto');
+    expect(triggerTooltip.getAttribute('data-overflow-only')).toBe('true');
+    expect(triggerTooltip.getAttribute('data-tooltip')).toBe('Veri kümesi kimliği');
+    expect(triggerTooltip.getAttribute('data-open')).toBe('undefined');
+
+    // 键盘聚焦时展开溢出提示，按 Escape 或失焦后关闭
+    vi.spyOn(trigger, 'matches').mockImplementation((selector) => selector === ':focus-visible');
+    await act(async () => {
+      trigger.focus();
+    });
+    expect(triggerTooltip.getAttribute('data-open')).toBe('true');
+
+    await act(async () => {
+      trigger.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(triggerTooltip.getAttribute('data-open')).toBe('undefined');
+
+    await act(async () => {
+      trigger.blur();
+      trigger.focus();
+    });
+    expect(triggerTooltip.getAttribute('data-open')).toBe('true');
+
+    await act(async () => {
+      trigger.blur();
+    });
+    expect(triggerTooltip.getAttribute('data-open')).toBe('undefined');
   });
 });

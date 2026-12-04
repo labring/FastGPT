@@ -2,7 +2,7 @@
   "not_set": "설정 안 함",
   "share_brand": "{{systemName}} 워터마크",
   "share_brand_control": "로그인 없는 공유 링크의 브랜드 표시 제어",
-  "share_brand_tip": "기본적으로 채팅 페이지에 {{systemName}} 브랜드가 표시됩니다.",
+  "share_brand_tip": "채팅 페이지에 {{systemName}} 브랜드 표시 여부를 제어합니다.",
   "share_brand_requires_plan": "현재 요금제에는 시스템 워터마크 숨기기 권한이 없습니다",
   "share_brand_plan_load_failed": "요금제 정보를 불러오지 못했습니다",
   "share_brand_visit": "{{systemName}}로 이동",
