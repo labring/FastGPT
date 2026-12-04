@@ -1,0 +1,896 @@
+import { Schema, Types, type Model } from 'mongoose';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createEntityId } from '@fastgpt/global/common/string/entityId';
+import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DbRecordCorruptedError } from '@fastgpt/dal/db/errors';
+import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
+import {
+  assertLegacyMongoIndexUpgradeInPlace,
+  assertPhase1APureOceanBaseFailClosed,
+  captureAndExplainMongoQuery,
+  createContractBackends,
+  createHybridOceanBaseMongoTestHarness,
+  createMongoTestHarness,
+  inspectMongoExplainResult,
+  type ContractBackendContext
+} from '@fastgpt/dal/db/testing';
+import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbTransactionRunner } from '@fastgpt/dal/db/types';
+import { EvalItemRepoToken } from '@fastgpt/dal/db/repos/evalItem/repo';
+import {
+  DEFAULT_EVAL_ITEM_RETRY,
+  MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT,
+  MAX_EVAL_ITEM_PAGE_LIMIT
+} from '@fastgpt/dal/db/repos/evalItem/repo.type';
+import {
+  EvalItemCollectionName,
+  evalItemMongoCollection,
+  type EvalItemMongoDoc
+} from '../../../../db/repos/evalItem/mongo/schema';
+
+describe('EvalItemRepository Phase 1A dialect, schema purity & contract guards', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
+    const repo = injectRepo(EvalItemRepoToken);
+    const id = createEntityId();
+
+    await assertPhase1APureOceanBaseFailClosed({
+      invocations: [
+        () =>
+          repo.createMany({
+            items: [{ evalId: id, question: 'q', expectedResponse: 'a' }]
+          }),
+        () => repo.findById({ id }),
+        () => repo.findPageByEvalId({ evalId: id }),
+        () => repo.findExportBatchByEvalId({ evalId: id }),
+        () => repo.getStatsByEvalIds({ evalIds: [id] }),
+        () => repo.getCompletedAverageScore({ evalId: id }),
+        () => repo.claimNextRunnableItem({ evalId: id }),
+        () => repo.saveItemResponse({ id, response: 'ok' }),
+        () => repo.completeItem({ id, score: 1 }),
+        () => repo.recordItemRetryError({ id, errorMessage: 'timeout' }),
+        () => repo.failItemPermanently({ id, errorMessage: 'unconfigured' }),
+        () => repo.resetForRetry({ id }),
+        () => repo.deleteByIdAndEvalId({ id, evalId: id }),
+        () => repo.deleteByEvalIds({ evalIds: [id] })
+      ],
+      expectedMessagePattern: /EvalItemRepository/
+    });
+  });
+
+  it('registers only mongo backend in Phase 1A even when FASTGPT_TEST_REQUIRED_OCEANBASE=1', () => {
+    const backends = createContractBackends({
+      mongoCollections: [evalItemMongoCollection],
+      env: {
+        FASTGPT_TEST_OCEANBASE_URI: 'mysql://root@127.0.0.1:2881/test',
+        FASTGPT_TEST_REQUIRED_OCEANBASE: '1'
+      }
+    });
+
+    expect(backends.map((entry) => entry.name)).toEqual(['mongo']);
+  });
+});
+
+describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
+  const backends = createContractBackends({
+    mongoCollections: [evalItemMongoCollection]
+  });
+
+  for (const backend of backends) {
+    describe(`[${backend.name}]`, () => {
+      let ctx!: ContractBackendContext;
+      const repo = injectRepo(EvalItemRepoToken);
+
+      beforeAll(async () => {
+        ctx = await backend.setup();
+      });
+
+      beforeEach(async () => {
+        await ctx.clearAll();
+      });
+
+      afterAll(async () => {
+        await backend.teardown();
+      });
+
+      it('supports batch createMany, strict validation, projections, sorting pagination, keyset export, stats & delete', async () => {
+        const evalId1 = createEntityId();
+        const evalId2 = createEntityId();
+        const model = getDbRuntime().bindMongoModel<EvalItemMongoDoc, Model<EvalItemMongoDoc>>(
+          evalItemMongoCollection
+        );
+
+        // 1. 非法 ID / 空数组 / 非法游标 / 非法 leaseMs 早退守卫
+        expect(await repo.createMany({ items: [] })).toBe(0);
+        expect(await repo.findById({ id: 'bad-id' })).toBeNull();
+        expect(await repo.findPageByEvalId({ evalId: 'bad-id' })).toEqual({ total: 0, list: [] });
+        expect(await repo.findExportBatchByEvalId({ evalId: 'bad-id' })).toEqual({ items: [] });
+        await expect(
+          repo.findExportBatchByEvalId({ evalId: evalId1, cursor: 'bad-cursor' })
+        ).rejects.toBeInstanceOf(RangeError);
+        expect(await repo.getStatsByEvalIds({ evalIds: [] })).toEqual([]);
+        expect(await repo.getStatsByEvalIds({ evalIds: ['bad-id'] })).toEqual([]);
+        expect(await repo.getCompletedAverageScore({ evalId: 'bad-id' })).toBe(0);
+        expect(await repo.claimNextRunnableItem({ evalId: 'bad-id' })).toBeNull();
+        await expect(
+          repo.claimNextRunnableItem({ evalId: evalId1, leaseMs: 0 })
+        ).rejects.toBeInstanceOf(RangeError);
+        expect(await repo.deleteByIdAndEvalId({ id: 'bad-id', evalId: evalId1 })).toBe(0);
+        expect(await repo.deleteByIdAndEvalId({ id: evalId1, evalId: 'bad-id' })).toBe(0);
+        expect(await repo.deleteByEvalIds({ evalIds: [] })).toBe(0);
+        expect(await repo.deleteByEvalIds({ evalIds: ['bad-id'] })).toEqual(0);
+
+        // 2. 写契约严格校验
+        await expect(
+          repo.createMany({
+            items: [{ evalId: 'bad-id', question: 'q', expectedResponse: 'a' }]
+          })
+        ).rejects.toThrow();
+        await expect(
+          repo.createMany({
+            items: [{ evalId: evalId1, question: 'q', expectedResponse: 'a', retry: -1 }]
+          })
+        ).rejects.toThrow();
+        await expect(repo.saveItemResponse({ id: 'bad-id', response: 'r' })).rejects.toThrow();
+        await expect(repo.completeItem({ id: evalId1, score: Number.NaN })).rejects.toThrow();
+        await expect(
+          repo.recordItemRetryError({ id: 'bad-id', errorMessage: 'e' })
+        ).rejects.toThrow();
+        await expect(
+          repo.failItemPermanently({ id: 'bad-id', errorMessage: 'e' })
+        ).rejects.toThrow();
+        await expect(repo.resetForRetry({ id: evalId1, retry: 0 })).rejects.toThrow();
+
+        // 3. 批量创建（大写 ID 归一化、默认 status=queuing / retry=3、原始 BSON 类型）
+        const baseMs = Math.floor(Date.now() / 1000) * 1000;
+        const idDone2 = createEntityId(baseMs + 1000);
+        const idDone1 = createEntityId(baseMs + 2000);
+        const idQueue = createEntityId(baseMs + 3000);
+        const idEval = createEntityId(baseMs + 4000);
+        const idErr = createEntityId(baseMs + 5000);
+        expect(idDone2 < idDone1 && idDone1 < idQueue && idQueue < idEval && idEval < idErr).toBe(
+          true
+        );
+
+        const insertedCount = await repo.createMany({
+          items: [
+            {
+              _id: idQueue.toUpperCase(),
+              evalId: evalId1.toUpperCase(),
+              question: 'q-queue',
+              expectedResponse: 'a-queue',
+              history: '[]',
+              globalVariables: { lang: 'zh' }
+            },
+            {
+              _id: idEval,
+              evalId: evalId1,
+              question: 'q-evaluating',
+              expectedResponse: 'a-evaluating',
+              status: EvaluationStatusEnum.evaluating
+            },
+            {
+              _id: idDone1,
+              evalId: evalId1,
+              question: 'q-done-1',
+              expectedResponse: 'a-done-1',
+              status: EvaluationStatusEnum.completed,
+              score: 0.9
+            },
+            {
+              _id: idDone2,
+              evalId: evalId1,
+              question: 'q-done-2',
+              expectedResponse: 'a-done-2',
+              status: EvaluationStatusEnum.completed,
+              score: 0.7
+            },
+            {
+              _id: idErr,
+              evalId: evalId1,
+              question: 'q-err',
+              expectedResponse: 'a-err',
+              status: EvaluationStatusEnum.completed,
+              errorMessage: 'Network error'
+            },
+            {
+              evalId: evalId2,
+              question: 'q-other',
+              expectedResponse: 'a-other',
+              status: EvaluationStatusEnum.completed,
+              score: 0.5
+            }
+          ]
+        });
+        expect(insertedCount).toBe(6);
+
+        const rawQueueDoc = await model.collection.findOne({ _id: new Types.ObjectId(idQueue) });
+        expect(rawQueueDoc?._id).toBeInstanceOf(Types.ObjectId);
+        expect(rawQueueDoc?.evalId).toBeInstanceOf(Types.ObjectId);
+        expect(rawQueueDoc?.status).toBe(EvaluationStatusEnum.queuing);
+        expect(rawQueueDoc?.retry).toBe(DEFAULT_EVAL_ITEM_RETRY);
+        expect(Object.hasOwn(rawQueueDoc ?? {}, '__v')).toBe(false);
+
+        // 4. findPageByEvalId：errorMessage 优先 -> evaluating -> queuing -> completed，再按 _id 升序；窄投影不含 history
+        const page = await repo.findPageByEvalId({
+          evalId: evalId1,
+          offset: -1,
+          limit: MAX_EVAL_ITEM_PAGE_LIMIT + 50
+        });
+        expect(page.total).toBe(5);
+        expect(page.list.map((item) => item._id)).toEqual([
+          idErr,
+          idEval,
+          idQueue,
+          idDone2,
+          idDone1
+        ]);
+        for (const item of page.list) {
+          expect(Object.hasOwn(item, 'history')).toBe(false);
+          expect(Object.hasOwn(item, 'responseTime')).toBe(false);
+          expect(Object.hasOwn(item, 'finishTime')).toBe(false);
+        }
+
+        const pageSlice = await repo.findPageByEvalId({ evalId: evalId1, offset: 1, limit: 2 });
+        expect(pageSlice.total).toBe(5);
+        expect(pageSlice.list.map((item) => item._id)).toEqual([idEval, idQueue]);
+
+        // 5. findExportBatchByEvalId：keyset _id 升序批扫，完整不重不漏
+        const exportedIds: string[] = [];
+        let cursor: string | undefined;
+        let batchCalls = 0;
+        while (true) {
+          const batch = await repo.findExportBatchByEvalId({
+            evalId: evalId1,
+            cursor,
+            limit: Math.min(2, MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT)
+          });
+          batchCalls += 1;
+          for (const item of batch.items) {
+            exportedIds.push(item._id);
+            expect(Object.hasOwn(item, 'history')).toBe(false);
+          }
+          if (batch.nextCursor === undefined) {
+            break;
+          }
+          cursor = batch.nextCursor;
+        }
+        expect(batchCalls).toBe(3);
+        expect(exportedIds).toEqual([idDone2, idDone1, idQueue, idEval, idErr]);
+
+        // 6. getStatsByEvalIds 批量统计
+        const stats = await repo.getStatsByEvalIds({
+          evalIds: [evalId1, evalId1.toUpperCase(), evalId2]
+        });
+        const statsById = new Map(stats.map((row) => [row._id, row]));
+        expect(statsById.get(evalId1)).toEqual({
+          _id: evalId1,
+          totalCount: 5,
+          completedCount: 3,
+          errorCount: 1,
+          avgScore: 0.8
+        });
+        expect(statsById.get(evalId2)).toEqual({
+          _id: evalId2,
+          totalCount: 1,
+          completedCount: 1,
+          errorCount: 0,
+          avgScore: 0.5
+        });
+
+        // 7. 删除隔离与批量删除
+        expect(await repo.deleteByIdAndEvalId({ id: idQueue, evalId: evalId2 })).toBe(0);
+        expect(await repo.deleteByIdAndEvalId({ id: idQueue, evalId: evalId1 })).toBe(1);
+        expect(await repo.findById({ id: idQueue })).toBeNull();
+        expect(await repo.deleteByEvalIds({ evalIds: [evalId1] })).toBe(4);
+        expect((await repo.findPageByEvalId({ evalId: evalId2 })).total).toBe(1);
+      });
+
+      it('claims runnable items atomically under Promise.all concurrency, recovers legacy evaluating items, and preserves $unset & average semantics', async () => {
+        const evalId = createEntityId();
+        const model = getDbRuntime().bindMongoModel<EvalItemMongoDoc, Model<EvalItemMongoDoc>>(
+          evalItemMongoCollection
+        );
+
+        // 1. 并发抢占防重抢（6 个 queuing + 4 个冗余并发 Worker）
+        const queuedIds = Array.from({ length: 6 }, (_, idx) =>
+          createEntityId(Date.now() + idx * 1000)
+        );
+        await repo.createMany({
+          items: queuedIds.map((id, idx) => ({
+            _id: id,
+            evalId,
+            question: `Concurrent Q${idx}`,
+            expectedResponse: `Concurrent A${idx}`
+          }))
+        });
+
+        const concurrentClaims = await Promise.all(
+          Array.from({ length: 10 }, () => repo.claimNextRunnableItem({ evalId, leaseMs: 60_000 }))
+        );
+        const claimedItems = concurrentClaims.filter((item) => item !== null);
+        expect(claimedItems).toHaveLength(6);
+        expect(concurrentClaims.filter((item) => item === null)).toHaveLength(4);
+        expect(new Set(claimedItems.map((item) => item._id)).size).toBe(6);
+        expect(claimedItems.map((item) => item._id).sort()).toEqual([...queuedIds].sort());
+
+        // 活跃租约不可被其他 Worker 抢走
+        expect(await repo.claimNextRunnableItem({ evalId, leaseMs: 60_000 })).toBeNull();
+
+        // 2. 过期租约可接管；无 claimExpiredAt 的遗留/崩溃 evaluating 项可无损恢复；retry=0 不可抢占
+        const expiredLeaseId = queuedIds[0]!;
+        const legacyCrashId = createEntityId(Date.now() + 9000);
+        const zeroRetryId = createEntityId(Date.now() + 10000);
+        await model.collection.updateOne(
+          { _id: new Types.ObjectId(expiredLeaseId) },
+          { $set: { claimExpiredAt: new Date(Date.now() - 5000) } }
+        );
+        await model.collection.insertMany([
+          {
+            _id: new Types.ObjectId(legacyCrashId),
+            evalId: new Types.ObjectId(evalId),
+            question: 'Crashed legacy item',
+            expectedResponse: 'Expected',
+            status: EvaluationStatusEnum.evaluating,
+            retry: 2
+          },
+          {
+            _id: new Types.ObjectId(zeroRetryId),
+            evalId: new Types.ObjectId(evalId),
+            question: 'Exhausted item',
+            expectedResponse: 'Expected',
+            status: EvaluationStatusEnum.evaluating,
+            retry: 0
+          }
+        ]);
+
+        const reclaimedExpired = await repo.claimNextRunnableItem({ evalId });
+        expect(reclaimedExpired?._id).toBe(expiredLeaseId);
+        const recoveredLegacy = await repo.claimNextRunnableItem({ evalId });
+        expect(recoveredLegacy?._id).toBe(legacyCrashId);
+        expect(await repo.claimNextRunnableItem({ evalId })).toBeNull();
+
+        // 3. saveItemResponse、recordItemRetryError（防 $ 注入与 retry 非负钳制）、completeItem（$unset 清理）
+        const responseTime = new Date('2026-05-10T01:00:00.000Z');
+        expect(
+          await repo.saveItemResponse({
+            id: recoveredLegacy!._id,
+            response: 'Model answer',
+            responseTime
+          })
+        ).toBe(true);
+        const injectionMessage = '$set.score';
+        expect(
+          await repo.recordItemRetryError({
+            id: recoveredLegacy!._id,
+            errorMessage: injectionMessage
+          })
+        ).toBe(true);
+        const afterError = await repo.findById({ id: recoveredLegacy!._id });
+        expect(afterError?.retry).toBe(1);
+        expect(afterError?.errorMessage).toBe(injectionMessage);
+
+        // release 了 claimExpiredAt，可直接再次抢占并重试成功，completeItem 必须 $unset errorMessage/claimExpiredAt
+        const retriedClaim = await repo.claimNextRunnableItem({ evalId });
+        expect(retriedClaim?._id).toBe(recoveredLegacy!._id);
+        expect(
+          await repo.completeItem({
+            id: retriedClaim!._id,
+            accuracy: 0,
+            score: 0,
+            finishTime: new Date('2026-05-10T02:00:00.000Z')
+          })
+        ).toBe(true);
+
+        const completedRaw = await model.collection.findOne({
+          _id: new Types.ObjectId(retriedClaim!._id)
+        });
+        expect(Object.hasOwn(completedRaw ?? {}, 'errorMessage')).toBe(false);
+        expect(Object.hasOwn(completedRaw ?? {}, 'claimExpiredAt')).toBe(false);
+
+        // 4. failItemPermanently、历史 errorMessage: null 与 getCompletedAverageScore 口径校验
+        expect(
+          await repo.failItemPermanently({
+            id: queuedIds[1]!,
+            errorMessage: 'Model unavailable'
+          })
+        ).toBe(true);
+        // 造一个历史遗留 errorMessage: null 的已完成项，验证聚合包容与均值
+        await model.collection.updateOne(
+          { _id: new Types.ObjectId(queuedIds[2]!) },
+          {
+            $set: {
+              status: EvaluationStatusEnum.completed,
+              score: 1,
+              errorMessage: null
+            }
+          }
+        );
+        // 造一个无 score 的已完成项（应被排除）
+        await model.collection.updateOne(
+          { _id: new Types.ObjectId(queuedIds[3]!) },
+          {
+            $set: {
+              status: EvaluationStatusEnum.completed
+            },
+            $unset: { claimExpiredAt: '' }
+          }
+        );
+
+        // 有效已完成项仅两项：score=0 与 score=1 -> 均值为 0.5（queuedIds[1] 含 errorMessage，queuedIds[3] 无 score）
+        expect(await repo.getCompletedAverageScore({ evalId })).toBe(0.5);
+
+        // 5. resetForRetry 必须使用 $unset 清除 errorMessage/score/response 等字段，禁止写 null
+        expect(
+          await repo.resetForRetry({
+            id: queuedIds[1]!,
+            question: 'Updated question',
+            expectedResponse: 'Updated answer',
+            globalVariables: { topic: 'dal' }
+          })
+        ).toBe(true);
+        const resetDto = await repo.findById({ id: queuedIds[1]! });
+        expect(resetDto).toMatchObject({
+          _id: queuedIds[1]!,
+          question: 'Updated question',
+          expectedResponse: 'Updated answer',
+          globalVariables: { topic: 'dal' },
+          status: EvaluationStatusEnum.queuing,
+          retry: DEFAULT_EVAL_ITEM_RETRY
+        });
+        expect(resetDto?.errorMessage).toBeUndefined();
+        expect(resetDto?.score).toBeUndefined();
+
+        const resetRaw = await model.collection.findOne({ _id: new Types.ObjectId(queuedIds[1]!) });
+        for (const clearedField of [
+          'errorMessage',
+          'response',
+          'responseTime',
+          'finishTime',
+          'accuracy',
+          'relevance',
+          'semanticAccuracy',
+          'score',
+          'claimExpiredAt'
+        ]) {
+          expect(Object.hasOwn(resetRaw ?? {}, clearedField)).toBe(false);
+        }
+
+        // retry=0 再次调用 recordItemRetryError 时钳制为 0（不可变成负数）
+        expect(
+          await repo.recordItemRetryError({ id: zeroRetryId, errorMessage: 'already zero' })
+        ).toBe(true);
+        expect((await repo.findById({ id: zeroRetryId }))?.retry).toBe(0);
+      });
+
+      it('normalizes legacy null/missing optional fields and skips corrupted rows in batch export', async () => {
+        const evalId = createEntityId();
+        const minimalId = createEntityId();
+        const nullsId = createEntityId();
+        const corruptedId = createEntityId();
+        const model = getDbRuntime().bindMongoModel<EvalItemMongoDoc, Model<EvalItemMongoDoc>>(
+          evalItemMongoCollection
+        );
+
+        await model.collection.insertMany([
+          {
+            _id: new Types.ObjectId(minimalId),
+            evalId: new Types.ObjectId(evalId),
+            question: 'Minimal Q',
+            expectedResponse: 'Minimal A'
+          },
+          {
+            _id: new Types.ObjectId(nullsId),
+            evalId: new Types.ObjectId(evalId),
+            question: 'Nulls Q',
+            expectedResponse: 'Nulls A',
+            history: null,
+            globalVariables: null,
+            response: null,
+            responseTime: null,
+            status: null,
+            retry: null,
+            finishTime: null,
+            accuracy: null,
+            relevance: null,
+            semanticAccuracy: null,
+            score: null,
+            errorMessage: null
+          },
+          {
+            _id: new Types.ObjectId(corruptedId),
+            evalId: new Types.ObjectId(evalId),
+            question: 123,
+            expectedResponse: 'Corrupted'
+          }
+        ]);
+
+        expect(await repo.findById({ id: nullsId })).toEqual({
+          _id: nullsId,
+          evalId,
+          question: 'Nulls Q',
+          expectedResponse: 'Nulls A',
+          status: EvaluationStatusEnum.queuing,
+          retry: DEFAULT_EVAL_ITEM_RETRY
+        });
+        await expect(repo.findById({ id: corruptedId })).rejects.toBeInstanceOf(
+          DbRecordCorruptedError
+        );
+
+        const exported = await repo.findExportBatchByEvalId({ evalId });
+        expect(exported.items.map((item) => item._id).sort()).toEqual([minimalId, nullsId].sort());
+      });
+
+      it('commits with afterCommit, supports ordinary ClientSession, and rolls back active tx writes', async () => {
+        const evalId = createEntityId();
+        const model = getDbRuntime().bindMongoModel<EvalItemMongoDoc, Model<EvalItemMongoDoc>>(
+          evalItemMongoCollection
+        );
+
+        // 1. 普通非事务 ClientSession 透传
+        const plainSession = await model.db.startSession();
+        try {
+          const { session: nonTxSession } = createManagedDbSession({
+            dialect: 'mongo',
+            datasource: 'main',
+            nativeTx: plainSession
+          });
+          await repo.createMany({
+            items: [{ evalId, question: 'Plain Q', expectedResponse: 'Plain A' }],
+            tx: nonTxSession
+          });
+          expect((await repo.findPageByEvalId({ evalId, tx: nonTxSession })).total).toBe(1);
+        } finally {
+          await plainSession.endSession();
+        }
+
+        // 2. 活跃事务提交与读己之写
+        const committedId = createEntityId();
+        const events: string[] = [];
+        await runInTransaction(async (tx) => {
+          await repo.createMany({
+            items: [{ _id: committedId, evalId, question: 'Tx Q', expectedResponse: 'Tx A' }],
+            tx
+          });
+          const claimed = await repo.claimNextRunnableItem({ evalId, tx });
+          expect(claimed).not.toBeNull();
+          const inTxPage = await repo.findPageByEvalId({
+            evalId,
+            tx,
+            useReadReplica: true
+          });
+          expect(inTxPage.total).toBe(2);
+          tx.afterCommit(() => {
+            events.push(`committed:${committedId}`);
+          });
+        });
+        expect(events).toEqual([`committed:${committedId}`]);
+
+        // 3. 活跃事务回滚：全部写/改/删撤销且 afterCommit 不触发
+        const abortedHook = vi.fn<() => void>();
+        await expect(
+          runInTransaction(async (tx) => {
+            await repo.completeItem({ id: committedId, score: 0.99, tx });
+            await repo.deleteByEvalIds({ evalIds: [evalId], tx });
+            tx.afterCommit(abortedHook);
+            throw new Error('simulated evalItem tx rollback');
+          })
+        ).rejects.toThrow('simulated evalItem tx rollback');
+
+        expect(abortedHook).not.toHaveBeenCalled();
+        expect(
+          (await repo.findById({ id: committedId, useReadReplica: true }))?.score
+        ).toBeUndefined();
+        expect((await repo.findPageByEvalId({ evalId, useReadReplica: true })).total).toBe(2);
+      });
+    });
+  }
+});
+
+describe('EvalItemRepository MongoDB legacy upgrade, bidirectional compat, explain & hybrid mode', () => {
+  afterEach(async () => {
+    await closeDbRuntime();
+  });
+
+  it('upgrades legacy index in place with zero drift, supports bidirectional old/new reads, and uses indexes cleanly', async () => {
+    const harness = await createMongoTestHarness({ collections: [] });
+
+    try {
+      const db = harness.client.connection.db;
+      expect(db).toBeDefined();
+      if (db === undefined) {
+        return;
+      }
+
+      // 1. 按 origin/main evalItemSchema.ts 精确构造旧版 Mongoose 模型并写入存量文档
+      const LegacyEvalItemSchema = new Schema({
+        evalId: { type: Schema.Types.ObjectId, required: true },
+        question: { type: String, required: true },
+        expectedResponse: { type: String, required: true },
+        history: String,
+        globalVariables: Object,
+        response: String,
+        responseTime: Date,
+        status: { type: Number, default: EvaluationStatusEnum.queuing },
+        retry: { type: Number, default: 3 },
+        finishTime: Date,
+        accuracy: Number,
+        relevance: Number,
+        semanticAccuracy: Number,
+        score: Number,
+        errorMessage: String
+      });
+
+      const legacyConnection = harness.client.connection.useDb(harness.client.connection.name, {
+        noListener: true
+      });
+      const legacyModel = legacyConnection.model('eval_items', LegacyEvalItemSchema);
+      expect(legacyModel.collection.name).toBe('eval_items');
+      expect(legacyModel.collection.name).toBe(evalItemMongoCollection.name);
+
+      const legacyEvalId = createEntityId();
+      const legacyItemId = createEntityId();
+      await legacyModel.create({
+        _id: new Types.ObjectId(legacyItemId),
+        evalId: new Types.ObjectId(legacyEvalId),
+        question: 'Legacy Q',
+        expectedResponse: 'Legacy A',
+        globalVariables: { env: 'prod' },
+        status: EvaluationStatusEnum.completed,
+        score: 0.95
+      });
+
+      // 2. 原位只增索引升级：保留存量 `evalId_1_status_1`，补建 `fg_eval_items_eval_id`
+      const { report: syncReport, liveIndexes } = await assertLegacyMongoIndexUpgradeInPlace({
+        client: harness.client,
+        collection: evalItemMongoCollection,
+        legacyIndexes: [{ key: { evalId: 1, status: 1 } }],
+        expectedCreatedIndexNames: ['fg_eval_items_eval_id']
+      });
+      expect(syncReport.skippedExisting.map((item) => item.matchedLiveName)).toEqual([
+        'evalId_1_status_1'
+      ]);
+
+      const inspect = await inspectMongoIndexes({
+        client: harness.client,
+        collections: [evalItemMongoCollection]
+      });
+      expect(inspect.missingIndexes).toEqual([]);
+      expect(inspect.optionMismatches).toEqual([]);
+      expect(inspect.extraManagedIndexes).toEqual([]);
+      expect(liveIndexes.some((idx) => idx.name === 'evalId_1_status_1')).toBe(true);
+
+      // 3. 双向读写兼容
+      const repo = injectRepo(EvalItemRepoToken);
+      expect(await repo.findById({ id: legacyItemId })).toEqual({
+        _id: legacyItemId,
+        evalId: legacyEvalId,
+        question: 'Legacy Q',
+        expectedResponse: 'Legacy A',
+        globalVariables: { env: 'prod' },
+        status: EvaluationStatusEnum.completed,
+        retry: 3,
+        score: 0.95
+      });
+
+      const createdId = createEntityId();
+      await repo.createMany({
+        items: [
+          {
+            _id: createdId,
+            evalId: legacyEvalId,
+            question: 'New Q',
+            expectedResponse: 'New A'
+          }
+        ]
+      });
+      const readByLegacy = await legacyModel.findById(new Types.ObjectId(createdId)).lean();
+      expect(String(readByLegacy?._id)).toBe(createdId);
+      expect(readByLegacy?.status).toBe(EvaluationStatusEnum.queuing);
+
+      // 4. 样本数据 + explain 验证（零 COLLSCAN / 游标与抢占零内存 SORT）
+      await db.collection(EvalItemCollectionName).insertMany(
+        Array.from({ length: 30 }, (_, idx) => ({
+          _id: new Types.ObjectId(),
+          evalId: new Types.ObjectId(idx < 12 ? legacyEvalId : createEntityId()),
+          question: `Sample Q ${idx}`,
+          expectedResponse: `Sample A ${idx}`,
+          status: idx % 2 === 0 ? EvaluationStatusEnum.queuing : EvaluationStatusEnum.completed,
+          retry: 3,
+          ...(idx % 2 === 1 ? { score: 0.8 } : {})
+        }))
+      );
+
+      const model = getDbRuntime().bindMongoModel<EvalItemMongoDoc, Model<EvalItemMongoDoc>>(
+        evalItemMongoCollection
+      );
+
+      const byIdPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'findOne',
+        run: () => repo.findById({ id: createdId })
+      });
+      expect(byIdPlan.explain.hasCollscan).toBe(false);
+      expect(byIdPlan.explain.usesIndex('_id_')).toBe(true);
+
+      const exportPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'find',
+        run: () => repo.findExportBatchByEvalId({ evalId: legacyEvalId, limit: 5 })
+      });
+      expect(exportPlan.explain.hasCollscan).toBe(false);
+      expect(exportPlan.explain.hasSort).toBe(false);
+      expect(exportPlan.explain.usesIndex('fg_eval_items_eval_id')).toBe(true);
+
+      // findOneAndUpdate 抢占真实过滤器 + { _id: 1 } 排序计划验证
+      const claimSpy = vi.spyOn(model, 'findOneAndUpdate');
+      try {
+        await repo.claimNextRunnableItem({ evalId: legacyEvalId });
+        const claimFilter = claimSpy.mock.calls[0]?.[0];
+        expect(claimFilter).toBeDefined();
+        if (claimFilter !== undefined) {
+          const claimExplain = inspectMongoExplainResult(
+            await model
+              .find(claimFilter, { _id: 1 }, { sort: { _id: 1 } })
+              .explain('executionStats')
+          );
+          expect(claimExplain.hasCollscan).toBe(false);
+          expect(claimExplain.hasSort).toBe(false);
+          expect(claimExplain.usesIndex('fg_eval_items_eval_id')).toBe(true);
+        }
+      } finally {
+        claimSpy.mockRestore();
+      }
+
+      // 聚合查询 explain 验证（先脱离 spy 再逐条 explain，避免循环内调用 model.aggregate 自追加死循环）
+      const aggregateSpy = vi.spyOn(model, 'aggregate');
+      let capturedPipelines: Parameters<typeof model.aggregate>[0][] = [];
+      try {
+        await repo.getStatsByEvalIds({ evalIds: [legacyEvalId] });
+        await repo.getCompletedAverageScore({ evalId: legacyEvalId });
+        await repo.findPageByEvalId({ evalId: legacyEvalId, offset: 0, limit: 10 });
+        capturedPipelines = aggregateSpy.mock.calls.map((call) => call[0]);
+      } finally {
+        aggregateSpy.mockRestore();
+      }
+      for (const pipeline of capturedPipelines) {
+        const aggExplain = inspectMongoExplainResult(
+          await model.aggregate(pipeline).explain('executionStats')
+        );
+        expect(aggExplain.hasCollscan).toBe(false);
+      }
+
+      const deleteByEvalPlan = await captureAndExplainMongoQuery({
+        model,
+        method: 'deleteMany',
+        run: () => repo.deleteByEvalIds({ evalIds: [legacyEvalId] })
+      });
+      expect(deleteByEvalPlan.explain.hasCollscan).toBe(false);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('routes to fallbackMongo in OceanBase hybrid mode, derives mongo tx via repos, and rejects OceanBase/log DbSessions', async () => {
+    const obTxRunner = vi.fn<DbTransactionRunner>(async ({ execute }) =>
+      execute({ engine: 'oceanbase-mock' })
+    );
+    const harness = await createHybridOceanBaseMongoTestHarness({
+      collections: [evalItemMongoCollection],
+      oceanBaseTransactionRunner: obTxRunner
+    });
+
+    try {
+      const repo = injectRepo(EvalItemRepoToken);
+      const evalId = createEntityId();
+
+      const countInTx = await runInTransaction(
+        async (mongoTx) =>
+          repo.createMany({
+            items: [{ evalId, question: 'Hybrid Q', expectedResponse: 'Hybrid A' }],
+            tx: mongoTx
+          }),
+        { repos: [EvalItemRepoToken] }
+      );
+      expect(countInTx).toBe(1);
+      expect(obTxRunner).not.toHaveBeenCalled();
+
+      await expect(
+        runInTransaction(
+          async (mongoTx) => {
+            await repo.deleteByEvalIds({ evalIds: [evalId], tx: mongoTx });
+            throw new Error('simulated hybrid rollback');
+          },
+          { repos: [EvalItemRepoToken] }
+        )
+      ).rejects.toThrow('simulated hybrid rollback');
+      expect((await repo.findPageByEvalId({ evalId })).total).toBe(1);
+      expect(obTxRunner).not.toHaveBeenCalled();
+
+      const expectRejectsOceanBaseTx = async (
+        fn: (obTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+      ) => {
+        await expect(runInTransaction(fn)).rejects.toThrow(/DbSession dialect mismatch/);
+      };
+
+      const dummyId = createEntityId();
+      await expectRejectsOceanBaseTx((obTx) => repo.createMany({ items: [], tx: obTx }));
+      await expectRejectsOceanBaseTx((obTx) => repo.findById({ id: 'bad-id', tx: obTx }));
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.findPageByEvalId({ evalId: 'bad-id', tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.findExportBatchByEvalId({ evalId: 'bad-id', tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) => repo.getStatsByEvalIds({ evalIds: [], tx: obTx }));
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.getCompletedAverageScore({ evalId: 'bad-id', tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.claimNextRunnableItem({ evalId: 'bad-id', tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.saveItemResponse({ id: dummyId, response: 'r', tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.completeItem({ id: dummyId, score: 1, tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.recordItemRetryError({ id: dummyId, errorMessage: 'e', tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.failItemPermanently({ id: dummyId, errorMessage: 'e', tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) => repo.resetForRetry({ id: dummyId, tx: obTx }));
+      await expectRejectsOceanBaseTx((obTx) =>
+        repo.deleteByIdAndEvalId({ id: 'bad-id', evalId, tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) => repo.deleteByEvalIds({ evalIds: [], tx: obTx }));
+      expect(obTxRunner).toHaveBeenCalledTimes(14);
+
+      const expectRejectsLogTx = async (
+        fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
+      ) => {
+        await expect(runInTransaction(fn, { dialect: 'mongo', datasource: 'log' })).rejects.toThrow(
+          /datasource mismatch/i
+        );
+      };
+
+      await expectRejectsLogTx((logTx) => repo.createMany({ items: [], tx: logTx }));
+      await expectRejectsLogTx((logTx) => repo.findById({ id: 'bad-id', tx: logTx }));
+      await expectRejectsLogTx((logTx) => repo.findPageByEvalId({ evalId: 'bad-id', tx: logTx }));
+      await expectRejectsLogTx((logTx) =>
+        repo.findExportBatchByEvalId({ evalId: 'bad-id', tx: logTx })
+      );
+      await expectRejectsLogTx((logTx) => repo.getStatsByEvalIds({ evalIds: [], tx: logTx }));
+      await expectRejectsLogTx((logTx) =>
+        repo.getCompletedAverageScore({ evalId: 'bad-id', tx: logTx })
+      );
+      await expectRejectsLogTx((logTx) =>
+        repo.claimNextRunnableItem({ evalId: 'bad-id', tx: logTx })
+      );
+      await expectRejectsLogTx((logTx) =>
+        repo.saveItemResponse({ id: dummyId, response: 'r', tx: logTx })
+      );
+      await expectRejectsLogTx((logTx) => repo.completeItem({ id: dummyId, score: 1, tx: logTx }));
+      await expectRejectsLogTx((logTx) =>
+        repo.recordItemRetryError({ id: dummyId, errorMessage: 'e', tx: logTx })
+      );
+      await expectRejectsLogTx((logTx) =>
+        repo.failItemPermanently({ id: dummyId, errorMessage: 'e', tx: logTx })
+      );
+      await expectRejectsLogTx((logTx) => repo.resetForRetry({ id: dummyId, tx: logTx }));
+      await expectRejectsLogTx((logTx) =>
+        repo.deleteByIdAndEvalId({ id: 'bad-id', evalId, tx: logTx })
+      );
+      await expectRejectsLogTx((logTx) => repo.deleteByEvalIds({ evalIds: [], tx: logTx }));
+    } finally {
+      await harness.close();
+    }
+  });
+});

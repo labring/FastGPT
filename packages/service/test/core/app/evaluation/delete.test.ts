@@ -1,66 +1,124 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RepoToken } from '@fastgpt/dal/db/container';
+import type { EvalItemRepository } from '@fastgpt/dal/db/repos/evalItem/repo.type';
+import type { EvaluationRepository } from '@fastgpt/dal/db/repos/evaluation/repo.type';
+import { createManagedDbSession } from '@fastgpt/dal/db/transaction';
+import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
 
-const mocks = vi.hoisted(() => ({
-  findEvaluations: vi.fn(),
-  deleteEvaluations: vi.fn(),
-  deleteEvalItems: vi.fn()
-}));
+const { evaluationOverrides, evalItemOverrides } = vi.hoisted(
+  (): {
+    evaluationOverrides: Partial<
+      Pick<EvaluationRepository, 'findIdsBatchByTeamId' | 'deleteByTeamId'>
+    >;
+    evalItemOverrides: Partial<Pick<EvalItemRepository, 'deleteByEvalIds'>>;
+  } => ({
+    evaluationOverrides: {},
+    evalItemOverrides: {}
+  })
+);
 
-vi.mock('@fastgpt/service/core/app/evaluation/evalSchema', () => ({
-  MongoEvaluation: {
-    find: mocks.findEvaluations,
-    deleteMany: mocks.deleteEvaluations
-  }
-}));
-
-vi.mock('@fastgpt/service/core/app/evaluation/evalItemSchema', () => ({
-  MongoEvalItem: {
-    deleteMany: mocks.deleteEvalItems
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  return {
+    ...actual,
+    injectRepo: <TRepo extends object>(token: RepoToken<TRepo>): TRepo => {
+      const realRepo = actual.injectRepo(token);
+      const overrides =
+        token.name === 'EvaluationRepository'
+          ? evaluationOverrides
+          : token.name === 'EvalItemRepository'
+            ? evalItemOverrides
+            : undefined;
+      if (overrides === undefined) {
+        return realRepo;
+      }
+      return new Proxy(realRepo, {
+        get(target, prop, receiver) {
+          for (const [key, value] of Object.entries(overrides)) {
+            if (key === prop && value !== undefined) {
+              return value;
+            }
+          }
+          return Reflect.get(target, prop, receiver);
+        }
+      });
+    }
+  };
+});
 
 import { deleteEvaluationsByTeamId } from '@fastgpt/service/core/app/evaluation/delete';
 
 describe('deleteEvaluationsByTeamId', () => {
+  const findIdsBatchByTeamId = vi.fn<EvaluationRepository['findIdsBatchByTeamId']>();
+  const deleteByTeamId = vi.fn<EvaluationRepository['deleteByTeamId']>();
+  const deleteByEvalIds = vi.fn<EvalItemRepository['deleteByEvalIds']>();
+
   beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.deleteEvaluations.mockResolvedValue(undefined);
-    mocks.deleteEvalItems.mockResolvedValue(undefined);
+    findIdsBatchByTeamId.mockReset();
+    deleteByTeamId.mockReset().mockResolvedValue(1);
+    deleteByEvalIds.mockReset().mockResolvedValue(2);
+    evaluationOverrides.findIdsBatchByTeamId = findIdsBatchByTeamId;
+    evaluationOverrides.deleteByTeamId = deleteByTeamId;
+    evalItemOverrides.deleteByEvalIds = deleteByEvalIds;
   });
 
-  it('deletes evaluation items by evalId before deleting their parent evaluations', async () => {
-    const lean = vi.fn().mockResolvedValue([{ _id: 'eval-1' }, { _id: 'eval-2' }]);
-    mocks.findEvaluations.mockReturnValue({ lean });
+  afterEach(() => {
+    resetDalRepoOverrides(evaluationOverrides);
+    resetDalRepoOverrides(evalItemOverrides);
+    vi.restoreAllMocks();
+  });
 
-    await deleteEvaluationsByTeamId('team-1');
-
-    expect(mocks.findEvaluations).toHaveBeenCalledWith({ teamId: 'team-1' }, '_id');
-    expect(mocks.deleteEvalItems).toHaveBeenCalledWith({
-      evalId: { $in: ['eval-1', 'eval-2'] }
+  it('deletes evaluation items across keyset batches before deleting parent evaluations and forwards tx', async () => {
+    const { session: tx } = createManagedDbSession({
+      dialect: 'mongo',
+      datasource: 'main',
+      nativeTx: undefined
     });
-    expect(mocks.deleteEvaluations).toHaveBeenCalledWith({ teamId: 'team-1' });
-    expect(mocks.deleteEvalItems.mock.invocationCallOrder[0]).toBeLessThan(
-      mocks.deleteEvaluations.mock.invocationCallOrder[0]
+    findIdsBatchByTeamId
+      .mockResolvedValueOnce({ ids: ['eval-1', 'eval-2'], nextCursor: 'eval-2' })
+      .mockResolvedValueOnce({ ids: ['eval-3'] });
+
+    await deleteEvaluationsByTeamId('team-1', tx);
+
+    expect(findIdsBatchByTeamId).toHaveBeenNthCalledWith(1, {
+      teamId: 'team-1',
+      afterId: undefined,
+      tx
+    });
+    expect(findIdsBatchByTeamId).toHaveBeenNthCalledWith(2, {
+      teamId: 'team-1',
+      afterId: 'eval-2',
+      tx
+    });
+    expect(deleteByEvalIds).toHaveBeenNthCalledWith(1, {
+      evalIds: ['eval-1', 'eval-2'],
+      tx
+    });
+    expect(deleteByEvalIds).toHaveBeenNthCalledWith(2, {
+      evalIds: ['eval-3'],
+      tx
+    });
+    expect(deleteByTeamId).toHaveBeenCalledWith({ teamId: 'team-1', tx });
+    expect(deleteByEvalIds.mock.invocationCallOrder[1]).toBeLessThan(
+      deleteByTeamId.mock.invocationCallOrder[0]!
     );
   });
 
-  it('skips the child deletion when the team has no evaluations', async () => {
-    mocks.findEvaluations.mockReturnValue({ lean: vi.fn().mockResolvedValue([]) });
+  it('skips child deletion when the team has no evaluations', async () => {
+    findIdsBatchByTeamId.mockResolvedValueOnce({ ids: [] });
 
     await deleteEvaluationsByTeamId('team-1');
 
-    expect(mocks.deleteEvalItems).not.toHaveBeenCalled();
-    expect(mocks.deleteEvaluations).toHaveBeenCalledWith({ teamId: 'team-1' });
+    expect(deleteByEvalIds).not.toHaveBeenCalled();
+    expect(deleteByTeamId).toHaveBeenCalledWith({ teamId: 'team-1', tx: undefined });
   });
 
   it('keeps parent evaluations available when deleting their items fails', async () => {
-    mocks.findEvaluations.mockReturnValue({
-      lean: vi.fn().mockResolvedValue([{ _id: 'eval-1' }])
-    });
-    mocks.deleteEvalItems.mockRejectedValue(new Error('delete items failed'));
+    findIdsBatchByTeamId.mockResolvedValueOnce({ ids: ['eval-1'] });
+    deleteByEvalIds.mockRejectedValueOnce(new Error('delete items failed'));
 
     await expect(deleteEvaluationsByTeamId('team-1')).rejects.toThrow('delete items failed');
 
-    expect(mocks.deleteEvaluations).not.toHaveBeenCalled();
+    expect(deleteByTeamId).not.toHaveBeenCalled();
   });
 });

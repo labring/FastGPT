@@ -12,8 +12,9 @@ import {
   TeamMemberRoleEnum,
   TeamMemberStatusEnum
 } from '@fastgpt/global/support/user/team/constant';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { Types } from '@fastgpt/service/common/mongo';
-import { MongoEvaluation } from '@fastgpt/service/core/app/evaluation/evalSchema';
 import { authEval } from '@fastgpt/service/support/permission/evaluation/auth';
 import type { NodeHttpRequest } from '@fastgpt/service/types/http';
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
@@ -70,17 +71,17 @@ describe('authEval', () => {
         status: TeamMemberStatusEnum.active
       }
     ]);
-    const evaluation = await MongoEvaluation.create({
-      teamId: team._id,
-      tmbId: creatorTmb._id,
-      appId: new Types.ObjectId(),
-      usageId: new Types.ObjectId(),
+    const evaluation = await injectRepo(EvaluationRepoToken).create({
+      teamId: String(team._id),
+      tmbId: String(creatorTmb._id),
+      appId: new Types.ObjectId().toHexString(),
+      usageId: new Types.ObjectId().toHexString(),
       name: 'PendingLeave Eval'
     });
     const teamId = String(team._id);
     const creatorTmbId = String(creatorTmb._id);
     const colleagueTmbId = String(colleagueTmb._id);
-    const evalId = String(evaluation._id);
+    const evalId = evaluation._id;
 
     const run = (tmbId: string, authType: AuthUserTypeEnum) =>
       authEval({

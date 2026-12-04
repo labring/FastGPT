@@ -14,7 +14,7 @@ import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node'
 import { getClientToolPreviewNode } from './tool/utils/client';
 import { formatToolConfigHeaderSecrets, formatToolInputSecrets } from './tool/secretConfig';
 import { storeSecretValue } from '../../common/secret/utils';
-import { MongoEvaluation } from './evaluation/evalSchema';
+import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
 import { removeEvaluationJob } from './evaluation/mq';
 import { MongoOutLink } from '../../support/outLink/schema';
 import { MongoOpenApi } from '../../support/openapi/schema';
@@ -453,15 +453,12 @@ export const deleteAppsImmediate = async ({
   await cleanupAppDirectRefs({ teamId, appIds, session });
 
   // 终止运行中的评测任务
-  const evalJobs = await MongoEvaluation.find(
-    {
-      teamId,
-      appId: { $in: appIds }
-    },
-    '_id',
-    { session }
-  ).lean();
-  await Promise.all(evalJobs.map((evalJob) => removeEvaluationJob(evalJob._id)));
+  const evalIds = await injectRepo(EvaluationRepoToken).findIdsByTeamAndAppIds({
+    teamId: String(teamId),
+    appIds: appIds.map((id) => String(id)),
+    tx: bridgeClientSessionToDbSession(session, 'main')
+  });
+  await Promise.all(evalIds.map((evalId) => removeEvaluationJob(evalId)));
 };
 
 export const updateParentFoldersUpdateTime = ({ parentId }: { parentId?: string | null }) => {

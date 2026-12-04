@@ -1,0 +1,602 @@
+import { createEntityId, isValidEntityId } from '@fastgpt/global/common/string/entityId';
+import { EvaluationStatusEnum } from '@fastgpt/global/core/app/evaluation/constants';
+import { applyKeysetCursor, buildEqOrInFilter, MongoRepositoryBase } from '../../../mongo/base';
+import { clampQueryLimit, clampQueryOffset } from '../../../parse';
+import type { DbRuntime } from '../../../runtime';
+import type { DbSession } from '../../../types';
+import {
+  CompleteEvalItemWriteSchema,
+  CreateEvalItemWriteSchema,
+  DEFAULT_EVAL_ITEM_CLAIM_LEASE_MS,
+  DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT,
+  DEFAULT_EVAL_ITEM_PAGE_LIMIT,
+  DEFAULT_EVAL_ITEM_RETRY,
+  EvalItemCompletedAverageReadSchema,
+  EvalItemExportReadSchema,
+  EvalItemListItemReadSchema,
+  EvalItemReadSchema,
+  EvalItemStatsReadSchema,
+  FailEvalItemPermanentlyWriteSchema,
+  MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT,
+  MAX_EVAL_ITEM_PAGE_LIMIT,
+  RecordEvalItemRetryErrorWriteSchema,
+  ResetEvalItemForRetryWriteSchema,
+  SaveEvalItemResponseWriteSchema,
+  type CompleteEvalItemWriteInput,
+  type CreateEvalItemWriteInput,
+  type EvalItemDTO,
+  type EvalItemExportBatchResult,
+  type EvalItemListItemDTO,
+  type EvalItemRepository,
+  type EvalItemStatsDTO,
+  type FailEvalItemPermanentlyWriteInput,
+  type RecordEvalItemRetryErrorWriteInput,
+  type ResetEvalItemForRetryWriteInput,
+  type SaveEvalItemResponseWriteInput
+} from '../repo.type';
+import { evalItemMongoCollection, type EvalItemMongoDoc } from './schema';
+
+const EVAL_ITEM_PROJECTION = {
+  _id: 1,
+  evalId: 1,
+  question: 1,
+  expectedResponse: 1,
+  history: 1,
+  globalVariables: 1,
+  response: 1,
+  responseTime: 1,
+  status: 1,
+  retry: 1,
+  finishTime: 1,
+  accuracy: 1,
+  relevance: 1,
+  semanticAccuracy: 1,
+  score: 1,
+  errorMessage: 1
+} as const;
+
+const EVAL_ITEM_LIST_PROJECTION = {
+  _id: 1,
+  evalId: 1,
+  retry: 1,
+  question: 1,
+  expectedResponse: 1,
+  response: 1,
+  globalVariables: 1,
+  status: 1,
+  errorMessage: 1,
+  accuracy: 1,
+  relevance: 1,
+  semanticAccuracy: 1,
+  score: 1
+} as const;
+
+const EVAL_ITEM_EXPORT_PROJECTION = {
+  _id: 1,
+  question: 1,
+  expectedResponse: 1,
+  globalVariables: 1,
+  response: 1,
+  status: 1,
+  score: 1,
+  errorMessage: 1
+} as const;
+
+/** EvalItem 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
+export class MongoEvalItemRepository
+  extends MongoRepositoryBase<EvalItemMongoDoc, typeof EvalItemReadSchema>
+  implements EvalItemRepository
+{
+  constructor(runtime?: DbRuntime) {
+    super({
+      collection: evalItemMongoCollection,
+      readSchema: EvalItemReadSchema,
+      runtime
+    });
+  }
+
+  async createMany({
+    items,
+    tx
+  }: {
+    items: readonly CreateEvalItemWriteInput[];
+    tx?: DbSession;
+  }): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    if (items.length === 0) {
+      return 0;
+    }
+
+    const docsToInsert = items.map((item) => {
+      const parsed = CreateEvalItemWriteSchema.parse(item);
+      return {
+        _id: this.oid(parsed._id ?? createEntityId()),
+        evalId: this.oid(parsed.evalId),
+        question: parsed.question,
+        expectedResponse: parsed.expectedResponse,
+        ...(parsed.history !== undefined ? { history: parsed.history } : {}),
+        ...(parsed.globalVariables !== undefined
+          ? { globalVariables: parsed.globalVariables }
+          : {}),
+        status: parsed.status ?? EvaluationStatusEnum.queuing,
+        retry: parsed.retry ?? DEFAULT_EVAL_ITEM_RETRY,
+        ...(parsed.response !== undefined ? { response: parsed.response } : {}),
+        ...(parsed.responseTime !== undefined ? { responseTime: parsed.responseTime } : {}),
+        ...(parsed.finishTime !== undefined ? { finishTime: parsed.finishTime } : {}),
+        ...(parsed.accuracy !== undefined ? { accuracy: parsed.accuracy } : {}),
+        ...(parsed.relevance !== undefined ? { relevance: parsed.relevance } : {}),
+        ...(parsed.semanticAccuracy !== undefined
+          ? { semanticAccuracy: parsed.semanticAccuracy }
+          : {}),
+        ...(parsed.score !== undefined ? { score: parsed.score } : {}),
+        ...(parsed.errorMessage !== undefined ? { errorMessage: parsed.errorMessage } : {})
+      };
+    });
+
+    return this.insertChunkedCount({
+      docs: docsToInsert,
+      txOpts
+    });
+  }
+
+  async findById({
+    id,
+    tx,
+    useReadReplica
+  }: {
+    id: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<EvalItemDTO | null> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const idOid = this.tryOid(id);
+    if (idOid === null) {
+      return null;
+    }
+
+    const doc = await this.model.findOne({ _id: idOid }, EVAL_ITEM_PROJECTION, readOpts).lean();
+    return this.parseNullable(doc);
+  }
+
+  async findPageByEvalId({
+    evalId,
+    offset,
+    limit,
+    tx,
+    useReadReplica
+  }: {
+    evalId: string;
+    offset?: number;
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<{ total: number; list: EvalItemListItemDTO[] }> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const evalOid = this.tryOid(evalId);
+    if (evalOid === null) {
+      return { total: 0, list: [] };
+    }
+
+    const safeOffset = clampQueryOffset(offset);
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_EVAL_ITEM_PAGE_LIMIT,
+      maxLimit: MAX_EVAL_ITEM_PAGE_LIMIT
+    });
+
+    const [total, rows] = await this.runReadPair({
+      tx,
+      runFirst: () => this.model.countDocuments({ evalId: evalOid }, readOpts),
+      runSecond: () =>
+        this.model.aggregate(
+          [
+            {
+              $match: { evalId: evalOid }
+            },
+            {
+              $project: {
+                ...EVAL_ITEM_LIST_PROJECTION,
+                sortStatus: {
+                  $switch: {
+                    branches: [
+                      { case: { $ifNull: ['$errorMessage', false] }, then: 0 },
+                      { case: { $eq: ['$status', EvaluationStatusEnum.evaluating] }, then: 1 },
+                      { case: { $eq: ['$status', EvaluationStatusEnum.queuing] }, then: 2 },
+                      { case: { $eq: ['$status', EvaluationStatusEnum.completed] }, then: 3 }
+                    ],
+                    default: 4
+                  }
+                }
+              }
+            },
+            { $sort: { sortStatus: 1, _id: 1 } },
+            { $skip: safeOffset },
+            { $limit: safeLimit },
+            { $project: { sortStatus: 0 } }
+          ],
+          readOpts
+        )
+    });
+
+    return {
+      total,
+      list: this.parseList(rows, EvalItemListItemReadSchema)
+    };
+  }
+
+  async findExportBatchByEvalId({
+    evalId,
+    cursor,
+    limit,
+    tx,
+    useReadReplica
+  }: {
+    evalId: string;
+    cursor?: string;
+    limit?: number;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<EvalItemExportBatchResult> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    if (cursor !== undefined && !isValidEntityId(cursor)) {
+      throw new RangeError(`Invalid export cursor id: ${cursor}`);
+    }
+    const evalOid = this.tryOid(evalId);
+    if (evalOid === null) {
+      return { items: [] };
+    }
+
+    const safeLimit = clampQueryLimit(limit, {
+      defaultLimit: DEFAULT_EVAL_ITEM_EXPORT_BATCH_LIMIT,
+      maxLimit: MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT
+    });
+    const filter = applyKeysetCursor({
+      filter: { evalId: evalOid },
+      cursor: cursor !== undefined ? { id: cursor } : undefined,
+      direction: 'asc'
+    });
+
+    const docs = await this.model
+      .find(filter, EVAL_ITEM_EXPORT_PROJECTION, {
+        ...readOpts,
+        sort: { _id: 1 },
+        limit: safeLimit + 1
+      })
+      .lean();
+
+    const hasMore = docs.length > safeLimit;
+    const pageDocs = hasMore ? docs.slice(0, safeLimit) : docs;
+    const items = this.parseList(pageDocs, EvalItemExportReadSchema);
+    const lastItem = items.at(-1);
+
+    return {
+      items,
+      ...(hasMore && lastItem !== undefined ? { nextCursor: lastItem._id } : {})
+    };
+  }
+
+  async getStatsByEvalIds({
+    evalIds,
+    tx,
+    useReadReplica
+  }: {
+    evalIds: readonly string[];
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<EvalItemStatsDTO[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const evalOids = this.validUniqueOids(evalIds);
+    if (evalOids.length === 0) {
+      return [];
+    }
+
+    const stats: EvalItemStatsDTO[] = [];
+    for (const chunk of this.chunkBatch(evalOids)) {
+      const rows = await this.model.aggregate(
+        [
+          { $match: { evalId: buildEqOrInFilter(chunk) } },
+          {
+            $group: {
+              _id: '$evalId',
+              totalCount: { $sum: 1 },
+              completedCount: {
+                $sum: { $cond: [{ $eq: ['$status', EvaluationStatusEnum.completed] }, 1, 0] }
+              },
+              errorCount: {
+                $sum: {
+                  $cond: [{ $ifNull: ['$errorMessage', false] }, 1, 0]
+                }
+              },
+              avgScore: {
+                $avg: {
+                  $cond: [{ $ne: ['$score', null] }, '$score', '$$REMOVE']
+                }
+              }
+            }
+          }
+        ],
+        readOpts
+      );
+      stats.push(...this.parseList(rows, EvalItemStatsReadSchema));
+    }
+
+    return stats;
+  }
+
+  async getCompletedAverageScore({
+    evalId,
+    tx,
+    useReadReplica
+  }: {
+    evalId: string;
+    tx?: DbSession;
+    useReadReplica?: boolean;
+  }): Promise<number> {
+    const readOpts = this.readOpts({ tx, useReadReplica });
+    const evalOid = this.tryOid(evalId);
+    if (evalOid === null) {
+      return 0;
+    }
+
+    // 与既有口径对齐：仅统计已完成、无错误信息（含历史清错遗留 null/缺失）且存在数值评分的项。
+    const [row] = await this.model.aggregate(
+      [
+        {
+          $match: {
+            evalId: evalOid,
+            status: EvaluationStatusEnum.completed,
+            $or: [{ errorMessage: { $exists: false } }, { errorMessage: null }],
+            score: { $type: 'number' }
+          }
+        },
+        {
+          $group: {
+            _id: null,
+            avgScore: { $avg: '$score' }
+          }
+        }
+      ],
+      readOpts
+    );
+
+    if (row === undefined || row === null) {
+      return 0;
+    }
+    return this.parseRow(row, EvalItemCompletedAverageReadSchema).avgScore;
+  }
+
+  async claimNextRunnableItem({
+    evalId,
+    leaseMs = DEFAULT_EVAL_ITEM_CLAIM_LEASE_MS,
+    tx
+  }: {
+    evalId: string;
+    leaseMs?: number;
+    tx?: DbSession;
+  }): Promise<EvalItemDTO | null> {
+    const txOpts = this.txOpts(tx);
+    if (!Number.isInteger(leaseMs) || leaseMs <= 0) {
+      throw new RangeError(`leaseMs must be a positive integer, got ${leaseMs}`);
+    }
+    const evalOid = this.tryOid(evalId);
+    if (evalOid === null) {
+      return null;
+    }
+
+    // 抢占条件同时覆盖待执行项（queuing）与可恢复/租约过期项（evaluating 且无有效未来租约）：
+    // 利用服务端 $$NOW 写入 claimExpiredAt 防止并发 Worker 重抢同一项，同时无损恢复崩溃或历史无租约任务。
+    const doc = await this.model
+      .findOneAndUpdate(
+        {
+          evalId: evalOid,
+          retry: { $gt: 0 },
+          $or: [
+            { status: EvaluationStatusEnum.queuing },
+            {
+              status: EvaluationStatusEnum.evaluating,
+              $expr: {
+                $or: [
+                  { $ne: [{ $type: '$claimExpiredAt' }, 'date'] },
+                  { $lte: ['$claimExpiredAt', '$$NOW'] }
+                ]
+              }
+            }
+          ]
+        },
+        [
+          {
+            $set: {
+              status: EvaluationStatusEnum.evaluating,
+              claimExpiredAt: { $add: ['$$NOW', leaseMs] }
+            }
+          }
+        ],
+        {
+          ...txOpts,
+          sort: { _id: 1 },
+          projection: EVAL_ITEM_PROJECTION,
+          returnDocument: 'after'
+        }
+      )
+      .lean();
+
+    return this.parseNullable(doc);
+  }
+
+  async saveItemResponse({
+    tx,
+    ...input
+  }: SaveEvalItemResponseWriteInput & { tx?: DbSession }): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = SaveEvalItemResponseWriteSchema.parse(input);
+
+    const res = await this.model.updateOne(
+      { _id: this.oid(parsed.id) },
+      {
+        $set: {
+          response: parsed.response,
+          responseTime: parsed.responseTime ?? new Date()
+        }
+      },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async completeItem({
+    tx,
+    ...input
+  }: CompleteEvalItemWriteInput & { tx?: DbSession }): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = CompleteEvalItemWriteSchema.parse(input);
+
+    const res = await this.model.updateOne(
+      { _id: this.oid(parsed.id) },
+      {
+        $set: {
+          status: EvaluationStatusEnum.completed,
+          score: parsed.score,
+          finishTime: parsed.finishTime ?? new Date(),
+          ...(parsed.accuracy !== undefined ? { accuracy: parsed.accuracy } : {}),
+          ...(parsed.relevance !== undefined ? { relevance: parsed.relevance } : {}),
+          ...(parsed.semanticAccuracy !== undefined
+            ? { semanticAccuracy: parsed.semanticAccuracy }
+            : {})
+        },
+        // 重试成功后必须通过 $unset 清除此前暂存的错误信息与抢占租约，保证聚合均值与列表排序口径正确。
+        $unset: {
+          errorMessage: '',
+          claimExpiredAt: ''
+        }
+      },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async recordItemRetryError({
+    tx,
+    ...input
+  }: RecordEvalItemRetryErrorWriteInput & { tx?: DbSession }): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = RecordEvalItemRetryErrorWriteSchema.parse(input);
+
+    // 使用管道与 $literal 防止外部错误信息触发 $ 路径注入，同时将 retry 钳制在非负区间并释放租约供下轮立即重试。
+    const res = await this.model.updateOne(
+      { _id: this.oid(parsed.id) },
+      [
+        {
+          $set: {
+            retry: { $max: [0, { $subtract: [{ $ifNull: ['$retry', 0] }, 1] }] },
+            errorMessage: { $literal: parsed.errorMessage }
+          }
+        },
+        { $unset: 'claimExpiredAt' }
+      ],
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async failItemPermanently({
+    tx,
+    ...input
+  }: FailEvalItemPermanentlyWriteInput & { tx?: DbSession }): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = FailEvalItemPermanentlyWriteSchema.parse(input);
+
+    const res = await this.model.updateOne(
+      { _id: this.oid(parsed.id) },
+      {
+        $set: {
+          errorMessage: parsed.errorMessage,
+          retry: 0,
+          status: EvaluationStatusEnum.completed,
+          finishTime: parsed.finishTime ?? new Date()
+        },
+        $unset: {
+          claimExpiredAt: ''
+        }
+      },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async resetForRetry({
+    tx,
+    ...input
+  }: ResetEvalItemForRetryWriteInput & { tx?: DbSession }): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = ResetEvalItemForRetryWriteSchema.parse(input);
+
+    const res = await this.model.updateOne(
+      { _id: this.oid(parsed.id) },
+      {
+        $set: {
+          status: EvaluationStatusEnum.queuing,
+          retry: parsed.retry ?? DEFAULT_EVAL_ITEM_RETRY,
+          ...(parsed.question !== undefined ? { question: parsed.question } : {}),
+          ...(parsed.expectedResponse !== undefined
+            ? { expectedResponse: parsed.expectedResponse }
+            : {}),
+          ...(parsed.globalVariables !== undefined
+            ? { globalVariables: parsed.globalVariables }
+            : {})
+        },
+        // 统一使用 $unset 删除 errorMessage/score 等字段而非写 null，避免破坏 $exists: false 语义并消除历史脏值。
+        $unset: {
+          errorMessage: '',
+          response: '',
+          responseTime: '',
+          finishTime: '',
+          accuracy: '',
+          relevance: '',
+          semanticAccuracy: '',
+          score: '',
+          claimExpiredAt: ''
+        }
+      },
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
+  async deleteByIdAndEvalId({
+    id,
+    evalId,
+    tx
+  }: {
+    id: string;
+    evalId: string;
+    tx?: DbSession;
+  }): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const idOid = this.tryOid(id);
+    const evalOid = this.tryOid(evalId);
+    if (idOid === null || evalOid === null) {
+      return 0;
+    }
+
+    return this.deleteOneCount({ _id: idOid, evalId: evalOid }, txOpts);
+  }
+
+  async deleteByEvalIds({
+    evalIds,
+    tx
+  }: {
+    evalIds: readonly string[];
+    tx?: DbSession;
+  }): Promise<number> {
+    const txOpts = this.txOpts(tx);
+    const evalOids = this.validUniqueOids(evalIds);
+    if (evalOids.length === 0) {
+      return 0;
+    }
+
+    return this.deleteManyByInChunks({
+      values: evalOids,
+      txOpts,
+      buildFilter: (evalIdFilter) => ({ evalId: evalIdFilter })
+    });
+  }
+}

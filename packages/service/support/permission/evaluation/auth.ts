@@ -5,9 +5,11 @@ import {
   ManagePermissionVal,
   ReadPermissionVal
 } from '@fastgpt/global/support/permission/constant';
-import type { EvaluationSchemaType } from '@fastgpt/global/core/app/evaluation/type';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { EvaluationRepoToken } from '@fastgpt/dal/db/repos/evaluation/repo';
+import type { EvaluationAuthDTO } from '@fastgpt/dal/db/repos/evaluation/repo.type';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { AuthModeType } from '../type';
-import { MongoEvaluation } from '../../../core/app/evaluation/evalSchema';
 import { parseHeaderCert } from '../auth/common';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { getTmbInfoByTmbId } from '../../user/team/controller';
@@ -19,7 +21,7 @@ export const authEval = async ({
 }: AuthModeType & {
   evalId: string;
 }): Promise<{
-  evaluation: EvaluationSchemaType;
+  evaluation: EvaluationAuthDTO;
   app?: AppWithPermissionType;
   tmbId: string;
   teamId: string;
@@ -28,13 +30,10 @@ export const authEval = async ({
   const allowPendingLeave = authType === AuthUserTypeEnum.apikey;
 
   const [evaluation, tmbInfo] = await Promise.all([
-    MongoEvaluation.findOne(
-      {
-        _id: evalId,
-        teamId
-      },
-      'tmbId appId name'
-    ).lean(),
+    injectRepo(EvaluationRepoToken).findAuthByIdAndTeamId({
+      id: evalId,
+      teamId
+    }),
     // 创建者快路径与已删应用清理分支都必须先校验成员资格，防止 pendingLeave 的 Web 会话旁路。
     getTmbInfoByTmbId({ tmbId, allowPendingLeave })
   ]);
@@ -42,7 +41,7 @@ export const authEval = async ({
     return Promise.reject('Evaluation not found');
   }
 
-  if (String(evaluation.tmbId) === tmbId) {
+  if (evaluation.tmbId === normalizeEntityId(tmbId)) {
     return {
       teamId,
       tmbId,
