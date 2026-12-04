@@ -45,7 +45,8 @@ const EVALUATION_PROJECTION = {
   finishTime: 1,
   score: 1,
   errorMessage: 1,
-  dispatchPending: 1
+  dispatchPending: 1,
+  dispatchDigest: 1
 } as const;
 
 const EVALUATION_AUTH_PROJECTION = {
@@ -103,7 +104,8 @@ export class MongoEvaluationRepository
         ...(parsed.evalModel !== undefined ? { evalModel: parsed.evalModel } : {}),
         name: parsed.name,
         createTime: parsed.createTime ?? new Date(),
-        ...(parsed.dispatchPending === true ? { dispatchPending: true } : {})
+        ...(parsed.dispatchPending === true ? { dispatchPending: true } : {}),
+        ...(parsed.dispatchDigest !== undefined ? { dispatchDigest: parsed.dispatchDigest } : {})
       },
       txOpts
     });
@@ -273,7 +275,7 @@ export class MongoEvaluationRepository
 
     const res = await this.model.updateOne(
       { _id: idOid, dispatchPending: true },
-      { $unset: { dispatchPending: '' } },
+      { $unset: { dispatchPending: '', dispatchDigest: '' } },
       txOpts
     );
     return res.matchedCount > 0;
@@ -446,7 +448,8 @@ export class MongoEvaluationRepository
           score: parsed.score
         },
         $unset: {
-          dispatchPending: ''
+          dispatchPending: '',
+          dispatchDigest: ''
         }
       },
       txOpts

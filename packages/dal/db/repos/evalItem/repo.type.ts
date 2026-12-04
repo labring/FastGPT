@@ -165,6 +165,14 @@ export const FailEvalItemPermanentlyWriteSchema = z.object({
 });
 export type FailEvalItemPermanentlyWriteInput = z.infer<typeof FailEvalItemPermanentlyWriteSchema>;
 
+/** 在途执行 Worker 延长当前租约有效期的写契约。 */
+export const RenewEvalItemLeaseWriteSchema = z.object({
+  id: EntityIdStringSchema,
+  claimToken: z.string().min(1),
+  leaseMs: z.number().int().positive().default(DEFAULT_EVAL_ITEM_CLAIM_LEASE_MS)
+});
+export type RenewEvalItemLeaseWriteInput = z.infer<typeof RenewEvalItemLeaseWriteSchema>;
+
 /** 重置/编辑并重新入队评测项的写契约。 */
 export const ResetEvalItemForRetryWriteSchema = z.object({
   id: EntityIdStringSchema,
@@ -214,6 +222,12 @@ export type EvalItemRepository = {
     leaseMs?: number;
     tx?: DbSession;
   }) => Promise<ClaimEvalItemResult>;
+  renewItemLease: (
+    params: Omit<RenewEvalItemLeaseWriteInput, 'leaseMs'> & {
+      leaseMs?: number;
+      tx?: DbSession;
+    }
+  ) => Promise<boolean>;
   saveItemResponse: (
     params: SaveEvalItemResponseWriteInput & { tx?: DbSession }
   ) => Promise<boolean>;

@@ -351,18 +351,20 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
         expect(await repo.deleteByTeamId({ teamId: teamId1 })).toBe(2);
         expect(await repo.findPage({ teamId: teamId2 })).toMatchObject({ total: 1 });
 
-        // 8. dispatchPending 标记与清理闭环
+        // 8. dispatchPending / dispatchDigest 标记与清理闭环
         const pendingEval = await repo.create({
           teamId: teamId1,
           tmbId: tmbId1,
           appId: appId1,
           usageId,
           name: 'Pending dispatch eval',
-          dispatchPending: true
+          dispatchPending: true,
+          dispatchDigest: 'digest-abc-123'
         });
-        expect((await repo.findPendingDispatchByTeamId({ teamId: teamId1 }))?._id).toBe(
-          pendingEval._id
-        );
+        expect(await repo.findPendingDispatchByTeamId({ teamId: teamId1 })).toMatchObject({
+          _id: pendingEval._id,
+          dispatchDigest: 'digest-abc-123'
+        });
         expect(await repo.markDispatched({ id: pendingEval._id })).toBe(true);
         expect(await repo.markDispatched({ id: pendingEval._id })).toBe(false);
         expect(await repo.findPendingDispatchByTeamId({ teamId: teamId1 })).toBeNull();
@@ -370,6 +372,7 @@ describe('EvaluationRepository live contract (Phase 1A MongoDB)', () => {
           _id: new Types.ObjectId(pendingEval._id)
         });
         expect(Object.hasOwn(pendingRaw ?? {}, 'dispatchPending')).toBe(false);
+        expect(Object.hasOwn(pendingRaw ?? {}, 'dispatchDigest')).toBe(false);
       });
 
       it('normalizes legacy null/missing optional fields and skips corrupted rows in list queries', async () => {

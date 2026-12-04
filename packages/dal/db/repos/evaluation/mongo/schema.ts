@@ -18,6 +18,7 @@ export type EvaluationMongoDoc = {
   score?: number | null;
   errorMessage?: string | null;
   dispatchPending?: boolean | null;
+  dispatchDigest?: string | null;
 };
 
 const EvaluationMongoSchema = new Schema(
@@ -60,8 +61,9 @@ const EvaluationMongoSchema = new Schema(
     finishTime: Date,
     score: Number,
     errorMessage: String,
-    // 创建事务提交后、入队未确认前的待投递标记；用于 Redis 短暂故障恢复后幂等补投。
-    dispatchPending: Boolean
+    // 创建事务提交后、入队未确认前的待投递标记与请求内容摘要；用于 Redis 短暂故障恢复后幂等补投并区分不同 CSV 提交。
+    dispatchPending: Boolean,
+    dispatchDigest: String
   },
   {
     versionKey: false

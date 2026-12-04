@@ -51,6 +51,7 @@ describe('EvalItemRepository Phase 1A dialect, schema purity & contract guards',
         () => repo.getStatsByEvalIds({ evalIds: [id] }),
         () => repo.getCompletedAverageScore({ evalId: id }),
         () => repo.claimNextRunnableItem({ evalId: id }),
+        () => repo.renewItemLease({ id, claimToken: 't' }),
         () => repo.saveItemResponse({ id, claimToken: 't', response: 'ok' }),
         () => repo.completeItem({ id, claimToken: 't', score: 1 }),
         () => repo.recordItemRetryError({ id, claimToken: 't', errorMessage: 'timeout' }),
@@ -138,6 +139,13 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         ).rejects.toThrow();
         await expect(
           repo.saveItemResponse({ id: 'bad-id', claimToken: 't', response: 'r' })
+        ).rejects.toThrow();
+        await expect(repo.renewItemLease({ id: 'bad-id', claimToken: 't' })).rejects.toThrow();
+        await expect(
+          repo.renewItemLease({ id: evalId1, claimToken: '', leaseMs: 1000 })
+        ).rejects.toThrow();
+        await expect(
+          repo.renewItemLease({ id: evalId1, claimToken: 't', leaseMs: 0 })
         ).rejects.toThrow();
         await expect(
           repo.saveItemResponse({ id: evalId1, claimToken: '', response: 'r' })
@@ -364,7 +372,8 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
             expectedResponse: 'Expected',
             status: EvaluationStatusEnum.evaluating,
             retry: 0,
-            claimToken: 'zero-retry-token'
+            claimToken: 'zero-retry-token',
+            claimExpiredAt: new Date(Date.now() + 60_000)
           }
         ]);
 
@@ -445,6 +454,85 @@ describe('EvalItemRepository live contract (Phase 1A MongoDB)', () => {
         expect(Object.hasOwn(completedRaw ?? {}, 'errorMessage')).toBe(false);
         expect(Object.hasOwn(completedRaw ?? {}, 'claimExpiredAt')).toBe(false);
         expect(Object.hasOwn(completedRaw ?? {}, 'claimToken')).toBe(false);
+
+        // 3b. 租约到期后（尚未被他人接管）旧 Worker 续约与写回必须 fail-closed；renewItemLease 可延长活跃租约
+        const leaseEvalId = createEntityId();
+        await repo.createMany({
+          items: [
+            { evalId: leaseEvalId, question: 'Lease expire Q', expectedResponse: 'A' },
+            { evalId: leaseEvalId, question: 'Lease renew Q', expectedResponse: 'A' }
+          ]
+        });
+        const expiredClaim = await repo.claimNextRunnableItem({ evalId: leaseEvalId, leaseMs: 1 });
+        expect(expiredClaim.status).toBe('claimed');
+        if (expiredClaim.status !== 'claimed') {
+          throw new Error('Expected expiredClaim to succeed');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(
+          await repo.renewItemLease({
+            id: expiredClaim.item._id,
+            claimToken: expiredClaim.claimToken,
+            leaseMs: 5000
+          })
+        ).toBe(false);
+        expect(
+          await repo.saveItemResponse({
+            id: expiredClaim.item._id,
+            claimToken: expiredClaim.claimToken,
+            response: 'Expired response'
+          })
+        ).toBe(false);
+        expect(
+          await repo.completeItem({
+            id: expiredClaim.item._id,
+            claimToken: expiredClaim.claimToken,
+            score: 1
+          })
+        ).toBe(false);
+        expect(
+          await repo.recordItemRetryError({
+            id: expiredClaim.item._id,
+            claimToken: expiredClaim.claimToken,
+            errorMessage: 'Expired retry'
+          })
+        ).toBe(false);
+        expect(
+          await repo.failItemPermanently({
+            id: expiredClaim.item._id,
+            claimToken: expiredClaim.claimToken,
+            errorMessage: 'Expired fatal'
+          })
+        ).toBe(false);
+        const untouchedExpired = await repo.findById({ id: expiredClaim.item._id });
+        expect(untouchedExpired?.status).toBe(EvaluationStatusEnum.evaluating);
+        expect(untouchedExpired?.response).toBeUndefined();
+        expect(untouchedExpired?.score).toBeUndefined();
+        expect(untouchedExpired?.errorMessage).toBeUndefined();
+
+        const renewedClaim = await repo.claimNextRunnableItem({ evalId: leaseEvalId, leaseMs: 80 });
+        expect(renewedClaim.status).toBe('claimed');
+        if (renewedClaim.status !== 'claimed') {
+          throw new Error('Expected renewedClaim to succeed');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(
+          await repo.renewItemLease({
+            id: renewedClaim.item._id,
+            claimToken: renewedClaim.claimToken,
+            leaseMs: 5000
+          })
+        ).toBe(true);
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        expect(
+          await repo.completeItem({
+            id: renewedClaim.item._id,
+            claimToken: renewedClaim.claimToken,
+            accuracy: 0.9,
+            score: 0.9,
+            finishTime: new Date('2026-05-10T02:30:00.000Z')
+          })
+        ).toBe(true);
 
         // 4. failItemPermanently、历史 errorMessage: null 与 getCompletedAverageScore 口径校验
         expect(
@@ -931,6 +1019,9 @@ describe('EvalItemRepository MongoDB legacy upgrade, bidirectional compat, expla
         repo.claimNextRunnableItem({ evalId: 'bad-id', tx: obTx })
       );
       await expectRejectsOceanBaseTx((obTx) =>
+        repo.renewItemLease({ id: dummyId, claimToken: 't', tx: obTx })
+      );
+      await expectRejectsOceanBaseTx((obTx) =>
         repo.saveItemResponse({ id: dummyId, claimToken: 't', response: 'r', tx: obTx })
       );
       await expectRejectsOceanBaseTx((obTx) =>
@@ -947,7 +1038,7 @@ describe('EvalItemRepository MongoDB legacy upgrade, bidirectional compat, expla
         repo.deleteByIdAndEvalId({ id: 'bad-id', evalId, tx: obTx })
       );
       await expectRejectsOceanBaseTx((obTx) => repo.deleteByEvalIds({ evalIds: [], tx: obTx }));
-      expect(obTxRunner).toHaveBeenCalledTimes(14);
+      expect(obTxRunner).toHaveBeenCalledTimes(15);
 
       const expectRejectsLogTx = async (
         fn: (logTx: Parameters<Parameters<typeof runInTransaction>[0]>[0]) => Promise<unknown>
@@ -969,6 +1060,9 @@ describe('EvalItemRepository MongoDB legacy upgrade, bidirectional compat, expla
       );
       await expectRejectsLogTx((logTx) =>
         repo.claimNextRunnableItem({ evalId: 'bad-id', tx: logTx })
+      );
+      await expectRejectsLogTx((logTx) =>
+        repo.renewItemLease({ id: dummyId, claimToken: 't', tx: logTx })
       );
       await expectRejectsLogTx((logTx) =>
         repo.saveItemResponse({ id: dummyId, claimToken: 't', response: 'r', tx: logTx })

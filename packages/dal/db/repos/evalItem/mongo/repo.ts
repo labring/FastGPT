@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { FilterQuery } from 'mongoose';
 import {
   createEntityId,
   EntityIdSchema,
@@ -25,6 +26,7 @@ import {
   MAX_EVAL_ITEM_EXPORT_BATCH_LIMIT,
   MAX_EVAL_ITEM_PAGE_LIMIT,
   RecordEvalItemRetryErrorWriteSchema,
+  RenewEvalItemLeaseWriteSchema,
   ResetEvalItemForRetryWriteSchema,
   SaveEvalItemResponseWriteSchema,
   type ClaimEvalItemResult,
@@ -37,6 +39,7 @@ import {
   type EvalItemStatsDTO,
   type FailEvalItemPermanentlyWriteInput,
   type RecordEvalItemRetryErrorWriteInput,
+  type RenewEvalItemLeaseWriteInput,
   type ResetEvalItemForRetryWriteInput,
   type SaveEvalItemResponseWriteInput
 } from '../repo.type';
@@ -475,6 +478,55 @@ export class MongoEvalItemRepository
     };
   }
 
+  /**
+   * 构造正在持有的活跃租约过滤条件：
+   * 除匹配 `_id / status / claimToken` 外，必须在服务端时间维度确保 `claimExpiredAt > $$NOW`，
+   * 防止已过期（尚无人接管）的孤儿 Worker 迟到提交结果或误扣重试。
+   */
+  private activeClaimFilter({
+    id,
+    claimToken
+  }: {
+    id: string;
+    claimToken: string;
+  }): FilterQuery<EvalItemMongoDoc> {
+    return {
+      _id: this.oid(id),
+      status: EvaluationStatusEnum.evaluating,
+      claimToken,
+      $expr: {
+        $and: [
+          { $eq: [{ $type: '$claimExpiredAt' }, 'date'] },
+          { $gt: ['$claimExpiredAt', '$$NOW'] }
+        ]
+      }
+    };
+  }
+
+  async renewItemLease({
+    tx,
+    ...input
+  }: Omit<RenewEvalItemLeaseWriteInput, 'leaseMs'> & {
+    leaseMs?: number;
+    tx?: DbSession;
+  }): Promise<boolean> {
+    const txOpts = this.txOpts(tx);
+    const parsed = RenewEvalItemLeaseWriteSchema.parse(input);
+
+    const res = await this.model.updateOne(
+      this.activeClaimFilter({ id: parsed.id, claimToken: parsed.claimToken }),
+      [
+        {
+          $set: {
+            claimExpiredAt: { $add: ['$$NOW', parsed.leaseMs] }
+          }
+        }
+      ],
+      txOpts
+    );
+    return res.matchedCount > 0;
+  }
+
   async saveItemResponse({
     tx,
     ...input
@@ -483,11 +535,7 @@ export class MongoEvalItemRepository
     const parsed = SaveEvalItemResponseWriteSchema.parse(input);
 
     const res = await this.model.updateOne(
-      {
-        _id: this.oid(parsed.id),
-        status: EvaluationStatusEnum.evaluating,
-        claimToken: parsed.claimToken
-      },
+      this.activeClaimFilter({ id: parsed.id, claimToken: parsed.claimToken }),
       {
         $set: {
           response: parsed.response,
@@ -507,11 +555,7 @@ export class MongoEvalItemRepository
     const parsed = CompleteEvalItemWriteSchema.parse(input);
 
     const res = await this.model.updateOne(
-      {
-        _id: this.oid(parsed.id),
-        status: EvaluationStatusEnum.evaluating,
-        claimToken: parsed.claimToken
-      },
+      this.activeClaimFilter({ id: parsed.id, claimToken: parsed.claimToken }),
       {
         $set: {
           status: EvaluationStatusEnum.completed,
@@ -544,11 +588,7 @@ export class MongoEvalItemRepository
 
     // 使用管道与 $literal 防止外部错误信息触发 $ 路径注入，同时将 retry 钳制在非负区间并释放租约与凭据供下轮立即重试。
     const res = await this.model.updateOne(
-      {
-        _id: this.oid(parsed.id),
-        status: EvaluationStatusEnum.evaluating,
-        claimToken: parsed.claimToken
-      },
+      this.activeClaimFilter({ id: parsed.id, claimToken: parsed.claimToken }),
       [
         {
           $set: {
@@ -571,11 +611,7 @@ export class MongoEvalItemRepository
     const parsed = FailEvalItemPermanentlyWriteSchema.parse(input);
 
     const res = await this.model.updateOne(
-      {
-        _id: this.oid(parsed.id),
-        status: EvaluationStatusEnum.evaluating,
-        claimToken: parsed.claimToken
-      },
+      this.activeClaimFilter({ id: parsed.id, claimToken: parsed.claimToken }),
       {
         $set: {
           errorMessage: parsed.errorMessage,

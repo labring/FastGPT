@@ -33,7 +33,8 @@ export const EvaluationReadSchema = z.object({
   finishTime: optionalNullToUndefined(PersistedDateSchema),
   score: optionalNullToUndefined(z.number()),
   errorMessage: optionalNullToUndefined(z.string()),
-  dispatchPending: optionalNullToUndefined(z.boolean())
+  dispatchPending: optionalNullToUndefined(z.boolean()),
+  dispatchDigest: optionalNullToUndefined(z.string())
 });
 export type EvaluationDTO = z.infer<typeof EvaluationReadSchema>;
 
@@ -77,7 +78,8 @@ export const CreateEvaluationWriteSchema = z.object({
   evalModel: z.string().min(1).optional(),
   name: z.string().min(1),
   createTime: PersistedDateSchema.optional(),
-  dispatchPending: z.boolean().optional()
+  dispatchPending: z.boolean().optional(),
+  dispatchDigest: z.string().min(1).optional()
 });
 export type CreateEvaluationWriteInput = z.infer<typeof CreateEvaluationWriteSchema>;
 
