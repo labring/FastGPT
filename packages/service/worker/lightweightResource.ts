@@ -27,8 +27,8 @@ export const getLightweightWorkerMaxWorkers = (
 };
 
 /**
- * 轻量转换任务不根据输入大小估算峰值，只在系统安全预留之外仍有可调度内存时启动。
- * 当前无余量时任务留在 WorkerPool 队列，由任务完成事件或定时轮询再次尝试。
+ * 轻量转换任务不根据输入大小估算峰值，并发扩容（第 2 个及以上任务）需系统安全预留之外仍有可调度内存；
+ * 池内无在途任务时由 WorkerPool 保底放行第 1 个任务，其余任务留队列等待释放或定时轮询。
  */
 export const createLightweightWorkerResourcePolicy = <
   Props

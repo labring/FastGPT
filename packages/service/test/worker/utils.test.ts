@@ -153,6 +153,31 @@ describe('worker/utils WorkerPool', () => {
     return pool;
   };
 
+  /** 启动一个占用兜底槽位的阻塞任务，确保测试并发排队时的前置在途条件可预期。 */
+  const startBlockingTask = async <
+    Props extends Record<string, any> & { loadFile?: true; resourceBytes?: number },
+    Response
+  >(
+    pool: WorkerPoolType<Props, Response>,
+    resourceBytes = 0
+  ) => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const loadFile = vi.fn(async () => {
+      await gate;
+      return {
+        buffer: new Uint8Array([1]).buffer,
+        bufferSize: 1,
+        metadata: { extension: 'txt' }
+      };
+    });
+    const promise = pool.run({ loadFile: true, resourceBytes } as Props, undefined, { loadFile });
+    await vi.waitFor(() => expect(loadFile).toHaveBeenCalledTimes(1));
+    return { promise, release };
+  };
+
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fastgpt-worker-test-'));
     fs.mkdirSync(path.join(tmpDir, 'worker'), { recursive: true });
@@ -472,9 +497,12 @@ describe('worker/utils WorkerPool', () => {
     ]);
   });
 
-  it('资源持续不足时按配置触发排队超时', async () => {
+  it('资源持续不足时保底运行 1 个在途任务，后续排队任务按配置触发排队超时', async () => {
     const logger = createLogger();
-    const pool = createPool<{ resourceBytes: number }, never>({
+    const pool = createPool<
+      { loadFile?: true; simple?: true; payload?: string; resourceBytes: number },
+      { bufferSize?: number; firstByte?: number; payload?: string }
+    >({
       name: WorkerNameEnum.readFile,
       maxReservedThreads: 2,
       logger,
@@ -496,10 +524,14 @@ describe('worker/utils WorkerPool', () => {
       }
     });
 
-    await expect(pool.run({ resourceBytes: 1 })).rejects.toMatchObject({
+    const blocker = await startBlockingTask(pool, 1);
+
+    await expect(
+      pool.run({ simple: true, payload: 'queued', resourceBytes: 1 })
+    ).rejects.toMatchObject({
       name: 'WorkerTaskQueueTimeoutError'
     });
-    expect(pool.workerQueue).toHaveLength(0);
+    expect(pool.workerQueue).toHaveLength(1);
     expect(pool.waitQueue).toHaveLength(0);
     expect(logger.error).toHaveBeenCalledWith(
       'Worker task queue timeout',
@@ -511,13 +543,19 @@ describe('worker/utils WorkerPool', () => {
         memoryUsedRatio: 0.8
       })
     );
+
+    blocker.release();
+    await expect(blocker.promise).resolves.toEqual({ bufferSize: 1, firstByte: 1 });
   });
 
-  it('额外内存准入不满足时继续排队，余量恢复后自动执行', async () => {
+  it('无在途任务时兜底放行 1 个任务，仅在已有在途任务且额外内存准入不满足时排队等待余量恢复', async () => {
     let availableResourceBytes = 0;
-    const pool = createPool<{ simple: true; payload: string }, { payload: string }>({
+    const pool = createPool<
+      { loadFile?: true; simple?: true; payload?: string },
+      { bufferSize?: number; firstByte?: number; payload?: string }
+    >({
       name: WorkerNameEnum.readFile,
-      maxReservedThreads: 1,
+      maxReservedThreads: 2,
       resourcePolicy: {
         getTaskResourceBytes: () => 0,
         getResourceSnapshot: () => ({
@@ -530,19 +568,28 @@ describe('worker/utils WorkerPool', () => {
       }
     });
 
-    const task = pool.run({ simple: true, payload: 'scheduled' });
+    // 即使 availableResourceBytes=0 且 canRunTask=false，首个任务仍通过最小 1 兜底启动。
+    const first = await startBlockingTask(pool);
+
+    const second = pool.run({ simple: true, payload: 'scheduled' });
     expect(pool.waitQueue).toHaveLength(1);
-    expect(pool.workerQueue).toHaveLength(0);
+    expect(pool.workerQueue).toHaveLength(1);
 
     availableResourceBytes = 1;
-    await expect(task).resolves.toEqual({ payload: 'scheduled' });
+    await expect(second).resolves.toEqual({ payload: 'scheduled' });
     expect(pool.waitQueue).toHaveLength(0);
+
+    first.release();
+    await expect(first.promise).resolves.toEqual({ bufferSize: 1, firstByte: 1 });
   });
 
   it('等待队列不设置任务数量或预估资源总量上限', async () => {
-    const pool = createPool<{ resourceBytes: number }, never>({
+    const pool = createPool<
+      { loadFile?: true; simple?: true; payload?: string; resourceBytes: number },
+      { bufferSize?: number; firstByte?: number; payload?: string }
+    >({
       name: WorkerNameEnum.readFile,
-      maxReservedThreads: 1,
+      maxReservedThreads: 2,
       resourcePolicy: {
         getTaskResourceBytes: (data) => data.resourceBytes,
         getResourceSnapshot: () => ({
@@ -553,15 +600,49 @@ describe('worker/utils WorkerPool', () => {
       }
     });
 
+    const blocker = await startBlockingTask(pool, 1);
+
     const queued = Array.from({ length: 20 }, () =>
-      pool.run({ resourceBytes: 100 }).catch(() => undefined)
+      pool.run({ simple: true, payload: 'q', resourceBytes: 100 }).catch(() => undefined)
     );
     expect(pool.waitQueue).toHaveLength(20);
     expect(Reflect.apply(Reflect.get(pool, 'getPoolSnapshot'), pool, [])).toMatchObject({
       queuedExecutionResourceBytes: 2000
     });
     pool.waitQueue.forEach((task) => clearTimeout(task.queueTimeoutId));
-    await Promise.race([Promise.all(queued), Promise.resolve()]);
+    blocker.release();
+    await Promise.race([Promise.all([blocker.promise, ...queued]), Promise.resolve()]);
+  });
+
+  it('资源归零且首任务占满兜底槽位时，后续同类并发任务串行排队并最终全部完成', async () => {
+    const pool = createPool<
+      { loadFile?: true; simple?: true; payload?: string; resourceBytes: number },
+      { bufferSize?: number; firstByte?: number; payload?: string }
+    >({
+      name: WorkerNameEnum.readFile,
+      maxReservedThreads: 2,
+      resourcePolicy: {
+        getTaskResourceBytes: (data) => data.resourceBytes,
+        getResourceSnapshot: () => ({
+          availableResourceBytes: 0,
+          maximumTaskResourceBytes: 100
+        }),
+        canRunTask: ({ resourceSnapshot }) => resourceSnapshot.availableResourceBytes > 0,
+        queueTimeoutMs: 1000
+      }
+    });
+
+    const first = await startBlockingTask(pool, 80);
+
+    const second = pool.run({ simple: true, payload: 'serialized', resourceBytes: 80 });
+    expect(pool.waitQueue).toHaveLength(1);
+    expect(pool.workerQueue).toHaveLength(1);
+
+    first.release();
+    await expect(first.promise).resolves.toEqual({ bufferSize: 1, firstByte: 1 });
+    await expect(second).resolves.toEqual({ payload: 'serialized' });
+    expect(pool.waitQueue).toHaveLength(0);
+    expect(pool.reservedResourceBytes).toBe(0);
   });
 
   it('运行中的外链任务可增长软预留至当前容量以上，并阻止后续任务启动', async () => {
@@ -685,11 +766,11 @@ describe('worker/utils WorkerPool', () => {
     let availableResourceBytes = 0;
     const logger = createLogger();
     const pool = createPool<
-      { simple: true; payload: string; delayMs: number; resourceBytes: number },
-      { payload: string }
+      { loadFile?: true; simple?: true; payload?: string; delayMs?: number; resourceBytes: number },
+      { bufferSize?: number; firstByte?: number; payload?: string }
     >({
       name: WorkerNameEnum.readFile,
-      maxReservedThreads: 1,
+      maxReservedThreads: 2,
       queueWarningThreshold: 1,
       logger,
       resourcePolicy: {
@@ -702,6 +783,8 @@ describe('worker/utils WorkerPool', () => {
         resourcePollIntervalMs: 5
       }
     });
+
+    const blocker = await startBlockingTask(pool, 10);
 
     const result = pool.run({ simple: true, payload: 'pressure', delayMs: 1, resourceBytes: 10 });
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -717,16 +800,19 @@ describe('worker/utils WorkerPool', () => {
       'Worker queue drained',
       expect.objectContaining({ eventName: 'worker.queue.drained', queueEpisodeMaxLength: 1 })
     );
+
+    blocker.release();
+    await expect(blocker.promise).resolves.toEqual({ bufferSize: 1, firstByte: 1 });
   });
 
   it('没有 worker 完成事件时也会轮询动态内存并唤醒任务', async () => {
     let availableResourceBytes = 0;
     const pool = createPool<
-      { simple: true; payload: string; delayMs: number; resourceBytes: number },
-      { payload: string }
+      { loadFile?: true; simple?: true; payload?: string; delayMs?: number; resourceBytes: number },
+      { bufferSize?: number; firstByte?: number; payload?: string }
     >({
       name: WorkerNameEnum.readFile,
-      maxReservedThreads: 1,
+      maxReservedThreads: 2,
       resourcePolicy: {
         getTaskResourceBytes: (data) => data.resourceBytes,
         getResourceSnapshot: () => ({
@@ -738,15 +824,21 @@ describe('worker/utils WorkerPool', () => {
       }
     });
 
+    const blocker = await startBlockingTask(pool, 10);
+
     const result = pool.run({ simple: true, payload: 'wake', delayMs: 1, resourceBytes: 50 });
     expect(pool.waitQueue).toHaveLength(1);
     expect(pool.queuePollTimeoutId?.hasRef()).toBe(true);
     expect(pool.waitQueue[0].queueTimeoutId?.hasRef()).toBe(true);
 
+    // 不释放 blocker（无 worker 完成事件），仅恢复外部动态内存余量，依赖轮询定时器唤醒。
     availableResourceBytes = 100;
     await expect(result).resolves.toEqual({ payload: 'wake' });
     expect(pool.waitQueue).toHaveLength(0);
     expect(pool.queuePollTimeoutId).toBeUndefined();
+
+    blocker.release();
+    await expect(blocker.promise).resolves.toEqual({ bufferSize: 1, firstByte: 1 });
   });
 
   it('执行超时销毁 worker 并释放预留资源', async () => {

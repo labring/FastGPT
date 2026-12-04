@@ -583,6 +583,10 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     );
   }
 
+  private hasRunningWorkers() {
+    return this.workerQueue.some((item) => item.status === 'running');
+  }
+
   private hasResourceCapacity(
     task: Pick<WorkerRunTaskType<Props>, 'data' | 'resourceBytes'>,
     resourceSnapshot?: WorkerPoolResourceSnapshot
@@ -590,6 +594,17 @@ export class WorkerPool<Props = Record<string, any>, Response = any> {
     if (!this.resourcePolicy) return true;
 
     const currentResourceSnapshot = resourceSnapshot ?? this.resourcePolicy.getResourceSnapshot();
+    const maximumResourceBytes =
+      currentResourceSnapshot.maximumTaskResourceBytes ?? Number.MAX_SAFE_INTEGER;
+    if (task.resourceBytes > maximumResourceBytes) {
+      return false;
+    }
+
+    // 无在途任务时保底放行 1 个兜底槽位，避免小内存/高常驻容器因可用余量扣减后归零而长期饿死。
+    if (!this.hasRunningWorkers()) {
+      return true;
+    }
+
     if (
       this.resourcePolicy.canRunTask &&
       !this.resourcePolicy.canRunTask({
@@ -1315,7 +1330,6 @@ export const getWorkerController = <Props, Response>(
   }
 ) => {
   if (!global.workerPoll) {
-    // @ts-ignore
     global.workerPoll = {};
   }
 
