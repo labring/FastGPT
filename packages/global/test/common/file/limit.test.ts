@@ -37,18 +37,18 @@ describe('getFileUploadLimits', () => {
     ).toEqual({ maxUploadFileSize: 1000, maxUploadFileCount: 1000 });
   });
 
-  it('normalizes legacy fractional file counts while preserving decimal MB sizes', () => {
+  it('floors legacy fractional sizes and counts and falls back when below 1', () => {
     const resolved = getFileUploadLimits({
       teamPlan: { maxUploadFileSize: 1.5, maxUploadFileCount: 2.5 },
       plan,
       systemLimit
     });
-    expect(resolved).toEqual({ maxUploadFileSize: 1.5, maxUploadFileCount: 2 });
+    expect(resolved).toEqual({ maxUploadFileSize: 1, maxUploadFileCount: 2 });
     expect(FileUploadLimitsSchema.parse(resolved)).toEqual(resolved);
 
     expect(
       getFileUploadLimits({
-        teamPlan: { maxUploadFileSize: -1, maxUploadFileCount: 0.5 },
+        teamPlan: { maxUploadFileSize: 0.5, maxUploadFileCount: 0.5 },
         plan,
         systemLimit
       })
@@ -73,29 +73,33 @@ describe('UpdatePlanBodySchema upload limits', () => {
     price: 99
   };
 
-  it('accepts decimal maxUploadFileSize and integer maxUploadFileCount', () => {
+  it('accepts integer upload limits and clears empty values', () => {
     expect(
       UpdatePlanBodySchema.parse({
         ...baseBody,
-        maxUploadFileSize: 1.5,
+        maxUploadFileSize: 50,
         maxUploadFileCount: 5
       })
-    ).toMatchObject({ maxUploadFileSize: 1.5, maxUploadFileCount: 5 });
+    ).toMatchObject({ maxUploadFileSize: 50, maxUploadFileCount: 5 });
 
     expect(
       UpdatePlanBodySchema.parse({
         ...baseBody,
+        maxUploadFileSize: '',
         maxUploadFileCount: ''
       })
-    ).toMatchObject({ maxUploadFileCount: undefined });
+    ).toMatchObject({ maxUploadFileSize: undefined, maxUploadFileCount: undefined });
   });
 
-  it('rejects fractional maxUploadFileCount on admin write', () => {
-    expect(
-      UpdatePlanBodySchema.safeParse({
-        ...baseBody,
-        maxUploadFileCount: 2.5
-      }).success
-    ).toBe(false);
-  });
+  it.each([{ maxUploadFileSize: 1.5 }, { maxUploadFileCount: 2.5 }])(
+    'rejects fractional upload limit %o on admin write',
+    (override) => {
+      expect(
+        UpdatePlanBodySchema.safeParse({
+          ...baseBody,
+          ...override
+        }).success
+      ).toBe(false);
+    }
+  );
 });

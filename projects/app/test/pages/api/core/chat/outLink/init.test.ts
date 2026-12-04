@@ -118,12 +118,6 @@ describe('outlink initialization branding', () => {
     expect(mocks.uploadLimits).not.toHaveBeenCalled();
     expect(mocks.correction).not.toHaveBeenCalled();
   });
-  it('preserves decimal MB upload limits in outlink init response schema', async () => {
-    mocks.uploadLimits.mockResolvedValueOnce({ maxUploadFileSize: 1.5, maxUploadFileCount: 5 });
-    auth();
-    const result = await request();
-    expect(result.uploadLimits).toEqual({ maxUploadFileSize: 1.5, maxUploadFileCount: 5 });
-  });
 
   it('returns branding and the active Redis lease without marking the chat read', async () => {
     auth(true);

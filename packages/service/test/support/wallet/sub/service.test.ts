@@ -4,6 +4,7 @@ import {
 } from '@test/utils/instanceConfigSnapshot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FileUploadLimitsSchema, getFileUploadLimits } from '@fastgpt/global/common/file/limit';
+import { GetTeamPlanStatusResponseSchema } from '@fastgpt/global/openapi/support/user/team/api';
 import { StandardSubLevelEnum, SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import {
   getTeamCanHideShareBrand,
@@ -167,17 +168,38 @@ describe('getTeamFileUploadLimits', () => {
       maxUploadFileCount: 10
     });
 
-    // 存量小数数量覆盖值向下取整，小数 MB 覆盖值原样保留，且与 getTeamPlanStatus 口径一致
+    // 存量小数大小/数量覆盖值统一向下取整，分享页与登录套餐状态接口响应契约一致且均可通过校验
     await MongoTeamSub.updateOne(
       { teamId },
       { $set: { maxUploadFileSize: 1.5, maxUploadFileCount: 2.5 } }
     );
-    const decimalLimits = await getTeamFileUploadLimits(teamId);
-    expect(decimalLimits).toEqual({
-      maxUploadFileSize: 1.5,
+    const normalizedLimits = await getTeamFileUploadLimits(teamId);
+    expect(normalizedLimits).toEqual({
+      maxUploadFileSize: 1,
       maxUploadFileCount: 2
     });
-    expect(FileUploadLimitsSchema.parse(decimalLimits)).toEqual(decimalLimits);
+    expect(FileUploadLimitsSchema.parse(normalizedLimits)).toEqual(normalizedLimits);
+
+    const planStatusWithLegacyDecimals = await getTeamPlanStatus({ teamId });
+    expect(planStatusWithLegacyDecimals.standard).toMatchObject({
+      maxUploadFileSize: 1,
+      maxUploadFileCount: 2
+    });
+    expect(
+      GetTeamPlanStatusResponseSchema.parse({
+        ...planStatusWithLegacyDecimals,
+        usedMember: 1,
+        usedAppAmount: 0,
+        usedDatasetSize: 0,
+        usedDatasetIndexSize: 0,
+        usedRegistrationCount: 0
+      })
+    ).toMatchObject({
+      standard: {
+        maxUploadFileSize: 1,
+        maxUploadFileCount: 2
+      }
+    });
 
     // 已有订阅对应的套餐等级配置被移除时，与 getTeamPlanStatus 统一回退系统资源上限，避免登录页与预签名分叉
     await MongoTeamSub.updateOne(

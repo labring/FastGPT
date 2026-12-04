@@ -118,7 +118,7 @@ export const UpdatePlanBodySchema = z.discriminatedUnion('type', [
     }),
     ticketResponseTime: optionalEmptyToUndefined(NumSchema).meta({ description: '工单响应时间' }),
     customDomain: optionalEmptyToUndefined(NumSchema).meta({ description: '自定义域名数' }),
-    maxUploadFileSize: optionalEmptyToUndefined(NumSchema).meta({
+    maxUploadFileSize: optionalEmptyToUndefined(IntSchema).meta({
       description: '最大上传文件大小'
     }),
     maxUploadFileCount: optionalEmptyToUndefined(IntSchema).meta({

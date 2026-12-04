@@ -395,7 +395,7 @@ export default function ReplaceModelsModal({
     if (loading) return <MyBox isLoading h="100%" minH="160px" />;
     if (error) {
       return (
-        <Button variant="link" isDisabled={submitting} onClick={onRetry}>
+        <Button variant="link" onClick={onRetry}>
           {t('config_model:replace_impact_retry')}
         </Button>
       );
@@ -488,9 +488,7 @@ export default function ReplaceModelsModal({
                   aria-label={targetPlaceholder}
                   placeholder={targetPlaceholder}
                   value={targetModelId}
-                  onChange={(modelId) => {
-                    if (!submitting) onTargetChange(sourceModelId, modelId);
-                  }}
+                  onChange={(modelId) => onTargetChange(sourceModelId, modelId)}
                 />
               </Box>
             </Grid>
@@ -541,16 +539,15 @@ export default function ReplaceModelsModal({
                     placeholder={t('config_model:replace_select_source')}
                     value={sourceModelId}
                     isDisabled={submitting}
-                    onChange={(modelId) => {
-                      if (submitting) return;
+                    onChange={(modelId) =>
                       setAllRows((current) =>
                         current.map((row) =>
                           row.id === id
                             ? { ...row, sourceModelId: modelId, targetModelId: undefined }
                             : row
                         )
-                      );
-                    }}
+                      )
+                    }
                   />
                   {sourceModelId && !submitting && specificQuery.loading && (
                     <Skeleton h={4} w="155px" mt={1} />
@@ -582,14 +579,13 @@ export default function ReplaceModelsModal({
                         aria-label={targetPlaceholder}
                         placeholder={targetPlaceholder}
                         value={targetModelId}
-                        onChange={(modelId) => {
-                          if (submitting) return;
+                        onChange={(modelId) =>
                           setAllRows((current) =>
                             current.map((row) =>
                               row.id === id ? { ...row, targetModelId: modelId } : row
                             )
-                          );
-                        }}
+                          )
+                        }
                       />
                     ) : (
                       <Button
@@ -611,11 +607,7 @@ export default function ReplaceModelsModal({
                     icon={<MyIcon name="delete" w={4} />}
                     aria-label={t('config_model:replace_remove')}
                     isDisabled={submitting}
-                    onClick={() => {
-                      if (!submitting) {
-                        setAllRows((current) => current.filter((row) => row.id !== id));
-                      }
-                    }}
+                    onClick={() => setAllRows((current) => current.filter((row) => row.id !== id))}
                   />
                 </Flex>
               </Grid>
@@ -644,11 +636,7 @@ export default function ReplaceModelsModal({
         iconSpacing={1.5}
         leftIcon={<MyIcon name="common/addLight" w="14px" h="14px" display="block" />}
         isDisabled={submitting}
-        onClick={() => {
-          if (!submitting) {
-            setAllRows((current) => [...current, { id: getNanoid() }]);
-          }
-        }}
+        onClick={() => setAllRows((current) => [...current, { id: getNanoid() }])}
       >
         {t('config_model:replace_add')}
       </Button>
@@ -660,7 +648,7 @@ export default function ReplaceModelsModal({
       {!submitting && (statusLoading || invalidQuery.loading) ? (
         <MyBox isLoading h="100%" minH="160px" />
       ) : !submitting && invalidQuery.error ? (
-        <Button variant="link" isDisabled={submitting} onClick={invalidQuery.refresh}>
+        <Button variant="link" onClick={invalidQuery.refresh}>
           {t('config_model:replace_impact_retry')}
         </Button>
       ) : !displayInvalidData?.items.length ? (
@@ -709,11 +697,7 @@ export default function ReplaceModelsModal({
                   aria-label={`${t(getTypeLabel(type))} ${targetPlaceholder}`}
                   placeholder={targetPlaceholder}
                   value={invalidTargets[key]}
-                  onChange={(id) => {
-                    if (!submitting) {
-                      setInvalidTargets((current) => ({ ...current, [key]: id }));
-                    }
-                  }}
+                  onChange={(id) => setInvalidTargets((current) => ({ ...current, [key]: id }))}
                 />
               </Grid>
             ))}
