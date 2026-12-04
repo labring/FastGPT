@@ -556,12 +556,15 @@ const inspectSelectedToolResources = async ({
   nodes = [],
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore'
+  onToolDetailError = 'ignore',
+  normalizeToolModelConfig = false
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
+  /** 为 true 时将解析后的稳定 modelId 写回 `selectedTools[*].config`，保证工作流与快照一致。 */
+  normalizeToolModelConfig?: boolean;
 }): Promise<AppResourcesExtractionResult> => {
   const candidates = collectSelectedToolResourceCandidates({
     nodes,
@@ -605,7 +608,25 @@ const inspectSelectedToolResources = async ({
         const modelValue = extractModelIdValue(candidate.config[key]);
         if (!modelValue) continue;
 
-        resources.push({ type: 'model', id: resolveModelId(modelValue) });
+        const resolvedModelId = resolveModelId(modelValue);
+        if (normalizeToolModelConfig) {
+          // 在写入/调试边界将工具配置里的模型名、大小写 hex 或对象值规范为同一稳定 ID，与快照保持一致。
+          candidate.config[key] = resolvedModelId;
+          if (Array.isArray(candidate.inputs)) {
+            for (const input of candidate.inputs) {
+              if (
+                isPlainObjectRecord(input) &&
+                input.key === key &&
+                Object.hasOwn(input, 'value') &&
+                extractModelIdValue(input.value) === modelValue
+              ) {
+                input.value = resolvedModelId;
+              }
+            }
+          }
+        }
+
+        resources.push({ type: 'model', id: resolvedModelId });
       }
 
       for (const key of lookupResult.datasetKeys) {
@@ -657,13 +678,15 @@ export const inspectAppResourcesWithToolModels = async ({
   chatConfig,
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore'
+  onToolDetailError = 'ignore',
+  normalizeToolModelConfig = false
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
+  normalizeToolModelConfig?: boolean;
 }): Promise<AppResourcesExtractionResult> => {
   const staticResources = extractAppResources({ nodes, chatConfig });
   const { resources: selectedToolResources, unresolvedToolCandidates } =
@@ -671,7 +694,8 @@ export const inspectAppResourcesWithToolModels = async ({
       nodes,
       teamId,
       modelHandle,
-      onToolDetailError
+      onToolDetailError,
+      normalizeToolModelConfig
     });
   return {
     resources:
@@ -688,20 +712,23 @@ export const extractAppResourcesWithToolModels = async ({
   chatConfig,
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore'
+  onToolDetailError = 'ignore',
+  normalizeToolModelConfig = false
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
+  normalizeToolModelConfig?: boolean;
 }): Promise<AppResourcesType> => {
   const { resources } = await inspectAppResourcesWithToolModels({
     nodes,
     chatConfig,
     teamId,
     modelHandle,
-    onToolDetailError
+    onToolDetailError,
+    normalizeToolModelConfig
   });
   return resources;
 };
@@ -1077,7 +1104,8 @@ export const prepareAppWorkflowResources = async ({
     chatConfig,
     teamId,
     modelHandle,
-    onToolDetailError: 'throw'
+    onToolDetailError: 'throw',
+    normalizeToolModelConfig: true
   });
   return resolveAppResourcesByPermission({
     appId,

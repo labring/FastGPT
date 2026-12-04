@@ -15,7 +15,11 @@ import {
   type AgentSelectedToolModelEntry,
   type SelectedToolModelKeysResolver
 } from './agentTool';
-import { getWorkflowNodeModelInputs, isWorkflowSystemModelInput } from './parse';
+import {
+  getWorkflowNodeModelInputs,
+  isWorkflowModelSlotEnabled,
+  isWorkflowSystemModelInput
+} from './parse';
 
 type WorkflowModelReferenceSource =
   | 'systemInput'
@@ -29,6 +33,8 @@ type WorkflowModelReferenceCallback = (params: {
   source: WorkflowModelReferenceSource;
   reference: { modelId?: unknown };
   type: ModelTypeEnum;
+  /** 与发布提取共用同一套功能启用规则，标识该槽位是否应登记到资源快照。 */
+  isEnabled: boolean;
   input?: FlowNodeInputItemType;
   referenceInput?: FlowNodeInputItemType;
   node?: StoreNodeItemType;
@@ -101,6 +107,7 @@ const walkChatConfigReferences = ({
         source: 'chatConfig',
         reference: { modelId: chatConfig.questionGuide.modelId },
         type: ModelTypeEnum.llm,
+        isEnabled: chatConfig.questionGuide.open === true,
         config: chatConfig.questionGuide,
         isReferenceInput: () => false
       })
@@ -115,6 +122,7 @@ const walkChatConfigReferences = ({
         source: 'chatConfig',
         reference: { modelId: chatConfig.ttsConfig.modelId },
         type: ModelTypeEnum.tts,
+        isEnabled: true,
         config: chatConfig.ttsConfig,
         isReferenceInput: () => false
       })
@@ -184,10 +192,12 @@ export const walkWorkflowModelReferences = ({
       nodeInputIsReference(getReferenceInput(input));
 
     for (const slot of workflowSystemModelSlots) {
+      const normalizedNode = { flowNodeType: node.flowNodeType, inputs: validInputs };
       const { modelIdInputs } = getWorkflowNodeModelInputs({
-        node: { flowNodeType: node.flowNodeType, inputs: validInputs },
+        node: normalizedNode,
         slot
       });
+      const isEnabled = isWorkflowModelSlotEnabled({ node: normalizedNode, slot });
       for (const input of modelIdInputs) {
         if (isReferenceInput(input)) {
           onSkippedReference?.();
@@ -198,6 +208,7 @@ export const walkWorkflowModelReferences = ({
             source: 'systemInput',
             reference: { modelId: input.value },
             type: slot.type,
+            isEnabled,
             input,
             node,
             slot,
@@ -227,6 +238,7 @@ export const walkWorkflowModelReferences = ({
             source: 'customSelector',
             reference: { modelId: referenceInput.value ?? referenceInput.defaultValue },
             type: ModelTypeEnum.llm,
+            isEnabled: true,
             input,
             referenceInput,
             node,
@@ -251,6 +263,7 @@ export const walkWorkflowModelReferences = ({
             source: 'legacyConfig',
             reference: { modelId: input.value.modelId },
             type,
+            isEnabled: type === ModelTypeEnum.llm ? input.value.open === true : true,
             input,
             node,
             config: input.value,
@@ -270,12 +283,15 @@ export const walkWorkflowModelReferences = ({
       ) {
         continue;
       }
+      const hasSelectedDatasets =
+        Array.isArray(paramsInput.value.datasets) && paramsInput.value.datasets.length > 0;
       for (const slot of workflowDatasetParamModelSlots) {
         if (
           onReference({
             source: 'datasetConfig',
             reference: { modelId: paramsInput.value[slot.modelIdKey] },
             type: slot.type,
+            isEnabled: hasSelectedDatasets && paramsInput.value[slot.featureKey] === true,
             input: paramsInput,
             node,
             config: paramsInput.value,
@@ -308,6 +324,7 @@ export const walkWorkflowModelReferences = ({
             source: 'agentToolConfig',
             reference: { modelId: entry.value },
             type: ModelTypeEnum.llm,
+            isEnabled: true,
             input: selectedToolsInput,
             node,
             config: isPlainRecord(entry.tool.config) ? entry.tool.config : undefined,

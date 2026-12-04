@@ -94,12 +94,13 @@ export const findAppsPage = async (options: AppListQuery & { limit: number }) =>
 
 export class PublishedAppVersionConflictError extends Error {}
 
-/** 在调用方事务内追加正式版本并切换发布指针，指针冲突时回滚新版本。 */
+/** 在调用方事务内追加正式版本并切换发布指针，指针冲突时回滚新版本；资源快照按事务内最新基线计算。 */
 export const createPublishedAppVersionIfCurrent = async ({
   teamId,
   appId,
   expectedVersionId,
   version,
+  updateResources,
   tx
 }: {
   teamId: string;
@@ -107,9 +108,10 @@ export const createPublishedAppVersionIfCurrent = async ({
   expectedVersionId: string;
   version: Pick<
     AppVersionSchemaType,
-    'tmbId' | 'nodes' | 'edges' | 'referenceSnapshots' | 'resources' | 'versionName'
+    'tmbId' | 'nodes' | 'edges' | 'referenceSnapshots' | 'versionName'
   > &
     Partial<Pick<AppVersionSchemaType, 'chatConfig'>>;
+  updateResources: (currentResources: AppResourcesType | undefined) => AppResourcesType;
   tx: DbSession;
 }): Promise<Pick<AppSchemaType, '_id' | 'name' | 'avatar' | 'type'>> => {
   const session = bridgeDbSessionToClientSession(tx);
@@ -121,11 +123,26 @@ export const createPublishedAppVersionIfCurrent = async ({
     .lean();
   if (!app) throw new PublishedAppVersionConflictError('Published version changed');
 
+  // 在事务快照内重读当前发布版本的最新资源，避免并发原地清理先提交后被旧基线覆盖复活。
+  const currentVersion = await MongoAppVersion.findOne(
+    { _id: expectedVersionId, appId },
+    { _id: 1, resources: 1 }
+  )
+    .session(session)
+    .lean();
+  if (!currentVersion) {
+    throw new PublishedAppVersionConflictError('Published version was removed');
+  }
+  const resources = updateResources(currentVersion.resources);
+
   const time = new Date();
-  const [created] = await MongoAppVersion.create([{ ...version, appId, isPublish: true, time }], {
-    session,
-    ordered: true
-  });
+  const [created] = await MongoAppVersion.create(
+    [{ ...version, resources, appId, isPublish: true, time }],
+    {
+      session,
+      ordered: true
+    }
+  );
   const { modifiedCount } = await MongoApp.updateOne(
     expected,
     {
@@ -141,18 +158,18 @@ export const createPublishedAppVersionIfCurrent = async ({
   return app;
 };
 
-/** 在调用方事务内校验并竞争当前发布指针后，原地刷新该版本资源快照（用于清理脏快照，不新增版本）。 */
+/** 在调用方事务内校验并竞争当前发布指针后，基于最新快照原地应用资源差量（用于清理脏快照，不新增版本）。 */
 export const updatePublishedAppVersionResourcesIfCurrent = async ({
   teamId,
   appId,
   expectedVersionId,
-  resources,
+  updateResources,
   tx
 }: {
   teamId: string;
   appId: string;
   expectedVersionId: string;
-  resources: AppResourcesType;
+  updateResources: (currentResources: AppResourcesType | undefined) => AppResourcesType;
   tx: DbSession;
 }): Promise<void> => {
   const session = bridgeDbSessionToClientSession(tx);
@@ -164,7 +181,7 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
   const app = await MongoApp.findOne(expected, { _id: 1, updateTime: 1 }).session(session).lean();
   if (!app) throw new PublishedAppVersionConflictError('Published version changed');
 
-  // 与并发发布竞争同一 App 文档写入，避免快照隔离下在发布切换后仍改写已归档旧版本。
+  // 与并发发布及并发原地清理竞争同一 App 文档写锁，避免快照隔离下覆盖已提交的清理结果或误改归档版本。
   const prevUpdateMs = app.updateTime instanceof Date ? app.updateTime.getTime() : 0;
   const nextUpdateTime = new Date(Math.max(Date.now(), prevUpdateMs + 1));
   const { modifiedCount } = await MongoApp.updateOne(
@@ -173,6 +190,17 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
     { session }
   );
   if (modifiedCount !== 1) throw new PublishedAppVersionConflictError('Published version changed');
+
+  const currentVersion = await MongoAppVersion.findOne(
+    { _id: expectedVersionId, appId },
+    { _id: 1, resources: 1 }
+  )
+    .session(session)
+    .lean();
+  if (!currentVersion) {
+    throw new PublishedAppVersionConflictError('Published version was removed');
+  }
+  const resources = updateResources(currentVersion.resources);
 
   const { matchedCount } = await MongoAppVersion.updateOne(
     { _id: expectedVersionId, appId },

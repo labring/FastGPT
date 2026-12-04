@@ -480,10 +480,10 @@ describe('createWorkflowAgentToolProvider', () => {
           searchMode: 'embedding',
           embeddingWeight: 0.7,
           usingReRank: true,
-          rerankModel: 'rerank-model',
+          rerankModelId: 'rerank-model',
           rerankWeight: 0.8,
           datasetSearchUsingExtensionQuery: true,
-          datasetSearchExtensionModel: 'extension-model',
+          datasetSearchExtensionModelId: 'extension-model',
           datasetSearchExtensionBg: 'background',
           authTmbId: true
         }
@@ -513,10 +513,10 @@ describe('createWorkflowAgentToolProvider', () => {
           searchMode: 'embedding',
           embeddingWeight: 0.7,
           usingReRank: true,
-          rerankModel: 'rerank-model',
+          rerankModelId: 'rerank-model',
           rerankWeight: 0.8,
           datasetSearchUsingExtensionQuery: true,
-          datasetSearchExtensionModel: 'extension-model',
+          datasetSearchExtensionModelId: 'extension-model',
           datasetSearchExtensionBg: 'background',
           authTmbId: true
         }

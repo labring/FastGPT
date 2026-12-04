@@ -1418,4 +1418,139 @@ describe('replace team model references', () => {
     });
     expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
   });
+
+  it('does not resurrect deleted snapshot model ids during concurrent in-place heals', async () => {
+    const { activeLlm, disabledLlm, upcomingLlm } = createModels();
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('valid', activeLlm.modelId)],
+      modelIds: [activeLlm.modelId, disabledLlm.modelId, upcomingLlm.modelId]
+    });
+
+    // 拦截两次并发请求在事务外读取到同一份旧快照，再依次提交原地清理，验证后提交者不会复活先删项。
+    const originalFindOne = MongoAppVersion.collection.findOne.bind(MongoAppVersion.collection);
+    let initialWorkflowReads = 0;
+    let releaseBarrier!: () => void;
+    const bothReadBarrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    const findOneSpy = vi
+      .spyOn(MongoAppVersion.collection, 'findOne')
+      .mockImplementation(async (filter, options) => {
+        const doc = await originalFindOne(filter, options);
+        const projection = options?.projection as Record<string, unknown> | undefined;
+        if (
+          filter &&
+          String(filter._id) === String(published._id) &&
+          projection?.nodes === 1 &&
+          initialWorkflowReads < 2
+        ) {
+          initialWorkflowReads++;
+          if (initialWorkflowReads === 2) releaseBarrier();
+          await bothReadBarrier;
+        }
+        return doc;
+      });
+
+    try {
+      const [firstResult, secondResult] = await Promise.all([
+        replaceTeamModelReferences(actor, {
+          mode: 'specific',
+          replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
+        }),
+        replaceTeamModelReferences(actor, {
+          mode: 'specific',
+          replacements: [{ sourceModelId: upcomingLlm.modelId, targetModelId: activeLlm.modelId }]
+        })
+      ]);
+      expect(firstResult).toEqual({ completed: true });
+      expect(secondResult).toEqual({ completed: true });
+    } finally {
+      findOneSpy.mockRestore();
+    }
+
+    expect(initialWorkflowReads).toBe(2);
+    const saved = await readPublished(appId);
+    expect(String(saved.version._id)).toBe(String(published._id));
+    expect(saved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+    await expect(
+      hasTeamModelImpact({
+        teamId: actor.teamId,
+        modelIds: [disabledLlm.modelId, upcomingLlm.modelId]
+      })
+    ).resolves.toEqual({ exists: false });
+  });
+
+  it('aligns snapshot removals and additions with enabled post-rewrite slots', async () => {
+    const { activeLlm, textLlm, activeRerank, invalidTargets } = createModels();
+
+    const { appId: mismatchRemovedAppId } = await createPublishedApp({
+      nodes: [chatNode('wrong-type', activeRerank.modelId), chatNode('missing', 'expired-llm')],
+      modelIds: [activeRerank.modelId, 'expired-llm']
+    });
+    const { appId: mismatchRetainedAppId } = await createPublishedApp({
+      nodes: [
+        chatNode('wrong-type', activeRerank.modelId),
+        chatNode('missing', 'expired-llm'),
+        {
+          nodeId: 'dataset-search',
+          name: 'Dataset Search',
+          flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+          outputs: [],
+          inputs: [
+            {
+              key: NodeInputKeyEnum.datasetSelectList,
+              label: 'Datasets',
+              renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+              value: [{ datasetId: 'ds-1' }]
+            },
+            {
+              key: NodeInputKeyEnum.datasetSearchUsingReRank,
+              label: 'Using Rerank',
+              renderTypeList: [FlowNodeInputTypeEnum.switch],
+              value: true
+            },
+            {
+              key: NodeInputKeyEnum.datasetSearchRerankModelId,
+              label: 'Rerank Model',
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value: activeRerank.modelId
+            }
+          ]
+        }
+      ],
+      modelIds: [activeRerank.modelId, 'expired-llm']
+    });
+    const { appId: disabledFeatureAppId } = await createPublishedApp({
+      nodes: [chatNode('valid', textLlm.modelId)],
+      chatConfig: {
+        questionGuide: {
+          open: false,
+          modelId: 'expired-qg-llm'
+        }
+      },
+      modelIds: [textLlm.modelId, 'expired-qg-llm']
+    });
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+
+    const mismatchRemoved = await readPublished(mismatchRemovedAppId);
+    expect(mismatchRemoved.version.nodes[0].inputs[0].value).toBe(activeLlm.modelId);
+    expect(mismatchRemoved.version.nodes[1].inputs[0].value).toBe(activeLlm.modelId);
+    expect(mismatchRemoved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+
+    const mismatchRetained = await readPublished(mismatchRetainedAppId);
+    expect(mismatchRetained.version.nodes[0].inputs[0].value).toBe(activeLlm.modelId);
+    expect(mismatchRetained.version.resources).toEqual(
+      [
+        { type: 'model', id: activeLlm.modelId },
+        { type: 'model', id: activeRerank.modelId }
+      ].sort((a, b) => a.id.localeCompare(b.id))
+    );
+
+    const disabledFeature = await readPublished(disabledFeatureAppId);
+    expect(disabledFeature.version.chatConfig?.questionGuide?.modelId).toBe(activeLlm.modelId);
+    expect(disabledFeature.version.resources).toEqual([{ type: 'model', id: textLlm.modelId }]);
+  });
 });

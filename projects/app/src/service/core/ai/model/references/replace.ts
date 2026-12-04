@@ -552,26 +552,44 @@ const retryDatasetWrite = async <T>({
 
 /**
  * 基于旧发布快照生成替换后的资源快照：
- * 1. 非模型资源及未命中待替换集合的有效模型原样保留，避免模型替换改动或提权其他资源；
- * 2. 移除所有命中 `matchesModelId` 的旧模型，并补入本次实际替换写入的目标模型。
+ * 1. 非模型资源及未涉及的有效模型原样保留，避免模型替换改动或提权其他资源；
+ * 2. 移除命中 `matchesModelId` 的失效/源模型，以及本次被改写且不再被任何生效槽位引用的源模型（如跨类型错配）；
+ * 3. 仅将生效槽位写入的目标模型补入快照，与正常发布的功能启用规则保持一致。
  */
 const buildReplacedAppResources = ({
   previousResources,
   matchesModelId,
-  replacements
+  replacements,
+  activeModelIdsAfterRewrite
 }: {
   previousResources: AppResourcesType | undefined;
   matchesModelId: (modelId: string) => boolean;
   replacements: readonly ModelReplacement[];
+  activeModelIdsAfterRewrite: ReadonlySet<string>;
 }): AppResourcesType => {
   const baseline = Array.isArray(previousResources) ? mergeAppResources(previousResources) : [];
-  const retained = baseline.filter(
-    (resource) => resource.type !== 'model' || !matchesModelId(normalizeEntityId(resource.id))
+  const replacedSourceIds = new Set(
+    replacements.flatMap(({ source }) =>
+      source.modelId ? [normalizeEntityId(source.modelId)] : []
+    )
   );
-  const addedModels = replacements.map(({ target }) => ({
-    type: 'model' as const,
-    id: normalizeEntityId(target.modelId)
-  }));
+  const retained = baseline.filter((resource) => {
+    if (resource.type !== 'model') return true;
+    const id = normalizeEntityId(resource.id);
+    if (matchesModelId(id)) return false;
+    if (replacedSourceIds.has(id) && !activeModelIdsAfterRewrite.has(id)) return false;
+    return true;
+  });
+  const addedModels = replacements.flatMap(({ target, isEnabled }) =>
+    isEnabled === false
+      ? []
+      : [
+          {
+            type: 'model' as const,
+            id: normalizeEntityId(target.modelId)
+          }
+        ]
+  );
   return mergeAppResources([...retained, ...addedModels]);
 };
 
@@ -623,15 +641,17 @@ const replacePublishedApp = async ({
       );
     }
 
-    const resources = buildReplacedAppResources({
-      previousResources: version.resources,
-      matchesModelId: plan.matchesAppModelId,
-      replacements: next.replacements
-    });
+    const applyResources = (previousResources: AppResourcesType | undefined) =>
+      buildReplacedAppResources({
+        previousResources,
+        matchesModelId: plan.matchesAppModelId,
+        replacements: next.replacements,
+        activeModelIdsAfterRewrite: next.activeModelIdsAfterRewrite
+      });
 
     try {
       if (replacedReferences === 0) {
-        // 工作流本身无改写，仅原地收敛旧发布版本的脏快照，避免伪造新版本与发布审计。
+        // 工作流本身无改写，仅在事务内基于最新快照原地应用差量，避免伪造新版本或并发覆盖已删模型。
         await runInTransaction(
           async (tx) => {
             await assertWritable();
@@ -639,7 +659,7 @@ const replacePublishedApp = async ({
               appId,
               teamId: actor.teamId,
               expectedVersionId: publishedVersionId,
-              resources,
+              updateResources: applyResources,
               tx
             });
           },
@@ -662,9 +682,9 @@ const replacePublishedApp = async ({
               edges: version.edges,
               chatConfig: next.chatConfig,
               referenceSnapshots: version.referenceSnapshots,
-              resources,
               versionName: i18nT('config_model:replace_modal_title')
             },
+            updateResources: applyResources,
             tx
           });
         },
