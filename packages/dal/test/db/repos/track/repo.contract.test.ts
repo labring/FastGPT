@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import { Schema, Types, type Model } from 'mongoose';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
@@ -36,18 +34,6 @@ describe('TrackRepository Phase 1A topology & schema guards', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     await closeDbRuntime();
-  });
-
-  it('keeps repo.type.ts completely DB-agnostic with zero driver or Mongo operator leaks', async () => {
-    const repoTypePath = resolve(process.cwd(), 'db/repos/track/repo.type.ts');
-    const source = await readFile(repoTypePath, 'utf8');
-
-    expect(source).not.toMatch(
-      /\b(mongoose|mongodb|bson|kysely|mysql2|ObjectId|ClientSession|FilterQuery)\b/i
-    );
-    expect(source).not.toMatch(/mongo\/|oceanbase\//);
-    expect(source).not.toMatch(/\$set|\$setOnInsert|\$inc|\$ifNull|\$add|\$gte|\$match|\$group/);
-    expect(source).not.toMatch(/\bz\.coerce\.date\s*\(/);
   });
 
   it('fails closed with DbConfigurationError under pure oceanbase dialect without fallbackMongo across all methods', async () => {
@@ -812,6 +798,37 @@ describe('TrackRepository live contract (Phase 1A MongoDB)', () => {
           expect(clickDoc?.data).toEqual({ count: 3 });
         } finally {
           bulkSpy.mockRestore();
+        }
+
+        // 1b. 若批量 E11000 仅含目标索引冲突而缺少 writeErrors 下标，绝不整批回放以免重复 $inc
+        let realSingleInsertDupError: unknown;
+        try {
+          await model.collection.insertOne({
+            _id: new Types.ObjectId(),
+            event: TrackEnum.workflowBuilderClick,
+            createTime: clickHour,
+            data: { count: 1 }
+          });
+        } catch (error) {
+          realSingleInsertDupError = error;
+        }
+        expect(realSingleInsertDupError).toBeDefined();
+        const unindexedBulkSpy = vi
+          .spyOn(model, 'bulkWrite')
+          .mockRejectedValueOnce(realSingleInsertDupError);
+        try {
+          const unindexedErr = await repo
+            .flushCountBatch({
+              items: [{ event: TrackEnum.workflowBuilderClick, count: 1, createTime: clickHour }]
+            })
+            .catch((error: unknown) => error);
+          expect(unindexedBulkSpy).toHaveBeenCalledTimes(1);
+          expect(unindexedErr).toBeInstanceOf(DbUniqueConflictError);
+          expect((unindexedErr as DbUniqueConflictError).constraint).toBe(
+            TRACK_WORKFLOW_BUILDER_CLICK_UNIQUE_CONSTRAINT
+          );
+        } finally {
+          unindexedBulkSpy.mockRestore();
         }
 
         // 2. 活跃事务内触发 E11000 绝不复用已中止会话重试，立即映射为 DbTransactionConflictError

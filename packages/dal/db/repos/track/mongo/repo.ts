@@ -148,10 +148,7 @@ const extractFailedWorkflowClickItems = ({
     }
   }
 
-  if (failedItems.length > 0) {
-    return failedItems;
-  }
-  return items.every((item) => item.event === TrackEnum.workflowBuilderClick) ? [...items] : null;
+  return failedItems.length > 0 ? failedItems : null;
 };
 
 /** Track 仓储的 MongoDB 策略实现（Phase 1A Mongo 先行收口）。 */
