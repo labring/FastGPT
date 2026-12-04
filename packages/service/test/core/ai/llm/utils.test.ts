@@ -32,7 +32,7 @@ vi.mock('@fastgpt/service/common/string/tiktoken/index', () => {
   };
 });
 
-const mockReadSelfAliasObjectBuffer = vi.hoisted(() => vi.fn());
+const mockReadSelfIssuedMedia = vi.hoisted(() => vi.fn());
 
 vi.mock('@fastgpt/service/common/file/image/utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/service/common/file/image/utils')>();
@@ -49,7 +49,7 @@ vi.mock('@fastgpt/service/common/s3/accessLink/downloadAlias/selfRead', async (i
     >();
   return {
     ...actual,
-    readSelfAliasObjectBuffer: mockReadSelfAliasObjectBuffer
+    readSelfIssuedMedia: mockReadSelfIssuedMedia
   };
 });
 
@@ -74,10 +74,10 @@ vi.mock('@fastgpt/service/common/api/axios', async (importOriginal) => {
 import { countGptMessagesTokens } from '@fastgpt/service/common/string/tiktoken/index';
 import {
   DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
+  DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
   getImageBase64
 } from '@fastgpt/service/common/file/image/utils';
 import { axios } from '@fastgpt/service/common/api/axios';
-import { SelfAliasInlineBudgetExceededError } from '@fastgpt/service/common/s3/accessLink/downloadAlias/selfRead';
 import { createFileClassificationContext } from '@fastgpt/service/common/file/classification';
 
 const mockCountGptMessagesTokens = vi.mocked(countGptMessagesTokens);
@@ -823,7 +823,11 @@ describe('loadRequestMessages function tests', () => {
       const internalAudioUrl =
         'https://testdev.fastgpt.cn/api/system/file/d/a8bKli8G1GC3GJ4D.hskff.7KkqcmI01iPzNcFr5gsW1B';
       const buffer = Buffer.from('audio bytes');
-      mockReadSelfAliasObjectBuffer.mockResolvedValue({ buffer, contentType: 'audio/wav' });
+      mockReadSelfIssuedMedia.mockResolvedValue({
+        action: 'inlined',
+        buffer,
+        contentType: 'audio/wav'
+      });
 
       const result = await loadRequestMessages({
         messages: [
@@ -838,9 +842,11 @@ describe('loadRequestMessages function tests', () => {
       expect(result[0].content).toEqual([
         { type: 'input_audio', input_audio: { data: `data:;base64,${buffer.toString('base64')}` } }
       ]);
-      expect(mockReadSelfAliasObjectBuffer).toHaveBeenCalledWith({
+      expect(mockReadSelfIssuedMedia).toHaveBeenCalledWith({
         url: internalAudioUrl,
-        maxBytes: expect.any(Number)
+        maxBytes: expect.any(Number),
+        timeoutMs: expect.any(Number),
+        forceBase64: false
       });
     });
 
@@ -1410,16 +1416,19 @@ describe('loadRequestMessages function tests', () => {
         }
       ];
 
-      mockReadSelfAliasObjectBuffer.mockResolvedValue({
+      mockReadSelfIssuedMedia.mockResolvedValue({
+        action: 'inlined',
         buffer: Buffer.from('localimage'),
         contentType: 'image/png'
       });
 
       const result = await loadRequestMessages({ messages, useVision: true });
 
-      expect(mockReadSelfAliasObjectBuffer).toHaveBeenCalledWith({
+      expect(mockReadSelfIssuedMedia).toHaveBeenCalledWith({
         url: internalImageUrl,
-        maxBytes: DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE
+        maxBytes: DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
+        timeoutMs: DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
+        forceBase64: false
       });
       expect(result).toHaveLength(1);
       expect(result[0].content).toEqual([
@@ -1443,16 +1452,19 @@ describe('loadRequestMessages function tests', () => {
         }
       ];
 
-      mockReadSelfAliasObjectBuffer.mockResolvedValue({
+      mockReadSelfIssuedMedia.mockResolvedValue({
+        action: 'inlined',
         buffer: Buffer.from('localimage'),
         contentType: 'image/png'
       });
 
       const result = await loadRequestMessages({ messages, useVision: true });
 
-      expect(mockReadSelfAliasObjectBuffer).toHaveBeenCalledWith({
+      expect(mockReadSelfIssuedMedia).toHaveBeenCalledWith({
         url: relativeImageUrl,
-        maxBytes: DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE
+        maxBytes: DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
+        timeoutMs: DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
+        forceBase64: false
       });
       expect(result).toHaveLength(1);
       expect(result[0].content).toEqual([
@@ -1477,9 +1489,7 @@ describe('loadRequestMessages function tests', () => {
         }
       ];
 
-      mockReadSelfAliasObjectBuffer.mockRejectedValue(
-        new SelfAliasInlineBudgetExceededError(26 * 1024 * 1024, DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE)
-      );
+      mockReadSelfIssuedMedia.mockResolvedValue({ action: 'passthrough' });
 
       const result = await loadRequestMessages({ messages, useVision: true });
 
@@ -1487,26 +1497,6 @@ describe('loadRequestMessages function tests', () => {
       expect(result[0].content).toEqual([
         { type: 'image_url', image_url: { url: internalImageUrl } }
       ]);
-    });
-
-    it('should reject when a relative alias exceeds the inline budget and cannot be passed through', async () => {
-      getTestInstanceConfig().feature.multipleDataToBase64 = false;
-      getTestInstanceConfig().site.publicUrl = '';
-      const relativeImageUrl = '/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
-      const messages: ChatCompletionMessageParam[] = [
-        {
-          role: ChatCompletionRequestMessageRoleEnum.User,
-          content: [{ type: 'image_url', image_url: { url: relativeImageUrl } }]
-        }
-      ];
-
-      mockReadSelfAliasObjectBuffer.mockRejectedValue(
-        new SelfAliasInlineBudgetExceededError(26 * 1024 * 1024, DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE)
-      );
-
-      await expect(loadRequestMessages({ messages, useVision: true })).rejects.toMatch(
-        'Cannot load image'
-      );
     });
   });
 

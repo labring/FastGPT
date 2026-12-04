@@ -51,6 +51,10 @@
   "本实例签名音频短链在开关关闭时也由服务端内联"用例，防止判定只对图片生效；
 - `packages/service/test/core/dataset/search/utils.test.ts`：同语义覆盖
   `normalizeImageToBase64`；
+- `packages/service/test/common/s3/accessLink/selfRead.test.ts`：直读入口单测——
+  桶 `getFileMetadata/getFileStream` 调用（保留存储键历史兼容回退）、元数据超限
+  与实际字节超限统一类型化、绝对短链回退透传、相对短链/强制开关显式失败、
+  停滞流按 `timeoutMs` 中止并释放；
 - 相关面回归：`test/core/ai/llm`、`test/core/dataset/search`、`test/common/s3/accessLink`
   全部通过。
 
@@ -60,10 +64,15 @@
   `packages/service/common/s3/accessLink/downloadAlias/selfRead.ts`），不再经 HTTP 自取：
   相对短链（未配置公开域名）与 loopback/私网 `site.publicUrl` 的部署均可正常内联，
   消除了 SSRF 自取拦截导致的部署边界。
+- 直读经桶封装 `getFileMetadata/getFileStream`（`withStorageKeyFallback`），签发记录
+  为规范键、对象以历史键实际存储时仍可读取，不做裸 `client` 调用。
 - 内联预算：图片 10 MiB（`DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE`），音视频取
-  `serviceAxiosMaxContentLength` 共享上限。开关关闭时，超出预算的合法**绝对**短链
+  `serviceAxiosMaxContentLength` 共享上限。元数据预检与实际字节超限统一抛
+  `SelfAliasInlineBudgetExceededError`；开关关闭时，超出预算的合法**绝对**短链
   回退保留原 URL 透传（恢复大附件既有行为）；相对短链超预算无法透传，显式报错；
   强制开关开启时维持现状（超限即失败）。
+- 直读带媒体读取时限（图片 180s，对齐原 `getImageBuffer` 总时限；音视频 10s，
+  对齐原 `loadUrlAsBase64Data`），停滞的存储流按时限中止并释放。
 - `normalizeDatasetIndexImageToModelInput`（知识库图片向量索引构建）保持既有设计：
   批量写入时开关关闭仍签发 2 小时下载短链，避免整库图片全量 base64 造成请求体膨胀；
   其 URL 归属与鉴权约束见 `.agents/design/api/s3-object-key-authorization.md`。本次只
@@ -73,6 +82,9 @@
 
 ## 审查记录
 
+- PR #8700 官方 AI Review 第二轮（针对直读方案）提出历史对象键兼容、流式超限
+  类型化、读取超时三项，均已在 `selfRead.ts` 收敛并补充单测；相对短链直读与
+  绝对短链超限回退两项前序意见确认修复。
 - 已按 `.agents/skills/system/pr-review/SKILL.md` 完成只读推前预审，结论 pass；
   rg 查重确认两处修复复用 `resolveS3DownloadAliasFromUrl` 单一判定源，调用方
   `imageCaption.ts` / `embeddingRecall.ts` / `dataIndex.ts` 无遗漏，pro 无同步义务。

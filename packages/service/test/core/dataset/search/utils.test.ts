@@ -20,7 +20,7 @@ vi.mock('@fastgpt/service/core/ai/functions/queryExtension', () => ({
   queryExtension: mockQueryExtension
 }));
 
-const mockReadSelfAliasObjectBuffer = vi.hoisted(() => vi.fn());
+const mockReadSelfIssuedMedia = vi.hoisted(() => vi.fn());
 
 vi.mock('@fastgpt/service/common/file/image/utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@fastgpt/service/common/file/image/utils')>();
@@ -37,7 +37,7 @@ vi.mock('@fastgpt/service/common/s3/accessLink/downloadAlias/selfRead', async (i
     >();
   return {
     ...actual,
-    readSelfAliasObjectBuffer: mockReadSelfAliasObjectBuffer
+    readSelfIssuedMedia: mockReadSelfIssuedMedia
   };
 });
 
@@ -56,7 +56,6 @@ import {
   normalizeDatasetIndexImageToModelInput,
   standardizeDatasetSearchQueries
 } from '../../../../core/dataset/search/utils';
-import { SelfAliasInlineBudgetExceededError } from '@fastgpt/service/common/s3/accessLink/downloadAlias/selfRead';
 
 const originalMultipleDataToBase64 = getTestInstanceConfig().feature.multipleDataToBase64;
 const originalSitePublicUrl = getTestInstanceConfig().site.publicUrl;
@@ -238,7 +237,8 @@ describe('normalizeImageToBase64', () => {
     getTestInstanceConfig().feature.multipleDataToBase64 = false;
     getTestInstanceConfig().site.publicUrl = '';
     const relativeImageUrl = '/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
-    mockReadSelfAliasObjectBuffer.mockResolvedValue({
+    mockReadSelfIssuedMedia.mockResolvedValue({
+      action: 'inlined',
       buffer: Buffer.from('converted'),
       contentType: 'image/png'
     });
@@ -246,9 +246,11 @@ describe('normalizeImageToBase64', () => {
     const result = await normalizeImageToBase64(relativeImageUrl);
 
     expect(result).toBe(`data:image/png;base64,${Buffer.from('converted').toString('base64')}`);
-    expect(mockReadSelfAliasObjectBuffer).toHaveBeenCalledWith({
+    expect(mockReadSelfIssuedMedia).toHaveBeenCalledWith({
       url: relativeImageUrl,
-      maxBytes: expect.any(Number)
+      maxBytes: expect.any(Number),
+      timeoutMs: expect.any(Number),
+      forceBase64: false
     });
     expect(mockGetImageBase64).not.toHaveBeenCalled();
   });
@@ -258,26 +260,11 @@ describe('normalizeImageToBase64', () => {
     getTestInstanceConfig().site.publicUrl = 'https://testdev.fastgpt.cn';
     const internalImageUrl =
       'https://testdev.fastgpt.cn/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
-    mockReadSelfAliasObjectBuffer.mockRejectedValue(
-      new SelfAliasInlineBudgetExceededError(26 * 1024 * 1024, 10 * 1024 * 1024)
-    );
+    mockReadSelfIssuedMedia.mockResolvedValue({ action: 'passthrough' });
 
     const result = await normalizeImageToBase64(internalImageUrl);
 
     expect(result).toBe(internalImageUrl);
-  });
-
-  it('should reject when a relative alias exceeds the inline budget and cannot be passed through', async () => {
-    getTestInstanceConfig().feature.multipleDataToBase64 = false;
-    getTestInstanceConfig().site.publicUrl = '';
-    const relativeImageUrl = '/api/system/file/d/q7aJkh7F0FB2FI3C.hskff.6JjpblHZ0hOyMbEq4frV0A';
-    mockReadSelfAliasObjectBuffer.mockRejectedValue(
-      new SelfAliasInlineBudgetExceededError(26 * 1024 * 1024, 10 * 1024 * 1024)
-    );
-
-    await expect(normalizeImageToBase64(relativeImageUrl)).rejects.toBeInstanceOf(
-      SelfAliasInlineBudgetExceededError
-    );
   });
 });
 

@@ -62,7 +62,8 @@ const BASE64_PREFIX_MAP: Record<string, string> = {
 };
 
 const DEFAULT_IMAGE_TYPE = 'image/jpeg';
-const DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS = 180 * 1000;
+/** 图片读取的总时限，媒体归一化等外部调用方共用同一时限。 */
+export const DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS = 180 * 1000;
 /** 图片内联/下载的默认字节预算，媒体归一化等外部调用方共用同一上限。 */
 export const DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE = 10 * 1024 * 1024;
 const DEFAULT_IMAGE_BASE64_MAX_BUFFER_SIZE = DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE;

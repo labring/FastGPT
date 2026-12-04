@@ -9,6 +9,7 @@ import {
 } from '../../../common/opsPerf/datasetSearch';
 import type { OpenaiAccountType } from '@fastgpt/global/support/user/team/type';
 import {
+  DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
   DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
   getImageBase64,
   toImageDataUri
@@ -19,8 +20,7 @@ import { S3Buckets } from '../../../common/s3/config/constants';
 import { createS3DownloadAccessUrl } from '../../../common/s3/accessLink/downloadAlias/service';
 import {
   isSelfIssuedDownloadUrl,
-  readSelfAliasObjectBuffer,
-  SelfAliasInlineBudgetExceededError
+  readSelfIssuedMedia
 } from '../../../common/s3/accessLink/downloadAlias/selfRead';
 import { isAuthorizedDatasetFileS3Key } from '../../../common/s3/sources/dataset/key';
 import { getS3DatasetSource } from '../../../common/s3/sources/dataset';
@@ -199,23 +199,16 @@ export const normalizeImageToBase64 = async (imageUrl: string, toBase64?: boolea
   }
 
   if (isSelfIssuedDownloadUrl(imageUrl)) {
-    try {
-      const { buffer, contentType } = await readSelfAliasObjectBuffer({
-        url: imageUrl,
-        maxBytes: DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE
-      });
-      return toImageDataUri(buffer, contentType);
-    } catch (error) {
-      // 开关关闭时，超出内联预算的合法绝对短链回退透传，恢复既有行为；调用方按图粒度降级。
-      if (
-        error instanceof SelfAliasInlineBudgetExceededError &&
-        !(toBase64 ?? getMultipleDataToBase64()) &&
-        isHttpUrl(imageUrl)
-      ) {
-        return imageUrl;
-      }
-      throw error;
+    const result = await readSelfIssuedMedia({
+      url: imageUrl,
+      maxBytes: DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
+      timeoutMs: DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
+      forceBase64: toBase64 ?? getMultipleDataToBase64()
+    });
+    if (result.action === 'passthrough') {
+      return imageUrl;
     }
+    return toImageDataUri(result.buffer, result.contentType);
   }
 
   if (!(toBase64 ?? getMultipleDataToBase64())) {

@@ -25,7 +25,6 @@ import {
   parseFileExtensionFromUrl,
   parseFilenameExtension
 } from '@fastgpt/global/common/string/tools';
-import { isHttpUrl } from '@fastgpt/global/common/string/url';
 import { getLogger, LogCategories } from '../../../common/logger';
 import { getSystemInstanceConfig } from '../../../common/system/systemInstanceConfig/runtime';
 import {
@@ -34,11 +33,11 @@ import {
 } from '../../../common/system/constants';
 import {
   isSelfIssuedDownloadUrl,
-  readSelfAliasObjectBuffer,
-  SelfAliasInlineBudgetExceededError
+  readSelfIssuedMedia
 } from '../../../common/s3/accessLink/downloadAlias/selfRead';
 import {
   DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
+  DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
   getImageBase64,
   toImageDataUri
 } from '../../../common/file/image/utils';
@@ -54,6 +53,9 @@ import {
   CONTEXT_CHECKPOINT_END_TAG,
   CONTEXT_CHECKPOINT_START_TAG
 } from './compress/constants';
+
+/** 对齐原 loadUrlAsBase64Data 的音视频 10s 时限。 */
+const SELF_MEDIA_READ_TIMEOUT_MS = 10 * 1000;
 
 const logger = getLogger(LogCategories.MODULE.AI.LLM);
 
@@ -543,27 +545,24 @@ export const loadRequestMessages = async ({
       // 本实例签发的短链：验签后直读存储，内联不依赖部署的公网回路（生产 SSRF 恒拒本机自取）。
       if (isSelfIssuedDownloadUrl(imgUrl)) {
         try {
-          const { buffer, contentType } = await readSelfAliasObjectBuffer({
+          const result = await readSelfIssuedMedia({
             url: imgUrl,
-            maxBytes: DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE
+            maxBytes: DEFAULT_IMAGE_DOWNLOAD_MAX_SIZE,
+            timeoutMs: DEFAULT_IMAGE_DOWNLOAD_TIMEOUT_MS,
+            forceBase64: multipleDataToBase64
           });
+          if (result.action === 'passthrough') {
+            return imageItem;
+          }
 
           return {
             ...imageItem,
             image_url: {
               ...imageItem.image_url,
-              url: toImageDataUri(buffer, contentType)
+              url: toImageDataUri(result.buffer, result.contentType)
             }
           };
         } catch (error) {
-          // 强制开关关闭时，超出内联预算的合法绝对短链回退透传，保持既有大附件行为。
-          if (
-            error instanceof SelfAliasInlineBudgetExceededError &&
-            !multipleDataToBase64 &&
-            isHttpUrl(imgUrl)
-          ) {
-            return imageItem;
-          }
           return Promise.reject(`Cannot load image ${imgUrl}, because ${getErrText(error)}`);
         }
       }
@@ -600,30 +599,23 @@ export const loadRequestMessages = async ({
 
     // 本实例签发的短链：验签直读存储；音频 data URI 沿用既有无 mime 形态。
     if (isSelfIssuedDownloadUrl(audioData)) {
-      try {
-        const { buffer } = await readSelfAliasObjectBuffer({
-          url: audioData,
-          maxBytes: getServiceAxiosMaxContentLength()
-        });
-
-        return {
-          ...audioItem,
-          input_audio: {
-            ...audioItem.input_audio,
-            data: `data:;base64,${buffer.toString('base64')}`
-          }
-        };
-      } catch (error) {
-        // 开关关闭时，超出内联预算的合法绝对短链回退透传。
-        if (
-          error instanceof SelfAliasInlineBudgetExceededError &&
-          !multipleDataToBase64 &&
-          isHttpUrl(audioData)
-        ) {
-          return audioItem;
-        }
-        throw error;
+      const result = await readSelfIssuedMedia({
+        url: audioData,
+        maxBytes: getServiceAxiosMaxContentLength(),
+        timeoutMs: SELF_MEDIA_READ_TIMEOUT_MS,
+        forceBase64: multipleDataToBase64
+      });
+      if (result.action === 'passthrough') {
+        return audioItem;
       }
+
+      return {
+        ...audioItem,
+        input_audio: {
+          ...audioItem.input_audio,
+          data: `data:;base64,${result.buffer.toString('base64')}`
+        }
+      };
     }
 
     if (!shouldLoadMediaAsBase64(audioData)) {
@@ -655,29 +647,22 @@ export const loadRequestMessages = async ({
 
     // 本实例签发的短链：验签直读存储，规则与音频一致。
     if (isSelfIssuedDownloadUrl(videoUrl)) {
-      try {
-        const { buffer } = await readSelfAliasObjectBuffer({
-          url: videoUrl,
-          maxBytes: getServiceAxiosMaxContentLength()
-        });
-
-        return {
-          ...videoItem,
-          video_url: {
-            url: `data:;base64,${buffer.toString('base64')}`
-          }
-        };
-      } catch (error) {
-        // 开关关闭时，超出内联预算的合法绝对短链回退透传。
-        if (
-          error instanceof SelfAliasInlineBudgetExceededError &&
-          !multipleDataToBase64 &&
-          isHttpUrl(videoUrl)
-        ) {
-          return videoItem;
-        }
-        throw error;
+      const result = await readSelfIssuedMedia({
+        url: videoUrl,
+        maxBytes: getServiceAxiosMaxContentLength(),
+        timeoutMs: SELF_MEDIA_READ_TIMEOUT_MS,
+        forceBase64: multipleDataToBase64
+      });
+      if (result.action === 'passthrough') {
+        return videoItem;
       }
+
+      return {
+        ...videoItem,
+        video_url: {
+          url: `data:;base64,${result.buffer.toString('base64')}`
+        }
+      };
     }
 
     if (!shouldLoadMediaAsBase64(videoUrl)) {
