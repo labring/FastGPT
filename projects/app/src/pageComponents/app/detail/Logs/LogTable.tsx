@@ -809,26 +809,30 @@ const LogTable = ({
             )}
           </Tbody>
         </Table>
-        <Box mt={2} h={8} position={'relative'} fontSize={'xs'} color={'blackAlpha.500'}>
-          {searchResult.loading ? (
-            <MyLoading fixed={false} bg={'transparent'} size={'md'} />
-          ) : searchResult.error ? (
-            <Flex alignItems={'center'} justifyContent={'center'} gap={1}>
-              <Box>{t('common:load_failed')}</Box>
-              <Box
-                as={'button'}
-                type={'button'}
-                color={'primary.600'}
-                cursor={'pointer'}
-                onClick={() => loadSearchPage({ reset: searchResult.list.length === 0 })}
-              >
-                {t('common:refresh')}
-              </Box>
-            </Flex>
-          ) : (
-            !searchResult.nextCursor && <Box textAlign={'center'}>{t('common:request_end')}</Box>
-          )}
-        </Box>
+        {(searchResult.loading ||
+          searchResult.error ||
+          (!searchResult.nextCursor && logs.length > 0)) && (
+          <Box mt={2} h={8} position={'relative'} fontSize={'xs'} color={'blackAlpha.500'}>
+            {searchResult.loading ? (
+              <MyLoading fixed={false} bg={'transparent'} size={'md'} />
+            ) : searchResult.error ? (
+              <Flex alignItems={'center'} justifyContent={'center'} gap={1}>
+                <Box>{t('common:load_failed')}</Box>
+                <Box
+                  as={'button'}
+                  type={'button'}
+                  color={'primary.600'}
+                  cursor={'pointer'}
+                  onClick={() => loadSearchPage({ reset: searchResult.list.length === 0 })}
+                >
+                  {t('common:refresh')}
+                </Box>
+              </Flex>
+            ) : (
+              <Box textAlign={'center'}>{t('common:request_end')}</Box>
+            )}
+          </Box>
+        )}
         {logs.length === 0 && !searchResult.loading && !searchResult.error && (
           <EmptyTip text={t('app:logs_empty')}></EmptyTip>
         )}
