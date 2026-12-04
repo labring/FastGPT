@@ -37,11 +37,7 @@ import {
 } from 'undici';
 import { getProxyForUrl } from 'proxy-from-env';
 import { createUndiciOutboundProxyAgent } from '../../common/proxy/utils';
-import {
-  isInternalAddress,
-  isInternalResolvedIP,
-  PRIVATE_URL_TEXT
-} from '../../common/system/utils';
+import { checkUrlSafety, isInternalResolvedIP, PRIVATE_URL_TEXT } from '../../common/system/utils';
 import { decodeMcpToolSetNodesFromStorage } from './jsonSchemaStorage';
 import { McpToolSetRuntimeConfigSchema } from '@fastgpt/global/core/workflow/type/node';
 import { getAppLatestVersion, type AppPublishedWorkflow } from './version/controller';
@@ -141,7 +137,7 @@ const resolveMcpConnectAddress = async (hostname: string): Promise<ResolvedAddre
 
   if (ipFamily) {
     if (isInternalResolvedIP(normalizedHostname)) {
-      throw new Error(PRIVATE_URL_TEXT);
+      throw new UserConfigError(PRIVATE_URL_TEXT);
     }
 
     return {
@@ -170,7 +166,7 @@ const resolveMcpConnectAddress = async (hostname: string): Promise<ResolvedAddre
 
   // 不能只检查第一条记录，否则 Node 的地址选择可能落到未校验的内网地址。
   if (validatedResolved.some(({ address }) => isInternalResolvedIP(address))) {
-    throw new Error(PRIVATE_URL_TEXT);
+    throw new UserConfigError(PRIVATE_URL_TEXT);
   }
 
   const firstAddress = validatedResolved[0];
@@ -196,10 +192,12 @@ const createPinnedLookup = (resolved: ResolvedAddress): LookupFunction => {
   };
 };
 
+/**
+ * 校验 MCP 服务地址：必须是合法的 http/https URL，且不能指向内部或元数据地址。
+ * 校验失败统一抛出 UserConfigError，归类为用户配置错误。
+ */
 export const assertMCPUrlNotInternal = async (url: string) => {
-  if (await isInternalAddress(url)) {
-    return Promise.reject(PRIVATE_URL_TEXT);
-  }
+  await checkUrlSafety(url, 'MCP URL');
 };
 
 const headersInitToRecord = (headers?: HeadersInit): Record<string, string> => {
@@ -232,10 +230,15 @@ const isMcpRedirectResponse = (response: Response) => {
 };
 
 const resolveMcpRedirectUrl = (location: string, currentUrl: string) => {
-  const redirectUrl = new URL(location, currentUrl);
+  let redirectUrl: URL;
+  try {
+    redirectUrl = new URL(location, currentUrl);
+  } catch {
+    throw new UserConfigError('MCP redirect target must be a valid URL');
+  }
 
   if (redirectUrl.protocol !== 'http:' && redirectUrl.protocol !== 'https:') {
-    throw new Error('MCP redirect target only supports http/https protocol');
+    throw new UserConfigError('MCP redirect target only supports http/https protocol');
   }
 
   return redirectUrl.toString();
@@ -436,7 +439,7 @@ export const createMcpSafeFetch = ({
   const getDispatcher = async (url: string): Promise<Dispatcher> => {
     const parsedUrl = new URL(url);
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      throw new Error('MCP URL only supports http/https protocol');
+      throw new UserConfigError('MCP URL only supports http/https protocol');
     }
 
     // 优先按 proxy-from-env 判断是否走环境代理（已内置 NO_PROXY / no_proxy 匹配）；命中直连返回空串。
@@ -477,15 +480,15 @@ export const createMcpSafeFetch = ({
   };
 
   const safeFetch = (async (url, init) => {
-    let currentUrl = new URL(url.toString()).toString();
+    const rawUrl = url.toString();
+    await assertMCPUrlNotInternal(rawUrl);
+    let currentUrl = new URL(rawUrl).toString();
     let currentInit: McpRequestInit = {
       ...init,
       redirect: 'manual'
     };
 
     for (let redirectCount = 0; redirectCount <= redirectLimit; redirectCount++) {
-      await assertMCPUrlNotInternal(currentUrl);
-
       const dispatcher = await getDispatcher(currentUrl);
       // dispatcher 必须覆盖调用方传入值，避免自定义 dispatcher 绕过安全 lookup。
       let response: Response;
@@ -510,7 +513,7 @@ export const createMcpSafeFetch = ({
       }
 
       if (redirectCount === redirectLimit) {
-        throw new Error(`Maximum MCP redirects exceeded: ${redirectLimit}`);
+        throw new UserConfigError(`Maximum MCP redirects exceeded: ${redirectLimit}`);
       }
 
       const redirectUrl = resolveMcpRedirectUrl(response.headers.get('location')!, currentUrl);
@@ -527,7 +530,7 @@ export const createMcpSafeFetch = ({
       await response.body?.cancel().catch(() => undefined);
     }
 
-    throw new Error(`Maximum MCP redirects exceeded: ${redirectLimit}`);
+    throw new UserConfigError(`Maximum MCP redirects exceeded: ${redirectLimit}`);
   }) as McpSafeFetch;
 
   safeFetch.close = close;

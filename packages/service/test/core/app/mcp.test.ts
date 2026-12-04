@@ -32,6 +32,7 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import { MongoApp } from '../../../core/app/schema';
 import type { AppPublishedWorkflow } from '../../../core/app/version/controller';
 import { PRIVATE_URL_TEXT } from '../../../common/system/utils';
+import { UserConfigError } from '@fastgpt/global/common/error/utils';
 import { getLogger, LogCategories } from '../../../common/logger';
 
 // Access private client via prototype for spying
@@ -96,10 +97,35 @@ describe('MCPClient', () => {
 
   describe('assertMCPUrlNotInternal', () => {
     it('should reject localhost MCP endpoints', async () => {
-      await expect(assertMCPUrlNotInternal('http://localhost:3000/mcp')).rejects.toBe(
-        'Request to private network not allowed'
-      );
+      const promise = assertMCPUrlNotInternal('http://localhost:3000/mcp');
+      await expect(promise).rejects.toBeInstanceOf(UserConfigError);
+      await expect(promise).rejects.toThrow(`MCP URL: ${PRIVATE_URL_TEXT}`);
     });
+
+    it.each(['b06d0e0366e7b7d43bc9b109e19f4691', '', '   ', 'https://'])(
+      'should reject invalid MCP URL %j as UserConfigError without leaking raw input',
+      async (invalidUrl) => {
+        const promise = assertMCPUrlNotInternal(invalidUrl);
+        await expect(promise).rejects.toBeInstanceOf(UserConfigError);
+        await expect(promise).rejects.toThrow('MCP URL must be a valid URL');
+        if (invalidUrl.trim()) {
+          await promise.catch((error: unknown) => {
+            expect(error instanceof Error ? error.message : String(error)).not.toContain(
+              invalidUrl
+            );
+          });
+        }
+      }
+    );
+
+    it.each(['ftp://example.com/mcp', 'file:///etc/passwd'])(
+      'should reject unsupported MCP protocol %j as UserConfigError',
+      async (unsupportedUrl) => {
+        const promise = assertMCPUrlNotInternal(unsupportedUrl);
+        await expect(promise).rejects.toBeInstanceOf(UserConfigError);
+        await expect(promise).rejects.toThrow('MCP URL must use http or https protocol');
+      }
+    );
 
     it('should allow public MCP endpoints', async () => {
       await expect(assertMCPUrlNotInternal('https://example.com/mcp')).resolves.toBeUndefined();
@@ -888,6 +914,78 @@ describe('MCPClient', () => {
       expect(client.connect).toHaveBeenCalledTimes(2);
     });
   });
+
+  describe('URL safety validation before connect', () => {
+    it.each([
+      {
+        label: 'invalid URL string (e.g. token pasted as URL)',
+        url: 'b06d0e0366e7b7d43bc9b109e19f4691',
+        expectedMessage: 'MCP URL must be a valid URL',
+        expectedLogHost: 'invalid-url'
+      },
+      {
+        label: 'non-http/https protocol',
+        url: 'ftp://example.com/mcp',
+        expectedMessage: 'MCP URL must use http or https protocol',
+        expectedLogHost: 'example.com'
+      },
+      {
+        label: 'internal host',
+        url: 'http://localhost:3000/mcp',
+        expectedMessage: `MCP URL: ${PRIVATE_URL_TEXT}`,
+        expectedLogHost: 'localhost:3000'
+      }
+    ])(
+      'rejects $label with UserConfigError before connecting in getTools and toolCall',
+      async ({ url, expectedMessage, expectedLogHost }) => {
+        const logger = getLogger(LogCategories.MODULE.APP.MCP_TOOLS);
+        const errorLog = vi.spyOn(logger, 'error');
+        const warnLog = vi.spyOn(logger, 'warn');
+
+        const mcpClientForGetTools = new MCPClient({ url, headers: {} });
+        const connectForGetTools = vi.spyOn(getPrivateClient(mcpClientForGetTools), 'connect');
+
+        const getToolsPromise = mcpClientForGetTools.getTools();
+        await expect(getToolsPromise).rejects.toBeInstanceOf(UserConfigError);
+        await expect(getToolsPromise).rejects.toThrow(expectedMessage);
+        expect(connectForGetTools).not.toHaveBeenCalled();
+
+        const mcpClientForToolCall = new MCPClient({ url, headers: {} });
+        const connectForToolCall = vi.spyOn(getPrivateClient(mcpClientForToolCall), 'connect');
+
+        const toolCallPromise = mcpClientForToolCall.toolCall({ toolName: 'search', params: {} });
+        await expect(toolCallPromise).rejects.toBeInstanceOf(UserConfigError);
+        await expect(toolCallPromise).rejects.toThrow(expectedMessage);
+        expect(connectForToolCall).not.toHaveBeenCalled();
+
+        expect(errorLog).not.toHaveBeenCalled();
+        expect(warnLog).toHaveBeenCalledWith(
+          'MCP client failed to get tools',
+          expect.objectContaining({
+            urlHost: expectedLogHost,
+            error: expect.objectContaining({
+              name: 'UserConfigError',
+              message: expectedMessage
+            })
+          })
+        );
+        expect(warnLog).toHaveBeenCalledWith(
+          'MCP client tool call failed',
+          expect.objectContaining({
+            urlHost: expectedLogHost,
+            toolName: 'search',
+            error: expect.objectContaining({
+              name: 'UserConfigError',
+              message: expectedMessage
+            })
+          })
+        );
+        if (expectedLogHost === 'invalid-url') {
+          expect(JSON.stringify(warnLog.mock.calls)).not.toContain(url);
+        }
+      }
+    );
+  });
 });
 
 describe('createMcpSseFetch', () => {
@@ -1102,11 +1200,15 @@ describe('createMcpSafeFetch', () => {
     const safeFetch = createMcpSafeFetch({ fetchImpl });
 
     try {
-      await expect(safeFetch('http://127.0.0.1/mcp')).rejects.toBe(PRIVATE_URL_TEXT);
-      await expect(safeFetch('http://169.254.169.254/latest/meta-data')).rejects.toBe(
-        PRIVATE_URL_TEXT
-      );
-      await expect(safeFetch('http://private.example.test/mcp')).rejects.toBe(PRIVATE_URL_TEXT);
+      for (const target of [
+        'http://127.0.0.1/mcp',
+        'http://169.254.169.254/latest/meta-data',
+        'http://private.example.test/mcp'
+      ]) {
+        const promise = safeFetch(target);
+        await expect(promise).rejects.toBeInstanceOf(UserConfigError);
+        await expect(promise).rejects.toThrow(PRIVATE_URL_TEXT);
+      }
       expect(fetchImpl).not.toHaveBeenCalled();
     } finally {
       await safeFetch.close();
@@ -1129,7 +1231,9 @@ describe('createMcpSafeFetch', () => {
       vi.stubEnv('NO_PROXY', '');
       vi.stubEnv('no_proxy', '');
 
-      await expect(safeFetch('http://proxy.example.test/mcp')).rejects.toBe(PRIVATE_URL_TEXT);
+      const promise = safeFetch('http://proxy.example.test/mcp');
+      await expect(promise).rejects.toBeInstanceOf(UserConfigError);
+      await expect(promise).rejects.toThrow(PRIVATE_URL_TEXT);
     } finally {
       await safeFetch.close();
       await closeServer(proxyServer);
@@ -1399,9 +1503,9 @@ describe('createMcpSafeFetch', () => {
     const redirectPort = getServerPort(redirectServer);
 
     try {
-      await expect(createMcpSafeFetch()(`http://${carrierHost}:${redirectPort}/mcp`)).rejects.toBe(
-        PRIVATE_URL_TEXT
-      );
+      const promise = createMcpSafeFetch()(`http://${carrierHost}:${redirectPort}/mcp`);
+      await expect(promise).rejects.toBeInstanceOf(UserConfigError);
+      await expect(promise).rejects.toThrow(PRIVATE_URL_TEXT);
     } finally {
       await closeServer(redirectServer);
       await closeServer(protectedServer);
@@ -1471,6 +1575,68 @@ describe('createMcpSafeFetch', () => {
       await closeServer(targetServer);
     }
   });
+
+  it('should reject invalid or unsupported initial URLs with UserConfigError before fetch', async () => {
+    const fetchImpl = vi.fn();
+    const safeFetch = createMcpSafeFetch({ fetchImpl });
+
+    try {
+      const invalidPromise = safeFetch('b06d0e0366e7b7d43bc9b109e19f4691');
+      await expect(invalidPromise).rejects.toBeInstanceOf(UserConfigError);
+      await expect(invalidPromise).rejects.toThrow('MCP URL must be a valid URL');
+
+      const protocolPromise = safeFetch('ftp://example.com/mcp');
+      await expect(protocolPromise).rejects.toBeInstanceOf(UserConfigError);
+      await expect(protocolPromise).rejects.toThrow('MCP URL must use http or https protocol');
+
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      await safeFetch.close();
+    }
+  });
+
+  it.each([
+    {
+      label: 'invalid redirect Location URL',
+      location: 'http://[invalid',
+      expectedMessage: 'MCP redirect target must be a valid URL'
+    },
+    {
+      label: 'non-http/https redirect Location protocol',
+      location: 'file:///etc/passwd',
+      expectedMessage: 'MCP redirect target only supports http/https protocol'
+    }
+  ])(
+    'should reject $label as UserConfigError without leaking raw location',
+    async ({ location, expectedMessage }) => {
+      getTestInstanceConfig().security.checkInternalIp = true;
+      vi.spyOn(dns, 'resolve4').mockResolvedValue(['8.8.8.8']);
+      vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
+      vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+      const fetchImpl = vi.fn().mockResolvedValue(
+        new Response('redirect', {
+          status: 302,
+          headers: { Location: location }
+        })
+      );
+      const safeFetch = createMcpSafeFetch({ fetchImpl });
+
+      try {
+        const promise = safeFetch('https://example.com/mcp');
+        await expect(promise).rejects.toBeInstanceOf(UserConfigError);
+        await expect(promise).rejects.toThrow(expectedMessage);
+        await promise.catch((error: unknown) => {
+          if (error instanceof Error) {
+            expect(error.message).not.toContain(location);
+            expect(error.cause).toBeUndefined();
+          }
+        });
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+      } finally {
+        await safeFetch.close();
+      }
+    }
+  );
 });
 
 describe('getMCPChildren', () => {

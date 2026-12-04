@@ -208,10 +208,11 @@ const McpToolSetForm = ({
   };
   const { run: parseTools, loading } = useRequest(
     async () => {
+      const trimmedUrl = url.trim();
       const originalConfig = getCurrentConfig();
-      if (!runtime || !updateNode || !originalConfig) return;
+      if (!trimmedUrl || !runtime || !updateNode || !originalConfig) return;
       const request = Symbol();
-      const connection = { url: url.trim(), headerSecret };
+      const connection = { url: trimmedUrl, headerSecret };
       const originalKey = getMcpConnectionKey(originalConfig);
       const requestedKey = getMcpConnectionKey(connection);
       pendingMcpParses.set(updateNode, request);
@@ -295,6 +296,7 @@ const McpToolSetForm = ({
           size={'sm'}
           variant={'whitePrimary'}
           flexShrink={0}
+          isDisabled={!url.trim()}
           isLoading={loading}
           onClick={() => parseTools()}
         >

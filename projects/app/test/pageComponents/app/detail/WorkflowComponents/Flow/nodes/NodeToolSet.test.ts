@@ -331,6 +331,27 @@ describe('NodeToolSet', () => {
     return patch ? patch(mocks.currentNodeData).toolConfig : undefined;
   };
 
+  it.each(['', '   '])(
+    'disables Parse button and ignores click when MCP URL is %j',
+    async (emptyUrl) => {
+      await renderNode({
+        nodeId: 'node-mcp',
+        toolConfig: {
+          mcpToolSet: { url: emptyUrl, headerSecret: {}, toolList: [] }
+        }
+      });
+
+      const parseButton = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'common:Parse'
+      );
+      if (!parseButton) throw new Error('Missing Parse button');
+
+      expect(parseButton.disabled).toBe(true);
+      await act(async () => parseButton.click());
+      expect(mocks.getMCPTools).not.toHaveBeenCalled();
+    }
+  );
+
   it('parses on the first click after saving a changed MCP URL on blur', async () => {
     const initialNode = {
       nodeId: 'node-mcp',
