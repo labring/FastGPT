@@ -42,7 +42,11 @@ export const UserItemSchema = z.object({
   createTime: z.date().meta({ description: '创建时间' }),
   isSsoUser: z
     .boolean()
-    .meta({ description: '是否为 SSO 用户（SSO 关闭密码时用于禁用密码相关操作）' })
+    .meta({ description: '是否为 SSO 用户（SSO 关闭密码时用于禁用密码相关操作）' }),
+  passwordAvailability: z.enum(['available', 'sso', 'wecom']).optional().meta({
+    description:
+      '平台密码可用性（available=允许维护平台密码，sso=受 SSO 禁用密码策略限制，wecom=SaaS 企业微信账号不可用）'
+  })
 });
 export type UserItemType = z.infer<typeof UserItemSchema>;
 

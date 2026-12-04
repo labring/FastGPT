@@ -116,7 +116,10 @@ export async function getUserDetail({
       : {}),
     hasPassword: user.hasPassword,
     // 详情展示遇到 Pro 短暂不可用时保守隐藏密码入口，不能阻断已登录用户的普通操作。
-    passwordAvailable: await getUserPasswordAvailability(user.username).catch((error: unknown) => {
+    passwordAvailable: await getUserPasswordAvailability(user.username, {
+      userId: String(user._id),
+      session
+    }).catch((error: unknown) => {
       if (error instanceof SsoConfigurationUnavailableError) return false;
       throw error;
     })

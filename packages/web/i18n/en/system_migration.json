@@ -58,5 +58,10 @@
   "migrations.20261210_migrate_chat_interactive_checkpoints.description": "Automatically scans chat messages in batches in the background, reconstructs eligible active tail interactive checkpoints into chat_checkpoints, marks non-reconstructible legacy nested prompts as expired, and strips legacy interactive runtime fields and checkpoint memories from chatitems to reclaim storage space.",
   "migrations.20261210_migrate_chat_interactive_checkpoints.result": "Scanned {{scannedItems}} chat items: migrated {{migratedCheckpoints}} active checkpoints, expired {{expiredTails}} tail prompts, compacted {{shrunkItems}} interactive items, and pruned legacy memories on {{prunedMemoryItems}} items.",
   "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "Migrate active checkpoints and compact legacy chat items",
-  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "Validate chat checkpoints and compacted items"
+  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "Validate chat checkpoints and compacted items",
+  "migrations.20261203_backfill_user_external_accounts.name": "Backfill external account identity bindings",
+  "migrations.20261203_backfill_user_external_accounts.description": "Runs independently in the background after startup to scan existing external-auth users (WeChat, GitHub, Google, Microsoft, WeCom, and SSO) in batches and backfill user_external_accounts bindings from legacy username prefixes and instance settings without modifying usernames. Ambiguous wecom- accounts are skipped for lazy backfill on next login, followed by full binding validation.",
+  "migrations.20261203_backfill_user_external_accounts.users": "Backfill external identity bindings",
+  "migrations.20261203_backfill_user_external_accounts.validation": "Validate external identity bindings",
+  "migrations.20261203_backfill_user_external_accounts.result": "Scanned {{scannedCount}} users, backfilled {{backfilledCount}} external identity bindings, and skipped {{skippedAmbiguousWecomCount}} ambiguous wecom- accounts pending login."
 }

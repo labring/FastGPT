@@ -58,5 +58,10 @@
   "migrations.20261210_migrate_chat_interactive_checkpoints.description": "背景自動分批掃描歷史對話訊息，將可恢復的活躍末尾互動中斷點遷入 chat_checkpoints 資料表，無法恢復的舊巢狀互動標記為已過期，並清理歷史訊息中的舊互動執行階段欄位與舊中斷點記憶以釋放儲存空間。",
   "migrations.20261210_migrate_chat_interactive_checkpoints.result": "已掃描 {{scannedItems}} 則訊息：遷移活躍中斷點 {{migratedCheckpoints}} 則，過期封存末尾互動 {{expiredTails}} 則，精簡互動卡片訊息 {{shrunkItems}} 則，清理舊中斷點記憶 {{prunedMemoryItems}} 則。",
   "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "遷移活躍互動中斷點並清理歷史執行階段資料",
-  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "驗證會話中斷點與訊息精簡結果"
+  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "驗證會話中斷點與訊息精簡結果",
+  "migrations.20261203_backfill_user_external_accounts.name": "回填外部帳號身分綁定表",
+  "migrations.20261203_backfill_user_external_accounts.description": "啟動後於背景獨立分批掃描存量外部驗證使用者（微信、GitHub、Google、Microsoft、企業微信與 SSO），依使用者名稱歷史前綴與目前實例設定回填至 user_external_accounts 綁定表；不改寫原 username，支援斷點續跑、略過歧義企微前綴交由下次登入自動補齊，並在結束後全量驗證綁定完整性。",
+  "migrations.20261203_backfill_user_external_accounts.users": "回填外部身分綁定",
+  "migrations.20261203_backfill_user_external_accounts.validation": "驗證外部身分綁定完整性",
+  "migrations.20261203_backfill_user_external_accounts.result": "已掃描 {{scannedCount}} 位使用者，回填 {{backfilledCount}} 筆外部身分綁定，略過 {{skippedAmbiguousWecomCount}} 個待登入自動識別的企微前綴帳號。"
 }

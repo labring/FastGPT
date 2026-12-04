@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   isPasswordAvailableForUsername,
   isSsoPasswordPolicyEnabled,
-  isSsoUsername
+  isSsoUsername,
+  resolvePasswordAvailabilityForUsername
 } from '@fastgpt/global/support/user/account/password/utils';
 import type { SsoPasswordPolicyConfig } from '@fastgpt/global/support/user/account/password/utils';
 
@@ -80,5 +81,19 @@ describe('isPasswordAvailableForUsername', () => {
   it('keeps every account password-capable once the policy is off', () => {
     expect(isPasswordAvailableForUsername('tenant-user', { enabled: true })).toBe(true);
     expect(isPasswordAvailableForUsername('tenant-user', undefined)).toBe(true);
+  });
+});
+
+describe('resolvePasswordAvailabilityForUsername', () => {
+  it('returns wecom unconditionally for wecom- usernames and sso only when SSO password policy is enabled', () => {
+    expect(resolvePasswordAvailabilityForUsername('wecom-open-1', undefined)).toBe('wecom');
+    expect(resolvePasswordAvailabilityForUsername('wecom-open-1', policyOn)).toBe('wecom');
+    expect(resolvePasswordAvailabilityForUsername('tenant-user', policyOn)).toBe('sso');
+    expect(resolvePasswordAvailabilityForUsername('tenant-user', { enabled: true })).toBe(
+      'available'
+    );
+    expect(resolvePasswordAvailabilityForUsername('git-octo', policyOn)).toBe('available');
+    expect(resolvePasswordAvailabilityForUsername('localuser', policyOn)).toBe('available');
+    expect(resolvePasswordAvailabilityForUsername(undefined, policyOn)).toBe('available');
   });
 });

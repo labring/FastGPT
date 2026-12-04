@@ -58,5 +58,10 @@
   "migrations.20261210_migrate_chat_interactive_checkpoints.description": "백그라운드에서 대화 메시지를 배치 단위로 자동 스캔하여 복구 가능한 활성 마지막 인터랙티브 체크포인트를 chat_checkpoints 테이블로 이전하고, 복구할 수 없는 레거시 중첩 프롬프트를 만료 처리하며, 레거시 런타임 필드와 체크포인트 메모리를 정리하여 저장 공간을 확보합니다.",
   "migrations.20261210_migrate_chat_interactive_checkpoints.result": "메시지 {{scannedItems}}개 스캔 완료: 활성 체크포인트 {{migratedCheckpoints}}개 이전, 마지막 인터랙티브 {{expiredTails}}개 만료 처리, 인터랙티브 카드 메시지 {{shrunkItems}}개 경량화, 레거시 메모리 {{prunedMemoryItems}}개 정리.",
   "migrations.20261210_migrate_chat_interactive_checkpoints.scan": "활성 체크포인트 이전 및 레거시 런타임 데이터 정리",
-  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "대화 체크포인트 및 메시지 경량화 결과 검증"
+  "migrations.20261210_migrate_chat_interactive_checkpoints.validation": "대화 체크포인트 및 메시지 경량화 결과 검증",
+  "migrations.20261203_backfill_user_external_accounts.name": "외부 계정 ID 바인딩 테이블 백필",
+  "migrations.20261203_backfill_user_external_accounts.description": "시작 후 백그라운드에서 독립적으로 기존 외부 인증 사용자(WeChat, GitHub, Google, Microsoft, WeCom, SSO)를 배치 스캔하여 기존 username 접두사와 현재 인스턴스 설정에 따라 user_external_accounts 바인딩을 보충합니다. 기존 username은 변경하지 않으며, 모호한 wecom- 접두사 계정은 다음 로그인 시 자동 보충되도록 건너뛴 뒤 전체 바인딩 무결성을 검증합니다.",
+  "migrations.20261203_backfill_user_external_accounts.users": "외부 ID 바인딩 백필",
+  "migrations.20261203_backfill_user_external_accounts.validation": "외부 ID 바인딩 무결성 검증",
+  "migrations.20261203_backfill_user_external_accounts.result": "사용자 {{scannedCount}}명을 스캔하여 외부 ID 바인딩 {{backfilledCount}}건을 백필했고, 로그인 시 자동 판별할 모호한 wecom- 계정 {{skippedAmbiguousWecomCount}}건을 건너뛰었습니다."
 }

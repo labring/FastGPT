@@ -47,7 +47,7 @@ async function handler(
     // 开启 SSO 禁用密码策略后，受限 SSO 用户不允许继续维护平台密码。
     const user = await injectRepo(UserRepoToken).findUsernameById({ id: userId });
     if (!user) throw new Error('Failed to update password');
-    await assertUserPasswordAvailable(user.username);
+    await assertUserPasswordAvailable(user.username, { userId: String(user._id) });
 
     await updatePassword({
       sessionId: body.passwordChangeSession,

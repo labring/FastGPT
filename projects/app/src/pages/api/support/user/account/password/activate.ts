@@ -46,7 +46,7 @@ async function handler(
   const credentials = await withUserLock(userId, async () => {
     const user = await injectRepo(UserRepoToken).findUsernameById({ id: userId });
     if (!user) throw new Error('Failed to activate account');
-    await assertUserPasswordAvailable(user.username);
+    await assertUserPasswordAvailable(user.username, { userId: String(user._id) });
 
     await activateAccount({
       userId,
