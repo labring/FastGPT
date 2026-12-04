@@ -1,33 +1,21 @@
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { isWorkflowModelExpression } from '@fastgpt/global/common/workflow/model';
-import { ModelScopeEnum } from '@fastgpt/global/core/ai/constants';
-import { getModelReferenceValue, isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
+import { extractStaticModelId } from '@fastgpt/global/common/workflow/model/parse';
+import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
-import { Types } from '@fastgpt/service/common/mongo';
 
-/** 将稳定 ID 或旧名称归一为静态引用，保留空值与动态表达式的运行时语义。 */
-export const getStaticModelReference = (reference: { modelId?: unknown; model?: unknown }) => {
-  const value = getModelReferenceValue(reference);
-  if (value instanceof Types.ObjectId) return { modelId: String(value) };
-  if (typeof value !== 'string' || isEmptyModelValue(value) || isWorkflowModelExpression(value)) {
-    return;
-  }
-  return isEmptyModelValue(reference.modelId)
-    ? { model: value }
-    : { modelId: normalizeEntityId(value) };
+/** 将静态模型 ID 归一为规范引用，保留空值与动态表达式的运行时语义。 */
+export const getStaticModelReference = (reference: { modelId?: unknown }) => {
+  const raw = extractStaticModelId(reference.modelId);
+  if (!raw) return;
+  return { modelId: normalizeEntityId(raw) };
 };
 
-/** 使用该次团队目录快照查找模型。与运行时一致，只有系统模型支持按旧名称解析。 */
+/** 使用该次团队目录快照按稳定 modelId 查找模型。 */
 export const createReferenceModelLookup = (models: readonly AIModelDataType[]) => {
   const byId = new Map(models.map((model) => [model.modelId, model]));
-  const byName = new Map(
-    models
-      .filter(({ scope }) => scope === ModelScopeEnum.system)
-      .map((model) => [model.model, model])
-  );
-  const find = ({ modelId, model }: ModelReferenceType) => {
-    if (typeof modelId === 'string' && !isEmptyModelValue(modelId)) return byId.get(modelId);
-    return typeof model === 'string' ? byName.get(model) : undefined;
+  const find = ({ modelId }: ModelReferenceType) => {
+    if (typeof modelId !== 'string' || isEmptyModelValue(modelId)) return undefined;
+    return byId.get(normalizeEntityId(modelId));
   };
   return { byId, find, isMissingModelId: (id: string) => !byId.has(id) };
 };

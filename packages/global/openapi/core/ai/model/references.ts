@@ -130,10 +130,6 @@ export const ReplaceModelReferencesBodySchema = z.discriminatedUnion('mode', [
     }),
     replacements: SpecificModelReplacementsSchema.meta({
       description: '同类型模型之间的替换映射。同一批次源模型与目标模型不能交叉'
-    }),
-    disableSourceModels: z.boolean().optional().meta({
-      example: true,
-      description: '替换全部完成后停用本团队的源模型'
     })
   })
 ]);

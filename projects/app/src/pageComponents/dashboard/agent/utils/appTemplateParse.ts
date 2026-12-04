@@ -13,7 +13,7 @@ import type { AppChatConfigType, AppTemplateSchemaType } from '@fastgpt/global/c
 import { form2AppWorkflow } from '@/pageComponents/app/detail/Edit/SimpleApp/utils';
 import { filterWorkflowEdgesWithExistingNodes } from '@fastgpt/global/common/workflow/connection';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
-import { formatModels } from '@fastgpt/global/common/workflow/model';
+import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import type { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 
 export type JsonImportModalScene = 'agent' | 'tool';

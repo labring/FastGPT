@@ -356,7 +356,6 @@
   "replace_inactive": "Disabled",
   "replace_add": "Add replacement",
   "replace_remove": "Remove replacement row",
-  "replace_disable_sources": "Also disable source models",
   "replace_action": "Replace",
   "replace_app_count": "Affected apps ({{count}})",
   "replace_dataset_count": "Affected knowledge bases ({{count}})",

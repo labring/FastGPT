@@ -6,7 +6,7 @@ import type { AppResourcesType, AppSchemaType } from '@fastgpt/global/core/app/t
 import type { AppVersionSchemaType } from '@fastgpt/global/core/app/version/type';
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
 import { compactWorkflowReferenceSnapshots } from '@fastgpt/global/common/workflow/editor/runtime/documentRules';
-import { formatModels } from '@fastgpt/global/common/workflow/model';
+import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import {
   CreateAppRequestBodySchema,
   CreateAppResponseSchema,
@@ -19,7 +19,10 @@ import {
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { type ApiRequestProps } from '@fastgpt/next/type';
-import { copyLegacyMongoAvatar, prepareS3AvatarCopy } from '@fastgpt/service/common/file/image/controller';
+import {
+  copyLegacyMongoAvatar,
+  prepareS3AvatarCopy
+} from '@fastgpt/service/common/file/image/controller';
 import { pushTrack } from '@fastgpt/service/common/middle/tracks/utils';
 import { type ClientSession } from '@fastgpt/service/common/mongo';
 import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
@@ -271,7 +274,8 @@ export const onCreateApp = async ({
             chatConfig: workflow.chatConfig,
             teamId,
             modelHandle,
-            onToolDetailError: 'ignore'
+            onToolDetailError: 'ignore',
+            normalizeToolModelConfig: true
           }),
           tmbId,
           teamId,

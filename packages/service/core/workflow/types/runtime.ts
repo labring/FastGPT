@@ -164,8 +164,6 @@ export type DispatchNodeResultType<
 /* Single node props */
 export type AIChatNodeProps = {
   [NodeInputKeyEnum.aiModelId]?: string;
-  /** @deprecated */
-  [NodeInputKeyEnum.aiModel]?: string;
   [NodeInputKeyEnum.aiSystemPrompt]?: string;
   [NodeInputKeyEnum.aiChatTemperature]?: number;
   [NodeInputKeyEnum.aiChatMaxToken]?: number;

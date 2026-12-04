@@ -21,7 +21,7 @@ import type { WorkflowDiagnostic } from '../domain/diagnostic';
 import { valueMatchesType, getWorkflowSecretReferences } from '../reference/service';
 import { hasConfiguredValue } from '../template/defaultValue';
 import { getNodeInputValueSchema, valueMatchesSchema } from '../template/valueSchema';
-import { isWorkflowSystemModelInput } from '@fastgpt/global/common/workflow/model';
+import { isWorkflowSystemModelInput } from '@fastgpt/global/common/workflow/model/parse';
 import { valueTypeFormat } from '@fastgpt/global/core/workflow/runtime/utils';
 import {
   getSecretReferenceValue,

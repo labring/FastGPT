@@ -60,9 +60,8 @@ it('rewrites only tool Schema model choices and static custom selectors on a cop
   const updated = rewritePublishedWorkflow({
     nodes,
     referenceNodes: nodes,
-    resolveTarget: ({ model }, type) =>
-      model === 'old-model' && type === ModelTypeEnum.llm ? llm : undefined,
-    isKnownModelId: (id) => id === llm.modelId,
+    resolveTarget: ({ modelId }, type) =>
+      modelId === 'old-model' && type === ModelTypeEnum.llm ? llm : undefined,
     getSelectedToolModelKeys: () => ['manualModel', 'automaticModel']
   });
   expect(updated.replacedReferences).toBe(2);

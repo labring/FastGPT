@@ -930,9 +930,13 @@ describe('prepareAppWorkflowResources', () => {
           tmbId
         });
         expect(published).toEqual([{ type: 'model', id: lowerModelId }]);
+        const normalizedTools = nodes[0].inputs[0].value as Array<{
+          config: Record<string, unknown>;
+        }>;
+        expect(normalizedTools[0].config.summaryModel).toBe(lowerModelId);
 
         const extracted = await extractAppResourcesWithToolModels({
-          nodes,
+          nodes: buildNodes(candidate),
           teamId,
           modelHandle: hexModelHandle
         });

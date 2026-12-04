@@ -43,8 +43,12 @@ vi.mock('@fastgpt/web/hooks/useConfirm', () => ({
   })
 }));
 vi.mock('@fastgpt/web/components/v2/common/MyModal', () => ({
-  default: ({ children, footer }: React.PropsWithChildren<{ footer: React.ReactNode }>) =>
-    React.createElement('section', null, children, footer)
+  default: ({
+    children,
+    footer,
+    h
+  }: React.PropsWithChildren<{ footer: React.ReactNode; h?: string }>) =>
+    React.createElement('section', { 'data-height': h }, children, footer)
 }));
 vi.mock('@/web/core/ai/model/modelData', () => ({
   getModelReadIdentity: () => ({ key: 'owner' })
@@ -342,9 +346,12 @@ describe('ReplaceModelsModal', () => {
       });
 
       await click('config_model:replace_action');
-      expect(postReplaceModelReferences).toHaveBeenCalledWith(
-        expect.objectContaining({ mode: 'upcoming' })
-      );
+      expect(container.querySelector('section')?.getAttribute('data-height')).toBe('600px');
+      expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+      expect(postReplaceModelReferences).toHaveBeenCalledWith({
+        mode: 'upcoming',
+        replacements: [{ sourceModelId: 'upcoming-1', targetModelId: 'active-llm' }]
+      });
       expect(findButton('config_model:replace_upcoming_tab')?.outerHTML).toContain(
         'data-count="1"'
       );

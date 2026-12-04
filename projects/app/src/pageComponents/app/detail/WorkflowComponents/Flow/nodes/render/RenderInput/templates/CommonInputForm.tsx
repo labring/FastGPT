@@ -8,7 +8,7 @@ import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useField, useFieldActions } from '@/web/core/workflow/editor/react/useField';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { isNestedParentNodeType } from '@fastgpt/global/core/workflow/node/constant';
-import { isWorkflowSystemModelInput } from '@fastgpt/global/common/workflow/model';
+import { isWorkflowSystemModelInput } from '@fastgpt/global/common/workflow/model/parse';
 import { getSelectedInputRenderType } from '@fastgpt/global/common/workflow/reference';
 import { workflowModelKeyMappings } from '@fastgpt/global/core/workflow/model/constants';
 import { useMemoEnhance } from '@fastgpt/web/hooks/useMemoEnhance';

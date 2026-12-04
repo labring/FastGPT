@@ -12,7 +12,7 @@ import { createWorkflowTemplateLoader } from '../../src/infra/workflow/template-
 import { CliApiError, CliArgumentError, CliAuthError } from '../../src/shared/errors';
 import type { CliFetchFn } from '../../src/shared/types';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { formatModels } from '@fastgpt/global/common/workflow/model';
+import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import type { WorkflowTemplateBasicType } from '@fastgpt/global/core/workflow/type';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { FlowNodeInputTypeEnum } from '@fastgpt/global/core/workflow/node/constant';

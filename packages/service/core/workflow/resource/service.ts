@@ -68,14 +68,13 @@ type LoadWorkflowModelBaseParams = {
   /** 当前运行人身份，未命中资源快照时按运行人所属团队与成员 ID 鉴权。 */
   userInfo: WorkflowResourceUserInfo;
   modelId?: string;
-  model?: string;
   modelHandle?: ModelHandle;
 };
 
 /**
  * 在节点执行点加载并校验模型资源。
  *
- * 1. 先通过 `ModelHandle.getModelData` 解析模型对象（支持 `modelId` 与历史 `model`），保持缺失、停用、类型不符等 `ModelConfigError` 语义；
+ * 1. 先通过 `ModelHandle.getModelData` 按 `modelId` 解析模型对象，保持缺失、停用、类型不符等 `ModelConfigError` 语义；
  * 2. 以解析出的 `modelData.modelId` 作为统一资源标识：若命中当前 `WorkflowResourceContext` 快照，按 `appTeamId` 目录直接放行；
  * 3. 未命中快照（或无上下文）时，使用运行人 `userInfo`（`userInfo.teamId` + `userInfo.tmbId`）及对应团队目录执行 `use` 权限校验（`assertAuthModels`）；
  * 4. `fallbackToDefault: true` 时（如知识库重排/问题优化辅助模型），仅对 `ModelConfigError` 按运行人可用系统模型回退默认模型，显式模型的权限错误不降级。
@@ -87,7 +86,6 @@ export const loadWorkflowModelResource = async <
   appTeamId,
   userInfo,
   modelId,
-  model,
   type = 'llm' as T,
   fallbackToDefault = false as Fallback,
   modelHandle
@@ -116,7 +114,7 @@ export const loadWorkflowModelResource = async <
 
   try {
     const rawId = typeof modelId === 'string' ? modelId.trim() : '';
-    const candidateId = rawId || appHandle.findModelData?.({ model }, { type })?.modelId || '';
+    const candidateId = rawId;
     const isPreAuthorized = Boolean(
       candidateId && hasWorkflowResource({ context, type: 'model', id: candidateId })
     );
@@ -129,7 +127,7 @@ export const loadWorkflowModelResource = async <
       authHandle.findModelData?.({ modelId: candidateId })
         ? authHandle
         : appHandle;
-    const modelData = resolveHandle.getModelData({ modelId, model }, { type });
+    const modelData = resolveHandle.getModelData({ modelId }, { type });
     const resolvedId = rawId || modelData.modelId;
     // ACL 快照与 root 身份都不能授权其他团队的模型；系统工具内部静态资源保留例外。
     const resourceTeamId = context?.teamId ?? (isPreAuthorized ? undefined : userInfo.teamId);

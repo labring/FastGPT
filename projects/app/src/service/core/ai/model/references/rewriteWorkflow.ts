@@ -1,16 +1,18 @@
 import { cloneDeep } from 'lodash-es';
-import {
-  walkWorkflowModelReferences,
-  type SelectedToolModelKeysResolver
-} from '@fastgpt/global/common/workflow/model';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import type { SelectedToolModelKeysResolver } from '@fastgpt/global/common/workflow/model/agentTool';
+import { walkWorkflowModelReferences } from '@fastgpt/global/common/workflow/model/walk';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
-import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import { getStaticModelReference } from './reference';
 
-export type ModelReplacement = { source: ModelReferenceType; target: AIModelDataType };
+export type ModelReplacement = {
+  source: ModelReferenceType;
+  target: AIModelDataType;
+  isEnabled?: boolean;
+};
 
 /** 只改写原工作流中可静态确定的模型槽位，保留存量节点结构、变量与表达式。 */
 export const rewritePublishedWorkflow = ({
@@ -18,7 +20,7 @@ export const rewritePublishedWorkflow = ({
   chatConfig: sourceChatConfig,
   referenceNodes,
   resolveTarget,
-  isKnownModelId,
+  matchesModelId,
   getSelectedToolModelKeys
 }: {
   nodes: StoreNodeItemType[];
@@ -28,45 +30,53 @@ export const rewritePublishedWorkflow = ({
     reference: ModelReferenceType,
     type: ModelTypeEnum
   ) => AIModelDataType | undefined;
-  isKnownModelId: (id: string) => boolean;
+  matchesModelId?: (modelId: string) => boolean;
   getSelectedToolModelKeys: SelectedToolModelKeysResolver;
 }) => {
   const nodes = cloneDeep(sourceNodes);
   const chatConfig = cloneDeep(sourceChatConfig);
   let skippedReferences = 0;
   const replacements: ModelReplacement[] = [];
+  const unreplacedModelIds: string[] = [];
+  const activeModelIdsAfterRewrite = new Set<string>();
 
-  const getTarget = (value: { modelId?: unknown; model?: unknown }, type: ModelTypeEnum) => {
+  const getTarget = (value: { modelId?: unknown }, type: ModelTypeEnum, isEnabled: boolean) => {
     const reference = getStaticModelReference(value);
     if (!reference) {
       skippedReferences++;
       return;
     }
     const target = resolveTarget(reference, type);
-    if (target) replacements.push({ source: reference, target });
+    if (target) {
+      replacements.push({ source: reference, target, isEnabled });
+      if (isEnabled) {
+        activeModelIdsAfterRewrite.add(normalizeEntityId(target.modelId));
+      }
+    } else {
+      if (isEnabled) {
+        activeModelIdsAfterRewrite.add(normalizeEntityId(reference.modelId));
+      }
+      if (matchesModelId?.(reference.modelId)) {
+        unreplacedModelIds.push(reference.modelId);
+      }
+    }
     return target;
   };
-  const getSelectorTarget = (value: unknown) =>
-    getTarget(
-      typeof value === 'string' && !isKnownModelId(value) ? { model: value } : { modelId: value },
-      ModelTypeEnum.llm
-    );
 
   const replaceConfigReference = ({
     config,
     modelIdKey,
-    legacyKey,
-    type
+    type,
+    isEnabled
   }: {
     config: Record<string, unknown>;
     modelIdKey: string;
-    legacyKey: string;
     type: ModelTypeEnum;
+    isEnabled: boolean;
   }) => {
-    const target = getTarget({ modelId: config[modelIdKey], model: config[legacyKey] }, type);
+    const target = getTarget({ modelId: config[modelIdKey] }, type, isEnabled);
     if (!target) return;
     config[modelIdKey] = target.modelId;
-    if (!isEmptyModelValue(config[legacyKey])) config[legacyKey] = target.model;
     if (target.type === ModelTypeEnum.tts) {
       config.voice = target.config.voices.find(({ value }) => value.trim())?.value;
     }
@@ -81,35 +91,16 @@ export const rewritePublishedWorkflow = ({
     onSkippedReference: () => {
       skippedReferences++;
     },
-    onReference: ({
-      source,
-      reference,
-      type,
-      input,
-      node,
-      config,
-      slot,
-      legacyInputs,
-      agentTool,
-      isReferenceInput
-    }) => {
-      if (source === 'systemInput' && input && node && slot) {
-        const target = getTarget(reference, type);
+    onReference: ({ source, reference, type, isEnabled, input, config, slot, agentTool }) => {
+      if (source === 'systemInput' && input) {
+        const target = getTarget(reference, type, isEnabled);
         if (!target) return;
-        if (input.key === slot.modelIdKey) {
-          input.value = target.modelId;
-          legacyInputs?.forEach((legacy) => {
-            if (!isReferenceInput(legacy)) legacy.value = target.model;
-          });
-        } else {
-          input.value = target.model;
-          node.inputs.push({ ...input, key: slot.modelIdKey, value: target.modelId });
-        }
+        input.value = target.modelId;
         return;
       }
 
       if (source === 'customSelector' && input) {
-        const target = getSelectorTarget(reference.modelId);
+        const target = getTarget(reference, ModelTypeEnum.llm, isEnabled);
         if (!target) return;
         if (
           (input.value === undefined || input.value === null) &&
@@ -125,7 +116,7 @@ export const rewritePublishedWorkflow = ({
 
       if (source === 'legacyConfig' || source === 'chatConfig') {
         if (!config) return;
-        replaceConfigReference({ config, modelIdKey: 'modelId', legacyKey: 'model', type });
+        replaceConfigReference({ config, modelIdKey: 'modelId', type, isEnabled });
         return;
       }
 
@@ -133,14 +124,14 @@ export const rewritePublishedWorkflow = ({
         replaceConfigReference({
           config,
           modelIdKey: slot.modelIdKey,
-          legacyKey: slot.legacyKey,
-          type
+          type,
+          isEnabled
         });
         return;
       }
 
       if (source === 'agentToolConfig' && agentTool) {
-        const target = getSelectorTarget(agentTool.value);
+        const target = getTarget({ modelId: agentTool.value }, ModelTypeEnum.llm, isEnabled);
         if (!target) return;
         if (agentTool.valueSource === 'config') {
           if (config) config[agentTool.inputKey] = target.modelId;
@@ -170,6 +161,8 @@ export const rewritePublishedWorkflow = ({
     chatConfig,
     replacedReferences: replacements.length,
     skippedReferences,
-    replacements
+    replacements,
+    unreplacedModelIds,
+    activeModelIdsAfterRewrite
   };
 };

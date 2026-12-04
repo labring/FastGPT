@@ -3,7 +3,7 @@ import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
 import { UserConfigError, UserError } from '@fastgpt/global/common/error/utils';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';
 import {
   ReplaceableModelTypeSchema,
@@ -113,7 +113,8 @@ export const prepareTeamModelReplacement = async (
   const resolveTarget = (reference: ModelReferenceType, type: ModelTypeEnum) => {
     const source = lookup.find(reference);
     if (body.mode === 'invalid') {
-      return source ? undefined : targetsByType.get(type);
+      // 失效替换模式下，非本槽位类型的有效模型（含缺失与跨类型错配）一律替换为本槽位目标模型。
+      return source?.type === type ? undefined : targetsByType.get(type);
     }
     return source?.type === type ? targetsBySource.get(source.modelId) : undefined;
   };
@@ -123,7 +124,6 @@ export const prepareTeamModelReplacement = async (
     assertCanContinue,
     resolveTarget,
     findModel: lookup.find,
-    isKnownModelId: (id: string) => lookup.byId.has(normalizeEntityId(id)),
     matchesAppModelId: (id: string) => {
       if (body.mode === 'invalid') return lookup.isMissingModelId(id);
       const target = targetsBySource.get(id);
@@ -134,16 +134,6 @@ export const prepareTeamModelReplacement = async (
       targetsByType.has(ModelTypeEnum.llm) || targetsByType.has(ModelTypeEnum.embedding),
     needsVisionPreflight: targets.some(
       (target) => target.type === ModelTypeEnum.llm && !target.config.vision
-    ),
-    disableModelIds:
-      body.mode !== 'invalid' && body.disableSourceModels
-        ? targetRequests.flatMap(({ source }) =>
-            source?.scope === ModelScopeEnum.team &&
-            String(source.teamId) === teamId &&
-            source.isActive
-              ? [source.modelId]
-              : []
-          )
-        : []
+    )
   };
 };

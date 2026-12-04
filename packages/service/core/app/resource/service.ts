@@ -25,11 +25,12 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
+import type { SelectedToolModelKeysResolver } from '@fastgpt/global/common/workflow/model/agentTool';
+import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import {
-  formatModels,
-  isWorkflowModelExpression,
-  type SelectedToolModelKeysResolver
-} from '@fastgpt/global/common/workflow/model';
+  extractStaticModelId,
+  isWorkflowModelExpression
+} from '@fastgpt/global/common/workflow/model/parse';
 import { normalizeDatasetIdList } from '@fastgpt/global/common/workflow/input';
 import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
 import type { ClientSession } from '../../../common/mongo';
@@ -63,24 +64,33 @@ type AppDraftResourceSource = Pick<
 const isPlainObjectRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-const extractModelIdValue = (value: unknown): string => {
-  const modelValue =
-    typeof value === 'string'
-      ? value.trim()
-      : isPlainObjectRecord(value) && typeof value.modelId === 'string'
-        ? value.modelId.trim()
-        : '';
-  return modelValue && !isWorkflowModelExpression(modelValue) ? modelValue : '';
+const extractModelIdValue = (value: unknown): string => extractStaticModelId(value) ?? '';
+
+const hasPotentialModelValue = (
+  value: unknown,
+  candidateModelIds?: ReadonlySet<string>
+): boolean => {
+  const modelValue = extractStaticModelId(value);
+  if (!modelValue) return false;
+  // 常规发布/保存跳过裸数字配置（如 limit: 10），避免仅含数值参数的已下架普通工具触发详情查询；
+  // 批量替换等场景传入快照基线模型 ID 时，命中基线的数字配置正常放行。
+  if (typeof value === 'number') {
+    return Boolean(candidateModelIds?.has(modelValue));
+  }
+  return true;
 };
 
 /**
  * 粗筛工具配置中是否可能包含手工模型或知识库绑定（排除鉴权容器 `systemInputConfig` 及非目标值），
  * 避免仅配置密钥或开关/数字参数的普通工具在发布或保存时触发不必要的插件详情查询。
  */
-const hasPotentialModelConfigValue = (config: Record<string, unknown>): boolean =>
+const hasPotentialModelConfigValue = (
+  config: Record<string, unknown>,
+  candidateModelIds?: ReadonlySet<string>
+): boolean =>
   Object.entries(config).some(
     ([key, value]) =>
-      key !== NodeInputKeyEnum.systemInputConfig && Boolean(extractModelIdValue(value))
+      key !== NodeInputKeyEnum.systemInputConfig && hasPotentialModelValue(value, candidateModelIds)
   );
 
 const extractDatasetIdValues = (
@@ -295,21 +305,29 @@ export type SelectedToolModelKeysResolution = {
   unresolvedToolIds: string[];
 };
 
-const hasPotentialModelValueInInputs = (inputs: unknown): boolean => {
+const hasPotentialModelValueInInputs = (
+  inputs: unknown,
+  candidateModelIds?: ReadonlySet<string>
+): boolean => {
   if (!Array.isArray(inputs)) return false;
   return inputs.some((item) => {
     if (!isPlainObjectRecord(item) || typeof item.key !== 'string') return false;
     if (item.key === NodeInputKeyEnum.systemInputConfig) return false;
-    return Boolean(extractModelIdValue(item.value) || extractModelIdValue(item.defaultValue));
+    return (
+      hasPotentialModelValue(item.value, candidateModelIds) ||
+      hasPotentialModelValue(item.defaultValue, candidateModelIds)
+    );
   });
 };
 
 const collectToolIdentitiesForModelKeyResolution = ({
   nodes,
-  teamId
+  teamId,
+  candidateModelIds
 }: {
   nodes: unknown[];
   teamId?: string;
+  candidateModelIds?: ReadonlySet<string>;
 }): SelectedToolCandidateIdentity[] => {
   const identities: SelectedToolCandidateIdentity[] = [];
 
@@ -329,8 +347,9 @@ const collectToolIdentitiesForModelKeyResolution = ({
       for (const tool of input.value) {
         if (!isPlainObjectRecord(tool)) continue;
         const hasConfigCandidate =
-          isPlainObjectRecord(tool.config) && hasPotentialModelConfigValue(tool.config);
-        const hasInputCandidate = hasPotentialModelValueInInputs(tool.inputs);
+          isPlainObjectRecord(tool.config) &&
+          hasPotentialModelConfigValue(tool.config, candidateModelIds);
+        const hasInputCandidate = hasPotentialModelValueInInputs(tool.inputs, candidateModelIds);
         if (!hasConfigCandidate && !hasInputCandidate) continue;
 
         const identity = extractSelectedToolIdentity({ tool, teamId });
@@ -352,12 +371,14 @@ export const resolveSelectedToolModelKeysResolver = async ({
   nodes,
   teamId,
   cache = createSystemToolResourceKeyCache(),
-  onToolDetailError = 'ignore'
+  onToolDetailError = 'ignore',
+  candidateModelIds
 }: {
   nodes?: unknown;
   teamId?: string;
   cache?: SystemToolResourceKeyCache;
   onToolDetailError?: ToolDetailErrorPolicy;
+  candidateModelIds?: ReadonlySet<string>;
 }): Promise<SelectedToolModelKeysResolution> => {
   const emptyResolver: SelectedToolModelKeysResolver = () => [];
   if (!Array.isArray(nodes)) {
@@ -367,7 +388,11 @@ export const resolveSelectedToolModelKeysResolver = async ({
     };
   }
 
-  const identities = collectToolIdentitiesForModelKeyResolution({ nodes, teamId });
+  const identities = collectToolIdentitiesForModelKeyResolution({
+    nodes,
+    teamId,
+    candidateModelIds
+  });
   if (identities.length === 0) {
     return {
       getSelectedToolModelKeys: emptyResolver,
@@ -531,14 +556,20 @@ const inspectSelectedToolResources = async ({
   nodes = [],
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore'
+  onToolDetailError = 'ignore',
+  normalizeToolModelConfig = false
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
+  /** 为 true 时将解析后的稳定 modelId 写回 `selectedTools[*].config`，保证工作流与快照一致。 */
+  normalizeToolModelConfig?: boolean;
 }): Promise<AppResourcesExtractionResult> => {
-  const candidates = collectSelectedToolResourceCandidates({ nodes, teamId });
+  const candidates = collectSelectedToolResourceCandidates({
+    nodes,
+    teamId
+  });
 
   if (candidates.length === 0) {
     return {
@@ -577,7 +608,25 @@ const inspectSelectedToolResources = async ({
         const modelValue = extractModelIdValue(candidate.config[key]);
         if (!modelValue) continue;
 
-        resources.push({ type: 'model', id: resolveModelId(modelValue) });
+        const resolvedModelId = resolveModelId(modelValue);
+        if (normalizeToolModelConfig) {
+          // 在写入/调试边界将工具配置里的模型名、大小写 hex 或对象值规范为同一稳定 ID，与快照保持一致。
+          candidate.config[key] = resolvedModelId;
+          if (Array.isArray(candidate.inputs)) {
+            for (const input of candidate.inputs) {
+              if (
+                isPlainObjectRecord(input) &&
+                input.key === key &&
+                Object.hasOwn(input, 'value') &&
+                extractModelIdValue(input.value) === modelValue
+              ) {
+                input.value = resolvedModelId;
+              }
+            }
+          }
+        }
+
+        resources.push({ type: 'model', id: resolvedModelId });
       }
 
       for (const key of lookupResult.datasetKeys) {
@@ -629,13 +678,15 @@ export const inspectAppResourcesWithToolModels = async ({
   chatConfig,
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore'
+  onToolDetailError = 'ignore',
+  normalizeToolModelConfig = false
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
+  normalizeToolModelConfig?: boolean;
 }): Promise<AppResourcesExtractionResult> => {
   const staticResources = extractAppResources({ nodes, chatConfig });
   const { resources: selectedToolResources, unresolvedToolCandidates } =
@@ -643,7 +694,8 @@ export const inspectAppResourcesWithToolModels = async ({
       nodes,
       teamId,
       modelHandle,
-      onToolDetailError
+      onToolDetailError,
+      normalizeToolModelConfig
     });
   return {
     resources:
@@ -660,20 +712,23 @@ export const extractAppResourcesWithToolModels = async ({
   chatConfig,
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore'
+  onToolDetailError = 'ignore',
+  normalizeToolModelConfig = false
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
+  normalizeToolModelConfig?: boolean;
 }): Promise<AppResourcesType> => {
   const { resources } = await inspectAppResourcesWithToolModels({
     nodes,
     chatConfig,
     teamId,
     modelHandle,
-    onToolDetailError
+    onToolDetailError,
+    normalizeToolModelConfig
   });
   return resources;
 };
@@ -1049,7 +1104,8 @@ export const prepareAppWorkflowResources = async ({
     chatConfig,
     teamId,
     modelHandle,
-    onToolDetailError: 'throw'
+    onToolDetailError: 'throw',
+    normalizeToolModelConfig: true
   });
   return resolveAppResourcesByPermission({
     appId,

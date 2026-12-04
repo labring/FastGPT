@@ -1,0 +1,295 @@
+import { ModelTypeEnum } from '../../../core/ai/constants';
+import { getModelReferenceValue, isEmptyModelValue } from '../../../core/ai/model/reference';
+import { isSystemModel } from '../../../core/ai/model/utils';
+import type { AppChatConfigType } from '../../../core/app/type';
+import { WorkflowIOValueTypeEnum } from '../../../core/workflow/constants';
+import {
+  workflowDatasetParamModelSlots,
+  workflowSystemModelSlots
+} from '../../../core/workflow/model/constants';
+import type {
+  WorkflowModelFeature,
+  WorkflowModelValidationIssue
+} from '../../../core/workflow/model/type';
+import { FlowNodeInputTypeEnum } from '../../../core/workflow/node/constant';
+import type { FlowNodeInputItemType } from '../../../core/workflow/type/io';
+import type { StoreNodeItemType } from '../../../core/workflow/type/node';
+import { nodeInputIsReference } from '../reference';
+import {
+  getAgentDatasetParams,
+  getWorkflowNodeModelInputs,
+  isWorkflowModelExpression,
+  isWorkflowModelSlotEnabled,
+  isWorkflowSystemModelInput,
+  type WorkflowModelCatalogItem
+} from './parse';
+
+const featureNames: Record<WorkflowModelFeature, string> = {
+  query_extension: 'Query extension',
+  question_guide: 'Question guide',
+  rerank: 'Rerank',
+  tts: 'TTS',
+  node_model: 'Model'
+};
+
+const isDynamicModelValue = (value: unknown) =>
+  Array.isArray(value) || isWorkflowModelExpression(value);
+
+const getSystemFallbackModelId = ({
+  models,
+  defaultModelIds,
+  type
+}: {
+  models: readonly WorkflowModelCatalogItem[];
+  defaultModelIds: Partial<Record<ModelTypeEnum, string>>;
+  type: ModelTypeEnum;
+}) => {
+  const defaultModelId = defaultModelIds[type];
+  const defaultModel = models.find(
+    (item) => isSystemModel(item) && item.modelId === defaultModelId && item.type === type
+  );
+  if (defaultModel) return defaultModel.modelId;
+  if (type in defaultModelIds && defaultModelId === undefined) return '';
+  return models.find((item) => isSystemModel(item) && item.type === type)?.modelId ?? '';
+};
+
+const formatValidationErrorMessage = (issues: readonly WorkflowModelValidationIssue[]) =>
+  issues
+    .map(
+      (issue) =>
+        `${featureNames[issue.feature]} model ${issue.code === 'model_required' ? 'is not configured' : 'is unavailable'}`
+    )
+    .join('; ');
+
+/**
+ * 在 Workflow 写入与调试边界统一格式化模型引用。
+ *
+ * 动态引用只迁移到 canonical key，不做静态校验。静态引用优先按 modelId、其次按 legacy model
+ * 精确解析；无法解析时：
+ * - import：清空为 undefined；
+ * - fallback：回退到有效系统默认同类型模型，再回退到首个 active 同类型模型；
+ * - preserve / validate：共享同一套归一化与开启态空值默认回填逻辑（功能未开启时仅归一化 key 并保留原值），
+ *   唯一区别是 validate 会在存在未配置或不可用模型时抛出校验错误阻断发布。
+ */
+export const formatModels = ({
+  nodes,
+  chatConfig,
+  models = [],
+  defaultModelIds = {},
+  modelReferencePolicy
+}: {
+  nodes: StoreNodeItemType[] | undefined;
+  chatConfig?: AppChatConfigType;
+  models?: WorkflowModelCatalogItem[];
+  defaultModelIds?: Partial<Record<ModelTypeEnum, string>>;
+  modelReferencePolicy: 'preserve' | 'fallback' | 'validate' | 'import';
+}) => {
+  const validationIssues: WorkflowModelValidationIssue[] = [];
+  const canMaterializeDefault =
+    modelReferencePolicy === 'preserve' || modelReferencePolicy === 'validate';
+
+  /** 发布校验只保留功能级信息，服务端错误作为客户端的兜底提示。 */
+  const addValidationIssue = (issue: WorkflowModelValidationIssue) => {
+    const duplicated = validationIssues.some(
+      (item) =>
+        item.code === issue.code &&
+        item.feature === issue.feature &&
+        item.modelRef === issue.modelRef
+    );
+    if (!duplicated) validationIssues.push(issue);
+  };
+
+  const throwModelValidationErrors = () => {
+    if (modelReferencePolicy === 'validate' && validationIssues.length > 0) {
+      throw new Error(formatValidationErrorMessage(validationIssues));
+    }
+  };
+
+  const resolveModelId = ({
+    modelId,
+    model,
+    type,
+    featureEnabled,
+    defaultWhenEmpty = false,
+    feature
+  }: {
+    modelId?: unknown;
+    model?: unknown;
+    type: ModelTypeEnum;
+    featureEnabled: boolean;
+    defaultWhenEmpty?: boolean;
+    feature: WorkflowModelFeature;
+  }) => {
+    const matchedModelById = !isEmptyModelValue(modelId)
+      ? models.find((item) => item.modelId === String(modelId) && item.type === type)
+      : undefined;
+    // 旧 model 标识与跨环境导入只允许匹配系统模型，避免误命中团队私有模型。
+    const matchedModelByName =
+      typeof model === 'string'
+        ? models.find((item) => isSystemModel(item) && item.model === model && item.type === type)
+        : undefined;
+    const matchedModel =
+      matchedModelById ??
+      (isEmptyModelValue(modelId) || modelReferencePolicy === 'import'
+        ? matchedModelByName
+        : undefined);
+    if (matchedModel) return matchedModel.modelId;
+
+    if (modelReferencePolicy === 'import') return undefined;
+    if (modelReferencePolicy === 'fallback') {
+      return getSystemFallbackModelId({ models, defaultModelIds, type });
+    }
+
+    const value = getModelReferenceValue({ modelId, model }) ?? modelId ?? model;
+    if (!featureEnabled) return value;
+
+    if (defaultWhenEmpty && isEmptyModelValue(value)) {
+      const fallbackModelId = getSystemFallbackModelId({ models, defaultModelIds, type });
+      if (fallbackModelId) return fallbackModelId;
+    }
+
+    addValidationIssue({
+      code: isEmptyModelValue(value) ? 'model_required' : 'model_unavailable',
+      feature,
+      ...(isEmptyModelValue(value) ? {} : { modelRef: String(value) })
+    });
+    return value ?? '';
+  };
+
+  const formatConfigModelReference = ({
+    config,
+    legacyKey = 'model',
+    modelIdKey = 'modelId',
+    type,
+    featureEnabled,
+    feature
+  }: {
+    config?: Record<string, unknown>;
+    legacyKey?: string;
+    modelIdKey?: string;
+    type: ModelTypeEnum;
+    featureEnabled: boolean;
+    feature: WorkflowModelFeature;
+  }) => {
+    if (!config) return;
+    const modelId = config[modelIdKey];
+    const model = config[legacyKey];
+    if (modelId === undefined && model === undefined && (!canMaterializeDefault || !featureEnabled))
+      return;
+    if (isDynamicModelValue(modelId)) {
+      delete config[legacyKey];
+      return;
+    }
+    if (modelId === undefined && isDynamicModelValue(model)) {
+      config[modelIdKey] = model;
+      delete config[legacyKey];
+      return;
+    }
+
+    config[modelIdKey] = resolveModelId({
+      modelId,
+      model,
+      type,
+      featureEnabled,
+      defaultWhenEmpty: true,
+      feature
+    });
+    delete config[legacyKey];
+  };
+
+  formatConfigModelReference({
+    config: chatConfig?.questionGuide,
+    type: ModelTypeEnum.llm,
+    featureEnabled: chatConfig?.questionGuide?.open === true,
+    feature: 'question_guide'
+  });
+  formatConfigModelReference({
+    config: chatConfig?.ttsConfig,
+    type: ModelTypeEnum.tts,
+    featureEnabled: chatConfig?.ttsConfig?.type === 'model',
+    feature: 'tts'
+  });
+
+  if (!nodes) {
+    throwModelValidationErrors();
+    return nodes;
+  }
+
+  nodes.forEach((node) => {
+    for (const slot of workflowSystemModelSlots) {
+      const { legacyKey, modelIdKey, type, feature, defaultWhenEmpty } = slot;
+      const { modelIdInputs, legacyInputs } = getWorkflowNodeModelInputs({ node, slot });
+      const featureEnabled = isWorkflowModelSlotEnabled({ node, slot });
+
+      const candidateSynthesizedInput: FlowNodeInputItemType | undefined =
+        modelIdInputs.length === 0 &&
+        legacyInputs.length === 0 &&
+        canMaterializeDefault &&
+        featureEnabled &&
+        defaultWhenEmpty
+          ? {
+              key: modelIdKey,
+              label: '',
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              valueType: WorkflowIOValueTypeEnum.string
+            }
+          : undefined;
+      const synthesizedInput =
+        candidateSynthesizedInput &&
+        isWorkflowSystemModelInput({ node, input: candidateSynthesizedInput })
+          ? candidateSynthesizedInput
+          : undefined;
+      const targetInputs =
+        modelIdInputs.length > 0
+          ? modelIdInputs
+          : legacyInputs.length > 0
+            ? legacyInputs
+            : synthesizedInput
+              ? [synthesizedInput]
+              : [];
+      if (targetInputs.length === 0) continue;
+
+      const fallbackLegacyModel = legacyInputs[0]?.value;
+      for (const targetInput of targetInputs) {
+        if (!nodeInputIsReference(targetInput) && !isDynamicModelValue(targetInput.value)) {
+          targetInput.value = resolveModelId({
+            modelId: targetInput.key === modelIdKey ? targetInput.value : undefined,
+            model: targetInput.key === legacyKey ? targetInput.value : fallbackLegacyModel,
+            type,
+            featureEnabled,
+            defaultWhenEmpty,
+            feature
+          });
+        }
+        targetInput.key = modelIdKey;
+      }
+      if (synthesizedInput) {
+        node.inputs.push(synthesizedInput);
+      } else {
+        node.inputs = node.inputs.filter(
+          (input) => !(input.key === legacyKey && isWorkflowSystemModelInput({ node, input }))
+        );
+      }
+    }
+
+    const datasetParams = getAgentDatasetParams(node);
+    if (!datasetParams) return;
+
+    const hasSelectedAgentDataset =
+      Array.isArray(datasetParams.datasets) && datasetParams.datasets.length > 0;
+    for (const slot of workflowDatasetParamModelSlots) {
+      formatConfigModelReference({
+        config: datasetParams,
+        legacyKey: slot.legacyKey,
+        modelIdKey: slot.modelIdKey,
+        type: slot.type,
+        featureEnabled: hasSelectedAgentDataset && datasetParams[slot.featureKey] === true,
+        feature: slot.feature
+      });
+    }
+  });
+
+  throwModelValidationErrors();
+
+  return nodes;
+};

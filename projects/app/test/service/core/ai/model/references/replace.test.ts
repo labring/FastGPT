@@ -1,3 +1,7 @@
+import {
+  getTeamModelImpactSummary,
+  hasTeamModelImpact
+} from '@/service/core/ai/model/references/impact';
 import { replaceTeamModelReferences } from '@/service/core/ai/model/references/replace';
 import * as rebuildDatasetEmbeddingModule from '@/service/core/dataset/training/rebuildDatasetEmbedding';
 import { DbTransactionOutcomeUnknownError } from '@fastgpt/dal/db/errors';
@@ -11,6 +15,9 @@ import {
   TTSModelDataSchema
 } from '@fastgpt/global/core/ai/model/schema';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
+import { SystemToolDetailSchema } from '@fastgpt/global/core/app/tool/systemTool/type/base';
+import { SystemToolSystemSecretStatusEnum } from '@fastgpt/global/core/app/tool/systemTool/constants';
+import { PluginStatusEnum } from '@fastgpt/global/core/plugin/type';
 import type { AppChatConfigType } from '@fastgpt/global/core/app/type';
 import { DatasetAuditEventEnum } from '@fastgpt/global/core/dataset/audit/constants/event';
 import type { ReplaceModelReferencesBody } from '@fastgpt/global/openapi/core/ai/model/references';
@@ -29,6 +36,7 @@ import { createModelHandle } from '@fastgpt/service/core/ai/model/catalog/handle
 import * as modelService from '@fastgpt/service/core/ai/model/service';
 import { MongoAIModel } from '@fastgpt/service/core/ai/model/schema';
 import * as appResourceService from '@fastgpt/service/core/app/resource/service';
+import { SystemToolRepo } from '@fastgpt/service/core/app/tool/systemTool/systemTool.repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
@@ -441,19 +449,16 @@ describe('replace team model references', () => {
       .mockImplementation((filter, patch, options) =>
         update({ ...filter, publishedVersionId: new Types.ObjectId() }, patch, options)
       );
-    const disable = vi.spyOn(modelService, 'updateModelStatus').mockResolvedValue(undefined);
     await expect(
       replaceTeamModelReferences(actor, {
         mode: 'specific',
-        replacements: [{ sourceModelId: teamModel.modelId, targetModelId: textLlm.modelId }],
-        disableSourceModels: true
+        replacements: [{ sourceModelId: teamModel.modelId, targetModelId: textLlm.modelId }]
       })
     ).resolves.toEqual({
       completed: false,
       error: i18nT('config_model:replace_references_failed')
     });
     expect(conflict).toHaveBeenCalledTimes(4);
-    expect(disable).not.toHaveBeenCalled();
     expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
     await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
   });
@@ -668,44 +673,6 @@ describe('replace team model references', () => {
     expect(datasetTrainingMQService.enqueueBatch).not.toHaveBeenCalled();
   });
 
-  it('disables only active source models owned by the current team after success', async () => {
-    const { activeLlm, textLlm } = createModels();
-    const teamModel = {
-      ...activeLlm,
-      ...modelFields('team-source'),
-      scope: ModelScopeEnum.team,
-      teamId: actor.teamId,
-      tmbId: String(new Types.ObjectId())
-    };
-    const inactiveTeamModel = {
-      ...teamModel,
-      ...modelFields('inactive-team-source'),
-      isActive: false
-    };
-    await MongoAIModel.create(
-      [teamModel, inactiveTeamModel].map((model) => ({ ...model, _id: model.modelId }))
-    );
-    const disable = vi.spyOn(modelService, 'updateModelStatus');
-    const result = await replaceTeamModelReferences(actor, {
-      mode: 'specific',
-      replacements: [teamModel, inactiveTeamModel, activeLlm].map(({ modelId }) => ({
-        sourceModelId: modelId,
-        targetModelId: textLlm.modelId
-      })),
-      disableSourceModels: true
-    });
-    expect(result).toEqual({ completed: true });
-    expect(disable).toHaveBeenCalledExactlyOnceWith({
-      allTeamMembers: true,
-      teamId: actor.teamId,
-      modelIds: [teamModel.modelId],
-      isActive: false
-    });
-    await expect(MongoAIModel.findById(teamModel.modelId).lean()).resolves.toMatchObject({
-      isActive: false
-    });
-  });
-
   it('rejects missing sources, mismatched target types, inactive targets and TTS without a voice before writes', async () => {
     const { activeLlm, disabledLlm, activeTts, activeRerank, invalidTargets } = createModels();
     const noVoice = { ...activeTts, ...modelFields('no-voice'), config: { voices: [] } };
@@ -734,8 +701,7 @@ describe('replace team model references', () => {
     await expect(
       replaceTeamModelReferences(actor, {
         mode: 'specific',
-        replacements: [{ sourceModelId: sourceStt.modelId, targetModelId: targetStt.modelId }],
-        disableSourceModels: true
+        replacements: [{ sourceModelId: sourceStt.modelId, targetModelId: targetStt.modelId }]
       })
     ).rejects.toThrow('does not support reference replacement');
     await expect(
@@ -834,11 +800,11 @@ describe('replace team model references', () => {
           modelIds: [teamTarget.modelId],
           isActive: false
         });
-      const extractResources = appResourceService.extractAppResourcesWithToolModels;
+      const resolveToolKeys = appResourceService.resolveSelectedToolModelKeysResolver;
       const getAuthorizedIds = modelAuth.getAuthorizedModelIds;
-      vi.spyOn(appResourceService, 'extractAppResourcesWithToolModels').mockImplementationOnce(
+      vi.spyOn(appResourceService, 'resolveSelectedToolModelKeysResolver').mockImplementationOnce(
         async (input) => {
-          const resources = await extractResources(input);
+          const result = await resolveToolKeys(input);
           if (stage === 'after preparing the app') {
             await disableTarget();
           } else {
@@ -848,7 +814,7 @@ describe('replace team model references', () => {
               return ids;
             });
           }
-          return resources;
+          return result;
         }
       );
 
@@ -1067,8 +1033,7 @@ describe('replace team model references', () => {
       vectorModelId: teamEmbedding.modelId
     });
 
-    // 1. 事务应答丢失且未落库：保留未知结果并阻止停用源模型。
-    const disableSpy = vi.spyOn(modelService, 'updateModelStatus');
+    // 1. 事务应答丢失且未落库：保留未知结果。
     vi.spyOn(rebuildDatasetEmbeddingModule, 'rebuildDatasetEmbedding').mockRejectedValueOnce(
       new DbTransactionOutcomeUnknownError(new Error('commit ack lost'))
     );
@@ -1077,16 +1042,14 @@ describe('replace team model references', () => {
         mode: 'specific',
         replacements: [
           { sourceModelId: teamEmbedding.modelId, targetModelId: activeEmbedding.modelId }
-        ],
-        disableSourceModels: true
+        ]
       })
     ).resolves.toEqual({
       completed: false,
       error: i18nT('config_model:replace_outcomes_unconfirmed')
     });
-    expect(disableSpy).not.toHaveBeenCalled();
 
-    // 2. 目标 ID 已落库时，提交与审计仍待确认，保留未知结果和源模型。
+    // 2. 目标 ID 已落库时，提交与审计仍待确认，保留未知结果。
     vi.spyOn(rebuildDatasetEmbeddingModule, 'rebuildDatasetEmbedding').mockImplementationOnce(
       async ({ datasetId, vectorModel }) => {
         await MongoDataset.collection.updateOne(
@@ -1101,16 +1064,493 @@ describe('replace team model references', () => {
         mode: 'specific',
         replacements: [
           { sourceModelId: teamEmbedding.modelId, targetModelId: activeEmbedding.modelId }
-        ],
-        disableSourceModels: true
+        ]
       })
     ).resolves.toEqual({
       completed: false,
       error: i18nT('config_model:replace_outcomes_unconfirmed')
     });
-    expect(disableSpy).not.toHaveBeenCalled();
     await expect(MongoDataset.findById(dataset._id).lean()).resolves.toMatchObject({
       vectorModelId: activeEmbedding.modelId
     });
+  });
+
+  it('clears expired impact for object model IDs, duplicate input keys, and wrong-type catalog model IDs', async () => {
+    const { activeLlm, disabledEmbedding, invalidTargets } = createModels();
+    const { appId: objectAppId, published: objectPublished } = await createPublishedApp({
+      nodes: [
+        chatNode('object-id', { modelId: 'expired-object-llm' }),
+        {
+          nodeId: 'custom-selector',
+          name: 'Custom',
+          flowNodeType: FlowNodeTypeEnum.pluginInput,
+          outputs: [],
+          inputs: [
+            {
+              key: 'model',
+              label: 'Malformed Ref',
+              renderTypeList: [
+                FlowNodeInputTypeEnum.reference,
+                FlowNodeInputTypeEnum.selectLLMModel
+              ],
+              selectedType: FlowNodeInputTypeEnum.reference,
+              value: ['upstream', 'model']
+            },
+            {
+              key: 'model',
+              label: 'Static',
+              renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+              selectedType: FlowNodeInputTypeEnum.selectLLMModel,
+              value: { id: 'expired-dup-llm' }
+            },
+            {
+              key: 'wrongTypeModel',
+              label: 'Wrong Type',
+              renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+              selectedType: FlowNodeInputTypeEnum.selectLLMModel,
+              value: disabledEmbedding.modelId
+            }
+          ]
+        }
+      ],
+      modelIds: ['expired-object-llm', 'expired-dup-llm']
+    });
+    // 模拟历史落库中第一个同名输入的 renderTypeList 畸形为数字，验证同名位置映射不偏移。
+    await MongoAppVersion.collection.updateOne(
+      { _id: objectPublished._id },
+      { $set: { 'nodes.1.inputs.0.renderTypeList': 1 } }
+    );
+
+    await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: true });
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+    await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: false });
+    await expect(getTeamModelImpactSummary({ teamId: actor.teamId })).resolves.toMatchObject({
+      appCount: 0,
+      items: []
+    });
+
+    const saved = await readPublished(objectAppId);
+    expect(saved.version.nodes[0].inputs[0].value).toBe(activeLlm.modelId);
+    expect(saved.version.nodes[1].inputs[0].value).toEqual(['upstream', 'model']);
+    expect(saved.version.nodes[1].inputs[1].value).toBe(activeLlm.modelId);
+    expect(saved.version.nodes[1].inputs[2].value).toBe(activeLlm.modelId);
+    expect(saved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+  });
+
+  it('preserves valid BSON ObjectId models during stale snapshot healing and sibling replacement', async () => {
+    const { activeLlm, textLlm, invalidTargets } = createModels();
+    const { appId: healAppId, published: healPublished } = await createPublishedApp({
+      nodes: [chatNode('bson-valid', new Types.ObjectId(activeLlm.modelId))],
+      modelIds: [activeLlm.modelId, 'stale-removed-llm']
+    });
+    const { appId: mixedAppId } = await createPublishedApp({
+      nodes: [
+        chatNode('bson-valid-sibling', new Types.ObjectId(textLlm.modelId)),
+        chatNode('expired-sibling', 'removed-llm')
+      ],
+      modelIds: [textLlm.modelId, 'removed-llm']
+    });
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+    await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: false });
+
+    const healed = await readPublished(healAppId);
+    expect(String(healed.version._id)).toBe(String(healPublished._id));
+    expect(healed.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+
+    const replaced = await readPublished(mixedAppId);
+    expect(String(replaced.version.nodes[0].inputs[0].value)).toBe(textLlm.modelId);
+    expect(replaced.version.nodes[1].inputs[0].value).toBe(activeLlm.modelId);
+    expect(replaced.version.resources).toEqual(
+      [
+        { type: 'model', id: activeLlm.modelId },
+        { type: 'model', id: textLlm.modelId }
+      ].sort((a, b) => a.id.localeCompare(b.id))
+    );
+  });
+
+  it('replaces numeric and object-id model bindings inside Agent selectedTools configs', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const getDetailSpy = vi.spyOn(SystemToolRepo.getInstance(), 'getSystemToolDetail');
+    getDetailSpy.mockResolvedValue(
+      SystemToolDetailSchema.parse({
+        id: 'systemTool-summary',
+        version: '1.0.0',
+        status: PluginStatusEnum.Normal,
+        source: 'system',
+        isToolSet: false,
+        avatar: '',
+        name: { en: 'Summary Tool' },
+        intro: { en: 'Summary tool' },
+        author: 'FastGPT',
+        tags: [],
+        currentCost: 0,
+        systemKeyCost: 0,
+        hasTokenFee: false,
+        hasSystemSecret: false,
+        systemSecretStatus: SystemToolSystemSecretStatusEnum.none,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            summaryModel: {
+              type: 'string',
+              format: 'modelId'
+            }
+          }
+        }
+      })
+    );
+
+    try {
+      const makeAgentApp = (summaryModel: unknown, resourceId: string) =>
+        createPublishedApp({
+          nodes: [
+            {
+              nodeId: 'agent',
+              name: 'Agent',
+              flowNodeType: FlowNodeTypeEnum.agent,
+              outputs: [],
+              inputs: [
+                {
+                  key: NodeInputKeyEnum.selectedTools,
+                  label: 'Tools',
+                  renderTypeList: [FlowNodeInputTypeEnum.hidden],
+                  value: [
+                    {
+                      id: 'systemTool-summary',
+                      source: 'system',
+                      inputs: [{ key: 'summaryModel', mode: 'manual' }],
+                      config: { summaryModel }
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          modelIds: [resourceId]
+        });
+
+      const { appId: numericAppId } = await makeAgentApp(12345, '12345');
+      const { appId: objAppId } = await makeAgentApp(
+        { id: 'expired-tool-obj' },
+        'expired-tool-obj'
+      );
+
+      await expect(
+        replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+      ).resolves.toEqual({ completed: true });
+      await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({
+        exists: false
+      });
+
+      for (const appId of [numericAppId, objAppId]) {
+        const saved = await readPublished(appId);
+        const tools = saved.version.nodes[0].inputs[0].value as Array<{
+          config: Record<string, unknown>;
+        }>;
+        expect(tools[0].config.summaryModel).toBe(activeLlm.modelId);
+        expect(saved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+      }
+    } finally {
+      getDetailSpy.mockRestore();
+    }
+  });
+
+  it('retries stale snapshot healing when a concurrent publish switches publishedVersionId mid-transaction', async () => {
+    const { activeLlm, invalidTargets } = createModels();
+    const { appId, published: archivedV1 } = await createPublishedApp({
+      nodes: [chatNode('already-valid', activeLlm.modelId)],
+      modelIds: [activeLlm.modelId, 'stale-v1-llm']
+    });
+
+    const originalFindOne = MongoApp.collection.findOne.bind(MongoApp.collection);
+    let injected = false;
+    let concurrentV2Id = '';
+    const findOneSpy = vi
+      .spyOn(MongoApp.collection, 'findOne')
+      .mockImplementation(async (filter, options) => {
+        const doc = await originalFindOne(filter, options);
+        if (
+          !injected &&
+          filter &&
+          String(filter._id) === appId &&
+          String(filter.publishedVersionId) === String(archivedV1._id)
+        ) {
+          injected = true;
+          const v2 = await MongoAppVersion.create({
+            appId,
+            tmbId: actor.tmbId,
+            versionName: '并发发布版本',
+            isPublish: true,
+            nodes: [chatNode('v2-expired', 'concurrent-expired-llm')],
+            edges: [],
+            resources: [{ type: 'model', id: 'concurrent-expired-llm' }]
+          });
+          concurrentV2Id = String(v2._id);
+          await MongoApp.updateOne(
+            { _id: appId },
+            { $set: { publishedVersionId: v2._id, updateTime: new Date(Date.now() + 1000) } }
+          );
+        }
+        return doc;
+      });
+
+    try {
+      await expect(
+        replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+      ).resolves.toEqual({ completed: true });
+    } finally {
+      findOneSpy.mockRestore();
+    }
+
+    expect(injected).toBe(true);
+    // 已归档的 v1 未被误改写，当前发布版本已基于 v2 完成失效模型替换。
+    const archivedAfter = await MongoAppVersion.findById(archivedV1._id).lean();
+    expect(archivedAfter?.resources).toEqual([
+      { type: 'model', id: activeLlm.modelId },
+      { type: 'model', id: 'stale-v1-llm' }
+    ]);
+    const current = await readPublished(appId);
+    expect(String(current.version._id)).not.toBe(String(archivedV1._id));
+    expect(String(current.version._id)).not.toBe(concurrentV2Id);
+    expect(current.version.nodes[0].inputs[0].value).toBe(activeLlm.modelId);
+    expect(current.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+    await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: false });
+  });
+
+  it('heals stale resources snapshots in-place without promoting unauthorized workflow resources', async () => {
+    const { activeLlm, textLlm, invalidTargets } = createModels();
+    const app = await MongoApp.create({
+      teamId: actor.teamId,
+      tmbId: actor.tmbId,
+      type: AppTypeEnum.workflow,
+      name: '脏快照应用'
+    });
+    const appId = String(app._id);
+    const published = await MongoAppVersion.create({
+      appId,
+      tmbId: actor.tmbId,
+      versionName: '历史版本',
+      isPublish: true,
+      nodes: [
+        chatNode('authorized', activeLlm.modelId),
+        chatNode('unlisted-in-baseline', textLlm.modelId),
+        {
+          nodeId: 'dataset-search',
+          name: 'Search',
+          flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+          outputs: [],
+          inputs: [
+            {
+              key: NodeInputKeyEnum.datasetSelectList,
+              label: 'Datasets',
+              renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+              value: [{ datasetId: 'unlisted-dataset' }]
+            }
+          ]
+        }
+      ],
+      edges: [],
+      resources: [
+        { type: 'dataset', id: 'authorized-dataset' },
+        { type: 'model', id: activeLlm.modelId },
+        { type: 'model', id: 'stale-removed-llm' }
+      ]
+    });
+    await MongoApp.updateOne({ _id: appId }, { $set: { publishedVersionId: published._id } });
+
+    await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: true });
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+    await expect(hasTeamModelImpact({ teamId: actor.teamId })).resolves.toEqual({ exists: false });
+
+    const saved = await readPublished(appId);
+    // 脏快照原地收敛，不新增发布版本也不提权写入基线外的模型/知识库。
+    expect(String(saved.version._id)).toBe(String(published._id));
+    await expect(MongoAppVersion.countDocuments({ appId })).resolves.toBe(1);
+    expect(saved.version.resources).toEqual([
+      { type: 'dataset', id: 'authorized-dataset' },
+      { type: 'model', id: activeLlm.modelId }
+    ]);
+  });
+
+  it('reports failure instead of completed when matched references cannot be replaced', async () => {
+    const { disabledLlm, activeLlm } = createModels();
+    const { appId, published } = await createPublishedApp({
+      nodes: [
+        {
+          nodeId: 'search',
+          name: 'Search',
+          flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+          outputs: [],
+          inputs: [
+            {
+              key: NodeInputKeyEnum.datasetSearchUsingReRank,
+              label: 'Use rerank',
+              renderTypeList: [FlowNodeInputTypeEnum.switch],
+              value: true
+            },
+            {
+              key: NodeInputKeyEnum.datasetSearchRerankModelId,
+              label: 'Rerank',
+              renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+              value: disabledLlm.modelId
+            }
+          ]
+        }
+      ],
+      modelIds: [disabledLlm.modelId]
+    });
+
+    await expect(
+      replaceTeamModelReferences(actor, {
+        mode: 'specific',
+        replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
+      })
+    ).resolves.toEqual({
+      completed: false,
+      error: i18nT('config_model:replace_references_failed')
+    });
+    expect(String((await readPublished(appId)).version._id)).toBe(String(published._id));
+  });
+
+  it('does not resurrect deleted snapshot model ids during concurrent in-place heals', async () => {
+    const { activeLlm, disabledLlm, upcomingLlm } = createModels();
+    const { appId, published } = await createPublishedApp({
+      nodes: [chatNode('valid', activeLlm.modelId)],
+      modelIds: [activeLlm.modelId, disabledLlm.modelId, upcomingLlm.modelId]
+    });
+
+    // 拦截两次并发请求在事务外读取到同一份旧快照，再依次提交原地清理，验证后提交者不会复活先删项。
+    const originalFindOne = MongoAppVersion.collection.findOne.bind(MongoAppVersion.collection);
+    let initialWorkflowReads = 0;
+    let releaseBarrier!: () => void;
+    const bothReadBarrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    const findOneSpy = vi
+      .spyOn(MongoAppVersion.collection, 'findOne')
+      .mockImplementation(async (filter, options) => {
+        const doc = await originalFindOne(filter, options);
+        const projection = options?.projection as Record<string, unknown> | undefined;
+        if (
+          filter &&
+          String(filter._id) === String(published._id) &&
+          projection?.nodes === 1 &&
+          initialWorkflowReads < 2
+        ) {
+          initialWorkflowReads++;
+          if (initialWorkflowReads === 2) releaseBarrier();
+          await bothReadBarrier;
+        }
+        return doc;
+      });
+
+    try {
+      const [firstResult, secondResult] = await Promise.all([
+        replaceTeamModelReferences(actor, {
+          mode: 'specific',
+          replacements: [{ sourceModelId: disabledLlm.modelId, targetModelId: activeLlm.modelId }]
+        }),
+        replaceTeamModelReferences(actor, {
+          mode: 'specific',
+          replacements: [{ sourceModelId: upcomingLlm.modelId, targetModelId: activeLlm.modelId }]
+        })
+      ]);
+      expect(firstResult).toEqual({ completed: true });
+      expect(secondResult).toEqual({ completed: true });
+    } finally {
+      findOneSpy.mockRestore();
+    }
+
+    expect(initialWorkflowReads).toBe(2);
+    const saved = await readPublished(appId);
+    expect(String(saved.version._id)).toBe(String(published._id));
+    expect(saved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+    await expect(
+      hasTeamModelImpact({
+        teamId: actor.teamId,
+        modelIds: [disabledLlm.modelId, upcomingLlm.modelId]
+      })
+    ).resolves.toEqual({ exists: false });
+  });
+
+  it('aligns snapshot removals and additions with enabled post-rewrite slots', async () => {
+    const { activeLlm, textLlm, activeRerank, invalidTargets } = createModels();
+
+    const { appId: mismatchRemovedAppId } = await createPublishedApp({
+      nodes: [chatNode('wrong-type', activeRerank.modelId), chatNode('missing', 'expired-llm')],
+      modelIds: [activeRerank.modelId, 'expired-llm']
+    });
+    const { appId: mismatchRetainedAppId } = await createPublishedApp({
+      nodes: [
+        chatNode('wrong-type', activeRerank.modelId),
+        chatNode('missing', 'expired-llm'),
+        {
+          nodeId: 'dataset-search',
+          name: 'Dataset Search',
+          flowNodeType: FlowNodeTypeEnum.datasetSearchNode,
+          outputs: [],
+          inputs: [
+            {
+              key: NodeInputKeyEnum.datasetSelectList,
+              label: 'Datasets',
+              renderTypeList: [FlowNodeInputTypeEnum.selectDataset],
+              value: [{ datasetId: 'ds-1' }]
+            },
+            {
+              key: NodeInputKeyEnum.datasetSearchUsingReRank,
+              label: 'Using Rerank',
+              renderTypeList: [FlowNodeInputTypeEnum.switch],
+              value: true
+            },
+            {
+              key: NodeInputKeyEnum.datasetSearchRerankModelId,
+              label: 'Rerank Model',
+              renderTypeList: [FlowNodeInputTypeEnum.hidden],
+              value: activeRerank.modelId
+            }
+          ]
+        }
+      ],
+      modelIds: [activeRerank.modelId, 'expired-llm']
+    });
+    const { appId: disabledFeatureAppId } = await createPublishedApp({
+      nodes: [chatNode('valid', textLlm.modelId)],
+      chatConfig: {
+        questionGuide: {
+          open: false,
+          modelId: 'expired-qg-llm'
+        }
+      },
+      modelIds: [textLlm.modelId, 'expired-qg-llm']
+    });
+
+    await expect(
+      replaceTeamModelReferences(actor, { mode: 'invalid', replacements: invalidTargets })
+    ).resolves.toEqual({ completed: true });
+
+    const mismatchRemoved = await readPublished(mismatchRemovedAppId);
+    expect(mismatchRemoved.version.nodes[0].inputs[0].value).toBe(activeLlm.modelId);
+    expect(mismatchRemoved.version.nodes[1].inputs[0].value).toBe(activeLlm.modelId);
+    expect(mismatchRemoved.version.resources).toEqual([{ type: 'model', id: activeLlm.modelId }]);
+
+    const mismatchRetained = await readPublished(mismatchRetainedAppId);
+    expect(mismatchRetained.version.nodes[0].inputs[0].value).toBe(activeLlm.modelId);
+    expect(mismatchRetained.version.resources).toEqual(
+      [
+        { type: 'model', id: activeLlm.modelId },
+        { type: 'model', id: activeRerank.modelId }
+      ].sort((a, b) => a.id.localeCompare(b.id))
+    );
+
+    const disabledFeature = await readPublished(disabledFeatureAppId);
+    expect(disabledFeature.version.chatConfig?.questionGuide?.modelId).toBe(activeLlm.modelId);
+    expect(disabledFeature.version.resources).toEqual([{ type: 'model', id: textLlm.modelId }]);
   });
 });

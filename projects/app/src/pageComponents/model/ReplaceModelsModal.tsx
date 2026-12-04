@@ -3,7 +3,6 @@ import { useUnmountedRef } from 'ahooks';
 import {
   Box,
   Button,
-  Checkbox,
   Flex,
   Grid,
   HStack,
@@ -169,7 +168,6 @@ export default function ReplaceModelsModal({
   const [invalidTargets, setInvalidTargets] = useState<Partial<InvalidTargets>>({});
   const [disabledTargets, setDisabledTargets] = useState<Record<string, string | undefined>>({});
   const [upcomingTargets, setUpcomingTargets] = useState<Record<string, string | undefined>>({});
-  const [disableSourceModels, setDisableSourceModels] = useState(true);
   const [submission, setSubmission] = useState<Submission>();
   const submitLock = useRef(false);
   const isUnmounted = useUnmountedRef();
@@ -246,20 +244,17 @@ export default function ReplaceModelsModal({
 
   const buildSpecificBody = ({
     rows,
-    mode,
-    disableSources
+    mode
   }: {
     rows: ReplacementRow[];
     mode: Exclude<ReplaceModelReferencesBody['mode'], 'invalid'>;
-    disableSources: boolean;
   }): ReplaceModelReferencesBody | undefined => {
     const replacements = rows.flatMap(({ sourceModelId, targetModelId }) =>
       sourceModelId && targetModelId ? [{ sourceModelId, targetModelId }] : []
     );
     return ReplaceModelReferencesBodySchema.safeParse({
       mode,
-      replacements,
-      disableSourceModels: disableSources
+      replacements
     }).data;
   };
 
@@ -276,8 +271,7 @@ export default function ReplaceModelsModal({
     }
     return buildSpecificBody({
       rows: activeTab === 'all' ? allRows : fixedRows,
-      mode: activeTab === 'all' ? 'specific' : activeTab,
-      disableSources: activeTab !== 'disabled' && disableSourceModels
+      mode: activeTab === 'all' ? 'specific' : activeTab
     });
   })();
 
@@ -354,7 +348,7 @@ export default function ReplaceModelsModal({
     onTargetChange: (sourceModelId: string, targetModelId: string) => void;
   }) => {
     if (!sources) return null;
-    if (loading) return <MyBox isLoading minH="160px" />;
+    if (loading) return <MyBox isLoading h="100%" minH="160px" />;
     if (error) {
       return (
         <Button variant="link" onClick={onRetry}>
@@ -363,7 +357,17 @@ export default function ReplaceModelsModal({
       );
     }
     if (!rows.length) {
-      return <EmptyTip mt={0} pt={8} pb={6} textGap={4} iconSize="72px" text={emptyText} />;
+      return (
+        <EmptyTip
+          mt={0}
+          h="100%"
+          justifyContent="center"
+          py={6}
+          textGap={4}
+          iconSize="72px"
+          text={emptyText}
+        />
+      );
     }
 
     // 固定行只有设置了目标才进入本批替换。被其他行选为目标的源行暂时不能参与替换。
@@ -585,7 +589,7 @@ export default function ReplaceModelsModal({
   const invalidPanel = sources && (
     <>
       {statusLoading || invalidQuery.loading ? (
-        <MyBox isLoading minH="160px" />
+        <MyBox isLoading h="100%" minH="160px" />
       ) : invalidQuery.error ? (
         <Button variant="link" onClick={invalidQuery.refresh}>
           {t('config_model:replace_impact_retry')}
@@ -593,8 +597,9 @@ export default function ReplaceModelsModal({
       ) : !invalidQuery.data?.items.length ? (
         <EmptyTip
           mt={0}
-          pt={8}
-          pb={6}
+          h="100%"
+          justifyContent="center"
+          py={6}
           textGap={4}
           iconSize="72px"
           text={t('config_model:replace_no_invalid_models')}
@@ -643,14 +648,13 @@ export default function ReplaceModelsModal({
     </>
   );
 
-  const showDisableCheckbox =
-    sources && (activeTab === 'all' || (activeTab === 'upcoming' && fixedRows.length > 0));
-
   return (
     <>
       <MyModal
         size="lg"
         isCentered
+        h="600px"
+        maxH="80vh"
         borderRadius="10px"
         title={title}
         aria-label={title}
@@ -659,21 +663,10 @@ export default function ReplaceModelsModal({
         closeOnOverlayClick={!submitting}
         showCloseButton={!submitting}
         onClose={submitting ? undefined : onClose}
-        bodyStyles={{ pt: 2, minH: statusLoading ? '140px' : undefined }}
+        bodyStyles={{ pt: 2, overflow: 'hidden' }}
         footerStyles={{ align: 'center' }}
         footer={
           <>
-            {showDisableCheckbox && (
-              <Checkbox
-                mr="auto"
-                size="sm"
-                isChecked={disableSourceModels}
-                isDisabled={submitting}
-                onChange={(e) => setDisableSourceModels(e.target.checked)}
-              >
-                {t('config_model:replace_disable_sources')}
-              </Checkbox>
-            )}
             <Button
               minW="64px"
               size="sm"
@@ -695,16 +688,25 @@ export default function ReplaceModelsModal({
           </>
         }
       >
-        <Text color="myGray.500" mb={6}>
+        <Text color="myGray.500" mb={6} flexShrink={0}>
           {t('config_model:replace_intro')}
         </Text>
         {!!statusQuery.error && (
-          <Button variant="link" onClick={statusQuery.refresh}>
+          <Button
+            variant="link"
+            alignSelf="flex-start"
+            flexShrink={0}
+            onClick={statusQuery.refresh}
+          >
             {t('config_model:replace_impact_retry')}
           </Button>
         )}
         {sources && (
           <Tabs
+            display="flex"
+            flexDirection="column"
+            flex="1 1 0"
+            minH={0}
             colorScheme="primary"
             isFitted
             isLazy
@@ -713,7 +715,7 @@ export default function ReplaceModelsModal({
               if (!submitting) setSelectedTab(replaceTabs[index]?.value ?? 'all');
             }}
           >
-            <TabList borderBottomWidth="1px" borderColor="myGray.250" mb={2}>
+            <TabList flexShrink={0} borderBottomWidth="1px" borderColor="myGray.250" mb={2}>
               {replaceTabs.map(({ value, label }) => {
                 const hasDot = value !== 'all' && !!badges?.[value];
                 return (
@@ -732,10 +734,14 @@ export default function ReplaceModelsModal({
                 );
               })}
             </TabList>
-            <TabPanels>
-              <TabPanel p={0}>{allPanel}</TabPanel>
-              <TabPanel p={0}>{invalidPanel}</TabPanel>
-              <TabPanel p={0}>
+            <TabPanels flex="1 1 0" minH={0} overflowY="auto">
+              <TabPanel p={0} h="100%">
+                {allPanel}
+              </TabPanel>
+              <TabPanel p={0} h="100%">
+                {invalidPanel}
+              </TabPanel>
+              <TabPanel p={0} h="100%">
                 {activeTab === 'disabled' &&
                   renderFixedRowsPanel({
                     rows: fixedRows,
@@ -752,7 +758,7 @@ export default function ReplaceModelsModal({
                       }))
                   })}
               </TabPanel>
-              <TabPanel p={0}>
+              <TabPanel p={0} h="100%">
                 {activeTab === 'upcoming' &&
                   renderFixedRowsPanel({
                     rows: fixedRows,
