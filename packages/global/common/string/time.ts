@@ -79,8 +79,9 @@ export const formatTimeToChatItemTime = (time: Date) => {
 };
 
 /* cron time parse */
-/** 解析 Cron 表达式字段；空串或非法表达式返回 null。 */
-export const cronParser2Fields = (cronString: string) => {
+/** 解析 Cron 表达式字段；缺失、非字符串、空串或非法表达式返回 null。 */
+export const cronParser2Fields = (cronString?: unknown) => {
+  if (typeof cronString !== 'string') return null;
   const trimmedCron = cronString.trim();
   if (!trimmedCron) return null;
 
@@ -92,16 +93,16 @@ export const cronParser2Fields = (cronString: string) => {
   }
 };
 
-/** 严格按 Cron 表达式和时区计算下一次触发时间；表达式或时区非法时返回 null。 */
-export const parseCronNextTime = ({
-  cronString,
-  timezone
-}: {
-  cronString: string;
-  timezone: string;
+/** 严格按 Cron 表达式和时区计算下一次触发时间；字段缺失、非字符串、表达式或时区非法时返回 null。 */
+export const parseCronNextTime = (config?: {
+  cronString?: unknown;
+  timezone?: unknown;
 }): Date | null => {
-  const trimmedCron = cronString.trim();
-  const trimmedTimezone = timezone.trim();
+  if (typeof config?.cronString !== 'string' || typeof config?.timezone !== 'string') {
+    return null;
+  }
+  const trimmedCron = config.cronString.trim();
+  const trimmedTimezone = config.timezone.trim();
   if (!trimmedCron || !trimmedTimezone) return null;
 
   try {
@@ -126,8 +127,5 @@ export const getNextTimeByCronStringAndTimezone = ({
   timezone: string;
 }) => {
   const nextTime = parseCronNextTime({ cronString, timezone });
-  if (nextTime) return nextTime;
-
-  console.log(`getNextTimeByCronStringAndTimezone error: ${cronString}`);
-  return new Date();
+  return nextTime ?? new Date();
 };

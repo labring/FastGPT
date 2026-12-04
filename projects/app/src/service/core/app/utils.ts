@@ -1,5 +1,5 @@
 import { getErrText } from '@fastgpt/global/common/error/utils';
-import { parseCronNextTime } from '@fastgpt/global/common/string/time';
+import { cronParser2Fields, parseCronNextTime } from '@fastgpt/global/common/string/time';
 import { getNanoid } from '@fastgpt/global/common/string/tools';
 import { batchRun, retryFn } from '@fastgpt/global/common/system/utils';
 import {
@@ -60,11 +60,21 @@ export const getScheduleTriggerApp = async () => {
   });
   logger.info('Schedule trigger scan completed', { dueCount: apps.length, startAt });
 
+  /** 绑定扫描时的发布版本、调度配置和到期时间，避免并发重新发布后被旧回写/清理覆盖。 */
+  const buildScheduleMatchFilter = (app: (typeof apps)[number]) => ({
+    _id: app._id,
+    publishedVersionId: app.publishedVersionId ?? null,
+    scheduledTriggerNextTime: app.scheduledTriggerNextTime,
+    'scheduledTriggerConfig.cronString': app.scheduledTriggerConfig?.cronString ?? null,
+    'scheduledTriggerConfig.timezone': app.scheduledTriggerConfig?.timezone ?? null
+  });
+
   // 2. Run apps
   await batchRun({
     arr: apps,
     fn: async (app) => {
       if (!app.scheduledTriggerConfig) return;
+      const scheduleMatchFilter = buildScheduleMatchFilter(app);
 
       // 历史或外部写入的非法 Cron/时区直接摘除下次触发时间，避免调度器死循环空转。
       if (!parseCronNextTime(app.scheduledTriggerConfig)) {
@@ -72,12 +82,13 @@ export const getScheduleTriggerApp = async () => {
           appId: app._id,
           appName: app.name,
           teamId: app.teamId,
-          scheduledTriggerConfig: app.scheduledTriggerConfig
+          invalidField: !cronParser2Fields(app.scheduledTriggerConfig.cronString)
+            ? 'cronString'
+            : 'timezone'
         });
-        await MongoApp.updateOne(
-          { _id: app._id },
-          { $unset: { scheduledTriggerNextTime: '' } }
-        ).catch((err) => {
+        await MongoApp.updateOne(scheduleMatchFilter, {
+          $unset: { scheduledTriggerNextTime: '' }
+        }).catch((err) => {
           logger.error('Schedule trigger disable invalid next time failed', {
             error: err,
             appId: app._id,
@@ -268,12 +279,13 @@ export const getScheduleTriggerApp = async () => {
           await (
             nextTime
               ? retryFn(() =>
-                  MongoApp.updateOne(
-                    { _id: app._id },
-                    { $set: { scheduledTriggerNextTime: nextTime } }
-                  )
+                  MongoApp.updateOne(scheduleMatchFilter, {
+                    $set: { scheduledTriggerNextTime: nextTime }
+                  })
                 )
-              : MongoApp.updateOne({ _id: app._id }, { $unset: { scheduledTriggerNextTime: '' } })
+              : MongoApp.updateOne(scheduleMatchFilter, {
+                  $unset: { scheduledTriggerNextTime: '' }
+                })
           ).catch((err) => {
             logger.error('Schedule trigger update next time failed', {
               error: err,

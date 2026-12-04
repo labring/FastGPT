@@ -204,11 +204,13 @@ describe('cronParser2Fields', () => {
     expect(result).toHaveProperty('dayOfWeek');
   });
 
-  it('should return null for invalid cron expression', () => {
+  it('should return null for invalid, empty, missing, or non-string cron expression', () => {
     expect(cronParser2Fields('invalid cron')).toBeNull();
     expect(cronParser2Fields('0 */0 * * *')).toBeNull();
     expect(cronParser2Fields('')).toBeNull();
     expect(cronParser2Fields('   ')).toBeNull();
+    expect(cronParser2Fields(undefined)).toBeNull();
+    expect(cronParser2Fields(123)).toBeNull();
   });
 
   it('should parse complex cron expression', () => {
@@ -231,10 +233,19 @@ describe('parseCronNextTime', () => {
     expect(result!.getTime()).toBeGreaterThan(Date.now());
   });
 
-  it('should return null for invalid cron expression, empty cron, or invalid timezone', () => {
+  it('should return null for invalid, empty, missing, or non-string cron/timezone', () => {
+    expect(parseCronNextTime(undefined)).toBeNull();
     expect(parseCronNextTime({ cronString: '0 */0 * * *', timezone: 'Asia/Shanghai' })).toBeNull();
     expect(parseCronNextTime({ cronString: '', timezone: 'Asia/Shanghai' })).toBeNull();
     expect(parseCronNextTime({ cronString: '   ', timezone: 'UTC' })).toBeNull();
+    expect(parseCronNextTime({ cronString: '0 0 * * *' })).toBeNull();
+    expect(parseCronNextTime({ timezone: 'Asia/Shanghai' })).toBeNull();
+    expect(
+      parseCronNextTime({
+        cronString: '0 0 * * *',
+        timezone: 8
+      })
+    ).toBeNull();
     expect(parseCronNextTime({ cronString: '0 0 * * *', timezone: 'Invalid/Zone' })).toBeNull();
     expect(parseCronNextTime({ cronString: '0 0 * * *', timezone: '' })).toBeNull();
   });
