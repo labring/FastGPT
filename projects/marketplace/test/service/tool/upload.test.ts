@@ -8,16 +8,14 @@ const sdkMocks = vi.hoisted(() => ({
 const repoMocks = vi.hoisted(() => ({
   publishToolVersion: vi.fn(
     async ({
-      uploadObjects,
-      createRecord
+      record,
+      uploadObjects
     }: {
-      pluginId: string;
-      version: string;
-      uploadObjects: () => Promise<void>;
-      createRecord: () => unknown;
+      record: Record<string, unknown>;
+      uploadObjects?: () => Promise<void>;
     }) => {
-      await uploadObjects();
-      return createRecord();
+      await uploadObjects?.();
+      return record;
     }
   )
 }));
@@ -25,11 +23,28 @@ const repoMocks = vi.hoisted(() => ({
 const s3Mocks = vi.hoisted(() => ({
   getPkgFilename: vi.fn(({ pluginId, version, etag }) => `${pluginId}@${version}@${etag}.pkg`),
   getPkgDownloadURLByKey: vi.fn((key: string) => `https://cdn.example.com/${key}`),
-  getPkgObjectKey: vi.fn(({ source, pluginId, version, filename }) =>
-    source && filename ? `pkgs/${source}/${filename}` : `pkgs/${pluginId}/${version}.pkg`
+  getPkgObjectKey: vi.fn(({ source, pluginId, version, filename, publishId }) =>
+    publishId
+      ? source && filename
+        ? `pkgs/${source}/${publishId}/${filename}`
+        : `pkgs/${pluginId}/${publishId}/${version}.pkg`
+      : source && filename
+        ? `pkgs/${source}/${filename}`
+        : `pkgs/${pluginId}/${version}.pkg`
   ),
-  getPluginAssetObjectKey: vi.fn(({ source, pluginId, version, etag, filePath }) =>
-    [source ?? 'assets', pluginId, version, etag, ...filePath].join('/')
+  getPluginAssetObjectKey: vi.fn(({ source, pluginId, version, etag, publishId, filePath }) =>
+    publishId
+      ? [
+          source ?? 'system',
+          'plugin',
+          'revisions',
+          publishId,
+          pluginId,
+          version,
+          etag,
+          ...filePath
+        ].join('/')
+      : [source ?? 'assets', pluginId, version, etag, ...filePath].join('/')
   ),
   getPublicURLByKey: vi.fn((key: string) => `https://cdn.example.com/${key}`),
   uploadBufferToS3: vi.fn(),
@@ -83,16 +98,14 @@ describe('uploadMarketplacePkg', () => {
     repoMocks.publishToolVersion.mockReset();
     repoMocks.publishToolVersion.mockImplementation(
       async ({
-        uploadObjects,
-        createRecord
+        record,
+        uploadObjects
       }: {
-        pluginId: string;
-        version: string;
-        uploadObjects: () => Promise<void>;
-        createRecord: () => unknown;
+        record: Record<string, unknown>;
+        uploadObjects?: () => Promise<void>;
       }) => {
-        await uploadObjects();
-        return createRecord();
+        await uploadObjects?.();
+        return record;
       }
     );
     Object.values(s3Mocks).forEach((mock) => {
@@ -124,11 +137,11 @@ describe('uploadMarketplacePkg', () => {
     s3Mocks.uploadBufferToS3.mockResolvedValue(undefined);
     dataMocks.refreshToolList.mockResolvedValue(undefined);
 
-    let publishedRecord: unknown;
-    repoMocks.publishToolVersion.mockImplementationOnce(async ({ uploadObjects, createRecord }) => {
-      await uploadObjects();
-      publishedRecord = createRecord();
-      return publishedRecord;
+    let publishedRecord: Record<string, unknown> | undefined;
+    repoMocks.publishToolVersion.mockImplementationOnce(async ({ record, uploadObjects }) => {
+      await uploadObjects?.();
+      publishedRecord = record;
+      return record;
     });
 
     const { uploadMarketplacePkg } = await import('../../../src/service/tool/upload');
@@ -137,39 +150,44 @@ describe('uploadMarketplacePkg', () => {
       source: 'official'
     });
 
+    const publishId = String(publishedRecord?.publishId ?? '');
+    expect(publishId.length).toBeGreaterThan(0);
+
     expect(sdkMocks.parsePkg).toHaveBeenCalledWith({
       input: Buffer.from('pkg'),
       getAccessURL: expect.any(Function)
     });
     expect(s3Mocks.uploadPkgToS3).toHaveBeenCalledWith({
-      objectKey: 'pkgs/official/tool-a@1.2.3@etag-123.pkg',
+      objectKey: `pkgs/official/${publishId}/tool-a@1.2.3@etag-123.pkg`,
       buffer: Buffer.from('pkg'),
       filename: 'tool-a@1.2.3@etag-123.pkg'
     });
     expect(s3Mocks.uploadBufferToS3).toHaveBeenCalledTimes(5);
     expect(s3Mocks.uploadBufferToS3).toHaveBeenCalledWith({
-      objectKey: 'official/tool-a/1.2.3/etag-123/README.md',
+      objectKey: `official/plugin/revisions/${publishId}/tool-a/1.2.3/etag-123/README.md`,
       buffer: Buffer.from('# readme'),
       filename: 'README.md',
       contentType: 'text/plain'
     });
     expect(s3Mocks.uploadBufferToS3).toHaveBeenCalledWith({
-      objectKey: 'official/tool-a/1.2.3/etag-123/README.en.md',
+      objectKey: `official/plugin/revisions/${publishId}/tool-a/1.2.3/etag-123/README.en.md`,
       buffer: Buffer.from('# English readme'),
       filename: 'README.en.md',
       contentType: 'text/plain'
     });
     expect(s3Mocks.uploadBufferToS3).toHaveBeenCalledWith({
-      objectKey: 'official/tool-a/1.2.3/etag-123/README.zh-CN.md',
+      objectKey: `official/plugin/revisions/${publishId}/tool-a/1.2.3/etag-123/README.zh-CN.md`,
       buffer: Buffer.from('# 中文 readme'),
       filename: 'README.zh-CN.md',
       contentType: 'text/plain'
     });
     expect(repoMocks.publishToolVersion).toHaveBeenCalledWith({
-      pluginId: 'tool-a',
-      version: '1.2.3',
-      uploadObjects: expect.any(Function),
-      createRecord: expect.any(Function)
+      record: expect.objectContaining({
+        pluginId: 'tool-a',
+        version: '1.2.3',
+        publishId
+      }),
+      uploadObjects: expect.any(Function)
     });
     expect(publishedRecord).toEqual(
       expect.objectContaining({
@@ -178,8 +196,9 @@ describe('uploadMarketplacePkg', () => {
         version: '1.2.3',
         etag: 'etag-123',
         source: 'official',
-        downloadObjectKey: 'pkgs/official/tool-a@1.2.3@etag-123.pkg',
-        downloadUrl: 'https://cdn.example.com/pkgs/official/tool-a@1.2.3@etag-123.pkg',
+        publishId,
+        downloadObjectKey: `pkgs/official/${publishId}/tool-a@1.2.3@etag-123.pkg`,
+        downloadUrl: `https://cdn.example.com/pkgs/official/${publishId}/tool-a@1.2.3@etag-123.pkg`,
         readmeUrl: 'https://cdn.example.com/assets/tool-a/README.md',
         readmeUrls: {
           en: 'https://cdn.example.com/assets/tool-a/README.en.md',
@@ -195,7 +214,7 @@ describe('uploadMarketplacePkg', () => {
       version: '1.2.3',
       etag: 'etag-123',
       source: 'official',
-      downloadUrl: 'https://cdn.example.com/pkgs/official/tool-a@1.2.3@etag-123.pkg',
+      downloadUrl: `https://cdn.example.com/pkgs/official/${publishId}/tool-a@1.2.3@etag-123.pkg`,
       tool
     });
   });
@@ -213,6 +232,7 @@ describe('uploadMarketplacePkg', () => {
     ]);
 
     const s3Objects = new Map<string, string>();
+    let writtenPkgKey = '';
     let resolvePkgUpload!: () => void;
     const pkgUploadDeferred = new Promise<void>((resolve) => {
       resolvePkgUpload = resolve;
@@ -222,6 +242,7 @@ describe('uploadMarketplacePkg', () => {
     s3Mocks.uploadPkgToS3.mockImplementationOnce(async ({ objectKey }: { objectKey: string }) => {
       events.push('pkg:start');
       await pkgUploadDeferred;
+      writtenPkgKey = objectKey;
       s3Objects.set(objectKey, 'late-pkg');
       events.push('pkg:written');
     });
@@ -231,13 +252,13 @@ describe('uploadMarketplacePkg', () => {
     });
 
     let lockReleased = false;
-    let createRecordCalled = false;
-    repoMocks.publishToolVersion.mockImplementationOnce(async ({ uploadObjects, createRecord }) => {
+    let committed = false;
+    repoMocks.publishToolVersion.mockImplementationOnce(async ({ record, uploadObjects }) => {
       events.push('lock:acquired');
       try {
-        await uploadObjects();
-        createRecordCalled = true;
-        return createRecord();
+        await uploadObjects?.();
+        committed = true;
+        return record;
       } finally {
         lockReleased = true;
         events.push('lock:released');
@@ -277,7 +298,7 @@ describe('uploadMarketplacePkg', () => {
       expect((outcome.error as Error).message).toBe('Asset upload failed');
     }
     expect(lockReleased).toBe(true);
-    expect(createRecordCalled).toBe(false);
+    expect(committed).toBe(false);
     expect(dataMocks.refreshToolList).not.toHaveBeenCalled();
     expect(events).toEqual([
       'lock:acquired',
@@ -288,7 +309,8 @@ describe('uploadMarketplacePkg', () => {
     ]);
 
     // 模拟锁释放后紧接着的删除清理：由于所有在途写入已结束，清理后对象不会再次出现。
-    s3Objects.delete('pkgs/official/tool-a@1.2.3@etag-123.pkg');
+    expect(writtenPkgKey).toContain('pkgs/official/');
+    s3Objects.delete(writtenPkgKey);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(s3Objects.size).toBe(0);
   });

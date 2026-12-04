@@ -337,4 +337,60 @@ describe('withMarketplaceVersionLock', () => {
       })
     );
   });
+
+  it('keeps default renew interval strictly below TTL / 3 and clamps oversized custom intervals', async () => {
+    setupInMemoryLockStore();
+    const {
+      DEFAULT_VERSION_LOCK_RENEW_INTERVAL_MS,
+      DEFAULT_VERSION_LOCK_TTL_MS,
+      withMarketplaceVersionLock
+    } = await import('../../../src/service/plugin/versionLock');
+
+    expect(DEFAULT_VERSION_LOCK_RENEW_INTERVAL_MS).toBeLessThan(DEFAULT_VERSION_LOCK_TTL_MS / 3);
+
+    // 传入大于 TTL / 3 的 renewIntervalMs 时，仍应被收紧到严格小于 TTL / 3 并按期续租。
+    await withMarketplaceVersionLock(
+      {
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        ttlMs: 90,
+        renewIntervalMs: 80
+      },
+      async ({ assertLeaseValid }) => {
+        await new Promise((resolve) => setTimeout(resolve, 110));
+        assertLeaseValid();
+      }
+    );
+  });
+
+  it('rejects assertLeaseHeld immediately when lock was preempted on server before local timer fires', async () => {
+    const { docs } = setupInMemoryLockStore();
+    const { MarketplaceVersionLockLostError, withMarketplaceVersionLock } =
+      await import('../../../src/service/plugin/versionLock');
+
+    await expect(
+      withMarketplaceVersionLock(
+        {
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          ttlMs: 30_000,
+          renewIntervalMs: 8_000
+        },
+        async ({ lockKey, assertLeaseHeld }) => {
+          // 模拟服务端锁已被其他持有者接管，此时本地 leaseDeadline 远未到期且定时续租尚未触发。
+          docs.set(lockKey, {
+            _id: lockKey,
+            ownerToken: 'other-owner',
+            expiredTime: new Date(Date.now() + 30_000)
+          });
+
+          await assertLeaseHeld();
+        }
+      )
+    ).rejects.toSatisfy(
+      (err: unknown) => err instanceof MarketplaceVersionLockLostError && err.status === 503
+    );
+
+    expect(docs.get(JSON.stringify(['tool-a', '1.0.0']))?.ownerToken).toBe('other-owner');
+  });
 });

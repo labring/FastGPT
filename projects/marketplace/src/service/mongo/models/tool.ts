@@ -15,6 +15,7 @@ export const MarketplaceToolIndexZodSchema = z.object({
   etag: z.string(),
   source: MarketplacePkgSourceSchema.optional(),
   filename: z.string().optional(),
+  publishId: z.string().optional(),
   createTime: z.coerce.date(),
   updateTime: z.coerce.date()
 });
@@ -43,6 +44,7 @@ const marketplaceToolSchema = new Schema(
     etag: { type: String, required: true },
     source: { type: String, required: true, default: MarketplaceOfficialSource },
     filename: { type: String },
+    publishId: { type: String },
     createTime: { type: Date, required: true, default: Date.now },
     updateTime: { type: Date, required: true, default: Date.now }
   },

@@ -19,20 +19,43 @@ const s3Mocks = vi.hoisted(() => ({
   downloadBufferFromS3: vi.fn(),
   getPkgDownloadURLByKey: vi.fn((key: string) => `https://cdn.example.com/${key}`),
   getPkgFilename: vi.fn(({ pluginId, version, etag }) => `${pluginId}@${version}@${etag}.pkg`),
-  getPkgObjectKey: vi.fn(({ source, pluginId, version, filename }) =>
-    source && filename ? `pkgs/${source}/${filename}` : `pkgs/${pluginId}/${version}.pkg`
+  getPkgObjectKey: vi.fn(({ source, pluginId, version, filename, publishId }) =>
+    publishId
+      ? source && filename
+        ? `pkgs/${source}/${publishId}/${filename}`
+        : `pkgs/${pluginId}/${publishId}/${version}.pkg`
+      : source && filename
+        ? `pkgs/${source}/${filename}`
+        : `pkgs/${pluginId}/${version}.pkg`
   ),
-  getPluginAssetObjectKey: vi.fn(({ source, pluginId, version, etag, filePath }) =>
-    [source ?? 'assets', pluginId, version, etag, ...filePath].join('/')
+  getPluginAssetObjectKey: vi.fn(({ source, pluginId, version, etag, publishId, filePath }) =>
+    publishId
+      ? [
+          source ?? 'system',
+          'plugin',
+          'revisions',
+          publishId,
+          pluginId,
+          version,
+          etag,
+          ...filePath
+        ].join('/')
+      : [source ?? 'assets', pluginId, version, etag, ...filePath].join('/')
   ),
-  getPluginAssetPrefix: vi.fn(({ source, pluginId, version, etag }) =>
-    [source ?? 'assets', pluginId, version, etag].join('/')
+  getPluginAssetPrefix: vi.fn(({ source, pluginId, version, etag, publishId }) =>
+    publishId
+      ? [source ?? 'system', 'plugin', 'revisions', publishId, pluginId, version, etag].join('/')
+      : [source ?? 'assets', pluginId, version, etag].join('/')
   ),
   getPublicURLByKey: vi.fn((key: string) => `https://cdn.example.com/${key}`),
-  getToolManifestObjectKey: vi.fn(({ source, pluginId, version }) =>
+  getToolManifestObjectKey: vi.fn(({ source, pluginId, version, publishId }) =>
     source
-      ? `marketplace/tools/${source}/${pluginId}/${version}.json`
-      : `marketplace/tools/${pluginId}/${version}.json`
+      ? publishId
+        ? `marketplace/tools/${source}/${pluginId}/${version}/${publishId}.json`
+        : `marketplace/tools/${source}/${pluginId}/${version}.json`
+      : publishId
+        ? `marketplace/tools/${pluginId}/${version}/${publishId}.json`
+        : `marketplace/tools/${pluginId}/${version}.json`
   ),
   uploadJsonToS3: vi.fn()
 }));
@@ -90,7 +113,8 @@ const createIndex = ({
   version = '1.0.0',
   etag = `etag-${version}`,
   source,
-  filename
+  filename,
+  publishId
 }: {
   type?: 'tool' | 'moderation';
   pluginId?: string;
@@ -98,6 +122,7 @@ const createIndex = ({
   etag?: string;
   source?: string;
   filename?: string;
+  publishId?: string;
 } = {}) => ({
   type,
   pluginId,
@@ -105,27 +130,36 @@ const createIndex = ({
   etag,
   ...(source ? { source } : {}),
   ...(filename ? { filename } : {}),
+  ...(publishId ? { publishId } : {}),
   createTime: new Date('2024-01-01T00:00:00.000Z'),
   updateTime: new Date('2024-01-02T00:00:00.000Z')
 });
 
-const createManifest = (index = createIndex()) => ({
-  ...index,
-  tool: {
-    type: 'tool',
-    pluginId: index.pluginId,
-    version: index.version,
-    etag: index.etag,
-    name: { en: index.pluginId },
-    description: { en: `${index.pluginId} description` }
-  },
-  downloadObjectKey: `pkgs/${index.pluginId}/${index.version}.pkg`,
-  downloadUrl: `https://cdn.example.com/${index.pluginId}/${index.version}.pkg`,
-  readmeUrl: `https://cdn.example.com/${index.pluginId}/README.md`,
-  filename: `${index.pluginId}@${index.version}@${index.etag}.pkg`,
-  source: index.source ?? 'official',
-  size: 10
-});
+const createManifest = (index = createIndex(), publishId = index.publishId ?? 'pub-default') => {
+  const source = index.source ?? 'official';
+  const filename = index.filename ?? `${index.pluginId}@${index.version}@${index.etag}.pkg`;
+  const downloadObjectKey = publishId
+    ? `pkgs/${source}/${publishId}/${filename}`
+    : `pkgs/${index.pluginId}/${index.version}.pkg`;
+  return {
+    ...index,
+    publishId,
+    tool: {
+      type: index.type,
+      pluginId: index.pluginId,
+      version: index.version,
+      etag: index.etag,
+      name: { en: index.pluginId },
+      description: { en: `${index.pluginId} description` }
+    },
+    downloadObjectKey,
+    downloadUrl: `https://cdn.example.com/${downloadObjectKey}`,
+    readmeUrl: `https://cdn.example.com/${index.pluginId}/README.md`,
+    filename,
+    source,
+    size: 10
+  };
+};
 
 const mockLean = (value: unknown) => ({ lean: vi.fn().mockResolvedValue(value) });
 
@@ -231,6 +265,8 @@ const setupInMemoryVersionLockStore = () => {
 };
 
 describe('PluginRepo', () => {
+  let activeLockDocs: Map<string, { _id: string; ownerToken: string; expiredTime: Date }>;
+
   beforeEach(() => {
     modelMocks.find.mockReset();
     modelMocks.findOne.mockReset();
@@ -239,7 +275,7 @@ describe('PluginRepo', () => {
     modelMocks.deleteOne.mockReset();
     lockModelMocks.findOneAndUpdate.mockReset();
     lockModelMocks.deleteOne.mockReset();
-    setupInMemoryVersionLockStore();
+    activeLockDocs = setupInMemoryVersionLockStore();
     Object.values(s3Mocks).forEach((mock) => {
       if (typeof mock === 'function' && 'mockClear' in mock) {
         mock.mockClear();
@@ -346,23 +382,25 @@ describe('PluginRepo', () => {
     });
   });
 
-  it('publishes manifest index and deletes old assets when etag changes', async () => {
+  it('publishes manifest index under publishId and cleans up superseded revision objects', async () => {
     const existing = createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'old-etag' });
     const record = createManifest(
       createIndex({
         pluginId: 'tool-a',
         version: '1.0.0',
         etag: 'new-etag',
-        source: 'official'
+        source: 'official',
+        publishId: 'pub-1'
       })
     );
     modelMocks.findOne.mockReturnValue(mockLean(existing));
     modelMocks.updateOne.mockResolvedValue({ acknowledged: true });
     s3Mocks.uploadJsonToS3.mockResolvedValue(undefined);
+    s3Mocks.deleteObjectFromS3.mockResolvedValue(undefined);
     s3Mocks.deleteObjectsByPrefixFromS3.mockResolvedValue({ keys: [] });
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
-    await new PluginRepo().publishToolManifest(record);
+    await new PluginRepo().publishToolVersion({ record });
 
     const indexFilter = {
       pluginId: 'tool-a',
@@ -371,7 +409,7 @@ describe('PluginRepo', () => {
 
     expect(modelMocks.findOne).toHaveBeenCalledWith(indexFilter);
     expect(s3Mocks.uploadJsonToS3).toHaveBeenCalledWith({
-      objectKey: 'marketplace/tools/official/tool-a/1.0.0.json',
+      objectKey: 'marketplace/tools/official/tool-a/1.0.0/pub-1.json',
       data: {
         ...record,
         createTime: existing.createTime
@@ -383,30 +421,42 @@ describe('PluginRepo', () => {
         version: '1.0.0'
       },
       expect.objectContaining({
-        $set: expect.objectContaining({ etag: 'new-etag', source: 'official' }),
+        $set: expect.objectContaining({
+          etag: 'new-etag',
+          source: 'official',
+          publishId: 'pub-1'
+        }),
         $setOnInsert: { createTime: existing.createTime }
       }),
       { strict: false, upsert: true }
     );
+    expect(s3Mocks.deleteObjectFromS3).toHaveBeenCalledWith('marketplace/tools/tool-a/1.0.0.json');
+    expect(s3Mocks.deleteObjectFromS3).toHaveBeenCalledWith('pkgs/tool-a/1.0.0.pkg');
     expect(s3Mocks.deleteObjectsByPrefixFromS3).toHaveBeenCalledWith(
       'assets/tool-a/1.0.0/old-etag/'
     );
   });
 
-  it('reports failed asset keys without failing a completed manifest publish', async () => {
+  it('reports failed asset keys without failing a completed version publish', async () => {
     const existing = createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'old-etag' });
     const record = createManifest(
-      createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'new-etag' })
+      createIndex({ pluginId: 'tool-a', version: '1.0.0', etag: 'new-etag', publishId: 'pub-2' })
     );
     modelMocks.findOne.mockReturnValue(mockLean(existing));
     modelMocks.updateOne.mockResolvedValue({ acknowledged: true });
     s3Mocks.uploadJsonToS3.mockResolvedValue(undefined);
+    s3Mocks.deleteObjectFromS3.mockResolvedValue(undefined);
     s3Mocks.deleteObjectsByPrefixFromS3.mockResolvedValue({
       keys: ['assets/tool-a/1.0.0/old-etag/failed.svg']
     });
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
-    await expect(new PluginRepo().publishToolManifest(record)).resolves.toBeUndefined();
+    await expect(new PluginRepo().publishToolVersion({ record })).resolves.toMatchObject({
+      pluginId: 'tool-a',
+      version: '1.0.0',
+      etag: 'new-etag',
+      publishId: 'pub-2'
+    });
 
     expect(loggerMocks.warning).toHaveBeenCalledWith(
       'Delete old marketplace tool assets partially failed',
@@ -422,9 +472,11 @@ describe('PluginRepo', () => {
         pluginId: 'tool-a',
         version: '2.0.0',
         etag: 'new-etag',
-        source: 'community'
+        source: 'community',
+        publishId: 'pub-3'
       })
     );
+    const uploadObjects = vi.fn();
 
     modelMocks.findOne
       .mockReturnValueOnce(mockLean(null))
@@ -434,7 +486,7 @@ describe('PluginRepo', () => {
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
 
-    await expect(new PluginRepo().publishToolManifest(record)).rejects.toThrow(
+    await expect(new PluginRepo().publishToolVersion({ record, uploadObjects })).rejects.toThrow(
       'Marketplace toolId already exists: tool-a'
     );
 
@@ -442,6 +494,7 @@ describe('PluginRepo', () => {
       pluginId: 'tool-a',
       source: { $ne: 'community' }
     });
+    expect(uploadObjects).not.toHaveBeenCalled();
     expect(s3Mocks.uploadJsonToS3).not.toHaveBeenCalled();
     expect(modelMocks.updateOne).not.toHaveBeenCalled();
   });
@@ -453,9 +506,11 @@ describe('PluginRepo', () => {
         pluginId: 'tool-a',
         version: '2.0.0',
         etag: 'new-etag',
-        source: 'community'
+        source: 'community',
+        publishId: 'pub-4'
       })
     );
+    const uploadObjects = vi.fn();
 
     modelMocks.findOne.mockReturnValueOnce(mockLean(null)).mockReturnValueOnce(
       mockLean(
@@ -470,7 +525,7 @@ describe('PluginRepo', () => {
 
     const { PluginRepo } = await import('../../../src/service/plugin/repo');
 
-    await expect(new PluginRepo().publishToolManifest(record)).rejects.toThrow(
+    await expect(new PluginRepo().publishToolVersion({ record, uploadObjects })).rejects.toThrow(
       'Marketplace toolId already exists: tool-a'
     );
 
@@ -478,6 +533,7 @@ describe('PluginRepo', () => {
       pluginId: 'tool-a',
       source: { $ne: 'community' }
     });
+    expect(uploadObjects).not.toHaveBeenCalled();
     expect(s3Mocks.uploadJsonToS3).not.toHaveBeenCalled();
     expect(modelMocks.updateOne).not.toHaveBeenCalled();
   });
@@ -732,17 +788,31 @@ describe('PluginRepo', () => {
         version: '1.0.0',
         etag: 'etag-same',
         source: 'official',
-        filename: 'tool-a@1.0.0@etag-same.pkg'
+        filename: 'tool-a@1.0.0@etag-same.pkg',
+        publishId: 'pub-old'
       });
-      const manifest = createManifest(initial);
+      const republishRecord = createManifest(
+        createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-same',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-same.pkg',
+          publishId: 'pub-new'
+        })
+      );
       const { mongoDocs, s3Objects } = setupInMemoryStore([initial]);
 
-      const manifestKey = 'marketplace/tools/official/tool-a/1.0.0.json';
-      const pkgKey = 'pkgs/official/tool-a@1.0.0@etag-same.pkg';
-      const assetKey = 'official/tool-a/1.0.0/etag-same/README.md';
-      s3Objects.set(manifestKey, JSON.stringify(manifest));
-      s3Objects.set(pkgKey, 'old-pkg');
-      s3Objects.set(assetKey, 'old-readme');
+      const oldManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-old.json';
+      const oldPkgKey = 'pkgs/official/pub-old/tool-a@1.0.0@etag-same.pkg';
+      const oldAssetKey = 'official/plugin/revisions/pub-old/tool-a/1.0.0/etag-same/README.md';
+      s3Objects.set(oldManifestKey, JSON.stringify(createManifest(initial)));
+      s3Objects.set(oldPkgKey, 'old-pkg');
+      s3Objects.set(oldAssetKey, 'old-readme');
+
+      const newManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-new.json';
+      const newPkgKey = 'pkgs/official/pub-new/tool-a@1.0.0@etag-same.pkg';
+      const newAssetKey = 'official/plugin/revisions/pub-new/tool-a/1.0.0/etag-same/README.md';
 
       const manifestWritten = createDeferred();
       const releasePublish = createDeferred();
@@ -765,13 +835,11 @@ describe('PluginRepo', () => {
       const writerB = new PluginRepoB();
 
       const uploadPromise = writerA.publishToolVersion({
-        pluginId: 'tool-a',
-        version: '1.0.0',
+        record: republishRecord,
         uploadObjects: async () => {
-          s3Objects.set(pkgKey, 'reuploaded-pkg');
-          s3Objects.set(assetKey, 'reuploaded-readme');
-        },
-        createRecord: () => manifest
+          s3Objects.set(newPkgKey, 'reuploaded-pkg');
+          s3Objects.set(newAssetKey, 'reuploaded-readme');
+        }
       });
 
       await manifestWritten.promise;
@@ -792,17 +860,15 @@ describe('PluginRepo', () => {
       await new Promise((resolve) => setTimeout(resolve, 80));
       expect(deleteFinished).toBe(false);
       // 删除必须等待发布完成，不能在发布提交索引前就删掉刚写入的 Manifest。
-      expect(s3Objects.has(manifestKey)).toBe(true);
-      expect(s3Objects.has(pkgKey)).toBe(true);
+      expect(s3Objects.has(newManifestKey)).toBe(true);
+      expect(s3Objects.has(newPkgKey)).toBe(true);
 
       releasePublish.resolve();
       await Promise.all([uploadPromise, deletePromise]);
 
-      // 最终状态完全一致：索引与对象均已被串行后的删除清理干净，无悬空索引。
+      // 最终状态完全一致：索引与新旧对象均已被清理干净，无悬空索引或泄漏对象。
       expect(mongoDocs.has('tool-a@1.0.0')).toBe(false);
-      expect(s3Objects.has(manifestKey)).toBe(false);
-      expect(s3Objects.has(pkgKey)).toBe(false);
-      expect(s3Objects.has(assetKey)).toBe(false);
+      expect(s3Objects.size).toBe(0);
     });
 
     it('serializes delete and overlapping same-ETag re-upload across two independent module instances (delete first)', async () => {
@@ -811,17 +877,31 @@ describe('PluginRepo', () => {
         version: '1.0.0',
         etag: 'etag-same',
         source: 'official',
-        filename: 'tool-a@1.0.0@etag-same.pkg'
+        filename: 'tool-a@1.0.0@etag-same.pkg',
+        publishId: 'pub-old'
       });
-      const manifest = createManifest(initial);
+      const republishRecord = createManifest(
+        createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-same',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-same.pkg',
+          publishId: 'pub-new'
+        })
+      );
       const { mongoDocs, s3Objects } = setupInMemoryStore([initial]);
 
-      const manifestKey = 'marketplace/tools/official/tool-a/1.0.0.json';
-      const pkgKey = 'pkgs/official/tool-a@1.0.0@etag-same.pkg';
-      const assetKey = 'official/tool-a/1.0.0/etag-same/README.md';
-      s3Objects.set(manifestKey, JSON.stringify(manifest));
-      s3Objects.set(pkgKey, 'old-pkg');
-      s3Objects.set(assetKey, 'old-readme');
+      const oldManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-old.json';
+      const oldPkgKey = 'pkgs/official/pub-old/tool-a@1.0.0@etag-same.pkg';
+      const oldAssetKey = 'official/plugin/revisions/pub-old/tool-a/1.0.0/etag-same/README.md';
+      s3Objects.set(oldManifestKey, JSON.stringify(createManifest(initial)));
+      s3Objects.set(oldPkgKey, 'old-pkg');
+      s3Objects.set(oldAssetKey, 'old-readme');
+
+      const newManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-new.json';
+      const newPkgKey = 'pkgs/official/pub-new/tool-a@1.0.0@etag-same.pkg';
+      const newAssetKey = 'official/plugin/revisions/pub-new/tool-a/1.0.0/etag-same/README.md';
 
       const deleteInProgress = createDeferred();
       const releaseDelete = createDeferred();
@@ -851,31 +931,33 @@ describe('PluginRepo', () => {
 
       let uploadStarted = false;
       const uploadPromise = writerB.publishToolVersion({
-        pluginId: 'tool-a',
-        version: '1.0.0',
+        record: republishRecord,
         uploadObjects: async () => {
           uploadStarted = true;
-          s3Objects.set(pkgKey, 'reuploaded-pkg');
-          s3Objects.set(assetKey, 'reuploaded-readme');
-        },
-        createRecord: () => manifest
+          s3Objects.set(newPkgKey, 'reuploaded-pkg');
+          s3Objects.set(newAssetKey, 'reuploaded-readme');
+        }
       });
 
       try {
         await new Promise((resolve) => setTimeout(resolve, 80));
         // 锁尚未释放，重传不得在删除清理完成前提前写包。
         expect(uploadStarted).toBe(false);
-        expect(s3Objects.get(pkgKey)).not.toBe('reuploaded-pkg');
+        expect(s3Objects.has(newPkgKey)).toBe(false);
       } finally {
         releaseDelete.resolve();
       }
       await Promise.all([deletePromise, uploadPromise]);
 
-      // 删除先完成清理，随后重传写入对象并提交索引：最终索引与全部 S3 对象均完整存在。
+      // 删除先完成清理，随后重传写入新隔离对象并提交索引：最终索引与全部新 S3 对象均完整存在，旧对象已清除。
       expect(mongoDocs.get('tool-a@1.0.0')?.etag).toBe('etag-same');
-      expect(s3Objects.has(manifestKey)).toBe(true);
-      expect(s3Objects.get(pkgKey)).toBe('reuploaded-pkg');
-      expect(s3Objects.get(assetKey)).toBe('reuploaded-readme');
+      expect(mongoDocs.get('tool-a@1.0.0')?.publishId).toBe('pub-new');
+      expect(s3Objects.has(oldManifestKey)).toBe(false);
+      expect(s3Objects.has(oldPkgKey)).toBe(false);
+      expect(s3Objects.has(oldAssetKey)).toBe(false);
+      expect(s3Objects.has(newManifestKey)).toBe(true);
+      expect(s3Objects.get(newPkgKey)).toBe('reuploaded-pkg');
+      expect(s3Objects.get(newAssetKey)).toBe('reuploaded-readme');
     });
 
     it('rejects stale-ETag delete with 409 after concurrent new-ETag republish completes', async () => {
@@ -891,16 +973,20 @@ describe('PluginRepo', () => {
         version: '1.0.0',
         etag: 'etag-new',
         source: 'official',
-        filename: 'tool-a@1.0.0@etag-new.pkg'
+        filename: 'tool-a@1.0.0@etag-new.pkg',
+        publishId: 'pub-new'
       });
       const updatedManifest = createManifest(updated);
       const { mongoDocs, s3Objects } = setupInMemoryStore([initial]);
 
-      const manifestKey = 'marketplace/tools/official/tool-a/1.0.0.json';
+      const oldManifestKey = 'marketplace/tools/official/tool-a/1.0.0.json';
+      const oldPkgKey = 'pkgs/official/tool-a@1.0.0@etag-old.pkg';
       const oldAssetKey = 'official/tool-a/1.0.0/etag-old/README.md';
-      const newPkgKey = 'pkgs/official/tool-a@1.0.0@etag-new.pkg';
-      const newAssetKey = 'official/tool-a/1.0.0/etag-new/README.md';
-      s3Objects.set(manifestKey, JSON.stringify(createManifest(initial)));
+      const newManifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-new.json';
+      const newPkgKey = 'pkgs/official/pub-new/tool-a@1.0.0@etag-new.pkg';
+      const newAssetKey = 'official/plugin/revisions/pub-new/tool-a/1.0.0/etag-new/README.md';
+      s3Objects.set(oldManifestKey, JSON.stringify(createManifest(initial, '')));
+      s3Objects.set(oldPkgKey, 'old-pkg');
       s3Objects.set(oldAssetKey, 'old-readme');
 
       const manifestWritten = createDeferred();
@@ -918,13 +1004,11 @@ describe('PluginRepo', () => {
       const repo = new PluginRepo();
 
       const publishPromise = repo.publishToolVersion({
-        pluginId: 'tool-a',
-        version: '1.0.0',
+        record: updatedManifest,
         uploadObjects: async () => {
           s3Objects.set(newPkgKey, 'new-pkg');
           s3Objects.set(newAssetKey, 'new-readme');
-        },
-        createRecord: () => updatedManifest
+        }
       });
 
       await manifestWritten.promise;
@@ -942,14 +1026,162 @@ describe('PluginRepo', () => {
       await expect(staleDeletePromise).rejects.toThrow(MarketplaceDeleteConflictError);
 
       expect(mongoDocs.get('tool-a@1.0.0')?.etag).toBe('etag-new');
-      expect(s3Objects.has(manifestKey)).toBe(true);
-      expect(JSON.parse(s3Objects.get(manifestKey) ?? '{}').etag).toBe('etag-new');
+      expect(mongoDocs.get('tool-a@1.0.0')?.publishId).toBe('pub-new');
+      expect(s3Objects.has(newManifestKey)).toBe(true);
+      expect(JSON.parse(s3Objects.get(newManifestKey) ?? '{}').etag).toBe('etag-new');
       expect(s3Objects.get(newPkgKey)).toBe('new-pkg');
       expect(s3Objects.get(newAssetKey)).toBe('new-readme');
+      expect(s3Objects.has(oldManifestKey)).toBe(false);
+      expect(s3Objects.has(oldPkgKey)).toBe(false);
       expect(s3Objects.has(oldAssetKey)).toBe(false);
     });
 
-    it('releases the version lock when publish fails so subsequent operations proceed', async () => {
+    it('isolates and reclaims late-finishing PUT after lease expiry and concurrent delete without resurrecting deleted keys', async () => {
+      // 模拟存量已发布版本（无 publishId 的历史记录）
+      const committed = createIndex({
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        etag: 'etag-same',
+        source: 'official',
+        filename: 'tool-a@1.0.0@etag-same.pkg'
+      });
+      const { mongoDocs, s3Objects } = setupInMemoryStore([committed]);
+
+      const legacyManifestKey = 'marketplace/tools/official/tool-a/1.0.0.json';
+      const legacyPkgKey = 'pkgs/official/tool-a@1.0.0@etag-same.pkg';
+      const legacyAssetKey = 'official/tool-a/1.0.0/etag-same/README.md';
+      s3Objects.set(legacyManifestKey, JSON.stringify(createManifest(committed, '')));
+      s3Objects.set(legacyPkgKey, 'committed-pkg');
+      s3Objects.set(legacyAssetKey, 'committed-readme');
+
+      const staleAttemptRecord = createManifest(
+        createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-same',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-same.pkg',
+          publishId: 'pub-stale'
+        })
+      );
+      const stalePkgKey = 'pkgs/official/pub-stale/tool-a@1.0.0@etag-same.pkg';
+      const staleAssetKey = 'official/plugin/revisions/pub-stale/tool-a/1.0.0/etag-same/README.md';
+
+      const putStarted = createDeferred();
+      const finishLatePut = createDeferred();
+
+      const { PluginRepo } = await import('../../../src/service/plugin/repo');
+      const { MarketplaceVersionLockLostError } =
+        await import('../../../src/service/plugin/versionLock');
+      const repo = new PluginRepo();
+
+      const stalePublishPromise = repo.publishToolVersion({
+        record: staleAttemptRecord,
+        uploadObjects: async () => {
+          putStarted.resolve();
+          await finishLatePut.promise;
+          s3Objects.set(stalePkgKey, 'late-put-pkg');
+          s3Objects.set(staleAssetKey, 'late-put-readme');
+        }
+      });
+
+      await putStarted.promise;
+
+      // 模拟旧上传在途期间续租中断并超过 TTL，新持有者抢占锁并完成删除。
+      const lockKey = JSON.stringify(['tool-a', '1.0.0']);
+      const heldLock = activeLockDocs.get(lockKey);
+      expect(heldLock).toBeDefined();
+      if (heldLock) {
+        activeLockDocs.set(lockKey, {
+          ...heldLock,
+          expiredTime: new Date(Date.now() - 1_000)
+        });
+      }
+
+      await repo.deleteToolVersion({
+        pluginId: 'tool-a',
+        version: '1.0.0',
+        source: 'official',
+        etag: 'etag-same'
+      });
+
+      // 删除返回时，索引与原版本全部 S3 对象均已清除。
+      expect(mongoDocs.has('tool-a@1.0.0')).toBe(false);
+      expect(s3Objects.has(legacyManifestKey)).toBe(false);
+      expect(s3Objects.has(legacyPkgKey)).toBe(false);
+      expect(s3Objects.has(legacyAssetKey)).toBe(false);
+
+      // 此时旧上传的慢 PUT 才完成：它只能写到自身隔离的 pub-stale 键，服务端租约核验拒绝提交并回收未提交对象。
+      finishLatePut.resolve();
+
+      await expect(stalePublishPromise).rejects.toSatisfy(
+        (err: unknown) => err instanceof MarketplaceVersionLockLostError && err.status === 503
+      );
+
+      // 最终状态：索引保持为空、原包键绝不复活、未提交的隔离对象也已回收干净。
+      expect(mongoDocs.has('tool-a@1.0.0')).toBe(false);
+      expect(s3Objects.has(legacyPkgKey)).toBe(false);
+      expect(s3Objects.has(stalePkgKey)).toBe(false);
+      expect(s3Objects.has(staleAssetKey)).toBe(false);
+      expect(s3Objects.size).toBe(0);
+    });
+
+    it('rejects commit with 503 and cleans up uncommitted objects when lock is preempted right before Mongo update', async () => {
+      const { mongoDocs, s3Objects } = setupInMemoryStore([]);
+      const record = createManifest(
+        createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-1',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-1.pkg',
+          publishId: 'pub-fenced'
+        })
+      );
+      const manifestKey = 'marketplace/tools/official/tool-a/1.0.0/pub-fenced.json';
+      const pkgKey = 'pkgs/official/pub-fenced/tool-a@1.0.0@etag-1.pkg';
+      const assetKey = 'official/plugin/revisions/pub-fenced/tool-a/1.0.0/etag-1/README.md';
+
+      // 在 manifest 写完、但本地 leaseDeadline 远未到期时，模拟服务端锁被另一持有者接管。
+      s3Mocks.uploadJsonToS3.mockImplementationOnce(
+        async ({ objectKey, data }: { objectKey: string; data: unknown }) => {
+          s3Objects.set(objectKey, JSON.stringify(data));
+          activeLockDocs.set(JSON.stringify(['tool-a', '1.0.0']), {
+            _id: JSON.stringify(['tool-a', '1.0.0']),
+            ownerToken: 'preempting-owner',
+            expiredTime: new Date(Date.now() + 30_000)
+          });
+        }
+      );
+
+      const { PluginRepo } = await import('../../../src/service/plugin/repo');
+      const { MarketplaceVersionLockLostError } =
+        await import('../../../src/service/plugin/versionLock');
+
+      await expect(
+        new PluginRepo().publishToolVersion({
+          record,
+          uploadObjects: async () => {
+            s3Objects.set(pkgKey, 'pkg-data');
+            s3Objects.set(assetKey, 'readme-data');
+          }
+        })
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof MarketplaceVersionLockLostError && err.status === 503
+      );
+
+      expect(modelMocks.updateOne).not.toHaveBeenCalled();
+      expect(mongoDocs.has('tool-a@1.0.0')).toBe(false);
+      expect(s3Objects.has(manifestKey)).toBe(false);
+      expect(s3Objects.has(pkgKey)).toBe(false);
+      expect(s3Objects.has(assetKey)).toBe(false);
+      expect(s3Objects.size).toBe(0);
+      expect(activeLockDocs.get(JSON.stringify(['tool-a', '1.0.0']))?.ownerToken).toBe(
+        'preempting-owner'
+      );
+    });
+
+    it('releases the version lock and cleans up uncommitted objects when publish fails so subsequent operations proceed', async () => {
       const initial = createIndex({
         pluginId: 'tool-a',
         version: '1.0.0',
@@ -957,15 +1189,36 @@ describe('PluginRepo', () => {
         source: 'official',
         filename: 'tool-a@1.0.0@etag-1.pkg'
       });
-      const { mongoDocs } = setupInMemoryStore([initial]);
+      const failedRecord = createManifest(
+        createIndex({
+          pluginId: 'tool-a',
+          version: '1.0.0',
+          etag: 'etag-1',
+          source: 'official',
+          filename: 'tool-a@1.0.0@etag-1.pkg',
+          publishId: 'pub-failed'
+        })
+      );
+      const { mongoDocs, s3Objects } = setupInMemoryStore([initial]);
+      const failedPkgKey = 'pkgs/official/pub-failed/tool-a@1.0.0@etag-1.pkg';
+      const failedAssetKey = 'official/plugin/revisions/pub-failed/tool-a/1.0.0/etag-1/README.md';
       s3Mocks.uploadJsonToS3.mockRejectedValueOnce(new Error('S3 upload failed'));
 
       const { PluginRepo } = await import('../../../src/service/plugin/repo');
       const repo = new PluginRepo();
 
-      await expect(repo.publishToolManifest(createManifest(initial))).rejects.toThrow(
-        'S3 upload failed'
-      );
+      await expect(
+        repo.publishToolVersion({
+          record: failedRecord,
+          uploadObjects: async () => {
+            s3Objects.set(failedPkgKey, 'failed-pkg');
+            s3Objects.set(failedAssetKey, 'failed-readme');
+          }
+        })
+      ).rejects.toThrow('S3 upload failed');
+
+      expect(s3Objects.has(failedPkgKey)).toBe(false);
+      expect(s3Objects.has(failedAssetKey)).toBe(false);
 
       await expect(
         repo.deleteToolVersion({

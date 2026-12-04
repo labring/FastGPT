@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { parseI18nString } from '@fastgpt/global/common/i18n/utils';
 import {
@@ -35,19 +36,22 @@ const uploadParsedFile = async ({
   source,
   pluginId,
   version,
-  etag
+  etag,
+  publishId
 }: {
   file: ParsedPkgFile;
   source: string;
   pluginId: string;
   version: string;
   etag: string;
+  publishId: string;
 }) => {
   const objectKey = getPluginAssetObjectKey({
     source,
     pluginId,
     version,
     etag,
+    publishId,
     filePath: [file.filename]
   });
 
@@ -78,6 +82,8 @@ export const uploadMarketplacePkg = async ({
   source?: string;
 }) => {
   const source = MarketplacePkgSourceSchema.parse(rawSource);
+  // 为每次上传分配独立 publishId，使本次在途 S3 写入与已提交或已删除的对象键完全隔离。
+  const publishId = randomUUID();
 
   const [parsedPkg, parseError] = await parsePkg({
     input: buffer,
@@ -87,6 +93,7 @@ export const uploadMarketplacePkg = async ({
         pluginId,
         version,
         etag,
+        publishId,
         filePath
       });
       return [getPublicURLByKey(objectKey), null];
@@ -112,16 +119,36 @@ export const uploadMarketplacePkg = async ({
     source,
     pluginId: tool.pluginId,
     version: tool.version,
-    filename: pkgFilename
+    filename: pkgFilename,
+    publishId
   });
   const downloadUrl = getPkgDownloadURLByKey(pkgObjectKey);
-
-  // 通过单一仓储入口在跨进程版本锁内完成对象上传与索引发布；
-  // 并发上传使用 Promise.allSettled，确保即使部分附件失败也会等所有在途写入结束后再释放锁，
-  // 防止晚完成的包写入在后续删除成功后恢复对象。
-  const record = await pluginRepo.publishToolVersion({
+  const now = new Date();
+  const parsedRecord = MarketplaceToolManifestZodSchema.parse({
+    type: parsedPkg.info.type,
     pluginId: tool.pluginId,
     version: tool.version,
+    etag: tool.etag,
+    source,
+    publishId,
+    tool,
+    downloadObjectKey: pkgObjectKey,
+    downloadUrl,
+    readmeUrl: tool.readmeUrl,
+    readmeUrls: tool.readmeUrls,
+    filename: pkgFilename,
+    size: buffer.length,
+    createTime: now,
+    updateTime: now
+  });
+
+  // 通过单一仓储入口在跨进程版本锁内完成隔离对象上传、服务端租约核验与索引提交；
+  // 并发上传使用 Promise.allSettled，确保即使部分附件失败也会等所有在途写入结束后再清理并释放锁。
+  const record = await pluginRepo.publishToolVersion({
+    record: {
+      ...parsedRecord,
+      publishId
+    },
     uploadObjects: async () => {
       const uploadTasks: Array<Promise<void>> = [
         uploadPkgToS3({
@@ -136,7 +163,8 @@ export const uploadMarketplacePkg = async ({
                 source,
                 pluginId: tool.pluginId,
                 version: tool.version,
-                etag: tool.etag
+                etag: tool.etag,
+                publishId
               })
             ]
           : []),
@@ -146,7 +174,8 @@ export const uploadMarketplacePkg = async ({
             source,
             pluginId: tool.pluginId,
             version: tool.version,
-            etag: tool.etag
+            etag: tool.etag,
+            publishId
           })
         ),
         ...(parsedPkg.files.logos ?? []).map((file) =>
@@ -155,7 +184,8 @@ export const uploadMarketplacePkg = async ({
             source,
             pluginId: tool.pluginId,
             version: tool.version,
-            etag: tool.etag
+            etag: tool.etag,
+            publishId
           })
         ),
         ...(parsedPkg.files.assets ?? []).map((file) =>
@@ -164,7 +194,8 @@ export const uploadMarketplacePkg = async ({
             source,
             pluginId: tool.pluginId,
             version: tool.version,
-            etag: tool.etag
+            etag: tool.etag,
+            publishId
           })
         )
       ];
@@ -176,25 +207,6 @@ export const uploadMarketplacePkg = async ({
       if (failedUpload) {
         throw failedUpload.reason;
       }
-    },
-    createRecord: () => {
-      const now = new Date();
-      return MarketplaceToolManifestZodSchema.parse({
-        type: parsedPkg.info.type,
-        pluginId: tool.pluginId,
-        version: tool.version,
-        etag: tool.etag,
-        source,
-        tool,
-        downloadObjectKey: pkgObjectKey,
-        downloadUrl,
-        readmeUrl: tool.readmeUrl,
-        readmeUrls: tool.readmeUrls,
-        filename: pkgFilename,
-        size: buffer.length,
-        createTime: now,
-        updateTime: now
-      });
     }
   });
 

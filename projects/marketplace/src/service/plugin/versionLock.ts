@@ -6,7 +6,8 @@ import { getLogger, LogCategories } from '../logger';
 const logger = getLogger(LogCategories.MODULE.API);
 
 export const DEFAULT_VERSION_LOCK_TTL_MS = 30_000;
-export const DEFAULT_VERSION_LOCK_RENEW_INTERVAL_MS = 10_000;
+// 心跳间隔严格小于 TTL 的 1/3（30_000 / 3 = 10_000），保证过期前至少有两次续租机会。
+export const DEFAULT_VERSION_LOCK_RENEW_INTERVAL_MS = 8_000;
 export const DEFAULT_VERSION_LOCK_WAIT_TIMEOUT_MS = 60_000;
 export const DEFAULT_VERSION_LOCK_RETRY_BASE_MS = 50;
 export const DEFAULT_VERSION_LOCK_RETRY_MAX_MS = 150;
@@ -40,7 +41,10 @@ export class MarketplaceVersionLockLostError extends MarketplaceVersionLockError
 export type VersionLockContext = {
   lockKey: string;
   ownerToken: string;
+  /** 本地快速检查当前租约是否已被标记失效或超过本地估算下界。 */
   assertLeaseValid: () => void;
+  /** 向 MongoDB 服务端核验当前 ownerToken 仍持有未过期租约并顺延租期，失租时立即抛 503。 */
+  assertLeaseHeld: () => Promise<void>;
 };
 
 export type WithMarketplaceVersionLockOptions = {
@@ -181,7 +185,9 @@ export const withMarketplaceVersionLock = async <T>(
   const lockKey = getMarketplaceVersionLockKey({ pluginId, version });
   const ownerToken = randomUUID();
   const waitDeadline = performance.now() + waitTimeoutMs;
-  const effectiveRenewIntervalMs = Math.max(10, Math.min(renewIntervalMs, Math.floor(ttlMs / 2)));
+  // 心跳间隔严格小于 TTL 的 1/3，确保租约到期前至少具备两次以上续租窗口。
+  const maxRenewIntervalMs = Math.max(1, Math.ceil(ttlMs / 3) - 1);
+  const effectiveRenewIntervalMs = Math.max(1, Math.min(renewIntervalMs, maxRenewIntervalMs));
 
   let leaseDeadline = 0;
   let acquired = false;
@@ -231,6 +237,48 @@ export const withMarketplaceVersionLock = async <T>(
     }
   };
 
+  const renewLeaseOnServer = async (): Promise<boolean> => {
+    const renewStartedAt = performance.now();
+    const renewed = await MongoMarketplaceVersionLock.findOneAndUpdate(
+      {
+        _id: lockKey,
+        ownerToken,
+        $expr: { $gt: ['$expiredTime', '$$NOW'] }
+      },
+      [
+        {
+          $set: {
+            expiredTime: { $add: ['$$NOW', ttlMs] }
+          }
+        }
+      ],
+      {
+        returnDocument: 'after'
+      }
+    ).lean();
+
+    if (renewed !== null) {
+      leaseDeadline = Math.max(leaseDeadline, renewStartedAt + ttlMs);
+      return true;
+    }
+
+    markLeaseLost();
+    return false;
+  };
+
+  const assertLeaseHeld = async () => {
+    assertLeaseValid();
+    const renewed = await renewLeaseOnServer();
+    if (!renewed) {
+      logger.warning('Marketplace version lock ownership check failed (lease lost)', {
+        pluginId,
+        version,
+        lockKey
+      });
+      throw markLeaseLost();
+    }
+  };
+
   const clearRenewTimer = () => {
     if (renewTimer !== undefined) {
       clearTimeout(renewTimer);
@@ -246,33 +294,13 @@ export const withMarketplaceVersionLock = async <T>(
       renewTimer = undefined;
       if (!active || leaseLostError) return;
 
-      const renewStartedAt = performance.now();
-      const promise = MongoMarketplaceVersionLock.findOneAndUpdate(
-        {
-          _id: lockKey,
-          ownerToken,
-          $expr: { $gt: ['$expiredTime', '$$NOW'] }
-        },
-        [
-          {
-            $set: {
-              expiredTime: { $add: ['$$NOW', ttlMs] }
-            }
-          }
-        ],
-        {
-          returnDocument: 'after'
-        }
-      )
-        .lean()
+      const promise = renewLeaseOnServer()
         .then((renewed) => {
           if (!active) return;
-          if (renewed !== null) {
-            leaseDeadline = renewStartedAt + ttlMs;
+          if (renewed) {
             scheduleRenew();
             return;
           }
-          markLeaseLost();
           logger.warning('Marketplace version lock renewal rejected (lease lost)', {
             pluginId,
             version,
@@ -308,7 +336,7 @@ export const withMarketplaceVersionLock = async <T>(
   scheduleRenew();
 
   try {
-    return await fn({ lockKey, ownerToken, assertLeaseValid });
+    return await fn({ lockKey, ownerToken, assertLeaseValid, assertLeaseHeld });
   } finally {
     active = false;
     clearRenewTimer();
