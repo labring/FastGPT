@@ -6,6 +6,10 @@ import type { SqlFullTextProvider } from '@fastgpt/global/core/dataset/fullText/
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import { MongoDatasetDataText } from '@fastgpt/service/core/dataset/data/dataTextSchema';
+import {
+  datasetSynonymService,
+  invalidateDatasetSynonymMatcherCache
+} from '@fastgpt/service/core/dataset/synonym/service';
 import { migrateSqlFullTextMigration } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext';
 import { migrateSqlFullTextBatch } from '@/migration/tasks/4180/20261110_migrate_sql_fulltext/service';
 import { SqlFullTextDataError } from '@fastgpt/service/common/vectorDB/fullText/utils';
@@ -669,6 +673,8 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       });
       // systemMigrationBatchSize=2：scan 1 次批量填 + validation 1 次批量验，共 2 次而非 4 次。
       expect(driver.fill).toHaveBeenCalledTimes(2);
+      // 健康批次无失败快照变更时跳过批内 reportFailedRecords，仅每阶段开始同步 1 次（共 2 次）。
+      expect(state.context.reportFailedRecords).toHaveBeenCalledTimes(2);
       expect(driver.fill.mock.calls[0][0].map((r: { vectorId: string }) => r.vectorId)).toEqual([
         '11',
         '12'
@@ -754,5 +760,81 @@ describe('SQL full-text batch edge cases', () => {
     // resolvedId 抵消了 badDoc 的新增失败，净增为 0 < 1，同批尾部健康记录不得被提前跳过。
     expect(result.completedIds).toEqual(new Set([resolvedId, String(tailHealthy._id)]));
     expect([...result.errors.keys()]).toEqual([String(badDoc._id)]);
+  });
+
+  it('rejects a subsequent batch missing synonymVersion after synonyms are enabled mid-migration', async () => {
+    const teamId = new Types.ObjectId();
+    const datasetId = new Types.ObjectId();
+    const collectionId = new Types.ObjectId();
+    const metadata = {
+      targetId: randomUUID(),
+      schemaVersion: 1,
+      analyzerVersion: SQL_FULL_TEXT_ANALYZER_VERSION
+    };
+    driver.prepare.mockReset().mockResolvedValue(metadata);
+    driver.getMetadata.mockReset().mockResolvedValue(metadata);
+    driver.assertCapability.mockReset().mockResolvedValue(undefined);
+
+    for (const [vectorId, text] of [
+      ['31', '启用前历史分块一'],
+      ['32', '启用前历史分块二']
+    ]) {
+      await MongoDatasetData.create({
+        teamId,
+        datasetId,
+        collectionId,
+        tmbId: new Types.ObjectId(),
+        indexes: [{ dataId: vectorId, text, type: 'custom' }]
+      });
+    }
+    const third = await MongoDatasetData.create({
+      teamId,
+      datasetId,
+      collectionId,
+      tmbId: new Types.ObjectId(),
+      indexes: [{ dataId: '33', text: '启用后下批历史分块三', type: 'custom' }]
+    });
+
+    let enabledMidMigration = false;
+    driver.fill.mockImplementation(async () => {
+      if (!enabledMidMigration) {
+        enabledMidMigration = true;
+        // 模拟单次迁移首批写入期间该知识库首次启用词表并失效领域缓存，下批（第 3 条）必须被新鲜读拦下。
+        await datasetSynonymService.createConfig({
+          data: {
+            teamId: String(teamId),
+            datasetId: String(datasetId),
+            version: 1,
+            enabled: true
+          }
+        });
+        invalidateDatasetSynonymMatcherCache({
+          teamId: String(teamId),
+          datasetId: String(datasetId)
+        });
+      }
+      return [];
+    });
+
+    const state = createContext();
+    try {
+      await expect(migrateSqlFullTextMigration(state.context)).rejects.toThrow('unresolved');
+      expect(await state.context.getFailedRecords()).toEqual([
+        {
+          stageKey: 'scan',
+          data: { id: String(third._id) },
+          reason: { message: expect.stringContaining('Historical synonym version is missing') }
+        }
+      ]);
+    } finally {
+      await datasetSynonymService.deleteByDatasets({
+        teamId: String(teamId),
+        datasetIds: [String(datasetId)]
+      });
+      invalidateDatasetSynonymMatcherCache({
+        teamId: String(teamId),
+        datasetId: String(datasetId)
+      });
+    }
   });
 });

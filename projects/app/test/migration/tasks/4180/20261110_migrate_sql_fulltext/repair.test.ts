@@ -42,6 +42,7 @@ vi.mock('@fastgpt/service/support/permission/teamLimit', () => ({
 vi.mock('@/service/support/wallet/usage/push', () => ({ pushGenerateVectorUsage: state.usage }));
 vi.mock('@fastgpt/service/core/dataset/synonym/service', () => ({
   datasetSynonymService: { getConfig: state.config },
+  getCachedDatasetSynonymConfig: state.config,
   getDatasetSynonymMatcher: state.matcher
 }));
 

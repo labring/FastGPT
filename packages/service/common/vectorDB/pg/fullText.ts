@@ -24,6 +24,7 @@ import {
 } from '../fullText/analyzer';
 import { getJiebaDictStats, type JiebaDictStats } from '../../string/jieba';
 import { getLogger, LogCategories } from '../../logger';
+import { serviceEnv } from '../../../env';
 
 const metadataTable = 'fastgpt_fulltext_metadata';
 const indexName = SQL_FULL_TEXT_INDEX;
@@ -397,10 +398,15 @@ export const insertPgVectorFullTextRows = async (
   }
 };
 
-const FULL_TEXT_FILL_CONCURRENCY = 4;
+// 单条 UNNEST SQL 仅固定绑定 6 个数组参数，单块放大至 250 行（仍受 1 MiB 字节上限约束），降低 RTT 与事务提交次数。
+const PG_FULL_TEXT_FILL_CHUNK_ROWS = 250;
+// 按 PG 连接池规模弹性取并发（默认 DB_MAX_LINK=10 保持 4，生产大池封顶 8），避免抢占线上检索连接。
+const getFullTextFillConcurrency = () =>
+  Math.min(8, Math.max(4, Math.floor(serviceEnv.DB_MAX_LINK / 4)));
 
 /**
  * 只给同归属的已有行补 NULL 的 fulltext_tsv 与 fulltext_len，不创建向量、不覆盖非空冲突行。
+ * 按主键升序分块并使用 UNNEST 固定参数形态，提升同块堆页局部性并避免不同并发块穿插重叠主键区间；
  * 写后通过 UPDATE RETURNING 确认已回填行，仅对未更新行（或验收模式/批内重复 ID）走主键精确校验。
  */
 export const fillPgFullText = async (
@@ -408,41 +414,43 @@ export const fillPgFullText = async (
   validateOnly = false
 ): Promise<string[]> => {
   if (!rows.length) return [];
-  const chunks = [...splitSqlFullTextRows(await tokenizeSqlFullTextRows(rows))];
-  const buildBoundValues = (target: (typeof chunks)[number]) => ({
-    values: target.flatMap(({ vectorId, teamId, datasetId, collectionId, tokens }) => [
-      vectorId,
-      teamId,
-      datasetId,
-      collectionId,
-      tokens,
-      countPgFullTextTokens(tokens)
-    ]),
-    tuples: target
-      .map((_, index) => {
-        const n = index * 6;
-        return `($${n + 1}::bigint,$${n + 2}::text,$${n + 3}::text,$${n + 4}::text,$${n + 5}::text,$${n + 6}::integer)`;
-      })
-      .join(',')
-  });
+  const tokenized = await tokenizeSqlFullTextRows(rows);
+  tokenized.forEach(({ vectorId }) => assertSqlFullTextVectorId(vectorId));
+  // 按 BIGSERIAL 主键升序分块，让同块记录集中落在相邻堆页与索引页，并避免不同并发块穿插重叠主键区间（块内具体扫描顺序仍由 PG 执行计划决定）。
+  const sorted =
+    tokenized.length > 1
+      ? [...tokenized].sort((a, b) => {
+          const aId = BigInt(a.vectorId);
+          const bId = BigInt(b.vectorId);
+          return aId < bId ? -1 : aId > bId ? 1 : 0;
+        })
+      : tokenized;
+  const chunks = [...splitSqlFullTextRows(sorted, PG_FULL_TEXT_FILL_CHUNK_ROWS)];
+  const buildBoundValues = (target: (typeof chunks)[number]) => [
+    target.map(({ vectorId }) => vectorId),
+    target.map(({ teamId }) => teamId),
+    target.map(({ datasetId }) => datasetId),
+    target.map(({ collectionId }) => collectionId),
+    target.map(({ tokens }) => tokens),
+    target.map(({ tokens }) => countPgFullTextTokens(tokens))
+  ];
 
   const runChunk = async (chunk: (typeof chunks)[number]) => {
-    const initialBound = buildBoundValues(chunk);
+    const initialValues = buildBoundValues(chunk);
     let toValidate = chunk;
     if (!validateOnly) {
-      const { values, tuples } = initialBound;
       // 仅对 id 使用等值条件以强制走主键索引，归属列用 IS NOT DISTINCT FROM 防止 PG 按列独立估算误选 team_dataset_collection_index 造成大集合扫描放大。
       const { rows: updated } = await PgClient.query<{ id: string }>(
         `UPDATE ${DatasetVectorTableName} m
         SET ${tsvColumn} = to_tsvector('simple', v.tokens), ${lenColumn} = v.len
-        FROM (VALUES ${tuples}) AS v(id,team_id,dataset_id,collection_id,tokens,len)
+        FROM UNNEST($1::bigint[],$2::text[],$3::text[],$4::text[],$5::text[],$6::integer[]) AS v(id,team_id,dataset_id,collection_id,tokens,len)
         WHERE m.id = v.id
           AND m.team_id IS NOT DISTINCT FROM v.team_id
           AND m.dataset_id IS NOT DISTINCT FROM v.dataset_id
           AND m.collection_id IS NOT DISTINCT FROM v.collection_id
           AND m.${tsvColumn} IS NULL AND m.${lenColumn} IS NULL
         RETURNING m.id::text`,
-        values
+        initialValues
       );
       const hasUniqueIds = new Set(chunk.map(({ vectorId }) => vectorId)).size === chunk.length;
       if (hasUniqueIds && updated.length > 0) {
@@ -451,9 +459,9 @@ export const fillPgFullText = async (
         if (!toValidate.length) return [];
       }
     }
-    const { values, tuples } = toValidate === chunk ? initialBound : buildBoundValues(toValidate);
+    const values = toValidate === chunk ? initialValues : buildBoundValues(toValidate);
     const { rows: invalid } = await PgClient.query<{ id: string }>(
-      `SELECT v.id::text FROM (VALUES ${tuples}) AS v(id,team_id,dataset_id,collection_id,tokens,len)
+      `SELECT v.id::text FROM UNNEST($1::bigint[],$2::text[],$3::text[],$4::text[],$5::text[],$6::integer[]) AS v(id,team_id,dataset_id,collection_id,tokens,len)
       LEFT JOIN ${DatasetVectorTableName} m ON m.id = v.id
       WHERE m.id IS NULL
         OR m.team_id IS DISTINCT FROM v.team_id
@@ -468,13 +476,13 @@ export const fillPgFullText = async (
 
   if (chunks.length === 1) return runChunk(chunks[0]);
 
-  // 大批回填拆成多块（每块上限 50 行 / 1 MiB）后按有界并发执行，降低局域网 RTT 放大。
+  // 大批回填拆成多块（每块上限 250 行 / 1 MiB）后按有界并发执行，降低局域网 RTT 放大。
   // 首次出错后立即停止派发后续块，等待所有在途块结束后再抛回首个原始错误，避免调用方重试时旧批次继续写入。
   const results: string[][] = Array.from({ length: chunks.length }, () => []);
   let nextIndex = 0;
   let hasError = false;
   let firstError: unknown;
-  const workerCount = Math.min(FULL_TEXT_FILL_CONCURRENCY, chunks.length);
+  const workerCount = Math.min(getFullTextFillConcurrency(), chunks.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
       while (!hasError && nextIndex < chunks.length) {

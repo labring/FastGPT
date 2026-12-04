@@ -19,6 +19,19 @@ import { PgVectorCtrl } from '@fastgpt/service/common/vectorDB/pg';
 
 // 测试环境默认替换 PG 向量控制器，这里需要真实实现来检查写入的倒排向量与词数
 vi.unmock('@fastgpt/service/common/vectorDB/pg');
+const envState = vi.hoisted(() => ({ dbMaxLink: 10 }));
+vi.mock('@fastgpt/service/env', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@fastgpt/service/env')>();
+  return {
+    ...original,
+    serviceEnv: new Proxy(original.serviceEnv, {
+      get(target, prop, receiver) {
+        if (prop === 'DB_MAX_LINK') return envState.dbMaxLink;
+        return Reflect.get(target, prop, receiver);
+      }
+    })
+  };
+});
 const client = vi.hoisted(() => ({
   query: vi.fn(),
   connect: vi.fn(),
@@ -221,12 +234,15 @@ describe('PG full-text contracts', () => {
     expect(sql).toContain(
       "SET fulltext_tsv = to_tsvector('simple', v.tokens), fulltext_len = v.len"
     );
+    expect(sql).toContain(
+      'FROM UNNEST($1::bigint[],$2::text[],$3::text[],$4::text[],$5::text[],$6::integer[])'
+    );
     expect(sql).toContain('WHERE m.id = v.id');
     expect(sql).toContain('AND m.team_id IS NOT DISTINCT FROM v.team_id');
     expect(sql).toContain('m.fulltext_tsv IS NULL AND m.fulltext_len IS NULL');
     expect(sql).toContain('RETURNING m.id::text');
     expect(sql).not.toContain(rawTokens);
-    expect(values).toEqual(['123', 't', 'd', 'c', rawTokens, 3]);
+    expect(values).toEqual([['123'], ['t'], ['d'], ['c'], [rawTokens], [3]]);
 
     // When all unique rows are updated by UPDATE RETURNING, skip redundant post-write SELECT.
     vi.mocked(PgClient.query).mockClear();
@@ -234,21 +250,23 @@ describe('PG full-text contracts', () => {
     expect(await fillPgFullText([row])).toEqual([]);
     expect(PgClient.query).toHaveBeenCalledOnce();
 
-    // When only part of a chunk is updated, validate only the remaining un-updated rows.
+    // When only part of a chunk is updated, validate only the remaining un-updated rows,
+    // and sort unsorted inputs by ascending BigInt PK to maintain consistent lock order.
     const row2 = { vectorId: '124', teamId: 't', datasetId: 'd', collectionId: 'c', text: rawText };
     vi.mocked(PgClient.query).mockClear();
     vi.mocked(PgClient.query)
       .mockResolvedValueOnce(queryResult([{ id: '123' }]))
       .mockResolvedValueOnce(queryResult([{ id: '124' }]));
-    expect(await fillPgFullText([row, row2])).toEqual(['124']);
+    expect(await fillPgFullText([row2, row])).toEqual(['124']);
     expect(PgClient.query).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(PgClient.query).mock.calls[0][1]?.[0]).toEqual(['123', '124']);
     expect(vi.mocked(PgClient.query).mock.calls[1][1]).toEqual([
-      '124',
-      't',
-      'd',
-      'c',
-      rawTokens,
-      3
+      ['124'],
+      ['t'],
+      ['d'],
+      ['c'],
+      [rawTokens],
+      [3]
     ]);
 
     // Duplicate vectorId in the same chunk must still run full SELECT verification.
@@ -532,62 +550,78 @@ describe('PG full-text contracts', () => {
     expect(capturedAvgdl[0]).toBeCloseTo(109, 5);
   });
 
-  it('stops dispatching new fill chunks after first failure and waits for in-flight workers before rejecting', async () => {
-    // 250 行按 50 行/块拆成 5 块，并发度为 4：第 1 块失败时，第 5 块（ID 201 起）不得再发起 UPDATE，
-    // 且调用方必须等待在途的第 2~4 块结束后才收到首个异常。
-    const rows = Array.from({ length: 250 }, (_, index) => ({
-      vectorId: String(index + 1),
-      teamId: 't',
-      datasetId: 'd',
-      collectionId: 'c',
-      text: 'token'
-    }));
-    const dispatchedFirstIds: string[] = [];
-    const inFlightResolvers: Array<() => void> = [];
-    let settledInFlight = 0;
+  it.each([
+    { dbMaxLink: 10, expectedWorkers: 4 },
+    { dbMaxLink: 32, expectedWorkers: 8 }
+  ])(
+    'stops dispatching new fill chunks after first failure and waits for in-flight workers before rejecting (DB_MAX_LINK=$dbMaxLink)',
+    async ({ dbMaxLink, expectedWorkers }) => {
+      // 准备比并发 worker 多 1 块的数据（每块 250 行）：第 1 块失败时，最后 1 块不得再发起 UPDATE，
+      // 且调用方必须等待在途的其余 worker 全部结束后才收到首个异常。
+      envState.dbMaxLink = dbMaxLink;
+      const chunkRows = 250;
+      const totalRows = (expectedWorkers + 1) * chunkRows;
+      const skippedChunkFirstId = String(expectedWorkers * chunkRows + 1);
+      const rows = Array.from({ length: totalRows }, (_, index) => ({
+        vectorId: String(index + 1),
+        teamId: 't',
+        datasetId: 'd',
+        collectionId: 'c',
+        text: 'token'
+      }));
+      const dispatchedFirstIds: string[] = [];
+      const inFlightResolvers: Array<() => void> = [];
+      let settledInFlight = 0;
 
-    vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }, values) => {
-      const text = typeof sql === 'string' ? sql : sql.text;
-      if (text.includes('UPDATE')) {
-        const firstId = String((values as unknown[])?.[0]);
-        dispatchedFirstIds.push(firstId);
-        if (firstId === '1') {
-          throw new Error('chunk 1 write failed');
+      vi.mocked(PgClient.query).mockImplementation(
+        async (sql: string | { text: string }, values) => {
+          const text = typeof sql === 'string' ? sql : sql.text;
+          if (text.includes('UPDATE')) {
+            const firstId = String((values as string[][])?.[0]?.[0]);
+            dispatchedFirstIds.push(firstId);
+            if (firstId === '1') {
+              throw new Error('chunk 1 write failed');
+            }
+            await new Promise<void>((resolve) => {
+              inFlightResolvers.push(() => {
+                settledInFlight += 1;
+                resolve();
+              });
+            });
+          }
+          return queryResult([]);
         }
-        await new Promise<void>((resolve) => {
-          inFlightResolvers.push(() => {
-            settledInFlight += 1;
-            resolve();
-          });
+      );
+
+      try {
+        const fillPromise = fillPgFullText(rows);
+        let rejectedError: unknown;
+        const observed = fillPromise.catch((error) => {
+          rejectedError = error;
         });
+
+        await vi.waitFor(() => {
+          expect(dispatchedFirstIds).toHaveLength(expectedWorkers);
+          expect(inFlightResolvers).toHaveLength(expectedWorkers - 1);
+        });
+        // 在途块尚未结束前，fillPgFullText 不得提前向调用方抛错。
+        await Promise.resolve();
+        expect(rejectedError).toBeUndefined();
+
+        inFlightResolvers.forEach((resolve) => resolve());
+        await observed;
+
+        expect(settledInFlight).toBe(expectedWorkers - 1);
+        expect(rejectedError).toBeInstanceOf(Error);
+        expect((rejectedError as Error).message).toBe('chunk 1 write failed');
+        // 多出的尾块绝不能在首错后继续派发。
+        expect(dispatchedFirstIds).not.toContain(skippedChunkFirstId);
+        expect(dispatchedFirstIds).toHaveLength(expectedWorkers);
+      } finally {
+        envState.dbMaxLink = 10;
       }
-      return queryResult([]);
-    });
-
-    const fillPromise = fillPgFullText(rows);
-    let rejectedError: unknown;
-    const observed = fillPromise.catch((error) => {
-      rejectedError = error;
-    });
-
-    await vi.waitFor(() => {
-      expect(dispatchedFirstIds).toHaveLength(4);
-      expect(inFlightResolvers).toHaveLength(3);
-    });
-    // 在途块尚未结束前，fillPgFullText 不得提前向调用方抛错。
-    await Promise.resolve();
-    expect(rejectedError).toBeUndefined();
-
-    inFlightResolvers.forEach((resolve) => resolve());
-    await observed;
-
-    expect(settledInFlight).toBe(3);
-    expect(rejectedError).toBeInstanceOf(Error);
-    expect((rejectedError as Error).message).toBe('chunk 1 write failed');
-    // 第 5 块（ID 201 起）绝不能在首错后继续派发。
-    expect(dispatchedFirstIds).not.toContain('201');
-    expect(dispatchedFirstIds).toHaveLength(4);
-  });
+    }
+  );
 
   it('writes tsvector and indexed token count, not raw text, in the same insert as the vectors', async () => {
     vi.mocked(PgClient.query).mockResolvedValueOnce(queryResult([{ id: '1' }, { id: '2' }]));

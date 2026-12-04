@@ -7,6 +7,7 @@ import { buildSqlFullTextRows } from '@/migration/tasks/4180/20261110_migrate_sq
 const synonyms = vi.hoisted(() => ({ config: vi.fn(), matcher: vi.fn() }));
 vi.mock('@fastgpt/service/core/dataset/synonym/service', () => ({
   datasetSynonymService: { getConfig: synonyms.config },
+  getCachedDatasetSynonymConfig: synonyms.config,
   getDatasetSynonymMatcher: synonyms.matcher
 }));
 beforeEach(() => {
