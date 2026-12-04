@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import { DatasetEmbeddingDimensions } from '@fastgpt/global/core/dataset/data/embedding/type';
 import { serviceEnv } from '../../../env';
-import { MongoIndexManager } from '../../mongo/indexManager';
-import { embeddingMongo, MongoDatasetDataEmbedding } from './schema';
+import { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';
+import { DatasetEmbeddingCollectionName } from '../constants';
+import { getLogger, LogCategories } from '../../logger';
+import { datasetDataEmbeddingMongoCollection, embeddingMongo } from './schema';
 import { ensureMongoSearchIndex } from './searchIndex';
 import z from 'zod';
 
@@ -80,7 +82,18 @@ export const initEmbeddingMongo = async (): Promise<void> => {
   if (!initializing) {
     initializing = (async () => {
       await connectEmbeddingMongo();
-      await MongoIndexManager.syncModelIndexes({ model: MongoDatasetDataEmbedding });
+      const indexSyncReport = await syncMongoCollectionIndexes({
+        client: embeddingMongo,
+        collections: [datasetDataEmbeddingMongoCollection],
+        logger: getLogger(LogCategories.INFRA.VECTOR)
+      });
+      if (indexSyncReport.errors.length > 0) {
+        throw new Error(
+          `Failed to sync ${DatasetEmbeddingCollectionName} indexes: ${indexSyncReport.errors
+            .map((item) => item.error)
+            .join('; ')}`
+        );
+      }
       await ensureMongoEmbeddingSearchIndex();
     })().catch((error) => {
       initializing = undefined;

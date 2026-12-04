@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
@@ -17,7 +17,18 @@ import {
   verifyStoredConfigSecrets
 } from '@/migration/tasks/4180/20261116_migrate_system_configs/secrets';
 
+const dialectMocks = vi.hoisted(() => ({
+  isOceanBasePrimaryDialect: vi.fn<() => boolean>()
+}));
+
+vi.mock('@fastgpt/service/common/db/dialect', () => ({
+  isOceanBasePrimaryDialect: dialectMocks.isOceanBasePrimaryDialect
+}));
 vi.unmock('@fastgpt/service/common/mongo/sessionRun');
+
+beforeEach(() => {
+  dialectMocks.isOceanBasePrimaryDialect.mockReset().mockReturnValue(false);
+});
 
 const objectId = (value: number) => new Types.ObjectId(value.toString(16).padStart(24, '0'));
 const scopeValues = {
@@ -662,4 +673,20 @@ describe('verifyLegacyConfigScopes', () => {
       }
     }
   );
+
+  it('skips legacy MongoSystemConfigs queries when primary dialect is oceanbase', async () => {
+    await MongoSystemConfigs.create({
+      type: 'license',
+      value: scopeValues.license
+    });
+    dialectMocks.isOceanBasePrimaryDialect.mockReturnValue(true);
+    const findOneSpy = vi.spyOn(MongoSystemConfigs, 'findOne');
+    try {
+      await expect(migrateLegacyConfigScopes()).resolves.toBeUndefined();
+      expect(findOneSpy).not.toHaveBeenCalled();
+      expect(await MongoSystemInstanceConfig.findOne({ domain: 'license' }).lean()).toBeNull();
+    } finally {
+      findOneSpy.mockRestore();
+    }
+  });
 });

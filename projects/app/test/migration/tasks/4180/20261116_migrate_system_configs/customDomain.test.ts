@@ -19,10 +19,19 @@ const legacy = {
   issuerServiceName: { aliyun: 'issuer-a', tencent: 'issuer-t', volcengine: 'issuer-v' },
   nginxServiceName: { aliyun: 'nginx-a', tencent: 'nginx-t', volcengine: 'nginx-v' }
 };
+const dialectMocks = vi.hoisted(() => ({
+  isOceanBasePrimaryDialect: vi.fn<() => boolean>()
+}));
+
+vi.mock('@fastgpt/service/common/db/dialect', () => ({
+  isOceanBasePrimaryDialect: dialectMocks.isOceanBasePrimaryDialect
+}));
+
 const assertActive = vi.fn(async () => {});
 
 describe('restoreCustomDomainConfig', () => {
   beforeEach(async () => {
+    dialectMocks.isOceanBasePrimaryDialect.mockReset().mockReturnValue(false);
     assertActive.mockClear();
     await MongoSystemInstanceConfig.create({ domain: 'site', overrides: {}, revision: 1 });
     await MongoSystemConfigs.create({
@@ -172,5 +181,14 @@ describe('restoreCustomDomainConfig', () => {
     expect((await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean())?.overrides).toEqual(
       {}
     );
+  });
+
+  it('skips legacy MongoSystemConfigs reads in OceanBase dialect', async () => {
+    dialectMocks.isOceanBasePrimaryDialect.mockReturnValue(true);
+    const findOneSpy = vi.spyOn(MongoSystemConfigs, 'findOne');
+    await restoreCustomDomainConfig({ assertActive });
+    expect(findOneSpy).not.toHaveBeenCalled();
+    const doc = await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean();
+    expect(doc?.explicitDefaultPaths).toHaveLength(9);
   });
 });

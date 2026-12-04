@@ -7,14 +7,21 @@ const {
   mockMongoDatasetDataCount,
   mockReplaceS3KeysToPreviewUrls,
   mockCreateS3DownloadAccessUrl,
-  mockGetFileMetadata
+  mockGetFileMetadata,
+  mockMongoDatasetImageFind,
+  mockMongoDatasetImageLean,
+  mockIsOceanBasePrimaryDialect
 } = vi.hoisted(() => ({
   mockAuthDatasetCollection: vi.fn(),
   mockMongoDatasetDataFind: vi.fn(),
   mockMongoDatasetDataCount: vi.fn(),
   mockReplaceS3KeysToPreviewUrls: vi.fn(),
   mockCreateS3DownloadAccessUrl: vi.fn(),
-  mockGetFileMetadata: vi.fn()
+  mockGetFileMetadata: vi.fn(),
+  mockMongoDatasetImageLean: vi.fn<() => Promise<Array<{ _id: string; length: number }>>>(),
+  mockMongoDatasetImageFind:
+    vi.fn<() => { lean: () => Promise<Array<{ _id: string; length: number }>> }>(),
+  mockIsOceanBasePrimaryDialect: vi.fn<() => boolean>()
 }));
 
 vi.mock('@/service/middleware/entry', () => ({
@@ -40,11 +47,13 @@ vi.mock('@fastgpt/service/core/dataset/data/schema', () => ({
   }
 }));
 
+vi.mock('@fastgpt/service/common/db/dialect', () => ({
+  isOceanBasePrimaryDialect: mockIsOceanBasePrimaryDialect
+}));
+
 vi.mock('@fastgpt/service/core/dataset/image/schema', () => ({
   MongoDatasetImageSchema: {
-    find: vi.fn(() => ({
-      lean: vi.fn().mockResolvedValue([])
-    }))
+    find: mockMongoDatasetImageFind
   }
 }));
 
@@ -83,6 +92,11 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
     );
     mockCreateS3DownloadAccessUrl.mockResolvedValue('https://example.com/signed-url');
     mockGetFileMetadata.mockResolvedValue({ contentLength: 1024 });
+    mockIsOceanBasePrimaryDialect.mockReturnValue(false);
+    mockMongoDatasetImageLean.mockResolvedValue([]);
+    mockMongoDatasetImageFind.mockReturnValue({
+      lean: mockMongoDatasetImageLean
+    });
   });
 
   it('filters out foreign dataset keys from markdown preview and imageId access link creation', async () => {
@@ -155,5 +169,72 @@ describe('GET /api/core/dataset/data/v2/list S3 key preview authorization', () =
       })
     );
     expect(result.list[0].imagePreviewUrl).toBe('https://example.com/signed-url');
+  });
+
+  it('queries legacy GridFS dataset_image metadata in Mongo dialect', async () => {
+    const legacyImageId = '68ad85a7463006c963799a11';
+    mockMongoDatasetImageLean.mockResolvedValue([{ _id: legacyImageId, length: 2048 }]);
+    mockMongoDatasetDataFind.mockResolvedValue([
+      {
+        _id: '68ad85a7463006c963799a12',
+        datasetId,
+        collectionId,
+        q: 'legacy image',
+        a: '',
+        chunkIndex: 0,
+        imageId: legacyImageId
+      }
+    ]);
+
+    const result = (await handler({
+      body: {
+        collectionId,
+        pageSize: 10
+      },
+      query: {}
+    } as ApiRequestProps)) as { list: Array<{ imageSize?: number; imagePreviewUrl?: string }> };
+
+    expect(mockMongoDatasetImageFind).toHaveBeenCalledTimes(1);
+    expect(result.list[0].imageSize).toBe(2048);
+  });
+
+  it('skips GridFS dataset_image queries and degrades to empty image sizes in OceanBase dialect', async () => {
+    mockIsOceanBasePrimaryDialect.mockReturnValue(true);
+    const legacyImageId = '68ad85a7463006c963799a13';
+    const ownS3ImageId = `dataset/${datasetId}/own-image.png`;
+    mockMongoDatasetDataCount.mockResolvedValue(2);
+    mockMongoDatasetDataFind.mockResolvedValue([
+      {
+        _id: '68ad85a7463006c963799a14',
+        datasetId,
+        collectionId,
+        q: 'legacy image',
+        a: '',
+        chunkIndex: 0,
+        imageId: legacyImageId
+      },
+      {
+        _id: '68ad85a7463006c963799a15',
+        datasetId,
+        collectionId,
+        q: 's3 image',
+        a: '',
+        chunkIndex: 1,
+        imageId: ownS3ImageId
+      }
+    ]);
+
+    const result = (await handler({
+      body: {
+        collectionId,
+        pageSize: 10
+      },
+      query: {}
+    } as ApiRequestProps)) as { list: Array<{ imageSize?: number; imagePreviewUrl?: string }> };
+
+    expect(mockMongoDatasetImageFind).not.toHaveBeenCalled();
+    expect(result.list[0].imageSize).toBeUndefined();
+    expect(result.list[1].imageSize).toBe(1024);
+    expect(result.list[1].imagePreviewUrl).toBe('https://example.com/signed-url');
   });
 });

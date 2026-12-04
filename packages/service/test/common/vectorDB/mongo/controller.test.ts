@@ -5,7 +5,18 @@ import {
   initEmbeddingMongo,
   MongoEmbeddingSearchDefinition
 } from '@fastgpt/service/common/vectorDB/mongo/controller';
-import { MongoIndexManager } from '@fastgpt/service/common/mongo/indexManager';
+import type {
+  MongoIndexSyncReport,
+  syncMongoCollectionIndexes
+} from '@fastgpt/dal/db/mongo/indexSync';
+
+const emptySyncReport = (): MongoIndexSyncReport => ({
+  created: [],
+  skippedExisting: [],
+  ttlUpdated: [],
+  optionDriftWarnings: [],
+  errors: []
+});
 
 const mocks = vi.hoisted(() => ({
   env: {
@@ -14,13 +25,19 @@ const mocks = vi.hoisted(() => ({
     DB_MAX_LINK: 10
   },
   connection: { readyState: 0 },
-  connect: vi.fn(),
-  list: vi.fn(),
-  create: vi.fn()
+  connect: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  list: vi.fn<() => Promise<unknown[]>>(),
+  create: vi.fn<(...args: unknown[]) => Promise<string>>(),
+  syncIndexes: vi.fn<typeof syncMongoCollectionIndexes>(),
+  collectionDef: { name: 'dataset_data_embeddings' }
 }));
 vi.mock('@fastgpt/service/env', () => ({ serviceEnv: mocks.env }));
+vi.mock('@fastgpt/dal/db/mongo/indexSync', () => ({
+  syncMongoCollectionIndexes: mocks.syncIndexes
+}));
 vi.mock('@fastgpt/service/common/vectorDB/mongo/schema', () => ({
   embeddingMongo: { connection: mocks.connection, connect: mocks.connect },
+  datasetDataEmbeddingMongoCollection: mocks.collectionDef,
   MongoDatasetDataEmbedding: {
     collection: {
       listSearchIndexes: () => ({ toArray: mocks.list }),
@@ -43,6 +60,7 @@ describe('Mongo embedding initialization', () => {
     mocks.connect.mockReset().mockResolvedValue(undefined);
     mocks.list.mockReset().mockResolvedValue([ready()]);
     mocks.create.mockReset().mockResolvedValue('embedding_int8');
+    mocks.syncIndexes.mockReset().mockResolvedValue(emptySyncReport());
   });
 
   it('requires a dedicated URL and reuses an established connection', async () => {
@@ -168,20 +186,23 @@ describe('Mongo embedding initialization', () => {
   });
 
   it('coalesces concurrent vector init calls and allows retry after failure', async () => {
-    const sync = vi
-      .spyOn(MongoIndexManager, 'syncModelIndexes')
+    mocks.syncIndexes
       .mockRejectedValueOnce(new Error('index error'))
-      .mockResolvedValue({
-        modelName: 'dataset_data_embeddings',
-        collectionName: 'dataset_data_embeddings',
-        toDrop: [],
-        toCreate: [],
-        cleanupReport: { apply: false, items: [] }
-      });
+      .mockResolvedValueOnce({
+        ...emptySyncReport(),
+        errors: [{ collection: 'dataset_data_embeddings', error: 'createIndex failed' }]
+      })
+      .mockResolvedValue(emptySyncReport());
     await expect(initEmbeddingMongo()).rejects.toThrow('index error');
+    await expect(initEmbeddingMongo()).rejects.toThrow('createIndex failed');
     await Promise.all([initEmbeddingMongo(), initEmbeddingMongo()]);
     await initEmbeddingMongo();
-    expect(sync).toHaveBeenCalledTimes(2);
-    expect(sync).toHaveBeenLastCalledWith(expect.objectContaining({ model: expect.any(Object) }));
+    expect(mocks.syncIndexes).toHaveBeenCalledTimes(3);
+    expect(mocks.syncIndexes).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        client: expect.any(Object),
+        collections: [mocks.collectionDef]
+      })
+    );
   });
 });

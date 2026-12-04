@@ -557,6 +557,11 @@ describe('@fastgpt/dal repository export & Vitest alias boundary', () => {
         name: 'app migration importing @fastgpt/dal/db/mongo/indexSync',
         filePath: path.join(REPO_ROOT, 'projects/app/src/migration/mongoIndexCleanup.ts'),
         code: "import { dropManagedMongoIndexIfExists } from '@fastgpt/dal/db/mongo/indexSync';\nexport { dropManagedMongoIndexIfExists };\n"
+      },
+      {
+        name: 'service vectorDB mongo layer importing @fastgpt/dal/db/mongo/collection and indexSync',
+        filePath: path.join(REPO_ROOT, 'packages/service/common/vectorDB/mongo/controller.ts'),
+        code: "import { defineMongoCollection } from '@fastgpt/dal/db/mongo/collection';\nimport { syncMongoCollectionIndexes } from '@fastgpt/dal/db/mongo/indexSync';\nexport { defineMongoCollection, syncMongoCollectionIndexes };\n"
       }
     ];
 

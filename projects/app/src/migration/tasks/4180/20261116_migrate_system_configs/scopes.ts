@@ -8,6 +8,8 @@ import {
   systemInstanceConfigScopeSchemaMap
 } from '@fastgpt/global/common/system/config/scopes';
 import { SubPlanInputSchema } from '@fastgpt/global/support/wallet/sub/type';
+import { isOceanBasePrimaryDialect } from '@fastgpt/service/common/db/dialect';
+import { getLogger, LogCategories } from '@fastgpt/service/common/logger';
 import { MongoSystemConfigs } from '@fastgpt/service/common/system/config/schema';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import {
@@ -20,6 +22,8 @@ import {
 } from '@fastgpt/service/common/mongo/sessionRun';
 import type { ClientSession, Types } from '@fastgpt/service/common/mongo';
 import type { z } from 'zod';
+
+const logger = getLogger(LogCategories.SYSTEM.UPGRADE);
 
 const LEGACY_INSTANCE_ID = '000000000000000000000001';
 const STANDALONE_SCOPES = [
@@ -115,6 +119,12 @@ const readLegacyScopeSources = async ({
 }) => {
   const sources: Partial<Record<LegacyScope, unknown>> = {};
   const present = new Set<LegacyScope>();
+  if (isOceanBasePrimaryDialect()) {
+    logger.info('Skipping legacy Mongo systemConfigs scope read in OceanBase dialect', {
+      domains
+    });
+    return { sources, present };
+  }
   const readLatest = (type: SystemConfigsTypeEnum) =>
     MongoSystemConfigs.findOne({ type })
       .sort({ createTime: -1, _id: -1 })

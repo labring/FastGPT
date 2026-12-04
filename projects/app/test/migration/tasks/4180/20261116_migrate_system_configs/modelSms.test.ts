@@ -7,6 +7,14 @@ import {
   verifyModelDeprecationSms
 } from '@/migration/tasks/4180/20261116_migrate_system_configs/backfill';
 
+const dialectMocks = vi.hoisted(() => ({
+  isOceanBasePrimaryDialect: vi.fn<() => boolean>()
+}));
+
+vi.mock('@fastgpt/service/common/db/dialect', () => ({
+  isOceanBasePrimaryDialect: dialectMocks.isOceanBasePrimaryDialect
+}));
+
 const collection = MongoSystemInstanceConfig.collection;
 const assertActive = vi.fn().mockResolvedValue(undefined);
 const run = () => backfillModelDeprecationSms({ assertActive });
@@ -15,6 +23,7 @@ const seedLegacy = (sms: Record<string, unknown>) =>
   MongoSystemConfigs.create({ type: 'fastgptPro', value: { auth: { sms } } });
 
 beforeEach(async () => {
+  dialectMocks.isOceanBasePrimaryDialect.mockReset().mockReturnValue(false);
   assertActive.mockReset().mockResolvedValue(undefined);
   await collection.insertOne({
     domain: 'auth',
@@ -102,5 +111,19 @@ describe('backfillModelDeprecationSms', () => {
     assertActive.mockRejectedValueOnce(new Error('lease lost'));
     await expect(run()).rejects.toThrow('lease lost');
     expect(await read()).toEqual(before);
+  });
+
+  it('skips legacy MongoSystemConfigs template reads and becomes a no-op in OceanBase dialect', async () => {
+    await seedLegacy({ MODEL_DEPRECATION: 'LEGACY_SHOULD_SKIP' });
+    dialectMocks.isOceanBasePrimaryDialect.mockReturnValue(true);
+    const findOneSpy = vi.spyOn(MongoSystemConfigs, 'findOne');
+    try {
+      expect(await run()).toEqual({ updatedDocuments: 0 });
+      await expect(verifyModelDeprecationSms()).resolves.toBeUndefined();
+      expect(findOneSpy).not.toHaveBeenCalled();
+      expect((await read())?.overrides.loginProviders.sms.modelDeprecation).toBeUndefined();
+    } finally {
+      findOneSpy.mockRestore();
+    }
   });
 });
