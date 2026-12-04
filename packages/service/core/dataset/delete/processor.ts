@@ -76,11 +76,6 @@ const deleteDatasets = async ({
     datasetId: { $in: datasetIds }
   });
 
-  // Delete dataset avatar
-  for await (const dataset of datasets) {
-    await removeImageByPath(dataset.avatar);
-  }
-
   const cleanupJobs = await mongoSessionRun((session) =>
     delDatasetRelevantData({ datasets, session, deleteDataset: true })
   );
@@ -88,6 +83,10 @@ const deleteDatasets = async ({
   await dispatchDatasetStorageCleanup(cleanupJobs);
 
   await mongoSessionRun(async (session) => {
+    // 头像删除（S3 写延迟 TTL / 历史 Mongo 图片删除）随最终硬删事务原子提交。
+    for (const dataset of datasets) {
+      await removeImageByPath(dataset.avatar, session);
+    }
     await resourcePermissionRepo.deleteByResources({
       teamId,
       resourceType: PerResourceTypeEnum.dataset,

@@ -328,10 +328,7 @@ export const deleteAppDataProcessor = async ({
     await cleanupWorkflowToolSystemToolAssociation([appId]);
   }
 
-  // 1. 删除应用头像
-  await removeImageByPath(app.avatar);
-
-  // 2. 删除聊天记录、S3 文件和 sandbox 资源。App logs 属于应用统计域，单独清理。
+  // 1. 删除聊天记录、S3 文件和 sandbox 资源。App logs 属于应用统计域，单独清理。
   await deleteAppSandboxes(appId);
   // 三类会话都属于应用，但按 sourceType 清理，避免误删独立 Skill 的同 ID 记录。
   for (const sourceType of [
@@ -343,7 +340,7 @@ export const deleteAppDataProcessor = async ({
   }
   await MongoAppChatLog.deleteMany({ teamId, appId });
 
-  // 3. 清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，兼容旧 MQ 或补偿执行）
+  // 2. 清理外部引用与快捷入口（分享链接、精选应用、快捷应用、MCP Key 关联，兼容旧 MQ 或补偿执行）
   await cleanupAppDirectRefs({ teamId, appIds: [appId] });
 
   {
@@ -362,8 +359,11 @@ export const deleteAppDataProcessor = async ({
     // 删除应用注册记录
     await appRegistrationService.deleteAppRegistrations({ teamId, appId });
 
-    // 删除应用本身
-    await MongoApp.deleteOne({ _id: appId });
+    // 删除应用本身并在同一事务内预约清理头像（S3 头像写延迟 TTL，历史 Mongo 头像随事务删除）
+    await mongoSessionRun(async (session) => {
+      await removeImageByPath(app.avatar, session);
+      await MongoApp.deleteOne({ _id: appId }, { session });
+    });
   }
 };
 

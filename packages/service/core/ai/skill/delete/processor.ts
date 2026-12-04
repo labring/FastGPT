@@ -36,7 +36,6 @@ const deleteSkillExternalData = async ({
     fn: async (skill) => {
       const skillId = String(skill._id);
       await deleteSkillAllPackages(teamId, skillId);
-      await removeImageByPath(skill.avatar);
     },
     batchSize: 3
   });
@@ -114,6 +113,11 @@ export const agentSkillDeleteProcessor: Processor<AgentSkillDeleteJobData> = asy
     await deleteSkillExternalData({ teamId, skills });
 
     await mongoSessionRun(async (session) => {
+      // 头像删除（S3 写延迟 TTL / 历史 Mongo 图片删除）随最终硬删事务原子提交。
+      for (const skill of skills) {
+        await removeImageByPath(skill.avatar, session);
+      }
+
       await injectRepo(AgentSkillsVersionRepoToken).deleteBySkillIds({
         skillIds,
         tx: bridgeClientSessionToDbSession(session, 'main')

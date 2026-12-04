@@ -1,7 +1,8 @@
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { describe, expect, it, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
+import * as imageController from '@fastgpt/service/common/file/image/controller';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
@@ -517,7 +518,7 @@ describe('AgentSkill Controller', () => {
       const updateSpy = vi
         .spyOn(MongoAgentSkills, 'updateOne')
         .mockRejectedValueOnce(new Error('Simulated TransientTransactionError'));
-      vi.mocked(mongoSessionRun).mockImplementationOnce(async (fn) => {
+      vi.mocked(sessionRunModule.mongoSessionRun).mockImplementationOnce(async (fn) => {
         try {
           return await fn(null as any);
         } catch {
@@ -556,10 +557,12 @@ describe('AgentSkill Controller', () => {
   });
 
   describe('completePendingSkillCreation & agentSkillDeleteProcessor', () => {
-    it('creates initial blank workspace version and hard-deletes skill versions on deletion job', async () => {
+    it('creates initial blank workspace version and hard-deletes skill versions and avatar in the final transaction', async () => {
+      const avatar = `/api/system/img/avatar/${testTeamId}/del-skill.png`;
       const skillId = await createSkill({
         name: 'Pending Lifecycle Skill',
         description: 'Lifecycle test',
+        avatar,
         category: [],
         creationStatus: AgentSkillCreationStatusEnum.creating,
         teamId: testTeamId,
@@ -586,13 +589,27 @@ describe('AgentSkill Controller', () => {
       expect(createdVersion?.versionName).toBe('Initial blank workspace');
       expect(createdVersion?.storageKey).toMatch(/\.tar\.zst$/);
 
-      await deleteSkill(skillId);
-      await agentSkillDeleteProcessor({
-        data: { teamId: testTeamId, skillId }
-      } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+      const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
+        '@fastgpt/service/common/mongo/sessionRun'
+      );
+      const sessionRunSpy = vi
+        .spyOn(sessionRunModule, 'mongoSessionRun')
+        .mockImplementation((fn, options) => actualSessionRun.mongoSessionRun(fn, options));
+      const removeAvatarSpy = vi.spyOn(imageController, 'removeImageByPath');
 
-      expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(0);
-      expect(await MongoAgentSkills.findById(skillId).lean()).toBeNull();
+      try {
+        await deleteSkill(skillId);
+        await agentSkillDeleteProcessor({
+          data: { teamId: testTeamId, skillId }
+        } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+
+        expect(removeAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatar, expect.anything());
+        expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(0);
+        expect(await MongoAgentSkills.findById(skillId).lean()).toBeNull();
+      } finally {
+        removeAvatarSpy.mockRestore();
+        sessionRunSpy.mockRestore();
+      }
     });
   });
 });
