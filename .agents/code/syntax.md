@@ -376,7 +376,7 @@ S3 与数据库不共享分布式事务，所有跨库一致性统一依托 `s3_
 
 - **写前预占 ID**：需要把业务 ID 编入 S3 key（如 `datasetId`、`skillId`）时，在事务外先 `new Types.ObjectId()` 生成 ID 并完成上传/拷贝，再在事务内携带同一 `_id` 落库并移除 TTL。
 - **`uploadFileByBody` 的 `expiredTime: null` 适用条件**：`expiredTime` 默认写入 1h 临时 TTL；仅当对象天然归属父资源前缀统一清理、且不依赖独立业务事务转正时（例如 `invoke.ts` 产出的会话附件归属会话前缀随 Chat/App 删除统一清理），才允许显式传 `expiredTime: null` 跳过写 TTL。
-- **前缀删除禁止用于可复用 ID**：仅当业务前缀对应不可复用 ID（如 ObjectId 型的 `dataset/<datasetId>/`、`chat/<appId>/<chatId>/`、`skill/<skillId>/`）时才可使用 `prefix`；若资源删除后会以同一 ID 重建（如沙盒 `sandboxId`），必须绑定到不可复用的唯一代次 `objectKey`，防止延迟执行的旧删除任务误删重建后的新对象。
+- **前缀删除禁止用于可复用 ID**：仅当业务前缀对应不可复用 ID（如 ObjectId 型的 `dataset/<datasetId>/`、`chat/app/<appId>/`、`skill/<skillId>/`）时才可使用 `prefix`；若资源删除后会以同一 ID 重建（如沙盒 `sandboxId`、微信/外部固定 `chatId`），新设计必须绑定到不可复用的唯一代次 `objectKey`，防止延迟执行的旧删除任务误删重建后的新对象。
 - **默认值与历史 Mongo 头像区分**：`S3BaseBucket.copy({ from, to, options })` 与 `S3AvatarSource.copyAvatar({ key, teamId, filename, temporary })` 均默认 `temporary = true`（写入 24h 临时 TTL）；除已明确无事务回滚路径的场景外，禁止显式传 `temporary: false`。业务入口复制可能包含历史 Mongo 图片的头像时，统一在事务外调 `prepareS3AvatarCopy({ teamId, imageUrl })` 仅复制 S3 托管头像，在事务内调 `copyLegacyMongoAvatar({ teamId, imageUrl, session })` 复制历史 Mongo 二进制图片，确保两类后端回滚语义一致。
 - **区分省略与显式清空**：`refreshAvatar(undefined | '', old, session)` 视为本次不更新并直接返回；删除或清空旧头像必须显式调用 `deleteAvatar(old, session)` 或 `refreshAvatar(null, old, session)`。
 

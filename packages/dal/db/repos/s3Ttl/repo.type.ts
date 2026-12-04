@@ -102,12 +102,6 @@ export const ExtendS3TtlExpirationInputSchema = S3TtlKeyInputSchema.extend({
 });
 export type ExtendS3TtlExpirationInput = z.input<typeof ExtendS3TtlExpirationInputSchema>;
 
-export const MarkS3TtlMultipartInputSchema = z.object({
-  id: z.string().min(1),
-  uploadId: S3MultipartTtlWriteSchema.shape.uploadId
-});
-export type MarkS3TtlMultipartInput = z.input<typeof MarkS3TtlMultipartInputSchema>;
-
 export const S3MultipartUploadKeyInputSchema = S3TtlKeyInputSchema.extend({
   uploadId: S3MultipartTtlWriteSchema.shape.uploadId
 });
@@ -163,8 +157,6 @@ export type S3TtlRepository = {
   createPrefix: (params: WithTx<CreateS3TtlPrefixInput>) => Promise<S3TtlDomainDTO>;
   extendExpirationUpsert: (params: WithTx<ExtendS3TtlExpirationInput>) => Promise<void>;
   expireNowUpsert: (params: WithTx<ExtendS3TtlExpirationInput>) => Promise<S3TtlDomainDTO>;
-  markMultipartUploadById: (params: WithTx<MarkS3TtlMultipartInput>) => Promise<boolean>;
-  clearMultipartMarkerById: (params: S3TtlIdParams) => Promise<boolean>;
   finalizeMultipartUpload: (
     params: WithTx<S3MultipartUploadKeyInput>
   ) => Promise<S3MultipartFinalizeStatus>;

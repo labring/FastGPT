@@ -414,6 +414,53 @@ describe('S3 Transactional Outbox end-to-end integration', () => {
     );
     expect(await s3TtlCollection().countDocuments({ minioKey: committedKey })).toBe(0);
     expect(await storage.checkObjectExists({ key: committedKey })).toMatchObject({ exists: true });
+
+    // 3. 分片 Abort TTL 清理瞬态失败后业务成功转正：双记录并存时 removeS3TTL 必须精准删掉对象 TTL、
+    // 仅留 Abort TTL；随后 Cron 遇 NoSuchUpload 幂等清理 Abort TTL，绝不派发删除任务、已转正对象完好无损。
+    const dualRecordCommittedKey = buildSandboxArchiveObjectKey('sb-mp-dual-commit', 'gen-mp-3');
+    const dualDeleteOneSpy = vi
+      .spyOn(s3TtlModel, 'deleteOne')
+      .mockRejectedValueOnce(new Error('mongo transient failure before removing multipart TTL'));
+    try {
+      await bucket.uploadStreamWithMultipart({
+        key: dualRecordCommittedKey,
+        body: Readable.from([sixMiB]),
+        contentType: 'application/zstd',
+        filename: 'gen-mp-3.tar.zst',
+        expiredTime: new Date(Date.now() + 3600_000)
+      });
+    } finally {
+      dualDeleteOneSpy.mockRestore();
+    }
+    expect(await s3TtlCollection().countDocuments({ minioKey: dualRecordCommittedKey })).toBe(2);
+
+    await runInTransaction(
+      async (tx) => {
+        await removeS3TTL({ key: dualRecordCommittedKey, bucketName: 'private', tx });
+      },
+      { dialect: 'mongo' }
+    );
+
+    const remainingAfterCommit = await s3TtlCollection()
+      .find({ minioKey: dualRecordCommittedKey })
+      .toArray();
+    expect(remainingAfterCommit).toHaveLength(1);
+    expect(remainingAfterCommit[0].multipart?.uploadId).toBeTruthy();
+
+    await s3TtlCollection().updateMany(
+      { minioKey: dualRecordCommittedKey },
+      { $set: { expiredTime: new Date(Date.now() - 1000) } }
+    );
+    const dualDispatched: S3MQJobData[] = [];
+    vi.spyOn(s3FileDeleteMQService, 'addJob').mockImplementation(async (data) => {
+      dualDispatched.push(data);
+    });
+    await clearExpiredMinioFiles();
+    expect(dualDispatched).toEqual([]);
+    expect(await s3TtlCollection().countDocuments({ minioKey: dualRecordCommittedKey })).toBe(0);
+    expect(await storage.checkObjectExists({ key: dualRecordCommittedKey })).toMatchObject({
+      exists: true
+    });
   });
 
   it('reuses existing upload TTL in-place when scheduling 0s single-key deletion without duplicating Temp cleanup jobs', async () => {
