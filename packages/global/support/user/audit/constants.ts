@@ -389,6 +389,7 @@ export type AuditEventParamsType = {
     ssoSource: string;
     ssoId: string;
     claimedUsername: string;
+    matchedBy: 'username' | 'id' | 'contact';
   };
   [AuditEventEnum.SYNC_ACCOUNT_CONFLICT]: {
     syncId: string;
