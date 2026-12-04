@@ -38,7 +38,8 @@ import type {
 import { MongoSystemInstanceConfig } from './schema';
 import { SubTypeEnum } from '@fastgpt/global/support/wallet/sub/constants';
 import { SubPlanInputSchema, type SubPlanType } from '@fastgpt/global/support/wallet/sub/type';
-import { mongoSessionRun } from '../../mongo/sessionRun';
+import type { DbSession } from '@fastgpt/dal/db/types';
+import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../mongo/sessionRun';
 import { ZodError } from 'zod';
 import { ApiRequestInputParseError } from '../../zod/requestParseError';
 import { serviceEnv } from '../../../env';
@@ -420,12 +421,18 @@ export const batchUpdateDomainConfigs = async (
     items,
     subPlans,
     subPlansExpectedRevision,
-    actor
+    actor,
+    afterWrite
   }: {
     items: BatchUpdateItemInput[];
     subPlans?: Record<string, unknown>;
     subPlansExpectedRevision?: number;
     actor: SystemInstanceConfigUpdatedByType;
+    /** 同事务写入完成后的钩子（如 S3 站点头像 TTL 同步），与配置写入原子提交或回滚。 */
+    afterWrite?: (params: {
+      results: GetDomainConfigResult<SystemInstanceConfigDomainKey>[];
+      tx: DbSession;
+    }) => Promise<void>;
   },
   session?: ClientSession
 ): Promise<GetDomainConfigResult<SystemInstanceConfigDomainKey>[]> => {
@@ -789,6 +796,12 @@ export const batchUpdateDomainConfigs = async (
           updatedAt: updatedDoc.updatedAt,
           updatedBy: updatedDoc.updatedBy
         });
+      }
+    }
+    if (afterWrite) {
+      const tx = bridgeClientSessionToDbSession(session, 'main');
+      if (tx) {
+        await afterWrite({ results, tx });
       }
     }
     return results;

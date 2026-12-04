@@ -148,7 +148,7 @@ describe('instance config update API', () => {
     expect(mocks.initSystemConfig).toHaveBeenCalledWith();
     expect(mocks.syncSiteAvatarLifecycle).toHaveBeenCalledWith(
       expect.objectContaining({
-        session: expect.anything()
+        tx: expect.anything()
       })
     );
     readSpy.mockRestore();

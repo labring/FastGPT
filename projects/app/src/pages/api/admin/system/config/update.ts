@@ -25,7 +25,6 @@ import {
 } from '@fastgpt/service/common/system/systemInstanceConfig/controller';
 import { initSystemConfig } from '@/service/common/system';
 import { syncSiteAvatarLifecycle } from '@/service/common/system/syncSiteAvatarLifecycle';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   getS3AvatarSource,
   SiteAvatarReferenceUnavailableError
@@ -227,45 +226,38 @@ async function handler(
     (siteItem && previousSiteConfig) || (authAvatarItem && previousAuthConfig)
   );
 
-  // 4. 单事务写入全部域、可选套餐及站点头像/SSO 图标生命周期 TTL（纯 s3_ttls 写入，无 S3 网络 I/O）
-  const savedConfigs = await mongoSessionRun(
-    async (session) => {
-      const committedConfigs = await systemInstanceConfig.update(
-        {
-          items: itemsToSave,
-          subPlans,
-          subPlansExpectedRevision,
-          actor: { actor: 'admin' as const, userId: auth.userId }
-        },
-        session
-      );
-
-      if (shouldSyncSiteAvatars) {
-        const currentSite = committedConfigs.find((result) => result.domain === 'site');
-        const currentAuth = committedConfigs.find((result) => result.domain === 'auth');
-        const nextSiteFields = (currentSite?.effectiveConfig ??
-          previousSiteConfig ??
-          {}) as SiteAvatarFields;
-        const nextAuthSso =
-          (currentAuth?.effectiveConfig as { sso?: { icon?: string } } | undefined)?.sso ??
-          previousAuthConfig?.sso;
-        await syncSiteAvatarLifecycle({
-          previous: {
-            ...(previousSiteConfig ?? {}),
-            ...(previousAuthConfig ? { sso: previousAuthConfig.sso } : {})
-          },
-          next: {
-            ...nextSiteFields,
-            ...(nextAuthSso ? { sso: nextAuthSso } : {})
-          },
-          session
-        });
-      }
-
-      return committedConfigs;
-    },
-    { readPreference: 'primary', writeConcern: { w: 'majority' } }
-  );
+  // 4. 单事务写入全部域、可选套餐及站点头像/SSO 图标生命周期 TTL（复用 batchUpdateDomainConfigs 的 primary/majority 事务）
+  const savedConfigs = await systemInstanceConfig.update({
+    items: itemsToSave,
+    subPlans,
+    subPlansExpectedRevision,
+    actor: { actor: 'admin' as const, userId: auth.userId },
+    ...(shouldSyncSiteAvatars
+      ? {
+          afterWrite: async ({ results: committedConfigs, tx }) => {
+            const currentSite = committedConfigs.find((result) => result.domain === 'site');
+            const currentAuth = committedConfigs.find((result) => result.domain === 'auth');
+            const nextSiteFields = (currentSite?.effectiveConfig ??
+              previousSiteConfig ??
+              {}) as SiteAvatarFields;
+            const nextAuthSso =
+              (currentAuth?.effectiveConfig as { sso?: { icon?: string } } | undefined)?.sso ??
+              previousAuthConfig?.sso;
+            await syncSiteAvatarLifecycle({
+              previous: {
+                ...(previousSiteConfig ?? {}),
+                ...(previousAuthConfig ? { sso: previousAuthConfig.sso } : {})
+              },
+              next: {
+                ...nextSiteFields,
+                ...(nextAuthSso ? { sso: nextAuthSso } : {})
+              },
+              tx
+            });
+          }
+        }
+      : {})
+  });
 
   // 只在提交后记录操作者，不记录可能包含密钥的配置；审计失败不影响已提交的保存。
   void Promise.resolve()

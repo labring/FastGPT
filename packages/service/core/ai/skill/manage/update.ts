@@ -13,7 +13,8 @@ type UpdateCurrentVersionParams = {
 };
 
 /**
- * Update skill metadata.
+ * Update skill metadata and return the pre-update avatar snapshot hit by this write
+ * so callers can schedule S3 avatar TTL transitions against the actual replaced value.
  *
  * This function intentionally does not update SKILL.md/package content. Content
  * changes must go through version/deploy flows so the current version pointer stays valid.
@@ -26,17 +27,17 @@ export async function updateSkill({
   skillId: string;
   data: UpdateSkillData;
   session?: ClientSession;
-}): Promise<void> {
+}): Promise<{ avatar?: string | null } | null> {
   const updateData = {
     ...data,
     updateTime: new Date()
   };
 
-  await MongoAgentSkills.updateOne(
+  return MongoAgentSkills.findOneAndUpdate(
     { _id: skillId, deleteTime: null },
     { $set: updateData },
-    { session }
-  );
+    { session, new: false, projection: { avatar: 1 } }
+  ).lean<{ avatar?: string | null }>();
 }
 
 /**

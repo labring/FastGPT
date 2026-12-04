@@ -1,6 +1,5 @@
 import { imageBaseUrl } from '@fastgpt/global/common/file/image/constants';
 import { resolveDomainEffectiveConfig } from '@fastgpt/global/common/system/config/schema';
-import type { ClientSession } from '../mongo';
 import { MongoSystemInstanceConfig } from '../system/systemInstanceConfig/schema';
 import { decryptDomainSecrets } from '../system/systemInstanceConfig/secrets';
 import { getLogger, LogCategories } from '../logger';
@@ -42,15 +41,11 @@ export const getSiteAvatarRefs = (fields: SiteAvatarFields): Set<string> => {
  * 删除前读取最新配置，可避免按过期快照执行破坏性删除。
  * 读取失败返回 undefined，调用方应保留对象/TTL 并等待下一轮重试。
  */
-export const getCurrentSiteAvatarKeys = async (
-  session?: ClientSession
-): Promise<Set<string> | undefined> => {
+export const getCurrentSiteAvatarKeys = async (): Promise<Set<string> | undefined> => {
   try {
     const docs = await MongoSystemInstanceConfig.find({
       domain: { $in: ['site', 'auth'] }
-    })
-      .session(session ?? null)
-      .lean();
+    }).lean();
     const siteDoc = docs.find((item) => item.domain === 'site');
     const authDoc = docs.find((item) => item.domain === 'auth');
 

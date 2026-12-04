@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { connectionMongo } from '@fastgpt/service/common/mongo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
 
 const mocks = vi.hoisted(() => ({
   refreshAvatar: vi.fn(),
-  scheduleAvatarDeletion: vi.fn(),
-  getCurrentSiteAvatarKeys: vi.fn()
+  scheduleAvatarDeletion: vi.fn()
 }));
 
 vi.mock('@fastgpt/service/common/s3/sources/avatar', () => ({
@@ -12,10 +11,6 @@ vi.mock('@fastgpt/service/common/s3/sources/avatar', () => ({
     refreshAvatar: mocks.refreshAvatar,
     scheduleAvatarDeletion: mocks.scheduleAvatarDeletion
   })
-}));
-vi.mock('@fastgpt/service/common/s3/siteAvatarReferences', () => ({
-  getCurrentSiteAvatarKeys: mocks.getCurrentSiteAvatarKeys,
-  toSiteAvatarKey: (avatar: string) => avatar.slice('/api/system/img/'.length)
 }));
 
 import { syncSiteAvatarLifecycle } from '@/service/common/system/syncSiteAvatarLifecycle';
@@ -26,7 +21,6 @@ const newAvatar = '/api/system/img/avatar/team/new.png';
 describe('syncSiteAvatarLifecycle', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mocks.getCurrentSiteAvatarKeys.mockResolvedValue(new Set());
   });
 
   it('retains the new image before scheduling the replaced image for delayed deletion', async () => {
@@ -36,34 +30,32 @@ describe('syncSiteAvatarLifecycle', () => {
     });
 
     expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, undefined, undefined);
-    expect(mocks.getCurrentSiteAvatarKeys).toHaveBeenCalledWith(undefined);
     expect(mocks.scheduleAvatarDeletion).toHaveBeenCalledWith({
       avatar: oldAvatar,
-      session: undefined
+      tx: undefined
     });
   });
 
-  it('forwards transaction session to refreshAvatar, current key lookup, and scheduleAvatarDeletion', async () => {
-    const session = await connectionMongo.startSession();
-    try {
-      await syncSiteAvatarLifecycle({
-        previous: { favicon: oldAvatar },
-        next: { favicon: newAvatar },
-        session
-      });
+  it('forwards DbSession tx to scheduleAvatarDeletion and bridged session to refreshAvatar', async () => {
+    await runInTransaction(
+      async (tx) => {
+        await syncSiteAvatarLifecycle({
+          previous: { favicon: oldAvatar },
+          next: { favicon: newAvatar },
+          tx
+        });
 
-      expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, undefined, session);
-      expect(mocks.getCurrentSiteAvatarKeys).toHaveBeenCalledWith(session);
-      expect(mocks.scheduleAvatarDeletion).toHaveBeenCalledWith({
-        avatar: oldAvatar,
-        session
-      });
-    } finally {
-      await session.endSession();
-    }
+        expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, undefined, expect.anything());
+        expect(mocks.scheduleAvatarDeletion).toHaveBeenCalledWith({
+          avatar: oldAvatar,
+          tx
+        });
+      },
+      { dialect: 'mongo' }
+    );
   });
 
-  it('does not delete an old favicon still referenced by a navbar item', async () => {
+  it('does not schedule deletion for an old favicon still referenced by a navbar item in the same snapshot', async () => {
     await syncSiteAvatarLifecycle({
       previous: { favicon: oldAvatar, navbarItems: [{ avatar: oldAvatar }] },
       next: { favicon: newAvatar, navbarItems: [{ avatar: oldAvatar }] }
@@ -83,8 +75,8 @@ describe('syncSiteAvatarLifecycle', () => {
     });
 
     expect(mocks.scheduleAvatarDeletion.mock.calls).toEqual([
-      [{ avatar: oldAvatar, session: undefined }],
-      [{ avatar: newAvatar, session: undefined }]
+      [{ avatar: oldAvatar, tx: undefined }],
+      [{ avatar: newAvatar, tx: undefined }]
     ]);
   });
 
@@ -98,29 +90,29 @@ describe('syncSiteAvatarLifecycle', () => {
     expect(mocks.scheduleAvatarDeletion).not.toHaveBeenCalled();
   });
 
-  it('skips deletion when the latest site config has re-referenced the old image', async () => {
-    mocks.getCurrentSiteAvatarKeys.mockResolvedValue(new Set(['avatar/team/old.png']));
-
-    await syncSiteAvatarLifecycle({
-      previous: { favicon: oldAvatar },
-      next: { favicon: newAvatar }
-    });
-
-    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, undefined, undefined);
-    expect(mocks.scheduleAvatarDeletion).not.toHaveBeenCalled();
-  });
-
-  it('keeps objects untouched when the latest site config cannot be read', async () => {
-    mocks.getCurrentSiteAvatarKeys.mockResolvedValue(undefined);
-
-    await expect(
+  it('schedules candidate deletion independently for overlapping cross-domain removals of a shared image', async () => {
+    // 模拟 site 与 auth 分别在各自事务中移除同一共享头像：双方都会登记候选 TTL，
+    // 由清理任务与删除队列在物理删除前以最新全量配置为准做最终引用保护，避免双向跳过泄漏孤儿。
+    await Promise.all([
       syncSiteAvatarLifecycle({
         previous: { favicon: oldAvatar },
-        next: { favicon: newAvatar }
+        next: { favicon: '' }
+      }),
+      syncSiteAvatarLifecycle({
+        previous: { sso: { icon: oldAvatar } },
+        next: { sso: { icon: '' } }
       })
-    ).rejects.toThrow('Cannot verify current site avatars');
+    ]);
 
-    expect(mocks.scheduleAvatarDeletion).not.toHaveBeenCalled();
+    expect(mocks.scheduleAvatarDeletion).toHaveBeenCalledTimes(2);
+    expect(mocks.scheduleAvatarDeletion).toHaveBeenNthCalledWith(1, {
+      avatar: oldAvatar,
+      tx: undefined
+    });
+    expect(mocks.scheduleAvatarDeletion).toHaveBeenNthCalledWith(2, {
+      avatar: oldAvatar,
+      tx: undefined
+    });
   });
 
   it('ignores external URLs, built-in icons and other image sources', async () => {
@@ -159,7 +151,7 @@ describe('syncSiteAvatarLifecycle', () => {
     expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, undefined, undefined);
     expect(mocks.scheduleAvatarDeletion).toHaveBeenCalledWith({
       avatar: oldAvatar,
-      session: undefined
+      tx: undefined
     });
   });
 });

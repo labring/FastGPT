@@ -1,6 +1,7 @@
 import { NextAPI } from '@/service/middleware/entry';
 import { authSkill } from '@fastgpt/service/support/permission/skill/auth';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import { bridgeDbSessionToClientSession } from '@fastgpt/service/common/mongo/sessionRun';
 import { updateSkill, updateParentFoldersUpdateTime } from '@fastgpt/service/core/ai/skill/manage';
 import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import {
@@ -93,12 +94,22 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
   if (category !== undefined) updateData.category = category;
   if (avatar !== undefined) updateData.avatar = avatar;
 
-  await mongoSessionRun(async (session) => {
-    await updateSkill({ skillId, data: updateData, session });
-    // 技能更新接口以空串表示显式清空头像，转换为 refreshAvatar 的 null 清空语义以回收旧头像；
-    // 省略 avatar（undefined）则保留增量更新语义不触发清理。
-    await getS3AvatarSource().refreshAvatar(avatar === '' ? null : avatar, skill.avatar, session);
-  });
+  await runInTransaction(
+    async (tx) => {
+      const session = bridgeDbSessionToClientSession(tx, 'main');
+      const previousSkill = await updateSkill({ skillId, data: updateData, session });
+      if (avatar !== undefined && previousSkill) {
+        // 技能更新接口以空串表示显式清空头像，转换为 refreshAvatar 的 null 清空语义以回收旧头像；
+        // 省略 avatar（undefined）则保留增量更新语义不触发清理；旧值取事务内实际命中的文档，防并发过期读。
+        await getS3AvatarSource().refreshAvatar(
+          avatar === '' ? null : avatar,
+          previousSkill.avatar ?? undefined,
+          session
+        );
+      }
+    },
+    { dialect: 'mongo' }
+  );
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });
 

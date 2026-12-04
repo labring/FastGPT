@@ -133,7 +133,7 @@ export type S3TtlDeleteResult = {
   deletedCount: number;
 };
 
-const resolveS3TtlTx = ({
+export const resolveS3TtlTx = ({
   session,
   tx
 }: {

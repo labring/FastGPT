@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '@/pages/api/core/app/update';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
 import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
+import * as appAuth from '@fastgpt/service/support/permission/app/auth';
 import { addAuditLog } from '@fastgpt/service/support/user/audit/util';
 import { getFakeUsers } from '@test/datas/users';
 import { Call } from '@test/utils/request';
@@ -33,13 +33,6 @@ describe('app update avatar transaction consistency', () => {
       name: 'Child Tool',
       avatar: oldAvatar
     });
-
-    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
-      '@fastgpt/service/common/mongo/sessionRun'
-    );
-    const sessionRunSpy = vi
-      .spyOn(sessionRunModule, 'mongoSessionRun')
-      .mockImplementation((fn, options) => actualSessionRun.mongoSessionRun(fn, options));
 
     const baseAvatarSource = getS3AvatarSource();
     const refreshAvatarSpy = vi.fn();
@@ -77,7 +70,89 @@ describe('app update avatar transaction consistency', () => {
       expect((await MongoApp.findById(childTool._id).lean())?.avatar).toBe(newAvatar);
       expect(addAuditLog).toHaveBeenCalledTimes(1);
     } finally {
-      sessionRunSpy.mockRestore();
+      vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+    }
+  });
+
+  it.each([
+    { label: 'explicit null', avatar: null },
+    { label: 'empty string', avatar: '' },
+    { label: 'omitted field', avatar: undefined }
+  ])('preserves existing avatar and skips TTL scheduling for $label', async ({ avatar }) => {
+    const { owner } = await getFakeUsers(1);
+    const currentAvatar = `/api/system/img/avatar/${owner.teamId}/keep-app.png`;
+    const app = await MongoApp.create({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      type: AppTypeEnum.simple,
+      name: 'Keep Avatar App',
+      avatar: currentAvatar
+    });
+
+    const baseAvatarSource = getS3AvatarSource();
+    const refreshAvatarSpy = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(getS3AvatarSource).mockImplementation(() => ({
+      ...baseAvatarSource,
+      refreshAvatar: refreshAvatarSpy
+    }));
+
+    try {
+      const res = await Call(handler, {
+        auth: owner,
+        query: { appId: String(app._id) },
+        body: {
+          name: 'Updated Name',
+          ...(avatar !== undefined ? { avatar } : {})
+        }
+      });
+
+      expect(res.code).toBe(200);
+      expect((await MongoApp.findById(app._id).lean())?.avatar).toBe(currentAvatar);
+      expect(refreshAvatarSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+    }
+  });
+
+  it('uses the in-transaction pre-update avatar instead of stale authApp avatar under concurrent updates', async () => {
+    const { owner } = await getFakeUsers(1);
+    const avatarA = `/api/system/img/avatar/${owner.teamId}/a.png`;
+    const avatarB = `/api/system/img/avatar/${owner.teamId}/b.png`;
+    const app = await MongoApp.create({
+      teamId: owner.teamId,
+      tmbId: owner.tmbId,
+      type: AppTypeEnum.simple,
+      name: 'Concurrent App',
+      avatar: avatarA
+    });
+
+    const originalAuthApp = appAuth.authApp;
+    const authSpy = vi.spyOn(appAuth, 'authApp').mockImplementationOnce(async (params) => {
+      const authResult = await originalAuthApp(params);
+      // 模拟鉴权后、当前事务执行前，另一笔并发保存已把头像 A 替换为 B。
+      await MongoApp.updateOne({ _id: app._id }, { $set: { avatar: avatarB } });
+      return authResult;
+    });
+
+    const baseAvatarSource = getS3AvatarSource();
+    const refreshAvatarSpy = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(getS3AvatarSource).mockImplementation(() => ({
+      ...baseAvatarSource,
+      refreshAvatar: refreshAvatarSpy
+    }));
+
+    try {
+      const res = await Call(handler, {
+        auth: owner,
+        query: { appId: String(app._id) },
+        body: { avatar: avatarA }
+      });
+
+      expect(res.code).toBe(200);
+      expect(refreshAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatarA, avatarB, expect.anything());
+      expect((await MongoApp.findById(app._id).lean())?.avatar).toBe(avatarA);
+    } finally {
+      authSpy.mockRestore();
       vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
     }
   });
