@@ -4,14 +4,18 @@ import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/constants';
+import type { TrackRepository } from '@fastgpt/dal/db/repos/track/repo.type';
 
 const mocks = vi.hoisted(() => ({
-  shouldRecord: vi.fn(),
-  getAppLatestVersion: vi.fn(),
-  trackCreate: vi.fn(),
-  loggerDebug: vi.fn(),
-  loggerWarn: vi.fn(),
-  loggerError: vi.fn()
+  shouldRecord: vi.fn<() => Promise<boolean>>(),
+  getAppLatestVersion:
+    vi.fn<() => Promise<{ nodes: Array<{ flowNodeType: string; pluginId?: string }> }>>(),
+  trackCreate: vi.fn<TrackRepository['create']>(),
+  trackFlushCountBatch: vi.fn<TrackRepository['flushCountBatch']>(),
+  trackListTeamChatQpmCounts: vi.fn<TrackRepository['listTeamChatQpmCounts']>(),
+  loggerDebug: vi.fn<(...args: unknown[]) => void>(),
+  loggerWarn: vi.fn<(...args: unknown[]) => void>(),
+  loggerError: vi.fn<(...args: unknown[]) => void>()
 }));
 
 vi.unmock('@fastgpt/service/common/middle/tracks/utils');
@@ -22,11 +26,23 @@ vi.mock('@fastgpt/dal/redis/caches', () => ({
   }
 }));
 
-vi.mock('@fastgpt/service/common/middle/tracks/schema', () => ({
-  TrackModel: {
-    create: mocks.trackCreate
-  }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  const mockTrackRepo: TrackRepository = {
+    create: mocks.trackCreate,
+    flushCountBatch: mocks.trackFlushCountBatch,
+    listTeamChatQpmCounts: mocks.trackListTeamChatQpmCounts
+  };
+  return {
+    ...actual,
+    injectRepo: <TRepo extends object>(token: Parameters<typeof actual.injectRepo<TRepo>>[0]) => {
+      if (token.name === 'TrackRepository') {
+        return mockTrackRepo;
+      }
+      return actual.injectRepo(token);
+    }
+  };
+});
 
 vi.mock('@fastgpt/service/common/logger', () => ({
   getLogger: () => ({
@@ -51,12 +67,18 @@ const dailyActiveData = {
   uid: 'user-1'
 };
 
+const fakeCreatedTrack = {
+  _id: '000000000000000000000001',
+  event: TrackEnum.login,
+  data: {}
+};
+
 describe('pushTrack identity fields', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setTestProLicense(true);
     mocks.shouldRecord.mockResolvedValue(true);
-    mocks.trackCreate.mockResolvedValue({});
+    mocks.trackCreate.mockResolvedValue(fakeCreatedTrack);
     mocks.getAppLatestVersion.mockResolvedValue({ nodes: [] });
   });
 
@@ -75,7 +97,7 @@ describe('pushTrack identity fields', () => {
       grantedPlanCount: 1
     });
 
-    expect(mocks.trackCreate.mock.calls.map(([record]) => record.event)).toEqual([
+    expect(mocks.trackCreate.mock.calls.map(([params]) => params.data.event)).toEqual([
       TrackEnum.createApp,
       TrackEnum.createDataset,
       TrackEnum.appNodes,
@@ -83,26 +105,26 @@ describe('pushTrack identity fields', () => {
       TrackEnum.enterpriseAuthStart,
       TrackEnum.enterpriseAuthBenefitGrant
     ]);
-    for (const [record] of mocks.trackCreate.mock.calls) {
-      expect(record).toMatchObject(identity);
-      expect(record).not.toHaveProperty('uid');
-      expect(record.data).not.toHaveProperty('uid');
+    for (const [params] of mocks.trackCreate.mock.calls) {
+      expect(params.data).toMatchObject(identity);
+      expect(params.data).not.toHaveProperty('uid');
+      expect(params.data.data).not.toHaveProperty('uid');
     }
   });
 
   it('retains global user identity for login and daily active events', async () => {
     await pushTrack.login({ ...dailyActiveData, type: 'password' });
 
-    expect(mocks.trackCreate.mock.calls.map(([record]) => record.event)).toEqual([
+    expect(mocks.trackCreate.mock.calls.map(([params]) => params.data.event)).toEqual([
       TrackEnum.login,
       TrackEnum.dailyUserActive
     ]);
-    for (const [record] of mocks.trackCreate.mock.calls) {
-      expect(record).toMatchObject(dailyActiveData);
-      expect(record).not.toHaveProperty('teamId');
-      expect(record).not.toHaveProperty('tmbId');
-      expect(record.data).not.toHaveProperty('teamId');
-      expect(record.data).not.toHaveProperty('tmbId');
+    for (const [params] of mocks.trackCreate.mock.calls) {
+      expect(params.data).toMatchObject(dailyActiveData);
+      expect(params.data).not.toHaveProperty('teamId');
+      expect(params.data).not.toHaveProperty('tmbId');
+      expect(params.data.data).not.toHaveProperty('teamId');
+      expect(params.data.data).not.toHaveProperty('tmbId');
     }
   });
 
@@ -119,9 +141,11 @@ describe('pushTrack identity fields', () => {
     await pushTrack.accountCancellationFinalizeSuccess({ uid: 'user-1', ...data });
 
     expect(mocks.trackCreate).toHaveBeenCalledExactlyOnceWith({
-      event: TrackEnum.accountCancellationFinalizeSuccess,
-      uid: 'user-1',
-      data
+      data: {
+        event: TrackEnum.accountCancellationFinalizeSuccess,
+        uid: 'user-1',
+        data
+      }
     });
   });
 });
@@ -133,7 +157,7 @@ describe('pushTrack.dailyUserActive', () => {
     vi.setSystemTime(new Date('2026-07-24T23:59:59.000Z'));
     setTestProLicense(true);
     mocks.shouldRecord.mockResolvedValue(true);
-    mocks.trackCreate.mockResolvedValue({});
+    mocks.trackCreate.mockResolvedValue(fakeCreatedTrack);
   });
 
   afterEach(() => {
@@ -148,9 +172,11 @@ describe('pushTrack.dailyUserActive', () => {
       date: '2026-07-24'
     });
     expect(mocks.trackCreate).toHaveBeenCalledWith({
-      event: TrackEnum.dailyUserActive,
-      uid: 'user-1',
-      data: {}
+      data: {
+        event: TrackEnum.dailyUserActive,
+        uid: 'user-1',
+        data: {}
+      }
     });
   });
 
@@ -185,7 +211,7 @@ describe('pushTrack.workflowBuilder', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     setTestProLicense(true);
-    mocks.trackCreate.mockResolvedValue({});
+    mocks.trackCreate.mockResolvedValue(fakeCreatedTrack);
   });
 
   it('stores authenticated ownership and only app/chat data', async () => {
@@ -197,10 +223,12 @@ describe('pushTrack.workflowBuilder', () => {
       event: TrackEnum.workflowBuilderResultReady
     });
     expect(mocks.trackCreate).toHaveBeenCalledWith({
-      event: TrackEnum.workflowBuilderResultReady,
-      teamId: 'team-1',
-      tmbId: 'member-1',
-      data: { appId: 'app-1', chatId: 'chat-1' }
+      data: {
+        event: TrackEnum.workflowBuilderResultReady,
+        teamId: 'team-1',
+        tmbId: 'member-1',
+        data: { appId: 'app-1', chatId: 'chat-1' }
+      }
     });
   });
 

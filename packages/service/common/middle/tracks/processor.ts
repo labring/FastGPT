@@ -1,9 +1,12 @@
 import { delay } from '@fastgpt/global/common/system/utils';
-import { TrackModel } from './schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TrackRepoToken } from '@fastgpt/dal/db/repos/track/repo';
+import type { TrackCountBatchItem } from '@fastgpt/dal/db/repos/track/repo.type';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { getLogger, LogCategories } from '../../logger';
 
 const logger = getLogger(LogCategories.EVENT.TRACK);
+const trackRepo = injectRepo(TrackRepoToken);
 
 // 埋点计数批量写入统一使用固定间隔，单位为毫秒。
 const TRACK_BATCH_INTERVAL_MS = 5_000;
@@ -46,90 +49,48 @@ export const countTrackTimer = async () => {
     const currentTenMinuteBoundary = getCurrentTenMinuteBoundary();
     const currentMinuteBoundary = getCurrentMinuteBoundary();
 
-    const bulkOps = queuedItems
-      .map(({ event, count, data }) => {
+    const batchItems: TrackCountBatchItem[] = queuedItems.flatMap(
+      ({ event, count, data }): TrackCountBatchItem[] => {
         if (event === TrackEnum.workflowBuilderClick) {
           return [
             {
-              updateOne: {
-                filter: { event, createTime: data.createTime },
-                update: {
-                  $setOnInsert: { event, createTime: data.createTime },
-                  $inc: { 'data.count': count }
-                },
-                upsert: true
-              }
+              event,
+              count,
+              createTime: data.createTime
             }
           ];
         }
 
         if (event === TrackEnum.datasetSearch) {
-          const { teamId, datasetId } = data;
-
           return [
             {
-              updateOne: {
-                filter: {
-                  event,
-                  teamId,
-                  createTime: currentTenMinuteBoundary,
-                  'data.datasetId': datasetId
-                },
-                update: [
-                  {
-                    $set: {
-                      event,
-                      teamId,
-                      createTime: { $ifNull: ['$createTime', currentTenMinuteBoundary] },
-                      data: {
-                        datasetId,
-                        count: { $add: [{ $ifNull: ['$data.count', 0] }, count] }
-                      }
-                    }
-                  }
-                ],
-                upsert: true
-              }
+              event,
+              count,
+              teamId: data.teamId,
+              datasetId: data.datasetId,
+              createTime: currentTenMinuteBoundary
             }
           ];
         }
 
         if (event === TrackEnum.teamChatQPM) {
-          const { teamId } = data;
-
           return [
             {
-              updateOne: {
-                filter: {
-                  event,
-                  teamId,
-                  createTime: currentMinuteBoundary
-                },
-                update: [
-                  {
-                    $set: {
-                      event,
-                      teamId,
-                      createTime: { $ifNull: ['$createTime', currentMinuteBoundary] },
-                      data: {
-                        requestCount: { $add: [{ $ifNull: ['$data.requestCount', 0] }, count] }
-                      }
-                    }
-                  }
-                ],
-                upsert: true
-              }
+              event,
+              count,
+              teamId: data.teamId,
+              createTime: currentMinuteBoundary
             }
           ];
         }
 
         return [];
-      })
-      .flat();
+      }
+    );
 
-    if (bulkOps.length > 0) {
-      await TrackModel.bulkWrite(bulkOps);
-      logger.info('Track timer processing succeeded', { operations: bulkOps.length });
+    if (batchItems.length > 0) {
+      await trackRepo.flushCountBatch({ items: batchItems });
+      logger.info('Track timer processing succeeded', { operations: batchItems.length });
     }
   } catch (error) {
     logger.error('Track timer processing failed', { error });

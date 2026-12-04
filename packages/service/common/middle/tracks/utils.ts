@@ -4,7 +4,8 @@ import type {
   PushTrackUserType,
   WorkflowBuilderTrackData
 } from '@fastgpt/global/common/middle/tracks/type';
-import { TrackModel } from './schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TrackRepoToken } from '@fastgpt/dal/db/repos/track/repo';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import type { OAuthEnum } from '@fastgpt/global/support/user/constant';
 import type { AppTypeEnum } from '@fastgpt/global/core/app/constants';
@@ -22,6 +23,7 @@ import type { StandardSubLevelEnum } from '@fastgpt/global/support/wallet/sub/co
 
 const logger = getLogger(LogCategories.EVENT.TRACK);
 const dailyActiveDedupeCache = new DailyActiveDedupeCache({ logger });
+const trackRepo = injectRepo(TrackRepoToken);
 
 type AccountCancellationTrackData = PushTrackUserType & {
   userId: string;
@@ -48,10 +50,12 @@ const createTrack = ({ event, data }: { event: TrackEnum; data: Record<string, a
 
   const { uid, teamId, tmbId, ...props } = data;
 
-  return TrackModel.create({
-    event,
-    ...(uid !== undefined ? { uid } : { teamId, tmbId }),
-    data: props
+  return trackRepo.create({
+    data: {
+      event,
+      ...(uid !== undefined ? { uid } : { teamId, tmbId }),
+      data: props
+    }
   });
 };
 

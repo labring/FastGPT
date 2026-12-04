@@ -3,13 +3,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import handler from '@/pages/api/common/tracks/push';
 import { TrackEnum } from '@fastgpt/global/common/middle/tracks/constants';
 import { AuthUserTypeEnum } from '@fastgpt/global/support/permission/constant';
-import { TrackModel } from '@fastgpt/service/common/middle/tracks/schema';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
 import { authCert } from '@fastgpt/service/support/permission/auth/common';
 import { Call } from '@test/utils/request';
 import type { PushClientTrackBodyType } from '@fastgpt/global/openapi/common/other/api';
 
 vi.unmock('@fastgpt/service/common/middle/tracks/utils');
+
+const tracksCollection = () => {
+  const db = connectionMongo.connection.db;
+  if (!db) {
+    throw new Error('MongoDB connection is not ready');
+  }
+  return db.collection('tracks');
+};
 
 const clientTracks: PushClientTrackBodyType[] = [
   { event: TrackEnum.useAppTemplate, data: { id: 'app-1', name: 'Template' } },
@@ -81,7 +89,7 @@ describe('client track reporting', () => {
 
       expect(response.error).toBeUndefined();
       expect(response.code).toBe(200);
-      const record = await TrackModel.findOne({ event }).lean();
+      const record = await tracksCollection().findOne({ event });
       expect(record).toMatchObject({
         event,
         teamId: auth.teamId,
@@ -90,7 +98,7 @@ describe('client track reporting', () => {
       });
       expect(record).not.toHaveProperty('uid');
     }
-    expect(await TrackModel.countDocuments()).toBe(clientEvents.length);
+    expect(await tracksCollection().countDocuments()).toBe(clientEvents.length);
   });
 
   it('rejects server-only and unknown events before authentication or persistence', async () => {
@@ -112,7 +120,7 @@ describe('client track reporting', () => {
       expect(response.error).toBeInstanceOf(ApiRequestInputParseError);
     }
     expect(authCert).not.toHaveBeenCalled();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
 
   it('counts clicks with omitted or empty data across teams without storing client identity', async () => {
@@ -127,7 +135,7 @@ describe('client track reporting', () => {
       });
       expect(response.error).toBeUndefined();
     }
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
     expect([...global.countTrackQueue.values()]).toEqual([
       {
         event: 'app.workflow.builder.click',
@@ -159,7 +167,7 @@ describe('client track reporting', () => {
       expect(response.error).toBeInstanceOf(ApiRequestInputParseError);
     }
     expect(authCert).not.toHaveBeenCalled();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
     expect(global.countTrackQueue.size).toBe(0);
   });
 
@@ -183,7 +191,7 @@ describe('client track reporting', () => {
       expect(response.error).toBeInstanceOf(ApiRequestInputParseError);
     }
     expect(authCert).not.toHaveBeenCalled();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
     expect(global.countTrackQueue.size).toBe(0);
   });
 
@@ -202,7 +210,7 @@ describe('client track reporting', () => {
     });
 
     expect(response.error).toBeUndefined();
-    expect(await TrackModel.findOne({ event: TrackEnum.workflowDemoMode }).lean()).toMatchObject({
+    expect(await tracksCollection().findOne({ event: TrackEnum.workflowDemoMode })).toMatchObject({
       data: {
         appId: 'app-1',
         sessionId: 'session-1',
@@ -217,7 +225,7 @@ describe('client track reporting', () => {
       const response = await Call(handler, { auth, body });
 
       expect(response.error).toBeUndefined();
-      expect(await TrackModel.findOne({ event: body.event }).lean()).toMatchObject({
+      expect(await tracksCollection().findOne({ event: body.event })).toMatchObject({
         data: body.data
       });
     }
@@ -251,7 +259,7 @@ describe('client track reporting', () => {
     });
     expect(response.error).toBeInstanceOf(ApiRequestInputParseError);
     expect(authCert).not.toHaveBeenCalled();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
     expect(global.countTrackQueue.size).toBe(0);
   });
 
@@ -262,7 +270,7 @@ describe('client track reporting', () => {
 
     expect(response.error).toBeDefined();
     expect(authCert).toHaveBeenCalledOnce();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
 
   it('rejects attempts to use external-link authentication for ordinary client events', async () => {
@@ -277,7 +285,7 @@ describe('client track reporting', () => {
 
     expect(response.error).toBeInstanceOf(ApiRequestInputParseError);
     expect(authCert).not.toHaveBeenCalled();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
 
   it('accepts an explicitly selected session mode for authenticated events', async () => {
@@ -292,7 +300,7 @@ describe('client track reporting', () => {
 
     expect(response.error).toBeUndefined();
     expect(authCert).toHaveBeenCalledOnce();
-    expect(await TrackModel.findOne({ event: TrackEnum.clientError }).lean()).toMatchObject({
+    expect(await tracksCollection().findOne({ event: TrackEnum.clientError })).toMatchObject({
       teamId: auth.teamId,
       tmbId: auth.tmbId
     });
@@ -307,6 +315,6 @@ describe('client track reporting', () => {
 
     expect(response.error).toBeUndefined();
     expect(authCert).not.toHaveBeenCalled();
-    expect(await TrackModel.countDocuments()).toBe(0);
+    expect(await tracksCollection().countDocuments()).toBe(0);
   });
 });
