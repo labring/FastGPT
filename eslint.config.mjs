@@ -325,7 +325,7 @@ export default defineConfig([
     ],
     ignores: [
       // S3 删除单出口（Outbox 调度器、队列 worker 与底层基类/探针）
-      'packages/service/common/s3/lifecycle/cleanup.ts',
+      'packages/service/common/s3/lifecycle/dispatcher.ts',
       'packages/service/common/s3/queue/delete.ts',
       'packages/service/common/s3/buckets/base.ts',
       // 保留 @deprecated deleteArchiveObject 封装供 4.18.0 迁移脚本调用

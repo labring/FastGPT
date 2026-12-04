@@ -1450,6 +1450,23 @@ describe('FastGPT root ESLint governance rules', () => {
           ''
         ].join('\n'),
         expectedCount: 2
+      },
+      {
+        name: 'createStorage imported from @fastgpt-sdk/storage (direct, aliased, and namespace)',
+        code: [
+          'import { createStorage, createStorage as makeStorage } from "@fastgpt-sdk/storage";',
+          'import * as storageSdk from "@fastgpt-sdk/storage";',
+          'export const run = async (options: any) => {',
+          '  const s1 = createStorage(options);',
+          '  const s2 = makeStorage(options);',
+          '  const s3 = storageSdk.createStorage(options);',
+          '  await s1.deleteObject({ key: "a" });',
+          '  await s2.deleteObjects({ keys: ["b"] });',
+          '  await s3.deleteObject({ key: "c" });',
+          '};',
+          ''
+        ].join('\n'),
+        expectedCount: 3
       }
     ];
 
@@ -1467,12 +1484,15 @@ describe('FastGPT root ESLint governance rules', () => {
     }
 
     const allowedBusinessCode = [
+      'const createStorage = () => ({ deleteObject: (_k: string) => undefined });',
       'export const run = async (cache: { removeObject: (k: string) => void; deleteObject: (k: string) => void }, queue: { addJob: (d: unknown) => void }) => {',
       '  await scheduleS3Deletion({ bucketName: "private", key: "dataset/1/a.txt", delayMs: 60_000 });',
       '  await scheduleS3Deletion({ bucketName: "private", keys: ["dataset/1/b.txt"], delayMs: 0 });',
       '  await scheduleS3Deletion({ bucketName: "private", prefix: "dataset/1/", delayMs: 0 });',
       '  await getS3AvatarSource().deleteAvatar("/api/system/img/avatar/t1/a.png");',
       '  await getS3ChatSource().scheduleChatFilesDeletionByPrefix({ appId: "a1" });',
+      '  const localStorage = createStorage();',
+      '  localStorage.deleteObject("local-k");',
       '  cache.removeObject("k");',
       '  cache.deleteObject("k");',
       '  queue.addJob({ id: 1 });',
@@ -1491,7 +1511,7 @@ describe('FastGPT root ESLint governance rules', () => {
     ).toEqual([]);
 
     const exemptedFiles = [
-      'packages/service/common/s3/lifecycle/cleanup.ts',
+      'packages/service/common/s3/lifecycle/dispatcher.ts',
       'packages/service/common/s3/queue/delete.ts',
       'packages/service/common/s3/buckets/base.ts',
       'packages/service/common/s3/sources/sandbox/index.ts',

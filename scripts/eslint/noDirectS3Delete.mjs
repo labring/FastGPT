@@ -9,7 +9,7 @@
  */
 
 export const NO_DIRECT_S3_DELETE_MESSAGE =
-  '禁止业务代码直接物理删除 S3 对象或直接投递删除队列；请统一通过 scheduleS3Deletion（单 key / 批量 keys / 前缀 prefix）或头像/会话删除门面走 TTL Outbox，单出口仅限 common/s3/lifecycle/cleanup.ts 与 common/s3/queue/delete.ts。';
+  '禁止业务代码直接物理删除 S3 对象或直接投递删除队列；请统一通过 scheduleS3Deletion（单 key / 批量 keys / 前缀 prefix）或头像/会话删除门面走 TTL Outbox，单出口仅限 common/s3/lifecycle/dispatcher.ts 与 common/s3/queue/delete.ts。';
 
 const FAST_PATH_RE =
   /(addS3DelJob|s3FileDeleteMQService|removeObject|deleteObject|deleteObjects|deleteObjectsByMultiKeys|deleteObjectsByRawKeys|deleteObjectsByPrefix|deleteArchiveObject|addDeleteJob)/;
@@ -163,6 +163,10 @@ export const noDirectS3DeleteRule = {
     const s3BindingScopes = [new Map()];
     /** @type {boolean[]} */
     const s3ClassStack = [];
+    /** @type {Set<string>} */
+    const storageFactoryNames = new Set();
+    /** @type {Set<string>} */
+    const storageNamespaceNames = new Set();
 
     const pushScope = () => {
       s3BindingScopes.push(new Map());
@@ -213,14 +217,20 @@ export const noDirectS3DeleteRule = {
 
       if (expr.type === 'CallExpression') {
         const callee = unwrapExpr(expr.callee);
-        if (callee?.type === 'Identifier' && S3_SOURCE_FACTORY_RE.test(callee.name)) {
+        if (
+          callee?.type === 'Identifier' &&
+          (S3_SOURCE_FACTORY_RE.test(callee.name) || storageFactoryNames.has(callee.name))
+        ) {
           return true;
         }
         if (
           callee?.type === 'MemberExpression' &&
           !callee.computed &&
           callee.property?.type === 'Identifier' &&
-          S3_SOURCE_FACTORY_RE.test(callee.property.name)
+          (S3_SOURCE_FACTORY_RE.test(callee.property.name) ||
+            (callee.property.name === 'createStorage' &&
+              callee.object?.type === 'Identifier' &&
+              storageNamespaceNames.has(callee.object.name)))
         ) {
           return true;
         }
@@ -280,6 +290,21 @@ export const noDirectS3DeleteRule = {
     };
 
     return {
+      ImportDeclaration: (node) => {
+        if (node.source?.value !== '@fastgpt-sdk/storage') return;
+        for (const spec of node.specifiers ?? []) {
+          if (
+            spec.type === 'ImportSpecifier' &&
+            spec.imported?.type === 'Identifier' &&
+            spec.imported.name === 'createStorage' &&
+            spec.local?.type === 'Identifier'
+          ) {
+            storageFactoryNames.add(spec.local.name);
+          } else if (spec.type === 'ImportNamespaceSpecifier' && spec.local?.type === 'Identifier') {
+            storageNamespaceNames.add(spec.local.name);
+          }
+        }
+      },
       BlockStatement: pushScope,
       'BlockStatement:exit': popScope,
       ClassDeclaration: enterClass,

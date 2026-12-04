@@ -377,6 +377,44 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
     expect(rows[0].expiredTime).toEqual(t3);
   });
 
+  it('atomically expires existing non-multipart TTL in-place via expireNowUpsert without duplicating rows or touching multipart rows', async () => {
+    const bucketName = 'fastgpt-private';
+    const key = 'temp/team-1/file.csv';
+    const future = new Date('2026-06-01T02:00:00.000Z');
+    const now = new Date('2026-06-01T01:00:00.000Z');
+
+    const created = await repo.create({ bucketName, minioKey: key, expiredTime: future });
+    const multipartDoc = await repo.create({
+      bucketName,
+      minioKey: key,
+      expiredTime: future,
+      multipart: { uploadId: 'u-separate' }
+    });
+
+    const expired = await repo.expireNowUpsert({ bucketName, minioKey: key, expiredTime: now });
+    expect(expired._id).toBe(created._id);
+    expect(expired.expiredTime).toEqual(now);
+    expect(expired.multipart).toBeUndefined();
+
+    const rows = await findS3TtlRowsByKey({ bucketName, minioKey: key });
+    expect(rows).toHaveLength(2);
+    const nonMultipartRows = rows.filter((row) => row.multipart === undefined);
+    expect(nonMultipartRows).toHaveLength(1);
+    expect(String(nonMultipartRows[0]._id)).toBe(created._id);
+    const multipartRows = rows.filter((row) => row.multipart !== undefined);
+    expect(multipartRows).toHaveLength(1);
+    expect(String(multipartRows[0]._id)).toBe(multipartDoc._id);
+
+    // Upsert inserts a new row when no non-multipart record exists yet
+    const inserted = await repo.expireNowUpsert({
+      bucketName,
+      minioKey: 'temp/team-1/fresh.csv',
+      expiredTime: now
+    });
+    expect(inserted.minioKey).toBe('temp/team-1/fresh.csv');
+    expect(inserted.expiredTime).toEqual(now);
+  });
+
   it('handles markMultipartUploadById, clearMultipartMarkerById, and all 4 finalizeMultipartUpload states', async () => {
     const doc = await repo.create({
       bucketName: 'fastgpt-private',
@@ -595,6 +633,14 @@ describe.each(backends)('S3TtlRepository contract ($name)', (backend) => {
         ).rejects.toThrow(DbConfigurationError);
         await expect(
           repo.extendExpirationUpsert({
+            bucketName: 'b',
+            minioKey: 'k',
+            expiredTime: new Date(),
+            tx: badTx
+          })
+        ).rejects.toThrow(DbConfigurationError);
+        await expect(
+          repo.expireNowUpsert({
             bucketName: 'b',
             minioKey: 'k',
             expiredTime: new Date(),

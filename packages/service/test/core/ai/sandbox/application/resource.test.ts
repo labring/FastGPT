@@ -327,7 +327,7 @@ describe('sandbox resource lifecycle', () => {
     expect(mocks.createOpenSandboxResourceClient).toHaveBeenCalledTimes(1);
   });
 
-  it('deletes container and volume, then atomically deletes record and schedules prefix S3 deletion in tx', async () => {
+  it('deletes container and volume, then atomically deletes record and schedules committed archive objectKey in tx', async () => {
     await deleteSandboxResource(createResource());
 
     const client = await mocks.createOpenSandboxResourceClient.mock.results[0].value;
@@ -343,14 +343,53 @@ describe('sandbox resource lifecycle', () => {
     expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
       expect.objectContaining({
         bucketName: 'private',
-        prefix: 'sandbox/archive-v2/sandbox-1/',
+        key: 'sandbox/sandbox-1/gen1.tar.zst',
         delayMs: 0,
         tx: expect.anything()
       })
     );
   });
 
-  it('aborts deletion and marks operation failed when prefix Outbox scheduling fails inside tx', async () => {
+  it('skips S3 Outbox scheduling when the deleted sandbox has no committed non-empty archive', async () => {
+    const noArchive = createResource({
+      storage: {
+        volumes: [
+          {
+            name: 'workspace',
+            claimName: 'fastgpt-session-sandbox-1-current',
+            mountPath: '/workspace'
+          }
+        ],
+        mountPath: '/workspace'
+      }
+    });
+    mocks.findSandboxInstanceBySandboxId.mockResolvedValueOnce(noArchive);
+    const claimedNoArchive = {
+      ...noArchive,
+      status: 'deleting',
+      operation: {
+        id: 'operation-no-archive',
+        type: 'delete',
+        phase: 'claimed',
+        startedAt: new Date(),
+        heartbeatAt: new Date()
+      }
+    };
+    mocks.claimSandboxOperation.mockResolvedValueOnce(claimedNoArchive);
+    mocks.advanceSandboxOperation.mockImplementation(async ({ phase }: { phase: string }) => ({
+      ...claimedNoArchive,
+      operation: { ...claimedNoArchive.operation, phase }
+    }));
+
+    await deleteSandboxResource(noArchive);
+
+    expect(mocks.scheduleS3Deletion).not.toHaveBeenCalled();
+    expect(mocks.deleteClaimedSandboxRecord).toHaveBeenCalledWith(
+      expect.objectContaining({ operationId: 'operation-no-archive', tx: expect.anything() })
+    );
+  });
+
+  it('aborts deletion and marks operation failed when archive key Outbox scheduling fails inside tx', async () => {
     mocks.scheduleS3Deletion.mockRejectedValueOnce(new Error('outbox tx failed'));
 
     await expect(deleteSandboxResource(createResource())).rejects.toThrow('outbox tx failed');
@@ -384,7 +423,7 @@ describe('sandbox resource lifecycle', () => {
     expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
       expect.objectContaining({
         bucketName: 'private',
-        prefix: 'sandbox/archive-v2/sandbox-1/',
+        key: 'sandbox/sandbox-1/gen1.tar.zst',
         delayMs: 0,
         tx: expect.anything()
       })
@@ -763,7 +802,7 @@ describe('sandbox resource lifecycle', () => {
     expect(mocks.scheduleS3Deletion).toHaveBeenCalledWith(
       expect.objectContaining({
         bucketName: 'private',
-        prefix: 'sandbox/archive-v2/sandbox-1/',
+        key: 'sandbox/sandbox-1/gen1.tar.zst',
         delayMs: 0,
         tx: expect.anything()
       })

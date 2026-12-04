@@ -60,7 +60,7 @@ scheduleS3Deletion(params: S3DeletionTarget & {
 ```
 
 - `key` + `delayMs > 0`：走 `extendExpirationUpsert`（`$max` 防缩短上传期 1h TTL）。
-- `key` + `delayMs === 0`：走 `create` 拿精确 `_id` 记录，`afterCommit` 立即冲刷。
+- `key` + `delayMs === 0`：走 `expireNowUpsert`（`$min` 原地复用既有非 multipart TTL，防 Temp 等重复派发）拿精确 `_id` 记录，`afterCommit` 立即冲刷。
 - `keys` / `prefix`：走 `createBatchKeys`（500 分片）/ `createPrefix`；`delayMs === 0` 时 `afterCommit` 立即冲刷。
 
 ---
@@ -74,9 +74,11 @@ scheduleS3Deletion(params: S3DeletionTarget & {
 - `packages/dal/redis/bullmq/services/s3FileDelete.ts`：`S3MQJobData` 支持可选 `dedupeId`，为 `keys[]` 提供确定性 `jobId`。
 
 ### Phase 2 · 调度器与统一门面
-- `packages/service/common/s3/lifecycle/cleanup.ts`：抽取单条分发 `dispatchS3TtlRecord`（覆盖 `minioKey` / `keys` / `prefixKey` / `multipart`）；新增 `flushS3TtlRecords(records)` 零扫表冲刷；Cron 调整为 `*/10 * * * *`（`lockMinuted: 9`）。
-- `packages/service/common/s3/utils.ts`：升级 `scheduleS3Deletion` 实现正交 `3 × 2` 契约，对接 `tx.afterCommit(() => flushS3TtlRecords(records))`。
-- `packages/service/common/s3/buckets/base.ts`：`abortMultipartUploadByUploadId` 改为返回待删归属 key 给 `cleanup.ts` 统一投递，移除内部 `addDeleteJob` 调用；`uploadFileByBody`（及 `contracts/type.ts`、`sources/chat/`）的 `expiredTime` 支持 `Date | null`（`null` 不写 TTL，`accessUrl` 回退系统默认短链有效期）。
+- `packages/service/common/s3/lifecycle/dispatcher.ts` & `packages/service/common/s3/lifecycle/cleanup.ts`：
+  - 将纯分发逻辑（`dispatchS3TtlRecord`、`flushS3TtlRecords`）拆入 `dispatcher.ts`（不引入 `system/cron`，避免 S3 公共入口提前加载 `node-cron`），作为唯一 `addS3DelJob` 业务调用出口；
+  - `cleanup.ts` 保留 `clearExpiredMinioFiles` 与 Cron（`*/10 * * * *`，`lockMinuted: 9`）。
+- `packages/service/common/s3/utils.ts`：升级 `scheduleS3Deletion` 实现正交 `3 × 2` 契约（单 key 0s 走 `expireNowUpsert`），对接 `tx.afterCommit(() => flushS3TtlRecords(records))`。
+- `packages/service/common/s3/buckets/base.ts`：`scheduleOwnedMultipartObjectCleanup` 改写 0s Outbox 并即时冲刷，移除 `addDeleteJob`；`uploadStreamWithMultipart` 将 Write-Ahead 对象 TTL 与临时 Multipart Abort TTL 拆分为两条独立记录，防完成合并后清标记失败丢失最后一条清理记录；`uploadFileByBody`（及 `contracts/type.ts`、`sources/chat/`）的 `expiredTime` 支持 `Date | null`（`null` 不写 TTL，`accessUrl` 回退系统默认短链有效期）。
 - `packages/service/support/invoke/invoke.ts`：`handleFileUpload` 传 `expiredTime: null` 并删除无用的 `removeS3TTL`。
 
 ### Phase 3 · Chat / Dataset / Skill 域迁移
@@ -92,7 +94,7 @@ scheduleS3Deletion(params: S3DeletionTarget & {
 - `packages/service/common/s3/sources/sandbox/index.ts` & `packages/service/core/ai/sandbox/application/archive.ts` & `packages/service/core/ai/sandbox/application/resource.ts`：
   - `uploadArchiveStream` 支持可选 `expiredTime`；运行期归档传 2h Write-Ahead TTL（4.18.0 迁移路径不传以保持迁移归档持久）；`sizeBytes <= 0` 不再调用 `deleteArchiveObject`（有 `expiredTime` 时由 TTL 兜底，无 `expiredTime` 时走 `scheduleS3Deletion(0s)`）。
   - `archiveUploaded` 推进事务内：`removeS3TTL(newKey, tx)` + 旧代次 `scheduleS3Deletion(oldKey, 60s, tx)`，移除 `deleteSupersededSandboxArchives`。
-  - 删除沙盒移除同步 `archiveDeleted` 步骤（通过 `legacyTerminalPhases: ['archiveDeleted']` 兼容升级前在途记录），改为 `onDeleteTx` 同事务写 `prefixKey = sandbox/archive-v2/<id>/ (0s)`，移除 `deleteSandboxArchives`（`deleteArchiveObject` 标记 `@deprecated` 仅供 4.18.0 迁移脚本使用）。
+  - 删除沙盒移除同步 `archiveDeleted` 步骤（通过 `legacyTerminalPhases: ['archiveDeleted']` 兼容升级前在途记录），改为 `onDeleteTx` 同事务仅登记当前被删实例的唯一代次 `storage.archive.objectKey`（0s Outbox，避免可复用 `sandboxId` 前缀在延迟执行时误删重建沙盒的新归档），移除 `deleteSandboxArchives`（`deleteArchiveObject` 标记 `@deprecated` 仅供 4.18.0 迁移脚本使用）。
 - `packages/service/common/s3/sources/avatar/index.ts`：删除 `SITE_AVATAR_DELETE_DELAY_MS`（24h），所有头像统一 `S3_OBJECT_DELETE_DELAY_MS`（60s）。
 - `packages/service/common/s3/sources/temp/index.ts`：`cleanup(key)` 改为 `scheduleS3Deletion({ bucketName: 'private', key, delayMs: 0 })`，移除物理 `removeObject` 直删。
 

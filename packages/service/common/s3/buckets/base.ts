@@ -47,7 +47,7 @@ import { injectRepo } from '@fastgpt/dal/db/container';
 import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { addHours, addMinutes, differenceInHours, differenceInSeconds } from 'date-fns';
 import { getLogger, LogCategories } from '../../logger';
-import { flushS3TtlRecords } from '../lifecycle/cleanup';
+import { flushS3TtlRecords } from '../lifecycle/dispatcher';
 import type {
   CompleteMultipartUploadResult,
   UploadMultipartPartResult,
@@ -1152,20 +1152,16 @@ export class S3BaseBucket {
     params.signal?.addEventListener('abort', onAbort, { once: true });
 
     let uploadId: string | undefined;
-    let ttlRecordId: string | undefined;
-    let hasTemporaryMultipartTtl = false;
+    // 分片上传追踪记录与对象 Write-Ahead TTL 严格拆分为两条独立记录：
+    // 即使在 completeMultipartUpload 之后、删除 multipartTtlId 之前进程中断，
+    // 独立的 Write-Ahead 对象 TTL 依然存在，确保已完成但未转正的对象可被 Cron 回收，不会因 NoSuchUpload 丢失最后一条清理记录。
+    let multipartTtlId: string | undefined;
 
-    const clearMultipartTtlMarker = async () => {
-      if (!ttlRecordId) return;
-      if (hasTemporaryMultipartTtl) {
-        await injectRepo(S3TtlRepoToken)
-          .deleteById({ id: ttlRecordId })
-          .catch(() => undefined);
-      } else {
-        await injectRepo(S3TtlRepoToken)
-          .clearMultipartMarkerById({ id: ttlRecordId })
-          .catch(() => undefined);
-      }
+    const removeMultipartTtlRecord = async () => {
+      if (!multipartTtlId) return;
+      await injectRepo(S3TtlRepoToken)
+        .deleteById({ id: multipartTtlId })
+        .catch(() => undefined);
     };
 
     try {
@@ -1174,12 +1170,11 @@ export class S3BaseBucket {
 
       const partSizeBytes = S3_STREAM_MULTIPART_PART_SIZE_BYTES;
       if (params.expiredTime) {
-        const ttlDoc = await injectRepo(S3TtlRepoToken).create({
+        await injectRepo(S3TtlRepoToken).create({
           minioKey: params.key,
           bucketName: this.bucketName,
           expiredTime: params.expiredTime
         });
-        ttlRecordId = ttlDoc._id;
       }
 
       throwIfAborted(params.signal);
@@ -1250,36 +1245,20 @@ export class S3BaseBucket {
             });
             uploadId = initiated.uploadId;
 
-            if (ttlRecordId) {
-              await injectRepo(S3TtlRepoToken)
-                .markMultipartUploadById({
-                  id: ttlRecordId,
-                  uploadId
-                })
-                .catch((ttlError) => {
-                  logger.warn('Failed to attach multipart uploadId to S3 TTL record', {
-                    key: params.key,
-                    uploadId,
-                    error: ttlError
-                  });
-                });
-            } else {
-              try {
-                const tempTtlDoc = await injectRepo(S3TtlRepoToken).create({
-                  minioKey: params.key,
-                  bucketName: this.bucketName,
-                  expiredTime: addHours(new Date(), S3_MULTIPART_SESSION_EXPIRE_HOURS),
-                  multipart: { uploadId }
-                });
-                ttlRecordId = tempTtlDoc._id;
-                hasTemporaryMultipartTtl = true;
-              } catch (ttlError) {
-                logger.warn('Failed to persist temporary multipart TTL record', {
-                  key: params.key,
-                  uploadId,
-                  error: ttlError
-                });
-              }
+            try {
+              const tempTtlDoc = await injectRepo(S3TtlRepoToken).create({
+                minioKey: params.key,
+                bucketName: this.bucketName,
+                expiredTime: addHours(new Date(), S3_MULTIPART_SESSION_EXPIRE_HOURS),
+                multipart: { uploadId }
+              });
+              multipartTtlId = tempTtlDoc._id;
+            } catch (ttlError) {
+              logger.warn('Failed to persist temporary multipart TTL record', {
+                key: params.key,
+                uploadId,
+                error: ttlError
+              });
             }
           }
 
@@ -1333,7 +1312,7 @@ export class S3BaseBucket {
         uploadId,
         parts
       });
-      await clearMultipartTtlMarker();
+      await removeMultipartTtlRecord();
       return { sizeBytes: totalBytes };
     } catch (error) {
       if (uploadId) {
@@ -1353,7 +1332,7 @@ export class S3BaseBucket {
           }
         }
         if (abortedOnProvider) {
-          await clearMultipartTtlMarker();
+          await removeMultipartTtlRecord();
         }
       }
       throw error;
