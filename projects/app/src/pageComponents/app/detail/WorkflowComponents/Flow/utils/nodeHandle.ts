@@ -27,13 +27,8 @@ export type NodeShellHandleData = {
   catchError?: boolean;
 };
 
-export type NodeShellSourceHandle = {
-  handleId: string;
-  translate: [number, number];
-};
-
 export type NodeShellHandleModel = {
-  sourceHandles: NodeShellSourceHandle[];
+  sourceHandleIds: string[];
   showDefaultSource: boolean;
 };
 
@@ -96,12 +91,10 @@ export const getNodeShellHandleModel = (node: NodeShellHandleData): NodeShellHan
   const defaultSourceId = getHandleId({ nodeId: node.nodeId, type: 'source', key: 'right' });
 
   return {
-    sourceHandles: getFoldedSourceHandleIds({
+    sourceHandleIds: getFoldedSourceHandleIds({
       ...node,
       showSourceHandle: false
-    })
-      .filter((handleId) => !showDefaultSource || handleId !== defaultSourceId)
-      .map((handleId) => ({ handleId, translate: [9, 0] })),
+    }).filter((handleId) => !showDefaultSource || handleId !== defaultSourceId),
     showDefaultSource
   };
 };
