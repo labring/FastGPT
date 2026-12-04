@@ -342,7 +342,7 @@ export default function ReplaceModelsModal({
   };
 
   const onReplace = async () => {
-    if (!status || !body) return;
+    if (!status || !body || submitting) return;
     const includesEmbedding =
       body.mode === 'invalid'
         ? invalidNeedsEmbedding
@@ -350,11 +350,27 @@ export default function ReplaceModelsModal({
             ({ sourceModelId }) => modelsById.get(sourceModelId)?.type === ModelTypeEnum.embedding
           );
     if (includesEmbedding) {
-      openConfirm({ onConfirm: () => submit(body) })();
+      openConfirm({
+        onConfirm: () => {
+          // 确认后立即关闭二次弹窗，由主弹窗「替换」按钮独占提交与刷新期 loading。
+          void submit(body);
+        }
+      })();
     } else {
       await submit(body);
     }
   };
+
+  const tabsContainerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = tabsContainerRef.current;
+    if (!node) return;
+    if (submitting) {
+      node.setAttribute('inert', '');
+    } else {
+      node.removeAttribute('inert');
+    }
+  }, [submitting, sources]);
 
   const renderFixedRowsPanel = ({
     rows,
@@ -379,7 +395,7 @@ export default function ReplaceModelsModal({
     if (loading) return <MyBox isLoading h="100%" minH="160px" />;
     if (error) {
       return (
-        <Button variant="link" onClick={onRetry}>
+        <Button variant="link" isDisabled={submitting} onClick={onRetry}>
           {t('config_model:replace_impact_retry')}
         </Button>
       );
@@ -466,13 +482,15 @@ export default function ReplaceModelsModal({
                   color={targetModelId ? 'myGray.900' : 'myGray.500'}
                   modelType={source.type}
                   requireTtsVoice={source.type === ModelTypeEnum.tts}
-                  isDisabled={selectedTargets.has(sourceModelId)}
+                  isDisabled={submitting || selectedTargets.has(sourceModelId)}
                   canBeUnset={Boolean(targetModelId)}
                   list={getTargetOptions({ models: targetModels, source, selectedSources })}
                   aria-label={targetPlaceholder}
                   placeholder={targetPlaceholder}
                   value={targetModelId}
-                  onChange={(modelId) => onTargetChange(sourceModelId, modelId)}
+                  onChange={(modelId) => {
+                    if (!submitting) onTargetChange(sourceModelId, modelId);
+                  }}
                 />
               </Box>
             </Grid>
@@ -522,15 +540,17 @@ export default function ReplaceModelsModal({
                     ariaLabel={t('config_model:replace_select_source')}
                     placeholder={t('config_model:replace_select_source')}
                     value={sourceModelId}
-                    onChange={(modelId) =>
+                    isDisabled={submitting}
+                    onChange={(modelId) => {
+                      if (submitting) return;
                       setAllRows((current) =>
                         current.map((row) =>
                           row.id === id
                             ? { ...row, sourceModelId: modelId, targetModelId: undefined }
                             : row
                         )
-                      )
-                    }
+                      );
+                    }}
                   />
                   {sourceModelId && !submitting && specificQuery.loading && (
                     <Skeleton h={4} w="155px" mt={1} />
@@ -552,6 +572,7 @@ export default function ReplaceModelsModal({
                         color={targetModelId ? 'myGray.900' : 'myGray.500'}
                         modelType={source.type}
                         requireTtsVoice={source.type === ModelTypeEnum.tts}
+                        isDisabled={submitting}
                         canBeUnset={Boolean(targetModelId)}
                         list={getTargetOptions({
                           models: sources.models,
@@ -561,13 +582,14 @@ export default function ReplaceModelsModal({
                         aria-label={targetPlaceholder}
                         placeholder={targetPlaceholder}
                         value={targetModelId}
-                        onChange={(modelId) =>
+                        onChange={(modelId) => {
+                          if (submitting) return;
                           setAllRows((current) =>
                             current.map((row) =>
                               row.id === id ? { ...row, targetModelId: modelId } : row
                             )
-                          )
-                        }
+                          );
+                        }}
                       />
                     ) : (
                       <Button
@@ -588,7 +610,12 @@ export default function ReplaceModelsModal({
                     _hover={{ color: 'red.600', bg: 'red.50' }}
                     icon={<MyIcon name="delete" w={4} />}
                     aria-label={t('config_model:replace_remove')}
-                    onClick={() => setAllRows((current) => current.filter((row) => row.id !== id))}
+                    isDisabled={submitting}
+                    onClick={() => {
+                      if (!submitting) {
+                        setAllRows((current) => current.filter((row) => row.id !== id));
+                      }
+                    }}
                   />
                 </Flex>
               </Grid>
@@ -597,7 +624,13 @@ export default function ReplaceModelsModal({
         </>
       )}
       {!!specificQuery.error && (
-        <Button variant="link" size="sm" mt={2} onClick={specificQuery.refresh}>
+        <Button
+          variant="link"
+          size="sm"
+          mt={2}
+          isDisabled={submitting}
+          onClick={specificQuery.refresh}
+        >
           {t('config_model:replace_impact_retry')}
         </Button>
       )}
@@ -610,7 +643,12 @@ export default function ReplaceModelsModal({
         borderColor="primary.300"
         iconSpacing={1.5}
         leftIcon={<MyIcon name="common/addLight" w="14px" h="14px" display="block" />}
-        onClick={() => setAllRows((current) => [...current, { id: getNanoid() }])}
+        isDisabled={submitting}
+        onClick={() => {
+          if (!submitting) {
+            setAllRows((current) => [...current, { id: getNanoid() }]);
+          }
+        }}
       >
         {t('config_model:replace_add')}
       </Button>
@@ -622,7 +660,7 @@ export default function ReplaceModelsModal({
       {!submitting && (statusLoading || invalidQuery.loading) ? (
         <MyBox isLoading h="100%" minH="160px" />
       ) : !submitting && invalidQuery.error ? (
-        <Button variant="link" onClick={invalidQuery.refresh}>
+        <Button variant="link" isDisabled={submitting} onClick={invalidQuery.refresh}>
           {t('config_model:replace_impact_retry')}
         </Button>
       ) : !displayInvalidData?.items.length ? (
@@ -667,10 +705,15 @@ export default function ReplaceModelsModal({
                   color={invalidTargets[key] ? 'myGray.900' : 'myGray.500'}
                   modelType={type}
                   requireTtsVoice={type === ModelTypeEnum.tts}
+                  isDisabled={submitting}
                   aria-label={`${t(getTypeLabel(type))} ${targetPlaceholder}`}
                   placeholder={targetPlaceholder}
                   value={invalidTargets[key]}
-                  onChange={(id) => setInvalidTargets((current) => ({ ...current, [key]: id }))}
+                  onChange={(id) => {
+                    if (!submitting) {
+                      setInvalidTargets((current) => ({ ...current, [key]: id }));
+                    }
+                  }}
                 />
               </Grid>
             ))}
@@ -728,91 +771,98 @@ export default function ReplaceModelsModal({
             variant="link"
             alignSelf="flex-start"
             flexShrink={0}
+            isDisabled={submitting}
             onClick={statusQuery.refresh}
           >
             {t('config_model:replace_impact_retry')}
           </Button>
         )}
         {sources && (
-          <Tabs
-            display="flex"
-            flexDirection="column"
-            flex="1 1 0"
-            minH={0}
-            pointerEvents={submitting ? 'none' : undefined}
-            colorScheme="primary"
-            isFitted
-            isLazy
-            index={replaceTabs.findIndex(({ value }) => value === activeTab)}
-            onChange={(index) => {
-              if (!submitting) setSelectedTab(replaceTabs[index]?.value ?? 'all');
-            }}
+          <div
+            ref={tabsContainerRef}
+            style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0', minHeight: 0 }}
           >
-            <TabList flexShrink={0} borderBottomWidth="1px" borderColor="myGray.250" mb={2}>
-              {replaceTabs.map(({ value, label }) => {
-                const hasDot = value !== 'all' && !!badges?.[value];
-                return (
-                  <Tab
-                    key={value}
-                    aria-disabled={submitting}
-                    fontSize="md"
-                    fontWeight="medium"
-                    color="myGray.500"
-                    _selected={{ color: 'primary.700', borderColor: 'primary.600' }}
-                  >
-                    <Badge isDot dotSize="8px" count={hasDot ? 1 : 0}>
-                      <Text as="span">{label}</Text>
-                    </Badge>
-                  </Tab>
-                );
-              })}
-            </TabList>
-            <TabPanels flex="1 1 0" minH={0} overflowY="auto">
-              <TabPanel p={0} h="100%">
-                {allPanel}
-              </TabPanel>
-              <TabPanel p={0} h="100%">
-                {invalidPanel}
-              </TabPanel>
-              <TabPanel p={0} h="100%">
-                {activeTab === 'disabled' &&
-                  renderFixedRowsPanel({
-                    rows: fixedRows,
-                    impactById,
-                    loading: !submitting && (statusLoading || specificQuery.loading),
-                    error: submitting ? undefined : specificQuery.error,
-                    onRetry: specificQuery.refresh,
-                    emptyText: t('config_model:replace_no_disabled_models'),
-                    tag: 'disabled',
-                    onTargetChange: (sourceModelId, targetModelId) =>
-                      setDisabledTargets((current) => ({
-                        ...current,
-                        [sourceModelId]: targetModelId
-                      }))
-                  })}
-              </TabPanel>
-              <TabPanel p={0} h="100%">
-                {activeTab === 'upcoming' &&
-                  renderFixedRowsPanel({
-                    rows: fixedRows,
-                    impactById,
-                    loading: !submitting && (statusLoading || specificQuery.loading),
-                    error: submitting ? undefined : specificQuery.error,
-                    onRetry: specificQuery.refresh,
-                    emptyText: t('config_model:replace_no_upcoming_models'),
-                    tag: 'upcoming',
-                    onTargetChange: (sourceModelId, targetModelId) =>
-                      setUpcomingTargets((current) => ({
-                        ...current,
-                        [sourceModelId]: targetModelId
-                      }))
-                  })}
-              </TabPanel>
-            </TabPanels>
-          </Tabs>
+            <Tabs
+              display="flex"
+              flexDirection="column"
+              flex="1 1 0"
+              minH={0}
+              pointerEvents={submitting ? 'none' : undefined}
+              aria-busy={submitting}
+              colorScheme="primary"
+              isFitted
+              isLazy
+              index={replaceTabs.findIndex(({ value }) => value === activeTab)}
+              onChange={(index) => {
+                if (!submitting) setSelectedTab(replaceTabs[index]?.value ?? 'all');
+              }}
+            >
+              <TabList flexShrink={0} borderBottomWidth="1px" borderColor="myGray.250" mb={2}>
+                {replaceTabs.map(({ value, label }) => {
+                  const hasDot = value !== 'all' && !!badges?.[value];
+                  return (
+                    <Tab
+                      key={value}
+                      isDisabled={submitting}
+                      fontSize="md"
+                      fontWeight="medium"
+                      color="myGray.500"
+                      _selected={{ color: 'primary.700', borderColor: 'primary.600' }}
+                    >
+                      <Badge isDot dotSize="8px" count={hasDot ? 1 : 0}>
+                        <Text as="span">{label}</Text>
+                      </Badge>
+                    </Tab>
+                  );
+                })}
+              </TabList>
+              <TabPanels flex="1 1 0" minH={0} overflowY="auto">
+                <TabPanel p={0} h="100%">
+                  {allPanel}
+                </TabPanel>
+                <TabPanel p={0} h="100%">
+                  {invalidPanel}
+                </TabPanel>
+                <TabPanel p={0} h="100%">
+                  {activeTab === 'disabled' &&
+                    renderFixedRowsPanel({
+                      rows: fixedRows,
+                      impactById,
+                      loading: !submitting && (statusLoading || specificQuery.loading),
+                      error: submitting ? undefined : specificQuery.error,
+                      onRetry: specificQuery.refresh,
+                      emptyText: t('config_model:replace_no_disabled_models'),
+                      tag: 'disabled',
+                      onTargetChange: (sourceModelId, targetModelId) =>
+                        setDisabledTargets((current) => ({
+                          ...current,
+                          [sourceModelId]: targetModelId
+                        }))
+                    })}
+                </TabPanel>
+                <TabPanel p={0} h="100%">
+                  {activeTab === 'upcoming' &&
+                    renderFixedRowsPanel({
+                      rows: fixedRows,
+                      impactById,
+                      loading: !submitting && (statusLoading || specificQuery.loading),
+                      error: submitting ? undefined : specificQuery.error,
+                      onRetry: specificQuery.refresh,
+                      emptyText: t('config_model:replace_no_upcoming_models'),
+                      tag: 'upcoming',
+                      onTargetChange: (sourceModelId, targetModelId) =>
+                        setUpcomingTargets((current) => ({
+                          ...current,
+                          [sourceModelId]: targetModelId
+                        }))
+                    })}
+                </TabPanel>
+              </TabPanels>
+            </Tabs>
+          </div>
         )}
       </MyModal>
-      <ConfirmModal isLoading={submitting} />
+      <ConfirmModal />
     </>
   );
 }
@@ -850,6 +900,7 @@ const SourceModelSelector = ({
   value,
   placeholder,
   ariaLabel,
+  isDisabled,
   onChange
 }: {
   sources: ModelReferenceSourcesResponse;
@@ -857,6 +908,7 @@ const SourceModelSelector = ({
   value?: string;
   placeholder: string;
   ariaLabel: string;
+  isDisabled?: boolean;
   onChange: (modelId: string) => void;
 }) => {
   const { t, i18n } = useSafeTranslation();
@@ -962,7 +1014,7 @@ const SourceModelSelector = ({
       rowMinWidth="160px"
       onSelect={(values) => {
         const modelId = values[1];
-        if (!modelId || modelId === value) return;
+        if (isDisabled || !modelId || modelId === value) return;
         onChange(String(modelId));
       }}
       ButtonProps={{
@@ -971,6 +1023,7 @@ const SourceModelSelector = ({
         fontWeight: 'normal',
         color: selectedModel ? 'myGray.900' : 'myGray.500',
         whiteSpace: 'nowrap',
+        isDisabled,
         'aria-label': ariaLabel
       }}
     />
