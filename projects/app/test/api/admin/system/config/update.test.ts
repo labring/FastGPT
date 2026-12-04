@@ -64,7 +64,7 @@ describe('instance config update API', () => {
     vi.clearAllMocks();
     mocks.edition = 'pro';
     mocks.initSystemConfig.mockRejectedValue(new Error('Runtime apply unavailable'));
-    mocks.syncSiteAvatarLifecycle.mockRejectedValue(new Error('Avatar cleanup unavailable'));
+    mocks.syncSiteAvatarLifecycle.mockResolvedValue(undefined);
     mocks.copyForSiteReference.mockImplementation(async ({ avatar }: { avatar: string }) => avatar);
   });
 
@@ -118,10 +118,10 @@ describe('instance config update API', () => {
     }
   });
 
-  it('returns the committed revision without waiting for reload, cleanup or a post-commit read', async () => {
+  it('returns the committed revision without waiting for reload or a post-commit read', async () => {
     const originalFindOne = MongoSystemInstanceConfig.findOne.bind(MongoSystemInstanceConfig);
     let reads = 0;
-    // site 旧值读取和事务前校验各一次；提交后的查询故障不能影响成功结果。
+    // site 旧值读取和事务内预读各一次；提交后的查询故障不能影响成功结果。
     const readSpy = vi.spyOn(MongoSystemInstanceConfig, 'findOne').mockImplementation((...args) => {
       reads += 1;
       if (reads > 2) throw new Error('Post-commit read unavailable');
@@ -146,7 +146,11 @@ describe('instance config update API', () => {
     expect(reads).toBe(2);
     expect(reloadSpy).not.toHaveBeenCalled();
     expect(mocks.initSystemConfig).toHaveBeenCalledWith();
-    expect(mocks.syncSiteAvatarLifecycle).toHaveBeenCalled();
+    expect(mocks.syncSiteAvatarLifecycle).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tx: expect.anything()
+      })
+    );
     readSpy.mockRestore();
     expect(await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean()).toMatchObject({
       revision: 1,
@@ -160,6 +164,27 @@ describe('instance config update API', () => {
       expect(String(audit?.teamId)).toBe(mocks.teamId);
       expect(String(audit?.tmbId)).toBe(mocks.tmbId);
     });
+  });
+
+  it('rolls back site config changes when avatar lifecycle sync fails inside the transaction', async () => {
+    mocks.syncSiteAvatarLifecycle.mockRejectedValueOnce(new Error('TTL write failed'));
+
+    await expect(
+      callUpdate({
+        body: {
+          items: [
+            {
+              domain: 'site',
+              expectedRevision: 0,
+              overrides: { favicon: '/api/system/img/avatar/team/new.png' }
+            }
+          ]
+        }
+      } as any)
+    ).rejects.toThrow('TTL write failed');
+
+    expect(await MongoSystemInstanceConfig.findOne({ domain: 'site' }).lean()).toBeNull();
+    expect(mocks.initSystemConfig).not.toHaveBeenCalled();
   });
 
   it('awaits initSystemConfig before returning so immediate getInitData reads the refreshed snapshot', async () => {

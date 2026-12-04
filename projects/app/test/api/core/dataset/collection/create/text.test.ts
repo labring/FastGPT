@@ -116,6 +116,7 @@ describe('dataset collection create/text audit snapshot', () => {
     const auditCall = mockAddAuditLog.mock.calls[0]?.[0];
 
     expect(createCall.createCollectionParams.type).toBe(DatasetCollectionTypeEnum.file);
+    expect(mockRemoveS3TTL).not.toHaveBeenCalled();
     expect(auditCall).toEqual({
       teamId: 'team-id',
       tmbId: 'tmb-id',

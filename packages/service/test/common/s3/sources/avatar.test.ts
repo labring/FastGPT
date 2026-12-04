@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { S3TtlRepository } from '@fastgpt/dal/db/repos/s3Ttl/repo.type';
 import { resetDalRepoOverrides } from '@fastgpt/service/test/utils/dalRepoMock';
+import { S3_OBJECT_DELETE_DELAY_MS } from '@fastgpt/service/common/s3/config/constants';
 
 const { s3TtlRepoOverrides } = vi.hoisted(
   (): {
@@ -25,6 +26,28 @@ vi.resetModules();
 const { S3AvatarSource, SiteAvatarReferenceUnavailableError } = await vi.importActual<
   typeof import('@fastgpt/service/common/s3/sources/avatar')
 >('@fastgpt/service/common/s3/sources/avatar');
+
+/** 断言仅登记一次 `S3_OBJECT_DELETE_DELAY_MS` 宽限期的延迟删除 TTL。 */
+const expectDeletionScheduled = ({
+  extendTtl,
+  minioKey,
+  before,
+  after
+}: {
+  extendTtl: Mock<S3TtlRepository['extendExpirationUpsert']>;
+  minioKey: string;
+  before: number;
+  after: number;
+}) => {
+  expect(extendTtl).toHaveBeenCalledTimes(1);
+  const scheduled = extendTtl.mock.calls[0]?.[0];
+  expect(scheduled).toEqual(
+    expect.objectContaining({ minioKey, bucketName: 'fastgpt-public', tx: undefined })
+  );
+  const expiredAt = scheduled?.expiredTime.getTime() ?? 0;
+  expect(expiredAt).toBeGreaterThanOrEqual(before + S3_OBJECT_DELETE_DELAY_MS);
+  expect(expiredAt).toBeLessThanOrEqual(after + S3_OBJECT_DELETE_DELAY_MS);
+};
 
 describe('S3AvatarSource', () => {
   const createAvatarSource = () => {
@@ -82,27 +105,45 @@ describe('S3AvatarSource', () => {
     expect(removeObject).not.toHaveBeenCalled();
   });
 
-  it('旧头像为 S3 托管对象时 refreshAvatar 删除新头像 TTL 并清理旧对象', async () => {
+  it('旧头像为 S3 托管对象时 refreshAvatar 仅通过 TTL 移除新图标记并预约旧图 60 秒后异步删除', async () => {
     const { source, removeObject } = createAvatarSource();
     const deleteTtl = vi.fn<S3TtlRepository['deleteByKey']>().mockResolvedValue(1);
+    const extendTtl = vi
+      .fn<S3TtlRepository['extendExpirationUpsert']>()
+      .mockResolvedValue(undefined);
     s3TtlRepoOverrides.deleteByKey = deleteTtl;
+    s3TtlRepoOverrides.extendExpirationUpsert = extendTtl;
 
+    const before = Date.now();
     await source.refreshAvatar(
       '/api/system/img/avatar/team-1/new.png',
       '/api/system/img/avatar/team-1/old.png'
     );
+    const after = Date.now();
 
+    expect(deleteTtl).toHaveBeenCalledTimes(1);
     expect(deleteTtl).toHaveBeenCalledWith({
       minioKey: 'avatar/team-1/new.png',
       bucketName: 'fastgpt-public',
       tx: undefined
     });
-    expect(deleteTtl).toHaveBeenCalledWith({
-      minioKey: 'avatar/team-1/old.png',
-      bucketName: 'fastgpt-public',
-      tx: undefined
-    });
-    expect(removeObject).toHaveBeenCalledWith('avatar/team-1/old.png');
+    expectDeletionScheduled({ extendTtl, minioKey: 'avatar/team-1/old.png', before, after });
+    expect(removeObject).not.toHaveBeenCalled();
+  });
+
+  it('deleteAvatar 写入 60 秒延迟删除 TTL 且不直接调用 S3 removeObject', async () => {
+    const { source, removeObject } = createAvatarSource();
+    const extendTtl = vi
+      .fn<S3TtlRepository['extendExpirationUpsert']>()
+      .mockResolvedValue(undefined);
+    s3TtlRepoOverrides.extendExpirationUpsert = extendTtl;
+
+    const before = Date.now();
+    await source.deleteAvatar('/api/system/img/avatar/team-1/drop.png');
+    const after = Date.now();
+
+    expectDeletionScheduled({ extendTtl, minioKey: 'avatar/team-1/drop.png', before, after });
+    expect(removeObject).not.toHaveBeenCalled();
   });
 
   it('非托管路径调用 scheduleAvatarDeletion 和 copyForSiteReference 时按边界处理', async () => {

@@ -1994,7 +1994,11 @@ describe('Dataset data service', () => {
   });
 
   describe('deleteDatasetData', () => {
-    it('should delete data, full-text data, dataset image and vectors', async () => {
+    /** 查询私有桶中仍处于 TTL 待回收状态的对象 key。 */
+    const findPendingPrivateTtlKeys = (key: string) =>
+      injectRepo(S3TtlRepoToken).findPendingKeys({ bucketName: S3Buckets.private, keys: [key] });
+
+    it('should delete data, full-text data, vectors, and schedule 60s S3 TTL in the same transaction', async () => {
       const { data } = await createMongoData({
         indexes: [
           {
@@ -2017,11 +2021,37 @@ describe('Dataset data service', () => {
 
       expect(await MongoDatasetData.findById(data._id).lean()).toBeNull();
       expect(await MongoDatasetDataText.findOne({ dataId: data._id }).lean()).toBeNull();
-      expect(mockDeleteDatasetFileByKey).toHaveBeenCalledWith(data.imageId);
+      expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
+      expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([data.imageId]);
       expect(mockVectorDelete).toHaveBeenCalledWith({
         teamId: String(data.teamId),
         idList: ['custom_id', 'default_id']
       });
+    });
+
+    it('should roll back S3 TTL registration when the transaction aborts', async () => {
+      const { data } = await createMongoData({
+        indexes: [
+          {
+            type: DatasetDataIndexTypeEnum.default,
+            text: 'default',
+            dataId: 'rollback_vec_id'
+          }
+        ]
+      });
+      data.imageId = `dataset/${data.datasetId}/rollback-image.png`;
+      await data.save();
+
+      await expect(
+        mongoSessionRun(async (session) => {
+          await deleteDatasetData(toDataItem(data), session);
+          throw new Error('tx abort after delete');
+        })
+      ).rejects.toThrow('tx abort after delete');
+
+      expect(await MongoDatasetData.findById(data._id).lean()).not.toBeNull();
+      expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
+      expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
     });
 
     it('should skip image deletion and vector deletion for non-dataset image and empty indexes', async () => {
@@ -2032,6 +2062,7 @@ describe('Dataset data service', () => {
       await deleteDatasetData(toDataItem(data));
 
       expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
+      expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
       expect(mockVectorDelete).not.toHaveBeenCalled();
     });
 
@@ -2043,8 +2074,9 @@ describe('Dataset data service', () => {
 
       await deleteDatasetData(toDataItem(data));
 
-      // 外库 key 不得触发物理删除
+      // 外库 key 不得登记删除 TTL 或触发物理删除
       expect(mockDeleteDatasetFileByKey).not.toHaveBeenCalled();
+      expect(await findPendingPrivateTtlKeys(data.imageId)).toEqual([]);
     });
   });
 });

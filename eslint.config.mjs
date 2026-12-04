@@ -318,6 +318,21 @@ export default defineConfig([
     }
   },
   {
+    name: 'fastgpt/no-s3-io-in-transaction',
+    files: [
+      'packages/dal/db/**/*.{ts,tsx}',
+      'packages/service/**/*.{ts,tsx}',
+      'projects/app/src/pages/api/**/*.{ts,tsx}',
+      'projects/app/src/service/**/*.{ts,tsx}',
+      'projects/app/src/migration/**/*.{ts,tsx}',
+      'pro/admin/src/**/*.{ts,tsx}'
+    ],
+    ignores: ['**/test/**', '**/tests/**', '**/*.test.ts', '**/*.spec.ts'],
+    rules: {
+      'fastgpt/no-s3-io-in-transaction': 'error'
+    }
+  },
+  {
     name: 'fastgpt/mongo-schema-no-implicit-indexes',
     files: [
       'packages/service/**/*schema*.ts',

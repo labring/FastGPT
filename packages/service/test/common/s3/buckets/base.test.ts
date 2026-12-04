@@ -1266,4 +1266,32 @@ describe('S3BaseBucket historical key compatibility', () => {
       })
     );
   });
+
+  it('defaults copy to temporary TTL and no longer exposes move', async () => {
+    const { storage, bucket } = createBucket();
+    const defaultTargetKey = 'dataset/team-1/copy-default-ttl.txt';
+    const permanentTargetKey = 'dataset/team-1/copy-no-ttl.txt';
+
+    expect('move' in bucket).toBe(false);
+
+    vi.spyOn(storage, 'copyObjectInSelfBucket').mockResolvedValue({
+      bucket: storage.bucketName,
+      sourceKey: 'temp/source.txt',
+      targetKey: defaultTargetKey
+    });
+
+    await bucket.copy({ from: 'temp/source.txt', to: defaultTargetKey });
+    expect(
+      await findTtlDocs({ bucketName: storage.bucketName, minioKey: defaultTargetKey })
+    ).toHaveLength(1);
+
+    await bucket.copy({
+      from: 'temp/source.txt',
+      to: permanentTargetKey,
+      options: { temporary: false }
+    });
+    expect(
+      await findTtlDocs({ bucketName: storage.bucketName, minioKey: permanentTargetKey })
+    ).toHaveLength(0);
+  });
 });

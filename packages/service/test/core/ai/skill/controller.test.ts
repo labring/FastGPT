@@ -1,7 +1,9 @@
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { describe, expect, it, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
-import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
+import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
+import * as imageController from '@fastgpt/service/common/file/image/controller';
+import { getS3SkillSource } from '@fastgpt/service/common/s3/sources/skill';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { AgentSkillsVersionRepoToken } from '@fastgpt/dal/db/repos/agentSkillsVersion/repo';
 import { MongoAgentSkills } from '@fastgpt/service/core/ai/skill/model/schema';
@@ -517,7 +519,7 @@ describe('AgentSkill Controller', () => {
       const updateSpy = vi
         .spyOn(MongoAgentSkills, 'updateOne')
         .mockRejectedValueOnce(new Error('Simulated TransientTransactionError'));
-      vi.mocked(mongoSessionRun).mockImplementationOnce(async (fn) => {
+      vi.mocked(sessionRunModule.mongoSessionRun).mockImplementationOnce(async (fn) => {
         try {
           return await fn(null as any);
         } catch {
@@ -556,10 +558,12 @@ describe('AgentSkill Controller', () => {
   });
 
   describe('completePendingSkillCreation & agentSkillDeleteProcessor', () => {
-    it('creates initial blank workspace version and hard-deletes skill versions on deletion job', async () => {
+    it('creates initial blank workspace version and hard-deletes skill versions and avatar in the final transaction', async () => {
+      const avatar = `/api/system/img/avatar/${testTeamId}/del-skill.png`;
       const skillId = await createSkill({
         name: 'Pending Lifecycle Skill',
         description: 'Lifecycle test',
+        avatar,
         category: [],
         creationStatus: AgentSkillCreationStatusEnum.creating,
         teamId: testTeamId,
@@ -586,13 +590,121 @@ describe('AgentSkill Controller', () => {
       expect(createdVersion?.versionName).toBe('Initial blank workspace');
       expect(createdVersion?.storageKey).toMatch(/\.tar\.zst$/);
 
-      await deleteSkill(skillId);
-      await agentSkillDeleteProcessor({
-        data: { teamId: testTeamId, skillId }
-      } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+      const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
+        '@fastgpt/service/common/mongo/sessionRun'
+      );
+      const sessionRunSpy = vi
+        .spyOn(sessionRunModule, 'mongoSessionRun')
+        .mockImplementation((fn, options) => actualSessionRun.mongoSessionRun(fn, options));
+      const removeAvatarSpy = vi.spyOn(imageController, 'removeImageByPath');
 
-      expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(0);
-      expect(await MongoAgentSkills.findById(skillId).lean()).toBeNull();
+      try {
+        await deleteSkill(skillId);
+        await agentSkillDeleteProcessor({
+          data: { teamId: testTeamId, skillId }
+        } as Parameters<typeof agentSkillDeleteProcessor>[0]);
+
+        expect(removeAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatar, expect.anything());
+        expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(0);
+        expect(await MongoAgentSkills.findById(skillId).lean()).toBeNull();
+      } finally {
+        removeAvatarSpy.mockRestore();
+        sessionRunSpy.mockRestore();
+      }
+    });
+
+    it('preserves ready status and single initial version when ambiguous commit error occurs after commit', async () => {
+      const skillId = await createSkill({
+        name: 'Pending Ambiguous Commit Skill',
+        description: 'Ambiguous commit test',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
+        '@fastgpt/service/common/mongo/sessionRun'
+      );
+      const deleteObjectSpy = vi.spyOn(getS3SkillSource().client, 'deleteObject');
+      const sessionRunSpy = vi
+        .spyOn(sessionRunModule, 'mongoSessionRun')
+        .mockImplementationOnce(async (fn, options) => {
+          await actualSessionRun.mongoSessionRun(fn, options);
+          throw new Error('ambiguous commit timeout');
+        });
+
+      try {
+        await expect(
+          completePendingSkillCreation({
+            skillId,
+            teamId: testTeamId,
+            tmbId: testTmbId
+          })
+        ).rejects.toThrow('ambiguous commit timeout');
+
+        expect(deleteObjectSpy).not.toHaveBeenCalled();
+
+        const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+        const committedSkill = await MongoAgentSkills.findById(skillId).lean();
+        expect(committedSkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+        expect(committedSkill?.currentVersionId).toBeTruthy();
+        expect(committedSkill?.creationError).toBeUndefined();
+        expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(1);
+
+        // 重投同名任务应命中 ready && currentVersionId 幂等退出，不重复创建第二个初始版本
+        await completePendingSkillCreation({
+          skillId,
+          teamId: testTeamId,
+          tmbId: testTmbId
+        });
+
+        const skillAfterRetry = await MongoAgentSkills.findById(skillId).lean();
+        expect(skillAfterRetry?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+        expect(String(skillAfterRetry?.currentVersionId)).toBe(
+          String(committedSkill?.currentVersionId)
+        );
+        expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(1);
+      } finally {
+        sessionRunSpy.mockRestore();
+        deleteObjectSpy.mockRestore();
+      }
+    });
+
+    it('marks skill failed without deleting S3 package when binding transaction fails before commit', async () => {
+      const skillId = await createSkill({
+        name: 'Pending Failure Skill',
+        description: 'Binding failure test',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      const deleteObjectSpy = vi.spyOn(getS3SkillSource().client, 'deleteObject');
+      const sessionRunSpy = vi
+        .spyOn(sessionRunModule, 'mongoSessionRun')
+        .mockRejectedValueOnce(new Error('tx aborted before commit'));
+
+      try {
+        await expect(
+          completePendingSkillCreation({
+            skillId,
+            teamId: testTeamId,
+            tmbId: testTmbId
+          })
+        ).rejects.toThrow('tx aborted before commit');
+
+        expect(deleteObjectSpy).not.toHaveBeenCalled();
+
+        const failedSkill = await MongoAgentSkills.findById(skillId).lean();
+        expect(failedSkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.failed);
+        expect(failedSkill?.creationError).toBe('tx aborted before commit');
+        expect(failedSkill?.currentVersionId).toBeUndefined();
+      } finally {
+        sessionRunSpy.mockRestore();
+        deleteObjectSpy.mockRestore();
+      }
     });
   });
 });

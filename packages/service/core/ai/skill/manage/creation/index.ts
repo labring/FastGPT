@@ -11,12 +11,7 @@ import {
 } from '../../../../../common/mongo/sessionRun';
 import { MongoAgentSkills } from '../../model/schema';
 import { updateCurrentVersion, updateSkillCreationFailed } from '../update';
-import {
-  deleteSkillPackage,
-  removeSkillPackageTTL,
-  type SkillStorageInfo,
-  uploadSkillPackage
-} from '../../package/storage';
+import { removeSkillPackageTTL, uploadSkillPackage } from '../../package/storage';
 import { createBlankSkillWorkspacePackage } from '../../package/workspace';
 import { getLogger, LogCategories } from '../../../../../common/logger';
 import { getErrText } from '@fastgpt/global/common/error/utils';
@@ -91,7 +86,6 @@ async function resumePendingSkillCreationJobs(): Promise<void> {
  */
 export async function completePendingSkillCreation(data: AgentSkillCreateJobData): Promise<void> {
   const { skillId, teamId, tmbId } = data;
-  let uploadedStorageInfo: SkillStorageInfo | undefined;
 
   const skill = await MongoAgentSkills.findOne({
     _id: skillId,
@@ -121,10 +115,10 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
       packageObjectId: versionId,
       packageBuffer
     });
-    uploadedStorageInfo = storageInfo;
 
     // versionId 必须在同一个事务里绑定；否则可能出现版本列表有记录但当前指针缺失。
-    const isStorageLinked = await mongoSessionRun(async (session) => {
+    // 若 skill 在生成期间已被删除，未命中即退出，已上传的包由 1h 兜底 TTL 回收。
+    await mongoSessionRun(async (session) => {
       const isUpdated = await updateCurrentVersion({
         skillId,
         currentVersionId: versionId,
@@ -132,7 +126,7 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
         session
       });
       if (!isUpdated) {
-        return false;
+        return;
       }
       await injectRepo(AgentSkillsVersionRepoToken).create({
         data: {
@@ -146,34 +140,10 @@ export async function completePendingSkillCreation(data: AgentSkillCreateJobData
         tx: bridgeClientSessionToDbSession(session, 'main')
       });
       await removeSkillPackageTTL(storageInfo.key, session);
-
-      return true;
     });
-
-    if (!isStorageLinked) {
-      uploadedStorageInfo = undefined;
-      // skill 可能在 worker 生成期间被删除。数据库未绑定成功时，刚上传的包不应残留。
-      await deleteSkillPackage(storageInfo.key).catch((cleanupError) => {
-        logger.error('Failed to clean uploaded package for deleted pending skill', {
-          skillId,
-          cleanupError
-        });
-      });
-      return;
-    }
-
-    uploadedStorageInfo = undefined;
   } catch (error) {
-    if (uploadedStorageInfo) {
-      // 打包上传已经完成但后续步骤失败时，需要主动清理对象存储，避免形成孤儿包。
-      await deleteSkillPackage(uploadedStorageInfo.key).catch((cleanupError) => {
-        logger.error('Failed to clean uploaded skill package after creation error', {
-          skillId,
-          cleanupError
-        });
-      });
-    }
-
+    // 已上传的包已自带 1h TTL：事务回滚时由 TTL 回收，不在此处物理删 S3，避免 Mongo 模糊提交超时时误删已绑定对象。
+    // updateSkillCreationFailed 仅在 creating 且未绑定版本时原子落失败态，防止覆盖已提交的 ready 状态。
     const errorText = getErrText(error, 'Skill creation failed');
     await updateSkillCreationFailed({
       skillId,
@@ -200,17 +170,7 @@ export const initAgentSkillCreateWorker = () => {
         const skillId = job?.data.skillId;
         if (!skillId) return;
 
-        const skill = await MongoAgentSkills.findOne(
-          {
-            _id: skillId,
-            creationStatus: AgentSkillCreationStatusEnum.creating,
-            deleteTime: null
-          },
-          { _id: 1 }
-        ).lean();
-        if (!skill) return;
-
-        // completePendingSkillCreation 内部会优先写失败态；这里兜底处理 worker 级异常。
+        // completePendingSkillCreation 内部会优先写失败态；updateSkillCreationFailed 原子校验 creating 且未绑定版本。
         await updateSkillCreationFailed({
           skillId,
           error: getErrText(error, 'Skill creation failed')

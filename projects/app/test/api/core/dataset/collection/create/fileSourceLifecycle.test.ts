@@ -7,7 +7,7 @@ const {
   mockCheckDatasetIndexLimit,
   mockUpload,
   mockGetDatasetFileSource,
-  mockCleanupPendingDatasetFile,
+  mockRemoveObject,
   mockParseDatasetImportFile,
   mockCreateCollectionAndInsertData,
   mockGetDatasetModelAuthContext,
@@ -19,7 +19,7 @@ const {
   mockCheckDatasetIndexLimit: vi.fn(),
   mockUpload: vi.fn(),
   mockGetDatasetFileSource: vi.fn(),
-  mockCleanupPendingDatasetFile: vi.fn(),
+  mockRemoveObject: vi.fn(),
   mockParseDatasetImportFile: vi.fn(),
   mockCreateCollectionAndInsertData: vi.fn(),
   mockGetDatasetModelAuthContext: vi.fn(),
@@ -49,7 +49,7 @@ vi.mock('@fastgpt/service/common/s3/sources/dataset', () => ({
   getS3DatasetSource: () => ({
     upload: mockUpload,
     getDatasetFileSource: mockGetDatasetFileSource,
-    cleanupPendingDatasetFile: mockCleanupPendingDatasetFile
+    removeObject: mockRemoveObject
   })
 }));
 
@@ -120,7 +120,7 @@ describe('dataset multipart file source lifecycle', () => {
     mockGetDatasetModelAuthContext.mockResolvedValue(modelAuthContext);
     mockUpload.mockResolvedValue(fileId);
     mockGetDatasetFileSource.mockResolvedValue(source);
-    mockCleanupPendingDatasetFile.mockResolvedValue(undefined);
+    mockRemoveObject.mockResolvedValue(undefined);
     mockParseDatasetImportFile.mockResolvedValue([{ q: 'question', a: 'answer' }]);
     mockCreateCollectionAndInsertData.mockResolvedValue({
       collectionId: '68ad85a7463006c963799440',
@@ -182,7 +182,7 @@ describe('dataset multipart file source lifecycle', () => {
       expect(mockClearDiskTempFiles.mock.invocationCallOrder[0]).toBeLessThan(
         mockParseDatasetImportFile.mock.invocationCallOrder[0]
       );
-      expect(mockCleanupPendingDatasetFile).not.toHaveBeenCalled();
+      expect(mockRemoveObject).not.toHaveBeenCalled();
       expect(mockCreateCollectionAndInsertData).toHaveBeenCalledWith(
         expect.objectContaining({
           modelAuthContext,
@@ -214,23 +214,22 @@ describe('dataset multipart file source lifecycle', () => {
     ['template', templateHandler, 'dataset:template_file_invalid'],
     ['backup', backupHandler, 'dataset:backup_template_invalid']
   ])(
-    'cleans up an unpromoted %s upload while preserving the parse error',
+    'leaves unpromoted %s upload for TTL cleanup and preserves the parse error',
     async (_, handler, error) => {
       mockParseDatasetImportFile.mockRejectedValueOnce(new Error('malformed file'));
-      mockCleanupPendingDatasetFile.mockRejectedValueOnce(new Error('cleanup failed'));
 
       await expect(invokeHandler(handler)).rejects.toBe(error);
-      expect(mockCleanupPendingDatasetFile).toHaveBeenCalledWith(fileId);
+      expect(mockRemoveObject).not.toHaveBeenCalled();
       expect(mockCreateCollectionAndInsertData).not.toHaveBeenCalled();
     }
   );
 
-  it('cleans up a template upload when collection creation fails', async () => {
+  it('leaves template upload for TTL cleanup when collection creation fails', async () => {
     const createError = new Error('collection insert failed');
     mockCreateCollectionAndInsertData.mockRejectedValueOnce(createError);
 
     await expect(invokeHandler(templateHandler)).rejects.toBe(createError);
-    expect(mockCleanupPendingDatasetFile).toHaveBeenCalledWith(fileId);
+    expect(mockRemoveObject).not.toHaveBeenCalled();
   });
 
   it('keeps a successfully promoted local-file upload', async () => {
@@ -238,16 +237,16 @@ describe('dataset multipart file source lifecycle', () => {
 
     expect(mockUpload).toHaveBeenCalledOnce();
     expect(mockCreateCollectionAndInsertData).toHaveBeenCalledOnce();
-    expect(mockCleanupPendingDatasetFile).not.toHaveBeenCalled();
+    expect(mockRemoveObject).not.toHaveBeenCalled();
     expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/source.csv']);
   });
 
-  it('cleans up an unpromoted local-file upload when collection creation fails', async () => {
+  it('leaves local-file upload for TTL cleanup when collection creation fails', async () => {
     const createError = new Error('collection insert failed');
     mockCreateCollectionAndInsertData.mockRejectedValueOnce(createError);
 
     await expect(invokeHandler(localFileHandler)).rejects.toBe(createError);
-    expect(mockCleanupPendingDatasetFile).toHaveBeenCalledWith(fileId);
+    expect(mockRemoveObject).not.toHaveBeenCalled();
     expect(mockClearDiskTempFiles).toHaveBeenCalledWith(['/tmp/source.csv']);
   });
 });

@@ -1,8 +1,13 @@
 import { getModelTestDefaults, setModelTestSnapshot } from '@test/modelCache';
 import { describe, expect, it, vi } from 'vitest';
 import handler from '@/pages/api/core/dataset/createWithFiles';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
+import * as sessionRunModule from '@fastgpt/service/common/mongo/sessionRun';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
+import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import * as collectionController from '@fastgpt/service/core/dataset/collection/controller';
 import { MongoResourcePermission } from '@fastgpt/service/support/permission/schema';
 import { TeamDatasetCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { TeamErrEnum } from '@fastgpt/global/common/error/code/team';
@@ -40,6 +45,22 @@ const isMockStorageClient = (value: unknown): value is MockStorageClient =>
   typeof Reflect.get(value, '__putObject') === 'function' &&
   'checkObjectExists' in value &&
   typeof Reflect.get(value, 'checkObjectExists') === 'function';
+
+/** 在调用方团队 temp/ 下写入 mock 源文件，返回 fileId、bucket 与 mock 存储。 */
+const seedTeamTempFile = (teamId: string, filename: string) => {
+  const fileId = `temp/${teamId}/${filename}`;
+  const bucket = new S3PrivateBucket();
+  const storage: unknown = Reflect.get(bucket, 'client');
+  if (!isMockStorageClient(storage)) {
+    throw new Error('Expected mock S3 client with __putObject');
+  }
+  storage.__putObject(fileId, {
+    body: Buffer.from(filename),
+    metadata: { originFilename: encodeURIComponent(filename) },
+    contentType: 'application/pdf'
+  });
+  return { fileId, bucket, storage };
+};
 
 describe('create dataset with files VLM selection', () => {
   it.each([undefined, null, ''])(
@@ -111,16 +132,7 @@ describe('create dataset with files temp key ownership', () => {
     const owner = users.members[0];
     await grantDatasetCreatePermission(owner);
 
-    const fileId = `temp/${owner.teamId}/allowed.pdf`;
-    const storage: unknown = Reflect.get(new S3PrivateBucket(), 'client');
-    if (!isMockStorageClient(storage)) {
-      throw new Error('Expected mock S3 client with __putObject');
-    }
-    storage.__putObject(fileId, {
-      body: Buffer.from('hello'),
-      metadata: { originFilename: encodeURIComponent('allowed.pdf') },
-      contentType: 'application/pdf'
-    });
+    const { fileId, storage } = seedTeamTempFile(owner.teamId, 'allowed.pdf');
 
     const events: string[] = [];
     const originalCopy = S3PrivateBucket.prototype.copy;
@@ -131,7 +143,6 @@ describe('create dataset with files temp key ownership', () => {
       events.push(`copy:${String(params.options?.temporary)}`);
       return await originalCopy.call(this, params);
     });
-    const moveSpy = vi.spyOn(S3PrivateBucket.prototype, 'move');
     const lockSpy = vi
       .spyOn(teamLimit, 'withTeamResourceQuotaLock')
       .mockImplementation(async (_params, fn) => {
@@ -153,14 +164,12 @@ describe('create dataset with files temp key ownership', () => {
       });
 
       expect(result.code).toBe(200);
-      expect(moveSpy).not.toHaveBeenCalled();
       expect(events).toEqual(['copy:true', 'lock']);
       expect((await storage.checkObjectExists({ key: fileId })).exists).toBe(true);
       const dataset = await MongoDataset.findById(result.data.datasetId).lean();
       expect(dataset).toBeTruthy();
     } finally {
       copySpy.mockRestore();
-      moveSpy.mockRestore();
       lockSpy.mockRestore();
     }
   });
@@ -170,16 +179,7 @@ describe('create dataset with files temp key ownership', () => {
     const owner = users.members[0];
     await grantDatasetCreatePermission(owner);
 
-    const fileId = `temp/${owner.teamId}/retryable.pdf`;
-    const storage: unknown = Reflect.get(new S3PrivateBucket(), 'client');
-    if (!isMockStorageClient(storage)) {
-      throw new Error('Expected mock S3 client with __putObject');
-    }
-    storage.__putObject(fileId, {
-      body: Buffer.from('retry'),
-      metadata: { originFilename: encodeURIComponent('retryable.pdf') },
-      contentType: 'application/pdf'
-    });
+    const { fileId, storage } = seedTeamTempFile(owner.teamId, 'retryable.pdf');
 
     const limitSpy = vi
       .spyOn(teamLimit, 'checkTeamDatasetLimit')
@@ -205,6 +205,93 @@ describe('create dataset with files temp key ownership', () => {
       expect((await storage.checkObjectExists({ key: fileId })).exists).toBe(true);
     } finally {
       limitSpy.mockRestore();
+    }
+  });
+
+  it('preserves temp source and target TTL on tx abort, then removes target TTL on retry commit', async () => {
+    const users = await getFakeUsers(1);
+    const owner = users.members[0];
+    await grantDatasetCreatePermission(owner);
+
+    const { fileId, bucket, storage } = seedTeamTempFile(owner.teamId, 'tx-retry.pdf');
+
+    const copiedKeys: string[] = [];
+    const origCopy = S3PrivateBucket.prototype.copy;
+    const copySpy = vi.spyOn(S3PrivateBucket.prototype, 'copy').mockImplementation(async function (
+      this: S3PrivateBucket,
+      params
+    ) {
+      copiedKeys.push(params.to);
+      return origCopy.call(this, params);
+    });
+
+    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
+      '@fastgpt/service/common/mongo/sessionRun'
+    );
+    const sessionRunSpy = vi
+      .spyOn(sessionRunModule, 'mongoSessionRun')
+      .mockImplementation((fn, options) => actualSessionRun.mongoSessionRun(fn, options));
+
+    // 1. 首次提交在事务内创建集合失败并回滚：源临时文件保留可重试，目标副本保留待清理 TTL。
+    const createCollectionSpy = vi
+      .spyOn(collectionController, 'createCollectionAndInsertData')
+      .mockRejectedValueOnce(new Error('tx-abort-after-copy'));
+
+    try {
+      const failed = await Call<
+        CreateDatasetWithFilesBody,
+        Record<string, never>,
+        CreateDatasetWithFilesResponse
+      >(handler, {
+        auth: owner,
+        body: {
+          datasetParams: { name: 'accept-own-temp', avatar: '' },
+          files: [{ fileId, name: 'tx-retry.pdf' }]
+        }
+      });
+
+      expect(failed.code).toBe(500);
+      expect(await MongoDataset.countDocuments({ teamId: owner.teamId })).toBe(0);
+      expect(copiedKeys).toHaveLength(1);
+      expect((await storage.checkObjectExists({ key: fileId })).exists).toBe(true);
+      await expect(
+        injectRepo(S3TtlRepoToken).findPendingKeys({
+          bucketName: bucket.bucketName,
+          keys: [copiedKeys[0]]
+        })
+      ).resolves.toEqual([copiedKeys[0]]);
+
+      // 2. 使用同一临时文件重试成功：知识库与集合落库，且新目标副本的 TTL 被原子移除。
+      const retried = await Call<
+        CreateDatasetWithFilesBody,
+        Record<string, never>,
+        CreateDatasetWithFilesResponse
+      >(handler, {
+        auth: owner,
+        body: {
+          datasetParams: { name: 'accept-own-temp', avatar: '' },
+          files: [{ fileId, name: 'tx-retry.pdf' }]
+        }
+      });
+
+      expect(retried.code).toBe(200);
+      const dataset = await MongoDataset.findById(retried.data.datasetId).lean();
+      expect(dataset).toBeTruthy();
+      expect(copiedKeys).toHaveLength(2);
+      const collection = await MongoDatasetCollection.findOne({
+        datasetId: retried.data.datasetId
+      }).lean();
+      expect(collection?.fileId).toBe(copiedKeys[1]);
+      await expect(
+        injectRepo(S3TtlRepoToken).findPendingKeys({
+          bucketName: bucket.bucketName,
+          keys: [copiedKeys[1]]
+        })
+      ).resolves.toEqual([]);
+    } finally {
+      createCollectionSpy.mockRestore();
+      sessionRunSpy.mockRestore();
+      copySpy.mockRestore();
     }
   });
 });

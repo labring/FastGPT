@@ -26,6 +26,7 @@ import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection
 import { MongoTeam } from '@fastgpt/service/support/user/team/teamSchema';
 import { S3Buckets } from '@fastgpt/service/common/s3/config/constants';
 import { S3PrivateBucket } from '@fastgpt/service/common/s3/buckets/private';
+import * as imageController from '@fastgpt/service/common/file/image/controller';
 import { s3FileDeleteMQService } from '@fastgpt/dal/redis/bullmq';
 
 const mocks = vi.hoisted(() => ({ removeIndexes: vi.fn(), addDeleteJob: vi.fn() }));
@@ -475,6 +476,37 @@ describe('datasetDeleteProcessor', () => {
         datasetId: String(childDataset._id)
       })
     ).resolves.toBe(0);
+  });
+
+  it('defers dataset avatar deletion into the final hard-delete transaction with session', async () => {
+    const user = await getUser('dataset-delete-avatar-tx');
+    const avatar = `/api/system/img/avatar/${user.teamId}/ds-del.png`;
+    const dataset = await MongoDataset.create({
+      teamId: user.teamId,
+      tmbId: user.tmbId,
+      name: 'avatar-dataset',
+      avatar,
+      type: DatasetTypeEnum.dataset,
+      deleteTime: new Date()
+    });
+    const removeAvatarSpy = vi.spyOn(imageController, 'removeImageByPath');
+    const enqueueSpy = vi
+      .spyOn(s3FileDeleteMQService, 'addJob')
+      .mockRejectedValueOnce(new Error('queue offline'))
+      .mockResolvedValue(undefined);
+    const job = createDeleteJob({ teamId: user.teamId, datasetId: String(dataset._id) });
+
+    try {
+      await expect(datasetDeleteProcessor(job)).rejects.toThrow('queue offline');
+      expect(removeAvatarSpy).not.toHaveBeenCalled();
+
+      await datasetDeleteProcessor(job);
+      expect(removeAvatarSpy).toHaveBeenCalledExactlyOnceWith(avatar, expect.anything());
+      expect(await MongoDataset.findById(dataset._id).lean()).toBeNull();
+    } finally {
+      removeAvatarSpy.mockRestore();
+      enqueueSpy.mockRestore();
+    }
   });
 });
 

@@ -1257,4 +1257,153 @@ describe('FastGPT root ESLint governance rules', () => {
       expect(hits, `Expected exactly 1 report for: ${testCase.name}`).toHaveLength(1);
     }
   });
+
+  it('enforces fastgpt/no-s3-io-in-transaction for S3 physical I/O inside DB transactions', async () => {
+    const forbiddenCases = [
+      {
+        name: 'getS3AvatarSource().copyAvatar inside mongoSessionRun',
+        code: [
+          'export const run = async () => {',
+          '  await mongoSessionRun(async (session) => {',
+          '    await getS3AvatarSource().copyAvatar({ teamId: "t1", imageUrl: "/a.png" });',
+          '    return session;',
+          '  });',
+          '};',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'new S3PrivateBucket().copy and uploadFileByBody inside mongoSessionRun',
+        code: [
+          'export const run = async () => {',
+          '  const bucket = new S3PrivateBucket();',
+          '  await mongoSessionRun(async () => {',
+          '    await bucket.copy({ from: "a", to: "b" });',
+          '    await bucket.uploadFileByBody({ key: "dataset/1/a.txt", body: Buffer.from("x") });',
+          '  });',
+          '};',
+          ''
+        ].join('\n'),
+        expectedCount: 2
+      },
+      {
+        name: 'bucket.client.deleteObject inside runInTransaction',
+        code: [
+          'export const run = async () => {',
+          '  const bucket = getS3SkillSource();',
+          '  await runInTransaction(async () => {',
+          '    await bucket.client.deleteObject({ key: "skill/1.zip" });',
+          '  });',
+          '};',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'standalone S3 upload/copy/delete helpers inside withTransaction',
+        code: [
+          'export const run = async (session: { withTransaction: (fn: () => Promise<void>) => Promise<void> }) => {',
+          '  await session.withTransaction(async () => {',
+          '    await copySkillPackage("a", {});',
+          '    await uploadSkillPackageStream({});',
+          '    await uploadImage2S3Bucket("private", {});',
+          '    await prepareS3AvatarCopy({ teamId: "t1", imageUrl: "/a.png" });',
+          '    await addS3DelJob({ bucketName: "private", prefix: "dataset/1/" });',
+          '  });',
+          '};',
+          ''
+        ].join('\n'),
+        expectedCount: 5
+      },
+      {
+        name: 'deleteDatasetFileByKey and deleteDatasetFilesByPrefix inside mongoSessionRun',
+        code: [
+          'export const run = async (ids: string[]) => {',
+          '  await mongoSessionRun(async () => {',
+          '    await getS3DatasetSource().deleteDatasetFileByKey("dataset/1/a.txt");',
+          '    await Promise.all(ids.map((id) => getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: id })));',
+          '  });',
+          '};',
+          ''
+        ].join('\n'),
+        expectedCount: 2
+      }
+    ];
+
+    for (const testCase of forbiddenCases) {
+      const messages = await lintSnippet({
+        filePath: 'packages/service/core/demo/s3TxForbidden.ts',
+        code: testCase.code
+      });
+      const hits = messages.filter(
+        (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-s3-io-in-transaction'
+      );
+      expect(hits, `Expected violation for: ${testCase.name}`).toHaveLength(
+        testCase.expectedCount ?? 1
+      );
+    }
+
+    const allowedCases = [
+      {
+        name: 'copy before mongoSessionRun and TTL / legacy Mongo avatar ops inside mongoSessionRun',
+        code: [
+          'export const run = async () => {',
+          '  const prepared = await prepareS3AvatarCopy({ teamId: "t1", imageUrl: "/api/system/img/avatar/t1/a.png" });',
+          '  await mongoSessionRun(async (session) => {',
+          '    const avatar = await copyLegacyMongoAvatar({ teamId: "t1", imageUrl: prepared, session });',
+          '    await getS3AvatarSource().refreshAvatar(avatar, undefined, session);',
+          '    await getS3AvatarSource().deleteAvatar(avatar ?? "", session);',
+          '    await removeS3TTL({ key: "dataset/1/b.txt", bucketName: "private", session });',
+          '    await scheduleS3Deletion({ key: "dataset/1/c.txt", bucketName: "private" });',
+          '  });',
+          '  await getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: "1" });',
+          '};',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'prefix deletion inside tx.afterCommit and afterMongoCommit',
+        code: [
+          'export const run = async () => {',
+          '  await runInTransaction(async (tx) => {',
+          '    tx.afterCommit(async () => {',
+          '      await getS3DatasetSource().deleteDatasetFilesByPrefix({ datasetId: "1" });',
+          '    });',
+          '  });',
+          '  await mongoSessionRun(async (session) => {',
+          '    afterMongoCommit(session, async () => {',
+          '      await getS3ChatSource().deleteChatFilesByPrefix({ appId: "a1" });',
+          '    });',
+          '  });',
+          '};',
+          ''
+        ].join('\n')
+      },
+      {
+        name: 'non-S3 Buffer.copy and shadowed non-S3 variable inside mongoSessionRun',
+        code: [
+          'export const run = async (src: Buffer, dst: Buffer) => {',
+          '  const bucket = new S3PrivateBucket();',
+          '  await mongoSessionRun(async () => {',
+          '    src.copy(dst);',
+          '    const shadow = (bucket: { copy: () => void }) => bucket.copy();',
+          '    shadow({ copy: () => undefined });',
+          '  });',
+          '  return bucket;',
+          '};',
+          ''
+        ].join('\n')
+      }
+    ];
+
+    for (const testCase of allowedCases) {
+      const messages = await lintSnippet({
+        filePath: 'packages/service/core/demo/s3TxAllowed.ts',
+        code: testCase.code
+      });
+      const hits = messages.filter(
+        (message) => message.severity === 2 && message.ruleId === 'fastgpt/no-s3-io-in-transaction'
+      );
+      expect(hits, `Expected no violation for: ${testCase.name}`).toEqual([]);
+    }
+  });
 });

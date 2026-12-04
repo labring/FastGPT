@@ -21,6 +21,7 @@ import {
 } from '@fastgpt/global/support/permission/constant';
 import { TeamAppCreatePermissionVal } from '@fastgpt/global/support/permission/user/constant';
 import { Types } from '@fastgpt/service/common/mongo';
+import { getS3AvatarSource } from '@fastgpt/service/common/s3/sources/avatar';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { MongoAppTemplate } from '@fastgpt/service/core/app/templates/templateSchema';
@@ -733,4 +734,91 @@ describe('generic app creation folder depth', () => {
       expect(await MongoApp.countDocuments({ name: 'invalid-deep-leaf' })).toBe(0);
     }
   );
+});
+
+describe('commercial template app creation avatar lifecycle', () => {
+  it('copies commercial template S3 avatar before opening transaction and removes TTL inside transaction', async () => {
+    const { owner } = await getFakeUsers(1);
+    const templateId = `${AppToolSourceEnum.commercial}-avatar-order-test`;
+    const templateAvatar = `/api/system/img/avatar/${owner.teamId}/template-src.png`;
+    const copiedAvatar = `/api/system/img/avatar/${owner.teamId}/app-copied.png`;
+
+    await MongoAppTemplate.create({
+      templateId,
+      name: 'Commercial Avatar Template',
+      intro: 'template intro',
+      avatar: templateAvatar,
+      type: AppTypeEnum.simple,
+      isActive: true,
+      tags: []
+    });
+
+    const order: string[] = [];
+    const baseAvatarSource = getS3AvatarSource();
+    const copyAvatarSpy = vi.fn().mockImplementation(async () => {
+      order.push('copyAvatar');
+      return copiedAvatar;
+    });
+    const refreshAvatarSpy = vi.fn().mockImplementation(async () => {
+      order.push('refreshAvatar');
+    });
+    vi.mocked(getS3AvatarSource).mockImplementation(() => ({
+      ...baseAvatarSource,
+      copyAvatar: copyAvatarSpy,
+      refreshAvatar: refreshAvatarSpy
+    }));
+    const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
+      '@fastgpt/service/common/mongo/sessionRun'
+    );
+    let inQuotaLock = false;
+    const lockSpy = vi
+      .spyOn(teamLimit, 'withTeamResourceQuotaLock')
+      .mockImplementation(async (_opts, fn) => {
+        inQuotaLock = true;
+        try {
+          return await fn({
+            signal: new AbortController().signal,
+            assertValid: () => undefined
+          });
+        } finally {
+          inQuotaLock = false;
+        }
+      });
+    const sessionRunSpy = vi
+      .spyOn(sessionRunModule, 'mongoSessionRun')
+      .mockImplementation(async (fn, options) => {
+        const startedInLock = inQuotaLock;
+        if (startedInLock) order.push('tx:start');
+        const result = await actualSessionRun.mongoSessionRun(fn, options);
+        if (startedInLock) order.push('tx:end');
+        return result;
+      });
+
+    try {
+      const appId = await createapi.onCreateApp({
+        teamId: owner.teamId,
+        tmbId: owner.tmbId,
+        name: 'App From Commercial Template',
+        type: AppTypeEnum.simple,
+        templateId,
+        nodes: []
+      });
+
+      const createdApp = await MongoApp.findById(appId).lean();
+      expect(createdApp?.avatar).toBe(copiedAvatar);
+      expect(order).toEqual(['copyAvatar', 'tx:start', 'refreshAvatar', 'tx:end']);
+      expect(copyAvatarSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          key: templateAvatar,
+          teamId: owner.teamId,
+          temporary: true
+        })
+      );
+      expect(refreshAvatarSpy).toHaveBeenCalledWith(copiedAvatar, undefined, expect.anything());
+    } finally {
+      sessionRunSpy.mockRestore();
+      lockSpy.mockRestore();
+      vi.mocked(getS3AvatarSource).mockImplementation(() => baseAvatarSource);
+    }
+  });
 });

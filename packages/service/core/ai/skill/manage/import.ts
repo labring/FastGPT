@@ -13,6 +13,7 @@ import {
   bridgeClientSessionToDbSession,
   mongoSessionRun
 } from '../../../../common/mongo/sessionRun';
+import { getS3AvatarSource } from '../../../../common/s3/sources/avatar';
 import { removeSkillPackageTTL, uploadSkillPackageStream } from '../package/storage';
 import { MongoAgentSkills } from '../model/schema';
 import { updateCurrentVersion } from './update';
@@ -114,6 +115,7 @@ export async function importSkill({
       tx: bridgeClientSessionToDbSession(session, 'main')
     });
     await removeSkillPackageTTL(storageInfo.key, session);
+    await getS3AvatarSource().refreshAvatar(skill.avatar, undefined, session);
 
     return newSkillId;
   });
