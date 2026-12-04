@@ -139,7 +139,7 @@ When paginating, `data` returns a single page:
   - **Array**: the complete list of the directory. This is compatible with services that do not implement pagination; FastGPT stops after one request.
   - **`{ list: FileListItem[], total: number }`**: a single page, where `total` is the number of files in the directory. FastGPT keeps paging until it has collected `total` items.
 - Services without pagination may ignore `pageNum`/`pageSize` and return the complete array, but **must not reject unknown fields**. If a service strictly validates input and returns `400`/`422`, FastGPT retries once without pagination parameters: it still works, but loses the pagination benefit.
-- A paginated result must be complete: if a page is empty before `total` is reached, or IDs repeat, FastGPT aborts the current sync instead of treating the missing files as deleted. When `total` is provided, a page may contain fewer than the requested `pageSize` (for example, when the server caps its own page size); FastGPT keeps paging until it has collected `total` items.
+- A paginated result must be complete: if a page is empty before `total` is reached, or IDs repeat, FastGPT aborts the current sync instead of treating the missing files as deleted. When `total` is provided, a page may contain fewer than the requested `pageSize` (for example, when the server caps its own page size); FastGPT keeps paging until it has collected `total` items. The `total` from the first page is authoritative: later pages must return the same value, and a missing or changing `total` aborts the current sync.
 
 </Alert>
 

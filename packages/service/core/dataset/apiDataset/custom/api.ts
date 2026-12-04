@@ -200,17 +200,25 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
      * 分页结果必须是完整子列表：远端缺项会在同步侧被当成删除。
      * 因此短页未收满 total、空页、重复 id、超过页数上限或中途协议变化一律 reject，
      * 让本轮同步在写库前中止，绝不静默截断。
+     * total 以首页声明为准：后续页必须返回相同 total，缺失或变化都视为协议中途变化。
      */
     const collectPagedFiles = async (firstPage: APIFileListPage) => {
       const files: APIFileListResponse[] = [];
       const seenIds = new Set<string>();
       let page = firstPage;
+      let expectedTotal: number | undefined;
 
       for (let pageNum = 1; ; pageNum += 1) {
         const pageTotal = readPageTotal(page.total);
         // 声明了 total 却非法：无法判断列表是否完整，中止本轮而不是当作完整列表
         if (pageTotal === 'invalid') {
           return Promise.reject('Invalid paginated file list: invalid total');
+        }
+        if (pageNum === 1) {
+          expectedTotal = pageTotal;
+        } else if (pageTotal !== expectedTotal) {
+          // 后续页丢失或改写 total 都可能提前结束，缺项会被同步侧当作删除
+          return Promise.reject('Invalid paginated file list: total changed');
         }
 
         for (const file of page.list) {
@@ -224,16 +232,20 @@ export const useApiDatasetRequest = ({ apiServer }: { apiServer: APIFileServerTy
           files.push(file);
         }
 
-        if (pageTotal !== undefined && files.length >= pageTotal) return files;
+        // 累计数量超过声明值同样说明服务端分页实现异常
+        if (expectedTotal !== undefined && files.length > expectedTotal) {
+          return Promise.reject('Invalid paginated file list: total exceeded');
+        }
+        if (expectedTotal !== undefined && files.length === expectedTotal) return files;
         if (page.list.length === 0) {
           // 声明了 total 却提前空页：服务端数据不完整，缺项会被同步侧当作删除
-          if (pageTotal !== undefined) {
+          if (expectedTotal !== undefined) {
             return Promise.reject('Invalid paginated file list: total not reached');
           }
           return files;
         }
         // total 缺失时短页即末页；total 已声明时短页可能是服务端自有页大小上限，继续拉取
-        if (pageTotal === undefined && page.list.length < API_FILE_LIST_PAGE_SIZE) {
+        if (expectedTotal === undefined && page.list.length < API_FILE_LIST_PAGE_SIZE) {
           return files;
         }
         if (pageNum >= API_FILE_LIST_MAX_PAGES) {

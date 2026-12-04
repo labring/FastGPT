@@ -136,7 +136,7 @@ curl --location --request POST '{{baseURL}}/v1/file/list' \
   - **数组**：返回该目录的完整列表。兼容未实现分页的服务端，FastGPT 请求一次即结束。
   - **`{ list: FileListItem[], total: number }`**：返回单页，`total` 为该目录文件总数。FastGPT 会持续翻页直到收满 `total`。
 - 未实现分页的服务端可以忽略 `pageNum` / `pageSize` 并返回完整数组，**不得因未知字段拒绝请求**。若服务端仍做严格入参校验并返回 `400` / `422`，FastGPT 会自动回退为一次不带分页参数的请求：功能仍可用，但没有分页收益。
-- 分页结果必须是完整列表：若 `total` 尚未收满却返回空页、出现重复 ID 等异常，FastGPT 会中止本轮同步，避免把缺失文件误判为已删除。声明了 `total` 时，单页数量可少于请求的 `pageSize`（例如服务端有自有页大小上限），FastGPT 会继续拉取直到收满 `total`。
+- 分页结果必须是完整列表：若 `total` 尚未收满却返回空页、出现重复 ID 等异常，FastGPT 会中止本轮同步，避免把缺失文件误判为已删除。声明了 `total` 时，单页数量可少于请求的 `pageSize`（例如服务端有自有页大小上限），FastGPT 会继续拉取直到收满 `total`。`total` 以首页返回值为准，后续页必须返回相同的 `total`，缺失或变化都会中止本轮同步。
 
 </Alert>
 

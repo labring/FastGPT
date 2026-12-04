@@ -259,6 +259,27 @@ describe('listFiles pagination', () => {
     );
   });
 
+  it.each([
+    ['缺失', undefined],
+    ['变小', 1010]
+  ])('后续页 total %s 视为协议中途变化 reject，不按短页提前结束', async (_, nextTotal) => {
+    mocks.request
+      .mockResolvedValueOnce(ok({ list: fullPage('a'), total: 2000 }))
+      .mockResolvedValueOnce(ok({ list: fullPage('b'), total: nextTotal }));
+    await expect(provider().listFiles({})).rejects.toBe(
+      'Invalid paginated file list: total changed'
+    );
+  });
+
+  it('累计数量超过首页 total 时 reject', async () => {
+    mocks.request
+      .mockResolvedValueOnce(ok({ list: fullPage('a'), total: 1500 }))
+      .mockResolvedValueOnce(ok({ list: fullPage('b'), total: 1500 }));
+    await expect(provider().listFiles({})).rejects.toBe(
+      'Invalid paginated file list: total exceeded'
+    );
+  });
+
   it('total 为 0 且空列表时视为完整空列表', async () => {
     mocks.request.mockResolvedValueOnce(ok({ list: [], total: 0 }));
     await expect(provider().listFiles({})).resolves.toEqual([]);
