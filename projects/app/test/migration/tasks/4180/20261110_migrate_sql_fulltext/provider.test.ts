@@ -766,49 +766,71 @@ describe('SQL full-text batch edge cases', () => {
     const teamId = new Types.ObjectId();
     const datasetId = new Types.ObjectId();
     const collectionId = new Types.ObjectId();
-    const first = await MongoDatasetData.create({
+    const metadata = {
+      targetId: randomUUID(),
+      schemaVersion: 1,
+      analyzerVersion: SQL_FULL_TEXT_ANALYZER_VERSION
+    };
+    driver.prepare.mockReset().mockResolvedValue(metadata);
+    driver.getMetadata.mockReset().mockResolvedValue(metadata);
+    driver.assertCapability.mockReset().mockResolvedValue(undefined);
+
+    for (const [vectorId, text] of [
+      ['31', '启用前历史分块一'],
+      ['32', '启用前历史分块二']
+    ]) {
+      await MongoDatasetData.create({
+        teamId,
+        datasetId,
+        collectionId,
+        tmbId: new Types.ObjectId(),
+        indexes: [{ dataId: vectorId, text, type: 'custom' }]
+      });
+    }
+    const third = await MongoDatasetData.create({
       teamId,
       datasetId,
       collectionId,
       tmbId: new Types.ObjectId(),
-      indexes: [{ dataId: '31', text: '启用前历史分块', type: 'custom' }]
-    });
-    const second = await MongoDatasetData.create({
-      teamId,
-      datasetId,
-      collectionId,
-      tmbId: new Types.ObjectId(),
-      indexes: [{ dataId: '32', text: '启用后下批历史分块', type: 'custom' }]
+      indexes: [{ dataId: '33', text: '启用后下批历史分块三', type: 'custom' }]
     });
 
-    const getConfigSpy = vi.spyOn(datasetSynonymService, 'getConfig');
+    let enabledMidMigration = false;
+    driver.fill.mockImplementation(async () => {
+      if (!enabledMidMigration) {
+        enabledMidMigration = true;
+        // 模拟单次迁移首批写入期间该知识库首次启用词表并失效领域缓存，下批（第 3 条）必须被新鲜读拦下。
+        await datasetSynonymService.createConfig({
+          data: {
+            teamId: String(teamId),
+            datasetId: String(datasetId),
+            version: 1,
+            enabled: true
+          }
+        });
+        invalidateDatasetSynonymMatcherCache({
+          teamId: String(teamId),
+          datasetId: String(datasetId)
+        });
+      }
+      return [];
+    });
+
+    const state = createContext();
     try {
-      getConfigSpy.mockResolvedValueOnce(null);
-      const batch1 = await migrateSqlFullTextBatch({ ids: [String(first._id)] });
-      expect(batch1.errors.size).toBe(0);
-      expect(batch1.completedIds).toEqual(new Set([String(first._id)]));
-
-      // 模拟迁移期间该知识库首次启用词表并失效领域缓存，下批缺失 synonymVersion 的分块必须被新鲜读拦下。
-      invalidateDatasetSynonymMatcherCache({
-        teamId: String(teamId),
-        datasetId: String(datasetId)
-      });
-      getConfigSpy.mockResolvedValueOnce({
-        id: new Types.ObjectId().toString(),
-        teamId: String(teamId),
-        datasetId: String(datasetId),
-        version: 1,
-        enabled: true,
-        emptyVersions: [],
-        createTime: new Date(),
-        updateTime: new Date()
-      });
-      const batch2 = await migrateSqlFullTextBatch({ ids: [String(second._id)] });
-      expect(batch2.errors.get(String(second._id))?.message).toContain(
-        'Historical synonym version is missing'
-      );
+      await expect(migrateSqlFullTextMigration(state.context)).rejects.toThrow('unresolved');
+      expect(await state.context.getFailedRecords()).toEqual([
+        {
+          stageKey: 'scan',
+          data: { id: String(third._id) },
+          reason: { message: expect.stringContaining('Historical synonym version is missing') }
+        }
+      ]);
     } finally {
-      getConfigSpy.mockRestore();
+      await datasetSynonymService.deleteByDatasets({
+        teamId: String(teamId),
+        datasetIds: [String(datasetId)]
+      });
       invalidateDatasetSynonymMatcherCache({
         teamId: String(teamId),
         datasetId: String(datasetId)
