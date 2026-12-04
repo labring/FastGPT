@@ -1,6 +1,7 @@
 import { Schema, type Types } from 'mongoose';
 import { UserTagsSchema, type UserTagsType } from '@fastgpt/global/support/user/type';
 import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import type { AppTemplateUserGuideType } from '@fastgpt/global/core/app/type';
 import type { WorkflowTemplateBasicType } from '@fastgpt/global/core/workflow/type';
 import { defineMongoCollection } from '../../../mongo/collection';
 
@@ -20,11 +21,7 @@ export type AppTemplateDoc = {
   promoteTags?: UserTagsType[];
   hideTags?: UserTagsType[];
   recommendText?: string;
-  userGuide?: {
-    type: 'markdown' | 'link';
-    content?: string;
-    link?: string;
-  };
+  userGuide?: AppTemplateUserGuideType;
   isQuickTemplate?: boolean;
   order?: number;
   workflow?: WorkflowTemplateBasicType | AppFormEditFormType;

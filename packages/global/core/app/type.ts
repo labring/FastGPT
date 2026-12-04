@@ -460,6 +460,7 @@ export const AppTemplateUserGuideSchema = z.object({
     description: '外链类型用户指引地址'
   })
 });
+export type AppTemplateUserGuideType = z.infer<typeof AppTemplateUserGuideSchema>;
 
 export const AppTemplateStorageSchema = z.object({
   templateId: z.string().meta({

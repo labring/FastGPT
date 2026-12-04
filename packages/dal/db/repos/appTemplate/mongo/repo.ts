@@ -1,3 +1,4 @@
+import type { Types } from 'mongoose';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import type { DbRuntime } from '../../../runtime';
 import { MongoRepositoryBase } from '../../../mongo/base';
@@ -51,7 +52,7 @@ const APP_TEMPLATE_META_PROJECTION = {
 } as const;
 
 const APP_TEMPLATE_ID_PROJECTION = {
-  _id: 0,
+  _id: 1,
   templateId: 1
 } as const;
 
@@ -77,6 +78,64 @@ export class MongoAppTemplateRepository
     });
   }
 
+  private fetchDocsBatch({
+    lastId,
+    projection,
+    readOpts,
+    batchSize
+  }: {
+    lastId?: Types.ObjectId;
+    projection: Record<string, 0 | 1>;
+    readOpts: ReturnType<MongoAppTemplateRepository['readOpts']>;
+    batchSize: number;
+  }) {
+    return this.model
+      .find(lastId ? { _id: { $gt: lastId } } : {}, projection, readOpts)
+      .sort({ _id: 1 })
+      .limit(batchSize)
+      .lean();
+  }
+
+  private async fetchAllDocsBatched({
+    projection,
+    readOpts,
+    requestedBatchSize
+  }: {
+    projection: Record<string, 0 | 1>;
+    readOpts: ReturnType<MongoAppTemplateRepository['readOpts']>;
+    requestedBatchSize?: number;
+  }) {
+    const batchSize = clampQueryLimit(requestedBatchSize, {
+      defaultLimit: MAX_APP_TEMPLATE_LIST_LIMIT,
+      maxLimit: MAX_APP_TEMPLATE_LIST_LIMIT
+    });
+    const collected: Awaited<ReturnType<MongoAppTemplateRepository['fetchDocsBatch']>>[number][] =
+      [];
+    let lastId: Types.ObjectId | undefined;
+
+    while (true) {
+      const docs = await this.fetchDocsBatch({
+        lastId,
+        projection,
+        readOpts,
+        batchSize
+      });
+      if (docs.length === 0) {
+        break;
+      }
+      collected.push(...docs);
+      if (docs.length < batchSize) {
+        break;
+      }
+      lastId = docs[docs.length - 1]?._id;
+      if (!lastId) {
+        break;
+      }
+    }
+
+    return collected;
+  }
+
   async listAll(
     input?: Parameters<AppTemplateRepository['listAll']>[0]
   ): Promise<AppTemplateRecord[]> {
@@ -85,15 +144,25 @@ export class MongoAppTemplateRepository
       useReadReplica: input?.useReadReplica,
       forcePrimary: true
     });
-    const limit = clampQueryLimit(input?.limit, {
-      defaultLimit: MAX_APP_TEMPLATE_LIST_LIMIT,
-      maxLimit: MAX_APP_TEMPLATE_LIST_LIMIT
+    const docs = await this.fetchAllDocsBatched({
+      projection: APP_TEMPLATE_FULL_PROJECTION,
+      readOpts,
+      requestedBatchSize: input?.batchSize
     });
-    const docs = await this.model
-      .find({}, APP_TEMPLATE_FULL_PROJECTION, readOpts)
-      .sort({ order: 1, _id: 1 })
-      .limit(limit)
-      .lean();
+    docs.sort((a, b) => {
+      const aOrder =
+        typeof a.order === 'number' && Number.isFinite(a.order)
+          ? a.order
+          : Number.NEGATIVE_INFINITY;
+      const bOrder =
+        typeof b.order === 'number' && Number.isFinite(b.order)
+          ? b.order
+          : Number.NEGATIVE_INFINITY;
+      if (aOrder !== bOrder) {
+        return aOrder - bOrder;
+      }
+      return String(a._id).localeCompare(String(b._id));
+    });
     return this.parseList(docs);
   }
 
@@ -104,15 +173,11 @@ export class MongoAppTemplateRepository
       tx: input?.tx,
       useReadReplica: input?.useReadReplica
     });
-    const limit = clampQueryLimit(input?.limit, {
-      defaultLimit: MAX_APP_TEMPLATE_LIST_LIMIT,
-      maxLimit: MAX_APP_TEMPLATE_LIST_LIMIT
+    const docs = await this.fetchAllDocsBatched({
+      projection: APP_TEMPLATE_ID_PROJECTION,
+      readOpts,
+      requestedBatchSize: input?.batchSize
     });
-    const docs = await this.model
-      .find({}, APP_TEMPLATE_ID_PROJECTION, readOpts)
-      .sort({ _id: 1 })
-      .limit(limit)
-      .lean();
     return this.parseList(docs, AppTemplateIdReadSchema).map((row) => row.templateId);
   }
 

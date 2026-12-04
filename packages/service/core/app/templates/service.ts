@@ -213,15 +213,17 @@ export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]>
       }
     };
 
+    // 先完成写入操作再登记 afterCommit，确保非事务普通 ClientSession 在写入完成后才同步发布缓存且失败不误触发；
+    // 托管事务内则仍在提交后触发，避免阻塞写后直接发布的时序与提交语义一致。
     if (tx !== undefined) {
-      tx.afterCommit(scheduleRefresh);
       await operation(tx);
+      tx.afterCommit(scheduleRefresh);
       return;
     }
 
     await this.runTx(async (activeTx) => {
-      activeTx.afterCommit(scheduleRefresh);
       await operation(activeTx);
+      activeTx.afterCommit(scheduleRefresh);
     }, repos);
   }
 

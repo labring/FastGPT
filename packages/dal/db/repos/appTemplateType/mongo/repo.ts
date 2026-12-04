@@ -1,3 +1,4 @@
+import type { Types } from 'mongoose';
 import type { DbRuntime } from '../../../runtime';
 import { MongoRepositoryBase } from '../../../mongo/base';
 import { clampQueryLimit } from '../../../parse';
@@ -32,6 +33,22 @@ export class MongoAppTemplateTypeRepository
     });
   }
 
+  private fetchDocsBatch({
+    lastId,
+    readOpts,
+    batchSize
+  }: {
+    lastId?: Types.ObjectId;
+    readOpts: ReturnType<MongoAppTemplateTypeRepository['readOpts']>;
+    batchSize: number;
+  }) {
+    return this.model
+      .find(lastId ? { _id: { $gt: lastId } } : {}, APP_TEMPLATE_TYPE_PROJECTION, readOpts)
+      .sort({ _id: 1 })
+      .limit(batchSize)
+      .lean();
+  }
+
   async list(
     input?: Parameters<AppTemplateTypeRepository['list']>[0]
   ): Promise<AppTemplateTypeRecord[]> {
@@ -39,16 +56,45 @@ export class MongoAppTemplateTypeRepository
       tx: input?.tx,
       useReadReplica: input?.useReadReplica
     });
-    const limit = clampQueryLimit(input?.limit, {
+    const batchSize = clampQueryLimit(input?.batchSize, {
       defaultLimit: MAX_APP_TEMPLATE_TYPE_LIST_LIMIT,
       maxLimit: MAX_APP_TEMPLATE_TYPE_LIST_LIMIT
     });
-    const docs = await this.model
-      .find({}, APP_TEMPLATE_TYPE_PROJECTION, readOpts)
-      .sort({ typeOrder: 1, _id: 1 })
-      .limit(limit)
-      .lean();
-    return this.parseList(docs);
+    const collected: Awaited<
+      ReturnType<MongoAppTemplateTypeRepository['fetchDocsBatch']>
+    >[number][] = [];
+    let lastId: Types.ObjectId | undefined;
+
+    while (true) {
+      const docs = await this.fetchDocsBatch({ lastId, readOpts, batchSize });
+      if (docs.length === 0) {
+        break;
+      }
+      collected.push(...docs);
+      if (docs.length < batchSize) {
+        break;
+      }
+      lastId = docs[docs.length - 1]?._id;
+      if (!lastId) {
+        break;
+      }
+    }
+
+    collected.sort((a, b) => {
+      const aOrder =
+        typeof a.typeOrder === 'number' && Number.isFinite(a.typeOrder)
+          ? a.typeOrder
+          : Number.NEGATIVE_INFINITY;
+      const bOrder =
+        typeof b.typeOrder === 'number' && Number.isFinite(b.typeOrder)
+          ? b.typeOrder
+          : Number.NEGATIVE_INFINITY;
+      if (aOrder !== bOrder) {
+        return aOrder - bOrder;
+      }
+      return String(a._id).localeCompare(String(b._id));
+    });
+    return this.parseList(collected);
   }
 
   async findByTypeId(

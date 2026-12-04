@@ -195,8 +195,18 @@ describe('AppTemplateTypeRepository Phase 1A dialect, legacy schema & contract g
         findSpy.mockRestore();
       }
 
-      const limited = await repo.list({ limit: 2 });
-      expect(limited).toHaveLength(2);
+      const batchSpy = vi.spyOn(model, 'find');
+      try {
+        const batched = await repo.list({ batchSize: 2 });
+        expect(batched.map((item) => item.typeId)).toEqual([
+          'legacy-null-order',
+          'legacy-type',
+          'init-type'
+        ]);
+        expect(batchSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        batchSpy.mockRestore();
+      }
 
       // 6. 验证脏数据在 list 中 Warn&Skip，在单条 findByTypeId 中 fail-fast 抛 DbRecordCorruptedError
       await db.collection(AppTemplateTypeCollectionName).insertOne({
@@ -215,6 +225,28 @@ describe('AppTemplateTypeRepository Phase 1A dialect, legacy schema & contract g
       // 7. 验证 deleteByTypeId 命中返回 1、未命中返回 0
       expect(await repo.deleteByTypeId({ typeId: 'legacy-null-order' })).toBe(1);
       expect(await repo.deleteByTypeId({ typeId: 'non-existent' })).toBe(0);
+
+      // 7b. 写入 501 条分类（超出默认 500 批大小）验证分批游标全量读取与跨批排序不截断
+      const bulkTypes = Array.from({ length: 501 }, (_, idx) => ({
+        _id: new Types.ObjectId(),
+        typeId: `bulk-type-${idx}`,
+        typeName: `Bulk Type ${idx}`,
+        typeOrder: idx === 500 ? -5 : 100 + idx
+      }));
+      await db.collection(AppTemplateTypeCollectionName).insertMany(bulkTypes);
+      const bulkSpy = vi.spyOn(model, 'find');
+      try {
+        const allBulk = await repo.list();
+        expect(allBulk.length).toBeGreaterThanOrEqual(501);
+        expect(bulkSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+        expect(allBulk[0]?.typeId).toBe('bulk-type-500');
+        expect(allBulk.some((row) => row.typeId === 'bulk-type-499')).toBe(true);
+      } finally {
+        bulkSpy.mockRestore();
+        await db
+          .collection(AppTemplateTypeCollectionName)
+          .deleteMany({ typeId: { $regex: '^bulk-type-' } });
+      }
 
       // 8. 验证事务内 nativeTx (.session) 透传与提交/回滚语义
       const findTxSpy = vi.spyOn(model, 'find');

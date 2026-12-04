@@ -369,6 +369,31 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
         .collection(AppTemplateCollectionName)
         .deleteMany({ templateId: { $in: [12345, 'commercial-bad-workflow'] } });
 
+      // 8b. 写入 1001 条模板（超出 1000 默认批大小）与批边界坏数据，验证分批游标全量读取与跨批排序不截断
+      const bulkTemplates = Array.from({ length: 1001 }, (_, idx) => ({
+        _id: new Types.ObjectId(),
+        templateId: `commercial-bulk-${idx}`,
+        name: `Bulk ${idx}`,
+        type: 'advanced',
+        order: idx === 1000 ? -100 : 200 + idx,
+        workflow: { nodes: [], edges: [] }
+      }));
+      await db.collection(AppTemplateCollectionName).insertMany(bulkTemplates);
+      const bulkAll = await repo.listAll();
+      const bulkIds = await repo.listTemplateIds();
+      const bulkOrdered = bulkAll.filter((row) => row.templateId.startsWith('commercial-bulk-'));
+      expect(bulkOrdered).toHaveLength(1001);
+      expect(bulkOrdered[0]?.templateId).toBe('commercial-bulk-1000');
+      expect(bulkIds.filter((id) => id.startsWith('commercial-bulk-'))).toHaveLength(1001);
+      expect(bulkIds).toContain('commercial-bulk-1000');
+
+      const tinyBatched = await repo.listAll({ batchSize: 2 });
+      expect(tinyBatched.length).toBe(bulkAll.length);
+
+      await db
+        .collection(AppTemplateCollectionName)
+        .deleteMany({ templateId: { $regex: '^commercial-bulk-' } });
+
       // 9. 写入样本数据后验证显式投影、readPreference 与 explain 索引命中（IXSCAN）
       const extraTemplates = Array.from({ length: 24 }, (_, idx) => ({
         _id: new Types.ObjectId(),
@@ -402,7 +427,7 @@ describe('AppTemplateRepository Phase 1A dialect, legacy schema, index & contrac
         await repo.listTemplateIds();
         const idQuery = findSpy.mock.results[2];
         if (idQuery?.type === 'return') {
-          expect(idQuery.value.projection()).toEqual({ _id: 0, templateId: 1 });
+          expect(idQuery.value.projection()).toEqual({ _id: 1, templateId: 1 });
         }
 
         await repo.findMetaByTemplateId({ templateId: 'commercial-sample-0' });

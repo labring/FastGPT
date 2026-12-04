@@ -7,7 +7,7 @@ import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type
 import type { WorkflowTemplateBasicType } from '@fastgpt/global/core/workflow/type';
 import type { DbSession } from '../../types';
 
-/** 应用模板表全量缓存配置，设置单次读取上限以防异常无界膨胀。 */
+/** 应用模板全量读取的默认及最大单批大小，防止单次游标查询负载过大。 */
 export const MAX_APP_TEMPLATE_LIST_LIMIT = 1000;
 
 export const AppTemplateUnsettableFieldSchema = z.enum([
@@ -23,10 +23,10 @@ export const AppTemplateUnsettableFieldSchema = z.enum([
 
 export type AppTemplateUnsettableField = z.output<typeof AppTemplateUnsettableFieldSchema>;
 
-const AppTemplateUserGuideReadItemSchema = z.object({
-  type: z.enum(['markdown', 'link']),
-  content: optionalNullToUndefined(z.string()),
-  link: optionalNullToUndefined(z.string())
+// 兼容历史遗留空对象 `{}` / `null` / 畸形 userGuide（含 content/link 为 null），共享 SSOT 类型枚举
+const AppTemplateUserGuideReadItemSchema = AppTemplateUserGuideSchema.extend({
+  content: optionalNullToUndefined(AppTemplateUserGuideSchema.shape.content),
+  link: optionalNullToUndefined(AppTemplateUserGuideSchema.shape.link)
 });
 
 // 兼容历史遗留空对象 `{}` / `null` / 畸形 userGuide，降级为 undefined
@@ -169,17 +169,18 @@ export type UpdateQuickAppTemplatesInput = z.infer<typeof UpdateQuickAppTemplate
 
 export type AppTemplateRepository = {
   /**
-   * 按 `order` 升序、`_id` 升序读取应用模板集合（有上限截断，默认优先主库以支撑缓存强一致加载）。
+   * 按 `order` 升序、`_id` 升序分批游标读取全量应用模板（单批上限 `MAX_APP_TEMPLATE_LIST_LIMIT`，
+   * 默认优先主库以支撑缓存强一致加载）。
    */
   listAll(input?: {
-    limit?: number;
+    batchSize?: number;
     useReadReplica?: boolean;
     tx?: DbSession;
   }): Promise<AppTemplateRecord[]>;
 
-  /** 仅读取数据库中已存在的 `templateId` 列表（有上限截断），用于快捷模板全量对齐。 */
+  /** 按 `_id` 升序分批游标读取数据库中全部已存在的 `templateId` 列表，用于快捷模板全量对齐。 */
   listTemplateIds(input?: {
-    limit?: number;
+    batchSize?: number;
     useReadReplica?: boolean;
     tx?: DbSession;
   }): Promise<string[]>;

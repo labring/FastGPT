@@ -4,7 +4,7 @@ import { TemplateTypeSchema } from '@fastgpt/global/core/app/type';
 import type { DbSession } from '../../types';
 import { nullishToDefault } from '../../parse';
 
-/** 模板分类表预期为少量配置数据，设置单次查询上限以防无界读取。 */
+/** 模板分类分批游标读取的默认及最大单批大小。 */
 export const MAX_APP_TEMPLATE_TYPE_LIST_LIMIT = 500;
 
 export const AppTemplateTypeReadSchema = z.object({
@@ -45,10 +45,10 @@ export type UpdateAppTemplateTypeOrdersInput = z.infer<
 
 export type AppTemplateTypeRepository = {
   /**
-   * 按 `typeOrder` 升序、`_id` 升序查询模板分类列表（有上限截断，默认 `MAX_APP_TEMPLATE_TYPE_LIST_LIMIT`）。
+   * 按 `typeOrder` 升序、`_id` 升序分批游标读取全部模板分类列表（单批上限 `MAX_APP_TEMPLATE_TYPE_LIST_LIMIT`）。
    */
   list(input?: {
-    limit?: number;
+    batchSize?: number;
     useReadReplica?: boolean;
     tx?: DbSession;
   }): Promise<AppTemplateTypeRecord[]>;
