@@ -1,20 +1,28 @@
+import { injectRepo, type RepoToken } from '@fastgpt/dal/db/container';
+import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
+import type {
+  AppTemplateRepository,
+  AppTemplateUnsettableField
+} from '@fastgpt/dal/db/repos/appTemplate/repo.type';
+import { AppTemplateTypeRepoToken } from '@fastgpt/dal/db/repos/appTemplateType/repo';
+import type { AppTemplateTypeRepository } from '@fastgpt/dal/db/repos/appTemplateType/repo.type';
+import { S3TtlRepoToken } from '@fastgpt/dal/db/repos/s3Ttl/repo';
+import { runInTransaction } from '@fastgpt/dal/db/transaction';
+import type { DbSession } from '@fastgpt/dal/db/types';
 import { isProduction } from '@fastgpt/global/common/system/constants';
+import { getNanoid } from '@fastgpt/global/common/string/tools';
+import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
 import { AppToolSourceEnum } from '@fastgpt/global/core/app/tool/constants';
 import type {
   AppTemplateSchemaType,
   AppTemplateStorageSchemaType
 } from '@fastgpt/global/core/app/type';
-import { MongoAppTemplate } from './templateSchema';
-import { pluginClient } from '../../../thirdProvider/fastgptPlugin';
-import { VersionedDataCache } from '../../../common/cache/versionedDataCache';
 import { SystemCacheKeyEnum } from '../../../common/cache/type';
+import { VersionedDataCache } from '../../../common/cache/versionedDataCache';
 import { getLogger, LogCategories } from '../../../common/logger';
-import { mongoSessionRun } from '../../../common/mongo/sessionRun';
-import type { ClientSession } from '../../../common/mongo';
+import { bridgeDbSessionToClientSession } from '../../../common/mongo/sessionRun';
 import { getS3AvatarSource } from '../../../common/s3/sources/avatar';
-import { MongoTemplateTypes } from './templateTypeSchema';
-import { getNanoid } from '@fastgpt/global/common/string/tools';
-import type { AppFormEditFormType } from '@fastgpt/global/core/app/formEdit/type';
+import { pluginClient } from '../../../thirdProvider/fastgptPlugin';
 import { migrateAppTemplateWorkflowToCurrent } from './utils';
 
 type PluginSystemTemplateDbConfig = Pick<AppTemplateSchemaType, 'templateId'> &
@@ -74,57 +82,16 @@ export const pickPluginSystemTemplateDbConfig = (config: PluginSystemTemplateDbC
   )
 });
 
-export const pluginSystemTemplateDbUnsetFields = {
-  name: '',
-  intro: '',
-  avatar: '',
-  author: '',
-  tags: '',
-  type: '',
-  userGuide: '',
-  workflow: ''
-} as const;
-
-const getAppTemplates = async () => {
-  const originCommunityTemplates = await getFileTemplates();
-  const communityTemplates = originCommunityTemplates.map((template) => {
-    return {
-      ...template,
-      avatar: formatTemplateAvatar(template.avatar),
-      templateId: `${AppToolSourceEnum.community}-${template.templateId.split('.')[0]}`
-    };
-  });
-
-  const dbTemplates = await MongoAppTemplate.find().read('primary').lean();
-
-  // Merge db data to community templates
-  const communityTemplateConfig = communityTemplates.map((template) => {
-    const config = dbTemplates.find((t) => t.templateId === template.templateId);
-
-    if (config) {
-      return {
-        ...config,
-        ...template,
-        ...pickPluginSystemTemplateDbConfig(config)
-      };
-    }
-
-    return template;
-  });
-  const res = [
-    ...communityTemplateConfig,
-    ...dbTemplates.filter((t) => isCommercialTemaplte(t.templateId))
-  ]
-    .map((template) => ({
-      ...template,
-      avatar: template.avatar ?? '',
-      intro: template.intro ?? ''
-    }))
-    .map(migrateAppTemplateWorkflowToCurrent)
-    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-
-  return res;
-};
+const PLUGIN_SYSTEM_TEMPLATE_DB_UNSET_FIELDS: readonly AppTemplateUnsettableField[] = [
+  'name',
+  'intro',
+  'avatar',
+  'author',
+  'tags',
+  'type',
+  'userGuide',
+  'workflow'
+];
 
 export const isCommercialTemaplte = (templateId: string) => {
   return templateId.startsWith(`${AppToolSourceEnum.commercial}-`);
@@ -147,150 +114,255 @@ type TemplateContent = Omit<
 };
 const logger = getLogger(LogCategories.MODULE.APP.TEMPLATE);
 
+export type AppTemplateDataDeps = {
+  appTemplateRepo?: AppTemplateRepository;
+  appTemplateTypeRepo?: AppTemplateTypeRepository;
+  runTx?: (
+    fn: (tx: DbSession) => Promise<void>,
+    repos: readonly RepoToken<object>[]
+  ) => Promise<void>;
+};
+
 /**
  * 应用模板统一读写入口。Mongo 内容和 Plugin 模板按运营字段合并，缓存按共享版本刷新。
- * 写入自建事务时在提交后通知；传入外部 session 时由调用方在外层提交后调用 refreshVersion。
+ * 无论自建事务或外部事务，均通过 `tx.afterCommit(...)` 在事务提交后通知刷新版本，防止脏读污染缓存。
  */
 export class AppTemplateData extends VersionedDataCache<AppTemplateSchemaType[]> {
-  constructor() {
+  private readonly appTemplateRepo: AppTemplateRepository;
+  private readonly appTemplateTypeRepo: AppTemplateTypeRepository;
+  private readonly runTx: (
+    fn: (tx: DbSession) => Promise<void>,
+    repos: readonly RepoToken<object>[]
+  ) => Promise<void>;
+
+  constructor(deps: AppTemplateDataDeps = {}) {
     super({
       key: SystemCacheKeyEnum.appTemplates,
       maxAgeMs: isProduction ? 30 * 60 * 1000 : 0
     });
+    this.appTemplateRepo = deps.appTemplateRepo ?? injectRepo(AppTemplateRepoToken);
+    this.appTemplateTypeRepo = deps.appTemplateTypeRepo ?? injectRepo(AppTemplateTypeRepoToken);
+    this.runTx = deps.runTx ?? ((fn, repos) => runInTransaction(fn, { repos }));
   }
 
   protected load() {
-    return getAppTemplates();
+    return this.loadAppTemplates();
   }
 
-  /** 外部 session 的提交时机不可在此推断；自建事务只在成功提交后发布版本。 */
+  private async loadAppTemplates(): Promise<AppTemplateSchemaType[]> {
+    const originCommunityTemplates = await getFileTemplates();
+    const communityTemplates = originCommunityTemplates.map((template) => {
+      return {
+        ...template,
+        avatar: formatTemplateAvatar(template.avatar),
+        templateId: `${AppToolSourceEnum.community}-${template.templateId.split('.')[0]}`
+      };
+    });
+
+    const dbTemplates = await this.appTemplateRepo.listAll();
+
+    // Merge db data to community templates
+    const communityTemplateConfig = communityTemplates.map((template) => {
+      const config = dbTemplates.find((t) => t.templateId === template.templateId);
+
+      if (config) {
+        return {
+          ...config,
+          ...template,
+          ...pickPluginSystemTemplateDbConfig(config)
+        };
+      }
+
+      return template;
+    });
+
+    const commercialTemplates: AppTemplateSchemaType[] = dbTemplates
+      .filter((t) => isCommercialTemaplte(t.templateId))
+      .map((t) => ({
+        ...t,
+        name: t.name ?? '',
+        intro: t.intro ?? '',
+        avatar: t.avatar ?? '',
+        tags: t.tags ?? [],
+        type: t.type ?? '',
+        workflow: t.workflow ?? { nodes: [], edges: [] }
+      }));
+
+    return [...communityTemplateConfig, ...commercialTemplates]
+      .map((template) => ({
+        ...template,
+        avatar: template.avatar ?? '',
+        intro: template.intro ?? ''
+      }))
+      .map(migrateAppTemplateWorkflowToCurrent)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  }
+
+  /** 所有缓存刷新统一挂载到 `afterCommit`，保证仅在事务成功提交后发布新版本。 */
   private async mutate(
-    operation: (session: ClientSession) => Promise<void>,
-    session?: ClientSession
+    operation: (activeTx: DbSession) => Promise<void>,
+    tx: DbSession | undefined,
+    repos: readonly RepoToken<object>[]
   ) {
-    if (session) {
-      await operation(session);
+    const scheduleRefresh = async () => {
+      try {
+        await this.refreshVersion();
+      } catch (error) {
+        // 数据已提交，不能向用户报告保存失败。下次读取重试通知，其他实例还有 TTL 兜底。
+        logger.warn('App templates saved but cache invalidation failed', { error });
+      }
+    };
+
+    if (tx !== undefined) {
+      tx.afterCommit(scheduleRefresh);
+      await operation(tx);
       return;
     }
-    await mongoSessionRun(operation);
-    try {
-      await this.refreshVersion();
-    } catch (error) {
-      // 数据已提交，不能向用户报告保存失败。下次读取重试通知，其他实例还有 TTL 兜底。
-      logger.warn('App templates saved but cache invalidation failed', { error });
-    }
+
+    await this.runTx(async (activeTx) => {
+      activeTx.afterCommit(scheduleRefresh);
+      await operation(activeTx);
+    }, repos);
   }
 
   /** 创建商业模板并在同一事务中保留头像。 */
-  async create(data: TemplateContent, session?: ClientSession) {
-    await this.mutate(async (session) => {
-      await MongoAppTemplate.create(
-        [{ ...data, templateId: `${AppToolSourceEnum.commercial}-${getNanoid(12)}` }],
-        { session }
-      );
-      await getS3AvatarSource().refreshAvatar(data.avatar, undefined, session);
-    }, session);
+  async create(data: TemplateContent, tx?: DbSession) {
+    await this.mutate(
+      async (activeTx) => {
+        await this.appTemplateRepo.create({
+          ...data,
+          templateId: `${AppToolSourceEnum.commercial}-${getNanoid(12)}`,
+          tx: activeTx
+        });
+        await getS3AvatarSource().refreshAvatar(
+          data.avatar,
+          undefined,
+          bridgeDbSessionToClientSession(activeTx, 'main')
+        );
+      },
+      tx,
+      [AppTemplateRepoToken, S3TtlRepoToken]
+    );
   }
 
   /** 社区模板只保存运营字段；商业模板更新内容，保持旧接口的增量更新语义，并返回最新名称供审计复用。 */
   async update(
     { templateId, ...data }: Partial<TemplateContent> & { templateId: string },
-    session?: ClientSession
+    tx?: DbSession
   ): Promise<{ name?: string }> {
     let updatedName: string | undefined;
-    await this.mutate(async (session) => {
-      const isCommunity = isPluginSystemTemplate(templateId);
-      const previous = await MongoAppTemplate.findOneAndUpdate(
-        { templateId },
-        isCommunity
-          ? {
-              $set: pickPluginSystemTemplateDbConfig({ templateId, ...data }),
-              $unset: pluginSystemTemplateDbUnsetFields
-            }
-          : { $set: data },
-        { upsert: true, new: false, projection: { name: 1, avatar: 1 }, session }
-      ).lean();
-      updatedName = isCommunity ? undefined : (data.name ?? previous?.name);
-      if (!isCommunity && data.avatar !== undefined) {
-        // 模板更新接口以空串表示显式清空头像，转换为 refreshAvatar 的 null 清空语义以回收旧头像；
-        // 省略 avatar（undefined）则保留增量更新语义不触发清理。
-        await getS3AvatarSource().refreshAvatar(
-          data.avatar === '' ? null : data.avatar,
-          previous?.avatar ?? undefined,
-          session
+    await this.mutate(
+      async (activeTx) => {
+        const isCommunity = isPluginSystemTemplate(templateId);
+        const previous = await this.appTemplateRepo.upsertByTemplateId(
+          isCommunity
+            ? {
+                templateId,
+                ...pickPluginSystemTemplateDbConfig({ templateId, ...data }),
+                unsetFields: [...PLUGIN_SYSTEM_TEMPLATE_DB_UNSET_FIELDS],
+                tx: activeTx
+              }
+            : {
+                templateId,
+                ...data,
+                tx: activeTx
+              }
         );
-      }
-    }, session);
+        updatedName = isCommunity ? undefined : (data.name ?? previous?.name);
+        if (!isCommunity && data.avatar !== undefined) {
+          // 模板更新接口以空串表示显式清空头像，转换为 refreshAvatar 的 null 清空语义以回收旧头像；
+          // 省略 avatar（undefined）则保留增量更新语义不触发清理。
+          await getS3AvatarSource().refreshAvatar(
+            data.avatar === '' ? null : data.avatar,
+            previous?.avatar ?? undefined,
+            bridgeDbSessionToClientSession(activeTx, 'main')
+          );
+        }
+      },
+      tx,
+      [AppTemplateRepoToken, S3TtlRepoToken]
+    );
     return { name: updatedName };
   }
 
   /** 删除模板并在同一事务中预约清理其托管头像，提交后使所有进程的模板快照失效。 */
-  async delete(templateId: string, session?: ClientSession) {
-    await this.mutate(async (session) => {
-      const deleted = await MongoAppTemplate.findOneAndDelete(
-        { templateId },
-        { projection: { avatar: 1 }, session }
-      ).lean();
-      if (!isPluginSystemTemplate(templateId) && deleted?.avatar) {
-        await getS3AvatarSource().deleteAvatar(deleted.avatar, session);
-      }
-    }, session);
+  async delete(templateId: string, tx?: DbSession) {
+    await this.mutate(
+      async (activeTx) => {
+        const deleted = await this.appTemplateRepo.deleteByTemplateId({
+          templateId,
+          tx: activeTx
+        });
+        if (!isPluginSystemTemplate(templateId) && deleted?.avatar) {
+          await getS3AvatarSource().deleteAvatar(
+            deleted.avatar,
+            bridgeDbSessionToClientSession(activeTx, 'main')
+          );
+        }
+      },
+      tx,
+      [AppTemplateRepoToken, S3TtlRepoToken]
+    );
   }
 
   /** 按传入列表顺序排序；Plugin 模板不存在运营记录时创建覆盖记录。 */
-  async updateOrder(templates: { templateId: string }[], session?: ClientSession) {
+  async updateOrder(templates: { templateId: string }[], tx?: DbSession) {
     if (templates.length === 0) return;
-    await this.mutate(async (session) => {
-      await MongoAppTemplate.bulkWrite(
-        templates.map(({ templateId }, order) => ({
-          updateOne: {
-            filter: { templateId },
-            update: isPluginSystemTemplate(templateId)
-              ? { $set: { order }, $unset: pluginSystemTemplateDbUnsetFields }
-              : { $set: { order } },
-            upsert: true
-          }
-        })),
-        { session }
-      );
-    }, session);
+    await this.mutate(
+      async (activeTx) => {
+        await this.appTemplateRepo.updateOrders({
+          items: templates.map(({ templateId }, order) => ({
+            templateId,
+            order,
+            ...(isPluginSystemTemplate(templateId)
+              ? { unsetFields: [...PLUGIN_SYSTEM_TEMPLATE_DB_UNSET_FIELDS] }
+              : {})
+          })),
+          tx: activeTx
+        });
+      },
+      tx,
+      [AppTemplateRepoToken]
+    );
   }
 
   /** 全量替换快捷模板集合，既清除旧选择，也为 Plugin 模板创建运营记录。 */
-  async updateQuickTemplates(templateIds: string[], session?: ClientSession) {
-    await this.mutate(async (session) => {
-      const templates = await MongoAppTemplate.find({}, 'templateId').session(session).lean();
-      const ids = [
-        ...new Set([
-          ...templates.map(({ templateId }) => templateId),
-          ...templateIds.filter(isPluginSystemTemplate)
-        ])
-      ];
-      if (ids.length === 0) return;
-      await MongoAppTemplate.bulkWrite(
-        ids.map((templateId) => ({
-          updateOne: {
-            filter: { templateId },
-            update: {
-              $set: { isQuickTemplate: templateIds.includes(templateId) },
-              ...(isPluginSystemTemplate(templateId)
-                ? { $unset: pluginSystemTemplateDbUnsetFields }
-                : {})
-            },
-            upsert: isPluginSystemTemplate(templateId)
-          }
-        })),
-        { session }
-      );
-    }, session);
+  async updateQuickTemplates(templateIds: string[], tx?: DbSession) {
+    await this.mutate(
+      async (activeTx) => {
+        const dbTemplateIds = await this.appTemplateRepo.listTemplateIds({ tx: activeTx });
+        const quickSet = new Set(templateIds);
+        const ids = [...new Set([...dbTemplateIds, ...templateIds.filter(isPluginSystemTemplate)])];
+        if (ids.length === 0) return;
+
+        await this.appTemplateRepo.updateQuickTemplateFlags({
+          updates: ids.map((templateId) => {
+            const isPlugin = isPluginSystemTemplate(templateId);
+            return {
+              templateId,
+              isQuickTemplate: quickSet.has(templateId),
+              upsert: isPlugin,
+              ...(isPlugin ? { unsetFields: [...PLUGIN_SYSTEM_TEMPLATE_DB_UNSET_FIELDS] } : {})
+            };
+          }),
+          tx: activeTx
+        });
+      },
+      tx,
+      [AppTemplateRepoToken]
+    );
   }
 
   /** 删除分类会同时删除关联模板，必须在同一事务提交后刷新模板版本。 */
-  async deleteType(typeId: string, session?: ClientSession) {
-    await this.mutate(async (session) => {
-      await MongoTemplateTypes.deleteOne({ typeId }, { session });
-      await MongoAppTemplate.deleteMany({ tags: typeId }, { session });
-    }, session);
+  async deleteType(typeId: string, tx?: DbSession) {
+    await this.mutate(
+      async (activeTx) => {
+        await this.appTemplateTypeRepo.deleteByTypeId({ typeId, tx: activeTx });
+        await this.appTemplateRepo.deleteByTag({ tag: typeId, tx: activeTx });
+      },
+      tx,
+      [AppTemplateTypeRepoToken, AppTemplateRepoToken]
+    );
   }
 }
 

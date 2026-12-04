@@ -448,6 +448,19 @@ export type SettingAIDataType = {
   [NodeInputKeyEnum.aiChatJsonSchema]?: string;
 };
 
+export const AppTemplateUserGuideSchema = z.object({
+  type: z.enum(['markdown', 'link']).meta({
+    example: 'markdown',
+    description: '用户指引展示方式'
+  }),
+  content: z.string().optional().meta({
+    description: 'Markdown 类型用户指引内容'
+  }),
+  link: z.string().optional().meta({
+    description: '外链类型用户指引地址'
+  })
+});
+
 export const AppTemplateStorageSchema = z.object({
   templateId: z.string().meta({
     example: 'template-simple-chat',
@@ -491,23 +504,9 @@ export const AppTemplateStorageSchema = z.object({
   experienceUrl: z.string().optional().meta({
     description: '体验地址；用户可在复制模板前打开该链接预览'
   }),
-  userGuide: z
-    .object({
-      type: z.enum(['markdown', 'link']).meta({
-        example: 'markdown',
-        description: '用户指引展示方式'
-      }),
-      content: z.string().optional().meta({
-        description: 'Markdown 类型用户指引内容'
-      }),
-      link: z.string().optional().meta({
-        description: '外链类型用户指引地址'
-      })
-    })
-    .optional()
-    .meta({
-      description: '用户指引'
-    }),
+  userGuide: AppTemplateUserGuideSchema.optional().meta({
+    description: '用户指引'
+  }),
   isQuickTemplate: BoolSchema.optional().meta({
     description: '是否快捷模板'
   }),
@@ -530,8 +529,10 @@ export const AppTemplateSchema = AppTemplateStorageSchema.extend({
 });
 export type AppTemplateSchemaType = z.infer<typeof AppTemplateSchema>;
 
-export type TemplateTypeSchemaType = {
-  typeName: string;
-  typeId: string;
-  typeOrder: number;
-};
+export const TemplateTypeSchema = z.object({
+  typeName: z.string(),
+  typeId: z.string(),
+  typeOrder: z.number()
+});
+
+export type TemplateTypeSchemaType = z.infer<typeof TemplateTypeSchema>;

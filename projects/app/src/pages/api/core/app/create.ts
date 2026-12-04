@@ -33,9 +33,10 @@ import {
   updateParentFoldersUpdateTime
 } from '@fastgpt/service/core/app/controller';
 import { extractAppResourcesWithToolModels } from '@fastgpt/service/core/app/resource/service';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { AppTemplateRepoToken } from '@fastgpt/dal/db/repos/appTemplate/repo';
 import { MongoApp } from '@fastgpt/service/core/app/schema';
 import { isPluginSystemTemplate } from '@fastgpt/service/core/app/templates/service';
-import { MongoAppTemplate } from '@fastgpt/service/core/app/templates/templateSchema';
 import { MongoAppVersion } from '@fastgpt/service/core/app/version/schema';
 import { normalizeAppWorkflow } from '@fastgpt/service/core/app/version/controller';
 import { authApp } from '@fastgpt/service/support/permission/app/auth';
@@ -285,10 +286,10 @@ export const onCreateApp = async ({
         return { workflow, resources };
       })();
 
-  const fromCommercialTemplate = Boolean(templateId && !isPluginSystemTemplate(templateId));
-  const templateAvatar = fromCommercialTemplate
-    ? (await MongoAppTemplate.findOne({ templateId }, 'avatar').lean())?.avatar
-    : undefined;
+  const templateAvatar =
+    templateId && !isPluginSystemTemplate(templateId)
+      ? (await injectRepo(AppTemplateRepoToken).findMetaByTemplateId({ templateId }))?.avatar
+      : undefined;
   const sourceAvatar = templateAvatar || avatar;
 
   // 仅当实际选用商业模板头像或调用方显式要求 copyAvatar 时才执行头像复制；
