@@ -25,12 +25,12 @@ import { FlowNodeTypeEnum } from '@fastgpt/global/core/workflow/node/constant';
 import type { FlowNodeInputItemType } from '@fastgpt/global/core/workflow/type/io';
 import type { StoreNodeItemType } from '@fastgpt/global/core/workflow/type/node';
 import type { RuntimeNodeItemType } from '@fastgpt/global/core/workflow/runtime/type';
+import type { SelectedToolModelKeysResolver } from '@fastgpt/global/common/workflow/model/agentTool';
+import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import {
   extractStaticModelId,
-  formatModels,
-  isWorkflowModelExpression,
-  type SelectedToolModelKeysResolver
-} from '@fastgpt/global/common/workflow/model';
+  isWorkflowModelExpression
+} from '@fastgpt/global/common/workflow/model/parse';
 import { normalizeDatasetIdList } from '@fastgpt/global/common/workflow/input';
 import { nodeInputIsReference } from '@fastgpt/global/common/workflow/reference';
 import type { ClientSession } from '../../../common/mongo';

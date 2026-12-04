@@ -1,5 +1,8 @@
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
-import { extractStaticModelId, readBsonObjectId } from '@fastgpt/global/common/workflow/model';
+import {
+  extractStaticModelId,
+  readBsonObjectId
+} from '@fastgpt/global/common/workflow/model/parse';
 import { ModelScopeEnum, type ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { getModelReferenceValue, isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';

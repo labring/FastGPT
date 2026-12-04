@@ -1,11 +1,11 @@
 import { cloneDeep } from 'lodash-es';
 import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
+import type { SelectedToolModelKeysResolver } from '@fastgpt/global/common/workflow/model/agentTool';
 import {
   extractStaticModelId,
-  readBsonObjectId,
-  walkWorkflowModelReferences,
-  type SelectedToolModelKeysResolver
-} from '@fastgpt/global/common/workflow/model';
+  readBsonObjectId
+} from '@fastgpt/global/common/workflow/model/parse';
+import { walkWorkflowModelReferences } from '@fastgpt/global/common/workflow/model/walk';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import type { AIModelDataType, ModelReferenceType } from '@fastgpt/global/core/ai/model/schema';

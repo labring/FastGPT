@@ -5,7 +5,7 @@ import { getNextTimeByCronStringAndTimezone } from '@fastgpt/global/common/strin
 import { assertWorkflowDocumentStructure } from '@fastgpt/global/common/workflow/connection';
 import { compactWorkflowReferenceSnapshots } from '@fastgpt/global/common/workflow/editor/runtime/documentRules';
 import { migrateWorkflowToCurrent } from '@fastgpt/global/common/workflow/migration';
-import { formatModels } from '@fastgpt/global/common/workflow/model';
+import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import {
   PublishAppBodySchema,
   type PublishAppBodyType,

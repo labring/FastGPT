@@ -11,7 +11,7 @@ import {
   isValidReferenceValueFormat,
   nodeInputIsReference
 } from '@fastgpt/global/common/workflow/reference';
-import { isWorkflowSystemModelInput } from '@fastgpt/global/common/workflow/model';
+import { isWorkflowSystemModelInput } from '@fastgpt/global/common/workflow/model/parse';
 import { normalizeFlowNodeInputType } from '@fastgpt/global/core/app/formEdit/utils';
 import {
   isToolParamInput,

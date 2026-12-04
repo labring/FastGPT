@@ -1,7 +1,7 @@
 import { Types } from '@fastgpt/service/common/mongo';
 import { describe, expect, it } from 'vitest';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
-import { formatModels } from '@fastgpt/global/common/workflow/model';
+import { formatModels } from '@fastgpt/global/common/workflow/model/format';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import {
   FlowNodeInputTypeEnum,

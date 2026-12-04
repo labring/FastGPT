@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import {
-  formatModels,
-  addModelNamesToWorkflow,
-  isWorkflowModelExpression,
-  walkWorkflowModelReferences
-} from '@fastgpt/global/common/workflow/model';
+import { addModelNamesToWorkflow } from '@fastgpt/global/common/workflow/model/export';
+import { formatModels } from '@fastgpt/global/common/workflow/model/format';
+import { isWorkflowModelExpression } from '@fastgpt/global/common/workflow/model/parse';
+import { walkWorkflowModelReferences } from '@fastgpt/global/common/workflow/model/walk';
 import {
   FlowNodeInputTypeEnum,
   FlowNodeTypeEnum

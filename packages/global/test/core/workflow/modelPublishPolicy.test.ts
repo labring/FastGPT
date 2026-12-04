@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatModels } from '../../../common/workflow/model';
+import { formatModels } from '../../../common/workflow/model/format';
 import { ModelTypeEnum } from '../../../core/ai/constants';
 import { FlowNodeInputTypeEnum, FlowNodeTypeEnum } from '../../../core/workflow/node/constant';
 import { NodeInputKeyEnum } from '../../../core/workflow/constants';

@@ -5,7 +5,7 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { isSystemModel } from '@fastgpt/global/core/ai/model/utils';
 import type { MyModelItemType } from '@fastgpt/global/openapi/core/ai/model/api';
-import { addModelNamesToWorkflow } from '@fastgpt/global/common/workflow/model';
+import { addModelNamesToWorkflow } from '@fastgpt/global/common/workflow/model/export';
 import { isValidHttpUrl } from '@fastgpt/global/common/string/url';
 
 export const WORKFLOW_BUILDER_AUTO_OPEN_QUERY_KEY = 'openWorkflowBuilder';

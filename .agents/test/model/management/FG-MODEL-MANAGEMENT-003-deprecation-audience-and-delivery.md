@@ -11,7 +11,7 @@ status: "ready"
 tags: ["pr-8205", "model-deprecation", "覆盖基础场景", "覆盖异常场景", "覆盖边界场景"]
 evidence: ["response", "ui", "database", "queue"]
 sources:
-  - "packages/global/common/workflow/model.ts"
+  - "packages/global/common/workflow/model/walk.ts"
   - "projects/app/src/pageComponents/admin/inform/modelDeprecationUtils.ts"
   - "pro/admin/src/service/support/user/inform/modelDeprecation/scanner.ts"
   - "packages/service/core/app/version/controller.ts"

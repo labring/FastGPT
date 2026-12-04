@@ -5,7 +5,7 @@ import {
   isWorkflowModelSlotEnabled,
   isWorkflowSystemModelInput,
   readBsonObjectId
-} from '@fastgpt/global/common/workflow/model';
+} from '@fastgpt/global/common/workflow/model/parse';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import {

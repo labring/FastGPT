@@ -1,11 +1,11 @@
 import { WorkflowDiagnosticCodeEnum } from '@fastgpt/global/core/workflow/diagnostic/constants';
+import { collectAgentSelectedToolModelEntries } from '@fastgpt/global/common/workflow/model/agentTool';
 import {
-  collectAgentSelectedToolModelEntries,
   getWorkflowNodeModelInputs,
   isWorkflowModelExpression,
   isWorkflowSystemModelInput,
   workflowModelReferenceIsAvailable
-} from '@fastgpt/global/common/workflow/model';
+} from '@fastgpt/global/common/workflow/model/parse';
 import {
   getSelectedInputRenderType,
   nodeInputIsReference
