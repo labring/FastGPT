@@ -25,6 +25,7 @@ import {
 } from '@fastgpt/service/common/system/systemInstanceConfig/controller';
 import { initSystemConfig } from '@/service/common/system';
 import { syncSiteAvatarLifecycle } from '@/service/common/system/syncSiteAvatarLifecycle';
+import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import {
   getS3AvatarSource,
   SiteAvatarReferenceUnavailableError
@@ -222,13 +223,49 @@ async function handler(
     }
   }
 
-  // 4. 单事务写入全部域和可选套餐
-  const savedConfigs = await systemInstanceConfig.update({
-    items: itemsToSave,
-    subPlans,
-    subPlansExpectedRevision,
-    actor: { actor: 'admin' as const, userId: auth.userId }
-  });
+  const shouldSyncSiteAvatars = Boolean(
+    (siteItem && previousSiteConfig) || (authAvatarItem && previousAuthConfig)
+  );
+
+  // 4. 单事务写入全部域、可选套餐及站点头像/SSO 图标生命周期 TTL（纯 s3_ttls 写入，无 S3 网络 I/O）
+  const savedConfigs = await mongoSessionRun(
+    async (session) => {
+      const committedConfigs = await systemInstanceConfig.update(
+        {
+          items: itemsToSave,
+          subPlans,
+          subPlansExpectedRevision,
+          actor: { actor: 'admin' as const, userId: auth.userId }
+        },
+        session
+      );
+
+      if (shouldSyncSiteAvatars) {
+        const currentSite = committedConfigs.find((result) => result.domain === 'site');
+        const currentAuth = committedConfigs.find((result) => result.domain === 'auth');
+        const nextSiteFields = (currentSite?.effectiveConfig ??
+          previousSiteConfig ??
+          {}) as SiteAvatarFields;
+        const nextAuthSso =
+          (currentAuth?.effectiveConfig as { sso?: { icon?: string } } | undefined)?.sso ??
+          previousAuthConfig?.sso;
+        await syncSiteAvatarLifecycle({
+          previous: {
+            ...(previousSiteConfig ?? {}),
+            ...(previousAuthConfig ? { sso: previousAuthConfig.sso } : {})
+          },
+          next: {
+            ...nextSiteFields,
+            ...(nextAuthSso ? { sso: nextAuthSso } : {})
+          },
+          session
+        });
+      }
+
+      return committedConfigs;
+    },
+    { readPreference: 'primary', writeConcern: { w: 'majority' } }
+  );
 
   // 只在提交后记录操作者，不记录可能包含密钥的配置；审计失败不影响已提交的保存。
   void Promise.resolve()
@@ -247,31 +284,7 @@ async function handler(
     logger.error('Failed to apply instance config after save', { error });
   });
 
-  // 6. 站点头像与 SSO 图标生命周期同步是保存后的清理动作，失败不影响保存结果
-  if ((siteItem && previousSiteConfig) || (authAvatarItem && previousAuthConfig)) {
-    const currentSite = savedConfigs.find((result) => result.domain === 'site');
-    const currentAuth = savedConfigs.find((result) => result.domain === 'auth');
-    const nextSiteFields = (currentSite?.effectiveConfig ??
-      previousSiteConfig ??
-      {}) as SiteAvatarFields;
-    const nextAuthSso =
-      (currentAuth?.effectiveConfig as { sso?: { icon?: string } } | undefined)?.sso ??
-      previousAuthConfig?.sso;
-    void syncSiteAvatarLifecycle({
-      previous: {
-        ...(previousSiteConfig ?? {}),
-        ...(previousAuthConfig ? { sso: previousAuthConfig.sso } : {})
-      },
-      next: {
-        ...nextSiteFields,
-        ...(nextAuthSso ? { sso: nextAuthSso } : {})
-      }
-    }).catch((error) => {
-      logger.error('Failed to sync site avatar lifecycle after config update', { error });
-    });
-  }
-
-  // 7. 只投影本次提交结果，不再读库：后续刷新异常或并发保存不能改变这次保存的响应。
+  // 6. 只投影本次提交结果，不再读库：后续刷新异常或并发保存不能改变这次保存的响应。
   const results = savedConfigs.map((result) => formatDomainConfigForAdmin(result, edition));
   logInstanceConfigWrite({
     callsite: 'runtime.app.admin.system.config.update',

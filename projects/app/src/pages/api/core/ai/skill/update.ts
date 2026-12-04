@@ -95,7 +95,9 @@ async function handler(req: ApiRequestProps<UpdateSkillBody>) {
 
   await mongoSessionRun(async (session) => {
     await updateSkill({ skillId, data: updateData, session });
-    await getS3AvatarSource().refreshAvatar(avatar, skill.avatar, session);
+    // 技能更新接口以空串表示显式清空头像，转换为 refreshAvatar 的 null 清空语义以回收旧头像；
+    // 省略 avatar（undefined）则保留增量更新语义不触发清理。
+    await getS3AvatarSource().refreshAvatar(avatar === '' ? null : avatar, skill.avatar, session);
   });
 
   updateParentFoldersUpdateTime({ parentId: skill.parentId ?? null });

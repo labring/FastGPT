@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { connectionMongo } from '@fastgpt/service/common/mongo';
 
 const mocks = vi.hoisted(() => ({
   refreshAvatar: vi.fn(),
@@ -34,8 +35,32 @@ describe('syncSiteAvatarLifecycle', () => {
       next: { favicon: newAvatar }
     });
 
-    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar);
-    expect(mocks.scheduleAvatarDeletion).toHaveBeenCalledWith({ avatar: oldAvatar });
+    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, undefined, undefined);
+    expect(mocks.getCurrentSiteAvatarKeys).toHaveBeenCalledWith(undefined);
+    expect(mocks.scheduleAvatarDeletion).toHaveBeenCalledWith({
+      avatar: oldAvatar,
+      session: undefined
+    });
+  });
+
+  it('forwards transaction session to refreshAvatar, current key lookup, and scheduleAvatarDeletion', async () => {
+    const session = await connectionMongo.startSession();
+    try {
+      await syncSiteAvatarLifecycle({
+        previous: { favicon: oldAvatar },
+        next: { favicon: newAvatar },
+        session
+      });
+
+      expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, undefined, session);
+      expect(mocks.getCurrentSiteAvatarKeys).toHaveBeenCalledWith(session);
+      expect(mocks.scheduleAvatarDeletion).toHaveBeenCalledWith({
+        avatar: oldAvatar,
+        session
+      });
+    } finally {
+      await session.endSession();
+    }
   });
 
   it('does not delete an old favicon still referenced by a navbar item', async () => {
@@ -44,7 +69,7 @@ describe('syncSiteAvatarLifecycle', () => {
       next: { favicon: newAvatar, navbarItems: [{ avatar: oldAvatar }] }
     });
 
-    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar);
+    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, undefined, undefined);
     expect(mocks.scheduleAvatarDeletion).not.toHaveBeenCalled();
   });
 
@@ -58,8 +83,8 @@ describe('syncSiteAvatarLifecycle', () => {
     });
 
     expect(mocks.scheduleAvatarDeletion.mock.calls).toEqual([
-      [{ avatar: oldAvatar }],
-      [{ avatar: newAvatar }]
+      [{ avatar: oldAvatar, session: undefined }],
+      [{ avatar: newAvatar, session: undefined }]
     ]);
   });
 
@@ -81,7 +106,7 @@ describe('syncSiteAvatarLifecycle', () => {
       next: { favicon: newAvatar }
     });
 
-    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar);
+    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, undefined, undefined);
     expect(mocks.scheduleAvatarDeletion).not.toHaveBeenCalled();
   });
 
@@ -121,7 +146,7 @@ describe('syncSiteAvatarLifecycle', () => {
       })
     ).rejects.toThrow('S3 unavailable');
 
-    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar);
+    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, undefined, undefined);
     expect(mocks.scheduleAvatarDeletion).not.toHaveBeenCalled();
   });
 
@@ -131,7 +156,10 @@ describe('syncSiteAvatarLifecycle', () => {
       next: { sso: { icon: newAvatar } }
     });
 
-    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar);
-    expect(mocks.scheduleAvatarDeletion).toHaveBeenCalledWith({ avatar: oldAvatar });
+    expect(mocks.refreshAvatar).toHaveBeenCalledWith(newAvatar, undefined, undefined);
+    expect(mocks.scheduleAvatarDeletion).toHaveBeenCalledWith({
+      avatar: oldAvatar,
+      session: undefined
+    });
   });
 });

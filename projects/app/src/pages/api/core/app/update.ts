@@ -5,7 +5,7 @@ import { ReadPermissionVal } from '@fastgpt/global/support/permission/constant';
 import { CommonErrEnum } from '@fastgpt/global/common/error/code/common';
 import { type ApiRequestProps } from '@fastgpt/next/type';
 import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
-import { type ClientSession } from 'mongoose';
+import { mongoSessionRun } from '@fastgpt/service/common/mongo/sessionRun';
 import { AppErrEnum } from '@fastgpt/global/common/error/code/app';
 import { addAuditLog, getI18nAppType } from '@fastgpt/service/support/user/audit/util';
 import { buildAppAuditResource } from '@fastgpt/global/support/user/audit/type';
@@ -70,13 +70,7 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
     return Promise.reject(AppErrEnum.unAuthApp);
   }
 
-  const onUpdate = async (session?: ClientSession) => {
-    if (app.type === AppTypeEnum.mcpToolSet && avatar) {
-      await MongoApp.updateMany({ parentId: appId, teamId: app.teamId }, { avatar }, { session });
-    }
-
-    await getS3AvatarSource().refreshAvatar(avatar, app.avatar, session);
-
+  await mongoSessionRun(async (session) => {
     await MongoApp.findByIdAndUpdate(
       appId,
       {
@@ -89,10 +83,16 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
       { session }
     );
 
-    updateParentFoldersUpdateTime({
-      parentId: app.parentId
-    });
-  };
+    if (app.type === AppTypeEnum.mcpToolSet && avatar) {
+      await MongoApp.updateMany({ parentId: appId, teamId: app.teamId }, { avatar }, { session });
+    }
+
+    await getS3AvatarSource().refreshAvatar(avatar, app.avatar, session);
+  });
+
+  updateParentFoldersUpdateTime({
+    parentId: app.parentId
+  });
 
   logAppUpdate({
     tmbId,
@@ -103,8 +103,6 @@ async function handler(req: ApiRequestProps<UpdateAppBodyType, UpdateAppQueryTyp
     type,
     intro: intro ?? undefined
   });
-
-  await onUpdate();
 }
 
 export default NextAPI(handler);
