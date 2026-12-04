@@ -47082,7 +47082,7 @@
                           "type": "string"
                         },
                         "chunkImagePrefixId": {
-                          "description": "Stable directory identifier for inline chunk images, maintained by the server and preserved across retraining",
+                          "description": "Stable directory identifier for inline chunk images, maintained by the server and preserved across reindexing",
                           "example": "68ad85a7463006c963799a06",
                           "type": "string"
                         },
@@ -47724,26 +47724,26 @@
                         },
                         "trainingAmount": {
                           "default": 0,
-                          "description": "Remaining training count",
+                          "description": "Remaining processing tasks",
                           "type": "number"
                         },
                         "activeTrainingAmount": {
                           "default": 0,
-                          "description": "Number of training tasks that will continue processing",
+                          "description": "Number of processing tasks that will continue",
                           "type": "number"
                         },
                         "finalErrorAmount": {
                           "default": 0,
-                          "description": "Number of terminal or blocking training errors",
+                          "description": "Number of failed or blocked processing tasks",
                           "type": "number"
                         },
                         "hasError": {
                           "default": false,
-                          "description": "Whether any terminal or blocking training error exists",
+                          "description": "Whether any failed or blocked processing task exists",
                           "type": "boolean"
                         },
                         "slowestTrainingMode": {
-                          "description": "Slowest training stage",
+                          "description": "Slowest processing stage",
                           "type": "string",
                           "enum": [
                             "chunk",
@@ -47759,7 +47759,7 @@
                         },
                         "slowestTrainingStatus": {
                           "default": "ready",
-                          "description": "Status of the slowest training stage",
+                          "description": "Status of the slowest processing stage",
                           "type": "string",
                           "enum": [
                             "running",
@@ -47768,7 +47768,7 @@
                           ]
                         },
                         "pausedStatus": {
-                          "description": "Reason the collection is paused due to insufficient team quota (unpaid points or dataset capacity full)",
+                          "description": "Reason the collection is paused due to insufficient team quota (insufficient points or insufficient dataset capacity)",
                           "type": "string",
                           "enum": [
                             "paused_unpaid",
@@ -48331,26 +48331,26 @@
                               },
                               "trainingAmount": {
                                 "default": 0,
-                                "description": "Remaining training count",
+                                "description": "Remaining processing tasks",
                                 "type": "number"
                               },
                               "activeTrainingAmount": {
                                 "default": 0,
-                                "description": "Number of training tasks that will continue processing",
+                                "description": "Number of processing tasks that will continue",
                                 "type": "number"
                               },
                               "finalErrorAmount": {
                                 "default": 0,
-                                "description": "Number of terminal or blocking training errors",
+                                "description": "Number of failed or blocked processing tasks",
                                 "type": "number"
                               },
                               "hasError": {
                                 "default": false,
-                                "description": "Whether any terminal or blocking training error exists",
+                                "description": "Whether any failed or blocked processing task exists",
                                 "type": "boolean"
                               },
                               "slowestTrainingMode": {
-                                "description": "Slowest training stage",
+                                "description": "Slowest processing stage",
                                 "type": "string",
                                 "enum": [
                                   "chunk",
@@ -48366,7 +48366,7 @@
                               },
                               "slowestTrainingStatus": {
                                 "default": "ready",
-                                "description": "Status of the slowest training stage",
+                                "description": "Status of the slowest processing stage",
                                 "type": "string",
                                 "enum": [
                                   "running",
@@ -48375,7 +48375,7 @@
                                 ]
                               },
                               "pausedStatus": {
-                                "description": "Reason the collection is paused due to insufficient team quota (unpaid points or dataset capacity full)",
+                                "description": "Reason the collection is paused due to insufficient team quota (insufficient points or insufficient dataset capacity)",
                                 "type": "string",
                                 "enum": [
                                   "paused_unpaid",
@@ -49614,10 +49614,10 @@
             }
           },
           "400": {
-            "description": "Provided bill ID is invalid or cannot be used for this training run"
+            "description": "Provided bill ID is invalid or cannot be used for this processing run"
           },
           "409": {
-            "description": "The document already has a different training bill for this run"
+            "description": "The document already has a different processing bill for this run"
           }
         }
       }

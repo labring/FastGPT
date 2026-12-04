@@ -84,12 +84,12 @@ Returns the inserted count and data IDs on success
 
 ### HTTP 400
 
-Provided bill ID is invalid or cannot be used for this training run
+Provided bill ID is invalid or cannot be used for this processing run
 
 Returns the standard FastGPT success envelope ( `{ "code": 200, "statusText": "", "message": "", "data": ... }` ). The exact `data` payload schema is not declared in this OpenAPI contract; refer to the status description above or inspect runtime responses.
 
 ### HTTP 409
 
-The document already has a different training bill for this run
+The document already has a different processing bill for this run
 
 Returns the standard FastGPT success envelope ( `{ "code": 200, "statusText": "", "message": "", "data": ... }` ). The exact `data` payload schema is not declared in this OpenAPI contract; refer to the status description above or inspect runtime responses.

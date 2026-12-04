@@ -1155,7 +1155,7 @@
     },
     "151937d904b2a795b712f5786d755acfd057f644b85add3d5c191835dc0afa84": {
       "zh": "提供的账单无效或不能用于本轮训练",
-      "en": "Provided bill ID is invalid or cannot be used for this training run"
+      "en": "Provided bill ID is invalid or cannot be used for this processing run"
     },
     "1521d250db56dc255cd22e5313e0a8766309bac5c7ca2c664dfeb788b21a1707": {
       "zh": "该变量是否允许选择视频",
@@ -1571,7 +1571,7 @@
     },
     "2d69cc684ce9a417718db21c558064f4898eb1ea5306caab9a8dea0c4c362605": {
       "zh": "最终/阻塞异常训练数量",
-      "en": "Number of terminal or blocking training errors"
+      "en": "Number of failed or blocked processing tasks"
     },
     "2d77970e07601141fa2e9308a3456f17695c6f2febccd37d1e5c260d786b0fdf": {
       "zh": "是否已更新",
@@ -1899,7 +1899,7 @@
     },
     "3f094b217acc34826a31d4b1c35ba57f31b9c9f755aadebb0d209692b0e158e7": {
       "zh": "文档本轮已有不同的训练账单",
-      "en": "The document already has a different training bill for this run"
+      "en": "The document already has a different processing bill for this run"
     },
     "3f1a7e0a65d39681b67cc30a6383d74deb5150a99b0f18c46c5a65ae9112545b": {
       "zh": "节点输出值",
@@ -2651,7 +2651,7 @@
     },
     "673c3a0d795ae4ffdac020854100ae3b975870087a027cef899633b1fadb2c39": {
       "zh": "剩余训练数量",
-      "en": "Remaining training count"
+      "en": "Remaining processing tasks"
     },
     "67eedf0dfc44050b756c4b26adb9416d0d7b00235f40a95f5c68854f0833249e": {
       "zh": "标记会话已读",
@@ -3331,7 +3331,7 @@
     },
     "8f9cc1d599e7e850ac6fafbf3f546feccccb58358a88dd929f5f53b51e0fe225": {
       "zh": "最慢训练阶段状态",
-      "en": "Status of the slowest training stage"
+      "en": "Status of the slowest processing stage"
     },
     "8faf3bbff94e506075879aef4cd4dd8b9d80d60887ce82fd5ed60c7f23a823f0": {
       "zh": "代码日志",
@@ -3459,7 +3459,7 @@
     },
     "966f919d93bc4cfbe26a72372a75797804471446e3458a22cb6d650850555811": {
       "zh": "集合因团队额度不足暂停的原因（积分不足或知识库容量不足）",
-      "en": "Reason the collection is paused due to insufficient team quota (unpaid points or dataset capacity full)"
+      "en": "Reason the collection is paused due to insufficient team quota (insufficient points or insufficient dataset capacity)"
     },
     "969a2345d300887bb3756980a9418e658f0cf4a6a20d5df9d5350022cf5da08b": {
       "zh": "知识库简介",
@@ -4355,7 +4355,7 @@
     },
     "c906eb486370579d28ce0e2578a5ff296aaaffc070a1058023f5756f997090d7": {
       "zh": "是否存在最终/阻塞异常",
-      "en": "Whether any terminal or blocking training error exists"
+      "en": "Whether any failed or blocked processing task exists"
     },
     "c97ddd07a728af018718ad609e4a8fa06aff83ec672e76cc5de9aab1bab322b5": {
       "zh": "创建新的知识库,支持多种类型(普通知识库、文件夹、网站知识库等)",
@@ -4583,7 +4583,7 @@
     },
     "d6d52a0344297de87f14bd0cba9d132e3e62258fa1f6ee6d6ad89c7b5f726728": {
       "zh": "直接写入分块正文图片的稳定目录标识，由服务端维护，重训时继承",
-      "en": "Stable directory identifier for inline chunk images, maintained by the server and preserved across retraining"
+      "en": "Stable directory identifier for inline chunk images, maintained by the server and preserved across reindexing"
     },
     "d70803eb9a7a6b70d96c0e011cd5b705314a69979202b72aac43c6cf54c07e4d": {
       "zh": "成功返回分页数据列表",
@@ -4823,7 +4823,7 @@
     },
     "e47ae982d5f423f7432ccd1c0641c43f5506e48edc5c726834acd5c72b8bf830": {
       "zh": "最慢训练阶段",
-      "en": "Slowest training stage"
+      "en": "Slowest processing stage"
     },
     "e4d81345a7dd78cec69b3cd1b8a50a092d6341e14a7dec21e9c3e3bf726e0396": {
       "zh": "外链鉴权数据，包含 shareId/outLinkUid。优先于 skillId 和 appId，忽略低优先级字段；允许同时携带 token/Cookie，受保护外链仍需校验登录态。",
@@ -5211,7 +5211,7 @@
     },
     "f83b8e541f426b38bc231fc8c4fb3a4d7489d77cc3c7f63bd3db70a71886b72b": {
       "zh": "仍会继续处理的训练数量",
-      "en": "Number of training tasks that will continue processing"
+      "en": "Number of processing tasks that will continue"
     },
     "f8d88bc20e7f0c5d907696c31ae9f8e0ca10f5e3d06a578fc3535ea9e110e4cd": {
       "zh": "成功返回 ZIP 归档文件流",
