@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
 import { runNodeCase } from '../../../support/runtime.mjs';
 import { success } from '../../../support/scenario.mjs';
 import { workflowScenario } from './workflow-api.mjs';
+import { toDebugRuntimeGraph } from './workflow-fixtures.mjs';
 
 const handlers = {
   async C1(context) {
@@ -140,29 +139,7 @@ const handlers = {
     const c = await workflowScenario(context);
     const graph = await c.load('root-variables');
     const appId = await c.create('debug-stages', graph);
-    const req = createRequire(
-      fileURLToPath(new URL('../../../../../projects/app/package.json', import.meta.url))
-    );
-    const tsx = req('tsx/cjs/api');
-    const runtime = {
-      ...tsx.require(
-        fileURLToPath(
-          new URL('../../../../../packages/global/core/workflow/runtime/utils.ts', import.meta.url)
-        ),
-        fileURLToPath(import.meta.url)
-      ),
-      ...tsx.require(
-        fileURLToPath(
-          new URL('../../../../../packages/global/common/workflow/runtime.ts', import.meta.url)
-        ),
-        fileURLToPath(import.meta.url)
-      )
-    };
-    let nodes = runtime.storeNodes2RuntimeNodes(
-      graph.nodes,
-      runtime.getWorkflowEntryNodeIds(graph.nodes)
-    );
-    let edges = runtime.storeEdges2RuntimeEdges(graph.edges);
+    let { nodes, edges } = toDebugRuntimeGraph(graph);
     let variables = {},
       usageId,
       skipNodeQueue;
@@ -207,11 +184,7 @@ const handlers = {
     const containerGraph = await c.load('parallel-container');
     const containerId = await c.create('debug-child-stages', containerGraph);
     let state = {
-      nodes: runtime.storeNodes2RuntimeNodes(
-        containerGraph.nodes,
-        runtime.getWorkflowEntryNodeIds(containerGraph.nodes)
-      ),
-      edges: runtime.storeEdges2RuntimeEdges(containerGraph.edges),
+      ...toDebugRuntimeGraph(containerGraph),
       variables: {}
     };
     const containerStages = [];

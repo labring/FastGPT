@@ -100,39 +100,21 @@ export async function openWorkflowApp(page: Page, appId: string) {
       await dialog.getByRole('button', { name: '已读', exact: true }).click();
     }
   );
-  // 引导气泡位于弹窗层级之下，须先让高层弹窗（请绑定联系方式/系统消息）完成关闭，再依次关闭两步顺序引导。
-  const dismissGuideIfUnblocked = async (dialog: ReturnType<Page['locator']>) => {
-    const blockingModal = page
-      .locator('.chakra-modal__content-container')
-      .filter({ visible: true });
-    if ((await blockingModal.count()) > 0) return;
-    await dialog.getByRole('button', { name: '知道了', exact: true }).click();
-  };
-  await page.addLocatorHandler(
-    page.getByRole('dialog').filter({ hasText: '系统配置移到这里啦~' }),
-    dismissGuideIfUnblocked
-  );
-  await page.addLocatorHandler(
-    page.getByRole('dialog').filter({ hasText: 'AI 辅助生成' }),
-    dismissGuideIfUnblocked
-  );
+  // 引导气泡位于弹窗层级之下，将“无可见模态框”放入触发条件，避免与高层弹窗互等或与显式点击竞争。
+  const visibleModal = page.locator('.chakra-modal__content-container').filter({ visible: true });
+  const unblockedPage = page.locator('body').filter({ hasNot: visibleModal });
+  for (const guideText of ['系统配置移到这里啦~', 'AI 辅助生成']) {
+    await page.addLocatorHandler(
+      unblockedPage.getByRole('dialog').filter({ hasText: guideText }),
+      async (dialog) => {
+        await dialog.getByRole('button', { name: '知道了', exact: true }).click();
+      }
+    );
+  }
   await page.goto(`/app/detail?appId=${appId}`, { timeout: 45_000 });
   await expect(page.getByRole('button', { name: 'Expand', exact: true })).toBeVisible({
     timeout: 30_000
   });
-  // 主动完成首次进入时的公告和两步引导关闭，避免后续打开弹窗或切换窄屏视口时仍有残留引导。
-  const sysMsg = page.getByRole('dialog', { name: '系统消息', exact: true });
-  if (await sysMsg.isVisible().catch(() => false)) {
-    await sysMsg.getByRole('button', { name: '已读', exact: true }).click();
-    await expect(sysMsg).toBeHidden();
-  }
-  for (const guideText of ['系统配置移到这里啦~', 'AI 辅助生成']) {
-    const guide = page.getByRole('dialog').filter({ hasText: guideText });
-    if (await guide.isVisible().catch(() => false)) {
-      await guide.getByRole('button', { name: '知道了', exact: true }).click();
-      await expect(guide).toBeHidden();
-    }
-  }
 }
 
 /** 在视口内查找真实可命中的空白画布，避开节点、连线和控制器。 */

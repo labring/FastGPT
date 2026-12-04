@@ -5,7 +5,7 @@ import { runNodeCase } from '../../../support/runtime.mjs';
 import { success } from '../../../support/scenario.mjs';
 import { workflowScenario } from './workflow-api.mjs';
 import { workflowModel } from './workflow-model.mjs';
-import { fixtureEdge, fixtureNode } from './workflow-fixtures.mjs';
+import { fixtureEdge, fixtureNode, toDebugRuntimeGraph } from './workflow-fixtures.mjs';
 
 const require = createRequire(new URL('../../../../../projects/app/package.json', import.meta.url));
 const load = (path) =>
@@ -13,10 +13,6 @@ const load = (path) =>
     fileURLToPath(new URL('../../../../../' + path, import.meta.url)),
     fileURLToPath(import.meta.url)
   );
-const runtime = {
-  ...load('packages/global/core/workflow/runtime/utils.ts'),
-  ...load('packages/global/common/workflow/runtime.ts')
-};
 const merge = load('packages/global/core/chat/utils/mergeNode.ts');
 const flatten = (rows) => rows.flatMap((row) => [row, ...flatten(merge.getChildrenResponses(row))]);
 
@@ -563,13 +559,7 @@ await runNodeCase('FG-APP-WORKFLOW-067', {
     bodyInput.selectedType = 'textarea';
     const appId = await c.create('debug-output-scope', graph),
       debugChatId = c.run + '-debug';
-    let state = {
-        nodes: runtime.storeNodes2RuntimeNodes(
-          graph.nodes,
-          runtime.getWorkflowEntryNodeIds(graph.nodes)
-        ),
-        edges: runtime.storeEdges2RuntimeEdges(graph.edges)
-      },
+    let state = toDebugRuntimeGraph(graph),
       variables = {},
       sawTools = false;
     for (let step = 0; step < 6; step++) {

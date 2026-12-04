@@ -319,13 +319,11 @@ async function execute(context) {
       assert.deepEqual(await w.keySnapshot([Ka.id]), before);
       const upper = await w.createKey('A', W.toUpperCase());
       assert.equal(upper.appId, W);
-      success(
-        await c.request({
-          role: 'A',
-          kind: 'state',
-          method: 'DELETE',
-          route: '/api/support/openapi/delete?id=' + upper.id
-        })
+      // 直接按 _id 与 BSON ObjectId 联合确认落库，并保留该 Key 参与后续单应用 100 额度共享校验。
+      assert.ok(
+        await w.db
+          .collection('openapis')
+          .findOne({ _id: w.oid(upper.id), appId: w.oid(W) }, { projection: { _id: 1 } })
       );
       // 应用 Key 存储和查询已统一规范为 BSON ObjectId，不再兼容未迁移的字符串 ID。
       const appMax = 100;
@@ -335,10 +333,11 @@ async function execute(context) {
         role: 'A',
         kind: 'state',
         route: '/api/support/openapi/create',
-        body: { type: 'app', appId: W, name: w.keyName('quota') }
+        body: { type: 'app', appId: W.toUpperCase(), name: w.keyName('quota') }
       });
       assert.equal(refused.error, true);
       assert.equal(refused.json?.statusText, 'openapiExceedLimit');
+      assert.equal(await w.db.collection('openapis').countDocuments({ appId: w.oid(W) }), appMax);
       return '非法创建/不可变字段均拒绝，大小写新绑定规范化为 ObjectId 并共享单应用 100 额度上限';
     }
     case 'M5': {
