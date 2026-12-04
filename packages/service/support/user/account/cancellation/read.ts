@@ -5,11 +5,6 @@ import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { Types } from 'mongoose';
 import { MongoTeam } from '../../team/teamSchema';
 
-export const getAccountCancellationByUserId = async (userId?: string) => {
-  if (!userId) return null;
-  return injectRepo(AccountCancellationRepoToken).findByUserId({ userId });
-};
-
 /** 读取用户 active 注销记录；inactive Cache 命中时直接返回，active 命中仍需回源获取完整记录。 */
 export const getActiveAccountCancellationByUserId = async (userId?: string) => {
   if (!userId) return null;

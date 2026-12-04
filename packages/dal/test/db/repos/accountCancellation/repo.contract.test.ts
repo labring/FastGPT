@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import mongoose, { Schema, type ClientSession } from 'mongoose';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { AccountCancellationRepoToken } from '@fastgpt/dal/db/repos/accountCancellation/repo';
 import {
@@ -11,7 +11,10 @@ import {
 import { accountCancellationMongoCollection } from '../../../../db/repos/accountCancellation/mongo/schema';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { DbConfigurationError, isDbUniqueConflictError } from '@fastgpt/dal/db/errors';
-import { isMongoUniqueConflictOnFields } from '@fastgpt/dal/db/mongo/base';
+import {
+  DEFAULT_MONGO_INSERT_CHUNK_SIZE,
+  isMongoUniqueConflictOnFields
+} from '@fastgpt/dal/db/mongo/base';
 import { createManagedDbSession, runInTransaction } from '@fastgpt/dal/db/transaction';
 import {
   assertLegacyMongoIndexUpgradeInPlace,
@@ -389,25 +392,24 @@ describe('AccountCancellationRepository contract', () => {
       expect(batchResults.map((doc) => doc.userId).sort()).toEqual([USER_A, USER_B]);
     });
 
-    it('supports batching across more than 100 userIds in findActiveByUserIds', async () => {
+    it('batches findActiveByUserIds across DEFAULT_MONGO_INSERT_CHUNK_SIZE without dropping tail chunks', async () => {
       const repo = injectRepo(AccountCancellationRepoToken);
       const requestedAt = new Date('2026-03-05T00:00:00.000Z');
-      const userIds: string[] = [];
+      const userIds = Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1 }, () =>
+        createEntityId()
+      );
+      const firstId = userIds[0];
+      const lastId = userIds[userIds.length - 1];
 
-      for (let i = 0; i < 120; i += 1) {
-        const uid = createEntityId();
-        userIds.push(uid);
-        await repo.create({
-          data: {
-            userId: uid,
-            status: i % 5 === 0 ? 'completed' : 'pending',
-            requestedAt
-          }
-        });
-      }
+      await repo.create({
+        data: { userId: firstId, status: 'pending', requestedAt }
+      });
+      await repo.create({
+        data: { userId: lastId, status: 'finalizing', requestedAt }
+      });
 
       const active = await repo.findActiveByUserIds({ userIds });
-      expect(active).toHaveLength(96);
+      expect(active.map((doc) => doc.userId).sort()).toEqual([firstId, lastId].sort());
     });
 
     it('deletes pending cancellation atomically only when id, userId, and pending status all match', async () => {
@@ -696,6 +698,49 @@ describe('AccountCancellationRepository Mongo index explain & transaction bounda
     expect(dueCapture.explain.hasCollscan).toBe(false);
     expect(dueCapture.explain.hasSort).toBe(false);
     expect(dueCapture.explain.usesIndex('status_1_requestedAt_1')).toBe(true);
+  });
+
+  it('splits findActiveByUserIds Mongo queries at DEFAULT_MONGO_INSERT_CHUNK_SIZE boundary', async () => {
+    const repo = injectRepo(AccountCancellationRepoToken);
+    const model = harness.getModel(accountCancellationMongoCollection);
+    const requestedAt = new Date('2026-04-04T00:00:00.000Z');
+    const userIds = Array.from({ length: DEFAULT_MONGO_INSERT_CHUNK_SIZE + 1 }, () =>
+      createEntityId()
+    );
+    const firstId = userIds[0];
+    const lastId = userIds[userIds.length - 1];
+
+    await repo.create({ data: { userId: firstId, status: 'pending', requestedAt } });
+    await repo.create({ data: { userId: lastId, status: 'finalizing', requestedAt } });
+
+    const batchSizes: number[] = [];
+    const findSpy = vi.spyOn(model, 'find');
+    let active: AccountCancellationDTO[];
+    try {
+      active = await repo.findActiveByUserIds({ userIds });
+      for (const [filter] of findSpy.mock.calls) {
+        if (typeof filter !== 'object' || filter === null || !('userId' in filter)) {
+          batchSizes.push(0);
+          continue;
+        }
+        const userIdFilter: unknown = filter.userId;
+        if (
+          typeof userIdFilter === 'object' &&
+          userIdFilter !== null &&
+          '$in' in userIdFilter &&
+          Array.isArray(userIdFilter.$in)
+        ) {
+          batchSizes.push(userIdFilter.$in.length);
+        } else {
+          batchSizes.push(1);
+        }
+      }
+    } finally {
+      findSpy.mockRestore();
+    }
+
+    expect(active.map((doc) => doc.userId).sort()).toEqual([firstId, lastId].sort());
+    expect(batchSizes).toEqual([DEFAULT_MONGO_INSERT_CHUNK_SIZE, 1]);
   });
 
   it('commits and rolls back runInTransaction and fires afterCommit only on commit', async () => {
