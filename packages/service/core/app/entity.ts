@@ -141,7 +141,7 @@ export const createPublishedAppVersionIfCurrent = async ({
   return app;
 };
 
-/** 在调用方事务内校验当前发布指针后，原地刷新该版本资源快照（用于清理脏快照，不新增版本）。 */
+/** 在调用方事务内校验并竞争当前发布指针后，原地刷新该版本资源快照（用于清理脏快照，不新增版本）。 */
 export const updatePublishedAppVersionResourcesIfCurrent = async ({
   teamId,
   appId,
@@ -161,8 +161,18 @@ export const updatePublishedAppVersionResourcesIfCurrent = async ({
   }
 
   const expected = { _id: appId, teamId, deleteTime: null, publishedVersionId: expectedVersionId };
-  const app = await MongoApp.findOne(expected, { _id: 1 }).session(session).lean();
+  const app = await MongoApp.findOne(expected, { _id: 1, updateTime: 1 }).session(session).lean();
   if (!app) throw new PublishedAppVersionConflictError('Published version changed');
+
+  // 与并发发布竞争同一 App 文档写入，避免快照隔离下在发布切换后仍改写已归档旧版本。
+  const prevUpdateMs = app.updateTime instanceof Date ? app.updateTime.getTime() : 0;
+  const nextUpdateTime = new Date(Math.max(Date.now(), prevUpdateMs + 1));
+  const { modifiedCount } = await MongoApp.updateOne(
+    expected,
+    { $set: { updateTime: nextUpdateTime } },
+    { session }
+  );
+  if (modifiedCount !== 1) throw new PublishedAppVersionConflictError('Published version changed');
 
   const { matchedCount } = await MongoAppVersion.updateOne(
     { _id: expectedVersionId, appId },

@@ -1,3 +1,4 @@
+import { Types } from '@fastgpt/service/common/mongo';
 import { describe, expect, it } from 'vitest';
 import { NodeInputKeyEnum } from '@fastgpt/global/core/workflow/constants';
 import { formatModels } from '@fastgpt/global/common/workflow/model';
@@ -479,12 +480,15 @@ describe('resolveStoredAppResources', () => {
     ).toEqual([{ type: 'model', id: 'model-1' }]);
   });
 
-  it('ignores whitespace-only model IDs when extracting workflow resources', () => {
+  it('extracts BSON ObjectId model references and ignores whitespace-only model IDs', () => {
+    const canonicalId = new Types.ObjectId('65f000000000000000000111');
+    const legacyId = new Types.ObjectId('65f000000000000000000222');
+    const selectorId = new Types.ObjectId('65f000000000000000000333');
     expect(
       extractAppResources({
         nodes: [
           {
-            nodeId: 'chat',
+            nodeId: 'chat-whitespace',
             name: 'Chat',
             flowNodeType: FlowNodeTypeEnum.chatNode,
             outputs: [],
@@ -496,10 +500,56 @@ describe('resolveStoredAppResources', () => {
                 value: '   '
               }
             ]
+          },
+          {
+            nodeId: 'chat-bson-id',
+            name: 'Chat BSON',
+            flowNodeType: FlowNodeTypeEnum.chatNode,
+            outputs: [],
+            inputs: [
+              {
+                key: NodeInputKeyEnum.aiModelId,
+                label: 'Model',
+                renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+                value: canonicalId
+              }
+            ]
+          },
+          {
+            nodeId: 'chat-legacy-bson',
+            name: 'Chat Legacy BSON',
+            flowNodeType: FlowNodeTypeEnum.chatNode,
+            outputs: [],
+            inputs: [
+              {
+                key: NodeInputKeyEnum.aiModel,
+                label: 'Model',
+                renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+                value: legacyId
+              }
+            ]
+          },
+          {
+            nodeId: 'custom-bson-selector',
+            name: 'Custom BSON',
+            flowNodeType: FlowNodeTypeEnum.pluginInput,
+            outputs: [],
+            inputs: [
+              {
+                key: 'customModel',
+                label: 'Custom',
+                renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
+                value: selectorId
+              }
+            ]
           }
         ]
       })
-    ).toEqual([]);
+    ).toEqual([
+      { type: 'model', id: canonicalId.toHexString() },
+      { type: 'model', id: legacyId.toHexString() },
+      { type: 'model', id: selectorId.toHexString() }
+    ]);
   });
 });
 

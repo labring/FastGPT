@@ -1,10 +1,13 @@
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import {
+  extractStaticModelId,
   getWorkflowNodeModelInputs,
-  isWorkflowModelExpression,
   isWorkflowModelSlotEnabled,
-  isWorkflowSystemModelInput
+  isWorkflowSystemModelInput,
+  readBsonObjectId
 } from '@fastgpt/global/common/workflow/model';
 import { ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
+import { isEmptyModelValue } from '@fastgpt/global/core/ai/model/reference';
 import {
   AppResourcesSchema,
   type AppChatConfigType,
@@ -229,17 +232,20 @@ export const extractAppResources = ({
     model?: unknown;
     type: ModelTypeEnum;
   }) => {
-    const canonicalId = getEntityId(modelId, 'modelId')?.trim();
+    const canonicalId = extractStaticModelId(modelId);
     if (canonicalId) {
-      // 表达式尚未解析成真实模型 ID，不能固化为静态授权或在保存边界查目录。
-      if (!isWorkflowModelExpression(canonicalId)) {
-        addResource({ type: 'model', id: canonicalId });
-      }
+      addResource({ type: 'model', id: normalizeEntityId(canonicalId) });
       return;
     }
-    if (modelId !== undefined) return;
-    const legacyModel = getStringValue(model)?.trim();
-    if (!legacyModel || isWorkflowModelExpression(legacyModel)) return;
+    if (!isEmptyModelValue(modelId)) return;
+    // 旧 model 字段保存的 BSON ObjectId 语义仍为稳定 modelId，不能按系统模型名称查找而漏提取。
+    const legacyObjectId = readBsonObjectId(model);
+    if (legacyObjectId) {
+      addResource({ type: 'model', id: legacyObjectId });
+      return;
+    }
+    const legacyModel = extractStaticModelId(model);
+    if (!legacyModel) return;
     const resolvedId = systemHandle?.findModelData({ model: legacyModel }, { type })?.modelId;
     if (resolvedId) {
       addResource({ type: 'model', id: resolvedId });
@@ -247,12 +253,13 @@ export const extractAppResources = ({
   };
 
   const addLLMSelectorReference = (value: unknown) => {
-    const modelId = getEntityId(value, 'modelId')?.trim();
-    if (!modelId || isWorkflowModelExpression(modelId)) return;
+    const modelId = extractStaticModelId(value);
+    if (!modelId) return;
+    const normalizedId = normalizeEntityId(modelId);
     const resolvedId =
-      systemHandle?.findModelData({ modelId })?.modelId ??
+      systemHandle?.findModelData({ modelId: normalizedId })?.modelId ??
       systemHandle?.findModelData({ model: modelId }, { type: ModelTypeEnum.llm })?.modelId ??
-      modelId;
+      normalizedId;
     addResource({ type: 'model', id: resolvedId });
   };
 

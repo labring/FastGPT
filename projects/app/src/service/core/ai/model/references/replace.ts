@@ -603,11 +603,15 @@ const replacePublishedApp = async ({
     if (!version) throw new ReferenceConflictError('Published version was removed');
 
     const nodes = Array.isArray(version.nodes) ? version.nodes : [];
+    const candidateModelIds = new Set(
+      getAppResourceModelIds(version.resources).map(normalizeEntityId)
+    );
     const { getSelectedToolModelKeys } = await resolveSelectedToolModelKeysResolver({
       nodes,
       teamId: actor.teamId,
       cache: toolModelKeyCache,
-      onToolDetailError: 'throw'
+      onToolDetailError: 'throw',
+      candidateModelIds
     });
     const normalizedBefore = normalizeAppWorkflow({ ...version, nodes });
     const next = rewritePublishedWorkflow({
@@ -633,7 +637,8 @@ const replacePublishedApp = async ({
       chatConfig: normalized.chatConfig,
       teamId: actor.teamId,
       modelHandle: plan.handle,
-      onToolDetailError: 'throw'
+      onToolDetailError: 'throw',
+      candidateModelIds
     });
     const resources = reconcileReplacedAppResources({
       previousResources: version.resources,

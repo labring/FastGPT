@@ -298,10 +298,7 @@ describe('walkWorkflowModelReferences', () => {
             { key: 'bad', renderTypeList: 1 },
             {
               key: 'model',
-              renderTypeList: [
-                FlowNodeInputTypeEnum.reference,
-                FlowNodeInputTypeEnum.selectLLMModel
-              ],
+              renderTypeList: 1,
               value: ['upstream', 'model']
             },
             {

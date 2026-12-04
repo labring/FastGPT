@@ -1,3 +1,4 @@
+import { isValidEntityId, normalizeEntityId } from '../string/entityId';
 import { ModelTypeEnum } from '../../core/ai/constants';
 import { getModelReferenceValue, isEmptyModelValue } from '../../core/ai/model/reference';
 import { isSystemModel } from '../../core/ai/model/utils';
@@ -43,6 +44,45 @@ const externalModelInputNodeTypes = new Set<FlowNodeTypeEnum>([
 /** 识别整体由工作流变量提供的模型表达式；实际模型 ID 由执行点解析并鉴权。 */
 export const isWorkflowModelExpression = (value: unknown) =>
   typeof value === 'string' && /^\{\{.*\}\}$/.test(value);
+
+/** 识别 BSON ObjectId 类对象并返回小写 24 位十六进制 ID，无数据库驱动依赖。 */
+export const readBsonObjectId = (value: unknown): string | undefined => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const bsonType = '_bsontype' in value ? value._bsontype : undefined;
+  if (bsonType !== 'ObjectId' && bsonType !== 'ObjectID') return undefined;
+  if ('toHexString' in value && typeof value.toHexString === 'function') {
+    const hex: unknown = value.toHexString();
+    if (typeof hex === 'string' && isValidEntityId(hex)) return normalizeEntityId(hex);
+  }
+  const str = String(value);
+  return isValidEntityId(str) ? normalizeEntityId(str) : undefined;
+};
+
+const readPrimitiveStaticModelId = (value: unknown): string | undefined => {
+  const objectId = readBsonObjectId(value);
+  if (objectId) return objectId;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed || undefined;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return undefined;
+};
+
+/**
+ * 统一解析工作流与工具配置中的静态模型标识，供资源提取、工具候选预筛与批量替换共用。
+ * 支持字符串、有限数字、BSON ObjectId 以及 `{ modelId }` / `{ id }` 历史对象；排除动态表达式 `{{...}}`。
+ */
+export const extractStaticModelId = (value: unknown): string | undefined => {
+  const raw =
+    readPrimitiveStaticModelId(value) ??
+    (value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (readPrimitiveStaticModelId('modelId' in value ? value.modelId : undefined) ??
+        readPrimitiveStaticModelId('id' in value ? value.id : undefined))
+      : undefined);
+  if (!raw || isWorkflowModelExpression(raw)) return undefined;
+  return raw;
+};
 
 /** 稳定 ID 精确匹配。只有旧工具选择器允许把保存的模型名称作为 ID 回退。 */
 export const workflowModelReferenceIsAvailable = ({
@@ -367,14 +407,6 @@ export const walkWorkflowModelReferences = ({
     ) {
       continue;
     }
-    const validInputs = rawNode.inputs.filter(
-      (input): input is FlowNodeInputItemType =>
-        isObject(input) &&
-        typeof input.key === 'string' &&
-        (input.renderTypeList === undefined ||
-          input.renderTypeList === null ||
-          Array.isArray(input.renderTypeList))
-    );
     const node = rawNode as StoreNodeItemType;
     const lookupNodeId =
       node.nodeId ||
@@ -382,22 +414,38 @@ export const walkWorkflowModelReferences = ({
         ? rawNode.moduleId
         : `legacy-${nodeIndex}`);
     const referenceNode = referenceNodeById.get(lookupNodeId) ?? referenceNodes?.[nodeIndex];
-    // 按同名输入出现顺序逐一配对，避免排在前面的变量引用把后续同名静态模型输入误判成引用。
+    // 基于原始输入全量位置建立同名映射（与迁移侧保留畸形输入位置保持一致），再过滤不可改写条目。
+    const validInputs: FlowNodeInputItemType[] = [];
     const referenceInputByRawInput = new WeakMap<FlowNodeInputItemType, FlowNodeInputItemType>();
+    const refInputsByKey = new Map<string, FlowNodeInputItemType[]>();
     if (referenceNode) {
-      const refInputsByKey = new Map<string, FlowNodeInputItemType[]>();
       for (const refInput of referenceNode.inputs) {
         const list = refInputsByKey.get(refInput.key);
         if (list) list.push(refInput);
         else refInputsByKey.set(refInput.key, [refInput]);
       }
-      const seenCountByKey = new Map<string, number>();
-      for (const rawInput of validInputs) {
-        const count = seenCountByKey.get(rawInput.key) ?? 0;
-        seenCountByKey.set(rawInput.key, count + 1);
-        const matched = refInputsByKey.get(rawInput.key)?.[count];
-        if (matched) referenceInputByRawInput.set(rawInput, matched);
+    }
+    const seenCountByKey = new Map<string, number>();
+    for (const [inputIndex, rawInput] of rawNode.inputs.entries()) {
+      const rawKey =
+        isObject(rawInput) && typeof rawInput.key === 'string'
+          ? rawInput.key
+          : `inputs_${inputIndex}`;
+      const count = seenCountByKey.get(rawKey) ?? 0;
+      seenCountByKey.set(rawKey, count + 1);
+      if (
+        !isObject(rawInput) ||
+        typeof rawInput.key !== 'string' ||
+        (rawInput.renderTypeList !== undefined &&
+          rawInput.renderTypeList !== null &&
+          !Array.isArray(rawInput.renderTypeList))
+      ) {
+        continue;
       }
+      const validInput = rawInput as FlowNodeInputItemType;
+      validInputs.push(validInput);
+      const matched = refInputsByKey.get(rawKey)?.[count];
+      if (matched) referenceInputByRawInput.set(validInput, matched);
     }
     const getReferenceInput = (input: FlowNodeInputItemType) =>
       referenceInputByRawInput.get(input) ?? input;
