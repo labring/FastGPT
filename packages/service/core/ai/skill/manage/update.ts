@@ -76,7 +76,8 @@ export async function updateCurrentVersion({
 /**
  * 将异步创建的 skill 标记为失败，并保留可见行用于删除和问题诊断。
  *
- * 记录终态失败后，保留短错误文本已足够支撑 UI 展示。
+ * 仅允许仍处于 creating 且未绑定 currentVersionId 的有效记录原子转为 failed，
+ * 避免事务已提交但回执丢失或并发重投时覆盖已就绪状态。
  * `$unset.creationPayload` 仅用于清理历史版本遗留的创建期临时字段。
  */
 export async function updateSkillCreationFailed({
@@ -89,7 +90,12 @@ export async function updateSkillCreationFailed({
   session?: ClientSession;
 }): Promise<void> {
   await MongoAgentSkills.updateOne(
-    { _id: skillId, deleteTime: null },
+    {
+      _id: skillId,
+      deleteTime: null,
+      creationStatus: AgentSkillCreationStatusEnum.creating,
+      currentVersionId: null
+    },
     {
       $set: {
         creationStatus: AgentSkillCreationStatusEnum.failed,

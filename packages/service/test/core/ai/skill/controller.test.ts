@@ -613,7 +613,65 @@ describe('AgentSkill Controller', () => {
       }
     });
 
-    it('relies on upload TTL instead of deleting S3 objects when version binding fails', async () => {
+    it('preserves ready status and single initial version when ambiguous commit error occurs after commit', async () => {
+      const skillId = await createSkill({
+        name: 'Pending Ambiguous Commit Skill',
+        description: 'Ambiguous commit test',
+        category: [],
+        creationStatus: AgentSkillCreationStatusEnum.creating,
+        teamId: testTeamId,
+        tmbId: testTmbId
+      });
+
+      const actualSessionRun = await vi.importActual<typeof sessionRunModule>(
+        '@fastgpt/service/common/mongo/sessionRun'
+      );
+      const deleteObjectSpy = vi.spyOn(getS3SkillSource().client, 'deleteObject');
+      const sessionRunSpy = vi
+        .spyOn(sessionRunModule, 'mongoSessionRun')
+        .mockImplementationOnce(async (fn, options) => {
+          await actualSessionRun.mongoSessionRun(fn, options);
+          throw new Error('ambiguous commit timeout');
+        });
+
+      try {
+        await expect(
+          completePendingSkillCreation({
+            skillId,
+            teamId: testTeamId,
+            tmbId: testTmbId
+          })
+        ).rejects.toThrow('ambiguous commit timeout');
+
+        expect(deleteObjectSpy).not.toHaveBeenCalled();
+
+        const versionRepo = injectRepo(AgentSkillsVersionRepoToken);
+        const committedSkill = await MongoAgentSkills.findById(skillId).lean();
+        expect(committedSkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+        expect(committedSkill?.currentVersionId).toBeTruthy();
+        expect(committedSkill?.creationError).toBeUndefined();
+        expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(1);
+
+        // 重投同名任务应命中 ready && currentVersionId 幂等退出，不重复创建第二个初始版本
+        await completePendingSkillCreation({
+          skillId,
+          teamId: testTeamId,
+          tmbId: testTmbId
+        });
+
+        const skillAfterRetry = await MongoAgentSkills.findById(skillId).lean();
+        expect(skillAfterRetry?.creationStatus).toBe(AgentSkillCreationStatusEnum.ready);
+        expect(String(skillAfterRetry?.currentVersionId)).toBe(
+          String(committedSkill?.currentVersionId)
+        );
+        expect((await versionRepo.findPageBySkillId({ skillId })).total).toBe(1);
+      } finally {
+        sessionRunSpy.mockRestore();
+        deleteObjectSpy.mockRestore();
+      }
+    });
+
+    it('marks skill failed without deleting S3 package when binding transaction fails before commit', async () => {
       const skillId = await createSkill({
         name: 'Pending Failure Skill',
         description: 'Binding failure test',
@@ -626,7 +684,7 @@ describe('AgentSkill Controller', () => {
       const deleteObjectSpy = vi.spyOn(getS3SkillSource().client, 'deleteObject');
       const sessionRunSpy = vi
         .spyOn(sessionRunModule, 'mongoSessionRun')
-        .mockRejectedValueOnce(new Error('ambiguous commit timeout'));
+        .mockRejectedValueOnce(new Error('tx aborted before commit'));
 
       try {
         await expect(
@@ -635,9 +693,14 @@ describe('AgentSkill Controller', () => {
             teamId: testTeamId,
             tmbId: testTmbId
           })
-        ).rejects.toThrow('ambiguous commit timeout');
+        ).rejects.toThrow('tx aborted before commit');
 
         expect(deleteObjectSpy).not.toHaveBeenCalled();
+
+        const failedSkill = await MongoAgentSkills.findById(skillId).lean();
+        expect(failedSkill?.creationStatus).toBe(AgentSkillCreationStatusEnum.failed);
+        expect(failedSkill?.creationError).toBe('tx aborted before commit');
+        expect(failedSkill?.currentVersionId).toBeUndefined();
       } finally {
         sessionRunSpy.mockRestore();
         deleteObjectSpy.mockRestore();
