@@ -1038,6 +1038,27 @@ describe('createMcpSseFetch', () => {
       });
     }
   );
+
+  it('tracks only GET handshake errors and clears stale error on the next GET', async () => {
+    const handshakeError = new UserConfigError('MCP redirect target must be a valid URL');
+    const postError = new Error('post failed');
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValueOnce(handshakeError)
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }))
+      .mockRejectedValueOnce(postError);
+
+    const sseFetch = createMcpSseFetch(fetchImpl);
+
+    await expect(sseFetch(url)).rejects.toBe(handshakeError);
+    expect(sseFetch.getLastHandshakeError()).toBe(handshakeError);
+
+    await expect(sseFetch(url)).resolves.toBeInstanceOf(Response);
+    expect(sseFetch.getLastHandshakeError()).toBeUndefined();
+
+    await expect(sseFetch(url, { method: 'POST' })).rejects.toBe(postError);
+    expect(sseFetch.getLastHandshakeError()).toBeUndefined();
+  });
 });
 
 describe('createMcpSafeFetch', () => {
@@ -1637,6 +1658,182 @@ describe('createMcpSafeFetch', () => {
       }
     }
   );
+});
+
+describe('SSE fallback redirect and error classification', () => {
+  beforeEach(() => {
+    for (const key of [
+      'HTTP_PROXY',
+      'http_proxy',
+      'HTTPS_PROXY',
+      'https_proxy',
+      'ALL_PROXY',
+      'all_proxy',
+      'npm_config_http_proxy',
+      'npm_config_https_proxy',
+      'npm_config_proxy'
+    ]) {
+      vi.stubEnv(key, '');
+    }
+  });
+
+  it.each([
+    {
+      label: 'invalid redirect Location URL',
+      location: 'http://[invalid',
+      expectedMessage: 'MCP redirect target must be a valid URL',
+      leakCheck: true
+    },
+    {
+      label: 'non-http/https redirect Location protocol',
+      location: 'file:///etc/passwd',
+      expectedMessage: 'MCP redirect target only supports http/https protocol',
+      leakCheck: true
+    },
+    {
+      label: 'internal redirect Location target',
+      location: 'http://127.0.0.1:8080/mcp',
+      expectedMessage: PRIVATE_URL_TEXT,
+      leakCheck: false
+    }
+  ])(
+    'preserves UserConfigError across real SDK SSE fallback for $label',
+    async ({ location, expectedMessage, leakCheck }) => {
+      getTestInstanceConfig().security.checkInternalIp = true;
+      vi.spyOn(dns, 'resolve4').mockRejectedValue(new Error('DNS unavailable'));
+      vi.spyOn(dns, 'resolve6').mockRejectedValue(new Error('DNS unavailable'));
+
+      const methods: string[] = [];
+      const proxyServer = await listen((req, res) => {
+        methods.push(req.method ?? '');
+        if (req.method === 'POST') {
+          res.writeHead(405, 'Method Not Allowed');
+          res.end();
+          return;
+        }
+        res.writeHead(302, 'Found', { Location: location });
+        res.end('redirect');
+      });
+
+      const httpErrorLogger = getLogger(LogCategories.HTTP.ERROR);
+      const errorLog = vi.spyOn(httpErrorLogger, 'error');
+      const { processError } = await vi.importActual<typeof import('../../../common/response')>(
+        '../../../common/response'
+      );
+
+      try {
+        vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${getServerPort(proxyServer)}`);
+        vi.stubEnv('NO_PROXY', '');
+        vi.stubEnv('no_proxy', '');
+
+        const mcpClient = new MCPClient({
+          url: 'http://legacy-sse.example.test/mcp',
+          headers: {}
+        });
+
+        let caughtError: unknown;
+        try {
+          await mcpClient.getTools();
+        } catch (error) {
+          caughtError = error;
+        }
+
+        expect(methods).toEqual(['POST', 'GET']);
+        expect(caughtError).toBeInstanceOf(UserConfigError);
+        if (!(caughtError instanceof UserConfigError)) {
+          throw new Error('Expected UserConfigError');
+        }
+        expect(caughtError.message).toContain(expectedMessage);
+        expect(caughtError.cause).toBeInstanceOf(UserConfigError);
+        if (caughtError.cause instanceof UserConfigError) {
+          expect(caughtError.cause.message).toContain(expectedMessage);
+        }
+        if (leakCheck) {
+          expect(caughtError.message).not.toContain(location);
+        }
+
+        const processed = processError({
+          error: caughtError,
+          url: '/api/core/app/mcpTools/getTools'
+        });
+        expect(processed.httpStatus).toBe(400);
+        expect(processed.message).toContain(expectedMessage);
+        expect(errorLog).not.toHaveBeenCalled();
+      } finally {
+        await closeServer(proxyServer);
+      }
+    }
+  );
+
+  it('keeps real internal DNS errors as HTTP 500 with System unexpected error across SSE fallback', async () => {
+    getTestInstanceConfig().security.checkInternalIp = true;
+    vi.spyOn(dns, 'resolve4').mockImplementation(async (hostname) => {
+      if (hostname === 'bad-dns.example.test') {
+        return ['8.8.8.8'];
+      }
+      throw new Error('DNS unavailable');
+    });
+    vi.spyOn(dns, 'resolve6').mockResolvedValue([]);
+    vi.spyOn(dns, 'lookup').mockResolvedValue([{ address: 'unexpected.example.test', family: 4 }]);
+
+    const methods: string[] = [];
+    const proxyServer = await listen((req, res) => {
+      methods.push(req.method ?? '');
+      if (req.method === 'POST') {
+        res.writeHead(405, 'Method Not Allowed');
+        res.end();
+        return;
+      }
+      res.writeHead(302, 'Found', { Location: 'http://bad-dns.example.test/mcp' });
+      res.end('redirect');
+    });
+
+    const httpErrorLogger = getLogger(LogCategories.HTTP.ERROR);
+    const errorLog = vi.spyOn(httpErrorLogger, 'error');
+    const { processError } = await vi.importActual<typeof import('../../../common/response')>(
+      '../../../common/response'
+    );
+
+    try {
+      vi.stubEnv('HTTP_PROXY', `http://127.0.0.1:${getServerPort(proxyServer)}`);
+      vi.stubEnv('NO_PROXY', 'bad-dns.example.test');
+      vi.stubEnv('no_proxy', '');
+
+      const mcpClient = new MCPClient({
+        url: 'http://legacy-sse.example.test/mcp',
+        headers: {}
+      });
+
+      let caughtError: unknown;
+      try {
+        await mcpClient.getTools();
+      } catch (error) {
+        caughtError = error;
+      }
+
+      expect(methods).toEqual(['POST', 'GET']);
+      expect(caughtError).toBeInstanceOf(Error);
+      expect(caughtError).not.toBeInstanceOf(UserConfigError);
+      expect(caughtError instanceof Error ? caughtError.message : String(caughtError)).toBe(
+        'DNS lookup returned an invalid address'
+      );
+
+      const processed = processError({
+        error: caughtError,
+        url: '/api/core/app/mcpTools/getTools'
+      });
+      expect(processed.httpStatus).toBe(500);
+      expect(errorLog).toHaveBeenCalledWith(
+        'System unexpected error',
+        expect.objectContaining({
+          url: '/api/core/app/mcpTools/getTools',
+          error: caughtError
+        })
+      );
+    } finally {
+      await closeServer(proxyServer);
+    }
+  });
 });
 
 describe('getMCPChildren', () => {

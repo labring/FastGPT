@@ -571,24 +571,59 @@ class McpHttpStatusError extends Error {
   }
 }
 
-/**
- * SSE transport 在 send() 中会把非 2xx POST 转成无状态码的普通 Error。
- * 只在 POST 边界提前转成带 code 的错误；GET 握手保留 Response，让 EventSource
- * 继续通过 SseError.code 传递状态码。
- */
-export const createMcpSseFetch = (fetchImpl: McpFetch): McpFetch => {
-  return async (url, init) => {
-    const response = await fetchImpl(url, init);
-    if (init?.method?.toUpperCase() === 'POST' && !response.ok) {
-      const responseBody = await response
-        .text()
-        .then((text) => text.slice(0, 4096))
-        .catch(() => undefined);
-      throw new McpHttpStatusError(response.status, response.statusText, responseBody);
-    }
+type McpSseFetch = McpFetch & {
+  getLastHandshakeError: () => unknown;
+};
 
-    return response;
-  };
+/**
+ * SSE transport 在 send() 中会把非 2xx POST 转成无状态码的普通 Error，
+ * 且 GET 握手经 EventSource 捕获 fetch 异常后会把错误扁平化为纯文本，丢失原始类型、code 与 cause。
+ * POST 边界提前转成带 code 的错误；GET 握手保留 Response（供 SseError.code 传递状态码），
+ * 并在 fetch 抛错时记录本次握手原始异常，供连接层还原错误分类。
+ */
+export const createMcpSseFetch = (fetchImpl: McpFetch): McpSseFetch => {
+  let lastHandshakeError: unknown;
+
+  return Object.assign(
+    async (url: string | URL, init?: McpRequestInit): Promise<Response> => {
+      const isPost = init?.method?.toUpperCase() === 'POST';
+      if (!isPost) {
+        lastHandshakeError = undefined;
+      }
+
+      try {
+        const response = await fetchImpl(url, init);
+        if (isPost && !response.ok) {
+          const responseBody = await response
+            .text()
+            .then((text) => text.slice(0, 4096))
+            .catch(() => undefined);
+          throw new McpHttpStatusError(response.status, response.statusText, responseBody);
+        }
+
+        return response;
+      } catch (error) {
+        if (!isPost) {
+          lastHandshakeError = error;
+        }
+        throw error;
+      }
+    },
+    {
+      getLastHandshakeError: () => lastHandshakeError
+    }
+  );
+};
+
+/**
+ * EventSource 捕获 GET 握手 fetch 异常时会把错误扁平化为纯文本并构造无 code/cause 的 SseError。
+ * 在收到无状态码的 SseError 时还原本次握手的原始 fetch 异常，避免丢失 UserConfigError 或底层错误码。
+ */
+const resolveSseHandshakeError = (error: unknown, handshakeError: unknown): unknown => {
+  if (error instanceof SseError && error.code === undefined && handshakeError !== undefined) {
+    return handshakeError;
+  }
+  return error;
 };
 
 /**
@@ -771,10 +806,12 @@ export class MCPClient {
   private async doConnect(): Promise<Client> {
     await assertMCPUrlNotInternal(this.url);
 
+    this.client.onerror = undefined;
     // 避免连接重复，强制关闭一次
     await this.client.close().catch(() => {});
     const safeFetch = createMcpSafeFetch();
     this.safeFetch = safeFetch;
+    let activeSseFetch: McpSseFetch | undefined;
 
     logger.debug('Start connect mcp client', { urlHost: getMcpLogHost(this.url) });
     await profileStage({ event: 'mcpClient.connect' }, async () => {
@@ -802,8 +839,9 @@ export class MCPClient {
           throw streamableError;
         }
 
+        const sseFetch = createMcpSseFetch(safeFetch);
+        activeSseFetch = sseFetch;
         try {
-          const sseFetch = createMcpSseFetch(safeFetch);
           await this.client.connect(
             new SSEClientTransport(new URL(this.url), {
               fetch: sseFetch,
@@ -813,22 +851,25 @@ export class MCPClient {
             })
           );
         } catch (sseError: any) {
+          const handshakeError = sseFetch.getLastHandshakeError();
+          await this.client.close().catch(() => {});
           await this.closeSafeFetch();
-          if (isMcpResponseFormatError(sseError)) {
-            throw toMcpProtocolUserError(sseError);
+          const resolvedSseError = resolveSseHandshakeError(sseError, handshakeError);
+          if (isMcpResponseFormatError(resolvedSseError)) {
+            throw toMcpProtocolUserError(resolvedSseError);
           }
 
           const message = `MCP connection failed. Streamable HTTP: ${getErrorMessage(
             streamableError
-          )}; SSE: ${getErrorMessage(sseError)}`;
+          )}; SSE: ${getErrorMessage(resolvedSseError)}`;
           // HTTP 探测未命中只触发协议回退，最终分类仅取决于 SSE 异常，避免探测 4xx 掩盖内部故障。
-          if (isMcpExternalFailure(sseError)) {
-            throw new UserConfigError(message, undefined, { cause: sseError });
+          if (isMcpExternalFailure(resolvedSseError)) {
+            throw new UserConfigError(message, undefined, { cause: resolvedSseError });
           }
 
-          logger.info('SSE error', sseError);
+          logger.info('SSE error', { error: resolvedSseError });
           // 保留最终异常，避免上层重新分类时把正常 HTTP 探测的文案当成失败原因。
-          throw sseError;
+          throw resolvedSseError;
         }
       }
     });
@@ -836,9 +877,13 @@ export class MCPClient {
     this.client.onerror = (error) => {
       // 忽略掉不支持 streamable 的错误
       if (error?.message?.includes('SSE stream: Not Found')) return;
+      const resolvedError = resolveSseHandshakeError(
+        error,
+        activeSseFetch?.getLastHandshakeError()
+      );
       logger.warn('MCP client connection error', {
         urlHost: getMcpLogHost(this.url),
-        error: normalizeMcpClientError(error)
+        error: normalizeMcpClientError(resolvedError)
       });
       this.connectionPromise = null;
       void this.closeSafeFetch();
