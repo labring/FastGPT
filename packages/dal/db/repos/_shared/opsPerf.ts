@@ -34,79 +34,98 @@ const hasFiniteNumericOwnProps = (val: unknown): boolean => {
   return Object.values(val).every((item) => typeof item !== 'number' || Number.isFinite(item));
 };
 
-export const createSafePathRecordSchema = <TOut, TIn = TOut>(
-  valueSchema: z.ZodType<TOut, TIn>
-): z.ZodType<Record<string, TOut>, Record<string, TIn>> => {
-  const recordSchema = z.record(SafePathKeySchema, valueSchema);
-  return z
-    .custom<Record<string, TIn>>(hasSafeOwnKeys, {
-      message: 'Ops perf path key must match /^[a-zA-Z0-9_]+$/ and exclude prototype keys'
-    })
-    .transform((val, ctx): Record<string, TOut> => {
-      const parsed = recordSchema.safeParse(val);
-      if (!parsed.success) {
-        for (const issue of parsed.error.issues) {
-          ctx.addIssue({
-            code: 'custom',
-            path: issue.path,
-            message: issue.message
-          });
-        }
-        return z.NEVER;
-      }
-      return parsed.data;
-    });
+type SafeParseable<TOut> = {
+  safeParse: (
+    input: unknown
+  ) => { success: true; data: TOut } | { success: false; error: { issues: z.core.$ZodIssue[] } };
 };
 
-export const withSafeOwnKeys = <TSchema extends z.ZodObject<z.ZodRawShape>>(
-  schema: TSchema
-): z.ZodType<z.output<TSchema>, z.input<TSchema>> =>
-  z
-    .custom<z.input<TSchema>>(hasSafeOwnKeys, {
-      message: 'Ops perf object keys must match /^[a-zA-Z0-9_]+$/ and exclude prototype keys'
-    })
-    .transform((val, ctx): z.output<TSchema> => {
-      const parsed = schema.safeParse(val);
-      if (!parsed.success) {
-        for (const issue of parsed.error.issues) {
-          ctx.addIssue({
-            code: 'custom',
-            path: issue.path,
-            message: issue.message
-          });
-        }
-        return z.NEVER;
+const withOwnKeyGuard = <TOut, TIn = TOut>(params: {
+  schema: SafeParseable<TOut>;
+  predicate: (val: unknown) => boolean;
+  message: string;
+}): z.ZodType<TOut, TIn> =>
+  z.custom<TIn>(params.predicate, { message: params.message }).transform((val, ctx): TOut => {
+    const parsed = params.schema.safeParse(val);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        ctx.addIssue({
+          code: 'custom',
+          path: issue.path,
+          message: issue.message
+        });
       }
-      return parsed.data;
-    });
+      return z.NEVER;
+    }
+    return parsed.data;
+  });
+
+export const createSafePathRecordSchema = <TOut, TIn = TOut>(
+  valueSchema: z.ZodType<TOut, TIn>
+): z.ZodType<Record<string, TOut>, Record<string, TIn>> =>
+  withOwnKeyGuard<Record<string, TOut>, Record<string, TIn>>({
+    schema: z.record(SafePathKeySchema, valueSchema),
+    predicate: hasSafeOwnKeys,
+    message: 'Ops perf path key must match /^[a-zA-Z0-9_]+$/ and exclude prototype keys'
+  });
+
+/**
+ * 基于 `@fastgpt/global` 可选对象 Schema 的键集合派生严格写契约，并将所有成员替换为更严格的写 Schema：
+ * - 键集合直接取自 `sourceSchema.shape`，避免 DAL 写边界重复维护阶段/字段清单导致跨层漂移；
+ * - 保留自有键安全校验、未知键拒绝与成员严格写入校验。
+ */
+export const withStrictDerivedValues = <
+  TShape extends z.ZodRawShape,
+  TEntryOut,
+  TEntryIn = TEntryOut
+>(params: {
+  sourceSchema: z.ZodObject<TShape>;
+  entrySchema: z.ZodType<TEntryOut, TEntryIn>;
+}): z.ZodType<
+  Partial<Record<keyof TShape & string, TEntryOut>>,
+  Partial<Record<keyof TShape & string, TEntryIn>>
+> => {
+  const entryOptionalSchema = params.entrySchema.optional();
+  const allowedShape = params.sourceSchema.shape;
+  const derivedShape: Record<string, typeof entryOptionalSchema> = {};
+  for (const key of Object.keys(allowedShape)) {
+    derivedShape[key] = entryOptionalSchema;
+  }
+  const strictSchema = z.object(derivedShape).strict();
+  return withOwnKeyGuard<
+    Partial<Record<keyof TShape & string, TEntryOut>>,
+    Partial<Record<keyof TShape & string, TEntryIn>>
+  >({
+    schema: {
+      safeParse: (input: unknown) => {
+        const parsed = strictSchema.safeParse(input);
+        if (!parsed.success) {
+          return parsed;
+        }
+        const out: Partial<Record<keyof TShape & string, TEntryOut>> = {};
+        for (const key of Object.keys(allowedShape)) {
+          const entry = parsed.data[key];
+          if (Object.hasOwn(parsed.data, key) && entry !== undefined) {
+            Reflect.set(out, key, entry);
+          }
+        }
+        return { success: true, data: out };
+      }
+    },
+    predicate: hasSafeOwnKeys,
+    message: 'Ops perf object keys must match /^[a-zA-Z0-9_]+$/ and exclude prototype keys'
+  });
+};
 
 /** 将全局可选/明细对象 Schema 收紧为写契约：拒绝未知字段、危险键名与 `NaN`/`Infinity`。 */
 export const withStrictSafeWriteObject = <TShape extends z.ZodRawShape>(
   schema: z.ZodObject<TShape>
-): z.ZodType<z.output<z.ZodObject<TShape>>, z.input<z.ZodObject<TShape>>> => {
-  const strictSchema = schema.strict();
-  return z
-    .custom<z.input<typeof strictSchema>>(
-      (val) => hasSafeOwnKeys(val) && hasFiniteNumericOwnProps(val),
-      {
-        message: 'Ops perf write object must contain only safe path keys and finite numeric values'
-      }
-    )
-    .transform((val, ctx): z.output<typeof strictSchema> => {
-      const parsed = strictSchema.safeParse(val);
-      if (!parsed.success) {
-        for (const issue of parsed.error.issues) {
-          ctx.addIssue({
-            code: 'custom',
-            path: issue.path,
-            message: issue.message
-          });
-        }
-        return z.NEVER;
-      }
-      return parsed.data;
-    });
-};
+): z.ZodType<z.output<z.ZodObject<TShape>>, z.input<z.ZodObject<TShape>>> =>
+  withOwnKeyGuard<z.output<z.ZodObject<TShape>>, z.input<z.ZodObject<TShape>>>({
+    schema: schema.strict(),
+    predicate: (val) => hasSafeOwnKeys(val) && hasFiniteNumericOwnProps(val),
+    message: 'Ops perf write object must contain only safe path keys and finite numeric values'
+  });
 
 export const EmptyObjectWriteSchema = withStrictSafeWriteObject(z.object({}));
 

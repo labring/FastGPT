@@ -4,6 +4,7 @@ import {
   OpsPerfDomainValues,
   OpsPerfGranularityValues
 } from '@fastgpt/global/common/opsPerf/constants';
+import { DatasetSearchBucketStagesSchema } from '@fastgpt/global/common/opsPerf/type';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import {
   DbTransactionConflictError,
@@ -408,10 +409,56 @@ describe('OpsPerfBucketRepository live contract (Phase 1A MongoDB shared mode)',
             total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
             stages: {},
             metrics: {}
+          },
+          {
+            domain: 'dataset.search',
+            granularity: '1h',
+            bucketTime: hour2,
+            expireAt: createFutureExpireAt(hour2),
+            dimKey: 'unknown-stage',
+            dims: searchDims,
+            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
+            stages: {
+              unknownStage: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }
+            },
+            metrics: {}
+          },
+          {
+            domain: 'dataset.search',
+            granularity: '1h',
+            bucketTime: hour2,
+            expireAt: createFutureExpireAt(hour2),
+            dimKey: 'non-finite-stage',
+            dims: searchDims,
+            total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} },
+            stages: {
+              vectorPipeline: { count: Infinity, errorCount: 0, sumMs: 10, maxMs: 10, hist: {} }
+            },
+            metrics: {}
           }
         ]) {
           expect(() => MergeOpsPerfBucketItemWriteSchema.parse(badRawBucket)).toThrow();
         }
+        const allBucketStages = Object.fromEntries(
+          Object.keys(DatasetSearchBucketStagesSchema.shape).map((key) => [
+            key,
+            { count: 1, errorCount: 0, sumMs: 10, maxMs: 10 }
+          ])
+        );
+        const parsedAllStagesBucket = MergeOpsPerfBucketItemWriteSchema.parse({
+          domain: 'dataset.search',
+          granularity: '1h',
+          bucketTime: hour2,
+          expireAt: createFutureExpireAt(hour2),
+          dimKey: 'all-derived-stages',
+          dims: searchDims,
+          total: { count: 1, errorCount: 0, sumMs: 10, maxMs: 10 },
+          stages: allBucketStages,
+          metrics: {}
+        });
+        expect(Object.keys(parsedAllStagesBucket.stages)).toEqual(
+          Object.keys(DatasetSearchBucketStagesSchema.shape)
+        );
         expect(
           await repo.findByDomainSince({ domain: 'dataset.rerank', startTime: hour1 })
         ).toEqual([]);

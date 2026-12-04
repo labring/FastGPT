@@ -6,6 +6,7 @@ import {
   OpsPerfEventReasonValues,
   OpsPerfEventStatusValues
 } from '@fastgpt/global/common/opsPerf/constants';
+import { DatasetSearchEventStagesSchema } from '@fastgpt/global/common/opsPerf/type';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
@@ -496,10 +497,70 @@ describe('OpsPerfEventRepository live contract (Phase 1A MongoDB shared mode)', 
             dims: { model: 'bge', hasSynonym: false },
             stages: { filter: { offsetMs: 0, ms: 10 } },
             detail: {}
+          },
+          {
+            domain: 'dataset.search',
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error',
+            status: 'error',
+            totalMs: 50,
+            dims: {
+              searchMode: 'embedding',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg'
+            },
+            stages: { vectorPipeline: { offsetMs: 0, ms: 10 } },
+            detail: {}
+          },
+          {
+            domain: 'dataset.search',
+            createTime: baseTime,
+            expireAt: createFutureExpireAt(baseTime),
+            reason: 'error',
+            status: 'error',
+            totalMs: 50,
+            dims: {
+              searchMode: 'embedding',
+              indexScale: 's_10k',
+              usingReRank: false,
+              usingExtension: false,
+              searchEngine: 'pg'
+            },
+            stages: { filter: { offsetMs: 0, ms: 10, endOffsetMs: Infinity } },
+            detail: {}
           }
         ]) {
           expect(() => CreateOpsPerfEventWriteSchema.parse(badRawEvent)).toThrow();
         }
+        const allEventStages = Object.fromEntries(
+          Object.keys(DatasetSearchEventStagesSchema.shape).map((key) => [
+            key,
+            { offsetMs: 0, ms: 10 }
+          ])
+        );
+        const parsedAllStagesEvent = CreateOpsPerfEventWriteSchema.parse({
+          domain: 'dataset.search',
+          createTime: baseTime,
+          expireAt: createFutureExpireAt(baseTime),
+          reason: 'sample',
+          status: 'ok',
+          totalMs: 50,
+          dims: {
+            searchMode: 'embedding',
+            indexScale: 's_10k',
+            usingReRank: false,
+            usingExtension: false,
+            searchEngine: 'pg'
+          },
+          stages: allEventStages,
+          detail: {}
+        });
+        expect(Object.keys(parsedAllStagesEvent.stages)).toEqual(
+          Object.keys(DatasetSearchEventStagesSchema.shape)
+        );
         expect(await repo.findPage({ domain: 'dataset.embedding', startTime: baseTime })).toEqual({
           total: 0,
           list: []

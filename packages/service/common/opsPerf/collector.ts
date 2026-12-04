@@ -15,14 +15,14 @@ import {
   addHistogramValue,
   computeIntervalUnionMs
 } from '@fastgpt/global/common/opsPerf/histogram';
-import type {
-  DatasetEmbeddingMetrics,
-  DatasetQueryExtensionMetrics,
-  DatasetRerankMetrics,
-  DatasetSearchBucketStages,
-  DatasetSearchMetrics,
-  OpsPerfDomainPayloadMap,
-  OpsPerfEventStageTiming
+import {
+  DatasetEmbeddingMetricsSchema,
+  DatasetQueryExtensionMetricsSchema,
+  DatasetRerankMetricsSchema,
+  DatasetSearchBucketStagesSchema,
+  DatasetSearchMetricsSchema,
+  type OpsPerfDomainPayloadMap,
+  type OpsPerfEventStageTiming
 } from '@fastgpt/global/common/opsPerf/type';
 import { isValidEntityId, normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
@@ -44,58 +44,18 @@ const NORMAL_EVENT_SAMPLE_RATE = 0.02;
 const MAX_NORMAL_SAMPLE_EVENTS_PER_WINDOW = 200;
 const ALLOWED_ERROR_CODES = new Set<string>(OpsPerfErrorCodeValues);
 
-const DATASET_SEARCH_BUCKET_STAGE_KEYS: Readonly<Record<keyof DatasetSearchBucketStages, true>> = {
-  queryExtension: true,
-  imageCaption: true,
-  filter: true,
-  embeddingApi: true,
-  vectorRoute: true,
-  vectorLeaseWait: true,
-  vectorRecall: true,
-  vectorHydrate: true,
-  fullTextRecall: true,
-  fullTextHydrate: true,
-  rerank: true,
-  postProcess: true,
-  vectorPipeline: true,
-  fullTextPipeline: true,
-  dbPipeline: true
+const createAllowedKeyGuard = <TShape extends z.ZodRawShape>(
+  schema: z.ZodObject<TShape>
+): ((key: string) => key is keyof TShape & string) => {
+  const allowedKeys = new Set<string>(Object.keys(schema.shape));
+  return (key: string): key is keyof TShape & string => allowedKeys.has(key);
 };
 
-const DATASET_SEARCH_METRIC_KEYS: Readonly<Record<keyof DatasetSearchMetrics, true>> = {
-  rerankFallbackCount: true,
-  pgHnswCount: true,
-  pgExactCount: true,
-  totalDatasetCount: true,
-  totalResultCount: true,
-  totalEmbeddingTokens: true,
-  totalRerankTokens: true,
-  droppedEventCount: true
-};
-
-const DATASET_EMBEDDING_METRIC_KEYS: Readonly<Record<keyof DatasetEmbeddingMetrics, true>> = {
-  totalInputs: true,
-  totalTokens: true
-};
-
-const DATASET_RERANK_METRIC_KEYS: Readonly<Record<keyof DatasetRerankMetrics, true>> = {
-  fallbackCount: true,
-  totalCandidates: true,
-  totalInputTokens: true
-};
-
-const DATASET_QUERY_EXT_METRIC_KEYS: Readonly<Record<keyof DatasetQueryExtensionMetrics, true>> = {
-  invalidJsonCount: true,
-  totalInputTokens: true,
-  totalOutputTokens: true,
-  totalEmbeddingTokens: true,
-  totalGeneratedQueries: true
-};
-
-const hasAllowedKey = <K extends string>(
-  allowed: Readonly<Record<K, true>>,
-  key: string
-): key is K => Object.hasOwn(allowed, key);
+const isDatasetSearchBucketStageKey = createAllowedKeyGuard(DatasetSearchBucketStagesSchema);
+const isDatasetSearchMetricKey = createAllowedKeyGuard(DatasetSearchMetricsSchema);
+const isDatasetEmbeddingMetricKey = createAllowedKeyGuard(DatasetEmbeddingMetricsSchema);
+const isDatasetRerankMetricKey = createAllowedKeyGuard(DatasetRerankMetricsSchema);
+const isDatasetQueryExtMetricKey = createAllowedKeyGuard(DatasetQueryExtensionMetricsSchema);
 
 export type BufferedBucketEntry = z.output<typeof MergeOpsPerfBucketItemWriteSchema>;
 export type BufferedEventEntry = z.output<typeof CreateOpsPerfEventWriteSchema>;
@@ -252,12 +212,12 @@ const createBufferedBucketEntry = (params: {
 
 const accumulateAllowedMetrics = <K extends string>(
   target: Partial<Record<K, number>>,
-  allowedKeys: Readonly<Record<K, true>>,
+  isAllowedKey: (key: string) => key is K,
   rawMetrics: Partial<Record<string, number>>
 ) => {
   for (const [metricKey, delta] of Object.entries(rawMetrics)) {
     if (
-      !hasAllowedKey(allowedKeys, metricKey) ||
+      !isAllowedKey(metricKey) ||
       typeof delta !== 'number' ||
       !Number.isFinite(delta) ||
       delta <= 0
@@ -355,7 +315,7 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
           stageMs: number;
           stageErrors: number;
         }) => {
-          if (!hasAllowedKey(DATASET_SEARCH_BUCKET_STAGE_KEYS, stageKey)) return;
+          if (!isDatasetSearchBucketStageKey(stageKey)) return;
           const stageAccum =
             searchBucketStages[stageKey] ??
             (searchBucketStages[stageKey] = {
@@ -421,16 +381,16 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
       if (input.metrics) {
         switch (bucket.domain) {
           case 'dataset.search':
-            accumulateAllowedMetrics(bucket.metrics, DATASET_SEARCH_METRIC_KEYS, input.metrics);
+            accumulateAllowedMetrics(bucket.metrics, isDatasetSearchMetricKey, input.metrics);
             break;
           case 'dataset.embedding':
-            accumulateAllowedMetrics(bucket.metrics, DATASET_EMBEDDING_METRIC_KEYS, input.metrics);
+            accumulateAllowedMetrics(bucket.metrics, isDatasetEmbeddingMetricKey, input.metrics);
             break;
           case 'dataset.rerank':
-            accumulateAllowedMetrics(bucket.metrics, DATASET_RERANK_METRIC_KEYS, input.metrics);
+            accumulateAllowedMetrics(bucket.metrics, isDatasetRerankMetricKey, input.metrics);
             break;
           case 'dataset.queryExtension':
-            accumulateAllowedMetrics(bucket.metrics, DATASET_QUERY_EXT_METRIC_KEYS, input.metrics);
+            accumulateAllowedMetrics(bucket.metrics, isDatasetQueryExtMetricKey, input.metrics);
             break;
         }
       }
@@ -449,33 +409,12 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
         rand < NORMAL_EVENT_SAMPLE_RATE &&
         state.normalSamplesInWindow < MAX_NORMAL_SAMPLE_EVENTS_PER_WINDOW
       ) {
-        state.normalSamplesInWindow += 1;
         return 'sample';
       }
       return undefined;
     })();
 
     if (!reason) return;
-
-    if (state.events.length >= MAX_EVENT_BUFFER_SIZE) {
-      // 优先丢弃已有普通采样点，保底异常/降级样本不因正常采样爆仓而丢失
-      if (reason === 'sample') {
-        state.droppedEvents += 1;
-        requestHighWatermarkFlush(state);
-        return;
-      }
-      const sampleIdx = state.events.findIndex((item) => item.reason === 'sample');
-      if (sampleIdx !== -1) {
-        state.events.splice(sampleIdx, 1);
-      } else {
-        state.droppedEvents += 1;
-        if (bucket && bucket.domain === 'dataset.search') {
-          bucket.metrics.droppedEventCount = (bucket.metrics.droppedEventCount ?? 0) + 1;
-        }
-        requestHighWatermarkFlush(state);
-        return;
-      }
-    }
 
     const resourceIds = (input.resourceIds ?? []).filter(Boolean);
     const validTeamId =
@@ -534,6 +473,30 @@ export const enqueueOpsPerfRecord = <D extends OpsPerfDomain>(
         issues: parsedEvent.error.issues
       });
       return;
+    }
+
+    // 仅在写契约校验通过后，才提交采样名额扣减、容量淘汰与入队状态变更，防止被拒输入污染存量样本。
+    if (state.events.length >= MAX_EVENT_BUFFER_SIZE) {
+      // 优先丢弃已有普通采样点，保底异常/降级样本不因正常采样爆仓而丢失
+      if (reason === 'sample') {
+        state.droppedEvents += 1;
+        requestHighWatermarkFlush(state);
+        return;
+      }
+      const sampleIdx = state.events.findIndex((item) => item.reason === 'sample');
+      if (sampleIdx !== -1) {
+        state.events.splice(sampleIdx, 1);
+      } else {
+        state.droppedEvents += 1;
+        if (bucket && bucket.domain === 'dataset.search') {
+          bucket.metrics.droppedEventCount = (bucket.metrics.droppedEventCount ?? 0) + 1;
+        }
+        requestHighWatermarkFlush(state);
+        return;
+      }
+    }
+    if (reason === 'sample') {
+      state.normalSamplesInWindow += 1;
     }
 
     state.events.push(parsedEvent.data);

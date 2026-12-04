@@ -703,4 +703,103 @@ describe('opsPerf context and collector', () => {
     await opsPerfTimerProcess();
     expect(getOpsPerfBufferSnapshotForTest().timerStarted).toBe(false);
   });
+
+  it('does not consume sample quota or evict valid buffered events when incoming payload fails validation', () => {
+    const dims = {
+      searchMode: 'embedding' as const,
+      indexScale: 's_10k' as const,
+      usingReRank: false,
+      usingExtension: false,
+      searchEngine: 'pg' as const
+    };
+
+    // 1. 同一刷盘窗口内先送入 200 条会触发写契约校验失败的普通采样记录，不应占用普通样本名额
+    for (let i = 0; i < 200; i++) {
+      enqueueOpsPerfRecord({
+        domain: 'dataset.search',
+        force: true,
+        totalMs: 40,
+        status: 'ok',
+        randomValue: 0,
+        dims,
+        detail: { resultCount: -1 }
+      });
+    }
+    expect(getOpsPerfBufferSnapshotForTest().events).toHaveLength(0);
+
+    enqueueOpsPerfRecord({
+      domain: 'dataset.search',
+      force: true,
+      totalMs: 42,
+      status: 'ok',
+      randomValue: 0,
+      dims,
+      detail: { resultCount: 3 }
+    });
+    expect(getOpsPerfBufferSnapshotForTest().events).toHaveLength(1);
+    expect(getOpsPerfBufferSnapshotForTest().events[0]?.detail).toEqual({ resultCount: 3 });
+
+    // 2. 满队列（1 条正常样本 + 499 条异常事件）时送入校验失败的异常事件，不得淘汰既有正常样本
+    resetOpsPerfBufferForTest({ autoFlushOnHighWatermark: false });
+    enqueueOpsPerfRecord({
+      domain: 'dataset.search',
+      force: true,
+      totalMs: 30,
+      status: 'ok',
+      randomValue: 0,
+      dims,
+      detail: { resultCount: 5 }
+    });
+    for (let i = 0; i < 499; i++) {
+      enqueueOpsPerfRecord({
+        domain: 'dataset.search',
+        force: true,
+        totalMs: 100,
+        status: 'error',
+        errorCode: 'EMBEDDING_ERROR',
+        dims
+      });
+    }
+    expect(getOpsPerfBufferSnapshotForTest().events).toHaveLength(500);
+
+    enqueueOpsPerfRecord({
+      domain: 'dataset.search',
+      force: true,
+      totalMs: 120,
+      status: 'error',
+      errorCode: 'EMBEDDING_ERROR',
+      dims,
+      detail: { resultCount: -1 }
+    });
+    const afterRejectedSnapshot = getOpsPerfBufferSnapshotForTest();
+    expect(afterRejectedSnapshot.events).toHaveLength(500);
+    expect(afterRejectedSnapshot.events[0]?.reason).toBe('sample');
+    expect(afterRejectedSnapshot.events[0]?.detail).toEqual({ resultCount: 5 });
+    expect(afterRejectedSnapshot.buckets[0]?.metrics.droppedEventCount).toBeUndefined();
+
+    // 3. 随后送入 1 条合法异常事件时，正常淘汰原有普通样本；若全为异常样本再收到非法输入仍不计入丢弃缺口
+    enqueueOpsPerfRecord({
+      domain: 'dataset.search',
+      force: true,
+      totalMs: 130,
+      status: 'error',
+      errorCode: 'EMBEDDING_ERROR',
+      dims,
+      detail: { resultCount: 0 }
+    });
+    const afterAcceptedError = getOpsPerfBufferSnapshotForTest();
+    expect(afterAcceptedError.events).toHaveLength(500);
+    expect(afterAcceptedError.events.every((item) => item.reason === 'error')).toBe(true);
+
+    enqueueOpsPerfRecord({
+      domain: 'dataset.search',
+      force: true,
+      totalMs: 140,
+      status: 'error',
+      errorCode: 'EMBEDDING_ERROR',
+      dims,
+      detail: { resultCount: -1 }
+    });
+    expect(getOpsPerfBufferSnapshotForTest().buckets[0]?.metrics.droppedEventCount).toBeUndefined();
+  });
 });

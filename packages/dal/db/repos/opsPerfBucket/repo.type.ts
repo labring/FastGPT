@@ -12,7 +12,8 @@ import {
   DatasetRerankMetricsSchema,
   DatasetSearchBucketStagesSchema,
   DatasetSearchMetricsSchema,
-  OpsPerfHistogramSchema
+  OpsPerfHistogramSchema,
+  OpsPerfTotalStatsSchema
 } from '@fastgpt/global/common/opsPerf/type';
 import { EntityIdSchema } from '@fastgpt/global/common/string/entityId';
 import { optionalNullToUndefined } from '@fastgpt/global/common/zod';
@@ -31,7 +32,7 @@ import {
   EmptyObjectReadSchema,
   EmptyObjectWriteSchema,
   toNullishOptionalObjectReadSchema,
-  withSafeOwnKeys,
+  withStrictDerivedValues,
   withStrictSafeWriteObject
 } from '../_shared/opsPerf';
 
@@ -123,39 +124,16 @@ export const OpsPerfBucketDomainReadSchema = z.discriminatedUnion('domain', [
 ]);
 export type OpsPerfBucketDomainDTO = z.infer<typeof OpsPerfBucketDomainReadSchema>;
 
-const OpsPerfBucketStageWriteSchema = withSafeOwnKeys(
-  z
-    .object({
-      count: z.number().nonnegative().finite(),
-      errorCount: z.number().nonnegative().finite(),
-      sumMs: z.number().nonnegative().finite(),
-      maxMs: z.number().nonnegative().finite(),
-      hist: createSafePathRecordSchema(z.number().nonnegative().finite()).default(() => ({}))
-    })
-    .strict()
+const OpsPerfBucketStageWriteSchema = withStrictSafeWriteObject(
+  OpsPerfTotalStatsSchema.extend({
+    hist: createSafePathRecordSchema(z.number().nonnegative().finite()).default(() => ({}))
+  })
 );
 
-const DatasetSearchBucketStagesWriteSchema = withSafeOwnKeys(
-  z
-    .object({
-      queryExtension: OpsPerfBucketStageWriteSchema.optional(),
-      imageCaption: OpsPerfBucketStageWriteSchema.optional(),
-      filter: OpsPerfBucketStageWriteSchema.optional(),
-      embeddingApi: OpsPerfBucketStageWriteSchema.optional(),
-      vectorRoute: OpsPerfBucketStageWriteSchema.optional(),
-      vectorLeaseWait: OpsPerfBucketStageWriteSchema.optional(),
-      vectorRecall: OpsPerfBucketStageWriteSchema.optional(),
-      vectorHydrate: OpsPerfBucketStageWriteSchema.optional(),
-      fullTextRecall: OpsPerfBucketStageWriteSchema.optional(),
-      fullTextHydrate: OpsPerfBucketStageWriteSchema.optional(),
-      rerank: OpsPerfBucketStageWriteSchema.optional(),
-      postProcess: OpsPerfBucketStageWriteSchema.optional(),
-      vectorPipeline: OpsPerfBucketStageWriteSchema.optional(),
-      fullTextPipeline: OpsPerfBucketStageWriteSchema.optional(),
-      dbPipeline: OpsPerfBucketStageWriteSchema.optional()
-    })
-    .strict()
-);
+const DatasetSearchBucketStagesWriteSchema = withStrictDerivedValues({
+  sourceSchema: DatasetSearchBucketStagesSchema,
+  entrySchema: OpsPerfBucketStageWriteSchema
+});
 
 const DatasetSearchMetricsWriteSchema = withStrictSafeWriteObject(DatasetSearchMetricsSchema);
 const DatasetEmbeddingMetricsWriteSchema = withStrictSafeWriteObject(DatasetEmbeddingMetricsSchema);

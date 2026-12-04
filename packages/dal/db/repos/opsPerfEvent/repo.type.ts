@@ -32,7 +32,7 @@ import {
   EmptyObjectReadSchema,
   EmptyObjectWriteSchema,
   toNullishOptionalObjectReadSchema,
-  withSafeOwnKeys,
+  withStrictDerivedValues,
   withStrictSafeWriteObject
 } from '../_shared/opsPerf';
 
@@ -112,34 +112,12 @@ export const OpsPerfEventDomainReadSchema = z.discriminatedUnion('domain', [
 ]);
 export type OpsPerfEventDomainDTO = z.infer<typeof OpsPerfEventDomainReadSchema>;
 
-const OpsPerfEventStageTimingWriteSchema = withStrictSafeWriteObject(
-  z.object({
-    offsetMs: OpsPerfEventStageTimingSchema.shape.offsetMs.finite(),
-    ms: OpsPerfEventStageTimingSchema.shape.ms.finite(),
-    endOffsetMs: OpsPerfEventStageTimingSchema.shape.endOffsetMs.unwrap().finite().optional(),
-    callCount: OpsPerfEventStageTimingSchema.shape.callCount,
-    errorCount: OpsPerfEventStageTimingSchema.shape.errorCount
-  })
-);
+const OpsPerfEventStageTimingWriteSchema = withStrictSafeWriteObject(OpsPerfEventStageTimingSchema);
 
-const DatasetSearchEventStagesWriteSchema = withSafeOwnKeys(
-  z
-    .object({
-      queryExtension: OpsPerfEventStageTimingWriteSchema.optional(),
-      imageCaption: OpsPerfEventStageTimingWriteSchema.optional(),
-      filter: OpsPerfEventStageTimingWriteSchema.optional(),
-      embeddingApi: OpsPerfEventStageTimingWriteSchema.optional(),
-      vectorRoute: OpsPerfEventStageTimingWriteSchema.optional(),
-      vectorLeaseWait: OpsPerfEventStageTimingWriteSchema.optional(),
-      vectorRecall: OpsPerfEventStageTimingWriteSchema.optional(),
-      vectorHydrate: OpsPerfEventStageTimingWriteSchema.optional(),
-      fullTextRecall: OpsPerfEventStageTimingWriteSchema.optional(),
-      fullTextHydrate: OpsPerfEventStageTimingWriteSchema.optional(),
-      rerank: OpsPerfEventStageTimingWriteSchema.optional(),
-      postProcess: OpsPerfEventStageTimingWriteSchema.optional()
-    })
-    .strict()
-);
+const DatasetSearchEventStagesWriteSchema = withStrictDerivedValues({
+  sourceSchema: DatasetSearchEventStagesSchema,
+  entrySchema: OpsPerfEventStageTimingWriteSchema
+});
 
 const DatasetSearchEventDetailWriteSchema = withStrictSafeWriteObject(
   DatasetSearchEventDetailSchema
