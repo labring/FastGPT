@@ -7,6 +7,7 @@ import {
   type DatasetConfigAuditValueSource
 } from '@fastgpt/global/core/dataset/audit/constants/config';
 import { isEqual } from 'lodash-es';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import type { CollectionTagValueType } from '@fastgpt/global/core/dataset/type';
 import { isCollectionTagValue } from '@fastgpt/global/core/dataset/tagUtils';
 
@@ -217,7 +218,7 @@ export const diffCollectionTags = ({
     const map = new Map<string, Set<string>>();
     for (const item of items) {
       if (!isCollectionTagValue(item)) continue;
-      const tagId = String(item.tagId);
+      const tagId = normalizeEntityId(String(item.tagId));
       const values = map.get(tagId) ?? new Set<string>();
       for (const value of Array.isArray(item.value) ? item.value : [item.value]) {
         values.add(JSON.stringify(value));

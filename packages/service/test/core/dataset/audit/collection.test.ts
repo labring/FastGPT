@@ -7,9 +7,10 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { AuditResourceTypeEnum } from '@fastgpt/global/support/user/audit/type';
 
-const { mockGetDatasetCollectionPaths, mockFindTagsByIds } = vi.hoisted(() => ({
+const { mockGetDatasetCollectionPaths, mockFindTagNamesByDatasetAndIds } = vi.hoisted(() => ({
   mockGetDatasetCollectionPaths: vi.fn<() => Promise<unknown[]>>(),
-  mockFindTagsByIds: vi.fn<DatasetCollectionTagV2Repository['findByIds']>()
+  mockFindTagNamesByDatasetAndIds:
+    vi.fn<DatasetCollectionTagV2Repository['findNamesByDatasetAndIds']>()
 }));
 
 vi.mock('@fastgpt/service/core/dataset/collection/paths', () => ({
@@ -22,7 +23,7 @@ vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
   return createDatasetCollectionTagV2ContainerMock(
     await importOriginal<typeof import('@fastgpt/dal/db/container')>(),
     {
-      findByIds: mockFindTagsByIds
+      findNamesByDatasetAndIds: mockFindTagNamesByDatasetAndIds
     }
   );
 });
@@ -207,7 +208,7 @@ describe('buildCollectionExportAuditLog', () => {
 
 describe('buildCollectionTagAuditLogs', () => {
   beforeEach(() => {
-    mockFindTagsByIds.mockReset();
+    mockFindTagNamesByDatasetAndIds.mockReset();
   });
 
   it('returns empty without querying tags when no tag changed', async () => {
@@ -225,18 +226,14 @@ describe('buildCollectionTagAuditLogs', () => {
     });
 
     expect(logs).toEqual([]);
-    expect(mockFindTagsByIds).not.toHaveBeenCalled();
+    expect(mockFindTagNamesByDatasetAndIds).not.toHaveBeenCalled();
   });
 
-  it('resolves tag names in one deduplicated query and falls back to tagId when missing or failed', async () => {
-    mockFindTagsByIds.mockResolvedValueOnce([
+  it('resolves tag names via findNamesByDatasetAndIds (including mixed-case OID) and falls back to tagId when missing or failed', async () => {
+    mockFindTagNamesByDatasetAndIds.mockResolvedValueOnce([
       {
-        _id: 'tag-1',
-        teamId: 'team-1',
-        datasetId: '507f1f77bcf86cd799439011',
-        tag: '部门',
-        tagType: DatasetCollectionTagTypeEnum.string,
-        fromMigration: false
+        _id: '507f1f77bcf86cd7994390aa',
+        tag: '部门'
       }
     ]);
 
@@ -251,16 +248,16 @@ describe('buildCollectionTagAuditLogs', () => {
             name: '新文件名.pdf',
             type: DatasetCollectionTypeEnum.file
           },
-          addedTagIds: ['tag-1', 'tag-missing'],
-          removedTagIds: ['tag-1']
+          addedTagIds: ['507F1F77BCF86CD7994390AA', 'tag-missing'],
+          removedTagIds: ['507F1F77BCF86CD7994390AA']
         }
       ]
     });
 
-    expect(mockFindTagsByIds).toHaveBeenCalledWith({
+    expect(mockFindTagNamesByDatasetAndIds).toHaveBeenCalledWith({
       teamId: 'team-1',
       datasetId: '507f1f77bcf86cd799439011',
-      ids: ['tag-1', 'tag-missing']
+      ids: ['507F1F77BCF86CD7994390AA', 'tag-missing']
     });
     expect(logs).toEqual([
       {
@@ -299,7 +296,7 @@ describe('buildCollectionTagAuditLogs', () => {
       }
     ]);
 
-    mockFindTagsByIds.mockRejectedValueOnce(new Error('db unavailable'));
+    mockFindTagNamesByDatasetAndIds.mockRejectedValueOnce(new Error('db unavailable'));
     const fallbackLogs = await buildCollectionTagAuditLogs({
       teamId: 'team-1',
       tmbId: 'tmb-1',

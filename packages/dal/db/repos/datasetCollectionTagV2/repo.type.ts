@@ -17,9 +17,18 @@ export type DbReadOptions = {
 
 export const DatasetCollectionTagTypeSchema = z.enum(DatasetCollectionTagTypeEnum);
 
+const LegacyTagOptionsReadSchema = z.preprocess((val) => {
+  if (val === null || val === undefined) return undefined;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    return trimmed ? [trimmed] : [];
+  }
+  return val;
+}, z.array(z.string()).optional());
+
 /**
  * `dataset_collection_tags_v2` 全字段读模型（读宽写严）：
- * 兼容历史缺少 `tagType`/`fromMigration` 或 `options: null` 的存量文档。
+ * 兼容历史缺少 `tagType`/`fromMigration` 或 `options: null` / 非空字符串脏数据的存量文档。
  */
 export const DatasetCollectionTagV2ReadSchema = z.object({
   _id: EntityIdSchema,
@@ -27,7 +36,7 @@ export const DatasetCollectionTagV2ReadSchema = z.object({
   datasetId: EntityIdSchema,
   tag: z.string(),
   tagType: nullishToDefault(DatasetCollectionTagTypeSchema, DatasetCollectionTagTypeEnum.string),
-  options: optionalNullToUndefined(z.array(z.string())),
+  options: LegacyTagOptionsReadSchema,
   fromMigration: nullishToDefault(z.boolean(), false)
 });
 export type DatasetCollectionTagV2Record = z.infer<typeof DatasetCollectionTagV2ReadSchema>;
@@ -38,6 +47,13 @@ export const DatasetCollectionTagV2NameReadSchema = DatasetCollectionTagV2ReadSc
   tag: true
 });
 export type DatasetCollectionTagV2NameRecord = z.infer<typeof DatasetCollectionTagV2NameReadSchema>;
+
+/** 标签类型校验用的窄投影读模型（仅含标签 ID 与类型）。 */
+export const DatasetCollectionTagV2TypeReadSchema = DatasetCollectionTagV2ReadSchema.pick({
+  _id: true,
+  tagType: true
+});
+export type DatasetCollectionTagV2TypeRecord = z.infer<typeof DatasetCollectionTagV2TypeReadSchema>;
 
 /** 检索过滤条件解析用的窄投影读模型。 */
 export const DatasetCollectionTagV2FilterReadSchema = DatasetCollectionTagV2ReadSchema.pick({
@@ -132,6 +148,7 @@ export type FindDatasetCollectionTagsV2ByIdsInput = {
 } & DbReadOptions;
 
 export type FindDatasetCollectionTagV2NamesByDatasetAndIdsInput = {
+  teamId?: string;
   datasetId: string;
   ids: readonly string[];
 } & DbReadOptions;
@@ -194,6 +211,11 @@ export type DatasetCollectionTagV2Repository = {
   findByIds: (
     input: FindDatasetCollectionTagsV2ByIdsInput
   ) => Promise<DatasetCollectionTagV2Record[]>;
+
+  /** 按标签 ID 集合查询标签 `_id` 与 `tagType`（写前校验与 append 类型校验专用）。 */
+  findTypesByIds: (
+    input: FindDatasetCollectionTagsV2ByIdsInput
+  ) => Promise<DatasetCollectionTagV2TypeRecord[]>;
 
   /** 在指定知识库下按标签 ID 集合查询标签 `_id` 与名称（集合标签展示解析专用）。 */
   findNamesByDatasetAndIds: (

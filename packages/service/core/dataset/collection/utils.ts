@@ -24,6 +24,7 @@ import {
 } from '@fastgpt/global/core/dataset/constants';
 import { readDatasetSourceRawText } from '../read';
 import { hashStr } from '@fastgpt/global/common/string/tools';
+import { normalizeEntityId } from '@fastgpt/global/common/string/entityId';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { createCollectionAndInsertData, delCollection } from './controller';
 import { enqueueDatasetTrainingBatch } from '../training/runtime';
@@ -150,13 +151,14 @@ export const deduplicateTagValues = async (
   const seen = new Map<string, string | number | string[]>();
   const deduped: CollectionTagValueType[] = [];
   for (const t of tags) {
-    if (seen.has(t.tagId)) {
-      if (!isSameTagValue(seen.get(t.tagId)!, t.value)) {
+    const normalizedTagId = normalizeEntityId(String(t.tagId));
+    if (seen.has(normalizedTagId)) {
+      if (!isSameTagValue(seen.get(normalizedTagId)!, t.value)) {
         throw DatasetErrEnum.tagValueInvalid;
       }
     } else {
-      seen.set(t.tagId, t.value);
-      deduped.push(t);
+      seen.set(normalizedTagId, t.value);
+      deduped.push({ ...t, tagId: normalizedTagId });
     }
   }
   return deduped;
@@ -343,10 +345,10 @@ export const collectionTagsToTagLabel = async ({
   return tags
     .map((tag) => {
       if (typeof tag === 'string') {
-        const tagName = tagsMap.get(tag);
+        const tagName = tagsMap.get(normalizeEntityId(tag));
         return tagName ?? null;
       }
-      const tagName = tagsMap.get(tag.tagId);
+      const tagName = tagsMap.get(normalizeEntityId(String(tag.tagId)));
       return tagName ? { tag: tagName, value: tag.value } : null;
     })
     .filter((item): item is CollectionTagLabelType => item !== null);

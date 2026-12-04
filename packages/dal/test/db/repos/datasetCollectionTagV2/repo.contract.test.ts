@@ -6,7 +6,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { createEntityId } from '@fastgpt/global/common/string/entityId';
 import { injectRepo } from '@fastgpt/dal/db/container';
-import { DbConfigurationError, DbUniqueConflictError } from '@fastgpt/dal/db/errors';
+import {
+  DbConfigurationError,
+  DbRecordCorruptedError,
+  DbUniqueConflictError
+} from '@fastgpt/dal/db/errors';
 import { inspectMongoIndexes } from '@fastgpt/dal/db/mongo/indexSync';
 import { closeDbRuntime, getDbRuntime } from '@fastgpt/dal/db/runtime';
 import {
@@ -64,7 +68,9 @@ describe('DatasetCollectionTagV2Repository Phase 1A dialect, schema purity & con
         () => repo.findByNames({ teamId: id, datasetId: id, tags: [] }),
         () => repo.findByIds({ teamId: id, datasetId: id, ids: [id] }),
         () => repo.findByIds({ teamId: id, datasetId: id, ids: [] }),
-        () => repo.findNamesByDatasetAndIds({ datasetId: id, ids: [id] }),
+        () => repo.findTypesByIds({ teamId: id, datasetId: id, ids: [id] }),
+        () => repo.findTypesByIds({ teamId: id, datasetId: id, ids: [] }),
+        () => repo.findNamesByDatasetAndIds({ teamId: id, datasetId: id, ids: [id] }),
         () => repo.findNamesByDatasetAndIds({ datasetId: 'bad', ids: [] }),
         () =>
           repo.findForCollectionFilter({
@@ -187,16 +193,88 @@ describe.each(
         tagType: DatasetCollectionTagTypeEnum.array
       })
     ).toEqual([carrier]);
+    const repoModel = getDbRuntime().bindMongoModel<
+      DatasetCollectionTagV2MongoDoc,
+      Model<DatasetCollectionTagV2MongoDoc>
+    >(datasetCollectionTagV2MongoCollection);
+    const findSpy = vi.spyOn(repoModel, 'find');
+    const typeRows = await repo.findTypesByIds({
+      teamId,
+      datasetId,
+      ids: [created._id, carrier._id, 'not-an-oid']
+    });
+    expect(typeRows).toHaveLength(2);
+    expect(typeRows).toEqual(
+      expect.arrayContaining([
+        { _id: created._id, tagType: DatasetCollectionTagTypeEnum.string },
+        { _id: carrier._id, tagType: DatasetCollectionTagTypeEnum.array }
+      ])
+    );
+    expect(findSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { _id: 1, tagType: 1 },
+      expect.anything()
+    );
+
+    const nameRows = await repo.findNamesByDatasetAndIds({
+      teamId,
+      datasetId,
+      ids: [created._id, carrier._id, 'legacy-non-oid']
+    });
+    expect(nameRows).toHaveLength(2);
+    expect(nameRows).toEqual(
+      expect.arrayContaining([
+        { _id: created._id, tag: 'security' },
+        { _id: carrier._id, tag: 'default_tag' }
+      ])
+    );
+    expect(findSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { _id: 1, tag: 1 },
+      expect.anything()
+    );
+    findSpy.mockRestore();
+
+    // 窄投影查询不得读取或校验无关字段（即使 options 损坏也不影响 findTypesByIds / findNamesByDatasetAndIds）
+    const corruptedOptId = createEntityId();
+    await ctx.insertRawRow({
+      table: datasetCollectionTagV2MongoCollection.name,
+      row: {
+        _id: new Types.ObjectId(corruptedOptId),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        tag: 'corrupted-options-tag',
+        tagType: DatasetCollectionTagTypeEnum.number,
+        options: 123,
+        fromMigration: false
+      }
+    });
+    await expect(repo.findById({ id: corruptedOptId, teamId, datasetId })).rejects.toBeInstanceOf(
+      DbRecordCorruptedError
+    );
+    expect(await repo.findByIds({ teamId, datasetId, ids: [corruptedOptId] })).toEqual([]);
+    expect(await repo.findTypesByIds({ teamId, datasetId, ids: [corruptedOptId] })).toEqual([
+      { _id: corruptedOptId, tagType: DatasetCollectionTagTypeEnum.number }
+    ]);
+    expect(
+      await repo.findNamesByDatasetAndIds({ teamId, datasetId, ids: [corruptedOptId] })
+    ).toEqual([{ _id: corruptedOptId, tag: 'corrupted-options-tag' }]);
+    await repo.deleteById({ id: corruptedOptId, teamId, datasetId });
 
     expect(
       await repo.findNamesByDatasetAndIds({
+        teamId: otherTeamId,
         datasetId,
-        ids: [created._id, carrier._id, 'legacy-non-oid']
+        ids: [created._id]
       })
-    ).toEqual([
-      { _id: created._id, tag: 'security' },
-      { _id: carrier._id, tag: 'default_tag' }
-    ]);
+    ).toEqual([]);
+    expect(
+      await repo.findNamesByDatasetAndIds({
+        teamId: 'invalid-team',
+        datasetId,
+        ids: [created._id]
+      })
+    ).toEqual([]);
 
     // findForCollectionFilter: 覆盖仅 tag、仅 fromMigration、以及两者组合
     expect(
@@ -269,7 +347,7 @@ describe.each(
       'legacy-c'
     ]);
 
-    // 验证历史脏数据 options: null 时执行 addOptions 不抛错并自愈修复
+    // 验证历史脏数据 options: null 与旧字符串 options 时执行 addOptions 不抛错并保留有效历史值
     await ctx.insertRawRow({
       table: datasetCollectionTagV2MongoCollection.name,
       row: {
@@ -299,7 +377,44 @@ describe.each(
       ]);
     }
 
-    // createMany + deleteByIds + deleteById + deleteByDatasets
+    await ctx.insertRawRow({
+      table: datasetCollectionTagV2MongoCollection.name,
+      row: {
+        _id: new Types.ObjectId(),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        tag: 'dirty-string-options',
+        tagType: DatasetCollectionTagTypeEnum.array,
+        options: 'kept-option',
+        fromMigration: false
+      }
+    });
+    const dirtyStrDoc = await repo.findByName({ teamId, datasetId, tag: 'dirty-string-options' });
+    expect(dirtyStrDoc?.options).toEqual(['kept-option']);
+    const listedWithDirtyStr = await repo.listByDataset({ teamId, datasetId });
+    expect(listedWithDirtyStr.find((doc) => doc.tag === 'dirty-string-options')?.options).toEqual([
+      'kept-option'
+    ]);
+    if (dirtyStrDoc) {
+      expect(
+        await repo.addOptions({
+          id: dirtyStrDoc._id,
+          teamId,
+          datasetId,
+          options: ['kept-option', 'appended-opt']
+        })
+      ).toBe(true);
+      expect((await repo.findById({ id: dirtyStrDoc._id, teamId, datasetId }))?.options).toEqual([
+        'kept-option',
+        'appended-opt'
+      ]);
+      const rawRepaired = await repoModel.collection.findOne({
+        _id: new Types.ObjectId(dirtyStrDoc._id)
+      });
+      expect(rawRepaired?.options).toEqual(['kept-option', 'appended-opt']);
+    }
+
+    // createMany 与 create 默认 options 形态保持一致（空数组 []）
     expect(
       await repo.createMany({
         items: [
@@ -315,6 +430,9 @@ describe.each(
       tags: ['batch-1', 'batch-2']
     });
     expect(batchDocs).toHaveLength(2);
+    expect(batchDocs.every((doc) => Array.isArray(doc.options) && doc.options.length === 0)).toBe(
+      true
+    );
 
     expect(
       await repo.deleteByIds({
@@ -327,7 +445,7 @@ describe.each(
     expect(await repo.deleteById({ id: batchDocs[1]._id, teamId, datasetId })).toBe(false);
 
     // deleteByDatasets 不会误删其他团队数据
-    expect(await repo.deleteByDatasets({ teamId, datasetIds: [datasetId] })).toBe(3);
+    expect(await repo.deleteByDatasets({ teamId, datasetIds: [datasetId] })).toBe(4);
     expect(
       await repo.findById({ id: otherTag._id, teamId: otherTeamId, datasetId: otherDatasetId })
     ).toEqual(otherTag);
@@ -355,6 +473,15 @@ describe.each(
       options: undefined,
       fromMigration: false
     });
+    expect(
+      DatasetCollectionTagV2ReadSchema.parse({
+        _id: new Types.ObjectId(id),
+        teamId: new Types.ObjectId(teamId),
+        datasetId: new Types.ObjectId(datasetId),
+        tag: 'legacy-string-opt',
+        options: ' kept-option '
+      }).options
+    ).toEqual(['kept-option']);
   });
 
   it('maps unique index violations to DbUniqueConflictError on create, createMany, and updateById (non-tx & tx rollback)', async () => {
@@ -773,7 +900,8 @@ describe('DatasetCollectionTagV2Repository MongoDB legacy upgrade, bidirectional
           () => repo.listByDataset({ teamId, datasetId, tx: obTx }),
           () => repo.findByNames({ teamId, datasetId, tags: [], tx: obTx }),
           () => repo.findByIds({ teamId, datasetId, ids: [], tx: obTx }),
-          () => repo.findNamesByDatasetAndIds({ datasetId, ids: [], tx: obTx }),
+          () => repo.findTypesByIds({ teamId, datasetId, ids: [], tx: obTx }),
+          () => repo.findNamesByDatasetAndIds({ teamId, datasetId, ids: [], tx: obTx }),
           () => repo.findForCollectionFilter({ teamId, datasetIds: [], tags: [], tx: obTx }),
           () => repo.create({ teamId, datasetId, tag: 'x', tx: obTx }),
           () => repo.createMany({ items: [], tx: obTx }),

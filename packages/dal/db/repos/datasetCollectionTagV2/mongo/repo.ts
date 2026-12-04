@@ -10,6 +10,7 @@ import {
   DatasetCollectionTagV2FilterReadSchema,
   DatasetCollectionTagV2NameReadSchema,
   DatasetCollectionTagV2ReadSchema,
+  DatasetCollectionTagV2TypeReadSchema,
   DatasetCollectionTagV2UpdateSchema,
   type AddDatasetCollectionTagV2OptionsInput,
   type CreateDatasetCollectionTagV2Input,
@@ -17,6 +18,7 @@ import {
   type DatasetCollectionTagV2FilterRecord,
   type DatasetCollectionTagV2NameRecord,
   type DatasetCollectionTagV2Record,
+  type DatasetCollectionTagV2TypeRecord,
   type DatasetCollectionTagV2Repository,
   type DeleteDatasetCollectionTagV2ByIdInput,
   type DeleteDatasetCollectionTagsV2ByDatasetsInput,
@@ -49,6 +51,11 @@ const DATASET_COLLECTION_TAG_V2_PROJECTION = {
 const DATASET_COLLECTION_TAG_V2_NAME_PROJECTION = {
   _id: 1,
   tag: 1
+} as const;
+
+const DATASET_COLLECTION_TAG_V2_TYPE_PROJECTION = {
+  _id: 1,
+  tagType: 1
 } as const;
 
 const DATASET_COLLECTION_TAG_V2_FILTER_PROJECTION = {
@@ -201,6 +208,25 @@ export class MongoDatasetCollectionTagV2Repository
     return this.parseList(rows);
   }
 
+  private buildByIdsFilter({
+    teamId,
+    datasetId,
+    ids,
+    tagType
+  }: Pick<FindDatasetCollectionTagsV2ByIdsInput, 'teamId' | 'datasetId' | 'ids' | 'tagType'>) {
+    const teamOid = this.tryOid(teamId);
+    const datasetOid = this.tryOid(datasetId);
+    const validIds = this.validUniqueOids(ids);
+    if (!teamOid || !datasetOid || validIds.length === 0) return null;
+
+    return {
+      _id: buildEqOrInFilter(validIds),
+      teamId: teamOid,
+      datasetId: datasetOid,
+      ...(tagType ? { tagType } : {})
+    };
+  }
+
   async findByIds({
     teamId,
     datasetId,
@@ -211,27 +237,36 @@ export class MongoDatasetCollectionTagV2Repository
     forcePrimary
   }: FindDatasetCollectionTagsV2ByIdsInput): Promise<DatasetCollectionTagV2Record[]> {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
-    const teamOid = this.tryOid(teamId);
-    const datasetOid = this.tryOid(datasetId);
-    const validIds = this.validUniqueOids(ids);
-    if (!teamOid || !datasetOid || validIds.length === 0) return [];
+    const filter = this.buildByIdsFilter({ teamId, datasetId, ids, tagType });
+    if (!filter) return [];
 
     const rows = await this.model
-      .find(
-        {
-          _id: buildEqOrInFilter(validIds),
-          teamId: teamOid,
-          datasetId: datasetOid,
-          ...(tagType ? { tagType } : {})
-        },
-        DATASET_COLLECTION_TAG_V2_PROJECTION,
-        readOpts
-      )
+      .find(filter, DATASET_COLLECTION_TAG_V2_PROJECTION, readOpts)
       .lean();
     return this.parseList(rows);
   }
 
+  async findTypesByIds({
+    teamId,
+    datasetId,
+    ids,
+    tagType,
+    tx,
+    useReadReplica,
+    forcePrimary
+  }: FindDatasetCollectionTagsV2ByIdsInput): Promise<DatasetCollectionTagV2TypeRecord[]> {
+    const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
+    const filter = this.buildByIdsFilter({ teamId, datasetId, ids, tagType });
+    if (!filter) return [];
+
+    const rows = await this.model
+      .find(filter, DATASET_COLLECTION_TAG_V2_TYPE_PROJECTION, readOpts)
+      .lean();
+    return this.parseList(rows, DatasetCollectionTagV2TypeReadSchema);
+  }
+
   async findNamesByDatasetAndIds({
+    teamId,
     datasetId,
     ids,
     tx,
@@ -241,14 +276,16 @@ export class MongoDatasetCollectionTagV2Repository
     DatasetCollectionTagV2NameRecord[]
   > {
     const readOpts = this.readOpts({ tx, useReadReplica, forcePrimary });
+    const teamOid = teamId !== undefined ? this.tryOid(teamId) : undefined;
     const datasetOid = this.tryOid(datasetId);
     const validIds = this.validUniqueOids(ids);
-    if (!datasetOid || validIds.length === 0) return [];
+    if ((teamId !== undefined && !teamOid) || !datasetOid || validIds.length === 0) return [];
 
     const rows = await this.model
       .find(
         {
           _id: buildEqOrInFilter(validIds),
+          ...(teamOid ? { teamId: teamOid } : {}),
           datasetId: datasetOid
         },
         DATASET_COLLECTION_TAG_V2_NAME_PROJECTION,
@@ -332,7 +369,7 @@ export class MongoDatasetCollectionTagV2Repository
       datasetId: this.oid(item.datasetId),
       tag: item.tag,
       tagType: item.tagType ?? DatasetCollectionTagTypeEnum.string,
-      ...(item.options !== undefined ? { options: item.options } : {}),
+      options: item.options ?? [],
       fromMigration: item.fromMigration ?? false
     }));
 
@@ -388,12 +425,50 @@ export class MongoDatasetCollectionTagV2Repository
     );
     if (res.matchedCount > 0) return true;
 
+    // 非数组历史脏数据：若原值为非空字符串先归一化为单元素数组并去重保留，否则安全重置后写入 cleanOptions
     const repaired = await this.model.updateOne(
       {
         ...scopeFilter,
         options: { $exists: true, $not: { $type: 'array' } }
       },
-      { $set: { options: cleanOptions } },
+      [
+        {
+          $set: {
+            options: {
+              $let: {
+                vars: {
+                  preserved: {
+                    $cond: [
+                      { $eq: [{ $type: '$options' }, 'string'] },
+                      {
+                        $let: {
+                          vars: { trimmed: { $trim: { input: '$options' } } },
+                          in: {
+                            $cond: [{ $ne: ['$$trimmed', ''] }, ['$$trimmed'], []]
+                          }
+                        }
+                      },
+                      []
+                    ]
+                  }
+                },
+                in: {
+                  $concatArrays: [
+                    '$$preserved',
+                    {
+                      $filter: {
+                        input: { $literal: cleanOptions },
+                        as: 'opt',
+                        cond: { $not: [{ $in: ['$$opt', '$$preserved'] }] }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
       txOpts
     );
     return repaired.matchedCount > 0;
