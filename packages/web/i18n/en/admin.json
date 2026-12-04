@@ -808,7 +808,7 @@
   "display_name_of_the_system_such_as_the_navbar_title_and_page": "Display name of the system, such as the navbar title and page title",
   "system_tools": "System Tools",
   "unified_prefix_for_generated_openapi_keys_default_fastgpt_ch": "Unified prefix for generated OpenAPI Keys (default fastgpt). Changes apply only to newly created keys; existing keys are unaffected.",
-  "system_wide_chat_requests_per_minute_limit_plan_limits_take": "System-wide chat requests per minute limit (plan limits take precedence when set)",
+  "system_wide_chat_requests_per_minute_limit_plan_limits_take": "Default chat requests per minute limit per Team; set to 0 for no limit (Team Plan QPM limits take precedence when configured)",
   "model_deprecation_chinese_template": "Model Deprecation",
   "binding_notification_chinese_template": "Binding Notification",
   "end_time": "End Time",

@@ -813,7 +813,7 @@
   "display_name_of_the_system_such_as_the_navbar_title_and_page": "Sistemin dışarıya gösterilen adı; örneğin gezinme çubuğu başlığı, web sayfası Title'ı vb.",
   "system_tools": "Sistem araçları",
   "unified_prefix_for_generated_openapi_keys_default_fastgpt_ch": "Sistemin oluşturduğu OpenAPI anahtarlarının ortak öneki (varsayılan fastgpt). Değişiklik yalnızca sonradan oluşturulan API anahtarlarına uygulanır, önceden oluşturulmuş anahtarlar etkilenmez.",
-  "system_wide_chat_requests_per_minute_limit_plan_limits_take": "Sistem düzeyinde dakika başına sohbet isteği sınırı (kullanıcının planında ayrı bir sınır varsa plan sınırı öncelikli uygulanır)",
+  "system_wide_chat_requests_per_minute_limit_plan_limits_take": "Takım başına dakika başına varsayılan sohbet isteği sınırı; 0 sınırsızdır (takım planında ayrı bir QPM sınırı varsa plan sınırı öncelikli uygulanır)",
   "model_deprecation_chinese_template": "Model kullanımdan kaldırma bildirimi",
   "binding_notification_chinese_template": "Bağlama bildirimi",
   "end_time": "Bitiş zamanı",

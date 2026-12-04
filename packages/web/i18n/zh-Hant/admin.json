@@ -808,7 +808,7 @@
   "display_name_of_the_system_such_as_the_navbar_title_and_page": "系統對外展示的名稱，如導覽列標題、網頁 Title 等",
   "system_tools": "系統工具",
   "unified_prefix_for_generated_openapi_keys_default_fastgpt_ch": "系統產生 OpenAPI Key 時的統一前綴（預設 fastgpt）。修改僅對後續新建立的 API Key 生效，已產生的歷史 Key 不受影響。",
-  "system_wide_chat_requests_per_minute_limit_plan_limits_take": "系統級對話每分鐘請求量上限（若用戶套餐有獨立限制則優先執行套餐限制）",
+  "system_wide_chat_requests_per_minute_limit_plan_limits_take": "單個團隊每分鐘預設對話請求上限，設為 0 表示不限流（若團隊套餐已設定獨立 QPM 限制則優先依套餐執行）",
   "model_deprecation_chinese_template": "模型下架通知",
   "binding_notification_chinese_template": "綁定通知",
   "end_time": "結束時間",
