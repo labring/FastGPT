@@ -19,7 +19,7 @@ import { MongoDatasetTraining } from '@fastgpt/service/core/dataset/training/sch
 import { UsageItemTypeEnum, UsageSourceEnum } from '@fastgpt/global/support/wallet/usage/constants';
 import { createTrainingUsage } from '@fastgpt/service/support/wallet/usage/controller';
 import { MongoUsageItem } from '@fastgpt/service/support/wallet/usage/usageItemSchema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import { findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { getRootUser } from '@test/datas/users';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
 import { Call } from '@test/utils/request';
@@ -177,10 +177,10 @@ describe('POST /api/core/dataset/training/rebuildEmbedding', () => {
     // 审计在重建任务落库后异步写入：正文用模型展示名，内部 ID 单独保留以便排查改名。
     await vi.waitFor(
       async () => {
-        const logs = await MongoTeamAudit.find({
+        const logs = await findTeamAuditDocs({
           teamId: root.teamId,
           event: 'dataset.index.rebuild'
-        }).lean();
+        });
         expect(logs).toHaveLength(1);
         expect(logs[0].metadata).toEqual(
           expect.objectContaining({

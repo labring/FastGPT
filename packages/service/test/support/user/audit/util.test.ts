@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import type { TeamAuditDTO, TeamAuditRepository } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
+import { CreateTeamAuditWriteSchema } from '@fastgpt/dal/db/repos/teamAudit/repo.type';
 import { AuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
-import { addAuditLog, addAuditLogs } from '@fastgpt/service/support/user/audit/util';
+import { createTeamAuditContainerMock } from '@test/utils/teamAuditFixture';
 import {
   AuditResourceSchema,
   AuditResourceTypeEnum,
@@ -17,6 +18,18 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { DatasetCollectionTypeEnum, DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 
+const auditRepoMocks = vi.hoisted(() => ({
+  create: vi.fn<TeamAuditRepository['create']>(),
+  insertMany: vi.fn<TeamAuditRepository['insertMany']>()
+}));
+
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@fastgpt/dal/db/container')>();
+  return createTeamAuditContainerMock(actual, auditRepoMocks);
+});
+
+import { addAuditLog, addAuditLogs } from '@fastgpt/service/support/user/audit/util';
+
 vi.unmock('@fastgpt/service/support/user/audit/util');
 
 const input = {
@@ -26,35 +39,39 @@ const input = {
   params: { teamName: 'Team', oldOwnerName: 'Old owner', newOwnerName: 'New owner' }
 };
 
-const mockAuditDoc = new MongoTeamAudit({
+const mockAuditDto: TeamAuditDTO = {
+  _id: '68ad85a7463006c963799a06',
   teamId: '68ad85a7463006c963799a05',
   tmbId: '68ad85a7463006c963799a05',
-  event: AuditEventEnum.TRANSFER_TEAM_OWNERSHIP
-});
-
-const createSpy = () =>
-  vi
-    .spyOn(MongoTeamAudit, 'create')
-    .mockResolvedValue([mockAuditDoc] as Awaited<ReturnType<typeof MongoTeamAudit.create>>);
+  timestamp: new Date('2026-01-01T00:00:00.000Z'),
+  event: AuditEventEnum.TRANSFER_TEAM_OWNERSHIP,
+  metadata: {}
+};
 
 describe('addAuditLog', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    auditRepoMocks.create.mockResolvedValue(mockAuditDto);
+    auditRepoMocks.insertMany.mockResolvedValue(undefined);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
   it('writes audit metadata', async () => {
-    const create = createSpy();
     await expect(addAuditLog(input)).resolves.toBeUndefined();
-    expect(create).toHaveBeenCalledWith({
-      teamId: input.teamId,
-      tmbId: input.tmbId,
-      event: input.event,
-      metadata: input.params
+    expect(auditRepoMocks.create).toHaveBeenCalledWith({
+      data: {
+        teamId: input.teamId,
+        tmbId: input.tmbId,
+        event: input.event,
+        metadata: input.params
+      }
     });
   });
 
   it('writes structured resources separately from display metadata', async () => {
-    const create = createSpy();
     const resources = [
       buildAppAuditResource({
         _id: '68ad85a7463006c963799a05',
@@ -66,17 +83,18 @@ describe('addAuditLog', () => {
 
     await addAuditLog({ ...input, resources });
 
-    expect(create).toHaveBeenCalledWith({
-      teamId: input.teamId,
-      tmbId: input.tmbId,
-      event: input.event,
-      resources,
-      metadata: input.params
+    expect(auditRepoMocks.create).toHaveBeenCalledWith({
+      data: {
+        teamId: input.teamId,
+        tmbId: input.tmbId,
+        event: input.event,
+        resources,
+        metadata: input.params
+      }
     });
   });
 
   it('writes a system-scoped audit without a member ID', async () => {
-    const create = createSpy();
     const params = { name: 'System', datasetName: 'Dataset', datasetType: 'dataset' };
 
     await expect(
@@ -88,36 +106,41 @@ describe('addAuditLog', () => {
       })
     ).resolves.toBeUndefined();
 
-    expect(create).toHaveBeenCalledWith({
-      teamId: input.teamId,
-      scope: 'system',
-      event: AuditEventEnum.CREATE_DATASET,
-      metadata: params
+    expect(auditRepoMocks.create).toHaveBeenCalledWith({
+      data: {
+        teamId: input.teamId,
+        scope: 'system',
+        event: AuditEventEnum.CREATE_DATASET,
+        metadata: params
+      }
     });
   });
 
   it('retries temporary write failures', async () => {
-    const create = createSpy().mockRejectedValueOnce(new Error('temporary failure'));
+    auditRepoMocks.create.mockRejectedValueOnce(new Error('temporary failure'));
     await expect(addAuditLog(input)).resolves.toBeUndefined();
-    expect(create).toHaveBeenCalledTimes(2);
+    expect(auditRepoMocks.create).toHaveBeenCalledTimes(2);
   });
 
   it('handles exhausted retries internally', async () => {
-    const create = vi.spyOn(MongoTeamAudit, 'create').mockRejectedValue(new Error('unavailable'));
+    auditRepoMocks.create.mockRejectedValue(new Error('unavailable'));
     await expect(addAuditLog(input)).resolves.toBeUndefined();
-    expect(create).toHaveBeenCalledTimes(4);
+    expect(auditRepoMocks.create).toHaveBeenCalledTimes(4);
   });
 });
 
 describe('addAuditLogs', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    auditRepoMocks.create.mockResolvedValue(mockAuditDto);
+    auditRepoMocks.insertMany.mockResolvedValue(undefined);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
   it('preserves resource associations and accepts entries without resources in one batch', async () => {
-    const insertMany = vi
-      .spyOn(MongoTeamAudit, 'insertMany')
-      .mockResolvedValue([] as Awaited<ReturnType<typeof MongoTeamAudit.insertMany>>);
     const resources = [
       buildDatasetAuditResource({
         _id: '68ad85a7463006c963799a05',
@@ -134,8 +157,8 @@ describe('addAuditLogs', () => {
 
     await addAuditLogs([{ ...input, resources }, input]);
 
-    expect(insertMany).toHaveBeenCalledWith(
-      [
+    expect(auditRepoMocks.insertMany).toHaveBeenCalledWith({
+      items: [
         {
           teamId: input.teamId,
           tmbId: input.tmbId,
@@ -149,17 +172,14 @@ describe('addAuditLogs', () => {
           event: input.event,
           metadata: input.params
         }
-      ],
-      { ordered: true }
-    );
+      ]
+    });
   });
 
   it('skips an empty batch', async () => {
-    const insertMany = vi.spyOn(MongoTeamAudit, 'insertMany');
-
     await expect(addAuditLogs([])).resolves.toBeUndefined();
 
-    expect(insertMany).not.toHaveBeenCalled();
+    expect(auditRepoMocks.insertMany).not.toHaveBeenCalled();
   });
 });
 
@@ -210,23 +230,26 @@ describe('audit resource associations', () => {
       })!
     ];
 
-    const audit = new MongoTeamAudit({
+    const parsedAudit = CreateTeamAuditWriteSchema.safeParse({
       teamId: objectId,
       tmbId: objectId,
       event: AuditEventEnum.LOGIN,
       resources: structured
     });
-    await expect(audit.validate()).resolves.toBeUndefined();
-    expect(audit.toObject().resources?.[1].type).toBe(AuditResourceTypeEnum.tool);
-    expect(audit.toObject().resources?.[2].type).toBe(AuditResourceTypeEnum.appFolder);
-    expect(audit.toObject().resources?.[3].type).toBe(AuditResourceTypeEnum.toolFolder);
-    expect(audit.toObject().resources?.[6].collectionType).toBe(DatasetCollectionTypeEnum.file);
-    expect(audit.toObject().resources?.[7].type).toBe(AuditResourceTypeEnum.collectionFolder);
-    expect(audit.toObject().resources?.[10]).toEqual({
+    expect(parsedAudit.success).toBe(true);
+    if (!parsedAudit.success) {
+      throw new Error('Expected structured resources to parse');
+    }
+    expect(parsedAudit.data.resources?.[1].type).toBe(AuditResourceTypeEnum.tool);
+    expect(parsedAudit.data.resources?.[2].type).toBe(AuditResourceTypeEnum.appFolder);
+    expect(parsedAudit.data.resources?.[3].type).toBe(AuditResourceTypeEnum.toolFolder);
+    expect(parsedAudit.data.resources?.[6].collectionType).toBe(DatasetCollectionTypeEnum.file);
+    expect(parsedAudit.data.resources?.[7].type).toBe(AuditResourceTypeEnum.collectionFolder);
+    expect(parsedAudit.data.resources?.[10]).toEqual({
       type: AuditResourceTypeEnum.enterprise,
       name: 'Acme Corp'
     });
-    expect(audit.toObject().resources?.[11].deleted).toBe(true);
+    expect(parsedAudit.data.resources?.[11].deleted).toBe(true);
 
     expect(
       buildEntityAuditResource({ type: AuditResourceTypeEnum.member, name: '   ' })
@@ -257,13 +280,16 @@ describe('audit resource associations', () => {
       }
     ]);
 
-    const legacyAudit = new MongoTeamAudit({
+    const legacyAudit = CreateTeamAuditWriteSchema.safeParse({
       teamId: objectId,
       tmbId: objectId,
       event: AuditEventEnum.LOGIN
     });
-    await expect(legacyAudit.validate()).resolves.toBeUndefined();
-    expect(legacyAudit.toObject().resources).toBeUndefined();
+    expect(legacyAudit.success).toBe(true);
+    if (!legacyAudit.success) {
+      throw new Error('Expected legacy audit payload without resources to parse');
+    }
+    expect(legacyAudit.data.resources).toBeUndefined();
   });
 
   it.each([
@@ -288,15 +314,15 @@ describe('audit resource associations', () => {
       name: 'Agents Dir',
       currentType: AuditResourceTypeEnum.toolFolder
     }
-  ])('rejects an invalid resource item %j', async (resource) => {
+  ])('rejects an invalid resource item %j', (resource) => {
     expect(AuditResourceSchema.safeParse(resource).success).toBe(false);
-    const audit = new MongoTeamAudit({
+    const parsed = CreateTeamAuditWriteSchema.safeParse({
       teamId: objectId,
       tmbId: objectId,
       event: AuditEventEnum.LOGIN,
       resources: [resource]
     });
 
-    await expect(audit.validate()).rejects.toThrow();
+    expect(parsed.success).toBe(false);
   });
 });

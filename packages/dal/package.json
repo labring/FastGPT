@@ -106,6 +106,8 @@
     "./db/repos/s3Ttl/repo.type": "./db/repos/s3Ttl/repo.type.ts",
     "./db/repos/s3UploadSession/repo": "./db/repos/s3UploadSession/repo.ts",
     "./db/repos/s3UploadSession/repo.type": "./db/repos/s3UploadSession/repo.type.ts",
+    "./db/repos/teamAudit/repo": "./db/repos/teamAudit/repo.ts",
+    "./db/repos/teamAudit/repo.type": "./db/repos/teamAudit/repo.type.ts",
     "./db/repos/teamInstalledPlugin/repo": "./db/repos/teamInstalledPlugin/repo.ts",
     "./db/repos/teamInstalledPlugin/repo.type": "./db/repos/teamInstalledPlugin/repo.type.ts",
     "./db/repos/teamMember/repo": "./db/repos/teamMember/repo.ts",

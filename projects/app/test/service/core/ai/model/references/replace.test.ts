@@ -44,7 +44,7 @@ import { MongoDatasetData } from '@fastgpt/service/core/dataset/data/schema';
 import * as datasetEntity from '@fastgpt/service/core/dataset/entity';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
 import * as modelAuth from '@fastgpt/service/support/permission/model/auth';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import { findOneTeamAuditDoc, findTeamAuditDocs } from '@test/utils/teamAuditFixture';
 import { MongoTeamMember } from '@fastgpt/service/support/user/team/teamMemberSchema';
 import { getRootUser, getUser } from '@test/datas/users';
 import { addModelTestModel, getModelTestDefaults } from '@test/modelCache';
@@ -532,10 +532,10 @@ describe('replace team model references', () => {
       String(ready.collection._id)
     ]);
     await vi.waitFor(async () => {
-      const audit = await MongoTeamAudit.findOne({
+      const audit = await findOneTeamAuditDoc({
         teamId: actor.teamId,
         event: 'dataset.index.rebuild'
-      }).lean();
+      });
       expect(audit?.metadata).toMatchObject({
         datasetName: '完成索引',
         oldModelId: disabledEmbedding.modelId,
@@ -906,7 +906,7 @@ describe('replace team model references', () => {
     });
     expect(datasetTrainingMQService.enqueueBatch).not.toHaveBeenCalled();
     await expect(
-      MongoTeamAudit.findOne({ teamId, event: AuditEventEnum.REPLACE_MODEL_REFERENCES }).lean()
+      findOneTeamAuditDoc({ teamId, event: AuditEventEnum.REPLACE_MODEL_REFERENCES })
     ).resolves.toMatchObject({
       metadata: {
         result: 'partial',
@@ -986,10 +986,10 @@ describe('replace team model references', () => {
     // 初始化和两个批次各检查一次，两次应用发布前还要分别复验。
     expect(authSpy).toHaveBeenCalledTimes(5);
     await expect(replaceTeamModelReferences(actor, body)).resolves.toEqual({ completed: true });
-    const summaries = await MongoTeamAudit.find({
+    const summaries = await findTeamAuditDocs({
       teamId: actor.teamId,
       event: AuditEventEnum.REPLACE_MODEL_REFERENCES
-    }).lean();
+    });
     expect(summaries).toHaveLength(1);
     expect(String(summaries[0].tmbId)).toBe(actor.tmbId);
     expect(summaries[0].timestamp).toBeInstanceOf(Date);
@@ -1001,16 +1001,16 @@ describe('replace team model references', () => {
     });
 
     await vi.waitFor(async () => {
-      const appAudits = await MongoTeamAudit.find({
+      const appAudits = await findTeamAuditDocs({
         teamId: actor.teamId,
         event: AuditEventEnum.PUBLISH_APP
-      }).lean();
+      });
       expect(appAudits).toHaveLength(2);
 
-      const datasetAudits = await MongoTeamAudit.find({
+      const datasetAudits = await findTeamAuditDocs({
         teamId: actor.teamId,
         event: DatasetAuditEventEnum.DATASET_CONFIG_UPDATE
-      }).lean();
+      });
       expect(datasetAudits).toHaveLength(3);
     });
   });

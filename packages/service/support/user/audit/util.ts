@@ -2,7 +2,8 @@ import { AppTypeEnum } from '@fastgpt/global/core/app/constants';
 import { DatasetTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { AgentSkillTypeEnum } from '@fastgpt/global/core/ai/skill/constants';
 import { i18nT } from '@fastgpt/global/common/i18n/utils';
-import { MongoTeamAudit } from './schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { TeamAuditRepoToken } from '@fastgpt/dal/db/repos/teamAudit/repo';
 import { getLogger, LogCategories } from '../../../common/logger';
 import type {
   AdminAuditEventEnum,
@@ -116,12 +117,24 @@ export function addAuditLog<T extends AuditEventEnum | AdminAuditEventEnum | Dat
   const { teamId, tmbId, scope, event, resources, params } = input;
 
   return retryFn(async () => {
-    await MongoTeamAudit.create({
-      ...(scope === 'system' ? { scope } : { ...(scope ? { scope } : {}), tmbId }),
-      teamId,
-      event,
-      ...(resources ? { resources } : {}),
-      metadata: params
+    await injectRepo(TeamAuditRepoToken).create({
+      data:
+        input.scope === 'system'
+          ? {
+              teamId,
+              scope: 'system',
+              event,
+              ...(resources ? { resources } : {}),
+              metadata: params
+            }
+          : {
+              teamId,
+              tmbId: input.tmbId,
+              ...(input.scope ? { scope: input.scope } : {}),
+              event,
+              ...(resources ? { resources } : {}),
+              metadata: params
+            }
     });
   }).catch((error) => {
     logger.error('Audit log write failed', { error, teamId, tmbId, scope, event });
@@ -134,16 +147,15 @@ export const addAuditLogs = async (logs: AuditLogInput[]): Promise<void> => {
 
   try {
     await retryFn(async () => {
-      await MongoTeamAudit.insertMany(
-        logs.map(({ tmbId, teamId, event, resources, params }) => ({
+      await injectRepo(TeamAuditRepoToken).insertMany({
+        items: logs.map(({ tmbId, teamId, event, resources, params }) => ({
           tmbId,
           teamId,
           event,
           ...(resources ? { resources } : {}),
           metadata: params
-        })),
-        { ordered: true }
-      );
+        }))
+      });
     });
   } catch (error) {
     logger.error('Batch audit log write failed', { error, count: logs.length });

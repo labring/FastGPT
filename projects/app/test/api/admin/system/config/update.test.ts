@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import {
+  countTeamAuditDocs,
+  findOneTeamAuditDoc,
+  findTeamAuditDocs
+} from '@test/utils/teamAuditFixture';
 import * as auditUtils from '@fastgpt/service/support/user/audit/util';
 import { AdminAuditEventEnum } from '@fastgpt/global/support/user/audit/constants';
 import { ApiRequestInputParseError } from '@fastgpt/service/common/zod/requestParseError';
@@ -157,9 +161,9 @@ describe('instance config update API', () => {
       overrides: { name: 'Committed name' }
     });
     await vi.waitFor(async () => {
-      const audit = await MongoTeamAudit.findOne({
+      const audit = await findOneTeamAuditDoc({
         event: AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG
-      }).lean();
+      });
       expect(audit).toMatchObject({ metadata: { name: 'root' } });
       expect(String(audit?.teamId)).toBe(mocks.teamId);
       expect(String(audit?.tmbId)).toBe(mocks.tmbId);
@@ -264,7 +268,7 @@ describe('instance config update API', () => {
       overrides: { favicon: '/api/system/img/avatar/team/current.png' }
     });
     expect(
-      await MongoTeamAudit.countDocuments({ event: AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG })
+      await countTeamAuditDocs({ event: AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG })
     ).toBe(0);
   });
 
@@ -316,7 +320,7 @@ describe('instance config update API', () => {
     });
     await vi.waitFor(async () => {
       expect(
-        await MongoTeamAudit.countDocuments({
+        await countTeamAuditDocs({
           event: AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG
         })
       ).toBe(1);
@@ -388,9 +392,9 @@ describe('instance config update API', () => {
     ).not.toHaveProperty('documentParse.customPdf.key');
 
     await vi.waitFor(async () => {
-      const auditLogs = await MongoTeamAudit.find({
+      const auditLogs = await findTeamAuditDocs({
         event: AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG
-      }).lean();
+      });
       expect(auditLogs).toHaveLength(4);
       for (const audit of auditLogs) {
         expect(String(audit.teamId)).toBe(mocks.teamId);
@@ -461,7 +465,7 @@ describe('instance config update API', () => {
     });
     expect(auditSpy).toHaveBeenCalledOnce();
     expect(
-      await MongoTeamAudit.countDocuments({ event: AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG })
+      await countTeamAuditDocs({ event: AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG })
     ).toBe(0);
   });
 
@@ -525,7 +529,7 @@ describe('instance config update API', () => {
     expect((await MongoSystemInstanceConfig.findOne({ domain: 'auth' }).lean())?.revision).toBe(1);
     await vi.waitFor(async () => {
       expect(
-        await MongoTeamAudit.countDocuments({
+        await countTeamAuditDocs({
           event: AdminAuditEventEnum.ADMIN_UPDATE_SYSTEM_CONFIG
         })
       ).toBe(1);

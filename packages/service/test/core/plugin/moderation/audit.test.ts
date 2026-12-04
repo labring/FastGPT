@@ -7,7 +7,11 @@ import {
   ModerationRiskActionEnum
 } from '@fastgpt/global/core/plugin/moderation/constants';
 import { DefaultSystemModerationPolicy } from '@fastgpt/global/core/plugin/moderation/type';
-import { MongoTeamAudit } from '@fastgpt/service/support/user/audit/schema';
+import {
+  clearTeamAuditCollection,
+  countTeamAuditDocs,
+  findTeamAuditDocs
+} from '@test/utils/teamAuditFixture';
 import { MongoSystemModerationPlugin } from '@fastgpt/service/core/plugin/moderation/schema';
 import { MongoSystemInstanceConfig } from '@fastgpt/service/common/system/systemInstanceConfig/schema';
 import * as remoteModeration from '@fastgpt/service/thirdProvider/fastgptPlugin/moderation';
@@ -32,7 +36,7 @@ const operator = {
 describe('moderation admin audit helpers', () => {
   beforeEach(async () => {
     await Promise.all([
-      MongoTeamAudit.deleteMany({}),
+      clearTeamAuditCollection(),
       MongoSystemModerationPlugin.deleteMany({}),
       MongoSystemInstanceConfig.deleteMany({ domain: 'moderationPolicy' })
     ]);
@@ -155,7 +159,7 @@ describe('moderation admin audit helpers', () => {
         snapshot: { prevPolicy: DefaultSystemModerationPolicy },
         nextPolicy: DefaultSystemModerationPolicy
       });
-      expect(await MongoTeamAudit.countDocuments({})).toBe(0);
+      expect(await countTeamAuditDocs({})).toBe(0);
     });
 
     it('logs only plugin enablement when turning moderation on without changing hooks or strategy', async () => {
@@ -177,7 +181,7 @@ describe('moderation admin audit helpers', () => {
         });
       await recordModerationPolicyAudit({ operator, snapshot, nextPolicy });
 
-      const logs = await MongoTeamAudit.find({}).sort({ _id: 1 }).lean();
+      const logs = await findTeamAuditDocs({}, { sort: { _id: 1 } });
       expect(logs).toHaveLength(1);
       expect(logs[0]).toMatchObject({
         event: AdminAuditEventEnum.ADMIN_ENABLE_MODERATION_PLUGIN,
@@ -224,7 +228,7 @@ describe('moderation admin audit helpers', () => {
         });
       await recordModerationPolicyAudit({ operator, snapshot, nextPolicy });
 
-      const logs = await MongoTeamAudit.find({}).sort({ _id: 1 }).lean();
+      const logs = await findTeamAuditDocs({}, { sort: { _id: 1 } });
       expect(logs.map((item) => ({ event: item.event, metadata: item.metadata }))).toEqual([
         {
           event: AdminAuditEventEnum.ADMIN_DISABLE_MODERATION_PLUGIN,
@@ -264,7 +268,7 @@ describe('moderation admin audit helpers', () => {
         });
       await recordModerationPolicyAudit({ operator, snapshot, nextPolicy });
 
-      const logs = await MongoTeamAudit.find({}).lean();
+      const logs = await findTeamAuditDocs({});
       expect(logs).toHaveLength(1);
       expect(logs[0]).toMatchObject({
         event: AdminAuditEventEnum.ADMIN_DISABLE_MODERATION_PLUGIN,
@@ -300,7 +304,7 @@ describe('moderation admin audit helpers', () => {
         nextEnabled: true
       });
 
-      const logs = await MongoTeamAudit.find({}).sort({ _id: 1 }).lean();
+      const logs = await findTeamAuditDocs({}, { sort: { _id: 1 } });
       expect(logs.map((item) => ({ event: item.event, metadata: item.metadata }))).toEqual([
         {
           event: AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_PLUGIN_CONFIG,
@@ -336,7 +340,7 @@ describe('moderation admin audit helpers', () => {
         nextEnabled: false
       });
 
-      const logs = await MongoTeamAudit.find({}).lean();
+      const logs = await findTeamAuditDocs({});
       expect(logs).toHaveLength(1);
       expect(logs[0]).toMatchObject({
         event: AdminAuditEventEnum.ADMIN_DISABLE_MODERATION_PLUGIN,
@@ -362,9 +366,9 @@ describe('moderation admin audit helpers', () => {
         pluginId: 'active-plugin',
         secretsUpdated: true
       });
-      const updatedLogs = await MongoTeamAudit.find({
+      const updatedLogs = await findTeamAuditDocs({
         event: AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_PLUGIN_CONFIG
-      }).lean();
+      });
       expect(updatedLogs).toHaveLength(1);
       expect(updatedLogs[0].metadata).toEqual({ pluginName: '远程解析名称' });
     });
@@ -416,7 +420,7 @@ describe('moderation admin audit helpers', () => {
         nextEnabled: second.autoEnabled ? true : undefined
       });
 
-      const logs = await MongoTeamAudit.find({}).sort({ _id: 1 }).lean();
+      const logs = await findTeamAuditDocs({}, { sort: { _id: 1 } });
       expect(logs.map(({ event, metadata }) => ({ event, metadata }))).toEqual([
         {
           event: AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_PLUGIN_CONFIG,
@@ -574,7 +578,7 @@ describe('moderation admin audit helpers', () => {
         const disable = AdminAuditEventEnum.ADMIN_DISABLE_MODERATION_PLUGIN;
         const enable = AdminAuditEventEnum.ADMIN_ENABLE_MODERATION_PLUGIN;
         const policyUpdate = AdminAuditEventEnum.ADMIN_UPDATE_MODERATION_POLICY;
-        const logs = await MongoTeamAudit.find({}).sort({ _id: 1 }).lean();
+        const logs = await findTeamAuditDocs({}, { sort: { _id: 1 } });
         expect(logs.map(({ event, metadata }) => ({ event, metadata }))).toEqual([
           { event: disable, metadata: { pluginName: 'A' } },
           { event: enable, metadata: { pluginName: 'B' } },
@@ -627,7 +631,7 @@ describe('moderation admin audit helpers', () => {
         snapshot: auditSnapshot
       });
 
-      const logs = await MongoTeamAudit.find({}).sort({ _id: 1 }).lean();
+      const logs = await findTeamAuditDocs({}, { sort: { _id: 1 } });
       expect(logs.map((item) => ({ event: item.event, metadata: item.metadata }))).toEqual([
         {
           event: AdminAuditEventEnum.ADMIN_DISABLE_MODERATION_PLUGIN,
@@ -650,7 +654,7 @@ describe('moderation admin audit helpers', () => {
         operator,
         pluginId: 'inactive-plugin'
       });
-      expect(await MongoTeamAudit.countDocuments({})).toBe(0);
+      expect(await countTeamAuditDocs({})).toBe(0);
 
       vi.spyOn(lifecycle, 'getRetainedModerationDetail').mockRejectedValueOnce(new Error('pruned'));
       vi.spyOn(remoteModeration, 'getModerationPluginDetail').mockRejectedValueOnce(
@@ -662,7 +666,7 @@ describe('moderation admin audit helpers', () => {
         snapshot: { wasEnabled: false }
       });
 
-      const logs = await MongoTeamAudit.find({}).lean();
+      const logs = await findTeamAuditDocs({});
       expect(logs).toHaveLength(1);
       expect(logs[0]).toMatchObject({
         event: AdminAuditEventEnum.ADMIN_UNINSTALL_MODERATION_PLUGIN,
@@ -797,7 +801,7 @@ describe('moderation admin audit helpers', () => {
           activePluginId: undefined
         });
 
-        const logs = await MongoTeamAudit.find({}).sort({ _id: 1 }).lean();
+        const logs = await findTeamAuditDocs({}, { sort: { _id: 1 } });
         expect(logs.map(({ event, metadata }) => ({ event, metadata }))).toEqual([
           {
             event: AdminAuditEventEnum.ADMIN_ENABLE_MODERATION_PLUGIN,
@@ -832,14 +836,14 @@ describe('moderation admin audit helpers', () => {
         operator: undefined,
         pluginId: 'restored-plugin'
       });
-      expect(await MongoTeamAudit.countDocuments({})).toBe(0);
+      expect(await countTeamAuditDocs({})).toBe(0);
 
       await recordModerationRestoreAudit({
         operator,
         pluginId: 'restored-plugin'
       });
 
-      const logs = await MongoTeamAudit.find({}).lean();
+      const logs = await findTeamAuditDocs({});
       expect(logs).toHaveLength(1);
       expect(logs[0]).toMatchObject({
         event: AdminAuditEventEnum.ADMIN_INSTALL_MODERATION_PLUGIN,
@@ -866,7 +870,7 @@ describe('moderation admin audit helpers', () => {
         lang: 'zh-CN'
       });
 
-      const logs = await MongoTeamAudit.find({}).lean();
+      const logs = await findTeamAuditDocs({});
       expect(logs).toHaveLength(1);
       expect(logs[0]).toMatchObject({
         event: AdminAuditEventEnum.ADMIN_INSTALL_MODERATION_PLUGIN,
