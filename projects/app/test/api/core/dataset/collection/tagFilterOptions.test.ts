@@ -5,8 +5,9 @@ import {
   DatasetCollectionTypeEnum
 } from '@fastgpt/global/core/dataset/constants';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { MongoDataset } from '@fastgpt/service/core/dataset/schema';
-import { MongoDatasetCollectionTagsV2 } from '@fastgpt/service/core/dataset/tag/schemaV2';
 import { getRootUser } from '@test/datas/users';
 import { Call } from '@test/utils/request';
 import { describe, expect, it } from 'vitest';
@@ -22,21 +23,20 @@ describe('collection tag filter options and listV2 tagFilters', () => {
       agentModel: 'test'
     });
 
-    const [docType, version] = await MongoDatasetCollectionTagsV2.create([
-      {
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        tag: '文档类型',
-        tagType: DatasetCollectionTagTypeEnum.array,
-        options: ['PRD', 'unused']
-      },
-      {
-        teamId: root.teamId,
-        datasetId: dataset._id,
-        tag: '版本',
-        tagType: DatasetCollectionTagTypeEnum.number
-      }
-    ]);
+    const tagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+    const docType = await tagV2Repo.create({
+      teamId: root.teamId,
+      datasetId: String(dataset._id),
+      tag: '文档类型',
+      tagType: DatasetCollectionTagTypeEnum.array,
+      options: ['PRD', 'unused']
+    });
+    const version = await tagV2Repo.create({
+      teamId: root.teamId,
+      datasetId: String(dataset._id),
+      tag: '版本',
+      tagType: DatasetCollectionTagTypeEnum.number
+    });
 
     await MongoDatasetCollection.create([
       {

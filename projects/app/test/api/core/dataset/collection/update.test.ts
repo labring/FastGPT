@@ -8,7 +8,8 @@ import type {
   CollectionTagValueType,
   DatasetCollectionTagType
 } from '@fastgpt/global/core/dataset/type';
-import { MongoDatasetCollectionTagsV2 } from '@fastgpt/service/core/dataset/tag/schemaV2';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import {
   ManageRoleVal,
   PerResourceTypeEnum,
@@ -614,9 +615,9 @@ describe('update collection tag audit', () => {
     const context = await fixture();
     const { actor, file, datasetId, grant } = context;
     await grant(String(file._id), ManageRoleVal);
-    const tag = await MongoDatasetCollectionTagsV2.create({
+    const tag = await injectRepo(DatasetCollectionTagV2RepoToken).create({
       teamId: actor.teamId,
-      datasetId,
+      datasetId: String(datasetId),
       tag: '部门',
       tagType
     });
@@ -711,9 +712,9 @@ describe('update collection tag audit', () => {
 
   it('重命名与替换标签合并提交时同时记录属性、新增和移除', async () => {
     const { actor, file, datasetId } = await tagFixture({ initialValue: '研发部' });
-    await MongoDatasetCollectionTagsV2.create({
+    await injectRepo(DatasetCollectionTagV2RepoToken).create({
       teamId: actor.teamId,
-      datasetId,
+      datasetId: String(datasetId),
       tag: '优先级',
       tagType: 'string'
     });
@@ -751,11 +752,10 @@ describe('update collection tag audit', () => {
     });
 
     expect(result.code).toBe(200);
-    const carrier = await MongoDatasetCollectionTagsV2.findOne({
+    const carrier = await injectRepo(DatasetCollectionTagV2RepoToken).findMigrationCarrier({
       teamId: actor.teamId,
-      datasetId: file.datasetId,
-      fromMigration: true
-    }).lean();
+      datasetId: String(file.datasetId)
+    });
     expect(carrier).not.toBeNull();
     await vi.waitFor(async () => {
       const logs = await MongoTeamAudit.find({ teamId: actor.teamId }).lean();

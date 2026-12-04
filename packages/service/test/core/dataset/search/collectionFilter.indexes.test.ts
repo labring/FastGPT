@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Types } from '@fastgpt/service/common/mongo';
 import { MongoIndexManager } from '@fastgpt/service/common/mongo/indexManager';
 import { MongoDatasetCollection } from '@fastgpt/service/core/dataset/collection/schema';
-import { MongoDatasetCollectionTagsV2 } from '@fastgpt/service/core/dataset/tag/schemaV2';
+import { getDatasetCollectionTagV2Collection } from '@test/utils/datasetCollectionTagV2Fixture';
 import {
   checkValue,
   filterCollectionByKeyValueTags,
@@ -66,7 +66,7 @@ describe('collection filters with consolidated indexes', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it('preserves legacy values, OR/negative and empty-array semantics while narrowing positive candidates', async () => {
-    await MongoDatasetCollectionTagsV2.collection.insertMany(
+    await getDatasetCollectionTagV2Collection().insertMany(
       tagDefinitions.map((tag) => ({ ...tag, teamId, datasetId }))
     );
     const docs = Array.from({ length: 2000 }, (_, i) => ({

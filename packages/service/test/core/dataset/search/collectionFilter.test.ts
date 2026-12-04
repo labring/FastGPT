@@ -1,16 +1,30 @@
+import type {
+  DatasetCollectionTagV2FilterRecord,
+  DatasetCollectionTagV2Repository
+} from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo.type';
+import { DatasetCollectionTagTypeEnum } from '@fastgpt/global/core/dataset/constants';
 import { setTestProLicense } from '../../../utils/instanceConfig';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const collectionFindMock = vi.hoisted(() => vi.fn());
-const tagFindMock = vi.hoisted(() => vi.fn());
+const tagFindMock = vi.hoisted(() =>
+  vi.fn<DatasetCollectionTagV2Repository['findForCollectionFilter']>()
+);
 
 vi.mock('@fastgpt/service/core/dataset/collection/schema', () => ({
   DatasetColCollectionName: 'dataset_collections',
   MongoDatasetCollection: { find: collectionFindMock }
 }));
-vi.mock('@fastgpt/service/core/dataset/tag/schemaV2', () => ({
-  MongoDatasetCollectionTagsV2: { find: tagFindMock }
-}));
+vi.mock('@fastgpt/dal/db/container', async (importOriginal) => {
+  const { createDatasetCollectionTagV2ContainerMock } =
+    await import('@test/utils/datasetCollectionTagV2Fixture');
+  return createDatasetCollectionTagV2ContainerMock(
+    await importOriginal<typeof import('@fastgpt/dal/db/container')>(),
+    {
+      findForCollectionFilter: tagFindMock
+    }
+  );
+});
 
 import {
   checkValue,
@@ -23,14 +37,32 @@ const findResult = (data: unknown[]) => {
   return chain;
 };
 
+type MockTagInput = {
+  _id: string;
+  datasetId: string;
+  tag: string;
+  tagType: DatasetCollectionTagV2FilterRecord['tagType'] | string;
+  fromMigration?: boolean;
+};
+
+const toFilterRecord = (tag: MockTagInput): DatasetCollectionTagV2FilterRecord => ({
+  _id: tag._id,
+  datasetId: tag.datasetId,
+  tag: tag.tag,
+  tagType:
+    Object.values(DatasetCollectionTagTypeEnum).find((t) => t === tag.tagType) ??
+    DatasetCollectionTagTypeEnum.string,
+  fromMigration: tag.fromMigration ?? false
+});
+
 const mockTagsAndCollections = ({
   tags = [],
   collections = []
 }: {
-  tags?: any[];
+  tags?: MockTagInput[];
   collections?: any[];
 }) => {
-  tagFindMock.mockReturnValue({ lean: vi.fn().mockResolvedValue(tags) });
+  tagFindMock.mockResolvedValue(tags.map(toFilterRecord));
   collectionFindMock.mockImplementation((query?: any) => {
     let result = collections;
     if (query?._id?.$in) {
@@ -231,13 +263,9 @@ describe('filterCollectionByKeyValueTags', () => {
       ],
       'dataset-2': [{ _id: 'd2-untagged', tags: [] }]
     };
-    tagFindMock.mockReturnValue({
-      lean: vi
-        .fn()
-        .mockResolvedValue([
-          { _id: 'tag-num', datasetId: 'dataset-1', tag: 'count', tagType: 'number' }
-        ])
-    });
+    tagFindMock.mockResolvedValue([
+      toFilterRecord({ _id: 'tag-num', datasetId: 'dataset-1', tag: 'count', tagType: 'number' })
+    ]);
     collectionFindMock.mockImplementation((query?: any) => {
       let result = collectionsByDataset[String(query?.datasetId)] ?? [];
       if (query?._id?.$in) {

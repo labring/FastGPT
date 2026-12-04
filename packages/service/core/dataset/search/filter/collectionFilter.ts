@@ -5,8 +5,9 @@ import {
   type DatasetTagCompareOp
 } from '@fastgpt/global/core/dataset/constants';
 import { formatCollectionFilterMatchParam } from '@fastgpt/global/core/dataset/search/tagFilter';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { MongoDatasetCollection } from '../../collection/schema';
-import { MongoDatasetCollectionTagsV2 } from '../../tag/schemaV2';
 import { isCollectionTagValue } from '@fastgpt/global/core/dataset/tagUtils';
 import { readFromSecondary } from '../../../../common/mongo/utils';
 import { applySharedCollectionMetadataFilters } from './shared';
@@ -225,18 +226,14 @@ export async function filterCollectionByKeyValueTags({
   if (tagNames.size === 0) return undefined;
 
   const hasMigrationCondition = tagNames.has(FROM_MIGRATION_CARRIER);
-  const tagDocs = await MongoDatasetCollectionTagsV2.find(
-    {
-      teamId,
-      datasetId: { $in: datasetIds },
-      $or: [
-        { tag: { $in: [...tagNames] } },
-        ...(hasMigrationCondition ? [{ fromMigration: true }] : [])
-      ]
-    },
-    '_id datasetId tag tagType fromMigration',
-    { ...readFromSecondary }
-  ).lean();
+  const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+  const tagDocs = await datasetCollectionTagV2Repo.findForCollectionFilter({
+    teamId,
+    datasetIds,
+    tags: [...tagNames],
+    includeMigrationCarrier: hasMigrationCondition,
+    useReadReplica: true
+  });
 
   const datasetTagMap = new Map<string, Map<string, { id: string; type: string }>>();
   for (const dsId of datasetIds) {

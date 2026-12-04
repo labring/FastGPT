@@ -7,6 +7,7 @@ import { APP_REGISTRATION_OCEANBASE_DDL } from './appRegistration/oceanbase/tabl
 import { chatInputGuideMongoCollection } from './chatInputGuide/mongo/schema';
 import { countLimitMongoCollection } from './countLimit/mongo/schema';
 import { datasetCollectionTagMongoCollection } from './datasetCollectionTag/mongo/schema';
+import { datasetCollectionTagV2MongoCollection } from './datasetCollectionTagV2/mongo/schema';
 import { datasetQaTrainingMongoCollection } from './datasetQaTraining/mongo/schema';
 import { datasetSynonymMongoCollection } from './datasetSynonym/mongo/schema';
 import { datasetSynonymMappingMongoCollection } from './datasetSynonymMapping/mongo/schema';
@@ -38,6 +39,7 @@ export const coreMongoCollections: readonly MongoCollectionDefinition<unknown>[]
   chatInputGuideMongoCollection,
   countLimitMongoCollection,
   datasetCollectionTagMongoCollection,
+  datasetCollectionTagV2MongoCollection,
   datasetQaTrainingMongoCollection,
   datasetSynonymMongoCollection,
   datasetSynonymMappingMongoCollection,

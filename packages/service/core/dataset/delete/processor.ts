@@ -5,8 +5,9 @@ import {
   findDatasetAndAllChildren,
   dispatchDatasetStorageCleanup
 } from '../controller';
+import { injectRepo } from '@fastgpt/dal/db/container';
+import { DatasetCollectionTagV2RepoToken } from '@fastgpt/dal/db/repos/datasetCollectionTagV2/repo';
 import { datasetCollectionTagService } from '../tag/service';
-import { MongoDatasetCollectionTagsV2 } from '../tag/schemaV2';
 import { removeDatasetSyncJobScheduler } from '../datasetSync';
 import { bridgeClientSessionToDbSession, mongoSessionRun } from '../../../common/mongo/sessionRun';
 import { MongoDataset } from '../schema';
@@ -71,9 +72,10 @@ const deleteDatasets = async ({
     datasetIds
   });
 
-  await MongoDatasetCollectionTagsV2.deleteMany({
+  const datasetCollectionTagV2Repo = injectRepo(DatasetCollectionTagV2RepoToken);
+  await datasetCollectionTagV2Repo.deleteByDatasets({
     teamId,
-    datasetId: { $in: datasetIds }
+    datasetIds
   });
 
   const cleanupJobs = await mongoSessionRun((session) =>
