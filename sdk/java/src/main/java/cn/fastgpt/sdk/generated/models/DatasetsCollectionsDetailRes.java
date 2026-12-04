@@ -185,6 +185,9 @@ public final class DatasetsCollectionsDetailRes {
   @JsonProperty("slowestTrainingStatus")
   private String slowestTrainingStatus;
 
+  @JsonProperty("pausedStatus")
+  private String pausedStatus;
+
   private final Map<String, Object> additionalProperties = new LinkedHashMap<>();
 
   private DatasetsCollectionsDetailRes() {}
@@ -619,6 +622,15 @@ public final class DatasetsCollectionsDetailRes {
   @JsonProperty("slowestTrainingStatus")
   public String slowestTrainingStatus() {
     return slowestTrainingStatus;
+  }
+
+  /**
+   * 集合因团队额度不足暂停的原因（积分不足或知识库容量不足）
+   * Allowed values: "paused_unpaid", "paused_capacity".
+   */
+  @JsonProperty("pausedStatus")
+  public String pausedStatus() {
+    return pausedStatus;
   }
 
   @JsonAnySetter

@@ -5885,6 +5885,9 @@ type DatasetsCollectionsDetailRes struct {
 	// 最慢训练阶段状态
 	// Allowed values: "running", "error", "ready".
 	SlowestTrainingStatus string `json:"slowestTrainingStatus"`
+	// 集合因团队额度不足暂停的原因（积分不足或知识库容量不足）
+	// Allowed values: "paused_unpaid", "paused_capacity".
+	PausedStatus *string `json:"pausedStatus,omitempty"`
 }
 
 // DatasetsCollectionsGetDownloadTicketParams holds parameters for datasets.collections.getDownloadTicket (POST /core/dataset/collection/getDownloadTicket).
@@ -6018,6 +6021,9 @@ type DatasetsCollectionsListResListItem struct {
 	// 最慢训练阶段状态
 	// Allowed values: "running", "error", "ready".
 	SlowestTrainingStatus string `json:"slowestTrainingStatus"`
+	// 集合因团队额度不足暂停的原因（积分不足或知识库容量不足）
+	// Allowed values: "paused_unpaid", "paused_capacity".
+	PausedStatus *string `json:"pausedStatus,omitempty"`
 }
 
 // DatasetsCollectionsListRes represents the response payload for datasets.collections.list (POST /core/dataset/collection/listV2).

@@ -2163,6 +2163,7 @@ class DatasetsCollectionsDetailRes(FastGPTResponseModel):
     has_error: bool = Field(validation_alias=AliasChoices("has_error", "hasError"), serialization_alias="hasError", description="是否存在最终/阻塞异常")
     slowest_training_mode: Literal["chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse"] | None = Field(default=None, validation_alias=AliasChoices("slowest_training_mode", "slowestTrainingMode"), serialization_alias="slowestTrainingMode", description="最慢训练阶段")
     slowest_training_status: Literal["running", "error", "ready"] = Field(validation_alias=AliasChoices("slowest_training_status", "slowestTrainingStatus"), serialization_alias="slowestTrainingStatus", description="最慢训练阶段状态")
+    paused_status: Literal["paused_unpaid", "paused_capacity"] | None = Field(default=None, validation_alias=AliasChoices("paused_status", "pausedStatus"), serialization_alias="pausedStatus", description="集合因团队额度不足暂停的原因（积分不足或知识库容量不足）")
 
 
 class DatasetsCollectionsGetDownloadTicketReq(FastGPTRequestModel):
@@ -2225,6 +2226,7 @@ class DatasetsCollectionsListResListItem(FastGPTResponseModel):
     has_error: bool = Field(validation_alias=AliasChoices("has_error", "hasError"), serialization_alias="hasError", description="是否存在最终/阻塞异常")
     slowest_training_mode: Literal["chunk", "parse", "rebuildIndex", "rebuildSynonym", "index", "qa", "auto", "image", "imageParse"] | None = Field(default=None, validation_alias=AliasChoices("slowest_training_mode", "slowestTrainingMode"), serialization_alias="slowestTrainingMode", description="最慢训练阶段")
     slowest_training_status: Literal["running", "error", "ready"] = Field(validation_alias=AliasChoices("slowest_training_status", "slowestTrainingStatus"), serialization_alias="slowestTrainingStatus", description="最慢训练阶段状态")
+    paused_status: Literal["paused_unpaid", "paused_capacity"] | None = Field(default=None, validation_alias=AliasChoices("paused_status", "pausedStatus"), serialization_alias="pausedStatus", description="集合因团队额度不足暂停的原因（积分不足或知识库容量不足）")
 
 
 class DatasetsCollectionsListRes(FastGPTResponseModel):
