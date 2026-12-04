@@ -439,12 +439,10 @@ export const resolveSelectedToolModelKeysResolver = async ({
 
 const collectSelectedToolResourceCandidates = ({
   nodes = [],
-  teamId,
-  candidateModelIds
+  teamId
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   teamId?: string;
-  candidateModelIds?: ReadonlySet<string>;
 }): UnresolvedToolResourceCandidate[] => {
   const candidates: UnresolvedToolResourceCandidate[] = [];
 
@@ -464,7 +462,7 @@ const collectSelectedToolResourceCandidates = ({
       for (const tool of input.value) {
         if (!isPlainObjectRecord(tool) || !isPlainObjectRecord(tool.config)) continue;
         if (
-          !hasPotentialModelConfigValue(tool.config, candidateModelIds) &&
+          !hasPotentialModelConfigValue(tool.config) &&
           !hasPotentialDatasetConfigValue(tool.config)
         ) {
           continue;
@@ -558,19 +556,16 @@ const inspectSelectedToolResources = async ({
   nodes = [],
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore',
-  candidateModelIds
+  onToolDetailError = 'ignore'
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
-  candidateModelIds?: ReadonlySet<string>;
 }): Promise<AppResourcesExtractionResult> => {
   const candidates = collectSelectedToolResourceCandidates({
     nodes,
-    teamId,
-    candidateModelIds
+    teamId
   });
 
   if (candidates.length === 0) {
@@ -662,15 +657,13 @@ export const inspectAppResourcesWithToolModels = async ({
   chatConfig,
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore',
-  candidateModelIds
+  onToolDetailError = 'ignore'
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
-  candidateModelIds?: ReadonlySet<string>;
 }): Promise<AppResourcesExtractionResult> => {
   const staticResources = extractAppResources({ nodes, chatConfig });
   const { resources: selectedToolResources, unresolvedToolCandidates } =
@@ -678,8 +671,7 @@ export const inspectAppResourcesWithToolModels = async ({
       nodes,
       teamId,
       modelHandle,
-      onToolDetailError,
-      candidateModelIds
+      onToolDetailError
     });
   return {
     resources:
@@ -696,23 +688,20 @@ export const extractAppResourcesWithToolModels = async ({
   chatConfig,
   teamId,
   modelHandle,
-  onToolDetailError = 'ignore',
-  candidateModelIds
+  onToolDetailError = 'ignore'
 }: {
   nodes?: Array<StoreNodeItemType | RuntimeNodeItemType>;
   chatConfig?: AppChatConfigType;
   teamId?: string;
   modelHandle?: ModelHandle;
   onToolDetailError?: ToolDetailErrorPolicy;
-  candidateModelIds?: ReadonlySet<string>;
 }): Promise<AppResourcesType> => {
   const { resources } = await inspectAppResourcesWithToolModels({
     nodes,
     chatConfig,
     teamId,
     modelHandle,
-    onToolDetailError,
-    candidateModelIds
+    onToolDetailError
   });
   return resources;
 };

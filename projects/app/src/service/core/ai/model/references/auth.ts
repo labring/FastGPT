@@ -113,7 +113,8 @@ export const prepareTeamModelReplacement = async (
   const resolveTarget = (reference: ModelReferenceType, type: ModelTypeEnum) => {
     const source = lookup.find(reference);
     if (body.mode === 'invalid') {
-      return source ? undefined : targetsByType.get(type);
+      // 失效替换模式下，非本槽位类型的有效模型（含缺失与跨类型错配）一律替换为本槽位目标模型。
+      return source?.type === type ? undefined : targetsByType.get(type);
     }
     return source?.type === type ? targetsBySource.get(source.modelId) : undefined;
   };

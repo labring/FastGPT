@@ -800,11 +800,11 @@ describe('replace team model references', () => {
           modelIds: [teamTarget.modelId],
           isActive: false
         });
-      const extractResources = appResourceService.extractAppResourcesWithToolModels;
+      const resolveToolKeys = appResourceService.resolveSelectedToolModelKeysResolver;
       const getAuthorizedIds = modelAuth.getAuthorizedModelIds;
-      vi.spyOn(appResourceService, 'extractAppResourcesWithToolModels').mockImplementationOnce(
+      vi.spyOn(appResourceService, 'resolveSelectedToolModelKeysResolver').mockImplementationOnce(
         async (input) => {
-          const resources = await extractResources(input);
+          const result = await resolveToolKeys(input);
           if (stage === 'after preparing the app') {
             await disableTarget();
           } else {
@@ -814,7 +814,7 @@ describe('replace team model references', () => {
               return ids;
             });
           }
-          return resources;
+          return result;
         }
       );
 
@@ -1075,7 +1075,7 @@ describe('replace team model references', () => {
     });
   });
 
-  it('clears expired impact for object model IDs, duplicate input keys, and wrong-type legacy names', async () => {
+  it('clears expired impact for object model IDs, duplicate input keys, and wrong-type catalog model IDs', async () => {
     const { activeLlm, disabledEmbedding, invalidTargets } = createModels();
     const { appId: objectAppId, published: objectPublished } = await createPublishedApp({
       nodes: [
@@ -1104,16 +1104,16 @@ describe('replace team model references', () => {
               value: { id: 'expired-dup-llm' }
             },
             {
-              key: 'wrongTypeLegacy',
-              label: 'Legacy',
+              key: 'wrongTypeModel',
+              label: 'Wrong Type',
               renderTypeList: [FlowNodeInputTypeEnum.selectLLMModel],
               selectedType: FlowNodeInputTypeEnum.selectLLMModel,
-              value: disabledEmbedding.model
+              value: disabledEmbedding.modelId
             }
           ]
         }
       ],
-      modelIds: ['expired-object-llm', 'expired-dup-llm', disabledEmbedding.model]
+      modelIds: ['expired-object-llm', 'expired-dup-llm']
     });
     // 模拟历史落库中第一个同名输入的 renderTypeList 畸形为数字，验证同名位置映射不偏移。
     await MongoAppVersion.collection.updateOne(

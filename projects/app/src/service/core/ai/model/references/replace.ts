@@ -25,7 +25,6 @@ import {
 } from '@fastgpt/service/core/app/entity';
 import {
   createSystemToolResourceKeyCache,
-  extractAppResourcesWithToolModels,
   resolveSelectedToolModelKeysResolver
 } from '@fastgpt/service/core/app/resource/service';
 import { mergeAppResources } from '@fastgpt/service/core/app/resource/utils';
@@ -552,32 +551,28 @@ const retryDatasetWrite = async <T>({
 };
 
 /**
- * 按旧发布快照基线收敛替换后的资源快照：
- * 1. 非模型资源原样继承旧快照，模型替换不改动也不提权 dataset/tool/agent/skill；
- * 2. 模型资源仅保留「旧快照已有 ∪ 本次已鉴权目标」与「改写后实际提取」的交集，既防止未授权模型提权，
- *    也能自动清除历史脏快照中不再被引用的失效模型 ID。
+ * 基于旧发布快照生成替换后的资源快照：
+ * 1. 非模型资源及未命中待替换集合的有效模型原样保留，避免模型替换改动或提权其他资源；
+ * 2. 移除所有命中 `matchesModelId` 的旧模型，并补入本次实际替换写入的目标模型。
  */
-const reconcileReplacedAppResources = ({
+const buildReplacedAppResources = ({
   previousResources,
-  extractedResources,
+  matchesModelId,
   replacements
 }: {
   previousResources: AppResourcesType | undefined;
-  extractedResources: AppResourcesType;
+  matchesModelId: (modelId: string) => boolean;
   replacements: readonly ModelReplacement[];
 }): AppResourcesType => {
   const baseline = Array.isArray(previousResources) ? mergeAppResources(previousResources) : [];
-  const preservedNonModels = baseline.filter((resource) => resource.type !== 'model');
-  const allowedModelIds = new Set<string>([
-    ...baseline
-      .filter((resource) => resource.type === 'model')
-      .map((resource) => normalizeEntityId(resource.id)),
-    ...replacements.map(({ target }) => normalizeEntityId(target.modelId))
-  ]);
-  const reconciledModels = extractedResources.filter(
-    (resource) => resource.type === 'model' && allowedModelIds.has(normalizeEntityId(resource.id))
+  const retained = baseline.filter(
+    (resource) => resource.type !== 'model' || !matchesModelId(normalizeEntityId(resource.id))
   );
-  return mergeAppResources([...preservedNonModels, ...reconciledModels]);
+  const addedModels = replacements.map(({ target }) => ({
+    type: 'model' as const,
+    id: normalizeEntityId(target.modelId)
+  }));
+  return mergeAppResources([...retained, ...addedModels]);
 };
 
 const replacePublishedApp = async ({
@@ -613,43 +608,26 @@ const replacePublishedApp = async ({
       onToolDetailError: 'throw',
       candidateModelIds
     });
-    const normalizedBefore = normalizeAppWorkflow({ ...version, nodes });
     const next = rewritePublishedWorkflow({
       nodes,
       chatConfig: version.chatConfig,
-      referenceNodes: normalizedBefore.nodes,
+      referenceNodes: normalizeAppWorkflow({ ...version, nodes }).nodes,
       resolveTarget: plan.resolveTarget,
+      matchesModelId: plan.matchesAppModelId,
       getSelectedToolModelKeys
     });
-    const { replacedReferences, skippedReferences } = next;
-
-    const normalized =
-      replacedReferences > 0
-        ? normalizeAppWorkflow({
-            ...version,
-            nodes: next.nodes,
-            chatConfig: next.chatConfig
-          })
-        : normalizedBefore;
-    const extractedResources = await extractAppResourcesWithToolModels({
-      nodes: normalized.nodes,
-      chatConfig: normalized.chatConfig,
-      teamId: actor.teamId,
-      modelHandle: plan.handle,
-      onToolDetailError: 'throw',
-      candidateModelIds
-    });
-    const resources = reconcileReplacedAppResources({
-      previousResources: version.resources,
-      extractedResources,
-      replacements: next.replacements
-    });
-    const remainingMatchedIds = getAppResourceModelIds(resources).filter(plan.matchesAppModelId);
-    if (remainingMatchedIds.length > 0) {
+    const { replacedReferences, skippedReferences, unreplacedModelIds } = next;
+    if (unreplacedModelIds.length > 0) {
       throw new UnreplacedModelReferenceError(
-        `Unreplaced model references remain: ${remainingMatchedIds.join(', ')}`
+        `Unreplaced model references remain: ${[...new Set(unreplacedModelIds)].join(', ')}`
       );
     }
+
+    const resources = buildReplacedAppResources({
+      previousResources: version.resources,
+      matchesModelId: plan.matchesAppModelId,
+      replacements: next.replacements
+    });
 
     try {
       if (replacedReferences === 0) {

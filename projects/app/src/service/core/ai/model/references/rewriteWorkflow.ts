@@ -15,6 +15,7 @@ export const rewritePublishedWorkflow = ({
   chatConfig: sourceChatConfig,
   referenceNodes,
   resolveTarget,
+  matchesModelId,
   getSelectedToolModelKeys
 }: {
   nodes: StoreNodeItemType[];
@@ -24,12 +25,14 @@ export const rewritePublishedWorkflow = ({
     reference: ModelReferenceType,
     type: ModelTypeEnum
   ) => AIModelDataType | undefined;
+  matchesModelId?: (modelId: string) => boolean;
   getSelectedToolModelKeys: SelectedToolModelKeysResolver;
 }) => {
   const nodes = cloneDeep(sourceNodes);
   const chatConfig = cloneDeep(sourceChatConfig);
   let skippedReferences = 0;
   const replacements: ModelReplacement[] = [];
+  const unreplacedModelIds: string[] = [];
 
   const getTarget = (value: { modelId?: unknown }, type: ModelTypeEnum) => {
     const reference = getStaticModelReference(value);
@@ -38,7 +41,11 @@ export const rewritePublishedWorkflow = ({
       return;
     }
     const target = resolveTarget(reference, type);
-    if (target) replacements.push({ source: reference, target });
+    if (target) {
+      replacements.push({ source: reference, target });
+    } else if (matchesModelId?.(reference.modelId)) {
+      unreplacedModelIds.push(reference.modelId);
+    }
     return target;
   };
 
@@ -137,6 +144,7 @@ export const rewritePublishedWorkflow = ({
     chatConfig,
     replacedReferences: replacements.length,
     skippedReferences,
-    replacements
+    replacements,
+    unreplacedModelIds
   };
 };
