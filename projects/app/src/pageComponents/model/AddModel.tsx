@@ -112,7 +112,7 @@ const createBlankModelData = ({
     };
   }
   if (type === ModelTypeEnum.tts) {
-    return { ...base, type, config: { voices: [] } };
+    return { ...base, type, config: { voices: [] }, pricing: { type: 'characters' } };
   }
   if (type === ModelTypeEnum.stt)
     return { ...base, type, config: {}, pricing: { type: 'duration' } };

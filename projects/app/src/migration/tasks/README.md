@@ -5,7 +5,7 @@
 | 任务 | 调度 | 职责 |
 | --- | --- | --- |
 | `20261116_migrate_system_configs` | 启动阻塞 | 统一导入、清理、补齐并校验系统配置 |
-| `20261120_migrate_model_pricing` | 独立执行 | 模型价格迁移（回填 STT 计价类型并转换 LLM 阶梯上限至 K Tokens） |
+| `20261120_migrate_model_pricing` | 独立执行 | 模型价格迁移（回填 STT/TTS 计价类型并转换 LLM 阶梯上限至 K Tokens） |
 | `20261022_initialize_dataset_vector_indexes` | 普通自动 | 初始化知识库向量索引 |
 | `20261104_backfill_chat_publish_source` | 独立执行 | 回填聊天发布来源 |
 | `20261104_backfill_openapi_key_type` | 独立执行 | 回填 OpenAPI Key 类型 |

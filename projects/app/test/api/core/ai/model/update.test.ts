@@ -306,7 +306,7 @@ describe('admin settings model create/update api', () => {
         pricing:
           type === ModelTypeEnum.stt
             ? { type: 'duration' as const, unitPrice: 0.125 }
-            : { unitPrice: 0.125 }
+            : { type: 'characters' as const, unitPrice: 0.125 }
       };
       const created = await callApi({ handler: createModelApi, body: { modelData: doc } });
       expect(created.code).toBe(200);
@@ -329,8 +329,10 @@ describe('admin settings model create/update api', () => {
       expect(
         calculateModelPrice({
           config: formatDbModelToRuntimeModel(stored!, { fallbackProvider: true }),
-          inputTokens: type === ModelTypeEnum.stt ? undefined : multiple,
-          sttUsage: type === ModelTypeEnum.stt ? { type: 'duration', seconds: multiple } : undefined
+          sttUsage:
+            type === ModelTypeEnum.stt ? { type: 'duration', seconds: multiple } : undefined,
+          ttsUsage:
+            type === ModelTypeEnum.tts ? { type: 'characters', charsLength: multiple } : undefined
         }).totalPoints
       ).toBe(1.01);
     }

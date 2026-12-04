@@ -8010,7 +8010,7 @@ export type DatasetsDetailRes = {
   vectorModel?: {
     /** 每固定计价单位的积分单价；缺省免费 */
     pricing?: {
-      /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+      /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
       unitPrice?: number;
     };
     provider: string;
@@ -8281,7 +8281,7 @@ export type DatasetsListRes = {
     vectorModel?: {
       /** 每固定计价单位的积分单价；缺省免费 */
       pricing?: {
-        /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+        /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
         unitPrice?: number;
       };
       provider: string;
@@ -8814,7 +8814,7 @@ export type ModelsCatalogRes = {
           testMode?: boolean;
           /** 每固定计价单位的积分单价；缺省免费 */
           pricing?: {
-            /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+            /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
             unitPrice?: number;
           };
           type: 'embedding';
@@ -8862,7 +8862,7 @@ export type ModelsCatalogRes = {
           testMode?: boolean;
           /** 每固定计价单位的积分单价；缺省免费 */
           pricing?: {
-            /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+            /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
             unitPrice?: number;
           };
           type: 'rerank';
@@ -8902,11 +8902,20 @@ export type ModelsCatalogRes = {
           isUpcomingDeprecation?: boolean;
           /** 是否为测试模式 */
           testMode?: boolean;
-          /** 每固定计价单位的积分单价；缺省免费 */
-          pricing?: {
-            /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
-            unitPrice?: number;
-          };
+          /** TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费 */
+          pricing?:
+            | {
+                type: 'characters';
+                /** 每百万字符的积分单价 */
+                unitPrice?: number;
+              }
+            | {
+                type: 'tokens';
+                /** 每百万输入 Tokens 的积分单价 */
+                inputPrice?: number;
+                /** 每百万输出 Tokens 的积分单价 */
+                outputPrice?: number;
+              };
           type: 'tts';
           config: {
             voices: Array<{
@@ -9036,7 +9045,7 @@ export type ModelsListRes = {
         type: 'embedding';
         /** 每固定计价单位的积分单价；缺省免费 */
         pricing?: {
-          /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+          /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
           unitPrice?: number;
         };
         config: {
@@ -9054,7 +9063,7 @@ export type ModelsListRes = {
         type: 'rerank';
         /** 每固定计价单位的积分单价；缺省免费 */
         pricing?: {
-          /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
+          /** 综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒 */
           unitPrice?: number;
         };
         config: {
@@ -9070,11 +9079,20 @@ export type ModelsListRes = {
         testMode?: boolean;
         /** 模型类型 */
         type: 'tts';
-        /** 每固定计价单位的积分单价；缺省免费 */
-        pricing?: {
-          /** 综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒 */
-          unitPrice?: number;
-        };
+        /** TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费 */
+        pricing?:
+          | {
+              type: 'characters';
+              /** 每百万字符的积分单价 */
+              unitPrice?: number;
+            }
+          | {
+              type: 'tokens';
+              /** 每百万输入 Tokens 的积分单价 */
+              inputPrice?: number;
+              /** 每百万输出 Tokens 的积分单价 */
+              outputPrice?: number;
+            };
       }
     | {
         /** 模型展示名称 */

@@ -17,7 +17,6 @@ import AreaChartComponent from '@fastgpt/web/components/common/charts/AreaChartC
 import FillRowTabs from '@fastgpt/web/components/common/Tabs/FillRowTabs';
 import { useSystemStore } from '@/web/common/system/useSystemStore';
 import { useModelConfig } from '@/web/core/ai/model/useModelConfig';
-import { calculateModelPrice } from '@fastgpt/global/core/ai/model/pricing';
 import DataTableComponent from './DataTableComponent';
 import { type ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { ModelPricingType } from '@fastgpt/global/core/ai/model/schema';
@@ -29,7 +28,7 @@ import {
 import ModelTabHeader from '@/components/core/ai/ModelTabHeader';
 import type { ChannelType } from '@fastgpt/global/core/ai/model/scope';
 import { formatNumber } from '@fastgpt/global/common/math/tools';
-import { calcAvgTps } from './utils';
+import { calcAvgTps, calcDashboardSummaryPoints } from './utils';
 
 type ModelDashboardData = {
   x: string;
@@ -349,22 +348,7 @@ const ModelDashboard = ({
 
       const totalCost = summary.reduce((acc, model) => {
         const modelPricing = modelPriceMap.get(model.model);
-
-        if (modelPricing) {
-          const inputTokens = model.input_tokens || 0;
-          const outputTokens = model.output_tokens || 0;
-          const { totalPoints } = calculateModelPrice({
-            config: modelPricing,
-            inputTokens,
-            outputTokens,
-            cacheReadTokens: model.cached_tokens,
-            cacheCreationTokens: model.cache_creation_tokens
-          });
-
-          return acc + totalPoints;
-        }
-
-        return acc;
+        return acc + calcDashboardSummaryPoints({ modelPricing, summary: model });
       }, 0);
 
       // 仅对 LLM 模型聚合吐字速度（TPS）与缓存命中分母，避免非 LLM 模型耗时拉偏指标。

@@ -1,10 +1,15 @@
-import { STTModelPricingSchema, LLMModelPricingSchema } from '@fastgpt/global/core/ai/model/schema';
+import {
+  STTModelPricingSchema,
+  TTSModelPricingSchema,
+  LLMModelPricingSchema
+} from '@fastgpt/global/core/ai/model/schema';
 import { describe, expect, it } from 'vitest';
 import { ModelScopeEnum, ModelTypeEnum } from '@fastgpt/global/core/ai/constants';
 import type { AIModelDocumentDataType } from '@fastgpt/global/core/ai/model/schema';
 import {
   calculateModelPrice,
   resolveSTTPricing,
+  resolveTTSPricing,
   roundModelPrice,
   getRuntimeResolvedPriceTiers,
   MAX_MODEL_PRICE_TIERS,
@@ -232,21 +237,30 @@ describe('calculateModelPrice', () => {
     (type) => {
       const inputTokens = type === ModelTypeEnum.stt ? 60 : 1000000;
       const pricing =
-        type === ModelTypeEnum.stt ? { type: 'duration' as const, unitPrice: 2 } : { unitPrice: 2 };
+        type === ModelTypeEnum.stt
+          ? { type: 'duration' as const, unitPrice: 2 }
+          : type === ModelTypeEnum.tts
+            ? { type: 'characters' as const, unitPrice: 2 }
+            : { unitPrice: 2 };
       const config = { type, scope: ModelScopeEnum.system, pricing };
       expect(
         calculateModelPrice({
           config,
           inputTokens,
           sttUsage:
-            type === ModelTypeEnum.stt ? { type: 'duration', seconds: inputTokens } : undefined
+            type === ModelTypeEnum.stt ? { type: 'duration', seconds: inputTokens } : undefined,
+          ttsUsage:
+            type === ModelTypeEnum.tts
+              ? { type: 'characters', charsLength: inputTokens }
+              : undefined
         }).totalPoints
       ).toBe(2);
       expect(
         calculateModelPrice({
           config,
           inputTokens: 1,
-          sttUsage: type === ModelTypeEnum.stt ? { type: 'duration', seconds: 1 } : undefined
+          sttUsage: type === ModelTypeEnum.stt ? { type: 'duration', seconds: 1 } : undefined,
+          ttsUsage: type === ModelTypeEnum.tts ? { type: 'characters', charsLength: 1 } : undefined
         }).totalPoints
       ).toBe(2 / inputTokens);
       expect(
@@ -488,5 +502,87 @@ describe('STT pricing', () => {
     expect(
       calculateModelPrice({ config, sttUsage: { type: 'duration', seconds: 77 } }).totalPoints
     ).toBe(0);
+  });
+});
+
+describe('TTS pricing', () => {
+  const config = { type: ModelTypeEnum.tts, scope: ModelScopeEnum.system };
+  const ttsModel = {
+    type: ModelTypeEnum.tts as const,
+    model: 'qwen-audio-3.1-tts-flash',
+    name: 'Qwen TTS Flash',
+    provider: 'alibaba',
+    scope: ModelScopeEnum.system,
+    config: { voices: [{ label: 'Default', value: 'default' }] }
+  };
+
+  it('defaults absent pricing to characters and rejects missing-type or invalid shapes', () => {
+    expect(resolveTTSPricing()).toEqual({ type: 'characters' });
+    expect(resolveTTSPricing({ type: 'characters', unitPrice: 3500 })).toEqual({
+      type: 'characters',
+      unitPrice: 3500
+    });
+    expect(() => resolveTTSPricing({ unitPrice: 3500 })).toThrow();
+    expect(() => resolveTTSPricing({ inputPrice: 1.5, outputPrice: 12 })).toThrow();
+    expect(() => resolveTTSPricing({ type: 'duration', unitPrice: 0.2 })).toThrow();
+    for (const pricing of [
+      { unitPrice: 1 },
+      { type: 'unknown' },
+      { type: 'duration', unitPrice: 1 },
+      { type: 'characters', unitPrice: -1 },
+      { type: 'tokens', inputPrice: -1 },
+      { type: 'tokens', outputPrice: -1 }
+    ]) {
+      expect(TTSModelPricingSchema.safeParse(pricing).success).toBe(false);
+    }
+  });
+
+  it('calculates characters and split input/output tokens prices independently', () => {
+    expect(
+      calculateModelPrice({
+        config: { ...config, pricing: { type: 'characters', unitPrice: 3500 } },
+        ttsUsage: { type: 'characters', charsLength: 1000 }
+      }).totalPoints
+    ).toBeCloseTo(3.5, 12);
+
+    expect(
+      calculateModelPrice({
+        config: { ...config, pricing: { type: 'tokens', inputPrice: 1.5, outputPrice: 12 } },
+        ttsUsage: { type: 'tokens', inputTokens: 1000, outputTokens: 2000 }
+      }).totalPoints
+    ).toBeCloseTo(0.0255, 12);
+
+    expect(
+      calculateModelPrice({
+        config: { ...config, pricing: { type: 'tokens', inputPrice: 1.5, outputPrice: 12 } },
+        ttsUsage: { type: 'characters', charsLength: 1000 }
+      }).totalPoints
+    ).toBe(0);
+
+    expect(
+      calculateModelPrice({
+        config: {
+          ...config,
+          scope: ModelScopeEnum.team,
+          pricing: { type: 'tokens', inputPrice: 1.5, outputPrice: 12 }
+        },
+        ttsUsage: { type: 'tokens', inputTokens: 1000, outputTokens: 2000 }
+      }).totalPoints
+    ).toBe(0);
+  });
+
+  it('normalizes and rounds TTS pricing on save', () => {
+    expect(
+      normalizeModelPricingForSave({
+        ...ttsModel,
+        pricing: { type: 'tokens', inputPrice: 1.505, outputPrice: 12.345 }
+      }).pricing
+    ).toEqual({ type: 'tokens', inputPrice: 1.51, outputPrice: 12.35 });
+    expect(
+      normalizeModelPricingForSave({
+        ...ttsModel,
+        pricing: { type: 'characters', unitPrice: 2.675 }
+      }).pricing
+    ).toEqual({ type: 'characters', unitPrice: 2.68 });
   });
 });

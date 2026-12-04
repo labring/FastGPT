@@ -157,6 +157,10 @@ export const systemMigrations = [
         labelKey: i18nT('system_migration:migrations.20261120_migrate_model_pricing.stt')
       },
       {
+        key: 'tts',
+        labelKey: i18nT('system_migration:migrations.20261120_migrate_model_pricing.tts')
+      },
+      {
         key: 'llmTiers',
         labelKey: i18nT('system_migration:migrations.20261120_migrate_model_pricing.llmTiers')
       },

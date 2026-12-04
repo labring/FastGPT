@@ -28386,10 +28386,10 @@
                             "schema": {
                               "kind": "primitive",
                               "type": "number",
-                              "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                              "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                             },
                             "required": false,
-                            "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                            "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                           }
                         ],
                         "additionalProperties": false,
@@ -30005,10 +30005,10 @@
                                     "schema": {
                                       "kind": "primitive",
                                       "type": "number",
-                                      "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                      "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                     },
                                     "required": false,
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                   }
                                 ],
                                 "additionalProperties": false,
@@ -37976,10 +37976,10 @@
                                         "schema": {
                                           "kind": "primitive",
                                           "type": "number",
-                                          "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                          "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                         },
                                         "required": false,
-                                        "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                        "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                       }
                                     ],
                                     "additionalProperties": false,
@@ -38244,10 +38244,10 @@
                                         "schema": {
                                           "kind": "primitive",
                                           "type": "number",
-                                          "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                          "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                         },
                                         "required": false,
-                                        "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                        "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                       }
                                     ],
                                     "additionalProperties": false,
@@ -38457,24 +38457,71 @@
                                 {
                                   "name": "pricing",
                                   "schema": {
-                                    "kind": "object",
-                                    "properties": [
+                                    "kind": "union",
+                                    "variants": [
                                       {
-                                        "name": "unitPrice",
-                                        "schema": {
-                                          "kind": "primitive",
-                                          "type": "number",
-                                          "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
-                                        },
-                                        "required": false,
-                                        "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                        "kind": "object",
+                                        "properties": [
+                                          {
+                                            "name": "type",
+                                            "schema": {
+                                              "kind": "literal",
+                                              "value": "characters"
+                                            },
+                                            "required": true
+                                          },
+                                          {
+                                            "name": "unitPrice",
+                                            "schema": {
+                                              "kind": "primitive",
+                                              "type": "number",
+                                              "description": "每百万字符的积分单价"
+                                            },
+                                            "required": false,
+                                            "description": "每百万字符的积分单价"
+                                          }
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "kind": "object",
+                                        "properties": [
+                                          {
+                                            "name": "type",
+                                            "schema": {
+                                              "kind": "literal",
+                                              "value": "tokens"
+                                            },
+                                            "required": true
+                                          },
+                                          {
+                                            "name": "inputPrice",
+                                            "schema": {
+                                              "kind": "primitive",
+                                              "type": "number",
+                                              "description": "每百万输入 Tokens 的积分单价"
+                                            },
+                                            "required": false,
+                                            "description": "每百万输入 Tokens 的积分单价"
+                                          },
+                                          {
+                                            "name": "outputPrice",
+                                            "schema": {
+                                              "kind": "primitive",
+                                              "type": "number",
+                                              "description": "每百万输出 Tokens 的积分单价"
+                                            },
+                                            "required": false,
+                                            "description": "每百万输出 Tokens 的积分单价"
+                                          }
+                                        ],
+                                        "additionalProperties": false
                                       }
                                     ],
-                                    "additionalProperties": false,
-                                    "description": "每固定计价单位的积分单价；缺省免费"
+                                    "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                                   },
                                   "required": false,
-                                  "description": "每固定计价单位的积分单价；缺省免费"
+                                  "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                                 },
                                 {
                                   "name": "type",
@@ -39194,10 +39241,10 @@
                                   "schema": {
                                     "kind": "primitive",
                                     "type": "number",
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                   },
                                   "required": false,
-                                  "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                  "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                 }
                               ],
                               "additionalProperties": false,
@@ -39280,10 +39327,10 @@
                                   "schema": {
                                     "kind": "primitive",
                                     "type": "number",
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                   },
                                   "required": false,
-                                  "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                  "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                 }
                               ],
                               "additionalProperties": false,
@@ -39359,24 +39406,71 @@
                           {
                             "name": "pricing",
                             "schema": {
-                              "kind": "object",
-                              "properties": [
+                              "kind": "union",
+                              "variants": [
                                 {
-                                  "name": "unitPrice",
-                                  "schema": {
-                                    "kind": "primitive",
-                                    "type": "number",
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
-                                  },
-                                  "required": false,
-                                  "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                  "kind": "object",
+                                  "properties": [
+                                    {
+                                      "name": "type",
+                                      "schema": {
+                                        "kind": "literal",
+                                        "value": "characters"
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "unitPrice",
+                                      "schema": {
+                                        "kind": "primitive",
+                                        "type": "number",
+                                        "description": "每百万字符的积分单价"
+                                      },
+                                      "required": false,
+                                      "description": "每百万字符的积分单价"
+                                    }
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "kind": "object",
+                                  "properties": [
+                                    {
+                                      "name": "type",
+                                      "schema": {
+                                        "kind": "literal",
+                                        "value": "tokens"
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "inputPrice",
+                                      "schema": {
+                                        "kind": "primitive",
+                                        "type": "number",
+                                        "description": "每百万输入 Tokens 的积分单价"
+                                      },
+                                      "required": false,
+                                      "description": "每百万输入 Tokens 的积分单价"
+                                    },
+                                    {
+                                      "name": "outputPrice",
+                                      "schema": {
+                                        "kind": "primitive",
+                                        "type": "number",
+                                        "description": "每百万输出 Tokens 的积分单价"
+                                      },
+                                      "required": false,
+                                      "description": "每百万输出 Tokens 的积分单价"
+                                    }
+                                  ],
+                                  "additionalProperties": false
                                 }
                               ],
-                              "additionalProperties": false,
-                              "description": "每固定计价单位的积分单价；缺省免费"
+                              "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                             },
                             "required": false,
-                            "description": "每固定计价单位的积分单价；缺省免费"
+                            "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                           }
                         ],
                         "additionalProperties": false
@@ -73079,10 +73173,10 @@
                         "schema": {
                           "kind": "primitive",
                           "type": "number",
-                          "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                          "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                         },
                         "required": false,
-                        "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                        "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                       }
                     ],
                     "additionalProperties": false,
@@ -74698,10 +74792,10 @@
                                 "schema": {
                                   "kind": "primitive",
                                   "type": "number",
-                                  "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                  "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                 },
                                 "required": false,
-                                "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                               }
                             ],
                             "additionalProperties": false,
@@ -77513,10 +77607,10 @@
                                     "schema": {
                                       "kind": "primitive",
                                       "type": "number",
-                                      "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                      "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                     },
                                     "required": false,
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                   }
                                 ],
                                 "additionalProperties": false,
@@ -77776,10 +77870,10 @@
                                     "schema": {
                                       "kind": "primitive",
                                       "type": "number",
-                                      "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                      "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                     },
                                     "required": false,
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                                   }
                                 ],
                                 "additionalProperties": false,
@@ -77984,24 +78078,71 @@
                             {
                               "name": "pricing",
                               "schema": {
-                                "kind": "object",
-                                "properties": [
+                                "kind": "union",
+                                "variants": [
                                   {
-                                    "name": "unitPrice",
-                                    "schema": {
-                                      "kind": "primitive",
-                                      "type": "number",
-                                      "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
-                                    },
-                                    "required": false,
-                                    "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                    "kind": "object",
+                                    "properties": [
+                                      {
+                                        "name": "type",
+                                        "schema": {
+                                          "kind": "literal",
+                                          "value": "characters"
+                                        },
+                                        "required": true
+                                      },
+                                      {
+                                        "name": "unitPrice",
+                                        "schema": {
+                                          "kind": "primitive",
+                                          "type": "number",
+                                          "description": "每百万字符的积分单价"
+                                        },
+                                        "required": false,
+                                        "description": "每百万字符的积分单价"
+                                      }
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "kind": "object",
+                                    "properties": [
+                                      {
+                                        "name": "type",
+                                        "schema": {
+                                          "kind": "literal",
+                                          "value": "tokens"
+                                        },
+                                        "required": true
+                                      },
+                                      {
+                                        "name": "inputPrice",
+                                        "schema": {
+                                          "kind": "primitive",
+                                          "type": "number",
+                                          "description": "每百万输入 Tokens 的积分单价"
+                                        },
+                                        "required": false,
+                                        "description": "每百万输入 Tokens 的积分单价"
+                                      },
+                                      {
+                                        "name": "outputPrice",
+                                        "schema": {
+                                          "kind": "primitive",
+                                          "type": "number",
+                                          "description": "每百万输出 Tokens 的积分单价"
+                                        },
+                                        "required": false,
+                                        "description": "每百万输出 Tokens 的积分单价"
+                                      }
+                                    ],
+                                    "additionalProperties": false
                                   }
                                 ],
-                                "additionalProperties": false,
-                                "description": "每固定计价单位的积分单价；缺省免费"
+                                "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                               },
                               "required": false,
-                              "description": "每固定计价单位的积分单价；缺省免费"
+                              "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                             },
                             {
                               "name": "type",
@@ -78716,10 +78857,10 @@
                               "schema": {
                                 "kind": "primitive",
                                 "type": "number",
-                                "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                               },
                               "required": false,
-                              "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                              "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                             }
                           ],
                           "additionalProperties": false,
@@ -78802,10 +78943,10 @@
                               "schema": {
                                 "kind": "primitive",
                                 "type": "number",
-                                "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                                "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                               },
                               "required": false,
-                              "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                              "description": "综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒"
                             }
                           ],
                           "additionalProperties": false,
@@ -78881,24 +79022,71 @@
                       {
                         "name": "pricing",
                         "schema": {
-                          "kind": "object",
-                          "properties": [
+                          "kind": "union",
+                          "variants": [
                             {
-                              "name": "unitPrice",
-                              "schema": {
-                                "kind": "primitive",
-                                "type": "number",
-                                "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
-                              },
-                              "required": false,
-                              "description": "综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒"
+                              "kind": "object",
+                              "properties": [
+                                {
+                                  "name": "type",
+                                  "schema": {
+                                    "kind": "literal",
+                                    "value": "characters"
+                                  },
+                                  "required": true
+                                },
+                                {
+                                  "name": "unitPrice",
+                                  "schema": {
+                                    "kind": "primitive",
+                                    "type": "number",
+                                    "description": "每百万字符的积分单价"
+                                  },
+                                  "required": false,
+                                  "description": "每百万字符的积分单价"
+                                }
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "kind": "object",
+                              "properties": [
+                                {
+                                  "name": "type",
+                                  "schema": {
+                                    "kind": "literal",
+                                    "value": "tokens"
+                                  },
+                                  "required": true
+                                },
+                                {
+                                  "name": "inputPrice",
+                                  "schema": {
+                                    "kind": "primitive",
+                                    "type": "number",
+                                    "description": "每百万输入 Tokens 的积分单价"
+                                  },
+                                  "required": false,
+                                  "description": "每百万输入 Tokens 的积分单价"
+                                },
+                                {
+                                  "name": "outputPrice",
+                                  "schema": {
+                                    "kind": "primitive",
+                                    "type": "number",
+                                    "description": "每百万输出 Tokens 的积分单价"
+                                  },
+                                  "required": false,
+                                  "description": "每百万输出 Tokens 的积分单价"
+                                }
+                              ],
+                              "additionalProperties": false
                             }
                           ],
-                          "additionalProperties": false,
-                          "description": "每固定计价单位的积分单价；缺省免费"
+                          "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                         },
                         "required": false,
-                        "description": "每固定计价单位的积分单价；缺省免费"
+                        "description": "TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费"
                       }
                     ],
                     "additionalProperties": false

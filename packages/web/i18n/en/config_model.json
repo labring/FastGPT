@@ -393,6 +393,7 @@
   "model.stt_billing_type": "Billing type",
   "model.stt_billing_duration": "By duration",
   "model.stt_billing_tokens": "By tokens",
+  "model.tts_billing_characters": "By characters",
   "model.stt_input_price": "Input price (credits)",
   "model.stt_output_price": "Output price (credits)",
   "model.cache_price_tip": "Prices are in points / M tokens, with up to 2 decimal places."

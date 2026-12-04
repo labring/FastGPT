@@ -5,6 +5,7 @@ import {
   AIModelDocumentDataSchema,
   ModelPricingSchema,
   STTModelPricingSchema,
+  TTSModelPricingSchema,
   type AIModelDataType,
   type AIModelDocumentDataType
 } from '@fastgpt/global/core/ai/model/schema';
@@ -100,6 +101,11 @@ export const formatDbModelToDocumentData = (
       const result = STTModelPricingSchema.safeParse(
         missingType ? { ...pricing, type: 'duration' } : pricing
       );
+      return result.success ? result.data : undefined;
+    }
+    if (dbModel.type === ModelTypeEnum.tts) {
+      // 未迁移的旧 TTS 价格缺少 type，读取阶段按未配置（免费）放行，等待后台迁移回填。
+      const result = TTSModelPricingSchema.safeParse(pricing);
       return result.success ? result.data : undefined;
     }
     // 旧阶梯上限由迁移读取。这里仅保留新上限及价格，尚未回填时首档按无限上限计费。

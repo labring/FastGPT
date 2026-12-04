@@ -393,6 +393,7 @@
   "model.stt_billing_type": "과금 유형",
   "model.stt_billing_duration": "시간 기준",
   "model.stt_billing_tokens": "토큰 기준",
+  "model.tts_billing_characters": "문자 수 기준",
   "model.stt_input_price": "입력 가격(포인트)",
   "model.stt_output_price": "출력 가격(포인트)",
   "model.cache_price_tip": "가격 단위: 포인트 / M 토큰, 소수점 이하 최대 2자리."

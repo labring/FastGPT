@@ -31,9 +31,11 @@ export const ModelPriceTierSchema = z.object({
 });
 export type ModelPriceTierType = z.infer<typeof ModelPriceTierSchema>;
 
-/** STT 支持独立计价口径；其他类型仍由模型类型确定分母。 */
+/** STT 与 TTS 支持独立计价口径；其他类型仍由模型类型确定分母。 */
 export const ModelPricingSchema = z.object({
-  type: z.enum(['duration', 'tokens']).optional().meta({ description: 'STT 计价类型' }),
+  type: z.enum(['duration', 'characters', 'tokens']).optional().meta({
+    description: 'STT/TTS 计价类型'
+  }),
   inputPrice: ModelPriceTierSchema.shape.inputPrice.optional(),
   outputPrice: ModelPriceTierSchema.shape.outputPrice.optional(),
   tiers: z
@@ -42,7 +44,7 @@ export const ModelPricingSchema = z.object({
     .optional()
     .meta({ description: 'LLM 阶梯价格，下限从上一档上限推导' }),
   unitPrice: z.number().min(0).optional().meta({
-    description: '综合单价；Token/TTS 每百万数量，STT 时长模式固定为每 60 秒',
+    description: '综合单价；Token/TTS 字符每百万数量，STT 时长模式固定为每 60 秒',
     example: 2
   })
 });
@@ -59,6 +61,24 @@ export const UnitModelPricingSchema = ModelPricingSchema.omit({
   outputPrice: true,
   type: true
 });
+const TTSCharacterPricingSchema = z.object({
+  type: z.literal('characters'),
+  unitPrice: UnitModelPricingSchema.shape.unitPrice.meta({
+    description: '每百万字符的积分单价',
+    example: 2
+  })
+});
+const TTSTokenPricingSchema = z.object({
+  type: z.literal('tokens'),
+  inputPrice: ModelPricingSchema.shape.inputPrice,
+  outputPrice: ModelPricingSchema.shape.outputPrice
+});
+/** TTS 价格支持按字符（每百万字符单价）或按 Tokens（每百万输入/输出分别定价）。 */
+export const TTSModelPricingSchema = z.discriminatedUnion('type', [
+  TTSCharacterPricingSchema,
+  TTSTokenPricingSchema
+]);
+export type TTSModelPricingType = z.infer<typeof TTSModelPricingSchema>;
 /** STT 价格必须明确声明口径；旧数据由后台迁移补齐。 */
 export const STTModelPricingSchema = z.union([
   z.object({
@@ -188,9 +208,9 @@ export const RerankModelDocumentSchema = AIModelDocumentBaseSchema.extend({
 });
 
 export const TTSModelDocumentSchema = AIModelDocumentBaseSchema.extend({
-  pricing: UnitModelPricingSchema.optional().meta({
-    description: '每固定计价单位的积分单价；缺省免费',
-    example: { unitPrice: 2 }
+  pricing: TTSModelPricingSchema.optional().meta({
+    description: 'TTS 固定按每百万字符或每百万 Tokens 计价；缺省免费',
+    example: { type: 'characters', unitPrice: 2 }
   }),
   type: z.literal(ModelTypeEnum.tts),
   config: TTSModelConfigSchema
