@@ -38,8 +38,8 @@ export const findLatestDatasetDataId = async (): Promise<string | null> => {
   return last ? String(last._id) : null;
 };
 
-/** 按固定上界与游标顺序读取下一批业务记录 ID。 */
-export const findDatasetDataIdsInRange = async ({
+/** 按固定上界与游标顺序一次性从主库读取下一批窄投影快照，省去先查 _id 再 $in 回查的二次往返。 */
+export const findDatasetDataSnapshotsInRange = async ({
   endId,
   cursor,
   limit
@@ -47,20 +47,23 @@ export const findDatasetDataIdsInRange = async ({
   endId: string;
   cursor: string | null;
   limit: number;
-}): Promise<string[]> => {
-  const records: Pick<DatasetDataSchemaType, '_id'>[] = await MongoDatasetData.find({
-    _id: {
-      $lte: new Types.ObjectId(endId),
-      ...(cursor !== null ? { $gt: new Types.ObjectId(cursor) } : {})
-    }
-  })
-    .select('_id')
-    .sort({ _id: 1 })
-    .limit(limit)
-    .read('primary')
-    .lean();
-  return records.map((record) => String(record._id));
-};
+}): Promise<SqlFullTextSnapshot[]> =>
+  MongoDatasetData.collection
+    .find<SqlFullTextSnapshot>(
+      {
+        _id: {
+          $lte: new Types.ObjectId(endId),
+          ...(cursor !== null ? { $gt: new Types.ObjectId(cursor) } : {})
+        }
+      },
+      {
+        projection: DATASET_DATA_SNAPSHOT_PROJECTION,
+        sort: { _id: 1 },
+        limit,
+        readPreference: 'primary'
+      }
+    )
+    .toArray();
 
 /** 从主库按原始 BSON 窄投影批量读取 dataset_datas 快照（保留原始 indexes 供后续 CAS）。 */
 export const findDatasetDataSnapshotsByIds = async (

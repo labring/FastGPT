@@ -15,14 +15,17 @@ import { getVectorType } from '@fastgpt/service/common/vectorDB/constants';
 import { getFullTextAdapter } from '@fastgpt/service/common/vectorDB/fullText/controller';
 import {
   SqlFullTextMigrationRecordError,
+  createSynonymBatchCache,
   getLatestDatasetDataId,
-  listDatasetDataBatchIds,
+  listDatasetDataBatchSnapshots,
   migrateSqlFullTextBatch,
   migrateSqlFullTextRecord
 } from './service';
+import type { SqlFullTextSnapshot } from './mongo/datasetData';
 import { verifySqlFullTextSearch } from './probe';
 
 const STAGE_KEYS = ['prepare', 'scan', 'validation'] as const;
+const PROGRESS_REPORT_INTERVAL_MS = 3_000;
 const CheckpointSchema = z.object({
   provider: NativeFullTextProviderSchema,
   schemaVersion: SqlFullTextMetadataSchema.shape.schemaVersion,
@@ -130,12 +133,23 @@ export const migrateSqlFullTextMigration = async (
     }
   };
 
+  const synonymCache = createSynonymBatchCache();
+
   /**
    * 整批并发处理（按 systemMigrationBatchSize，默认 100 条/批）：
    * scan 阶段批量回填与核对；validation 阶段先整批只读校验，仅对缺失/可修复行回退单条补齐后重验。
+   * 返回本批是否改动了 failures 快照，调用方据此跳过无变更健康批次的空失败快照事务。
    */
-  const processBatch = async (ids: string[], stage: 'scan' | 'validation') => {
-    if (!ids.length) return;
+  const processBatch = async ({
+    ids,
+    stage,
+    snapshots
+  }: {
+    ids: string[];
+    stage: 'scan' | 'validation';
+    snapshots?: SqlFullTextSnapshot[];
+  }): Promise<boolean> => {
+    if (!ids.length) return false;
     const existingFailureIds = new Set(
       [...failures.values()]
         .filter((failure) => failure.stageKey === stage)
@@ -147,6 +161,8 @@ export const migrateSqlFullTextMigration = async (
       const remainingBudget = MAX_UNRESOLVED_FAILURES - failures.size;
       ({ errors: batchErrors, completedIds } = await migrateSqlFullTextBatch({
         ids,
+        snapshots,
+        synonymCache,
         validateOnly: stage === 'validation',
         assertActive,
         existingFailureIds,
@@ -157,11 +173,14 @@ export const migrateSqlFullTextMigration = async (
       throw error;
     }
 
+    let failuresChanged = false;
     for (const id of ids) {
       const key = `${stage}:${id}`;
       const error = batchErrors.get(id);
       if (!error) {
-        if (completedIds.has(id)) failures.delete(key);
+        if (completedIds.has(id) && failures.delete(key)) {
+          failuresChanged = true;
+        }
         continue;
       }
       if (stage === 'validation') {
@@ -170,17 +189,20 @@ export const migrateSqlFullTextMigration = async (
           await assertActive();
           await migrateSqlFullTextRecord(id, { assertActive });
           await migrateSqlFullTextRecord(id, { validateOnly: true, assertActive });
-          failures.delete(key);
+          if (failures.delete(key)) failuresChanged = true;
           continue;
         } catch (retryError) {
           context.signal.throwIfAborted();
           if (!(retryError instanceof SqlFullTextMigrationRecordError)) throw retryError;
           await recordFailure({ id, stage, error: retryError });
+          failuresChanged = true;
           continue;
         }
       }
       await recordFailure({ id, stage, error });
+      failuresChanged = true;
     }
+    return failuresChanged;
   };
 
   // 3. 按游标分批回填；恢复验收时总是从头重验，不能用旧验收游标代表当前完整性。
@@ -208,48 +230,83 @@ export const migrateSqlFullTextMigration = async (
       .map((failure) => String(failure.data.id));
     for (let start = 0; start < retryIds.length; start += systemMigrationBatchSize) {
       await assertActive();
-      await processBatch(retryIds.slice(start, start + systemMigrationBatchSize), stage);
+      await processBatch({
+        ids: retryIds.slice(start, start + systemMigrationBatchSize),
+        stage
+      });
     }
     await context.reportFailedRecords([...failures.values()]);
 
-    const endId =
+    const endId: string | null =
       stage === 'scan'
         ? checkpoint.stage === 'scan'
           ? checkpoint.endId
           : null
         : checkpoint.validationEndId;
-    while (endId !== null) {
-      await assertActive();
-      const ids = await listDatasetDataBatchIds({
-        endId,
-        cursor: stage === 'scan' ? checkpoint.lastId : checkpoint.validationLastId,
-        limit: systemMigrationBatchSize
-      });
-      if (ids.length === 0) break;
-      await processBatch(ids, stage);
+    let lastProgressReportAt = Date.now();
+    let nextSnapshotsPromise: Promise<SqlFullTextSnapshot[]> | null =
+      endId !== null
+        ? listDatasetDataBatchSnapshots({
+            endId,
+            cursor: stage === 'scan' ? checkpoint.lastId : checkpoint.validationLastId,
+            limit: systemMigrationBatchSize
+          })
+        : null;
+    nextSnapshotsPromise?.catch(() => {});
 
-      // 先持久化完整错误快照再推进游标；任一位置中断均可安全重放当前批次。
-      await assertActive();
-      await context.reportFailedRecords([...failures.values()]);
-      if (stage === 'scan') {
-        checkpoint = {
-          ...checkpoint,
-          lastId: ids.at(-1)!,
-          scanned: checkpoint.scanned + ids.length
-        };
-      } else {
-        checkpoint = {
-          ...checkpoint,
-          validationLastId: ids.at(-1)!,
-          validated: checkpoint.validated + ids.length
-        };
+    try {
+      while (nextSnapshotsPromise !== null) {
+        await assertActive();
+        const snapshots: SqlFullTextSnapshot[] = await nextSnapshotsPromise;
+        nextSnapshotsPromise = null;
+        if (snapshots.length === 0) break;
+
+        const ids: string[] = snapshots.map((doc) => String(doc._id));
+        const lastBatchId: string = ids.at(-1)!;
+        // 满批时并行预取下一批只读快照，让 Mongo 读取与当前批 SQL 回填重叠执行。
+        if (snapshots.length === systemMigrationBatchSize) {
+          nextSnapshotsPromise = listDatasetDataBatchSnapshots({
+            endId: endId!,
+            cursor: lastBatchId,
+            limit: systemMigrationBatchSize
+          });
+          nextSnapshotsPromise.catch(() => {});
+        }
+
+        const failuresChanged = await processBatch({ ids, stage, snapshots });
+
+        // 仅当错误快照有增删时先持久化失败明细再推进游标，避免健康批次空开 Mongo 事务。
+        if (failuresChanged) {
+          await assertActive();
+          await context.reportFailedRecords([...failures.values()]);
+        }
+        if (stage === 'scan') {
+          checkpoint = {
+            ...checkpoint,
+            lastId: lastBatchId,
+            scanned: checkpoint.scanned + ids.length
+          };
+        } else {
+          checkpoint = {
+            ...checkpoint,
+            validationLastId: lastBatchId,
+            validated: checkpoint.validated + ids.length
+          };
+        }
+        // saveCheckpoint 自身已做 runId fencing，无需再额外查一次 assertActive。
+        await context.saveCheckpoint(checkpoint);
+        const now = Date.now();
+        if (now - lastProgressReportAt >= PROGRESS_REPORT_INTERVAL_MS) {
+          await context.reportProgress({
+            key: stage,
+            status: SystemMigrationStatusEnum.running,
+            current: current()
+          });
+          lastProgressReportAt = now;
+        }
       }
-      await context.saveCheckpoint(checkpoint);
-      await context.reportProgress({
-        key: stage,
-        status: SystemMigrationStatusEnum.running,
-        current: current()
-      });
+    } finally {
+      await nextSnapshotsPromise?.catch(() => {});
     }
 
     if (

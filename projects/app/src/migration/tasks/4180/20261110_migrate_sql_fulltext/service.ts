@@ -18,20 +18,30 @@ import { DatasetDataIndexOperation } from '@/service/core/dataset/data/dataIndex
 import {
   commitRepairedDatasetDataIndexes,
   findActiveDatasetDataVectorIds,
-  findDatasetDataIdsInRange,
   findDatasetDataSnapshotsByIds,
+  findDatasetDataSnapshotsInRange,
   findDatasetModelRef,
   findLatestDatasetDataId,
   type SqlFullTextSnapshot,
   type SqlFullTextSource
 } from './mongo/datasetData';
 
-type SynonymBatchCache = {
-  configs: Map<string, ReturnType<typeof datasetSynonymService.getConfig>>;
-  matchers: Map<string, ReturnType<typeof getDatasetSynonymMatcher>>;
+const SYNONYM_CACHE_TTL_MS = 30_000;
+const SYNONYM_CACHE_MAX_SIZE = 2000;
+
+export type SynonymBatchCache = {
+  configs: Map<
+    string,
+    { expiresAt: number; promise: ReturnType<typeof datasetSynonymService.getConfig> }
+  >;
+  matchers: Map<
+    string,
+    { expiresAt: number; promise: ReturnType<typeof getDatasetSynonymMatcher> }
+  >;
 };
 
-const createSynonymBatchCache = (): SynonymBatchCache => ({
+/** 创建有界 TTL 同义词缓存，允许跨批次复用配置与历史词表快照，避免大库每批重复查表。 */
+export const createSynonymBatchCache = (): SynonymBatchCache => ({
   configs: new Map(),
   matchers: new Map()
 });
@@ -101,26 +111,41 @@ export const buildSqlFullTextRows = async ({
     const readConfig = () => {
       const key = `${teamId}:${datasetId}`;
       if (!synonymCache) return datasetSynonymService.getConfig({ teamId, datasetId });
-      let pending = synonymCache.configs.get(key);
-      if (!pending) {
-        pending = datasetSynonymService.getConfig({ teamId, datasetId });
-        synonymCache.configs.set(key, pending);
+      const now = Date.now();
+      const cached = synonymCache.configs.get(key);
+      if (cached && cached.expiresAt > now) return cached.promise;
+      if (synonymCache.configs.size >= SYNONYM_CACHE_MAX_SIZE) {
+        synonymCache.configs.clear();
       }
-      return pending;
+      const promise = datasetSynonymService.getConfig({ teamId, datasetId }).catch((error) => {
+        synonymCache.configs.delete(key);
+        throw error;
+      });
+      synonymCache.configs.set(key, { expiresAt: now + SYNONYM_CACHE_TTL_MS, promise });
+      return promise;
     };
     const readMatcher = () => {
       const key = `${teamId}:${datasetId}:${version}`;
       if (!synonymCache)
         return getDatasetSynonymMatcher({ teamId, datasetId, fileVersion: version });
-      let pending = synonymCache.matchers.get(key);
-      if (!pending) {
-        pending = getDatasetSynonymMatcher({ teamId, datasetId, fileVersion: version });
-        synonymCache.matchers.set(key, pending);
+      const now = Date.now();
+      const cached = synonymCache.matchers.get(key);
+      if (cached && cached.expiresAt > now) return cached.promise;
+      if (synonymCache.matchers.size >= SYNONYM_CACHE_MAX_SIZE) {
+        synonymCache.matchers.clear();
       }
-      return pending;
+      const promise = getDatasetSynonymMatcher({ teamId, datasetId, fileVersion: version }).catch(
+        (error) => {
+          synonymCache.matchers.delete(key);
+          throw error;
+        }
+      );
+      synonymCache.matchers.set(key, { expiresAt: now + SYNONYM_CACHE_TTL_MS, promise });
+      return promise;
     };
     const config = needsHistory ? await readConfig() : null;
     if (data.synonymVersion === undefined && config && config.version > 0) {
+      synonymCache?.configs.delete(`${teamId}:${datasetId}`);
       throw new SqlFullTextMigrationRecordError(
         'Historical synonym version is missing; rebuild this data before migrating'
       );
@@ -133,6 +158,7 @@ export const buildSqlFullTextRows = async ({
         ? await readMatcher()
         : undefined;
     if (matcher && !matcher.hasMappings) {
+      synonymCache?.matchers.delete(`${teamId}:${datasetId}:${version}`);
       throw new SqlFullTextMigrationRecordError('Historical synonym snapshot is unavailable');
     }
     return data.indexes.map((index) => {
@@ -155,12 +181,12 @@ export const buildSqlFullTextRows = async ({
 /** 读取当前 dataset_datas 主库最大 _id 作为分批扫描或校验的固定上界。 */
 export const getLatestDatasetDataId = (): Promise<string | null> => findLatestDatasetDataId();
 
-/** 按固定上界与游标顺序读取下一批业务记录 ID。 */
-export const listDatasetDataBatchIds = (props: {
+/** 按固定上界与游标顺序一次性读取下一批窄投影快照。 */
+export const listDatasetDataBatchSnapshots = (props: {
   endId: string;
   cursor: string | null;
   limit: number;
-}): Promise<string[]> => findDatasetDataIdsInRange(props);
+}): Promise<SqlFullTextSnapshot[]> => findDatasetDataSnapshotsInRange(props);
 
 /** 复用索引生成入口补建物理缺失向量，原文和历史同义词版本不变；失败只清理本次新建的向量。 */
 const repairMissingVectors = async ({
@@ -321,12 +347,16 @@ const resolveActiveInvalidVectorIds = async ({
  */
 export const migrateSqlFullTextBatch = async ({
   ids,
+  snapshots,
+  synonymCache: sharedSynonymCache,
   validateOnly = false,
   assertActive = async () => {},
   existingFailureIds,
   maxNewFailures = Infinity
 }: {
   ids: string[];
+  snapshots?: SqlFullTextSnapshot[];
+  synonymCache?: SynonymBatchCache;
   validateOnly?: boolean;
   assertActive?: () => Promise<void>;
   existingFailureIds?: ReadonlySet<string>;
@@ -360,10 +390,10 @@ export const migrateSqlFullTextBatch = async ({
   const adapter = getFullTextAdapter();
   const assertVectorId =
     adapter.provider === 'mongo' ? assertMongoFullTextVectorId : assertSqlFullTextVectorId;
-  const synonymCache = createSynonymBatchCache();
+  const synonymCache = sharedSynonymCache ?? createSynonymBatchCache();
 
-  // 1. 整批一次按窄投影读 Mongo 主库（排除 q/a/history 等正文大字段）。
-  const docs = await findDatasetDataSnapshotsByIds(ids);
+  // 1. 优先复用范围扫描直接带回的窄投影快照，未提供时再按 $in 读 Mongo 主库。
+  const docs = snapshots ?? (await findDatasetDataSnapshotsByIds(ids));
   const docsById = new Map(docs.map((doc) => [String(doc._id), doc]));
 
   // 2. 批内并行校验源记录与历史同义词（按 dataset 去重查表），坏记录隔离，跨文档重复 vectorId 回退单条。
@@ -435,10 +465,10 @@ export const migrateSqlFullTextBatch = async ({
     }
   }
 
-  // 4. 整批一次按窄投影复核 Mongo 主库当前引用快照。
-  const currentDocs = await findDatasetDataSnapshotsByIds(
-    activeEntries.map((entry) => entry.doc._id)
-  );
+  // 4. 整批一次按窄投影复核 Mongo 主库当前引用快照，确保写期间同 vectorId 原地改文也能被检出。
+  const currentDocs = activeEntries.length
+    ? await findDatasetDataSnapshotsByIds(activeEntries.map((entry) => entry.doc._id))
+    : [];
   const currentById = new Map(currentDocs.map((doc) => [String(doc._id), doc]));
 
   const needsRepair: Array<{

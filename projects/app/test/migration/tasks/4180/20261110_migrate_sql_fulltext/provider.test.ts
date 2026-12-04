@@ -669,6 +669,8 @@ describe.each(['pg', 'oceanbase', 'seekdb', 'opengauss'] as const)(
       });
       // systemMigrationBatchSize=2：scan 1 次批量填 + validation 1 次批量验，共 2 次而非 4 次。
       expect(driver.fill).toHaveBeenCalledTimes(2);
+      // 健康批次无失败快照变更时跳过批内 reportFailedRecords，仅每阶段开始同步 1 次（共 2 次）。
+      expect(state.context.reportFailedRecords).toHaveBeenCalledTimes(2);
       expect(driver.fill.mock.calls[0][0].map((r: { vectorId: string }) => r.vectorId)).toEqual([
         '11',
         '12'

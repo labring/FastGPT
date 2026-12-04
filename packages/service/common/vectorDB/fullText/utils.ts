@@ -54,15 +54,21 @@ export const assertSqlFullTextTokens = (tokens: string) => {
   }
 };
 
+const SQL_FULL_TEXT_DEFAULT_CHUNK_ROWS = 50;
+
 /** 按行数与 UTF-8 字节双重拆批，保证单文档展开为大量索引时仍有明确内存上界。 */
-export function* splitSqlFullTextRows(rows: SqlFullTextTokenRow[]) {
+export function* splitSqlFullTextRows(
+  rows: SqlFullTextTokenRow[],
+  maxRows = SQL_FULL_TEXT_DEFAULT_CHUNK_ROWS
+) {
+  const rowLimit = Math.max(1, Math.trunc(maxRows));
   let chunk: SqlFullTextTokenRow[] = [];
   let bytes = 0;
   for (const row of rows) {
     assertSqlFullTextVectorId(row.vectorId);
     assertSqlFullTextTokens(row.tokens);
     const size = Buffer.byteLength(row.tokens, 'utf8');
-    if (chunk.length && (chunk.length === 50 || bytes + size > SQL_FULL_TEXT_MAX_BYTES)) {
+    if (chunk.length && (chunk.length === rowLimit || bytes + size > SQL_FULL_TEXT_MAX_BYTES)) {
       yield chunk;
       chunk = [];
       bytes = 0;

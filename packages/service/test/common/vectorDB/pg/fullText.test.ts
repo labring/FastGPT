@@ -221,12 +221,15 @@ describe('PG full-text contracts', () => {
     expect(sql).toContain(
       "SET fulltext_tsv = to_tsvector('simple', v.tokens), fulltext_len = v.len"
     );
+    expect(sql).toContain(
+      'FROM UNNEST($1::bigint[],$2::text[],$3::text[],$4::text[],$5::text[],$6::integer[])'
+    );
     expect(sql).toContain('WHERE m.id = v.id');
     expect(sql).toContain('AND m.team_id IS NOT DISTINCT FROM v.team_id');
     expect(sql).toContain('m.fulltext_tsv IS NULL AND m.fulltext_len IS NULL');
     expect(sql).toContain('RETURNING m.id::text');
     expect(sql).not.toContain(rawTokens);
-    expect(values).toEqual(['123', 't', 'd', 'c', rawTokens, 3]);
+    expect(values).toEqual([['123'], ['t'], ['d'], ['c'], [rawTokens], [3]]);
 
     // When all unique rows are updated by UPDATE RETURNING, skip redundant post-write SELECT.
     vi.mocked(PgClient.query).mockClear();
@@ -234,21 +237,23 @@ describe('PG full-text contracts', () => {
     expect(await fillPgFullText([row])).toEqual([]);
     expect(PgClient.query).toHaveBeenCalledOnce();
 
-    // When only part of a chunk is updated, validate only the remaining un-updated rows.
+    // When only part of a chunk is updated, validate only the remaining un-updated rows,
+    // and sort unsorted inputs by ascending BigInt PK to maintain consistent lock order.
     const row2 = { vectorId: '124', teamId: 't', datasetId: 'd', collectionId: 'c', text: rawText };
     vi.mocked(PgClient.query).mockClear();
     vi.mocked(PgClient.query)
       .mockResolvedValueOnce(queryResult([{ id: '123' }]))
       .mockResolvedValueOnce(queryResult([{ id: '124' }]));
-    expect(await fillPgFullText([row, row2])).toEqual(['124']);
+    expect(await fillPgFullText([row2, row])).toEqual(['124']);
     expect(PgClient.query).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(PgClient.query).mock.calls[0][1]?.[0]).toEqual(['123', '124']);
     expect(vi.mocked(PgClient.query).mock.calls[1][1]).toEqual([
-      '124',
-      't',
-      'd',
-      'c',
-      rawTokens,
-      3
+      ['124'],
+      ['t'],
+      ['d'],
+      ['c'],
+      [rawTokens],
+      [3]
     ]);
 
     // Duplicate vectorId in the same chunk must still run full SELECT verification.
@@ -533,9 +538,9 @@ describe('PG full-text contracts', () => {
   });
 
   it('stops dispatching new fill chunks after first failure and waits for in-flight workers before rejecting', async () => {
-    // 250 行按 50 行/块拆成 5 块，并发度为 4：第 1 块失败时，第 5 块（ID 201 起）不得再发起 UPDATE，
+    // 1250 行按 250 行/块拆成 5 块，并发度为 4：第 1 块失败时，第 5 块（ID 1001 起）不得再发起 UPDATE，
     // 且调用方必须等待在途的第 2~4 块结束后才收到首个异常。
-    const rows = Array.from({ length: 250 }, (_, index) => ({
+    const rows = Array.from({ length: 1250 }, (_, index) => ({
       vectorId: String(index + 1),
       teamId: 't',
       datasetId: 'd',
@@ -549,7 +554,7 @@ describe('PG full-text contracts', () => {
     vi.mocked(PgClient.query).mockImplementation(async (sql: string | { text: string }, values) => {
       const text = typeof sql === 'string' ? sql : sql.text;
       if (text.includes('UPDATE')) {
-        const firstId = String((values as unknown[])?.[0]);
+        const firstId = String((values as string[][])?.[0]?.[0]);
         dispatchedFirstIds.push(firstId);
         if (firstId === '1') {
           throw new Error('chunk 1 write failed');
@@ -584,8 +589,8 @@ describe('PG full-text contracts', () => {
     expect(settledInFlight).toBe(3);
     expect(rejectedError).toBeInstanceOf(Error);
     expect((rejectedError as Error).message).toBe('chunk 1 write failed');
-    // 第 5 块（ID 201 起）绝不能在首错后继续派发。
-    expect(dispatchedFirstIds).not.toContain('201');
+    // 第 5 块（ID 1001 起）绝不能在首错后继续派发。
+    expect(dispatchedFirstIds).not.toContain('1001');
     expect(dispatchedFirstIds).toHaveLength(4);
   });
 
